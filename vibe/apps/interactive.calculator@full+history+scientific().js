@@ -69,12 +69,27 @@ export default {
       }
     }
 
-    // Keyboard input
+    // Map bare letters to calculator keys (no Alt needed)
+    // Follows Minimal Phone Alt-layer layout so muscle memory transfers
+    var letterMap = {
+      w:'1',e:'2',r:'3',s:'4',d:'5',f:'6',z:'7',x:'8',c:'9',a:'0',
+      p:'.',v:'*',u:'+',y:'-',h:'/',g:'=',b:'%',
+      q:'C',t:'CE',
+      ':':'/'
+    };
+    var ch = null;
     if (env.input.text) {
-      var ch = env.input.text;
+      ch = letterMap[env.input.text] != null ? letterMap[env.input.text] : env.input.text;
+    }
+    if (env.input.key === 'Enter') ch = '=';
+    if (env.input.key === 'Backspace') ch = 'BS';
+
+    if (ch) {
       if (ch >= '0' && ch <= '9') {
         if (s.fresh) { s.display = ch; s.fresh = false; }
         else { s.display = s.display === '0' ? ch : s.display + ch; }
+      } else if (ch === '.') {
+        if (!s.display.includes('.')) { s.display += '.'; s.fresh = false; }
       } else if (['+', '-', '*', '/'].indexOf(ch) >= 0) {
         if (s.pendingOp && !s.fresh) {
           s.display = String(evaluate(s.pendingVal, parseFloat(s.display), s.pendingOp));
@@ -82,21 +97,31 @@ export default {
         s.pendingVal = parseFloat(s.display);
         s.pendingOp = ch;
         s.fresh = true;
-      }
-    }
-    if (env.input.key === 'Enter') {
-      if (s.pendingOp) {
-        var a2 = s.pendingVal;
-        var b2 = parseFloat(s.display);
-        var expr2 = a2 + ' ' + s.pendingOp + ' ' + b2;
-        var result2 = evaluate(a2, b2, s.pendingOp);
-        s.history.push({ expr: expr2, result: String(result2) });
-        s.display = String(result2);
-        s.pendingOp = null;
-        s.pendingVal = null;
+      } else if (ch === '%') {
+        s.display = String(parseFloat(s.display) / 100);
         s.fresh = true;
+      } else if (ch === 'C') {
+        s.display = '0'; s.pendingOp = null; s.pendingVal = null; s.fresh = true;
+      } else if (ch === 'CE') {
+        s.display = '0'; s.fresh = true;
+      } else if (ch === '=') {
+        if (s.pendingOp) {
+          var a3 = s.pendingVal;
+          var b3 = parseFloat(s.display);
+          var expr3 = a3 + ' ' + s.pendingOp + ' ' + b3;
+          var result3 = evaluate(a3, b3, s.pendingOp);
+          s.history.push({ expr: expr3, result: String(result3) });
+          s.display = String(result3);
+          s.pendingOp = null;
+          s.pendingVal = null;
+          s.fresh = true;
+        }
+      } else if (ch === 'BS') {
+        if (s.display.length > 1) { s.display = s.display.slice(0, -1); }
+        else { s.display = '0'; s.fresh = true; }
       }
     }
+
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

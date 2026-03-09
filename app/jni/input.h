@@ -6,6 +6,7 @@
 typedef struct {
     const char* key;
     int key_code;
+    int alt;  // 1 if ALT modifier was held
 
     struct {
         int x, y;
@@ -44,7 +45,7 @@ void input_reset_event(InputState* state);
 void input_clear_hit_zones(InputManager* mgr);
 void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id);
 const char* input_test_hit(InputManager* mgr, int x, int y);
-void input_handle_key(InputState* state, int32_t keycode, int32_t action);
+void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_t meta);
 void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
 const char* keycode_to_string(int32_t keycode);
 

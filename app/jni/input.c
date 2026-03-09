@@ -20,6 +20,7 @@ static int64_t now_ms(void) {
 void input_reset_event(InputState* state) {
     state->key = NULL;
     state->key_code = 0;
+    state->alt = 0;
     state->text[0] = '\0';
     state->text_len = 0;
     state->touch.active = 0;
@@ -98,16 +99,42 @@ const char* keycode_to_string(int32_t keycode) {
     }
 }
 
-void input_handle_key(InputState* state, int32_t keycode, int32_t action) {
+/* Alt-layer character map for Minimal Phone (aw9523b-key.kcm) */
+static const char* alt_char_for_keycode(int32_t keycode) {
+    switch (keycode) {
+        case AKEYCODE_A: return "@"; case AKEYCODE_B: return "%";
+        case AKEYCODE_C: return "9"; case AKEYCODE_D: return "5";
+        case AKEYCODE_E: return "2"; case AKEYCODE_F: return "6";
+        case AKEYCODE_G: return "="; case AKEYCODE_H: return ":";
+        case AKEYCODE_I: return "!"; case AKEYCODE_J: return ";";
+        case AKEYCODE_K: return "'"; case AKEYCODE_L: return "\"";
+        case AKEYCODE_M: return ","; case AKEYCODE_N: return "?";
+        case AKEYCODE_O: return "#"; case AKEYCODE_P: return "$";
+        case AKEYCODE_Q: return "&"; case AKEYCODE_R: return "3";
+        case AKEYCODE_S: return "4"; case AKEYCODE_T: return "_";
+        case AKEYCODE_U: return "+"; case AKEYCODE_V: return "*";
+        case AKEYCODE_W: return "1"; case AKEYCODE_X: return "8";
+        case AKEYCODE_Y: return "-"; case AKEYCODE_Z: return "7";
+        default: return NULL;
+    }
+}
+
+void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_t meta) {
     if (action != AKEY_EVENT_ACTION_DOWN) return;
+
+    int alt = (meta & AMETA_ALT_ON) != 0;
+    state->alt = alt;
 
     const char* name = keycode_to_string(keycode);
     state->key = name;
     state->key_code = keycode;
 
+    /* Resolve character: use alt-layer if ALT held, otherwise base */
+    const char* ch = alt ? alt_char_for_keycode(keycode) : name;
+
     /* Append printable chars to per-frame text buffer */
-    if (name && strlen(name) == 1 && state->text_len < 1023) {
-        state->text[state->text_len++] = name[0];
+    if (ch && strlen(ch) == 1 && state->text_len < 1023) {
+        state->text[state->text_len++] = ch[0];
         state->text[state->text_len] = '\0';
     }
 }
