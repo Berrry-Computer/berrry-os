@@ -1,0 +1,883 @@
+#include "jsc_bridge.h"
+#include "renderer.h"
+#include "font.h"
+#include "input.h"
+#include "widget.h"
+
+#include <JavaScriptCore/JavaScript.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <android/log.h>
+
+#define TAG "VibeJSC"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+#define MAX_WIDGETS 32
+#define STATE_DIR "/sdcard/vibe/state/"
+#define DATA_DIR "/sdcard/vibe/data/"
+
+/* ---- per-widget data ---- */
+typedef struct {
+    char id[256];
+    JSObjectRef widget_obj;    /* the {init, render, destroy} object */
+    int rect_x, rect_y, rect_w, rect_h;
+    int64_t timer_interval_ms;
+    int64_t timeout_ms;
+    int64_t last_timer_tick;
+    int64_t timeout_set_time;
+    int timer_active;
+    int timeout_active;
+    char navigate_target[256];
+    int back_flag;
+    char child_render_spec[256];
+    int has_child_render;
+} WidgetData;
+
+struct JSCBridge {
+    JSGlobalContextRef ctx;
+    JSClassRef bridge_class;
+
+    FrameBuffer* fb;
+    FontRenderer* font;
+    InputState* input;
+    InputManager* input_mgr;
+
+    /* drawing state */
+    uint32_t current_color;
+    float current_alpha;
+    int draw_offset_x;
+    int draw_offset_y;
+
+    WidgetData widgets[MAX_WIDGETS];
+    int widget_count;
+
+    /* currently rendering widget index */
+    int active_widget;
+};
+
+/* ---- helpers ---- */
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static char* jsstring_to_cstring(JSContextRef ctx, JSStringRef str) {
+    size_t len = JSStringGetMaximumUTF8CStringSize(str);
+    char* buf = (char*)malloc(len);
+    JSStringGetUTF8CString(str, buf, len);
+    return buf;
+}
+
+static char* jsvalue_to_cstring(JSContextRef ctx, JSValueRef val) {
+    JSStringRef str = JSValueToStringCopy(ctx, val, NULL);
+    if (!str) return strdup("");
+    char* result = jsstring_to_cstring(ctx, str);
+    JSStringRelease(str);
+    return result;
+}
+
+static JSValueRef make_jsstring(JSContextRef ctx, const char* s) {
+    JSStringRef str = JSStringCreateWithUTF8CString(s ? s : "");
+    JSValueRef val = JSValueMakeString(ctx, str);
+    JSStringRelease(str);
+    return val;
+}
+
+static void set_prop_string(JSContextRef ctx, JSObjectRef obj, const char* name, const char* val) {
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(ctx, obj, key, make_jsstring(ctx, val), kJSPropertyAttributeNone, NULL);
+    JSStringRelease(key);
+}
+
+static void set_prop_number(JSContextRef ctx, JSObjectRef obj, const char* name, double val) {
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(ctx, obj, key, JSValueMakeNumber(ctx, val), kJSPropertyAttributeNone, NULL);
+    JSStringRelease(key);
+}
+
+static void set_prop_bool(JSContextRef ctx, JSObjectRef obj, const char* name, int val) {
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(ctx, obj, key, JSValueMakeBoolean(ctx, val), kJSPropertyAttributeNone, NULL);
+    JSStringRelease(key);
+}
+
+static void set_prop_value(JSContextRef ctx, JSObjectRef obj, const char* name, JSValueRef val) {
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(ctx, obj, key, val, kJSPropertyAttributeNone, NULL);
+    JSStringRelease(key);
+}
+
+static JSValueRef get_prop(JSContextRef ctx, JSObjectRef obj, const char* name) {
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSValueRef val = JSObjectGetProperty(ctx, obj, key, NULL);
+    JSStringRelease(key);
+    return val;
+}
+
+/* Global bridge pointer - only one bridge at a time */
+static JSCBridge* g_bridge = NULL;
+
+static JSCBridge* get_bridge(JSContextRef ctx) {
+    (void)ctx;
+    return g_bridge;
+}
+
+static WidgetData* get_active_widget(JSCBridge* bridge) {
+    if (bridge->active_widget >= 0 && bridge->active_widget < bridge->widget_count) {
+        return &bridge->widgets[bridge->active_widget];
+    }
+    return NULL;
+}
+
+static int find_widget(JSCBridge* bridge, const char* id) {
+    for (int i = 0; i < bridge->widget_count; i++) {
+        if (strcmp(bridge->widgets[i].id, id) == 0) return i;
+    }
+    return -1;
+}
+
+static void ensure_dir(const char* dir) {
+    mkdir(dir, 0755);
+}
+
+/* ---- state persistence ---- */
+
+static void state_save(JSCBridge* bridge, WidgetData* wd, JSValueRef state_val) {
+    if (!state_val || JSValueIsUndefined(bridge->ctx, state_val) || JSValueIsNull(bridge->ctx, state_val)) return;
+
+    unsigned indent = 0;
+    JSStringRef json = JSValueCreateJSONString(bridge->ctx, state_val, indent, NULL);
+    if (!json) return;
+
+    char* json_str = jsstring_to_cstring(bridge->ctx, json);
+    JSStringRelease(json);
+
+    ensure_dir(STATE_DIR);
+    char path[512];
+    snprintf(path, sizeof(path), "%s%s.json", STATE_DIR, wd->id);
+
+    FILE* f = fopen(path, "w");
+    if (f) {
+        fputs(json_str, f);
+        fclose(f);
+    }
+    free(json_str);
+}
+
+static JSValueRef state_load(JSCBridge* bridge, const char* widget_id) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s%s.json", STATE_DIR, widget_id);
+
+    FILE* f = fopen(path, "r");
+    if (!f) return JSValueMakeNull(bridge->ctx);
+
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    char* data = (char*)malloc(size + 1);
+    fread(data, 1, size, f);
+    data[size] = '\0';
+    fclose(f);
+
+    JSStringRef str = JSStringCreateWithUTF8CString(data);
+    JSValueRef val = JSValueMakeFromJSONString(bridge->ctx, str);
+    JSStringRelease(str);
+    free(data);
+
+    return val ? val : JSValueMakeNull(bridge->ctx);
+}
+
+/* forward declarations */
+static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
+
+/* ---- ctx (drawing) callbacks ---- */
+
+static JSValueRef js_ctx_clear(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->fb) {
+        LOGE("ctx.clear: bridge=%p fb=%p", (void*)b, b ? (void*)b->fb : NULL);
+        return JSValueMakeUndefined(ctx);
+    }
+    uint32_t color = 0xFF000000;
+    if (argc > 0) {
+        char* hex = jsvalue_to_cstring(ctx, args[0]);
+        color = color_from_hex(hex);
+        free(hex);
+    }
+    fb_clear(b->fb, color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_setColor(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    char* hex = jsvalue_to_cstring(ctx, args[0]);
+    b->current_color = color_from_hex(hex);
+    free(hex);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_setAlpha(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    b->current_alpha = (float)JSValueToNumber(ctx, args[0], NULL);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_fillRect(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 4) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[2], NULL);
+    int h = (int)JSValueToNumber(ctx, args[3], NULL);
+    fb_fill_rect(b->fb, x, y, w, h, b->current_color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_strokeRect(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 4) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[2], NULL);
+    int h = (int)JSValueToNumber(ctx, args[3], NULL);
+    fb_stroke_rect(b->fb, x, y, w, h, b->current_color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_drawLine(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 4) return JSValueMakeUndefined(ctx);
+    int x1 = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y1 = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int x2 = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_x;
+    int y2 = (int)JSValueToNumber(ctx, args[3], NULL) + b->draw_offset_y;
+    fb_draw_line(b->fb, x1, y1, x2, y2, b->current_color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_drawCircle(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 3) return JSValueMakeUndefined(ctx);
+    int cx_ = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int cy_ = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int r = (int)JSValueToNumber(ctx, args[2], NULL);
+    fb_draw_circle(b->fb, cx_, cy_, r, b->current_color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_fillCircle(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 3) return JSValueMakeUndefined(ctx);
+    int cx_ = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int cy_ = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int r = (int)JSValueToNumber(ctx, args[2], NULL);
+    fb_fill_circle(b->fb, cx_, cy_, r, b->current_color);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_setFont(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    float size = (float)JSValueToNumber(ctx, args[0], NULL);
+    font_set_size(b->font, size);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_fillText(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 3) return JSValueMakeUndefined(ctx);
+    char* text = jsvalue_to_cstring(ctx, args[0]);
+    int x = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
+    font_render_text(b->font, b->fb, text, x, y, b->current_color, b->current_alpha);
+    free(text);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_measureText(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    char* text = jsvalue_to_cstring(ctx, args[0]);
+    TextMetrics m = font_measure_text(b->font, text);
+    free(text);
+
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, obj, "w", m.w);
+    set_prop_number(ctx, obj, "h", m.h);
+    return obj;
+}
+
+static JSValueRef js_ctx_clip(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 4) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[2], NULL);
+    int h = (int)JSValueToNumber(ctx, args[3], NULL);
+    fb_clip(b->fb, x, y, w, h);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_unclip(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (b) fb_unclip(b->fb);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- env callbacks ---- */
+
+static JSValueRef js_env_timer(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (wd) {
+        wd->timer_interval_ms = (int64_t)JSValueToNumber(ctx, args[0], NULL);
+        wd->last_timer_tick = now_ms();
+        wd->timer_active = 1;
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_timeout(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (wd) {
+        wd->timeout_ms = (int64_t)JSValueToNumber(ctx, args[0], NULL);
+        wd->timeout_set_time = now_ms();
+        wd->timeout_active = 1;
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_cancelTimers(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeUndefined(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (wd) {
+        wd->timer_active = 0;
+        wd->timeout_active = 0;
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (wd) {
+        char* spec = jsvalue_to_cstring(ctx, args[0]);
+        strncpy(wd->navigate_target, spec, 255);
+        free(spec);
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeUndefined(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (wd) wd->back_flag = 1;
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_hitZone(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 5) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[2], NULL);
+    int h = (int)JSValueToNumber(ctx, args[3], NULL);
+    char* id = jsvalue_to_cstring(ctx, args[4]);
+    input_add_hit_zone(b->input_mgr, x, y, w, h, id);
+    free(id);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_fs_read(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char* path_arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    snprintf(path, sizeof(path), "%s%s", DATA_DIR, path_arg);
+    free(path_arg);
+
+    FILE* f = fopen(path, "r");
+    if (!f) return JSValueMakeNull(ctx);
+
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    char* data = (char*)malloc(size + 1);
+    fread(data, 1, size, f);
+    data[size] = '\0';
+    fclose(f);
+
+    JSValueRef val = make_jsstring(ctx, data);
+    free(data);
+    return val;
+}
+
+static JSValueRef js_env_fs_write(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeBoolean(ctx, 0);
+    char* path_arg = jsvalue_to_cstring(ctx, args[0]);
+    char* data = jsvalue_to_cstring(ctx, args[1]);
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s%s", DATA_DIR, path_arg);
+    free(path_arg);
+
+    ensure_dir(DATA_DIR);
+    FILE* f = fopen(path, "w");
+    if (f) {
+        fputs(data, f);
+        fclose(f);
+        free(data);
+        return JSValueMakeBoolean(ctx, 1);
+    }
+    free(data);
+    return JSValueMakeBoolean(ctx, 0);
+}
+
+static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    char* spec = jsvalue_to_cstring(ctx, args[0]);
+
+    /* Parse opts {x, y, w, h} from second arg - in parent's local coords */
+    int cx = 0, cy = 0, cw = SCREEN_W, ch = 160;
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+        JSValueRef vx = get_prop(ctx, opts, "x");
+        JSValueRef vy = get_prop(ctx, opts, "y");
+        JSValueRef vw = get_prop(ctx, opts, "w");
+        JSValueRef vh = get_prop(ctx, opts, "h");
+        if (JSValueIsNumber(ctx, vx)) cx = (int)JSValueToNumber(ctx, vx, NULL);
+        if (JSValueIsNumber(ctx, vy)) cy = (int)JSValueToNumber(ctx, vy, NULL);
+        if (JSValueIsNumber(ctx, vw)) cw = (int)JSValueToNumber(ctx, vw, NULL);
+        if (JSValueIsNumber(ctx, vh)) ch = (int)JSValueToNumber(ctx, vh, NULL);
+    }
+
+    /* Convert from parent's local coords to absolute screen coords */
+    cx += b->draw_offset_x;
+    cy += b->draw_offset_y;
+
+    /* Find or load child widget */
+    int idx = find_widget(b, spec);
+    if (idx < 0) {
+        /* Load the child widget JS */
+        char* js = widget_load_js(spec);
+        if (js) {
+            if (jsc_load_widget(b, spec, js) == 0) {
+                idx = find_widget(b, spec);
+                if (idx >= 0) {
+                    /* Init child */
+                    WidgetData* child = &b->widgets[idx];
+                    child->rect_x = cx;
+                    child->rect_y = cy;
+                    child->rect_w = cw;
+                    child->rect_h = ch;
+                    int parent = b->active_widget;
+                    call_widget_func(b, idx, "init");
+                    b->active_widget = parent;
+                }
+            }
+            free(js);
+        }
+    }
+
+    if (idx >= 0) {
+        WidgetData* child = &b->widgets[idx];
+        child->rect_x = cx;
+        child->rect_y = cy;
+        child->rect_w = cw;
+        child->rect_h = ch;
+
+        /* Set clip to child rect */
+        fb_clip(b->fb, cx, cy, cw, ch);
+
+        /* Save parent active_widget, render child */
+        int parent = b->active_widget;
+        call_widget_func(b, idx, "render");
+        b->active_widget = parent;
+
+        fb_unclip(b->fb);
+    }
+
+    free(spec);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- register a JS function on an object ---- */
+static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
+    JSStringRef fname = JSStringCreateWithUTF8CString(name);
+    JSObjectRef func = JSObjectMakeFunctionWithCallback(ctx, fname, cb);
+    JSObjectSetProperty(ctx, obj, fname, func, kJSPropertyAttributeNone, NULL);
+    JSStringRelease(fname);
+}
+
+/* ---- build the ctx object ---- */
+static JSObjectRef build_ctx_object(JSCBridge* bridge) {
+    JSContextRef ctx = bridge->ctx;
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+
+    register_func(ctx, obj, "clear", js_ctx_clear);
+    register_func(ctx, obj, "setColor", js_ctx_setColor);
+    register_func(ctx, obj, "setAlpha", js_ctx_setAlpha);
+    register_func(ctx, obj, "fillRect", js_ctx_fillRect);
+    register_func(ctx, obj, "strokeRect", js_ctx_strokeRect);
+    register_func(ctx, obj, "drawLine", js_ctx_drawLine);
+    register_func(ctx, obj, "drawCircle", js_ctx_drawCircle);
+    register_func(ctx, obj, "fillCircle", js_ctx_fillCircle);
+    register_func(ctx, obj, "setFont", js_ctx_setFont);
+    register_func(ctx, obj, "fillText", js_ctx_fillText);
+    register_func(ctx, obj, "measureText", js_ctx_measureText);
+    register_func(ctx, obj, "clip", js_ctx_clip);
+    register_func(ctx, obj, "unclip", js_ctx_unclip);
+
+    return obj;
+}
+
+/* ---- build the env object for a given widget ---- */
+static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
+    JSContextRef ctx = bridge->ctx;
+    JSObjectRef env = JSObjectMake(ctx, NULL, NULL);
+
+    /* rect - widgets see local coordinates (0,0 is their top-left) */
+    set_prop_number(ctx, env, "x", 0);
+    set_prop_number(ctx, env, "y", 0);
+    set_prop_number(ctx, env, "w", wd->rect_w);
+    set_prop_number(ctx, env, "h", wd->rect_h);
+
+    /* input */
+    JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_string(ctx, input_obj, "key", bridge->input->key);
+    set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
+
+    JSObjectRef touch_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, touch_obj, "x", bridge->input->touch.x);
+    set_prop_number(ctx, touch_obj, "y", bridge->input->touch.y);
+    set_prop_string(ctx, touch_obj, "type", bridge->input->touch.type);
+    set_prop_bool(ctx, touch_obj, "active", bridge->input->touch.active);
+    set_prop_value(ctx, input_obj, "touch", touch_obj);
+
+    JSObjectRef swipe_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_string(ctx, swipe_obj, "dir", bridge->input->swipe.dir);
+    set_prop_bool(ctx, swipe_obj, "active", bridge->input->swipe.active);
+    set_prop_value(ctx, input_obj, "swipe", swipe_obj);
+
+    set_prop_string(ctx, input_obj, "text", bridge->input->text);
+    set_prop_string(ctx, input_obj, "hit", bridge->input->hit);
+    set_prop_value(ctx, env, "input", input_obj);
+
+    /* state - load persisted */
+    JSValueRef state_val = state_load(bridge, wd->id);
+    if (!state_val || JSValueIsNull(ctx, state_val) || JSValueIsUndefined(ctx, state_val)) {
+        state_val = (JSValueRef)JSObjectMake(ctx, NULL, NULL);
+    }
+    set_prop_value(ctx, env, "state", state_val);
+    LOGI("env.state type=%d for %s", (int)JSValueGetType(ctx, state_val), wd->id);
+
+    /* params */
+    set_prop_value(ctx, env, "params", JSObjectMake(ctx, NULL, NULL));
+
+    /* system */
+    JSObjectRef sys = JSObjectMake(ctx, NULL, NULL);
+    /* Create a JS Date object for env.system.time */
+    time_t t = time(NULL);
+    double epoch_ms = (double)t * 1000.0;
+    JSValueRef date_args[1] = { JSValueMakeNumber(ctx, epoch_ms) };
+    JSObjectRef date_ctor = (JSObjectRef)get_prop(ctx, JSContextGetGlobalObject(ctx), "Date");
+    JSObjectRef date_obj = JSObjectCallAsConstructor(ctx, date_ctor, 1, date_args, NULL);
+    if (date_obj) {
+        set_prop_value(ctx, sys, "time", (JSValueRef)date_obj);
+    } else {
+        set_prop_number(ctx, sys, "time", epoch_ms);
+    }
+
+    /* battery */
+    int battery = 100;
+    FILE* bf = fopen("/sys/class/power_supply/battery/capacity", "r");
+    if (bf) {
+        fscanf(bf, "%d", &battery);
+        fclose(bf);
+    }
+    set_prop_number(ctx, sys, "battery", battery);
+    set_prop_value(ctx, env, "system", sys);
+
+    /* functions */
+    register_func(ctx, env, "timer", js_env_timer);
+    register_func(ctx, env, "timeout", js_env_timeout);
+    register_func(ctx, env, "cancelTimers", js_env_cancelTimers);
+    register_func(ctx, env, "navigate", js_env_navigate);
+    register_func(ctx, env, "back", js_env_back);
+    register_func(ctx, env, "hitZone", js_env_hitZone);
+    register_func(ctx, env, "render", js_env_render);
+
+    /* fs */
+    JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, fs, "read", js_env_fs_read);
+    register_func(ctx, fs, "write", js_env_fs_write);
+    set_prop_value(ctx, env, "fs", fs);
+
+    return env;
+}
+
+/* ---- public API ---- */
+
+JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr) {
+    JSCBridge* bridge = (JSCBridge*)calloc(1, sizeof(JSCBridge));
+    if (!bridge) return NULL;
+
+    bridge->fb = fb;
+    bridge->font = font;
+    bridge->input = input;
+    bridge->input_mgr = input_mgr;
+    bridge->current_color = 0xFFFFFFFF;
+    bridge->current_alpha = 1.0f;
+    bridge->active_widget = -1;
+
+    bridge->ctx = JSGlobalContextCreate(NULL);
+    if (!bridge->ctx) {
+        LOGE("Failed to create JSC context");
+        free(bridge);
+        return NULL;
+    }
+
+    g_bridge = bridge;
+
+    /* Set ctx as global */
+    JSObjectRef global = JSContextGetGlobalObject(bridge->ctx);
+    JSObjectRef ctx_obj = build_ctx_object(bridge);
+    JSStringRef ctx_key = JSStringCreateWithUTF8CString("ctx");
+    JSObjectSetProperty(bridge->ctx, global, ctx_key, ctx_obj, kJSPropertyAttributeNone, NULL);
+    JSStringRelease(ctx_key);
+
+    LOGI("JSC bridge initialized: bridge=%p fb=%p font=%p", (void*)bridge, (void*)bridge->fb, (void*)bridge->font);
+    return bridge;
+}
+
+int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) {
+    if (!bridge || !spec || !js_source) return -1;
+    if (bridge->widget_count >= MAX_WIDGETS) {
+        LOGE("Max widgets reached");
+        return -1;
+    }
+
+    /* Transform: replace "export default" with "var __widget =" and append "; __widget;" */
+    size_t src_len = strlen(js_source);
+    size_t wrap_len = src_len + 256;
+    char* wrapped = (char*)malloc(wrap_len);
+    if (!wrapped) return -1;
+
+    /* Find and replace "export default" */
+    const char* exp = strstr(js_source, "export default");
+    if (exp) {
+        size_t prefix_len = exp - js_source;
+        memcpy(wrapped, js_source, prefix_len);
+        int pos = prefix_len;
+        pos += sprintf(wrapped + pos, "var __widget =");
+        const char* after = exp + strlen("export default");
+        strcpy(wrapped + pos, after);
+        strcat(wrapped, "\n; __widget;");
+    } else {
+        sprintf(wrapped, "%s\n; __widget;", js_source);
+    }
+
+    JSStringRef script = JSStringCreateWithUTF8CString(wrapped);
+    JSStringRef source_url = JSStringCreateWithUTF8CString(spec);
+    JSValueRef exception = NULL;
+    JSValueRef result = JSEvaluateScript(bridge->ctx, script, NULL, source_url, 1, &exception);
+    JSStringRelease(script);
+    JSStringRelease(source_url);
+    free(wrapped);
+
+    if (exception) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exception);
+        LOGE("JS load error for %s: %s", spec, err);
+        free(err);
+        return -1;
+    }
+
+    if (!result || !JSValueIsObject(bridge->ctx, result)) {
+        LOGE("Widget %s did not return an object", spec);
+        return -1;
+    }
+
+    JSObjectRef widget_obj = JSValueToObject(bridge->ctx, result, NULL);
+    JSValueProtect(bridge->ctx, widget_obj);
+
+    int idx = bridge->widget_count;
+    WidgetData* wd = &bridge->widgets[idx];
+    memset(wd, 0, sizeof(WidgetData));
+    strncpy(wd->id, spec, 255);
+    wd->widget_obj = widget_obj;
+    bridge->widget_count++;
+
+    LOGI("Loaded widget: %s (index %d)", spec, idx);
+    return 0;
+}
+
+static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) {
+    WidgetData* wd = &bridge->widgets[idx];
+    JSValueRef func_val = get_prop(bridge->ctx, wd->widget_obj, func_name);
+    if (!func_val || !JSValueIsObject(bridge->ctx, func_val)) return;
+
+    JSObjectRef func = JSValueToObject(bridge->ctx, func_val, NULL);
+    if (!func || !JSObjectIsFunction(bridge->ctx, func)) return;
+
+    bridge->active_widget = idx;
+    bridge->draw_offset_x = wd->rect_x;
+    bridge->draw_offset_y = wd->rect_y;
+
+    /* Build env for this widget */
+    JSObjectRef env = build_env_object(bridge, wd);
+    JSObjectRef global = JSContextGetGlobalObject(bridge->ctx);
+    JSStringRef env_key = JSStringCreateWithUTF8CString("env");
+    JSObjectSetProperty(bridge->ctx, global, env_key, env, kJSPropertyAttributeNone, NULL);
+    JSStringRelease(env_key);
+
+    /* Call: render(ctx, env) or init(env) / destroy(env) */
+    JSValueRef exception = NULL;
+    if (strcmp(func_name, "render") == 0) {
+        JSObjectRef ctx_obj = JSValueToObject(bridge->ctx, get_prop(bridge->ctx, global, "ctx"), NULL);
+        JSValueRef call_args[2] = { ctx_obj, env };
+        JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 2, call_args, &exception);
+    } else {
+        JSValueRef call_args[1] = { env };
+        JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 1, call_args, &exception);
+    }
+
+    if (exception) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exception);
+        LOGE("JS %s error for %s: %s", func_name, wd->id, err);
+        free(err);
+    }
+
+    /* Persist state after init and render */
+    if (strcmp(func_name, "render") == 0 || strcmp(func_name, "init") == 0) {
+        JSValueRef state_val = get_prop(bridge->ctx, env, "state");
+        state_save(bridge, wd, state_val);
+    }
+
+    bridge->active_widget = -1;
+    bridge->draw_offset_x = 0;
+    bridge->draw_offset_y = 0;
+}
+
+void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0) return;
+    call_widget_func(bridge, idx, "init");
+}
+
+void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0) return;
+    call_widget_func(bridge, idx, "render");
+}
+
+void jsc_call_destroy(JSCBridge* bridge, const char* widget_id) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0) return;
+    call_widget_func(bridge, idx, "destroy");
+}
+
+void jsc_set_rect(JSCBridge* bridge, const char* widget_id, int x, int y, int w, int h) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0) return;
+    WidgetData* wd = &bridge->widgets[idx];
+    wd->rect_x = x;
+    wd->rect_y = y;
+    wd->rect_w = w;
+    wd->rect_h = h;
+}
+
+void jsc_set_params(JSCBridge* bridge, const char* widget_id, const char* params_json) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0 || !params_json) return;
+
+    JSStringRef str = JSStringCreateWithUTF8CString(params_json);
+    JSValueRef val = JSValueMakeFromJSONString(bridge->ctx, str);
+    JSStringRelease(str);
+
+    if (!val) {
+        LOGE("Failed to parse params JSON for %s", widget_id);
+        return;
+    }
+
+    /* Will be set on next env build */
+    LOGI("Params set for %s", widget_id);
+}
+
+int jsc_check_timers(JSCBridge* bridge) {
+    if (!bridge) return 0;
+    int fired = 0;
+    int64_t t = now_ms();
+    for (int i = 0; i < bridge->widget_count; i++) {
+        WidgetData* wd = &bridge->widgets[i];
+        if (wd->timer_active && wd->timer_interval_ms > 0) {
+            if (t - wd->last_timer_tick >= wd->timer_interval_ms) {
+                wd->last_timer_tick = t;
+                fired = 1;
+            }
+        }
+        if (wd->timeout_active && wd->timeout_ms > 0) {
+            if (t - wd->timeout_set_time >= wd->timeout_ms) {
+                wd->timeout_active = 0;
+                fired = 1;
+            }
+        }
+    }
+    return fired;
+}
+
+void jsc_destroy(JSCBridge* bridge) {
+    if (!bridge) return;
+    g_bridge = NULL;
+
+    for (int i = 0; i < bridge->widget_count; i++) {
+        if (bridge->widgets[i].widget_obj) {
+            JSValueUnprotect(bridge->ctx, bridge->widgets[i].widget_obj);
+        }
+    }
+
+    if (bridge->ctx) {
+        JSGlobalContextRelease(bridge->ctx);
+    }
+
+    free(bridge);
+    LOGI("JSC bridge destroyed");
+}

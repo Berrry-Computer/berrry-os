@@ -1,0 +1,20 @@
+#ifndef JSC_BRIDGE_H
+#define JSC_BRIDGE_H
+
+#include "renderer.h"
+#include "font.h"
+#include "input.h"
+
+typedef struct JSCBridge JSCBridge;
+
+JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr);
+int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);
+void jsc_call_init(JSCBridge* bridge, const char* widget_id);
+void jsc_call_render(JSCBridge* bridge, const char* widget_id);
+void jsc_call_destroy(JSCBridge* bridge, const char* widget_id);
+void jsc_set_rect(JSCBridge* bridge, const char* widget_id, int x, int y, int w, int h);
+void jsc_set_params(JSCBridge* bridge, const char* widget_id, const char* params_json);
+void jsc_destroy(JSCBridge* bridge);
+int jsc_check_timers(JSCBridge* bridge);  /* returns 1 if any timer fired */
+
+#endif

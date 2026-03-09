@@ -1,0 +1,94 @@
+SDK      := $(HOME)/Library/Android/sdk
+NDK      := $(SDK)/ndk/28.0.13004108
+BUILD_TOOLS := $(SDK)/build-tools/35.0.1
+PLATFORM := $(SDK)/platforms/android-34/android.jar
+
+NDK_BUILD := $(NDK)/ndk-build
+AAPT2     := $(BUILD_TOOLS)/aapt2
+ZIPALIGN  := $(BUILD_TOOLS)/zipalign
+APKSIGNER := $(BUILD_TOOLS)/apksigner
+
+OUT       := build
+APK_NAME  := vibe-os.apk
+KEYSTORE  := $(OUT)/debug.keystore
+
+.PHONY: all ndk apk install push clean
+
+all: apk
+
+# Step 1: Build native .so files
+ndk:
+	$(NDK_BUILD) \
+		NDK_PROJECT_PATH=$(CURDIR)/app \
+		NDK_OUT=$(CURDIR)/$(OUT)/obj \
+		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
+		APP_BUILD_SCRIPT=$(CURDIR)/app/jni/Android.mk \
+		NDK_APPLICATION_MK=$(CURDIR)/app/jni/Application.mk \
+		-j$$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+
+# Step 2: Package APK
+apk: ndk
+	@mkdir -p $(OUT)/apk
+	# Compile resources (minimal - just manifest)
+	$(AAPT2) link \
+		-o $(OUT)/apk/base.apk \
+		--manifest app/src/main/AndroidManifest.xml \
+		-I $(PLATFORM) \
+		--min-sdk-version 28 \
+		--target-sdk-version 34 \
+		--version-code 1 \
+		--version-name 1.0 \
+		-v
+	# Add native libs to APK
+	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
+	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/
+	# Align
+	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
+	# Create debug keystore if needed
+	@if [ ! -f $(KEYSTORE) ]; then \
+		keytool -genkey -v \
+			-keystore $(KEYSTORE) \
+			-storepass android \
+			-alias androiddebugkey \
+			-keypass android \
+			-keyalg RSA -keysize 2048 -validity 10000 \
+			-dname "CN=Debug,O=Debug,C=US"; \
+	fi
+	# Sign
+	$(APKSIGNER) sign \
+		--ks $(KEYSTORE) \
+		--ks-pass pass:android \
+		--ks-key-alias androiddebugkey \
+		--key-pass pass:android \
+		--out $(OUT)/$(APK_NAME) \
+		$(OUT)/apk/aligned.apk
+	@echo "\n✓ Built $(OUT)/$(APK_NAME)"
+
+# Step 3: Install on device
+install: apk
+	adb install -r $(OUT)/$(APK_NAME)
+	@echo "\n✓ Installed"
+
+# Push widget JS files to device
+push:
+	adb shell mkdir -p /sdcard/vibe/apps /sdcard/vibe/state /sdcard/vibe/data /sdcard/vibe/fonts
+	adb push vibe/ /sdcard/vibe/
+	@echo "\n✓ Widgets pushed"
+
+# Install + push + launch
+run: install push
+	adb shell am start -n com.vibe.os/android.app.NativeActivity
+	@echo "\n✓ Launched"
+
+clean:
+	rm -rf $(OUT)
+	$(NDK_BUILD) -C app/jni \
+		NDK_PROJECT_PATH=app \
+		NDK_OUT=$(CURDIR)/$(OUT)/obj \
+		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
+		APP_BUILD_SCRIPT=app/jni/Android.mk \
+		NDK_APPLICATION_MK=app/jni/Application.mk \
+		clean 2>/dev/null || true

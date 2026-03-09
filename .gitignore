@@ -1,0 +1,13 @@
+scratch/
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+third_party/
+.claude/
+gradle/
+gradlew
+gradlew.bat
+*.keystore

@@ -1,0 +1,288 @@
+#include <android_native_app_glue.h>
+#include <android/log.h>
+#include <android/input.h>
+#include <android/native_window.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+
+#include "renderer.h"
+#include "font.h"
+#include "input.h"
+#include "widget.h"
+#include "hotreload.h"
+#include "jsc_bridge.h"
+
+#define TAG "VibeOS"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+#define BOOT_SPEC_PATH "/sdcard/vibe/boot"
+#define APPS_DIR "/sdcard/vibe/apps/"
+#define MAX_BOOT_WIDGETS 16
+
+typedef struct {
+    struct android_app* app;
+    int running;
+    int window_ready;
+
+    FrameBuffer fb;
+    FontRenderer font;
+    InputState input;
+    InputManager input_mgr;
+    HotReloader hotreload;
+    JSCBridge* jsc;
+
+    char boot_specs[MAX_BOOT_WIDGETS][256];
+    int boot_spec_count;
+    int needs_render;
+} VibeApp;
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int load_boot_spec(VibeApp* vibe) {
+    FILE* f = fopen(BOOT_SPEC_PATH, "r");
+    if (!f) {
+        LOGE("Could not open boot spec: %s", BOOT_SPEC_PATH);
+        return -1;
+    }
+
+    vibe->boot_spec_count = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f) && vibe->boot_spec_count < MAX_BOOT_WIDGETS) {
+        /* Trim newline */
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0 || line[0] == '#') continue;
+
+        strncpy(vibe->boot_specs[vibe->boot_spec_count], line, 255);
+        vibe->boot_spec_count++;
+    }
+    fclose(f);
+
+    LOGI("Loaded %d boot specs", vibe->boot_spec_count);
+    return 0;
+}
+
+static void load_and_init_widgets(VibeApp* vibe) {
+    int y_offset = 0;
+
+    for (int i = 0; i < vibe->boot_spec_count; i++) {
+        WidgetSpec ws;
+        if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) {
+            LOGE("Failed to parse spec: %s", vibe->boot_specs[i]);
+            continue;
+        }
+
+        char* js = widget_load_js(ws.filename);
+        if (!js) {
+            LOGE("Failed to load JS for: %s", ws.filename);
+            continue;
+        }
+
+        if (jsc_load_widget(vibe->jsc, ws.filename, js) != 0) {
+            LOGE("Failed to load widget: %s", ws.filename);
+            free(js);
+            continue;
+        }
+        free(js);
+
+        int h = widget_size_to_height(ws.size);
+        jsc_set_rect(vibe->jsc, ws.filename, 0, y_offset, SCREEN_W, h);
+        jsc_call_init(vibe->jsc, ws.filename);
+        y_offset += h;
+    }
+}
+
+static void render_all_widgets(VibeApp* vibe) {
+    input_clear_hit_zones(&vibe->input_mgr);
+
+    for (int i = 0; i < vibe->boot_spec_count; i++) {
+        WidgetSpec ws;
+        if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
+        jsc_call_render(vibe->jsc, ws.filename);
+    }
+
+    vibe->fb.dirty = 1;
+}
+
+static void handle_cmd(struct android_app* app, int32_t cmd) {
+    VibeApp* vibe = (VibeApp*)app->userData;
+
+    switch (cmd) {
+        case APP_CMD_INIT_WINDOW:
+            if (app->window) {
+                LOGI("Window initialized");
+                ANativeWindow_setBuffersGeometry(app->window, SCREEN_W, SCREEN_H,
+                                                  WINDOW_FORMAT_RGBA_8888);
+                vibe->window_ready = 1;
+                vibe->needs_render = 1;
+            }
+            break;
+
+        case APP_CMD_TERM_WINDOW:
+            LOGI("Window terminated");
+            vibe->window_ready = 0;
+            break;
+
+        case APP_CMD_GAINED_FOCUS:
+            LOGI("Gained focus");
+            if (app->window) {
+                vibe->window_ready = 1;
+                vibe->needs_render = 1;
+            }
+            break;
+
+        case APP_CMD_RESUME:
+            LOGI("Resumed");
+            if (app->window) {
+                vibe->window_ready = 1;
+                vibe->needs_render = 1;
+            }
+            break;
+
+        case APP_CMD_DESTROY:
+            LOGI("App destroy");
+            vibe->running = 0;
+            break;
+    }
+}
+
+static int32_t handle_input(struct android_app* app, AInputEvent* event) {
+    VibeApp* vibe = (VibeApp*)app->userData;
+
+    int32_t type = AInputEvent_getType(event);
+
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t keycode = AKeyEvent_getKeyCode(event);
+        int32_t action = AKeyEvent_getAction(event);
+        input_handle_key(&vibe->input, keycode, action);
+        vibe->needs_render = 1;
+        return 1;
+    }
+
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+        float x = AMotionEvent_getX(event, 0);
+        float y = AMotionEvent_getY(event, 0);
+        input_handle_touch(&vibe->input, &vibe->input_mgr, action, x, y);
+        if (action == AMOTION_EVENT_ACTION_UP) {
+            vibe->needs_render = 1;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+void android_main(struct android_app* app) {
+    VibeApp* v = (VibeApp*)calloc(1, sizeof(VibeApp));
+    if (!v) {
+        LOGE("Failed to allocate VibeApp");
+        return;
+    }
+
+    v->app = app;
+    v->running = 1;
+    app->userData = v;
+    app->onAppCmd = handle_cmd;
+    app->onInputEvent = handle_input;
+
+    LOGI("VibeApp allocated (%zu bytes)", sizeof(VibeApp));
+
+    /* Init font */
+    if (font_init(&v->font, NULL) != 0) {
+        LOGE("Font init failed, continuing anyway");
+    }
+
+    /* Init JSC bridge */
+    v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+    if (!v->jsc) {
+        LOGE("JSC init failed!");
+        free(v);
+        return;
+    }
+
+    /* Init hot reload watcher */
+    hotreload_init(&v->hotreload, APPS_DIR);
+
+    /* Load boot spec and widgets */
+    if (load_boot_spec(v) == 0) {
+        load_and_init_widgets(v);
+    }
+
+    /* Clear to white (e-ink) */
+    fb_clear(&v->fb, color_from_hex("#ffffff"));
+    v->needs_render = 1;
+
+    LOGI("Entering main loop");
+
+    while (v->running) {
+        int events;
+        struct android_poll_source* source;
+
+        /* Process all pending events, wait up to 16ms */
+        while (ALooper_pollOnce(v->needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
+            if (source) {
+                source->process(app, source);
+            }
+            if (app->destroyRequested) {
+                v->running = 0;
+                break;
+            }
+        }
+
+        if (!v->running) break;
+
+        /* Check widget timers */
+        if (jsc_check_timers(v->jsc)) {
+            v->needs_render = 1;
+        }
+
+        /* Check hot reload */
+        if (hotreload_check(&v->hotreload)) {
+            LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
+            for (int i = 0; i < v->boot_spec_count; i++) {
+                WidgetSpec ws;
+                if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+                    jsc_call_destroy(v->jsc, ws.filename);
+                }
+            }
+            jsc_destroy(v->jsc);
+            v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+            if (v->jsc) {
+                load_and_init_widgets(v);
+                v->needs_render = 1;
+            }
+        }
+
+        /* Render if needed */
+        if (v->needs_render && v->window_ready && app->window) {
+            render_all_widgets(v);
+            fb_present(&v->fb, app->window);
+            input_reset_event(&v->input);
+            v->needs_render = 0;
+        }
+    }
+
+    /* Cleanup */
+    LOGI("Shutting down");
+    for (int i = 0; i < v->boot_spec_count; i++) {
+        WidgetSpec ws;
+        if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+            jsc_call_destroy(v->jsc, ws.filename);
+        }
+    }
+    jsc_destroy(v->jsc);
+    hotreload_destroy(&v->hotreload);
+    font_destroy(&v->font);
+    free(v);
+}

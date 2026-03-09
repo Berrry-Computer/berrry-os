@@ -1,0 +1,49 @@
+#ifndef INPUT_H
+#define INPUT_H
+
+#include <stdint.h>
+
+typedef struct {
+    const char* key;
+    int key_code;
+
+    struct {
+        int x, y;
+        const char* type;
+        int active;
+    } touch;
+
+    struct {
+        const char* dir;
+        int active;
+    } swipe;
+
+    char text[1024];
+    int text_len;
+
+    const char* hit;
+} InputState;
+
+typedef struct {
+    int x, y, w, h;
+    char id[64];
+} HitZone;
+
+#define MAX_HIT_ZONES 128
+
+typedef struct {
+    HitZone zones[MAX_HIT_ZONES];
+    int count;
+    int touch_start_x, touch_start_y;
+    int64_t touch_start_time;
+} InputManager;
+
+void input_reset_event(InputState* state);
+void input_clear_hit_zones(InputManager* mgr);
+void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id);
+const char* input_test_hit(InputManager* mgr, int x, int y);
+void input_handle_key(InputState* state, int32_t keycode, int32_t action);
+void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
+const char* keycode_to_string(int32_t keycode);
+
+#endif

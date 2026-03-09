@@ -1,0 +1,158 @@
+#include "input.h"
+#include <string.h>
+#include <stdlib.h>
+#include <time.h>
+#include <android/input.h>
+#include <android/keycodes.h>
+#include <android/log.h>
+
+#define TAG "VibeInput"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+
+#define SWIPE_THRESHOLD 50
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+void input_reset_event(InputState* state) {
+    state->key = NULL;
+    state->key_code = 0;
+    state->touch.active = 0;
+    state->touch.type = NULL;
+    state->swipe.active = 0;
+    state->swipe.dir = NULL;
+    state->hit = NULL;
+}
+
+void input_clear_hit_zones(InputManager* mgr) {
+    mgr->count = 0;
+}
+
+void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id) {
+    if (mgr->count >= MAX_HIT_ZONES) return;
+    HitZone* z = &mgr->zones[mgr->count++];
+    z->x = x; z->y = y; z->w = w; z->h = h;
+    strncpy(z->id, id, 63);
+    z->id[63] = '\0';
+}
+
+const char* input_test_hit(InputManager* mgr, int x, int y) {
+    for (int i = mgr->count - 1; i >= 0; i--) {
+        HitZone* z = &mgr->zones[i];
+        if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
+            return z->id;
+        }
+    }
+    return NULL;
+}
+
+const char* keycode_to_string(int32_t keycode) {
+    switch (keycode) {
+        case AKEYCODE_A: return "a"; case AKEYCODE_B: return "b";
+        case AKEYCODE_C: return "c"; case AKEYCODE_D: return "d";
+        case AKEYCODE_E: return "e"; case AKEYCODE_F: return "f";
+        case AKEYCODE_G: return "g"; case AKEYCODE_H: return "h";
+        case AKEYCODE_I: return "i"; case AKEYCODE_J: return "j";
+        case AKEYCODE_K: return "k"; case AKEYCODE_L: return "l";
+        case AKEYCODE_M: return "m"; case AKEYCODE_N: return "n";
+        case AKEYCODE_O: return "o"; case AKEYCODE_P: return "p";
+        case AKEYCODE_Q: return "q"; case AKEYCODE_R: return "r";
+        case AKEYCODE_S: return "s"; case AKEYCODE_T: return "t";
+        case AKEYCODE_U: return "u"; case AKEYCODE_V: return "v";
+        case AKEYCODE_W: return "w"; case AKEYCODE_X: return "x";
+        case AKEYCODE_Y: return "y"; case AKEYCODE_Z: return "z";
+        case AKEYCODE_0: return "0"; case AKEYCODE_1: return "1";
+        case AKEYCODE_2: return "2"; case AKEYCODE_3: return "3";
+        case AKEYCODE_4: return "4"; case AKEYCODE_5: return "5";
+        case AKEYCODE_6: return "6"; case AKEYCODE_7: return "7";
+        case AKEYCODE_8: return "8"; case AKEYCODE_9: return "9";
+        case AKEYCODE_SPACE: return " ";
+        case AKEYCODE_ENTER: return "Enter";
+        case AKEYCODE_DEL: return "Backspace";
+        case AKEYCODE_TAB: return "Tab";
+        case AKEYCODE_ESCAPE: return "Escape";
+        case AKEYCODE_DPAD_UP: return "ArrowUp";
+        case AKEYCODE_DPAD_DOWN: return "ArrowDown";
+        case AKEYCODE_DPAD_LEFT: return "ArrowLeft";
+        case AKEYCODE_DPAD_RIGHT: return "ArrowRight";
+        case AKEYCODE_BACK: return "Back";
+        case AKEYCODE_PERIOD: return ".";
+        case AKEYCODE_COMMA: return ",";
+        case AKEYCODE_SEMICOLON: return ";";
+        case AKEYCODE_APOSTROPHE: return "'";
+        case AKEYCODE_SLASH: return "/";
+        case AKEYCODE_MINUS: return "-";
+        case AKEYCODE_EQUALS: return "=";
+        case AKEYCODE_LEFT_BRACKET: return "[";
+        case AKEYCODE_RIGHT_BRACKET: return "]";
+        case AKEYCODE_BACKSLASH: return "\\";
+        case AKEYCODE_AT: return "@";
+        case AKEYCODE_PLUS: return "+";
+        default: return NULL;
+    }
+}
+
+void input_handle_key(InputState* state, int32_t keycode, int32_t action) {
+    if (action != AKEY_EVENT_ACTION_DOWN) return;
+
+    const char* name = keycode_to_string(keycode);
+    state->key = name;
+    state->key_code = keycode;
+
+    if (keycode == AKEYCODE_DEL) {
+        if (state->text_len > 0) {
+            state->text_len--;
+            state->text[state->text_len] = '\0';
+        }
+    } else if (name && strlen(name) == 1 && state->text_len < 1023) {
+        state->text[state->text_len++] = name[0];
+        state->text[state->text_len] = '\0';
+    }
+}
+
+void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y) {
+    int ix = (int)x;
+    int iy = (int)y;
+
+    switch (action) {
+        case AMOTION_EVENT_ACTION_DOWN:
+            mgr->touch_start_x = ix;
+            mgr->touch_start_y = iy;
+            mgr->touch_start_time = now_ms();
+            break;
+
+        case AMOTION_EVENT_ACTION_UP: {
+            int dx = ix - mgr->touch_start_x;
+            int dy = iy - mgr->touch_start_y;
+            int adx = abs(dx);
+            int ady = abs(dy);
+            int64_t duration = now_ms() - mgr->touch_start_time;
+
+            if (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) {
+                state->swipe.active = 1;
+                if (adx > ady) {
+                    state->swipe.dir = dx > 0 ? "right" : "left";
+                } else {
+                    state->swipe.dir = dy > 0 ? "down" : "up";
+                }
+            } else {
+                state->touch.x = ix;
+                state->touch.y = iy;
+                state->touch.active = 1;
+                state->touch.type = (duration > 500) ? "hold" : "tap";
+
+                const char* hit = input_test_hit(mgr, ix, iy);
+                if (hit) {
+                    state->hit = hit;
+                }
+            }
+            break;
+        }
+
+        case AMOTION_EVENT_ACTION_MOVE:
+            break;
+    }
+}
