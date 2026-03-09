@@ -10,9 +10,13 @@ export default {
   },
 
   render(ctx, env) {
-    const W = env.w;
-    const H = env.h;
-    const s = env.state;
+    var W = env.w;
+    var H = env.h;
+    var s = env.state;
+
+    // Spacing system — matches launcher
+    var PAD = 20;
+    var GAP = 8;
 
     // Handle hit zones
     if (env.input.hit === 'start') {
@@ -40,55 +44,56 @@ export default {
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // Use H-relative layout so it adapts to container size
-    // Top row: title + sessions (height ~20)
-    ctx.setFont(14);
-    ctx.fillText('Pomodoro', 12, 4);
-    var sessionText = s.completed + '/' + s.totalSessions;
+    // Section header
+    ctx.setFont(20);
+    ctx.fillText('POMODORO', PAD, GAP);
+    var sessionText = s.completed + ' / ' + s.totalSessions;
+    ctx.setFont(16);
     var stm = ctx.measureText(sessionText);
-    ctx.fillText(sessionText, W - stm.w - 12, 4);
+    ctx.fillText(sessionText, W - stm.w - PAD, GAP + 2);
 
-    // Time display — centered in available space above buttons
-    var btnH = Math.max(44, Math.floor(H * 0.35));
-    var btnY = H - btnH - 10;
-    var timeAreaTop = 22;
-    var timeAreaH = btnY - timeAreaTop - 12;
+    var headerH = 22 + GAP;
+    ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
+
+    // Buttons at bottom
+    var btnH = 44;
+    var btnY = H - btnH - GAP;
+    var btnW = Math.floor((W - PAD * 3) / 2);
+
+    // Time display — centered between header and buttons
+    var timeTop = headerH + 1 + GAP;
+    var timeBottom = btnY - GAP - 6 - GAP; // leave room for progress bar
+    var timeAreaH = timeBottom - timeTop;
 
     var mins = Math.floor(s.remaining / 60);
     var secs = s.remaining % 60;
     var timeStr = (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
 
-    // Pick font size to fit time area
-    var fontSize = Math.min(42, Math.floor(timeAreaH * 0.75));
+    var fontSize = Math.min(38, Math.floor(timeAreaH * 0.8));
     ctx.setFont(fontSize);
     var tm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), timeAreaTop + Math.floor((timeAreaH - fontSize) / 2));
+    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), timeTop + Math.floor((timeAreaH - fontSize) / 2));
 
-    // Progress bar — thin line between time and buttons
-    var barY = btnY - 8;
+    // Progress bar
+    var barY = btnY - GAP - 6;
     var totalSecs = env.params.duration * 60;
     var progress = 1 - s.remaining / totalSecs;
-    var barW = W - 24;
-    ctx.strokeRect(12, barY, barW, 4);
-    if (progress > 0) ctx.fillRect(12, barY, Math.floor(barW * progress), 4);
+    var barW = W - PAD * 2;
+    ctx.strokeRect(PAD, barY, barW, 6);
+    if (progress > 0) ctx.fillRect(PAD, barY, Math.floor(barW * progress), 6);
 
-    // Buttons — large touch targets at bottom
+    // Buttons
     ctx.setFont(18);
-    var gap = 12;
-    var btnW = Math.floor((W - gap * 3) / 2);
-
-    // Start/Pause
-    var startLabel = s.running ? 'Pause' : 'Start';
-    ctx.strokeRect(gap, btnY, btnW, btnH);
+    var startLabel = s.running ? 'PAUSE' : 'START';
+    ctx.strokeRect(PAD, btnY, btnW, btnH);
     var slm = ctx.measureText(startLabel);
-    ctx.fillText(startLabel, gap + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
-    env.hitZone(gap, btnY, btnW, btnH, 'start');
+    ctx.fillText(startLabel, PAD + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    env.hitZone(PAD, btnY, btnW, btnH, 'start');
 
-    // Reset
-    var resetX = gap * 2 + btnW;
+    var resetX = PAD * 2 + btnW;
     ctx.strokeRect(resetX, btnY, btnW, btnH);
-    var rlm = ctx.measureText('Reset');
-    ctx.fillText('Reset', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    var rlm = ctx.measureText('RESET');
+    ctx.fillText('RESET', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
     env.hitZone(resetX, btnY, btnW, btnH, 'reset');
   },
 

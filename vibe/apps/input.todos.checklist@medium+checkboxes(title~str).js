@@ -8,21 +8,26 @@ export default {
   },
 
   render(ctx, env) {
-    const W = env.w;
-    const H = env.h;
-    const items = env.state.items;
-    const title = (env.params && env.params.title) || 'To Do';
+    var W = env.w;
+    var H = env.h;
+    var items = env.state.items;
+    var title = (env.params && env.params.title) || 'To Do';
+
+    // Spacing system — matches launcher
+    var PAD = 20;
+    var GAP = 8;
+    var LINE_H = 32;
+    var CHECK = 16;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // Title bar
+    // Section header
     ctx.setFont(20);
-    ctx.fillText(title, 12, 6);
-    ctx.setAlpha(0.2);
-    ctx.drawLine(0, 28, W, 28);
-    ctx.setAlpha(1);
+    ctx.fillText(title.toUpperCase(), PAD, GAP);
+    var headerH = 24 + GAP;
+    ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
     // Handle keyboard input
     if (env.input.key === 'Enter' && env.state.inputBuf.trim()) {
@@ -36,41 +41,41 @@ export default {
 
     // Handle tap to toggle
     if (env.input.hit) {
-      const idx = parseInt(env.input.hit, 10);
+      var idx = parseInt(env.input.hit, 10);
       if (!isNaN(idx) && idx >= 0 && idx < items.length) {
         items[idx].done = !items[idx].done;
       }
     }
 
-    // Render items
-    ctx.setFont(16);
-    const lineH = 36;
-    const startY = 32;
-    const maxVisible = Math.floor((H - startY - 26) / lineH);
+    // Items
+    ctx.setFont(17);
+    var startY = headerH + 1 + GAP;
+    var inputH = 22 + GAP;
+    var maxVisible = Math.floor((H - startY - inputH) / LINE_H);
 
     for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
-      const item = items[i];
-      const y = startY + i * lineH;
+      var item = items[i];
+      var iy = startY + i * LINE_H;
 
-      env.hitZone(0, y, W, lineH, String(i));
-      ctx.strokeRect(14, y + 8, 18, 18);
+      env.hitZone(0, iy, W, LINE_H, String(i));
+      ctx.strokeRect(PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, CHECK);
       if (item.done) {
-        ctx.drawLine(14, y + 8, 32, y + 26);
-        ctx.drawLine(32, y + 8, 14, y + 26);
+        var cx = PAD;
+        var cy = iy + Math.floor((LINE_H - CHECK) / 2);
+        ctx.drawLine(cx, cy, cx + CHECK, cy + CHECK);
+        ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      if (item.done) ctx.setAlpha(0.4);
-      ctx.fillText(item.text, 40, y + 10);
+      if (item.done) ctx.setAlpha(0.6);
+      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - 17) / 2));
       ctx.setAlpha(1);
     }
 
     // Input area at bottom
-    const inputY = H - 22;
-    ctx.setAlpha(0.2);
-    ctx.drawLine(0, inputY - 4, W, inputY - 4);
-    ctx.setAlpha(1);
-    ctx.setFont(14);
-    ctx.fillText(env.state.inputBuf + '|', 12, inputY);
+    var inputY = H - inputH;
+    ctx.fillRect(PAD, inputY, W - PAD * 2, 1);
+    ctx.setFont(16);
+    ctx.fillText(env.state.inputBuf + '|', PAD, inputY + GAP);
   },
 
   destroy(env) {

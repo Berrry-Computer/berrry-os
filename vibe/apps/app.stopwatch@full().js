@@ -14,9 +14,11 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var PAD = 20;
+    var GAP = 8;
 
-    // Back on Escape
     if (env.input.key === 'Escape') { env.back(); return; }
+    if (env.input.hit === 'back_btn') { env.back(); return; }
 
     // Controls
     if (env.input.hit === 'startstop') {
@@ -29,7 +31,6 @@ export default {
       s.elapsed = 0;
       s.laps = [];
     }
-    // Keyboard shortcuts
     if (env.input.key === 'Enter' || env.input.key === ' ') {
       s.running = !s.running;
       if (s.running) env.timer(100);
@@ -41,7 +42,6 @@ export default {
       s.laps = [];
     }
 
-    // Tick
     if (s.running) {
       s.elapsed += 100;
       env.timer(100);
@@ -55,16 +55,19 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
+    ctx.setAlpha(1);
 
     // Header
+    var y = PAD;
     ctx.setFont(18);
-    ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    if (env.input.hit === 'back_btn') { env.back(); return; }
-
-    var title = 'Stopwatch';
-    var tm = ctx.measureText(title);
-    ctx.fillText(title, Math.floor((W - tm.w) / 2), 28);
+    ctx.fillText('< Back', PAD, y);
+    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    ctx.setFont(22);
+    var ttm = ctx.measureText('STOPWATCH');
+    ctx.fillText('STOPWATCH', Math.floor((W - ttm.w) / 2), y);
+    y += 26 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP * 4;
 
     // Time display
     var totalMs = s.elapsed;
@@ -74,77 +77,77 @@ export default {
     var timeStr = pad2(mins) + ':' + pad2(secs) + '.' + pad2(ms);
 
     ctx.setFont(64);
-    var ttm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - ttm.w) / 2), 180);
+    var tm = ctx.measureText(timeStr);
+    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), y);
+    y += 68 + GAP * 3;
 
     // Buttons
-    var btnY = 240;
     var btnH = 50;
-    var btnW = Math.floor((W - 48) / 2);
-    ctx.setFont(22);
+    var btnW = Math.floor((W - PAD * 3) / 2);
+    ctx.setFont(20);
 
-    // Left button: Lap or Reset
-    var leftLabel = s.running ? 'Lap [L]' : 'Reset [R]';
+    // Left: Lap or Reset
+    var leftLabel = s.running ? 'LAP [L]' : 'RESET [R]';
     var leftId = s.running ? 'lap' : 'reset';
-    ctx.strokeRect(16, btnY, btnW, btnH);
+    ctx.strokeRect(PAD, y, btnW, btnH);
     var llm = ctx.measureText(leftLabel);
-    ctx.fillText(leftLabel, 16 + Math.floor((btnW - llm.w) / 2), btnY + 34);
-    env.hitZone(16, btnY, btnW, btnH, leftId);
+    ctx.fillText(leftLabel, PAD + Math.floor((btnW - llm.w) / 2), y + Math.floor((btnH - 20) / 2));
+    env.hitZone(PAD, y, btnW, btnH, leftId);
 
-    // Right button: Start/Stop
-    var rightLabel = s.running ? 'Stop' : 'Start';
-    var rx = 32 + btnW;
+    // Right: Start/Stop
+    var rightLabel = s.running ? 'STOP' : 'START';
+    var rx = PAD * 2 + btnW;
     if (s.running) {
-      ctx.strokeRect(rx, btnY, btnW, btnH);
+      ctx.strokeRect(rx, y, btnW, btnH);
     } else {
-      ctx.fillRect(rx, btnY, btnW, btnH);
+      ctx.fillRect(rx, y, btnW, btnH);
       ctx.setColor('#FFFFFF');
     }
     var rlm = ctx.measureText(rightLabel);
-    ctx.fillText(rightLabel, rx + Math.floor((btnW - rlm.w) / 2), btnY + 34);
+    ctx.fillText(rightLabel, rx + Math.floor((btnW - rlm.w) / 2), y + Math.floor((btnH - 20) / 2));
     if (!s.running) ctx.setColor('#000000');
-    env.hitZone(rx, btnY, btnW, btnH, 'startstop');
+    env.hitZone(rx, y, btnW, btnH, 'startstop');
+    y += btnH + GAP * 2;
 
-    // Laps list
+    // Laps
     if (s.laps.length > 0) {
       ctx.setColor('#000000');
-      ctx.setAlpha(0.15);
-      ctx.drawLine(16, 310, W - 16, 310);
       ctx.setAlpha(1);
+      ctx.fillRect(PAD, y, W - PAD * 2, 2);
+      y += 2 + GAP * 2;
 
-      ctx.setFont(16);
-      ctx.setAlpha(0.5);
-      ctx.fillText('Laps', 16, 334);
-      ctx.setAlpha(1);
-
-      ctx.clip(0, 344, W, H - 344);
       ctx.setFont(18);
-      var lapY = 344;
+      ctx.fillText('LAPS', PAD, y);
+      y += 22 + GAP;
+      ctx.fillRect(PAD, y, W - PAD * 2, 1);
+      y += 1 + GAP;
+
+      ctx.clip(0, y, W, H - y);
+      ctx.setFont(18);
+      var lapRowH = 44;
       var start = s.lapScrollY;
       for (var i = s.laps.length - 1 - start; i >= 0; i--) {
-        if (lapY > H) break;
+        if (y > H) break;
         var lapNum = 'Lap ' + (i + 1);
         var lapTime = formatMs(s.laps[i]);
-        ctx.fillText(lapNum, 24, lapY + 20);
+        ctx.fillText(lapNum, PAD, y + 18);
         var ltm = ctx.measureText(lapTime);
-        ctx.fillText(lapTime, W - ltm.w - 24, lapY + 20);
+        ctx.fillText(lapTime, W - ltm.w - PAD, y + 18);
 
-        // Delta from previous lap
+        // Delta
         if (i > 0) {
           var delta = s.laps[i] - s.laps[i - 1];
-          ctx.setAlpha(0.4);
-          ctx.setFont(14);
+          ctx.setAlpha(0.6);
+          ctx.setFont(15);
           var deltaStr = '+' + formatMs(delta);
           var dtm = ctx.measureText(deltaStr);
-          ctx.fillText(deltaStr, W - dtm.w - 24, lapY + 38);
+          ctx.fillText(deltaStr, W - dtm.w - PAD, y + 36);
           ctx.setAlpha(1);
           ctx.setFont(18);
         }
 
-        ctx.setAlpha(0.1);
-        ctx.drawLine(24, lapY + 44, W - 24, lapY + 44);
-        ctx.setAlpha(1);
-        lapY += 48;
+        ctx.fillRect(PAD, y + lapRowH - 1, W - PAD * 2, 1);
+        y += lapRowH;
       }
       ctx.unclip();
     }

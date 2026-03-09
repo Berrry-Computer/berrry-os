@@ -12,17 +12,18 @@ export default {
   },
 
   render(ctx, env) {
-    const W = env.w;
-    const H = env.h; // full = 800
-    const s = env.state;
+    var W = env.w;
+    var H = env.h;
+    var s = env.state;
+    var PAD = 20;
+    var GAP = 8;
 
-    // Back navigation
     if (env.input.key === 'Escape') { env.back(); return; }
     if (env.input.hit === 'back_btn') { env.back(); return; }
 
     // Handle button hits
     if (env.input.hit) {
-      const id = env.input.hit;
+      var id = env.input.hit;
       if (id >= '0' && id <= '9') {
         if (s.fresh) { s.display = id; s.fresh = false; }
         else { s.display = s.display === '0' ? id : s.display + id; }
@@ -36,7 +37,7 @@ export default {
         if (s.display !== '0') {
           s.display = s.display.startsWith('-') ? s.display.slice(1) : '-' + s.display;
         }
-      } else if (['+', '-', '*', '/'].includes(id)) {
+      } else if (['+', '-', '*', '/'].indexOf(id) >= 0) {
         if (s.pendingOp && !s.fresh) {
           s.display = String(evaluate(s.pendingVal, parseFloat(s.display), s.pendingOp));
         }
@@ -45,11 +46,11 @@ export default {
         s.fresh = true;
       } else if (id === '=') {
         if (s.pendingOp) {
-          const a = s.pendingVal;
-          const b = parseFloat(s.display);
-          const expr = `${a} ${s.pendingOp} ${b}`;
-          const result = evaluate(a, b, s.pendingOp);
-          s.history.push({ expr, result: String(result) });
+          var a = s.pendingVal;
+          var b = parseFloat(s.display);
+          var expr = a + ' ' + s.pendingOp + ' ' + b;
+          var result = evaluate(a, b, s.pendingOp);
+          s.history.push({ expr: expr, result: String(result) });
           s.display = String(result);
           s.pendingOp = null;
           s.pendingVal = null;
@@ -68,13 +69,13 @@ export default {
       }
     }
 
-    // Also handle keyboard input
+    // Keyboard input
     if (env.input.text) {
-      const ch = env.input.text;
+      var ch = env.input.text;
       if (ch >= '0' && ch <= '9') {
         if (s.fresh) { s.display = ch; s.fresh = false; }
         else { s.display = s.display === '0' ? ch : s.display + ch; }
-      } else if (['+', '-', '*', '/'].includes(ch)) {
+      } else if (['+', '-', '*', '/'].indexOf(ch) >= 0) {
         if (s.pendingOp && !s.fresh) {
           s.display = String(evaluate(s.pendingVal, parseFloat(s.display), s.pendingOp));
         }
@@ -85,12 +86,12 @@ export default {
     }
     if (env.input.key === 'Enter') {
       if (s.pendingOp) {
-        const a = s.pendingVal;
-        const b = parseFloat(s.display);
-        const expr = `${a} ${s.pendingOp} ${b}`;
-        const result = evaluate(a, b, s.pendingOp);
-        s.history.push({ expr, result: String(result) });
-        s.display = String(result);
+        var a2 = s.pendingVal;
+        var b2 = parseFloat(s.display);
+        var expr2 = a2 + ' ' + s.pendingOp + ' ' + b2;
+        var result2 = evaluate(a2, b2, s.pendingOp);
+        s.history.push({ expr: expr2, result: String(result2) });
+        s.display = String(result2);
         s.pendingOp = null;
         s.pendingVal = null;
         s.fresh = true;
@@ -101,62 +102,69 @@ export default {
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // Header with back
+    // Header
+    var y = PAD;
     ctx.setFont(18);
-    ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    const titleStr = 'Calculator';
-    const titm = ctx.measureText(titleStr);
-    ctx.fillText(titleStr, Math.floor((W - titm.w) / 2), 28);
+    ctx.fillText('< Back', PAD, y);
+    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    ctx.setFont(22);
+    var ttm = ctx.measureText('CALCULATOR');
+    ctx.fillText('CALCULATOR', Math.floor((W - ttm.w) / 2), y);
+    y += 26 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP;
 
     // History area
-    ctx.setFont(14);
-    ctx.clip(0, 40, W, 160);
-    const histStart = s.scrollY;
-    for (let i = histStart; i < Math.min(s.history.length, histStart + 6); i++) {
-      const hy = 10 + (i - histStart) * 28;
-      ctx.setAlpha(0.5);
-      ctx.fillText(s.history[i].expr + ' =', 16, hy + 12);
+    var histH = 140;
+    ctx.setFont(15);
+    ctx.clip(0, y, W, histH);
+    var histStart = s.scrollY;
+    for (var i = histStart; i < Math.min(s.history.length, histStart + 5); i++) {
+      var hy = y + (i - histStart) * 28;
+      ctx.setAlpha(0.6);
+      ctx.fillText(s.history[i].expr + ' =', PAD, hy + 16);
       ctx.setAlpha(1);
-      const rm = ctx.measureText(s.history[i].result);
-      ctx.fillText(s.history[i].result, W - rm.w - 16, hy + 12);
+      var rm = ctx.measureText(s.history[i].result);
+      ctx.fillText(s.history[i].result, W - rm.w - PAD, hy + 16);
     }
     if (s.history.length === 0) {
-      ctx.setAlpha(0.3);
-      ctx.fillText('History empty', 16, 24);
+      ctx.setAlpha(0.6);
+      ctx.fillText('History empty', PAD, y + 20);
       ctx.setAlpha(1);
     }
     ctx.unclip();
+    y += histH;
 
-    // History scroll buttons
+    // History scroll
     if (s.history.length > 3) {
       ctx.setFont(16);
-      ctx.fillText('\u25B2', W - 24, 50);
-      env.hitZone(W - 48, 36, 48, 48, 'hist_up');
-      ctx.fillText('\u25BC', W - 24, 190);
-      env.hitZone(W - 48, 172, 48, 48, 'hist_down');
+      ctx.fillText('^', W - PAD - 8, y - histH + 16);
+      env.hitZone(W - PAD * 3, y - histH, PAD * 3, PAD * 2, 'hist_up');
+      ctx.fillText('v', W - PAD - 8, y - 8);
+      env.hitZone(W - PAD * 3, y - PAD * 2, PAD * 3, PAD * 2, 'hist_down');
     }
 
-    ctx.drawLine(0, 200, W, 200);
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP;
 
     // Display area
-    const dispY = 205;
-    // Pending operation indicator
     if (s.pendingOp) {
-      ctx.setFont(20);
-      ctx.setAlpha(0.4);
-      ctx.fillText(`${s.pendingVal} ${s.pendingOp}`, 16, dispY + 20);
+      ctx.setFont(18);
+      ctx.setAlpha(0.6);
+      ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + 18);
       ctx.setAlpha(1);
     }
 
     ctx.setFont(48);
-    const dm = ctx.measureText(s.display);
-    ctx.fillText(s.display, W - dm.w - 16, dispY + 64);
+    var dm = ctx.measureText(s.display);
+    ctx.fillText(s.display, W - dm.w - PAD, y + 60);
+    y += 72 + GAP;
 
-    ctx.drawLine(0, 285, W, 285);
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2;
 
     // Button grid
-    const buttons = [
+    var buttons = [
       ['C',  'CE', '%',  '/'],
       ['7',  '8',  '9',  '*'],
       ['4',  '5',  '6',  '-'],
@@ -165,32 +173,29 @@ export default {
       ['sqrt', null, null, null],
     ];
 
-    const gridY = 295;
-    const cols = 4;
-    const rows = buttons.length;
-    const btnW = Math.floor((W - 20) / cols);
-    const btnH = Math.floor((H - gridY - 10) / rows);
+    var cols = 4;
+    var rows = buttons.length;
+    var btnW = Math.floor((W - PAD * 2) / cols);
+    var btnH = Math.floor((H - y - GAP) / rows);
 
     ctx.setFont(24);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const label = buttons[r][c];
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var label = buttons[r][c];
         if (!label) continue;
-        const bx = 10 + c * btnW;
-        const by = gridY + r * btnH;
+        var bx = PAD + c * btnW;
+        var by = y + r * btnH;
 
-        // Highlight operator buttons
-        ctx.strokeRect(bx + 2, by + 2, btnW - 4, btnH - 4);
-
-        if (['+', '-', '*', '/', '='].includes(label)) {
+        if (['+', '-', '*', '/', '='].indexOf(label) >= 0) {
           ctx.fillRect(bx + 2, by + 2, btnW - 4, btnH - 4);
           ctx.setColor('#FFFFFF');
-          const lm = ctx.measureText(label);
+          var lm = ctx.measureText(label);
           ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH + lm.h) / 2));
           ctx.setColor('#000000');
         } else {
-          const lm = ctx.measureText(label);
-          ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH + lm.h) / 2));
+          ctx.strokeRect(bx + 2, by + 2, btnW - 4, btnH - 4);
+          var lm2 = ctx.measureText(label);
+          ctx.fillText(label, bx + Math.floor((btnW - lm2.w) / 2), by + Math.floor((btnH + lm2.h) / 2));
         }
 
         env.hitZone(bx + 2, by + 2, btnW - 4, btnH - 4, label);

@@ -26,29 +26,35 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var PAD = 20;
+    var GAP = 8;
 
     if (env.input.key === 'Escape') { env.back(); return; }
     if (env.input.hit === 'back_btn') { env.back(); return; }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
+    ctx.setAlpha(1);
 
     // Header
+    var y = PAD;
     ctx.setFont(18);
-    ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    var title = 'Weather';
-    var ttm = ctx.measureText(title);
-    ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);
+    ctx.fillText('< Back', PAD, y);
+    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    ctx.setFont(22);
+    var ttm = ctx.measureText('WEATHER');
+    ctx.fillText('WEATHER', Math.floor((W - ttm.w) / 2), y);
+    y += 26 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP;
 
     // City
     ctx.setFont(16);
-    ctx.setAlpha(0.5);
     var cm = ctx.measureText(s.city);
-    ctx.fillText(s.city, Math.floor((W - cm.w) / 2), 56);
-    ctx.setAlpha(1);
+    ctx.fillText(s.city, Math.floor((W - cm.w) / 2), y);
+    y += 20 + GAP;
 
-    // Big weather icon (ASCII art style)
+    // Weather icon
     var iconMap = {
       'Sunny': '( )',
       'Cloudy': '(~~)',
@@ -59,24 +65,24 @@ export default {
     ctx.setFont(36);
     var icon = iconMap[s.condition] || '?';
     var icm = ctx.measureText(icon);
-    ctx.fillText(icon, Math.floor((W - icm.w) / 2), 110);
+    ctx.fillText(icon, Math.floor((W - icm.w) / 2), y);
+    y += 40 + GAP * 2;
 
-    // Current temp
+    // Current temp — big and bold
     ctx.setFont(64);
     var tempStr = s.tempF + 'F';
     var tm = ctx.measureText(tempStr);
-    ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), 190);
+    ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), y);
+    y += 68 + GAP;
 
     // Condition
-    ctx.setFont(18);
+    ctx.setFont(20);
     var condm = ctx.measureText(s.condition);
-    ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), 230);
+    ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), y);
+    y += 24 + GAP * 2;
 
     // Details row
-    var detY = 256;
-    ctx.setFont(14);
-    ctx.setAlpha(0.5);
-
+    ctx.setFont(16);
     var details = [
       'Humidity: ' + s.humidity + '%',
       'Wind: ' + s.wind + ' mph',
@@ -84,61 +90,58 @@ export default {
     var detW = Math.floor(W / details.length);
     for (var i = 0; i < details.length; i++) {
       var dm = ctx.measureText(details[i]);
-      ctx.fillText(details[i], Math.floor(detW * i + (detW - dm.w) / 2), detY);
+      ctx.fillText(details[i], Math.floor(detW * i + (detW - dm.w) / 2), y);
     }
-    ctx.setAlpha(1);
+    y += 20 + GAP * 2;
 
-    // Divider
-    ctx.setAlpha(0.15);
-    ctx.drawLine(16, 282, W - 16, 282);
-    ctx.setAlpha(1);
+    // Thick rule
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP * 2;
 
-    // 7-day forecast
-    ctx.setFont(16);
-    ctx.setAlpha(0.5);
-    ctx.fillText('7-Day Forecast', 16, 304);
-    ctx.setAlpha(1);
+    // 7-Day Forecast header
+    ctx.setFont(20);
+    ctx.fillText('7-DAY FORECAST', PAD, y);
+    y += 24 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 1);
+    y += 1 + GAP;
 
-    var forecastY = 316;
-    var rowH = 56;
+    // Forecast rows
+    var rowH = 48;
     for (var i = 0; i < s.forecast.length; i++) {
       var f = s.forecast[i];
-      var y = forecastY + i * rowH;
-      if (y > H - 10) break;
+      var ry = y + i * rowH;
+      if (ry + rowH > H - GAP) break;
 
       ctx.setFont(18);
-      ctx.fillText(f.day, 24, y + 24);
+      ctx.fillText(f.day, PAD, ry + 20);
 
-      // Condition
-      ctx.setFont(14);
-      ctx.setAlpha(0.5);
-      ctx.fillText(f.cond, 80, y + 24);
+      ctx.setFont(15);
+      ctx.setAlpha(0.7);
+      ctx.fillText(f.cond, PAD + 60, ry + 20);
       ctx.setAlpha(1);
 
-      // Hi/Lo bar
+      // Temperature bar
       var barX = 200;
       var barW = W - barX - 100;
       var minT = 45;
       var maxT = 80;
       var loX = barX + Math.floor(barW * (f.lo - minT) / (maxT - minT));
       var hiX = barX + Math.floor(barW * (f.hi - minT) / (maxT - minT));
-      ctx.setAlpha(0.2);
-      ctx.fillRect(barX, y + 16, barW, 8);
+      ctx.setAlpha(0.7);
+      ctx.fillRect(barX, ry + 14, barW, GAP);
       ctx.setAlpha(1);
-      ctx.fillRect(loX, y + 16, hiX - loX, 8);
+      ctx.fillRect(loX, ry + 14, hiX - loX, GAP);
 
       // Temps
       ctx.setFont(16);
-      ctx.fillText(f.lo + '', W - 80, y + 24);
-      ctx.setAlpha(0.5);
-      ctx.fillText('/', W - 56, y + 24);
+      ctx.fillText(f.lo + '', W - 80, ry + 20);
+      ctx.setAlpha(0.6);
+      ctx.fillText('/', W - 56, ry + 20);
       ctx.setAlpha(1);
-      ctx.fillText(f.hi + '', W - 46, y + 24);
+      ctx.fillText(f.hi + '', W - 46, ry + 20);
 
       if (i < s.forecast.length - 1) {
-        ctx.setAlpha(0.08);
-        ctx.drawLine(24, y + rowH - 1, W - 24, y + rowH - 1);
-        ctx.setAlpha(1);
+        ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
       }
     }
   },

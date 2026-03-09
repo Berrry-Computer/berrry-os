@@ -19,20 +19,27 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var PAD = 20;
+    var GAP = 8;
 
     if (env.input.key === 'Escape') { env.back(); return; }
     if (env.input.hit === 'back_btn') { env.back(); return; }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
+    ctx.setAlpha(1);
 
     // Header
+    var y = PAD;
     ctx.setFont(18);
-    ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    var title = 'Settings';
-    var ttm = ctx.measureText(title);
-    ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);
+    ctx.fillText('< Back', PAD, y);
+    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    ctx.setFont(22);
+    var ttm = ctx.measureText('SETTINGS');
+    ctx.fillText('SETTINGS', Math.floor((W - ttm.w) / 2), y);
+    y += 26 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP * 2;
 
     // Settings items
     var items = [
@@ -42,85 +49,77 @@ export default {
       { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
     ];
 
-    var itemY = 60;
-    var rowH = 80;
+    var rowH = 72;
 
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
-      var y = itemY + i * rowH;
+      var ry = y + i * rowH;
       var val = s.settings[item.key];
 
       // Label
       ctx.setFont(18);
-      ctx.fillText(item.label, 24, y + 26);
+      ctx.fillText(item.label, PAD, ry + 20);
 
       // Current value
-      ctx.setFont(14);
-      ctx.setAlpha(0.5);
-      ctx.fillText(val, 24, y + 46);
+      ctx.setFont(15);
+      ctx.setAlpha(0.7);
+      ctx.fillText(val, PAD, ry + 40);
       ctx.setAlpha(1);
 
-      // Option pills
-      var pillX = W - 16;
+      // Option pills — right aligned
+      var pillX = W - PAD;
       for (var j = item.options.length - 1; j >= 0; j--) {
         var opt = item.options[j];
-        ctx.setFont(14);
+        ctx.setFont(15);
         var om = ctx.measureText(opt);
-        var pw = om.w + 24;
-        var ph = 36;
-        pillX -= pw + 8;
+        var pw = om.w + PAD;
+        var ph = 32;
+        pillX -= pw + GAP;
 
         if (opt === val) {
-          ctx.fillRect(pillX, y + 18, pw, ph);
+          ctx.fillRect(pillX, ry + 12, pw, ph);
           ctx.setColor('#FFFFFF');
-          ctx.fillText(opt, pillX + 12, y + 28);
+          ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 22);
           ctx.setColor('#000000');
         } else {
-          ctx.strokeRect(pillX, y + 18, pw, ph);
-          ctx.fillText(opt, pillX + 12, y + 28);
+          ctx.strokeRect(pillX, ry + 12, pw, ph);
+          ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 22);
         }
-        env.hitZone(pillX, y + 14, pw, ph + 8, 'set:' + item.key + ':' + opt);
+        env.hitZone(pillX, ry + 8, pw, ph + GAP, 'set:' + item.key + ':' + opt);
       }
 
-      // Divider
+      // Row separator
       if (i < items.length - 1) {
-        ctx.setAlpha(0.1);
-        ctx.drawLine(24, y + rowH - 1, W - 24, y + rowH - 1);
-        ctx.setAlpha(1);
+        ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
       }
     }
 
     // Handle setting changes
-    if (env.input.hit && env.input.hit.startsWith('set:')) {
+    if (env.input.hit && env.input.hit.indexOf('set:') === 0) {
       var parts = env.input.hit.split(':');
       s.settings[parts[1]] = parts[2];
     }
 
-    // System info section
-    var infoY = itemY + items.length * rowH + 20;
-    ctx.setAlpha(0.15);
-    ctx.drawLine(16, infoY, W - 16, infoY);
-    ctx.setAlpha(1);
-    infoY += 20;
+    // About section
+    var infoY = y + items.length * rowH + GAP * 2;
+    ctx.fillRect(PAD, infoY, W - PAD * 2, 2);
+    infoY += 2 + GAP * 2;
+
+    ctx.setFont(18);
+    ctx.fillText('ABOUT', PAD, infoY);
+    infoY += 22 + GAP;
+    ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
+    infoY += 1 + GAP * 2;
 
     ctx.setFont(16);
-    ctx.setAlpha(0.5);
-    ctx.fillText('About', 24, infoY);
-    ctx.setAlpha(1);
-    infoY += 30;
-
-    ctx.setFont(14);
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',
       'Battery: ' + (env.battery != null ? env.battery + '%' : 'N/A'),
-      'Widgets loaded: ' + (env.widgetCount || '?'),
     ];
     for (var i = 0; i < infoLines.length; i++) {
-      ctx.setAlpha(0.6);
-      ctx.fillText(infoLines[i], 24, infoY + i * 24);
+      ctx.fillText(infoLines[i], PAD, infoY + i * (20 + GAP));
     }
-    ctx.setAlpha(1);
   },
 
   destroy(env) {

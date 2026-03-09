@@ -7,31 +7,29 @@ export default {
   },
 
   render(ctx, env) {
-    const W = env.w;
-    const H = env.h;
+    var W = env.w;
+    var H = env.h;
 
     ctx.clear('#FFFFFF');
 
-    const now = env.system.time;
-    const hours = now.getHours();
-    const minutes = now.getMinutes();
+    var now = env.system.time;
+    var hours = now.getHours();
+    var minutes = now.getMinutes();
 
-    let display;
+    var display;
     if (env.params.format === '12h') {
-      const h = hours % 12 || 12;
-      const ampm = hours < 12 ? 'AM' : 'PM';
-      display = h + ':' + String(minutes).padStart(2, '0') + ' ' + ampm;
+      var h = hours % 12 || 12;
+      var ampm = hours < 12 ? 'AM' : 'PM';
+      display = h + ':' + (minutes < 10 ? '0' : '') + minutes + ' ' + ampm;
     } else {
-      display = String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0');
+      display = (hours < 10 ? '0' : '') + hours + ':' + (minutes < 10 ? '0' : '') + minutes;
     }
 
     ctx.setColor('#000000');
     ctx.setAlpha(1);
     ctx.setFont(42);
-    const m = ctx.measureText(display);
-    const x = Math.floor((W - m.w) / 2);
-    const y = Math.floor((H - m.h) / 2);
-    ctx.fillText(display, x, y);
+    var m = ctx.measureText(display);
+    ctx.fillText(display, Math.floor((W - m.w) / 2), Math.floor((H - m.h) / 2));
   },
 
   destroy(env) {

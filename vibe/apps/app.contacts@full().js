@@ -16,7 +16,7 @@ export default {
     if (s.selected == null) s.selected = -1;
     if (s.scrollY == null) s.scrollY = 0;
     if (!s.searchBuf) s.searchBuf = '';
-    if (s.mode == null) s.mode = 'list'; // list, detail, add
+    if (s.mode == null) s.mode = 'list';
     if (!s.addBuf) s.addBuf = { name: '', phone: '', email: '', field: 0 };
   },
 
@@ -24,6 +24,8 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var PAD = 20;
+    var GAP = 8;
 
     if (env.input.key === 'Escape') {
       if (s.mode === 'detail' || s.mode === 'add') { s.mode = 'list'; s.selected = -1; return; }
@@ -36,22 +38,27 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
+    ctx.setAlpha(1);
 
     // Header
+    var y = PAD;
     ctx.setFont(18);
     var backLabel = (s.mode !== 'list') ? '< Back' : '< Home';
-    ctx.fillText(backLabel, 12, 28);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    var title = 'Contacts';
-    var ttm = ctx.measureText(title);
-    ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);
+    ctx.fillText(backLabel, PAD, y);
+    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    ctx.setFont(22);
+    var ttm = ctx.measureText('CONTACTS');
+    ctx.fillText('CONTACTS', Math.floor((W - ttm.w) / 2), y);
+    y += 26 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 2);
+    y += 2 + GAP;
 
     if (s.mode === 'list') {
-      renderList(ctx, env, s, W, H);
+      renderList(ctx, env, s, W, H, y, PAD, GAP);
     } else if (s.mode === 'detail') {
-      renderDetail(ctx, env, s, W, H);
+      renderDetail(ctx, env, s, W, H, y, PAD, GAP);
     } else if (s.mode === 'add') {
-      renderAdd(ctx, env, s, W, H);
+      renderAdd(ctx, env, s, W, H, y, PAD, GAP);
     }
   },
 
@@ -60,7 +67,7 @@ export default {
   }
 };
 
-function renderList(ctx, env, s, W, H) {
+function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   // Search bar
   if (env.input.key === 'Backspace' && s.mode === 'list') {
     s.searchBuf = s.searchBuf.slice(0, -1);
@@ -68,28 +75,25 @@ function renderList(ctx, env, s, W, H) {
     s.searchBuf += env.input.text;
   }
 
-  var barY = 48;
   ctx.setFont(16);
-  ctx.setAlpha(0.15);
-  ctx.fillRect(16, barY, W - 32, 30);
-  ctx.setAlpha(1);
-  ctx.setColor('#000000');
+  ctx.strokeRect(PAD, y, W - PAD * 2, 32);
   var searchDisplay = s.searchBuf || 'Search...';
-  if (!s.searchBuf) ctx.setAlpha(0.35);
-  ctx.fillText(searchDisplay, 24, barY + 20);
+  if (!s.searchBuf) ctx.setAlpha(0.6);
+  ctx.fillText(searchDisplay, PAD + GAP, y + 22);
   ctx.setAlpha(1);
 
   // Add button
   ctx.setFont(20);
-  ctx.fillText('+', W - 30, barY + 20);
-  env.hitZone(W - 48, barY - 4, 48, 48, 'add_new');
+  ctx.fillText('+', W - PAD - 16, y + 22);
+  env.hitZone(W - PAD * 3, y - GAP, PAD * 3, 32 + GAP * 2, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
     return;
   }
+  y += 32 + GAP;
 
-  // Filter contacts
+  // Filter + sort
   var query = s.searchBuf.toLowerCase();
   var filtered = [];
   for (var i = 0; i < s.contacts.length; i++) {
@@ -97,46 +101,42 @@ function renderList(ctx, env, s, W, H) {
       filtered.push({ idx: i, c: s.contacts[i] });
     }
   }
-
-  // Sort alphabetically
   filtered.sort(function(a, b) { return a.c.name < b.c.name ? -1 : 1; });
 
   // Contact list
-  ctx.clip(0, 90, W, H - 90);
-  var rowH = 60;
-  var listY = 90 - s.scrollY;
+  var rowH = 56;
+  ctx.clip(0, y, W, H - y);
 
   for (var i = 0; i < filtered.length; i++) {
     var c = filtered[i].c;
-    var y = listY + i * rowH;
-    if (y + rowH < 90 || y > H) continue;
+    var ry = y + i * rowH - s.scrollY;
+    if (ry + rowH < y || ry > H) continue;
 
-    // Avatar circle
+    // Avatar box
     ctx.setFont(20);
-    ctx.strokeRect(20, y + 8, 40, 40);
+    ctx.strokeRect(PAD, ry + GAP, 40, 40);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
-    ctx.fillText(initial, 40 - Math.floor(im.w / 2), y + 36);
+    ctx.fillText(initial, PAD + 20 - Math.floor(im.w / 2), ry + GAP + 28);
 
     // Name and phone
+    var textX = PAD + 40 + GAP * 2;
     ctx.setFont(18);
-    ctx.fillText(c.name, 72, y + 26);
-    ctx.setFont(14);
-    ctx.setAlpha(0.5);
-    ctx.fillText(c.phone, 72, y + 44);
+    ctx.fillText(c.name, textX, ry + 22);
+    ctx.setFont(15);
+    ctx.setAlpha(0.7);
+    ctx.fillText(c.phone, textX, ry + 40);
     ctx.setAlpha(1);
 
-    // Separator
-    ctx.setAlpha(0.1);
-    ctx.drawLine(72, y + rowH - 1, W - 16, y + rowH - 1);
-    ctx.setAlpha(1);
+    // Row separator
+    ctx.fillRect(textX, ry + rowH - 1, W - textX - PAD, 1);
 
-    env.hitZone(0, y, W, rowH, 'contact:' + filtered[i].idx);
+    env.hitZone(0, ry, W, rowH, 'contact:' + filtered[i].idx);
   }
   ctx.unclip();
 
   // Handle contact tap
-  if (env.input.hit && env.input.hit.startsWith('contact:')) {
+  if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
     s.selected = parseInt(env.input.hit.slice(8));
     s.mode = 'detail';
   }
@@ -150,56 +150,64 @@ function renderList(ctx, env, s, W, H) {
   // Empty state
   if (filtered.length === 0) {
     ctx.setFont(16);
-    ctx.setAlpha(0.4);
-    ctx.fillText('No contacts found', Math.floor(W / 2) - 60, 160);
+    ctx.setAlpha(0.6);
+    var msg = 'No contacts found';
+    var mm = ctx.measureText(msg);
+    ctx.fillText(msg, Math.floor((W - mm.w) / 2), y + 60);
     ctx.setAlpha(1);
   }
 }
 
-function renderDetail(ctx, env, s, W, H) {
+function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   var c = s.contacts[s.selected];
   if (!c) { s.mode = 'list'; return; }
 
+  y += GAP * 2;
+
   // Large avatar
-  var avY = 80;
-  ctx.strokeRect(Math.floor(W / 2) - 40, avY, 80, 80);
+  var avSize = 80;
+  var avX = Math.floor(W / 2) - Math.floor(avSize / 2);
+  ctx.strokeRect(avX, y, avSize, avSize);
   ctx.setFont(40);
   var im = ctx.measureText(c.name.charAt(0));
-  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.w / 2), avY + 56);
+  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.w / 2), y + 56);
+  y += avSize + GAP * 2;
 
   // Name
   ctx.setFont(28);
   var nm = ctx.measureText(c.name);
-  ctx.fillText(c.name, Math.floor((W - nm.w) / 2), avY + 110);
+  ctx.fillText(c.name, Math.floor((W - nm.w) / 2), y);
+  y += 32 + GAP * 3;
 
-  // Info fields
-  var fieldY = avY + 150;
-  ctx.setFont(14);
-  ctx.setAlpha(0.5);
-  ctx.fillText('PHONE', 24, fieldY);
+  // Fields
+  ctx.setFont(15);
+  ctx.setAlpha(0.7);
+  ctx.fillText('PHONE', PAD, y);
   ctx.setAlpha(1);
+  y += 18 + GAP;
   ctx.setFont(20);
-  ctx.fillText(c.phone, 24, fieldY + 24);
+  ctx.fillText(c.phone, PAD, y);
+  y += 24 + GAP * 2;
 
   if (c.email) {
-    fieldY += 60;
-    ctx.setFont(14);
-    ctx.setAlpha(0.5);
-    ctx.fillText('EMAIL', 24, fieldY);
+    ctx.setFont(15);
+    ctx.setAlpha(0.7);
+    ctx.fillText('EMAIL', PAD, y);
     ctx.setAlpha(1);
+    y += 18 + GAP;
     ctx.setFont(20);
-    ctx.fillText(c.email, 24, fieldY + 24);
+    ctx.fillText(c.email, PAD, y);
+    y += 24 + GAP * 2;
   }
 
-  // Delete button
-  var delY = H - 60;
+  // Delete
+  var delY = H - PAD * 3;
   ctx.setFont(16);
-  ctx.setAlpha(0.5);
-  var delLabel = 'Delete Contact';
+  var delLabel = 'DELETE CONTACT';
   var dm = ctx.measureText(delLabel);
-  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY);
-  ctx.setAlpha(1);
-  env.hitZone(Math.floor(W / 2) - 80, delY - 20, 160, 48, 'delete');
+  ctx.strokeRect(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36);
+  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + 24);
+  env.hitZone(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36, 'delete');
 
   if (env.input.hit === 'delete') {
     s.contacts.splice(s.selected, 1);
@@ -208,7 +216,7 @@ function renderDetail(ctx, env, s, W, H) {
   }
 }
 
-function renderAdd(ctx, env, s, W, H) {
+function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   var fields = ['Name', 'Phone', 'Email'];
   var keys = ['name', 'phone', 'email'];
   var buf = s.addBuf;
@@ -227,51 +235,60 @@ function renderAdd(ctx, env, s, W, H) {
     buf[keys[buf.field]] += env.input.text;
   }
 
+  y += GAP;
   ctx.setFont(22);
-  ctx.fillText('New Contact', Math.floor(W / 2) - 60, 70);
+  var ntm = ctx.measureText('NEW CONTACT');
+  ctx.fillText('NEW CONTACT', Math.floor((W - ntm.w) / 2), y);
+  y += 26 + GAP * 2;
 
-  var fieldY = 100;
+  var fieldH = 64;
   for (var i = 0; i < fields.length; i++) {
-    var y = fieldY + i * 70;
-    ctx.setFont(14);
-    ctx.setAlpha(0.5);
-    ctx.fillText(fields[i].toUpperCase(), 24, y + 10);
+    var fy = y + i * fieldH;
+    ctx.setFont(15);
+    ctx.setAlpha(0.7);
+    ctx.fillText(fields[i].toUpperCase(), PAD, fy);
     ctx.setAlpha(1);
 
-    // Input box
     var active = buf.field === i;
+    var boxY = fy + 18;
+    var boxH = 36;
     if (active) {
-      ctx.fillRect(20, y + 16, W - 40, 36);
+      ctx.fillRect(PAD, boxY, W - PAD * 2, boxH);
       ctx.setColor('#FFFFFF');
     } else {
-      ctx.strokeRect(20, y + 16, W - 40, 36);
+      ctx.strokeRect(PAD, boxY, W - PAD * 2, boxH);
     }
     ctx.setFont(18);
     var val = buf[keys[i]] || '';
-    ctx.fillText(val || (active ? '_' : ''), 28, y + 40);
+    ctx.fillText(val || (active ? '_' : ''), PAD + GAP, boxY + 24);
     if (active) ctx.setColor('#000000');
 
-    env.hitZone(20, y + 16, W - 40, 36, 'field:' + i);
+    env.hitZone(PAD, boxY, W - PAD * 2, boxH, 'field:' + i);
   }
 
   // Field selection by tap
-  if (env.input.hit && env.input.hit.startsWith('field:')) {
+  if (env.input.hit && env.input.hit.indexOf('field:') === 0) {
     buf.field = parseInt(env.input.hit.slice(6));
   }
 
   // Save button
-  var saveY = fieldY + 230;
-  ctx.setFont(20);
+  var saveY = y + fields.length * fieldH + GAP * 2;
+  var saveW = 120;
+  var saveH = 40;
+  var saveX = Math.floor((W - saveW) / 2);
+  ctx.setFont(18);
   if (buf.name.trim()) {
-    ctx.fillRect(Math.floor(W / 2) - 60, saveY, 120, 40);
+    ctx.fillRect(saveX, saveY, saveW, saveH);
     ctx.setColor('#FFFFFF');
-    ctx.fillText('Save', Math.floor(W / 2) - 20, saveY + 28);
+    var sm = ctx.measureText('SAVE');
+    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm.w) / 2), saveY + 26);
     ctx.setColor('#000000');
-    env.hitZone(Math.floor(W / 2) - 60, saveY, 120, 40, 'save');
+    env.hitZone(saveX, saveY, saveW, saveH, 'save');
   } else {
-    ctx.setAlpha(0.3);
-    ctx.strokeRect(Math.floor(W / 2) - 60, saveY, 120, 40);
-    ctx.fillText('Save', Math.floor(W / 2) - 20, saveY + 28);
+    ctx.setAlpha(0.6);
+    ctx.strokeRect(saveX, saveY, saveW, saveH);
+    var sm2 = ctx.measureText('SAVE');
+    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm2.w) / 2), saveY + 26);
     ctx.setAlpha(1);
   }
   if (env.input.hit === 'save' && buf.name.trim()) {
