@@ -10,6 +10,7 @@ export default {
         { spec: 'input.notes.editor@full+markdown+autosave(title~str)', icon: 'N', label: 'Notes' },
         { spec: 'interactive.calculator@full+history+scientific()', icon: '#', label: 'Calc' },
         { spec: 'app.stopwatch@full()', icon: 'T', label: 'Timer' },
+        { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', icon: 'P', label: 'Pomodoro' },
         { spec: 'app.contacts@full()', icon: '@', label: 'Contacts' },
         { spec: 'app.weather@full()', icon: '~', label: 'Weather' },
         { spec: 'app.settings@full()', icon: '*', label: 'Settings' },
@@ -83,20 +84,10 @@ export default {
 
     // ---- TODOS ----
     var todosY = y;
-    var pomH = 150;
-    var pomY = H - pomH;
-    var todosH = Math.min(160, Math.floor((pomY - todosY - SECTION * 3) * 0.4));
+    var todosH = Math.min(220, Math.floor((H - todosY - SECTION * 3) * 0.35));
 
     env.render('input.todos.checklist@medium+checkboxes(title~str)', {
       x: 0, y: todosY, w: W, h: todosH, params: { title: 'Today' }
-    });
-
-    // Double rule below todos (drawn after child clears)
-    // We'll draw all rules after children
-
-    // ---- POMODORO ----
-    env.render('interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', {
-      x: 0, y: pomY, w: W, h: pomH, params: { duration: 25, sessions: 4 }
     });
 
     // ---- APPS SECTION (drawn after children) ----
@@ -130,7 +121,7 @@ export default {
       var iconX = PAD + col * gap;
       var cy = y + row * cellH;
 
-      if (cy + cellH > pomY - SECTION) continue;
+      if (cy + cellH > H - SECTION) continue;
 
       var iconCx = iconX + Math.floor(iconSize / 2);
       var iconCy = cy + Math.floor(iconSize / 2);
@@ -156,9 +147,6 @@ export default {
       env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
     }
 
-    // Double rule above pomodoro
-    ctx.fillRect(PAD, pomY - RULE_GAP - 2, W - PAD * 2, 2);
-    ctx.fillRect(PAD, pomY - 1, W - PAD * 2, 1);
   },
 
   destroy(env) {

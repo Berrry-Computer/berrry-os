@@ -16,6 +16,8 @@ export default {
     var H = env.h;
     var s = env.state;
 
+    if (handleBack(env)) return;
+
     // Handle hit zones
     if (env.input.hit === 'start') {
       s.running = !s.running;
@@ -41,16 +43,12 @@ export default {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Section header
-    ctx.setFont(FONT.section);
-    var pomM = ctx.measureText('POMODORO');
-    ctx.fillText('POMODORO', PAD, GAP);
-    var sessionText = s.completed + ' / ' + s.totalSessions;
-    ctx.setFont(FONT.small);
-    rightText(ctx, sessionText, GAP + 2, W);
+    var y = drawHeader(ctx, env, 'POMODORO');
 
-    var headerH = pomM.h + GAP;
-    ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
+    // Session counter
+    ctx.setFont(FONT.small);
+    var sessionText = s.completed + ' / ' + s.totalSessions;
+    rightText(ctx, sessionText, PAD, W);
 
     // Buttons at bottom
     var btnH = 50;
@@ -58,7 +56,7 @@ export default {
     var btnW = Math.floor((W - PAD * 3) / 2);
 
     // Time display — centered between header and buttons
-    var timeTop = headerH + 1 + GAP;
+    var timeTop = y;
     var timeBottom = btnY - GAP - 6 - GAP;
     var timeAreaH = timeBottom - timeTop;
 

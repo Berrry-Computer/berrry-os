@@ -3,13 +3,14 @@ export default {
   params: { title: 'To Do' },
 
   init(env) {
-    initState(env, { items: [], inputBuf: '' });
+    initState(env, { items: [], inputBuf: '', scrollY: 0 });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var items = env.state.items;
+    var s = env.state;
     var title = (env.params && env.params.title) || 'To Do';
 
     // Derive line height and checkbox size from font metrics
@@ -28,14 +29,21 @@ export default {
     var headerH = titleM.h + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
+    // Item count in header
+    if (items.length > 0) {
+      ctx.setFont(FONT.label);
+      rightText(ctx, items.length + '', GAP, W);
+    }
+
     // Handle keyboard input
-    if (env.input.key === 'Enter' && env.state.inputBuf.trim()) {
-      items.push({ text: env.state.inputBuf.trim(), done: false });
-      env.state.inputBuf = '';
+    if (env.input.key === 'Enter' && s.inputBuf.trim()) {
+      items.push({ text: s.inputBuf.trim(), done: false });
+      s.inputBuf = '';
+      s.scrollY = items.length; // will be clamped below
     } else if (env.input.key === 'Backspace') {
-      env.state.inputBuf = env.state.inputBuf.slice(0, -1);
+      s.inputBuf = s.inputBuf.slice(0, -1);
     } else if (env.input.text) {
-      env.state.inputBuf += env.input.text;
+      s.inputBuf += env.input.text;
     }
 
     // Handle tap to toggle
@@ -46,26 +54,48 @@ export default {
       }
     }
 
-    // Items
+    // Scroll via arrow buttons or swipe
+    if (env.input.hit === 'scroll_up') s.scrollY = Math.max(0, s.scrollY - 1);
+    if (env.input.hit === 'scroll_down') s.scrollY += 1;
+    if (env.input.swipe && env.input.swipe.active) {
+      if (env.input.swipe.dir === 'up') s.scrollY += 1;
+      if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 1);
+    }
+
+    // Input area at bottom
     ctx.setFont(FONT.small);
+    var inputM = ctx.measureText('Mg');
+    var boxH = Math.max(48, inputM.h + PAD);
+    var inputY = H - boxH;
+
+    // Items area
     var startY = headerH + 1 + GAP;
+    var listH = inputY - startY;
+    var maxVisible = Math.floor(listH / LINE_H);
+
+    // Clamp scroll
+    var maxScroll = Math.max(0, items.length - maxVisible);
+    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
+    if (s.scrollY < 0) s.scrollY = 0;
+
+    var hasScroll = items.length > maxVisible;
+    var arrowW = hasScroll ? Math.max(48, PAD * 3) : 0;
+
+    // Render items (snap to grid)
     ctx.setFont(FONT.small);
-    var inputTextM = ctx.measureText('Mg');
-    var inputBoxH = Math.max(48, inputTextM.h + PAD);
-    var maxVisible = Math.floor((H - startY - inputBoxH) / LINE_H);
-
+    ctx.clip(0, startY, W, listH);
     var hit = env.input.pressed;
-    for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
+    for (var i = s.scrollY; i < Math.min(items.length, s.scrollY + maxVisible); i++) {
       var item = items[i];
-      var iy = startY + i * LINE_H;
-      var rowPressed = hit === String(i);
+      var iy = startY + (i - s.scrollY) * LINE_H;
 
+      var rowPressed = hit === String(i);
       if (rowPressed) {
-        ctx.fillRect(0, iy, W, LINE_H);
+        ctx.fillRect(0, iy, W - arrowW, LINE_H);
         ctx.setColor('#FFFFFF');
       }
 
-      env.hitZone(0, iy, W, LINE_H, String(i));
+      env.hitZone(0, iy, W - arrowW, LINE_H, String(i));
       ctx.strokeRect(PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, CHECK);
       if (item.done) {
         var cx = PAD;
@@ -74,10 +104,19 @@ export default {
         ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      ctx.setFont(FONT.small);
       var tm = ctx.measureText(item.text);
       ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
       if (rowPressed) ctx.setColor('#000000');
+    }
+    ctx.unclip();
+
+    // Scroll arrows (like calculator history)
+    if (hasScroll) {
+      ctx.setFont(FONT.small);
+      var halfH = Math.floor(listH / 2);
+      var azX = W - arrowW;
+      drawButton(ctx, env, '^', azX, startY, arrowW, halfH, 'scroll_up', { ghost: true });
+      drawButton(ctx, env, 'v', azX, startY + halfH, arrowW, halfH, 'scroll_down', { ghost: true });
     }
 
     // Empty state
@@ -86,12 +125,8 @@ export default {
       centerText(ctx, 'No tasks yet', startY + GAP * 2, W);
     }
 
-    // Input area at bottom
-    ctx.setFont(FONT.small);
-    var inputM = ctx.measureText('Mg');
-    var boxH = Math.max(48, inputM.h + PAD);
-    var inputY = H - boxH;
-    drawTextField(ctx, env, env.state.inputBuf, PAD, inputY, W - PAD * 2, boxH, 'input_focus', { focused: true });
+    // Input field
+    drawTextField(ctx, env, s.inputBuf, PAD, inputY, W - PAD * 2, boxH, 'input_focus', { focused: true });
   },
 
   destroy(env) {
