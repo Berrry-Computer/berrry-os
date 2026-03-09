@@ -26,7 +26,7 @@ export default {
     }
 
     ctx.setColor('#000000');
-    ctx.setFont(42);
+    ctx.setFont(FONT.hero);
     var m = ctx.measureText(display);
     ctx.fillText(display, Math.max(PAD, Math.floor((W - m.w) / 2)), Math.floor((H - m.h) / 2));
   },

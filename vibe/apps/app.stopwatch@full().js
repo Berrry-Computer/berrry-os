@@ -44,7 +44,7 @@ export default {
 
     // Time display
     var timeStr = formatHMS(s.elapsed);
-    ctx.setFont(64);
+    ctx.setFont(FONT.jumbo);
     centerText(ctx, timeStr, y, W);
     var tm = ctx.measureText(timeStr);
     y += tm.h + GAP * 3;
@@ -52,7 +52,7 @@ export default {
     // Buttons
     var btnH = 50;
     var btnW = Math.floor((W - PAD * 3) / 2);
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
 
     // Left: Lap or Reset
     var leftLabel = s.running ? 'LAP [L]' : 'RESET [R]';
@@ -70,7 +70,7 @@ export default {
       ctx.fillRect(PAD, y, W - PAD * 2, 2);
       y += 2 + GAP * 2;
 
-      ctx.setFont(18);
+      ctx.setFont(FONT.body);
       var lapsM = ctx.measureText('LAPS');
       ctx.fillText('LAPS', PAD, y);
       y += lapsM.h + GAP;
@@ -78,7 +78,7 @@ export default {
       y += 1 + GAP;
 
       ctx.clip(0, y, W, H - y);
-      ctx.setFont(18);
+      ctx.setFont(FONT.body);
       var lapTextM = ctx.measureText('Mg');
       var lapRowH = lapTextM.h * 2 + GAP;
       var start = s.lapScrollY;
@@ -93,9 +93,9 @@ export default {
         // Delta
         if (i > 0) {
           var delta = s.laps[i] - s.laps[i - 1];
-          ctx.setFont(15);
+          ctx.setFont(FONT.label);
           rightText(ctx, '+' + formatMs(delta), y + Math.floor(lapRowH / 2) + GAP, W);
-          ctx.setFont(18);
+          ctx.setFont(FONT.body);
         }
 
         ctx.fillRect(PAD, y + lapRowH - 1, W - PAD * 2, 1);

@@ -13,7 +13,7 @@ export default {
     var title = (env.params && env.params.title) || 'To Do';
 
     // Derive line height and checkbox size from font metrics
-    ctx.setFont(17);
+    ctx.setFont(FONT.small);
     var itemTextM = ctx.measureText('Mg');
     var CHECK = itemTextM.h;
     var LINE_H = CHECK + GAP * 3;
@@ -22,7 +22,7 @@ export default {
     ctx.setColor('#000000');
 
     // Section header
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     var titleM = ctx.measureText(title.toUpperCase());
     ctx.fillText(title.toUpperCase(), PAD, GAP);
     var headerH = titleM.h + GAP;
@@ -47,9 +47,9 @@ export default {
     }
 
     // Items
-    ctx.setFont(17);
+    ctx.setFont(FONT.small);
     var startY = headerH + 1 + GAP;
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var inputTextM = ctx.measureText('Mg');
     var inputBoxH = Math.max(48, inputTextM.h + PAD);
     var maxVisible = Math.floor((H - startY - inputBoxH) / LINE_H);
@@ -74,7 +74,7 @@ export default {
         ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      ctx.setFont(17);
+      ctx.setFont(FONT.small);
       var tm = ctx.measureText(item.text);
       ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
       if (rowPressed) ctx.setColor('#000000');
@@ -82,12 +82,12 @@ export default {
 
     // Empty state
     if (items.length === 0) {
-      ctx.setFont(16);
+      ctx.setFont(FONT.small);
       centerText(ctx, 'No tasks yet', startY + GAP * 2, W);
     }
 
     // Input area at bottom
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var inputM = ctx.measureText('Mg');
     var boxH = Math.max(48, inputM.h + PAD);
     var inputY = H - boxH;

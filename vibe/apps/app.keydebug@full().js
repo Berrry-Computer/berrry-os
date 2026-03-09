@@ -60,7 +60,7 @@ export default {
     ctx.setFont(FONT.title);
     centerText(ctx, 'KEY DEBUG', y, W);
 
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var clrM = ctx.measureText('CLEAR');
     ctx.fillText('CLEAR', W - PAD - clrM.w, y);
     env.hitZone(W - PAD - clrM.w - 10, 0, clrM.w + 20, 48, 'clear_btn');
@@ -71,7 +71,7 @@ export default {
     y += 2 + 6;
 
     // Show events (newest at top)
-    ctx.setFont(14);
+    ctx.setFont(FONT.small);
     var lineM = ctx.measureText('Mg');
     var lineH = lineM.h + 4;
     var maxLines = Math.floor((H - y - PAD) / lineH);

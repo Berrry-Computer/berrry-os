@@ -37,9 +37,9 @@ export default {
     ];
 
     // Measure row height from label + value text
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var labelM = ctx.measureText('Mg');
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     var valueM = ctx.measureText('Mg');
     var ph = valueM.h + PAD;
     var rowH = labelM.h + valueM.h + GAP * 3 + GAP;
@@ -51,12 +51,12 @@ export default {
       var val = s.settings[item.key];
 
       // Label
-      ctx.setFont(18);
+      ctx.setFont(FONT.body);
       var labM = ctx.measureText(item.label);
       ctx.fillText(item.label, PAD, ry + Math.floor(rowH / 2) - labM.h);
 
       // Current value
-      ctx.setFont(15);
+      ctx.setFont(FONT.label);
       ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
 
       // Option pills — right aligned, vertically centered in row
@@ -64,7 +64,7 @@ export default {
       var pillX = W - PAD;
       for (var j = item.options.length - 1; j >= 0; j--) {
         var opt = item.options[j];
-        ctx.setFont(15);
+        ctx.setFont(FONT.label);
         var om = ctx.measureText(opt);
         var pw = om.w + PAD;
         pillX -= pw + GAP;
@@ -99,14 +99,14 @@ export default {
     ctx.fillRect(PAD, infoY, W - PAD * 2, 2);
     infoY += 2 + GAP * 2;
 
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var aboutM = ctx.measureText('ABOUT');
     ctx.fillText('ABOUT', PAD, infoY);
     infoY += aboutM.h + GAP;
     ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
     infoY += 1 + GAP * 2;
 
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',

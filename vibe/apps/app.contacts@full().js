@@ -54,7 +54,7 @@ function renderList(ctx, env, s, W, H, y) {
     s.searchBuf += env.input.text;
   }
 
-  ctx.setFont(16);
+  ctx.setFont(FONT.small);
   var searchM = ctx.measureText('Search...');
   var searchBoxH = searchM.h + PAD;
   ctx.strokeRect(PAD, y, W - PAD * 2, searchBoxH);
@@ -63,7 +63,7 @@ function renderList(ctx, env, s, W, H, y) {
   ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((searchBoxH - sm.h) / 2));
 
   // Add button
-  ctx.setFont(20);
+  ctx.setFont(FONT.section);
   var plusM = ctx.measureText('+');
   ctx.fillText('+', W - PAD - plusM.w, y + Math.floor((searchBoxH - plusM.h) / 2));
   env.hitZone(W - PAD * 3, y - GAP, PAD * 3, searchBoxH + GAP * 2, 'add_new');
@@ -85,9 +85,9 @@ function renderList(ctx, env, s, W, H, y) {
   filtered.sort(function(a, b) { return a.c.name < b.c.name ? -1 : 1; });
 
   // Contact list
-  ctx.setFont(18);
+  ctx.setFont(FONT.body);
   var nameMetrics = ctx.measureText('Mg');
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   var phoneMetrics = ctx.measureText('Mg');
   var avSize = nameMetrics.h + phoneMetrics.h + GAP;
   var rowH = avSize + GAP * 2;
@@ -107,17 +107,17 @@ function renderList(ctx, env, s, W, H, y) {
       ctx.setColor('#FFFFFF');
     }
 
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     ctx.strokeRect(PAD, ry + GAP, avSize, avSize);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
     ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.w / 2), ry + GAP + Math.floor((avSize - im.h) / 2));
 
     var textX = PAD + avSize + GAP * 2;
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var nameM = ctx.measureText(c.name);
     ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
 
     if (rowPressed) ctx.setColor('#000000');
@@ -138,7 +138,7 @@ function renderList(ctx, env, s, W, H, y) {
   }
 
   if (filtered.length === 0) {
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     centerText(ctx, 'No contacts found', y + 60, W);
   }
 }
@@ -159,27 +159,27 @@ function renderDetail(ctx, env, s, W, H, y) {
   y += avSize + GAP * 2;
 
   // Name
-  ctx.setFont(28);
+  ctx.setFont(FONT.heading);
   centerText(ctx, c.name, y, W);
   var nm = ctx.measureText(c.name);
   y += nm.h + GAP * 3;
 
   // Fields
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   var phLab = ctx.measureText('PHONE');
   ctx.fillText('PHONE', PAD, y);
   y += phLab.h + GAP;
-  ctx.setFont(20);
+  ctx.setFont(FONT.section);
   var phVal = ctx.measureText(c.phone);
   ctx.fillText(c.phone, PAD, y);
   y += phVal.h + GAP * 2;
 
   if (c.email) {
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     var emLab = ctx.measureText('EMAIL');
     ctx.fillText('EMAIL', PAD, y);
     y += emLab.h + GAP;
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     var emVal = ctx.measureText(c.email);
     ctx.fillText(c.email, PAD, y);
     y += emVal.h + GAP * 2;
@@ -187,7 +187,7 @@ function renderDetail(ctx, env, s, W, H, y) {
 
   // Delete
   var delY = H - PAD * 3;
-  ctx.setFont(16);
+  ctx.setFont(FONT.small);
   var delLabel = 'DELETE CONTACT';
   drawButton(ctx, env, delLabel, Math.floor(W / 2) - 80, delY, 160, 48, 'delete', {});
 
@@ -224,16 +224,16 @@ function renderAdd(ctx, env, s, W, H, y) {
   y += ntm.h + GAP * 2;
 
   // Derive field height from text metrics
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   var fieldLabelM = ctx.measureText('Mg');
-  ctx.setFont(18);
+  ctx.setFont(FONT.body);
   var fieldInputM = ctx.measureText('Mg');
   var boxH = fieldInputM.h + PAD;
   var fieldH = fieldLabelM.h + GAP + boxH + GAP;
 
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     ctx.fillText(fields[i].toUpperCase(), PAD, fy);
 
     var active = buf.field === i;
@@ -244,7 +244,7 @@ function renderAdd(ctx, env, s, W, H, y) {
     } else {
       ctx.strokeRect(PAD, boxY, W - PAD * 2, boxH);
     }
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var val = buf[keys[i]] || '';
     var valM = ctx.measureText(val || (active ? '_' : ''));
     ctx.fillText(val || (active ? '_' : ''), PAD + GAP, boxY + Math.floor((boxH - valM.h) / 2));
@@ -262,7 +262,7 @@ function renderAdd(ctx, env, s, W, H, y) {
   var saveW = 140;
   var saveH = 48;
   var saveX = Math.floor((W - saveW) / 2);
-  ctx.setFont(18);
+  ctx.setFont(FONT.body);
   drawButton(ctx, env, 'SAVE', saveX, saveY, saveW, saveH, 'save', { filled: !!buf.name.trim() });
 
   if (env.input.hit === 'save' && buf.name.trim()) {

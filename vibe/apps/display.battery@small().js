@@ -15,7 +15,7 @@ export default {
     ctx.setColor('#000000');
 
     // Battery percentage
-    ctx.setFont(22);
+    ctx.setFont(FONT.title);
     var label = pct + '%';
     var tm = ctx.measureText(label);
     ctx.fillText(label, PAD, Math.floor((H - tm.h) / 2));

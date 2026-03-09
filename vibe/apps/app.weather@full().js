@@ -32,7 +32,7 @@ export default {
     var y = drawHeader(ctx, env, 'WEATHER');
 
     // City
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     centerText(ctx, s.city, y, W);
     var cm = ctx.measureText(s.city);
     y += cm.h + GAP;
@@ -51,19 +51,19 @@ export default {
     y += icm.h + GAP * 2;
 
     // Current temp
-    ctx.setFont(64);
+    ctx.setFont(FONT.jumbo);
     centerText(ctx, s.tempF + 'F', y, W);
     var tm = ctx.measureText(s.tempF + 'F');
     y += tm.h + GAP;
 
     // Condition
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     centerText(ctx, s.condition, y, W);
     var condm = ctx.measureText(s.condition);
     y += condm.h + GAP * 2;
 
     // Details row
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var details = [
       'Humidity: ' + s.humidity + '%',
       'Wind: ' + s.wind + ' mph',
@@ -81,7 +81,7 @@ export default {
     y += 2 + GAP * 2;
 
     // 7-Day Forecast header
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     var fcM = ctx.measureText('7-DAY FORECAST');
     ctx.fillText('7-DAY FORECAST', PAD, y);
     y += fcM.h + GAP;
@@ -89,24 +89,24 @@ export default {
     y += 1 + GAP;
 
     // Forecast rows
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var rowTextM = ctx.measureText('Mg');
     var rowH = rowTextM.h * 2 + GAP * 2;
 
     var maxDayW = 0;
     var maxCondW = 0;
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     for (var d = 0; d < s.forecast.length; d++) {
       var dw = ctx.measureText(s.forecast[d].day).w;
       if (dw > maxDayW) maxDayW = dw;
     }
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     for (var d = 0; d < s.forecast.length; d++) {
       var cw = ctx.measureText(s.forecast[d].cond).w;
       if (cw > maxCondW) maxCondW = cw;
     }
 
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var tempColW = ctx.measureText('00 / 00').w + PAD;
 
     var barX = PAD + maxDayW + GAP + maxCondW + GAP * 2;
@@ -117,11 +117,11 @@ export default {
       var ry = y + i * rowH;
       if (ry + rowH > H - GAP) break;
 
-      ctx.setFont(18);
+      ctx.setFont(FONT.body);
       var dayM = ctx.measureText(f.day);
       ctx.fillText(f.day, PAD, ry + Math.floor((rowH - dayM.h) / 2));
 
-      ctx.setFont(15);
+      ctx.setFont(FONT.label);
       var condM = ctx.measureText(f.cond);
       ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.h) / 2));
 
@@ -135,7 +135,7 @@ export default {
       ctx.fillRect(loX, barYPos, hiX - loX, GAP);
 
       // Temps — right-aligned
-      ctx.setFont(16);
+      ctx.setFont(FONT.small);
       var loStr = f.lo + '';
       var hiStr = f.hi + '';
       var loM = ctx.measureText(loStr);

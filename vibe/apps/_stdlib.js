@@ -3,7 +3,7 @@
 var PAD = 20;
 var GAP = 8;
 var RULE = 2;
-var FONT = { title: 22, body: 18, small: 14, back: 18 };
+var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
 function centerText(ctx, text, y, w) {
   var m = ctx.measureText(text);

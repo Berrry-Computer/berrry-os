@@ -59,10 +59,10 @@ export default {
     env.state.cursorCol = curCol;
 
     // Layout
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var lineMetrics = ctx.measureText('Mg');
     var lineH = lineMetrics.h + GAP;
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     var gutterM = ctx.measureText('999');
     var gutterW = gutterM.w + GAP * 2;
     var contentY = y;
@@ -77,14 +77,14 @@ export default {
     var scrollY = env.state.scrollY;
 
     // Render lines
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     ctx.clip(0, contentY, W, H - contentY);
 
     for (var i = scrollY; i < Math.min(lines.length, scrollY + visibleLines + 1); i++) {
       var ly = contentY + (i - scrollY) * lineH;
 
       // Line number
-      ctx.setFont(15);
+      ctx.setFont(FONT.label);
       var numStr = '' + (i + 1);
       var nm = ctx.measureText(numStr);
       ctx.fillText(numStr, gutterW - GAP - nm.w, ly + lineH - GAP);
@@ -96,13 +96,13 @@ export default {
       var line = lines[i];
       var textX = gutterW + GAP;
       if (line.startsWith('# ')) {
-        ctx.setFont(22);
+        ctx.setFont(FONT.title);
         ctx.fillText(line.slice(2), textX, ly + lineH - GAP);
-        ctx.setFont(16);
+        ctx.setFont(FONT.small);
       } else if (line.startsWith('## ')) {
-        ctx.setFont(19);
+        ctx.setFont(FONT.section);
         ctx.fillText(line.slice(3), textX, ly + lineH - GAP);
-        ctx.setFont(16);
+        ctx.setFont(FONT.small);
       } else {
         ctx.fillText(line, textX, ly + lineH - GAP);
       }

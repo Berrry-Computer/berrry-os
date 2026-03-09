@@ -46,7 +46,7 @@ export default {
     var y = drawHeader(ctx, env, 'CALCULATOR');
 
     // History area
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var histLineM = ctx.measureText('Mg');
     var histRowH = histLineM.h + GAP;
     var histVisible = 3;
@@ -71,7 +71,7 @@ export default {
 
     // History scroll arrows
     if (hasScroll) {
-      ctx.setFont(16);
+      ctx.setFont(FONT.small);
       var halfH = Math.floor(histH / 2);
       var azW = Math.max(48, PAD * 3);
       var azX = W - azW;
@@ -86,11 +86,11 @@ export default {
     // Display area
     var dispH = 80;
     if (s.pendingOp) {
-      ctx.setFont(18);
+      ctx.setFont(FONT.body);
       ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + GAP);
     }
 
-    ctx.setFont(48);
+    ctx.setFont(48); // calculator result - unique size
     var dm = ctx.measureText(s.display);
     ctx.fillText(s.display, W - dm.w - PAD, y + dispH - dm.h - GAP);
     y += dispH + GAP;
@@ -112,7 +112,7 @@ export default {
     var btnW = Math.floor((W - PAD * 2) / cols);
     var btnH = Math.floor((H - y - GAP) / rows);
 
-    ctx.setFont(24);
+    ctx.setFont(24); // calculator buttons - unique size
     for (var r = 0; r < rows; r++) {
       for (var c = 0; c < cols; c++) {
         var label = buttons[r][c];

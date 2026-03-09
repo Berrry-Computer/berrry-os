@@ -42,7 +42,7 @@ export default {
     var mastheadTop = y;
 
     // Title — bold masthead
-    ctx.setFont(22);
+    ctx.setFont(FONT.title);
     var masthead = 'V I B E  O S';
     var mm = centerText(ctx, masthead, y, W);
     y += mm.h + GAP;
@@ -52,7 +52,7 @@ export default {
     var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     ctx.fillText(dateStr, PAD, y);
     if (env.battery != null) {
       var batStr = env.battery + '%';
@@ -72,7 +72,7 @@ export default {
     var h12 = hours % 12 || 12;
     var ampm = hours < 12 ? 'AM' : 'PM';
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
-    ctx.setFont(42);
+    ctx.setFont(FONT.hero);
     var tm = centerText(ctx, timeStr, y, W);
     y += tm.h + GAP;
 
@@ -108,7 +108,7 @@ export default {
     ctx.fillRect(PAD, appsY + 2 + RULE_GAP, W - PAD * 2, 1);
 
     y = appsY + 2 + RULE_GAP + 1 + SECTION;
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     var appsM = ctx.measureText('APPS');
     ctx.fillText('APPS', PAD, y);
     y += appsM.h + GAP;
@@ -117,7 +117,7 @@ export default {
 
     var cols = env.params.columns || 4;
     var iconSize = 80;
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     var labelMetrics = ctx.measureText('Mg');
     var cellH = iconSize + GAP + labelMetrics.h + SECTION;
     var apps = s.apps;
@@ -144,12 +144,12 @@ export default {
         ctx.strokeRect(iconCx - half, iconCy - half, iconSize, iconSize);
       }
 
-      ctx.setFont(28);
+      ctx.setFont(FONT.heading);
       var im = ctx.measureText(apps[i].icon);
       ctx.fillText(apps[i].icon, iconCx - Math.floor(im.w / 2), iconCy - Math.floor(im.h / 2));
       if (appPressed) ctx.setColor('#000000');
 
-      ctx.setFont(16);
+      ctx.setFont(FONT.small);
       var lm = ctx.measureText(apps[i].label);
       ctx.fillText(apps[i].label, iconCx - Math.floor(lm.w / 2), iconCy + half + GAP);
 

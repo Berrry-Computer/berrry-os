@@ -42,11 +42,11 @@ export default {
     ctx.setColor('#000000');
 
     // Section header
-    ctx.setFont(20);
+    ctx.setFont(FONT.section);
     var pomM = ctx.measureText('POMODORO');
     ctx.fillText('POMODORO', PAD, GAP);
     var sessionText = s.completed + ' / ' + s.totalSessions;
-    ctx.setFont(16);
+    ctx.setFont(FONT.small);
     rightText(ctx, sessionText, GAP + 2, W);
 
     var headerH = pomM.h + GAP;
@@ -77,7 +77,7 @@ export default {
     if (progress > 0) ctx.fillRect(PAD, barY, Math.floor(barW * progress), 6);
 
     // Buttons
-    ctx.setFont(18);
+    ctx.setFont(FONT.body);
     var startLabel = s.running ? 'PAUSE' : 'START';
     drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'start', {});
     drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'reset', {});
