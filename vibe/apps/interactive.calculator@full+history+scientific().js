@@ -50,7 +50,9 @@ export default {
           var b = parseFloat(s.display);
           var expr = a + ' ' + s.pendingOp + ' ' + b;
           var result = evaluate(a, b, s.pendingOp);
+          if (s.history.length >= 50) s.history.shift();
           s.history.push({ expr: expr, result: String(result) });
+          s.scrollY = Math.max(0, s.history.length - 3);
           s.display = String(result);
           s.pendingOp = null;
           s.pendingVal = null;
@@ -65,24 +67,30 @@ export default {
       } else if (id === 'hist_up') {
         s.scrollY = Math.max(0, s.scrollY - 1);
       } else if (id === 'hist_down') {
-        s.scrollY = Math.min(Math.max(0, s.history.length - 3), s.scrollY + 1);
+        var maxScroll = Math.max(0, s.history.length - 3);
+        s.scrollY = Math.min(maxScroll, s.scrollY + 1);
       }
     }
 
     // Map bare letters to calculator keys (no Alt needed)
     // Follows Minimal Phone Alt-layer layout so muscle memory transfers
+    // Minimal Phone Alt-layer: W1 E2 R3 S4 D5 F6 Z7 X8 C9
+    // V=* U=+ Y=- G== H=: B=% (0 and . have dedicated keys)
     var letterMap = {
-      w:'1',e:'2',r:'3',s:'4',d:'5',f:'6',z:'7',x:'8',c:'9',a:'0',
-      p:'.',v:'*',u:'+',y:'-',h:'/',g:'=',b:'%',
+      w:'1',e:'2',r:'3',s:'4',d:'5',f:'6',z:'7',x:'8',c:'9',
+      v:'*',u:'+',y:'-',h:'/',g:'=',b:'%',
       q:'C',t:'CE',
       ':':'/'
     };
     var ch = null;
     if (env.input.text) {
-      ch = letterMap[env.input.text] != null ? letterMap[env.input.text] : env.input.text;
+      var raw = env.input.text;
+      ch = (raw in letterMap) ? letterMap[raw] : raw;
     }
     if (env.input.key === 'Enter') ch = '=';
     if (env.input.key === 'Backspace') ch = 'BS';
+    if (env.input.key === 'ArrowUp') { s.scrollY = Math.max(0, s.scrollY - 1); ch = null; }
+    if (env.input.key === 'ArrowDown') { var ms = Math.max(0, s.history.length - 3); s.scrollY = Math.min(ms, s.scrollY + 1); ch = null; }
 
     if (ch) {
       if (ch >= '0' && ch <= '9') {
@@ -110,7 +118,9 @@ export default {
           var b3 = parseFloat(s.display);
           var expr3 = a3 + ' ' + s.pendingOp + ' ' + b3;
           var result3 = evaluate(a3, b3, s.pendingOp);
+          if (s.history.length >= 50) s.history.shift();
           s.history.push({ expr: expr3, result: String(result3) });
+          s.scrollY = Math.max(0, s.history.length - 3);
           s.display = String(result3);
           s.pendingOp = null;
           s.pendingVal = null;
@@ -129,8 +139,15 @@ export default {
     // Header
     var y = PAD;
     ctx.setFont(18);
+    var backM = ctx.measureText('< Back');
+    var backPressed = env.input.pressed === 'back_btn';
+    if (backPressed) {
+      ctx.fillRect(0, 0, PAD + 100, Math.max(48, backM.h + PAD * 2));
+      ctx.setColor('#FFFFFF');
+    }
     ctx.fillText('< Back', PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+    if (backPressed) ctx.setColor('#000000');
+    env.hitZone(0, 0, PAD + 100, Math.max(48, backM.h + PAD * 2), 'back_btn');
     ctx.setFont(22);
     var ttm = ctx.measureText('CALCULATOR');
     ctx.fillText('CALCULATOR', Math.floor((W - ttm.w) / 2), y);
@@ -142,30 +159,46 @@ export default {
     ctx.setFont(18);
     var histLineM = ctx.measureText('Mg');
     var histRowH = histLineM.h + GAP;
-    var histH = histRowH * 3 + GAP;
+    var histVisible = 3;
+    var histH = histRowH * histVisible + GAP;
+    var hasScroll = s.history.length > histVisible;
+    var arrowW = hasScroll ? PAD * 2 : 0;
+    var resultRight = W - PAD - arrowW;
     ctx.clip(0, y, W, histH);
     var histStart = s.scrollY;
-    for (var i = histStart; i < Math.min(s.history.length, histStart + 5); i++) {
+    for (var i = histStart; i < Math.min(s.history.length, histStart + histVisible); i++) {
       var hy = y + (i - histStart) * histRowH;
-      ctx.fillText(s.history[i].expr + ' =', PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
-        var rm = ctx.measureText(s.history[i].result);
-      ctx.fillText(s.history[i].result, W - rm.w - PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
+      var ty = hy + Math.floor((histRowH - histLineM.h) / 2);
+      ctx.fillText(s.history[i].expr + ' =', PAD, ty);
+      var rm = ctx.measureText(s.history[i].result);
+      ctx.fillText(s.history[i].result, resultRight - rm.w, ty);
     }
     if (s.history.length === 0) {
       ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.h) / 2));
-      }
+    }
     ctx.unclip();
     y += histH;
 
-    // History scroll
-    if (s.history.length > 3) {
+    // History scroll arrows
+    if (hasScroll) {
       ctx.setFont(16);
+      var halfH = Math.floor(histH / 2);
+      var azW = Math.max(48, PAD * 3);
+      var azX = W - azW;
+
+      var upPressed = env.input.pressed === 'hist_up';
+      if (upPressed) { ctx.fillRect(azX, y - histH, azW, halfH); ctx.setColor('#FFFFFF'); }
       var upM = ctx.measureText('^');
-      ctx.fillText('^', W - PAD - upM.w, y - histH + 16);
-      env.hitZone(W - PAD * 3, y - histH, PAD * 3, 50, 'hist_up');
+      ctx.fillText('^', azX + Math.floor((azW - upM.w) / 2), y - histH + Math.floor((halfH - upM.h) / 2));
+      if (upPressed) ctx.setColor('#000000');
+      env.hitZone(azX, y - histH, azW, halfH, 'hist_up');
+
+      var dnPressed = env.input.pressed === 'hist_down';
+      if (dnPressed) { ctx.fillRect(azX, y - halfH, azW, halfH); ctx.setColor('#FFFFFF'); }
       var dnM = ctx.measureText('v');
-      ctx.fillText('v', W - PAD - dnM.w, y - 8);
-      env.hitZone(W - PAD * 3, y - 50, PAD * 3, 50, 'hist_down');
+      ctx.fillText('v', azX + Math.floor((azW - dnM.w) / 2), y - halfH + Math.floor((halfH - dnM.h) / 2));
+      if (dnPressed) ctx.setColor('#000000');
+      env.hitZone(azX, y - halfH, azW, halfH, 'hist_down');
     }
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
@@ -223,7 +256,7 @@ export default {
         ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH - lm.h) / 2));
         if (filled) ctx.setColor('#000000');
 
-        env.hitZone(bx + 2, by + 2, btnW - 4, btnH - 4, label);
+        env.hitZone(bx, by, btnW, btnH, label);
       }
     }
   },
