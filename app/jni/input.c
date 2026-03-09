@@ -20,6 +20,8 @@ static int64_t now_ms(void) {
 void input_reset_event(InputState* state) {
     state->key = NULL;
     state->key_code = 0;
+    state->text[0] = '\0';
+    state->text_len = 0;
     state->touch.active = 0;
     state->touch.type = NULL;
     state->swipe.active = 0;
@@ -102,12 +104,8 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action) {
     state->key = name;
     state->key_code = keycode;
 
-    if (keycode == AKEYCODE_DEL) {
-        if (state->text_len > 0) {
-            state->text_len--;
-            state->text[state->text_len] = '\0';
-        }
-    } else if (name && strlen(name) == 1 && state->text_len < 1023) {
+    /* Append printable chars to per-frame text buffer */
+    if (name && strlen(name) == 1 && state->text_len < 1023) {
         state->text[state->text_len++] = name[0];
         state->text[state->text_len] = '\0';
     }

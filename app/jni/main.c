@@ -184,8 +184,11 @@ static int32_t handle_input(struct android_app* app, AInputEvent* event) {
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t keycode = AKeyEvent_getKeyCode(event);
         int32_t action = AKeyEvent_getAction(event);
-        input_handle_key(&vibe->input, keycode, action);
-        vibe->needs_render = 1;
+        int32_t repeat = AKeyEvent_getRepeatCount(event);
+        if (repeat == 0) {
+            input_handle_key(&vibe->input, keycode, action);
+            vibe->needs_render = 1;
+        }
         return 1;
     }
 
