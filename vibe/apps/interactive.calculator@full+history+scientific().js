@@ -100,7 +100,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -115,7 +114,7 @@ export default {
     y += 2 + GAP;
 
     // History area
-    ctx.setFont(15);
+    ctx.setFont(18);
     var histLineM = ctx.measureText('Mg');
     var histRowH = histLineM.h + GAP;
     var histH = histRowH * 3 + GAP;
@@ -123,17 +122,13 @@ export default {
     var histStart = s.scrollY;
     for (var i = histStart; i < Math.min(s.history.length, histStart + 5); i++) {
       var hy = y + (i - histStart) * histRowH;
-      ctx.setAlpha(0.6);
       ctx.fillText(s.history[i].expr + ' =', PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
-      ctx.setAlpha(1);
-      var rm = ctx.measureText(s.history[i].result);
+        var rm = ctx.measureText(s.history[i].result);
       ctx.fillText(s.history[i].result, W - rm.w - PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
     }
     if (s.history.length === 0) {
-      ctx.setAlpha(0.6);
       ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.h) / 2));
-      ctx.setAlpha(1);
-    }
+      }
     ctx.unclip();
     y += histH;
 
@@ -155,10 +150,8 @@ export default {
     var dispH = 80;
     if (s.pendingOp) {
       ctx.setFont(18);
-      ctx.setAlpha(0.6);
       ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + GAP);
-      ctx.setAlpha(1);
-    }
+      }
 
     ctx.setFont(48);
     var dm = ctx.measureText(s.display);

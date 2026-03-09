@@ -38,7 +38,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -80,10 +79,8 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   var searchBoxH = searchM.h + PAD;
   ctx.strokeRect(PAD, y, W - PAD * 2, searchBoxH);
   var searchDisplay = s.searchBuf || 'Search...';
-  if (!s.searchBuf) ctx.setAlpha(0.6);
   var sm = ctx.measureText(searchDisplay);
   ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((searchBoxH - sm.h) / 2));
-  ctx.setAlpha(1);
 
   // Add button
   ctx.setFont(20);
@@ -144,10 +141,8 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
     var nameM = ctx.measureText(c.name);
     ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
     ctx.setFont(15);
-    if (!rowPressed) ctx.setAlpha(0.7);
     var phoneM = ctx.measureText(c.phone);
     ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
-    ctx.setAlpha(1);
 
     if (rowPressed) ctx.setColor('#000000');
 
@@ -173,11 +168,9 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   // Empty state
   if (filtered.length === 0) {
     ctx.setFont(16);
-    ctx.setAlpha(0.6);
     var msg = 'No contacts found';
     var mm = ctx.measureText(msg);
     ctx.fillText(msg, Math.floor((W - mm.w) / 2), y + 60);
-    ctx.setAlpha(1);
   }
 }
 
@@ -204,10 +197,8 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
 
   // Fields
   ctx.setFont(15);
-  ctx.setAlpha(0.7);
   var phLab = ctx.measureText('PHONE');
   ctx.fillText('PHONE', PAD, y);
-  ctx.setAlpha(1);
   y += phLab.h + GAP;
   ctx.setFont(20);
   var phVal = ctx.measureText(c.phone);
@@ -216,10 +207,8 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
 
   if (c.email) {
     ctx.setFont(15);
-    ctx.setAlpha(0.7);
     var emLab = ctx.measureText('EMAIL');
     ctx.fillText('EMAIL', PAD, y);
-    ctx.setAlpha(1);
     y += emLab.h + GAP;
     ctx.setFont(20);
     var emVal = ctx.measureText(c.email);
@@ -279,9 +268,7 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
     ctx.setFont(15);
-    ctx.setAlpha(0.7);
     ctx.fillText(fields[i].toUpperCase(), PAD, fy);
-    ctx.setAlpha(1);
 
     var active = buf.field === i;
     var boxY = fy + fieldLabelM.h + GAP;
@@ -319,11 +306,9 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
     ctx.setColor('#000000');
     env.hitZone(saveX, saveY, saveW, saveH, 'save');
   } else {
-    ctx.setAlpha(0.6);
     ctx.strokeRect(saveX, saveY, saveW, saveH);
     var sm2 = ctx.measureText('SAVE');
     ctx.fillText('SAVE', saveX + Math.floor((saveW - sm2.w) / 2), saveY + Math.floor((saveH - sm2.h) / 2));
-    ctx.setAlpha(1);
   }
   if (env.input.hit === 'save' && buf.name.trim()) {
     s.contacts.push({ name: buf.name.trim(), phone: buf.phone.trim(), email: buf.email.trim() });

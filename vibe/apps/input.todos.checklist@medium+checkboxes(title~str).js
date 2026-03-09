@@ -25,7 +25,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Section header
     ctx.setFont(20);
@@ -57,8 +56,8 @@ export default {
     var startY = headerH + 1 + GAP;
     ctx.setFont(16);
     var inputTextM = ctx.measureText('Mg');
-    var inputH = inputTextM.h + GAP;
-    var maxVisible = Math.floor((H - startY - inputH) / LINE_H);
+    var inputBoxH = Math.max(48, inputTextM.h + PAD);
+    var maxVisible = Math.floor((H - startY - inputBoxH) / LINE_H);
 
     var hit = env.input.pressed || env.input.hit;
     for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
@@ -81,18 +80,29 @@ export default {
         ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      if (item.done && !rowPressed) ctx.setAlpha(0.6);
+      ctx.setFont(17);
       var tm = ctx.measureText(item.text);
       ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
-      ctx.setAlpha(1);
-      if (rowPressed) ctx.setColor('#000000');
+        if (rowPressed) ctx.setColor('#000000');
     }
 
-    // Input area at bottom
-    var inputY = H - inputH;
-    ctx.fillRect(PAD, inputY, W - PAD * 2, 1);
+    // Empty state
+    if (items.length === 0) {
+      ctx.setFont(16);
+      var emptyMsg = 'No tasks yet';
+      var em = ctx.measureText(emptyMsg);
+      ctx.fillText(emptyMsg, Math.floor((W - em.w) / 2), startY + GAP * 2);
+    }
+
+    // Input area at bottom — full-width touch target
     ctx.setFont(16);
-    ctx.fillText(env.state.inputBuf + '|', PAD, inputY + GAP);
+    var inputM = ctx.measureText('Mg');
+    var boxH = Math.max(48, inputM.h + PAD);
+    var inputY = H - boxH;
+    ctx.strokeRect(PAD, inputY, W - PAD * 2, boxH);
+    var inputDisplay = env.state.inputBuf || '';
+    ctx.fillText(inputDisplay + '|', PAD + GAP, inputY + Math.floor((boxH - inputM.h) / 2));
+    env.hitZone(0, inputY - GAP, W, boxH + GAP, 'input_focus');
   },
 
   destroy(env) {

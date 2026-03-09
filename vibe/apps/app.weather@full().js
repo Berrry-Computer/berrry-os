@@ -34,7 +34,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -82,7 +81,7 @@ export default {
     y += condm.h + GAP * 2;
 
     // Details row
-    ctx.setFont(16);
+    ctx.setFont(18);
     var details = [
       'Humidity: ' + s.humidity + '%',
       'Wind: ' + s.wind + ' mph',
@@ -143,21 +142,17 @@ export default {
       ctx.fillText(f.day, PAD, ry + Math.floor((rowH - dayM.h) / 2));
 
       ctx.setFont(15);
-      ctx.setAlpha(0.7);
       var condM = ctx.measureText(f.cond);
       ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.h) / 2));
-      ctx.setAlpha(1);
-
+  
       // Temperature bar
       var minT = 45;
       var maxT = 80;
       var loX = barX + Math.floor(barW * (f.lo - minT) / (maxT - minT));
       var hiX = barX + Math.floor(barW * (f.hi - minT) / (maxT - minT));
       var barYPos = ry + Math.floor((rowH - GAP) / 2);
-      ctx.setAlpha(0.7);
       ctx.fillRect(barX, barYPos, barW, GAP);
-      ctx.setAlpha(1);
-      ctx.fillRect(loX, barYPos, hiX - loX, GAP);
+        ctx.fillRect(loX, barYPos, hiX - loX, GAP);
 
       // Temps — right-aligned
       ctx.setFont(16);
@@ -170,10 +165,8 @@ export default {
       var tempsX = W - PAD - tempsW;
       var tempY = ry + Math.floor((rowH - loM.h) / 2);
       ctx.fillText(loStr, tempsX, tempY);
-      ctx.setAlpha(0.6);
       ctx.fillText('/', tempsX + loM.w + GAP, tempY);
-      ctx.setAlpha(1);
-      ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
+        ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
 
       if (i < s.forecast.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);

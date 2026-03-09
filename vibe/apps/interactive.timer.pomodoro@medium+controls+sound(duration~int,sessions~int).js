@@ -42,7 +42,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Section header
     ctx.setFont(20);

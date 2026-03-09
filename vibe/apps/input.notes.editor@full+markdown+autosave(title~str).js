@@ -23,7 +23,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -102,13 +101,11 @@ export default {
       var ly = contentY + (i - scrollY) * lineH;
 
       // Line number
-      ctx.setAlpha(0.6);
       ctx.setFont(15);
       var numStr = '' + (i + 1);
       var nm = ctx.measureText(numStr);
       ctx.fillText(numStr, gutterW - GAP - nm.w, ly + lineH - GAP);
-      ctx.setAlpha(1);
-
+  
       // Gutter line
       ctx.fillRect(gutterW, contentY, 1, H - contentY);
 

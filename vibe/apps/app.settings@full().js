@@ -27,7 +27,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -70,10 +69,8 @@ export default {
 
       // Current value
       ctx.setFont(15);
-      ctx.setAlpha(0.7);
       var valM = ctx.measureText(val);
       ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
-      ctx.setAlpha(1);
 
       // Option pills — right aligned, vertically centered in row
       var pillY = ry + Math.floor((rowH - ph) / 2);
@@ -124,7 +121,7 @@ export default {
     ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
     infoY += 1 + GAP * 2;
 
-    ctx.setFont(16);
+    ctx.setFont(18);
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',

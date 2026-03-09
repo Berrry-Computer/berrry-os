@@ -37,7 +37,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Compute layout regions top-down
     // Masthead: title + date + thick rule + clock + double rule
@@ -106,7 +105,6 @@ export default {
 
     // ---- APPS SECTION (drawn after children) ----
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Double rule below todos
     var appsY = todosY + todosH;

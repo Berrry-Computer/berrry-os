@@ -15,7 +15,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Battery percentage
     ctx.setFont(22);

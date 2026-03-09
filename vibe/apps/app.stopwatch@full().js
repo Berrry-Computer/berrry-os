@@ -55,7 +55,6 @@ export default {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setAlpha(1);
 
     // Header
     var y = PAD;
@@ -122,8 +121,7 @@ export default {
     // Laps
     if (s.laps.length > 0) {
       ctx.setColor('#000000');
-      ctx.setAlpha(1);
-      ctx.fillRect(PAD, y, W - PAD * 2, 2);
+        ctx.fillRect(PAD, y, W - PAD * 2, 2);
       y += 2 + GAP * 2;
 
       ctx.setFont(18);
@@ -150,13 +148,11 @@ export default {
         // Delta
         if (i > 0) {
           var delta = s.laps[i] - s.laps[i - 1];
-          ctx.setAlpha(0.6);
           ctx.setFont(15);
           var deltaStr = '+' + formatMs(delta);
           var dtm = ctx.measureText(deltaStr);
           ctx.fillText(deltaStr, W - dtm.w - PAD, y + Math.floor(lapRowH / 2) + GAP);
-          ctx.setAlpha(1);
-          ctx.setFont(18);
+                ctx.setFont(18);
         }
 
         ctx.fillRect(PAD, y + lapRowH - 1, W - PAD * 2, 1);
