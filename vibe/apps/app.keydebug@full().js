@@ -3,18 +3,15 @@ export default {
   params: {},
 
   init(env) {
-    if (!env.state.events) env.state.events = [];
+    initState(env, { events: [] });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var PAD = 20;
-    var GAP = 6;
 
-    if (env.input.key === 'Escape') { env.back(); return; }
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    if (handleBack(env)) return;
     if (env.input.hit === 'clear_btn') { s.events = []; }
 
     // Log any input event
@@ -56,22 +53,22 @@ export default {
     ctx.setColor('#000000');
 
     var y = PAD;
-    ctx.setFont(18);
+    ctx.setFont(FONT.back);
     ctx.fillText('< Back', PAD, y);
     env.hitZone(0, 0, 120, 48, 'back_btn');
 
-    ctx.setFont(22);
-    var tm = ctx.measureText('KEY DEBUG');
-    ctx.fillText('KEY DEBUG', Math.floor((W - tm.w) / 2), y);
+    ctx.setFont(FONT.title);
+    centerText(ctx, 'KEY DEBUG', y, W);
 
     ctx.setFont(16);
     var clrM = ctx.measureText('CLEAR');
     ctx.fillText('CLEAR', W - PAD - clrM.w, y);
     env.hitZone(W - PAD - clrM.w - 10, 0, clrM.w + 20, 48, 'clear_btn');
 
-    y += tm.h + GAP;
+    var tm = ctx.measureText('KEY DEBUG');
+    y += tm.h + 6;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP;
+    y += 2 + 6;
 
     // Show events (newest at top)
     ctx.setFont(14);

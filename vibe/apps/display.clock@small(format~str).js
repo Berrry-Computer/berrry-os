@@ -9,8 +9,6 @@ export default {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    var PAD = 20;
-    var GAP = 8;
 
     ctx.clear('#FFFFFF');
 
@@ -22,9 +20,9 @@ export default {
     if (env.params.format === '12h') {
       var h = hours % 12 || 12;
       var ampm = hours < 12 ? 'AM' : 'PM';
-      display = h + ':' + (minutes < 10 ? '0' : '') + minutes + ' ' + ampm;
+      display = h + ':' + pad2(minutes) + ' ' + ampm;
     } else {
-      display = (hours < 10 ? '0' : '') + hours + ':' + (minutes < 10 ? '0' : '') + minutes;
+      display = pad2(hours) + ':' + pad2(minutes);
     }
 
     ctx.setColor('#000000');

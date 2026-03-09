@@ -3,20 +3,18 @@ export default {
   params: { duration: 25, sessions: 4 },
 
   init(env) {
-    if (env.state.remaining == null) env.state.remaining = env.params.duration * 60;
-    if (env.state.running == null) env.state.running = false;
-    if (env.state.completed == null) env.state.completed = 0;
-    if (env.state.totalSessions == null) env.state.totalSessions = env.params.sessions;
+    initState(env, {
+      remaining: env.params.duration * 60,
+      running: false,
+      completed: 0,
+      totalSessions: env.params.sessions
+    });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    // Spacing system — matches launcher
-    var PAD = 20;
-    var GAP = 8;
 
     // Handle hit zones
     if (env.input.hit === 'start') {
@@ -49,8 +47,7 @@ export default {
     ctx.fillText('POMODORO', PAD, GAP);
     var sessionText = s.completed + ' / ' + s.totalSessions;
     ctx.setFont(16);
-    var stm = ctx.measureText(sessionText);
-    ctx.fillText(sessionText, W - stm.w - PAD, GAP + 2);
+    rightText(ctx, sessionText, GAP + 2, W);
 
     var headerH = pomM.h + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
@@ -62,17 +59,14 @@ export default {
 
     // Time display — centered between header and buttons
     var timeTop = headerH + 1 + GAP;
-    var timeBottom = btnY - GAP - 6 - GAP; // leave room for progress bar
+    var timeBottom = btnY - GAP - 6 - GAP;
     var timeAreaH = timeBottom - timeTop;
 
-    var mins = Math.floor(s.remaining / 60);
-    var secs = s.remaining % 60;
-    var timeStr = (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
+    var timeStr = pad2(Math.floor(s.remaining / 60)) + ':' + pad2(s.remaining % 60);
 
     var fontSize = Math.min(38, Math.floor(timeAreaH * 0.8));
     ctx.setFont(fontSize);
-    var tm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), timeTop + Math.floor((timeAreaH - fontSize) / 2));
+    centerText(ctx, timeStr, timeTop + Math.floor((timeAreaH - fontSize) / 2), W);
 
     // Progress bar
     var barY = btnY - GAP - 6;
@@ -84,33 +78,9 @@ export default {
 
     // Buttons
     ctx.setFont(18);
-    var hit = env.input.pressed || env.input.hit;
-
     var startLabel = s.running ? 'PAUSE' : 'START';
-    var startPressed = hit === 'start';
-    if (startPressed) {
-      ctx.fillRect(PAD, btnY, btnW, btnH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.strokeRect(PAD, btnY, btnW, btnH);
-    }
-    var slm = ctx.measureText(startLabel);
-    ctx.fillText(startLabel, PAD + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - slm.h) / 2));
-    if (startPressed) ctx.setColor('#000000');
-    env.hitZone(PAD, btnY, btnW, btnH, 'start');
-
-    var resetX = PAD * 2 + btnW;
-    var resetPressed = hit === 'reset';
-    if (resetPressed) {
-      ctx.fillRect(resetX, btnY, btnW, btnH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.strokeRect(resetX, btnY, btnW, btnH);
-    }
-    var rlm = ctx.measureText('RESET');
-    ctx.fillText('RESET', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - rlm.h) / 2));
-    if (resetPressed) ctx.setColor('#000000');
-    env.hitZone(resetX, btnY, btnW, btnH, 'reset');
+    drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'start', {});
+    drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'reset', {});
   },
 
   destroy(env) {

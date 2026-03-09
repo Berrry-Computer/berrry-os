@@ -24,9 +24,6 @@ export default {
     var H = env.h;
     var s = env.state;
 
-    // Spacing system
-    var PAD = 20;       // horizontal margin
-    var GAP = 8;        // small vertical gap
     var RULE_GAP = 4;   // gap between double-rule lines
     var SECTION = 16;   // vertical space before/after sections
 
@@ -47,8 +44,7 @@ export default {
     // Title — bold masthead
     ctx.setFont(22);
     var masthead = 'V I B E  O S';
-    var mm = ctx.measureText(masthead);
-    ctx.fillText(masthead, Math.floor((W - mm.w) / 2), y);
+    var mm = centerText(ctx, masthead, y, W);
     y += mm.h + GAP;
 
     // Date + battery
@@ -75,10 +71,9 @@ export default {
     var minutes = now.getMinutes();
     var h12 = hours % 12 || 12;
     var ampm = hours < 12 ? 'AM' : 'PM';
-    var timeStr = h12 + ':' + (minutes < 10 ? '0' : '') + minutes + ' ' + ampm;
+    var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
     ctx.setFont(42);
-    var tm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), y);
+    var tm = centerText(ctx, timeStr, y, W);
     y += tm.h + GAP;
 
     // Double rule below clock

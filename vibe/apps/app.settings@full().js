@@ -12,33 +12,21 @@ export default {
         theme: 'light',
       };
     }
-    if (s.selected == null) s.selected = -1;
+    initState(env, { selected: -1 });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var PAD = 20;
-    var GAP = 8;
 
-    if (env.input.key === 'Escape') { env.back(); return; }
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = PAD;
-    ctx.setFont(18);
-    ctx.fillText('< Back', PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
-    ctx.setFont(22);
-    var ttm = ctx.measureText('SETTINGS');
-    ctx.fillText('SETTINGS', Math.floor((W - ttm.w) / 2), y);
-    y += ttm.h + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP * 2;
+    var y = drawHeader(ctx, env, 'SETTINGS');
+    y += GAP;
 
     // Settings items
     var items = [
@@ -53,7 +41,7 @@ export default {
     var labelM = ctx.measureText('Mg');
     ctx.setFont(15);
     var valueM = ctx.measureText('Mg');
-    var ph = valueM.h + PAD;  // pill height based on text
+    var ph = valueM.h + PAD;
     var rowH = labelM.h + valueM.h + GAP * 3 + GAP;
     if (rowH < ph + GAP * 2) rowH = ph + GAP * 2;
 
@@ -69,7 +57,6 @@ export default {
 
       // Current value
       ctx.setFont(15);
-      var valM = ctx.measureText(val);
       ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
 
       // Option pills — right aligned, vertically centered in row
@@ -84,7 +71,6 @@ export default {
 
         var pillId = 'set:' + item.key + ':' + opt;
         var pillPressed = (env.input.pressed || env.input.hit) === pillId;
-        // Active = selected or just pressed; invert if pressed while already active
         var pillFilled = (opt === val) ? !pillPressed : pillPressed;
         if (pillFilled) {
           ctx.fillRect(pillX, pillY, pw, ph);
@@ -97,7 +83,6 @@ export default {
         env.hitZone(pillX, pillY - GAP, pw, ph + GAP * 2, pillId);
       }
 
-      // Row separator
       if (i < items.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
       }

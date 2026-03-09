@@ -16,41 +16,25 @@ export default {
         { day: 'Sun', hi: 67, lo: 53, cond: 'Cloudy' },
       ];
     }
-    if (s.tempF == null) s.tempF = 64;
-    if (!s.condition) s.condition = 'Partly Cloudy';
-    if (s.humidity == null) s.humidity = 72;
-    if (s.wind == null) s.wind = 8;
+    initState(env, { tempF: 64, condition: 'Partly Cloudy', humidity: 72, wind: 8 });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var PAD = 20;
-    var GAP = 8;
 
-    if (env.input.key === 'Escape') { env.back(); return; }
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = PAD;
-    ctx.setFont(18);
-    ctx.fillText('< Back', PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
-    ctx.setFont(22);
-    var ttm = ctx.measureText('WEATHER');
-    ctx.fillText('WEATHER', Math.floor((W - ttm.w) / 2), y);
-    y += ttm.h + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP;
+    var y = drawHeader(ctx, env, 'WEATHER');
 
     // City
     ctx.setFont(16);
+    centerText(ctx, s.city, y, W);
     var cm = ctx.measureText(s.city);
-    ctx.fillText(s.city, Math.floor((W - cm.w) / 2), y);
     y += cm.h + GAP;
 
     // Weather icon
@@ -62,22 +46,20 @@ export default {
       'Partly Cloudy': '(~) '
     };
     ctx.setFont(36);
-    var icon = iconMap[s.condition] || '?';
-    var icm = ctx.measureText(icon);
-    ctx.fillText(icon, Math.floor((W - icm.w) / 2), y);
+    centerText(ctx, iconMap[s.condition] || '?', y, W);
+    var icm = ctx.measureText(iconMap[s.condition] || '?');
     y += icm.h + GAP * 2;
 
-    // Current temp — big and bold
+    // Current temp
     ctx.setFont(64);
-    var tempStr = s.tempF + 'F';
-    var tm = ctx.measureText(tempStr);
-    ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), y);
+    centerText(ctx, s.tempF + 'F', y, W);
+    var tm = ctx.measureText(s.tempF + 'F');
     y += tm.h + GAP;
 
     // Condition
     ctx.setFont(20);
+    centerText(ctx, s.condition, y, W);
     var condm = ctx.measureText(s.condition);
-    ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), y);
     y += condm.h + GAP * 2;
 
     // Details row
@@ -106,12 +88,11 @@ export default {
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + GAP;
 
-    // Forecast rows — measure to derive row height
+    // Forecast rows
     ctx.setFont(18);
     var rowTextM = ctx.measureText('Mg');
     var rowH = rowTextM.h * 2 + GAP * 2;
 
-    // Measure widest day name and condition for bar positioning
     var maxDayW = 0;
     var maxCondW = 0;
     ctx.setFont(18);
@@ -125,7 +106,6 @@ export default {
       if (cw > maxCondW) maxCondW = cw;
     }
 
-    // Measure temp column width
     ctx.setFont(16);
     var tempColW = ctx.measureText('00 / 00').w + PAD;
 
@@ -144,7 +124,7 @@ export default {
       ctx.setFont(15);
       var condM = ctx.measureText(f.cond);
       ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.h) / 2));
-  
+
       // Temperature bar
       var minT = 45;
       var maxT = 80;
@@ -152,7 +132,7 @@ export default {
       var hiX = barX + Math.floor(barW * (f.hi - minT) / (maxT - minT));
       var barYPos = ry + Math.floor((rowH - GAP) / 2);
       ctx.fillRect(barX, barYPos, barW, GAP);
-        ctx.fillRect(loX, barYPos, hiX - loX, GAP);
+      ctx.fillRect(loX, barYPos, hiX - loX, GAP);
 
       // Temps — right-aligned
       ctx.setFont(16);
@@ -166,7 +146,7 @@ export default {
       var tempY = ry + Math.floor((rowH - loM.h) / 2);
       ctx.fillText(loStr, tempsX, tempY);
       ctx.fillText('/', tempsX + loM.w + GAP, tempY);
-        ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
+      ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
 
       if (i < s.forecast.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);

@@ -13,10 +13,7 @@ export default {
         { name: 'Eve', phone: '555-0105', email: 'eve@secure.net' },
       ];
     }
-    if (s.selected == null) s.selected = -1;
-    if (s.scrollY == null) s.scrollY = 0;
-    if (!s.searchBuf) s.searchBuf = '';
-    if (s.mode == null) s.mode = 'list';
+    initState(env, { selected: -1, scrollY: 0, searchBuf: '', mode: 'list' });
     if (!s.addBuf) s.addBuf = { name: '', phone: '', email: '', field: 0 };
   },
 
@@ -24,14 +21,8 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var PAD = 20;
-    var GAP = 8;
 
-    if (env.input.key === 'Escape') {
-      if (s.mode === 'detail' || s.mode === 'add') { s.mode = 'list'; s.selected = -1; return; }
-      env.back(); return;
-    }
-    if (env.input.hit === 'back_btn') {
+    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
       if (s.mode === 'detail' || s.mode === 'add') { s.mode = 'list'; s.selected = -1; return; }
       env.back(); return;
     }
@@ -39,25 +30,14 @@ export default {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = PAD;
-    ctx.setFont(18);
-    var backLabel = (s.mode !== 'list') ? '< Back' : '< Home';
-    ctx.fillText(backLabel, PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
-    ctx.setFont(22);
-    var ttm = ctx.measureText('CONTACTS');
-    ctx.fillText('CONTACTS', Math.floor((W - ttm.w) / 2), y);
-    y += ttm.h + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP;
+    var y = drawHeader(ctx, env, 'CONTACTS');
 
     if (s.mode === 'list') {
-      renderList(ctx, env, s, W, H, y, PAD, GAP);
+      renderList(ctx, env, s, W, H, y);
     } else if (s.mode === 'detail') {
-      renderDetail(ctx, env, s, W, H, y, PAD, GAP);
+      renderDetail(ctx, env, s, W, H, y);
     } else if (s.mode === 'add') {
-      renderAdd(ctx, env, s, W, H, y, PAD, GAP);
+      renderAdd(ctx, env, s, W, H, y);
     }
   },
 
@@ -66,7 +46,7 @@ export default {
   }
 };
 
-function renderList(ctx, env, s, W, H, y, PAD, GAP) {
+function renderList(ctx, env, s, W, H, y) {
   // Search bar
   if (env.input.key === 'Backspace' && s.mode === 'list') {
     s.searchBuf = s.searchBuf.slice(0, -1);
@@ -104,7 +84,7 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   }
   filtered.sort(function(a, b) { return a.c.name < b.c.name ? -1 : 1; });
 
-  // Contact list — derive row height from text metrics
+  // Contact list
   ctx.setFont(18);
   var nameMetrics = ctx.measureText('Mg');
   ctx.setFont(15);
@@ -122,59 +102,48 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
     var contactId = 'contact:' + filtered[i].idx;
     var rowPressed = hit === contactId;
 
-    // Invert row on press
     if (rowPressed) {
       ctx.fillRect(0, ry, W, rowH);
       ctx.setColor('#FFFFFF');
     }
 
-    // Avatar box — sized to match row content
     ctx.setFont(20);
     ctx.strokeRect(PAD, ry + GAP, avSize, avSize);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
     ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.w / 2), ry + GAP + Math.floor((avSize - im.h) / 2));
 
-    // Name and phone
     var textX = PAD + avSize + GAP * 2;
     ctx.setFont(18);
     var nameM = ctx.measureText(c.name);
     ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
     ctx.setFont(15);
-    var phoneM = ctx.measureText(c.phone);
     ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
 
     if (rowPressed) ctx.setColor('#000000');
 
-    // Row separator
     ctx.fillRect(textX, ry + rowH - 1, W - textX - PAD, 1);
-
     env.hitZone(0, ry, W, rowH, contactId);
   }
   ctx.unclip();
 
-  // Handle contact tap
   if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
     s.selected = parseInt(env.input.hit.slice(8));
     s.mode = 'detail';
   }
 
-  // Scrolling
   if (env.input.swipe && env.input.swipe.active) {
     if (env.input.swipe.dir === 'up') s.scrollY += 100;
     if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 100);
   }
 
-  // Empty state
   if (filtered.length === 0) {
     ctx.setFont(16);
-    var msg = 'No contacts found';
-    var mm = ctx.measureText(msg);
-    ctx.fillText(msg, Math.floor((W - mm.w) / 2), y + 60);
+    centerText(ctx, 'No contacts found', y + 60, W);
   }
 }
 
-function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
+function renderDetail(ctx, env, s, W, H, y) {
   var c = s.contacts[s.selected];
   if (!c) { s.mode = 'list'; return; }
 
@@ -191,8 +160,8 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
 
   // Name
   ctx.setFont(28);
+  centerText(ctx, c.name, y, W);
   var nm = ctx.measureText(c.name);
-  ctx.fillText(c.name, Math.floor((W - nm.w) / 2), y);
   y += nm.h + GAP * 3;
 
   // Fields
@@ -220,10 +189,7 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   var delY = H - PAD * 3;
   ctx.setFont(16);
   var delLabel = 'DELETE CONTACT';
-  var dm = ctx.measureText(delLabel);
-  ctx.strokeRect(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 48);
-  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + Math.floor((48 - dm.h) / 2));
-  env.hitZone(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 48, 'delete');
+  drawButton(ctx, env, delLabel, Math.floor(W / 2) - 80, delY, 160, 48, 'delete', {});
 
   if (env.input.hit === 'delete') {
     s.contacts.splice(s.selected, 1);
@@ -232,7 +198,7 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   }
 }
 
-function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
+function renderAdd(ctx, env, s, W, H, y) {
   var fields = ['Name', 'Phone', 'Email'];
   var keys = ['name', 'phone', 'email'];
   var buf = s.addBuf;
@@ -252,9 +218,9 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   }
 
   y += GAP;
-  ctx.setFont(22);
+  ctx.setFont(FONT.title);
+  centerText(ctx, 'NEW CONTACT', y, W);
   var ntm = ctx.measureText('NEW CONTACT');
-  ctx.fillText('NEW CONTACT', Math.floor((W - ntm.w) / 2), y);
   y += ntm.h + GAP * 2;
 
   // Derive field height from text metrics
@@ -287,7 +253,6 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
     env.hitZone(PAD, boxY, W - PAD * 2, boxH, 'field:' + i);
   }
 
-  // Field selection by tap
   if (env.input.hit && env.input.hit.indexOf('field:') === 0) {
     buf.field = parseInt(env.input.hit.slice(6));
   }
@@ -298,18 +263,8 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   var saveH = 48;
   var saveX = Math.floor((W - saveW) / 2);
   ctx.setFont(18);
-  if (buf.name.trim()) {
-    ctx.fillRect(saveX, saveY, saveW, saveH);
-    ctx.setColor('#FFFFFF');
-    var sm = ctx.measureText('SAVE');
-    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm.w) / 2), saveY + Math.floor((saveH - sm.h) / 2));
-    ctx.setColor('#000000');
-    env.hitZone(saveX, saveY, saveW, saveH, 'save');
-  } else {
-    ctx.strokeRect(saveX, saveY, saveW, saveH);
-    var sm2 = ctx.measureText('SAVE');
-    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm2.w) / 2), saveY + Math.floor((saveH - sm2.h) / 2));
-  }
+  drawButton(ctx, env, 'SAVE', saveX, saveY, saveW, saveH, 'save', { filled: !!buf.name.trim() });
+
   if (env.input.hit === 'save' && buf.name.trim()) {
     s.contacts.push({ name: buf.name.trim(), phone: buf.phone.trim(), email: buf.email.trim() });
     s.mode = 'list';

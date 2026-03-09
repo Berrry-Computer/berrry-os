@@ -742,6 +742,25 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     JSObjectSetProperty(bridge->ctx, global, ctx_key, ctx_obj, kJSPropertyAttributeNone, NULL);
     JSStringRelease(ctx_key);
 
+    /* Load stdlib */
+    char* stdlib_js = widget_load_js("_stdlib");
+    if (stdlib_js) {
+        JSStringRef stdlib_script = JSStringCreateWithUTF8CString(stdlib_js);
+        JSStringRef stdlib_url = JSStringCreateWithUTF8CString("_stdlib.js");
+        JSValueRef stdlib_exc = NULL;
+        JSEvaluateScript(bridge->ctx, stdlib_script, NULL, stdlib_url, 1, &stdlib_exc);
+        JSStringRelease(stdlib_script);
+        JSStringRelease(stdlib_url);
+        free(stdlib_js);
+        if (stdlib_exc) {
+            char* err = jsvalue_to_cstring(bridge->ctx, stdlib_exc);
+            LOGE("stdlib load error: %s", err);
+            free(err);
+        } else {
+            LOGI("Loaded _stdlib.js");
+        }
+    }
+
     LOGI("JSC bridge initialized: bridge=%p fb=%p font=%p", (void*)bridge, (void*)bridge->fb, (void*)bridge->font);
     return bridge;
 }

@@ -3,41 +3,24 @@ export default {
   params: {},
 
   init(env) {
-    var s = env.state;
-    if (s.elapsed == null) s.elapsed = 0;
-    if (s.running == null) s.running = false;
-    if (!s.laps) s.laps = [];
-    if (s.lapScrollY == null) s.lapScrollY = 0;
+    initState(env, { elapsed: 0, running: false, laps: [], lapScrollY: 0 });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var PAD = 20;
-    var GAP = 8;
 
-    if (env.input.key === 'Escape') { env.back(); return; }
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    if (handleBack(env)) return;
 
     // Controls
-    if (env.input.hit === 'startstop') {
+    if (env.input.hit === 'startstop' || env.input.key === 'Enter' || env.input.key === ' ') {
       s.running = !s.running;
       if (s.running) env.timer(1000);
       else env.cancelTimers();
-    } else if (env.input.hit === 'lap' && s.running) {
+    } else if ((env.input.hit === 'lap' || env.input.text === 'l') && s.running) {
       s.laps.push(s.elapsed);
-    } else if (env.input.hit === 'reset' && !s.running) {
-      s.elapsed = 0;
-      s.laps = [];
-    }
-    if (env.input.key === 'Enter' || env.input.key === ' ') {
-      s.running = !s.running;
-      if (s.running) env.timer(1000);
-      else env.cancelTimers();
-    } else if (env.input.text === 'l' && s.running) {
-      s.laps.push(s.elapsed);
-    } else if (env.input.text === 'r' && !s.running) {
+    } else if ((env.input.hit === 'reset' || env.input.text === 'r') && !s.running) {
       s.elapsed = 0;
       s.laps = [];
     }
@@ -56,72 +39,35 @@ export default {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = PAD;
-    ctx.setFont(18);
-    ctx.fillText('< Back', PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
-    ctx.setFont(22);
-    var ttm = ctx.measureText('STOPWATCH');
-    ctx.fillText('STOPWATCH', Math.floor((W - ttm.w) / 2), y);
-    y += ttm.h + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP * 4;
+    var y = drawHeader(ctx, env, 'STOPWATCH');
+    y += GAP * 3;
 
     // Time display
-    var totalMs = s.elapsed;
-    var mins = Math.floor(totalMs / 60000);
-    var secs = Math.floor((totalMs % 60000) / 1000);
-    var timeStr = pad2(mins) + ':' + pad2(secs);
-
+    var timeStr = formatHMS(s.elapsed);
     ctx.setFont(64);
+    centerText(ctx, timeStr, y, W);
     var tm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), y);
     y += tm.h + GAP * 3;
 
     // Buttons
     var btnH = 50;
     var btnW = Math.floor((W - PAD * 3) / 2);
     ctx.setFont(20);
-    var hit = env.input.pressed || env.input.hit;
 
     // Left: Lap or Reset
     var leftLabel = s.running ? 'LAP [L]' : 'RESET [R]';
     var leftId = s.running ? 'lap' : 'reset';
-    var leftPressed = hit === leftId;
-    if (leftPressed) {
-      ctx.fillRect(PAD, y, btnW, btnH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.strokeRect(PAD, y, btnW, btnH);
-    }
-    var llm = ctx.measureText(leftLabel);
-    ctx.fillText(leftLabel, PAD + Math.floor((btnW - llm.w) / 2), y + Math.floor((btnH - llm.h) / 2));
-    if (leftPressed) ctx.setColor('#000000');
-    env.hitZone(PAD, y, btnW, btnH, leftId);
+    drawButton(ctx, env, leftLabel, PAD, y, btnW, btnH, leftId, {});
 
-    // Right: Start/Stop (normally filled when stopped, stroked when running)
+    // Right: Start/Stop
     var rightLabel = s.running ? 'STOP' : 'START';
-    var rx = PAD * 2 + btnW;
-    var rightPressed = hit === 'startstop';
-    // Invert on press: filled becomes stroked, stroked becomes filled
-    var rightFilled = s.running ? rightPressed : !rightPressed;
-    if (rightFilled) {
-      ctx.fillRect(rx, y, btnW, btnH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.strokeRect(rx, y, btnW, btnH);
-    }
-    var rlm = ctx.measureText(rightLabel);
-    ctx.fillText(rightLabel, rx + Math.floor((btnW - rlm.w) / 2), y + Math.floor((btnH - rlm.h) / 2));
-    if (rightFilled) ctx.setColor('#000000');
-    env.hitZone(rx, y, btnW, btnH, 'startstop');
+    drawButton(ctx, env, rightLabel, PAD * 2 + btnW, y, btnW, btnH, 'startstop', { filled: !s.running });
     y += btnH + GAP * 2;
 
     // Laps
     if (s.laps.length > 0) {
       ctx.setColor('#000000');
-        ctx.fillRect(PAD, y, W - PAD * 2, 2);
+      ctx.fillRect(PAD, y, W - PAD * 2, 2);
       y += 2 + GAP * 2;
 
       ctx.setFont(18);
@@ -142,17 +88,14 @@ export default {
         var lapTime = formatMs(s.laps[i]);
         var lnm = ctx.measureText(lapNum);
         ctx.fillText(lapNum, PAD, y + Math.floor((lapRowH - lnm.h) / 2));
-        var ltm = ctx.measureText(lapTime);
-        ctx.fillText(lapTime, W - ltm.w - PAD, y + Math.floor((lapRowH - ltm.h) / 2));
+        rightText(ctx, lapTime, y + Math.floor((lapRowH - lnm.h) / 2), W);
 
         // Delta
         if (i > 0) {
           var delta = s.laps[i] - s.laps[i - 1];
           ctx.setFont(15);
-          var deltaStr = '+' + formatMs(delta);
-          var dtm = ctx.measureText(deltaStr);
-          ctx.fillText(deltaStr, W - dtm.w - PAD, y + Math.floor(lapRowH / 2) + GAP);
-                ctx.setFont(18);
+          rightText(ctx, '+' + formatMs(delta), y + Math.floor(lapRowH / 2) + GAP, W);
+          ctx.setFont(18);
         }
 
         ctx.fillRect(PAD, y + lapRowH - 1, W - PAD * 2, 1);
@@ -166,13 +109,3 @@ export default {
     env.cancelTimers();
   }
 };
-
-function pad2(n) {
-  return n < 10 ? '0' + n : '' + n;
-}
-
-function formatMs(totalMs) {
-  var mins = Math.floor(totalMs / 60000);
-  var secs = Math.floor((totalMs % 60000) / 1000);
-  return pad2(mins) + ':' + pad2(secs);
-}

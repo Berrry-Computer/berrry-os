@@ -3,8 +3,7 @@ export default {
   params: { title: 'To Do' },
 
   init(env) {
-    if (!env.state.items) env.state.items = [];
-    if (!env.state.inputBuf) env.state.inputBuf = '';
+    initState(env, { items: [], inputBuf: '' });
   },
 
   render(ctx, env) {
@@ -12,10 +11,6 @@ export default {
     var H = env.h;
     var items = env.state.items;
     var title = (env.params && env.params.title) || 'To Do';
-
-    // Spacing system — matches launcher
-    var PAD = 20;
-    var GAP = 8;
 
     // Derive line height and checkbox size from font metrics
     ctx.setFont(17);
@@ -65,7 +60,6 @@ export default {
       var iy = startY + i * LINE_H;
       var rowPressed = hit === String(i);
 
-      // Invert row on press
       if (rowPressed) {
         ctx.fillRect(0, iy, W, LINE_H);
         ctx.setColor('#FFFFFF');
@@ -83,18 +77,16 @@ export default {
       ctx.setFont(17);
       var tm = ctx.measureText(item.text);
       ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
-        if (rowPressed) ctx.setColor('#000000');
+      if (rowPressed) ctx.setColor('#000000');
     }
 
     // Empty state
     if (items.length === 0) {
       ctx.setFont(16);
-      var emptyMsg = 'No tasks yet';
-      var em = ctx.measureText(emptyMsg);
-      ctx.fillText(emptyMsg, Math.floor((W - em.w) / 2), startY + GAP * 2);
+      centerText(ctx, 'No tasks yet', startY + GAP * 2, W);
     }
 
-    // Input area at bottom — full-width touch target
+    // Input area at bottom
     ctx.setFont(16);
     var inputM = ctx.measureText('Mg');
     var boxH = Math.max(48, inputM.h + PAD);

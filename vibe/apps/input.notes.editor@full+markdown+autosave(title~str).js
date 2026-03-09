@@ -3,38 +3,22 @@ export default {
   params: { title: 'Notes' },
 
   init(env) {
-    if (!env.state.lines) env.state.lines = [''];
-    if (env.state.cursorLine == null) env.state.cursorLine = 0;
-    if (env.state.cursorCol == null) env.state.cursorCol = 0;
-    if (env.state.scrollY == null) env.state.scrollY = 0;
+    initState(env, { lines: [''], cursorLine: 0, cursorCol: 0, scrollY: 0 });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    var PAD = 20;
-    var GAP = 8;
     var lines = env.state.lines;
     var curLine = env.state.cursorLine;
     var curCol = env.state.cursorCol;
 
-    if (env.input.key === 'Escape') { env.back(); return; }
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = PAD;
-    ctx.setFont(18);
-    ctx.fillText('< Back', PAD, y);
-    env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
-    ctx.setFont(22);
-    var titleM = ctx.measureText(env.params.title.toUpperCase());
-    ctx.fillText(env.params.title.toUpperCase(), Math.floor((W - titleM.w) / 2), y);
-    y += titleM.h + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP;
+    var y = drawHeader(ctx, env, env.params.title.toUpperCase());
 
     // Handle input
     if (env.input.key === 'Enter') {
@@ -74,11 +58,10 @@ export default {
     env.state.cursorLine = curLine;
     env.state.cursorCol = curCol;
 
-    // Layout — derive line height from font metrics
+    // Layout
     ctx.setFont(16);
     var lineMetrics = ctx.measureText('Mg');
     var lineH = lineMetrics.h + GAP;
-    // Gutter sized to fit 3-digit line numbers
     ctx.setFont(15);
     var gutterM = ctx.measureText('999');
     var gutterW = gutterM.w + GAP * 2;
@@ -105,7 +88,7 @@ export default {
       var numStr = '' + (i + 1);
       var nm = ctx.measureText(numStr);
       ctx.fillText(numStr, gutterW - GAP - nm.w, ly + lineH - GAP);
-  
+
       // Gutter line
       ctx.fillRect(gutterW, contentY, 1, H - contentY);
 

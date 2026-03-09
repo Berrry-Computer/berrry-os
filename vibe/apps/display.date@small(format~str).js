@@ -9,8 +9,6 @@ export default {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    var PAD = 20;
-    var GAP = 8;
     var now = env.system.time;
 
     var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
