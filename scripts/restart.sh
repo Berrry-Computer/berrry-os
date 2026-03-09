@@ -1,0 +1,15 @@
+#!/bin/bash
+# Force-stop and restart the app. Use --clean to wipe state.
+set -e
+cd "$(dirname "$0")/.."
+
+adb shell am force-stop com.vibe.os
+
+if [ "$1" = "--clean" ] || [ "$1" = "-c" ]; then
+    adb shell 'rm -rf /sdcard/vibe/state/*'
+    echo "State cleared"
+fi
+
+sleep 0.5
+adb shell am start -n com.vibe.os/android.app.NativeActivity
+echo "App restarted"

@@ -16,6 +16,10 @@ export default {
     const H = env.h; // full = 800
     const s = env.state;
 
+    // Back navigation
+    if (env.input.key === 'Escape') { env.back(); return; }
+    if (env.input.hit === 'back_btn') { env.back(); return; }
+
     // Handle button hits
     if (env.input.hit) {
       const id = env.input.hit;
@@ -97,9 +101,17 @@ export default {
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // History area (top 200px)
+    // Header with back
+    ctx.setFont(18);
+    ctx.fillText('< Back', 12, 28);
+    env.hitZone(0, 0, 100, 40, 'back_btn');
+    const titleStr = 'Calculator';
+    const titm = ctx.measureText(titleStr);
+    ctx.fillText(titleStr, Math.floor((W - titm.w) / 2), 28);
+
+    // History area
     ctx.setFont(14);
-    ctx.clip(0, 0, W, 180);
+    ctx.clip(0, 40, W, 160);
     const histStart = s.scrollY;
     for (let i = histStart; i < Math.min(s.history.length, histStart + 6); i++) {
       const hy = 10 + (i - histStart) * 28;

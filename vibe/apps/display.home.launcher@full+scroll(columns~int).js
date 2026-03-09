@@ -1,16 +1,18 @@
 export default {
   name: 'display.home.launcher',
-  params: { columns: 1 },
+  params: { columns: 4 },
 
   init(env) {
-    if (!env.state.scrollY) env.state.scrollY = 0;
-    if (!env.state.inputBuf) env.state.inputBuf = '';
-    if (!env.state.children) {
-      env.state.children = [
-        'display.clock@small(format~str)',
-        'display.battery@small()',
-        'display.date@small(format~str)',
-        'input.todos.checklist@medium+checkboxes(title~str)',
+    var s = env.state;
+    if (!s.scrollY) s.scrollY = 0;
+    if (!s.apps) {
+      s.apps = [
+        { spec: 'input.notes.editor@full+markdown+autosave(title~str)', icon: 'N', label: 'Notes' },
+        { spec: 'interactive.calculator@full+history+scientific()', icon: '#', label: 'Calc' },
+        { spec: 'app.stopwatch@full()', icon: 'T', label: 'Timer' },
+        { spec: 'app.contacts@full()', icon: '@', label: 'Contacts' },
+        { spec: 'app.weather@full()', icon: '~', label: 'Weather' },
+        { spec: 'app.settings@full()', icon: '*', label: 'Settings' },
       ];
     }
   },
@@ -19,65 +21,110 @@ export default {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-    var children = s.children;
-    var topPad = 32;
-    var bottomBar = 46;
 
+    // Handle app launch
+    if (env.input.hit && env.input.hit.startsWith('app:')) {
+      var idx = parseInt(env.input.hit.slice(4));
+      env.navigate(s.apps[idx].spec);
+      return;
+    }
+
+    // Scrolling
     if (env.input.swipe && env.input.swipe.active) {
       if (env.input.swipe.dir === 'up') s.scrollY += 120;
       if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 120);
     }
 
-    if (env.input.key === 'Enter' && s.inputBuf.trim()) {
-      env.navigate(s.inputBuf.trim());
-      s.inputBuf = '';
-    } else if (env.input.key === 'Backspace') {
-      s.inputBuf = s.inputBuf.slice(0, -1);
-    } else if (env.input.text) {
-      s.inputBuf += env.input.text;
-    }
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
+
+    // Clock - give it proper height for font 42
+    env.render('display.clock@small(format~str)', { x: 0, y: 0, w: W, h: 64, params: { format: '12h' } });
+
+    // Date + battery line
+    ctx.setFont(14);
+    ctx.setColor('#000000');
+    ctx.setAlpha(0.5);
+    var now = new Date();
+    var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
+    ctx.fillText(dateStr, 16, 76);
+    if (env.battery != null) {
+      var batStr = env.battery + '%';
+      var bm = ctx.measureText(batStr);
+      ctx.fillText(batStr, W - bm.w - 16, 76);
+    }
     ctx.setAlpha(1);
 
-    var sizeMap = { small: 80, medium: 160, large: 320, full: 800 };
-    var yPos = topPad - s.scrollY;
+    // Divider
+    ctx.setAlpha(0.1);
+    ctx.drawLine(16, 90, W - 16, 90);
+    ctx.setAlpha(1);
 
-    ctx.clip(0, topPad, W, H - topPad - bottomBar);
+    // Todos widget
+    var todosY = 96;
+    var todosH = 140;
+    env.render('input.todos.checklist@medium+checkboxes(title~str)', {
+      x: 0, y: todosY, w: W, h: todosH, params: { title: 'Today' }
+    });
 
-    for (var i = 0; i < children.length; i++) {
-      var spec = children[i];
-      var sizeMatch = spec.match(/@(\w+)/);
-      var sizeName = sizeMatch ? sizeMatch[1] : 'small';
-      var childH = sizeMap[sizeName] || 80;
+    // Divider
+    ctx.setColor('#000000');
+    ctx.setAlpha(0.1);
+    ctx.drawLine(16, todosY + todosH + 4, W - 16, todosY + todosH + 4);
+    ctx.setAlpha(1);
 
-      if (yPos + childH > topPad && yPos < H - bottomBar) {
-        env.render(spec, { x: 0, y: yPos, w: W, h: childH });
-      }
+    // App grid
+    var gridTop = todosY + todosH + 14;
+    ctx.setColor('#000000');
+    ctx.setFont(14);
+    ctx.setAlpha(0.4);
+    ctx.fillText('Apps', 16, gridTop + 4);
+    ctx.setAlpha(1);
+    gridTop += 18;
 
-      yPos += childH;
+    var cols = env.params.columns || 4;
+    var cellW = Math.floor((W - 32) / cols);
+    var cellH = 90;
+    var apps = s.apps;
+
+    for (var i = 0; i < apps.length; i++) {
+      var col = i % cols;
+      var row = Math.floor(i / cols);
+      var cx = 16 + col * cellW;
+      var cy = gridTop + row * cellH;
+
+      if (cy + cellH < gridTop || cy > H) continue;
+
+      // Icon box
+      var iconX = cx + Math.floor(cellW / 2);
+      var iconY = cy + 22;
+      var iconR = 22;
+      ctx.strokeRect(iconX - iconR, iconY - iconR, iconR * 2, iconR * 2);
+
+      // Icon letter
+      ctx.setFont(22);
+      var im = ctx.measureText(apps[i].icon);
+      ctx.fillText(apps[i].icon, iconX - Math.floor(im.w / 2), iconY + 7);
+
+      // Label
+      ctx.setFont(12);
+      var lm = ctx.measureText(apps[i].label);
+      ctx.fillText(apps[i].label, iconX - Math.floor(lm.w / 2), iconY + iconR + 14);
+
+      env.hitZone(cx, cy, cellW, cellH, 'app:' + i);
     }
 
-    ctx.unclip();
-
-    // Bottom input bar
-    var barY = H - bottomBar;
+    // Pomodoro at bottom
+    var pomY = H - 160;
     ctx.setColor('#000000');
-    ctx.setAlpha(0.15);
-    ctx.drawLine(0, barY, W, barY);
+    ctx.setAlpha(0.1);
+    ctx.drawLine(16, pomY - 6, W - 16, pomY - 6);
     ctx.setAlpha(1);
-
-    ctx.strokeRect(10, barY + 8, 28, 28);
-    ctx.setFont(20);
-    ctx.fillText('+', 17, barY + 10);
-    env.hitZone(10, barY + 8, 28, 28, 'add');
-
-    ctx.setFont(16);
-    var inputDisplay = s.inputBuf || 'type widget spec...';
-    if (!s.inputBuf) ctx.setAlpha(0.35);
-    ctx.fillText(inputDisplay, 48, barY + 14);
-    ctx.setAlpha(1);
+    env.render('interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', {
+      x: 0, y: pomY, w: W, h: 156, params: { duration: 25, sessions: 4 }
+    });
   },
 
   destroy(env) {

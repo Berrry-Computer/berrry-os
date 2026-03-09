@@ -16,13 +16,21 @@ export default {
     let curLine = env.state.cursorLine;
     let curCol = env.state.cursorCol;
 
+    // Back navigation
+    if (env.input.key === 'Escape') { env.back(); return; }
+    if (env.input.hit === 'back_btn') { env.back(); return; }
+
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // Title bar
+    // Title bar with back
+    ctx.setFont(18);
+    ctx.fillText('< Back', 12, 28);
+    env.hitZone(0, 0, 100, 40, 'back_btn');
     ctx.setFont(24);
-    ctx.fillText(env.params.title, 50, 28);
+    var titleM = ctx.measureText(env.params.title);
+    ctx.fillText(env.params.title, Math.floor((W - titleM.w) / 2), 28);
     ctx.drawLine(0, 36, W, 36);
 
     // Handle input
