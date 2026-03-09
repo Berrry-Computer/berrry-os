@@ -13,6 +13,7 @@ export default {
         { spec: 'app.contacts@full()', icon: '@', label: 'Contacts' },
         { spec: 'app.weather@full()', icon: '~', label: 'Weather' },
         { spec: 'app.settings@full()', icon: '*', label: 'Settings' },
+        { spec: 'app.keydebug@full()', icon: '?', label: 'KeyDbg' },
       ];
     }
     env.timer(60000);

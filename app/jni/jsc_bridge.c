@@ -407,6 +407,15 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_log(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    char* msg = jsvalue_to_cstring(ctx, args[0]);
+    LOGI("JS: %s", msg);
+    free(msg);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -690,6 +699,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "cancelTimers", js_env_cancelTimers);
     register_func(ctx, env, "navigate", js_env_navigate);
     register_func(ctx, env, "back", js_env_back);
+    register_func(ctx, env, "log", js_env_log);
     register_func(ctx, env, "hitZone", js_env_hitZone);
     register_func(ctx, env, "render", js_env_render);
 

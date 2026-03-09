@@ -95,6 +95,20 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_BACKSLASH: return "\\";
         case AKEYCODE_AT: return "@";
         case AKEYCODE_PLUS: return "+";
+        case AKEYCODE_STAR: return "*";
+        case AKEYCODE_POUND: return "#";
+        case AKEYCODE_SHIFT_LEFT: return "Shift";
+        case AKEYCODE_SHIFT_RIGHT: return "Shift";
+        case AKEYCODE_ALT_LEFT: return "Alt";
+        case AKEYCODE_ALT_RIGHT: return "Alt";
+        case AKEYCODE_SYM: return "Sym";
+        case AKEYCODE_CTRL_LEFT: return "Ctrl";
+        case AKEYCODE_CTRL_RIGHT: return "Ctrl";
+        case AKEYCODE_FUNCTION: return "Fn";
+        case AKEYCODE_FORWARD_DEL: return "Delete";
+        case AKEYCODE_NUMPAD_MULTIPLY: return "*";
+        case 666: return "0";   /* EM key — Minimal Phone's dedicated 0 key */
+        case 667: return ".";   /* MIC key — Minimal Phone's dedicated dot key */
         default: return NULL;
     }
 }
@@ -131,6 +145,9 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
 
     /* Resolve character: use alt-layer if ALT held, otherwise base */
     const char* ch = alt ? alt_char_for_keycode(keycode) : name;
+
+    LOGI("key: code=%d name=%s alt=%d ch=%s meta=0x%x",
+         keycode, name ? name : "(null)", alt, ch ? ch : "(null)", meta);
 
     /* Append printable chars to per-frame text buffer */
     if (ch && strlen(ch) == 1 && state->text_len < 1023) {
