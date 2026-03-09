@@ -131,16 +131,16 @@ export default {
     // History scroll buttons
     if (s.history.length > 3) {
       ctx.setFont(16);
-      ctx.fillText('\u25B2', W - 24, 16);
-      env.hitZone(W - 36, 0, 36, 24, 'hist_up');
-      ctx.fillText('\u25BC', W - 24, 176);
-      env.hitZone(W - 36, 160, 36, 24, 'hist_down');
+      ctx.fillText('\u25B2', W - 24, 50);
+      env.hitZone(W - 36, 40, 36, 24, 'hist_up');
+      ctx.fillText('\u25BC', W - 24, 190);
+      env.hitZone(W - 36, 180, 36, 24, 'hist_down');
     }
 
-    ctx.drawLine(0, 185, W, 185);
+    ctx.drawLine(0, 200, W, 200);
 
     // Display area
-    const dispY = 190;
+    const dispY = 205;
     // Pending operation indicator
     if (s.pendingOp) {
       ctx.setFont(20);
@@ -153,7 +153,7 @@ export default {
     const dm = ctx.measureText(s.display);
     ctx.fillText(s.display, W - dm.w - 16, dispY + 64);
 
-    ctx.drawLine(0, 270, W, 270);
+    ctx.drawLine(0, 285, W, 285);
 
     // Button grid
     const buttons = [
@@ -165,7 +165,7 @@ export default {
       ['sqrt', null, null, null],
     ];
 
-    const gridY = 280;
+    const gridY = 295;
     const cols = 4;
     const rows = buttons.length;
     const btnW = Math.floor((W - 20) / cols);

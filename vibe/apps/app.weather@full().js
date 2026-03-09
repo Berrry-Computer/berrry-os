@@ -56,24 +56,24 @@ export default {
       'Fog': '= = =',
       'Partly Cloudy': '(~) '
     };
-    ctx.setFont(48);
+    ctx.setFont(36);
     var icon = iconMap[s.condition] || '?';
     var icm = ctx.measureText(icon);
-    ctx.fillText(icon, Math.floor((W - icm.w) / 2), 130);
+    ctx.fillText(icon, Math.floor((W - icm.w) / 2), 110);
 
     // Current temp
-    ctx.setFont(72);
+    ctx.setFont(64);
     var tempStr = s.tempF + 'F';
     var tm = ctx.measureText(tempStr);
-    ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), 200);
+    ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), 190);
 
     // Condition
-    ctx.setFont(20);
+    ctx.setFont(18);
     var condm = ctx.measureText(s.condition);
-    ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), 260);
+    ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), 230);
 
     // Details row
-    var detY = 280;
+    var detY = 256;
     ctx.setFont(14);
     ctx.setAlpha(0.5);
 
@@ -90,16 +90,16 @@ export default {
 
     // Divider
     ctx.setAlpha(0.15);
-    ctx.drawLine(16, 310, W - 16, 310);
+    ctx.drawLine(16, 282, W - 16, 282);
     ctx.setAlpha(1);
 
     // 7-day forecast
     ctx.setFont(16);
     ctx.setAlpha(0.5);
-    ctx.fillText('7-Day Forecast', 16, 336);
+    ctx.fillText('7-Day Forecast', 16, 304);
     ctx.setAlpha(1);
 
-    var forecastY = 350;
+    var forecastY = 316;
     var rowH = 56;
     for (var i = 0; i < s.forecast.length; i++) {
       var f = s.forecast[i];
