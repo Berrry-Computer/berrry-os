@@ -738,6 +738,8 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
 
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) {
     if (!bridge || !spec || !js_source) return -1;
+    /* Skip if already loaded */
+    if (find_widget(bridge, spec) >= 0) return 0;
     if (bridge->widget_count >= MAX_WIDGETS) {
         LOGE("Max widgets reached");
         return -1;
