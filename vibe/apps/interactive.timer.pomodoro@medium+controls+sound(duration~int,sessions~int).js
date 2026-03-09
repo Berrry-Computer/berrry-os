@@ -84,16 +84,32 @@ export default {
 
     // Buttons
     ctx.setFont(18);
+    var hit = env.input.pressed || env.input.hit;
+
     var startLabel = s.running ? 'PAUSE' : 'START';
-    ctx.strokeRect(PAD, btnY, btnW, btnH);
+    var startPressed = hit === 'start';
+    if (startPressed) {
+      ctx.fillRect(PAD, btnY, btnW, btnH);
+      ctx.setColor('#FFFFFF');
+    } else {
+      ctx.strokeRect(PAD, btnY, btnW, btnH);
+    }
     var slm = ctx.measureText(startLabel);
-    ctx.fillText(startLabel, PAD + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    ctx.fillText(startLabel, PAD + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - slm.h) / 2));
+    if (startPressed) ctx.setColor('#000000');
     env.hitZone(PAD, btnY, btnW, btnH, 'start');
 
     var resetX = PAD * 2 + btnW;
-    ctx.strokeRect(resetX, btnY, btnW, btnH);
+    var resetPressed = hit === 'reset';
+    if (resetPressed) {
+      ctx.fillRect(resetX, btnY, btnW, btnH);
+      ctx.setColor('#FFFFFF');
+    } else {
+      ctx.strokeRect(resetX, btnY, btnW, btnH);
+    }
     var rlm = ctx.measureText('RESET');
-    ctx.fillText('RESET', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    ctx.fillText('RESET', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - rlm.h) / 2));
+    if (resetPressed) ctx.setColor('#000000');
     env.hitZone(resetX, btnY, btnW, btnH, 'reset');
   },
 

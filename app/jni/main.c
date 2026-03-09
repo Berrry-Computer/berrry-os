@@ -197,7 +197,7 @@ static int32_t handle_input(struct android_app* app, AInputEvent* event) {
         float x = AMotionEvent_getX(event, 0);
         float y = AMotionEvent_getY(event, 0);
         input_handle_touch(&vibe->input, &vibe->input_mgr, action, x, y);
-        if (action == AMOTION_EVENT_ACTION_UP) {
+        if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP) {
             vibe->needs_render = 1;
         }
         return 1;

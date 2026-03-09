@@ -79,12 +79,14 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.strokeRect(PAD, y, W - PAD * 2, 32);
   var searchDisplay = s.searchBuf || 'Search...';
   if (!s.searchBuf) ctx.setAlpha(0.6);
-  ctx.fillText(searchDisplay, PAD + GAP, y + 22);
+  var sm = ctx.measureText(searchDisplay);
+  ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((32 - sm.h) / 2));
   ctx.setAlpha(1);
 
   // Add button
   ctx.setFont(20);
-  ctx.fillText('+', W - PAD - 16, y + 22);
+  var plusM = ctx.measureText('+');
+  ctx.fillText('+', W - PAD - plusM.w, y + Math.floor((32 - plusM.h) / 2));
   env.hitZone(W - PAD * 3, y - GAP, PAD * 3, 32 + GAP * 2, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
@@ -107,31 +109,45 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   var rowH = 56;
   ctx.clip(0, y, W, H - y);
 
+  var hit = env.input.pressed || env.input.hit;
   for (var i = 0; i < filtered.length; i++) {
     var c = filtered[i].c;
     var ry = y + i * rowH - s.scrollY;
     if (ry + rowH < y || ry > H) continue;
+
+    var contactId = 'contact:' + filtered[i].idx;
+    var rowPressed = hit === contactId;
+
+    // Invert row on press
+    if (rowPressed) {
+      ctx.fillRect(0, ry, W, rowH);
+      ctx.setColor('#FFFFFF');
+    }
 
     // Avatar box
     ctx.setFont(20);
     ctx.strokeRect(PAD, ry + GAP, 40, 40);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
-    ctx.fillText(initial, PAD + 20 - Math.floor(im.w / 2), ry + GAP + 28);
+    ctx.fillText(initial, PAD + 20 - Math.floor(im.w / 2), ry + GAP + Math.floor((40 - im.h) / 2));
 
     // Name and phone
     var textX = PAD + 40 + GAP * 2;
     ctx.setFont(18);
-    ctx.fillText(c.name, textX, ry + 22);
+    var nameM = ctx.measureText(c.name);
+    ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
     ctx.setFont(15);
-    ctx.setAlpha(0.7);
-    ctx.fillText(c.phone, textX, ry + 40);
+    if (!rowPressed) ctx.setAlpha(0.7);
+    var phoneM = ctx.measureText(c.phone);
+    ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
     ctx.setAlpha(1);
+
+    if (rowPressed) ctx.setColor('#000000');
 
     // Row separator
     ctx.fillRect(textX, ry + rowH - 1, W - textX - PAD, 1);
 
-    env.hitZone(0, ry, W, rowH, 'contact:' + filtered[i].idx);
+    env.hitZone(0, ry, W, rowH, contactId);
   }
   ctx.unclip();
 
@@ -170,7 +186,7 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.strokeRect(avX, y, avSize, avSize);
   ctx.setFont(40);
   var im = ctx.measureText(c.name.charAt(0));
-  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.w / 2), y + 56);
+  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.w / 2), y + Math.floor((avSize - im.h) / 2));
   y += avSize + GAP * 2;
 
   // Name
@@ -206,7 +222,7 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   var delLabel = 'DELETE CONTACT';
   var dm = ctx.measureText(delLabel);
   ctx.strokeRect(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36);
-  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + 24);
+  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + Math.floor((36 - dm.h) / 2));
   env.hitZone(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36, 'delete');
 
   if (env.input.hit === 'delete') {
@@ -260,7 +276,8 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
     }
     ctx.setFont(18);
     var val = buf[keys[i]] || '';
-    ctx.fillText(val || (active ? '_' : ''), PAD + GAP, boxY + 24);
+    var valM = ctx.measureText(val || (active ? '_' : ''));
+    ctx.fillText(val || (active ? '_' : ''), PAD + GAP, boxY + Math.floor((boxH - valM.h) / 2));
     if (active) ctx.setColor('#000000');
 
     env.hitZone(PAD, boxY, W - PAD * 2, boxH, 'field:' + i);
@@ -281,14 +298,14 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
     ctx.fillRect(saveX, saveY, saveW, saveH);
     ctx.setColor('#FFFFFF');
     var sm = ctx.measureText('SAVE');
-    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm.w) / 2), saveY + 26);
+    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm.w) / 2), saveY + Math.floor((saveH - sm.h) / 2));
     ctx.setColor('#000000');
     env.hitZone(saveX, saveY, saveW, saveH, 'save');
   } else {
     ctx.setAlpha(0.6);
     ctx.strokeRect(saveX, saveY, saveW, saveH);
     var sm2 = ctx.measureText('SAVE');
-    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm2.w) / 2), saveY + 26);
+    ctx.fillText('SAVE', saveX + Math.floor((saveW - sm2.w) / 2), saveY + Math.floor((saveH - sm2.h) / 2));
     ctx.setAlpha(1);
   }
   if (env.input.hit === 'save' && buf.name.trim()) {

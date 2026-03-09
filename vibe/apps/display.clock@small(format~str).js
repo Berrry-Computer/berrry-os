@@ -9,6 +9,8 @@ export default {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
+    var PAD = 20;
+    var GAP = 8;
 
     ctx.clear('#FFFFFF');
 
@@ -29,7 +31,7 @@ export default {
     ctx.setAlpha(1);
     ctx.setFont(42);
     var m = ctx.measureText(display);
-    ctx.fillText(display, Math.floor((W - m.w) / 2), Math.floor((H - m.h) / 2));
+    ctx.fillText(display, Math.max(PAD, Math.floor((W - m.w) / 2)), Math.floor((H - m.h) / 2));
   },
 
   destroy(env) {

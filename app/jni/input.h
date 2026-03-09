@@ -22,6 +22,8 @@ typedef struct {
     int text_len;
 
     const char* hit;
+    const char* pressed;       // hit zone under finger on DOWN
+    char pressed_id[64];       // storage for pressed zone id
 } InputState;
 
 typedef struct {

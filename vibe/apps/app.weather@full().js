@@ -113,11 +113,13 @@ export default {
       if (ry + rowH > H - GAP) break;
 
       ctx.setFont(18);
-      ctx.fillText(f.day, PAD, ry + 20);
+      var dayM = ctx.measureText(f.day);
+      ctx.fillText(f.day, PAD, ry + Math.floor((rowH - dayM.h) / 2));
 
       ctx.setFont(15);
       ctx.setAlpha(0.7);
-      ctx.fillText(f.cond, PAD + 60, ry + 20);
+      var condM = ctx.measureText(f.cond);
+      ctx.fillText(f.cond, PAD + 60, ry + Math.floor((rowH - condM.h) / 2));
       ctx.setAlpha(1);
 
       // Temperature bar
@@ -134,11 +136,12 @@ export default {
 
       // Temps
       ctx.setFont(16);
-      ctx.fillText(f.lo + '', W - 80, ry + 20);
+      var loM = ctx.measureText(f.lo + '');
+      ctx.fillText(f.lo + '', W - 80, ry + Math.floor((rowH - loM.h) / 2));
       ctx.setAlpha(0.6);
-      ctx.fillText('/', W - 56, ry + 20);
+      ctx.fillText('/', W - 56, ry + Math.floor((rowH - loM.h) / 2));
       ctx.setAlpha(1);
-      ctx.fillText(f.hi + '', W - 46, ry + 20);
+      ctx.fillText(f.hi + '', W - 46, ry + Math.floor((rowH - loM.h) / 2));
 
       if (i < s.forecast.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);

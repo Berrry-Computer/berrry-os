@@ -621,6 +621,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
 
     set_prop_string(ctx, input_obj, "text", bridge->input->text);
     set_prop_string(ctx, input_obj, "hit", bridge->input->hit);
+    set_prop_string(ctx, input_obj, "pressed", bridge->input->pressed);
     set_prop_value(ctx, env, "input", input_obj);
 
     /* state - load persisted */

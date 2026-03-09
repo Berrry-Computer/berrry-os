@@ -58,12 +58,14 @@ export default {
 
       // Label
       ctx.setFont(18);
-      ctx.fillText(item.label, PAD, ry + 20);
+      var labM = ctx.measureText(item.label);
+      ctx.fillText(item.label, PAD, ry + Math.floor(rowH / 2) - labM.h);
 
       // Current value
       ctx.setFont(15);
       ctx.setAlpha(0.7);
-      ctx.fillText(val, PAD, ry + 40);
+      var valM = ctx.measureText(val);
+      ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
       ctx.setAlpha(1);
 
       // Option pills — right aligned
@@ -76,16 +78,19 @@ export default {
         var ph = 32;
         pillX -= pw + GAP;
 
-        if (opt === val) {
+        var pillId = 'set:' + item.key + ':' + opt;
+        var pillPressed = (env.input.pressed || env.input.hit) === pillId;
+        // Active = selected or just pressed; invert if pressed while already active
+        var pillFilled = (opt === val) ? !pillPressed : pillPressed;
+        if (pillFilled) {
           ctx.fillRect(pillX, ry + 12, pw, ph);
           ctx.setColor('#FFFFFF');
-          ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 22);
-          ctx.setColor('#000000');
         } else {
           ctx.strokeRect(pillX, ry + 12, pw, ph);
-          ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 22);
         }
-        env.hitZone(pillX, ry + 8, pw, ph + GAP, 'set:' + item.key + ':' + opt);
+        ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 12 + Math.floor((ph - om.h) / 2));
+        if (pillFilled) ctx.setColor('#000000');
+        env.hitZone(pillX, ry + 8, pw, ph + GAP, pillId);
       }
 
       // Row separator

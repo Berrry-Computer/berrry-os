@@ -1,6 +1,6 @@
 export default {
   name: 'display.home.launcher',
-  params: { columns: 3 },
+  params: { columns: 4 },
 
   init(env) {
     var s = env.state;
@@ -119,34 +119,43 @@ export default {
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + SECTION;
 
-    var cols = env.params.columns || 3;
-    var cellW = Math.floor((W - PAD * 2) / cols);
+    var cols = env.params.columns || 4;
     var iconSize = 60;
     var cellH = iconSize + 32;
     var apps = s.apps;
+    // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
+    var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
     for (var i = 0; i < apps.length; i++) {
       var col = i % cols;
       var row = Math.floor(i / cols);
-      var cx = PAD + col * cellW;
+      var iconX = PAD + col * gap;
       var cy = y + row * cellH;
 
       if (cy + cellH > pomY - SECTION) continue;
 
-      var iconCx = cx + Math.floor(cellW / 2);
+      var iconCx = iconX + Math.floor(iconSize / 2);
       var iconCy = cy + Math.floor(iconSize / 2);
       var half = Math.floor(iconSize / 2);
-      ctx.strokeRect(iconCx - half, iconCy - half, iconSize, iconSize);
+      var appPressed = (env.input.pressed || env.input.hit) === 'app:' + i;
+
+      if (appPressed) {
+        ctx.fillRect(iconCx - half, iconCy - half, iconSize, iconSize);
+        ctx.setColor('#FFFFFF');
+      } else {
+        ctx.strokeRect(iconCx - half, iconCy - half, iconSize, iconSize);
+      }
 
       ctx.setFont(28);
       var im = ctx.measureText(apps[i].icon);
       ctx.fillText(apps[i].icon, iconCx - Math.floor(im.w / 2), iconCy - Math.floor(im.h / 2));
+      if (appPressed) ctx.setColor('#000000');
 
       ctx.setFont(16);
       var lm = ctx.measureText(apps[i].label);
       ctx.fillText(apps[i].label, iconCx - Math.floor(lm.w / 2), iconCy + half + GAP);
 
-      env.hitZone(cx, cy, cellW, cellH, 'app:' + i);
+      env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
     }
 
     // Double rule above pomodoro

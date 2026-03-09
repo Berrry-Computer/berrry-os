@@ -53,9 +53,17 @@ export default {
     var inputH = 22 + GAP;
     var maxVisible = Math.floor((H - startY - inputH) / LINE_H);
 
+    var hit = env.input.pressed || env.input.hit;
     for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
       var item = items[i];
       var iy = startY + i * LINE_H;
+      var rowPressed = hit === String(i);
+
+      // Invert row on press
+      if (rowPressed) {
+        ctx.fillRect(0, iy, W, LINE_H);
+        ctx.setColor('#FFFFFF');
+      }
 
       env.hitZone(0, iy, W, LINE_H, String(i));
       ctx.strokeRect(PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, CHECK);
@@ -66,9 +74,11 @@ export default {
         ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      if (item.done) ctx.setAlpha(0.6);
-      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - 17) / 2));
+      if (item.done && !rowPressed) ctx.setAlpha(0.6);
+      var tm = ctx.measureText(item.text);
+      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
       ctx.setAlpha(1);
+      if (rowPressed) ctx.setColor('#000000');
     }
 
     // Input area at bottom

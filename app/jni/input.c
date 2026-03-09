@@ -27,6 +27,7 @@ void input_reset_event(InputState* state) {
     state->swipe.active = 0;
     state->swipe.dir = NULL;
     state->hit = NULL;
+    state->pressed = NULL;
 }
 
 void input_clear_hit_zones(InputManager* mgr) {
@@ -116,11 +117,20 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
     int iy = (int)y;
 
     switch (action) {
-        case AMOTION_EVENT_ACTION_DOWN:
+        case AMOTION_EVENT_ACTION_DOWN: {
             mgr->touch_start_x = ix;
             mgr->touch_start_y = iy;
             mgr->touch_start_time = now_ms();
+            const char* zone = input_test_hit(mgr, ix, iy);
+            if (zone) {
+                strncpy(state->pressed_id, zone, 63);
+                state->pressed_id[63] = '\0';
+                state->pressed = state->pressed_id;
+            } else {
+                state->pressed = NULL;
+            }
             break;
+        }
 
         case AMOTION_EVENT_ACTION_UP: {
             int dx = ix - mgr->touch_start_x;
@@ -142,7 +152,9 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->touch.active = 1;
                 state->touch.type = (duration > 500) ? "hold" : "tap";
 
-                const char* hit = input_test_hit(mgr, ix, iy);
+                /* Use DOWN position for hit test to avoid micro-drift misses */
+                const char* hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
+                if (!hit) hit = input_test_hit(mgr, ix, iy);
                 if (hit) {
                     state->hit = hit;
                 }

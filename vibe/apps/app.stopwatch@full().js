@@ -23,7 +23,7 @@ export default {
     // Controls
     if (env.input.hit === 'startstop') {
       s.running = !s.running;
-      if (s.running) env.timer(100);
+      if (s.running) env.timer(1000);
       else env.cancelTimers();
     } else if (env.input.hit === 'lap' && s.running) {
       s.laps.push(s.elapsed);
@@ -33,7 +33,7 @@ export default {
     }
     if (env.input.key === 'Enter' || env.input.key === ' ') {
       s.running = !s.running;
-      if (s.running) env.timer(100);
+      if (s.running) env.timer(1000);
       else env.cancelTimers();
     } else if (env.input.text === 'l' && s.running) {
       s.laps.push(s.elapsed);
@@ -43,8 +43,8 @@ export default {
     }
 
     if (s.running) {
-      s.elapsed += 100;
-      env.timer(100);
+      s.elapsed += 1000;
+      env.timer(1000);
     }
 
     // Scroll laps
@@ -73,8 +73,7 @@ export default {
     var totalMs = s.elapsed;
     var mins = Math.floor(totalMs / 60000);
     var secs = Math.floor((totalMs % 60000) / 1000);
-    var ms = Math.floor((totalMs % 1000) / 10);
-    var timeStr = pad2(mins) + ':' + pad2(secs) + '.' + pad2(ms);
+    var timeStr = pad2(mins) + ':' + pad2(secs);
 
     ctx.setFont(64);
     var tm = ctx.measureText(timeStr);
@@ -85,27 +84,38 @@ export default {
     var btnH = 50;
     var btnW = Math.floor((W - PAD * 3) / 2);
     ctx.setFont(20);
+    var hit = env.input.pressed || env.input.hit;
 
     // Left: Lap or Reset
     var leftLabel = s.running ? 'LAP [L]' : 'RESET [R]';
     var leftId = s.running ? 'lap' : 'reset';
-    ctx.strokeRect(PAD, y, btnW, btnH);
+    var leftPressed = hit === leftId;
+    if (leftPressed) {
+      ctx.fillRect(PAD, y, btnW, btnH);
+      ctx.setColor('#FFFFFF');
+    } else {
+      ctx.strokeRect(PAD, y, btnW, btnH);
+    }
     var llm = ctx.measureText(leftLabel);
-    ctx.fillText(leftLabel, PAD + Math.floor((btnW - llm.w) / 2), y + Math.floor((btnH - 20) / 2));
+    ctx.fillText(leftLabel, PAD + Math.floor((btnW - llm.w) / 2), y + Math.floor((btnH - llm.h) / 2));
+    if (leftPressed) ctx.setColor('#000000');
     env.hitZone(PAD, y, btnW, btnH, leftId);
 
-    // Right: Start/Stop
+    // Right: Start/Stop (normally filled when stopped, stroked when running)
     var rightLabel = s.running ? 'STOP' : 'START';
     var rx = PAD * 2 + btnW;
-    if (s.running) {
-      ctx.strokeRect(rx, y, btnW, btnH);
-    } else {
+    var rightPressed = hit === 'startstop';
+    // Invert on press: filled becomes stroked, stroked becomes filled
+    var rightFilled = s.running ? rightPressed : !rightPressed;
+    if (rightFilled) {
       ctx.fillRect(rx, y, btnW, btnH);
       ctx.setColor('#FFFFFF');
+    } else {
+      ctx.strokeRect(rx, y, btnW, btnH);
     }
     var rlm = ctx.measureText(rightLabel);
-    ctx.fillText(rightLabel, rx + Math.floor((btnW - rlm.w) / 2), y + Math.floor((btnH - 20) / 2));
-    if (!s.running) ctx.setColor('#000000');
+    ctx.fillText(rightLabel, rx + Math.floor((btnW - rlm.w) / 2), y + Math.floor((btnH - rlm.h) / 2));
+    if (rightFilled) ctx.setColor('#000000');
     env.hitZone(rx, y, btnW, btnH, 'startstop');
     y += btnH + GAP * 2;
 
@@ -130,9 +140,10 @@ export default {
         if (y > H) break;
         var lapNum = 'Lap ' + (i + 1);
         var lapTime = formatMs(s.laps[i]);
-        ctx.fillText(lapNum, PAD, y + 18);
+        var lnm = ctx.measureText(lapNum);
+        ctx.fillText(lapNum, PAD, y + Math.floor((lapRowH - lnm.h) / 2));
         var ltm = ctx.measureText(lapTime);
-        ctx.fillText(lapTime, W - ltm.w - PAD, y + 18);
+        ctx.fillText(lapTime, W - ltm.w - PAD, y + Math.floor((lapRowH - ltm.h) / 2));
 
         // Delta
         if (i > 0) {
@@ -141,7 +152,7 @@ export default {
           ctx.setFont(15);
           var deltaStr = '+' + formatMs(delta);
           var dtm = ctx.measureText(deltaStr);
-          ctx.fillText(deltaStr, W - dtm.w - PAD, y + 36);
+          ctx.fillText(deltaStr, W - dtm.w - PAD, y + Math.floor(lapRowH / 2) + GAP);
           ctx.setAlpha(1);
           ctx.setFont(18);
         }
@@ -165,6 +176,5 @@ function pad2(n) {
 function formatMs(totalMs) {
   var mins = Math.floor(totalMs / 60000);
   var secs = Math.floor((totalMs % 60000) / 1000);
-  var ms = Math.floor((totalMs % 1000) / 10);
-  return pad2(mins) + ':' + pad2(secs) + '.' + pad2(ms);
+  return pad2(mins) + ':' + pad2(secs);
 }

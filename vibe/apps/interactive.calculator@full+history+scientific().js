@@ -138,9 +138,11 @@ export default {
     // History scroll
     if (s.history.length > 3) {
       ctx.setFont(16);
-      ctx.fillText('^', W - PAD - 8, y - histH + 16);
+      var upM = ctx.measureText('^');
+      ctx.fillText('^', W - PAD - upM.w, y - histH + 16);
       env.hitZone(W - PAD * 3, y - histH, PAD * 3, PAD * 2, 'hist_up');
-      ctx.fillText('v', W - PAD - 8, y - 8);
+      var dnM = ctx.measureText('v');
+      ctx.fillText('v', W - PAD - dnM.w, y - 8);
       env.hitZone(W - PAD * 3, y - PAD * 2, PAD * 3, PAD * 2, 'hist_down');
     }
 
@@ -178,6 +180,7 @@ export default {
     var btnW = Math.floor((W - PAD * 2) / cols);
     var btnH = Math.floor((H - y - GAP) / rows);
 
+    var hit = env.input.pressed || env.input.hit;
     ctx.setFont(24);
     for (var r = 0; r < rows; r++) {
       for (var c = 0; c < cols; c++) {
@@ -185,18 +188,20 @@ export default {
         if (!label) continue;
         var bx = PAD + c * btnW;
         var by = y + r * btnH;
+        var isOp = ['+', '-', '*', '/', '='].indexOf(label) >= 0;
+        var pressed = hit === label;
 
-        if (['+', '-', '*', '/', '='].indexOf(label) >= 0) {
+        // Invert on press: filled becomes stroked, stroked becomes filled
+        var filled = isOp ? !pressed : pressed;
+        if (filled) {
           ctx.fillRect(bx + 2, by + 2, btnW - 4, btnH - 4);
           ctx.setColor('#FFFFFF');
-          var lm = ctx.measureText(label);
-          ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH + lm.h) / 2));
-          ctx.setColor('#000000');
         } else {
           ctx.strokeRect(bx + 2, by + 2, btnW - 4, btnH - 4);
-          var lm2 = ctx.measureText(label);
-          ctx.fillText(label, bx + Math.floor((btnW - lm2.w) / 2), by + Math.floor((btnH + lm2.h) / 2));
         }
+        var lm = ctx.measureText(label);
+        ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH + lm.h) / 2));
+        if (filled) ctx.setColor('#000000');
 
         env.hitZone(bx + 2, by + 2, btnW - 4, btnH - 4, label);
       }
