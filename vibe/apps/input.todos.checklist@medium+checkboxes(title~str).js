@@ -9,18 +9,20 @@ export default {
 
   render(ctx, env) {
     const W = env.w;
-    const H = env.h; // medium = 160
+    const H = env.h;
     const items = env.state.items;
-    const title = env.params.title;
+    const title = (env.params && env.params.title) || 'To Do';
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
     // Title bar
-    ctx.setFont(22);
-    ctx.fillText(title, 12, 24);
-    ctx.drawLine(0, 30, W, 30);
+    ctx.setFont(20);
+    ctx.fillText(title, 12, 6);
+    ctx.setAlpha(0.2);
+    ctx.drawLine(0, 28, W, 28);
+    ctx.setAlpha(1);
 
     // Handle keyboard input
     if (env.input.key === 'Enter' && env.state.inputBuf.trim()) {
@@ -41,39 +43,34 @@ export default {
     }
 
     // Render items
-    ctx.setFont(18);
-    const lineH = 24;
-    const startY = 36;
-    const maxVisible = Math.floor((H - startY - 28) / lineH);
+    ctx.setFont(16);
+    const lineH = 22;
+    const startY = 32;
+    const maxVisible = Math.floor((H - startY - 26) / lineH);
 
-    for (let i = 0; i < Math.min(items.length, maxVisible); i++) {
+    for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
       const item = items[i];
       const y = startY + i * lineH;
 
-      // Checkbox hitzone
       env.hitZone(12, y, W - 24, lineH, String(i));
-
-      // Checkbox
-      ctx.strokeRect(14, y + 3, 16, 16);
+      ctx.strokeRect(14, y + 2, 14, 14);
       if (item.done) {
-        ctx.drawLine(14, y + 3, 30, y + 19);
-        ctx.drawLine(30, y + 3, 14, y + 19);
+        ctx.drawLine(14, y + 2, 28, y + 16);
+        ctx.drawLine(28, y + 2, 14, y + 16);
       }
 
-      // Text
-      if (item.done) {
-        ctx.setAlpha(0.4);
-      }
-      ctx.fillText(item.text, 38, y + 17);
+      if (item.done) ctx.setAlpha(0.4);
+      ctx.fillText(item.text, 36, y + 2);
       ctx.setAlpha(1);
     }
 
     // Input area at bottom
-    const inputY = H - 24;
+    const inputY = H - 22;
+    ctx.setAlpha(0.2);
     ctx.drawLine(0, inputY - 4, W, inputY - 4);
-    ctx.setFont(16);
-    const cursor = env.state.inputBuf + '|';
-    ctx.fillText(cursor, 12, inputY + 12);
+    ctx.setAlpha(1);
+    ctx.setFont(14);
+    ctx.fillText(env.state.inputBuf + '|', 12, inputY);
   },
 
   destroy(env) {

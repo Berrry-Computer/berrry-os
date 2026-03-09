@@ -8,7 +8,7 @@ export default {
 
   render(ctx, env) {
     const W = env.w;
-    const H = env.h; // small = 80
+    const H = env.h;
 
     ctx.clear('#FFFFFF');
 
@@ -20,17 +20,17 @@ export default {
     if (env.params.format === '12h') {
       const h = hours % 12 || 12;
       const ampm = hours < 12 ? 'AM' : 'PM';
-      display = `${h}:${String(minutes).padStart(2, '0')} ${ampm}`;
+      display = h + ':' + String(minutes).padStart(2, '0') + ' ' + ampm;
     } else {
-      display = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+      display = String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0');
     }
 
     ctx.setColor('#000000');
     ctx.setAlpha(1);
-    ctx.setFont(48);
+    ctx.setFont(42);
     const m = ctx.measureText(display);
     const x = Math.floor((W - m.w) / 2);
-    const y = Math.floor((H - m.h) / 2) + m.h;
+    const y = Math.floor((H - m.h) / 2);
     ctx.fillText(display, x, y);
   },
 

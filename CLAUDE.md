@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What This Is
+
+Vibe OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
+
+## Build & Deploy
+
+```bash
+make ndk                    # Build native .so via ndk-build
+make apk                    # Package APK (includes ndk step)
+make install                # Build + install on device
+make push                   # Push vibe/ widget files to /sdcard/vibe/
+make run                    # install + push + launch app
+make clean                  # Clean build artifacts
+```
+
+Requires: Android SDK at `~/Library/Android/sdk`, NDK 28.0.13004108, build-tools 35.0.1, platform android-34.
+
+**Helper scripts** (`scripts/`):
+- `./scripts/run.sh` — build + deploy + screenshot in one step
+- `./scripts/screenshot.sh [output_path]` — pull screenshot from device
+- `./scripts/logs.sh [count]` — show recent app logs (greps for Vibe/JSC)
+- `./scripts/push-widget.sh [filename]` — push one or all widget JS files
+- `./scripts/setup-jsc.sh` — download JavaScriptCore from npm
+
+No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
+
+## Architecture
+
+**Rendering pipeline:** C code writes pixels into a 600×800 RGBA framebuffer → `fb_present()` copies to `ANativeWindow` buffer. Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `needs_render` flag is set.
+
+**Widget execution:** Each widget is a JS file exporting `{init(env), render(ctx, env), destroy(env)}`. The JSC bridge (`jsc_bridge.c`, largest file) evaluates widgets, builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`.
+
+**Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
+
+**Widget spec format:** `{category}.{type}.{variant}@{size}+{features}({param~type})` — e.g. `display.clock@small(format~str)`. The spec string doubles as the JS filename and widget ID.
+
+**State persistence:** Widget state (`env.state`) is auto-saved as JSON to `/sdcard/vibe/state/{spec}.json` after both init and render calls.
+
+**Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
+
+## Key Implementation Details
+
+- `VibeApp` struct is heap-allocated (calloc) — the ~1.9MB framebuffer would overflow the stack
+- Global `g_bridge` pointer for JSC callbacks — storing C pointers as JS numbers crashes on arm64
+- `font.h` uses `void* info` instead of including stb_truetype.h to avoid redefinition errors; only `font.c` defines `STB_TRUETYPE_IMPLEMENTATION`
+- `fb_clear()` respects the active clip rect (delegates to `fb_fill_rect` when clipping)
+- `ALooper_pollOnce` not `pollAll` (removed in NDK 28)
+- `APP_STL=c++_shared` required by JSC; `libc++_shared.so` must be bundled in APK
+- Font rendering is ASCII-only (chars 32–126)
+
+## Device
+
+Target: Minimal Phone (MP series), 600×800 e-ink display, physical QWERTY keyboard. The manifest includes HOME category so it can serve as the default launcher. The optional `com.minimalcompany.minimalrefreshservice` library is declared for e-ink refresh control.

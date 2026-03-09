@@ -608,10 +608,14 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
         state_val = (JSValueRef)JSObjectMake(ctx, NULL, NULL);
     }
     set_prop_value(ctx, env, "state", state_val);
-    LOGI("env.state type=%d for %s", (int)JSValueGetType(ctx, state_val), wd->id);
 
-    /* params */
-    set_prop_value(ctx, env, "params", JSObjectMake(ctx, NULL, NULL));
+    /* params - read defaults from widget's own params property */
+    JSValueRef widget_params = get_prop(ctx, wd->widget_obj, "params");
+    if (widget_params && JSValueIsObject(ctx, widget_params)) {
+        set_prop_value(ctx, env, "params", widget_params);
+    } else {
+        set_prop_value(ctx, env, "params", JSObjectMake(ctx, NULL, NULL));
+    }
 
     /* system */
     JSObjectRef sys = JSObjectMake(ctx, NULL, NULL);
