@@ -120,8 +120,8 @@ export default {
     y += 1 + SECTION;
 
     var cols = env.params.columns || 4;
-    var iconSize = 60;
-    var cellH = iconSize + 32;
+    var iconSize = 80;
+    var cellH = iconSize + 28;
     var apps = s.apps;
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
