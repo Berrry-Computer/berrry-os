@@ -75,7 +75,7 @@ export default {
         ctx.setFont(15);
         var om = ctx.measureText(opt);
         var pw = om.w + PAD;
-        var ph = 32;
+        var ph = 40;
         pillX -= pw + GAP;
 
         var pillId = 'set:' + item.key + ':' + opt;

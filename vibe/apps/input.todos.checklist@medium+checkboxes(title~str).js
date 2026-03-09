@@ -16,7 +16,7 @@ export default {
     // Spacing system — matches launcher
     var PAD = 20;
     var GAP = 8;
-    var LINE_H = 32;
+    var LINE_H = 48;
     var CHECK = 16;
 
     ctx.clear('#FFFFFF');

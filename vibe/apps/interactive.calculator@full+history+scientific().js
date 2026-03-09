@@ -140,10 +140,10 @@ export default {
       ctx.setFont(16);
       var upM = ctx.measureText('^');
       ctx.fillText('^', W - PAD - upM.w, y - histH + 16);
-      env.hitZone(W - PAD * 3, y - histH, PAD * 3, PAD * 2, 'hist_up');
+      env.hitZone(W - PAD * 3, y - histH, PAD * 3, 50, 'hist_up');
       var dnM = ctx.measureText('v');
       ctx.fillText('v', W - PAD - dnM.w, y - 8);
-      env.hitZone(W - PAD * 3, y - PAD * 2, PAD * 3, PAD * 2, 'hist_down');
+      env.hitZone(W - PAD * 3, y - 50, PAD * 3, 50, 'hist_down');
     }
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);

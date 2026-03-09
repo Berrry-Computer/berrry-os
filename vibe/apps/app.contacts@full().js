@@ -221,9 +221,9 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.setFont(16);
   var delLabel = 'DELETE CONTACT';
   var dm = ctx.measureText(delLabel);
-  ctx.strokeRect(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36);
-  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + Math.floor((36 - dm.h) / 2));
-  env.hitZone(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 36, 'delete');
+  ctx.strokeRect(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 48);
+  ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY + Math.floor((48 - dm.h) / 2));
+  env.hitZone(Math.floor((W - dm.w) / 2) - PAD, delY, dm.w + PAD * 2, 48, 'delete');
 
   if (env.input.hit === 'delete') {
     s.contacts.splice(s.selected, 1);
@@ -267,7 +267,7 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
 
     var active = buf.field === i;
     var boxY = fy + 18;
-    var boxH = 36;
+    var boxH = 48;
     if (active) {
       ctx.fillRect(PAD, boxY, W - PAD * 2, boxH);
       ctx.setColor('#FFFFFF');
@@ -290,8 +290,8 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
 
   // Save button
   var saveY = y + fields.length * fieldH + GAP * 2;
-  var saveW = 120;
-  var saveH = 40;
+  var saveW = 140;
+  var saveH = 48;
   var saveX = Math.floor((W - saveW) / 2);
   ctx.setFont(18);
   if (buf.name.trim()) {

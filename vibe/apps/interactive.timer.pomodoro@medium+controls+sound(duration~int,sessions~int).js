@@ -56,8 +56,8 @@ export default {
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
     // Buttons at bottom
-    var btnH = 44;
-    var btnY = H - btnH - GAP;
+    var btnH = 50;
+    var btnY = H - btnH - PAD;
     var btnW = Math.floor((W - PAD * 3) / 2);
 
     // Time display — centered between header and buttons
