@@ -135,7 +135,7 @@ export default {
       var iconCx = iconX + Math.floor(iconSize / 2);
       var iconCy = cy + Math.floor(iconSize / 2);
       var half = Math.floor(iconSize / 2);
-      var appPressed = (env.input.pressed || env.input.hit) === 'app:' + i;
+      var appPressed = env.input.pressed === 'app:' + i;
 
       if (appPressed) {
         ctx.fillRect(iconCx - half, iconCy - half, iconSize, iconSize);

@@ -70,7 +70,7 @@ export default {
         pillX -= pw + GAP;
 
         var pillId = 'set:' + item.key + ':' + opt;
-        var pillPressed = (env.input.pressed || env.input.hit) === pillId;
+        var pillPressed = env.input.pressed === pillId;
         var pillFilled = (opt === val) ? !pillPressed : pillPressed;
         if (pillFilled) {
           ctx.fillRect(pillX, pillY, pw, ph);

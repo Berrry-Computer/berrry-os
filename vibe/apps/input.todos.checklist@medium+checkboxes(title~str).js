@@ -54,7 +54,7 @@ export default {
     var inputBoxH = Math.max(48, inputTextM.h + PAD);
     var maxVisible = Math.floor((H - startY - inputBoxH) / LINE_H);
 
-    var hit = env.input.pressed || env.input.hit;
+    var hit = env.input.pressed;
     for (var i = 0; i < Math.min(items.length, maxVisible); i++) {
       var item = items[i];
       var iy = startY + i * LINE_H;

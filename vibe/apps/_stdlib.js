@@ -20,11 +20,9 @@ function rightText(ctx, text, y, w) {
 function drawHeader(ctx, env, title) {
   var W = env.w;
   var y = PAD;
-  var hit = env.input.pressed || env.input.hit;
-
   // Back button
   ctx.setFont(FONT.back);
-  var backPressed = hit === 'back_btn';
+  var backPressed = env.input.pressed === 'back_btn';
   if (backPressed) {
     ctx.fillRect(0, 0, PAD + 100, PAD * 2 + GAP);
     ctx.setColor('#FFFFFF');
@@ -55,8 +53,7 @@ function handleBack(env) {
 }
 
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
-  var hit = env.input.pressed || env.input.hit;
-  var pressed = hit === id;
+  var pressed = env.input.pressed === id;
   var filled = opts && opts.filled;
   // Invert on press: filled becomes stroked, stroked becomes filled
   var show = filled ? !pressed : pressed;

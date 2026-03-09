@@ -93,7 +93,7 @@ function renderList(ctx, env, s, W, H, y) {
   var rowH = avSize + GAP * 2;
   ctx.clip(0, y, W, H - y);
 
-  var hit = env.input.pressed || env.input.hit;
+  var hit = env.input.pressed;
   for (var i = 0; i < filtered.length; i++) {
     var c = filtered[i].c;
     var ry = y + i * rowH - s.scrollY;
