@@ -154,6 +154,23 @@ export default {
     }
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    var r = Math.floor(Math.min(w, h) * 0.16);
+    ctx.drawCircle(cx, cy, r);
+    // Sun rays
+    var rl = Math.floor(Math.min(w, h) * 0.11);
+    var ro = r + 4;
+    for (var i = 0; i < 8; i++) {
+      var a = i * Math.PI / 4;
+      ctx.drawLine(
+        cx + Math.floor(Math.cos(a) * ro), cy + Math.floor(Math.sin(a) * ro),
+        cx + Math.floor(Math.cos(a) * (ro + rl)), cy + Math.floor(Math.sin(a) * (ro + rl))
+      );
+    }
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

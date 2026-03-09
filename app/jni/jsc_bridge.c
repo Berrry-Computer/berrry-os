@@ -570,6 +570,67 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_renderIcon(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    char* spec = jsvalue_to_cstring(ctx, args[0]);
+
+    int cx = 0, cy = 0, cw = 80, ch = 80;
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+        JSValueRef vx = get_prop(ctx, opts, "x");
+        JSValueRef vy = get_prop(ctx, opts, "y");
+        JSValueRef vw = get_prop(ctx, opts, "w");
+        JSValueRef vh = get_prop(ctx, opts, "h");
+        if (JSValueIsNumber(ctx, vx)) cx = (int)JSValueToNumber(ctx, vx, NULL);
+        if (JSValueIsNumber(ctx, vy)) cy = (int)JSValueToNumber(ctx, vy, NULL);
+        if (JSValueIsNumber(ctx, vw)) cw = (int)JSValueToNumber(ctx, vw, NULL);
+        if (JSValueIsNumber(ctx, vh)) ch = (int)JSValueToNumber(ctx, vh, NULL);
+    }
+
+    cx += b->draw_offset_x;
+    cy += b->draw_offset_y;
+
+    int idx = find_widget(b, spec);
+    if (idx < 0) {
+        char* js = widget_load_js(spec);
+        if (js) {
+            if (jsc_load_widget(b, spec, js) == 0) {
+                idx = find_widget(b, spec);
+                if (idx >= 0) {
+                    WidgetData* child = &b->widgets[idx];
+                    child->rect_x = cx;
+                    child->rect_y = cy;
+                    child->rect_w = cw;
+                    child->rect_h = ch;
+                }
+            }
+            free(js);
+        }
+    }
+
+    if (idx >= 0) {
+        WidgetData* child = &b->widgets[idx];
+        child->rect_x = cx;
+        child->rect_y = cy;
+        child->rect_w = cw;
+        child->rect_h = ch;
+
+        fb_clip(b->fb, cx, cy, cw, ch);
+
+        int parent = b->active_widget;
+        call_widget_func(b, idx, "icon");
+        b->active_widget = parent;
+
+        fb_unclip(b->fb);
+    }
+
+    free(spec);
+    return JSValueMakeUndefined(ctx);
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -702,6 +763,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "log", js_env_log);
     register_func(ctx, env, "hitZone", js_env_hitZone);
     register_func(ctx, env, "render", js_env_render);
+    register_func(ctx, env, "renderIcon", js_env_renderIcon);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
@@ -849,7 +911,7 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
 
     /* Call: render(ctx, env) or init(env) / destroy(env) */
     JSValueRef exception = NULL;
-    if (strcmp(func_name, "render") == 0) {
+    if (strcmp(func_name, "render") == 0 || strcmp(func_name, "icon") == 0) {
         JSObjectRef ctx_obj = JSValueToObject(bridge->ctx, get_prop(bridge->ctx, global, "ctx"), NULL);
         JSValueRef call_args[2] = { ctx_obj, env };
         JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 2, call_args, &exception);

@@ -119,6 +119,24 @@ export default {
     env.timer(500);
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    var pw = Math.floor(w * 0.55), ph = Math.floor(h * 0.65);
+    var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
+    // Page with fold corner
+    var fold = Math.floor(pw * 0.3);
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.drawLine(px + pw - fold, py, px + pw - fold, py + fold);
+    ctx.drawLine(px + pw - fold, py + fold, px + pw, py + fold);
+    // Text lines
+    var lx = px + 5, lw = pw - 10 - fold;
+    for (var i = 0; i < 4; i++) {
+      var ly = py + Math.floor(ph * 0.25) + i * Math.floor(ph * 0.16);
+      ctx.drawLine(lx, ly, lx + (i === 3 ? Math.floor(lw * 0.6) : lw), ly);
+    }
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

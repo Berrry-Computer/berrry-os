@@ -7,14 +7,14 @@ export default {
     if (!s.scrollY) s.scrollY = 0;
     if (!s.apps) {
       s.apps = [
-        { spec: 'input.notes.editor@full+markdown+autosave(title~str)', icon: 'N', label: 'Notes' },
-        { spec: 'interactive.calculator@full+history+scientific()', icon: '#', label: 'Calc' },
-        { spec: 'app.stopwatch@full()', icon: 'T', label: 'Timer' },
-        { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', icon: 'P', label: 'Pomodoro' },
-        { spec: 'app.contacts@full()', icon: '@', label: 'Contacts' },
-        { spec: 'app.weather@full()', icon: '~', label: 'Weather' },
-        { spec: 'app.settings@full()', icon: '*', label: 'Settings' },
-        { spec: 'app.keydebug@full()', icon: '?', label: 'KeyDbg' },
+        { spec: 'input.notes.editor@full+markdown+autosave(title~str)', label: 'Notes' },
+        { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
+        { spec: 'app.stopwatch@full()', label: 'Timer' },
+        { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', label: 'Pomodoro' },
+        { spec: 'app.contacts@full()', label: 'Contacts' },
+        { spec: 'app.weather@full()', label: 'Weather' },
+        { spec: 'app.settings@full()', label: 'Settings' },
+        { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       ];
     }
     env.timer(60000);
@@ -123,26 +123,19 @@ export default {
 
       if (cy + cellH > H - SECTION) continue;
 
-      var iconCx = iconX + Math.floor(iconSize / 2);
-      var iconCy = cy + Math.floor(iconSize / 2);
-      var half = Math.floor(iconSize / 2);
       var appPressed = env.input.pressed === 'app:' + i;
 
       if (appPressed) {
-        ctx.fillRect(iconCx - half, iconCy - half, iconSize, iconSize);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.strokeRect(iconCx - half, iconCy - half, iconSize, iconSize);
+        ctx.fillRect(iconX, cy, iconSize, iconSize);
       }
 
-      ctx.setFont(FONT.heading);
-      var im = ctx.measureText(apps[i].icon);
-      ctx.fillText(apps[i].icon, iconCx - Math.floor(im.w / 2), iconCy - Math.floor(im.h / 2));
+      env.renderIcon(apps[i].spec, { x: iconX, y: cy, w: iconSize, h: iconSize });
       if (appPressed) ctx.setColor('#000000');
 
       ctx.setFont(FONT.small);
       var lm = ctx.measureText(apps[i].label);
-      ctx.fillText(apps[i].label, iconCx - Math.floor(lm.w / 2), iconCy + half + GAP);
+      var labelCx = iconX + Math.floor(iconSize / 2);
+      ctx.fillText(apps[i].label, labelCx - Math.floor(lm.w / 2), cy + iconSize + GAP);
 
       env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
     }

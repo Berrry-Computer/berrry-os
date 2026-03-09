@@ -105,6 +105,20 @@ export default {
     }
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2) + 3;
+    var r = Math.floor(Math.min(w, h) * 0.35);
+    ctx.drawCircle(cx, cy, r);
+    // Hour hand
+    ctx.drawLine(cx, cy, cx, cy - Math.floor(r * 0.6));
+    // Minute hand
+    ctx.drawLine(cx, cy, cx + Math.floor(r * 0.45), cy);
+    // Top stem
+    ctx.drawLine(cx, cy - r, cx, cy - r - 4);
+    ctx.drawLine(cx - 4, cy - r - 4, cx + 4, cy - r - 4);
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

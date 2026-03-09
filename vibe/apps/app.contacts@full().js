@@ -41,6 +41,23 @@ export default {
     }
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    // Head
+    var hr = Math.floor(Math.min(w, h) * 0.14);
+    ctx.drawCircle(cx, cy - Math.floor(h * 0.14), hr);
+    // Body (shoulders arc)
+    var br = Math.floor(Math.min(w, h) * 0.28);
+    var bodyY = cy + Math.floor(h * 0.22);
+    ctx.drawCircle(cx, bodyY, br);
+    // Mask bottom half of body circle
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(cx - br - 1, bodyY, br * 2 + 2, br + 2);
+    ctx.setColor('#000000');
+    ctx.drawLine(cx - br, bodyY, cx + br, bodyY);
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

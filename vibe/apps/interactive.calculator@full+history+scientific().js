@@ -125,6 +125,25 @@ export default {
     }
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    var bw = Math.floor(w * 0.6), bh = Math.floor(h * 0.7);
+    var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);
+    ctx.strokeRect(bx, by, bw, bh);
+    // Display
+    ctx.strokeRect(bx + 3, by + 3, bw - 6, Math.floor(bh * 0.22));
+    // Button grid 3x3
+    var gy = by + Math.floor(bh * 0.3);
+    var gw = bw - 8, gh = bh - Math.floor(bh * 0.32) - 4;
+    var bs = Math.floor(Math.min(gw / 3, gh / 3) * 0.85);
+    var gapX = Math.floor((gw - bs * 3) / 2);
+    var gapY = Math.floor((gh - bs * 3) / 2);
+    for (var r = 0; r < 3; r++)
+      for (var c = 0; c < 3; c++)
+        ctx.fillRect(bx + 4 + c * (bs + gapX), gy + r * (bs + gapY), bs, bs);
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

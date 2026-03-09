@@ -81,6 +81,21 @@ export default {
     drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'reset', {});
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2) + 2;
+    var r = Math.floor(Math.min(w, h) * 0.32);
+    // Tomato body
+    ctx.drawCircle(cx, cy, r);
+    // Stem
+    ctx.drawLine(cx, cy - r, cx, cy - r - 6);
+    // Leaf
+    ctx.drawLine(cx, cy - r - 3, cx + 8, cy - r - 8);
+    ctx.drawLine(cx + 8, cy - r - 8, cx + 4, cy - r - 2);
+    // Inner segments
+    ctx.drawLine(cx - Math.floor(r * 0.5), cy, cx + Math.floor(r * 0.5), cy);
+  },
+
   destroy(env) {
     env.cancelTimers();
   }

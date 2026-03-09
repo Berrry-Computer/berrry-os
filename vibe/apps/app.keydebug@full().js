@@ -84,6 +84,24 @@ export default {
     }
   },
 
+  icon(ctx, env) {
+    var w = env.w, h = env.h;
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+    var bw = Math.floor(w * 0.7), bh = Math.floor(h * 0.5);
+    var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);
+    ctx.strokeRect(bx, by, bw, bh);
+    // 3 rows of keys
+    var kw = Math.floor((bw - 10) / 6);
+    var kh = Math.floor((bh - 10) / 3);
+    for (var r = 0; r < 3; r++) {
+      var keys = r === 2 ? 4 : 6;
+      var rowW = keys * (kw + 1) - 1;
+      var rx = cx - Math.floor(rowW / 2);
+      for (var c = 0; c < keys; c++)
+        ctx.fillRect(rx + c * (kw + 1), by + 3 + r * (kh + 2), kw, kh);
+    }
+  },
+
   destroy(env) {
     env.cancelTimers();
   }
