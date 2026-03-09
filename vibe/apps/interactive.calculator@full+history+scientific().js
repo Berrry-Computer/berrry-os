@@ -110,12 +110,12 @@ export default {
     ctx.setFont(22);
     var ttm = ctx.measureText('CALCULATOR');
     ctx.fillText('CALCULATOR', Math.floor((W - ttm.w) / 2), y);
-    y += 26 + GAP;
+    y += ttm.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP;
 
     // History area
-    var histH = 140;
+    var histH = 90;
     ctx.setFont(15);
     ctx.clip(0, y, W, histH);
     var histStart = s.scrollY;
@@ -150,29 +150,29 @@ export default {
     y += 2 + GAP;
 
     // Display area
+    var dispH = 80;
     if (s.pendingOp) {
       ctx.setFont(18);
       ctx.setAlpha(0.6);
-      ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + 18);
+      ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + GAP);
       ctx.setAlpha(1);
     }
 
     ctx.setFont(48);
     var dm = ctx.measureText(s.display);
-    ctx.fillText(s.display, W - dm.w - PAD, y + 60);
-    y += 72 + GAP;
+    ctx.fillText(s.display, W - dm.w - PAD, y + dispH - dm.h - GAP);
+    y += dispH + GAP;
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2;
 
     // Button grid
     var buttons = [
-      ['C',  'CE', '%',  '/'],
+      ['C',  'CE', 'sqrt', '/'],
       ['7',  '8',  '9',  '*'],
       ['4',  '5',  '6',  '-'],
       ['1',  '2',  '3',  '+'],
       ['+/-','0',  '.', '='],
-      ['sqrt', null, null, null],
     ];
 
     var cols = 4;

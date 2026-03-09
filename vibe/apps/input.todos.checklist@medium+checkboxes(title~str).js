@@ -25,8 +25,9 @@ export default {
 
     // Section header
     ctx.setFont(20);
+    var titleM = ctx.measureText(title.toUpperCase());
     ctx.fillText(title.toUpperCase(), PAD, GAP);
-    var headerH = 24 + GAP;
+    var headerH = titleM.h + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
     // Handle keyboard input

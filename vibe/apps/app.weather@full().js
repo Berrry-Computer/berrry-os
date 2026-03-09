@@ -44,7 +44,7 @@ export default {
     ctx.setFont(22);
     var ttm = ctx.measureText('WEATHER');
     ctx.fillText('WEATHER', Math.floor((W - ttm.w) / 2), y);
-    y += 26 + GAP;
+    y += ttm.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP;
 
@@ -52,7 +52,7 @@ export default {
     ctx.setFont(16);
     var cm = ctx.measureText(s.city);
     ctx.fillText(s.city, Math.floor((W - cm.w) / 2), y);
-    y += 20 + GAP;
+    y += cm.h + GAP;
 
     // Weather icon
     var iconMap = {
@@ -66,20 +66,20 @@ export default {
     var icon = iconMap[s.condition] || '?';
     var icm = ctx.measureText(icon);
     ctx.fillText(icon, Math.floor((W - icm.w) / 2), y);
-    y += 40 + GAP * 2;
+    y += icm.h + GAP * 2;
 
     // Current temp — big and bold
     ctx.setFont(64);
     var tempStr = s.tempF + 'F';
     var tm = ctx.measureText(tempStr);
     ctx.fillText(tempStr, Math.floor((W - tm.w) / 2), y);
-    y += 68 + GAP;
+    y += tm.h + GAP;
 
     // Condition
     ctx.setFont(20);
     var condm = ctx.measureText(s.condition);
     ctx.fillText(s.condition, Math.floor((W - condm.w) / 2), y);
-    y += 24 + GAP * 2;
+    y += condm.h + GAP * 2;
 
     // Details row
     ctx.setFont(16);
@@ -92,7 +92,8 @@ export default {
       var dm = ctx.measureText(details[i]);
       ctx.fillText(details[i], Math.floor(detW * i + (detW - dm.w) / 2), y);
     }
-    y += 20 + GAP * 2;
+    var detM = ctx.measureText(details[0]);
+    y += detM.h + GAP * 2;
 
     // Thick rule
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
@@ -100,8 +101,9 @@ export default {
 
     // 7-Day Forecast header
     ctx.setFont(20);
+    var fcM = ctx.measureText('7-DAY FORECAST');
     ctx.fillText('7-DAY FORECAST', PAD, y);
-    y += 24 + GAP;
+    y += fcM.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + GAP;
 

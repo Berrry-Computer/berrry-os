@@ -65,7 +65,7 @@ export default {
     ctx.setFont(22);
     var ttm = ctx.measureText('STOPWATCH');
     ctx.fillText('STOPWATCH', Math.floor((W - ttm.w) / 2), y);
-    y += 26 + GAP;
+    y += ttm.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP * 4;
 
@@ -78,7 +78,7 @@ export default {
     ctx.setFont(64);
     var tm = ctx.measureText(timeStr);
     ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), y);
-    y += 68 + GAP * 3;
+    y += tm.h + GAP * 3;
 
     // Buttons
     var btnH = 50;
@@ -127,8 +127,9 @@ export default {
       y += 2 + GAP * 2;
 
       ctx.setFont(18);
+      var lapsM = ctx.measureText('LAPS');
       ctx.fillText('LAPS', PAD, y);
-      y += 22 + GAP;
+      y += lapsM.h + GAP;
       ctx.fillRect(PAD, y, W - PAD * 2, 1);
       y += 1 + GAP;
 

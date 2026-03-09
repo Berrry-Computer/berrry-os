@@ -49,7 +49,7 @@ export default {
     ctx.setFont(22);
     var ttm = ctx.measureText('CONTACTS');
     ctx.fillText('CONTACTS', Math.floor((W - ttm.w) / 2), y);
-    y += 26 + GAP;
+    y += ttm.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP;
 
@@ -193,27 +193,31 @@ function renderDetail(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.setFont(28);
   var nm = ctx.measureText(c.name);
   ctx.fillText(c.name, Math.floor((W - nm.w) / 2), y);
-  y += 32 + GAP * 3;
+  y += nm.h + GAP * 3;
 
   // Fields
   ctx.setFont(15);
   ctx.setAlpha(0.7);
+  var phLab = ctx.measureText('PHONE');
   ctx.fillText('PHONE', PAD, y);
   ctx.setAlpha(1);
-  y += 18 + GAP;
+  y += phLab.h + GAP;
   ctx.setFont(20);
+  var phVal = ctx.measureText(c.phone);
   ctx.fillText(c.phone, PAD, y);
-  y += 24 + GAP * 2;
+  y += phVal.h + GAP * 2;
 
   if (c.email) {
     ctx.setFont(15);
     ctx.setAlpha(0.7);
+    var emLab = ctx.measureText('EMAIL');
     ctx.fillText('EMAIL', PAD, y);
     ctx.setAlpha(1);
-    y += 18 + GAP;
+    y += emLab.h + GAP;
     ctx.setFont(20);
+    var emVal = ctx.measureText(c.email);
     ctx.fillText(c.email, PAD, y);
-    y += 24 + GAP * 2;
+    y += emVal.h + GAP * 2;
   }
 
   // Delete
@@ -255,7 +259,7 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.setFont(22);
   var ntm = ctx.measureText('NEW CONTACT');
   ctx.fillText('NEW CONTACT', Math.floor((W - ntm.w) / 2), y);
-  y += 26 + GAP * 2;
+  y += ntm.h + GAP * 2;
 
   var fieldH = 64;
   for (var i = 0; i < fields.length; i++) {

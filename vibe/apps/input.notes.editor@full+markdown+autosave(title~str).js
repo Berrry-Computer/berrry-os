@@ -33,7 +33,7 @@ export default {
     ctx.setFont(22);
     var titleM = ctx.measureText(env.params.title.toUpperCase());
     ctx.fillText(env.params.title.toUpperCase(), Math.floor((W - titleM.w) / 2), y);
-    y += 26 + GAP;
+    y += titleM.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP;
 

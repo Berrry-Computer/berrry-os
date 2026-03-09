@@ -37,7 +37,7 @@ export default {
     ctx.setFont(22);
     var ttm = ctx.measureText('SETTINGS');
     ctx.fillText('SETTINGS', Math.floor((W - ttm.w) / 2), y);
-    y += 26 + GAP;
+    y += ttm.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP * 2;
 
@@ -111,8 +111,9 @@ export default {
     infoY += 2 + GAP * 2;
 
     ctx.setFont(18);
+    var aboutM = ctx.measureText('ABOUT');
     ctx.fillText('ABOUT', PAD, infoY);
-    infoY += 22 + GAP;
+    infoY += aboutM.h + GAP;
     ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
     infoY += 1 + GAP * 2;
 
@@ -122,8 +123,9 @@ export default {
       'Display: 600 x 800 e-ink',
       'Battery: ' + (env.battery != null ? env.battery + '%' : 'N/A'),
     ];
+    var infoLineM = ctx.measureText(infoLines[0]);
     for (var i = 0; i < infoLines.length; i++) {
-      ctx.fillText(infoLines[i], PAD, infoY + i * (20 + GAP));
+      ctx.fillText(infoLines[i], PAD, infoY + i * (infoLineM.h + GAP));
     }
   },
 

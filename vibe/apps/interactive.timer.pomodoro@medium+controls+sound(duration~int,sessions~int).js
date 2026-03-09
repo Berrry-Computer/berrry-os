@@ -46,13 +46,14 @@ export default {
 
     // Section header
     ctx.setFont(20);
+    var pomM = ctx.measureText('POMODORO');
     ctx.fillText('POMODORO', PAD, GAP);
     var sessionText = s.completed + ' / ' + s.totalSessions;
     ctx.setFont(16);
     var stm = ctx.measureText(sessionText);
     ctx.fillText(sessionText, W - stm.w - PAD, GAP + 2);
 
-    var headerH = 22 + GAP;
+    var headerH = pomM.h + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
     // Buttons at bottom

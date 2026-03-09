@@ -49,7 +49,7 @@ export default {
     var masthead = 'V I B E  O S';
     var mm = ctx.measureText(masthead);
     ctx.fillText(masthead, Math.floor((W - mm.w) / 2), y);
-    y += 22 + GAP;
+    y += mm.h + GAP;
 
     // Date + battery
     var now = env.system ? env.system.time : new Date();
@@ -63,7 +63,8 @@ export default {
       var batm = ctx.measureText(batStr);
       ctx.fillText(batStr, W - batm.w - PAD, y);
     }
-    y += 20 + GAP;
+    var dateM = ctx.measureText(dateStr);
+    y += dateM.h + GAP;
 
     // Thick rule
     ctx.fillRect(PAD, y, W - PAD * 2, 3);
@@ -78,7 +79,7 @@ export default {
     ctx.setFont(42);
     var tm = ctx.measureText(timeStr);
     ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), y);
-    y += 46 + GAP;
+    y += tm.h + GAP;
 
     // Double rule below clock
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
@@ -114,8 +115,9 @@ export default {
 
     y = appsY + 2 + RULE_GAP + 1 + SECTION;
     ctx.setFont(20);
+    var appsM = ctx.measureText('APPS');
     ctx.fillText('APPS', PAD, y);
-    y += 24 + GAP;
+    y += appsM.h + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + SECTION;
 
