@@ -75,9 +75,14 @@ export default {
     env.state.cursorLine = curLine;
     env.state.cursorCol = curCol;
 
-    // Layout
-    var lineH = 24;
-    var gutterW = 48;
+    // Layout — derive line height from font metrics
+    ctx.setFont(16);
+    var lineMetrics = ctx.measureText('Mg');
+    var lineH = lineMetrics.h + GAP;
+    // Gutter sized to fit 3-digit line numbers
+    ctx.setFont(15);
+    var gutterM = ctx.measureText('999');
+    var gutterW = gutterM.w + GAP * 2;
     var contentY = y;
     var visibleLines = Math.floor((H - contentY) / lineH);
 

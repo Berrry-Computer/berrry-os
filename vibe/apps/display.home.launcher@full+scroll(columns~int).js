@@ -123,7 +123,9 @@ export default {
 
     var cols = env.params.columns || 4;
     var iconSize = 80;
-    var cellH = iconSize + 28;
+    ctx.setFont(16);
+    var labelMetrics = ctx.measureText('Mg');
+    var cellH = iconSize + GAP + labelMetrics.h;
     var apps = s.apps;
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;

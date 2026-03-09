@@ -16,8 +16,12 @@ export default {
     // Spacing system — matches launcher
     var PAD = 20;
     var GAP = 8;
-    var LINE_H = 48;
-    var CHECK = 16;
+
+    // Derive line height and checkbox size from font metrics
+    ctx.setFont(17);
+    var itemTextM = ctx.measureText('Mg');
+    var CHECK = itemTextM.h;
+    var LINE_H = CHECK + GAP * 3;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -51,7 +55,9 @@ export default {
     // Items
     ctx.setFont(17);
     var startY = headerH + 1 + GAP;
-    var inputH = 22 + GAP;
+    ctx.setFont(16);
+    var inputTextM = ctx.measureText('Mg');
+    var inputH = inputTextM.h + GAP;
     var maxVisible = Math.floor((H - startY - inputH) / LINE_H);
 
     var hit = env.input.pressed || env.input.hit;

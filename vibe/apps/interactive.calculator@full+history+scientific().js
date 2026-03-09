@@ -115,21 +115,23 @@ export default {
     y += 2 + GAP;
 
     // History area
-    var histH = 90;
     ctx.setFont(15);
+    var histLineM = ctx.measureText('Mg');
+    var histRowH = histLineM.h + GAP;
+    var histH = histRowH * 3 + GAP;
     ctx.clip(0, y, W, histH);
     var histStart = s.scrollY;
     for (var i = histStart; i < Math.min(s.history.length, histStart + 5); i++) {
-      var hy = y + (i - histStart) * 28;
+      var hy = y + (i - histStart) * histRowH;
       ctx.setAlpha(0.6);
-      ctx.fillText(s.history[i].expr + ' =', PAD, hy + 16);
+      ctx.fillText(s.history[i].expr + ' =', PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
       ctx.setAlpha(1);
       var rm = ctx.measureText(s.history[i].result);
-      ctx.fillText(s.history[i].result, W - rm.w - PAD, hy + 16);
+      ctx.fillText(s.history[i].result, W - rm.w - PAD, hy + Math.floor((histRowH - histLineM.h) / 2));
     }
     if (s.history.length === 0) {
       ctx.setAlpha(0.6);
-      ctx.fillText('History empty', PAD, y + 20);
+      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.h) / 2));
       ctx.setAlpha(1);
     }
     ctx.unclip();
@@ -200,7 +202,7 @@ export default {
           ctx.strokeRect(bx + 2, by + 2, btnW - 4, btnH - 4);
         }
         var lm = ctx.measureText(label);
-        ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH + lm.h) / 2));
+        ctx.fillText(label, bx + Math.floor((btnW - lm.w) / 2), by + Math.floor((btnH - lm.h) / 2));
         if (filled) ctx.setColor('#000000');
 
         env.hitZone(bx + 2, by + 2, btnW - 4, btnH - 4, label);

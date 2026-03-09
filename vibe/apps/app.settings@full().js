@@ -49,7 +49,14 @@ export default {
       { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
     ];
 
-    var rowH = 72;
+    // Measure row height from label + value text
+    ctx.setFont(18);
+    var labelM = ctx.measureText('Mg');
+    ctx.setFont(15);
+    var valueM = ctx.measureText('Mg');
+    var ph = valueM.h + PAD;  // pill height based on text
+    var rowH = labelM.h + valueM.h + GAP * 3 + GAP;
+    if (rowH < ph + GAP * 2) rowH = ph + GAP * 2;
 
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
@@ -68,14 +75,14 @@ export default {
       ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
       ctx.setAlpha(1);
 
-      // Option pills — right aligned
+      // Option pills — right aligned, vertically centered in row
+      var pillY = ry + Math.floor((rowH - ph) / 2);
       var pillX = W - PAD;
       for (var j = item.options.length - 1; j >= 0; j--) {
         var opt = item.options[j];
         ctx.setFont(15);
         var om = ctx.measureText(opt);
         var pw = om.w + PAD;
-        var ph = 40;
         pillX -= pw + GAP;
 
         var pillId = 'set:' + item.key + ':' + opt;
@@ -83,14 +90,14 @@ export default {
         // Active = selected or just pressed; invert if pressed while already active
         var pillFilled = (opt === val) ? !pillPressed : pillPressed;
         if (pillFilled) {
-          ctx.fillRect(pillX, ry + 12, pw, ph);
+          ctx.fillRect(pillX, pillY, pw, ph);
           ctx.setColor('#FFFFFF');
         } else {
-          ctx.strokeRect(pillX, ry + 12, pw, ph);
+          ctx.strokeRect(pillX, pillY, pw, ph);
         }
-        ctx.fillText(opt, pillX + Math.floor(PAD / 2), ry + 12 + Math.floor((ph - om.h) / 2));
+        ctx.fillText(opt, pillX + Math.floor(PAD / 2), pillY + Math.floor((ph - om.h) / 2));
         if (pillFilled) ctx.setColor('#000000');
-        env.hitZone(pillX, ry + 8, pw, ph + GAP, pillId);
+        env.hitZone(pillX, pillY - GAP, pw, ph + GAP * 2, pillId);
       }
 
       // Row separator

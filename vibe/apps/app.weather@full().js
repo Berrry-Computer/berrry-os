@@ -107,8 +107,32 @@ export default {
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + GAP;
 
-    // Forecast rows
-    var rowH = 48;
+    // Forecast rows — measure to derive row height
+    ctx.setFont(18);
+    var rowTextM = ctx.measureText('Mg');
+    var rowH = rowTextM.h * 2 + GAP * 2;
+
+    // Measure widest day name and condition for bar positioning
+    var maxDayW = 0;
+    var maxCondW = 0;
+    ctx.setFont(18);
+    for (var d = 0; d < s.forecast.length; d++) {
+      var dw = ctx.measureText(s.forecast[d].day).w;
+      if (dw > maxDayW) maxDayW = dw;
+    }
+    ctx.setFont(15);
+    for (var d = 0; d < s.forecast.length; d++) {
+      var cw = ctx.measureText(s.forecast[d].cond).w;
+      if (cw > maxCondW) maxCondW = cw;
+    }
+
+    // Measure temp column width
+    ctx.setFont(16);
+    var tempColW = ctx.measureText('00 / 00').w + PAD;
+
+    var barX = PAD + maxDayW + GAP + maxCondW + GAP * 2;
+    var barW = W - barX - tempColW;
+
     for (var i = 0; i < s.forecast.length; i++) {
       var f = s.forecast[i];
       var ry = y + i * rowH;
@@ -121,29 +145,35 @@ export default {
       ctx.setFont(15);
       ctx.setAlpha(0.7);
       var condM = ctx.measureText(f.cond);
-      ctx.fillText(f.cond, PAD + 60, ry + Math.floor((rowH - condM.h) / 2));
+      ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.h) / 2));
       ctx.setAlpha(1);
 
       // Temperature bar
-      var barX = 200;
-      var barW = W - barX - 100;
       var minT = 45;
       var maxT = 80;
       var loX = barX + Math.floor(barW * (f.lo - minT) / (maxT - minT));
       var hiX = barX + Math.floor(barW * (f.hi - minT) / (maxT - minT));
+      var barYPos = ry + Math.floor((rowH - GAP) / 2);
       ctx.setAlpha(0.7);
-      ctx.fillRect(barX, ry + 14, barW, GAP);
+      ctx.fillRect(barX, barYPos, barW, GAP);
       ctx.setAlpha(1);
-      ctx.fillRect(loX, ry + 14, hiX - loX, GAP);
+      ctx.fillRect(loX, barYPos, hiX - loX, GAP);
 
-      // Temps
+      // Temps — right-aligned
       ctx.setFont(16);
-      var loM = ctx.measureText(f.lo + '');
-      ctx.fillText(f.lo + '', W - 80, ry + Math.floor((rowH - loM.h) / 2));
+      var loStr = f.lo + '';
+      var hiStr = f.hi + '';
+      var loM = ctx.measureText(loStr);
+      var hiM = ctx.measureText(hiStr);
+      var slashM = ctx.measureText('/');
+      var tempsW = loM.w + GAP + slashM.w + GAP + hiM.w;
+      var tempsX = W - PAD - tempsW;
+      var tempY = ry + Math.floor((rowH - loM.h) / 2);
+      ctx.fillText(loStr, tempsX, tempY);
       ctx.setAlpha(0.6);
-      ctx.fillText('/', W - 56, ry + Math.floor((rowH - loM.h) / 2));
+      ctx.fillText('/', tempsX + loM.w + GAP, tempY);
       ctx.setAlpha(1);
-      ctx.fillText(f.hi + '', W - 46, ry + Math.floor((rowH - loM.h) / 2));
+      ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
 
       if (i < s.forecast.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);

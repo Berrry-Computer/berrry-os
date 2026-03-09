@@ -76,24 +76,26 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   }
 
   ctx.setFont(16);
-  ctx.strokeRect(PAD, y, W - PAD * 2, 32);
+  var searchM = ctx.measureText('Search...');
+  var searchBoxH = searchM.h + PAD;
+  ctx.strokeRect(PAD, y, W - PAD * 2, searchBoxH);
   var searchDisplay = s.searchBuf || 'Search...';
   if (!s.searchBuf) ctx.setAlpha(0.6);
   var sm = ctx.measureText(searchDisplay);
-  ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((32 - sm.h) / 2));
+  ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((searchBoxH - sm.h) / 2));
   ctx.setAlpha(1);
 
   // Add button
   ctx.setFont(20);
   var plusM = ctx.measureText('+');
-  ctx.fillText('+', W - PAD - plusM.w, y + Math.floor((32 - plusM.h) / 2));
-  env.hitZone(W - PAD * 3, y - GAP, PAD * 3, 32 + GAP * 2, 'add_new');
+  ctx.fillText('+', W - PAD - plusM.w, y + Math.floor((searchBoxH - plusM.h) / 2));
+  env.hitZone(W - PAD * 3, y - GAP, PAD * 3, searchBoxH + GAP * 2, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
     return;
   }
-  y += 32 + GAP;
+  y += searchBoxH + GAP;
 
   // Filter + sort
   var query = s.searchBuf.toLowerCase();
@@ -105,8 +107,13 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
   }
   filtered.sort(function(a, b) { return a.c.name < b.c.name ? -1 : 1; });
 
-  // Contact list
-  var rowH = 56;
+  // Contact list — derive row height from text metrics
+  ctx.setFont(18);
+  var nameMetrics = ctx.measureText('Mg');
+  ctx.setFont(15);
+  var phoneMetrics = ctx.measureText('Mg');
+  var avSize = nameMetrics.h + phoneMetrics.h + GAP;
+  var rowH = avSize + GAP * 2;
   ctx.clip(0, y, W, H - y);
 
   var hit = env.input.pressed || env.input.hit;
@@ -124,15 +131,15 @@ function renderList(ctx, env, s, W, H, y, PAD, GAP) {
       ctx.setColor('#FFFFFF');
     }
 
-    // Avatar box
+    // Avatar box — sized to match row content
     ctx.setFont(20);
-    ctx.strokeRect(PAD, ry + GAP, 40, 40);
+    ctx.strokeRect(PAD, ry + GAP, avSize, avSize);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
-    ctx.fillText(initial, PAD + 20 - Math.floor(im.w / 2), ry + GAP + Math.floor((40 - im.h) / 2));
+    ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.w / 2), ry + GAP + Math.floor((avSize - im.h) / 2));
 
     // Name and phone
-    var textX = PAD + 40 + GAP * 2;
+    var textX = PAD + avSize + GAP * 2;
     ctx.setFont(18);
     var nameM = ctx.measureText(c.name);
     ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
@@ -261,7 +268,14 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
   ctx.fillText('NEW CONTACT', Math.floor((W - ntm.w) / 2), y);
   y += ntm.h + GAP * 2;
 
-  var fieldH = 64;
+  // Derive field height from text metrics
+  ctx.setFont(15);
+  var fieldLabelM = ctx.measureText('Mg');
+  ctx.setFont(18);
+  var fieldInputM = ctx.measureText('Mg');
+  var boxH = fieldInputM.h + PAD;
+  var fieldH = fieldLabelM.h + GAP + boxH + GAP;
+
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
     ctx.setFont(15);
@@ -270,8 +284,7 @@ function renderAdd(ctx, env, s, W, H, y, PAD, GAP) {
     ctx.setAlpha(1);
 
     var active = buf.field === i;
-    var boxY = fy + 18;
-    var boxH = 48;
+    var boxY = fy + fieldLabelM.h + GAP;
     if (active) {
       ctx.fillRect(PAD, boxY, W - PAD * 2, boxH);
       ctx.setColor('#FFFFFF');

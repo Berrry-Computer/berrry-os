@@ -135,7 +135,8 @@ export default {
 
       ctx.clip(0, y, W, H - y);
       ctx.setFont(18);
-      var lapRowH = 44;
+      var lapTextM = ctx.measureText('Mg');
+      var lapRowH = lapTextM.h * 2 + GAP;
       var start = s.lapScrollY;
       for (var i = s.laps.length - 1 - start; i >= 0; i--) {
         if (y > H) break;
