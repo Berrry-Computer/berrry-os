@@ -35,6 +35,7 @@ typedef struct {
     int back_flag;
     char child_render_spec[256];
     int has_child_render;
+    JSValueRef override_params;  /* params passed by parent via env.render() */
 } WidgetData;
 
 struct JSCBridge {
@@ -57,6 +58,11 @@ struct JSCBridge {
 
     /* currently rendering widget index */
     int active_widget;
+
+    /* navigation stack */
+    char nav_stack[8][256];
+    int nav_depth;
+    int nav_dirty;  /* flag: navigation changed, needs re-render */
 };
 
 /* ---- helpers ---- */
@@ -390,12 +396,14 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
-    WidgetData* wd = get_active_widget(b);
-    if (wd) {
-        char* spec = jsvalue_to_cstring(ctx, args[0]);
-        strncpy(wd->navigate_target, spec, 255);
-        free(spec);
+    char* spec = jsvalue_to_cstring(ctx, args[0]);
+    if (b->nav_depth < 7) {
+        strncpy(b->nav_stack[b->nav_depth], spec, 255);
+        b->nav_depth++;
+        b->nav_dirty = 1;
+        LOGI("Navigate push: %s (depth=%d)", spec, b->nav_depth);
     }
+    free(spec);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -403,8 +411,11 @@ static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRe
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeUndefined(ctx);
-    WidgetData* wd = get_active_widget(b);
-    if (wd) wd->back_flag = 1;
+    if (b->nav_depth > 0) {
+        b->nav_depth--;
+        b->nav_dirty = 1;
+        LOGI("Navigate back (depth=%d)", b->nav_depth);
+    }
     return JSValueMakeUndefined(ctx);
 }
 
@@ -490,6 +501,14 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         if (JSValueIsNumber(ctx, vh)) ch = (int)JSValueToNumber(ctx, vh, NULL);
     }
 
+    /* Extract params from opts if provided */
+    JSValueRef child_params = NULL;
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+        JSValueRef vp = get_prop(ctx, opts, "params");
+        if (vp && JSValueIsObject(ctx, vp)) child_params = vp;
+    }
+
     /* Convert from parent's local coords to absolute screen coords */
     cx += b->draw_offset_x;
     cy += b->draw_offset_y;
@@ -509,6 +528,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
                     child->rect_y = cy;
                     child->rect_w = cw;
                     child->rect_h = ch;
+                    child->override_params = child_params;
                     int parent = b->active_widget;
                     call_widget_func(b, idx, "init");
                     b->active_widget = parent;
@@ -524,6 +544,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         child->rect_y = cy;
         child->rect_w = cw;
         child->rect_h = ch;
+        child->override_params = child_params;
 
         /* Set clip to child rect */
         fb_clip(b->fb, cx, cy, cw, ch);
@@ -609,13 +630,34 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     }
     set_prop_value(ctx, env, "state", state_val);
 
-    /* params - read defaults from widget's own params property */
+    /* params - start with widget defaults, overlay parent overrides */
+    JSObjectRef params_obj = JSObjectMake(ctx, NULL, NULL);
     JSValueRef widget_params = get_prop(ctx, wd->widget_obj, "params");
     if (widget_params && JSValueIsObject(ctx, widget_params)) {
-        set_prop_value(ctx, env, "params", widget_params);
-    } else {
-        set_prop_value(ctx, env, "params", JSObjectMake(ctx, NULL, NULL));
+        /* Copy default params */
+        JSObjectRef defaults = JSValueToObject(ctx, widget_params, NULL);
+        JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, defaults);
+        size_t count = JSPropertyNameArrayGetCount(names);
+        for (size_t i = 0; i < count; i++) {
+            JSStringRef name = JSPropertyNameArrayGetNameAtIndex(names, i);
+            JSValueRef val = JSObjectGetProperty(ctx, defaults, name, NULL);
+            JSObjectSetProperty(ctx, params_obj, name, val, kJSPropertyAttributeNone, NULL);
+        }
+        JSPropertyNameArrayRelease(names);
     }
+    if (wd->override_params && JSValueIsObject(ctx, wd->override_params)) {
+        /* Overlay parent-provided params */
+        JSObjectRef overrides = JSValueToObject(ctx, wd->override_params, NULL);
+        JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, overrides);
+        size_t count = JSPropertyNameArrayGetCount(names);
+        for (size_t i = 0; i < count; i++) {
+            JSStringRef name = JSPropertyNameArrayGetNameAtIndex(names, i);
+            JSValueRef val = JSObjectGetProperty(ctx, overrides, name, NULL);
+            JSObjectSetProperty(ctx, params_obj, name, val, kJSPropertyAttributeNone, NULL);
+        }
+        JSPropertyNameArrayRelease(names);
+    }
+    set_prop_value(ctx, env, "params", params_obj);
 
     /* system */
     JSObjectRef sys = JSObjectMake(ctx, NULL, NULL);
@@ -866,6 +908,19 @@ int jsc_check_timers(JSCBridge* bridge) {
         }
     }
     return fired;
+}
+
+int jsc_check_nav(JSCBridge* bridge) {
+    return bridge && bridge->nav_dirty;
+}
+
+const char* jsc_nav_top(JSCBridge* bridge) {
+    if (!bridge || bridge->nav_depth <= 0) return NULL;
+    return bridge->nav_stack[bridge->nav_depth - 1];
+}
+
+void jsc_nav_clear(JSCBridge* bridge) {
+    if (bridge) bridge->nav_dirty = 0;
 }
 
 void jsc_destroy(JSCBridge* bridge) {

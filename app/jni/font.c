@@ -13,6 +13,24 @@
 
 #define INFO(fr) ((stbtt_fontinfo*)(fr)->info)
 
+/* Decode one UTF-8 codepoint, advance pointer. Returns 0xFFFD on error. */
+static int utf8_decode(const char** pp) {
+    const unsigned char* p = (const unsigned char*)*pp;
+    int cp, len;
+    if (p[0] < 0x80)       { cp = p[0]; len = 1; }
+    else if (p[0] < 0xC0)  { cp = 0xFFFD; len = 1; }
+    else if (p[0] < 0xE0)  { cp = p[0] & 0x1F; len = 2; }
+    else if (p[0] < 0xF0)  { cp = p[0] & 0x0F; len = 3; }
+    else if (p[0] < 0xF8)  { cp = p[0] & 0x07; len = 4; }
+    else                    { cp = 0xFFFD; len = 1; }
+    for (int i = 1; i < len; i++) {
+        if ((p[i] & 0xC0) != 0x80) { cp = 0xFFFD; len = i; break; }
+        cp = (cp << 6) | (p[i] & 0x3F);
+    }
+    *pp += len;
+    return cp;
+}
+
 static unsigned char* load_file(const char* path, long* out_size) {
     FILE* f = fopen(path, "rb");
     if (!f) return NULL;
@@ -94,25 +112,28 @@ void font_render_text(FontRenderer* fr, FrameBuffer* fb, const char* text, int x
     int baseline = y + (int)(ascent * scale);
 
     int cx = x;
-    for (const char* p = text; *p; p++) {
-        unsigned char ch = (unsigned char)*p;
-        if (ch < 32 || ch > 126) continue;
+    const char* p = text;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = utf8_decode(&p);
+        if (cp < 32) continue;
+
+        if (prev_cp) {
+            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), prev_cp, cp);
+            cx += (int)(kern * scale);
+        }
 
         int w, h, xoff, yoff;
-        unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(fr), scale, scale, ch, &w, &h, &xoff, &yoff);
+        unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(fr), scale, scale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             fb_draw_glyph(fb, bitmap, w, h, cx + xoff, baseline + yoff, color, alpha);
             stbtt_FreeBitmap(bitmap, NULL);
         }
 
         int advance, lsb;
-        stbtt_GetCodepointHMetrics(INFO(fr), ch, &advance, &lsb);
+        stbtt_GetCodepointHMetrics(INFO(fr), cp, &advance, &lsb);
         cx += (int)(advance * scale);
-
-        if (*(p + 1)) {
-            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), ch, *(p + 1));
-            cx += (int)(kern * scale);
-        }
+        prev_cp = cp;
     }
 }
 
@@ -127,18 +148,21 @@ TextMetrics font_measure_text(FontRenderer* fr, const char* text) {
     m.h = (int)((ascent - descent) * scale);
 
     int cx = 0;
-    for (const char* p = text; *p; p++) {
-        unsigned char ch = (unsigned char)*p;
-        if (ch < 32 || ch > 126) continue;
+    const char* p = text;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = utf8_decode(&p);
+        if (cp < 32) continue;
 
-        int advance, lsb;
-        stbtt_GetCodepointHMetrics(INFO(fr), ch, &advance, &lsb);
-        cx += (int)(advance * scale);
-
-        if (*(p + 1)) {
-            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), ch, *(p + 1));
+        if (prev_cp) {
+            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), prev_cp, cp);
             cx += (int)(kern * scale);
         }
+
+        int advance, lsb;
+        stbtt_GetCodepointHMetrics(INFO(fr), cp, &advance, &lsb);
+        cx += (int)(advance * scale);
+        prev_cp = cp;
     }
     m.w = cx;
     return m;

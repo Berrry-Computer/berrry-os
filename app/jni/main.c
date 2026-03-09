@@ -102,13 +102,33 @@ static void load_and_init_widgets(VibeApp* vibe) {
     }
 }
 
+static void render_nav_widget(VibeApp* vibe, const char* spec) {
+    /* Load if not already loaded */
+    char* js = widget_load_js(spec);
+    if (js) {
+        if (jsc_load_widget(vibe->jsc, spec, js) == 0) {
+            jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
+            jsc_call_init(vibe->jsc, spec);
+        }
+        free(js);
+    }
+    jsc_call_render(vibe->jsc, spec);
+}
+
 static void render_all_widgets(VibeApp* vibe) {
     input_clear_hit_zones(&vibe->input_mgr);
 
-    for (int i = 0; i < vibe->boot_spec_count; i++) {
-        WidgetSpec ws;
-        if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
-        jsc_call_render(vibe->jsc, ws.filename);
+    const char* nav = jsc_nav_top(vibe->jsc);
+    if (nav) {
+        /* Render navigated full-screen widget */
+        render_nav_widget(vibe, nav);
+    } else {
+        /* Render boot widgets */
+        for (int i = 0; i < vibe->boot_spec_count; i++) {
+            WidgetSpec ws;
+            if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
+            jsc_call_render(vibe->jsc, ws.filename);
+        }
     }
 
     vibe->fb.dirty = 1;
@@ -241,6 +261,12 @@ void android_main(struct android_app* app) {
         }
 
         if (!v->running) break;
+
+        /* Check navigation */
+        if (jsc_check_nav(v->jsc)) {
+            jsc_nav_clear(v->jsc);
+            v->needs_render = 1;
+        }
 
         /* Check widget timers */
         if (jsc_check_timers(v->jsc)) {

@@ -16,5 +16,8 @@ void jsc_set_rect(JSCBridge* bridge, const char* widget_id, int x, int y, int w,
 void jsc_set_params(JSCBridge* bridge, const char* widget_id, const char* params_json);
 void jsc_destroy(JSCBridge* bridge);
 int jsc_check_timers(JSCBridge* bridge);  /* returns 1 if any timer fired */
+int jsc_check_nav(JSCBridge* bridge);     /* returns 1 if navigation changed */
+const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
+void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
 
 #endif
