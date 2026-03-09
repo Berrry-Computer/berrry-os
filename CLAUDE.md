@@ -52,6 +52,14 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 - `APP_STL=c++_shared` required by JSC; `libc++_shared.so` must be bundled in APK
 - Font rendering is ASCII-only (chars 32–126)
 
+## Input Handling
+
+**Keyboard:** The Minimal Phone's physical QWERTY keyboard (`aw9523b-key`) sends Android keycodes. The C input layer (`input.c`) resolves keycodes to characters, including Alt-layer mapping via `alt_char_for_keycode()`. When Alt is held, letters produce their secondary characters (digits/symbols printed on keys). See `docs/keyboard-layout.md` for the full layout.
+
+**Key layout summary:** Digits are Alt+letter: W=1 E=2 R=3 S=4 D=5 F=6 Z=7 X=8 C=9. `0` and `.` have dedicated keys. No `/` key — Alt+H produces `:`.
+
+**In JS widgets:** `env.input.key` has the key name (e.g. `"a"`, `"Enter"`, `"Backspace"`), `env.input.text` has the resolved character (respects Alt). Widgets needing calculator-style input can map bare letters to their Alt-layer equivalents in JS for modifier-free typing.
+
 ## Device
 
 Target: Minimal Phone (MP series), 600×800 e-ink display, physical QWERTY keyboard. The manifest includes HOME category so it can serve as the default launcher. The optional `com.minimalcompany.minimalrefreshservice` library is declared for e-ink refresh control.
