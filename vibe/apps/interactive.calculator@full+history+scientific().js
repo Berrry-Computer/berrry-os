@@ -104,7 +104,7 @@ export default {
     // Header with back
     ctx.setFont(18);
     ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     const titleStr = 'Calculator';
     const titm = ctx.measureText(titleStr);
     ctx.fillText(titleStr, Math.floor((W - titm.w) / 2), 28);
@@ -132,9 +132,9 @@ export default {
     if (s.history.length > 3) {
       ctx.setFont(16);
       ctx.fillText('\u25B2', W - 24, 50);
-      env.hitZone(W - 36, 40, 36, 24, 'hist_up');
+      env.hitZone(W - 48, 36, 48, 48, 'hist_up');
       ctx.fillText('\u25BC', W - 24, 190);
-      env.hitZone(W - 36, 180, 36, 24, 'hist_down');
+      env.hitZone(W - 48, 172, 48, 48, 'hist_down');
     }
 
     ctx.drawLine(0, 200, W, 200);

@@ -27,7 +27,7 @@ export default {
     // Title bar with back
     ctx.setFont(18);
     ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     ctx.setFont(24);
     var titleM = ctx.measureText(env.params.title);
     ctx.fillText(env.params.title, Math.floor((W - titleM.w) / 2), 28);

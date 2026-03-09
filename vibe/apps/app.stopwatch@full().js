@@ -59,7 +59,7 @@ export default {
     // Header
     ctx.setFont(18);
     ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     if (env.input.hit === 'back_btn') { env.back(); return; }
 
     var title = 'Stopwatch';

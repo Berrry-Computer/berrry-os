@@ -11,17 +11,14 @@ export default {
 
   render(ctx, env) {
     const W = env.w;
-    const H = env.h; // medium = 160
+    const H = env.h;
     const s = env.state;
 
     // Handle hit zones
     if (env.input.hit === 'start') {
       s.running = !s.running;
-      if (s.running) {
-        env.timer(1000);
-      } else {
-        env.cancelTimers();
-      }
+      if (s.running) env.timer(1000);
+      else env.cancelTimers();
     } else if (env.input.hit === 'reset') {
       s.running = false;
       s.remaining = env.params.duration * 60;
@@ -43,51 +40,56 @@ export default {
     ctx.setColor('#000000');
     ctx.setAlpha(1);
 
-    // Title
+    // Use H-relative layout so it adapts to container size
+    // Top row: title + sessions (height ~20)
+    ctx.setFont(14);
+    ctx.fillText('Pomodoro', 12, 4);
+    var sessionText = s.completed + '/' + s.totalSessions;
+    var stm = ctx.measureText(sessionText);
+    ctx.fillText(sessionText, W - stm.w - 12, 4);
+
+    // Time display — centered in available space above buttons
+    var btnH = Math.max(44, Math.floor(H * 0.35));
+    var btnY = H - btnH - 10;
+    var timeAreaTop = 22;
+    var timeAreaH = btnY - timeAreaTop - 12;
+
+    var mins = Math.floor(s.remaining / 60);
+    var secs = s.remaining % 60;
+    var timeStr = (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
+
+    // Pick font size to fit time area
+    var fontSize = Math.min(42, Math.floor(timeAreaH * 0.75));
+    ctx.setFont(fontSize);
+    var tm = ctx.measureText(timeStr);
+    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), timeAreaTop + Math.floor((timeAreaH - fontSize) / 2));
+
+    // Progress bar — thin line between time and buttons
+    var barY = btnY - 8;
+    var totalSecs = env.params.duration * 60;
+    var progress = 1 - s.remaining / totalSecs;
+    var barW = W - 24;
+    ctx.strokeRect(12, barY, barW, 4);
+    if (progress > 0) ctx.fillRect(12, barY, Math.floor(barW * progress), 4);
+
+    // Buttons — large touch targets at bottom
     ctx.setFont(18);
-    ctx.fillText('Pomodoro', 12, 22);
+    var gap = 12;
+    var btnW = Math.floor((W - gap * 3) / 2);
 
-    // Sessions indicator
-    const sessionText = `${s.completed}/${s.totalSessions}`;
-    const stm = ctx.measureText(sessionText);
-    ctx.fillText(sessionText, W - stm.w - 12, 22);
+    // Start/Pause
+    var startLabel = s.running ? 'Pause' : 'Start';
+    ctx.strokeRect(gap, btnY, btnW, btnH);
+    var slm = ctx.measureText(startLabel);
+    ctx.fillText(startLabel, gap + Math.floor((btnW - slm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    env.hitZone(gap, btnY, btnW, btnH, 'start');
 
-    // Time display
-    const mins = Math.floor(s.remaining / 60);
-    const secs = s.remaining % 60;
-    const timeStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    ctx.setFont(52);
-    const tm = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - tm.w) / 2), 90);
-
-    // Progress bar
-    const totalSecs = env.params.duration * 60;
-    const progress = 1 - s.remaining / totalSecs;
-    const barY = 105;
-    const barW = W - 40;
-    ctx.strokeRect(20, barY, barW, 8);
-    ctx.fillRect(20, barY, Math.floor(barW * progress), 8);
-
-    // Buttons
-    ctx.setFont(20);
-    const btnY = 125;
-    const btnH = 30;
-
-    // Start/Pause button
-    const startLabel = s.running ? 'Pause' : 'Start';
-    const startW = Math.floor(W / 2) - 25;
-    ctx.strokeRect(15, btnY, startW, btnH);
-    const slm = ctx.measureText(startLabel);
-    ctx.fillText(startLabel, 15 + Math.floor((startW - slm.w) / 2), btnY + 22);
-    env.hitZone(15, btnY, startW, btnH, 'start');
-
-    // Reset button
-    const resetX = Math.floor(W / 2) + 10;
-    const resetW = startW;
-    ctx.strokeRect(resetX, btnY, resetW, btnH);
-    const rlm = ctx.measureText('Reset');
-    ctx.fillText('Reset', resetX + Math.floor((resetW - rlm.w) / 2), btnY + 22);
-    env.hitZone(resetX, btnY, resetW, btnH, 'reset');
+    // Reset
+    var resetX = gap * 2 + btnW;
+    ctx.strokeRect(resetX, btnY, btnW, btnH);
+    var rlm = ctx.measureText('Reset');
+    ctx.fillText('Reset', resetX + Math.floor((btnW - rlm.w) / 2), btnY + Math.floor((btnH - 18) / 2));
+    env.hitZone(resetX, btnY, btnW, btnH, 'reset');
   },
 
   destroy(env) {

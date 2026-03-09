@@ -36,7 +36,7 @@ export default {
     // Header
     ctx.setFont(18);
     ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     var title = 'Weather';
     var ttm = ctx.measureText(title);
     ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);

@@ -29,7 +29,7 @@ export default {
     // Header
     ctx.setFont(18);
     ctx.fillText('< Back', 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     var title = 'Settings';
     var ttm = ctx.measureText(title);
     ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);
@@ -66,20 +66,20 @@ export default {
         var opt = item.options[j];
         ctx.setFont(14);
         var om = ctx.measureText(opt);
-        var pw = om.w + 20;
-        var ph = 28;
+        var pw = om.w + 24;
+        var ph = 36;
         pillX -= pw + 8;
 
         if (opt === val) {
-          ctx.fillRect(pillX, y + 16, pw, ph);
+          ctx.fillRect(pillX, y + 18, pw, ph);
           ctx.setColor('#FFFFFF');
-          ctx.fillText(opt, pillX + 10, y + 36);
+          ctx.fillText(opt, pillX + 12, y + 28);
           ctx.setColor('#000000');
         } else {
-          ctx.strokeRect(pillX, y + 16, pw, ph);
-          ctx.fillText(opt, pillX + 10, y + 36);
+          ctx.strokeRect(pillX, y + 18, pw, ph);
+          ctx.fillText(opt, pillX + 12, y + 28);
         }
-        env.hitZone(pillX, y + 16, pw, ph, 'set:' + item.key + ':' + opt);
+        env.hitZone(pillX, y + 14, pw, ph + 8, 'set:' + item.key + ':' + opt);
       }
 
       // Divider

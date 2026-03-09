@@ -41,7 +41,7 @@ export default {
     ctx.setFont(18);
     var backLabel = (s.mode !== 'list') ? '< Back' : '< Home';
     ctx.fillText(backLabel, 12, 28);
-    env.hitZone(0, 0, 100, 40, 'back_btn');
+    env.hitZone(0, 0, 120, 48, 'back_btn');
     var title = 'Contacts';
     var ttm = ctx.measureText(title);
     ctx.fillText(title, Math.floor((W - ttm.w) / 2), 28);
@@ -82,7 +82,7 @@ function renderList(ctx, env, s, W, H) {
   // Add button
   ctx.setFont(20);
   ctx.fillText('+', W - 30, barY + 20);
-  env.hitZone(W - 40, barY, 40, 30, 'add_new');
+  env.hitZone(W - 48, barY - 4, 48, 48, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
@@ -199,7 +199,7 @@ function renderDetail(ctx, env, s, W, H) {
   var dm = ctx.measureText(delLabel);
   ctx.fillText(delLabel, Math.floor((W - dm.w) / 2), delY);
   ctx.setAlpha(1);
-  env.hitZone(Math.floor(W / 2) - 60, delY - 16, 120, 30, 'delete');
+  env.hitZone(Math.floor(W / 2) - 80, delY - 20, 160, 48, 'delete');
 
   if (env.input.hit === 'delete') {
     s.contacts.splice(s.selected, 1);

@@ -45,7 +45,7 @@ export default {
     y = todosH;
 
     // ---- SECTION 2: Pomodoro at bottom (child widget, clears its rect) ----
-    var pomH = 160;
+    var pomH = 140;
     var pomY = H - pomH;
     env.render('interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', {
       x: 0, y: pomY, w: W, h: pomH, params: { duration: 25, sessions: 4 }
@@ -103,7 +103,8 @@ export default {
 
     var cols = env.params.columns || 4;
     var cellW = Math.floor((W - 24) / cols);
-    var cellH = 82;
+    var iconSize = 52;
+    var cellH = iconSize + 28;
     var apps = s.apps;
 
     for (var i = 0; i < apps.length; i++) {
@@ -114,21 +115,23 @@ export default {
 
       if (cy + cellH > pomY - 10) continue;
 
-      // Icon box
+      // Icon box — centered in cell
       var iconCx = cx + Math.floor(cellW / 2);
-      var iconCy = cy + 20;
-      var iconR = 20;
-      ctx.strokeRect(iconCx - iconR, iconCy - iconR, iconR * 2, iconR * 2);
+      var iconCy = cy + Math.floor(iconSize / 2) + 4;
+      var half = Math.floor(iconSize / 2);
+      ctx.strokeRect(iconCx - half, iconCy - half, iconSize, iconSize);
 
-      // Icon letter
-      ctx.setFont(20);
+      // Icon letter — use measureText for true centering
+      ctx.setFont(26);
       var im = ctx.measureText(apps[i].icon);
-      ctx.fillText(apps[i].icon, iconCx - Math.floor(im.w / 2), iconCy + 6);
+      var textX = iconCx - Math.floor(im.w / 2);
+      var textY = iconCy - Math.floor(im.h / 2);
+      ctx.fillText(apps[i].icon, textX, textY);
 
-      // Label
-      ctx.setFont(11);
+      // Label centered below icon
+      ctx.setFont(12);
       var lm = ctx.measureText(apps[i].label);
-      ctx.fillText(apps[i].label, iconCx - Math.floor(lm.w / 2), iconCy + iconR + 14);
+      ctx.fillText(apps[i].label, iconCx - Math.floor(lm.w / 2), iconCy + half + 6);
 
       env.hitZone(cx, cy, cellW, cellH, 'app:' + i);
     }

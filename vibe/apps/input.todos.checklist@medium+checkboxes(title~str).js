@@ -44,7 +44,7 @@ export default {
 
     // Render items
     ctx.setFont(16);
-    const lineH = 22;
+    const lineH = 36;
     const startY = 32;
     const maxVisible = Math.floor((H - startY - 26) / lineH);
 
@@ -52,15 +52,15 @@ export default {
       const item = items[i];
       const y = startY + i * lineH;
 
-      env.hitZone(12, y, W - 24, lineH, String(i));
-      ctx.strokeRect(14, y + 2, 14, 14);
+      env.hitZone(0, y, W, lineH, String(i));
+      ctx.strokeRect(14, y + 8, 18, 18);
       if (item.done) {
-        ctx.drawLine(14, y + 2, 28, y + 16);
-        ctx.drawLine(28, y + 2, 14, y + 16);
+        ctx.drawLine(14, y + 8, 32, y + 26);
+        ctx.drawLine(32, y + 8, 14, y + 26);
       }
 
       if (item.done) ctx.setAlpha(0.4);
-      ctx.fillText(item.text, 36, y + 2);
+      ctx.fillText(item.text, 40, y + 10);
       ctx.setAlpha(1);
     }
 
