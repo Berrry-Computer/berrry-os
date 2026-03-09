@@ -76,8 +76,8 @@ export default {
       var azW = Math.max(48, PAD * 3);
       var azX = W - azW;
 
-      drawButton(ctx, env, '^', azX, y - histH, azW, halfH, 'hist_up', {});
-      drawButton(ctx, env, 'v', azX, y - halfH, azW, halfH, 'hist_down', {});
+      drawButton(ctx, env, '^', azX, y - histH, azW, halfH, 'hist_up', { ghost: true });
+      drawButton(ctx, env, 'v', azX, y - halfH, azW, halfH, 'hist_down', { ghost: true });
     }
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);

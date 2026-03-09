@@ -64,7 +64,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   if (show) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
-  } else {
+  } else if (!(opts && opts.ghost)) {
     ctx.strokeRect(x, y, w, h);
   }
   var m = ctx.measureText(label);

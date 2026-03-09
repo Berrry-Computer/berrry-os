@@ -42,6 +42,25 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
 
+## Standard Library (`_stdlib.js`)
+
+`vibe/apps/_stdlib.js` is auto-loaded by the JSC bridge at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
+
+**Constants:** `PAD` (20), `GAP` (8), `RULE` (2), `FONT` (`{ title: 22, body: 18, small: 14, back: 18 }`)
+
+**Drawing helpers:**
+- `centerText(ctx, text, y, w)` → metrics — measure, center, draw
+- `rightText(ctx, text, y, w)` → metrics — measure, right-align, draw
+- `drawHeader(ctx, env, title)` → y — back button + centered title + rule separator
+- `drawButton(ctx, env, label, x, y, w, h, id, opts)` — button with press inversion. Options: `{ filled: bool, ghost: bool }`
+- `handleBack(env)` → bool — checks Escape key + `back_btn` hitZone, calls `env.back()`
+
+**Utilities:**
+- `initState(env, defaults)` — bulk state initialization (sets keys only if null)
+- `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`
+
+**Note:** `_stdlib.js` is evaluated during `jsc_init`, not via hot reload. App restart required for stdlib changes.
+
 ## Key Implementation Details
 
 - `VibeApp` struct is heap-allocated (calloc) — the ~1.9MB framebuffer would overflow the stack
