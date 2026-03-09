@@ -91,10 +91,7 @@ export default {
     var inputM = ctx.measureText('Mg');
     var boxH = Math.max(48, inputM.h + PAD);
     var inputY = H - boxH;
-    ctx.strokeRect(PAD, inputY, W - PAD * 2, boxH);
-    var inputDisplay = env.state.inputBuf || '';
-    ctx.fillText(inputDisplay + '|', PAD + GAP, inputY + Math.floor((boxH - inputM.h) / 2));
-    env.hitZone(0, inputY - GAP, W, boxH + GAP, 'input_focus');
+    drawTextField(ctx, env, env.state.inputBuf, PAD, inputY, W - PAD * 2, boxH, 'input_focus', { focused: true });
   },
 
   destroy(env) {

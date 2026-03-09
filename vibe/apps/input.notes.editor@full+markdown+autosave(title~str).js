@@ -107,15 +107,16 @@ export default {
         ctx.fillText(line, textX, ly + lineH - GAP);
       }
 
-      // Cursor
-      if (i === curLine) {
+      // Blinking cursor
+      if (i === curLine && Math.floor(Date.now() / 500) % 2 === 0) {
         var beforeCursor = line.slice(0, curCol);
         var cxPos = textX + ctx.measureText(beforeCursor).w;
-        ctx.fillRect(cxPos, ly + 2, 2, lineH - 4);
+        ctx.fillRect(cxPos, ly + GAP, 2, lineMetrics.h);
       }
     }
 
     ctx.unclip();
+    env.timer(500);
   },
 
   destroy(env) {

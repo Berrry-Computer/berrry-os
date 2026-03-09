@@ -70,6 +70,42 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   env.hitZone(x, y, w, h, id);
 }
 
+function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
+  var focused = opts && opts.focused;
+  var pressed = env.input.pressed === id;
+
+  if (pressed) {
+    ctx.fillRect(x, y, w, h);
+    ctx.setColor('#FFFFFF');
+  } else {
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  var display = text || '';
+  var placeholder = opts && opts.placeholder;
+  var tm = ctx.measureText(display || placeholder || 'M');
+  var textY = y + Math.floor((h - tm.h) / 2);
+
+  if (!display && placeholder && !focused) {
+    ctx.fillText(placeholder, x + GAP, textY);
+  } else {
+    ctx.fillText(display, x + GAP, textY);
+  }
+
+  // Blinking cursor when focused
+  if (focused && !pressed) {
+    var blink = Math.floor(Date.now() / 500) % 2 === 0;
+    if (blink) {
+      var cursorX = x + GAP + ctx.measureText(display).w + 1;
+      ctx.fillRect(cursorX, textY, 2, tm.h);
+    }
+    env.timer(500);
+  }
+
+  if (pressed) ctx.setColor('#000000');
+  env.hitZone(x, y, w, h, id);
+}
+
 function initState(env, defaults) {
   var s = env.state;
   var keys = Object.keys(defaults);

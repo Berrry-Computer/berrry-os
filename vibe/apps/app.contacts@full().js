@@ -57,10 +57,7 @@ function renderList(ctx, env, s, W, H, y) {
   ctx.setFont(FONT.small);
   var searchM = ctx.measureText('Search...');
   var searchBoxH = searchM.h + PAD;
-  ctx.strokeRect(PAD, y, W - PAD * 2, searchBoxH);
-  var searchDisplay = s.searchBuf || 'Search...';
-  var sm = ctx.measureText(searchDisplay);
-  ctx.fillText(searchDisplay, PAD + GAP, y + Math.floor((searchBoxH - sm.h) / 2));
+  drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
 
   // Add button
   ctx.setFont(FONT.section);
@@ -238,19 +235,8 @@ function renderAdd(ctx, env, s, W, H, y) {
 
     var active = buf.field === i;
     var boxY = fy + fieldLabelM.h + GAP;
-    if (active) {
-      ctx.fillRect(PAD, boxY, W - PAD * 2, boxH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.strokeRect(PAD, boxY, W - PAD * 2, boxH);
-    }
     ctx.setFont(FONT.body);
-    var val = buf[keys[i]] || '';
-    var valM = ctx.measureText(val || (active ? '_' : ''));
-    ctx.fillText(val || (active ? '_' : ''), PAD + GAP, boxY + Math.floor((boxH - valM.h) / 2));
-    if (active) ctx.setColor('#000000');
-
-    env.hitZone(PAD, boxY, W - PAD * 2, boxH, 'field:' + i);
+    drawTextField(ctx, env, buf[keys[i]] || '', PAD, boxY, W - PAD * 2, boxH, 'field:' + i, { focused: active });
   }
 
   if (env.input.hit && env.input.hit.indexOf('field:') === 0) {
