@@ -1,0 +1,650 @@
+// Transient dungeon state (not persisted)
+var _map = null;
+var _monsters = null;
+var _items = null;
+var _seed = 0;
+var _mapLevel = -1;
+var _fov = null;
+var _explored = null;
+var _msgTimer = 0;
+
+// Dungeon dimensions
+var DCOLS = 28;
+var DROWS = 20;
+
+// Tile types
+var T_WALL   = 0;
+var T_FLOOR  = 1;
+var T_DOOR   = 2;
+var T_STAIR  = 3;
+
+// ---- LCG RNG ----
+function rngNext() {
+  _seed = (_seed * 1103515245 + 12345) & 0x7fffffff;
+  return (_seed >>> 16) / 32768;
+}
+function rngInt(lo, hi) { // inclusive
+  return lo + Math.floor(rngNext() * (hi - lo + 1));
+}
+
+// ---- Map helpers ----
+function mapIdx(c, r) { return r * DCOLS + c; }
+function mapGet(c, r) { if (c < 0 || c >= DCOLS || r < 0 || r >= DROWS) return T_WALL; return _map[mapIdx(c,r)]; }
+function mapSet(c, r, t) { if (c >= 0 && c < DCOLS && r >= 0 && r < DROWS) _map[mapIdx(c,r)] = t; }
+
+// ---- Dungeon generation ----
+function carveRoom(x, y, w, h) {
+  for (var r = y; r < y + h; r++) {
+    for (var c = x; c < x + w; c++) {
+      mapSet(c, r, T_FLOOR);
+    }
+  }
+}
+
+function carveCorridor(x1, y1, x2, y2) {
+  var c = x1, r = y1;
+  while (c !== x2) {
+    mapSet(c, r, T_FLOOR);
+    c += (x2 > x1) ? 1 : -1;
+  }
+  while (r !== y2) {
+    mapSet(c, r, T_FLOOR);
+    r += (y2 > y1) ? 1 : -1;
+  }
+}
+
+function isFloor(c, r) { return mapGet(c, r) === T_FLOOR || mapGet(c, r) === T_DOOR || mapGet(c, r) === T_STAIR; }
+
+function monsterAt(c, r) {
+  for (var i = 0; i < _monsters.length; i++) {
+    if (_monsters[i].alive && _monsters[i].c === c && _monsters[i].r === r) return _monsters[i];
+  }
+  return null;
+}
+
+function itemAt(c, r) {
+  for (var i = 0; i < _items.length; i++) {
+    if (!_items[i].taken && _items[i].c === c && _items[i].r === r) return _items[i];
+  }
+  return null;
+}
+
+var MONSTER_TYPES = [
+  { glyph: 'r', name: 'rat',     hp: 4,  atk: 2,  def: 0,  xp: 2,  gold: 1 },
+  { glyph: 'g', name: 'goblin',  hp: 8,  atk: 4,  def: 1,  xp: 5,  gold: 3 },
+  { glyph: 'o', name: 'orc',     hp: 14, atk: 6,  def: 2,  xp: 10, gold: 5 },
+  { glyph: 'T', name: 'troll',   hp: 22, atk: 9,  def: 3,  xp: 18, gold: 8 },
+  { glyph: 'D', name: 'dragon',  hp: 35, atk: 14, def: 5,  xp: 30, gold: 15 }
+];
+
+var ITEM_TYPES = [
+  { glyph: '!', name: 'potion',  kind: 'potion',  val: 15 },
+  { glyph: '/', name: 'sword',   kind: 'sword',   val: 3  },
+  { glyph: ']', name: 'shield',  kind: 'shield',  val: 2  },
+  { glyph: '$', name: 'gold',    kind: 'gold',    val: 0  }
+];
+
+function generateDungeon(level, playerSeed) {
+  _seed = playerSeed + level * 997;
+  _map = new Array(DCOLS * DROWS);
+  for (var i = 0; i < _map.length; i++) _map[i] = T_WALL;
+  _monsters = [];
+  _items = [];
+  _fov = new Array(DCOLS * DROWS);
+  _explored = new Array(DCOLS * DROWS);
+  for (var i = 0; i < _fov.length; i++) { _fov[i] = false; _explored[i] = false; }
+
+  // Generate rooms
+  var rooms = [];
+  var attempts = 40;
+  for (var a = 0; a < attempts; a++) {
+    var rw = rngInt(4, 9);
+    var rh = rngInt(3, 7);
+    var rx = rngInt(1, DCOLS - rw - 1);
+    var ry = rngInt(1, DROWS - rh - 1);
+    // Check overlap
+    var ok = true;
+    for (var j = 0; j < rooms.length; j++) {
+      var ro = rooms[j];
+      if (rx < ro.x + ro.w + 1 && rx + rw + 1 > ro.x &&
+          ry < ro.y + ro.h + 1 && ry + rh + 1 > ro.y) { ok = false; break; }
+    }
+    if (ok) { carveRoom(rx, ry, rw, rh); rooms.push({x:rx,y:ry,w:rw,h:rh}); }
+  }
+
+  // Ensure at least 2 rooms
+  if (rooms.length < 2) {
+    carveRoom(2, 2, 6, 4); rooms.push({x:2,y:2,w:6,h:4});
+    carveRoom(16, 12, 6, 4); rooms.push({x:16,y:12,w:6,h:4});
+  }
+
+  // Connect rooms with corridors
+  for (var i = 1; i < rooms.length; i++) {
+    var r1 = rooms[i-1], r2 = rooms[i];
+    var cx1 = r1.x + Math.floor(r1.w/2);
+    var cy1 = r1.y + Math.floor(r1.h/2);
+    var cx2 = r2.x + Math.floor(r2.w/2);
+    var cy2 = r2.y + Math.floor(r2.h/2);
+    carveCorridor(cx1, cy1, cx2, cy2);
+  }
+
+  // Place doors on room entrances (some)
+  for (var ri = 0; ri < rooms.length; ri++) {
+    var room = rooms[ri];
+    if (rngInt(0,2) > 0) {
+      // pick a wall cell adjacent to floor
+      var edge = [];
+      for (var c = room.x; c < room.x + room.w; c++) {
+        if (room.y > 1 && mapGet(c, room.y-1) === T_FLOOR) edge.push([c, room.y]);
+        if (room.y + room.h < DROWS-1 && mapGet(c, room.y+room.h) === T_FLOOR) edge.push([c, room.y+room.h-1]);
+      }
+      if (edge.length > 0) {
+        var pick = edge[rngInt(0, edge.length-1)];
+        mapSet(pick[0], pick[1], T_DOOR);
+      }
+    }
+  }
+
+  // Place stairs in last room
+  var stairRoom = rooms[rooms.length - 1];
+  var sc = stairRoom.x + Math.floor(stairRoom.w/2);
+  var sr = stairRoom.y + Math.floor(stairRoom.h/2);
+  mapSet(sc, sr, T_STAIR);
+
+  // Place monsters
+  var monCount = 3 + level * 2;
+  for (var m = 0; m < monCount; m++) {
+    for (var tries = 0; tries < 20; tries++) {
+      var room = rooms[rngInt(1, rooms.length-1)];
+      var mc = room.x + rngInt(0, room.w-1);
+      var mr = room.y + rngInt(0, room.h-1);
+      if (mapGet(mc, mr) === T_FLOOR && !monsterAt(mc, mr)) {
+        var typeIdx = Math.min(rngInt(0, Math.floor(level/2)), MONSTER_TYPES.length-1);
+        var mt = MONSTER_TYPES[typeIdx];
+        var scale = 1 + level * 0.15;
+        _monsters.push({
+          c: mc, r: mr, alive: true,
+          glyph: mt.glyph, name: mt.name,
+          hp: Math.round(mt.hp * scale),
+          maxHp: Math.round(mt.hp * scale),
+          atk: Math.round(mt.atk * scale),
+          def: Math.round(mt.def * scale),
+          xp: mt.xp,
+          gold: rngInt(mt.gold, mt.gold * 2)
+        });
+        break;
+      }
+    }
+  }
+
+  // Place items
+  var itemCount = 4 + rngInt(0, 3);
+  for (var it = 0; it < itemCount; it++) {
+    for (var tries = 0; tries < 20; tries++) {
+      var room = rooms[rngInt(0, rooms.length-1)];
+      var ic = room.x + rngInt(0, room.w-1);
+      var ir = room.y + rngInt(0, room.h-1);
+      if (mapGet(ic, ir) === T_FLOOR && !itemAt(ic, ir)) {
+        var itype;
+        var roll = rngInt(0, 9);
+        if (roll < 4) itype = ITEM_TYPES[0]; // potion most common
+        else if (roll < 6) itype = ITEM_TYPES[1]; // sword
+        else if (roll < 8) itype = ITEM_TYPES[2]; // shield
+        else itype = ITEM_TYPES[3]; // gold
+        var goldAmt = (itype.kind === 'gold') ? rngInt(3, 8 + level * 3) : 0;
+        _items.push({
+          c: ic, r: ir, taken: false,
+          glyph: itype.glyph, name: itype.name,
+          kind: itype.kind,
+          val: (itype.kind === 'gold') ? goldAmt : itype.val
+        });
+        break;
+      }
+    }
+  }
+
+  // Return player start (center of first room)
+  return {
+    pc: rooms[0].x + Math.floor(rooms[0].w/2),
+    pr: rooms[0].y + Math.floor(rooms[0].h/2)
+  };
+}
+
+// ---- FOV (simple radius) ----
+function updateFov(pc, pr) {
+  var radius = 5;
+  for (var i = 0; i < _fov.length; i++) _fov[i] = false;
+  for (var dr = -radius; dr <= radius; dr++) {
+    for (var dc = -radius; dc <= radius; dc++) {
+      if (dc*dc + dr*dr > radius*radius) continue;
+      var tc = pc + dc, tr = pr + dr;
+      if (tc < 0 || tc >= DCOLS || tr < 0 || tr >= DROWS) continue;
+      // Cast ray
+      var steps = Math.max(Math.abs(dc), Math.abs(dr));
+      if (steps === 0) { _fov[mapIdx(tc,tr)] = true; _explored[mapIdx(tc,tr)] = true; continue; }
+      var visible = true;
+      for (var s = 1; s < steps; s++) {
+        var rc = Math.round(pc + dc * s / steps);
+        var rr = Math.round(pr + dr * s / steps);
+        if (mapGet(rc, rr) === T_WALL) { visible = false; break; }
+      }
+      if (visible) { _fov[mapIdx(tc,tr)] = true; _explored[mapIdx(tc,tr)] = true; }
+    }
+  }
+}
+
+// ---- Monster AI ----
+function moveMonsters(state) {
+  for (var i = 0; i < _monsters.length; i++) {
+    var mon = _monsters[i];
+    if (!mon.alive) continue;
+    var idx = mapIdx(mon.c, mon.r);
+    if (!_explored[idx]) continue; // don't move if never seen
+    var dc = state.pc - mon.c;
+    var dr = state.pr - mon.r;
+    var dist = Math.abs(dc) + Math.abs(dr);
+    if (dist > 8) continue; // too far to chase
+
+    if (dist === 1 || (Math.abs(dc) === 1 && Math.abs(dr) === 1 && dist === 2)) {
+      // Attack player if adjacent (including diagonal)
+      if (Math.abs(dc) <= 1 && Math.abs(dr) <= 1 && dist <= 2) {
+        var dmg = Math.max(0, mon.atk - state.def + rngInt(-1,1));
+        if (rngInt(0,9) === 0) dmg = 0; // dodge
+        state.hp -= dmg;
+        if (dmg > 0) {
+          state.msg = mon.name + ' hits you for ' + dmg + '!';
+        } else {
+          state.msg = 'You dodge ' + mon.name + '!';
+        }
+        _msgTimer = 60;
+        continue;
+      }
+    }
+
+    // Move toward player
+    var moves = [];
+    var dirs = [[0,-1],[0,1],[-1,0],[1,0]];
+    for (var d = 0; d < dirs.length; d++) {
+      var nc = mon.c + dirs[d][0];
+      var nr = mon.r + dirs[d][1];
+      if (isFloor(nc, nr) && !monsterAt(nc, nr) && !(nc === state.pc && nr === state.pr)) {
+        var ndist = Math.abs(nc - state.pc) + Math.abs(nr - state.pr);
+        moves.push({c:nc, r:nr, dist:ndist});
+      }
+    }
+    if (moves.length > 0) {
+      moves.sort(function(a,b){return a.dist - b.dist;});
+      mon.c = moves[0].c;
+      mon.r = moves[0].r;
+    }
+  }
+}
+
+// ---- XP table ----
+function xpForLevel(lvl) { return lvl * lvl * 10; }
+
+function checkLevelUp(state) {
+  var needed = xpForLevel(state.level + 1);
+  while (state.xp >= needed) {
+    state.level++;
+    state.maxHp += 5;
+    state.hp = Math.min(state.hp + 5, state.maxHp);
+    state.atk++;
+    state.def = Math.floor(state.def + 0.5);
+    state.msg = 'Level up! Now level ' + state.level + '!';
+    _msgTimer = 90;
+    needed = xpForLevel(state.level + 1);
+  }
+}
+
+// ---- Rendering helpers ----
+var _cellW = 0;
+var _cellH = 0;
+var _mapOffX = 0;
+var _mapOffY = 0;
+
+function initCellSize(ctx) {
+  ctx.setFont(FONT.body);
+  var m = ctx.measureText('@');
+  _cellW = Math.ceil(m.width * 1.1);
+  _cellH = FONT.body + 4;
+}
+
+function cellX(c) { return _mapOffX + c * _cellW; }
+function cellY(r) { return _mapOffY + r * _cellH; }
+
+export default {
+  name: 'app.roguelike',
+  params: {},
+
+  init(env) {
+    initState(env, {
+      pc: 0, pr: 0,        // player col/row on map
+      hp: 20, maxHp: 20,
+      atk: 4, def: 1,
+      level: 1, xp: 0,
+      gold: 0,
+      dungeon: 1,          // current dungeon floor
+      score: 0,
+      dead: false,
+      newgame: true,       // trigger generation on first render
+      seed: Math.floor(rngNext() * 100000 + 12345),
+      msg: 'Welcome to the dungeon!',
+      turns: 0,
+      won: false
+    });
+    _msgTimer = 90;
+  },
+
+  render(ctx, env) {
+    var s = env.state;
+    var W = env.w, H = env.h;
+
+    if (handleBack(env)) return;
+
+    // --- New game init ---
+    if (s.newgame) {
+      s.newgame = false;
+      _mapLevel = -1;
+    }
+
+    // --- Load/regen map if needed ---
+    if (_map === null || _mapLevel !== s.dungeon) {
+      _mapLevel = s.dungeon;
+      var start = generateDungeon(s.dungeon, s.seed);
+      if (s.dungeon === 1 || _map === null) {
+        // Only reset player pos on first load or explicit new game
+        s.pc = start.pc;
+        s.pr = start.pr;
+      } else {
+        s.pc = start.pc;
+        s.pr = start.pr;
+      }
+      updateFov(s.pc, s.pr);
+    }
+
+    // --- Input handling (skip if dead) ---
+    if (!s.dead) {
+      var key = env.input.key;
+      var moved = false;
+      var dc = 0, dr = 0;
+      if (key === 'w' || key === 'ArrowUp')    { dr = -1; moved = true; }
+      if (key === 's' || key === 'ArrowDown')  { dr =  1; moved = true; }
+      if (key === 'a' || key === 'ArrowLeft')  { dc = -1; moved = true; }
+      if (key === 'd' || key === 'ArrowRight') { dc =  1; moved = true; }
+
+      if (moved) {
+        var nc = s.pc + dc, nr = s.pr + dr;
+        var tile = mapGet(nc, nr);
+        var mon = monsterAt(nc, nr);
+
+        if (mon) {
+          // Bump attack
+          var dmg = Math.max(1, s.atk - mon.def + rngInt(-1,2));
+          if (rngInt(0,9) === 0) dmg = dmg * 2; // crit
+          mon.hp -= dmg;
+          s.turns++;
+          if (mon.hp <= 0) {
+            mon.alive = false;
+            s.xp += mon.xp;
+            s.gold += mon.gold;
+            s.score += mon.xp * s.dungeon;
+            s.msg = 'You kill ' + mon.name + '! (' + mon.xp + 'xp, ' + mon.gold + 'g)';
+            _msgTimer = 60;
+            checkLevelUp(s);
+          } else {
+            s.msg = 'You hit ' + mon.name + ' for ' + dmg + '! (' + mon.hp + 'hp left)';
+            _msgTimer = 60;
+          }
+          moveMonsters(s);
+        } else if (tile === T_FLOOR || tile === T_DOOR || tile === T_STAIR) {
+          s.pc = nc; s.pr = nr;
+          s.turns++;
+
+          // Pick up items
+          var it = itemAt(nc, nr);
+          if (it) {
+            it.taken = true;
+            if (it.kind === 'potion') {
+              var heal = it.val;
+              s.hp = Math.min(s.maxHp, s.hp + heal);
+              s.msg = 'You drink a potion. +' + heal + ' HP!';
+            } else if (it.kind === 'sword') {
+              s.atk += it.val;
+              s.msg = 'You grab a sword. ATK +' + it.val + '!';
+            } else if (it.kind === 'shield') {
+              s.def += it.val;
+              s.msg = 'You grab a shield. DEF +' + it.val + '!';
+            } else if (it.kind === 'gold') {
+              s.gold += it.val;
+              s.msg = 'You pick up ' + it.val + ' gold!';
+            }
+            _msgTimer = 60;
+          }
+
+          // Stairs
+          if (tile === T_STAIR) {
+            s.dungeon++;
+            s.score += s.dungeon * 20;
+            s.msg = 'You descend to level ' + s.dungeon + '...';
+            _msgTimer = 90;
+            _map = null; // force regen
+          }
+
+          updateFov(s.pc, s.pr);
+          moveMonsters(s);
+        }
+
+        // Death check
+        if (s.hp <= 0) {
+          s.hp = 0;
+          s.dead = true;
+          s.msg = 'You have died!';
+        }
+      }
+
+      // Decay message timer
+      if (_msgTimer > 0) _msgTimer--;
+    }
+
+    // --- Draw ---
+    ctx.clear('#FFFFFF');
+
+    if (s.dead) {
+      // Death screen
+      var dy = 150;
+      ctx.setColor('#000000');
+      ctx.setFont(48);
+      centerText(ctx, 'YOU DIED', dy, W);
+      dy += 60;
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Floor: ' + s.dungeon + '  Level: ' + s.level, dy, W);
+      dy += 30;
+      centerText(ctx, 'Gold: ' + s.gold + '  Turns: ' + s.turns, dy, W);
+      dy += 30;
+      centerText(ctx, 'Score: ' + s.score, dy, W);
+      dy += 60;
+      drawButton(ctx, env, 'New Game', W/2 - 80, dy, 160, 44, 'newgame_btn', {filled: true});
+      if (env.input.hit === 'newgame_btn') {
+        // Reset
+        s.hp = 20; s.maxHp = 20; s.atk = 4; s.def = 1;
+        s.level = 1; s.xp = 0; s.gold = 0;
+        s.dungeon = 1; s.score = 0; s.dead = false;
+        s.turns = 0;
+        s.seed = Math.floor(Math.random() * 100000 + 12345);
+        s.msg = 'Welcome to the dungeon!';
+        _msgTimer = 90;
+        _map = null; _mapLevel = -1;
+      }
+      return;
+    }
+
+    // --- Map rendering ---
+    initCellSize(ctx);
+
+    var statusH = 56;
+    var msgH = 22;
+    var headerH = 38;
+    var mapAreaH = H - headerH - msgH - statusH;
+    var mapAreaW = W;
+
+    // Header
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.label);
+    var headerY = 8;
+    ctx.fillText('ROGUELIKE', PAD, headerY + FONT.label);
+    rightText(ctx, 'Floor ' + s.dungeon, headerY + FONT.label, W - PAD);
+    ctx.fillRect(0, headerH - RULE, W, RULE);
+
+    // Map offset: center the visible area
+    var visW = DCOLS * _cellW;
+    var visH = DROWS * _cellH;
+    _mapOffX = Math.max(0, Math.floor((mapAreaW - visW) / 2));
+    _mapOffY = headerH + Math.max(0, Math.floor((mapAreaH - visH) / 2));
+
+    // Draw map tiles
+    for (var r = 0; r < DROWS; r++) {
+      for (var c = 0; c < DCOLS; c++) {
+        var idx = mapIdx(c, r);
+        var inFov = _fov[idx];
+        var explored = _explored[idx];
+        if (!explored) continue;
+
+        var tile = _map[idx];
+        var glyph = ' ';
+        var color = inFov ? '#000000' : '#AAAAAA';
+
+        if (tile === T_WALL)  { glyph = '#'; color = inFov ? '#333333' : '#CCCCCC'; }
+        else if (tile === T_FLOOR) { glyph = '.'; color = inFov ? '#888888' : '#DDDDDD'; }
+        else if (tile === T_DOOR)  { glyph = '+'; color = inFov ? '#553300' : '#AA8855'; }
+        else if (tile === T_STAIR) { glyph = '>'; color = inFov ? '#0000AA' : '#8888CC'; }
+
+        ctx.setColor(color);
+        ctx.setFont(FONT.body);
+        ctx.fillText(glyph, cellX(c), cellY(r) + _cellH - 2);
+      }
+    }
+
+    // Draw items
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < _items.length; i++) {
+      var it = _items[i];
+      if (it.taken) continue;
+      var idx = mapIdx(it.c, it.r);
+      if (!_fov[idx] && !_explored[idx]) continue;
+      var col = _fov[idx] ? '#AA6600' : '#CCAA88';
+      ctx.setColor(col);
+      ctx.fillText(it.glyph, cellX(it.c), cellY(it.r) + _cellH - 2);
+    }
+
+    // Draw monsters
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < _monsters.length; i++) {
+      var mon = _monsters[i];
+      if (!mon.alive) continue;
+      var idx = mapIdx(mon.c, mon.r);
+      if (!_fov[idx]) continue; // monsters only visible in FOV
+      ctx.setColor('#CC0000');
+      ctx.fillText(mon.glyph, cellX(mon.c), cellY(mon.r) + _cellH - 2);
+
+      // HP bar above monster
+      var bw = _cellW - 2;
+      var bh = 3;
+      var bx = cellX(mon.c) + 1;
+      var by = cellY(mon.r) - 1;
+      ctx.setColor('#DDDDDD');
+      ctx.fillRect(bx, by, bw, bh);
+      var hpFrac = Math.max(0, mon.hp / mon.maxHp);
+      ctx.setColor(hpFrac > 0.5 ? '#00AA00' : '#AA0000');
+      ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
+    }
+
+    // Draw player
+    ctx.setColor('#0000CC');
+    ctx.setFont(FONT.body);
+    ctx.fillText('@', cellX(s.pc), cellY(s.pr) + _cellH - 2);
+
+    // Message bar
+    var msgY = headerH + mapAreaH;
+    ctx.fillRect(0, msgY, W, RULE);
+    if (_msgTimer > 0 && s.msg) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      var alpha = Math.min(1, _msgTimer / 20);
+      // Simple: just show if timer > 0
+      ctx.fillText(s.msg, PAD, msgY + RULE + FONT.small + 2);
+    }
+
+    // Status bar
+    var stY = H - statusH;
+    ctx.setColor('#000000');
+    ctx.fillRect(0, stY, W, RULE);
+
+    // HP bar
+    var hpBarW = 120;
+    var hpBarH = 10;
+    var hpBarX = PAD;
+    var hpBarY = stY + 8;
+    ctx.setColor('#DDDDDD');
+    ctx.fillRect(hpBarX, hpBarY, hpBarW, hpBarH);
+    var hpPct = Math.max(0, s.hp / s.maxHp);
+    ctx.setColor(hpPct > 0.5 ? '#00AA00' : hpPct > 0.25 ? '#AAAA00' : '#CC0000');
+    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
+    ctx.setColor('#000000');
+    ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
+
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    ctx.fillText('HP ' + s.hp + '/' + s.maxHp, hpBarX, hpBarY + hpBarH + FONT.small + 2);
+
+    // Stats
+    var sx = hpBarX + hpBarW + GAP * 2;
+    var sy = stY + FONT.small + 6;
+    ctx.fillText('ATK:' + s.atk + ' DEF:' + s.def, sx, sy);
+    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1), sx, sy + FONT.small + 4);
+
+    var sx2 = sx + 140;
+    ctx.fillText('Gold:' + s.gold, sx2, sy);
+    ctx.fillText('Turn:' + s.turns, sx2, sy + FONT.small + 4);
+
+    // XP bar
+    var xpBarW = 80;
+    var xpBarH = 6;
+    var xpBarX = W - xpBarW - PAD;
+    var xpBarY = stY + 10;
+    var xpNeeded = xpForLevel(s.level + 1);
+    var xpPrev = xpForLevel(s.level);
+    var xpFrac = Math.min(1, (s.xp - xpPrev) / Math.max(1, xpNeeded - xpPrev));
+    ctx.setColor('#DDDDDD');
+    ctx.fillRect(xpBarX, xpBarY, xpBarW, xpBarH);
+    ctx.setColor('#0066CC');
+    ctx.fillRect(xpBarX, xpBarY, Math.round(xpBarW * xpFrac), xpBarH);
+    ctx.setColor('#000000');
+    ctx.strokeRect(xpBarX, xpBarY, xpBarW, xpBarH);
+    ctx.fillText('XP', xpBarX, xpBarY + xpBarH + FONT.small + 2);
+
+    // Controls hint (very small, bottom right)
+    ctx.setFont(12);
+    ctx.setColor('#999999');
+    rightText(ctx, 'WASD:move  bump:attack', H - 6, W - PAD);
+  },
+
+  icon(ctx, env) {
+    var W = env.w, H = env.h;
+    ctx.clear('#000000');
+    ctx.setColor('#FFFFFF');
+    ctx.setFont(Math.floor(H * 0.55));
+    centerText(ctx, '@', H * 0.62, W);
+    ctx.setFont(Math.floor(H * 0.18));
+    centerText(ctx, 'ROGUE', H * 0.92, W);
+  },
+
+  destroy(env) {
+    _map = null;
+    _monsters = null;
+    _items = null;
+    _fov = null;
+    _explored = null;
+    _mapLevel = -1;
+  }
+};

@@ -1,0 +1,943 @@
+// Chess game for Vibe OS — e-ink 600x800
+// Pieces: 0=empty, 1-6 white (P N B R Q K), 7-12 black (p n b r q k)
+// White=1,2,3,4,5,6  Black=7,8,9,10,11,12
+// WHITE_P=1 WHITE_N=2 WHITE_B=3 WHITE_R=4 WHITE_Q=5 WHITE_K=6
+// BLACK_P=7 BLACK_N=8 BLACK_B=9 BLACK_R=10 BLACK_Q=11 BLACK_K=12
+
+var EMPTY = 0;
+var WHITE_P=1; var WHITE_N=2; var WHITE_B=3; var WHITE_R=4; var WHITE_Q=5; var WHITE_K=6;
+var BLACK_P=7; var BLACK_N=8; var BLACK_B=9; var BLACK_R=10; var BLACK_Q=11; var BLACK_K=12;
+
+var PIECE_LABELS = ['', 'P','N','B','R','Q','K','p','n','b','r','q','k'];
+var PIECE_DISPLAY = ['', 'P','N','B','R','Q','K','P','N','B','R','Q','K'];
+
+function isWhite(p) { return p >= 1 && p <= 6; }
+function isBlack(p) { return p >= 7 && p <= 12; }
+function isEmpty(p) { return p === 0; }
+function sameColor(a, b) { return (isWhite(a) && isWhite(b)) || (isBlack(a) && isBlack(b)); }
+function pieceType(p) { return p <= 6 ? p : p - 6; }
+// pieceType: 1=P 2=N 3=B 4=R 5=Q 6=K
+
+function rc(r, c) { return r * 8 + c; }
+function row(sq) { return sq >> 3; }
+function col(sq) { return sq & 7; }
+function onBoard(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
+
+// Initial board setup
+function initBoard() {
+  var b = [];
+  var i;
+  for (i = 0; i < 64; i++) b.push(0);
+  // Black back rank
+  b[rc(0,0)]=BLACK_R; b[rc(0,1)]=BLACK_N; b[rc(0,2)]=BLACK_B; b[rc(0,3)]=BLACK_Q;
+  b[rc(0,4)]=BLACK_K; b[rc(0,5)]=BLACK_B; b[rc(0,6)]=BLACK_N; b[rc(0,7)]=BLACK_R;
+  for (i=0;i<8;i++) b[rc(1,i)]=BLACK_P;
+  // White back rank
+  b[rc(7,0)]=WHITE_R; b[rc(7,1)]=WHITE_N; b[rc(7,2)]=WHITE_B; b[rc(7,3)]=WHITE_Q;
+  b[rc(7,4)]=WHITE_K; b[rc(7,5)]=WHITE_B; b[rc(7,6)]=WHITE_N; b[rc(7,7)]=WHITE_R;
+  for (i=0;i<8;i++) b[rc(6,i)]=WHITE_P;
+  return b;
+}
+
+// Move generation helpers
+// Returns list of [from, to, flags] where flags: 0=normal,1=castle,2=ep,3=promotion
+function pseudoMoves(board, isWhiteTurn, epSq, castleRights) {
+  var moves = [];
+  var friendly = isWhiteTurn ? isWhite : isBlack;
+  var enemy = isWhiteTurn ? isBlack : isWhite;
+  var pawnDir = isWhiteTurn ? -1 : 1;
+  var pawnStart = isWhiteTurn ? 6 : 1;
+  var promRow = isWhiteTurn ? 0 : 7;
+
+  var i, r, c, nr, nc, sq, p, pt, d, dist;
+
+  for (sq = 0; sq < 64; sq++) {
+    p = board[sq];
+    if (!friendly(p)) continue;
+    pt = pieceType(p);
+    r = row(sq); c = col(sq);
+
+    if (pt === 1) { // Pawn
+      // Forward
+      nr = r + pawnDir;
+      if (onBoard(nr, c) && isEmpty(board[rc(nr,c)])) {
+        if (nr === promRow) {
+          moves.push([sq, rc(nr,c), 3]);
+        } else {
+          moves.push([sq, rc(nr,c), 0]);
+          // Double push
+          if (r === pawnStart) {
+            nr = r + pawnDir*2;
+            if (isEmpty(board[rc(nr,c)])) moves.push([sq, rc(nr,c), 0]);
+          }
+        }
+      }
+      // Captures
+      for (var dc = -1; dc <= 1; dc += 2) {
+        nr = r + pawnDir; nc = c + dc;
+        if (!onBoard(nr, nc)) continue;
+        var tsq = rc(nr, nc);
+        if (enemy(board[tsq])) {
+          if (nr === promRow) moves.push([sq, tsq, 3]);
+          else moves.push([sq, tsq, 0]);
+        } else if (tsq === epSq) {
+          moves.push([sq, tsq, 2]);
+        }
+      }
+    } else if (pt === 2) { // Knight
+      var kdrs = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+      for (i=0;i<kdrs.length;i++) {
+        nr = r+kdrs[i][0]; nc = c+kdrs[i][1];
+        if (onBoard(nr,nc) && !friendly(board[rc(nr,nc)])) moves.push([sq, rc(nr,nc), 0]);
+      }
+    } else if (pt === 3 || pt === 5) { // Bishop or Queen (diagonal)
+      var bdrs = [[-1,-1],[-1,1],[1,-1],[1,1]];
+      for (d=0;d<bdrs.length;d++) {
+        for (dist=1;;dist++) {
+          nr = r+bdrs[d][0]*dist; nc = c+bdrs[d][1]*dist;
+          if (!onBoard(nr,nc)) break;
+          var bsq = rc(nr,nc);
+          if (friendly(board[bsq])) break;
+          moves.push([sq, bsq, 0]);
+          if (enemy(board[bsq])) break;
+        }
+      }
+    }
+    if (pt === 4 || pt === 5) { // Rook or Queen (orthogonal)
+      var rdrs = [[-1,0],[1,0],[0,-1],[0,1]];
+      for (d=0;d<rdrs.length;d++) {
+        for (dist=1;;dist++) {
+          nr = r+rdrs[d][0]*dist; nc = c+rdrs[d][1]*dist;
+          if (!onBoard(nr,nc)) break;
+          var rsq = rc(nr,nc);
+          if (friendly(board[rsq])) break;
+          moves.push([sq, rsq, 0]);
+          if (enemy(board[rsq])) break;
+        }
+      }
+    }
+    if (pt === 6) { // King
+      var kdrs2 = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+      for (i=0;i<kdrs2.length;i++) {
+        nr = r+kdrs2[i][0]; nc = c+kdrs2[i][1];
+        if (onBoard(nr,nc) && !friendly(board[rc(nr,nc)])) moves.push([sq, rc(nr,nc), 0]);
+      }
+      // Castling
+      if (isWhiteTurn) {
+        if (castleRights[0] && isEmpty(board[rc(7,5)]) && isEmpty(board[rc(7,6)])) {
+          moves.push([sq, rc(7,6), 1]);
+        }
+        if (castleRights[1] && isEmpty(board[rc(7,3)]) && isEmpty(board[rc(7,2)]) && isEmpty(board[rc(7,1)])) {
+          moves.push([sq, rc(7,2), 1]);
+        }
+      } else {
+        if (castleRights[2] && isEmpty(board[rc(0,5)]) && isEmpty(board[rc(0,6)])) {
+          moves.push([sq, rc(0,6), 1]);
+        }
+        if (castleRights[3] && isEmpty(board[rc(0,3)]) && isEmpty(board[rc(0,2)]) && isEmpty(board[rc(0,1)])) {
+          moves.push([sq, rc(0,2), 1]);
+        }
+      }
+    }
+  }
+  return moves;
+}
+
+function isSquareAttacked(board, sq, byWhite) {
+  var r = row(sq), c = col(sq);
+  var nr, nc, d, dist, p, pt;
+
+  // Pawn attacks
+  var pawnDir = byWhite ? 1 : -1;
+  for (var dc = -1; dc <= 1; dc += 2) {
+    nr = r + pawnDir; nc = c + dc;
+    if (onBoard(nr, nc)) {
+      p = board[rc(nr, nc)];
+      if (byWhite && p === WHITE_P) return true;
+      if (!byWhite && p === BLACK_P) return true;
+    }
+  }
+  // Knight
+  var kdrs = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  for (var i=0;i<kdrs.length;i++) {
+    nr = r+kdrs[i][0]; nc = c+kdrs[i][1];
+    if (onBoard(nr,nc)) {
+      p = board[rc(nr,nc)];
+      if (byWhite && p === WHITE_N) return true;
+      if (!byWhite && p === BLACK_N) return true;
+    }
+  }
+  // Bishop/Queen diagonal
+  var bdrs = [[-1,-1],[-1,1],[1,-1],[1,1]];
+  for (d=0;d<bdrs.length;d++) {
+    for (dist=1;;dist++) {
+      nr = r+bdrs[d][0]*dist; nc = c+bdrs[d][1]*dist;
+      if (!onBoard(nr,nc)) break;
+      p = board[rc(nr,nc)];
+      if (p !== EMPTY) {
+        pt = pieceType(p);
+        if (byWhite && isWhite(p) && (pt===3||pt===5)) return true;
+        if (!byWhite && isBlack(p) && (pt===3||pt===5)) return true;
+        break;
+      }
+    }
+  }
+  // Rook/Queen orthogonal
+  var rdrs = [[-1,0],[1,0],[0,-1],[0,1]];
+  for (d=0;d<rdrs.length;d++) {
+    for (dist=1;;dist++) {
+      nr = r+rdrs[d][0]*dist; nc = c+rdrs[d][1]*dist;
+      if (!onBoard(nr,nc)) break;
+      p = board[rc(nr,nc)];
+      if (p !== EMPTY) {
+        pt = pieceType(p);
+        if (byWhite && isWhite(p) && (pt===4||pt===5)) return true;
+        if (!byWhite && isBlack(p) && (pt===4||pt===5)) return true;
+        break;
+      }
+    }
+  }
+  // King
+  var kdrs2 = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+  for (i=0;i<kdrs2.length;i++) {
+    nr = r+kdrs2[i][0]; nc = c+kdrs2[i][1];
+    if (onBoard(nr,nc)) {
+      p = board[rc(nr,nc)];
+      if (byWhite && p === WHITE_K) return true;
+      if (!byWhite && p === BLACK_K) return true;
+    }
+  }
+  return false;
+}
+
+function findKing(board, white) {
+  var target = white ? WHITE_K : BLACK_K;
+  for (var sq=0; sq<64; sq++) if (board[sq] === target) return sq;
+  return -1;
+}
+
+function isInCheck(board, white) {
+  var kSq = findKing(board, white);
+  if (kSq < 0) return false;
+  return isSquareAttacked(board, kSq, !white);
+}
+
+// Apply a move, return new board state (does not mutate)
+function applyMove(board, move, isWhiteTurn, epSq, castleRights) {
+  var b = board.slice();
+  var from = move[0], to = move[1], flags = move[2];
+  var p = b[from];
+  var pt = pieceType(p);
+
+  b[to] = p;
+  b[from] = EMPTY;
+
+  // En passant capture
+  if (flags === 2) {
+    var epCaptureRow = row(to) + (isWhiteTurn ? 1 : -1);
+    b[rc(epCaptureRow, col(to))] = EMPTY;
+  }
+
+  // Promotion (auto-queen)
+  if (flags === 3) {
+    b[to] = isWhiteTurn ? WHITE_Q : BLACK_Q;
+  }
+
+  // Castling: move rook
+  if (flags === 1) {
+    var kr = row(to), kc = col(to);
+    if (kc === 6) { // Kingside
+      b[rc(kr,5)] = b[rc(kr,7)]; b[rc(kr,7)] = EMPTY;
+    } else { // Queenside
+      b[rc(kr,3)] = b[rc(kr,0)]; b[rc(kr,0)] = EMPTY;
+    }
+  }
+
+  return b;
+}
+
+function newEpSq(board, move, isWhiteTurn) {
+  var from = move[0], to = move[1];
+  var p = board[from];
+  var pt = pieceType(p);
+  if (pt === 1 && Math.abs(row(to) - row(from)) === 2) {
+    return rc((row(from)+row(to))>>1, col(from));
+  }
+  return -1;
+}
+
+function newCastleRights(board, move, cr, isWhiteTurn) {
+  var ncr = cr.slice();
+  var from = move[0], to = move[1];
+  var p = board[from];
+  var pt = pieceType(p);
+  // King moved
+  if (pt === 6) {
+    if (isWhiteTurn) { ncr[0]=false; ncr[1]=false; }
+    else { ncr[2]=false; ncr[3]=false; }
+  }
+  // Rooks moved or captured
+  if (from === rc(7,7) || to === rc(7,7)) ncr[0]=false;
+  if (from === rc(7,0) || to === rc(7,0)) ncr[1]=false;
+  if (from === rc(0,7) || to === rc(0,7)) ncr[2]=false;
+  if (from === rc(0,0) || to === rc(0,0)) ncr[3]=false;
+  return ncr;
+}
+
+function legalMoves(board, isWhiteTurn, epSq, castleRights) {
+  var pseudo = pseudoMoves(board, isWhiteTurn, epSq, castleRights);
+  var legal = [];
+  for (var i=0; i<pseudo.length; i++) {
+    var mv = pseudo[i];
+    // For castling, check intermediate squares not attacked
+    if (mv[2] === 1) {
+      var kc = col(mv[1]);
+      var kr = row(mv[0]);
+      var kingFrom = mv[0];
+      var kStep = kc === 6 ? 1 : -1;
+      var sq1 = rc(kr, col(mv[0]));
+      var sq2 = rc(kr, col(mv[0])+kStep);
+      var sq3 = rc(kr, col(mv[1]));
+      if (isSquareAttacked(board, sq1, !isWhiteTurn)) continue;
+      if (isSquareAttacked(board, sq2, !isWhiteTurn)) continue;
+      if (isSquareAttacked(board, sq3, !isWhiteTurn)) continue;
+    }
+    var nb = applyMove(board, mv, isWhiteTurn, epSq, castleRights);
+    if (!isInCheck(nb, isWhiteTurn)) legal.push(mv);
+  }
+  return legal;
+}
+
+// AI evaluation
+// Piece-square tables for white (row 7 = white's back rank)
+var PST_P = [
+   0,  0,  0,  0,  0,  0,  0,  0,
+  50, 50, 50, 50, 50, 50, 50, 50,
+  10, 10, 20, 30, 30, 20, 10, 10,
+   5,  5, 10, 25, 25, 10,  5,  5,
+   0,  0,  0, 20, 20,  0,  0,  0,
+   5, -5,-10,  0,  0,-10, -5,  5,
+   5, 10, 10,-20,-20, 10, 10,  5,
+   0,  0,  0,  0,  0,  0,  0,  0
+];
+var PST_N = [
+  -50,-40,-30,-30,-30,-30,-40,-50,
+  -40,-20,  0,  0,  0,  0,-20,-40,
+  -30,  0, 10, 15, 15, 10,  0,-30,
+  -30,  5, 15, 20, 20, 15,  5,-30,
+  -30,  0, 15, 20, 20, 15,  0,-30,
+  -30,  5, 10, 15, 15, 10,  5,-30,
+  -40,-20,  0,  5,  5,  0,-20,-40,
+  -50,-40,-30,-30,-30,-30,-40,-50
+];
+var PST_B = [
+  -20,-10,-10,-10,-10,-10,-10,-20,
+  -10,  0,  0,  0,  0,  0,  0,-10,
+  -10,  0,  5, 10, 10,  5,  0,-10,
+  -10,  5,  5, 10, 10,  5,  5,-10,
+  -10,  0, 10, 10, 10, 10,  0,-10,
+  -10, 10, 10, 10, 10, 10, 10,-10,
+  -10,  5,  0,  0,  0,  0,  5,-10,
+  -20,-10,-10,-10,-10,-10,-10,-20
+];
+var PST_R = [
+   0,  0,  0,  0,  0,  0,  0,  0,
+   5, 10, 10, 10, 10, 10, 10,  5,
+  -5,  0,  0,  0,  0,  0,  0, -5,
+  -5,  0,  0,  0,  0,  0,  0, -5,
+  -5,  0,  0,  0,  0,  0,  0, -5,
+  -5,  0,  0,  0,  0,  0,  0, -5,
+  -5,  0,  0,  0,  0,  0,  0, -5,
+   0,  0,  0,  5,  5,  0,  0,  0
+];
+var PST_Q = [
+  -20,-10,-10, -5, -5,-10,-10,-20,
+  -10,  0,  0,  0,  0,  0,  0,-10,
+  -10,  0,  5,  5,  5,  5,  0,-10,
+   -5,  0,  5,  5,  5,  5,  0, -5,
+    0,  0,  5,  5,  5,  5,  0, -5,
+  -10,  5,  5,  5,  5,  5,  0,-10,
+  -10,  0,  5,  0,  0,  0,  0,-10,
+  -20,-10,-10, -5, -5,-10,-10,-20
+];
+var PST_K = [
+  -30,-40,-40,-50,-50,-40,-40,-30,
+  -30,-40,-40,-50,-50,-40,-40,-30,
+  -30,-40,-40,-50,-50,-40,-40,-30,
+  -30,-40,-40,-50,-50,-40,-40,-30,
+  -20,-30,-30,-40,-40,-30,-30,-20,
+  -10,-20,-20,-20,-20,-20,-20,-10,
+   20, 20,  0,  0,  0,  0, 20, 20,
+   20, 30, 10,  0,  0, 10, 30, 20
+];
+
+function getPST(pt) {
+  if (pt===1) return PST_P;
+  if (pt===2) return PST_N;
+  if (pt===3) return PST_B;
+  if (pt===4) return PST_R;
+  if (pt===5) return PST_Q;
+  if (pt===6) return PST_K;
+  return null;
+}
+
+function evalBoard(board) {
+  var score = 0;
+  for (var sq=0; sq<64; sq++) {
+    var p = board[sq];
+    if (p === EMPTY) continue;
+    var pt = pieceType(p);
+    var white = isWhite(p);
+    var matVal = [0,100,320,330,500,900,20000][pt];
+    var pstRow = white ? row(sq) : 7 - row(sq);
+    var pstSq = pstRow * 8 + col(sq);
+    var pst = getPST(pt);
+    var pstVal = pst ? pst[pstSq] : 0;
+    if (white) score += matVal + pstVal;
+    else score -= matVal + pstVal;
+  }
+  return score;
+}
+
+var _aiNodes = 0;
+
+function minimax(board, depth, alpha, beta, maximizing, epSq, castleRights) {
+  _aiNodes++;
+  var moves = legalMoves(board, maximizing, epSq, castleRights);
+  if (moves.length === 0) {
+    if (isInCheck(board, maximizing)) {
+      return maximizing ? -100000 - depth : 100000 + depth;
+    }
+    return 0; // stalemate
+  }
+  if (depth === 0) return evalBoard(board);
+
+  var val, nb, nmv, nepSq, ncr;
+  if (maximizing) {
+    val = -999999;
+    for (var i=0;i<moves.length;i++) {
+      nmv = moves[i];
+      nepSq = newEpSq(board, nmv, true);
+      ncr = newCastleRights(board, nmv, castleRights, true);
+      nb = applyMove(board, nmv, true, epSq, castleRights);
+      val = Math.max(val, minimax(nb, depth-1, alpha, beta, false, nepSq, ncr));
+      alpha = Math.max(alpha, val);
+      if (alpha >= beta) break;
+    }
+  } else {
+    val = 999999;
+    for (var j=0;j<moves.length;j++) {
+      nmv = moves[j];
+      nepSq = newEpSq(board, nmv, false);
+      ncr = newCastleRights(board, nmv, castleRights, false);
+      nb = applyMove(board, nmv, false, epSq, castleRights);
+      val = Math.min(val, minimax(nb, depth-1, alpha, beta, true, nepSq, ncr));
+      beta = Math.min(beta, val);
+      if (alpha >= beta) break;
+    }
+  }
+  return val;
+}
+
+function bestMove(board, isWhiteTurn, epSq, castleRights) {
+  var depth = 3;
+  var moves = legalMoves(board, isWhiteTurn, epSq, castleRights);
+  if (moves.length === 0) return null;
+  var best = null;
+  var bestVal = isWhiteTurn ? -999999 : 999999;
+  _aiNodes = 0;
+  for (var i=0;i<moves.length;i++) {
+    var mv = moves[i];
+    var nepSq = newEpSq(board, mv, isWhiteTurn);
+    var ncr = newCastleRights(board, mv, castleRights, isWhiteTurn);
+    var nb = applyMove(board, mv, isWhiteTurn, epSq, castleRights);
+    var val = minimax(nb, depth-1, -999999, 999999, !isWhiteTurn, nepSq, ncr);
+    if (isWhiteTurn ? (val > bestVal) : (val < bestVal)) {
+      bestVal = val;
+      best = mv;
+    }
+  }
+  return best;
+}
+
+// Parse algebraic notation: e2e4, e2-e4, e4 (destination only), etc.
+function parseAlgebraic(board, input, isWhiteTurn, epSq, castleRights) {
+  var s = input.toLowerCase().replace(/[^a-h0-9\-]/g,'');
+  var legal = legalMoves(board, isWhiteTurn, epSq, castleRights);
+  var from = -1, to = -1;
+
+  // Long form: e2e4 or e2-e4
+  if (s.length >= 4) {
+    var fc = s.charCodeAt(0) - 97;
+    var fr = 8 - parseInt(s[1]);
+    var tc, tr;
+    var off = s[2] === '-' ? 3 : 2;
+    tc = s.charCodeAt(off) - 97;
+    tr = 8 - parseInt(s[off+1]);
+    if (onBoard(fr,fc) && onBoard(tr,tc)) {
+      from = rc(fr,fc); to = rc(tr,tc);
+    }
+  } else if (s.length >= 2) {
+    // Short form: just destination square e.g. e4
+    var dc2 = s.charCodeAt(0) - 97;
+    var dr2 = 8 - parseInt(s[1]);
+    if (onBoard(dr2, dc2)) {
+      to = rc(dr2, dc2);
+    }
+  }
+
+  if (from >= 0 && to >= 0) {
+    for (var i=0;i<legal.length;i++) {
+      if (legal[i][0]===from && legal[i][1]===to) return legal[i];
+    }
+  } else if (to >= 0) {
+    var matches = [];
+    for (var j=0;j<legal.length;j++) {
+      if (legal[j][1]===to) matches.push(legal[j]);
+    }
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+
+function sqLabel(sq) {
+  return String.fromCharCode(97+col(sq)) + (8-row(sq));
+}
+
+function moveLabel(board, move) {
+  return sqLabel(move[0]) + sqLabel(move[1]);
+}
+
+// Transient state
+var _validMoves = null;
+var _validMovesFor = -1;
+var _boardKey = '';
+var _aiThinking = false;
+
+function getBoardKey(s) {
+  return s.board.join(',') + '|' + s.whiteTurn + '|' + s.epSq + '|' + s.castleRights.join('');
+}
+
+function getValidMovesForSq(s, sq) {
+  var key = getBoardKey(s) + '|' + sq;
+  if (_validMovesFor === sq && _boardKey === key) return _validMoves;
+  var board = s.board;
+  var legal = legalMoves(board, s.whiteTurn, s.epSq, s.castleRights);
+  _validMoves = [];
+  for (var i=0;i<legal.length;i++) {
+    if (legal[i][0] === sq) _validMoves.push(legal[i][1]);
+  }
+  _validMovesFor = sq;
+  _boardKey = key;
+  return _validMoves;
+}
+
+function getAllLegal(s) {
+  return legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
+}
+
+export default {
+  name: 'app.chess',
+  params: {},
+
+  init: function(env) {
+    initState(env, {
+      board: initBoard(),
+      whiteTurn: true,
+      epSq: -1,
+      castleRights: [true, true, true, true], // WK, WQ, BK, BQ
+      selected: -1,
+      status: '', // '', 'check', 'checkmate', 'stalemate'
+      gameOver: false,
+      result: '',
+      whiteCaps: [],
+      blackCaps: [],
+      inputBuf: '',
+      lastMove: null,
+      moveCount: 0,
+      playerWhite: true, // player is always white
+      aiColor: false,    // AI plays black (false = black)
+      thinking: false,
+      message: ''
+    });
+    _validMoves = null;
+    _validMovesFor = -1;
+    _boardKey = '';
+  },
+
+  render: function(ctx, env) {
+    if (handleBack(env)) return;
+
+    var s = env.state;
+    var W = env.w, H = env.h;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    // Header
+    var y = drawHeader(ctx, env, 'CHESS');
+
+    // Board layout
+    var boardSize = 480; // 8 * 60
+    var cellSize = 60;
+    var boardX = (W - boardSize) / 2; // centered horizontally
+    var boardY = y + 8;
+
+    // Draw board
+    var sq, r, c, bx, by;
+    for (r=0; r<8; r++) {
+      for (c=0; c<8; c++) {
+        sq = rc(r,c);
+        bx = boardX + c * cellSize;
+        by = boardY + r * cellSize;
+        var isLight = (r+c) % 2 === 0;
+
+        // Base square color
+        if (isLight) {
+          ctx.setColor('#FFFFFF');
+        } else {
+          ctx.setColor('#AAAAAA');
+        }
+        ctx.fillRect(bx, by, cellSize, cellSize);
+
+        // Highlight last move
+        if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
+          ctx.setColor(isLight ? '#DDDDAA' : '#BBBB88');
+          ctx.fillRect(bx, by, cellSize, cellSize);
+        }
+
+        // Selected square
+        if (s.selected === sq) {
+          ctx.setColor('#888800');
+          ctx.fillRect(bx, by, cellSize, cellSize);
+        }
+
+        // Valid move dots
+        if (s.selected >= 0) {
+          var vms = getValidMovesForSq(s, s.selected);
+          for (var vi=0;vi<vms.length;vi++) {
+            if (vms[vi] === sq) {
+              if (s.board[sq] !== EMPTY) {
+                // Capture: ring
+                ctx.setColor('#666600');
+                ctx.strokeRect(bx+2, by+2, cellSize-4, cellSize-4);
+              } else {
+                // Empty: dot
+                ctx.setColor('#666600');
+                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, 8);
+              }
+            }
+          }
+        }
+
+        // Board border
+        ctx.setColor('#000000');
+        ctx.strokeRect(bx, by, cellSize, cellSize);
+
+        // Draw piece
+        var p = s.board[sq];
+        if (p !== EMPTY) {
+          var label = PIECE_DISPLAY[p];
+          var white = isWhite(p);
+          ctx.setFont(FONT.title + 4);
+          // Draw piece background fill for contrast
+          if (white) {
+            ctx.setColor('#FFFFFF');
+            ctx.fillCircle(bx + cellSize/2, by + cellSize/2 + 2, 20);
+            ctx.setColor('#000000');
+          } else {
+            ctx.setColor('#000000');
+            ctx.fillCircle(bx + cellSize/2, by + cellSize/2 + 2, 20);
+            ctx.setColor('#FFFFFF');
+          }
+          ctx.setFont(FONT.body);
+          var tm = ctx.measureText(label);
+          ctx.fillText(label, bx + (cellSize - tm.width)/2, by + (cellSize - FONT.body)/2 - 2);
+        }
+
+        // Register touch zone
+        env.hitZone(bx, by, cellSize, cellSize, 'sq' + sq);
+      }
+    }
+
+    // Rank/file labels
+    ctx.setFont(FONT.small - 2);
+    ctx.setColor('#555555');
+    for (r=0;r<8;r++) {
+      ctx.fillText('' + (8-r), boardX - 14, boardY + r*cellSize + cellSize/2 - 6);
+    }
+    for (c=0;c<8;c++) {
+      ctx.fillText(String.fromCharCode(97+c), boardX + c*cellSize + cellSize/2 - 4, boardY + 8*cellSize + 4);
+    }
+
+    // Info panel below board
+    var infoY = boardY + boardSize + 20;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+
+    // Status line
+    var statusText = '';
+    if (s.gameOver) {
+      statusText = s.result;
+    } else if (s.thinking) {
+      statusText = 'AI thinking...';
+    } else if (s.status === 'check') {
+      statusText = (s.whiteTurn ? 'White' : 'Black') + ' is in CHECK!';
+    } else {
+      statusText = (s.whiteTurn ? 'White' : 'Black') + ' to move';
+    }
+    ctx.setFont(FONT.body);
+    centerText(ctx, statusText, infoY, W);
+    infoY += FONT.body + GAP;
+
+    // Captured pieces
+    var capY = infoY;
+    ctx.setFont(FONT.small);
+    ctx.setColor('#444444');
+    if (s.whiteCaps && s.whiteCaps.length > 0) {
+      var capStr = 'White took: ';
+      for (var ci=0;ci<s.whiteCaps.length;ci++) capStr += PIECE_LABELS[s.whiteCaps[ci]];
+      ctx.fillText(capStr, PAD, capY);
+    }
+    capY += FONT.small + 2;
+    if (s.blackCaps && s.blackCaps.length > 0) {
+      var capStr2 = 'Black took: ';
+      for (var ci2=0;ci2<s.blackCaps.length;ci2++) capStr2 += PIECE_LABELS[s.blackCaps[ci2]].toUpperCase();
+      ctx.fillText(capStr2, PAD, capY);
+    }
+
+    // Input buffer display
+    var inputY = capY + FONT.small + GAP + 4;
+    if (!s.gameOver && s.whiteTurn) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      ctx.fillText('Type move (e2e4) + Enter:', PAD, inputY);
+      inputY += FONT.small + 4;
+      ctx.strokeRect(PAD, inputY, 160, 28);
+      ctx.setFont(FONT.body);
+      ctx.fillText(s.inputBuf + '_', PAD + 6, inputY + 4);
+      inputY += 28 + GAP;
+    }
+
+    // Message
+    if (s.message) {
+      ctx.setColor('#AA0000');
+      ctx.setFont(FONT.small);
+      centerText(ctx, s.message, inputY, W);
+      inputY += FONT.small + GAP;
+    }
+
+    // New Game button
+    var btnW = 140, btnH = 36;
+    var btnX = (W - btnW) / 2;
+    drawButton(ctx, env, 'New Game', btnX, H - PAD - btnH, btnW, btnH, 'newgame', {});
+
+    // Handle input
+    this._handleInput(env, boardX, boardY, cellSize);
+  },
+
+  _handleInput: function(env, boardX, boardY, cellSize) {
+    var s = env.state;
+    var key = env.input.key;
+    var hit = env.input.hit;
+
+    // New game
+    if (hit === 'newgame') {
+      s.board = initBoard();
+      s.whiteTurn = true;
+      s.epSq = -1;
+      s.castleRights = [true, true, true, true];
+      s.selected = -1;
+      s.status = '';
+      s.gameOver = false;
+      s.result = '';
+      s.whiteCaps = [];
+      s.blackCaps = [];
+      s.inputBuf = '';
+      s.lastMove = null;
+      s.moveCount = 0;
+      s.thinking = false;
+      s.message = '';
+      _validMoves = null;
+      _validMovesFor = -1;
+      return;
+    }
+
+    if (s.gameOver) return;
+
+    // AI turn (black)
+    if (!s.whiteTurn && !s.gameOver) {
+      s.thinking = true;
+      var aiMv = bestMove(s.board, false, s.epSq, s.castleRights);
+      s.thinking = false;
+      if (aiMv) {
+        this._applyPlayerMove(s, aiMv);
+      }
+      return;
+    }
+
+    // Touch: select square
+    for (var sq=0; sq<64; sq++) {
+      if (hit === 'sq' + sq) {
+        this._handleSquareTap(s, sq);
+        return;
+      }
+    }
+
+    // Keyboard input
+    if (key && s.whiteTurn) {
+      if (key === 'Enter') {
+        if (s.inputBuf.length > 0) {
+          var mv = parseAlgebraic(s.board, s.inputBuf, true, s.epSq, s.castleRights);
+          if (mv) {
+            s.message = '';
+            this._applyPlayerMove(s, mv);
+            s.inputBuf = '';
+            s.selected = -1;
+          } else {
+            s.message = 'Invalid move: ' + s.inputBuf;
+            s.inputBuf = '';
+          }
+        }
+      } else if (key === 'Backspace') {
+        if (s.inputBuf.length > 0) s.inputBuf = s.inputBuf.slice(0, -1);
+        s.message = '';
+      } else if (key === 'Escape') {
+        s.inputBuf = '';
+        s.selected = -1;
+        s.message = '';
+      } else {
+        var ch = env.input.text || key;
+        if (ch && ch.length === 1 && s.inputBuf.length < 6) {
+          s.inputBuf += ch.toLowerCase();
+          s.message = '';
+        }
+      }
+    }
+  },
+
+  _handleSquareTap: function(s, sq) {
+    var p = s.board[sq];
+    if (s.selected < 0) {
+      // Select a white piece
+      if (isWhite(p)) {
+        s.selected = sq;
+        _validMoves = null;
+        _validMovesFor = -1;
+      }
+    } else {
+      if (sq === s.selected) {
+        // Deselect
+        s.selected = -1;
+        return;
+      }
+      // Try to move
+      var vms = getValidMovesForSq(s, s.selected);
+      var found = null;
+      for (var i=0;i<vms.length;i++) {
+        if (vms[i] === sq) { found = sq; break; }
+      }
+      if (found !== null) {
+        // Find the actual move object
+        var legal = legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
+        var mv = null;
+        for (var j=0;j<legal.length;j++) {
+          if (legal[j][0] === s.selected && legal[j][1] === sq) { mv = legal[j]; break; }
+        }
+        if (mv) {
+          s.message = '';
+          this._applyPlayerMove(s, mv);
+          s.selected = -1;
+        }
+      } else if (isWhite(p)) {
+        // Select different white piece
+        s.selected = sq;
+        _validMoves = null;
+        _validMovesFor = -1;
+      } else {
+        s.selected = -1;
+      }
+    }
+  },
+
+  _applyPlayerMove: function(s, mv) {
+    var board = s.board;
+    var isWhiteTurn = s.whiteTurn;
+    var captured = board[mv[1]];
+
+    // En passant capture
+    if (mv[2] === 2) {
+      var epCapRow = row(mv[1]) + (isWhiteTurn ? 1 : -1);
+      captured = board[rc(epCapRow, col(mv[1]))];
+    }
+
+    // Track captures
+    if (captured !== EMPTY) {
+      if (isWhiteTurn) {
+        if (!s.whiteCaps) s.whiteCaps = [];
+        s.whiteCaps.push(captured);
+      } else {
+        if (!s.blackCaps) s.blackCaps = [];
+        s.blackCaps.push(captured);
+      }
+    }
+
+    var newBoard = applyMove(board, mv, isWhiteTurn, s.epSq, s.castleRights);
+    var newEp = newEpSq(board, mv, isWhiteTurn);
+    var newCr = newCastleRights(board, mv, s.castleRights, isWhiteTurn);
+
+    s.board = newBoard;
+    s.epSq = newEp;
+    s.castleRights = newCr;
+    s.lastMove = mv;
+    s.whiteTurn = !isWhiteTurn;
+    s.moveCount = (s.moveCount || 0) + 1;
+
+    // Invalidate move cache
+    _validMoves = null;
+    _validMovesFor = -1;
+    _boardKey = '';
+
+    // Check game state
+    var nextTurn = s.whiteTurn;
+    var nextLegal = legalMoves(s.board, nextTurn, s.epSq, s.castleRights);
+    if (nextLegal.length === 0) {
+      s.gameOver = true;
+      if (isInCheck(s.board, nextTurn)) {
+        s.status = 'checkmate';
+        s.result = (nextTurn ? 'Black' : 'White') + ' wins by checkmate!';
+      } else {
+        s.status = 'stalemate';
+        s.result = 'Stalemate — draw!';
+      }
+    } else if (isInCheck(s.board, nextTurn)) {
+      s.status = 'check';
+    } else {
+      s.status = '';
+    }
+  },
+
+  icon: function(ctx, env) {
+    var W = env.w, H = env.h;
+    // Draw 4x4 checkerboard chess pattern
+    var cellW = W / 4;
+    var cellH = H / 4;
+    for (var r=0;r<4;r++) {
+      for (var c=0;c<4;c++) {
+        if ((r+c)%2===0) ctx.setColor('#FFFFFF');
+        else ctx.setColor('#000000');
+        ctx.fillRect(c*cellW, r*cellH, cellW, cellH);
+      }
+    }
+    // King symbol in center
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.title);
+    var tm = ctx.measureText('K');
+    ctx.fillText('K', (W-tm.width)/2, (H-FONT.title)/2);
+  },
+
+  destroy: function(env) {
+    _validMoves = null;
+    _validMovesFor = -1;
+    _boardKey = '';
+  }
+};
