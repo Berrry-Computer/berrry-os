@@ -126,25 +126,34 @@ export default {
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
-    // Scroll handling
+    // Page-based scroll (e-book style)
     var appsTop = y;
-    var appsAreaH = H - appsTop;
+    var dotsH = 40;
+    var appsAreaH = H - appsTop - dotsH;
+    var visibleRows = Math.floor(appsAreaH / cellH);
+    if (visibleRows < 1) visibleRows = 1;
+    var pageH = visibleRows * cellH;
     var totalRows = Math.ceil(apps.length / cols);
-    var totalH = totalRows * cellH;
-    var maxScroll = Math.max(0, totalH - appsAreaH);
-    if (env.input.key === 'ArrowDown') s.scrollY = Math.min(maxScroll, s.scrollY + cellH);
-    if (env.input.key === 'ArrowUp') s.scrollY = Math.max(0, s.scrollY - cellH);
-    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
+    var totalPages = Math.ceil(totalRows / visibleRows);
+    if (!s.page) s.page = 0;
+    var k = env.input.key;
+    if (k === 'ArrowDown' || k === ' ') s.page = Math.min(totalPages - 1, s.page + 1);
+    if (k === 'ArrowUp' || k === 'Backspace') s.page = Math.max(0, s.page - 1);
+    if (env.input.swipe && env.input.swipe.active) {
+      if (env.input.swipe.dir === 'left') s.page = Math.min(totalPages - 1, s.page + 1);
+      if (env.input.swipe.dir === 'right') s.page = Math.max(0, s.page - 1);
+    }
+    var scrollY = s.page * pageH;
 
-    ctx.clip(0, appsTop, W, appsAreaH);
+    ctx.clip(0, appsTop, W, visibleRows * cellH);
 
     for (var i = 0; i < apps.length; i++) {
       var col = i % cols;
       var row = Math.floor(i / cols);
       var iconX = PAD + col * gap;
-      var cy = y + row * cellH - s.scrollY;
+      var cy = y + row * cellH - scrollY;
 
-      if (cy + cellH < appsTop || cy > H) continue;
+      if (cy + cellH <= appsTop || cy >= appsTop + visibleRows * cellH) continue;
 
       var appPressed = env.input.pressed === 'app:' + i;
 
@@ -164,6 +173,23 @@ export default {
     }
 
     ctx.unclip();
+
+    // Page indicator dots (bottom center)
+    if (totalPages > 1) {
+      var dotR = 4;
+      var dotGap = 12;
+      var dotsW = totalPages * (dotR * 2) + (totalPages - 1) * dotGap;
+      var dotX = Math.floor((W - dotsW) / 2);
+      var dotY = H - dotR * 2 - PAD;
+      for (var p = 0; p < totalPages; p++) {
+        var dx = dotX + p * (dotR * 2 + dotGap);
+        if (p === s.page) {
+          ctx.fillRect(dx, dotY, dotR * 2, dotR * 2);
+        } else {
+          ctx.strokeRect(dx, dotY, dotR * 2, dotR * 2);
+        }
+      }
+    }
 
   },
 
