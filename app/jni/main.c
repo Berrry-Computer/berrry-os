@@ -14,6 +14,8 @@
 #include "widget.h"
 #include "hotreload.h"
 #include "jsc_bridge.h"
+#include "haptics.h"
+#include "net.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -222,6 +224,10 @@ void android_main(struct android_app* app) {
 
     LOGI("VibeApp allocated (%zu bytes)", sizeof(VibeApp));
 
+    /* Init haptics and networking */
+    haptics_init(app);
+    net_init(app);
+
     /* Init font */
     if (font_init(&v->font, NULL) != 0) {
         LOGE("Font init failed, continuing anyway");
@@ -277,6 +283,16 @@ void android_main(struct android_app* app) {
             v->needs_render = 1;
         }
 
+        /* Pump completed HTTP responses */
+        if (net_pump() > 0) {
+            v->needs_render = 1;
+        }
+
+        /* Check terminal PTY output */
+        if (jsc_terminal_read(v->jsc) > 0) {
+            v->needs_render = 1;
+        }
+
         /* Check hot reload */
         if (hotreload_check(&v->hotreload)) {
             LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
@@ -313,6 +329,8 @@ void android_main(struct android_app* app) {
     }
     jsc_destroy(v->jsc);
     hotreload_destroy(&v->hotreload);
+    net_destroy();
+    haptics_destroy();
     font_destroy(&v->font);
     free(v);
 }

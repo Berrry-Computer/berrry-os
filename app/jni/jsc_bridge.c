@@ -3,6 +3,7 @@
 #include "font.h"
 #include "input.h"
 #include "widget.h"
+#include "terminal.h"
 
 #include <JavaScriptCore/JavaScript.h>
 #include <stdio.h>
@@ -10,7 +11,10 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <android/log.h>
+#include "haptics.h"
+#include "net.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -63,6 +67,9 @@ struct JSCBridge {
     char nav_stack[8][256];
     int nav_depth;
     int nav_dirty;  /* flag: navigation changed, needs re-render */
+
+    /* terminal emulator (heap-allocated, NULL when not active) */
+    Terminal* terminal;
 };
 
 /* ---- helpers ---- */
@@ -631,6 +638,282 @@ static JSValueRef js_env_renderIcon(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.vibrate callback ---- */
+static JSValueRef js_env_vibrate(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+
+    if (JSValueIsNumber(ctx, args[0])) {
+        int ms = (int)JSValueToNumber(ctx, args[0], NULL);
+        haptics_vibrate(ms);
+    } else if (JSValueIsObject(ctx, args[0])) {
+        /* Array of ints: [wait, vibe, wait, vibe, ...] */
+        JSObjectRef arr = JSValueToObject(ctx, args[0], NULL);
+        JSStringRef len_key = JSStringCreateWithUTF8CString("length");
+        int len = (int)JSValueToNumber(ctx, JSObjectGetProperty(ctx, arr, len_key, NULL), NULL);
+        JSStringRelease(len_key);
+        if (len > 0 && len <= 64) {
+            int* pattern = (int*)malloc(len * sizeof(int));
+            for (int i = 0; i < len; i++) {
+                pattern[i] = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, i, NULL), NULL);
+            }
+            haptics_pattern(pattern, len);
+            free(pattern);
+        }
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- env.http callback ---- */
+
+/* Userdata for async HTTP: stores JSC callback ref + widget id */
+typedef struct {
+    JSObjectRef js_callback;
+    char widget_id[256];
+} HttpCallbackData;
+
+static void http_response_handler(NetResponse* resp, void* userdata) {
+    HttpCallbackData* cbd = (HttpCallbackData*)userdata;
+    JSCBridge* b = g_bridge;
+    if (!b || !b->ctx) {
+        free(cbd);
+        return;
+    }
+
+    JSContextRef ctx = b->ctx;
+
+    /* Build response object: { status, body, json, error } */
+    JSObjectRef res_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, res_obj, "status", resp->status);
+    set_prop_string(ctx, res_obj, "body", resp->body ? resp->body : "");
+
+    if (resp->error) {
+        set_prop_string(ctx, res_obj, "error", resp->error);
+    } else {
+        set_prop_value(ctx, res_obj, "error", JSValueMakeNull(ctx));
+    }
+
+    /* Try to parse body as JSON */
+    if (resp->body) {
+        JSStringRef json_str = JSStringCreateWithUTF8CString(resp->body);
+        JSValueRef json_val = JSValueMakeFromJSONString(ctx, json_str);
+        JSStringRelease(json_str);
+        if (json_val) {
+            set_prop_value(ctx, res_obj, "json", json_val);
+        } else {
+            set_prop_value(ctx, res_obj, "json", JSValueMakeNull(ctx));
+        }
+    } else {
+        set_prop_value(ctx, res_obj, "json", JSValueMakeNull(ctx));
+    }
+
+    /* Find the widget and set it as active so state saves work */
+    int idx = find_widget(b, cbd->widget_id);
+    if (idx >= 0) {
+        b->active_widget = idx;
+    }
+
+    /* Call the JS callback */
+    if (cbd->js_callback && JSObjectIsFunction(ctx, cbd->js_callback)) {
+        JSValueRef call_args[1] = { res_obj };
+        JSValueRef exc = NULL;
+        JSObjectCallAsFunction(ctx, cbd->js_callback, NULL, 1, call_args, &exc);
+        if (exc) {
+            char* err = jsvalue_to_cstring(ctx, exc);
+            LOGE("HTTP callback error: %s", err);
+            free(err);
+        }
+    }
+
+    /* Save state after callback */
+    if (idx >= 0) {
+        JSObjectRef global = JSContextGetGlobalObject(ctx);
+        JSValueRef env_val = get_prop(ctx, global, "env");
+        if (env_val && JSValueIsObject(ctx, env_val)) {
+            JSObjectRef env_obj = JSValueToObject(ctx, env_val, NULL);
+            JSValueRef state_val = get_prop(ctx, env_obj, "state");
+            state_save(b, &b->widgets[idx], state_val);
+        }
+    }
+
+    b->active_widget = -1;
+
+    JSValueUnprotect(ctx, cbd->js_callback);
+    free(cbd);
+}
+
+static JSValueRef js_env_http(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    char* url = jsvalue_to_cstring(ctx, args[0]);
+    char* method = NULL;
+    char* headers = NULL;
+    char* post_body = NULL;
+    JSObjectRef js_callback = NULL;
+
+    /* Parse options object (arg 1) */
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+        JSValueRef v_method = get_prop(ctx, opts, "method");
+        if (v_method && JSValueIsString(ctx, v_method)) {
+            method = jsvalue_to_cstring(ctx, v_method);
+        }
+        JSValueRef v_body = get_prop(ctx, opts, "body");
+        if (v_body && JSValueIsString(ctx, v_body)) {
+            post_body = jsvalue_to_cstring(ctx, v_body);
+        }
+        /* Build headers string from headers object */
+        JSValueRef v_headers = get_prop(ctx, opts, "headers");
+        if (v_headers && JSValueIsObject(ctx, v_headers)) {
+            JSObjectRef h_obj = JSValueToObject(ctx, v_headers, NULL);
+            JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, h_obj);
+            size_t count = JSPropertyNameArrayGetCount(names);
+            /* Build "Key: Val\nKey2: Val2" string */
+            size_t buf_size = 2048;
+            headers = (char*)calloc(1, buf_size);
+            int pos = 0;
+            for (size_t i = 0; i < count && pos < (int)buf_size - 256; i++) {
+                JSStringRef name = JSPropertyNameArrayGetNameAtIndex(names, i);
+                char* key = jsstring_to_cstring(ctx, name);
+                JSValueRef val = JSObjectGetProperty(ctx, h_obj, name, NULL);
+                char* val_str = jsvalue_to_cstring(ctx, val);
+                pos += snprintf(headers + pos, buf_size - pos, "%s: %s\n", key, val_str);
+                free(key);
+                free(val_str);
+            }
+            JSPropertyNameArrayRelease(names);
+        }
+    }
+
+    /* Callback is arg 2 (or arg 1 if no options) */
+    int cb_idx = (argc >= 3) ? 2 : 1;
+    if (cb_idx < (int)argc && JSValueIsObject(ctx, args[cb_idx])) {
+        JSObjectRef maybe_func = JSValueToObject(ctx, args[cb_idx], NULL);
+        if (maybe_func && JSObjectIsFunction(ctx, maybe_func)) {
+            js_callback = maybe_func;
+            JSValueProtect(ctx, js_callback);
+        }
+    }
+
+    /* Build callback data */
+    HttpCallbackData* cbd = (HttpCallbackData*)calloc(1, sizeof(HttpCallbackData));
+    cbd->js_callback = js_callback;
+    WidgetData* wd = get_active_widget(b);
+    if (wd) strncpy(cbd->widget_id, wd->id, 255);
+
+    net_request(url, method, headers, post_body, http_response_handler, cbd);
+
+    free(url);
+    free(method);
+    free(headers);
+    free(post_body);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- terminal env callbacks ---- */
+
+static JSValueRef js_env_termStart(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeBoolean(ctx, 0);
+
+    /* Clean up existing terminal if any */
+    if (b->terminal) {
+        terminal_destroy(b->terminal);
+        free(b->terminal);
+    }
+
+    b->terminal = (Terminal*)calloc(1, sizeof(Terminal));
+    if (!b->terminal) return JSValueMakeBoolean(ctx, 0);
+
+    const char* shell = "/system/bin/sh";
+    if (argc > 0) {
+        char* s = jsvalue_to_cstring(ctx, args[0]);
+        /* Check if the specified shell exists */
+        if (access(s, X_OK) == 0) {
+            int ret = terminal_start(b->terminal, s);
+            free(s);
+            return JSValueMakeBoolean(ctx, ret == 0);
+        }
+        free(s);
+    }
+
+    int ret = terminal_start(b->terminal, shell);
+    return JSValueMakeBoolean(ctx, ret == 0);
+}
+
+static JSValueRef js_env_termWrite(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    char* data = jsvalue_to_cstring(ctx, args[0]);
+    terminal_write(b->terminal, data, strlen(data));
+    free(data);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_termKey(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    char* name = jsvalue_to_cstring(ctx, args[0]);
+    terminal_send_key(b->terminal, name);
+    free(name);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_termCtrl(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    char* ch = jsvalue_to_cstring(ctx, args[0]);
+    if (ch && ch[0]) terminal_send_ctrl(b->terminal, ch[0]);
+    free(ch);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_termRender(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
+
+    /* Read any pending output from PTY */
+    terminal_read(b->terminal);
+
+    /* Render to framebuffer at current widget's draw offset */
+    terminal_render(b->terminal, b->fb, b->font, b->draw_offset_x, b->draw_offset_y);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_termAlive(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal) return JSValueMakeBoolean(ctx, 0);
+    return JSValueMakeBoolean(ctx, terminal_alive(b->terminal));
+}
+
+static JSValueRef js_env_termKill(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
+    terminal_destroy(b->terminal);
+    free(b->terminal);
+    b->terminal = NULL;
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    int lines = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (lines > 0) terminal_scroll_up(b->terminal, lines);
+    else if (lines < 0) terminal_scroll_down(b->terminal, -lines);
+    return JSValueMakeUndefined(ctx);
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -764,12 +1047,24 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "hitZone", js_env_hitZone);
     register_func(ctx, env, "render", js_env_render);
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
+    register_func(ctx, env, "vibrate", js_env_vibrate);
+    register_func(ctx, env, "http", js_env_http);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
     register_func(ctx, fs, "read", js_env_fs_read);
     register_func(ctx, fs, "write", js_env_fs_write);
     set_prop_value(ctx, env, "fs", fs);
+
+    /* terminal */
+    register_func(ctx, env, "termStart", js_env_termStart);
+    register_func(ctx, env, "termWrite", js_env_termWrite);
+    register_func(ctx, env, "termKey", js_env_termKey);
+    register_func(ctx, env, "termCtrl", js_env_termCtrl);
+    register_func(ctx, env, "termRender", js_env_termRender);
+    register_func(ctx, env, "termAlive", js_env_termAlive);
+    register_func(ctx, env, "termKill", js_env_termKill);
+    register_func(ctx, env, "termScroll", js_env_termScroll);
 
     return env;
 }
@@ -1017,9 +1312,27 @@ void jsc_nav_clear(JSCBridge* bridge) {
     if (bridge) bridge->nav_dirty = 0;
 }
 
+int jsc_terminal_fd(JSCBridge* bridge) {
+    if (bridge && bridge->terminal && bridge->terminal->alive)
+        return bridge->terminal->master_fd;
+    return -1;
+}
+
+int jsc_terminal_read(JSCBridge* bridge) {
+    if (bridge && bridge->terminal)
+        return terminal_read(bridge->terminal);
+    return 0;
+}
+
 void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;
+
+    if (bridge->terminal) {
+        terminal_destroy(bridge->terminal);
+        free(bridge->terminal);
+        bridge->terminal = NULL;
+    }
 
     for (int i = 0; i < bridge->widget_count; i++) {
         if (bridge->widgets[i].widget_obj) {
