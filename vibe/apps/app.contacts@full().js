@@ -76,16 +76,15 @@ function renderList(ctx, env, s, W, H, y) {
     s.searchBuf += env.input.text;
   }
 
-  ctx.setFont(FONT.small);
-  var searchM = ctx.measureText('Search...');
-  var searchBoxH = searchM.h + PAD;
-  drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
+  ctx.setFont(FONT.body);
+  var searchBoxH = 44;
+  var addBtnW = 44;
+  var fieldW = W - PAD * 2 - addBtnW - GAP;
+  drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
 
   // Add button
-  ctx.setFont(FONT.section);
-  var plusM = ctx.measureText('+');
-  ctx.fillText('+', W - PAD - plusM.w, y + Math.floor((searchBoxH - plusM.h) / 2));
-  env.hitZone(W - PAD * 3, y - GAP, PAD * 3, searchBoxH + GAP * 2, 'add_new');
+  ctx.setFont(FONT.title);
+  drawButton(ctx, env, '+', PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new', {});
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
