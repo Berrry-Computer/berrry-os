@@ -18,7 +18,8 @@ export default {
     }
     initState(env, {
       query: '', view: 'list', editId: null, lines: null,
-      cursorLine: 0, cursorCol: 0, scrollY: 0, listScroll: 0, nextId: 1
+      cursorLine: 0, cursorCol: 0, scrollY: 0, listScroll: 0, nextId: 1,
+      selActive: false, selStartLine: 0, selStartCol: 0, selEndLine: 0, selEndCol: 0
     });
   },
 
@@ -231,8 +232,28 @@ export default {
     var curLine = s.cursorLine;
     var curCol = s.cursorCol;
 
+    // Helper: delete selected text, returns true if selection was active
+    var _deleteSelection = function() {
+      if (!s.selActive) return false;
+      // Normalize
+      var sl = s.selStartLine, sc = s.selStartCol;
+      var el = s.selEndLine, ec = s.selEndCol;
+      if (sl > el || (sl === el && sc > ec)) {
+        var t = sl; sl = el; el = t; t = sc; sc = ec; ec = t;
+      }
+      // Delete from (sl,sc) to (el,ec)
+      var before = lines[sl].slice(0, sc);
+      var after = lines[el].slice(ec);
+      lines[sl] = before + after;
+      lines.splice(sl + 1, el - sl);
+      curLine = sl; curCol = sc;
+      s.selActive = false;
+      return true;
+    };
+
     // Handle input
     if (env.input.key === 'Enter') {
+      _deleteSelection();
       var before = lines[curLine].slice(0, curCol);
       var after = lines[curLine].slice(curCol);
       lines[curLine] = before;
@@ -240,7 +261,8 @@ export default {
       curLine++;
       curCol = 0;
     } else if (env.input.key === 'Backspace') {
-      if (curCol > 0) {
+      if (_deleteSelection()) { /* done */ }
+      else if (curCol > 0) {
         lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol);
         curCol--;
       } else if (curLine > 0) {
@@ -262,8 +284,78 @@ export default {
       if (curCol < lines[curLine].length) curCol++;
       else if (curLine < lines.length - 1) { curLine++; curCol = 0; }
     } else if (env.input.text && env.input.key !== 'Escape') {
+      _deleteSelection();
       lines[curLine] = lines[curLine].slice(0, curCol) + env.input.text + lines[curLine].slice(curCol);
       curCol += env.input.text.length;
+    }
+
+    // Helper: convert screen (tx,ty) to (line, col)
+    var _posFromXY = function(tx, ty) {
+      ctx.setFont(FONT.small);
+      var _lm = ctx.measureText('Mg');
+      var _lh = _lm.h + GAP;
+      if (ty < y) return null;
+      var line = Math.floor((ty - y) / _lh) + (s.scrollY || 0);
+      if (line < 0) line = 0;
+      if (line >= lines.length) line = lines.length - 1;
+      // Find column
+      ctx.setFont(FONT.small);
+      var lt = lines[line];
+      if (lt.startsWith('# ')) { ctx.setFont(FONT.title); lt = lt.slice(2); }
+      else if (lt.startsWith('## ')) { ctx.setFont(FONT.section); lt = lt.slice(3); }
+      var col = lt.length;
+      for (var ci = 0; ci <= lt.length; ci++) {
+        if (ctx.measureText(lt.slice(0, ci)).w + PAD >= tx) { col = ci; break; }
+      }
+      if (lines[line].startsWith('# ')) col += 2;
+      else if (lines[line].startsWith('## ')) col += 3;
+      col = Math.min(col, lines[line].length);
+      ctx.setFont(FONT.small);
+      return { line: line, col: col };
+    };
+
+    // Helper: find word boundaries at position
+    var _wordAt = function(line, col) {
+      var text = lines[line];
+      var start = col, end = col;
+      while (start > 0 && /\w/.test(text[start - 1])) start--;
+      while (end < text.length && /\w/.test(text[end])) end++;
+      if (start === end) { start = Math.max(0, col - 1); end = Math.min(text.length, col + 1); }
+      return { start: start, end: end };
+    };
+
+    // Tap: place cursor, clear selection
+    if (env.input.touch.active && env.input.touch.type === 'tap' && !env.input.hit) {
+      var pos = _posFromXY(env.input.touch.x, env.input.touch.y);
+      if (pos) { curLine = pos.line; curCol = pos.col; }
+      s.selActive = false;
+    }
+
+    // Long press: select word at position (skip if drag already active)
+    if (env.input.touch.active && env.input.touch.type === 'hold' && !env.input.hit && !(env.input.drag && env.input.drag.active)) {
+      var pos = _posFromXY(env.input.touch.x, env.input.touch.y);
+      if (pos) {
+        var wb = _wordAt(pos.line, pos.col);
+        s.selActive = true;
+        s.selStartLine = pos.line; s.selStartCol = wb.start;
+        s.selEndLine = pos.line; s.selEndCol = wb.end;
+        curLine = pos.line; curCol = wb.end;
+      }
+    }
+
+    // Drag: extend selection end
+    if (env.input.drag && env.input.drag.active && s.selActive) {
+      var pos = _posFromXY(env.input.drag.x, env.input.drag.y);
+      if (pos) {
+        s.selEndLine = pos.line; s.selEndCol = pos.col;
+        curLine = pos.line; curCol = pos.col;
+      }
+    }
+
+    // Drag without selection: move cursor live
+    if (env.input.drag && env.input.drag.active && !s.selActive) {
+      var pos = _posFromXY(env.input.drag.x, env.input.drag.y);
+      if (pos) { curLine = pos.line; curCol = pos.col; }
     }
 
     s.cursorLine = curLine;
@@ -297,38 +389,81 @@ export default {
     // Render lines
     ctx.clip(0, contentY, W, H - contentY);
 
+    // Normalize selection range (start <= end)
+    var selSL = s.selStartLine, selSC = s.selStartCol;
+    var selEL = s.selEndLine, selEC = s.selEndCol;
+    if (s.selActive) {
+      if (selSL > selEL || (selSL === selEL && selSC > selEC)) {
+        var tl = selSL, tc = selSC;
+        selSL = selEL; selSC = selEC;
+        selEL = tl; selEC = tc;
+      }
+    }
+
     for (var i = scrollY; i < Math.min(lines.length, scrollY + visibleLines + 1); i++) {
       var ly = contentY + (i - scrollY) * lineH;
       var line = lines[i];
       var textX = PAD;
 
-      if (line.startsWith('# ')) {
-        ctx.setFont(FONT.title);
-        ctx.fillText(line.slice(2), textX, ly + lineH - GAP);
+      // Determine display font and stripped text for this line
+      var dispFont = FONT.small;
+      var dispText = line;
+      var prefixLen = 0;
+      if (line.startsWith('# ')) { dispFont = FONT.title; dispText = line.slice(2); prefixLen = 2; }
+      else if (line.startsWith('## ')) { dispFont = FONT.section; dispText = line.slice(3); prefixLen = 3; }
+
+      // Selection highlight
+      if (s.selActive && i >= selSL && i <= selEL) {
+        ctx.setFont(dispFont);
+        var dm = ctx.measureText('Mg');
+        var hlStart = (i === selSL) ? Math.max(0, selSC - prefixLen) : 0;
+        var hlEnd = (i === selEL) ? Math.max(0, selEC - prefixLen) : dispText.length;
+        hlStart = Math.min(hlStart, dispText.length);
+        hlEnd = Math.min(hlEnd, dispText.length);
+        var x1 = textX + ctx.measureText(dispText.slice(0, hlStart)).w;
+        var x2 = textX + ctx.measureText(dispText.slice(0, hlEnd)).w;
+        var textTop = ly + lineH - GAP;
+        if (x2 > x1) {
+          ctx.setColor('#CCCCCC');
+          ctx.fillRect(x1, textTop, x2 - x1, dm.h);
+          ctx.setColor('#000000');
+        }
         ctx.setFont(FONT.small);
-      } else if (line.startsWith('## ')) {
-        ctx.setFont(FONT.section);
-        ctx.fillText(line.slice(3), textX, ly + lineH - GAP);
-        ctx.setFont(FONT.small);
-      } else {
-        ctx.fillText(line, textX, ly + lineH - GAP);
       }
 
-      // Blinking cursor
-      if (i === curLine && Math.floor(Date.now() / 500) % 2 === 0) {
-        var dispLine = line;
-        if (line.startsWith('# ')) { ctx.setFont(FONT.title); dispLine = line.slice(2); }
-        else if (line.startsWith('## ')) { ctx.setFont(FONT.section); dispLine = line.slice(3); }
+      ctx.setFont(dispFont);
+      ctx.fillText(dispText, textX, ly + lineH - GAP);
+      ctx.setFont(FONT.small);
 
-        var cursorOffset = curCol;
-        if (line.startsWith('# ') && curCol >= 2) cursorOffset = curCol - 2;
-        else if (line.startsWith('## ') && curCol >= 3) cursorOffset = curCol - 3;
-        else if (line.startsWith('# ') || line.startsWith('## ')) cursorOffset = 0;
-
-        var beforeCursor = dispLine.slice(0, cursorOffset);
-        var cxPos = textX + ctx.measureText(beforeCursor).w;
+      // Selection handles (lollipops)
+      if (s.selActive) {
+        ctx.setFont(dispFont);
+        var dm2 = ctx.measureText('Mg');
+        var htTop = ly + lineH - GAP;
+        if (i === selSL) {
+          var hOff = Math.max(0, Math.min(selSC - prefixLen, dispText.length));
+          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).w;
+          ctx.fillRect(hx - 1, htTop, 2, dm2.h);
+          ctx.fillCircle(hx, htTop - 4, 4);
+        }
+        if (i === selEL) {
+          var hOff = Math.max(0, Math.min(selEC - prefixLen, dispText.length));
+          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).w;
+          ctx.fillRect(hx - 1, htTop, 2, dm2.h);
+          ctx.fillCircle(hx, htTop + dm2.h + 4, 4);
+        }
         ctx.setFont(FONT.small);
-        ctx.fillRect(cxPos, ly + GAP, 2, lineMetrics.h);
+      }
+
+      // Blinking cursor (only when no selection)
+      if (!s.selActive && i === curLine && Math.floor(Date.now() / 500) % 2 === 0) {
+        ctx.setFont(dispFont);
+        var cursorOffset = Math.max(0, Math.min(curCol - prefixLen, dispText.length));
+        var beforeCursor = dispText.slice(0, cursorOffset);
+        var cxPos = textX + ctx.measureText(beforeCursor).w;
+        var cm = ctx.measureText('Mg');
+        ctx.fillRect(cxPos, ly + lineH - GAP, 2, cm.h);
+        ctx.setFont(FONT.small);
       }
     }
 
