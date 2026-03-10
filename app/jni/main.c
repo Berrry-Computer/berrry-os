@@ -90,7 +90,7 @@ static void load_and_init_widgets(VibeApp* vibe) {
             continue;
         }
 
-        if (jsc_load_widget(vibe->jsc, ws.filename, js) != 0) {
+        if (jsc_load_widget(vibe->jsc, ws.filename, js) < 0) {
             LOGE("Failed to load widget: %s", ws.filename);
             free(js);
             continue;
@@ -114,6 +114,8 @@ static void render_nav_widget(VibeApp* vibe, const char* spec) {
         }
         free(js);
     }
+    /* Always set full-screen rect for navigated widgets */
+    jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
     jsc_call_render(vibe->jsc, spec);
 }
 
