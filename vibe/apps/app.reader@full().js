@@ -35,9 +35,9 @@ export default {
         s.mode = 'library';
         s.content = null;
         s.page = 0;
-        return;
+      } else {
+        env.back();
       }
-      env.back();
       return;
     }
 

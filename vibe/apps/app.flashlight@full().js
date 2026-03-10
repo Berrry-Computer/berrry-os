@@ -9,8 +9,8 @@ export default {
   render(ctx, env) {
     if (handleBack(env)) return;
 
-    const w = env.w;
-    const h = env.h;
+    var w = env.w;
+    var h = env.h;
 
     // Whole screen is a tap target
     env.hitZone(0, 0, w, h, 'toggle');
@@ -30,8 +30,8 @@ export default {
       ctx.clear('#FFFFFF');
       drawHeader(ctx, env, 'Flashlight');
 
-      const cx = w / 2;
-      const cy = h / 2 - 40;
+      var cx = w / 2;
+      var cy = h / 2 - 40;
 
       // Draw torch body (rectangle)
       ctx.setColor('#000000');
@@ -43,9 +43,9 @@ export default {
       ctx.drawLine(cx + 30, cy - 60, cx + 60, cy - 140);
       ctx.drawLine(cx - 60, cy - 140, cx + 60, cy - 140);
       // Fill beam with horizontal lines
-      for (let y = cy - 139; y < cy - 60; y += 3) {
-        const t = (cy - 60 - y) / (cy - 60 - (cy - 140));
-        const halfW = 30 + t * 30;
+      for (var y = cy - 139; y < cy - 60; y += 3) {
+        var t = (cy - 60 - y) / (cy - 60 - (cy - 140));
+        var halfW = 30 + t * 30;
         ctx.drawLine(cx - halfW, y, cx + halfW, y);
       }
 
@@ -68,10 +68,10 @@ export default {
   },
 
   icon(ctx, env) {
-    const w = env.w;
-    const h = env.h;
-    const cx = w / 2;
-    const cy = h / 2;
+    var w = env.w;
+    var h = env.h;
+    var cx = w / 2;
+    var cy = h / 2;
 
     // Torch body
     ctx.setColor('#000000');

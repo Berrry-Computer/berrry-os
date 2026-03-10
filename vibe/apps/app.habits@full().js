@@ -99,8 +99,8 @@ export default {
 
       // Streak
       var streak = 0;
-      for (var s = 0; s < 365; s++) {
-        var sd = new Date(now.getTime() - s * 86400000);
+      for (var si = 0; si < 365; si++) {
+        var sd = new Date(now.getTime() - si * 86400000);
         var sk = sd.getFullYear() + '-' + pad2(sd.getMonth() + 1) + '-' + pad2(sd.getDate());
         if (habit.days[sk]) streak++;
         else break;

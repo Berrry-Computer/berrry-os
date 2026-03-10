@@ -37,7 +37,7 @@ export default {
 
     // --- VIEW MODE ---
     if (s.mode === 'view') {
-      if (handleBack(env)) {
+      if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
         s.mode = 'browse';
         s.content = '';
         s.scrollY = 0;

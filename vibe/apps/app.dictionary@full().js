@@ -66,11 +66,13 @@ export default {
       ctx.setColor('#000000');
       ctx.setFont(FONT.heading);
       ctx.fillText(entry.word, PAD, y);
-      y += FONT.heading + GAP;
+      var wm = ctx.measureText(entry.word);
+      y += wm.h + GAP;
 
       ctx.setFont(FONT.small);
       ctx.fillText(entry.pos, PAD, y);
-      y += FONT.small + GAP * 2;
+      var pm = ctx.measureText(entry.pos);
+      y += pm.h + GAP * 2;
 
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP * 2;
@@ -110,7 +112,7 @@ export default {
       env.state.scroll = 0;
     }
 
-    drawTextField(ctx, env, q || 'Search...', PAD, y, w - PAD * 2, 36, 'search', { active: true, placeholder: !q });
+    drawTextField(ctx, env, q, PAD, y, w - PAD * 2, 36, 'search', { focused: true, placeholder: 'Search...' });
     y += 36 + GAP * 2;
 
     // Filter words
@@ -126,13 +128,15 @@ export default {
     if (!q && env.state.history && env.state.history.length > 0) {
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
+      var rm = ctx.measureText('RECENT');
       ctx.fillText('RECENT', PAD, y);
-      y += FONT.small + GAP;
+      y += rm.h + GAP;
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP;
       for (var i = 0; i < env.state.history.length && y < h - 40; i++) {
         var hw = env.state.history[i];
-        var rowH = FONT.body + GAP * 2;
+        var hm2 = ctx.measureText(hw);
+        var rowH = hm2.h + GAP * 2;
         env.hitZone(0, y, w, rowH, 'hist_' + i);
         if (env.input.hit === 'hist_' + i) {
           selectWord(env, hw);
@@ -145,8 +149,9 @@ export default {
       }
       y += GAP;
       ctx.setFont(FONT.small);
+      var awm = ctx.measureText('ALL WORDS');
       ctx.fillText('ALL WORDS', PAD, y);
-      y += FONT.small + GAP;
+      y += awm.h + GAP;
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP;
     }
@@ -162,7 +167,11 @@ export default {
     var scroll = env.state.scroll || 0;
     for (var i = scroll; i < matches.length && y < h - 20; i++) {
       var entry = matches[i];
-      var rowH = FONT.body + FONT.small + GAP * 2;
+      ctx.setFont(FONT.body);
+      var em1 = ctx.measureText(entry.word);
+      ctx.setFont(FONT.small);
+      var em2 = ctx.measureText(entry.pos);
+      var rowH = em1.h + em2.h + GAP * 2;
       env.hitZone(0, y, w, rowH, 'word_' + i);
       if (env.input.hit === 'word_' + i) {
         selectWord(env, entry.word);
@@ -178,7 +187,7 @@ export default {
       ctx.setFont(FONT.body);
       ctx.fillText(entry.word, PAD, y + GAP);
       ctx.setFont(FONT.small);
-      ctx.fillText(entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : ''), PAD, y + GAP + FONT.body + 2);
+      ctx.fillText(entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : ''), PAD, y + GAP + em1.h + 2);
       // Reset color
       ctx.setColor('#000000');
       y += rowH;
