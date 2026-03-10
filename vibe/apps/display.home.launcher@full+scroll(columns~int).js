@@ -25,6 +25,8 @@ export default {
         { spec: 'app.sysinfo@full()', label: 'System' },
         { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', label: 'Pomodoro' },
         { spec: 'app.settings@full()', label: 'Settings' },
+        { spec: 'app.terminal@full()', label: 'Term' },
+        { spec: 'app.designsystem@full()', label: 'Design' },
         { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       ];
     }
