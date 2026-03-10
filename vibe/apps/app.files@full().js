@@ -100,7 +100,7 @@ export default {
     y += GAP;
 
     // Path input field
-    var fieldH = 32;
+    var fieldH = 44;
     ctx.setFont(FONT.body);
 
     // Handle text input when focused

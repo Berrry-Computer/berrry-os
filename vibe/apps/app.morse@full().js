@@ -60,7 +60,7 @@ export default {
     // Mode toggle button
     var btnW = W - PAD * 2;
     var modeLabel = s.mode === 0 ? 'TEXT -> MORSE' : 'MORSE -> TEXT';
-    drawButton(ctx, env, modeLabel, PAD, y, btnW, 36, 'toggle', { filled: false });
+    drawButton(ctx, env, modeLabel, PAD, y, btnW, 44, 'toggle', { filled: false });
     y += 36 + GAP * 2;
 
     // Input field

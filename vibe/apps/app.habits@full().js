@@ -125,7 +125,7 @@ export default {
     ctx.fillRect(PAD, inputY - GAP, W - PAD * 2, RULE);
 
     var fieldW = W - PAD * 2 - 80 - GAP;
-    var fieldH = 40;
+    var fieldH = 44;
 
     // Handle text input
     if (env.state.inputFocused) {

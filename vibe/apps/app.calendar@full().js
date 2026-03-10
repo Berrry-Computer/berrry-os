@@ -54,13 +54,13 @@ export default {
     var y = drawHeader(ctx, env, title);
 
     // Prev / Next buttons
-    var btnW = 60;
-    var btnH = 32;
+    var btnW = 70;
+    var btnH = 44;
     drawButton(ctx, env, '<', PAD, y, btnW, btnH, 'prev_month');
     drawButton(ctx, env, '>', W - PAD - btnW, y, btnW, btnH, 'next_month');
 
     // Today button
-    drawButton(ctx, env, 'Today', W / 2 - 40, y, 80, btnH, 'go_today');
+    drawButton(ctx, env, 'Today', W / 2 - 60, y, 120, btnH, 'go_today');
 
     if (env.input.hit === 'prev_month') {
       st.viewMonth--;
@@ -81,25 +81,25 @@ export default {
       st.addingEvent = false;
     }
 
-    y += btnH + GAP;
+    y += btnH + GAP * 2;
 
     // Day-of-week headers
     var days = ['Su','Mo','Tu','We','Th','Fr','Sa'];
     var gridLeft = PAD;
     var gridW = W - PAD * 2;
     var cellW = Math.floor(gridW / 7);
-    var cellH = 44;
+    var cellH = 52;
 
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     for (var i = 0; i < 7; i++) {
       var cx = gridLeft + i * cellW + cellW / 2;
       var m = ctx.measureText(days[i]);
-      ctx.fillText(days[i], cx - m.w / 2, y + 14);
+      ctx.fillText(days[i], cx - m.w / 2, y);
     }
-    y += 22;
+    y += m.h + 6;
     ctx.drawLine(gridLeft, y, gridLeft + gridW, y);
-    y += 4;
+    y += 6;
 
     // Calendar grid
     var firstDay = new Date(st.viewYear, st.viewMonth, 1).getDay();
@@ -113,7 +113,7 @@ export default {
 
       var cx = gridLeft + col * cellW + cellW / 2;
       var cy = y + row * cellH + cellH / 2;
-      var r = 18;
+      var r = 14;
 
       var isToday = isCurrentMonth && d === todayD;
       var isSelected = d === st.selectedDay;
@@ -143,7 +143,7 @@ export default {
       ctx.setFont(FONT.body);
       var txt = '' + d;
       var tm = ctx.measureText(txt);
-      ctx.fillText(txt, cx - tm.w / 2, cy + tm.h / 2 - 2);
+      ctx.fillText(txt, cx - tm.w / 2, cy - tm.h / 2);
 
       // Reset color after today
       if (isToday) ctx.setColor('#000000');
@@ -156,56 +156,72 @@ export default {
     }
 
     var totalRows = Math.ceil((firstDay + daysInMonth) / 7);
-    y += totalRows * cellH + GAP;
+    y += totalRows * cellH + GAP * 2;
 
     // Separator
     ctx.setColor('#000000');
     ctx.drawLine(PAD, y, W - PAD, y);
-    y += GAP;
+    y += GAP * 2;
 
     // Selected date events
     var selKey = st.viewYear + '-' + pad2(st.viewMonth + 1) + '-' + pad2(st.selectedDay);
     var selEvents = st.events[selKey] || [];
 
+    // Date heading
     ctx.setFont(FONT.section);
     ctx.setColor('#000000');
     var dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
     var selDate = new Date(st.viewYear, st.viewMonth, st.selectedDay);
     var dateLabel = dayNames[selDate.getDay()] + ', ' + months[st.viewMonth] + ' ' + st.selectedDay;
-    ctx.fillText(dateLabel, PAD, y + 18);
-    y += 28;
+    var dlm = ctx.measureText(dateLabel);
+    ctx.fillText(dateLabel, PAD, y);
+    y += dlm.h + GAP;
+
+    // Thin rule under date heading
+    ctx.drawLine(PAD, y, W - PAD, y);
+    y += GAP;
 
     // Event list
     ctx.setFont(FONT.body);
+    var evMetrics = ctx.measureText('Mg');
+    var evRowH = Math.max(evMetrics.h + GAP * 2, 44);
+    var delBtnSize = 44;
+
     if (selEvents.length === 0 && !st.addingEvent) {
+      ctx.setColor('#888888');
+      ctx.fillText('No events', PAD, y);
+      y += evMetrics.h + GAP;
       ctx.setColor('#000000');
-      ctx.fillText('No events', PAD, y + 16);
-      y += 24;
     } else {
       for (var i = 0; i < selEvents.length; i++) {
         var evY = y;
         ctx.setColor('#000000');
-        ctx.fillRect(PAD, evY + 6, 6, 6);
-        ctx.fillText(selEvents[i], PAD + 14, evY + 14);
+
+        // Bullet
+        ctx.fillCircle(PAD + 4, evY + Math.floor(evRowH / 2), 3);
+
+        // Event text
+        ctx.fillText(selEvents[i], PAD + 16, evY + Math.floor((evRowH - evMetrics.h) / 2));
 
         // Delete button
-        var delW = 24;
-        drawButton(ctx, env, 'x', W - PAD - delW, evY, delW, 24, 'del_' + i, { ghost: true });
+        drawButton(ctx, env, 'x', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + i, { ghost: true });
         if (env.input.hit === 'del_' + i) {
           selEvents.splice(i, 1);
           st.events[selKey] = selEvents;
           i--;
         }
-        y += 26;
+        y += evRowH;
       }
     }
 
     y += GAP;
 
     // Add event
+    var addBtnH = 44;
     if (st.addingEvent) {
-      var tfH = 36;
-      drawTextField(ctx, env, st.eventText, PAD, y, W - PAD * 2 - 70, tfH, 'event_input');
+      var tfH = addBtnH;
+      var saveBtnW = 70;
+      drawTextField(ctx, env, st.eventText, PAD, y, W - PAD * 2 - saveBtnW - GAP, tfH, 'event_input');
 
       if (env.input.key === 'Backspace') {
         st.eventText = st.eventText.slice(0, -1);
@@ -213,7 +229,7 @@ export default {
         st.eventText += env.input.text;
       }
 
-      drawButton(ctx, env, 'Save', W - PAD - 60, y, 60, tfH, 'save_event');
+      drawButton(ctx, env, 'Save', W - PAD - saveBtnW, y, saveBtnW, tfH, 'save_event');
       if ((env.input.hit === 'save_event' || env.input.key === 'Enter') && st.eventText.length > 0) {
         if (!st.events[selKey]) st.events[selKey] = [];
         st.events[selKey].push(st.eventText);
@@ -225,7 +241,7 @@ export default {
         st.eventText = '';
       }
     } else {
-      drawButton(ctx, env, '+ Add Event', PAD, y, W - PAD * 2, 36, 'add_event');
+      drawButton(ctx, env, '+ Add Event', PAD, y, W - PAD * 2, addBtnH, 'add_event');
       if (env.input.hit === 'add_event') {
         st.addingEvent = true;
         st.eventText = '';

@@ -71,7 +71,7 @@ export default {
     y += GAP;
     var catBtnW = 50;
     var catLabelW = W - 2 * PAD - 2 * (catBtnW + GAP);
-    drawButton(ctx, env, '<', PAD, y, catBtnW, 36, 'cat_prev');
+    drawButton(ctx, env, '<', PAD, y, catBtnW, 44, 'cat_prev');
     if (env.input.hit === 'cat_prev') {
       s.catIdx = (s.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
       s.fromIdx = 0;
@@ -81,7 +81,7 @@ export default {
     ctx.setFont(FONT.section);
     ctx.setColor('#000000');
     centerText(ctx, cat, y + 8, W);
-    drawButton(ctx, env, '>', W - PAD - catBtnW, y, catBtnW, 36, 'cat_next');
+    drawButton(ctx, env, '>', W - PAD - catBtnW, y, catBtnW, 44, 'cat_next');
     if (env.input.hit === 'cat_next') {
       s.catIdx = (s.catIdx + 1) % CATEGORIES.length;
       s.fromIdx = 0;
@@ -140,7 +140,7 @@ export default {
 
     // --- Swap button ---
     var swapW = 100;
-    drawButton(ctx, env, 'Swap', (W - swapW) / 2, y, swapW, 32, 'swap');
+    drawButton(ctx, env, 'Swap', (W - swapW) / 2, y, swapW, 44, 'swap');
     if (env.input.hit === 'swap') {
       var tmp = s.fromIdx;
       s.fromIdx = s.toIdx;
