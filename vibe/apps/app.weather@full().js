@@ -306,6 +306,8 @@ export default {
     if (!s.lat) s.lat = 37.7749;
     if (!s.lon) s.lon = -122.4194;
     if (!s.city) s.city = 'San Francisco';
+    // Reset transient flags that may be stale from persisted state
+    if (s.current && s.daily) s.loading = false;
 
     if (handleBack(env)) return;
 
