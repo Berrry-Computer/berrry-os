@@ -4,6 +4,7 @@
 #include "renderer.h"
 #include "font.h"
 #include "input.h"
+#include "terminal.h"
 
 typedef struct JSCBridge JSCBridge;
 
@@ -19,5 +20,7 @@ int jsc_check_timers(JSCBridge* bridge);  /* returns 1 if any timer fired */
 int jsc_check_nav(JSCBridge* bridge);     /* returns 1 if navigation changed */
 const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
 void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
+int jsc_terminal_fd(JSCBridge* bridge);   /* returns PTY master fd or -1 */
+int jsc_terminal_read(JSCBridge* bridge); /* read pending PTY data, returns bytes read */
 
 #endif

@@ -29,6 +29,8 @@ void input_reset_event(InputState* state) {
     state->swipe.dir = NULL;
     state->hit = NULL;
     state->pressed = NULL;
+    state->drag.ended = 0;
+    /* drag.active persists across frames — only reset on UP */
 }
 
 void input_clear_hit_zones(InputManager* mgr) {
@@ -177,6 +179,15 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
         }
 
         case AMOTION_EVENT_ACTION_UP: {
+            /* If a drag was in progress, end it and don't emit tap/swipe */
+            if (state->drag.active) {
+                state->drag.x = ix;
+                state->drag.y = iy;
+                state->drag.active = 0;
+                state->drag.ended = 1;
+                break;
+            }
+
             int dx = ix - mgr->touch_start_x;
             int dy = iy - mgr->touch_start_y;
             int adx = abs(dx);
@@ -206,7 +217,32 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             break;
         }
 
-        case AMOTION_EVENT_ACTION_MOVE:
+        case AMOTION_EVENT_ACTION_MOVE: {
+            int dx = ix - mgr->touch_start_x;
+            int dy = iy - mgr->touch_start_y;
+            int adx = abs(dx);
+            int ady = abs(dy);
+            int64_t duration = now_ms() - mgr->touch_start_time;
+
+            /* Emit hold event once after 500ms with minimal movement */
+            if (!state->touch.active && duration > 500 && adx < 20 && ady < 20) {
+                state->touch.x = mgr->touch_start_x;
+                state->touch.y = mgr->touch_start_y;
+                state->touch.active = 1;
+                state->touch.type = "hold";
+            }
+
+            /* Start dragging after hold + movement */
+            if (!state->drag.active && state->touch.type && strcmp(state->touch.type, "hold") == 0 && (adx > 10 || ady > 10)) {
+                state->drag.active = 1;
+                state->drag.start_x = mgr->touch_start_x;
+                state->drag.start_y = mgr->touch_start_y;
+            }
+            if (state->drag.active) {
+                state->drag.x = ix;
+                state->drag.y = iy;
+            }
             break;
+        }
     }
 }

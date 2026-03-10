@@ -205,6 +205,10 @@ static int32_t handle_input(struct android_app* app, AInputEvent* event) {
         if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP) {
             vibe->needs_render = 1;
         }
+        /* Re-render during drag or hold detection */
+        if (action == AMOTION_EVENT_ACTION_MOVE && (vibe->input.drag.active || vibe->input.touch.active)) {
+            vibe->needs_render = 1;
+        }
         return 1;
     }
 

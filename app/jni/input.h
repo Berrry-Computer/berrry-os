@@ -19,6 +19,13 @@ typedef struct {
         int active;
     } swipe;
 
+    struct {
+        int start_x, start_y;   /* where the drag started */
+        int x, y;               /* current drag position */
+        int active;             /* currently dragging */
+        int ended;              /* drag just ended this frame */
+    } drag;
+
     char text[1024];
     int text_len;
 
