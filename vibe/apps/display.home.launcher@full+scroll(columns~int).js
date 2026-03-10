@@ -10,9 +10,20 @@ export default {
         { spec: 'input.notes.editor@full+markdown+autosave(title~str)', label: 'Notes' },
         { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
         { spec: 'app.stopwatch@full()', label: 'Timer' },
-        { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', label: 'Pomodoro' },
+        { spec: 'app.alarm@full()', label: 'Alarm' },
+        { spec: 'app.calendar@full()', label: 'Calendar' },
         { spec: 'app.contacts@full()', label: 'Contacts' },
         { spec: 'app.weather@full()', label: 'Weather' },
+        { spec: 'app.music@full()', label: 'Music' },
+        { spec: 'app.reader@full()', label: 'Reader' },
+        { spec: 'app.dictionary@full()', label: 'Dict' },
+        { spec: 'app.habits@full()', label: 'Habits' },
+        { spec: 'app.converter@full()', label: 'Convert' },
+        { spec: 'app.morse@full()', label: 'Morse' },
+        { spec: 'app.flashlight@full()', label: 'Light' },
+        { spec: 'app.files@full()', label: 'Files' },
+        { spec: 'app.sysinfo@full()', label: 'System' },
+        { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', label: 'Pomodoro' },
         { spec: 'app.settings@full()', label: 'Settings' },
         { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       ];
@@ -115,13 +126,25 @@ export default {
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
+    // Scroll handling
+    var appsTop = y;
+    var appsAreaH = H - appsTop;
+    var totalRows = Math.ceil(apps.length / cols);
+    var totalH = totalRows * cellH;
+    var maxScroll = Math.max(0, totalH - appsAreaH);
+    if (env.input.key === 'ArrowDown') s.scrollY = Math.min(maxScroll, s.scrollY + cellH);
+    if (env.input.key === 'ArrowUp') s.scrollY = Math.max(0, s.scrollY - cellH);
+    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
+
+    ctx.clip(0, appsTop, W, appsAreaH);
+
     for (var i = 0; i < apps.length; i++) {
       var col = i % cols;
       var row = Math.floor(i / cols);
       var iconX = PAD + col * gap;
-      var cy = y + row * cellH;
+      var cy = y + row * cellH - s.scrollY;
 
-      if (cy + cellH > H - SECTION) continue;
+      if (cy + cellH < appsTop || cy > H) continue;
 
       var appPressed = env.input.pressed === 'app:' + i;
 
@@ -139,6 +162,8 @@ export default {
 
       env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
     }
+
+    ctx.unclip();
 
   },
 
