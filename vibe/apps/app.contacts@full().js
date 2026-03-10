@@ -125,8 +125,7 @@ function renderList(ctx, env, s, W, H, y) {
       ctx.setColor('#FFFFFF');
     }
 
-    ctx.setFont(FONT.section);
-    ctx.strokeRect(PAD, ry + GAP, avSize, avSize);
+    ctx.setFont(28);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
     ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.width / 2), ry + GAP + Math.floor((avSize - im.height) / 2));
@@ -170,8 +169,7 @@ function renderDetail(ctx, env, s, W, H, y) {
   // Large avatar
   var avSize = 80;
   var avX = Math.floor(W / 2) - Math.floor(avSize / 2);
-  ctx.strokeRect(avX, y, avSize, avSize);
-  ctx.setFont(40);
+  ctx.setFont(44);
   var im = ctx.measureText(c.name.charAt(0));
   ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.width / 2), y + Math.floor((avSize - im.height) / 2));
   y += avSize + GAP * 2;

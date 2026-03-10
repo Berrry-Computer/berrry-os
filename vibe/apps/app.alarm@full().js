@@ -185,7 +185,7 @@ export default {
     y += RULE + GAP;
 
     if (s.alarms.length === 0) {
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.small);
       centerText(ctx, 'No alarms set', y + GAP * 3, W);
       return;
     }

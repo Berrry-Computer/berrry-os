@@ -188,6 +188,7 @@ export default {
     var delBtnSize = 44;
 
     if (selEvents.length === 0 && !st.addingEvent) {
+      ctx.setFont(FONT.small);
       ctx.setColor('#888888');
       ctx.fillText('No events', PAD, y);
       y += evMetrics.height + GAP;

@@ -43,7 +43,7 @@ export default {
     var s = env.state;
 
     var RULE_GAP = 4;   // gap between double-rule lines
-    var SECTION = 16;   // vertical space before/after sections
+    var SECTION = 24;   // vertical space before/after sections
 
     // Handle app launch
     if (env.input.hit && env.input.hit.startsWith('app:')) {
@@ -97,7 +97,7 @@ export default {
     // Double rule below clock
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     ctx.fillRect(PAD, y + 2 + RULE_GAP, W - PAD * 2, 1);
-    y += 2 + RULE_GAP + 1 + GAP;
+    y += 2 + RULE_GAP + 1 + SECTION;
 
     // ---- TODOS ----
     var todosY = y;
@@ -111,7 +111,7 @@ export default {
     ctx.setColor('#000000');
 
     // Double rule below todos
-    var appsY = todosY + todosH;
+    var appsY = todosY + todosH + SECTION;
     ctx.fillRect(PAD, appsY, W - PAD * 2, 2);
     ctx.fillRect(PAD, appsY + 2 + RULE_GAP, W - PAD * 2, 1);
 

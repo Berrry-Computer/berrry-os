@@ -41,7 +41,8 @@ export default {
     var labelM = ctx.measureText('Mg');
     ctx.setFont(FONT.label);
     var valueM = ctx.measureText('Mg');
-    var ph = valueM.height + PAD;
+    var pillPad = 4;
+    var ph = valueM.height + PAD + pillPad * 2;
     var rowH = labelM.height + valueM.height + GAP * 3 + GAP;
     if (rowH < ph + GAP * 2) rowH = ph + GAP * 2;
 
@@ -66,19 +67,24 @@ export default {
         var opt = item.options[j];
         ctx.setFont(FONT.label);
         var om = ctx.measureText(opt);
-        var pw = om.width + PAD;
+        var pw = om.width + PAD + pillPad * 2;
         pillX -= pw + GAP;
 
         var pillId = 'set:' + item.key + ':' + opt;
         var pillPressed = env.input.pressed === pillId;
         var pillFilled = (opt === val) ? !pillPressed : pillPressed;
+        var bw = 2;
         if (pillFilled) {
           ctx.fillRect(pillX, pillY, pw, ph);
           ctx.setColor('#FFFFFF');
         } else {
-          ctx.strokeRect(pillX, pillY, pw, ph);
+          // 2px border via four filled rects
+          ctx.fillRect(pillX, pillY, pw, bw);
+          ctx.fillRect(pillX, pillY + ph - bw, pw, bw);
+          ctx.fillRect(pillX, pillY, bw, ph);
+          ctx.fillRect(pillX + pw - bw, pillY, bw, ph);
         }
-        ctx.fillText(opt, pillX + Math.floor(PAD / 2), pillY + Math.floor((ph - om.height) / 2));
+        ctx.fillText(opt, pillX + Math.floor((pw - om.width) / 2), pillY + Math.floor((ph - om.height) / 2));
         if (pillFilled) ctx.setColor('#000000');
         env.hitZone(pillX, pillY - GAP, pw, ph + GAP * 2, pillId);
       }

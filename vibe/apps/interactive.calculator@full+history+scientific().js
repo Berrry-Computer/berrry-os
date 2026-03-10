@@ -64,7 +64,10 @@ export default {
       ctx.fillText(s.history[i].result, resultRight - rm.width, ty);
     }
     if (s.history.length === 0) {
-      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.height) / 2));
+      ctx.setFont(FONT.small);
+      var emptyM = ctx.measureText('History empty');
+      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - emptyM.height) / 2));
+      ctx.setFont(FONT.body);
     }
     ctx.unclip();
     y += histH;
@@ -112,7 +115,7 @@ export default {
     var btnW = Math.floor((W - PAD * 2) / cols);
     var btnH = Math.floor((H - y - GAP) / rows);
 
-    ctx.setFont(24); // calculator buttons - unique size
+    ctx.setFont(FONT.body); // standardized button font size
     for (var r = 0; r < rows; r++) {
       for (var c = 0; c < cols; c++) {
         var label = buttons[r][c];
@@ -120,7 +123,30 @@ export default {
         var bx = PAD + c * btnW;
         var by = y + r * btnH;
         var isOp = ['+', '-', '*', '/', '='].indexOf(label) >= 0;
-        drawButton(ctx, env, label, bx + 2, by + 2, btnW - 4, btnH - 4, label, { filled: isOp });
+        if (isOp) {
+          // Thick-bordered white button to reduce e-ink ghosting
+          var bbx = bx + 2, bby = by + 2, bbw = btnW - 4, bbh = btnH - 4;
+          var pressed = env.input.hit === label;
+          if (pressed) {
+            ctx.setColor('#000000');
+            ctx.fillRect(bbx, bby, bbw, bbh);
+            ctx.setColor('#FFFFFF');
+            var lm = ctx.measureText(label);
+            ctx.fillText(label, bbx + Math.floor((bbw - lm.width) / 2), bby + Math.floor((bbh - lm.height) / 2));
+            ctx.setColor('#000000');
+          } else {
+            ctx.setColor('#000000');
+            ctx.fillRect(bbx, bby, bbw, 3);
+            ctx.fillRect(bbx, bby + bbh - 3, bbw, 3);
+            ctx.fillRect(bbx, bby, 3, bbh);
+            ctx.fillRect(bbx + bbw - 3, bby, 3, bbh);
+            var lm = ctx.measureText(label);
+            ctx.fillText(label, bbx + Math.floor((bbw - lm.width) / 2), bby + Math.floor((bbh - lm.height) / 2));
+          }
+          env.hitZone(label, bbx, bby, bbw, bbh);
+        } else {
+          drawButton(ctx, env, label, bx + 2, by + 2, btnW - 4, btnH - 4, label);
+        }
       }
     }
   },
