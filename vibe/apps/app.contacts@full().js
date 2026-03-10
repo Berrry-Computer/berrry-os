@@ -44,18 +44,23 @@ export default {
   icon(ctx, env) {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    // Head
+    // Head (double circle)
     var hr = Math.floor(Math.min(w, h) * 0.14);
-    ctx.drawCircle(cx, cy - Math.floor(h * 0.14), hr);
-    // Body (shoulders arc)
-    var br = Math.floor(Math.min(w, h) * 0.28);
-    var bodyY = cy + Math.floor(h * 0.22);
+    var headY = cy - Math.floor(h * 0.14);
+    ctx.drawCircle(cx, headY, hr);
+    ctx.drawCircle(cx, headY, hr - 1);
+    // Body/shoulders (upper arc of large circle)
+    var br = Math.floor(Math.min(w, h) * 0.32);
+    var bodyY = cy + Math.floor(h * 0.32);
     ctx.drawCircle(cx, bodyY, br);
-    // Mask bottom half of body circle
+    ctx.drawCircle(cx, bodyY, br - 1);
+    // Mask bottom of body circle
     ctx.setColor('#FFFFFF');
-    ctx.fillRect(cx - br - 1, bodyY, br * 2 + 2, br + 2);
+    var cutY = cy + Math.floor(h * 0.25);
+    ctx.fillRect(cx - br - 2, cutY, br * 2 + 4, br + bodyY - cutY + 2);
     ctx.setColor('#000000');
-    ctx.drawLine(cx - br, bodyY, cx + br, bodyY);
+    // Base line
+    ctx.fillRect(cx - br, cutY, br * 2, 2);
   },
 
   destroy(env) {

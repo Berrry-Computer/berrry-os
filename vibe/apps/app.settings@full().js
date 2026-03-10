@@ -121,23 +121,28 @@ export default {
   icon(ctx, env) {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    var ri = Math.floor(Math.min(w, h) * 0.12);
+    var s = Math.min(w, h);
+    // Center hub (double circle)
+    var ri = Math.floor(s * 0.11);
     ctx.drawCircle(cx, cy, ri);
-    // Gear teeth
-    var t1 = Math.floor(Math.min(w, h) * 0.2);
-    var t2 = Math.floor(Math.min(w, h) * 0.34);
-    for (var i = 0; i < 8; i++) {
-      var a = i * Math.PI / 4;
+    ctx.drawCircle(cx, cy, ri + 1);
+    // Gear teeth as thick rectangular notches
+    var teeth = 6;
+    var inner = Math.floor(s * 0.20);
+    var outer = Math.floor(s * 0.35);
+    var tw = 5; // tooth half-width
+    for (var i = 0; i < teeth; i++) {
+      var a = i * Math.PI / 3;
       var cos = Math.cos(a), sin = Math.sin(a);
-      ctx.drawLine(cx + Math.floor(cos * t1), cy + Math.floor(sin * t1),
-                   cx + Math.floor(cos * t2), cy + Math.floor(sin * t2));
-      // Widen teeth
-      var pa = a + Math.PI / 2;
-      var dx = Math.floor(Math.cos(pa) * 2), dy = Math.floor(Math.sin(pa) * 2);
-      ctx.drawLine(cx + Math.floor(cos * t1) + dx, cy + Math.floor(sin * t1) + dy,
-                   cx + Math.floor(cos * t2) + dx, cy + Math.floor(sin * t2) + dy);
-      ctx.drawLine(cx + Math.floor(cos * t1) - dx, cy + Math.floor(sin * t1) - dy,
-                   cx + Math.floor(cos * t2) - dx, cy + Math.floor(sin * t2) - dy);
+      var px = Math.floor(cos * inner), py = Math.floor(sin * inner);
+      var qx = Math.floor(cos * outer), qy = Math.floor(sin * outer);
+      // Perpendicular offset for width
+      var dx = Math.floor(-sin * tw), dy = Math.floor(cos * tw);
+      // Draw tooth as 4-sided shape (two thick lines)
+      ctx.drawLine(cx + px + dx, cy + py + dy, cx + qx + dx, cy + qy + dy);
+      ctx.drawLine(cx + px - dx, cy + py - dy, cx + qx - dx, cy + qy - dy);
+      ctx.drawLine(cx + qx + dx, cy + qy + dy, cx + qx - dx, cy + qy - dy);
+      ctx.drawLine(cx + px + dx, cy + py + dy, cx + px - dx, cy + py - dy);
     }
   },
 

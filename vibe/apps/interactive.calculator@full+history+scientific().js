@@ -128,20 +128,26 @@ export default {
   icon(ctx, env) {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    var bw = Math.floor(w * 0.6), bh = Math.floor(h * 0.7);
+    var bw = Math.floor(w * 0.6), bh = Math.floor(h * 0.75);
     var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);
+    // Rounded-ish body (double stroke)
     ctx.strokeRect(bx, by, bw, bh);
-    // Display
-    ctx.strokeRect(bx + 3, by + 3, bw - 6, Math.floor(bh * 0.22));
-    // Button grid 3x3
-    var gy = by + Math.floor(bh * 0.3);
-    var gw = bw - 8, gh = bh - Math.floor(bh * 0.32) - 4;
-    var bs = Math.floor(Math.min(gw / 3, gh / 3) * 0.85);
-    var gapX = Math.floor((gw - bs * 3) / 2);
-    var gapY = Math.floor((gh - bs * 3) / 2);
-    for (var r = 0; r < 3; r++)
-      for (var c = 0; c < 3; c++)
-        ctx.fillRect(bx + 4 + c * (bs + gapX), gy + r * (bs + gapY), bs, bs);
+    ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+    // Display screen
+    var dh = Math.floor(bh * 0.22);
+    ctx.fillRect(bx + 4, by + 4, bw - 8, dh);
+    // Button grid 4x3
+    var gy = by + dh + 6;
+    var margin = 5;
+    var gw = bw - margin * 2;
+    var gh = bh - dh - 10;
+    var cols = 3, rows = 4;
+    var gap = 2;
+    var btnW = Math.floor((gw - gap * (cols - 1)) / cols);
+    var btnH = Math.floor((gh - gap * (rows - 1)) / rows);
+    for (var r = 0; r < rows; r++)
+      for (var c = 0; c < cols; c++)
+        ctx.fillRect(bx + margin + c * (btnW + gap), gy + r * (btnH + gap), btnW, btnH);
   },
 
   destroy(env) {

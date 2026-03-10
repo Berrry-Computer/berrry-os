@@ -158,16 +158,27 @@ export default {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     var r = Math.floor(Math.min(w, h) * 0.16);
-    ctx.drawCircle(cx, cy, r);
-    // Sun rays
-    var rl = Math.floor(Math.min(w, h) * 0.11);
-    var ro = r + 4;
+    // Sun body (filled for boldness)
+    ctx.fillCircle(cx, cy, r);
+    // Inner white circle for ring effect
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(cx, cy, r - 3);
+    ctx.setColor('#000000');
+    ctx.fillCircle(cx, cy, 3);
+    // Rays (double lines for thickness)
+    var rl = Math.floor(Math.min(w, h) * 0.12);
+    var ro = r + 3;
     for (var i = 0; i < 8; i++) {
       var a = i * Math.PI / 4;
-      ctx.drawLine(
-        cx + Math.floor(Math.cos(a) * ro), cy + Math.floor(Math.sin(a) * ro),
-        cx + Math.floor(Math.cos(a) * (ro + rl)), cy + Math.floor(Math.sin(a) * (ro + rl))
-      );
+      var cos = Math.cos(a), sin = Math.sin(a);
+      var x1 = cx + Math.floor(cos * ro), y1 = cy + Math.floor(sin * ro);
+      var x2 = cx + Math.floor(cos * (ro + rl)), y2 = cy + Math.floor(sin * (ro + rl));
+      ctx.drawLine(x1, y1, x2, y2);
+      // Thicken: offset perpendicular
+      if (i % 2 === 0) {
+        ctx.drawLine(x1 + 1, y1, x2 + 1, y2);
+        ctx.drawLine(x1, y1 + 1, x2, y2 + 1);
+      }
     }
   },
 
