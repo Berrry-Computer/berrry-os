@@ -58,7 +58,7 @@ export default {
       // Render file content
       ctx.setFont(FONT.small);
       var lineM = ctx.measureText('M');
-      var lineH = lineM.h + 4;
+      var lineH = lineM.height + 4;
       var lines = (s.content || '(empty)').split('\n');
       var visibleStart = Math.floor(s.scrollY / lineH);
       var visibleCount = Math.floor((H - y - PAD) / lineH) + 1;
@@ -71,7 +71,7 @@ export default {
         ctx.setFont(FONT.small);
         var numStr = '' + (i + 1);
         var numM = ctx.measureText(numStr);
-        ctx.fillText(numStr, PAD + 24 - numM.w, ly);
+        ctx.fillText(numStr, PAD + 24 - numM.width, ly);
         // Line content (truncate if too long)
         var line = lines[i];
         if (line.length > 70) line = line.substring(0, 70) + '...';

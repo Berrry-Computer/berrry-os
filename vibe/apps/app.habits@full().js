@@ -50,7 +50,7 @@ export default {
     for (var c = 0; c < 7; c++) {
       var cx = colStart + c * (boxSize + boxGap);
       var lm = ctx.measureText(days[c].label);
-      ctx.fillText(days[c].label, cx + Math.floor((boxSize - lm.w) / 2), y);
+      ctx.fillText(days[c].label, cx + Math.floor((boxSize - lm.width) / 2), y);
     }
     var streakX = colStart + 7 * (boxSize + boxGap) + GAP;
     ctx.fillText('Str', streakX, y);
@@ -71,7 +71,7 @@ export default {
       // Name
       ctx.setFont(FONT.body);
       var nm = ctx.measureText(habit.name);
-      ctx.fillText(habit.name, PAD, ry + Math.floor((boxSize - nm.h) / 2));
+      ctx.fillText(habit.name, PAD, ry + Math.floor((boxSize - nm.height) / 2));
 
       // Day checkboxes
       for (var c = 0; c < 7; c++) {
@@ -112,7 +112,7 @@ export default {
       var delX = W - PAD - 24;
       var delId = 'del_' + h;
       ctx.setFont(FONT.body);
-      ctx.fillText('x', delX, ry + Math.floor((boxSize - nm.h) / 2));
+      ctx.fillText('x', delX, ry + Math.floor((boxSize - nm.height) / 2));
       if (env.input.hit === delId) {
         habits.splice(h, 1);
         h--;

@@ -18,10 +18,10 @@ export default {
     ctx.setFont(FONT.title);
     var label = pct + '%';
     var tm = ctx.measureText(label);
-    ctx.fillText(label, PAD, Math.floor((H - tm.h) / 2));
+    ctx.fillText(label, PAD, Math.floor((H - tm.height) / 2));
 
     // Battery bar
-    var barX = PAD + tm.w + GAP * 2;
+    var barX = PAD + tm.width + GAP * 2;
     var barH = 20;
     var barY = Math.floor(H / 2) - Math.floor(barH / 2);
     var barW = Math.min(200, W - barX - PAD - 4);

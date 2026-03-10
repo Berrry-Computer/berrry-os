@@ -318,14 +318,14 @@ function drawGrid(ctx, env, gox, goy, viewGrid, shipGrid, ships, showShips, labe
 
   // Column letters
   for (var c = 0; c < COLS; c++) {
-    var lx = gox + c * CELL_W + Math.floor((CELL_W - ctx.measureText(COL_LETTERS[c]).w) / 2);
+    var lx = gox + c * CELL_W + Math.floor((CELL_W - ctx.measureText(COL_LETTERS[c]).width) / 2);
     ctx.fillText(COL_LETTERS[c], lx, goy);
   }
   // Row numbers
   for (var r = 0; r < ROWS; r++) {
     var numStr = '' + (r + 1);
     var nm = ctx.measureText(numStr);
-    ctx.fillText(numStr, gox - nm.w - 3, goy + ROW_LABEL + r * CELL_H + Math.floor((CELL_H - nm.h) / 2));
+    ctx.fillText(numStr, gox - nm.width - 3, goy + ROW_LABEL + r * CELL_H + Math.floor((CELL_H - nm.height) / 2));
   }
 
   // Cells
@@ -386,7 +386,7 @@ function drawGrid(ctx, env, gox, goy, viewGrid, shipGrid, ships, showShips, labe
   if (label) {
     ctx.setFont(FONT.small);
     var lm = ctx.measureText(label);
-    ctx.fillText(label, gox + Math.floor((COLS * CELL_W - lm.w) / 2), goy - 14);
+    ctx.fillText(label, gox + Math.floor((COLS * CELL_W - lm.width) / 2), goy - 14);
   }
 }
 
@@ -407,7 +407,7 @@ function drawPlacementPreview(ctx, gox, goy, col, row, size, horiz, valid) {
 
 function drawShipStatus(ctx, ships, hitGrid, x, y, w) {
   ctx.setFont(FONT.small);
-  var lh = ctx.measureText('M').h + 3;
+  var lh = ctx.measureText('M').height + 3;
   var flags = sunkFlags(ships, hitGrid);
   for (var i = 0; i < SHIPS.length; i++) {
     var label = SHIPS[i].name[0] + '(' + SHIPS[i].size + ')';
@@ -418,7 +418,7 @@ function drawShipStatus(ctx, ships, hitGrid, x, y, w) {
       var lm = ctx.measureText(label);
       var lx = x + (i % 3) * Math.floor(w / 3);
       var ly = y + Math.floor(i / 3) * lh + Math.floor(lh / 2);
-      ctx.drawLine(lx, ly, lx + lm.w, ly);
+      ctx.drawLine(lx, ly, lx + lm.width, ly);
       ctx.setColor('#000000');
     } else {
       ctx.fillText(label, x + (i % 3) * Math.floor(w / 3), y + Math.floor(i / 3) * lh);
@@ -798,8 +798,8 @@ export default {
           ctx.setColor('#AAAAAA');
           ctx.fillText(enm, esx + ei * 48, eStatusY);
           var enm2 = ctx.measureText(enm);
-          ctx.drawLine(esx + ei * 48, eStatusY + Math.floor(enm2.h * 0.6),
-                       esx + ei * 48 + enm2.w, eStatusY + Math.floor(enm2.h * 0.6));
+          ctx.drawLine(esx + ei * 48, eStatusY + Math.floor(enm2.height * 0.6),
+                       esx + ei * 48 + enm2.width, eStatusY + Math.floor(enm2.height * 0.6));
           ctx.setColor('#000000');
         } else {
           ctx.fillText(enm, esx + ei * 48, eStatusY);
@@ -846,8 +846,8 @@ export default {
           ctx.setColor('#AAAAAA');
           ctx.fillText(pnm, psx + pi3 * 48, pStatusY);
           var pnm2 = ctx.measureText(pnm);
-          ctx.drawLine(psx + pi3 * 48, pStatusY + Math.floor(pnm2.h * 0.6),
-                       psx + pi3 * 48 + pnm2.w, pStatusY + Math.floor(pnm2.h * 0.6));
+          ctx.drawLine(psx + pi3 * 48, pStatusY + Math.floor(pnm2.height * 0.6),
+                       psx + pi3 * 48 + pnm2.width, pStatusY + Math.floor(pnm2.height * 0.6));
           ctx.setColor('#000000');
         } else {
           ctx.fillText(pnm, psx + pi3 * 48, pStatusY);
@@ -864,10 +864,10 @@ export default {
       if (s.placeIdx < SHIPS.length) {
         var placingShip = SHIPS[s.placeIdx];
         ctx.fillText('Place: ' + placingShip.name + ' (' + placingShip.size + ')  [R]=rotate', PAD, uiY);
-        uiY += ctx.measureText('M').h + GAP;
+        uiY += ctx.measureText('M').height + GAP;
         ctx.setFont(FONT.small);
         ctx.fillText(s.placeHoriz ? 'Horizontal' : 'Vertical', PAD, uiY);
-        uiY += ctx.measureText('M').h + GAP;
+        uiY += ctx.measureText('M').height + GAP;
       }
       var btnW = 130; var btnH = 34;
       drawButton(ctx, env, 'Auto-Place', PAD, uiY, btnW, btnH, 'auto_place', {});
@@ -882,13 +882,13 @@ export default {
       var dispStr = s.coordInput.length > 0 ? s.coordInput + '_' : 'A1..';
       ctx.setFont(FONT.body);
       var dm = ctx.measureText(dispStr);
-      ctx.fillText(dispStr, inputBoxX + Math.floor((inputBoxW - dm.w) / 2),
-                            uiY + Math.floor((inputBoxH - dm.h) / 2));
+      ctx.fillText(dispStr, inputBoxX + Math.floor((inputBoxW - dm.width) / 2),
+                            uiY + Math.floor((inputBoxH - dm.height) / 2));
 
       // Message
       if (s.coordMsg) {
         ctx.setFont(FONT.body);
-        ctx.fillText(s.coordMsg, inputBoxX + inputBoxW + GAP, uiY + Math.floor((inputBoxH - dm.h) / 2));
+        ctx.fillText(s.coordMsg, inputBoxX + inputBoxW + GAP, uiY + Math.floor((inputBoxH - dm.height) / 2));
       }
 
       uiY += inputBoxH + GAP;
@@ -898,7 +898,7 @@ export default {
                    PAD, uiY);
 
       // Touch enemy grid hint
-      uiY += ctx.measureText('M').h + 3;
+      uiY += ctx.measureText('M').height + 3;
       ctx.fillText('Touch enemy grid or type coord + Enter', PAD, uiY);
     }
 
@@ -907,12 +907,12 @@ export default {
       ctx.setColor('#000000');
       var winMsg = s.winner === 'player' ? 'YOU WIN!' : 'YOU LOSE';
       centerText(ctx, winMsg, uiY, W);
-      uiY += ctx.measureText(winMsg).h + GAP;
+      uiY += ctx.measureText(winMsg).height + GAP;
       ctx.setFont(FONT.body);
       var statMsg = 'Shots: ' + s.shots + '  Hits: ' + s.hits +
                     (s.shots > 0 ? '  Accuracy: ' + Math.round(s.hits * 100 / s.shots) + '%' : '');
       centerText(ctx, statMsg, uiY, W);
-      uiY += ctx.measureText(statMsg).h + GAP * 2;
+      uiY += ctx.measureText(statMsg).height + GAP * 2;
     }
 
     // New Game button (always visible at bottom right)

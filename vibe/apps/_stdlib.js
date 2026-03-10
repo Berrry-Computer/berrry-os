@@ -7,13 +7,13 @@ var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, h
 
 function centerText(ctx, text, y, w) {
   var m = ctx.measureText(text);
-  ctx.fillText(text, Math.floor((w - m.w) / 2), y);
+  ctx.fillText(text, Math.floor((w - m.width) / 2), y);
   return m;
 }
 
 function rightText(ctx, text, y, w) {
   var m = ctx.measureText(text);
-  ctx.fillText(text, w - m.w - PAD, y);
+  ctx.fillText(text, w - m.width - PAD, y);
   return m;
 }
 
@@ -34,8 +34,8 @@ function drawHeader(ctx, env, title) {
   // Title
   ctx.setFont(FONT.title);
   var ttm = ctx.measureText(title);
-  ctx.fillText(title, Math.floor((W - ttm.w) / 2), y);
-  y += ttm.h + GAP;
+  ctx.fillText(title, Math.floor((W - ttm.width) / 2), y);
+  y += ttm.height + GAP;
 
   // Rule
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
@@ -65,7 +65,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
     ctx.strokeRect(x, y, w, h);
   }
   var m = ctx.measureText(label);
-  ctx.fillText(label, x + Math.floor((w - m.w) / 2), y + Math.floor((h - m.h) / 2));
+  ctx.fillText(label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   if (show) ctx.setColor('#000000');
   env.hitZone(x, y, w, h, id);
 }
@@ -84,7 +84,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var display = text || '';
   var placeholder = opts && opts.placeholder;
   var tm = ctx.measureText(display || placeholder || 'M');
-  var textY = y + Math.floor((h - tm.h) / 2);
+  var textY = y + Math.floor((h - tm.height) / 2);
 
   if (!display && placeholder && !focused) {
     ctx.fillText(placeholder, x + GAP, textY);
@@ -96,8 +96,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   if (focused && !pressed) {
     var blink = Math.floor(Date.now() / 500) % 2 === 0;
     if (blink) {
-      var cursorX = x + GAP + ctx.measureText(display).w + 1;
-      ctx.fillRect(cursorX, textY, 2, tm.h);
+      var cursorX = x + GAP + ctx.measureText(display).width + 1;
+      ctx.fillRect(cursorX, textY, 2, tm.height);
     }
     env.timer(500);
   }

@@ -91,7 +91,7 @@ export default {
     // "Ds" text
     ctx.setFont(FONT.body);
     var m = ctx.measureText('Ds');
-    ctx.fillText('Ds', Math.floor((w - m.w) / 2), Math.floor((h - m.h) / 2) + 4);
+    ctx.fillText('Ds', Math.floor((w - m.width) / 2), Math.floor((h - m.height) / 2) + 4);
   },
 
   destroy(env) {}
@@ -118,7 +118,7 @@ function renderTypography(ctx, env, y, W) {
     ctx.fillText(f.name, PAD, y);
     ctx.setFont(FONT.small);
     var dm = ctx.measureText(f.desc);
-    ctx.fillText(f.desc, W - dm.w - PAD, y);
+    ctx.fillText(f.desc, W - dm.width - PAD, y);
     y += Math.max(f.size, 20) + GAP;
   }
   return y;
@@ -256,7 +256,7 @@ function renderDrawingAPI(ctx, env, y, W) {
     ['ctx.setColor(hex)', 'Set draw color (#RRGGBB)'],
     ['ctx.setFont(size)', 'Set font size (number)'],
     ['ctx.fillText(str, x, y)', 'Draw text at position'],
-    ['ctx.measureText(str)', 'Returns {w, h}'],
+    ['ctx.measureText(str)', 'Returns {width, height}'],
     ['ctx.fillRect(x,y,w,h)', 'Filled rectangle'],
     ['ctx.strokeRect(x,y,w,h)', 'Outlined rectangle'],
     ['ctx.drawLine(x1,y1,x2,y2)', 'Line between points'],
@@ -326,7 +326,7 @@ function renderEnvAPI(ctx, env, y, W) {
     ctx.fillText(apis[i][0], PAD, y);
     ctx.setFont(FONT.small);
     var dm = ctx.measureText(apis[i][1]);
-    ctx.fillText(apis[i][1], W - dm.w - PAD, y);
+    ctx.fillText(apis[i][1], W - dm.width - PAD, y);
     y += 26;
   }
 

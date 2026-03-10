@@ -131,7 +131,7 @@ export default {
     var fromLabelX = fromX + unitBtnW + GAP;
     // Center unit label in space
     var fm = ctx.measureText(fromUnit);
-    ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.w) / 2, y + 10);
+    ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.width) / 2, y + 10);
 
     drawButton(ctx, env, '>', fromLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'from_next');
     if (env.input.hit === 'from_next') s.fromIdx = (s.fromIdx + 1) % units.length;
@@ -162,7 +162,7 @@ export default {
     var toUnit = units[s.toIdx];
     var toLabelX = toX + unitBtnW + GAP;
     var tm = ctx.measureText(toUnit);
-    ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.w) / 2, y + 10);
+    ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.width) / 2, y + 10);
 
     drawButton(ctx, env, '>', toLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'to_next');
     if (env.input.hit === 'to_next') s.toIdx = (s.toIdx + 1) % units.length;

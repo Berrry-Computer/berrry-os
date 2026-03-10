@@ -335,8 +335,8 @@ static JSValueRef js_ctx_measureText(JSContextRef ctx, JSObjectRef function, JSO
     free(text);
 
     JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
-    set_prop_number(ctx, obj, "w", m.w);
-    set_prop_number(ctx, obj, "h", m.h);
+    set_prop_number(ctx, obj, "width", m.w);
+    set_prop_number(ctx, obj, "height", m.h);
     return obj;
 }
 
@@ -972,6 +972,15 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, swipe_obj, "active", bridge->input->swipe.active);
     set_prop_value(ctx, input_obj, "swipe", swipe_obj);
 
+    JSObjectRef drag_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, drag_obj, "startX", bridge->input->drag.start_x);
+    set_prop_number(ctx, drag_obj, "startY", bridge->input->drag.start_y);
+    set_prop_number(ctx, drag_obj, "x", bridge->input->drag.x);
+    set_prop_number(ctx, drag_obj, "y", bridge->input->drag.y);
+    set_prop_bool(ctx, drag_obj, "active", bridge->input->drag.active);
+    set_prop_bool(ctx, drag_obj, "ended", bridge->input->drag.ended);
+    set_prop_value(ctx, input_obj, "drag", drag_obj);
+
     set_prop_string(ctx, input_obj, "text", bridge->input->text);
     set_prop_string(ctx, input_obj, "hit", bridge->input->hit);
     set_prop_string(ctx, input_obj, "pressed", bridge->input->pressed);
@@ -1124,8 +1133,8 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
 
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) {
     if (!bridge || !spec || !js_source) return -1;
-    /* Skip if already loaded */
-    if (find_widget(bridge, spec) >= 0) return 0;
+    /* Skip if already loaded (return 1 = already existed) */
+    if (find_widget(bridge, spec) >= 0) return 1;
     if (bridge->widget_count >= MAX_WIDGETS) {
         LOGE("Max widgets reached");
         return -1;

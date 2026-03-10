@@ -67,12 +67,12 @@ export default {
       ctx.setFont(FONT.heading);
       ctx.fillText(entry.word, PAD, y);
       var wm = ctx.measureText(entry.word);
-      y += wm.h + GAP;
+      y += wm.height + GAP;
 
       ctx.setFont(FONT.small);
       ctx.fillText(entry.pos, PAD, y);
       var pm = ctx.measureText(entry.pos);
-      y += pm.h + GAP * 2;
+      y += pm.height + GAP * 2;
 
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP * 2;
@@ -130,13 +130,13 @@ export default {
       ctx.setColor('#000000');
       var rm = ctx.measureText('RECENT');
       ctx.fillText('RECENT', PAD, y);
-      y += rm.h + GAP;
+      y += rm.height + GAP;
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP;
       for (var i = 0; i < env.state.history.length && y < h - 40; i++) {
         var hw = env.state.history[i];
         var hm2 = ctx.measureText(hw);
-        var rowH = hm2.h + GAP * 2;
+        var rowH = hm2.height + GAP * 2;
         env.hitZone(0, y, w, rowH, 'hist_' + i);
         if (env.input.hit === 'hist_' + i) {
           selectWord(env, hw);
@@ -151,7 +151,7 @@ export default {
       ctx.setFont(FONT.small);
       var awm = ctx.measureText('ALL WORDS');
       ctx.fillText('ALL WORDS', PAD, y);
-      y += awm.h + GAP;
+      y += awm.height + GAP;
       ctx.drawLine(PAD, y, w - PAD, y);
       y += GAP;
     }
@@ -171,7 +171,7 @@ export default {
       var em1 = ctx.measureText(entry.word);
       ctx.setFont(FONT.small);
       var em2 = ctx.measureText(entry.pos);
-      var rowH = em1.h + em2.h + GAP * 2;
+      var rowH = em1.height + em2.height + GAP * 2;
       env.hitZone(0, y, w, rowH, 'word_' + i);
       if (env.input.hit === 'word_' + i) {
         selectWord(env, entry.word);
@@ -187,7 +187,7 @@ export default {
       ctx.setFont(FONT.body);
       ctx.fillText(entry.word, PAD, y + GAP);
       ctx.setFont(FONT.small);
-      ctx.fillText(entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : ''), PAD, y + GAP + em1.h + 2);
+      ctx.fillText(entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : ''), PAD, y + GAP + em1.height + 2);
       // Reset color
       ctx.setColor('#000000');
       y += rowH;
@@ -207,7 +207,7 @@ export default {
     // "Aa" text
     ctx.setFont(Math.floor(h * 0.35));
     var m = ctx.measureText('Aa');
-    ctx.fillText('Aa', Math.floor((w - m.w) / 2) + 2, Math.floor((h - m.h) / 2));
+    ctx.fillText('Aa', Math.floor((w - m.width) / 2) + 2, Math.floor((h - m.height) / 2));
   },
 
   destroy(env) { env.cancelTimers(); }
@@ -232,7 +232,7 @@ function wrapText(ctx, text, x, y, maxW, fontSize) {
   for (var i = 0; i < words.length; i++) {
     var test = line ? line + ' ' + words[i] : words[i];
     var m = ctx.measureText(test);
-    if (m.w > maxW && line) {
+    if (m.width > maxW && line) {
       ctx.fillText(line, x, y);
       y += fontSize + 4;
       line = words[i];

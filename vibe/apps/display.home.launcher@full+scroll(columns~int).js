@@ -63,7 +63,7 @@ export default {
     ctx.setFont(FONT.title);
     var masthead = 'V I B E  O S';
     var mm = centerText(ctx, masthead, y, W);
-    y += mm.h + GAP;
+    y += mm.height + GAP;
 
     // Date + battery
     var now = env.system ? env.system.time : new Date();
@@ -75,10 +75,10 @@ export default {
     if (env.battery != null) {
       var batStr = env.battery + '%';
       var batm = ctx.measureText(batStr);
-      ctx.fillText(batStr, W - batm.w - PAD, y);
+      ctx.fillText(batStr, W - batm.width - PAD, y);
     }
     var dateM = ctx.measureText(dateStr);
-    y += dateM.h + GAP;
+    y += dateM.height + GAP;
 
     // Thick rule
     ctx.fillRect(PAD, y, W - PAD * 2, 3);
@@ -92,7 +92,7 @@ export default {
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
     ctx.setFont(FONT.hero);
     var tm = centerText(ctx, timeStr, y, W);
-    y += tm.h + GAP;
+    y += tm.height + GAP;
 
     // Double rule below clock
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
@@ -119,7 +119,7 @@ export default {
     ctx.setFont(FONT.section);
     var appsM = ctx.measureText('APPS');
     ctx.fillText('APPS', PAD, y);
-    y += appsM.h + GAP;
+    y += appsM.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + SECTION;
 
@@ -127,7 +127,7 @@ export default {
     var iconSize = 80;
     ctx.setFont(FONT.small);
     var labelMetrics = ctx.measureText('Mg');
-    var cellH = iconSize + GAP + labelMetrics.h + SECTION;
+    var cellH = iconSize + GAP + labelMetrics.height + SECTION;
     var apps = s.apps;
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
@@ -173,7 +173,7 @@ export default {
       ctx.setFont(FONT.small);
       var lm = ctx.measureText(apps[i].label);
       var labelCx = iconX + Math.floor(iconSize / 2);
-      ctx.fillText(apps[i].label, labelCx - Math.floor(lm.w / 2), cy + iconSize + GAP);
+      ctx.fillText(apps[i].label, labelCx - Math.floor(lm.width / 2), cy + iconSize + GAP);
 
       env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
     }

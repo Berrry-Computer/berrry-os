@@ -159,7 +159,7 @@ function wrapText(ctx, text, maxW, fontSize) {
     for (var i = 0; i < words.length; i++) {
       var test = line.length === 0 ? words[i] : line + ' ' + words[i];
       var m = ctx.measureText(test);
-      if (m.w > maxW && line.length > 0) {
+      if (m.width > maxW && line.length > 0) {
         lines.push(line);
         line = words[i];
       } else {

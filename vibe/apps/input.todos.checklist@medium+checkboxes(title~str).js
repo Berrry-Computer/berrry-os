@@ -16,7 +16,7 @@ export default {
     // Derive line height and checkbox size from font metrics
     ctx.setFont(FONT.small);
     var itemTextM = ctx.measureText('Mg');
-    var CHECK = itemTextM.h;
+    var CHECK = itemTextM.height;
     var LINE_H = CHECK + GAP * 3;
 
     ctx.clear('#FFFFFF');
@@ -26,7 +26,7 @@ export default {
     ctx.setFont(FONT.section);
     var titleM = ctx.measureText(title.toUpperCase());
     ctx.fillText(title.toUpperCase(), PAD, GAP);
-    var headerH = titleM.h + GAP;
+    var headerH = titleM.height + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
     // Item count in header
@@ -65,7 +65,7 @@ export default {
     // Input area at bottom
     ctx.setFont(FONT.small);
     var inputM = ctx.measureText('Mg');
-    var boxH = Math.max(48, inputM.h + PAD);
+    var boxH = Math.max(48, inputM.height + PAD);
     var inputY = H - boxH;
 
     // Items area
@@ -105,7 +105,7 @@ export default {
       }
 
       var tm = ctx.measureText(item.text);
-      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.h) / 2));
+      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.height) / 2));
       if (rowPressed) ctx.setColor('#000000');
     }
     ctx.unclip();

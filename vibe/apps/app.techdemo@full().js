@@ -121,7 +121,7 @@ export default {
     ctx.setFont(FONT.label);
     var label = (s.demo + 1) + '/' + demos.length;
     var lm = ctx.measureText(label);
-    ctx.fillText(label, W - lm.w - PAD, navY + Math.floor((btnH - lm.h) / 2));
+    ctx.fillText(label, W - lm.width - PAD, navY + Math.floor((btnH - lm.height) / 2));
   },
 
   icon(ctx, env) {
@@ -470,7 +470,7 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   ctx.setFont(FONT.small);
   var info = 'R=' + R + ' r=' + r;
   var im = ctx.measureText(info);
-  ctx.fillText(info, ox + Math.floor((aw - im.w) / 2), oy + ah - 70);
+  ctx.fillText(info, ox + Math.floor((aw - im.width) / 2), oy + ah - 70);
 
   ctx.setFont(FONT.body);
   drawButton(ctx, env, 'Randomize [Space]', ox + Math.floor((aw - 200) / 2), oy + ah - 54, 200, 44, 'regen_spiro');
@@ -699,7 +699,7 @@ function renderLissajous(ctx, env, s, ox, oy, aw, ah) {
   ctx.setFont(FONT.small);
   var info = 'A=' + a + '  B=' + b + '  Phase=' + s.lissDelta + '/8pi';
   var im = ctx.measureText(info);
-  ctx.fillText(info, ox + Math.floor((aw - im.w) / 2), oy + ah - 54);
+  ctx.fillText(info, ox + Math.floor((aw - im.width) / 2), oy + ah - 54);
   ctx.fillText('W/S freq A  A/D freq B  Space phase', ox, oy + ah - 38);
 
   ctx.setFont(FONT.body);

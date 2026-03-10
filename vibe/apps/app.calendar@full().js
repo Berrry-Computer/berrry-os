@@ -95,9 +95,9 @@ export default {
     for (var i = 0; i < 7; i++) {
       var cx = gridLeft + i * cellW + cellW / 2;
       var m = ctx.measureText(days[i]);
-      ctx.fillText(days[i], cx - m.w / 2, y);
+      ctx.fillText(days[i], cx - m.width / 2, y);
     }
-    y += m.h + 6;
+    y += m.height + 6;
     ctx.drawLine(gridLeft, y, gridLeft + gridW, y);
     y += 6;
 
@@ -143,7 +143,7 @@ export default {
       ctx.setFont(FONT.body);
       var txt = '' + d;
       var tm = ctx.measureText(txt);
-      ctx.fillText(txt, cx - tm.w / 2, cy - tm.h / 2);
+      ctx.fillText(txt, cx - tm.width / 2, cy - tm.height / 2);
 
       // Reset color after today
       if (isToday) ctx.setColor('#000000');
@@ -175,7 +175,7 @@ export default {
     var dateLabel = dayNames[selDate.getDay()] + ', ' + months[st.viewMonth] + ' ' + st.selectedDay;
     var dlm = ctx.measureText(dateLabel);
     ctx.fillText(dateLabel, PAD, y);
-    y += dlm.h + GAP;
+    y += dlm.height + GAP;
 
     // Thin rule under date heading
     ctx.drawLine(PAD, y, W - PAD, y);
@@ -184,13 +184,13 @@ export default {
     // Event list
     ctx.setFont(FONT.body);
     var evMetrics = ctx.measureText('Mg');
-    var evRowH = Math.max(evMetrics.h + GAP * 2, 44);
+    var evRowH = Math.max(evMetrics.height + GAP * 2, 44);
     var delBtnSize = 44;
 
     if (selEvents.length === 0 && !st.addingEvent) {
       ctx.setColor('#888888');
       ctx.fillText('No events', PAD, y);
-      y += evMetrics.h + GAP;
+      y += evMetrics.height + GAP;
       ctx.setColor('#000000');
     } else {
       for (var i = 0; i < selEvents.length; i++) {
@@ -201,7 +201,7 @@ export default {
         ctx.fillCircle(PAD + 4, evY + Math.floor(evRowH / 2), 3);
 
         // Event text
-        ctx.fillText(selEvents[i], PAD + 16, evY + Math.floor((evRowH - evMetrics.h) / 2));
+        ctx.fillText(selEvents[i], PAD + 16, evY + Math.floor((evRowH - evMetrics.height) / 2));
 
         // Delete button
         drawButton(ctx, env, 'x', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + i, { ghost: true });
@@ -282,7 +282,7 @@ export default {
     ctx.setFont(FONT.body);
     var t = '31';
     var tm = ctx.measureText(t);
-    ctx.fillText(t, W / 2 - tm.w / 2, H / 2 + 8);
+    ctx.fillText(t, W / 2 - tm.width / 2, H / 2 + 8);
   },
 
   destroy(env) {

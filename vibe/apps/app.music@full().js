@@ -91,13 +91,13 @@ export default {
     ctx.setFont(FONT.title);
     centerText(ctx, cur.title, y, W);
     var tm = ctx.measureText(cur.title);
-    y += tm.h + GAP;
+    y += tm.height + GAP;
 
     // Artist
     ctx.setFont(FONT.body);
     centerText(ctx, cur.artist, y, W);
     var am = ctx.measureText(cur.artist);
-    y += am.h + GAP * 2;
+    y += am.height + GAP * 2;
 
     // Progress bar
     var barX = PAD * 2;
@@ -119,7 +119,7 @@ export default {
     ctx.fillText(elapsed, barX, y);
     rightText(ctx, total, y, W - PAD * 2);
     var tlm = ctx.measureText(elapsed);
-    y += tlm.h + GAP * 2;
+    y += tlm.height + GAP * 2;
 
     // Transport controls
     var btnW = 80;
@@ -143,12 +143,12 @@ export default {
     ctx.setFont(FONT.label);
     ctx.fillText('TRACKLIST', PAD, y);
     var lm = ctx.measureText('TRACKLIST');
-    y += lm.h + GAP;
+    y += lm.height + GAP;
 
     ctx.clip(0, y, W, H - y);
     ctx.setFont(FONT.body);
     var rowM = ctx.measureText('Mg');
-    var rowH = rowM.h + GAP * 2;
+    var rowH = rowM.height + GAP * 2;
 
     for (var i = 0; i < tracks.length; i++) {
       if (y > H) break;

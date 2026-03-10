@@ -133,7 +133,7 @@ export default {
     // "i" in center
     ctx.setFont(FONT.title);
     var m = ctx.measureText('i');
-    ctx.fillText('i', cx - Math.floor(m.w / 2), Math.floor(pad + mh / 2) - Math.floor(m.h / 2));
+    ctx.fillText('i', cx - Math.floor(m.width / 2), Math.floor(pad + mh / 2) - Math.floor(m.height / 2));
   },
 
   destroy(env) {

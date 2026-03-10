@@ -47,7 +47,7 @@ export default {
     ctx.setFont(FONT.jumbo);
     centerText(ctx, timeStr, y, W);
     var tm = ctx.measureText(timeStr);
-    y += tm.h + GAP * 3;
+    y += tm.height + GAP * 3;
 
     // Buttons
     var btnH = 50;
@@ -73,22 +73,22 @@ export default {
       ctx.setFont(FONT.body);
       var lapsM = ctx.measureText('LAPS');
       ctx.fillText('LAPS', PAD, y);
-      y += lapsM.h + GAP;
+      y += lapsM.height + GAP;
       ctx.fillRect(PAD, y, W - PAD * 2, 1);
       y += 1 + GAP;
 
       ctx.clip(0, y, W, H - y);
       ctx.setFont(FONT.body);
       var lapTextM = ctx.measureText('Mg');
-      var lapRowH = lapTextM.h * 2 + GAP;
+      var lapRowH = lapTextM.height * 2 + GAP;
       var start = s.lapScrollY;
       for (var i = s.laps.length - 1 - start; i >= 0; i--) {
         if (y > H) break;
         var lapNum = 'Lap ' + (i + 1);
         var lapTime = formatMs(s.laps[i]);
         var lnm = ctx.measureText(lapNum);
-        ctx.fillText(lapNum, PAD, y + Math.floor((lapRowH - lnm.h) / 2));
-        rightText(ctx, lapTime, y + Math.floor((lapRowH - lnm.h) / 2), W);
+        ctx.fillText(lapNum, PAD, y + Math.floor((lapRowH - lnm.height) / 2));
+        rightText(ctx, lapTime, y + Math.floor((lapRowH - lnm.height) / 2), W);
 
         // Delta
         if (i > 0) {

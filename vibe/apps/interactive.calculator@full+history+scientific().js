@@ -48,7 +48,7 @@ export default {
     // History area
     ctx.setFont(FONT.body);
     var histLineM = ctx.measureText('Mg');
-    var histRowH = histLineM.h + GAP;
+    var histRowH = histLineM.height + GAP;
     var histVisible = 3;
     var histH = histRowH * histVisible + GAP;
     var hasScroll = s.history.length > histVisible;
@@ -58,13 +58,13 @@ export default {
     var histStart = s.scrollY;
     for (var i = histStart; i < Math.min(s.history.length, histStart + histVisible); i++) {
       var hy = y + (i - histStart) * histRowH;
-      var ty = hy + Math.floor((histRowH - histLineM.h) / 2);
+      var ty = hy + Math.floor((histRowH - histLineM.height) / 2);
       ctx.fillText(s.history[i].expr + ' =', PAD, ty);
       var rm = ctx.measureText(s.history[i].result);
-      ctx.fillText(s.history[i].result, resultRight - rm.w, ty);
+      ctx.fillText(s.history[i].result, resultRight - rm.width, ty);
     }
     if (s.history.length === 0) {
-      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.h) / 2));
+      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - histLineM.height) / 2));
     }
     ctx.unclip();
     y += histH;
@@ -92,7 +92,7 @@ export default {
 
     ctx.setFont(48); // calculator result - unique size
     var dm = ctx.measureText(s.display);
-    ctx.fillText(s.display, W - dm.w - PAD, y + dispH - dm.h - GAP);
+    ctx.fillText(s.display, W - dm.width - PAD, y + dispH - dm.height - GAP);
     y += dispH + GAP;
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);

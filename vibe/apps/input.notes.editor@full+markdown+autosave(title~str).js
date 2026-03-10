@@ -218,13 +218,13 @@ export default {
     var dispTitle = note.title || 'Untitled';
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...';
     var ttm = ctx.measureText(dispTitle);
-    ctx.fillText(dispTitle, Math.floor((W - ttm.w) / 2), y);
+    ctx.fillText(dispTitle, Math.floor((W - ttm.width) / 2), y);
 
     // DEL button
     ctx.setFont(FONT.label);
     drawButton(ctx, env, 'DEL', W - PAD - 50, y - 4, 50, 28, 'del_btn');
 
-    y += ttm.h + GAP;
+    y += ttm.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
@@ -294,7 +294,7 @@ export default {
     var _posFromXY = function(tx, ty) {
       ctx.setFont(FONT.small);
       var _lm = ctx.measureText('Mg');
-      var _lh = _lm.h + GAP;
+      var _lh = _lm.height + GAP;
       if (ty < y) return null;
       var line = Math.floor((ty - y) / _lh) + (s.scrollY || 0);
       if (line < 0) line = 0;
@@ -306,7 +306,7 @@ export default {
       else if (lt.startsWith('## ')) { ctx.setFont(FONT.section); lt = lt.slice(3); }
       var col = lt.length;
       for (var ci = 0; ci <= lt.length; ci++) {
-        if (ctx.measureText(lt.slice(0, ci)).w + PAD >= tx) { col = ci; break; }
+        if (ctx.measureText(lt.slice(0, ci)).width + PAD >= tx) { col = ci; break; }
       }
       if (lines[line].startsWith('# ')) col += 2;
       else if (lines[line].startsWith('## ')) col += 3;
@@ -406,7 +406,7 @@ export default {
     // Layout
     ctx.setFont(FONT.small);
     var lineMetrics = ctx.measureText('Mg');
-    var lineH = lineMetrics.h + GAP;
+    var lineH = lineMetrics.height + GAP;
     var contentY = y;
     var visibleLines = Math.floor((H - contentY) / lineH);
 
@@ -452,12 +452,12 @@ export default {
         var hlEnd = (i === selEL) ? Math.max(0, selEC - prefixLen) : dispText.length;
         hlStart = Math.min(hlStart, dispText.length);
         hlEnd = Math.min(hlEnd, dispText.length);
-        var x1 = textX + ctx.measureText(dispText.slice(0, hlStart)).w;
-        var x2 = textX + ctx.measureText(dispText.slice(0, hlEnd)).w;
+        var x1 = textX + ctx.measureText(dispText.slice(0, hlStart)).width;
+        var x2 = textX + ctx.measureText(dispText.slice(0, hlEnd)).width;
         var textTop = ly + lineH - GAP;
         if (x2 > x1) {
           ctx.setColor('#CCCCCC');
-          ctx.fillRect(x1, textTop, x2 - x1, dm.h);
+          ctx.fillRect(x1, textTop, x2 - x1, dm.height);
           ctx.setColor('#000000');
         }
         ctx.setFont(FONT.small);
@@ -474,15 +474,15 @@ export default {
         var htTop = ly + lineH - GAP;
         if (i === selSL) {
           var hOff = Math.max(0, Math.min(selSC - prefixLen, dispText.length));
-          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).w;
-          ctx.fillRect(hx - 1, htTop, 2, dm2.h);
+          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).width;
+          ctx.fillRect(hx - 1, htTop, 2, dm2.height);
           ctx.fillCircle(hx, htTop - 4, 4);
         }
         if (i === selEL) {
           var hOff = Math.max(0, Math.min(selEC - prefixLen, dispText.length));
-          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).w;
-          ctx.fillRect(hx - 1, htTop, 2, dm2.h);
-          ctx.fillCircle(hx, htTop + dm2.h + 4, 4);
+          var hx = textX + ctx.measureText(dispText.slice(0, hOff)).width;
+          ctx.fillRect(hx - 1, htTop, 2, dm2.height);
+          ctx.fillCircle(hx, htTop + dm2.height + 4, 4);
         }
         ctx.setFont(FONT.small);
       }
@@ -492,9 +492,9 @@ export default {
         ctx.setFont(dispFont);
         var cursorOffset = Math.max(0, Math.min(curCol - prefixLen, dispText.length));
         var beforeCursor = dispText.slice(0, cursorOffset);
-        var cxPos = textX + ctx.measureText(beforeCursor).w;
+        var cxPos = textX + ctx.measureText(beforeCursor).width;
         var cm = ctx.measureText('Mg');
-        ctx.fillRect(cxPos, ly + lineH - GAP, 2, cm.h);
+        ctx.fillRect(cxPos, ly + lineH - GAP, 2, cm.height);
         ctx.setFont(FONT.small);
       }
     }

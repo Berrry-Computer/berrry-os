@@ -87,7 +87,7 @@ export default {
       ctx.setFont(FONT.section);
       centerText(ctx, 'NEW ALARM', y, W);
       var tm = ctx.measureText('NEW ALARM');
-      y += tm.h + GAP * 3;
+      y += tm.height + GAP * 3;
 
       // Hour : Minute display
       var digitW = 120;
@@ -106,14 +106,14 @@ export default {
         ctx.strokeRect(startX, y, digitW, digitH);
       }
       var hm = ctx.measureText(s.editHour);
-      ctx.fillText(s.editHour, startX + Math.floor((digitW - hm.w) / 2), y + Math.floor((digitH - hm.h) / 2));
+      ctx.fillText(s.editHour, startX + Math.floor((digitW - hm.width) / 2), y + Math.floor((digitH - hm.height) / 2));
       if (hourFocused) ctx.setColor('#000000');
       env.hitZone(startX, y, digitW, digitH, 'field_hour');
 
       // Colon
       ctx.setFont(FONT.jumbo);
       var cm = ctx.measureText(':');
-      ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.w) / 2), y + Math.floor((digitH - cm.h) / 2));
+      ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), y + Math.floor((digitH - cm.height) / 2));
 
       // Minute box
       var minFocused = s.editField === 'minute';
@@ -124,7 +124,7 @@ export default {
         ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
       }
       var mm = ctx.measureText(s.editMinute);
-      ctx.fillText(s.editMinute, startX + digitW + colonW + Math.floor((digitW - mm.w) / 2), y + Math.floor((digitH - mm.h) / 2));
+      ctx.fillText(s.editMinute, startX + digitW + colonW + Math.floor((digitW - mm.width) / 2), y + Math.floor((digitH - mm.height) / 2));
       if (minFocused) ctx.setColor('#000000');
       env.hitZone(startX + digitW + colonW, y, digitW, digitH, 'field_minute');
 
@@ -134,7 +134,7 @@ export default {
       ctx.setFont(FONT.small);
       centerText(ctx, 'Up/Down to adjust, Tab to switch, digits to type', y, W);
       var hintM = ctx.measureText('Up/Down');
-      y += hintM.h + GAP * 3;
+      y += hintM.height + GAP * 3;
 
       // Save / Cancel buttons
       var btnW = Math.floor((W - PAD * 3) / 2);
@@ -203,7 +203,7 @@ export default {
       ctx.setFont(FONT.heading);
       var timeStr = pad2(alarm.hour) + ':' + pad2(alarm.minute);
       var atm = ctx.measureText(timeStr);
-      ctx.fillText(timeStr, PAD, ry + Math.floor((rowH - atm.h) / 2));
+      ctx.fillText(timeStr, PAD, ry + Math.floor((rowH - atm.height) / 2));
 
       // Toggle button (ON/OFF)
       var togW = 60;
@@ -215,12 +215,12 @@ export default {
         ctx.fillRect(togX, togY, togW, togH);
         ctx.setColor('#FFFFFF');
         var onm = ctx.measureText('ON');
-        ctx.fillText('ON', togX + Math.floor((togW - onm.w) / 2), togY + Math.floor((togH - onm.h) / 2));
+        ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
         ctx.setColor('#000000');
       } else {
         ctx.strokeRect(togX, togY, togW, togH);
         var offm = ctx.measureText('OFF');
-        ctx.fillText('OFF', togX + Math.floor((togW - offm.w) / 2), togY + Math.floor((togH - offm.h) / 2));
+        ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
       }
       env.hitZone(togX, togY, togW, togH, 'toggle_' + j);
 

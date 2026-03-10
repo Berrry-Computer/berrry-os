@@ -68,7 +68,7 @@ export default {
     ctx.setFont(FONT.small);
     ctx.fillText(inputLabel, PAD, y);
     var lm = ctx.measureText(inputLabel);
-    y += lm.h + GAP;
+    y += lm.height + GAP;
 
     drawTextField(ctx, env, s.text, PAD, y, W - PAD * 2, 36, 'input', {});
     y += 36 + GAP * 2;
@@ -105,7 +105,7 @@ export default {
     var outLabel = s.mode === 0 ? 'Morse:' : 'Text:';
     ctx.fillText(outLabel, PAD, y);
     var olm = ctx.measureText(outLabel);
-    y += olm.h + GAP;
+    y += olm.height + GAP;
 
     // Draw result text
     ctx.setFont(FONT.body);
@@ -116,7 +116,7 @@ export default {
     var line = '';
     for (var i = 0; i < words2.length; i++) {
       var test = line ? line + ' ' + words2[i] : words2[i];
-      var tw = ctx.measureText(test).w;
+      var tw = ctx.measureText(test).width;
       if (tw > maxW && line) {
         lines.push(line);
         line = words2[i];
@@ -129,7 +129,7 @@ export default {
     for (var i = 0; i < Math.min(lines.length, 3); i++) {
       ctx.fillText(lines[i], PAD, y);
       var rm = ctx.measureText(lines[i]);
-      y += rm.h + 4;
+      y += rm.height + 4;
     }
     y += GAP;
 
@@ -176,14 +176,14 @@ export default {
     ctx.setFont(FONT.small);
     ctx.fillText('Reference', PAD, y);
     var refm = ctx.measureText('Reference');
-    y += refm.h + GAP;
+    y += refm.height + GAP;
 
     // Draw chart in columns
     var cols = 4;
     var colW = Math.floor((W - PAD * 2) / cols);
     var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
     ctx.setFont(FONT.label);
-    var rowH = ctx.measureText('A').h + 4;
+    var rowH = ctx.measureText('A').height + 4;
 
     ctx.clip(0, y, W, H - y);
     var startY = y;

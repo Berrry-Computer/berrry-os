@@ -41,8 +41,8 @@ export default {
     var labelM = ctx.measureText('Mg');
     ctx.setFont(FONT.label);
     var valueM = ctx.measureText('Mg');
-    var ph = valueM.h + PAD;
-    var rowH = labelM.h + valueM.h + GAP * 3 + GAP;
+    var ph = valueM.height + PAD;
+    var rowH = labelM.height + valueM.height + GAP * 3 + GAP;
     if (rowH < ph + GAP * 2) rowH = ph + GAP * 2;
 
     for (var i = 0; i < items.length; i++) {
@@ -53,7 +53,7 @@ export default {
       // Label
       ctx.setFont(FONT.body);
       var labM = ctx.measureText(item.label);
-      ctx.fillText(item.label, PAD, ry + Math.floor(rowH / 2) - labM.h);
+      ctx.fillText(item.label, PAD, ry + Math.floor(rowH / 2) - labM.height);
 
       // Current value
       ctx.setFont(FONT.label);
@@ -66,7 +66,7 @@ export default {
         var opt = item.options[j];
         ctx.setFont(FONT.label);
         var om = ctx.measureText(opt);
-        var pw = om.w + PAD;
+        var pw = om.width + PAD;
         pillX -= pw + GAP;
 
         var pillId = 'set:' + item.key + ':' + opt;
@@ -78,7 +78,7 @@ export default {
         } else {
           ctx.strokeRect(pillX, pillY, pw, ph);
         }
-        ctx.fillText(opt, pillX + Math.floor(PAD / 2), pillY + Math.floor((ph - om.h) / 2));
+        ctx.fillText(opt, pillX + Math.floor(PAD / 2), pillY + Math.floor((ph - om.height) / 2));
         if (pillFilled) ctx.setColor('#000000');
         env.hitZone(pillX, pillY - GAP, pw, ph + GAP * 2, pillId);
       }
@@ -102,7 +102,7 @@ export default {
     ctx.setFont(FONT.body);
     var aboutM = ctx.measureText('ABOUT');
     ctx.fillText('ABOUT', PAD, infoY);
-    infoY += aboutM.h + GAP;
+    infoY += aboutM.height + GAP;
     ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
     infoY += 1 + GAP * 2;
 
@@ -114,7 +114,7 @@ export default {
     ];
     var infoLineM = ctx.measureText(infoLines[0]);
     for (var i = 0; i < infoLines.length; i++) {
-      ctx.fillText(infoLines[i], PAD, infoY + i * (infoLineM.h + GAP));
+      ctx.fillText(infoLines[i], PAD, infoY + i * (infoLineM.height + GAP));
     }
   },
 

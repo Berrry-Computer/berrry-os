@@ -35,7 +35,7 @@ export default {
     ctx.setFont(FONT.small);
     centerText(ctx, s.city, y, W);
     var cm = ctx.measureText(s.city);
-    y += cm.h + GAP;
+    y += cm.height + GAP;
 
     // Weather icon
     var iconMap = {
@@ -48,19 +48,19 @@ export default {
     ctx.setFont(36);
     centerText(ctx, iconMap[s.condition] || '?', y, W);
     var icm = ctx.measureText(iconMap[s.condition] || '?');
-    y += icm.h + GAP * 2;
+    y += icm.height + GAP * 2;
 
     // Current temp
     ctx.setFont(FONT.jumbo);
     centerText(ctx, s.tempF + 'F', y, W);
     var tm = ctx.measureText(s.tempF + 'F');
-    y += tm.h + GAP;
+    y += tm.height + GAP;
 
     // Condition
     ctx.setFont(FONT.section);
     centerText(ctx, s.condition, y, W);
     var condm = ctx.measureText(s.condition);
-    y += condm.h + GAP * 2;
+    y += condm.height + GAP * 2;
 
     // Details row
     ctx.setFont(FONT.body);
@@ -71,10 +71,10 @@ export default {
     var detW = Math.floor(W / details.length);
     for (var i = 0; i < details.length; i++) {
       var dm = ctx.measureText(details[i]);
-      ctx.fillText(details[i], Math.floor(detW * i + (detW - dm.w) / 2), y);
+      ctx.fillText(details[i], Math.floor(detW * i + (detW - dm.width) / 2), y);
     }
     var detM = ctx.measureText(details[0]);
-    y += detM.h + GAP * 2;
+    y += detM.height + GAP * 2;
 
     // Thick rule
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
@@ -84,30 +84,30 @@ export default {
     ctx.setFont(FONT.section);
     var fcM = ctx.measureText('7-DAY FORECAST');
     ctx.fillText('7-DAY FORECAST', PAD, y);
-    y += fcM.h + GAP;
+    y += fcM.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + GAP;
 
     // Forecast rows
     ctx.setFont(FONT.body);
     var rowTextM = ctx.measureText('Mg');
-    var rowH = rowTextM.h * 2 + GAP * 2;
+    var rowH = rowTextM.height * 2 + GAP * 2;
 
     var maxDayW = 0;
     var maxCondW = 0;
     ctx.setFont(FONT.body);
     for (var d = 0; d < s.forecast.length; d++) {
-      var dw = ctx.measureText(s.forecast[d].day).w;
+      var dw = ctx.measureText(s.forecast[d].day).width;
       if (dw > maxDayW) maxDayW = dw;
     }
     ctx.setFont(FONT.label);
     for (var d = 0; d < s.forecast.length; d++) {
-      var cw = ctx.measureText(s.forecast[d].cond).w;
+      var cw = ctx.measureText(s.forecast[d].cond).width;
       if (cw > maxCondW) maxCondW = cw;
     }
 
     ctx.setFont(FONT.small);
-    var tempColW = ctx.measureText('00 / 00').w + PAD;
+    var tempColW = ctx.measureText('00 / 00').width + PAD;
 
     var barX = PAD + maxDayW + GAP + maxCondW + GAP * 2;
     var barW = W - barX - tempColW;
@@ -119,11 +119,11 @@ export default {
 
       ctx.setFont(FONT.body);
       var dayM = ctx.measureText(f.day);
-      ctx.fillText(f.day, PAD, ry + Math.floor((rowH - dayM.h) / 2));
+      ctx.fillText(f.day, PAD, ry + Math.floor((rowH - dayM.height) / 2));
 
       ctx.setFont(FONT.label);
       var condM = ctx.measureText(f.cond);
-      ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.h) / 2));
+      ctx.fillText(f.cond, PAD + maxDayW + GAP, ry + Math.floor((rowH - condM.height) / 2));
 
       // Temperature bar
       var minT = 45;
@@ -141,12 +141,12 @@ export default {
       var loM = ctx.measureText(loStr);
       var hiM = ctx.measureText(hiStr);
       var slashM = ctx.measureText('/');
-      var tempsW = loM.w + GAP + slashM.w + GAP + hiM.w;
+      var tempsW = loM.width + GAP + slashM.width + GAP + hiM.width;
       var tempsX = W - PAD - tempsW;
-      var tempY = ry + Math.floor((rowH - loM.h) / 2);
+      var tempY = ry + Math.floor((rowH - loM.height) / 2);
       ctx.fillText(loStr, tempsX, tempY);
-      ctx.fillText('/', tempsX + loM.w + GAP, tempY);
-      ctx.fillText(hiStr, tempsX + loM.w + GAP + slashM.w + GAP, tempY);
+      ctx.fillText('/', tempsX + loM.width + GAP, tempY);
+      ctx.fillText(hiStr, tempsX + loM.width + GAP + slashM.width + GAP, tempY);
 
       if (i < s.forecast.length - 1) {
         ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);

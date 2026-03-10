@@ -107,7 +107,7 @@ function renderList(ctx, env, s, W, H, y) {
   var nameMetrics = ctx.measureText('Mg');
   ctx.setFont(FONT.label);
   var phoneMetrics = ctx.measureText('Mg');
-  var avSize = nameMetrics.h + phoneMetrics.h + GAP;
+  var avSize = nameMetrics.height + phoneMetrics.height + GAP;
   var rowH = avSize + GAP * 2;
   ctx.clip(0, y, W, H - y);
 
@@ -129,12 +129,12 @@ function renderList(ctx, env, s, W, H, y) {
     ctx.strokeRect(PAD, ry + GAP, avSize, avSize);
     var initial = c.name.charAt(0);
     var im = ctx.measureText(initial);
-    ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.w / 2), ry + GAP + Math.floor((avSize - im.h) / 2));
+    ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.width / 2), ry + GAP + Math.floor((avSize - im.height) / 2));
 
     var textX = PAD + avSize + GAP * 2;
     ctx.setFont(FONT.body);
     var nameM = ctx.measureText(c.name);
-    ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.h);
+    ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.height);
     ctx.setFont(FONT.label);
     ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
 
@@ -173,34 +173,34 @@ function renderDetail(ctx, env, s, W, H, y) {
   ctx.strokeRect(avX, y, avSize, avSize);
   ctx.setFont(40);
   var im = ctx.measureText(c.name.charAt(0));
-  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.w / 2), y + Math.floor((avSize - im.h) / 2));
+  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.width / 2), y + Math.floor((avSize - im.height) / 2));
   y += avSize + GAP * 2;
 
   // Name
   ctx.setFont(FONT.heading);
   centerText(ctx, c.name, y, W);
   var nm = ctx.measureText(c.name);
-  y += nm.h + GAP * 3;
+  y += nm.height + GAP * 3;
 
   // Fields
   ctx.setFont(FONT.label);
   var phLab = ctx.measureText('PHONE');
   ctx.fillText('PHONE', PAD, y);
-  y += phLab.h + GAP;
+  y += phLab.height + GAP;
   ctx.setFont(FONT.section);
   var phVal = ctx.measureText(c.phone);
   ctx.fillText(c.phone, PAD, y);
-  y += phVal.h + GAP * 2;
+  y += phVal.height + GAP * 2;
 
   if (c.email) {
     ctx.setFont(FONT.label);
     var emLab = ctx.measureText('EMAIL');
     ctx.fillText('EMAIL', PAD, y);
-    y += emLab.h + GAP;
+    y += emLab.height + GAP;
     ctx.setFont(FONT.section);
     var emVal = ctx.measureText(c.email);
     ctx.fillText(c.email, PAD, y);
-    y += emVal.h + GAP * 2;
+    y += emVal.height + GAP * 2;
   }
 
   // Delete
@@ -239,15 +239,15 @@ function renderAdd(ctx, env, s, W, H, y) {
   ctx.setFont(FONT.title);
   centerText(ctx, 'NEW CONTACT', y, W);
   var ntm = ctx.measureText('NEW CONTACT');
-  y += ntm.h + GAP * 2;
+  y += ntm.height + GAP * 2;
 
   // Derive field height from text metrics
   ctx.setFont(FONT.label);
   var fieldLabelM = ctx.measureText('Mg');
   ctx.setFont(FONT.body);
   var fieldInputM = ctx.measureText('Mg');
-  var boxH = fieldInputM.h + PAD;
-  var fieldH = fieldLabelM.h + GAP + boxH + GAP;
+  var boxH = fieldInputM.height + PAD;
+  var fieldH = fieldLabelM.height + GAP + boxH + GAP;
 
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
@@ -255,7 +255,7 @@ function renderAdd(ctx, env, s, W, H, y) {
     ctx.fillText(fields[i].toUpperCase(), PAD, fy);
 
     var active = buf.field === i;
-    var boxY = fy + fieldLabelM.h + GAP;
+    var boxY = fy + fieldLabelM.height + GAP;
     ctx.setFont(FONT.body);
     drawTextField(ctx, env, buf[keys[i]] || '', PAD, boxY, W - PAD * 2, boxH, 'field:' + i, { focused: active });
   }
