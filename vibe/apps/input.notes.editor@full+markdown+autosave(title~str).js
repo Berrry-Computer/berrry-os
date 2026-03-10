@@ -19,7 +19,8 @@ export default {
     initState(env, {
       query: '', view: 'list', editId: null, lines: null,
       cursorLine: 0, cursorCol: 0, scrollY: 0, listScroll: 0, nextId: 1,
-      selActive: false, selStartLine: 0, selStartCol: 0, selEndLine: 0, selEndCol: 0
+      selActive: false, selStartLine: 0, selStartCol: 0, selEndLine: 0, selEndCol: 0,
+      selAnchorLine: 0, selAnchorCol: 0, selAnchorEndCol: 0
     });
   },
 
@@ -324,11 +325,29 @@ export default {
       return { start: start, end: end };
     };
 
-    // Tap: place cursor, clear selection
+    // Tap: place cursor or double-tap to select word
     if (env.input.touch.active && env.input.touch.type === 'tap' && !env.input.hit) {
       var pos = _posFromXY(env.input.touch.x, env.input.touch.y);
-      if (pos) { curLine = pos.line; curCol = pos.col; }
-      s.selActive = false;
+      if (pos) {
+        var now = Date.now();
+        var dblTap = s._lastTapTime && (now - s._lastTapTime) < 400 &&
+          s._lastTapLine === pos.line && Math.abs(s._lastTapCol - pos.col) < 3;
+        if (dblTap) {
+          var wb = _wordAt(pos.line, pos.col);
+          s.selActive = true;
+          s.selStartLine = pos.line; s.selStartCol = wb.start;
+          s.selEndLine = pos.line; s.selEndCol = wb.end;
+          s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
+          curLine = pos.line; curCol = wb.end;
+          s._lastTapTime = 0;
+        } else {
+          curLine = pos.line; curCol = pos.col;
+          s.selActive = false;
+          s._lastTapTime = now;
+          s._lastTapLine = pos.line;
+          s._lastTapCol = pos.col;
+        }
+      }
     }
 
     // Long press: select word at position (skip if drag already active)
@@ -339,16 +358,29 @@ export default {
         s.selActive = true;
         s.selStartLine = pos.line; s.selStartCol = wb.start;
         s.selEndLine = pos.line; s.selEndCol = wb.end;
+        // Store anchor word for word-snap drag
+        s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
         curLine = pos.line; curCol = wb.end;
       }
     }
 
-    // Drag: extend selection end
+    // Drag: extend selection with word-snap
     if (env.input.drag && env.input.drag.active && s.selActive) {
       var pos = _posFromXY(env.input.drag.x, env.input.drag.y);
       if (pos) {
-        s.selEndLine = pos.line; s.selEndCol = pos.col;
-        curLine = pos.line; curCol = pos.col;
+        // Snap to word boundary in drag direction relative to anchor
+        var wb = _wordAt(pos.line, pos.col);
+        var afterAnchor = pos.line > s.selAnchorLine ||
+          (pos.line === s.selAnchorLine && pos.col >= s.selAnchorCol);
+        if (afterAnchor) {
+          s.selStartLine = s.selAnchorLine; s.selStartCol = s.selAnchorCol;
+          s.selEndLine = pos.line; s.selEndCol = wb.end;
+          curLine = pos.line; curCol = wb.end;
+        } else {
+          s.selStartLine = pos.line; s.selStartCol = wb.start;
+          s.selEndLine = s.selAnchorLine; s.selEndCol = s.selAnchorEndCol;
+          curLine = pos.line; curCol = wb.start;
+        }
       }
     }
 
