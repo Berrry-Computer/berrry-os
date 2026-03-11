@@ -484,17 +484,9 @@ export default {
 
     var statusH = 56;
     var msgH = 22;
-    var headerH = 38;
+    var headerH = drawHeader(ctx, env, 'Rogue  Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
     var mapAreaW = W;
-
-    // Header
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.label);
-    var headerY = 8;
-    ctx.fillText('ROGUELIKE', PAD, headerY + FONT.label);
-    rightText(ctx, 'Floor ' + s.dungeon, headerY + FONT.label, W - PAD);
-    ctx.fillRect(0, headerH - RULE, W, RULE);
 
     // Map offset: center the visible area
     var visW = DCOLS * _cellW;
