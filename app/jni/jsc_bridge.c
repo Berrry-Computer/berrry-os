@@ -53,6 +53,7 @@ struct JSCBridge {
 
     FrameBuffer* fb;
     FontRenderer* font;
+    FontRenderer* active_font;   /* currently selected font (font or &term_font) */
     FontRenderer term_font;      /* monospace font for terminal */
     int term_font_loaded;
     InputState* input;
@@ -324,6 +325,22 @@ static JSValueRef js_ctx_setFont(JSContextRef ctx, JSObjectRef function, JSObjec
     JSCBridge* b = get_bridge(ctx);
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     float size = (float)JSValueToNumber(ctx, args[0], NULL);
+
+    /* Optional second arg: font name ("mono" for terminal font) */
+    if (argc >= 2 && JSValueIsString(ctx, args[1])) {
+        char name[32];
+        JSStringRef sref = JSValueToStringCopy(ctx, args[1], NULL);
+        JSStringGetUTF8CString(sref, name, sizeof(name));
+        JSStringRelease(sref);
+        if (name[0] == 'm' && b->term_font_loaded) {
+            /* Switch active font to mono */
+            b->active_font = &b->term_font;
+            font_set_size(&b->term_font, size);
+            return JSValueMakeUndefined(ctx);
+        }
+    }
+
+    b->active_font = b->font;
     font_set_size(b->font, size);
     return JSValueMakeUndefined(ctx);
 }
@@ -335,7 +352,8 @@ static JSValueRef js_ctx_fillText(JSContextRef ctx, JSObjectRef function, JSObje
     char* text = jsvalue_to_cstring(ctx, args[0]);
     int x = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_x;
     int y = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
-    font_render_text(b->font, b->fb, text, x, y, b->current_color, b->current_alpha);
+    FontRenderer* f = b->active_font ? b->active_font : b->font;
+    font_render_text(f, b->fb, text, x, y, b->current_color, b->current_alpha);
     free(text);
     return JSValueMakeUndefined(ctx);
 }
@@ -345,7 +363,8 @@ static JSValueRef js_ctx_measureText(JSContextRef ctx, JSObjectRef function, JSO
     JSCBridge* b = get_bridge(ctx);
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     char* text = jsvalue_to_cstring(ctx, args[0]);
-    TextMetrics m = font_measure_text(b->font, text);
+    FontRenderer* f = b->active_font ? b->active_font : b->font;
+    TextMetrics m = font_measure_text(f, text);
     free(text);
 
     JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
@@ -1288,6 +1307,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
 
     bridge->fb = fb;
     bridge->font = font;
+    bridge->active_font = font;
     bridge->input = input;
 
     /* Load monospace font for terminal */

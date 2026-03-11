@@ -21,7 +21,7 @@ function drawTermLines(ctx, env, x, y, w, h) {
     var screen = env.termGetLines();
     if (!screen) return;
 
-    ctx.setFont(TERM_FONT);
+    ctx.setFont(TERM_FONT, 'mono');
     var cm = ctx.measureText('M');
     var cellW = cm.width;
     var cellH = cm.height + 4;
@@ -250,26 +250,7 @@ export default {
         ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
 
-        // Back button (no full header — maximize terminal space)
-        ctx.setFont(FONT.back);
-        var bp = env.input.pressed === 'back_btn';
-        if (bp) {
-            ctx.fillRect(0, 0, PAD + 50, PAD + FONT.back + GAP);
-            ctx.setColor('#FFFFFF');
-        }
-        ctx.fillText('<', PAD, PAD);
-        if (bp) ctx.setColor('#000000');
-        env.hitZone(0, 0, PAD + 50, PAD + FONT.back + GAP, 'back_btn');
-
-        // SYM indicator
-        if (env.state.symMode) {
-            ctx.setFont(FONT.small);
-            var sm = ctx.measureText('SYM');
-            ctx.fillText('SYM', env.w - PAD - sm.width, PAD);
-        }
-
-        // Terminal content
-        var termY = PAD + FONT.back + GAP;
+        var termY = drawHeader(ctx, env, 'Terminal');
         var statusH = FONT.small + GAP;
         var termH = env.h - termY - statusH;
 
