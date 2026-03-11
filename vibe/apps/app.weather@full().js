@@ -319,20 +319,21 @@ function renderSearch(ctx, env) {
 
   if (s.searchResults && s.searchResults.length > 0) {
     var rowH = 44;
-    for (var i = 0; i < s.searchResults.length; i++) {
-      var r = s.searchResults[i];
-      var ry = y + i * rowH;
-      if (ry + rowH > H - PAD) break;
-      var rid = 'result_' + i;
-      var pressed = env.input.pressed === rid;
-      if (pressed) { ctx.fillRect(PAD, ry, W - PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
-      ctx.setFont(FONT.body);
-      var nm = ctx.measureText(r.name);
-      ctx.fillText(r.name, PAD + GAP, ry + Math.floor((rowH - nm.height) / 2));
-      if (pressed) ctx.setColor('#000000');
-      env.hitZone(PAD, ry, W - PAD * 2, rowH, rid);
-      ctx.setColor('#CCCCCC'); ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1); ctx.setColor('#000000');
-    }
+    scrollList(ctx, env, {
+      items: s.searchResults.length, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'resultScroll',
+      renderItem: function(i, ix, iy, iw) {
+        var r = s.searchResults[i];
+        var rid = 'result_' + i;
+        var pressed = env.input.pressed === rid;
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+        ctx.setFont(FONT.body);
+        var nm = ctx.measureText(r.name);
+        ctx.fillText(r.name, ix + GAP, iy + Math.floor((rowH - nm.height) / 2));
+        if (pressed) ctx.setColor('#000000');
+        env.hitZone(ix, iy, iw, rowH, rid);
+        ctx.setColor('#CCCCCC'); ctx.fillRect(ix, iy + rowH - 1, iw, 1); ctx.setColor('#000000');
+      }
+    });
   } else if (s.searchResults && s.searchResults.length === 0) {
     ctx.setFont(FONT.body); centerText(ctx, 'No results found', y + 20, W);
   }

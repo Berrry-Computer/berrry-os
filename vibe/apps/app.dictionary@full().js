@@ -124,6 +124,13 @@ export default {
       }
     }
 
+    // Handle word/history taps
+    var hit = env.input.hit;
+    if (hit && hit.indexOf('word_') === 0) {
+      var wi = parseInt(hit.slice(5));
+      if (matches[wi]) { selectWord(env, matches[wi].word); return; }
+    }
+
     // Show history if no query
     if (!q && env.state.history && env.state.history.length > 0) {
       ctx.setFont(FONT.small);
@@ -164,35 +171,25 @@ export default {
       return;
     }
 
-    var scroll = env.state.scroll || 0;
-    for (var i = scroll; i < matches.length && y < h - 20; i++) {
-      var entry = matches[i];
-      ctx.setFont(FONT.body);
-      var em1 = ctx.measureText(entry.word);
-      ctx.setFont(FONT.small);
-      var em2 = ctx.measureText(entry.pos);
-      var rowH = Math.max(44, em1.height + em2.height + GAP * 2);
-      env.hitZone(0, y, w, rowH, 'word_' + i);
-      if (env.input.hit === 'word_' + i) {
-        selectWord(env, entry.word);
-        return;
+    var rowH = 44;
+    scrollList(ctx, env, {
+      items: matches.length, y: y, h: h - y - PAD, rowH: rowH, stateKey: 'scroll',
+      renderItem: function(i, ix, iy, iw) {
+        var entry = matches[i];
+        var wid = 'word_' + i;
+        var pressed = env.input.pressed === wid;
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+        ctx.setFont(FONT.body);
+        var em1 = ctx.measureText(entry.word);
+        ctx.fillText(entry.word, ix + GAP, iy + GAP);
+        ctx.setFont(FONT.small);
+        var desc = entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : '');
+        ctx.fillText(desc, ix + GAP, iy + GAP + em1.height + 2);
+        if (pressed) ctx.setColor('#000000');
+        env.hitZone(ix, iy, iw, rowH, wid);
+        ctx.setColor('#CCCCCC'); ctx.drawLine(ix, iy + rowH - 1, ix + iw, iy + rowH - 1); ctx.setColor('#000000');
       }
-      if (env.input.pressed === 'word_' + i) {
-        ctx.setColor('#000000');
-        ctx.fillRect(0, y, w, rowH);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.setColor('#000000');
-      }
-      ctx.setFont(FONT.body);
-      ctx.fillText(entry.word, PAD, y + GAP);
-      ctx.setFont(FONT.small);
-      ctx.fillText(entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : ''), PAD, y + GAP + em1.height + 2);
-      // Reset color
-      ctx.setColor('#000000');
-      y += rowH;
-      ctx.drawLine(PAD, y, w - PAD, y);
-    }
+    });
   },
 
   destroy(env) { env.cancelTimers(); }
