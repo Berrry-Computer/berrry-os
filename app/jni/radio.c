@@ -12,6 +12,7 @@
 static JavaVM* g_vm = NULL;
 static jobject g_player = NULL;      /* global ref to MediaPlayer */
 static int g_playing = 0;
+static float g_volume = 1.0f;
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void radio_init(struct android_app* app) {
@@ -117,6 +118,11 @@ static void* play_thread(void* arg) {
         (*env)->ExceptionClear(env);
         LOGE("start() failed");
     } else {
+        /* Apply current volume */
+        jmethodID setVol = (*env)->GetMethodID(env, mp_class, "setVolume", "(FF)V");
+        (*env)->CallVoidMethod(env, mp, setVol, (jfloat)g_volume, (jfloat)g_volume);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); }
+
         LOGI("Playing: %s", url);
         pthread_mutex_lock(&g_mutex);
         g_player = (*env)->NewGlobalRef(env, mp);
@@ -174,6 +180,29 @@ void radio_stop(void) {
 
 int radio_is_playing(void) {
     return g_playing;
+}
+
+void radio_set_volume(float vol) {
+    if (vol < 0.0f) vol = 0.0f;
+    if (vol > 1.0f) vol = 1.0f;
+    g_volume = vol;
+
+    pthread_mutex_lock(&g_mutex);
+    if (g_player && g_vm) {
+        JNIEnv* env;
+        (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+        jclass cls = (*env)->GetObjectClass(env, g_player);
+        jmethodID setVol = (*env)->GetMethodID(env, cls, "setVolume", "(FF)V");
+        (*env)->CallVoidMethod(env, g_player, setVol, (jfloat)vol, (jfloat)vol);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); }
+        (*env)->DeleteLocalRef(env, cls);
+        (*g_vm)->DetachCurrentThread(g_vm);
+    }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+float radio_get_volume(void) {
+    return g_volume;
 }
 
 void radio_destroy(void) {

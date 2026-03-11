@@ -1156,6 +1156,19 @@ static JSValueRef js_env_radio_playing(JSContextRef ctx, JSObjectRef function, J
     return JSValueMakeBoolean(ctx, radio_is_playing());
 }
 
+static JSValueRef js_env_radio_setVolume(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    float vol = (float)JSValueToNumber(ctx, args[0], exc);
+    radio_set_volume(vol);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_radio_getVolume(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeNumber(ctx, radio_get_volume());
+}
+
 /* ---- build the env object for a given widget ---- */
 static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSContextRef ctx = bridge->ctx;
@@ -1294,6 +1307,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, radio, "play", js_env_radio_play);
     register_func(ctx, radio, "stop", js_env_radio_stop);
     register_func(ctx, radio, "isPlaying", js_env_radio_playing);
+    register_func(ctx, radio, "setVolume", js_env_radio_setVolume);
+    register_func(ctx, radio, "getVolume", js_env_radio_getVolume);
     set_prop_value(ctx, env, "radio", radio);
 
     return env;
