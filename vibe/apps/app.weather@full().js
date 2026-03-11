@@ -208,15 +208,6 @@ function weatherDesc(code) {
   return 'Unknown';
 }
 
-function drawPageDots(ctx, cx, y, count, active) {
-  var dotR = 4, gap = 16, startX = cx - Math.floor((count - 1) * gap / 2);
-  for (var i = 0; i < count; i++) {
-    var dx = startX + i * gap;
-    if (i === active) { ctx.setColor('#000000'); ctx.fillCircle(dx, y, dotR); }
-    else { ctx.setColor('#000000'); ctx.fillCircle(dx, y, dotR); ctx.setColor('#FFFFFF'); ctx.fillCircle(dx, y, dotR - 2); }
-  }
-  ctx.setColor('#000000');
-}
 
 function ensureDefaults(env) {
   var s = env.state;
@@ -407,7 +398,9 @@ export default {
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
-      drawPageDots(ctx, Math.floor(W / 2), H - PAD - 6, s.cities.length, s.page);
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
+      if (env.input.hit === '_page_prev' && s.page > 0) { s.page--; return; }
+      if (env.input.hit === '_page_next' && s.page < s.cities.length - 1) { s.page++; return; }
       ctx.setFont(FONT.small);
       drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
       return;
@@ -492,8 +485,10 @@ export default {
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
     }
 
-    // Page dots + cities button
-    drawPageDots(ctx, Math.floor(W / 2), H - PAD - 6, s.cities.length, s.page);
+    // Page indicator + cities button
+    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
+    if (env.input.hit === '_page_prev' && s.page > 0) { s.page--; return; }
+    if (env.input.hit === '_page_next' && s.page < s.cities.length - 1) { s.page++; return; }
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
   },

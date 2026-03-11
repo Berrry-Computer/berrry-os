@@ -267,33 +267,86 @@ function pageList(ctx, env, opts) {
   }
   ctx.unclip();
 
+  // Handle page indicator hit zones
+  if (env.input.hit === '_page_prev') s[key] = Math.max(0, page - 1);
+  if (env.input.hit === '_page_next') s[key] = Math.min(totalPages - 1, page + 1);
+
   // Page indicator
   if (totalPages > 1) {
-    drawPageIndicator(ctx, page, totalPages, Math.floor(env.w / 2), areaY + areaH + GAP);
+    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH + GAP, env.w - margin * 2, 44);
   }
 
-  return { page: page, totalPages: totalPages, perPage: perPage };
+  return { page: s[key], totalPages: totalPages, perPage: perPage };
 }
 
-// ── drawPageIndicator: dots (≤6 pages) or "N / M" text (>6) ──
-function drawPageIndicator(ctx, page, total, cx, y) {
+// ── drawPageIndicator: < ○ ● ○ > with tappable left/right halves ──
+// env is optional — if provided, registers hitZones for prev/next
+function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   if (total <= 1) return;
+
+  var halfW = Math.floor(w / 2);
+  var prevPressed = env && env.input.pressed === '_page_prev';
+  var nextPressed = env && env.input.pressed === '_page_next';
+
+  // Press inversion for left half
+  if (prevPressed && page > 0) {
+    ctx.fillRect(x, y, halfW, h);
+    ctx.setColor('#FFFFFF');
+  }
+
+  // Press inversion for right half
+  if (nextPressed && page < total - 1) {
+    ctx.fillRect(x + halfW, y, w - halfW, h);
+    if (!prevPressed) ctx.setColor('#FFFFFF');
+  }
+
+  var arrowW = 24;
+  var centerW = w - arrowW * 2;
+  var midY = y + Math.floor(h / 2);
+
+  // Left arrow
+  ctx.setFont(FONT.body);
+  if (page > 0) {
+    var lm = ctx.measureText('<');
+    ctx.fillText('<', x + Math.floor((arrowW - lm.width) / 2), midY - Math.floor(lm.height / 2));
+  }
+
+  // Right arrow
+  if (page < total - 1) {
+    var rm = ctx.measureText('>');
+    ctx.fillText('>', x + w - arrowW + Math.floor((arrowW - rm.width) / 2), midY - Math.floor(rm.height / 2));
+  }
+
+  // Center: dots (≤6) or "N / M" text (>6)
+  var centerCx = x + arrowW + Math.floor(centerW / 2);
+
   if (total <= 6) {
     var dotR = 4;
     var dotGap = 8;
-    var totalW = total * dotR * 2 + (total - 1) * dotGap;
-    var dx = cx - Math.floor(totalW / 2);
+    var dotsW = total * dotR * 2 + (total - 1) * dotGap;
+    var dx = centerCx - Math.floor(dotsW / 2);
     for (var p = 0; p < total; p++) {
       var px = dx + p * (dotR * 2 + dotGap);
+      var dotCx = px + dotR;
       if (p === page) {
-        ctx.fillRect(px, y, dotR * 2, dotR * 2);
+        ctx.fillCircle(dotCx, midY, dotR);
       } else {
-        ctx.strokeRect(px, y, dotR * 2, dotR * 2);
+        ctx.drawCircle(dotCx, midY, dotR);
       }
     }
   } else {
+    ctx.setFont(FONT.small);
     var label = (page + 1) + ' / ' + total;
-    var m = ctx.measureText(label);
-    ctx.fillText(label, cx - Math.floor(m.width / 2), y);
+    var lm2 = ctx.measureText(label);
+    ctx.fillText(label, centerCx - Math.floor(lm2.width / 2), midY - Math.floor(lm2.height / 2));
+  }
+
+  // Restore color
+  if (prevPressed || nextPressed) ctx.setColor('#000000');
+
+  // Hit zones: left half = prev, right half = next
+  if (env) {
+    env.hitZone(x, y, halfW, h, '_page_prev');
+    env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }

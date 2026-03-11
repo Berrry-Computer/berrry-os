@@ -1000,6 +1000,18 @@ static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- filesystem helpers ---- */
+
+static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeBoolean(ctx, 0);
+    char path[512];
+    JSStringRef sref = JSValueToStringCopy(ctx, args[0], NULL);
+    JSStringGetUTF8CString(sref, path, sizeof(path));
+    JSStringRelease(sref);
+    return JSValueMakeBoolean(ctx, access(path, F_OK) == 0);
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -1160,6 +1172,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);
     register_func(ctx, env, "termScroll", js_env_termScroll);
+    register_func(ctx, env, "fileExists", js_env_fileExists);
 
     return env;
 }

@@ -132,7 +132,7 @@ export default {
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var iconGap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
-    var dotsH = 40;
+    var dotsH = 44 + GAP;
     var appsAreaH = H - y - dotsH;
 
     pageList(ctx, env, {

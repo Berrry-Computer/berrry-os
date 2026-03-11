@@ -85,10 +85,6 @@ export default {
     var demos = ['Maze', 'Life', 'Spirograph', 'Sketch', 'Tree', 'Lissajous', 'Sierpinski', 'Halftone', 'Moire'];
     var demoRenderers = [renderMaze, renderLife, renderSpirograph, renderSketch, renderTree, renderLissajous, renderSierpinski, renderHalftone, renderMoire];
 
-    // Tab / next_demo button cycles
-    if (env.input.key === 'Tab' || env.input.hit === 'next_demo') {
-      s.demo = ((s.demo || 0) + 1) % demos.length;
-    }
     // Direct digit jump
     var digit = env.input.text;
     if (digit >= '1' && digit <= '9' && parseInt(digit) <= demos.length) {
@@ -96,22 +92,20 @@ export default {
     }
 
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, demos[s.demo || 0]);
-    y += GAP;
 
-    // Bottom bar
-    var btnH = 44;
-    var navY = H - btnH - GAP;
-    var contentH = navY - y - GAP;
+    var indH = 44 + GAP;
+    var contentH = H - indH;
 
-    demoRenderers[s.demo || 0](ctx, env, s, PAD, y, W - PAD * 2, contentH);
-
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, navY - GAP, W - PAD * 2, RULE);
-    ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Next Demo [Tab]', Math.floor(W / 2) - 100, navY, 200, btnH, 'next_demo');
-
-    drawPageIndicator(ctx, s.demo || 0, demos.length, Math.floor(W / 2), navY + btnH + GAP);
+    pageList(ctx, env, {
+      items: demos.length, y: 0, h: contentH, rowH: contentH,
+      stateKey: 'demo', wrap: true,
+      renderItem: function(i, ix, iy, iw) {
+        var py = drawHeader(ctx, env, demos[i]);
+        py += GAP;
+        var demoH = contentH - py - GAP;
+        demoRenderers[i](ctx, env, s, PAD, py, W - PAD * 2, demoH);
+      }
+    });
   },
 
   destroy(env) {

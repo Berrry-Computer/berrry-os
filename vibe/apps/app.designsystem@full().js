@@ -27,36 +27,18 @@ export default {
 
     ctx.clear('#FFFFFF');
 
-    // Bottom nav area
-    var btnH = 44;
-    var btnW = 140;
-    var navY = H - btnH - GAP;
-    var contentH = navY - GAP * 2;
+    // pageList handles navigation, rendering, and indicator
+    var indH = 44 + GAP;
+    var contentH = H - indH;
 
-    // Use pageList for page navigation + rendering
-    var navH = btnH + GAP * 2;
     pageList(ctx, env, {
       items: pages.length, y: 0, h: contentH, rowH: contentH,
       renderItem: function(i, ix, iy, iw) {
-        // Each page gets full content area — draw header + content
         var py = drawHeader(ctx, env, pages[i]);
         py += GAP;
         renderers[i](ctx, env, py, W);
       }
     });
-
-    // Bottom nav bar with prev/next buttons
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, navY - GAP, W - PAD * 2, RULE);
-    ctx.setFont(FONT.body);
-    if (s.page > 0) {
-      drawButton(ctx, env, '< Prev', PAD, navY, btnW, btnH, 'prev');
-      if (env.input.hit === 'prev') s.page--;
-    }
-    if (s.page < pages.length - 1) {
-      drawButton(ctx, env, 'Next >', W - PAD - btnW, navY, btnW, btnH, 'next');
-      if (env.input.hit === 'next') s.page++;
-    }
   },
 
   destroy(env) {}
