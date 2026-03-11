@@ -16,7 +16,6 @@ export default {
     if (env.state.stations.length === 0) {
       fetchStations(env, '');
     }
-    // Sync volume to C side
     env.radio.setVolume(env.state.volume / 100);
   },
 
@@ -29,7 +28,7 @@ export default {
     if (handleBack(env)) return;
     var y = drawHeader(ctx, env, 'Radio');
 
-    // --- Input handling (non-editing mode) ---
+    // --- Input handling ---
     if (!s.editing) {
       var k = env.input.key;
       if (k === 's') { s.editing = true; }
@@ -55,34 +54,50 @@ export default {
     if (env.input.hit === 'btn_next') { skipStation(env, s, 1); }
     if (env.input.hit === 'btn_vol_down') { adjustVolume(env, s, -10); }
     if (env.input.hit === 'btn_vol_up') { adjustVolume(env, s, 10); }
+    if (env.input.hit === 'clear_search') { s.query = ''; }
 
     // --- Search bar ---
-    var fieldH = 32;
-    drawTextField(ctx, env, s.query, PAD, y, W - PAD * 2 - 80 - GAP, fieldH, 'search_field', {
+    var fieldH = 36;
+    var goW = 72;
+    var clearW = (s.query.length > 0 && !s.editing) ? 36 : 0;
+    var fieldW = W - PAD * 2 - goW - GAP - (clearW ? clearW + GAP : 0);
+
+    drawTextField(ctx, env, s.query, PAD, y, fieldW, fieldH, 'search_field', {
       focused: s.editing,
       placeholder: 'Search stations...'
     });
-    drawButton(ctx, env, 'Go', W - PAD - 80, y, 80, fieldH, 'search_btn');
-    y += fieldH + GAP;
+
+    var bx = PAD + fieldW + GAP;
+    if (clearW) {
+      drawButton(ctx, env, 'X', bx, y, clearW, fieldH, 'clear_search');
+      bx += clearW + GAP;
+    }
+    drawButton(ctx, env, 'Go', bx, y, goW, fieldH, 'search_btn');
+    y += fieldH + PAD;
 
     // --- Now Playing panel ---
-    var panelH = 0;
     if (s.current != null && s.stations[s.current]) {
       var st = s.stations[s.current];
+      var panelX = PAD;
+      var panelW = W - PAD * 2;
       var panelY = y;
-      panelH = 120;
+      var panelH = 164;
+      var px = panelX + PAD;
+      var pw = panelW - PAD * 2;
 
-      ctx.strokeRect(PAD, panelY, W - PAD * 2, panelH);
-      var px = PAD + GAP;
-      var pw = W - PAD * 2 - GAP * 2;
-      var py = panelY + GAP;
+      // 3px border
+      ctx.fillRect(panelX, panelY, panelW, 3);
+      ctx.fillRect(panelX, panelY + panelH - 3, panelW, 3);
+      ctx.fillRect(panelX, panelY, 3, panelH);
+      ctx.fillRect(panelX + panelW - 3, panelY, 3, panelH);
 
-      // Station name
+      var py = panelY + PAD;
+
+      // Station name — large
       ctx.setFont(FONT.title);
-      var icon = s.playing ? '>> ' : '|| ';
-      var nameStr = icon + truncateText(ctx, st.name, pw - ctx.measureText(icon).width);
+      var nameStr = truncateText(ctx, st.name, pw);
       ctx.fillText(nameStr, px, py);
-      py += 24;
+      py += 28;
 
       // Meta line
       ctx.setFont(FONT.small);
@@ -91,68 +106,76 @@ export default {
       if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
       if (st.codec) meta += (meta ? ' | ' : '') + st.codec;
       if (meta) ctx.fillText(truncateText(ctx, meta, pw), px, py);
-      py += 20;
+      py += 24;
 
-      // Transport controls:  [<<]  [ PLAY/STOP ]  [>>]
-      var btnW = 60;
-      var bigBtnW = 120;
-      var totalW = btnW * 2 + bigBtnW + GAP * 2;
-      var bx = PAD + Math.floor((W - PAD * 2 - totalW) / 2);
+      // Transport controls — big buttons
+      var btnH = 44;
+      var skipW = 72;
+      var playW = 140;
+      var totalW = skipW * 2 + playW + GAP * 2;
+      var tbx = panelX + Math.floor((panelW - totalW) / 2);
 
-      drawButton(ctx, env, '<<', bx, py, btnW, 28, 'btn_prev');
-      bx += btnW + GAP;
-      drawButton(ctx, env, s.playing ? '[ STOP ]' : '[ PLAY ]', bx, py, bigBtnW, 28, 'btn_play', { filled: s.playing });
-      bx += bigBtnW + GAP;
-      drawButton(ctx, env, '>>', bx, py, btnW, 28, 'btn_next');
-      py += 32;
+      drawButton(ctx, env, '<<', tbx, py, skipW, btnH, 'btn_prev');
+      tbx += skipW + GAP;
+      drawButton(ctx, env, s.playing ? 'STOP' : 'PLAY', tbx, py, playW, btnH, 'btn_play', { filled: s.playing });
+      tbx += playW + GAP;
+      drawButton(ctx, env, '>>', tbx, py, skipW, btnH, 'btn_next');
+      py += btnH + GAP + 4;
 
-      // Volume bar:  [-]  ████████░░░░  80%  [+]
-      var volBtnW = 36;
-      var volLabelW = 40;
-      var volBarX = PAD + volBtnW + GAP;
-      var volBarW = W - PAD * 2 - volBtnW * 2 - GAP * 2 - volLabelW - GAP;
-      var volY = py;
+      // Volume — segmented blocks
+      var volBtnS = 44;
+      var volLabelW = 44;
+      var volBarX = panelX + PAD + volBtnS + GAP;
+      var volBarW = panelW - PAD * 2 - volBtnS * 2 - GAP * 2 - volLabelW - GAP;
+      var volH = 24;
 
-      drawButton(ctx, env, '-', PAD, volY, volBtnW, 22, 'btn_vol_down');
+      drawButton(ctx, env, '-', panelX + PAD, py, volBtnS, volH, 'btn_vol_down');
 
-      // Volume bar background
-      ctx.strokeRect(volBarX, volY + 4, volBarW, 14);
-      // Filled portion
-      var fillW = Math.floor(volBarW * s.volume / 100);
-      if (fillW > 0) ctx.fillRect(volBarX + 1, volY + 5, fillW - 2, 12);
+      // 10 segmented blocks
+      var blocks = 10;
+      var blockGap = 3;
+      var blockW = Math.floor((volBarW - blockGap * (blocks - 1)) / blocks);
+      var filledBlocks = Math.round(s.volume / 10);
+
+      for (var bi = 0; bi < blocks; bi++) {
+        var bbx = volBarX + bi * (blockW + blockGap);
+        if (bi < filledBlocks) {
+          ctx.fillRect(bbx, py + 2, blockW, volH - 4);
+        } else {
+          ctx.strokeRect(bbx, py + 2, blockW, volH - 4);
+        }
+      }
 
       // Volume label
       ctx.setFont(FONT.small);
       var volStr = s.volume + '%';
-      ctx.fillText(volStr, volBarX + volBarW + GAP, volY + 2);
+      var vm = ctx.measureText(volStr);
+      ctx.fillText(volStr, volBarX + volBarW + GAP, py + Math.floor((volH - vm.height) / 2));
 
-      drawButton(ctx, env, '+', W - PAD - volBtnW, volY, volBtnW, 22, 'btn_vol_up');
+      drawButton(ctx, env, '+', panelX + panelW - PAD - volBtnS, py, volBtnS, volH, 'btn_vol_up');
 
       y += panelH + GAP;
     }
 
-    // --- Status line ---
+    // --- Status / loading ---
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     if (s.loading) {
-      ctx.fillText('Loading...', PAD, y);
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Loading stations...', y, W);
+      y += 22;
     } else if (s.error) {
       ctx.fillText('Error: ' + s.error, PAD, y);
+      y += 18;
     } else {
       ctx.fillText(s.stations.length + ' stations', PAD, y);
+      y += 18;
     }
-    // Keyboard hints
-    var hints = 'p:play  n/b:skip  +/-:vol  s:search';
-    ctx.setFont(FONT.label);
-    var hm = ctx.measureText(hints);
-    ctx.fillText(hints, W - PAD - hm.width, y);
-
-    y += 18;
     ctx.fillRect(PAD, y, W - PAD * 2, 1);
     y += 1 + GAP;
 
     // --- Station list ---
-    var rowH = 48;
+    var rowH = 56;
     var listH = H - y - PAD;
 
     scrollList(ctx, env, {
@@ -165,6 +188,7 @@ export default {
         var st = s.stations[i];
         var id = 'st_' + i;
         var isCurrent = s.current === i;
+        var isPlaying = isCurrent && s.playing;
 
         // Highlight current station
         if (isCurrent) {
@@ -172,11 +196,12 @@ export default {
           ctx.setColor('#FFFFFF');
         }
 
-        // Playing indicator + name
+        // Station name
         ctx.setFont(FONT.body);
-        var prefix = (isCurrent && s.playing) ? '>> ' : (isCurrent ? '|| ' : '   ');
-        var name = prefix + truncateText(ctx, st.name, w - GAP * 2 - ctx.measureText(prefix).width);
-        ctx.fillText(name, x + GAP, iy + 4);
+        var playIcon = isPlaying ? '>>  ' : '';
+        var maxNameW = w - GAP * 2 - (playIcon ? ctx.measureText(playIcon).width : 0);
+        var name = playIcon + truncateText(ctx, st.name, maxNameW);
+        ctx.fillText(name, x + GAP, iy + 8);
 
         // Tags / country
         ctx.setFont(FONT.small);
@@ -184,7 +209,7 @@ export default {
         if (st.country) meta += st.country;
         if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
         if (meta) {
-          ctx.fillText(truncateText(ctx, '   ' + meta, w - GAP * 2), x + GAP, iy + 24);
+          ctx.fillText(truncateText(ctx, meta, w - GAP * 2), x + GAP, iy + 30);
         }
 
         if (isCurrent) ctx.setColor('#000000');
@@ -197,7 +222,7 @@ export default {
         env.hitZone(x, iy, w, rowH, id);
 
         if (env.input.hit === id) {
-          if (s.current === i && s.playing) {
+          if (isCurrent && s.playing) {
             env.radio.stop();
             s.playing = false;
           } else {
