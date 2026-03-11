@@ -28,12 +28,10 @@ export default {
     init(env) {
         initState(env, {
             symMode: false,
-            started: false,
             lastEsc: 0,
         });
-
-        // Terminal gets started on first render, not in init
-        // (init also runs when loaded as icon)
+        // Runtime-only state — never trust persisted value
+        env.state.started = false;
     },
 
     render(ctx, env) {

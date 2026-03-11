@@ -1134,6 +1134,11 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     return bridge;
 }
 
+int jsc_has_widget(JSCBridge* bridge, const char* spec) {
+    if (!bridge || !spec) return 0;
+    return find_widget(bridge, spec) >= 0;
+}
+
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) {
     if (!bridge || !spec || !js_source) return -1;
     /* Skip if already loaded (return 1 = already existed) */
@@ -1344,6 +1349,15 @@ const char* jsc_nav_top(JSCBridge* bridge) {
 
 void jsc_nav_clear(JSCBridge* bridge) {
     if (bridge) bridge->nav_dirty = 0;
+}
+
+void jsc_nav_push(JSCBridge* bridge, const char* spec) {
+    if (!bridge || !spec || bridge->nav_depth >= 7) return;
+    strncpy(bridge->nav_stack[bridge->nav_depth], spec, 255);
+    bridge->nav_stack[bridge->nav_depth][255] = '\0';
+    bridge->nav_depth++;
+    bridge->nav_dirty = 1;
+    LOGI("Navigate push (C): %s (depth=%d)", spec, bridge->nav_depth);
 }
 
 int jsc_terminal_fd(JSCBridge* bridge) {

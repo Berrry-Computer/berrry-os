@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <android/input.h>
 #include <android/native_window.h>
+#include <jni.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,14 +106,16 @@ static void load_and_init_widgets(VibeApp* vibe) {
 }
 
 static void render_nav_widget(VibeApp* vibe, const char* spec) {
-    /* Load if not already loaded */
-    char* js = widget_load_js(spec);
-    if (js) {
-        if (jsc_load_widget(vibe->jsc, spec, js) == 0) {
-            jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
-            jsc_call_init(vibe->jsc, spec);
+    /* Load once — hot reload destroys the bridge so widget won't exist after reload */
+    if (!jsc_has_widget(vibe->jsc, spec)) {
+        char* js = widget_load_js(spec);
+        if (js) {
+            if (jsc_load_widget(vibe->jsc, spec, js) == 0) {
+                jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
+                jsc_call_init(vibe->jsc, spec);
+            }
+            free(js);
         }
-        free(js);
     }
     /* Always set full-screen rect for navigated widgets */
     jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
@@ -253,6 +256,27 @@ void android_main(struct android_app* app) {
     /* Load boot spec and widgets */
     if (load_boot_spec(v) == 0) {
         load_and_init_widgets(v);
+    }
+
+    /* Check intent for --es navigate "spec" */
+    {
+        JNIEnv* env;
+        (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+        jclass cls = (*env)->GetObjectClass(env, app->activity->clazz);
+        jmethodID getIntent = (*env)->GetMethodID(env, cls, "getIntent", "()Landroid/content/Intent;");
+        jobject intent = (*env)->CallObjectMethod(env, app->activity->clazz, getIntent);
+        jclass intentCls = (*env)->GetObjectClass(env, intent);
+        jmethodID getExtra = (*env)->GetMethodID(env, intentCls, "getStringExtra",
+            "(Ljava/lang/String;)Ljava/lang/String;");
+        jstring key = (*env)->NewStringUTF(env, "navigate");
+        jstring val = (jstring)(*env)->CallObjectMethod(env, intent, getExtra, key);
+        if (val) {
+            const char* spec = (*env)->GetStringUTFChars(env, val, NULL);
+            LOGI("Intent navigate: %s", spec);
+            jsc_nav_push(v->jsc, spec);
+            (*env)->ReleaseStringUTFChars(env, val, spec);
+        }
+        (*env)->DeleteLocalRef(env, key);
     }
 
     /* Clear to white (e-ink) */
