@@ -168,7 +168,7 @@ export default {
       }
 
       env.renderIcon(apps[i].spec, { x: iconX, y: cy, w: iconSize, h: iconSize });
-      if (appPressed) ctx.setColor('#000000');
+      ctx.setColor('#000000');
 
       ctx.setFont(FONT.small);
       var lm = ctx.measureText(apps[i].label);
