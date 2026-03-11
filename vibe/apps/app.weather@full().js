@@ -258,7 +258,7 @@ function renderList(ctx, env) {
   // Prefetch all cities
   for (var j = 0; j < s.cities.length; j++) fetchForCity(env, j);
 
-  var rowH = 56;
+  var rowH = 70;
   for (var i = 0; i < s.cities.length; i++) {
     var c = s.cities[i];
     var ry = y + i * rowH;
@@ -275,24 +275,24 @@ function renderList(ctx, env) {
     var pressed = env.input.pressed === rowId;
     if (pressed) { ctx.fillRect(PAD, ry, W - PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
 
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.title);
     var label = c.name;
     var lm = ctx.measureText(label);
     ctx.fillText(label, PAD + GAP, ry + Math.floor((rowH - lm.height) / 2));
 
     if (c.current) {
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.heading);
       var temp = c.current.temp + '\xB0';
       var tm = ctx.measureText(temp);
-      var tempX = W - PAD - GAP - tm.width - (c.isLocal ? 0 : 30);
+      var tempX = W - PAD - GAP - tm.width - (c.isLocal ? 0 : 40);
       ctx.fillText(temp, tempX, ry + Math.floor((rowH - tm.height) / 2));
     }
 
     if (pressed) ctx.setColor('#000000');
-    env.hitZone(PAD, ry, W - PAD * 2 - (c.isLocal ? 0 : 30), rowH, rowId);
+    env.hitZone(PAD, ry, W - PAD * 2 - (c.isLocal ? 0 : 40), rowH, rowId);
 
     if (!c.isLocal) {
-      ctx.setFont(FONT.small);
+      ctx.setFont(FONT.body);
       var xm = ctx.measureText('X');
       var xbx = W - PAD - GAP - xm.width;
       ctx.fillText('X', xbx, ry + Math.floor((rowH - xm.height) / 2));
@@ -304,8 +304,8 @@ function renderList(ctx, env) {
 
   // Add City button at bottom
   ctx.setFont(FONT.body);
-  var addY = y + s.cities.length * rowH + GAP;
-  drawButton(ctx, env, '+ Add City', Math.floor((W - 160) / 2), addY, 160, 44, 'add_btn');
+  var addY = y + s.cities.length * rowH + GAP * 2;
+  drawButton(ctx, env, '+ Add City', Math.floor((W - 180) / 2), addY, 180, 48, 'add_btn');
 }
 
 // --- Search view ---
@@ -415,12 +415,12 @@ export default {
     }
 
     // City name
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.section);
     centerText(ctx, c.name, y, W);
     y += ctx.measureText(c.name).height + GAP;
 
     // Weather icon
-    var iconSize = 90;
+    var iconSize = 150;
     drawWeatherIcon(ctx, Math.floor(W / 2), y + Math.floor(iconSize / 2), iconSize, c.current.code);
     y += iconSize + GAP;
 
@@ -443,11 +443,11 @@ export default {
     var dw = lm.width + GAP * 4 + rm.width;
     var dx = Math.floor((W - dw) / 2);
     ctx.fillText(left, dx, y); ctx.fillText(right, dx + lm.width + GAP * 4, y);
-    y += lm.height + GAP * 2;
+    y += lm.height + GAP;
 
     // Forecast header
     ctx.setColor('#888888');
-    ctx.fillRect(PAD, y, W - PAD * 2, 1); y += 1 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 1); y += 1 + GAP + 4;
     ctx.setColor('#000000');
     ctx.setFont(FONT.label);
     ctx.fillText('7-DAY FORECAST', PAD, y);
@@ -461,34 +461,41 @@ export default {
     }
     var tRange = gHi - gLo || 1;
 
-    ctx.setFont(FONT.small);
-    var rowM = ctx.measureText('Mg'), rowH = rowM.height + GAP + 4, siSz = rowH - 4;
+    // Dynamically size rows to fill remaining space
+    var btmRes = PAD + 30;
+    var availH = H - btmRes - y;
+    var numDays = Math.min(c.daily.length, 7);
+    var rowH = Math.floor(availH / numDays);
+    if (rowH < 28) rowH = 28;
+    if (rowH > 48) rowH = 48;
+    var siSz = rowH - 6;
+
+    ctx.setFont(FONT.body);
     var maxDW = 0;
     for (var i = 0; i < c.daily.length; i++) { var dw2 = ctx.measureText(c.daily[i].day).width; if (dw2 > maxDW) maxDW = dw2; }
     var tcW = ctx.measureText('00 / 00').width + GAP;
     var cD = PAD, cI = cD + maxDW + GAP, bX = cI + siSz + GAP, bE = W - PAD - tcW - GAP, bW = bE - bX;
-    var btmRes = PAD + 50;
 
-    for (var i = 0; i < c.daily.length; i++) {
+    for (var i = 0; i < numDays; i++) {
       var f = c.daily[i], ry = y + i * rowH;
       if (ry + rowH > H - btmRes) break;
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.setFont(FONT.body); ctx.setColor('#000000');
       var dm = ctx.measureText(f.day);
       ctx.fillText(f.day, cD, ry + Math.floor((rowH - dm.height) / 2));
-      drawSmallIcon(ctx, cI, ry + 2, siSz, f.code);
+      drawSmallIcon(ctx, cI, ry + 3, siSz, f.code);
       ctx.setColor('#CCCCCC'); ctx.fillRect(bX, ry + Math.floor(rowH / 2), bW, 2);
       ctx.setColor('#000000');
       var lF = (f.lo - gLo) / tRange, hF = (f.hi - gLo) / tRange;
       var lX = bX + Math.floor(bW * lF), hX = bX + Math.floor(bW * hF);
-      ctx.fillRect(lX, ry + Math.floor(rowH / 2) - 2, Math.max(hX - lX, 5), 5);
-      ctx.setFont(FONT.small);
+      ctx.fillRect(lX, ry + Math.floor(rowH / 2) - 3, Math.max(hX - lX, 6), 6);
+      ctx.setFont(FONT.body);
       var tl = f.lo + ' / ' + f.hi, tlm = ctx.measureText(tl);
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
     }
 
     // Page dots + cities button
     drawPageDots(ctx, Math.floor(W / 2), H - PAD - 6, s.cities.length, s.page);
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
   },
 
