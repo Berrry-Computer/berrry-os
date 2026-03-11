@@ -40,6 +40,9 @@ typedef struct {
     char child_render_spec[256];
     int has_child_render;
     JSValueRef override_params;  /* params passed by parent via env.render() */
+    JSValueRef state;            /* in-memory state (GC-protected) */
+    int state_dirty;             /* needs flush to disk */
+    int64_t state_dirty_time;    /* when state became dirty (ms) */
 } WidgetData;
 
 struct JSCBridge {
@@ -986,8 +989,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_string(ctx, input_obj, "pressed", bridge->input->pressed);
     set_prop_value(ctx, env, "input", input_obj);
 
-    /* state - load persisted */
-    JSValueRef state_val = state_load(bridge, wd->id);
+    /* state - use in-memory state (loaded from disk once at widget load time) */
+    JSValueRef state_val = wd->state;
     if (!state_val || JSValueIsNull(ctx, state_val) || JSValueIsUndefined(ctx, state_val)) {
         state_val = (JSValueRef)JSObjectMake(ctx, NULL, NULL);
     }
@@ -1188,6 +1191,17 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) 
     memset(wd, 0, sizeof(WidgetData));
     strncpy(wd->id, spec, 255);
     wd->widget_obj = widget_obj;
+
+    /* Load persisted state from disk (one-time) */
+    JSValueRef loaded_state = state_load(bridge, spec);
+    if (loaded_state && !JSValueIsNull(bridge->ctx, loaded_state) &&
+        !JSValueIsUndefined(bridge->ctx, loaded_state)) {
+        wd->state = loaded_state;
+    } else {
+        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
+    }
+    JSValueProtect(bridge->ctx, wd->state);
+
     bridge->widget_count++;
 
     LOGI("Loaded widget: %s (index %d)", spec, idx);
@@ -1230,10 +1244,21 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
         free(err);
     }
 
-    /* Persist state after init and render */
+    /* Capture state back into memory after init and render */
     if (strcmp(func_name, "render") == 0 || strcmp(func_name, "init") == 0) {
-        JSValueRef state_val = get_prop(bridge->ctx, env, "state");
-        state_save(bridge, wd, state_val);
+        JSValueRef new_state = get_prop(bridge->ctx, env, "state");
+        if (new_state && !JSValueIsUndefined(bridge->ctx, new_state) &&
+            !JSValueIsNull(bridge->ctx, new_state)) {
+            /* Unprotect old state */
+            if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
+            wd->state = new_state;
+            JSValueProtect(bridge->ctx, wd->state);
+            /* Mark dirty for debounced flush */
+            if (!wd->state_dirty) {
+                wd->state_dirty = 1;
+                wd->state_dirty_time = now_ms();
+            }
+        }
     }
 
     bridge->active_widget = -1;
@@ -1333,9 +1358,37 @@ int jsc_terminal_read(JSCBridge* bridge) {
     return 0;
 }
 
+int jsc_flush_state(JSCBridge* bridge) {
+    if (!bridge) return 0;
+    int64_t t = now_ms();
+    int flushed = 0;
+    for (int i = 0; i < bridge->widget_count; i++) {
+        WidgetData* wd = &bridge->widgets[i];
+        if (wd->state_dirty && (t - wd->state_dirty_time >= 2000)) {
+            state_save(bridge, wd, wd->state);
+            wd->state_dirty = 0;
+            flushed++;
+        }
+    }
+    return flushed;
+}
+
+static void flush_all_state(JSCBridge* bridge) {
+    for (int i = 0; i < bridge->widget_count; i++) {
+        WidgetData* wd = &bridge->widgets[i];
+        if (wd->state_dirty) {
+            state_save(bridge, wd, wd->state);
+            wd->state_dirty = 0;
+        }
+    }
+}
+
 void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;
+
+    /* Flush all dirty state to disk before destroying */
+    flush_all_state(bridge);
 
     if (bridge->terminal) {
         terminal_destroy(bridge->terminal);
@@ -1344,6 +1397,9 @@ void jsc_destroy(JSCBridge* bridge) {
     }
 
     for (int i = 0; i < bridge->widget_count; i++) {
+        if (bridge->widgets[i].state) {
+            JSValueUnprotect(bridge->ctx, bridge->widgets[i].state);
+        }
         if (bridge->widgets[i].widget_obj) {
             JSValueUnprotect(bridge->ctx, bridge->widgets[i].widget_obj);
         }
