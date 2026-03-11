@@ -15,16 +15,20 @@ var NAV_MAP = {
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
-var TERM_FONT = 14;
-
 function drawTermLines(ctx, env, x, y, w, h) {
     var screen = env.termGetLines();
     if (!screen) return;
 
-    ctx.setFont(TERM_FONT, 'mono');
-    var cm = ctx.measureText('M');
-    var cellW = cm.width;
-    var cellH = cm.height + 4;
+    // Find font size that fits screen.cols in available width
+    var fontSize = 16;
+    ctx.setFont(fontSize, 'mono');
+    var cellW = ctx.measureText('M').width;
+    while (cellW * screen.cols > w && fontSize > 8) {
+        fontSize--;
+        ctx.setFont(fontSize, 'mono');
+        cellW = ctx.measureText('M').width;
+    }
+    var cellH = ctx.measureText('M').height + 4;
     var visibleRows = Math.floor(h / cellH);
     var visibleCols = Math.floor(w / cellW);
     var rows = Math.min(screen.rows, visibleRows);
