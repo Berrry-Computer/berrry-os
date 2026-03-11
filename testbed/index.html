@@ -69,6 +69,7 @@ let widgetState = {};
 let timers = [];
 let hitZones = [];
 let widgetParams = {};
+const iconCache = {}; // spec -> render function
 let pendingInput = { key: null, keyCode: 0, text: null,
   touch: { x: 0, y: 0, type: null, active: false },
   swipe: { dir: null, active: false },
@@ -201,11 +202,18 @@ function makeEnv(w, h) {
       write(f, d) { localStorage.setItem('vibe_fs_' + f, d); return true; }
     },
     fileExists(p) { return false; },
-    http(url, opts, cb) {
+    http(url, optsOrCb, maybeCb) {
+      var opts = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
+      var cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
       console.log('[http]', url, opts);
       fetch(url, { method: opts.method || 'GET', headers: parseHeaders(opts.headers), body: opts.body })
-        .then(r => r.text()).then(t => { cb(t); render(); })
-        .catch(e => { cb(null); render(); });
+        .then(r => r.text().then(t => {
+          var json = null;
+          try { json = JSON.parse(t); } catch(e) {}
+          cb({ status: r.status, body: t, json: json, error: null });
+          render();
+        }))
+        .catch(e => { cb({ status: 0, body: null, json: null, error: e.message }); render(); });
     }
   };
 }
