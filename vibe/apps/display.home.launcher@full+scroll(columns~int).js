@@ -1,3 +1,6 @@
+var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export default {
   name: 'display.home.launcher',
   params: { columns: 4 },
@@ -34,7 +37,6 @@ export default {
       { spec: 'app.designsystem@full()', label: 'Design' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
     ];
-    env.timer(60000);
   },
 
   render(ctx, env) {
@@ -67,9 +69,7 @@ export default {
 
     // Date + battery
     var now = env.system ? env.system.time : new Date();
-    var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
+    var dateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
     ctx.setFont(FONT.small);
     ctx.fillText(dateStr, PAD, y);
     if (env.battery != null) {
@@ -197,6 +197,9 @@ export default {
       }
     }
 
+    // Re-arm timer synced to top of next minute
+    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+    env.timer(Math.max(1000, msToNextMin));
   },
 
   destroy(env) {

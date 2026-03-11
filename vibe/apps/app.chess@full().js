@@ -764,9 +764,13 @@ export default {
 
     if (s.gameOver) return;
 
-    // AI turn (black)
+    // AI turn (black) — defer so "thinking" message renders first
     if (!s.whiteTurn && !s.gameOver) {
-      s.thinking = true;
+      if (!s.thinking) {
+        s.thinking = true;
+        env.timer(50);
+        return;
+      }
       var aiMv = bestMove(s.board, false, s.epSq, s.castleRights);
       s.thinking = false;
       if (aiMv) {
