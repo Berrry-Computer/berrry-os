@@ -68,6 +68,7 @@ let currentWidget = null;
 let widgetState = {};
 let timers = [];
 let hitZones = [];
+let widgetParams = {};
 let pendingInput = { key: null, keyCode: 0, text: null,
   touch: { x: 0, y: 0, type: null, active: false },
   swipe: { dir: null, active: false },
@@ -162,7 +163,7 @@ function makeEnv(w, h) {
   return {
     x: 0, y: 0, w, h,
     state: widgetState,
-    params: {},
+    params: widgetParams || {},
     input: { ...pendingInput },
     system: { time: new Date(), battery: 85 },
     navigate(spec) { console.log('[navigate]', spec); loadWidgetBySpec(spec); },
@@ -232,6 +233,8 @@ async function loadWidget(filename) {
   const mod = await import('../vibe/apps/' + encodeURIComponent(filename));
   currentWidget = mod.default;
   widgetState = {};
+  // Populate params from widget defaults (like the real bridge does)
+  widgetParams = (currentWidget && currentWidget.params) ? Object.assign({}, currentWidget.params) : {};
 
   // Load persisted state
   const saved = localStorage.getItem('vibe_state_' + filename);
