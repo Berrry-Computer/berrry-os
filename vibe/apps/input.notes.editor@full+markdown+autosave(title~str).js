@@ -162,7 +162,7 @@ export default {
     }
 
     ctx.unclip();
-    env.timer(500);
+    env.timer(500 - (Date.now() % 500) + 10);
   },
 
   _renderEdit: function(ctx, env) {
@@ -523,7 +523,7 @@ export default {
     }
 
     ctx.unclip();
-    env.timer(500);
+    env.timer(500 - (Date.now() % 500) + 10);
   },
 
   // Word-wrap a single line into visual sub-lines

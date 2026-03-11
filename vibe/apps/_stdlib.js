@@ -99,7 +99,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
       var cursorX = x + GAP + ctx.measureText(display).width + 1;
       ctx.fillRect(cursorX, textY, 2, tm.height);
     }
-    env.timer(500);
+    env.timer(500 - (Date.now() % 500) + 10);
   }
 
   if (pressed) ctx.setColor('#000000');
