@@ -42,6 +42,65 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
 
+**Icons:** Each app can have an icon file named `{spec}.icon.js` (e.g. `app.weather@full().icon.js`). It exports a single render function: `export default function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
+
+**Navigation:** `env.navigate(spec)` pushes a widget spec onto the nav stack (max depth 8). `env.back()` pops. The main loop detects nav changes and re-renders the top-of-stack widget.
+
+**App registration:** The home launcher (`display.home.launcher@full+scroll`) has a hardcoded `s.apps` array of `{spec, label}` entries. Tapping a tile calls `env.navigate(spec)`. To add an app to the home screen, add an entry to this array.
+
+## Drawing Context (`ctx`) API
+
+**Color & alpha:**
+- `ctx.clear(hexColor)` — fill widget area with color
+- `ctx.setColor('#RRGGBB')` — set draw color
+- `ctx.setAlpha(0.0–1.0)` — set opacity
+
+**Shapes:**
+- `ctx.fillRect(x, y, w, h)` — filled rectangle
+- `ctx.strokeRect(x, y, w, h)` — 1px outline rectangle
+- `ctx.drawLine(x1, y1, x2, y2)` — line
+- `ctx.fillCircle(cx, cy, r)` — filled circle
+- `ctx.drawCircle(cx, cy, r)` — circle outline
+
+**Text:**
+- `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font
+- `ctx.fillText(text, x, y)` — draw text
+- `ctx.measureText(text)` → `{width, height}` — measure without drawing
+
+**Clipping:**
+- `ctx.clip(x, y, w, h)` — enable clip rect
+- `ctx.unclip()` — disable clipping
+
+All coordinates are widget-local; the bridge applies offsets automatically.
+
+## Widget Environment (`env`) API
+
+**Timers:** `env.timer(ms)` — recurring render interval. `env.timeout(ms)` — one-shot. `env.cancelTimers()` — stop both.
+
+**Navigation:** `env.navigate(spec)` — push widget. `env.back()` — pop. Max depth 8.
+
+**Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
+
+**Composition:** `env.render(spec, {x, y, w, h, params})` — render child widget inline. `env.renderIcon(spec, {x, y, w, h})` — render cached icon.
+
+**HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
+
+**Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fileExists(absolutePath)` → bool.
+
+**Haptics:** `env.vibrate(ms)` — single pulse. `env.vibrate([wait, vibe, wait, vibe, ...])` — pattern (max 64 elements).
+
+**Radio:** `env.radio.play(url)` — stream audio. `env.radio.stop()`. `env.radio.isPlaying()` → bool.
+
+**Terminal:** `env.termStart(shell)` — launch PTY shell (60×38, 500-line scrollback). `env.termWrite(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termRender()` — draw terminal. `env.termAlive()` → bool. `env.termKill()`. `env.termScroll(lines)`.
+
+**System:** `env.system.time` — JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.
+
+**Input object (`env.input`):**
+- `key` — key name (`"a"`, `"Enter"`, `"Backspace"`), `text` — resolved character (respects Alt)
+- `hit` — tapped hitZone id, `pressed` — held hitZone id
+- `touch.x/y/type/active` — raw touch data
+- `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
+
 ## Standard Library (`_stdlib.js`)
 
 `vibe/apps/_stdlib.js` is auto-loaded by the JSC bridge at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
@@ -57,9 +116,22 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Utilities:**
 - `initState(env, defaults)` — bulk state initialization (sets keys only if null)
-- `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`
+- `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
+- `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
+- `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset
+- `scrollList(ctx, env, opts)` — scrollable list with swipe/arrow keys. Options: `{items, y, h, rowH, renderItem(i,x,y,w), stateKey}`
+- `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`
+- `drawTextField(ctx, env, text, x, y, w, h, id, opts)` — text input field with cursor. Options: `{focused, placeholder}`
 
 **Note:** `_stdlib.js` is evaluated during `jsc_init`, not via hot reload. App restart required for stdlib changes.
+
+## Audio / Radio
+
+`radio.c` provides internet radio streaming via Java `MediaPlayer` called through JNI (same pattern as `net.c`). `radio_play(url)` spawns a worker thread that creates a MediaPlayer, sets the stream URL, calls `prepare()` (blocking), then `start()`. `radio_stop()` stops and releases the player.
+
+**JSC bridge:** `env.radio.play(url)`, `env.radio.stop()`, `env.radio.isPlaying()` — available to all widgets.
+
+**Radio widget** (`input.radio@full.js`) uses the Radio Browser API (`de1.api.radio-browser.info`) via `env.http()` to search/browse stations, then passes stream URLs to `env.radio.play()`.
 
 ## Key Implementation Details
 

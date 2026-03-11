@@ -17,6 +17,7 @@
 #include "jsc_bridge.h"
 #include "haptics.h"
 #include "net.h"
+#include "radio.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -233,6 +234,7 @@ void android_main(struct android_app* app) {
     /* Init haptics and networking */
     haptics_init(app);
     net_init(app);
+    radio_init(app);
 
     /* Init font */
     if (font_init(&v->font, NULL) != 0) {
@@ -360,6 +362,7 @@ void android_main(struct android_app* app) {
     jsc_destroy(v->jsc);
     hotreload_destroy(&v->hotreload);
     net_destroy();
+    radio_destroy();
     haptics_destroy();
     font_destroy(&v->font);
     free(v);

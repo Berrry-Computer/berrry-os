@@ -17,6 +17,7 @@ export default {
       { spec: 'app.contacts@full()', label: 'Contacts' },
       { spec: 'app.weather@full()', label: 'Weather' },
       { spec: 'app.music@full()', label: 'Music' },
+      { spec: 'input.radio@full()', label: 'Radio' },
       { spec: 'app.reader@full()', label: 'Reader' },
       { spec: 'app.dictionary@full()', label: 'Dict' },
       { spec: 'app.habits@full()', label: 'Habits' },
