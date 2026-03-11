@@ -52,6 +52,8 @@ struct JSCBridge {
 
     FrameBuffer* fb;
     FontRenderer* font;
+    FontRenderer term_font;      /* monospace font for terminal */
+    int term_font_loaded;
     InputState* input;
     InputManager* input_mgr;
 
@@ -969,7 +971,8 @@ static JSValueRef js_env_termRender(JSContextRef ctx, JSObjectRef function, JSOb
     terminal_read(b->terminal);
 
     /* Render to framebuffer at current widget's draw offset */
-    terminal_render(b->terminal, b->fb, b->font, b->draw_offset_x, b->draw_offset_y);
+    FontRenderer* tfont = b->term_font_loaded ? &b->term_font : b->font;
+    terminal_render(b->terminal, b->fb, tfont, b->draw_offset_x, b->draw_offset_y);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1186,6 +1189,21 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->fb = fb;
     bridge->font = font;
     bridge->input = input;
+
+    /* Load monospace font for terminal */
+    static const char* mono_paths[] = {
+        "/sdcard/vibe/fonts/mono.ttf",
+        "/system/fonts/DroidSansMono.ttf",
+        "/system/fonts/CutiveMono.ttf",
+        NULL
+    };
+    for (int i = 0; mono_paths[i]; i++) {
+        if (font_init(&bridge->term_font, mono_paths[i]) == 0) {
+            bridge->term_font_loaded = 1;
+            LOGI("Terminal font: %s", mono_paths[i]);
+            break;
+        }
+    }
     bridge->input_mgr = input_mgr;
     bridge->current_color = 0xFFFFFFFF;
     bridge->current_alpha = 1.0f;

@@ -5,9 +5,9 @@
 #include "font.h"
 #include <stdint.h>
 
-#define TERM_COLS 75
+#define TERM_COLS 60
 #define TERM_ROWS 38
-#define TERM_CELL_W 8
+#define TERM_CELL_W 10
 #define TERM_CELL_H 20
 #define TERM_FONT_SIZE 16
 #define TERM_SCROLLBACK 500

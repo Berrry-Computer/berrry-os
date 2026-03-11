@@ -679,7 +679,7 @@ void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox
             char ch = row[c].ch;
             if (ch > 32 && ch < 127) {
                 char str[2] = { ch, 0 };
-                font_render_text(font, fb, str, px, py + TERM_CELL_H - 4, cell_fg, 1.0f);
+                font_render_text(font, fb, str, px, py, cell_fg, 1.0f);
             }
 
             row[c].dirty = 0;

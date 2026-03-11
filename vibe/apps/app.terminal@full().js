@@ -18,42 +18,41 @@ var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
 
 function drawSetupScreen(ctx, env) {
     var key = env.input.key;
-    ctx.clear('#ffffff');
-    ctx.setColor('#000000');
+    if (handleBack(env)) return;
 
-    // Title
-    ctx.setFont(FONT.title);
-    centerText(ctx, 'Terminal Setup', 80, env.w);
+    var y = drawHeader(ctx, env, 'Terminal Setup');
+    var W = env.w;
+    var bw = W - PAD * 2;
 
+    y += GAP;
     ctx.setFont(FONT.body);
-    centerText(ctx, 'Shell environment not found.', 140, env.w);
-    centerText(ctx, 'Download ~80MB of tools:', 170, env.w);
-    centerText(ctx, 'bash, git, node, claude-code', 200, env.w);
-
-    // Option 1: SD card (pre-loaded via adb push)
-    var y = 280;
-    drawButton(ctx, env, '1. Install from SD card', PAD, y, env.w - PAD * 2, 50, 'btn_sd');
+    centerText(ctx, 'Shell environment not found.', y, W); y += 28;
+    centerText(ctx, 'Install ~80MB of tools:', y, W); y += 28;
     ctx.setFont(FONT.small);
-    centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/vibe/', y + 68, env.w);
+    centerText(ctx, 'bash, git, node, claude-code', y, W); y += 40;
 
-    // Option 2: Fallback to system shell
-    y = 420;
-    drawButton(ctx, env, '2. Use basic shell (/system/bin/sh)', PAD, y, env.w - PAD * 2, 50, 'btn_sh');
+    // Option 1: SD card
+    drawButton(ctx, env, '1. Install from SD card', PAD, y, bw, 50, 'btn_sd');
+    y += 58;
     ctx.setFont(FONT.small);
-    centerText(ctx, 'No git, node, or claude — just toybox', y + 68, env.w);
+    centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/vibe/', y, W);
+    y += 40;
 
-    // Handle button presses
-    if (env.input.hit === 'btn_sd') {
+    // Option 2: Basic shell
+    drawButton(ctx, env, '2. Use basic shell (sh)', PAD, y, bw, 50, 'btn_sh');
+    y += 58;
+    ctx.setFont(FONT.small);
+    centerText(ctx, 'No git, node, or claude', y, W);
+
+    // Handle input
+    if (env.input.hit === 'btn_sd' || key === '1') {
         env.state.setupMode = 'extracting';
         return;
     }
-    if (env.input.hit === 'btn_sh') {
+    if (env.input.hit === 'btn_sh' || key === '2') {
         env.state.setupMode = 'skip';
         return;
     }
-    // Keyboard shortcuts
-    if (key === '1') { env.state.setupMode = 'extracting'; return; }
-    if (key === '2') { env.state.setupMode = 'skip'; return; }
 }
 
 function drawExtractingScreen(ctx, env) {
@@ -109,6 +108,7 @@ export default {
         // Runtime-only state — never trust persisted value
         env.state.started = false;
         env.state.extractStarted = false;
+        env.state.setupMode = null;
     },
 
     render(ctx, env) {
