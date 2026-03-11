@@ -1,0 +1,690 @@
+#include "terminal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <pty.h>
+#include <android/log.h>
+
+#define TAG "VibeTerm"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+/* ---- helpers ---- */
+
+static void clear_row(TermCell* row) {
+    for (int c = 0; c < TERM_COLS; c++) {
+        row[c].ch = ' ';
+        row[c].attr = 0;
+        row[c].dirty = 1;
+    }
+}
+
+static void clear_screen(Terminal* term) {
+    for (int r = 0; r < TERM_ROWS; r++) {
+        clear_row(term->cells[r]);
+    }
+    term->full_dirty = 1;
+}
+
+static void scroll_region_up(Terminal* term, int top, int bottom, int count) {
+    /* Push lines into scrollback if scrolling the whole screen from top */
+    if (top == term->scroll_top && top == 0 && !term->using_alt_screen) {
+        int to_save = count < (bottom - top + 1) ? count : (bottom - top + 1);
+        for (int i = 0; i < to_save; i++) {
+            int sb_idx = term->scrollback_count % TERM_SCROLLBACK;
+            memcpy(term->scrollback[sb_idx], term->cells[top + i], sizeof(TermCell) * TERM_COLS);
+            term->scrollback_count++;
+        }
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (top + count <= bottom) {
+            for (int r = top; r <= bottom - count; r++) {
+                memcpy(term->cells[r], term->cells[r + count], sizeof(TermCell) * TERM_COLS);
+                for (int c = 0; c < TERM_COLS; c++) term->cells[r][c].dirty = 1;
+            }
+        }
+        /* Clear the bottom lines */
+    }
+    for (int r = bottom - count + 1; r <= bottom; r++) {
+        if (r >= 0 && r < TERM_ROWS) clear_row(term->cells[r]);
+    }
+    term->full_dirty = 1;
+}
+
+static void scroll_region_down(Terminal* term, int top, int bottom, int count) {
+    for (int r = bottom; r >= top + count; r--) {
+        memcpy(term->cells[r], term->cells[r - count], sizeof(TermCell) * TERM_COLS);
+        for (int c = 0; c < TERM_COLS; c++) term->cells[r][c].dirty = 1;
+    }
+    for (int r = top; r < top + count && r <= bottom; r++) {
+        clear_row(term->cells[r]);
+    }
+    term->full_dirty = 1;
+}
+
+static void put_char(Terminal* term, char ch) {
+    if (term->cursor_col >= TERM_COLS) {
+        if (term->auto_wrap) {
+            term->cursor_col = 0;
+            term->cursor_row++;
+            if (term->cursor_row > term->scroll_bottom) {
+                term->cursor_row = term->scroll_bottom;
+                scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);
+            }
+        } else {
+            term->cursor_col = TERM_COLS - 1;
+        }
+    }
+
+    int r = term->cursor_row;
+    int c = term->cursor_col;
+    if (r >= 0 && r < TERM_ROWS && c >= 0 && c < TERM_COLS) {
+        term->cells[r][c].ch = ch;
+        term->cells[r][c].attr = 0;
+        term->cells[r][c].dirty = 1;
+    }
+    term->cursor_col++;
+}
+
+/* ---- CSI sequence handling ---- */
+
+static void parse_csi_params(const char* buf, int len, int* params, int* nparam) {
+    *nparam = 0;
+    int val = 0;
+    int has_val = 0;
+    for (int i = 0; i < len; i++) {
+        if (buf[i] >= '0' && buf[i] <= '9') {
+            val = val * 10 + (buf[i] - '0');
+            has_val = 1;
+        } else if (buf[i] == ';') {
+            params[(*nparam)++] = has_val ? val : 0;
+            val = 0;
+            has_val = 0;
+            if (*nparam >= 16) break;
+        }
+    }
+    if (has_val || *nparam > 0) {
+        params[(*nparam)++] = val;
+    }
+}
+
+static void handle_csi(Terminal* term, char final_ch) {
+    int params[16] = {0};
+    int nparam = 0;
+
+    /* Check for '?' prefix (DEC private mode) */
+    int dec_private = 0;
+    char* buf = term->csi_buf;
+    int len = term->csi_len;
+    if (len > 0 && buf[0] == '?') {
+        dec_private = 1;
+        buf++;
+        len--;
+    }
+
+    parse_csi_params(buf, len, params, &nparam);
+
+    int n = (nparam > 0 && params[0] > 0) ? params[0] : 1;
+    int m = (nparam > 1 && params[1] > 0) ? params[1] : 1;
+
+    if (dec_private) {
+        /* DEC private modes */
+        switch (final_ch) {
+            case 'h': /* DECSET */
+                for (int i = 0; i < nparam; i++) {
+                    switch (params[i]) {
+                        case 1: break; /* DECCKM — cursor key mode (TODO) */
+                        case 7: term->auto_wrap = 1; break;
+                        case 25: term->cursor_visible = 1; break;
+                        case 1049: /* Alt screen + save cursor */
+                        case 47:
+                        case 1047:
+                            if (!term->using_alt_screen) {
+                                term->alt_cursor_row = term->cursor_row;
+                                term->alt_cursor_col = term->cursor_col;
+                                memcpy(term->alt_cells, term->cells, sizeof(term->cells));
+                                clear_screen(term);
+                                term->using_alt_screen = 1;
+                            }
+                            break;
+                    }
+                }
+                break;
+            case 'l': /* DECRST */
+                for (int i = 0; i < nparam; i++) {
+                    switch (params[i]) {
+                        case 7: term->auto_wrap = 0; break;
+                        case 25: term->cursor_visible = 0; break;
+                        case 1049:
+                        case 47:
+                        case 1047:
+                            if (term->using_alt_screen) {
+                                memcpy(term->cells, term->alt_cells, sizeof(term->cells));
+                                term->cursor_row = term->alt_cursor_row;
+                                term->cursor_col = term->alt_cursor_col;
+                                term->using_alt_screen = 0;
+                                term->full_dirty = 1;
+                            }
+                            break;
+                    }
+                }
+                break;
+        }
+        return;
+    }
+
+    switch (final_ch) {
+        case 'A': /* CUU — cursor up */
+            term->cursor_row -= n;
+            if (term->cursor_row < term->scroll_top) term->cursor_row = term->scroll_top;
+            break;
+        case 'B': /* CUD — cursor down */
+            term->cursor_row += n;
+            if (term->cursor_row > term->scroll_bottom) term->cursor_row = term->scroll_bottom;
+            break;
+        case 'C': /* CUF — cursor forward */
+            term->cursor_col += n;
+            if (term->cursor_col >= TERM_COLS) term->cursor_col = TERM_COLS - 1;
+            break;
+        case 'D': /* CUB — cursor backward */
+            term->cursor_col -= n;
+            if (term->cursor_col < 0) term->cursor_col = 0;
+            break;
+        case 'E': /* CNL — cursor next line */
+            term->cursor_row += n;
+            if (term->cursor_row > term->scroll_bottom) term->cursor_row = term->scroll_bottom;
+            term->cursor_col = 0;
+            break;
+        case 'F': /* CPL — cursor previous line */
+            term->cursor_row -= n;
+            if (term->cursor_row < term->scroll_top) term->cursor_row = term->scroll_top;
+            term->cursor_col = 0;
+            break;
+        case 'G': /* CHA — cursor horizontal absolute */
+            term->cursor_col = n - 1;
+            if (term->cursor_col < 0) term->cursor_col = 0;
+            if (term->cursor_col >= TERM_COLS) term->cursor_col = TERM_COLS - 1;
+            break;
+        case 'H': /* CUP — cursor position */
+        case 'f':
+            term->cursor_row = (nparam > 0 ? params[0] : 1) - 1;
+            term->cursor_col = (nparam > 1 ? params[1] : 1) - 1;
+            if (term->cursor_row < 0) term->cursor_row = 0;
+            if (term->cursor_row >= TERM_ROWS) term->cursor_row = TERM_ROWS - 1;
+            if (term->cursor_col < 0) term->cursor_col = 0;
+            if (term->cursor_col >= TERM_COLS) term->cursor_col = TERM_COLS - 1;
+            break;
+        case 'J': /* ED — erase in display */
+            switch (nparam > 0 ? params[0] : 0) {
+                case 0: /* cursor to end */
+                    for (int c = term->cursor_col; c < TERM_COLS; c++) {
+                        term->cells[term->cursor_row][c].ch = ' ';
+                        term->cells[term->cursor_row][c].dirty = 1;
+                    }
+                    for (int r = term->cursor_row + 1; r < TERM_ROWS; r++) clear_row(term->cells[r]);
+                    break;
+                case 1: /* start to cursor */
+                    for (int r = 0; r < term->cursor_row; r++) clear_row(term->cells[r]);
+                    for (int c = 0; c <= term->cursor_col && c < TERM_COLS; c++) {
+                        term->cells[term->cursor_row][c].ch = ' ';
+                        term->cells[term->cursor_row][c].dirty = 1;
+                    }
+                    break;
+                case 2: /* whole screen */
+                case 3:
+                    clear_screen(term);
+                    break;
+            }
+            term->full_dirty = 1;
+            break;
+        case 'K': /* EL — erase in line */
+            switch (nparam > 0 ? params[0] : 0) {
+                case 0: /* cursor to end of line */
+                    for (int c = term->cursor_col; c < TERM_COLS; c++) {
+                        term->cells[term->cursor_row][c].ch = ' ';
+                        term->cells[term->cursor_row][c].dirty = 1;
+                    }
+                    break;
+                case 1: /* start to cursor */
+                    for (int c = 0; c <= term->cursor_col && c < TERM_COLS; c++) {
+                        term->cells[term->cursor_row][c].ch = ' ';
+                        term->cells[term->cursor_row][c].dirty = 1;
+                    }
+                    break;
+                case 2: /* whole line */
+                    clear_row(term->cells[term->cursor_row]);
+                    break;
+            }
+            break;
+        case 'L': /* IL — insert lines */
+            scroll_region_down(term, term->cursor_row, term->scroll_bottom, n);
+            break;
+        case 'M': /* DL — delete lines */
+            scroll_region_up(term, term->cursor_row, term->scroll_bottom, n);
+            break;
+        case 'P': /* DCH — delete characters */
+            for (int c = term->cursor_col; c < TERM_COLS - n; c++) {
+                term->cells[term->cursor_row][c] = term->cells[term->cursor_row][c + n];
+                term->cells[term->cursor_row][c].dirty = 1;
+            }
+            for (int c = TERM_COLS - n; c < TERM_COLS; c++) {
+                term->cells[term->cursor_row][c].ch = ' ';
+                term->cells[term->cursor_row][c].attr = 0;
+                term->cells[term->cursor_row][c].dirty = 1;
+            }
+            break;
+        case '@': /* ICH — insert characters */
+            for (int c = TERM_COLS - 1; c >= term->cursor_col + n; c--) {
+                term->cells[term->cursor_row][c] = term->cells[term->cursor_row][c - n];
+                term->cells[term->cursor_row][c].dirty = 1;
+            }
+            for (int c = term->cursor_col; c < term->cursor_col + n && c < TERM_COLS; c++) {
+                term->cells[term->cursor_row][c].ch = ' ';
+                term->cells[term->cursor_row][c].attr = 0;
+                term->cells[term->cursor_row][c].dirty = 1;
+            }
+            break;
+        case 'S': /* SU — scroll up */
+            scroll_region_up(term, term->scroll_top, term->scroll_bottom, n);
+            break;
+        case 'T': /* SD — scroll down */
+            scroll_region_down(term, term->scroll_top, term->scroll_bottom, n);
+            break;
+        case 'X': /* ECH — erase characters */
+            for (int c = term->cursor_col; c < term->cursor_col + n && c < TERM_COLS; c++) {
+                term->cells[term->cursor_row][c].ch = ' ';
+                term->cells[term->cursor_row][c].attr = 0;
+                term->cells[term->cursor_row][c].dirty = 1;
+            }
+            break;
+        case 'd': /* VPA — vertical position absolute */
+            term->cursor_row = n - 1;
+            if (term->cursor_row < 0) term->cursor_row = 0;
+            if (term->cursor_row >= TERM_ROWS) term->cursor_row = TERM_ROWS - 1;
+            break;
+        case 'm': /* SGR — select graphic rendition (ignore colors, track bold/dim/inverse) */
+            if (nparam == 0) {
+                /* Reset — nothing to track for monochrome */
+            }
+            /* We ignore SGR for now since we're monochrome e-ink */
+            break;
+        case 'n': /* DSR — device status report */
+            if (n == 6) {
+                char buf[32];
+                int len = snprintf(buf, sizeof(buf), "\x1b[%d;%dR", term->cursor_row + 1, term->cursor_col + 1);
+                if (term->master_fd >= 0) write(term->master_fd, buf, len);
+            }
+            break;
+        case 'r': /* DECSTBM — set scroll region */
+            term->scroll_top = (nparam > 0 && params[0] > 0) ? params[0] - 1 : 0;
+            term->scroll_bottom = (nparam > 1 && params[1] > 0) ? params[1] - 1 : TERM_ROWS - 1;
+            if (term->scroll_top < 0) term->scroll_top = 0;
+            if (term->scroll_bottom >= TERM_ROWS) term->scroll_bottom = TERM_ROWS - 1;
+            if (term->scroll_top > term->scroll_bottom) term->scroll_top = 0;
+            term->cursor_row = term->scroll_top;
+            term->cursor_col = 0;
+            break;
+        case 't': /* Window manipulation — ignore */
+            break;
+        case 'c': /* DA — device attributes */
+            if (term->master_fd >= 0) {
+                const char* resp = "\x1b[?1;2c"; /* VT100 with AVO */
+                write(term->master_fd, resp, strlen(resp));
+            }
+            break;
+    }
+}
+
+/* ---- byte parser ---- */
+
+static void parse_byte(Terminal* term, unsigned char ch) {
+    switch (term->parse_state) {
+        case PS_NORMAL:
+            if (ch == '\x1b') {
+                term->parse_state = PS_ESC;
+            } else if (ch == '\r') {
+                term->cursor_col = 0;
+            } else if (ch == '\n' || ch == '\x0b' || ch == '\x0c') {
+                term->cursor_row++;
+                if (term->cursor_row > term->scroll_bottom) {
+                    term->cursor_row = term->scroll_bottom;
+                    scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);
+                }
+            } else if (ch == '\b') {
+                if (term->cursor_col > 0) term->cursor_col--;
+            } else if (ch == '\t') {
+                /* Tab to next 8-column stop */
+                term->cursor_col = (term->cursor_col + 8) & ~7;
+                if (term->cursor_col >= TERM_COLS) term->cursor_col = TERM_COLS - 1;
+            } else if (ch == '\a') {
+                /* Bell — ignore */
+            } else if (ch == '\x0e' || ch == '\x0f') {
+                /* Shift in/out — ignore */
+            } else if (ch >= 32 && ch < 127) {
+                put_char(term, (char)ch);
+            }
+            /* Ignore other control chars and non-ASCII for now */
+            break;
+
+        case PS_ESC:
+            if (ch == '[') {
+                term->parse_state = PS_CSI;
+                term->csi_len = 0;
+            } else if (ch == ']') {
+                term->parse_state = PS_OSC;
+                term->csi_len = 0;
+            } else if (ch == '7') {
+                /* Save cursor */
+                term->saved_row = term->cursor_row;
+                term->saved_col = term->cursor_col;
+                term->parse_state = PS_NORMAL;
+            } else if (ch == '8') {
+                /* Restore cursor */
+                term->cursor_row = term->saved_row;
+                term->cursor_col = term->saved_col;
+                term->parse_state = PS_NORMAL;
+            } else if (ch == 'M') {
+                /* Reverse index — cursor up, scroll if at top */
+                if (term->cursor_row <= term->scroll_top) {
+                    scroll_region_down(term, term->scroll_top, term->scroll_bottom, 1);
+                } else {
+                    term->cursor_row--;
+                }
+                term->parse_state = PS_NORMAL;
+            } else if (ch == 'D') {
+                /* Index — cursor down, scroll if at bottom */
+                if (term->cursor_row >= term->scroll_bottom) {
+                    scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);
+                } else {
+                    term->cursor_row++;
+                }
+                term->parse_state = PS_NORMAL;
+            } else if (ch == 'E') {
+                /* Next line */
+                term->cursor_col = 0;
+                if (term->cursor_row >= term->scroll_bottom) {
+                    scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);
+                } else {
+                    term->cursor_row++;
+                }
+                term->parse_state = PS_NORMAL;
+            } else if (ch == 'c') {
+                /* RIS — full reset */
+                clear_screen(term);
+                term->cursor_row = 0;
+                term->cursor_col = 0;
+                term->scroll_top = 0;
+                term->scroll_bottom = TERM_ROWS - 1;
+                term->auto_wrap = 1;
+                term->parse_state = PS_NORMAL;
+            } else if (ch == '(' || ch == ')' || ch == '*' || ch == '+') {
+                /* Character set designation — skip next byte */
+                /* We handle this by just eating the ESC and going to normal;
+                   the next char will be consumed as normal text (usually harmless) */
+                term->parse_state = PS_NORMAL;
+            } else {
+                term->parse_state = PS_NORMAL;
+            }
+            break;
+
+        case PS_CSI:
+            if (ch >= 0x40 && ch <= 0x7e) {
+                /* Final byte */
+                handle_csi(term, ch);
+                term->parse_state = PS_NORMAL;
+            } else if (term->csi_len < 63) {
+                term->csi_buf[term->csi_len++] = ch;
+                term->csi_buf[term->csi_len] = '\0';
+            }
+            break;
+
+        case PS_OSC:
+            /* OSC — consume until ST (ESC \) or BEL */
+            if (ch == '\a') {
+                term->parse_state = PS_NORMAL;
+            } else if (ch == '\x1b') {
+                /* Next char should be '\\' but just reset */
+                term->parse_state = PS_NORMAL;
+            }
+            break;
+    }
+}
+
+/* ---- public API ---- */
+
+int terminal_start(Terminal* term, const char* shell) {
+    memset(term, 0, sizeof(Terminal));
+    term->master_fd = -1;
+    term->child_pid = -1;
+    term->cursor_visible = 1;
+    term->scroll_top = 0;
+    term->scroll_bottom = TERM_ROWS - 1;
+    term->auto_wrap = 1;
+    term->full_dirty = 1;
+
+    clear_screen(term);
+
+    struct winsize ws = {
+        .ws_row = TERM_ROWS,
+        .ws_col = TERM_COLS,
+        .ws_xpixel = TERM_COLS * TERM_CELL_W,
+        .ws_ypixel = TERM_ROWS * TERM_CELL_H
+    };
+
+    int master;
+    pid_t pid = forkpty(&master, NULL, NULL, &ws);
+
+    if (pid < 0) {
+        LOGE("forkpty failed: %s", strerror(errno));
+        return -1;
+    }
+
+    if (pid == 0) {
+        /* Child process */
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        setenv("LANG", "en_US.UTF-8", 1);
+
+        /* Set up prefix if it exists */
+        const char* prefix = "/data/data/com.vibe.os/files/usr";
+        char path_buf[512];
+        snprintf(path_buf, sizeof(path_buf), "%s/bin:/system/bin", prefix);
+        setenv("PATH", path_buf, 1);
+        setenv("PREFIX", prefix, 1);
+
+        char home_buf[256];
+        snprintf(home_buf, sizeof(home_buf), "%s/home", prefix);
+        setenv("HOME", home_buf, 1);
+
+        /* Try to chdir to home */
+        if (chdir(home_buf) != 0) {
+            chdir("/sdcard");
+        }
+
+        /* Exec shell */
+        execl(shell, shell, "-l", NULL);
+        /* If exec failed, try /system/bin/sh */
+        execl("/system/bin/sh", "sh", NULL);
+        _exit(127);
+    }
+
+    /* Parent */
+    term->master_fd = master;
+    term->child_pid = pid;
+    term->alive = 1;
+
+    /* Non-blocking reads */
+    int flags = fcntl(master, F_GETFL, 0);
+    fcntl(master, F_SETFL, flags | O_NONBLOCK);
+
+    LOGI("Terminal started: pid=%d fd=%d shell=%s", pid, master, shell);
+    return 0;
+}
+
+void terminal_destroy(Terminal* term) {
+    if (term->master_fd >= 0) {
+        close(term->master_fd);
+        term->master_fd = -1;
+    }
+    if (term->child_pid > 0) {
+        kill(term->child_pid, SIGTERM);
+        waitpid(term->child_pid, NULL, WNOHANG);
+        term->child_pid = -1;
+    }
+    term->alive = 0;
+    LOGI("Terminal destroyed");
+}
+
+int terminal_alive(Terminal* term) {
+    if (!term->alive) return 0;
+    if (term->child_pid > 0) {
+        int status;
+        pid_t r = waitpid(term->child_pid, &status, WNOHANG);
+        if (r > 0) {
+            /* Child exited */
+            term->alive = 0;
+            LOGI("Terminal child exited: status=%d", WEXITSTATUS(status));
+        }
+    }
+    return term->alive;
+}
+
+int terminal_read(Terminal* term) {
+    if (term->master_fd < 0) return 0;
+
+    unsigned char buf[4096];
+    int total = 0;
+
+    for (;;) {
+        ssize_t n = read(term->master_fd, buf, sizeof(buf));
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            parse_byte(term, buf[i]);
+        }
+        total += n;
+    }
+
+    return total;
+}
+
+void terminal_write(Terminal* term, const char* data, int len) {
+    if (term->master_fd < 0 || !data || len <= 0) return;
+    /* Reset scroll to bottom on user input */
+    terminal_scroll_to_bottom(term);
+    write(term->master_fd, data, len);
+}
+
+void terminal_send_key(Terminal* term, const char* key_name) {
+    if (!key_name) return;
+    const char* seq = NULL;
+    if (strcmp(key_name, "up") == 0) seq = "\x1b[A";
+    else if (strcmp(key_name, "down") == 0) seq = "\x1b[B";
+    else if (strcmp(key_name, "right") == 0) seq = "\x1b[C";
+    else if (strcmp(key_name, "left") == 0) seq = "\x1b[D";
+    else if (strcmp(key_name, "home") == 0) seq = "\x1b[H";
+    else if (strcmp(key_name, "end") == 0) seq = "\x1b[F";
+    else if (strcmp(key_name, "pgup") == 0) seq = "\x1b[5~";
+    else if (strcmp(key_name, "pgdown") == 0) seq = "\x1b[6~";
+    else if (strcmp(key_name, "insert") == 0) seq = "\x1b[2~";
+    else if (strcmp(key_name, "delete") == 0) seq = "\x1b[3~";
+    else if (strcmp(key_name, "tab") == 0) seq = "\t";
+
+    if (seq) {
+        terminal_scroll_to_bottom(term);
+        write(term->master_fd, seq, strlen(seq));
+    }
+}
+
+void terminal_send_ctrl(Terminal* term, char ch) {
+    if (term->master_fd < 0) return;
+    char ctrl = ch & 0x1f; /* Ctrl+A = 0x01, Ctrl+C = 0x03, etc. */
+    terminal_scroll_to_bottom(term);
+    write(term->master_fd, &ctrl, 1);
+}
+
+void terminal_scroll_up(Terminal* term, int lines) {
+    int max_scroll = term->scrollback_count;
+    if (max_scroll > TERM_SCROLLBACK) max_scroll = TERM_SCROLLBACK;
+    term->scroll_offset += lines;
+    if (term->scroll_offset > max_scroll) term->scroll_offset = max_scroll;
+    term->full_dirty = 1;
+}
+
+void terminal_scroll_down(Terminal* term, int lines) {
+    term->scroll_offset -= lines;
+    if (term->scroll_offset < 0) term->scroll_offset = 0;
+    term->full_dirty = 1;
+}
+
+void terminal_scroll_to_bottom(Terminal* term) {
+    if (term->scroll_offset > 0) {
+        term->scroll_offset = 0;
+        term->full_dirty = 1;
+    }
+}
+
+/* ---- rendering ---- */
+
+void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox, int oy) {
+    uint32_t bg_color = 0xFFFFFFFF; /* white */
+    uint32_t fg_color = 0xFF000000; /* black */
+
+    font_set_size(font, TERM_FONT_SIZE);
+
+    /* If scrolled, we need to show scrollback lines at the top */
+    int scroll = term->scroll_offset;
+
+    for (int r = 0; r < TERM_ROWS; r++) {
+        TermCell* row;
+        int src_row;
+
+        if (scroll > 0 && r < scroll) {
+            /* This row comes from scrollback */
+            int sb_total = term->scrollback_count;
+            if (sb_total > TERM_SCROLLBACK) sb_total = TERM_SCROLLBACK;
+            int sb_idx = (term->scrollback_count - scroll + r) % TERM_SCROLLBACK;
+            if (sb_idx < 0) sb_idx += TERM_SCROLLBACK;
+            row = term->scrollback[sb_idx];
+            src_row = -1; /* scrollback */
+        } else {
+            src_row = r - scroll;
+            if (src_row < 0 || src_row >= TERM_ROWS) continue;
+            row = term->cells[src_row];
+        }
+
+        for (int c = 0; c < TERM_COLS; c++) {
+            if (!term->full_dirty && !row[c].dirty) continue;
+
+            int px = ox + c * TERM_CELL_W;
+            int py = oy + r * TERM_CELL_H;
+
+            /* Is cursor here? */
+            int is_cursor = (scroll == 0 && src_row == term->cursor_row &&
+                            c == term->cursor_col && term->cursor_visible);
+
+            /* Draw cell background */
+            uint32_t cell_bg = is_cursor ? fg_color : bg_color;
+            uint32_t cell_fg = is_cursor ? bg_color : fg_color;
+            fb_fill_rect(fb, px, py, TERM_CELL_W, TERM_CELL_H, cell_bg);
+
+            /* Draw character */
+            char ch = row[c].ch;
+            if (ch > 32 && ch < 127) {
+                char str[2] = { ch, 0 };
+                font_render_text(font, fb, str, px, py + TERM_CELL_H - 4, cell_fg, 1.0f);
+            }
+
+            row[c].dirty = 0;
+        }
+    }
+
+    term->full_dirty = 0;
+}

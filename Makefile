@@ -35,7 +35,7 @@ apk: ndk
 		--manifest app/src/main/AndroidManifest.xml \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
-		--target-sdk-version 34 \
+		--target-sdk-version 28 \
 		--version-code 1 \
 		--version-name 1.0 \
 		-v
