@@ -289,9 +289,14 @@ function parseCoord(str) {
 }
 
 // ── Drawing helpers ───────────────────────────────────────────────────────────
-function computeCellSize(W) {
-  var available = W - 2 * PAD - COL_LABEL;
-  CELL_W = Math.floor(available / COLS);
+function computeCellSize(W, H) {
+  var availW = W - 2 * PAD - COL_LABEL;
+  // Two grids + header(50) + status(32) + input(30) + ship status(26) + gaps
+  var vertOverhead = 50 + 32 + 30 + 26 + 8 + GAP * 4;
+  var availH = H - vertOverhead - 2 * ROW_LABEL; // two grids' label rows
+  var maxCellH = Math.floor(availH / (ROWS * 2));
+  var maxCellW = Math.floor(availW / COLS);
+  CELL_W = Math.min(maxCellW, maxCellH);
   CELL_H = CELL_W; // square cells
 }
 
@@ -477,7 +482,7 @@ export default {
     var W  = env.w;
     var H  = env.h;
 
-    computeCellSize(W);
+    computeCellSize(W, H);
 
     // Ensure AI transient state is initialised (transient, lost between reloads)
     if (!_aiHits)    _aiHits    = [];

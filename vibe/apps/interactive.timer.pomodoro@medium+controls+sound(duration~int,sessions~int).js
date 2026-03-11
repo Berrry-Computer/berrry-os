@@ -7,7 +7,8 @@ export default {
       remaining: env.params.duration * 60,
       running: false,
       completed: 0,
-      totalSessions: env.params.sessions
+      totalSessions: env.params.sessions,
+      lastTick: null
     });
   },
 
@@ -21,22 +22,42 @@ export default {
     // Handle hit zones
     if (env.input.hit === 'start') {
       s.running = !s.running;
-      if (s.running) env.timer(1000);
-      else env.cancelTimers();
+      if (s.running) {
+        s.lastTick = Date.now();
+        env.timer(1000);
+      } else {
+        // Update remaining on pause
+        if (s.lastTick) {
+          var elapsed = Math.floor((Date.now() - s.lastTick) / 1000);
+          s.remaining = Math.max(0, s.remaining - elapsed);
+          s.lastTick = null;
+        }
+        env.cancelTimers();
+      }
     } else if (env.input.hit === 'reset') {
       s.running = false;
       s.remaining = env.params.duration * 60;
+      s.lastTick = null;
       env.cancelTimers();
     }
 
-    // Tick down
-    if (s.running && s.remaining > 0) {
-      s.remaining--;
+    // Tick down using real time
+    if (s.running && s.lastTick) {
+      var now = Date.now();
+      var elapsedSecs = Math.floor((now - s.lastTick) / 1000);
+      if (elapsedSecs > 0) {
+        s.remaining = Math.max(0, s.remaining - elapsedSecs);
+        s.lastTick = now;
+      }
       if (s.remaining <= 0) {
         s.completed++;
         s.running = false;
         s.remaining = env.params.duration * 60;
+        s.lastTick = null;
+        env.vibrate(500);
         env.cancelTimers();
+      } else {
+        env.timer(1000);
       }
     }
 

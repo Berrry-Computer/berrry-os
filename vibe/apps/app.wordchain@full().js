@@ -477,9 +477,6 @@ export default {
         return;
       }
 
-      // Replace current last word with new word
-      s.chain[s.chain.length - 1] = newWord;
-
       // Check if reached target
       if (newWord === s.target) {
         s.won = true;

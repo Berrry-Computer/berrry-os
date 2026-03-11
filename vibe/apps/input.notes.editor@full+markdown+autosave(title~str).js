@@ -232,6 +232,9 @@ export default {
     var lines = s.lines;
     var curLine = s.cursorLine;
     var curCol = s.cursorCol;
+    var maxTextW = W - PAD * 2;
+    var contentY = y;
+    var self = this;
 
     // Helper: delete selected text, returns true if selection was active
     var _deleteSelection = function() {
@@ -272,12 +275,27 @@ export default {
         lines.splice(curLine, 1);
         curLine--;
       }
-    } else if (env.input.key === 'ArrowUp' && curLine > 0) {
-      curLine--;
-      curCol = Math.min(curCol, lines[curLine].length);
-    } else if (env.input.key === 'ArrowDown' && curLine < lines.length - 1) {
-      curLine++;
-      curCol = Math.min(curCol, lines[curLine].length);
+    } else if (env.input.key === 'ArrowUp') {
+      // Navigate visual lines
+      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
+      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
+      if (_cvi > 0) {
+        var prevVl = _vmap.vlines[_cvi - 1];
+        curLine = prevVl.lineIdx;
+        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length);
+        curCol = prevVl.startCol + Math.max(0, offsetInVl);
+        curCol = Math.min(curCol, lines[curLine].length);
+      }
+    } else if (env.input.key === 'ArrowDown') {
+      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
+      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
+      if (_cvi < _vmap.vlines.length - 1) {
+        var nextVl = _vmap.vlines[_cvi + 1];
+        curLine = nextVl.lineIdx;
+        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length);
+        curCol = nextVl.startCol + Math.max(0, offsetInVl);
+        curCol = Math.min(curCol, lines[curLine].length);
+      }
     } else if (env.input.key === 'ArrowLeft') {
       if (curCol > 0) curCol--;
       else if (curLine > 0) { curLine--; curCol = lines[curLine].length; }
@@ -290,29 +308,27 @@ export default {
       curCol += env.input.text.length;
     }
 
-    // Helper: convert screen (tx,ty) to (line, col)
+    // Helper: convert screen (tx,ty) to (line, col) using visual line map
     var _posFromXY = function(tx, ty) {
       ctx.setFont(FONT.small);
       var _lm = ctx.measureText('Mg');
       var _lh = _lm.height + GAP;
-      if (ty < y) return null;
-      var line = Math.floor((ty - y) / _lh) + (s.scrollY || 0);
-      if (line < 0) line = 0;
-      if (line >= lines.length) line = lines.length - 1;
-      // Find column
-      ctx.setFont(FONT.small);
-      var lt = lines[line];
-      if (lt.startsWith('# ')) { ctx.setFont(FONT.title); lt = lt.slice(2); }
-      else if (lt.startsWith('## ')) { ctx.setFont(FONT.section); lt = lt.slice(3); }
-      var col = lt.length;
-      for (var ci = 0; ci <= lt.length; ci++) {
-        if (ctx.measureText(lt.slice(0, ci)).width + PAD >= tx) { col = ci; break; }
+      if (ty < contentY) return null;
+      var vi = Math.floor((ty - contentY) / _lh) + (s.scrollY || 0);
+      if (vi < 0) vi = 0;
+      if (vi >= vlines.length) vi = vlines.length - 1;
+      var vl = vlines[vi];
+      ctx.setFont(vl.font);
+      var col = vl.startCol + vl.text.length;
+      for (var ci = 0; ci <= vl.text.length; ci++) {
+        if (ctx.measureText(vl.text.slice(0, ci)).width + PAD >= tx) {
+          col = vl.startCol + ci;
+          break;
+        }
       }
-      if (lines[line].startsWith('# ')) col += 2;
-      else if (lines[line].startsWith('## ')) col += 3;
-      col = Math.min(col, lines[line].length);
+      col = Math.min(col, lines[vl.lineIdx].length);
       ctx.setFont(FONT.small);
-      return { line: line, col: col };
+      return { line: vl.lineIdx, col: col };
     };
 
     // Helper: find word boundaries at position
@@ -393,32 +409,41 @@ export default {
     s.cursorLine = curLine;
     s.cursorCol = curCol;
 
-    // Auto-save on every render
-    note.body = lines.join('\n');
-    var firstLine = '';
-    for (var j = 0; j < lines.length; j++) {
-      var tr = lines[j].replace(/^#+\s*/, '');
-      if (tr.length > 0) { firstLine = tr; break; }
+    // Auto-save on every render (only update modified when content changes)
+    var newBody = lines.join('\n');
+    if (newBody !== note.body) {
+      note.body = newBody;
+      var firstLine = '';
+      for (var j = 0; j < lines.length; j++) {
+        var tr = lines[j].replace(/^#+\s*/, '');
+        if (tr.length > 0) { firstLine = tr; break; }
+      }
+      if (firstLine) note.title = firstLine;
+      note.modified = Date.now();
     }
-    if (firstLine) note.title = firstLine;
-    note.modified = Date.now();
 
     // Layout
     ctx.setFont(FONT.small);
     var lineMetrics = ctx.measureText('Mg');
     var lineH = lineMetrics.height + GAP;
-    var contentY = y;
     var visibleLines = Math.floor((H - contentY) / lineH);
 
-    // Auto-scroll
-    if (curLine < s.scrollY) {
-      s.scrollY = curLine;
-    } else if (curLine >= s.scrollY + visibleLines) {
-      s.scrollY = curLine - visibleLines + 1;
+    // Build visual line map (word-wrapped)
+    var vmap = this._buildVisualLines(ctx, lines, maxTextW);
+    var vlines = vmap.vlines;
+
+    // Find visual line for cursor
+    var curVisLine = this._cursorToVisLine(vmap, curLine, curCol);
+
+    // Auto-scroll (in visual lines)
+    if (curVisLine < s.scrollY) {
+      s.scrollY = curVisLine;
+    } else if (curVisLine >= s.scrollY + visibleLines) {
+      s.scrollY = curVisLine - visibleLines + 1;
     }
     var scrollY = s.scrollY;
 
-    // Render lines
+    // Render visual lines
     ctx.clip(0, contentY, W, H - contentY);
 
     // Normalize selection range (start <= end)
@@ -432,26 +457,24 @@ export default {
       }
     }
 
-    for (var i = scrollY; i < Math.min(lines.length, scrollY + visibleLines + 1); i++) {
-      var ly = contentY + (i - scrollY) * lineH;
-      var line = lines[i];
+    for (var vi = scrollY; vi < Math.min(vlines.length, scrollY + visibleLines + 1); vi++) {
+      var vl = vlines[vi];
+      var ly = contentY + (vi - scrollY) * lineH;
       var textX = PAD;
-
-      // Determine display font and stripped text for this line
-      var dispFont = FONT.small;
-      var dispText = line;
-      var prefixLen = 0;
-      if (line.startsWith('# ')) { dispFont = FONT.title; dispText = line.slice(2); prefixLen = 2; }
-      else if (line.startsWith('## ')) { dispFont = FONT.section; dispText = line.slice(3); prefixLen = 3; }
+      var logIdx = vl.lineIdx;
+      var dispText = vl.text;
+      var dispFont = vl.font;
+      var startCol = vl.startCol;
+      var endCol = startCol + dispText.length;
 
       // Selection highlight
-      if (s.selActive && i >= selSL && i <= selEL) {
+      if (s.selActive && logIdx >= selSL && logIdx <= selEL) {
         ctx.setFont(dispFont);
         var dm = ctx.measureText('Mg');
-        var hlStart = (i === selSL) ? Math.max(0, selSC - prefixLen) : 0;
-        var hlEnd = (i === selEL) ? Math.max(0, selEC - prefixLen) : dispText.length;
-        hlStart = Math.min(hlStart, dispText.length);
-        hlEnd = Math.min(hlEnd, dispText.length);
+        var hlStart = (logIdx === selSL) ? Math.max(0, selSC - startCol) : 0;
+        var hlEnd = (logIdx === selEL) ? Math.max(0, selEC - startCol) : dispText.length;
+        hlStart = Math.max(0, Math.min(hlStart, dispText.length));
+        hlEnd = Math.max(0, Math.min(hlEnd, dispText.length));
         var x1 = textX + ctx.measureText(dispText.slice(0, hlStart)).width;
         var x2 = textX + ctx.measureText(dispText.slice(0, hlEnd)).width;
         var textTop = ly + lineH - GAP;
@@ -472,14 +495,14 @@ export default {
         ctx.setFont(dispFont);
         var dm2 = ctx.measureText('Mg');
         var htTop = ly + lineH - GAP;
-        if (i === selSL) {
-          var hOff = Math.max(0, Math.min(selSC - prefixLen, dispText.length));
+        if (logIdx === selSL && selSC >= startCol && selSC <= endCol) {
+          var hOff = selSC - startCol;
           var hx = textX + ctx.measureText(dispText.slice(0, hOff)).width;
           ctx.fillRect(hx - 1, htTop, 2, dm2.height);
           ctx.fillCircle(hx, htTop - 4, 4);
         }
-        if (i === selEL) {
-          var hOff = Math.max(0, Math.min(selEC - prefixLen, dispText.length));
+        if (logIdx === selEL && selEC >= startCol && selEC <= endCol) {
+          var hOff = selEC - startCol;
           var hx = textX + ctx.measureText(dispText.slice(0, hOff)).width;
           ctx.fillRect(hx - 1, htTop, 2, dm2.height);
           ctx.fillCircle(hx, htTop + dm2.height + 4, 4);
@@ -488,9 +511,9 @@ export default {
       }
 
       // Blinking cursor (only when no selection)
-      if (!s.selActive && i === curLine && Math.floor(Date.now() / 500) % 2 === 0) {
+      if (!s.selActive && vi === curVisLine && Math.floor(Date.now() / 500) % 2 === 0) {
         ctx.setFont(dispFont);
-        var cursorOffset = Math.max(0, Math.min(curCol - prefixLen, dispText.length));
+        var cursorOffset = Math.max(0, Math.min(curCol - startCol, dispText.length));
         var beforeCursor = dispText.slice(0, cursorOffset);
         var cxPos = textX + ctx.measureText(beforeCursor).width;
         var cm = ctx.measureText('Mg');
@@ -501,6 +524,80 @@ export default {
 
     ctx.unclip();
     env.timer(500);
+  },
+
+  // Word-wrap a single line into visual sub-lines
+  // Returns array of { text, startCol } where startCol is offset into original line
+  _wrapLine: function(ctx, text, maxW) {
+    if (text.length === 0) return [{ text: '', startCol: 0 }];
+    var result = [];
+    var pos = 0;
+    while (pos < text.length) {
+      var remaining = text.slice(pos);
+      var w = ctx.measureText(remaining).width;
+      if (w <= maxW) {
+        result.push({ text: remaining, startCol: pos });
+        break;
+      }
+      // Binary search for how many chars fit
+      var lo = 1, hi = remaining.length, fit = 1;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        if (ctx.measureText(remaining.slice(0, mid)).width <= maxW) {
+          fit = mid; lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      // Try to break at a space
+      var breakAt = fit;
+      for (var j = fit; j > Math.max(0, fit - 15); j--) {
+        if (remaining[j - 1] === ' ') { breakAt = j; break; }
+      }
+      result.push({ text: remaining.slice(0, breakAt), startCol: pos });
+      pos += breakAt;
+    }
+    if (result.length === 0) result.push({ text: '', startCol: 0 });
+    return result;
+  },
+
+  // Build visual line map from logical lines
+  // Returns { vlines: [{lineIdx, text, startCol, font, prefixLen}], logToVis: [firstVisIdx...] }
+  _buildVisualLines: function(ctx, lines, maxW) {
+    var vlines = [];
+    var logToVis = [];
+    for (var i = 0; i < lines.length; i++) {
+      logToVis.push(vlines.length);
+      var line = lines[i];
+      var font = FONT.small;
+      var prefixLen = 0;
+      if (line.startsWith('# ')) { font = FONT.title; prefixLen = 2; }
+      else if (line.startsWith('## ')) { font = FONT.section; prefixLen = 3; }
+      ctx.setFont(font);
+      var dispText = line.slice(prefixLen);
+      var wrapped = this._wrapLine(ctx, dispText, maxW);
+      for (var j = 0; j < wrapped.length; j++) {
+        vlines.push({
+          lineIdx: i,
+          text: wrapped[j].text,
+          startCol: prefixLen + wrapped[j].startCol,
+          font: font,
+          prefixLen: prefixLen
+        });
+      }
+    }
+    ctx.setFont(FONT.small);
+    return { vlines: vlines, logToVis: logToVis };
+  },
+
+  // Find which visual line a cursor (logLine, logCol) maps to
+  _cursorToVisLine: function(vmap, logLine, logCol) {
+    var start = vmap.logToVis[logLine];
+    var end = (logLine + 1 < vmap.logToVis.length) ? vmap.logToVis[logLine + 1] : vmap.vlines.length;
+    for (var i = end - 1; i >= start; i--) {
+      if (logCol >= vmap.vlines[i].startCol) return i;
+    }
+    return start;
   },
 
   _openNote: function(s, id) {

@@ -3,7 +3,7 @@ export default {
   params: {},
 
   init(env) {
-    initState(env, { elapsed: 0, running: false, laps: [], lapScrollY: 0 });
+    initState(env, { elapsed: 0, running: false, laps: [], lapScrollY: 0, startedAt: null });
   },
 
   render(ctx, env) {
@@ -16,17 +16,27 @@ export default {
     // Controls
     if (env.input.hit === 'startstop' || env.input.key === 'Enter' || env.input.key === ' ') {
       s.running = !s.running;
-      if (s.running) env.timer(1000);
-      else env.cancelTimers();
+      if (s.running) {
+        s.startedAt = Date.now();
+        env.timer(1000);
+      } else {
+        s.elapsed += Date.now() - s.startedAt;
+        s.startedAt = null;
+        env.cancelTimers();
+      }
     } else if ((env.input.hit === 'lap' || env.input.text === 'l') && s.running) {
-      s.laps.push(s.elapsed);
+      var current = s.elapsed + (Date.now() - s.startedAt);
+      s.laps.push(current);
     } else if ((env.input.hit === 'reset' || env.input.text === 'r') && !s.running) {
       s.elapsed = 0;
+      s.startedAt = null;
       s.laps = [];
     }
 
+    // Compute display elapsed
+    var displayElapsed = s.elapsed;
     if (s.running) {
-      s.elapsed += 1000;
+      displayElapsed += Date.now() - s.startedAt;
       env.timer(1000);
     }
 
@@ -43,7 +53,7 @@ export default {
     y += GAP * 3;
 
     // Time display
-    var timeStr = formatHMS(s.elapsed);
+    var timeStr = formatHMS(displayElapsed);
     ctx.setFont(FONT.jumbo);
     centerText(ctx, timeStr, y, W);
     var tm = ctx.measureText(timeStr);

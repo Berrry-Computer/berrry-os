@@ -143,7 +143,7 @@ export default {
             var lm = ctx.measureText(label);
             ctx.fillText(label, bbx + Math.floor((bbw - lm.width) / 2), bby + Math.floor((bbh - lm.height) / 2));
           }
-          env.hitZone(label, bbx, bby, bbw, bbh);
+          env.hitZone(bbx, bby, bbw, bbh, label);
         } else {
           drawButton(ctx, env, label, bx + 2, by + 2, btnW - 4, btnH - 4, label);
         }

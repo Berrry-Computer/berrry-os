@@ -721,10 +721,13 @@ export default {
       }
 
       renderCombat(ctx, env);
+      // Re-arm timer so enemy attacks tick even without user input
+      env.timer(1000);
     }
   },
 
   destroy: function(env) {
+    env.cancelTimers();
     _enemy = null;
     _waveEnemies = [];
     _shopOptions = null;
