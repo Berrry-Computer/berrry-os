@@ -226,83 +226,73 @@ function ensureDefaults(env) {
 function renderList(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') { s.view = 'weather'; return; }
+  if (handleBack(env)) { s.view = 'weather'; return; }
   if (env.input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return; }
-
-  ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-
-  var y = PAD;
-  ctx.setFont(FONT.back);
-  var bp = env.input.pressed === 'back_btn';
-  if (bp) { ctx.fillRect(0, 0, PAD + 120, PAD * 2 + GAP * 2); ctx.setColor('#FFFFFF'); }
-  ctx.fillText('< Back', PAD, y);
-  if (bp) ctx.setColor('#000000');
-  env.hitZone(0, 0, PAD + 120, PAD * 2 + GAP * 2, 'back_btn');
-
-  ctx.setFont(FONT.title);
-  var ttm = ctx.measureText('CITIES');
-  ctx.fillText('CITIES', Math.floor((W - ttm.width) / 2), y);
-  y += ttm.height + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP;
 
   // Prefetch all cities
   for (var j = 0; j < s.cities.length; j++) fetchForCity(env, j);
 
-  var rowH = 70;
+  // Handle city tap / delete before rendering
   for (var i = 0; i < s.cities.length; i++) {
-    var c = s.cities[i];
-    var ry = y + i * rowH;
-    if (ry + rowH > H - PAD) break;
     var rowId = 'city_' + i, delId = 'del_' + i;
-
     if (env.input.hit === rowId) { s.page = i; s.view = 'weather'; return; }
-    if (env.input.hit === delId && !c.isLocal) {
+    if (env.input.hit === delId && !s.cities[i].isLocal) {
       s.cities.splice(i, 1);
       if (s.page >= s.cities.length) s.page = s.cities.length - 1;
       return;
     }
-
-    var pressed = env.input.pressed === rowId;
-    if (pressed) { ctx.fillRect(PAD, ry, W - PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
-
-    ctx.setFont(FONT.title);
-    var label = c.name;
-    var lm = ctx.measureText(label);
-    ctx.fillText(label, PAD + GAP, ry + Math.floor((rowH - lm.height) / 2));
-
-    if (c.current) {
-      ctx.setFont(FONT.heading);
-      var temp = c.current.temp + '\xB0';
-      var tm = ctx.measureText(temp);
-      var tempX = W - PAD - GAP - tm.width - (c.isLocal ? 0 : 40);
-      ctx.fillText(temp, tempX, ry + Math.floor((rowH - tm.height) / 2));
-    }
-
-    if (pressed) ctx.setColor('#000000');
-    env.hitZone(PAD, ry, W - PAD * 2 - (c.isLocal ? 0 : 40), rowH, rowId);
-
-    if (!c.isLocal) {
-      ctx.setFont(FONT.body);
-      var xm = ctx.measureText('X');
-      var xbx = W - PAD - GAP - xm.width;
-      ctx.fillText('X', xbx, ry + Math.floor((rowH - xm.height) / 2));
-      env.hitZone(xbx - 16, ry, Math.max(44, xm.width + 32), rowH, delId);
-    }
-
-    ctx.setColor('#CCCCCC'); ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1); ctx.setColor('#000000');
   }
+
+  ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'CITIES');
+
+  var rowH = 70;
+  var listH = H - y - 48 - GAP * 3;
+  scrollList(ctx, env, {
+    items: s.cities.length, y: y, h: listH, rowH: rowH, stateKey: 'listScroll',
+    renderItem: function(i, ix, iy, iw) {
+      var c = s.cities[i];
+      var rowId = 'city_' + i, delId = 'del_' + i;
+      var pressed = env.input.pressed === rowId;
+      if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+
+      ctx.setFont(FONT.title);
+      var lm = ctx.measureText(c.name);
+      ctx.fillText(c.name, ix + GAP, iy + Math.floor((rowH - lm.height) / 2));
+
+      if (c.current) {
+        ctx.setFont(FONT.heading);
+        var temp = c.current.temp + '\xB0';
+        var tm = ctx.measureText(temp);
+        var tempX = ix + iw - GAP - tm.width - (c.isLocal ? 0 : 40);
+        ctx.fillText(temp, tempX, iy + Math.floor((rowH - tm.height) / 2));
+      }
+
+      if (pressed) ctx.setColor('#000000');
+      env.hitZone(ix, iy, iw - (c.isLocal ? 0 : 40), rowH, rowId);
+
+      if (!c.isLocal) {
+        ctx.setFont(FONT.body);
+        var xm = ctx.measureText('X');
+        var xbx = ix + iw - GAP - xm.width;
+        ctx.fillText('X', xbx, iy + Math.floor((rowH - xm.height) / 2));
+        env.hitZone(xbx - 16, iy, Math.max(44, xm.width + 32), rowH, delId);
+      }
+
+      ctx.setColor('#CCCCCC'); ctx.fillRect(ix, iy + rowH - 1, iw, 1); ctx.setColor('#000000');
+    }
+  });
 
   // Add City button at bottom
   ctx.setFont(FONT.body);
-  var addY = y + s.cities.length * rowH + GAP * 2;
-  drawButton(ctx, env, '+ Add City', Math.floor((W - 180) / 2), addY, 180, 48, 'add_btn');
+  drawButton(ctx, env, '+ Add City', Math.floor((W - 180) / 2), H - 48 - GAP, 180, 48, 'add_btn');
 }
 
 // --- Search view ---
 function renderSearch(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') { s.view = 'list'; return; }
+  if (handleBack(env)) { s.view = 'list'; return; }
 
   if (env.input.key === 'Backspace') { s.searchBuf = s.searchBuf.substring(0, s.searchBuf.length - 1); }
   else if (env.input.key === 'Enter' && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); }
@@ -319,20 +309,8 @@ function renderSearch(ctx, env) {
   }
 
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-
-  var y = PAD;
-  ctx.setFont(FONT.back);
-  var bp = env.input.pressed === 'back_btn';
-  if (bp) { ctx.fillRect(0, 0, PAD + 120, PAD * 2 + GAP * 2); ctx.setColor('#FFFFFF'); }
-  ctx.fillText('< Back', PAD, y);
-  if (bp) ctx.setColor('#000000');
-  env.hitZone(0, 0, PAD + 120, PAD * 2 + GAP * 2, 'back_btn');
-
-  ctx.setFont(FONT.title);
-  var ttm = ctx.measureText('ADD CITY');
-  ctx.fillText('ADD CITY', Math.floor((W - ttm.width) / 2), y);
-  y += ttm.height + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP * 2;
+  var y = drawHeader(ctx, env, 'ADD CITY');
+  y += GAP;
 
   drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, 36, 'search_field', { focused: true, placeholder: 'Type city name, press Enter' });
   y += 36 + GAP * 2;
@@ -385,8 +363,12 @@ export default {
     var c = s.cities[s.page];
     if (!c) return;
 
-    if ((env.input.key === 'ArrowLeft' || (env.input.swipe && env.input.swipe.active && env.input.swipe.dir === 'right')) && s.page > 0) { s.page--; return; }
-    if ((env.input.key === 'ArrowRight' || (env.input.swipe && env.input.swipe.active && env.input.swipe.dir === 'left')) && s.page < s.cities.length - 1) { s.page++; return; }
+    // Page navigation via arrows/swipe/indicator taps
+    var prevPage = s.page;
+    var sw = env.input.swipe;
+    if ((env.input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right') || env.input.hit === '_page_prev') && s.page > 0) s.page--;
+    if ((env.input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left') || env.input.hit === '_page_next') && s.page < s.cities.length - 1) s.page++;
+    if (s.page !== prevPage) return;
     if (env.input.key === 'l' || env.input.hit === 'list_btn') { s.view = 'list'; return; }
     if (env.input.key === 'r') { c.lastFetch = 0; _inflight[s.page] = false; fetchForCity(env, s.page); }
 
@@ -399,8 +381,6 @@ export default {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
       drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
-      if (env.input.hit === '_page_prev' && s.page > 0) { s.page--; return; }
-      if (env.input.hit === '_page_next' && s.page < s.cities.length - 1) { s.page++; return; }
       ctx.setFont(FONT.small);
       drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
       return;
@@ -487,8 +467,6 @@ export default {
 
     // Page indicator + cities button
     drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
-    if (env.input.hit === '_page_prev' && s.page > 0) { s.page--; return; }
-    if (env.input.hit === '_page_next' && s.page < s.cities.length - 1) { s.page++; return; }
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
   },

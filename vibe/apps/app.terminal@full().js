@@ -43,11 +43,11 @@ function drawSetupScreen(ctx, env) {
     centerText(ctx, 'No git, node, or claude — just toybox', y + 68, env.w);
 
     // Handle button presses
-    if (env.hitZones.btn_sd) {
+    if (env.input.hit === 'btn_sd') {
         env.state.setupMode = 'extracting';
         return;
     }
-    if (env.hitZones.btn_sh) {
+    if (env.input.hit === 'btn_sh') {
         env.state.setupMode = 'skip';
         return;
     }
@@ -57,7 +57,6 @@ function drawSetupScreen(ctx, env) {
 }
 
 function drawExtractingScreen(ctx, env) {
-    ctx.clear('#ffffff');
     ctx.setColor('#000000');
     ctx.setFont(FONT.body);
 
