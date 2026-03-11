@@ -11,8 +11,7 @@ export default {
     s.apps = [
       { spec: 'input.notes.editor@full+markdown+autosave(title~str)', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
-      { spec: 'app.stopwatch@full()', label: 'Timer' },
-      { spec: 'app.alarm@full()', label: 'Alarm' },
+      { spec: 'app.clock@full()', label: 'Clock' },
       { spec: 'app.calendar@full()', label: 'Calendar' },
       { spec: 'app.contacts@full()', label: 'Contacts' },
       { spec: 'app.weather@full()', label: 'Weather' },
@@ -26,7 +25,6 @@ export default {
       { spec: 'app.flashlight@full()', label: 'Light' },
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.sysinfo@full()', label: 'System' },
-      { spec: 'interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int)', label: 'Pomodoro' },
       { spec: 'app.settings@full()', label: 'Settings' },
       { spec: 'app.terminal@full()', label: 'Term' },
       { spec: 'app.roguelike@full()', label: 'Rogue' },
