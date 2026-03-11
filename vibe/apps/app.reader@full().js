@@ -158,30 +158,23 @@ function renderReading(ctx, env, s, W, H) {
   var lines = wrapText(ctx, s.content || '', textW, fontSize);
   var totalPages = Math.max(1, Math.ceil(lines.length / linesPerPage));
 
-  if (s.page >= totalPages) s.page = totalPages - 1;
-  if (s.page < 0) s.page = 0;
-
-  // Handle input
-  var key = env.input.key;
-  if (key === ' ' || key === 'ArrowRight' || key === 'ArrowDown') {
-    if (s.page < totalPages - 1) s.page++;
-  } else if (key === 'Backspace' || key === 'ArrowLeft' || key === 'ArrowUp') {
-    if (s.page > 0) s.page--;
-  }
-
-  // Draw text
-  ctx.setFont(fontSize);
-  ctx.setColor('#000000');
-  var startLine = s.page * linesPerPage;
-  var endLine = Math.min(startLine + linesPerPage, lines.length);
-  var ty = y + GAP;
-
-  for (var i = startLine; i < endLine; i++) {
-    if (lines[i].length > 0) {
-      ctx.fillText(lines[i], marginX, ty);
+  // Use pageList for navigation (1 item per page, each item renders a page of lines)
+  pageList(ctx, env, {
+    items: totalPages, y: y, h: textAreaH, rowH: textAreaH,
+    renderItem: function(pageIdx, ix, iy, iw) {
+      ctx.setFont(fontSize);
+      ctx.setColor('#000000');
+      var startLine = pageIdx * linesPerPage;
+      var endLine = Math.min(startLine + linesPerPage, lines.length);
+      var ty = iy + GAP;
+      for (var i = startLine; i < endLine; i++) {
+        if (lines[i].length > 0) {
+          ctx.fillText(lines[i], marginX, ty);
+        }
+        ty += lineH;
+      }
     }
-    ty += lineH;
-  }
+  });
 
   // Footer
   var footerY = H - footerH;

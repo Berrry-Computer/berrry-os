@@ -130,72 +130,34 @@ export default {
     var cellH = iconSize + GAP + labelMetrics.height + SECTION;
     var apps = s.apps;
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
-    var gap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
+    var iconGap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
-    // Page-based scroll (e-book style)
-    var appsTop = y;
     var dotsH = 40;
-    var appsAreaH = H - appsTop - dotsH;
-    var visibleRows = Math.floor(appsAreaH / cellH);
-    if (visibleRows < 1) visibleRows = 1;
-    var pageH = visibleRows * cellH;
-    var totalRows = Math.ceil(apps.length / cols);
-    var totalPages = Math.ceil(totalRows / visibleRows);
-    if (!s.page) s.page = 0;
-    var k = env.input.key;
-    if (k === 'ArrowDown' || k === ' ') s.page = Math.min(totalPages - 1, s.page + 1);
-    if (k === 'ArrowUp' || k === 'Backspace') s.page = Math.max(0, s.page - 1);
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'left') s.page = Math.min(totalPages - 1, s.page + 1);
-      if (env.input.swipe.dir === 'right') s.page = Math.max(0, s.page - 1);
-    }
-    var scrollY = s.page * pageH;
+    var appsAreaH = H - y - dotsH;
 
-    ctx.clip(0, appsTop, W, visibleRows * cellH);
+    pageList(ctx, env, {
+      items: apps, y: y, h: appsAreaH, rowH: cellH, cols: cols,
+      renderItem: function(i, ix, iy, iw) {
+        // Use custom icon spacing instead of uniform cellW
+        var col = i % cols;
+        var iconX = PAD + col * iconGap;
 
-    for (var i = 0; i < apps.length; i++) {
-      var col = i % cols;
-      var row = Math.floor(i / cols);
-      var iconX = PAD + col * gap;
-      var cy = y + row * cellH - scrollY;
-
-      if (cy + cellH <= appsTop || cy >= appsTop + visibleRows * cellH) continue;
-
-      var appPressed = env.input.pressed === 'app:' + i;
-
-      if (appPressed) {
-        ctx.fillRect(iconX, cy, iconSize, iconSize);
-      }
-
-      env.renderIcon(apps[i].spec, { x: iconX, y: cy, w: iconSize, h: iconSize });
-      ctx.setColor('#000000');
-
-      ctx.setFont(FONT.small);
-      var lm = ctx.measureText(apps[i].label);
-      var labelCx = iconX + Math.floor(iconSize / 2);
-      ctx.fillText(apps[i].label, labelCx - Math.floor(lm.width / 2), cy + iconSize + GAP);
-
-      env.hitZone(iconX - GAP, cy, iconSize + GAP * 2, cellH, 'app:' + i);
-    }
-
-    ctx.unclip();
-
-    // Page indicator dots (bottom center)
-    if (totalPages > 1) {
-      var dotR = 4;
-      var dotGap = 12;
-      var dotsW = totalPages * (dotR * 2) + (totalPages - 1) * dotGap;
-      var dotX = Math.floor((W - dotsW) / 2);
-      var dotY = H - dotR * 2 - PAD;
-      for (var p = 0; p < totalPages; p++) {
-        var dx = dotX + p * (dotR * 2 + dotGap);
-        if (p === s.page) {
-          ctx.fillRect(dx, dotY, dotR * 2, dotR * 2);
-        } else {
-          ctx.strokeRect(dx, dotY, dotR * 2, dotR * 2);
+        var appPressed = env.input.pressed === 'app:' + i;
+        if (appPressed) {
+          ctx.fillRect(iconX, iy, iconSize, iconSize);
         }
+
+        env.renderIcon(apps[i].spec, { x: iconX, y: iy, w: iconSize, h: iconSize });
+        ctx.setColor('#000000');
+
+        ctx.setFont(FONT.small);
+        var lm = ctx.measureText(apps[i].label);
+        var labelCx = iconX + Math.floor(iconSize / 2);
+        ctx.fillText(apps[i].label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
+
+        env.hitZone(iconX - GAP, iy, iconSize + GAP * 2, cellH, 'app:' + i);
       }
-    }
+    });
 
     // Re-arm timer synced to top of next minute
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();

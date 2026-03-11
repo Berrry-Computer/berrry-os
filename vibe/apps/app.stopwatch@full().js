@@ -40,11 +40,6 @@ export default {
       env.timer(1000);
     }
 
-    // Scroll laps
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'up') s.lapScrollY += 3;
-      if (env.input.swipe.dir === 'down') s.lapScrollY = Math.max(0, s.lapScrollY - 3);
-    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -87,31 +82,31 @@ export default {
       ctx.fillRect(PAD, y, W - PAD * 2, 1);
       y += 1 + GAP;
 
-      ctx.clip(0, y, W, H - y);
       ctx.setFont(FONT.body);
       var lapTextM = ctx.measureText('Mg');
       var lapRowH = lapTextM.height * 2 + GAP;
-      var start = s.lapScrollY;
-      for (var i = s.laps.length - 1 - start; i >= 0; i--) {
-        if (y > H) break;
-        var lapNum = 'Lap ' + (i + 1);
-        var lapTime = formatMs(s.laps[i]);
-        var lnm = ctx.measureText(lapNum);
-        ctx.fillText(lapNum, PAD, y + Math.floor((lapRowH - lnm.height) / 2));
-        rightText(ctx, lapTime, y + Math.floor((lapRowH - lnm.height) / 2), W);
 
-        // Delta
-        if (i > 0) {
-          var delta = s.laps[i] - s.laps[i - 1];
-          ctx.setFont(FONT.label);
-          rightText(ctx, '+' + formatMs(delta), y + Math.floor(lapRowH / 2) + GAP, W);
+      scrollList(ctx, env, {
+        items: s.laps, y: y, h: H - y, rowH: lapRowH,
+        reverse: true, stateKey: 'lapScrollY',
+        renderItem: function(i, ix, iy, iw) {
           ctx.setFont(FONT.body);
-        }
+          var lapNum = 'Lap ' + (i + 1);
+          var lapTime = formatMs(s.laps[i]);
+          var lnm = ctx.measureText(lapNum);
+          ctx.fillText(lapNum, ix, iy + Math.floor((lapRowH - lnm.height) / 2));
+          rightText(ctx, lapTime, iy + Math.floor((lapRowH - lnm.height) / 2), W);
 
-        ctx.fillRect(PAD, y + lapRowH - 1, W - PAD * 2, 1);
-        y += lapRowH;
-      }
-      ctx.unclip();
+          // Delta
+          if (i > 0) {
+            var delta = s.laps[i] - s.laps[i - 1];
+            ctx.setFont(FONT.label);
+            rightText(ctx, '+' + formatMs(delta), iy + Math.floor(lapRowH / 2) + GAP, W);
+          }
+
+          ctx.fillRect(ix, iy + lapRowH - 1, W - PAD * 2, 1);
+        }
+      });
     }
   },
 

@@ -164,3 +164,136 @@ function clampScroll(scrollY, itemCount, visible) {
   if (scrollY > max) return max;
   return scrollY;
 }
+
+// ── scrollList: item-by-item scrollable list ──
+// opts: { items, y, h, rowH, renderItem(i,x,y,w), stateKey, reverse, margin }
+function scrollList(ctx, env, opts) {
+  var items = opts.items;
+  var count = typeof items === 'number' ? items : items.length;
+  var areaY = opts.y;
+  var areaH = opts.h;
+  var rowH = opts.rowH;
+  var margin = opts.margin != null ? opts.margin : PAD;
+  var key = opts.stateKey || 'scrollY';
+  var reverse = opts.reverse || false;
+  var s = env.state;
+
+  var visibleCount = Math.floor(areaH / rowH);
+  if (visibleCount < 1) visibleCount = 1;
+  var maxScroll = Math.max(0, count - visibleCount);
+
+  // Input: swipe up/down, ArrowUp/Down, PageUp/Down
+  var sw = env.input.swipe;
+  if (sw && sw.active) {
+    if (sw.dir === 'up') s[key] = (s[key] || 0) + 1;
+    if (sw.dir === 'down') s[key] = (s[key] || 0) - 1;
+  }
+  var k = env.input.key;
+  if (k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
+  if (k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
+  if (k === 'PageDown') s[key] = (s[key] || 0) + visibleCount;
+  if (k === 'PageUp') s[key] = (s[key] || 0) - visibleCount;
+
+  // Clamp
+  if (s[key] == null) s[key] = 0;
+  s[key] = clampScroll(s[key], count, visibleCount);
+  var scrollY = s[key];
+
+  // Clip and render visible items
+  ctx.clip(0, areaY, env.w, areaH);
+  var areaW = env.w - margin * 2;
+  for (var vi = 0; vi < visibleCount && vi + scrollY < count; vi++) {
+    var idx = reverse ? (count - 1 - scrollY - vi) : (scrollY + vi);
+    var iy = areaY + vi * rowH;
+    opts.renderItem(idx, margin, iy, areaW);
+  }
+  ctx.unclip();
+
+  return { scrollY: scrollY, visibleCount: visibleCount, maxScroll: maxScroll };
+}
+
+// ── pageList: page-by-page navigation with render loop ──
+// opts: { items, y, h, rowH, renderItem(i,x,y,w), cols, stateKey, wrap, margin }
+function pageList(ctx, env, opts) {
+  var items = opts.items;
+  var count = typeof items === 'number' ? items : items.length;
+  var areaY = opts.y;
+  var areaH = opts.h;
+  var rowH = opts.rowH;
+  var cols = opts.cols || 1;
+  var margin = opts.margin != null ? opts.margin : PAD;
+  var key = opts.stateKey || 'page';
+  var wrap = opts.wrap || false;
+  var s = env.state;
+
+  var areaW = env.w - margin * 2;
+  var cellW = Math.floor(areaW / cols);
+  var rowsPerPage = Math.floor(areaH / rowH);
+  if (rowsPerPage < 1) rowsPerPage = 1;
+  var perPage = rowsPerPage * cols;
+  var totalPages = Math.max(1, Math.ceil(count / perPage));
+
+  // Input: swipe left/right, ArrowLeft/Right, Space
+  var sw = env.input.swipe;
+  if (sw && sw.active) {
+    if (sw.dir === 'left') s[key] = (s[key] || 0) + 1;
+    if (sw.dir === 'right') s[key] = (s[key] || 0) - 1;
+  }
+  var k = env.input.key;
+  if (k === 'ArrowRight' || k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
+  if (k === 'ArrowLeft' || k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
+
+  // Clamp or wrap
+  if (s[key] == null) s[key] = 0;
+  if (wrap) {
+    s[key] = ((s[key] % totalPages) + totalPages) % totalPages;
+  } else {
+    if (s[key] < 0) s[key] = 0;
+    if (s[key] >= totalPages) s[key] = totalPages - 1;
+  }
+  var page = s[key];
+
+  // Render items for current page
+  var start = page * perPage;
+  var end = Math.min(start + perPage, count);
+  ctx.clip(0, areaY, env.w, areaH);
+  for (var i = start; i < end; i++) {
+    var pi = i - start;
+    var col = pi % cols;
+    var row = Math.floor(pi / cols);
+    var ix = margin + col * cellW;
+    var iy = areaY + row * rowH;
+    opts.renderItem(i, ix, iy, cellW);
+  }
+  ctx.unclip();
+
+  // Page indicator
+  if (totalPages > 1) {
+    drawPageIndicator(ctx, page, totalPages, Math.floor(env.w / 2), areaY + areaH + GAP);
+  }
+
+  return { page: page, totalPages: totalPages, perPage: perPage };
+}
+
+// ── drawPageIndicator: dots (≤6 pages) or "N / M" text (>6) ──
+function drawPageIndicator(ctx, page, total, cx, y) {
+  if (total <= 1) return;
+  if (total <= 6) {
+    var dotR = 4;
+    var dotGap = 8;
+    var totalW = total * dotR * 2 + (total - 1) * dotGap;
+    var dx = cx - Math.floor(totalW / 2);
+    for (var p = 0; p < total; p++) {
+      var px = dx + p * (dotR * 2 + dotGap);
+      if (p === page) {
+        ctx.fillRect(px, y, dotR * 2, dotR * 2);
+      } else {
+        ctx.strokeRect(px, y, dotR * 2, dotR * 2);
+      }
+    }
+  } else {
+    var label = (page + 1) + ' / ' + total;
+    var m = ctx.measureText(label);
+    ctx.fillText(label, cx - Math.floor(m.width / 2), y);
+  }
+}

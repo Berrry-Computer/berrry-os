@@ -19,59 +19,43 @@ export default {
     if (s.page == null) s.page = 0;
 
     var pages = ['Typography', 'Spacing', 'Components', 'Drawing API', 'Env API'];
-    var lastPage = pages.length - 1;
+    var renderers = [renderTypography, renderSpacing, renderComponents, renderDrawingAPI, renderEnvAPI];
 
-    // Page navigation — keyboard: Space/Enter=next, Backspace=prev, or digit 1-5
-    var k = env.input.key;
-    if (k === ' ' || k === 'Enter' || env.input.hit === 'next') {
-      s.page = Math.min(s.page + 1, lastPage);
-    }
-    if (k === 'Backspace' || env.input.hit === 'prev') {
-      s.page = Math.max(s.page - 1, 0);
-    }
     // Direct page jump with digits (Alt+W=1 .. Alt+D=5)
     var digit = env.input.text;
     if (digit >= '1' && digit <= '5') s.page = parseInt(digit) - 1;
 
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, pages[s.page]);
-    y += GAP;
 
-    if (s.page === 0) y = renderTypography(ctx, env, y, W);
-    else if (s.page === 1) y = renderSpacing(ctx, env, y, W);
-    else if (s.page === 2) y = renderComponents(ctx, env, y, W);
-    else if (s.page === 3) y = renderDrawingAPI(ctx, env, y, W);
-    else if (s.page === 4) y = renderEnvAPI(ctx, env, y, W);
-
-    // Bottom nav bar with proper 44px touch targets
+    // Bottom nav area
     var btnH = 44;
     var btnW = 140;
     var navY = H - btnH - GAP;
+    var contentH = navY - GAP * 2;
 
+    // Use pageList for page navigation + rendering
+    var navH = btnH + GAP * 2;
+    pageList(ctx, env, {
+      items: pages.length, y: 0, h: contentH, rowH: contentH,
+      renderItem: function(i, ix, iy, iw) {
+        // Each page gets full content area — draw header + content
+        var py = drawHeader(ctx, env, pages[i]);
+        py += GAP;
+        renderers[i](ctx, env, py, W);
+      }
+    });
+
+    // Bottom nav bar with prev/next buttons
     ctx.setColor('#000000');
     ctx.fillRect(PAD, navY - GAP, W - PAD * 2, RULE);
-
     ctx.setFont(FONT.body);
     if (s.page > 0) {
       drawButton(ctx, env, '< Prev', PAD, navY, btnW, btnH, 'prev');
+      if (env.input.hit === 'prev') s.page--;
     }
-    if (s.page < lastPage) {
+    if (s.page < pages.length - 1) {
       drawButton(ctx, env, 'Next >', W - PAD - btnW, navY, btnW, btnH, 'next');
-    }
-
-    // Page dots centered
-    var dotR = 4;
-    var dotGap = 10;
-    var dotsW = pages.length * (dotR * 2) + (pages.length - 1) * dotGap;
-    var dotX = Math.floor((W - dotsW) / 2);
-    var dotY = navY + Math.floor(btnH / 2) - dotR;
-    for (var p = 0; p < pages.length; p++) {
-      var dx = dotX + p * (dotR * 2 + dotGap);
-      if (p === s.page) {
-        ctx.fillRect(dx, dotY, dotR * 2, dotR * 2);
-      } else {
-        ctx.strokeRect(dx, dotY, dotR * 2, dotR * 2);
-      }
+      if (env.input.hit === 'next') s.page++;
     }
   },
 

@@ -87,54 +87,47 @@ function renderList(ctx, env, s, W, H, y) {
   var phoneMetrics = ctx.measureText('Mg');
   var avSize = nameMetrics.height + phoneMetrics.height + GAP;
   var rowH = avSize + GAP * 2;
-  ctx.clip(0, y, W, H - y);
-
-  var hit = env.input.pressed;
-  for (var i = 0; i < filtered.length; i++) {
-    var c = filtered[i].c;
-    var ry = y + i * rowH - s.scrollY;
-    if (ry + rowH < y || ry > H) continue;
-
-    var contactId = 'contact:' + filtered[i].idx;
-    var rowPressed = hit === contactId;
-
-    if (rowPressed) {
-      ctx.fillRect(0, ry, W, rowH);
-      ctx.setColor('#FFFFFF');
-    }
-
-    ctx.setFont(FONT.heading);
-    var initial = c.name.charAt(0);
-    var im = ctx.measureText(initial);
-    ctx.fillText(initial, PAD + Math.floor(avSize / 2) - Math.floor(im.width / 2), ry + GAP + Math.floor((avSize - im.height) / 2));
-
-    var textX = PAD + avSize + GAP * 2;
-    ctx.setFont(FONT.body);
-    var nameM = ctx.measureText(c.name);
-    ctx.fillText(c.name, textX, ry + Math.floor(rowH / 2) - nameM.height);
-    ctx.setFont(FONT.label);
-    ctx.fillText(c.phone, textX, ry + Math.floor(rowH / 2) + GAP);
-
-    if (rowPressed) ctx.setColor('#000000');
-
-    ctx.fillRect(textX, ry + rowH - 1, W - textX - PAD, 1);
-    env.hitZone(0, ry, W, rowH, contactId);
-  }
-  ctx.unclip();
-
-  if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
-    s.selected = parseInt(env.input.hit.slice(8));
-    s.mode = 'detail';
-  }
-
-  if (env.input.swipe && env.input.swipe.active) {
-    if (env.input.swipe.dir === 'up') s.scrollY += 100;
-    if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 100);
-  }
 
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
     centerText(ctx, 'No contacts found', y + 60, W);
+    return;
+  }
+
+  scrollList(ctx, env, {
+    items: filtered, y: y, h: H - y, rowH: rowH,
+    renderItem: function(i, ix, iy, iw) {
+      var c = filtered[i].c;
+      var contactId = 'contact:' + filtered[i].idx;
+      var rowPressed = env.input.pressed === contactId;
+
+      if (rowPressed) {
+        ctx.fillRect(0, iy, W, rowH);
+        ctx.setColor('#FFFFFF');
+      }
+
+      ctx.setFont(FONT.heading);
+      var initial = c.name.charAt(0);
+      var im = ctx.measureText(initial);
+      ctx.fillText(initial, ix + Math.floor(avSize / 2) - Math.floor(im.width / 2), iy + GAP + Math.floor((avSize - im.height) / 2));
+
+      var textX = ix + avSize + GAP * 2;
+      ctx.setFont(FONT.body);
+      var nameM = ctx.measureText(c.name);
+      ctx.fillText(c.name, textX, iy + Math.floor(rowH / 2) - nameM.height);
+      ctx.setFont(FONT.label);
+      ctx.fillText(c.phone, textX, iy + Math.floor(rowH / 2) + GAP);
+
+      if (rowPressed) ctx.setColor('#000000');
+
+      ctx.fillRect(textX, iy + rowH - 1, W - textX - PAD, 1);
+      env.hitZone(0, iy, W, rowH, contactId);
+    }
+  });
+
+  if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
+    s.selected = parseInt(env.input.hit.slice(8));
+    s.mode = 'detail';
   }
 }
 

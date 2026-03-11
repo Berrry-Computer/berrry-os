@@ -165,12 +165,6 @@ export default {
       }
     }
 
-    // Scroll
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'up') s.scrollY += 3;
-      if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 3);
-    }
-
     y += GAP;
 
     // Add button
@@ -191,51 +185,49 @@ export default {
     }
 
     // Alarm list
-    ctx.clip(0, y, W, H - y);
     var rowH = 70;
+    scrollList(ctx, env, {
+      items: s.alarms, y: y, h: H - y, rowH: rowH,
+      renderItem: function(j, ix, iy, iw) {
+        var alarm = s.alarms[j];
 
-    for (var j = 0; j < s.alarms.length; j++) {
-      var alarm = s.alarms[j];
-      var ry = y + j * rowH - s.scrollY * rowH;
-      if (ry + rowH < y || ry > H) continue;
+        // Time
+        ctx.setFont(FONT.heading);
+        var timeStr = pad2(alarm.hour) + ':' + pad2(alarm.minute);
+        var atm = ctx.measureText(timeStr);
+        ctx.fillText(timeStr, ix, iy + Math.floor((rowH - atm.height) / 2));
 
-      // Time
-      ctx.setFont(FONT.heading);
-      var timeStr = pad2(alarm.hour) + ':' + pad2(alarm.minute);
-      var atm = ctx.measureText(timeStr);
-      ctx.fillText(timeStr, PAD, ry + Math.floor((rowH - atm.height) / 2));
+        // Toggle button (ON/OFF)
+        var togW = 60;
+        var togH = 44;
+        var togX = W - PAD - togW - 70;
+        var togY = iy + Math.floor((rowH - togH) / 2);
+        ctx.setFont(FONT.small);
+        if (alarm.enabled) {
+          ctx.fillRect(togX, togY, togW, togH);
+          ctx.setColor('#FFFFFF');
+          var onm = ctx.measureText('ON');
+          ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
+          ctx.setColor('#000000');
+        } else {
+          ctx.strokeRect(togX, togY, togW, togH);
+          var offm = ctx.measureText('OFF');
+          ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
+        }
+        env.hitZone(togX, togY, togW, togH, 'toggle_' + j);
 
-      // Toggle button (ON/OFF)
-      var togW = 60;
-      var togH = 44;
-      var togX = W - PAD - togW - 70;
-      var togY = ry + Math.floor((rowH - togH) / 2);
-      ctx.setFont(FONT.small);
-      if (alarm.enabled) {
-        ctx.fillRect(togX, togY, togW, togH);
-        ctx.setColor('#FFFFFF');
-        var onm = ctx.measureText('ON');
-        ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
-        ctx.setColor('#000000');
-      } else {
-        ctx.strokeRect(togX, togY, togW, togH);
-        var offm = ctx.measureText('OFF');
-        ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
+        // Delete button
+        var delW = 50;
+        var delH = 44;
+        var delX = W - PAD - delW;
+        var delY = iy + Math.floor((rowH - delH) / 2);
+        ctx.setFont(FONT.small);
+        drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'delete_' + j, {});
+
+        // Row separator
+        ctx.fillRect(ix, iy + rowH - 1, W - PAD * 2, 1);
       }
-      env.hitZone(togX, togY, togW, togH, 'toggle_' + j);
-
-      // Delete button
-      var delW = 50;
-      var delH = 44;
-      var delX = W - PAD - delW;
-      var delY = ry + Math.floor((rowH - delH) / 2);
-      ctx.setFont(FONT.small);
-      drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'delete_' + j, {});
-
-      // Row separator
-      ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
-    }
-    ctx.unclip();
+    });
   },
 
   destroy(env) {

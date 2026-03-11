@@ -35,8 +35,8 @@ export default {
     }
     if (env.input.key === 'Enter') ch = '=';
     if (env.input.key === 'Backspace') ch = 'BS';
-    if (env.input.key === 'ArrowUp') { s.scrollY = Math.max(0, s.scrollY - 1); ch = null; }
-    if (env.input.key === 'ArrowDown') { var ms = Math.max(0, s.history.length - 3); s.scrollY = Math.min(ms, s.scrollY + 1); ch = null; }
+    // scrollList handles ArrowUp/Down for history; suppress here
+    if (env.input.key === 'ArrowUp' || env.input.key === 'ArrowDown') ch = null;
 
     if (ch) calcInput(s, ch);
 
@@ -49,39 +49,26 @@ export default {
     ctx.setFont(FONT.body);
     var histLineM = ctx.measureText('Mg');
     var histRowH = histLineM.height + GAP;
-    var histVisible = 3;
-    var histH = histRowH * histVisible + GAP;
-    var hasScroll = s.history.length > histVisible;
-    var arrowW = hasScroll ? PAD * 2 : 0;
-    var resultRight = W - PAD - arrowW;
-    ctx.clip(0, y, W, histH);
-    var histStart = s.scrollY;
-    for (var i = histStart; i < Math.min(s.history.length, histStart + histVisible); i++) {
-      var hy = y + (i - histStart) * histRowH;
-      var ty = hy + Math.floor((histRowH - histLineM.height) / 2);
-      ctx.fillText(s.history[i].expr + ' =', PAD, ty);
-      var rm = ctx.measureText(s.history[i].result);
-      ctx.fillText(s.history[i].result, resultRight - rm.width, ty);
-    }
+    var histH = histRowH * 3 + GAP;
+
     if (s.history.length === 0) {
       ctx.setFont(FONT.small);
       var emptyM = ctx.measureText('History empty');
       ctx.fillText('History empty', PAD, y + Math.floor((histRowH - emptyM.height) / 2));
       ctx.setFont(FONT.body);
+    } else {
+      scrollList(ctx, env, {
+        items: s.history, y: y, h: histH, rowH: histRowH,
+        renderItem: function(i, ix, iy, iw) {
+          ctx.setFont(FONT.body);
+          var ty = iy + Math.floor((histRowH - histLineM.height) / 2);
+          ctx.fillText(s.history[i].expr + ' =', ix, ty);
+          var rm = ctx.measureText(s.history[i].result);
+          ctx.fillText(s.history[i].result, ix + iw - rm.width, ty);
+        }
+      });
     }
-    ctx.unclip();
     y += histH;
-
-    // History scroll arrows
-    if (hasScroll) {
-      ctx.setFont(FONT.small);
-      var halfH = Math.floor(histH / 2);
-      var azW = Math.max(48, PAD * 3);
-      var azX = W - azW;
-
-      drawButton(ctx, env, '^', azX, y - histH, azW, halfH, 'hist_up', { ghost: true });
-      drawButton(ctx, env, 'v', azX, y - halfH, azW, halfH, 'hist_down', { ghost: true });
-    }
 
     ctx.fillRect(PAD, y, W - PAD * 2, 2);
     y += 2 + GAP;
@@ -197,11 +184,6 @@ function calcInput(s, id) {
   } else if (id === '%') {
     s.display = String(parseFloat(s.display) / 100);
     s.fresh = true;
-  } else if (id === 'hist_up') {
-    s.scrollY = Math.max(0, s.scrollY - 1);
-  } else if (id === 'hist_down') {
-    var maxScroll = Math.max(0, s.history.length - 3);
-    s.scrollY = Math.min(maxScroll, s.scrollY + 1);
   } else if (id === 'BS') {
     if (s.display.length > 1) { s.display = s.display.slice(0, -1); }
     else { s.display = '0'; s.fresh = true; }

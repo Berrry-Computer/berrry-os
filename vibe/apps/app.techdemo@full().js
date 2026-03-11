@@ -83,45 +83,35 @@ export default {
     if (s.seed == null) s.seed = 42;
 
     var demos = ['Maze', 'Life', 'Spirograph', 'Sketch', 'Tree', 'Lissajous', 'Sierpinski', 'Halftone', 'Moire'];
+    var demoRenderers = [renderMaze, renderLife, renderSpirograph, renderSketch, renderTree, renderLissajous, renderSierpinski, renderHalftone, renderMoire];
 
-    // Navigation
-    var k = env.input.key;
-    if (k === 'Tab' || env.input.hit === 'next_demo') {
-      s.demo = (s.demo + 1) % demos.length;
+    // Tab / next_demo button cycles
+    if (env.input.key === 'Tab' || env.input.hit === 'next_demo') {
+      s.demo = ((s.demo || 0) + 1) % demos.length;
     }
+    // Direct digit jump
     var digit = env.input.text;
     if (digit >= '1' && digit <= '9' && parseInt(digit) <= demos.length) {
       s.demo = parseInt(digit) - 1;
     }
 
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, demos[s.demo]);
+    var y = drawHeader(ctx, env, demos[s.demo || 0]);
     y += GAP;
-
-    var contentH = H - y - 60;
-
-    if (s.demo === 0) renderMaze(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 1) renderLife(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 2) renderSpirograph(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 3) renderSketch(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 4) renderTree(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 5) renderLissajous(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 6) renderSierpinski(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 7) renderHalftone(ctx, env, s, PAD, y, W - PAD * 2, contentH);
-    else if (s.demo === 8) renderMoire(ctx, env, s, PAD, y, W - PAD * 2, contentH);
 
     // Bottom bar
     var btnH = 44;
     var navY = H - btnH - GAP;
+    var contentH = navY - y - GAP;
+
+    demoRenderers[s.demo || 0](ctx, env, s, PAD, y, W - PAD * 2, contentH);
+
     ctx.setColor('#000000');
     ctx.fillRect(PAD, navY - GAP, W - PAD * 2, RULE);
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Next Demo [Tab]', Math.floor(W / 2) - 100, navY, 200, btnH, 'next_demo');
 
-    ctx.setFont(FONT.label);
-    var label = (s.demo + 1) + '/' + demos.length;
-    var lm = ctx.measureText(label);
-    ctx.fillText(label, W - lm.width - PAD, navY + Math.floor((btnH - lm.height) / 2));
+    drawPageIndicator(ctx, s.demo || 0, demos.length, Math.floor(W / 2), navY + btnH + GAP);
   },
 
   destroy(env) {
