@@ -136,7 +136,7 @@ export default {
       for (var i = 0; i < env.state.history.length && y < h - 40; i++) {
         var hw = env.state.history[i];
         var hm2 = ctx.measureText(hw);
-        var rowH = hm2.height + GAP * 2;
+        var rowH = Math.max(44, hm2.height + GAP * 2);
         env.hitZone(0, y, w, rowH, 'hist_' + i);
         if (env.input.hit === 'hist_' + i) {
           selectWord(env, hw);
@@ -171,7 +171,7 @@ export default {
       var em1 = ctx.measureText(entry.word);
       ctx.setFont(FONT.small);
       var em2 = ctx.measureText(entry.pos);
-      var rowH = em1.height + em2.height + GAP * 2;
+      var rowH = Math.max(44, em1.height + em2.height + GAP * 2);
       env.hitZone(0, y, w, rowH, 'word_' + i);
       if (env.input.hit === 'word_' + i) {
         selectWord(env, entry.word);

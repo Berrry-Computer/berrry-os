@@ -295,7 +295,7 @@ function renderList(ctx, env) {
       var xm = ctx.measureText('X');
       var xbx = W - PAD - GAP - xm.width;
       ctx.fillText('X', xbx, ry + Math.floor((rowH - xm.height) / 2));
-      env.hitZone(xbx - 16, ry, xm.width + 32, rowH, delId);
+      env.hitZone(xbx - 16, ry, Math.max(44, xm.width + 32), rowH, delId);
     }
 
     ctx.setColor('#CCCCCC'); ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1); ctx.setColor('#000000');

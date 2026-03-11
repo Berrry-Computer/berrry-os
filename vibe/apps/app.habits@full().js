@@ -94,7 +94,8 @@ export default {
         if (env.input.hit === id) {
           habit.days[days[c].key] = !checked;
         }
-        env.hitZone(bx, by, boxSize, boxSize, id);
+        var hitPad = Math.max(0, Math.floor((44 - boxSize) / 2));
+        env.hitZone(bx - hitPad, by - hitPad, boxSize + hitPad * 2, boxSize + hitPad * 2, id);
       }
 
       // Streak
@@ -117,7 +118,8 @@ export default {
         habits.splice(h, 1);
         h--;
       }
-      env.hitZone(delX - 4, ry, 28, boxSize, delId);
+      var delPad = Math.max(0, Math.floor((44 - boxSize) / 2));
+      env.hitZone(delX - 10, ry - delPad, 44, boxSize + delPad * 2, delId);
     }
 
     // Add habit input at bottom

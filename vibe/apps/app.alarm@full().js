@@ -207,7 +207,7 @@ export default {
 
       // Toggle button (ON/OFF)
       var togW = 60;
-      var togH = 34;
+      var togH = 44;
       var togX = W - PAD - togW - 70;
       var togY = ry + Math.floor((rowH - togH) / 2);
       ctx.setFont(FONT.small);
@@ -226,7 +226,7 @@ export default {
 
       // Delete button
       var delW = 50;
-      var delH = 34;
+      var delH = 44;
       var delX = W - PAD - delW;
       var delY = ry + Math.floor((rowH - delH) / 2);
       ctx.setFont(FONT.small);

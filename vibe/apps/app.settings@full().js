@@ -86,7 +86,9 @@ export default {
         }
         ctx.fillText(opt, pillX + Math.floor((pw - om.width) / 2), pillY + Math.floor((ph - om.height) / 2));
         if (pillFilled) ctx.setColor('#000000');
-        env.hitZone(pillX, pillY - GAP, pw, ph + GAP * 2, pillId);
+        var hitH = Math.max(44, ph + GAP * 2);
+        var hitY = pillY - Math.floor((hitH - ph) / 2);
+        env.hitZone(pillX, hitY, Math.max(44, pw), hitH, pillId);
       }
 
       if (i < items.length - 1) {
