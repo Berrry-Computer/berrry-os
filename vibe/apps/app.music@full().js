@@ -110,12 +110,8 @@ export default {
 
     // Time labels
     ctx.setFont(FONT.small);
-    var elMin = Math.floor(s.progress / 60);
-    var elSec = s.progress % 60;
-    var elapsed = pad2(elMin) + ':' + pad2(elSec);
-    var totMin = Math.floor(totalSec / 60);
-    var totSec = totalSec % 60;
-    var total = pad2(totMin) + ':' + pad2(totSec);
+    var elapsed = formatSec(s.progress);
+    var total = formatSec(totalSec);
     ctx.fillText(elapsed, barX, y);
     rightText(ctx, total, y, W - PAD * 2);
     var tlm = ctx.measureText(elapsed);

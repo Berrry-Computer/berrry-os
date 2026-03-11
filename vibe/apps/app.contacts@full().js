@@ -24,8 +24,8 @@ export default {
 
     if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
       if (s.mode === 'detail' || s.mode === 'add') { s.mode = 'list'; s.selected = -1; return; }
-      env.back(); return;
     }
+    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

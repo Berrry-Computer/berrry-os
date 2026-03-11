@@ -218,7 +218,8 @@ function drawPageDots(ctx, cx, y, count, active) {
   ctx.setColor('#000000');
 }
 
-function ensureDefaults(s) {
+function ensureDefaults(env) {
+  var s = env.state;
   if (!s.cities) {
     s.cities = [
       { name: 'My Location', lat: 37.7749, lon: -122.4194, isLocal: true, current: null, daily: null, lastFetch: 0, error: null },
@@ -226,9 +227,7 @@ function ensureDefaults(s) {
       { name: 'London', lat: 51.5074, lon: -0.1278, current: null, daily: null, lastFetch: 0, error: null }
     ];
   }
-  if (s.page == null) s.page = 0;
-  if (!s.view) s.view = 'weather';
-  if (!s.searchBuf) s.searchBuf = '';
+  initState(env, { page: 0, view: 'weather', searchBuf: '' });
   if (s.page >= s.cities.length) s.page = s.cities.length - 1;
 }
 
@@ -376,13 +375,13 @@ export default {
   params: {},
 
   init(env) {
-    ensureDefaults(env.state);
+    ensureDefaults(env);
     env.state.view = 'weather';
   },
 
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
-    ensureDefaults(s);
+    ensureDefaults(env);
 
     if (s.cities[0] && s.cities[0].isLocal) detectLocation(env);
 

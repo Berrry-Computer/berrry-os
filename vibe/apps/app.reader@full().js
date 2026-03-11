@@ -35,11 +35,10 @@ export default {
         s.mode = 'library';
         s.content = null;
         s.page = 0;
-      } else {
-        env.back();
+        return;
       }
-      return;
     }
+    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

@@ -132,3 +132,35 @@ function formatHMS(totalMs) {
   if (hrs > 0) return hrs + ':' + pad2(mins) + ':' + pad2(secs);
   return pad2(mins) + ':' + pad2(secs);
 }
+
+function formatSec(totalSec) {
+  var hrs = Math.floor(totalSec / 3600);
+  var mins = Math.floor((totalSec % 3600) / 60);
+  var secs = totalSec % 60;
+  if (hrs > 0) return hrs + 'h ' + pad2(mins) + 'm ' + pad2(secs) + 's';
+  return pad2(mins) + ':' + pad2(secs);
+}
+
+function truncateText(ctx, text, maxW) {
+  var m = ctx.measureText(text);
+  if (m.width <= maxW) return text;
+  var ellipsis = '...';
+  var eW = ctx.measureText(ellipsis).width;
+  var lo = 0, hi = text.length, fit = 0;
+  while (lo <= hi) {
+    var mid = (lo + hi) >> 1;
+    if (ctx.measureText(text.slice(0, mid)).width <= maxW - eW) {
+      fit = mid; lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return text.slice(0, fit) + ellipsis;
+}
+
+function clampScroll(scrollY, itemCount, visible) {
+  var max = Math.max(0, itemCount - visible);
+  if (scrollY < 0) return 0;
+  if (scrollY > max) return max;
+  return scrollY;
+}

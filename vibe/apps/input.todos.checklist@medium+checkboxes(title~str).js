@@ -35,6 +35,8 @@ export default {
       rightText(ctx, items.length + '', GAP, W);
     }
 
+    if (handleBack(env)) return;
+
     // Handle keyboard input
     if (env.input.key === 'Enter' && s.inputBuf.trim()) {
       items.push({ text: s.inputBuf.trim(), done: false });

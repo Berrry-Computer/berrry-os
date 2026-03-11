@@ -97,10 +97,7 @@ export default {
 
     // Uptime
     var elapsed = Date.now() - env.state.initTime;
-    var secs = Math.floor(elapsed / 1000);
-    var mins = Math.floor(secs / 60);
-    var hrs = Math.floor(mins / 60);
-    var uptimeStr = hrs + 'h ' + pad2(mins % 60) + 'm ' + pad2(secs % 60) + 's';
+    var uptimeStr = formatSec(Math.floor(elapsed / 1000));
 
     ctx.setFont(FONT.section);
     ctx.fillText('Uptime', PAD, y);
