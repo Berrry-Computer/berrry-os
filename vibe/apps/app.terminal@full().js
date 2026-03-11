@@ -15,6 +15,47 @@ var NAV_MAP = {
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
+var TERM_FONT = 14;
+
+function drawTermLines(ctx, env, x, y, w, h) {
+    var screen = env.termGetLines();
+    if (!screen) return;
+
+    ctx.setFont(TERM_FONT);
+    var cm = ctx.measureText('M');
+    var cellW = cm.width;
+    var cellH = cm.height + 4;
+    var visibleRows = Math.floor(h / cellH);
+    var visibleCols = Math.floor(w / cellW);
+    var rows = Math.min(screen.rows, visibleRows);
+
+    for (var r = 0; r < rows; r++) {
+        var line = screen.lines[r] || '';
+        if (line.length > visibleCols) line = line.substring(0, visibleCols);
+        var ly = y + r * cellH;
+
+        // Draw cursor background
+        if (screen.cursorRow === r && !screen.scrolled) {
+            var cx = x + screen.cursorCol * cellW;
+            ctx.fillRect(cx, ly, cellW, cellH);
+        }
+
+        if (line.length > 0) {
+            ctx.fillText(line, x, ly);
+        }
+
+        // Draw cursor char inverted
+        if (screen.cursorRow === r && !screen.scrolled) {
+            var cc = screen.cursorCol < line.length ? line[screen.cursorCol] : ' ';
+            if (cc !== ' ') {
+                var cx2 = x + screen.cursorCol * cellW;
+                ctx.setColor('#FFFFFF');
+                ctx.fillText(cc, cx2, ly);
+                ctx.setColor('#000000');
+            }
+        }
+    }
+}
 
 function drawSetupScreen(ctx, env) {
     var key = env.input.key;
@@ -56,14 +97,20 @@ function drawSetupScreen(ctx, env) {
 }
 
 function drawExtractingScreen(ctx, env) {
+    if (handleBack(env)) {
+        env.termKill();
+        env.state.setupMode = 'setup';
+        env.state.extractStarted = false;
+        return;
+    }
+
+    ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    ctx.setFont(FONT.body);
+    var y = drawHeader(ctx, env, 'Installing...');
 
     if (!env.state.extractStarted) {
-        // Start extraction via system shell
         env.termStart('/system/bin/sh');
         env.state.extractStarted = true;
-        // Send extraction commands
         var TERMUX_PREFIX = '/data/data/com.termux/files';
         var VIBE_FILES = '/data/data/com.vibe.os/files';
         var cmds = [
@@ -72,7 +119,6 @@ function drawExtractingScreen(ctx, env) {
             'mkdir -p ' + VIBE_PREFIX,
             'cd ' + VIBE_PREFIX,
             'tar xzf ' + BOOTSTRAP_SD + ' 2>&1',
-            // Symlink so ELF binaries with hardcoded Termux paths still resolve
             'ln -sf ' + VIBE_FILES + ' ' + TERMUX_PREFIX + ' 2>/dev/null || echo "WARN: symlink failed (ok if already exists)"',
             'chmod -R 755 ' + VIBE_PREFIX + '/bin ' + VIBE_PREFIX + '/lib 2>/dev/null',
             'if [ -f ' + BASH_PATH + ' ]; then echo "=== BOOTSTRAP OK ==="; else echo "=== BOOTSTRAP FAIL ==="; fi',
@@ -83,14 +129,14 @@ function drawExtractingScreen(ctx, env) {
         env.timer(500);
     }
 
-    // Show terminal output during extraction
-    env.termRender();
+    // Show terminal output
+    var statusH = 30;
+    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH);
 
-    // Check for completion
-    centerText(ctx, 'Extracting... press Enter when done', env.h - 30, env.w);
+    ctx.setFont(FONT.small);
+    centerText(ctx, 'Press Enter when done', env.h - statusH + GAP, env.w);
 
     if (env.input.key === 'Enter') {
-        // Kill extraction shell, try to start bash
         env.termKill();
         env.state.setupMode = 'done';
         env.state.started = false;
@@ -103,9 +149,8 @@ export default {
         initState(env, {
             symMode: false,
             lastEsc: 0,
-            setupMode: null, // null=check, 'setup', 'extracting', 'skip', 'done'
+            setupMode: null,
         });
-        // Runtime-only state — never trust persisted value
         env.state.started = false;
         env.state.extractStarted = false;
         env.state.setupMode = null;
@@ -117,7 +162,6 @@ export default {
 
         // --- Bootstrap detection ---
         if (env.state.setupMode === null) {
-            // Check if bash exists in our prefix
             if (env.fileExists(BASH_PATH)) {
                 env.state.setupMode = 'done';
             } else {
@@ -135,7 +179,22 @@ export default {
             return;
         }
 
-        // Start terminal on first full-screen render
+        // --- Back handling: double-tap Escape or Back button ---
+        if (key === 'Escape') {
+            var now = Date.now();
+            if (now - env.state.lastEsc < 400) {
+                env.back();
+                return;
+            }
+            env.state.lastEsc = now;
+            env.termWrite('\x1b');
+        }
+        if (env.input.hit === 'back_btn' || key === 'Back') {
+            env.back();
+            return;
+        }
+
+        // Start terminal on first render
         if (!env.state.started) {
             var shell = (env.state.setupMode === 'skip') ? '/system/bin/sh' : BASH_PATH;
             env.termStart(shell);
@@ -145,11 +204,12 @@ export default {
 
         // Check if terminal process died
         if (env.state.started && !env.termAlive()) {
-            ctx.clear('#ffffff');
+            ctx.clear('#FFFFFF');
             ctx.setColor('#000000');
+            var y = drawHeader(ctx, env, 'Terminal');
             ctx.setFont(FONT.body);
-            centerText(ctx, '[process exited]', 380, env.w);
-            centerText(ctx, 'Press Enter to restart', 410, env.w);
+            centerText(ctx, '[process exited]', y + 40, env.w);
+            centerText(ctx, 'Press Enter to restart', y + 70, env.w);
             if (key === 'Enter') {
                 env.termStart('/system/bin/sh');
                 env.state.started = true;
@@ -158,8 +218,6 @@ export default {
         }
 
         // --- Input handling ---
-
-        // SYM key toggles sym mode
         if (key === 'Sym') {
             env.state.symMode = true;
         }
@@ -167,9 +225,7 @@ export default {
         if (env.state.symMode && key && key !== 'Sym') {
             env.state.symMode = false;
             var lower = key.toLowerCase();
-
             if (lower === ' ') {
-                // SYM + Space = Tab
                 env.termKey('tab');
             } else if (NAV_MAP[lower]) {
                 env.termKey(NAV_MAP[lower]);
@@ -180,18 +236,6 @@ export default {
             env.termWrite('\r');
         } else if (key === 'Backspace') {
             env.termWrite('\x7f');
-        } else if (key === 'Escape') {
-            // Double-tap Escape = back to launcher
-            var now = Date.now();
-            if (now - env.state.lastEsc < 400) {
-                env.back();
-                return;
-            }
-            env.state.lastEsc = now;
-            env.termWrite('\x1b');
-        } else if (key === 'Back') {
-            env.back();
-            return;
         } else if (text && !env.state.symMode) {
             env.termWrite(text);
         }
@@ -202,15 +246,39 @@ export default {
             if (env.input.swipe.dir === 'up') env.termScroll(-5);
         }
 
-        // --- Render terminal ---
-        // C-side renders the cell grid directly to framebuffer
-        env.termRender();
-
-        // Status bar at very bottom
+        // --- Render ---
+        ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
+
+        // Back button (no full header — maximize terminal space)
+        ctx.setFont(FONT.back);
+        var bp = env.input.pressed === 'back_btn';
+        if (bp) {
+            ctx.fillRect(0, 0, PAD + 50, PAD + FONT.back + GAP);
+            ctx.setColor('#FFFFFF');
+        }
+        ctx.fillText('<', PAD, PAD);
+        if (bp) ctx.setColor('#000000');
+        env.hitZone(0, 0, PAD + 50, PAD + FONT.back + GAP, 'back_btn');
+
+        // SYM indicator
+        if (env.state.symMode) {
+            ctx.setFont(FONT.small);
+            var sm = ctx.measureText('SYM');
+            ctx.fillText('SYM', env.w - PAD - sm.width, PAD);
+        }
+
+        // Terminal content
+        var termY = PAD + FONT.back + GAP;
+        var statusH = FONT.small + GAP;
+        var termH = env.h - termY - statusH;
+
+        drawTermLines(ctx, env, PAD, termY, env.w - PAD * 2, termH);
+
+        // Status bar
         ctx.setFont(FONT.small);
-        var status = 'SYM: HJKL=\u2190\u2193\u2191\u2192  Space=Tab  C=^C  D=^D  Z=^Z';
-        centerText(ctx, status, env.h - 6, env.w);
+        var status = 'SYM+HJKL=arrows  Space=Tab  C=^C  D=^D';
+        centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 
     destroy(env) {

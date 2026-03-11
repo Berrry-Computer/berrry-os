@@ -15,6 +15,7 @@
 #include <android/log.h>
 #include "haptics.h"
 #include "net.h"
+#include "radio.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -1003,6 +1004,70 @@ static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- termGetLines: return screen content as JS object ---- */
+static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
+
+    Terminal* term = b->terminal;
+
+    /* Read pending PTY output */
+    terminal_read(term);
+
+    int scroll = term->scroll_offset;
+
+    /* Build array of line strings */
+    JSValueRef lineVals[TERM_ROWS];
+    char linebuf[TERM_COLS + 1];
+
+    for (int r = 0; r < TERM_ROWS; r++) {
+        TermCell* row;
+        if (scroll > 0 && r < scroll) {
+            int sb_idx = (term->scrollback_count - scroll + r) % TERM_SCROLLBACK;
+            if (sb_idx < 0) sb_idx += TERM_SCROLLBACK;
+            row = term->scrollback[sb_idx];
+        } else {
+            int src = r - scroll;
+            if (src < 0 || src >= TERM_ROWS) {
+                row = NULL;
+            } else {
+                row = term->cells[src];
+            }
+        }
+
+        if (row) {
+            /* Build string, trimming trailing spaces */
+            int last = -1;
+            for (int c = 0; c < TERM_COLS; c++) {
+                char ch = row[c].ch;
+                linebuf[c] = (ch >= 32 && ch < 127) ? ch : ' ';
+                if (linebuf[c] != ' ') last = c;
+            }
+            linebuf[last + 1] = '\0';
+        } else {
+            linebuf[0] = '\0';
+        }
+
+        JSStringRef s = JSStringCreateWithUTF8CString(linebuf);
+        lineVals[r] = JSValueMakeString(ctx, s);
+        JSStringRelease(s);
+    }
+
+    JSObjectRef lines = JSObjectMakeArray(ctx, TERM_ROWS, lineVals, NULL);
+
+    /* Build result object: {lines, cursorRow, cursorCol, rows, cols, scrolled} */
+    JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
+    set_prop_value(ctx, result, "lines", lines);
+    set_prop_number(ctx, result, "cursorRow", scroll == 0 ? term->cursor_row : -1);
+    set_prop_number(ctx, result, "cursorCol", term->cursor_col);
+    set_prop_number(ctx, result, "rows", TERM_ROWS);
+    set_prop_number(ctx, result, "cols", TERM_COLS);
+    set_prop_number(ctx, result, "scrolled", scroll > 0 ? 1 : 0);
+
+    return result;
+}
+
 /* ---- filesystem helpers ---- */
 
 static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -1043,6 +1108,33 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     register_func(ctx, obj, "unclip", js_ctx_unclip);
 
     return obj;
+}
+
+/* ---- env.radio callbacks ---- */
+
+static JSValueRef js_env_radio_play(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    if (!str) return JSValueMakeUndefined(ctx);
+    size_t len = JSStringGetMaximumUTF8CStringSize(str);
+    char* url = (char*)malloc(len);
+    JSStringGetUTF8CString(str, url, len);
+    JSStringRelease(str);
+    radio_play(url);
+    free(url);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_radio_stop(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    radio_stop();
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_radio_playing(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeBoolean(ctx, radio_is_playing());
 }
 
 /* ---- build the env object for a given widget ---- */
@@ -1172,10 +1264,18 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termKey", js_env_termKey);
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
     register_func(ctx, env, "termRender", js_env_termRender);
+    register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);
     register_func(ctx, env, "termScroll", js_env_termScroll);
     register_func(ctx, env, "fileExists", js_env_fileExists);
+
+    /* radio */
+    JSObjectRef radio = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, radio, "play", js_env_radio_play);
+    register_func(ctx, radio, "stop", js_env_radio_stop);
+    register_func(ctx, radio, "isPlaying", js_env_radio_playing);
+    set_prop_value(ctx, env, "radio", radio);
 
     return env;
 }
