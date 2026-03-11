@@ -209,7 +209,8 @@ export default {
       ctx.fillRect(0, 0, PAD + 100, PAD * 2 + GAP);
       ctx.setColor('#FFFFFF');
     }
-    ctx.fillText('< Back', PAD, y);
+    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
+    ctx.fillText('Back', PAD + 18, y);
     if (backPressed) ctx.setColor('#000000');
     env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
 

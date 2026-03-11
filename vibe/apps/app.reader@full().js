@@ -190,11 +190,11 @@ function renderReading(ctx, env, s, W, H) {
   var btnY = footerY + 6;
 
   if (s.page > 0) {
-    drawButton(ctx, env, '< Prev', PAD, btnY, btnW, btnH, 'prev_btn', { ghost: true });
+    drawButton(ctx, env, 'Prev', PAD, btnY, btnW, btnH, 'prev_btn', { ghost: true });
     if (env.input.hit === 'prev_btn') s.page--;
   }
   if (s.page < totalPages - 1) {
-    drawButton(ctx, env, 'Next >', W - PAD - btnW, btnY, btnW, btnH, 'next_btn', { ghost: true });
+    drawButton(ctx, env, 'Next', W - PAD - btnW, btnY, btnW, btnH, 'next_btn', { ghost: true });
     if (env.input.hit === 'next_btn') s.page++;
   }
 }

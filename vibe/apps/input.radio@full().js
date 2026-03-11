@@ -69,7 +69,7 @@ export default {
 
     var bx = PAD + fieldW + GAP;
     if (clearW) {
-      drawButton(ctx, env, 'X', bx, y, clearW, fieldH, 'clear_search');
+      drawIconButton(ctx, env, 'close', bx, y, clearW, fieldH, 'clear_search');
       bx += clearW + GAP;
     }
     drawButton(ctx, env, 'Go', bx, y, goW, fieldH, 'search_btn');
@@ -115,11 +115,11 @@ export default {
       var totalW = skipW * 2 + playW + GAP * 2;
       var tbx = panelX + Math.floor((panelW - totalW) / 2);
 
-      drawButton(ctx, env, '<<', tbx, py, skipW, btnH, 'btn_prev');
+      drawIconButton(ctx, env, 'skip_prev', tbx, py, skipW, btnH, 'btn_prev');
       tbx += skipW + GAP;
       drawButton(ctx, env, s.playing ? 'STOP' : 'PLAY', tbx, py, playW, btnH, 'btn_play', { filled: s.playing });
       tbx += playW + GAP;
-      drawButton(ctx, env, '>>', tbx, py, skipW, btnH, 'btn_next');
+      drawIconButton(ctx, env, 'skip_next', tbx, py, skipW, btnH, 'btn_next');
       py += btnH + GAP + 4;
 
       // Volume — segmented blocks
@@ -129,7 +129,7 @@ export default {
       var volBarW = panelW - PAD * 2 - volBtnS * 2 - GAP * 2 - volLabelW - GAP;
       var volH = 24;
 
-      drawButton(ctx, env, '-', panelX + PAD, py, volBtnS, volH, 'btn_vol_down');
+      drawIconButton(ctx, env, 'minus', panelX + PAD, py, volBtnS, volH, 'btn_vol_down');
 
       // 10 segmented blocks
       var blocks = 10;
@@ -152,7 +152,7 @@ export default {
       var vm = ctx.measureText(volStr);
       ctx.fillText(volStr, volBarX + volBarW + GAP, py + Math.floor((volH - vm.height) / 2));
 
-      drawButton(ctx, env, '+', panelX + panelW - PAD - volBtnS, py, volBtnS, volH, 'btn_vol_up');
+      drawIconButton(ctx, env, 'plus', panelX + panelW - PAD - volBtnS, py, volBtnS, volH, 'btn_vol_up');
 
       y += panelH + GAP;
     }

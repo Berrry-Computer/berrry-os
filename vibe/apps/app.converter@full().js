@@ -71,7 +71,7 @@ export default {
     y += GAP;
     var catBtnW = 50;
     var catLabelW = W - 2 * PAD - 2 * (catBtnW + GAP);
-    drawButton(ctx, env, '<', PAD, y, catBtnW, 44, 'cat_prev');
+    drawIconButton(ctx, env, 'chevron_left', PAD, y, catBtnW, 44, 'cat_prev');
     if (env.input.hit === 'cat_prev') {
       s.catIdx = (s.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
       s.fromIdx = 0;
@@ -81,7 +81,7 @@ export default {
     ctx.setFont(FONT.section);
     ctx.setColor('#000000');
     centerText(ctx, cat, y + 8, W);
-    drawButton(ctx, env, '>', W - PAD - catBtnW, y, catBtnW, 44, 'cat_next');
+    drawIconButton(ctx, env, 'chevron_right', W - PAD - catBtnW, y, catBtnW, 44, 'cat_next');
     if (env.input.hit === 'cat_next') {
       s.catIdx = (s.catIdx + 1) % CATEGORIES.length;
       s.fromIdx = 0;
@@ -122,7 +122,7 @@ export default {
     ctx.fillText('From:', PAD, y + 2);
 
     var fromX = PAD + 60;
-    drawButton(ctx, env, '<', fromX, y, unitBtnW, rowH, 'from_prev');
+    drawIconButton(ctx, env, 'chevron_left', fromX, y, unitBtnW, rowH, 'from_prev');
     if (env.input.hit === 'from_prev') s.fromIdx = (s.fromIdx - 1 + units.length) % units.length;
 
     ctx.setFont(FONT.body);
@@ -133,7 +133,7 @@ export default {
     var fm = ctx.measureText(fromUnit);
     ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.width) / 2, y + 10);
 
-    drawButton(ctx, env, '>', fromLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'from_next');
+    drawIconButton(ctx, env, 'chevron_right', fromLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'from_next');
     if (env.input.hit === 'from_next') s.fromIdx = (s.fromIdx + 1) % units.length;
 
     y += rowH + GAP;
@@ -154,7 +154,7 @@ export default {
     ctx.fillText('To:', PAD, y + 2);
 
     var toX = PAD + 60;
-    drawButton(ctx, env, '<', toX, y, unitBtnW, rowH, 'to_prev');
+    drawIconButton(ctx, env, 'chevron_left', toX, y, unitBtnW, rowH, 'to_prev');
     if (env.input.hit === 'to_prev') s.toIdx = (s.toIdx - 1 + units.length) % units.length;
 
     ctx.setFont(FONT.body);
@@ -164,7 +164,7 @@ export default {
     var tm = ctx.measureText(toUnit);
     ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.width) / 2, y + 10);
 
-    drawButton(ctx, env, '>', toLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'to_next');
+    drawIconButton(ctx, env, 'chevron_right', toLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'to_next');
     if (env.input.hit === 'to_next') s.toIdx = (s.toIdx + 1) % units.length;
 
     y += rowH + GAP * 3;

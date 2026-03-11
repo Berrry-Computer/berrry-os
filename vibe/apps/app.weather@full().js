@@ -272,11 +272,9 @@ function renderList(ctx, env) {
       env.hitZone(ix, iy, iw - (c.isLocal ? 0 : 40), rowH, rowId);
 
       if (!c.isLocal) {
-        ctx.setFont(FONT.body);
-        var xm = ctx.measureText('X');
-        var xbx = ix + iw - GAP - xm.width;
-        ctx.fillText('X', xbx, iy + Math.floor((rowH - xm.height) / 2));
-        env.hitZone(xbx - 16, iy, Math.max(44, xm.width + 32), rowH, delId);
+        var xbx = ix + iw - GAP - 20;
+        drawIcon(ctx, 'close', xbx, iy + Math.floor((rowH - 20) / 2), 20, 20);
+        env.hitZone(xbx - 12, iy, 44, rowH, delId);
       }
 
       ctx.setColor('#CCCCCC'); ctx.fillRect(ix, iy + rowH - 1, iw, 1); ctx.setColor('#000000');

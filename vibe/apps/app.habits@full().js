@@ -113,7 +113,7 @@ export default {
       var delX = W - PAD - 24;
       var delId = 'del_' + h;
       ctx.setFont(FONT.body);
-      ctx.fillText('x', delX, ry + Math.floor((boxSize - nm.height) / 2));
+      drawIcon(ctx, 'close', delX, ry, 16, boxSize);
       if (env.input.hit === delId) {
         habits.splice(h, 1);
         h--;

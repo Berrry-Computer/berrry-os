@@ -128,8 +128,8 @@ export default {
       ctx.setFont(FONT.small);
       var halfH = Math.floor(listH / 2);
       var azX = W - arrowW;
-      drawButton(ctx, env, '^', azX, startY, arrowW, halfH, 'scroll_up', { ghost: true });
-      drawButton(ctx, env, 'v', azX, startY + halfH, arrowW, halfH, 'scroll_down', { ghost: true });
+      drawIconButton(ctx, env, 'up', azX, startY, arrowW, halfH, 'scroll_up', { ghost: true });
+      drawIconButton(ctx, env, 'down', azX, startY + halfH, arrowW, halfH, 'scroll_down', { ghost: true });
     }
 
     // Empty state

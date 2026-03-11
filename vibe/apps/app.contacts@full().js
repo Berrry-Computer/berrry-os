@@ -62,7 +62,7 @@ function renderList(ctx, env, s, W, H, y) {
 
   // Add button
   ctx.setFont(FONT.title);
-  drawButton(ctx, env, '+', PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new', {});
+  drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };

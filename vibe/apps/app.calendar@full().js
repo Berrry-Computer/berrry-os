@@ -56,8 +56,8 @@ export default {
     // Prev / Next buttons
     var btnW = 70;
     var btnH = 44;
-    drawButton(ctx, env, '<', PAD, y, btnW, btnH, 'prev_month');
-    drawButton(ctx, env, '>', W - PAD - btnW, y, btnW, btnH, 'next_month');
+    drawIconButton(ctx, env, 'chevron_left', PAD, y, btnW, btnH, 'prev_month');
+    drawIconButton(ctx, env, 'chevron_right', W - PAD - btnW, y, btnW, btnH, 'next_month');
 
     // Today button
     drawButton(ctx, env, 'Today', W / 2 - 60, y, 120, btnH, 'go_today');
@@ -205,7 +205,7 @@ export default {
         ctx.fillText(selEvents[i], PAD + 16, evY + Math.floor((evRowH - evMetrics.height) / 2));
 
         // Delete button
-        drawButton(ctx, env, 'x', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + i, { ghost: true });
+        drawIconButton(ctx, env, 'close', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + i, { ghost: true });
         if (env.input.hit === 'del_' + i) {
           selEvents.splice(i, 1);
           st.events[selKey] = selEvents;

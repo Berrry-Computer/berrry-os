@@ -54,7 +54,8 @@ export default {
 
     var y = PAD;
     ctx.setFont(FONT.back);
-    ctx.fillText('< Back', PAD, y);
+    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
+    ctx.fillText('Back', PAD + 18, y);
     env.hitZone(0, 0, 120, 48, 'back_btn');
 
     ctx.setFont(FONT.title);

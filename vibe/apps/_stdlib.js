@@ -5,6 +5,108 @@ var GAP = 8;
 var RULE = 2;
 var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
+// ── Vector icon library ──
+// drawIcon(ctx, name, x, y, w, h) — draws a geometric icon centered in the given rect
+// Icons: back, close, plus, minus, prev, next, up, down, play, stop, pause, delete, search, skip_prev, skip_next
+function drawIcon(ctx, name, x, y, w, h) {
+  var cx = x + Math.floor(w / 2);
+  var cy = y + Math.floor(h / 2);
+  var s = Math.min(w, h);
+  var r = Math.floor(s / 2);
+  var t = Math.max(2, Math.floor(s / 8));
+
+  if (name === 'back' || name === 'chevron_left') {
+    // < chevron
+    var ax = cx + Math.floor(r * 0.3);
+    var bx = cx - Math.floor(r * 0.3);
+    ctx.drawLine(ax, cy - r * 0.6, bx, cy);
+    ctx.drawLine(bx, cy, ax, cy + r * 0.6);
+  } else if (name === 'chevron_right') {
+    var ax = cx - Math.floor(r * 0.3);
+    var bx = cx + Math.floor(r * 0.3);
+    ctx.drawLine(ax, cy - r * 0.6, bx, cy);
+    ctx.drawLine(bx, cy, ax, cy + r * 0.6);
+  } else if (name === 'close' || name === 'delete') {
+    // X cross
+    var d = Math.floor(r * 0.5);
+    ctx.drawLine(cx - d, cy - d, cx + d, cy + d);
+    ctx.drawLine(cx + d, cy - d, cx - d, cy + d);
+  } else if (name === 'plus') {
+    var d = Math.floor(r * 0.6);
+    ctx.fillRect(cx - d, cy - t, d * 2, t * 2);
+    ctx.fillRect(cx - t, cy - d, t * 2, d * 2);
+  } else if (name === 'minus') {
+    var d = Math.floor(r * 0.6);
+    ctx.fillRect(cx - d, cy - t, d * 2, t * 2);
+  } else if (name === 'up') {
+    var d = Math.floor(r * 0.5);
+    ctx.drawLine(cx, cy - d, cx - d, cy + d);
+    ctx.drawLine(cx, cy - d, cx + d, cy + d);
+  } else if (name === 'down') {
+    var d = Math.floor(r * 0.5);
+    ctx.drawLine(cx, cy + d, cx - d, cy - d);
+    ctx.drawLine(cx, cy + d, cx + d, cy - d);
+  } else if (name === 'play') {
+    // Right-pointing triangle
+    var d = Math.floor(r * 0.6);
+    // Fill triangle with horizontal lines
+    for (var i = -d; i <= d; i++) {
+      var hw = Math.floor(d * (d - Math.abs(i)) / d);
+      if (hw > 0) ctx.fillRect(cx - Math.floor(d * 0.3), cy + i, hw, 1);
+    }
+  } else if (name === 'stop') {
+    var d = Math.floor(r * 0.45);
+    ctx.fillRect(cx - d, cy - d, d * 2, d * 2);
+  } else if (name === 'pause') {
+    var d = Math.floor(r * 0.5);
+    var bw = Math.max(2, Math.floor(r * 0.25));
+    var gap = Math.floor(r * 0.2);
+    ctx.fillRect(cx - gap - bw, cy - d, bw, d * 2);
+    ctx.fillRect(cx + gap, cy - d, bw, d * 2);
+  } else if (name === 'prev' || name === 'skip_prev') {
+    // |<< — bar + two chevrons
+    var d = Math.floor(r * 0.5);
+    ctx.fillRect(cx - d, cy - d, t, d * 2);
+    var mx = cx - d + t + 2;
+    ctx.drawLine(mx + d * 0.7, cy - d * 0.7, mx, cy);
+    ctx.drawLine(mx, cy, mx + d * 0.7, cy + d * 0.7);
+    ctx.drawLine(mx + d * 1.1, cy - d * 0.7, mx + d * 0.4, cy);
+    ctx.drawLine(mx + d * 0.4, cy, mx + d * 1.1, cy + d * 0.7);
+  } else if (name === 'next' || name === 'skip_next') {
+    // >>| — two chevrons + bar
+    var d = Math.floor(r * 0.5);
+    ctx.fillRect(cx + d - t, cy - d, t, d * 2);
+    var mx = cx + d - t - 2;
+    ctx.drawLine(mx - d * 0.7, cy - d * 0.7, mx, cy);
+    ctx.drawLine(mx, cy, mx - d * 0.7, cy + d * 0.7);
+    ctx.drawLine(mx - d * 1.1, cy - d * 0.7, mx - d * 0.4, cy);
+    ctx.drawLine(mx - d * 0.4, cy, mx - d * 1.1, cy + d * 0.7);
+  } else if (name === 'search') {
+    var lr = Math.floor(r * 0.4);
+    ctx.drawCircle(cx - Math.floor(r * 0.1), cy - Math.floor(r * 0.1), lr);
+    var hx = cx - Math.floor(r * 0.1) + Math.floor(lr * 0.7);
+    var hy = cy - Math.floor(r * 0.1) + Math.floor(lr * 0.7);
+    ctx.drawLine(hx, hy, hx + Math.floor(r * 0.4), hy + Math.floor(r * 0.4));
+  }
+}
+
+// drawIconButton: like drawButton but with a vector icon instead of text
+function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
+  var pressed = env.input.pressed === id;
+  var filled = opts && opts.filled;
+  var show = filled ? !pressed : pressed;
+
+  if (show) {
+    ctx.fillRect(x, y, w, h);
+    ctx.setColor('#FFFFFF');
+  } else if (!(opts && opts.ghost)) {
+    ctx.strokeRect(x, y, w, h);
+  }
+  drawIcon(ctx, icon, x, y, w, h);
+  if (show) ctx.setColor('#000000');
+  env.hitZone(x, y, w, h, id);
+}
+
 function centerText(ctx, text, y, w) {
   var m = ctx.measureText(text);
   ctx.fillText(text, Math.floor((w - m.width) / 2), y);
@@ -27,7 +129,8 @@ function drawHeader(ctx, env, title) {
     ctx.fillRect(0, 0, PAD + 100, PAD * 2 + GAP);
     ctx.setColor('#FFFFFF');
   }
-  ctx.fillText('< Back', PAD, y);
+  drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
+  ctx.fillText('Back', PAD + 18, y);
   if (backPressed) ctx.setColor('#000000');
   env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
 
@@ -305,16 +408,13 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   var midY = y + Math.floor(h / 2);
 
   // Left arrow
-  ctx.setFont(FONT.body);
   if (page > 0) {
-    var lm = ctx.measureText('<');
-    ctx.fillText('<', x + Math.floor((arrowW - lm.width) / 2), midY - Math.floor(lm.height / 2));
+    drawIcon(ctx, 'chevron_left', x, y, arrowW, h);
   }
 
   // Right arrow
   if (page < total - 1) {
-    var rm = ctx.measureText('>');
-    ctx.fillText('>', x + w - arrowW + Math.floor((arrowW - rm.width) / 2), midY - Math.floor(rm.height / 2));
+    drawIcon(ctx, 'chevron_right', x + w - arrowW, y, arrowW, h);
   }
 
   // Center: dots (≤6) or "N / M" text (>6)

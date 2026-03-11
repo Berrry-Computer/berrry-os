@@ -125,10 +125,9 @@ export default {
     var btnX = Math.floor((W - totalBtnW) / 2);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, '|<<', btnX, y, btnW, btnH, 'prev', {});
-    var playLabel = s.playing ? '||' : '>';
-    drawButton(ctx, env, playLabel, btnX + btnW + spacing, y, btnW, btnH, 'playpause', { filled: true });
-    drawButton(ctx, env, '>>|', btnX + (btnW + spacing) * 2, y, btnW, btnH, 'next', {});
+    drawIconButton(ctx, env, 'skip_prev', btnX, y, btnW, btnH, 'prev');
+    drawIconButton(ctx, env, s.playing ? 'pause' : 'play', btnX + btnW + spacing, y, btnW, btnH, 'playpause', { filled: true });
+    drawIconButton(ctx, env, 'skip_next', btnX + (btnW + spacing) * 2, y, btnW, btnH, 'next');
     y += btnH + GAP * 2;
 
     // Separator
