@@ -2,9 +2,7 @@ export default {
   name: 'display.clock',
   params: { format: '24h' },
 
-  init(env) {
-    env.timer(60000);
-  },
+  init(env) {},
 
   render(ctx, env) {
     var W = env.w;
@@ -13,6 +11,9 @@ export default {
     ctx.clear('#FFFFFF');
 
     var now = env.system.time;
+    // Re-arm timer synced to top of next minute
+    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+    env.timer(Math.max(1000, msToNextMin));
     var hours = now.getHours();
     var minutes = now.getMinutes();
 

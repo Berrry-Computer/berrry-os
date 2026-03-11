@@ -29,8 +29,15 @@ export default {
     var headerH = titleM.height + GAP;
     ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
 
-    // Item count in header
-    if (items.length > 0) {
+    // Item count + clear button in header
+    var hasDone = false;
+    for (var di = 0; di < items.length; di++) { if (items[di].done) { hasDone = true; break; } }
+    if (hasDone) {
+      ctx.setFont(FONT.label);
+      var clrM = ctx.measureText('Clear');
+      var clrX = W - PAD - clrM.width;
+      drawButton(ctx, env, 'Clear', clrX - GAP, GAP - 2, clrM.width + GAP * 2, titleM.height + 4, 'clear_done');
+    } else if (items.length > 0) {
       ctx.setFont(FONT.label);
       rightText(ctx, items.length + '', GAP, W);
     }
@@ -48,8 +55,12 @@ export default {
       s.inputBuf += env.input.text;
     }
 
-    // Handle tap to toggle
-    if (env.input.hit) {
+    // Handle tap to toggle / clear done
+    if (env.input.hit === 'clear_done') {
+      for (var di = items.length - 1; di >= 0; di--) {
+        if (items[di].done) items.splice(di, 1);
+      }
+    } else if (env.input.hit) {
       var idx = parseInt(env.input.hit, 10);
       if (!isNaN(idx) && idx >= 0 && idx < items.length) {
         items[idx].done = !items[idx].done;
@@ -76,9 +87,7 @@ export default {
     var maxVisible = Math.floor(listH / LINE_H);
 
     // Clamp scroll
-    var maxScroll = Math.max(0, items.length - maxVisible);
-    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
-    if (s.scrollY < 0) s.scrollY = 0;
+    s.scrollY = clampScroll(s.scrollY, items.length, maxVisible);
 
     var hasScroll = items.length > maxVisible;
     var arrowW = hasScroll ? Math.max(48, PAD * 3) : 0;
@@ -106,8 +115,10 @@ export default {
         ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
       }
 
-      var tm = ctx.measureText(item.text);
-      ctx.fillText(item.text, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.height) / 2));
+      var textMaxW = (W - arrowW) - (PAD + CHECK + GAP) - PAD;
+      var dispText = truncateText(ctx, item.text, textMaxW);
+      var tm = ctx.measureText(dispText);
+      ctx.fillText(dispText, PAD + CHECK + GAP, iy + Math.floor((LINE_H - tm.height) / 2));
       if (rowPressed) ctx.setColor('#000000');
     }
     ctx.unclip();
