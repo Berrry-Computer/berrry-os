@@ -43,6 +43,7 @@ typedef struct {
     JSValueRef state;            /* in-memory state (GC-protected) */
     int state_dirty;             /* needs flush to disk */
     int64_t state_dirty_time;    /* when state became dirty (ms) */
+    int inited;                  /* init() has been called */
 } WidgetData;
 
 struct JSCBridge {
@@ -70,6 +71,13 @@ struct JSCBridge {
     char nav_stack[8][256];
     int nav_depth;
     int nav_dirty;  /* flag: navigation changed, needs re-render */
+
+    /* icon cache — separate from widgets[], no lifecycle */
+    struct {
+        char spec[256];
+        JSObjectRef func;   /* the icon render function */
+    } icons[MAX_WIDGETS];
+    int icon_count;
 
     /* terminal emulator (heap-allocated, NULL when not active) */
     Terminal* terminal;
@@ -541,16 +549,21 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
             if (jsc_load_widget(b, spec, js) == 0) {
                 idx = find_widget(b, spec);
                 if (idx >= 0) {
-                    /* Init child */
                     WidgetData* child = &b->widgets[idx];
                     child->rect_x = cx;
                     child->rect_y = cy;
                     child->rect_w = cw;
                     child->rect_h = ch;
                     child->override_params = child_params;
-                    int parent = b->active_widget;
-                    call_widget_func(b, idx, "init");
-                    b->active_widget = parent;
+                    /* Init if widget has init() */
+                    JSValueRef init_fn = get_prop(b->ctx, child->widget_obj, "init");
+                    if (init_fn && JSValueIsObject(b->ctx, init_fn) &&
+                        JSObjectIsFunction(b->ctx, JSValueToObject(b->ctx, init_fn, NULL))) {
+                        int parent = b->active_widget;
+                        call_widget_func(b, idx, "init");
+                        b->active_widget = parent;
+                    }
+                    child->inited = 1;
                 }
             }
             free(js);
@@ -580,6 +593,77 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     return JSValueMakeUndefined(ctx);
 }
 
+static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
+    /* Check cache */
+    for (int i = 0; i < b->icon_count; i++) {
+        if (strcmp(b->icons[i].spec, spec) == 0) return b->icons[i].func;
+    }
+    if (b->icon_count >= MAX_WIDGETS) return NULL;
+
+    /* Load icon JS: spec + ".icon" */
+    char icon_spec[512];
+    snprintf(icon_spec, sizeof(icon_spec), "%s.icon", spec);
+    char* js = widget_load_js(icon_spec);
+    if (!js) {
+        /* Cache the miss so we don't re-read every frame */
+        strncpy(b->icons[b->icon_count].spec, spec, 255);
+        b->icons[b->icon_count].spec[255] = '\0';
+        b->icons[b->icon_count].func = NULL;
+        b->icon_count++;
+        return NULL;
+    }
+
+    /* Wrap: "export default" → callable, eval to get function */
+    size_t src_len = strlen(js);
+    size_t wrap_len = src_len + 256;
+    char* wrapped = (char*)malloc(wrap_len);
+    if (!wrapped) { free(js); return NULL; }
+
+    /* Replace "export default" with "(", append ")" to make IIFE-like expression */
+    const char* ed = strstr(js, "export default");
+    if (ed) {
+        size_t prefix_len = ed - js;
+        memcpy(wrapped, js, prefix_len);
+        wrapped[prefix_len] = '(';
+        strcpy(wrapped + prefix_len + 1, ed + 14); /* skip "export default" */
+        strcat(wrapped, ")");
+    } else {
+        snprintf(wrapped, wrap_len, "(%s)", js);
+    }
+    free(js);
+
+    JSStringRef src = JSStringCreateWithUTF8CString(wrapped);
+    JSStringRef url = JSStringCreateWithUTF8CString(icon_spec);
+    JSValueRef exception = NULL;
+    JSValueRef result = JSEvaluateScript(b->ctx, src, NULL, url, 0, &exception);
+    JSStringRelease(src);
+    JSStringRelease(url);
+    free(wrapped);
+
+    if (exception || !result) {
+        if (exception) {
+            char* err = jsvalue_to_cstring(b->ctx, exception);
+            LOGE("Icon load error for %s: %s", spec, err);
+            free(err);
+        }
+        return NULL;
+    }
+
+    if (!JSValueIsObject(b->ctx, result)) return NULL;
+    JSObjectRef func = JSValueToObject(b->ctx, result, NULL);
+    if (!func || !JSObjectIsFunction(b->ctx, func)) return NULL;
+
+    /* Cache it */
+    JSValueProtect(b->ctx, func);
+    strncpy(b->icons[b->icon_count].spec, spec, 255);
+    b->icons[b->icon_count].spec[255] = '\0';
+    b->icons[b->icon_count].func = func;
+    b->icon_count++;
+
+    LOGI("Loaded icon: %s", spec);
+    return func;
+}
+
 static JSValueRef js_env_renderIcon(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -603,37 +687,36 @@ static JSValueRef js_env_renderIcon(JSContextRef ctx, JSObjectRef function, JSOb
     cx += b->draw_offset_x;
     cy += b->draw_offset_y;
 
-    int idx = find_widget(b, spec);
-    if (idx < 0) {
-        char* js = widget_load_js(spec);
-        if (js) {
-            if (jsc_load_widget(b, spec, js) == 0) {
-                idx = find_widget(b, spec);
-                if (idx >= 0) {
-                    WidgetData* child = &b->widgets[idx];
-                    child->rect_x = cx;
-                    child->rect_y = cy;
-                    child->rect_w = cw;
-                    child->rect_h = ch;
-                }
-            }
-            free(js);
-        }
-    }
-
-    if (idx >= 0) {
-        WidgetData* child = &b->widgets[idx];
-        child->rect_x = cx;
-        child->rect_y = cy;
-        child->rect_w = cw;
-        child->rect_h = ch;
-
+    JSObjectRef icon_func = find_or_load_icon(b, spec);
+    if (icon_func) {
         fb_clip(b->fb, cx, cy, cw, ch);
 
-        int parent = b->active_widget;
-        call_widget_func(b, idx, "icon");
-        b->active_widget = parent;
+        /* Set draw offset for icon rendering */
+        int saved_ox = b->draw_offset_x, saved_oy = b->draw_offset_y;
+        b->draw_offset_x = cx;
+        b->draw_offset_y = cy;
 
+        /* Build minimal env: {w, h} */
+        JSObjectRef env = JSObjectMake(b->ctx, NULL, NULL);
+        set_prop_number(b->ctx, env, "w", cw);
+        set_prop_number(b->ctx, env, "h", ch);
+
+        /* Get ctx object */
+        JSObjectRef global = JSContextGetGlobalObject(b->ctx);
+        JSObjectRef ctx_obj = JSValueToObject(b->ctx, get_prop(b->ctx, global, "ctx"), NULL);
+
+        JSValueRef call_args[2] = { ctx_obj, env };
+        JSValueRef exception = NULL;
+        JSObjectCallAsFunction(b->ctx, icon_func, NULL, 2, call_args, &exception);
+
+        if (exception) {
+            char* err = jsvalue_to_cstring(b->ctx, exception);
+            LOGE("Icon render error for %s: %s", spec, err);
+            free(err);
+        }
+
+        b->draw_offset_x = saved_ox;
+        b->draw_offset_y = saved_oy;
         fb_unclip(b->fb);
     }
 
@@ -1275,11 +1358,22 @@ void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
     int idx = find_widget(bridge, widget_id);
     if (idx < 0) return;
     call_widget_func(bridge, idx, "init");
+    bridge->widgets[idx].inited = 1;
 }
 
 void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
     int idx = find_widget(bridge, widget_id);
     if (idx < 0) return;
+    /* Auto-init if widget has init() but hasn't been inited yet */
+    if (!bridge->widgets[idx].inited) {
+        WidgetData* wd = &bridge->widgets[idx];
+        JSValueRef init_fn = get_prop(bridge->ctx, wd->widget_obj, "init");
+        if (init_fn && JSValueIsObject(bridge->ctx, init_fn) &&
+            JSObjectIsFunction(bridge->ctx, JSValueToObject(bridge->ctx, init_fn, NULL))) {
+            call_widget_func(bridge, idx, "init");
+        }
+        wd->inited = 1;
+    }
     call_widget_func(bridge, idx, "render");
 }
 
@@ -1416,6 +1510,12 @@ void jsc_destroy(JSCBridge* bridge) {
         }
         if (bridge->widgets[i].widget_obj) {
             JSValueUnprotect(bridge->ctx, bridge->widgets[i].widget_obj);
+        }
+    }
+
+    for (int i = 0; i < bridge->icon_count; i++) {
+        if (bridge->icons[i].func) {
+            JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
         }
     }
 

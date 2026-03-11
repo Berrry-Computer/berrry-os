@@ -106,18 +106,15 @@ static void load_and_init_widgets(VibeApp* vibe) {
 }
 
 static void render_nav_widget(VibeApp* vibe, const char* spec) {
-    /* Load once — hot reload destroys the bridge so widget won't exist after reload */
+    /* Load JS if not already in memory (icon render may have loaded it) */
     if (!jsc_has_widget(vibe->jsc, spec)) {
         char* js = widget_load_js(spec);
         if (js) {
-            if (jsc_load_widget(vibe->jsc, spec, js) == 0) {
-                jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
-                jsc_call_init(vibe->jsc, spec);
-            }
+            jsc_load_widget(vibe->jsc, spec, js);
             free(js);
         }
     }
-    /* Always set full-screen rect for navigated widgets */
+    /* jsc_call_render auto-inits if widget has init() but hasn't been inited */
     jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
     jsc_call_render(vibe->jsc, spec);
 }

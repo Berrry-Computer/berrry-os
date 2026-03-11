@@ -238,22 +238,6 @@ export default {
     ctx.unclip();
   },
 
-  icon(ctx, env) {
-    var w = env.w, h = env.h;
-    var cx = Math.floor(w / 2), cy = Math.floor(h / 2) + 2;
-    var r = Math.floor(Math.min(w, h) * 0.30);
-
-    // Bell body (circle)
-    ctx.drawCircle(cx, cy, r);
-    ctx.drawCircle(cx, cy, r - 1);
-
-    // Handle on top
-    ctx.drawCircle(cx, cy - r - 4, 4);
-
-    // Clapper at bottom
-    ctx.fillCircle(cx, cy + r + 2, 3);
-  },
-
   destroy(env) {
     env.cancelTimers();
   }

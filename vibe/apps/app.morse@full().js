@@ -198,22 +198,6 @@ export default {
     ctx.unclip();
   },
 
-  icon(ctx, env) {
-    var w = env.w, h = env.h;
-    var cx = Math.floor(w / 2);
-    var cy = Math.floor(h / 2);
-    var r = 3;
-    var gap = 10;
-    // Three dots
-    ctx.fillCircle(cx - gap, cy - 6, r);
-    ctx.fillCircle(cx, cy - 6, r);
-    ctx.fillCircle(cx + gap, cy - 6, r);
-    // Three dashes
-    ctx.fillRect(cx - gap - 4, cy + 4, 8, 3);
-    ctx.fillRect(cx - 4, cy + 4, 8, 3);
-    ctx.fillRect(cx + gap - 4, cy + 4, 8, 3);
-  },
-
   destroy(env) {
     env.cancelTimers();
   }
