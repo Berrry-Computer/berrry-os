@@ -345,10 +345,11 @@ function drawGrid(ctx, env, gox, goy, viewGrid, shipGrid, ships, showShips, labe
       ctx.strokeRect(sx, sy, CELL_W, CELL_H);
 
       if (showShips && ship === 1) {
-        // Draw ship cell — light gray fill
+        // Draw ship cell — gray fill with black border
         ctx.setColor('#CCCCCC');
         ctx.fillRect(sx + 1, sy + 1, CELL_W - 2, CELL_H - 2);
         ctx.setColor('#000000');
+        ctx.strokeRect(sx, sy, CELL_W, CELL_H);
       }
 
       if (view === 3) {
@@ -397,17 +398,26 @@ function drawGrid(ctx, env, gox, goy, viewGrid, shipGrid, ships, showShips, labe
 
 function drawPlacementPreview(ctx, gox, goy, col, row, size, horiz, valid) {
   if (col < 0 || row < 0) return;
-  ctx.setColor(valid ? '#444444' : '#AAAAAA');
+  ctx.setColor('#000000');
   for (var i = 0; i < size; i++) {
     var c = horiz ? col + i : col;
     var r = horiz ? row     : row + i;
     if (c >= 0 && c < COLS && r >= 0 && r < ROWS) {
-      var sx = gox + c * CELL_W + 1;
-      var sy = goy + ROW_LABEL + r * CELL_H + 1;
-      ctx.fillRect(sx, sy, CELL_W - 2, CELL_H - 2);
+      var sx = gox + c * CELL_W;
+      var sy = goy + ROW_LABEL + r * CELL_H;
+      if (valid) {
+        // Dotted border
+        for (var dx = sx + 1; dx < sx + CELL_W; dx += 4) ctx.fillRect(dx, sy, 2, 1);
+        for (var dx = sx + 1; dx < sx + CELL_W; dx += 4) ctx.fillRect(dx, sy + CELL_H - 1, 2, 1);
+        for (var dy = sy + 1; dy < sy + CELL_H; dy += 4) ctx.fillRect(sx, dy, 1, 2);
+        for (var dy = sy + 1; dy < sy + CELL_H; dy += 4) ctx.fillRect(sx + CELL_W - 1, dy, 1, 2);
+      } else {
+        // X through cell
+        ctx.drawLine(sx + 2, sy + 2, sx + CELL_W - 2, sy + CELL_H - 2);
+        ctx.drawLine(sx + CELL_W - 2, sy + 2, sx + 2, sy + CELL_H - 2);
+      }
     }
   }
-  ctx.setColor('#000000');
 }
 
 function drawShipStatus(ctx, ships, hitGrid, x, y, w) {
@@ -800,12 +810,10 @@ export default {
       for (var ei = 0; ei < SHIPS.length; ei++) {
         var enm = SHIPS[ei].name.slice(0, 3);
         if (eViewFlags[ei]) {
-          ctx.setColor('#AAAAAA');
           ctx.fillText(enm, esx + ei * 48, eStatusY);
           var enm2 = ctx.measureText(enm);
           ctx.drawLine(esx + ei * 48, eStatusY + Math.floor(enm2.height * 0.6),
                        esx + ei * 48 + enm2.width, eStatusY + Math.floor(enm2.height * 0.6));
-          ctx.setColor('#000000');
         } else {
           ctx.fillText(enm, esx + ei * 48, eStatusY);
         }
@@ -848,12 +856,10 @@ export default {
       for (var pi3 = 0; pi3 < SHIPS.length; pi3++) {
         var pnm = SHIPS[pi3].name.slice(0, 3);
         if (pViewFlags2[pi3]) {
-          ctx.setColor('#AAAAAA');
           ctx.fillText(pnm, psx + pi3 * 48, pStatusY);
           var pnm2 = ctx.measureText(pnm);
           ctx.drawLine(psx + pi3 * 48, pStatusY + Math.floor(pnm2.height * 0.6),
                        psx + pi3 * 48 + pnm2.width, pStatusY + Math.floor(pnm2.height * 0.6));
-          ctx.setColor('#000000');
         } else {
           ctx.fillText(pnm, psx + pi3 * 48, pStatusY);
         }

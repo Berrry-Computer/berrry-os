@@ -599,16 +599,19 @@ export default {
         }
         ctx.fillRect(bx, by, cellSize, cellSize);
 
-        // Highlight last move
+        // Highlight last move — thick black border
         if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
-          ctx.setColor(isLight ? '#DDDDAA' : '#BBBB88');
-          ctx.fillRect(bx, by, cellSize, cellSize);
+          ctx.setColor('#000000');
+          ctx.strokeRect(bx + 1, by + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeRect(bx + 2, by + 2, cellSize - 4, cellSize - 4);
         }
 
-        // Selected square
+        // Selected square — thick black border
         if (s.selected === sq) {
-          ctx.setColor('#888800');
-          ctx.fillRect(bx, by, cellSize, cellSize);
+          ctx.setColor('#000000');
+          ctx.strokeRect(bx, by, cellSize, cellSize);
+          ctx.strokeRect(bx + 1, by + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeRect(bx + 2, by + 2, cellSize - 4, cellSize - 4);
         }
 
         // Valid move dots
@@ -616,14 +619,17 @@ export default {
           var vms = getValidMovesForSq(s, s.selected);
           for (var vi=0;vi<vms.length;vi++) {
             if (vms[vi] === sq) {
+              ctx.setColor('#000000');
               if (s.board[sq] !== EMPTY) {
-                // Capture: ring
-                ctx.setColor('#666600');
-                ctx.strokeRect(bx+2, by+2, cellSize-4, cellSize-4);
+                // Capture: corner marks
+                var m = 4;
+                ctx.fillRect(bx+m, by+m, 8, 2); ctx.fillRect(bx+m, by+m, 2, 8);
+                ctx.fillRect(bx+cellSize-m-8, by+m, 8, 2); ctx.fillRect(bx+cellSize-m-2, by+m, 2, 8);
+                ctx.fillRect(bx+m, by+cellSize-m-2, 8, 2); ctx.fillRect(bx+m, by+cellSize-m-8, 2, 8);
+                ctx.fillRect(bx+cellSize-m-8, by+cellSize-m-2, 8, 2); ctx.fillRect(bx+cellSize-m-2, by+cellSize-m-8, 2, 8);
               } else {
                 // Empty: dot
-                ctx.setColor('#666600');
-                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, 8);
+                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, 5);
               }
             }
           }
