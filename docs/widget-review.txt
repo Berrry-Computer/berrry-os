@@ -1,0 +1,815 @@
+Loaded cached credentials.
+This review covers all 32 app and widget files in `@vibe/apps/`. Each entry includes an ASCII art representation of the UI (600x800 logical scale) and specific improvement suggestions based on the code.
+
+---
+
+### `app.alarm@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back             ALARMS              │
+├────────────────────────────────────────┤
+│                                        │
+│  ┌──────────────────────────────────┐  │
+│  │           + NEW ALARM            │  │
+│  └──────────────────────────────────┘  │
+│                                        │
+│  ────────────────────────────────────  │
+│                                        │
+│   07:00         ┌──────┐    ┌─────┐    │
+│                 │  ON  │    │ DEL │    │
+│   ───────────   └──────┘    └─────┘    │
+│                                        │
+│   08:30         ┌──────┐    ┌─────┐    │
+│                 │ OFF  │    │ DEL │    │
+│   ───────────   └──────┘    └─────┘    │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Recurring Alarms:** Add a day-of-week selector (S M T W T F S) for repeating alarms.
+2. **Alarm Labels:** Allow users to name alarms (e.g., "Medicine", "Gym") to provide context when they trigger.
+3. **Snooze Logic:** Implement a snooze duration setting and a dedicated snooze button on the trigger screen.
+
+---
+
+### `app.calendar@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          MARCH 2026             │
+├────────────────────────────────────────┤
+│  ┌───┐           ┌───────┐      ┌───┐  │
+│  │ < │           │ Today │      │ > │  │
+│  └───┘           └───────┘      └───┘  │
+│   Su  Mo  Tu  We  Th  Fr  Sa           │
+│  ────────────────────────────          │
+│    1   2   3   4   5   6   7           │
+│    8  [9] 10  11  12  13  14           │
+│   15  16  17  18  19  20  21           │
+│  ────────────────────────────          │
+│  Monday, March 9                       │
+│  ────────────────────────────          │
+│  • Team Sync             ┌───┐         │
+│                          │ x │         │
+│  ┌───────────────────────┴───┴──────┐  │
+│  │ + Add Event                      │  │
+│  └──────────────────────────────────┘  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Swipe Navigation:** Support horizontal swipes to change months instead of relying solely on button taps.
+2. **Multi-Day Events:** The current state only supports simple text strings for a specific date; adding start/end times would increase utility.
+
+---
+
+### `app.contacts@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           CONTACTS              │
+├────────────────────────────────────────┤
+│  ┌─────────────────────────┐  ┌───┐    │
+│  │ Search...               │  │ + │    │
+│  └─────────────────────────┘  └───┘    │
+│                                        │
+│  ┌───┐  Alice                          │
+│  │ A │  555-0101                       │
+│  └───┘  ─────────────────────────────  │
+│                                        │
+│  ┌───┐  Bob                            │
+│  │ B │  555-0102                       │
+│  └───┘  ─────────────────────────────  │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Letter Jump-Bar:** Add an A-Z vertical strip on the right for fast jumping to contacts by initial.
+2. **Contact Actions:** Add "Call" and "Message" icons in the detail view to trigger system-level communication intents.
+
+---
+
+### `app.converter@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           CONVERTER             │
+├────────────────────────────────────────┤
+│    ┌───┐       Length       ┌───┐      │
+│    │ < │                    │ > │      │
+│    └───┘                    └───┘      │
+│  Value:                                │
+│  ┌──────────────────────────────────┐  │
+│  │ 12.5                             │  │
+│  └──────────────────────────────────┘  │
+│  From: ┌───┐     meters     ┌───┐      │
+│        │ < │                │ > │      │
+│        └───┘                └───┘      │
+│          ┌──────────────────┐          │
+│          │       Swap       │          │
+│          └──────────────────┘          │
+│  To:   ┌───┐      feet      ┌───┐      │
+│        │ < │                │ > │      │
+│        └───┘                └───┘      │
+│  ────────────────────────────────────  │
+│              41.0105 feet              │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Numeric Pad:** Provide an on-screen numeric keypad for easier value entry on a touch device.
+2. **Category Search:** As categories grow (Length, Mass, Currency, Energy), a list-view selector would be faster than cycling with arrows.
+
+---
+
+### `app.dictionary@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          DICTIONARY             │
+├────────────────────────────────────────┤
+│  ┌──────────────────────────────────┐  │
+│  │ Search...                        │  │
+│  └──────────────────────────────────┘  │
+│  RECENT                                │
+│  ────────────────────────────────────  │
+│  ephemeral                             │
+│  pragmatic                             │
+│                                        │
+│  ALL WORDS                             │
+│  ────────────────────────────────────  │
+│  ambiguous                             │
+│  adj. Open to more than...             │
+│  ────────────────────────────────────  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Starred Words:** Allow users to "favorite" words for later study.
+2. **Clickable References:** Make words within the "Definition" view clickable to trigger a lookup for that word immediately.
+
+---
+
+### `app.files@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back             FILES               │
+├────────────────────────────────────────┤
+│  ┌─────────────────────────┐  ┌────┐   │
+│  │ type path...            │  │ GO │   │
+│  └─────────────────────────┘  └────┘   │
+│  ────────────────────────────────────  │
+│  v apps/                               │
+│      _stdlib.js                        │
+│      app.files@full().js               │
+│  ────────────────────────────────────  │
+│  > fonts/                              │
+│  ────────────────────────────────────  │
+│  > state/                              │
+│  ────────────────────────────────────  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **File Operations:** Add a context menu for Rename, Move, and Delete operations.
+2. **Edit Mode:** Currently read-only; integrating the `notes.editor` as a handler for `.js` and `.txt` files would make this a power-user tool.
+
+---
+
+### `app.flashlight@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          FLASHLIGHT             │
+├────────────────────────────────────────┤
+│                                        │
+│                   / \                  │
+│                  /   \                 │
+│                 |     |                │
+│                 |     |                │
+│                 | (I) |                │
+│                 |     |                │
+│                  \___/                 │
+│                                        │
+│             TAP TO TURN ON             │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Screen Brightness Override:** Force maximum display brightness when "ON" even if the system setting is lower.
+2. **Strobe Mode:** Add a flashing mode for emergency signaling.
+
+---
+
+### `app.habits@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back            HABITS               │
+├────────────────────────────────────────┤
+│             S  M  T  W  T  F  S  Str   │
+│  ────────────────────────────────────  │
+│  Exercise  [x][x][ ][x][x][x][x]  4d x │
+│  Read      [x][x][x][x][x][x][x] 12d x │
+│  Meditate  [ ][ ][ ][ ][ ][ ][ ]  0d x │
+│                                        │
+│  ────────────────────────────────────  │
+│  ┌──────────────────────┐  ┌────────┐  │
+│  │ New habit...         │  │  Add   │  │
+│  └──────────────────────┘  └────────┘  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Monthly Heatmap:** Add a detail view showing a full month grid for long-term consistency tracking.
+2. **Reminders:** Allow setting a specific time for notification reminders for each habit.
+
+---
+
+### `app.keydebug@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           KEY DEBUG       CLEAR │
+├────────────────────────────────────────┤
+│  ────────────────────────────────────  │
+│  key="a" code=65                       │
+│  touch: move (120,450)                 │
+│  hit: "back_btn"                       │
+│  swipe: up                             │
+│                                        │
+│                                        │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Log Export:** Save the debug log to a file in `/state/` for post-crash analysis.
+2. **Event Filter:** Add toggles to hide specific event types (e.g., hide "move" events to see "hits" more clearly).
+
+---
+
+### `app.morse@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          MORSE CODE             │
+├────────────────────────────────────────┤
+│  ┌──────────────────────────────────┐  │
+│  │          TEXT -> MORSE           │  │
+│  └──────────────────────────────────┘  │
+│  Type text:                            │
+│  ┌──────────────────────────────────┐  │
+│  │ SOS                              │  │
+│  └──────────────────────────────────┘  │
+│  Morse:                                │
+│  ... --- ...                           │
+│                                        │
+│  ● ● ●  ▬ ▬ ▬  ● ● ●                   │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Audio Feedback:** Add a "Play" button to output the Morse code as a sequence of beeps.
+2. **Camera Flash:** Integrate with the flashlight hardware to blink the actual LED.
+
+---
+
+### `app.music@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back             MUSIC               │
+├────────────────────────────────────────┤
+│          ┌──────────────────┐          │
+│          │        ♫         │          │
+│          └──────────────────┘          │
+│             Midnight Drive             │
+│               Neon Waves               │
+│      ┌──────────────────────────┐      │
+│      └───────|──────────────────┘      │
+│      01:12                  04:00      │
+│      ┌─────┐    ┌─────┐    ┌─────┐     │
+│      │ |<< │    │  >  │    │ >>| │     │
+│      └─────┘    └─────┘    └─────┘     │
+│  TRACKLIST                             │
+│  > Midnight Drive                      │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Volume Slider:** Add a vertical or horizontal slider for system volume control.
+2. **File Loading:** Replace hardcoded tracklist with a scan of `/vibe/music/` or similar directory.
+
+---
+
+### `app.reader@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           READER                │
+├────────────────────────────────────────┤
+│  Sample Text                           │
+│  Built-in sample                       │
+│  ────────────────────────────────────  │
+│  notes.txt                             │
+│  /sdcard/vibe/books/notes.txt          │
+│  ────────────────────────────────────  │
+│                                        │
+│                                        │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Persistent Bookmarks:** Save the last-read page for every file in the library.
+2. **Text Formatting:** Add options for line spacing and justification to improve e-ink readability.
+
+---
+
+### `app.settings@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           SETTINGS              │
+├────────────────────────────────────────┤
+│  Clock Format    ┌─────┐ ┌─────┐       │
+│  12h             │ 12h │ │ 24h │       │
+│  ──────────────  └─────┘ └─────┘       │
+│  E-Ink Refresh   ┌──────┐┌──────┐      │
+│  normal          │ fast ││ normal│...  │
+│  ──────────────  └──────┘└──────┘      │
+│  ABOUT                                 │
+│  ────────────────────────────────────  │
+│  Vibe OS v0.1                          │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Sub-menus:** As settings grow, group them into categories (Network, Display, Security) in a new view.
+2. **Live Preview:** Show a small clock or text sample that updates immediately when format/font settings change.
+
+---
+
+### `app.stopwatch@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back           STOPWATCH             │
+├────────────────────────────────────────┤
+│                                        │
+│              00:04:12                  │
+│                                        │
+│  ┌───────────────┐   ┌──────────────┐  │
+│  │   LAP [L]     │   │     STOP     │  │
+│  └───────────────┘   └──────────────┘  │
+│  LAPS                                  │
+│  ────────────────────────────────────  │
+│  Lap 2       00:02:10      +00:00:15   │
+│  ────────────────────────────────────  │
+│  Lap 1       00:01:55                  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Millisecond Accuracy:** Display tenths or hundredths of a second for more precise timing.
+2. **Best/Worst Lap:** Color-code or label the fastest and slowest laps in the list.
+
+---
+
+### `app.sysinfo@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back            SYSTEM               │
+├────────────────────────────────────────┤
+│  Battery                               │
+│  85% [■■■■■■■■■■      ]                │
+│  ────────────────────────────────────  │
+│  Date & Time                           │
+│  Date      Mon, 9 Mar 2026             │
+│  Time      14:30:05                    │
+│  ────────────────────────────────────  │
+│  Uptime                                │
+│  0h 12m 45s                            │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Storage Info:** Add a breakdown of internal storage (Total/Used/Free).
+2. **Network Stats:** Display IP address, Wi-Fi SSID, and signal strength.
+
+---
+
+### `app.weather@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back            WEATHER              │
+├────────────────────────────────────────┤
+│                San Francisco           │
+│                    (~~)                │
+│                    64F                 │
+│               Partly Cloudy            │
+│       Hum: 72%        Wind: 8 mph      │
+│  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│  7-DAY FORECAST                        │
+│  ────────────────────────────────────  │
+│  Mon  Sunny   ━━━[   ]━━━   68 / 54    │
+│  Tue  Cloudy  ━━[   ]━━━━   65 / 52    │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **City Management:** Allow adding/switching between multiple cities via a horizontal swipe or a "Cities" list.
+2. **Hourly Forecast:** Provide a 24-hour horizontal scroll for temperature and precipitation chances.
+
+---
+
+### `display.battery@small().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│                                        │
+│   85%   ┌─────────────────┐ ┌─┐        │
+│         │███████████      │ └─┘        │
+│         └─────────────────┘            │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Charging Indicator:** Add a "Lightning Bolt" icon when `env.system.charging` is true.
+2. **Critical Warning:** Flash the background or border when battery is below 15%.
+
+---
+
+### `display.clock@small(format~str).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│                                        │
+│                                        │
+│                 14:30                  │
+│                                        │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Vertical Layout:** Option to show Hours above Minutes for a "stacked" look.
+2. **Custom Fonts:** Allow selecting between Serif, Sans, and Monospace styles.
+
+---
+
+### `display.date@small(format~str).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│                                        │
+│                                        │
+│         Monday, March 9                │
+│                                        │
+│                                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Upcoming Events:** Show a tiny badge or text line if there are calendar events today.
+2. **Relative Date:** Add an option to include "Today" or "Tomorrow" prefixes.
+
+---
+
+### `display.home.launcher@full+scroll(columns~int).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│  V I B E  O S               Monday ... │
+│  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│                14:30 PM                │
+│  ───────────   ────────   ───────────  │
+│  TODAY [2]                             │
+│  [ ] Buy Milk                          │
+│  [x] Check Mail                        │
+│  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│  APPS                                  │
+│  ────────────────────────────────────  │
+│  [Icon]    [Icon]    [Icon]    [Icon]  │
+│  Notes     Calc      Timer     Alarm   │
+│                                        │
+│                    ● ○ ○                │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Dock:** Add a fixed bottom row for 4 "pinned" apps that don't scroll.
+2. **Quick Settings:** Add a pull-down or top-corner hit zone for a mini-settings tray (Wi-Fi, Brightness, DND).
+
+---
+
+### `input.notes.editor@full+markdown+autosave(title~str).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back             NOTES               │
+├────────────────────────────────────────┤
+│ 1 | # SHOPPING LIST                    │
+│ 2 |                                    │
+│ 3 | ## Groceries                       │
+│ 4 | - Milk|                            │
+│ 5 | - Bread                            │
+│   |                                    │
+│   |                                    │
+│   |                                    │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Spellcheck Toggle:** Highlight words not found in the `dictionary` app's word list.
+2. **Toolbar:** Add a bottom row of buttons for common Markdown syntax (#, ##, -, *, [ ]).
+
+---
+
+### `input.todos.checklist@medium+checkboxes(title~str).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ TO DO                               2  │
+│ ─────────────────────────────────────  │
+│ [ ] Buy Milk                           │
+│ [x] Check Mail                         │
+│                                        │
+│ ─────────────────────────────────────  │
+│ ┌────────────────────────────────────┐ │
+│ │ New task...                        │ │
+│ └────────────────────────────────────┘ │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Prioritization:** Allow marking tasks as "High Priority" with a bold border or exclamation mark.
+2. **Clear Completed:** Add a "Clean" icon to delete all tasks where `done === true`.
+
+---
+
+### `interactive.calculator@full+history+scientific().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          CALCULATOR             │
+├────────────────────────────────────────┤
+│ 12 + 8 =                     20        │
+│ 5 * 5 =                      25        │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│                                        │
+│                                 1,250  │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│ ┌───┐ ┌───┐ ┌───┐ ┌───┐                │
+│ │ C │ │ CE│ │sqr│ │ / │                │
+│ ├───┤ ├───┤ ├───┤ ├───┤                │
+│ │ 7 │ │ 8 │ │ 9 │ │ * │                │
+│ └───┘ └───┘ └───┘ └───┘ ...            │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Memory Functions:** Add M+, M-, and MR buttons for multi-step calculations.
+2. **Scientific Swipe:** Swipe the button grid left to reveal SIN, COS, TAN, and Log functions.
+
+---
+
+### `interactive.timer.pomodoro@medium+controls+sound(duration~int,sessions~int).js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          POMODORO          1 / 4│
+├────────────────────────────────────────┤
+│                                        │
+│                                        │
+│                 24:55                  │
+│                                        │
+│          ┌──────────────────┐          │
+│          └────────|─────────┘          │
+│                                        │
+│  ┌───────────────┐   ┌──────────────┐  │
+│  │     START     │   │     RESET    │  │
+│  └───────────────┘   └──────────────┘  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Work/Break presets:** Add quick-toggle buttons for "Short Break" (5m) and "Long Break" (15m).
+2. **Daily Stats:** Track and display the total number of Pomodoros completed today.
+
+---
+
+### `app.battleship@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          BATTLESHIP             │
+├────────────────────────────────────────┤
+│  Enemy Ocean                           │
+│    A B C D E F G H I J                 │
+│  1 ┌─┬─┬─┬─┬─┬─┬─┬─┬─┬─┐             │
+│  2 │ │ │·│ │ │ │ │ │ │ │             │
+│  3 │ │ │ │X│ │ │ │ │ │ │             │
+│  4 │ │·│ │ │ │ │ │ │ │ │             │
+│  5 └─┴─┴─┴─┴─┴─┴─┴─┴─┴─┘             │
+│  Enemy sunk: 1/5  Car Bat Cru Sub Des  │
+├────────────────────────────────────────┤
+│  Your Fleet                            │
+│    A B C D E F G H I J                 │
+│  1 ┌─┬─┬─┬─┬─┬─┬─┬─┬─┬─┐             │
+│  2 │█│█│█│█│█│ │ │ │·│ │             │
+│  3 └─┴─┴─┴─┴─┴─┴─┴─┴─┴─┘             │
+│  Your sunk: 0/5                        │
+│  ┌──────────┐  HIT!                    │
+│  │  A1..    │  Shots: 12  Acc: 25%     │
+│  └──────────┘                          │
+│  Touch enemy grid or type coord+Enter  │
+│                           ┌──────────┐ │
+│                           │ New Game │ │
+│                           └──────────┘ │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Undo Last Shot:** Allow undoing the most recent shot to recover from misclicks on the touchscreen, especially important given the small grid cells on e-ink.
+2. **Shot History Log:** Show a scrollable list of recent shots and results (hit/miss/sunk) so the player can review moves without scanning the grid.
+
+---
+
+### `app.chess@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back             CHESS               │
+├────────────────────────────────────────┤
+│      a  b  c  d  e  f  g  h           │
+│  8  [r][n][b][q][k][b][n][r]          │
+│  7  [p][p][p][p][p][p][p][p]          │
+│  6  [ ][ ][ ][ ][ ][ ][ ][ ]          │
+│  5  [ ][ ][ ][ ][ ][ ][ ][ ]          │
+│  4  [ ][ ][ ][ ][·][ ][ ][ ]          │
+│  3  [ ][ ][ ][ ][ ][ ][ ][ ]          │
+│  2  [P][P][P][P][ ][P][P][P]          │
+│  1  [R][N][B][Q][K][B][N][R]          │
+│                                        │
+│          White to move                 │
+│  White took: p                         │
+│  Black took:                           │
+│  Type move (e2e4) + Enter:             │
+│  ┌────────────────────┐                │
+│  │ e2e4_              │                │
+│  └────────────────────┘                │
+│          ┌──────────────┐              │
+│          │   New Game    │              │
+│          └──────────────┘              │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Undo Move:** Add an undo button to take back the last move pair, useful for learning and casual play.
+2. **Move History:** Display algebraic notation of all moves in a scrollable sidebar or bottom panel for review.
+
+---
+
+### `app.designsystem@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          Typography             │
+├────────────────────────────────────────┤
+│  FONT.jumbo                     64px   │
+│                                        │
+│  FONT.hero                      42px   │
+│  FONT.heading                   28px   │
+│  FONT.title                     22px   │
+│  FONT.section                   20px   │
+│  FONT.body                      18px   │
+│  FONT.small                     16px   │
+│  FONT.label                     15px   │
+│  FONT.back               18px (back)   │
+│                                        │
+│  5 pages: Typography, Spacing,         │
+│  Components, Drawing API, Env API      │
+│                                        │
+│  ─────────────────────────────────────  │
+│ ┌──────────┐  ■ □ □ □ □  ┌──────────┐ │
+│ │ < Prev   │              │ Next >   │ │
+│ └──────────┘              └──────────┘ │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Table of Contents:** Add a top-level page listing all sections with hit zones for direct jump instead of paging linearly.
+2. **Live Snippets:** Show copy-pasteable code examples alongside each API entry to help widget developers.
+
+---
+
+### `app.roguelike@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│  ROGUELIKE                    Floor 3  │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│                                        │
+│    #######+#####                       │
+│    #.....#.#...#                       │
+│    #.@...#.#.g.#     28x20 ASCII map   │
+│    #.....+.#...#     FOV radius=5      │
+│    ########+####                       │
+│             #.....#                    │
+│             #..>..#                    │
+│             #######                    │
+│                                        │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│  You kill goblin! (5xp, 3g)           │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│  HP [■■■■■■■■░░░░]     ATK:4  DEF:1   │
+│  HP 16/20              LVL:2  XP:8/40  │
+│                        Gold:12 Turn:47 │
+│                   [XP ■■■░░░░]         │
+│                    WASD:move bump:atk  │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Inventory System:** Add a toggleable inventory panel (press I) to view collected swords, shields, and potions before auto-consuming, giving the player strategic choice.
+2. **Minimap:** Show a small overview of explored rooms in a corner so the player can orient on larger floors.
+
+---
+
+### `app.techdemo@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back              Maze               │
+├────────────────────────────────────────┤
+│                                        │
+│    ┌──┬──┬──┬──┬──┬──┬──┐             │
+│    │● │  │  │  │  │  │  │             │
+│    ├──┤  ├──┤  ├──┤  ├──┤  15x19 maze │
+│    │  │  │  │  │  │  │  │             │
+│    │  │  │  │  │  │  │ O│             │
+│    └──┴──┴──┴──┴──┴──┴──┘             │
+│                                        │
+│  WASD to move                          │
+│      ┌──────────────────────┐          │
+│      │   New Maze [Space]   │          │
+│      └──────────────────────┘          │
+│  ─────────────────────────────────────  │
+│  9 demos: Maze, Life, Spirograph,      │
+│  Sketch, Tree, Lissajous, Sierpinski,  │
+│  Halftone, Moire                       │
+│  ┌────────────────────────────────┐    │
+│  │      Next Demo [Tab]     1/9  │    │
+│  └────────────────────────────────┘    │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Demo Selector Grid:** Replace linear Next/Prev with a grid or list of all 9 demos for direct jump instead of cycling.
+2. **Performance Stats:** Display render time per demo to make it a genuine benchmark for profiling the rendering pipeline.
+
+---
+
+### `app.typingrpg@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│  Wave 3                  Enemies: 5    │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│                                        │
+│             /\^^/\                     │
+│            ( >  < )        Goblin      │
+│             | -- |         ASCII art   │
+│            /|    |\                    │
+│               Goblin                   │
+│        [■■■■■■■■░░░░░]                │
+│             18/22                      │
+│        [░░░░░░░▓▓▓▓░░]  ATK 3s        │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│                                        │
+│       [S] [T] [A] [F]  F              │
+│        ▀   ▀   ▀   ▀  ▁              │
+│           -8 dmg!                      │
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  │
+│  HP [■■■■■■■░░░░░]   Lv 2   ATK 12    │
+│  XP [■■■░░░░░░░░░]          Gold 15   │
+│  WPM:42 Acc:91%                        │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Word Preview:** Show the next 1-2 upcoming words dimmed below the active word so the player can mentally prepare, reducing dead time between words.
+2. **Combo Multiplier:** Add a combo counter for consecutive error-free words granting bonus damage, incentivizing accuracy.
+
+---
+
+### `app.wordchain@full().js`
+**UI Representation:**
+```text
+┌────────────────────────────────────────┐
+│ < Back          Word Chain             │
+├────────────────────────────────────────┤
+│ ┌──────────┐ ┌──────────┐  Puzzle 3/32│
+│ │ Easy (3) │ │ Hard (4) │  Par: 4     │
+│ └──────────┘ └──────────┘             │
+│                                        │
+│  Goal:  [D] [O] [G]                   │
+│  ─────────────────────────────────────  │
+│  Start  [C] [A] [T]                   │
+│  1      [C] [O] [T]                   │
+│  2      [C] [O] [G]                   │
+│                                        │
+│                                        │
+│  ─────────────────────────────────────  │
+│  Moves: 2  Par: 4    Best: 2          │
+│              Perfect!                  │
+│                                        │
+│  A/D or arrow keys to move cursor      │
+│ ┌──────────────┐ ┌──────────────┐      │
+│ │  New Puzzle   │ │    Next      │      │
+│ └──────────────┘ └──────────────┘      │
+└────────────────────────────────────────┘
+```
+**Improvements:**
+1. **Hint System:** Add a "Hint" button that highlights which letter position should be changed next, consuming a limited resource (e.g., 3 hints per puzzle) to preserve challenge.
+2. **Statistics Page:** Track overall win rate, average moves vs par, and streaks across all puzzles to encourage replayability.
