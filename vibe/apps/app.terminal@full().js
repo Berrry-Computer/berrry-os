@@ -15,27 +15,34 @@ var NAV_MAP = {
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
+var TERM_FONT = 18;
+
 function drawTermLines(ctx, env, x, y, w, h) {
     var screen = env.termGetLines();
     if (!screen) return;
 
-    // Find font size that fits screen.cols in available width
-    var fontSize = 16;
-    ctx.setFont(fontSize, 'mono');
-    var cellW = ctx.measureText('M').width;
-    while (cellW * screen.cols > w && fontSize > 8) {
-        fontSize--;
-        ctx.setFont(fontSize, 'mono');
-        cellW = ctx.measureText('M').width;
-    }
-    var cellH = ctx.measureText('M').height + 4;
-    var visibleRows = Math.floor(h / cellH);
-    var visibleCols = Math.floor(w / cellW);
-    var rows = Math.min(screen.rows, visibleRows);
+    ctx.setFont(TERM_FONT, 'mono');
+    var m = ctx.measureText('M');
+    var cellW = m.width;
+    var cellH = m.height + 4;
 
-    for (var r = 0; r < rows; r++) {
+    // Compute cols/rows from available space
+    var cols = Math.floor(w / cellW);
+    var rows = Math.floor(h / cellH);
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+
+    // Resize PTY if dimensions changed
+    if (cols !== screen.cols || rows !== screen.rows) {
+        env.termResize(cols, rows);
+        return; // re-render next frame with new size
+    }
+
+    var drawRows = Math.min(screen.rows, rows);
+
+    for (var r = 0; r < drawRows; r++) {
         var line = screen.lines[r] || '';
-        if (line.length > visibleCols) line = line.substring(0, visibleCols);
+        if (line.length > cols) line = line.substring(0, cols);
         var ly = y + r * cellH;
 
         // Draw cursor background

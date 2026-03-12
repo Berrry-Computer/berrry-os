@@ -1036,11 +1036,14 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
 
     int scroll = term->scroll_offset;
 
-    /* Build array of line strings */
-    JSValueRef lineVals[TERM_ROWS];
-    char linebuf[TERM_COLS + 1];
+    int tcols = term->cols;
+    int trows = term->rows;
 
-    for (int r = 0; r < TERM_ROWS; r++) {
+    /* Build array of line strings */
+    JSValueRef lineVals[TERM_MAX_ROWS];
+    char linebuf[TERM_MAX_COLS + 1];
+
+    for (int r = 0; r < trows; r++) {
         TermCell* row;
         if (scroll > 0 && r < scroll) {
             int sb_idx = (term->scrollback_count - scroll + r) % TERM_SCROLLBACK;
@@ -1048,7 +1051,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             row = term->scrollback[sb_idx];
         } else {
             int src = r - scroll;
-            if (src < 0 || src >= TERM_ROWS) {
+            if (src < 0 || src >= trows) {
                 row = NULL;
             } else {
                 row = term->cells[src];
@@ -1058,7 +1061,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
         if (row) {
             /* Build string, trimming trailing spaces */
             int last = -1;
-            for (int c = 0; c < TERM_COLS; c++) {
+            for (int c = 0; c < tcols; c++) {
                 char ch = row[c].ch;
                 linebuf[c] = (ch >= 32 && ch < 127) ? ch : ' ';
                 if (linebuf[c] != ' ') last = c;
@@ -1073,18 +1076,29 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
         JSStringRelease(s);
     }
 
-    JSObjectRef lines = JSObjectMakeArray(ctx, TERM_ROWS, lineVals, NULL);
+    JSObjectRef lines = JSObjectMakeArray(ctx, trows, lineVals, NULL);
 
     /* Build result object: {lines, cursorRow, cursorCol, rows, cols, scrolled} */
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_value(ctx, result, "lines", lines);
     set_prop_number(ctx, result, "cursorRow", scroll == 0 ? term->cursor_row : -1);
     set_prop_number(ctx, result, "cursorCol", term->cursor_col);
-    set_prop_number(ctx, result, "rows", TERM_ROWS);
-    set_prop_number(ctx, result, "cols", TERM_COLS);
+    set_prop_number(ctx, result, "rows", trows);
+    set_prop_number(ctx, result, "cols", tcols);
     set_prop_number(ctx, result, "scrolled", scroll > 0 ? 1 : 0);
 
     return result;
+}
+
+/* ---- termResize: resize terminal from JS ---- */
+static JSValueRef js_env_termResize(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->terminal || argc < 2) return JSValueMakeUndefined(ctx);
+    int cols = (int)JSValueToNumber(ctx, args[0], NULL);
+    int rows = (int)JSValueToNumber(ctx, args[1], NULL);
+    terminal_resize(b->terminal, cols, rows);
+    return JSValueMakeUndefined(ctx);
 }
 
 /* ---- filesystem helpers ---- */
@@ -1297,6 +1311,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
     register_func(ctx, env, "termRender", js_env_termRender);
     register_func(ctx, env, "termGetLines", js_env_termGetLines);
+    register_func(ctx, env, "termResize", js_env_termResize);
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);
     register_func(ctx, env, "termScroll", js_env_termScroll);

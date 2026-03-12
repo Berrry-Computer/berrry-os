@@ -5,12 +5,16 @@
 #include "font.h"
 #include <stdint.h>
 
-#define TERM_COLS 60
-#define TERM_ROWS 38
+#define TERM_MAX_COLS 80
+#define TERM_MAX_ROWS 50
 #define TERM_CELL_W 10
 #define TERM_CELL_H 20
 #define TERM_FONT_SIZE 16
 #define TERM_SCROLLBACK 500
+
+/* Default runtime size */
+#define TERM_DEFAULT_COLS 60
+#define TERM_DEFAULT_ROWS 38
 
 /* Cell attributes */
 #define ATTR_BOLD    (1 << 0)
@@ -29,13 +33,16 @@ typedef struct {
     int child_pid;
     int alive;
 
+    /* Runtime dimensions */
+    int cols, rows;
+
     /* Screen buffer */
-    TermCell cells[TERM_ROWS][TERM_COLS];
+    TermCell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     int cursor_row, cursor_col;
     int cursor_visible;
 
     /* Scrollback */
-    TermCell scrollback[TERM_SCROLLBACK][TERM_COLS];
+    TermCell scrollback[TERM_SCROLLBACK][TERM_MAX_COLS];
     int scrollback_count;  /* total lines in scrollback */
     int scroll_offset;     /* 0 = live, >0 = scrolled up N lines */
 
@@ -48,7 +55,7 @@ typedef struct {
     int csi_len;
 
     /* Alternate screen buffer */
-    TermCell alt_cells[TERM_ROWS][TERM_COLS];
+    TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     int alt_cursor_row, alt_cursor_col;
     int using_alt_screen;
 
@@ -67,6 +74,9 @@ typedef struct {
 int  terminal_start(Terminal* term, const char* shell);
 void terminal_destroy(Terminal* term);
 int  terminal_alive(Terminal* term);
+
+/* Resize */
+void terminal_resize(Terminal* term, int cols, int rows);
 
 /* I/O */
 int  terminal_read(Terminal* term);           /* read from PTY, parse into cells */
