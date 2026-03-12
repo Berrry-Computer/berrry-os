@@ -1,0 +1,13 @@
+{
+  "name": "vibe-testbed-cli",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node testbed.js",
+    "watch": "node testbed.js --watch"
+  },
+  "dependencies": {
+    "canvas": "^3.1.0",
+    "chokidar": "^4.0.0"
+  }
+}
