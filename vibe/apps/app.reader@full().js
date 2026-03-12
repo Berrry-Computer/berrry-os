@@ -151,8 +151,8 @@ function renderReading(ctx, env, s, W, H) {
   var textW = W - marginX * 2;
   var fontSize = s.fontSize || FONT.body;
   var lineH = fontSize + 6;
-  var footerH = 40;
-  var textAreaH = H - y - footerH - GAP;
+  var indicatorH = 72;
+  var textAreaH = H - y - indicatorH;
   var linesPerPage = Math.floor(textAreaH / lineH);
 
   var lines = wrapText(ctx, s.content || '', textW, fontSize);
@@ -175,27 +175,5 @@ function renderReading(ctx, env, s, W, H) {
       }
     }
   });
-
-  // Footer
-  var footerY = H - footerH;
-  ctx.fillRect(0, footerY, W, 1);
-
-  ctx.setFont(FONT.small);
-  var pageStr = 'Page ' + (s.page + 1) + ' of ' + totalPages;
-  centerText(ctx, pageStr, footerY + 14, W);
-
-  // Prev/Next buttons
-  var btnW = 80;
-  var btnH = 28;
-  var btnY = footerY + 6;
-
-  if (s.page > 0) {
-    drawButton(ctx, env, 'Prev', PAD, btnY, btnW, btnH, 'prev_btn', { ghost: true });
-    if (env.input.hit === 'prev_btn') s.page--;
-  }
-  if (s.page < totalPages - 1) {
-    drawButton(ctx, env, 'Next', W - PAD - btnW, btnY, btnW, btnH, 'next_btn', { ghost: true });
-    if (env.input.hit === 'next_btn') s.page++;
-  }
 }
 
