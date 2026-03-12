@@ -158,6 +158,23 @@ function makeCtx() {
   };
 }
 
+// ── Translated ctx (applies offset to all draw calls) ──
+function translatedCtx(base, dx, dy) {
+  return {
+    clear: base.clear,
+    setColor: base.setColor, setAlpha: base.setAlpha, setFont: base.setFont,
+    measureText: base.measureText,
+    fillRect(x,y,w,h) { base.fillRect(x+dx,y+dy,w,h); },
+    strokeRect(x,y,w,h) { base.strokeRect(x+dx,y+dy,w,h); },
+    fillCircle(cx,cy,r) { base.fillCircle(cx+dx,cy+dy,r); },
+    drawCircle(cx,cy,r) { base.drawCircle(cx+dx,cy+dy,r); },
+    drawLine(x1,y1,x2,y2) { base.drawLine(x1+dx,y1+dy,x2+dx,y2+dy); },
+    fillText(t,x,y) { base.fillText(t,x+dx,y+dy); },
+    clip(x,y,w,h) { base.clip(x+dx,y+dy,w,h); },
+    unclip: base.unclip
+  };
+}
+
 // ── ENV shim ──
 function makeEnv(w, h) {
   hitZones = [];
@@ -190,10 +207,16 @@ function makeEnv(w, h) {
     },
     renderIcon(spec, opts) {
       const ox = opts.x || 0, oy = opts.y || 0;
-      const s = opts.w || 48;
-      c.strokeStyle = '#999'; c.strokeRect(ox, oy, s, s);
-      c.fillStyle = '#999'; c.font = '9px monospace'; c.textBaseline = 'top';
-      c.fillText('icon', ox + 4, oy + 4);
+      const iw = opts.w || 48, ih = opts.h || 48;
+      const fn = iconCache[spec];
+      if (typeof fn === 'function') {
+        c.save();
+        c.translate(ox, oy);
+        // Icon draws at (0,0) in local coords — canvas translate handles offset
+        const iconCtx = makeCtx();
+        fn(iconCtx, { x: 0, y: 0, w: iw, h: ih });
+        c.restore();
+      }
     },
     vibrate(ms) { console.log('[vibrate]', ms); },
     log(msg) { console.log('[widget]', msg); },
@@ -370,6 +393,13 @@ async function discoverWidgets() {
     // Parse directory listing (works with python -m http.server, etc.)
     const matches = [...html.matchAll(/href="([^"]+\.js)"/g)].map(m => decodeURIComponent(m[1]));
     if (matches.length > 0) {
+      const icons = matches.filter(f => f.endsWith('.icon.js'));
+      await Promise.all(icons.map(f =>
+        import('../vibe/apps/' + encodeURIComponent(f)).then(mod => {
+          const spec = f.replace('.icon.js', '');
+          iconCache[spec] = mod.default;
+        }).catch(() => {})
+      ));
       populateList(matches.filter(f => !f.startsWith('_') && !f.endsWith('.icon.js')));
     } else {
       list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>python3 -m http.server 8080</code><br>then open <code>testbed/</code></div>';
