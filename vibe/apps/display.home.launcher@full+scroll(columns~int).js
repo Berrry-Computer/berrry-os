@@ -43,7 +43,6 @@ export default {
     var H = env.h;
     var s = env.state;
 
-    var RULE_GAP = 4;   // gap between double-rule lines
     var SECTION = 24;   // vertical space before/after sections
 
     // Handle app launch
@@ -93,10 +92,9 @@ export default {
     var tm = centerText(ctx, timeStr, y, W);
     y += tm.height + GAP;
 
-    // Double rule below clock
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    ctx.fillRect(PAD, y + 2 + RULE_GAP, W - PAD * 2, 1);
-    y += 2 + RULE_GAP + 1 + SECTION;
+    // Rule below clock
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + SECTION;
 
     // ---- TODOS ----
     var todosY = y;
@@ -109,18 +107,17 @@ export default {
     // ---- APPS SECTION (drawn after children) ----
     ctx.setColor('#000000');
 
-    // Double rule below todos
+    // Rule below todos
     var appsY = todosY + todosH + SECTION;
-    ctx.fillRect(PAD, appsY, W - PAD * 2, 2);
-    ctx.fillRect(PAD, appsY + 2 + RULE_GAP, W - PAD * 2, 1);
+    ctx.fillRect(PAD, appsY, W - PAD * 2, RULE);
 
-    y = appsY + 2 + RULE_GAP + 1 + GAP;
+    y = appsY + RULE + GAP;
     ctx.setFont(FONT.section);
     var appsM = ctx.measureText('APPS');
     ctx.fillText('APPS', PAD, y);
     y += appsM.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + SECTION;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + SECTION;
 
     var cols = env.params.columns || 4;
     var iconSize = 80;

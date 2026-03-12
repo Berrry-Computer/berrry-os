@@ -65,7 +65,7 @@ export default {
     drawButton(ctx, env, leftLabel, PAD, y, btnW, btnH, leftId, {});
 
     // Right: Start/Stop
-    var rightLabel = s.running ? 'STOP' : 'START';
+    var rightLabel = s.running ? 'STOP' : 'START [Enter]';
     drawButton(ctx, env, rightLabel, PAD * 2 + btnW, y, btnW, btnH, 'startstop', { filled: !s.running });
     y += btnH + GAP * 2;
 

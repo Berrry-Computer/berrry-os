@@ -340,9 +340,9 @@ function renderTitle(ctx, env) {
 
   // Sword underline
   ctx.setColor('#000000');
-  ctx.fillRect(cx - 120, 172, 240, 3);
-  ctx.fillRect(cx + 115, 162, 12, 22);
-  ctx.fillRect(cx + 104, 170, 34, 6);
+  ctx.fillRect(cx - 120, 182, 240, 3);
+  ctx.fillRect(cx + 115, 172, 12, 22);
+  ctx.fillRect(cx + 104, 180, 34, 6);
 
   ctx.setFont(FONT.body);
   ctx.setColor('#555555');

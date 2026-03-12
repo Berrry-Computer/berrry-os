@@ -71,7 +71,8 @@ export default {
     y += GAP;
     var catBtnW = 50;
     var catLabelW = W - 2 * PAD - 2 * (catBtnW + GAP);
-    drawIconButton(ctx, env, 'chevron_left', PAD, y, catBtnW, 44, 'cat_prev');
+    var catH = 48;
+    drawIconButton(ctx, env, 'chevron_left', PAD, y, catBtnW, catH, 'cat_prev');
     if (env.input.hit === 'cat_prev') {
       s.catIdx = (s.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
       s.fromIdx = 0;
@@ -80,15 +81,15 @@ export default {
     }
     ctx.setFont(FONT.section);
     ctx.setColor('#000000');
-    centerText(ctx, cat, y + 8, W);
-    drawIconButton(ctx, env, 'chevron_right', W - PAD - catBtnW, y, catBtnW, 44, 'cat_next');
+    centerText(ctx, cat, y + 12, W);
+    drawIconButton(ctx, env, 'chevron_right', W - PAD - catBtnW, y, catBtnW, catH, 'cat_next');
     if (env.input.hit === 'cat_next') {
       s.catIdx = (s.catIdx + 1) % CATEGORIES.length;
       s.fromIdx = 0;
       s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
       s.input = '';
     }
-    y += 36 + GAP * 2;
+    y += catH + GAP * 2;
 
     // --- Input field ---
     ctx.setColor('#000000');
@@ -113,13 +114,13 @@ export default {
     y += inputH + GAP * 2;
 
     // --- From unit selector ---
-    var unitBtnW = 50;
+    var unitBtnW = 48;
     var unitLabelW = 80;
-    var rowH = 36;
+    var rowH = 48;
 
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.body);
     ctx.setColor('#000000');
-    ctx.fillText('From:', PAD, y + 2);
+    ctx.fillText('From:', PAD, y + 14);
 
     var fromX = PAD + 60;
     drawIconButton(ctx, env, 'chevron_left', fromX, y, unitBtnW, rowH, 'from_prev');
@@ -129,29 +130,18 @@ export default {
     ctx.setColor('#000000');
     var fromUnit = units[s.fromIdx];
     var fromLabelX = fromX + unitBtnW + GAP;
-    // Center unit label in space
     var fm = ctx.measureText(fromUnit);
-    ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.width) / 2, y + 10);
+    ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.width) / 2, y + 14);
 
     drawIconButton(ctx, env, 'chevron_right', fromLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'from_next');
     if (env.input.hit === 'from_next') s.fromIdx = (s.fromIdx + 1) % units.length;
 
     y += rowH + GAP;
 
-    // --- Swap button ---
-    var swapW = 100;
-    drawButton(ctx, env, 'Swap', (W - swapW) / 2, y, swapW, 44, 'swap');
-    if (env.input.hit === 'swap') {
-      var tmp = s.fromIdx;
-      s.fromIdx = s.toIdx;
-      s.toIdx = tmp;
-    }
-    y += 32 + GAP;
-
     // --- To unit selector ---
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.body);
     ctx.setColor('#000000');
-    ctx.fillText('To:', PAD, y + 2);
+    ctx.fillText('To:', PAD, y + 14);
 
     var toX = PAD + 60;
     drawIconButton(ctx, env, 'chevron_left', toX, y, unitBtnW, rowH, 'to_prev');
@@ -162,17 +152,17 @@ export default {
     var toUnit = units[s.toIdx];
     var toLabelX = toX + unitBtnW + GAP;
     var tm = ctx.measureText(toUnit);
-    ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.width) / 2, y + 10);
+    ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.width) / 2, y + 14);
 
     drawIconButton(ctx, env, 'chevron_right', toLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'to_next');
     if (env.input.hit === 'to_next') s.toIdx = (s.toIdx + 1) % units.length;
 
-    y += rowH + GAP * 3;
+    y += rowH + GAP * 2;
 
     // --- Result ---
     ctx.setColor('#000000');
-    ctx.drawLine(PAD, y, W - PAD, y);
-    y += GAP * 2;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP * 2;
 
     var inputVal = parseFloat(s.input || '0');
     var result = convert(inputVal, units[s.fromIdx], units[s.toIdx]);

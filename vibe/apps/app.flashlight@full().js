@@ -63,7 +63,7 @@ export default {
 
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      centerText(ctx, 'TAP TO TURN ON', cy + 120, w);
+      centerText(ctx, 'TAP or [Space]', cy + 120, w);
     }
   },
 

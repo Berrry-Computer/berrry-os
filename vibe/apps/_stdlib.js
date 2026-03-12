@@ -2,7 +2,7 @@
 
 var PAD = 20;
 var GAP = 8;
-var RULE = 2;
+var RULE = 3;
 var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
 // ── Vector icon library ──
@@ -156,6 +156,7 @@ function handleBack(env) {
 }
 
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
+  h = Math.max(48, h);
   var pressed = env.input.pressed === id;
   var filled = opts && opts.filled;
   // Invert on press: filled becomes stroked, stroked becomes filled

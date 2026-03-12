@@ -567,16 +567,20 @@ export default {
       ctx.fillText(s.msg, PAD, msgY + RULE + FONT.small + 2);
     }
 
-    // Status bar
+    // Status bar — two rows: HP bar + stats, then controls hint
     var stY = H - statusH;
     ctx.setColor('#000000');
     ctx.fillRect(0, stY, W, RULE);
 
-    // HP bar
-    var hpBarW = 120;
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    var row1Y = stY + RULE + 4;
+
+    // Row 1: HP bar + core stats
+    var hpBarW = 100;
     var hpBarH = 10;
     var hpBarX = PAD;
-    var hpBarY = stY + 8;
+    var hpBarY = row1Y + 2;
     ctx.setColor('#DDDDDD');
     ctx.fillRect(hpBarX, hpBarY, hpBarW, hpBarH);
     var hpPct = Math.max(0, s.hp / s.maxHp);
@@ -584,41 +588,21 @@ export default {
     ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
     ctx.setColor('#000000');
     ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
-
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText('HP ' + s.hp + '/' + s.maxHp, hpBarX, hpBarY + hpBarH + FONT.small + 2);
+    ctx.fillText(s.hp + '/' + s.maxHp, hpBarX + hpBarW + 4, row1Y + FONT.small - 2);
 
-    // Stats
-    var sx = hpBarX + hpBarW + GAP * 2;
-    var sy = stY + FONT.small + 6;
-    ctx.fillText('ATK:' + s.atk + ' DEF:' + s.def, sx, sy);
-    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1), sx, sy + FONT.small + 4);
+    var sx = hpBarX + hpBarW + 60;
+    ctx.fillText('ATK:' + s.atk + ' DEF:' + s.def, sx, row1Y + FONT.small - 2);
 
-    var sx2 = sx + 140;
-    ctx.fillText('Gold:' + s.gold, sx2, sy);
-    ctx.fillText('Turn:' + s.turns, sx2, sy + FONT.small + 4);
+    // Row 2: level, xp, gold, turn
+    var row2Y = row1Y + FONT.small + 6;
+    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1) + '  Gold:' + s.gold + '  T:' + s.turns, PAD, row2Y + FONT.small - 2);
 
-    // XP bar
-    var xpBarW = 80;
-    var xpBarH = 6;
-    var xpBarX = W - xpBarW - PAD;
-    var xpBarY = stY + 10;
-    var xpNeeded = xpForLevel(s.level + 1);
-    var xpPrev = xpForLevel(s.level);
-    var xpFrac = Math.min(1, (s.xp - xpPrev) / Math.max(1, xpNeeded - xpPrev));
-    ctx.setColor('#DDDDDD');
-    ctx.fillRect(xpBarX, xpBarY, xpBarW, xpBarH);
-    ctx.setColor('#0066CC');
-    ctx.fillRect(xpBarX, xpBarY, Math.round(xpBarW * xpFrac), xpBarH);
-    ctx.setColor('#000000');
-    ctx.strokeRect(xpBarX, xpBarY, xpBarW, xpBarH);
-    ctx.fillText('XP', xpBarX, xpBarY + xpBarH + FONT.small + 2);
-
-    // Controls hint (very small, bottom right)
+    // Controls hint
     ctx.setFont(12);
     ctx.setColor('#999999');
-    rightText(ctx, 'WASD:move  bump:attack', H - 6, W - PAD);
+    var hintY = row2Y + FONT.small + 4;
+    ctx.fillText('WASD:move  bump:attack', PAD, hintY + 10);
   },
 
   destroy(env) {
