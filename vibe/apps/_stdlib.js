@@ -376,7 +376,7 @@ function pageList(ctx, env, opts) {
 
   // Page indicator
   if (totalPages > 1) {
-    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH + GAP, env.w - margin * 2, 44);
+    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH, env.w - margin * 2, 72);
   }
 
   return { page: s[key], totalPages: totalPages, perPage: perPage };

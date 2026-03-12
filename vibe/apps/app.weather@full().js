@@ -379,7 +379,7 @@ export default {
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 96, W - PAD * 2, 72);
       ctx.setFont(FONT.small);
       drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
       return;
@@ -465,7 +465,7 @@ export default {
     }
 
     // Page indicator + cities button
-    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 44, W - PAD * 2, 44);
+    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 96, W - PAD * 2, 72);
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
   },

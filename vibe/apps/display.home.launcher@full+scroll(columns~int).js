@@ -114,7 +114,7 @@ export default {
     ctx.fillRect(PAD, appsY, W - PAD * 2, 2);
     ctx.fillRect(PAD, appsY + 2 + RULE_GAP, W - PAD * 2, 1);
 
-    y = appsY + 2 + RULE_GAP + 1 + SECTION;
+    y = appsY + 2 + RULE_GAP + 1 + GAP;
     ctx.setFont(FONT.section);
     var appsM = ctx.measureText('APPS');
     ctx.fillText('APPS', PAD, y);
@@ -126,12 +126,12 @@ export default {
     var iconSize = 80;
     ctx.setFont(FONT.small);
     var labelMetrics = ctx.measureText('Mg');
-    var cellH = iconSize + GAP + labelMetrics.height + SECTION;
+    var cellH = iconSize + GAP + labelMetrics.height + GAP;
     var apps = s.apps;
     // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
     var iconGap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
-    var dotsH = 44 + GAP;
+    var dotsH = 72;
     var appsAreaH = H - y - dotsH;
 
     pageList(ctx, env, {
