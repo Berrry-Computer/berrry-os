@@ -1198,6 +1198,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_string(ctx, input_obj, "key", bridge->input->key);
     set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
+    set_prop_bool(ctx, input_obj, "sym", bridge->input->sym);
 
     JSObjectRef touch_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_number(ctx, touch_obj, "x", bridge->input->touch.x);

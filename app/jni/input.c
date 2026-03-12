@@ -140,6 +140,7 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
 
     int alt = (meta & AMETA_ALT_ON) != 0;
     state->alt = alt;
+    state->sym = (meta & AMETA_SYM_ON) != 0;
 
     const char* name = keycode_to_string(keycode);
     state->key = name;
@@ -147,13 +148,16 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
 
     /* Resolve character: use alt-layer if ALT held, otherwise base */
     const char* ch = alt ? alt_char_for_keycode(keycode) : name;
+    int shift = (meta & AMETA_SHIFT_ON) != 0;
 
-    LOGI("key: code=%d name=%s alt=%d ch=%s meta=0x%x",
-         keycode, name ? name : "(null)", alt, ch ? ch : "(null)", meta);
+    LOGI("key: code=%d name=%s alt=%d shift=%d ch=%s meta=0x%x",
+         keycode, name ? name : "(null)", alt, shift, ch ? ch : "(null)", meta);
 
     /* Append printable chars to per-frame text buffer */
     if (ch && strlen(ch) == 1 && state->text_len < 1023) {
-        state->text[state->text_len++] = ch[0];
+        char c = ch[0];
+        if (shift && c >= 'a' && c <= 'z') c = c - 'a' + 'A';
+        state->text[state->text_len++] = c;
         state->text[state->text_len] = '\0';
     }
 }

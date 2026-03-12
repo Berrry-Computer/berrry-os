@@ -12,6 +12,13 @@ var NAV_MAP = {
     u: 'pgup', m: 'pgdown',
 };
 
+// SYM + key → insert character (for chars missing from keyboard)
+// Avoid keys already in NAV_MAP (hjklum) or CTRL_MAP (cdzlaeruwkpn)
+var CHAR_MAP = {
+    '.': '/', 'i': '|', 't': '~', 'b': '\\', 'g': '`', 'v': '^',
+    'x': '(', 'q': ')', 'f': '[', 's': ']', 'o': '{', 'y': '}',
+};
+
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
@@ -158,7 +165,6 @@ function drawExtractingScreen(ctx, env) {
 export default {
     init(env) {
         initState(env, {
-            symMode: false,
             lastEsc: 0,
             setupMode: null,
         });
@@ -229,17 +235,16 @@ export default {
         }
 
         // --- Input handling ---
-        if (key === 'Sym') {
-            env.state.symMode = true;
-        }
+        var sym = env.input.sym;
 
-        if (env.state.symMode && key && key !== 'Sym') {
-            env.state.symMode = false;
+        if (sym && key && key !== 'Sym') {
             var lower = key.toLowerCase();
             if (lower === ' ') {
                 env.termKey('tab');
             } else if (NAV_MAP[lower]) {
                 env.termKey(NAV_MAP[lower]);
+            } else if (CHAR_MAP[lower]) {
+                env.termWrite(CHAR_MAP[lower]);
             } else if (CTRL_MAP[lower]) {
                 env.termCtrl(CTRL_MAP[lower]);
             }
@@ -247,7 +252,7 @@ export default {
             env.termWrite('\r');
         } else if (key === 'Backspace') {
             env.termWrite('\x7f');
-        } else if (text && !env.state.symMode) {
+        } else if (text && !sym) {
             env.termWrite(text);
         }
 
@@ -269,7 +274,7 @@ export default {
 
         // Status bar
         ctx.setFont(FONT.small);
-        var status = 'SYM+HJKL=arrows  Space=Tab  C=^C  D=^D';
+        var status = 'SYM: HJKL=arrows .=/ I=| T=~ C=^C D=^D';
         centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 

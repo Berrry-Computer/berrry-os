@@ -7,6 +7,7 @@ typedef struct {
     const char* key;
     int key_code;
     int alt;  // 1 if ALT modifier was held
+    int sym;  // 1 if SYM modifier was held
 
     struct {
         int x, y;
