@@ -7,6 +7,31 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 
 import { resolve, dirname, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 
+// ── HTTP cache for multi-pass rendering ──
+const httpCache = new Map();
+
+async function fetchAndCache(url, opts) {
+  const key = url;
+  if (httpCache.has(key)) return httpCache.get(key);
+  try {
+    const fetchOpts = {};
+    if (opts && opts.method) fetchOpts.method = opts.method;
+    if (opts && opts.body) fetchOpts.body = opts.body;
+    if (opts && opts.headers) fetchOpts.headers = opts.headers;
+    const res = await fetch(url, fetchOpts);
+    const body = await res.text();
+    let json = null;
+    try { json = JSON.parse(body); } catch(e) {}
+    const result = { status: res.status, body, json, error: null };
+    httpCache.set(key, result);
+    return result;
+  } catch(e) {
+    const result = { status: 0, body: null, json: null, error: e.message };
+    httpCache.set(key, result);
+    return result;
+  }
+}
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
 const APPS_DIR = resolve(ROOT, 'vibe/apps');
@@ -226,9 +251,16 @@ function makeEnv(ctx, canvas, widgetState, params) {
       setVolume(v) {},
       getVolume() { return 1.0; }
     },
+    _pendingHttp: [],
     http(url, optsOrCb, maybeCb) {
       const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-      if (cb) cb({ status: 0, body: null, json: null, error: 'HTTP disabled in CLI testbed' });
+      const opts = typeof optsOrCb === 'object' ? optsOrCb : {};
+      if (!cb) return;
+      if (httpCache.has(url)) {
+        cb(httpCache.get(url));
+      } else {
+        env._pendingHttp.push({ url, opts, cb });
+      }
     }
   };
   return env;
@@ -260,8 +292,8 @@ async function renderWidget(specOrFile) {
     return null;
   }
 
-  const canvas = createCanvas(W, H);
-  const ctx = makeCtx(canvas);
+  let canvas = createCanvas(W, H);
+  let ctx = makeCtx(canvas);
   let widgetState = {};
 
   // Import widget
@@ -273,18 +305,40 @@ async function renderWidget(specOrFile) {
   }
 
   const params = widget.params ? Object.assign({}, widget.params) : {};
+  const MAX_PASSES = 6;
 
-  // Init
-  if (widget.init) {
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    canvas = createCanvas(W, H);
+    ctx = makeCtx(canvas);
+    let allPending = [];
+
+    // Init
+    if (widget.init) {
+      const env = makeEnv(ctx, canvas, widgetState, params);
+      widget.init(env);
+      widgetState = env.state;
+      allPending.push(...env._pendingHttp);
+    }
+
+    // Render
     const env = makeEnv(ctx, canvas, widgetState, params);
-    widget.init(env);
-    widgetState = env.state;
-  }
+    if (widget.render) {
+      widget.render(ctx, env);
+    }
+    allPending.push(...env._pendingHttp);
 
-  // Render
-  const env = makeEnv(ctx, canvas, widgetState, params);
-  if (widget.render) {
-    widget.render(ctx, env);
+    // Check for pending HTTP requests
+    if (allPending.length === 0) break;
+
+    // Fetch all pending requests
+    console.log(`  [pass ${pass + 1}] Fetching ${allPending.length} HTTP request(s)...`);
+    await Promise.all(allPending.map(p => fetchAndCache(p.url, p.opts)));
+
+    // Call pending callbacks with cached results (mutates widgetState)
+    for (const p of allPending) {
+      const cached = httpCache.get(p.url);
+      if (cached && p.cb) p.cb(cached);
+    }
   }
 
   // Save PNG
