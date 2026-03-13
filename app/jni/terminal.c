@@ -70,7 +70,7 @@ static void scroll_region_down(Terminal* term, int top, int bottom, int count) {
     term->full_dirty = 1;
 }
 
-static void put_char(Terminal* term, char ch) {
+static void put_char(Terminal* term, uint32_t ch) {
     if (term->cursor_col >= term->cols) {
         if (term->auto_wrap) {
             term->cursor_col = 0;
@@ -88,7 +88,7 @@ static void put_char(Terminal* term, char ch) {
     int c = term->cursor_col;
     if (r >= 0 && r < term->rows && c >= 0 && c < term->cols) {
         term->cells[r][c].ch = ch;
-        term->cells[r][c].attr = 0;
+        term->cells[r][c].attr = term->current_attr;
         term->cells[r][c].dirty = 1;
     }
     term->cursor_col++;
@@ -180,6 +180,8 @@ static void handle_csi(Terminal* term, char final_ch) {
         }
         return;
     }
+
+    LOGI("CSI: %.*s%c (dec=%d)", term->csi_len, term->csi_buf, final_ch, dec_private);
 
     switch (final_ch) {
         case 'A': /* CUU — cursor up */
@@ -310,11 +312,30 @@ static void handle_csi(Terminal* term, char final_ch) {
             if (term->cursor_row < 0) term->cursor_row = 0;
             if (term->cursor_row >= term->rows) term->cursor_row = term->rows - 1;
             break;
-        case 'm': /* SGR — select graphic rendition (ignore colors, track bold/dim/inverse) */
+        case 'm': /* SGR — select graphic rendition */
             if (nparam == 0) {
-                /* Reset — nothing to track for monochrome */
+                term->current_attr = 0;
             }
-            /* We ignore SGR for now since we're monochrome e-ink */
+            for (int i = 0; i < nparam; i++) {
+                switch (params[i]) {
+                    case 0: term->current_attr = 0; break;
+                    case 1: term->current_attr |= ATTR_BOLD; break;
+                    case 2: term->current_attr |= ATTR_DIM; break;
+                    case 7: term->current_attr |= ATTR_INVERSE; break;
+                    case 21: /* double underline off */
+                    case 22: term->current_attr &= ~(ATTR_BOLD | ATTR_DIM); break;
+                    case 27: term->current_attr &= ~ATTR_INVERSE; break;
+                    case 38: /* foreground color — skip sub-params */
+                        if (i + 1 < nparam && params[i+1] == 2) i += 4; /* 38;2;r;g;b */
+                        else if (i + 1 < nparam && params[i+1] == 5) i += 2; /* 38;5;n */
+                        break;
+                    case 48: /* background color — skip sub-params */
+                        if (i + 1 < nparam && params[i+1] == 2) i += 4;
+                        else if (i + 1 < nparam && params[i+1] == 5) i += 2;
+                        break;
+                    /* 30-37, 39, 40-47, 49: basic colors — ignore for e-ink */
+                }
+            }
             break;
         case 'n': /* DSR — device status report */
             if (n == 6) {
@@ -339,6 +360,9 @@ static void handle_csi(Terminal* term, char final_ch) {
                 const char* resp = "\x1b[?1;2c"; /* VT100 with AVO */
                 write(term->master_fd, resp, strlen(resp));
             }
+            break;
+        default:
+            LOGI("CSI unhandled final: '%c' (0x%02x) buf=%.*s", final_ch, final_ch, term->csi_len, term->csi_buf);
             break;
     }
 }
@@ -370,8 +394,23 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 /* Shift in/out — ignore */
             } else if (ch >= 32 && ch < 127) {
                 put_char(term, (char)ch);
+            } else if (ch >= 0xC0 && ch <= 0xF7) {
+                /* UTF-8 leading byte — start multi-byte sequence */
+                if (ch >= 0xF0) term->utf8_remain = 3;
+                else if (ch >= 0xE0) term->utf8_remain = 2;
+                else term->utf8_remain = 1;
+                term->utf8_codepoint = ch & (0x3F >> term->utf8_remain);
+            } else if (ch >= 0x80 && ch <= 0xBF && term->utf8_remain > 0) {
+                /* UTF-8 continuation byte */
+                term->utf8_codepoint = (term->utf8_codepoint << 6) | (ch & 0x3F);
+                term->utf8_remain--;
+                if (term->utf8_remain == 0) {
+                    put_char(term, term->utf8_codepoint);
+                }
+            } else if (ch >= 0x80) {
+                /* Stray non-ASCII byte, ignore */
+                term->utf8_remain = 0;
             }
-            /* Ignore other control chars and non-ASCII for now */
             break;
 
         case PS_ESC:
@@ -427,8 +466,15 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->parse_state = PS_NORMAL;
             } else if (ch == '(' || ch == ')' || ch == '*' || ch == '+') {
                 /* Character set designation — skip next byte */
+                term->parse_state = PS_CHARSET;
+            } else if (ch == '=') {
+                /* DECKPAM — keypad application mode, ignore */
+                term->parse_state = PS_NORMAL;
+            } else if (ch == '>') {
+                /* DECKPNM — keypad numeric mode, ignore */
                 term->parse_state = PS_NORMAL;
             } else {
+                LOGI("ESC unhandled: 0x%02x '%c'", ch, (ch >= 32 && ch < 127) ? ch : '?');
                 term->parse_state = PS_NORMAL;
             }
             break;
@@ -444,13 +490,21 @@ static void parse_byte(Terminal* term, unsigned char ch) {
             }
             break;
 
+        case PS_CHARSET:
+            /* Consume the charset designator byte (e.g. 'B' for US ASCII, '0' for DEC graphics) */
+            LOGI("Charset select: '%c' (0x%02x)", ch, ch);
+            term->parse_state = PS_NORMAL;
+            break;
+
         case PS_OSC:
             /* OSC — consume until ST (ESC \) or BEL */
             if (ch == '\a') {
                 term->parse_state = PS_NORMAL;
             } else if (ch == '\x1b') {
-                /* Next char should be '\\' but just reset */
-                term->parse_state = PS_NORMAL;
+                /* Start of ST (ESC \) — use PS_ESC to handle the backslash.
+                   If next char is '\', ESC handler falls through to PS_NORMAL.
+                   If it's '[', we properly start a new CSI sequence. */
+                term->parse_state = PS_ESC;
             }
             break;
     }
@@ -663,6 +717,59 @@ void terminal_scroll_to_bottom(Terminal* term) {
     }
 }
 
+/* ---- debug dump ---- */
+
+/* Encode a codepoint as UTF-8, return bytes written */
+static int encode_utf8(uint32_t cp, char* out) {
+    if (cp < 0x80) { out[0] = cp; return 1; }
+    if (cp < 0x800) { out[0] = 0xC0|(cp>>6); out[1] = 0x80|(cp&0x3F); return 2; }
+    if (cp < 0x10000) { out[0] = 0xE0|(cp>>12); out[1] = 0x80|((cp>>6)&0x3F); out[2] = 0x80|(cp&0x3F); return 3; }
+    out[0] = 0xF0|(cp>>18); out[1] = 0x80|((cp>>12)&0x3F); out[2] = 0x80|((cp>>6)&0x3F); out[3] = 0x80|(cp&0x3F); return 4;
+}
+
+void terminal_dump(Terminal* term, const char* path) {
+    FILE* f = fopen(path, "w");
+    if (!f) { LOGE("dump: can't open %s", path); return; }
+
+    fprintf(f, "=== Terminal %dx%d cursor=(%d,%d) ===\n", term->cols, term->rows, term->cursor_row, term->cursor_col);
+
+    for (int r = 0; r < term->rows; r++) {
+        /* Line 1: visible text (UTF-8 encoded) */
+        fprintf(f, "%2d|", r);
+        int last_nonspace = -1;
+        for (int c = 0; c < term->cols; c++) {
+            if (term->cells[r][c].ch > 32) last_nonspace = c;
+        }
+        for (int c = 0; c <= last_nonspace; c++) {
+            uint32_t ch = term->cells[r][c].ch;
+            if (ch <= 32) {
+                fputc(' ', f);
+            } else {
+                char buf[4];
+                int len = encode_utf8(ch, buf);
+                fwrite(buf, 1, len, f);
+            }
+        }
+        fprintf(f, "|\n");
+
+        /* Line 2: hex codepoints for non-ASCII cells only */
+        int has_nonascii = 0;
+        for (int c = 0; c <= last_nonspace; c++) {
+            if (term->cells[r][c].ch > 127) { has_nonascii = 1; break; }
+        }
+        if (has_nonascii) {
+            fprintf(f, "  ");
+            for (int c = 0; c <= last_nonspace; c++) {
+                uint32_t ch = term->cells[r][c].ch;
+                if (ch > 127) fprintf(f, " [%d]=U+%04X", c, ch);
+            }
+            fprintf(f, "\n");
+        }
+    }
+    fclose(f);
+    LOGI("Terminal dumped to %s", path);
+}
+
 /* ---- rendering ---- */
 
 void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox, int oy) {
@@ -702,16 +809,25 @@ void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox
             int is_cursor = (scroll == 0 && src_row == term->cursor_row &&
                             c == term->cursor_col && term->cursor_visible);
 
-            /* Draw cell background */
-            uint32_t cell_bg = is_cursor ? fg_color : bg_color;
-            uint32_t cell_fg = is_cursor ? bg_color : fg_color;
+            int inverted = is_cursor ^ ((row[c].attr & ATTR_INVERSE) != 0);
+            uint32_t cell_bg = inverted ? fg_color : bg_color;
+            uint32_t cell_fg = inverted ? bg_color : fg_color;
+
+            /* Dim: use gray */
+            if (row[c].attr & ATTR_DIM) {
+                cell_fg = inverted ? 0xFF808080 : 0xFF808080;
+            }
+
             fb_fill_rect(fb, px, py, TERM_CELL_W, TERM_CELL_H, cell_bg);
 
             /* Draw character */
-            char ch = row[c].ch;
-            if (ch > 32 && ch < 127) {
-                char str[2] = { ch, 0 };
-                font_render_text(font, fb, str, px, py, cell_fg, 1.0f);
+            uint32_t ch = row[c].ch;
+            if (ch > 32) {
+                font_render_codepoint(font, fb, ch, px, py, cell_fg, 1.0f);
+                /* Bold: render again offset by 1px for fake bold */
+                if (row[c].attr & ATTR_BOLD) {
+                    font_render_codepoint(font, fb, ch, px + 1, py, cell_fg, 1.0f);
+                }
             }
 
             row[c].dirty = 0;

@@ -22,7 +22,7 @@
 #define ATTR_DIM     (1 << 2)
 
 typedef struct {
-    char ch;        /* ASCII character (or 0 for empty) */
+    uint32_t ch;    /* Unicode codepoint (or 0/32 for empty) */
     uint8_t attr;   /* ATTR_* flags */
     uint8_t dirty;  /* needs redraw */
 } TermCell;
@@ -50,9 +50,16 @@ typedef struct {
     int saved_row, saved_col;
 
     /* ANSI parser state */
-    enum { PS_NORMAL, PS_ESC, PS_CSI, PS_OSC } parse_state;
+    enum { PS_NORMAL, PS_ESC, PS_CSI, PS_OSC, PS_CHARSET } parse_state;
     char csi_buf[64];
     int csi_len;
+
+    /* UTF-8 decoder */
+    int utf8_remain;
+    uint32_t utf8_codepoint;
+
+    /* Current SGR attributes */
+    uint8_t current_attr;
 
     /* Alternate screen buffer */
     TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
@@ -86,6 +93,9 @@ void terminal_send_ctrl(Terminal* term, char ch);                /* send Ctrl+ch
 
 /* Rendering */
 void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox, int oy);
+
+/* Debug */
+void terminal_dump(Terminal* term, const char* path);
 
 /* Scroll */
 void terminal_scroll_up(Terminal* term, int lines);

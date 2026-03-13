@@ -35,6 +35,7 @@ export default {
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
+      { spec: 'tool.fonttest@full()', label: 'FontTest' },
     ];
   },
 

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
+#include <signal.h>
 
 #include "renderer.h"
 #include "font.h"
@@ -18,10 +19,14 @@
 #include "haptics.h"
 #include "net.h"
 #include "radio.h"
+#include "intent.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+static volatile sig_atomic_t g_dump_requested = 0;
+static void sigusr1_handler(int sig) { (void)sig; g_dump_requested = 1; }
 
 #define BOOT_SPEC_PATH "/sdcard/vibe/boot"
 #define APPS_DIR "/sdcard/vibe/apps/"
@@ -231,10 +236,14 @@ void android_main(struct android_app* app) {
 
     LOGI("VibeApp allocated (%zu bytes)", sizeof(VibeApp));
 
+    /* Register SIGUSR1 for terminal dump */
+    signal(SIGUSR1, sigusr1_handler);
+
     /* Init haptics and networking */
     haptics_init(app);
     net_init(app);
     radio_init(app);
+    intent_init(app);
 
     /* Init font */
     if (font_init(&v->font, NULL) != 0) {
@@ -320,6 +329,20 @@ void android_main(struct android_app* app) {
         /* Flush dirty widget state to disk (debounced) */
         jsc_flush_state(v->jsc);
 
+        /* Terminal dump: triggered by touching /sdcard/vibe/term_dump_req */
+        {
+            static int64_t last_dump_check = 0;
+            int64_t now = now_ms();
+            if (now - last_dump_check > 500) {
+                last_dump_check = now;
+                if (access("/sdcard/vibe/term_dump_req", F_OK) == 0) {
+                    unlink("/sdcard/vibe/term_dump_req");
+                    Terminal* term = jsc_terminal_get(v->jsc);
+                    if (term) terminal_dump(term, "/sdcard/vibe/term_dump.txt");
+                }
+            }
+        }
+
         /* Check terminal PTY output */
         if (jsc_terminal_read(v->jsc) > 0) {
             v->needs_render = 1;
@@ -364,6 +387,7 @@ void android_main(struct android_app* app) {
     net_destroy();
     radio_destroy();
     haptics_destroy();
+    intent_destroy();
     font_destroy(&v->font);
     free(v);
 }

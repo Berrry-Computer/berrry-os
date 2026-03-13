@@ -23,6 +23,7 @@ const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
 void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
 void jsc_nav_push(JSCBridge* bridge, const char* spec); /* push spec onto nav stack */
 int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
+Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns terminal pointer or NULL */
 int jsc_terminal_fd(JSCBridge* bridge);   /* returns PTY master fd or -1 */
 int jsc_terminal_read(JSCBridge* bridge); /* read pending PTY data, returns bytes read */
 

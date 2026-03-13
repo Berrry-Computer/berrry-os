@@ -94,6 +94,30 @@ int font_init(FontRenderer* fr, const char* font_path) {
     }
 
     font_set_size(fr, 16.0f);
+
+    /* Load symbol fallback from Android's font chain (same as fonts.xml) */
+    if (!fr->fallback) {
+        const char* path = "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf";
+        FontRenderer* fb = (FontRenderer*)calloc(1, sizeof(FontRenderer));
+        if (fb) {
+            fb->info = calloc(1, sizeof(stbtt_fontinfo));
+            if (fb->info) {
+                fb->font_data = load_file(path, NULL);
+                if (fb->font_data && stbtt_InitFont(INFO(fb), fb->font_data, stbtt_GetFontOffsetForIndex(fb->font_data, 0))) {
+                    font_set_size(fb, 16.0f);
+                    fr->fallback = fb;
+                    LOGI("Fallback font: %s", path);
+                } else {
+                    free(fb->font_data);
+                    free(fb->info);
+                    free(fb);
+                }
+            } else {
+                free(fb);
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -111,28 +135,40 @@ void font_render_text(FontRenderer* fr, FrameBuffer* fb, const char* text, int x
     float scale = fr->current_scale;
     int baseline = y + (int)(ascent * scale);
 
-    int cx = x;
+    float cx = (float)x;
     const char* p = text;
     int prev_cp = 0;
     while (*p) {
         int cp = utf8_decode(&p);
         if (cp < 32) continue;
 
+        /* Check if this font has the glyph, else try fallback */
+        FontRenderer* use = fr;
+        int glyph_index = stbtt_FindGlyphIndex(INFO(fr), cp);
+        if (glyph_index == 0 && fr->fallback && fr->fallback->info) {
+            int fb_gi = stbtt_FindGlyphIndex(INFO(fr->fallback), cp);
+            if (fb_gi != 0) use = fr->fallback;
+        }
+        float use_scale = (use == fr) ? scale : stbtt_ScaleForPixelHeight(INFO(use), fr->current_size);
+
         if (prev_cp) {
-            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), prev_cp, cp);
-            cx += (int)(kern * scale);
+            int kern = stbtt_GetCodepointKernAdvance(INFO(use), prev_cp, cp);
+            cx += kern * use_scale;
         }
 
         int w, h, xoff, yoff;
-        unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(fr), scale, scale, cp, &w, &h, &xoff, &yoff);
+        unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(use), use_scale, use_scale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
-            fb_draw_glyph(fb, bitmap, w, h, cx + xoff, baseline + yoff, color, alpha);
+            int use_ascent, use_descent, use_lg;
+            stbtt_GetFontVMetrics(INFO(use), &use_ascent, &use_descent, &use_lg);
+            int use_baseline = y + (int)(use_ascent * use_scale);
+            fb_draw_glyph(fb, bitmap, w, h, (int)cx + xoff, use_baseline + yoff, color, alpha);
             stbtt_FreeBitmap(bitmap, NULL);
         }
 
         int advance, lsb;
-        stbtt_GetCodepointHMetrics(INFO(fr), cp, &advance, &lsb);
-        cx += (int)(advance * scale);
+        stbtt_GetCodepointHMetrics(INFO(use), cp, &advance, &lsb);
+        cx += advance * use_scale;
         prev_cp = cp;
     }
 }
@@ -147,28 +183,67 @@ TextMetrics font_measure_text(FontRenderer* fr, const char* text) {
 
     m.h = (int)((ascent - descent) * scale);
 
-    int cx = 0;
+    float cx = 0;
     const char* p = text;
     int prev_cp = 0;
     while (*p) {
         int cp = utf8_decode(&p);
         if (cp < 32) continue;
 
+        FontRenderer* use = fr;
+        int glyph_index = stbtt_FindGlyphIndex(INFO(fr), cp);
+        if (glyph_index == 0 && fr->fallback && fr->fallback->info) {
+            int fb_gi = stbtt_FindGlyphIndex(INFO(fr->fallback), cp);
+            if (fb_gi != 0) use = fr->fallback;
+        }
+        float use_scale = (use == fr) ? scale : stbtt_ScaleForPixelHeight(INFO(use), fr->current_size);
+
         if (prev_cp) {
-            int kern = stbtt_GetCodepointKernAdvance(INFO(fr), prev_cp, cp);
-            cx += (int)(kern * scale);
+            int kern = stbtt_GetCodepointKernAdvance(INFO(use), prev_cp, cp);
+            cx += kern * use_scale;
         }
 
         int advance, lsb;
-        stbtt_GetCodepointHMetrics(INFO(fr), cp, &advance, &lsb);
-        cx += (int)(advance * scale);
+        stbtt_GetCodepointHMetrics(INFO(use), cp, &advance, &lsb);
+        cx += advance * use_scale;
         prev_cp = cp;
     }
-    m.w = cx;
+    m.w = (int)(cx + 0.5f);
     return m;
 }
 
+void font_render_codepoint(FontRenderer* fr, FrameBuffer* fb, uint32_t cp, int x, int y, uint32_t color, float alpha) {
+    if (!fr->info || !fr->font_data || cp < 32) return;
+
+    /* Check if font has this glyph (glyph index 0 = .notdef = missing) */
+    int glyph_index = stbtt_FindGlyphIndex(INFO(fr), cp);
+    if (glyph_index == 0) {
+        /* Try fallback font */
+        if (fr->fallback) {
+            font_render_codepoint(fr->fallback, fb, cp, x, y, color, alpha);
+        }
+        return;
+    }
+
+    int ascent, descent, lineGap;
+    stbtt_GetFontVMetrics(INFO(fr), &ascent, &descent, &lineGap);
+    float scale = fr->current_scale;
+    int baseline = y + (int)(ascent * scale);
+
+    int w, h, xoff, yoff;
+    unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(fr), scale, scale, cp, &w, &h, &xoff, &yoff);
+    if (bitmap) {
+        fb_draw_glyph(fb, bitmap, w, h, x + xoff, baseline + yoff, color, alpha);
+        stbtt_FreeBitmap(bitmap, NULL);
+    }
+}
+
 void font_destroy(FontRenderer* fr) {
+    if (fr->fallback) {
+        font_destroy(fr->fallback);
+        free(fr->fallback);
+        fr->fallback = NULL;
+    }
     if (fr->font_data) {
         free(fr->font_data);
         fr->font_data = NULL;

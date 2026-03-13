@@ -16,6 +16,7 @@
 #include "haptics.h"
 #include "net.h"
 #include "radio.h"
+#include "intent.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -53,9 +54,18 @@ struct JSCBridge {
 
     FrameBuffer* fb;
     FontRenderer* font;
-    FontRenderer* active_font;   /* currently selected font (font or &term_font) */
+    FontRenderer* active_font;   /* currently selected font */
     FontRenderer term_font;      /* monospace font for terminal */
     int term_font_loaded;
+
+    /* Dynamic font cache */
+    #define MAX_CACHED_FONTS 8
+    struct {
+        char name[64];           /* lookup key (e.g. "mono", "DroidSans", "/system/fonts/X.ttf") */
+        FontRenderer fr;
+        int loaded;
+    } font_cache[MAX_CACHED_FONTS];
+    int font_cache_count;
     InputState* input;
     InputManager* input_mgr;
 
@@ -320,22 +330,78 @@ static JSValueRef js_ctx_fillCircle(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+/* Try to find or load a font by name. Returns FontRenderer* or NULL. */
+static FontRenderer* resolve_font(JSCBridge* b, const char* name) {
+    /* Alias: "mono" → term_font */
+    if (strcmp(name, "mono") == 0) {
+        return b->term_font_loaded ? &b->term_font : NULL;
+    }
+    /* Alias: "default" → main font */
+    if (strcmp(name, "default") == 0) {
+        return b->font;
+    }
+
+    /* Check cache */
+    for (int i = 0; i < b->font_cache_count; i++) {
+        if (strcmp(b->font_cache[i].name, name) == 0) {
+            return b->font_cache[i].loaded ? &b->font_cache[i].fr : NULL;
+        }
+    }
+
+    /* Try to load */
+    if (b->font_cache_count >= MAX_CACHED_FONTS) return NULL;
+
+    int idx = b->font_cache_count;
+    strncpy(b->font_cache[idx].name, name, sizeof(b->font_cache[idx].name) - 1);
+
+    /* Build candidate paths: absolute path, /sdcard/vibe/fonts/{name}.ttf, /system/fonts/{name}.ttf */
+    const char* try_paths[4];
+    char buf1[128], buf2[128];
+    int n = 0;
+
+    if (name[0] == '/') {
+        try_paths[n++] = name;
+    } else {
+        snprintf(buf1, sizeof(buf1), "/sdcard/vibe/fonts/%s.ttf", name);
+        snprintf(buf2, sizeof(buf2), "/system/fonts/%s.ttf", name);
+        try_paths[n++] = buf1;
+        try_paths[n++] = buf2;
+    }
+
+    for (int i = 0; i < n; i++) {
+        if (access(try_paths[i], R_OK) != 0) continue;
+        if (font_init(&b->font_cache[idx].fr, try_paths[i]) == 0) {
+            b->font_cache[idx].loaded = 1;
+            b->font_cache_count++;
+            LOGI("Font cached: '%s' → %s", name, try_paths[i]);
+            return &b->font_cache[idx].fr;
+        }
+    }
+
+    /* Mark as failed so we don't retry */
+    b->font_cache[idx].loaded = 0;
+    b->font_cache_count++;
+    LOGI("Font not found: '%s'", name);
+    return NULL;
+}
+
 static JSValueRef js_ctx_setFont(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     float size = (float)JSValueToNumber(ctx, args[0], NULL);
 
-    /* Optional second arg: font name ("mono" for terminal font) */
+    /* Optional second arg: font name */
     if (argc >= 2 && JSValueIsString(ctx, args[1])) {
-        char name[32];
+        char name[64];
         JSStringRef sref = JSValueToStringCopy(ctx, args[1], NULL);
         JSStringGetUTF8CString(sref, name, sizeof(name));
         JSStringRelease(sref);
-        if (name[0] == 'm' && b->term_font_loaded) {
-            /* Switch active font to mono */
-            b->active_font = &b->term_font;
-            font_set_size(&b->term_font, size);
+
+        FontRenderer* fr = resolve_font(b, name);
+        if (fr) {
+            b->active_font = fr;
+            font_set_size(fr, size);
             return JSValueMakeUndefined(ctx);
         }
     }
@@ -1113,6 +1179,47 @@ static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeBoolean(ctx, access(path, F_OK) == 0);
 }
 
+/* ---- env.openUrl ---- */
+static JSValueRef js_env_openUrl(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                  size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    if (!str) return JSValueMakeUndefined(ctx);
+    size_t len = JSStringGetMaximumUTF8CStringSize(str);
+    char* url = (char*)malloc(len);
+    JSStringGetUTF8CString(str, url, len);
+    JSStringRelease(str);
+    intent_open_url(url);
+    free(url);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- env.clipboard.set/get ---- */
+static JSValueRef js_env_clipboard_set(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    if (!str) return JSValueMakeUndefined(ctx);
+    size_t len = JSStringGetMaximumUTF8CStringSize(str);
+    char* text = (char*)malloc(len);
+    JSStringGetUTF8CString(str, text, len);
+    JSStringRelease(str);
+    intent_set_clipboard(text);
+    free(text);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_clipboard_get(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    char* text = intent_get_clipboard();
+    if (!text) return JSValueMakeNull(ctx);
+    JSStringRef jstr = JSStringCreateWithUTF8CString(text);
+    JSValueRef val = JSValueMakeString(ctx, jstr);
+    JSStringRelease(jstr);
+    free(text);
+    return val;
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -1298,6 +1405,13 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
     register_func(ctx, env, "vibrate", js_env_vibrate);
     register_func(ctx, env, "http", js_env_http);
+    register_func(ctx, env, "openUrl", js_env_openUrl);
+
+    /* clipboard */
+    JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, clipboard, "set", js_env_clipboard_set);
+    register_func(ctx, clipboard, "get", js_env_clipboard_get);
+    set_prop_value(ctx, env, "clipboard", clipboard);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
@@ -1636,6 +1750,10 @@ void jsc_nav_push(JSCBridge* bridge, const char* spec) {
     LOGI("Navigate push (C): %s (depth=%d)", spec, bridge->nav_depth);
 }
 
+Terminal* jsc_terminal_get(JSCBridge* bridge) {
+    return bridge ? bridge->terminal : NULL;
+}
+
 int jsc_terminal_fd(JSCBridge* bridge) {
     if (bridge && bridge->terminal && bridge->terminal->alive)
         return bridge->terminal->master_fd;
@@ -1698,6 +1816,13 @@ void jsc_destroy(JSCBridge* bridge) {
     for (int i = 0; i < bridge->icon_count; i++) {
         if (bridge->icons[i].func) {
             JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+        }
+    }
+
+    /* Free cached fonts */
+    for (int i = 0; i < bridge->font_cache_count; i++) {
+        if (bridge->font_cache[i].loaded) {
+            font_destroy(&bridge->font_cache[i].fr);
         }
     }
 

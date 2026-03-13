@@ -91,6 +91,8 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Radio:** `env.radio.play(url)` — stream audio. `env.radio.stop()`. `env.radio.isPlaying()` → bool.
 
+**Intents & Clipboard:** `env.openUrl(url)` — open URL in default browser via Android Intent. `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implementation in `intent.c` using JNI (same pattern as `haptics.c`).
+
 **Terminal:** `env.termStart(shell)` — launch PTY shell (60×38, 500-line scrollback). `env.termWrite(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termRender()` — draw terminal. `env.termAlive()` → bool. `env.termKill()`. `env.termScroll(lines)`.
 
 **System:** `env.system.time` — JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.
@@ -150,6 +152,32 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 **Key layout summary:** Digits are Alt+letter: W=1 E=2 R=3 S=4 D=5 F=6 Z=7 X=8 C=9. `0` and `.` have dedicated keys. No `/` key — Alt+H produces `:`.
 
 **In JS widgets:** `env.input.key` has the key name (e.g. `"a"`, `"Enter"`, `"Backspace"`), `env.input.text` has the resolved character (respects Alt). Widgets needing calculator-style input can map bare letters to their Alt-layer equivalents in JS for modifier-free typing.
+
+## Image Analysis with Bounding Boxes
+
+Use Gemini 3 Flash via OpenRouter for precise pixel measurements on screenshots. See: https://gist.githubusercontent.com/vgrichina/54c0620ca16063a88fa44d8bf10dc94e/raw/29da2e782d28c656a09b28ac741429740e54da03/gemini-image-analysis.md
+
+```bash
+IMAGE_BASE64=$(base64 -i image.png)
+curl https://openrouter.ai/api/v1/chat/completions \
+  -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"google/gemini-3-flash-preview","messages":[{"role":"user","content":[{"type":"text","text":"<PROMPT>"},{"type":"image_url","image_url":{"url":"data:image/png;base64,'"$IMAGE_BASE64"'"}}]}],"temperature":0.1}'
+```
+
+Coordinates: `box_2d: [y_min, x_min, y_max, x_max]` in 0–1000 normalized space. Scale to pixels: `actual = normalized * (dimension / 1000)`.
+
+## E-Ink Design Guidelines
+
+The display is a 600×800 e-ink screen. Design all widgets accordingly:
+
+- **High contrast for information:** All text, icons, and information-bearing elements must be black (#000000) on white (#ffffff). Never use gray for text or important UI elements — e-ink dithering makes them hard to read.
+- **Grays for decoration only:** Light grays are OK for subtle backgrounds, highlights, or non-essential decorative elements (e.g. a selected row background, disabled state hints). They should never carry meaning on their own.
+- **No animations:** E-ink has slow refresh (~200ms full, partial faster). Design for static layouts. Use `env.timer()` sparingly.
+- **No gradients or shadows:** E-ink cannot reproduce smooth gradients. Use solid fills, strokes, and rules for visual structure.
+- **Thick lines:** 1px lines can disappear on e-ink. Use `RULE` (2px) for separators. Icon strokes should be 2-3px.
+- **Large touch targets:** Minimum 72px recommended for tap zones. Use `env.hitZone()` generously.
+- **Text legibility:** Minimum font size 14px. Prefer the standard `FONT` sizes from `_stdlib.js`.
 
 ## Device
 
