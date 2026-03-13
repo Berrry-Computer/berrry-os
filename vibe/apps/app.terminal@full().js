@@ -15,9 +15,34 @@ var NAV_MAP = {
 // SYM + key → insert character (for chars missing from keyboard)
 // Avoid keys already in NAV_MAP (hjklum) or CTRL_MAP (cdzlaeruwkpn)
 var CHAR_MAP = {
-    '.': '/', 'i': '|', 't': '~', 'b': '\\', 'g': '`', 'v': '^',
+    '.': '/', 'i': '|', 't': '~', 'b': '\\', 'g': '`',
     'x': '(', 'q': ')', 'f': '[', 's': ']', 'o': '{', 'y': '}',
 };
+
+// URL pattern for detecting links in terminal output
+var URL_REGEX = /https?:\/\/[^\s\x00-\x1f"'<>()]+/g;
+
+function findUrls(screen) {
+    if (!screen) return [];
+    // Join all lines to find URLs that wrap across terminal lines
+    var full = '';
+    for (var r = 0; r < screen.rows; r++) {
+        var line = screen.lines[r] || '';
+        // If line fills full width, it likely wraps — join without separator
+        if (line.length >= screen.cols - 1) {
+            full += line;
+        } else {
+            full += line + ' ';
+        }
+    }
+    var urls = [];
+    var match;
+    URL_REGEX.lastIndex = 0;
+    while ((match = URL_REGEX.exec(full)) !== null) {
+        urls.push(match[0]);
+    }
+    return urls;
+}
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
@@ -167,6 +192,8 @@ export default {
         initState(env, {
             lastEsc: 0,
             setupMode: null,
+            lastUrl: null,
+            lastOpenedUrl: null,
         });
         env.state.started = false;
         env.state.extractStarted = false;
@@ -239,7 +266,15 @@ export default {
 
         if (sym && key && key !== 'Sym') {
             var lower = key.toLowerCase();
-            if (lower === ' ') {
+            if (lower === 'v') {
+                // SYM+V = paste from clipboard, fallback to file
+                var clip = env.clipboard.get();
+                if (!clip) clip = env.fs.read('clipboard.txt');
+                if (clip) {
+                    clip = clip.replace(/\n$/, ''); // trim trailing newline
+                    env.termWrite(clip);
+                }
+            } else if (lower === ' ') {
                 env.termKey('tab');
             } else if (NAV_MAP[lower]) {
                 env.termKey(NAV_MAP[lower]);
@@ -272,9 +307,25 @@ export default {
 
         drawTermLines(ctx, env, PAD, termY, env.w - PAD * 2, termH);
 
+        // Detect URLs in terminal output — auto-open OAuth URLs
+        var screen = env.termGetLines();
+        var urls = findUrls(screen);
+        if (urls.length > 0) {
+            var lastUrl = urls[urls.length - 1];
+            // Auto-open OAuth/auth URLs (only once per URL)
+            if (lastUrl !== env.state.lastOpenedUrl &&
+                (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
+                 lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
+                env.openUrl(lastUrl);
+                env.state.lastOpenedUrl = lastUrl;
+                env.log('Auto-opened auth URL: ' + lastUrl);
+            }
+            env.state.lastUrl = lastUrl;
+        }
+
         // Status bar
         ctx.setFont(FONT.small);
-        var status = 'SYM: HJKL=arrows .=/ I=| T=~ C=^C D=^D';
+        var status = 'SYM+V=paste .=/ I=| T=~ C=^C HJKL=arrows';
         centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 
