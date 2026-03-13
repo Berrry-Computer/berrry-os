@@ -45,15 +45,9 @@ export default {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header: NOTES + count
-    var y = PAD;
-    ctx.setFont(FONT.title);
-    ctx.fillText('NOTES', PAD, y);
-    ctx.setFont(FONT.small);
-    rightText(ctx, '' + s.notes.length, y + 4, W);
-    y += 30;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP * 2;
+    // Header
+    var y = drawHeader(ctx, env, 'NOTES');
+    y += GAP;
 
     // Search/create field
     var fieldH = 36;

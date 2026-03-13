@@ -20,8 +20,8 @@ var TOTAL_SHIP_CELLS = 5 + 4 + 3 + 3 + 2; // 17
 // ── Grid geometry ────────────────────────────────────────────────────────────
 var COLS      = 10;
 var ROWS      = 10;
-var COL_LABEL = 18;   // width of row-number label column
-var ROW_LABEL = 14;   // height of column-letter label row
+var COL_LABEL = 22;   // width of row-number label column
+var ROW_LABEL = 16;   // height of column-letter label row
 
 // Compute cell size so both grids fit in 600 wide with padding
 // Available width = W - 2*PAD - COL_LABEL

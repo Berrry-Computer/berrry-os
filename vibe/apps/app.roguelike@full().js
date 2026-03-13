@@ -508,8 +508,8 @@ export default {
 
         if (tile === T_WALL)  { glyph = '#'; color = inFov ? '#333333' : '#CCCCCC'; }
         else if (tile === T_FLOOR) { glyph = '.'; color = inFov ? '#888888' : '#DDDDDD'; }
-        else if (tile === T_DOOR)  { glyph = '+'; color = inFov ? '#553300' : '#AA8855'; }
-        else if (tile === T_STAIR) { glyph = '>'; color = inFov ? '#0000AA' : '#8888CC'; }
+        else if (tile === T_DOOR)  { glyph = '+'; color = inFov ? '#555555' : '#AAAAAA'; }
+        else if (tile === T_STAIR) { glyph = '>'; color = inFov ? '#000000' : '#888888'; }
 
         ctx.setColor(color);
         ctx.setFont(FONT.body);
@@ -524,7 +524,7 @@ export default {
       if (it.taken) continue;
       var idx = mapIdx(it.c, it.r);
       if (!_fov[idx] && !_explored[idx]) continue;
-      var col = _fov[idx] ? '#AA6600' : '#CCAA88';
+      var col = _fov[idx] ? '#444444' : '#AAAAAA';
       ctx.setColor(col);
       ctx.fillText(it.glyph, cellX(it.c), cellY(it.r) + _cellH - 2);
     }
@@ -536,7 +536,7 @@ export default {
       if (!mon.alive) continue;
       var idx = mapIdx(mon.c, mon.r);
       if (!_fov[idx]) continue; // monsters only visible in FOV
-      ctx.setColor('#CC0000');
+      ctx.setColor('#000000');
       ctx.fillText(mon.glyph, cellX(mon.c), cellY(mon.r) + _cellH - 2);
 
       // HP bar above monster
@@ -547,62 +547,49 @@ export default {
       ctx.setColor('#DDDDDD');
       ctx.fillRect(bx, by, bw, bh);
       var hpFrac = Math.max(0, mon.hp / mon.maxHp);
-      ctx.setColor(hpFrac > 0.5 ? '#00AA00' : '#AA0000');
+      ctx.setColor('#000000');
       ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
     }
 
     // Draw player
-    ctx.setColor('#0000CC');
+    ctx.setColor('#000000');
     ctx.setFont(FONT.body);
     ctx.fillText('@', cellX(s.pc), cellY(s.pr) + _cellH - 2);
 
     // Message bar
     var msgY = headerH + mapAreaH;
+    ctx.setColor('#000000');
     ctx.fillRect(0, msgY, W, RULE);
     if (_msgTimer > 0 && s.msg) {
-      ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      var alpha = Math.min(1, _msgTimer / 20);
-      // Simple: just show if timer > 0
-      ctx.fillText(s.msg, PAD, msgY + RULE + FONT.small + 2);
+      ctx.fillText(s.msg, PAD, msgY + RULE + 3);
     }
 
-    // Status bar — two rows: HP bar + stats, then controls hint
+    // Status bar — two compact rows
     var stY = H - statusH;
     ctx.setColor('#000000');
     ctx.fillRect(0, stY, W, RULE);
 
     ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
     var row1Y = stY + RULE + 4;
 
     // Row 1: HP bar + core stats
     var hpBarW = 100;
     var hpBarH = 10;
     var hpBarX = PAD;
-    var hpBarY = row1Y + 2;
+    var hpBarY = row1Y;
     ctx.setColor('#DDDDDD');
     ctx.fillRect(hpBarX, hpBarY, hpBarW, hpBarH);
     var hpPct = Math.max(0, s.hp / s.maxHp);
-    ctx.setColor(hpPct > 0.5 ? '#00AA00' : hpPct > 0.25 ? '#AAAA00' : '#CC0000');
-    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
     ctx.setColor('#000000');
+    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
     ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
     ctx.setFont(FONT.small);
-    ctx.fillText(s.hp + '/' + s.maxHp, hpBarX + hpBarW + 4, row1Y + FONT.small - 2);
-
-    var sx = hpBarX + hpBarW + 60;
-    ctx.fillText('ATK:' + s.atk + ' DEF:' + s.def, sx, row1Y + FONT.small - 2);
+    ctx.fillText(s.hp + '/' + s.maxHp + ' ATK:' + s.atk + ' DEF:' + s.def, hpBarX + hpBarW + 4, row1Y);
 
     // Row 2: level, xp, gold, turn
-    var row2Y = row1Y + FONT.small + 6;
-    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1) + '  Gold:' + s.gold + '  T:' + s.turns, PAD, row2Y + FONT.small - 2);
-
-    // Controls hint
-    ctx.setFont(12);
-    ctx.setColor('#999999');
-    var hintY = row2Y + FONT.small + 4;
-    ctx.fillText('WASD:move  bump:attack', PAD, hintY + 10);
+    var row2Y = row1Y + FONT.small + 4;
+    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1) + '  Gold:' + s.gold + '  T:' + s.turns, PAD, row2Y);
   },
 
   destroy(env) {

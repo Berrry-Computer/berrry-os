@@ -171,7 +171,7 @@ export default {
       return;
     }
 
-    var rowH = 44;
+    var rowH = 52;
     scrollList(ctx, env, {
       items: matches.length, y: y, h: h - y - PAD, rowH: rowH, stateKey: 'scroll',
       renderItem: function(i, ix, iy, iw) {
@@ -183,8 +183,8 @@ export default {
         var em1 = ctx.measureText(entry.word);
         ctx.fillText(entry.word, ix + GAP, iy + GAP);
         ctx.setFont(FONT.small);
-        var desc = entry.pos + ' ' + entry.def.slice(0, 40) + (entry.def.length > 40 ? '...' : '');
-        ctx.fillText(desc, ix + GAP, iy + GAP + em1.height + 2);
+        var desc = entry.pos + ' ' + entry.def.slice(0, 45) + (entry.def.length > 45 ? '...' : '');
+        ctx.fillText(desc, ix + GAP, iy + GAP + em1.height + 4);
         if (pressed) ctx.setColor('#000000');
         env.hitZone(ix, iy, iw, rowH, wid);
         ctx.setColor('#CCCCCC'); ctx.drawLine(ix, iy + rowH - 1, ix + iw, iy + rowH - 1); ctx.setColor('#000000');

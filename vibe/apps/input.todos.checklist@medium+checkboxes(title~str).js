@@ -22,27 +22,18 @@ export default {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Section header
-    ctx.setFont(FONT.section);
-    var titleM = ctx.measureText(title.toUpperCase());
-    ctx.fillText(title.toUpperCase(), PAD, GAP);
-    var headerH = titleM.height + GAP;
-    ctx.fillRect(PAD, headerH, W - PAD * 2, 1);
+    if (handleBack(env)) return;
 
-    // Item count + clear button in header
+    var headerH = drawHeader(ctx, env, title.toUpperCase());
+
+    // Clear done button in header area
     var hasDone = false;
     for (var di = 0; di < items.length; di++) { if (items[di].done) { hasDone = true; break; } }
     if (hasDone) {
       ctx.setFont(FONT.label);
       var clrM = ctx.measureText('Clear');
-      var clrX = W - PAD - clrM.width;
-      drawButton(ctx, env, 'Clear', clrX - GAP, GAP - 2, clrM.width + GAP * 2, titleM.height + 4, 'clear_done');
-    } else if (items.length > 0) {
-      ctx.setFont(FONT.label);
-      rightText(ctx, items.length + '', GAP, W);
+      drawButton(ctx, env, 'Clear', W - PAD - clrM.width - GAP * 2, PAD - 2, clrM.width + GAP * 2, 28, 'clear_done');
     }
-
-    if (handleBack(env)) return;
 
     // Handle keyboard input
     if (env.input.key === 'Enter' && s.inputBuf.trim()) {

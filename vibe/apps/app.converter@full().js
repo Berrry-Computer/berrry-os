@@ -55,7 +55,7 @@ export default {
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, 'Converter');
+    var y = drawHeader(ctx, env, 'CONVERTER');
     if (handleBack(env)) return;
 
     var W = env.w;
