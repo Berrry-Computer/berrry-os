@@ -1457,6 +1457,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
 
     /* Load monospace font for terminal */
     static const char* mono_paths[] = {
+        "/sdcard/vibe/fonts/Hack-Regular.ttf",
         "/sdcard/vibe/fonts/mono.ttf",
         "/system/fonts/DroidSansMono.ttf",
         "/system/fonts/CutiveMono.ttf",
