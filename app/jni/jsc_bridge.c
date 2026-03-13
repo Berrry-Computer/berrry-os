@@ -1048,20 +1048,6 @@ static JSValueRef js_env_termCtrl(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeUndefined(ctx);
 }
 
-static JSValueRef js_env_termRender(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
-
-    /* Read any pending output from PTY */
-    terminal_read(b->terminal);
-
-    /* Render to framebuffer at current widget's draw offset */
-    FontRenderer* tfont = b->term_font_loaded ? &b->term_font : b->font;
-    terminal_render(b->terminal, b->fb, tfont, b->draw_offset_x, b->draw_offset_y);
-    return JSValueMakeUndefined(ctx);
-}
-
 static JSValueRef js_env_termAlive(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -1105,9 +1091,9 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     int tcols = term->cols;
     int trows = term->rows;
 
-    /* Build array of line strings */
+    /* Build array of line strings (UTF-8 encoded) */
     JSValueRef lineVals[TERM_MAX_ROWS];
-    char linebuf[TERM_MAX_COLS + 1];
+    char linebuf[TERM_MAX_COLS * 4 + 1]; /* up to 4 bytes per codepoint */
 
     for (int r = 0; r < trows; r++) {
         TermCell* row;
@@ -1125,14 +1111,30 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
         }
 
         if (row) {
-            /* Build string, trimming trailing spaces */
-            int last = -1;
+            /* Build UTF-8 string, trimming trailing spaces */
+            int pos = 0;
+            int last_non_space = -1; /* byte position after last non-space char */
             for (int c = 0; c < tcols; c++) {
-                char ch = row[c].ch;
-                linebuf[c] = (ch >= 32 && ch < 127) ? ch : ' ';
-                if (linebuf[c] != ' ') last = c;
+                uint32_t cp = row[c].ch;
+                if (cp < 32) cp = ' ';
+                if (cp < 0x80) {
+                    linebuf[pos++] = (char)cp;
+                } else if (cp < 0x800) {
+                    linebuf[pos++] = 0xC0 | (cp >> 6);
+                    linebuf[pos++] = 0x80 | (cp & 0x3F);
+                } else if (cp < 0x10000) {
+                    linebuf[pos++] = 0xE0 | (cp >> 12);
+                    linebuf[pos++] = 0x80 | ((cp >> 6) & 0x3F);
+                    linebuf[pos++] = 0x80 | (cp & 0x3F);
+                } else {
+                    linebuf[pos++] = 0xF0 | (cp >> 18);
+                    linebuf[pos++] = 0x80 | ((cp >> 12) & 0x3F);
+                    linebuf[pos++] = 0x80 | ((cp >> 6) & 0x3F);
+                    linebuf[pos++] = 0x80 | (cp & 0x3F);
+                }
+                if (cp != ' ') last_non_space = pos;
             }
-            linebuf[last + 1] = '\0';
+            linebuf[last_non_space > 0 ? last_non_space : 0] = '\0';
         } else {
             linebuf[0] = '\0';
         }
@@ -1424,8 +1426,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termWrite", js_env_termWrite);
     register_func(ctx, env, "termKey", js_env_termKey);
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
-    register_func(ctx, env, "termRender", js_env_termRender);
-    register_func(ctx, env, "termGetLines", js_env_termGetLines);
+register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, env, "termResize", js_env_termResize);
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);

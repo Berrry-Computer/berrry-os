@@ -1,8 +1,6 @@
 #ifndef TERMINAL_H
 #define TERMINAL_H
 
-#include "renderer.h"
-#include "font.h"
 #include <stdint.h>
 
 #define TERM_MAX_COLS 80
@@ -90,9 +88,6 @@ int  terminal_read(Terminal* term);           /* read from PTY, parse into cells
 void terminal_write(Terminal* term, const char* data, int len);  /* write to PTY */
 void terminal_send_key(Terminal* term, const char* key_name);    /* "up","down","left","right","home","end","pgup","pgdown","tab" */
 void terminal_send_ctrl(Terminal* term, char ch);                /* send Ctrl+ch */
-
-/* Rendering */
-void terminal_render(Terminal* term, FrameBuffer* fb, FontRenderer* font, int ox, int oy);
 
 /* Debug */
 void terminal_dump(Terminal* term, const char* path);

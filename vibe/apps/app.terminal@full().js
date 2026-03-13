@@ -74,28 +74,22 @@ function drawTermLines(ctx, env, x, y, w, h) {
 
     for (var r = 0; r < drawRows; r++) {
         var line = screen.lines[r] || '';
-        if (line.length > cols) line = line.substring(0, cols);
         var ly = y + r * cellH;
+        var isCursorRow = screen.cursorRow === r && !screen.scrolled;
 
         // Draw cursor background
-        if (screen.cursorRow === r && !screen.scrolled) {
-            var cx = x + screen.cursorCol * cellW;
-            ctx.fillRect(cx, ly, cellW, cellH);
+        if (isCursorRow) {
+            ctx.fillRect(x + screen.cursorCol * cellW, ly, cellW, cellH);
         }
 
-        if (line.length > 0) {
-            ctx.fillText(line, x, ly);
-        }
-
-        // Draw cursor char inverted
-        if (screen.cursorRow === r && !screen.scrolled) {
-            var cc = screen.cursorCol < line.length ? line[screen.cursorCol] : ' ';
-            if (cc !== ' ') {
-                var cx2 = x + screen.cursorCol * cellW;
-                ctx.setColor('#FFFFFF');
-                ctx.fillText(cc, cx2, ly);
-                ctx.setColor('#000000');
-            }
+        // Render char-by-char for proper monospace grid alignment
+        for (var c = 0; c < line.length && c < cols; c++) {
+            var ch = line[c];
+            if (ch === ' ') continue;
+            var isCursor = isCursorRow && c === screen.cursorCol;
+            if (isCursor) ctx.setColor('#FFFFFF');
+            ctx.fillText(ch, x + c * cellW, ly);
+            if (isCursor) ctx.setColor('#000000');
         }
     }
 }
