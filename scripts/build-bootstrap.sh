@@ -96,6 +96,7 @@ export PATH=$PREFIX/bin:$PREFIX/sbin:$PATH
 export TERM=xterm-256color
 export LANG=en_US.UTF-8
 export TMPDIR=$PREFIX/tmp
+export CLAUDE_CODE_TMPDIR=$PREFIX/tmp
 export LD_LIBRARY_PATH=$PREFIX/lib
 export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
 

@@ -583,6 +583,7 @@ int terminal_start(Terminal* term, const char* shell) {
         char tmp_buf[256];
         snprintf(tmp_buf, sizeof(tmp_buf), "%s/tmp", prefix);
         setenv("TMPDIR", tmp_buf, 1);
+        setenv("CLAUDE_CODE_TMPDIR", tmp_buf, 1);
         mkdir(tmp_buf, 0755);
 
         char ld_buf[256];
