@@ -1151,6 +1151,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     set_prop_value(ctx, result, "lines", lines);
     set_prop_number(ctx, result, "cursorRow", scroll == 0 ? term->cursor_row : -1);
     set_prop_number(ctx, result, "cursorCol", term->cursor_col);
+    set_prop_number(ctx, result, "cursorVisible", term->cursor_visible);
     set_prop_number(ctx, result, "rows", trows);
     set_prop_number(ctx, result, "cols", tcols);
     set_prop_number(ctx, result, "scrolled", scroll > 0 ? 1 : 0);

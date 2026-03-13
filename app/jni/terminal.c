@@ -1,6 +1,7 @@
 #include "terminal.h"
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -12,6 +13,24 @@
 #include <sys/stat.h>
 #include <pty.h>
 #include <android/log.h>
+
+/* Escape sequence logger — writes all sequences to file for analysis */
+static FILE* esc_log = NULL;
+
+static void esc_log_open(void) {
+    if (!esc_log) {
+        esc_log = fopen("/sdcard/vibe/esc_log.txt", "w");
+        if (esc_log) setbuf(esc_log, NULL); /* unbuffered */
+    }
+}
+
+static void esc_log_write(const char* fmt, ...) {
+    if (!esc_log) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(esc_log, fmt, ap);
+    va_end(ap);
+}
 
 #define TAG "VibeTerm"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -183,6 +202,7 @@ static void handle_csi(Terminal* term, char final_ch) {
     }
 
     LOGI("CSI: %.*s%c (dec=%d)", term->csi_len, term->csi_buf, final_ch, dec_private);
+    esc_log_write("CSI %.*s%c\n", term->csi_len, term->csi_buf, final_ch);
 
     switch (final_ch) {
         case 'A': /* CUU — cursor up */
@@ -415,6 +435,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
             break;
 
         case PS_ESC:
+            esc_log_write("ESC 0x%02x '%c'\n", ch, (ch >= 32 && ch < 127) ? ch : '?');
             if (ch == '[') {
                 term->parse_state = PS_CSI;
                 term->csi_len = 0;
@@ -595,6 +616,7 @@ int terminal_start(Terminal* term, const char* shell) {
     fcntl(master, F_SETFL, flags | O_NONBLOCK);
 
     LOGI("Terminal started: pid=%d fd=%d shell=%s cols=%d rows=%d", pid, master, shell, term->cols, term->rows);
+    esc_log_open();
     return 0;
 }
 
