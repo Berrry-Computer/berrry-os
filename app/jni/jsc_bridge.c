@@ -1091,9 +1091,11 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     int tcols = term->cols;
     int trows = term->rows;
 
-    /* Build array of line strings (UTF-8 encoded) */
+    /* Build array of line strings and per-row attribute arrays */
     JSValueRef lineVals[TERM_MAX_ROWS];
+    JSValueRef attrVals[TERM_MAX_ROWS];
     char linebuf[TERM_MAX_COLS * 4 + 1]; /* up to 4 bytes per codepoint */
+    JSValueRef colAttrs[TERM_MAX_COLS];
 
     for (int r = 0; r < trows; r++) {
         TermCell* row;
@@ -1110,6 +1112,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             }
         }
 
+        int has_attrs = 0;
         if (row) {
             /* Build UTF-8 string, trimming trailing spaces */
             int pos = 0;
@@ -1133,6 +1136,9 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
                     linebuf[pos++] = 0x80 | (cp & 0x3F);
                 }
                 if (cp != ' ') last_non_space = pos;
+                uint8_t a = row[c].attr;
+                colAttrs[c] = JSValueMakeNumber(ctx, a);
+                if (a) has_attrs = 1;
             }
             linebuf[last_non_space > 0 ? last_non_space : 0] = '\0';
         } else {
@@ -1142,13 +1148,23 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
         JSStringRef s = JSStringCreateWithUTF8CString(linebuf);
         lineVals[r] = JSValueMakeString(ctx, s);
         JSStringRelease(s);
+
+        /* Only create attrs array for rows that have non-zero attributes */
+        if (has_attrs) {
+            attrVals[r] = JSObjectMakeArray(ctx, tcols, colAttrs, NULL);
+        } else {
+            attrVals[r] = JSValueMakeNull(ctx);
+        }
     }
 
     JSObjectRef lines = JSObjectMakeArray(ctx, trows, lineVals, NULL);
+    JSObjectRef attrs = JSObjectMakeArray(ctx, trows, attrVals, NULL);
 
-    /* Build result object: {lines, cursorRow, cursorCol, rows, cols, scrolled} */
+    /* Build result object: {lines, attrs, cursorRow, cursorCol, rows, cols, scrolled} */
+    LOGI("termGetLines: cursor=(%d,%d) visible=%d scroll=%d", term->cursor_row, term->cursor_col, term->cursor_visible, scroll);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_value(ctx, result, "lines", lines);
+    set_prop_value(ctx, result, "attrs", attrs);
     set_prop_number(ctx, result, "cursorRow", scroll == 0 ? term->cursor_row : -1);
     set_prop_number(ctx, result, "cursorCol", term->cursor_col);
     set_prop_number(ctx, result, "cursorVisible", term->cursor_visible);

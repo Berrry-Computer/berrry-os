@@ -70,26 +70,40 @@ function drawTermLines(ctx, env, x, y, w, h) {
         return; // re-render next frame with new size
     }
 
+    var ATTR_BOLD = 1;
+    var ATTR_INVERSE = 2;
+    var ATTR_DIM = 4;
     var drawRows = Math.min(screen.rows, rows);
 
     for (var r = 0; r < drawRows; r++) {
         var line = screen.lines[r] || '';
         var ly = y + r * cellH;
-        var isCursorRow = screen.cursorRow === r && !screen.scrolled;
+        var rowAttrs = screen.attrs[r];
+        var isCursorRow = screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
 
-        // Draw cursor background
+        // Draw cursor background (only when cursor is visible)
         if (isCursorRow) {
             ctx.fillRect(x + screen.cursorCol * cellW, ly, cellW, cellH);
+        }
+
+        // Draw inverse attribute backgrounds
+        if (rowAttrs) {
+            for (var c = 0; c < cols; c++) {
+                if (rowAttrs[c] & ATTR_INVERSE) {
+                    ctx.fillRect(x + c * cellW, ly, cellW, cellH);
+                }
+            }
         }
 
         // Render char-by-char for proper monospace grid alignment
         for (var c = 0; c < line.length && c < cols; c++) {
             var ch = line[c];
-            if (ch === ' ') continue;
+            var isInverse = rowAttrs && (rowAttrs[c] & ATTR_INVERSE);
             var isCursor = isCursorRow && c === screen.cursorCol;
-            if (isCursor) ctx.setColor('#FFFFFF');
+            if (ch === ' ' && !isInverse && !isCursor) continue;
+            if (isInverse || isCursor) ctx.setColor('#FFFFFF');
             ctx.fillText(ch, x + c * cellW, ly);
-            if (isCursor) ctx.setColor('#000000');
+            if (isInverse || isCursor) ctx.setColor('#000000');
         }
     }
 }

@@ -161,7 +161,9 @@ static void handle_csi(Terminal* term, char final_ch) {
             case 'h': /* DECSET */
                 for (int i = 0; i < nparam; i++) {
                     switch (params[i]) {
-                        case 1: break; /* DECCKM — cursor key mode (TODO) */
+                        case 1: /* DECCKM — cursor key mode: arrows send ESC O x vs ESC [ x */
+                            LOGI("DECSET 1: DECCKM (cursor key mode) — not implemented");
+                            break;
                         case 7: term->auto_wrap = 1; break;
                         case 25: term->cursor_visible = 1; break;
                         case 1049: /* Alt screen + save cursor */
@@ -174,6 +176,15 @@ static void handle_csi(Terminal* term, char final_ch) {
                                 clear_screen(term);
                                 term->using_alt_screen = 1;
                             }
+                            break;
+                        /* Not implemented:
+                         *   2: DECANM (ANSI/VT52 mode)
+                         *  12: cursor blink
+                         *  1000-1006: mouse tracking modes
+                         *  2004: bracketed paste mode
+                         */
+                        default:
+                            LOGI("DECSET %d: not implemented", params[i]);
                             break;
                     }
                 }
@@ -193,6 +204,9 @@ static void handle_csi(Terminal* term, char final_ch) {
                                 term->using_alt_screen = 0;
                                 term->full_dirty = 1;
                             }
+                            break;
+                        default:
+                            LOGI("DECRST %d: not implemented", params[i]);
                             break;
                     }
                 }
@@ -374,7 +388,19 @@ static void handle_csi(Terminal* term, char final_ch) {
             term->cursor_row = term->scroll_top;
             term->cursor_col = 0;
             break;
-        case 't': /* Window manipulation — ignore */
+        case 's': /* SCP — save cursor position */
+            LOGI("CSI s: save cursor (%d,%d)", term->cursor_row, term->cursor_col);
+            term->saved_row = term->cursor_row;
+            term->saved_col = term->cursor_col;
+            break;
+        case 'u': /* RCP — restore cursor position */
+            LOGI("CSI u: restore cursor (%d,%d) -> (%d,%d)", term->cursor_row, term->cursor_col, term->saved_row, term->saved_col);
+            term->cursor_row = term->saved_row;
+            term->cursor_col = term->saved_col;
+            if (term->cursor_row >= term->rows) term->cursor_row = term->rows - 1;
+            if (term->cursor_col >= term->cols) term->cursor_col = term->cols - 1;
+            break;
+        case 't': /* Window manipulation — ignore (XTWINOPS: resize, iconify, etc.) */
             break;
         case 'c': /* DA — device attributes */
             if (term->master_fd >= 0) {
@@ -385,6 +411,12 @@ static void handle_csi(Terminal* term, char final_ch) {
         default:
             LOGI("CSI unhandled final: '%c' (0x%02x) buf=%.*s", final_ch, final_ch, term->csi_len, term->csi_buf);
             break;
+    }
+    /* Log cursor position after cursor-moving commands */
+    if (final_ch == 'A' || final_ch == 'B' || final_ch == 'C' || final_ch == 'D' ||
+        final_ch == 'E' || final_ch == 'F' || final_ch == 'G' || final_ch == 'H' ||
+        final_ch == 'f' || final_ch == 'd') {
+        LOGI("CSI %.*s%c -> cursor=(%d,%d)", term->csi_len, term->csi_buf, final_ch, term->cursor_row, term->cursor_col);
     }
 }
 
