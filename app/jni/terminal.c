@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <pty.h>
 #include <android/log.h>
 
@@ -558,12 +559,26 @@ int terminal_start(Terminal* term, const char* shell) {
         snprintf(home_buf, sizeof(home_buf), "%s/home", prefix);
         setenv("HOME", home_buf, 1);
 
+        char tmp_buf[256];
+        snprintf(tmp_buf, sizeof(tmp_buf), "%s/tmp", prefix);
+        setenv("TMPDIR", tmp_buf, 1);
+        mkdir(tmp_buf, 0755);
+
+        char ld_buf[256];
+        snprintf(ld_buf, sizeof(ld_buf), "%s/lib", prefix);
+        setenv("LD_LIBRARY_PATH", ld_buf, 1);
+
         /* Try to chdir to home */
         if (chdir(home_buf) != 0) {
             chdir("/sdcard");
         }
 
-        /* Exec shell */
+        /* Use --rcfile to source our profile directly, bypassing
+           /etc/profile and /etc/profile.d/ which may have Termux leftovers */
+        char profile_buf[256];
+        snprintf(profile_buf, sizeof(profile_buf), "%s/.profile", home_buf);
+        execl(shell, shell, "--rcfile", profile_buf, NULL);
+        /* Fallback */
         execl(shell, shell, "-l", NULL);
         /* If exec failed, try /system/bin/sh */
         execl("/system/bin/sh", "sh", NULL);

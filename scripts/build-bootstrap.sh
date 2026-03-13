@@ -121,6 +121,16 @@ PROFILE
 # Ensure tmp dir exists
 mkdir -p "$ACTUAL_USR/tmp"
 
+# Replace /etc/profile to avoid Termux login script errors
+mkdir -p "$ACTUAL_USR/etc"
+cat > "$ACTUAL_USR/etc/profile" << 'ETCPROFILE'
+# Vibe OS system profile
+# Source user profile
+if [ -f "$HOME/.profile" ]; then
+    . "$HOME/.profile"
+fi
+ETCPROFILE
+
 # --- Step 3: Flatten and package ---
 echo ""
 echo "--- Step 3: Packaging bootstrap tarball ---"
