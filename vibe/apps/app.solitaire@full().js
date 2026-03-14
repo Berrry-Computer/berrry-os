@@ -1,0 +1,477 @@
+// Klondike Solitaire for Vibe OS — e-ink 600x800
+// Cards: {suit:0-3, rank:1-13, up:bool}
+// suit: 0=spades(black), 1=hearts(red), 2=diamonds(red), 3=clubs(black)
+
+var SUITS = ['S','H','D','C'];
+var SUIT_SYMBOLS = ['\u2660','\u2665','\u2666','\u2663'];
+var RANKS = ['','A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+
+function isRed(suit) { return suit === 1 || suit === 2; }
+
+function makeCard(suit, rank, up) { return {s: suit, r: rank, up: up}; }
+
+function makeDeck() {
+  var d = [];
+  for (var s = 0; s < 4; s++)
+    for (var r = 1; r <= 13; r++)
+      d.push(makeCard(s, r, false));
+  return d;
+}
+
+function shuffle(arr) {
+  for (var i = arr.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+  }
+  return arr;
+}
+
+function dealGame() {
+  var deck = shuffle(makeDeck());
+  var tableau = [[], [], [], [], [], [], []];
+  var idx = 0;
+  for (var col = 0; col < 7; col++) {
+    for (var row = 0; row <= col; row++) {
+      var c = deck[idx++];
+      c.up = (row === col);
+      tableau[col].push(c);
+    }
+  }
+  var stock = [];
+  while (idx < 52) stock.push(deck[idx++]);
+  return {
+    tableau: tableau,
+    foundations: [[], [], [], []], // one per suit
+    stock: stock,
+    waste: [],
+  };
+}
+
+function canPlaceOnTableau(card, col, tableau) {
+  if (col.length === 0) return card.r === 13; // only kings on empty
+  var top = col[col.length - 1];
+  if (!top.up) return false;
+  return top.r === card.r + 1 && isRed(top.s) !== isRed(card.s);
+}
+
+function canPlaceOnFoundation(card, pile) {
+  if (pile.length === 0) return card.r === 1; // only aces on empty
+  var top = pile[pile.length - 1];
+  return top.s === card.s && card.r === top.r + 1;
+}
+
+// Auto-foundation: check if card can safely go to foundation
+function tryAutoFoundation(s, card, srcPile, srcIdx) {
+  for (var f = 0; f < 4; f++) {
+    if (canPlaceOnFoundation(card, s.foundations[f])) {
+      s.foundations[f].push(card);
+      srcPile.splice(srcIdx, 1);
+      // Flip new top card
+      if (srcPile.length > 0 && !srcPile[srcPile.length - 1].up) {
+        srcPile[srcPile.length - 1].up = true;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function checkWin(s) {
+  for (var f = 0; f < 4; f++) {
+    if (s.foundations[f].length !== 13) return false;
+  }
+  return true;
+}
+
+// Layout constants
+var CW = 78; // card width
+var CH = 44; // card height (visible)
+var CARD_H_FULL = 54; // full card height when drawn
+var STACK_DOWN = 14; // vertical offset for face-down cards
+var STACK_UP = 24; // vertical offset for face-up cards
+var COL_GAP = 6;
+var TOP_AREA_Y = 0;
+var TOP_AREA_H = 0;
+
+function drawCard(ctx, env, card, x, y, w, h, id) {
+  if (!card.up) {
+    // Face-down card: filled rect with pattern
+    ctx.setColor('#000000');
+    ctx.fillRect(x, y, w, h);
+    ctx.setColor('#FFFFFF');
+    ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
+    // cross-hatch pattern
+    for (var i = 6; i < w - 6; i += 6) {
+      ctx.drawLine(x + i, y + 3, x + i, y + h - 3);
+    }
+    ctx.setColor('#000000');
+  } else {
+    // Face-up card
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(x, y, w, h);
+    ctx.setColor('#000000');
+    ctx.strokeRect(x, y, w, h);
+
+    // Red suits get a thicker look — draw rank and suit
+    var label = RANKS[card.r];
+    var suitChar = SUIT_SYMBOLS[card.s];
+    var red = isRed(card.s);
+
+    ctx.setFont(FONT.small);
+    // Rank top-left
+    ctx.fillText(label, x + 4, y + 3);
+    // Suit below rank
+    ctx.fillText(suitChar, x + 4, y + 17);
+
+    // Large center suit
+    ctx.setFont(FONT.section);
+    var tm = ctx.measureText(suitChar);
+    ctx.fillText(suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
+
+    // Red indicator: draw a small filled circle next to the rank
+    if (red) {
+      ctx.fillCircle(x + w - 10, y + 9, 4);
+    }
+  }
+  if (id) env.hitZone(x, y, w, h, id);
+}
+
+function drawEmptySlot(ctx, x, y, w, h, label) {
+  ctx.setColor('#CCCCCC');
+  ctx.strokeRect(x, y, w, h);
+  if (label) {
+    ctx.setFont(FONT.small);
+    var tm = ctx.measureText(label);
+    ctx.fillText(label, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
+  }
+  ctx.setColor('#000000');
+}
+
+export default {
+  name: 'app.solitaire',
+  params: {},
+
+  init: function(env) {
+    var g = dealGame();
+    initState(env, {
+      tableau: g.tableau,
+      foundations: g.foundations,
+      stock: g.stock,
+      waste: g.waste,
+      selSrc: null,  // {type:'tableau'|'waste', col:N, idx:N}
+      won: false,
+      moves: 0,
+      message: ''
+    });
+  },
+
+  render: function(ctx, env) {
+    if (handleBack(env)) return;
+    var s = env.state;
+    var W = env.w, H = env.h;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    // Header
+    var y = drawHeader(ctx, env, 'SOLITAIRE');
+
+    // Top row: Stock, Waste, gap, 4 Foundations
+    var topY = y + 2;
+    TOP_AREA_Y = topY;
+    var slotW = CW;
+    var slotH = CARD_H_FULL;
+    var startX = PAD;
+
+    // Stock pile
+    if (s.stock.length > 0) {
+      drawCard(ctx, env, {s: 0, r: 0, up: false}, startX, topY, slotW, slotH, 'stock');
+      // Card count
+      ctx.setFont(12);
+      ctx.setColor('#FFFFFF');
+      ctx.fillText('' + s.stock.length, startX + 4, topY + slotH - 14);
+      ctx.setColor('#000000');
+    } else {
+      // Empty stock — tap to recycle
+      drawEmptySlot(ctx, startX, topY, slotW, slotH, 'O');
+      env.hitZone(startX, topY, slotW, slotH, 'stock');
+    }
+
+    // Waste pile
+    var wasteX = startX + slotW + COL_GAP;
+    if (s.waste.length > 0) {
+      var topWaste = s.waste[s.waste.length - 1];
+      drawCard(ctx, env, topWaste, wasteX, topY, slotW, slotH, 'waste');
+    } else {
+      drawEmptySlot(ctx, wasteX, topY, slotW, slotH, '');
+    }
+
+    // Foundation piles (right side)
+    var fStartX = W - PAD - 4 * (slotW + COL_GAP) + COL_GAP;
+    for (var f = 0; f < 4; f++) {
+      var fx = fStartX + f * (slotW + COL_GAP);
+      if (s.foundations[f].length > 0) {
+        var topF = s.foundations[f][s.foundations[f].length - 1];
+        drawCard(ctx, env, topF, fx, topY, slotW, slotH, 'f' + f);
+      } else {
+        drawEmptySlot(ctx, fx, topY, slotW, slotH, SUIT_SYMBOLS[f]);
+        env.hitZone(fx, topY, slotW, slotH, 'f' + f);
+      }
+    }
+
+    TOP_AREA_H = slotH + 8;
+    var tabY = topY + slotH + 12;
+
+    // Tableau columns
+    var tabW = W - PAD * 2;
+    var colW = Math.floor(tabW / 7);
+    var cardW = Math.min(CW, colW - 4);
+
+    // Highlight selected
+    var selSrc = s.selSrc;
+
+    for (var col = 0; col < 7; col++) {
+      var pile = s.tableau[col];
+      var cx = PAD + col * colW;
+      if (pile.length === 0) {
+        drawEmptySlot(ctx, cx, tabY, cardW, CARD_H_FULL, 'K');
+        env.hitZone(cx, tabY, cardW, CARD_H_FULL, 't' + col + '_empty');
+      } else {
+        var cy = tabY;
+        for (var ci = 0; ci < pile.length; ci++) {
+          var card = pile[ci];
+          var isLast = (ci === pile.length - 1);
+          var cardH = isLast ? CARD_H_FULL : (card.up ? STACK_UP : STACK_DOWN);
+          var cid = 't' + col + '_' + ci;
+
+          // Only face-up cards are tappable
+          if (card.up) {
+            drawCard(ctx, env, card, cx, cy, cardW, isLast ? CARD_H_FULL : STACK_UP, cid);
+          } else {
+            drawCard(ctx, env, card, cx, cy, cardW, STACK_DOWN, null);
+          }
+
+          // Selection highlight
+          if (selSrc && selSrc.type === 'tableau' && selSrc.col === col && ci >= selSrc.idx) {
+            ctx.setColor('#000000');
+            ctx.strokeRect(cx - 1, cy - 1, cardW + 2, (isLast ? CARD_H_FULL : cardH) + 2);
+            ctx.strokeRect(cx - 2, cy - 2, cardW + 4, (isLast ? CARD_H_FULL : cardH) + 4);
+          }
+
+          cy += card.up ? STACK_UP : STACK_DOWN;
+        }
+      }
+    }
+
+    // Waste selection highlight
+    if (selSrc && selSrc.type === 'waste') {
+      ctx.setColor('#000000');
+      ctx.strokeRect(wasteX - 2, topY - 2, slotW + 4, slotH + 4);
+    }
+
+    // Bottom bar: moves + status + new game
+    var bottomY = H - PAD - 48;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+
+    if (s.won) {
+      ctx.setFont(FONT.heading);
+      centerText(ctx, 'YOU WIN!', bottomY - 40, W);
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Moves: ' + s.moves, bottomY - 10, W);
+    } else {
+      ctx.fillText('Moves: ' + s.moves, PAD, bottomY + 14);
+    }
+
+    if (s.message) {
+      ctx.setFont(FONT.small);
+      var mm = ctx.measureText(s.message);
+      ctx.fillText(s.message, Math.floor((W - mm.width) / 2), bottomY - 12);
+    }
+
+    var btnW = 120, btnH = 40;
+    drawButton(ctx, env, 'New Game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
+
+    // Handle input
+    this._handleInput(env);
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var hit = env.input.hit;
+    if (!hit) return;
+
+    s.message = '';
+
+    // New game
+    if (hit === 'newgame') {
+      var g = dealGame();
+      s.tableau = g.tableau;
+      s.foundations = g.foundations;
+      s.stock = g.stock;
+      s.waste = g.waste;
+      s.selSrc = null;
+      s.won = false;
+      s.moves = 0;
+      s.message = '';
+      return;
+    }
+
+    if (s.won) return;
+
+    // Stock tap: draw card or recycle
+    if (hit === 'stock') {
+      s.selSrc = null;
+      if (s.stock.length > 0) {
+        var card = s.stock.pop();
+        card.up = true;
+        s.waste.push(card);
+        s.moves++;
+      } else if (s.waste.length > 0) {
+        // Recycle waste to stock
+        while (s.waste.length > 0) {
+          var c = s.waste.pop();
+          c.up = false;
+          s.stock.push(c);
+        }
+      }
+      return;
+    }
+
+    // Waste tap: select or try foundation
+    if (hit === 'waste') {
+      if (s.waste.length === 0) return;
+      if (s.selSrc && s.selSrc.type === 'waste') {
+        // Double-tap: try auto-foundation
+        var wc = s.waste[s.waste.length - 1];
+        if (tryAutoFoundation(s, wc, s.waste, s.waste.length - 1)) {
+          s.moves++;
+          s.selSrc = null;
+          if (checkWin(s)) s.won = true;
+          return;
+        }
+        s.selSrc = null;
+      } else {
+        s.selSrc = {type: 'waste', col: -1, idx: s.waste.length - 1};
+      }
+      return;
+    }
+
+    // Foundation tap: try to place selected card
+    if (hit.charAt(0) === 'f') {
+      var fi = parseInt(hit.charAt(1));
+      if (s.selSrc) {
+        var card2, srcPile;
+        if (s.selSrc.type === 'waste') {
+          srcPile = s.waste;
+          card2 = srcPile[srcPile.length - 1];
+          // Only single card from waste
+          if (canPlaceOnFoundation(card2, s.foundations[fi])) {
+            s.foundations[fi].push(srcPile.pop());
+            s.moves++;
+            s.selSrc = null;
+            if (checkWin(s)) s.won = true;
+            return;
+          }
+        } else if (s.selSrc.type === 'tableau') {
+          srcPile = s.tableau[s.selSrc.col];
+          // Only the top card can go to foundation
+          if (s.selSrc.idx === srcPile.length - 1) {
+            card2 = srcPile[s.selSrc.idx];
+            if (canPlaceOnFoundation(card2, s.foundations[fi])) {
+              s.foundations[fi].push(srcPile.pop());
+              if (srcPile.length > 0 && !srcPile[srcPile.length - 1].up) {
+                srcPile[srcPile.length - 1].up = true;
+              }
+              s.moves++;
+              s.selSrc = null;
+              if (checkWin(s)) s.won = true;
+              return;
+            }
+          }
+        }
+        s.message = 'Cannot place there';
+        s.selSrc = null;
+      }
+      return;
+    }
+
+    // Tableau tap
+    if (hit.charAt(0) === 't') {
+      var parts = hit.substring(1).split('_');
+      var tCol = parseInt(parts[0]);
+
+      // Empty column tap
+      if (parts[1] === 'empty') {
+        if (s.selSrc) {
+          // Move selected to empty column (must be King)
+          this._moveToTableau(s, tCol);
+        }
+        return;
+      }
+
+      var tIdx = parseInt(parts[1]);
+      var tPile = s.tableau[tCol];
+
+      if (s.selSrc) {
+        // If tapping same selection, try auto-foundation (double-tap)
+        if (s.selSrc.type === 'tableau' && s.selSrc.col === tCol && s.selSrc.idx === tIdx) {
+          var tc = tPile[tPile.length - 1];
+          if (tIdx === tPile.length - 1) {
+            if (tryAutoFoundation(s, tc, tPile, tPile.length - 1)) {
+              s.moves++;
+              s.selSrc = null;
+              if (checkWin(s)) s.won = true;
+              return;
+            }
+          }
+          s.selSrc = null;
+          return;
+        }
+        // Try to move to this column
+        this._moveToTableau(s, tCol);
+      } else {
+        // Select this card (and all below it)
+        if (tPile[tIdx] && tPile[tIdx].up) {
+          s.selSrc = {type: 'tableau', col: tCol, idx: tIdx};
+        }
+      }
+      return;
+    }
+  },
+
+  _moveToTableau: function(s, destCol) {
+    var dest = s.tableau[destCol];
+    var sel = s.selSrc;
+
+    if (sel.type === 'waste') {
+      var card = s.waste[s.waste.length - 1];
+      if (canPlaceOnTableau(card, dest, s.tableau)) {
+        dest.push(s.waste.pop());
+        s.moves++;
+        s.selSrc = null;
+      } else {
+        s.message = 'Invalid move';
+        s.selSrc = null;
+      }
+    } else if (sel.type === 'tableau') {
+      var srcPile = s.tableau[sel.col];
+      var card2 = srcPile[sel.idx];
+      if (canPlaceOnTableau(card2, dest, s.tableau)) {
+        // Move stack of cards
+        var moving = srcPile.splice(sel.idx);
+        for (var i = 0; i < moving.length; i++) dest.push(moving[i]);
+        // Flip new top
+        if (srcPile.length > 0 && !srcPile[srcPile.length - 1].up) {
+          srcPile[srcPile.length - 1].up = true;
+        }
+        s.moves++;
+        s.selSrc = null;
+      } else {
+        s.message = 'Invalid move';
+        s.selSrc = null;
+      }
+    }
+  },
+
+  destroy: function(env) {}
+};

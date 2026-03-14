@@ -32,6 +32,7 @@ export default {
       { spec: 'app.chess@full()', label: 'Chess' },
       { spec: 'app.typingrpg@full()', label: 'TypeRPG' },
       { spec: 'app.battleship@full()', label: 'Battle' },
+      { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
