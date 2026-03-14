@@ -609,8 +609,7 @@ int terminal_start(Terminal* term, const char* shell) {
         setenv("PATH", path_buf, 1);
         setenv("PREFIX", prefix, 1);
 
-        char home_buf[256];
-        snprintf(home_buf, sizeof(home_buf), "%s/home", prefix);
+        const char* home_buf = VIBE_ROOT;
         setenv("HOME", home_buf, 1);
 
         char tmp_buf[256];

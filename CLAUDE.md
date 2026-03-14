@@ -6,13 +6,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Vibe OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
 
-## Build & Deploy
+## Development Flows
+
+There are two distinct development environments:
+
+### Desktop (Mac via adb)
+
+Build the native C app, push widget JS files, and debug via adb. Used for C code changes, full rebuilds, and bulk widget pushes.
 
 ```bash
 make ndk                    # Build native .so via ndk-build
 make apk                    # Package APK (includes ndk step)
 make install                # Build + install on device
-make push                   # Push vibe/ widget files to /sdcard/vibe/
+make push                   # Push vibe/ widget files to device
 make run                    # install + push + launch app
 make clean                  # Clean build artifacts
 ```
@@ -25,6 +31,12 @@ Requires: Android SDK at `~/Library/Android/sdk`, NDK 28.0.13004108, build-tools
 - `./scripts/logs.sh [count]` — show recent app logs (greps for Vibe/JSC)
 - `./scripts/push-widget.sh [filename]` — push one or all widget JS files
 - `./scripts/setup-jsc.sh` — download JavaScriptCore from npm
+
+### On-Device (Claude Code in terminal)
+
+Edit widget JS files directly on the phone via the terminal app. The on-device git repo lives at `/sdcard/berry-os/` with widget files in `vibe/apps/`. File saves trigger hot reload (inotify on `vibe/apps/`). See `vibe/CLAUDE.md` for the on-device instructions.
+
+**Key difference:** On-device, the repo root is `/sdcard/berry-os/` so paths like `vibe/apps/` resolve correctly. The C app reads from `/sdcard/berry-os/vibe/` (defined in `app/jni/paths.h` as `VIBE_ROOT`).
 
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 
