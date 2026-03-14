@@ -62,7 +62,7 @@ function renderLibrary(ctx, env, s, W, H) {
   y += GAP;
 
   var books = s.books;
-  var rowH = 52;
+  var rowH = 64;
 
   for (var i = 0; i < books.length; i++) {
     var by = y + i * rowH;
@@ -92,7 +92,7 @@ function renderLibrary(ctx, env, s, W, H) {
     }
 
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, by + rowH - 1, W - PAD * 2, 1);
+    ctx.fillRect(PAD, by + rowH - RULE, W - PAD * 2, RULE);
 
     if (env.input.hit === hitId) {
       openBook(env, s, i);

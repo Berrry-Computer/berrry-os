@@ -6,6 +6,7 @@ import { createCanvas, registerFont } from 'canvas';
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
 import { resolve, dirname, join, basename } from 'path';
 import { fileURLToPath } from 'url';
+import fixtures from './fixtures.js';
 
 // ── HTTP cache for multi-pass rendering ──
 const httpCache = new Map();
@@ -294,7 +295,8 @@ async function renderWidget(specOrFile) {
 
   let canvas = createCanvas(W, H);
   let ctx = makeCtx(canvas);
-  let widgetState = {};
+  const spec = filename.replace('.js', '');
+  let widgetState = fixtures[spec] ? JSON.parse(JSON.stringify(fixtures[spec])) : {};
 
   // Import widget
   const mod = await import(filepath + '?t=' + Date.now()); // cache-bust

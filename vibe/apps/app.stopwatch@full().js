@@ -100,8 +100,9 @@ export default {
           // Delta
           if (i > 0) {
             var delta = s.laps[i] - s.laps[i - 1];
+            var sign = delta >= 0 ? '+' : '-';
             ctx.setFont(FONT.label);
-            rightText(ctx, '+' + formatMs(delta), iy + Math.floor(lapRowH / 2) + GAP, W);
+            rightText(ctx, sign + formatMs(Math.abs(delta)), iy + Math.floor(lapRowH / 2) + GAP, W);
           }
 
           ctx.fillRect(ix, iy + lapRowH - 1, W - PAD * 2, 1);

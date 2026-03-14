@@ -18,6 +18,48 @@ function sameColor(a, b) { return (isWhite(a) && isWhite(b)) || (isBlack(a) && i
 function pieceType(p) { return p <= 6 ? p : p - 6; }
 // pieceType: 1=P 2=N 3=B 4=R 5=Q 6=K
 
+// Draw chess piece icon at center cx,cy with radius r
+// type: 1=P 2=N 3=B 4=R 5=Q 6=K
+function drawPieceIcon(ctx, type, cx, cy, r) {
+  var s = r / 16; // scale factor (r=16 is base)
+  if (type === 1) { // Pawn
+    ctx.fillCircle(cx, cy - 4*s, 6*s);
+    ctx.fillRect(cx - 8*s, cy + 2*s, 16*s, 4*s);
+    ctx.fillRect(cx - 10*s, cy + 6*s, 20*s, 6*s);
+  } else if (type === 2) { // Knight
+    ctx.fillRect(cx - 4*s, cy - 12*s, 8*s, 6*s);
+    ctx.fillRect(cx - 8*s, cy - 8*s, 12*s, 4*s);
+    ctx.fillRect(cx - 4*s, cy - 4*s, 8*s, 12*s);
+    ctx.fillRect(cx - 8*s, cy + 8*s, 16*s, 4*s);
+    ctx.fillRect(cx - 10*s, cy + 12*s, 20*s, 4*s);
+  } else if (type === 3) { // Bishop
+    ctx.fillCircle(cx, cy - 10*s, 4*s);
+    ctx.fillRect(cx - 3*s, cy - 6*s, 6*s, 10*s);
+    ctx.fillRect(cx - 6*s, cy + 4*s, 12*s, 4*s);
+    ctx.fillRect(cx - 10*s, cy + 8*s, 20*s, 6*s);
+  } else if (type === 4) { // Rook
+    ctx.fillRect(cx - 10*s, cy - 12*s, 4*s, 4*s);
+    ctx.fillRect(cx - 2*s, cy - 12*s, 4*s, 4*s);
+    ctx.fillRect(cx + 6*s, cy - 12*s, 4*s, 4*s);
+    ctx.fillRect(cx - 10*s, cy - 8*s, 20*s, 4*s);
+    ctx.fillRect(cx - 6*s, cy - 4*s, 12*s, 12*s);
+    ctx.fillRect(cx - 10*s, cy + 8*s, 20*s, 6*s);
+  } else if (type === 5) { // Queen
+    ctx.fillCircle(cx, cy - 12*s, 4*s);
+    ctx.fillCircle(cx - 10*s, cy - 8*s, 3*s);
+    ctx.fillCircle(cx + 10*s, cy - 8*s, 3*s);
+    ctx.fillRect(cx - 8*s, cy - 6*s, 16*s, 4*s);
+    ctx.fillRect(cx - 6*s, cy - 2*s, 12*s, 10*s);
+    ctx.fillRect(cx - 10*s, cy + 8*s, 20*s, 6*s);
+  } else if (type === 6) { // King
+    ctx.fillRect(cx - 2*s, cy - 14*s, 4*s, 6*s);
+    ctx.fillRect(cx - 6*s, cy - 12*s, 12*s, 2*s);
+    ctx.fillRect(cx - 8*s, cy - 6*s, 16*s, 4*s);
+    ctx.fillRect(cx - 6*s, cy - 2*s, 12*s, 10*s);
+    ctx.fillRect(cx - 10*s, cy + 8*s, 20*s, 6*s);
+  }
+}
+
 function rc(r, c) { return r * 8 + c; }
 function row(sq) { return sq >> 3; }
 function col(sq) { return sq & 7; }
@@ -642,22 +684,23 @@ export default {
         // Draw piece
         var p = s.board[sq];
         if (p !== EMPTY) {
-          var label = PIECE_DISPLAY[p];
           var white = isWhite(p);
-          ctx.setFont(FONT.title + 4);
-          // Draw piece background fill for contrast
+          var pcx = bx + cellSize/2;
+          var pcy = by + cellSize/2;
           if (white) {
+            // White piece: white fill circle with black icon
             ctx.setColor('#FFFFFF');
-            ctx.fillCircle(bx + cellSize/2, by + cellSize/2 + 2, 20);
+            ctx.fillCircle(pcx, pcy, 22);
             ctx.setColor('#000000');
+            ctx.drawCircle(pcx, pcy, 22);
+            drawPieceIcon(ctx, pieceType(p), pcx, pcy, 16);
           } else {
+            // Black piece: black fill circle with white icon
             ctx.setColor('#000000');
-            ctx.fillCircle(bx + cellSize/2, by + cellSize/2 + 2, 20);
+            ctx.fillCircle(pcx, pcy, 22);
             ctx.setColor('#FFFFFF');
+            drawPieceIcon(ctx, pieceType(p), pcx, pcy, 16);
           }
-          ctx.setFont(FONT.body);
-          var tm = ctx.measureText(label);
-          ctx.fillText(label, bx + (cellSize - tm.width)/2, by + (cellSize - FONT.body)/2 - 2);
         }
 
         // Register touch zone
@@ -667,7 +710,7 @@ export default {
 
     // Rank/file labels
     ctx.setFont(FONT.small - 2);
-    ctx.setColor('#555555');
+    ctx.setColor('#000000');
     for (r=0;r<8;r++) {
       ctx.fillText('' + (8-r), boardX - 14, boardY + r*cellSize + cellSize/2 - 6);
     }
