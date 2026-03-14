@@ -283,31 +283,11 @@ async function loadStdlib() {
   (0, eval)(code);
 }
 
-// ── Render a widget to PNG ──
-async function renderWidget(specOrFile) {
-  const filename = specOrFile.endsWith('.js') ? specOrFile : specOrFile + '.js';
-  const filepath = join(APPS_DIR, filename);
-
-  if (!existsSync(filepath)) {
-    console.error(`Widget not found: ${filepath}`);
-    return null;
-  }
-
-  let canvas = createCanvas(W, H);
-  let ctx = makeCtx(canvas);
-  const spec = filename.replace('.js', '');
-  let widgetState = fixtures[spec] ? JSON.parse(JSON.stringify(fixtures[spec])) : {};
-
-  // Import widget
-  const mod = await import(filepath + '?t=' + Date.now()); // cache-bust
-  const widget = mod.default;
-  if (!widget) {
-    console.error(`Widget has no default export: ${filename}`);
-    return null;
-  }
-
+// ── Render a single scenario to PNG ──
+async function renderScenario(widget, spec, widgetState, inputOverrides, outName) {
   const params = widget.params ? Object.assign({}, widget.params) : {};
   const MAX_PASSES = 6;
+  let canvas, ctx;
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     canvas = createCanvas(W, H);
@@ -317,6 +297,7 @@ async function renderWidget(specOrFile) {
     // Init
     if (widget.init) {
       const env = makeEnv(ctx, canvas, widgetState, params);
+      if (inputOverrides) Object.assign(env.input, inputOverrides);
       widget.init(env);
       widgetState = env.state;
       allPending.push(...env._pendingHttp);
@@ -324,6 +305,7 @@ async function renderWidget(specOrFile) {
 
     // Render
     const env = makeEnv(ctx, canvas, widgetState, params);
+    if (inputOverrides) Object.assign(env.input, inputOverrides);
     if (widget.render) {
       widget.render(ctx, env);
     }
@@ -344,12 +326,53 @@ async function renderWidget(specOrFile) {
   }
 
   // Save PNG
-  const outName = filename.replace('.js', '.png');
   const outPath = join(OUT_DIR, outName);
   const buf = canvas.toBuffer('image/png');
   writeFileSync(outPath, buf);
   console.log(`Rendered: ${outPath}`);
   return outPath;
+}
+
+// ── Render a widget to PNG (supports multiple scenarios) ──
+async function renderWidget(specOrFile) {
+  const filename = specOrFile.endsWith('.js') ? specOrFile : specOrFile + '.js';
+  const filepath = join(APPS_DIR, filename);
+
+  if (!existsSync(filepath)) {
+    console.error(`Widget not found: ${filepath}`);
+    return null;
+  }
+
+  const spec = filename.replace('.js', '');
+
+  // Import widget
+  const mod = await import(filepath + '?t=' + Date.now()); // cache-bust
+  const widget = mod.default;
+  if (!widget) {
+    console.error(`Widget has no default export: ${filename}`);
+    return null;
+  }
+
+  const fixture = fixtures[spec];
+  const results = [];
+
+  if (fixture && fixture.__scenarios) {
+    // Multi-scenario: render each as separate PNG
+    for (const scenario of fixture.__scenarios) {
+      const state = JSON.parse(JSON.stringify(scenario.state || {}));
+      const outName = `${spec}--${scenario.name}.png`;
+      const result = await renderScenario(widget, spec, state, scenario.input || null, outName);
+      if (result) results.push(result);
+    }
+  } else {
+    // Single scenario (backward compatible)
+    const state = fixture ? JSON.parse(JSON.stringify(fixture)) : {};
+    const outName = `${spec}.png`;
+    const result = await renderScenario(widget, spec, state, null, outName);
+    if (result) results.push(result);
+  }
+
+  return results.length === 1 ? results[0] : results;
 }
 
 // ── Main ──

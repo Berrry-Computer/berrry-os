@@ -152,9 +152,23 @@ export default {
   },
 
   "app.typingrpg@full()": {
-    screen: "title", level: 3, xp: 120,
-    hp: 65, maxHp: 80, atk: 14, gold: 45,
-    wave: 2, maxWave: 5, highScore: 340
+    __scenarios: [
+      { name: "title", state: {
+        screen: "title", level: 3, xp: 120,
+        hp: 65, maxHp: 80, atk: 14, gold: 45,
+        wave: 0, maxWave: 5, highScore: 340
+      }},
+      { name: "shop", state: {
+        screen: "shop", level: 3, xp: 120,
+        hp: 45, maxHp: 80, atk: 14, gold: 85,
+        wave: 3, maxWave: 5, highScore: 340
+      }},
+      { name: "dead", state: {
+        screen: "dead", level: 5, xp: 280,
+        hp: 0, maxHp: 100, atk: 18, gold: 120,
+        wave: 5, maxWave: 5, highScore: 520
+      }},
+    ]
   },
 
   "app.music@full()": {
