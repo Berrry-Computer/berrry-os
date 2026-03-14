@@ -14,6 +14,10 @@ There are two distinct development environments:
 
 Build the native C app, push widget JS files, and debug via adb. Used for C code changes, full rebuilds, and bulk widget pushes.
 
+**On-device (Claude Code running on the Minimal Phone itself):**
+Widget JS files live at `/sdcard/vibe/apps/` which is the same as `/storage/emulated/0/berry-os/vibe/apps/`. Writing/editing files there is instant — hot reload picks up changes automatically via inotify. No build step needed for JS widget changes. Do NOT run `make push` or adb commands when on-device.
+
+**From a dev machine (macOS/Linux with adb):**
 ```bash
 make ndk                    # Build native .so via ndk-build
 make apk                    # Package APK (includes ndk step)
@@ -34,9 +38,11 @@ Requires: Android SDK at `~/Library/Android/sdk`, NDK 28.0.13004108, build-tools
 
 ### On-Device (Claude Code in terminal)
 
-Edit widget JS files directly on the phone via the terminal app. The on-device git repo lives at `/sdcard/berry-os/` with widget files in `vibe/apps/`. File saves trigger hot reload (inotify on `vibe/apps/`). See `vibe/CLAUDE.md` for the on-device instructions.
+Edit widget JS files directly on the phone via the terminal app. The on-device git repo lives at `/sdcard/berry-os/` with widget files in `vibe/apps/`. File saves trigger hot reload (inotify on `vibe/apps/`). Do NOT run `make push` or adb commands when on-device.
 
 **Key difference:** On-device, the repo root is `/sdcard/berry-os/` so paths like `vibe/apps/` resolve correctly. The C app reads from `/sdcard/berry-os/vibe/` (defined in `app/jni/paths.h` as `VIBE_ROOT`).
+
+**How to check environment:** If `/sdcard/vibe/apps/` exists and is writable, you're on-device. If not, use the make/adb workflow.
 
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 

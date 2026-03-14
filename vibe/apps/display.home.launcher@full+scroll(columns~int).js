@@ -34,6 +34,7 @@ export default {
       { spec: 'app.battleship@full()', label: 'Battle' },
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
+      { spec: 'app.paperciv@full()', label: 'PaperCiv' },
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
@@ -167,3 +168,4 @@ export default {
     env.cancelTimers();
   }
 };
+ 
