@@ -627,6 +627,32 @@ int terminal_start(Terminal* term, const char* shell) {
             chdir("/sdcard");
         }
 
+        /* Restore claude wrapper (npm bin/claude is a symlink to cli.js;
+           writing through it destroys cli.js — so unlink first) */
+        {
+            const char* wrapper = "/sdcard/vibe/data/claude-wrapper.sh";
+            char claude_bin[256];
+            snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
+            struct stat st;
+            if (stat(wrapper, &st) == 0) {
+                /* Remove symlink so we don't write through to cli.js */
+                unlink(claude_bin);
+                FILE* src = fopen(wrapper, "r");
+                if (src) {
+                    FILE* dst = fopen(claude_bin, "w");
+                    if (dst) {
+                        char buf[512];
+                        size_t n;
+                        while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+                            fwrite(buf, 1, n, dst);
+                        fclose(dst);
+                        chmod(claude_bin, 0755);
+                    }
+                    fclose(src);
+                }
+            }
+        }
+
         /* Use --rcfile to source our profile directly, bypassing
            /etc/profile and /etc/profile.d/ which may have Termux leftovers */
         char profile_buf[256];
