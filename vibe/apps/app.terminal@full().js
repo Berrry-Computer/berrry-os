@@ -1,4 +1,4 @@
-// Terminal emulator app
+// Terminal emulator app with swipeable tab pager
 // SYM key = modifier for Ctrl combos and arrow keys (vim-style HJKL)
 
 var CTRL_MAP = {
@@ -13,22 +13,20 @@ var NAV_MAP = {
 };
 
 // SYM + key → insert character (for chars missing from keyboard)
-// Avoid keys already in NAV_MAP (hjklum) or CTRL_MAP (cdzlaeruwkpn)
 var CHAR_MAP = {
     '.': '/', 'i': '|', 't': '~', 'b': '\\', 'g': '`',
     'x': '(', 'q': ')', 'f': '[', 's': ']', 'o': '{', 'y': '}',
 };
 
-// URL pattern for detecting links in terminal output
+var MAX_TABS = 4;
+
 var URL_REGEX = /https?:\/\/[^\s\x00-\x1f"'<>()]+/g;
 
 function findUrls(screen) {
     if (!screen) return [];
-    // Join all lines to find URLs that wrap across terminal lines
     var full = '';
     for (var r = 0; r < screen.rows; r++) {
         var line = screen.lines[r] || '';
-        // If line fills full width, it likely wraps — join without separator
         if (line.length >= screen.cols - 1) {
             full += line;
         } else {
@@ -49,8 +47,8 @@ var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = 18;
 
-function drawTermLines(ctx, env, x, y, w, h) {
-    var screen = env.termGetLines();
+function drawTermLines(ctx, env, x, y, w, h, tabId) {
+    var screen = env.termGetLines(tabId);
     if (!screen) return;
 
     ctx.setFont(TERM_FONT, 'mono');
@@ -58,21 +56,17 @@ function drawTermLines(ctx, env, x, y, w, h) {
     var cellW = m.width;
     var cellH = m.height + 4;
 
-    // Compute cols/rows from available space
     var cols = Math.floor(w / cellW);
     var rows = Math.floor(h / cellH);
     if (cols < 1) cols = 1;
     if (rows < 1) rows = 1;
 
-    // Resize PTY if dimensions changed
     if (cols !== screen.cols || rows !== screen.rows) {
-        env.termResize(cols, rows);
-        return; // re-render next frame with new size
+        env.termResize(cols, rows, tabId);
+        return;
     }
 
-    var ATTR_BOLD = 1;
     var ATTR_INVERSE = 2;
-    var ATTR_DIM = 4;
     var drawRows = Math.min(screen.rows, rows);
 
     for (var r = 0; r < drawRows; r++) {
@@ -81,12 +75,10 @@ function drawTermLines(ctx, env, x, y, w, h) {
         var rowAttrs = screen.attrs[r];
         var isCursorRow = screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
 
-        // Draw cursor background (only when cursor is visible)
         if (isCursorRow) {
             ctx.fillRect(x + screen.cursorCol * cellW, ly, cellW, cellH);
         }
 
-        // Draw inverse attribute backgrounds
         if (rowAttrs) {
             for (var c = 0; c < cols; c++) {
                 if (rowAttrs[c] & ATTR_INVERSE) {
@@ -95,7 +87,6 @@ function drawTermLines(ctx, env, x, y, w, h) {
             }
         }
 
-        // Render char-by-char for proper monospace grid alignment
         for (var c = 0; c < line.length && c < cols; c++) {
             var ch = line[c];
             var isInverse = rowAttrs && (rowAttrs[c] & ATTR_INVERSE);
@@ -104,6 +95,31 @@ function drawTermLines(ctx, env, x, y, w, h) {
             if (isInverse || isCursor) ctx.setColor('#FFFFFF');
             ctx.fillText(ch, x + c * cellW, ly);
             if (isInverse || isCursor) ctx.setColor('#000000');
+        }
+    }
+}
+
+// Count how many tabs are open (alive)
+function tabCount(env) {
+    var n = 0;
+    for (var i = 0; i < MAX_TABS; i++) {
+        if (env.termAlive(i)) n = i + 1;
+    }
+    return Math.max(n, 1);
+}
+
+function drawPageDots(ctx, env, y, active, total) {
+    var dotR = 4;
+    var dotGap = 16;
+    var totalW = total * dotGap;
+    var startX = Math.floor((env.w - totalW) / 2) + dotGap / 2;
+
+    for (var i = 0; i < total; i++) {
+        var cx = startX + i * dotGap;
+        if (i === active) {
+            ctx.fillCircle(cx, y, dotR);
+        } else {
+            ctx.drawCircle(cx, y, dotR);
         }
     }
 }
@@ -123,20 +139,17 @@ function drawSetupScreen(ctx, env) {
     ctx.setFont(FONT.small);
     centerText(ctx, 'bash, git, node, claude-code', y, W); y += 40;
 
-    // Option 1: SD card
     drawButton(ctx, env, '1. Install from SD card', PAD, y, bw, 50, 'btn_sd');
     y += 58;
     ctx.setFont(FONT.small);
     centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/vibe/', y, W);
     y += 40;
 
-    // Option 2: Basic shell
     drawButton(ctx, env, '2. Use basic shell (sh)', PAD, y, bw, 50, 'btn_sh');
     y += 58;
     ctx.setFont(FONT.small);
     centerText(ctx, 'No git, node, or claude', y, W);
 
-    // Handle input
     if (env.input.hit === 'btn_sd' || key === '1') {
         env.state.setupMode = 'extracting';
         return;
@@ -149,7 +162,7 @@ function drawSetupScreen(ctx, env) {
 
 function drawExtractingScreen(ctx, env) {
     if (handleBack(env)) {
-        env.termKill();
+        env.termKill(0);
         env.state.setupMode = 'setup';
         env.state.extractStarted = false;
         return;
@@ -160,7 +173,7 @@ function drawExtractingScreen(ctx, env) {
     var y = drawHeader(ctx, env, 'Installing...');
 
     if (!env.state.extractStarted) {
-        env.termStart('/system/bin/sh');
+        env.termStart('/system/bin/sh', 0);
         env.state.extractStarted = true;
         var TERMUX_PREFIX = '/data/data/com.termux/files';
         var VIBE_FILES = '/data/data/com.vibe.os/files';
@@ -175,24 +188,27 @@ function drawExtractingScreen(ctx, env) {
             'if [ -f ' + BASH_PATH + ' ]; then echo "=== BOOTSTRAP OK ==="; else echo "=== BOOTSTRAP FAIL ==="; fi',
         ];
         for (var i = 0; i < cmds.length; i++) {
-            env.termWrite(cmds[i] + '\r');
+            env.termWrite(cmds[i] + '\r', 0);
         }
         env.timer(500);
     }
 
-    // Show terminal output
     var statusH = 30;
-    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH);
+    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH, 0);
 
     ctx.setFont(FONT.small);
     centerText(ctx, 'Press Enter when done', env.h - statusH + GAP, env.w);
 
     if (env.input.key === 'Enter') {
-        env.termKill();
+        env.termKill(0);
         env.state.setupMode = 'done';
         env.state.started = false;
         env.state.extractStarted = false;
     }
+}
+
+function getShell(s) {
+    return (s.setupMode === 'skip') ? '/system/bin/sh' : BASH_PATH;
 }
 
 export default {
@@ -202,71 +218,95 @@ export default {
             setupMode: null,
             lastUrl: null,
             lastOpenedUrl: null,
+            activeTab: 0,
+            tabCount: 1,
         });
-        env.state.started = false;
+        // On hot reload, terminals survive in C — detect them
+        var anyAlive = false;
+        var aliveCount = 0;
+        for (var i = 0; i < MAX_TABS; i++) {
+            if (env.termAlive(i)) {
+                anyAlive = true;
+                aliveCount = i + 1;
+            }
+        }
+        if (anyAlive) {
+            // Hot reload — preserve state
+            env.state.started = true;
+            if (env.state.activeTab >= aliveCount) env.state.activeTab = 0;
+            env.state.tabCount = aliveCount;
+        } else {
+            env.state.started = false;
+            env.state.activeTab = 0;
+            env.state.tabCount = 1;
+        }
         env.state.extractStarted = false;
-        env.state.setupMode = null;
     },
 
     render(ctx, env) {
         var key = env.input.key;
         var text = env.input.text;
+        var s = env.state;
 
         // --- Bootstrap detection ---
-        if (env.state.setupMode === null) {
-            if (env.fileExists(BASH_PATH)) {
-                env.state.setupMode = 'done';
-            } else {
-                env.state.setupMode = 'setup';
+        if (s.setupMode === null) {
+            s.setupMode = env.fileExists(BASH_PATH) ? 'done' : 'setup';
+        }
+
+        if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
+        if (s.setupMode === 'extracting') { drawExtractingScreen(ctx, env); return; }
+
+        var hit = env.input.hit;
+        var tab = s.activeTab;
+
+        // --- "New Tab" in header ---
+        if (hit === 'new_tab') {
+            // Find first unused slot
+            for (var i = 0; i < MAX_TABS; i++) {
+                if (!env.termAlive(i)) {
+                    env.termStart(getShell(s), i);
+                    s.activeTab = i;
+                    if (i + 1 > s.tabCount) s.tabCount = i + 1;
+                    break;
+                }
             }
         }
 
-        if (env.state.setupMode === 'setup') {
-            drawSetupScreen(ctx, env);
-            return;
+        // --- Swipe left/right to switch tabs ---
+        if (env.input.swipe && env.input.swipe.active) {
+            if (env.input.swipe.dir === 'left' && tab < s.tabCount - 1) {
+                s.activeTab = tab + 1;
+            } else if (env.input.swipe.dir === 'right' && tab > 0) {
+                s.activeTab = tab - 1;
+            } else if (env.input.swipe.dir === 'down') {
+                env.termScroll(5, tab);
+            } else if (env.input.swipe.dir === 'up') {
+                env.termScroll(-5, tab);
+            }
         }
+        tab = s.activeTab;
 
-        if (env.state.setupMode === 'extracting') {
-            drawExtractingScreen(ctx, env);
-            return;
-        }
-
-        // --- Back handling: double-tap Escape or Back button ---
+        // --- Back handling: double-tap Escape ---
         if (key === 'Escape') {
             var now = Date.now();
-            if (now - env.state.lastEsc < 400) {
+            if (now - s.lastEsc < 400) {
                 env.back();
                 return;
             }
-            env.state.lastEsc = now;
-            env.termWrite('\x1b');
+            s.lastEsc = now;
+            env.termWrite('\x1b', tab);
         }
-        if (env.input.hit === 'back_btn' || key === 'Back') {
+        if (hit === 'back_btn' || key === 'Back') {
             env.back();
             return;
         }
 
-        // Start terminal on first render
-        if (!env.state.started) {
-            var shell = (env.state.setupMode === 'skip') ? '/system/bin/sh' : BASH_PATH;
-            env.termStart(shell);
-            env.state.started = true;
+        // Start terminal in tab 0 on first render
+        if (!s.started) {
+            env.termStart(getShell(s), 0);
+            s.started = true;
+            s.tabCount = 1;
             env.timer(100);
-        }
-
-        // Check if terminal process died
-        if (env.state.started && !env.termAlive()) {
-            ctx.clear('#FFFFFF');
-            ctx.setColor('#000000');
-            var y = drawHeader(ctx, env, 'Terminal');
-            ctx.setFont(FONT.body);
-            centerText(ctx, '[process exited]', y + 40, env.w);
-            centerText(ctx, 'Press Enter to restart', y + 70, env.w);
-            if (key === 'Enter') {
-                env.termStart('/system/bin/sh');
-                env.state.started = true;
-            }
-            return;
         }
 
         // --- Input handling ---
@@ -274,70 +314,99 @@ export default {
 
         if (sym && key && key !== 'Sym') {
             var lower = key.toLowerCase();
-            if (lower === 'v') {
-                // SYM+V = paste from clipboard, fallback to file
+            // SYM + number = switch tab
+            if (lower >= '1' && lower <= '4') {
+                var newTab = parseInt(lower) - 1;
+                if (newTab < s.tabCount) {
+                    s.activeTab = newTab;
+                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
+                    // Create new tab
+                    env.termStart(getShell(s), newTab);
+                    s.activeTab = newTab;
+                    s.tabCount = newTab + 1;
+                }
+            } else if (lower === 'v') {
                 var clip = env.clipboard.get();
                 if (!clip) clip = env.fs.read('clipboard.txt');
                 if (clip) {
-                    clip = clip.replace(/\n$/, ''); // trim trailing newline
-                    env.termWrite(clip);
+                    clip = clip.replace(/\n$/, '');
+                    env.termWrite(clip, tab);
                 }
             } else if (lower === ' ') {
-                env.termKey('tab');
+                env.termKey('tab', tab);
             } else if (NAV_MAP[lower]) {
-                env.termKey(NAV_MAP[lower]);
+                env.termKey(NAV_MAP[lower], tab);
             } else if (CHAR_MAP[lower]) {
-                env.termWrite(CHAR_MAP[lower]);
+                env.termWrite(CHAR_MAP[lower], tab);
             } else if (CTRL_MAP[lower]) {
-                env.termCtrl(CTRL_MAP[lower]);
+                env.termCtrl(CTRL_MAP[lower], tab);
             }
         } else if (key === 'Enter') {
-            env.termWrite('\r');
+            env.termWrite('\r', tab);
         } else if (key === 'Backspace') {
-            env.termWrite('\x7f');
+            env.termWrite('\x7f', tab);
         } else if (text && !sym) {
-            env.termWrite(text);
-        }
-
-        // Swipe for scrollback
-        if (env.input.swipe && env.input.swipe.active) {
-            if (env.input.swipe.dir === 'down') env.termScroll(5);
-            if (env.input.swipe.dir === 'up') env.termScroll(-5);
+            env.termWrite(text, tab);
         }
 
         // --- Render ---
         ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
 
-        var termY = drawHeader(ctx, env, 'Terminal');
+        // Header with "New Tab" button
+        var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Terminal';
+        var headerY = drawHeader(ctx, env, title);
+        // "New Tab" button right-aligned, same baseline as Back/title
+        if (s.tabCount < MAX_TABS) {
+            ctx.setFont(FONT.back);
+            var ntm = ctx.measureText('New Tab');
+            var ntX = env.w - PAD - ntm.width;
+            var ntY = PAD;
+            ctx.fillText('New Tab', ntX, ntY);
+            env.hitZone(ntX - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
+        }
+
+        var dotsH = s.tabCount > 1 ? 20 : 0;
         var statusH = FONT.small + GAP;
-        var termH = env.h - termY - statusH;
+        var termH = env.h - headerY - dotsH - statusH;
 
-        drawTermLines(ctx, env, PAD, termY, env.w - PAD * 2, termH);
+        if (env.termAlive(tab)) {
+            drawTermLines(ctx, env, PAD, headerY, env.w - PAD * 2, termH, tab);
+        } else {
+            ctx.setFont(FONT.body);
+            centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
+            if (key === 'Enter') {
+                env.termStart(getShell(s), tab);
+            }
+        }
 
-        // Detect URLs in terminal output — auto-open OAuth URLs
-        var screen = env.termGetLines();
+        // Page dots (only if multiple tabs)
+        if (s.tabCount > 1) {
+            drawPageDots(ctx, env, headerY + termH + 10, tab, s.tabCount);
+        }
+
+        // URL detection — auto-open OAuth
+        var screen = env.termGetLines(tab);
         var urls = findUrls(screen);
         if (urls.length > 0) {
             var lastUrl = urls[urls.length - 1];
-            // Auto-open OAuth/auth URLs (only once per URL)
-            if (lastUrl !== env.state.lastOpenedUrl &&
+            if (lastUrl !== s.lastOpenedUrl &&
                 (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
                  lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
                 env.openUrl(lastUrl);
-                env.state.lastOpenedUrl = lastUrl;
-                env.log('Auto-opened auth URL: ' + lastUrl);
+                s.lastOpenedUrl = lastUrl;
             }
-            env.state.lastUrl = lastUrl;
+            s.lastUrl = lastUrl;
         }
 
         // Status bar
         ctx.setFont(FONT.small);
-        var status = 'SYM+V=paste .=/ I=| T=~ C=^C HJKL=arrows';
+        var status = 'SYM+1-4=tabs  swipe=switch  .=/ I=| C=^C';
         centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 
     destroy(env) {
-        env.termKill();
+        // Don't kill terminals here — they survive hot reload in C bridge
+        // and are cleaned up automatically on app exit
     }
 };

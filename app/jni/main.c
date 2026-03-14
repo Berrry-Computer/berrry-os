@@ -337,8 +337,10 @@ void android_main(struct android_app* app) {
                 last_dump_check = now;
                 if (access("/sdcard/vibe/term_dump_req", F_OK) == 0) {
                     unlink("/sdcard/vibe/term_dump_req");
-                    Terminal* term = jsc_terminal_get(v->jsc);
-                    if (term) terminal_dump(term, "/sdcard/vibe/term_dump.txt");
+                    for (int t = 0; t < MAX_TERMINALS; t++) {
+                        Terminal* term = jsc_terminal_get_id(v->jsc, t);
+                        if (term) { terminal_dump(term, "/sdcard/vibe/term_dump.txt"); break; }
+                    }
                 }
             }
         }
@@ -366,8 +368,9 @@ void android_main(struct android_app* app) {
                     saved_nav[0][255] = '\0';
                     saved_depth = 1;
                 }
-                /* Detach terminal so it survives destroy */
-                Terminal* saved_term = jsc_terminal_detach(v->jsc);
+                /* Detach terminals so they survive destroy */
+                Terminal* saved_terms[MAX_TERMINALS];
+                jsc_terminals_detach(v->jsc, saved_terms);
 
                 for (int i = 0; i < v->boot_spec_count; i++) {
                     WidgetSpec ws;
@@ -378,18 +381,22 @@ void android_main(struct android_app* app) {
                 jsc_destroy(v->jsc);
                 v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
                 if (v->jsc) {
-                    /* Reattach terminal */
-                    if (saved_term) jsc_terminal_attach(v->jsc, saved_term);
+                    /* Reattach terminals */
+                    jsc_terminals_attach(v->jsc, saved_terms);
                     load_and_init_widgets(v);
                     /* Restore nav stack */
                     if (saved_depth > 0) {
                         jsc_nav_push(v->jsc, saved_nav[0]);
                         jsc_nav_clear(v->jsc);
                     }
-                } else if (saved_term) {
-                    /* Init failed, clean up terminal */
-                    terminal_destroy(saved_term);
-                    free(saved_term);
+                } else {
+                    /* Init failed, clean up terminals */
+                    for (int t = 0; t < MAX_TERMINALS; t++) {
+                        if (saved_terms[t]) {
+                            terminal_destroy(saved_terms[t]);
+                            free(saved_terms[t]);
+                        }
+                    }
                 }
             }
             v->needs_render = 1;

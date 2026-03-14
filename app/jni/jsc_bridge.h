@@ -23,11 +23,16 @@ const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
 void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
 void jsc_nav_push(JSCBridge* bridge, const char* spec); /* push spec onto nav stack */
 int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
-Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns terminal pointer or NULL */
-int jsc_terminal_fd(JSCBridge* bridge);   /* returns PTY master fd or -1 */
-int jsc_terminal_read(JSCBridge* bridge); /* read pending PTY data, returns bytes read */
-int jsc_reload_widget(JSCBridge* bridge, const char* filename); /* surgical hot reload of one widget */
-Terminal* jsc_terminal_detach(JSCBridge* bridge);  /* detach terminal (caller owns it) */
-void jsc_terminal_attach(JSCBridge* bridge, Terminal* term); /* attach terminal */
+#define MAX_TERMINALS 4
+
+Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns first active terminal or NULL */
+Terminal* jsc_terminal_get_id(JSCBridge* bridge, int id); /* returns terminal by id */
+int jsc_terminal_fd(JSCBridge* bridge);   /* returns PTY master fd or -1 (first active) */
+int jsc_terminal_read(JSCBridge* bridge); /* read ALL active terminals, returns total bytes */
+int jsc_reload_widget(JSCBridge* bridge, const char* filename); /* surgical hot reload */
+
+/* Hot reload: detach/attach all terminals */
+void jsc_terminals_detach(JSCBridge* bridge, Terminal* out[MAX_TERMINALS]);
+void jsc_terminals_attach(JSCBridge* bridge, Terminal* in[MAX_TERMINALS]);
 
 #endif

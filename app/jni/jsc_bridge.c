@@ -93,8 +93,8 @@ struct JSCBridge {
     } icons[MAX_WIDGETS];
     int icon_count;
 
-    /* terminal emulator (heap-allocated, NULL when not active) */
-    Terminal* terminal;
+    /* terminal emulators (heap-allocated, NULL when not active) */
+    Terminal* terminals[MAX_TERMINALS];
 };
 
 /* ---- helpers ---- */
@@ -988,42 +988,55 @@ static JSValueRef js_env_http(JSContextRef ctx, JSObjectRef function, JSObjectRe
 
 /* ---- terminal env callbacks ---- */
 
+/* Helper: extract terminal ID from first arg, defaulting to 0 */
+static int term_id_from_args(JSContextRef ctx, size_t argc, const JSValueRef args[], int arg_idx) {
+    if (argc > (size_t)arg_idx) {
+        int id = (int)JSValueToNumber(ctx, args[arg_idx], NULL);
+        if (id >= 0 && id < MAX_TERMINALS) return id;
+    }
+    return 0;
+}
+
 static JSValueRef js_env_termStart(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeBoolean(ctx, 0);
 
+    /* args: shell, [id] */
+    int id = term_id_from_args(ctx, argc, args, 1);
+
     /* Clean up existing terminal if any */
-    if (b->terminal) {
-        terminal_destroy(b->terminal);
-        free(b->terminal);
+    if (b->terminals[id]) {
+        terminal_destroy(b->terminals[id]);
+        free(b->terminals[id]);
     }
 
-    b->terminal = (Terminal*)calloc(1, sizeof(Terminal));
-    if (!b->terminal) return JSValueMakeBoolean(ctx, 0);
+    b->terminals[id] = (Terminal*)calloc(1, sizeof(Terminal));
+    if (!b->terminals[id]) return JSValueMakeBoolean(ctx, 0);
 
     const char* shell = "/system/bin/sh";
     if (argc > 0) {
         char* s = jsvalue_to_cstring(ctx, args[0]);
-        /* Check if the specified shell exists */
         if (access(s, X_OK) == 0) {
-            int ret = terminal_start(b->terminal, s);
+            int ret = terminal_start(b->terminals[id], s);
             free(s);
             return JSValueMakeBoolean(ctx, ret == 0);
         }
         free(s);
     }
 
-    int ret = terminal_start(b->terminal, shell);
+    int ret = terminal_start(b->terminals[id], shell);
     return JSValueMakeBoolean(ctx, ret == 0);
 }
 
 static JSValueRef js_env_termWrite(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 1);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
     char* data = jsvalue_to_cstring(ctx, args[0]);
-    terminal_write(b->terminal, data, strlen(data));
+    terminal_write(b->terminals[id], data, strlen(data));
     free(data);
     return JSValueMakeUndefined(ctx);
 }
@@ -1031,9 +1044,11 @@ static JSValueRef js_env_termWrite(JSContextRef ctx, JSObjectRef function, JSObj
 static JSValueRef js_env_termKey(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 1);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
     char* name = jsvalue_to_cstring(ctx, args[0]);
-    terminal_send_key(b->terminal, name);
+    terminal_send_key(b->terminals[id], name);
     free(name);
     return JSValueMakeUndefined(ctx);
 }
@@ -1041,9 +1056,11 @@ static JSValueRef js_env_termKey(JSContextRef ctx, JSObjectRef function, JSObjec
 static JSValueRef js_env_termCtrl(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 1);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
     char* ch = jsvalue_to_cstring(ctx, args[0]);
-    if (ch && ch[0]) terminal_send_ctrl(b->terminal, ch[0]);
+    if (ch && ch[0]) terminal_send_ctrl(b->terminals[id], ch[0]);
     free(ch);
     return JSValueMakeUndefined(ctx);
 }
@@ -1051,27 +1068,33 @@ static JSValueRef js_env_termCtrl(JSContextRef ctx, JSObjectRef function, JSObje
 static JSValueRef js_env_termAlive(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal) return JSValueMakeBoolean(ctx, 0);
-    return JSValueMakeBoolean(ctx, terminal_alive(b->terminal));
+    if (!b) return JSValueMakeBoolean(ctx, 0);
+    int id = term_id_from_args(ctx, argc, args, 0);
+    if (!b->terminals[id]) return JSValueMakeBoolean(ctx, 0);
+    return JSValueMakeBoolean(ctx, terminal_alive(b->terminals[id]));
 }
 
 static JSValueRef js_env_termKill(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
-    terminal_destroy(b->terminal);
-    free(b->terminal);
-    b->terminal = NULL;
+    if (!b) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 0);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
+    terminal_destroy(b->terminals[id]);
+    free(b->terminals[id]);
+    b->terminals[id] = NULL;
     return JSValueMakeUndefined(ctx);
 }
 
 static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal || argc < 1) return JSValueMakeUndefined(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 1);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
     int lines = (int)JSValueToNumber(ctx, args[0], NULL);
-    if (lines > 0) terminal_scroll_up(b->terminal, lines);
-    else if (lines < 0) terminal_scroll_down(b->terminal, -lines);
+    if (lines > 0) terminal_scroll_up(b->terminals[id], lines);
+    else if (lines < 0) terminal_scroll_down(b->terminals[id], -lines);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1079,9 +1102,11 @@ static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSOb
 static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal) return JSValueMakeUndefined(ctx);
+    if (!b) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 0);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
 
-    Terminal* term = b->terminal;
+    Terminal* term = b->terminals[id];
 
     /* Read pending PTY output */
     terminal_read(term);
@@ -1179,10 +1204,12 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
 static JSValueRef js_env_termResize(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (!b || !b->terminal || argc < 2) return JSValueMakeUndefined(ctx);
+    if (!b || argc < 2) return JSValueMakeUndefined(ctx);
     int cols = (int)JSValueToNumber(ctx, args[0], NULL);
     int rows = (int)JSValueToNumber(ctx, args[1], NULL);
-    terminal_resize(b->terminal, cols, rows);
+    int id = term_id_from_args(ctx, argc, args, 2);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
+    terminal_resize(b->terminals[id], cols, rows);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1770,19 +1797,32 @@ void jsc_nav_push(JSCBridge* bridge, const char* spec) {
 }
 
 Terminal* jsc_terminal_get(JSCBridge* bridge) {
-    return bridge ? bridge->terminal : NULL;
+    if (!bridge) return NULL;
+    for (int i = 0; i < MAX_TERMINALS; i++)
+        if (bridge->terminals[i]) return bridge->terminals[i];
+    return NULL;
+}
+
+Terminal* jsc_terminal_get_id(JSCBridge* bridge, int id) {
+    if (!bridge || id < 0 || id >= MAX_TERMINALS) return NULL;
+    return bridge->terminals[id];
 }
 
 int jsc_terminal_fd(JSCBridge* bridge) {
-    if (bridge && bridge->terminal && bridge->terminal->alive)
-        return bridge->terminal->master_fd;
+    if (!bridge) return -1;
+    for (int i = 0; i < MAX_TERMINALS; i++)
+        if (bridge->terminals[i] && bridge->terminals[i]->alive)
+            return bridge->terminals[i]->master_fd;
     return -1;
 }
 
 int jsc_terminal_read(JSCBridge* bridge) {
-    if (bridge && bridge->terminal)
-        return terminal_read(bridge->terminal);
-    return 0;
+    if (!bridge) return 0;
+    int total = 0;
+    for (int i = 0; i < MAX_TERMINALS; i++)
+        if (bridge->terminals[i])
+            total += terminal_read(bridge->terminals[i]);
+    return total;
 }
 
 int jsc_flush_state(JSCBridge* bridge) {
@@ -1944,16 +1984,17 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     return 1;
 }
 
-Terminal* jsc_terminal_detach(JSCBridge* bridge) {
-    if (!bridge) return NULL;
-    Terminal* t = bridge->terminal;
-    bridge->terminal = NULL;
-    return t;
+void jsc_terminals_detach(JSCBridge* bridge, Terminal* out[MAX_TERMINALS]) {
+    for (int i = 0; i < MAX_TERMINALS; i++) {
+        out[i] = bridge ? bridge->terminals[i] : NULL;
+        if (bridge) bridge->terminals[i] = NULL;
+    }
 }
 
-void jsc_terminal_attach(JSCBridge* bridge, Terminal* term) {
+void jsc_terminals_attach(JSCBridge* bridge, Terminal* in[MAX_TERMINALS]) {
     if (!bridge) return;
-    bridge->terminal = term;
+    for (int i = 0; i < MAX_TERMINALS; i++)
+        bridge->terminals[i] = in[i];
 }
 
 void jsc_destroy(JSCBridge* bridge) {
@@ -1963,10 +2004,12 @@ void jsc_destroy(JSCBridge* bridge) {
     /* Flush all dirty state to disk before destroying */
     flush_all_state(bridge);
 
-    if (bridge->terminal) {
-        terminal_destroy(bridge->terminal);
-        free(bridge->terminal);
-        bridge->terminal = NULL;
+    for (int t = 0; t < MAX_TERMINALS; t++) {
+        if (bridge->terminals[t]) {
+            terminal_destroy(bridge->terminals[t]);
+            free(bridge->terminals[t]);
+            bridge->terminals[t] = NULL;
+        }
     }
 
     for (int i = 0; i < bridge->widget_count; i++) {
