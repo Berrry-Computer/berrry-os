@@ -26,5 +26,6 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh, int x
 void fb_clip(FrameBuffer* fb, int x, int y, int w, int h);
 void fb_unclip(FrameBuffer* fb);
 void fb_present(FrameBuffer* fb, ANativeWindow* window);
+int fb_save_png(FrameBuffer* fb, const char* path);
 
 #endif

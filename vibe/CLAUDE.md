@@ -106,12 +106,27 @@ Available globals in all widgets:
 
 ## Testing
 
-Take a screenshot:
+**Screenshot** (captures current screen):
 ```bash
 screencap -p /sdcard/scratch/screen.png
 ```
 
-View logs:
+**Testbed** (render any widget to PNG with custom state):
+```bash
+# Write optional state file
+echo '{"city":"SF","temp":72}' > /sdcard/berry-os/vibe/testbed-state.json
+
+# Trigger render
+echo '{"spec":"app.weather@full()","state":"/sdcard/berry-os/vibe/testbed-state.json","output":"/sdcard/berry-os/vibe/testbed-output.png"}' > /sdcard/berry-os/vibe/testbed.json
+
+# Wait briefly, then read the output PNG
+```
+
+Fields: `spec` (required), `state` (optional path to JSON state file), `output` (optional, defaults to `testbed-output.png`).
+
+The app watches for `testbed.json`, renders the widget full-screen with the given state, saves the PNG, and deletes the request file.
+
+**Logs:**
 ```bash
 logcat -d -t 50 | grep -E 'Vibe|JSC'
 ```

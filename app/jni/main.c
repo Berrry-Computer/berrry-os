@@ -343,6 +343,85 @@ void android_main(struct android_app* app) {
             }
         }
 
+        /* Testbed: render widget to PNG, triggered by testbed.json */
+        {
+            static int64_t last_tb_check = 0;
+            int64_t now2 = now_ms();
+            if (now2 - last_tb_check > 500) {
+                last_tb_check = now2;
+                if (access(VIBE_ROOT "/testbed.json", F_OK) == 0) {
+                    FILE* tf = fopen(VIBE_ROOT "/testbed.json", "r");
+                    if (tf) {
+                        char tbuf[2048];
+                        int tlen = fread(tbuf, 1, sizeof(tbuf) - 1, tf);
+                        tbuf[tlen] = '\0';
+                        fclose(tf);
+                        unlink(VIBE_ROOT "/testbed.json");
+
+                        /* Parse spec, state, output from JSON (simple extraction) */
+                        char tb_spec[256] = {0}, tb_state[512] = {0}, tb_output[512] = {0};
+                        /* Helper: extract "key":"value" from JSON */
+                        #define TB_EXTRACT(key, dst) do { \
+                            const char* _k = strstr(tbuf, "\"" key "\""); \
+                            if (_k) { \
+                                const char* _v = strchr(_k + strlen(key) + 2, '"'); \
+                                if (_v) { _v++; const char* _e = strchr(_v, '"'); \
+                                    if (_e && (_e - _v) < (int)sizeof(dst)) { \
+                                        memcpy(dst, _v, _e - _v); dst[_e - _v] = '\0'; \
+                                    } \
+                                } \
+                            } \
+                        } while(0)
+                        TB_EXTRACT("spec", tb_spec);
+                        TB_EXTRACT("state", tb_state);
+                        TB_EXTRACT("output", tb_output);
+                        #undef TB_EXTRACT
+
+                        if (!tb_output[0]) strcpy(tb_output, VIBE_ROOT "/testbed-output.png");
+
+                        if (tb_spec[0]) {
+                            LOGI("Testbed: rendering %s -> %s", tb_spec, tb_output);
+
+                            /* Copy custom state file to widget state dir if provided */
+                            if (tb_state[0]) {
+                                char dst_path[512];
+                                snprintf(dst_path, sizeof(dst_path), "%s%s.json", STATE_DIR, tb_spec);
+                                FILE* sf = fopen(tb_state, "r");
+                                if (sf) {
+                                    char sbuf[8192];
+                                    int slen = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+                                    sbuf[slen] = '\0';
+                                    fclose(sf);
+                                    FILE* df = fopen(dst_path, "w");
+                                    if (df) { fputs(sbuf, df); fclose(df); }
+                                }
+                            }
+
+                            /* Clear, reload (to pick up new state), render full-screen */
+                            fb_clear(&v->fb, color_from_hex("#ffffff"));
+                            if (jsc_has_widget(v->jsc, tb_spec)) {
+                                /* Force reload to pick up new state file */
+                                jsc_reload_widget(v->jsc, tb_spec);
+                            }
+                            render_nav_widget(v, tb_spec);
+
+                            /* Save PNG */
+                            if (fb_save_png(&v->fb, tb_output) == 0) {
+                                LOGI("Testbed: saved %s", tb_output);
+                            } else {
+                                LOGE("Testbed: failed to save %s", tb_output);
+                            }
+
+                            /* Also present to screen */
+                            if (v->window_ready && app->window) {
+                                fb_present(&v->fb, app->window);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         /* Check terminal PTY output */
         if (jsc_terminal_read(v->jsc) > 0) {
             v->needs_render = 1;

@@ -147,6 +147,16 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Radio widget** (`input.radio@full.js`) uses the Radio Browser API (`de1.api.radio-browser.info`) via `env.http()` to search/browse stations, then passes stream URLs to `env.radio.play()`.
 
+## Testbed (On-Device Widget Rendering to PNG)
+
+File-trigger based: write a JSON request to `/sdcard/berry-os/vibe/testbed.json`, the app renders the widget and saves a PNG.
+
+```bash
+echo '{"spec":"app.weather@full()","state":"/sdcard/berry-os/vibe/testbed-state.json","output":"/sdcard/berry-os/vibe/testbed-output.png"}' > /sdcard/berry-os/vibe/testbed.json
+```
+
+Fields: `spec` (required widget spec), `state` (optional path to JSON state file to inject), `output` (optional PNG output path, defaults to `testbed-output.png`). Uses `stb_image_write.h` for PNG encoding. The widget is rendered full-screen (600×800), state is loaded from the provided file, and the request file is deleted after processing.
+
 ## Key Implementation Details
 
 - `VibeApp` struct is heap-allocated (calloc) — the ~1.9MB framebuffer would overflow the stack

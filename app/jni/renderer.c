@@ -206,3 +206,25 @@ void fb_present(FrameBuffer* fb, ANativeWindow* window) {
     ANativeWindow_unlockAndPost(window);
     fb->dirty = 0;
 }
+
+/* Convert ABGR framebuffer to RGBA and write PNG */
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+int fb_save_png(FrameBuffer* fb, const char* path) {
+    /* Convert ABGR → RGBA */
+    uint8_t* rgba = (uint8_t*)malloc(SCREEN_W * SCREEN_H * 4);
+    if (!rgba) return -1;
+
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        uint32_t p = fb->pixels[i];
+        rgba[i * 4 + 0] = (p >>  0) & 0xFF; /* R (stored in low byte of ABGR) */
+        rgba[i * 4 + 1] = (p >>  8) & 0xFF; /* G */
+        rgba[i * 4 + 2] = (p >> 16) & 0xFF; /* B */
+        rgba[i * 4 + 3] = (p >> 24) & 0xFF; /* A */
+    }
+
+    int ok = stbi_write_png(path, SCREEN_W, SCREEN_H, 4, rgba, SCREEN_W * 4);
+    free(rgba);
+    return ok ? 0 : -1;
+}
