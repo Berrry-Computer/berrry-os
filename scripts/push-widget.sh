@@ -4,10 +4,10 @@
 set -e
 if [ -z "$1" ]; then
     for f in vibe/apps/*.js; do
-        adb push "$f" "/sdcard/vibe/apps/$(basename "$f")"
+        adb push "$f" "/sdcard/berry-os/vibe/apps/$(basename "$f")"
     done
     echo "Pushed all widgets"
 else
-    adb push "vibe/apps/$1" "/sdcard/vibe/apps/$1"
+    adb push "vibe/apps/$1" "/sdcard/berry-os/vibe/apps/$1"
     echo "Pushed $1"
 fi

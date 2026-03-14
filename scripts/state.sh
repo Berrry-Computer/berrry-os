@@ -6,10 +6,10 @@
 set -e
 
 if [ "$1" = "--clean" ] || [ "$1" = "-c" ]; then
-    adb shell 'rm -rf /sdcard/vibe/state/*'
+    adb shell 'rm -rf /sdcard/berry-os/vibe/state/*'
     echo "All state cleared"
 elif [ -n "$1" ]; then
-    adb shell "cat \"/sdcard/vibe/state/$1.json\"" 2>/dev/null || echo "No state for $1"
+    adb shell "cat \"/sdcard/berry-os/vibe/state/$1.json\"" 2>/dev/null || echo "No state for $1"
 else
-    adb shell ls /sdcard/vibe/state/
+    adb shell ls /sdcard/berry-os/vibe/state/
 fi

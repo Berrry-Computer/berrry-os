@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "paths.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -19,7 +20,7 @@ static FILE* esc_log = NULL;
 
 static void esc_log_open(void) {
     if (!esc_log) {
-        esc_log = fopen("/sdcard/vibe/esc_log.txt", "w");
+        esc_log = fopen(VIBE_ROOT "/esc_log.txt", "w");
         if (esc_log) setbuf(esc_log, NULL); /* unbuffered */
     }
 }
@@ -630,7 +631,7 @@ int terminal_start(Terminal* term, const char* shell) {
         /* Restore claude wrapper (npm bin/claude is a symlink to cli.js;
            writing through it destroys cli.js — so unlink first) */
         {
-            const char* wrapper = "/sdcard/vibe/data/claude-wrapper.sh";
+            const char* wrapper = DATA_DIR "claude-wrapper.sh";
             char claude_bin[256];
             snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
             struct stat st;

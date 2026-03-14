@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 adb shell am force-stop com.vibe.os
 
 if [ "$1" = "--clean" ] || [ "$1" = "-c" ]; then
-    adb shell 'rm -rf /sdcard/vibe/state/*'
+    adb shell 'rm -rf /sdcard/berry-os/vibe/state/*'
     echo "State cleared"
 fi
 

@@ -17,14 +17,13 @@
 #include "net.h"
 #include "radio.h"
 #include "intent.h"
+#include "paths.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define MAX_WIDGETS 32
-#define STATE_DIR "/sdcard/vibe/state/"
-#define DATA_DIR "/sdcard/vibe/data/"
 
 /* ---- per-widget data ---- */
 typedef struct {
@@ -354,7 +353,7 @@ static FontRenderer* resolve_font(JSCBridge* b, const char* name) {
     int idx = b->font_cache_count;
     strncpy(b->font_cache[idx].name, name, sizeof(b->font_cache[idx].name) - 1);
 
-    /* Build candidate paths: absolute path, /sdcard/vibe/fonts/{name}.ttf, /system/fonts/{name}.ttf */
+    /* Build candidate paths: absolute path, FONTS_DIR/{name}.ttf, /system/fonts/{name}.ttf */
     const char* try_paths[4];
     char buf1[128], buf2[128];
     int n = 0;
@@ -362,7 +361,7 @@ static FontRenderer* resolve_font(JSCBridge* b, const char* name) {
     if (name[0] == '/') {
         try_paths[n++] = name;
     } else {
-        snprintf(buf1, sizeof(buf1), "/sdcard/vibe/fonts/%s.ttf", name);
+        snprintf(buf1, sizeof(buf1), FONTS_DIR "%s.ttf", name);
         snprintf(buf2, sizeof(buf2), "/system/fonts/%s.ttf", name);
         try_paths[n++] = buf1;
         try_paths[n++] = buf2;
@@ -1502,8 +1501,8 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
 
     /* Load monospace font for terminal */
     static const char* mono_paths[] = {
-        "/sdcard/vibe/fonts/Hack-Regular.ttf",
-        "/sdcard/vibe/fonts/mono.ttf",
+        FONTS_DIR "Hack-Regular.ttf",
+        FONTS_DIR "mono.ttf",
         "/system/fonts/DroidSansMono.ttf",
         "/system/fonts/CutiveMono.ttf",
         NULL

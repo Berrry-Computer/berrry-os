@@ -23,7 +23,7 @@ fi
 
 adb shell am force-stop com.vibe.os
 if [ "$CLEAN" = 1 ]; then
-    adb shell 'rm -rf /sdcard/vibe/state/*'
+    adb shell 'rm -rf /sdcard/berry-os/vibe/state/*'
     echo "State cleared"
 fi
 

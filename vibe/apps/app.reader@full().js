@@ -84,7 +84,7 @@ function renderLibrary(ctx, env, s, W, H) {
 
     if (books[i].path) {
       ctx.setFont(FONT.small);
-      var pathText = '/sdcard/vibe/' + books[i].path;
+      var pathText = '/sdcard/berry-os/vibe/' + books[i].path;
       ctx.fillText(pathText, PAD + 12, by + 38);
     } else {
       ctx.setFont(FONT.small);

@@ -20,6 +20,7 @@
 #include "net.h"
 #include "radio.h"
 #include "intent.h"
+#include "paths.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -27,9 +28,6 @@
 
 static volatile sig_atomic_t g_dump_requested = 0;
 static void sigusr1_handler(int sig) { (void)sig; g_dump_requested = 1; }
-
-#define BOOT_SPEC_PATH "/sdcard/vibe/boot"
-#define APPS_DIR "/sdcard/vibe/apps/"
 #define MAX_BOOT_WIDGETS 16
 
 typedef struct {
@@ -329,17 +327,17 @@ void android_main(struct android_app* app) {
         /* Flush dirty widget state to disk (debounced) */
         jsc_flush_state(v->jsc);
 
-        /* Terminal dump: triggered by touching /sdcard/vibe/term_dump_req */
+        /* Terminal dump: triggered by touching term_dump_req */
         {
             static int64_t last_dump_check = 0;
             int64_t now = now_ms();
             if (now - last_dump_check > 500) {
                 last_dump_check = now;
-                if (access("/sdcard/vibe/term_dump_req", F_OK) == 0) {
-                    unlink("/sdcard/vibe/term_dump_req");
+                if (access(VIBE_ROOT "/term_dump_req", F_OK) == 0) {
+                    unlink(VIBE_ROOT "/term_dump_req");
                     for (int t = 0; t < MAX_TERMINALS; t++) {
                         Terminal* term = jsc_terminal_get_id(v->jsc, t);
-                        if (term) { terminal_dump(term, "/sdcard/vibe/term_dump.txt"); break; }
+                        if (term) { terminal_dump(term, VIBE_ROOT "/term_dump.txt"); break; }
                     }
                 }
             }

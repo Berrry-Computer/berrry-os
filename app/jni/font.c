@@ -1,6 +1,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "font.h"
+#include "paths.h"
 #include "renderer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,7 +53,7 @@ int font_init(FontRenderer* fr, const char* font_path) {
     if (!fr->info) return -1;
 
     const char* paths[] = {
-        "/sdcard/vibe/fonts/default.ttf",
+        FONTS_DIR "default.ttf",
         "/system/fonts/DroidSansMono.ttf",
         "/system/fonts/DroidSans.ttf",
         "/system/fonts/Roboto-Regular.ttf",

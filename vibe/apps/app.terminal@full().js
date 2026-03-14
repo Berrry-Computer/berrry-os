@@ -44,7 +44,7 @@ function findUrls(screen) {
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
-var BOOTSTRAP_SD = '/sdcard/vibe/bootstrap-aarch64.tar.gz';
+var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = 18;
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
@@ -142,7 +142,7 @@ function drawSetupScreen(ctx, env) {
     drawButton(ctx, env, '1. Install from SD card', PAD, y, bw, 50, 'btn_sd');
     y += 58;
     ctx.setFont(FONT.small);
-    centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/vibe/', y, W);
+    centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/berry-os/vibe/', y, W);
     y += 40;
 
     drawButton(ctx, env, '2. Use basic shell (sh)', PAD, y, bw, 50, 'btn_sh');
@@ -179,7 +179,7 @@ function drawExtractingScreen(ctx, env) {
         var VIBE_FILES = '/data/data/com.vibe.os/files';
         var cmds = [
             'echo "=== Extracting bootstrap ==="',
-            'if [ ! -f ' + BOOTSTRAP_SD + ' ]; then echo "ERROR: ' + BOOTSTRAP_SD + ' not found"; echo "Run: adb push build/bootstrap-aarch64.tar.gz /sdcard/vibe/"; exit 1; fi',
+            'if [ ! -f ' + BOOTSTRAP_SD + ' ]; then echo "ERROR: ' + BOOTSTRAP_SD + ' not found"; echo "Run: adb push build/bootstrap-aarch64.tar.gz /sdcard/berry-os/vibe/"; exit 1; fi',
             'mkdir -p ' + VIBE_PREFIX,
             'cd ' + VIBE_PREFIX,
             'tar xzf ' + BOOTSTRAP_SD + ' 2>&1',

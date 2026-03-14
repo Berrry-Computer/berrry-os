@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,7 +109,7 @@ int widget_parse_spec(const char* spec, WidgetSpec* out) {
 
 char* widget_load_js(const char* spec) {
     char path[512];
-    snprintf(path, sizeof(path), "/sdcard/vibe/apps/%s.js", spec);
+    snprintf(path, sizeof(path), APPS_DIR "%s.js", spec);
 
     FILE* f = fopen(path, "r");
     if (!f) {
