@@ -351,18 +351,48 @@ void android_main(struct android_app* app) {
         /* Check hot reload */
         if (hotreload_check(&v->hotreload)) {
             LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
-            for (int i = 0; i < v->boot_spec_count; i++) {
-                WidgetSpec ws;
-                if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-                    jsc_call_destroy(v->jsc, ws.filename);
+            int rc = jsc_reload_widget(v->jsc, v->hotreload.changed_file);
+            if (rc == -2) {
+                /* _stdlib.js changed — full reload required */
+                LOGI("stdlib changed, full reload");
+                /* Save nav stack */
+                char saved_nav[8][256];
+                int saved_depth = 0;
+                const char* nav = jsc_nav_top(v->jsc);
+                /* Copy nav stack from bridge internals isn't exposed,
+                   but we can save current nav target and restore */
+                if (nav) {
+                    strncpy(saved_nav[0], nav, 255);
+                    saved_nav[0][255] = '\0';
+                    saved_depth = 1;
+                }
+                /* Detach terminal so it survives destroy */
+                Terminal* saved_term = jsc_terminal_detach(v->jsc);
+
+                for (int i = 0; i < v->boot_spec_count; i++) {
+                    WidgetSpec ws;
+                    if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+                        jsc_call_destroy(v->jsc, ws.filename);
+                    }
+                }
+                jsc_destroy(v->jsc);
+                v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+                if (v->jsc) {
+                    /* Reattach terminal */
+                    if (saved_term) jsc_terminal_attach(v->jsc, saved_term);
+                    load_and_init_widgets(v);
+                    /* Restore nav stack */
+                    if (saved_depth > 0) {
+                        jsc_nav_push(v->jsc, saved_nav[0]);
+                        jsc_nav_clear(v->jsc);
+                    }
+                } else if (saved_term) {
+                    /* Init failed, clean up terminal */
+                    terminal_destroy(saved_term);
+                    free(saved_term);
                 }
             }
-            jsc_destroy(v->jsc);
-            v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
-            if (v->jsc) {
-                load_and_init_widgets(v);
-                v->needs_render = 1;
-            }
+            v->needs_render = 1;
         }
 
         /* Render if needed */

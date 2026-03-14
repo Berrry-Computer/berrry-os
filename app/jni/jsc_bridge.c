@@ -1810,6 +1810,152 @@ static void flush_all_state(JSCBridge* bridge) {
     }
 }
 
+int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
+    if (!bridge || !filename) return -1;
+
+    /* If _stdlib.js changed, we need a full reload — caller handles that */
+    if (strcmp(filename, "_stdlib.js") == 0) return -2;
+
+    int idx = find_widget(bridge, filename);
+    if (idx < 0) {
+        LOGI("Reload: widget %s not loaded, skipping", filename);
+        return 0;
+    }
+
+    WidgetData* wd = &bridge->widgets[idx];
+
+    /* Save rect before we reset the widget data */
+    int rx = wd->rect_x, ry = wd->rect_y, rw = wd->rect_w, rh = wd->rect_h;
+
+    /* Call destroy on old widget */
+    if (wd->inited) {
+        call_widget_func(bridge, idx, "destroy");
+    }
+
+    /* Flush state to disk before reload */
+    if (wd->state_dirty) {
+        state_save(bridge, wd, wd->state);
+        wd->state_dirty = 0;
+    }
+
+    /* Unprotect old JS objects */
+    if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
+    if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
+
+    /* Clear icon cache entry for this widget */
+    for (int i = 0; i < bridge->icon_count; i++) {
+        if (strcmp(bridge->icons[i].spec, filename) == 0) {
+            JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+            /* Swap with last */
+            bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
+            bridge->icon_count--;
+            break;
+        }
+    }
+    /* Also clear .icon.js variant */
+    char icon_spec[256];
+    snprintf(icon_spec, sizeof(icon_spec), "%.*s.icon.js",
+             (int)(strlen(filename) - 3), filename);  /* strip .js, add .icon.js */
+    for (int i = 0; i < bridge->icon_count; i++) {
+        if (strcmp(bridge->icons[i].spec, icon_spec) == 0) {
+            JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+            bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
+            bridge->icon_count--;
+            break;
+        }
+    }
+
+    /* Read new JS source from disk */
+    char* js = widget_load_js(filename);
+    if (!js) {
+        LOGE("Reload: failed to read %s from disk", filename);
+        /* Zero out the slot — widget is gone */
+        memset(wd, 0, sizeof(WidgetData));
+        return -1;
+    }
+
+    /* Transform export default → __widget */
+    size_t src_len = strlen(js);
+    size_t wrap_len = src_len + 256;
+    char* wrapped = (char*)malloc(wrap_len);
+    if (!wrapped) { free(js); return -1; }
+
+    const char* exp = strstr(js, "export default");
+    if (exp) {
+        size_t prefix_len = exp - js;
+        memcpy(wrapped, js, prefix_len);
+        int pos = prefix_len;
+        pos += sprintf(wrapped + pos, "var __widget =");
+        const char* after = exp + strlen("export default");
+        strcpy(wrapped + pos, after);
+        strcat(wrapped, "\n; __widget;");
+    } else {
+        sprintf(wrapped, "%s\n; __widget;", js);
+    }
+    free(js);
+
+    /* Evaluate in existing context */
+    JSStringRef script = JSStringCreateWithUTF8CString(wrapped);
+    JSStringRef source_url = JSStringCreateWithUTF8CString(filename);
+    JSValueRef exception = NULL;
+    JSValueRef result = JSEvaluateScript(bridge->ctx, script, NULL, source_url, 1, &exception);
+    JSStringRelease(script);
+    JSStringRelease(source_url);
+    free(wrapped);
+
+    if (exception) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exception);
+        LOGE("Reload JS error for %s: %s", filename, err);
+        free(err);
+        memset(wd, 0, sizeof(WidgetData));
+        return -1;
+    }
+
+    if (!result || !JSValueIsObject(bridge->ctx, result)) {
+        LOGE("Reload: %s did not return an object", filename);
+        memset(wd, 0, sizeof(WidgetData));
+        return -1;
+    }
+
+    /* Set up widget data in-place (reuse same slot) */
+    JSObjectRef widget_obj = JSValueToObject(bridge->ctx, result, NULL);
+    JSValueProtect(bridge->ctx, widget_obj);
+
+    memset(wd, 0, sizeof(WidgetData));
+    strncpy(wd->id, filename, 255);
+    wd->widget_obj = widget_obj;
+    wd->rect_x = rx; wd->rect_y = ry; wd->rect_w = rw; wd->rect_h = rh;
+
+    /* Load persisted state from disk */
+    JSValueRef loaded_state = state_load(bridge, filename);
+    if (loaded_state && !JSValueIsNull(bridge->ctx, loaded_state) &&
+        !JSValueIsUndefined(bridge->ctx, loaded_state)) {
+        wd->state = loaded_state;
+    } else {
+        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
+    }
+    JSValueProtect(bridge->ctx, wd->state);
+
+    /* Call init */
+    call_widget_func(bridge, idx, "init");
+    wd->inited = 1;
+
+    LOGI("Surgically reloaded widget: %s (index %d)", filename, idx);
+    return 1;
+}
+
+Terminal* jsc_terminal_detach(JSCBridge* bridge) {
+    if (!bridge) return NULL;
+    Terminal* t = bridge->terminal;
+    bridge->terminal = NULL;
+    return t;
+}
+
+void jsc_terminal_attach(JSCBridge* bridge, Terminal* term) {
+    if (!bridge) return;
+    bridge->terminal = term;
+}
+
 void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;

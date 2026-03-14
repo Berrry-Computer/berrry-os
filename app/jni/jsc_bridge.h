@@ -26,5 +26,8 @@ int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, re
 Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns terminal pointer or NULL */
 int jsc_terminal_fd(JSCBridge* bridge);   /* returns PTY master fd or -1 */
 int jsc_terminal_read(JSCBridge* bridge); /* read pending PTY data, returns bytes read */
+int jsc_reload_widget(JSCBridge* bridge, const char* filename); /* surgical hot reload of one widget */
+Terminal* jsc_terminal_detach(JSCBridge* bridge);  /* detach terminal (caller owns it) */
+void jsc_terminal_attach(JSCBridge* bridge, Terminal* term); /* attach terminal */
 
 #endif
