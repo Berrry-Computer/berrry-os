@@ -2,9 +2,9 @@
 // Large scrolling map, tech tree, 10 unit types, city improvements
 
 // ── Map constants ──
-var MCOLS = 40, MROWS = 30, CELL = 28;
-var VIEW_COLS = 20, VIEW_ROWS = 14;
-var MAP_X = 4, MAP_Y = 56;
+var MCOLS = 40, MROWS = 30, CELL = 40;
+var VIEW_COLS = 14, VIEW_ROWS = 11;
+var MAP_X = 4, MAP_Y = 114;
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
 
@@ -673,8 +673,7 @@ function drawCell(ctx, r, c, s, sx, sy) {
   var idx = r*MCOLS+c;
   var fog = s.fog[idx];
   if (fog===0) {
-    ctx.setColor('#888888');
-    ctx.fillRect(sx, sy, CELL, CELL);
+    // unexplored = blank white on e-ink
     return;
   }
   var terr = s.map[idx];
@@ -689,36 +688,38 @@ function drawCell(ctx, r, c, s, sx, sy) {
   }
   ctx.fillRect(sx, sy, CELL, CELL);
 
-  // terrain details
+  // terrain details — offset to center 28px icons in CELL
+  var ox = Math.floor((CELL-28)/2);
+  var oy = Math.floor((CELL-28)/2);
   ctx.setColor(dim?'#AAAAAA':'#000000');
   if (terr===T_OCEAN||terr===T_COAST) {
     ctx.setColor(dim?'#999999':'#777777');
-    ctx.drawLine(sx+3, sy+14, sx+10, sy+10);
-    ctx.drawLine(sx+10, sy+10, sx+18, sy+14);
-    if (terr===T_OCEAN) { ctx.drawLine(sx+6, sy+20, sx+14, sy+16); ctx.drawLine(sx+14,sy+16,sx+22,sy+20); }
+    ctx.drawLine(sx+ox+3, sy+oy+14, sx+ox+10, sy+oy+10);
+    ctx.drawLine(sx+ox+10, sy+oy+10, sx+ox+18, sy+oy+14);
+    if (terr===T_OCEAN) { ctx.drawLine(sx+ox+6, sy+oy+20, sx+ox+14, sy+oy+16); ctx.drawLine(sx+ox+14,sy+oy+16,sx+ox+22,sy+oy+20); }
   } else if (terr===T_FOREST) {
-    ctx.fillCircle(sx+14, sy+10, 5);
-    ctx.fillRect(sx+12, sy+15, 4, 7);
+    ctx.fillCircle(sx+ox+14, sy+oy+10, 6);
+    ctx.fillRect(sx+ox+12, sy+oy+16, 4, 8);
   } else if (terr===T_HILLS) {
-    ctx.drawLine(sx+3,sy+20,sx+12,sy+8);
-    ctx.drawLine(sx+12,sy+8,sx+21,sy+20);
+    ctx.drawLine(sx+ox+3,sy+oy+20,sx+ox+12,sy+oy+8);
+    ctx.drawLine(sx+ox+12,sy+oy+8,sx+ox+21,sy+oy+20);
   } else if (terr===T_MOUNTAIN) {
-    ctx.drawLine(sx+6,sy+22,sx+14,sy+4);
-    ctx.drawLine(sx+14,sy+4,sx+22,sy+22);
-    ctx.drawLine(sx+6,sy+22,sx+22,sy+22);
+    ctx.drawLine(sx+ox+6,sy+oy+22,sx+ox+14,sy+oy+4);
+    ctx.drawLine(sx+ox+14,sy+oy+4,sx+ox+22,sy+oy+22);
+    ctx.drawLine(sx+ox+6,sy+oy+22,sx+ox+22,sy+oy+22);
   } else if (terr===T_DESERT) {
     ctx.setColor(dim?'#CCCCCC':'#AAAAAA');
-    ctx.fillCircle(sx+8,sy+18,2);
-    ctx.fillCircle(sx+18,sy+14,2);
+    ctx.fillCircle(sx+ox+8,sy+oy+18,3);
+    ctx.fillCircle(sx+ox+18,sy+oy+14,3);
   } else if (terr===T_SWAMP) {
     ctx.setColor(dim?'#BBBBBB':'#888888');
-    ctx.drawLine(sx+6,sy+18,sx+6,sy+10);
-    ctx.drawLine(sx+14,sy+20,sx+14,sy+12);
-    ctx.drawLine(sx+20,sy+18,sx+20,sy+8);
+    ctx.drawLine(sx+ox+6,sy+oy+18,sx+ox+6,sy+oy+10);
+    ctx.drawLine(sx+ox+14,sy+oy+20,sx+ox+14,sy+oy+12);
+    ctx.drawLine(sx+ox+20,sy+oy+18,sx+ox+20,sy+oy+8);
   } else if (terr===T_GRASS) {
     ctx.setColor(dim?'#CCCCCC':'#AAAAAA');
-    ctx.drawLine(sx+8,sy+20,sx+10,sy+14);
-    ctx.drawLine(sx+18,sy+22,sx+20,sy+16);
+    ctx.drawLine(sx+ox+8,sy+oy+20,sx+ox+10,sy+oy+14);
+    ctx.drawLine(sx+ox+18,sy+oy+22,sx+ox+20,sy+oy+16);
   }
 
   ctx.setColor('#DDDDDD');
@@ -739,8 +740,8 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   } else {
     ctx.setColor('#000000');
   }
-  ctx.setFont(12,'mono');
-  ctx.fillText(UNITS[u.type].ch, sx+8, sy+18);
+  ctx.setFont(16,'mono');
+  ctx.fillText(UNITS[u.type].ch, sx+Math.floor(CELL/2)-6, sy+Math.floor(CELL/2)+5);
 
   // hp bar
   var maxHp = UNITS[u.type].hp;
@@ -759,15 +760,15 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   if (s.fog[city.r*MCOLS+city.c]<1) return;
   var dim = s.fog[city.r*MCOLS+city.c]===1;
   ctx.setColor(dim?'#AAAAAA':(city.owner===0?'#000000':'#444444'));
-  ctx.fillRect(sx+2,sy+2,CELL-4,CELL-4);
+  ctx.fillRect(sx+3,sy+3,CELL-6,CELL-6);
   ctx.setColor('#FFFFFF');
-  ctx.setFont(11,'mono');
-  ctx.fillText(''+city.pop, sx+9, sy+17);
-  // name
+  ctx.setFont(14,'mono');
+  ctx.fillText(''+city.pop, sx+Math.floor(CELL/2)-4, sy+Math.floor(CELL/2)+5);
+  // name below cell
   ctx.setColor(dim?'#AAAAAA':'#000000');
-  ctx.setFont(9);
+  ctx.setFont(11);
   var nm = ctx.measureText(city.name);
-  ctx.fillText(city.name, sx+(CELL-nm.width)/2, sy+CELL+8);
+  ctx.fillText(city.name, sx+(CELL-nm.width)/2, sy+CELL+10);
 }
 
 function drawCursor(ctx, s) {
@@ -775,7 +776,7 @@ function drawCursor(ctx, s) {
   var sy = MAP_Y + (s.cursorR - s.viewR)*CELL;
   if (sx<MAP_X||sy<MAP_Y||sx>=MAP_X+MAP_PX_W||sy>=MAP_Y+MAP_PX_H) return;
   ctx.setColor('#000000');
-  var L=7;
+  var L=10;
   ctx.fillRect(sx,sy,L,2); ctx.fillRect(sx,sy,2,L);
   ctx.fillRect(sx+CELL-L,sy,L,2); ctx.fillRect(sx+CELL-2,sy,2,L);
   ctx.fillRect(sx,sy+CELL-2,L,2); ctx.fillRect(sx,sy+CELL-L,2,L);
@@ -786,76 +787,74 @@ function drawCursor(ctx, s) {
 function drawTechScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  ctx.setFont(FONT.title);
-  ctx.fillText('TECHNOLOGY', PAD, 28);
-  ctx.setFont(FONT.small);
-  rightText(ctx, 'Sci/turn: ' + s.science[0], 28, W);
-  ctx.fillRect(0, 38, W, 2);
+  var y = drawHeader(ctx, env, 'TECHNOLOGY');
 
-  // current research
-  var y = 48;
+  // Back to map (don't use handleBack — it calls env.back())
+  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'q') {
+    s.screen = 'map';
+    return;
+  }
+
+  // Current research status
   ctx.setFont(FONT.body);
   if (s.researching[0] >= 0) {
     var rt = TECHS[s.researching[0]];
     ctx.fillText('Researching: ' + rt.name + ' (' + s.resProgress[0] + '/' + rt.cost + ')', PAD, y);
   } else {
-    ctx.fillText('Select a technology to research:', PAD, y);
+    ctx.fillText('Select a tech to research:', PAD, y);
   }
   y += 24;
+  ctx.setFont(FONT.small);
+  ctx.fillText('Science/turn: ' + s.science[0], PAD, y);
+  y += 24;
 
-  // list techs
-  var rowH = 40;
-  var visible = Math.floor((H - y - 40) / rowH);
-  var scroll = s.techScroll || 0;
+  // Tech list with proper touch-sized rows
+  var rowH = 64;
+  scrollList(ctx, env, {
+    items: TECHS.length,
+    y: y,
+    h: H - y,
+    rowH: rowH,
+    stateKey: 'techScroll',
+    renderItem: function(i, x, iy, w) {
+      var tech = TECHS[i];
+      var owned = s.techs[0][i];
+      var available = !owned && hasTech(s, 0, tech.prereq);
+      var isRes = s.researching[0] === i;
 
-  for (var i = 0; i < TECHS.length && i - scroll < visible; i++) {
-    if (i < scroll) continue;
-    var ty = y + (i - scroll) * rowH;
-    var tech = TECHS[i];
-    var owned = s.techs[0][i];
-    var available = !owned && hasTech(s, 0, tech.prereq);
-    var isRes = s.researching[0] === i;
+      if (isRes) {
+        ctx.setColor('#000000');
+        ctx.fillRect(x, iy + 2, w, rowH - 4);
+        ctx.setColor('#FFFFFF');
+      } else if (owned) {
+        ctx.setColor('#CCCCCC');
+        ctx.fillRect(x, iy + 2, w, rowH - 4);
+        ctx.setColor('#000000');
+      } else {
+        ctx.setColor('#000000');
+      }
 
-    if (isRes) {
-      ctx.setColor('#000000');
-      ctx.fillRect(PAD, ty - 2, W - PAD*2, rowH - 4);
-      ctx.setColor('#FFFFFF');
-    } else if (owned) {
-      ctx.setColor('#CCCCCC');
-      ctx.fillRect(PAD, ty - 2, W - PAD*2, rowH - 4);
-      ctx.setColor('#000000');
-    } else {
-      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      ctx.fillText('[' + ERA_NAMES[tech.era] + '] ' + tech.name, x + 8, iy + 18);
+      ctx.setFont(FONT.small);
+      var status = owned ? 'DONE' : (available ? 'Cost: ' + tech.cost : 'Needs: ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?'));
+      ctx.fillText(status + '  Unlocks: ' + tech.unlocks, x + 8, iy + 40);
+
+      if (isRes || owned) ctx.setColor('#000000');
+      ctx.fillRect(x, iy + rowH - 1, w, 1);
+
+      if (available && !isRes) {
+        env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + i);
+      }
     }
+  });
 
-    ctx.setFont(FONT.body);
-    var eraTag = '[' + ERA_NAMES[tech.era] + '] ';
-    ctx.fillText(eraTag + tech.name, PAD + 4, ty + 16);
-    ctx.setFont(FONT.small);
-    var status = owned ? 'DONE' : (available ? 'Cost:' + tech.cost : 'Needs:' + (tech.prereq>=0?TECHS[tech.prereq].name:'?'));
-    ctx.fillText(status + '  Unlocks: ' + tech.unlocks, PAD + 4, ty + 32);
-
-    if (available && !isRes) {
-      env.hitZone(PAD, ty - 2, W - PAD*2, rowH - 4, 'tech:' + i);
-    }
-  }
-
-  // scroll
-  if (env.input.key === 'ArrowDown') s.techScroll = Math.min(TECHS.length - visible, (s.techScroll||0) + 1);
-  if (env.input.key === 'ArrowUp') s.techScroll = Math.max(0, (s.techScroll||0) - 1);
-
-  // handle tech selection
+  // Handle tech selection
   if (env.input.hit && env.input.hit.startsWith('tech:')) {
     var ti = parseInt(env.input.hit.slice(5));
     s.researching[0] = ti;
     s.resProgress[0] = 0;
     s.msg = 'Researching ' + TECHS[ti].name;
-    s.screen = 'map';
-  }
-
-  // back button
-  drawButton(ctx, env, 'Back', PAD, H - 40, 80, 32, 'back_tech');
-  if (env.input.hit === 'back_tech' || env.input.key === 'Escape' || env.input.key === 'q') {
     s.screen = 'map';
   }
 }
@@ -873,87 +872,101 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  ctx.setFont(FONT.title);
-  ctx.fillText(city.name, PAD, 28);
-  ctx.setFont(FONT.small);
-  rightText(ctx, 'Pop ' + city.pop, 28, W);
-  ctx.fillRect(0, 38, W, 2);
+  var y = drawHeader(ctx, env, city.name);
 
-  var y = 50;
-  ctx.setFont(FONT.body);
-
-  // yields
-  var food=0,prod=0,gold=0;
-  for (var dr=-1;dr<=1;dr++) for (var dc=-1;dc<=1;dc++) {
-    var nr=city.r+dr,nc=city.c+dc;
-    if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
-    var t=s.map[nr*MCOLS+nc];
-    food+=TERR_FOOD[t]; prod+=TERR_PROD[t]; gold+=TERR_GOLD[t];
+  // Back to map
+  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'q') {
+    s.screen = 'map';
+    return;
   }
-  ctx.fillText('Food:'+food+' Prod:'+prod+' Gold:'+gold, PAD, y);
-  y += 22;
-  var growReq = CITY_GROW_FOOD * city.pop;
-  ctx.setFont(FONT.small);
-  ctx.fillText('Growth: '+city.food+'/'+growReq+'  Gold: '+s.gold[0], PAD, y);
-  y += 20;
 
-  // improvements
+  // City navigation (prev/next)
+  if (myCities.length > 1) {
+    var navW = Math.floor((W - PAD * 2 - GAP) / 2);
+    drawButton(ctx, env, '< Prev', PAD, y, navW, 48, 'cprev');
+    drawButton(ctx, env, 'Next >', PAD + navW + GAP, y, navW, 48, 'cnext');
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    centerText(ctx, (s.cityIdx + 1) + ' / ' + myCities.length, y + 52, W);
+    y += 68;
+  }
+
+  // Population & yields
+  ctx.setFont(FONT.body);
+  ctx.fillText('Pop: ' + city.pop, PAD, y);
+  y += 24;
+
+  var food = 0, prod = 0, gold = 0;
+  for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++) {
+    var nr = city.r + dr, nc = city.c + dc;
+    if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) continue;
+    var t = s.map[nr * MCOLS + nc];
+    food += TERR_FOOD[t]; prod += TERR_PROD[t]; gold += TERR_GOLD[t];
+  }
+  ctx.fillText('Food: ' + food + '  Prod: ' + prod + '  Gold: ' + gold, PAD, y);
+  y += 22;
+  ctx.setFont(FONT.small);
+  var growReq = CITY_GROW_FOOD * city.pop;
+  ctx.fillText('Growth: ' + city.food + '/' + growReq + '  Treasury: ' + s.gold[0], PAD, y);
+  y += 24;
+
+  // Improvements
   ctx.setFont(FONT.body);
   ctx.fillText('Improvements:', PAD, y);
-  y += 20;
+  y += 22;
   ctx.setFont(FONT.small);
   if (city.improvements.length === 0) {
-    ctx.fillText('None', PAD+8, y);
-    y += 18;
+    ctx.fillText('None', PAD + 8, y);
+    y += 20;
   } else {
     for (var i = 0; i < city.improvements.length; i++) {
-      ctx.fillText(IMPR[city.improvements[i]].name, PAD+8, y);
-      y += 18;
+      ctx.fillText(IMPR[city.improvements[i]].name, PAD + 8, y);
+      y += 20;
     }
   }
 
-  // producing
+  // Current production
   y += 8;
   ctx.setFont(FONT.body);
-  var prodName = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-  var prodCost = city.prodType==='unit' ? UNITS[city.prodIdx].cost*3 : IMPR[city.prodIdx].cost;
-  ctx.fillText('Building: '+prodName+' ('+city.prodProgress+'/'+prodCost+')', PAD, y);
-  y += 26;
+  var prodName = city.prodType === 'unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
+  var prodCost = city.prodType === 'unit' ? UNITS[city.prodIdx].cost * 3 : IMPR[city.prodIdx].cost;
+  ctx.fillText('Building: ' + prodName + ' (' + city.prodProgress + '/' + prodCost + ')', PAD, y);
+  y += 28;
 
-  // production options — units
+  // Production options — units (48px tall for touch)
   ctx.setFont(FONT.small);
-  ctx.fillText('Units:', PAD, y);
-  y += 18;
-  var bx = PAD, btnH = 26, btnGap = 4;
+  ctx.fillText('Train unit:', PAD, y);
+  y += 20;
+  var bx = PAD, btnH = 48, btnGap = 6;
   for (var ut = 0; ut < UNITS.length; ut++) {
     if (!canBuild(s, 0, ut)) continue;
-    if (UNITS[ut].sea) continue; // skip ships for now unless coastal
-    var label = UNITS[ut].ch + UNITS[ut].cost;
-    var isSel = city.prodType==='unit' && city.prodIdx===ut;
-    var bw = ctx.measureText(label).width + 16;
+    if (UNITS[ut].sea) continue;
+    var label = UNITS[ut].name.slice(0, 3) + ' ' + UNITS[ut].cost;
+    var isSel = city.prodType === 'unit' && city.prodIdx === ut;
+    var bw = Math.max(72, ctx.measureText(label).width + 20);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
-    drawButton(ctx, env, label, bx, y, bw, btnH, 'pu:'+ut, {filled: isSel});
+    drawButton(ctx, env, label, bx, y, bw, btnH, 'pu:' + ut, {filled: isSel});
     bx += bw + btnGap;
   }
-  y += btnH + 10;
+  y += btnH + 12;
 
-  // improvements to build
+  // Improvements to build
   ctx.setFont(FONT.small);
-  ctx.fillText('Buildings:', PAD, y);
-  y += 18;
+  ctx.fillText('Build:', PAD, y);
+  y += 20;
   bx = PAD;
   for (var im = 0; im < IMPR.length; im++) {
     if (!hasTech(s, 0, IMPR[im].tech)) continue;
-    if (city.improvements.indexOf(im) >= 0) continue; // already built
-    var label = IMPR[im].name.slice(0,4) + IMPR[im].cost;
-    var isSel = city.prodType==='impr' && city.prodIdx===im;
-    var bw = ctx.measureText(label).width + 16;
+    if (city.improvements.indexOf(im) >= 0) continue;
+    var label = IMPR[im].name.slice(0, 5) + ' ' + IMPR[im].cost;
+    var isSel = city.prodType === 'impr' && city.prodIdx === im;
+    var bw = Math.max(72, ctx.measureText(label).width + 20);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
-    drawButton(ctx, env, label, bx, y, bw, btnH, 'pi:'+im, {filled: isSel});
+    drawButton(ctx, env, label, bx, y, bw, btnH, 'pi:' + im, {filled: isSel});
     bx += bw + btnGap;
   }
 
-  // handle production changes
+  // Handle production changes
   if (env.input.hit && env.input.hit.startsWith('pu:')) {
     city.prodType = 'unit'; city.prodIdx = parseInt(env.input.hit.slice(3));
     city.prodProgress = 0;
@@ -963,18 +976,9 @@ function drawCityScreen(ctx, env, s, W, H) {
     city.prodProgress = 0;
   }
 
-  // nav between cities
-  y = H - 44;
-  drawButton(ctx, env, 'Prev', PAD, y, 70, 32, 'cprev');
-  drawButton(ctx, env, 'Next', PAD+78, y, 70, 32, 'cnext');
-  drawButton(ctx, env, 'Back', W-PAD-80, y, 80, 32, 'cback');
-
-  ctx.setFont(FONT.small);
-  centerText(ctx, (s.cityIdx+1)+'/'+myCities.length, y+20, W);
-
-  if (env.input.hit==='cprev' || env.input.key==='ArrowLeft') s.cityIdx = (s.cityIdx-1+myCities.length)%myCities.length;
-  if (env.input.hit==='cnext' || env.input.key==='ArrowRight') s.cityIdx = (s.cityIdx+1)%myCities.length;
-  if (env.input.hit==='cback' || env.input.key==='Escape' || env.input.key==='q') s.screen='map';
+  // City nav input
+  if (env.input.hit === 'cprev' || env.input.key === 'ArrowLeft') s.cityIdx = (s.cityIdx - 1 + myCities.length) % myCities.length;
+  if (env.input.hit === 'cnext' || env.input.key === 'ArrowRight') s.cityIdx = (s.cityIdx + 1) % myCities.length;
 }
 
 // ── Main ──
@@ -993,36 +997,31 @@ export default {
     if (s.screen === 'tech') { drawTechScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'city') { drawCityScreen(ctx, env, s, W, H); return; }
 
-    if (handleBack(env)) return;
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // ── Header ──
-    ctx.setFont(FONT.title);
-    ctx.fillText('PAPERCIV', PAD, 24);
+    // ── Header with back button ──
+    var hdrY = drawHeader(ctx, env, 'PAPERCIV');
+    if (handleBack(env)) return;
+
     ctx.setFont(FONT.small);
     var p0c=0,p0u=0;
     for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
-    // status line
+    // status + buttons row
+    var tbx = PAD;
+    drawButton(ctx, env, 'Tech(T)', tbx, hdrY, 80, 48, 'btn_tech');
+    tbx += 86;
+    drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, 48, 'btn_city');
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
     if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,6);
-    rightText(ctx, stLine, 24, W);
+    rightText(ctx, stLine, hdrY+20, W);
 
-    // minimap-style position indicator
-    ctx.setFont(10);
-    ctx.fillText('['+s.cursorC+','+s.cursorR+']', PAD, 42);
-
-    // top buttons
-    var tbx = 100;
-    drawButton(ctx, env, 'Tech(T)', tbx, 30, 70, 22, 'btn_tech');
-    tbx += 76;
-    drawButton(ctx, env, 'City(C)', tbx, 30, 70, 22, 'btn_city');
-    tbx += 76;
-
-    ctx.fillRect(0, MAP_Y-4, W, 2);
+    ctx.setColor('#000000');
+    ctx.fillRect(0, MAP_Y-2, W, 2);
 
     // ── Map with clipping ──
     ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);
@@ -1055,47 +1054,16 @@ export default {
     drawCursor(ctx, s);
     ctx.unclip();
 
-    // ── Minimap (right side) ──
-    var mmX = MAP_X + MAP_PX_W + 4, mmY = MAP_Y;
-    var mmW = W - mmX - 4, mmH = Math.floor(mmW * MROWS / MCOLS);
-    if (mmW > 10) {
-      ctx.setColor('#CCCCCC');
-      ctx.fillRect(mmX, mmY, mmW, mmH);
-      // draw land blobs
-      var sx = mmW / MCOLS, sy = mmH / MROWS;
-      for (var r=0;r<MROWS;r++) {
-        for (var c=0;c<MCOLS;c++) {
-          if (s.fog[r*MCOLS+c]===0) continue;
-          var t = s.map[r*MCOLS+c];
-          if (t >= T_PLAINS) {
-            ctx.setColor('#888888');
-            ctx.fillRect(mmX+Math.floor(c*sx), mmY+Math.floor(r*sy), Math.max(1,Math.ceil(sx)), Math.max(1,Math.ceil(sy)));
-          }
-        }
-      }
-      // cities on minimap
-      for (var i=0;i<s.cities.length;i++) {
-        var c=s.cities[i];
-        if (s.fog[c.r*MCOLS+c.c]<1) continue;
-        ctx.setColor(c.owner===0?'#000000':'#555555');
-        ctx.fillRect(mmX+Math.floor(c.c*sx), mmY+Math.floor(c.r*sy), Math.max(2,Math.ceil(sx)), Math.max(2,Math.ceil(sy)));
-      }
-      // viewport rect
-      ctx.setColor('#000000');
-      ctx.strokeRect(mmX+Math.floor(s.viewC*sx), mmY+Math.floor(s.viewR*sy),
-        Math.ceil(VIEW_COLS*sx), Math.ceil(VIEW_ROWS*sy));
-    }
-
     // ── Bottom Panel ──
     ctx.fillRect(0, BTM_Y, W, 2);
-    var by = BTM_Y + 4;
+    var by = BTM_Y + 6;
 
     if (s.phase==='won'||s.phase==='lost') {
       ctx.setFont(FONT.heading);
-      centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', by+28, W);
+      centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', by+20, W);
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Turn '+s.turn, by+52, W);
-      drawButton(ctx, env, 'New Game', W/2-60, by+64, 120, 32, 'newgame');
+      centerText(ctx, 'Turn '+s.turn, by+48, W);
+      drawButton(ctx, env, 'New Game', W/2-60, by+72, 120, 48, 'newgame');
       if (env.input.hit==='newgame'||env.input.key==='n') newGame(env);
       return;
     }
@@ -1108,7 +1076,7 @@ export default {
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       ctx.setFont(FONT.small);
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        ctx.fillText(TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+'def':''), PAD, by+30);
+        ctx.fillText(TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+'def':''), PAD, by+32);
       }
     } else {
       ctx.setFont(FONT.small);
@@ -1122,27 +1090,27 @@ export default {
     // message
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    centerText(ctx, s.msg, by+46, W);
+    centerText(ctx, s.msg, by+52, W);
 
-    // action buttons
-    var btnY = by+56, btnW=60, btnH=28, btnGap=4;
+    // action buttons — properly sized for touch (48px min)
+    var btnY = by+70, btnH=48, btnGap=6;
     var bx = PAD;
 
     if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
-      drawButton(ctx,env,'Bld(B)',bx,btnY,btnW+6,btnH,'build'); bx+=btnW+10+btnGap;
+      drawButton(ctx,env,'Bld(B)',bx,btnY,86,btnH,'build'); bx+=86+btnGap;
     }
     if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
-      drawButton(ctx,env,'Shot(R)',bx,btnY,btnW+10,btnH,'shoot'); bx+=btnW+14+btnGap;
+      drawButton(ctx,env,'Shot(R)',bx,btnY,90,btnH,'shoot'); bx+=90+btnGap;
     }
-    drawButton(ctx,env,'Nxt(N)',bx,btnY,btnW+4,btnH,'next'); bx+=btnW+8+btnGap;
-    drawButton(ctx,env,'Wait(F)',bx,btnY,btnW+8,btnH,'wait'); bx+=btnW+12+btnGap;
-    drawButton(ctx,env,'End(E)',bx,btnY,btnW+4,btnH,'endturn');
+    drawButton(ctx,env,'Nxt(N)',bx,btnY,84,btnH,'next'); bx+=84+btnGap;
+    drawButton(ctx,env,'Wait(F)',bx,btnY,86,btnH,'wait'); bx+=86+btnGap;
+    drawButton(ctx,env,'End(E)',bx,btnY,84,btnH,'endturn');
 
     // city quick-panel if cursor on own city
     var cci = cityAt(s, s.cursorR, s.cursorC);
     if (cci >= 0 && s.cities[cci].owner === 0) {
       var city = s.cities[cci];
-      var cpY = btnY + btnH + 6;
+      var cpY = btnY + btnH + 8;
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
