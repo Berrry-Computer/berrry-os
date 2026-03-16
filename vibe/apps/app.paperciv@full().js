@@ -1421,6 +1421,82 @@ function drawCityScreen(ctx, env, s, W, H) {
   if (env.input.hit === 'cnext' || env.input.key === 'ArrowRight') s.cityIdx = (s.cityIdx + 1) % myCities.length;
 }
 
+// ── Help screen ──
+function drawHelpScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'HOW TO PLAY');
+
+  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'i' || env.input.key === 'q') {
+    s.screen = 'map';
+    return;
+  }
+
+  var helpLines = [
+    {h: true, t: 'CONTROLS'},
+    {t: 'W/A/S/D or Arrows — move selected unit'},
+    {t: 'Tap adjacent cell — move unit there'},
+    {t: 'Enter/Space — select unit under cursor'},
+    {t: 'N — cycle to next unit'},
+    {t: 'F — skip unit (wait)'},
+    {t: 'E — end turn'},
+    {t: 'B — build city (Settler only)'},
+    {t: 'R — ranged attack (Archer/Catapult)'},
+    {t: 'T — tech tree    C — city screen'},
+    {t: 'G — new game     I — this help'},
+    {t: 'Swipe — scroll map'},
+    {t: ''},
+    {h: true, t: 'GAMEPLAY'},
+    {t: 'Found cities with Settlers (B key).'},
+    {t: 'Cities produce units and buildings.'},
+    {t: 'Research techs to unlock new units.'},
+    {t: 'Move units into enemies to attack.'},
+    {t: 'Capture all enemy cities to win!'},
+    {t: ''},
+    {h: true, t: 'UNITS'},
+    {t: 'Warrior — basic melee fighter'},
+    {t: 'Settler — founds new cities'},
+    {t: 'Archer — ranged attack (2 tiles)'},
+    {t: 'Spearman — strong defense'},
+    {t: 'Swordsman — heavy melee'},
+    {t: 'Horseman — fast (3 moves)'},
+    {t: 'Knight — armored cavalry'},
+    {t: 'Catapult — siege (range 3)'},
+    {t: 'Crossbow — improved ranged'},
+    {t: 'Musketeer — powerful infantry'},
+    {t: 'Cannon — heavy siege (range 4)'},
+    {t: ''},
+    {h: true, t: 'TERRAIN'},
+    {t: 'Plains/Grass — easy to cross'},
+    {t: 'Forest — slow, +1 defense'},
+    {t: 'Hills — slow, +2 defense'},
+    {t: 'Mountain/Ocean — impassable'},
+    {t: 'Desert — fast, no food'},
+    {t: 'Swamp — very slow, -1 defense'},
+  ];
+
+  scrollList(ctx, env, {
+    items: helpLines.length,
+    y: y,
+    h: H - y,
+    rowH: 32,
+    stateKey: 'helpScroll',
+    renderItem: function(i, x, iy, w) {
+      var line = helpLines[i];
+      if (line.h) {
+        ctx.setFont(FONT.body);
+        ctx.setColor('#000000');
+        ctx.fillText(line.t, x + 8, iy + 6);
+        ctx.fillRect(x, iy + 28, w, 2);
+      } else if (line.t) {
+        ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
+        ctx.fillText(line.t, x + 12, iy + 6);
+      }
+    }
+  });
+}
+
 // ── Main ──
 export default {
   name: 'app.paperciv',
@@ -1436,6 +1512,7 @@ export default {
 
     if (s.screen === 'tech') { drawTechScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'city') { drawCityScreen(ctx, env, s, W, H); return; }
+    if (s.screen === 'help') { drawHelpScreen(ctx, env, s, W, H); return; }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -1455,7 +1532,9 @@ export default {
     tbx += 86;
     drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, 48, 'btn_city');
     tbx += 86;
-    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 80, 48, 'btn_new', {filled: s.confirmNew});
+    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 72, 48, 'btn_new', {filled: s.confirmNew});
+    tbx += 78;
+    drawButton(ctx, env, '?(I)', tbx, hdrY, 56, 48, 'btn_help');
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
@@ -1699,6 +1778,7 @@ export default {
     if (env.input.hit==='endturn'||key==='e') endTurn(s);
     if (env.input.hit==='btn_tech'||key==='t') { s.screen='tech'; s.confirmNew=false; }
     if (env.input.hit==='btn_city'||key==='c') { s.screen='city'; s.confirmNew=false; }
+    if (env.input.hit==='btn_help'||key==='i') { s.screen='help'; s.helpScroll=0; s.confirmNew=false; }
     // New game with confirmation
     if (env.input.hit==='btn_new'||key==='g') {
       if (s.confirmNew) { newGame(env); }
@@ -1711,3 +1791,4 @@ export default {
 
   destroy(env) { env.cancelTimers(); }
 };
+

@@ -1861,6 +1861,33 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         return 0;
     }
 
+    /* Check if this widget is currently being rendered (on nav stack or boot) */
+    int is_active = 0;
+    if (bridge->nav_depth > 0) {
+        /* Check if it's the top of nav stack */
+        const char* top = bridge->nav_stack[bridge->nav_depth - 1];
+        /* Compare: nav stack has spec without .js, filename has .js */
+        size_t flen = strlen(filename);
+        if (flen > 3 && strcmp(filename + flen - 3, ".js") == 0) {
+            if (strncmp(top, filename, flen - 3) == 0 && top[flen - 3] == '\0')
+                is_active = 1;
+        }
+        if (strcmp(top, filename) == 0) is_active = 1;
+    }
+    /* If not active, evict so next navigate re-reads from disk */
+    if (!is_active) {
+        LOGI("Reload: evicting inactive widget %s", filename);
+        WidgetData* wd = &bridge->widgets[idx];
+        if (wd->state_dirty) {
+            state_save(bridge, wd, wd->state);
+            wd->state_dirty = 0;
+        }
+        if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
+        if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
+        memset(wd, 0, sizeof(WidgetData));
+        return 0;
+    }
+
     WidgetData* wd = &bridge->widgets[idx];
 
     /* Save rect before we reset the widget data */
