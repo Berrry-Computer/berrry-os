@@ -2,8 +2,8 @@
 // Large scrolling map, tech tree, 10 unit types, city improvements
 
 // ── Map constants ──
-var MCOLS = 40, MROWS = 30, CELL = 40;
-var VIEW_COLS = 14, VIEW_ROWS = 11;
+var MCOLS = 40, MROWS = 30, CELL = 56;
+var VIEW_COLS = 10, VIEW_ROWS = 8;
 var MAP_X = 4, MAP_Y = 114;
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
@@ -216,7 +216,7 @@ function newGame(env) {
   s.viewC = Math.max(0, p0.c - Math.floor(VIEW_COLS/2));
   clampView(s);
 
-  s.msg = 'A new world awaits! Build a city (B).';
+  s.msg = 'WASD moves units. B=build city. N=next unit.';
   s.gold = [10, 10];
   s.science = [0, 0];
 
@@ -669,106 +669,545 @@ function doAI(s) {
 }
 
 // ── Drawing ──
+
+// Thick line helper — draws a 2px wide line for e-ink visibility
+function thickLine(ctx, x1, y1, x2, y2) {
+  ctx.drawLine(x1, y1, x2, y2);
+  ctx.drawLine(x1+1, y1, x2+1, y2);
+}
+
+// Filled triangle helper — uses horizontal line fill
+function fillTri(ctx, x1, y1, x2, y2, x3, y3) {
+  // Sort vertices by y
+  var pts = [{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}];
+  pts.sort(function(a,b){return a.y-b.y;});
+  var a=pts[0], b=pts[1], c=pts[2];
+  var yMin=Math.floor(a.y), yMax=Math.floor(c.y);
+  for (var y=yMin; y<=yMax; y++) {
+    var xL, xR;
+    if (y < b.y) {
+      var t1 = (b.y===a.y)?1:(y-a.y)/(b.y-a.y);
+      var t2 = (c.y===a.y)?1:(y-a.y)/(c.y-a.y);
+      xL = a.x + t1*(b.x-a.x);
+      xR = a.x + t2*(c.x-a.x);
+    } else {
+      var t1 = (c.y===b.y)?1:(y-b.y)/(c.y-b.y);
+      var t2 = (c.y===a.y)?1:(y-a.y)/(c.y-a.y);
+      xL = b.x + t1*(c.x-b.x);
+      xR = a.x + t2*(c.x-a.x);
+    }
+    if (xL > xR) { var tmp=xL; xL=xR; xR=tmp; }
+    ctx.fillRect(Math.floor(xL), y, Math.ceil(xR-xL)+1, 1);
+  }
+}
+
 function drawCell(ctx, r, c, s, sx, sy) {
   var idx = r*MCOLS+c;
   var fog = s.fog[idx];
-  if (fog===0) {
-    // unexplored = blank white on e-ink
-    return;
-  }
+  if (fog===0) return;
   var terr = s.map[idx];
   var dim = fog===1;
 
-  // background
+  // Background fill — gray only for water (decorative)
   switch(terr) {
-    case T_OCEAN:  ctx.setColor(dim?'#BBBBBB':'#AAAAAA'); break;
-    case T_COAST:  ctx.setColor(dim?'#CCCCCC':'#BBBBBB'); break;
-    case T_DESERT: ctx.setColor(dim?'#E8E8E8':'#F0F0F0'); break;
-    default:       ctx.setColor(dim?'#E8E8E8':'#FFFFFF'); break;
+    case T_OCEAN:  ctx.setColor(dim?'#D0D0D0':'#B0B0B0'); break;
+    case T_COAST:  ctx.setColor(dim?'#E0E0E0':'#D0D0D0'); break;
+    default:       ctx.setColor(dim?'#F0F0F0':'#FFFFFF'); break;
   }
   ctx.fillRect(sx, sy, CELL, CELL);
 
-  // terrain details — offset to center 28px icons in CELL
-  var ox = Math.floor((CELL-28)/2);
-  var oy = Math.floor((CELL-28)/2);
-  ctx.setColor(dim?'#AAAAAA':'#000000');
-  if (terr===T_OCEAN||terr===T_COAST) {
-    ctx.setColor(dim?'#999999':'#777777');
-    ctx.drawLine(sx+ox+3, sy+oy+14, sx+ox+10, sy+oy+10);
-    ctx.drawLine(sx+ox+10, sy+oy+10, sx+ox+18, sy+oy+14);
-    if (terr===T_OCEAN) { ctx.drawLine(sx+ox+6, sy+oy+20, sx+ox+14, sy+oy+16); ctx.drawLine(sx+ox+14,sy+oy+16,sx+ox+22,sy+oy+20); }
-  } else if (terr===T_FOREST) {
-    ctx.fillCircle(sx+ox+14, sy+oy+10, 6);
-    ctx.fillRect(sx+ox+12, sy+oy+16, 4, 8);
-  } else if (terr===T_HILLS) {
-    ctx.drawLine(sx+ox+3,sy+oy+20,sx+ox+12,sy+oy+8);
-    ctx.drawLine(sx+ox+12,sy+oy+8,sx+ox+21,sy+oy+20);
-  } else if (terr===T_MOUNTAIN) {
-    ctx.drawLine(sx+ox+6,sy+oy+22,sx+ox+14,sy+oy+4);
-    ctx.drawLine(sx+ox+14,sy+oy+4,sx+ox+22,sy+oy+22);
-    ctx.drawLine(sx+ox+6,sy+oy+22,sx+ox+22,sy+oy+22);
-  } else if (terr===T_DESERT) {
-    ctx.setColor(dim?'#CCCCCC':'#AAAAAA');
-    ctx.fillCircle(sx+ox+8,sy+oy+18,3);
-    ctx.fillCircle(sx+ox+18,sy+oy+14,3);
-  } else if (terr===T_SWAMP) {
-    ctx.setColor(dim?'#BBBBBB':'#888888');
-    ctx.drawLine(sx+ox+6,sy+oy+18,sx+ox+6,sy+oy+10);
-    ctx.drawLine(sx+ox+14,sy+oy+20,sx+ox+14,sy+oy+12);
-    ctx.drawLine(sx+ox+20,sy+oy+18,sx+ox+20,sy+oy+8);
+  // Terrain details — 56px cells with rich detail
+  if (terr===T_OCEAN) {
+    ctx.setColor(dim?'#B0B0B0':'#888888');
+    // Four rows of waves across the cell
+    for (var w=0; w<4; w++) {
+      var wy = sy + 6 + w*13;
+      var wo = ((c+w)&1)*10;
+      thickLine(ctx, sx+wo, wy+5, sx+wo+10, wy);
+      thickLine(ctx, sx+wo+10, wy, sx+wo+20, wy+5);
+      thickLine(ctx, sx+wo+20, wy+5, sx+wo+30, wy);
+      if (wo+30 < CELL) thickLine(ctx, sx+wo+30, wy, sx+wo+40, wy+5);
+    }
+  } else if (terr===T_COAST) {
+    ctx.setColor(dim?'#C0C0C0':'#999999');
+    // Gentle waves in upper half
+    thickLine(ctx, sx+2, sy+16, sx+14, sy+11);
+    thickLine(ctx, sx+14, sy+11, sx+28, sy+16);
+    thickLine(ctx, sx+28, sy+16, sx+42, sy+11);
+    thickLine(ctx, sx+42, sy+11, sx+54, sy+16);
+    // Sand dots along bottom (beach)
+    ctx.setColor(dim?'#D0D0D0':'#AAAAAA');
+    for (var d=0; d<6; d++) {
+      ctx.fillCircle(sx+6+d*8, sy+38+((d%3)*4), 2);
+    }
+  } else if (terr===T_PLAINS) {
+    // Subtle wheat stubble — light gray, decorative
+    ctx.setColor(dim?'#DDDDDD':'#CCCCCC');
+    ctx.fillRect(sx+10, sy+22, 10, 2);
+    ctx.fillRect(sx+30, sy+18, 8, 2);
+    ctx.fillRect(sx+18, sy+34, 12, 2);
+    ctx.fillRect(sx+40, sy+30, 8, 2);
+    ctx.fillRect(sx+8, sy+42, 6, 2);
   } else if (terr===T_GRASS) {
-    ctx.setColor(dim?'#CCCCCC':'#AAAAAA');
-    ctx.drawLine(sx+ox+8,sy+oy+20,sx+ox+10,sy+oy+14);
-    ctx.drawLine(sx+ox+18,sy+oy+22,sx+ox+20,sy+oy+16);
+    ctx.setColor(dim?'#BBBBBB':'#000000');
+    // 4 grass tufts — clear black blades
+    thickLine(ctx, sx+10, sy+48, sx+6, sy+28);
+    thickLine(ctx, sx+10, sy+48, sx+14, sy+30);
+    thickLine(ctx, sx+10, sy+48, sx+10, sy+26);
+    thickLine(ctx, sx+26, sy+50, sx+22, sy+28);
+    thickLine(ctx, sx+26, sy+50, sx+30, sy+30);
+    thickLine(ctx, sx+26, sy+50, sx+26, sy+26);
+    thickLine(ctx, sx+42, sy+46, sx+38, sy+26);
+    thickLine(ctx, sx+42, sy+46, sx+46, sy+28);
+    thickLine(ctx, sx+42, sy+46, sx+42, sy+24);
+    // Small tuft
+    thickLine(ctx, sx+18, sy+40, sx+15, sy+30);
+    thickLine(ctx, sx+18, sy+40, sx+21, sy+32);
+  } else if (terr===T_FOREST) {
+    ctx.setColor(dim?'#BBBBBB':'#000000');
+    // Tree 1 — left, medium
+    fillTri(ctx, sx+14, sy+6, sx+4, sy+30, sx+24, sy+30);
+    ctx.fillRect(sx+12, sy+30, 4, 12);
+    // Tree 2 — center-right, tall
+    fillTri(ctx, sx+36, sy+2, sx+24, sy+30, sx+48, sy+30);
+    ctx.fillRect(sx+34, sy+30, 4, 14);
+    // Tree 3 — small understory
+    fillTri(ctx, sx+24, sy+18, sx+18, sy+34, sx+30, sy+34);
+    ctx.fillRect(sx+23, sy+34, 3, 8);
+    // Ground line
+    ctx.fillRect(sx+2, sy+44, 52, 2);
+  } else if (terr===T_HILLS) {
+    ctx.setColor(dim?'#BBBBBB':'#000000');
+    // Three overlapping hills
+    fillTri(ctx, sx+16, sy+14, sx+2, sy+44, sx+30, sy+44);
+    ctx.setColor(dim?'#D0D0D0':'#FFFFFF');
+    fillTri(ctx, sx+34, sy+10, sx+18, sy+44, sx+50, sy+44);
+    ctx.setColor(dim?'#BBBBBB':'#000000');
+    // Outlines for all hills
+    thickLine(ctx, sx+2, sy+44, sx+16, sy+14);
+    thickLine(ctx, sx+16, sy+14, sx+30, sy+44);
+    thickLine(ctx, sx+18, sy+44, sx+34, sy+10);
+    thickLine(ctx, sx+34, sy+10, sx+50, sy+44);
+    // Hatching on front hill for depth
+    for (var h=0; h<3; h++) {
+      var hy = sy+24+h*7;
+      var hw = 6+h*4;
+      ctx.fillRect(sx+16-hw/2, hy, hw, 1);
+    }
+    ctx.fillRect(sx+2, sy+44, 50, 2);
+  } else if (terr===T_MOUNTAIN) {
+    ctx.setColor(dim?'#BBBBBB':'#000000');
+    // Large peak — filled
+    fillTri(ctx, sx+28, sy+2, sx+6, sy+48, sx+50, sy+48);
+    // Secondary ridge
+    fillTri(ctx, sx+14, sy+18, sx+2, sy+48, sx+26, sy+48);
+    // Snow cap — white
+    ctx.setColor('#FFFFFF');
+    fillTri(ctx, sx+28, sy+2, sx+22, sy+16, sx+34, sy+16);
+    // Ridge detail
+    ctx.setColor(dim?'#D0D0D0':'#FFFFFF');
+    fillTri(ctx, sx+14, sy+18, sx+10, sy+28, sx+18, sy+28);
+    // Outlines
+    ctx.setColor(dim?'#AAAAAA':'#000000');
+    thickLine(ctx, sx+6, sy+48, sx+28, sy+2);
+    thickLine(ctx, sx+28, sy+2, sx+50, sy+48);
+    thickLine(ctx, sx+2, sy+48, sx+14, sy+18);
+    thickLine(ctx, sx+14, sy+18, sx+26, sy+48);
+    ctx.fillRect(sx+4, sy+48, 48, 2);
+    // Snow line
+    thickLine(ctx, sx+22, sy+16, sx+34, sy+16);
+    // Rock texture lines
+    thickLine(ctx, sx+20, sy+28, sx+28, sy+24);
+    thickLine(ctx, sx+32, sy+30, sx+38, sy+28);
+  } else if (terr===T_DESERT) {
+    // Dune curves — dark enough to see but decorative
+    ctx.setColor(dim?'#C0C0C0':'#000000');
+    // Large dune
+    thickLine(ctx, sx+2, sy+38, sx+20, sy+26);
+    thickLine(ctx, sx+20, sy+26, sx+40, sy+38);
+    // Smaller dune
+    thickLine(ctx, sx+22, sy+46, sx+36, sy+34);
+    thickLine(ctx, sx+36, sy+34, sx+54, sy+42);
+    // Cactus
+    ctx.fillRect(sx+12, sy+8, 3, 20);
+    ctx.fillRect(sx+8, sy+12, 4, 3);
+    ctx.fillRect(sx+15, sy+16, 4, 3);
+    // Stipple dots
+    ctx.setColor(dim?'#D0D0D0':'#AAAAAA');
+    ctx.fillCircle(sx+36, sy+14, 2);
+    ctx.fillCircle(sx+46, sy+20, 2);
+    ctx.fillCircle(sx+28, sy+10, 2);
+  } else if (terr===T_SWAMP) {
+    // Water ripples — gray, decorative
+    ctx.setColor(dim?'#D0D0D0':'#BBBBBB');
+    ctx.fillRect(sx+4, sy+40, 16, 2);
+    ctx.fillRect(sx+26, sy+44, 18, 2);
+    ctx.fillRect(sx+10, sy+48, 14, 2);
+    ctx.fillRect(sx+34, sy+38, 12, 2);
+    // Reeds — BLACK, important terrain indicator
+    ctx.setColor(dim?'#AAAAAA':'#000000');
+    ctx.fillRect(sx+10, sy+10, 2, 28);
+    ctx.fillCircle(sx+11, sy+9, 4);
+    ctx.fillRect(sx+11, sy+6, 2, 6);
+    ctx.fillRect(sx+26, sy+12, 2, 26);
+    ctx.fillCircle(sx+27, sy+11, 4);
+    ctx.fillRect(sx+27, sy+8, 2, 6);
+    ctx.fillRect(sx+42, sy+16, 2, 22);
+    ctx.fillCircle(sx+43, sy+15, 4);
+    ctx.fillRect(sx+43, sy+12, 2, 6);
+    // Small reed
+    ctx.fillRect(sx+18, sy+20, 2, 18);
+    ctx.fillCircle(sx+19, sy+19, 3);
   }
 
-  ctx.setColor('#DDDDDD');
+  // Grid lines — light gray, decorative
+  ctx.setColor(dim?'#E0E0E0':'#DDDDDD');
   ctx.strokeRect(sx, sy, CELL, CELL);
+}
+
+// Draw unit as a detailed warrior figure inside badge
+function drawUnitIcon(ctx, type, cx, cy, r, light) {
+  var col = light ? '#FFFFFF' : '#000000';
+  var alt = light ? '#000000' : '#FFFFFF';
+  ctx.setColor(col);
+  switch(type) {
+    case U_WARRIOR: // Standing warrior with sword + round shield
+      // Head
+      ctx.fillCircle(cx, cy-9, 4);
+      // Body
+      ctx.fillRect(cx-2, cy-5, 4, 10);
+      // Legs apart
+      thickLine(ctx, cx-1, cy+5, cx-5, cy+12);
+      thickLine(ctx, cx+1, cy+5, cx+5, cy+12);
+      // Shield (left arm) — small round shield
+      ctx.fillCircle(cx-7, cy-1, 5);
+      ctx.setColor(alt);
+      ctx.drawCircle(cx-7, cy-1, 3);
+      ctx.setColor(col);
+      // Sword (right arm) — raised
+      ctx.fillRect(cx+5, cy-10, 2, 12);
+      ctx.fillRect(cx+3, cy+0, 6, 2); // crossguard
+      break;
+    case U_SETTLER: // Person with bundle/pack on back
+      // Head
+      ctx.fillCircle(cx-2, cy-8, 4);
+      // Body leaning forward
+      ctx.fillRect(cx-4, cy-4, 4, 9);
+      // Legs walking
+      thickLine(ctx, cx-3, cy+5, cx-7, cy+12);
+      thickLine(ctx, cx-1, cy+5, cx+3, cy+12);
+      // Big pack on back
+      ctx.fillRect(cx+0, cy-7, 9, 11);
+      ctx.setColor(alt);
+      ctx.drawLine(cx+3, cy-4, cx+3, cy+2);
+      ctx.drawLine(cx+6, cy-4, cx+6, cy+2);
+      ctx.setColor(col);
+      // Walking stick
+      thickLine(ctx, cx-8, cy-4, cx-5, cy+12);
+      break;
+    case U_ARCHER: // Figure drawing a bow
+      // Head
+      ctx.fillCircle(cx-2, cy-9, 4);
+      // Body
+      ctx.fillRect(cx-4, cy-5, 4, 10);
+      // Legs
+      thickLine(ctx, cx-3, cy+5, cx-5, cy+12);
+      thickLine(ctx, cx-1, cy+5, cx+2, cy+12);
+      // Bow (right side) — curved arc
+      ctx.drawCircle(cx+6, cy-1, 9);
+      ctx.drawCircle(cx+6, cy-1, 10);
+      // Bowstring
+      ctx.drawLine(cx+5, cy-10, cx+5, cy+8);
+      // Arrow
+      ctx.fillRect(cx-5, cy-2, 12, 2);
+      fillTri(ctx, cx+8, cy-4, cx+8, cy+2, cx+12, cy-1);
+      // Left arm pulling string
+      thickLine(ctx, cx-4, cy-3, cx+0, cy-1);
+      break;
+    case U_SPEARMAN: // Figure holding long spear upright + small shield
+      // Head
+      ctx.fillCircle(cx-1, cy-8, 4);
+      // Body
+      ctx.fillRect(cx-3, cy-4, 4, 10);
+      // Legs
+      thickLine(ctx, cx-2, cy+6, cx-5, cy+12);
+      thickLine(ctx, cx, cy+6, cx+3, cy+12);
+      // Spear (tall vertical shaft + leaf blade)
+      ctx.fillRect(cx+5, cy-14, 2, 26);
+      fillTri(ctx, cx+6, cy-16, cx+3, cy-12, cx+9, cy-12);
+      // Small round shield on left
+      ctx.fillCircle(cx-6, cy+0, 4);
+      ctx.setColor(alt);
+      ctx.fillCircle(cx-6, cy+0, 2);
+      break;
+    case U_SWORDSMAN: // Armored warrior with big sword
+      // Helmet (bigger head with flat top)
+      ctx.fillRect(cx-5, cy-13, 10, 3);
+      ctx.fillCircle(cx, cy-8, 5);
+      // Body (wider = armored)
+      ctx.fillRect(cx-4, cy-3, 8, 10);
+      // Legs
+      thickLine(ctx, cx-2, cy+7, cx-5, cy+13);
+      thickLine(ctx, cx+2, cy+7, cx+5, cy+13);
+      // Big sword right — diagonal slash pose
+      thickLine(ctx, cx+4, cy-2, cx+10, cy-10);
+      thickLine(ctx, cx+5, cy-2, cx+11, cy-10);
+      ctx.fillRect(cx+2, cy-2, 6, 2); // crossguard
+      // Shield left
+      ctx.fillRect(cx-10, cy-4, 6, 10);
+      ctx.setColor(alt);
+      ctx.fillRect(cx-9, cy-2, 4, 6);
+      break;
+    case U_HORSEMAN: // Rider on horse
+      // Horse body
+      ctx.setColor(col);
+      ctx.fillRect(cx-10, cy+1, 18, 7);
+      // Horse legs
+      thickLine(ctx, cx-8, cy+8, cx-9, cy+13);
+      thickLine(ctx, cx-4, cy+8, cx-5, cy+13);
+      thickLine(ctx, cx+4, cy+8, cx+3, cy+13);
+      thickLine(ctx, cx+7, cy+8, cx+6, cy+13);
+      // Horse head + neck
+      thickLine(ctx, cx+8, cy+2, cx+11, cy-4);
+      thickLine(ctx, cx+9, cy+2, cx+12, cy-4);
+      ctx.fillCircle(cx+12, cy-5, 3);
+      // Horse tail
+      thickLine(ctx, cx-10, cy+2, cx-13, cy-2);
+      // Rider body
+      ctx.fillRect(cx-2, cy-3, 5, 6);
+      // Rider head
+      ctx.fillCircle(cx+0, cy-7, 3);
+      // Rider spear
+      ctx.fillRect(cx+3, cy-13, 2, 14);
+      fillTri(ctx, cx+4, cy-15, cx+2, cy-12, cx+6, cy-12);
+      break;
+    case U_CATAPULT: // Siege engine with arm
+      ctx.setColor(col);
+      // Base frame
+      ctx.fillRect(cx-10, cy+5, 20, 4);
+      // Wheels
+      ctx.fillCircle(cx-7, cy+11, 4);
+      ctx.fillCircle(cx+7, cy+11, 4);
+      ctx.setColor(alt);
+      ctx.fillCircle(cx-7, cy+11, 2);
+      ctx.fillCircle(cx+7, cy+11, 2);
+      ctx.setColor(col);
+      // Upright supports
+      ctx.fillRect(cx-3, cy-2, 3, 9);
+      ctx.fillRect(cx+2, cy-2, 3, 9);
+      // Throwing arm
+      thickLine(ctx, cx-8, cy-1, cx+8, cy-8);
+      thickLine(ctx, cx-7, cy-1, cx+9, cy-8);
+      // Bucket/sling at end
+      ctx.fillCircle(cx-8, cy-1, 3);
+      // Boulder
+      ctx.fillCircle(cx+9, cy-9, 3);
+      break;
+    case U_KNIGHT: // Mounted armored knight with lance
+      // Horse body
+      ctx.setColor(col);
+      ctx.fillRect(cx-10, cy+2, 18, 6);
+      // Horse legs
+      thickLine(ctx, cx-8, cy+8, cx-9, cy+13);
+      thickLine(ctx, cx-4, cy+8, cx-5, cy+13);
+      thickLine(ctx, cx+4, cy+8, cx+3, cy+13);
+      thickLine(ctx, cx+7, cy+8, cx+6, cy+13);
+      // Horse head
+      thickLine(ctx, cx+8, cy+3, cx+11, cy-3);
+      thickLine(ctx, cx+9, cy+3, cx+12, cy-3);
+      ctx.fillCircle(cx+12, cy-4, 3);
+      // Horse tail
+      thickLine(ctx, cx-10, cy+3, cx-13, cy-1);
+      // Rider (armored — wider)
+      ctx.fillRect(cx-4, cy-3, 7, 7);
+      // Helmet with visor
+      ctx.fillRect(cx-4, cy-10, 8, 4);
+      ctx.fillCircle(cx, cy-7, 4);
+      ctx.setColor(alt);
+      ctx.fillRect(cx-2, cy-8, 4, 2); // visor slit
+      ctx.setColor(col);
+      // Plume on helmet
+      fillTri(ctx, cx, cy-14, cx-3, cy-10, cx+3, cy-10);
+      // Lance — long horizontal
+      ctx.fillRect(cx+3, cy-5, 12, 2);
+      fillTri(ctx, cx+15, cy-6, cx+15, cy-2, cx+18, cy-4);
+      break;
+    case U_CROSSBOW: // Figure with crossbow weapon
+      // Head
+      ctx.fillCircle(cx-1, cy-9, 4);
+      // Body
+      ctx.fillRect(cx-3, cy-5, 4, 10);
+      // Legs
+      thickLine(ctx, cx-2, cy+5, cx-5, cy+12);
+      thickLine(ctx, cx, cy+5, cx+3, cy+12);
+      // Crossbow — horizontal bow on stock
+      ctx.fillRect(cx+1, cy-2, 10, 2); // stock
+      ctx.fillRect(cx-2, cy-6, 2, 10); // bow vertical
+      // Bow arms angled
+      thickLine(ctx, cx-1, cy-6, cx+3, cy-9);
+      thickLine(ctx, cx-1, cy+3, cx+3, cy+6);
+      // Bolt
+      ctx.fillRect(cx+3, cy-2, 8, 1);
+      fillTri(ctx, cx+11, cy-3, cx+11, cy+0, cx+14, cy-1);
+      break;
+    case U_MUSKETEER: // Soldier with musket + hat
+      // Big hat
+      ctx.fillRect(cx-7, cy-13, 14, 3);
+      ctx.fillCircle(cx, cy-9, 4);
+      // Body (coat)
+      ctx.fillRect(cx-3, cy-5, 6, 10);
+      // Belt
+      ctx.setColor(alt);
+      ctx.fillRect(cx-3, cy+1, 6, 2);
+      ctx.setColor(col);
+      // Legs
+      thickLine(ctx, cx-2, cy+5, cx-4, cy+13);
+      thickLine(ctx, cx+2, cy+5, cx+4, cy+13);
+      // Musket — held diagonally
+      thickLine(ctx, cx+4, cy-3, cx+11, cy-11);
+      thickLine(ctx, cx+5, cy-3, cx+12, cy-11);
+      ctx.fillRect(cx+4, cy-3, 3, 6); // stock
+      // Bayonet tip
+      fillTri(ctx, cx+11, cy-13, cx+10, cy-11, cx+13, cy-11);
+      break;
+    case U_CANNON: // Cannon on wheels
+      ctx.setColor(col);
+      // Barrel
+      ctx.fillRect(cx-10, cy-3, 18, 5);
+      // Muzzle flare
+      fillTri(ctx, cx+8, cy-5, cx+8, cy+3, cx+14, cy-1);
+      // Carriage
+      ctx.fillRect(cx-12, cy+2, 22, 3);
+      // Wheels
+      ctx.fillCircle(cx-8, cy+8, 4);
+      ctx.fillCircle(cx+6, cy+8, 4);
+      ctx.setColor(alt);
+      ctx.fillCircle(cx-8, cy+8, 2);
+      ctx.fillCircle(cx+6, cy+8, 2);
+      ctx.setColor(col);
+      // Trail/handle
+      thickLine(ctx, cx-12, cy+3, cx-16, cy+8);
+      // Cannonballs stacked
+      ctx.fillCircle(cx-4, cy+10, 2);
+      ctx.fillCircle(cx+0, cy+10, 2);
+      ctx.fillCircle(cx-2, cy+8, 2);
+      break;
+    case U_FRIGATE: // Sailing ship with mast + sails
+      ctx.setColor(col);
+      // Hull
+      fillTri(ctx, cx-12, cy+4, cx+12, cy+4, cx, cy+10);
+      ctx.fillRect(cx-12, cy+2, 24, 4);
+      // Mast
+      ctx.fillRect(cx-1, cy-12, 3, 16);
+      // Main sail — filled triangle
+      fillTri(ctx, cx+2, cy-10, cx+2, cy+2, cx+12, cy-2);
+      // Rear sail
+      fillTri(ctx, cx-1, cy-8, cx-1, cy+0, cx-8, cy-2);
+      // Flag at top
+      ctx.fillRect(cx+2, cy-13, 6, 3);
+      // Waves underneath
+      ctx.setColor(alt);
+      thickLine(ctx, cx-10, cy+6, cx-4, cy+4);
+      thickLine(ctx, cx-4, cy+4, cx+4, cy+6);
+      break;
+  }
 }
 
 function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   if (s.fog[u.r*MCOLS+u.c]<2 && u.owner!==0) return;
   var isEnemy = u.owner===1;
-  if (selected) {
-    ctx.setColor('#000000');
-    ctx.fillRect(sx+1,sy+1,CELL-2,CELL-2);
-    ctx.setColor('#FFFFFF');
-  } else if (isEnemy) {
-    ctx.setColor('#000000');
-    ctx.fillRect(sx+3,sy+3,CELL-6,CELL-6);
-    ctx.setColor('#FFFFFF');
-  } else {
-    ctx.setColor('#000000');
-  }
-  ctx.setFont(16,'mono');
-  ctx.fillText(UNITS[u.type].ch, sx+Math.floor(CELL/2)-6, sy+Math.floor(CELL/2)+5);
+  var cx = sx + Math.floor(CELL/2);
+  var cy = sy + Math.floor(CELL/2);
 
-  // hp bar
+  if (selected) {
+    // Selected: large black circle with white border
+    ctx.setColor('#000000');
+    ctx.fillCircle(cx, cy, 22);
+    ctx.setColor('#FFFFFF');
+    ctx.drawCircle(cx, cy, 22);
+    ctx.drawCircle(cx, cy, 23);
+    ctx.drawCircle(cx, cy, 24);
+    drawUnitIcon(ctx, u.type, cx, cy, 16, true);
+  } else if (isEnemy) {
+    // Enemy: white circle with thick black border
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(cx, cy, 18);
+    ctx.setColor('#000000');
+    ctx.drawCircle(cx, cy, 18);
+    ctx.drawCircle(cx, cy, 19);
+    ctx.drawCircle(cx, cy, 20);
+    drawUnitIcon(ctx, u.type, cx, cy, 14, false);
+  } else {
+    // Friendly: black circle badge
+    ctx.setColor('#000000');
+    ctx.fillCircle(cx, cy, 18);
+    drawUnitIcon(ctx, u.type, cx, cy, 14, true);
+  }
+
+  // HP bar — bottom of cell
   var maxHp = UNITS[u.type].hp;
   if (u.hp < maxHp) {
-    var barW = (CELL-6)*u.hp/maxHp;
-    ctx.setColor(isEnemy?'#FFFFFF':'#000000');
-    ctx.fillRect(sx+3,sy+CELL-4,barW,2);
+    var barW = Math.floor((CELL-10)*u.hp/maxHp);
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(sx+4, sy+CELL-8, CELL-8, 6);
+    ctx.setColor('#000000');
+    ctx.fillRect(sx+5, sy+CELL-7, barW, 4);
   }
+
+  // Done indicator — gray dot (decorative, non-critical)
   if (u.owner===0 && u.done) {
-    ctx.setColor('#AAAAAA');
-    ctx.fillCircle(sx+CELL-5,sy+5,2);
+    ctx.setColor('#999999');
+    ctx.fillCircle(sx+CELL-8, sy+7, 4);
   }
 }
 
 function drawCityOnMap(ctx, city, s, sx, sy) {
   if (s.fog[city.r*MCOLS+city.c]<1) return;
   var dim = s.fog[city.r*MCOLS+city.c]===1;
-  ctx.setColor(dim?'#AAAAAA':(city.owner===0?'#000000':'#444444'));
-  ctx.fillRect(sx+3,sy+3,CELL-6,CELL-6);
+  var own = city.owner===0;
+  var col = dim?'#AAAAAA':(own?'#000000':'#555555');
+
+  ctx.setColor(col);
+  // Outer wall
+  ctx.fillRect(sx+4, sy+10, CELL-8, 3);
+  ctx.fillRect(sx+4, sy+10, 3, 32);
+  ctx.fillRect(sx+CELL-7, sy+10, 3, 32);
+  ctx.fillRect(sx+4, sy+40, CELL-8, 3);
+  // Battlements — 6 merlons
+  for (var b=0; b<6; b++) {
+    ctx.fillRect(sx+6+b*8, sy+5, 4, 7);
+  }
+  // Buildings inside walls
+  ctx.fillRect(sx+10, sy+20, 10, 18);
+  ctx.fillRect(sx+24, sy+16, 8, 22);
+  ctx.fillRect(sx+36, sy+24, 10, 14);
+  // Tower/spire
+  fillTri(ctx, sx+28, sy+10, sx+24, sy+18, sx+32, sy+18);
+  // Windows — white
+  ctx.setColor(dim?'#DDDDDD':'#FFFFFF');
+  ctx.fillRect(sx+12, sy+24, 4, 4);
+  ctx.fillRect(sx+26, sy+20, 4, 4);
+  ctx.fillRect(sx+38, sy+28, 4, 4);
+  ctx.fillRect(sx+12, sy+32, 4, 4);
+  // Gate
+  ctx.fillRect(sx+Math.floor(CELL/2)-4, sy+34, 8, 9);
+
+  // Population badge — circle in top-right
   ctx.setColor('#FFFFFF');
+  ctx.fillCircle(sx+CELL-10, sy+10, 9);
+  ctx.setColor(col);
+  ctx.drawCircle(sx+CELL-10, sy+10, 9);
+  ctx.drawCircle(sx+CELL-10, sy+10, 10);
   ctx.setFont(14,'mono');
-  ctx.fillText(''+city.pop, sx+Math.floor(CELL/2)-4, sy+Math.floor(CELL/2)+5);
-  // name below cell
+  var popStr = ''+city.pop;
+  var pm = ctx.measureText(popStr);
+  ctx.fillText(popStr, sx+CELL-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
+
+  // City name below cell
   ctx.setColor(dim?'#AAAAAA':'#000000');
-  ctx.setFont(11);
+  ctx.setFont(14);
   var nm = ctx.measureText(city.name);
-  ctx.fillText(city.name, sx+(CELL-nm.width)/2, sy+CELL+10);
+  ctx.fillText(city.name, sx+Math.floor((CELL-nm.width)/2), sy+CELL+2);
 }
 
 function drawCursor(ctx, s) {
@@ -776,11 +1215,12 @@ function drawCursor(ctx, s) {
   var sy = MAP_Y + (s.cursorR - s.viewR)*CELL;
   if (sx<MAP_X||sy<MAP_Y||sx>=MAP_X+MAP_PX_W||sy>=MAP_Y+MAP_PX_H) return;
   ctx.setColor('#000000');
-  var L=10;
-  ctx.fillRect(sx,sy,L,2); ctx.fillRect(sx,sy,2,L);
-  ctx.fillRect(sx+CELL-L,sy,L,2); ctx.fillRect(sx+CELL-2,sy,2,L);
-  ctx.fillRect(sx,sy+CELL-2,L,2); ctx.fillRect(sx,sy+CELL-L,2,L);
-  ctx.fillRect(sx+CELL-L,sy+CELL-2,L,2); ctx.fillRect(sx+CELL-2,sy+CELL-L,2,L);
+  var L=16, T=4;
+  // Corner brackets — thick for e-ink
+  ctx.fillRect(sx,sy,L,T); ctx.fillRect(sx,sy,T,L);
+  ctx.fillRect(sx+CELL-L,sy,L,T); ctx.fillRect(sx+CELL-T,sy,T,L);
+  ctx.fillRect(sx,sy+CELL-T,L,T); ctx.fillRect(sx,sy+CELL-L,T,L);
+  ctx.fillRect(sx+CELL-L,sy+CELL-T,L,T); ctx.fillRect(sx+CELL-T,sy+CELL-L,T,L);
 }
 
 // ── Tech screen ──
@@ -1014,10 +1454,12 @@ export default {
     drawButton(ctx, env, 'Tech(T)', tbx, hdrY, 80, 48, 'btn_tech');
     tbx += 86;
     drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, 48, 'btn_city');
+    tbx += 86;
+    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 80, 48, 'btn_new', {filled: s.confirmNew});
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
-    if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,6);
+    if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,8);
     rightText(ctx, stLine, hdrY+20, W);
 
     ctx.setColor('#000000');
@@ -1051,6 +1493,49 @@ export default {
       drawUnitOnMap(ctx, u, s, i===s.curUnit&&u.owner===0, MAP_X+vc*CELL, MAP_Y+vr*CELL);
     }
 
+    // Movement indicators — show valid moves around selected unit
+    if (selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0) {
+      var dirs8 = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+      for (var di=0; di<dirs8.length; di++) {
+        var mr = selUnit.r+dirs8[di][0], mc = selUnit.c+dirs8[di][1];
+        if (mr<0||mr>=MROWS||mc<0||mc>=MCOLS) continue;
+        var vr2 = mr-s.viewR, vc2 = mc-s.viewC;
+        if (vr2<0||vr2>=VIEW_ROWS||vc2<0||vc2>=VIEW_COLS) continue;
+        var mterr = s.map[mr*MCOLS+mc];
+        var udata2 = UNITS[selUnit.type];
+        // Check if this tile is walkable
+        var canMove = true;
+        if (udata2.sea) { if (!isWater(mterr)) canMove=false; }
+        else { if (mterr===T_OCEAN||mterr===T_COAST||mterr===T_MOUNTAIN) canMove=false; }
+        if (TERR_MOVE[mterr]>selUnit.moves && selUnit.moves<udata2.mov) canMove=false;
+        // Check for friendly unit blocking
+        var occ = unitAt(s, mr, mc, s.curUnit);
+        if (occ>=0 && s.units[occ].owner===selUnit.owner) canMove=false;
+        if (!canMove) continue;
+        var mx = MAP_X+vc2*CELL, my = MAP_Y+vr2*CELL;
+        // Draw move dot indicator
+        var isEnemy = occ>=0 && s.units[occ].owner!==selUnit.owner;
+        if (isEnemy) {
+          // Attack indicator — X marks
+          ctx.setColor('#000000');
+          var acx=mx+CELL/2, acy=my+CELL/2;
+          thickLine(ctx, acx-6, acy-6, acx+6, acy+6);
+          thickLine(ctx, acx-6, acy+6, acx+6, acy-6);
+          // Outline the cell
+          ctx.fillRect(mx, my, CELL, 3);
+          ctx.fillRect(mx, my+CELL-3, CELL, 3);
+          ctx.fillRect(mx, my, 3, CELL);
+          ctx.fillRect(mx+CELL-3, my, 3, CELL);
+        } else {
+          // Move indicator — dot in center
+          ctx.setColor('#000000');
+          ctx.fillCircle(mx+CELL/2, my+CELL/2, 5);
+          ctx.setColor('#FFFFFF');
+          ctx.fillCircle(mx+CELL/2, my+CELL/2, 3);
+        }
+      }
+    }
+
     drawCursor(ctx, s);
     ctx.unclip();
 
@@ -1072,7 +1557,8 @@ export default {
     if (selUnit && selUnit.owner===0) {
       ctx.setFont(FONT.body);
       ctx.setColor('#000000');
-      ctx.fillText(UNITS[selUnit.type].name+'  HP:'+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  Mv:'+selUnit.moves, PAD, by+14);
+      var mvLabel = selUnit.done ? 'DONE' : (selUnit.moves>0 ? 'Mv:'+selUnit.moves+' (WASD)' : 'Mv:0');
+      ctx.fillText(UNITS[selUnit.type].name+'  HP:'+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel, PAD, by+14);
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       ctx.setFont(FONT.small);
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
@@ -1122,56 +1608,69 @@ export default {
 
     // ── Input ──
     var key = env.input.key;
+    var canMoveUnit = selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0;
 
-    // cursor + scroll
-    if (key==='ArrowUp'||key==='w') { s.cursorR=Math.max(0,s.cursorR-1); scrollToCursor(s); }
-    if (key==='ArrowDown'||key==='s') { s.cursorR=Math.min(MROWS-1,s.cursorR+1); scrollToCursor(s); }
-    if (key==='ArrowLeft'||key==='a') { s.cursorC=Math.max(0,s.cursorC-1); scrollToCursor(s); }
-    if (key==='ArrowRight'||key==='d') { s.cursorC=Math.min(MCOLS-1,s.cursorC+1); scrollToCursor(s); }
+    // WASD/Arrows: directly move unit if one is selected and active, else move cursor
+    if (key==='ArrowUp'||key==='w') {
+      if (canMoveUnit) {
+        moveUnit(s,s.curUnit,-1,0);
+        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+      } else { s.cursorR=Math.max(0,s.cursorR-1); scrollToCursor(s); }
+    }
+    if (key==='ArrowDown'||key==='s') {
+      if (canMoveUnit) {
+        moveUnit(s,s.curUnit,1,0);
+        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+      } else { s.cursorR=Math.min(MROWS-1,s.cursorR+1); scrollToCursor(s); }
+    }
+    if (key==='ArrowLeft'||key==='a') {
+      if (canMoveUnit) {
+        moveUnit(s,s.curUnit,0,-1);
+        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+      } else { s.cursorC=Math.max(0,s.cursorC-1); scrollToCursor(s); }
+    }
+    if (key==='ArrowRight'||key==='d') {
+      if (canMoveUnit) {
+        moveUnit(s,s.curUnit,0,1);
+        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+      } else { s.cursorC=Math.min(MCOLS-1,s.cursorC+1); scrollToCursor(s); }
+    }
 
-    // move unit
+    // Enter/Space: select unit under cursor, or confirm action
     if (key==='Enter'||key===' ') {
-      if (selUnit && selUnit.owner===0 && !selUnit.done) {
-        var dr=s.cursorR>selUnit.r?1:(s.cursorR<selUnit.r?-1:0);
-        var dc=s.cursorC>selUnit.c?1:(s.cursorC<selUnit.c?-1:0);
-        if (dr!==0||dc!==0) {
-          if (Math.abs(s.cursorR-selUnit.r)>=Math.abs(s.cursorC-selUnit.c)) {
-            if (!moveUnit(s,s.curUnit,dr,0)) moveUnit(s,s.curUnit,0,dc);
-          } else {
-            if (!moveUnit(s,s.curUnit,0,dc)) moveUnit(s,s.curUnit,dr,0);
-          }
-        } else {
-          var ui=unitAt(s,s.cursorR,s.cursorC,-1);
-          if (ui>=0&&s.units[ui].owner===0) s.curUnit=ui;
-        }
-      } else {
-        var ui=unitAt(s,s.cursorR,s.cursorC,-1);
-        if (ui>=0&&s.units[ui].owner===0) s.curUnit=ui;
+      var ui=unitAt(s,s.cursorR,s.cursorC,-1);
+      if (ui>=0&&s.units[ui].owner===0) {
+        s.curUnit=ui;
+        s.msg=UNITS[s.units[ui].type].name+' selected. Use WASD to move.';
       }
     }
 
-    // map tap
+    // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
     if (env.input.hit==='map') {
       var tc=Math.floor((env.input.touch.x-MAP_X)/CELL)+s.viewC;
       var tr=Math.floor((env.input.touch.y-MAP_Y)/CELL)+s.viewR;
       if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
-        s.cursorR=tr; s.cursorC=tc;
-        if (selUnit&&selUnit.owner===0&&!selUnit.done) {
-          var dr=tr>selUnit.r?1:(tr<selUnit.r?-1:0);
-          var dc=tc>selUnit.c?1:(tc<selUnit.c?-1:0);
-          if (dr!==0||dc!==0) {
-            if (Math.abs(tr-selUnit.r)>=Math.abs(tc-selUnit.c)) {
-              if (!moveUnit(s,s.curUnit,dr,0)) moveUnit(s,s.curUnit,0,dc);
-            } else {
-              if (!moveUnit(s,s.curUnit,0,dc)) moveUnit(s,s.curUnit,dr,0);
-            }
+        if (canMoveUnit) {
+          var dr=tr-selUnit.r, dc=tc-selUnit.c;
+          // Adjacent cell — move directly there
+          if (Math.abs(dr)<=1 && Math.abs(dc)<=1 && (dr!==0||dc!==0)) {
+            moveUnit(s,s.curUnit,dr,dc);
+            s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c;
+          } else if (dr===0&&dc===0) {
+            // Tapped on self — do nothing
           } else {
+            // Tapped far away — check if it's a unit to select
             var ui=unitAt(s,tr,tc,-1);
-            if (ui>=0&&s.units[ui].owner===0) s.curUnit=ui;
+            if (ui>=0&&s.units[ui].owner===0) { s.curUnit=ui; s.cursorR=tr; s.cursorC=tc; }
+            else { s.cursorR=tr; s.cursorC=tc; }
           }
         } else {
+          s.cursorR=tr; s.cursorC=tc;
           var ui=unitAt(s,tr,tc,-1);
-          if (ui>=0&&s.units[ui].owner===0) s.curUnit=ui;
+          if (ui>=0&&s.units[ui].owner===0) {
+            s.curUnit=ui;
+            s.msg=UNITS[s.units[ui].type].name+' selected. Use WASD to move.';
+          }
         }
       }
     }
@@ -1198,8 +1697,15 @@ export default {
       if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. End turn (E).'; }
     }
     if (env.input.hit==='endturn'||key==='e') endTurn(s);
-    if (env.input.hit==='btn_tech'||key==='t') s.screen='tech';
-    if (env.input.hit==='btn_city'||key==='c') s.screen='city';
+    if (env.input.hit==='btn_tech'||key==='t') { s.screen='tech'; s.confirmNew=false; }
+    if (env.input.hit==='btn_city'||key==='c') { s.screen='city'; s.confirmNew=false; }
+    // New game with confirmation
+    if (env.input.hit==='btn_new'||key==='g') {
+      if (s.confirmNew) { newGame(env); }
+      else { s.confirmNew=true; s.msg='Press New(G) again to start a new game.'; }
+    } else if (env.input.hit||key) {
+      s.confirmNew=false;
+    }
     if (env.input.hit==='newgame') newGame(env);
   },
 
