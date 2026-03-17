@@ -17,6 +17,7 @@
 #include "net.h"
 #include "radio.h"
 #include "intent.h"
+#include "location.h"
 #include "paths.h"
 
 #define TAG "VibeJSC"
@@ -1239,6 +1240,13 @@ static JSValueRef js_env_openUrl(JSContextRef ctx, JSObjectRef function, JSObjec
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.locationRequest ---- */
+static JSValueRef js_env_locationRequest(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    location_request();
+    return JSValueMakeUndefined(ctx);
+}
+
 /* ---- env.clipboard.set/get ---- */
 static JSValueRef js_env_clipboard_set(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -1438,6 +1446,16 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, sys, "battery", battery);
     set_prop_value(ctx, env, "system", sys);
 
+    /* location */
+    LocationData loc = location_get();
+    JSObjectRef loc_obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, loc_obj, "lat", loc.lat);
+    set_prop_number(ctx, loc_obj, "lon", loc.lon);
+    set_prop_number(ctx, loc_obj, "accuracy", loc.accuracy);
+    set_prop_number(ctx, loc_obj, "timestamp", (double)loc.timestamp);
+    set_prop_bool(ctx, loc_obj, "valid", loc.valid);
+    set_prop_value(ctx, env, "location", loc_obj);
+
     /* functions */
     register_func(ctx, env, "timer", js_env_timer);
     register_func(ctx, env, "timeout", js_env_timeout);
@@ -1451,6 +1469,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "vibrate", js_env_vibrate);
     register_func(ctx, env, "http", js_env_http);
     register_func(ctx, env, "openUrl", js_env_openUrl);
+    register_func(ctx, env, "locationRequest", js_env_locationRequest);
 
     /* clipboard */
     JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);

@@ -284,7 +284,7 @@ async function loadStdlib() {
 }
 
 // ── Render a single scenario to PNG ──
-async function renderScenario(widget, spec, widgetState, inputOverrides, outName) {
+async function renderScenario(widget, spec, widgetState, inputOverrides, outName, stateOverrides) {
   const params = widget.params ? Object.assign({}, widget.params) : {};
   const MAX_PASSES = 6;
   let canvas, ctx;
@@ -301,6 +301,11 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
       widget.init(env);
       widgetState = env.state;
       allPending.push(...env._pendingHttp);
+    }
+
+    // Apply state overrides after init (for testing specific screens/states)
+    if (stateOverrides && pass === 0) {
+      Object.assign(widgetState, stateOverrides);
     }
 
     // Render
@@ -360,8 +365,9 @@ async function renderWidget(specOrFile) {
     // Multi-scenario: render each as separate PNG
     for (const scenario of fixture.__scenarios) {
       const state = JSON.parse(JSON.stringify(scenario.state || {}));
+      const overrides = scenario.after_init ? JSON.parse(JSON.stringify(scenario.after_init)) : null;
       const outName = `${spec}--${scenario.name}.png`;
-      const result = await renderScenario(widget, spec, state, scenario.input || null, outName);
+      const result = await renderScenario(widget, spec, state, scenario.input || null, outName, overrides);
       if (result) results.push(result);
     }
   } else {

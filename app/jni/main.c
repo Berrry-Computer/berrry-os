@@ -20,6 +20,7 @@
 #include "net.h"
 #include "radio.h"
 #include "intent.h"
+#include "location.h"
 #include "paths.h"
 
 #define TAG "VibeOS"
@@ -242,6 +243,7 @@ void android_main(struct android_app* app) {
     net_init(app);
     radio_init(app);
     intent_init(app);
+    location_init(app);
 
     /* Init font */
     if (font_init(&v->font, NULL) != 0) {
@@ -502,6 +504,7 @@ void android_main(struct android_app* app) {
     radio_destroy();
     haptics_destroy();
     intent_destroy();
+    location_destroy();
     font_destroy(&v->font);
     free(v);
 }

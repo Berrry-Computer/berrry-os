@@ -1432,69 +1432,93 @@ function drawHelpScreen(ctx, env, s, W, H) {
     return;
   }
 
-  var helpLines = [
-    {h: true, t: 'CONTROLS'},
-    {t: 'W/A/S/D or Arrows — move selected unit'},
-    {t: 'Tap adjacent cell — move unit there'},
-    {t: 'Enter/Space — select unit under cursor'},
-    {t: 'N — cycle to next unit'},
-    {t: 'F — skip unit (wait)'},
-    {t: 'E — end turn'},
-    {t: 'B — build city (Settler only)'},
-    {t: 'R — ranged attack (Archer/Catapult)'},
-    {t: 'T — tech tree    C — city screen'},
-    {t: 'G — new game     I — this help'},
-    {t: 'Swipe — scroll map'},
-    {t: ''},
-    {h: true, t: 'GAMEPLAY'},
-    {t: 'Found cities with Settlers (B key).'},
-    {t: 'Cities produce units and buildings.'},
-    {t: 'Research techs to unlock new units.'},
-    {t: 'Move units into enemies to attack.'},
-    {t: 'Capture all enemy cities to win!'},
-    {t: ''},
-    {h: true, t: 'UNITS'},
-    {t: 'Warrior — basic melee fighter'},
-    {t: 'Settler — founds new cities'},
-    {t: 'Archer — ranged attack (2 tiles)'},
-    {t: 'Spearman — strong defense'},
-    {t: 'Swordsman — heavy melee'},
-    {t: 'Horseman — fast (3 moves)'},
-    {t: 'Knight — armored cavalry'},
-    {t: 'Catapult — siege (range 3)'},
-    {t: 'Crossbow — improved ranged'},
-    {t: 'Musketeer — powerful infantry'},
-    {t: 'Cannon — heavy siege (range 4)'},
-    {t: ''},
-    {h: true, t: 'TERRAIN'},
-    {t: 'Plains/Grass — easy to cross'},
-    {t: 'Forest — slow, +1 defense'},
-    {t: 'Hills — slow, +2 defense'},
-    {t: 'Mountain/Ocean — impassable'},
-    {t: 'Desert — fast, no food'},
-    {t: 'Swamp — very slow, -1 defense'},
+  var pages = [
+    { title: 'CONTROLS', lines: [
+      'W/A/S/D or Arrows — move unit',
+      'Tap adjacent cell — move there',
+      'Enter/Space — select unit',
+      'N — cycle to next unit',
+      'F — skip unit (wait)',
+      'E — end turn',
+      'B — build city (Settler only)',
+      'R — ranged attack (Archer/Catapult)',
+      'T — tech tree    C — city screen',
+      'G — new game     I — this help',
+      'Swipe — scroll map',
+    ]},
+    { title: 'GAMEPLAY', lines: [
+      'Found cities with Settlers (B key).',
+      'Cities produce units and buildings.',
+      'Research techs to unlock new units.',
+      'Move units into enemies to attack.',
+      'Capture all enemy cities to win!',
+    ]},
+    { title: 'UNITS', lines: [
+      'Warrior — basic melee fighter',
+      'Settler — founds new cities',
+      'Archer — ranged attack (2 tiles)',
+      'Spearman — strong defense',
+      'Swordsman — heavy melee',
+      'Horseman — fast (3 moves)',
+      'Knight — armored cavalry',
+      'Catapult — siege (range 3)',
+      'Crossbow — improved ranged',
+      'Musketeer — powerful infantry',
+      'Cannon — heavy siege (range 4)',
+    ]},
+    { title: 'TERRAIN', lines: [
+      'Plains/Grass — easy to cross',
+      'Forest — slow, +1 defense',
+      'Hills — slow, +2 defense',
+      'Mountain/Ocean — impassable',
+      'Desert — fast, no food',
+      'Swamp — very slow, -1 defense',
+    ]},
   ];
 
-  scrollList(ctx, env, {
-    items: helpLines.length,
-    y: y,
-    h: H - y,
-    rowH: 32,
-    stateKey: 'helpScroll',
-    renderItem: function(i, x, iy, w) {
-      var line = helpLines[i];
-      if (line.h) {
-        ctx.setFont(FONT.body);
-        ctx.setColor('#000000');
-        ctx.fillText(line.t, x + 8, iy + 6);
-        ctx.fillRect(x, iy + 28, w, 2);
-      } else if (line.t) {
-        ctx.setFont(FONT.small);
-        ctx.setColor('#000000');
-        ctx.fillText(line.t, x + 12, iy + 6);
-      }
+  // Page navigation
+  if (s.helpPage == null) s.helpPage = 0;
+  var sw = env.input.swipe;
+  if (sw && sw.active) {
+    if (sw.dir === 'left') s.helpPage++;
+    if (sw.dir === 'right') s.helpPage--;
+  }
+  var k = env.input.key;
+  if (k === 'ArrowRight' || k === 'ArrowDown') s.helpPage++;
+  if (k === 'ArrowLeft' || k === 'ArrowUp') s.helpPage--;
+  if (s.helpPage < 0) s.helpPage = 0;
+  if (s.helpPage >= pages.length) s.helpPage = pages.length - 1;
+
+  var pg = pages[s.helpPage];
+
+  // Page title
+  ctx.setFont(FONT.body);
+  ctx.fillText(pg.title, PAD, y);
+  ctx.fillRect(PAD, y + 24, W - PAD * 2, RULE);
+  y += 32;
+
+  // Page content
+  ctx.setFont(FONT.small);
+  for (var i = 0; i < pg.lines.length; i++) {
+    ctx.fillText(pg.lines[i], PAD + 8, y);
+    y += 24;
+  }
+
+  // Page indicator at bottom
+  var dotY = H - 40;
+  var dotR = 5, dotGap = 16;
+  var dotsW = pages.length * dotGap;
+  var dotX = Math.floor((W - dotsW) / 2);
+  for (var i = 0; i < pages.length; i++) {
+    var cx = dotX + i * dotGap + dotR;
+    if (i === s.helpPage) {
+      ctx.fillCircle(cx, dotY, dotR);
+    } else {
+      ctx.drawCircle(cx, dotY, dotR);
     }
-  });
+  }
+  ctx.setFont(FONT.small);
+  centerText(ctx, 'Swipe or arrows to change page', dotY + 12, W);
 }
 
 // ── Main ──

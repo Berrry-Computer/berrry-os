@@ -111,6 +111,8 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Intents & Clipboard:** `env.openUrl(url)` — open URL in default browser via Android Intent. `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implementation in `intent.c` using JNI (same pattern as `haptics.c`).
 
+**Location:** `env.location` — `{lat, lon, accuracy, timestamp, valid}` from GPS/network via Android LocationManager. `env.locationRequest()` — trigger a fresh location fix. Implementation in `location.c` using JNI.
+
 **Terminal:** `env.termStart(shell)` — launch PTY shell (60×38, 500-line scrollback). `env.termWrite(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termRender()` — draw terminal. `env.termAlive()` → bool. `env.termKill()`. `env.termScroll(lines)`.
 
 **System:** `env.system.time` — JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.

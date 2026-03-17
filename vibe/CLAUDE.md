@@ -74,6 +74,8 @@ All coordinates are widget-local (0,0 = top-left of widget area).
 
 **Clipboard:** `env.clipboard.set(text)` / `env.clipboard.get()`.
 
+**Location:** `env.location` — `{lat, lon, accuracy, timestamp, valid}`. `env.locationRequest()` — trigger fresh GPS fix.
+
 **Terminal:** `env.termStart(shell)`, `env.termWrite(data)`, `env.termKey(name)`, `env.termCtrl(char)`, `env.termRender()`, `env.termAlive()`, `env.termKill()`, `env.termScroll(lines)`.
 
 ## Standard Library (`_stdlib.js`)

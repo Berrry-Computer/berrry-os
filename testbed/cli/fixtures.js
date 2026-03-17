@@ -171,6 +171,14 @@ export default {
     ]
   },
 
+  "app.paperciv@full()": {
+    __scenarios: [
+      { name: "map", state: {} },
+      { name: "help", state: {}, after_init: { screen: 'help', helpPage: 0 } },
+      { name: "help-units", state: {}, after_init: { screen: 'help', helpPage: 2 } },
+    ]
+  },
+
   "app.music@full()": {
     playing: true, trackIndex: 2, progress: 45, scrollY: 0
   },
