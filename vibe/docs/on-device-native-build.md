@@ -2,12 +2,15 @@
 
 Compile C code directly on the Minimal Phone. No Mac, no NDK, no adb.
 
+**Status:** Phase 1 (loader) implemented and tested. Phase 2 (on-device compile) needs clang in bootstrap.
+
 ## Architecture
 
 Two deployment modes: **hot .so reload** (fast, for dev) and **full APK build** (for releases).
 
 ```
-                    Termux clang (native ARM64)
+                    clang (in app's $PREFIX/bin/)
+                    runs inside app's built-in terminal
                            │
                     compiles *.c files
                            │
@@ -15,80 +18,100 @@ Two deployment modes: **hot .so reload** (fast, for dev) and **full APK build** 
             ▼                             ▼
    HOT .SO RELOAD (dev)          FULL APK BUILD (release)
 
-   writes to sdcard:             template APK + new .so:
-   /sdcard/berry-os/vibe/lib/    zip + apksigner + pm install
+   writes to app data dir:      template APK + new .so:
+   $DATA_DIR/lib/               zip + apksigner + pm install
    libvibe_real.so
 
-   restart app ──► loader        restart app ──► new APK
-   dlopen()s from sdcard         has .so baked in
+   restart app ──► loader       restart app ──► new APK
+   dlopen()s from app dir       has .so baked in
 ```
+
+Where `$DATA_DIR` = `/data/data/com.vibe.os/files` (the app's private data directory).
+
+## Filesystem Constraints
+
+Verified on device (`/proc/mounts`):
+
+| Path | Filesystem | `noexec`? | `dlopen` works? |
+|------|-----------|-----------|-----------------|
+| `/sdcard/` (`/storage/emulated/0/`) | FUSE | **yes** | **no** |
+| `/data/data/com.vibe.os/` | f2fs | **no** | **yes** (verified) |
+| `/data/local/tmp/` | f2fs | **no** | no — SELinux blocks `app` domain from `shell_data_file` |
+
+**Key insight:** `/sdcard/` is `noexec` (FUSE mount), so we can't `dlopen` from there.
+But the app's own data dir on f2fs works fine. The app's built-in terminal runs as the
+app's UID (`u0_a187`), so files it creates have the correct SELinux context for `dlopen`.
+
+**Staging workaround for desktop dev:** The loader reads `.so` from sdcard
+(`/sdcard/berry-os/vibe/lib/libvibe_real.so`) and copies it to the app's private dir
+before calling `dlopen`. This lets `adb push` work for the desktop workflow.
 
 ## Hot .so Reload via Loader
 
 Ship a tiny **loader** `.so` in the APK (never changes). It `dlopen()`s the real
-code from sdcard at startup. Recompile on device, restart app, done.
+code from the app's data directory at startup. Recompile on device (or push from
+desktop), restart app, done.
 
 ```
-APK (installed once, never rebuilt for C changes)
+APK (installed once via `make loader-install`)
   lib/arm64-v8a/
-    libvibe_loader.so    ← ~20 lines, never changes
+    libvibe_loader.so    ← tiny dlopen proxy (4.7KB), never changes
     libjsc.so            ← JavaScriptCore (unchanged)
     libc++_shared.so     ← C++ stdlib for JSC (unchanged)
          │
          │ ANativeActivity_onCreate()
-         │   └─ dlopen("/sdcard/berry-os/vibe/lib/libvibe_real.so")
-         │   └─ dlsym("ANativeActivity_onCreate_real")
-         │   └─ call it
+         │   └─ pre-load libjsc.so (RTLD_GLOBAL)
+         │   └─ copy from staging if newer
+         │   └─ dlopen("$DATA_DIR/lib/libvibe_real.so")
+         │   └─ dlsym("ANativeActivity_onCreate")  ← from native_app_glue
+         │   └─ call it ──► android_main()
          ▼
-/sdcard/berry-os/vibe/lib/
-    libvibe_real.so      ← compiled on device, hot-swappable
+/data/data/com.vibe.os/files/lib/
+    libvibe_real.so      ← compiled on device (or copied from staging)
 ```
 
-### Loader Code
+### How it works with native_app_glue
 
-```c
-// app/jni/loader.c — the only .so in the APK
-#include <dlfcn.h>
-#include <android/native_activity.h>
-#include <android/log.h>
+The current code uses `android_native_app_glue` (statically linked). The glue provides
+`ANativeActivity_onCreate` which spawns a thread and calls `android_main()` in `main.c`.
 
-#define TAG "VibeLoader"
-#define SO_PATH "/sdcard/berry-os/vibe/lib/libvibe_real.so"
+The loader approach requires **no changes to main.c**:
 
-typedef void (*OnCreateFunc)(ANativeActivity*, void*, size_t);
+1. **Loader .so** — does NOT link native_app_glue. Defines its own `ANativeActivity_onCreate`
+   that dlopen's the real .so and proxies to it.
+2. **Real .so** — built exactly as today, with native_app_glue statically linked. Exports
+   `ANativeActivity_onCreate` (from the glue) which calls `android_main` as normal.
 
-void ANativeActivity_onCreate(ANativeActivity* activity,
-                              void* savedState, size_t savedStateSize) {
-    void* handle = dlopen(SO_PATH, RTLD_NOW);
-    if (!handle) {
-        __android_log_print(ANDROID_LOG_ERROR, TAG,
-            "dlopen failed: %s", dlerror());
-        return;
-    }
-    OnCreateFunc fn = (OnCreateFunc)dlsym(handle,
-        "ANativeActivity_onCreate_real");
-    if (fn) {
-        fn(activity, savedState, savedStateSize);
-    } else {
-        __android_log_print(ANDROID_LOG_ERROR, TAG,
-            "dlsym failed: %s", dlerror());
-    }
-}
+The loader dlsym's `ANativeActivity_onCreate` from the real .so — no naming conflict
+because they're separate shared libraries.
+
+### Loader implementation
+
+See `app/jni/loader.c`. Key features:
+- Pre-loads `libjsc.so` with `RTLD_GLOBAL` so the real .so can resolve JSC symbols
+- Copies from staging path (`/sdcard/berry-os/vibe/lib/libvibe_real.so`) if newer
+- Creates `$DATA_DIR/lib/` directory if needed
+- Loads from `$DATA_DIR/lib/libvibe_real.so`
+
+### Desktop dev cycle
+
+```bash
+# One-time: install loader APK
+make loader-install
+
+# Iterate: rebuild .so, push to staging, restart
+make ndk
+adb push build/libs/arm64-v8a/libvibe.so /sdcard/berry-os/vibe/lib/libvibe_real.so
+adb shell am force-stop com.vibe.os
+adb shell am start -n com.vibe.os/android.app.NativeActivity
+
+# Or all-in-one:
+make loader-run
 ```
 
-### Change in main.c
+### On-device dev cycle
 
-Rename the entry point so the loader can find it:
-
-```c
-// Before:
-void ANativeActivity_onCreate(ANativeActivity* activity, ...)
-
-// After:
-void ANativeActivity_onCreate_real(ANativeActivity* activity, ...)
-```
-
-### Dev Cycle
+From the app's built-in terminal:
 
 ```bash
 # 1. Compile (~5 seconds)
@@ -97,9 +120,39 @@ bash scripts/build-native.sh
 # 2. Restart app (picks up new .so via dlopen)
 am force-stop com.vibe.os
 am start -n com.vibe.os/android.app.NativeActivity
+
+# Or:
+bash scripts/build-native.sh --restart
 ```
 
-No root needed. No APK re-signing. No `pm install`. Just write to sdcard and restart.
+No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
+
+## Build Configuration
+
+### Makefile targets
+
+| Target | Description |
+|--------|-------------|
+| `make loader-apk` | Build loader APK (libvibe_loader.so + libjsc.so + libc++) |
+| `make loader-install` | Build + install loader APK on device |
+| `make loader-push-so` | Build libvibe.so with NDK, push to sdcard staging |
+| `make loader-run` | Full workflow: install + push .so + push widgets + launch |
+
+### Manifest
+
+`AndroidManifest-loader.xml` — identical to main manifest but with
+`android.app.lib_name` = `"vibe_loader"` instead of `"vibe"`.
+
+### Android.mk
+
+The loader is a separate module:
+```makefile
+include $(CLEAR_VARS)
+LOCAL_MODULE := vibe_loader
+LOCAL_SRC_FILES := loader.c
+LOCAL_LDLIBS := -llog -ldl
+include $(BUILD_SHARED_LIBRARY)
+```
 
 ## Full APK Build (Releases)
 
@@ -121,113 +174,114 @@ scripts/build-apk.sh
 Uses a **template APK** — the manifest, resources, and other libs rarely change,
 so we keep a pre-built APK and just swap the `.so` inside it.
 
-## What's Needed
+## What's Needed (for on-device compile)
 
-### 1. Compiler: Termux clang
+### 1. Compiler: clang in app bootstrap
 
-```bash
-pkg install clang
+Add clang to the bootstrap packages (`build-bootstrap.sh`). The app's terminal sets
+`PATH=$PREFIX/bin:/system/bin` where `$PREFIX=/data/data/com.vibe.os/files/usr`.
+
+Clang runs natively on ARM64. No cross-compilation. The Termux clang package is
+~100MB — significant but one-time.
+
+### 2. Android Headers (vendored) — DONE
+
+Vendored in `app/sysroot/usr/include/`:
+
+```
+android/asset_manager.h    android/log.h              android/native_window_jni.h
+android/configuration.h    android/looper.h           android/rect.h
+android/data_space.h       android/native_activity.h  jni.h
+android/hardware_buffer.h  android/native_window.h    pty.h
+android/input.h            android/keycodes.h
 ```
 
-Already runs natively on ARM64. No cross-compilation.
-
-### 2. Android Headers (vendored)
-
-The C code uses Android APIs. Vendor the ~10 headers we actually need:
-
-```
-app/sysroot/usr/include/
-  android/
-    native_window.h
-    native_activity.h
-    native_window_jni.h
-    input.h
-    looper.h
-    log.h
-    configuration.h
-    asset_manager.h
-    rect.h
-  jni.h
-```
-
-~50KB total. Stable across API levels. Already public API.
+Also `android_native_app_glue.{c,h}` in `app/sysroot/native_app_glue/`.
 
 ### 3. System Libraries (already on device)
 
-Link directly against `/system/lib64/` — no stubs needed:
+Link directly against `/system/lib64/` — safe for on-device builds since we target
+the exact device:
 
 ```
 /system/lib64/libandroid.so    ← NativeActivity, ANativeWindow
 /system/lib64/liblog.so        ← __android_log_print
 /system/lib64/libc.so          ← standard C
 /system/lib64/libm.so          ← math
-/system/lib64/libdl.so         ← dlopen (for loader)
+/system/lib64/libdl.so         ← dlopen
 ```
 
 ### 4. JavaScriptCore
 
-Header already in repo at `app/jni/jsc/`. Library either:
-- Copied to `/sdcard/berry-os/vibe/lib/libjsc.so` for linking
-- Or linked against the installed copy in `/data/app/.../lib/arm64/`
-
-### 5. Build Script
+Header already in repo at `app/jni/jsc/`. The build script auto-copies `libjsc.so`
+from the installed APK on first run:
 
 ```bash
-#!/bin/bash
-# scripts/build-native.sh — compile on device
-
-JNI="$(dirname $0)/../app/jni"
-SYSROOT="$(dirname $0)/../app/sysroot"
-OUT="/sdcard/berry-os/vibe/lib"
-mkdir -p "$OUT"
-
-SOURCES="$JNI/main.c $JNI/fb.c $JNI/font.c $JNI/input.c \
-  $JNI/jsc_bridge.c $JNI/hotreload.c $JNI/net.c $JNI/haptics.c \
-  $JNI/radio.c $JNI/intent.c $JNI/terminal.c $JNI/state.c $JNI/widget.c"
-
-clang \
-  -target aarch64-linux-android34 \
-  -fPIC -shared -O2 \
-  -I"$JNI" -I"$JNI/jsc" \
-  -isystem "$SYSROOT/usr/include" \
-  $SOURCES \
-  -o "$OUT/libvibe_real.so" \
-  -L/system/lib64 -landroid -llog -lm -lc \
-  -L"$OUT" -ljsc
+find /data/app -path "*/com.vibe.os*/lib/arm64/libjsc.so" → $DATA_DIR/lib/
 ```
 
-## Implementation Steps
+### 5. Build Script — DONE
 
-### Phase 1: Loader (enables hot .so reload)
+`scripts/build-native.sh` — compiles all .c sources + native_app_glue into
+`libvibe_real.so`. Supports `--restart` flag.
 
-1. Write `app/jni/loader.c` (the tiny dlopen loader)
-2. Rename `ANativeActivity_onCreate` → `ANativeActivity_onCreate_real` in `main.c`
-3. Build loader with NDK on desktop, bake into APK (one-time)
-4. Verify: compile `libvibe_real.so` on desktop, push to sdcard, restart app
+## Desktop Build Coexistence
 
-### Phase 2: On-device compile
+The on-device build is completely separate from the Mac NDK build:
 
-5. `pkg install clang` in Termux
-6. Vendor NDK headers into `app/sysroot/`
-7. Write `scripts/build-native.sh`
-8. Copy `libjsc.so` to `/sdcard/berry-os/vibe/lib/`
-9. Test: edit C code on device, run build script, restart app
+| | Desktop (Mac) | On-Device |
+|--|---------------|-----------|
+| **Toolchain** | NDK `ndk-build` | `clang` in app terminal |
+| **Build file** | `Android.mk` + `Application.mk` | `scripts/build-native.sh` |
+| **Headers** | NDK sysroot (automatic) | Vendored `app/sysroot/` |
+| **Glue** | NDK `native_app_glue` module | Vendored source |
+| **Output** | `build/libs/arm64-v8a/libvibe.so` | `$DATA_DIR/lib/libvibe_real.so` |
+| **APK variant** | `make apk` (libvibe.so baked in) | `make loader-apk` (loader + staging) |
 
-### Phase 3: Full APK build (optional)
+**No changes needed to existing desktop build.** Both share the same `.c` source files.
+Only risk is drift: adding a new `.c` file requires updating both `Android.mk`
+and `build-native.sh`.
 
-10. Create template APK (strip libvibe.so, keep everything else)
-11. Install `apksigner` / find signing tools
-12. Write `scripts/build-apk.sh`
+## Implementation Status
+
+### Phase 1: Loader — DONE
+
+- [x] `app/jni/loader.c` — dlopen proxy with staging copy
+- [x] `app/src/main/AndroidManifest-loader.xml` — loader variant manifest
+- [x] `Android.mk` — loader build module added
+- [x] `Makefile` — `loader-apk`, `loader-install`, `loader-push-so`, `loader-run` targets
+- [x] Verified: loader APK installs, copies .so from staging, app runs normally
+
+### Phase 2: On-device compile — TODO
+
+- [x] Vendor NDK headers into `app/sysroot/`
+- [x] Vendor `native_app_glue` source
+- [x] Write `scripts/build-native.sh`
+- [ ] Add clang to bootstrap packages
+- [ ] Test: edit C code on device, run build script, restart app
+
+### Phase 3: Full APK build — TODO
+
+- [ ] Create template APK
+- [ ] Add `apksigner` / `zipalign` to bootstrap
+- [ ] Write `scripts/build-apk.sh`
 
 ## Summary
 
 ```
-LAYER          WHERE              HOT SWAP?    REBUILD?
-─────          ─────              ─────────    ────────
-JS widgets     /sdcard/.../apps/  inotify ✅   no
-C native       /sdcard/.../lib/   restart ✅   clang ~5s
-APK shell      installed APK      no           rare
+LAYER          WHERE                        HOT SWAP?    REBUILD?
+─────          ─────                        ─────────    ────────
+JS widgets     /sdcard/.../apps/            inotify      no
+C native       /data/.../com.vibe.os/lib/   restart      clang ~5s
+APK shell      installed APK                no           rare
 ```
 
 Three layers, all editable on device. JS reloads instantly,
 C reloads on app restart, APK only rebuilt for manifest/resource changes.
+
+## Open Questions
+
+- **clang package size:** Termux clang + LLVM is ~100MB+. Can we ship a minimal
+  clang-only package without full LLVM? Or download on first use?
+- **Incremental builds:** Single-file compilation is ~5s. Could use `make` or a
+  simple script to only recompile changed files + relink.

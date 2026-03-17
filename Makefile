@@ -12,7 +12,9 @@ OUT       := build
 APK_NAME  := vibe-os.apk
 KEYSTORE  := $(OUT)/debug.keystore
 
-.PHONY: all ndk apk install push clean
+LOADER_APK := vibe-os-loader.apk
+
+.PHONY: all ndk apk install push clean loader-apk loader-install loader-push-so loader-run
 
 all: apk
 
@@ -83,6 +85,60 @@ push:
 run: install push
 	adb shell am start -n com.vibe.os/android.app.NativeActivity
 	@echo "\n✓ Launched"
+
+# --- Loader APK (for on-device hot .so reload) ---
+# Builds a minimal APK with libvibe_loader.so + libjsc.so + libc++_shared.so.
+# The loader dlopen()s libvibe_real.so from the app's data dir at startup.
+
+loader-apk: ndk
+	@mkdir -p $(OUT)/loader
+	$(AAPT2) link \
+		-o $(OUT)/loader/base.apk \
+		--manifest app/src/main/AndroidManifest-loader.xml \
+		-I $(PLATFORM) \
+		--min-sdk-version 28 \
+		--target-sdk-version 28 \
+		--version-code 1 \
+		--version-name 1.0 \
+		-v
+	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
+	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
+	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
+	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
+	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/
+	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
+	@if [ ! -f $(KEYSTORE) ]; then \
+		keytool -genkey -v \
+			-keystore $(KEYSTORE) \
+			-storepass android \
+			-alias androiddebugkey \
+			-keypass android \
+			-keyalg RSA -keysize 2048 -validity 10000 \
+			-dname "CN=Debug,O=Debug,C=US"; \
+	fi
+	$(APKSIGNER) sign \
+		--ks $(KEYSTORE) \
+		--ks-pass pass:android \
+		--ks-key-alias androiddebugkey \
+		--key-pass pass:android \
+		--out $(OUT)/$(LOADER_APK) \
+		$(OUT)/loader/aligned.apk
+	@echo "\n✓ Built $(OUT)/$(LOADER_APK)"
+
+loader-install: loader-apk
+	adb install -r $(OUT)/$(LOADER_APK)
+	@echo "\n✓ Installed loader APK"
+
+# Push libvibe_real.so to sdcard staging area (loader copies to app data dir on start)
+loader-push-so: ndk
+	adb shell mkdir -p /sdcard/berry-os/vibe/lib
+	adb push $(OUT)/libs/arm64-v8a/libvibe.so /sdcard/berry-os/vibe/lib/libvibe_real.so
+	@echo "\n✓ Pushed libvibe_real.so to staging"
+
+# Full loader workflow: install loader APK, push .so, push widgets, launch
+loader-run: loader-install loader-push-so push
+	adb shell am start -n com.vibe.os/android.app.NativeActivity
+	@echo "\n✓ Launched (loader mode)"
 
 clean:
 	rm -rf $(OUT)

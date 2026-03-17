@@ -16,4 +16,11 @@ LOCAL_SHARED_LIBRARIES := jsc
 LOCAL_STATIC_LIBRARIES := android_native_app_glue
 include $(BUILD_SHARED_LIBRARY)
 
+# vibe_loader — thin dlopen proxy for on-device hot .so reload
+include $(CLEAR_VARS)
+LOCAL_MODULE := vibe_loader
+LOCAL_SRC_FILES := loader.c
+LOCAL_LDLIBS := -llog -ldl
+include $(BUILD_SHARED_LIBRARY)
+
 $(call import-module,android/native_app_glue)
