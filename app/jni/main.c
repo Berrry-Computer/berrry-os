@@ -46,6 +46,8 @@ typedef struct {
     char boot_specs[MAX_BOOT_WIDGETS][256];
     int boot_spec_count;
     int needs_render;
+    int window_w;   /* actual window dimensions (may differ from SCREEN_W/H) */
+    int window_h;
 } VibeApp;
 
 static int64_t now_ms(void) {
@@ -104,6 +106,9 @@ static void load_and_init_widgets(VibeApp* vibe) {
         free(js);
 
         int h = widget_size_to_height(ws.size);
+        int max_h = (vibe->window_h ? vibe->window_h : SCREEN_H) - y_offset;
+        if (max_h <= 0) break;
+        if (h > max_h) h = max_h;
         jsc_set_rect(vibe->jsc, ws.filename, 0, y_offset, SCREEN_W, h);
         jsc_call_init(vibe->jsc, ws.filename);
         y_offset += h;
@@ -120,7 +125,9 @@ static void render_nav_widget(VibeApp* vibe, const char* spec) {
         }
     }
     /* jsc_call_render auto-inits if widget has init() but hasn't been inited */
-    jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, SCREEN_H);
+    int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
+    int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
+    jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
     jsc_call_render(vibe->jsc, spec);
 }
 
@@ -149,7 +156,12 @@ static void handle_cmd(struct android_app* app, int32_t cmd) {
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
             if (app->window) {
-                LOGI("Window initialized");
+                vibe->window_w = ANativeWindow_getWidth(app->window);
+                vibe->window_h = ANativeWindow_getHeight(app->window);
+                if (vibe->window_w > SCREEN_W) vibe->window_w = SCREEN_W;
+                if (vibe->window_h > SCREEN_H) vibe->window_h = SCREEN_H;
+                LOGI("Window initialized: %dx%d (fb=%dx%d)",
+                     vibe->window_w, vibe->window_h, SCREEN_W, SCREEN_H);
                 ANativeWindow_setBuffersGeometry(app->window, SCREEN_W, SCREEN_H,
                                                   WINDOW_FORMAT_RGBA_8888);
                 vibe->window_ready = 1;

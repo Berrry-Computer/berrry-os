@@ -223,6 +223,16 @@ export default {
     });
     var s = env.state;
 
+    // Clean up stale keys from old code that stored transient data in state
+    delete s._mapData;
+    delete s._lastBBox;
+    delete s._fetching;
+    delete s._fetchError;
+    delete s._searching;
+    delete s._searchResults;
+    delete s._searchError;
+    delete s._selectedPoi;
+
     // Use GPS location if available, otherwise keep default
     if (env.location && env.location.valid) {
       centerOnLocation(s, env.location);
@@ -313,8 +323,8 @@ export default {
       }
     }
 
-    // Search shortcut
-    if (inp.key === '/' || inp.hit === 'search_btn') {
+    // Search shortcut (F for find; / is unreachable on QWERTY keyboard)
+    if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
       s.mode = 'search';
       return;
     }
@@ -353,9 +363,15 @@ export default {
     // === TOP BAR (standard header) ===
     ctx.setColor('#000000');
     var hdrY = drawHeader(ctx, env, 'MAP');
-    // Zoom level (right side of header)
+    // Zoom level + GPS indicator (right side of header)
     ctx.setFont(FONT.small);
-    rightText(ctx, 'Z' + s.zoom, PAD + 2, W);
+    var hasGps = env.location && env.location.valid;
+    var zoomText = 'Z' + s.zoom;
+    var zm = ctx.measureText(zoomText);
+    rightText(ctx, zoomText, PAD + 2, W);
+    if (hasGps) {
+      ctx.fillCircle(W - PAD - zm.width - 12, PAD + 10, 4);
+    }
 
     if (handleBack(env)) return;
 
@@ -423,16 +439,25 @@ export default {
 
     ctx.unclip();
 
+    // Coordinates overlay (bottom-right of map area, semi-transparent)
+    ctx.setColor('#000000');
+    ctx.setFont(12);
+    ctx.setAlpha(0.5);
+    var cLat = y2lat(s.cy, s.zoom).toFixed(4);
+    var cLon = x2lon(s.cx, s.zoom).toFixed(4);
+    rightText(ctx, cLat + ', ' + cLon, barY - 6, W);
+    ctx.setAlpha(1.0);
+
     // Loading/error indicator (just above bottom bar)
     if (_fetching) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      ctx.fillText('Loading...', PAD, barY - 8 - FONT.small);
+      ctx.fillText('Loading...', PAD, barY - 6);
     }
     if (_fetchError) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      ctx.fillText('Error: ' + _fetchError, PAD, barY - 8 - FONT.small);
+      ctx.fillText('Error: ' + _fetchError, PAD, barY - 6);
     }
 
     // === BOTTOM BAR ===
@@ -442,25 +467,16 @@ export default {
     var btnY = barY + RULE + 2;
     var btnSz = 48;
 
-    // Zoom out (left)
+    // Zoom out
     drawButton(ctx, env, '-', PAD, btnY, btnSz, btnSz, 'zoom_out');
 
     // Zoom in
     drawButton(ctx, env, '+', PAD + btnSz + GAP, btnY, btnSz, btnSz, 'zoom_in');
 
-    // Coordinates (center area)
-    var coordX = PAD + btnSz * 2 + GAP * 2 + GAP;
-    var cLat = y2lat(s.cy, s.zoom).toFixed(4);
-    var cLon = x2lon(s.cx, s.zoom).toFixed(4);
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText(cLat + ',', coordX, btnY + 6);
-    ctx.fillText(cLon, coordX, btnY + 6 + FONT.small + 2);
+    // Locate me
+    drawButton(ctx, env, 'LOC', W - PAD - btnSz * 2 - GAP, btnY, btnSz, btnSz, 'locate_btn');
 
-    // Locate me button
-    drawButton(ctx, env, '@', W - PAD - btnSz * 2 - GAP, btnY, btnSz, btnSz, 'locate_btn');
-
-    // Search button (right)
+    // Search
     drawIconButton(ctx, env, 'search', W - PAD - btnSz, btnY, btnSz, btnSz, 'search_btn');
   },
 

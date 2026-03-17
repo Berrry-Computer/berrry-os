@@ -61,8 +61,6 @@ void location_init(struct android_app* app) {
         (*g_vm)->DetachCurrentThread(g_vm);
     }
 
-    /* Try to read last known location immediately */
-    location_request();
 }
 
 /* Extract lat/lon/accuracy from a Location object */
@@ -93,8 +91,10 @@ static void read_location_obj(JNIEnv* env, jobject loc) {
     LOGI("Location: %.6f, %.6f (acc=%.0fm)", lat, lon, acc);
 }
 
+static int g_perm_requested = 0;
+
 void location_request(void) {
-    if (!g_vm || !g_location_manager) return;
+    if (!g_vm || !g_location_manager || !g_activity) return;
 
     JNIEnv* env;
     int attached = 0;
@@ -103,6 +103,40 @@ void location_request(void) {
         (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
         attached = 1;
     }
+
+    /* Check permission; request on first denial */
+    jclass ctx_class = (*env)->GetObjectClass(env, g_activity);
+    jmethodID checkPerm = (*env)->GetMethodID(env, ctx_class, "checkSelfPermission",
+        "(Ljava/lang/String;)I");
+    jstring perm_name = (*env)->NewStringUTF(env, "android.permission.ACCESS_FINE_LOCATION");
+    jint perm_result = (*env)->CallIntMethod(env, g_activity, checkPerm, perm_name);
+    (*env)->DeleteLocalRef(env, perm_name);
+
+    if (perm_result != 0) {
+        if (!g_perm_requested) {
+            g_perm_requested = 1;
+            LOGI("Requesting location permission...");
+            jmethodID reqPerms = (*env)->GetMethodID(env, ctx_class, "requestPermissions",
+                "([Ljava/lang/String;I)V");
+            jclass str_class = (*env)->FindClass(env, "java/lang/String");
+            jobjectArray perms = (*env)->NewObjectArray(env, 2, str_class, NULL);
+            (*env)->SetObjectArrayElement(env, perms, 0,
+                (*env)->NewStringUTF(env, "android.permission.ACCESS_FINE_LOCATION"));
+            (*env)->SetObjectArrayElement(env, perms, 1,
+                (*env)->NewStringUTF(env, "android.permission.ACCESS_COARSE_LOCATION"));
+            (*env)->CallVoidMethod(env, g_activity, reqPerms, perms, 1);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionDescribe(env);
+                (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, perms);
+            (*env)->DeleteLocalRef(env, str_class);
+        }
+        (*env)->DeleteLocalRef(env, ctx_class);
+        if (attached) (*g_vm)->DetachCurrentThread(g_vm);
+        return;  /* can't query location without permission */
+    }
+    (*env)->DeleteLocalRef(env, ctx_class);
 
     jclass lm_class = (*env)->GetObjectClass(env, g_location_manager);
 
