@@ -143,6 +143,14 @@ static void render_all_widgets(VibeApp* vibe) {
         for (int i = 0; i < vibe->boot_spec_count; i++) {
             WidgetSpec ws;
             if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
+            /* Reload from disk if evicted by hot reload */
+            if (!jsc_has_widget(vibe->jsc, ws.filename)) {
+                char* js = widget_load_js(ws.filename);
+                if (js) {
+                    jsc_load_widget(vibe->jsc, ws.filename, js);
+                    free(js);
+                }
+            }
             jsc_call_render(vibe->jsc, ws.filename);
         }
     }
