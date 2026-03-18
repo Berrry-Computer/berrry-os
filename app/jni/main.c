@@ -140,18 +140,29 @@ static void render_all_widgets(VibeApp* vibe) {
         render_nav_widget(vibe, nav);
     } else {
         /* Render boot widgets */
+        int y_offset = 0;
         for (int i = 0; i < vibe->boot_spec_count; i++) {
             WidgetSpec ws;
             if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
+
+            int h = widget_size_to_height(ws.size);
+            int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
+            int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
+            int max_h = rh - y_offset;
+            if (max_h <= 0) break;
+            if (h > max_h) h = max_h;
+
             /* Reload from disk if evicted by hot reload */
             if (!jsc_has_widget(vibe->jsc, ws.filename)) {
                 char* js = widget_load_js(ws.filename);
                 if (js) {
                     jsc_load_widget(vibe->jsc, ws.filename, js);
                     free(js);
+                    jsc_set_rect(vibe->jsc, ws.filename, 0, y_offset, rw, h);
                 }
             }
             jsc_call_render(vibe->jsc, ws.filename);
+            y_offset += h;
         }
     }
 
