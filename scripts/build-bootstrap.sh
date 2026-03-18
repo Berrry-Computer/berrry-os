@@ -160,6 +160,11 @@ fi
 if [ -n "$STRIP_TOOL" ]; then
     echo "  Using $STRIP_TOOL"
     find "$FLAT_DIR" -type f \( -name "*.so" -o -perm +111 \) | while read -r f; do
+        # Skip LLVM/clang binaries — stripping can corrupt compiler resource dirs
+        case "$(basename "$f")" in
+            clang*|llvm*|lld*|lldb*|libLLVM*|libclang*|libLTO*|libMLIR*|libPolly*)
+                continue ;;
+        esac
         "$STRIP_TOOL" "$f" 2>/dev/null || true
     done
 else

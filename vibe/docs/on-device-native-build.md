@@ -2,7 +2,7 @@
 
 Compile C code directly on the Minimal Phone. No Mac, no NDK, no adb.
 
-**Status:** Phase 1 (loader) implemented and tested. Phase 2 (on-device compile) needs clang in bootstrap.
+**Status:** Phase 1 (loader) done. Phase 2 (on-device compile) has incremental build script ready, needs clang in bootstrap. Phase 3 (APK build) has scripts ready, needs apksigner in bootstrap.
 
 ## Architecture
 
@@ -114,16 +114,15 @@ make loader-run
 From the app's built-in terminal:
 
 ```bash
-# 1. Compile (~5 seconds)
-bash scripts/build-native.sh
-
-# 2. Restart app (picks up new .so via dlopen)
-am force-stop com.vibe.os
-am start -n com.vibe.os/android.app.NativeActivity
-
-# Or:
+# Incremental build (~1-2s for single file change, ~5s full)
 bash scripts/build-native.sh --restart
+
+# Force full rebuild
+bash scripts/build-native.sh --clean --restart
 ```
+
+**Incremental builds:** Compiles only changed `.c` files to `.o` in `$DATA_DIR/obj/`,
+then links. If any `.h` changes, all files recompile (simple but correct for 14 files).
 
 No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 
@@ -137,6 +136,7 @@ No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 | `make loader-install` | Build + install loader APK on device |
 | `make loader-push-so` | Build libvibe.so with NDK, push to sdcard staging |
 | `make loader-run` | Full workflow: install + push .so + push widgets + launch |
+| `make loader-template` | Build template APK for on-device APK builds |
 
 ### Manifest
 
@@ -211,10 +211,10 @@ the exact device:
 /system/lib64/libdl.so         ← dlopen
 ```
 
-### 4. JavaScriptCore
+### 4. JavaScriptCore — DONE
 
-Header already in repo at `app/jni/jsc/`. The build script auto-copies `libjsc.so`
-from the installed APK on first run:
+Headers vendored at `app/sysroot/usr/include/JavaScriptCore/` (tracked in git).
+The build script auto-copies `libjsc.so` from the installed APK on first run:
 
 ```bash
 find /data/app -path "*/com.vibe.os*/lib/arm64/libjsc.so" → $DATA_DIR/lib/
@@ -222,8 +222,8 @@ find /data/app -path "*/com.vibe.os*/lib/arm64/libjsc.so" → $DATA_DIR/lib/
 
 ### 5. Build Script — DONE
 
-`scripts/build-native.sh` — compiles all .c sources + native_app_glue into
-`libvibe_real.so`. Supports `--restart` flag.
+`scripts/build-native.sh` — incremental compile (per-file `.o` + link) of all .c
+sources + native_app_glue into `libvibe_real.so`. Supports `--restart` and `--clean`.
 
 ## Desktop Build Coexistence
 
@@ -252,19 +252,23 @@ and `build-native.sh`.
 - [x] `Makefile` — `loader-apk`, `loader-install`, `loader-push-so`, `loader-run` targets
 - [x] Verified: loader APK installs, copies .so from staging, app runs normally
 
-### Phase 2: On-device compile — TODO
+### Phase 2: On-device compile — IN PROGRESS
 
 - [x] Vendor NDK headers into `app/sysroot/`
 - [x] Vendor `native_app_glue` source
-- [x] Write `scripts/build-native.sh`
-- [ ] Add clang to bootstrap packages
+- [x] Vendor JSC headers into `app/sysroot/usr/include/JavaScriptCore/`
+- [x] Write `scripts/build-native.sh` (incremental, per-file .o + link)
+- [x] `scripts/build-clang-packages.sh` — cross-compile clang via vibe-packages
+- [ ] Build clang packages, add debs to `vibe-packages/output/`
+- [ ] Rebuild bootstrap with clang
 - [ ] Test: edit C code on device, run build script, restart app
 
-### Phase 3: Full APK build — TODO
+### Phase 3: Full APK build — IN PROGRESS
 
-- [ ] Create template APK
-- [ ] Add `apksigner` / `zipalign` to bootstrap
-- [ ] Write `scripts/build-apk.sh`
+- [x] `make loader-template` — creates template APK from loader build
+- [x] Write `scripts/build-apk.sh` — repackage template + sign + install
+- [ ] Add `apksigner` to bootstrap packages
+- [ ] Test: `build-apk.sh` produces installable APK on device
 
 ## Summary
 
@@ -279,9 +283,26 @@ APK shell      installed APK                no           rare
 Three layers, all editable on device. JS reloads instantly,
 C reloads on app restart, APK only rebuilt for manifest/resource changes.
 
+## Building Clang Packages
+
+Clang is built on a fast x86 machine using the `vibe-packages/` build
+system (Termux fork with `com.vibe.os` paths baked in via `properties.sh`). This
+avoids hardcoded path issues in ELF binaries — RPATH, shebangs, wrapper scripts
+all get the correct `/data/data/com.vibe.os/files/usr/` prefix at build time.
+
+```bash
+# On x86 build machine:
+bash scripts/build-clang-packages.sh
+
+# Then rebuild bootstrap:
+bash scripts/build-bootstrap.sh
+adb push build/bootstrap-aarch64.tar.gz /sdcard/berry-os/vibe/
+```
+
+Packages: `libffi`, `libxml2`, `liblzma`, `zstd`, `libllvm` (→ clang, lld,
+llvm-tools, libcompiler-rt subpackages), `ndk-sysroot`.
+
 ## Open Questions
 
 - **clang package size:** Termux clang + LLVM is ~100MB+. Can we ship a minimal
   clang-only package without full LLVM? Or download on first use?
-- **Incremental builds:** Single-file compilation is ~5s. Could use `make` or a
-  simple script to only recompile changed files + relink.

@@ -14,7 +14,7 @@ KEYSTORE  := $(OUT)/debug.keystore
 
 LOADER_APK := vibe-os-loader.apk
 
-.PHONY: all ndk apk install push clean loader-apk loader-install loader-push-so loader-run
+.PHONY: all ndk apk install push clean loader-apk loader-install loader-push-so loader-run loader-template
 
 all: apk
 
@@ -139,6 +139,15 @@ loader-push-so: ndk
 loader-run: loader-install loader-push-so push
 	adb shell am start -n com.vibe.os/android.app.NativeActivity
 	@echo "\n✓ Launched (loader mode)"
+
+# --- Template APK (for on-device APK builds) ---
+# Builds a loader APK without libvibe_real.so — just the loader + JSC + libc++.
+# On-device build-apk.sh replaces the .so inside this template.
+loader-template: loader-apk
+	@mkdir -p $(OUT)
+	cp $(OUT)/$(LOADER_APK) $(OUT)/vibe-os-template.apk
+	@echo "\n✓ Template APK: $(OUT)/vibe-os-template.apk"
+	@echo "Push to device: adb push $(OUT)/vibe-os-template.apk /sdcard/berry-os/vibe/template.apk"
 
 clean:
 	rm -rf $(OUT)

@@ -206,8 +206,9 @@ static int so_watcher_check(SOWatcher* w) {
     while (i < len) {
         struct inotify_event* event = (struct inotify_event*)&buf[i];
         if (event->len > 0) {
-            if (strstr(event->name, "libvibe_real.so") ||
-                strstr(event->name, "libvibe.so")) {
+            /* Exact match only — ignore temp files like .so.tmp */
+            if (strcmp(event->name, "libvibe_real.so") == 0 ||
+                strcmp(event->name, "libvibe.so") == 0) {
                 LOGI(".so change detected: %s", event->name);
                 found = 1;
             }
@@ -270,12 +271,14 @@ void android_main(struct android_app* app) {
 
     int so_reload_pending = 0;
 
+    int needs_render = 0;
+
     while (hdr && hdr->running) {
         int events;
         struct android_poll_source* source;
-        int needs_render = so.api->tick(app);
 
-        /* Process all pending events (same pattern as original android_main) */
+        /* Process events first (matches android_main ordering).
+         * APP_CMD_INIT_WINDOW sets window_ready during event processing. */
         while (ALooper_pollOnce(needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
             if (source) {
                 source->process(app, source);
@@ -287,6 +290,9 @@ void android_main(struct android_app* app) {
         }
 
         if (!hdr->running) break;
+
+        /* Tick after events so window_ready is current */
+        needs_render = so.api->tick(app);
 
         /* Check for .so hot reload (debounced) */
         if (!so_reload_pending && so_watcher_check(&watcher)) {

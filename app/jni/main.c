@@ -687,7 +687,7 @@ static VibeAPI g_api = {
     .shutdown     = vibe_shutdown,
 };
 
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 VibeAPI* vibe_get_api(void) {
     return &g_api;
 }

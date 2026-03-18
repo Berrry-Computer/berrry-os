@@ -29,12 +29,21 @@ make clean                  # Clean build artifacts
 
 Requires: Android SDK at `~/Library/Android/sdk`, NDK 28.0.13004108, build-tools 35.0.1, platform android-34.
 
+**Loader build** (for on-device hot .so reload):
+```bash
+make loader-install         # Build + install loader APK (one-time)
+make loader-push-so         # Build .so with NDK, push to sdcard staging
+make loader-run             # Full: install + push .so + push widgets + launch
+```
+The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `vibe/docs/on-device-native-build.md` for details.
+
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
 - `./scripts/screenshot.sh [output_path]` — pull screenshot from device
 - `./scripts/logs.sh [count]` — show recent app logs (greps for Vibe/JSC)
 - `./scripts/push-widget.sh [filename]` — push one or all widget JS files
 - `./scripts/setup-jsc.sh` — download JavaScriptCore from npm
+- `./scripts/build-native.sh` — compile C on-device (needs clang in bootstrap)
 
 ### On-Device (Claude Code in terminal)
 

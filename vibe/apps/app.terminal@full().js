@@ -354,7 +354,7 @@ export default {
         ctx.setColor('#000000');
 
         // Header with "New Tab" button
-        var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Terminal';
+        var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
         var headerY = drawHeader(ctx, env, title);
         // "New Tab" button right-aligned, same baseline as Back/title
         if (s.tabCount < MAX_TABS) {
