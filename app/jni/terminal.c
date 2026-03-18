@@ -609,7 +609,7 @@ int terminal_start(Terminal* term, const char* shell) {
         setenv("PATH", path_buf, 1);
         setenv("PREFIX", prefix, 1);
 
-        const char* home_buf = VIBE_ROOT;
+        const char* home_buf = "/sdcard/berry-os";
         setenv("HOME", home_buf, 1);
 
         char tmp_buf[256];
