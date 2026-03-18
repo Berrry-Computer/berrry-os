@@ -464,8 +464,9 @@ export default {
     ctx.setColor('#000000');
     ctx.fillRect(0, barY, W, RULE);
 
-    var btnY = barY + RULE + 2;
-    var btnSz = 48;
+    var btnY = barY + RULE;
+    var btnSz = Math.max(72, H - btnY);
+    ctx.setFont(FONT.body);
 
     // Zoom out
     drawButton(ctx, env, '-', PAD, btnY, btnSz, btnSz, 'zoom_out');

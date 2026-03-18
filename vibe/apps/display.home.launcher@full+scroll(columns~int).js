@@ -28,7 +28,7 @@ export default {
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.sysinfo@full()', label: 'System' },
       { spec: 'app.settings@full()', label: 'Settings' },
-      { spec: 'app.terminal@full()', label: 'Term' },
+      { spec: 'app.terminal@full()', label: 'Terminal' },
       { spec: 'app.roguelike@full()', label: 'Rogue' },
       { spec: 'app.wordchain@full()', label: 'Words' },
       { spec: 'app.chess@full()', label: 'Chess' },
