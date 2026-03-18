@@ -10,6 +10,7 @@
 #include <time.h>
 #include <signal.h>
 
+#include "vibe_api.h"
 #include "renderer.h"
 #include "font.h"
 #include "input.h"
@@ -31,24 +32,68 @@ static volatile sig_atomic_t g_dump_requested = 0;
 static void sigusr1_handler(int sig) { (void)sig; g_dump_requested = 1; }
 #define MAX_BOOT_WIDGETS 16
 
+/*
+ * VibeApp — the main application state struct.
+ *
+ * MEMORY LAYOUT: Allocated as a fixed VIBE_APP_ALLOC_SIZE (4MB) block.
+ * The first 3 fields (magic, struct_size, version) form a header that
+ * the loader checks on hot reload to detect struct compatibility.
+ *
+ * HOT RELOAD RULES:
+ *   - ADD new fields at the end (before the closing brace), and they
+ *     will be zero-initialized automatically (padding is pre-zeroed).
+ *     No version bump needed.
+ *   - REORDER or REMOVE fields: bump VIBE_APP_VERSION in vibe_api.h.
+ *     This forces a cold re-init on next reload.
+ *   - NEVER exceed VIBE_APP_ALLOC_SIZE total. If you do, bump the
+ *     alloc size and do a cold restart (loader-install).
+ */
 typedef struct {
+    /* === Header — must stay at offset 0, in this order === */
+    uint32_t magic;             /* VIBE_APP_MAGIC ("VIBE") */
+    uint32_t struct_size;       /* sizeof(VibeApp) at time of creation */
+    uint32_t version;           /* VIBE_APP_VERSION at time of creation */
+
+    /* === Core (stable, rarely changes) === */
     struct android_app* app;
     int running;
     int window_ready;
 
-    FrameBuffer fb;
-    FontRenderer font;
+    FrameBuffer fb;             /* ~1.92MB inline pixel buffer */
+    FontRenderer font;          /* loaded TTF data + stbtt info */
     InputState input;
     InputManager input_mgr;
     HotReloader hotreload;
-    JSCBridge* jsc;
+    JSCBridge* jsc;             /* destroyed + recreated on .so reload */
 
     char boot_specs[MAX_BOOT_WIDGETS][256];
     int boot_spec_count;
     int needs_render;
-    int window_w;   /* actual window dimensions (may differ from SCREEN_W/H) */
+    int window_w;
     int window_h;
+
+    /* === Reload state (used during .so hot reload transition) === */
+    char saved_nav[8][256];
+    int saved_nav_depth;
+    Terminal* saved_terms[MAX_TERMINALS];
+
+    /*
+     * === ADD NEW FIELDS HERE ===
+     *
+     * Fields added here will be zero/NULL on first use after a hot reload
+     * from an older .so (because the padding is pre-zeroed). This means:
+     *   - Pointers will be NULL  → check before use
+     *   - Ints will be 0        → use 0 as "uninitialized" sentinel
+     *   - Bools will be false
+     *
+     * No need to bump VIBE_APP_VERSION when adding fields here.
+     * The loader detects the new struct_size and knows the extra bytes
+     * are valid (they were zeroed padding before).
+     */
+
 } VibeApp;
+
+/* --- Helpers --- */
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -66,7 +111,6 @@ static int load_boot_spec(VibeApp* vibe) {
     vibe->boot_spec_count = 0;
     char line[256];
     while (fgets(line, sizeof(line), f) && vibe->boot_spec_count < MAX_BOOT_WIDGETS) {
-        /* Trim newline */
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
             line[--len] = '\0';
@@ -116,7 +160,6 @@ static void load_and_init_widgets(VibeApp* vibe) {
 }
 
 static void render_nav_widget(VibeApp* vibe, const char* spec) {
-    /* Load JS if not already in memory (icon render may have loaded it) */
     if (!jsc_has_widget(vibe->jsc, spec)) {
         char* js = widget_load_js(spec);
         if (js) {
@@ -124,7 +167,6 @@ static void render_nav_widget(VibeApp* vibe, const char* spec) {
             free(js);
         }
     }
-    /* jsc_call_render auto-inits if widget has init() but hasn't been inited */
     int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
     int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
     jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
@@ -136,10 +178,8 @@ static void render_all_widgets(VibeApp* vibe) {
 
     const char* nav = jsc_nav_top(vibe->jsc);
     if (nav) {
-        /* Render navigated full-screen widget */
         render_nav_widget(vibe, nav);
     } else {
-        /* Render boot widgets */
         int y_offset = 0;
         for (int i = 0; i < vibe->boot_spec_count; i++) {
             WidgetSpec ws;
@@ -152,7 +192,6 @@ static void render_all_widgets(VibeApp* vibe) {
             if (max_h <= 0) break;
             if (h > max_h) h = max_h;
 
-            /* Reload from disk if evicted by hot reload */
             if (!jsc_has_widget(vibe->jsc, ws.filename)) {
                 char* js = widget_load_js(ws.filename);
                 if (js) {
@@ -169,8 +208,394 @@ static void render_all_widgets(VibeApp* vibe) {
     vibe->fb.dirty = 1;
 }
 
-static void handle_cmd(struct android_app* app, int32_t cmd) {
+/* --- API functions (called by loader or by android_main) --- */
+
+/*
+ * Allocate + init VibeApp, or re-init after hot reload.
+ * reload=0: first boot. reload=1: .so was swapped.
+ */
+static void vibe_startup(struct android_app* app, int reload) {
+    VibeApp* v;
+
+    if (reload) {
+        v = (VibeApp*)app->userData;
+        if (!v || v->magic != VIBE_APP_MAGIC) {
+            LOGE("Hot reload: invalid VibeApp, falling back to cold start");
+            reload = 0;
+        } else if (v->version != VIBE_APP_VERSION) {
+            LOGI("Hot reload: version mismatch (%u vs %u), cold re-init",
+                 v->version, VIBE_APP_VERSION);
+            /* Free the old block, re-init from scratch */
+            free(v);
+            app->userData = NULL;
+            reload = 0;
+        } else {
+            /* Compatible — update struct_size for any new fields */
+            LOGI("Hot reload: VibeApp compatible (size %u -> %zu)",
+                 v->struct_size, sizeof(VibeApp));
+            v->struct_size = sizeof(VibeApp);
+        }
+    }
+
+    if (!reload) {
+        /* Fresh allocation — fixed size with zeroed padding */
+        v = (VibeApp*)calloc(1, VIBE_APP_ALLOC_SIZE);
+        if (!v) {
+            LOGE("Failed to allocate VibeApp (%d bytes)", VIBE_APP_ALLOC_SIZE);
+            return;
+        }
+        v->magic = VIBE_APP_MAGIC;
+        v->struct_size = sizeof(VibeApp);
+        v->version = VIBE_APP_VERSION;
+        v->app = app;
+        v->running = 1;
+        app->userData = v;
+        LOGI("VibeApp allocated (%zu bytes used of %d)",
+             sizeof(VibeApp), VIBE_APP_ALLOC_SIZE);
+    }
+
+    /* Register SIGUSR1 for terminal dump */
+    signal(SIGUSR1, sigusr1_handler);
+
+    /* Init JNI subsystems (always, since statics are in .so and reset on reload) */
+    haptics_init(app);
+    net_init(app);
+    radio_init(app);
+    intent_init(app);
+    location_init(app);
+
+    if (!reload) {
+        /* Font only on first boot (pure data, survives reload) */
+        if (font_init(&v->font, NULL) != 0) {
+            LOGE("Font init failed, continuing anyway");
+        }
+    }
+
+    /* JSC bridge — always recreated (has function pointers into .so) */
+    v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+    if (!v->jsc) {
+        LOGE("JSC init failed!");
+        if (!reload) { free(v); app->userData = NULL; }
+        return;
+    }
+
+    /* Reattach terminals that survived reload */
+    if (reload) {
+        jsc_terminals_attach(v->jsc, v->saved_terms);
+        memset(v->saved_terms, 0, sizeof(v->saved_terms));
+    }
+
+    /* Hot reload watcher for JS widgets */
+    hotreload_init(&v->hotreload, APPS_DIR);
+
+    /* Load boot spec and widgets */
+    if (load_boot_spec(v) == 0) {
+        load_and_init_widgets(v);
+    }
+
+    /* Restore nav stack after reload */
+    if (reload && v->saved_nav_depth > 0) {
+        jsc_nav_push(v->jsc, v->saved_nav[0]);
+        jsc_nav_clear(v->jsc);
+        LOGI("Hot reload: nav restored: %s", v->saved_nav[0]);
+        v->saved_nav_depth = 0;
+    }
+
+    if (!reload) {
+        /* Check intent for --es navigate "spec" */
+        JNIEnv* env;
+        (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+        jclass cls = (*env)->GetObjectClass(env, app->activity->clazz);
+        jmethodID getIntent = (*env)->GetMethodID(env, cls, "getIntent",
+            "()Landroid/content/Intent;");
+        jobject intent_obj = (*env)->CallObjectMethod(env, app->activity->clazz, getIntent);
+        jclass intentCls = (*env)->GetObjectClass(env, intent_obj);
+        jmethodID getExtra = (*env)->GetMethodID(env, intentCls, "getStringExtra",
+            "(Ljava/lang/String;)Ljava/lang/String;");
+        jstring key = (*env)->NewStringUTF(env, "navigate");
+        jstring val = (jstring)(*env)->CallObjectMethod(env, intent_obj, getExtra, key);
+        if (val) {
+            const char* spec = (*env)->GetStringUTFChars(env, val, NULL);
+            LOGI("Intent navigate: %s", spec);
+            jsc_nav_push(v->jsc, spec);
+            (*env)->ReleaseStringUTFChars(env, val, spec);
+        }
+        (*env)->DeleteLocalRef(env, key);
+    }
+
+    /* Clear to white (e-ink) */
+    fb_clear(&v->fb, color_from_hex("#ffffff"));
+    v->needs_render = 1;
+
+    LOGI("%s complete (api v%d, struct %zu/%d bytes)",
+         reload ? "Hot reload" : "Startup",
+         VIBE_APP_VERSION, sizeof(VibeApp), VIBE_APP_ALLOC_SIZE);
+}
+
+/*
+ * Shutdown: preserve=1 keeps VibeApp for hot reload, preserve=0 frees all.
+ */
+static void vibe_shutdown(struct android_app* app, int preserve) {
+    VibeApp* v = (VibeApp*)app->userData;
+    if (!v) return;
+
+    if (preserve) {
+        LOGI("Shutdown (preserve for hot reload)");
+
+        /* Save nav stack */
+        v->saved_nav_depth = 0;
+        const char* nav = jsc_nav_top(v->jsc);
+        if (nav) {
+            strncpy(v->saved_nav[0], nav, 255);
+            v->saved_nav[0][255] = '\0';
+            v->saved_nav_depth = 1;
+        }
+
+        /* Detach terminals so PTY fds survive */
+        jsc_terminals_detach(v->jsc, v->saved_terms);
+
+        /* Destroy boot widgets */
+        for (int i = 0; i < v->boot_spec_count; i++) {
+            WidgetSpec ws;
+            if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+                jsc_call_destroy(v->jsc, ws.filename);
+            }
+        }
+
+        /* Flush state + destroy JSC (can't survive dlclose — has fn ptrs) */
+        jsc_flush_state(v->jsc);
+        jsc_destroy(v->jsc);
+        v->jsc = NULL;
+
+        /* Destroy hot reload watcher (re-created on startup) */
+        hotreload_destroy(&v->hotreload);
+
+        /* JNI subsystem statics live in the .so being unloaded.
+         * Call destroy to clean up Java-side resources.
+         * They'll be re-inited in the new .so's startup(). */
+        net_destroy();
+        radio_destroy();
+        haptics_destroy();
+        intent_destroy();
+        location_destroy();
+
+        /* Reset signal handler (old handler points into .so being unloaded) */
+        signal(SIGUSR1, SIG_DFL);
+
+        /* VibeApp stays allocated — fb, font, input, boot_specs all survive */
+    } else {
+        LOGI("Shutdown (full exit)");
+
+        for (int i = 0; i < v->boot_spec_count; i++) {
+            WidgetSpec ws;
+            if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+                jsc_call_destroy(v->jsc, ws.filename);
+            }
+        }
+        jsc_destroy(v->jsc);
+        hotreload_destroy(&v->hotreload);
+        net_destroy();
+        radio_destroy();
+        haptics_destroy();
+        intent_destroy();
+        location_destroy();
+        font_destroy(&v->font);
+        free(v);
+        app->userData = NULL;
+    }
+}
+
+/*
+ * One tick of the main loop: timers, HTTP pump, hot reload, testbed, etc.
+ * Returns the needs_render flag.
+ */
+static int vibe_tick(struct android_app* app) {
+    VibeApp* v = (VibeApp*)app->userData;
+    if (!v || !v->jsc) return 0;
+
+    /* Check navigation */
+    if (jsc_check_nav(v->jsc)) {
+        jsc_nav_clear(v->jsc);
+        v->needs_render = 1;
+    }
+
+    /* Check widget timers */
+    if (jsc_check_timers(v->jsc)) {
+        v->needs_render = 1;
+    }
+
+    /* Pump completed HTTP responses */
+    if (net_pump() > 0) {
+        v->needs_render = 1;
+    }
+
+    /* Flush dirty widget state to disk (debounced) */
+    jsc_flush_state(v->jsc);
+
+    /* Terminal dump: triggered by touching term_dump_req */
+    {
+        static int64_t last_dump_check = 0;
+        int64_t now = now_ms();
+        if (now - last_dump_check > 500) {
+            last_dump_check = now;
+            if (access(VIBE_ROOT "/term_dump_req", F_OK) == 0) {
+                unlink(VIBE_ROOT "/term_dump_req");
+                for (int t = 0; t < MAX_TERMINALS; t++) {
+                    Terminal* term = jsc_terminal_get_id(v->jsc, t);
+                    if (term) { terminal_dump(term, VIBE_ROOT "/term_dump.txt"); break; }
+                }
+            }
+        }
+    }
+
+    /* Testbed: render widget to PNG, triggered by testbed.json */
+    {
+        static int64_t last_tb_check = 0;
+        int64_t now2 = now_ms();
+        if (now2 - last_tb_check > 500) {
+            last_tb_check = now2;
+            if (access(VIBE_ROOT "/testbed.json", F_OK) == 0) {
+                FILE* tf = fopen(VIBE_ROOT "/testbed.json", "r");
+                if (tf) {
+                    char tbuf[2048];
+                    int tlen = fread(tbuf, 1, sizeof(tbuf) - 1, tf);
+                    tbuf[tlen] = '\0';
+                    fclose(tf);
+                    unlink(VIBE_ROOT "/testbed.json");
+
+                    char tb_spec[256] = {0}, tb_state[512] = {0}, tb_output[512] = {0};
+                    #define TB_EXTRACT(key, dst) do { \
+                        const char* _k = strstr(tbuf, "\"" key "\""); \
+                        if (_k) { \
+                            const char* _v = strchr(_k + strlen(key) + 2, '"'); \
+                            if (_v) { _v++; const char* _e = strchr(_v, '"'); \
+                                if (_e && (_e - _v) < (int)sizeof(dst)) { \
+                                    memcpy(dst, _v, _e - _v); dst[_e - _v] = '\0'; \
+                                } \
+                            } \
+                        } \
+                    } while(0)
+                    TB_EXTRACT("spec", tb_spec);
+                    TB_EXTRACT("state", tb_state);
+                    TB_EXTRACT("output", tb_output);
+                    #undef TB_EXTRACT
+
+                    if (!tb_output[0]) strcpy(tb_output, VIBE_ROOT "/testbed-output.png");
+
+                    if (tb_spec[0]) {
+                        LOGI("Testbed: rendering %s -> %s", tb_spec, tb_output);
+
+                        if (tb_state[0]) {
+                            char dst_path[512];
+                            snprintf(dst_path, sizeof(dst_path), "%s%s.json", STATE_DIR, tb_spec);
+                            FILE* sf = fopen(tb_state, "r");
+                            if (sf) {
+                                char sbuf[8192];
+                                int slen = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+                                sbuf[slen] = '\0';
+                                fclose(sf);
+                                FILE* df = fopen(dst_path, "w");
+                                if (df) { fputs(sbuf, df); fclose(df); }
+                            }
+                        }
+
+                        fb_clear(&v->fb, color_from_hex("#ffffff"));
+                        if (jsc_has_widget(v->jsc, tb_spec)) {
+                            jsc_reload_widget(v->jsc, tb_spec);
+                        }
+                        render_nav_widget(v, tb_spec);
+
+                        if (fb_save_png(&v->fb, tb_output) == 0) {
+                            LOGI("Testbed: saved %s", tb_output);
+                        } else {
+                            LOGE("Testbed: failed to save %s", tb_output);
+                        }
+
+                        if (v->window_ready && app->window) {
+                            fb_present(&v->fb, app->window);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Check terminal PTY output */
+    if (jsc_terminal_read(v->jsc) > 0) {
+        v->needs_render = 1;
+    }
+
+    /* Check JS hot reload */
+    if (hotreload_check(&v->hotreload)) {
+        LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
+        int rc = jsc_reload_widget(v->jsc, v->hotreload.changed_file);
+        if (rc == -1) {
+            LOGE("Hot reload failed for: %s", v->hotreload.changed_file);
+        } else if (rc == -2) {
+            /* _stdlib.js changed — full JSC reload required */
+            LOGI("stdlib changed, full reload");
+            char saved_nav[8][256];
+            int saved_depth = 0;
+            const char* nav = jsc_nav_top(v->jsc);
+            if (nav) {
+                strncpy(saved_nav[0], nav, 255);
+                saved_nav[0][255] = '\0';
+                saved_depth = 1;
+            }
+            Terminal* saved_terms[MAX_TERMINALS];
+            jsc_terminals_detach(v->jsc, saved_terms);
+
+            for (int i = 0; i < v->boot_spec_count; i++) {
+                WidgetSpec ws;
+                if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
+                    jsc_call_destroy(v->jsc, ws.filename);
+                }
+            }
+            jsc_destroy(v->jsc);
+            v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+            if (v->jsc) {
+                jsc_terminals_attach(v->jsc, saved_terms);
+                load_and_init_widgets(v);
+                if (saved_depth > 0) {
+                    jsc_nav_push(v->jsc, saved_nav[0]);
+                    jsc_nav_clear(v->jsc);
+                }
+                LOGI("Full reload complete, nav restored: %s",
+                     saved_depth > 0 ? saved_nav[0] : "(none)");
+            } else {
+                LOGE("Full reload: jsc_init failed!");
+                for (int t = 0; t < MAX_TERMINALS; t++) {
+                    if (saved_terms[t]) {
+                        terminal_destroy(saved_terms[t]);
+                        free(saved_terms[t]);
+                    }
+                }
+            }
+        }
+        v->needs_render = 1;
+    }
+
+    return v->needs_render;
+}
+
+/*
+ * Render + present + reset input.
+ */
+static void vibe_render(struct android_app* app) {
+    VibeApp* v = (VibeApp*)app->userData;
+    if (!v || !v->jsc) return;
+
+    render_all_widgets(v);
+    if (v->window_ready && app->window) {
+        fb_present(&v->fb, app->window);
+    }
+    input_reset_event(&v->input);
+    v->needs_render = 0;
+}
+
+static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
     VibeApp* vibe = (VibeApp*)app->userData;
+    if (!vibe) return;
 
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
@@ -216,8 +641,9 @@ static void handle_cmd(struct android_app* app, int32_t cmd) {
     }
 }
 
-static int32_t handle_input(struct android_app* app, AInputEvent* event) {
+static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
     VibeApp* vibe = (VibeApp*)app->userData;
+    if (!vibe) return 0;
 
     int32_t type = AInputEvent_getType(event);
 
@@ -241,7 +667,6 @@ static int32_t handle_input(struct android_app* app, AInputEvent* event) {
         if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP) {
             vibe->needs_render = 1;
         }
-        /* Re-render during drag or hold detection */
         if (action == AMOTION_EVENT_ACTION_MOVE && (vibe->input.drag.active || vibe->input.touch.active)) {
             vibe->needs_render = 1;
         }
@@ -251,76 +676,31 @@ static int32_t handle_input(struct android_app* app, AInputEvent* event) {
     return 0;
 }
 
+/* --- Exported API for loader --- */
+
+static VibeAPI g_api = {
+    .startup      = vibe_startup,
+    .tick         = vibe_tick,
+    .render       = vibe_render,
+    .handle_cmd   = vibe_handle_cmd,
+    .handle_input = vibe_handle_input,
+    .shutdown     = vibe_shutdown,
+};
+
+__attribute__((visibility("default")))
+VibeAPI* vibe_get_api(void) {
+    return &g_api;
+}
+
+/* --- Direct build: android_main (used when not going through loader) --- */
+
 void android_main(struct android_app* app) {
-    VibeApp* v = (VibeApp*)calloc(1, sizeof(VibeApp));
-    if (!v) {
-        LOGE("Failed to allocate VibeApp");
-        return;
-    }
+    vibe_startup(app, 0);
+    VibeApp* v = (VibeApp*)app->userData;
+    if (!v) return;
 
-    v->app = app;
-    v->running = 1;
-    app->userData = v;
-    app->onAppCmd = handle_cmd;
-    app->onInputEvent = handle_input;
-
-    LOGI("VibeApp allocated (%zu bytes)", sizeof(VibeApp));
-
-    /* Register SIGUSR1 for terminal dump */
-    signal(SIGUSR1, sigusr1_handler);
-
-    /* Init haptics and networking */
-    haptics_init(app);
-    net_init(app);
-    radio_init(app);
-    intent_init(app);
-    location_init(app);
-
-    /* Init font */
-    if (font_init(&v->font, NULL) != 0) {
-        LOGE("Font init failed, continuing anyway");
-    }
-
-    /* Init JSC bridge */
-    v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
-    if (!v->jsc) {
-        LOGE("JSC init failed!");
-        free(v);
-        return;
-    }
-
-    /* Init hot reload watcher */
-    hotreload_init(&v->hotreload, APPS_DIR);
-
-    /* Load boot spec and widgets */
-    if (load_boot_spec(v) == 0) {
-        load_and_init_widgets(v);
-    }
-
-    /* Check intent for --es navigate "spec" */
-    {
-        JNIEnv* env;
-        (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
-        jclass cls = (*env)->GetObjectClass(env, app->activity->clazz);
-        jmethodID getIntent = (*env)->GetMethodID(env, cls, "getIntent", "()Landroid/content/Intent;");
-        jobject intent = (*env)->CallObjectMethod(env, app->activity->clazz, getIntent);
-        jclass intentCls = (*env)->GetObjectClass(env, intent);
-        jmethodID getExtra = (*env)->GetMethodID(env, intentCls, "getStringExtra",
-            "(Ljava/lang/String;)Ljava/lang/String;");
-        jstring key = (*env)->NewStringUTF(env, "navigate");
-        jstring val = (jstring)(*env)->CallObjectMethod(env, intent, getExtra, key);
-        if (val) {
-            const char* spec = (*env)->GetStringUTFChars(env, val, NULL);
-            LOGI("Intent navigate: %s", spec);
-            jsc_nav_push(v->jsc, spec);
-            (*env)->ReleaseStringUTFChars(env, val, spec);
-        }
-        (*env)->DeleteLocalRef(env, key);
-    }
-
-    /* Clear to white (e-ink) */
-    fb_clear(&v->fb, color_from_hex("#ffffff"));
-    v->needs_render = 1;
+    app->onAppCmd = vibe_handle_cmd;
+    app->onInputEvent = vibe_handle_input;
 
     LOGI("Entering main loop");
 
@@ -328,7 +708,6 @@ void android_main(struct android_app* app) {
         int events;
         struct android_poll_source* source;
 
-        /* Process all pending events, wait up to 16ms */
         while (ALooper_pollOnce(v->needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
             if (source) {
                 source->process(app, source);
@@ -341,206 +720,12 @@ void android_main(struct android_app* app) {
 
         if (!v->running) break;
 
-        /* Check navigation */
-        if (jsc_check_nav(v->jsc)) {
-            jsc_nav_clear(v->jsc);
-            v->needs_render = 1;
-        }
+        vibe_tick(app);
 
-        /* Check widget timers */
-        if (jsc_check_timers(v->jsc)) {
-            v->needs_render = 1;
-        }
-
-        /* Pump completed HTTP responses */
-        if (net_pump() > 0) {
-            v->needs_render = 1;
-        }
-
-        /* Flush dirty widget state to disk (debounced) */
-        jsc_flush_state(v->jsc);
-
-        /* Terminal dump: triggered by touching term_dump_req */
-        {
-            static int64_t last_dump_check = 0;
-            int64_t now = now_ms();
-            if (now - last_dump_check > 500) {
-                last_dump_check = now;
-                if (access(VIBE_ROOT "/term_dump_req", F_OK) == 0) {
-                    unlink(VIBE_ROOT "/term_dump_req");
-                    for (int t = 0; t < MAX_TERMINALS; t++) {
-                        Terminal* term = jsc_terminal_get_id(v->jsc, t);
-                        if (term) { terminal_dump(term, VIBE_ROOT "/term_dump.txt"); break; }
-                    }
-                }
-            }
-        }
-
-        /* Testbed: render widget to PNG, triggered by testbed.json */
-        {
-            static int64_t last_tb_check = 0;
-            int64_t now2 = now_ms();
-            if (now2 - last_tb_check > 500) {
-                last_tb_check = now2;
-                if (access(VIBE_ROOT "/testbed.json", F_OK) == 0) {
-                    FILE* tf = fopen(VIBE_ROOT "/testbed.json", "r");
-                    if (tf) {
-                        char tbuf[2048];
-                        int tlen = fread(tbuf, 1, sizeof(tbuf) - 1, tf);
-                        tbuf[tlen] = '\0';
-                        fclose(tf);
-                        unlink(VIBE_ROOT "/testbed.json");
-
-                        /* Parse spec, state, output from JSON (simple extraction) */
-                        char tb_spec[256] = {0}, tb_state[512] = {0}, tb_output[512] = {0};
-                        /* Helper: extract "key":"value" from JSON */
-                        #define TB_EXTRACT(key, dst) do { \
-                            const char* _k = strstr(tbuf, "\"" key "\""); \
-                            if (_k) { \
-                                const char* _v = strchr(_k + strlen(key) + 2, '"'); \
-                                if (_v) { _v++; const char* _e = strchr(_v, '"'); \
-                                    if (_e && (_e - _v) < (int)sizeof(dst)) { \
-                                        memcpy(dst, _v, _e - _v); dst[_e - _v] = '\0'; \
-                                    } \
-                                } \
-                            } \
-                        } while(0)
-                        TB_EXTRACT("spec", tb_spec);
-                        TB_EXTRACT("state", tb_state);
-                        TB_EXTRACT("output", tb_output);
-                        #undef TB_EXTRACT
-
-                        if (!tb_output[0]) strcpy(tb_output, VIBE_ROOT "/testbed-output.png");
-
-                        if (tb_spec[0]) {
-                            LOGI("Testbed: rendering %s -> %s", tb_spec, tb_output);
-
-                            /* Copy custom state file to widget state dir if provided */
-                            if (tb_state[0]) {
-                                char dst_path[512];
-                                snprintf(dst_path, sizeof(dst_path), "%s%s.json", STATE_DIR, tb_spec);
-                                FILE* sf = fopen(tb_state, "r");
-                                if (sf) {
-                                    char sbuf[8192];
-                                    int slen = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
-                                    sbuf[slen] = '\0';
-                                    fclose(sf);
-                                    FILE* df = fopen(dst_path, "w");
-                                    if (df) { fputs(sbuf, df); fclose(df); }
-                                }
-                            }
-
-                            /* Clear, reload (to pick up new state), render full-screen */
-                            fb_clear(&v->fb, color_from_hex("#ffffff"));
-                            if (jsc_has_widget(v->jsc, tb_spec)) {
-                                /* Force reload to pick up new state file */
-                                jsc_reload_widget(v->jsc, tb_spec);
-                            }
-                            render_nav_widget(v, tb_spec);
-
-                            /* Save PNG */
-                            if (fb_save_png(&v->fb, tb_output) == 0) {
-                                LOGI("Testbed: saved %s", tb_output);
-                            } else {
-                                LOGE("Testbed: failed to save %s", tb_output);
-                            }
-
-                            /* Also present to screen */
-                            if (v->window_ready && app->window) {
-                                fb_present(&v->fb, app->window);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        /* Check terminal PTY output */
-        if (jsc_terminal_read(v->jsc) > 0) {
-            v->needs_render = 1;
-        }
-
-        /* Check hot reload */
-        if (hotreload_check(&v->hotreload)) {
-            LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
-            int rc = jsc_reload_widget(v->jsc, v->hotreload.changed_file);
-            if (rc == -1) {
-                LOGE("Hot reload failed for: %s", v->hotreload.changed_file);
-            } else if (rc == -2) {
-                /* _stdlib.js changed — full reload required */
-                LOGI("stdlib changed, full reload");
-                /* Save nav stack */
-                char saved_nav[8][256];
-                int saved_depth = 0;
-                const char* nav = jsc_nav_top(v->jsc);
-                /* Copy nav stack from bridge internals isn't exposed,
-                   but we can save current nav target and restore */
-                if (nav) {
-                    strncpy(saved_nav[0], nav, 255);
-                    saved_nav[0][255] = '\0';
-                    saved_depth = 1;
-                }
-                /* Detach terminals so they survive destroy */
-                Terminal* saved_terms[MAX_TERMINALS];
-                jsc_terminals_detach(v->jsc, saved_terms);
-
-                for (int i = 0; i < v->boot_spec_count; i++) {
-                    WidgetSpec ws;
-                    if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-                        jsc_call_destroy(v->jsc, ws.filename);
-                    }
-                }
-                jsc_destroy(v->jsc);
-                v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
-                if (v->jsc) {
-                    /* Reattach terminals */
-                    jsc_terminals_attach(v->jsc, saved_terms);
-                    load_and_init_widgets(v);
-                    /* Restore nav stack */
-                    if (saved_depth > 0) {
-                        jsc_nav_push(v->jsc, saved_nav[0]);
-                        jsc_nav_clear(v->jsc);
-                    }
-                    LOGI("Full reload complete, nav restored: %s",
-                         saved_depth > 0 ? saved_nav[0] : "(none)");
-                } else {
-                    LOGE("Full reload: jsc_init failed!");
-                    /* Init failed, clean up terminals */
-                    for (int t = 0; t < MAX_TERMINALS; t++) {
-                        if (saved_terms[t]) {
-                            terminal_destroy(saved_terms[t]);
-                            free(saved_terms[t]);
-                        }
-                    }
-                }
-            }
-            v->needs_render = 1;
-        }
-
-        /* Render if needed */
         if (v->needs_render && v->window_ready && app->window) {
-            render_all_widgets(v);
-            fb_present(&v->fb, app->window);
-            input_reset_event(&v->input);
-            v->needs_render = 0;
+            vibe_render(app);
         }
     }
 
-    /* Cleanup */
-    LOGI("Shutting down");
-    for (int i = 0; i < v->boot_spec_count; i++) {
-        WidgetSpec ws;
-        if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-            jsc_call_destroy(v->jsc, ws.filename);
-        }
-    }
-    jsc_destroy(v->jsc);
-    hotreload_destroy(&v->hotreload);
-    net_destroy();
-    radio_destroy();
-    haptics_destroy();
-    intent_destroy();
-    location_destroy();
-    font_destroy(&v->font);
-    free(v);
+    vibe_shutdown(app, 0);
 }

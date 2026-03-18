@@ -1,43 +1,55 @@
 /*
- * loader.c — Thin dlopen loader for on-device hot .so reload.
+ * loader.c — Main loop owner + hot .so reload for Vibe OS.
  *
- * This is the only native code in the APK when using the loader build.
- * It dlopen()s the real libvibe_real.so from the app's data directory
- * and proxies ANativeActivity_onCreate to it.
+ * This is the only native code in the loader APK. It:
+ *   1. Links android_native_app_glue (owns the thread + event dispatch)
+ *   2. dlopen's libvibe_real.so and calls vibe_get_api()
+ *   3. Runs the main loop, delegating to the API function table
+ *   4. Watches for .so changes via inotify, hot-swaps on change
  *
- * The real .so is compiled on-device and includes native_app_glue,
- * so it exports its own ANativeActivity_onCreate (from the glue)
- * which then calls android_main() as normal.
+ * The real .so is pushed to /sdcard/berry-os/vibe/lib/libvibe_real.so
+ * (staging) and copied to /data/data/com.vibe.os/files/lib/ (private).
  *
- * Bootstrap flow for desktop dev:
- *   adb push libvibe.so /sdcard/berry-os/vibe/lib/libvibe_real.so
- *   -> loader copies it to app's private dir -> dlopen
- *
- * On-device flow:
- *   build-native.sh writes directly to /data/data/com.vibe.os/files/lib/
- *   -> dlopen (no copy needed)
+ * Hot reload sequence:
+ *   api->shutdown(app, preserve=1)   — save state, destroy JSC
+ *   dlclose(old)                     — unmap old code
+ *   copy staging .so if newer
+ *   dlopen(new)                      — map new code
+ *   api = dlsym("vibe_get_api")()    — get new function table
+ *   api->startup(app, reload=1)      — restore state, recreate JSC
  */
+
+#include <android_native_app_glue.h>
+#include <android/log.h>
+#include <android/native_window.h>
 
 #include <dlfcn.h>
 #include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
-#include <android/native_activity.h>
-#include <android/log.h>
+#include <sys/inotify.h>
+#include <poll.h>
+#include <errno.h>
+
+#include "vibe_api.h"
 
 #define TAG "VibeLoader"
-#define SO_DEST "/data/data/com.vibe.os/files/lib/libvibe_real.so"
-#define SO_STAGING "/sdcard/berry-os/vibe/lib/libvibe_real.so"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-typedef void (*OnCreateFunc)(ANativeActivity*, void*, size_t);
+#define SO_PRIVATE_DIR "/data/data/com.vibe.os/files/lib"
+#define SO_DEST        SO_PRIVATE_DIR "/libvibe_real.so"
+#define SO_STAGING     "/sdcard/berry-os/vibe/lib/libvibe_real.so"
 
-/* Copy file from src to dst. Returns 0 on success. */
+/* --- File helpers --- */
+
 static int copy_file(const char* src, const char* dst) {
     FILE* in = fopen(src, "rb");
     if (!in) return -1;
 
-    /* Ensure parent dir exists */
     mkdir("/data/data/com.vibe.os/files", 0755);
-    mkdir("/data/data/com.vibe.os/files/lib", 0755);
+    mkdir(SO_PRIVATE_DIR, 0755);
 
     FILE* out = fopen(dst, "wb");
     if (!out) { fclose(in); return -1; }
@@ -55,49 +67,284 @@ static int copy_file(const char* src, const char* dst) {
     return 0;
 }
 
-/* Check if src is newer than dst */
 static int is_newer(const char* src, const char* dst) {
     struct stat src_st, dst_st;
-    if (stat(src, &src_st) != 0) return 0;  /* src doesn't exist */
-    if (stat(dst, &dst_st) != 0) return 1;  /* dst doesn't exist, src does */
+    if (stat(src, &src_st) != 0) return 0;
+    if (stat(dst, &dst_st) != 0) return 1;
     return src_st.st_mtime > dst_st.st_mtime;
 }
 
-void ANativeActivity_onCreate(ANativeActivity* activity,
-                              void* savedState, size_t savedStateSize) {
-    /* Pre-load libjsc.so with RTLD_GLOBAL so the real .so can resolve JSC symbols */
-    void* jsc = dlopen("libjsc.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!jsc) {
-        __android_log_print(ANDROID_LOG_WARN, TAG,
-            "libjsc.so pre-load: %s", dlerror());
-    }
-
-    /* If staging .so exists and is newer, copy to app's private dir */
+static void copy_staging_if_newer(void) {
     if (is_newer(SO_STAGING, SO_DEST)) {
-        __android_log_print(ANDROID_LOG_INFO, TAG,
-            "Copying from staging: %s", SO_STAGING);
+        LOGI("Copying from staging: %s", SO_STAGING);
         if (copy_file(SO_STAGING, SO_DEST) == 0) {
-            __android_log_print(ANDROID_LOG_INFO, TAG, "Copy succeeded");
+            LOGI("Copy succeeded");
         } else {
-            __android_log_print(ANDROID_LOG_ERROR, TAG, "Copy failed");
+            LOGE("Copy failed");
         }
     }
+}
 
-    /* Load from app's private dir */
-    __android_log_print(ANDROID_LOG_INFO, TAG, "Loading %s", SO_DEST);
-    void* handle = dlopen(SO_DEST, RTLD_NOW);
-    if (!handle) {
-        __android_log_print(ANDROID_LOG_ERROR, TAG,
-            "dlopen failed: %s", dlerror());
+/* --- .so loading --- */
+
+typedef struct {
+    void* handle;
+    VibeAPI* api;
+} LoadedSO;
+
+static LoadedSO load_real_so(void) {
+    LoadedSO result = {NULL, NULL};
+
+    copy_staging_if_newer();
+
+    LOGI("Loading %s", SO_DEST);
+    result.handle = dlopen(SO_DEST, RTLD_NOW);
+    if (!result.handle) {
+        LOGE("dlopen failed: %s", dlerror());
+        return result;
+    }
+
+    vibe_get_api_func get_api = (vibe_get_api_func)dlsym(result.handle, "vibe_get_api");
+    if (!get_api) {
+        LOGE("dlsym vibe_get_api failed: %s", dlerror());
+        dlclose(result.handle);
+        result.handle = NULL;
+        return result;
+    }
+
+    result.api = get_api();
+    if (!result.api) {
+        LOGE("vibe_get_api() returned NULL");
+        dlclose(result.handle);
+        result.handle = NULL;
+        return result;
+    }
+
+    LOGI("Loaded real .so, API ready");
+    return result;
+}
+
+/* --- inotify watcher for .so changes --- */
+
+typedef struct {
+    int inotify_fd;
+    int watch_fd;
+    int64_t last_reload_ms;  /* debounce: ignore events within 1s of last reload */
+} SOWatcher;
+
+static int64_t loader_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void so_watcher_init(SOWatcher* w) {
+    w->inotify_fd = -1;
+    w->watch_fd = -1;
+    w->last_reload_ms = 0;
+
+    w->inotify_fd = inotify_init1(IN_NONBLOCK);
+    if (w->inotify_fd < 0) {
+        LOGE("inotify_init failed for .so watcher: %s", strerror(errno));
         return;
     }
 
-    OnCreateFunc fn = (OnCreateFunc)dlsym(handle, "ANativeActivity_onCreate");
-    if (fn) {
-        __android_log_print(ANDROID_LOG_INFO, TAG, "Loaded, calling onCreate");
-        fn(activity, savedState, savedStateSize);
-    } else {
-        __android_log_print(ANDROID_LOG_ERROR, TAG,
-            "dlsym ANativeActivity_onCreate failed: %s", dlerror());
+    /* Watch the private lib dir for writes to the .so */
+    mkdir(SO_PRIVATE_DIR, 0755);
+    w->watch_fd = inotify_add_watch(w->inotify_fd, SO_PRIVATE_DIR,
+                                     IN_CLOSE_WRITE | IN_MOVED_TO);
+    if (w->watch_fd < 0) {
+        LOGE("inotify_add_watch failed for %s: %s", SO_PRIVATE_DIR, strerror(errno));
+        close(w->inotify_fd);
+        w->inotify_fd = -1;
+        return;
     }
+
+    LOGI("Watching for .so changes: %s", SO_PRIVATE_DIR);
+}
+
+/* Also watch the staging dir so we detect adb push */
+static void so_watcher_add_staging(SOWatcher* w) {
+    if (w->inotify_fd < 0) return;
+    /* Watch staging dir — separate watch fd, same inotify instance */
+    int wd = inotify_add_watch(w->inotify_fd, "/sdcard/berry-os/vibe/lib",
+                                IN_CLOSE_WRITE | IN_MOVED_TO);
+    if (wd < 0) {
+        LOGI("Staging watch not available (dir may not exist yet)");
+    } else {
+        LOGI("Also watching staging dir for .so changes");
+    }
+}
+
+/* Drain all pending inotify events without acting on them */
+static void so_watcher_drain(SOWatcher* w) {
+    if (w->inotify_fd < 0) return;
+    char buf[1024];
+    while (read(w->inotify_fd, buf, sizeof(buf)) > 0) {}
+}
+
+static int so_watcher_check(SOWatcher* w) {
+    if (w->inotify_fd < 0) return 0;
+
+    /* Debounce: ignore events within 1s of last reload */
+    int64_t now = loader_now_ms();
+    if (w->last_reload_ms > 0 && (now - w->last_reload_ms) < 1000) {
+        so_watcher_drain(w);
+        return 0;
+    }
+
+    struct pollfd pfd = { .fd = w->inotify_fd, .events = POLLIN };
+    if (poll(&pfd, 1, 0) <= 0) return 0;
+
+    char buf[1024];
+    int len = read(w->inotify_fd, buf, sizeof(buf));
+    if (len <= 0) return 0;
+
+    /* Check if any event is for our .so file */
+    int found = 0;
+    int i = 0;
+    while (i < len) {
+        struct inotify_event* event = (struct inotify_event*)&buf[i];
+        if (event->len > 0) {
+            if (strstr(event->name, "libvibe_real.so") ||
+                strstr(event->name, "libvibe.so")) {
+                LOGI(".so change detected: %s", event->name);
+                found = 1;
+            }
+        }
+        i += sizeof(struct inotify_event) + event->len;
+    }
+
+    if (found) {
+        w->last_reload_ms = now;
+    }
+    return found;
+}
+
+static void so_watcher_destroy(SOWatcher* w) {
+    if (w->watch_fd >= 0) {
+        inotify_rm_watch(w->inotify_fd, w->watch_fd);
+        w->watch_fd = -1;
+    }
+    if (w->inotify_fd >= 0) {
+        close(w->inotify_fd);
+        w->inotify_fd = -1;
+    }
+}
+
+/* --- Main loop (owned by loader, never reloaded) --- */
+
+void android_main(struct android_app* app) {
+    LOGI("Loader android_main starting");
+
+    /* Pre-load libjsc.so with RTLD_GLOBAL so the real .so can resolve JSC symbols */
+    void* jsc = dlopen("libjsc.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!jsc) {
+        LOGE("libjsc.so pre-load: %s", dlerror());
+    }
+
+    /* Load the real .so */
+    LoadedSO so = load_real_so();
+    if (!so.api) {
+        LOGE("Failed to load real .so, exiting");
+        return;
+    }
+
+    /* Start the app */
+    so.api->startup(app, 0);
+
+    /* Set up event callbacks to delegate to the real .so */
+    app->onAppCmd = so.api->handle_cmd;
+    app->onInputEvent = so.api->handle_input;
+
+    /* Init .so file watcher */
+    SOWatcher watcher;
+    so_watcher_init(&watcher);
+    so_watcher_add_staging(&watcher);
+
+    /* Access VibeApp for running/needs_render flags */
+    typedef struct { uint32_t magic, struct_size, version; void* app_ptr; int running; int window_ready; } VibeAppHeader;
+    VibeAppHeader* hdr = (VibeAppHeader*)app->userData;
+
+    LOGI("Entering main loop");
+
+    int so_reload_pending = 0;
+
+    while (hdr && hdr->running) {
+        int events;
+        struct android_poll_source* source;
+        int needs_render = so.api->tick(app);
+
+        /* Process all pending events (same pattern as original android_main) */
+        while (ALooper_pollOnce(needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
+            if (source) {
+                source->process(app, source);
+            }
+            if (app->destroyRequested) {
+                hdr->running = 0;
+                break;
+            }
+        }
+
+        if (!hdr->running) break;
+
+        /* Check for .so hot reload (debounced) */
+        if (!so_reload_pending && so_watcher_check(&watcher)) {
+            so_reload_pending = 1;
+        }
+
+        if (so_reload_pending) {
+            so_reload_pending = 0;
+            LOGI("=== .so hot reload starting ===");
+
+            /* Shutdown old .so (preserve state) */
+            so.api->shutdown(app, 1);
+
+            /* Close old .so */
+            dlclose(so.handle);
+            so.handle = NULL;
+            so.api = NULL;
+
+            /* Small delay for file write to complete */
+            usleep(100000); /* 100ms */
+
+            /* Copy staging if newer, then load new .so */
+            so = load_real_so();
+            if (so.api) {
+                /* Start up with preserved state */
+                so.api->startup(app, 1);
+
+                /* Update callbacks to point to new .so */
+                app->onAppCmd = so.api->handle_cmd;
+                app->onInputEvent = so.api->handle_input;
+
+                /* Re-read header (same pointer, but be safe) */
+                hdr = (VibeAppHeader*)app->userData;
+
+                /* Drain any queued inotify events from the copy */
+                so_watcher_drain(&watcher);
+                watcher.last_reload_ms = loader_now_ms();
+
+                LOGI("=== .so hot reload complete ===");
+            } else {
+                LOGE("=== .so hot reload FAILED, app will exit ===");
+                break;
+            }
+            continue;
+        }
+
+        /* Render if needed */
+        if (needs_render && hdr->window_ready && app->window) {
+            so.api->render(app);
+        }
+    }
+
+    /* Full shutdown */
+    if (so.api) {
+        so.api->shutdown(app, 0);
+        dlclose(so.handle);
+    }
+    so_watcher_destroy(&watcher);
+
+    LOGI("Loader main loop exited");
 }

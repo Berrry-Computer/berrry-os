@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define TAG "VibeNet"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -32,6 +33,7 @@ static JavaVM* g_vm = NULL;
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 static PendingResult g_pending[MAX_PENDING];
 static int g_pending_count = 0;
+static int g_inflight = 0;  /* number of worker threads still running */
 
 void net_init(struct android_app* app) {
     if (!app || !app->activity) return;
@@ -272,6 +274,11 @@ cleanup:
     free(params->headers);
     free(params->post_body);
     free(params);
+
+    pthread_mutex_lock(&g_mutex);
+    g_inflight--;
+    pthread_mutex_unlock(&g_mutex);
+
     return NULL;
 }
 
@@ -285,6 +292,10 @@ void net_request(const char *url, const char *method,
     params->post_body = post_body ? strdup(post_body) : NULL;
     params->cb = cb;
     params->userdata = userdata;
+
+    pthread_mutex_lock(&g_mutex);
+    g_inflight++;
+    pthread_mutex_unlock(&g_mutex);
 
     pthread_t thread;
     pthread_attr_t attr;
@@ -318,11 +329,25 @@ int net_pump(void) {
 }
 
 void net_destroy(void) {
+    /* Wait for in-flight worker threads to finish (up to 5s) */
+    for (int i = 0; i < 50; i++) {
+        pthread_mutex_lock(&g_mutex);
+        int n = g_inflight;
+        pthread_mutex_unlock(&g_mutex);
+        if (n <= 0) break;
+        LOGI("Waiting for %d in-flight HTTP request(s)...", n);
+        usleep(100000); /* 100ms */
+    }
+
     pthread_mutex_lock(&g_mutex);
+    if (g_inflight > 0) {
+        LOGE("net_destroy: %d threads still in-flight after timeout!", g_inflight);
+    }
     for (int i = 0; i < g_pending_count; i++) {
         free(g_pending[i].resp.body);
         free(g_pending[i].resp.error);
     }
     g_pending_count = 0;
+    g_inflight = 0;
     pthread_mutex_unlock(&g_mutex);
 }

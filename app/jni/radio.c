@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define TAG "VibeRadio"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -14,6 +15,7 @@ static jobject g_player = NULL;      /* global ref to MediaPlayer */
 static int g_playing = 0;
 static float g_volume = 1.0f;
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_inflight = 0;  /* number of play_thread's still running */
 
 void radio_init(struct android_app* app) {
     if (!app || !app->activity) return;
@@ -22,12 +24,19 @@ void radio_init(struct android_app* app) {
 }
 
 /* Worker thread: create MediaPlayer, setDataSource(url), prepare, start */
+static void play_thread_done(void) {
+    pthread_mutex_lock(&g_mutex);
+    g_inflight--;
+    pthread_mutex_unlock(&g_mutex);
+}
+
 static void* play_thread(void* arg) {
     char* url = (char*)arg;
 
     if (!g_vm) {
         LOGE("JVM not available");
         free(url);
+        play_thread_done();
         return NULL;
     }
 
@@ -63,6 +72,7 @@ static void* play_thread(void* arg) {
         (*env)->DeleteLocalRef(env, mp_class);
         (*g_vm)->DetachCurrentThread(g_vm);
         free(url);
+        play_thread_done();
         return NULL;
     }
 
@@ -83,6 +93,7 @@ static void* play_thread(void* arg) {
         (*env)->DeleteLocalRef(env, mp_class);
         (*g_vm)->DetachCurrentThread(g_vm);
         free(url);
+        play_thread_done();
         return NULL;
     }
 
@@ -106,6 +117,7 @@ static void* play_thread(void* arg) {
         (*env)->DeleteLocalRef(env, mp_class);
         (*g_vm)->DetachCurrentThread(g_vm);
         free(url);
+        play_thread_done();
         return NULL;
     }
 
@@ -134,12 +146,17 @@ static void* play_thread(void* arg) {
     (*env)->DeleteLocalRef(env, mp_class);
     (*g_vm)->DetachCurrentThread(g_vm);
     free(url);
+    play_thread_done();
     return NULL;
 }
 
 void radio_play(const char* url) {
     if (!url || !g_vm) return;
     char* url_copy = strdup(url);
+
+    pthread_mutex_lock(&g_mutex);
+    g_inflight++;
+    pthread_mutex_unlock(&g_mutex);
 
     pthread_t thread;
     pthread_attr_t attr;
@@ -207,4 +224,14 @@ float radio_get_volume(void) {
 
 void radio_destroy(void) {
     radio_stop();
+
+    /* Wait for in-flight play_thread to finish (up to 5s) */
+    for (int i = 0; i < 50; i++) {
+        pthread_mutex_lock(&g_mutex);
+        int n = g_inflight;
+        pthread_mutex_unlock(&g_mutex);
+        if (n <= 0) break;
+        LOGI("Waiting for %d in-flight radio thread(s)...", n);
+        usleep(100000); /* 100ms */
+    }
 }
