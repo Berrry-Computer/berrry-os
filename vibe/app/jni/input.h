@@ -1,0 +1,60 @@
+#ifndef INPUT_H
+#define INPUT_H
+
+#include <stdint.h>
+
+typedef struct {
+    const char* key;
+    int key_code;
+    int alt;  // 1 if ALT modifier was held
+    int sym;  // 1 if SYM modifier was held
+
+    struct {
+        int x, y;
+        const char* type;
+        int active;
+    } touch;
+
+    struct {
+        const char* dir;
+        int active;
+    } swipe;
+
+    struct {
+        int start_x, start_y;   /* where the drag started */
+        int x, y;               /* current drag position */
+        int active;             /* currently dragging */
+        int ended;              /* drag just ended this frame */
+    } drag;
+
+    char text[1024];
+    int text_len;
+
+    const char* hit;
+    const char* pressed;       // hit zone under finger on DOWN
+    char pressed_id[64];       // storage for pressed zone id
+} InputState;
+
+typedef struct {
+    int x, y, w, h;
+    char id[64];
+} HitZone;
+
+#define MAX_HIT_ZONES 128
+
+typedef struct {
+    HitZone zones[MAX_HIT_ZONES];
+    int count;
+    int touch_start_x, touch_start_y;
+    int64_t touch_start_time;
+} InputManager;
+
+void input_reset_event(InputState* state);
+void input_clear_hit_zones(InputManager* mgr);
+void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id);
+const char* input_test_hit(InputManager* mgr, int x, int y);
+void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_t meta);
+void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
+const char* keycode_to_string(int32_t keycode);
+
+#endif

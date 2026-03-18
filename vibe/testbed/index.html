@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Vibe OS Testbed</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a1a; color: #ccc; font-family: monospace; display: flex; height: 100vh; }
+  #sidebar { width: 260px; padding: 12px; overflow-y: auto; border-right: 1px solid #333; }
+  #sidebar h2 { font-size: 14px; color: #888; margin-bottom: 8px; }
+  .widget-btn { display: block; width: 100%; text-align: left; padding: 6px 8px; margin: 2px 0;
+    background: none; border: 1px solid #444; color: #ccc; font-family: monospace; font-size: 12px;
+    cursor: pointer; border-radius: 3px; }
+  .widget-btn:hover { background: #333; }
+  .widget-btn.active { background: #444; border-color: #888; }
+  #main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #phone-frame { border: 2px solid #555; background: #fff; position: relative; }
+  canvas { display: block; image-rendering: pixelated; }
+  #controls { margin-top: 12px; display: flex; gap: 8px; align-items: center; }
+  #controls button { padding: 4px 12px; background: #333; border: 1px solid #555; color: #ccc;
+    font-family: monospace; cursor: pointer; border-radius: 3px; }
+  #controls button:hover { background: #444; }
+  #status { font-size: 11px; color: #666; margin-top: 8px; }
+  #scale-label { font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h2>VIBE OS TESTBED</h2>
+  <div id="widget-list"></div>
+  <hr style="border-color:#333; margin:12px 0">
+  <div style="font-size:11px; color:#666">
+    <p>Keys: type on keyboard</p>
+    <p>Click: touch simulation</p>
+    <p>Esc: back navigation</p>
+  </div>
+</div>
+
+<div id="main">
+  <div id="phone-frame">
+    <canvas id="screen" width="600" height="800"></canvas>
+  </div>
+  <div id="controls">
+    <label id="scale-label">Scale:</label>
+    <button onclick="setScale(0.5)">0.5x</button>
+    <button onclick="setScale(0.75)">0.75x</button>
+    <button onclick="setScale(1)">1x</button>
+    <button onclick="reload()">Reload</button>
+  </div>
+  <div id="status">No widget loaded</div>
+</div>
+
+<script>
+// ── Config ──
+const W = 600, H = 800;
+const canvas = document.getElementById('screen');
+const c = canvas.getContext('2d');
+
+function setScale(s) {
+  canvas.style.width = (W * s) + 'px';
+  canvas.style.height = (H * s) + 'px';
+}
+setScale(0.75);
+
+// ── State ──
+let currentWidget = null;
+let widgetState = {};
+let timers = [];
+let hitZones = [];
+let widgetParams = {};
+const iconCache = {}; // spec -> render function
+let pendingInput = { key: null, keyCode: 0, text: null,
+  touch: { x: 0, y: 0, type: null, active: false },
+  swipe: { dir: null, active: false },
+  drag: { startX: 0, startY: 0, x: 0, y: 0, active: false, ended: false },
+  hit: null, pressed: null };
+
+// ── Stdlib injection (evaluated in widget scope) ──
+let stdlibCode = '';
+
+// ── CTX shim (maps Vibe drawing API to Canvas2D) ──
+function makeCtx() {
+  let currentColor = '#000000';
+  let currentAlpha = 1.0;
+  let fontSize = 18;
+  let clipStack = [];
+
+  return {
+    clear(color) {
+      c.save();
+      c.globalAlpha = 1.0;
+      c.fillStyle = color;
+      c.fillRect(0, 0, W, H);
+      c.restore();
+    },
+    setColor(color) {
+      currentColor = color;
+      c.fillStyle = color;
+      c.strokeStyle = color;
+    },
+    setAlpha(a) {
+      currentAlpha = a;
+      c.globalAlpha = a;
+    },
+    fillRect(x, y, w, h) {
+      c.globalAlpha = currentAlpha;
+      c.fillStyle = currentColor;
+      c.fillRect(x, y, w, h);
+    },
+    strokeRect(x, y, w, h) {
+      c.globalAlpha = currentAlpha;
+      c.strokeStyle = currentColor;
+      c.lineWidth = 1;
+      c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    },
+    fillCircle(cx, cy, r) {
+      c.globalAlpha = currentAlpha;
+      c.fillStyle = currentColor;
+      c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+    },
+    drawCircle(cx, cy, r) {
+      c.globalAlpha = currentAlpha;
+      c.strokeStyle = currentColor;
+      c.lineWidth = 1;
+      c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
+    },
+    drawLine(x1, y1, x2, y2) {
+      c.globalAlpha = currentAlpha;
+      c.strokeStyle = currentColor;
+      c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    },
+    setFont(size) {
+      fontSize = size;
+      c.font = size + 'px monospace';
+    },
+    fillText(text, x, y) {
+      c.globalAlpha = currentAlpha;
+      c.fillStyle = currentColor;
+      c.textBaseline = 'top';
+      c.font = fontSize + 'px monospace';
+      c.fillText(text, x, y);
+    },
+    measureText(text) {
+      c.font = fontSize + 'px monospace';
+      const m = c.measureText(text);
+      return { width: Math.ceil(m.width), height: Math.ceil(fontSize * 1.2) };
+    },
+    clip(x, y, w, h) {
+      c.save();
+      c.beginPath(); c.rect(x, y, w, h); c.clip();
+      clipStack.push(true);
+    },
+    unclip() {
+      if (clipStack.length > 0) { c.restore(); clipStack.pop(); }
+    }
+  };
+}
+
+// ── Translated ctx (applies offset to all draw calls) ──
+function translatedCtx(base, dx, dy) {
+  return {
+    clear: base.clear,
+    setColor: base.setColor, setAlpha: base.setAlpha, setFont: base.setFont,
+    measureText: base.measureText,
+    fillRect(x,y,w,h) { base.fillRect(x+dx,y+dy,w,h); },
+    strokeRect(x,y,w,h) { base.strokeRect(x+dx,y+dy,w,h); },
+    fillCircle(cx,cy,r) { base.fillCircle(cx+dx,cy+dy,r); },
+    drawCircle(cx,cy,r) { base.drawCircle(cx+dx,cy+dy,r); },
+    drawLine(x1,y1,x2,y2) { base.drawLine(x1+dx,y1+dy,x2+dx,y2+dy); },
+    fillText(t,x,y) { base.fillText(t,x+dx,y+dy); },
+    clip(x,y,w,h) { base.clip(x+dx,y+dy,w,h); },
+    unclip: base.unclip
+  };
+}
+
+// ── ENV shim ──
+function makeEnv(w, h) {
+  hitZones = [];
+  return {
+    x: 0, y: 0, w, h,
+    state: widgetState,
+    params: widgetParams || {},
+    input: { ...pendingInput },
+    system: { time: new Date(), battery: 85 },
+    navigate(spec) { console.log('[navigate]', spec); loadWidgetBySpec(spec); },
+    back() { console.log('[back]'); },
+    timer(ms) {
+      const id = setTimeout(() => render(), ms);
+      timers.push(id);
+    },
+    timeout(ms) {
+      const id = setTimeout(() => render(), ms);
+      timers.push(id);
+    },
+    cancelTimers() { timers.forEach(clearTimeout); timers = []; },
+    hitZone(x, y, w, h, id) { hitZones.push({ x, y, w, h, id }); },
+    render(spec, opts) {
+      // Stub: draw placeholder for child widgets
+      const ox = opts.x || 0, oy = opts.y || 0;
+      const cw = opts.w || 100, ch = opts.h || 50;
+      c.strokeStyle = '#999'; c.lineWidth = 1;
+      c.strokeRect(ox, oy, cw, ch);
+      c.fillStyle = '#999'; c.font = '11px monospace'; c.textBaseline = 'top';
+      c.fillText(spec, ox + 4, oy + 4);
+    },
+    renderIcon(spec, opts) {
+      const ox = opts.x || 0, oy = opts.y || 0;
+      const iw = opts.w || 48, ih = opts.h || 48;
+      const fn = iconCache[spec];
+      if (typeof fn === 'function') {
+        c.save();
+        c.translate(ox, oy);
+        // Icon draws at (0,0) in local coords — canvas translate handles offset
+        const iconCtx = makeCtx();
+        fn(iconCtx, { x: 0, y: 0, w: iw, h: ih });
+        c.restore();
+      }
+    },
+    vibrate(ms) { console.log('[vibrate]', ms); },
+    log(msg) { console.log('[widget]', msg); },
+    fs: {
+      read(f) { const v = localStorage.getItem('vibe_fs_' + f); return v; },
+      write(f, d) { localStorage.setItem('vibe_fs_' + f, d); return true; }
+    },
+    fileExists(p) { return false; },
+    http(url, optsOrCb, maybeCb) {
+      var opts = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
+      var cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+      console.log('[http]', url, opts);
+      fetch(url, { method: opts.method || 'GET', headers: parseHeaders(opts.headers), body: opts.body })
+        .then(r => r.text().then(t => {
+          var json = null;
+          try { json = JSON.parse(t); } catch(e) {}
+          cb({ status: r.status, body: t, json: json, error: null });
+          render();
+        }))
+        .catch(e => { cb({ status: 0, body: null, json: null, error: e.message }); render(); });
+    }
+  };
+}
+
+function parseHeaders(s) {
+  if (!s) return {};
+  const h = {};
+  s.split('\n').forEach(l => { const [k,...v] = l.split(':'); if(k) h[k.trim()] = v.join(':').trim(); });
+  return h;
+}
+
+// ── Widget loading ──
+async function loadStdlib() {
+  try {
+    const resp = await fetch('../vibe/apps/_stdlib.js');
+    stdlibCode = await resp.text();
+    // Eval stdlib and hoist all declarations to window for ES modules
+    const script = document.createElement('script');
+    script.textContent = stdlibCode;
+    document.head.appendChild(script);
+  } catch(e) { console.warn('Could not load _stdlib.js, using empty stdlib'); }
+}
+
+async function loadWidget(filename) {
+  const mod = await import('../vibe/apps/' + encodeURIComponent(filename));
+  currentWidget = mod.default;
+  widgetState = {};
+  // Populate params from widget defaults (like the real bridge does)
+  widgetParams = (currentWidget && currentWidget.params) ? Object.assign({}, currentWidget.params) : {};
+
+  // Load persisted state
+  const saved = localStorage.getItem('vibe_state_' + filename);
+  if (saved) { try { widgetState = JSON.parse(saved); } catch(e) {} }
+
+  // Init
+  const env = makeEnv(W, H);
+  if (currentWidget.init) currentWidget.init(env);
+  // Save state ref back
+  widgetState = env.state;
+
+  document.getElementById('status').textContent = 'Loaded: ' + filename;
+  render();
+}
+
+function loadWidgetBySpec(spec) {
+  // Find matching file
+  const btn = document.querySelector(`.widget-btn[data-file*="${spec}"]`);
+  if (btn) btn.click();
+  else console.warn('Widget not found:', spec);
+}
+
+function render() {
+  if (!currentWidget || !currentWidget.render) return;
+  const ctx = makeCtx();
+  const env = makeEnv(W, H);
+  currentWidget.render(ctx, env);
+  // Persist state
+  widgetState = env.state;
+  // Clear one-shot input
+  pendingInput.key = null; pendingInput.keyCode = 0; pendingInput.text = null;
+  pendingInput.touch.type = null;
+  pendingInput.swipe = { dir: null, active: false };
+  pendingInput.drag.ended = false;
+  pendingInput.hit = null; pendingInput.pressed = null;
+}
+
+function reload() {
+  const active = document.querySelector('.widget-btn.active');
+  if (active) { widgetState = {}; active.click(); }
+}
+
+// ── Input handling ──
+const keyMap = {
+  'Enter': 'Enter', 'Backspace': 'Backspace', 'Escape': 'Escape', 'Tab': 'Tab',
+  ' ': ' ', 'ArrowUp': 'ArrowUp', 'ArrowDown': 'ArrowDown',
+  'ArrowLeft': 'ArrowLeft', 'ArrowRight': 'ArrowRight',
+  'PageUp': 'PageUp', 'PageDown': 'PageDown', 'Delete': 'Delete'
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  const key = keyMap[e.key] || (e.key.length === 1 ? e.key : null);
+  if (!key) return;
+  e.preventDefault();
+  pendingInput.key = key;
+  pendingInput.text = e.key.length === 1 ? e.key : null;
+  render();
+});
+
+// Touch/click simulation
+let mouseDown = false, mouseStartX = 0, mouseStartY = 0;
+
+canvas.addEventListener('mousedown', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = W / rect.width, sy = H / rect.height;
+  const x = (e.clientX - rect.left) * sx, y = (e.clientY - rect.top) * sy;
+  mouseDown = true; mouseStartX = x; mouseStartY = y;
+  pendingInput.touch = { x, y, type: 'down', active: true };
+  // Check hit zones
+  for (const hz of hitZones) {
+    if (x >= hz.x && x <= hz.x + hz.w && y >= hz.y && y <= hz.y + hz.h) {
+      pendingInput.pressed = hz.id;
+      break;
+    }
+  }
+  render();
+});
+
+canvas.addEventListener('mouseup', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = W / rect.width, sy = H / rect.height;
+  const x = (e.clientX - rect.left) * sx, y = (e.clientY - rect.top) * sy;
+  pendingInput.touch = { x, y, type: 'up', active: false };
+
+  // Hit detection
+  for (const hz of hitZones) {
+    if (x >= hz.x && x <= hz.x + hz.w && y >= hz.y && y <= hz.y + hz.h) {
+      pendingInput.hit = hz.id;
+      break;
+    }
+  }
+
+  // Swipe detection
+  const dx = x - mouseStartX, dy = y - mouseStartY;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  if (dist > 40) {
+    const dir = Math.abs(dx) > Math.abs(dy)
+      ? (dx > 0 ? 'right' : 'left')
+      : (dy > 0 ? 'down' : 'up');
+    pendingInput.swipe = { dir, active: true };
+  }
+
+  mouseDown = false;
+  render();
+});
+
+canvas.addEventListener('mousemove', (e) => {
+  if (!mouseDown) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = W / rect.width, sy = H / rect.height;
+  const x = (e.clientX - rect.left) * sx, y = (e.clientY - rect.top) * sy;
+  pendingInput.touch = { x, y, type: 'move', active: true };
+  pendingInput.drag = { startX: mouseStartX, startY: mouseStartY, x, y, active: true, ended: false };
+});
+
+// ── Widget discovery ──
+async function discoverWidgets() {
+  // Fetch file listing - works with a simple static server
+  // Fallback: hardcoded list from the vibe/apps/ directory
+  const list = document.getElementById('widget-list');
+  try {
+    const resp = await fetch('../vibe/apps/');
+    const html = await resp.text();
+    // Parse directory listing (works with python -m http.server, etc.)
+    const matches = [...html.matchAll(/href="([^"]+\.js)"/g)].map(m => decodeURIComponent(m[1]));
+    if (matches.length > 0) {
+      const icons = matches.filter(f => f.endsWith('.icon.js'));
+      await Promise.all(icons.map(f =>
+        import('../vibe/apps/' + encodeURIComponent(f)).then(mod => {
+          const spec = f.replace('.icon.js', '');
+          iconCache[spec] = mod.default;
+        }).catch(() => {})
+      ));
+      populateList(matches.filter(f => !f.startsWith('_') && !f.endsWith('.icon.js')));
+    } else {
+      list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>python3 -m http.server 8080</code><br>then open <code>testbed/</code></div>';
+    }
+  } catch(e) {
+    list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>python3 -m http.server 8080</code><br>then open <code>testbed/</code></div>';
+  }
+}
+
+function populateList(files) {
+  const list = document.getElementById('widget-list');
+  files.sort().forEach(f => {
+    const btn = document.createElement('button');
+    btn.className = 'widget-btn';
+    btn.dataset.file = f;
+    btn.textContent = f.replace('.js', '');
+    btn.onclick = () => {
+      document.querySelectorAll('.widget-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      timers.forEach(clearTimeout); timers = [];
+      loadWidget(f);
+    };
+    list.appendChild(btn);
+  });
+}
+
+// ── Init ──
+loadStdlib().then(discoverWidgets);
+</script>
+</body>
+</html>

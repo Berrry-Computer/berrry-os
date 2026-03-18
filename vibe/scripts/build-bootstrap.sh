@@ -1,0 +1,184 @@
+#!/bin/bash
+# Build bootstrap-aarch64.tar.gz from Termux packages
+# Contains bash, coreutils, git, node, npm for running Claude Code on-device
+#
+# Usage: ./scripts/build-bootstrap.sh
+# Output: build/bootstrap-aarch64.tar.gz (~80MB)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+BUILD_DIR="$PROJECT_DIR/build/bootstrap"
+OUTPUT="$PROJECT_DIR/build/bootstrap-aarch64.tar.gz"
+VIBE_PREFIX="/data/data/com.vibe.os/files/usr"
+
+# Local debs from vibe-packages build (rebuilt with com.vibe.os prefix)
+VIBE_PACKAGES_DIR="$PROJECT_DIR/vibe-packages"
+DEBS_DIR="$VIBE_PACKAGES_DIR/output"
+
+cleanup() {
+    echo "Cleaning up..."
+    rm -rf "$BUILD_DIR/tmp"
+}
+trap cleanup EXIT
+
+echo "=== Vibe OS Bootstrap Builder ==="
+echo "Using locally-built debs from: $DEBS_DIR"
+echo "Output: $OUTPUT"
+echo ""
+
+# Verify debs exist
+if [ ! -d "$DEBS_DIR" ] || [ -z "$(ls "$DEBS_DIR"/*.deb 2>/dev/null)" ]; then
+    echo "ERROR: No .deb files found in $DEBS_DIR"
+    echo "Build packages first:"
+    echo "  cd vibe-packages && ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils nodejs ..."
+    exit 1
+fi
+
+# Create working directories
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR/tmp" "$BUILD_DIR/prefix"
+
+DEB_COUNT=$(ls "$DEBS_DIR"/*.deb 2>/dev/null | wc -l | tr -d ' ')
+echo "Found $DEB_COUNT .deb files"
+
+# --- Step 1: Extract all .debs into prefix ---
+echo ""
+echo "--- Step 1: Extracting packages ---"
+
+PREFIX="$BUILD_DIR/prefix"
+for deb in "$DEBS_DIR"/*.deb; do
+    [ -f "$deb" ] || continue
+    echo -n "  Extracting $(basename "$deb")... "
+    EXTRACT_DIR="$BUILD_DIR/tmp/extract"
+    rm -rf "$EXTRACT_DIR"
+    mkdir -p "$EXTRACT_DIR"
+    tar xf "$deb" -C "$EXTRACT_DIR" 2>/dev/null || { echo "SKIP (not ar)"; continue; }
+    DATA_TAR=$(ls "$EXTRACT_DIR"/data.tar.* 2>/dev/null | head -1)
+    if [ -z "$DATA_TAR" ]; then
+        echo "SKIP (no data)"
+        continue
+    fi
+    tar xf "$DATA_TAR" -C "$PREFIX" 2>/dev/null || true
+    echo "OK"
+done
+
+# --- Step 2: Set up home directory and configs ---
+echo ""
+echo "--- Step 2: Setting up home directory ---"
+
+# Debs built with com.vibe.os prefix extract to data/data/com.vibe.os/files/usr/
+ACTUAL_USR=""
+if [ -d "$PREFIX/data/data/com.vibe.os/files/usr" ]; then
+    ACTUAL_USR="$PREFIX/data/data/com.vibe.os/files/usr"
+elif [ -d "$PREFIX/data" ]; then
+    ACTUAL_USR=$(find "$PREFIX" -type d -name "usr" -path "*/files/usr" | head -1)
+fi
+
+if [ -z "$ACTUAL_USR" ] || [ ! -d "$ACTUAL_USR" ]; then
+    echo "ERROR: Could not find extracted usr directory"
+    echo "Contents of $PREFIX:"
+    ls -la "$PREFIX/"
+    exit 1
+fi
+
+echo "Found prefix at: $ACTUAL_USR"
+
+# Create home dir
+mkdir -p "$ACTUAL_USR/home"
+
+# Create .bashrc
+cat > "$ACTUAL_USR/home/.bashrc" << 'BASHRC'
+export PREFIX=/data/data/com.vibe.os/files/usr
+export HOME=$PREFIX/home
+export PATH=$PREFIX/bin:$PREFIX/sbin:$PATH
+export TERM=xterm-256color
+export LANG=en_US.UTF-8
+export TMPDIR=$PREFIX/tmp
+export CLAUDE_CODE_TMPDIR=$PREFIX/tmp
+export LD_LIBRARY_PATH=$PREFIX/lib
+export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
+
+# Claude Code
+# export ANTHROPIC_API_KEY=sk-ant-...
+
+# Aliases
+alias ll='ls -la'
+alias cls='clear'
+
+# Prompt
+PS1='\[\e[1m\]\w\[\e[0m\] \$ '
+
+# Create tmp if missing
+mkdir -p $PREFIX/tmp
+BASHRC
+
+# Create .profile that sources .bashrc
+cat > "$ACTUAL_USR/home/.profile" << 'PROFILE'
+[ -f ~/.bashrc ] && . ~/.bashrc
+PROFILE
+
+# Ensure tmp dir exists
+mkdir -p "$ACTUAL_USR/tmp"
+
+# Replace /etc/profile to avoid Termux login script errors
+mkdir -p "$ACTUAL_USR/etc"
+cat > "$ACTUAL_USR/etc/profile" << 'ETCPROFILE'
+# Vibe OS system profile
+# Source user profile
+if [ -f "$HOME/.profile" ]; then
+    . "$HOME/.profile"
+fi
+ETCPROFILE
+
+# --- Step 3: Flatten and package ---
+echo ""
+echo "--- Step 3: Packaging bootstrap tarball ---"
+
+# Tarball root = bin/, lib/, etc. (goes under /data/data/com.vibe.os/files/usr/)
+FLAT_DIR="$BUILD_DIR/flat"
+rm -rf "$FLAT_DIR"
+cp -a "$ACTUAL_USR" "$FLAT_DIR"
+
+# Strip debug info from ELF binaries to reduce size
+echo "Stripping binaries..."
+STRIP_TOOL=""
+# Try to find aarch64 strip
+for candidate in aarch64-linux-gnu-strip aarch64-linux-android-strip llvm-strip; do
+    if command -v "$candidate" &>/dev/null; then
+        STRIP_TOOL="$candidate"
+        break
+    fi
+done
+# Try NDK strip
+NDK_STRIP="$HOME/Library/Android/sdk/ndk/28.0.13004108/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-strip"
+if [ -z "$STRIP_TOOL" ] && [ -x "$NDK_STRIP" ]; then
+    STRIP_TOOL="$NDK_STRIP"
+fi
+
+if [ -n "$STRIP_TOOL" ]; then
+    echo "  Using $STRIP_TOOL"
+    find "$FLAT_DIR" -type f \( -name "*.so" -o -perm +111 \) | while read -r f; do
+        "$STRIP_TOOL" "$f" 2>/dev/null || true
+    done
+else
+    echo "  WARN: No aarch64 strip tool found — binaries not stripped"
+fi
+
+# Create tarball
+cd "$FLAT_DIR"
+tar czf "$OUTPUT" .
+cd "$PROJECT_DIR"
+
+# --- Done ---
+echo ""
+echo "=== Bootstrap build complete ==="
+SIZE=$(du -h "$OUTPUT" | cut -f1)
+echo "Output: $OUTPUT ($SIZE)"
+echo ""
+echo "To deploy via adb:"
+echo "  adb push $OUTPUT /sdcard/vibe/bootstrap-aarch64.tar.gz"
+echo "  # Then open terminal app — it will detect and extract"
+echo ""
+echo "Or host on GitHub release for WiFi download."

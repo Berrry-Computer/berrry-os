@@ -15,6 +15,7 @@ export default {
       { spec: 'app.calendar@full()', label: 'Calendar' },
       { spec: 'app.contacts@full()', label: 'Contacts' },
       { spec: 'app.weather@full()', label: 'Weather' },
+      { spec: 'app.email@full()', label: 'Email' },
       { spec: 'app.map@full()', label: 'Map' },
       { spec: 'app.music@full()', label: 'Music' },
       { spec: 'input.radio@full()', label: 'Radio' },

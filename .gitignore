@@ -12,3 +12,15 @@ gradlew
 gradlew.bat
 *.keystore
 vibe-packages/
+_bak/
+vibe/.bash_history
+vibe/.cache/
+vibe/.claude.json
+vibe/.gitconfig
+vibe/.npm/
+vibe/.ssh/
+vibe/profile.tmp
+vibe/testbed-output.png
+vibe/data/
+vibe/fonts/
+vibe/lib/
