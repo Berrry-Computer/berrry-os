@@ -445,7 +445,9 @@ void android_main(struct android_app* app) {
         if (hotreload_check(&v->hotreload)) {
             LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
             int rc = jsc_reload_widget(v->jsc, v->hotreload.changed_file);
-            if (rc == -2) {
+            if (rc == -1) {
+                LOGE("Hot reload failed for: %s", v->hotreload.changed_file);
+            } else if (rc == -2) {
                 /* _stdlib.js changed — full reload required */
                 LOGI("stdlib changed, full reload");
                 /* Save nav stack */
@@ -480,7 +482,10 @@ void android_main(struct android_app* app) {
                         jsc_nav_push(v->jsc, saved_nav[0]);
                         jsc_nav_clear(v->jsc);
                     }
+                    LOGI("Full reload complete, nav restored: %s",
+                         saved_depth > 0 ? saved_nav[0] : "(none)");
                 } else {
+                    LOGE("Full reload: jsc_init failed!");
                     /* Init failed, clean up terminals */
                     for (int t = 0; t < MAX_TERMINALS; t++) {
                         if (saved_terms[t]) {
