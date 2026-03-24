@@ -154,13 +154,13 @@ render(ctx, env) {
     ctx.fillRect(0, HEADER_H - RULE, w, RULE);
 
     // ---- Draw content ----
-    if (loading) {
+    if (ready) {
+        // Blit WebView pixels
+        env.web.draw(0, CONTENT_Y, w, CONTENT_H);
+    } else if (loading || s.url) {
         ctx.setFont(FONT.body);
         centerText(ctx, 'Loading...', CONTENT_Y + CONTENT_H / 2, w);
         env.timer(200);
-    } else if (ready) {
-        // Blit WebView pixels
-        env.web.draw(0, CONTENT_Y, w, CONTENT_H);
     } else if (!s.url) {
         // Show bookmarks / start page
         ctx.setFont(FONT.title);

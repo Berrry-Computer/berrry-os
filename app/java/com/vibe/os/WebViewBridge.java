@@ -7,13 +7,15 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Thin Java bridge for WebView — all WebView operations run on the UI thread.
- * Called from webview.c via JNI static methods.
+ * Offscreen WebView for e-ink rendering. All ops run on UI thread.
+ * Called from webview.c via JNI.
  */
 public class WebViewBridge {
     private static Handler handler;
@@ -34,7 +36,27 @@ public class WebViewBridge {
     private static final int W = 600;
     private static final int H = 800;
 
-    /** Create WebView on UI thread. Blocks until done. */
+    /* E-ink CSS: B&W, no images, readable text */
+    private static final String EINK_CSS =
+        "*, *::before, *::after { " +
+        "  color: #000 !important; " +
+        "  background: #fff !important; " +
+        "  background-image: none !important; " +
+        "  box-shadow: none !important; " +
+        "  text-shadow: none !important; " +
+        "  border-color: #000 !important; " +
+        "  -webkit-filter: none !important; filter: none !important; " +
+        "} " +
+        "img, video, svg, iframe, canvas { display: none !important; } " +
+        "body { font-size: 18px !important; line-height: 1.5 !important; " +
+        "  margin: 12px !important; padding: 0 !important; } " +
+        "a { text-decoration: underline !important; } ";
+
+    private static final String INJECT_CSS_JS =
+        "(function(){var s=document.createElement('style');" +
+        "s.textContent='" + EINK_CSS.replace("'", "\\'") + "';" +
+        "document.head.appendChild(s);})();";
+
     public static void init(Activity activity) {
         handler = new Handler(Looper.getMainLooper());
         CountDownLatch latch = new CountDownLatch(1);
@@ -43,13 +65,28 @@ public class WebViewBridge {
             webView = new WebView(activity);
             webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
 
+            /* Keep all navigation inside our WebView */
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    return false; /* stay in our WebView */
+                }
+                @Override
+                public void onPageFinished(WebView view, String pageUrl) {
+                    /* Inject e-ink CSS */
+                    view.evaluateJavascript(INJECT_CSS_JS, null);
+                    /* Update state after CSS settles */
+                    handler.postDelayed(() -> finishLoad(view), 300);
+                }
+            });
+
             WebSettings s = webView.getSettings();
             s.setJavaScriptEnabled(true);
             s.setUseWideViewPort(true);
-            s.setLoadsImagesAutomatically(true);
+            s.setLoadsImagesAutomatically(false); /* no images for e-ink */
+            s.setBlockNetworkImage(true);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
-            /* Layout at 600x800 */
             int wSpec = View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY);
             int hSpec = View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY);
             webView.measure(wSpec, hSpec);
@@ -64,6 +101,19 @@ public class WebViewBridge {
         try { latch.await(5, TimeUnit.SECONDS); } catch (Exception e) {}
     }
 
+    private static void finishLoad(WebView view) {
+        int ch = (int)(view.getContentHeight() * view.getScale());
+        if (ch < H) ch = H;
+        contentHeight = ch;
+        totalPages = (ch + H - 1) / H;
+        title = view.getTitle() != null ? view.getTitle() : "";
+        String u = view.getUrl();
+        if (u != null) url = u;
+        loading = false;
+        ready = true;
+        doCapture();
+    }
+
     public static void loadUrl(String u) {
         if (handler == null || webView == null) return;
         loading = true;
@@ -71,29 +121,6 @@ public class WebViewBridge {
         curPage = 0;
         url = u;
         handler.post(() -> webView.loadUrl(u));
-        /* Poll progress on UI thread */
-        pollProgress();
-    }
-
-    private static void pollProgress() {
-        handler.postDelayed(() -> {
-            if (webView == null) return;
-            int progress = webView.getProgress();
-            if (progress >= 100) {
-                int ch = (int)(webView.getContentHeight() * webView.getScale());
-                if (ch < H) ch = H;
-                contentHeight = ch;
-                totalPages = (ch + H - 1) / H;
-                title = webView.getTitle() != null ? webView.getTitle() : "";
-                String u2 = webView.getUrl();
-                if (u2 != null) url = u2;
-                loading = false;
-                ready = true;
-                capture();
-            } else {
-                pollProgress();
-            }
-        }, 200);
     }
 
     public static boolean isReady() { return ready; }
@@ -104,8 +131,6 @@ public class WebViewBridge {
     public static String getUrl() { return url != null ? url : ""; }
     public static boolean isPixelsDirty() { return pixelsDirty; }
     public static void clearPixelsDirty() { pixelsDirty = false; }
-
-    /** Get ARGB pixel array (caller converts to ABGR in C) */
     public static int[] getPixels() { return pixels; }
 
     public static void scrollToPage(int page) {
@@ -114,22 +139,23 @@ public class WebViewBridge {
         if (page >= totalPages) page = totalPages - 1;
         if (page < 0) page = 0;
         curPage = page;
-        final int scrollY = page * H;
+        final int sy = page * H;
         handler.post(() -> {
-            webView.scrollTo(0, scrollY);
-            /* Capture after scroll settles */
-            handler.postDelayed(() -> capture(), 100);
+            webView.scrollTo(0, sy);
+            handler.postDelayed(() -> doCapture(), 100);
         });
     }
 
     public static void capture() {
         if (handler == null) return;
-        handler.post(() -> {
-            if (webView == null || bitmap == null) return;
-            webView.draw(canvas);
-            bitmap.getPixels(pixels, 0, W, 0, 0, W, H);
-            pixelsDirty = true;
-        });
+        handler.post(() -> doCapture());
+    }
+
+    private static void doCapture() {
+        if (webView == null || bitmap == null) return;
+        webView.draw(canvas);
+        bitmap.getPixels(pixels, 0, W, 0, 0, W, H);
+        pixelsDirty = true;
     }
 
     public static void goBack() {
@@ -139,7 +165,6 @@ public class WebViewBridge {
                 webView.goBack();
                 loading = true;
                 ready = false;
-                pollProgress();
             }
         });
     }
@@ -150,7 +175,6 @@ public class WebViewBridge {
             webView.goForward();
             loading = true;
             ready = false;
-            pollProgress();
         });
     }
 
@@ -162,15 +186,9 @@ public class WebViewBridge {
     public static void destroy() {
         if (handler == null) return;
         handler.post(() -> {
-            if (webView != null) {
-                webView.destroy();
-                webView = null;
-            }
-            bitmap = null;
-            canvas = null;
-            pixels = null;
-            ready = false;
-            loading = false;
+            if (webView != null) { webView.destroy(); webView = null; }
+            bitmap = null; canvas = null; pixels = null;
+            ready = false; loading = false;
         });
     }
 }

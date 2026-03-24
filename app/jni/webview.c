@@ -36,14 +36,16 @@ static void jni_detach(int attached) {
     if (attached) (*g_vm)->DetachCurrentThread(g_vm);
 }
 
+/* Convert ARGB to ABGR with B&W threshold for e-ink */
 static void convert_argb_to_abgr(const jint* src, uint32_t* dst, int count) {
     for (int i = 0; i < count; i++) {
         uint32_t argb = (uint32_t)src[i];
-        uint8_t a = (argb >> 24) & 0xFF;
         uint8_t r = (argb >> 16) & 0xFF;
         uint8_t g = (argb >> 8) & 0xFF;
         uint8_t b = argb & 0xFF;
-        dst[i] = ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
+        /* Luminance threshold → pure B&W for e-ink */
+        int lum = (r * 77 + g * 150 + b * 29) >> 8;
+        dst[i] = lum > 128 ? 0xFFFFFFFF : 0xFF000000;
     }
 }
 
