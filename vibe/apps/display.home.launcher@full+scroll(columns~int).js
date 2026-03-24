@@ -19,6 +19,7 @@ export default {
       { spec: 'app.map@full()', label: 'Map' },
       { spec: 'app.music@full()', label: 'Music' },
       { spec: 'input.radio@full()', label: 'Radio' },
+      { spec: 'app.browser@full()', label: 'Browser' },
       { spec: 'app.reader@full()', label: 'Reader' },
       { spec: 'app.dictionary@full()', label: 'Dict' },
       { spec: 'app.habits@full()', label: 'Habits' },
