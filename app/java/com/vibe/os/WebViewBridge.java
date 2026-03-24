@@ -10,6 +10,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.util.Log;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +35,8 @@ public class WebViewBridge {
     private static volatile String url = "";
 
     private static final int W = 600;
-    private static final int H = 800;
+    private static final int BMP_H = 800; /* max bitmap height */
+    private static volatile int viewH = 800; /* effective page/viewport height, settable from JS */
 
     /* E-ink CSS: B&W, no images, readable text */
     private static final String EINK_CSS =
@@ -88,13 +90,13 @@ public class WebViewBridge {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
             int wSpec = View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY);
-            int hSpec = View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(BMP_H, View.MeasureSpec.EXACTLY);
             webView.measure(wSpec, hSpec);
-            webView.layout(0, 0, W, H);
+            webView.layout(0, 0, W, BMP_H);
 
-            bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+            bitmap = Bitmap.createBitmap(W, BMP_H, Bitmap.Config.ARGB_8888);
             canvas = new Canvas(bitmap);
-            pixels = new int[W * H];
+            pixels = new int[W * BMP_H];
 
             latch.countDown();
         });
@@ -102,16 +104,47 @@ public class WebViewBridge {
     }
 
     private static void finishLoad(WebView view) {
-        int ch = (int)(view.getContentHeight() * view.getScale());
-        if (ch < H) ch = H;
-        contentHeight = ch;
-        totalPages = (ch + H - 1) / H;
+        updateContentMetrics(view);
+        /* Re-layout WebView to full content height so draw() renders everything */
+        relayoutToFullHeight(view);
         title = view.getTitle() != null ? view.getTitle() : "";
         String u = view.getUrl();
         if (u != null) url = u;
         loading = false;
         ready = true;
+        Log.i("Vibe", "WebView finishLoad: pages=" + totalPages + " contentH=" + contentHeight + " scale=" + view.getScale() + " cssH=" + view.getContentHeight());
         doCapture();
+        /* Re-check content height after reflow */
+        handler.postDelayed(() -> {
+            int oldTotal = totalPages;
+            updateContentMetrics(view);
+            if (totalPages != oldTotal) {
+                relayoutToFullHeight(view);
+                doCapture();
+            }
+        }, 800);
+    }
+
+    private static void relayoutToFullHeight(WebView view) {
+        int fullH = contentHeight > viewH ? contentHeight : viewH;
+        int wSpec = View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(fullH, View.MeasureSpec.EXACTLY);
+        view.measure(wSpec, hSpec);
+        view.layout(0, 0, W, fullH);
+        Log.i("Vibe", "WebView relayout to full height: " + fullH);
+    }
+
+    private static void updateContentMetrics(WebView view) {
+        /* getContentHeight() returns dp/CSS pixels; scale to view pixels */
+        float scale = view.getScale();
+        int ch = (int)(view.getContentHeight() * scale);
+        if (ch < viewH) ch = viewH;
+        contentHeight = ch;
+        totalPages = (ch + viewH - 1) / viewH;
+    }
+
+    public static void setViewHeight(int h) {
+        if (h > 0 && h <= BMP_H) viewH = h;
     }
 
     public static void loadUrl(String u) {
@@ -139,11 +172,7 @@ public class WebViewBridge {
         if (page >= totalPages) page = totalPages - 1;
         if (page < 0) page = 0;
         curPage = page;
-        final int sy = page * H;
-        handler.post(() -> {
-            webView.scrollTo(0, sy);
-            handler.postDelayed(() -> doCapture(), 100);
-        });
+        handler.post(() -> doCapture());
     }
 
     public static void capture() {
@@ -153,8 +182,15 @@ public class WebViewBridge {
 
     private static void doCapture() {
         if (webView == null || bitmap == null) return;
+        int offsetY = curPage * viewH;
+        Log.i("Vibe", "WebView doCapture: page=" + curPage + " offsetY=" + offsetY);
+        /* Clear bitmap, then draw WebView translated so the current page aligns with bitmap top */
+        canvas.drawColor(0xFFFFFFFF);
+        canvas.save();
+        canvas.translate(0, -offsetY);
         webView.draw(canvas);
-        bitmap.getPixels(pixels, 0, W, 0, 0, W, H);
+        canvas.restore();
+        bitmap.getPixels(pixels, 0, W, 0, 0, W, BMP_H);
         pixelsDirty = true;
     }
 
@@ -165,6 +201,8 @@ public class WebViewBridge {
                 webView.goBack();
                 loading = true;
                 ready = false;
+                /* Timeout: if onPageFinished never fires, recover */
+                handler.postDelayed(() -> { if (loading) finishLoad(webView); }, 10000);
             }
         });
     }
@@ -172,9 +210,12 @@ public class WebViewBridge {
     public static void goForward() {
         if (handler == null || webView == null) return;
         handler.post(() -> {
-            webView.goForward();
-            loading = true;
-            ready = false;
+            if (webView.canGoForward()) {
+                webView.goForward();
+                loading = true;
+                ready = false;
+                handler.postDelayed(() -> { if (loading) finishLoad(webView); }, 10000);
+            }
         });
     }
 

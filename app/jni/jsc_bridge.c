@@ -1466,6 +1466,14 @@ static JSValueRef js_env_radio_getVolume(JSContextRef ctx, JSObjectRef function,
 
 /* ---- env.web callbacks ---- */
 
+static JSValueRef js_env_web_set_view_height(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int h = (int)JSValueToNumber(ctx, args[0], exc);
+    webview_set_view_height(h);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_web_load(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeUndefined(ctx);
@@ -1757,6 +1765,7 @@ register_func(ctx, env, "termGetLines", js_env_termGetLines);
 
     /* web (headless WebView) */
     JSObjectRef web = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, web, "setViewHeight", js_env_web_set_view_height);
     register_func(ctx, web, "load", js_env_web_load);
     register_func(ctx, web, "ready", js_env_web_ready);
     register_func(ctx, web, "loading", js_env_web_loading);

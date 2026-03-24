@@ -20,6 +20,7 @@ void webview_set_app(struct android_app* app);
 void webview_ensure_started(void);
 
 /* Operations */
+void webview_set_view_height(int h);
 void webview_load(const char* url);
 int  webview_is_ready(void);
 int  webview_is_loading(void);

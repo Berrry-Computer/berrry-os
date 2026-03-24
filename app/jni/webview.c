@@ -124,6 +124,14 @@ void webview_destroy(void) {
     LOGI("WebView destroyed");
 }
 
+void webview_set_view_height(int h) {
+    if (!g_inited) return;
+    int attached; JNIEnv* env = jni_attach(&attached);
+    jmethodID m = (*env)->GetStaticMethodID(env, g_bridge_class, "setViewHeight", "(I)V");
+    (*env)->CallStaticVoidMethod(env, g_bridge_class, m, h);
+    jni_detach(attached);
+}
+
 void webview_load(const char* url) {
     if (!url || !g_inited) return;
     int attached;

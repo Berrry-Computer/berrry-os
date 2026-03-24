@@ -1,8 +1,8 @@
 // Browser — headless WebView rendered page-by-page for e-ink
 // Uses env.web.* API (offscreen WebView → pixel buffer → framebuffer)
 
-const HEADER_H = 72;
-const FOOTER_H = 52;
+const HEADER_H = 56;
+const FOOTER_H = 48;
 const CONTENT_Y = HEADER_H;
 const CONTENT_H = 800 - HEADER_H - FOOTER_H;
 
@@ -20,6 +20,8 @@ init(env) {
             { label: 'Lite CNN', url: 'https://lite.cnn.com' },
         ],
     });
+    // Set WebView page height to match content area
+    env.web.setViewHeight(CONTENT_H);
     // Re-load URL if state was restored (WebView is fresh after restart)
     if (env.state.url) {
         env.web.load(env.state.url);
@@ -81,9 +83,13 @@ render(ctx, env) {
             }
         } else if (env.input.swipe && env.input.swipe.active) {
             if (env.input.swipe.dir === 'left') {
-                env.web.forward();
+                if (pageInfo.current < pageInfo.total - 1) {
+                    env.web.scroll(pageInfo.current + 1);
+                }
             } else if (env.input.swipe.dir === 'right') {
-                env.web.back();
+                if (pageInfo.current > 0) {
+                    env.web.scroll(pageInfo.current - 1);
+                }
             }
         }
     }
@@ -115,14 +121,13 @@ render(ctx, env) {
 
     // ---- Draw header ----
     ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
 
-    // Back button
+    // Back button (72px touch target)
     env.hitZone(0, 0, 56, HEADER_H, 'back_btn');
     ctx.setFont(FONT.back);
-    ctx.fillText('\u2190', 16, 44);
+    ctx.fillText('\u2190', PAD, Math.floor((HEADER_H - FONT.back) / 2));
 
-    // URL bar
+    // URL bar — vertically centered in header
     const urlX = 56;
     const urlW = w - urlX - PAD;
     const barY = 12;
@@ -130,21 +135,22 @@ render(ctx, env) {
     ctx.strokeRect(urlX, barY, urlW, barH);
     env.hitZone(urlX, 0, urlW, HEADER_H, 'url_bar');
 
-    ctx.setFont(FONT.body);
-    var textY = barY + barH - 10;
+    ctx.setFont(FONT.small);
+    // y = top of text cell (stb_truetype renders downward from y)
+    var textY = barY + Math.floor((barH - FONT.small) / 2);
     if (s.typing) {
         var display = s.input_text || '';
-        ctx.clip(urlX + 8, barY, urlW - 16, barH);
-        ctx.fillText(display, urlX + 10, textY);
+        ctx.clip(urlX + 4, barY + 2, urlW - 8, barH - 4);
+        ctx.fillText(display, urlX + 8, textY);
         var before = display.slice(0, s.cursor);
-        var cursorX = urlX + 10 + ctx.measureText(before).width;
-        ctx.fillRect(cursorX, barY + 6, 2, barH - 12);
+        var cursorX = urlX + 8 + ctx.measureText(before).width;
+        ctx.fillRect(cursorX, barY + 4, 2, barH - 8);
         ctx.unclip();
     } else {
         var displayUrl = s.url || 'Enter URL or search...';
-        ctx.clip(urlX + 8, barY, urlW - 16, barH);
+        ctx.clip(urlX + 4, barY + 2, urlW - 8, barH - 4);
         if (!s.url) ctx.setAlpha(0.4);
-        ctx.fillText(displayUrl, urlX + 10, textY);
+        ctx.fillText(displayUrl, urlX + 8, textY);
         if (!s.url) ctx.setAlpha(1.0);
         ctx.unclip();
     }
@@ -154,6 +160,7 @@ render(ctx, env) {
     ctx.fillRect(0, HEADER_H - RULE, w, RULE);
 
     // ---- Draw content ----
+    ctx.clip(0, CONTENT_Y, w, CONTENT_H);
     if (ready) {
         // Blit WebView pixels
         env.web.draw(0, CONTENT_Y, w, CONTENT_H);
@@ -175,39 +182,45 @@ render(ctx, env) {
         }
     }
 
+    ctx.unclip();
+
     // ---- Draw footer ----
     const footerY = 800 - FOOTER_H;
     ctx.setColor('#000000');
     ctx.fillRect(0, footerY, w, RULE);
 
     if (ready || loading) {
-        ctx.setFont(FONT.body);
-        var ftY = footerY + 34;
+        ctx.setFont(FONT.small);
+        var ftY = footerY + Math.floor((FOOTER_H - FONT.small) / 2);
 
-        // Web back/forward
+        // Web back/forward (left side, 72px touch targets)
         env.hitZone(0, footerY, 72, FOOTER_H, 'web_back');
         ctx.fillText('\u25C0', 24, ftY);
 
         env.hitZone(72, footerY, 72, FOOTER_H, 'web_fwd');
         ctx.fillText('\u25B6', 96, ftY);
 
-        // Page navigation
-        var pageStr = (pageInfo.current + 1) + '/' + pageInfo.total;
-        centerText(ctx, pageStr, ftY, w);
+        // Page counter (centered) with prev/next
+        var pageStr = (pageInfo.current + 1) + ' / ' + pageInfo.total;
+        var pm = ctx.measureText(pageStr);
+        var pcX = (w - pm.width) / 2;
 
-        // Prev/next page buttons
-        env.hitZone(w / 2 - 90, footerY, 72, FOOTER_H, 'prev_page');
-        ctx.fillText('\u2039', w / 2 - 72, ftY);
+        env.hitZone(pcX - 48, footerY, 44, FOOTER_H, 'prev_page');
+        ctx.fillText('\u2039', pcX - 28, ftY);
 
-        env.hitZone(w / 2 + 18, footerY, 72, FOOTER_H, 'next_page');
-        ctx.fillText('\u203A', w / 2 + 50, ftY);
+        ctx.fillText(pageStr, pcX, ftY);
 
-        // Title (right side)
+        env.hitZone(pcX + pm.width + 4, footerY, 44, FOOTER_H, 'next_page');
+        ctx.fillText('\u203A', pcX + pm.width + 14, ftY);
+
+        // Title (right side, with padding)
         var title = env.web.title();
         if (title) {
-            ctx.setFont(FONT.small);
-            var tt = truncateText(ctx, title, w / 2 - 20);
-            rightText(ctx, tt, ftY, w);
+            var maxTitleW = w - (pcX + pm.width + 50) - PAD;
+            if (maxTitleW > 40) {
+                var tt = truncateText(ctx, title, maxTitleW);
+                rightText(ctx, tt, ftY, w);
+            }
         }
     }
 

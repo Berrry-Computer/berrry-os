@@ -91,7 +91,7 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Text:**
 - `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font
-- `ctx.fillText(text, x, y)` — draw text
+- `ctx.fillText(text, x, y)` — draw text (y = top of text cell, text renders downward; to vertically center in a box: `y = boxY + (boxH - fontSize) / 2`)
 - `ctx.measureText(text)` → `{width, height}` — measure without drawing
 
 **Clipping:**
