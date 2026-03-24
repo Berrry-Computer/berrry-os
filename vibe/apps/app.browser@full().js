@@ -107,6 +107,13 @@ render(ctx, env) {
         env.web.back();
     } else if (env.input.hit === 'web_fwd') {
         env.web.forward();
+    } else if (env.input.hit === 'web_content' && ready) {
+        // Forward tap to WebView (convert from widget coords to content coords)
+        var tx = env.input.touch.x;
+        var ty = env.input.touch.y - CONTENT_Y;
+        if (tx >= 0 && ty >= 0 && tx < w && ty < CONTENT_H) {
+            env.web.tap(tx, ty);
+        }
     }
 
     // Check bookmark taps
@@ -160,6 +167,7 @@ render(ctx, env) {
     ctx.fillRect(0, HEADER_H - RULE, w, RULE);
 
     // ---- Draw content ----
+    env.hitZone(0, CONTENT_Y, w, CONTENT_H, 'web_content');
     ctx.clip(0, CONTENT_Y, w, CONTENT_H);
     if (ready) {
         // Blit WebView pixels

@@ -249,7 +249,13 @@ void webview_inject_js(const char* js) {
     jni_detach(attached);
 }
 
-void webview_tap(int x, int y) { (void)x; (void)y; }
+void webview_tap(int x, int y) {
+    if (!g_inited) return;
+    int attached; JNIEnv* env = jni_attach(&attached);
+    jmethodID m = (*env)->GetStaticMethodID(env, g_bridge_class, "tap", "(II)V");
+    (*env)->CallStaticVoidMethod(env, g_bridge_class, m, x, y);
+    jni_detach(attached);
+}
 
 int webview_pump(void) {
     if (!g_inited || !g_pixels) return 0;

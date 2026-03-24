@@ -5,6 +5,8 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -216,6 +218,27 @@ public class WebViewBridge {
                 ready = false;
                 handler.postDelayed(() -> { if (loading) finishLoad(webView); }, 10000);
             }
+        });
+    }
+
+    public static void tap(int x, int y) {
+        if (handler == null || webView == null) return;
+        /* x,y are in content viewport coords; add page offset for full document coords */
+        final int tapX = x;
+        final int tapY = y + curPage * viewH;
+        handler.post(() -> {
+            long now = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
+            MotionEvent up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, tapX, tapY, 0);
+            webView.dispatchTouchEvent(down);
+            webView.dispatchTouchEvent(up);
+            down.recycle();
+            up.recycle();
+            Log.i("Vibe", "WebView tap: x=" + tapX + " y=" + tapY + " page=" + curPage);
+            /* Re-capture after potential navigation */
+            handler.postDelayed(() -> {
+                if (!loading) doCapture();
+            }, 500);
         });
     }
 
