@@ -51,7 +51,9 @@ public class WebViewBridge {
         "  border-color: #000 !important; " +
         "  -webkit-filter: none !important; filter: none !important; " +
         "} " +
-        "img, video, svg, iframe, canvas { display: none !important; } " +
+        "video, iframe, canvas { display: none !important; } " +
+        "img { -webkit-filter: grayscale(100%) !important; filter: grayscale(100%) !important; max-width: 100% !important; } " +
+        "svg { max-width: 100% !important; } " +
         "body { font-size: 18px !important; line-height: 1.5 !important; " +
         "  margin: 12px !important; padding: 0 !important; } " +
         "a { text-decoration: underline !important; } ";
@@ -87,8 +89,8 @@ public class WebViewBridge {
             WebSettings s = webView.getSettings();
             s.setJavaScriptEnabled(true);
             s.setUseWideViewPort(true);
-            s.setLoadsImagesAutomatically(false); /* no images for e-ink */
-            s.setBlockNetworkImage(true);
+            s.setLoadsImagesAutomatically(true);
+            s.setBlockNetworkImage(false);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
             int wSpec = View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY);
@@ -185,7 +187,6 @@ public class WebViewBridge {
     private static void doCapture() {
         if (webView == null || bitmap == null) return;
         int offsetY = curPage * viewH;
-        Log.i("Vibe", "WebView doCapture: page=" + curPage + " offsetY=" + offsetY);
         /* Clear bitmap, then draw WebView translated so the current page aligns with bitmap top */
         canvas.drawColor(0xFFFFFFFF);
         canvas.save();
@@ -193,7 +194,52 @@ public class WebViewBridge {
         webView.draw(canvas);
         canvas.restore();
         bitmap.getPixels(pixels, 0, W, 0, 0, W, BMP_H);
+        /* Atkinson dither to 1-bit B&W for e-ink */
+        atkinsonDither(pixels, W, BMP_H);
         pixelsDirty = true;
+    }
+
+    /**
+     * Atkinson dithering: converts grayscale pixels to pure B&W.
+     * Diffuses 6/8 of quantization error to 6 neighbors — gives lighter,
+     * more natural results than Floyd-Steinberg on e-ink displays.
+     */
+    private static void atkinsonDither(int[] px, int w, int h) {
+        /* Work on luminance channel in-place */
+        int[] lum = new int[w * h];
+        for (int i = 0; i < w * h; i++) {
+            int c = px[i];
+            int r = (c >> 16) & 0xff;
+            int g = (c >> 8) & 0xff;
+            int b = c & 0xff;
+            lum[i] = (r * 77 + g * 150 + b * 29) >> 8; /* 0-255 */
+        }
+
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int idx = y * w + x;
+                int old = lum[idx];
+                int nw = old < 128 ? 0 : 255;
+                int err = (old - nw) / 8; /* Atkinson: distribute 6/8 */
+                lum[idx] = nw;
+
+                /* Diffuse error to 6 neighbors */
+                if (x + 1 < w)             lum[idx + 1]     += err;
+                if (x + 2 < w)             lum[idx + 2]     += err;
+                if (y + 1 < h) {
+                    if (x > 0)             lum[idx + w - 1] += err;
+                                           lum[idx + w]     += err;
+                    if (x + 1 < w)         lum[idx + w + 1] += err;
+                }
+                if (y + 2 < h)             lum[idx + w + w]  += err;
+            }
+        }
+
+        /* Write back as ARGB */
+        for (int i = 0; i < w * h; i++) {
+            int v = lum[i] < 128 ? 0 : 255;
+            px[i] = 0xff000000 | (v << 16) | (v << 8) | v;
+        }
     }
 
     public static void goBack() {
