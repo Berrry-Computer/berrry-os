@@ -206,20 +206,49 @@ public class WebViewBridge {
         pixelsDirty = true;
     }
 
+    /** sRGB linearization (gamma decode). */
+    private static float srgbToLinear(float v) {
+        return (v <= 0.04045f) ? v / 12.92f
+                               : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    /** Perceptual lightness (CIE L*) from sRGB, returned as 0-255. */
+    private static int perceptualGray(int r, int g, int b) {
+        float lr = srgbToLinear(r / 255.0f);
+        float lg = srgbToLinear(g / 255.0f);
+        float lb = srgbToLinear(b / 255.0f);
+        float y = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+        float lStar = (y > 0.008856f) ? 116.0f * (float) Math.cbrt(y) - 16.0f
+                                       : 903.3f * y;
+        return Math.max(0, Math.min(255, (int) (lStar * 2.55f + 0.5f)));
+    }
+
+    /** Squared color distance between two ARGB pixels. */
+    private static int colorDistSq(int c1, int c2) {
+        int dr = ((c1 >> 16) & 0xff) - ((c2 >> 16) & 0xff);
+        int dg = ((c1 >> 8) & 0xff) - ((c2 >> 8) & 0xff);
+        int db = (c1 & 0xff) - (c2 & 0xff);
+        return dr * dr + dg * dg + db * db;
+    }
+
     /**
-     * Atkinson dithering to 16 grayscale levels for e-ink.
-     * Quantizes to 16 levels (0,17,34,...,255) then diffuses 6/8 of the
-     * residual error to 6 neighbors. Produces smooth images that map
-     * directly to the e-ink panel's native 4-bit grayscale.
+     * Edge-aware Atkinson dithering with perceptual luminance for e-ink.
+     * Uses CIE L* for grayscale conversion (better color separation) and
+     * detects color edges in RGB space to block error diffusion across
+     * object boundaries — preserving edges between differently-colored
+     * regions that would otherwise merge into the same gray.
+     * Quantizes to 8 levels (0,36,73,...,255).
      */
     private static void atkinsonDither(int[] px, int w, int h) {
+        /* Threshold for color edge detection (squared RGB distance).
+         * ~3000 catches most meaningful color boundaries while ignoring
+         * noise and subtle gradients. */
+        final int EDGE_THRESH = 3000;
+
         int[] lum = new int[w * h];
         for (int i = 0; i < w * h; i++) {
             int c = px[i];
-            int r = (c >> 16) & 0xff;
-            int g = (c >> 8) & 0xff;
-            int b = c & 0xff;
-            lum[i] = (r * 77 + g * 150 + b * 29) >> 8;
+            lum[i] = perceptualGray((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
         }
 
         for (int y = 0; y < h; y++) {
@@ -232,14 +261,22 @@ public class WebViewBridge {
                 int err = (old - nw) / 8;
                 lum[idx] = nw;
 
-                if (x + 1 < w)             lum[idx + 1]     += err;
-                if (x + 2 < w)             lum[idx + 2]     += err;
+                int src = px[idx];
+                /* Diffuse error only to neighbors that aren't across a color edge */
+                if (x + 1 < w && colorDistSq(src, px[idx + 1]) < EDGE_THRESH)
+                    lum[idx + 1] += err;
+                if (x + 2 < w && colorDistSq(src, px[idx + 2]) < EDGE_THRESH)
+                    lum[idx + 2] += err;
                 if (y + 1 < h) {
-                    if (x > 0)             lum[idx + w - 1] += err;
-                                           lum[idx + w]     += err;
-                    if (x + 1 < w)         lum[idx + w + 1] += err;
+                    if (x > 0 && colorDistSq(src, px[idx + w - 1]) < EDGE_THRESH)
+                        lum[idx + w - 1] += err;
+                    if (colorDistSq(src, px[idx + w]) < EDGE_THRESH)
+                        lum[idx + w] += err;
+                    if (x + 1 < w && colorDistSq(src, px[idx + w + 1]) < EDGE_THRESH)
+                        lum[idx + w + 1] += err;
                 }
-                if (y + 2 < h)             lum[idx + w + w]  += err;
+                if (y + 2 < h && colorDistSq(src, px[idx + w + w]) < EDGE_THRESH)
+                    lum[idx + w + w] += err;
             }
         }
 
