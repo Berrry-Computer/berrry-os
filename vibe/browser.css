@@ -1,0 +1,24 @@
+/* E-ink browser stylesheet — loaded by WebViewBridge from /sdcard/vibe/browser.css */
+
+*, *::before, *::after {
+  color: #000 !important;
+  background: #fff !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  border-color: #000 !important;
+}
+
+video, iframe, canvas {
+  display: none !important;
+}
+
+body {
+  font-size: 18px !important;
+  line-height: 1.5 !important;
+  margin: 12px !important;
+  padding: 0 !important;
+}
+
+a {
+  text-decoration: underline !important;
+}

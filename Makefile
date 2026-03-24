@@ -91,6 +91,7 @@ push:
 	adb shell mkdir -p /sdcard/berry-os/vibe/apps /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data /sdcard/berry-os/vibe/fonts
 	@for f in vibe/apps/*.js; do adb push "$$f" "/sdcard/berry-os/vibe/apps/$$(basename $$f)"; done
 	@for f in vibe/fonts/*; do [ -f "$$f" ] && adb push "$$f" "/sdcard/berry-os/vibe/fonts/$$(basename $$f)" || true; done
+	@for f in vibe/*.css; do [ -f "$$f" ] && adb push "$$f" "/sdcard/berry-os/vibe/$$(basename $$f)" || true; done
 	@echo "\n✓ Widgets pushed"
 
 # Install + push + launch
