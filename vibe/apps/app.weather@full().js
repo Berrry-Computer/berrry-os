@@ -338,7 +338,7 @@ function renderSearch(ctx, env) {
 }
 
 // ==========================================================
-export default {
+module.exports = {
   name: 'app.weather',
   params: {},
 

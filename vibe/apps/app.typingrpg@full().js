@@ -551,7 +551,7 @@ function renderDead(ctx, env) {
 
 // ── Main export ─────────────────────────────────────────────────────
 
-export default {
+module.exports = {
   name: 'app.typingrpg',
   params: {},
 

@@ -13,17 +13,21 @@ You are editing widgets on a Minimal Phone (600×800 e-ink, QWERTY keyboard, tou
 
 ## Widget Structure
 
-Each widget is a JS file exporting:
+Each widget is a JS file using CommonJS modules:
 
 ```js
-export function init(env) { /* one-time setup, env.state for persistence */ }
-export function render(ctx, env) { /* draw every frame */ }
-export function destroy(env) { /* cleanup */ }
+module.exports = {
+  init(env) { /* one-time setup, env.state for persistence */ },
+  render(ctx, env) { /* draw every frame */ },
+  destroy(env) { /* cleanup */ }
+};
 ```
+
+Widgets can share code via `require()`: `var utils = require('./myutils.js');`
 
 **Spec format:** `{category}.{type}.{variant}@{size}+{features}({param~type})` — this is both the filename and widget ID.
 
-**Icons:** `{spec}.icon.js` exports `default function(ctx, env) { ... }`.
+**Icons:** `{spec}.icon.js` exports a function: `module.exports = function(ctx, env) { ... }`.
 
 ## Drawing API (`ctx`)
 

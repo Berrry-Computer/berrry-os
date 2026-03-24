@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     // Draw stacked card outlines
     ctx.setColor('#000000');

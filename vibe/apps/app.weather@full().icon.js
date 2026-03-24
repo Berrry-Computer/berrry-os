@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var w = env.w, h = env.h, cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     var r = Math.floor(Math.min(w, h) * 0.16);
     ctx.fillCircle(cx, cy, r); ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r - 3);

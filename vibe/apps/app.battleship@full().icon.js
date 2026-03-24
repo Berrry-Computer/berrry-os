@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
     var t = Math.max(2, Math.floor(s / 10));

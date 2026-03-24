@@ -12,7 +12,7 @@ var FONTS = [
   'Roboto-Regular',
 ];
 
-export default {
+module.exports = {
   init(env) {
     initState(env, { fontIdx: 0 });
   },

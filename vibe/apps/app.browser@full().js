@@ -1,12 +1,14 @@
 // Browser — headless WebView rendered page-by-page for e-ink
 // Uses env.web.* API (offscreen WebView → pixel buffer → framebuffer)
 
-const HEADER_H = 44;
-const FOOTER_H = 36;
+const HEADER_H = 72;
+const FOOTER_H = 52;
 const CONTENT_Y = HEADER_H;
 const CONTENT_H = 800 - HEADER_H - FOOTER_H;
 
-export function init(env) {
+module.exports = {
+
+init(env) {
     initState(env, {
         url: '',
         typing: false,
@@ -18,9 +20,13 @@ export function init(env) {
             { label: 'Lite CNN', url: 'https://lite.cnn.com' },
         ],
     });
-}
+    // Re-load URL if state was restored (WebView is fresh after restart)
+    if (env.state.url) {
+        env.web.load(env.state.url);
+    }
+},
 
-export function render(ctx, env) {
+render(ctx, env) {
     const s = env.state;
     const w = env.w;
 
@@ -112,33 +118,33 @@ export function render(ctx, env) {
     ctx.setFont(FONT.small);
 
     // Back button
-    env.hitZone(0, 0, 40, HEADER_H, 'back_btn');
-    ctx.fillText('\u2190', 12, 28);
+    env.hitZone(0, 0, 56, HEADER_H, 'back_btn');
+    ctx.setFont(FONT.back);
+    ctx.fillText('\u2190', 16, 44);
 
     // URL bar
-    const urlX = 44;
-    const urlW = w - 44 - 4;
-    ctx.strokeRect(urlX, 8, urlW, 28);
-    env.hitZone(urlX, 4, urlW, 36, 'url_bar');
+    const urlX = 56;
+    const urlW = w - urlX - PAD;
+    const barY = 12;
+    const barH = HEADER_H - 24;
+    ctx.strokeRect(urlX, barY, urlW, barH);
+    env.hitZone(urlX, 0, urlW, HEADER_H, 'url_bar');
 
+    ctx.setFont(FONT.body);
+    var textY = barY + barH - 10;
     if (s.typing) {
-        // Show input with cursor
-        ctx.setFont(FONT.small);
-        const display = s.input_text || '';
-        ctx.clip(urlX + 4, 8, urlW - 8, 28);
-        ctx.fillText(display, urlX + 6, 28);
-        // Draw cursor
-        const before = display.slice(0, s.cursor);
-        const cursorX = urlX + 6 + ctx.measureText(before).width;
-        ctx.fillRect(cursorX, 12, 1, 20);
+        var display = s.input_text || '';
+        ctx.clip(urlX + 8, barY, urlW - 16, barH);
+        ctx.fillText(display, urlX + 10, textY);
+        var before = display.slice(0, s.cursor);
+        var cursorX = urlX + 10 + ctx.measureText(before).width;
+        ctx.fillRect(cursorX, barY + 6, 2, barH - 12);
         ctx.unclip();
     } else {
-        // Show current URL or placeholder
-        ctx.setFont(FONT.small);
-        const displayUrl = s.url || 'Enter URL or search...';
-        ctx.clip(urlX + 4, 8, urlW - 8, 28);
+        var displayUrl = s.url || 'Enter URL or search...';
+        ctx.clip(urlX + 8, barY, urlW - 16, barH);
         if (!s.url) ctx.setAlpha(0.4);
-        ctx.fillText(displayUrl, urlX + 6, 28);
+        ctx.fillText(displayUrl, urlX + 10, textY);
         if (!s.url) ctx.setAlpha(1.0);
         ctx.unclip();
     }
@@ -175,32 +181,33 @@ export function render(ctx, env) {
     ctx.fillRect(0, footerY, w, RULE);
 
     if (ready || loading) {
-        ctx.setFont(FONT.small);
+        ctx.setFont(FONT.body);
+        var ftY = footerY + 34;
 
         // Web back/forward
-        env.hitZone(0, footerY, 50, FOOTER_H, 'web_back');
-        ctx.fillText('\u25C0', 16, footerY + 24);
+        env.hitZone(0, footerY, 72, FOOTER_H, 'web_back');
+        ctx.fillText('\u25C0', 24, ftY);
 
-        env.hitZone(50, footerY, 50, FOOTER_H, 'web_fwd');
-        ctx.fillText('\u25B6', 66, footerY + 24);
+        env.hitZone(72, footerY, 72, FOOTER_H, 'web_fwd');
+        ctx.fillText('\u25B6', 96, ftY);
 
         // Page navigation
-        const pageStr = (pageInfo.current + 1) + '/' + pageInfo.total;
-        centerText(ctx, pageStr, footerY + 24, w);
+        var pageStr = (pageInfo.current + 1) + '/' + pageInfo.total;
+        centerText(ctx, pageStr, ftY, w);
 
         // Prev/next page buttons
-        env.hitZone(w / 2 - 80, footerY, 40, FOOTER_H, 'prev_page');
-        ctx.fillText('\u2039', w / 2 - 70, footerY + 26);
+        env.hitZone(w / 2 - 90, footerY, 72, FOOTER_H, 'prev_page');
+        ctx.fillText('\u2039', w / 2 - 72, ftY);
 
-        env.hitZone(w / 2 + 40, footerY, 40, FOOTER_H, 'next_page');
-        ctx.fillText('\u203A', w / 2 + 50, footerY + 26);
+        env.hitZone(w / 2 + 18, footerY, 72, FOOTER_H, 'next_page');
+        ctx.fillText('\u203A', w / 2 + 50, ftY);
 
         // Title (right side)
-        const title = env.web.title();
+        var title = env.web.title();
         if (title) {
             ctx.setFont(FONT.small);
-            const tt = truncateText(ctx, title, w / 2 - 20);
-            rightText(ctx, tt, footerY + 24, w);
+            var tt = truncateText(ctx, title, w / 2 - 20);
+            rightText(ctx, tt, ftY, w);
         }
     }
 
@@ -208,8 +215,10 @@ export function render(ctx, env) {
     if (env.web.dirty()) {
         env.timer(100);
     }
-}
+},
 
-export function destroy(env) {
+destroy(env) {
     env.cancelTimers();
 }
+
+}; // export default

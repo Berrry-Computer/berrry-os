@@ -31,7 +31,7 @@ var WORDS = [
   { word: "zenith", pos: "n.", def: "The highest point reached; the peak.", ex: "The empire was at the zenith of its power." }
 ];
 
-export default {
+module.exports = {
   name: 'app.dictionary',
   params: {},
 

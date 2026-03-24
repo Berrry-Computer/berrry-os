@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
   const w = env.w, h = env.h;
   ctx.setColor('#000000');
   ctx.setFont(Math.floor(h * 0.45));

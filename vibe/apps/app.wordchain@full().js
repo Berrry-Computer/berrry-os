@@ -146,7 +146,7 @@ function getPuzzle(difficulty, index) {
   return puzzles[index % puzzles.length];
 }
 
-export default {
+module.exports = {
   name: 'app.wordchain',
   params: {},
 

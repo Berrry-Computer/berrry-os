@@ -18,6 +18,7 @@
 #include "radio.h"
 #include "intent.h"
 #include "location.h"
+#include "webview.h"
 #include "paths.h"
 
 #define TAG "VibeJSC"
@@ -95,6 +96,14 @@ struct JSCBridge {
 
     /* terminal emulators (heap-allocated, NULL when not active) */
     Terminal* terminals[MAX_TERMINALS];
+
+    /* CommonJS module cache */
+    #define MAX_MODULES 64
+    struct {
+        char id[512];
+        JSValueRef exports;  /* GC-protected */
+    } modules[MAX_MODULES];
+    int module_count;
 };
 
 /* ---- helpers ---- */
@@ -157,6 +166,9 @@ static JSValueRef get_prop(JSContextRef ctx, JSObjectRef obj, const char* name) 
     JSStringRelease(key);
     return val;
 }
+
+/* Forward declarations */
+static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* module_id, JSValueRef* exception);
 
 /* Global bridge pointer - only one bridge at a time */
 static JSCBridge* g_bridge = NULL;
@@ -701,32 +713,10 @@ static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
         return NULL;
     }
 
-    /* Wrap: "export default" → callable, eval to get function */
-    size_t src_len = strlen(js);
-    size_t wrap_len = src_len + 256;
-    char* wrapped = (char*)malloc(wrap_len);
-    if (!wrapped) { free(js); return NULL; }
-
-    /* Replace "export default" with "(", append ")" to make IIFE-like expression */
-    const char* ed = strstr(js, "export default");
-    if (ed) {
-        size_t prefix_len = ed - js;
-        memcpy(wrapped, js, prefix_len);
-        wrapped[prefix_len] = '(';
-        strcpy(wrapped + prefix_len + 1, ed + 14); /* skip "export default" */
-        strcat(wrapped, ")");
-    } else {
-        snprintf(wrapped, wrap_len, "(%s)", js);
-    }
-    free(js);
-
-    JSStringRef src = JSStringCreateWithUTF8CString(wrapped);
-    JSStringRef url = JSStringCreateWithUTF8CString(icon_spec);
+    /* Evaluate as CommonJS module — expects module.exports = function(ctx, env) { ... } */
     JSValueRef exception = NULL;
-    JSValueRef result = JSEvaluateScript(b->ctx, src, NULL, url, 0, &exception);
-    JSStringRelease(src);
-    JSStringRelease(url);
-    free(wrapped);
+    JSValueRef result = eval_as_module(b, js, icon_spec, &exception);
+    free(js);
 
     if (exception || !result) {
         if (exception) {
@@ -1273,6 +1263,137 @@ static JSValueRef js_env_clipboard_get(JSContextRef ctx, JSObjectRef function, J
     return val;
 }
 
+/* ---- CommonJS module system ---- */
+
+/* Evaluate JS source as a CommonJS module, return module.exports */
+static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* module_id, JSValueRef* exception) {
+    /* Wrap: (function(module, exports, require) { <source> \n;return module.exports;}) */
+    size_t src_len = strlen(source);
+    size_t wrap_len = src_len + 256;
+    char* wrapped = (char*)malloc(wrap_len);
+    if (!wrapped) return NULL;
+
+    snprintf(wrapped, wrap_len,
+        "(function(module, exports, require) {\n%s\n;return module.exports;})",
+        source);
+
+    JSStringRef script = JSStringCreateWithUTF8CString(wrapped);
+    JSStringRef url = JSStringCreateWithUTF8CString(module_id);
+    JSValueRef exc = NULL;
+    JSValueRef fn_val = JSEvaluateScript(b->ctx, script, NULL, url, 0, &exc);
+    JSStringRelease(script);
+    JSStringRelease(url);
+    free(wrapped);
+
+    if (exc || !fn_val) {
+        if (exception) *exception = exc;
+        return NULL;
+    }
+
+    /* Call the wrapper function with (module, exports, require) */
+    JSObjectRef fn = JSValueToObject(b->ctx, fn_val, NULL);
+    if (!fn || !JSObjectIsFunction(b->ctx, fn)) return NULL;
+
+    /* Create module = { exports: {} } */
+    JSObjectRef mod_obj = JSObjectMake(b->ctx, NULL, NULL);
+    JSObjectRef exports_obj = JSObjectMake(b->ctx, NULL, NULL);
+    set_prop_value(b->ctx, mod_obj, "exports", exports_obj);
+
+    /* Get the global require function */
+    JSObjectRef global = JSContextGetGlobalObject(b->ctx);
+    JSValueRef require_fn = get_prop(b->ctx, global, "require");
+
+    JSValueRef args[3] = { mod_obj, exports_obj, require_fn };
+    exc = NULL;
+    JSValueRef result = JSObjectCallAsFunction(b->ctx, fn, NULL, 3, args, &exc);
+
+    if (exc) {
+        if (exception) *exception = exc;
+        return NULL;
+    }
+
+    return result;
+}
+
+/* require() callback — loads and caches CommonJS modules */
+static JSValueRef js_require(JSContextRef ctx, JSObjectRef function,
+    JSObjectRef thisObject, size_t argc, const JSValueRef arguments[],
+    JSValueRef* exception)
+{
+    (void)function; (void)thisObject;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    char* raw_id = jsvalue_to_cstring(ctx, arguments[0]);
+    if (!raw_id) return JSValueMakeUndefined(ctx);
+
+    /* Resolve path: strip leading ./ and ensure .js extension */
+    const char* id = raw_id;
+    if (id[0] == '.' && id[1] == '/') id += 2;
+
+    char resolved[512];
+    if (strstr(id, ".js")) {
+        snprintf(resolved, sizeof(resolved), "%s", id);
+    } else {
+        snprintf(resolved, sizeof(resolved), "%s.js", id);
+    }
+
+    /* Check cache */
+    for (int i = 0; i < b->module_count; i++) {
+        if (strcmp(b->modules[i].id, resolved) == 0) {
+            free(raw_id);
+            return b->modules[i].exports;
+        }
+    }
+
+    if (b->module_count >= MAX_MODULES) {
+        LOGE("require: max modules reached");
+        free(raw_id);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    /* Load the file — strip .js for widget_load_js which adds it back */
+    char spec[512];
+    strncpy(spec, resolved, sizeof(spec));
+    size_t slen = strlen(spec);
+    if (slen > 3 && strcmp(spec + slen - 3, ".js") == 0) {
+        spec[slen - 3] = '\0';
+    }
+
+    char* source = widget_load_js(spec);
+    if (!source) {
+        LOGE("require: cannot find module '%s'", resolved);
+        free(raw_id);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    /* Reserve cache slot early (for circular require — partial exports visible) */
+    int slot = b->module_count++;
+    strncpy(b->modules[slot].id, resolved, 511);
+    b->modules[slot].exports = JSValueMakeUndefined(ctx);
+
+    JSValueRef exc = NULL;
+    JSValueRef exports = eval_as_module(b, source, resolved, &exc);
+    free(source);
+
+    if (exc || !exports) {
+        if (exc) {
+            char* err = jsvalue_to_cstring(ctx, exc);
+            LOGE("require error for '%s': %s", resolved, err);
+            free(err);
+        }
+        free(raw_id);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    /* Cache and protect */
+    JSValueProtect(ctx, exports);
+    b->modules[slot].exports = exports;
+
+    free(raw_id);
+    return exports;
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -1341,6 +1462,136 @@ static JSValueRef js_env_radio_setVolume(JSContextRef ctx, JSObjectRef function,
 static JSValueRef js_env_radio_getVolume(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                           size_t argc, const JSValueRef args[], JSValueRef* exc) {
     return JSValueMakeNumber(ctx, radio_get_volume());
+}
+
+/* ---- env.web callbacks ---- */
+
+static JSValueRef js_env_web_load(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    char url[1024];
+    JSStringGetUTF8CString(str, url, sizeof(url));
+    JSStringRelease(str);
+    webview_ensure_started();
+    webview_load(url);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_ready(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeBoolean(ctx, webview_is_ready());
+}
+
+static JSValueRef js_env_web_loading(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                      size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeBoolean(ctx, webview_is_loading());
+}
+
+static JSValueRef js_env_web_draw(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 4) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], exc);
+    int y = (int)JSValueToNumber(ctx, args[1], exc);
+    int w = (int)JSValueToNumber(ctx, args[2], exc);
+    int h = (int)JSValueToNumber(ctx, args[3], exc);
+
+    const uint32_t* pixels = webview_get_pixels();
+    if (!pixels) return JSValueMakeBoolean(ctx, 0);
+
+    JSCBridge* b = g_bridge;
+    int dx = b->draw_offset_x + x;
+    int dy = b->draw_offset_y + y;
+
+    /* Blit webview pixels to framebuffer, clipped to (w, h) */
+    for (int row = 0; row < h && row < WEBVIEW_PX_H; row++) {
+        int fb_y = dy + row;
+        if (fb_y < 0 || fb_y >= SCREEN_H) continue;
+        for (int col = 0; col < w && col < WEBVIEW_PX_W; col++) {
+            int fb_x = dx + col;
+            if (fb_x < 0 || fb_x >= SCREEN_W) continue;
+            b->fb->pixels[fb_y * SCREEN_W + fb_x] = pixels[row * WEBVIEW_PX_W + col];
+        }
+    }
+    webview_pixels_clear_dirty();
+    return JSValueMakeBoolean(ctx, 1);
+}
+
+static JSValueRef js_env_web_scroll(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int page = (int)JSValueToNumber(ctx, args[0], exc);
+    webview_scroll_to_page(page);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_page(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, obj, "current", webview_get_page());
+    set_prop_number(ctx, obj, "total", webview_get_total_pages());
+    return obj;
+}
+
+static JSValueRef js_env_web_title(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    const char* t = webview_get_title();
+    JSStringRef str = JSStringCreateWithUTF8CString(t);
+    JSValueRef val = JSValueMakeString(ctx, str);
+    JSStringRelease(str);
+    return val;
+}
+
+static JSValueRef js_env_web_url(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                  size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    const char* u = webview_get_url();
+    JSStringRef str = JSStringCreateWithUTF8CString(u);
+    JSValueRef val = JSValueMakeString(ctx, str);
+    JSStringRelease(str);
+    return val;
+}
+
+static JSValueRef js_env_web_back(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    webview_go_back();
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_forward(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                      size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    webview_go_forward();
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_inject(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    char js[1024];
+    JSStringGetUTF8CString(str, js, sizeof(js));
+    JSStringRelease(str);
+    webview_inject_js(js);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_tap(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                  size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], exc);
+    int y = (int)JSValueToNumber(ctx, args[1], exc);
+    webview_tap(x, y);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_dirty(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeBoolean(ctx, webview_pixels_dirty());
+}
+
+static JSValueRef js_env_web_capture(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                      size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    webview_capture();
+    return JSValueMakeUndefined(ctx);
 }
 
 /* ---- build the env object for a given widget ---- */
@@ -1504,6 +1755,24 @@ register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, radio, "getVolume", js_env_radio_getVolume);
     set_prop_value(ctx, env, "radio", radio);
 
+    /* web (headless WebView) */
+    JSObjectRef web = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, web, "load", js_env_web_load);
+    register_func(ctx, web, "ready", js_env_web_ready);
+    register_func(ctx, web, "loading", js_env_web_loading);
+    register_func(ctx, web, "draw", js_env_web_draw);
+    register_func(ctx, web, "scroll", js_env_web_scroll);
+    register_func(ctx, web, "page", js_env_web_page);
+    register_func(ctx, web, "title", js_env_web_title);
+    register_func(ctx, web, "url", js_env_web_url);
+    register_func(ctx, web, "back", js_env_web_back);
+    register_func(ctx, web, "forward", js_env_web_forward);
+    register_func(ctx, web, "inject", js_env_web_inject);
+    register_func(ctx, web, "tap", js_env_web_tap);
+    register_func(ctx, web, "dirty", js_env_web_dirty);
+    register_func(ctx, web, "capture", js_env_web_capture);
+    set_prop_value(ctx, env, "web", web);
+
     return env;
 }
 
@@ -1554,6 +1823,9 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     JSObjectSetProperty(bridge->ctx, global, ctx_key, ctx_obj, kJSPropertyAttributeNone, NULL);
     JSStringRelease(ctx_key);
 
+    /* Register require() global */
+    register_func(bridge->ctx, global, "require", js_require);
+
     /* Load stdlib */
     char* stdlib_js = widget_load_js("_stdlib");
     if (stdlib_js) {
@@ -1591,33 +1863,9 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) 
         return -1;
     }
 
-    /* Transform: replace "export default" with "var __widget =" and append "; __widget;" */
-    size_t src_len = strlen(js_source);
-    size_t wrap_len = src_len + 256;
-    char* wrapped = (char*)malloc(wrap_len);
-    if (!wrapped) return -1;
-
-    /* Find and replace "export default" */
-    const char* exp = strstr(js_source, "export default");
-    if (exp) {
-        size_t prefix_len = exp - js_source;
-        memcpy(wrapped, js_source, prefix_len);
-        int pos = prefix_len;
-        pos += sprintf(wrapped + pos, "var __widget =");
-        const char* after = exp + strlen("export default");
-        strcpy(wrapped + pos, after);
-        strcat(wrapped, "\n; __widget;");
-    } else {
-        sprintf(wrapped, "%s\n; __widget;", js_source);
-    }
-
-    JSStringRef script = JSStringCreateWithUTF8CString(wrapped);
-    JSStringRef source_url = JSStringCreateWithUTF8CString(spec);
+    /* Evaluate as CommonJS module */
     JSValueRef exception = NULL;
-    JSValueRef result = JSEvaluateScript(bridge->ctx, script, NULL, source_url, 1, &exception);
-    JSStringRelease(script);
-    JSStringRelease(source_url);
-    free(wrapped);
+    JSValueRef result = eval_as_module(bridge, js_source, spec, &exception);
 
     if (exception) {
         char* err = jsvalue_to_cstring(bridge->ctx, exception);
@@ -1959,34 +2207,10 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         return -1;
     }
 
-    /* Transform export default → __widget */
-    size_t src_len = strlen(js);
-    size_t wrap_len = src_len + 256;
-    char* wrapped = (char*)malloc(wrap_len);
-    if (!wrapped) { free(js); return -1; }
-
-    const char* exp = strstr(js, "export default");
-    if (exp) {
-        size_t prefix_len = exp - js;
-        memcpy(wrapped, js, prefix_len);
-        int pos = prefix_len;
-        pos += sprintf(wrapped + pos, "var __widget =");
-        const char* after = exp + strlen("export default");
-        strcpy(wrapped + pos, after);
-        strcat(wrapped, "\n; __widget;");
-    } else {
-        sprintf(wrapped, "%s\n; __widget;", js);
-    }
-    free(js);
-
-    /* Evaluate in existing context */
-    JSStringRef script = JSStringCreateWithUTF8CString(wrapped);
-    JSStringRef source_url = JSStringCreateWithUTF8CString(spec);
+    /* Evaluate as CommonJS module */
     JSValueRef exception = NULL;
-    JSValueRef result = JSEvaluateScript(bridge->ctx, script, NULL, source_url, 1, &exception);
-    JSStringRelease(script);
-    JSStringRelease(source_url);
-    free(wrapped);
+    JSValueRef result = eval_as_module(bridge, js, spec, &exception);
+    free(js);
 
     if (exception) {
         char* err = jsvalue_to_cstring(bridge->ctx, exception);
@@ -2071,6 +2295,14 @@ void jsc_destroy(JSCBridge* bridge) {
             JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
         }
     }
+
+    /* Free module cache */
+    for (int i = 0; i < bridge->module_count; i++) {
+        if (bridge->modules[i].exports) {
+            JSValueUnprotect(bridge->ctx, bridge->modules[i].exports);
+        }
+    }
+    bridge->module_count = 0;
 
     /* Free cached fonts */
     for (int i = 0; i < bridge->font_cache_count; i++) {

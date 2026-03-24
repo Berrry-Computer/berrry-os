@@ -442,7 +442,7 @@ function drawShipStatus(ctx, ships, hitGrid, x, y, w) {
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────
-export default {
+module.exports = {
   name: 'app.battleship',
   params: {},
 

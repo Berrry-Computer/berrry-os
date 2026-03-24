@@ -1,4 +1,4 @@
-export default {
+module.exports = {
   name: 'input.todos.checklist',
   params: { title: 'To Do' },
 

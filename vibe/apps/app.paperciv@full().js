@@ -1522,7 +1522,7 @@ function drawHelpScreen(ctx, env, s, W, H) {
 }
 
 // ── Main ──
-export default {
+module.exports = {
   name: 'app.paperciv',
 
   init(env) {

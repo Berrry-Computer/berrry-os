@@ -313,7 +313,7 @@ function initCellSize(ctx) {
 function cellX(c) { return _mapOffX + c * _cellW; }
 function cellY(r) { return _mapOffY + r * _cellH; }
 
-export default {
+module.exports = {
   name: 'app.roguelike',
   params: {},
 

@@ -147,7 +147,7 @@ function drawEmptySlot(ctx, x, y, w, h, label) {
   ctx.setColor('#000000');
 }
 
-export default {
+module.exports = {
   name: 'app.solitaire',
   params: {},
 

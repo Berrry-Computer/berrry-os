@@ -74,7 +74,7 @@ function countFlags(board, rows, cols) {
   return f;
 }
 
-export default {
+module.exports = {
   name: 'app.minesweeper',
   params: {},
 

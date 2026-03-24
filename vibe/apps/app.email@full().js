@@ -21,7 +21,7 @@ function _formatDate(ts) {
   return months[d.getMonth()] + ' ' + d.getDate();
 }
 
-export default {
+module.exports = {
   name: 'app.email',
 
   init(env) {

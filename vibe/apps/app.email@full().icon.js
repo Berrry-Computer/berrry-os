@@ -1,5 +1,5 @@
 // Email icon — envelope shape
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
   var cx = Math.floor(W / 2);
   var cy = Math.floor(H / 2);

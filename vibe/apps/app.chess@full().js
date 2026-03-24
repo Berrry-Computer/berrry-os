@@ -578,7 +578,7 @@ function getAllLegal(s) {
   return legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
 }
 
-export default {
+module.exports = {
   name: 'app.chess',
   params: {},
 

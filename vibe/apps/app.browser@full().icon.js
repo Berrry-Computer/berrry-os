@@ -1,5 +1,5 @@
 // Browser icon — globe with lines
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     const cx = env.w / 2;
     const cy = env.h / 2;
     const r = Math.min(env.w, env.h) * 0.35;

@@ -1,4 +1,4 @@
-export default {
+module.exports = {
   name: 'input.notes.editor',
   params: { title: 'Notes' },
 

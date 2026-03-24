@@ -1,5 +1,5 @@
 // Map icon — folded map with pin marker
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
   var cx = W / 2, cy = H / 2;
   var s = Math.min(W, H) * 0.35;

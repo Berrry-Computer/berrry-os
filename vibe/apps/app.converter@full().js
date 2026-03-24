@@ -40,7 +40,7 @@ function formatResult(n) {
   return String(s);
 }
 
-export default {
+module.exports = {
   name: 'app.converter',
   params: {},
 

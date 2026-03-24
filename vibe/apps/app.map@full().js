@@ -203,7 +203,7 @@ function centerOnLocation(s, loc) {
   s.cy = lat2y(s.lat, s.zoom);
 }
 
-export default {
+module.exports = {
   name: 'app.map',
   params: {},
 

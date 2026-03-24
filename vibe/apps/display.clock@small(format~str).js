@@ -1,4 +1,4 @@
-export default {
+module.exports = {
   name: 'display.clock',
   params: { format: '24h' },
 

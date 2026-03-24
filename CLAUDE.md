@@ -59,7 +59,7 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Rendering pipeline:** C code writes pixels into a 600×800 RGBA framebuffer → `fb_present()` copies to `ANativeWindow` buffer. Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `needs_render` flag is set.
 
-**Widget execution:** Each widget is a JS file exporting `{init(env), render(ctx, env), destroy(env)}`. The JSC bridge (`jsc_bridge.c`, largest file) evaluates widgets, builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`.
+**Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, render(ctx, env){}, destroy(env){} }`. The JSC bridge (`jsc_bridge.c`, largest file) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The bridge builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`.
 
 **Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
 
@@ -69,7 +69,7 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
 
-**Icons:** Each app can have an icon file named `{spec}.icon.js` (e.g. `app.weather@full().icon.js`). It exports a single render function: `export default function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
+**Icons:** Each app can have an icon file named `{spec}.icon.js` (e.g. `app.weather@full().icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
 
 **Navigation:** `env.navigate(spec)` pushes a widget spec onto the nav stack (max depth 8). `env.back()` pops. The main loop detects nav changes and re-renders the top-of-stack widget.
 

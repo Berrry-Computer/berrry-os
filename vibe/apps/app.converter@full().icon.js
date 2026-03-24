@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var cx = w / 2, cy = h / 2;
     var r = Math.min(w, h) * 0.3;

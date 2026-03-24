@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     ctx.clear('#FFFFFF');
     var cx = env.w / 2;
     var cy = env.h / 2;

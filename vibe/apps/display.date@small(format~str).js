@@ -2,7 +2,7 @@ var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', '
 var _months = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
 
-export default {
+module.exports = {
   name: 'display.date',
   params: { format: 'long' },
 

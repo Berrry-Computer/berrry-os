@@ -37,7 +37,7 @@ var LIFE_PRESETS = {
 };
 var LIFE_PRESET_NAMES = ['random', 'glider', 'lwss', 'pulsar', 'rpentomino', 'acorn'];
 
-export default {
+module.exports = {
   name: 'app.techdemo',
   params: {},
 

@@ -688,7 +688,7 @@ function renderPomo(ctx, env, y) {
   drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'pomo_reset', {});
 }
 
-export default {
+module.exports = {
   name: 'app.clock',
   params: {},
 

@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var w = env.w, h = env.h, pad = 6;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

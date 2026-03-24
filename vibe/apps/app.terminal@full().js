@@ -211,7 +211,7 @@ function getShell(s) {
     return (s.setupMode === 'skip') ? '/system/bin/sh' : BASH_PATH;
 }
 
-export default {
+module.exports = {
     init(env) {
         initState(env, {
             lastEsc: 0,

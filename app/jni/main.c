@@ -23,6 +23,7 @@
 #include "intent.h"
 #include "location.h"
 #include "paths.h"
+#include "webview.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -263,6 +264,8 @@ static void vibe_startup(struct android_app* app, int reload) {
     radio_init(app);
     intent_init(app);
     location_init(app);
+    webview_init(app);
+    webview_set_app(app);
 
     if (!reload) {
         /* Font only on first boot (pure data, survives reload) */
@@ -378,6 +381,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         haptics_destroy();
         intent_destroy();
         location_destroy();
+        webview_destroy();
 
         /* Reset signal handler (old handler points into .so being unloaded) */
         signal(SIGUSR1, SIG_DFL);
@@ -426,6 +430,11 @@ static int vibe_tick(struct android_app* app) {
 
     /* Pump completed HTTP responses */
     if (net_pump() > 0) {
+        v->needs_render = 1;
+    }
+
+    /* Pump WebView state changes */
+    if (webview_pump() > 0) {
         v->needs_render = 1;
     }
 

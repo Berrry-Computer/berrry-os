@@ -1,4 +1,4 @@
-export default function(ctx, env) {
+module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     // Draw 4x4 checkerboard chess pattern
     var cellW = W / 4;

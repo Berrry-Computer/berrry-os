@@ -1,4 +1,4 @@
-export default {
+module.exports = {
   name: 'interactive.timer.pomodoro',
   params: { duration: 25, sessions: 4 },
 

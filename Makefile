@@ -8,6 +8,9 @@ AAPT2     := $(BUILD_TOOLS)/aapt2
 ZIPALIGN  := $(BUILD_TOOLS)/zipalign
 APKSIGNER := $(BUILD_TOOLS)/apksigner
 
+D8        := $(BUILD_TOOLS)/d8
+JAVAC     := javac
+
 OUT       := build
 APK_NAME  := vibe-os.apk
 KEYSTORE  := $(OUT)/debug.keystore
@@ -28,8 +31,16 @@ ndk:
 		NDK_APPLICATION_MK=$(CURDIR)/app/jni/Application.mk \
 		-j$$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 
-# Step 2: Package APK
-apk: ndk
+# Step 2: Compile Java → DEX
+dex:
+	@mkdir -p $(OUT)/java
+	$(JAVAC) -source 11 -target 11 -classpath $(PLATFORM) \
+		-d $(OUT)/java \
+		app/java/com/vibe/os/*.java
+	$(D8) --min-api 28 --output $(OUT) $(OUT)/java/com/vibe/os/*.class
+
+# Step 3: Package APK
+apk: ndk dex
 	@mkdir -p $(OUT)/apk
 	# Compile resources (minimal - just manifest)
 	$(AAPT2) link \
@@ -46,7 +57,8 @@ apk: ndk
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/
+	cp $(OUT)/classes.dex $(OUT)/apk_contents/
+	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
 	# Create debug keystore if needed
