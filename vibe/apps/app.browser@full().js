@@ -20,6 +20,9 @@ init(env) {
             { label: 'Lite CNN', url: 'https://lite.cnn.com' },
         ],
     });
+    // Reset transient state that shouldn't persist
+    env.state.typing = false;
+    env.state.input_text = '';
     // Set WebView page height to match content area
     env.web.setViewHeight(CONTENT_H);
     // Re-load URL if state was restored (WebView is fresh after restart)
@@ -42,11 +45,20 @@ render(ctx, env) {
     const pageInfo = env.web.page();
 
     // ---- Input handling ----
+
+    // Swipes always work, even in typing mode
     if (env.input.swipe && env.input.swipe.active) {
-        env.log('SWIPE_RAW: dir=' + env.input.swipe.dir + ' typing=' + s.typing);
-    }
-    if (env.input.hit) {
-        env.log('HIT_RAW: ' + env.input.hit + ' typing=' + s.typing);
+        if (env.input.swipe.dir === 'left') {
+            if (pageInfo.current < pageInfo.total - 1) {
+                env.web.scroll(pageInfo.current + 1);
+                s.typing = false;
+            }
+        } else if (env.input.swipe.dir === 'right') {
+            if (pageInfo.current > 0) {
+                env.web.scroll(pageInfo.current - 1);
+                s.typing = false;
+            }
+        }
     }
 
     if (s.typing) {
@@ -86,17 +98,6 @@ render(ctx, env) {
         } else if (env.input.key === 'ArrowLeft' || env.input.key === 'ArrowUp') {
             if (pageInfo.current > 0) {
                 env.web.scroll(pageInfo.current - 1);
-            }
-        } else if (env.input.swipe && env.input.swipe.active) {
-            env.log('SWIPE: dir=' + env.input.swipe.dir + ' page=' + pageInfo.current + '/' + pageInfo.total + ' typing=' + s.typing);
-            if (env.input.swipe.dir === 'left') {
-                if (pageInfo.current < pageInfo.total - 1) {
-                    env.web.scroll(pageInfo.current + 1);
-                }
-            } else if (env.input.swipe.dir === 'right') {
-                if (pageInfo.current > 0) {
-                    env.web.scroll(pageInfo.current - 1);
-                }
             }
         }
     }
