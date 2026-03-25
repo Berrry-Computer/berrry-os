@@ -1,8 +1,8 @@
 // Browser — headless WebView rendered page-by-page for e-ink
 // Uses env.web.* API (offscreen WebView → pixel buffer → framebuffer)
 
-const HEADER_H = 56;
-const FOOTER_H = 48;
+const HEADER_H = 72;
+const FOOTER_H = 72;
 const CONTENT_Y = HEADER_H;
 const CONTENT_H = 800 - HEADER_H - FOOTER_H;
 
@@ -42,6 +42,12 @@ render(ctx, env) {
     const pageInfo = env.web.page();
 
     // ---- Input handling ----
+    if (env.input.swipe && env.input.swipe.active) {
+        env.log('SWIPE_RAW: dir=' + env.input.swipe.dir + ' typing=' + s.typing);
+    }
+    if (env.input.hit) {
+        env.log('HIT_RAW: ' + env.input.hit + ' typing=' + s.typing);
+    }
 
     if (s.typing) {
         // URL bar editing mode
@@ -82,6 +88,7 @@ render(ctx, env) {
                 env.web.scroll(pageInfo.current - 1);
             }
         } else if (env.input.swipe && env.input.swipe.active) {
+            env.log('SWIPE: dir=' + env.input.swipe.dir + ' page=' + pageInfo.current + '/' + pageInfo.total + ' typing=' + s.typing);
             if (env.input.swipe.dir === 'left') {
                 if (pageInfo.current < pageInfo.total - 1) {
                     env.web.scroll(pageInfo.current + 1);
@@ -208,17 +215,17 @@ render(ctx, env) {
         env.hitZone(72, footerY, 72, FOOTER_H, 'web_fwd');
         ctx.fillText('\u25B6', 96, ftY);
 
-        // Page counter (centered) with prev/next
+        // Page counter (centered) with prev/next (72px touch targets)
         var pageStr = (pageInfo.current + 1) + ' / ' + pageInfo.total;
         var pm = ctx.measureText(pageStr);
         var pcX = (w - pm.width) / 2;
 
-        env.hitZone(pcX - 48, footerY, 44, FOOTER_H, 'prev_page');
+        env.hitZone(pcX - 72, footerY, 72, FOOTER_H, 'prev_page');
         ctx.fillText('\u2039', pcX - 28, ftY);
 
         ctx.fillText(pageStr, pcX, ftY);
 
-        env.hitZone(pcX + pm.width + 4, footerY, 44, FOOTER_H, 'next_page');
+        env.hitZone(pcX + pm.width, footerY, 72, FOOTER_H, 'next_page');
         ctx.fillText('\u203A', pcX + pm.width + 14, ftY);
 
         // Title (right side, with padding)

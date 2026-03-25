@@ -183,21 +183,17 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
         }
 
         case AMOTION_EVENT_ACTION_UP: {
-            /* If a drag was in progress, end it and don't emit tap/swipe */
-            if (state->drag.active) {
-                state->drag.x = ix;
-                state->drag.y = iy;
-                state->drag.active = 0;
-                state->drag.ended = 1;
-                break;
-            }
-
             int dx = ix - mgr->touch_start_x;
             int dy = iy - mgr->touch_start_y;
             int adx = abs(dx);
             int ady = abs(dy);
             int64_t duration = now_ms() - mgr->touch_start_time;
 
+            LOGI("touch UP: dx=%d dy=%d adx=%d ady=%d dur=%lldms drag=%d",
+                 dx, dy, adx, ady, (long long)duration, state->drag.active);
+
+            /* Check for swipe first, even if drag was active —
+             * slow swipes on e-ink often trigger hold→drag before UP */
             if (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) {
                 state->swipe.active = 1;
                 if (adx > ady) {
@@ -205,6 +201,14 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 } else {
                     state->swipe.dir = dy > 0 ? "down" : "up";
                 }
+                /* Clear drag if it was active — swipe wins */
+                state->drag.active = 0;
+            } else if (state->drag.active) {
+                /* End drag without tap/swipe */
+                state->drag.x = ix;
+                state->drag.y = iy;
+                state->drag.active = 0;
+                state->drag.ended = 1;
             } else {
                 state->touch.x = ix;
                 state->touch.y = iy;

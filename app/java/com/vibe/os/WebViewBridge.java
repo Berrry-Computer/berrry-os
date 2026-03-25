@@ -16,6 +16,7 @@ import android.webkit.WebSettings;
 import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -193,34 +194,50 @@ public class WebViewBridge {
 
     private static void doCapture() {
         if (bitmap == null) return;
+        int offsetY = curPage * viewH;
+        int picW = currentPicture != null ? currentPicture.getWidth() : 0;
+        int picH = currentPicture != null ? currentPicture.getHeight() : 0;
+        Log.i("Vibe", "doCapture: page=" + curPage + " offsetY=" + offsetY
+                + " viewH=" + viewH + " picSize=" + picW + "x" + picH
+                + " contentH=" + contentHeight + " totalPages=" + totalPages);
         canvas.drawColor(0xFFFFFFFF);
         if (currentPicture != null) {
-            int offsetY = curPage * viewH;
             canvas.save();
             canvas.translate(0, -offsetY);
             currentPicture.draw(canvas);
             canvas.restore();
         }
         bitmap.getPixels(pixels, 0, W, 0, 0, W, BMP_H);
+        long t0 = SystemClock.elapsedRealtime();
         atkinsonDither(pixels, W, BMP_H);
+        Log.i("Vibe", "dither took " + (SystemClock.elapsedRealtime() - t0) + "ms");
         pixelsDirty = true;
     }
 
-    /** sRGB linearization (gamma decode). */
-    private static float srgbToLinear(float v) {
-        return (v <= 0.04045f) ? v / 12.92f
-                               : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
+    /** Pre-computed sRGB byte → linear float (gamma decode). */
+    private static final float[] SRGB_LUT = new float[256];
+    /** Pre-computed linear luminance → CIE L* (perceptual lightness) as 0-255. */
+    private static final int[] LSTAR_LUT = new int[4096];
+    static {
+        for (int i = 0; i < 256; i++) {
+            float v = i / 255.0f;
+            SRGB_LUT[i] = (v <= 0.04045f) ? v / 12.92f
+                                           : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        for (int i = 0; i < 4096; i++) {
+            float y = i / 4095.0f;
+            float l = (y > 0.008856f) ? 116.0f * (float) Math.cbrt(y) - 16.0f
+                                       : 903.3f * y;
+            LSTAR_LUT[i] = Math.max(0, Math.min(255, (int) (l * 2.55f + 0.5f)));
+        }
     }
 
-    /** Perceptual lightness (CIE L*) from sRGB, returned as 0-255. */
+    /** Perceptual lightness (CIE L*) from sRGB, returned as 0-255. Uses LUTs. */
     private static int perceptualGray(int r, int g, int b) {
-        float lr = srgbToLinear(r / 255.0f);
-        float lg = srgbToLinear(g / 255.0f);
-        float lb = srgbToLinear(b / 255.0f);
-        float y = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
-        float lStar = (y > 0.008856f) ? 116.0f * (float) Math.cbrt(y) - 16.0f
-                                       : 903.3f * y;
-        return Math.max(0, Math.min(255, (int) (lStar * 2.55f + 0.5f)));
+        float y = 0.2126f * SRGB_LUT[r] + 0.7152f * SRGB_LUT[g] + 0.0722f * SRGB_LUT[b];
+        int idx = (int) (y * 4095.0f + 0.5f);
+        if (idx > 4095) idx = 4095;
+        return LSTAR_LUT[idx];
     }
 
     /** Squared color distance between two ARGB pixels. */
