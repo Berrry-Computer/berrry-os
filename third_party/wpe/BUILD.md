@@ -1,6 +1,45 @@
 # WPE WebKit Build Notes
 
-## Build Server
+## Upstream Sources
+
+| Component | Repo | Commit |
+|-----------|------|--------|
+| WPE Android Cerbero (build system) | https://github.com/Igalia/wpe-android-cerbero | `3ac6f70` |
+| WPE Backend Android | https://github.com/Igalia/WPEBackend-android | `f9851e9` |
+| WPE Android App (reference) | https://github.com/Igalia/wpe-android | `1abd1b042` |
+| WPE WebKit (via cerbero recipe) | https://github.com/nicemobiledevices/nicemobiledevices.github.io | git commit `6da5abd` |
+
+### Building from scratch (without build server)
+
+```bash
+# 1. Clone cerbero build system
+git clone https://github.com/Igalia/wpe-android-cerbero.git cerbero
+cd cerbero
+
+# 2. Bootstrap (installs NDK, sets up cross-compilation)
+./cerbero-uninstalled bootstrap
+
+# 3. Build all WPE dependencies + WebKit
+./cerbero-uninstalled build wpewebkit
+
+# 4. Output in: build/dist/android_arm64/
+#    - lib/*.so (shared libraries)
+#    - include/ (headers)
+#    - libexec/wpe-webkit-2.0/ (subprocess executables)
+
+# 5. Clone and build the backend separately (for our CPU_READ fix)
+cd ..
+git clone https://github.com/Igalia/WPEBackend-android.git wpe-backend
+cd wpe-backend
+mkdir build && cd build
+# Set up cross-compilation env from cerbero dist
+export PKG_CONFIG_PATH=/path/to/cerbero/build/dist/android_arm64/lib/pkgconfig
+cmake .. -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
+make -j$(nproc)
+```
+
+## Build Server (pre-built)
 - Host: `fast-near-9tb-1` (SSH alias)
 - Base dir: `/home/vg/webkit-android/`
 
