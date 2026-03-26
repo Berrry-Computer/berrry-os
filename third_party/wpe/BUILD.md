@@ -4,46 +4,99 @@
 - Host: `fast-near-9tb-1` (SSH alias)
 - Base dir: `/home/vg/webkit-android/`
 
-## Components & Paths
+## Quick Setup (download pre-built artifacts)
+
+```bash
+# From build server, populate third_party/wpe/ locally:
+
+# 1. All shared libraries (~57 .so files, already patchelf'd)
+rsync -az fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/*.so \
+  third_party/wpe/lib/arm64-v8a/
+
+# 2. WPE WebKit headers
+rsync -az fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/dist/android_arm64/include/wpe-webkit-2.0/ \
+  third_party/wpe/include/wpe-webkit-2.0/
+
+# 3. WPE backend (custom-built with CPU_READ_OFTEN)
+scp fast-near-9tb-1:/home/vg/webkit-android/wpe-backend/build/libWPEBackend-android.so \
+  third_party/wpe/lib/arm64-v8a/
+cp third_party/wpe/lib/arm64-v8a/libWPEBackend-android.so \
+  third_party/wpe/lib/arm64-v8a/libWPEBackend-default.so
+
+# 4. Subprocess executables (patchelf'd)
+scp fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/dist/android_arm64/libexec/wpe-webkit-2.0/WPEWebProcess \
+  third_party/wpe/lib/arm64-v8a/libWPEWebProcess.so
+scp fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/dist/android_arm64/libexec/wpe-webkit-2.0/WPENetworkProcess \
+  third_party/wpe/lib/arm64-v8a/libWPENetworkProcess.so
+
+# 5. TLS support (patchelf'd)
+scp fast-near-9tb-1:/tmp/libgioopenssl.so third_party/wpe/lib/arm64-v8a/
+scp fast-near-9tb-1:/tmp/libssl.so third_party/wpe/lib/arm64-v8a/
+scp fast-near-9tb-1:/tmp/libcrypto.so third_party/wpe/lib/arm64-v8a/
+
+# 6. Reference source code (not needed to build, just for reference)
+rsync -az fast-near-9tb-1:/home/vg/webkit-android/wpe-backend/ third_party/wpe/wpe-backend-src/
+rsync -az fast-near-9tb-1:/home/vg/webkit-android/wpe-android-app/wpeview/src/main/cpp/ app/jni/wpe-ref/
+```
+
+## Patchelf Commands (for fresh builds)
+
+Versioned sonames (`.so.1`, `.so.70`, etc.) don't work on Android. Rename with patchelf:
+
+```bash
+export PATH=$HOME/.local/bin:$PATH  # patchelf installed via pip
+
+# Fix versioned sonames on all libs (example for libexpat)
+patchelf --set-soname libexpat.so libexpat.so
+patchelf --replace-needed libexpat.so.1 libexpat.so <every-lib-that-needs-it>
+
+# ICU libs: rename to avoid APEX collision
+for lib in libicuuc libicui18n libicudata; do
+  mv ${lib}.so ${lib}_wpe.so
+  patchelf --set-soname ${lib}_wpe.so ${lib}_wpe.so
+  # Then replace-needed in all dependents
+done
+
+# Subprocess executables
+patchelf --replace-needed libexpat.so.1 libexpat.so WPEWebProcess
+patchelf --replace-needed libexpat.so.1 libexpat.so WPENetworkProcess
+
+# TLS libs
+patchelf --replace-needed libssl.so.1.1 libssl.so libgioopenssl.so
+patchelf --replace-needed libcrypto.so.1.1 libcrypto.so libgioopenssl.so
+patchelf --replace-needed libcrypto.so.1.1 libcrypto.so libssl.so
+patchelf --set-soname libssl.so libssl.so
+patchelf --set-soname libcrypto.so libcrypto.so
+```
+
+## Components & Build Paths
 
 ### WPE Backend (libWPEBackend-android.so)
 - Source: `/home/vg/webkit-android/wpe-backend/`
 - Build: `cd /home/vg/webkit-android/wpe-backend/build && make -j$(nproc)`
 - Output: `build/libWPEBackend-android.so`
-- Local copy: `third_party/wpe/lib/arm64-v8a/libWPEBackend-android.so` (also copied as `libWPEBackend-default.so`)
-- Local source mirror: `third_party/wpe/wpe-backend-src/`
-- Key mod: Added `AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN` to buffer allocation (renderer-backend-egl.cpp:339) for pixel readback
+- **Key mod:** Added `AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN` to buffer allocation (renderer-backend-egl.cpp:339) for CPU pixel readback on Mali GPU
 
 ### WPE WebKit (libWPEWebKit-2.0.so)
 - Source: `/home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/`
-- Built via cerbero build system
-- Output: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/libWPEWebKit-2.0.so`
-- Headers: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/include/wpe-webkit-2.0/`
-- Local headers: `third_party/wpe/include/wpe-webkit-2.0/`
+- Built via cerbero build system (full WebKit rebuild is slow)
+- Output libs: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/`
+- Output headers: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/include/wpe-webkit-2.0/`
 
-### Subprocess Executables
-- Source: Built as part of WPE WebKit
-- Output: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/libexec/wpe-webkit-2.0/WPEWebProcess` and `WPENetworkProcess`
-- Patchelf needed: `patchelf --replace-needed libexpat.so.1 libexpat.so <binary>` (patchelf at `~/.local/bin/patchelf`)
-- Local: `third_party/wpe/lib/arm64-v8a/libWPEWebProcess.so` and `libWPENetworkProcess.so`
+### Subprocess Executables (WPEWebProcess, WPENetworkProcess)
+- Built as part of WPE WebKit
+- Output: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/libexec/wpe-webkit-2.0/`
+- Must be renamed to `lib*.so` for Android APK packaging
+- Must be patchelf'd to remove versioned soname deps
 
 ### TLS / SSL Support
-- GIO module: `libgioopenssl.so` from `/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/gio/modules/`
-- Dependencies: `libssl.so`, `libcrypto.so` from same dist dir
-- Patchelf needed: replace `libssl.so.1.1` → `libssl.so`, `libcrypto.so.1.1` → `libcrypto.so`
-- Runtime: `GIO_EXTRA_MODULES` env var must point to APK lib dir (set in webview_wpe.c before WebKit init)
-
-### All WPE Dependencies (.so files)
-- Dist dir: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/`
-- Local: `third_party/wpe/lib/arm64-v8a/`
-- ~57 .so files, renamed from versioned sonames (e.g., `libexpat.so.1` → `libexpat.so`) via patchelf
-- ICU libs renamed to `libicu*_wpe.so` to avoid collision with system APEX
-
-### WPE Android Reference App
-- Source: `/home/vg/webkit-android/wpe-android-app/`
-- Local copy: `app/jni/wpe-ref/`
+- GIO module: `libgioopenssl.so` from `dist/lib/gio/modules/`
+- Deps: `libssl.so`, `libcrypto.so` from `dist/lib/`
+- Runtime: `GIO_EXTRA_MODULES` env var points to APK lib dir (set in webview_wpe.c)
 
 ## Architecture Notes
-- Process provider: custom fork+exec in webview_wpe.c (replaces Java Service-based subprocess launching from wpe-android)
-- libWPEBackend-default.so: copy of libWPEBackend-android.so (auto-loaded by libwpe without explicit init)
-- Rendering pipeline: WebProcess GPU renders to AHardwareBuffer → IPC to UI process → CPU lock → Atkinson dithering → e-ink framebuffer
+
+- **Process provider:** Custom fork+exec in webview_wpe.c replaces Java Service-based subprocess launching from wpe-android. Registers `wpe_process_provider_interface` with libwpe.
+- **Backend auto-load:** `libWPEBackend-default.so` is a copy of `libWPEBackend-android.so`. libwpe auto-loads it without explicit `wpe_loader_init()`.
+- **Rendering pipeline:** WebProcess GPU → AHardwareBuffer → IPC to UI process → `AHardwareBuffer_lock` (CPU read) → Atkinson dithering → e-ink framebuffer
+- **Loader:** `loader.c` pre-loads WPE backend .so with `android_dlopen_ext` in the correct linker namespace before WebKit init
