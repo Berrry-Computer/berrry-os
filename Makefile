@@ -57,6 +57,10 @@ apk: ndk dex
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
+	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
+		cp third_party/wpe/lib/arm64-v8a/*.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
+		echo "  WPE libs bundled in APK"; \
+	fi
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex
 	# Align
@@ -118,6 +122,10 @@ loader-apk: ndk
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
+	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
+		cp third_party/wpe/lib/arm64-v8a/*.so* $(OUT)/loader_contents/lib/arm64-v8a/ 2>/dev/null || true; \
+		echo "  WPE libs bundled in APK"; \
+	fi
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	@if [ ! -f $(KEYSTORE) ]; then \

@@ -6,6 +6,7 @@ local.properties
 *.iml
 .idea/
 third_party/
+!third_party/wpe/BUILD.md
 .claude/
 gradle/
 gradlew
