@@ -55,6 +55,7 @@ apk: ndk dex
 	# Add native libs to APK
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
 	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \

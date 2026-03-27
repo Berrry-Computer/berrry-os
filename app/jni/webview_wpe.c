@@ -12,6 +12,7 @@
  */
 
 #include "webview.h"
+#include "jni_bridge.h"
 #include <android/log.h>
 #include <android/hardware_buffer.h>
 #include <string.h>
@@ -415,35 +416,76 @@ static int64_t vibe_process_launch(void* backend, enum wpe_process_type type, vo
         return -1;
     }
 
-    /* Build executable path */
-    char exe_path[768];
-    snprintf(exe_path, sizeof(exe_path), "%s/%s", lib_dir, lib_name);
-    LOGI("Launching %s: %s (id=%s, fd=%s)", type_name, exe_path, options[0], options[1]);
+    /* Parse options */
+    long long proc_id = strtoll(options[0], NULL, 10);
+    int fd = atoi(options[1]);
+    int proc_type = (type == WPE_PROCESS_TYPE_WEB) ? 0 : 1;
 
-    pid_t pid = fork();
-    if (pid < 0) {
-        LOGE("fork() failed for %s: %s", type_name, strerror(errno));
+    LOGI("Launching %s via Service: id=%lld, fd=%d", type_name, proc_id, fd);
+
+    /* Call Java: WPEProcessLauncher.launch(activity, pid, type, fd, libDir) */
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) {
+        LOGE("Cannot get JNIEnv for process launch");
         return -1;
     }
 
-    if (pid == 0) {
-        /* Child process — exec the subprocess binary.
-         * Set LD_LIBRARY_PATH so the linker can find all WPE/GLib/WebKit .so deps.
-         * Inherit parent environment and add/override LD_LIBRARY_PATH. */
-        setenv("LD_LIBRARY_PATH", lib_dir, 1);
-
-        /* The subprocess expects: argv[0]=name, argv[1]=processId, argv[2]=socketFd */
-        char* argv[] = { (char*)type_name, options[0], options[1], NULL };
-
-        /* Use execv (inherits current env with LD_LIBRARY_PATH set above) */
-        execv(exe_path, argv);
-        /* If execve returns, it failed */
-        LOGE("execve(%s) failed: %s", exe_path, strerror(errno));
-        _exit(1);
+    jobject activity = jni_bridge_get_activity();
+    jclass launcher_class = (*env)->FindClass(env, "com/vibe/os/WPEProcessLauncher");
+    if (!launcher_class) {
+        /* FindClass may fail from non-main threads; try via classloader */
+        (*env)->ExceptionClear(env);
+        /* Get classloader from activity */
+        jclass act_cls = (*env)->GetObjectClass(env, activity);
+        jmethodID getCL = (*env)->GetMethodID(env, act_cls, "getClassLoader",
+            "()Ljava/lang/ClassLoader;");
+        jobject cl = (*env)->CallObjectMethod(env, activity, getCL);
+        (*env)->DeleteLocalRef(env, act_cls);
+        jclass cl_cls = (*env)->FindClass(env, "java/lang/ClassLoader");
+        jmethodID loadClass = (*env)->GetMethodID(env, cl_cls, "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;");
+        jstring cls_name = (*env)->NewStringUTF(env, "com.vibe.os.WPEProcessLauncher");
+        launcher_class = (jclass)(*env)->CallObjectMethod(env, cl, loadClass, cls_name);
+        (*env)->DeleteLocalRef(env, cls_name);
+        (*env)->DeleteLocalRef(env, cl_cls);
+        (*env)->DeleteLocalRef(env, cl);
     }
 
-    LOGI("%s forked+exec'd as pid %d", type_name, pid);
-    return (int64_t)pid;
+    if (!launcher_class || (*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        LOGE("Cannot find WPEProcessLauncher class");
+        jni_bridge_release_env(attached);
+        return -1;
+    }
+
+    jmethodID launch_method = (*env)->GetStaticMethodID(env, launcher_class, "launch",
+        "(Landroid/app/Activity;JIILjava/lang/String;)V");
+    if (!launch_method || (*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        LOGE("Cannot find WPEProcessLauncher.launch method");
+        (*env)->DeleteLocalRef(env, launcher_class);
+        jni_bridge_release_env(attached);
+        return -1;
+    }
+
+    jstring jlib_dir = (*env)->NewStringUTF(env, lib_dir);
+    (*env)->CallStaticVoidMethod(env, launcher_class, launch_method,
+                                 activity, (jlong)proc_id, (jint)proc_type,
+                                 (jint)fd, jlib_dir);
+
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        LOGE("WPEProcessLauncher.launch threw exception");
+    }
+
+    (*env)->DeleteLocalRef(env, jlib_dir);
+    (*env)->DeleteLocalRef(env, launcher_class);
+    jni_bridge_release_env(attached);
+
+    LOGI("%s launched via Service (pid=%lld)", type_name, proc_id);
+    return proc_id;
 }
 
 static void vibe_process_terminate(void* backend, int64_t pid) {

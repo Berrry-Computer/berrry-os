@@ -26,6 +26,16 @@
             android:process=":egltest"
             android:exported="false" />
 
+        <service
+            android:name="com.vibe.os.WPEProcessService"
+            android:process=":wpe0"
+            android:exported="false" />
+
+        <service
+            android:name="com.vibe.os.WPENetworkService"
+            android:process=":wpe1"
+            android:exported="false" />
+
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
