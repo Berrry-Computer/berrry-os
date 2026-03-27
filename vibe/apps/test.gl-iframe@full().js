@@ -1,4 +1,5 @@
 // Test page for WPE iframe GL compositing bug
+// After fix: iframes should show colored rectangles, not black
 var CONTENT_H = 800 - 72;
 var _loaded = false;
 
@@ -15,8 +16,8 @@ module.exports = {
 
     if (!_loaded) {
       _loaded = true;
-      env.log('GL test: loading example.com');
-      env.web.load('https://example.com');
+      // W3Schools iframe test page - has iframes with content
+      env.web.load('https://www.w3schools.com/html/html_iframe.asp');
     }
 
     if (env.web.ready() || env.web.dirty()) {
