@@ -12,11 +12,17 @@ module.exports = {
       editing: false,
       error: null,
       volume: 80,
+      _playerHandle: -1,
     });
     if (env.state.stations.length === 0) {
       fetchStations(env, '');
     }
-    env.radio.setVolume(env.state.volume / 100);
+    // Handle is not valid across restarts — reset it
+    env.state._playerHandle = -1;
+    if (env.state.playing) {
+      // Was playing before restart — player is gone, mark stopped
+      env.state.playing = false;
+    }
   },
 
   render(ctx, env) {
@@ -223,12 +229,10 @@ module.exports = {
 
         if (env.input.hit === id) {
           if (isCurrent && s.playing) {
-            env.radio.stop();
-            s.playing = false;
+            radioStop(env);
           } else {
             s.current = i;
-            s.playing = true;
-            env.radio.play(st.url);
+            radioPlay(env, st.url);
           }
         }
       }
@@ -237,17 +241,102 @@ module.exports = {
 
   destroy(env) {
     env.cancelTimers();
-    env.radio.stop();
+    radioStop(env);
   }
 };
 
+// --- Radio via JNI bridge (replaces C radio.c) ---
+
+function radioPlay(env, url) {
+  var s = env.state;
+
+  // Stop existing player first
+  if (s._playerHandle > 0) {
+    radioStop(env);
+  }
+
+  s.playing = true;
+  env.log('Radio: playing ' + url);
+
+  // new MediaPlayer()
+  env.jni.findClass('android/media/MediaPlayer', function(err, mpClass) {
+    if (err) { env.log('Radio err: ' + err); s.playing = false; return; }
+
+    env.jni.newObject(mpClass, '()V', [], function(err, mp) {
+      env.jni.release(mpClass);
+      if (err) { env.log('Radio err: ' + err); s.playing = false; return; }
+
+      // setDataSource(url)
+      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
+        if (err) {
+          env.log('Radio setDataSource err: ' + err);
+          env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+          s.playing = false;
+          return;
+        }
+
+        // setAudioStreamType(STREAM_MUSIC = 3)
+        env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function(err) {
+          // prepare() — blocking on worker thread, that's fine since JNI bridge is async
+          env.jni.call(mp, 'prepare', '()V', [], function(err) {
+            if (err) {
+              env.log('Radio prepare err: ' + err);
+              env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+              s.playing = false;
+              return;
+            }
+
+            // start()
+            env.jni.call(mp, 'start', '()V', [], function(err) {
+              if (err) {
+                env.log('Radio start err: ' + err);
+                env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+                s.playing = false;
+                return;
+              }
+
+              s._playerHandle = mp;
+              s.playing = true;
+
+              // Apply volume
+              var vol = s.volume / 100;
+              env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
+            });
+          });
+        });
+      });
+    });
+  });
+}
+
+function radioStop(env) {
+  var s = env.state;
+  s.playing = false;
+
+  if (s._playerHandle > 0) {
+    var mp = s._playerHandle;
+    s._playerHandle = -1;
+
+    env.jni.call(mp, 'stop', '()V', [], function(err) {
+      env.jni.call(mp, 'release', '()V', [], function(err) {
+        env.jni.release(mp);
+      });
+    });
+  }
+}
+
+function radioSetVolume(env, vol) {
+  var s = env.state;
+  if (s._playerHandle > 0) {
+    env.jni.call(s._playerHandle, 'setVolume', '(FF)V', [vol, vol], function() {});
+  }
+}
+
 function togglePlay(env, s) {
   if (s.playing) {
-    env.radio.stop();
-    s.playing = false;
+    radioStop(env);
   } else if (s.current != null && s.stations[s.current]) {
-    env.radio.play(s.stations[s.current].url);
-    s.playing = true;
+    radioPlay(env, s.stations[s.current].url);
   }
 }
 
@@ -262,14 +351,12 @@ function skipStation(env, s, dir) {
     if (next >= s.stations.length) next = 0;
   }
   s.current = next;
-  if (s.playing) {
-    env.radio.play(s.stations[next].url);
-  }
+  radioPlay(env, s.stations[next].url);
 }
 
 function adjustVolume(env, s, delta) {
   s.volume = Math.max(0, Math.min(100, s.volume + delta));
-  env.radio.setVolume(s.volume / 100);
+  radioSetVolume(env, s.volume / 100);
 }
 
 function fetchStations(env, query) {
