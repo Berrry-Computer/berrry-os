@@ -118,9 +118,48 @@ patchelf --set-soname libcrypto.so libcrypto.so
 
 ### WPE WebKit (libWPEWebKit-2.0.so)
 - Source: `/home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/`
-- Built via cerbero build system (full WebKit rebuild is slow)
+- Build dir: `.../wpewebkit-git/b/`
 - Output libs: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/lib/`
 - Output headers: `/home/vg/webkit-android/cerbero/build/dist/android_arm64/include/wpe-webkit-2.0/`
+
+#### Patching and Rebuilding
+
+**Do NOT use `cerbero buildone`** — it runs fetch+extract which resets the source tree, overwriting patches. Use ninja directly instead:
+
+```bash
+# 1. Copy patched source file from local reference (app/jni/wpe-ref/wpe-source/)
+scp app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/egl/GLContext.cpp \
+  fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/Source/WebCore/platform/graphics/egl/GLContext.cpp
+
+# 2. Reconfigure (only needed if build.ninja is missing, e.g. after cerbero extract)
+ssh fast-near-9tb-1 'cd /home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git && cmake -B b -G Ninja'
+
+# 3. Build with ninja (incremental, only recompiles changed files)
+ssh fast-near-9tb-1 'cd /home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/b && ninja -j16 lib/libWPEWebKit-2.0.so'
+
+# 4. Strip on server BEFORE downloading (2.6GB → ~116MB)
+ssh fast-near-9tb-1 '/home/vg/webkit-android/cerbero/build/android-ndk-27/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip /home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/b/lib/libWPEWebKit-2.0.so'
+
+# 5. Patchelf versioned soname deps (Android doesn't support .so.N)
+ssh fast-near-9tb-1 'export PATH=$HOME/.local/bin:$PATH && cd /home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/b/lib && \
+  patchelf --replace-needed libexpat.so.1 libexpat.so libWPEWebKit-2.0.so && \
+  patchelf --replace-needed libicudata.so.70 libicudata_wpe.so libWPEWebKit-2.0.so && \
+  patchelf --replace-needed libicui18n.so.70 libicui18n_wpe.so libWPEWebKit-2.0.so && \
+  patchelf --replace-needed libicuuc.so.70 libicuuc_wpe.so libWPEWebKit-2.0.so'
+
+# 6. Download to local
+scp fast-near-9tb-1:/home/vg/webkit-android/cerbero/build/sources/android_arm64/wpewebkit-git/b/lib/libWPEWebKit-2.0.so \
+  third_party/wpe/lib/arm64-v8a/libWPEWebKit-2.0.so
+
+# 7. Build APK and deploy
+make run
+```
+
+**Gotchas:**
+- If cerbero's extract step ran, build dir perms may be 0200 — fix with `chmod -R u+rwX .../wpewebkit-git/b/`
+- macOS rsync 2.6.9 is incompatible with server rsync 3.2.7 — use `scp` instead
+- Always strip on the server, not locally (avoids transferring 2.6GB)
+- Local reference source kept in `app/jni/wpe-ref/wpe-source/` for diffing
 
 ### Subprocess Executables (WPEWebProcess, WPENetworkProcess)
 - Built as part of WPE WebKit
