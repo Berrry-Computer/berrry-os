@@ -42,7 +42,9 @@ typedef struct {
 } Handle;
 
 static JavaVM* g_vm = NULL;
-static jobject g_activity = NULL;  /* global ref */
+static jobject g_activity = NULL;      /* global ref */
+static jobject g_classloader = NULL;   /* global ref — Activity's ClassLoader */
+static jmethodID g_loadClass = NULL;   /* ClassLoader.loadClass(String) */
 static Handle g_handles[JNI_BRIDGE_MAX_HANDLES];
 
 /* ---- Async result queue ---- */
@@ -122,6 +124,32 @@ static void handle_free(JNIEnv* env, int h) {
     }
     g_handles[h].ref = NULL;
     g_handles[h].type = HANDLE_NONE;
+}
+
+/* ---- FindClass via app ClassLoader (works from any thread) ---- */
+
+static jclass find_app_class(JNIEnv* env, const char* name) {
+    /* Convert "com/vibe/os/Foo" to "com.vibe.os.Foo" for loadClass() */
+    if (g_classloader && g_loadClass) {
+        char dotname[256];
+        int len = strlen(name);
+        if (len >= 256) len = 255;
+        for (int i = 0; i < len; i++)
+            dotname[i] = (name[i] == '/') ? '.' : name[i];
+        dotname[len] = '\0';
+
+        jstring jname = (*env)->NewStringUTF(env, dotname);
+        jclass cls = (jclass)(*env)->CallObjectMethod(env, g_classloader, g_loadClass, jname);
+        (*env)->DeleteLocalRef(env, jname);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            /* Fall through to FindClass */
+        } else if (cls) {
+            return cls;
+        }
+    }
+    /* Fallback to FindClass (works for system classes) */
+    return (*env)->FindClass(env, name);
 }
 
 /* ---- Exception check (returns malloc'd error string or NULL) ---- */
@@ -597,7 +625,7 @@ static void* worker_thread(void* arg) {
 
     switch (task->task) {
         case TASK_FIND_CLASS: {
-            jclass cls = (*env)->FindClass(env, task->class_name);
+            jclass cls = find_app_class(env, task->class_name);
             char* err = get_exception(env);
             if (err || !cls) {
                 r.type = RESULT_ERROR;
@@ -671,7 +699,7 @@ static void* worker_thread(void* arg) {
         }
 
         case TASK_CALL_STATIC: {
-            jclass cls = (*env)->FindClass(env, task->class_name);
+            jclass cls = find_app_class(env, task->class_name);
             char* err = get_exception(env);
             if (err || !cls) {
                 r.type = RESULT_ERROR;
@@ -735,7 +763,7 @@ static void* worker_thread(void* arg) {
         }
 
         case TASK_GET_STATIC_FIELD: {
-            jclass cls = (*env)->FindClass(env, task->class_name);
+            jclass cls = find_app_class(env, task->class_name);
             char* err = get_exception(env);
             if (err || !cls) {
                 r.type = RESULT_ERROR;
@@ -1189,7 +1217,7 @@ static void* array_worker(void* arg) {
         arr = (jarray)(*env)->NewShortArray(env, len);
     } else {
         /* Object array */
-        jclass cls = (*env)->FindClass(env, task->class_name);
+        jclass cls = find_app_class(env, task->class_name);
         char* err = get_exception(env);
         if (err || !cls) {
             r.type = RESULT_ERROR;
@@ -1415,6 +1443,22 @@ void jni_bridge_init(struct android_app* app) {
     JNIEnv* env;
     (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
     g_activity = (*env)->NewGlobalRef(env, app->activity->clazz);
+
+    /* Cache the Activity's ClassLoader so worker threads can find app classes */
+    jclass activity_class = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getClassLoader = (*env)->GetMethodID(env, activity_class,
+        "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject cl = (*env)->CallObjectMethod(env, g_activity, getClassLoader);
+    (*env)->DeleteLocalRef(env, activity_class);
+    if (cl) {
+        g_classloader = (*env)->NewGlobalRef(env, cl);
+        (*env)->DeleteLocalRef(env, cl);
+        jclass cl_class = (*env)->FindClass(env, "java/lang/ClassLoader");
+        g_loadClass = (*env)->GetMethodID(env, cl_class, "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;");
+        (*env)->DeleteLocalRef(env, cl_class);
+        LOGI("ClassLoader cached for app class loading");
+    }
 
     LOGI("JNI bridge initialized (async, max %d handles)", JNI_BRIDGE_MAX_HANDLES);
 }
