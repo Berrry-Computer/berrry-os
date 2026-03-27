@@ -24,6 +24,7 @@
 #include "location.h"
 #include "paths.h"
 #include "webview.h"
+#include "jni_bridge.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -264,6 +265,7 @@ static void vibe_startup(struct android_app* app, int reload) {
     radio_init(app);
     intent_init(app);
     location_init(app);
+    jni_bridge_init(app);
     webview_init(app);
     webview_set_app(app);
 
@@ -381,6 +383,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         haptics_destroy();
         intent_destroy();
         location_destroy();
+        jni_bridge_destroy();
         webview_destroy();
 
         /* Reset signal handler (old handler points into .so being unloaded) */
@@ -403,6 +406,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         haptics_destroy();
         intent_destroy();
         location_destroy();
+        jni_bridge_destroy();
         font_destroy(&v->font);
         free(v);
         app->userData = NULL;

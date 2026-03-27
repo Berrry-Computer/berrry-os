@@ -20,6 +20,7 @@
 #include "location.h"
 #include "webview.h"
 #include "paths.h"
+#include "jni_bridge.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -1591,6 +1592,16 @@ static JSValueRef js_env_web_tap(JSContextRef ctx, JSObjectRef function, JSObjec
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_web_sendkey(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                      size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeUndefined(ctx);
+    uint32_t keysym = (uint32_t)JSValueToNumber(ctx, args[0], exc);
+    int pressed = (int)JSValueToNumber(ctx, args[1], exc);
+    uint32_t modifiers = (argc >= 3) ? (uint32_t)JSValueToNumber(ctx, args[2], exc) : 0;
+    webview_send_key(keysym, pressed, modifiers);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_web_dirty(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
     return JSValueMakeBoolean(ctx, webview_pixels_dirty());
@@ -1778,9 +1789,13 @@ register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, web, "forward", js_env_web_forward);
     register_func(ctx, web, "inject", js_env_web_inject);
     register_func(ctx, web, "tap", js_env_web_tap);
+    register_func(ctx, web, "sendKey", js_env_web_sendkey);
     register_func(ctx, web, "dirty", js_env_web_dirty);
     register_func(ctx, web, "capture", js_env_web_capture);
     set_prop_value(ctx, env, "web", web);
+
+    /* universal JNI bridge */
+    jni_bridge_register(ctx, env);
 
     return env;
 }

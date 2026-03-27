@@ -51,7 +51,7 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../third_party/jsc/include \
     $(LOCAL_PATH)/wpe-ref/headers/glib-2.0-config \
     $(LOCAL_PATH)/wpe-ref/headers/libsoup-3.0 \
     $(LOCAL_PATH)/wpe-ref/backend-include
-LOCAL_SRC_FILES := main.c renderer.c font.c input.c widget.c hotreload.c jsc_bridge.c haptics.c net.c terminal.c radio.c intent.c location.c webview_wpe.c
+LOCAL_SRC_FILES := main.c renderer.c font.c input.c widget.c hotreload.c jsc_bridge.c haptics.c net.c terminal.c radio.c intent.c location.c webview_wpe.c jni_bridge.c
 LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lm -lnativewindow
 LOCAL_SHARED_LIBRARIES := jsc glib-2.0 gobject-2.0 gio-2.0 wpe-1.0 WPEBackend-android WPEWebKit-2.0
 LOCAL_STATIC_LIBRARIES := android_native_app_glue
