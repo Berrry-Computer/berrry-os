@@ -156,6 +156,25 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Note:** `_stdlib.js` is evaluated during `jsc_init`, not via hot reload. App restart required for stdlib changes.
 
+## WPE Remote Inspector
+
+The WPE browser has a remote inspector server on `127.0.0.1:9222` (raw GVariant socket protocol). Connect from a dev machine:
+
+```bash
+adb forward tcp:9223 tcp:9222
+node tools/inspector-client.js
+```
+
+The client provides a REPL: `setup <connId> <targetId>`, `eval <c> <t> <js>`, `dom <c> <t>`, `net <c> <t>`. Messages to page targets must be tunneled via `Target.sendMessageToTarget` / `Target.dispatchMessageFromTarget`.
+
+**On-demand frame dump:** `adb shell touch /sdcard/scratch/dump_wpe` — the next 10 composited frames are saved as PNG to `/sdcard/scratch/wpe_frame_N.png` (raw RGBA from AHardwareBuffer, before dithering).
+
+**Required on device:** `/sdcard/vibe/inspector/inspector.gresource` (copy from WPE build: `cerbero/build/dist/android_arm64/share/wpe-webkit-2.0/inspector.gresource`). Without it, `webkitInitialize()` crashes with a fatal `g_error`.
+
+## Known WPE Issue: Black Images in Iframes
+
+Images and canvas elements inside iframes render as black. Root cause: the WebProcess (separate forked subprocess) fails to create an EGL context (`EGL_BAD_ATTRIBUTE` on Mali GPU), likely due to debug context attributes (`EGL_CONTEXT_OPENGL_DEBUG`) added when `LOG_DISABLED=false`. The CPU image decode works (confirmed via `getImageData()`), but GPU texture upload fails, so composited output shows black. Fix requires rebuilding `libWPEWebKit-2.0.so` with `LOG_DISABLED=1` or patching `GLContext.cpp` to skip debug EGL attributes on Android.
+
 ## Audio / Radio
 
 `radio.c` provides internet radio streaming via Java `MediaPlayer` called through JNI (same pattern as `net.c`). `radio_play(url)` spawns a worker thread that creates a MediaPlayer, sets the stream URL, calls `prepare()` (blocking), then `start()`. `radio_stop()` stops and releases the player.
