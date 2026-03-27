@@ -35,6 +35,9 @@ Java_com_vibe_os_WPEProcessService_nativeMain(JNIEnv* env, jclass clazz,
         }
     }
 
+    /* Disable GStreamer GL debug context - Mali GPU rejects debug EGL attributes */
+    setenv("GST_DEBUG", "gldebug:0", 1);
+
     /* Ensure libWPEWebKit-2.0.so is loaded (it provides the entry points) */
     void* webkit_handle = dlopen("libWPEWebKit-2.0.so", RTLD_NOW | RTLD_GLOBAL);
     if (!webkit_handle) {
