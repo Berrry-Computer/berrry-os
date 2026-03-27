@@ -22,11 +22,34 @@ function vibrate(env, ms) {
 // android.vibratePattern(env, pattern) — pattern: [wait, vibe, wait, vibe, ...]
 function vibratePattern(env, pattern) {
   if (!pattern || pattern.length === 0) return;
-  // Build long[] timings via JNI is complex — use createWaveform
-  // For simplicity, chain individual vibrate calls with timeouts
-  // Actually: the JNI bridge doesn't support array creation yet,
-  // so fall back to env.vibrate (C) for patterns
-  env.vibrate(pattern);
+
+  env.jni.newArray('long', pattern.length, function(err, arr) {
+    if (err) return;
+
+    var pending = pattern.length;
+    for (var i = 0; i < pattern.length; i++) {
+      (function(idx) {
+        env.jni.setElement(arr, idx, pattern[idx], function() {
+          pending--;
+          if (pending === 0) {
+            // All elements set — create waveform and vibrate
+            env.jni.getService('vibrator', function(err, vib) {
+              if (err) { env.jni.release(arr); return; }
+              env.jni.callStatic('android/os/VibrationEffect', 'createWaveform',
+                '([JI)Landroid/os/VibrationEffect;', [arr, -1], function(err, effect) {
+                  env.jni.release(arr);
+                  if (err) { env.jni.release(vib); return; }
+                  env.jni.call(vib, 'vibrate', '(Landroid/os/VibrationEffect;)V', [effect], function() {
+                    env.jni.release(effect);
+                    env.jni.release(vib);
+                  });
+                });
+            });
+          }
+        });
+      })(i);
+    }
+  });
 }
 
 // --- Intents ---
@@ -140,15 +163,28 @@ function locationRequest(env, cb) {
   });
 }
 
+function requestLocationPermission(env, activity, cb) {
+  env.jni.newArray('java/lang/String', 2, function(err, perms) {
+    if (err) { cb('array creation failed'); return; }
+    env.jni.setElement(perms, 0, 'android.permission.ACCESS_FINE_LOCATION', function() {
+      env.jni.setElement(perms, 1, 'android.permission.ACCESS_COARSE_LOCATION', function() {
+        env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+          [perms, 1], function(err) {
+            env.jni.release(perms);
+            cb(err);
+          });
+      });
+    });
+  });
+}
+
 function tryProvider(env, activity, lm, provider, cb) {
   // Check permission first
   env.jni.call(activity, 'checkSelfPermission',
     '(Ljava/lang/String;)I', ['android.permission.ACCESS_FINE_LOCATION'],
     function(err, result) {
       if (err || result !== 0) {
-        // Request permission
-        // Note: requestPermissions needs String[] which we can't easily create yet
-        // Fall back - just report error
+        requestLocationPermission(env, activity, function() {});
         cb('no permission', null);
         return;
       }

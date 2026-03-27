@@ -1154,6 +1154,252 @@ static JSValueRef js_jni_getActivity(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeNumber(ctx, h);
 }
 
+/* ---- Array operations (async) ---- */
+
+/* env.jni.newArray(type, length, callback)
+ * type: "int", "long", "float", "double", "boolean", "byte", "char", "short"
+ *       or a class name like "java/lang/String" for object arrays
+ */
+static void* array_worker(void* arg) {
+    WorkTask* task = (WorkTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    int len = task->obj_handle; /* reused for array length */
+    jarray arr = NULL;
+
+    if (strcmp(task->class_name, "int") == 0) {
+        arr = (jarray)(*env)->NewIntArray(env, len);
+    } else if (strcmp(task->class_name, "long") == 0) {
+        arr = (jarray)(*env)->NewLongArray(env, len);
+    } else if (strcmp(task->class_name, "float") == 0) {
+        arr = (jarray)(*env)->NewFloatArray(env, len);
+    } else if (strcmp(task->class_name, "double") == 0) {
+        arr = (jarray)(*env)->NewDoubleArray(env, len);
+    } else if (strcmp(task->class_name, "boolean") == 0) {
+        arr = (jarray)(*env)->NewBooleanArray(env, len);
+    } else if (strcmp(task->class_name, "byte") == 0) {
+        arr = (jarray)(*env)->NewByteArray(env, len);
+    } else if (strcmp(task->class_name, "char") == 0) {
+        arr = (jarray)(*env)->NewCharArray(env, len);
+    } else if (strcmp(task->class_name, "short") == 0) {
+        arr = (jarray)(*env)->NewShortArray(env, len);
+    } else {
+        /* Object array */
+        jclass cls = (*env)->FindClass(env, task->class_name);
+        char* err = get_exception(env);
+        if (err || !cls) {
+            r.type = RESULT_ERROR;
+            r.error = err ? err : strdup("FindClass failed for array");
+            (*g_vm)->DetachCurrentThread(g_vm);
+            push_result(r);
+            free_task(task);
+            return NULL;
+        }
+        arr = (jarray)(*env)->NewObjectArray(env, len, cls, NULL);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+
+    char* err = get_exception(env);
+    if (err || !arr) {
+        r.type = RESULT_ERROR;
+        r.error = err ? err : strdup("NewArray failed");
+    } else {
+        jobject gref = (*env)->NewGlobalRef(env, arr);
+        (*env)->DeleteLocalRef(env, arr);
+        int h = handle_alloc_global(gref, HANDLE_OBJECT);
+        if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+        r.type = RESULT_HANDLE;
+        r.value.handle = h;
+    }
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    free_task(task);
+    return NULL;
+}
+
+static JSValueRef js_jni_newArray(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+
+    char* type = js_to_cstring(ctx, args[0]);
+    int length = (int)JSValueToNumber(ctx, args[1], NULL);
+    if (!type || length < 0) { free(type); return JSValueMakeUndefined(ctx); }
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, 2);
+    if (!cb) { free(type); return JSValueMakeUndefined(ctx); }
+
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->class_name = type;
+    task->obj_handle = length;
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, array_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* env.jni.setElement(arrayHandle, index, value, callback)
+ * For primitive arrays, value is a number/bool.
+ * For object arrays, value is a handle or string.
+ */
+static void* set_element_worker(void* arg) {
+    WorkTask* task = (WorkTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+    r.type = RESULT_VOID;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jarray arr = (jarray)handle_get(task->obj_handle);
+    if (!arr) {
+        r.type = RESULT_ERROR;
+        r.error = strdup("Invalid array handle");
+        (*g_vm)->DetachCurrentThread(g_vm);
+        push_result(r);
+        free_task(task);
+        return NULL;
+    }
+
+    int idx = task->args[0].i; /* index stored in first arg */
+    SerArg* val = &task->args[1]; /* value stored in second arg */
+
+    /* Detect array type by trying operations */
+    if (val->type == SARG_LONG) {
+        jlong v = val->j;
+        (*env)->SetLongArrayRegion(env, (jlongArray)arr, idx, 1, &v);
+    } else if (val->type == SARG_INT) {
+        jint v = val->i;
+        (*env)->SetIntArrayRegion(env, (jintArray)arr, idx, 1, &v);
+    } else if (val->type == SARG_FLOAT) {
+        jfloat v = val->f;
+        (*env)->SetFloatArrayRegion(env, (jfloatArray)arr, idx, 1, &v);
+    } else if (val->type == SARG_DOUBLE) {
+        jdouble v = val->d;
+        (*env)->SetDoubleArrayRegion(env, (jdoubleArray)arr, idx, 1, &v);
+    } else if (val->type == SARG_BOOL) {
+        jboolean v = val->z;
+        (*env)->SetBooleanArrayRegion(env, (jbooleanArray)arr, idx, 1, &v);
+    } else if (val->type == SARG_STRING) {
+        jstring jstr = val->s ? (*env)->NewStringUTF(env, val->s) : NULL;
+        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, idx, jstr);
+        if (jstr) (*env)->DeleteLocalRef(env, jstr);
+    } else if (val->type == SARG_HANDLE) {
+        jobject obj = handle_get(val->handle);
+        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, idx, obj);
+    } else if (val->type == SARG_NULL) {
+        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, idx, NULL);
+    }
+
+    char* err = get_exception(env);
+    if (err) {
+        r.type = RESULT_ERROR;
+        r.error = err;
+    }
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    free_task(task);
+    return NULL;
+}
+
+static JSValueRef js_jni_setElement(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+
+    int arr_h = (int)JSValueToNumber(ctx, args[0], NULL);
+    int index = (int)JSValueToNumber(ctx, args[1], NULL);
+    JSValueRef val = args[2];
+
+    int cb_idx = 3;
+    /* Determine value type from sig hint (4th arg) or auto-detect */
+    char* type_hint = NULL;
+    if (argc >= 4 && JSValueIsString(ctx, args[3])) {
+        type_hint = js_to_cstring(ctx, args[3]);
+        cb_idx = 4;
+    }
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, cb_idx);
+
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->obj_handle = arr_h;
+    task->arg_count = 2;
+    task->args[0].type = SARG_INT;
+    task->args[0].i = index;
+    task->callback = cb;
+
+    /* Serialize value */
+    if (JSValueIsBoolean(ctx, val)) {
+        task->args[1].type = SARG_BOOL;
+        task->args[1].z = JSValueToBoolean(ctx, val) ? JNI_TRUE : JNI_FALSE;
+    } else if (JSValueIsString(ctx, val)) {
+        task->args[1].type = SARG_STRING;
+        task->args[1].s = js_to_cstring(ctx, val);
+    } else if (JSValueIsNull(ctx, val) || JSValueIsUndefined(ctx, val)) {
+        task->args[1].type = SARG_NULL;
+    } else if (JSValueIsNumber(ctx, val)) {
+        double n = JSValueToNumber(ctx, val, NULL);
+        if (type_hint && strcmp(type_hint, "long") == 0) {
+            task->args[1].type = SARG_LONG;
+            task->args[1].j = (jlong)n;
+        } else if (type_hint && strcmp(type_hint, "float") == 0) {
+            task->args[1].type = SARG_FLOAT;
+            task->args[1].f = (jfloat)n;
+        } else if (type_hint && strcmp(type_hint, "double") == 0) {
+            task->args[1].type = SARG_DOUBLE;
+            task->args[1].d = (jdouble)n;
+        } else if (type_hint && strcmp(type_hint, "handle") == 0) {
+            task->args[1].type = SARG_HANDLE;
+            task->args[1].handle = (int)n;
+        } else {
+            /* Default: if it looks like it could be a handle (small int),
+               treat as int for primitive arrays */
+            task->args[1].type = SARG_LONG;
+            task->args[1].j = (jlong)n;
+        }
+    } else {
+        task->args[1].type = SARG_NULL;
+    }
+
+    free(type_hint);
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, set_element_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* env.jni.getArrayLength(arrayHandle) — sync, just reads length */
+static JSValueRef js_jni_getArrayLength(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNumber(ctx, -1);
+    int h = (int)JSValueToNumber(ctx, args[0], NULL);
+    jarray arr = (jarray)handle_get(h);
+    if (!arr) return JSValueMakeNumber(ctx, -1);
+
+    JNIEnv* env;
+    int att = 0;
+    if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+        (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+        att = 1;
+    }
+    jsize len = (*env)->GetArrayLength(env, arr);
+    if (att) (*g_vm)->DetachCurrentThread(g_vm);
+    return JSValueMakeNumber(ctx, len);
+}
+
 /* ---- Public API ---- */
 
 /* Store JSContextRef for pump — set during register, used in pump */
@@ -1281,6 +1527,27 @@ int jni_bridge_pump(void) {
     return count;
 }
 
+/* ---- Sync C helpers for jsc_bridge.c ---- */
+
+JNIEnv* jni_bridge_get_env(int* was_attached) {
+    JNIEnv* env = NULL;
+    *was_attached = 0;
+    if (!g_vm) return NULL;
+    if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+        (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+        *was_attached = 1;
+    }
+    return env;
+}
+
+void jni_bridge_release_env(int was_attached) {
+    if (was_attached && g_vm) (*g_vm)->DetachCurrentThread(g_vm);
+}
+
+jobject jni_bridge_get_activity(void) {
+    return g_activity;
+}
+
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     g_ctx = ctx;
 
@@ -1295,6 +1562,9 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "release", js_jni_release);
     reg_func(ctx, jni, "getActivity", js_jni_getActivity);
     reg_func(ctx, jni, "getService", js_jni_getService);
+    reg_func(ctx, jni, "newArray", js_jni_newArray);
+    reg_func(ctx, jni, "setElement", js_jni_setElement);
+    reg_func(ctx, jni, "getArrayLength", js_jni_getArrayLength);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));
 

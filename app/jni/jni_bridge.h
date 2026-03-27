@@ -16,4 +16,11 @@ int jni_bridge_pump(void);
 /* Register env.jni.* functions — called from build_env_object in jsc_bridge.c */
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env);
 
+/* ---- Sync C helpers (for jsc_bridge.c wrappers) ---- */
+
+/* Get a JNIEnv for the current thread. Sets *was_attached=1 if newly attached. */
+JNIEnv* jni_bridge_get_env(int* was_attached);
+void jni_bridge_release_env(int was_attached);
+jobject jni_bridge_get_activity(void);
+
 #endif
