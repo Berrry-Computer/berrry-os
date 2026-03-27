@@ -1,0 +1,254 @@
+// _android.js — Android API helpers via env.jni bridge
+// Usage: var android = require('./_android.js');
+
+// --- Haptics ---
+
+// android.vibrate(env, ms) — single vibration pulse
+function vibrate(env, ms) {
+  if (!ms || ms <= 0) return;
+  env.jni.getService('vibrator', function(err, vib) {
+    if (err) return;
+    env.jni.callStatic('android/os/VibrationEffect', 'createOneShot',
+      '(JI)Landroid/os/VibrationEffect;', [ms, -1], function(err, effect) {
+        if (err) { env.jni.release(vib); return; }
+        env.jni.call(vib, 'vibrate', '(Landroid/os/VibrationEffect;)V', [effect], function() {
+          env.jni.release(effect);
+          env.jni.release(vib);
+        });
+      });
+  });
+}
+
+// android.vibratePattern(env, pattern) — pattern: [wait, vibe, wait, vibe, ...]
+function vibratePattern(env, pattern) {
+  if (!pattern || pattern.length === 0) return;
+  // Build long[] timings via JNI is complex — use createWaveform
+  // For simplicity, chain individual vibrate calls with timeouts
+  // Actually: the JNI bridge doesn't support array creation yet,
+  // so fall back to env.vibrate (C) for patterns
+  env.vibrate(pattern);
+}
+
+// --- Intents ---
+
+// android.openUrl(env, url) — open URL in default browser
+function openUrl(env, url) {
+  if (!url) return;
+  var activity = env.jni.getActivity();
+
+  env.jni.callStatic('android/net/Uri', 'parse',
+    '(Ljava/lang/String;)Landroid/net/Uri;', [url], function(err, uri) {
+      if (err) return;
+
+      env.jni.findClass('android/content/Intent', function(err, intentCls) {
+        if (err) { env.jni.release(uri); return; }
+
+        env.jni.newObject(intentCls, '(Ljava/lang/String;Landroid/net/Uri;)V',
+          ['android.intent.action.VIEW', uri], function(err, intent) {
+            env.jni.release(intentCls);
+            env.jni.release(uri);
+            if (err) return;
+
+            // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
+            env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
+              [0x10000000], function(err) {
+                env.jni.call(activity, 'startActivity',
+                  '(Landroid/content/Intent;)V', [intent], function(err) {
+                    env.jni.release(intent);
+                    if (err) env.log('openUrl error: ' + err);
+                  });
+              });
+          });
+      });
+    });
+}
+
+// --- Clipboard ---
+
+// android.clipboardSet(env, text, callback)
+function clipboardSet(env, text, cb) {
+  if (!text) return;
+
+  env.jni.getService('clipboard', function(err, cm) {
+    if (err) { if (cb) cb(err); return; }
+
+    env.jni.callStatic('android/content/ClipData', 'newPlainText',
+      '(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;',
+      ['', text], function(err, clip) {
+        if (err) { env.jni.release(cm); if (cb) cb(err); return; }
+
+        env.jni.call(cm, 'setPrimaryClip', '(Landroid/content/ClipData;)V',
+          [clip], function(err) {
+            env.jni.release(clip);
+            env.jni.release(cm);
+            if (cb) cb(err);
+          });
+      });
+  });
+}
+
+// android.clipboardGet(env, callback) — callback(err, text)
+function clipboardGet(env, cb) {
+  if (!cb) return;
+
+  env.jni.getService('clipboard', function(err, cm) {
+    if (err) { cb(err, null); return; }
+
+    env.jni.call(cm, 'getPrimaryClip', '()Landroid/content/ClipData;', [], function(err, clip) {
+      if (err || clip < 0) { env.jni.release(cm); cb(err, null); return; }
+
+      env.jni.call(clip, 'getItemAt', '(I)Landroid/content/ClipData$Item;', [0], function(err, item) {
+        env.jni.release(clip);
+        if (err || item < 0) { env.jni.release(cm); cb(err, null); return; }
+
+        env.jni.call(item, 'getText', '()Ljava/lang/CharSequence;', [], function(err, cs) {
+          env.jni.release(item);
+          if (err || cs < 0) { env.jni.release(cm); cb(err, null); return; }
+
+          env.jni.call(cs, 'toString', '()Ljava/lang/String;', [], function(err, text) {
+            env.jni.release(cs);
+            env.jni.release(cm);
+            cb(null, text);
+          });
+        });
+      });
+    });
+  });
+}
+
+// --- Location ---
+
+// android.locationRequest(env, callback) — callback(err, {lat, lon, accuracy, timestamp})
+function locationRequest(env, cb) {
+  var activity = env.jni.getActivity();
+
+  env.jni.getService('location', function(err, lm) {
+    if (err) { if (cb) cb(err); return; }
+
+    // Try GPS then network
+    tryProvider(env, activity, lm, 'gps', function(err, loc) {
+      if (!err && loc) {
+        env.jni.release(lm);
+        if (cb) cb(null, loc);
+      } else {
+        tryProvider(env, activity, lm, 'network', function(err, loc) {
+          env.jni.release(lm);
+          if (cb) cb(err, loc);
+        });
+      }
+    });
+  });
+}
+
+function tryProvider(env, activity, lm, provider, cb) {
+  // Check permission first
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.ACCESS_FINE_LOCATION'],
+    function(err, result) {
+      if (err || result !== 0) {
+        // Request permission
+        // Note: requestPermissions needs String[] which we can't easily create yet
+        // Fall back - just report error
+        cb('no permission', null);
+        return;
+      }
+
+      env.jni.call(lm, 'getLastKnownLocation',
+        '(Ljava/lang/String;)Landroid/location/Location;', [provider],
+        function(err, loc) {
+          if (err || loc < 0) { cb(err, null); return; }
+
+          // Extract lat/lon/accuracy/time from Location object
+          env.jni.call(loc, 'getLatitude', '()D', [], function(err, lat) {
+            env.jni.call(loc, 'getLongitude', '()D', [], function(err, lon) {
+              env.jni.call(loc, 'getAccuracy', '()F', [], function(err, acc) {
+                env.jni.call(loc, 'getTime', '()J', [], function(err, ts) {
+                  env.jni.release(loc);
+                  cb(null, { lat: lat, lon: lon, accuracy: acc, timestamp: ts, valid: true });
+                });
+              });
+            });
+          });
+        });
+    });
+}
+
+// --- MediaPlayer (Radio) ---
+
+// android.radioPlay(env, state, url) — creates MediaPlayer, stores handle in state._playerHandle
+function radioPlay(env, state, url) {
+  if (state._playerHandle > 0) {
+    radioStop(env, state);
+  }
+  state.playing = true;
+
+  env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
+    if (err) { state.playing = false; return; }
+
+    env.jni.newObject(cls, '()V', [], function(err, mp) {
+      env.jni.release(cls);
+      if (err) { state.playing = false; return; }
+
+      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
+        if (err) {
+          env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+          state.playing = false;
+          return;
+        }
+        env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
+          env.jni.call(mp, 'prepare', '()V', [], function(err) {
+            if (err) {
+              env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+              state.playing = false;
+              return;
+            }
+            env.jni.call(mp, 'start', '()V', [], function(err) {
+              if (err) {
+                env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+                state.playing = false;
+                return;
+              }
+              state._playerHandle = mp;
+              state.playing = true;
+              var vol = (state.volume || 100) / 100;
+              env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
+            });
+          });
+        });
+      });
+    });
+  });
+}
+
+// android.radioStop(env, state)
+function radioStop(env, state) {
+  state.playing = false;
+  if (state._playerHandle > 0) {
+    var mp = state._playerHandle;
+    state._playerHandle = -1;
+    env.jni.call(mp, 'stop', '()V', [], function() {
+      env.jni.call(mp, 'release', '()V', [], function() {
+        env.jni.release(mp);
+      });
+    });
+  }
+}
+
+// android.radioSetVolume(env, state, vol) — vol 0.0-1.0
+function radioSetVolume(env, state, vol) {
+  if (state._playerHandle > 0) {
+    env.jni.call(state._playerHandle, 'setVolume', '(FF)V', [vol, vol], function() {});
+  }
+}
+
+module.exports = {
+  vibrate: vibrate,
+  vibratePattern: vibratePattern,
+  openUrl: openUrl,
+  clipboardSet: clipboardSet,
+  clipboardGet: clipboardGet,
+  locationRequest: locationRequest,
+  radioPlay: radioPlay,
+  radioStop: radioStop,
+  radioSetVolume: radioSetVolume,
+};

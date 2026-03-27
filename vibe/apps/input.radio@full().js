@@ -1,3 +1,5 @@
+var android = require('./_android.js');
+
 module.exports = {
   name: 'Radio',
 
@@ -14,14 +16,12 @@ module.exports = {
       volume: 80,
       _playerHandle: -1,
     });
+    // Handle not valid across restarts
+    env.state._playerHandle = -1;
+    if (env.state.playing) env.state.playing = false;
+
     if (env.state.stations.length === 0) {
       fetchStations(env, '');
-    }
-    // Handle is not valid across restarts — reset it
-    env.state._playerHandle = -1;
-    if (env.state.playing) {
-      // Was playing before restart — player is gone, mark stopped
-      env.state.playing = false;
     }
   },
 
@@ -91,7 +91,6 @@ module.exports = {
       var px = panelX + PAD;
       var pw = panelW - PAD * 2;
 
-      // 3px border
       ctx.fillRect(panelX, panelY, panelW, 3);
       ctx.fillRect(panelX, panelY + panelH - 3, panelW, 3);
       ctx.fillRect(panelX, panelY, 3, panelH);
@@ -99,13 +98,10 @@ module.exports = {
 
       var py = panelY + PAD;
 
-      // Station name — large
       ctx.setFont(FONT.title);
-      var nameStr = truncateText(ctx, st.name, pw);
-      ctx.fillText(nameStr, px, py);
+      ctx.fillText(truncateText(ctx, st.name, pw), px, py);
       py += 28;
 
-      // Meta line
       ctx.setFont(FONT.small);
       var meta = '';
       if (st.country) meta += st.country;
@@ -114,7 +110,6 @@ module.exports = {
       if (meta) ctx.fillText(truncateText(ctx, meta, pw), px, py);
       py += 24;
 
-      // Transport controls — big buttons
       var btnH = 44;
       var skipW = 72;
       var playW = 140;
@@ -128,7 +123,6 @@ module.exports = {
       drawIconButton(ctx, env, 'skip_next', tbx, py, skipW, btnH, 'btn_next');
       py += btnH + GAP + 4;
 
-      // Volume — segmented blocks
       var volBtnS = 44;
       var volLabelW = 44;
       var volBarX = panelX + PAD + volBtnS + GAP;
@@ -137,7 +131,6 @@ module.exports = {
 
       drawIconButton(ctx, env, 'minus', panelX + PAD, py, volBtnS, volH, 'btn_vol_down');
 
-      // 10 segmented blocks
       var blocks = 10;
       var blockGap = 3;
       var blockW = Math.floor((volBarW - blockGap * (blocks - 1)) / blocks);
@@ -152,7 +145,6 @@ module.exports = {
         }
       }
 
-      // Volume label
       ctx.setFont(FONT.small);
       var volStr = s.volume + '%';
       var vm = ctx.measureText(volStr);
@@ -196,20 +188,17 @@ module.exports = {
         var isCurrent = s.current === i;
         var isPlaying = isCurrent && s.playing;
 
-        // Highlight current station
         if (isCurrent) {
           ctx.fillRect(x, iy, w, rowH - 2);
           ctx.setColor('#FFFFFF');
         }
 
-        // Station name
         ctx.setFont(FONT.body);
         var playIcon = isPlaying ? '>>  ' : '';
         var maxNameW = w - GAP * 2 - (playIcon ? ctx.measureText(playIcon).width : 0);
         var name = playIcon + truncateText(ctx, st.name, maxNameW);
         ctx.fillText(name, x + GAP, iy + 8);
 
-        // Tags / country
         ctx.setFont(FONT.small);
         var meta = '';
         if (st.country) meta += st.country;
@@ -220,7 +209,6 @@ module.exports = {
 
         if (isCurrent) ctx.setColor('#000000');
 
-        // Separator
         if (!isCurrent) {
           ctx.fillRect(x + GAP, iy + rowH - 2, w - GAP * 2, 1);
         }
@@ -229,10 +217,10 @@ module.exports = {
 
         if (env.input.hit === id) {
           if (isCurrent && s.playing) {
-            radioStop(env);
+            android.radioStop(env, s);
           } else {
             s.current = i;
-            radioPlay(env, st.url);
+            android.radioPlay(env, s, st.url);
           }
         }
       }
@@ -241,102 +229,15 @@ module.exports = {
 
   destroy(env) {
     env.cancelTimers();
-    radioStop(env);
+    android.radioStop(env, env.state);
   }
 };
 
-// --- Radio via JNI bridge (replaces C radio.c) ---
-
-function radioPlay(env, url) {
-  var s = env.state;
-
-  // Stop existing player first
-  if (s._playerHandle > 0) {
-    radioStop(env);
-  }
-
-  s.playing = true;
-  env.log('Radio: playing ' + url);
-
-  // new MediaPlayer()
-  env.jni.findClass('android/media/MediaPlayer', function(err, mpClass) {
-    if (err) { env.log('Radio err: ' + err); s.playing = false; return; }
-
-    env.jni.newObject(mpClass, '()V', [], function(err, mp) {
-      env.jni.release(mpClass);
-      if (err) { env.log('Radio err: ' + err); s.playing = false; return; }
-
-      // setDataSource(url)
-      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
-        if (err) {
-          env.log('Radio setDataSource err: ' + err);
-          env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-          s.playing = false;
-          return;
-        }
-
-        // setAudioStreamType(STREAM_MUSIC = 3)
-        env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function(err) {
-          // prepare() — blocking on worker thread, that's fine since JNI bridge is async
-          env.jni.call(mp, 'prepare', '()V', [], function(err) {
-            if (err) {
-              env.log('Radio prepare err: ' + err);
-              env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-              s.playing = false;
-              return;
-            }
-
-            // start()
-            env.jni.call(mp, 'start', '()V', [], function(err) {
-              if (err) {
-                env.log('Radio start err: ' + err);
-                env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-                s.playing = false;
-                return;
-              }
-
-              s._playerHandle = mp;
-              s.playing = true;
-
-              // Apply volume
-              var vol = s.volume / 100;
-              env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
-            });
-          });
-        });
-      });
-    });
-  });
-}
-
-function radioStop(env) {
-  var s = env.state;
-  s.playing = false;
-
-  if (s._playerHandle > 0) {
-    var mp = s._playerHandle;
-    s._playerHandle = -1;
-
-    env.jni.call(mp, 'stop', '()V', [], function(err) {
-      env.jni.call(mp, 'release', '()V', [], function(err) {
-        env.jni.release(mp);
-      });
-    });
-  }
-}
-
-function radioSetVolume(env, vol) {
-  var s = env.state;
-  if (s._playerHandle > 0) {
-    env.jni.call(s._playerHandle, 'setVolume', '(FF)V', [vol, vol], function() {});
-  }
-}
-
 function togglePlay(env, s) {
   if (s.playing) {
-    radioStop(env);
+    android.radioStop(env, s);
   } else if (s.current != null && s.stations[s.current]) {
-    radioPlay(env, s.stations[s.current].url);
+    android.radioPlay(env, s, s.stations[s.current].url);
   }
 }
 
@@ -351,12 +252,12 @@ function skipStation(env, s, dir) {
     if (next >= s.stations.length) next = 0;
   }
   s.current = next;
-  radioPlay(env, s.stations[next].url);
+  android.radioPlay(env, s, s.stations[next].url);
 }
 
 function adjustVolume(env, s, delta) {
   s.volume = Math.max(0, Math.min(100, s.volume + delta));
-  radioSetVolume(env, s.volume / 100);
+  android.radioSetVolume(env, s, s.volume / 100);
 }
 
 function fetchStations(env, query) {
