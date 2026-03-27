@@ -1,0 +1,19 @@
+--- a/Source/WebCore/platform/graphics/egl/GLContext.cpp
++++ b/Source/WebCore/platform/graphics/egl/GLContext.cpp
+@@ -488,6 +488,9 @@
+
+ #if !LOG_DISABLED || !RELEASE_LOG_DISABLED
++#if !PLATFORM(ANDROID)
++    // Debug EGL attributes cause EGL_BAD_ATTRIBUTE on Mali GPUs (Android).
++    // WebProcess fails to create GL context, causing iframe content to render black.
+     if (shouldEnableDebugLogging()) {
+         if (display.checkVersion(1, 5)) {
+             contextAttributes.append(EGL_CONTEXT_OPENGL_DEBUG);
+@@ -497,6 +500,7 @@
+             contextAttributes.append(EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR);
+         }
+     }
++#endif
+ #endif
+
+     contextAttributes.append(EGL_NONE);
