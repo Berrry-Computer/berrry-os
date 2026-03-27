@@ -1,25 +1,28 @@
 /*
- * jni_bridge.c — Universal JS-to-JNI bridge
+ * jni_bridge.c — Universal async JS-to-JNI bridge
  *
- * Lets JS widget code call arbitrary Java methods without C wrappers.
- * Objects are tracked via integer handles (global refs) in a fixed table.
+ * All JNI calls run on worker threads. Results are delivered via JS callbacks
+ * on the main thread through jni_bridge_pump() (same pattern as net.c/env.http).
  *
- * JS API:
- *   env.jni.findClass("android/os/VibrationEffect") → handle
- *   env.jni.newObject(classHandle, "()V", []) → handle
- *   env.jni.call(objHandle, "methodName", "(I)V", [42])
- *   env.jni.callStatic("android/os/VibrationEffect", "createOneShot", "(JI)Landroid/os/VibrationEffect;", [100, -1]) → handle
- *   env.jni.getField(objHandle, "fieldName", "I") → value
- *   env.jni.getStaticField("java/lang/Integer", "MAX_VALUE", "I") → value
- *   env.jni.release(handle)
- *   env.jni.getActivity() → handle
- *   env.jni.getService("vibrator") → handle
+ * JS API — all calls take a callback as last arg:
+ *   env.jni.findClass("android/os/VibrationEffect", cb)
+ *   env.jni.newObject(classHandle, "()V", [], cb)
+ *   env.jni.call(objHandle, "methodName", "(I)V", [42], cb)
+ *   env.jni.callStatic("android/os/VibrationEffect", "createOneShot",
+ *                       "(JI)Landroid/os/VibrationEffect;", [100, -1], cb)
+ *   env.jni.getField(objHandle, "fieldName", "I", cb)
+ *   env.jni.getStaticField("java/lang/Integer", "MAX_VALUE", "I", cb)
+ *   env.jni.release(handle)          — sync, no JNI call
+ *   env.jni.getActivity()            — sync, returns cached handle
+ *
+ * Callbacks receive (error, result) — error is null on success.
  */
 
 #include "jni_bridge.h"
 #include <android/log.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #define TAG "VibeJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -42,37 +45,63 @@ static JavaVM* g_vm = NULL;
 static jobject g_activity = NULL;  /* global ref */
 static Handle g_handles[JNI_BRIDGE_MAX_HANDLES];
 
-/* ---- JNI env helper ---- */
+/* ---- Async result queue ---- */
 
-typedef struct { JNIEnv* env; int attached; } JniThread;
+#define MAX_PENDING 32
 
-static JniThread jni_attach(void) {
-    JniThread t = {NULL, 0};
-    if ((*g_vm)->GetEnv(g_vm, (void**)&t.env, JNI_VERSION_1_6) != JNI_OK) {
-        (*g_vm)->AttachCurrentThread(g_vm, &t.env, NULL);
-        t.attached = 1;
+/* Result types for the pending queue */
+typedef enum {
+    RESULT_HANDLE,   /* int handle */
+    RESULT_INT,
+    RESULT_DOUBLE,
+    RESULT_BOOL,
+    RESULT_STRING,   /* char* (freed after delivery) */
+    RESULT_VOID,
+    RESULT_ERROR     /* char* error message */
+} ResultType;
+
+typedef struct {
+    ResultType type;
+    union {
+        int handle;
+        int ival;
+        double dval;
+        int bval;
+        char* sval;     /* malloc'd */
+    } value;
+    char* error;        /* malloc'd or NULL */
+    JSObjectRef callback;  /* GC-protected */
+} PendingResult;
+
+static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+static PendingResult g_pending[MAX_PENDING];
+static int g_pending_count = 0;
+
+static void push_result(PendingResult r) {
+    pthread_mutex_lock(&g_mutex);
+    if (g_pending_count < MAX_PENDING) {
+        g_pending[g_pending_count++] = r;
+    } else {
+        LOGE("JNI result queue full, dropping");
+        free(r.error);
+        if (r.type == RESULT_STRING) free(r.value.sval);
     }
-    return t;
+    pthread_mutex_unlock(&g_mutex);
 }
 
-static void jni_detach(JniThread* t) {
-    if (t->attached) (*g_vm)->DetachCurrentThread(g_vm);
-}
+/* ---- Handle operations (thread-safe via global refs) ---- */
 
-/* ---- Handle operations ---- */
-
-static int handle_alloc(JNIEnv* env, jobject local, HandleType type) {
-    if (!local) return -1;
+static int handle_alloc_global(jobject global_ref, HandleType type) {
+    /* Caller must pass a global ref (already created). No JNIEnv needed. */
+    if (!global_ref) return -1;
     for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
         if (g_handles[i].type == HANDLE_NONE) {
-            g_handles[i].ref = (*env)->NewGlobalRef(env, local);
+            g_handles[i].ref = global_ref;
             g_handles[i].type = type;
-            (*env)->DeleteLocalRef(env, local);
             return i;
         }
     }
     LOGE("Handle table full!");
-    (*env)->DeleteLocalRef(env, local);
     return -1;
 }
 
@@ -81,7 +110,7 @@ static jobject handle_get(int h) {
     return g_handles[h].ref;
 }
 
-static HandleType handle_type(int h) {
+static HandleType handle_type_get(int h) {
     if (h < 1 || h >= JNI_BRIDGE_MAX_HANDLES) return HANDLE_NONE;
     return g_handles[h].type;
 }
@@ -95,63 +124,42 @@ static void handle_free(JNIEnv* env, int h) {
     g_handles[h].type = HANDLE_NONE;
 }
 
-/* ---- Exception → JS error ---- */
+/* ---- Exception check (returns malloc'd error string or NULL) ---- */
 
-static int check_exception(JNIEnv* env, JSContextRef ctx, JSValueRef* exc) {
-    if (!(*env)->ExceptionCheck(env)) return 0;
+static char* get_exception(JNIEnv* env) {
+    if (!(*env)->ExceptionCheck(env)) return NULL;
 
     jthrowable ex = (*env)->ExceptionOccurred(env);
     (*env)->ExceptionClear(env);
 
-    const char* msg = "JNI exception";
-    jstring jmsg = NULL;
-
+    char* msg = NULL;
     if (ex) {
         jclass cls = (*env)->GetObjectClass(env, ex);
         jmethodID getMessage = (*env)->GetMethodID(env, cls, "getMessage",
             "()Ljava/lang/String;");
-        jmsg = (jstring)(*env)->CallObjectMethod(env, ex, getMessage);
+        jstring jmsg = (jstring)(*env)->CallObjectMethod(env, ex, getMessage);
         (*env)->DeleteLocalRef(env, cls);
-    }
 
-    if (jmsg) {
-        const char* chars = (*env)->GetStringUTFChars(env, jmsg, NULL);
-        if (chars) {
-            LOGE("JNI exception: %s", chars);
-            if (exc) {
-                JSStringRef s = JSStringCreateWithUTF8CString(chars);
-                *exc = JSValueMakeString(ctx, s);
-                JSStringRelease(s);
+        if (jmsg) {
+            const char* chars = (*env)->GetStringUTFChars(env, jmsg, NULL);
+            if (chars) {
+                msg = strdup(chars);
+                (*env)->ReleaseStringUTFChars(env, jmsg, chars);
             }
-            (*env)->ReleaseStringUTFChars(env, jmsg, chars);
+            (*env)->DeleteLocalRef(env, jmsg);
         }
-        (*env)->DeleteLocalRef(env, jmsg);
-    } else {
-        LOGE("JNI exception (no message)");
-        if (exc) {
-            JSStringRef s = JSStringCreateWithUTF8CString(msg);
-            *exc = JSValueMakeString(ctx, s);
-            JSStringRelease(s);
-        }
+        (*env)->DeleteLocalRef(env, ex);
     }
-
-    if (ex) (*env)->DeleteLocalRef(env, ex);
-    return 1;
+    return msg ? msg : strdup("JNI exception");
 }
 
 /* ---- Signature parser ---- */
 
-/*
- * Parse JNI signature like "(IJLjava/lang/String;Z)Landroid/os/Foo;"
- * Stores simplified type per arg: I,J,F,D,Z,B,C,S,L (object), [ (array)
- * Also stores full class names for L-type args to distinguish String.
- */
-
 #define MAX_ARGS 32
 
 typedef struct {
-    char types[MAX_ARGS];          /* simplified type code */
-    char class_names[MAX_ARGS][128]; /* for L-types: "java/lang/String" etc */
+    char types[MAX_ARGS];            /* I,J,F,D,Z,B,C,S,L,[ */
+    char class_names[MAX_ARGS][128]; /* for L-types */
     int count;
     char ret_type;
     char ret_class[128];
@@ -160,7 +168,6 @@ typedef struct {
 static ParsedSig parse_sig(const char* sig) {
     ParsedSig p;
     memset(&p, 0, sizeof(p));
-
     if (!sig || sig[0] != '(') return p;
     const char* s = sig + 1;
 
@@ -169,12 +176,11 @@ static ParsedSig parse_sig(const char* sig) {
         switch (*s) {
             case 'Z': case 'B': case 'C': case 'S':
             case 'I': case 'J': case 'F': case 'D':
-                p.types[i] = *s;
-                s++;
+                p.types[i] = *s++;
                 break;
             case 'L': {
                 p.types[i] = 'L';
-                s++; /* skip L */
+                s++;
                 const char* semi = strchr(s, ';');
                 if (semi) {
                     int len = semi - s;
@@ -188,17 +194,12 @@ static ParsedSig parse_sig(const char* sig) {
             case '[':
                 p.types[i] = '[';
                 s++;
-                /* skip element type */
                 if (*s == 'L') {
                     const char* semi = strchr(s, ';');
                     if (semi) s = semi + 1;
-                } else if (*s) {
-                    s++;
-                }
+                } else if (*s) s++;
                 break;
-            default:
-                s++;
-                break;
+            default: s++; break;
         }
         p.count++;
     }
@@ -223,11 +224,602 @@ static ParsedSig parse_sig(const char* sig) {
             p.ret_type = *s;
         }
     }
-
     return p;
 }
 
-/* ---- JS helper: extract C string from JSValue ---- */
+/* ---- Serialized argument (safe to pass between threads) ---- */
+
+typedef enum {
+    SARG_INT, SARG_LONG, SARG_FLOAT, SARG_DOUBLE,
+    SARG_BOOL, SARG_STRING, SARG_HANDLE, SARG_NULL
+} SerArgType;
+
+typedef struct {
+    SerArgType type;
+    union {
+        jint i;
+        jlong j;
+        jfloat f;
+        jdouble d;
+        jboolean z;
+        char* s;    /* malloc'd */
+        int handle;
+    };
+} SerArg;
+
+/* ---- Worker task ---- */
+
+typedef enum {
+    TASK_FIND_CLASS,
+    TASK_NEW_OBJECT,
+    TASK_CALL,
+    TASK_CALL_STATIC,
+    TASK_GET_FIELD,
+    TASK_GET_STATIC_FIELD,
+    TASK_GET_SERVICE,
+} TaskType;
+
+typedef struct {
+    TaskType task;
+    char* class_name;    /* malloc'd, for findClass/callStatic/getStaticField/getService */
+    char* method_name;   /* malloc'd */
+    char* sig;           /* malloc'd, JNI signature */
+    int obj_handle;      /* for call/getField */
+    SerArg args[MAX_ARGS];
+    int arg_count;
+    JSObjectRef callback; /* GC-protected */
+} WorkTask;
+
+static void free_task(WorkTask* t) {
+    free(t->class_name);
+    free(t->method_name);
+    free(t->sig);
+    for (int i = 0; i < t->arg_count; i++) {
+        if (t->args[i].type == SARG_STRING) free(t->args[i].s);
+    }
+    free(t);
+}
+
+/* ---- Marshal serialized args → jvalue (on worker thread) ---- */
+
+static void marshal_args(JNIEnv* env, SerArg* sargs, int count,
+                         ParsedSig* sig, jvalue* out) {
+    for (int i = 0; i < count && i < sig->count; i++) {
+        switch (sargs[i].type) {
+            case SARG_BOOL:   out[i].z = sargs[i].z; break;
+            case SARG_INT:    out[i].i = sargs[i].i; break;
+            case SARG_LONG:   out[i].j = sargs[i].j; break;
+            case SARG_FLOAT:  out[i].f = sargs[i].f; break;
+            case SARG_DOUBLE: out[i].d = sargs[i].d; break;
+            case SARG_STRING:
+                out[i].l = sargs[i].s ? (*env)->NewStringUTF(env, sargs[i].s) : NULL;
+                break;
+            case SARG_HANDLE:
+                out[i].l = handle_get(sargs[i].handle);
+                break;
+            case SARG_NULL:
+                out[i].l = NULL;
+                break;
+        }
+    }
+}
+
+static void cleanup_marshal(JNIEnv* env, SerArg* sargs, int count, jvalue* jargs) {
+    for (int i = 0; i < count; i++) {
+        if (sargs[i].type == SARG_STRING && jargs[i].l) {
+            (*env)->DeleteLocalRef(env, jargs[i].l);
+        }
+    }
+}
+
+/* ---- Process return value into a PendingResult (on worker thread) ---- */
+
+static PendingResult make_result_from_return(JNIEnv* env, char ret_type,
+                                              const char* ret_class,
+                                              jobject obj_ret,
+                                              JSObjectRef callback) {
+    PendingResult r = {0};
+    r.callback = callback;
+
+    switch (ret_type) {
+        case 'V':
+            r.type = RESULT_VOID;
+            return r;
+        case 'Z':
+            r.type = RESULT_BOOL;
+            r.value.bval = (int)(intptr_t)obj_ret;
+            return r;
+        case 'B': case 'C': case 'S': case 'I':
+            r.type = RESULT_INT;
+            r.value.ival = (int)(intptr_t)obj_ret;
+            return r;
+        case 'J':
+            r.type = RESULT_DOUBLE;
+            r.value.dval = (double)(long)(intptr_t)obj_ret;
+            return r;
+        case 'F': {
+            union { jint i; jfloat f; } u;
+            u.i = (jint)(intptr_t)obj_ret;
+            r.type = RESULT_DOUBLE;
+            r.value.dval = u.f;
+            return r;
+        }
+        case 'D': {
+            union { jlong l; jdouble d; } u;
+            u.l = (jlong)(intptr_t)obj_ret;
+            r.type = RESULT_DOUBLE;
+            r.value.dval = u.d;
+            return r;
+        }
+        case 'L':
+            break;
+        default:
+            r.type = RESULT_VOID;
+            return r;
+    }
+
+    /* Object return */
+    if (!obj_ret) {
+        r.type = RESULT_HANDLE;
+        r.value.handle = -1;
+        return r;
+    }
+
+    /* Check if it's a String */
+    jclass str_class = (*env)->FindClass(env, "java/lang/String");
+    if ((*env)->IsInstanceOf(env, obj_ret, str_class)) {
+        const char* chars = (*env)->GetStringUTFChars(env, (jstring)obj_ret, NULL);
+        r.type = RESULT_STRING;
+        r.value.sval = chars ? strdup(chars) : strdup("");
+        if (chars) (*env)->ReleaseStringUTFChars(env, (jstring)obj_ret, chars);
+        (*env)->DeleteLocalRef(env, str_class);
+        (*env)->DeleteLocalRef(env, obj_ret);
+        return r;
+    }
+    (*env)->DeleteLocalRef(env, str_class);
+
+    /* Check boxed Integer */
+    jclass int_class = (*env)->FindClass(env, "java/lang/Integer");
+    if ((*env)->IsInstanceOf(env, obj_ret, int_class)) {
+        jmethodID m = (*env)->GetMethodID(env, int_class, "intValue", "()I");
+        r.type = RESULT_INT;
+        r.value.ival = (*env)->CallIntMethod(env, obj_ret, m);
+        (*env)->DeleteLocalRef(env, int_class);
+        (*env)->DeleteLocalRef(env, obj_ret);
+        return r;
+    }
+    (*env)->DeleteLocalRef(env, int_class);
+
+    /* Check boxed Boolean */
+    jclass bool_class = (*env)->FindClass(env, "java/lang/Boolean");
+    if ((*env)->IsInstanceOf(env, obj_ret, bool_class)) {
+        jmethodID m = (*env)->GetMethodID(env, bool_class, "booleanValue", "()Z");
+        r.type = RESULT_BOOL;
+        r.value.bval = (*env)->CallBooleanMethod(env, obj_ret, m);
+        (*env)->DeleteLocalRef(env, bool_class);
+        (*env)->DeleteLocalRef(env, obj_ret);
+        return r;
+    }
+    (*env)->DeleteLocalRef(env, bool_class);
+
+    /* Check boxed Long */
+    jclass long_class = (*env)->FindClass(env, "java/lang/Long");
+    if ((*env)->IsInstanceOf(env, obj_ret, long_class)) {
+        jmethodID m = (*env)->GetMethodID(env, long_class, "longValue", "()J");
+        r.type = RESULT_DOUBLE;
+        r.value.dval = (double)(*env)->CallLongMethod(env, obj_ret, m);
+        (*env)->DeleteLocalRef(env, long_class);
+        (*env)->DeleteLocalRef(env, obj_ret);
+        return r;
+    }
+    (*env)->DeleteLocalRef(env, long_class);
+
+    /* Check boxed Double/Float */
+    jclass dbl_class = (*env)->FindClass(env, "java/lang/Double");
+    if ((*env)->IsInstanceOf(env, obj_ret, dbl_class)) {
+        jmethodID m = (*env)->GetMethodID(env, dbl_class, "doubleValue", "()D");
+        r.type = RESULT_DOUBLE;
+        r.value.dval = (*env)->CallDoubleMethod(env, obj_ret, m);
+        (*env)->DeleteLocalRef(env, dbl_class);
+        (*env)->DeleteLocalRef(env, obj_ret);
+        return r;
+    }
+    (*env)->DeleteLocalRef(env, dbl_class);
+
+    /* Store as handle (create global ref, delete local) */
+    jobject gref = (*env)->NewGlobalRef(env, obj_ret);
+    (*env)->DeleteLocalRef(env, obj_ret);
+    int h = handle_alloc_global(gref, HANDLE_OBJECT);
+    if (h < 0 && gref) (*env)->DeleteGlobalRef(env, gref);
+    r.type = RESULT_HANDLE;
+    r.value.handle = h;
+    return r;
+}
+
+/* ---- Dispatch call by return type (on worker thread) ---- */
+
+typedef jobject (*CallFn)(JNIEnv*, void* target, jmethodID, jvalue*);
+
+static PendingResult do_instance_call(JNIEnv* env, jobject obj, jmethodID mid,
+                                       jvalue* jargs, ParsedSig* sig,
+                                       JSObjectRef callback) {
+    PendingResult r = {0};
+    r.callback = callback;
+    char* err;
+
+    switch (sig->ret_type) {
+        case 'V':
+            (*env)->CallVoidMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_VOID;
+            return r;
+        case 'Z': {
+            jboolean v = (*env)->CallBooleanMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_BOOL; r.value.bval = v; return r;
+        }
+        case 'B': {
+            jbyte v = (*env)->CallByteMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'C': {
+            jchar v = (*env)->CallCharMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'S': {
+            jshort v = (*env)->CallShortMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'I': {
+            jint v = (*env)->CallIntMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'J': {
+            jlong v = (*env)->CallLongMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = (double)v; return r;
+        }
+        case 'F': {
+            jfloat v = (*env)->CallFloatMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = v; return r;
+        }
+        case 'D': {
+            jdouble v = (*env)->CallDoubleMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = v; return r;
+        }
+        case 'L': {
+            jobject v = (*env)->CallObjectMethodA(env, obj, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            return make_result_from_return(env, 'L', sig->ret_class, v, callback);
+        }
+    }
+    r.type = RESULT_VOID;
+    return r;
+}
+
+static PendingResult do_static_call(JNIEnv* env, jclass cls, jmethodID mid,
+                                     jvalue* jargs, ParsedSig* sig,
+                                     JSObjectRef callback) {
+    PendingResult r = {0};
+    r.callback = callback;
+    char* err;
+
+    switch (sig->ret_type) {
+        case 'V':
+            (*env)->CallStaticVoidMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_VOID; return r;
+        case 'Z': {
+            jboolean v = (*env)->CallStaticBooleanMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_BOOL; r.value.bval = v; return r;
+        }
+        case 'B': {
+            jbyte v = (*env)->CallStaticByteMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'C': {
+            jchar v = (*env)->CallStaticCharMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'S': {
+            jshort v = (*env)->CallStaticShortMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'I': {
+            jint v = (*env)->CallStaticIntMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_INT; r.value.ival = v; return r;
+        }
+        case 'J': {
+            jlong v = (*env)->CallStaticLongMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = (double)v; return r;
+        }
+        case 'F': {
+            jfloat v = (*env)->CallStaticFloatMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = v; return r;
+        }
+        case 'D': {
+            jdouble v = (*env)->CallStaticDoubleMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            r.type = RESULT_DOUBLE; r.value.dval = v; return r;
+        }
+        case 'L': {
+            jobject v = (*env)->CallStaticObjectMethodA(env, cls, mid, jargs);
+            err = get_exception(env);
+            if (err) { r.type = RESULT_ERROR; r.error = err; return r; }
+            return make_result_from_return(env, 'L', sig->ret_class, v, callback);
+        }
+    }
+    r.type = RESULT_VOID;
+    return r;
+}
+
+/* ---- Worker thread ---- */
+
+static void* worker_thread(void* arg) {
+    WorkTask* task = (WorkTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    switch (task->task) {
+        case TASK_FIND_CLASS: {
+            jclass cls = (*env)->FindClass(env, task->class_name);
+            char* err = get_exception(env);
+            if (err || !cls) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("FindClass failed");
+                if (cls) (*env)->DeleteLocalRef(env, cls);
+            } else {
+                jobject gref = (*env)->NewGlobalRef(env, cls);
+                (*env)->DeleteLocalRef(env, cls);
+                int h = handle_alloc_global(gref, HANDLE_CLASS);
+                if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+                r.type = RESULT_HANDLE;
+                r.value.handle = h;
+            }
+            break;
+        }
+
+        case TASK_NEW_OBJECT: {
+            jclass cls = (jclass)handle_get(task->obj_handle);
+            if (!cls) { r.type = RESULT_ERROR; r.error = strdup("Invalid class handle"); break; }
+
+            ParsedSig ps = parse_sig(task->sig);
+            jmethodID ctor = (*env)->GetMethodID(env, cls, "<init>", task->sig);
+            char* err = get_exception(env);
+            if (err || !ctor) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("Constructor not found");
+                break;
+            }
+
+            jvalue jargs[MAX_ARGS] = {0};
+            marshal_args(env, task->args, task->arg_count, &ps, jargs);
+
+            jobject obj = (*env)->NewObjectA(env, cls, ctor, jargs);
+            cleanup_marshal(env, task->args, task->arg_count, jargs);
+            err = get_exception(env);
+            if (err || !obj) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("NewObject failed");
+                if (obj) (*env)->DeleteLocalRef(env, obj);
+            } else {
+                jobject gref = (*env)->NewGlobalRef(env, obj);
+                (*env)->DeleteLocalRef(env, obj);
+                int h = handle_alloc_global(gref, HANDLE_OBJECT);
+                if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+                r.type = RESULT_HANDLE;
+                r.value.handle = h;
+            }
+            break;
+        }
+
+        case TASK_CALL: {
+            jobject obj = handle_get(task->obj_handle);
+            if (!obj) { r.type = RESULT_ERROR; r.error = strdup("Invalid object handle"); break; }
+
+            ParsedSig ps = parse_sig(task->sig);
+            jclass cls = (*env)->GetObjectClass(env, obj);
+            jmethodID mid = (*env)->GetMethodID(env, cls, task->method_name, task->sig);
+            (*env)->DeleteLocalRef(env, cls);
+            char* err = get_exception(env);
+            if (err || !mid) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("Method not found");
+                break;
+            }
+
+            jvalue jargs[MAX_ARGS] = {0};
+            marshal_args(env, task->args, task->arg_count, &ps, jargs);
+            r = do_instance_call(env, obj, mid, jargs, &ps, task->callback);
+            cleanup_marshal(env, task->args, task->arg_count, jargs);
+            break;
+        }
+
+        case TASK_CALL_STATIC: {
+            jclass cls = (*env)->FindClass(env, task->class_name);
+            char* err = get_exception(env);
+            if (err || !cls) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("FindClass failed");
+                break;
+            }
+
+            ParsedSig ps = parse_sig(task->sig);
+            jmethodID mid = (*env)->GetStaticMethodID(env, cls, task->method_name, task->sig);
+            err = get_exception(env);
+            if (err || !mid) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("Static method not found");
+                (*env)->DeleteLocalRef(env, cls);
+                break;
+            }
+
+            jvalue jargs[MAX_ARGS] = {0};
+            marshal_args(env, task->args, task->arg_count, &ps, jargs);
+            r = do_static_call(env, cls, mid, jargs, &ps, task->callback);
+            cleanup_marshal(env, task->args, task->arg_count, jargs);
+            (*env)->DeleteLocalRef(env, cls);
+            break;
+        }
+
+        case TASK_GET_FIELD: {
+            jobject obj = handle_get(task->obj_handle);
+            if (!obj) { r.type = RESULT_ERROR; r.error = strdup("Invalid object handle"); break; }
+
+            jclass cls = (*env)->GetObjectClass(env, obj);
+            jfieldID fid = (*env)->GetFieldID(env, cls, task->method_name, task->sig);
+            (*env)->DeleteLocalRef(env, cls);
+            char* err = get_exception(env);
+            if (err || !fid) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("Field not found");
+                break;
+            }
+
+            switch (task->sig[0]) {
+                case 'Z': r.type = RESULT_BOOL; r.value.bval = (*env)->GetBooleanField(env, obj, fid); break;
+                case 'B': case 'C': case 'S': case 'I':
+                    r.type = RESULT_INT; r.value.ival = (*env)->GetIntField(env, obj, fid); break;
+                case 'J': r.type = RESULT_DOUBLE; r.value.dval = (double)(*env)->GetLongField(env, obj, fid); break;
+                case 'F': r.type = RESULT_DOUBLE; r.value.dval = (*env)->GetFloatField(env, obj, fid); break;
+                case 'D': r.type = RESULT_DOUBLE; r.value.dval = (*env)->GetDoubleField(env, obj, fid); break;
+                case 'L': case '[': {
+                    jobject val = (*env)->GetObjectField(env, obj, fid);
+                    char ret_class[128] = {0};
+                    if (task->sig[0] == 'L') {
+                        const char* start = task->sig + 1;
+                        const char* semi = strchr(start, ';');
+                        if (semi) { int len = semi - start; if (len > 127) len = 127; memcpy(ret_class, start, len); }
+                    }
+                    r = make_result_from_return(env, 'L', ret_class, val, task->callback);
+                    break;
+                }
+                default: r.type = RESULT_VOID; break;
+            }
+            break;
+        }
+
+        case TASK_GET_STATIC_FIELD: {
+            jclass cls = (*env)->FindClass(env, task->class_name);
+            char* err = get_exception(env);
+            if (err || !cls) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("FindClass failed");
+                break;
+            }
+            jfieldID fid = (*env)->GetStaticFieldID(env, cls, task->method_name, task->sig);
+            err = get_exception(env);
+            if (err || !fid) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("Static field not found");
+                (*env)->DeleteLocalRef(env, cls);
+                break;
+            }
+
+            switch (task->sig[0]) {
+                case 'Z': r.type = RESULT_BOOL; r.value.bval = (*env)->GetStaticBooleanField(env, cls, fid); break;
+                case 'B': case 'C': case 'S': case 'I':
+                    r.type = RESULT_INT; r.value.ival = (*env)->GetStaticIntField(env, cls, fid); break;
+                case 'J': r.type = RESULT_DOUBLE; r.value.dval = (double)(*env)->GetStaticLongField(env, cls, fid); break;
+                case 'F': r.type = RESULT_DOUBLE; r.value.dval = (*env)->GetStaticFloatField(env, cls, fid); break;
+                case 'D': r.type = RESULT_DOUBLE; r.value.dval = (*env)->GetStaticDoubleField(env, cls, fid); break;
+                case 'L': case '[': {
+                    jobject val = (*env)->GetStaticObjectField(env, cls, fid);
+                    char ret_class[128] = {0};
+                    if (task->sig[0] == 'L') {
+                        const char* start = task->sig + 1;
+                        const char* semi = strchr(start, ';');
+                        if (semi) { int len = semi - start; if (len > 127) len = 127; memcpy(ret_class, start, len); }
+                    }
+                    r = make_result_from_return(env, 'L', ret_class, val, task->callback);
+                    break;
+                }
+                default: r.type = RESULT_VOID; break;
+            }
+            (*env)->DeleteLocalRef(env, cls);
+            break;
+        }
+
+        case TASK_GET_SERVICE: {
+            jclass ctx_class = (*env)->GetObjectClass(env, g_activity);
+            jmethodID getSystemService = (*env)->GetMethodID(env, ctx_class,
+                "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+            (*env)->DeleteLocalRef(env, ctx_class);
+
+            jstring jname = (*env)->NewStringUTF(env, task->class_name);
+            jobject svc = (*env)->CallObjectMethod(env, g_activity, getSystemService, jname);
+            (*env)->DeleteLocalRef(env, jname);
+            char* err = get_exception(env);
+
+            if (err || !svc) {
+                r.type = RESULT_ERROR;
+                r.error = err ? err : strdup("getSystemService failed");
+                if (svc) (*env)->DeleteLocalRef(env, svc);
+            } else {
+                jobject gref = (*env)->NewGlobalRef(env, svc);
+                (*env)->DeleteLocalRef(env, svc);
+                int h = handle_alloc_global(gref, HANDLE_OBJECT);
+                if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+                r.type = RESULT_HANDLE;
+                r.value.handle = h;
+            }
+            break;
+        }
+    }
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    free_task(task);
+    return NULL;
+}
+
+/* ---- Launch async task ---- */
+
+static void launch_task(WorkTask* task) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, worker_thread, task);
+    pthread_attr_destroy(&attr);
+}
+
+/* ---- JS helpers ---- */
 
 static char* js_to_cstring(JSContextRef ctx, JSValueRef val) {
     if (!val || !JSValueIsString(ctx, val)) return NULL;
@@ -240,316 +832,63 @@ static char* js_to_cstring(JSContextRef ctx, JSValueRef val) {
     return buf;
 }
 
-/* ---- Marshal JS args → jvalue array ---- */
-
-static int marshal_args(JSContextRef ctx, JNIEnv* env, JSObjectRef js_array,
-                        ParsedSig* sig, jvalue* out, JSValueRef* exc) {
+/* Serialize JS args array into SerArg array (on main/JS thread) */
+static int serialize_args(JSContextRef ctx, JSObjectRef js_array, ParsedSig* sig,
+                          SerArg* out) {
+    if (!js_array) return 0;
     for (int i = 0; i < sig->count; i++) {
         JSValueRef arg = JSObjectGetPropertyAtIndex(ctx, js_array, i, NULL);
         if (!arg) arg = JSValueMakeUndefined(ctx);
 
         switch (sig->types[i]) {
             case 'Z':
+                out[i].type = SARG_BOOL;
                 out[i].z = JSValueToBoolean(ctx, arg) ? JNI_TRUE : JNI_FALSE;
                 break;
-            case 'B':
-                out[i].b = (jbyte)JSValueToNumber(ctx, arg, NULL);
-                break;
-            case 'C':
-                out[i].c = (jchar)JSValueToNumber(ctx, arg, NULL);
-                break;
-            case 'S':
-                out[i].s = (jshort)JSValueToNumber(ctx, arg, NULL);
-                break;
-            case 'I':
+            case 'B': case 'C': case 'S': case 'I':
+                out[i].type = SARG_INT;
                 out[i].i = (jint)JSValueToNumber(ctx, arg, NULL);
                 break;
             case 'J':
+                out[i].type = SARG_LONG;
                 out[i].j = (jlong)JSValueToNumber(ctx, arg, NULL);
                 break;
             case 'F':
+                out[i].type = SARG_FLOAT;
                 out[i].f = (jfloat)JSValueToNumber(ctx, arg, NULL);
                 break;
             case 'D':
+                out[i].type = SARG_DOUBLE;
                 out[i].d = (jdouble)JSValueToNumber(ctx, arg, NULL);
                 break;
             case 'L':
                 if (JSValueIsNull(ctx, arg) || JSValueIsUndefined(ctx, arg)) {
-                    out[i].l = NULL;
+                    out[i].type = SARG_NULL;
                 } else if (JSValueIsString(ctx, arg)) {
-                    /* Auto-convert JS string → Java String */
-                    char* s = js_to_cstring(ctx, arg);
-                    out[i].l = s ? (*env)->NewStringUTF(env, s) : NULL;
-                    free(s);
+                    out[i].type = SARG_STRING;
+                    out[i].s = js_to_cstring(ctx, arg);
                 } else if (JSValueIsNumber(ctx, arg)) {
-                    /* Number = handle reference */
-                    int h = (int)JSValueToNumber(ctx, arg, NULL);
-                    out[i].l = handle_get(h);
-                } else if (JSValueIsBoolean(ctx, arg)) {
-                    /* Boolean passed where object expected — box it */
-                    jclass cls = (*env)->FindClass(env, "java/lang/Boolean");
-                    jmethodID valueOf = (*env)->GetStaticMethodID(env, cls, "valueOf",
-                        "(Z)Ljava/lang/Boolean;");
-                    out[i].l = (*env)->CallStaticObjectMethod(env, cls, valueOf,
-                        JSValueToBoolean(ctx, arg) ? JNI_TRUE : JNI_FALSE);
-                    (*env)->DeleteLocalRef(env, cls);
+                    out[i].type = SARG_HANDLE;
+                    out[i].handle = (int)JSValueToNumber(ctx, arg, NULL);
                 } else {
-                    out[i].l = NULL;
+                    out[i].type = SARG_NULL;
                 }
                 break;
             case '[':
-                /* Array args: pass as handle */
                 if (JSValueIsNumber(ctx, arg)) {
-                    int h = (int)JSValueToNumber(ctx, arg, NULL);
-                    out[i].l = handle_get(h);
+                    out[i].type = SARG_HANDLE;
+                    out[i].handle = (int)JSValueToNumber(ctx, arg, NULL);
                 } else {
-                    out[i].l = NULL;
+                    out[i].type = SARG_NULL;
                 }
                 break;
             default:
-                out[i].i = 0;
+                out[i].type = SARG_NULL;
                 break;
         }
     }
-    return 0;
+    return sig->count;
 }
-
-/* Clean up any Java Strings we created during marshalling */
-static void cleanup_args(JNIEnv* env, ParsedSig* sig, jvalue* args,
-                         JSContextRef ctx, JSObjectRef js_array) {
-    for (int i = 0; i < sig->count; i++) {
-        if (sig->types[i] == 'L' && args[i].l) {
-            JSValueRef arg = JSObjectGetPropertyAtIndex(ctx, js_array, i, NULL);
-            if (arg && JSValueIsString(ctx, arg)) {
-                /* This was a NewStringUTF we created */
-                (*env)->DeleteLocalRef(env, args[i].l);
-            }
-        }
-    }
-}
-
-/* ---- Marshal Java return → JSValue ---- */
-
-static JSValueRef marshal_return(JSContextRef ctx, JNIEnv* env, char ret_type,
-                                 const char* ret_class, jobject obj_ret) {
-    switch (ret_type) {
-        case 'V': return JSValueMakeUndefined(ctx);
-        case 'Z': return JSValueMakeBoolean(ctx, (int)(intptr_t)obj_ret);
-        case 'B': case 'C': case 'S': case 'I':
-            return JSValueMakeNumber(ctx, (double)(int)(intptr_t)obj_ret);
-        case 'J': return JSValueMakeNumber(ctx, (double)(long)(intptr_t)obj_ret);
-        case 'F': {
-            /* float bits were stored in int */
-            union { jint i; jfloat f; } u;
-            u.i = (jint)(intptr_t)obj_ret;
-            return JSValueMakeNumber(ctx, u.f);
-        }
-        case 'D': {
-            union { jlong l; jdouble d; } u;
-            u.l = (jlong)(intptr_t)obj_ret;
-            return JSValueMakeNumber(ctx, u.d);
-        }
-        case 'L':
-            if (!obj_ret) return JSValueMakeNull(ctx);
-            /* If it's a String, convert to JS string */
-            if (ret_class[0] && strcmp(ret_class, "java/lang/String") == 0) {
-                const char* chars = (*env)->GetStringUTFChars(env, (jstring)obj_ret, NULL);
-                JSStringRef s = JSStringCreateWithUTF8CString(chars ? chars : "");
-                JSValueRef val = JSValueMakeString(ctx, s);
-                JSStringRelease(s);
-                if (chars) (*env)->ReleaseStringUTFChars(env, (jstring)obj_ret, chars);
-                (*env)->DeleteLocalRef(env, obj_ret);
-                return val;
-            }
-            /* Check if it's actually a String even if sig didn't say so */
-            {
-                jclass str_class = (*env)->FindClass(env, "java/lang/String");
-                if ((*env)->IsInstanceOf(env, obj_ret, str_class)) {
-                    const char* chars = (*env)->GetStringUTFChars(env, (jstring)obj_ret, NULL);
-                    JSStringRef s = JSStringCreateWithUTF8CString(chars ? chars : "");
-                    JSValueRef val = JSValueMakeString(ctx, s);
-                    JSStringRelease(s);
-                    if (chars) (*env)->ReleaseStringUTFChars(env, (jstring)obj_ret, chars);
-                    (*env)->DeleteLocalRef(env, str_class);
-                    (*env)->DeleteLocalRef(env, obj_ret);
-                    return val;
-                }
-                (*env)->DeleteLocalRef(env, str_class);
-            }
-            /* Check boxed primitives */
-            {
-                jclass int_class = (*env)->FindClass(env, "java/lang/Integer");
-                if ((*env)->IsInstanceOf(env, obj_ret, int_class)) {
-                    jmethodID intValue = (*env)->GetMethodID(env, int_class, "intValue", "()I");
-                    jint val = (*env)->CallIntMethod(env, obj_ret, intValue);
-                    (*env)->DeleteLocalRef(env, int_class);
-                    (*env)->DeleteLocalRef(env, obj_ret);
-                    return JSValueMakeNumber(ctx, val);
-                }
-                (*env)->DeleteLocalRef(env, int_class);
-
-                jclass bool_class = (*env)->FindClass(env, "java/lang/Boolean");
-                if ((*env)->IsInstanceOf(env, obj_ret, bool_class)) {
-                    jmethodID boolValue = (*env)->GetMethodID(env, bool_class, "booleanValue", "()Z");
-                    jboolean val = (*env)->CallBooleanMethod(env, obj_ret, boolValue);
-                    (*env)->DeleteLocalRef(env, bool_class);
-                    (*env)->DeleteLocalRef(env, obj_ret);
-                    return JSValueMakeBoolean(ctx, val);
-                }
-                (*env)->DeleteLocalRef(env, bool_class);
-
-                jclass long_class = (*env)->FindClass(env, "java/lang/Long");
-                if ((*env)->IsInstanceOf(env, obj_ret, long_class)) {
-                    jmethodID longValue = (*env)->GetMethodID(env, long_class, "longValue", "()J");
-                    jlong val = (*env)->CallLongMethod(env, obj_ret, longValue);
-                    (*env)->DeleteLocalRef(env, long_class);
-                    (*env)->DeleteLocalRef(env, obj_ret);
-                    return JSValueMakeNumber(ctx, (double)val);
-                }
-                (*env)->DeleteLocalRef(env, long_class);
-
-                jclass dbl_class = (*env)->FindClass(env, "java/lang/Double");
-                if ((*env)->IsInstanceOf(env, obj_ret, dbl_class)) {
-                    jmethodID dblValue = (*env)->GetMethodID(env, dbl_class, "doubleValue", "()D");
-                    jdouble val = (*env)->CallDoubleMethod(env, obj_ret, dblValue);
-                    (*env)->DeleteLocalRef(env, dbl_class);
-                    (*env)->DeleteLocalRef(env, obj_ret);
-                    return JSValueMakeNumber(ctx, val);
-                }
-                (*env)->DeleteLocalRef(env, dbl_class);
-            }
-            /* Otherwise, store as handle */
-            {
-                int h = handle_alloc(env, obj_ret, HANDLE_OBJECT);
-                if (h < 0) return JSValueMakeNull(ctx);
-                return JSValueMakeNumber(ctx, h);
-            }
-        default:
-            return JSValueMakeUndefined(ctx);
-    }
-}
-
-/* ---- Dispatch call by return type ---- */
-
-static JSValueRef dispatch_call(JSContextRef ctx, JNIEnv* env, jobject obj,
-                                jmethodID mid, jvalue* args, ParsedSig* sig,
-                                JSValueRef* exc) {
-    jobject obj_ret = NULL;
-
-    switch (sig->ret_type) {
-        case 'V':
-            (*env)->CallVoidMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeUndefined(ctx);
-        case 'Z': {
-            jboolean r = (*env)->CallBooleanMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeBoolean(ctx, r);
-        }
-        case 'B': {
-            jbyte r = (*env)->CallByteMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'C': {
-            jchar r = (*env)->CallCharMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'S': {
-            jshort r = (*env)->CallShortMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'I': {
-            jint r = (*env)->CallIntMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'J': {
-            jlong r = (*env)->CallLongMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, (double)r);
-        }
-        case 'F': {
-            jfloat r = (*env)->CallFloatMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'D': {
-            jdouble r = (*env)->CallDoubleMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'L':
-            obj_ret = (*env)->CallObjectMethodA(env, obj, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return marshal_return(ctx, env, 'L', sig->ret_class, obj_ret);
-        default:
-            return JSValueMakeUndefined(ctx);
-    }
-}
-
-static JSValueRef dispatch_static_call(JSContextRef ctx, JNIEnv* env, jclass cls,
-                                       jmethodID mid, jvalue* args, ParsedSig* sig,
-                                       JSValueRef* exc) {
-    jobject obj_ret = NULL;
-
-    switch (sig->ret_type) {
-        case 'V':
-            (*env)->CallStaticVoidMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeUndefined(ctx);
-        case 'Z': {
-            jboolean r = (*env)->CallStaticBooleanMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeBoolean(ctx, r);
-        }
-        case 'B': {
-            jbyte r = (*env)->CallStaticByteMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'C': {
-            jchar r = (*env)->CallStaticCharMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'S': {
-            jshort r = (*env)->CallStaticShortMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'I': {
-            jint r = (*env)->CallStaticIntMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'J': {
-            jlong r = (*env)->CallStaticLongMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, (double)r);
-        }
-        case 'F': {
-            jfloat r = (*env)->CallStaticFloatMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'D': {
-            jdouble r = (*env)->CallStaticDoubleMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return JSValueMakeNumber(ctx, r);
-        }
-        case 'L':
-            obj_ret = (*env)->CallStaticObjectMethodA(env, cls, mid, args);
-            if (check_exception(env, ctx, exc)) return JSValueMakeUndefined(ctx);
-            return marshal_return(ctx, env, 'L', sig->ret_class, obj_ret);
-        default:
-            return JSValueMakeUndefined(ctx);
-    }
-}
-
-/* ---- JS callback functions ---- */
 
 /* Helper to register a function on a JSObjectRef */
 static void reg_func(JSContextRef ctx, JSObjectRef obj, const char* name,
@@ -566,143 +905,110 @@ static void set_prop(JSContextRef ctx, JSObjectRef obj, const char* name, JSValu
     JSStringRelease(key);
 }
 
-/* env.jni.findClass(className) → handle */
+/* Extract and GC-protect callback from args */
+static JSObjectRef extract_callback(JSContextRef ctx, const JSValueRef args[],
+                                     size_t argc, int cb_index) {
+    if ((int)argc <= cb_index) return NULL;
+    JSValueRef val = args[cb_index];
+    if (!val || !JSValueIsObject(ctx, val)) return NULL;
+    JSObjectRef fn = JSValueToObject(ctx, val, NULL);
+    if (!fn || !JSObjectIsFunction(ctx, fn)) return NULL;
+    JSValueProtect(ctx, fn);
+    return fn;
+}
+
+/* ---- JS callback functions ---- */
+
+/* env.jni.findClass(className, callback) */
 static JSValueRef js_jni_findClass(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeNumber(ctx, -1);
+    if (argc < 2) return JSValueMakeUndefined(ctx);
 
     char* name = js_to_cstring(ctx, args[0]);
-    if (!name) return JSValueMakeNumber(ctx, -1);
+    if (!name) return JSValueMakeUndefined(ctx);
 
-    /* Convert dots to slashes: android.os.Foo → android/os/Foo */
-    for (char* p = name; *p; p++) {
-        if (*p == '.') *p = '/';
-    }
+    /* Convert dots to slashes */
+    for (char* p = name; *p; p++) if (*p == '.') *p = '/';
 
-    JniThread t = jni_attach();
-    (*t.env)->PushLocalFrame(t.env, 16);
+    JSObjectRef cb = extract_callback(ctx, args, argc, 1);
+    if (!cb) { free(name); return JSValueMakeUndefined(ctx); }
 
-    jclass cls = (*t.env)->FindClass(t.env, name);
-    int h = -1;
-    if (check_exception(t.env, ctx, exc) || !cls) {
-        LOGE("findClass failed: %s", name);
-    } else {
-        h = handle_alloc(t.env, cls, HANDLE_CLASS);
-    }
-
-    (*t.env)->PopLocalFrame(t.env, NULL);
-    jni_detach(&t);
-    free(name);
-    return JSValueMakeNumber(ctx, h);
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_FIND_CLASS;
+    task->class_name = name;
+    task->callback = cb;
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.newObject(classHandle, sig, argsArray) → handle */
+/* env.jni.newObject(classHandle, sig, argsArray, callback) */
 static JSValueRef js_jni_newObject(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 2) return JSValueMakeNumber(ctx, -1);
+    if (argc < 3) return JSValueMakeUndefined(ctx);
 
     int cls_h = (int)JSValueToNumber(ctx, args[0], NULL);
-    jclass cls = (jclass)handle_get(cls_h);
-    if (!cls || handle_type(cls_h) != HANDLE_CLASS) return JSValueMakeNumber(ctx, -1);
-
     char* sig = js_to_cstring(ctx, args[1]);
-    if (!sig) return JSValueMakeNumber(ctx, -1);
+    if (!sig) return JSValueMakeUndefined(ctx);
 
     ParsedSig ps = parse_sig(sig);
 
     JSObjectRef js_args = NULL;
-    if (argc >= 3 && JSValueIsObject(ctx, args[2])) {
+    int cb_idx = 2;
+    if (argc >= 3 && JSValueIsObject(ctx, args[2]) && !JSObjectIsFunction(ctx, JSValueToObject(ctx, args[2], NULL))) {
         js_args = JSValueToObject(ctx, args[2], NULL);
+        cb_idx = 3;
     }
 
-    JniThread t = jni_attach();
-    (*t.env)->PushLocalFrame(t.env, 32);
+    JSObjectRef cb = extract_callback(ctx, args, argc, cb_idx);
+    if (!cb) { free(sig); return JSValueMakeUndefined(ctx); }
 
-    jmethodID ctor = (*t.env)->GetMethodID(t.env, cls, "<init>", sig);
-    if (check_exception(t.env, ctx, exc) || !ctor) {
-        LOGE("GetMethodID <init> failed: %s", sig);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        jni_detach(&t);
-        free(sig);
-        return JSValueMakeNumber(ctx, -1);
-    }
-
-    jvalue jargs[MAX_ARGS] = {0};
-    if (js_args) marshal_args(ctx, t.env, js_args, &ps, jargs, exc);
-
-    jobject obj = (*t.env)->NewObjectA(t.env, cls, ctor, jargs);
-    if (js_args) cleanup_args(t.env, &ps, jargs, ctx, js_args);
-
-    int h = -1;
-    if (!check_exception(t.env, ctx, exc) && obj) {
-        /* Keep obj alive past PopLocalFrame */
-        jobject kept = (*t.env)->NewLocalRef(t.env, obj);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        h = handle_alloc(t.env, kept, HANDLE_OBJECT);
-    } else {
-        (*t.env)->PopLocalFrame(t.env, NULL);
-    }
-
-    jni_detach(&t);
-    free(sig);
-    return JSValueMakeNumber(ctx, h);
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_NEW_OBJECT;
+    task->obj_handle = cls_h;
+    task->sig = sig;
+    task->callback = cb;
+    if (js_args) task->arg_count = serialize_args(ctx, js_args, &ps, task->args);
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.call(objHandle, methodName, sig, argsArray) → value */
+/* env.jni.call(objHandle, methodName, sig, argsArray, callback) */
 static JSValueRef js_jni_call(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 3) return JSValueMakeUndefined(ctx);
+    if (argc < 4) return JSValueMakeUndefined(ctx);
 
     int obj_h = (int)JSValueToNumber(ctx, args[0], NULL);
-    jobject obj = handle_get(obj_h);
-    if (!obj) return JSValueMakeUndefined(ctx);
-
     char* method_name = js_to_cstring(ctx, args[1]);
     char* sig = js_to_cstring(ctx, args[2]);
-    if (!method_name || !sig) {
-        free(method_name); free(sig);
-        return JSValueMakeUndefined(ctx);
-    }
+    if (!method_name || !sig) { free(method_name); free(sig); return JSValueMakeUndefined(ctx); }
 
     ParsedSig ps = parse_sig(sig);
 
     JSObjectRef js_args = NULL;
-    if (argc >= 4 && JSValueIsObject(ctx, args[3])) {
+    int cb_idx = 3;
+    if (argc >= 4 && JSValueIsObject(ctx, args[3]) && !JSObjectIsFunction(ctx, JSValueToObject(ctx, args[3], NULL))) {
         js_args = JSValueToObject(ctx, args[3], NULL);
+        cb_idx = 4;
     }
 
-    JniThread t = jni_attach();
-    (*t.env)->PushLocalFrame(t.env, 32);
+    JSObjectRef cb = extract_callback(ctx, args, argc, cb_idx);
+    if (!cb) { free(method_name); free(sig); return JSValueMakeUndefined(ctx); }
 
-    jclass cls = (*t.env)->GetObjectClass(t.env, obj);
-    jmethodID mid = (*t.env)->GetMethodID(t.env, cls, method_name, sig);
-    (*t.env)->DeleteLocalRef(t.env, cls);
-
-    if (check_exception(t.env, ctx, exc) || !mid) {
-        LOGE("GetMethodID failed: %s %s", method_name, sig);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        jni_detach(&t);
-        free(method_name); free(sig);
-        return JSValueMakeUndefined(ctx);
-    }
-
-    jvalue jargs[MAX_ARGS] = {0};
-    if (js_args) marshal_args(ctx, t.env, js_args, &ps, jargs, exc);
-
-    JSValueRef result = dispatch_call(ctx, t.env, obj, mid, jargs, &ps, exc);
-    if (js_args) cleanup_args(t.env, &ps, jargs, ctx, js_args);
-
-    (*t.env)->PopLocalFrame(t.env, NULL);
-    jni_detach(&t);
-    free(method_name);
-    free(sig);
-    return result;
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_CALL;
+    task->obj_handle = obj_h;
+    task->method_name = method_name;
+    task->sig = sig;
+    task->callback = cb;
+    if (js_args) task->arg_count = serialize_args(ctx, js_args, &ps, task->args);
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.callStatic(className, methodName, sig, argsArray) → value */
+/* env.jni.callStatic(className, methodName, sig, argsArray, callback) */
 static JSValueRef js_jni_callStatic(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 3) return JSValueMakeUndefined(ctx);
+    if (argc < 4) return JSValueMakeUndefined(ctx);
 
     char* class_name = js_to_cstring(ctx, args[0]);
     char* method_name = js_to_cstring(ctx, args[1]);
@@ -712,114 +1018,58 @@ static JSValueRef js_jni_callStatic(JSContextRef ctx, JSObjectRef function,
         return JSValueMakeUndefined(ctx);
     }
 
-    /* Convert dots to slashes */
-    for (char* p = class_name; *p; p++) {
-        if (*p == '.') *p = '/';
-    }
+    for (char* p = class_name; *p; p++) if (*p == '.') *p = '/';
 
     ParsedSig ps = parse_sig(sig);
 
     JSObjectRef js_args = NULL;
-    if (argc >= 4 && JSValueIsObject(ctx, args[3])) {
+    int cb_idx = 3;
+    if (argc >= 4 && JSValueIsObject(ctx, args[3]) && !JSObjectIsFunction(ctx, JSValueToObject(ctx, args[3], NULL))) {
         js_args = JSValueToObject(ctx, args[3], NULL);
+        cb_idx = 4;
     }
 
-    JniThread t = jni_attach();
-    (*t.env)->PushLocalFrame(t.env, 32);
+    JSObjectRef cb = extract_callback(ctx, args, argc, cb_idx);
+    if (!cb) { free(class_name); free(method_name); free(sig); return JSValueMakeUndefined(ctx); }
 
-    jclass cls = (*t.env)->FindClass(t.env, class_name);
-    if (check_exception(t.env, ctx, exc) || !cls) {
-        LOGE("FindClass failed: %s", class_name);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        jni_detach(&t);
-        free(class_name); free(method_name); free(sig);
-        return JSValueMakeUndefined(ctx);
-    }
-
-    jmethodID mid = (*t.env)->GetStaticMethodID(t.env, cls, method_name, sig);
-    if (check_exception(t.env, ctx, exc) || !mid) {
-        LOGE("GetStaticMethodID failed: %s.%s %s", class_name, method_name, sig);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        jni_detach(&t);
-        free(class_name); free(method_name); free(sig);
-        return JSValueMakeUndefined(ctx);
-    }
-
-    jvalue jargs[MAX_ARGS] = {0};
-    if (js_args) marshal_args(ctx, t.env, js_args, &ps, jargs, exc);
-
-    JSValueRef result = dispatch_static_call(ctx, t.env, cls, mid, jargs, &ps, exc);
-    if (js_args) cleanup_args(t.env, &ps, jargs, ctx, js_args);
-
-    (*t.env)->PopLocalFrame(t.env, NULL);
-    jni_detach(&t);
-    free(class_name);
-    free(method_name);
-    free(sig);
-    return result;
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_CALL_STATIC;
+    task->class_name = class_name;
+    task->method_name = method_name;
+    task->sig = sig;
+    task->callback = cb;
+    if (js_args) task->arg_count = serialize_args(ctx, js_args, &ps, task->args);
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.getField(objHandle, fieldName, sig) → value */
+/* env.jni.getField(objHandle, fieldName, sig, callback) */
 static JSValueRef js_jni_getField(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 3) return JSValueMakeUndefined(ctx);
+    if (argc < 4) return JSValueMakeUndefined(ctx);
 
     int obj_h = (int)JSValueToNumber(ctx, args[0], NULL);
-    jobject obj = handle_get(obj_h);
-    if (!obj) return JSValueMakeUndefined(ctx);
-
     char* field_name = js_to_cstring(ctx, args[1]);
     char* sig = js_to_cstring(ctx, args[2]);
-    if (!field_name || !sig) {
-        free(field_name); free(sig);
-        return JSValueMakeUndefined(ctx);
-    }
+    if (!field_name || !sig) { free(field_name); free(sig); return JSValueMakeUndefined(ctx); }
 
-    JniThread t = jni_attach();
-    jclass cls = (*t.env)->GetObjectClass(t.env, obj);
-    jfieldID fid = (*t.env)->GetFieldID(t.env, cls, field_name, sig);
-    (*t.env)->DeleteLocalRef(t.env, cls);
+    JSObjectRef cb = extract_callback(ctx, args, argc, 3);
+    if (!cb) { free(field_name); free(sig); return JSValueMakeUndefined(ctx); }
 
-    JSValueRef result = JSValueMakeUndefined(ctx);
-    if (!check_exception(t.env, ctx, exc) && fid) {
-        switch (sig[0]) {
-            case 'Z': result = JSValueMakeBoolean(ctx, (*t.env)->GetBooleanField(t.env, obj, fid)); break;
-            case 'B': result = JSValueMakeNumber(ctx, (*t.env)->GetByteField(t.env, obj, fid)); break;
-            case 'C': result = JSValueMakeNumber(ctx, (*t.env)->GetCharField(t.env, obj, fid)); break;
-            case 'S': result = JSValueMakeNumber(ctx, (*t.env)->GetShortField(t.env, obj, fid)); break;
-            case 'I': result = JSValueMakeNumber(ctx, (*t.env)->GetIntField(t.env, obj, fid)); break;
-            case 'J': result = JSValueMakeNumber(ctx, (double)(*t.env)->GetLongField(t.env, obj, fid)); break;
-            case 'F': result = JSValueMakeNumber(ctx, (*t.env)->GetFloatField(t.env, obj, fid)); break;
-            case 'D': result = JSValueMakeNumber(ctx, (*t.env)->GetDoubleField(t.env, obj, fid)); break;
-            case 'L': case '[': {
-                jobject val = (*t.env)->GetObjectField(t.env, obj, fid);
-                /* Parse the class name from sig for marshal_return */
-                char ret_class[128] = {0};
-                if (sig[0] == 'L') {
-                    const char* start = sig + 1;
-                    const char* semi = strchr(start, ';');
-                    if (semi) {
-                        int len = semi - start;
-                        if (len >= 128) len = 127;
-                        memcpy(ret_class, start, len);
-                    }
-                }
-                result = marshal_return(ctx, t.env, 'L', ret_class, val);
-                break;
-            }
-        }
-    }
-
-    jni_detach(&t);
-    free(field_name);
-    free(sig);
-    return result;
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_GET_FIELD;
+    task->obj_handle = obj_h;
+    task->method_name = field_name; /* reuse field for field name */
+    task->sig = sig;
+    task->callback = cb;
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.getStaticField(className, fieldName, sig) → value */
+/* env.jni.getStaticField(className, fieldName, sig, callback) */
 static JSValueRef js_jni_getStaticField(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 3) return JSValueMakeUndefined(ctx);
+    if (argc < 4) return JSValueMakeUndefined(ctx);
 
     char* class_name = js_to_cstring(ctx, args[0]);
     char* field_name = js_to_cstring(ctx, args[1]);
@@ -829,153 +1079,211 @@ static JSValueRef js_jni_getStaticField(JSContextRef ctx, JSObjectRef function,
         return JSValueMakeUndefined(ctx);
     }
 
-    for (char* p = class_name; *p; p++) {
-        if (*p == '.') *p = '/';
-    }
+    for (char* p = class_name; *p; p++) if (*p == '.') *p = '/';
 
-    JniThread t = jni_attach();
-    jclass cls = (*t.env)->FindClass(t.env, class_name);
-    JSValueRef result = JSValueMakeUndefined(ctx);
+    JSObjectRef cb = extract_callback(ctx, args, argc, 3);
+    if (!cb) { free(class_name); free(field_name); free(sig); return JSValueMakeUndefined(ctx); }
 
-    if (!check_exception(t.env, ctx, exc) && cls) {
-        jfieldID fid = (*t.env)->GetStaticFieldID(t.env, cls, field_name, sig);
-        if (!check_exception(t.env, ctx, exc) && fid) {
-            switch (sig[0]) {
-                case 'Z': result = JSValueMakeBoolean(ctx, (*t.env)->GetStaticBooleanField(t.env, cls, fid)); break;
-                case 'B': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticByteField(t.env, cls, fid)); break;
-                case 'C': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticCharField(t.env, cls, fid)); break;
-                case 'S': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticShortField(t.env, cls, fid)); break;
-                case 'I': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticIntField(t.env, cls, fid)); break;
-                case 'J': result = JSValueMakeNumber(ctx, (double)(*t.env)->GetStaticLongField(t.env, cls, fid)); break;
-                case 'F': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticFloatField(t.env, cls, fid)); break;
-                case 'D': result = JSValueMakeNumber(ctx, (*t.env)->GetStaticDoubleField(t.env, cls, fid)); break;
-                case 'L': case '[': {
-                    jobject val = (*t.env)->GetStaticObjectField(t.env, cls, fid);
-                    char ret_class[128] = {0};
-                    if (sig[0] == 'L') {
-                        const char* start = sig + 1;
-                        const char* semi = strchr(start, ';');
-                        if (semi) {
-                            int len = semi - start;
-                            if (len >= 128) len = 127;
-                            memcpy(ret_class, start, len);
-                        }
-                    }
-                    result = marshal_return(ctx, t.env, 'L', ret_class, val);
-                    break;
-                }
-            }
-        }
-        (*t.env)->DeleteLocalRef(t.env, cls);
-    }
-
-    jni_detach(&t);
-    free(class_name);
-    free(field_name);
-    free(sig);
-    return result;
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_GET_STATIC_FIELD;
+    task->class_name = class_name;
+    task->method_name = field_name;
+    task->sig = sig;
+    task->callback = cb;
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.release(handle) */
+/* env.jni.getService(name, callback) */
+static JSValueRef js_jni_getService(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeUndefined(ctx);
+
+    char* svc_name = js_to_cstring(ctx, args[0]);
+    if (!svc_name) return JSValueMakeUndefined(ctx);
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, 1);
+    if (!cb) { free(svc_name); return JSValueMakeUndefined(ctx); }
+
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->task = TASK_GET_SERVICE;
+    task->class_name = svc_name;
+    task->callback = cb;
+    launch_task(task);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* env.jni.release(handle) — sync, no JNI work */
 static JSValueRef js_jni_release(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeUndefined(ctx);
     int h = (int)JSValueToNumber(ctx, args[0], NULL);
 
-    JniThread t = jni_attach();
-    handle_free(t.env, h);
-    jni_detach(&t);
+    JNIEnv* env;
+    int attached = 0;
+    if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+        (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+        attached = 1;
+    }
+    handle_free(env, h);
+    if (attached) (*g_vm)->DetachCurrentThread(g_vm);
     return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.getActivity() → handle */
+/* env.jni.getActivity() — sync, returns cached handle */
 static JSValueRef js_jni_getActivity(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (!g_activity) return JSValueMakeNumber(ctx, -1);
 
-    /* Find existing handle for activity, or create one */
+    /* Find existing handle */
     for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
         if (g_handles[i].ref == g_activity) return JSValueMakeNumber(ctx, i);
     }
 
-    /* Allocate a new handle (make a new global ref) */
-    JniThread t = jni_attach();
-    jobject local = (*t.env)->NewLocalRef(t.env, g_activity);
-    int h = handle_alloc(t.env, local, HANDLE_OBJECT);
-    jni_detach(&t);
-    return JSValueMakeNumber(ctx, h);
-}
-
-/* env.jni.getService(name) → handle */
-static JSValueRef js_jni_getService(JSContextRef ctx, JSObjectRef function,
-        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1 || !g_activity) return JSValueMakeNumber(ctx, -1);
-
-    char* svc_name = js_to_cstring(ctx, args[0]);
-    if (!svc_name) return JSValueMakeNumber(ctx, -1);
-
-    JniThread t = jni_attach();
-    (*t.env)->PushLocalFrame(t.env, 16);
-
-    jclass ctx_class = (*t.env)->GetObjectClass(t.env, g_activity);
-    jmethodID getSystemService = (*t.env)->GetMethodID(t.env, ctx_class,
-        "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
-    (*t.env)->DeleteLocalRef(t.env, ctx_class);
-
-    jstring jname = (*t.env)->NewStringUTF(t.env, svc_name);
-    jobject svc = (*t.env)->CallObjectMethod(t.env, g_activity, getSystemService, jname);
-
-    int h = -1;
-    if (!check_exception(t.env, ctx, exc) && svc) {
-        jobject kept = (*t.env)->NewLocalRef(t.env, svc);
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        h = handle_alloc(t.env, kept, HANDLE_OBJECT);
-    } else {
-        (*t.env)->PopLocalFrame(t.env, NULL);
-        LOGE("getService failed: %s", svc_name);
+    /* Allocate new handle */
+    JNIEnv* env;
+    int attached = 0;
+    if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+        (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+        attached = 1;
     }
-
-    jni_detach(&t);
-    free(svc_name);
+    jobject gref = (*env)->NewGlobalRef(env, g_activity);
+    int h = handle_alloc_global(gref, HANDLE_OBJECT);
+    if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+    if (attached) (*g_vm)->DetachCurrentThread(g_vm);
     return JSValueMakeNumber(ctx, h);
 }
 
 /* ---- Public API ---- */
+
+/* Store JSContextRef for pump — set during register, used in pump */
+static JSContextRef g_ctx = NULL;
 
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;
 
     g_vm = app->activity->vm;
     memset(g_handles, 0, sizeof(g_handles));
+    g_pending_count = 0;
 
-    JniThread t = jni_attach();
-    g_activity = (*t.env)->NewGlobalRef(t.env, app->activity->clazz);
-    jni_detach(&t);
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+    g_activity = (*env)->NewGlobalRef(env, app->activity->clazz);
 
-    LOGI("JNI bridge initialized (max %d handles)", JNI_BRIDGE_MAX_HANDLES);
+    LOGI("JNI bridge initialized (async, max %d handles)", JNI_BRIDGE_MAX_HANDLES);
 }
 
 void jni_bridge_destroy(void) {
     if (!g_vm) return;
 
-    JniThread t = jni_attach();
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    /* Free pending results */
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < g_pending_count; i++) {
+        free(g_pending[i].error);
+        if (g_pending[i].type == RESULT_STRING) free(g_pending[i].value.sval);
+        if (g_pending[i].callback && g_ctx) {
+            JSValueUnprotect(g_ctx, g_pending[i].callback);
+        }
+    }
+    g_pending_count = 0;
+    pthread_mutex_unlock(&g_mutex);
 
     for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
-        handle_free(t.env, i);
+        handle_free(env, i);
     }
 
     if (g_activity) {
-        (*t.env)->DeleteGlobalRef(t.env, g_activity);
+        (*env)->DeleteGlobalRef(env, g_activity);
         g_activity = NULL;
     }
 
-    jni_detach(&t);
+    g_ctx = NULL;
     g_vm = NULL;
-
     LOGI("JNI bridge destroyed");
 }
 
+int jni_bridge_pump(void) {
+    if (!g_ctx) return 0;
+
+    PendingResult batch[MAX_PENDING];
+    int count = 0;
+
+    pthread_mutex_lock(&g_mutex);
+    count = g_pending_count;
+    if (count > 0) {
+        memcpy(batch, g_pending, count * sizeof(PendingResult));
+        g_pending_count = 0;
+    }
+    pthread_mutex_unlock(&g_mutex);
+
+    JSContextRef ctx = g_ctx;
+
+    for (int i = 0; i < count; i++) {
+        PendingResult* r = &batch[i];
+        if (!r->callback) {
+            free(r->error);
+            if (r->type == RESULT_STRING) free(r->value.sval);
+            continue;
+        }
+
+        JSValueRef err_val = JSValueMakeNull(ctx);
+        JSValueRef result_val = JSValueMakeUndefined(ctx);
+
+        if (r->error) {
+            JSStringRef s = JSStringCreateWithUTF8CString(r->error);
+            err_val = JSValueMakeString(ctx, s);
+            JSStringRelease(s);
+            free(r->error);
+        } else {
+            switch (r->type) {
+                case RESULT_HANDLE:
+                    result_val = JSValueMakeNumber(ctx, r->value.handle);
+                    break;
+                case RESULT_INT:
+                    result_val = JSValueMakeNumber(ctx, r->value.ival);
+                    break;
+                case RESULT_DOUBLE:
+                    result_val = JSValueMakeNumber(ctx, r->value.dval);
+                    break;
+                case RESULT_BOOL:
+                    result_val = JSValueMakeBoolean(ctx, r->value.bval);
+                    break;
+                case RESULT_STRING: {
+                    JSStringRef s = JSStringCreateWithUTF8CString(r->value.sval ? r->value.sval : "");
+                    result_val = JSValueMakeString(ctx, s);
+                    JSStringRelease(s);
+                    free(r->value.sval);
+                    break;
+                }
+                case RESULT_VOID:
+                    result_val = JSValueMakeUndefined(ctx);
+                    break;
+                case RESULT_ERROR:
+                    break; /* handled above */
+            }
+        }
+
+        JSValueRef call_args[2] = { err_val, result_val };
+        JSValueRef call_exc = NULL;
+        JSObjectCallAsFunction(ctx, r->callback, NULL, 2, call_args, &call_exc);
+        if (call_exc) {
+            char* err = js_to_cstring(ctx, call_exc);
+            LOGE("JNI callback error: %s", err ? err : "?");
+            free(err);
+        }
+
+        JSValueUnprotect(ctx, r->callback);
+    }
+
+    return count;
+}
+
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
+    g_ctx = ctx;
+
     JSObjectRef jni = JSObjectMake(ctx, NULL, NULL);
 
     reg_func(ctx, jni, "findClass", js_jni_findClass);
@@ -987,6 +1295,8 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "release", js_jni_release);
     reg_func(ctx, jni, "getActivity", js_jni_getActivity);
     reg_func(ctx, jni, "getService", js_jni_getService);
+
+    set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));
 
     set_prop(ctx, env, "jni", jni);
 }

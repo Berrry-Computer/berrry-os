@@ -437,6 +437,11 @@ static int vibe_tick(struct android_app* app) {
         v->needs_render = 1;
     }
 
+    /* Pump completed async JNI calls */
+    if (jni_bridge_pump() > 0) {
+        v->needs_render = 1;
+    }
+
     /* Pump WebView state changes */
     if (webview_pump() > 0) {
         v->needs_render = 1;
