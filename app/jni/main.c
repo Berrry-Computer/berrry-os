@@ -17,11 +17,7 @@
 #include "widget.h"
 #include "hotreload.h"
 #include "jsc_bridge.h"
-#include "haptics.h"
 #include "net.h"
-#include "radio.h"
-#include "intent.h"
-#include "location.h"
 #include "paths.h"
 #include "webview.h"
 #include "jni_bridge.h"
@@ -260,11 +256,7 @@ static void vibe_startup(struct android_app* app, int reload) {
     signal(SIGUSR1, sigusr1_handler);
 
     /* Init JNI subsystems (always, since statics are in .so and reset on reload) */
-    haptics_init(app);
     net_init(app);
-    radio_init(app);
-    intent_init(app);
-    location_init(app);
     jni_bridge_init(app);
     webview_init(app);
     webview_set_app(app);
@@ -379,10 +371,6 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
          * Call destroy to clean up Java-side resources.
          * They'll be re-inited in the new .so's startup(). */
         net_destroy();
-        radio_destroy();
-        haptics_destroy();
-        intent_destroy();
-        location_destroy();
         jni_bridge_destroy();
         webview_destroy();
 
@@ -402,10 +390,6 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         jsc_destroy(v->jsc);
         hotreload_destroy(&v->hotreload);
         net_destroy();
-        radio_destroy();
-        haptics_destroy();
-        intent_destroy();
-        location_destroy();
         jni_bridge_destroy();
         font_destroy(&v->font);
         free(v);

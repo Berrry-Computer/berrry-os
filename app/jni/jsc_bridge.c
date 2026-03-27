@@ -13,11 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <android/log.h>
-#include "haptics.h"
 #include "net.h"
-#include "radio.h"
-#include "intent.h"
-#include "location.h"
 #include "webview.h"
 #include "paths.h"
 #include "jni_bridge.h"
@@ -803,32 +799,6 @@ static JSValueRef js_env_renderIcon(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
-/* ---- env.vibrate callback ---- */
-static JSValueRef js_env_vibrate(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeUndefined(ctx);
-
-    if (JSValueIsNumber(ctx, args[0])) {
-        int ms = (int)JSValueToNumber(ctx, args[0], NULL);
-        haptics_vibrate(ms);
-    } else if (JSValueIsObject(ctx, args[0])) {
-        /* Array of ints: [wait, vibe, wait, vibe, ...] */
-        JSObjectRef arr = JSValueToObject(ctx, args[0], NULL);
-        JSStringRef len_key = JSStringCreateWithUTF8CString("length");
-        int len = (int)JSValueToNumber(ctx, JSObjectGetProperty(ctx, arr, len_key, NULL), NULL);
-        JSStringRelease(len_key);
-        if (len > 0 && len <= 64) {
-            int* pattern = (int*)malloc(len * sizeof(int));
-            for (int i = 0; i < len; i++) {
-                pattern[i] = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, i, NULL), NULL);
-            }
-            haptics_pattern(pattern, len);
-            free(pattern);
-        }
-    }
-    return JSValueMakeUndefined(ctx);
-}
-
 /* ---- env.http callback ---- */
 
 /* Userdata for async HTTP: stores JSC callback ref + widget id */
@@ -1216,54 +1186,6 @@ static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeBoolean(ctx, access(path, F_OK) == 0);
 }
 
-/* ---- env.openUrl ---- */
-static JSValueRef js_env_openUrl(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                  size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeUndefined(ctx);
-    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
-    if (!str) return JSValueMakeUndefined(ctx);
-    size_t len = JSStringGetMaximumUTF8CStringSize(str);
-    char* url = (char*)malloc(len);
-    JSStringGetUTF8CString(str, url, len);
-    JSStringRelease(str);
-    intent_open_url(url);
-    free(url);
-    return JSValueMakeUndefined(ctx);
-}
-
-/* ---- env.locationRequest ---- */
-static JSValueRef js_env_locationRequest(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    location_request();
-    return JSValueMakeUndefined(ctx);
-}
-
-/* ---- env.clipboard.set/get ---- */
-static JSValueRef js_env_clipboard_set(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeUndefined(ctx);
-    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
-    if (!str) return JSValueMakeUndefined(ctx);
-    size_t len = JSStringGetMaximumUTF8CStringSize(str);
-    char* text = (char*)malloc(len);
-    JSStringGetUTF8CString(str, text, len);
-    JSStringRelease(str);
-    intent_set_clipboard(text);
-    free(text);
-    return JSValueMakeUndefined(ctx);
-}
-
-static JSValueRef js_env_clipboard_get(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    char* text = intent_get_clipboard();
-    if (!text) return JSValueMakeNull(ctx);
-    JSStringRef jstr = JSStringCreateWithUTF8CString(text);
-    JSValueRef val = JSValueMakeString(ctx, jstr);
-    JSStringRelease(jstr);
-    free(text);
-    return val;
-}
-
 /* ---- CommonJS module system ---- */
 
 /* Evaluate JS source as a CommonJS module, return module.exports */
@@ -1425,45 +1347,6 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     return obj;
 }
 
-/* ---- env.radio callbacks ---- */
-
-static JSValueRef js_env_radio_play(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeUndefined(ctx);
-    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
-    if (!str) return JSValueMakeUndefined(ctx);
-    size_t len = JSStringGetMaximumUTF8CStringSize(str);
-    char* url = (char*)malloc(len);
-    JSStringGetUTF8CString(str, url, len);
-    JSStringRelease(str);
-    radio_play(url);
-    free(url);
-    return JSValueMakeUndefined(ctx);
-}
-
-static JSValueRef js_env_radio_stop(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    radio_stop();
-    return JSValueMakeUndefined(ctx);
-}
-
-static JSValueRef js_env_radio_playing(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    return JSValueMakeBoolean(ctx, radio_is_playing());
-}
-
-static JSValueRef js_env_radio_setVolume(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 1) return JSValueMakeUndefined(ctx);
-    float vol = (float)JSValueToNumber(ctx, args[0], exc);
-    radio_set_volume(vol);
-    return JSValueMakeUndefined(ctx);
-}
-
-static JSValueRef js_env_radio_getVolume(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    return JSValueMakeNumber(ctx, radio_get_volume());
-}
 
 /* ---- env.web callbacks ---- */
 
@@ -1716,16 +1599,6 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, sys, "battery", battery);
     set_prop_value(ctx, env, "system", sys);
 
-    /* location */
-    LocationData loc = location_get();
-    JSObjectRef loc_obj = JSObjectMake(ctx, NULL, NULL);
-    set_prop_number(ctx, loc_obj, "lat", loc.lat);
-    set_prop_number(ctx, loc_obj, "lon", loc.lon);
-    set_prop_number(ctx, loc_obj, "accuracy", loc.accuracy);
-    set_prop_number(ctx, loc_obj, "timestamp", (double)loc.timestamp);
-    set_prop_bool(ctx, loc_obj, "valid", loc.valid);
-    set_prop_value(ctx, env, "location", loc_obj);
-
     /* functions */
     register_func(ctx, env, "timer", js_env_timer);
     register_func(ctx, env, "timeout", js_env_timeout);
@@ -1736,16 +1609,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "hitZone", js_env_hitZone);
     register_func(ctx, env, "render", js_env_render);
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
-    register_func(ctx, env, "vibrate", js_env_vibrate);
     register_func(ctx, env, "http", js_env_http);
-    register_func(ctx, env, "openUrl", js_env_openUrl);
-    register_func(ctx, env, "locationRequest", js_env_locationRequest);
-
-    /* clipboard */
-    JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);
-    register_func(ctx, clipboard, "set", js_env_clipboard_set);
-    register_func(ctx, clipboard, "get", js_env_clipboard_get);
-    set_prop_value(ctx, env, "clipboard", clipboard);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
@@ -1764,15 +1628,6 @@ register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, env, "termKill", js_env_termKill);
     register_func(ctx, env, "termScroll", js_env_termScroll);
     register_func(ctx, env, "fileExists", js_env_fileExists);
-
-    /* radio */
-    JSObjectRef radio = JSObjectMake(ctx, NULL, NULL);
-    register_func(ctx, radio, "play", js_env_radio_play);
-    register_func(ctx, radio, "stop", js_env_radio_stop);
-    register_func(ctx, radio, "isPlaying", js_env_radio_playing);
-    register_func(ctx, radio, "setVolume", js_env_radio_setVolume);
-    register_func(ctx, radio, "getVolume", js_env_radio_getVolume);
-    set_prop_value(ctx, env, "radio", radio);
 
     /* web (headless WebView) */
     JSObjectRef web = JSObjectMake(ctx, NULL, NULL);
