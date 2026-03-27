@@ -79,6 +79,7 @@ static struct {
     char title[256];
     char url[1024];
     int view_height;
+    GSource* load_timeout;  /* 15s fallback if LOAD_FINISHED never fires */
     int current_page;
     int total_pages;
     int content_height;
@@ -219,6 +220,12 @@ static void on_commit_buffer(void* ctx, WPEAndroidBuffer* buffer, int fence_fd) 
         AHardwareBuffer_describe(ahb, &desc);
 
         static int log_count = 0;
+        /* On-demand dump: touch /sdcard/scratch/dump_wpe to trigger */
+        int demand_dump = (access("/sdcard/scratch/dump_wpe", F_OK) == 0);
+        if (demand_dump) {
+            unlink("/sdcard/scratch/dump_wpe");
+            log_count = 0; /* reset so we dump */
+        }
         if (log_count < 10) {
             LOGI("Buffer: %ux%u stride=%u format=0x%x usage=0x%llx fence_fd=%d",
                  desc.width, desc.height, desc.stride, desc.format,
@@ -263,36 +270,77 @@ release:
 
 /* ---- GLib signal callbacks ---- */
 
+static void cancel_load_timeout(void) {
+    if (g_wpe.load_timeout) {
+        g_source_destroy(g_wpe.load_timeout);
+        g_source_unref(g_wpe.load_timeout);
+        g_wpe.load_timeout = NULL;
+    }
+}
+
+static void finish_load(WebKitWebView* web_view) {
+    cancel_load_timeout();
+    g_wpe.is_loading = 0;
+    g_wpe.is_ready = 1;
+    const char* title = webkit_web_view_get_title(web_view);
+    if (title) {
+        strncpy(g_wpe.title, title, sizeof(g_wpe.title) - 1);
+        g_wpe.title[sizeof(g_wpe.title) - 1] = '\0';
+    }
+    const char* uri = webkit_web_view_get_uri(web_view);
+    if (uri) {
+        strncpy(g_wpe.url, uri, sizeof(g_wpe.url) - 1);
+        g_wpe.url[sizeof(g_wpe.url) - 1] = '\0';
+    }
+}
+
+static gboolean on_load_timeout(gpointer data) {
+    (void)data;
+    LOGI("Load timeout (15s) — forcing ready state");
+    g_wpe.load_timeout = NULL; /* source is being removed */
+    if (g_wpe.web_view && g_wpe.is_loading) {
+        finish_load(g_wpe.web_view);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void start_load_timeout(void) {
+    cancel_load_timeout();
+    GSource* src = g_timeout_source_new(15000);
+    g_source_set_callback(src, on_load_timeout, NULL, NULL);
+    g_source_attach(src, g_wpe.main_context);
+    g_wpe.load_timeout = src;
+}
+
 static void on_load_changed(WebKitWebView* web_view, WebKitLoadEvent event, void* data) {
     (void)data;
     switch (event) {
         case WEBKIT_LOAD_STARTED:
             g_wpe.is_loading = 1;
             g_wpe.is_ready = 0;
+            start_load_timeout();
             break;
         case WEBKIT_LOAD_COMMITTED:
             break;
         case WEBKIT_LOAD_FINISHED:
-            g_wpe.is_loading = 0;
-            g_wpe.is_ready = 1;
-            /* Read title and URL */
-            {
-                const char* title = webkit_web_view_get_title(web_view);
-                if (title) {
-                    strncpy(g_wpe.title, title, sizeof(g_wpe.title) - 1);
-                    g_wpe.title[sizeof(g_wpe.title) - 1] = '\0';
-                }
-                const char* uri = webkit_web_view_get_uri(web_view);
-                if (uri) {
-                    strncpy(g_wpe.url, uri, sizeof(g_wpe.url) - 1);
-                    g_wpe.url[sizeof(g_wpe.url) - 1] = '\0';
-                }
-            }
+            finish_load(web_view);
             LOGI("Page loaded: %s", g_wpe.url);
             break;
         default:
             break;
     }
+}
+
+static gboolean on_web_process_terminated(WebKitWebView* web_view, WebKitWebProcessTerminationReason reason, void* data) {
+    (void)data;
+    const char* reason_str = (reason == WEBKIT_WEB_PROCESS_CRASHED) ? "crashed" : "exceeded memory limit";
+    LOGE("WebProcess %s — forcing ready state", reason_str);
+    cancel_load_timeout();
+    g_wpe.is_loading = 0;
+    g_wpe.is_ready = 1;
+    /* Reap any zombie children */
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+    return FALSE;
 }
 
 static void on_title_changed(WebKitWebView* web_view, GParamSpec* pspec, void* data) {
@@ -428,6 +476,7 @@ static void register_process_provider(void) {
 static void* glib_thread_func(void* arg) {
     (void)arg;
     LOGI("GLib thread starting");
+    LOGI("g_getenv(WEBKIT_INSPECTOR_SERVER)=%s", g_getenv("WEBKIT_INSPECTOR_SERVER") ?: "(null)");
 
     g_wpe.main_context = g_main_context_new();
     g_main_context_push_thread_default(g_wpe.main_context);
@@ -482,6 +531,7 @@ static void* glib_thread_func(void* arg) {
     WebKitSettings* settings = webkit_web_view_get_settings(g_wpe.web_view);
     webkit_settings_set_enable_javascript(settings, TRUE);
     webkit_settings_set_auto_load_images(settings, TRUE);
+    webkit_settings_set_enable_developer_extras(settings, TRUE);
 
     /* Set opaque white background — prevents transparent rendering */
     {
@@ -493,6 +543,7 @@ static void* glib_thread_func(void* arg) {
     g_signal_connect(g_wpe.web_view, "load-changed", G_CALLBACK(on_load_changed), NULL);
     g_signal_connect(g_wpe.web_view, "notify::title", G_CALLBACK(on_title_changed), NULL);
     g_signal_connect(g_wpe.web_view, "notify::uri", G_CALLBACK(on_uri_changed), NULL);
+    g_signal_connect(g_wpe.web_view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
 
     /* Mark view as visible and focused */
     wpe_view_backend_add_activity_state(g_wpe.wpe_backend,
@@ -589,6 +640,28 @@ static gboolean do_tap(gpointer data) {
 }
 
 typedef struct {
+    uint32_t keysym;
+    bool pressed;
+    uint32_t modifiers;
+} KeyData;
+
+static gboolean do_key(gpointer data) {
+    KeyData* d = (KeyData*)data;
+    if (!g_wpe.wpe_backend) { free(d); return G_SOURCE_REMOVE; }
+
+    struct wpe_input_keyboard_event evt = {
+        .time = now_ms(),
+        .key_code = d->keysym,
+        .hardware_key_code = 0,
+        .pressed = d->pressed,
+        .modifiers = d->modifiers,
+    };
+    wpe_view_backend_dispatch_keyboard_event(g_wpe.wpe_backend, &evt);
+    free(d);
+    return G_SOURCE_REMOVE;
+}
+
+typedef struct {
     char* js;
 } InjectJsData;
 
@@ -641,6 +714,11 @@ void webview_init(struct android_app* app) {
     pthread_mutex_init(&g_wpe.pixel_lock, NULL);
     pthread_mutex_init(&g_wpe.init_lock, NULL);
     pthread_cond_init(&g_wpe.init_cond, NULL);
+
+    /* Enable remote Web Inspector before WebKit loads */
+    setenv("WEBKIT_INSPECTOR_SERVER", "127.0.0.1:9222", 1);
+    setenv("WEBKIT_INSPECTOR_RESOURCES_PATH", "/sdcard/vibe/inspector", 1);
+    LOGI("WEBKIT_INSPECTOR_SERVER=%s", getenv("WEBKIT_INSPECTOR_SERVER"));
 
     /* Spawn GLib thread */
     pthread_create(&g_wpe.glib_thread, NULL, glib_thread_func, NULL);
@@ -732,6 +810,15 @@ void webview_go_back(void) {
 void webview_go_forward(void) {
     if (!g_wpe.inited) return;
     invoke_on_glib_thread(do_go_forward, NULL);
+}
+
+void webview_send_key(uint32_t keysym, int pressed, uint32_t modifiers) {
+    if (!g_wpe.inited) return;
+    KeyData* d = (KeyData*)malloc(sizeof(KeyData));
+    d->keysym = keysym;
+    d->pressed = pressed;
+    d->modifiers = modifiers;
+    invoke_on_glib_thread(do_key, d);
 }
 
 void webview_inject_js(const char* js) {
