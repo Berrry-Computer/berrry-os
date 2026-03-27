@@ -2,11 +2,12 @@
 
 *, *::before, *::after {
   color: #000 !important;
-  background: #fff !important;
+  background-color: #fff !important;
   box-shadow: none !important;
   text-shadow: none !important;
   border-color: #000 !important;
 }
+
 
 video, iframe, canvas {
   display: none !important;

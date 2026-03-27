@@ -6,6 +6,13 @@ const FOOTER_H = 72;
 const CONTENT_Y = HEADER_H;
 const CONTENT_H = 800 - HEADER_H - FOOTER_H;
 
+// WPE keysym map for special keys (ASCII chars use their codepoint directly)
+const WPE_KEYS = {
+    Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+    Delete: 0xffff, ArrowLeft: 0xff51, ArrowUp: 0xff52,
+    ArrowRight: 0xff53, ArrowDown: 0xff54, ' ': 0x0020,
+};
+
 module.exports = {
 
 init(env) {
@@ -89,16 +96,15 @@ render(ctx, env) {
             s.input_text = s.input_text.slice(0, s.cursor) + env.input.text + s.input_text.slice(s.cursor);
             s.cursor++;
         }
-    } else {
-        // Navigation mode
-        if (env.input.key === 'ArrowRight' || env.input.key === 'ArrowDown') {
-            if (pageInfo.current < pageInfo.total - 1) {
-                env.web.scroll(pageInfo.current + 1);
-            }
-        } else if (env.input.key === 'ArrowLeft' || env.input.key === 'ArrowUp') {
-            if (pageInfo.current > 0) {
-                env.web.scroll(pageInfo.current - 1);
-            }
+    } else if (env.input.key) {
+        // Navigation mode — forward keys to WPE
+        var keysym = WPE_KEYS[env.input.key];
+        if (!keysym && env.input.text && env.input.text.length === 1) {
+            keysym = env.input.text.charCodeAt(0);
+        }
+        if (keysym) {
+            env.web.sendKey(keysym, 1, 0); // key down
+            env.web.sendKey(keysym, 0, 0); // key up
         }
     }
 
@@ -177,9 +183,10 @@ render(ctx, env) {
     // ---- Draw content ----
     env.hitZone(0, CONTENT_Y, w, CONTENT_H, 'web_content');
     ctx.clip(0, CONTENT_Y, w, CONTENT_H);
-    if (ready) {
-        // Blit WebView pixels
+    if (ready || env.web.dirty()) {
+        // Blit WebView pixels — show partial content while still loading
         env.web.draw(0, CONTENT_Y, w, CONTENT_H);
+        if (loading) env.timer(200);
     } else if (loading || s.url) {
         ctx.setFont(FONT.body);
         centerText(ctx, 'Loading...', CONTENT_Y + CONTENT_H / 2, w);

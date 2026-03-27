@@ -42,7 +42,6 @@ module.exports = {
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       { spec: 'tool.fonttest@full()', label: 'FontTest' },
-      { spec: 'test.gl-iframe@full()', label: 'GL Test' },
     ];
   },
 
