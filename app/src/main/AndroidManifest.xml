@@ -21,6 +21,11 @@
             android:name="com.minimalcompany.minimalrefreshservice"
             android:required="false" />
 
+        <service
+            android:name="com.vibe.os.EGLTestService"
+            android:process=":egltest"
+            android:exported="false" />
+
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
