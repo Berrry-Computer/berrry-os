@@ -75,6 +75,13 @@ static void setup_environment(JNIEnv* env, jobject context, const char* libDir) 
     setenv("LD_LIBRARY_PATH", ld, 1);
     setenv("LIBRARY_PATH", ld, 1);
 
+    /* Preload our EGL tracer into WPE subprocesses. */
+    if (ld && ld[0]) {
+        char preload_path[768];
+        snprintf(preload_path, sizeof(preload_path), "%s/libvibe_egltrace.so", ld);
+        setenv("LD_PRELOAD", preload_path, 1);
+    }
+
     /* GIO modules — must point to native lib dir where libgioopenssl.so lives */
     setenv("GIO_EXTRA_MODULES", ld, 1);
 
@@ -163,6 +170,24 @@ static void init_gstreamer(JNIEnv* env, jobject context) {
     }
 }
 
+static void preload_egl_tracer(const char* libDir) {
+    if (!libDir || !libDir[0]) {
+        LOGI("No libDir available for EGL tracer preload");
+        return;
+    }
+
+    char trace_path[768];
+    snprintf(trace_path, sizeof(trace_path), "%s/libvibe_egltrace.so", libDir);
+
+    void* trace_handle = dlopen(trace_path, RTLD_NOW | RTLD_GLOBAL);
+    if (!trace_handle) {
+        LOGE("dlopen(%s) failed: %s", trace_path, dlerror());
+        return;
+    }
+
+    LOGI("EGL tracer loaded from %s", trace_path);
+}
+
 JNIEXPORT void JNICALL
 Java_com_vibe_os_WPEProcessService_nativeMain(JNIEnv* env, jclass clazz,
                                                jlong pid, jint type, jint fd,
@@ -205,6 +230,11 @@ Java_com_vibe_os_WPEProcessService_nativeMain(JNIEnv* env, jclass clazz,
         if (libDir) {
             setenv("LD_LIBRARY_PATH", libDir, 1);
             setenv("GIO_EXTRA_MODULES", libDir, 1);
+            {
+                char preload_path[768];
+                snprintf(preload_path, sizeof(preload_path), "%s/libvibe_egltrace.so", libDir);
+                setenv("LD_PRELOAD", preload_path, 1);
+            }
         }
         setenv("GST_DEBUG", "gldebug:0", 1);
     }
@@ -217,6 +247,9 @@ Java_com_vibe_os_WPEProcessService_nativeMain(JNIEnv* env, jclass clazz,
     if (context) {
         init_gstreamer(env, context);
     }
+
+    LOGI("LD_PRELOAD=%s", getenv("LD_PRELOAD") ?: "(null)");
+    preload_egl_tracer(libDir);
 
     /* Ensure libWPEWebKit-2.0.so is loaded (it provides the entry points) */
     void* webkit_handle = dlopen("libWPEWebKit-2.0.so", RTLD_NOW | RTLD_GLOBAL);

@@ -121,6 +121,13 @@ DisplayPreset enum:
 - [MP01Experiments/MP01-LineageGSI](https://github.com/MP01Experiments/MP01-LineageGSI) — LineageOS GSI for the phone
 - No official SDK or developer documentation found
 
+## Browser / GPU Findings
+
+- The device uses a Mali-G57 / MT6789 graphics stack that appears sensitive to accelerated browser image rendering paths.
+- In WPE WebKit on Android, direct accelerated Skia image drawing can produce black image regions even when the decoded source image pixels are valid.
+- A temporary raster `SkSurface` fallback inside `GraphicsContextSkia::drawNativeImage()` makes most reCAPTCHA image tiles visible again, which strongly suggests a Mali-specific accelerated image-draw bug rather than a decode or compositor-copy bug.
+- Remaining broken pieces are smaller image/content paths that likely need the same fallback policy broadened beyond the current large-image heuristic.
+
 ## Open Questions
 
 1. Where is `com.minimalcompany.minimalrefreshservice.jar` actually located? May be compiled into `framework.jar` or `services.jar`.

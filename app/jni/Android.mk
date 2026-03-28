@@ -64,6 +64,13 @@ LOCAL_SRC_FILES := vibe_subprocess.c
 LOCAL_LDLIBS := -llog -ldl
 include $(BUILD_SHARED_LIBRARY)
 
+# vibe_egltrace — LD_PRELOAD hook for EGL calls in WPE subprocesses
+include $(CLEAR_VARS)
+LOCAL_MODULE := vibe_egltrace
+LOCAL_SRC_FILES := egltrace.c
+LOCAL_LDLIBS := -llog -ldl -lEGL
+include $(BUILD_SHARED_LIBRARY)
+
 # vibe_loader — owns main loop, hot-reloads libvibe_real.so
 # Links android_native_app_glue (provides android_main thread).
 # dlopen's the real .so via vibe_get_api().

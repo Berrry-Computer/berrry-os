@@ -2,7 +2,14 @@
 
 ## Summary
 
-Remote images (JPEG, some PNG) render as **black rectangles** in WPE WebKit on Android (Mali-G57 MC2, MediaTek MT6789). This affects both main page and iframe content. The root cause is a failed EGL context creation in the WebProcess, which breaks GPU texture upload for image compositing.
+Remote images (JPEG, some PNG) render as black rectangles in WPE WebKit on Android (Mali-G57 MC2, MediaTek MT6789). Initial debugging focused on EGL context creation failures in the WebProcess, but the later source-level tracing showed the visible reCAPTCHA black tiles were not caused by the main EGL/display setup, final compositor blending, or GPU-to-GPU texture copy alone.
+
+The current best explanation is:
+
+1. Source images decode correctly.
+2. Large image draws on the accelerated Skia path are buggy on this device/GPU stack.
+3. Forcing those large `drawNativeImage()` calls through a temporary raster `SkSurface` before drawing onto the accelerated canvas makes most reCAPTCHA tiles visible again.
+4. The remaining black pieces are on smaller image/content paths that still bypass that raster workaround.
 
 ## Test Results (2026-03-27)
 
@@ -28,76 +35,110 @@ Test page: `vibe/data/gl-test.html` served via HTTP to WPE browser.
 - **Canvas 2D fills work.** Simple `fillRect()` calls render correctly in both main page and iframes, because they use CPU-side 2D canvas, not the GPU compositor.
 - **`browser.css` is unused.** Despite containing `iframe, canvas { display: none }`, it is never injected — no code references it.
 
-## Root Cause
+## Current Root Cause Model
 
-The WebProcess logs show:
+The original WebProcess logs showed:
 ```
 eglCreateContextImpl:934 error 3004 (EGL_BAD_ATTRIBUTE)
 ```
 
-This error occurs in **both** fork+exec'd and Service-launched WebProcess — confirming it's a `libWPEWebKit-2.0.so` bug, not a process launch issue.
+This error occurs in both fork+exec'd and Service-launched WebProcess, confirming it is inside `libWPEWebKit-2.0.so` / its graphics stack, not in our process-launch code.
 
-### What happens
+However, the later instrumentation narrowed the visible image failure much further:
 
-1. WebProcess tries to create an EGL context for the `ThreadedCompositor`
-2. Mali GPU rejects the context attributes with `EGL_BAD_ATTRIBUTE`
-3. Without a valid GL context, texture upload fails
-4. Decoded image pixel data cannot be uploaded as GPU textures
-5. The compositor renders empty/black textures for `<img>` elements
+1. The main WebCore EGL context path succeeds.
+2. The ANGLE/WebGL path was broken too, but disabling it did not fix the black image tiles.
+3. `TextureMapper` does draw the relevant layer textures.
+4. For the broken tiles, pixels are already black by the time they reach `BitmapTexture::updateContents(...)`.
+5. For GL-backed coordinated tiles, `copyFromExternalTexture(...)` and `swapTexture(...)` both preserve whatever pixels they receive.
+6. Large `GraphicsContextSkia::drawNativeImage(...)` calls have valid source image pixels, but the direct accelerated path produces bad final content on this Mali stack.
+7. Routing those large image draws through a temporary raster `SkSurface` makes most reCAPTCHA tiles visible.
+
+### What is now ruled out
+
+- Not `adb screencap`
+- Not iframe isolation
+- Not CSS injection
+- Not final compositor blending
+- Not `copyFromExternalTexture(...)`
+- Not `swapTexture(...)`
+- Not image decode itself
+- Not the source `NativeImage` pixels for the large reCAPTCHA draws
+- Not just ANGLE/WebGL
 
 ### Why some things still render
 
-- **Canvas 2D** (`fillRect`, `drawImage`): Uses CPU-side Cairo software rendering, bypasses GPU compositor
-- **SVG data URIs**: Rendered as vector graphics by the layout engine, not as raster textures
-- **PNG with transparency**: May use a different compositing path (alpha-blended layers vs opaque textures)
-- **Text/borders**: Rendered by the layout engine's paint phase, not as GPU textures
-
-### Why our GLContext.cpp patch didn't fix it
-
-We patched line 488 to skip debug EGL attributes on Android:
-```cpp
-#if (!LOG_DISABLED || !RELEASE_LOG_DISABLED) && !OS(ANDROID)
-```
-
-However, analysis shows:
-- `LOG_DISABLED = 1` in Release builds (from `!ASSERT_ENABLED`)
-- `RELEASE_LOG_DISABLED = 0` on Android (from `!(... || OS(ANDROID))` in WTF/Assertions.h)
-- So the `#if` evaluates to `(!1 || !0) && !1` = `(0 || 1) && 0` = **0**
-- The debug block is already **compiled out** by the preprocessor
-- Our `&& !OS(ANDROID)` guard is redundant — the block never executes
-
-Wait — re-checking: `!LOG_DISABLED || !RELEASE_LOG_DISABLED` = `!1 || !0` = `0 || 1` = `1`. Then `1 && !OS(ANDROID)` = `1 && 0` = `0`. So our patch DOES prevent it... but the error still occurs.
-
-**The EGL_BAD_ATTRIBUTE error comes from a DIFFERENT code path** — not the debug attributes block. There must be another `eglCreateContext` call in WebKit that passes unsupported attributes on Mali.
+- Canvas 2D fills and some non-image content are unaffected.
+- Many smaller UI textures render normally.
+- After the raster fallback patch, most reCAPTCHA image tiles render normally.
+- The remaining failures are narrower: the top-right preview tile and a few small placeholder-like elements.
 
 ## What We Tried
 
-### 1. Patching GLContext.cpp (no effect)
-Skipped debug EGL attributes on Android. The error still occurs from a different code path.
+### 1. EGL / WebProcess tracing
 
-### 2. Android Services for WebProcess (works, but doesn't fix images)
-Switched WebProcess launch from `fork()+execv()` to Android Services (`bindService` with `android:process`). The Service process gets proper GPU access via Zygote (confirmed by EGL test). But the EGL_BAD_ATTRIBUTE error still occurs inside WebKit's own EGL code.
+- Patched `GLContext.cpp`, `PlatformDisplayLibWPE.cpp`, `GLDisplay.cpp`, and related startup paths.
+- Confirmed the main WebCore EGL context creation succeeds with minimal ES2 attrs.
+- Confirmed the bad `EGL_BAD_ATTRIBUTE` path was elsewhere.
 
-### 3. Test page analysis
-Proved the bug is in GPU texture compositing for `<img>` elements, not in image loading, iframe isolation, or CSS injection.
+### 2. ANGLE / WebGL tracing
+
+- Instrumented ANGLE and GPU-process WebGL paths.
+- Identified a separate ANGLE context path with problematic attrs.
+- Disabling WebGL removed that error path but did **not** fix the black image tiles.
+
+### 3. TextureMapper / coordinated backing store tracing
+
+- Confirmed the captcha layers reach `TextureMapper` and are drawn.
+- Confirmed the affected tiles use the accelerated coordinated path (`backedByOpenGL=1`).
+- Confirmed `copyFromExternalTexture(...)` preserves good pixels when that path is used.
+- Confirmed full-tile `swapTexture(...)` also preserves the incoming pixels it receives.
+
+### 4. Producer-side accelerated tile tracing
+
+- Sampled at `CoordinatedAcceleratedTileBuffer::completePainting()`.
+- Observed the bad pixels already exist by the end of accelerated tile painting.
+
+### 5. Skia image-draw tracing
+
+- Sampled `GraphicsContextSkia::drawNativeImage(...)`.
+- Confirmed the large `300x300` reCAPTCHA source images contain valid non-black pixels.
+- Tried reading the accelerated canvas before/after `drawImageRect(...)`, but `SkCanvas::readPixels(...)` fails on this accelerated surface on Android.
+
+### 6. Raster fallback for large image draws
+
+- Forced suspicious large `drawNativeImage()` calls through a temporary raster `SkSurface`, then drew that raster snapshot onto the accelerated canvas.
+- Result: most reCAPTCHA grid tiles became visible in the live framebuffer.
+- Remaining issues: top-right preview tile and some smaller bottom elements still render black/empty.
 
 ## Next Steps
 
-1. **Find the actual EGL attribute causing the error.** The error is at `eglCreateContextImpl:934` — need to check all `eglCreateContext` calls in the WebKit source, not just the debug block at line 488. Search for `EGL_CONTEXT_FLAGS_KHR`, `EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR`, or any extension-specific attributes.
+1. **Broaden the raster fallback from “large image draws” to the remaining small-image paths.**
+   The logs show many smaller accelerated tiles such as `113x52`, `81x20`, `22x22`, `20x20`, `28x28`, `400x68`, and `400x256`. The visible remaining black pieces are likely coming from:
+   - smaller `GraphicsContextSkia::drawNativeImage(...)` calls that do not match the current heuristic, or
+   - another adjacent small contents-buffer path.
 
-2. **Try building with `LOG_DISABLED=1` as a compile flag.** Even though it should default to 1 in Release, explicitly setting it ensures all debug EGL paths are eliminated.
+2. **Patch `GraphicsContextSkia::drawNativeImage(...)` policy, not just the current debug heuristic.**
+   The most practical next patch is to expand the Android raster workaround from:
+   - only “large suspicious draws”
+   to either:
+   - all `drawNativeImage()` calls on Android, or
+   - all non-texture-backed `drawNativeImage()` calls on Android.
 
-3. **Instrument `eglCreateContext` via LD_PRELOAD.** Intercept the call to see exactly which attributes are being passed when the error occurs.
+3. **If needed, extend the same workaround to `drawImageBuffer()` / small layer buffers.**
+   The top-right preview tile and bottom placeholders may not share the exact same draw shape as the main `300x300` image tiles. If broadening `drawNativeImage()` is not enough, the next candidate is the small `ImageBuffer`/contents-buffer path.
 
-4. **Check GStreamer GL context.** GStreamer (used for media) also creates EGL contexts. The error might come from `libgstgl-1.0.so`, not from WebKit's `GLContext.cpp`.
-
-5. **Try disabling hardware-accelerated image decoding.** If there's a WebKit setting to force software image decode + display, that would bypass the GPU texture upload entirely.
+4. **Keep the source-level Android logging.**
+   It is now clear which layers of the stack are healthy and which are not; this logging is valuable until the remaining small-image cases are fixed.
 
 ## Files
 
 - `app/jni/webview_wpe.c` — WPE integration, process provider (now uses Services)
 - `app/jni/vibe_subprocess.c` — JNI helper for subprocess Services
 - `app/java/com/vibe/os/WPEProcessService.java` — Android Service for WebProcess
-- `app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/egl/GLContext.cpp` — EGL context creation (patched)
+- `app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp` — current raster fallback workaround for large image draws
+- `app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/texmap/BitmapTexture.cpp` — upload/copy instrumentation
+- `app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp` — accelerated producer sampling
+- `app/jni/wpe-ref/wpe-source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreTile.cpp` — swap/copy path classification
 - `vibe/data/gl-test.html` — test page for image rendering
 - `vibe/browser.css` — unused, not injected
