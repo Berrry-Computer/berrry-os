@@ -1395,14 +1395,32 @@ static JSValueRef js_env_web_draw(JSContextRef ctx, JSObjectRef function, JSObje
     int dx = b->draw_offset_x + x;
     int dy = b->draw_offset_y + y;
 
-    /* Blit webview pixels to framebuffer, clipped to (w, h) */
-    for (int row = 0; row < h && row < WEBVIEW_PX_H; row++) {
+    if (x < 0) {
+        w += x;
+        dx -= x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        dy -= y;
+        y = 0;
+    }
+    if (w <= 0 || h <= 0) {
+        webview_pixels_clear_dirty();
+        return JSValueMakeBoolean(ctx, 0);
+    }
+    if (w > WEBVIEW_PX_W) w = WEBVIEW_PX_W;
+    if (h > WEBVIEW_PX_H) h = WEBVIEW_PX_H;
+
+    /* Blit the webview origin to the destination rect on screen. */
+    for (int row = 0; row < h; row++) {
         int fb_y = dy + row;
         if (fb_y < 0 || fb_y >= SCREEN_H) continue;
-        for (int col = 0; col < w && col < WEBVIEW_PX_W; col++) {
+        for (int col = 0; col < w; col++) {
             int fb_x = dx + col;
             if (fb_x < 0 || fb_x >= SCREEN_W) continue;
-            b->fb->pixels[fb_y * SCREEN_W + fb_x] = pixels[row * WEBVIEW_PX_W + col];
+            b->fb->pixels[fb_y * SCREEN_W + fb_x] =
+                pixels[row * WEBVIEW_PX_W + col];
         }
     }
     webview_pixels_clear_dirty();

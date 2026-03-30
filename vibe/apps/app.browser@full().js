@@ -13,6 +13,54 @@ const WPE_KEYS = {
     ArrowRight: 0xff53, ArrowDown: 0xff54, ' ': 0x0020,
 };
 
+function injectFocusedText(env, text) {
+    env.web.inject(
+        "(function(t){" +
+        "var el=document.activeElement;" +
+        "if(!el)return;" +
+        "var editable=el&&(" +
+        "el.isContentEditable||" +
+        "el.tagName==='TEXTAREA'||" +
+        "(el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(el.type||'text'))" +
+        ");" +
+        "if(!editable)return;" +
+        "if(typeof el.selectionStart==='number'&&typeof el.selectionEnd==='number'&&typeof el.setRangeText==='function'){" +
+        "el.setRangeText(t,el.selectionStart,el.selectionEnd,'end');" +
+        "}else if(el.isContentEditable){" +
+        "document.execCommand('insertText',false,t);" +
+        "}else{" +
+        "el.value=(el.value||'')+t;" +
+        "}" +
+        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+        "})(" + JSON.stringify(text) + ");"
+    );
+}
+
+function deleteFocusedText(env) {
+    env.web.inject(
+        "(function(){" +
+        "var el=document.activeElement;" +
+        "if(!el)return;" +
+        "var editable=el&&(" +
+        "el.isContentEditable||" +
+        "el.tagName==='TEXTAREA'||" +
+        "(el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(el.type||'text'))" +
+        ");" +
+        "if(!editable)return;" +
+        "if(typeof el.selectionStart==='number'&&typeof el.selectionEnd==='number'&&typeof el.setRangeText==='function'){" +
+        "var s=el.selectionStart,e=el.selectionEnd;" +
+        "if(s===e&&s>0)s--;" +
+        "el.setRangeText('',s,e,'end');" +
+        "}else if(el.isContentEditable){" +
+        "document.execCommand('delete',false,null);" +
+        "}else{" +
+        "el.value=(el.value||'').slice(0,-1);" +
+        "}" +
+        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+        "})();"
+    );
+}
+
 module.exports = {
 
 init(env) {
@@ -98,11 +146,16 @@ render(ctx, env) {
         }
     } else if (env.input.key) {
         // Navigation mode — forward keys to WPE
+        if (env.input.key === 'Backspace') {
+            deleteFocusedText(env);
+        } else if (env.input.text && env.input.text.length === 1) {
+            injectFocusedText(env, env.input.text);
+        }
         var keysym = WPE_KEYS[env.input.key];
         if (!keysym && env.input.text && env.input.text.length === 1) {
             keysym = env.input.text.charCodeAt(0);
         }
-        if (keysym) {
+        if (keysym && env.input.key !== 'Backspace' && !(env.input.text && env.input.text.length === 1)) {
             env.web.sendKey(keysym, 1, 0); // key down
             env.web.sendKey(keysym, 0, 0); // key up
         }
@@ -118,11 +171,14 @@ render(ctx, env) {
     } else if (env.input.hit === 'next_page') {
         if (pageInfo.current < pageInfo.total - 1) env.web.scroll(pageInfo.current + 1);
     } else if (env.input.hit === 'web_back') {
+        s.typing = false;
         env.web.back();
     } else if (env.input.hit === 'web_fwd') {
+        s.typing = false;
         env.web.forward();
     } else if (env.input.hit === 'web_content' && ready) {
         // Forward tap to WebView (convert from widget coords to content coords)
+        s.typing = false;
         var tx = env.input.touch.x;
         var ty = env.input.touch.y - CONTENT_Y;
         if (tx >= 0 && ty >= 0 && tx < w && ty < CONTENT_H) {
