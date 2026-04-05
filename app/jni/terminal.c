@@ -627,29 +627,27 @@ int terminal_start(Terminal* term, const char* shell) {
             chdir("/sdcard");
         }
 
-        /* Restore claude wrapper (npm bin/claude is a symlink to cli.js;
-           writing through it destroys cli.js — so unlink first) */
+        /* Restore a shell wrapper for Claude Code.
+           npm's global bin/claude may be a symlink into the package tree, so
+           overwrite it with a standalone launcher rather than writing through
+           the symlink target. Using `node cli.js` is more robust than the
+           previous `node -e 'import(...)'` shim, which could hang before
+           entering the CLI main path. */
         {
-            const char* wrapper = DATA_DIR "claude-wrapper.sh";
             char claude_bin[256];
+            char cli_js[512];
             snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
-            struct stat st;
-            if (stat(wrapper, &st) == 0) {
-                /* Remove symlink so we don't write through to cli.js */
-                unlink(claude_bin);
-                FILE* src = fopen(wrapper, "r");
-                if (src) {
-                    FILE* dst = fopen(claude_bin, "w");
-                    if (dst) {
-                        char buf[512];
-                        size_t n;
-                        while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
-                            fwrite(buf, 1, n, dst);
-                        fclose(dst);
-                        chmod(claude_bin, 0755);
-                    }
-                    fclose(src);
-                }
+            snprintf(cli_js, sizeof(cli_js),
+                     "%s/lib/node_modules/@anthropic-ai/claude-code/cli.js", prefix);
+
+            unlink(claude_bin);
+
+            FILE* dst = fopen(claude_bin, "w");
+            if (dst) {
+                fprintf(dst, "#!%s/bin/bash\n", prefix);
+                fprintf(dst, "exec %s/bin/node %s \"$@\"\n", prefix, cli_js);
+                fclose(dst);
+                chmod(claude_bin, 0755);
             }
         }
 
@@ -865,4 +863,3 @@ void terminal_dump(Terminal* term, const char* path) {
     fclose(f);
     LOGI("Terminal dumped to %s", path);
 }
-
