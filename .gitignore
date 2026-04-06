@@ -7,6 +7,7 @@ local.properties
 .idea/
 third_party/
 !third_party/wpe/BUILD.md
+app/jni/wpe-ref/wpe-source/
 .claude/
 gradle/
 gradlew
