@@ -1073,6 +1073,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     terminal_read(term);
 
     int scroll = term->scroll_offset;
+    int sync_mode = term->sync_output_mode;
 
     int tcols = term->cols;
     int trows = term->rows;
@@ -1094,7 +1095,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             if (src < 0 || src >= trows) {
                 row = NULL;
             } else {
-                row = term->cells[src];
+                row = sync_mode ? term->sync_cells[src] : term->cells[src];
             }
         }
 
@@ -1147,13 +1148,16 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     JSObjectRef attrs = JSObjectMakeArray(ctx, trows, attrVals, NULL);
 
     /* Build result object: {lines, attrs, cursorRow, cursorCol, rows, cols, scrolled} */
-    LOGI("termGetLines: cursor=(%d,%d) visible=%d scroll=%d", term->cursor_row, term->cursor_col, term->cursor_visible, scroll);
+    int cursor_row = sync_mode ? term->sync_cursor_row : term->cursor_row;
+    int cursor_col = sync_mode ? term->sync_cursor_col : term->cursor_col;
+    int cursor_visible = sync_mode ? term->sync_cursor_visible : term->cursor_visible;
+    LOGI("termGetLines: cursor=(%d,%d) visible=%d scroll=%d sync=%d", cursor_row, cursor_col, cursor_visible, scroll, sync_mode);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_value(ctx, result, "lines", lines);
     set_prop_value(ctx, result, "attrs", attrs);
-    set_prop_number(ctx, result, "cursorRow", scroll == 0 ? term->cursor_row : -1);
-    set_prop_number(ctx, result, "cursorCol", term->cursor_col);
-    set_prop_number(ctx, result, "cursorVisible", term->cursor_visible);
+    set_prop_number(ctx, result, "cursorRow", scroll == 0 ? cursor_row : -1);
+    set_prop_number(ctx, result, "cursorCol", cursor_col);
+    set_prop_number(ctx, result, "cursorVisible", cursor_visible);
     set_prop_number(ctx, result, "rows", trows);
     set_prop_number(ctx, result, "cols", tcols);
     set_prop_number(ctx, result, "scrolled", scroll > 0 ? 1 : 0);
@@ -1503,6 +1507,30 @@ static JSValueRef js_env_web_sendkey(JSContextRef ctx, JSObjectRef function, JSO
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_web_committext(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                         size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSValueToStringCopy(ctx, args[0], exc);
+    size_t len = JSStringGetMaximumUTF8CStringSize(str);
+    char* text = (char*)malloc(len);
+    if (text) {
+        JSStringGetUTF8CString(str, text, len);
+        webview_commit_text(text);
+        free(text);
+    }
+    JSStringRelease(str);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_deletesurrounding(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                                size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int offset = (int)JSValueToNumber(ctx, args[0], exc);
+    uint32_t n_chars = (argc >= 2) ? (uint32_t)JSValueToNumber(ctx, args[1], exc) : 1;
+    webview_delete_surrounding(offset, n_chars);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_web_dirty(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
     return JSValueMakeBoolean(ctx, webview_pixels_dirty());
@@ -1663,6 +1691,8 @@ register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, web, "inject", js_env_web_inject);
     register_func(ctx, web, "tap", js_env_web_tap);
     register_func(ctx, web, "sendKey", js_env_web_sendkey);
+    register_func(ctx, web, "commitText", js_env_web_committext);
+    register_func(ctx, web, "deleteSurrounding", js_env_web_deletesurrounding);
     register_func(ctx, web, "dirty", js_env_web_dirty);
     register_func(ctx, web, "capture", js_env_web_capture);
     set_prop_value(ctx, env, "web", web);

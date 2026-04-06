@@ -22,8 +22,11 @@
 typedef struct {
     uint32_t ch;    /* Unicode codepoint (or 0/32 for empty) */
     uint8_t attr;   /* ATTR_* flags */
+    uint8_t flags;  /* CELL_* flags */
     uint8_t dirty;  /* needs redraw */
 } TermCell;
+
+#define CELL_CONTINUATION (1 << 0)
 
 typedef struct {
     /* PTY */
@@ -36,6 +39,7 @@ typedef struct {
 
     /* Screen buffer */
     TermCell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    uint8_t row_wrapped[TERM_MAX_ROWS];
     int cursor_row, cursor_col;
     int cursor_visible;
 
@@ -44,11 +48,27 @@ typedef struct {
     int scrollback_count;  /* total lines in scrollback */
     int scroll_offset;     /* 0 = live, >0 = scrolled up N lines */
 
-    /* Saved cursor (for ESC 7 / ESC 8) */
-    int saved_row, saved_col;
+    /* Saved cursor state */
+    int dec_saved_row, dec_saved_col;
+    int dec_saved_wrap_pending;
+    int csi_saved_row, csi_saved_col;
+    int csi_saved_wrap_pending;
 
     /* ANSI parser state */
-    enum { PS_NORMAL, PS_ESC, PS_CSI, PS_OSC, PS_CHARSET } parse_state;
+    enum {
+        PS_NORMAL,
+        PS_ESC,
+        PS_CSI,
+        PS_OSC,
+        PS_OSC_ESC,
+        PS_DCS,
+        PS_DCS_ESC,
+        PS_PM,
+        PS_PM_ESC,
+        PS_APC,
+        PS_APC_ESC,
+        PS_CHARSET
+    } parse_state;
     char csi_buf[64];
     int csi_len;
 
@@ -61,15 +81,32 @@ typedef struct {
 
     /* Alternate screen buffer */
     TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    uint8_t alt_row_wrapped[TERM_MAX_ROWS];
     int alt_cursor_row, alt_cursor_col;
     int using_alt_screen;
+
+    /* Synchronized output (DECSET/DECRST ?2026) */
+    int sync_output_mode;
+    TermCell sync_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    int sync_cursor_row, sync_cursor_col;
+    int sync_cursor_visible;
+    int sync_using_alt_screen;
 
     /* Scroll region */
     int scroll_top, scroll_bottom;
 
     /* Modes */
+    int cursor_key_mode;   /* DECCKM */
     int auto_wrap;         /* DECAWM — wrap at right margin */
     int origin_mode;       /* DECOM */
+    int insert_mode;       /* IRM */
+    int keypad_application_mode;
+    int mouse_tracking_mode;   /* 0/1000/1002/1003 */
+    int mouse_sgr_mode;        /* 1006 */
+    int focus_reporting_mode;  /* 1004 */
+    int bracketed_paste_mode;  /* 2004 */
+    int keyboard_protocol_mode; /* 2031 / CSI-u style keyboard flags */
+    int wrap_pending;
 
     /* Full redraw needed */
     int full_dirty;

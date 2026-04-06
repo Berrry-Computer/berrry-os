@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "start": "node testbed.js",
-    "watch": "node testbed.js --watch"
+    "watch": "node testbed.js --watch",
+    "replay-terminal": "node replay-terminal.js"
   },
   "dependencies": {
+    "@xterm/headless": "^6.0.0",
     "canvas": "^3.1.0",
     "chokidar": "^4.0.0"
   }

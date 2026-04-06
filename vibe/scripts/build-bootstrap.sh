@@ -102,6 +102,13 @@ export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
 
 # Claude Code
 # export ANTHROPIC_API_KEY=sk-ant-...
+claude() {
+  "$PREFIX/bin/node" \
+    "$PREFIX/lib/node_modules/@anthropic-ai/claude-code/cli.js" "$@"
+  status=$?
+  [ -t 1 ] && printf '\r\n'
+  return "$status"
+}
 
 # Aliases
 alias ll='ls -la'
