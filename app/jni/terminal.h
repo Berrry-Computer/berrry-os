@@ -71,6 +71,8 @@ typedef struct {
     } parse_state;
     char csi_buf[64];
     int csi_len;
+    char osc_buf[1024];
+    int osc_len;
 
     /* UTF-8 decoder */
     int utf8_remain;
@@ -108,6 +110,9 @@ typedef struct {
     int keyboard_protocol_mode; /* 2031 / CSI-u style keyboard flags */
     int wrap_pending;
 
+    /* App-facing terminal events */
+    char pending_open_url[1024];
+
     /* Full redraw needed */
     int full_dirty;
 } Terminal;
@@ -133,5 +138,6 @@ void terminal_dump(Terminal* term, const char* path);
 void terminal_scroll_up(Terminal* term, int lines);
 void terminal_scroll_down(Terminal* term, int lines);
 void terminal_scroll_to_bottom(Terminal* term);
+const char* terminal_consume_open_url(Terminal* term);
 
 #endif

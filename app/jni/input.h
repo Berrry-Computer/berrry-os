@@ -8,6 +8,8 @@ typedef struct {
     int key_code;
     int alt;  // 1 if ALT modifier was held
     int sym;  // 1 if SYM modifier was held
+    int alt_latched; // 1 if ALT was pressed and should modify the next non-shift key
+    int sym_latched; // 1 if SYM was pressed and should modify the next key
 
     struct {
         int x, y;

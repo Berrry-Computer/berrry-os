@@ -1,5 +1,7 @@
 // Terminal emulator app with swipeable tab pager
-// SYM key = modifier for Ctrl combos and arrow keys (vim-style HJKL)
+// ALT key = modifier for terminal shortcuts
+
+var android = require('./_android.js');
 
 var CTRL_MAP = {
     c: 'c', d: 'd', z: 'z', l: 'l',
@@ -25,12 +27,25 @@ var URL_REGEX = /https?:\/\/[^\s\x00-\x1f"'<>()]+/g;
 function findUrls(screen) {
     if (!screen) return [];
     var full = '';
+    var pendingUrl = false;
     for (var r = 0; r < screen.rows; r++) {
         var line = screen.lines[r] || '';
-        if (line.length >= screen.cols - 1) {
-            full += line;
+        var trimmed = line.replace(/\s+$/, '');
+
+        if (pendingUrl) {
+            full += trimmed;
         } else {
-            full += line + ' ';
+            full += trimmed;
+        }
+
+        // If a URL-like token reaches the row end, treat the next row as a wrap
+        // continuation and avoid inserting a separator that would break the URL.
+        var endsWithUrlRun = /https?:\/\/\S*$/.test(trimmed);
+        var rowWrapped = trimmed.length >= screen.cols - 1;
+        pendingUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped;
+
+        if (!pendingUrl) {
+            full += ' ';
         }
     }
     var urls = [];
@@ -40,6 +55,39 @@ function findUrls(screen) {
         urls.push(match[0]);
     }
     return urls;
+}
+
+function openUrl(env, url) {
+    if (!url || !env.jni) return;
+
+    var activity = env.jni.getActivity();
+    env.jni.callStatic('android/net/Uri', 'parse',
+        '(Ljava/lang/String;)Landroid/net/Uri;', [url], function(err, uri) {
+            if (err || !uri) return;
+
+            env.jni.findClass('android/content/Intent', function(err, intentCls) {
+                if (err || !intentCls) {
+                    env.jni.release(uri);
+                    return;
+                }
+
+                env.jni.newObject(intentCls, '(Ljava/lang/String;Landroid/net/Uri;)V',
+                    ['android.intent.action.VIEW', uri], function(err, intent) {
+                        env.jni.release(intentCls);
+                        env.jni.release(uri);
+                        if (err || !intent) return;
+
+                        env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
+                            [0x10000000], function() {
+                                env.jni.call(activity, 'startActivity',
+                                    '(Landroid/content/Intent;)V', [intent], function(err) {
+                                        env.jni.release(intent);
+                                        if (err) env.log('openUrl error: ' + err);
+                                    });
+                            });
+                    });
+            });
+        });
 }
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
@@ -311,10 +359,12 @@ module.exports = {
 
         // --- Input handling ---
         var sym = env.input.sym;
+        var alt = env.input.alt;
+        var mod = sym || alt;
 
-        if (sym && key && key !== 'Sym') {
+        if (mod && key && key !== 'Sym' && key !== 'Alt') {
             var lower = key.toLowerCase();
-            // SYM + number = switch tab
+            // Modifier + number = switch tab
             if (lower >= '1' && lower <= '4') {
                 var newTab = parseInt(lower) - 1;
                 if (newTab < s.tabCount) {
@@ -325,13 +375,16 @@ module.exports = {
                     s.activeTab = newTab;
                     s.tabCount = newTab + 1;
                 }
-            } else if (lower === 'v') {
-                var clip = env.clipboard.get();
-                if (!clip) clip = env.fs.read('clipboard.txt');
-                if (clip) {
-                    clip = clip.replace(/\n$/, '');
-                    env.termWrite(clip, tab);
-                }
+            } else if (lower === 'v' || (alt && key === '8')) {
+                android.clipboardGet(env, function(err, clip) {
+                    if (!clip) clip = env.fs.read('clipboard.txt');
+                    if (clip) {
+                        clip = clip.replace(/\n$/, '');
+                        env.termWrite(clip, tab);
+                    } else if (err) {
+                        env.log('clipboardGet error: ' + err);
+                    }
+                });
             } else if (lower === ' ') {
                 env.termKey('tab', tab);
             } else if (NAV_MAP[lower]) {
@@ -345,7 +398,7 @@ module.exports = {
             env.termWrite('\r', tab);
         } else if (key === 'Backspace') {
             env.termWrite('\x7f', tab);
-        } else if (text && !sym) {
+        } else if (text && !mod) {
             env.termWrite(text, tab);
         }
 
@@ -386,6 +439,13 @@ module.exports = {
         }
 
         // URL detection — auto-open OAuth
+        var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
+        if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl) {
+            openUrl(env, pendingOpenUrl);
+            s.lastOpenedUrl = pendingOpenUrl;
+            s.lastUrl = pendingOpenUrl;
+        }
+
         var screen = env.termGetLines(tab);
         var urls = findUrls(screen);
         if (urls.length > 0) {
@@ -393,7 +453,7 @@ module.exports = {
             if (lastUrl !== s.lastOpenedUrl &&
                 (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
                  lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
-                env.openUrl(lastUrl);
+                openUrl(env, lastUrl);
                 s.lastOpenedUrl = lastUrl;
             }
             s.lastUrl = lastUrl;
@@ -401,7 +461,7 @@ module.exports = {
 
         // Status bar
         ctx.setFont(FONT.small);
-        var status = 'SYM+1-4=tabs  swipe=switch  .=/ I=| C=^C';
+        var status = 'Alt+1-4=tabs  Alt+V=paste  swipe=switch';
         centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 

@@ -1059,6 +1059,23 @@ static JSValueRef js_env_termScroll(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_termConsumeOpenUrl(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 0);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
+
+    terminal_read(b->terminals[id]);
+    const char* url = terminal_consume_open_url(b->terminals[id]);
+    if (!url || !url[0]) return JSValueMakeUndefined(ctx);
+
+    JSStringRef str = JSStringCreateWithUTF8CString(url);
+    JSValueRef val = JSValueMakeString(ctx, str);
+    JSStringRelease(str);
+    return val;
+}
+
 /* ---- termGetLines: return screen content as JS object ---- */
 static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -1557,6 +1574,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_string(ctx, input_obj, "key", bridge->input->key);
     set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
+    set_prop_bool(ctx, input_obj, "alt", bridge->input->alt);
     set_prop_bool(ctx, input_obj, "sym", bridge->input->sym);
 
     JSObjectRef touch_obj = JSObjectMake(ctx, NULL, NULL);
@@ -1668,7 +1686,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termWrite", js_env_termWrite);
     register_func(ctx, env, "termKey", js_env_termKey);
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
-register_func(ctx, env, "termGetLines", js_env_termGetLines);
+    register_func(ctx, env, "termGetLines", js_env_termGetLines);
+    register_func(ctx, env, "termConsumeOpenUrl", js_env_termConsumeOpenUrl);
     register_func(ctx, env, "termResize", js_env_termResize);
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);

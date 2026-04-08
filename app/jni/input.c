@@ -21,6 +21,7 @@ void input_reset_event(InputState* state) {
     state->key = NULL;
     state->key_code = 0;
     state->alt = 0;
+    state->sym = 0;
     state->text[0] = '\0';
     state->text_len = 0;
     state->touch.active = 0;
@@ -142,6 +143,36 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
     state->alt = alt;
     state->sym = (meta & AMETA_SYM_ON) != 0;
 
+    if (keycode == AKEYCODE_ALT_LEFT || keycode == AKEYCODE_ALT_RIGHT) {
+        state->key = "Alt";
+        state->key_code = keycode;
+        state->alt = 1;
+        state->alt_latched = 1;
+        LOGI("key: code=%d name=Alt latched=1 meta=0x%x", keycode, meta);
+        return;
+    }
+
+    if (keycode == AKEYCODE_SYM) {
+        state->key = "Sym";
+        state->key_code = keycode;
+        state->sym = 1;
+        state->sym_latched = 1;
+        LOGI("key: code=%d name=Sym latched=1 meta=0x%x", keycode, meta);
+        return;
+    }
+
+    if (keycode == AKEYCODE_SHIFT_LEFT || keycode == AKEYCODE_SHIFT_RIGHT) {
+        if (state->alt_latched) state->alt = 1;
+    }
+
+    if (!state->alt && state->alt_latched &&
+        keycode != AKEYCODE_SHIFT_LEFT && keycode != AKEYCODE_SHIFT_RIGHT) {
+        state->alt = 1;
+    }
+    if (!state->sym && state->sym_latched) {
+        state->sym = 1;
+    }
+
     const char* name = keycode_to_string(keycode);
     state->key = name;
     state->key_code = keycode;
@@ -152,6 +183,16 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
 
     LOGI("key: code=%d name=%s alt=%d shift=%d ch=%s meta=0x%x",
          keycode, name ? name : "(null)", alt, shift, ch ? ch : "(null)", meta);
+
+    if (state->alt_latched &&
+        keycode != AKEYCODE_SHIFT_LEFT && keycode != AKEYCODE_SHIFT_RIGHT) {
+        LOGI("key: consumed latched ALT for code=%d name=%s", keycode, name ? name : "(null)");
+        state->alt_latched = 0;
+    }
+    if (state->sym_latched) {
+        LOGI("key: consumed latched SYM for code=%d name=%s", keycode, name ? name : "(null)");
+        state->sym_latched = 0;
+    }
 
     /* Append printable chars to per-frame text buffer */
     if (ch && strlen(ch) == 1 && state->text_len < 1023) {

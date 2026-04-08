@@ -66,6 +66,22 @@ static void esc_log_write(const char* fmt, ...) {
     va_end(ap);
 }
 
+static void handle_osc(Terminal* term) {
+    const char* prefix = "9;9;open-url=";
+    size_t prefix_len = strlen(prefix);
+
+    if (!term) return;
+    term->osc_buf[term->osc_len] = '\0';
+    esc_log_write("OSC data %s\n", term->osc_buf);
+
+    if (strncmp(term->osc_buf, prefix, prefix_len) == 0) {
+        snprintf(term->pending_open_url, sizeof(term->pending_open_url), "%s",
+                 term->osc_buf + prefix_len);
+        __android_log_print(ANDROID_LOG_INFO, "VibeTerm", "Queued open-url event: %s", term->pending_open_url);
+        esc_log_write("OSC open-url queued %s\n", term->pending_open_url);
+    }
+}
+
 static void esc_log_bytes(const char* prefix, const unsigned char* buf, size_t len) {
     if (!esc_log || !buf || !len) return;
     fprintf(esc_log, "%s", prefix);
@@ -160,6 +176,8 @@ static void reset_terminal_state(Terminal* term) {
     term->bracketed_paste_mode = 0;
     term->keyboard_protocol_mode = 0;
     term->wrap_pending = 0;
+    term->osc_len = 0;
+    term->pending_open_url[0] = '\0';
     memset(term->row_wrapped, 0, sizeof(term->row_wrapped));
     memset(term->alt_row_wrapped, 0, sizeof(term->alt_row_wrapped));
 }
@@ -809,7 +827,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->csi_len = 0;
             } else if (ch == ']') {
                 term->parse_state = PS_OSC;
-                term->csi_len = 0;
+                term->osc_len = 0;
             } else if (ch == 'P') {
                 esc_log_write("DCS start\n");
                 term->parse_state = PS_DCS;
@@ -901,19 +919,27 @@ static void parse_byte(Terminal* term, unsigned char ch) {
         case PS_OSC:
             /* OSC — consume until ST (ESC \) or BEL */
             if (ch == '\a') {
+                handle_osc(term);
                 esc_log_write("OSC <BEL>\n");
                 term->parse_state = PS_NORMAL;
             } else if (ch == '\x1b') {
                 esc_log_write("OSC <ESC>\n");
                 term->parse_state = PS_OSC_ESC;
+            } else if (term->osc_len < (int)sizeof(term->osc_buf) - 1) {
+                term->osc_buf[term->osc_len++] = (char)ch;
             }
             break;
 
         case PS_OSC_ESC:
             if (ch == '\\') {
+                handle_osc(term);
                 esc_log_write("OSC <ST>\n");
                 term->parse_state = PS_NORMAL;
             } else {
+                if (term->osc_len < (int)sizeof(term->osc_buf) - 2) {
+                    term->osc_buf[term->osc_len++] = '\x1b';
+                    term->osc_buf[term->osc_len++] = (char)ch;
+                }
                 term->parse_state = PS_OSC;
             }
             break;
@@ -1036,12 +1062,21 @@ int terminal_start(Terminal* term, const char* shell) {
            entering the CLI main path. */
         {
             char claude_bin[256];
+            char open_bin[256];
+            char xdg_open_bin[256];
+            char termux_open_bin[256];
             char cli_js[512];
             snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
+            snprintf(open_bin, sizeof(open_bin), "%s/bin/open", prefix);
+            snprintf(xdg_open_bin, sizeof(xdg_open_bin), "%s/bin/xdg-open", prefix);
+            snprintf(termux_open_bin, sizeof(termux_open_bin), "%s/bin/termux-open-url", prefix);
             snprintf(cli_js, sizeof(cli_js),
                      "%s/lib/node_modules/@anthropic-ai/claude-code/cli.js", prefix);
 
             unlink(claude_bin);
+            unlink(open_bin);
+            unlink(xdg_open_bin);
+            unlink(termux_open_bin);
 
             FILE* dst = fopen(claude_bin, "w");
             if (dst) {
@@ -1052,6 +1087,36 @@ int terminal_start(Terminal* term, const char* shell) {
                 fprintf(dst, "exit \"$status\"\n");
                 fclose(dst);
                 chmod(claude_bin, 0755);
+            }
+
+            const char* browser_launcher =
+                "#!/system/bin/sh\n"
+                "url=\"$1\"\n"
+                "if [ -z \"$url\" ]; then\n"
+                "  echo \"usage: $0 <url>\" >&2\n"
+                "  exit 1\n"
+                "fi\n"
+                "printf '\\033]9;9;open-url=%s\\a' \"$url\"\n";
+
+            dst = fopen(open_bin, "w");
+            if (dst) {
+                fputs(browser_launcher, dst);
+                fclose(dst);
+                chmod(open_bin, 0755);
+            }
+
+            dst = fopen(xdg_open_bin, "w");
+            if (dst) {
+                fputs(browser_launcher, dst);
+                fclose(dst);
+                chmod(xdg_open_bin, 0755);
+            }
+
+            dst = fopen(termux_open_bin, "w");
+            if (dst) {
+                fputs(browser_launcher, dst);
+                fclose(dst);
+                chmod(termux_open_bin, 0755);
             }
         }
 
@@ -1225,6 +1290,16 @@ void terminal_scroll_to_bottom(Terminal* term) {
         term->scroll_offset = 0;
         term->full_dirty = 1;
     }
+}
+
+const char* terminal_consume_open_url(Terminal* term) {
+    static char url[1024];
+
+    if (!term || !term->pending_open_url[0]) return NULL;
+
+    snprintf(url, sizeof(url), "%s", term->pending_open_url);
+    term->pending_open_url[0] = '\0';
+    return url;
 }
 
 /* ---- debug dump ---- */
