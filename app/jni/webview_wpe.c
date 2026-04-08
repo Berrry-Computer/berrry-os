@@ -68,6 +68,8 @@ static struct {
     WPEAndroidViewBackend* view_backend;
     struct wpe_view_backend* wpe_backend;
     WebKitWebView* web_view;
+    WebKitInputMethodContext* input_method_context;
+    int input_method_active;
 
     /* Pixel buffer — written from GLib thread, read from main thread */
     uint32_t* pixels;
@@ -90,6 +92,43 @@ static struct {
     pthread_cond_t init_cond;
     int init_done;
 } g_wpe;
+
+static uint32_t s_commit_seq = 0;
+
+typedef struct _VibeInputMethodContext VibeInputMethodContext;
+typedef struct _VibeInputMethodContextClass VibeInputMethodContextClass;
+
+struct _VibeInputMethodContext {
+    WebKitInputMethodContext parent_instance;
+};
+
+struct _VibeInputMethodContextClass {
+    WebKitInputMethodContextClass parent_class;
+};
+
+G_DEFINE_TYPE(VibeInputMethodContext, vibe_input_method_context, WEBKIT_TYPE_INPUT_METHOD_CONTEXT)
+
+static void vibe_input_method_context_notify_focus_in(WebKitInputMethodContext* context) {
+    (void)context;
+    g_wpe.input_method_active = 1;
+    LOGI("Input method focus in");
+}
+
+static void vibe_input_method_context_notify_focus_out(WebKitInputMethodContext* context) {
+    (void)context;
+    g_wpe.input_method_active = 0;
+    LOGI("Input method focus out");
+}
+
+static void vibe_input_method_context_class_init(VibeInputMethodContextClass* klass) {
+    WebKitInputMethodContextClass* input_method_class = WEBKIT_INPUT_METHOD_CONTEXT_CLASS(klass);
+    input_method_class->notify_focus_in = vibe_input_method_context_notify_focus_in;
+    input_method_class->notify_focus_out = vibe_input_method_context_notify_focus_out;
+}
+
+static void vibe_input_method_context_init(VibeInputMethodContext* self) {
+    (void)self;
+}
 
 /* ---- Time helper ---- */
 
@@ -219,6 +258,7 @@ static void on_commit_buffer(void* ctx, WPEAndroidBuffer* buffer, int fence_fd) 
     if (ret == 0 && raw_pixels) {
         AHardwareBuffer_Desc desc;
         AHardwareBuffer_describe(ahb, &desc);
+        s_commit_seq++;
 
         static int log_count = 0;
         /* On-demand dump: touch /sdcard/scratch/dump_wpe to trigger */
@@ -227,8 +267,15 @@ static void on_commit_buffer(void* ctx, WPEAndroidBuffer* buffer, int fence_fd) 
             unlink("/sdcard/scratch/dump_wpe");
             log_count = 0; /* reset so we dump */
         }
-        if (log_count < 10) {
-            LOGI("Buffer: %ux%u stride=%u format=0x%x usage=0x%llx fence_fd=%d",
+        int suspicious_geometry = desc.width != WEBVIEW_PX_W || desc.height != WEBVIEW_PX_H || desc.stride != WEBVIEW_PX_W;
+        if (suspicious_geometry || (s_commit_seq % 30) == 0) {
+            LOGI("Buffer[%u]: %ux%u stride=%u format=0x%x usage=0x%llx fence_fd=%d suspicious=%d",
+                 s_commit_seq, desc.width, desc.height, desc.stride, desc.format,
+                 (unsigned long long)desc.usage, fence_fd, suspicious_geometry);
+        }
+        if (suspicious_geometry || log_count < 10) {
+            LOGI("Buffer detail[%u]: %ux%u stride=%u format=0x%x usage=0x%llx fence_fd=%d",
+                 s_commit_seq,
                  desc.width, desc.height, desc.stride, desc.format,
                  (unsigned long long)desc.usage, fence_fd);
             /* Dump pixels at different offsets to see if any row has data */
@@ -569,6 +616,10 @@ static void* glib_thread_func(void* arg) {
         goto fail;
     }
 
+    g_wpe.input_method_context = WEBKIT_INPUT_METHOD_CONTEXT(
+        g_object_new(vibe_input_method_context_get_type(), NULL));
+    webkit_web_view_set_input_method_context(g_wpe.web_view, g_wpe.input_method_context);
+
     /* Configure settings */
     WebKitSettings* settings = webkit_web_view_get_settings(g_wpe.web_view);
     webkit_settings_set_enable_javascript(settings, TRUE);
@@ -707,6 +758,15 @@ typedef struct {
     char* js;
 } InjectJsData;
 
+typedef struct {
+    char* text;
+} CommitTextData;
+
+typedef struct {
+    int offset;
+    uint32_t n_chars;
+} DeleteSurroundingData;
+
 static gboolean do_inject_js(gpointer data) {
     InjectJsData* d = (InjectJsData*)data;
     if (g_wpe.web_view && d->js) {
@@ -714,6 +774,25 @@ static gboolean do_inject_js(gpointer data) {
                                              NULL, NULL, NULL, NULL, NULL);
     }
     free(d->js);
+    free(d);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean do_commit_text(gpointer data) {
+    CommitTextData* d = (CommitTextData*)data;
+    if (g_wpe.input_method_context && d->text && d->text[0]) {
+        g_signal_emit_by_name(g_wpe.input_method_context, "committed", d->text);
+    }
+    free(d->text);
+    free(d);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean do_delete_surrounding(gpointer data) {
+    DeleteSurroundingData* d = (DeleteSurroundingData*)data;
+    if (g_wpe.input_method_context) {
+        g_signal_emit_by_name(g_wpe.input_method_context, "delete-surrounding", d->offset, d->n_chars);
+    }
     free(d);
     return G_SOURCE_REMOVE;
 }
@@ -861,6 +940,21 @@ void webview_send_key(uint32_t keysym, int pressed, uint32_t modifiers) {
     d->pressed = pressed;
     d->modifiers = modifiers;
     invoke_on_glib_thread(do_key, d);
+}
+
+void webview_commit_text(const char* text) {
+    if (!text || !text[0] || !g_wpe.inited) return;
+    CommitTextData* d = (CommitTextData*)malloc(sizeof(CommitTextData));
+    d->text = strdup(text);
+    invoke_on_glib_thread(do_commit_text, d);
+}
+
+void webview_delete_surrounding(int offset, uint32_t n_chars) {
+    if (!g_wpe.inited) return;
+    DeleteSurroundingData* d = (DeleteSurroundingData*)malloc(sizeof(DeleteSurroundingData));
+    d->offset = offset;
+    d->n_chars = n_chars;
+    invoke_on_glib_thread(do_delete_surrounding, d);
 }
 
 void webview_inject_js(const char* js) {

@@ -53,16 +53,33 @@ apk: ndk dex
 		--version-name 1.0 \
 		-v
 	# Add native libs to APK
+	rm -rf $(OUT)/apk_contents
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/libs/arm64-v8a/libvibe_egltrace.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
+	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
+	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
 		cp third_party/wpe/lib/arm64-v8a/*.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
+		if [ -f $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so ]; then \
+			cp $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so $(OUT)/apk_contents/lib/arm64-v8a/; \
+		fi; \
+		if [ -f $(OUT)/libs/arm64-v8a/libWPEWebProcess.so ]; then \
+			cp $(OUT)/libs/arm64-v8a/libWPEWebProcess.so $(OUT)/apk_contents/lib/arm64-v8a/; \
+		fi; \
+		if [ -f $(OUT)/libs/arm64-v8a/libWPENetworkProcess.so ]; then \
+			cp $(OUT)/libs/arm64-v8a/libWPENetworkProcess.so $(OUT)/apk_contents/lib/arm64-v8a/; \
+		fi; \
 		echo "  WPE libs bundled in APK"; \
 	fi
+	cp $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so.1 2>/dev/null || true
+	cp $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so.70 2>/dev/null || true
+	cp $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so.70 2>/dev/null || true
+	cp $(OUT)/apk_contents/lib/arm64-v8a/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/libicuuc.so.70 2>/dev/null || true
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex
 	# Align

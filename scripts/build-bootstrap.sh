@@ -126,6 +126,22 @@ cat > "$ACTUAL_USR/home/.profile" << 'PROFILE'
 [ -f ~/.bashrc ] && . ~/.bashrc
 PROFILE
 
+# Browser launch helpers for CLI tools that expect desktop-style open commands.
+cat > "$ACTUAL_USR/bin/open" << 'OPEN'
+#!/system/bin/sh
+url="$1"
+if [ -z "$url" ]; then
+  echo "usage: $0 <url>" >&2
+  exit 1
+fi
+printf '\033]9;9;open-url=%s\a' "$url"
+OPEN
+chmod 755 "$ACTUAL_USR/bin/open"
+
+cp "$ACTUAL_USR/bin/open" "$ACTUAL_USR/bin/xdg-open"
+cp "$ACTUAL_USR/bin/open" "$ACTUAL_USR/bin/termux-open-url"
+chmod 755 "$ACTUAL_USR/bin/xdg-open" "$ACTUAL_USR/bin/termux-open-url"
+
 # Ensure tmp dir exists
 mkdir -p "$ACTUAL_USR/tmp"
 

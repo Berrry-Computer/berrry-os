@@ -6,60 +6,12 @@ const FOOTER_H = 72;
 const CONTENT_Y = HEADER_H;
 const CONTENT_H = 800 - HEADER_H - FOOTER_H;
 
-// WPE keysym map for special keys (ASCII chars use their codepoint directly)
+// WPE keysym map for navigation/edit commands that should still go through raw key events.
 const WPE_KEYS = {
     Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
     Delete: 0xffff, ArrowLeft: 0xff51, ArrowUp: 0xff52,
     ArrowRight: 0xff53, ArrowDown: 0xff54, ' ': 0x0020,
 };
-
-function injectFocusedText(env, text) {
-    env.web.inject(
-        "(function(t){" +
-        "var el=document.activeElement;" +
-        "if(!el)return;" +
-        "var editable=el&&(" +
-        "el.isContentEditable||" +
-        "el.tagName==='TEXTAREA'||" +
-        "(el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(el.type||'text'))" +
-        ");" +
-        "if(!editable)return;" +
-        "if(typeof el.selectionStart==='number'&&typeof el.selectionEnd==='number'&&typeof el.setRangeText==='function'){" +
-        "el.setRangeText(t,el.selectionStart,el.selectionEnd,'end');" +
-        "}else if(el.isContentEditable){" +
-        "document.execCommand('insertText',false,t);" +
-        "}else{" +
-        "el.value=(el.value||'')+t;" +
-        "}" +
-        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-        "})(" + JSON.stringify(text) + ");"
-    );
-}
-
-function deleteFocusedText(env) {
-    env.web.inject(
-        "(function(){" +
-        "var el=document.activeElement;" +
-        "if(!el)return;" +
-        "var editable=el&&(" +
-        "el.isContentEditable||" +
-        "el.tagName==='TEXTAREA'||" +
-        "(el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(el.type||'text'))" +
-        ");" +
-        "if(!editable)return;" +
-        "if(typeof el.selectionStart==='number'&&typeof el.selectionEnd==='number'&&typeof el.setRangeText==='function'){" +
-        "var s=el.selectionStart,e=el.selectionEnd;" +
-        "if(s===e&&s>0)s--;" +
-        "el.setRangeText('',s,e,'end');" +
-        "}else if(el.isContentEditable){" +
-        "document.execCommand('delete',false,null);" +
-        "}else{" +
-        "el.value=(el.value||'').slice(0,-1);" +
-        "}" +
-        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-        "})();"
-    );
-}
 
 module.exports = {
 
@@ -145,16 +97,13 @@ render(ctx, env) {
             s.cursor++;
         }
     } else if (env.input.key) {
-        // Navigation mode — forward keys to WPE
+        // Navigation mode — use the WebKit IME path for text and backspace.
         if (env.input.key === 'Backspace') {
-            deleteFocusedText(env);
+            env.web.deleteSurrounding(-1, 1);
         } else if (env.input.text && env.input.text.length === 1) {
-            injectFocusedText(env, env.input.text);
+            env.web.commitText(env.input.text);
         }
         var keysym = WPE_KEYS[env.input.key];
-        if (!keysym && env.input.text && env.input.text.length === 1) {
-            keysym = env.input.text.charCodeAt(0);
-        }
         if (keysym && env.input.key !== 'Backspace' && !(env.input.text && env.input.text.length === 1)) {
             env.web.sendKey(keysym, 1, 0); // key down
             env.web.sendKey(keysym, 0, 0); // key up

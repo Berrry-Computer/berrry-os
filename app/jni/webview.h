@@ -36,6 +36,8 @@ void webview_go_forward(void);
 void webview_inject_js(const char* js);
 void webview_tap(int x, int y);
 void webview_send_key(uint32_t keysym, int pressed, uint32_t modifiers);
+void webview_commit_text(const char* text);
+void webview_delete_surrounding(int offset, uint32_t n_chars);
 
 /* Main loop pump — pull pixels from Java */
 int  webview_pump(void);
