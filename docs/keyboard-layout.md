@@ -56,6 +56,9 @@ Z→7 X→8 C→9 V→* B→% N→? M→,
 - `.` has a dedicated key (row 3, right side)
 - `0` has a dedicated key (row 4, second from left)
 - ALT is on row 3, left side (scancodes 57/58 → ALT_LEFT/ALT_RIGHT)
+- Printed `SYM` key is not currently reaching the app as Android `KEY_SYM` in observed device logs
+- `aw9523b-key.kl` contains `key 63 SYM`, but `getevent -lp` for `aw9523b-key` does not report a SYM-capable key
+- Recent app input traces for attempted `Sym+C` / `Sym+V` showed plain `c` / `v` with `sym=0`, so app-level shortcuts must not assume the printed `SYM` key works as a modifier yet
 - No dedicated `/` key — use Alt+H (`:`) as closest available
 - MIC key (scancode 667) produces `.` with shift or alt
 - C input layer resolves Alt+key characters via `alt_char_for_keycode()` in `app/jni/input.c`
