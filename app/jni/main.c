@@ -125,35 +125,26 @@ static int load_boot_spec(VibeApp* vibe) {
 }
 
 static void load_and_init_widgets(VibeApp* vibe) {
-    int y_offset = 0;
+    int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
 
     for (int i = 0; i < vibe->boot_spec_count; i++) {
-        WidgetSpec ws;
-        if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) {
-            LOGE("Failed to parse spec: %s", vibe->boot_specs[i]);
-            continue;
-        }
+        const char* spec = vibe->boot_specs[i];
 
-        char* js = widget_load_js(ws.filename);
+        char* js = widget_load_js(spec);
         if (!js) {
-            LOGE("Failed to load JS for: %s", ws.filename);
+            LOGE("Failed to load JS for: %s", spec);
             continue;
         }
 
-        if (jsc_load_widget(vibe->jsc, ws.filename, js) < 0) {
-            LOGE("Failed to load widget: %s", ws.filename);
+        if (jsc_load_widget(vibe->jsc, spec, js) < 0) {
+            LOGE("Failed to load widget: %s", spec);
             free(js);
             continue;
         }
         free(js);
 
-        int h = widget_size_to_height(ws.size);
-        int max_h = (vibe->window_h ? vibe->window_h : SCREEN_H) - y_offset;
-        if (max_h <= 0) break;
-        if (h > max_h) h = max_h;
-        jsc_set_rect(vibe->jsc, ws.filename, 0, y_offset, SCREEN_W, h);
-        jsc_call_init(vibe->jsc, ws.filename);
-        y_offset += h;
+        jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, rh);
+        jsc_call_init(vibe->jsc, spec);
     }
 }
 
@@ -178,28 +169,19 @@ static void render_all_widgets(VibeApp* vibe) {
     if (nav) {
         render_nav_widget(vibe, nav);
     } else {
-        int y_offset = 0;
+        int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
+        int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
         for (int i = 0; i < vibe->boot_spec_count; i++) {
-            WidgetSpec ws;
-            if (widget_parse_spec(vibe->boot_specs[i], &ws) != 0) continue;
-
-            int h = widget_size_to_height(ws.size);
-            int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
-            int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
-            int max_h = rh - y_offset;
-            if (max_h <= 0) break;
-            if (h > max_h) h = max_h;
-
-            if (!jsc_has_widget(vibe->jsc, ws.filename)) {
-                char* js = widget_load_js(ws.filename);
+            const char* spec = vibe->boot_specs[i];
+            if (!jsc_has_widget(vibe->jsc, spec)) {
+                char* js = widget_load_js(spec);
                 if (js) {
-                    jsc_load_widget(vibe->jsc, ws.filename, js);
+                    jsc_load_widget(vibe->jsc, spec, js);
                     free(js);
-                    jsc_set_rect(vibe->jsc, ws.filename, 0, y_offset, rw, h);
+                    jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
                 }
             }
-            jsc_call_render(vibe->jsc, ws.filename);
-            y_offset += h;
+            jsc_call_render(vibe->jsc, spec);
         }
     }
 
@@ -353,10 +335,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
 
         /* Destroy boot widgets */
         for (int i = 0; i < v->boot_spec_count; i++) {
-            WidgetSpec ws;
-            if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-                jsc_call_destroy(v->jsc, ws.filename);
-            }
+            jsc_call_destroy(v->jsc, v->boot_specs[i]);
         }
 
         /* Flush state + destroy JSC (can't survive dlclose — has fn ptrs) */
@@ -382,10 +361,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         LOGI("Shutdown (full exit)");
 
         for (int i = 0; i < v->boot_spec_count; i++) {
-            WidgetSpec ws;
-            if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-                jsc_call_destroy(v->jsc, ws.filename);
-            }
+            jsc_call_destroy(v->jsc, v->boot_specs[i]);
         }
         jsc_destroy(v->jsc);
         hotreload_destroy(&v->hotreload);
@@ -548,10 +524,7 @@ static int vibe_tick(struct android_app* app) {
             jsc_terminals_detach(v->jsc, saved_terms);
 
             for (int i = 0; i < v->boot_spec_count; i++) {
-                WidgetSpec ws;
-                if (widget_parse_spec(v->boot_specs[i], &ws) == 0) {
-                    jsc_call_destroy(v->jsc, ws.filename);
-                }
+                jsc_call_destroy(v->jsc, v->boot_specs[i]);
             }
             jsc_destroy(v->jsc);
             v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);

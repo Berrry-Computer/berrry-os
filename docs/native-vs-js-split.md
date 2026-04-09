@@ -131,11 +131,99 @@ reacts.
 
 ### Hard middle (could move, but cost > benefit)
 
-| Native today | Tradeoff |
-|---|---|
-| `font.c` measureText/fillText loop (~256 lines) | stb_truetype itself must stay C. The per-glyph layout loop *could* be JS calling `ctx.drawGlyph(codepoint, x, y)`. You'd pay one JSC call per glyph — ~50–200 calls per render. On JSC arm64 that's ~5–15 ms extra per frame on e-ink. Probably not worth it. |
-| `renderer.c` shape primitives (~230 lines) | fillRect/drawLine/circle. Pure pixel loops. Could be JS writing into a typed-array view of the framebuffer — *if* JSC exposed direct ArrayBuffer-backed memory. Today the bridge marshals every call, so moving these would 100× the JS workload per frame. **Stay native.** |
-| `terminal.c` vt100 parser (~600 of 1379 lines) | The parser runs on every byte of shell output. Moving it would tank `cat` / `tail -f` throughput. The PTY ioctls themselves have no JS equivalent and must stay C. |
+The pattern is the same in all three cases: JSC calls are cheap *individually*
+(~5 µs each on arm64) but ruinous *in aggregate*. Anything inside an inner loop
+that runs hundreds-to-thousands of times per render falls off a cliff once you
+make it pay an FFI tax per iteration.
+
+#### `font.c` — measureText / fillText (~256 lines)
+
+What it does today: walks the input string codepoint-by-codepoint, looks up each
+glyph in the stb_truetype info struct, computes its advance + kerning, and
+either measures the bounding box or rasterizes 8-bit alpha into the framebuffer
+with sub-pixel positioning. All of this happens inside one C function per call.
+
+Hypothetical JS version: bridge exposes `ctx.glyphAdvance(cp, fontSize)` and
+`ctx.drawGlyph(cp, x, y, fontSize)`, JS does the layout loop. Per-render cost:
+
+- Average widget render touches ~80 glyphs (date strings, button labels, list
+  rows). The launcher icon grid is closer to 200. Terminal render is 60×38 ≈
+  2280 cells.
+- Each glyph becomes 2 JSC calls (advance + draw) → ~160–4500 FFI crossings
+  per frame. At ~5 µs per call that's 0.8–22 ms of pure marshalling overhead
+  added on top of the actual rasterization.
+- E-ink full refresh is ~200 ms so the *display* is not the bottleneck — but
+  burning 22 ms of CPU on a Cortex-A53 to render a single terminal frame means
+  battery drain and noticeably laggier scrolling.
+
+There is no architectural payoff: the layout logic is dead-simple (no complex
+shaping, no BiDi, ASCII only) and rewriting it in JS doesn't enable any feature
+the C version blocks. The only thing it would unlock is widget-side font
+fallback chains, which we don't have any user demand for. **Stay native** —
+revisit only if we add a compositor that batches glyphs into a single draw call.
+
+#### `renderer.c` — shape primitives (~230 lines)
+
+What it does today: fillRect, drawLine (Bresenham), fillCircle / drawCircle
+(midpoint), strokeRect. Each function writes ABGR pixels directly into the
+framebuffer with clip-rect tests inlined. fillRect alone gets called ~30–60
+times per launcher frame.
+
+Hypothetical JS version requires picking a bridge model, and *every* model is bad:
+
+1. **Per-call FFI** (`ctx.fillRect(x,y,w,h)` becomes a JS function that walks
+   pixels via more JSC calls): a 100×30 fillRect would do 3000 FFI crossings
+   instead of one. This is 1000× slower. Non-starter.
+2. **Typed-array view of framebuffer**: JS gets a `Uint32Array` over the raw
+   ABGR buffer and writes pixels directly. JSC *does* support
+   `JSObjectMakeTypedArrayWithBytesNoCopy`, so this is technically possible.
+   But: (a) pixel loops in JS arm64 are ~3–5× slower than C even with JIT,
+   (b) clip-rect logic has to be reimplemented in JS for every primitive,
+   (c) every widget render now competes with the C side for cache lines on the
+   2.4 MB framebuffer, and (d) we lose the option to retarget the renderer
+   (e.g. for an offscreen scratch buffer) without touching every widget.
+3. **Display list** (JS builds a list of `{op, args}` records, C executes):
+   moves the orchestration to JS but keeps the hot path in C. This is the only
+   model that doesn't regress, but it adds a layer of indirection and a
+   serialization step for *zero* expressiveness gain — JS already calls
+   `ctx.fillRect` and the display list would be the same call set.
+
+The primitives are 230 lines of "boring code that runs a lot." Moving them
+buys nothing and risks frame-time regressions that are hard to claw back.
+**Stay native.**
+
+#### `terminal.c` vt100 parser (~600 of 1379 lines)
+
+The parser is a state machine over every byte coming out of the PTY master fd.
+Idle shell: ~0 bytes/sec. `ls`: a few hundred. `cat largefile`, `tail -f`,
+`make` output, `vim` redraws: 50 KB/sec sustained, with bursts into the MB/sec
+range. Every byte either advances the parser state (ESC, CSI, OSC, intermediate,
+final), updates a cell in the 60×38 grid, mutates cursor/SGR/scroll-region
+state, or gets discarded as a NOP. There is no "batch this in JS" trick that
+helps — the state transitions happen one byte at a time and can't be reordered.
+
+Three things rule out a JS port:
+
+1. **Throughput**: at 50 KB/sec with even one FFI call per byte, that's 50,000
+   crossings/sec ≈ 250 ms/sec of pure bridge overhead. The terminal would
+   appear to run at 25% of real speed. Bursts (`cat` of a log file) would
+   visibly stall the UI thread.
+2. **The parser is not the interesting part**: the actually-tricky terminal
+   code is the *PTY layer* — `forkpty`, `tcsetattr`, signal forwarding, window
+   resize via `TIOCSWINSZ`, EIO handling on child exit, `waitpid` reaping.
+   None of this has a JS equivalent and *all* of it has to stay C regardless.
+   Moving the parser would split one cohesive subsystem into two halves
+   communicating across a bridge, for negative benefit.
+3. **No JS-side wins**: the only thing widgets need from the terminal is the
+   rendered cell grid + cursor position. They already get that via
+   `env.termRender()`, which draws the whole grid in one C call. Exposing the
+   parser to JS would not enable a single feature we don't already have.
+
+In short: the C-ness of `terminal.c` is not an accident of "nobody ported it
+yet." It's a hard requirement of the syscalls it makes (`forkpty`, `ioctl`,
+`select`, `waitpid`, `kill`), the throughput it has to sustain, and the fact
+that the byte-stream parser and the kernel-side PTY are *the same subsystem* —
+splitting them across an FFI boundary is architectural damage with no upside.
 
 ### Cannot move (~7000 LOC)
 
