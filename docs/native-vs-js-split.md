@@ -113,21 +113,43 @@ reacts.
               ▲ syscalls, JNI, hot pixel paths
 
   ───────────────────────────────────────
-  realistic delete budget:  ~500 LOC
-  realistic stretch:        ~1500 LOC
-  hard ceiling:             ~2500 LOC
+  done so far:              ~150 LOC  (widget.c parser)
+  realistic on one session: ~350 LOC  (+ input cooking, MOVE #2)
+  hard ceiling:            ~2500 LOC  (everything but bridge/JNI/PTY)
 ```
 
-### Easy wins (~500 LOC deleted)
+> **Note:** the ~500 LOC "easy wins" estimate originally in this doc was
+> off by roughly 2×. After executing MOVE #1 (widget.c parser) and
+> auditing the rest, only one other item (input cooking) is a real LOC win;
+> the others are either feature wins (reflashable keymap), API breaks
+> dressed as refactors (state save), or *more* FFI traffic, not less
+> (hit-zone storage). See the revised "Easy wins" table below.
 
-| Native today | Why JS is fine |
-|---|---|
-| `input.c` modifier latching, swipe/hold/drag classification (~250 lines) | Pure state machine over events. C only does it because that's where AInputEvent arrives. Expose raw `{down, up, move, x, y, t}` to JS, do the rest in `_stdlib.js`. |
-| Hit-zone storage + reverse-order test (~60 lines) | Trivial JS array + loop. Saves a JS→C round-trip per `env.hitZone` call. |
-| Alt-layer keymap + keycode→string table (~120 lines) | Two switch tables. Pure data. Belongs in `_stdlib.js` next to the keyboard layout doc. |
-| Widget spec parsing + nav stack (`widget.c`, 136 lines) | String parsing and an 8-deep stack. Zero reason for it to be C. |
-| Per-widget JSON state save/load | JS already produces the JSON; C just `fopen`+`fwrite`. Move to JS via a single `env.fs.writeAbs(path, data)`. |
-| Testbed request handler (~80 lines in main) | Read JSON, render widget, write PNG — JS could orchestrate; only `stb_image_write` needs a thin C export. |
+### Easy wins — what actually pencils out
+
+The original "~500 LOC, easy wins" estimate proved over-optimistic once I
+started executing it. Only one item was as cheap as the doc claimed; the
+others either added comparable parser/bridge code, broke widget APIs, or
+needed bridge hooks that complicate the JSC integration. The honest table:
+
+| Native today | Reality | Verdict |
+|---|---|---|
+| **Widget spec parser** (`widget.c`, ~100 lines of `widget_parse_spec` + `WidgetSpec` + `widget_size_to_height`) | The vertical-stacking layout in `main.c` was already a vestige — `boot.txt` only ever has one line (the launcher), rendered full-screen. Deleting the parser meant deleting the layout code with it. **Done in commit `15e0bb2`**, ~147 LOC removed across `widget.c`/`widget.h`/`main.c`. | ✅ **Done** |
+| **Per-widget JSON state save** (`state_save`/`state_load` in `jsc_bridge.c`, ~50 lines) | C uses `JSValueCreateJSONString` (a JSC API) and auto-saves on init/render lifecycle. Moving to JS means widgets call save explicitly — that's a 50-widget API break, not a 50-line refactor. The C code is small *because* it leans on JSC's serializer; JS would need its own auto-save hook in stdlib (which means a per-render bridge callback) to preserve the current behavior. | ⚠️ **Bigger than it looks** |
+| **Alt-layer keymap → JSON** (`alt_char_for_keycode` 17 lines, `keycode_to_string` 57 lines) | Replacing two switch tables with a file-loaded array adds ~50 lines of parser + lookup wrappers. Net LOC delta is roughly break-even (~−4 lines). The actual *value* is "reflash layout without rebuild," which is a feature win, not a code-size win. | 🟡 **Feature, not deletion** |
+| **Hit-zone storage + reverse-order test** (~60 lines) | Doc said "saves a round-trip per `env.hitZone`" — but hit *registration* happens in JS, hit *testing* happens in C on the touch event. Moving the array to JS means the C touch handler now has to FFI back into JS to ask "what's at (x,y)?" — *more* round-trips, not fewer, and on the latency-sensitive path. | ❌ **Doc was wrong** |
+| **Modifier latching + swipe/hold/drag classify** (~200 lines in `input.c`) | Self-contained state machine, real candidate. But: needs a per-frame bridge hook so `_stdlib.js` can cook raw events into `env.input.{key,text,hit,swipe,drag}` *before* widget render, otherwise every widget needs an explicit `cookInput(env)` call. The hook is doable but invasive (touches the hot path), and a bug here breaks all input across all 50 widgets. Worth doing — **with on-device verification**. | 🟠 **Real win, real risk** |
+| **Testbed request handler** (~80 lines in `main.c`) | JSON parsing with `strstr` hacks, file IO, PNG writing. Could move to JS — but the testbed is a dev tool, not a hot path, and the C version doesn't cost anything at runtime. Moving it costs more than it saves. | 🟡 **Not worth it** |
+
+**Realistic delete budget after auditing:**
+- Done: ~147 LOC (`widget.c` parser)
+- Achievable in one focused on-device session: ~200 LOC (input cooking → stdlib, MOVE #2)
+- Beyond that: feature wins, not LOC wins
+
+The original "~500 LOC easy" budget was off by ~2× because it didn't account
+for the parser/bridge/API overhead that comes with moving each item. The
+real ceiling for "make C smaller" without changing widget APIs is closer to
+~350 LOC, and reaching it requires the bridge hook for input cooking.
 
 ### Hard middle (could move, but cost > benefit)
 
@@ -237,13 +259,13 @@ splitting them across an FFI boundary is architectural damage with no upside.
 
 ## Recommended order of work
 
-If the goal is "make the C smaller and the JS more capable," highest leverage first:
+Revised after executing MOVE #1 and auditing the rest:
 
-1. **Move all of `widget.c` (spec parse + nav stack) to JS.** 136 lines deleted, zero performance cost, makes navigation hackable from `_stdlib.js`. *Easy.*
-2. **Move modifier latching + swipe/drag classification out of `input.c`.** Expose raw `{key_down, touch_down/move/up}` events; do the cooking in `_stdlib.js`. ~200 lines deleted, and now widgets can override behavior (e.g. a drawing app wanting different swipe thresholds). *Medium.*
-3. **Move the alt-layer keymap to JSON in `vibe/`.** Lets you re-flash the keyboard layout without rebuilding. ~120 lines deleted. *Easy.*
-4. **Move JSON state persistence to JS.** Trade C's `fopen` for `env.fs.write`. ~50 lines deleted, plus JS gets explicit control over *when* to save (right now it saves after every render, which is wasteful). *Easy.*
+1. ~~**Move `widget.c` spec parser.**~~ ✅ Done in `15e0bb2`. 147 LOC deleted, zero perf cost. The nav stack itself stayed in C — it's only ~30 lines in `jsc_bridge.c` and tightly coupled to `main.c`'s render-on-nav-change loop; moving it isn't worth disturbing that path.
+2. **Move modifier latching + swipe/drag/hold classification to `_stdlib.js`.** *Medium, ~200 LOC.* Requires a new bridge hook: stdlib registers `_cookInput(rawEvent)` and the C bridge calls it once per frame before invoking widget render. This preserves the current `env.input.{key,text,hit,swipe,drag}` shape so all 50 widgets keep working unchanged. **Needs on-device verification** — input is the most-touched code path in the system and a regression would brick navigation.
+3. **Move keymap to a data file** *(feature, not deletion).* Replace both `keycode_to_string` and `alt_char_for_keycode` with init-time-loaded lookup tables from `vibe/keymap.txt`. Net LOC change is ~−4 (parser eats most of the deletion), but the layout becomes reflashable without `make ndk`. Worth doing for the UX of swapping keyboards, not the code-size savings.
+4. ~~**Move JSON state persistence to JS.**~~ Skipped. The doc said "trade `fopen` for `env.fs.write`" but the C side leans on JSC's `JSValueCreateJSONString` and a debounced auto-save tied to the render lifecycle. Moving it to JS *while preserving auto-save* needs the same per-frame bridge hook as item 2 plus a stdlib state-tracking layer; moving it *without* auto-save means every widget has to call save explicitly — a 50-widget API break for a 50-line C deletion. Bad trade.
 
-Total: ~500 lines of C deleted, hot reload becomes more fun, no perf regressions. That is the realistic budget.
+Realistic total: **~350 LOC C deleted**, plus reflashable keymap as a side benefit. Half the original estimate, but real and verifiable.
 
 What you should **not** move: anything in the per-pixel hot path (font glyphs, primitives, framebuffer writes), and anything that's a thin shim over a syscall/JNI call (HTTP, PTY, location, audio). Those are C because they have to be, not because nobody got around to porting them.
