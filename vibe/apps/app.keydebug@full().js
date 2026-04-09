@@ -14,32 +14,41 @@ module.exports = {
     if (handleBack(env)) return;
     if (env.input.hit === 'clear_btn') { s.events = []; }
 
-    // Log any input event
+    // Log any input event. Build a single line with everything we know
+    // about the current input frame so we can correlate name/code/raw/text/mods.
+    var i = env.input;
+    var hasKey = !!(i.key || i.keyCode || i.rawKeyCode || i.text);
+    var hasHit = !!i.hit;
+    var hasTouch = i.touch && i.touch.active;
+    var hasSwipe = i.swipe && i.swipe.active;
+
     var entry = null;
-    if (env.input.key) {
-      entry = 'key="' + env.input.key + '" code=' + env.input.keyCode;
-    } else if (env.input.keyCode) {
-      entry = 'UNKNOWN code=' + env.input.keyCode;
+    if (hasKey) {
+      var name = i.key ? '"' + i.key + '"' : '<unmapped>';
+      var parts = [
+        'key=' + name,
+        'code=' + (i.keyCode || 0),
+        'raw=' + (i.rawKeyCode || 0)
+      ];
+      if (i.text) parts.push('text="' + i.text + '"');
+      var mods = [];
+      if (i.alt) mods.push('A');
+      if (i.sym) mods.push('S');
+      if (i.command) mods.push('C');
+      if (mods.length) parts.push('mod=' + mods.join('+'));
+      entry = parts.join(' ');
     }
-    if (env.input.text) {
-      var t = 'text: "' + env.input.text + '"';
-      if (entry) entry += '  ' + t;
-      else entry = t;
+    if (hasHit) {
+      var h = 'hit="' + i.hit + '"';
+      entry = entry ? entry + '  ' + h : h;
     }
-    if (env.input.hit) {
-      var h = 'hit: "' + env.input.hit + '"';
-      if (entry) entry += '  ' + h;
-      else entry = h;
+    if (hasTouch) {
+      var tc = 'touch=' + i.touch.type + '(' + i.touch.x + ',' + i.touch.y + ')';
+      entry = entry ? entry + '  ' + tc : tc;
     }
-    if (env.input.touch && env.input.touch.active) {
-      var tc = 'touch: ' + env.input.touch.type + ' (' + env.input.touch.x + ',' + env.input.touch.y + ')';
-      if (entry) entry += '  ' + tc;
-      else entry = tc;
-    }
-    if (env.input.swipe && env.input.swipe.active) {
-      var sw = 'swipe: ' + env.input.swipe.dir;
-      if (entry) entry += '  ' + sw;
-      else entry = sw;
+    if (hasSwipe) {
+      var sw = 'swipe=' + i.swipe.dir;
+      entry = entry ? entry + '  ' + sw : sw;
     }
 
     if (entry) {
