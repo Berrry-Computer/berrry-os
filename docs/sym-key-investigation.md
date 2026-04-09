@@ -191,18 +191,21 @@ Mapping suggestion that avoids all collisions:
 
 **Trade-offs:** Zero new permissions, zero new processes. Loses the printed-SYM affordance but gains immediate functionality with no architectural changes.
 
-## Recommendation
+## Resolution (shipped in 20a05c7)
 
-Implement **Option C now** (Alt-chord shortcuts) as the immediate fix — it lands in one JS edit and unblocks daily terminal use.
+We picked a variant of Option C: **right-shift is latched as Ctrl** in the native input layer (`input.c`), exposed as `env.input.ctrl`, and folded into the terminal app's existing chord predicate (`mod = sym || command || ctrl`). The full set of `tc64`-style remappings is preserved without touching keylayouts or shipping a service:
 
-If/when you want the printed SYM key to actually do what it says on the keycap, do **Option A** (Accessibility Service). Don't bother with Option B — the IME-needs-EditText constraint is likely fatal for a fullscreen NativeActivity.
+- RShift+C/D/Z/L/A/E/R/U/W/N/P/K → `termCtrl(letter)` (^C, ^D, ^Z, ...)
+- RShift+V → clipboard paste (`env.termPaste` with bracketed-paste support)
+- RShift+1..4 → tab switch / new tab
+- RShift+Space → Tab key
+- Left-shift continues to capitalize; right-shift no longer does, and chord letters are suppressed from the per-frame text buffer so they don't double up.
 
-Either way, **revert the dead code Codex added in `70ca1ed`**:
-- `state->command`, `state->command_latched` — the latch never arms because the SYM event never arrives
-- `state->raw_key_code` — Android doesn't propagate scan codes for letter keys (`AKeyEvent_getScanCode` returns 0 for them; only Alt and Shift get real scan codes)
-- The `if (scancode == 249)` branch in `input.c` — same reason
+Why right-shift instead of Alt-P/Y/K (the original Option C suggestion): muscle memory. `Ctrl+C` / `Ctrl+D` / `Ctrl+V` are universal terminal reflexes; remapping them to Alt-letters would have required relearning. Right-shift was already free (the wiki shows `tc64` using it the same way for brackets), `AMETA_SHIFT_RIGHT_ON` distinguishes it from left-shift cleanly, and the latch pattern mirrors the existing Alt latch so users can tap-then-press instead of holding.
 
-Keep the existing `state->sym = (meta & AMETA_SYM_ON)` line. It's harmless and self-heals if any of this ever changes upstream.
+The dead SYM code (`state->command`, `state->command_latched`, `scancode == 249` branch, `state->raw_key_code`) is **still in `input.c`** as of this commit. It's harmless (the latch never arms because the SYM event never reaches us) and `state->command` is still wired into the terminal app's `mod` predicate as a no-op fallback. Leave it for now — if the kernel/dispatch path ever changes, it self-heals; if we ever ship Option A (Accessibility Service), the `command` field becomes the natural place to receive the forwarded SYM events from the service.
+
+If you ever want the printed SYM keycap to actually do what it says, **Option A** (Accessibility Service) is still the right path. Don't bother with Option B — the IME-needs-EditText constraint is likely fatal for a fullscreen NativeActivity.
 
 ## Sources
 
