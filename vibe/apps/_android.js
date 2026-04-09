@@ -113,6 +113,7 @@ function clipboardSet(env, text, cb) {
 // android.clipboardGet(env, callback) — callback(err, text)
 function clipboardGet(env, cb) {
   if (!cb) return;
+  var activity = env.jni.getActivity();
 
   env.jni.getService('clipboard', function(err, cm) {
     if (err) { cb(err, null); return; }
@@ -120,18 +121,28 @@ function clipboardGet(env, cb) {
     env.jni.call(cm, 'getPrimaryClip', '()Landroid/content/ClipData;', [], function(err, clip) {
       if (err || clip < 0) { env.jni.release(cm); cb(err, null); return; }
 
-      env.jni.call(clip, 'getItemAt', '(I)Landroid/content/ClipData$Item;', [0], function(err, item) {
-        env.jni.release(clip);
-        if (err || item < 0) { env.jni.release(cm); cb(err, null); return; }
+      env.jni.call(clip, 'getItemCount', '()I', [], function(err, count) {
+        if (err || count < 1) {
+          env.jni.release(clip);
+          env.jni.release(cm);
+          cb(err, null);
+          return;
+        }
 
-        env.jni.call(item, 'getText', '()Ljava/lang/CharSequence;', [], function(err, cs) {
-          env.jni.release(item);
-          if (err || cs < 0) { env.jni.release(cm); cb(err, null); return; }
+        env.jni.call(clip, 'getItemAt', '(I)Landroid/content/ClipData$Item;', [0], function(err, item) {
+          env.jni.release(clip);
+          if (err || item < 0) { env.jni.release(cm); cb(err, null); return; }
 
-          env.jni.call(cs, 'toString', '()Ljava/lang/String;', [], function(err, text) {
-            env.jni.release(cs);
-            env.jni.release(cm);
-            cb(null, text);
+          env.jni.call(item, 'coerceToText', '(Landroid/content/Context;)Ljava/lang/CharSequence;', [activity], function(err, cs) {
+            env.jni.release(item);
+            if (err || cs < 0) { env.jni.release(cm); cb(err, null); return; }
+
+            env.jni.call(cs, 'toString', '()Ljava/lang/String;', [], function(err, text) {
+              env.jni.release(cs);
+              env.jni.release(cm);
+              if (err) cb(err, null);
+              else cb(null, text);
+            });
           });
         });
       });

@@ -1002,6 +1002,18 @@ static JSValueRef js_env_termWrite(JSContextRef ctx, JSObjectRef function, JSObj
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_termPaste(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int id = term_id_from_args(ctx, argc, args, 1);
+    if (!b->terminals[id]) return JSValueMakeUndefined(ctx);
+    char* data = jsvalue_to_cstring(ctx, args[0]);
+    terminal_paste(b->terminals[id], data, strlen(data));
+    free(data);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_termKey(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -1338,6 +1350,174 @@ static JSValueRef js_require(JSContextRef ctx, JSObjectRef function,
     return exports;
 }
 
+static JSValueRef js_env_clipboard_set(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+
+    int was_attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&was_attached);
+    jobject activity = jni_bridge_get_activity();
+    if (!env || !activity) {
+        jni_bridge_release_env(was_attached);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    char* text = jsvalue_to_cstring(ctx, args[0]);
+    if (!text) {
+        jni_bridge_release_env(was_attached);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    jclass ctx_class = (*env)->GetObjectClass(env, activity);
+    jmethodID getSystemService = ctx_class
+        ? (*env)->GetMethodID(env, ctx_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")
+        : NULL;
+    jstring svc_name = getSystemService ? (*env)->NewStringUTF(env, "clipboard") : NULL;
+    jobject cm = (svc_name && getSystemService)
+        ? (*env)->CallObjectMethod(env, activity, getSystemService, svc_name)
+        : NULL;
+
+    if (cm) {
+        jclass clipdata_class = (*env)->FindClass(env, "android/content/ClipData");
+        jmethodID newPlainText = clipdata_class
+            ? (*env)->GetStaticMethodID(env, clipdata_class, "newPlainText",
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;")
+            : NULL;
+        jstring label = newPlainText ? (*env)->NewStringUTF(env, "") : NULL;
+        jstring jtext = newPlainText ? (*env)->NewStringUTF(env, text) : NULL;
+        jobject clip = (newPlainText && label && jtext)
+            ? (*env)->CallStaticObjectMethod(env, clipdata_class, newPlainText, label, jtext)
+            : NULL;
+
+        if (clip) {
+            jclass cm_class = (*env)->GetObjectClass(env, cm);
+            jmethodID setPrimaryClip = cm_class
+                ? (*env)->GetMethodID(env, cm_class, "setPrimaryClip", "(Landroid/content/ClipData;)V")
+                : NULL;
+            if (setPrimaryClip) {
+                (*env)->CallVoidMethod(env, cm, setPrimaryClip, clip);
+            }
+            if (cm_class) (*env)->DeleteLocalRef(env, cm_class);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+
+        if (jtext) (*env)->DeleteLocalRef(env, jtext);
+        if (label) (*env)->DeleteLocalRef(env, label);
+        if (clipdata_class) (*env)->DeleteLocalRef(env, clipdata_class);
+        (*env)->DeleteLocalRef(env, cm);
+    }
+
+    if (svc_name) (*env)->DeleteLocalRef(env, svc_name);
+    if (ctx_class) (*env)->DeleteLocalRef(env, ctx_class);
+    free(text);
+
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    jni_bridge_release_env(was_attached);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_clipboard_get(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+
+    int was_attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&was_attached);
+    jobject activity = jni_bridge_get_activity();
+    if (!env || !activity) {
+        jni_bridge_release_env(was_attached);
+        return JSValueMakeNull(ctx);
+    }
+
+    char* result = NULL;
+    jclass ctx_class = (*env)->GetObjectClass(env, activity);
+    jmethodID getSystemService = ctx_class
+        ? (*env)->GetMethodID(env, ctx_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")
+        : NULL;
+    jstring svc_name = getSystemService ? (*env)->NewStringUTF(env, "clipboard") : NULL;
+    jobject cm = (svc_name && getSystemService)
+        ? (*env)->CallObjectMethod(env, activity, getSystemService, svc_name)
+        : NULL;
+
+    if (cm) {
+        jclass cm_class = (*env)->GetObjectClass(env, cm);
+        jmethodID getPrimaryClip = cm_class
+            ? (*env)->GetMethodID(env, cm_class, "getPrimaryClip", "()Landroid/content/ClipData;")
+            : NULL;
+        jobject clip = getPrimaryClip ? (*env)->CallObjectMethod(env, cm, getPrimaryClip) : NULL;
+
+        if (clip) {
+            jclass clip_class = (*env)->GetObjectClass(env, clip);
+            jmethodID getItemCount = clip_class
+                ? (*env)->GetMethodID(env, clip_class, "getItemCount", "()I")
+                : NULL;
+            jint count = getItemCount ? (*env)->CallIntMethod(env, clip, getItemCount) : 0;
+
+            if (count > 0) {
+                jmethodID getItemAt = (*env)->GetMethodID(env, clip_class, "getItemAt",
+                    "(I)Landroid/content/ClipData$Item;");
+                jobject item = getItemAt ? (*env)->CallObjectMethod(env, clip, getItemAt, 0) : NULL;
+                if (item) {
+                    jclass item_class = (*env)->GetObjectClass(env, item);
+                    jmethodID coerceToText = item_class
+                        ? (*env)->GetMethodID(env, item_class, "coerceToText",
+                            "(Landroid/content/Context;)Ljava/lang/CharSequence;")
+                        : NULL;
+                    jobject cs = coerceToText ? (*env)->CallObjectMethod(env, item, coerceToText, activity) : NULL;
+                    if (cs) {
+                        jclass cs_class = (*env)->GetObjectClass(env, cs);
+                        jmethodID toString = cs_class
+                            ? (*env)->GetMethodID(env, cs_class, "toString", "()Ljava/lang/String;")
+                            : NULL;
+                        jstring jstr = toString ? (jstring)(*env)->CallObjectMethod(env, cs, toString) : NULL;
+                        if (jstr) {
+                            const char* cstr = (*env)->GetStringUTFChars(env, jstr, NULL);
+                            if (cstr) {
+                                result = strdup(cstr);
+                                (*env)->ReleaseStringUTFChars(env, jstr, cstr);
+                            }
+                            (*env)->DeleteLocalRef(env, jstr);
+                        }
+                        if (cs_class) (*env)->DeleteLocalRef(env, cs_class);
+                        (*env)->DeleteLocalRef(env, cs);
+                    }
+                    if (item_class) (*env)->DeleteLocalRef(env, item_class);
+                    (*env)->DeleteLocalRef(env, item);
+                }
+            }
+
+            if (clip_class) (*env)->DeleteLocalRef(env, clip_class);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+
+        if (cm_class) (*env)->DeleteLocalRef(env, cm_class);
+        (*env)->DeleteLocalRef(env, cm);
+    }
+
+    if (svc_name) (*env)->DeleteLocalRef(env, svc_name);
+    if (ctx_class) (*env)->DeleteLocalRef(env, ctx_class);
+
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    jni_bridge_release_env(was_attached);
+
+    if (!result) {
+        LOGI("clipboard.get -> null");
+        return JSValueMakeNull(ctx);
+    }
+    LOGI("clipboard.get -> len=%zu prefix='%.24s'", strlen(result), result);
+    JSStringRef jstr = JSStringCreateWithUTF8CString(result);
+    JSValueRef val = JSValueMakeString(ctx, jstr);
+    JSStringRelease(jstr);
+    free(result);
+    return val;
+}
+
 /* ---- register a JS function on an object ---- */
 static void register_func(JSContextRef ctx, JSObjectRef obj, const char* name, JSObjectCallAsFunctionCallback cb) {
     JSStringRef fname = JSStringCreateWithUTF8CString(name);
@@ -1574,8 +1754,11 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_string(ctx, input_obj, "key", bridge->input->key);
     set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
+    set_prop_number(ctx, input_obj, "rawKeyCode", bridge->input->raw_key_code);
     set_prop_bool(ctx, input_obj, "alt", bridge->input->alt);
     set_prop_bool(ctx, input_obj, "sym", bridge->input->sym);
+    set_prop_bool(ctx, input_obj, "command", bridge->input->command);
+    set_prop_bool(ctx, input_obj, "ctrl", bridge->input->ctrl);
 
     JSObjectRef touch_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_number(ctx, touch_obj, "x", bridge->input->touch.x);
@@ -1681,9 +1864,15 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, fs, "write", js_env_fs_write);
     set_prop_value(ctx, env, "fs", fs);
 
+    JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, clipboard, "set", js_env_clipboard_set);
+    register_func(ctx, clipboard, "get", js_env_clipboard_get);
+    set_prop_value(ctx, env, "clipboard", clipboard);
+
     /* terminal */
     register_func(ctx, env, "termStart", js_env_termStart);
     register_func(ctx, env, "termWrite", js_env_termWrite);
+    register_func(ctx, env, "termPaste", js_env_termPaste);
     register_func(ctx, env, "termKey", js_env_termKey);
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
     register_func(ctx, env, "termGetLines", js_env_termGetLines);

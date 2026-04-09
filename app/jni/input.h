@@ -6,10 +6,15 @@
 typedef struct {
     const char* key;
     int key_code;
+    int raw_key_code;
     int alt;  // 1 if ALT modifier was held
     int sym;  // 1 if SYM modifier was held
+    int command; // 1 if the raw command key modified this event
+    int ctrl; // 1 if right-shift (treated as Ctrl) modified this event
     int alt_latched; // 1 if ALT was pressed and should modify the next non-shift key
     int sym_latched; // 1 if SYM was pressed and should modify the next key
+    int command_latched; // 1 if raw command key (printed SYM) was pressed
+    int ctrl_latched; // 1 if right-shift (Ctrl) was pressed and should modify the next key
 
     struct {
         int x, y;
@@ -55,7 +60,7 @@ void input_reset_event(InputState* state);
 void input_clear_hit_zones(InputManager* mgr);
 void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id);
 const char* input_test_hit(InputManager* mgr, int x, int y);
-void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_t meta);
+void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta);
 void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
 const char* keycode_to_string(int32_t keycode);
 

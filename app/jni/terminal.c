@@ -1241,6 +1241,29 @@ void terminal_write(Terminal* term, const char* data, int len) {
     write(term->master_fd, data, len);
 }
 
+void terminal_paste(Terminal* term, const char* data, int len) {
+    static const char paste_start[] = "\x1b[200~";
+    static const char paste_end[] = "\x1b[201~";
+
+    if (term->master_fd < 0 || !data || len <= 0) return;
+
+    terminal_scroll_to_bottom(term);
+
+    /* Distinct paste marker so Alt+V captures are easy to find in pty_session.log. */
+    session_log_hex_line('P', (const unsigned char*)data, (size_t)len);
+
+    if (term->bracketed_paste_mode) {
+        session_log_hex_line('I', (const unsigned char*)paste_start, sizeof(paste_start) - 1);
+        write(term->master_fd, paste_start, sizeof(paste_start) - 1);
+    }
+    write(term->master_fd, data, len);
+
+    if (term->bracketed_paste_mode) {
+        session_log_hex_line('I', (const unsigned char*)paste_end, sizeof(paste_end) - 1);
+        write(term->master_fd, paste_end, sizeof(paste_end) - 1);
+    }
+}
+
 void terminal_send_key(Terminal* term, const char* key_name) {
     if (!key_name) return;
     const char* seq = NULL;

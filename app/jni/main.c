@@ -651,11 +651,12 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
 
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t keycode = AKeyEvent_getKeyCode(event);
+        int32_t scancode = AKeyEvent_getScanCode(event);
         int32_t action = AKeyEvent_getAction(event);
         int32_t repeat = AKeyEvent_getRepeatCount(event);
         int32_t meta = AKeyEvent_getMetaState(event);
         if (repeat == 0) {
-            input_handle_key(&vibe->input, keycode, action, meta);
+            input_handle_key(&vibe->input, keycode, scancode, action, meta);
             vibe->needs_render = 1;
         }
         return 1;

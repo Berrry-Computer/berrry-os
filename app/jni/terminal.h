@@ -130,6 +130,7 @@ int  terminal_read(Terminal* term);           /* read from PTY, parse into cells
 void terminal_write(Terminal* term, const char* data, int len);  /* write to PTY */
 void terminal_send_key(Terminal* term, const char* key_name);    /* "up","down","left","right","home","end","pgup","pgdown","tab" */
 void terminal_send_ctrl(Terminal* term, char ch);                /* send Ctrl+ch */
+void terminal_paste(Terminal* term, const char* data, int len);  /* exact paste; bracketed when enabled */
 
 /* Debug */
 void terminal_dump(Terminal* term, const char* path);

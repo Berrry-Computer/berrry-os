@@ -20,8 +20,11 @@ static int64_t now_ms(void) {
 void input_reset_event(InputState* state) {
     state->key = NULL;
     state->key_code = 0;
+    state->raw_key_code = 0;
     state->alt = 0;
     state->sym = 0;
+    state->command = 0;
+    state->ctrl = 0;
     state->text[0] = '\0';
     state->text_len = 0;
     state->touch.active = 0;
@@ -101,7 +104,7 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_STAR: return "*";
         case AKEYCODE_POUND: return "#";
         case AKEYCODE_SHIFT_LEFT: return "Shift";
-        case AKEYCODE_SHIFT_RIGHT: return "Shift";
+        case AKEYCODE_SHIFT_RIGHT: return "Ctrl";
         case AKEYCODE_ALT_LEFT: return "Alt";
         case AKEYCODE_ALT_RIGHT: return "Alt";
         case AKEYCODE_SYM: return "Sym";
@@ -136,12 +139,20 @@ static const char* alt_char_for_keycode(int32_t keycode) {
     }
 }
 
-void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_t meta) {
+void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta) {
     if (action != AKEY_EVENT_ACTION_DOWN) return;
 
+    LOGI("key down raw: keycode=%d scancode=%d meta=0x%x", keycode, scancode, meta);
+    state->raw_key_code = scancode;
+
     int alt = (meta & AMETA_ALT_ON) != 0;
+    int sym = (meta & AMETA_SYM_ON) != 0;
+    /* Right shift acts as Ctrl on the Minimal Phone keyboard */
+    int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0;
     state->alt = alt;
-    state->sym = (meta & AMETA_SYM_ON) != 0;
+    state->sym = sym;
+    state->command = 0;
+    state->ctrl = ctrl_meta;
 
     if (keycode == AKEYCODE_ALT_LEFT || keycode == AKEYCODE_ALT_RIGHT) {
         state->key = "Alt";
@@ -149,6 +160,16 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
         state->alt = 1;
         state->alt_latched = 1;
         LOGI("key: code=%d name=Alt latched=1 meta=0x%x", keycode, meta);
+        return;
+    }
+
+    if (scancode == 249) {
+        state->key = "Command";
+        state->key_code = keycode;
+        state->command = 1;
+        state->command_latched = 1;
+        LOGI("key: keycode=%d scancode=%d name=Command latched=1 meta=0x%x",
+             keycode, scancode, meta);
         return;
     }
 
@@ -161,7 +182,16 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
         return;
     }
 
-    if (keycode == AKEYCODE_SHIFT_LEFT || keycode == AKEYCODE_SHIFT_RIGHT) {
+    if (keycode == AKEYCODE_SHIFT_RIGHT) {
+        state->key = "Ctrl";
+        state->key_code = keycode;
+        state->ctrl = 1;
+        state->ctrl_latched = 1;
+        LOGI("key: code=%d name=Ctrl latched=1 meta=0x%x", keycode, meta);
+        return;
+    }
+
+    if (keycode == AKEYCODE_SHIFT_LEFT) {
         if (state->alt_latched) state->alt = 1;
     }
 
@@ -172,32 +202,58 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t action, int32_
     if (!state->sym && state->sym_latched) {
         state->sym = 1;
     }
+    if (state->command_latched) {
+        state->command = 1;
+    }
+    if (!state->ctrl && state->ctrl_latched &&
+        keycode != AKEYCODE_SHIFT_LEFT) {
+        state->ctrl = 1;
+    }
+
+    int effective_alt = state->alt;
+    int effective_sym = state->sym;
 
     const char* name = keycode_to_string(keycode);
     state->key = name;
     state->key_code = keycode;
 
     /* Resolve character: use alt-layer if ALT held, otherwise base */
-    const char* ch = alt ? alt_char_for_keycode(keycode) : name;
+    const char* ch = effective_alt ? alt_char_for_keycode(keycode) : name;
     int shift = (meta & AMETA_SHIFT_ON) != 0;
 
-    LOGI("key: code=%d name=%s alt=%d shift=%d ch=%s meta=0x%x",
-         keycode, name ? name : "(null)", alt, shift, ch ? ch : "(null)", meta);
+    LOGI("key: keycode=%d scancode=%d name=%s alt=%d sym=%d command=%d ctrl=%d shift=%d ch=%s meta=0x%x",
+         keycode, scancode, name ? name : "(null)", effective_alt, effective_sym,
+         state->command, state->ctrl, shift, ch ? ch : "(null)", meta);
 
     if (state->alt_latched &&
         keycode != AKEYCODE_SHIFT_LEFT && keycode != AKEYCODE_SHIFT_RIGHT) {
-        LOGI("key: consumed latched ALT for code=%d name=%s", keycode, name ? name : "(null)");
+        LOGI("key: consumed latched ALT for keycode=%d scancode=%d name=%s",
+             keycode, scancode, name ? name : "(null)");
         state->alt_latched = 0;
     }
     if (state->sym_latched) {
-        LOGI("key: consumed latched SYM for code=%d name=%s", keycode, name ? name : "(null)");
+        LOGI("key: consumed latched SYM for keycode=%d scancode=%d name=%s",
+             keycode, scancode, name ? name : "(null)");
         state->sym_latched = 0;
     }
+    if (state->command_latched) {
+        LOGI("key: consumed latched COMMAND for keycode=%d scancode=%d name=%s",
+             keycode, scancode, name ? name : "(null)");
+        state->command_latched = 0;
+    }
+    if (state->ctrl_latched && keycode != AKEYCODE_SHIFT_LEFT) {
+        LOGI("key: consumed latched CTRL for keycode=%d scancode=%d name=%s",
+             keycode, scancode, name ? name : "(null)");
+        state->ctrl_latched = 0;
+    }
 
-    /* Append printable chars to per-frame text buffer */
-    if (ch && strlen(ch) == 1 && state->text_len < 1023) {
+    /* Append printable chars to per-frame text buffer.
+     * Skip when Ctrl (right-shift) is held — those are control chords, not text. */
+    if (!state->ctrl && ch && strlen(ch) == 1 && state->text_len < 1023) {
         char c = ch[0];
-        if (shift && c >= 'a' && c <= 'z') c = c - 'a' + 'A';
+        /* Right-shift is reused as Ctrl, so only left-shift produces uppercase */
+        int left_shift = (meta & AMETA_SHIFT_LEFT_ON) != 0;
+        if (left_shift && c >= 'a' && c <= 'z') c = c - 'a' + 'A';
         state->text[state->text_len++] = c;
         state->text[state->text_len] = '\0';
     }

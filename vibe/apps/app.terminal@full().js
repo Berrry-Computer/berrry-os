@@ -1,7 +1,18 @@
 // Terminal emulator app with swipeable tab pager
-// ALT key = modifier for terminal shortcuts
+// SYM key = modifier for terminal shortcuts
 
 var android = require('./_android.js');
+
+var KEYCODE = {
+    A: 29, C: 31, D: 32, E: 33, L: 40,
+    N: 42, P: 44, R: 46, U: 49, V: 50,
+    W: 51, Z: 54,
+    SPACE: 62,
+    DIGIT_1: 8, DIGIT_2: 9, DIGIT_3: 10, DIGIT_4: 11
+};
+var RAW_MODIFIER = {
+    COMMAND: 249
+};
 
 var CTRL_MAP = {
     c: 'c', d: 'd', z: 'z', l: 'l',
@@ -23,6 +34,38 @@ var CHAR_MAP = {
 var MAX_TABS = 4;
 
 var URL_REGEX = /https?:\/\/[^\s\x00-\x1f"'<>()]+/g;
+var pasteSeq = 0;
+
+function normalizeClipboardPaste(text) {
+    if (!text) return text;
+    return text
+        .replace(/\u0000/g, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .replace(/\u2028|\u2029/g, '\n');
+}
+
+function resolveShortcutKey(key) {
+    if (!key) return '';
+    return key.toLowerCase();
+}
+
+function ctrlCharForKeyCode(keyCode) {
+    switch (keyCode) {
+        case KEYCODE.A: return 'a';
+        case KEYCODE.C: return 'c';
+        case KEYCODE.D: return 'd';
+        case KEYCODE.E: return 'e';
+        case KEYCODE.L: return 'l';
+        case KEYCODE.N: return 'n';
+        case KEYCODE.P: return 'p';
+        case KEYCODE.R: return 'r';
+        case KEYCODE.U: return 'u';
+        case KEYCODE.W: return 'w';
+        case KEYCODE.Z: return 'z';
+        default: return '';
+    }
+}
 
 function findUrls(screen) {
     if (!screen) return [];
@@ -360,39 +403,47 @@ module.exports = {
         // --- Input handling ---
         var sym = env.input.sym;
         var alt = env.input.alt;
-        var mod = sym || alt;
+        var ctrl = env.input.ctrl;
+        var keyCode = env.input.keyCode;
+        var rawKeyCode = env.input.rawKeyCode;
+        var command = env.input.command;
+        var mod = sym || command || ctrl;
 
-        if (mod && key && key !== 'Sym' && key !== 'Alt') {
-            var lower = key.toLowerCase();
-            // Modifier + number = switch tab
-            if (lower >= '1' && lower <= '4') {
-                var newTab = parseInt(lower) - 1;
+        if (mod && keyCode) {
+            if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
+                var newTab = keyCode - KEYCODE.DIGIT_1;
                 if (newTab < s.tabCount) {
                     s.activeTab = newTab;
                 } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    // Create new tab
                     env.termStart(getShell(s), newTab);
                     s.activeTab = newTab;
                     s.tabCount = newTab + 1;
                 }
-            } else if (lower === 'v' || (alt && key === '8')) {
-                android.clipboardGet(env, function(err, clip) {
-                    if (!clip) clip = env.fs.read('clipboard.txt');
-                    if (clip) {
-                        clip = clip.replace(/\n$/, '');
-                        env.termWrite(clip, tab);
-                    } else if (err) {
-                        env.log('clipboardGet error: ' + err);
-                    }
-                });
-            } else if (lower === ' ') {
+            } else if (keyCode === KEYCODE.V) {
+                var lower = resolveShortcutKey(key);
+                pasteSeq++;
+                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command);
+                var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+                if (clip) {
+                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+                    clip = normalizeClipboardPaste(clip);
+                    if (env.termPaste) env.termPaste(clip, tab);
+                    else env.termWrite(clip, tab);
+                } else {
+                    env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
+                }
+            } else if (keyCode === KEYCODE.SPACE) {
                 env.termKey('tab', tab);
-            } else if (NAV_MAP[lower]) {
-                env.termKey(NAV_MAP[lower], tab);
-            } else if (CHAR_MAP[lower]) {
-                env.termWrite(CHAR_MAP[lower], tab);
-            } else if (CTRL_MAP[lower]) {
-                env.termCtrl(CTRL_MAP[lower], tab);
+            } else {
+                var lower = resolveShortcutKey(key);
+                if (NAV_MAP[lower]) {
+                    env.termKey(NAV_MAP[lower], tab);
+                } else if (CHAR_MAP[lower]) {
+                    env.termWrite(CHAR_MAP[lower], tab);
+                } else {
+                    var ctrl = ctrlCharForKeyCode(keyCode);
+                    if (ctrl) env.termCtrl(ctrl, tab);
+                }
             }
         } else if (key === 'Enter') {
             env.termWrite('\r', tab);
@@ -461,7 +512,7 @@ module.exports = {
 
         // Status bar
         ctx.setFont(FONT.small);
-        var status = 'Alt+1-4=tabs  Alt+V=paste  swipe=switch';
+        var status = 'RShift=Ctrl  RS+C=^C  RS+V=paste  RS+1-4=tabs  swipe=switch';
         centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 
