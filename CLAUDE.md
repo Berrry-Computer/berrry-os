@@ -114,23 +114,22 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fileExists(absolutePath)` → bool.
 
-**Haptics:** `env.vibrate(ms)` — single pulse. `env.vibrate([wait, vibe, wait, vibe, ...])` — pattern (max 64 elements).
+**Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented inline in `jsc_bridge.c` via JNI to `ClipboardManager`.
 
-**Radio:** `env.radio.play(url)` — stream audio. `env.radio.stop()`. `env.radio.isPlaying()` → bool.
+**Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains URLs detected by OSC 8 / xdg-open passthrough.
 
-**Intents & Clipboard:** `env.openUrl(url)` — open URL in default browser via Android Intent. `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implementation in `intent.c` using JNI (same pattern as `haptics.c`).
+**Web (WPE):** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool, `env.web.draw(x,y,w,h)` — composite latest frame into widget. `env.web.scroll(dx,dy)`, `env.web.tap(x,y)`, `env.web.sendKey(name)`, `env.web.commitText(s)`, `env.web.deleteSurrounding(before,after)` — input. `env.web.back()`, `env.web.forward()`, `env.web.url()`, `env.web.title()`, `env.web.page()`, `env.web.inject(js)`, `env.web.dirty()`, `env.web.capture(path)`, `env.web.setViewHeight(h)`. Backed by `webview_wpe.c`.
 
-**Location:** `env.location` — `{lat, lon, accuracy, timestamp, valid}` from GPS/network via Android LocationManager. `env.locationRequest()` — trigger a fresh location fix. Implementation in `location.c` using JNI.
-
-**Terminal:** `env.termStart(shell)` — launch PTY shell (60×38, 500-line scrollback). `env.termWrite(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termRender()` — draw terminal. `env.termAlive()` → bool. `env.termKill()`. `env.termScroll(lines)`.
-
-**System:** `env.system.time` — JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.
+**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.
 
 **Input object (`env.input`):**
 - `key` — key name (`"a"`, `"Enter"`, `"Backspace"`), `text` — resolved character (respects Alt)
+- `keyCode` / `rawKeyCode` — Android keycodes
+- `alt`, `sym`, `command`, `ctrl` — modifier flags. `ctrl` is true while right-shift is held (left-shift still capitalizes; right-shift was remapped to Ctrl because the SYM key cannot reach NativeActivity — see `docs/sym-key-investigation.md`)
 - `hit` — tapped hitZone id, `pressed` — held hitZone id
 - `touch.x/y/type/active` — raw touch data
 - `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
+- `drag.startX/startY/x/y/active/ended` — drag gesture state
 
 ## Standard Library (`_stdlib.js`)
 
@@ -174,14 +173,6 @@ The client provides a REPL: `setup <connId> <targetId>`, `eval <c> <t> <js>`, `d
 ## Known WPE Issue: Black Images in Iframes
 
 Images and canvas elements inside iframes render as black. Root cause: the WebProcess (separate forked subprocess) fails to create an EGL context (`EGL_BAD_ATTRIBUTE` on Mali GPU), likely due to debug context attributes (`EGL_CONTEXT_OPENGL_DEBUG`) added when `LOG_DISABLED=false`. The CPU image decode works (confirmed via `getImageData()`), but GPU texture upload fails, so composited output shows black. Fix requires rebuilding `libWPEWebKit-2.0.so` with `LOG_DISABLED=1` or patching `GLContext.cpp` to skip debug EGL attributes on Android.
-
-## Audio / Radio
-
-`radio.c` provides internet radio streaming via Java `MediaPlayer` called through JNI (same pattern as `net.c`). `radio_play(url)` spawns a worker thread that creates a MediaPlayer, sets the stream URL, calls `prepare()` (blocking), then `start()`. `radio_stop()` stops and releases the player.
-
-**JSC bridge:** `env.radio.play(url)`, `env.radio.stop()`, `env.radio.isPlaying()` — available to all widgets.
-
-**Radio widget** (`input.radio@full.js`) uses the Radio Browser API (`de1.api.radio-browser.info`) via `env.http()` to search/browse stations, then passes stream URLs to `env.radio.play()`.
 
 ## Testbed (On-Device Widget Rendering to PNG)
 
