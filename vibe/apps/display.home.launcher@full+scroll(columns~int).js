@@ -9,7 +9,7 @@ module.exports = {
     var s = env.state;
     if (!s.scrollY) s.scrollY = 0;
     s.apps = [
-      { spec: 'input.notes.editor@full+markdown+autosave(title~str)', label: 'Notes' },
+      { spec: 'app.notes@full()', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
       { spec: 'app.clock@full()', label: 'Clock' },
       { spec: 'app.calendar@full()', label: 'Calendar' },
