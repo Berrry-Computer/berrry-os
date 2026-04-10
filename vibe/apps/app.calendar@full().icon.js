@@ -1,7 +1,7 @@
 module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
-    var t = Math.max(2, Math.floor(s / 10));
+    var t = Math.max(2, Math.floor(s / 25));
     var m = Math.floor(s * 0.06);
     ctx.setColor('#000000');
     // Calendar outline
@@ -9,7 +9,7 @@ module.exports = function(ctx, env) {
         ctx.strokeRect(m + i, m + Math.floor(s * 0.08) + i, W - m * 2 - i * 2, H - m * 2 - Math.floor(s * 0.08) - i * 2);
     }
     // Binding pins
-    var pinW = Math.max(3, Math.floor(s * 0.06));
+    var pinW = Math.max(2, Math.floor(s * 0.05));
     var pinH = Math.floor(s * 0.12);
     ctx.fillRect(m + Math.floor(s * 0.12), m, pinW, pinH);
     ctx.fillRect(W - m - Math.floor(s * 0.12) - pinW, m, pinW, pinH);

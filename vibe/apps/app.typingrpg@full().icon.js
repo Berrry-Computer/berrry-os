@@ -1,13 +1,19 @@
 module.exports = function(ctx, env) {
-    ctx.clear('#FFFFFF');
-    var cx = env.w / 2;
-    var cy = env.h / 2;
-    ctx.setFont(18);
+    var w = env.w, h = env.h;
+    var s = Math.min(w, h);
+    var t = Math.max(2, Math.floor(s / 25));
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
-    var m = ctx.measureText('TYPE');
-    ctx.fillText('TYPE', cx - m.width / 2, cy - 6);
-    // Sword underline
-    ctx.fillRect(cx - m.width / 2 - 4, cy + 4, m.width + 8, 3);
-    ctx.fillRect(cx + m.width / 2 + 2, cy - 6, 3, 16);
-    ctx.fillRect(cx + m.width / 2 - 4, cy + 1, 14, 3);
+    // Sword (vertical)
+    var sLen = Math.floor(s * 0.5);
+    ctx.fillRect(cx - Math.floor(t / 2), cy - Math.floor(sLen * 0.6), t, sLen);
+    // Crossguard
+    var cw = Math.floor(s * 0.22);
+    ctx.fillRect(cx - Math.floor(cw / 2), cy - Math.floor(sLen * 0.15), cw, t);
+    // Pommel
+    ctx.fillCircle(cx, cy + Math.floor(sLen * 0.4), t + 1);
+    // "T" letter on blade
+    ctx.setFont(Math.floor(s * 0.22));
+    var m = ctx.measureText('T');
+    ctx.fillText('T', cx - Math.floor(m.width / 2), cy - Math.floor(sLen * 0.45));
 }

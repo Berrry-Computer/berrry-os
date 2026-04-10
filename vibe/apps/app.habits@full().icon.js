@@ -1,7 +1,7 @@
 module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
-    var t = Math.max(2, Math.floor(s / 10));
+    var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(W / 2), cy = Math.floor(H / 2);
     var boxS = Math.floor(W * 0.15);
     var rowGap = Math.floor(H * 0.22);

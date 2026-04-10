@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 10));
+    var t = Math.max(2, Math.floor(s / 25));
     var pw = Math.floor(w * 0.6), ph = Math.floor(h * 0.72);
     var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
     var fold = Math.floor(pw * 0.28);

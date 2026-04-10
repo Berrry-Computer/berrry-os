@@ -1,16 +1,15 @@
 module.exports = function(ctx, env) {
-    var w = env.w;
-    var h = env.h;
-    ctx.clear('#FFFFFF');
+    var w = env.w, h = env.h;
+    var s = Math.min(w, h);
+    var t = Math.max(2, Math.floor(s / 25));
+    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
-    var cx = Math.floor(w / 2);
-    var cy = Math.floor(h / 2);
-    var r = Math.floor(Math.min(w, h) / 2) - 12;
-    ctx.fillCircle(cx, cy, r);
-    ctx.setColor('#FFFFFF');
-    ctx.fillCircle(cx, cy, r - 4);
-    ctx.setColor('#000000');
-    ctx.fillCircle(cx, cy, r - 8);
-    ctx.setColor('#FFFFFF');
-    ctx.fillCircle(cx, cy, r - 12);
+    // Concentric circles (outline style)
+    var r1 = Math.floor(s * 0.36);
+    var r2 = Math.floor(s * 0.24);
+    var r3 = Math.floor(s * 0.12);
+    for (var i = 0; i < t; i++) ctx.drawCircle(cx, cy, r1 - i);
+    for (var i = 0; i < t; i++) ctx.drawCircle(cx, cy, r2 - i);
+    for (var i = 0; i < t; i++) ctx.drawCircle(cx, cy, r3 - i);
+    ctx.fillCircle(cx, cy, t + 1);
 }

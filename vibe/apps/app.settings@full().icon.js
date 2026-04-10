@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 8));
+    var t = Math.max(2, Math.floor(s / 25));
     // Center hub
     var ri = Math.floor(s * 0.11);
     ctx.setColor('#000000');
