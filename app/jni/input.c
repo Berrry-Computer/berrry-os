@@ -268,6 +268,9 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             mgr->touch_start_x = ix;
             mgr->touch_start_y = iy;
             mgr->touch_start_time = now_ms();
+            state->touch.down = 1;
+            state->touch.down_x = ix;
+            state->touch.down_y = iy;
             const char* zone = input_test_hit(mgr, ix, iy);
             if (zone) {
                 strncpy(state->pressed_id, zone, 63);
@@ -280,6 +283,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
         }
 
         case AMOTION_EVENT_ACTION_UP: {
+            state->touch.down = 0;
             int dx = ix - mgr->touch_start_x;
             int dy = iy - mgr->touch_start_y;
             int adx = abs(dx);

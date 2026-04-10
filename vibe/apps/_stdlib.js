@@ -111,11 +111,27 @@ function drawIcon(ctx, name, x, y, w, h) {
   }
 }
 
+// ── Touch helpers (widget-local coordinates) ──
+
+// tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame
+function tapped(env, x, y, w, h) {
+  var t = env.input.touch;
+  if (!t.active || (t.type !== 'tap' && t.type !== 'hold')) return false;
+  return t.x >= x && t.x < x + w && t.y >= y && t.y < y + h;
+}
+
+// pressing(env, x, y, w, h) — true if finger is currently held inside this rect
+function pressing(env, x, y, w, h) {
+  var t = env.input.touch;
+  if (!t.down) return false;
+  return t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h;
+}
+
 // drawIconButton: like drawButton but with a vector icon instead of text
 function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
-  var pressed = env.input.pressed === id;
+  var isPressed = pressing(env, x, y, w, h);
   var filled = opts && opts.filled;
-  var show = filled ? !pressed : pressed;
+  var show = filled ? !isPressed : isPressed;
 
   if (show) {
     ctx.fillRect(x, y, w, h);
@@ -125,7 +141,8 @@ function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
   }
   drawIcon(ctx, icon, x, y, w, h);
   if (show) ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, id);
+  if (id) env.hitZone(x, y, w, h, id);
+  return tapped(env, x, y, w, h);
 }
 
 function centerText(ctx, text, y, w) {
@@ -140,20 +157,22 @@ function rightText(ctx, text, y, w) {
   return m;
 }
 
+var _backZone = { x: 0, y: 0, w: 120, h: 48 };
+
 function drawHeader(ctx, env, title) {
   var W = env.w;
   var y = PAD;
+  var bz = _backZone;
   // Back button
   ctx.setFont(FONT.back);
-  var backPressed = env.input.pressed === 'back_btn';
-  if (backPressed) {
-    ctx.fillRect(0, 0, PAD + 100, PAD * 2 + GAP);
+  var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
+  if (backIsPressed) {
+    ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
     ctx.setColor('#FFFFFF');
   }
   drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
   ctx.fillText('Back', PAD + 18, y);
-  if (backPressed) ctx.setColor('#000000');
-  env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
+  if (backIsPressed) ctx.setColor('#000000');
 
   // Title
   ctx.setFont(FONT.title);
@@ -169,7 +188,8 @@ function drawHeader(ctx, env, title) {
 }
 
 function handleBack(env) {
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+  var bz = _backZone;
+  if (env.input.key === 'Escape' || tapped(env, bz.x, bz.y, bz.w, bz.h)) {
     env.back();
     return true;
   }
@@ -178,10 +198,10 @@ function handleBack(env) {
 
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   h = Math.max(48, h);
-  var pressed = env.input.pressed === id;
+  var isPressed = pressing(env, x, y, w, h);
   var filled = opts && opts.filled;
   // Invert on press: filled becomes stroked, stroked becomes filled
-  var show = filled ? !pressed : pressed;
+  var show = filled ? !isPressed : isPressed;
 
   if (show) {
     ctx.fillRect(x, y, w, h);
@@ -192,14 +212,15 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var m = ctx.measureText(label);
   ctx.fillText(label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   if (show) ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, id);
+  if (id) env.hitZone(x, y, w, h, id);
+  return tapped(env, x, y, w, h);
 }
 
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var focused = opts && opts.focused;
-  var pressed = env.input.pressed === id;
+  var isPressed = pressing(env, x, y, w, h);
 
-  if (pressed) {
+  if (isPressed) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else {
@@ -218,7 +239,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   }
 
   // Blinking cursor when focused
-  if (focused && !pressed) {
+  if (focused && !isPressed) {
     var blink = Math.floor(Date.now() / 500) % 2 === 0;
     if (blink) {
       var cursorX = x + GAP + ctx.measureText(display).width + 1;
@@ -227,8 +248,9 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     env.timer(500 - (Date.now() % 500) + 10);
   }
 
-  if (pressed) ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, id);
+  if (isPressed) ctx.setColor('#000000');
+  if (id) env.hitZone(x, y, w, h, id);
+  return tapped(env, x, y, w, h);
 }
 
 function initState(env, defaults) {

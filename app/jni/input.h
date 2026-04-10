@@ -20,6 +20,8 @@ typedef struct {
         int x, y;
         const char* type;
         int active;
+        int down;       /* 1 while finger is held on screen */
+        int down_x, down_y;  /* screen-absolute position of initial DOWN */
     } touch;
 
     struct {

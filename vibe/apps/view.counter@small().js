@@ -21,14 +21,10 @@ module.exports = {
     ctx.setFont(32)
     centerText(ctx, '' + s.count, H / 2 - 20, W)
 
-    // Buttons -- prefix IDs with label to avoid collisions across instances
-    var pfx = label + '_'
+    // Buttons -- drawButton returns true on tap, no ID needed
     var btnW = (W - PAD * 2 - GAP) / 2
     var btnY = H - 50 - PAD
-    drawButton(ctx, env, '-', PAD, btnY, btnW, 50, pfx + 'dec')
-    drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50, pfx + 'inc')
-
-    if (env.input.hit === pfx + 'inc') s.count++
-    if (env.input.hit === pfx + 'dec') s.count--
+    if (drawButton(ctx, env, '-', PAD, btnY, btnW, 50)) s.count--
+    if (drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50)) s.count++
   }
 }

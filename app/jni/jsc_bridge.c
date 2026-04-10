@@ -1993,11 +1993,16 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, input_obj, "command", bridge->input->command);
     set_prop_bool(ctx, input_obj, "ctrl", bridge->input->ctrl);
 
+    /* touch — convert to widget-local coordinates */
+    int ox = wd->rect_x, oy = wd->rect_y;
     JSObjectRef touch_obj = JSObjectMake(ctx, NULL, NULL);
-    set_prop_number(ctx, touch_obj, "x", bridge->input->touch.x);
-    set_prop_number(ctx, touch_obj, "y", bridge->input->touch.y);
+    set_prop_number(ctx, touch_obj, "x", bridge->input->touch.x - ox);
+    set_prop_number(ctx, touch_obj, "y", bridge->input->touch.y - oy);
     set_prop_string(ctx, touch_obj, "type", bridge->input->touch.type);
     set_prop_bool(ctx, touch_obj, "active", bridge->input->touch.active);
+    set_prop_bool(ctx, touch_obj, "down", bridge->input->touch.down);
+    set_prop_number(ctx, touch_obj, "downX", bridge->input->touch.down_x - ox);
+    set_prop_number(ctx, touch_obj, "downY", bridge->input->touch.down_y - oy);
     set_prop_value(ctx, input_obj, "touch", touch_obj);
 
     JSObjectRef swipe_obj = JSObjectMake(ctx, NULL, NULL);
@@ -2005,11 +2010,12 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, swipe_obj, "active", bridge->input->swipe.active);
     set_prop_value(ctx, input_obj, "swipe", swipe_obj);
 
+    /* drag — convert to widget-local coordinates */
     JSObjectRef drag_obj = JSObjectMake(ctx, NULL, NULL);
-    set_prop_number(ctx, drag_obj, "startX", bridge->input->drag.start_x);
-    set_prop_number(ctx, drag_obj, "startY", bridge->input->drag.start_y);
-    set_prop_number(ctx, drag_obj, "x", bridge->input->drag.x);
-    set_prop_number(ctx, drag_obj, "y", bridge->input->drag.y);
+    set_prop_number(ctx, drag_obj, "startX", bridge->input->drag.start_x - ox);
+    set_prop_number(ctx, drag_obj, "startY", bridge->input->drag.start_y - oy);
+    set_prop_number(ctx, drag_obj, "x", bridge->input->drag.x - ox);
+    set_prop_number(ctx, drag_obj, "y", bridge->input->drag.y - oy);
     set_prop_bool(ctx, drag_obj, "active", bridge->input->drag.active);
     set_prop_bool(ctx, drag_obj, "ended", bridge->input->drag.ended);
     set_prop_value(ctx, input_obj, "drag", drag_obj);
