@@ -65,7 +65,9 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Widget spec format:** `{category}.{type}.{variant}@{size}+{features}({param~type})` — e.g. `display.clock@small(format~str)`. The spec string doubles as the JS filename and widget ID.
 
-**State persistence:** Widget state (`env.state`) is auto-saved as JSON to `/sdcard/vibe/state/{spec}.json` after both init and render calls.
+**Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
+
+**State persistence:** Widget state (`env.state`) is auto-saved as JSON. Singletons: `state/{spec}.json`. Parameterized instances: `state/{spec}/{params_hash}.json`. Saved after both init and render calls.
 
 **Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
 
@@ -108,7 +110,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
 
-**Composition:** `env.render(spec, {x, y, w, h, params})` — render child widget inline. `env.renderIcon(spec, {x, y, w, h})` — render cached icon.
+**Composition:** `env.render(spec, {x, y, w, h, params})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state.
 
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
 
@@ -120,7 +122,11 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Web (WPE):** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool, `env.web.draw(x,y,w,h)` — composite latest frame into widget. `env.web.scroll(dx,dy)`, `env.web.tap(x,y)`, `env.web.sendKey(name)`, `env.web.commitText(s)`, `env.web.deleteSurrounding(before,after)` — input. `env.web.back()`, `env.web.forward()`, `env.web.url()`, `env.web.title()`, `env.web.page()`, `env.web.inject(js)`, `env.web.dirty()`, `env.web.capture(path)`, `env.web.setViewHeight(h)`. Backed by `webview_wpe.c`.
 
-**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object. `env.log(msg)` — logcat output.
+**Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons).
+
+**Scratch:** `env.scratch(key)` → get, `env.scratch(key, val)` → set, `env.scratch()` → whole object. Per-widget transient in-memory state, not persisted to disk. Dies on hot reload. For press feedback, modal toggles, blink phase.
+
+**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object (keyed by spec + params hash for instances). `env.log(msg)` — logcat output.
 
 **Input object (`env.input`):**
 - `key` — key name (`"a"`, `"Enter"`, `"Backspace"`), `text` — resolved character (respects Alt)

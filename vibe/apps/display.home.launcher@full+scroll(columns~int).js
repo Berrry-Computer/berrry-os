@@ -39,6 +39,7 @@ module.exports = {
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
       { spec: 'app.manual@full()', label: 'Manual' },
+      { spec: 'app.multi-counter@full()', label: 'MultiCtr' },
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       { spec: 'tool.fonttest@full()', label: 'FontTest' },
