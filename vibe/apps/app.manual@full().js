@@ -186,22 +186,21 @@ function pgDrawing(ctx, env, s, ox, y, aw, ah) {
 
   // ctx.clear
   ctx.fillText('ctx.clear(color)', ox, y); y += 20;
-  ctx.setColor('#CCCCCC');
-  ctx.fillRect(ox, y, aw, 24);
-  ctx.setColor('#000000');
+  ctx.strokeRect(ox, y, aw, 24);
+  fillStipple(ctx, ox + 1, y + 1, aw - 2, 22);
   ctx.setFont(FONT.label);
   ctx.fillText('(clears entire widget)', ox + 4, y + 5);
   ctx.setFont(FONT.small);
   y += 32;
 
-  // ctx.setColor
-  ctx.fillText('ctx.setColor(hex)', ox, y); y += 20;
-  var colors = ['#000000', '#FF0000', '#00AA00', '#0000FF', '#FF8800'];
-  for (var i = 0; i < colors.length; i++) {
-    ctx.setColor(colors[i]);
-    ctx.fillRect(ox + i * 50, y, 40, 20);
-  }
-  ctx.setColor('#000000');
+  // ctx.setColor — design system uses B&W only
+  ctx.fillText('ctx.setColor(hex)  [B&W only on e-ink]', ox, y); y += 20;
+  ctx.fillRect(ox, y, 40, 20);
+  ctx.strokeRect(ox + 50, y, 40, 20);
+  fillStipple(ctx, ox + 100, y, 40, 20);
+  ctx.strokeRect(ox + 100, y, 40, 20);
+  fillHatch(ctx, ox + 150, y, 40, 20);
+  ctx.strokeRect(ox + 150, y, 40, 20);
   y += 28;
 
   // ctx.fillRect
@@ -297,31 +296,15 @@ function pgAlphaClip(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
 
-  // ctx.setAlpha
-  ctx.fillText('ctx.setAlpha(0.0-1.0)', ox, y); y += 22;
-  var alphas = [1.0, 0.8, 0.6, 0.4, 0.2];
-  var boxW = Math.floor(aw / alphas.length) - 4;
-  for (var i = 0; i < alphas.length; i++) {
-    ctx.setAlpha(alphas[i]);
-    ctx.setColor('#000000');
-    ctx.fillRect(ox + i * (boxW + 4), y, boxW, 50);
-    ctx.setAlpha(1.0);
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.label);
-    ctx.fillText('' + alphas[i], ox + i * (boxW + 4) + 4, y + 56);
-  }
-  y += 76;
-
-  // Overlapping alpha circles
-  ctx.setFont(FONT.small);
-  ctx.fillText('Overlapping with alpha:', ox, y); y += 22;
-  ctx.setAlpha(0.5);
-  ctx.setColor('#000000');
-  ctx.fillCircle(ox + 60, y + 45, 45);
-  ctx.fillCircle(ox + 115, y + 45, 45);
-  ctx.fillCircle(ox + 88, y + 15, 45);
-  ctx.setAlpha(1.0);
-  y += 100;
+  // ctx.setAlpha — exists but discouraged on e-ink (dithering eats it)
+  ctx.fillText('ctx.setAlpha — avoid on e-ink', ox, y); y += 22;
+  ctx.fillText('Use stipple/hatch for distinct fills instead:', ox, y); y += 22;
+  fillStipple(ctx, ox, y, 80, 50);
+  ctx.strokeRect(ox, y, 80, 50);
+  fillHatch(ctx, ox + 100, y, 80, 50);
+  ctx.strokeRect(ox + 100, y, 80, 50);
+  ctx.fillRect(ox + 200, y, 80, 50);
+  y += 70;
 
   // ctx.clip / ctx.unclip
   ctx.setColor('#000000');

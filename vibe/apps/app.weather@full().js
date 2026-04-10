@@ -277,7 +277,7 @@ function renderList(ctx, env) {
         env.hitZone(xbx - 12, iy, 44, rowH, delId);
       }
 
-      ctx.setColor('#CCCCCC'); ctx.fillRect(ix, iy + rowH - 1, iw, 1); ctx.setColor('#000000');
+      ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
     }
   });
 
@@ -329,7 +329,7 @@ function renderSearch(ctx, env) {
         ctx.fillText(r.name, ix + GAP, iy + Math.floor((rowH - nm.height) / 2));
         if (pressed) ctx.setColor('#000000');
         env.hitZone(ix, iy, iw, rowH, rid);
-        ctx.setColor('#CCCCCC'); ctx.fillRect(ix, iy + rowH - 1, iw, 1); ctx.setColor('#000000');
+        ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       }
     });
   } else if (s.searchResults && s.searchResults.length === 0) {
@@ -417,9 +417,7 @@ module.exports = {
     y += lm.height + GAP;
 
     // Forecast header
-    ctx.setColor('#888888');
-    ctx.fillRect(PAD, y, W - PAD * 2, 1); y += 1 + GAP + 4;
-    ctx.setColor('#000000');
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
     ctx.setFont(FONT.label);
     ctx.fillText('7-DAY FORECAST', PAD, y);
     y += ctx.measureText('7').height + GAP;
@@ -454,11 +452,12 @@ module.exports = {
       var dm = ctx.measureText(f.day);
       ctx.fillText(f.day, cD, ry + Math.floor((rowH - dm.height) / 2));
       drawSmallIcon(ctx, cI, ry + 3, siSz, f.code);
-      ctx.setColor('#CCCCCC'); ctx.fillRect(bX, ry + Math.floor(rowH / 2), bW, 2);
-      ctx.setColor('#000000');
+      // Stippled track (range of temps)
+      var trackY = ry + Math.floor(rowH / 2);
+      for (var sx = bX; sx < bX + bW; sx += 4) ctx.fillRect(sx, trackY, 2, 2);
       var lF = (f.lo - gLo) / tRange, hF = (f.hi - gLo) / tRange;
       var lX = bX + Math.floor(bW * lF), hX = bX + Math.floor(bW * hF);
-      ctx.fillRect(lX, ry + Math.floor(rowH / 2) - 3, Math.max(hX - lX, 6), 6);
+      ctx.fillRect(lX, trackY - 3, Math.max(hX - lX, 6), 6);
       ctx.setFont(FONT.body);
       var tl = f.lo + ' / ' + f.hi, tlm = ctx.measureText(tl);
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));

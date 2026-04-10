@@ -187,7 +187,7 @@ module.exports = {
         ctx.fillText(desc, ix + GAP, iy + GAP + em1.height + 4);
         if (pressed) ctx.setColor('#000000');
         env.hitZone(ix, iy, iw, rowH, wid);
-        ctx.setColor('#CCCCCC'); ctx.drawLine(ix, iy + rowH - 1, ix + iw, iy + rowH - 1); ctx.setColor('#000000');
+        ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       }
     });
   },

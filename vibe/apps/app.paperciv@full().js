@@ -708,17 +708,24 @@ function drawCell(ctx, r, c, s, sx, sy) {
   var terr = s.map[idx];
   var dim = fog===1;
 
-  // Background fill — gray only for water (decorative)
-  switch(terr) {
-    case T_OCEAN:  ctx.setColor(dim?'#D0D0D0':'#B0B0B0'); break;
-    case T_COAST:  ctx.setColor(dim?'#E0E0E0':'#D0D0D0'); break;
-    default:       ctx.setColor(dim?'#F0F0F0':'#FFFFFF'); break;
-  }
+  // Background fill — white, with stipple texture for water
+  ctx.setColor('#FFFFFF');
   ctx.fillRect(sx, sy, CELL, CELL);
+  ctx.setColor('#000000');
+  if (terr === T_OCEAN) {
+    fillStipple(ctx, sx, sy, CELL, CELL);
+  } else if (terr === T_COAST) {
+    // Sparser stipple — every 4th pixel
+    for (var py = 0; py < CELL; py += 4) {
+      for (var px = (py % 8 === 0) ? 0 : 2; px < CELL; px += 4) {
+        ctx.fillRect(sx + px, sy + py, 1, 1);
+      }
+    }
+  }
 
   // Terrain details — 56px cells with rich detail
+  ctx.setColor('#000000');
   if (terr===T_OCEAN) {
-    ctx.setColor(dim?'#B0B0B0':'#888888');
     // Four rows of waves across the cell
     for (var w=0; w<4; w++) {
       var wy = sy + 6 + w*13;
@@ -729,27 +736,23 @@ function drawCell(ctx, r, c, s, sx, sy) {
       if (wo+30 < CELL) thickLine(ctx, sx+wo+30, wy, sx+wo+40, wy+5);
     }
   } else if (terr===T_COAST) {
-    ctx.setColor(dim?'#C0C0C0':'#999999');
     // Gentle waves in upper half
     thickLine(ctx, sx+2, sy+16, sx+14, sy+11);
     thickLine(ctx, sx+14, sy+11, sx+28, sy+16);
     thickLine(ctx, sx+28, sy+16, sx+42, sy+11);
     thickLine(ctx, sx+42, sy+11, sx+54, sy+16);
     // Sand dots along bottom (beach)
-    ctx.setColor(dim?'#D0D0D0':'#AAAAAA');
     for (var d=0; d<6; d++) {
       ctx.fillCircle(sx+6+d*8, sy+38+((d%3)*4), 2);
     }
   } else if (terr===T_PLAINS) {
-    // Subtle wheat stubble — light gray, decorative
-    ctx.setColor(dim?'#DDDDDD':'#CCCCCC');
+    // Wheat stubble
     ctx.fillRect(sx+10, sy+22, 10, 2);
     ctx.fillRect(sx+30, sy+18, 8, 2);
     ctx.fillRect(sx+18, sy+34, 12, 2);
     ctx.fillRect(sx+40, sy+30, 8, 2);
     ctx.fillRect(sx+8, sy+42, 6, 2);
   } else if (terr===T_GRASS) {
-    ctx.setColor(dim?'#BBBBBB':'#000000');
     // 4 grass tufts — clear black blades
     thickLine(ctx, sx+10, sy+48, sx+6, sy+28);
     thickLine(ctx, sx+10, sy+48, sx+14, sy+30);
@@ -764,7 +767,6 @@ function drawCell(ctx, r, c, s, sx, sy) {
     thickLine(ctx, sx+18, sy+40, sx+15, sy+30);
     thickLine(ctx, sx+18, sy+40, sx+21, sy+32);
   } else if (terr===T_FOREST) {
-    ctx.setColor(dim?'#BBBBBB':'#000000');
     // Tree 1 — left, medium
     fillTri(ctx, sx+14, sy+6, sx+4, sy+30, sx+24, sy+30);
     ctx.fillRect(sx+12, sy+30, 4, 12);
@@ -777,12 +779,11 @@ function drawCell(ctx, r, c, s, sx, sy) {
     // Ground line
     ctx.fillRect(sx+2, sy+44, 52, 2);
   } else if (terr===T_HILLS) {
-    ctx.setColor(dim?'#BBBBBB':'#000000');
     // Three overlapping hills
     fillTri(ctx, sx+16, sy+14, sx+2, sy+44, sx+30, sy+44);
-    ctx.setColor(dim?'#D0D0D0':'#FFFFFF');
+    ctx.setColor('#FFFFFF');
     fillTri(ctx, sx+34, sy+10, sx+18, sy+44, sx+50, sy+44);
-    ctx.setColor(dim?'#BBBBBB':'#000000');
+    ctx.setColor('#000000');
     // Outlines for all hills
     thickLine(ctx, sx+2, sy+44, sx+16, sy+14);
     thickLine(ctx, sx+16, sy+14, sx+30, sy+44);
@@ -796,7 +797,6 @@ function drawCell(ctx, r, c, s, sx, sy) {
     }
     ctx.fillRect(sx+2, sy+44, 50, 2);
   } else if (terr===T_MOUNTAIN) {
-    ctx.setColor(dim?'#BBBBBB':'#000000');
     // Large peak — filled
     fillTri(ctx, sx+28, sy+2, sx+6, sy+48, sx+50, sy+48);
     // Secondary ridge
@@ -805,10 +805,9 @@ function drawCell(ctx, r, c, s, sx, sy) {
     ctx.setColor('#FFFFFF');
     fillTri(ctx, sx+28, sy+2, sx+22, sy+16, sx+34, sy+16);
     // Ridge detail
-    ctx.setColor(dim?'#D0D0D0':'#FFFFFF');
     fillTri(ctx, sx+14, sy+18, sx+10, sy+28, sx+18, sy+28);
     // Outlines
-    ctx.setColor(dim?'#AAAAAA':'#000000');
+    ctx.setColor('#000000');
     thickLine(ctx, sx+6, sy+48, sx+28, sy+2);
     thickLine(ctx, sx+28, sy+2, sx+50, sy+48);
     thickLine(ctx, sx+2, sy+48, sx+14, sy+18);
@@ -820,8 +819,7 @@ function drawCell(ctx, r, c, s, sx, sy) {
     thickLine(ctx, sx+20, sy+28, sx+28, sy+24);
     thickLine(ctx, sx+32, sy+30, sx+38, sy+28);
   } else if (terr===T_DESERT) {
-    // Dune curves — dark enough to see but decorative
-    ctx.setColor(dim?'#C0C0C0':'#000000');
+    // Dune curves
     // Large dune
     thickLine(ctx, sx+2, sy+38, sx+20, sy+26);
     thickLine(ctx, sx+20, sy+26, sx+40, sy+38);
@@ -833,19 +831,16 @@ function drawCell(ctx, r, c, s, sx, sy) {
     ctx.fillRect(sx+8, sy+12, 4, 3);
     ctx.fillRect(sx+15, sy+16, 4, 3);
     // Stipple dots
-    ctx.setColor(dim?'#D0D0D0':'#AAAAAA');
     ctx.fillCircle(sx+36, sy+14, 2);
     ctx.fillCircle(sx+46, sy+20, 2);
     ctx.fillCircle(sx+28, sy+10, 2);
   } else if (terr===T_SWAMP) {
-    // Water ripples — gray, decorative
-    ctx.setColor(dim?'#D0D0D0':'#BBBBBB');
+    // Water ripples
     ctx.fillRect(sx+4, sy+40, 16, 2);
     ctx.fillRect(sx+26, sy+44, 18, 2);
     ctx.fillRect(sx+10, sy+48, 14, 2);
     ctx.fillRect(sx+34, sy+38, 12, 2);
-    // Reeds — BLACK, important terrain indicator
-    ctx.setColor(dim?'#AAAAAA':'#000000');
+    // Reeds
     ctx.fillRect(sx+10, sy+10, 2, 28);
     ctx.fillCircle(sx+11, sy+9, 4);
     ctx.fillRect(sx+11, sy+6, 2, 6);
@@ -860,8 +855,14 @@ function drawCell(ctx, r, c, s, sx, sy) {
     ctx.fillCircle(sx+19, sy+19, 3);
   }
 
-  // Grid lines — light gray, decorative
-  ctx.setColor(dim?'#E0E0E0':'#DDDDDD');
+  // Dim cells (explored but out of sight): overlay a stipple to fade them
+  if (dim) {
+    ctx.setColor('#FFFFFF');
+    fillStipple(ctx, sx, sy, CELL, CELL);
+  }
+
+  // Grid lines
+  ctx.setColor('#000000');
   ctx.strokeRect(sx, sy, CELL, CELL);
 }
 
@@ -1154,10 +1155,10 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
     ctx.fillRect(sx+5, sy+CELL-7, barW, 4);
   }
 
-  // Done indicator — gray dot (decorative, non-critical)
+  // Done indicator — small open circle in top-right
   if (u.owner===0 && u.done) {
-    ctx.setColor('#999999');
-    ctx.fillCircle(sx+CELL-8, sy+7, 4);
+    ctx.setColor('#000000');
+    ctx.drawCircle(sx+CELL-8, sy+7, 4);
   }
 }
 
@@ -1165,9 +1166,8 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   if (s.fog[city.r*MCOLS+city.c]<1) return;
   var dim = s.fog[city.r*MCOLS+city.c]===1;
   var own = city.owner===0;
-  var col = dim?'#AAAAAA':(own?'#000000':'#555555');
-
-  ctx.setColor(col);
+  // Owner distinction: own = solid black, enemy = stippled (texture)
+  ctx.setColor('#000000');
   // Outer wall
   ctx.fillRect(sx+4, sy+10, CELL-8, 3);
   ctx.fillRect(sx+4, sy+10, 3, 32);
@@ -1184,30 +1184,44 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   // Tower/spire
   fillTri(ctx, sx+28, sy+10, sx+24, sy+18, sx+32, sy+18);
   // Windows — white
-  ctx.setColor(dim?'#DDDDDD':'#FFFFFF');
+  ctx.setColor('#FFFFFF');
   ctx.fillRect(sx+12, sy+24, 4, 4);
   ctx.fillRect(sx+26, sy+20, 4, 4);
   ctx.fillRect(sx+38, sy+28, 4, 4);
   ctx.fillRect(sx+12, sy+32, 4, 4);
+  ctx.setColor('#000000');
   // Gate
   ctx.fillRect(sx+Math.floor(CELL/2)-4, sy+34, 8, 9);
+
+  // Enemy cities: stipple over wall body to distinguish ownership
+  if (!own) {
+    ctx.setColor('#FFFFFF');
+    fillStipple(ctx, sx+5, sy+13, CELL-10, 27);
+    ctx.setColor('#000000');
+  }
 
   // Population badge — circle in top-right
   ctx.setColor('#FFFFFF');
   ctx.fillCircle(sx+CELL-10, sy+10, 9);
-  ctx.setColor(col);
+  ctx.setColor('#000000');
   ctx.drawCircle(sx+CELL-10, sy+10, 9);
   ctx.drawCircle(sx+CELL-10, sy+10, 10);
-  ctx.setFont(14,'mono');
+  ctx.setFont(FONT.small,'mono');
   var popStr = ''+city.pop;
   var pm = ctx.measureText(popStr);
   ctx.fillText(popStr, sx+CELL-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
 
   // City name below cell
-  ctx.setColor(dim?'#AAAAAA':'#000000');
-  ctx.setFont(14);
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
   var nm = ctx.measureText(city.name);
   ctx.fillText(city.name, sx+Math.floor((CELL-nm.width)/2), sy+CELL+2);
+
+  // Dim overlay if explored but not visible
+  if (dim) {
+    ctx.setColor('#FFFFFF');
+    fillStipple(ctx, sx, sy, CELL, CELL);
+  }
 }
 
 function drawCursor(ctx, s) {
@@ -1267,9 +1281,8 @@ function drawTechScreen(ctx, env, s, W, H) {
         ctx.fillRect(x, iy + 2, w, rowH - 4);
         ctx.setColor('#FFFFFF');
       } else if (owned) {
-        ctx.setColor('#CCCCCC');
-        ctx.fillRect(x, iy + 2, w, rowH - 4);
         ctx.setColor('#000000');
+        fillStipple(ctx, x, iy + 2, w, rowH - 4);
       } else {
         ctx.setColor('#000000');
       }

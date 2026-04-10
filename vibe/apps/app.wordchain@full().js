@@ -214,7 +214,6 @@ module.exports = {
     var par = getPuzzle(s.difficulty, s.puzzleIndex)[2];
     var puzzleCount = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
     ctx.setFont(FONT.small);
-    ctx.setColor('#888888');
     var infoText = 'Puzzle ' + (s.puzzleIndex % puzzleCount + 1) + '/' + puzzleCount + '  Par: ' + par;
     rightText(ctx, infoText, tabY + 12, W - PAD);
 
@@ -231,7 +230,7 @@ module.exports = {
     y += FONT.body + GAP * 2;
 
     // Separator
-    ctx.setColor('#CCCCCC');
+    ctx.setColor('#000000');
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
@@ -257,12 +256,11 @@ module.exports = {
 
       // Row number
       ctx.setFont(FONT.small);
-      ctx.setColor('#888888');
+      ctx.setColor('#000000');
       ctx.fillText(label, PAD, rowY + 14);
 
       // Word
-      var wordColor = isFirst ? '#444444' : (i === s.chain.length - 1 && s.won ? '#000000' : '#000000');
-      this._drawWord(ctx, s.chain[i], PAD + 48, rowY + 4, s.chain[i].length, -1, false, wordColor);
+      this._drawWord(ctx, s.chain[i], PAD + 48, rowY + 4, s.chain[i].length, -1, false, '#000000');
 
       // Check mark if won and last
       if (s.won && i === s.chain.length - 1) {
@@ -291,7 +289,7 @@ module.exports = {
       if (nextVisPos >= 0 && nextVisPos < visibleRows) {
         var nextY = chainStartY + nextVisPos * rowH;
         ctx.setFont(FONT.small);
-        ctx.setColor('#AAAAAA');
+        ctx.setColor('#000000');
         ctx.fillText('' + s.chain.length, PAD, nextY + 14);
         this._drawNextWord(ctx, s, nextY);
       }
@@ -301,14 +299,14 @@ module.exports = {
 
     // Scroll indicator
     if (totalRows > visibleRows) {
-      ctx.setColor('#CCCCCC');
+      ctx.setColor('#000000');
       var scrollBarH = Math.round(chainAreaH * visibleRows / totalRows);
       var scrollBarY = chainStartY + Math.round(chainAreaH * s.scroll / totalRows);
       ctx.fillRect(W - 8, scrollBarY, 4, scrollBarH);
     }
 
     // Separator
-    ctx.setColor('#CCCCCC');
+    ctx.setColor('#000000');
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
@@ -322,7 +320,6 @@ module.exports = {
     var best = s.bestScores[key];
     if (best !== undefined && best !== null) {
       ctx.setFont(FONT.small);
-      ctx.setColor('#444444');
       ctx.fillText('Best: ' + best, PAD + 200, y + 2);
     }
 
@@ -348,7 +345,6 @@ module.exports = {
     // Invalid flash overlay
     if (s.invalidFlash > 0) {
       ctx.setFont(FONT.small);
-      ctx.setColor('#888888');
       centerText(ctx, 'Not a valid word', btnY - 24, W);
       s.invalidFlash--;
     }
@@ -356,7 +352,6 @@ module.exports = {
     // Arrow hint
     if (!s.won) {
       ctx.setFont(FONT.small);
-      ctx.setColor('#AAAAAA');
       centerText(ctx, 'A/D or arrow keys to move cursor', H - PAD - btnH - 22, W);
     }
 
@@ -389,34 +384,42 @@ module.exports = {
     var cellW = 34;
     var cellH = 38;
     var gap = 4;
+    var ghost = color === 'ghost';
     for (var i = 0; i < len; i++) {
       var cx = x + i * (cellW + gap);
       var isCursor = (i === cursor);
       if (isCursor) {
+        // Cursor: filled black; flash = stippled (looks textured), normal = solid
         if (flash) {
-          ctx.setColor('#AAAAAA');
+          ctx.setColor('#000000');
+          fillStipple(ctx, cx, y, cellW, cellH);
+          ctx.strokeRect(cx, y, cellW, cellH);
         } else {
           ctx.setColor('#000000');
+          ctx.fillRect(cx, y, cellW, cellH);
         }
-        ctx.fillRect(cx, y, cellW, cellH);
         ctx.setColor('#FFFFFF');
       } else {
-        ctx.setColor('#EEEEEE');
-        ctx.fillRect(cx, y, cellW, cellH);
-        ctx.setColor(color || '#000000');
+        ctx.setColor('#000000');
+        ctx.strokeRect(cx, y, cellW, cellH);
+        if (ghost) {
+          fillStipple(ctx, cx + 1, y + 1, cellW - 2, cellH - 2);
+          ctx.setColor('#FFFFFF');
+        }
       }
       ctx.setFont(FONT.title);
       var ch = word[i] ? word[i].toUpperCase() : ' ';
       var tw = ctx.measureText(ch).width;
       ctx.fillText(ch, cx + Math.floor((cellW - tw) / 2), y + 6);
+      ctx.setColor('#000000');
     }
   },
 
   _drawNextWord: function(ctx, s, y) {
     // show preview of next word (current word with pending letter)
     var currentWord = s.chain[s.chain.length - 1];
-    // Draw ghost/dim version to show "type here"
-    this._drawWord(ctx, currentWord, PAD + 48, y + 4, currentWord.length, s.cursor, false, '#CCCCCC');
+    // Draw ghost/stippled version to show "type here"
+    this._drawWord(ctx, currentWord, PAD + 48, y + 4, currentWord.length, s.cursor, false, 'ghost');
   },
 
   _handleInput: function(env, ctx) {

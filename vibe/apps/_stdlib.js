@@ -5,6 +5,27 @@ var GAP = 8;
 var RULE = 3;
 var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
+// ── Stipple / hatch fills ──
+// fillStipple: fine 50% pixel grid — looks like a uniform gray on e-ink, distinct from solid black or white
+function fillStipple(ctx, x, y, w, h) {
+  for (var py = 0; py < h; py += 2) {
+    var off = (py % 4 === 0) ? 0 : 1;
+    for (var px = off; px < w; px += 2) {
+      ctx.fillRect(x + px, y + py, 1, 1);
+    }
+  }
+}
+
+// fillHatch: diagonal lines, 4px spacing — distinct fill texture for ships, selected cells, etc.
+function fillHatch(ctx, x, y, w, h) {
+  for (var d = -h; d < w; d += 4) {
+    var x1 = x + Math.max(0, d);
+    var y1 = y + Math.max(0, -d);
+    var len = Math.min(w - Math.max(0, d), h - Math.max(0, -d));
+    ctx.drawLine(x1, y1, x1 + len, y1 + len);
+  }
+}
+
 // ── Vector icon library ──
 // drawIcon(ctx, name, x, y, w, h) — draws a geometric icon centered in the given rect
 // Icons: back, close, plus, minus, prev, next, up, down, play, stop, pause, delete, search, skip_prev, skip_next

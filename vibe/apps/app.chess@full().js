@@ -633,13 +633,14 @@ module.exports = {
         by = boardY + r * cellSize;
         var isLight = (r+c) % 2 === 0;
 
-        // Base square color
-        if (isLight) {
-          ctx.setColor('#FFFFFF');
-        } else {
-          ctx.setColor('#AAAAAA');
-        }
+        // Base square: light = white, dark = stippled
+        ctx.setColor('#FFFFFF');
         ctx.fillRect(bx, by, cellSize, cellSize);
+        if (!isLight) {
+          ctx.setColor('#000000');
+          fillStipple(ctx, bx, by, cellSize, cellSize);
+        }
+        ctx.setColor('#000000');
 
         // Highlight last move — thick black border
         if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
@@ -741,7 +742,6 @@ module.exports = {
     // Captured pieces
     var capY = infoY;
     ctx.setFont(FONT.small);
-    ctx.setColor('#444444');
     if (s.whiteCaps && s.whiteCaps.length > 0) {
       var capStr = 'White took: ';
       for (var ci=0;ci<s.whiteCaps.length;ci++) capStr += PIECE_LABELS[s.whiteCaps[ci]];
@@ -769,7 +769,6 @@ module.exports = {
 
     // Message
     if (s.message) {
-      ctx.setColor('#AA0000');
       ctx.setFont(FONT.small);
       centerText(ctx, s.message, inputY, W);
       inputY += FONT.small + GAP;

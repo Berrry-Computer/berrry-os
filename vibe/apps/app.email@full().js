@@ -160,7 +160,6 @@ module.exports = {
 
           // Preview
           ctx.setFont(FONT.small);
-          if (!pressed) ctx.setColor('#666666');
           var preview = email.body.split('\n')[0];
           var prevTrunc = truncateText(ctx, preview, w - 20);
           ctx.fillText(prevTrunc, x + 20, iy + 50);
@@ -488,9 +487,7 @@ module.exports = {
     }
 
     if (lines.length <= 1 && lines[0] === '' && s.composeFocus !== 'body') {
-      ctx.setColor('#666666');
       ctx.fillText('Write your message...', PAD + GAP, bodyTop + GAP);
-      ctx.setColor('#000000');
     }
     ctx.unclip();
 

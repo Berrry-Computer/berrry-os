@@ -137,14 +137,12 @@ function drawCard(ctx, env, card, x, y, w, h, id) {
 }
 
 function drawEmptySlot(ctx, x, y, w, h, label) {
-  ctx.setColor('#CCCCCC');
   ctx.strokeRect(x, y, w, h);
   if (label) {
     ctx.setFont(FONT.small);
     var tm = ctx.measureText(label);
     ctx.fillText(label, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
   }
-  ctx.setColor('#000000');
 }
 
 module.exports = {
@@ -186,9 +184,9 @@ module.exports = {
     if (s.stock.length > 0) {
       drawCard(ctx, env, {s: 0, r: 0, up: false}, startX, topY, slotW, slotH, 'stock');
       // Card count
-      ctx.setFont(12);
+      ctx.setFont(FONT.small);
       ctx.setColor('#FFFFFF');
-      ctx.fillText('' + s.stock.length, startX + 4, topY + slotH - 14);
+      ctx.fillText('' + s.stock.length, startX + 4, topY + slotH - 18);
       ctx.setColor('#000000');
     } else {
       // Empty stock — tap to recycle

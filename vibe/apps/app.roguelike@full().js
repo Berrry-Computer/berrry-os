@@ -454,7 +454,7 @@ module.exports = {
       // Death screen
       var dy = 150;
       ctx.setColor('#000000');
-      ctx.setFont(48);
+      ctx.setFont(FONT.hero);
       centerText(ctx, 'YOU DIED', dy, W);
       dy += 60;
       ctx.setFont(FONT.body);
@@ -494,7 +494,9 @@ module.exports = {
     _mapOffX = Math.max(0, Math.floor((mapAreaW - visW) / 2));
     _mapOffY = headerH + Math.max(0, Math.floor((mapAreaH - visH) / 2));
 
-    // Draw map tiles
+    // Draw map tiles. In-FOV = solid black at body size. Explored-but-not-FOV =
+    // smaller glyph (FONT.small) to show "remembered, not visible" without color.
+    ctx.setColor('#000000');
     for (var r = 0; r < DROWS; r++) {
       for (var c = 0; c < DCOLS; c++) {
         var idx = mapIdx(c, r);
@@ -504,28 +506,24 @@ module.exports = {
 
         var tile = _map[idx];
         var glyph = ' ';
-        var color = inFov ? '#000000' : '#AAAAAA';
+        if (tile === T_WALL)  glyph = '#';
+        else if (tile === T_FLOOR) glyph = '.';
+        else if (tile === T_DOOR)  glyph = '+';
+        else if (tile === T_STAIR) glyph = '>';
 
-        if (tile === T_WALL)  { glyph = '#'; color = inFov ? '#333333' : '#CCCCCC'; }
-        else if (tile === T_FLOOR) { glyph = '.'; color = inFov ? '#888888' : '#DDDDDD'; }
-        else if (tile === T_DOOR)  { glyph = '+'; color = inFov ? '#555555' : '#AAAAAA'; }
-        else if (tile === T_STAIR) { glyph = '>'; color = inFov ? '#000000' : '#888888'; }
-
-        ctx.setColor(color);
-        ctx.setFont(FONT.body);
+        ctx.setFont(inFov ? FONT.body : FONT.small);
         ctx.fillText(glyph, cellX(c), cellY(r) + _cellH - 2);
       }
     }
 
     // Draw items
-    ctx.setFont(FONT.body);
+    ctx.setColor('#000000');
     for (var i = 0; i < _items.length; i++) {
       var it = _items[i];
       if (it.taken) continue;
       var idx = mapIdx(it.c, it.r);
       if (!_fov[idx] && !_explored[idx]) continue;
-      var col = _fov[idx] ? '#444444' : '#AAAAAA';
-      ctx.setColor(col);
+      ctx.setFont(_fov[idx] ? FONT.body : FONT.small);
       ctx.fillText(it.glyph, cellX(it.c), cellY(it.r) + _cellH - 2);
     }
 
@@ -544,10 +542,9 @@ module.exports = {
       var bh = 3;
       var bx = cellX(mon.c) + 1;
       var by = cellY(mon.r) - 1;
-      ctx.setColor('#DDDDDD');
-      ctx.fillRect(bx, by, bw, bh);
-      var hpFrac = Math.max(0, mon.hp / mon.maxHp);
       ctx.setColor('#000000');
+      ctx.strokeRect(bx, by, bw, bh);
+      var hpFrac = Math.max(0, mon.hp / mon.maxHp);
       ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
     }
 
@@ -578,12 +575,10 @@ module.exports = {
     var hpBarH = 10;
     var hpBarX = PAD;
     var hpBarY = row1Y;
-    ctx.setColor('#DDDDDD');
-    ctx.fillRect(hpBarX, hpBarY, hpBarW, hpBarH);
-    var hpPct = Math.max(0, s.hp / s.maxHp);
     ctx.setColor('#000000');
-    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
     ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
+    var hpPct = Math.max(0, s.hp / s.maxHp);
+    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
     ctx.setFont(FONT.small);
     ctx.fillText(s.hp + '/' + s.maxHp + ' ATK:' + s.atk + ' DEF:' + s.def, hpBarX + hpBarW + 4, row1Y);
 

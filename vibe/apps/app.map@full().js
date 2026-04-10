@@ -404,11 +404,9 @@ module.exports = {
 
     // Draw center crosshair
     ctx.setColor('#000000');
-    ctx.setAlpha(0.4);
     var crossY = mapTop + Math.floor(mapH / 2);
     ctx.fillRect(W / 2 - 8, crossY - 1, 16, 2);
     ctx.fillRect(W / 2 - 1, crossY - 8, 2, 16);
-    ctx.setAlpha(1.0);
 
     // Draw bookmarks
     for (var i = 0; i < s.bookmarks.length; i++) {
@@ -439,14 +437,12 @@ module.exports = {
 
     ctx.unclip();
 
-    // Coordinates overlay (bottom-right of map area, semi-transparent)
+    // Coordinates overlay (bottom-right of map area)
     ctx.setColor('#000000');
-    ctx.setFont(12);
-    ctx.setAlpha(0.5);
+    ctx.setFont(FONT.small);
     var cLat = y2lat(s.cy, s.zoom).toFixed(4);
     var cLon = x2lon(s.cx, s.zoom).toFixed(4);
     rightText(ctx, cLat + ', ' + cLon, barY - 6, W);
-    ctx.setAlpha(1.0);
 
     // Loading/error indicator (just above bottom bar)
     if (_fetching) {
@@ -491,36 +487,34 @@ module.exports = {
 };
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
-  // Draw water (light gray fill)
-  ctx.setColor('#CCCCCC');
+  ctx.setColor('#000000');
+
+  // Draw water as dashed outline
   for (var i = 0; i < cl.water.length; i++) {
-    drawWayFilled(ctx, cl.water[i], cx, cy, zoom, W, H, offsetY);
+    drawWayDashed(ctx, cl.water[i], cx, cy, zoom, W, H, offsetY, 6);
   }
 
-  // Draw parks
-  ctx.setColor('#DDDDDD');
+  // Draw parks as dotted outline
   for (var i = 0; i < cl.parks.length; i++) {
-    drawWayFilled(ctx, cl.parks[i], cx, cy, zoom, W, H, offsetY);
+    drawWayDashed(ctx, cl.parks[i], cx, cy, zoom, W, H, offsetY, 3);
   }
 
-  // Draw buildings (outline + light fill in one pass)
-  ctx.setColor('#999999');
+  // Draw buildings as solid outline
   for (var i = 0; i < cl.buildings.length; i++) {
     drawWayOutline(ctx, cl.buildings[i], cx, cy, zoom, W, H, offsetY);
   }
 
-  // Draw roads
+  // Draw roads — all solid black, weight encodes class
   for (var i = 0; i < cl.roads.length; i++) {
     var rd = cl.roads[i];
     var w = roadWidth(rd.tags.highway);
-    ctx.setColor((w >= 4) ? '#000000' : '#666666');
     drawWayLine(ctx, rd, cx, cy, zoom, W, H, offsetY, w);
   }
 
   // Draw road labels at high zoom
   if (zoom >= 17) {
     ctx.setColor('#000000');
-    ctx.setFont(11);
+    ctx.setFont(FONT.small);
     for (var i = 0; i < cl.roads.length; i++) {
       var rd = cl.roads[i];
       if (!rd.tags.name) continue;
@@ -550,7 +544,7 @@ function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
 
       if (zoom >= 18 && poi.tags.name) {
         ctx.setColor('#000000');
-        ctx.setFont(12);
+        ctx.setFont(FONT.small);
         ctx.fillText(poi.tags.name, p.x + 8, p.y + offsetY - 4);
         ctx.setFont(FONT.small, 'mono');
       }
@@ -582,6 +576,31 @@ function drawWayOutline(ctx, way, cx, cy, zoom, W, H, offsetY) {
     if ((a.x < -50 && b.x < -50) || (a.x > W + 50 && b.x > W + 50)) continue;
     if ((a.y < -50 && b.y < -50) || (a.y > H + 50 && b.y > H + 50)) continue;
     ctx.drawLine(a.x, a.y + offsetY, b.x, b.y + offsetY);
+  }
+}
+
+function drawWayDashed(ctx, way, cx, cy, zoom, W, H, offsetY, dashLen) {
+  var geom = way.geometry;
+  if (!geom || geom.length < 2) return;
+  var pts = [];
+  for (var i = 0; i < geom.length; i++) {
+    var p = toScreen(geom[i].lat, geom[i].lon, cx, cy, zoom, W, H);
+    p.y += offsetY;
+    pts.push(p);
+  }
+  var n = pts.length;
+  for (var i = 0; i < n; i++) {
+    var a = pts[i], b = pts[(i + 1) % n];
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 1) continue;
+    var ux = dx / len, uy = dy / len;
+    for (var d = 0; d < len; d += dashLen * 2) {
+      var x1 = a.x + ux * d, y1 = a.y + uy * d;
+      var dEnd = Math.min(d + dashLen, len);
+      var x2 = a.x + ux * dEnd, y2 = a.y + uy * dEnd;
+      ctx.drawLine(x1, y1, x2, y2);
+    }
   }
 }
 
@@ -666,9 +685,7 @@ function renderSearch(ctx, env) {
 
   // Hint
   ctx.setFont(FONT.small);
-  ctx.setAlpha(0.5);
   centerText(ctx, 'Type a place name, address, or coordinates', H - 60, W);
-  ctx.setAlpha(1.0);
 }
 
 function renderResults(ctx, env) {
@@ -742,10 +759,8 @@ function renderResults(ctx, env) {
       ctx.fillText(rest, PAD + 30, y + 26);
     }
     // Coords
-    ctx.setFont(12);
-    ctx.setAlpha(0.5);
+    ctx.setFont(FONT.small);
     ctx.fillText(parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4), PAD + 30, y + 40);
-    ctx.setAlpha(1.0);
 
     y += 64;
   }

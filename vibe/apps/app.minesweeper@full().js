@@ -160,13 +160,12 @@ module.exports = {
         if (cell.state === CELL_REVEALED) {
           ctx.setColor('#FFFFFF');
           ctx.fillRect(cx, cy, cellSz, cellSz);
-          ctx.setColor('#CCCCCC');
-          ctx.strokeRect(cx, cy, cellSz, cellSz);
           ctx.setColor('#000000');
+          ctx.strokeRect(cx, cy, cellSz, cellSz);
           if (cell.mine) {
             ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.floor(cellSz / 4));
           } else if (cell.adj > 0) {
-            ctx.setFont(Math.max(12, cellSz - 10));
+            ctx.setFont(Math.max(FONT.small, cellSz - 10));
             var numStr = '' + cell.adj;
             var tm = ctx.measureText(numStr);
             ctx.fillText(numStr, cx + Math.floor((cellSz - tm.width) / 2), cy + Math.floor((cellSz - tm.height) / 2));
@@ -175,16 +174,16 @@ module.exports = {
           ctx.setColor('#000000');
           ctx.fillRect(cx, cy, cellSz, cellSz);
           ctx.setColor('#FFFFFF');
-          ctx.setFont(Math.max(12, cellSz - 10));
+          ctx.setFont(Math.max(FONT.small, cellSz - 10));
           var ftm = ctx.measureText('\u2691');
           ctx.fillText('\u2691', cx + Math.floor((cellSz - ftm.width) / 2), cy + Math.floor((cellSz - ftm.height) / 2));
           ctx.setColor('#000000');
         } else {
+          // Unrevealed: stippled fill with black border
+          ctx.setColor('#FFFFFF');
+          ctx.fillRect(cx, cy, cellSz, cellSz);
           ctx.setColor('#000000');
-          ctx.strokeRect(cx, cy, cellSz, cellSz);
-          ctx.setColor('#E8E8E8');
-          ctx.fillRect(cx + 1, cy + 1, cellSz - 2, cellSz - 2);
-          ctx.setColor('#000000');
+          fillStipple(ctx, cx + 1, cy + 1, cellSz - 2, cellSz - 2);
           ctx.strokeRect(cx, cy, cellSz, cellSz);
         }
 

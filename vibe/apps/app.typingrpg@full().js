@@ -279,16 +279,13 @@ function calcAccuracy() {
 
 // ── Rendering helpers ───────────────────────────────────────────────
 
-function drawHpBar(ctx, x, y, w, h, cur, max, fillColor, emptyColor) {
-  ctx.setColor(emptyColor || '#CCCCCC');
-  ctx.fillRect(x, y, w, h);
-  if (max > 0) {
-    var filled = Math.round(w * Math.max(0, cur) / max);
-    ctx.setColor(fillColor || '#000000');
-    ctx.fillRect(x, y, filled, h);
-  }
+function drawHpBar(ctx, x, y, w, h, cur, max) {
   ctx.setColor('#000000');
   ctx.strokeRect(x, y, w, h);
+  if (max > 0) {
+    var filled = Math.round(w * Math.max(0, cur) / max);
+    ctx.fillRect(x, y, filled, h);
+  }
 }
 
 function drawEnemyArt(ctx, enemy, cx, y) {
@@ -334,7 +331,7 @@ function renderTitle(ctx, env) {
   ctx.setColor('#000000');
 
   var cx = env.w / 2;
-  ctx.setFont(40);
+  ctx.setFont(FONT.hero);
   var m = ctx.measureText('TYPING RPG');
   ctx.fillText('TYPING RPG', cx - m.width / 2, 160);
 
@@ -345,7 +342,6 @@ function renderTitle(ctx, env) {
   ctx.fillRect(cx + 104, 180, 34, 6);
 
   ctx.setFont(FONT.body);
-  ctx.setColor('#555555');
   var sub = 'Type words to battle enemies!';
   var sm = ctx.measureText(sub);
   ctx.fillText(sub, cx - sm.width / 2, 220);
@@ -405,7 +401,7 @@ function renderCombat(ctx, env) {
   ctx.fillText(_enemy.name, cx - nm.width / 2, nameY);
 
   var barY = nameY + GAP + 4;
-  drawHpBar(ctx, cx - 100, barY, 200, 14, _enemy.hp, _enemy.maxHp, '#333333', '#EEEEEE');
+  drawHpBar(ctx, cx - 100, barY, 200, 14, _enemy.hp, _enemy.maxHp);
   ctx.setFont(FONT.small);
   var hpStr = _enemy.hp + '/' + _enemy.maxHp;
   var hpm = ctx.measureText(hpStr);
@@ -416,14 +412,15 @@ function renderCombat(ctx, env) {
   var elapsed = now - _lastAttackMs;
   var timerFrac = Math.min(1, elapsed / ATTACK_INTERVAL);
   var timerW = 160;
-  ctx.setColor('#EEEEEE');
-  ctx.fillRect(cx - timerW / 2, timerY, timerW, 6);
-  var dangerColor = timerFrac > 0.75 ? '#333333' : '#999999';
-  ctx.setColor(dangerColor);
-  ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), 6);
   ctx.setColor('#000000');
   ctx.strokeRect(cx - timerW / 2, timerY, timerW, 6);
-  ctx.setFont(11);
+  // Danger zone (>75% to attack): solid fill; otherwise stippled
+  if (timerFrac > 0.75) {
+    ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), 6);
+  } else {
+    fillStipple(ctx, cx - timerW / 2, timerY, Math.round(timerW * timerFrac), 6);
+  }
+  ctx.setFont(FONT.small);
   var atkIn = Math.max(0, Math.ceil((ATTACK_INTERVAL - elapsed) / 1000));
   var atm = ctx.measureText('ATK ' + atkIn + 's');
   ctx.fillText('ATK ' + atkIn + 's', cx - atm.width / 2, timerY + 5);
@@ -456,7 +453,7 @@ function renderCombat(ctx, env) {
 
   // HP bar
   ctx.fillText('HP', col1, statsY + FONT.small);
-  drawHpBar(ctx, col1 + 30, statsY + 2, 180, 14, env.state.hp, env.state.maxHp, '#000000', '#DDDDDD');
+  drawHpBar(ctx, col1 + 30, statsY + 2, 180, 14, env.state.hp, env.state.maxHp);
   var pHpStr = env.state.hp + '/' + env.state.maxHp;
   var phm = ctx.measureText(pHpStr);
   ctx.fillText(pHpStr, col1 + 30 + 92 - phm.width / 2, statsY + 13);
@@ -464,7 +461,7 @@ function renderCombat(ctx, env) {
   // XP bar
   var xpNeeded = xpForLevel(env.state.level);
   ctx.fillText('XP', col1, statsY + FONT.small + 22);
-  drawHpBar(ctx, col1 + 30, statsY + 24, 180, 8, env.state.xp, xpNeeded, '#555555', '#EEEEEE');
+  drawHpBar(ctx, col1 + 30, statsY + 24, 180, 8, env.state.xp, xpNeeded);
 
   ctx.fillText('Lv ' + env.state.level, col2, statsY + FONT.small);
   ctx.fillText('ATK ' + env.state.atk, col2, statsY + FONT.small + 22);
@@ -501,8 +498,6 @@ function renderShop(ctx, env) {
     var opts = opt.available ? {filled: opt.id === 'skip'} : {};
     drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, 46, 'shop_' + opt.id, opts);
     if (!opt.available) {
-      // Draw X over unavailable
-      ctx.setColor('#AAAAAA');
       ctx.setFont(FONT.small);
       ctx.fillText('(need ' + opt.cost + 'g)', env.w - PAD - 70, btnY + 28);
     }
@@ -521,7 +516,7 @@ function renderDead(ctx, env) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
 
-  ctx.setFont(36);
+  ctx.setFont(FONT.hero);
   ctx.setColor('#000000');
   var dm = ctx.measureText('YOU DIED');
   ctx.fillText('YOU DIED', cx - dm.width / 2, 140);

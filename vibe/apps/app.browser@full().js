@@ -175,9 +175,7 @@ render(ctx, env) {
     } else {
         var displayUrl = s.url || 'Enter URL or search...';
         ctx.clip(urlX + 4, barY + 2, urlW - 8, barH - 4);
-        if (!s.url) ctx.setAlpha(0.4);
         ctx.fillText(displayUrl, urlX + 8, textY);
-        if (!s.url) ctx.setAlpha(1.0);
         ctx.unclip();
     }
 

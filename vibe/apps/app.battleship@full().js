@@ -345,10 +345,14 @@ function drawGrid(ctx, env, gox, goy, viewGrid, shipGrid, ships, showShips, labe
       ctx.strokeRect(sx, sy, CELL_W, CELL_H);
 
       if (showShips && ship === 1) {
-        // Draw ship cell — gray fill with black border
-        ctx.setColor('#CCCCCC');
-        ctx.fillRect(sx + 1, sy + 1, CELL_W - 2, CELL_H - 2);
-        ctx.setColor('#000000');
+        // Draw ship cell — diagonal hatch
+        for (var hh = -CELL_H; hh < CELL_W; hh += 4) {
+          var x1 = sx + Math.max(0, hh);
+          var y1 = sy + Math.max(0, -hh);
+          var x2 = sx + Math.min(CELL_W, hh + CELL_H);
+          var y2 = sy + Math.min(CELL_H, CELL_H - (hh + CELL_H - CELL_W));
+          ctx.drawLine(x1, y1, x2, y2);
+        }
         ctx.strokeRect(sx, sy, CELL_W, CELL_H);
       }
 
@@ -428,13 +432,11 @@ function drawShipStatus(ctx, ships, hitGrid, x, y, w) {
     var label = SHIPS[i].name[0] + '(' + SHIPS[i].size + ')';
     if (flags[i]) {
       // Strikethrough via line
-      ctx.setColor('#AAAAAA');
       ctx.fillText(label, x + (i % 3) * Math.floor(w / 3), y + Math.floor(i / 3) * lh);
       var lm = ctx.measureText(label);
       var lx = x + (i % 3) * Math.floor(w / 3);
       var ly = y + Math.floor(i / 3) * lh + Math.floor(lh / 2);
       ctx.drawLine(lx, ly, lx + lm.width, ly);
-      ctx.setColor('#000000');
     } else {
       ctx.fillText(label, x + (i % 3) * Math.floor(w / 3), y + Math.floor(i / 3) * lh);
     }
