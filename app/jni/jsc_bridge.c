@@ -26,7 +26,11 @@
 
 /* ---- per-widget data ---- */
 typedef struct {
-    char id[256];
+    char id[256];              /* compound key: "spec" or "spec/HASH" */
+    char spec[256];            /* just the spec (for JS loading, hot reload) */
+    char params_hash[12];      /* "" for singleton, "a1b2c3d4" for instances */
+    int alive;                 /* 1=active, 0=evicted/dead slot */
+    int64_t last_render_time;  /* for LRU eviction */
     JSObjectRef widget_obj;    /* the {init, render, destroy} object */
     int rect_x, rect_y, rect_w, rect_h;
     int64_t timer_interval_ms;
@@ -44,6 +48,7 @@ typedef struct {
     int state_dirty;             /* needs flush to disk */
     int64_t state_dirty_time;    /* when state became dirty (ms) */
     int inited;                  /* init() has been called */
+    JSObjectRef scratch;         /* transient in-memory state (not persisted) */
 } WidgetData;
 
 struct JSCBridge {
@@ -184,13 +189,71 @@ static WidgetData* get_active_widget(JSCBridge* bridge) {
 
 static int find_widget(JSCBridge* bridge, const char* id) {
     for (int i = 0; i < bridge->widget_count; i++) {
-        if (strcmp(bridge->widgets[i].id, id) == 0) return i;
+        if (bridge->widgets[i].alive && strcmp(bridge->widgets[i].id, id) == 0) return i;
     }
     return -1;
 }
 
 static void ensure_dir(const char* dir) {
     mkdir(dir, 0755);
+}
+
+/* ---- params-as-identity helpers ---- */
+
+static uint32_t fnv1a(const char* data, size_t len) {
+    uint32_t h = 0x811c9dc5;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)data[i];
+        h *= 0x01000193;
+    }
+    return h;
+}
+
+/* Hash a JS params object to 8-char hex string. Returns "" if params is NULL/undefined/empty. */
+static void hash_params(JSContextRef ctx, JSValueRef params, char out[12]) {
+    out[0] = '\0';
+    if (!params || JSValueIsUndefined(ctx, params) || JSValueIsNull(ctx, params)) return;
+    if (!JSValueIsObject(ctx, params)) return;
+    /* Check if empty object */
+    JSObjectRef obj = JSValueToObject(ctx, params, NULL);
+    if (!obj) return;
+    JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, obj);
+    size_t count = JSPropertyNameArrayGetCount(names);
+    JSPropertyNameArrayRelease(names);
+    if (count == 0) return;
+    /* Serialize and hash */
+    JSStringRef json = JSValueCreateJSONString(ctx, params, 0, NULL);
+    if (!json) return;
+    size_t len = JSStringGetMaximumUTF8CStringSize(json);
+    char* s = (char*)malloc(len);
+    JSStringGetUTF8CString(json, s, len);
+    JSStringRelease(json);
+    uint32_t h = fnv1a(s, strlen(s));
+    snprintf(out, 12, "%08x", h);
+    free(s);
+}
+
+/* Build compound ID: "spec" if no hash, "spec/HASH" if parameterized */
+static void make_widget_id(char out[256], const char* spec, const char* params_hash) {
+    if (params_hash[0]) {
+        snprintf(out, 256, "%s/%s", spec, params_hash);
+    } else {
+        strncpy(out, spec, 255);
+        out[255] = '\0';
+    }
+}
+
+/* Build state file path */
+static void state_path(char out[512], const char* spec, const char* params_hash) {
+    ensure_dir(STATE_DIR);
+    if (params_hash[0]) {
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s%s", STATE_DIR, spec);
+        ensure_dir(dir);
+        snprintf(out, 512, "%s/%s.json", dir, params_hash);
+    } else {
+        snprintf(out, 512, "%s%s.json", STATE_DIR, spec);
+    }
 }
 
 /* ---- state persistence ---- */
@@ -205,9 +268,8 @@ static void state_save(JSCBridge* bridge, WidgetData* wd, JSValueRef state_val) 
     char* json_str = jsstring_to_cstring(bridge->ctx, json);
     JSStringRelease(json);
 
-    ensure_dir(STATE_DIR);
     char path[512];
-    snprintf(path, sizeof(path), "%s%s.json", STATE_DIR, wd->id);
+    state_path(path, wd->spec, wd->params_hash);
 
     FILE* f = fopen(path, "w");
     if (f) {
@@ -217,9 +279,9 @@ static void state_save(JSCBridge* bridge, WidgetData* wd, JSValueRef state_val) 
     free(json_str);
 }
 
-static JSValueRef state_load(JSCBridge* bridge, const char* widget_id) {
+static JSValueRef state_load(JSCBridge* bridge, const char* spec, const char* params_hash) {
     char path[512];
-    snprintf(path, sizeof(path), "%s%s.json", STATE_DIR, widget_id);
+    state_path(path, spec, params_hash);
 
     FILE* f = fopen(path, "r");
     if (!f) return JSValueMakeNull(bridge->ctx);
@@ -243,6 +305,107 @@ static JSValueRef state_load(JSCBridge* bridge, const char* widget_id) {
 
 /* forward declarations */
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
+
+/* ---- slot management ---- */
+
+static void destroy_widget_slot(JSCBridge* bridge, int idx) {
+    WidgetData* wd = &bridge->widgets[idx];
+    if (!wd->alive) return;
+    if (wd->inited) call_widget_func(bridge, idx, "destroy");
+    if (wd->state_dirty) state_save(bridge, wd, wd->state);
+    if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
+    if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
+    if (wd->scratch) JSValueUnprotect(bridge->ctx, wd->scratch);
+    memset(wd, 0, sizeof(WidgetData));
+    /* alive is now 0 from memset */
+}
+
+static int alloc_widget_slot(JSCBridge* bridge) {
+    /* Reuse dead slot */
+    for (int i = 0; i < bridge->widget_count; i++) {
+        if (!bridge->widgets[i].alive) return i;
+    }
+    /* Append if room */
+    if (bridge->widget_count < MAX_WIDGETS) {
+        return bridge->widget_count++;
+    }
+    /* LRU eviction: find oldest last_render_time, skip active_widget */
+    int victim = -1;
+    int64_t oldest = INT64_MAX;
+    for (int i = 0; i < bridge->widget_count; i++) {
+        if (i == bridge->active_widget) continue;
+        if (!bridge->widgets[i].alive) continue;
+        if (bridge->widgets[i].last_render_time < oldest) {
+            oldest = bridge->widgets[i].last_render_time;
+            victim = i;
+        }
+    }
+    if (victim >= 0) {
+        destroy_widget_slot(bridge, victim);
+    }
+    return victim;
+}
+
+/* Create a widget instance with given spec and params_hash.
+   Returns slot index or -1 on failure. */
+static int create_widget_instance(JSCBridge* bridge, const char* spec,
+                                   const char* js_source, const char* params_hash,
+                                   JSValueRef params_val) {
+    char wid[256];
+    make_widget_id(wid, spec, params_hash);
+
+    /* Already exists? */
+    int existing = find_widget(bridge, wid);
+    if (existing >= 0) return existing;
+
+    int idx = alloc_widget_slot(bridge);
+    if (idx < 0) {
+        LOGE("Cannot allocate widget slot for %s", wid);
+        return -1;
+    }
+
+    /* Evaluate JS (each instance gets own widget_obj for closure isolation) */
+    JSValueRef exception = NULL;
+    JSValueRef result = eval_as_module(bridge, js_source, spec, &exception);
+
+    if (exception) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exception);
+        LOGE("JS load error for %s: %s", wid, err);
+        free(err);
+        return -1;
+    }
+
+    if (!result || !JSValueIsObject(bridge->ctx, result)) {
+        LOGE("Widget %s did not return an object", wid);
+        return -1;
+    }
+
+    JSObjectRef widget_obj = JSValueToObject(bridge->ctx, result, NULL);
+    JSValueProtect(bridge->ctx, widget_obj);
+
+    WidgetData* wd = &bridge->widgets[idx];
+    memset(wd, 0, sizeof(WidgetData));
+    strncpy(wd->id, wid, 255);
+    strncpy(wd->spec, spec, 255);
+    strncpy(wd->params_hash, params_hash, 11);
+    wd->widget_obj = widget_obj;
+    wd->alive = 1;
+    wd->last_render_time = now_ms();
+    wd->override_params = params_val;
+
+    /* Load persisted state from disk */
+    JSValueRef loaded = state_load(bridge, spec, params_hash);
+    if (loaded && !JSValueIsNull(bridge->ctx, loaded) &&
+        !JSValueIsUndefined(bridge->ctx, loaded)) {
+        wd->state = loaded;
+    } else {
+        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
+    }
+    JSValueProtect(bridge->ctx, wd->state);
+
+    LOGI("Created widget instance: %s (index %d)", wid, idx);
+    return idx;
+}
 
 /* ---- ctx (drawing) callbacks ---- */
 
@@ -637,31 +800,34 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     cx += b->draw_offset_x;
     cy += b->draw_offset_y;
 
-    /* Find or load child widget */
-    int idx = find_widget(b, spec);
+    /* Compute params hash for identity: different params = different instance */
+    char ph[12] = "";
+    hash_params(ctx, child_params, ph);
+    char wid[256];
+    make_widget_id(wid, spec, ph);
+
+    /* Find or create child widget instance */
+    int idx = find_widget(b, wid);
     if (idx < 0) {
         /* Load the child widget JS */
         char* js = widget_load_js(spec);
         if (js) {
-            if (jsc_load_widget(b, spec, js) == 0) {
-                idx = find_widget(b, spec);
-                if (idx >= 0) {
-                    WidgetData* child = &b->widgets[idx];
-                    child->rect_x = cx;
-                    child->rect_y = cy;
-                    child->rect_w = cw;
-                    child->rect_h = ch;
-                    child->override_params = child_params;
-                    /* Init if widget has init() */
-                    JSValueRef init_fn = get_prop(b->ctx, child->widget_obj, "init");
-                    if (init_fn && JSValueIsObject(b->ctx, init_fn) &&
-                        JSObjectIsFunction(b->ctx, JSValueToObject(b->ctx, init_fn, NULL))) {
-                        int parent = b->active_widget;
-                        call_widget_func(b, idx, "init");
-                        b->active_widget = parent;
-                    }
-                    child->inited = 1;
+            idx = create_widget_instance(b, spec, js, ph, child_params);
+            if (idx >= 0) {
+                WidgetData* child = &b->widgets[idx];
+                child->rect_x = cx;
+                child->rect_y = cy;
+                child->rect_w = cw;
+                child->rect_h = ch;
+                /* Init if widget has init() */
+                JSValueRef init_fn = get_prop(b->ctx, child->widget_obj, "init");
+                if (init_fn && JSValueIsObject(b->ctx, init_fn) &&
+                    JSObjectIsFunction(b->ctx, JSValueToObject(b->ctx, init_fn, NULL))) {
+                    int parent = b->active_widget;
+                    call_widget_func(b, idx, "init");
+                    b->active_widget = parent;
                 }
+                child->inited = 1;
             }
             free(js);
         }
@@ -674,6 +840,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         child->rect_w = cw;
         child->rect_h = ch;
         child->override_params = child_params;
+        child->last_render_time = now_ms();
 
         /* Set clip to child rect */
         fb_clip(b->fb, cx, cy, cw, ch);
@@ -1739,6 +1906,66 @@ static JSValueRef js_env_web_capture(JSContextRef ctx, JSObjectRef function, JSO
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.close(spec, params) — destroy instance and delete state ---- */
+static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    char* spec = jsvalue_to_cstring(ctx, args[0]);
+    char ph[12] = "";
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        hash_params(ctx, args[1], ph);
+    }
+
+    char wid[256];
+    make_widget_id(wid, spec, ph);
+    int idx = find_widget(b, wid);
+    if (idx >= 0) {
+        WidgetData* wd = &b->widgets[idx];
+        /* Delete state file */
+        char path[512];
+        state_path(path, wd->spec, wd->params_hash);
+        unlink(path);
+        /* Destroy the slot */
+        destroy_widget_slot(b, idx);
+        LOGI("Closed widget instance: %s", wid);
+    }
+    free(spec);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- env.scratch([key], [value]) — per-widget transient state ---- */
+static JSValueRef js_env_scratch(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (!wd) return JSValueMakeUndefined(ctx);
+
+    /* Lazy-init scratch object */
+    if (!wd->scratch) {
+        wd->scratch = JSObjectMake(ctx, NULL, NULL);
+        JSValueProtect(ctx, (JSValueRef)wd->scratch);
+    }
+
+    if (argc == 0) {
+        /* env.scratch() -> whole scratch object */
+        return (JSValueRef)wd->scratch;
+    }
+
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    if (argc >= 2) {
+        /* env.scratch("key", value) -> set */
+        set_prop_value(ctx, wd->scratch, key, args[1]);
+        free(key);
+        return args[1];
+    }
+    /* env.scratch("key") -> get */
+    JSValueRef val = get_prop(ctx, wd->scratch, key);
+    free(key);
+    return val ? val : JSValueMakeUndefined(ctx);
+}
+
 /* ---- build the env object for a given widget ---- */
 static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSContextRef ctx = bridge->ctx;
@@ -1749,6 +1976,12 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, env, "y", 0);
     set_prop_number(ctx, env, "w", wd->rect_w);
     set_prop_number(ctx, env, "h", wd->rect_h);
+
+    /* identity */
+    set_prop_string(ctx, env, "spec", wd->spec);
+    if (wd->params_hash[0]) {
+        set_prop_string(ctx, env, "instanceId", wd->params_hash);
+    }
 
     /* input */
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
@@ -1856,6 +2089,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "hitZone", js_env_hitZone);
     register_func(ctx, env, "render", js_env_render);
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
+    register_func(ctx, env, "close", js_env_close);
+    register_func(ctx, env, "scratch", js_env_scratch);
     register_func(ctx, env, "http", js_env_http);
 
     /* fs */
@@ -1991,52 +2226,10 @@ int jsc_has_widget(JSCBridge* bridge, const char* spec) {
 
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) {
     if (!bridge || !spec || !js_source) return -1;
-    /* Skip if already loaded (return 1 = already existed) */
+    /* Skip if singleton already loaded (return 1 = already existed) */
     if (find_widget(bridge, spec) >= 0) return 1;
-    if (bridge->widget_count >= MAX_WIDGETS) {
-        LOGE("Max widgets reached");
-        return -1;
-    }
-
-    /* Evaluate as CommonJS module */
-    JSValueRef exception = NULL;
-    JSValueRef result = eval_as_module(bridge, js_source, spec, &exception);
-
-    if (exception) {
-        char* err = jsvalue_to_cstring(bridge->ctx, exception);
-        LOGE("JS load error for %s: %s", spec, err);
-        free(err);
-        return -1;
-    }
-
-    if (!result || !JSValueIsObject(bridge->ctx, result)) {
-        LOGE("Widget %s did not return an object", spec);
-        return -1;
-    }
-
-    JSObjectRef widget_obj = JSValueToObject(bridge->ctx, result, NULL);
-    JSValueProtect(bridge->ctx, widget_obj);
-
-    int idx = bridge->widget_count;
-    WidgetData* wd = &bridge->widgets[idx];
-    memset(wd, 0, sizeof(WidgetData));
-    strncpy(wd->id, spec, 255);
-    wd->widget_obj = widget_obj;
-
-    /* Load persisted state from disk (one-time) */
-    JSValueRef loaded_state = state_load(bridge, spec);
-    if (loaded_state && !JSValueIsNull(bridge->ctx, loaded_state) &&
-        !JSValueIsUndefined(bridge->ctx, loaded_state)) {
-        wd->state = loaded_state;
-    } else {
-        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
-    }
-    JSValueProtect(bridge->ctx, wd->state);
-
-    bridge->widget_count++;
-
-    LOGI("Loaded widget: %s (index %d)", spec, idx);
-    return 0;
+    int idx = create_widget_instance(bridge, spec, js_source, "", NULL);
+    return (idx >= 0) ? 0 : -1;
 }
 
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) {
@@ -2159,6 +2352,7 @@ int jsc_check_timers(JSCBridge* bridge) {
     int64_t t = now_ms();
     for (int i = 0; i < bridge->widget_count; i++) {
         WidgetData* wd = &bridge->widgets[i];
+        if (!wd->alive) continue;
         if (wd->timer_active && wd->timer_interval_ms > 0) {
             if (t - wd->last_timer_tick >= wd->timer_interval_ms) {
                 wd->last_timer_tick = t;
@@ -2232,6 +2426,7 @@ int jsc_flush_state(JSCBridge* bridge) {
     int flushed = 0;
     for (int i = 0; i < bridge->widget_count; i++) {
         WidgetData* wd = &bridge->widgets[i];
+        if (!wd->alive) continue;
         if (wd->state_dirty && (t - wd->state_dirty_time >= 2000)) {
             state_save(bridge, wd, wd->state);
             wd->state_dirty = 0;
@@ -2244,6 +2439,7 @@ int jsc_flush_state(JSCBridge* bridge) {
 static void flush_all_state(JSCBridge* bridge) {
     for (int i = 0; i < bridge->widget_count; i++) {
         WidgetData* wd = &bridge->widgets[i];
+        if (!wd->alive) continue;
         if (wd->state_dirty) {
             state_save(bridge, wd, wd->state);
             wd->state_dirty = 0;
@@ -2265,63 +2461,46 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     if (len > 3 && strcmp(spec + len - 3, ".js") == 0)
         spec[len - 3] = '\0';
 
-    int idx = find_widget(bridge, spec);
-    if (idx < 0) {
-        LOGI("Reload: widget %s not loaded, skipping", filename);
-        return 0;
-    }
-
-    /* Check if this widget is currently being rendered (on nav stack or boot) */
-    int is_active = 0;
-    if (bridge->nav_depth > 0) {
-        const char* top = bridge->nav_stack[bridge->nav_depth - 1];
-        if (strcmp(top, spec) == 0) is_active = 1;
-    }
-    /* If not active, evict so next navigate re-reads from disk */
-    if (!is_active) {
-        LOGI("Reload: evicting inactive widget %s", spec);
-        WidgetData* wd = &bridge->widgets[idx];
+    /* Destroy ALL instances of this spec (singletons + parameterized) */
+    int found = 0;
+    int active_singleton_idx = -1;
+    int rx = 0, ry = 0, rw = SCREEN_W, rh = SCREEN_H;
+    for (int i = 0; i < bridge->widget_count; i++) {
+        WidgetData* wd = &bridge->widgets[i];
+        if (!wd->alive || strcmp(wd->spec, spec) != 0) continue;
+        found = 1;
+        /* Save rect of singleton (nav-stack top) for re-creation */
+        if (!wd->params_hash[0]) {
+            rx = wd->rect_x; ry = wd->rect_y;
+            rw = wd->rect_w; rh = wd->rect_h;
+            active_singleton_idx = i;
+        }
+        /* Flush state and destroy */
         if (wd->state_dirty) {
             state_save(bridge, wd, wd->state);
             wd->state_dirty = 0;
         }
+        if (wd->inited) call_widget_func(bridge, i, "destroy");
         if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
         if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
+        if (wd->scratch) JSValueUnprotect(bridge->ctx, (JSValueRef)wd->scratch);
         memset(wd, 0, sizeof(WidgetData));
+    }
+
+    if (!found) {
+        LOGI("Reload: widget %s not loaded, skipping", filename);
         return 0;
     }
 
-    WidgetData* wd = &bridge->widgets[idx];
-
-    /* Save rect before we reset the widget data */
-    int rx = wd->rect_x, ry = wd->rect_y, rw = wd->rect_w, rh = wd->rect_h;
-
-    /* Call destroy on old widget */
-    if (wd->inited) {
-        call_widget_func(bridge, idx, "destroy");
-    }
-
-    /* Flush state to disk before reload */
-    if (wd->state_dirty) {
-        state_save(bridge, wd, wd->state);
-        wd->state_dirty = 0;
-    }
-
-    /* Unprotect old JS objects */
-    if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
-    if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
-
-    /* Clear icon cache entry for this widget */
+    /* Clear icon cache entries for this spec */
     for (int i = 0; i < bridge->icon_count; i++) {
         if (strcmp(bridge->icons[i].spec, spec) == 0) {
             JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
-            /* Swap with last */
             bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
             bridge->icon_count--;
             break;
         }
     }
-    /* Also clear .icon.js variant */
     char icon_spec[256];
     snprintf(icon_spec, sizeof(icon_spec), "%s.icon.js", spec);
     for (int i = 0; i < bridge->icon_count; i++) {
@@ -2333,59 +2512,34 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         }
     }
 
-    /* Read new JS source from disk */
-    char* js = widget_load_js(spec);
-    if (!js) {
-        LOGE("Reload: failed to read %s from disk", spec);
-        /* Zero out the slot — widget is gone */
-        memset(wd, 0, sizeof(WidgetData));
-        return -1;
+    /* Re-create the singleton if it was the active (nav-stack top) widget */
+    int is_active = 0;
+    if (bridge->nav_depth > 0) {
+        const char* top = bridge->nav_stack[bridge->nav_depth - 1];
+        if (strcmp(top, spec) == 0) is_active = 1;
     }
-
-    /* Evaluate as CommonJS module */
-    JSValueRef exception = NULL;
-    JSValueRef result = eval_as_module(bridge, js, spec, &exception);
-    free(js);
-
-    if (exception) {
-        char* err = jsvalue_to_cstring(bridge->ctx, exception);
-        LOGE("Reload JS error for %s: %s", spec, err);
-        free(err);
-        memset(wd, 0, sizeof(WidgetData));
-        return -1;
-    }
-
-    if (!result || !JSValueIsObject(bridge->ctx, result)) {
-        LOGE("Reload: %s did not return an object", spec);
-        memset(wd, 0, sizeof(WidgetData));
-        return -1;
-    }
-
-    /* Set up widget data in-place (reuse same slot) */
-    JSObjectRef widget_obj = JSValueToObject(bridge->ctx, result, NULL);
-    JSValueProtect(bridge->ctx, widget_obj);
-
-    memset(wd, 0, sizeof(WidgetData));
-    strncpy(wd->id, spec, 255);
-    wd->widget_obj = widget_obj;
-    wd->rect_x = rx; wd->rect_y = ry; wd->rect_w = rw; wd->rect_h = rh;
-
-    /* Load persisted state from disk */
-    JSValueRef loaded_state = state_load(bridge, spec);
-    if (loaded_state && !JSValueIsNull(bridge->ctx, loaded_state) &&
-        !JSValueIsUndefined(bridge->ctx, loaded_state)) {
-        wd->state = loaded_state;
+    if (is_active) {
+        char* js = widget_load_js(spec);
+        if (!js) {
+            LOGE("Reload: failed to read %s from disk", spec);
+            return -1;
+        }
+        int idx = create_widget_instance(bridge, spec, js, "", NULL);
+        free(js);
+        if (idx >= 0) {
+            WidgetData* wd = &bridge->widgets[idx];
+            wd->rect_x = rx; wd->rect_y = ry;
+            wd->rect_w = rw; wd->rect_h = rh;
+            call_widget_func(bridge, idx, "init");
+            wd->inited = 1;
+            LOGI("Surgically reloaded widget: %s (index %d)", spec, idx);
+        }
     } else {
-        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
+        LOGI("Reload: evicted all instances of %s", spec);
     }
-    JSValueProtect(bridge->ctx, wd->state);
 
-    /* Call init */
-    call_widget_func(bridge, idx, "init");
-    wd->inited = 1;
-
-    LOGI("Surgically reloaded widget: %s (index %d)", spec, idx);
-    return 1;
+    /* Parameterized instances will be lazily recreated on next env.render() */
+    return found ? 1 : 0;
 }
 
 void jsc_terminals_detach(JSCBridge* bridge, Terminal* out[MAX_TERMINALS]) {
@@ -2417,11 +2571,15 @@ void jsc_destroy(JSCBridge* bridge) {
     }
 
     for (int i = 0; i < bridge->widget_count; i++) {
+        if (!bridge->widgets[i].alive) continue;
         if (bridge->widgets[i].state) {
             JSValueUnprotect(bridge->ctx, bridge->widgets[i].state);
         }
         if (bridge->widgets[i].widget_obj) {
             JSValueUnprotect(bridge->ctx, bridge->widgets[i].widget_obj);
+        }
+        if (bridge->widgets[i].scratch) {
+            JSValueUnprotect(bridge->ctx, (JSValueRef)bridge->widgets[i].scratch);
         }
     }
 
