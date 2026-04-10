@@ -218,6 +218,8 @@ Coordinates: `box_2d: [y_min, x_min, y_max, x_max]` in 0–1000 normalized space
 
 ## E-Ink Design Guidelines
 
+See `docs/design-system.md` for the full visual language used by widgets (palette, typography scale, components, app skeleton, do/don't list). Quick summary:
+
 The display is a 600×800 e-ink screen. Design all widgets accordingly:
 
 - **High contrast for information:** All text, icons, and information-bearing elements must be black (#000000) on white (#ffffff). Never use gray for text or important UI elements — e-ink dithering makes them hard to read.
