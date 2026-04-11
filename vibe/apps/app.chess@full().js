@@ -710,7 +710,7 @@ module.exports = {
     }
 
     // Rank/file labels
-    ctx.setFont(FONT.small - 2);
+    ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     for (r=0;r<8;r++) {
       ctx.fillText('' + (8-r), boardX - 14, boardY + r*cellSize + cellSize/2 - 6);
@@ -775,7 +775,7 @@ module.exports = {
     }
 
     // New Game button
-    var btnW = 140, btnH = 36;
+    var btnW = 140, btnH = 48;
     var btnX = (W - btnW) / 2;
     drawButton(ctx, env, 'New Game', btnX, H - PAD - btnH, btnW, btnH, 'newgame', {});
 

@@ -58,7 +58,7 @@ module.exports = {
       // Render file content
       ctx.setFont(FONT.small);
       var lineM = ctx.measureText('M');
-      var lineH = lineM.height + 4;
+      var lineH = lineM.height + GAP;
       var lines = (s.content || '(empty)').split('\n');
       var visibleStart = Math.floor(s.scrollY / lineH);
       var visibleCount = Math.floor((H - y - PAD) / lineH) + 1;
@@ -144,12 +144,12 @@ module.exports = {
     }
 
     y += fieldH + GAP * 2;
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
     // Directory listing
     ctx.setFont(FONT.body);
-    var rowH = 36;
+    var rowH = 48;
 
     for (var d = 0; d < s.entries.length; d++) {
       var dir = s.entries[d];
@@ -208,8 +208,8 @@ module.exports = {
       }
 
       // Separator
-      ctx.fillRect(PAD, y, W - PAD * 2, 1);
-      y += 1;
+      ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+      y += RULE;
 
       if (y > H - PAD) break;
     }

@@ -55,7 +55,7 @@ module.exports = {
 
     // Prev / Next buttons
     var btnW = 70;
-    var btnH = 44;
+    var btnH = 48;
     drawIconButton(ctx, env, 'chevron_left', PAD, y, btnW, btnH, 'prev_month');
     drawIconButton(ctx, env, 'chevron_right', W - PAD - btnW, y, btnW, btnH, 'next_month');
 
@@ -97,9 +97,9 @@ module.exports = {
       var m = ctx.measureText(days[i]);
       ctx.fillText(days[i], cx - m.width / 2, y);
     }
-    y += m.height + 6;
-    ctx.drawLine(gridLeft, y, gridLeft + gridW, y);
-    y += 6;
+    y += m.height + GAP;
+    ctx.fillRect(gridLeft, y, gridW, RULE);
+    y += RULE + GAP;
 
     // Calendar grid
     var firstDay = new Date(st.viewYear, st.viewMonth, 1).getDay();
@@ -160,8 +160,8 @@ module.exports = {
 
     // Separator
     ctx.setColor('#000000');
-    ctx.drawLine(PAD, y, W - PAD, y);
-    y += GAP * 2;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
     // Selected date events
     var selKey = st.viewYear + '-' + pad2(st.viewMonth + 1) + '-' + pad2(st.selectedDay);
@@ -178,8 +178,8 @@ module.exports = {
     y += dlm.height + GAP;
 
     // Thin rule under date heading
-    ctx.drawLine(PAD, y, W - PAD, y);
-    y += GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
     // Event list
     ctx.setFont(FONT.body);
@@ -216,7 +216,7 @@ module.exports = {
     y += GAP;
 
     // Add event
-    var addBtnH = 44;
+    var addBtnH = 48;
     if (st.addingEvent) {
       var tfH = addBtnH;
       var saveBtnW = 70;

@@ -1294,7 +1294,7 @@ function drawTechScreen(ctx, env, s, W, H) {
       ctx.fillText(status + '  Unlocks: ' + tech.unlocks, x + 8, iy + 40);
 
       if (isRes || owned) ctx.setColor('#000000');
-      ctx.fillRect(x, iy + rowH - 1, w, 1);
+      ctx.fillRect(x, iy + rowH - RULE, w, RULE);
 
       if (available && !isRes) {
         env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + i);

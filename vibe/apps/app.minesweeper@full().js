@@ -124,11 +124,11 @@ module.exports = {
     rightText(ctx, infoRight, y + 2, W);
 
     // Flag mode toggle
-    var flagBtnW = 100, flagBtnH = 32;
+    var flagBtnW = 100, flagBtnH = 48;
     var flagBtnX = Math.floor((W - flagBtnW) / 2);
     var flagBtnY = y - 2;
     drawButton(ctx, env, s.flagMode ? '[FLAG]' : 'Flag', flagBtnX, flagBtnY, flagBtnW, flagBtnH, 'flag_toggle', s.flagMode ? {filled: true} : {});
-    y += 38;
+    y += flagBtnH + GAP;
 
     // Draw grid — reserve 100px at bottom for status + buttons
     var bottomReserve = 100;

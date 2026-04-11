@@ -96,11 +96,12 @@ module.exports = {
 
     // Tab bar
     var tabW = Math.floor((W - PAD * 2) / 2);
-    drawButton(ctx, env, 'Dialer', PAD, y, tabW - GAP / 2, 36, 'tab_dialer', { filled: s.mode === 'dialer' });
-    drawButton(ctx, env, 'Recent', PAD + tabW + GAP / 2, y, tabW - GAP / 2, 36, 'tab_recent', { filled: s.mode === 'recent' });
+    var tabH = 48;
+    drawButton(ctx, env, 'Dialer', PAD, y, tabW - GAP / 2, tabH, 'tab_dialer', { filled: s.mode === 'dialer' });
+    drawButton(ctx, env, 'Recent', PAD + tabW + GAP / 2, y, tabW - GAP / 2, tabH, 'tab_recent', { filled: s.mode === 'recent' });
     if (env.input.hit === 'tab_dialer') s.mode = 'dialer';
     if (env.input.hit === 'tab_recent') { s.mode = 'recent'; if (!_callLog) loadCallLog(env); }
-    y += 36 + GAP * 2;
+    y += tabH + GAP * 2;
 
     if (s.mode === 'dialer') {
       renderDialer(ctx, env, s, W, H, y);
@@ -234,7 +235,7 @@ function renderRecent(ctx, env, s, W, H, y) {
       }
 
       if (pressed) ctx.setColor('#000000');
-      ctx.fillRect(ix, iy + rowH - 1, iw, 1);
+      ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, hitId);
 
       if (env.input.hit === hitId) {

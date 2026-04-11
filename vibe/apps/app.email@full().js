@@ -113,16 +113,13 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-      s.view = 'inbox';
-      return;
-    }
+    if (handleBack(env)) { s.view = 'inbox'; return; }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'Email Setup');
-    y += GAP * 2;
+    var ly = layoutY(drawHeader(ctx, env, 'Email Setup'));
+    ly.gap(GAP);
 
     var fields = [
       { key: 'serverUrl', label: 'Server URL', placeholder: 'https://your-email-proxy.com' },
@@ -133,6 +130,7 @@ module.exports = {
       s.setupField = (s.setupField + 1) % fields.length;
     }
 
+    var fieldH = 48;
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
       var focused = s.setupField === i;
@@ -142,16 +140,16 @@ module.exports = {
       }
 
       ctx.setFont(FONT.label);
-      ctx.fillText(f.label.toUpperCase(), PAD, y);
-      y += FONT.label + GAP;
+      ctx.fillText(f.label.toUpperCase(), PAD, ly.y);
+      ly.advance(FONT.label + GAP);
       ctx.setFont(FONT.body);
-      drawTextField(ctx, env, s[f.key], PAD, y, W - PAD * 2, 40, 'setup_' + i, { focused: focused, placeholder: f.placeholder });
-      y += 40 + GAP * 2;
+      drawTextField(ctx, env, s[f.key], PAD, ly.y, W - PAD * 2, fieldH, 'setup_' + i, { focused: focused, placeholder: f.placeholder });
+      ly.advance(fieldH + GAP * 2);
 
       if (env.input.hit === 'setup_' + i) s.setupField = i;
     }
 
-    y += GAP;
+    ly.gap();
     ctx.setFont(FONT.small);
     var info = [
       'The email proxy bridges IMAP/SMTP over HTTP.',
@@ -162,12 +160,12 @@ module.exports = {
       '(compose saves locally, no send/receive).'
     ];
     for (var i = 0; i < info.length; i++) {
-      ctx.fillText(info[i], PAD, y);
-      y += FONT.small + 4;
+      ctx.fillText(info[i], PAD, ly.y);
+      ly.advance(FONT.small + 4);
     }
 
-    y += GAP * 2;
-    drawButton(ctx, env, 'Test Connection', PAD, y, W - PAD * 2, 48, 'test_btn');
+    ly.gap(GAP * 2);
+    drawButton(ctx, env, 'Test Connection', PAD, ly.y, W - PAD * 2, 48, 'test_btn');
     if (env.input.hit === 'test_btn' && s.serverUrl) {
       fetchEmails(env, function(emails) {
         if (emails) {
@@ -178,8 +176,8 @@ module.exports = {
       });
     }
 
-    y += 52 + GAP;
-    drawButton(ctx, env, 'Save', PAD, y, W - PAD * 2, 48, 'save_btn', { filled: true });
+    ly.advance(48 + GAP);
+    drawButton(ctx, env, 'Save', PAD, ly.y, W - PAD * 2, 48, 'save_btn', { filled: true });
     if (env.input.hit === 'save_btn') {
       s.view = 'inbox';
     }
@@ -213,31 +211,18 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header with setup gear
-    var y = PAD;
-    ctx.setFont(FONT.back);
-    var backPressed = pressing(env, 0, 0, 120, 48);
-    if (backPressed) { ctx.fillRect(0, 0, 120, 48); ctx.setColor('#FFFFFF'); }
-    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
-    ctx.fillText('Back', PAD + 18, y);
-    if (backPressed) ctx.setColor('#000000');
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-    if (env.input.hit === 'back_btn') { env.back(); return; }
+    var ly = layoutY(drawHeader(ctx, env, 'EMAIL'));
 
-    ctx.setFont(FONT.title);
-    var ttm = ctx.measureText('EMAIL');
-    ctx.fillText('EMAIL', Math.floor((W - ttm.width) / 2), y);
-
-    // Setup + Refresh buttons
-    ctx.setFont(FONT.small);
-    drawButton(ctx, env, 'Setup', W - PAD - 60, y - 4, 60, 28, 'setup_btn');
+    // Setup + Refresh buttons in header area
+    var headerBtnY = PAD - 4;
+    var lx = layoutX(W - PAD - 130, 130);
+    var hcols = lx.cols(2, GAP);
     if (s.serverUrl) {
-      drawButton(ctx, env, _fetching ? '...' : 'Sync', W - PAD - 130, y - 4, 60, 28, 'refresh_btn');
+      drawButton(ctx, env, _fetching ? '...' : 'Sync', hcols[0].x, headerBtnY, hcols[0].w, 48, 'refresh_btn');
     }
+    drawButton(ctx, env, 'Setup', hcols[1].x, headerBtnY, hcols[1].w, 48, 'setup_btn');
 
-    y += ttm.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    var y = ly.y;
 
     // Status bar
     if (s.serverUrl) {
@@ -252,15 +237,16 @@ module.exports = {
     }
 
     // Folder tabs
-    var tabW = Math.floor((W - PAD * 2) / 2);
-    var tabH = 36;
+    var tabH = 48;
+    var lxTabs = layoutX(PAD, W - PAD * 2);
+    var tabCols = lxTabs.cols(2, GAP);
     var inboxCount = 0;
     for (var i = 0; i < s.emails.length; i++) {
       if (s.emails[i].folder === 'inbox' && !s.emails[i].read) inboxCount++;
     }
     var inboxLabel = 'Inbox' + (inboxCount > 0 ? ' (' + inboxCount + ')' : '');
-    drawButton(ctx, env, inboxLabel, PAD, y, tabW - GAP / 2, tabH, 'tab_inbox', { filled: s.folder === 'inbox' });
-    drawButton(ctx, env, 'Sent', PAD + tabW + GAP / 2, y, tabW - GAP / 2, tabH, 'tab_sent', { filled: s.folder === 'sent' });
+    drawButton(ctx, env, inboxLabel, tabCols[0].x, y, tabCols[0].w, tabH, 'tab_inbox', { filled: s.folder === 'inbox' });
+    drawButton(ctx, env, 'Sent', tabCols[1].x, y, tabCols[1].w, tabH, 'tab_sent', { filled: s.folder === 'sent' });
     y += tabH + GAP * 2;
 
     var emails = [];
@@ -292,16 +278,16 @@ module.exports = {
           if (!email.read) ctx.fillCircle(x + 6, iy + 20, 4);
           ctx.setFont(email.read ? FONT.body : FONT.title);
           var sender = s.folder === 'sent' ? 'To: ' + email.to : email.from;
-          ctx.fillText(truncateText(ctx, sender, w - 100), x + 20, iy + 6);
+          ctx.fillText(truncateText(ctx, sender, w - 100), x + PAD, iy + 6);
           ctx.setFont(FONT.small);
           var dm = ctx.measureText(_formatDate(email.date));
           ctx.fillText(_formatDate(email.date), x + w - dm.width, iy + 10);
           ctx.setFont(FONT.body);
-          ctx.fillText(truncateText(ctx, email.subject, w - 20), x + 20, iy + 30);
+          ctx.fillText(truncateText(ctx, email.subject, w - PAD), x + PAD, iy + 30);
           ctx.setFont(FONT.small);
-          ctx.fillText(truncateText(ctx, (email.body || '').split('\n')[0], w - 20), x + 20, iy + 50);
+          ctx.fillText(truncateText(ctx, (email.body || '').split('\n')[0], w - PAD), x + PAD, iy + 50);
           if (pressed) ctx.setColor('#000000');
-          ctx.fillRect(x + 20, iy + rowH - 1, w - 20, 1);
+          ctx.fillRect(x + PAD, iy + rowH - RULE, w - PAD, RULE);
           env.hitZone(x - PAD, iy, w + PAD * 2, rowH, hitId);
 
           if (env.input.hit === hitId) {
@@ -324,7 +310,7 @@ module.exports = {
     }
     if (!email) { s.view = 'inbox'; return; }
 
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') { s.view = 'inbox'; return; }
+    if (handleBack(env)) { s.view = 'inbox'; return; }
     if (env.input.hit === 'del_btn') {
       for (var i = 0; i < s.emails.length; i++) {
         if (s.emails[i].id === s.readId) { s.emails.splice(i, 1); break; }
@@ -342,39 +328,33 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = PAD;
-    ctx.setFont(FONT.back);
-    var bp = pressing(env, 0, 0, 120, 48);
-    if (bp) { ctx.fillRect(0, 0, 120, 48); ctx.setColor('#FFFFFF'); }
-    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
-    ctx.fillText('Back', PAD + 18, y);
-    if (bp) ctx.setColor('#000000');
-    env.hitZone(0, 0, 120, 48, 'back_btn');
+    var ly = layoutY(drawHeader(ctx, env, 'Read'));
 
-    ctx.setFont(FONT.small);
-    drawButton(ctx, env, 'Reply', W - PAD - 130, y - 4, 60, 28, 'reply_btn');
-    drawButton(ctx, env, 'Del', W - PAD - 60, y - 4, 60, 28, 'del_btn');
+    // Reply + Del buttons in header area
+    var headerBtnY = PAD - 4;
+    var lx = layoutX(W - PAD - 130, 130);
+    var hcols = lx.cols(2, GAP);
+    drawButton(ctx, env, 'Reply', hcols[0].x, headerBtnY, hcols[0].w, 48, 'reply_btn');
+    drawButton(ctx, env, 'Del', hcols[1].x, headerBtnY, hcols[1].w, 48, 'del_btn');
 
-    y += 24 + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP * 2;
+    ly.gap();
 
     ctx.setFont(FONT.title);
     var subjLines = this._wrapText(ctx, email.subject, W - PAD * 2);
     for (var i = 0; i < subjLines.length; i++) {
-      ctx.fillText(subjLines[i], PAD, y);
-      y += ctx.measureText(subjLines[i]).height + 4;
+      ctx.fillText(subjLines[i], PAD, ly.y);
+      ly.advance(ctx.measureText(subjLines[i]).height + 4);
     }
-    y += GAP;
+    ly.gap();
 
     ctx.setFont(FONT.small);
-    ctx.fillText('From: ' + email.from, PAD, y); y += 20;
-    ctx.fillText('To: ' + email.to, PAD, y); y += 20;
-    ctx.fillText(_formatDate(email.date), PAD, y); y += 20 + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + GAP * 2;
+    ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(FONT.small + GAP);
+    ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(FONT.small + GAP);
+    ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(FONT.small + GAP);
+    ly.rule(ctx, W - PAD * 2, PAD);
+    ly.gap();
 
-    var bodyTop = y;
+    var bodyTop = ly.y;
     var bodyH = H - bodyTop - PAD;
     var sw = env.input.swipe;
     if (sw && sw.active) {
@@ -410,7 +390,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') { s.view = 'inbox'; return; }
+    if (handleBack(env)) { s.view = 'inbox'; return; }
 
     if (env.input.key === 'Tab') {
       if (s.composeFocus === 'to') s.composeFocus = 'subject';
@@ -475,49 +455,34 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = PAD;
-    ctx.setFont(FONT.back);
-    var bp = pressing(env, 0, 0, 120, 48);
-    if (bp) { ctx.fillRect(0, 0, 120, 48); ctx.setColor('#FFFFFF'); }
-    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
-    ctx.fillText('Cancel', PAD + 18, y);
-    if (bp) ctx.setColor('#000000');
-    env.hitZone(0, 0, 120, 48, 'back_btn');
-
-    ctx.setFont(FONT.title);
-    var ttm = ctx.measureText('Compose');
-    ctx.fillText('Compose', Math.floor((W - ttm.width) / 2), y);
-    y += ttm.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP * 2;
+    var ly = layoutY(drawHeader(ctx, env, 'Compose'));
 
     if (_sending) {
       ctx.setFont(FONT.small);
-      ctx.fillText('Sending...', W - PAD - 80, y - GAP);
+      ctx.fillText('Sending...', W - PAD - 80, ly.y - GAP);
     }
 
-    var fieldH = 36;
+    var fieldH = 48;
     ctx.setFont(FONT.body);
-    ctx.fillText('To:', PAD, y + 8);
+    ctx.fillText('To:', PAD, ly.y + (fieldH - FONT.body) / 2);
     var labelW = ctx.measureText('To:').width + GAP;
-    drawTextField(ctx, env, s.composeTo, PAD + labelW, y, W - PAD * 2 - labelW, fieldH, 'field_to', {
+    drawTextField(ctx, env, s.composeTo, PAD + labelW, ly.y, W - PAD * 2 - labelW, fieldH, 'field_to', {
       focused: s.composeFocus === 'to', placeholder: 'recipient'
     });
-    y += fieldH + GAP;
+    ly.advance(fieldH + GAP);
 
-    ctx.fillText('Subj:', PAD, y + 8);
+    ctx.fillText('Subj:', PAD, ly.y + (fieldH - FONT.body) / 2);
     labelW = ctx.measureText('Subj:').width + GAP;
-    drawTextField(ctx, env, s.composeSubject, PAD + labelW, y, W - PAD * 2 - labelW, fieldH, 'field_subject', {
+    drawTextField(ctx, env, s.composeSubject, PAD + labelW, ly.y, W - PAD * 2 - labelW, fieldH, 'field_subject', {
       focused: s.composeFocus === 'subject', placeholder: 'subject'
     });
-    y += fieldH + GAP;
+    ly.advance(fieldH + GAP);
 
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + GAP;
+    ly.rule(ctx, W - PAD * 2, PAD);
 
     var sendBtnH = 48;
-    var bodyTop = y;
-    var bodyH = H - y - sendBtnH - PAD * 2;
+    var bodyTop = ly.y;
+    var bodyH = H - ly.y - sendBtnH - PAD * 2;
 
     ctx.strokeRect(PAD, bodyTop, W - PAD * 2, bodyH);
     env.hitZone(PAD, bodyTop, W - PAD * 2, bodyH, 'field_body');
@@ -535,11 +500,11 @@ module.exports = {
 
     ctx.clip(PAD + 2, bodyTop + 2, W - PAD * 2 - 4, bodyH - 4);
     for (var i = scrollY; i < lines.length && i < scrollY + visLines + 1; i++) {
-      var ly = bodyTop + GAP + (i - scrollY) * lineH;
-      ctx.fillText(lines[i], PAD + GAP, ly);
+      var curLineY = bodyTop + GAP + (i - scrollY) * lineH;
+      ctx.fillText(lines[i], PAD + GAP, curLineY);
       if (s.composeFocus === 'body' && i === cl && Math.floor(Date.now() / 500) % 2 === 0) {
         var cc2 = Math.min(s.composeCursorCol, lines[i].length);
-        ctx.fillRect(PAD + GAP + ctx.measureText(lines[i].slice(0, cc2)).width, ly, 2, lm.height);
+        ctx.fillRect(PAD + GAP + ctx.measureText(lines[i].slice(0, cc2)).width, curLineY, 2, lm.height);
       }
     }
     if (lines.length <= 1 && lines[0] === '' && s.composeFocus !== 'body') {

@@ -299,7 +299,7 @@ function drawEnemyArt(ctx, enemy, cx, y) {
 
 function drawWordDisplay(ctx, env, word, typed, cx, y) {
   // Draw underscores and highlight typed letters
-  ctx.setFont(FONT.title + 4);
+  ctx.setFont(FONT.heading);
   var charW = 0;
   var sample = ctx.measureText('W');
   charW = sample.width;
@@ -337,7 +337,7 @@ function renderTitle(ctx, env) {
 
   // Sword underline
   ctx.setColor('#000000');
-  ctx.fillRect(cx - 120, 182, 240, 3);
+  ctx.fillRect(cx - 120, 182, 240, RULE);
   ctx.fillRect(cx + 115, 172, 12, 22);
   ctx.fillRect(cx + 104, 180, 34, 6);
 
@@ -527,7 +527,7 @@ function renderDead(ctx, env) {
   var dm = ctx.measureText('YOU DIED');
   ctx.fillText('YOU DIED', cx - dm.width / 2, 140);
 
-  ctx.fillRect(cx - 100, 150, 200, 3);
+  ctx.fillRect(cx - 100, 150, 200, RULE);
 
   ctx.setFont(FONT.body);
   var lines = [

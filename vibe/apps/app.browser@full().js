@@ -149,7 +149,7 @@ render(ctx, env) {
     ctx.setColor('#000000');
 
     // Back button (72px touch target)
-    env.hitZone(0, 0, 56, HEADER_H, 'back_btn');
+    env.hitZone(0, 0, 72, HEADER_H, 'back_btn');
     ctx.setFont(FONT.back);
     ctx.fillText('\u2190', PAD, Math.floor((HEADER_H - FONT.back) / 2));
 

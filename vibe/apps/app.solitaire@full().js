@@ -286,7 +286,7 @@ module.exports = {
       ctx.fillText(s.message, Math.floor((W - mm.width) / 2), bottomY - 12);
     }
 
-    var btnW = 120, btnH = 40;
+    var btnW = 120, btnH = 48;
     drawButton(ctx, env, 'New Game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
 
     // Handle input

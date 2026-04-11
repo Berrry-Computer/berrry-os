@@ -86,13 +86,13 @@ module.exports = {
         }
         ctx.fillText(opt, pillX + Math.floor((pw - om.width) / 2), pillY + Math.floor((ph - om.height) / 2));
         if (pillFilled) ctx.setColor('#000000');
-        var hitH = Math.max(44, ph + GAP * 2);
+        var hitH = Math.max(48, ph + GAP * 2);
         var hitY = pillY - Math.floor((hitH - ph) / 2);
         env.hitZone(pillX, hitY, Math.max(44, pw), hitH, pillId);
       }
 
       if (i < items.length - 1) {
-        ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
+        ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
       }
     }
 
@@ -104,15 +104,15 @@ module.exports = {
 
     // About section
     var infoY = y + items.length * rowH + GAP * 2;
-    ctx.fillRect(PAD, infoY, W - PAD * 2, 2);
-    infoY += 2 + GAP * 2;
+    ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
+    infoY += RULE + GAP * 2;
 
     ctx.setFont(FONT.body);
     var aboutM = ctx.measureText('ABOUT');
     ctx.fillText('ABOUT', PAD, infoY);
     infoY += aboutM.height + GAP;
-    ctx.fillRect(PAD, infoY, W - PAD * 2, 1);
-    infoY += 1 + GAP * 2;
+    ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
+    infoY += RULE + GAP * 2;
 
     ctx.setFont(FONT.body);
     var infoLines = [

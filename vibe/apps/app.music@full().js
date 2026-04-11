@@ -257,7 +257,7 @@ module.exports = {
     // Transport
     var btnW = 80;
     var btnH = 48;
-    var spacing = 20;
+    var spacing = PAD;
     var totalBtnW = btnW * 3 + spacing * 2;
     var btnX = Math.floor((W - totalBtnW) / 2);
 
@@ -293,7 +293,7 @@ module.exports = {
         ctx.fillText(trunc, ix + GAP, iy + Math.floor((rowH - FONT.body) / 2));
 
         if (pressed) ctx.setColor('#000000');
-        ctx.fillRect(ix, iy + rowH - 1, iw, 1);
+        ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
         env.hitZone(ix, iy, iw, rowH, wid);
       }
     });

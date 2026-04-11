@@ -3,7 +3,7 @@
 var PAD = 20;
 var GAP = 8;
 var RULE = 3;
-var FONT = { title: 22, section: 20, body: 18, small: 16, label: 15, back: 18, heading: 28, hero: 42, jumbo: 64 };
+var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
 // ── Stipple / hatch fills ──
 // fillStipple: fine 50% pixel grid — looks like a uniform gray on e-ink, distinct from solid black or white

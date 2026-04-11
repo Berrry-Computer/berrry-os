@@ -230,7 +230,7 @@ module.exports = {
         rightText(ctx, sizeStr, iy + Math.floor((rowH - FONT.small) / 2), ix + iw);
 
         if (pressed) ctx.setColor('#000000');
-        ctx.fillRect(ix, iy + rowH - 1, iw, 1);
+        ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
         env.hitZone(ix, iy, iw, rowH, hitId);
 
         if (env.input.hit === hitId) {

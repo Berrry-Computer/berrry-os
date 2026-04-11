@@ -41,7 +41,7 @@ FONT = {
   body:    18,  // body copy, list rows, button labels
   back:    18,  // the "Back" affordance in drawHeader()
   small:   16,  // captions, metadata, dense lists
-  label:   15,  // pill labels, axis labels
+  label:   16,  // pill labels, axis labels
 }
 ```
 

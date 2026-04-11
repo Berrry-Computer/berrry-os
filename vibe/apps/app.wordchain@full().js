@@ -202,7 +202,7 @@ module.exports = {
 
     // Difficulty tabs
     var tabW = 120;
-    var tabH = 40;
+    var tabH = 48;
     var tabY = y + GAP;
     var tab3x = PAD;
     var tab4x = PAD + tabW + GAP;
@@ -336,7 +336,7 @@ module.exports = {
 
     // Buttons row
     var btnW = 130;
-    var btnH = 44;
+    var btnH = 48;
     var btnY = H - PAD - btnH;
 
     drawButton(ctx, env, 'New Puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});

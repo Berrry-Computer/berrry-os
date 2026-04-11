@@ -55,6 +55,7 @@ module.exports = {
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'CONVERTER');
     if (handleBack(env)) return;
 

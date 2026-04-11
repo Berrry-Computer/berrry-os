@@ -310,8 +310,8 @@ function renderSearch(ctx, env) {
   var y = drawHeader(ctx, env, 'ADD CITY');
   y += GAP;
 
-  drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, 36, 'search_field', { focused: true, placeholder: 'Type city name, press Enter' });
-  y += 36 + GAP * 2;
+  drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, 48, 'search_field', { focused: true, placeholder: 'Type city name, press Enter' });
+  y += 48 + GAP * 2;
 
   if (s.searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y, W); return; }
 
@@ -381,7 +381,7 @@ module.exports = {
       centerText(ctx, c.error || 'Loading...', y + 40, W);
       drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
       ctx.setFont(FONT.small);
-      drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
+      drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
       return;
     }
 
@@ -466,7 +466,7 @@ module.exports = {
     // Page indicator + cities button
     drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 36, 90, 36, 'list_btn');
+    drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
   },
 
   destroy(env) { env.cancelTimers(); }

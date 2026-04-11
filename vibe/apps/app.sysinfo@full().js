@@ -12,6 +12,7 @@ module.exports = {
     if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'SYSTEM');
     y += GAP;
 

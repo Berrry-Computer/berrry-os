@@ -136,7 +136,7 @@ function openUrl(env, url) {
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
-var TERM_FONT = 18;
+var TERM_FONT = FONT.body;
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
     var screen = env.termGetLines(tabId);

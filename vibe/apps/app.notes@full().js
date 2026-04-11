@@ -29,14 +29,14 @@ module.exports = {
 
     if (handleBack(env)) return
 
-    ctx.clear('#ffffff')
+    ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
-    var y = drawHeader(ctx, env, 'NOTES')
-    y += GAP
+    var ly = layoutY(drawHeader(ctx, env, 'NOTES'))
+    ly.gap()
 
     // Search/create field
-    var fieldH = 36
+    var fieldH = 48
     if (env.input.key === 'Backspace') {
       s.query = s.query.slice(0, -1)
       s.listScroll = 0
@@ -48,7 +48,6 @@ module.exports = {
         var id = s.nextId++
         var note = { id: id, title: s.query, modified: Date.now() }
         s.notes.push(note)
-        // Create file with title as first line
         env.fs.write('notes/' + id + '.txt', s.query + '\n')
         s.query = ''
         s.activeId = id
@@ -63,10 +62,11 @@ module.exports = {
       s.listScroll = 0
     }
 
-    drawTextField(ctx, env, s.query, PAD, y, W - PAD * 2, fieldH, 'search', {
+    var fy = ly.reserve(fieldH)
+    drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'search', {
       focused: true, placeholder: 'Search or create...'
     })
-    y += fieldH + GAP * 2
+    ly.gap(GAP * 2)
 
     // Filter and sort
     var filtered = this._filter(s.notes, s.query)
@@ -74,45 +74,39 @@ module.exports = {
 
     // Draw note list
     var itemH = 52
-    var maxVisible = Math.floor((H - y) / itemH)
+    var maxVisible = Math.floor((H - ly.y) / itemH)
     var scroll = Math.min(s.listScroll, Math.max(0, filtered.length - maxVisible))
     s.listScroll = scroll
 
-    ctx.clip(0, y, W, H - y)
+    ctx.clip(0, ly.y, W, H - ly.y)
 
     if (filtered.length === 0 && s.query.length > 0) {
       ctx.setFont(FONT.body)
-      ctx.setColor('#888888')
-      centerText(ctx, 'Enter to create "' + s.query + '"', y + 20, W)
-      ctx.setColor('#000000')
+      centerText(ctx, 'Enter to create "' + s.query + '"', ly.y + PAD, W)
     }
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
     for (var i = scroll; i < filtered.length && i < scroll + maxVisible + 1; i++) {
       var note = filtered[i]
-      var iy = y + (i - scroll) * itemH
+      var iy = ly.y + (i - scroll) * itemH
       var isPressed = pressing(env, 0, iy, W, itemH)
 
       if (isPressed) {
         ctx.fillRect(0, iy, W, itemH)
-        ctx.setColor('#ffffff')
+        ctx.setColor('#FFFFFF')
       }
 
-      // Title
       ctx.setFont(FONT.body)
-      ctx.fillText(note.title || 'Untitled', PAD, iy + 6)
+      ctx.fillText(note.title || 'Untitled', PAD, iy + GAP)
 
-      // Date
       ctx.setFont(FONT.label)
       var d = new Date(note.modified)
-      rightText(ctx, months[d.getMonth()] + ' ' + d.getDate(), iy + 8, W)
+      rightText(ctx, months[d.getMonth()] + ' ' + d.getDate(), iy + GAP, W)
 
       if (isPressed) ctx.setColor('#000000')
 
-      // Separator
-      ctx.fillRect(PAD, iy + itemH - 1, W - PAD * 2, 1)
+      ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
 
-      // Tap to open
       if (tapped(env, 0, iy, W, itemH)) {
         s.activeId = note.id
         ctx.unclip()
@@ -130,9 +124,7 @@ module.exports = {
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
 
-    // Back to list
-    if (env.input.key === 'Escape' || tapped(env, 0, 0, 120, 48)) {
-      // Re-read title from file
+    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
       var content = env.fs.read('notes/' + note.id + '.txt')
       if (content) {
         var lines = content.split('\n')
@@ -146,8 +138,7 @@ module.exports = {
       return
     }
 
-    // Delete
-    if (tapped(env, W - PAD - 50, PAD - 4, 50, 28)) {
+    if (env.input.hit === 'del_note') {
       for (var i = 0; i < s.notes.length; i++) {
         if (s.notes[i].id === s.activeId) { s.notes.splice(i, 1); break }
       }
@@ -156,40 +147,20 @@ module.exports = {
       return
     }
 
-    ctx.clear('#ffffff')
+    ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
-    // Header
-    var y = PAD
-    ctx.setFont(FONT.back)
-    var backIsPressed = pressing(env, 0, 0, 120, 48)
-    if (backIsPressed) {
-      ctx.fillRect(0, 0, 120, 48)
-      ctx.setColor('#ffffff')
-    }
-    drawIcon(ctx, 'back', PAD, y - 2, 16, 20)
-    ctx.fillText('Back', PAD + 18, y)
-    if (backIsPressed) ctx.setColor('#000000')
-
-    // Title centered
-    ctx.setFont(FONT.title)
     var dispTitle = note.title || 'Untitled'
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...'
-    var ttm = ctx.measureText(dispTitle)
-    ctx.fillText(dispTitle, Math.floor((W - ttm.width) / 2), y)
+    var ly = layoutY(drawHeader(ctx, env, dispTitle))
 
-    // DEL button
-    ctx.setFont(FONT.label)
-    drawButton(ctx, env, 'DEL', W - PAD - 50, y - 4, 50, 28)
+    // DEL button in top-right
+    ctx.setFont(FONT.small)
+    drawButton(ctx, env, 'DEL', W - PAD - 60, PAD - GAP, 60, 48, 'del_note')
 
-    y += ttm.height + GAP
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE)
-    y += RULE + GAP
-
-    // Render the editor instance — fills remaining space
     env.render('view.notes.editor@full()', {
       params: { noteId: s.activeId },
-      x: 0, y: y, w: W, h: H - y
+      x: 0, y: ly.y, w: W, h: H - ly.y
     })
   },
 

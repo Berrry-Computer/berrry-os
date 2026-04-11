@@ -40,7 +40,7 @@ module.exports = {
     // Layout constants
     var nameW = 200;
     var boxSize = 32;
-    var boxGap = 6;
+    var boxGap = GAP;
     var colStart = nameW + PAD;
     var rowH = boxSize + GAP * 2;
     var streakW = 50;

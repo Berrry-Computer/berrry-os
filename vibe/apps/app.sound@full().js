@@ -130,7 +130,7 @@ module.exports = {
       if (env.input.hit === 'vol_' + i) s.selected = i;
 
       y += 52;
-      ctx.fillRect(PAD, y - 1, W - PAD * 2, 1);
+      ctx.fillRect(PAD, y - RULE, W - PAD * 2, RULE);
     }
 
     y += GAP * 3;
@@ -159,7 +159,7 @@ module.exports = {
     // Instructions
     ctx.setFont(FONT.small);
     centerText(ctx, 'Up/Down: select stream', y, W);
-    y += FONT.small + 4;
+    y += FONT.small + GAP;
     centerText(ctx, 'Left/Right: adjust volume', y, W);
   },
 

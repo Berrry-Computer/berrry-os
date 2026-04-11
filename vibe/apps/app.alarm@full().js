@@ -169,7 +169,7 @@ module.exports = {
 
     // Add button
     var addBtnW = W - PAD * 2;
-    var addBtnH = 46;
+    var addBtnH = 48;
     ctx.setFont(FONT.section);
     drawButton(ctx, env, '+ NEW ALARM', PAD, y, addBtnW, addBtnH, 'add_alarm', {});
     y += addBtnH + GAP * 2;
@@ -199,7 +199,7 @@ module.exports = {
 
         // Toggle button (ON/OFF)
         var togW = 60;
-        var togH = 44;
+        var togH = 48;
         var togX = W - PAD - togW - 70;
         var togY = iy + Math.floor((rowH - togH) / 2);
         ctx.setFont(FONT.small);
@@ -218,14 +218,14 @@ module.exports = {
 
         // Delete button
         var delW = 50;
-        var delH = 44;
+        var delH = 48;
         var delX = W - PAD - delW;
         var delY = iy + Math.floor((rowH - delH) / 2);
         ctx.setFont(FONT.small);
         drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'delete_' + j, {});
 
         // Row separator
-        ctx.fillRect(ix, iy + rowH - 1, W - PAD * 2, 1);
+        ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
       }
     });
   },

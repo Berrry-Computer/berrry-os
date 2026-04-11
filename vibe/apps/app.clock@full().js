@@ -117,8 +117,8 @@ function renderClock(ctx, env, y) {
     centerText(ctx, 'ADD TIME ZONE', y, W);
     var hm = ctx.measureText('ADD TIME ZONE');
     y += hm.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
     // Filter out already-added zones
     var available = [];
@@ -145,7 +145,7 @@ function renderClock(ctx, env, y) {
         ctx.fillText(z.city, ix, iy + Math.floor((rowH - 18) / 2));
         rightText(ctx, formatOffset(z.offset), iy + Math.floor((rowH - 18) / 2), W);
         env.hitZone(ix, iy, W - PAD * 2, rowH, 'addzone_' + idx);
-        ctx.fillRect(ix, iy + rowH - 1, W - PAD * 2, 1);
+        ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
       }
     });
 
@@ -205,7 +205,7 @@ function renderClock(ctx, env, y) {
 
       // Delete
       env.hitZone(ix, iy, W - PAD * 2, rowH2, 'delzone_' + idx);
-      ctx.fillRect(ix, iy + rowH2 - 1, W - PAD * 2, 1);
+      ctx.fillRect(ix, iy + rowH2 - RULE, W - PAD * 2, RULE);
     }
   });
 
@@ -376,12 +376,12 @@ function renderAlarm(ctx, env, y) {
       env.hitZone(togX, togY, togW, togH, 'atoggle_' + j);
 
       // Delete
-      var delW = 44, delH = 36;
+      var delW = 48, delH = 48;
       var delX = W - PAD - delW;
       var delY = iy + Math.floor((rowH - delH) / 2);
       drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'adel_' + j, {});
 
-      ctx.fillRect(ix, iy + rowH - 1, W - PAD * 2, 1);
+      ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
     }
   });
 }

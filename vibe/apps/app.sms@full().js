@@ -222,7 +222,7 @@ function renderThreadList(ctx, env, s, W, H) {
     ctx.setFont(FONT.body);
     centerText(ctx, 'No messages', y + 40, W);
   } else {
-    var rowH = 64;
+    var rowH = 72;
     var listH = H - y - 60;
     scrollList(ctx, env, {
       items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
@@ -244,7 +244,7 @@ function renderThreadList(ctx, env, s, W, H) {
         ctx.fillText(truncateText(ctx, t.lastBody, iw - 24), ix + 24, iy + GAP + FONT.body + 6);
 
         if (pressed) ctx.setColor('#000000');
-        ctx.fillRect(ix + 24, iy + rowH - 1, iw - 24, 1);
+        ctx.fillRect(ix + 24, iy + rowH - RULE, iw - 24, RULE);
         env.hitZone(ix, iy, iw, rowH, hitId);
 
         if (env.input.hit === hitId) {
@@ -265,7 +265,7 @@ function renderThreadList(ctx, env, s, W, H) {
 }
 
 function renderConversation(ctx, env, s, W, H) {
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+  if (handleBack(env)) {
     s.mode = 'threads';
     _conversation = null;
     loadThreads(env);
@@ -286,8 +286,8 @@ function renderConversation(ctx, env, s, W, H) {
   }
 
   // Input area at bottom
-  var inputH = 44;
-  var sendBtnW = 60;
+  var inputH = 48;
+  var sendBtnW = 72;
   var inputY = H - inputH - PAD;
 
   // Message list
@@ -353,7 +353,7 @@ function renderConversation(ctx, env, s, W, H) {
 }
 
 function renderNewMessage(ctx, env, s, W, H) {
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+  if (handleBack(env)) {
     s.mode = 'threads'; return;
   }
 
@@ -376,9 +376,9 @@ function renderNewMessage(ctx, env, s, W, H) {
     else if (env.input.key === 'Enter') s.composeFocus = 'message';
     else if (env.input.text) s.composeNumber += env.input.text;
   }
-  drawTextField(ctx, env, s.composeNumber, PAD, y, W - PAD * 2, 40, 'to_field', { focused: s.composeFocus === 'number', placeholder: 'Phone number' });
+  drawTextField(ctx, env, s.composeNumber, PAD, y, W - PAD * 2, 48, 'to_field', { focused: s.composeFocus === 'number', placeholder: 'Phone number' });
   if (env.input.hit === 'to_field') s.composeFocus = 'number';
-  y += 40 + GAP * 2;
+  y += 48 + GAP * 2;
 
   ctx.setFont(FONT.label);
   ctx.fillText('MESSAGE', PAD, y);

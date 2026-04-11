@@ -141,9 +141,9 @@ function renderList(ctx, env, s, W, H, y) {
   }
 
   ctx.setFont(FONT.body);
-  var searchBoxH = 44;
-  var addBtnW = 44;
-  var syncBtnW = 44;
+  var searchBoxH = 48;
+  var addBtnW = 48;
+  var syncBtnW = 48;
   var fieldW = W - PAD * 2 - addBtnW - syncBtnW - GAP * 2;
   drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
 
@@ -221,7 +221,7 @@ function renderList(ctx, env, s, W, H, y) {
       ctx.fillText(c.phone, textX, iy + Math.floor(rowH / 2) + GAP);
 
       if (rowPressed) ctx.setColor('#000000');
-      ctx.fillRect(textX, iy + rowH - 1, W - textX - PAD, 1);
+      ctx.fillRect(textX, iy + rowH - RULE, W - textX - PAD, RULE);
       env.hitZone(0, iy, W, rowH, contactId);
     }
   });

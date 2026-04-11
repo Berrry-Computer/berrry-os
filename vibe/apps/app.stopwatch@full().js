@@ -72,15 +72,15 @@ module.exports = {
     // Laps
     if (s.laps.length > 0) {
       ctx.setColor('#000000');
-      ctx.fillRect(PAD, y, W - PAD * 2, 2);
-      y += 2 + GAP * 2;
+      ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+      y += RULE + GAP * 2;
 
       ctx.setFont(FONT.body);
       var lapsM = ctx.measureText('LAPS');
       ctx.fillText('LAPS', PAD, y);
       y += lapsM.height + GAP;
-      ctx.fillRect(PAD, y, W - PAD * 2, 1);
-      y += 1 + GAP;
+      ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+      y += RULE + GAP;
 
       ctx.setFont(FONT.body);
       var lapTextM = ctx.measureText('Mg');
@@ -105,7 +105,7 @@ module.exports = {
             rightText(ctx, sign + formatMs(Math.abs(delta)), iy + Math.floor(lapRowH / 2) + GAP, W);
           }
 
-          ctx.fillRect(ix, iy + lapRowH - 1, W - PAD * 2, 1);
+          ctx.fillRect(ix, iy + lapRowH - RULE, W - PAD * 2, RULE);
         }
       });
     }

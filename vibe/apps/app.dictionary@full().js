@@ -61,8 +61,8 @@ module.exports = {
       return;
     }
 
-    drawTextField(ctx, env, s.query, PAD, y, w - PAD * 2, 36, 'search', { focused: true, placeholder: 'Type word, press Enter...' });
-    y += 36 + GAP * 2;
+    drawTextField(ctx, env, s.query, PAD, y, w - PAD * 2, 48, 'search', { focused: true, placeholder: 'Type word, press Enter...' });
+    y += 48 + GAP * 2;
 
     if (_fetching) {
       ctx.setFont(FONT.body);
@@ -95,7 +95,7 @@ module.exports = {
           ctx.fillText(word, ix + GAP, iy + GAP + 4);
           if (pressed) ctx.setColor('#000000');
           env.hitZone(ix, iy, iw, rowH, wid);
-          ctx.fillRect(ix, iy + rowH - 1, iw, 1);
+          ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
         }
       });
 
@@ -239,7 +239,7 @@ function wrapText(ctx, text, x, y, maxW, fontSize) {
     var m = ctx.measureText(test);
     if (m.width > maxW && line) {
       ctx.fillText(line, x, y);
-      y += fontSize + 4;
+      y += fontSize + GAP;
       line = words[i];
     } else {
       line = test;

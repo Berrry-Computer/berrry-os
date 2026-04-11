@@ -464,7 +464,7 @@ module.exports = {
       dy += 30;
       centerText(ctx, 'Score: ' + s.score, dy, W);
       dy += 60;
-      drawButton(ctx, env, 'New Game', W/2 - 80, dy, 160, 44, 'newgame_btn', {filled: true});
+      drawButton(ctx, env, 'New Game', W/2 - 80, dy, 160, 48, 'newgame_btn', {filled: true});
       if (env.input.hit === 'newgame_btn') {
         // Reset
         s.hp = 20; s.maxHp = 20; s.atk = 4; s.def = 1;
