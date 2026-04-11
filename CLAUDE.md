@@ -90,6 +90,7 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 - `ctx.drawLine(x1, y1, x2, y2)` — line
 - `ctx.fillCircle(cx, cy, r)` — filled circle
 - `ctx.drawCircle(cx, cy, r)` — circle outline
+- `ctx.fillPolygon([x1,y1, x2,y2, ...])` — filled polygon (scanline fill, convex or concave). Flat array of coordinate pairs, minimum 3 points. Use for diagonal shapes, rotated rects, arrows, custom silhouettes.
 
 **Text:**
 - `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font

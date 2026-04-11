@@ -2579,6 +2579,26 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         memset(wd, 0, sizeof(WidgetData));
     }
 
+    /* If this is an .icon.js file, clear its icon cache entry and re-render */
+    char* icon_suffix = strstr(spec, ".icon");
+    if (icon_suffix) {
+        char base_spec[256];
+        int base_len = (int)(icon_suffix - spec);
+        strncpy(base_spec, spec, base_len);
+        base_spec[base_len] = '\0';
+        for (int i = 0; i < bridge->icon_count; i++) {
+            if (strcmp(bridge->icons[i].spec, base_spec) == 0) {
+                if (bridge->icons[i].func)
+                    JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+                bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
+                bridge->icon_count--;
+                break;
+            }
+        }
+        LOGI("Icon cache cleared for: %s", base_spec);
+        return 0;
+    }
+
     if (!found) {
         LOGI("Reload: widget %s not loaded, skipping", filename);
         return 0;
