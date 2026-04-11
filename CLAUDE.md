@@ -79,18 +79,20 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 ## Drawing Context (`ctx`) API
 
-**Color & alpha:**
+**Color, alpha & stroke:**
 - `ctx.clear(hexColor)` — fill widget area with color
 - `ctx.setColor('#RRGGBB')` — set draw color
 - `ctx.setAlpha(0.0–1.0)` — set opacity
+- `ctx.setLineWidth(w)` — set stroke width for `drawLine`, `strokeRect`, `drawCircle` (default 1, reset per widget render)
 
 **Shapes:**
 - `ctx.fillRect(x, y, w, h)` — filled rectangle
-- `ctx.strokeRect(x, y, w, h)` — 1px outline rectangle
-- `ctx.drawLine(x1, y1, x2, y2)` — line
+- `ctx.fillRoundRect(x, y, w, h, r)` — filled rectangle with rounded corners (radius `r`)
+- `ctx.strokeRect(x, y, w, h)` — outline rectangle (uses lineWidth)
+- `ctx.drawLine(x1, y1, x2, y2)` — line (uses lineWidth; thick lines rendered as filled polygon)
 - `ctx.fillCircle(cx, cy, r)` — filled circle
-- `ctx.drawCircle(cx, cy, r)` — circle outline
-- `ctx.fillPolygon([x1,y1, x2,y2, ...])` — filled polygon (scanline fill, convex or concave). Flat array of coordinate pairs, minimum 3 points. Use for diagonal shapes, rotated rects, arrows, custom silhouettes.
+- `ctx.drawCircle(cx, cy, r)` — circle outline (uses lineWidth)
+- `ctx.fillPolygon([x1,y1, x2,y2, ...])` — filled polygon (scanline fill). Flat array of coordinate pairs, minimum 3 points. Use for diagonal shapes, rotated rects, arrows, custom silhouettes.
 
 **Text:**
 - `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font

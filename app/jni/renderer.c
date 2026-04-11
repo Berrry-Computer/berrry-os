@@ -142,6 +142,51 @@ void fb_fill_polygon(FrameBuffer* fb, const int* pts, int npts, uint32_t color) 
     fb->dirty = 1;
 }
 
+void fb_draw_line_thick(FrameBuffer* fb, int x1, int y1, int x2, int y2, int w, uint32_t color) {
+    if (w <= 1) { fb_draw_line(fb, x1, y1, x2, y2, color); return; }
+    float dx = (float)(x2 - x1), dy = (float)(y2 - y1);
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) { fb_fill_circle(fb, x1, y1, w / 2, color); return; }
+    float nx = -dy / len * w * 0.5f, ny = dx / len * w * 0.5f;
+    int pts[8] = {
+        (int)(x1 + nx), (int)(y1 + ny), (int)(x2 + nx), (int)(y2 + ny),
+        (int)(x2 - nx), (int)(y2 - ny), (int)(x1 - nx), (int)(y1 - ny)
+    };
+    fb_fill_polygon(fb, pts, 4, color);
+}
+
+void fb_stroke_rect_thick(FrameBuffer* fb, int x, int y, int w, int h, int lw, uint32_t color) {
+    fb_fill_rect(fb, x, y, w, lw, color);           // top
+    fb_fill_rect(fb, x, y + h - lw, w, lw, color);  // bottom
+    fb_fill_rect(fb, x, y, lw, h, color);            // left
+    fb_fill_rect(fb, x + w - lw, y, lw, h, color);  // right
+    fb->dirty = 1;
+}
+
+void fb_draw_circle_thick(FrameBuffer* fb, int cx, int cy, int r, int lw, uint32_t color) {
+    for (int i = 0; i < lw; i++)
+        fb_draw_circle(fb, cx, cy, r - i, color);
+    fb->dirty = 1;
+}
+
+void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint32_t color) {
+    if (r <= 0) { fb_fill_rect(fb, x, y, w, h, color); return; }
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    fb_fill_rect(fb, x + r, y, w - 2 * r, h, color);       // center column
+    fb_fill_rect(fb, x, y + r, r, h - 2 * r, color);       // left strip
+    fb_fill_rect(fb, x + w - r, y + r, r, h - 2 * r, color); // right strip
+    // Quarter circles at corners
+    for (int dy = -r; dy <= 0; dy++) {
+        int dx = (int)sqrt((double)(r * r - dy * dy));
+        fb_fill_rect(fb, x + r - dx, y + r + dy, dx, 1, color);             // top-left
+        fb_fill_rect(fb, x + w - r, y + r + dy, dx, 1, color);              // top-right
+        fb_fill_rect(fb, x + r - dx, y + h - r - 1 - dy, dx, 1, color);    // bottom-left
+        fb_fill_rect(fb, x + w - r, y + h - r - 1 - dy, dx, 1, color);     // bottom-right
+    }
+    fb->dirty = 1;
+}
+
 static int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;

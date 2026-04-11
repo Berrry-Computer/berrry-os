@@ -77,6 +77,7 @@ struct JSCBridge {
     /* drawing state */
     uint32_t current_color;
     float current_alpha;
+    int line_width;
     int draw_offset_x;
     int draw_offset_y;
 
@@ -467,7 +468,10 @@ static JSValueRef js_ctx_strokeRect(JSContextRef ctx, JSObjectRef function, JSOb
     int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
     int w = (int)JSValueToNumber(ctx, args[2], NULL);
     int h = (int)JSValueToNumber(ctx, args[3], NULL);
-    fb_stroke_rect(b->fb, x, y, w, h, b->current_color);
+    if (b->line_width > 1)
+        fb_stroke_rect_thick(b->fb, x, y, w, h, b->line_width, b->current_color);
+    else
+        fb_stroke_rect(b->fb, x, y, w, h, b->current_color);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -479,7 +483,10 @@ static JSValueRef js_ctx_drawLine(JSContextRef ctx, JSObjectRef function, JSObje
     int y1 = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
     int x2 = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_x;
     int y2 = (int)JSValueToNumber(ctx, args[3], NULL) + b->draw_offset_y;
-    fb_draw_line(b->fb, x1, y1, x2, y2, b->current_color);
+    if (b->line_width > 1)
+        fb_draw_line_thick(b->fb, x1, y1, x2, y2, b->line_width, b->current_color);
+    else
+        fb_draw_line(b->fb, x1, y1, x2, y2, b->current_color);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -490,7 +497,10 @@ static JSValueRef js_ctx_drawCircle(JSContextRef ctx, JSObjectRef function, JSOb
     int cx_ = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
     int cy_ = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
     int r = (int)JSValueToNumber(ctx, args[2], NULL);
-    fb_draw_circle(b->fb, cx_, cy_, r, b->current_color);
+    if (b->line_width > 1)
+        fb_draw_circle_thick(b->fb, cx_, cy_, r, b->line_width, b->current_color);
+    else
+        fb_draw_circle(b->fb, cx_, cy_, r, b->current_color);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -524,6 +534,28 @@ static JSValueRef js_ctx_fillPolygon(JSContextRef ctx, JSObjectRef function, JSO
     }
     fb_fill_polygon(b->fb, pts, npts, b->current_color);
     free(pts);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_setLineWidth(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    int w = (int)JSValueToNumber(ctx, args[0], NULL);
+    b->line_width = w < 1 ? 1 : w;
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_ctx_fillRoundRect(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 5) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[2], NULL);
+    int h = (int)JSValueToNumber(ctx, args[3], NULL);
+    int r = (int)JSValueToNumber(ctx, args[4], NULL);
+    fb_fill_round_rect(b->fb, x, y, w, h, r, b->current_color);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1790,6 +1822,8 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     register_func(ctx, obj, "drawCircle", js_ctx_drawCircle);
     register_func(ctx, obj, "fillCircle", js_ctx_fillCircle);
     register_func(ctx, obj, "fillPolygon", js_ctx_fillPolygon);
+    register_func(ctx, obj, "fillRoundRect", js_ctx_fillRoundRect);
+    register_func(ctx, obj, "setLineWidth", js_ctx_setLineWidth);
     register_func(ctx, obj, "setFont", js_ctx_setFont);
     register_func(ctx, obj, "fillText", js_ctx_fillText);
     register_func(ctx, obj, "measureText", js_ctx_measureText);
@@ -2267,6 +2301,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->input_mgr = input_mgr;
     bridge->current_color = 0xFFFFFFFF;
     bridge->current_alpha = 1.0f;
+    bridge->line_width = 1;
     bridge->active_widget = -1;
 
     bridge->ctx = JSGlobalContextCreate(NULL);
@@ -2335,6 +2370,7 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     bridge->active_widget = idx;
     bridge->draw_offset_x = wd->rect_x;
     bridge->draw_offset_y = wd->rect_y;
+    bridge->line_width = 1;
 
     /* Build env for this widget */
     JSObjectRef env = build_env_object(bridge, wd);
