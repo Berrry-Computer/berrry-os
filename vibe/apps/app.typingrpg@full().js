@@ -366,110 +366,116 @@ function renderTitle(ctx, env) {
 function renderCombat(ctx, env) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
+  var W = env.w;
   var now = Date.now();
+  var ly = layoutY(PAD);
 
   // ── Header area ──
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  var waveText = 'Wave ' + env.state.wave;
-  ctx.fillText(waveText, PAD, PAD + FONT.small);
+  var ry = ly.reserve(FONT.small);
+  ctx.fillText('Wave ' + env.state.wave, PAD, ry);
   var remaining = _waveEnemies.length + (_enemy ? 1 : 0);
-  var remText = 'Enemies: ' + remaining;
-  var rm = ctx.measureText(remText);
-  ctx.fillText(remText, env.w - PAD - rm.width, PAD + FONT.small);
-
-  ctx.fillRect(0, PAD + FONT.small + GAP, env.w, RULE);
-
-  var topY = PAD + FONT.small + GAP + RULE + GAP;
+  rightText(ctx, 'Enemies: ' + remaining, ry, W);
+  ly.gap();
+  ly.rule(ctx, W);
 
   if (!_enemy) {
-    // shouldn't happen normally
     ctx.setFont(FONT.body);
-    ctx.fillText('Preparing...', PAD, topY + 40);
+    ctx.fillText('Preparing...', PAD, ly.y + 40);
     return;
   }
 
   // ── Enemy art ──
-  var artY = topY + 10;
+  ly.gap(10);
+  var artH = _enemy.art.length * (FONT.small + 4);
+  var artY = ly.reserve(artH);
   drawEnemyArt(ctx, _enemy, cx, artY);
-  var artH = _enemy.art.length * (FONT.small + 4) + 16;
+  ly.gap();
 
-  // ── Enemy name + HP bar ──
-  var nameY = artY + artH;
+  // ── Enemy name ──
   ctx.setFont(FONT.body);
-  var nm = ctx.measureText(_enemy.name);
-  ctx.fillText(_enemy.name, cx - nm.width / 2, nameY);
+  ly.text(ctx, _enemy.name, {center: W});
+  ly.gap();
 
-  var barY = nameY + GAP + 4;
-  drawHpBar(ctx, cx - 100, barY, 200, 14, _enemy.hp, _enemy.maxHp);
+  // ── HP bar with text below ──
+  var barH = 14;
+  var barY = ly.reserve(barH);
+  drawHpBar(ctx, cx - 100, barY, 200, barH, _enemy.hp, _enemy.maxHp);
+  ly.gap(2);
   ctx.setFont(FONT.small);
-  var hpStr = _enemy.hp + '/' + _enemy.maxHp;
-  var hpm = ctx.measureText(hpStr);
-  ctx.fillText(hpStr, cx - hpm.width / 2, barY + 12);
+  ly.text(ctx, _enemy.hp + '/' + _enemy.maxHp, {center: W});
+  ly.gap();
 
-  // ── Enemy attack timer bar ──
-  var timerY = barY + 20;
+  // ── Enemy attack timer ──
   var elapsed = now - _lastAttackMs;
   var timerFrac = Math.min(1, elapsed / ATTACK_INTERVAL);
   var timerW = 160;
+  var timerH = 6;
+  var timerY = ly.reserve(timerH);
   ctx.setColor('#000000');
-  ctx.strokeRect(cx - timerW / 2, timerY, timerW, 6);
-  // Danger zone (>75% to attack): solid fill; otherwise stippled
+  ctx.strokeRect(cx - timerW / 2, timerY, timerW, timerH);
   if (timerFrac > 0.75) {
-    ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), 6);
+    ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), timerH);
   } else {
-    fillStipple(ctx, cx - timerW / 2, timerY, Math.round(timerW * timerFrac), 6);
+    fillStipple(ctx, cx - timerW / 2, timerY, Math.round(timerW * timerFrac), timerH);
   }
+  ly.gap(2);
   ctx.setFont(FONT.small);
   var atkIn = Math.max(0, Math.ceil((ATTACK_INTERVAL - elapsed) / 1000));
-  var atm = ctx.measureText('ATK ' + atkIn + 's');
-  ctx.fillText('ATK ' + atkIn + 's', cx - atm.width / 2, timerY + 5);
+  ly.text(ctx, 'ATK ' + atkIn + 's', {center: W});
+  ly.gap();
 
-  ctx.fillRect(0, timerY + 12, env.w, RULE);
+  // ── Separator ──
+  ly.rule(ctx, W);
 
-  // ── Word display ──
-  var wordY = timerY + 12 + RULE + 50;
+  // ── Word display (centered in remaining space above stats) ──
+  var statsHeight = 110; // reserved for bottom stats
+  var wordAreaTop = ly.y;
+  var wordAreaBot = env.h - statsHeight;
+  var wordY = wordAreaTop + Math.floor((wordAreaBot - wordAreaTop) / 2);
   drawWordDisplay(ctx, env, _word, _typed, cx, wordY);
 
   // ── Result message ──
   if (_resultMsg && now < _resultMs) {
     ctx.setFont(FONT.body);
     ctx.setColor('#000000');
-    var rmsg = ctx.measureText(_resultMsg);
-    ctx.fillText(_resultMsg, cx - rmsg.width / 2, wordY + 50);
+    centerText(ctx, _resultMsg, wordY + 50, W);
   }
 
-  // ── Separator ──
+  // ── Bottom stats ──
+  var sly = layoutY(env.h - statsHeight);
   ctx.setColor('#000000');
-  ctx.fillRect(0, env.h - 140, env.w, RULE);
-
-  // ── Player stats ──
-  var statsY = env.h - 134;
-  var col1 = PAD;
-  var col2 = env.w / 2;
+  sly.rule(ctx, W);
+  sly.gap(2);
 
   ctx.setFont(FONT.small);
-  ctx.setColor('#000000');
+  var barRow = layoutX(PAD, W - PAD * 2).split([30, -1, 60]);
+  var statCols = layoutX(PAD, W - PAD * 2).cols(3);
 
   // HP bar
-  ctx.fillText('HP', col1, statsY + FONT.small);
-  drawHpBar(ctx, col1 + 30, statsY + 2, 180, 14, env.state.hp, env.state.maxHp);
-  var pHpStr = env.state.hp + '/' + env.state.maxHp;
-  var phm = ctx.measureText(pHpStr);
-  ctx.fillText(pHpStr, col1 + 30 + 92 - phm.width / 2, statsY + 13);
+  var hpY = sly.reserve(FONT.small);
+  ctx.fillText('HP', barRow[0].x, hpY);
+  drawHpBar(ctx, barRow[1].x, hpY + 2, barRow[1].w, 12, env.state.hp, env.state.maxHp);
+  ctx.fillText(env.state.hp + '/' + env.state.maxHp, barRow[2].x, hpY);
+  sly.gap(4);
 
   // XP bar
   var xpNeeded = xpForLevel(env.state.level);
-  ctx.fillText('XP', col1, statsY + FONT.small + 22);
-  drawHpBar(ctx, col1 + 30, statsY + 24, 180, 8, env.state.xp, xpNeeded);
+  var xpY = sly.reserve(FONT.small);
+  ctx.fillText('XP', barRow[0].x, xpY);
+  drawHpBar(ctx, barRow[1].x, xpY + 2, barRow[1].w, 8, env.state.xp, xpNeeded);
+  sly.gap();
 
-  ctx.fillText('Lv ' + env.state.level, col2, statsY + FONT.small);
-  ctx.fillText('ATK ' + env.state.atk, col2, statsY + FONT.small + 22);
-  ctx.fillText('Gold ' + env.state.gold, col2 + 90, statsY + FONT.small);
+  // Stat row
+  var stY = sly.reserve(FONT.small);
+  ctx.fillText('Lv ' + env.state.level, statCols[0].x, stY);
+  ctx.fillText('ATK ' + env.state.atk, statCols[1].x, stY);
+  ctx.fillText('Gold ' + env.state.gold, statCols[2].x, stY);
+  sly.gap(4);
 
-  var wpm = calcWpm();
-  var acc = calcAccuracy();
-  ctx.fillText('WPM:' + wpm + ' Acc:' + acc + '%', col1, statsY + FONT.small + 44);
+  // WPM row
+  ctx.fillText('WPM:' + calcWpm() + ' Acc:' + calcAccuracy() + '%', PAD, sly.y);
 }
 
 function renderShop(ctx, env) {
@@ -649,7 +655,7 @@ module.exports = {
         var dmg = _enemy.atk;
         env.state.hp -= dmg;
         showResult('Enemy hits for ' + dmg + '!', 1500);
-        env.vibrate(100);
+        env.vibrate && env.vibrate(100);
         if (env.state.hp <= 0) {
           env.state.hp = 0;
           // Update high score
@@ -685,7 +691,7 @@ module.exports = {
                 var elapsed2 = now - _wordStartMs;
                 var dmgDealt = calcDamage(env.state.atk, elapsed2);
                 _enemy.hp -= dmgDealt;
-                env.vibrate(30);
+                env.vibrate && env.vibrate(30);
                 if (_enemy.hp <= 0) {
                   // Enemy defeated
                   _enemy.hp = 0;
@@ -708,7 +714,7 @@ module.exports = {
               }
             } else {
               // Wrong key
-              env.vibrate(60);
+              env.vibrate && env.vibrate(60);
               showResult('X', 500);
             }
           }

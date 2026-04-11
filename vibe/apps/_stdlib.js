@@ -312,6 +312,161 @@ function clampScroll(scrollY, itemCount, visible) {
   return scrollY;
 }
 
+// ── layoutY: vertical layout cursor ──
+// Tracks y position top-to-bottom. Nest by creating more cursors at the same y.
+//   var ly = layoutY(startY);
+//   ly.text(ctx, 'Hello', {center: w});  // draw + advance by measured height
+//   ly.gap();                             // advance by GAP
+//   ly.rule(ctx, w);                      // draw rule + advance by RULE + GAP
+//   var ry = ly.reserve(80);              // get y, advance by 80 (draw there yourself)
+//   ly.y = env.h - 60;                   // jump to bottom-anchored section
+// Nesting for multi-column variable heights:
+//   var left = layoutY(ly.y), right = layoutY(ly.y);
+//   /* draw into each independently */
+//   ly.y = Math.max(left.y, right.y);
+function layoutY(startY) {
+  var _y = startY;
+  return {
+    get y() { return _y; },
+    set y(v) { _y = v; },
+    advance: function(h) { _y += h; return _y; },
+    gap: function(n) { _y += (n != null ? n : GAP); return _y; },
+    rule: function(ctx, w, x) {
+      x = x || 0;
+      ctx.fillRect(x, _y, w, RULE);
+      _y += RULE + GAP;
+      return _y;
+    },
+    text: function(ctx, str, opts) {
+      opts = opts || {};
+      var m = ctx.measureText(str);
+      var tx = opts.x || 0;
+      if (opts.center) tx = Math.floor((opts.center - m.width) / 2) + (opts.x || 0);
+      else if (opts.right) tx = opts.right - m.width;
+      ctx.fillText(str, tx, _y);
+      _y += m.height + (opts.gap != null ? opts.gap : 0);
+      return m;
+    },
+    reserve: function(h) { var prev = _y; _y += h; return prev; }
+  };
+}
+
+// ── layoutX: column geometry (stateless) ──
+// Returns arrays of {x, w} spans for grid and split layouts.
+//   var lx = layoutX(PAD, env.w - PAD * 2);
+//   var c = lx.cols(3);           // 3 equal columns
+//   var c = lx.cols(3, GAP);      // 3 equal columns with GAP between
+//   var c = lx.split([40, -1, 60]);        // fixed 40, stretch, fixed 60
+//   var c = lx.split([0.3, 0.7]);          // 30% / 70%
+//   var c = lx.split([40, -1, 60], GAP);   // with gaps between
+function layoutX(startX, totalW) {
+  return {
+    x: startX,
+    w: totalW,
+    cols: function(n, gap) {
+      gap = gap || 0;
+      var cellW = Math.floor((totalW - gap * (n - 1)) / n);
+      var result = [];
+      for (var i = 0; i < n; i++) {
+        result.push({ x: startX + i * (cellW + gap), w: cellW });
+      }
+      return result;
+    },
+    split: function(sizes, gap) {
+      gap = gap || 0;
+      var totalGap = gap * (sizes.length - 1);
+      var available = totalW - totalGap;
+      // Sum fixed and fractional, find flex slots (-1)
+      var fixedSum = 0;
+      var fracSum = 0;
+      var flexCount = 0;
+      for (var i = 0; i < sizes.length; i++) {
+        if (sizes[i] === -1) flexCount++;
+        else if (sizes[i] > 0 && sizes[i] < 1) fracSum += sizes[i];
+        else fixedSum += sizes[i];
+      }
+      // Resolve fractional to pixels first
+      var resolved = [];
+      var fracAvailable = available - fixedSum;
+      for (var i = 0; i < sizes.length; i++) {
+        if (sizes[i] === -1) resolved.push(-1);
+        else if (sizes[i] > 0 && sizes[i] < 1) resolved.push(Math.floor(sizes[i] * fracAvailable / (fracSum || 1)));
+        else resolved.push(sizes[i]);
+      }
+      // Compute remaining for flex slots
+      var usedByResolved = 0;
+      for (var i = 0; i < resolved.length; i++) {
+        if (resolved[i] !== -1) usedByResolved += resolved[i];
+      }
+      var flexW = flexCount > 0 ? Math.floor((available - usedByResolved) / flexCount) : 0;
+      // Build result
+      var result = [];
+      var cx = startX;
+      for (var i = 0; i < resolved.length; i++) {
+        var w = resolved[i] === -1 ? flexW : resolved[i];
+        result.push({ x: cx, w: w });
+        cx += w + gap;
+      }
+      return result;
+    }
+  };
+}
+
+// ── flowRow: wrapping tag/chip layout ──
+// Lays out variable-width items left-to-right, wrapping to new rows.
+// opts: { items, x, y, w, rowH, gap, render(item, i, x, y, w, h) }
+// If render is omitted, items are drawn as buttons (strings → drawButton).
+// Returns total height consumed.
+function flowRow(ctx, env, opts) {
+  var items = opts.items;
+  var ox = opts.x || 0;
+  var oy = opts.y || 0;
+  var areaW = opts.w;
+  var rowH = opts.rowH || 36;
+  var gap = opts.gap != null ? opts.gap : GAP;
+  var renderFn = opts.render;
+
+  var cx = ox;
+  var cy = oy;
+  var maxY = cy + rowH;
+
+  for (var i = 0; i < items.length; i++) {
+    var itemW;
+    if (renderFn) {
+      // Measure pass: render function must accept a null ctx for measuring,
+      // or we estimate. For simplicity, require items to have a .w property
+      // or be strings we can measure.
+      if (typeof items[i] === 'string') {
+        itemW = ctx.measureText(items[i]).width + PAD;
+      } else if (items[i] && items[i].w) {
+        itemW = items[i].w;
+      } else {
+        itemW = rowH; // fallback square
+      }
+    } else {
+      itemW = ctx.measureText(items[i]).width + PAD;
+    }
+
+    // Wrap if needed
+    if (cx + itemW > ox + areaW && cx > ox) {
+      cx = ox;
+      cy += rowH + gap;
+    }
+
+    if (renderFn) {
+      renderFn(items[i], i, cx, cy, itemW, rowH);
+    } else {
+      // Default: draw as pill button
+      drawButton(ctx, env, items[i], cx, cy, itemW, rowH, 'flow_' + i);
+    }
+
+    cx += itemW + gap;
+    maxY = cy + rowH;
+  }
+
+  return maxY - oy;
+}
+
 // ── scrollList: item-by-item scrollable list ──
 // opts: { items, y, h, rowH, renderItem(i,x,y,w), stateKey, reverse, margin }
 function scrollList(ctx, env, opts) {

@@ -59,6 +59,136 @@ Rules:
 - Multi-column grids: divide `env.w - PAD * 2` evenly. Use `pageList` rather than hand-rolled pagination.
 - Coordinates are widget-local — `(0,0)` is the top-left of the widget's slot, not the screen.
 
+### Layout helpers
+
+Three helpers in `_stdlib.js` handle vertical stacking, column geometry, and wrapping flow layouts. Use them instead of manual y/x arithmetic to avoid overlapping elements.
+
+#### `layoutY(startY)` — vertical cursor
+
+Tracks a y position that advances as you place elements top-to-bottom. The most common helper — use it for every screen that stacks more than 2-3 elements.
+
+```js
+var ly = layoutY(y);          // y typically from drawHeader()
+ly.text(ctx, str, opts)       // draw text, advance by measured height
+                              //   opts: {x, center: w, right: w, gap: extra}
+ly.rule(ctx, w, x)            // draw RULE-thick line, advance by RULE + GAP
+ly.gap(n)                     // advance by n (default GAP)
+ly.reserve(h)                 // return current y, advance by h — draw there yourself
+ly.advance(h)                 // advance without drawing
+ly.y                          // read/write position directly
+```
+
+**Nesting for multi-column variable heights:** create independent cursors at the same y, then rejoin:
+
+```js
+var left = layoutY(ly.y);
+var right = layoutY(ly.y);
+// draw into each column independently...
+ly.y = Math.max(left.y, right.y);  // advance past tallest
+```
+
+#### `layoutX(x, w)` — column geometry
+
+Stateless helper that returns arrays of `{x, w}` spans. No cursor, no state — just geometry.
+
+```js
+var lx = layoutX(PAD, env.w - PAD * 2);
+
+lx.cols(n)                    // n equal-width columns
+lx.cols(n, gap)               // with gap between columns
+
+lx.split([40, -1, 60])       // fixed 40px, stretch, fixed 60px
+lx.split([0.3, 0.7])         // 30% / 70% fractional
+lx.split([40, -1, 60], GAP)  // with gaps between
+```
+
+Common patterns:
+
+```js
+// Label + stretch bar + value (settings row, HP bar)
+var parts = lx.split([30, -1, 60]);
+var ry = ly.reserve(20);
+ctx.fillText('HP', parts[0].x, ry);
+drawHpBar(ctx, parts[1].x, ry, parts[1].w, 14, cur, max);
+ctx.fillText(cur + '/' + max, parts[2].x, ry);
+
+// Equal stat columns
+var cols = lx.cols(3);
+var ry = ly.reserve(FONT.small);
+ctx.fillText('ATK 24', cols[0].x, ry);
+ctx.fillText('DEF 18', cols[1].x, ry);
+ctx.fillText('SPD 15', cols[2].x, ry);
+
+// Button grid
+var btns = lx.cols(4, GAP);
+for (var c = 0; c < 4; c++)
+  drawButton(ctx, env, keys[c], btns[c].x, ry, btns[c].w, 48, ...);
+```
+
+#### `flowRow(ctx, env, opts)` — wrapping tags/chips
+
+Lays out variable-width items left-to-right, wrapping to new rows when they exceed the available width. Returns total height consumed.
+
+```js
+var h = flowRow(ctx, env, {
+  items: ['Fire+3', 'Poison', 'Stun', 'Haste'],  // strings or objects
+  x: PAD, y: ly.y, w: env.w - PAD * 2,
+  rowH: 36,                   // height per row
+  gap: GAP,                   // gap between items (default GAP)
+  render: fn(item, i, x, y, w, h)  // optional custom renderer
+});
+ly.advance(h);
+```
+
+If `render` is omitted, items are drawn as pill buttons via `drawButton`. Items that are strings are measured with `ctx.measureText`; objects should have a `.w` property.
+
+#### Combining helpers
+
+Typical full-screen app using all three:
+
+```js
+function render(ctx, env) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var W = env.w;
+  var y = drawHeader(ctx, env, 'Character');
+  var ly = layoutY(y);
+  var lx = layoutX(PAD, W - PAD * 2);
+
+  // Bars: label + stretch + value
+  var barRow = lx.split([30, -1, 60]);
+  ctx.setFont(FONT.small);
+  var ry = ly.reserve(20);
+  ctx.fillText('HP', barRow[0].x, ry);
+  drawHpBar(ctx, barRow[1].x, ry, barRow[1].w, 14, hp, maxHp);
+  ctx.fillText(hp + '/' + maxHp, barRow[2].x, ry);
+  ly.gap();
+  ly.rule(ctx, W);
+
+  // Stat grid
+  var cols = lx.cols(3);
+  var ry = ly.reserve(FONT.small);
+  ctx.fillText('ATK 24', cols[0].x, ry);
+  ctx.fillText('DEF 18', cols[1].x, ry);
+  ctx.fillText('SPD 15', cols[2].x, ry);
+  ly.gap();
+  ly.rule(ctx, W);
+
+  // Wrapping buff tags
+  var fh = flowRow(ctx, env, {
+    items: buffs, x: PAD, y: ly.y, w: W - PAD * 2, rowH: 32
+  });
+  ly.advance(fh);
+
+  // Bottom-anchored nav
+  ly.y = env.h - 56;
+  ly.rule(ctx, W);
+  var nav = lx.cols(3, GAP);
+  var ry = ly.reserve(44);
+  drawButton(ctx, env, 'Back', nav[0].x, ry, nav[0].w, 40, 'back');
+}
+```
+
 ## Touch targets
 
 - **Minimum tap zone: 72×72.** Buttons, list rows, tab cells, and the back affordance must all clear this. `drawButton` enforces a 48px floor on its `h` parameter, but you should still pass `>= 72` for primary actions.
@@ -90,6 +220,9 @@ Reach for these helpers before drawing primitives. They are the "components" of 
 | `scrollList(ctx, env, opts)` | Scrollable list with swipe + arrow + PageUp/Down handling and clipping. Required: `items`, `y`, `h`, `rowH`, `renderItem(i, x, y, w)`. |
 | `pageList(ctx, env, opts)` | Paginated grid with page indicator. Adds `cols`, `wrap`. |
 | `drawPageIndicator(ctx, env, page, total, x, y, w, h)` | < ○ ● ○ > indicator. Tappable left/right halves, dots up to 6, "N / M" beyond. |
+| `layoutY(startY)` | Vertical layout cursor. Tracks y position as you stack elements. `.text()`, `.rule()`, `.gap()`, `.reserve(h)`, `.advance(h)`, `.y` read/write. Nest by creating more cursors. |
+| `layoutX(x, w)` | Column geometry. `.cols(n, gap)` for equal columns, `.split([sizes], gap)` for fixed/stretch/fractional splits. Returns `[{x, w}, ...]`. |
+| `flowRow(ctx, env, opts)` | Wrapping flow layout for variable-width items (tags, chips). Returns total height consumed. |
 | `centerText(ctx, text, y, w)` / `rightText(ctx, text, y, w)` | Measure-and-place shortcuts. |
 | `truncateText(ctx, text, maxW)` | Binary-search ellipsis truncation. |
 | `initState(env, defaults)` | Bulk default-init for `env.state` keys that are still null. |
