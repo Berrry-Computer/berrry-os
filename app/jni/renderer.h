@@ -21,6 +21,7 @@ void fb_draw_line(FrameBuffer* fb, int x1, int y1, int x2, int y2, uint32_t colo
 void fb_draw_circle(FrameBuffer* fb, int cx, int cy, int r, uint32_t color);
 void fb_fill_circle(FrameBuffer* fb, int cx, int cy, int r, uint32_t color);
 void fb_set_pixel(FrameBuffer* fb, int x, int y, uint32_t color);
+void fb_fill_polygon(FrameBuffer* fb, const int* pts, int npts, uint32_t color);
 uint32_t color_from_hex(const char* hex);
 void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh, int x, int y, uint32_t color, float alpha_scale);
 void fb_clip(FrameBuffer* fb, int x, int y, int w, int h);

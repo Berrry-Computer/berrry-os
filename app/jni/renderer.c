@@ -109,6 +109,39 @@ void fb_fill_circle(FrameBuffer* fb, int cx, int cy, int r, uint32_t color) {
     fb->dirty = 1;
 }
 
+void fb_fill_polygon(FrameBuffer* fb, const int* pts, int npts, uint32_t color) {
+    if (npts < 3) return;
+    int ymin = pts[1], ymax = pts[1];
+    for (int i = 1; i < npts; i++) {
+        int y = pts[i * 2 + 1];
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+    }
+    if (ymin < 0) ymin = 0;
+    if (ymax >= SCREEN_H) ymax = SCREEN_H - 1;
+
+    int* nodes = (int*)malloc(npts * sizeof(int));
+    if (!nodes) return;
+
+    for (int y = ymin; y <= ymax; y++) {
+        int nn = 0;
+        for (int i = 0, j = npts - 1; i < npts; j = i++) {
+            int yi = pts[i * 2 + 1], yj = pts[j * 2 + 1];
+            if ((yi <= y && yj > y) || (yj <= y && yi > y)) {
+                int xi = pts[i * 2], xj = pts[j * 2];
+                nodes[nn++] = xi + (long)(y - yi) * (xj - xi) / (yj - yi);
+            }
+        }
+        for (int i = 0; i < nn - 1; i++)
+            for (int k = i + 1; k < nn; k++)
+                if (nodes[i] > nodes[k]) { int t = nodes[i]; nodes[i] = nodes[k]; nodes[k] = t; }
+        for (int i = 0; i < nn - 1; i += 2)
+            fb_fill_rect(fb, nodes[i], y, nodes[i + 1] - nodes[i] + 1, 1, color);
+    }
+    free(nodes);
+    fb->dirty = 1;
+}
+
 static int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;

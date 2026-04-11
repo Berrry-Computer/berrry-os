@@ -505,6 +505,28 @@ static JSValueRef js_ctx_fillCircle(JSContextRef ctx, JSObjectRef function, JSOb
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_ctx_fillPolygon(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+    JSObjectRef arr = JSValueToObject(ctx, args[0], NULL);
+    if (!arr) return JSValueMakeUndefined(ctx);
+    JSStringRef lenStr = JSStringCreateWithUTF8CString("length");
+    int len = (int)JSValueToNumber(ctx, JSObjectGetProperty(ctx, arr, lenStr, NULL), NULL);
+    JSStringRelease(lenStr);
+    if (len < 6 || len % 2 != 0) return JSValueMakeUndefined(ctx);
+    int npts = len / 2;
+    int* pts = (int*)malloc(len * sizeof(int));
+    if (!pts) return JSValueMakeUndefined(ctx);
+    for (int i = 0; i < len; i++) {
+        pts[i] = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, i, NULL), NULL);
+        pts[i] += (i % 2 == 0) ? b->draw_offset_x : b->draw_offset_y;
+    }
+    fb_fill_polygon(b->fb, pts, npts, b->current_color);
+    free(pts);
+    return JSValueMakeUndefined(ctx);
+}
+
 /* Try to find or load a font by name. Returns FontRenderer* or NULL. */
 static FontRenderer* resolve_font(JSCBridge* b, const char* name) {
     /* Alias: "mono" → term_font */
@@ -1767,6 +1789,7 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     register_func(ctx, obj, "drawLine", js_ctx_drawLine);
     register_func(ctx, obj, "drawCircle", js_ctx_drawCircle);
     register_func(ctx, obj, "fillCircle", js_ctx_fillCircle);
+    register_func(ctx, obj, "fillPolygon", js_ctx_fillPolygon);
     register_func(ctx, obj, "setFont", js_ctx_setFont);
     register_func(ctx, obj, "fillText", js_ctx_fillText);
     register_func(ctx, obj, "measureText", js_ctx_measureText);
