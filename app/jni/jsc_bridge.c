@@ -24,6 +24,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define MAX_WIDGETS 32
+#define MAX_ICONS   64
 
 /* ---- per-widget data ---- */
 typedef struct {
@@ -90,11 +91,12 @@ struct JSCBridge {
     int nav_depth;
     int nav_dirty;  /* flag: navigation changed, needs re-render */
 
-    /* icon cache — separate from widgets[], no lifecycle */
+    /* icon cache — separate from widgets[], LRU eviction */
     struct {
         char spec[256];
-        JSObjectRef func;   /* the icon render function */
-    } icons[MAX_WIDGETS];
+        JSObjectRef func;   /* the icon render function, NULL = cached miss */
+        int64_t last_use;
+    } icons[MAX_ICONS];
     int icon_count;
 
     /* terminal emulators (heap-allocated, NULL when not active) */
@@ -858,12 +860,33 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     return JSValueMakeUndefined(ctx);
 }
 
+static int icon_cache_slot(JSCBridge* b) {
+    if (b->icon_count < MAX_ICONS) return b->icon_count++;
+    /* Evict LRU entry */
+    int victim = 0;
+    int64_t oldest = INT64_MAX;
+    for (int i = 0; i < b->icon_count; i++) {
+        if (b->icons[i].last_use < oldest) {
+            oldest = b->icons[i].last_use;
+            victim = i;
+        }
+    }
+    if (b->icons[victim].func)
+        JSValueUnprotect(b->ctx, b->icons[victim].func);
+    return victim;
+}
+
 static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
+    int64_t now = now_ms();
     /* Check cache */
     for (int i = 0; i < b->icon_count; i++) {
-        if (strcmp(b->icons[i].spec, spec) == 0) return b->icons[i].func;
+        if (strcmp(b->icons[i].spec, spec) == 0) {
+            b->icons[i].last_use = now;
+            return b->icons[i].func;
+        }
     }
-    if (b->icon_count >= MAX_WIDGETS) return NULL;
+
+    int slot = icon_cache_slot(b);
 
     /* Load icon JS: spec + ".icon" */
     char icon_spec[512];
@@ -871,10 +894,10 @@ static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
     char* js = widget_load_js(icon_spec);
     if (!js) {
         /* Cache the miss so we don't re-read every frame */
-        strncpy(b->icons[b->icon_count].spec, spec, 255);
-        b->icons[b->icon_count].spec[255] = '\0';
-        b->icons[b->icon_count].func = NULL;
-        b->icon_count++;
+        strncpy(b->icons[slot].spec, spec, 255);
+        b->icons[slot].spec[255] = '\0';
+        b->icons[slot].func = NULL;
+        b->icons[slot].last_use = now;
         return NULL;
     }
 
@@ -898,10 +921,10 @@ static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
 
     /* Cache it */
     JSValueProtect(b->ctx, func);
-    strncpy(b->icons[b->icon_count].spec, spec, 255);
-    b->icons[b->icon_count].spec[255] = '\0';
-    b->icons[b->icon_count].func = func;
-    b->icon_count++;
+    strncpy(b->icons[slot].spec, spec, 255);
+    b->icons[slot].spec[255] = '\0';
+    b->icons[slot].func = func;
+    b->icons[slot].last_use = now;
 
     LOGI("Loaded icon: %s", spec);
     return func;
@@ -2541,7 +2564,8 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     /* Clear icon cache entries for this spec */
     for (int i = 0; i < bridge->icon_count; i++) {
         if (strcmp(bridge->icons[i].spec, spec) == 0) {
-            JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+            if (bridge->icons[i].func)
+                JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
             bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
             bridge->icon_count--;
             break;
@@ -2551,7 +2575,8 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     snprintf(icon_spec, sizeof(icon_spec), "%s.icon.js", spec);
     for (int i = 0; i < bridge->icon_count; i++) {
         if (strcmp(bridge->icons[i].spec, icon_spec) == 0) {
-            JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
+            if (bridge->icons[i].func)
+                JSValueUnprotect(bridge->ctx, bridge->icons[i].func);
             bridge->icons[i] = bridge->icons[bridge->icon_count - 1];
             bridge->icon_count--;
             break;
