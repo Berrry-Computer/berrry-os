@@ -21,6 +21,7 @@
 #include "paths.h"
 #include "webview.h"
 #include "jni_bridge.h"
+#include "image.h"
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -250,6 +251,9 @@ static void vibe_startup(struct android_app* app, int reload) {
         }
     }
 
+    /* Image cache */
+    image_init();
+
     /* JSC bridge — always recreated (has function pointers into .so) */
     v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
     if (!v->jsc) {
@@ -343,6 +347,8 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         jsc_destroy(v->jsc);
         v->jsc = NULL;
 
+        image_destroy();
+
         /* Destroy hot reload watcher (re-created on startup) */
         hotreload_destroy(&v->hotreload);
 
@@ -364,6 +370,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
             jsc_call_destroy(v->jsc, v->boot_specs[i]);
         }
         jsc_destroy(v->jsc);
+        image_destroy();
         hotreload_destroy(&v->hotreload);
         net_destroy();
         jni_bridge_destroy();

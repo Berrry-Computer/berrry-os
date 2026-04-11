@@ -17,6 +17,7 @@
 #include "webview.h"
 #include "paths.h"
 #include "jni_bridge.h"
+#include "image.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -1376,6 +1377,43 @@ static JSValueRef js_env_termResize(JSContextRef ctx, JSObjectRef function, JSOb
 
 /* ---- filesystem helpers ---- */
 
+/* ---- image rendering ---- */
+
+static JSValueRef js_env_image(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 5) return JSValueMakeBoolean(ctx, 0);
+    char path[512];
+    JSStringRef sref = JSValueToStringCopy(ctx, args[0], NULL);
+    JSStringGetUTF8CString(sref, path, sizeof(path));
+    JSStringRelease(sref);
+    int x = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
+    int w = (int)JSValueToNumber(ctx, args[3], NULL);
+    int h = (int)JSValueToNumber(ctx, args[4], NULL);
+    int ok = image_draw(b->fb, path, x, y, w, h);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
+static JSValueRef js_env_imageInfo(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char path[512];
+    JSStringRef sref = JSValueToStringCopy(ctx, args[0], NULL);
+    JSStringGetUTF8CString(sref, path, sizeof(path));
+    JSStringRelease(sref);
+    int w, h;
+    if (!image_info(path, &w, &h)) return JSValueMakeNull(ctx);
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    JSStringRef wKey = JSStringCreateWithUTF8CString("width");
+    JSStringRef hKey = JSStringCreateWithUTF8CString("height");
+    JSObjectSetProperty(ctx, obj, wKey, JSValueMakeNumber(ctx, w), 0, NULL);
+    JSObjectSetProperty(ctx, obj, hKey, JSValueMakeNumber(ctx, h), 0, NULL);
+    JSStringRelease(wKey);
+    JSStringRelease(hKey);
+    return obj;
+}
+
 static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeBoolean(ctx, 0);
@@ -2123,6 +2161,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termKill", js_env_termKill);
     register_func(ctx, env, "termScroll", js_env_termScroll);
     register_func(ctx, env, "fileExists", js_env_fileExists);
+    register_func(ctx, env, "image", js_env_image);
+    register_func(ctx, env, "imageInfo", js_env_imageInfo);
 
     /* web (headless WebView) */
     JSObjectRef web = JSObjectMake(ctx, NULL, NULL);

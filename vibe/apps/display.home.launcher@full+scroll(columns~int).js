@@ -9,27 +9,41 @@ module.exports = {
     var s = env.state;
     if (!s.scrollY) s.scrollY = 0;
     s.apps = [
+      // Communication
+      { spec: 'app.phone@full()', label: 'Phone' },
+      { spec: 'app.sms@full()', label: 'SMS' },
+      { spec: 'app.contacts@full()', label: 'Contacts' },
+      { spec: 'app.email@full()', label: 'Email' },
+      // Productivity
       { spec: 'app.notes@full()', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
-      { spec: 'app.clock@full()', label: 'Clock' },
       { spec: 'app.calendar@full()', label: 'Calendar' },
-      { spec: 'app.contacts@full()', label: 'Contacts' },
-      { spec: 'app.weather@full()', label: 'Weather' },
-      { spec: 'app.email@full()', label: 'Email' },
-      { spec: 'app.map@full()', label: 'Map' },
+      { spec: 'app.clock@full()', label: 'Clock' },
+      // Media
+      { spec: 'app.camera@full()', label: 'Camera' },
+      { spec: 'app.gallery@full()', label: 'Gallery' },
       { spec: 'app.music@full()', label: 'Music' },
       { spec: 'input.radio@full()', label: 'Radio' },
-      { spec: 'app.browser@full()', label: 'Browser' },
+      { spec: 'app.recorder@full()', label: 'Record' },
       { spec: 'app.reader@full()', label: 'Reader' },
+      // Internet
+      { spec: 'app.browser@full()', label: 'Browser' },
+      { spec: 'app.weather@full()', label: 'Weather' },
+      { spec: 'app.map@full()', label: 'Map' },
       { spec: 'app.dictionary@full()', label: 'Dict' },
-      { spec: 'app.habits@full()', label: 'Habits' },
-      { spec: 'app.converter@full()', label: 'Convert' },
-      { spec: 'app.morse@full()', label: 'Morse' },
+      // Tools
       { spec: 'app.flashlight@full()', label: 'Light' },
       { spec: 'app.files@full()', label: 'Files' },
-      { spec: 'app.sysinfo@full()', label: 'System' },
+      { spec: 'app.converter@full()', label: 'Convert' },
+      { spec: 'app.habits@full()', label: 'Habits' },
+      { spec: 'app.morse@full()', label: 'Morse' },
+      // System
+      { spec: 'app.sound@full()', label: 'Sound' },
+      { spec: 'app.wifi@full()', label: 'WiFi/BT' },
       { spec: 'app.settings@full()', label: 'Settings' },
+      { spec: 'app.sysinfo@full()', label: 'System' },
       { spec: 'app.terminal@full()', label: 'Terminal' },
+      // Games
       { spec: 'app.roguelike@full()', label: 'Rogue' },
       { spec: 'app.wordchain@full()', label: 'Words' },
       { spec: 'app.chess@full()', label: 'Chess' },
@@ -38,6 +52,7 @@ module.exports = {
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
+      // Dev
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.multi-counter@full()', label: 'MultiCtr' },
       { spec: 'app.techdemo@full()', label: 'Demos' },

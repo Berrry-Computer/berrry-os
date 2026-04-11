@@ -1,3 +1,128 @@
+var _player = 0;
+var _playerReady = false;
+var _scanResult = null;
+var _scanning = false;
+var _duration = 0;
+var _currentPath = null;
+
+function scanMusic(env) {
+  if (_scanning) return;
+  _scanning = true;
+  _scanResult = null;
+  env.jni.callStatic('com/vibe/os/MusicScanner', 'scan', '()[Ljava/lang/String;', [], function(err, arr) {
+    _scanning = false;
+    if (!err && arr) { _scanResult = arr; return; }
+    // Fallback: list files from known music dirs via shell
+    _scanResult = null;
+  });
+}
+
+function listMusicFiles(env, callback) {
+  var dirs = ['/sdcard/Music', '/sdcard/Download', '/sdcard/vibe/data/music'];
+  var files = [];
+  var pending = dirs.length;
+
+  for (var i = 0; i < dirs.length; i++) {
+    (function(dir) {
+      env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
+        if (err || !dirHandle) { if (--pending === 0) callback(files); return; }
+        env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
+          if (!err2 && arr) {
+            env.jni.getArrayLength(arr, function(err3, len) {
+              if (err3 || !len) { env.jni.release(dirHandle); if (--pending === 0) callback(files); return; }
+              var filePending = len;
+              for (var j = 0; j < len; j++) {
+                (function(idx) {
+                  env.jni.getArrayElement(arr, idx, function(err4, fileHandle) {
+                    if (!err4 && fileHandle) {
+                      env.jni.call(fileHandle, 'getName', '()Ljava/lang/String;', [], function(err5, name) {
+                        if (!err5 && name && isAudioFile(name)) {
+                          env.jni.call(fileHandle, 'getAbsolutePath', '()Ljava/lang/String;', [], function(err6, path) {
+                            if (!err6 && path) files.push({ name: name, path: path });
+                            env.jni.release(fileHandle);
+                            if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                          });
+                          return;
+                        }
+                        if (fileHandle) env.jni.release(fileHandle);
+                        if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                      });
+                    } else {
+                      if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                    }
+                  });
+                })(j);
+              }
+              if (len === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+            });
+          } else {
+            env.jni.release(dirHandle);
+            if (--pending === 0) callback(files);
+          }
+        });
+      });
+    })(dirs[i]);
+  }
+}
+
+function isAudioFile(name) {
+  var n = name.toLowerCase();
+  return n.indexOf('.mp3') >= 0 || n.indexOf('.ogg') >= 0 || n.indexOf('.wav') >= 0 ||
+         n.indexOf('.m4a') >= 0 || n.indexOf('.flac') >= 0 || n.indexOf('.aac') >= 0;
+}
+
+function createPlayer(env, path, callback) {
+  destroyPlayer(env);
+  _currentPath = path;
+  env.jni.callStatic('android/media/MediaPlayer', 'create', 'new:()V', [], function(err, handle) {
+    if (err || !handle) { callback(err || 'Failed to create player'); return; }
+    _player = handle;
+    env.jni.call(handle, 'setDataSource', '(Ljava/lang/String;)V', [path], function(err2) {
+      if (err2) { callback(err2); return; }
+      env.jni.call(handle, 'prepare', '()V', [], function(err3) {
+        if (err3) { callback(err3); return; }
+        env.jni.call(handle, 'getDuration', '()I', [], function(err4, dur) {
+          _duration = dur || 0;
+          _playerReady = true;
+          callback(null);
+        });
+      });
+    });
+  });
+}
+
+function destroyPlayer(env) {
+  if (_player) {
+    env.jni.call(_player, 'release', '()V', [], function() {});
+    env.jni.release(_player);
+    _player = 0;
+  }
+  _playerReady = false;
+  _duration = 0;
+  _currentPath = null;
+}
+
+function playPause(env, playing) {
+  if (!_player || !_playerReady) return;
+  if (playing) {
+    env.jni.call(_player, 'start', '()V', [], function() {});
+  } else {
+    env.jni.call(_player, 'pause', '()V', [], function() {});
+  }
+}
+
+function seekTo(env, ms) {
+  if (!_player || !_playerReady) return;
+  env.jni.call(_player, 'seekTo', '(I)V', [ms], function() {});
+}
+
+function getCurrentPosition(env, callback) {
+  if (!_player || !_playerReady) { callback(0); return; }
+  env.jni.call(_player, 'getCurrentPosition', '()I', [], function(err, pos) {
+    callback(err ? 0 : (pos || 0));
+  });
+}
+
 module.exports = {
   name: 'app.music',
   params: {},
@@ -6,60 +131,77 @@ module.exports = {
     initState(env, {
       playing: false,
       trackIndex: 0,
-      progress: 0,
-      scrollY: 0
+      position: 0,
+      scrollY: 0,
+      volume: 70,
+      files: null,
+      scanDone: false,
+      error: null
     });
+    if (!env.state.files) {
+      env.state.scanDone = false;
+      listMusicFiles(env, function(files) {
+        env.state.files = files;
+        env.state.scanDone = true;
+      });
+    }
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    var tracks = [
-      { title: 'Midnight Drive', artist: 'Neon Waves' },
-      { title: 'Paper Boats', artist: 'Still Morning' },
-      { title: 'Concrete Garden', artist: 'The Low Hum' },
-      { title: 'Glass Horizon', artist: 'Faded Signal' },
-      { title: 'Old Frequencies', artist: 'Tape Echo' },
-      { title: 'Quiet Thunder', artist: 'Dusk Pattern' }
-    ];
+    var files = s.files || [];
 
     if (handleBack(env)) return;
 
-    // Input: transport controls
-    if (env.input.hit === 'playpause' || env.input.key === 'Enter' || env.input.key === ' ') {
-      s.playing = !s.playing;
-      if (s.playing) env.timer(1000);
-      else env.cancelTimers();
-    } else if (env.input.hit === 'prev' || env.input.key === 'ArrowLeft') {
-      s.trackIndex = (s.trackIndex - 1 + tracks.length) % tracks.length;
-      s.progress = 0;
-    } else if (env.input.hit === 'next' || env.input.key === 'ArrowRight') {
-      s.trackIndex = (s.trackIndex + 1) % tracks.length;
-      s.progress = 0;
-    }
-
-    // Track selection from list
-    for (var t = 0; t < tracks.length; t++) {
-      if (env.input.hit === 'track_' + t) {
-        s.trackIndex = t;
-        s.progress = 0;
-      }
-    }
-
-    // Advance progress
-    if (s.playing) {
-      s.progress += 1;
-      if (s.progress >= 240) {
-        s.trackIndex = (s.trackIndex + 1) % tracks.length;
-        s.progress = 0;
-      }
+    // Poll position while playing
+    if (s.playing && _playerReady) {
+      getCurrentPosition(env, function(pos) {
+        s.position = pos;
+        if (pos >= _duration - 500 && _duration > 0) {
+          s.trackIndex = (s.trackIndex + 1) % files.length;
+          s.position = 0;
+          s.playing = false;
+          if (files.length > 0) loadAndPlay(env, s);
+        }
+      });
       env.timer(1000);
     }
 
-    var cur = tracks[s.trackIndex];
-    var totalSec = 240;
+    // Input
+    if (env.input.hit === 'playpause' || env.input.key === ' ') {
+      if (files.length > 0) {
+        if (!_playerReady || _currentPath !== files[s.trackIndex].path) {
+          loadAndPlay(env, s);
+        } else {
+          s.playing = !s.playing;
+          playPause(env, s.playing);
+          if (s.playing) env.timer(1000);
+        }
+      }
+    } else if (env.input.hit === 'prev' || env.input.key === 'ArrowLeft') {
+      if (files.length > 0) {
+        s.trackIndex = (s.trackIndex - 1 + files.length) % files.length;
+        s.position = 0;
+        if (s.playing) loadAndPlay(env, s);
+      }
+    } else if (env.input.hit === 'next' || env.input.key === 'ArrowRight') {
+      if (files.length > 0) {
+        s.trackIndex = (s.trackIndex + 1) % files.length;
+        s.position = 0;
+        if (s.playing) loadAndPlay(env, s);
+      }
+    }
+
+    // Track selection from list
+    for (var t = 0; t < files.length; t++) {
+      if (env.input.hit === 'track_' + t) {
+        s.trackIndex = t;
+        s.position = 0;
+        loadAndPlay(env, s);
+      }
+    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -67,64 +209,58 @@ module.exports = {
     var y = drawHeader(ctx, env, 'MUSIC');
     y += GAP;
 
-    // Album art placeholder
-    var artSize = 200;
-    var artX = Math.floor((W - artSize) / 2);
-    ctx.strokeRect(artX, y, artSize, artSize);
-    ctx.strokeRect(artX + 1, y + 1, artSize - 2, artSize - 2);
+    if (!s.scanDone) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Scanning for music...', H / 2, W);
+      env.timer(500);
+      return;
+    }
 
-    // Music note inside
-    var noteCx = artX + Math.floor(artSize / 2);
-    var noteCy = y + Math.floor(artSize / 2);
-    // Note head
-    ctx.fillCircle(noteCx - 15, noteCy + 20, 12);
-    ctx.fillCircle(noteCx + 15, noteCy + 10, 12);
-    // Stems
-    ctx.fillRect(noteCx - 15 + 11, noteCy - 30, 3, 50);
-    ctx.fillRect(noteCx + 15 + 11, noteCy - 40, 3, 50);
-    // Beam
-    ctx.fillRect(noteCx - 15 + 11, noteCy - 30, 30 + 3, 4);
+    if (files.length === 0) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'No music files found', H / 2 - 20, W);
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Place .mp3/.ogg/.m4a files in', H / 2 + 10, W);
+      centerText(ctx, '/sdcard/Music/', H / 2 + 30, W);
+      return;
+    }
 
-    y += artSize + GAP * 2;
+    var cur = files[s.trackIndex];
+    var displayName = cur.name.replace(/\.[^.]+$/, '');
+    var totalMs = _duration || 1;
 
-    // Song title
+    // Now playing
+    ctx.setFont(FONT.small);
+    ctx.fillText('NOW PLAYING', PAD, y);
+    y += FONT.small + GAP;
+
     ctx.setFont(FONT.title);
-    centerText(ctx, cur.title, y, W);
-    var tm = ctx.measureText(cur.title);
-    y += tm.height + GAP;
-
-    // Artist
-    ctx.setFont(FONT.body);
-    centerText(ctx, cur.artist, y, W);
-    var am = ctx.measureText(cur.artist);
-    y += am.height + GAP * 2;
+    var nameStr = truncateText(ctx, displayName, W - PAD * 2);
+    ctx.fillText(nameStr, PAD, y);
+    y += FONT.title + GAP * 2;
 
     // Progress bar
-    var barX = PAD * 2;
-    var barW = W - PAD * 4;
-    var barH = 6;
+    var barX = PAD;
+    var barW = W - PAD * 2;
+    var barH = 8;
     ctx.strokeRect(barX, y, barW, barH);
-    var fill = Math.floor(barW * s.progress / totalSec);
-    if (fill > 0) ctx.fillRect(barX, y, fill, barH);
+    var fill = Math.floor(barW * s.position / totalMs);
+    if (fill > 0) ctx.fillRect(barX, y, Math.min(fill, barW), barH);
     y += barH + GAP;
 
-    // Time labels
+    // Time
     ctx.setFont(FONT.small);
-    var elapsed = formatSec(s.progress);
-    var total = formatSec(totalSec);
-    ctx.fillText(elapsed, barX, y);
-    rightText(ctx, total, y, W - PAD * 2);
-    var tlm = ctx.measureText(elapsed);
-    y += tlm.height + GAP * 2;
+    ctx.fillText(formatMsTime(s.position), barX, y);
+    rightText(ctx, formatMsTime(totalMs), y, W);
+    y += FONT.small + GAP * 2;
 
-    // Transport controls
+    // Transport
     var btnW = 80;
-    var btnH = 44;
+    var btnH = 48;
     var spacing = 20;
     var totalBtnW = btnW * 3 + spacing * 2;
     var btnX = Math.floor((W - totalBtnW) / 2);
 
-    ctx.setFont(FONT.body);
     drawIconButton(ctx, env, 'skip_prev', btnX, y, btnW, btnH, 'prev');
     drawIconButton(ctx, env, s.playing ? 'pause' : 'play', btnX + btnW + spacing, y, btnW, btnH, 'playpause', { filled: true });
     drawIconButton(ctx, env, 'skip_next', btnX + (btnW + spacing) * 2, y, btnW, btnH, 'next');
@@ -132,38 +268,68 @@ module.exports = {
 
     // Separator
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP * 2;
+    y += RULE + GAP;
+
+    // Track list header
+    ctx.setFont(FONT.label);
+    ctx.fillText('LIBRARY (' + files.length + ' files)', PAD, y);
+    y += FONT.label + GAP;
 
     // Track list
-    ctx.setFont(FONT.label);
-    ctx.fillText('TRACKLIST', PAD, y);
-    var lm = ctx.measureText('TRACKLIST');
-    y += lm.height + GAP;
+    var rowH = 48;
+    scrollList(ctx, env, {
+      items: files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
+      renderItem: function(i, ix, iy, iw) {
+        var f = files[i];
+        var wid = 'track_' + i;
+        var pressed = env.input.pressed === wid;
+        var active = i === s.trackIndex;
 
-    ctx.clip(0, y, W, H - y);
-    ctx.setFont(FONT.body);
-    var rowM = ctx.measureText('Mg');
-    var rowH = rowM.height + GAP * 2;
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
-    for (var i = 0; i < tracks.length; i++) {
-      if (y > H) break;
-      env.hitZone(PAD, y, W - PAD * 2, rowH, 'track_' + i);
+        ctx.setFont(active ? FONT.title : FONT.body);
+        var label = (active ? '> ' : '  ') + f.name.replace(/\.[^.]+$/, '');
+        var trunc = truncateText(ctx, label, iw - GAP * 2);
+        ctx.fillText(trunc, ix + GAP, iy + Math.floor((rowH - FONT.body) / 2));
 
-      var prefix = (i === s.trackIndex) ? '> ' : '  ';
-      var label = prefix + tracks[i].title;
-      ctx.setFont(FONT.body);
-      ctx.fillText(label, PAD, y + GAP);
+        if (pressed) ctx.setColor('#000000');
+        ctx.fillRect(ix, iy + rowH - 1, iw, 1);
+        env.hitZone(ix, iy, iw, rowH, wid);
+      }
+    });
+
+    if (s.error) {
       ctx.setFont(FONT.small);
-      rightText(ctx, tracks[i].artist, y + GAP, W);
-
-      ctx.fillRect(PAD, y + rowH - 1, W - PAD * 2, 1);
-      y += rowH;
+      centerText(ctx, s.error, H - PAD * 2, W);
     }
-    ctx.unclip();
   },
 
   destroy(env) {
+    destroyPlayer(env);
     env.cancelTimers();
   }
 };
 
+function loadAndPlay(env, s) {
+  var files = s.files || [];
+  if (files.length === 0) return;
+  var track = files[s.trackIndex];
+  s.error = null;
+  createPlayer(env, track.path, function(err) {
+    if (err) {
+      s.error = 'Error: ' + err;
+      s.playing = false;
+      return;
+    }
+    s.playing = true;
+    playPause(env, true);
+    env.timer(1000);
+  });
+}
+
+function formatMsTime(ms) {
+  var totalSec = Math.floor(ms / 1000);
+  var mins = Math.floor(totalSec / 60);
+  var secs = totalSec % 60;
+  return pad2(mins) + ':' + pad2(secs);
+}
