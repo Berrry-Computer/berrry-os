@@ -1,3 +1,5 @@
+var smsProvider = require('./sms');
+
 var _threads = null;
 var _loading = false;
 var _loadError = null;
@@ -7,81 +9,13 @@ function loadThreads(env) {
   _loading = true;
   _loadError = null;
 
-  var activity = env.jni.getActivity();
-  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [], function(err, resolver) {
-    if (err || !resolver) { _loading = false; _loadError = err; return; }
-    env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', ['content://sms/inbox'], function(err2, uri) {
-      if (err2 || !uri) { _loading = false; env.jni.release(resolver); return; }
-      env.jni.newArray('java/lang/String', ['address', 'body', 'date', 'read', 'thread_id'], function(err3, proj) {
-        if (err3) { _loading = false; env.jni.release(resolver); env.jni.release(uri); return; }
-        env.jni.call(resolver, 'query',
-          '(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;',
-          [uri, proj, null, null, 'date DESC'], function(err4, cursor) {
-            env.jni.release(proj); env.jni.release(uri);
-            if (err4 || !cursor) { _loading = false; env.jni.release(resolver); return; }
-            readSmsThreads(env, cursor, resolver);
-          });
-      });
-    });
-  });
-}
-
-function readSmsThreads(env, cursor, resolver) {
-  var messages = [];
-
-  function readNext() {
-    if (messages.length >= 200) { finish(); return; }
-    env.jni.call(cursor, 'moveToNext', '()Z', [], function(err, hasNext) {
-      if (err || !hasNext) { finish(); return; }
-      env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [0], function(e1, address) {
-        env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [1], function(e2, body) {
-          env.jni.call(cursor, 'getLong', '(I)J', [2], function(e3, date) {
-            env.jni.call(cursor, 'getInt', '(I)I', [3], function(e4, read) {
-              env.jni.call(cursor, 'getInt', '(I)I', [4], function(e5, threadId) {
-                messages.push({
-                  address: address || 'Unknown',
-                  body: body || '',
-                  date: date || 0,
-                  read: read === 1,
-                  threadId: threadId || 0,
-                  type: 1
-                });
-                readNext();
-              });
-            });
-          });
-        });
-      });
-    });
-  }
-
-  function finish() {
-    env.jni.call(cursor, 'close', '()V', [], function() {});
-    env.jni.release(cursor); env.jni.release(resolver);
+  smsProvider.threads(env, { limit: 200 }).then(function(threads) {
+    _threads = threads;
     _loading = false;
-
-    var threadMap = {};
-    for (var i = 0; i < messages.length; i++) {
-      var m = messages[i];
-      var key = m.threadId || m.address;
-      if (!threadMap[key]) {
-        threadMap[key] = { address: m.address, threadId: m.threadId, messages: [], lastDate: m.date, lastBody: m.body, unread: 0 };
-      }
-      threadMap[key].messages.push(m);
-      if (!m.read) threadMap[key].unread++;
-      if (m.date > threadMap[key].lastDate) {
-        threadMap[key].lastDate = m.date;
-        threadMap[key].lastBody = m.body;
-      }
-    }
-
-    _threads = [];
-    var keys = Object.keys(threadMap);
-    for (var i = 0; i < keys.length; i++) _threads.push(threadMap[keys[i]]);
-    _threads.sort(function(a, b) { return b.lastDate - a.lastDate; });
-  }
-
-  readNext();
+  })['catch'](function(err) {
+    _loadError = err;
+    _loading = false;
+  });
 }
 
 function formatTime(ts) {

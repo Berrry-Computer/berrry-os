@@ -1,76 +1,20 @@
+var contactsProvider = require('./contacts');
+
 var _syncing = false;
 var _syncError = null;
 
-function syncPhoneContacts(env, callback) {
-  if (_syncing) return;
-  _syncing = true;
-  _syncError = null;
-
-  var activity = env.jni.getActivity();
-  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [], function(err, resolver) {
-    if (err || !resolver) { _syncing = false; _syncError = err || 'No resolver'; callback([]); return; }
-
-    var uri = null;
-    env.jni.getStaticField('android/provider/ContactsContract$CommonDataKinds$Phone', 'CONTENT_URI', 'Landroid/net/Uri;', function(err2, uriHandle) {
-      if (err2 || !uriHandle) { _syncing = false; _syncError = 'No contacts URI'; env.jni.release(resolver); callback([]); return; }
-      uri = uriHandle;
-
-      env.jni.newArray('java/lang/String', ['display_name', 'data1', 'data4'], function(err3, projection) {
-        if (err3) { _syncing = false; env.jni.release(resolver); env.jni.release(uri); callback([]); return; }
-
-        env.jni.call(resolver, 'query',
-          '(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;',
-          [uri, projection, null, null, 'display_name ASC'], function(err4, cursor) {
-            env.jni.release(projection);
-            env.jni.release(uri);
-            if (err4 || !cursor) { _syncing = false; env.jni.release(resolver); callback([]); return; }
-
-            readCursor(env, cursor, resolver, callback);
-          });
-      });
-    });
-  });
-}
-
-function readCursor(env, cursor, resolver, callback) {
-  var contacts = [];
-  var seen = {};
-
-  function readNext() {
-    env.jni.call(cursor, 'moveToNext', '()Z', [], function(err, hasNext) {
-      if (err || !hasNext) {
-        env.jni.call(cursor, 'close', '()V', [], function() {});
-        env.jni.release(cursor);
-        env.jni.release(resolver);
-        _syncing = false;
-        callback(contacts);
-        return;
-      }
-
-      env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [0], function(e1, name) {
-        env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [1], function(e2, phone) {
-          if (name && phone && typeof name === 'string') {
-            var key = name + '|' + phone;
-            if (!seen[key]) {
-              seen[key] = true;
-              contacts.push({ name: name, phone: phone, email: '', source: 'phone' });
-            }
-          }
-          if (contacts.length >= 500) {
-            env.jni.call(cursor, 'close', '()V', [], function() {});
-            env.jni.release(cursor);
-            env.jni.release(resolver);
-            _syncing = false;
-            callback(contacts);
-            return;
-          }
-          readNext();
-        });
-      });
-    });
+function drawIconButton(ctx, env, icon, x, y, w, h, id) {
+  var pressed = env.input.pressed === id;
+  if (pressed) {
+    ctx.fillRect(x, y, w, h);
+    ctx.setColor('#FFFFFF');
   }
-
-  readNext();
+  ctx.strokeRect(x, y, w, h);
+  ctx.setFont(FONT.title);
+  var m = ctx.measureText(icon === 'plus' ? '+' : icon);
+  ctx.fillText(icon === 'plus' ? '+' : icon, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+  if (pressed) ctx.setColor('#000000');
+  env.hitZone(x, y, w, h, id);
 }
 
 module.exports = {
@@ -136,7 +80,7 @@ function mergeContacts(s, phoneContacts) {
   for (var i = 0; i < phoneContacts.length; i++) {
     var c = phoneContacts[i];
     if (!existing[c.name + '|' + c.phone]) {
-      s.contacts.push(c);
+      s.contacts.push({ name: c.name, phone: c.phone, email: '', source: 'phone' });
     }
   }
 }
@@ -163,12 +107,17 @@ function renderList(ctx, env, s, W, H, y) {
     return;
   }
 
-  // Sync button
   drawButton(ctx, env, _syncing ? '...' : 'Sync', PAD + fieldW + GAP + addBtnW + GAP, y, syncBtnW, searchBoxH, 'sync_btn');
   if (env.input.hit === 'sync_btn' && !_syncing) {
-    syncPhoneContacts(env, function(phoneContacts) {
+    _syncing = true;
+    _syncError = null;
+    contactsProvider.list(env, { limit: 500 }).then(function(phoneContacts) {
       mergeContacts(s, phoneContacts);
       s.synced = true;
+      _syncing = false;
+    })['catch'](function(err) {
+      _syncError = err;
+      _syncing = false;
     });
   }
 

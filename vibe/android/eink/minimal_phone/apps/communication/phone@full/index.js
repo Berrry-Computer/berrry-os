@@ -1,72 +1,24 @@
+var calllog = require('./calllog');
+var android = require('./_android.js');
+
 var _callLog = null;
 var _loadingLog = false;
 
 function loadCallLog(env) {
   if (_loadingLog) return;
   _loadingLog = true;
-  var activity = env.jni.getActivity();
-  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [], function(err, resolver) {
-    if (err || !resolver) { _loadingLog = false; return; }
-    env.jni.getStaticField('android/provider/CallLog$Calls', 'CONTENT_URI', 'Landroid/net/Uri;', function(err2, uri) {
-      if (err2 || !uri) { _loadingLog = false; env.jni.release(resolver); return; }
-      env.jni.newArray('java/lang/String', ['number', 'cached_name', 'type', 'date', 'duration'], function(err3, proj) {
-        if (err3) { _loadingLog = false; env.jni.release(resolver); env.jni.release(uri); return; }
-        env.jni.call(resolver, 'query',
-          '(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;',
-          [uri, proj, null, null, 'date DESC'], function(err4, cursor) {
-            env.jni.release(proj); env.jni.release(uri);
-            if (err4 || !cursor) { _loadingLog = false; env.jni.release(resolver); return; }
-            readCallLog(env, cursor, resolver);
-          });
-      });
-    });
-  });
-}
-
-function readCallLog(env, cursor, resolver) {
-  _callLog = [];
-  function readNext() {
-    if (_callLog.length >= 30) { finish(); return; }
-    env.jni.call(cursor, 'moveToNext', '()Z', [], function(err, hasNext) {
-      if (err || !hasNext) { finish(); return; }
-      env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [0], function(e1, number) {
-        env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [1], function(e2, name) {
-          env.jni.call(cursor, 'getInt', '(I)I', [2], function(e3, type) {
-            env.jni.call(cursor, 'getLong', '(I)J', [3], function(e4, date) {
-              env.jni.call(cursor, 'getInt', '(I)I', [4], function(e5, duration) {
-                _callLog.push({
-                  number: number || 'Unknown',
-                  name: name || '',
-                  type: type || 0,
-                  date: date || 0,
-                  duration: duration || 0
-                });
-                readNext();
-              });
-            });
-          });
-        });
-      });
-    });
-  }
-  function finish() {
-    env.jni.call(cursor, 'close', '()V', [], function() {});
-    env.jni.release(cursor); env.jni.release(resolver);
+  calllog.list(env, { limit: 30 }).then(function(calls) {
+    _callLog = calls;
     _loadingLog = false;
-  }
-  readNext();
+  })['catch'](function() {
+    _callLog = [];
+    _loadingLog = false;
+  });
 }
 
 function makeCall(env, number) {
   var uri = 'tel:' + number.replace(/[^0-9+*#]/g, '');
-  env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
-    if (err || !uriHandle) return;
-    env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', ['android.intent.action.CALL', uriHandle], function(err2, intent) {
-      if (err2 || !intent) return;
-      var activity = env.jni.getActivity();
-      env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function() {});
-    });
-  });
+  android.openUrl(env, uri);
 }
 
 module.exports = {
@@ -214,7 +166,7 @@ function renderRecent(ctx, env, s, W, H, y) {
       if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
       // Type icon
-      var typeStr = entry.type === 1 ? 'IN' : entry.type === 2 ? 'OUT' : entry.type === 3 ? 'MISS' : '?';
+      var typeStr = entry.type === calllog.TYPE_INCOMING ? 'IN' : entry.type === calllog.TYPE_OUTGOING ? 'OUT' : entry.type === calllog.TYPE_MISSED ? 'MISS' : '?';
       ctx.setFont(FONT.small);
       ctx.fillText(typeStr, ix + GAP, iy + GAP);
 

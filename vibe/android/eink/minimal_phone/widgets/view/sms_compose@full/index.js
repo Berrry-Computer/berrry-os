@@ -1,17 +1,6 @@
-var _sending = false;
+var smsProvider = require('./sms');
 
-function sendSms(env, number, message, callback) {
-  _sending = true;
-  env.jni.callStatic('android/telephony/SmsManager', 'getDefault', '()Landroid/telephony/SmsManager;', [], function(err, mgr) {
-    if (err || !mgr) { _sending = false; callback(err || 'No SMS manager'); return; }
-    env.jni.call(mgr, 'sendTextMessage', '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/app/PendingIntent;Landroid/app/PendingIntent;)V',
-      [number, null, message, null, null], function(err2) {
-        env.jni.release(mgr);
-        _sending = false;
-        callback(err2);
-      });
-  });
-}
+var _sending = false;
 
 module.exports = {
   name: 'view.sms.compose',
@@ -68,20 +57,22 @@ module.exports = {
     var canSend = s.composeNumber.trim().length > 0 && s.msgBuf.trim().length > 0;
     drawButton(ctx, env, _sending ? 'Sending...' : 'Send', PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend });
 
+    function doSend(number, message) {
+      _sending = true;
+      smsProvider.send(env, number, message).then(function() {
+        _sending = false;
+        env.back();
+      })['catch'](function() { _sending = false; });
+    }
+
     if (env.input.hit === 'send_btn' && canSend) {
-      var number = s.composeNumber.trim();
-      var message = s.msgBuf.trim();
-      sendSms(env, number, message, function(err) {
-        if (!err) env.back();
-      });
+      doSend(s.composeNumber.trim(), s.msgBuf.trim());
+      s.msgBuf = '';
     }
 
     if (env.input.key === 'Enter' && s.composeFocus === 'message' && canSend) {
-      var number2 = s.composeNumber.trim();
-      var message2 = s.msgBuf.trim();
-      sendSms(env, number2, message2, function(err) {
-        if (!err) env.back();
-      });
+      doSend(s.composeNumber.trim(), s.msgBuf.trim());
+      s.msgBuf = '';
     }
   },
 
