@@ -36,7 +36,6 @@ module.exports = {
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.converter@full()', label: 'Convert' },
       { spec: 'app.habits@full()', label: 'Habits' },
-      { spec: 'app.morse@full()', label: 'Morse' },
       // System
       { spec: 'app.sound@full()', label: 'Sound' },
       { spec: 'app.wifi@full()', label: 'WiFi/BT' },

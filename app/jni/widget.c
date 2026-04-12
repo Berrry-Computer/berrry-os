@@ -51,6 +51,10 @@ static const char* fixup_name(const char* dir_name) {
         {"timer_pomodoro",  "timer.pomodoro"},
         {"egl_service",     "egl-service"},
         {"gl_iframe",       "gl-iframe"},
+        {"sms_convo",       "sms.convo"},
+        {"sms_compose",     "sms.compose"},
+        {"gallery_image",   "gallery.image"},
+        {"reader_book",     "reader.book"},
         {NULL, NULL}
     };
     for (int i = 0; fixups[i].from; i++) {

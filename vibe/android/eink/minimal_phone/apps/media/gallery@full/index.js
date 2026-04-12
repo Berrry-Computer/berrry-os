@@ -58,23 +58,13 @@ module.exports = {
   params: {},
 
   init(env) {
-    initState(env, {
-      mode: 'grid',
-      viewIndex: -1,
-      page: 0,
-      scrollY: 0
-    });
+    initState(env, { page: 0 });
     scanImages(env);
   },
 
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (s.mode === 'view') {
-      renderFullView(ctx, env, s, W, H);
-      return;
-    }
 
     if (handleBack(env)) return;
 
@@ -103,7 +93,6 @@ module.exports = {
       return;
     }
 
-    // Grid layout
     var cols = 3;
     var margin = 4;
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
@@ -112,13 +101,11 @@ module.exports = {
     var gridH = H - gridY - PAD;
     var rowsVisible = Math.floor(gridH / (cellH + margin));
 
-    // Count label
     ctx.setFont(FONT.small);
     ctx.fillText(_images.length + ' images', PAD, y);
     y += FONT.small + GAP;
     gridY = y;
 
-    // Page navigation
     var perPage = rowsVisible * cols;
     var totalPages = Math.ceil(_images.length / perPage);
     if (s.page >= totalPages) s.page = totalPages - 1;
@@ -145,21 +132,21 @@ module.exports = {
       var hitId = 'img_' + i;
       var pressed = env.input.pressed === hitId;
 
-      // Draw thumbnail placeholder rect
       ctx.strokeRect(cx, cy, cellW, cellH);
       if (pressed) ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
 
-      // Render image thumbnail
       env.image(_images[i].path, cx + 1, cy + 1, cellW - 2, cellH - 2);
 
       env.hitZone(cx, cy, cellW, cellH, hitId);
-      if (env.input.hit === hitId) {
-        s.mode = 'view';
-        s.viewIndex = i;
+    }
+
+    for (var i = start; i < end; i++) {
+      if (env.input.hit === 'img_' + i) {
+        env.navigate('view.gallery.image@full()', { path: _images[i].path, name: _images[i].name });
+        break;
       }
     }
 
-    // Page indicator
     if (totalPages > 1) {
       var indY = H - 30;
       ctx.setFont(FONT.small);
@@ -169,59 +156,3 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
-
-function renderFullView(ctx, env, s, W, H) {
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-    s.mode = 'grid';
-    return;
-  }
-
-  // Navigate between images
-  if (env.input.key === 'ArrowRight' || env.input.hit === 'next') {
-    s.viewIndex = Math.min(s.viewIndex + 1, (_images ? _images.length - 1 : 0));
-  }
-  if (env.input.key === 'ArrowLeft' || env.input.hit === 'prev') {
-    s.viewIndex = Math.max(s.viewIndex - 1, 0);
-  }
-
-  if (!_images || s.viewIndex < 0 || s.viewIndex >= _images.length) {
-    s.mode = 'grid'; return;
-  }
-
-  var img = _images[s.viewIndex];
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-
-  // Back button
-  ctx.setFont(FONT.back);
-  var bp = pressing(env, 0, 0, 120, 48);
-  if (bp) { ctx.fillRect(0, 0, 120, 48); ctx.setColor('#FFFFFF'); }
-  drawIcon(ctx, 'back', PAD, PAD - 2, 16, 20);
-  ctx.fillText('Back', PAD + 18, PAD);
-  if (bp) ctx.setColor('#000000');
-  env.hitZone(0, 0, 120, 48, 'back_btn');
-
-  // Counter
-  ctx.setFont(FONT.small);
-  rightText(ctx, (s.viewIndex + 1) + '/' + _images.length, PAD, W);
-
-  // Image - full width
-  var imgY = 52;
-  var imgH = H - 52 - 60;
-  env.image(img.path, 0, imgY, W, imgH);
-
-  // Filename at bottom
-  var infoY = H - 50;
-  ctx.setFont(FONT.small);
-  centerText(ctx, truncateText(ctx, img.name, W - PAD * 2), infoY, W);
-
-  // Imageinfo
-  var info = env.imageInfo(img.path);
-  if (info) {
-    centerText(ctx, info.width + ' x ' + info.height, infoY + FONT.small + 4, W);
-  }
-
-  // Prev/next hit zones
-  env.hitZone(0, imgY, W / 2, imgH, 'prev');
-  env.hitZone(W / 2, imgY, W / 2, imgH, 'next');
-}
