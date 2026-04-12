@@ -8,6 +8,12 @@
 
 typedef struct JSCBridge JSCBridge;
 
+typedef struct {
+    char spec[256];
+    char params_hash[12];
+    char params_json[1024];
+} NavEntry;
+
 JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr);
 int jsc_has_widget(JSCBridge* bridge, const char* spec);
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);
@@ -22,6 +28,13 @@ int jsc_check_nav(JSCBridge* bridge);     /* returns 1 if navigation changed */
 const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
 void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
 void jsc_nav_push(JSCBridge* bridge, const char* spec); /* push spec onto nav stack */
+int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out);
+void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
+                               const char* params_hash, const char* params_json);
+int jsc_nav_depth(JSCBridge* bridge);
+int jsc_nav_get_entry(JSCBridge* bridge, int index, NavEntry* out);
+int jsc_load_widget_with_params(JSCBridge* bridge, const char* spec,
+                                 const char* js_source, const char* params_json);
 int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
 #define MAX_TERMINALS 4
 

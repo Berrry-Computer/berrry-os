@@ -72,7 +72,7 @@ typedef struct {
     int window_h;
 
     /* === Reload state (used during .so hot reload transition) === */
-    char saved_nav[8][256];
+    NavEntry saved_nav[8];
     int saved_nav_depth;
     Terminal* saved_terms[MAX_TERMINALS];
 
@@ -149,26 +149,49 @@ static void load_and_init_widgets(VibeApp* vibe) {
     }
 }
 
-static void render_nav_widget(VibeApp* vibe, const char* spec) {
-    if (!jsc_has_widget(vibe->jsc, spec)) {
+static void render_nav_widget_entry(VibeApp* vibe, const NavEntry* entry) {
+    const char* spec = entry->spec;
+    char wid[256];
+
+    if (entry->params_hash[0]) {
+        snprintf(wid, sizeof(wid), "%s/%s", spec, entry->params_hash);
+    } else {
+        strncpy(wid, spec, 255);
+        wid[255] = '\0';
+    }
+
+    if (!jsc_has_widget(vibe->jsc, wid)) {
         char* js = widget_load_js(spec);
         if (js) {
-            jsc_load_widget(vibe->jsc, spec, js);
+            if (entry->params_json[0]) {
+                jsc_load_widget_with_params(vibe->jsc, spec, js, entry->params_json);
+            } else {
+                jsc_load_widget(vibe->jsc, spec, js);
+            }
             free(js);
         }
     }
     int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
     int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
-    jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
-    jsc_call_render(vibe->jsc, spec);
+    jsc_set_rect(vibe->jsc, wid, 0, 0, rw, rh);
+    jsc_call_render(vibe->jsc, wid);
+}
+
+static void render_nav_widget(VibeApp* vibe, const char* spec) {
+    NavEntry entry;
+    strncpy(entry.spec, spec, 255);
+    entry.spec[255] = '\0';
+    entry.params_hash[0] = '\0';
+    entry.params_json[0] = '\0';
+    render_nav_widget_entry(vibe, &entry);
 }
 
 static void render_all_widgets(VibeApp* vibe) {
     input_clear_hit_zones(&vibe->input_mgr);
 
-    const char* nav = jsc_nav_top(vibe->jsc);
-    if (nav) {
-        render_nav_widget(vibe, nav);
+    NavEntry nav_entry;
+    if (jsc_nav_top_entry(vibe->jsc, &nav_entry)) {
+        render_nav_widget_entry(vibe, &nav_entry);
     } else {
         int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
         int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
@@ -279,11 +302,16 @@ static void vibe_startup(struct android_app* app, int reload) {
         load_and_init_widgets(v);
     }
 
-    /* Restore nav stack after reload */
+    /* Restore full nav stack after reload */
     if (reload && v->saved_nav_depth > 0) {
-        jsc_nav_push(v->jsc, v->saved_nav[0]);
+        for (int i = 0; i < v->saved_nav_depth; i++) {
+            jsc_nav_push_with_params(v->jsc, v->saved_nav[i].spec,
+                                      v->saved_nav[i].params_hash,
+                                      v->saved_nav[i].params_json);
+        }
         jsc_nav_clear(v->jsc);
-        LOGI("Hot reload: nav restored: %s", v->saved_nav[0]);
+        LOGI("Hot reload: nav restored %d entries, top: %s",
+             v->saved_nav_depth, v->saved_nav[v->saved_nav_depth - 1].spec);
         v->saved_nav_depth = 0;
     }
 
@@ -328,13 +356,10 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
     if (preserve) {
         LOGI("Shutdown (preserve for hot reload)");
 
-        /* Save nav stack */
-        v->saved_nav_depth = 0;
-        const char* nav = jsc_nav_top(v->jsc);
-        if (nav) {
-            strncpy(v->saved_nav[0], nav, 255);
-            v->saved_nav[0][255] = '\0';
-            v->saved_nav_depth = 1;
+        /* Save full nav stack */
+        v->saved_nav_depth = jsc_nav_depth(v->jsc);
+        for (int i = 0; i < v->saved_nav_depth; i++) {
+            jsc_nav_get_entry(v->jsc, i, &v->saved_nav[i]);
         }
 
         /* Detach terminals so PTY fds survive */
@@ -553,13 +578,10 @@ static int vibe_tick(struct android_app* app) {
         } else if (rc == -2) {
             /* _stdlib.js changed — full JSC reload required */
             LOGI("stdlib changed, full reload");
-            char saved_nav[8][256];
-            int saved_depth = 0;
-            const char* nav = jsc_nav_top(v->jsc);
-            if (nav) {
-                strncpy(saved_nav[0], nav, 255);
-                saved_nav[0][255] = '\0';
-                saved_depth = 1;
+            NavEntry saved_nav[8];
+            int saved_depth = jsc_nav_depth(v->jsc);
+            for (int n = 0; n < saved_depth; n++) {
+                jsc_nav_get_entry(v->jsc, n, &saved_nav[n]);
             }
             Terminal* saved_terms[MAX_TERMINALS];
             jsc_terminals_detach(v->jsc, saved_terms);
@@ -572,12 +594,14 @@ static int vibe_tick(struct android_app* app) {
             if (v->jsc) {
                 jsc_terminals_attach(v->jsc, saved_terms);
                 load_and_init_widgets(v);
-                if (saved_depth > 0) {
-                    jsc_nav_push(v->jsc, saved_nav[0]);
-                    jsc_nav_clear(v->jsc);
+                for (int n = 0; n < saved_depth; n++) {
+                    jsc_nav_push_with_params(v->jsc, saved_nav[n].spec,
+                                              saved_nav[n].params_hash,
+                                              saved_nav[n].params_json);
                 }
-                LOGI("Full reload complete, nav restored: %s",
-                     saved_depth > 0 ? saved_nav[0] : "(none)");
+                if (saved_depth > 0) jsc_nav_clear(v->jsc);
+                LOGI("Full reload complete, nav restored %d entries: %s",
+                     saved_depth, saved_depth > 0 ? saved_nav[saved_depth - 1].spec : "(none)");
             } else {
                 LOGE("Full reload: jsc_init failed!");
                 for (int t = 0; t < MAX_TERMINALS; t++) {

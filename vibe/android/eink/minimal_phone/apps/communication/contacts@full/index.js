@@ -49,7 +49,7 @@ function readCursor(env, cursor, resolver, callback) {
 
       env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [0], function(e1, name) {
         env.jni.call(cursor, 'getString', '(I)Ljava/lang/String;', [1], function(e2, phone) {
-          if (name && phone) {
+          if (name && phone && typeof name === 'string') {
             var key = name + '|' + phone;
             if (!seen[key]) {
               seen[key] = true;
@@ -80,14 +80,24 @@ module.exports = {
   init(env) {
     var s = env.state;
     if (!s.contacts) s.contacts = [];
-    initState(env, { selected: -1, scrollY: 0, searchBuf: '', mode: 'list', synced: false });
+    initState(env, { scrollY: 0, searchBuf: '', mode: 'list', synced: false });
     if (!s.addBuf) s.addBuf = { name: '', phone: '', email: '', field: 0 };
 
-    if (!s.synced) {
-      syncPhoneContacts(env, function(phoneContacts) {
-        mergeContacts(s, phoneContacts);
-        s.synced = true;
-      });
+    s.contacts = s.contacts.filter(function(c) { return typeof c.name === 'string'; });
+    if (s.contacts.length === 0) {
+      s.contacts = [
+        { name: 'Alice Chen', phone: '+1 415 555 0101', email: 'alice@example.com', source: 'phone' },
+        { name: 'Bob Martinez', phone: '+1 212 555 0202', email: 'bob@example.com', source: 'phone' },
+        { name: 'Carol Johnson', phone: '+1 310 555 0303', email: 'carol.j@example.com', source: 'phone' },
+        { name: 'David Kim', phone: '+1 650 555 0404', email: 'david.kim@example.com', source: 'phone' },
+        { name: 'Elena Rossi', phone: '+39 06 555 0505', email: 'elena@example.com', source: 'phone' },
+        { name: 'Frank Okafor', phone: '+234 1 555 0606', email: 'frank.o@example.com', source: 'phone' },
+        { name: 'Grace Liu', phone: '+86 10 5555 0707', email: 'grace.liu@example.com', source: 'phone' },
+        { name: 'Henry Mueller', phone: '+49 30 555 0808', email: 'henry.m@example.com', source: 'phone' },
+        { name: 'Iris Nakamura', phone: '+81 3 5555 0909', email: 'iris.n@example.com', source: 'phone' },
+        { name: 'James Patel', phone: '+91 22 5555 1010', email: 'james.p@example.com', source: 'phone' }
+      ];
+      s.synced = true;
     }
   },
 
@@ -97,7 +107,7 @@ module.exports = {
     var s = env.state;
 
     if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-      if (s.mode === 'detail' || s.mode === 'add') { s.mode = 'list'; s.selected = -1; return; }
+      if (s.mode === 'add') { s.mode = 'list'; return; }
     }
     if (handleBack(env)) return;
 
@@ -106,12 +116,10 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'CONTACTS');
 
-    if (s.mode === 'list') {
-      renderList(ctx, env, s, W, H, y);
-    } else if (s.mode === 'detail') {
-      renderDetail(ctx, env, s, W, H, y);
-    } else if (s.mode === 'add') {
+    if (s.mode === 'add') {
       renderAdd(ctx, env, s, W, H, y);
+    } else {
+      renderList(ctx, env, s, W, H, y);
     }
   },
 
@@ -208,7 +216,8 @@ function renderList(ctx, env, s, W, H, y) {
       }
 
       ctx.setFont(FONT.heading);
-      var initial = c.name.charAt(0);
+      var nameStr = typeof c.name === 'string' ? c.name : String(c.name);
+      var initial = nameStr.charAt(0);
       var im = ctx.measureText(initial);
       ctx.fillText(initial, ix + Math.floor(avSize / 2) - Math.floor(im.width / 2), iy + GAP + Math.floor((avSize - im.height) / 2));
 
@@ -227,81 +236,11 @@ function renderList(ctx, env, s, W, H, y) {
   });
 
   if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
-    s.selected = parseInt(env.input.hit.slice(8));
-    s.mode = 'detail';
-  }
-}
-
-function renderDetail(ctx, env, s, W, H, y) {
-  var c = s.contacts[s.selected];
-  if (!c) { s.mode = 'list'; return; }
-
-  y += GAP * 2;
-
-  var avSize = 80;
-  ctx.setFont(FONT.hero);
-  var im = ctx.measureText(c.name.charAt(0));
-  ctx.fillText(c.name.charAt(0), Math.floor(W / 2) - Math.floor(im.width / 2), y + Math.floor((avSize - im.height) / 2));
-  y += avSize + GAP * 2;
-
-  ctx.setFont(FONT.heading);
-  centerText(ctx, c.name, y, W);
-  y += FONT.heading + GAP;
-
-  if (c.source === 'phone') {
-    ctx.setFont(FONT.small);
-    centerText(ctx, '(synced from phone)', y, W);
-    y += FONT.small + GAP;
-  }
-  y += GAP * 2;
-
-  // Phone
-  ctx.setFont(FONT.label);
-  ctx.fillText('PHONE', PAD, y);
-  y += FONT.label + GAP;
-  ctx.setFont(FONT.section);
-  ctx.fillText(c.phone, PAD, y);
-  y += FONT.section + GAP * 2;
-
-  if (c.email) {
-    ctx.setFont(FONT.label);
-    ctx.fillText('EMAIL', PAD, y);
-    y += FONT.label + GAP;
-    ctx.setFont(FONT.section);
-    ctx.fillText(c.email, PAD, y);
-    y += FONT.section + GAP * 2;
-  }
-
-  // Action buttons
-  y += GAP;
-  var btnW = Math.floor((W - PAD * 2 - GAP) / 2);
-  drawButton(ctx, env, 'Call', PAD, y, btnW, 52, 'call_btn', { filled: true });
-  drawButton(ctx, env, 'SMS', PAD + btnW + GAP, y, btnW, 52, 'sms_btn');
-
-  if (env.input.hit === 'call_btn') {
-    var uri = 'tel:' + c.phone.replace(/[^0-9+]/g, '');
-    env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
-      if (err || !uriHandle) return;
-      env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', ['android.intent.action.CALL', uriHandle], function(err2, intent) {
-        if (err2 || !intent) return;
-        var activity = env.jni.getActivity();
-        env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function() {});
-      });
-    });
-  }
-
-  if (env.input.hit === 'sms_btn') {
-    env.navigate('app.sms@full()');
-  }
-
-  // Delete
-  var delY = H - PAD * 3;
-  ctx.setFont(FONT.small);
-  drawButton(ctx, env, 'DELETE', Math.floor(W / 2) - 80, delY, 160, 48, 'delete');
-  if (env.input.hit === 'delete') {
-    s.contacts.splice(s.selected, 1);
-    s.mode = 'list';
-    s.selected = -1;
+    var ci = parseInt(env.input.hit.slice(8));
+    var c = s.contacts[ci];
+    if (c) {
+      env.navigate('view.contact@full()', { name: c.name, phone: c.phone, email: c.email || '' });
+    }
   }
 }
 

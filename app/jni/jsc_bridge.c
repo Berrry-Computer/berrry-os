@@ -88,7 +88,11 @@ struct JSCBridge {
     int active_widget;
 
     /* navigation stack */
-    char nav_stack[8][256];
+    struct {
+        char spec[256];
+        char params_hash[12];     /* "" for singleton */
+        char params_json[1024];   /* serialized JSON for persistence */
+    } nav_stack[8];
     int nav_depth;
     int nav_dirty;  /* flag: navigation changed, needs re-render */
 
@@ -733,10 +737,32 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     char* spec = jsvalue_to_cstring(ctx, args[0]);
     if (b->nav_depth < 7) {
-        strncpy(b->nav_stack[b->nav_depth], spec, 255);
+        strncpy(b->nav_stack[b->nav_depth].spec, spec, 255);
+        b->nav_stack[b->nav_depth].spec[255] = '\0';
+        b->nav_stack[b->nav_depth].params_hash[0] = '\0';
+        b->nav_stack[b->nav_depth].params_json[0] = '\0';
+
+        /* Optional second arg: params object */
+        if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+            hash_params(ctx, args[1], b->nav_stack[b->nav_depth].params_hash);
+            if (b->nav_stack[b->nav_depth].params_hash[0]) {
+                JSStringRef json = JSValueCreateJSONString(ctx, args[1], 0, NULL);
+                if (json) {
+                    size_t len = JSStringGetMaximumUTF8CStringSize(json);
+                    char* s = (char*)malloc(len);
+                    JSStringGetUTF8CString(json, s, len);
+                    JSStringRelease(json);
+                    strncpy(b->nav_stack[b->nav_depth].params_json, s, 1023);
+                    b->nav_stack[b->nav_depth].params_json[1023] = '\0';
+                    free(s);
+                }
+            }
+        }
+
         b->nav_depth++;
         b->nav_dirty = 1;
-        LOGI("Navigate push: %s (depth=%d)", spec, b->nav_depth);
+        LOGI("Navigate push: %s (hash=%s, depth=%d)", spec,
+             b->nav_stack[b->nav_depth - 1].params_hash, b->nav_depth);
     }
     free(spec);
     return JSValueMakeUndefined(ctx);
@@ -756,6 +782,17 @@ static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRe
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeUndefined(ctx);
     if (b->nav_depth > 0) {
+        /* Destroy parameterized instance being popped */
+        int top = b->nav_depth - 1;
+        if (b->nav_stack[top].params_hash[0]) {
+            char wid[256];
+            make_widget_id(wid, b->nav_stack[top].spec, b->nav_stack[top].params_hash);
+            int idx = find_widget(b, wid);
+            if (idx >= 0) {
+                destroy_widget_slot(b, idx);
+                LOGI("Navigate back: destroyed instance %s", wid);
+            }
+        }
         b->nav_depth--;
         b->nav_dirty = 1;
         LOGI("Navigate back (depth=%d)", b->nav_depth);
@@ -2518,7 +2555,7 @@ int jsc_check_nav(JSCBridge* bridge) {
 
 const char* jsc_nav_top(JSCBridge* bridge) {
     if (!bridge || bridge->nav_depth <= 0) return NULL;
-    return bridge->nav_stack[bridge->nav_depth - 1];
+    return bridge->nav_stack[bridge->nav_depth - 1].spec;
 }
 
 void jsc_nav_clear(JSCBridge* bridge) {
@@ -2527,11 +2564,85 @@ void jsc_nav_clear(JSCBridge* bridge) {
 
 void jsc_nav_push(JSCBridge* bridge, const char* spec) {
     if (!bridge || !spec || bridge->nav_depth >= 7) return;
-    strncpy(bridge->nav_stack[bridge->nav_depth], spec, 255);
-    bridge->nav_stack[bridge->nav_depth][255] = '\0';
+    strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
+    bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
+    bridge->nav_stack[bridge->nav_depth].params_hash[0] = '\0';
+    bridge->nav_stack[bridge->nav_depth].params_json[0] = '\0';
     bridge->nav_depth++;
     bridge->nav_dirty = 1;
     LOGI("Navigate push (C): %s (depth=%d)", spec, bridge->nav_depth);
+}
+
+int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out) {
+    if (!bridge || bridge->nav_depth <= 0) return 0;
+    int top = bridge->nav_depth - 1;
+    strncpy(out->spec, bridge->nav_stack[top].spec, 255);
+    out->spec[255] = '\0';
+    strncpy(out->params_hash, bridge->nav_stack[top].params_hash, 11);
+    out->params_hash[11] = '\0';
+    strncpy(out->params_json, bridge->nav_stack[top].params_json, 1023);
+    out->params_json[1023] = '\0';
+    return 1;
+}
+
+void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
+                               const char* params_hash, const char* params_json) {
+    if (!bridge || !spec || bridge->nav_depth >= 7) return;
+    strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
+    bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
+    if (params_hash) {
+        strncpy(bridge->nav_stack[bridge->nav_depth].params_hash, params_hash, 11);
+        bridge->nav_stack[bridge->nav_depth].params_hash[11] = '\0';
+    } else {
+        bridge->nav_stack[bridge->nav_depth].params_hash[0] = '\0';
+    }
+    if (params_json) {
+        strncpy(bridge->nav_stack[bridge->nav_depth].params_json, params_json, 1023);
+        bridge->nav_stack[bridge->nav_depth].params_json[1023] = '\0';
+    } else {
+        bridge->nav_stack[bridge->nav_depth].params_json[0] = '\0';
+    }
+    bridge->nav_depth++;
+    bridge->nav_dirty = 1;
+    LOGI("Navigate push (C): %s (hash=%s, depth=%d)", spec,
+         bridge->nav_stack[bridge->nav_depth - 1].params_hash, bridge->nav_depth);
+}
+
+int jsc_nav_depth(JSCBridge* bridge) {
+    return bridge ? bridge->nav_depth : 0;
+}
+
+int jsc_nav_get_entry(JSCBridge* bridge, int index, NavEntry* out) {
+    if (!bridge || index < 0 || index >= bridge->nav_depth) return 0;
+    strncpy(out->spec, bridge->nav_stack[index].spec, 255);
+    out->spec[255] = '\0';
+    strncpy(out->params_hash, bridge->nav_stack[index].params_hash, 11);
+    out->params_hash[11] = '\0';
+    strncpy(out->params_json, bridge->nav_stack[index].params_json, 1023);
+    out->params_json[1023] = '\0';
+    return 1;
+}
+
+int jsc_load_widget_with_params(JSCBridge* bridge, const char* spec,
+                                 const char* js_source, const char* params_json) {
+    if (!bridge || !spec || !js_source) return -1;
+
+    char ph[12] = "";
+    if (params_json && params_json[0]) {
+        JSStringRef str = JSStringCreateWithUTF8CString(params_json);
+        JSValueRef val = JSValueMakeFromJSONString(bridge->ctx, str);
+        JSStringRelease(str);
+        if (val && JSValueIsObject(bridge->ctx, val)) {
+            hash_params(bridge->ctx, val, ph);
+            int idx = create_widget_instance(bridge, spec, js_source, ph, val);
+            return (idx >= 0) ? 0 : -1;
+        }
+    }
+
+    /* No params or invalid JSON — load as singleton */
+    if (find_widget(bridge, spec) >= 0) return 1;
+    int idx = create_widget_instance(bridge, spec, js_source, "", NULL);
+    return (idx >= 0) ? 0 : -1;
 }
 
 Terminal* jsc_terminal_get(JSCBridge* bridge) {
@@ -2680,7 +2791,7 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     /* Re-create the singleton if it was the active (nav-stack top) widget */
     int is_active = 0;
     if (bridge->nav_depth > 0) {
-        const char* top = bridge->nav_stack[bridge->nav_depth - 1];
+        const char* top = bridge->nav_stack[bridge->nav_depth - 1].spec;
         if (strcmp(top, spec) == 0) is_active = 1;
     }
     if (is_active) {
