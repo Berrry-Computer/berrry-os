@@ -2,7 +2,7 @@ var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', '
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 module.exports = {
-  name: 'display.home.launcher',
+  name: 'app.home.launcher',
   params: { columns: 4 },
 
   init(env) {

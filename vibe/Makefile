@@ -72,10 +72,10 @@ install: apk
 	adb install -r $(OUT)/$(APK_NAME)
 	@echo "\n✓ Installed"
 
-# Push widget JS files to device
+# Push widget files to device (new tree structure)
 push:
-	adb shell mkdir -p /sdcard/vibe/apps /sdcard/vibe/state /sdcard/vibe/data /sdcard/vibe/fonts
-	@for f in vibe/apps/*.js; do adb push "$$f" "/sdcard/vibe/apps/$$(basename $$f)"; done
+	adb shell mkdir -p /sdcard/vibe/state /sdcard/vibe/data /sdcard/vibe/fonts
+	adb push vibe/android /sdcard/vibe/android
 	@for f in vibe/fonts/*; do [ -f "$$f" ] && adb push "$$f" "/sdcard/vibe/fonts/$$(basename $$f)" || true; done
 	@echo "\n✓ Widgets pushed"
 

@@ -268,8 +268,11 @@ static void vibe_startup(struct android_app* app, int reload) {
         memset(v->saved_terms, 0, sizeof(v->saved_terms));
     }
 
+    /* Scan directory tree for widget spec→path mapping */
+    widget_scan_init();
+
     /* Hot reload watcher for JS widgets */
-    hotreload_init(&v->hotreload, APPS_DIR);
+    hotreload_init(&v->hotreload, PLATFORM_DIR);
 
     /* Load boot spec and widgets */
     if (load_boot_spec(v) == 0) {
@@ -512,10 +515,41 @@ static int vibe_tick(struct android_app* app) {
 
     /* Check JS hot reload */
     if (hotreload_check(&v->hotreload)) {
-        LOGI("Hot reload triggered: %s", v->hotreload.changed_file);
-        int rc = jsc_reload_widget(v->jsc, v->hotreload.changed_file);
+        const char* changed = v->hotreload.changed_file;
+        LOGI("Hot reload triggered: %s", changed);
+
+        /* Resolve full path to spec via widget map */
+        const char* basename = strrchr(changed, '/');
+        basename = basename ? basename + 1 : changed;
+
+        /* Check for stdlib change */
+        int is_stdlib = (strcmp(basename, "_stdlib.js") == 0);
+
+        /* Rescan widget map in case new files were added */
+        widget_rescan();
+
+        const char* spec = widget_path_to_spec(changed);
+        int rc;
+        if (is_stdlib) {
+            rc = -2;
+        } else if (spec) {
+            /* Check if it's an icon file */
+            if (strcmp(basename, "icon.js") == 0) {
+                char icon_filename[512];
+                snprintf(icon_filename, sizeof(icon_filename), "%s.icon.js", spec);
+                rc = jsc_reload_widget(v->jsc, icon_filename);
+            } else {
+                char spec_filename[512];
+                snprintf(spec_filename, sizeof(spec_filename), "%s.js", spec);
+                rc = jsc_reload_widget(v->jsc, spec_filename);
+            }
+        } else {
+            LOGI("Hot reload: no spec found for %s, skipping", changed);
+            rc = 0;
+        }
+
         if (rc == -1) {
-            LOGE("Hot reload failed for: %s", v->hotreload.changed_file);
+            LOGE("Hot reload failed for: %s", changed);
         } else if (rc == -2) {
             /* _stdlib.js changed — full JSC reload required */
             LOGI("stdlib changed, full reload");

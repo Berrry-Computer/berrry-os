@@ -1,5 +1,8 @@
 #include "hotreload.h"
+#include <stdio.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
+#include <dirent.h>
 #include <poll.h>
 #include <unistd.h>
 #include <string.h>
@@ -12,10 +15,48 @@
 
 #define EVENT_BUF_SIZE 1024
 
+static void add_watch_recursive(HotReloader* hr, const char* dir) {
+    if (hr->watch_count >= HOTRELOAD_MAX_WATCHES) return;
+
+    int wd = inotify_add_watch(hr->inotify_fd, dir,
+                                IN_MODIFY | IN_CREATE | IN_MOVED_TO);
+    if (wd < 0) {
+        LOGE("inotify_add_watch failed for %s: %s", dir, strerror(errno));
+        return;
+    }
+    WatchEntry* we = &hr->watches[hr->watch_count++];
+    we->wd = wd;
+    strncpy(we->dir, dir, sizeof(we->dir) - 1);
+    we->dir[sizeof(we->dir) - 1] = '\0';
+
+    DIR* d = opendir(dir);
+    if (!d) return;
+
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+
+        char child[512];
+        snprintf(child, sizeof(child), "%s/%s", dir, ent->d_name);
+
+        struct stat st;
+        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            add_watch_recursive(hr, child);
+        }
+    }
+    closedir(d);
+}
+
+static const char* find_dir_for_wd(HotReloader* hr, int wd) {
+    for (int i = 0; i < hr->watch_count; i++) {
+        if (hr->watches[i].wd == wd) return hr->watches[i].dir;
+    }
+    return NULL;
+}
+
 int hotreload_init(HotReloader* hr, const char* watch_dir) {
     memset(hr, 0, sizeof(HotReloader));
     hr->inotify_fd = -1;
-    hr->watch_fd = -1;
 
     hr->inotify_fd = inotify_init1(IN_NONBLOCK);
     if (hr->inotify_fd < 0) {
@@ -23,16 +64,8 @@ int hotreload_init(HotReloader* hr, const char* watch_dir) {
         return -1;
     }
 
-    hr->watch_fd = inotify_add_watch(hr->inotify_fd, watch_dir,
-                                      IN_MODIFY | IN_CREATE | IN_MOVED_TO);
-    if (hr->watch_fd < 0) {
-        LOGE("inotify_add_watch failed for %s: %s", watch_dir, strerror(errno));
-        close(hr->inotify_fd);
-        hr->inotify_fd = -1;
-        return -1;
-    }
-
-    LOGI("Watching directory: %s", watch_dir);
+    add_watch_recursive(hr, watch_dir);
+    LOGI("Watching %d directories under: %s", hr->watch_count, watch_dir);
     return 0;
 }
 
@@ -55,10 +88,16 @@ int hotreload_check(HotReloader* hr) {
     while (i < len) {
         struct inotify_event* event = (struct inotify_event*)&buf[i];
         if (event->len > 0) {
-            strncpy(hr->changed_file, event->name, 255);
-            hr->changed_file[255] = '\0';
+            const char* dir = find_dir_for_wd(hr, event->wd);
+            if (dir) {
+                snprintf(hr->changed_file, sizeof(hr->changed_file),
+                         "%s/%s", dir, event->name);
+            } else {
+                strncpy(hr->changed_file, event->name, sizeof(hr->changed_file) - 1);
+                hr->changed_file[sizeof(hr->changed_file) - 1] = '\0';
+            }
             hr->changed = 1;
-            LOGI("File changed: %s", event->name);
+            LOGI("File changed: %s", hr->changed_file);
         }
         i += sizeof(struct inotify_event) + event->len;
     }
@@ -67,10 +106,12 @@ int hotreload_check(HotReloader* hr) {
 }
 
 void hotreload_destroy(HotReloader* hr) {
-    if (hr->watch_fd >= 0) {
-        inotify_rm_watch(hr->inotify_fd, hr->watch_fd);
-        hr->watch_fd = -1;
+    for (int i = 0; i < hr->watch_count; i++) {
+        if (hr->watches[i].wd >= 0) {
+            inotify_rm_watch(hr->inotify_fd, hr->watches[i].wd);
+        }
     }
+    hr->watch_count = 0;
     if (hr->inotify_fd >= 0) {
         close(hr->inotify_fd);
         hr->inotify_fd = -1;

@@ -35,9 +35,91 @@ async function fetchAndCache(url, opts) {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
-const APPS_DIR = resolve(ROOT, 'vibe/apps');
+const PLATFORM_DIR = resolve(ROOT, 'vibe/android/eink/minimal_phone');
+const APPS_DIR = resolve(ROOT, 'vibe/apps'); // legacy fallback
 const FONTS_DIR = resolve(__dirname, '../fonts');
 const OUT_DIR = resolve(__dirname, 'output');
+
+// ── Widget resolver: scan tree, build spec→path map ──
+import { statSync } from 'fs';
+
+const NAME_FIXUPS = {
+  notes_editor: 'notes.editor', multi_counter: 'multi-counter',
+  home_launcher: 'home.launcher', todos_checklist: 'todos.checklist',
+  timer_pomodoro: 'timer.pomodoro', egl_service: 'egl-service',
+  gl_iframe: 'gl-iframe'
+};
+
+function dirToSpec(relPath) {
+  const parts = relPath.split('/');
+  if (parts.length < 2) return relPath;
+  const entity = parts[0];
+  const leaf = parts[parts.length - 1];
+  const atIdx = leaf.indexOf('@');
+  let name = atIdx >= 0 ? leaf.slice(0, atIdx) : leaf;
+  name = NAME_FIXUPS[name] || name;
+  let suffix = atIdx >= 0 ? leaf.slice(atIdx) : '';
+  if (suffix.includes('__')) {
+    suffix = suffix.replace('__', '(') + ')';
+  } else if (suffix) {
+    suffix += '()';
+  }
+  if (entity === 'apps') return `app.${name}${suffix}`;
+  if (entity === 'widgets' || entity === 'controls') {
+    const cats = parts.slice(1, -1).join('.');
+    return `${cats}.${name}${suffix}`;
+  }
+  if (entity === 'dev') {
+    if (name === 'egl-service' || name === 'gl-iframe') return `test.${name}${suffix}`;
+    if (name === 'fonttest') return `tool.${name}${suffix}`;
+    return `app.${name}${suffix}`;
+  }
+  return leaf;
+}
+
+const widgetMap = new Map(); // spec → { index, icon }
+
+function scanDir(base, rel) {
+  const full = rel ? join(base, rel) : base;
+  let entries;
+  try { entries = readdirSync(full); } catch { return; }
+  for (const e of entries) {
+    if (e.startsWith('.') || e === 'CLAUDE.md' || e === 'spec.md') continue;
+    const childRel = rel ? `${rel}/${e}` : e;
+    const childFull = join(base, childRel);
+    try {
+      if (statSync(childFull).isDirectory()) {
+        scanDir(base, childRel);
+      } else if (e === 'index.js' || e === 'icon.js') {
+        const parentRel = childRel.split('/').slice(0, -1).join('/');
+        const spec = dirToSpec(parentRel);
+        if (!widgetMap.has(spec)) widgetMap.set(spec, {});
+        const entry = widgetMap.get(spec);
+        if (e === 'index.js') entry.index = childFull;
+        else entry.icon = childFull;
+      } else if (e.startsWith('_') && e.endsWith('.js')) {
+        const spec = e.replace('.js', '');
+        widgetMap.set(spec, { index: childFull });
+      }
+    } catch {}
+  }
+}
+
+if (existsSync(PLATFORM_DIR)) scanDir(PLATFORM_DIR, '');
+
+function resolveWidget(spec) {
+  const entry = widgetMap.get(spec);
+  return entry ? entry.index : null;
+}
+
+function resolveIcon(spec) {
+  const entry = widgetMap.get(spec);
+  return entry ? entry.icon : null;
+}
+
+function allWidgetSpecs() {
+  return [...widgetMap.keys()].filter(s => !s.startsWith('_'));
+}
 
 const W = 600, H = 800;
 
@@ -174,11 +256,10 @@ function translatedCtx(base, dx, dy) {
 const iconCache = {};
 
 async function loadIcons() {
-  const files = readdirSync(APPS_DIR).filter(f => f.endsWith('.icon.js'));
-  for (const f of files) {
+  for (const [spec, entry] of widgetMap) {
+    if (!entry.icon) continue;
     try {
-      const mod = await import(join(APPS_DIR, f));
-      const spec = f.replace('.icon.js', '');
+      const mod = await import(entry.icon);
       iconCache[spec] = mod.default;
     } catch(e) { /* skip broken icons */ }
   }
@@ -212,8 +293,8 @@ function makeEnv(ctx, canvas, widgetState, params) {
 
       // Try to load and render actual child widget
       try {
-        const childFile = join(APPS_DIR, spec + '.js');
-        if (existsSync(childFile)) {
+        const childFile = resolveWidget(spec);
+        if (childFile && existsSync(childFile)) {
           // Use dynamic import would be async; for now draw placeholder
         }
       } catch(e) {}
@@ -269,7 +350,7 @@ function makeEnv(ctx, canvas, widgetState, params) {
 
 // ── Load stdlib ──
 async function loadStdlib() {
-  const stdlibPath = join(APPS_DIR, '_stdlib.js');
+  const stdlibPath = resolveWidget('_stdlib') || join(APPS_DIR, '_stdlib.js');
   if (!existsSync(stdlibPath)) {
     console.warn('Warning: _stdlib.js not found');
     return;
@@ -340,15 +421,13 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
 
 // ── Render a widget to PNG (supports multiple scenarios) ──
 async function renderWidget(specOrFile) {
-  const filename = specOrFile.endsWith('.js') ? specOrFile : specOrFile + '.js';
-  const filepath = join(APPS_DIR, filename);
+  const spec = specOrFile.endsWith('.js') ? specOrFile.replace('.js', '') : specOrFile;
+  const filepath = resolveWidget(spec);
 
-  if (!existsSync(filepath)) {
-    console.error(`Widget not found: ${filepath}`);
+  if (!filepath || !existsSync(filepath)) {
+    console.error(`Widget not found: ${spec}`);
     return null;
   }
-
-  const spec = filename.replace('.js', '');
 
   // Import widget
   const mod = await import(filepath + '?t=' + Date.now()); // cache-bust
@@ -392,12 +471,14 @@ async function main() {
 
   if (widgetArgs.length === 0) {
     // Render all widgets
-    const files = readdirSync(APPS_DIR)
-      .filter(f => f.endsWith('.js') && !f.startsWith('_') && !f.endsWith('.icon.js'));
-    console.log(`Rendering ${files.length} widgets...`);
-    for (const f of files) {
-      try { await renderWidget(f); }
-      catch(e) { console.error(`Error rendering ${f}:`, e.message); }
+    const specs = allWidgetSpecs().filter(s => {
+      const e = widgetMap.get(s);
+      return e && e.index && !s.endsWith('.icon');
+    });
+    console.log(`Rendering ${specs.length} widgets...`);
+    for (const s of specs) {
+      try { await renderWidget(s); }
+      catch(e) { console.error(`Error rendering ${s}:`, e.message); }
     }
   } else {
     // Render specified widgets
@@ -410,13 +491,22 @@ async function main() {
   if (watchMode) {
     const { watch } = await import('chokidar');
     console.log('\nWatching for changes...');
-    const watcher = watch(join(APPS_DIR, '*.js'), { ignoreInitial: true });
-    watcher.on('change', async (path) => {
-      const f = basename(path);
-      if (f.startsWith('_') || f.endsWith('.icon.js')) return;
-      console.log(`\nChanged: ${f}`);
-      try { await renderWidget(f); }
-      catch(e) { console.error(`Error rendering ${f}:`, e.message); }
+    const watcher = watch(join(PLATFORM_DIR, '**/*.js'), { ignoreInitial: true });
+    watcher.on('change', async (changedPath) => {
+      const f = basename(changedPath);
+      if (f.startsWith('_') || f === 'icon.js') return;
+      // Re-scan to pick up new files
+      widgetMap.clear();
+      scanDir(PLATFORM_DIR, '');
+      // Find which spec this file belongs to
+      for (const [spec, entry] of widgetMap) {
+        if (entry.index === changedPath) {
+          console.log(`\nChanged: ${spec}`);
+          try { await renderWidget(spec); }
+          catch(e) { console.error(`Error rendering ${spec}:`, e.message); }
+          break;
+        }
+      }
     });
   }
 }

@@ -942,10 +942,25 @@ static JSObjectRef find_or_load_icon(JSCBridge* b, const char* spec) {
 
     int slot = icon_cache_slot(b);
 
-    /* Load icon JS: spec + ".icon" */
+    /* Load icon JS from widget map or fallback to old spec+".icon" path */
+    const char* icon_path = widget_find_icon_path(spec);
+    char* js = NULL;
     char icon_spec[512];
-    snprintf(icon_spec, sizeof(icon_spec), "%s.icon", spec);
-    char* js = widget_load_js(icon_spec);
+    if (icon_path) {
+        FILE* f = fopen(icon_path, "r");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            js = (char*)malloc(sz + 1);
+            if (js) { fread(js, 1, sz, f); js[sz] = '\0'; }
+            fclose(f);
+        }
+        snprintf(icon_spec, sizeof(icon_spec), "%s.icon", spec);
+    } else {
+        snprintf(icon_spec, sizeof(icon_spec), "%s.icon", spec);
+        js = widget_load_js(icon_spec);
+    }
     if (!js) {
         /* Cache the miss so we don't re-read every frame */
         strncpy(b->icons[slot].spec, spec, 255);
