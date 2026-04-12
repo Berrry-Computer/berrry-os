@@ -15,7 +15,7 @@ There are two distinct development environments:
 Build the native C app, push widget JS files, and debug via adb. Used for C code changes, full rebuilds, and bulk widget pushes.
 
 **On-device (Claude Code running on the Minimal Phone itself):**
-Widget JS files live at `/sdcard/vibe/apps/` which is the same as `/storage/emulated/0/berry-os/vibe/apps/`. Writing/editing files there is instant — hot reload picks up changes automatically via inotify. No build step needed for JS widget changes. Do NOT run `make push` or adb commands when on-device.
+Widget JS files live under `/sdcard/berry-os/vibe/android/eink/minimal_phone/`. Writing/editing files there is instant — hot reload picks up changes automatically via inotify. No build step needed for JS widget changes. Do NOT run `make push` or adb commands when on-device.
 
 **From a dev machine (macOS/Linux with adb):**
 ```bash
@@ -47,11 +47,11 @@ The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from th
 
 ### On-Device (Claude Code in terminal)
 
-Edit widget JS files directly on the phone via the terminal app. The on-device git repo lives at `/sdcard/berry-os/` with widget files in `vibe/apps/`. File saves trigger hot reload (inotify on `vibe/apps/`). Do NOT run `make push` or adb commands when on-device.
+Edit widget JS files directly on the phone via the terminal app. The on-device git repo lives at `/sdcard/berry-os/` with widget files in `vibe/android/eink/minimal_phone/`. File saves trigger hot reload via inotify. Do NOT run `make push` or adb commands when on-device.
 
-**Key difference:** On-device, the repo root is `/sdcard/berry-os/` so paths like `vibe/apps/` resolve correctly. The C app reads from `/sdcard/berry-os/vibe/` (defined in `app/jni/paths.h` as `VIBE_ROOT`).
+**Key difference:** On-device, the repo root is `/sdcard/berry-os/` so paths like `vibe/android/eink/minimal_phone/apps/` resolve correctly. The C app reads from `/sdcard/berry-os/vibe/` (defined in `app/jni/paths.h` as `VIBE_ROOT`).
 
-**How to check environment:** If `/sdcard/vibe/apps/` exists and is writable, you're on-device. If not, use the make/adb workflow.
+**How to check environment:** If `/sdcard/berry-os/vibe/android/` exists and is writable, you're on-device. If not, use the make/adb workflow.
 
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 
@@ -63,19 +63,31 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
 
-**Widget spec format:** `{category}.{type}.{variant}@{size}+{features}({param~type})` — e.g. `display.clock@small(format~str)`. The spec string doubles as the JS filename and widget ID.
+**Widget file layout:** Apps and widgets live under `vibe/android/eink/minimal_phone/` in a hierarchical directory tree:
+
+```
+apps/{category}/{name}@{size}[+features][__params]/index.js   → app.{name}@{size}(...)
+widgets/{category}/{name}@{size}[...]/index.js                → {category}.{name}@{size}(...)
+controls/{category}/{name}@{size}[...]/index.js               → {category}.{name}@{size}(...)
+lib/_stdlib.js                                                 → loaded at init
+dev/{name}@{size}/index.js                                     → dev tools
+```
+
+Directory names use `__` for params (converted to `()` in the spec) and `_` in multi-word names (resolved via a fixup table in `widget.c`). E.g. directory `home_launcher@full+scroll__columns~int` → spec `app.home.launcher@full+scroll(columns~int)`.
+
+**Widget spec format:** `{entity}.{name}@{size}+{features}({param~type})` — e.g. `app.weather@full()`, `display.clock@small(format~str)`. The spec is derived from the directory path by `widget.c`, not from the filename. The `apps/` entity always gets the `app.` prefix; `widgets/` and `controls/` use their subcategory as prefix.
 
 **Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
 
 **State persistence:** Widget state (`env.state`) is auto-saved as JSON. Singletons: `state/{spec}.json`. Parameterized instances: `state/{spec}/{params_hash}.json`. Saved after both init and render calls.
 
-**Hot reload:** inotify watches `/sdcard/vibe/apps/` — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
+**Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`) — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
 
-**Icons:** Each app can have an icon file named `{spec}.icon.js` (e.g. `app.weather@full().icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
+**Icons:** Each app directory can contain an `icon.js` alongside `index.js` (e.g. `apps/internet/weather@full/icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
 
 **Navigation:** `env.navigate(spec)` pushes a widget spec onto the nav stack (max depth 8). `env.back()` pops. The main loop detects nav changes and re-renders the top-of-stack widget.
 
-**App registration:** The home launcher (`display.home.launcher@full+scroll`) has a hardcoded `s.apps` array of `{spec, label}` entries. Tapping a tile calls `env.navigate(spec)`. To add an app to the home screen, add an entry to this array.
+**App registration:** The home launcher (`app.home.launcher@full+scroll(columns~int)`) has a hardcoded `s.apps` array of `{spec, label}` entries. Tapping a tile calls `env.navigate(spec)`. To add an app to the home screen, add an entry to this array.
 
 ## Drawing Context (`ctx`) API
 
@@ -142,7 +154,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 ## Standard Library (`_stdlib.js`)
 
-`vibe/apps/_stdlib.js` is auto-loaded by the JSC bridge at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
+`vibe/android/eink/minimal_phone/lib/_stdlib.js` is auto-loaded by the JSC bridge at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
 
 **Constants:** `PAD` (20), `GAP` (8), `RULE` (2), `FONT` (`{ title: 22, body: 18, small: 14, back: 18 }`)
 

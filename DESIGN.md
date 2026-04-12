@@ -388,4 +388,4 @@ The filename IS the generation spec. Parsing `interactive.timer.pomodoro@medium+
 
 ## Edit Mode
 
-Termux + Claude Code runs alongside. Claude Code edits `.js` files in `/sdcard/vibe/apps/` directly. The native app watches for file changes via inotify and hot reloads. The phone edits itself.
+Termux + Claude Code runs alongside. Claude Code edits `.js` files in `/sdcard/vibe/android/eink/minimal_phone/` directly. The native app watches for file changes via inotify and hot reloads. The phone edits itself.

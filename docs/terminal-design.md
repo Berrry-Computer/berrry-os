@@ -358,7 +358,7 @@ After bootstrap:
 ```bash
 npm install -g @anthropic-ai/claude-code
 export ANTHROPIC_API_KEY=sk-ant-...
-cd /sdcard/vibe/apps/
+cd /sdcard/berry-os/
 claude
 ```
 
@@ -385,7 +385,7 @@ Files to create/modify:
 - `app/jni/terminal.c` / `terminal.h` — forkpty, read/write, libvterm integration
 - `app/jni/Android.mk` — add terminal.c and libvterm sources
 - `app/jni/jsc_bridge.c` — add termStart/termInput/termRender/termKill/termSpecial/termCtrl
-- `vibe/apps/app.terminal@full().js` — widget
+- `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js` — widget
 - Download and add libvterm source to `app/jni/libvterm/`
 
 Test with `/system/bin/sh` (always available, no bootstrap needed).
