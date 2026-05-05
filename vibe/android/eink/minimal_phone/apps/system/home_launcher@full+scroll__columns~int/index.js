@@ -51,6 +51,7 @@ module.exports = {
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
+      { spec: 'app.simcity@full()', label: 'SimCity' },
       // Dev
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.multi-counter@full()', label: 'MultiCtr' },
