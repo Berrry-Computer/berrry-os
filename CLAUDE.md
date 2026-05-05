@@ -53,6 +53,8 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 **How to check environment:** If `/sdcard/berry-os/vibe/android/` exists and is writable, you're on-device. If not, use the make/adb workflow.
 
+**Running Claude Code on-device:** Claude Code's native binary requires Linux (glibc), not Android (bionic), so it runs inside a proot'd Debian rootfs. Open Term → `proot-distro login debian` → `claude`. The Debian rootfs lives at `/data/data/com.vibe.os/files/usr/var/lib/proot-distro/installed-rootfs/debian/`; `/sdcard/berry-os/` is bind-mounted inside, so editing the repo from `claude` works directly. See `docs/claude-code-on-device.md` for the full setup procedure (proot + libtalloc + file + unzip + proot-distro + Debian + Node + claude-code).
+
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 
 ## Architecture
