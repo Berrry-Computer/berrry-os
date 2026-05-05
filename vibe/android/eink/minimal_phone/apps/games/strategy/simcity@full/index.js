@@ -3,11 +3,10 @@
 
 var COLS = 24, ROWS = 24;
 var VC = 12, VR = 12;
-var TILE = 48;
-var MAP_VW = VC * TILE, MAP_VH = VR * TILE;
-var MAP_X = Math.floor((600 - MAP_VW) / 2);  // 12
-var MAP_Y = 104;
-var EDGE = 14;  // pan-edge thickness on each side of viewport
+var TILE = 40;
+var MAP_VW = VC * TILE, MAP_VH = VR * TILE;       // 480 x 480
+var MAP_X = Math.floor((600 - MAP_VW) / 2);       // 60
+var MAP_Y = 100;
 
 // Terrain
 var G_GRASS = 0, G_WATER = 1, G_MOUNTAIN = 2;
@@ -411,40 +410,28 @@ function drawViewport(ctx, s) {
   ctx.setLineWidth(1);
 }
 
-// ── Edge-pan strips (overlaid on viewport edges) ──
-function drawPanEdges(ctx, env, s) {
-  // 4 thin strips along each edge of the viewport. Tap to scroll one tile.
-  function edge(x, y, w, h, id, glyph) {
-    var pressed = env.input.pressed === id;
-    if (pressed) {
-      ctx.setColor('#000000'); ctx.fillRect(x, y, w, h);
-      ctx.setColor('#FFFFFF');
-    } else {
-      // Subtle: thin frame, no fill
-      ctx.setColor('#000000');
-    }
-    // Glyph
-    var cx = x + Math.floor(w / 2), cy = y + Math.floor(h / 2);
-    if (glyph === 'up') {
-      ctx.fillPolygon([cx - 8, cy + 4, cx + 8, cy + 4, cx, cy - 6]);
-    } else if (glyph === 'down') {
-      ctx.fillPolygon([cx - 8, cy - 4, cx + 8, cy - 4, cx, cy + 6]);
-    } else if (glyph === 'left') {
-      ctx.fillPolygon([cx + 4, cy - 8, cx + 4, cy + 8, cx - 6, cy]);
-    } else {
-      ctx.fillPolygon([cx - 4, cy - 8, cx - 4, cy + 8, cx + 6, cy]);
-    }
+// ── Pan buttons (large, in dedicated row below map) ──
+function drawPanButton(ctx, env, x, y, sz, id, glyph, enabled) {
+  var pressed = env.input.pressed === id;
+  if (pressed && enabled) {
+    ctx.setColor('#000000'); ctx.fillRect(x, y, sz, sz);
+    ctx.setColor('#FFFFFF');
+  } else {
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, sz, sz);
     ctx.setColor('#000000');
-    env.hitZone(x, y, w, h, id);
+    if (enabled) ctx.strokeRect(x, y, sz, sz);
+    else { ctx.setLineWidth(1); ctx.strokeRect(x, y, sz, sz); }
   }
-  // Top
-  if (s.viewY > 0)            edge(MAP_X,                 MAP_Y - EDGE,        MAP_VW, EDGE, 'pan_up',    'up');
-  // Bottom
-  if (s.viewY < ROWS - VR)    edge(MAP_X,                 MAP_Y + MAP_VH,      MAP_VW, EDGE, 'pan_down',  'down');
-  // Left
-  if (s.viewX > 0)            edge(MAP_X - EDGE,          MAP_Y,               EDGE,   MAP_VH, 'pan_left',  'left');
-  // Right
-  if (s.viewX < COLS - VC)    edge(MAP_X + MAP_VW,        MAP_Y,               EDGE,   MAP_VH, 'pan_right', 'right');
+  // Glyph
+  var cx = x + Math.floor(sz / 2), cy = y + Math.floor(sz / 2);
+  var armW = 18, armH = 14;
+  if (!enabled) ctx.setColor('#888888');
+  if (glyph === 'up')         ctx.fillPolygon([cx - armW, cy + armH/2, cx + armW, cy + armH/2, cx, cy - armH]);
+  else if (glyph === 'down')  ctx.fillPolygon([cx - armW, cy - armH/2, cx + armW, cy - armH/2, cx, cy + armH]);
+  else if (glyph === 'left')  ctx.fillPolygon([cx + armH/2, cy - armW, cx + armH/2, cy + armW, cx - armH, cy]);
+  else                        ctx.fillPolygon([cx - armH/2, cy - armW, cx - armH/2, cy + armW, cx + armH, cy]);
+  ctx.setColor('#000000');
+  if (enabled) env.hitZone(x, y, sz, sz, id);
 }
 
 function drawToolGlyph(ctx, tool, x, y, sz, inv) {
@@ -581,16 +568,29 @@ module.exports = {
     // Viewport
     drawViewport(ctx, s);
 
-    // Edge-pan strips (overlay)
-    drawPanEdges(ctx, env, s);
-
     if (!s.gameOver) env.hitZone(MAP_X, MAP_Y, MAP_VW, MAP_VH, 'map');
 
+    // Pan + Action row
+    var panY = 588, panSz = 72;
+    var panGap = 8;
+    var panRowW = 4 * panSz + 3 * panGap; // 312
+    var panX = PAD;                        // 20
+    drawPanButton(ctx, env, panX + 0 * (panSz + panGap), panY, panSz, 'pan_left',  'left',  s.viewX > 0);
+    drawPanButton(ctx, env, panX + 1 * (panSz + panGap), panY, panSz, 'pan_up',    'up',    s.viewY > 0);
+    drawPanButton(ctx, env, panX + 2 * (panSz + panGap), panY, panSz, 'pan_down',  'down',  s.viewY < ROWS - VR);
+    drawPanButton(ctx, env, panX + 3 * (panSz + panGap), panY, panSz, 'pan_right', 'right', s.viewX < COLS - VC);
+
+    // NEXT YEAR button (right of pan row)
+    var actionW = W - PAD - (panX + panRowW + GAP * 2);  // ~200
+    var actionX = panX + panRowW + GAP * 2;
+    drawButton(ctx, env, s.gameOver ? 'RESTART' : 'NEXT YEAR',
+      actionX, panY, actionW, panSz, 'nextyear', { filled: !s.gameOver });
+
     // Tool palette
-    var palY = 696, palH = 56;
+    var palY = 668, palH = 72;
     var nT = TOOL_LABEL.length;
-    var toolW = 92, toolGap = 6;
-    var totalW = nT * toolW + (nT - 1) * toolGap;
+    var toolW = 84, toolGap = 8;
+    var totalW = nT * toolW + (nT - 1) * toolGap;  // 504 + 40 = 544
     var palX = Math.floor((W - totalW) / 2);
     for (var i = 0; i < nT; i++) {
       var bx = palX + i * (toolW + toolGap);
@@ -603,29 +603,29 @@ module.exports = {
         ctx.setColor('#FFFFFF'); ctx.fillRect(bx, palY, toolW, palH);
         ctx.setColor('#000000'); ctx.strokeRect(bx, palY, toolW, palH);
       }
-      drawToolGlyph(ctx, i, bx + 4, palY + 4, 36, inv);
+      drawToolGlyph(ctx, i, bx + 4, palY + 4, 40, inv);
       ctx.setColor(inv ? '#FFFFFF' : '#000000');
       ctx.setFont(FONT.small);
-      ctx.fillText(TOOL_LABEL[i], bx + 44, palY + 12);
-      ctx.fillText('$' + TOOL_COST[i], bx + 44, palY + 36);
+      var lbl = TOOL_LABEL[i];
+      var lm = ctx.measureText(lbl);
+      ctx.fillText(lbl, bx + toolW - lm.width - 6, palY + 12);
+      var costStr = '$' + TOOL_COST[i];
+      var cm = ctx.measureText(costStr);
+      ctx.fillText(costStr, bx + toolW - cm.width - 6, palY + palH - 22);
       env.hitZone(bx, palY, toolW, palH, 'tool_' + i);
       ctx.setColor('#000000');
     }
 
-    // Bottom strip
-    var botY = 756;
-    var botH = H - botY - 4;
-    var btnW = 130;
+    // Status strip (bottom)
+    var statusY = 748;
     ctx.setFont(FONT.small);
-    var net = stats.income - stats.expense;
-    var netStr = (net >= 0 ? '+$' : '-$') + Math.abs(net) + '/yr';
-    ctx.fillText('Net ' + netStr + '   Jobs ' + stats.jobs, PAD, botY + 4);
+    var netN = stats.income - stats.expense;
+    var netStr = (netN >= 0 ? '+$' : '-$') + Math.abs(netN) + '/yr';
+    ctx.setColor('#000000');
+    ctx.fillText('Net ' + netStr + '   Jobs ' + stats.jobs, PAD, statusY + 4);
     var msg = s.message || '';
-    var msgT = truncateText(ctx, msg, W - PAD * 2 - btnW - GAP);
-    ctx.fillText(msgT, PAD, botY + 24);
-
-    drawButton(ctx, env, s.gameOver ? 'RESTART' : 'NEXT YEAR',
-      W - PAD - btnW, botY, btnW, botH - 4, 'nextyear', { filled: !s.gameOver });
+    var msgT = truncateText(ctx, msg, W - PAD * 2);
+    ctx.fillText(msgT, PAD, statusY + 26);
 
     // ── Input ──
     var hit = env.input.hit;
