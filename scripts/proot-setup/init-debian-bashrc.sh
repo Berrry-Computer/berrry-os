@@ -20,8 +20,15 @@ echo "=== claude installed ==="
 SETUP
 chmod 755 "$ROOTFS/root/auto-setup.sh"
 if ! grep -q auto-setup "$ROOTFS/root/.bashrc" 2>/dev/null; then
-  echo '' >> "$ROOTFS/root/.bashrc"
-  echo '# auto-run installer once' >> "$ROOTFS/root/.bashrc"
-  echo '[ -f /root/auto-setup.sh ] && [ ! -f /root/.setup-done ] && bash /root/auto-setup.sh' >> "$ROOTFS/root/.bashrc"
+  cat >> "$ROOTFS/root/.bashrc" << 'BRC'
+
+# auto-run installer once
+[ -f /root/auto-setup.sh ] && [ ! -f /root/.setup-done ] && bash /root/auto-setup.sh
+
+# drop into the project repo so `claude` picks up CLAUDE.md
+if [ -d /sdcard/berry-os ] && [ "$PWD" = "/root" ]; then
+    cd /sdcard/berry-os
+fi
+BRC
 fi
 echo "Bashrc patched. Now run: proot-distro login debian"
