@@ -380,20 +380,8 @@ module.exports = {
         }
         tab = s.activeTab;
 
-        // --- Back handling: double-tap Escape ---
-        if (key === 'Escape') {
-            var now = Date.now();
-            if (now - s.lastEsc < 400) {
-                env.back();
-                return;
-            }
-            s.lastEsc = now;
-            env.termWrite('\x1b', tab);
-        }
-        if (hit === 'back_btn' || key === 'Back') {
-            env.back();
-            return;
-        }
+        // --- Back handling: tap "< Back" or hardware Back key ---
+        if (handleBack(env)) return;
 
         // Start terminal in tab 0 on first render
         if (!s.started) {
