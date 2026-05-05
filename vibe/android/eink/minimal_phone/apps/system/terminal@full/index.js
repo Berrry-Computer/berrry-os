@@ -135,6 +135,7 @@ function openUrl(env, url) {
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
+var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.body;
 
@@ -298,8 +299,10 @@ function drawExtractingScreen(ctx, env) {
     }
 }
 
-function getShell(s) {
-    return (s.setupMode === 'skip') ? '/system/bin/sh' : BASH_PATH;
+function getShell(s, env) {
+    if (s.setupMode === 'skip') return '/system/bin/sh';
+    if (env && env.fileExists && env.fileExists(VIBE_SHELL_PATH)) return VIBE_SHELL_PATH;
+    return BASH_PATH;
 }
 
 module.exports = {
@@ -355,7 +358,7 @@ module.exports = {
             // Find first unused slot
             for (var i = 0; i < MAX_TABS; i++) {
                 if (!env.termAlive(i)) {
-                    env.termStart(getShell(s), i);
+                    env.termStart(getShell(s, env), i);
                     s.activeTab = i;
                     if (i + 1 > s.tabCount) s.tabCount = i + 1;
                     break;
@@ -394,7 +397,7 @@ module.exports = {
 
         // Start terminal in tab 0 on first render
         if (!s.started) {
-            env.termStart(getShell(s), 0);
+            env.termStart(getShell(s, env), 0);
             s.started = true;
             s.tabCount = 1;
             env.timer(100);
@@ -415,7 +418,7 @@ module.exports = {
                 if (newTab < s.tabCount) {
                     s.activeTab = newTab;
                 } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    env.termStart(getShell(s), newTab);
+                    env.termStart(getShell(s, env), newTab);
                     s.activeTab = newTab;
                     s.tabCount = newTab + 1;
                 }
@@ -480,7 +483,7 @@ module.exports = {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
             if (key === 'Enter') {
-                env.termStart(getShell(s), tab);
+                env.termStart(getShell(s, env), tab);
             }
         }
 

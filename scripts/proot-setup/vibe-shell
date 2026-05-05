@@ -1,0 +1,11 @@
+#!/data/data/com.vibe.os/files/usr/bin/bash
+# Wrapper used as the default term widget shell.
+# Drops into proot-distro Debian if the rootfs is installed, else falls back to plain bash.
+PREFIX=/data/data/com.vibe.os/files/usr
+ROOTFS="$PREFIX/var/lib/proot-distro/installed-rootfs/debian"
+
+if [ -d "$ROOTFS" ] && [ -x "$PREFIX/bin/proot-distro" ]; then
+    exec "$PREFIX/bin/proot-distro" login debian
+fi
+
+exec "$PREFIX/bin/bash" -l
