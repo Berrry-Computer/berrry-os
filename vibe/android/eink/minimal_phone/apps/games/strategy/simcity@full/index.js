@@ -371,6 +371,16 @@ function drawZone2(ctx, s, type, r0, c0, x, y, bsz) {
   else if (type === T_COM) drawCommercial2(ctx, x, y, bsz, active);
   else if (type === T_IND) drawIndustrial2(ctx, x, y, bsz, active);
   else if (type === T_PARK) drawPark2(ctx, x, y, bsz);
+  // Type badge: white-on-black 18x18 square at top-left
+  var letter = (type === T_RES) ? 'R' : (type === T_COM) ? 'C' : (type === T_IND) ? 'I' : 'P';
+  var bs = 18;
+  ctx.setColor('#000000');
+  ctx.fillRect(x + 2, y + 2, bs, bs);
+  ctx.setColor('#FFFFFF');
+  ctx.setFont(FONT.small);
+  var lm = ctx.measureText(letter);
+  ctx.fillText(letter, x + 2 + Math.floor((bs - lm.width) / 2), y + 2 + Math.floor((bs - lm.height) / 2));
+  ctx.setColor('#000000');
 }
 
 // Render the full viewport: terrain layer first, then buildings (whole zones)
@@ -396,13 +406,13 @@ function drawViewport(ctx, s) {
       }
     }
   }
-  // Faint grid (light cell guides)
+  // Cell-grid (matches road grid — zones snap here too)
   ctx.setColor('#000000');
   ctx.setLineWidth(1);
-  for (var gc = 0; gc <= VC; gc += 2) {
+  for (var gc = 0; gc <= VC; gc++) {
     ctx.drawLine(MAP_X + gc * TILE, MAP_Y, MAP_X + gc * TILE, MAP_Y + MAP_VH);
   }
-  for (var gr = 0; gr <= VR; gr += 2) {
+  for (var gr = 0; gr <= VR; gr++) {
     ctx.drawLine(MAP_X, MAP_Y + gr * TILE, MAP_X + MAP_VW, MAP_Y + gr * TILE);
   }
   ctx.setLineWidth(2);
@@ -706,18 +716,13 @@ module.exports = {
       return;
     }
 
-    // Zone (2x2): the tap location is the top-left if possible, else snap
+    // Zone (2x2): origin = tapped cell. Snap inward only at map edges.
     var r0 = r, c0 = c;
     if (r0 + 2 > ROWS) r0 = ROWS - 2;
     if (c0 + 2 > COLS) c0 = COLS - 2;
     if (!blockClear(s, r0, c0, 2, false)) {
-      // Try snapping to even cell origin (so 2x2 grid aligns)
-      r0 = r0 - (r0 % 2);
-      c0 = c0 - (c0 % 2);
-      if (!blockClear(s, r0, c0, 2, false)) {
-        s.message = 'No 2x2 grass space here.';
-        return;
-      }
+      s.message = 'Need 2x2 clear grass.';
+      return;
     }
     var newTile = TOOL_TILE[tool];
     if (s.money < cost) { s.message = 'Need $' + cost + '.'; return; }
