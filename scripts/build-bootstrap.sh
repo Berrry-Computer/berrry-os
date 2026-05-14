@@ -100,11 +100,20 @@ export CLAUDE_CODE_TMPDIR=$PREFIX/tmp
 export LD_LIBRARY_PATH=$PREFIX/lib
 export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
 
-# Claude Code
+# Claude Code (no-proot path)
+# Runs the real Linux/arm64 Bun-compiled `claude` ELF binary directly under
+# our bundled glibc 2.36 dynamic linker + bun-shim (path translator). The
+# binary must live on a real filesystem (not /sdcard, which is fuse-mounted
+# and refuses mmap of executable segments). Install it once with:
+#   curl -fsSL https://downloads.claude.ai/claude-code-releases/latest > /tmp/v
+#   curl -fsSL "https://downloads.claude.ai/claude-code-releases/$(cat /tmp/v)/linux-arm64/claude" > $PREFIX/opt/claude
+#   chmod +x $PREFIX/opt/claude
 # export ANTHROPIC_API_KEY=sk-ant-...
 claude() {
-  "$PREFIX/bin/node" \
-    "$PREFIX/lib/node_modules/@anthropic-ai/claude-code/cli.js" "$@"
+  LD_PRELOAD="$PREFIX/lib/bun-shim.so" \
+    "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" \
+    --library-path "$PREFIX/glibc/lib" \
+    "$PREFIX/opt/claude" "$@"
   status=$?
   [ -t 1 ] && printf '\r\n'
   return "$status"
@@ -154,6 +163,26 @@ if [ -f "$HOME/.profile" ]; then
     . "$HOME/.profile"
 fi
 ETCPROFILE
+
+# Glibc-linked binaries (bun, claude) running through our ld.so need a
+# resolv.conf. Android doesn't ship one and hides DNS from props on 10+;
+# fall back to public resolvers. bun-shim translates /etc/ to $PREFIX/etc/.
+cat > "$ACTUAL_USR/etc/resolv.conf" << 'RESOLV'
+nameserver 8.8.8.8
+nameserver 1.1.1.1
+nameserver 8.8.4.4
+RESOLV
+
+# Prefer IPv4 — Android mobile data + many home networks have no IPv6 path,
+# and Bun's fetch doesn't do Happy Eyeballs the way curl/node do.
+cat > "$ACTUAL_USR/etc/gai.conf" << 'GAI'
+precedence ::ffff:0:0/96  100
+GAI
+
+# nsswitch tells glibc to use files (/etc/hosts) then DNS.
+cat > "$ACTUAL_USR/etc/nsswitch.conf" << 'NSS'
+hosts: files dns
+NSS
 
 # --- Step 3: Flatten and package ---
 echo ""

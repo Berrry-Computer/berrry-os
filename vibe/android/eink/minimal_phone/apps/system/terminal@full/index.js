@@ -135,8 +135,10 @@ function openUrl(env, url) {
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
+var BUN_PATH = VIBE_PREFIX + '/bin/bun';
 var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
+var BUN_RUNTIME_TAR = '/sdcard/berry-os/vibe/bun-runtime-vibe.tar.xz';
 var TERM_FONT = FONT.body;
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
@@ -265,7 +267,9 @@ function drawExtractingScreen(ctx, env) {
     var y = drawHeader(ctx, env, 'Installing...');
 
     if (!env.state.extractStarted) {
-        env.termStart('/system/bin/sh', 0);
+        // Prefer vibe-os bash (accepts --rcfile from terminal.c). Fall back to
+        // /system/bin/sh for first-time install when bash doesn't exist yet.
+        env.termStart(env.fileExists(BASH_PATH) ? BASH_PATH : '/system/bin/sh', 0);
         env.state.extractStarted = true;
         var TERMUX_PREFIX = '/data/data/com.termux/files';
         var VIBE_FILES = '/data/data/com.vibe.os/files';
@@ -299,9 +303,55 @@ function drawExtractingScreen(ctx, env) {
     }
 }
 
+function drawInstallBunScreen(ctx, env) {
+    if (handleBack(env)) {
+        env.termKill(0);
+        env.state.setupMode = 'done';
+        env.state.bunInstallStarted = false;
+        return;
+    }
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Installing bun-runtime...');
+
+    if (!env.state.bunInstallStarted) {
+        // C terminal_start invokes the shell with `--rcfile <profile>`, which mksh
+        // (/system/bin/sh on Android) rejects. Use vibe-os bash, which accepts it.
+        env.termStart(BASH_PATH, 0);
+        env.state.bunInstallStarted = true;
+        var cmds = [
+            'echo "=== Installing bun-runtime ==="',
+            'if [ ! -f ' + BUN_RUNTIME_TAR + ' ]; then echo "ERROR: tarball not found at ' + BUN_RUNTIME_TAR + '"; exit 1; fi',
+            // tarball contains paths starting with `data/data/com.vibe.os/files/usr/...`
+            // — extract at / so it lands at the right absolute prefix.
+            'cd / && "' + VIBE_PREFIX + '/bin/tar" xJf ' + BUN_RUNTIME_TAR + ' 2>&1 | tail -5',
+            'if [ -x ' + BUN_PATH + ' ]; then echo "=== bun installed ==="; else echo "=== BUN INSTALL FAIL ==="; exit 1; fi',
+            'echo "=== bun --version ==="',
+            BUN_PATH + ' --version 2>&1 || echo "bun failed: $?"',
+        ];
+        for (var i = 0; i < cmds.length; i++) {
+            env.termWrite(cmds[i] + '\r', 0);
+        }
+        env.timer(500);
+    }
+
+    var statusH = 30;
+    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH, 0);
+
+    ctx.setFont(FONT.small);
+    centerText(ctx, 'Press Enter when done', env.h - statusH + GAP, env.w);
+
+    if (env.input.key === 'Enter') {
+        env.termKill(0);
+        env.state.setupMode = 'done';
+        env.state.started = false;
+        env.state.bunInstallStarted = false;
+    }
+}
+
 function getShell(s, env) {
     if (s.setupMode === 'skip') return '/system/bin/sh';
-    if (env && env.fileExists && env.fileExists(VIBE_SHELL_PATH)) return VIBE_SHELL_PATH;
     return BASH_PATH;
 }
 
@@ -349,9 +399,28 @@ module.exports = {
 
         if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
         if (s.setupMode === 'extracting') { drawExtractingScreen(ctx, env); return; }
+        if (s.setupMode === 'installing_bun') { drawInstallBunScreen(ctx, env); return; }
 
         var hit = env.input.hit;
         var tab = s.activeTab;
+
+        // --- "Reinstall bootstrap" button ---
+        if (hit === 'reinstall_bs') {
+            for (var ti2 = 0; ti2 < MAX_TABS; ti2++) env.termKill(ti2);
+            s.setupMode = 'extracting';
+            s.extractStarted = false;
+            s.started = false;
+            return;
+        }
+
+        // --- "Install bun" button (only when bun is missing and deb is present) ---
+        if (hit === 'install_bun') {
+            for (var ti = 0; ti < MAX_TABS; ti++) env.termKill(ti);
+            s.setupMode = 'installing_bun';
+            s.bunInstallStarted = false;
+            s.started = false;
+            return;
+        }
 
         // --- "New Tab" in header ---
         if (hit === 'new_tab') {
@@ -451,14 +520,31 @@ module.exports = {
         // Header with "New Tab" button
         var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
         var headerY = drawHeader(ctx, env, title);
+        // "Reinstall" button — re-extracts bootstrap if tarball is on /sdcard.
+        var rightX = env.w - PAD;
+        if (env.fileExists(BOOTSTRAP_SD)) {
+            ctx.setFont(FONT.back);
+            var rim = ctx.measureText('Reinstall');
+            ctx.fillText('Reinstall', rightX - rim.width, PAD);
+            env.hitZone(rightX - rim.width - 4, 0, rim.width + PAD, PAD * 2 + GAP, 'reinstall_bs');
+            rightX -= rim.width + GAP * 2;
+        }
+        // "Install bun" button if bun isn't installed yet and deb is staged
+        // Show as long as the tarball is staged — lets us re-run install after fixes.
+        var needsBun = env.fileExists(BUN_RUNTIME_TAR);
+        if (needsBun) {
+            ctx.setFont(FONT.back);
+            var ibm = ctx.measureText('Install bun');
+            ctx.fillText('Install bun', rightX - ibm.width, PAD);
+            env.hitZone(rightX - ibm.width - 4, 0, ibm.width + PAD, PAD * 2 + GAP, 'install_bun');
+            rightX -= ibm.width + GAP * 2;
+        }
         // "New Tab" button right-aligned, same baseline as Back/title
         if (s.tabCount < MAX_TABS) {
             ctx.setFont(FONT.back);
             var ntm = ctx.measureText('New Tab');
-            var ntX = env.w - PAD - ntm.width;
-            var ntY = PAD;
-            ctx.fillText('New Tab', ntX, ntY);
-            env.hitZone(ntX - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
+            ctx.fillText('New Tab', rightX - ntm.width, PAD);
+            env.hitZone(rightX - ntm.width - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
         }
 
         var dotsH = s.tabCount > 1 ? 20 : 0;
