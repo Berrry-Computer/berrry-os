@@ -1,0 +1,3 @@
+# Upstream artifacts — fetched/extracted, not source. Reproducible from version.txt.
+claude-elf
+claude-unpacked/cli.js
