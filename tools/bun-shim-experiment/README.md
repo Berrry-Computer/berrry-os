@@ -107,13 +107,28 @@ Plus a virtual-module registry hooked into `Module._resolveFilename` /
 `npm install`. `ws` is the real vendored package; `undici` is a thin
 wrapper around `globalThis.fetch`.
 
+## Verified on device
+
+- Fresh launch from a clean `$HOME` (theme picker → login-method picker
+  → OAuth URL display → manual paste of the callback code → credentials
+  written to `$HOME/.claude/.credentials.json` → live Opus 4.7 / Claude Max
+  session with tool use working).
+- Default Claude subscription login uses
+  `MANUAL_REDIRECT_URL=https://platform.claude.com/oauth/code/callback`,
+  so no local-loopback HTTP server is needed. `Bun.listen` is only used
+  by the egress-gateway / custom-OAuth paths.
+
 ## Known gaps / stretch goals
 
 - `Bun.YAML` throws if claude ever reaches it (haven't seen it called yet).
 - MCP over websockets — should work with real `ws` vendored; not yet
   exercised end-to-end.
-- `Bun.serve` (OAuth callback) — current on-device install is already
-  authenticated, so this path is untested.
+- `Bun.listen` returns the requested port verbatim. claude's egress-gateway
+  asks for `port: 0` (OS-assigned), so the returned port is wrong. Node's
+  `server.listen(0)` makes the real port available only after the
+  `listening` event fires async, and we have no clean way to surface it
+  synchronously without `worker_threads` + `Atomics.wait`. Default Max
+  login doesn't hit this; custom OAuth / egress-gateway does.
 - Long-term, move `/sdcard/berry-os/vibe/claude-node/` to
   `$PREFIX/opt/claude-node/` (off FUSE) and expose a `claude` bashrc
   function similar to the one in `scripts/build-bootstrap.sh`.
