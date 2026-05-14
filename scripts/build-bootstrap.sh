@@ -119,6 +119,17 @@ claude() {
   return "$status"
 }
 
+# SSH key shared with proot-distro Debian rootfs. The key actually lives in
+# the Debian rootfs at /root/.ssh/id_ed25519 (created by gen-key.sh inside
+# proot). We mirror it to $PREFIX/home/.ssh on real ext4 so ssh — which
+# refuses key files on the FUSE-mounted /sdcard — can find it with the
+# correct 0600 perms. Outside-proot shells set GIT_SSH_COMMAND explicitly
+# because $HOME for on-device claude is /sdcard/berry-os/ (FUSE), so
+# ssh's default ~/.ssh lookup is unusable.
+if [ -f "$PREFIX/home/.ssh/id_ed25519" ]; then
+  export GIT_SSH_COMMAND="ssh -i $PREFIX/home/.ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=$PREFIX/home/.ssh/known_hosts"
+fi
+
 # Aliases
 alias ll='ls -la'
 alias cls='clear'
