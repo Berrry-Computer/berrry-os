@@ -293,24 +293,25 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             LOGI("touch UP: dx=%d dy=%d adx=%d ady=%d dur=%lldms drag=%d",
                  dx, dy, adx, ady, (long long)duration, state->drag.active);
 
-            /* Check for swipe first, even if drag was active —
-             * slow swipes on e-ink often trigger hold→drag before UP */
-            if (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) {
+            /* Fast fling = swipe (short duration, big movement).
+             * Slow deliberate movement = drag.ended (so drag-to-build widgets work).
+             * Both can fire together when a fast move was also a drag — the widget picks
+             * which one to consume. */
+            int is_fling = (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) && duration < 300;
+            if (is_fling) {
                 state->swipe.active = 1;
                 if (adx > ady) {
                     state->swipe.dir = dx > 0 ? "right" : "left";
                 } else {
                     state->swipe.dir = dy > 0 ? "down" : "up";
                 }
-                /* Clear drag if it was active — swipe wins */
-                state->drag.active = 0;
-            } else if (state->drag.active) {
-                /* End drag without tap/swipe */
+            }
+            if (state->drag.active) {
                 state->drag.x = ix;
                 state->drag.y = iy;
                 state->drag.active = 0;
                 state->drag.ended = 1;
-            } else {
+            } else if (!is_fling) {
                 state->touch.x = ix;
                 state->touch.y = iy;
                 state->touch.active = 1;
@@ -341,8 +342,10 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->touch.type = "hold";
             }
 
-            /* Start dragging after hold + movement */
-            if (!state->drag.active && state->touch.type && strcmp(state->touch.type, "hold") == 0 && (adx > 10 || ady > 10)) {
+            /* Start dragging as soon as movement exceeds 10px.
+             * The hold-first requirement was hostile to drag-to-build widgets;
+             * fast flings are still distinguished as swipes on UP via duration. */
+            if (!state->drag.active && (adx > 10 || ady > 10)) {
                 state->drag.active = 1;
                 state->drag.start_x = mgr->touch_start_x;
                 state->drag.start_y = mgr->touch_start_y;
