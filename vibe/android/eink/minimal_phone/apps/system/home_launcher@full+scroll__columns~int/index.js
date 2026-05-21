@@ -1,6 +1,19 @@
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+function _pushRecent(s, spec) {
+  if (!s.recent) s.recent = [];
+  var i = s.recent.indexOf(spec);
+  if (i >= 0) s.recent.splice(i, 1);
+  s.recent.unshift(spec);
+  if (s.recent.length > 5) s.recent.length = 5;
+}
+
+function _labelForSpec(apps, spec) {
+  for (var i = 0; i < apps.length; i++) if (apps[i].spec === spec) return apps[i].label;
+  return spec;
+}
+
 module.exports = {
   name: 'app.home.launcher',
   params: { columns: 4 },
@@ -8,6 +21,7 @@ module.exports = {
   init(env) {
     var s = env.state;
     if (!s.scrollY) s.scrollY = 0;
+    if (!s.recent) s.recent = [];  // array of spec strings, most-recent first, max 5
     s.apps = [
       // Communication
       { spec: 'app.phone@full()', label: 'Phone' },
@@ -71,7 +85,17 @@ module.exports = {
 
     // Handle app launch
     if (env.input.hit && env.input.hit.startsWith('app:')) {
-      env.navigate(s.apps[parseInt(env.input.hit.slice(4))].spec);
+      var launchSpec = s.apps[parseInt(env.input.hit.slice(4))].spec;
+      _pushRecent(s, launchSpec);
+      env.navigate(launchSpec);
+      return;
+    }
+    if (env.input.hit && env.input.hit.startsWith('recent:')) {
+      var rspec = s.recent[parseInt(env.input.hit.slice(7))];
+      if (rspec) {
+        _pushRecent(s, rspec);
+        env.navigate(rspec);
+      }
       return;
     }
 
@@ -120,19 +144,49 @@ module.exports = {
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + SECTION;
 
-    // ---- TODOS ----
-    var todosY = y;
-    var todosH = Math.min(220, Math.floor((H - todosY - SECTION * 3) * 0.35));
-
-    env.render('input.todos.checklist@medium+checkboxes(title~str)', {
-      x: 0, y: todosY, w: W, h: todosH, params: { title: 'Today' }
-    });
-
-    // ---- APPS SECTION (drawn after children) ----
+    // ---- RECENT SECTION ----
     ctx.setColor('#000000');
+    var recentIconSize = 60;
+    var recentY = y;
+    ctx.fillRect(PAD, recentY, W - PAD * 2, RULE);
+    y = recentY + RULE + GAP;
+    ctx.setFont(FONT.section);
+    var recentM = ctx.measureText('RECENT');
+    ctx.fillText('RECENT', PAD, y);
+    y += recentM.height + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
-    // Rule below todos
-    var appsY = todosY + todosH + SECTION;
+    // Row of 5 recent slots (or empty placeholders)
+    var recentCols = 5;
+    var recentGap = recentCols > 1 ? Math.floor((W - PAD * 2 - recentIconSize) / (recentCols - 1)) : 0;
+    ctx.setFont(FONT.small);
+    var recentLabelM = ctx.measureText('Mg');
+    for (var ri = 0; ri < recentCols; ri++) {
+      var rx = PAD + ri * recentGap;
+      var rspec = s.recent[ri];
+      if (rspec) {
+        var rPressed = env.input.pressed === 'recent:' + ri;
+        if (rPressed) ctx.fillRect(rx, y, recentIconSize, recentIconSize);
+        env.renderIcon(rspec, { x: rx, y: y, w: recentIconSize, h: recentIconSize });
+        ctx.setColor('#000000');
+        var rlbl = _labelForSpec(s.apps, rspec);
+        var rlm = ctx.measureText(rlbl);
+        var rLabelCx = rx + Math.floor(recentIconSize / 2);
+        ctx.fillText(rlbl, rLabelCx - Math.floor(rlm.width / 2), y + recentIconSize + GAP);
+        env.hitZone(rx - GAP, y, recentIconSize + GAP * 2, recentIconSize + GAP + recentLabelM.height, 'recent:' + ri);
+      } else {
+        // Empty slot: thin dashed-style outline
+        ctx.setColor('#CCCCCC');
+        ctx.setLineWidth(1);
+        ctx.strokeRect(rx, y, recentIconSize, recentIconSize);
+        ctx.setColor('#000000');
+      }
+    }
+    y += recentIconSize + GAP + recentLabelM.height + SECTION;
+
+    // ---- APPS SECTION ----
+    var appsY = y;
     ctx.fillRect(PAD, appsY, W - PAD * 2, RULE);
 
     y = appsY + RULE + GAP;
