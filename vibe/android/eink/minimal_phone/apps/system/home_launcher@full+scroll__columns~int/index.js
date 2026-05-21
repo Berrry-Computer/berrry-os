@@ -102,60 +102,33 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Compute layout regions top-down
-    // Masthead: title + date + thick rule + clock + double rule
+    // ---- STATUS STRIP (top, one line) ----
     var y = SECTION;
-    var mastheadTop = y;
-
-    // Title — bold masthead
-    ctx.setFont(FONT.title);
-    var masthead = 'V I B E  O S';
-    var mm = centerText(ctx, masthead, y, W);
-    y += mm.height + GAP;
-
-    // Date + battery
     var now = env.system ? env.system.time : new Date();
-    var dateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
-    ctx.setFont(FONT.small);
-    ctx.fillText(dateStr, PAD, y);
-    if (env.battery != null) {
-      var batStr = env.battery + '%';
-      var batm = ctx.measureText(batStr);
-      ctx.fillText(batStr, W - batm.width - PAD, y);
-    }
-    var dateM = ctx.measureText(dateStr);
-    y += dateM.height + GAP;
-
-    // Thick rule
-    ctx.fillRect(PAD, y, W - PAD * 2, 3);
-    y += 3 + GAP;
-
-    // Hero clock
+    var dateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var hours = now.getHours();
     var minutes = now.getMinutes();
     var h12 = hours % 12 || 12;
     var ampm = hours < 12 ? 'AM' : 'PM';
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
-    ctx.setFont(FONT.hero);
-    var tm = centerText(ctx, timeStr, y, W);
-    y += tm.height + GAP;
+    ctx.setFont(FONT.body);
+    ctx.fillText(dateStr, PAD, y);
+    var timeM = ctx.measureText(timeStr);
+    ctx.fillText(timeStr, Math.floor((W - timeM.width) / 2), y);
+    var batSrc = (env.system && env.system.battery != null) ? env.system.battery : env.battery;
+    if (batSrc != null) {
+      var batStr = batSrc + '%';
+      var batm = ctx.measureText(batStr);
+      ctx.fillText(batStr, W - batm.width - PAD, y);
+    }
+    var statusM = ctx.measureText('Mg');
+    y += statusM.height + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, 3);  // thick rule below status
+    y += 3 + SECTION;
 
-    // Rule below clock
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + SECTION;
-
-    // ---- RECENT SECTION ----
+    // ---- RECENT ROW (no header, no chrome) ----
     ctx.setColor('#000000');
     var recentIconSize = 60;
-    var recentY = y;
-    ctx.fillRect(PAD, recentY, W - PAD * 2, RULE);
-    y = recentY + RULE + GAP;
-    ctx.setFont(FONT.section);
-    var recentM = ctx.measureText('RECENT');
-    ctx.fillText('RECENT', PAD, y);
-    y += recentM.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
 
     // Row of 5 recent slots (or empty placeholders)
     var recentCols = 5;
@@ -170,6 +143,7 @@ module.exports = {
         if (rPressed) ctx.fillRect(rx, y, recentIconSize, recentIconSize);
         env.renderIcon(rspec, { x: rx, y: y, w: recentIconSize, h: recentIconSize });
         ctx.setColor('#000000');
+        ctx.setFont(FONT.small);  // icons can leave font state changed (e.g. Terminal icon)
         var rlbl = _labelForSpec(s.apps, rspec);
         var rlm = ctx.measureText(rlbl);
         var rLabelCx = rx + Math.floor(recentIconSize / 2);
@@ -183,17 +157,9 @@ module.exports = {
         ctx.setColor('#000000');
       }
     }
-    y += recentIconSize + GAP + recentLabelM.height + SECTION;
+    y += recentIconSize + GAP + recentLabelM.height + GAP;
 
-    // ---- APPS SECTION ----
-    var appsY = y;
-    ctx.fillRect(PAD, appsY, W - PAD * 2, RULE);
-
-    y = appsY + RULE + GAP;
-    ctx.setFont(FONT.section);
-    var appsM = ctx.measureText('APPS');
-    ctx.fillText('APPS', PAD, y);
-    y += appsM.height + GAP;
+    // ---- APPS GRID (single thin rule, no header) ----
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + SECTION;
 
