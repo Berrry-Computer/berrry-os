@@ -93,9 +93,9 @@ function renderList(ctx, env, s, W, H, y) {
   }
 
   ctx.setFont(FONT.body);
-  var searchBoxH = 48;
-  var addBtnW = 48;
-  var syncBtnW = 48;
+  var searchBoxH = FONT.body + PAD;
+  var addBtnW = searchBoxH;
+  var syncBtnW = Math.max(searchBoxH, ctx.measureText('Sync').width + PAD);
   var fieldW = W - PAD * 2 - addBtnW - syncBtnW - GAP * 2;
   drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
 

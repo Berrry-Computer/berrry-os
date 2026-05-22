@@ -159,9 +159,19 @@ function rightText(ctx, text, y, w) {
 
 var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 
+function _updateBackZone(env) {
+  // Zone covers the visible back icon+label with generous slop for big touch targets.
+  // Sized from scaled stdlib constants so it grows on high-dpi displays.
+  _backZone.x = 0;
+  _backZone.y = 0;
+  _backZone.w = Math.max(120, PAD * 2 + FONT.back * 4);
+  _backZone.h = Math.max(48, PAD + FONT.back + GAP);
+}
+
 function drawHeader(ctx, env, title) {
   var W = env.w;
   var y = PAD;
+  _updateBackZone(env);
   var bz = _backZone;
   // Back button
   ctx.setFont(FONT.back);
@@ -170,8 +180,9 @@ function drawHeader(ctx, env, title) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
     ctx.setColor('#FFFFFF');
   }
-  drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
-  ctx.fillText('Back', PAD + 18, y);
+  var iconSz = FONT.back;
+  drawIcon(ctx, 'back', PAD, y - 2, iconSz, iconSz);
+  ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
   if (backIsPressed) ctx.setColor('#000000');
 
   // Title
@@ -188,6 +199,7 @@ function drawHeader(ctx, env, title) {
 }
 
 function handleBack(env) {
+  _updateBackZone(env);
   var bz = _backZone;
   if (env.input.key === 'Escape' || tapped(env, bz.x, bz.y, bz.w, bz.h)) {
     env.back();
