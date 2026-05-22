@@ -18,7 +18,10 @@ int fb_init(FrameBuffer* fb, int w, int h) {
     }
     fb->w = w;
     fb->h = h;
-    memset(fb->pixels, 0, (size_t)w * h * sizeof(uint32_t));
+    /* Initialize to white — this is an e-ink app; widgets that don't
+     * ctx.clear shouldn't reveal black underneath after a resize. */
+    uint32_t* p = fb->pixels;
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) p[i] = 0xFFFFFFFFu;
     LOGI("fb_init: %dx%d (%zu bytes)", w, h, (size_t)w * h * 4);
     return 0;
 }

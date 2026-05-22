@@ -66,9 +66,21 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <!-- HOME intent — claims default-launcher role. Only meaningful on
+                 the Minimal Phone (no other launcher). On a regular Android phone
+                 this would prompt the user to set Vibe as their home screen.
+                 Re-enable in a Minimal-Phone-specific manifest overlay. -->
+            <!--
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            -->
+
         </activity>
     </application>
 

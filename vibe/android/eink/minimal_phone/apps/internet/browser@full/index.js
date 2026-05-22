@@ -4,7 +4,7 @@
 const HEADER_H = 72;
 const FOOTER_H = 72;
 const CONTENT_Y = HEADER_H;
-const CONTENT_H = 800 - HEADER_H - FOOTER_H;
+function contentH(env) { return env.h - HEADER_H - FOOTER_H; }
 
 // WPE keysym map for navigation/edit commands that should still go through raw key events.
 const WPE_KEYS = {
@@ -30,8 +30,7 @@ init(env) {
     // Reset transient state that shouldn't persist
     env.state.typing = false;
     env.state.input_text = '';
-    // Set WebView page height to match content area
-    env.web.setViewHeight(CONTENT_H);
+    // WebView view height is set in render() once env.h is known
     // Re-load URL if state was restored (WebView is fresh after restart)
     if (env.state.url) {
         env.web.load(env.state.url);
@@ -41,6 +40,15 @@ init(env) {
 render(ctx, env) {
     const s = env.state;
     const w = env.w;
+    const CONTENT_H = contentH(env);
+    const footerY = env.h - FOOTER_H;
+
+    // Push view height to WebView whenever it changes (covers cold start and
+    // future resizes). Cheap no-op when unchanged.
+    if (s._lastViewH !== CONTENT_H) {
+        env.web.setViewHeight(CONTENT_H);
+        s._lastViewH = CONTENT_H;
+    }
 
     ctx.clear('#ffffff');
 
@@ -211,7 +219,7 @@ render(ctx, env) {
     ctx.unclip();
 
     // ---- Draw footer ----
-    const footerY = 800 - FOOTER_H;
+    // footerY computed at top of render()
     ctx.setColor('#000000');
     ctx.fillRect(0, footerY, w, RULE);
 

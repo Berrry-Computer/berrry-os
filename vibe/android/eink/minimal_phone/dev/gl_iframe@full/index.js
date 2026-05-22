@@ -1,18 +1,21 @@
 // Test page for WPE iframe GL compositing bug
 // After fix: iframes should show colored rectangles, not black
-var CONTENT_H = 800 - 72;
 var _loaded = false;
+var _lastH = 0;
 
 module.exports = {
   init: function(env) {
-    env.web.setViewHeight(CONTENT_H);
     _loaded = false;
+    _lastH = 0;
   },
 
   render: function(ctx, env) {
     ctx.clear('#ffffff');
     var y = drawHeader(ctx, env, 'GL Iframe Test');
     if (handleBack(env)) return;
+
+    var contentH = env.h - y;
+    if (_lastH !== contentH) { env.web.setViewHeight(contentH); _lastH = contentH; }
 
     if (!_loaded) {
       _loaded = true;
@@ -21,7 +24,7 @@ module.exports = {
     }
 
     if (env.web.ready() || env.web.dirty()) {
-      env.web.draw(0, y, 600, CONTENT_H);
+      env.web.draw(0, y, env.w, contentH);
     } else {
       ctx.setFont(FONT.body);
       ctx.setColor('#000000');
