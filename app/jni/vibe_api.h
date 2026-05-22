@@ -27,7 +27,7 @@ struct android_app;  /* forward decl — full definition in android_native_app_g
 
 /* Bump this when you reorder/remove/resize existing fields in VibeApp.
  * Adding new fields at the end does NOT require a version bump. */
-#define VIBE_APP_VERSION 1
+#define VIBE_APP_VERSION 2
 
 /* Function table exported by libvibe_real.so */
 typedef struct {

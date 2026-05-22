@@ -15,6 +15,7 @@ typedef struct {
 } NavEntry;
 
 JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr);
+void jsc_set_screen_dpi(JSCBridge* bridge, int dpi);  /* used to compute env.scale */
 int jsc_has_widget(JSCBridge* bridge, const char* spec);
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);
 void jsc_call_init(JSCBridge* bridge, const char* widget_id);

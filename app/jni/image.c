@@ -156,7 +156,7 @@ int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_
     int off_y = dst_y + (dst_h - draw_h) / 2;
 
     /* Clip bounds */
-    int clip_x0 = 0, clip_y0 = 0, clip_x1 = SCREEN_W, clip_y1 = SCREEN_H;
+    int clip_x0 = 0, clip_y0 = 0, clip_x1 = fb->w, clip_y1 = fb->h;
     if (fb->clip_active) {
         clip_x0 = fb->clip_x;
         clip_y0 = fb->clip_y;
@@ -181,10 +181,10 @@ int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_
             if (a == 0) continue;
 
             if (a == 255) {
-                fb->pixels[screen_y * SCREEN_W + screen_x] = pixel;
+                fb->pixels[screen_y * fb->w + screen_x] = pixel;
             } else {
                 /* Alpha blend */
-                uint32_t dst = fb->pixels[screen_y * SCREEN_W + screen_x];
+                uint32_t dst = fb->pixels[screen_y * fb->w + screen_x];
                 unsigned char dr = dst & 0xFF;
                 unsigned char dg = (dst >> 8) & 0xFF;
                 unsigned char db = (dst >> 16) & 0xFF;
@@ -194,7 +194,7 @@ int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_
                 unsigned char or_ = (sr * a + dr * (255 - a)) / 255;
                 unsigned char og = (sg * a + dg * (255 - a)) / 255;
                 unsigned char ob = (sb * a + db * (255 - a)) / 255;
-                fb->pixels[screen_y * SCREEN_W + screen_x] = 0xFF000000 | ((uint32_t)ob << 16) | ((uint32_t)og << 8) | or_;
+                fb->pixels[screen_y * fb->w + screen_x] = 0xFF000000 | ((uint32_t)ob << 16) | ((uint32_t)og << 8) | or_;
             }
         }
     }

@@ -73,6 +73,7 @@ struct JSCBridge {
     int font_cache_count;
     InputState* input;
     InputManager* input_mgr;
+    int screen_dpi;              /* 160 = mdpi baseline; defaults to 160 (scale=1.0) */
 
     /* drawing state */
     uint32_t current_color;
@@ -869,7 +870,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     char* spec = jsvalue_to_cstring(ctx, args[0]);
 
     /* Parse opts {x, y, w, h} from second arg - in parent's local coords */
-    int cx = 0, cy = 0, cw = SCREEN_W, ch = 160;
+    int cx = 0, cy = 0, cw = b->fb ? b->fb->w : DEFAULT_SCREEN_W, ch = 160;
     if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
         JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
         JSValueRef vx = get_prop(ctx, opts, "x");
@@ -1953,11 +1954,11 @@ static JSValueRef js_env_web_draw(JSContextRef ctx, JSObjectRef function, JSObje
     /* Blit the webview origin to the destination rect on screen. */
     for (int row = 0; row < h; row++) {
         int fb_y = dy + row;
-        if (fb_y < 0 || fb_y >= SCREEN_H) continue;
+        if (fb_y < 0 || fb_y >= b->fb->h) continue;
         for (int col = 0; col < w; col++) {
             int fb_x = dx + col;
-            if (fb_x < 0 || fb_x >= SCREEN_W) continue;
-            b->fb->pixels[fb_y * SCREEN_W + fb_x] =
+            if (fb_x < 0 || fb_x >= b->fb->w) continue;
+            b->fb->pixels[fb_y * b->fb->w + fb_x] =
                 pixels[row * WEBVIEW_PX_W + col];
         }
     }
@@ -2255,6 +2256,18 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, sys, "battery", battery);
     set_prop_value(ctx, env, "system", sys);
 
+    /* screen + scale (responsive layout) */
+    int sw = bridge->fb ? bridge->fb->w : DEFAULT_SCREEN_W;
+    int sh = bridge->fb ? bridge->fb->h : DEFAULT_SCREEN_H;
+    int dpi = bridge->screen_dpi > 0 ? bridge->screen_dpi : 160;
+    double scale = (double)dpi / 160.0;
+    JSObjectRef screen = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, screen, "w", sw);
+    set_prop_number(ctx, screen, "h", sh);
+    set_prop_number(ctx, screen, "dpi", dpi);
+    set_prop_value(ctx, env, "screen", screen);
+    set_prop_number(ctx, env, "scale", scale);
+
     /* functions */
     register_func(ctx, env, "timer", js_env_timer);
     register_func(ctx, env, "timeout", js_env_timeout);
@@ -2326,6 +2339,31 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
 
 /* ---- public API ---- */
 
+void jsc_set_screen_dpi(JSCBridge* bridge, int dpi) {
+    if (!bridge) return;
+    bridge->screen_dpi = dpi > 0 ? dpi : 160;
+
+    /* Apply scale to stdlib constants once (idempotent via _scaleApplied flag).
+     * Stdlib defines PAD/GAP/RULE/FONT as raw values; this scales them in place
+     * so existing widgets read sensible physical sizes on high-dpi displays. */
+    if (!bridge->ctx) return;
+    double scale = bridge->screen_dpi / 160.0;
+    if (scale < 1.001 && scale > 0.999) return;  /* nothing to do at mdpi */
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+        "(function(s){"
+        "if(typeof _scaleApplied!=='undefined')return;"
+        "_scaleApplied=true;"
+        "if(typeof PAD!=='undefined')PAD=Math.round(PAD*s);"
+        "if(typeof GAP!=='undefined')GAP=Math.round(GAP*s);"
+        "if(typeof RULE!=='undefined')RULE=Math.max(2,Math.round(RULE*s));"
+        "if(typeof FONT==='object')for(var k in FONT)FONT[k]=Math.round(FONT[k]*s);"
+        "})(%f);", scale);
+    JSStringRef src = JSStringCreateWithUTF8CString(buf);
+    JSEvaluateScript(bridge->ctx, src, NULL, NULL, 0, NULL);
+    JSStringRelease(src);
+}
+
 JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr) {
     JSCBridge* bridge = (JSCBridge*)calloc(1, sizeof(JSCBridge));
     if (!bridge) return NULL;
@@ -2334,6 +2372,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->font = font;
     bridge->active_font = font;
     bridge->input = input;
+    bridge->screen_dpi = 160;  /* default mdpi; overwritten by jsc_set_screen_dpi */
 
     /* Load monospace font for terminal */
     static const char* mono_paths[] = {
@@ -2718,7 +2757,8 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     /* Destroy ALL instances of this spec (singletons + parameterized) */
     int found = 0;
     int active_singleton_idx = -1;
-    int rx = 0, ry = 0, rw = SCREEN_W, rh = SCREEN_H;
+    int rx = 0, ry = 0, rw = bridge->fb ? bridge->fb->w : DEFAULT_SCREEN_W,
+        rh = bridge->fb ? bridge->fb->h : DEFAULT_SCREEN_H;
     for (int i = 0; i < bridge->widget_count; i++) {
         WidgetData* wd = &bridge->widgets[i];
         if (!wd->alive || strcmp(wd->spec, spec) != 0) continue;

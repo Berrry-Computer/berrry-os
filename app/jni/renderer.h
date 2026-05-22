@@ -4,15 +4,23 @@
 #include <stdint.h>
 #include <android/native_window.h>
 
-#define SCREEN_W 600
-#define SCREEN_H 800
+/* Default logical dimensions, used as initial fb size before window is known
+ * and as a fallback when no surface exists (e.g. testbed). The real fb is
+ * resized to match the ANativeWindow on APP_CMD_INIT_WINDOW. */
+#define DEFAULT_SCREEN_W 600
+#define DEFAULT_SCREEN_H 800
 
 typedef struct {
-    uint32_t pixels[SCREEN_W * SCREEN_H];
+    uint32_t* pixels;        /* heap, w*h ABGR */
+    int w, h;
     int dirty;
     int clip_active;
     int clip_x, clip_y, clip_w, clip_h;
 } FrameBuffer;
+
+int  fb_init(FrameBuffer* fb, int w, int h);
+void fb_free(FrameBuffer* fb);
+int  fb_resize(FrameBuffer* fb, int w, int h);  /* no-op if same size */
 
 void fb_clear(FrameBuffer* fb, uint32_t color);
 void fb_fill_rect(FrameBuffer* fb, int x, int y, int w, int h, uint32_t color);

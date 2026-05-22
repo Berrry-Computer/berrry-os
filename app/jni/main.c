@@ -126,7 +126,8 @@ static int load_boot_spec(VibeApp* vibe) {
 }
 
 static void load_and_init_widgets(VibeApp* vibe) {
-    int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
+    int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
+    int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
 
     for (int i = 0; i < vibe->boot_spec_count; i++) {
         const char* spec = vibe->boot_specs[i];
@@ -144,7 +145,7 @@ static void load_and_init_widgets(VibeApp* vibe) {
         }
         free(js);
 
-        jsc_set_rect(vibe->jsc, spec, 0, 0, SCREEN_W, rh);
+        jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
         jsc_call_init(vibe->jsc, spec);
     }
 }
@@ -171,8 +172,8 @@ static void render_nav_widget_entry(VibeApp* vibe, const NavEntry* entry) {
             free(js);
         }
     }
-    int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
-    int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
+    int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
+    int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
     jsc_set_rect(vibe->jsc, wid, 0, 0, rw, rh);
     jsc_call_render(vibe->jsc, wid);
 }
@@ -193,8 +194,8 @@ static void render_all_widgets(VibeApp* vibe) {
     if (jsc_nav_top_entry(vibe->jsc, &nav_entry)) {
         render_nav_widget_entry(vibe, &nav_entry);
     } else {
-        int rw = vibe->window_w ? vibe->window_w : SCREEN_W;
-        int rh = vibe->window_h ? vibe->window_h : SCREEN_H;
+        int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
+        int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
         for (int i = 0; i < vibe->boot_spec_count; i++) {
             const char* spec = vibe->boot_specs[i];
             if (!jsc_has_widget(vibe->jsc, spec)) {
@@ -272,6 +273,11 @@ static void vibe_startup(struct android_app* app, int reload) {
         if (font_init(&v->font, NULL) != 0) {
             LOGE("Font init failed, continuing anyway");
         }
+        /* Default framebuffer — resized on APP_CMD_INIT_WINDOW to physical dims */
+        fb_init(&v->fb, DEFAULT_SCREEN_W, DEFAULT_SCREEN_H);
+    } else if (!v->fb.pixels) {
+        /* Hot reload from an older .so that didn't have a heap fb */
+        fb_init(&v->fb, DEFAULT_SCREEN_W, DEFAULT_SCREEN_H);
     }
 
     /* Image cache */
@@ -403,6 +409,7 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
         net_destroy();
         jni_bridge_destroy();
         font_destroy(&v->font);
+        fb_free(&v->fb);
         free(v);
         app->userData = NULL;
     }
@@ -640,14 +647,29 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
             if (app->window) {
-                vibe->window_w = ANativeWindow_getWidth(app->window);
-                vibe->window_h = ANativeWindow_getHeight(app->window);
-                if (vibe->window_w > SCREEN_W) vibe->window_w = SCREEN_W;
-                if (vibe->window_h > SCREEN_H) vibe->window_h = SCREEN_H;
-                LOGI("Window initialized: %dx%d (fb=%dx%d)",
-                     vibe->window_w, vibe->window_h, SCREEN_W, SCREEN_H);
-                ANativeWindow_setBuffersGeometry(app->window, SCREEN_W, SCREEN_H,
+                int pw = ANativeWindow_getWidth(app->window);
+                int ph = ANativeWindow_getHeight(app->window);
+                vibe->window_w = pw;
+                vibe->window_h = ph;
+                LOGI("Window initialized: %dx%d (was fb=%dx%d)",
+                     pw, ph, vibe->fb.w, vibe->fb.h);
+                ANativeWindow_setBuffersGeometry(app->window, pw, ph,
                                                   WINDOW_FORMAT_RGBA_8888);
+                /* Resize the framebuffer to match physical surface */
+                if (fb_resize(&vibe->fb, pw, ph) == 0) {
+                    /* Push display density to JSC so env.scale is meaningful */
+                    int dpi = app->config ? AConfiguration_getDensity(app->config) : 0;
+                    if (dpi == ACONFIGURATION_DENSITY_DEFAULT || dpi == ACONFIGURATION_DENSITY_NONE || dpi <= 0) {
+                        dpi = 160;
+                    }
+                    LOGI("Display: %dx%d @ %ddpi (scale=%.2f)", pw, ph, dpi, dpi / 160.0);
+                    jsc_set_screen_dpi(vibe->jsc, dpi);
+
+                    /* Update boot widget rects to fill new surface */
+                    for (int i = 0; i < vibe->boot_spec_count; i++) {
+                        jsc_set_rect(vibe->jsc, vibe->boot_specs[i], 0, 0, pw, ph);
+                    }
+                }
                 vibe->window_ready = 1;
                 vibe->needs_render = 1;
             }

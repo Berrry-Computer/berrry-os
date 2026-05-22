@@ -9,11 +9,36 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
+int fb_init(FrameBuffer* fb, int w, int h) {
+    memset(fb, 0, sizeof(*fb));
+    fb->pixels = (uint32_t*)malloc((size_t)w * h * sizeof(uint32_t));
+    if (!fb->pixels) {
+        LOGE("fb_init: alloc failed for %dx%d", w, h);
+        return -1;
+    }
+    fb->w = w;
+    fb->h = h;
+    memset(fb->pixels, 0, (size_t)w * h * sizeof(uint32_t));
+    LOGI("fb_init: %dx%d (%zu bytes)", w, h, (size_t)w * h * 4);
+    return 0;
+}
+
+void fb_free(FrameBuffer* fb) {
+    if (fb->pixels) { free(fb->pixels); fb->pixels = NULL; }
+    fb->w = fb->h = 0;
+}
+
+int fb_resize(FrameBuffer* fb, int w, int h) {
+    if (fb->pixels && fb->w == w && fb->h == h) return 0;
+    fb_free(fb);
+    return fb_init(fb, w, h);
+}
+
 void fb_clear(FrameBuffer* fb, uint32_t color) {
     if (fb->clip_active) {
         fb_fill_rect(fb, fb->clip_x, fb->clip_y, fb->clip_w, fb->clip_h, color);
     } else {
-        for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        for (int i = 0; i < fb->w * fb->h; i++) {
             fb->pixels[i] = color;
         }
     }
@@ -21,21 +46,21 @@ void fb_clear(FrameBuffer* fb, uint32_t color) {
 }
 
 void fb_set_pixel(FrameBuffer* fb, int x, int y, uint32_t color) {
-    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (x < 0 || x >= fb->w || y < 0 || y >= fb->h) return;
     if (fb->clip_active) {
         if (x < fb->clip_x || x >= fb->clip_x + fb->clip_w ||
             y < fb->clip_y || y >= fb->clip_y + fb->clip_h) {
             return;
         }
     }
-    fb->pixels[y * SCREEN_W + x] = color;
+    fb->pixels[y * fb->w + x] = color;
 }
 
 void fb_fill_rect(FrameBuffer* fb, int x, int y, int w, int h, uint32_t color) {
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
-    int x1 = (x + w) > SCREEN_W ? SCREEN_W : (x + w);
-    int y1 = (y + h) > SCREEN_H ? SCREEN_H : (y + h);
+    int x1 = (x + w) > fb->w ? fb->w : (x + w);
+    int y1 = (y + h) > fb->h ? fb->h : (y + h);
 
     if (fb->clip_active) {
         if (x0 < fb->clip_x) x0 = fb->clip_x;
@@ -46,7 +71,7 @@ void fb_fill_rect(FrameBuffer* fb, int x, int y, int w, int h, uint32_t color) {
 
     for (int row = y0; row < y1; row++) {
         for (int col = x0; col < x1; col++) {
-            fb->pixels[row * SCREEN_W + col] = color;
+            fb->pixels[row * fb->w + col] = color;
         }
     }
     fb->dirty = 1;
@@ -118,7 +143,7 @@ void fb_fill_polygon(FrameBuffer* fb, const int* pts, int npts, uint32_t color) 
         if (y > ymax) ymax = y;
     }
     if (ymin < 0) ymin = 0;
-    if (ymax >= SCREEN_H) ymax = SCREEN_H - 1;
+    if (ymax >= fb->h) ymax = fb->h - 1;
 
     int* nodes = (int*)malloc(npts * sizeof(int));
     if (!nodes) return;
@@ -227,7 +252,7 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
         for (int col = 0; col < bw; col++) {
             int px = x + col;
             int py = y + row;
-            if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+            if (px < 0 || px >= fb->w || py < 0 || py >= fb->h) continue;
             if (fb->clip_active) {
                 if (px < fb->clip_x || px >= fb->clip_x + fb->clip_w ||
                     py < fb->clip_y || py >= fb->clip_y + fb->clip_h) continue;
@@ -237,7 +262,7 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
             if (alpha_byte == 0) continue;
 
             float a = (alpha_byte / 255.0f) * alpha_scale;
-            uint32_t dst = fb->pixels[py * SCREEN_W + px];
+            uint32_t dst = fb->pixels[py * fb->w + px];
             uint8_t dr = dst & 0xFF;
             uint8_t dg = (dst >> 8) & 0xFF;
             uint8_t db = (dst >> 16) & 0xFF;
@@ -246,7 +271,7 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
             uint8_t og = (uint8_t)(cg * a + dg * (1.0f - a));
             uint8_t ob = (uint8_t)(cb * a + db * (1.0f - a));
 
-            fb->pixels[py * SCREEN_W + px] = 0xFF000000 | (ob << 16) | (og << 8) | or_;
+            fb->pixels[py * fb->w + px] = 0xFF000000 | (ob << 16) | (og << 8) | or_;
         }
     }
     fb->dirty = 1;
@@ -273,12 +298,12 @@ void fb_present(FrameBuffer* fb, ANativeWindow* window) {
         return;
     }
 
-    int w = buf.width < SCREEN_W ? buf.width : SCREEN_W;
-    int h = buf.height < SCREEN_H ? buf.height : SCREEN_H;
+    int w = buf.width < fb->w ? buf.width : fb->w;
+    int h = buf.height < fb->h ? buf.height : fb->h;
 
     uint32_t* dst = (uint32_t*)buf.bits;
     for (int row = 0; row < h; row++) {
-        memcpy(dst + row * buf.stride, fb->pixels + row * SCREEN_W, w * sizeof(uint32_t));
+        memcpy(dst + row * buf.stride, fb->pixels + row * fb->w, w * sizeof(uint32_t));
     }
 
     ANativeWindow_unlockAndPost(window);
@@ -291,10 +316,10 @@ void fb_present(FrameBuffer* fb, ANativeWindow* window) {
 
 int fb_save_png(FrameBuffer* fb, const char* path) {
     /* Convert ABGR → RGBA */
-    uint8_t* rgba = (uint8_t*)malloc(SCREEN_W * SCREEN_H * 4);
+    uint8_t* rgba = (uint8_t*)malloc(fb->w * fb->h * 4);
     if (!rgba) return -1;
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+    for (int i = 0; i < fb->w * fb->h; i++) {
         uint32_t p = fb->pixels[i];
         rgba[i * 4 + 0] = (p >>  0) & 0xFF; /* R (stored in low byte of ABGR) */
         rgba[i * 4 + 1] = (p >>  8) & 0xFF; /* G */
@@ -302,7 +327,7 @@ int fb_save_png(FrameBuffer* fb, const char* path) {
         rgba[i * 4 + 3] = (p >> 24) & 0xFF; /* A */
     }
 
-    int ok = stbi_write_png(path, SCREEN_W, SCREEN_H, 4, rgba, SCREEN_W * 4);
+    int ok = stbi_write_png(path, fb->w, fb->h, 4, rgba, fb->w * 4);
     free(rgba);
     return ok ? 0 : -1;
 }
