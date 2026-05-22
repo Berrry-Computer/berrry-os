@@ -306,6 +306,59 @@ function getShell(s, env) {
     return BASH_PATH;
 }
 
+function drawInfoScreen(ctx, env) {
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Shortcuts');
+    y += GAP;
+
+    function heading(label) {
+        ctx.setFont(FONT.body);
+        ctx.fillText(label, PAD, y);
+        y += FONT.body + 4;
+    }
+    function row(text) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(text, PAD + GAP, y);
+        y += FONT.small + 4;
+    }
+    function gap() { y += GAP; }
+
+    heading('Modifier');
+    row('RShift acts as Ctrl (SYM key unreachable)');
+    gap();
+
+    heading('Control');
+    row('RS+C  ^C interrupt     RS+D  ^D EOF');
+    row('RS+Z  ^Z suspend       RS+A  line start');
+    row('RS+E  line end         RS+R  history search');
+    row('RS+W  delete word back');
+    row('RS+N  next (^N)        RS+P  prev (^P)');
+    gap();
+
+    heading('Arrows / Paging');
+    row('RS+H left   RS+J down   RS+K up   RS+L right');
+    row('RS+U  page up          RS+M  page down');
+    gap();
+
+    heading('Tabs / Paste');
+    row('RS+V  paste clipboard');
+    row('RS+1..4  switch tab    RS+Space  Tab key');
+    row('swipe left/right  switch tab');
+    gap();
+
+    heading('Symbols (missing keys)');
+    row('RS+.  /    RS+I  |    RS+T  ~');
+    row('RS+B  \\    RS+G  `');
+    row('RS+X  (    RS+Q  )');
+    row('RS+F  [    RS+S  ]');
+    row('RS+O  {    RS+Y  }');
+    gap();
+
+    heading('Scroll');
+    row('swipe up/down  scroll terminal buffer');
+}
+
 module.exports = {
     init(env) {
         initState(env, {
@@ -315,6 +368,7 @@ module.exports = {
             lastOpenedUrl: null,
             activeTab: 0,
             tabCount: 1,
+            showInfo: false,
         });
         // On hot reload, terminals survive in C — detect them
         var anyAlive = false;
@@ -351,8 +405,26 @@ module.exports = {
         if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
         if (s.setupMode === 'extracting') { drawExtractingScreen(ctx, env); return; }
 
+        var infoJustClosed = false;
+        if (s.showInfo) {
+            if (key === 'Escape' || tapped(env, 0, 0, 120, 48)) {
+                s.showInfo = false;
+                infoJustClosed = true;
+                // fall through and render the terminal this same frame
+            } else {
+                drawInfoScreen(ctx, env);
+                return;
+            }
+        }
+
         var hit = env.input.hit;
         var tab = s.activeTab;
+
+        // --- Info button — open shortcut reference ---
+        if (hit === 'info_btn') {
+            s.showInfo = true;
+            return;
+        }
 
         // --- "Reinstall bootstrap" button ---
         if (hit === 'reinstall_bs') {
@@ -391,7 +463,8 @@ module.exports = {
         tab = s.activeTab;
 
         // --- Back handling: tap "< Back" or hardware Back key ---
-        if (handleBack(env)) return;
+        // Skip if we just consumed the back tap to close the info screen.
+        if (!infoJustClosed && handleBack(env)) return;
 
         // Start terminal in tab 0 on first render
         if (!s.started) {
@@ -461,8 +534,24 @@ module.exports = {
         // Header with "New Tab" button
         var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
         var headerY = drawHeader(ctx, env, title);
-        // "Reinstall" button — re-extracts bootstrap if tarball is on /sdcard.
         var rightX = env.w - PAD;
+
+        // Info button — circle with "i", sits right after the title text
+        ctx.setFont(FONT.title);
+        var titleM = ctx.measureText(title);
+        var titleEndX = Math.floor((env.w - titleM.width) / 2) + titleM.width;
+        var infoR = 13;
+        var infoCx = titleEndX + GAP + infoR;
+        var infoCy = PAD + 11;
+        ctx.setLineWidth(2);
+        ctx.drawCircle(infoCx, infoCy, infoR);
+        ctx.setLineWidth(1);
+        ctx.setFont(FONT.back);
+        var iim = ctx.measureText('i');
+        ctx.fillText('i', infoCx - iim.width / 2, PAD);
+        env.hitZone(infoCx - infoR - 6, 0, infoR * 2 + 12, PAD * 2 + GAP, 'info_btn');
+
+        // "Reinstall" button — re-extracts bootstrap if tarball is on /sdcard.
         if (env.fileExists(BOOTSTRAP_SD)) {
             ctx.setFont(FONT.back);
             var rim = ctx.measureText('Reinstall');
@@ -479,8 +568,7 @@ module.exports = {
         }
 
         var dotsH = s.tabCount > 1 ? 20 : 0;
-        var statusH = FONT.small + GAP;
-        var termH = env.h - headerY - dotsH - statusH;
+        var termH = env.h - headerY - dotsH;
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, PAD, headerY, env.w - PAD * 2, termH, tab);
@@ -517,11 +605,6 @@ module.exports = {
             }
             s.lastUrl = lastUrl;
         }
-
-        // Status bar
-        ctx.setFont(FONT.small);
-        var status = 'RShift=Ctrl  RS+C=^C  RS+V=paste  RS+1-4=tabs  swipe=switch';
-        centerText(ctx, status, env.h - statusH + 2, env.w);
     },
 
     destroy(env) {
