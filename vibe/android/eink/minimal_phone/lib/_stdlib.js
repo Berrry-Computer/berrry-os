@@ -174,7 +174,15 @@ function _updateBackZone(env) {
   _backZone.h = Math.max(48, PAD + FONT.back + GAP);
 }
 
+// True when the widget is rendered into a slot smaller than full-screen
+// (e.g. embedded inside another widget). Use to skip back-button chrome
+// and switch to a compact layout.
+function isEmbedded(env) {
+  return env.w < 580 || env.h < 760;
+}
+
 function drawHeader(ctx, env, title) {
+  if (isEmbedded(env)) return PAD;
   var W = env.w;
   var y = PAD;
   _updateBackZone(env);
@@ -204,10 +212,18 @@ function drawHeader(ctx, env, title) {
   return y;
 }
 
-function handleBack(env) {
+// backPressed: true if user tapped the header Back zone OR pressed Escape
+// this frame. Does NOT call env.back() — caller decides what to do. Use this
+// when a widget has internal sub-modes and Back should pop the sub-mode first.
+function backPressed(env) {
   _updateBackZone(env);
   var bz = _backZone;
-  if (env.input.key === 'Escape' || tapped(env, bz.x, bz.y, bz.w, bz.h)) {
+  return env.input.key === 'Escape' || tapped(env, bz.x, bz.y, bz.w, bz.h);
+}
+
+function handleBack(env) {
+  if (isEmbedded(env)) return false;
+  if (backPressed(env)) {
     env.back();
     return true;
   }

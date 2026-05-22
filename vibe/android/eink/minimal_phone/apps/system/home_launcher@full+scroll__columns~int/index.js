@@ -1,3 +1,9 @@
+// Home — horizontally paginated launcher.
+//   page -1: Claude (search/launch sessions)
+//   page  0: dashboard (status + todos + calendar + recent apps)
+//   page 1..N: 4-col app grid (excludes apps already in the recent strip)
+// Swipe/arrow/chevron-tap navigates between pages.
+
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -20,8 +26,8 @@ module.exports = {
 
   init(env) {
     var s = env.state;
-    if (!s.scrollY) s.scrollY = 0;
-    if (!s.recent) s.recent = [];  // array of spec strings, most-recent first, max 5
+    if (s.page == null) s.page = 0;
+    if (!s.recent) s.recent = [];
     s.apps = [
       // Communication
       { spec: 'app.phone@full()', label: 'Phone' },
@@ -29,10 +35,12 @@ module.exports = {
       { spec: 'app.contacts@full()', label: 'Contacts' },
       { spec: 'app.email@full()', label: 'Email' },
       // Productivity
+      { spec: 'app.todo@full()', label: 'Todo' },
       { spec: 'app.notes@full()', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
       { spec: 'app.calendar@full()', label: 'Calendar' },
       { spec: 'app.clock@full()', label: 'Clock' },
+      { spec: 'app.habits@full()', label: 'Habits' },
       // Media
       { spec: 'app.camera@full()', label: 'Camera' },
       { spec: 'app.gallery@full()', label: 'Gallery' },
@@ -49,7 +57,6 @@ module.exports = {
       { spec: 'app.flashlight@full()', label: 'Light' },
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.converter@full()', label: 'Convert' },
-      { spec: 'app.habits@full()', label: 'Habits' },
       // System
       { spec: 'app.sound@full()', label: 'Sound' },
       { spec: 'app.wifi@full()', label: 'WiFi/BT' },
@@ -72,7 +79,7 @@ module.exports = {
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.keydebug@full()', label: 'KeyDbg' },
       { spec: 'tool.fonttest@full()', label: 'FontTest' },
-      { spec: 'test.egl-service@full()', label: 'EGL Test' },
+      { spec: 'test.egl-service@full()', label: 'EGL Test' }
     ];
   },
 
@@ -81,9 +88,11 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
-    var SECTION = 24;   // vertical space before/after sections
+    var SECTION = 24;
+    var STRIP_H = 72;          // bottom navigation strip
+    var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
-    // Handle app launch
+    // ── Handle launch hits ──
     if (env.input.hit && env.input.hit.startsWith('app:')) {
       var launchSpec = s.apps[parseInt(env.input.hit.slice(4))].spec;
       _pushRecent(s, launchSpec);
@@ -99,10 +108,37 @@ module.exports = {
       return;
     }
 
+    // ── Compute apps for grid pages (exclude recents) ──
+    var cols = (env.params && env.params.columns) || 4;
+    var iconSize = 80;
+    var rowsPerGridPage = 3;
+    var perGridPage = cols * rowsPerGridPage;
+    var gridApps = s.apps.filter(function(a) { return s.recent.indexOf(a.spec) < 0; });
+    var gridPages = Math.max(1, Math.ceil(gridApps.length / perGridPage));
+
+    // Page range: -1 .. (gridPages)
+    var minPage = -1;
+    var maxPage = gridPages;  // page 0 = dashboard, pages 1..gridPages = grids
+
+    // ── Page navigation input ──
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left' && s.page < maxPage) s.page++;
+      else if (sw.dir === 'right' && s.page > minPage) s.page--;
+    }
+    if (env.input.key === 'ArrowRight' && s.page < maxPage) s.page++;
+    if (env.input.key === 'ArrowLeft' && s.page > minPage) s.page--;
+    if (env.input.hit === '_page_prev' && s.page > minPage) s.page--;
+    if (env.input.hit === '_page_next' && s.page < maxPage) s.page++;
+
+    // Clamp (in case maxPage shrinks after a launch)
+    if (s.page < minPage) s.page = minPage;
+    if (s.page > maxPage) s.page = maxPage;
+
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // ---- STATUS STRIP (top, one line) ----
+    // ── Status strip (all pages) ──
     var y = SECTION;
     var now = env.system ? env.system.time : new Date();
     var dateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
@@ -123,89 +159,199 @@ module.exports = {
     }
     var statusM = ctx.measureText('Mg');
     y += statusM.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, 3);  // thick rule below status
-    y += 3 + SECTION;
+    ctx.fillRect(PAD, y, W - PAD * 2, 3);
+    y += 3 + GAP;
 
-    // ---- RECENT ROW (no header, no chrome) ----
+    var contentY = y;
+    var contentH = H - contentY - STRIP_H;
+
+    // ── Page content ──
+    if (s.page === -1) {
+      this._renderClaude(ctx, env, contentY, contentH);
+    } else if (s.page === 0) {
+      this._renderDashboard(ctx, env, contentY, contentH);
+    } else {
+      this._renderGrid(ctx, env, gridApps, s.page - 1, perGridPage, cols, iconSize, contentY, contentH);
+    }
+
+    // ── Bottom navigation strip (chevrons + dots) ──
+    this._drawNav(ctx, env, s.page, minPage, maxPage, H - STRIP_H, STRIP_H);
+
+    // Re-arm timer synced to next minute (status)
+    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+    env.timer(Math.max(1000, msToNextMin));
+  },
+
+  _renderClaude: function(ctx, env, y, h) {
+    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h });
+  },
+
+  _renderDashboard: function(ctx, env, y, h) {
+    var W = env.w;
+    var s = env.state;
+
+    var recentH = 110;  // 60 icon + GAP + label + GAP
+    var halfH = Math.floor((h - recentH) / 2);
+    var todoH = halfH;
+    var calH = halfH;
+
+    // Embedded todo
+    env.render('app.todo@full()', { x: 0, y: y, w: W, h: todoH });
+
+    // Thin rule
+    var ry = y + todoH;
     ctx.setColor('#000000');
-    var recentIconSize = 60;
+    ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
 
-    // Row of 5 recent slots (or empty placeholders)
-    var recentCols = 5;
-    var recentGap = recentCols > 1 ? Math.floor((W - PAD * 2 - recentIconSize) / (recentCols - 1)) : 0;
+    // Embedded calendar
+    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH - RULE });
+
+    // Thin rule before recents
+    var ry2 = y + todoH + calH;
+    ctx.fillRect(PAD, ry2, W - PAD * 2, RULE);
+
+    // Recent apps strip
+    var stripY = ry2 + RULE + GAP;
+    this._drawRecentStrip(ctx, env, stripY);
+  },
+
+  _drawRecentStrip: function(ctx, env, y) {
+    var W = env.w;
+    var s = env.state;
+    var iconSize = 60;
+    var cols = 5;
+    var slotW = Math.floor((W - PAD * 2) / cols);
+
     ctx.setFont(FONT.small);
-    var recentLabelM = ctx.measureText('Mg');
-    for (var ri = 0; ri < recentCols; ri++) {
-      var rx = PAD + ri * recentGap;
+    var labelM = ctx.measureText('Mg');
+
+    for (var ri = 0; ri < cols; ri++) {
+      var slotCx = PAD + ri * slotW + Math.floor(slotW / 2);
+      var rx = slotCx - Math.floor(iconSize / 2);
       var rspec = s.recent[ri];
       if (rspec) {
         var rPressed = env.input.pressed === 'recent:' + ri;
-        if (rPressed) ctx.fillRect(rx, y, recentIconSize, recentIconSize);
-        env.renderIcon(rspec, { x: rx, y: y, w: recentIconSize, h: recentIconSize });
+        if (rPressed) ctx.fillRect(rx, y, iconSize, iconSize);
+        env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
         ctx.setColor('#000000');
-        ctx.setFont(FONT.small);  // icons can leave font state changed (e.g. Terminal icon)
+        ctx.setFont(FONT.small);
         var rlbl = _labelForSpec(s.apps, rspec);
         var rlm = ctx.measureText(rlbl);
-        var rLabelCx = rx + Math.floor(recentIconSize / 2);
-        ctx.fillText(rlbl, rLabelCx - Math.floor(rlm.width / 2), y + recentIconSize + GAP);
-        env.hitZone(rx - GAP, y, recentIconSize + GAP * 2, recentIconSize + GAP + recentLabelM.height, 'recent:' + ri);
+        ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), y + iconSize + GAP);
+        env.hitZone(rx - 4, y, iconSize + 8, iconSize + GAP + labelM.height, 'recent:' + ri);
       } else {
-        // Empty slot: thin dashed-style outline
         ctx.setColor('#CCCCCC');
         ctx.setLineWidth(1);
-        ctx.strokeRect(rx, y, recentIconSize, recentIconSize);
+        ctx.strokeRect(rx, y, iconSize, iconSize);
         ctx.setColor('#000000');
       }
     }
-    y += recentIconSize + GAP + recentLabelM.height + GAP;
+  },
 
-    // ---- APPS GRID (single thin rule, no header) ----
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + SECTION;
+  _renderGrid: function(ctx, env, gridApps, pageIndex, perPage, cols, iconSize, y, h) {
+    var W = env.w;
+    var s = env.state;
 
-    var cols = env.params.columns || 4;
-    var iconSize = 80;
+    ctx.setFont(FONT.section);
+    var hdr = 'APPS';
+    ctx.fillText(hdr, PAD, y + 4);
     ctx.setFont(FONT.small);
-    var labelMetrics = ctx.measureText('Mg');
-    var cellH = iconSize + GAP + labelMetrics.height + GAP;
-    var apps = s.apps;
-    // Distribute so first icon left edge = PAD, last icon right edge = W - PAD
+    var pageLbl = 'Page ' + (pageIndex + 1);
+    var plm = ctx.measureText(pageLbl);
+    ctx.fillText(pageLbl, W - PAD - plm.width, y + 4);
+    y += FONT.section + GAP * 2;
+
+    ctx.setFont(FONT.small);
+    var labelM = ctx.measureText('Mg');
+    var rowH = iconSize + GAP + labelM.height + GAP * 2;
     var iconGap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
 
-    var dotsH = 72;
-    var appsAreaH = H - y - dotsH;
+    var start = pageIndex * perPage;
+    var end = Math.min(start + perPage, gridApps.length);
 
-    pageList(ctx, env, {
-      items: apps, y: y, h: appsAreaH, rowH: cellH, cols: cols,
-      renderItem: function(i, ix, iy, iw) {
-        // Use custom icon spacing instead of uniform cellW
-        var col = i % cols;
-        var iconX = PAD + col * iconGap;
+    for (var i = start; i < end; i++) {
+      var pi = i - start;
+      var col = pi % cols;
+      var row = Math.floor(pi / cols);
+      var ix = PAD + col * iconGap;
+      var iy = y + row * rowH;
 
-        var appPressed = env.input.pressed === 'app:' + i;
-        if (appPressed) {
-          ctx.fillRect(iconX, iy, iconSize, iconSize);
-        }
-
-        env.renderIcon(apps[i].spec, { x: iconX, y: iy, w: iconSize, h: iconSize });
-        ctx.setColor('#000000');
-
-        ctx.setFont(FONT.small);
-        var lm = ctx.measureText(apps[i].label);
-        var labelCx = iconX + Math.floor(iconSize / 2);
-        ctx.fillText(apps[i].label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
-
-        env.hitZone(iconX - GAP, iy, iconSize + GAP * 2, cellH, 'app:' + i);
+      // hitZone id is based on the underlying s.apps index (not gridApps index)
+      // so the launch handler resolves correctly.
+      var origIdx = s.apps.indexOf(gridApps[i]);
+      var appPressed = env.input.pressed === 'app:' + origIdx;
+      if (appPressed) {
+        ctx.fillRect(ix, iy, iconSize, iconSize);
       }
-    });
 
-    // Re-arm timer synced to top of next minute
-    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    env.timer(Math.max(1000, msToNextMin));
+      env.renderIcon(gridApps[i].spec, { x: ix, y: iy, w: iconSize, h: iconSize });
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+
+      var lm = ctx.measureText(gridApps[i].label);
+      var labelCx = ix + Math.floor(iconSize / 2);
+      ctx.fillText(gridApps[i].label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
+
+      env.hitZone(ix - GAP, iy, iconSize + GAP * 2, rowH, 'app:' + origIdx);
+    }
+  },
+
+  _drawNav: function(ctx, env, page, minPage, maxPage, y, h) {
+    var W = env.w;
+    var totalPages = maxPage - minPage + 1;
+    var displayIdx = page - minPage;  // 0..totalPages-1
+
+    var arrowW = 64;
+    var midY = y + Math.floor(h / 2);
+
+    // Chevrons
+    var prevPressed = env.input.pressed === '_page_prev';
+    var nextPressed = env.input.pressed === '_page_next';
+
+    if (page > minPage) {
+      if (prevPressed) {
+        ctx.fillRect(0, y, arrowW + PAD, h);
+        ctx.setColor('#FFFFFF');
+      }
+      drawIcon(ctx, 'chevron_left', PAD, y, arrowW, h);
+      if (prevPressed) ctx.setColor('#000000');
+    }
+    env.hitZone(0, y, arrowW + PAD, h, '_page_prev');
+
+    if (page < maxPage) {
+      if (nextPressed) {
+        ctx.fillRect(W - arrowW - PAD, y, arrowW + PAD, h);
+        ctx.setColor('#FFFFFF');
+      }
+      drawIcon(ctx, 'chevron_right', W - arrowW - PAD, y, arrowW, h);
+      if (nextPressed) ctx.setColor('#000000');
+    }
+    env.hitZone(W - arrowW - PAD, y, arrowW + PAD, h, '_page_next');
+
+    // Dots
+    var dotR = 5;
+    var dotGap = 14;
+    if (totalPages <= 8) {
+      var dotsW = totalPages * dotR * 2 + (totalPages - 1) * dotGap;
+      var dx = Math.floor((W - dotsW) / 2);
+      for (var p = 0; p < totalPages; p++) {
+        var px = dx + p * (dotR * 2 + dotGap);
+        var dotCx = px + dotR;
+        if (p === displayIdx) {
+          ctx.fillCircle(dotCx, midY, dotR);
+        } else {
+          ctx.drawCircle(dotCx, midY, dotR);
+        }
+      }
+    } else {
+      ctx.setFont(FONT.small);
+      var label = (displayIdx + 1) + ' / ' + totalPages;
+      var lm = ctx.measureText(label);
+      ctx.fillText(label, Math.floor((W - lm.width) / 2), midY - Math.floor(lm.height / 2));
+    }
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
- 

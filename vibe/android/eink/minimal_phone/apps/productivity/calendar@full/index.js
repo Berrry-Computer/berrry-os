@@ -26,6 +26,11 @@ module.exports = {
     var todayM = now.getMonth();
     var todayD = now.getDate();
 
+    if (isEmbedded(env)) {
+      this._renderCompact(ctx, env, now);
+      return;
+    }
+
     // Navigation keys
     if (env.input.key === 'ArrowLeft') {
       st.viewMonth--;
@@ -245,6 +250,74 @@ module.exports = {
         st.addingEvent = true;
         st.eventText = '';
       }
+    }
+  },
+
+  // Compact mode: upcoming events list (used when embedded in home screen).
+  _renderCompact: function(ctx, env, now) {
+    var W = env.w, H = env.h;
+    var st = env.state;
+    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var dayNames = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+
+    var ly = layoutY(PAD);
+    ctx.setFont(FONT.section);
+    ly.text(ctx, 'UP NEXT', { x: PAD });
+    ly.gap(GAP);
+
+    // Collect upcoming events (today onward) sorted by date ascending
+    var todayKey = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+    var keys = Object.keys(st.events || {}).filter(function(k) { return k >= todayKey; });
+    keys.sort();
+
+    var upcoming = [];
+    for (var ki = 0; ki < keys.length && upcoming.length < 8; ki++) {
+      var k = keys[ki];
+      var list = st.events[k] || [];
+      for (var ei = 0; ei < list.length && upcoming.length < 8; ei++) {
+        upcoming.push({ key: k, text: list[ei] });
+      }
+    }
+
+    if (upcoming.length === 0) {
+      ctx.setFont(FONT.small);
+      ctx.fillText('No upcoming events.', PAD, ly.y);
+      return;
+    }
+
+    var rowH = 32;
+    var availH = H - ly.y - PAD;
+    var maxRows = Math.max(1, Math.floor(availH / rowH));
+
+    ctx.setFont(FONT.body);
+    var tm = ctx.measureText('Mg');
+    var dateColW = 92;
+
+    for (var i = 0; i < upcoming.length && i < maxRows; i++) {
+      var ev = upcoming[i];
+      var iy = ly.y + i * rowH;
+      var midY = iy + Math.floor((rowH - tm.height) / 2);
+
+      var parts = ev.key.split('-');
+      var d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+      var label;
+      var dayDelta = Math.floor((d - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+      if (dayDelta === 0) label = 'Today';
+      else if (dayDelta === 1) label = 'Tmrw';
+      else label = dayNames[d.getDay()] + ' ' + d.getDate();
+
+      ctx.setFont(FONT.small);
+      ctx.fillText(label, PAD, midY + 2);
+      ctx.setFont(FONT.body);
+      var trunc = truncateText(ctx, ev.text, W - PAD - dateColW - PAD);
+      ctx.fillText(trunc, PAD + dateColW, midY);
+    }
+
+    if (upcoming.length > maxRows) {
+      ctx.setFont(FONT.small);
+      var more = '+ ' + (upcoming.length - maxRows) + ' more';
+      var mm = ctx.measureText(more);
+      ctx.fillText(more, W - PAD - mm.width, ly.y + maxRows * rowH + GAP);
     }
   },
 
