@@ -265,6 +265,7 @@ static void vibe_startup(struct android_app* app, int reload) {
     /* Init JNI subsystems (always, since statics are in .so and reset on reload) */
     net_init(app);
     jni_bridge_init(app);
+    jni_bridge_set_input(&v->input, &v->needs_render);
     webview_init(app);
     webview_set_app(app);
 

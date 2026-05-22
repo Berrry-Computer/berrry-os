@@ -4,11 +4,21 @@
 #include <jni.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <android_native_app_glue.h>
+#include "input.h"
 
 #define JNI_BRIDGE_MAX_HANDLES 256
 
 void jni_bridge_init(struct android_app* app);
 void jni_bridge_destroy(void);
+
+/* Wire input state + render flag so IME callbacks can deliver text and
+ * request a frame. Safe to call repeatedly (e.g. after hot reload). */
+void jni_bridge_set_input(InputState* input, int* needs_render);
+
+/* Show/hide soft keyboard. Calls VibeNativeActivity.showSoftInput / hideSoftInput
+ * on the UI thread. No-op if running under stock NativeActivity. */
+void jni_bridge_show_keyboard(void);
+void jni_bridge_hide_keyboard(void);
 
 /* Dispatch completed async JNI results. Called from main loop. Returns count. */
 int jni_bridge_pump(void);

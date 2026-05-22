@@ -1433,6 +1433,114 @@ static JSValueRef js_jni_getArrayLength(JSContextRef ctx, JSObjectRef function,
 /* Store JSContextRef for pump — set during register, used in pump */
 static JSContextRef g_ctx = NULL;
 
+/* ---- IME callbacks (called from Java InputConnection) ----
+ *
+ * The Java VibeNativeActivity holds an invisible View whose InputConnection
+ * forwards commit/backspace/key events here via RegisterNatives. We append
+ * committed text into the current frame's InputState.text, or stash a
+ * pending backspace count, and flag needs_render so the next tick draws.
+ */
+
+static InputState* g_ime_input = NULL;
+static int* g_ime_needs_render = NULL;
+
+void jni_bridge_set_input(InputState* input, int* needs_render) {
+    g_ime_input = input;
+    g_ime_needs_render = needs_render;
+}
+
+static void ime_append_text(const char* s) {
+    if (!g_ime_input || !s) return;
+    size_t add = strlen(s);
+    if (g_ime_input->text_len + add >= sizeof(g_ime_input->text)) {
+        add = sizeof(g_ime_input->text) - 1 - g_ime_input->text_len;
+    }
+    if (add > 0) {
+        memcpy(g_ime_input->text + g_ime_input->text_len, s, add);
+        g_ime_input->text_len += add;
+        g_ime_input->text[g_ime_input->text_len] = '\0';
+    }
+    if (g_ime_needs_render) *g_ime_needs_render = 1;
+}
+
+static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
+    (void)cls;
+    if (!text) return;
+    const char* utf = (*env)->GetStringUTFChars(env, text, NULL);
+    if (utf) {
+        ime_append_text(utf);
+        (*env)->ReleaseStringUTFChars(env, text, utf);
+    }
+}
+
+static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
+    (void)env; (void)cls;
+    if (!g_ime_input || count <= 0) return;
+    /* Surface as a single Backspace key per frame. Widgets that consume
+     * env.input.key === "Backspace" will see it; the count is ignored for v1
+     * since per-frame input is one-key-at-a-time. */
+    g_ime_input->key = "Backspace";
+    g_ime_input->key_code = 67;  /* AKEYCODE_DEL */
+    if (g_ime_needs_render) *g_ime_needs_render = 1;
+}
+
+static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
+    (void)env; (void)cls;
+    if (!g_ime_input) return;
+    const char* name = keycode_to_string(keycode);
+    if (name) {
+        g_ime_input->key = name;
+        g_ime_input->key_code = keycode;
+        if (g_ime_needs_render) *g_ime_needs_render = 1;
+    }
+}
+
+static void register_ime_natives(JNIEnv* env) {
+    jclass cls = find_app_class(env, "com/vibe/os/VibeNativeActivity");
+    if (!cls) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        LOGI("VibeNativeActivity not found, IME callbacks unavailable "
+             "(running under stock NativeActivity)");
+        return;
+    }
+    JNINativeMethod methods[] = {
+        { "nativeOnImeCommit",    "(Ljava/lang/String;)V", (void*)ime_on_commit    },
+        { "nativeOnImeBackspace", "(I)V",                  (void*)ime_on_backspace },
+        { "nativeOnImeKey",       "(I)V",                  (void*)ime_on_key       },
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 3) < 0) {
+        LOGE("RegisterNatives for VibeNativeActivity failed");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    } else {
+        LOGI("IME native callbacks registered");
+    }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+static void call_activity_void(const char* method_name) {
+    if (!g_vm || !g_activity) return;
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) return;
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, method_name, "()V");
+    if (m) {
+        (*env)->CallVoidMethod(env, g_activity, m);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+    } else {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        LOGI("%s not found on activity (likely stock NativeActivity)", method_name);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+}
+
+void jni_bridge_show_keyboard(void) { call_activity_void("showSoftInput"); }
+void jni_bridge_hide_keyboard(void) { call_activity_void("hideSoftInput"); }
+
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;
 
@@ -1459,6 +1567,8 @@ void jni_bridge_init(struct android_app* app) {
         (*env)->DeleteLocalRef(env, cl_class);
         LOGI("ClassLoader cached for app class loading");
     }
+
+    register_ime_natives(env);
 
     LOGI("JNI bridge initialized (async, max %d handles)", JNI_BRIDGE_MAX_HANDLES);
 }
