@@ -536,20 +536,20 @@ module.exports = {
         var headerY = drawHeader(ctx, env, title);
         var rightX = env.w - PAD;
 
-        // Info button — circle with "i", sits right after the title text
+        // Info button — filled black circle with white "i", right of title
         ctx.setFont(FONT.title);
         var titleM = ctx.measureText(title);
         var titleEndX = Math.floor((env.w - titleM.width) / 2) + titleM.width;
-        var infoR = 13;
-        var infoCx = titleEndX + GAP + infoR;
+        var infoR = 15;
+        var infoCx = titleEndX + GAP + infoR + 2;
         var infoCy = PAD + 11;
-        ctx.setLineWidth(2);
-        ctx.drawCircle(infoCx, infoCy, infoR);
-        ctx.setLineWidth(1);
-        ctx.setFont(FONT.back);
+        ctx.fillCircle(infoCx, infoCy, infoR);
+        ctx.setColor('#FFFFFF');
+        ctx.setFont(FONT.title);
         var iim = ctx.measureText('i');
-        ctx.fillText('i', infoCx - iim.width / 2, PAD);
-        env.hitZone(infoCx - infoR - 6, 0, infoR * 2 + 12, PAD * 2 + GAP, 'info_btn');
+        ctx.fillText('i', infoCx - iim.width / 2, PAD - 1);
+        ctx.setColor('#000000');
+        env.hitZone(infoCx - 28, 0, 56, 60, 'info_btn');
 
         // "Reinstall" button — re-extracts bootstrap if tarball is on /sdcard.
         if (env.fileExists(BOOTSTRAP_SD)) {
