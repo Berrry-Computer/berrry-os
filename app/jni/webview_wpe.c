@@ -13,6 +13,7 @@
 
 #include "webview.h"
 #include "jni_bridge.h"
+#include "paths.h"
 #include <android/log.h>
 #include <android/hardware_buffer.h>
 #include <string.h>
@@ -838,7 +839,7 @@ void webview_init(struct android_app* app) {
 
     /* Enable remote Web Inspector before WebKit loads */
     setenv("WEBKIT_INSPECTOR_SERVER", "127.0.0.1:9222", 1);
-    setenv("WEBKIT_INSPECTOR_RESOURCES_PATH", "/sdcard/vibe/inspector", 1);
+    setenv("WEBKIT_INSPECTOR_RESOURCES_PATH", VIBE_ROOT "/inspector", 1);
     LOGI("WEBKIT_INSPECTOR_SERVER=%s", getenv("WEBKIT_INSPECTOR_SERVER"));
 
     /* Spawn GLib thread */

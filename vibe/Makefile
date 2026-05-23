@@ -74,9 +74,9 @@ install: apk
 
 # Push widget files to device (new tree structure)
 push:
-	adb shell mkdir -p /sdcard/vibe/state /sdcard/vibe/data /sdcard/vibe/fonts
-	adb push vibe/android /sdcard/vibe/android
-	@for f in vibe/fonts/*; do [ -f "$$f" ] && adb push "$$f" "/sdcard/vibe/fonts/$$(basename $$f)" || true; done
+	adb shell mkdir -p /sdcard/berry-os/vibe/state /sdcard/berry-os/vibe/data /sdcard/berry-os/vibe/fonts
+	adb push vibe/android /sdcard/berry-os/vibe/android
+	@for f in vibe/fonts/*; do [ -f "$$f" ] && adb push "$$f" "/sdcard/berry-os/vibe/fonts/$$(basename $$f)" || true; done
 	@echo "\n✓ Widgets pushed"
 
 # Install + push + launch

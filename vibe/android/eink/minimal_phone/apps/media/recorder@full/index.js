@@ -10,11 +10,11 @@ var _playingIdx = -1;
 
 function startRecording(env, s) {
   var filename = 'rec_' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.3gp';
-  var path = '/sdcard/vibe/data/recordings/' + filename;
+  var path = '/sdcard/berry-os/vibe/data/recordings/' + filename;
   s.currentFile = path;
   s.currentName = filename;
 
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', ['/sdcard/vibe/data/recordings'], function(err, dir) {
+  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', ['/sdcard/berry-os/vibe/data/recordings'], function(err, dir) {
     if (!err && dir) {
       env.jni.call(dir, 'mkdirs', '()Z', [], function() { env.jni.release(dir); });
     }
@@ -59,7 +59,7 @@ function stopRecording(env, s) {
 function scanRecordings(env, s) {
   _scanning = true;
   _files = [];
-  var dirPath = '/sdcard/vibe/data/recordings';
+  var dirPath = '/sdcard/berry-os/vibe/data/recordings';
   env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dirPath], function(err, dir) {
     if (err || !dir) { _scanning = false; return; }
     env.jni.call(dir, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {

@@ -18,7 +18,7 @@ function scanMusic(env) {
 }
 
 function listMusicFiles(env, callback) {
-  var dirs = ['/sdcard/Music', '/sdcard/Download', '/sdcard/vibe/data/music'];
+  var dirs = ['/sdcard/Music', '/sdcard/Download', VIBE_DATA + '/music'];
   var files = [];
   var pending = dirs.length;
 

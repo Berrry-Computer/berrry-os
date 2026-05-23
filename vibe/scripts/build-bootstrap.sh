@@ -201,7 +201,7 @@ SIZE=$(du -h "$OUTPUT" | cut -f1)
 echo "Output: $OUTPUT ($SIZE)"
 echo ""
 echo "To deploy via adb:"
-echo "  adb push $OUTPUT /sdcard/vibe/bootstrap-aarch64.tar.gz"
+echo "  adb push $OUTPUT /sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz"
 echo "  # Then open terminal app — it will detect and extract"
 echo ""
 echo "Or host on GitHub release for WiFi download."

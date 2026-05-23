@@ -49,7 +49,7 @@ if (existsSync(defaultFont)) {
 } else if (existsSync(monoFont)) {
   registerFont(monoFont, { family: 'VibeDefault' });
 } else {
-  console.error('No font found in testbed/fonts/. Run: adb pull /sdcard/vibe/fonts/default.ttf testbed/fonts/');
+  console.error('No font found in testbed/fonts/. Run: adb pull /sdcard/berry-os/vibe/fonts/default.ttf testbed/fonts/');
   process.exit(1);
 }
 

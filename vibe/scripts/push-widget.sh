@@ -1,13 +1,11 @@
 #!/bin/bash
-# Push a single widget file to the device. Usage: ./scripts/push-widget.sh <filename>
-# If no arg, pushes all widgets.
+# Push widget files to the device. Usage: ./scripts/push-widget.sh [path]
+# If no arg, pushes the entire tree.
 set -e
 if [ -z "$1" ]; then
-    for f in vibe/apps/*.js; do
-        adb push "$f" "/sdcard/vibe/apps/$(basename "$f")"
-    done
+    adb push vibe/android /sdcard/berry-os/vibe/android
     echo "Pushed all widgets"
 else
-    adb push "vibe/apps/$1" "/sdcard/vibe/apps/$1"
+    adb push "$1" "/sdcard/berry-os/$1"
     echo "Pushed $1"
 fi

@@ -1,6 +1,6 @@
 var _images = null;
 var _scanning = false;
-var _scanDirs = ['/sdcard/DCIM/Camera', '/sdcard/Pictures', '/sdcard/Download', '/sdcard/vibe/data/photos'];
+var _scanDirs = ['/sdcard/DCIM/Camera', '/sdcard/Pictures', '/sdcard/Download', VIBE_DATA + '/photos'];
 
 function scanImages(env) {
   if (_scanning) return;

@@ -1,5 +1,11 @@
 // Vibe OS Standard Library — auto-loaded before widgets
 
+// Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
+// app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/
+// implicitly; this constant is for code that needs to reach other subdirs).
+var VIBE_ROOT = '/sdcard/berry-os/vibe';
+var VIBE_DATA = VIBE_ROOT + '/data';
+
 var PAD = 20;
 var GAP = 8;
 var RULE = 3;

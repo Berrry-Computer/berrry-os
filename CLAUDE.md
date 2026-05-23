@@ -131,7 +131,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
 
-**Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fileExists(absolutePath)` → bool.
+**Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/berry-os/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fileExists(absolutePath)` → bool. For absolute paths to other subdirs, use the stdlib globals `VIBE_ROOT` (= `/sdcard/berry-os/vibe`) and `VIBE_DATA` (= `VIBE_ROOT + '/data'`).
 
 **Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented inline in `jsc_bridge.c` via JNI to `ClipboardManager`.
 
@@ -191,7 +191,7 @@ The client provides a REPL: `setup <connId> <targetId>`, `eval <c> <t> <js>`, `d
 
 **On-demand frame dump:** `adb shell touch /sdcard/scratch/dump_wpe` — the next 10 composited frames are saved as PNG to `/sdcard/scratch/wpe_frame_N.png` (raw RGBA from AHardwareBuffer, before dithering).
 
-**Required on device:** `/sdcard/vibe/inspector/inspector.gresource` (copy from WPE build: `cerbero/build/dist/android_arm64/share/wpe-webkit-2.0/inspector.gresource`). Without it, `webkitInitialize()` crashes with a fatal `g_error`.
+**Required on device:** `/sdcard/berry-os/vibe/inspector/inspector.gresource` (copy from WPE build: `cerbero/build/dist/android_arm64/share/wpe-webkit-2.0/inspector.gresource`). Without it, `webkitInitialize()` crashes with a fatal `g_error`.
 
 ## Known WPE Issue: Black Images in Iframes
 

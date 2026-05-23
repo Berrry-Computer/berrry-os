@@ -12,7 +12,7 @@ const defaultFont = join(FONTS_DIR, 'default.ttf');
 if (existsSync(defaultFont)) {
   registerFont(defaultFont, { family: 'TestFont' });
 } else {
-  console.error('No font. Run: adb pull /sdcard/vibe/fonts/default.ttf testbed/fonts/');
+  console.error('No font. Run: adb pull /sdcard/berry-os/vibe/fonts/default.ttf testbed/fonts/');
   process.exit(1);
 }
 
