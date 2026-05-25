@@ -180,8 +180,7 @@ function _updateBackZone(env) {
 // set by parents via env.render({embedded:true}); fall back to a size
 // heuristic for parents that haven't opted in yet.
 function isEmbedded(env) {
-  if (env.embedded) return true;
-  return env.w < 580 || env.h < 760;
+  return !!env.embedded;
 }
 
 function drawHeader(ctx, env, title) {
