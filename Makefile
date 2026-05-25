@@ -119,7 +119,7 @@ push:
 
 # Install + push + launch
 run: install push
-	adb shell am start -n com.vibe.os/android.app.NativeActivity
+	adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 	@echo "\n✓ Launched"
 
 # --- Loader APK (for on-device hot .so reload) ---
@@ -177,7 +177,7 @@ loader-push-so: ndk
 
 # Full loader workflow: install loader APK, push .so, push widgets, launch
 loader-run: loader-install loader-push-so push
-	adb shell am start -n com.vibe.os/android.app.NativeActivity
+	adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 	@echo "\n✓ Launched (loader mode)"
 
 # --- Template APK (for on-device APK builds) ---
