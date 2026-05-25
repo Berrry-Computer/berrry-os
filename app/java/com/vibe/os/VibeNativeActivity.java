@@ -2,6 +2,7 @@ package com.vibe.os;
 
 import android.app.NativeActivity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
@@ -42,13 +43,20 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        /* Add a hidden focusable view on top of NativeActivity's surface
-         * so the IME can target it for InputConnection. The view doesn't
-         * draw anything — it just owns text input focus when keyboard is up. */
-        imeView = new InputView(this);
-        imeView.setFocusable(true);
-        imeView.setFocusableInTouchMode(true);
+        /* If the device has a hardware keyboard (MP QWERTY etc.), skip the
+         * IME view entirely. A focused text-editor view causes IMEs to show
+         * their candidates/suggestion strip even when no soft keys are drawn,
+         * eating ~80px of screen for no benefit. */
+        int kb = getResources().getConfiguration().keyboard;
+        if (kb != Configuration.KEYBOARD_NOKEYS && kb != Configuration.KEYBOARD_UNDEFINED) {
+            Log.i(TAG, "Hardware keyboard present (keyboard=" + kb + "), skipping IME view");
+            return;
+        }
 
+        /* No hardware keyboard — attach a hidden focusable view on top of
+         * NativeActivity's surface so the IME can target it for
+         * InputConnection. Focus is granted lazily in showSoftInput(). */
+        imeView = new InputView(this);
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         root.addView(imeView, lp);
@@ -61,6 +69,8 @@ public class VibeNativeActivity extends NativeActivity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (imeView == null) return;
+                imeView.setFocusable(true);
+                imeView.setFocusableInTouchMode(true);
                 imeView.requestFocus();
                 InputMethodManager imm = (InputMethodManager)
                     getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -80,6 +90,9 @@ public class VibeNativeActivity extends NativeActivity {
                     getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null && imeView != null) {
                     imm.hideSoftInputFromWindow(imeView.getWindowToken(), 0);
+                    imeView.clearFocus();
+                    imeView.setFocusable(false);
+                    imeView.setFocusableInTouchMode(false);
                     Log.i(TAG, "hideSoftInput");
                 }
             }
