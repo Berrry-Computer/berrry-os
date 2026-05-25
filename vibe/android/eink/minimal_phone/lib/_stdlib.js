@@ -176,8 +176,11 @@ function _updateBackZone(env) {
 
 // True when the widget is rendered into a slot smaller than full-screen
 // (e.g. embedded inside another widget). Use to skip back-button chrome
-// and switch to a compact layout.
+// and switch to a compact layout. Prefer the explicit env.embedded flag
+// set by parents via env.render({embedded:true}); fall back to a size
+// heuristic for parents that haven't opted in yet.
 function isEmbedded(env) {
+  if (env.embedded) return true;
   return env.w < 580 || env.h < 760;
 }
 

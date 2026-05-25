@@ -183,7 +183,7 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h });
+    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true });
   },
 
   _renderDashboard: function(ctx, env, y, h) {
@@ -196,7 +196,7 @@ module.exports = {
     var calH = halfH;
 
     // Embedded todo
-    env.render('app.todo@full()', { x: 0, y: y, w: W, h: todoH });
+    env.render('app.todo@full()', { x: 0, y: y, w: W, h: todoH, embedded: true });
 
     // Thin rule
     var ry = y + todoH;
@@ -204,7 +204,7 @@ module.exports = {
     ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
 
     // Embedded calendar
-    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH - RULE });
+    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH - RULE, embedded: true });
 
     // Thin rule before recents
     var ry2 = y + todoH + calH;

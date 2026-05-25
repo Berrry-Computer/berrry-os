@@ -12,6 +12,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <android/log.h>
 #include "net.h"
 #include "webview.h"
@@ -51,6 +52,7 @@ typedef struct {
     int64_t state_dirty_time;    /* when state became dirty (ms) */
     int inited;                  /* init() has been called */
     JSObjectRef scratch;         /* transient in-memory state (not persisted) */
+    int embedded;                /* 1 = parent rendered us via env.render({embedded:true}) */
 } WidgetData;
 
 struct JSCBridge {
@@ -862,6 +864,70 @@ static JSValueRef js_env_fs_write(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeBoolean(ctx, 0);
 }
 
+/* env.fs.readDir(path) — returns array of filenames (excluding . and ..) or null on error.
+ * Absolute path (begins with /) is used as-is; relative path is sandboxed under DATA_DIR. */
+static JSValueRef js_env_fs_readDir(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char* path_arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    if (path_arg[0] == '/') {
+        snprintf(path, sizeof(path), "%s", path_arg);
+    } else {
+        snprintf(path, sizeof(path), "%s%s", DATA_DIR, path_arg);
+    }
+    free(path_arg);
+
+    DIR* d = opendir(path);
+    if (!d) return JSValueMakeNull(ctx);
+
+    /* Collect entries — grow dynamically */
+    int cap = 32, count = 0;
+    JSValueRef* vals = (JSValueRef*)malloc(sizeof(JSValueRef) * cap);
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (count >= cap) {
+            cap *= 2;
+            vals = (JSValueRef*)realloc(vals, sizeof(JSValueRef) * cap);
+        }
+        JSStringRef s = JSStringCreateWithUTF8CString(ent->d_name);
+        vals[count++] = JSValueMakeString(ctx, s);
+        JSStringRelease(s);
+    }
+    closedir(d);
+
+    JSObjectRef arr = JSObjectMakeArray(ctx, count, vals, NULL);
+    free(vals);
+    return arr;
+}
+
+/* env.fs.readAbs(absolutePath) — read file at absolute path. No sandboxing. */
+static JSValueRef js_env_fs_readAbs(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char* path = jsvalue_to_cstring(ctx, args[0]);
+
+    FILE* f = fopen(path, "r");
+    free(path);
+    if (!f) return JSValueMakeNull(ctx);
+
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 0) { fclose(f); return JSValueMakeNull(ctx); }
+
+    char* data = (char*)malloc(size + 1);
+    if (!data) { fclose(f); return JSValueMakeNull(ctx); }
+    size_t n = fread(data, 1, size, f);
+    data[n] = '\0';
+    fclose(f);
+
+    JSValueRef val = make_jsstring(ctx, data);
+    free(data);
+    return val;
+}
+
 static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -885,10 +951,15 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
 
     /* Extract params from opts if provided */
     JSValueRef child_params = NULL;
+    int embedded_flag = 0;
     if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
         JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
         JSValueRef vp = get_prop(ctx, opts, "params");
         if (vp && JSValueIsObject(ctx, vp)) child_params = vp;
+        JSValueRef ve = get_prop(ctx, opts, "embedded");
+        if (ve && JSValueIsBoolean(ctx, ve)) {
+            embedded_flag = JSValueToBoolean(ctx, ve) ? 1 : 0;
+        }
     }
 
     /* Convert from parent's local coords to absolute screen coords */
@@ -914,6 +985,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
                 child->rect_y = cy;
                 child->rect_w = cw;
                 child->rect_h = ch;
+                child->embedded = embedded_flag;
                 /* Init if widget has init() */
                 JSValueRef init_fn = get_prop(b->ctx, child->widget_obj, "init");
                 if (init_fn && JSValueIsObject(b->ctx, init_fn) &&
@@ -934,6 +1006,7 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         child->rect_y = cy;
         child->rect_w = cw;
         child->rect_h = ch;
+        child->embedded = embedded_flag;
         child->override_params = child_params;
         child->last_render_time = now_ms();
 
@@ -2167,6 +2240,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     if (wd->params_hash[0]) {
         set_prop_string(ctx, env, "instanceId", wd->params_hash);
     }
+    if (wd->embedded) set_prop_bool(ctx, env, "embedded", 1);
 
     /* input */
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
@@ -2300,6 +2374,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
     register_func(ctx, fs, "read", js_env_fs_read);
     register_func(ctx, fs, "write", js_env_fs_write);
+    register_func(ctx, fs, "readDir", js_env_fs_readDir);
+    register_func(ctx, fs, "readAbs", js_env_fs_readAbs);
     set_prop_value(ctx, env, "fs", fs);
 
     JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);

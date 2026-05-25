@@ -127,11 +127,11 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
 
-**Composition:** `env.render(spec, {x, y, w, h, params})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state.
+**Composition:** `env.render(spec, {x, y, w, h, params, embedded})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state.
 
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
 
-**Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/berry-os/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fileExists(absolutePath)` → bool. For absolute paths to other subdirs, use the stdlib globals `VIBE_ROOT` (= `/sdcard/berry-os/vibe`) and `VIBE_DATA` (= `VIBE_ROOT + '/data'`).
+**Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/berry-os/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fs.readDir(path)` → array of filenames or null — lists a directory; absolute path (starts with `/`) is used as-is, relative is sandboxed under `/sdcard/berry-os/vibe/data/`. Excludes `.` and `..`. `env.fs.readAbs(absolutePath)` → string or null — read a file outside the sandbox (e.g. `/sdcard/...`, `/data/...`). `env.fileExists(absolutePath)` → bool. For absolute paths to other subdirs, use the stdlib globals `VIBE_ROOT` (= `/sdcard/berry-os/vibe`) and `VIBE_DATA` (= `VIBE_ROOT + '/data'`).
 
 **Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented inline in `jsc_bridge.c` via JNI to `ClipboardManager`.
 
@@ -139,7 +139,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Web (WPE):** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool, `env.web.draw(x,y,w,h)` — composite latest frame into widget. `env.web.scroll(dx,dy)`, `env.web.tap(x,y)`, `env.web.sendKey(name)`, `env.web.commitText(s)`, `env.web.deleteSurrounding(before,after)` — input. `env.web.back()`, `env.web.forward()`, `env.web.url()`, `env.web.title()`, `env.web.page()`, `env.web.inject(js)`, `env.web.dirty()`, `env.web.capture(path)`, `env.web.setViewHeight(h)`. Backed by `webview_wpe.c`.
 
-**Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons).
+**Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
 **Scratch:** `env.scratch(key)` → get, `env.scratch(key, val)` → set, `env.scratch()` → whole object. Per-widget transient in-memory state, not persisted to disk. Dies on hot reload. For press feedback, modal toggles, blink phase.
 
