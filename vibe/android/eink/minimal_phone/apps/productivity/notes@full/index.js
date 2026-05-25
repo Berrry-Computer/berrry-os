@@ -36,7 +36,7 @@ module.exports = {
     ly.gap()
 
     // Search/create field
-    var fieldH = 48
+    var fieldH = FONT.body + PAD
     if (env.input.key === 'Backspace') {
       s.query = s.query.slice(0, -1)
       s.listScroll = 0
@@ -73,7 +73,7 @@ module.exports = {
     filtered.sort(function(a, b) { return b.modified - a.modified })
 
     // Draw note list
-    var itemH = 52
+    var itemH = FONT.body + GAP * 3
     var maxVisible = Math.floor((H - ly.y) / itemH)
     var scroll = Math.min(s.listScroll, Math.max(0, filtered.length - maxVisible))
     s.listScroll = scroll
@@ -124,7 +124,7 @@ module.exports = {
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
 
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+    if (backPressed(env)) {
       var content = env.fs.read('notes/' + note.id + '.txt')
       if (content) {
         var lines = content.split('\n')
@@ -156,7 +156,9 @@ module.exports = {
 
     // DEL button in top-right
     ctx.setFont(FONT.small)
-    drawButton(ctx, env, 'DEL', W - PAD - 60, PAD - GAP, 60, 48, 'del_note')
+    var delW = Math.max(60, ctx.measureText('DEL').width + PAD * 2)
+    var delH = FONT.body + PAD
+    drawButton(ctx, env, 'DEL', W - PAD - delW, PAD - GAP, delW, delH, 'del_note')
 
     env.render('view.notes.editor@full()', {
       params: { noteId: s.activeId },

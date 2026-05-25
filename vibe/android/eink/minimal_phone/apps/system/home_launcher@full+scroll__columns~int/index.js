@@ -110,7 +110,9 @@ module.exports = {
 
     // ── Compute apps for grid pages (exclude recents) ──
     var cols = (env.params && env.params.columns) || 4;
-    var iconSize = 80;
+    // Icon fills ~60% of column width so labels don't dwarf the glyph on hi-dpi
+    var colW = Math.floor((env.w - PAD * 2) / cols);
+    var iconSize = Math.max(80, Math.floor(colW * 0.6));
     var rowsPerGridPage = 3;
     var perGridPage = cols * rowsPerGridPage;
     var gridApps = s.apps.filter(function(a) { return s.recent.indexOf(a.spec) < 0; });
@@ -218,7 +220,7 @@ module.exports = {
   _drawRecentStrip: function(ctx, env, y) {
     var W = env.w;
     var s = env.state;
-    var iconSize = 60;
+    var iconSize = Math.max(60, Math.floor(FONT.small * 4));
     var cols = 5;
     var slotW = Math.floor((W - PAD * 2) / cols);
 

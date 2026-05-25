@@ -8,13 +8,15 @@ var _player = 0;
 var _playing = false;
 var _playingIdx = -1;
 
+var RECORDINGS_DIR = VIBE_DATA + '/recordings';
+
 function startRecording(env, s) {
   var filename = 'rec_' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.3gp';
-  var path = '/sdcard/berry-os/vibe/data/recordings/' + filename;
+  var path = RECORDINGS_DIR + '/' + filename;
   s.currentFile = path;
   s.currentName = filename;
 
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', ['/sdcard/berry-os/vibe/data/recordings'], function(err, dir) {
+  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
     if (!err && dir) {
       env.jni.call(dir, 'mkdirs', '()Z', [], function() { env.jni.release(dir); });
     }
@@ -59,8 +61,7 @@ function stopRecording(env, s) {
 function scanRecordings(env, s) {
   _scanning = true;
   _files = [];
-  var dirPath = '/sdcard/berry-os/vibe/data/recordings';
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dirPath], function(err, dir) {
+  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
     if (err || !dir) { _scanning = false; return; }
     env.jni.call(dir, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
       env.jni.release(dir);
@@ -157,11 +158,13 @@ module.exports = {
       ctx.fillText('REC', cx - 14, y - 10);
       y += GAP * 3;
 
-      drawButton(ctx, env, 'STOP', Math.floor(cx - 100), y, 200, 56, 'stop_btn', { filled: true });
+      var bigBtnW = Math.max(200, FONT.body * 8);
+      var bigBtnH = Math.max(56, FONT.body + PAD);
+      drawButton(ctx, env, 'STOP', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'stop_btn', { filled: true });
       if (env.input.hit === 'stop_btn' || env.input.key === ' ') {
         stopRecording(env, s);
       }
-      y += 56 + GAP * 2;
+      y += bigBtnH + GAP * 2;
       env.timer(200);
     } else {
       ctx.setFont(FONT.jumbo);
@@ -172,13 +175,15 @@ module.exports = {
       centerText(ctx, 'Ready', y, W);
       y += FONT.body + GAP * 3;
 
-      drawButton(ctx, env, 'RECORD', Math.floor(cx - 100), y, 200, 56, 'rec_btn', { filled: true });
+      var bigBtnW = Math.max(200, FONT.body * 8);
+      var bigBtnH = Math.max(56, FONT.body + PAD);
+      drawButton(ctx, env, 'RECORD', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'rec_btn', { filled: true });
       if (env.input.hit === 'rec_btn' || env.input.key === ' ') {
         s.error = null;
         startRecording(env, s);
         env.timer(200);
       }
-      y += 56 + GAP * 2;
+      y += bigBtnH + GAP * 2;
     }
 
     if (s.error) {
@@ -209,7 +214,8 @@ module.exports = {
       return;
     }
 
-    var rowH = 48;
+    var rowH = Math.max(48, FONT.body + GAP * 2);
+    var iconSz = FONT.body;
     scrollList(ctx, env, {
       items: _files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
@@ -222,8 +228,8 @@ module.exports = {
 
         ctx.setFont(FONT.body);
         var icon = isPlaying ? 'stop' : 'play';
-        drawIcon(ctx, icon, ix + GAP, iy + Math.floor((rowH - 16) / 2), 16, 16);
-        ctx.fillText(truncateText(ctx, f.name, iw - 80), ix + GAP + 24, iy + Math.floor((rowH - FONT.body) / 2));
+        drawIcon(ctx, icon, ix + GAP, iy + Math.floor((rowH - iconSz) / 2), iconSz, iconSz);
+        ctx.fillText(truncateText(ctx, f.name, iw - iconSz * 5), ix + GAP + iconSz + GAP, iy + Math.floor((rowH - FONT.body) / 2));
 
         ctx.setFont(FONT.small);
         var sizeStr = Math.floor(f.size / 1024) + 'KB';

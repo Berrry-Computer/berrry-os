@@ -45,11 +45,20 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'CALCULATOR');
 
-    // History area
+    // Layout budget: keypad gets the smaller of (3.2× row touch height) or
+    // (remaining height after a reasonable history/display block). Without a
+    // cap, on tall screens the keypad row-height balloons to ~360px.
+    var rows = 5;
+    var btnHMax = Math.max(80, Math.floor(FONT.body * 4));
+    var keypadH = btnHMax * rows;
+
+    // History area — fills whatever the keypad + display + rules don't claim.
     ctx.setFont(FONT.body);
     var histLineM = ctx.measureText('Mg');
     var histRowH = histLineM.height + GAP;
-    var histH = histRowH * 3 + GAP;
+    var dispH = Math.max(80, FONT.body * 4 + PAD);
+    var rulesH = (2 + GAP) * 2;
+    var histH = Math.max(histRowH * 3 + GAP, H - y - dispH - rulesH - keypadH);
 
     if (s.history.length === 0) {
       ctx.setFont(FONT.small);
@@ -74,13 +83,12 @@ module.exports = {
     y += 2 + GAP;
 
     // Display area
-    var dispH = 80;
     if (s.pendingOp) {
       ctx.setFont(FONT.body);
       ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + GAP);
     }
 
-    ctx.setFont(48); // calculator result - unique size
+    ctx.setFont(Math.max(48, FONT.body * 2)); // calculator result - scales with DPI
     var dm = ctx.measureText(s.display);
     ctx.fillText(s.display, W - dm.width - PAD, y + dispH - dm.height - GAP);
     y += dispH + GAP;
@@ -98,9 +106,9 @@ module.exports = {
     ];
 
     var cols = 4;
-    var rows = buttons.length;
+    // rows already declared above for the layout budget
     var btnW = Math.floor((W - PAD * 2) / cols);
-    var btnH = Math.floor((H - y - GAP) / rows);
+    var btnH = Math.min(btnHMax, Math.floor((H - y - GAP) / rows));
 
     ctx.setFont(FONT.body); // standardized button font size
     for (var r = 0; r < rows; r++) {

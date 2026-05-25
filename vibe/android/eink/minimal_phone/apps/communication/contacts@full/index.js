@@ -3,20 +3,6 @@ var contactsProvider = require('./contacts');
 var _syncing = false;
 var _syncError = null;
 
-function drawIconButton(ctx, env, icon, x, y, w, h, id) {
-  var pressed = env.input.pressed === id;
-  if (pressed) {
-    ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
-  }
-  ctx.strokeRect(x, y, w, h);
-  ctx.setFont(FONT.title);
-  var m = ctx.measureText(icon === 'plus' ? '+' : icon);
-  ctx.fillText(icon === 'plus' ? '+' : icon, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
-  if (pressed) ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, id);
-}
-
 module.exports = {
   name: 'app.contacts',
   params: {},
@@ -50,9 +36,8 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-      if (s.mode === 'add') { s.mode = 'list'; return; }
-    }
+    // In add mode, Back returns to list view instead of exiting the app.
+    if (s.mode === 'add' && backPressed(env)) { s.mode = 'list'; return; }
     if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
@@ -99,7 +84,6 @@ function renderList(ctx, env, s, W, H, y) {
   var fieldW = W - PAD * 2 - addBtnW - syncBtnW - GAP * 2;
   drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
 
-  ctx.setFont(FONT.title);
   drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
@@ -179,7 +163,7 @@ function renderList(ctx, env, s, W, H, y) {
       ctx.fillText(c.phone, textX, iy + Math.floor(rowH / 2) + GAP);
 
       if (rowPressed) ctx.setColor('#000000');
-      ctx.fillRect(textX, iy + rowH - RULE, W - textX - PAD, RULE);
+      ctx.fillRect(PAD, iy + rowH - RULE, W - PAD * 2, RULE);
       env.hitZone(0, iy, W, rowH, contactId);
     }
   });
@@ -238,7 +222,9 @@ function renderAdd(ctx, env, s, W, H, y) {
 
   var saveY = y + fields.length * fieldH + GAP * 2;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'SAVE', Math.floor((W - 140) / 2), saveY, 140, 48, 'save', { filled: !!buf.name.trim() });
+  var saveW = Math.max(140, ctx.measureText('SAVE').width + PAD * 4);
+  var saveH = FONT.body + PAD;
+  drawButton(ctx, env, 'SAVE', Math.floor((W - saveW) / 2), saveY, saveW, saveH, 'save', { filled: !!buf.name.trim() });
 
   if (env.input.hit === 'save' && buf.name.trim()) {
     s.contacts.push({ name: buf.name.trim(), phone: buf.phone.trim(), email: buf.email.trim(), source: 'manual' });

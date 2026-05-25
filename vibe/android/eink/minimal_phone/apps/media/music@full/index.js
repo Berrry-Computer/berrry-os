@@ -29,7 +29,7 @@ function listMusicFiles(env, callback) {
         env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
           if (!err2 && arr) {
             env.jni.getArrayLength(arr, function(err3, len) {
-              if (err3 || !len) { env.jni.release(dirHandle); if (--pending === 0) callback(files); return; }
+              if (err3 || !len) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); return; }
               var filePending = len;
               for (var j = 0; j < len; j++) {
                 (function(idx) {
@@ -53,7 +53,7 @@ function listMusicFiles(env, callback) {
                   });
                 })(j);
               }
-              if (len === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+              // len === 0 already handled above
             });
           } else {
             env.jni.release(dirHandle);
@@ -221,7 +221,7 @@ module.exports = {
       centerText(ctx, 'No music files found', H / 2 - 20, W);
       ctx.setFont(FONT.small);
       centerText(ctx, 'Place .mp3/.ogg/.m4a files in', H / 2 + 10, W);
-      centerText(ctx, '/sdcard/Music/', H / 2 + 30, W);
+      centerText(ctx, '/sdcard/Music/ or ' + VIBE_DATA + '/music/', H / 2 + 30, W);
       return;
     }
 
@@ -255,8 +255,8 @@ module.exports = {
     y += FONT.small + GAP * 2;
 
     // Transport
-    var btnW = 80;
-    var btnH = 48;
+    var btnH = FONT.body + PAD;
+    var btnW = Math.max(80, btnH * 2);
     var spacing = PAD;
     var totalBtnW = btnW * 3 + spacing * 2;
     var btnX = Math.floor((W - totalBtnW) / 2);
@@ -276,7 +276,7 @@ module.exports = {
     y += FONT.label + GAP;
 
     // Track list
-    var rowH = 48;
+    var rowH = Math.max(48, FONT.body + GAP * 2);
     scrollList(ctx, env, {
       items: files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
