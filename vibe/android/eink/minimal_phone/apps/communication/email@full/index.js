@@ -213,14 +213,13 @@ module.exports = {
 
     var ly = layoutY(drawHeader(ctx, env, 'EMAIL'));
 
-    // Setup + Refresh buttons in header area
+    // Setup + Refresh buttons in header area (sized so labels fit)
     var headerBtnY = PAD - 4;
-    var lx = layoutX(W - PAD - 130, 130);
-    var hcols = lx.cols(2, GAP);
+    var btnW = 90;
     if (s.serverUrl) {
-      drawButton(ctx, env, _fetching ? '...' : 'Sync', hcols[0].x, headerBtnY, hcols[0].w, 48, 'refresh_btn');
+      drawButton(ctx, env, _fetching ? '...' : 'Sync', W - PAD - btnW * 2 - GAP, headerBtnY, btnW, 48, 'refresh_btn');
     }
-    drawButton(ctx, env, 'Setup', hcols[1].x, headerBtnY, hcols[1].w, 48, 'setup_btn');
+    drawButton(ctx, env, 'Setup', W - PAD - btnW, headerBtnY, btnW, 48, 'setup_btn');
 
     var y = ly.y;
 

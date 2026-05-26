@@ -379,7 +379,7 @@ module.exports = {
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2 - 90 - GAP, 72);
       ctx.setFont(FONT.small);
       drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
       return;
@@ -430,8 +430,8 @@ module.exports = {
     }
     var tRange = gHi - gLo || 1;
 
-    // Dynamically size rows to fill remaining space
-    var btmRes = PAD + 30;
+    // Dynamically size rows to fill remaining space (reserve bottom row for page indicator + Cities button)
+    var btmRes = PAD + 72 + GAP;
     var availH = H - btmRes - y;
     var numDays = Math.min(c.daily.length, 7);
     var rowH = Math.floor(availH / numDays);
@@ -463,8 +463,8 @@ module.exports = {
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
     }
 
-    // Page indicator + cities button
-    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
+    // Page indicator + cities button (indicator shrunk to leave room for Cities)
+    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2 - 90 - GAP, 72);
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
   },

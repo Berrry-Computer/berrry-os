@@ -16,23 +16,23 @@ function startRecording(env, s) {
   s.currentFile = path;
   s.currentName = filename;
 
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
+  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
     if (!err && dir) {
       env.jni.call(dir, 'mkdirs', '()Z', [], function() { env.jni.release(dir); });
     }
   });
 
   env.jni.newObject('android/media/MediaRecorder', '()V', [], function(err, rec) {
-    if (err || !rec) { s.error = err || 'Failed to create recorder'; return; }
+    if (err || !rec) { s.error = 'Microphone unavailable'; return; }
     _recorder = rec;
     env.jni.call(rec, 'setAudioSource', '(I)V', [1], function() {
       env.jni.call(rec, 'setOutputFormat', '(I)V', [1], function() {
         env.jni.call(rec, 'setAudioEncoder', '(I)V', [3], function() {
           env.jni.call(rec, 'setOutputFile', '(Ljava/lang/String;)V', [path], function() {
             env.jni.call(rec, 'prepare', '()V', [], function(err2) {
-              if (err2) { s.error = 'Prepare failed: ' + err2; return; }
+              if (err2) { s.error = 'Could not start recorder (check mic permission)'; return; }
               env.jni.call(rec, 'start', '()V', [], function(err3) {
-                if (err3) { s.error = 'Start failed: ' + err3; return; }
+                if (err3) { s.error = 'Could not start recorder'; return; }
                 _recording = true;
                 _startTime = Date.now();
                 _recorderReady = true;
@@ -61,7 +61,7 @@ function stopRecording(env, s) {
 function scanRecordings(env, s) {
   _scanning = true;
   _files = [];
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
+  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
     if (err || !dir) { _scanning = false; return; }
     env.jni.call(dir, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
       env.jni.release(dir);
@@ -198,12 +198,13 @@ module.exports = {
 
     ctx.setFont(FONT.label);
     var fileCount = _files ? _files.length : 0;
-    ctx.fillText('RECORDINGS (' + fileCount + ')', PAD, y);
+    var listLabel = _scanning ? 'RECORDINGS' : 'RECORDINGS (' + fileCount + ')';
+    ctx.fillText(listLabel, PAD, y);
     y += FONT.label + GAP;
 
     if (_scanning) {
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Scanning...', y + 20, W);
+      centerText(ctx, 'Scanning…', y + 20, W);
       env.timer(300);
       return;
     }

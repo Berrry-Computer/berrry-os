@@ -5,13 +5,14 @@ module.exports = {
   init(env) {
     var now = env.system.time;
     initState(env, {
-      viewYear: now.getFullYear(),
-      viewMonth: now.getMonth(),
-      selectedDay: now.getDate(),
       events: {},
       addingEvent: false,
       eventText: ''
     });
+    // Always reset navigation to today on open — view state shouldn't persist
+    env.state.viewYear = now.getFullYear();
+    env.state.viewMonth = now.getMonth();
+    env.state.selectedDay = now.getDate();
   },
 
   render(ctx, env) {

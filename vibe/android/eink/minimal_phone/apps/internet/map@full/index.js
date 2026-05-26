@@ -366,7 +366,7 @@ module.exports = {
     // Zoom level + GPS indicator (right side of header)
     ctx.setFont(FONT.small);
     var hasGps = env.location && env.location.valid;
-    var zoomText = 'Z' + s.zoom;
+    var zoomText = 'Zoom ' + s.zoom;
     var zm = ctx.measureText(zoomText);
     rightText(ctx, zoomText, PAD + 2, W);
     if (hasGps) {
@@ -437,23 +437,18 @@ module.exports = {
 
     ctx.unclip();
 
-    // Coordinates overlay (bottom-right of map area)
+    // Coordinates + loading overlay (above bottom bar, with clearance from divider)
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
+    var overlayY = barY - FONT.small - 6;
     var cLat = y2lat(s.cy, s.zoom).toFixed(4);
     var cLon = x2lon(s.cx, s.zoom).toFixed(4);
-    rightText(ctx, cLat + ', ' + cLon, barY - 6, W);
+    rightText(ctx, cLat + ', ' + cLon, overlayY, W);
 
-    // Loading/error indicator (just above bottom bar)
     if (_fetching) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      ctx.fillText('Loading...', PAD, barY - 6);
-    }
-    if (_fetchError) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      ctx.fillText('Error: ' + _fetchError, PAD, barY - 6);
+      ctx.fillText('Loading...', PAD, overlayY);
+    } else if (_fetchError) {
+      ctx.fillText('Error: ' + _fetchError, PAD, overlayY);
     }
 
     // === BOTTOM BAR ===
