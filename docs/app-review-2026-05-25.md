@@ -1,5 +1,9 @@
 # App Review — 2026-05-25
 
+**Status:** All Broken issues fixed; Major issues for sysinfo/contacts/claude/clock/reader/terminal/music fixed; minor settings/converter/files fixes applied. Bulk JNI fix (`callStatic('<init>')` → `newObject`) applied across recorder/gallery/camera/music. See "Fixed" section at the bottom.
+
+
+
 Rendered all 32 apps via the on-device testbed (PNGs in `/tmp/app-review/`, per-app Gemini analyses in `*.txt`) and reviewed with Gemini 3 Flash + manual inspection.
 
 Device: Minimal Phone, 600×800 e-ink, **physical QWERTY keyboard**, touchscreen.
@@ -167,3 +171,36 @@ multi-counter, phone, alarm, browser, camera — render correctly. Apart from Ge
 - **Clock POMO tab** should use stdlib `drawHeader` for header consistency.
 - **Loading-state apps** (gallery/sms/wifi/sound/map) may only be testbed artifacts — verify on live device. If real, all need explicit empty states with retry actions.
 - **Leaky abstractions** are a pattern across reader/music/files/sysinfo: raw `/sdcard/...` paths, internal spec names, JSC internals exposed to the user.
+
+---
+
+## Fixed in this pass
+
+| Commit | App | Change |
+|---|---|---|
+| 5c6ae32 | calendar | reset view to today on init |
+| 5c6ae32 | weather | reserve bottom row for page indicator + Cities button |
+| 5c6ae32 | map | overlay y above the divider; rename `Z16` → `Zoom 16` |
+| 5c6ae32 | recorder | `newObject` JNI fix (was the `Invalid class handle` source); friendlier error strings; drop `(0)` count while scanning |
+| 5c6ae32 | email | widen Setup button to 90px so it doesn't clip past x=600 |
+| b6747c0 | sysinfo | center battery bar in the body row, no longer cuts the "Battery" label |
+| b6747c0 | contacts | drop unexplained trailing `*` |
+| b6747c0 | claude | wrap empty-state copy; rewrite to action-oriented text |
+| b6747c0 | clock | POMO tab back button now shows `< Back`; START/RESET get breathing room |
+| b6747c0 | reader | tighten title/subtitle leading; replace raw `/sdcard/...` with parent dir |
+| a7cbc67 | terminal | always start PTY when none is alive (covers hot-reload case) |
+| a7cbc67 | music | action-oriented empty state + Rescan button |
+| a7cbc67 | gallery/camera/music | same `newObject` JNI fix as recorder |
+| a7cbc67 | settings | wire battery to `env.system.battery` (was `env.battery`) |
+| a7cbc67 | converter | drop redundant equation line |
+| a7cbc67 | files | read real `/sdcard/berry-os/vibe/` contents via `env.fs.readDir` |
+
+## Remaining
+
+- **weather** — Today/Tue forecast icons use a different glyph set than Wed–Sun (purely visual; needs unification in `drawSmallIcon`).
+- **habits** — Minor crowding at right edge; manual inspection showed Gemini exaggerated.
+- **notes / todo / dictionary** — Input fields lack placeholder text.
+- **contacts** — Search field still lacks a placeholder.
+- **stopwatch** — No lap list (feature, not a bug).
+- **gallery / sms / sound / wifi** — Render as "Loading…" in testbed because timers don't tick in single-frame render mode. Real behavior on device needs to be confirmed by launching the app live; the underlying JNI fixes (gallery/camera/music) should resolve any scan stalls.
+- **Infra**: `make push` does not always pick up all files reliably (observed during this pass — required direct `adb push` per file). Worth investigating the Makefile rule.
