@@ -13,7 +13,7 @@ function capturePhoto(env, callback) {
   var path = dir + '/' + filename;
 
   // Ensure directory exists
-  env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
+  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
     if (!err && dirHandle) {
       env.jni.call(dirHandle, 'mkdirs', '()Z', [], function() { env.jni.release(dirHandle); });
     }

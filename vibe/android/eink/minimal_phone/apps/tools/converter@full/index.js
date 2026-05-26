@@ -171,12 +171,6 @@ module.exports = {
 
     ctx.setFont(FONT.heading);
     centerText(ctx, resultStr + ' ' + units[s.toIdx], y, W);
-    y += 36;
-
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    var eqStr = (s.input || '0') + ' ' + units[s.fromIdx] + ' = ' + resultStr + ' ' + units[s.toIdx];
-    centerText(ctx, eqStr, y, W);
   },
 
   destroy(env) {

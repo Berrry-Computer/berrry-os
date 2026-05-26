@@ -10,7 +10,7 @@ function scanImages(env) {
 
   for (var d = 0; d < _scanDirs.length; d++) {
     (function(dir) {
-      env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
+      env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
         if (err || !dirHandle) { if (--pending === 0) { _scanning = false; sortImages(); } return; }
         env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
           env.jni.release(dirHandle);

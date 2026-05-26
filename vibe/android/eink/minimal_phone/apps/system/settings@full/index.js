@@ -118,7 +118,7 @@ module.exports = {
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',
-      'Battery: ' + (env.battery != null ? env.battery + '%' : 'N/A'),
+      'Battery: ' + (env.system && env.system.battery != null ? env.system.battery + '%' : 'N/A'),
     ];
     var infoLineM = ctx.measureText(infoLines[0]);
     for (var i = 0; i < infoLines.length; i++) {

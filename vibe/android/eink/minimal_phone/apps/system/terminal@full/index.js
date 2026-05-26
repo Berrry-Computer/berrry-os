@@ -466,11 +466,11 @@ module.exports = {
         // Skip if we just consumed the back tap to close the info screen.
         if (!infoJustClosed && handleBack(env)) return;
 
-        // Start terminal in tab 0 on first render
-        if (!s.started) {
+        // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
+        if (!env.termAlive(0)) {
             env.termStart(getShell(s, env), 0);
             s.started = true;
-            s.tabCount = 1;
+            if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
             env.timer(100);
         }
 

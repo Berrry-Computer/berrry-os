@@ -6,21 +6,17 @@ module.exports = {
     initState(env, {
       inputPath: '',
       inputFocused: false,
-      entries: [
-        { name: 'apps/', type: 'dir', files: [
-          '_stdlib.js',
-          'app.files@full().js',
-          'app.settings@full().js',
-          'app.stopwatch@full().js',
-          'app.weather@full().js',
-          'app.contacts@full().js',
-          'app.keydebug@full().js',
-        ]},
-        { name: 'state/', type: 'dir', files: [] },
-        { name: 'fonts/', type: 'dir', files: ['default.ttf'] },
-      ],
       expandedDir: -1,
     });
+    // Read actual directory contents from /sdcard/berry-os/vibe/
+    var entries = [];
+    var topDirs = ['android', 'state', 'fonts', 'data'];
+    for (var i = 0; i < topDirs.length; i++) {
+      var dirName = topDirs[i];
+      var list = env.fs.readDir(VIBE_ROOT + '/' + dirName);
+      entries.push({ name: dirName + '/', type: 'dir', files: list || [] });
+    }
+    env.state.entries = entries;
   },
 
   render(ctx, env) {

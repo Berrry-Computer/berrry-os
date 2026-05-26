@@ -24,7 +24,7 @@ function listMusicFiles(env, callback) {
 
   for (var i = 0; i < dirs.length; i++) {
     (function(dir) {
-      env.jni.callStatic('java/io/File', '<init>', 'new:(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
+      env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
         if (err || !dirHandle) { if (--pending === 0) callback(files); return; }
         env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
           if (!err2 && arr) {
@@ -218,10 +218,18 @@ module.exports = {
 
     if (files.length === 0) {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No music files found', H / 2 - 20, W);
+      centerText(ctx, 'No music found', H / 2 - 60, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Place .mp3/.ogg/.m4a files in', H / 2 + 10, W);
-      centerText(ctx, '/sdcard/Music/ or ' + VIBE_DATA + '/music/', H / 2 + 30, W);
+      centerText(ctx, 'Add .mp3, .ogg, or .m4a files to your Music folder,', H / 2 - 20, W);
+      centerText(ctx, 'then tap Rescan.', H / 2, W);
+
+      var btnW = 200, btnH = 48;
+      drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), H / 2 + 40, btnW, btnH, 'rescan_btn', { filled: true });
+      if (env.input.hit === 'rescan_btn') {
+        s.scanDone = false;
+        scanMusic(env);
+        env.timer(300);
+      }
       return;
     }
 
