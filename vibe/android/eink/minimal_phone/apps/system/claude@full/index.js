@@ -96,9 +96,24 @@ module.exports = {
     if (filtered.length === 0) {
       ctx.setFont(FONT.small);
       var msg = cache.length === 0
-        ? 'No cached sessions. Run claude in terminal to create one.'
+        ? 'No cached sessions yet. Open Terminal and run `claude` to start one.'
         : 'No matches for "' + s.query + '".';
-      ctx.fillText(msg, PAD, ly.y);
+      var maxW = env.w - PAD * 2;
+      var words = msg.split(' ');
+      var line = '';
+      var yy = ly.y;
+      var lineH = FONT.small + 4;
+      for (var i = 0; i < words.length; i++) {
+        var probe = line ? line + ' ' + words[i] : words[i];
+        if (ctx.measureText(probe).width > maxW && line) {
+          ctx.fillText(line, PAD, yy);
+          yy += lineH;
+          line = words[i];
+        } else {
+          line = probe;
+        }
+      }
+      if (line) ctx.fillText(line, PAD, yy);
       return;
     }
 

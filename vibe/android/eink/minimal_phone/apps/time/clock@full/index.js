@@ -39,11 +39,13 @@ function formatOffset(off) {
 function drawTabBar(ctx, env, tab, timerRunning, pomoRunning) {
   var W = env.w;
 
-  // Back button row
+  // Back button row — match stdlib drawHeader style: chevron + "Back" label
   var backH = 32;
   ctx.setFont(FONT.back);
   drawIcon(ctx, 'back', PAD, 2, 18, backH - 4);
-  env.hitZone(0, 0, 60, backH, 'back_btn');
+  ctx.setColor('#000000');
+  ctx.fillText('Back', PAD + 22, 2 + Math.floor((backH - FONT.back) / 2));
+  env.hitZone(0, 0, PAD + 22 + ctx.measureText('Back').width + GAP, backH, 'back_btn');
 
   // Title
   ctx.setFont(FONT.section);
@@ -672,8 +674,8 @@ function renderPomo(ctx, env, y) {
   ctx.setFont(FONT.jumbo);
   centerText(ctx, timeStr, y + Math.floor((timeAreaH - 64) / 2), W);
 
-  // Progress bar
-  var barY = btnY - GAP - 6;
+  // Progress bar (with breathing room above buttons)
+  var barY = btnY - GAP * 2 - 6;
   var totalSecs = s.pomoDuration * 60;
   var progress = totalSecs > 0 ? 1 - s.pomoRemaining / totalSecs : 0;
   var barW = W - PAD * 2;

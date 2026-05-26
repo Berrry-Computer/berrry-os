@@ -50,7 +50,7 @@ module.exports = {
     ctx.fillText(bat + '%', labelX, y);
 
     var bx = labelX + 60;
-    var by = y - barH + 2;
+    var by = y + Math.floor((FONT.body - barH) / 2);
     ctx.strokeRect(bx, by, barW, barH);
     var fill = Math.round((bat / 100) * (barW - 4));
     ctx.fillRect(bx + 2, by + 2, fill, barH - 4);

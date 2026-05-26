@@ -48,16 +48,19 @@ module.exports = {
       }
 
       ctx.setFont(FONT.body);
-      ctx.fillText(books[i].name, PAD + 12, by + 20);
+      ctx.fillText(books[i].name, PAD + 12, by + 12);
 
+      ctx.setFont(FONT.small);
+      var subtitle;
       if (books[i].path) {
-        ctx.setFont(FONT.small);
-        var pathText = '/sdcard/berry-os/vibe/' + books[i].path;
-        ctx.fillText(pathText, PAD + 12, by + 38);
+        // Show parent directory only, not the full /sdcard/... path
+        var p = books[i].path;
+        var slash = p.lastIndexOf('/');
+        subtitle = slash > 0 ? p.slice(0, slash) : 'File';
       } else {
-        ctx.setFont(FONT.small);
-        ctx.fillText('Built-in sample', PAD + 12, by + 38);
+        subtitle = 'Built-in sample';
       }
+      ctx.fillText(subtitle, PAD + 12, by + 12 + FONT.body + 6);
 
       ctx.setColor('#000000');
       ctx.fillRect(PAD, by + rowH - RULE, W - PAD * 2, RULE);

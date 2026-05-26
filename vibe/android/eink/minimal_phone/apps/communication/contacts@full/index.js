@@ -157,8 +157,7 @@ function renderList(ctx, env, s, W, H, y) {
       var textX = ix + avSize + GAP * 2;
       ctx.setFont(FONT.body);
       var nameM = ctx.measureText(c.name);
-      var nameLabel = c.name + (c.source === 'phone' ? ' *' : '');
-      ctx.fillText(nameLabel, textX, iy + Math.floor(rowH / 2) - nameM.height);
+      ctx.fillText(c.name, textX, iy + Math.floor(rowH / 2) - nameM.height);
       ctx.setFont(FONT.label);
       ctx.fillText(c.phone, textX, iy + Math.floor(rowH / 2) + GAP);
 
