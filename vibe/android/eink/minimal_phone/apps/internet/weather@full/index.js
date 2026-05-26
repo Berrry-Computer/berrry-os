@@ -164,10 +164,12 @@ function drawSmallIcon(ctx, x, y, sz, code) {
   ctx.setColor('#000000');
   if (code <= 1) {
     var r = Math.floor(sz * 0.2);
-    ctx.fillCircle(cx, cy, r); ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r - 2); ctx.setColor('#000000');
+    ctx.fillCircle(cx, cy, r);
+    ctx.setLineWidth(2);
     for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4;
-      ctx.drawLine(cx + Math.floor(Math.cos(a) * (r + 1)), cy + Math.floor(Math.sin(a) * (r + 1)),
-        cx + Math.floor(Math.cos(a) * (r + 4)), cy + Math.floor(Math.sin(a) * (r + 4))); }
+      ctx.drawLine(cx + Math.floor(Math.cos(a) * (r + 2)), cy + Math.floor(Math.sin(a) * (r + 2)),
+        cx + Math.floor(Math.cos(a) * (r + 5)), cy + Math.floor(Math.sin(a) * (r + 5))); }
+    ctx.setLineWidth(1);
   } else if (code <= 3) {
     var cr = Math.floor(sz * 0.18);
     ctx.fillCircle(cx - 2, cy - 1, cr); ctx.fillCircle(cx + 3, cy - 3, cr + 1); ctx.fillRect(cx - 4, cy, 13, cr);

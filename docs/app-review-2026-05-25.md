@@ -194,13 +194,13 @@ multi-counter, phone, alarm, browser, camera — render correctly. Apart from Ge
 | a7cbc67 | settings | wire battery to `env.system.battery` (was `env.battery`) |
 | a7cbc67 | converter | drop redundant equation line |
 | a7cbc67 | files | read real `/sdcard/berry-os/vibe/` contents via `env.fs.readDir` |
+| _pending_ | weather | unify small sun glyph with cloud icons (solid fill, thicker rays) in `drawSmallIcon` |
+| _pending_ | habits | shift streak column right + tighten delete column for breathing room |
+| _pending_ | clock POMO | anchor `0 / 4` session counter below preset row; progress bar always shows ≥2px filled baseline |
+| _pending_ | notes / todo / dictionary / contacts | placeholders already in code — were missed in earlier sweep (no change needed) |
 
 ## Remaining
 
-- **weather** — Today/Tue forecast icons use a different glyph set than Wed–Sun (purely visual; needs unification in `drawSmallIcon`).
-- **habits** — Minor crowding at right edge; manual inspection showed Gemini exaggerated.
-- **notes / todo / dictionary** — Input fields lack placeholder text.
-- **contacts** — Search field still lacks a placeholder.
 - **stopwatch** — No lap list (feature, not a bug).
 - **gallery / sms / sound / wifi** — Render as "Loading…" in testbed because timers don't tick in single-frame render mode. Real behavior on device needs to be confirmed by launching the app live; the underlying JNI fixes (gallery/camera/music) should resolve any scan stalls.
 - **Infra**: `make push` does not always pick up all files reliably (observed during this pass — required direct `adb push` per file). Worth investigating the Makefile rule.

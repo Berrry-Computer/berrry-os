@@ -38,12 +38,14 @@ module.exports = {
     }
 
     // Layout constants
-    var nameW = 200;
-    var boxSize = 32;
+    var boxSize = 28;
     var boxGap = GAP;
-    var colStart = nameW + PAD;
     var rowH = boxSize + GAP * 2;
-    var streakW = 50;
+    var delColW = 28;
+    var streakColW = 40;
+    var gridRight = W - PAD - delColW - GAP - streakColW - GAP;
+    var colStart = gridRight - 7 * boxSize - 6 * boxGap;
+    var nameW = colStart - PAD - GAP;
 
     // Column headers
     ctx.setFont(FONT.small);
@@ -52,7 +54,7 @@ module.exports = {
       var lm = ctx.measureText(days[c].label);
       ctx.fillText(days[c].label, cx + Math.floor((boxSize - lm.width) / 2), y);
     }
-    var streakX = colStart + 7 * (boxSize + boxGap) + GAP;
+    var streakX = gridRight + GAP;
     ctx.fillText('Str', streakX, y);
     y += FONT.small + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
@@ -84,8 +86,13 @@ module.exports = {
           ctx.fillRect(bx, by, boxSize, boxSize);
           // Draw checkmark in white
           ctx.setColor('#FFFFFF');
-          ctx.drawLine(bx + 7, by + 16, bx + 13, by + 23);
-          ctx.drawLine(bx + 13, by + 23, bx + 25, by + 9);
+          ctx.setLineWidth(2);
+          var mx = bx + Math.floor(boxSize * 0.28), my = by + Math.floor(boxSize * 0.55);
+          var lx = bx + Math.floor(boxSize * 0.45), ly = by + Math.floor(boxSize * 0.75);
+          var rx = bx + Math.floor(boxSize * 0.80), ry2 = by + Math.floor(boxSize * 0.28);
+          ctx.drawLine(mx, my, lx, ly);
+          ctx.drawLine(lx, ly, rx, ry2);
+          ctx.setLineWidth(1);
           ctx.setColor('#000000');
         } else {
           ctx.strokeRect(bx, by, boxSize, boxSize);
@@ -110,16 +117,17 @@ module.exports = {
       ctx.fillText(streak + 'd', streakX, ry + Math.floor((boxSize - FONT.small) / 2));
 
       // Delete button
-      var delX = W - PAD - 24;
+      var delIconSize = 16;
+      var delX = W - PAD - delIconSize;
       var delId = 'del_' + h;
       ctx.setFont(FONT.body);
-      drawIcon(ctx, 'close', delX, ry, 16, boxSize);
+      drawIcon(ctx, 'close', delX, ry + Math.floor((boxSize - delIconSize) / 2), delIconSize, delIconSize);
       if (env.input.hit === delId) {
         habits.splice(h, 1);
         h--;
       }
       var delPad = Math.max(0, Math.floor((44 - boxSize) / 2));
-      env.hitZone(delX - 10, ry - delPad, 44, boxSize + delPad * 2, delId);
+      env.hitZone(delX - 14, ry - delPad, 44, boxSize + delPad * 2, delId);
     }
 
     // Add habit input at bottom

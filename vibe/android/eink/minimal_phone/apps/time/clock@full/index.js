@@ -650,10 +650,6 @@ function renderPomo(ctx, env, y) {
     env.cancelTimers();
   }
 
-  // Session counter
-  ctx.setFont(FONT.small);
-  rightText(ctx, s.pomoCompleted + ' / ' + s.pomoSessions, y, W);
-
   // Duration presets
   var presetW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
   ctx.setFont(FONT.body);
@@ -661,9 +657,14 @@ function renderPomo(ctx, env, y) {
     var px = PAD + pr * (presetW + GAP);
     var label = POMO_PRESETS[pr] + 'm';
     var active = s.pomoDuration === POMO_PRESETS[pr];
-    drawButton(ctx, env, label, px, y + 24, presetW, 40, 'ppreset_' + pr, { filled: active });
+    drawButton(ctx, env, label, px, y, presetW, 40, 'ppreset_' + pr, { filled: active });
   }
-  y += 24 + 40 + GAP * 2;
+  y += 40 + GAP;
+
+  // Session counter — anchored below the preset row, right-aligned
+  ctx.setFont(FONT.small);
+  rightText(ctx, 'Session ' + s.pomoCompleted + ' / ' + s.pomoSessions, y, W);
+  y += FONT.small + GAP;
 
   var btnH = 50;
   var btnY = H - btnH - PAD;
@@ -680,7 +681,8 @@ function renderPomo(ctx, env, y) {
   var progress = totalSecs > 0 ? 1 - s.pomoRemaining / totalSecs : 0;
   var barW = W - PAD * 2;
   ctx.strokeRect(PAD, barY, barW, 6);
-  if (progress > 0) ctx.fillRect(PAD, barY, Math.floor(barW * progress), 6);
+  // Always show a visible baseline so the bar reads as "filled to 0%" rather than empty
+  ctx.fillRect(PAD, barY, Math.max(Math.floor(barW * progress), 2), 6);
 
   // Buttons
   var btnW = Math.floor((W - PAD * 3) / 2);
