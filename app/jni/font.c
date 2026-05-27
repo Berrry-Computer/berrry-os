@@ -96,28 +96,39 @@ int font_init(FontRenderer* fr, const char* font_path) {
 
     font_set_size(fr, 16.0f);
 
-    /* Load symbol fallback from Android's font chain (same as fonts.xml) */
-    if (!fr->fallback) {
-        const char* path = "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf";
-        FontRenderer* fb = (FontRenderer*)calloc(1, sizeof(FontRenderer));
-        if (fb) {
+    /* Build the shared symbol-fallback chain on first use, then attach to every font.
+     * Chain (each entry's fallback points to the next):
+     *   NotoSansSymbols-Regular-Subsetted.ttf   — basic symbols (arrows, stars, math, …)
+     *   NotoSansSymbols-Regular-Subsetted2.ttf  — misc symbols (card suits, weather, dingbats, …)
+     * The chain is owned by the first primary font that loads it; subsequent fonts share the
+     * same pointer (do not free in font_destroy). */
+    static FontRenderer* shared_fallback_head = NULL;
+    if (!shared_fallback_head) {
+        const char* paths[] = {
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            NULL,
+        };
+        FontRenderer** tail = &shared_fallback_head;
+        for (int i = 0; paths[i]; i++) {
+            FontRenderer* fb = (FontRenderer*)calloc(1, sizeof(FontRenderer));
+            if (!fb) continue;
             fb->info = calloc(1, sizeof(stbtt_fontinfo));
-            if (fb->info) {
-                fb->font_data = load_file(path, NULL);
-                if (fb->font_data && stbtt_InitFont(INFO(fb), fb->font_data, stbtt_GetFontOffsetForIndex(fb->font_data, 0))) {
-                    font_set_size(fb, 16.0f);
-                    fr->fallback = fb;
-                    LOGI("Fallback font: %s", path);
-                } else {
-                    free(fb->font_data);
-                    free(fb->info);
-                    free(fb);
-                }
-            } else {
+            if (!fb->info) { free(fb); continue; }
+            fb->font_data = load_file(paths[i], NULL);
+            if (!fb->font_data || !stbtt_InitFont(INFO(fb), fb->font_data, stbtt_GetFontOffsetForIndex(fb->font_data, 0))) {
+                free(fb->font_data);
+                free(fb->info);
                 free(fb);
+                continue;
             }
+            font_set_size(fb, 16.0f);
+            *tail = fb;
+            tail = &fb->fallback;
+            LOGI("Fallback chain += %s", paths[i]);
         }
     }
+    if (!fr->fallback) fr->fallback = shared_fallback_head;
 
     return 0;
 }
@@ -143,12 +154,13 @@ void font_render_text(FontRenderer* fr, FrameBuffer* fb, const char* text, int x
         int cp = utf8_decode(&p);
         if (cp < 32) continue;
 
-        /* Check if this font has the glyph, else try fallback */
+        /* Walk the fallback chain until a font claims the glyph; fall back to primary
+         * (which will render .notdef) if none do. */
         FontRenderer* use = fr;
-        int glyph_index = stbtt_FindGlyphIndex(INFO(fr), cp);
-        if (glyph_index == 0 && fr->fallback && fr->fallback->info) {
-            int fb_gi = stbtt_FindGlyphIndex(INFO(fr->fallback), cp);
-            if (fb_gi != 0) use = fr->fallback;
+        if (stbtt_FindGlyphIndex(INFO(fr), cp) == 0) {
+            for (FontRenderer* fb_fr = fr->fallback; fb_fr && fb_fr->info; fb_fr = fb_fr->fallback) {
+                if (stbtt_FindGlyphIndex(INFO(fb_fr), cp) != 0) { use = fb_fr; break; }
+            }
         }
         float use_scale = (use == fr) ? scale : stbtt_ScaleForPixelHeight(INFO(use), fr->current_size);
 
@@ -192,10 +204,10 @@ TextMetrics font_measure_text(FontRenderer* fr, const char* text) {
         if (cp < 32) continue;
 
         FontRenderer* use = fr;
-        int glyph_index = stbtt_FindGlyphIndex(INFO(fr), cp);
-        if (glyph_index == 0 && fr->fallback && fr->fallback->info) {
-            int fb_gi = stbtt_FindGlyphIndex(INFO(fr->fallback), cp);
-            if (fb_gi != 0) use = fr->fallback;
+        if (stbtt_FindGlyphIndex(INFO(fr), cp) == 0) {
+            for (FontRenderer* fb_fr = fr->fallback; fb_fr && fb_fr->info; fb_fr = fb_fr->fallback) {
+                if (stbtt_FindGlyphIndex(INFO(fb_fr), cp) != 0) { use = fb_fr; break; }
+            }
         }
         float use_scale = (use == fr) ? scale : stbtt_ScaleForPixelHeight(INFO(use), fr->current_size);
 
@@ -240,11 +252,9 @@ void font_render_codepoint(FontRenderer* fr, FrameBuffer* fb, uint32_t cp, int x
 }
 
 void font_destroy(FontRenderer* fr) {
-    if (fr->fallback) {
-        font_destroy(fr->fallback);
-        free(fr->fallback);
-        fr->fallback = NULL;
-    }
+    /* fallback chain is shared across all fonts (owned by static in font_init);
+     * just detach without freeing. */
+    fr->fallback = NULL;
     if (fr->font_data) {
         free(fr->font_data);
         fr->font_data = NULL;
