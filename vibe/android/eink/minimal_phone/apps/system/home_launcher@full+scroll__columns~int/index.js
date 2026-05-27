@@ -303,6 +303,10 @@ module.exports = {
     var totalPages = maxPage - minPage + 1;
     var displayIdx = page - minPage;  // 0..totalPages-1
 
+    // Separator rule above nav strip so the recents bar doesn't visually bleed into chevrons/dots
+    ctx.setColor('#000000');
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+
     var arrowW = 64;
     var midY = y + Math.floor(h / 2);
 
