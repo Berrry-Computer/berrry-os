@@ -3,7 +3,16 @@ module.exports = {
   params: {},
 
   init(env) {
-    initState(env, { events: [] });
+    initState(env, {
+      events: [],
+      // Tracking variables for synthesizing touch lifecycle events.
+      // We see frames where `pressed` is set (DOWN held) and frames where
+      // `touch.active` is set (UP fired). Use change detection to log edges.
+      lastPressed: null,
+      lastDownX: 0,
+      lastDownY: 0,
+      lastDragActive: false,
+    });
   },
 
   render(ctx, env) {
@@ -14,83 +23,168 @@ module.exports = {
     if (handleBack(env)) return;
     if (env.input.hit === 'clear_btn') { s.events = []; }
 
-    // Log any input event. Build a single line with everything we know
-    // about the current input frame so we can correlate name/code/raw/text/mods.
     var i = env.input;
-    var hasKey = !!(i.key || i.keyCode || i.rawKeyCode || i.text);
-    var hasHit = !!i.hit;
-    var hasTouch = i.touch && i.touch.active;
-    var hasSwipe = i.swipe && i.swipe.active;
 
-    var entry = null;
-    if (hasKey) {
-      var name = i.key ? '"' + i.key + '"' : '<unmapped>';
-      var parts = [
-        'key=' + name,
-        'code=' + (i.keyCode || 0),
-        'raw=' + (i.rawKeyCode || 0)
-      ];
-      if (i.text) parts.push('text="' + i.text + '"');
-      var mods = [];
-      if (i.alt) mods.push('A');
-      if (i.sym) mods.push('S');
-      if (i.command) mods.push('C');
-      if (mods.length) parts.push('mod=' + mods.join('+'));
-      entry = parts.join(' ');
-    }
-    if (hasHit) {
-      var h = 'hit="' + i.hit + '"';
-      entry = entry ? entry + '  ' + h : h;
-    }
-    if (hasTouch) {
-      var tc = 'touch=' + i.touch.type + '(' + i.touch.x + ',' + i.touch.y + ')';
-      entry = entry ? entry + '  ' + tc : tc;
-    }
-    if (hasSwipe) {
-      var sw = 'swipe=' + i.swipe.dir;
-      entry = entry ? entry + '  ' + sw : sw;
+    // ---- Synthesize lifecycle events from per-frame state ----
+    function push(line) {
+      var t = new Date();
+      var ts = pad2(t.getHours()) + ':' + pad2(t.getMinutes()) + ':' + pad2(t.getSeconds())
+             + '.' + ('00' + t.getMilliseconds()).slice(-3);
+      s.events.push(ts + ' ' + line);
+      if (s.events.length > 200) s.events.shift();
+      env.log(line);
     }
 
-    if (entry) {
-      env.log(entry);
-      s.events.push(entry);
-      if (s.events.length > 100) s.events.shift();
+    // DOWN edge: pressed transitions from null → id
+    var pressedNow = i.pressed || null;
+    if (pressedNow && pressedNow !== s.lastPressed) {
+      push('DOWN  zone=' + pressedNow + '  (' + (i.touch.downX || 0) + ',' + (i.touch.downY || 0) + ')');
+      s.lastDownX = i.touch.downX || 0;
+      s.lastDownY = i.touch.downY || 0;
+    } else if (!pressedNow && s.lastPressed) {
+      // pressed cleared but no zone match on DOWN
+    }
+    s.lastPressed = pressedNow;
+
+    // DRAG-start edge
+    if (i.drag && i.drag.active && !s.lastDragActive) {
+      push('DRAG-start  from=(' + i.drag.startX + ',' + i.drag.startY + ')');
+    }
+    s.lastDragActive = !!(i.drag && i.drag.active);
+
+    // UP edge: touch.active for one frame
+    if (i.touch && i.touch.active) {
+      var dx = (i.touch.x || 0) - (i.touch.downX || 0);
+      var dy = (i.touch.y || 0) - (i.touch.downY || 0);
+      var line = 'UP    type=' + (i.touch.type || '?') + '  '
+               + 'at=(' + i.touch.x + ',' + i.touch.y + ')  '
+               + 'drift=(' + dx + ',' + dy + ')';
+      if (i.hit) line += '  hit=' + i.hit;
+      push(line);
     }
 
-    // Draw
+    // DRAG-end edge
+    if (i.drag && i.drag.ended) {
+      var ddx = (i.drag.x || 0) - (i.drag.startX || 0);
+      var ddy = (i.drag.y || 0) - (i.drag.startY || 0);
+      push('DRAG-end    delta=(' + ddx + ',' + ddy + ')  hit=' + (i.hit || '(none)'));
+    }
+
+    // SWIPE
+    if (i.swipe && i.swipe.active) {
+      push('SWIPE ' + i.swipe.dir);
+    }
+
+    // KEY (compact)
+    if (i.key || i.keyCode || i.rawKeyCode || i.text) {
+      var k = 'KEY   "' + (i.key || '?') + '"';
+      if (i.text) k += ' text="' + i.text + '"';
+      if (i.alt) k += ' [A]';
+      if (i.sym) k += ' [S]';
+      if (i.ctrl) k += ' [C]';
+      push(k);
+    }
+
+    // ---- Draw ----
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = PAD;
-    ctx.setFont(FONT.back);
-    drawIcon(ctx, 'back', PAD, y - 2, 16, 20);
-    ctx.fillText('Back', PAD + 18, y);
-    env.hitZone(0, 0, 120, 48, 'back_btn');
+    var y = drawHeader(ctx, env, 'TOUCH/KEY DEBUG');
 
-    ctx.setFont(FONT.title);
-    centerText(ctx, 'KEY DEBUG', y, W);
-
+    // CLEAR button (top-right)
     ctx.setFont(FONT.small);
     var clrM = ctx.measureText('CLEAR');
-    ctx.fillText('CLEAR', W - PAD - clrM.width, y);
-    env.hitZone(W - PAD - clrM.width - 10, 0, clrM.width + 20, 48, 'clear_btn');
+    ctx.fillText('CLEAR', W - PAD - clrM.width, PAD);
+    env.hitZone(W - PAD - clrM.width - 14, 0, clrM.width + 24, 48, 'clear_btn');
 
-    var tm = ctx.measureText('KEY DEBUG');
-    y += tm.height + 6;
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + 6;
+    // ---- Live state panel ----
+    y += 2;
+    ctx.setFont(FONT.small, 'mono');
+    var lineH = 16;
 
-    // Show events (newest at top)
-    ctx.setFont(FONT.small);
-    var lineM = ctx.measureText('Mg');
-    var lineH = lineM.height + 4;
-    var maxLines = Math.floor((H - y - PAD) / lineH);
-
-    var start = Math.max(0, s.events.length - maxLines);
-    for (var i = s.events.length - 1; i >= start; i--) {
-      ctx.fillText(s.events[i], PAD, y);
+    function row(label, value) {
+      ctx.fillText(label, PAD, y);
+      ctx.fillText(String(value), PAD + 110, y);
       y += lineH;
-      if (y + lineH > H) break;
+    }
+    row('pressed', i.pressed || '(none)');
+    row('touch.down', i.touch.down ? '1 @ (' + i.touch.downX + ',' + i.touch.downY + ')' : '0');
+    row('touch.act', i.touch.active ? i.touch.type + ' @ (' + i.touch.x + ',' + i.touch.y + ')' : '0');
+    row('drag', (i.drag.active ? 'active' : (i.drag.ended ? 'ended' : '0'))
+      + ' (' + i.drag.x + ',' + i.drag.y + ')');
+    row('swipe', i.swipe.active ? i.swipe.dir : '0');
+    row('hit', i.hit || '(none)');
+    y += 4;
+
+    // ---- Test zones row ----
+    ctx.setFont(FONT.body);
+    ctx.fillText('Tap targets:', PAD, y);
+    y += 24;
+    var zoneY = y;
+    var sizes = [
+      { w: 30,  h: 30,  id: 'z_xs', label: '30' },
+      { w: 50,  h: 50,  id: 'z_s',  label: '50' },
+      { w: 80,  h: 70,  id: 'z_m',  label: '80' },
+      { w: 120, h: 70,  id: 'z_l',  label: '120' },
+    ];
+    var zx = PAD;
+    for (var zi = 0; zi < sizes.length; zi++) {
+      var z = sizes[zi];
+      var inverted = (i.pressed === z.id);
+      if (inverted) ctx.fillRect(zx, zoneY, z.w, z.h);
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(zx, zoneY, z.w, z.h);
+      ctx.setLineWidth(1);
+      ctx.setColor(inverted ? '#FFFFFF' : '#000000');
+      ctx.setFont(FONT.small);
+      var lm = ctx.measureText(z.label);
+      ctx.fillText(z.label, zx + Math.floor((z.w - lm.width) / 2), zoneY + Math.floor((z.h - lm.height) / 2));
+      ctx.setColor('#000000');
+      env.hitZone(zx, zoneY, z.w, z.h, z.id);
+      zx += z.w + 10;
+    }
+    y = zoneY + 80;
+
+    // ---- Drag-path canvas ----
+    var canvasY = y;
+    var canvasH = 100;
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(PAD, canvasY, W - 2 * PAD, canvasH);
+    ctx.setLineWidth(1);
+    ctx.setFont(FONT.small);
+    ctx.fillText('Drag inside this box →', PAD + 6, canvasY + 4);
+    env.hitZone(PAD, canvasY, W - 2 * PAD, canvasH, 'canvas');
+    // Live drag path: scratch stores a list of points while drag is active
+    var pts = env.scratch('drag_pts') || [];
+    if (i.drag.active && i.drag.x >= PAD && i.drag.x <= W - PAD
+                     && i.drag.y >= canvasY && i.drag.y <= canvasY + canvasH) {
+      pts.push({x: i.drag.x, y: i.drag.y});
+      if (pts.length > 300) pts.shift();
+      env.scratch('drag_pts', pts);
+    }
+    if (i.drag.ended || env.input.hit === 'clear_btn') {
+      env.scratch('drag_pts', []);
+      pts = [];
+    }
+    for (var pi = 1; pi < pts.length; pi++) {
+      ctx.drawLine(pts[pi-1].x, pts[pi-1].y, pts[pi].x, pts[pi].y);
+    }
+    y = canvasY + canvasH + 8;
+
+    // ---- Event log (newest at top) ----
+    ctx.setLineWidth(RULE);
+    ctx.drawLine(PAD, y, W - PAD, y);
+    ctx.setLineWidth(1);
+    y += 6;
+    ctx.setFont(FONT.small, 'mono');
+    var lm2 = ctx.measureText('Mg');
+    var logLineH = lm2.height + 2;
+    var maxLines = Math.floor((H - y - PAD) / logLineH);
+    var start = Math.max(0, s.events.length - maxLines);
+    for (var ei = s.events.length - 1; ei >= start; ei--) {
+      ctx.fillText(s.events[ei], PAD, y);
+      y += logLineH;
+      if (y + logLineH > H) break;
     }
   },
 

@@ -10,6 +10,10 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
 #define SWIPE_THRESHOLD 50
+/* Final-displacement threshold below which a gesture is reclassified as a tap
+ * at UP time, even if it briefly exceeded the in-flight drag threshold (10px).
+ * Fat-finger drift on e-ink frequently lands in 10–25px range. */
+#define TAP_DISPLACEMENT 25
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -279,6 +283,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             } else {
                 state->pressed = NULL;
             }
+            LOGI("touch DOWN: x=%d y=%d zone=%s", ix, iy, zone ? zone : "(none)");
             break;
         }
 
@@ -290,8 +295,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             int ady = abs(dy);
             int64_t duration = now_ms() - mgr->touch_start_time;
 
-            LOGI("touch UP: dx=%d dy=%d adx=%d ady=%d dur=%lldms drag=%d",
-                 dx, dy, adx, ady, (long long)duration, state->drag.active);
+            int was_drag_active = state->drag.active;
 
             /* Fast fling = swipe (short duration, big movement).
              * Slow deliberate movement = drag.ended (so drag-to-build widgets work).
@@ -306,12 +310,14 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                     state->swipe.dir = dy > 0 ? "down" : "up";
                 }
             }
-            if (state->drag.active) {
-                state->drag.x = ix;
-                state->drag.y = iy;
-                state->drag.active = 0;
-                state->drag.ended = 1;
-            } else if (!is_fling) {
+            /* Final classification at UP. drag.active may have been set during
+             * MOVE when the finger drifted >10px, but if it returned within
+             * TAP_DISPLACEMENT by release, treat it as a tap (not a drag). */
+            int small_displacement = (adx < TAP_DISPLACEMENT && ady < TAP_DISPLACEMENT);
+            if (is_fling) {
+                /* swipe — already set above; consume any in-flight drag silently */
+                if (state->drag.active) state->drag.active = 0;
+            } else if (small_displacement) {
                 state->touch.x = ix;
                 state->touch.y = iy;
                 state->touch.active = 1;
@@ -323,7 +329,20 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 if (hit) {
                     state->hit = hit;
                 }
+                /* Drift briefly crossed the drag threshold but settled — not a real drag */
+                if (state->drag.active) state->drag.active = 0;
+            } else if (state->drag.active) {
+                state->drag.x = ix;
+                state->drag.y = iy;
+                state->drag.active = 0;
+                state->drag.ended = 1;
             }
+            LOGI("touch UP: dx=%d dy=%d dur=%lldms drag_in_flight=%d -> %s%s%s hit=%s",
+                 dx, dy, (long long)duration, was_drag_active,
+                 is_fling ? "swipe" : (small_displacement ? state->touch.type : (state->drag.ended ? "drag_end" : "none")),
+                 is_fling && state->swipe.dir ? " " : "",
+                 is_fling && state->swipe.dir ? state->swipe.dir : "",
+                 state->hit ? state->hit : "(none)");
             break;
         }
 
@@ -349,6 +368,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->drag.active = 1;
                 state->drag.start_x = mgr->touch_start_x;
                 state->drag.start_y = mgr->touch_start_y;
+                LOGI("touch MOVE: drag started dx=%d dy=%d", dx, dy);
             }
             if (state->drag.active) {
                 state->drag.x = ix;
