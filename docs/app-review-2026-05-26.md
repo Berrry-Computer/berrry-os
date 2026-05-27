@@ -41,8 +41,8 @@ Second full sweep of all 40 apps, rendered via the testbed and reviewed by Gemin
 - Both report the display as "600 × 800" in the Device section. Actual `env.h` is 755 (status bar / nav inset eaten). Source the value from `env.w`/`env.h` instead of a hardcoded string.
 
 ### solitaire — `apps/games/card/solitaire@full/index.js`
-- "Tofu" boxes (□) inside card faces and foundation slots at y≈140, 240 — suit glyphs (♠♣♥♦) are missing from the bundled font (ASCII-only renderer; see `font_render_text` 32–126 limit in stdlib notes).
-- "24" overlaps the draw-pile stipple at y≈160.
+- ~~"Tofu" boxes (□) inside card faces and foundation slots~~ **fixed in `f9baba1`** — root cause was a single-level font fallback chain; suits (U+2660–2666) live in `NotoSansSymbols-Regular-Subsetted2.ttf` which was never consulted. `font.c` now walks a multi-step chain (Subsetted → Subsetted2) and resolves the glyph. Side benefit: weather (☀ ☁), bolt (⚡), anchor (⚓), and the empty checkbox (☐) now also render across all apps.
+- "24" overlaps the draw-pile stipple at y≈160 (still pending).
 
 ### typingrpg — `apps/games/adventure/typingrpg@full/index.js`
 - "(need Xg)" requirement text clips through the right border of the three shop buttons (y≈210–410).
