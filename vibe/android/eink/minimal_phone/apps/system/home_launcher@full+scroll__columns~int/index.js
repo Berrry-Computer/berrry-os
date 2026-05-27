@@ -212,20 +212,23 @@ module.exports = {
     var ry2 = y + todoH + calH;
     ctx.fillRect(PAD, ry2, W - PAD * 2, RULE);
 
-    // Recent apps strip
-    var stripY = ry2 + RULE + GAP;
-    this._drawRecentStrip(ctx, env, stripY);
+    // Recent apps strip — top-anchored, stays well above nav strip
+    var stripTop = ry2 + RULE + GAP;
+    this._drawRecentStrip(ctx, env, stripTop);
   },
 
-  _drawRecentStrip: function(ctx, env, y) {
+  _drawRecentStrip: function(ctx, env, topY) {
     var W = env.w;
     var s = env.state;
-    var iconSize = Math.max(60, Math.floor(FONT.small * 4));
+    var iconSize = 56;  // smaller than before so icon+label fits cleanly above nav strip
     var cols = 5;
     var slotW = Math.floor((W - PAD * 2) / cols);
 
     ctx.setFont(FONT.small);
     var labelM = ctx.measureText('Mg');
+
+    var y = topY;
+    var labelY = y + iconSize + GAP;
 
     for (var ri = 0; ri < cols; ri++) {
       var slotCx = PAD + ri * slotW + Math.floor(slotW / 2);
@@ -239,7 +242,7 @@ module.exports = {
         ctx.setFont(FONT.small);
         var rlbl = _labelForSpec(s.apps, rspec);
         var rlm = ctx.measureText(rlbl);
-        ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), y + iconSize + GAP);
+        ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
         env.hitZone(rx - 4, y, iconSize + 8, iconSize + GAP + labelM.height, 'recent:' + ri);
       } else {
         ctx.setColor('#CCCCCC');
