@@ -249,11 +249,16 @@ module.exports = {
             drawCard(ctx, env, card, cx, cy, cardW, STACK_DOWN, null);
           }
 
-          // Selection highlight
+          // Selection highlight — thick double outline + filled bar on the left
+          // edge so the selection is unmistakable even when stacked.
           if (selSrc && selSrc.type === 'tableau' && selSrc.col === col && ci >= selSrc.idx) {
+            var hiH = (isLast ? CARD_H_FULL : cardH);
             ctx.setColor('#000000');
-            ctx.strokeRect(cx - 1, cy - 1, cardW + 2, (isLast ? CARD_H_FULL : cardH) + 2);
-            ctx.strokeRect(cx - 2, cy - 2, cardW + 4, (isLast ? CARD_H_FULL : cardH) + 4);
+            ctx.setLineWidth(3);
+            ctx.strokeRect(cx - 2, cy - 2, cardW + 4, hiH + 4);
+            ctx.setLineWidth(1);
+            // Solid bar on the left side
+            ctx.fillRect(cx - 5, cy, 4, hiH);
           }
 
           cy += card.up ? STACK_UP : STACK_DOWN;
@@ -264,7 +269,10 @@ module.exports = {
     // Waste selection highlight
     if (selSrc && selSrc.type === 'waste') {
       ctx.setColor('#000000');
+      ctx.setLineWidth(3);
       ctx.strokeRect(wasteX - 2, topY - 2, slotW + 4, slotH + 4);
+      ctx.setLineWidth(1);
+      ctx.fillRect(wasteX - 5, topY, 4, slotH);
     }
 
     // Bottom bar: moves + status + new game
