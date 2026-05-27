@@ -10,6 +10,8 @@ var FONTS = [
   'DroidSans',
   'DroidSansMono',
   'Roboto-Regular',
+  'NotoSansSymbols-Regular-Subsetted',
+  'NotoSansSymbols-Regular-Subsetted2',
 ];
 
 module.exports = {
@@ -68,23 +70,35 @@ module.exports = {
     }
     y += 8;
 
-    // Unicode symbols
-    ctx.fillText('Symbols:', PAD, y); y += 18;
-    var chars = [
-      ['\u256D', 'U+256D box TL'],
-      ['\u256E', 'U+256E box TR'],
-      ['\u2500', 'U+2500 horiz'],
-      ['\u2502', 'U+2502 vert'],
-      ['\u276F', 'U+276F prompt'],
-      ['\u25CF', 'U+25CF bullet'],
-      ['\u273B', 'U+273B star'],
-      ['\u00B7', 'U+00B7 middot'],
-      ['\u2026', 'U+2026 ellipsis'],
+    // Coverage check \u2014 4-column grid; "[X]" replaces glyph when measureText returns 0
+    ctx.fillText('Coverage (suits, arrows, etc):', PAD, y); y += 20;
+    var groups = [
+      ['Suits  ', ['\u2660', '\u2665', '\u2666', '\u2663']],
+      ['Arrows ', ['\u2190', '\u2191', '\u2192', '\u2193']],
+      ['Check  ', ['\u2713', '\u2717', '\u2610', '\u2611']],
+      ['Stars  ', ['\u2605', '\u2606', '\u273B', '\u272D']],
+      ['Weather', ['\u2600', '\u2601', '\u2602', '\u26A1']],
+      ['Music  ', ['\u266A', '\u266B', '\u2669', '\u266C']],
+      ['Misc   ', ['\u26A0', '\u2620', '\u2693', '\u2709']],
+      ['Punct  ', ['\u2014', '\u2026', '\u00B7', '\u00B0']],
+      ['Money  ', ['\u20AC', '\u00A3', '\u00A5', '\u00A2']],
+      ['Box    ', ['\u256D', '\u2502', '\u2500', '\u256F']],
     ];
-    for (var i = 0; i < chars.length; i++) {
-      var ch = chars[i][0], lbl = chars[i][1];
-      var m = ctx.measureText(ch);
-      ctx.fillText(ch + '  w=' + m.width + '  ' + lbl, PAD, y);
+    var colW = Math.floor((env.w - PAD * 2 - 80) / 4);
+    for (var i = 0; i < groups.length; i++) {
+      var label = groups[i][0];
+      var chs = groups[i][1];
+      ctx.fillText(label, PAD, y);
+      for (var j = 0; j < chs.length; j++) {
+        var ch = chs[j];
+        var w = ctx.measureText(ch).width;
+        var x = PAD + 80 + j * colW;
+        if (w === 0) {
+          ctx.fillText('[X]', x, y);
+        } else {
+          ctx.fillText(ch, x, y);
+        }
+      }
       y += 18;
     }
   },
