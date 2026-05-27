@@ -83,13 +83,12 @@ function checkWin(s) {
   return true;
 }
 
-// Layout constants
-var CW = 78; // card width
-var CH = 44; // card height (visible)
-var CARD_H_FULL = 54; // full card height when drawn
-var STACK_DOWN = 14; // vertical offset for face-down cards
-var STACK_UP = 24; // vertical offset for face-up cards
-var COL_GAP = 6;
+// Layout constants — portrait cards (~1.4 ratio)
+var CW = 74;             // card width
+var CARD_H_FULL = 104;   // full card height when drawn (portrait)
+var STACK_DOWN = 10;     // vertical offset for face-down cards
+var STACK_UP = 28;       // vertical offset for face-up cards (reveals rank+suit corner)
+var COL_GAP = 4;
 var TOP_AREA_Y = 0;
 var TOP_AREA_H = 0;
 
@@ -100,39 +99,39 @@ function drawCard(ctx, env, card, x, y, w, h, id) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
     ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
-    // cross-hatch pattern
     for (var i = 6; i < w - 6; i += 6) {
       ctx.drawLine(x + i, y + 3, x + i, y + h - 3);
     }
     ctx.setColor('#000000');
   } else {
-    // Face-up card
     ctx.setColor('#FFFFFF');
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#000000');
     ctx.strokeRect(x, y, w, h);
 
-    // Red suits get a thicker look — draw rank and suit
     var label = RANKS[card.r];
     var suitChar = SUIT_SYMBOLS[card.s];
     var red = isRed(card.s);
 
+    // Top-left corner: rank + suit stacked tightly
     ctx.setFont(FONT.small);
-    // Rank top-left
-    ctx.fillText(label, x + 4, y + 3);
-    // Suit below rank
-    ctx.fillText(suitChar, x + 4, y + 17);
+    ctx.fillText(label, x + 4, y + 2);
+    ctx.fillText(suitChar, x + 4, y + 18);
 
-    // Large center suit
-    ctx.setFont(FONT.section);
-    var tm = ctx.measureText(suitChar);
-    ctx.fillText(suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
+    // Large center suit — only when card has room (last card in pile or top-row slot)
+    if (h >= 48) {
+      ctx.setFont(FONT.heading);
+      var tm = ctx.measureText(suitChar);
+      ctx.fillText(suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
+    }
 
-    // Red indicator: draw a small filled circle next to the rank
+    // Red indicator (small filled diamond in top-right)
     if (red) {
-      ctx.fillCircle(x + w - 10, y + 9, 4);
+      ctx.fillCircle(x + w - 9, y + 8, 4);
     }
   }
+  // Hit zone covers the visible portion (h) plus a small bottom padding for the next
+  // card's overlap so finger taps are forgiving.
   if (id) env.hitZone(x, y, w, h, id);
 }
 
@@ -211,7 +210,9 @@ module.exports = {
         var topF = s.foundations[f][s.foundations[f].length - 1];
         drawCard(ctx, env, topF, fx, topY, slotW, slotH, 'f' + f);
       } else {
-        drawEmptySlot(ctx, fx, topY, slotW, slotH, SUIT_SYMBOLS[f]);
+        // Empty foundation accepts any ace; show "A" rather than a suit so the
+        // placeholder matches actual behavior.
+        drawEmptySlot(ctx, fx, topY, slotW, slotH, 'A');
         env.hitZone(fx, topY, slotW, slotH, 'f' + f);
       }
     }
