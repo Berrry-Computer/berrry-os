@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Response Style
+
+Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked. Lead with the answer or the diff; skip preamble and trailing summaries. For comparisons/layouts, inline ASCII mockups beat structured selectors (the on-device preview pane is tiny).
+
 ## What This Is
 
 Vibe OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
