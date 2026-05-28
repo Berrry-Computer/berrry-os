@@ -39,6 +39,7 @@ var _reqBuilder = null;
 var _stateCb = null;
 var _sessionCb = null;
 var _availCb = null;
+var _started = false;  // guards the one-shot open sequence; reset on teardown
 
 function setStatus(env, msg) {
   _statusMsg = msg;
@@ -64,6 +65,15 @@ function releaseHandle(env, h) {
 }
 
 // ---- Camera2 open / configure -----------------------------------------------
+
+// Kick off the camera open exactly once per live session. Called from init
+// and from the top of render so a re-navigation (which reuses the still-alive
+// singleton slot and skips init) re-opens after a Back teardown.
+function ensureOpen(env) {
+  if (_started) return;
+  _started = true;
+  open(env);
+}
 
 function open(env) {
   var activity = env.jni.getActivity();
@@ -322,7 +332,7 @@ function saveSnapshot(env) {
 // ---- widget surface ---------------------------------------------------------
 
 function init(env) {
-  open(env);
+  ensureOpen(env);
 }
 
 function destroy(env) {
@@ -343,9 +353,14 @@ function destroy(env) {
   _camW = _camH = _rowStride = _rotW = _rotH = 0;
   _stridebuf = null; _rotated = null;
   _state = 'init';
+  _started = false;  // allow ensureOpen to re-open on re-navigation
 }
 
 function render(ctx, env) {
+  // Re-open after a Back teardown: the singleton slot survives navigation,
+  // so init() won't run again — render is the only re-entry point.
+  ensureOpen(env);
+
   ctx.clear('#ffffff');
 
   // Standard header gives us the Back button + title + rule separator
@@ -393,7 +408,14 @@ function render(ctx, env) {
       && env.input.hit !== 'back_btn' && env.input.hit !== 'cap_btn') {
     open(env);
   }
-  if (handleBack(env)) return;
+  // Back: release the camera BEFORE popping nav. The slot is a singleton and
+  // survives navigation, so without this the CameraDevice stays open in the
+  // background until Android forcibly disables it (onError code=3).
+  if (backPressed(env)) {
+    destroy(env);
+    env.back();
+    return;
+  }
 }
 
 module.exports = { init: init, render: render, destroy: destroy };
