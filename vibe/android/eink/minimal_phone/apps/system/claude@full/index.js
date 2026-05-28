@@ -240,7 +240,7 @@ module.exports = {
     ctx.fillText('RECENT', PAD, ly.y);
     ly.gap(GAP + 4);
 
-    var rowH = compact ? 36 : 52;
+    var rowH = compact ? 48 : 52;
     var availH = H - ly.y - PAD;
     var maxRows = Math.max(1, Math.floor(availH / rowH));
 
