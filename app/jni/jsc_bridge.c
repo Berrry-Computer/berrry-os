@@ -694,6 +694,43 @@ static JSValueRef js_ctx_unclip(JSContextRef ctx, JSObjectRef function, JSObject
     return JSValueMakeUndefined(ctx);
 }
 
+/* ctx.blitLuma(uint8array, srcW, srcH, dstX, dstY, dstW, dstH, opts)
+ * Fast push of an 8-bit grayscale buffer to the widget's slot of the fb.
+ * Honors draw_offset/clip like fillRect. opts.dither: 'none' (default)
+ * or 'atkinson'. */
+static JSValueRef js_ctx_blitLuma(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->fb || argc < 7) return JSValueMakeUndefined(ctx);
+    if (!JSValueIsObject(ctx, args[0])) return JSValueMakeUndefined(ctx);
+    JSObjectRef ua = JSValueToObject(ctx, args[0], NULL);
+    JSTypedArrayType t = JSValueGetTypedArrayType(ctx, ua, NULL);
+    if (t != kJSTypedArrayTypeUint8Array && t != kJSTypedArrayTypeUint8ClampedArray)
+        return JSValueMakeUndefined(ctx);
+    uint8_t* data = (uint8_t*)JSObjectGetTypedArrayBytesPtr(ctx, ua, NULL);
+    size_t dlen = JSObjectGetTypedArrayLength(ctx, ua, NULL);
+    int sw = (int)JSValueToNumber(ctx, args[1], NULL);
+    int sh = (int)JSValueToNumber(ctx, args[2], NULL);
+    int dx = (int)JSValueToNumber(ctx, args[3], NULL) + b->draw_offset_x;
+    int dy = (int)JSValueToNumber(ctx, args[4], NULL) + b->draw_offset_y;
+    int dw = (int)JSValueToNumber(ctx, args[5], NULL);
+    int dh = (int)JSValueToNumber(ctx, args[6], NULL);
+    if (!data || sw <= 0 || sh <= 0 || (size_t)sw * sh > dlen)
+        return JSValueMakeUndefined(ctx);
+
+    int dither = 0;
+    if (argc >= 8 && JSValueIsObject(ctx, args[7])) {
+        JSValueRef dv = get_prop(ctx, JSValueToObject(ctx, args[7], NULL), "dither");
+        if (JSValueIsString(ctx, dv)) {
+            char* s = jsvalue_to_cstring(ctx, dv);
+            if (s && strcmp(s, "atkinson") == 0) dither = 1;
+            free(s);
+        }
+    }
+    fb_blit_luma(b->fb, data, sw, sh, dx, dy, dw, dh, dither);
+    return JSValueMakeUndefined(ctx);
+}
+
 /* ---- env callbacks ---- */
 
 static JSValueRef js_env_timer(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -2138,6 +2175,7 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     register_func(ctx, obj, "measureText", js_ctx_measureText);
     register_func(ctx, obj, "clip", js_ctx_clip);
     register_func(ctx, obj, "unclip", js_ctx_unclip);
+    register_func(ctx, obj, "blitLuma", js_ctx_blitLuma);
 
     return obj;
 }

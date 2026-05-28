@@ -280,6 +280,89 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
     fb->dirty = 1;
 }
 
+void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
+                  int dx, int dy, int dw, int dh, int dither) {
+    if (!fb || !luma || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+    int cx0 = 0, cy0 = 0, cx1 = fb->w, cy1 = fb->h;
+    if (fb->clip_active) {
+        if (fb->clip_x > cx0) cx0 = fb->clip_x;
+        if (fb->clip_y > cy0) cy0 = fb->clip_y;
+        if (fb->clip_x + fb->clip_w < cx1) cx1 = fb->clip_x + fb->clip_w;
+        if (fb->clip_y + fb->clip_h < cy1) cy1 = fb->clip_y + fb->clip_h;
+    }
+
+    if (dither != 1) {
+        /* Fast path — no allocation, nearest-neighbor luma → ABGR. */
+        for (int y = 0; y < dh; y++) {
+            int py = dy + y;
+            if (py < cy0 || py >= cy1) continue;
+            int sy = (int)((long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t* srow = luma + (size_t)sy * sw;
+            uint32_t* drow = fb->pixels + (size_t)py * fb->w;
+            for (int x = 0; x < dw; x++) {
+                int px = dx + x;
+                if (px < cx0 || px >= cx1) continue;
+                int sx = (int)((long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                uint8_t v = srow[sx];
+                drow[px] = 0xFF000000u | ((uint32_t)v << 16) | ((uint32_t)v << 8) | v;
+            }
+        }
+        fb->dirty = 1;
+        return;
+    }
+
+    /* Atkinson: scale into a working int buffer, error-diffuse to 1-bit,
+     * then write. ~1.9MB temp at 600x800 — fine on heap. */
+    size_t n = (size_t)dw * dh;
+    int* buf = (int*)malloc(n * sizeof(int));
+    if (!buf) return;
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long)y * sh / dh); if (sy >= sh) sy = sh - 1;
+        const uint8_t* srow = luma + (size_t)sy * sw;
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long)x * sw / dw); if (sx >= sw) sx = sw - 1;
+            buf[(size_t)y * dw + x] = srow[sx];
+        }
+    }
+    /* Atkinson: 1/8 of the quantization error to each of 6 forward pixels
+     * (the remaining 1/4 is dropped — what gives the dither its airy look). */
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            int i = y * dw + x;
+            int old = buf[i];
+            if (old < 0) old = 0; else if (old > 255) old = 255;
+            int nv = old < 128 ? 0 : 255;
+            int err = (old - nv) >> 3;  /* /8 */
+            buf[i] = nv;
+            #define AK(xx, yy) do {                                       \
+                int X = x + (xx), Y = y + (yy);                            \
+                if (X >= 0 && X < dw && Y >= 0 && Y < dh)                  \
+                    buf[Y * dw + X] += err;                                \
+            } while (0)
+            AK(1, 0); AK(2, 0);
+            AK(-1, 1); AK(0, 1); AK(1, 1);
+            AK(0, 2);
+            #undef AK
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        int py = dy + y;
+        if (py < cy0 || py >= cy1) continue;
+        uint32_t* drow = fb->pixels + (size_t)py * fb->w;
+        for (int x = 0; x < dw; x++) {
+            int px = dx + x;
+            if (px < cx0 || px >= cx1) continue;
+            uint8_t v = (uint8_t)buf[(size_t)y * dw + x];
+            drow[px] = 0xFF000000u | ((uint32_t)v << 16) | ((uint32_t)v << 8) | v;
+        }
+    }
+    free(buf);
+    fb->dirty = 1;
+}
+
 void fb_clip(FrameBuffer* fb, int x, int y, int w, int h) {
     fb->clip_active = 1;
     fb->clip_x = x;

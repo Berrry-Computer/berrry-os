@@ -34,6 +34,11 @@ void fb_draw_line_thick(FrameBuffer* fb, int x1, int y1, int x2, int y2, int w, 
 void fb_stroke_rect_thick(FrameBuffer* fb, int x, int y, int w, int h, int lw, uint32_t color);
 void fb_draw_circle_thick(FrameBuffer* fb, int cx, int cy, int r, int lw, uint32_t color);
 void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint32_t color);
+/* Blit an 8-bit grayscale buffer to fb, nearest-neighbor scaled, honoring
+ * the active clip rect. dither: 0 = direct (luma → ABGR with b=g=r=luma),
+ * 1 = Atkinson dither to 1-bit (0/255). */
+void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
+                  int dx, int dy, int dw, int dh, int dither);
 uint32_t color_from_hex(const char* hex);
 void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh, int x, int y, uint32_t color, float alpha_scale);
 void fb_clip(FrameBuffer* fb, int x, int y, int w, int h);

@@ -39,6 +39,7 @@ typedef enum {
 typedef struct {
     jobject ref;
     HandleType type;
+    int proxy_id;       /* -1 unless this handle is a JS-implemented Proxy */
 } Handle;
 
 static JavaVM* g_vm = NULL;
@@ -46,6 +47,67 @@ static jobject g_activity = NULL;      /* global ref */
 static jobject g_classloader = NULL;   /* global ref — Activity's ClassLoader */
 static jmethodID g_loadClass = NULL;   /* ClassLoader.loadClass(String) */
 static Handle g_handles[JNI_BRIDGE_MAX_HANDLES];
+
+/* JS context for marshaling results / proxy invocations to JS. Set in
+ * jni_bridge_register, cleared in jni_bridge_destroy. */
+static JSContextRef g_ctx = NULL;
+
+/* ---- Proxy support (JS-implemented Java interfaces) ----
+ *
+ * createProxy registers a JS callback under an integer id and returns a
+ * Java handle to either java.lang.reflect.Proxy (for interfaces) or a thin
+ * shim subclass (for abstract callbacks listed in g_shims below).
+ *
+ * Java-side InvocationHandler / shim calls JsProxyHandler.nativeOnProxyInvoke
+ * on its own thread; we unbox/snapshot args and enqueue. The JS thread
+ * drains the queue in jni_bridge_pump and calls the JS fn there.
+ */
+
+#define MAX_PROXIES 64
+#define MAX_PROXY_INVOCATIONS 256
+
+/* MAX_ARGS is defined further down with the signature parser; we forward-
+ * declare it here so ProxyArg arrays size correctly. Keep in sync. */
+#define MAX_ARGS 32
+
+static JSObjectRef g_proxy_cb[MAX_PROXIES]; /* GC-protected, NULL = free */
+
+typedef struct {
+    int kind;   /* 0=null, 1=int, 2=long, 3=double, 4=bool, 5=string, 6=object */
+    union {
+        jint i;
+        jlong j;
+        jdouble d;
+        jboolean z;
+        char* s;
+        jobject obj;  /* global ref; transferred to handle table during drain */
+    };
+} ProxyArg;
+
+typedef struct {
+    int proxy_id;
+    char* method;
+    ProxyArg args[MAX_ARGS];
+    int arg_count;
+} ProxyInvocation;
+
+/* Ring buffer; guarded by g_mutex (declared further down). */
+static ProxyInvocation g_proxy_q[MAX_PROXY_INVOCATIONS];
+static int g_proxy_q_head = 0, g_proxy_q_tail = 0, g_proxy_q_count = 0;
+
+/* Abstract callbacks Proxy.newProxyInstance can't implement. Native maps the
+ * iface name (slash form) → shim class; shim ctor takes a JsProxyHandler. */
+static const struct { const char* iface; const char* shim; } g_shims[] = {
+    {"android/hardware/camera2/CameraDevice$StateCallback",
+     "com/vibe/os/JsCameraStateCallback"},
+    {"android/hardware/camera2/CameraCaptureSession$StateCallback",
+     "com/vibe/os/JsCameraSessionStateCallback"},
+    {"android/hardware/camera2/CameraCaptureSession$CaptureCallback",
+     "com/vibe/os/JsCameraCaptureCallback"},
+    {"android/bluetooth/BluetoothGattCallback",
+     "com/vibe/os/JsBluetoothGattCallback"},
+};
+static const int g_shim_count = (int)(sizeof(g_shims) / sizeof(g_shims[0]));
 
 /* ---- Async result queue ---- */
 
@@ -100,6 +162,7 @@ static int handle_alloc_global(jobject global_ref, HandleType type) {
         if (g_handles[i].type == HANDLE_NONE) {
             g_handles[i].ref = global_ref;
             g_handles[i].type = type;
+            g_handles[i].proxy_id = -1;
             return i;
         }
     }
@@ -119,11 +182,19 @@ static HandleType handle_type_get(int h) {
 
 static void handle_free(JNIEnv* env, int h) {
     if (h < 1 || h >= JNI_BRIDGE_MAX_HANDLES) return;
+    /* If this handle backs a JS proxy, release the JS callback slot too.
+     * Otherwise the proxy table leaks one slot per createProxy/release pair. */
+    int pid = g_handles[h].proxy_id;
+    if (pid >= 0 && pid < MAX_PROXIES) {
+        if (g_proxy_cb[pid] && g_ctx) JSValueUnprotect(g_ctx, g_proxy_cb[pid]);
+        g_proxy_cb[pid] = NULL;
+    }
     if (g_handles[h].ref) {
         (*env)->DeleteGlobalRef(env, g_handles[h].ref);
     }
     g_handles[h].ref = NULL;
     g_handles[h].type = HANDLE_NONE;
+    g_handles[h].proxy_id = -1;
 }
 
 /* ---- FindClass via app ClassLoader (works from any thread) ---- */
@@ -182,8 +253,7 @@ static char* get_exception(JNIEnv* env) {
 }
 
 /* ---- Signature parser ---- */
-
-#define MAX_ARGS 32
+/* MAX_ARGS was forward-declared above. */
 
 typedef struct {
     char types[MAX_ARGS];            /* I,J,F,D,Z,B,C,S,L,[ */
@@ -1428,10 +1498,623 @@ static JSValueRef js_jni_getArrayLength(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeNumber(ctx, len);
 }
 
+/* ---- Sync result → JSValueRef (for callSync / callStaticSync) ---- */
+
+static JSValueRef pending_to_jsvalue(JSContextRef ctx, PendingResult* r,
+                                      JSValueRef* exc) {
+    if (r->error) {
+        if (exc) {
+            JSStringRef s = JSStringCreateWithUTF8CString(r->error);
+            JSValueRef msg = JSValueMakeString(ctx, s);
+            JSStringRelease(s);
+            JSValueRef eargs[1] = { msg };
+            JSObjectRef err = JSObjectMakeError(ctx, 1, eargs, NULL);
+            *exc = err ? (JSValueRef)err : msg;
+        }
+        free(r->error);
+        return JSValueMakeUndefined(ctx);
+    }
+    switch (r->type) {
+        case RESULT_HANDLE: return JSValueMakeNumber(ctx, r->value.handle);
+        case RESULT_INT:    return JSValueMakeNumber(ctx, r->value.ival);
+        case RESULT_DOUBLE: return JSValueMakeNumber(ctx, r->value.dval);
+        case RESULT_BOOL:   return JSValueMakeBoolean(ctx, r->value.bval);
+        case RESULT_STRING: {
+            JSStringRef s = JSStringCreateWithUTF8CString(
+                r->value.sval ? r->value.sval : "");
+            JSValueRef v = JSValueMakeString(ctx, s);
+            JSStringRelease(s);
+            free(r->value.sval);
+            return v;
+        }
+        case RESULT_VOID:
+        case RESULT_ERROR:
+        default: return JSValueMakeUndefined(ctx);
+    }
+}
+
+/* env.jni.callSync(handle, name, sig, args) — blocks the JS thread until the
+ * JNI call returns. Reserved for non-blocking getters; per-frame work. */
+static JSValueRef js_jni_callSync(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+    int obj_h = (int)JSValueToNumber(ctx, args[0], NULL);
+    char* name = js_to_cstring(ctx, args[1]);
+    char* sig  = js_to_cstring(ctx, args[2]);
+    if (!name || !sig) { free(name); free(sig); return JSValueMakeUndefined(ctx); }
+    ParsedSig ps = parse_sig(sig);
+
+    JSObjectRef js_args = NULL;
+    if (argc >= 4 && JSValueIsObject(ctx, args[3])) {
+        JSObjectRef o = JSValueToObject(ctx, args[3], NULL);
+        if (o && !JSObjectIsFunction(ctx, o)) js_args = o;
+    }
+    SerArg sargs[MAX_ARGS]; memset(sargs, 0, sizeof(sargs));
+    int n = js_args ? serialize_args(ctx, js_args, &ps, sargs) : 0;
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    JSValueRef ret = JSValueMakeUndefined(ctx);
+    if (!env) {
+        free(name); free(sig);
+        for (int i = 0; i < n; i++) if (sargs[i].type == SARG_STRING) free(sargs[i].s);
+        return ret;
+    }
+    jobject obj = handle_get(obj_h);
+    if (!obj) {
+        if (exc) {
+            JSStringRef s = JSStringCreateWithUTF8CString("callSync: invalid handle");
+            JSValueRef m = JSValueMakeString(ctx, s); JSStringRelease(s);
+            JSValueRef ea[1] = { m };
+            *exc = (JSValueRef)JSObjectMakeError(ctx, 1, ea, NULL);
+        }
+    } else {
+        jclass cls = (*env)->GetObjectClass(env, obj);
+        jmethodID mid = (*env)->GetMethodID(env, cls, name, sig);
+        (*env)->DeleteLocalRef(env, cls);
+        char* err = get_exception(env);
+        if (err || !mid) {
+            PendingResult r = {0};
+            r.error = err ? err : strdup("method not found");
+            ret = pending_to_jsvalue(ctx, &r, exc);
+        } else {
+            jvalue jv[MAX_ARGS] = {0};
+            marshal_args(env, sargs, n, &ps, jv);
+            PendingResult r = do_instance_call(env, obj, mid, jv, &ps, NULL);
+            cleanup_marshal(env, sargs, n, jv);
+            ret = pending_to_jsvalue(ctx, &r, exc);
+        }
+    }
+    jni_bridge_release_env(att);
+    for (int i = 0; i < n; i++) if (sargs[i].type == SARG_STRING) free(sargs[i].s);
+    free(name); free(sig);
+    return ret;
+}
+
+/* env.jni.callStaticSync(className, name, sig, args) */
+static JSValueRef js_jni_callStaticSync(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+    char* cname = js_to_cstring(ctx, args[0]);
+    char* name  = js_to_cstring(ctx, args[1]);
+    char* sig   = js_to_cstring(ctx, args[2]);
+    if (!cname || !name || !sig) {
+        free(cname); free(name); free(sig);
+        return JSValueMakeUndefined(ctx);
+    }
+    for (char* p = cname; *p; p++) if (*p == '.') *p = '/';
+    ParsedSig ps = parse_sig(sig);
+
+    JSObjectRef js_args = NULL;
+    if (argc >= 4 && JSValueIsObject(ctx, args[3])) {
+        JSObjectRef o = JSValueToObject(ctx, args[3], NULL);
+        if (o && !JSObjectIsFunction(ctx, o)) js_args = o;
+    }
+    SerArg sargs[MAX_ARGS]; memset(sargs, 0, sizeof(sargs));
+    int n = js_args ? serialize_args(ctx, js_args, &ps, sargs) : 0;
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    JSValueRef ret = JSValueMakeUndefined(ctx);
+    if (!env) goto done;
+    {
+        jclass cls = find_app_class(env, cname);
+        char* err = get_exception(env);
+        if (err || !cls) {
+            PendingResult r = {0};
+            r.error = err ? err : strdup("FindClass failed");
+            ret = pending_to_jsvalue(ctx, &r, exc);
+        } else {
+            jmethodID mid = (*env)->GetStaticMethodID(env, cls, name, sig);
+            err = get_exception(env);
+            if (err || !mid) {
+                PendingResult r = {0};
+                r.error = err ? err : strdup("static method not found");
+                ret = pending_to_jsvalue(ctx, &r, exc);
+            } else {
+                jvalue jv[MAX_ARGS] = {0};
+                marshal_args(env, sargs, n, &ps, jv);
+                PendingResult r = do_static_call(env, cls, mid, jv, &ps, NULL);
+                cleanup_marshal(env, sargs, n, jv);
+                ret = pending_to_jsvalue(ctx, &r, exc);
+            }
+            (*env)->DeleteLocalRef(env, cls);
+        }
+    }
+    jni_bridge_release_env(att);
+done:
+    for (int i = 0; i < n; i++) if (sargs[i].type == SARG_STRING) free(sargs[i].s);
+    free(cname); free(name); free(sig);
+    return ret;
+}
+
+/* ---- env.jni.readBuffer(handle, uint8array) → bytes copied ---- */
+
+static JSValueRef js_jni_readBuffer(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNumber(ctx, 0);
+    int h = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (!JSValueIsObject(ctx, args[1])) return JSValueMakeNumber(ctx, 0);
+    JSObjectRef ua = JSValueToObject(ctx, args[1], NULL);
+    JSTypedArrayType t = JSValueGetTypedArrayType(ctx, ua, NULL);
+    if (t != kJSTypedArrayTypeUint8Array && t != kJSTypedArrayTypeUint8ClampedArray)
+        return JSValueMakeNumber(ctx, 0);
+    uint8_t* dst = (uint8_t*)JSObjectGetTypedArrayBytesPtr(ctx, ua, NULL);
+    size_t cap  = JSObjectGetTypedArrayLength(ctx, ua, NULL);
+    if (!dst || cap == 0) return JSValueMakeNumber(ctx, 0);
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) return JSValueMakeNumber(ctx, 0);
+    jobject obj = handle_get(h);
+    size_t copied = 0;
+    if (!obj) { jni_bridge_release_env(att); return JSValueMakeNumber(ctx, 0); }
+
+    jclass byteArrC = (*env)->FindClass(env, "[B");
+    if (byteArrC && (*env)->IsInstanceOf(env, obj, byteArrC)) {
+        jbyteArray ba = (jbyteArray)obj;
+        jsize blen = (*env)->GetArrayLength(env, ba);
+        jsize n = (jsize)((size_t)blen < cap ? (size_t)blen : cap);
+        (*env)->GetByteArrayRegion(env, ba, 0, n, (jbyte*)dst);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        else copied = (size_t)n;
+    } else {
+        /* Assume java.nio.ByteBuffer. Try the direct-address fast path; fall
+         * back to ByteBuffer.array() for heap buffers. */
+        void* addr = (*env)->GetDirectBufferAddress(env, obj);
+        jclass bbC = (*env)->GetObjectClass(env, obj);
+        jmethodID remM = (*env)->GetMethodID(env, bbC, "remaining", "()I");
+        jmethodID posM = (*env)->GetMethodID(env, bbC, "position",  "()I");
+        jint remaining = remM ? (*env)->CallIntMethod(env, obj, remM) : 0;
+        jint position  = posM ? (*env)->CallIntMethod(env, obj, posM) : 0;
+        if (remaining < 0) remaining = 0;
+        if (addr) {
+            size_t n = (size_t)remaining < cap ? (size_t)remaining : cap;
+            memcpy(dst, (uint8_t*)addr + position, n);
+            copied = n;
+        } else {
+            jmethodID arrM = (*env)->GetMethodID(env, bbC, "array", "()[B");
+            jmethodID aoM  = (*env)->GetMethodID(env, bbC, "arrayOffset", "()I");
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (arrM) {
+                jbyteArray ba = (jbyteArray)(*env)->CallObjectMethod(env, obj, arrM);
+                jint ao = aoM ? (*env)->CallIntMethod(env, obj, aoM) : 0;
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                if (ba) {
+                    size_t n = (size_t)remaining < cap ? (size_t)remaining : cap;
+                    (*env)->GetByteArrayRegion(env, ba, ao + position, (jsize)n,
+                                                (jbyte*)dst);
+                    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                    else copied = n;
+                    (*env)->DeleteLocalRef(env, ba);
+                }
+            }
+        }
+        (*env)->DeleteLocalRef(env, bbC);
+    }
+    if (byteArrC) (*env)->DeleteLocalRef(env, byteArrC);
+    jni_bridge_release_env(att);
+    return JSValueMakeNumber(ctx, (double)copied);
+}
+
+/* ---- env.jni.getArrayElement(arrayHandle, index, callback) ---- */
+
+static void* get_element_worker(void* arg) {
+    WorkTask* task = (WorkTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jarray arr = (jarray)handle_get(task->obj_handle);
+    int idx = task->args[0].i;
+    if (!arr) {
+        r.type = RESULT_ERROR;
+        r.error = strdup("Invalid array handle");
+    } else {
+        /* Determine element type from the array's class name: e.g. "[I", "[J",
+         * "[Ljava.lang.String;". Char at offset 1 is the element descriptor. */
+        jclass arrCls = (*env)->GetObjectClass(env, arr);
+        jclass clsCls = (*env)->FindClass(env, "java/lang/Class");
+        jmethodID getName = (*env)->GetMethodID(env, clsCls, "getName",
+            "()Ljava/lang/String;");
+        jstring jn = (jstring)(*env)->CallObjectMethod(env, arrCls, getName);
+        (*env)->DeleteLocalRef(env, clsCls);
+        (*env)->DeleteLocalRef(env, arrCls);
+
+        char et = 'L';
+        if (jn) {
+            const char* s = (*env)->GetStringUTFChars(env, jn, NULL);
+            if (s && s[0] == '[') et = s[1] ? s[1] : 'L';
+            if (s) (*env)->ReleaseStringUTFChars(env, jn, s);
+            (*env)->DeleteLocalRef(env, jn);
+        }
+
+        switch (et) {
+            case 'L': case '[': {
+                jobject el = (*env)->GetObjectArrayElement(env,
+                    (jobjectArray)arr, idx);
+                char* err = get_exception(env);
+                if (err) { r.type = RESULT_ERROR; r.error = err; }
+                else r = make_result_from_return(env, 'L', "", el, task->callback);
+                break;
+            }
+            case 'I': { jint v; (*env)->GetIntArrayRegion(env,(jintArray)arr,idx,1,&v);
+                       r.type = RESULT_INT;    r.value.ival = v; break; }
+            case 'J': { jlong v; (*env)->GetLongArrayRegion(env,(jlongArray)arr,idx,1,&v);
+                       r.type = RESULT_DOUBLE; r.value.dval = (double)v; break; }
+            case 'Z': { jboolean v; (*env)->GetBooleanArrayRegion(env,(jbooleanArray)arr,idx,1,&v);
+                       r.type = RESULT_BOOL;   r.value.bval = v; break; }
+            case 'F': { jfloat v; (*env)->GetFloatArrayRegion(env,(jfloatArray)arr,idx,1,&v);
+                       r.type = RESULT_DOUBLE; r.value.dval = v; break; }
+            case 'D': { jdouble v; (*env)->GetDoubleArrayRegion(env,(jdoubleArray)arr,idx,1,&v);
+                       r.type = RESULT_DOUBLE; r.value.dval = v; break; }
+            case 'B': { jbyte v; (*env)->GetByteArrayRegion(env,(jbyteArray)arr,idx,1,&v);
+                       r.type = RESULT_INT;    r.value.ival = v; break; }
+            case 'S': { jshort v; (*env)->GetShortArrayRegion(env,(jshortArray)arr,idx,1,&v);
+                       r.type = RESULT_INT;    r.value.ival = v; break; }
+            case 'C': { jchar v; (*env)->GetCharArrayRegion(env,(jcharArray)arr,idx,1,&v);
+                       r.type = RESULT_INT;    r.value.ival = v; break; }
+            default:  r.type = RESULT_VOID; break;
+        }
+        char* err = get_exception(env);
+        if (err && r.type != RESULT_ERROR) {
+            r.type = RESULT_ERROR; r.error = err;
+        } else if (err) free(err);
+    }
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    free_task(task);
+    return NULL;
+}
+
+static JSValueRef js_jni_getArrayElement(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+    int arr_h = (int)JSValueToNumber(ctx, args[0], NULL);
+    int idx   = (int)JSValueToNumber(ctx, args[1], NULL);
+    JSObjectRef cb = extract_callback(ctx, args, argc, 2);
+    if (!cb) return JSValueMakeUndefined(ctx);
+
+    WorkTask* task = calloc(1, sizeof(WorkTask));
+    task->obj_handle = arr_h;
+    task->arg_count = 1;
+    task->args[0].type = SARG_INT;
+    task->args[0].i = idx;
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, get_element_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* ---- env.jni.createProxy(ifaceName, fn) → handle (sync) ----
+ *
+ * Returns a Java handle implementing ifaceName (or one of the abstract shims
+ * in g_shims). Invocations of any of its methods on any Java thread enqueue
+ * to the proxy queue and fire fn(methodName, argsArray) on the JS thread
+ * during the next jni_bridge_pump (<16 ms).
+ *
+ * Object args become handles JS owns; JS must release() ones it doesn't
+ * keep, otherwise the handle table fills up under a frame-rate listener.
+ * Primitives are unboxed; Strings are auto-marshaled.
+ */
+static JSValueRef js_jni_createProxy(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNumber(ctx, -1);
+    char* iface = js_to_cstring(ctx, args[0]);
+    if (!iface) return JSValueMakeNumber(ctx, -1);
+    for (char* p = iface; *p; p++) if (*p == '.') *p = '/';
+
+    JSObjectRef fn = JSValueIsObject(ctx, args[1])
+        ? JSValueToObject(ctx, args[1], NULL) : NULL;
+    if (!fn || !JSObjectIsFunction(ctx, fn)) {
+        free(iface); return JSValueMakeNumber(ctx, -1);
+    }
+
+    int pid = -1;
+    for (int i = 0; i < MAX_PROXIES; i++) {
+        if (!g_proxy_cb[i]) { pid = i; break; }
+    }
+    if (pid < 0) {
+        LOGE("createProxy: proxy table full");
+        free(iface); return JSValueMakeNumber(ctx, -1);
+    }
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) { free(iface); return JSValueMakeNumber(ctx, -1); }
+
+    int handle = -1;
+    jclass handlerC = find_app_class(env, "com/vibe/os/JsProxyHandler");
+    if (!handlerC) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        LOGE("createProxy: JsProxyHandler class not found "
+             "(stock NativeActivity build?)");
+        jni_bridge_release_env(att);
+        free(iface);
+        return JSValueMakeNumber(ctx, -1);
+    }
+    jmethodID hctor = (*env)->GetMethodID(env, handlerC, "<init>", "(J)V");
+    jobject handler = (*env)->NewObject(env, handlerC, hctor, (jlong)pid);
+
+    const char* shim = NULL;
+    for (int i = 0; i < g_shim_count; i++) {
+        if (strcmp(g_shims[i].iface, iface) == 0) { shim = g_shims[i].shim; break; }
+    }
+
+    jobject proxy = NULL;
+    if (shim) {
+        jclass shimC = find_app_class(env, shim);
+        if (shimC) {
+            jmethodID sctor = (*env)->GetMethodID(env, shimC, "<init>",
+                "(Lcom/vibe/os/JsProxyHandler;)V");
+            if (sctor) proxy = (*env)->NewObject(env, shimC, sctor, handler);
+            (*env)->DeleteLocalRef(env, shimC);
+        }
+    } else {
+        jclass ifaceC = find_app_class(env, iface);
+        if (ifaceC) {
+            jclass proxyC = (*env)->FindClass(env,
+                "java/lang/reflect/Proxy");
+            jclass classC = (*env)->FindClass(env, "java/lang/Class");
+            jmethodID npi = (*env)->GetStaticMethodID(env, proxyC,
+                "newProxyInstance",
+                "(Ljava/lang/ClassLoader;[Ljava/lang/Class;"
+                "Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;");
+            jobjectArray ifaces = (*env)->NewObjectArray(env, 1, classC, ifaceC);
+            if (npi) proxy = (*env)->CallStaticObjectMethod(env, proxyC, npi,
+                g_classloader, ifaces, handler);
+            (*env)->DeleteLocalRef(env, ifaces);
+            (*env)->DeleteLocalRef(env, classC);
+            (*env)->DeleteLocalRef(env, proxyC);
+            (*env)->DeleteLocalRef(env, ifaceC);
+        }
+    }
+
+    char* err = get_exception(env);
+    if (err) { LOGE("createProxy: %s", err); free(err); }
+
+    if (proxy) {
+        jobject gref = (*env)->NewGlobalRef(env, proxy);
+        handle = handle_alloc_global(gref, HANDLE_OBJECT);
+        if (handle < 0) (*env)->DeleteGlobalRef(env, gref);
+        else g_handles[handle].proxy_id = pid;
+        (*env)->DeleteLocalRef(env, proxy);
+    }
+    if (handler) (*env)->DeleteLocalRef(env, handler);
+    (*env)->DeleteLocalRef(env, handlerC);
+    jni_bridge_release_env(att);
+    free(iface);
+
+    if (handle < 0) return JSValueMakeNumber(ctx, -1);
+    JSValueProtect(ctx, fn);
+    g_proxy_cb[pid] = fn;
+    return JSValueMakeNumber(ctx, handle);
+}
+
+/* ---- Proxy invoke (called from any Java thread) ---- */
+
+/* Marshal one boxed Java arg → ProxyArg. Unboxes Number/Boolean/String;
+ * everything else becomes a global ref (handle assigned during drain). */
+static void unbox_proxy_arg(JNIEnv* env, jobject a, ProxyArg* pa) {
+    if (!a) { pa->kind = 0; return; }
+
+    jclass strC = (*env)->FindClass(env, "java/lang/String");
+    if (strC && (*env)->IsInstanceOf(env, a, strC)) {
+        const char* u = (*env)->GetStringUTFChars(env, (jstring)a, NULL);
+        pa->kind = 5; pa->s = strdup(u ? u : "");
+        if (u) (*env)->ReleaseStringUTFChars(env, (jstring)a, u);
+        (*env)->DeleteLocalRef(env, strC);
+        return;
+    }
+    if (strC) (*env)->DeleteLocalRef(env, strC);
+
+    jclass boolC = (*env)->FindClass(env, "java/lang/Boolean");
+    if (boolC && (*env)->IsInstanceOf(env, a, boolC)) {
+        jmethodID m = (*env)->GetMethodID(env, boolC, "booleanValue", "()Z");
+        pa->kind = 4; pa->z = (*env)->CallBooleanMethod(env, a, m);
+        (*env)->DeleteLocalRef(env, boolC);
+        return;
+    }
+    if (boolC) (*env)->DeleteLocalRef(env, boolC);
+
+    jclass numC = (*env)->FindClass(env, "java/lang/Number");
+    if (numC && (*env)->IsInstanceOf(env, a, numC)) {
+        jmethodID m = (*env)->GetMethodID(env, numC, "doubleValue", "()D");
+        pa->kind = 3; pa->d = (*env)->CallDoubleMethod(env, a, m);
+        (*env)->DeleteLocalRef(env, numC);
+        return;
+    }
+    if (numC) (*env)->DeleteLocalRef(env, numC);
+
+    /* Fallback: persist as global ref; drain turns it into a handle. */
+    pa->kind = 6;
+    pa->obj = (*env)->NewGlobalRef(env, a);
+}
+
+static void free_proxy_inv(JNIEnv* env, ProxyInvocation* inv) {
+    free(inv->method);
+    for (int i = 0; i < inv->arg_count; i++) {
+        ProxyArg* pa = &inv->args[i];
+        if (pa->kind == 5) { free(pa->s); pa->s = NULL; }
+        else if (pa->kind == 6 && pa->obj) {
+            if (env) (*env)->DeleteGlobalRef(env, pa->obj);
+            pa->obj = NULL;
+        }
+    }
+    inv->arg_count = 0;
+}
+
+static void JNICALL native_on_proxy_invoke(JNIEnv* env, jclass cls,
+                                            jlong id, jstring method,
+                                            jobjectArray args) {
+    (void)cls;
+    ProxyInvocation inv;
+    memset(&inv, 0, sizeof(inv));
+    inv.proxy_id = (int)id;
+
+    if (method) {
+        const char* m = (*env)->GetStringUTFChars(env, method, NULL);
+        inv.method = strdup(m ? m : "");
+        if (m) (*env)->ReleaseStringUTFChars(env, method, m);
+    } else {
+        inv.method = strdup("");
+    }
+
+    int n = args ? (*env)->GetArrayLength(env, args) : 0;
+    if (n > MAX_ARGS) n = MAX_ARGS;
+    inv.arg_count = n;
+    for (int i = 0; i < n; i++) {
+        jobject a = (*env)->GetObjectArrayElement(env, args, i);
+        unbox_proxy_arg(env, a, &inv.args[i]);
+        if (a) (*env)->DeleteLocalRef(env, a);
+    }
+
+    pthread_mutex_lock(&g_mutex);
+    if (g_proxy_q_count >= MAX_PROXY_INVOCATIONS) {
+        pthread_mutex_unlock(&g_mutex);
+        LOGE("proxy queue full (256), dropping %s", inv.method);
+        free_proxy_inv(env, &inv);
+        return;
+    }
+    g_proxy_q[g_proxy_q_tail] = inv;
+    g_proxy_q_tail = (g_proxy_q_tail + 1) % MAX_PROXY_INVOCATIONS;
+    g_proxy_q_count++;
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static void register_proxy_natives(JNIEnv* env) {
+    jclass cls = find_app_class(env, "com/vibe/os/JsProxyHandler");
+    if (!cls) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        LOGI("JsProxyHandler not found, createProxy unavailable");
+        return;
+    }
+    JNINativeMethod methods[] = {
+        { "nativeOnProxyInvoke",
+          "(JLjava/lang/String;[Ljava/lang/Object;)V",
+          (void*)native_on_proxy_invoke }
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 1) < 0) {
+        LOGE("RegisterNatives for JsProxyHandler failed");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    } else {
+        LOGI("JsProxyHandler native callbacks registered (max %d proxies)",
+             MAX_PROXIES);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+/* Drain the proxy queue and dispatch each invocation to JS. Called from
+ * jni_bridge_pump. Returns the number of dispatched invocations so the
+ * caller can set needs_render. */
+static int drain_proxy_queue(void) {
+    JSContextRef ctx = g_ctx;
+    if (!ctx) return 0;
+    int dispatched = 0;
+    int env_attached = 0;
+    JNIEnv* env = NULL;
+
+    for (;;) {
+        ProxyInvocation inv;
+        pthread_mutex_lock(&g_mutex);
+        if (g_proxy_q_count == 0) { pthread_mutex_unlock(&g_mutex); break; }
+        inv = g_proxy_q[g_proxy_q_head];
+        g_proxy_q_head = (g_proxy_q_head + 1) % MAX_PROXY_INVOCATIONS;
+        g_proxy_q_count--;
+        pthread_mutex_unlock(&g_mutex);
+
+        JSObjectRef cb = (inv.proxy_id >= 0 && inv.proxy_id < MAX_PROXIES)
+            ? g_proxy_cb[inv.proxy_id] : NULL;
+        if (cb) {
+            JSValueRef jsargs[MAX_ARGS] = {0};
+            for (int i = 0; i < inv.arg_count; i++) {
+                ProxyArg* pa = &inv.args[i];
+                switch (pa->kind) {
+                    case 0: jsargs[i] = JSValueMakeNull(ctx); break;
+                    case 1: jsargs[i] = JSValueMakeNumber(ctx, pa->i); break;
+                    case 2: jsargs[i] = JSValueMakeNumber(ctx, (double)pa->j); break;
+                    case 3: jsargs[i] = JSValueMakeNumber(ctx, pa->d); break;
+                    case 4: jsargs[i] = JSValueMakeBoolean(ctx, pa->z); break;
+                    case 5: {
+                        JSStringRef s = JSStringCreateWithUTF8CString(
+                            pa->s ? pa->s : "");
+                        jsargs[i] = JSValueMakeString(ctx, s);
+                        JSStringRelease(s);
+                        break;
+                    }
+                    case 6: {
+                        int h = handle_alloc_global(pa->obj, HANDLE_OBJECT);
+                        if (h < 0) {
+                            if (!env) env = jni_bridge_get_env(&env_attached);
+                            if (env) (*env)->DeleteGlobalRef(env, pa->obj);
+                        }
+                        jsargs[i] = JSValueMakeNumber(ctx, h);
+                        pa->obj = NULL; /* ownership transferred to handle table */
+                        break;
+                    }
+                    default: jsargs[i] = JSValueMakeNull(ctx); break;
+                }
+            }
+            JSObjectRef arr = JSObjectMakeArray(ctx, inv.arg_count,
+                inv.arg_count ? jsargs : NULL, NULL);
+            JSStringRef ms = JSStringCreateWithUTF8CString(
+                inv.method ? inv.method : "");
+            JSValueRef mval = JSValueMakeString(ctx, ms);
+            JSStringRelease(ms);
+            JSValueRef cargs[2] = { mval, arr };
+            JSValueRef cexc = NULL;
+            JSObjectCallAsFunction(ctx, cb, NULL, 2, cargs, &cexc);
+            if (cexc) {
+                char* e = js_to_cstring(ctx, cexc);
+                LOGE("proxy %s callback exception: %s",
+                     inv.method ? inv.method : "?", e ? e : "?");
+                free(e);
+            }
+            dispatched++;
+            /* Strings/method freed below. Object grefs already transferred. */
+            for (int i = 0; i < inv.arg_count; i++) {
+                ProxyArg* pa = &inv.args[i];
+                if (pa->kind == 5) { free(pa->s); pa->s = NULL; }
+            }
+            free(inv.method);
+        } else {
+            /* Callback was released (hot reload). Drop everything. */
+            if (!env) env = jni_bridge_get_env(&env_attached);
+            free_proxy_inv(env, &inv);
+        }
+    }
+    if (env_attached && env) jni_bridge_release_env(env_attached);
+    return dispatched;
+}
+
 /* ---- Public API ---- */
 
-/* Store JSContextRef for pump — set during register, used in pump */
-static JSContextRef g_ctx = NULL;
+/* (g_ctx is declared near the top alongside the proxy registry so handle_free
+ * can clear proxy_cb slots on release.) */
 
 /* ---- IME callbacks (called from Java InputConnection) ----
  *
@@ -1569,6 +2252,9 @@ void jni_bridge_init(struct android_app* app) {
     }
 
     register_ime_natives(env);
+    register_proxy_natives(env);
+
+    for (int i = 0; i < JNI_BRIDGE_MAX_HANDLES; i++) g_handles[i].proxy_id = -1;
 
     LOGI("JNI bridge initialized (async, max %d handles)", JNI_BRIDGE_MAX_HANDLES);
 }
@@ -1589,7 +2275,22 @@ void jni_bridge_destroy(void) {
         }
     }
     g_pending_count = 0;
+
+    /* Drain any queued proxy invocations (release grefs + strings). */
+    while (g_proxy_q_count > 0) {
+        ProxyInvocation* inv = &g_proxy_q[g_proxy_q_head];
+        free_proxy_inv(env, inv);
+        g_proxy_q_head = (g_proxy_q_head + 1) % MAX_PROXY_INVOCATIONS;
+        g_proxy_q_count--;
+    }
     pthread_mutex_unlock(&g_mutex);
+
+    /* Release JS proxy callbacks. Java-side handles are freed by the loop
+     * below; widgets that re-open after hot reload get fresh proxies. */
+    for (int i = 0; i < MAX_PROXIES; i++) {
+        if (g_proxy_cb[i] && g_ctx) JSValueUnprotect(g_ctx, g_proxy_cb[i]);
+        g_proxy_cb[i] = NULL;
+    }
 
     for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
         handle_free(env, i);
@@ -1607,6 +2308,8 @@ void jni_bridge_destroy(void) {
 
 int jni_bridge_pump(void) {
     if (!g_ctx) return 0;
+
+    int proxy_dispatched = drain_proxy_queue();
 
     PendingResult batch[MAX_PENDING];
     int count = 0;
@@ -1678,7 +2381,7 @@ int jni_bridge_pump(void) {
         JSValueUnprotect(ctx, r->callback);
     }
 
-    return count;
+    return count + proxy_dispatched;
 }
 
 /* ---- Sync C helpers for jsc_bridge.c ---- */
@@ -1719,6 +2422,11 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "newArray", js_jni_newArray);
     reg_func(ctx, jni, "setElement", js_jni_setElement);
     reg_func(ctx, jni, "getArrayLength", js_jni_getArrayLength);
+    reg_func(ctx, jni, "getArrayElement", js_jni_getArrayElement);
+    reg_func(ctx, jni, "callSync", js_jni_callSync);
+    reg_func(ctx, jni, "callStaticSync", js_jni_callStaticSync);
+    reg_func(ctx, jni, "readBuffer", js_jni_readBuffer);
+    reg_func(ctx, jni, "createProxy", js_jni_createProxy);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));
 

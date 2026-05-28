@@ -288,6 +288,41 @@ function radioSetVolume(env, state, vol) {
   }
 }
 
+// Request CAMERA (+ optional RECORD_AUDIO) at runtime. Mirrors
+// requestLocationPermission: build a String[], call
+// activity.requestPermissions, then poll checkSelfPermission to confirm.
+// Android delivers the result through Activity.onRequestPermissionsResult
+// which we don't observe yet — poll instead.
+function requestCameraPermission(env, activity, withAudio, cb) {
+  var n = withAudio ? 2 : 1;
+  env.jni.newArray('java/lang/String', n, function(err, perms) {
+    if (err) { cb('array creation failed'); return; }
+    env.jni.setElement(perms, 0, 'android.permission.CAMERA', function() {
+      var done = function() {
+        env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+          [perms, 2], function(err) {
+            env.jni.release(perms);
+            cb(err);
+          });
+      };
+      if (withAudio) {
+        env.jni.setElement(perms, 1, 'android.permission.RECORD_AUDIO', done);
+      } else {
+        done();
+      }
+    });
+  });
+}
+
+function hasCameraPermission(env, activity, cb) {
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.CAMERA'],
+    function(err, result) {
+      // PackageManager.PERMISSION_GRANTED = 0
+      cb(!err && result === 0);
+    });
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
@@ -295,6 +330,8 @@ module.exports = {
   clipboardSet: clipboardSet,
   clipboardGet: clipboardGet,
   locationRequest: locationRequest,
+  requestCameraPermission: requestCameraPermission,
+  hasCameraPermission: hasCameraPermission,
   radioPlay: radioPlay,
   radioStop: radioStop,
   radioSetVolume: radioSetVolume,
