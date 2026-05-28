@@ -373,6 +373,7 @@ module.exports = {
             activeTab: 0,
             tabCount: 1,
             showInfo: false,
+            sessionTabs: {},  // sessionId -> tabIdx for live `claude --resume` sessions
         });
         // On hot reload, terminals survive in C — detect them
         var anyAlive = false;
@@ -436,6 +437,7 @@ module.exports = {
             s.setupMode = 'extracting';
             s.extractStarted = false;
             s.started = false;
+            s.sessionTabs = {};
             return;
         }
 
@@ -479,28 +481,40 @@ module.exports = {
         }
 
         // --- Claude resume hand-off ---
-        // If app.claude wrote a session id, open a new tab (or reuse tab 0 if it
-        // was just started) and queue `claude --resume <id>` for the next render
-        // once the shell prompt has settled.
+        // If app.claude wrote a session id:
+        //   - if that session is already running in a live tab, just switch to it
+        //   - otherwise open a fresh tab and queue `claude --resume <id>` once the
+        //     shell prompt has settled.
         var resumeRaw = env.fs.read(RESUME_HANDOFF);
         var resumeId = resumeRaw != null ? resumeRaw.replace(/^\s+|\s+$/g, '') : '';
         if (resumeId.length > 0) {
             env.fs.write(RESUME_HANDOFF, '');  // consume immediately
-            var slot = -1;
-            for (var ri = 0; ri < MAX_TABS; ri++) {
-                if (!env.termAlive(ri)) { slot = ri; break; }
+            if (!s.sessionTabs) s.sessionTabs = {};
+
+            var existingTab = s.sessionTabs[resumeId];
+            if (existingTab != null && env.termAlive(existingTab)) {
+                // Teleport — session already running in that tab
+                s.activeTab = existingTab;
+                tab = existingTab;
+            } else {
+                if (existingTab != null) delete s.sessionTabs[resumeId];  // stale
+                var slot = -1;
+                for (var ri = 0; ri < MAX_TABS; ri++) {
+                    if (!env.termAlive(ri)) { slot = ri; break; }
+                }
+                if (slot < 0) slot = s.activeTab;  // all full → use current
+                if (!env.termAlive(slot)) {
+                    env.termStart(getShell(s, env), slot);
+                    if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
+                }
+                s.activeTab = slot;
+                tab = slot;
+                s.sessionTabs[resumeId] = slot;  // record now so re-taps teleport
+                s.pendingResumeCmd = 'claude --resume ' + resumeId;
+                s.pendingResumeTab = slot;
+                s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
+                env.timer(RESUME_SETTLE_MS);
             }
-            if (slot < 0) slot = s.activeTab;  // all full → use current
-            if (!env.termAlive(slot)) {
-                env.termStart(getShell(s, env), slot);
-                if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
-            }
-            s.activeTab = slot;
-            tab = slot;
-            s.pendingResumeCmd = 'claude --resume ' + resumeId;
-            s.pendingResumeTab = slot;
-            s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
-            env.timer(RESUME_SETTLE_MS);
         }
         if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
             env.termWrite(s.pendingResumeCmd + '\r', s.pendingResumeTab);
