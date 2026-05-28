@@ -1,64 +1,64 @@
-var _capturing = false;
-var _lastCapture = null;
-var _captureError = null;
+// app.camera — launches the system camera, displays the photo roll.
+//
+// Why not in-app capture? Camera2 over JSC/JNI is a multi-week endeavour and
+// requires a SurfaceTexture pipeline we don't have. STILL_IMAGE_CAMERA hands
+// off to the stock camera (full zoom/flash/HDR UI), which writes to
+// /sdcard/DCIM/Camera; we scan that directory and render the gallery.
 
-function capturePhoto(env, callback) {
-  if (_capturing) return;
-  _capturing = true;
-  _captureError = null;
+var CAMERA_DIR = '/sdcard/DCIM/Camera';
 
-  var timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  var filename = 'IMG_' + timestamp + '.jpg';
-  var dir = '/sdcard/DCIM/Camera';
-  var path = dir + '/' + filename;
+var _photos = [];
+var _scanError = null;
+var _lastScan = 0;
+var _justLaunched = 0; // epoch ms; while non-zero, poll the directory for new files
 
-  // Ensure directory exists
-  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
-    if (!err && dirHandle) {
-      env.jni.call(dirHandle, 'mkdirs', '()Z', [], function() { env.jni.release(dirHandle); });
-    }
+function isImage(name) {
+  var n = name.toLowerCase();
+  return n.indexOf('.jpg') > 0 || n.indexOf('.jpeg') > 0 ||
+         n.indexOf('.png') > 0 || n.indexOf('.bmp') > 0;
+}
+
+function scanPhotos(env) {
+  var entries = env.fs.readDirStat(CAMERA_DIR);
+  if (!entries) {
+    _scanError = 'DCIM/Camera not found';
+    _photos = [];
+    _lastScan = Date.now();
+    return;
+  }
+  var out = [];
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (e.isDir || !isImage(e.name)) continue;
+    out.push({ name: e.name, path: CAMERA_DIR + '/' + e.name, mtime: e.mtime || 0 });
+  }
+  out.sort(function(a, b) { return b.mtime - a.mtime; });
+  _photos = out;
+  _scanError = null;
+  _lastScan = Date.now();
+}
+
+function launchCamera(env) {
+  var activity = env.jni.getActivity();
+  env.jni.findClass('android/content/Intent', function(err, intentCls) {
+    if (err) { env.log('camera: findClass Intent failed'); return; }
+    env.jni.newObject(intentCls, '(Ljava/lang/String;)V',
+      ['android.media.action.STILL_IMAGE_CAMERA'], function(err2, intent) {
+        env.jni.release(intentCls);
+        if (err2) { env.log('camera: new Intent failed'); return; }
+        // FLAG_ACTIVITY_NEW_TASK = 0x10000000 — required when starting from
+        // contexts that may not be an Activity stack root.
+        env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
+          [0x10000000], function() {
+            env.jni.call(activity, 'startActivity',
+              '(Landroid/content/Intent;)V', [intent], function(err3) {
+                env.jni.release(intent);
+                if (err3) env.log('camera: startActivity failed: ' + err3);
+                else _justLaunched = Date.now();
+              });
+          });
+      });
   });
-
-  // Use Intent to launch camera (simplest approach — works without Camera2 API complexity)
-  env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;',
-    ['file://' + path], function(err, uri) {
-      if (err || !uri) {
-        _capturing = false;
-        _captureError = 'Failed to create URI';
-        callback(null);
-        return;
-      }
-
-      env.jni.newObject('android/content/Intent', '(Ljava/lang/String;)V',
-        ['android.media.action.IMAGE_CAPTURE'], function(err2, intent) {
-          if (err2 || !intent) {
-            _capturing = false;
-            _captureError = 'Failed to create intent';
-            env.jni.release(uri);
-            callback(null);
-            return;
-          }
-
-          env.jni.call(intent, 'putExtra',
-            '(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;',
-            ['output', uri], function(err3) {
-              var activity = env.jni.getActivity();
-              env.jni.call(activity, 'startActivity',
-                '(Landroid/content/Intent;)V', [intent], function(err4) {
-                  env.jni.release(uri);
-                  env.jni.release(intent);
-                  _capturing = false;
-                  if (err4) {
-                    _captureError = 'Camera launch failed';
-                    callback(null);
-                  } else {
-                    _lastCapture = path;
-                    callback(path);
-                  }
-                });
-            });
-        });
-    });
 }
 
 module.exports = {
@@ -66,98 +66,89 @@ module.exports = {
   params: {},
 
   init(env) {
-    initState(env, {
-      photos: [],
-      scrollY: 0
-    });
+    initState(env, {});
+    scanPhotos(env);
   },
 
   render(ctx, env) {
     var W = env.w, H = env.h;
-    var s = env.state;
 
     if (handleBack(env)) return;
+
+    // Rescan opportunistically: cheap (readDirStat is one readdir + a stat per
+    // file) and we want new captures to show up the moment the user returns.
+    var now = Date.now();
+    var sinceLaunch = _justLaunched ? (now - _justLaunched) : 1e9;
+    var poll = sinceLaunch < 15000;  // poll for 15s after the system camera opens
+    if (now - _lastScan > (poll ? 500 : 2000)) scanPhotos(env);
+    if (poll) env.timer(500); else env.cancelTimers();
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'CAMERA');
-    y += GAP * 2;
+    y += GAP;
 
-    // Preview area — show last capture if available
-    var previewH = 300;
+    // Preview — most recent photo, full-width.
+    var previewH = 320;
     ctx.strokeRect(PAD, y, W - PAD * 2, previewH);
-
-    if (_lastCapture && env.fileExists(_lastCapture)) {
-      env.image(_lastCapture, PAD + 1, y + 1, W - PAD * 2 - 2, previewH - 2);
+    if (_photos.length > 0) {
+      env.image(_photos[0].path, PAD + 1, y + 1, W - PAD * 2 - 2, previewH - 2);
     } else {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No preview', y + previewH / 2 - 10, W);
+      centerText(ctx, _scanError || 'No photos yet', y + previewH / 2 - 12, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, '(opens system camera to capture)', y + previewH / 2 + 15, W);
+      centerText(ctx, 'Tap OPEN CAMERA to take one', y + previewH / 2 + 14, W);
     }
     y += previewH + GAP * 2;
 
-    // Capture button
-    var btnW = 200;
-    drawButton(ctx, env, _capturing ? 'Opening camera...' : 'TAKE PHOTO', Math.floor((W - btnW) / 2), y, btnW, 56, 'capture', { filled: true });
-    if (env.input.hit === 'capture' || env.input.key === ' ') {
-      capturePhoto(env, function(path) {
-        if (path) {
-          s.photos.unshift({ path: path, date: Date.now() });
-          if (s.photos.length > 50) s.photos = s.photos.slice(0, 50);
-        }
-      });
+    // Capture button — hands off to the stock camera.
+    var btnW = 220, btnH = 56;
+    var shootLabel = (poll && _photos.length === 0) ? 'Waiting for photo...' : 'OPEN CAMERA';
+    drawButton(ctx, env, shootLabel, Math.floor((W - btnW) / 2), y, btnW, btnH, 'shoot', { filled: true });
+    if (env.input.hit === 'shoot' || env.input.key === ' ' || env.input.key === 'Enter') {
+      launchCamera(env);
     }
-    y += 56 + GAP;
+    y += btnH + GAP;
 
-    if (_captureError) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, _captureError, y, W);
-      y += FONT.small + GAP;
-    }
+    drawButton(ctx, env, 'Open Gallery', Math.floor((W - btnW) / 2), y, btnW, 44, 'gallery');
+    if (env.input.hit === 'gallery') env.navigate('app.gallery@full()');
+    y += 44 + GAP * 2;
 
-    // Gallery button
-    drawButton(ctx, env, 'Open Gallery', Math.floor((W - btnW) / 2), y, btnW, 48, 'gallery');
-    if (env.input.hit === 'gallery') {
-      env.navigate('app.gallery@full()');
-    }
-    y += 48 + GAP * 2;
-
-    // Recent captures
+    // Recent strip.
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
     ctx.setFont(FONT.label);
-    ctx.fillText('RECENT (' + s.photos.length + ')', PAD, y);
+    ctx.fillText('RECENT (' + _photos.length + ')', PAD, y);
     y += FONT.label + GAP;
 
-    if (s.photos.length === 0) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'No photos taken yet', y + 20, W);
-      return;
-    }
+    if (_photos.length === 0) return;
 
-    // Grid of recent captures
-    var cols = 3;
+    var cols = 4;
     var margin = 4;
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var cellH = cellW;
+    var rows = Math.max(0, Math.floor((H - y - PAD) / (cellH + margin)));
+    var count = Math.min(_photos.length, cols * rows);
 
     ctx.clip(0, y, W, H - y);
-    for (var i = 0; i < Math.min(s.photos.length, cols * 3) ; i++) {
+    for (var i = 0; i < count; i++) {
       var col = i % cols;
       var row = Math.floor(i / cols);
       var cx = PAD + col * (cellW + margin);
       var cy = y + row * (cellH + margin);
-
       ctx.strokeRect(cx, cy, cellW, cellH);
-      if (env.fileExists(s.photos[i].path)) {
-        env.image(s.photos[i].path, cx + 1, cy + 1, cellW - 2, cellH - 2);
-      }
+      env.image(_photos[i].path, cx + 1, cy + 1, cellW - 2, cellH - 2);
+      env.hitZone(cx, cy, cellW, cellH, 'p_' + i);
     }
     ctx.unclip();
 
-    if (_capturing) env.timer(500);
+    for (var j = 0; j < count; j++) {
+      if (env.input.hit === 'p_' + j) {
+        env.navigate('view.gallery.image@full()', { path: _photos[j].path, name: _photos[j].name });
+        break;
+      }
+    }
   },
 
   destroy(env) { env.cancelTimers(); }
