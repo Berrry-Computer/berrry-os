@@ -140,9 +140,15 @@ var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.body;
 
 // Session hand-off: claude widget writes either "<id>" (resume) or "NEW:<id>"
-// (start fresh with a minted id). On shell ready we type the matching command.
+// (start fresh with a minted id), optionally followed by "\n<prompt>" — an
+// initial message that gets shell-quoted onto the claude command line.
+// On shell ready we type the matching command.
 var RESUME_HANDOFF = '.term-resume-id';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
+
+function shellQuote(s) {
+    return "'" + s.replace(/'/g, "'\\''") + "'";
+}
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
     var screen = env.termGetLines(tabId);
@@ -493,11 +499,17 @@ module.exports = {
             env.fs.write(RESUME_HANDOFF, '');  // consume immediately
             if (!s.sessionTabs) s.sessionTabs = {};
 
-            var isNew = handoff.indexOf('NEW:') === 0;
-            var sessId = isNew ? handoff.substring(4) : handoff;
+            // Split off optional initial prompt after the first newline.
+            var firstNl = handoff.indexOf('\n');
+            var idPart = firstNl < 0 ? handoff : handoff.substring(0, firstNl);
+            var initialPrompt = firstNl < 0 ? '' : handoff.substring(firstNl + 1);
+
+            var isNew = idPart.indexOf('NEW:') === 0;
+            var sessId = isNew ? idPart.substring(4) : idPart;
+            var promptArg = initialPrompt.length > 0 ? ' ' + shellQuote(initialPrompt) : '';
             var claudeCmd = isNew
-                ? 'claude --session-id ' + sessId
-                : 'claude --resume ' + sessId;
+                ? 'claude --session-id ' + sessId + promptArg
+                : 'claude --resume ' + sessId + promptArg;
 
             var existingTab = s.sessionTabs[sessId];
             if (existingTab != null && env.termAlive(existingTab)) {

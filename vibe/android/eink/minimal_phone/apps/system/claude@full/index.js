@@ -100,18 +100,15 @@ module.exports = {
   },
 
   _sessions: function(env) {
-    var cached = env.scratch('sessions');
-    if (cached) return cached;
-
-    // readDirStat gives us mtime per file in one pass — last activity and sort
-    // order without reading any file. Title still needs content, but only the
-    // head (see TITLE_HEAD_BYTES), not the whole multi-MB log.
+    // No caching: scratch survives across renders, so a cache here masks
+    // newly-created session files. readDirStat + a 64KB head per file is
+    // cheap and this widget only renders on page -1.
     var entries = env.fs.readDirStat(SESSIONS_DIR);
     if (!entries) {
-      env.scratch('sessions', []);
       env.scratch('sessionsError', 'Sessions dir not found');
       return [];
     }
+    env.scratch('sessionsError', null);
 
     var out = [];
     for (var i = 0; i < entries.length; i++) {
@@ -127,17 +124,20 @@ module.exports = {
       });
     }
     out.sort(function(a, b) { return b.mtime - a.mtime; });  // newest first
-    env.scratch('sessions', out);
     return out;
   },
 
-  _launchSession: function(env, sessionId) {
+  _launchSession: function(env, sessionId, prompt) {
     // Hand off to the terminal via .term-resume-id:
     //   "<id>"     → resume that existing session (`claude --resume <id>`)
     //   "NEW:<id>" → start a new session with a minted id (`claude --session-id <id>`)
+    // An optional initial prompt is appended after a newline; the terminal
+    // shell-quotes it onto the claude command line so it's the first message.
     // Minting the id here means both this list and the terminal know it up
     // front, so no wrapper script is needed to discover it after the fact.
-    env.fs.write(RESUME_HANDOFF, sessionId ? sessionId : 'NEW:' + _uuid());
+    var handoff = sessionId ? sessionId : 'NEW:' + _uuid();
+    if (prompt && prompt.length > 0) handoff += '\n' + prompt;
+    env.fs.write(RESUME_HANDOFF, handoff);
     env.navigate('app.terminal@full()');
   },
 
@@ -162,16 +162,18 @@ module.exports = {
       ly.gap();
     }
 
-    // Search field — typing filters, Enter on empty query starts fresh session
+    // Search field — typing filters; Enter kicks off a new session, using the
+    // query as the initial prompt (empty query = no prompt, plain shell start).
     var fieldH = compact ? 40 : 48;
     if (env.input.key === 'Backspace') {
       s.query = s.query.slice(0, -1);
       s.scroll = 0;
     } else if (env.input.key === 'Enter') {
-      if (s.query.length === 0) {
-        this._launchSession(env, '');
-        return;
-      }
+      var prompt = s.query;
+      s.query = '';
+      s.scroll = 0;
+      this._launchSession(env, '', prompt);
+      return;
     } else if (env.input.text && env.input.text.length === 1) {
       s.query += env.input.text;
       s.scroll = 0;
@@ -179,15 +181,18 @@ module.exports = {
 
     var fy = ly.reserve(fieldH);
     drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'search', {
-      focused: true, placeholder: 'Search or Enter for new session'
+      focused: true, placeholder: 'Type prompt + Enter, or search sessions'
     });
     ly.gap(GAP);
 
-    // New-session button
+    // New-session button — also uses the search field as the initial prompt.
     var newBtnH = compact ? 44 : 56;
     var ny = ly.reserve(newBtnH);
     if (drawButton(ctx, env, '+ New session', PAD, ny, W - PAD * 2, newBtnH, 'new_session', { filled: true })) {
-      this._launchSession(env, '');
+      var prompt = s.query;
+      s.query = '';
+      s.scroll = 0;
+      this._launchSession(env, '', prompt);
       return;
     }
     ly.gap(GAP * 2);
