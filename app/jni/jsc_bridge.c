@@ -928,6 +928,175 @@ static JSValueRef js_env_fs_readAbs(JSContextRef ctx, JSObjectRef function, JSOb
     return val;
 }
 
+/* Resolve an fs path arg the same way readDir does: an absolute path (leading
+ * '/') is used as-is, a relative path is sandboxed under DATA_DIR. */
+static void fs_resolve_path(char* out, size_t outsz, const char* arg) {
+    if (arg[0] == '/') {
+        snprintf(out, outsz, "%s", arg);
+    } else {
+        snprintf(out, outsz, "%s%s", DATA_DIR, arg);
+    }
+}
+
+/* Return the byte length of buf truncated so it ends on a UTF-8 codepoint
+ * boundary — drops a trailing incomplete multi-byte sequence. */
+static size_t utf8_trim_end(const unsigned char* buf, size_t len) {
+    if (len == 0) return 0;
+    /* Walk back over continuation bytes (10xxxxxx) to find the last lead byte */
+    size_t i = len - 1;
+    while (i > 0 && (buf[i] & 0xC0) == 0x80) i--;
+    unsigned char lead = buf[i];
+    size_t need;
+    if (lead < 0x80) need = 1;
+    else if ((lead & 0xE0) == 0xC0) need = 2;
+    else if ((lead & 0xF0) == 0xE0) need = 3;
+    else if ((lead & 0xF8) == 0xF0) need = 4;
+    else return i;  /* stray continuation byte at i — drop it */
+    /* Complete sequence present? keep it, else truncate before the lead byte */
+    return (len - i >= need) ? len : i;
+}
+
+/* env.fs.stat(path) — {size, mtime (epoch ms), isDir} or null. */
+static JSValueRef js_env_fs_stat(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char* arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    fs_resolve_path(path, sizeof(path), arg);
+    free(arg);
+
+    struct stat st;
+    if (stat(path, &st) != 0) return JSValueMakeNull(ctx);
+
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, obj, "size", (double)st.st_size);
+    set_prop_number(ctx, obj, "mtime", (double)st.st_mtime * 1000.0);
+    set_prop_bool(ctx, obj, "isDir", S_ISDIR(st.st_mode));
+    return obj;
+}
+
+/* env.fs.readDirStat(path) — [{name, size, mtime (epoch ms), isDir}, …] or null.
+ * One readdir pass + a stat per entry, so callers avoid a readDir + per-file
+ * readAbs loop just to sort by mtime or skip directories. */
+static JSValueRef js_env_fs_readDirStat(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char* arg = jsvalue_to_cstring(ctx, args[0]);
+    char dirpath[512];
+    fs_resolve_path(dirpath, sizeof(dirpath), arg);
+    free(arg);
+
+    DIR* d = opendir(dirpath);
+    if (!d) return JSValueMakeNull(ctx);
+
+    int cap = 32, count = 0;
+    JSValueRef* vals = (JSValueRef*)malloc(sizeof(JSValueRef) * cap);
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (count >= cap) {
+            cap *= 2;
+            vals = (JSValueRef*)realloc(vals, sizeof(JSValueRef) * cap);
+        }
+        char full[768];
+        snprintf(full, sizeof(full), "%s/%s", dirpath, ent->d_name);
+        struct stat st;
+        JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+        set_prop_string(ctx, obj, "name", ent->d_name);
+        if (stat(full, &st) == 0) {
+            set_prop_number(ctx, obj, "size", (double)st.st_size);
+            set_prop_number(ctx, obj, "mtime", (double)st.st_mtime * 1000.0);
+            set_prop_bool(ctx, obj, "isDir", S_ISDIR(st.st_mode));
+        } else {
+            set_prop_number(ctx, obj, "size", 0);
+            set_prop_number(ctx, obj, "mtime", 0);
+            set_prop_bool(ctx, obj, "isDir", 0);
+        }
+        vals[count++] = obj;
+    }
+    closedir(d);
+
+    JSObjectRef arr = JSObjectMakeArray(ctx, count, vals, NULL);
+    free(vals);
+    return arr;
+}
+
+/* env.fs.readHead(path, maxBytes) — first up-to-maxBytes bytes, truncated to a
+ * UTF-8 boundary, or null. For pulling a title out of a huge jsonl cheaply. */
+static JSValueRef js_env_fs_readHead(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNull(ctx);
+    char* arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    fs_resolve_path(path, sizeof(path), arg);
+    free(arg);
+    long maxBytes = (long)JSValueToNumber(ctx, args[1], NULL);
+    if (maxBytes <= 0) return JSValueMakeNull(ctx);
+
+    FILE* f = fopen(path, "rb");
+    if (!f) return JSValueMakeNull(ctx);
+    char* data = (char*)malloc(maxBytes + 1);
+    if (!data) { fclose(f); return JSValueMakeNull(ctx); }
+    size_t n = fread(data, 1, maxBytes, f);
+    fclose(f);
+    n = utf8_trim_end((unsigned char*)data, n);
+    data[n] = '\0';
+
+    JSValueRef val = make_jsstring(ctx, data);
+    free(data);
+    return val;
+}
+
+/* env.fs.readTail(path, maxBytes) — last up-to-maxBytes bytes, trimmed of a
+ * leading partial UTF-8 sequence, or null. For grabbing the latest timestamp. */
+static JSValueRef js_env_fs_readTail(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNull(ctx);
+    char* arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    fs_resolve_path(path, sizeof(path), arg);
+    free(arg);
+    long maxBytes = (long)JSValueToNumber(ctx, args[1], NULL);
+    if (maxBytes <= 0) return JSValueMakeNull(ctx);
+
+    FILE* f = fopen(path, "rb");
+    if (!f) return JSValueMakeNull(ctx);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return JSValueMakeNull(ctx); }
+    long size = ftell(f);
+    if (size < 0) { fclose(f); return JSValueMakeNull(ctx); }
+    long readN = (size < maxBytes) ? size : maxBytes;
+    fseek(f, size - readN, SEEK_SET);
+
+    char* data = (char*)malloc(readN + 1);
+    if (!data) { fclose(f); return JSValueMakeNull(ctx); }
+    size_t n = fread(data, 1, readN, f);
+    fclose(f);
+    data[n] = '\0';
+
+    /* If we cut into the middle of a multi-byte sequence, skip leading
+     * continuation bytes so the string is valid UTF-8 from byte 0. */
+    char* start = data;
+    if (readN < size) {
+        while (n > 0 && ((unsigned char)*start & 0xC0) == 0x80) { start++; n--; }
+    }
+    JSValueRef val = make_jsstring(ctx, start);
+    free(data);
+    return val;
+}
+
+/* env.fs.unlink(path) — delete a file. Returns true on success. Mirrors readAbs:
+ * absolute paths are honored unsandboxed (relative ones resolve under DATA_DIR). */
+static JSValueRef js_env_fs_unlink(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeBoolean(ctx, 0);
+    char* arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    fs_resolve_path(path, sizeof(path), arg);
+    free(arg);
+    int ok = (unlink(path) == 0);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
 static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -2376,6 +2545,11 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, fs, "write", js_env_fs_write);
     register_func(ctx, fs, "readDir", js_env_fs_readDir);
     register_func(ctx, fs, "readAbs", js_env_fs_readAbs);
+    register_func(ctx, fs, "stat", js_env_fs_stat);
+    register_func(ctx, fs, "readDirStat", js_env_fs_readDirStat);
+    register_func(ctx, fs, "readHead", js_env_fs_readHead);
+    register_func(ctx, fs, "readTail", js_env_fs_readTail);
+    register_func(ctx, fs, "unlink", js_env_fs_unlink);
     set_prop_value(ctx, env, "fs", fs);
 
     JSObjectRef clipboard = JSObjectMake(ctx, NULL, NULL);
