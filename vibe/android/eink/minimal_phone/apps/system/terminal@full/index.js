@@ -137,7 +137,7 @@ var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
-var TERM_FONT = FONT.body;
+var TERM_FONT = FONT.small;
 
 // Session hand-off: claude widget writes either "<id>" (resume) or "NEW:<id>"
 // (start fresh with a minted id), optionally followed by "\n<prompt>" — an
@@ -636,11 +636,11 @@ module.exports = {
             env.hitZone(rightX - ntm.width - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
         }
 
-        var dotsH = s.tabCount > 1 ? 20 : 0;
+        var dotsH = s.tabCount > 1 ? 40 : 0;
         var termH = env.h - headerY - dotsH;
 
         if (env.termAlive(tab)) {
-            drawTermLines(ctx, env, PAD, headerY, env.w - PAD * 2, termH, tab);
+            drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
@@ -651,7 +651,7 @@ module.exports = {
 
         // Page dots (only if multiple tabs)
         if (s.tabCount > 1) {
-            drawPageDots(ctx, env, headerY + termH + 10, tab, s.tabCount);
+            drawPageDots(ctx, env, headerY + termH + 12, tab, s.tabCount);
         }
 
         // URL detection — auto-open OAuth
