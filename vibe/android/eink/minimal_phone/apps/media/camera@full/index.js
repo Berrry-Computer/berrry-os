@@ -12,14 +12,18 @@
 // the current Y plane to /sdcard/DCIM/; for real JPEGs use a separate
 // ImageReader with JPEG format and ACTION_STILL_IMAGE_CAMERA fallback.
 
-var Android = require('lib/_android');
+var Android = require('_android');
 
 var W = 600;          // preview size — matches screen for 1:1 blit
 var H = 800;
 var YUV_420_888 = 35;
 var TEMPLATE_PREVIEW = 1;
 
-var _luma = new Uint8Array(W * H);
+var _stridebuf = null;   // raw strided buffer read straight from the Y plane
+var _rotated = null;     // rotated luma in display orientation
+var _camW = 0, _camH = 0;
+var _rowStride = 0;
+var _rotW = 0, _rotH = 0;
 
 // Persistent handles across renders (kept until destroy).
 var _state = 'init';   // init | no_perm | opening | configuring | live | error
@@ -233,7 +237,8 @@ function grabFrame(env) {
   var planes = env.jni.callSync(img, 'getPlanes',
     '()[Landroid/media/Image$Plane;', []);
   if (!planes || planes < 0) {
-    env.jni.call(img, 'close', '()V', [], function() { env.jni.release(img); });
+    env.jni.callSync(img, 'close', '()V', []);
+    env.jni.release(img);
     return false;
   }
   // Image.Plane[] is a Java array; java.lang.reflect.Array.get is the
@@ -242,7 +247,8 @@ function grabFrame(env) {
     '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 0]);
   if (!yPlane || yPlane < 0) {
     env.jni.release(planes);
-    env.jni.call(img, 'close', '()V', [], function() { env.jni.release(img); });
+    env.jni.callSync(img, 'close', '()V', []);
+    env.jni.release(img);
     return false;
   }
 
@@ -251,27 +257,64 @@ function grabFrame(env) {
   if (!buf || buf < 0) {
     env.jni.release(yPlane);
     env.jni.release(planes);
-    env.jni.call(img, 'close', '()V', [], function() { env.jni.release(img); });
+    env.jni.callSync(img, 'close', '()V', []);
+    env.jni.release(img);
     return false;
   }
 
-  env.jni.readBuffer(buf, _luma);
+  // Discover actual frame geometry once. The camera ignores our requested
+  // size when not exactly supported; rowStride is typically padded to a
+  // multiple of 16/64. The Y plane's pixel stride for YUV_420_888 is 1.
+  if (!_camW) {
+    _camW = env.jni.callSync(img, 'getWidth',  '()I', []);
+    _camH = env.jni.callSync(img, 'getHeight', '()I', []);
+    _rowStride = env.jni.callSync(yPlane, 'getRowStride', '()I', []);
+    if (_rowStride < _camW) _rowStride = _camW;
+    // Back-camera sensor is landscape; rotating 90° CW makes (sw, sh) →
+    // (sh, sw) on screen, which is the portrait view we want.
+    _rotW = _camH;
+    _rotH = _camW;
+    env.log('camera: ' + _camW + 'x' + _camH + ' stride=' + _rowStride +
+            ' → ' + _rotW + 'x' + _rotH);
+  }
+
+  var need = _rowStride * _camH;
+  if (!_stridebuf || _stridebuf.length < need) _stridebuf = new Uint8Array(need);
+  env.jni.readBuffer(buf, _stridebuf);
+
+  // 90° CW rotation: original (x, y) → rotated (sh-1-y, x). Destination
+  // is _rotW × _rotH. ~480k pixel writes per frame — slow but fine at 10 Hz.
+  var rn = _rotW * _rotH;
+  if (!_rotated || _rotated.length < rn) _rotated = new Uint8Array(rn);
+  var rstride = _rowStride;
+  var sw = _camW, sh = _camH;
+  var rotW = _rotW;
+  for (var y = 0; y < sh; y++) {
+    var srcRow = y * rstride;
+    var dstCol = sh - 1 - y;
+    for (var x = 0; x < sw; x++) {
+      _rotated[x * rotW + dstCol] = _stridebuf[srcRow + x];
+    }
+  }
 
   env.jni.release(buf);
   env.jni.release(yPlane);
   env.jni.release(planes);
-  env.jni.call(img, 'close', '()V', [], function() { env.jni.release(img); });
+  env.jni.callSync(img, 'close', '()V', []);
+  env.jni.release(img);
   return true;
 }
 
 function saveSnapshot(env) {
-  // Write current Y plane as a PGM (portable graymap). 480KB; OK on
-  // shutter press. Filename includes timestamp so DCIM scanners see it.
+  // Write current rotated Y plane as a PGM (portable graymap). Filename
+  // includes the timestamp so DCIM scanners see it as a fresh image.
+  if (!_rotated) return;
   var name = 'vibe-' + Date.now() + '.pgm';
   var path = '/sdcard/DCIM/' + name;
   var chunk = [];
-  for (var i = 0; i < _luma.length; i++) chunk.push(String.fromCharCode(_luma[i]));
-  var body = 'P5\n' + W + ' ' + H + '\n255\n' + chunk.join('');
+  var n = _rotW * _rotH;
+  for (var i = 0; i < n; i++) chunk.push(String.fromCharCode(_rotated[i]));
+  var body = 'P5\n' + _rotW + ' ' + _rotH + '\n255\n' + chunk.join('');
   env.fs.write(path, body);
   setStatus(env, 'saved ' + name);
 }
@@ -283,10 +326,13 @@ function init(env) {
 }
 
 function destroy(env) {
-  if (_session) { env.jni.call(_session, 'close', '()V', [], function(){}); _session = releaseHandle(env, _session); }
-  if (_device)  { env.jni.call(_device,  'close', '()V', [], function(){}); _device  = releaseHandle(env, _device); }
-  if (_reader)  { env.jni.call(_reader,  'close', '()V', [], function(){}); _reader  = releaseHandle(env, _reader); }
-  if (_bg)      { env.jni.call(_bg, 'quitSafely', '()Z', [], function(){}); _bg      = releaseHandle(env, _bg); }
+  // callSync (not async call) so release happens AFTER the JNI call sees
+  // the handle. Otherwise we race: release frees the global ref before
+  // the worker thread dereferences it → SIGSEGV in do_instance_call.
+  if (_session) { try { env.jni.callSync(_session, 'close', '()V', []); } catch(e){} _session = releaseHandle(env, _session); }
+  if (_device)  { try { env.jni.callSync(_device,  'close', '()V', []); } catch(e){} _device  = releaseHandle(env, _device); }
+  if (_reader)  { try { env.jni.callSync(_reader,  'close', '()V', []); } catch(e){} _reader  = releaseHandle(env, _reader); }
+  if (_bg)      { try { env.jni.callSync(_bg, 'quitSafely', '()Z', []); } catch(e){} _bg      = releaseHandle(env, _bg); }
   _surface    = releaseHandle(env, _surface);
   _reqBuilder = releaseHandle(env, _reqBuilder);
   _handler    = releaseHandle(env, _handler);
@@ -294,36 +340,60 @@ function destroy(env) {
   _stateCb    = releaseHandle(env, _stateCb);   // also clears JS cb slot
   _sessionCb  = releaseHandle(env, _sessionCb);
   _availCb    = releaseHandle(env, _availCb);
+  _camW = _camH = _rowStride = _rotW = _rotH = 0;
+  _stridebuf = null; _rotated = null;
   _state = 'init';
 }
 
 function render(ctx, env) {
   ctx.clear('#ffffff');
 
-  var dh = H - 80;  // leave room for status + buttons
-  if (grabFrame(env)) {
-    ctx.blitLuma(_luma, W, H, 0, 0, W, dh, { dither: 'atkinson' });
+  // Standard header gives us the Back button + title + rule separator
+  // and registers the 'back_btn' hitZone that handleBack listens for.
+  var top = drawHeader(ctx, env, 'Camera');
+
+  // Bottom strip for capture button. Leaves slack above the screen edge
+  // so the label clears any device nav inset.
+  var bottomH = 110;
+  var view_y = top;
+  var view_h = H - top - bottomH;
+
+  // Letterbox to preserve aspect of the rotated frame.
+  var sw = _rotW || W, sh = _rotH || H;
+  var aspect = sw / sh;
+  var draw_w = view_h * aspect;
+  var draw_h = view_h;
+  if (draw_w > W) { draw_w = W; draw_h = W / aspect; }
+  var draw_x = (W - draw_w) / 2;
+  var draw_y = view_y + (view_h - draw_h) / 2;
+
+  if (grabFrame(env) && _rotated) {
+    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
+                 { dither: 'atkinson' });
   } else {
     ctx.setColor('#000000');
-    ctx.setFont(18);
-    ctx.fillText(_statusMsg || _state, PAD, dh / 2);
+    ctx.setFont(FONT.body);
+    centerText(ctx, _statusMsg || _state, view_y + view_h / 2, W);
   }
 
+  // Rule above the capture bar, then the button.
   ctx.setColor('#000000');
-  ctx.fillRect(0, dh, W, 2);
-
-  drawButton(ctx, env, 'Capture', PAD, dh + 10, 160, 60, 'cap_btn', { filled: true });
-  drawButton(ctx, env, 'Back',    W - PAD - 100, dh + 10, 100, 60, 'back_btn');
+  ctx.fillRect(0, H - bottomH, W, RULE);
+  // Inset the button generously from the bottom edge so it isn't clipped
+  // by the screen's bottom inset on devices like the MP.
+  drawButton(ctx, env, _state === 'live' ? 'Capture' : _state,
+             PAD, H - bottomH + 10, W - 2 * PAD, bottomH - 50,
+             'cap_btn', { filled: _state === 'live' });
 
   if (env.input.hit === 'cap_btn' && _state === 'live') {
     saveSnapshot(env);
   }
-  if (handleBack(env)) return;
-
-  // If permission is missing, tap anywhere retries.
-  if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up') {
+  // Tap anywhere retries the permission flow after a denial.
+  if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
+      && env.input.hit !== 'back_btn' && env.input.hit !== 'cap_btn') {
     open(env);
   }
+  if (handleBack(env)) return;
 }
 
 module.exports = { init: init, render: render, destroy: destroy };
