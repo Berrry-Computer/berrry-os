@@ -139,6 +139,10 @@ var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.body;
 
+// Resume hand-off: claude widget writes a session id here, we type `claude --resume <id>` on shell ready.
+var RESUME_HANDOFF = '.term-resume-id';
+var RESUME_SETTLE_MS = 250;  // wait for shell prompt before pasting
+
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
     var screen = env.termGetLines(tabId);
     if (!screen) return;
@@ -472,6 +476,37 @@ module.exports = {
             s.started = true;
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
             env.timer(100);
+        }
+
+        // --- Claude resume hand-off ---
+        // If app.claude wrote a session id, open a new tab (or reuse tab 0 if it
+        // was just started) and queue `claude --resume <id>` for the next render
+        // once the shell prompt has settled.
+        var resumeRaw = env.fs.read(RESUME_HANDOFF);
+        var resumeId = resumeRaw != null ? resumeRaw.replace(/^\s+|\s+$/g, '') : '';
+        if (resumeId.length > 0) {
+            env.fs.write(RESUME_HANDOFF, '');  // consume immediately
+            var slot = -1;
+            for (var ri = 0; ri < MAX_TABS; ri++) {
+                if (!env.termAlive(ri)) { slot = ri; break; }
+            }
+            if (slot < 0) slot = s.activeTab;  // all full → use current
+            if (!env.termAlive(slot)) {
+                env.termStart(getShell(s, env), slot);
+                if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
+            }
+            s.activeTab = slot;
+            tab = slot;
+            s.pendingResumeCmd = 'claude --resume ' + resumeId;
+            s.pendingResumeTab = slot;
+            s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
+            env.timer(RESUME_SETTLE_MS);
+        }
+        if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
+            env.termWrite(s.pendingResumeCmd + '\r', s.pendingResumeTab);
+            s.pendingResumeCmd = null;
+            s.pendingResumeTab = null;
+            s.pendingResumeAt = null;
         }
 
         // --- Input handling ---

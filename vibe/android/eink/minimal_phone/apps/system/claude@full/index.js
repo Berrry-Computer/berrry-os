@@ -1,8 +1,86 @@
 // Claude — session browser + launcher.
-// v1: launches a terminal-based Claude session via env.navigate('app.terminal@full()').
-// Session list reads from /sdcard/vibe/data/claude-sessions.json when present
-// (populated externally). Filename is the only thing we can resolve from JS
-// today — directory listing needs a future fs.readDir bridge.
+// Scans /sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os/*.jsonl,
+// extracts a title from the first real user message and the latest activity
+// timestamp from the last line. Tapping a row writes the session id to a
+// hand-off file and navigates to the terminal, which picks it up and runs
+// `claude --resume <id>`.
+var SESSIONS_DIR = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
+var RESUME_HANDOFF = '.term-resume-id';  // resolved under vibe/data/
+
+var META_PREFIXES = [
+  '<command-name>', '<command-message>', '<command-args>',
+  '<local-command-caveat>', '<system-reminder>', '<no-input>',
+  'Caveat:'
+];
+
+function _isMetaContent(s) {
+  if (!s) return true;
+  for (var i = 0; i < META_PREFIXES.length; i++) {
+    if (s.indexOf(META_PREFIXES[i]) === 0) return true;
+  }
+  return false;
+}
+
+function _firstTextFromContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    for (var i = 0; i < content.length; i++) {
+      var b = content[i];
+      if (b && b.type === 'text' && typeof b.text === 'string') return b.text;
+    }
+  }
+  return null;
+}
+
+function _extractTitle(data) {
+  // Walk lines until we find a real user message. Bail early once found.
+  var i = 0, n = data.length;
+  while (i < n) {
+    var nl = data.indexOf('\n', i);
+    var end = nl < 0 ? n : nl;
+    var line = data.substring(i, end);
+    i = end + 1;
+    if (!line || line.charAt(0) !== '{') continue;
+    if (line.indexOf('"type":"user"') < 0) continue;
+    if (line.indexOf('"isMeta":true') >= 0) continue;
+    try {
+      var rec = JSON.parse(line);
+      if (rec.type !== 'user' || rec.isMeta) continue;
+      var text = _firstTextFromContent(rec.message && rec.message.content);
+      if (!text || _isMetaContent(text)) continue;
+      // First line of the message, trimmed.
+      var first = text.split('\n')[0].replace(/^\s+|\s+$/g, '');
+      if (!first) continue;
+      return first.length > 80 ? first.substring(0, 77) + '...' : first;
+    } catch (e) {}
+  }
+  return null;
+}
+
+function _extractLastTimestamp(data) {
+  // Regex scan over the full text — cheaper than re-parsing JSON.
+  var re = /"timestamp":"([^"]+)"/g;
+  var m, last = null;
+  while ((m = re.exec(data)) !== null) last = m[1];
+  return last;
+}
+
+function _formatDate(iso, now) {
+  if (!iso) return '';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  var diffMs = now.getTime() - d.getTime();
+  var diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return diffMin + 'm ago';
+  var diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return diffH + 'h ago';
+  var diffD = Math.floor(diffH / 24);
+  if (diffD < 7) return diffD + 'd ago';
+  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return months[d.getMonth()] + ' ' + d.getDate();
+}
+
 module.exports = {
   name: 'app.claude',
   params: {},
@@ -12,20 +90,52 @@ module.exports = {
       query: '',
       scroll: 0
     });
-    this._loadCache(env);
+    // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
+    env.fs.write(RESUME_HANDOFF, '');
   },
 
-  _loadCache: function(env) {
-    var raw = env.fs.read('claude-sessions.json');
-    if (!raw) { env.state.cache = []; env.state.cacheError = null; return; }
-    try {
-      var arr = JSON.parse(raw);
-      env.state.cache = Array.isArray(arr) ? arr : [];
-      env.state.cacheError = null;
-    } catch (e) {
-      env.state.cache = [];
-      env.state.cacheError = 'Cache parse error';
+  _sessions: function(env) {
+    var cached = env.scratch('sessions');
+    if (cached) return cached;
+
+    var files = env.fs.readDir(SESSIONS_DIR);
+    if (!files) {
+      env.scratch('sessions', []);
+      env.scratch('sessionsError', 'Sessions dir not found');
+      return [];
     }
+
+    var out = [];
+    for (var i = 0; i < files.length; i++) {
+      var fn = files[i];
+      if (fn.length < 7 || fn.substring(fn.length - 6) !== '.jsonl') continue;
+      var path = SESSIONS_DIR + '/' + fn;
+      var data = env.fs.readAbs(path);
+      if (!data) continue;
+      var id = fn.substring(0, fn.length - 6);
+      var title = _extractTitle(data);
+      var ts = _extractLastTimestamp(data);
+      out.push({
+        id: id,
+        title: title || '(no prompt)',
+        ts: ts || '',
+        date: ''  // filled in render with relative-time formatting
+      });
+    }
+    out.sort(function(a, b) {
+      if (a.ts === b.ts) return 0;
+      return a.ts < b.ts ? 1 : -1;  // desc
+    });
+    env.scratch('sessions', out);
+    return out;
+  },
+
+  _launchSession: function(env, sessionId) {
+    // Non-empty id → terminal will type `claude --resume <id>`.
+    // Empty id → just open a fresh terminal (user types `claude` if they want it).
+    if (sessionId) env.fs.write(RESUME_HANDOFF, sessionId);
+    else env.fs.write(RESUME_HANDOFF, '');
+    env.navigate('app.terminal@full()');
   },
 
   render(ctx, env) {
@@ -38,7 +148,8 @@ module.exports = {
 
     if (!compact && handleBack(env)) return;
 
-    var ly = layoutY(compact ? PAD : drawHeader(ctx, env, 'CLAUDE'));
+    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'CLAUDE');
+    var ly = layoutY(headerBaseY);
 
     if (compact) {
       ctx.setFont(FONT.section);
@@ -48,14 +159,14 @@ module.exports = {
       ly.gap();
     }
 
-    // Search field — typing filters cached sessions, Enter on empty query → new session
+    // Search field — typing filters, Enter on empty query starts fresh session
     var fieldH = compact ? 40 : 48;
     if (env.input.key === 'Backspace') {
       s.query = s.query.slice(0, -1);
       s.scroll = 0;
     } else if (env.input.key === 'Enter') {
       if (s.query.length === 0) {
-        env.navigate('app.terminal@full()');
+        this._launchSession(env, '');
         return;
       }
     } else if (env.input.text && env.input.text.length === 1) {
@@ -65,7 +176,7 @@ module.exports = {
 
     var fy = ly.reserve(fieldH);
     drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'search', {
-      focused: true, placeholder: 'Search or Enter for new session…'
+      focused: true, placeholder: 'Search or Enter for new session'
     });
     ly.gap(GAP);
 
@@ -73,42 +184,41 @@ module.exports = {
     var newBtnH = compact ? 44 : 56;
     var ny = ly.reserve(newBtnH);
     if (drawButton(ctx, env, '+ New session', PAD, ny, W - PAD * 2, newBtnH, 'new_session', { filled: true })) {
-      env.navigate('app.terminal@full()');
+      this._launchSession(env, '');
       return;
     }
     ly.gap(GAP * 2);
 
-    // Cached sessions
-    var cache = s.cache || [];
+    var sessions = this._sessions(env);
+    var err = env.scratch('sessionsError');
     var q = (s.query || '').toLowerCase();
-    var filtered = cache.filter(function(item) {
+    var filtered = sessions.filter(function(it) {
       if (!q) return true;
-      var t = ((item.title || '') + ' ' + (item.id || '')).toLowerCase();
-      return t.indexOf(q) >= 0;
+      return ((it.title || '') + ' ' + it.id).toLowerCase().indexOf(q) >= 0;
     });
 
-    if (s.cacheError) {
+    if (err) {
       ctx.setFont(FONT.small);
-      ctx.fillText(s.cacheError, PAD, ly.y);
+      ctx.fillText(err, PAD, ly.y);
       return;
     }
 
     if (filtered.length === 0) {
       ctx.setFont(FONT.small);
-      var msg = cache.length === 0
-        ? 'No cached sessions yet. Open Terminal and run `claude` to start one.'
+      var msg = sessions.length === 0
+        ? 'No sessions yet. Tap "+ New session" to start one.'
         : 'No matches for "' + s.query + '".';
-      var maxW = env.w - PAD * 2;
+      var maxW = W - PAD * 2;
       var words = msg.split(' ');
       var line = '';
       var yy = ly.y;
       var lineH = FONT.small + 4;
-      for (var i = 0; i < words.length; i++) {
-        var probe = line ? line + ' ' + words[i] : words[i];
+      for (var wi = 0; wi < words.length; wi++) {
+        var probe = line ? line + ' ' + words[wi] : words[wi];
         if (ctx.measureText(probe).width > maxW && line) {
           ctx.fillText(line, PAD, yy);
           yy += lineH;
-          line = words[i];
+          line = words[wi];
         } else {
           line = probe;
         }
@@ -117,7 +227,7 @@ module.exports = {
       return;
     }
 
-    // Recent sessions header
+    // RECENT header
     ctx.setFont(FONT.small);
     ctx.fillText('RECENT', PAD, ly.y);
     ly.gap(GAP + 4);
@@ -138,6 +248,10 @@ module.exports = {
     }
     var scroll = compact ? 0 : s.scroll;
 
+    var now = env.system && env.system.time
+      ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
+      : new Date();
+
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
       var it = filtered[vi + scroll];
@@ -149,28 +263,30 @@ module.exports = {
         ctx.setColor('#FFFFFF');
       }
 
-      // Title (truncated)
+      var dateStr = _formatDate(it.ts, now);
       ctx.setFont(compact ? FONT.small : FONT.body);
       var tm = ctx.measureText('Mg');
       var titleY = iy + Math.floor((rowH - tm.height) / 2);
-      var dateW = 92;
-      var title = truncateText(ctx, it.title || it.id || '(untitled)', W - PAD * 2 - dateW - GAP);
+
+      ctx.setFont(FONT.small);
+      var dateW = dateStr ? ctx.measureText(dateStr).width : 0;
+      var dateGap = dateStr ? GAP : 0;
+
+      ctx.setFont(compact ? FONT.small : FONT.body);
+      var title = truncateText(ctx, it.title, W - PAD * 2 - dateW - dateGap);
       ctx.fillText(title, PAD, titleY);
 
-      // Date (right-aligned)
-      if (it.date) {
+      if (dateStr) {
         ctx.setFont(FONT.small);
-        var dm = ctx.measureText(it.date);
-        ctx.fillText(it.date, W - PAD - dm.width, titleY + 2);
+        ctx.fillText(dateStr, W - PAD - dateW, titleY + 2);
       }
 
       if (isPressed) ctx.setColor('#000000');
       env.hitZone(0, iy, W, rowH, 'sess:' + it.id);
 
       if (env.input.hit === 'sess:' + it.id) {
-        // Future: pass session id to terminal so claude --resume can pick it up.
-        env.navigate('app.terminal@full()');
         ctx.unclip();
+        this._launchSession(env, it.id);
         return;
       }
     }
