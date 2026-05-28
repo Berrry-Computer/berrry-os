@@ -139,9 +139,10 @@ var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.body;
 
-// Resume hand-off: claude widget writes a session id here, we type `claude --resume <id>` on shell ready.
+// Session hand-off: claude widget writes either "<id>" (resume) or "NEW:<id>"
+// (start fresh with a minted id). On shell ready we type the matching command.
 var RESUME_HANDOFF = '.term-resume-id';
-var RESUME_SETTLE_MS = 250;  // wait for shell prompt before pasting
+var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
     var screen = env.termGetLines(tabId);
@@ -373,7 +374,7 @@ module.exports = {
             activeTab: 0,
             tabCount: 1,
             showInfo: false,
-            sessionTabs: {},  // sessionId -> tabIdx for live `claude --resume` sessions
+            sessionTabs: {},  // sessionId -> tabIdx for live claude sessions (new + resumed)
         });
         // On hot reload, terminals survive in C — detect them
         var anyAlive = false;
@@ -480,24 +481,31 @@ module.exports = {
             env.timer(100);
         }
 
-        // --- Claude resume hand-off ---
-        // If app.claude wrote a session id:
-        //   - if that session is already running in a live tab, just switch to it
-        //   - otherwise open a fresh tab and queue `claude --resume <id>` once the
-        //     shell prompt has settled.
-        var resumeRaw = env.fs.read(RESUME_HANDOFF);
-        var resumeId = resumeRaw != null ? resumeRaw.replace(/^\s+|\s+$/g, '') : '';
-        if (resumeId.length > 0) {
+        // --- Claude session hand-off ---
+        // app.claude wrote either "<id>" (resume) or "NEW:<id>" (start fresh).
+        // Either way the id is known up front, so we map it to a tab:
+        //   - if that session is already live, teleport to its tab;
+        //   - otherwise spawn a tab and queue the matching claude command once
+        //     the shell prompt has settled.
+        var handoffRaw = env.fs.read(RESUME_HANDOFF);
+        var handoff = handoffRaw != null ? handoffRaw.replace(/^\s+|\s+$/g, '') : '';
+        if (handoff.length > 0) {
             env.fs.write(RESUME_HANDOFF, '');  // consume immediately
             if (!s.sessionTabs) s.sessionTabs = {};
 
-            var existingTab = s.sessionTabs[resumeId];
+            var isNew = handoff.indexOf('NEW:') === 0;
+            var sessId = isNew ? handoff.substring(4) : handoff;
+            var claudeCmd = isNew
+                ? 'claude --session-id ' + sessId
+                : 'claude --resume ' + sessId;
+
+            var existingTab = s.sessionTabs[sessId];
             if (existingTab != null && env.termAlive(existingTab)) {
                 // Teleport — session already running in that tab
                 s.activeTab = existingTab;
                 tab = existingTab;
             } else {
-                if (existingTab != null) delete s.sessionTabs[resumeId];  // stale
+                if (existingTab != null) delete s.sessionTabs[sessId];  // stale
                 var slot = -1;
                 for (var ri = 0; ri < MAX_TABS; ri++) {
                     if (!env.termAlive(ri)) { slot = ri; break; }
@@ -509,8 +517,8 @@ module.exports = {
                 }
                 s.activeTab = slot;
                 tab = slot;
-                s.sessionTabs[resumeId] = slot;  // record now so re-taps teleport
-                s.pendingResumeCmd = 'claude --resume ' + resumeId;
+                s.sessionTabs[sessId] = slot;  // record now so re-taps teleport
+                s.pendingResumeCmd = claudeCmd;
                 s.pendingResumeTab = slot;
                 s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
                 env.timer(RESUME_SETTLE_MS);

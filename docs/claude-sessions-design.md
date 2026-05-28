@@ -33,6 +33,32 @@ the next iteration relax those constraints.
 └───────────────────────────────────────────────┘
 ```
 
+## Update — wrapper dropped, launcher owns every id
+
+The "tab/session inventory" problem below was originally going to need a `claude`
+wrapper script to discover each running session's id. It doesn't. The CLI takes
+`--session-id <uuid>`, so the launcher **mints** the id instead of discovering it:
+
+- **New session:** launcher generates a uuid and hands off `NEW:<uuid>`; the
+  terminal runs `claude --session-id <uuid>`. The resulting log is `<uuid>.jsonl`,
+  so the on-disk filename matches the id the launcher already knows.
+- **Resume:** hand off `<id>`; terminal runs `claude --resume <id>`.
+
+In both cases the launcher records `sessionTabs[id] → tab` at spawn time and
+teleports on re-tap; dead tabs are dropped lazily via `termAlive`. No wrapper,
+no `.term-sessions/` markers, no output scraping. (Verified: claude 2.1.152
+accepts `--session-id` and names the jsonl after it.)
+
+The one case this does **not** cover: a session a user starts by typing `claude`
+manually in a shell tab — the launcher never sees that id, so tapping the same
+session from home spawns a duplicate. Accepted as an edge case; the dropped
+wrapper was the only thing that would have caught it.
+
+The fs additions below (`readDirStat`/`readHead`/`readTail`/`stat`/`unlink`)
+landed and are now used by the session list (`readDirStat` for mtime sort,
+`readHead` for the title). `unlink` is no longer needed for marker cleanup but
+stays useful for deleting sessions.
+
 ## Known limitations & possible improvements (JS-only)
 
 ### Session list

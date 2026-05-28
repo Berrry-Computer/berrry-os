@@ -57,29 +57,34 @@ function _extractTitle(data) {
   return null;
 }
 
-function _extractLastTimestamp(data) {
-  // Regex scan over the full text — cheaper than re-parsing JSON.
-  var re = /"timestamp":"([^"]+)"/g;
-  var m, last = null;
-  while ((m = re.exec(data)) !== null) last = m[1];
-  return last;
-}
-
-function _formatDate(iso, now) {
-  if (!iso) return '';
-  var d = new Date(iso);
-  if (isNaN(d.getTime())) return '';
-  var diffMs = now.getTime() - d.getTime();
-  var diffMin = Math.floor(diffMs / 60000);
+function _formatAge(ms, nowMs) {
+  // ms = file mtime (epoch ms from fs.readDirStat).
+  if (!ms) return '';
+  var diffMin = Math.floor((nowMs - ms) / 60000);
   if (diffMin < 1) return 'now';
   if (diffMin < 60) return diffMin + 'm ago';
   var diffH = Math.floor(diffMin / 60);
   if (diffH < 24) return diffH + 'h ago';
   var diffD = Math.floor(diffH / 24);
   if (diffD < 7) return diffD + 'd ago';
+  var d = new Date(ms);
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate();
 }
+
+// RFC4122 v4 uuid (Math.random — fine for naming a session). Used to mint the
+// id for a NEW session so we (and the terminal) know it before claude starts.
+function _uuid() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    var r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
+
+// Title window: read only the head of each jsonl. Big enough to skip past the
+// meta preamble (injected CLAUDE.md / memory) and reach the first real user
+// message, but far cheaper than reading a multi-MB file whole.
+var TITLE_HEAD_BYTES = 65536;
 
 module.exports = {
   name: 'app.claude',
@@ -98,43 +103,41 @@ module.exports = {
     var cached = env.scratch('sessions');
     if (cached) return cached;
 
-    var files = env.fs.readDir(SESSIONS_DIR);
-    if (!files) {
+    // readDirStat gives us mtime per file in one pass — last activity and sort
+    // order without reading any file. Title still needs content, but only the
+    // head (see TITLE_HEAD_BYTES), not the whole multi-MB log.
+    var entries = env.fs.readDirStat(SESSIONS_DIR);
+    if (!entries) {
       env.scratch('sessions', []);
       env.scratch('sessionsError', 'Sessions dir not found');
       return [];
     }
 
     var out = [];
-    for (var i = 0; i < files.length; i++) {
-      var fn = files[i];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      var fn = e.name;
+      if (e.isDir) continue;
       if (fn.length < 7 || fn.substring(fn.length - 6) !== '.jsonl') continue;
-      var path = SESSIONS_DIR + '/' + fn;
-      var data = env.fs.readAbs(path);
-      if (!data) continue;
-      var id = fn.substring(0, fn.length - 6);
-      var title = _extractTitle(data);
-      var ts = _extractLastTimestamp(data);
+      var head = env.fs.readHead(SESSIONS_DIR + '/' + fn, TITLE_HEAD_BYTES);
       out.push({
-        id: id,
-        title: title || '(no prompt)',
-        ts: ts || '',
-        date: ''  // filled in render with relative-time formatting
+        id: fn.substring(0, fn.length - 6),
+        title: (head && _extractTitle(head)) || '(no prompt)',
+        mtime: e.mtime || 0
       });
     }
-    out.sort(function(a, b) {
-      if (a.ts === b.ts) return 0;
-      return a.ts < b.ts ? 1 : -1;  // desc
-    });
+    out.sort(function(a, b) { return b.mtime - a.mtime; });  // newest first
     env.scratch('sessions', out);
     return out;
   },
 
   _launchSession: function(env, sessionId) {
-    // Non-empty id → terminal will type `claude --resume <id>`.
-    // Empty id → just open a fresh terminal (user types `claude` if they want it).
-    if (sessionId) env.fs.write(RESUME_HANDOFF, sessionId);
-    else env.fs.write(RESUME_HANDOFF, '');
+    // Hand off to the terminal via .term-resume-id:
+    //   "<id>"     → resume that existing session (`claude --resume <id>`)
+    //   "NEW:<id>" → start a new session with a minted id (`claude --session-id <id>`)
+    // Minting the id here means both this list and the terminal know it up
+    // front, so no wrapper script is needed to discover it after the fact.
+    env.fs.write(RESUME_HANDOFF, sessionId ? sessionId : 'NEW:' + _uuid());
     env.navigate('app.terminal@full()');
   },
 
@@ -263,7 +266,7 @@ module.exports = {
         ctx.setColor('#FFFFFF');
       }
 
-      var dateStr = _formatDate(it.ts, now);
+      var dateStr = _formatAge(it.mtime, now.getTime());
       ctx.setFont(compact ? FONT.small : FONT.body);
       var tm = ctx.measureText('Mg');
       var titleY = iy + Math.floor((rowH - tm.height) / 2);
