@@ -382,7 +382,14 @@ function render(ctx, env) {
   var draw_x = (W - draw_w) / 2;
   var draw_y = view_y + (view_h - draw_h) / 2;
 
-  if (grabFrame(env) && _rotated) {
+  // grabFrame refreshes _rotated in place; it returns false on ticks where no
+  // NEW image is ready yet (2-buffer reader pulled at ~10Hz). We must NOT fall
+  // back to the status text on those ticks — render clears the screen every
+  // frame, so swapping to text whenever a frame is briefly unavailable makes
+  // the preview flicker between the image and "live". Keep the last good
+  // frame; only show status before the first frame arrives or when not live.
+  grabFrame(env);
+  if (_state === 'live' && _rotated) {
     ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
                  { dither: 'atkinson' });
   } else {
