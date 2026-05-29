@@ -336,13 +336,11 @@ These do not block camera and aren't worth fixing in this round.
   Convention only, not enforced.  We could add a 50 ms watchdog
   that logs slow calls.
 
-- No way to write to a Java ByteBuffer from JS yet.  Only reads.
-  When we need it (e.g. AudioTrack.write), add writeBuffer
-  mirroring readBuffer.
+- (resolved) writeBuffer mirrors readBuffer: JS Uint8Array →
+  Java byte[]/ByteBuffer.  Added for camera capture (NV21 → YuvImage).
 
-- No getArrayElement for object arrays still.  Adding it is trivial
-  (~30 lines) and should land alongside readBuffer to fix the
-  gallery widget's File[] walk.
+- (resolved) getArrayElement landed alongside readBuffer; the
+  gallery widget's File[] walk is unblocked.
 
 - exception propagation is still a generic string.  JS can't tell
   SecurityException from IllegalStateException.
