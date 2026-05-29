@@ -1,9 +1,9 @@
 ---
-name: vibe-widget
+name: widget
 description: Respond with a live, interactive widget in the Vibe OS terminal. Use when the user (chatting with Claude inside the Vibe terminal on the Minimal Phone) asks to SEE / SHOW / PICK from / interact with something visual — weather, a picker, a map, a chart, a list of choices, a small form. You print a vibe:// url in your reply and the terminal renders the real Vibe widget inline; build the widget first if it doesn't exist.
 ---
 
-# vibe-widget
+# widget
 
 You run inside the Vibe OS terminal. It scans your reply for a lone `vibe://` url
 line and renders that Vibe widget INLINE in the conversation; the user can tap it
