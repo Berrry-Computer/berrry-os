@@ -879,26 +879,85 @@ static JSValueRef js_env_fs_read(JSContextRef ctx, JSObjectRef function, JSObjec
     return val;
 }
 
+/* Resolve an fs path: absolute (leading /) is used as-is, relative is
+ * sandboxed under DATA_DIR. Same rule as readDir/stat/etc. */
+static void resolve_fs_path(const char* path_arg, char* out, size_t outsz) {
+    if (path_arg[0] == '/') snprintf(out, outsz, "%s", path_arg);
+    else snprintf(out, outsz, "%s%s", DATA_DIR, path_arg);
+}
+
+/* mkdir -p the parent directory of `path`. Best-effort; ignores EEXIST. */
+static void ensure_parent_dir(const char* path) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char* slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) return;
+    *slash = '\0';
+    /* Walk components, creating each. */
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') { *p = '\0'; mkdir(tmp, 0755); *p = '/'; }
+    }
+    mkdir(tmp, 0755);
+}
+
 static JSValueRef js_env_fs_write(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 2) return JSValueMakeBoolean(ctx, 0);
     char* path_arg = jsvalue_to_cstring(ctx, args[0]);
-    char* data = jsvalue_to_cstring(ctx, args[1]);
+    JSStringRef data_str = JSValueToStringCopy(ctx, args[1], NULL);
 
     char path[512];
-    snprintf(path, sizeof(path), "%s%s", DATA_DIR, path_arg);
+    resolve_fs_path(path_arg, path, sizeof(path));
     free(path_arg);
+    ensure_parent_dir(path);
 
-    ensure_dir(DATA_DIR);
-    FILE* f = fopen(path, "w");
-    if (f) {
-        fputs(data, f);
-        fclose(f);
-        free(data);
-        return JSValueMakeBoolean(ctx, 1);
+    int ok = 0;
+    if (data_str) {
+        size_t maxlen = JSStringGetMaximumUTF8CStringSize(data_str);
+        char* data = (char*)malloc(maxlen);
+        if (data) {
+            size_t n = JSStringGetUTF8CString(data_str, data, maxlen);
+            /* n includes the NUL terminator; write n-1 actual bytes via
+             * fwrite (not fputs) so any embedded NULs survive. */
+            FILE* f = fopen(path, "wb");
+            if (f) {
+                if (n > 0) fwrite(data, 1, n - 1, f);
+                fclose(f);
+                ok = 1;
+            }
+            free(data);
+        }
+        JSStringRelease(data_str);
     }
-    free(data);
-    return JSValueMakeBoolean(ctx, 0);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
+/* env.fs.writeBytes(path, uint8array) — binary-safe write. Absolute path
+ * used as-is, relative sandboxed under DATA_DIR. Returns bytes written, or
+ * -1 on error. */
+static JSValueRef js_env_fs_writeBytes(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNumber(ctx, -1);
+    if (!JSValueIsObject(ctx, args[1])) return JSValueMakeNumber(ctx, -1);
+    JSObjectRef ua = JSValueToObject(ctx, args[1], NULL);
+    JSTypedArrayType t = JSValueGetTypedArrayType(ctx, ua, NULL);
+    if (t != kJSTypedArrayTypeUint8Array && t != kJSTypedArrayTypeUint8ClampedArray)
+        return JSValueMakeNumber(ctx, -1);
+    uint8_t* bytes = (uint8_t*)JSObjectGetTypedArrayBytesPtr(ctx, ua, NULL);
+    size_t len = JSObjectGetTypedArrayLength(ctx, ua, NULL);
+    if (!bytes) return JSValueMakeNumber(ctx, -1);
+
+    char* path_arg = jsvalue_to_cstring(ctx, args[0]);
+    char path[512];
+    resolve_fs_path(path_arg, path, sizeof(path));
+    free(path_arg);
+    ensure_parent_dir(path);
+
+    FILE* f = fopen(path, "wb");
+    if (!f) return JSValueMakeNumber(ctx, -1);
+    size_t wrote = fwrite(bytes, 1, len, f);
+    fclose(f);
+    return JSValueMakeNumber(ctx, (double)wrote);
 }
 
 /* env.fs.readDir(path) — returns array of filenames (excluding . and ..) or null on error.
@@ -2581,6 +2640,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
     register_func(ctx, fs, "read", js_env_fs_read);
     register_func(ctx, fs, "write", js_env_fs_write);
+    register_func(ctx, fs, "writeBytes", js_env_fs_writeBytes);
     register_func(ctx, fs, "readDir", js_env_fs_readDir);
     register_func(ctx, fs, "readAbs", js_env_fs_readAbs);
     register_func(ctx, fs, "stat", js_env_fs_stat);

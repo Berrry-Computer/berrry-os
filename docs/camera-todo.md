@@ -22,6 +22,16 @@ In-app Camera2 preview rendered to e-ink via the JNI bridge primitives
   (`onError code=3` ~57 s later). Now Back calls `destroy(env)` before
   `env.back()`, and a `_started` guard + `ensureOpen()` at the top of render
   re-opens on re-navigation (slot survives nav, so init won't re-run).
+- **Real capture** (was #2). New native primitives: `env.jni.writeBuffer`
+  (JS Uint8Array → Java byte[]/ByteBuffer), `env.fs.writeBytes(path, u8)`
+  (binary-safe fwrite, absolute-path aware, mkdir -p parent), and
+  absolute-path + binary support in `env.fs.write`. `saveSnapshot` now builds
+  NV21 (Y + neutral 128 chroma) in JS, hands it to `android.graphics.YuvImage`,
+  `compressToJpeg`, reads the JPEG out via `readBuffer`, and `writeBytes` it to
+  `/sdcard/DCIM/Camera/IMG_<ts>.jpg`. Verified on-device: valid 720×720
+  grayscale JPEG (`ffd8ff` SOI), correct upright orientation, ~28 KB.
+  (Saves the preview-resolution frame; a full-res JPEG ImageReader is still
+  open as a future enhancement.)
 
 ## TODO
 
@@ -39,29 +49,17 @@ stays held (blocks other camera apps, drains battery).
   camera-specific path? Generic is more reusable (audio recorder, WPE, etc.
   have the same need).
 
-### 2. Real capture  (native primitive + JS)
+### 2. Full-res still capture  (enhancement — basic capture DONE, see Done)
 
-Current `saveSnapshot` is broken two ways and writes **nothing**:
-
-- `env.fs.write` ignores absolute paths — it always prepends `DATA_DIR`
-  (`jsc_bridge.c:889`), so `/sdcard/DCIM/x.pgm` → `…/vibe/data/sdcard/DCIM/x.pgm`,
-  whose parent doesn't exist → `fopen` fails → returns false (unchecked; logs
-  "saved" anyway).
-- Even with a valid path, the PGM body is built with `String.fromCharCode`
-  and written via `fputs`, which truncates at the first `0x00` luma byte and
-  UTF-8-mangles bytes > 127.
-- PGM wouldn't show in the gallery anyway (it scans jpg/png/bmp).
-
-Proper path:
+Preview-resolution JPEG capture works (NV21 → YuvImage → writeBytes → DCIM).
+The remaining enhancement is a proper full-sensor-resolution still:
 
 - Add a second `ImageReader` with `JPEG` format at full sensor resolution.
 - On capture, submit a still `CaptureRequest` to the JPEG surface.
-- `readBuffer` the JPEG bytes, write to `/sdcard/DCIM/Camera/IMG_<ts>.jpg`.
-- Needs a binary-safe file write from JS — new primitive
-  `env.fs.writeBytes(path, uint8array)` (or `env.jni.writeBuffer`), plus
-  absolute-path support in `env.fs.write`. Listed as "writeBuffer (future
-  work)" in `docs/jni-bridge-extensions.md`.
+- `readBuffer` the JPEG bytes, write via `env.fs.writeBytes` (already exists).
 - Consider `waitForFocus`: delay the still until AF locks.
+- Capture preserves real chroma at full res (current preview path is
+  grayscale-only since we only read the Y plane).
 
 ### 3. AF/AE-gated frame push  (JS)
 
@@ -106,9 +104,10 @@ Camera id is hardcoded `"0"` (back lens). Add a flip control:
 ## Priority
 
 ```
-1. capture (#2)          most-requested, needs native writeBytes
-2. pause teardown (#1)   correctness/battery, native main.c hook
-3. AF/AE push (#3)       the e-ink payoff, JS-only once CaptureCallback wired
+DONE. basic capture (#2)   preview-res grayscale JPEG → DCIM, verified
+1. pause teardown (#1)   correctness/battery, native main.c hook
+2. AF/AE push (#3)       the e-ink payoff, JS-only once CaptureCallback wired
+3. full-res still (#2)   enhancement: JPEG ImageReader + AF wait
 4. front lens (#4)       nice-to-have
 5. polish (#5)
 ```

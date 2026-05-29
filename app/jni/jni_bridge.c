@@ -1714,6 +1714,73 @@ static JSValueRef js_jni_readBuffer(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeNumber(ctx, (double)copied);
 }
 
+/* ---- env.jni.writeBuffer(handle, uint8array) → bytes written ----
+ * Mirror of readBuffer: copies JS bytes INTO a Java byte[] or ByteBuffer.
+ * Needed to hand a JS-built buffer (e.g. NV21 frame) to a Java API. */
+static JSValueRef js_jni_writeBuffer(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 2) return JSValueMakeNumber(ctx, 0);
+    int h = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (!JSValueIsObject(ctx, args[1])) return JSValueMakeNumber(ctx, 0);
+    JSObjectRef ua = JSValueToObject(ctx, args[1], NULL);
+    JSTypedArrayType t = JSValueGetTypedArrayType(ctx, ua, NULL);
+    if (t != kJSTypedArrayTypeUint8Array && t != kJSTypedArrayTypeUint8ClampedArray)
+        return JSValueMakeNumber(ctx, 0);
+    uint8_t* src = (uint8_t*)JSObjectGetTypedArrayBytesPtr(ctx, ua, NULL);
+    size_t slen = JSObjectGetTypedArrayLength(ctx, ua, NULL);
+    if (!src || slen == 0) return JSValueMakeNumber(ctx, 0);
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) return JSValueMakeNumber(ctx, 0);
+    jobject obj = handle_get(h);
+    size_t wrote = 0;
+    if (!obj) { jni_bridge_release_env(att); return JSValueMakeNumber(ctx, 0); }
+
+    jclass byteArrC = (*env)->FindClass(env, "[B");
+    if (byteArrC && (*env)->IsInstanceOf(env, obj, byteArrC)) {
+        jbyteArray ba = (jbyteArray)obj;
+        jsize blen = (*env)->GetArrayLength(env, ba);
+        jsize n = (jsize)((size_t)blen < slen ? (size_t)blen : slen);
+        (*env)->SetByteArrayRegion(env, ba, 0, n, (const jbyte*)src);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        else wrote = (size_t)n;
+    } else {
+        void* addr = (*env)->GetDirectBufferAddress(env, obj);
+        jclass bbC = (*env)->GetObjectClass(env, obj);
+        jmethodID remM = (*env)->GetMethodID(env, bbC, "remaining", "()I");
+        jmethodID posM = (*env)->GetMethodID(env, bbC, "position",  "()I");
+        jint remaining = remM ? (*env)->CallIntMethod(env, obj, remM) : 0;
+        jint position  = posM ? (*env)->CallIntMethod(env, obj, posM) : 0;
+        if (remaining < 0) remaining = 0;
+        if (addr) {
+            size_t n = (size_t)remaining < slen ? (size_t)remaining : slen;
+            memcpy((uint8_t*)addr + position, src, n);
+            wrote = n;
+        } else {
+            jmethodID arrM = (*env)->GetMethodID(env, bbC, "array", "()[B");
+            jmethodID aoM  = (*env)->GetMethodID(env, bbC, "arrayOffset", "()I");
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (arrM) {
+                jbyteArray ba = (jbyteArray)(*env)->CallObjectMethod(env, obj, arrM);
+                jint ao = aoM ? (*env)->CallIntMethod(env, obj, aoM) : 0;
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                if (ba) {
+                    size_t n = (size_t)remaining < slen ? (size_t)remaining : slen;
+                    (*env)->SetByteArrayRegion(env, ba, ao + position, (jsize)n,
+                                                (const jbyte*)src);
+                    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                    else wrote = n;
+                    (*env)->DeleteLocalRef(env, ba);
+                }
+            }
+        }
+        (*env)->DeleteLocalRef(env, bbC);
+    }
+    if (byteArrC) (*env)->DeleteLocalRef(env, byteArrC);
+    jni_bridge_release_env(att);
+    return JSValueMakeNumber(ctx, (double)wrote);
+}
+
 /* ---- env.jni.getArrayElement(arrayHandle, index, callback) ---- */
 
 static void* get_element_worker(void* arg) {
@@ -2426,6 +2493,7 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "callSync", js_jni_callSync);
     reg_func(ctx, jni, "callStaticSync", js_jni_callStaticSync);
     reg_func(ctx, jni, "readBuffer", js_jni_readBuffer);
+    reg_func(ctx, jni, "writeBuffer", js_jni_writeBuffer);
     reg_func(ctx, jni, "createProxy", js_jni_createProxy);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));

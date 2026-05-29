@@ -8,9 +8,9 @@
 //   render() — pull latest YUV_420_888 frame, copy Y plane, blit as luma.
 //   destroy() — tear down session/device/reader/handler in reverse.
 //
-// Limitations: preview only. The capture button writes a PGM snapshot of
-// the current Y plane to /sdcard/DCIM/; for real JPEGs use a separate
-// ImageReader with JPEG format and ACTION_STILL_IMAGE_CAMERA fallback.
+// Capture: the current grayscale frame is JPEG-encoded via YuvImage and
+// written to /sdcard/DCIM/Camera/. (Full-res still capture via a JPEG
+// ImageReader is future work; this saves the preview-resolution frame.)
 
 var Android = require('_android');
 
@@ -315,18 +315,72 @@ function grabFrame(env) {
   return true;
 }
 
+// Save the current frame as a real grayscale JPEG to /sdcard/DCIM/Camera/.
+// We have the rotated Y plane (_rotated); build an NV21 buffer with neutral
+// (128) chroma, hand it to android.graphics.YuvImage.compressToJpeg, then
+// readBuffer the JPEG bytes back and fs.writeBytes them out. Exercises the
+// writeBuffer (JS→Java) + readBuffer (Java→JS) + fs.writeBytes primitives.
 function saveSnapshot(env) {
-  // Write current rotated Y plane as a PGM (portable graymap). Filename
-  // includes the timestamp so DCIM scanners see it as a fresh image.
-  if (!_rotated) return;
-  var name = 'vibe-' + Date.now() + '.pgm';
-  var path = '/sdcard/DCIM/' + name;
-  var chunk = [];
-  var n = _rotW * _rotH;
-  for (var i = 0; i < n; i++) chunk.push(String.fromCharCode(_rotated[i]));
-  var body = 'P5\n' + _rotW + ' ' + _rotH + '\n255\n' + chunk.join('');
-  env.fs.write(path, body);
-  setStatus(env, 'saved ' + name);
+  if (!_rotated || !_rotW || !_rotH) return;
+  var w = _rotW & ~1, h = _rotH & ~1;   // YuvImage needs even dimensions
+  var ySize = w * h;
+  var nv21Len = ySize + (ySize >> 1);
+  var nv21 = new Uint8Array(nv21Len);
+  for (var y = 0; y < h; y++) {
+    nv21.set(_rotated.subarray(y * _rotW, y * _rotW + w), y * w);
+  }
+  nv21.fill(128, ySize);                 // neutral chroma → grayscale
+
+  setStatus(env, 'capturing…');
+  env.jni.newArray('byte', nv21Len, function(err, byteArr) {
+    if (err || byteArr < 0) { setStatus(env, 'capture: alloc failed'); return; }
+    env.jni.writeBuffer(byteArr, nv21);
+
+    env.jni.findClass('android/graphics/YuvImage', function(e1, yiCls) {
+      if (e1 || yiCls < 0) { env.jni.release(byteArr); setStatus(env, 'capture: YuvImage'); return; }
+      // YuvImage(byte[] yuv, int format=NV21(17), int w, int h, int[] strides=null)
+      env.jni.newObject(yiCls, '([BIII[I)V', [byteArr, 17, w, h, null], function(e2, yuv) {
+        env.jni.release(yiCls);
+        env.jni.release(byteArr);
+        if (e2 || yuv < 0) { setStatus(env, 'capture: YuvImage ctor'); return; }
+
+        env.jni.findClass('java/io/ByteArrayOutputStream', function(e3, baosCls) {
+          if (e3 || baosCls < 0) { env.jni.release(yuv); setStatus(env, 'capture: baos'); return; }
+          env.jni.newObject(baosCls, '()V', [], function(e4, baos) {
+            env.jni.release(baosCls);
+            if (e4 || baos < 0) { env.jni.release(yuv); setStatus(env, 'capture: baos ctor'); return; }
+            env.jni.findClass('android/graphics/Rect', function(e5, rectCls) {
+              if (e5 || rectCls < 0) { env.jni.release(yuv); env.jni.release(baos); setStatus(env, 'capture: rect'); return; }
+              env.jni.newObject(rectCls, '(IIII)V', [0, 0, w, h], function(e6, rect) {
+                env.jni.release(rectCls);
+                if (e6 || rect < 0) { env.jni.release(yuv); env.jni.release(baos); setStatus(env, 'capture: rect ctor'); return; }
+                env.jni.call(yuv, 'compressToJpeg',
+                  '(Landroid/graphics/Rect;ILjava/io/OutputStream;)Z',
+                  [rect, 90, baos], function(e7, ok) {
+                    env.jni.release(rect);
+                    env.jni.release(yuv);
+                    if (e7 || !ok) { env.jni.release(baos); setStatus(env, 'capture: compress'); return; }
+                    env.jni.call(baos, 'toByteArray', '()[B', [], function(e8, jbytes) {
+                      env.jni.release(baos);
+                      if (e8 || jbytes < 0) { setStatus(env, 'capture: toByteArray'); return; }
+                      var len = env.jni.getArrayLength(jbytes);
+                      if (len <= 0) { env.jni.release(jbytes); setStatus(env, 'capture: empty jpeg'); return; }
+                      var jpeg = new Uint8Array(len);
+                      env.jni.readBuffer(jbytes, jpeg);
+                      env.jni.release(jbytes);
+                      var name = 'IMG_' + Date.now() + '.jpg';
+                      var wrote = env.fs.writeBytes('/sdcard/DCIM/Camera/' + name, jpeg);
+                      setStatus(env, wrote > 0 ? 'saved ' + name + ' (' + wrote + 'b)'
+                                               : 'capture: write failed');
+                    });
+                  });
+              });
+            });
+          });
+        });
+      });
+    });
+  });
 }
 
 // ---- widget surface ---------------------------------------------------------
