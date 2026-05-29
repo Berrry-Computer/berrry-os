@@ -315,23 +315,91 @@ function grabFrame(env) {
   return true;
 }
 
-// Save the current frame as a real grayscale JPEG to /sdcard/DCIM/Camera/.
-// We have the rotated Y plane (_rotated); build an NV21 buffer with neutral
-// (128) chroma, hand it to android.graphics.YuvImage.compressToJpeg, then
-// readBuffer the JPEG bytes back and fs.writeBytes them out. Exercises the
-// writeBuffer (JS→Java) + readBuffer (Java→JS) + fs.writeBytes primitives.
+// Save a color JPEG of the current scene to /sdcard/DCIM/Camera/.
+// Acquires a fresh YUV_420_888 image, reads all three planes (Y + U + V),
+// de-strides + rotates each 90° CW into portrait orientation, packs into an
+// NV21 byte[] (Y followed by interleaved VU at half resolution), and hands
+// it to android.graphics.YuvImage.compressToJpeg.
 function saveSnapshot(env) {
-  if (!_rotated || !_rotW || !_rotH) return;
-  var w = _rotW & ~1, h = _rotH & ~1;   // YuvImage needs even dimensions
-  var ySize = w * h;
-  var nv21Len = ySize + (ySize >> 1);
-  var nv21 = new Uint8Array(nv21Len);
-  for (var y = 0; y < h; y++) {
-    nv21.set(_rotated.subarray(y * _rotW, y * _rotW + w), y * w);
-  }
-  nv21.fill(128, ySize);                 // neutral chroma → grayscale
-
+  if (_state !== 'live' || !_reader) return;
   setStatus(env, 'capturing…');
+
+  var img = env.jni.callSync(_reader, 'acquireLatestImage',
+                             '()Landroid/media/Image;', []);
+  if (!img || img < 0) { setStatus(env, 'capture: no image'); return; }
+
+  var planes = env.jni.callSync(img, 'getPlanes',
+                                '()[Landroid/media/Image$Plane;', []);
+  var camW = env.jni.callSync(img, 'getWidth',  '()I', []);
+  var camH = env.jni.callSync(img, 'getHeight', '()I', []);
+  var chW = camW >> 1, chH = camH >> 1;
+
+  var Yp = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
+           '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 0]);
+  var Up = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
+           '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 1]);
+  var Vp = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
+           '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 2]);
+
+  var yRS = env.jni.callSync(Yp, 'getRowStride',   '()I', []);
+  var uRS = env.jni.callSync(Up, 'getRowStride',   '()I', []);
+  var vRS = env.jni.callSync(Vp, 'getRowStride',   '()I', []);
+  var uPS = env.jni.callSync(Up, 'getPixelStride', '()I', []);
+  var vPS = env.jni.callSync(Vp, 'getPixelStride', '()I', []);
+
+  var Yb = env.jni.callSync(Yp, 'getBuffer', '()Ljava/nio/ByteBuffer;', []);
+  var Ub = env.jni.callSync(Up, 'getBuffer', '()Ljava/nio/ByteBuffer;', []);
+  var Vb = env.jni.callSync(Vp, 'getBuffer', '()Ljava/nio/ByteBuffer;', []);
+
+  // Over-alloc by pixelStride so the last row's tail byte (semi-planar
+  // chroma) is in bounds.
+  var yBuf = new Uint8Array(yRS * camH);
+  var uBuf = new Uint8Array(uRS * chH + uPS);
+  var vBuf = new Uint8Array(vRS * chH + vPS);
+  env.jni.readBuffer(Yb, yBuf);
+  env.jni.readBuffer(Ub, uBuf);
+  env.jni.readBuffer(Vb, vBuf);
+
+  env.jni.release(Yb); env.jni.release(Ub); env.jni.release(Vb);
+  env.jni.release(Yp); env.jni.release(Up); env.jni.release(Vp);
+  env.jni.release(planes);
+  env.jni.callSync(img, 'close', '()V', []);
+  env.jni.release(img);
+
+  // Portrait dims after 90° CW rotation, rounded down to even for YuvImage.
+  var w = camH & ~1, h = camW & ~1;
+  var outChW = w >> 1, outChH = h >> 1;
+  var ySize = w * h;
+  var nv21Len = ySize + 2 * outChW * outChH;
+  var nv21 = new Uint8Array(nv21Len);
+
+  // Y: rotated(rx, ry) ← src(sx, sy) where sx = ry, sy = camH - 1 - rx.
+  // Matches grabFrame's rotation so the saved file matches the preview.
+  for (var ry = 0; ry < h; ry++) {
+    var sx = ry;
+    var rowBase = ry * w;
+    for (var rx = 0; rx < w; rx++) {
+      var sy = camH - 1 - rx;
+      nv21[rowBase + rx] = yBuf[sy * yRS + sx];
+    }
+  }
+
+  // Chroma at half-res, same rotation, interleaved as VU per NV21.
+  // Output chroma row width in bytes = outChW * 2 = w.
+  var cBase = ySize;
+  for (var cry = 0; cry < outChH; cry++) {
+    var csx = cry;
+    if (csx >= chW) continue;
+    var crowBase = cBase + cry * w;
+    for (var crx = 0; crx < outChW; crx++) {
+      var csy = chH - 1 - crx;
+      if (csy < 0) continue;
+      var off = crowBase + crx * 2;
+      nv21[off]     = vBuf[csy * vRS + csx * vPS];   // V first in NV21
+      nv21[off + 1] = uBuf[csy * uRS + csx * uPS];
+    }
+  }
+
   env.jni.newArray('byte', nv21Len, function(err, byteArr) {
     if (err || byteArr < 0) { setStatus(env, 'capture: alloc failed'); return; }
     env.jni.writeBuffer(byteArr, nv21);
