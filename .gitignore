@@ -8,7 +8,8 @@ local.properties
 third_party/
 !third_party/wpe/BUILD.md
 app/jni/wpe-ref/wpe-source/
-.claude/
+.claude/*
+!.claude/skills/
 gradle/
 gradlew
 gradlew.bat

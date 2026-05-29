@@ -1,0 +1,45 @@
+// Demo widget for the widget-in-Claude loop.
+// The terminal renders this inline when Claude prints a line like:
+//   vibe://app.citypick@full?_rows=10
+// On tap, the chosen city is written into the PTY that Claude is reading
+// (env.params._replyTab), so Claude receives it as the next user turn —
+// proving the widget -> Claude reply stream.
+var CITIES = ['Paris', 'Tokyo', 'New York', 'London'];
+
+function replyToClaude(env, text) {
+  var tab = env.params && env.params._replyTab;
+  if (tab == null) return false;
+  env.termWrite(text + '\r', tab);  // \r submits the line to Claude
+  return true;
+}
+
+module.exports = {
+  name: 'app.citypick',
+  params: {},
+
+  render: function (ctx, env) {
+    var W = env.w, H = env.h;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    var pad = GAP;
+    ctx.setFont(FONT.small);
+    ctx.fillText('Pick a city:', pad, pad);
+
+    var top = pad + FONT.small + GAP;
+    var cols = 2;
+    var rows = Math.ceil(CITIES.length / cols);
+    var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
+    var bh = Math.max(48, Math.floor((H - top - pad - GAP * (rows - 1)) / rows));
+
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < CITIES.length; i++) {
+      var c = i % cols, r = Math.floor(i / cols);
+      var bx = pad + c * (bw + GAP);
+      var by = top + r * (bh + GAP);
+      if (drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i)) {
+        replyToClaude(env, CITIES[i]);
+      }
+    }
+  }
+};

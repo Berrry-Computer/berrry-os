@@ -2,6 +2,7 @@
 // SYM key = modifier for terminal shortcuts
 
 var android = require('./_android.js');
+var inlineW = require('./_inline_widgets.js');
 
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, L: 40,
@@ -98,6 +99,19 @@ function findUrls(screen) {
         urls.push(match[0]);
     }
     return urls;
+}
+
+// Inline widgets (widget-in-Claude): scan the screen for a lone
+//   vibe://<spec>?<params>&_rows=N  line and render the real widget inline.
+// Detection + render live in _inline_widgets.js so the testbed harness can
+// exercise the same code with a synthetic screen.
+function drawInlineWidgets(ctx, env, x, y, w, h, tab) {
+    var screen = env.termGetLines(tab);
+    if (!screen) return;
+    ctx.setFont(TERM_FONT, 'mono');
+    var m = ctx.measureText('M');
+    var cellH = m.height + 4;
+    inlineW.renderInlineWidgets(ctx, env, screen.lines, { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab });
 }
 
 function openUrl(env, url) {
@@ -641,6 +655,7 @@ module.exports = {
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
+            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);

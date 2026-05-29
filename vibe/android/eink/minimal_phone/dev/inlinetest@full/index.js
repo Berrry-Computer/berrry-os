@@ -1,0 +1,58 @@
+// Testbed harness for the widget-in-Claude inline render.
+// Drives the REAL _inline_widgets.js (the same code the terminal uses) with a
+// synthetic terminal screen, so the testbed can verify parse + inline env.render
+// without a live PTY. Render via:
+//   echo '{"spec":"app.inlinetest@full()","output":"/sdcard/berry-os/vibe/inlinetest.png"}' \
+//     > /sdcard/berry-os/vibe/testbed.json
+var inlineW = require('./_inline_widgets.js');
+
+// A fake terminal screen: prose + a lone widget url + reserved blank rows.
+var FAKE_LINES = [
+  '$ weather paris',
+  'Here is a city picker:',
+  'vibe://app.citypick@full?_rows=8',
+  '', '', '', '', '', '', '',
+  '$ '
+];
+
+module.exports = {
+  name: 'app.inlinetest',
+  params: {},
+
+  render: function (ctx, env) {
+    var W = env.w, H = env.h;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    ctx.setFont(FONT.title);
+    var y = PAD;
+    centerText(ctx, 'INLINE WIDGET TESTBED', y, W);
+    y += FONT.title + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
+
+    // Mono cell metrics, mirroring the terminal's drawTermLines.
+    ctx.setFont(FONT.small, 'mono');
+    var m = ctx.measureText('M');
+    var cellH = m.height + 4;
+    var x = GAP;
+    var w = W - GAP * 2;
+    var h = H - y - PAD;
+
+    // Draw the fake screen text (the inline render then overdraws the url+blanks).
+    for (var r = 0; r < FAKE_LINES.length; r++) {
+      var ly = y + r * cellH;
+      if (ly + cellH > y + h) break;
+      ctx.fillText(FAKE_LINES[r], x, ly);
+    }
+
+    // Real detection + inline render (tab:0 — no live PTY, reply is a no-op here).
+    var n = inlineW.renderInlineWidgets(ctx, env, FAKE_LINES, {
+      x: x, y: y, w: w, h: h, cellH: cellH, tab: 0
+    });
+
+    // Status line at the bottom.
+    ctx.setFont(FONT.small);
+    ctx.fillText('widgets rendered: ' + n, PAD, H - PAD);
+  }
+};
