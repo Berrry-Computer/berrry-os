@@ -162,9 +162,10 @@ module.exports = {
       ly.gap();
     }
 
-    // Search field — typing filters; Enter kicks off a new session, using the
-    // query as the initial prompt (empty query = no prompt, plain shell start).
-    var fieldH = compact ? 40 : 48;
+    // Prompt field + new-session button share one row. Typing filters the
+    // list; Enter (or tapping + New) kicks off a session, using the query as
+    // the initial prompt (empty query = plain shell start). The field
+    // auto-expands as a long prompt wraps; the button stays anchored top-right.
     if (env.input.key === 'Backspace') {
       s.query = s.query.slice(0, -1);
       s.scroll = 0;
@@ -179,16 +180,17 @@ module.exports = {
       s.scroll = 0;
     }
 
-    var fy = ly.reserve(fieldH);
-    drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'search', {
-      focused: true, placeholder: 'Type prompt + Enter, or search sessions'
-    });
-    ly.gap(GAP);
+    ctx.setFont(FONT.body);
+    var maxLines = compact ? 3 : 5;
+    var btnW = compact ? 70 : 88;
+    var fieldX = PAD, fieldW = W - PAD * 2 - btnW - GAP;
+    var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
+      placeholder: 'Type prompt + Enter, or search' };
+    var rowH = Math.max(48, textFieldHeight(ctx, s.query, fieldW, fieldOpts));
 
-    // New-session button — also uses the search field as the initial prompt.
-    var newBtnH = compact ? 44 : 56;
-    var ny = ly.reserve(newBtnH);
-    if (drawButton(ctx, env, '+ New session', PAD, ny, W - PAD * 2, newBtnH, 'new_session', { filled: true })) {
+    var ry = ly.reserve(rowH);
+    drawTextField(ctx, env, s.query, fieldX, ry, fieldW, rowH, 'search', fieldOpts);
+    if (drawButton(ctx, env, '+ New', fieldX + fieldW + GAP, ry, btnW, 48, 'new_session', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
