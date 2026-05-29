@@ -45,14 +45,16 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'STOPWATCH');
-    y += GAP * 3;
+    y += H < 360 ? GAP : GAP * 3;
 
-    // Time display
+    // Time display — scale to available height so the same widget fits
+    // both full-screen and a small inline/embedded card.
+    var timeFont = H < 220 ? FONT.heading : (H < 360 ? FONT.hero : FONT.jumbo);
     var timeStr = formatHMS(displayElapsed);
-    ctx.setFont(FONT.jumbo);
+    ctx.setFont(timeFont);
     centerText(ctx, timeStr, y, W);
     var tm = ctx.measureText(timeStr);
-    y += tm.height + GAP * 3;
+    y += tm.height + (H < 360 ? GAP : GAP * 3);
 
     // Buttons
     var btnH = 50;
@@ -69,8 +71,8 @@ module.exports = {
     drawButton(ctx, env, rightLabel, PAD * 2 + btnW, y, btnW, btnH, 'startstop', { filled: !s.running });
     y += btnH + GAP * 2;
 
-    // Laps
-    if (s.laps.length > 0) {
+    // Laps (only when there's vertical room left to show them)
+    if (s.laps.length > 0 && H - y > 60) {
       ctx.setColor('#000000');
       ctx.fillRect(PAD, y, W - PAD * 2, RULE);
       y += RULE + GAP * 2;
