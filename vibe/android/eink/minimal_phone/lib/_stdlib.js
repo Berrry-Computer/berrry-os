@@ -252,6 +252,46 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   return tapped(env, x, y, w, h);
 }
 
+// Word-wrap `text` to fit within maxW px at the current font. Honors explicit
+// newlines and char-splits any single word too long to fit. Returns lines[].
+function wrapText(ctx, text, maxW) {
+  var out = [];
+  var paras = String(text == null ? '' : text).split('\n');
+  for (var p = 0; p < paras.length; p++) {
+    var words = paras[p].split(' ');
+    var line = '';
+    for (var i = 0; i < words.length; i++) {
+      var word = words[i];
+      while (ctx.measureText(word).width > maxW && word.length > 1) {
+        if (line) { out.push(line); line = ''; }
+        var fit = '', c = 0;
+        for (; c < word.length; c++) {
+          if (ctx.measureText(fit + word[c]).width > maxW && fit) break;
+          fit += word[c];
+        }
+        out.push(fit);
+        word = word.slice(c);
+      }
+      var probe = line ? line + ' ' + word : word;
+      if (line && ctx.measureText(probe).width > maxW) { out.push(line); line = word; }
+      else line = probe;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// Height an auto-expanding (multiline) text field needs for `text` at width w.
+// Single-line fields stay at the base 48px. Caps growth at opts.maxLines.
+function textFieldHeight(ctx, text, w, opts) {
+  if (!(opts && opts.multiline)) return 48;
+  var lineH = FONT.body + 8;
+  var maxLines = opts.maxLines || 6;
+  var lines = text ? wrapText(ctx, text, w - GAP * 2) : [];
+  var n = Math.min(maxLines, Math.max(1, lines.length));
+  return Math.max(48, n * lineH + 22);
+}
+
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var focused = opts && opts.focused;
   var isPressed = pressing(env, x, y, w, h);
@@ -265,6 +305,36 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
 
   var display = text || '';
   var placeholder = opts && opts.placeholder;
+
+  // Auto-expanding multiline path: wrap text and stack lines from the top.
+  if (opts && opts.multiline) {
+    var mLineH = FONT.body + 8;
+    var mMax = opts.maxLines || 6;
+    var mH = ctx.measureText('M').height;
+    var topPad = 11;
+    var lines = display ? wrapText(ctx, display, w - GAP * 2) : [];
+    if (lines.length > mMax) lines = lines.slice(lines.length - mMax);
+    if (!display && placeholder && !focused) {
+      ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
+    } else {
+      for (var li = 0; li < lines.length; li++) {
+        ctx.fillText(lines[li], x + GAP, y + topPad + li * mLineH);
+      }
+    }
+    if (focused && !isPressed) {
+      if (Math.floor(Date.now() / 500) % 2 === 0) {
+        var last = lines.length ? lines[lines.length - 1] : '';
+        var cx = x + GAP + ctx.measureText(last).width + 1;
+        var cy = y + topPad + (lines.length ? lines.length - 1 : 0) * mLineH;
+        ctx.fillRect(cx, cy, 2, mH);
+      }
+      env.timer(500 - (Date.now() % 500) + 10);
+    }
+    if (isPressed) ctx.setColor('#000000');
+    if (id) env.hitZone(x, y, w, h, id);
+    return tapped(env, x, y, w, h);
+  }
+
   var tm = ctx.measureText(display || placeholder || 'M');
   var textY = y + Math.floor((h - tm.height) / 2);
 
