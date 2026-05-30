@@ -16,6 +16,73 @@ if (typeof globalThis.Bun !== 'undefined') {
   module.exports = globalThis.Bun;
 } else (function installBunShim() {
 
+// --- Android storage namespace patch ---
+// The app process sees /storage/emulated/0 (its bind-mounted external storage)
+// but not the parent /storage/emulated — that dir isn't in the per-app mount
+// namespace, so lstat on it returns ENOENT. Node's CJS loader walks parent
+// dirs from cwd (typically /storage/emulated/0/berry-os) looking for
+// node_modules; on Node >=25 the ENOENT from lstat('/storage/emulated')
+// propagates out of module resolution instead of being swallowed, crashing
+// claude before it can start.
+//
+// Patch fs.{l,}stat{,Sync} so ENOENT on the unreachable /storage ancestors
+// returns a synthetic directory Stats. The loader then probes
+// /storage/emulated/node_modules (still ENOENT, but a leaf-level miss the
+// loader does catch) and continues walking up to /.
+const ANDROID_GHOST_DIRS = new Set(['/storage/emulated', '/storage']);
+function syntheticDirStats() {
+  const now = new Date(0);
+  return {
+    dev: 0, ino: 0, mode: 0o040555, nlink: 1, uid: 0, gid: 0,
+    rdev: 0, size: 0, blksize: 4096, blocks: 0,
+    atimeMs: 0, mtimeMs: 0, ctimeMs: 0, birthtimeMs: 0,
+    atime: now, mtime: now, ctime: now, birthtime: now,
+    isFile: () => false, isDirectory: () => true, isBlockDevice: () => false,
+    isCharacterDevice: () => false, isSymbolicLink: () => false,
+    isFIFO: () => false, isSocket: () => false,
+  };
+}
+function wrapStatSync(orig) {
+  return function (p, ...rest) {
+    try { return orig.call(this, p, ...rest); }
+    catch (e) {
+      if (e && e.code === 'ENOENT' && typeof p === 'string' && ANDROID_GHOST_DIRS.has(p)) {
+        return syntheticDirStats();
+      }
+      throw e;
+    }
+  };
+}
+function wrapStatAsync(orig) {
+  return function (p, ...rest) {
+    const cb = typeof rest[rest.length - 1] === 'function' ? rest.pop() : null;
+    const handle = (err, res) => {
+      if (err && err.code === 'ENOENT' && typeof p === 'string' && ANDROID_GHOST_DIRS.has(p)) {
+        return cb ? cb(null, syntheticDirStats()) : syntheticDirStats();
+      }
+      if (cb) return cb(err, res);
+      if (err) throw err;
+      return res;
+    };
+    if (cb) return orig.call(this, p, ...rest, handle);
+    return orig.call(this, p, ...rest).then(
+      (res) => res,
+      (err) => {
+        if (err && err.code === 'ENOENT' && typeof p === 'string' && ANDROID_GHOST_DIRS.has(p)) {
+          return syntheticDirStats();
+        }
+        throw err;
+      },
+    );
+  };
+}
+fs_module.lstatSync = wrapStatSync(fs_module.lstatSync);
+fs_module.statSync = wrapStatSync(fs_module.statSync);
+fs_module.lstat = wrapStatAsync(fs_module.lstat);
+fs_module.stat = wrapStatAsync(fs_module.stat);
+fsp.lstat = wrapStatAsync(fsp.lstat.bind(fsp));
+fsp.stat = wrapStatAsync(fsp.stat.bind(fsp));
+
 // --- Virtual module registry: claude's cli.js was bundled by bun and
 // require()s a few npm packages that don't have node-builtin equivalents.
 // We provide tiny stubs so the require() succeeds; full functionality only
