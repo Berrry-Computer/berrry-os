@@ -2888,6 +2888,9 @@ void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
 void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
     int idx = find_widget(bridge, widget_id);
     if (idx < 0) return;
+    /* Top-of-nav-stack render: this widget owns the screen, so clear any
+       lingering embedded flag set by a previous parent render(). */
+    bridge->widgets[idx].embedded = 0;
     /* Auto-init if widget has init() but hasn't been inited yet */
     if (!bridge->widgets[idx].inited) {
         WidgetData* wd = &bridge->widgets[idx];
