@@ -1,33 +1,54 @@
 module.exports = function(ctx, env) {
-    var w = env.w, h = env.h;
-    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 25));
-    // Center hub
-    var ri = Math.floor(s * 0.11);
-    ctx.setColor('#000000');
-    ctx.fillCircle(cx, cy, ri);
-    ctx.setColor('#FFFFFF');
-    ctx.fillCircle(cx, cy, Math.max(1, ri - t));
-    ctx.setColor('#000000');
-    // Gear teeth
-    var teeth = 6;
-    var inner = Math.floor(s * 0.20);
-    var outer = Math.floor(s * 0.35);
-    var tw = Math.max(3, Math.floor(s * 0.07));
-    for (var i = 0; i < teeth; i++) {
-        var a = i * Math.PI / 3;
-        var cos = Math.cos(a), sin = Math.sin(a);
-        var px = Math.floor(cos * inner), py = Math.floor(sin * inner);
-        var qx = Math.floor(cos * outer), qy = Math.floor(sin * outer);
-        var dx = Math.floor(-sin * tw), dy = Math.floor(cos * tw);
-        // Draw each tooth edge with thickness
-        for (var j = 0; j < t; j++) {
-            var ox = Math.floor(-sin * j), oy = Math.floor(cos * j);
-            ctx.drawLine(cx + px + dx + ox, cy + py + dy + oy, cx + qx + dx + ox, cy + qy + dy + oy);
-            ctx.drawLine(cx + px - dx + ox, cy + py - dy + oy, cx + qx - dx + ox, cy + qy - dy + oy);
-            ctx.drawLine(cx + qx + dx + ox, cy + qy + dy + oy, cx + qx - dx + ox, cy + qy - dy + oy);
-            ctx.drawLine(cx + px + dx + ox, cy + py + dy + oy, cx + px - dx + ox, cy + py - dy + oy);
-        }
+  var w = env.w, h = env.h;
+  var cx = w / 2, cy = h / 2;
+  var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 25));
+
+  // Proper gear: outer body with rectangular teeth, then a circular hole through the middle.
+  // Build the gear silhouette as ONE filled polygon walking around the outer rim,
+  // sampling between "tooth" and "valley" radii. Then punch a white hole for the center.
+
+  var teeth = 8;
+  var rOuter = s * 0.36;        // tooth tip radius
+  var rValley = s * 0.27;       // between-teeth radius
+  var rHole = s * 0.13;         // inner hole radius
+
+  // Each tooth occupies a slice of (2π/teeth). Within the slice, the radius is:
+  // - rOuter for the middle portion of the slice (the tooth tip)
+  // - rValley for the outer portion of the slice (the valley)
+  // Use a small ramp on each side of the tooth for a clean trapezoidal profile.
+  var slice = (Math.PI * 2) / teeth;
+  var toothHalf = slice * 0.30;   // half-width of tooth tip
+  var rampHalf = slice * 0.06;    // ramp width on each side
+  var N = teeth * 12;             // samples around the rim
+
+  var poly = [];
+  for (var i = 0; i < N; i++) {
+    var a = (i / N) * Math.PI * 2;
+    // Position within the current slice, in [-slice/2, slice/2] centered on a tooth
+    var local = ((a + slice / 2) % slice) - slice / 2;
+    var r;
+    if (Math.abs(local) <= toothHalf) {
+      r = rOuter;
+    } else if (Math.abs(local) <= toothHalf + rampHalf) {
+      // Linear ramp from tip to valley
+      var d = (Math.abs(local) - toothHalf) / rampHalf;
+      r = rOuter + (rValley - rOuter) * d;
+    } else {
+      r = rValley;
     }
-}
+    poly.push(cx + Math.cos(a) * r);
+    poly.push(cy + Math.sin(a) * r);
+  }
+  ctx.setColor('#000000');
+  ctx.fillPolygon(poly);
+
+  // Center hole (white)
+  ctx.setColor('#FFFFFF');
+  ctx.fillCircle(cx, cy, rHole);
+
+  // Black rim around the hole for crispness
+  ctx.setColor('#000000');
+  ctx.setLineWidth(t);
+  ctx.drawCircle(cx, cy, rHole);
+};

@@ -1,18 +1,40 @@
 module.exports = function(ctx, env) {
-    var w = env.w, h = env.h;
-    var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 25));
-    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+  var w = env.w, h = env.h;
+  var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 25));
+  var cx = w / 2, cy = h / 2;
+
+  ctx.setColor('#000000');
+
+  // Three letter tiles in a row — "CAT" — with the last letter changed,
+  // suggesting word-chain (CAT → CAR → BAR ...). The shared-letter middle
+  // tile is filled (the "anchor") to convey linkage.
+  var tile = Math.floor(s * 0.22);
+  var gap = Math.max(2, Math.floor(s * 0.04));
+  var totalW = tile * 3 + gap * 2;
+  var x0 = Math.floor(cx - totalW / 2);
+  var y0 = Math.floor(cy - tile / 2);
+
+  var letters = ['C', 'A', 'T'];
+  ctx.setFont(Math.floor(tile * 0.7));
+  for (var i = 0; i < 3; i++) {
+    var x = x0 + i * (tile + gap);
+    if (i === 1) {
+      // Middle tile: filled black, white letter
+      ctx.setColor('#000000');
+      ctx.fillRect(x, y0, tile, tile);
+      ctx.setColor('#FFFFFF');
+    } else {
+      // Outer tiles: outline only, black letter
+      ctx.setColor('#000000');
+      for (var k = 0; k < t; k++) {
+        ctx.strokeRect(x + k, y0 + k, tile - k * 2, tile - k * 2);
+      }
+    }
+    var m = ctx.measureText(letters[i]);
+    var lx = x + Math.floor((tile - m.width) / 2);
+    var ly = y0 + Math.floor((tile - Math.floor(tile * 0.7)) / 2);
+    ctx.fillText(letters[i], lx, ly);
     ctx.setColor('#000000');
-    // Two linked chain links (outline)
-    var lw = Math.floor(s * 0.28), lh = Math.floor(s * 0.18);
-    var gap = Math.floor(lw * 0.3);
-    // Left link
-    for (var i = 0; i < t; i++) ctx.strokeRect(cx - lw + i, cy - Math.floor(lh / 2) + i, lw - i * 2, lh - i * 2);
-    // Right link (overlapping)
-    for (var i = 0; i < t; i++) ctx.strokeRect(cx - gap + i, cy - Math.floor(lh / 2) + i, lw - i * 2, lh - i * 2);
-    // "ABC" text below
-    ctx.setFont(Math.floor(s * 0.2));
-    var m = ctx.measureText('ABC');
-    ctx.fillText('ABC', cx - Math.floor(m.width / 2), cy + Math.floor(s * 0.18));
-}
+  }
+};
