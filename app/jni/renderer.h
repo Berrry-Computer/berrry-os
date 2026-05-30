@@ -36,7 +36,8 @@ void fb_draw_circle_thick(FrameBuffer* fb, int cx, int cy, int r, int lw, uint32
 void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint32_t color);
 /* Blit an 8-bit grayscale buffer to fb, nearest-neighbor scaled, honoring
  * the active clip rect. dither: 0 = direct (luma → ABGR with b=g=r=luma),
- * 1 = Atkinson dither to 1-bit (0/255). */
+ * 1 = Atkinson dither to 1-bit (0/255),
+ * 2 = 8x8 Bayer ordered dither to 1-bit (temporally stable). */
 void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
                   int dx, int dy, int dw, int dh, int dither);
 uint32_t color_from_hex(const char* hex);

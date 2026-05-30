@@ -696,8 +696,9 @@ static JSValueRef js_ctx_unclip(JSContextRef ctx, JSObjectRef function, JSObject
 
 /* ctx.blitLuma(uint8array, srcW, srcH, dstX, dstY, dstW, dstH, opts)
  * Fast push of an 8-bit grayscale buffer to the widget's slot of the fb.
- * Honors draw_offset/clip like fillRect. opts.dither: 'none' (default)
- * or 'atkinson'. */
+ * Honors draw_offset/clip like fillRect. opts.dither: 'none' (default),
+ * 'atkinson' (error-diffusion, prettier but temporally chaotic on live
+ * input), or 'bayer' (8x8 ordered, stable frame-to-frame). */
 static JSValueRef js_ctx_blitLuma(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -723,7 +724,10 @@ static JSValueRef js_ctx_blitLuma(JSContextRef ctx, JSObjectRef function, JSObje
         JSValueRef dv = get_prop(ctx, JSValueToObject(ctx, args[7], NULL), "dither");
         if (JSValueIsString(ctx, dv)) {
             char* s = jsvalue_to_cstring(ctx, dv);
-            if (s && strcmp(s, "atkinson") == 0) dither = 1;
+            if (s) {
+                if (strcmp(s, "atkinson") == 0) dither = 1;
+                else if (strcmp(s, "bayer") == 0 || strcmp(s, "ordered") == 0) dither = 2;
+            }
             free(s);
         }
     }

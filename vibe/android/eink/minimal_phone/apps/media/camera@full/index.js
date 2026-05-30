@@ -513,7 +513,7 @@ function render(ctx, env) {
   grabFrame(env);
   if (_state === 'live' && _rotated) {
     ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
-                 { dither: 'atkinson' });
+                 { dither: 'bayer' });
   } else {
     ctx.setColor('#000000');
     ctx.setFont(FONT.body);

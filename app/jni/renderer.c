@@ -292,6 +292,43 @@ void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
         if (fb->clip_y + fb->clip_h < cy1) cy1 = fb->clip_y + fb->clip_h;
     }
 
+    if (dither == 2) {
+        /* 8x8 Bayer ordered dither. Threshold is a function of (px,py,gray)
+         * only — same input → identical output, so noise that stays within
+         * one threshold step never flips a pixel. Stable on a live feed. */
+        static const uint8_t BAYER8[64] = {
+             0,32, 8,40, 2,34,10,42,
+            48,16,56,24,50,18,58,26,
+            12,44, 4,36,14,46, 6,38,
+            60,28,52,20,62,30,54,22,
+             3,35,11,43, 1,33, 9,41,
+            51,19,59,27,49,17,57,25,
+            15,47, 7,39,13,45, 5,37,
+            63,31,55,23,61,29,53,21
+        };
+        for (int y = 0; y < dh; y++) {
+            int py = dy + y;
+            if (py < cy0 || py >= cy1) continue;
+            int sy = (int)((long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t* srow = luma + (size_t)sy * sw;
+            uint32_t* drow = fb->pixels + (size_t)py * fb->w;
+            for (int x = 0; x < dw; x++) {
+                int px = dx + x;
+                if (px < cx0 || px >= cx1) continue;
+                int sx = (int)((long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                /* Bayer threshold maps [0..63] → [2..254] in 4-unit steps,
+                 * centered so 50% gray sits at the middle of the matrix. */
+                int t = BAYER8[(py & 7) * 8 + (px & 7)] * 4 + 2;
+                uint8_t v = srow[sx] > t ? 255 : 0;
+                drow[px] = 0xFF000000u | ((uint32_t)v << 16) | ((uint32_t)v << 8) | v;
+            }
+        }
+        fb->dirty = 1;
+        return;
+    }
+
     if (dither != 1) {
         /* Fast path — no allocation, nearest-neighbor luma → ABGR. */
         for (int y = 0; y < dh; y++) {
