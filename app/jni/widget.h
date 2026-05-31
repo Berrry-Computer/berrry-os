@@ -16,4 +16,9 @@ const char* widget_path_to_spec(const char* full_path);
 /* Re-scan widget map (call after file changes) */
 void widget_rescan(void);
 
+/* Fill out_specs[] with spec strings for all services found at scan time.
+ * Returns the number written (capped at cap). Specs are "service.<name>".
+ * Use widget_load_js(spec) to read the JS source. */
+int widget_get_service_specs(char out_specs[][256], int cap);
+
 #endif

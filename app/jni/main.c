@@ -541,6 +541,38 @@ static int vibe_tick(struct android_app* app) {
         }
     }
 
+    /* Claude bridge: emit "claude_query" event when claude-query.json
+     * appears. Mirrors testbed pattern. The JS-side service is responsible
+     * for parsing args, dispatching to providers, and writing a reply file. */
+    {
+        static int64_t last_cq_check = 0;
+        int64_t now3 = now_ms();
+        if (now3 - last_cq_check > 100) {
+            last_cq_check = now3;
+            const char* cq_path = VIBE_ROOT "/claude-query.json";
+            if (access(cq_path, F_OK) == 0) {
+                FILE* qf = fopen(cq_path, "r");
+                if (qf) {
+                    /* Read whole file (cap at 64KB; query payloads are small). */
+                    char* qbuf = (char*)malloc(65536);
+                    if (qbuf) {
+                        int qlen = (int)fread(qbuf, 1, 65535, qf);
+                        qbuf[qlen] = '\0';
+                        fclose(qf);
+                        unlink(cq_path);
+                        if (qlen > 0) {
+                            jsc_emit(v->jsc, "claude_query", qbuf);
+                            v->needs_render = 1;
+                        }
+                        free(qbuf);
+                    } else {
+                        fclose(qf);
+                    }
+                }
+            }
+        }
+    }
+
     /* Check terminal PTY output */
     if (jsc_terminal_read(v->jsc) > 0) {
         v->needs_render = 1;

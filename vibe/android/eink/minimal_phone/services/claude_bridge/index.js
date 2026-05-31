@@ -1,0 +1,105 @@
+// claude_bridge — file-trigger dispatcher for the `vibe-data` CLI.
+//
+// Subscribes to the global 'claude_query' event (emitted from main.c when
+// /sdcard/berry-os/vibe/claude-query.json appears). Routes the request to
+// a provider under data/providers/ and writes the result to claude-reply.json.
+//
+// Query JSON (caller writes):
+//   { reqId, provider, method, args? }
+// Reply JSON (we write to /sdcard/berry-os/vibe/claude-reply.json):
+//   { reqId, ok, data, error, ts }
+//
+// Add a new provider by dropping it under data/providers/<name>/index.js
+// and adding a line below. Providers are require()'d lazily.
+
+var REPLY_PATH = VIBE_ROOT + '/claude-reply.json';
+
+var providers = {
+  location: '../../data/providers/location',
+  contacts: '../../data/providers/contacts',
+  sms:      '../../data/providers/sms',
+  calllog:  '../../data/providers/calllog',
+  fs:       '../../data/providers/fs',
+  system:   '../../data/providers/system'
+};
+
+var cache = {};
+function load(name, env) {
+  if (cache[name]) return cache[name];
+  var path = providers[name];
+  if (!path) return null;
+  try {
+    cache[name] = require(path);
+    return cache[name];
+  } catch (e) {
+    env.log('claude_bridge: require ' + name + ' failed: ' + e);
+    return null;
+  }
+}
+
+function reply(env, reqId, data, error) {
+  var payload = {
+    reqId: reqId || null,
+    ok: !error,
+    data: data === undefined ? null : data,
+    error: error || null,
+    ts: Date.now()
+  };
+  env.fs.write(REPLY_PATH, JSON.stringify(payload));
+}
+
+function handle(env, q) {
+  if (!q || typeof q !== 'object') {
+    reply(env, null, null, 'bad query: not an object');
+    return;
+  }
+  var reqId = q.reqId || ('r' + Date.now());
+
+  if (!q.provider || !q.method) {
+    reply(env, reqId, null, 'missing provider or method');
+    return;
+  }
+
+  var p = load(q.provider, env);
+  if (!p) {
+    reply(env, reqId, null, 'unknown provider: ' + q.provider);
+    return;
+  }
+  if (typeof p[q.method] !== 'function') {
+    reply(env, reqId, null,
+      'unknown method: ' + q.provider + '.' + q.method);
+    return;
+  }
+
+  env.log('claude_bridge: ' + q.provider + '.' + q.method + ' reqId=' + reqId);
+  try {
+    Promise.resolve(p[q.method](env, q.args || {}))
+      .then(function(data) { reply(env, reqId, data, null); },
+            function(err)  { reply(env, reqId, null, String(err)); });
+  } catch (e) {
+    reply(env, reqId, null, 'throw: ' + e);
+  }
+}
+
+module.exports = {
+  init: function(env) {
+    if (typeof __bus === 'undefined') {
+      env.log('claude_bridge: __bus missing — stdlib not loaded?');
+      return;
+    }
+    __bus.on('claude_query', function(q) { handle(env, q); });
+    env.log('claude_bridge: subscribed to claude_query');
+  },
+
+  // No render in headless mode — but if someone navigates here, show status.
+  render: function(ctx, env) {
+    ctx.clear('#ffffff');
+    ctx.setColor('#000000');
+    ctx.setFont(20);
+    ctx.fillText('claude_bridge', 20, 40);
+    ctx.setFont(16);
+    ctx.fillText('listens: ' + VIBE_ROOT + '/claude-query.json', 20, 80);
+    ctx.fillText('writes:  ' + REPLY_PATH, 20, 104);
+    ctx.fillText('providers: ' + Object.keys(providers).join(', '), 20, 140);
+  }
+};

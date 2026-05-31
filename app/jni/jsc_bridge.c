@@ -2802,8 +2802,56 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
         }
     }
 
+    /* Auto-load services discovered under services/<name>/index.js.
+     * Each one is loaded as a singleton widget and its init() is called
+     * immediately. Timers keep firing via jsc_check_timers regardless of
+     * nav state, so services run headlessly. */
+    {
+        char service_specs[16][256];
+        int nsvc = widget_get_service_specs(service_specs, 16);
+        for (int i = 0; i < nsvc; i++) {
+            char* svc_js = widget_load_js(service_specs[i]);
+            if (!svc_js) { LOGE("Service %s: source not found", service_specs[i]); continue; }
+            int rc = jsc_load_widget(bridge, service_specs[i], svc_js);
+            free(svc_js);
+            if (rc < 0) { LOGE("Service %s: load failed", service_specs[i]); continue; }
+            jsc_call_init(bridge, service_specs[i]);
+            LOGI("Service started: %s", service_specs[i]);
+        }
+    }
+
     LOGI("JSC bridge initialized: bridge=%p fb=%p font=%p", (void*)bridge, (void*)bridge->fb, (void*)bridge->font);
     return bridge;
+}
+
+void jsc_emit(JSCBridge* bridge, const char* event, const char* data_json) {
+    if (!bridge || !bridge->ctx || !event) return;
+
+    /* Build a call into __bus.dispatch(event, data). We construct a small
+     * JS expression: __bus && __bus.dispatch("event", <data>) where <data>
+     * is either valid JSON inlined or "null". */
+    const char* payload = (data_json && *data_json) ? data_json : "null";
+    size_t cap = strlen(event) + strlen(payload) + 128;
+    char* code = (char*)malloc(cap);
+    if (!code) return;
+
+    /* event is allowed to contain only [a-zA-Z0-9_.-]; we trust callers
+     * (event names are compiled in or come from filenames). */
+    snprintf(code, cap,
+        "(function(){try{if(typeof __bus!=='undefined')__bus.dispatch(\"%s\",%s);}"
+        "catch(e){}})()",
+        event, payload);
+
+    JSStringRef script = JSStringCreateWithUTF8CString(code);
+    JSValueRef exc = NULL;
+    JSEvaluateScript(bridge->ctx, script, NULL, NULL, 1, &exc);
+    JSStringRelease(script);
+    if (exc) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exc);
+        LOGE("jsc_emit(%s) error: %s", event, err ? err : "?");
+        free(err);
+    }
+    free(code);
 }
 
 int jsc_has_widget(JSCBridge* bridge, const char* spec) {

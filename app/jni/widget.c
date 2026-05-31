@@ -138,6 +138,11 @@ static void derive_spec(const char* rel_path, char* spec, int spec_size) {
             strncat(prefix, segments[i], sizeof(prefix) - strlen(prefix) - 1);
         }
         snprintf(spec, spec_size, "%s.%s%s", prefix, fixed_name, suffix);
+    } else if (strcmp(entity, "services") == 0) {
+        /* services/{name}/index.js → spec "service.{name}"
+         * Services are headless: no size, no params, no nav.
+         * Name fixup table still applies for multi-word service names. */
+        snprintf(spec, spec_size, "service.%s", fixed_name);
     } else if (strcmp(entity, "dev") == 0) {
         /* Dev items: map to their original prefixes */
         if (strcmp(name_buf, "egl_service") == 0 || strcmp(name_buf, "gl_iframe") == 0) {
@@ -276,6 +281,19 @@ const char* widget_path_to_spec(const char* full_path) {
 
 void widget_rescan(void) {
     widget_scan_init();
+}
+
+int widget_get_service_specs(char out_specs[][256], int cap) {
+    if (!g_widget_map_ready) widget_scan_init();
+    int n = 0;
+    for (int i = 0; i < g_widget_count && n < cap; i++) {
+        if (strncmp(g_widget_map[i].spec, "service.", 8) == 0) {
+            strncpy(out_specs[n], g_widget_map[i].spec, 255);
+            out_specs[n][255] = '\0';
+            n++;
+        }
+    }
+    return n;
 }
 
 char* widget_load_js(const char* spec) {

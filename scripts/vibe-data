@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""
+vibe-data — CLI for querying the Vibe OS claude_bridge service.
+
+Usage:
+  vibe-data <provider> <method> [--key val ...]
+  vibe-data location get
+  vibe-data location get --src fused
+  vibe-data contacts list --search alice --limit 20
+  vibe-data --raw '{"provider":"location","method":"get"}'
+
+Options:
+  --key val      Args passed through to the provider as args.key = val.
+                 Values that look like ints / floats are coerced.
+  --raw JSON     Send a raw query payload (bypasses --key parsing).
+  --timeout SEC  How long to wait for a reply (default 5).
+  --watch SEC    Repeat every SEC seconds.
+  --json         Emit the full reply envelope as JSON.
+  --quiet        Suppress the wait spinner.
+  --help
+
+Exits 0 on ok, 1 on error or timeout. Writes raw .data to stdout by default
+(JSON-encoded for non-string values).
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+
+VIBE_ROOT = '/sdcard/berry-os/vibe'
+QUERY_PATH = os.path.join(VIBE_ROOT, 'claude-query.json')
+REPLY_PATH = os.path.join(VIBE_ROOT, 'claude-reply.json')
+
+
+def coerce(v):
+    """Coerce a CLI string into int/float/bool/None where it makes sense."""
+    if v.lower() in ('true', 'false'):
+        return v.lower() == 'true'
+    if v.lower() in ('null', 'none'):
+        return None
+    try:
+        i = int(v)
+        if str(i) == v:
+            return i
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    return v
+
+
+def parse_kv_args(extra):
+    """Turn ['--src', 'gps', '--limit', '20'] into {'src':'gps','limit':20}."""
+    out = {}
+    i = 0
+    while i < len(extra):
+        tok = extra[i]
+        if not tok.startswith('--'):
+            raise SystemExit(f'unexpected positional arg: {tok}')
+        key = tok[2:]
+        if '=' in key:
+            k, v = key.split('=', 1)
+            out[k] = coerce(v)
+            i += 1
+            continue
+        if i + 1 >= len(extra):
+            # boolean flag with no value
+            out[key] = True
+            i += 1
+            continue
+        nxt = extra[i + 1]
+        if nxt.startswith('--'):
+            out[key] = True
+            i += 1
+        else:
+            out[key] = coerce(nxt)
+            i += 2
+    return out
+
+
+def write_query(payload):
+    tmp = QUERY_PATH + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(payload, f)
+    os.rename(tmp, QUERY_PATH)
+
+
+def wait_reply(req_id, timeout, quiet):
+    """Poll REPLY_PATH for a payload matching req_id."""
+    deadline = time.time() + timeout
+    spin = ['|', '/', '-', '\\']
+    spi = 0
+    while time.time() < deadline:
+        if os.path.exists(REPLY_PATH):
+            try:
+                with open(REPLY_PATH, 'r') as f:
+                    payload = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                time.sleep(0.05)
+                continue
+            if payload.get('reqId') == req_id:
+                try:
+                    os.unlink(REPLY_PATH)
+                except OSError:
+                    pass
+                if not quiet and sys.stderr.isatty():
+                    sys.stderr.write('\r \r')
+                return payload
+        if not quiet and sys.stderr.isatty():
+            sys.stderr.write(f'\r{spin[spi % 4]} waiting…')
+            sys.stderr.flush()
+            spi += 1
+        time.sleep(0.1)
+    if not quiet and sys.stderr.isatty():
+        sys.stderr.write('\r \r')
+    return None
+
+
+def fmt_data(data, as_json):
+    if as_json:
+        return json.dumps(data, indent=2)
+    if data is None:
+        return ''
+    if isinstance(data, str):
+        return data
+    return json.dumps(data, indent=2)
+
+
+def one_shot(args):
+    if args.raw:
+        try:
+            query_body = json.loads(args.raw)
+        except json.JSONDecodeError as e:
+            print(f'bad --raw JSON: {e}', file=sys.stderr)
+            return 2
+        query_body['reqId'] = str(uuid.uuid4())
+    else:
+        if not args.provider or not args.method:
+            print('usage: vibe-data <provider> <method> [--key val ...]',
+                  file=sys.stderr)
+            return 2
+        query_body = {
+            'reqId': str(uuid.uuid4()),
+            'provider': args.provider,
+            'method': args.method,
+            'args': parse_kv_args(args.extra),
+        }
+
+    write_query(query_body)
+    reply = wait_reply(query_body['reqId'], args.timeout, args.quiet)
+    if reply is None:
+        print(f'timeout after {args.timeout}s', file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(reply, indent=2))
+        return 0 if reply.get('ok') else 1
+
+    if not reply.get('ok'):
+        print(reply.get('error') or 'unknown error', file=sys.stderr)
+        return 1
+    out = fmt_data(reply.get('data'), args.json)
+    if out:
+        print(out)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('provider', nargs='?')
+    ap.add_argument('method', nargs='?')
+    ap.add_argument('--raw')
+    ap.add_argument('--timeout', type=float, default=5.0)
+    ap.add_argument('--watch', type=float, default=0.0)
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('--quiet', action='store_true')
+    ap.add_argument('--help', '-h', action='store_true')
+    ap.add_argument('extra', nargs=argparse.REMAINDER)
+
+    args = ap.parse_args()
+
+    if args.help:
+        print(__doc__)
+        return 0
+
+    if args.watch > 0:
+        try:
+            while True:
+                rc = one_shot(args)
+                if rc != 0:
+                    print(f'(exit {rc})', file=sys.stderr)
+                time.sleep(args.watch)
+        except KeyboardInterrupt:
+            return 0
+
+    return one_shot(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

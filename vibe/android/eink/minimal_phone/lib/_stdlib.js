@@ -6,6 +6,35 @@
 var VIBE_ROOT = '/sdcard/berry-os/vibe';
 var VIBE_DATA = VIBE_ROOT + '/data';
 
+// ── Event bus ──
+// Global pub/sub shared by services and widgets. Survives within a JS
+// context but is wiped on hot reload (entire context is reinit). Services
+// re-subscribe in their init(env). C-side calls __bus.dispatch directly.
+var __bus = {
+  handlers: {},
+  on: function(evt, fn) {
+    if (!this.handlers[evt]) this.handlers[evt] = [];
+    this.handlers[evt].push(fn);
+  },
+  off: function(evt, fn) {
+    var arr = this.handlers[evt];
+    if (!arr) return;
+    var i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  },
+  emit: function(evt, data) { this.dispatch(evt, data); },
+  dispatch: function(evt, data) {
+    var arr = this.handlers[evt];
+    if (!arr) return 0;
+    for (var i = 0; i < arr.length; i++) {
+      try { arr[i](data); } catch (e) {
+        if (typeof console !== 'undefined' && console.log) console.log('bus ' + evt + ': ' + e);
+      }
+    }
+    return arr.length;
+  }
+};
+
 var PAD = 20;
 var GAP = 8;
 var RULE = 3;

@@ -49,4 +49,9 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename); /* surgical hot 
 void jsc_terminals_detach(JSCBridge* bridge, Terminal* out[MAX_TERMINALS]);
 void jsc_terminals_attach(JSCBridge* bridge, Terminal* in[MAX_TERMINALS]);
 
+/* Dispatch an event into the JS-side event bus (__bus.dispatch).
+ * data_json should be valid JSON (or NULL for no payload). Subscribers
+ * registered via __bus.on(event, fn) receive the parsed value. */
+void jsc_emit(JSCBridge* bridge, const char* event, const char* data_json);
+
 #endif
