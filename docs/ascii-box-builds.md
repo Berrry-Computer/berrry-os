@@ -1,9 +1,57 @@
 # Remote APK Builds + Self-Update via Ascii Box
 
-This doc covers building Vibe APKs in an ASCII [Box](https://box.ascii.dev/) VM
-and letting the running app self-update from those builds. It is the recommended
-flow for anyone who doesn't have a Mac with the full Android SDK lying around
-(e.g. when iterating from on-device Claude inside proot).
+This doc covers building Vibe APKs in an ASCII [Box](https://box.ascii.dev/) VM,
+pulling the APK back to the phone, and (optionally, later) letting the running
+app self-update from a manifest URL. It is the recommended flow for anyone who
+doesn't have a Mac with the full Android SDK lying around — especially when
+iterating from the phone itself.
+
+## TL;DR
+
+```
+                +-------------------+
+                |  phone (this)     |
+                |  ssh + curl       |
+                +---------+---------+
+                          |  POST /boxes/{base}/fork
+                          v
+   +----------------------+----------------------+
+   |  ascii box fork  (4 vCPU / 8 GB / x86_64)   |
+   |  base snapshot has JDK21 + NDK28 + SDK34    |
+   |  $ git pull && make apk                     |
+   +----------------------+----------------------+
+                          |  scp vibe-os.apk
+                          v
+                /sdcard/Download/vibe-os.apk
+                          |
+                          v
+       am start -a ACTION_VIEW (one tap to install)
+
+   one-time:  box-bootstrap.sh -> snapshot as vibe-base
+   per build: fork -> ssh make apk -> scp -> delete fork  (~45 s)
+   no CDN, no manifest, no self-update polling.
+```
+
+Mode B (manifest + on-device updater service) layered on top later.
+
+## Where this runs
+
+Two distinct environments call out to Box and they both work:
+
+- **On-device, native shell** (the Vibe-bundled bash at
+  `/data/data/com.vibe.os/files/usr/bin/bash`, what you get when you open the
+  Term app). `$HOME` is aliased to `/sdcard/berry-os` for convenience, but
+  the real bionic filesystem is at `/data/data/com.vibe.os/files/home/` —
+  use that path for anything ssh-related, since `/sdcard` is fuse-mounted and
+  refuses `0600` perms. `ssh`, `curl`, and `git` are pre-installed; `jq` is
+  not. Install jq with `pkg install -y jq`, or pipe through python.
+- **Proot Debian** (`proot-distro login debian`). Standard filesystem, but
+  heavier — only use this if you already have a session open here.
+- **Your laptop**. Works the same as either of the above; `$HOME/.ssh` is
+  just the obvious path.
+
+This doc's examples assume the on-device native shell. Where the path differs
+under proot it's called out.
 
 ## Why Box and not Anthropic Managed Agents
 
@@ -49,58 +97,87 @@ platform android-34. We install these once into a base snapshot.
 
 ## Architecture
 
-```
-   one-time                                   per release
-   --------                                   -----------
+Two modes; pick based on whether you want unattended updates.
 
-   [your laptop]                              [your laptop or cron]
-        |                                            |
-        | POST /boxes  -> base box                   | POST /boxes/{base}/fork
-        | ssh, run box-bootstrap.sh                  | ssh, run box-build.sh
-        | box fork -> snapshot id "vibe-base"        |   - git pull
-        |                                            |   - make apk
-                                                     |   - jarsign w/ release key
-                                                     |   - cp APK to /var/www/box
-                                                     | DELETE /boxes/{fork}
-                                                     |
-                                                     v
-                              https://<box-id>.preview.box.ascii.dev/
-                                  vibe-latest.json   (versionCode, sha256, url)
-                                  vibe-<sha>.apk
-                                                     |
-                                                     v
-                                            [phone, services/updater]
-                                                     |
-                                                     | env.http GET vibe-latest.json
-                                                     | if newer: download APK
-                                                     | fire ACTION_VIEW install intent
-                                                     | user taps "Update"
+### Mode A — remote build worker (default, no CDN)
+
+The phone uses Box only to offload the build. You ssh in, build, scp the APK
+back, install via `am start ACTION_VIEW`. One tap to confirm install. No
+self-update polling, no manifest, no second box.
+
+```
+   one-time                                  per build
+   --------                                  ---------
+
+   [phone or laptop]                         [phone or laptop]
+        |                                          |
+        | POST /boxes -> base box                  | POST /boxes/{base}/fork
+        | ssh, run box-bootstrap.sh                | ssh, git pull && make apk
+        | POST /boxes/{base}/fork                  | scp APK to phone /sdcard/Download
+        | -> snapshot id "vibe-base"               | DELETE /boxes/{fork}
+        |                                          |
+        | POST /boxes/{base}/stop                  v
+        |                                  am start -a ACTION_VIEW ...
+                                           user taps "Install"
 ```
 
-Two boxes ever exist long-term:
+Two box IDs ever exist: the (stopped) base box you can resume to update the
+toolchain, and the snapshot id you fork from for each build. Each per-build
+fork lives ~1 minute.
 
-- **`vibe-base`** (snapshot only, not running) — base image with SDK/NDK/repo
-  installed. Updated rarely (when toolchain or system deps move).
-- **`vibe-cdn`** (running, cheap, just an nginx) — hosts `vibe-latest.json`
-  and the APKs the phone polls. The CDN box does not need the build toolchain;
-  if you'd rather not run a permanent box for this, push the APK to an
-  external host (S3, GitHub Releases, your own server) instead.
+### Mode B — manifest-driven self-update (future)
 
-Every release spawns a third, short-lived box (a fork of `vibe-base`) that
-runs the actual build and dies.
+Same build pipeline, but the build artifact lands on an HTTPS URL the phone
+polls. The included `services/updater/` listens for a newer `versionCode` in
+`vibe-latest.json` and writes an install-pending marker file. Requires either
+an always-on Box with nginx, or pushing to GitHub Releases / S3. The marker
+→ DownloadManager → install-intent JNI hook on the phone side is not yet
+landed (see open follow-ups).
+
+Skip Mode B until you've felt the friction of Mode A and decided it's worth
+the extra infra.
 
 ## One-time setup
 
-### 1. Create the Box account
+### 1. Create the Box account and API key
 
-Sign up at [box.ascii.dev](https://box.ascii.dev/), grab an API key from the
-dashboard, export it locally:
+1. Sign up at [box.ascii.dev](https://box.ascii.dev/).
+2. Open the dashboard at [box.ascii.dev/box/dashboard](https://box.ascii.dev/box/dashboard).
+3. Account / settings → "API Keys" → create one (label it `vibe-build`).
+4. Export it where you'll be running the commands:
 
 ```bash
 export BOX_API_KEY="box_live_..."
+# Persist it for future shells:
+echo 'export BOX_API_KEY="box_live_..."' >> ~/.bashrc
 ```
 
-### 2. Spin up the base box
+If you're on-device and don't have `jq` (Box API returns JSON), install it
+first — `pkg install -y jq` — or substitute `python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])'`
+for the `jq -r .id` calls below.
+
+### 2. SSH key
+
+The same key git uses to push to GitHub is reused for Box. On-device that
+lives at `/data/data/com.vibe.os/files/home/.ssh/id_ed25519`. Find the public
+half:
+
+```bash
+SSH_PUB=$(cat /data/data/com.vibe.os/files/home/.ssh/id_ed25519.pub 2>/dev/null \
+       || cat ~/.ssh/id_ed25519.pub)
+# Sanity: should start with "ssh-ed25519 AAAA..."
+echo "$SSH_PUB" | head -c 40; echo
+```
+
+If you don't have one yet:
+
+```bash
+mkdir -p /data/data/com.vibe.os/files/home/.ssh
+ssh-keygen -t ed25519 -N '' \
+  -f /data/data/com.vibe.os/files/home/.ssh/id_ed25519
+```
+
+### 3. Spin up the base box
 
 ```bash
 BOX_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
@@ -108,17 +185,17 @@ BOX_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
   -H "Content-Type: application/json" \
   -d '{"name":"vibe-base-build","ttlSeconds":14400}' | jq -r .id)
 
-# Install your public key so you can ssh in
 curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/sshkey" \
   -H "Authorization: Bearer $BOX_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"publicKey\":\"$(cat ~/.ssh/id_ed25519.pub)\"}"
+  -d "{\"publicKey\":\"$SSH_PUB\"}"
 
 BOX_HOST=$(curl -sS "https://ascii.dev/api/box/v1/boxes/$BOX_ID" \
   -H "Authorization: Bearer $BOX_API_KEY" | jq -r .sshHost)
+echo "$BOX_ID $BOX_HOST"
 ```
 
-### 3. Bootstrap the toolchain
+### 4. Bootstrap the toolchain
 
 ```bash
 scp scripts/box-bootstrap.sh "ubuntu@$BOX_HOST":/tmp/
@@ -126,10 +203,10 @@ ssh "ubuntu@$BOX_HOST" 'bash /tmp/box-bootstrap.sh'
 ```
 
 `box-bootstrap.sh` installs JDK 21, Android cmdline-tools, the exact NDK and
-build-tools versions Vibe requires, clones the repo, runs `make apk` once to
-prove everything works, then deletes the build artifacts.
+build-tools versions Vibe requires, clones the repo, runs `make ndk` once to
+prove everything compiles, then deletes the build artifacts.
 
-### 4. Snapshot
+### 5. Snapshot
 
 ```bash
 SNAP_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/fork" \
@@ -145,7 +222,60 @@ curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/stop" \
   -H "Authorization: Bearer $BOX_API_KEY"
 ```
 
-### 5. Provision release signing keystore
+## Per-build flow — Mode A (no CDN)
+
+You just want an APK on your phone. From the phone or your laptop:
+
+```bash
+SNAP_ID=$(cat .box-snapshot-id)
+
+# Fork the base
+FORK_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$SNAP_ID/fork" \
+  -H "Authorization: Bearer $BOX_API_KEY" \
+  -d '{"name":"vibe-build-'"$(date +%s)"'","ttlSeconds":1800}' | jq -r .id)
+
+# Wait for it to be reachable
+for i in $(seq 1 30); do
+  STATE=$(curl -sS "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
+    -H "Authorization: Bearer $BOX_API_KEY" | jq -r .state)
+  [ "$STATE" = "running" ] && break
+  sleep 2
+done
+FORK_HOST=$(curl -sS "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
+  -H "Authorization: Bearer $BOX_API_KEY" | jq -r .sshHost)
+
+# Build
+ssh "ubuntu@$FORK_HOST" 'cd work/berry-os && git pull && make apk'
+
+# Pull APK to phone Downloads (signed with the debug keystore baked into the
+# fork — fine for personal devices; reinstall over an existing same-keystore
+# build will not nuke data).
+scp "ubuntu@$FORK_HOST":work/berry-os/build/vibe-os.apk /sdcard/Download/
+
+# Kill the fork
+curl -sS -X DELETE "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
+  -H "Authorization: Bearer $BOX_API_KEY"
+
+# Trigger install (one tap to confirm)
+am start -a android.intent.action.VIEW \
+  -t application/vnd.android.package-archive \
+  -d file:///sdcard/Download/vibe-os.apk
+```
+
+Wrap the above in a single script when you're tired of typing it.
+
+The debug keystore lives inside the snapshot from bootstrap, so all forks
+sign with the same key — reinstalls are accepted as updates. If you ever
+need a release-signed APK (e.g. publishing to Play), use Mode B's signing
+setup below.
+
+## Per-build flow — Mode B (manifest + self-update)
+
+Only do this when you want the phone to pull updates on its own. Two pieces
+need provisioning on top of Mode A: a stable release keystore and a place
+to host the manifest.
+
+### Release signing keystore
 
 Generate a keystore *once* (locally, not on the box) and upload it as a Box
 secret. **Same keystore must sign every release** or installs are rejected
@@ -174,9 +304,10 @@ curl -sS -X POST "https://ascii.dev/api/box/v1/secrets" \
 Keep a paper backup of the keystore in cold storage. If you lose it, every
 phone running the old signature has to uninstall + reinstall.
 
-### 6. Spin up the CDN box (optional)
+### Hosting the manifest
 
-If you'd rather not push to S3/GitHub:
+Either GitHub Releases (free, recommended) or a persistent Box with nginx.
+For nginx-on-Box:
 
 ```bash
 CDN_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
@@ -197,12 +328,11 @@ echo "$CDN_HOST" > .box-cdn-host
 ```
 
 Box exposes the box's port 80 at `https://<previewHost>` with a free TLS cert.
-The phone-side updater requires HTTPS, so route through the preview host, not
-the raw IPv4.
+The phone-side updater requires HTTPS.
 
-## Per-release build
+### Build + publish
 
-`scripts/box-build.sh` (see file) does:
+`scripts/box-build.sh` (see file) does the Mode B variant:
 
 1. `POST /boxes/$SNAP_ID/fork` → fresh build box.
 2. Mount keystore + passphrase secrets into the fork.
@@ -213,19 +343,18 @@ the raw IPv4.
 Per-build cost: ~30 s build, ~15 s fork spin-up. Storage in the fork is
 COW so you pay near-zero for the disk.
 
-`make apk-release` is a new Makefile target that:
+`make apk-release` is a Makefile target that:
 
 - Picks `VERSION_CODE` from env (defaults to `git rev-list --count HEAD`)
 - Picks `VERSION_NAME` from env (defaults to `$(git describe --tags --always)`)
-- Signs with `$KEYSTORE_PATH` / `$KEYSTORE_PASS` (no fallback to debug keystore)
+- Signs with `$KEYSTORE_PATH` / `$KEYSTORE_PASS`
 - Writes `build/vibe-os-${VERSION_CODE}.apk` and `build/vibe-latest.json`
 
-Note: the existing Makefile hardcodes
-`$(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/...` for libc++_shared.so.
-That doesn't resolve on the Linux box. The Makefile needs to detect host OS
-and use `linux-x86_64` there.
+(The Linux-host NDK toolchain path is already auto-detected in the Makefile
+via `uname -s`; override with `NDK_HOST=...` if you cross-build from
+somewhere else.)
 
-## Self-update on the phone
+### Self-update on the phone
 
 A new headless service at
 `vibe/android/eink/minimal_phone/services/updater/index.js` runs alongside
@@ -246,22 +375,29 @@ Manifest format (`vibe-latest.json`):
 
 Update flow inside the service:
 
-1. `env.timer(6 * 3600 * 1000)` — poll every 6 h.
-2. `env.http(manifestUrl, cb)` — fetch and parse.
-3. Compare `versionCode` with the running app's. Currently the running
-   versionCode is hardcoded as `1` in the Makefile; updater pulls it from a
-   service-owned state file `state/services/updater.json` that the build
-   pipeline writes alongside the APK on the phone.
-4. If `manifest.versionCode > installed.versionCode`:
-   - Download APK to `/sdcard/Download/vibe-latest.apk` via `env.http` with
-     binary mode + `env.fs.writeBytes` (landed in commit 1899130b).
-   - Verify SHA-256 matches manifest.
-   - Drop a marker file `/sdcard/berry-os/vibe/update-ready.json` containing
-     the path + manifest. A small JNI hook (to be added in a follow-up
-     commit) on the main thread reads this file and fires
-     `Intent ACTION_VIEW` with mime `application/vnd.android.package-archive`
-     and `FLAG_GRANT_READ_URI_PERMISSION`. The user sees the standard "Update"
-     confirm screen.
+1. On init (app boot, hot reload) and on the bus event `updater_check`
+   (emitted by `data/providers/updater.check` via the existing claude_bridge
+   dispatch), call `env.http(manifestUrl, cb)`. There is no internal timer
+   in v1 — periodic polling would need the C main loop to emit a recurring
+   event the service can subscribe to. Re-trigger from a cron via
+   `vibe-data updater check` or by opening the updater view.
+2. Compare `versionCode` to `state.lastSeenVersionCode`. First run: take the
+   manifest as baseline, do not pop an install.
+3. If `manifest.versionCode > state.lastSeenVersionCode`:
+   - Write `/sdcard/berry-os/vibe/update-pending.json` with
+     `{ versionCode, versionName, url, sha256 }` as a marker.
+   - A JNI hook on the C main thread (TODO, not yet landed) reads the marker,
+     uses Android's DownloadManager to fetch the APK to `/sdcard/Download/`,
+     verifies SHA-256, then fires the install intent. DownloadManager handles
+     binary downloads + progress + wifi-only policy — `env.http` body is
+     exposed as a JS string only (see `jsc_bridge.c:1463`) so we cannot pull
+     binaries from JS.
+   - The JNI hook fires `Intent ACTION_VIEW` with mime
+     `application/vnd.android.package-archive` + `FLAG_GRANT_READ_URI_PERMISSION`.
+     The user sees the standard "Update" confirm screen.
+   - On `updater_installed` (emitted by the hook after a successful
+     `pm install` callback), the service advances
+     `state.lastSeenVersionCode` so the next poll doesn't re-prompt.
 
 Why a marker file instead of calling the install intent directly from the
 service: services run inside the JS bridge thread; firing an intent needs the
@@ -323,7 +459,12 @@ enough for hundreds of builds.
 ## Related files
 
 - `scripts/box-bootstrap.sh` — one-time toolchain install on a fresh box.
-- `scripts/box-build.sh` — per-release fork + build + upload + cleanup.
-- `vibe/android/eink/minimal_phone/services/updater/index.js` — phone-side
-  poll-and-prompt-to-update service.
-- `Makefile` — `apk-release` target plus the host-OS NDK toolchain fix.
+- `scripts/box-build.sh` — Mode B per-release fork + build + upload + cleanup.
+- `vibe/android/eink/minimal_phone/services/updater/index.js` — Mode B
+  phone-side poll-and-prompt-to-update service (dormant until a manifest URL
+  is dropped at `data/services/updater.json`).
+- `vibe/android/eink/minimal_phone/data/providers/updater/index.js` — vibe-data
+  CLI provider that emits `updater_check` / reads service state.
+- `Makefile` — `apk` (debug, Mode A) and `apk-release` (Mode B) targets, plus
+  the host-OS NDK toolchain auto-detect.
+- `docs/claude-code-on-device.md` — no-proot ELF runtime explanation.

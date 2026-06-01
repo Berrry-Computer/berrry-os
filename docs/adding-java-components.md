@@ -3,9 +3,10 @@
 A how-to for the Android-surface work in `accessibility-automation.md`,
 `notification-access.md`, and `default-apps.md`. Each adds a Java
 service/receiver and sometimes a resource — both of which the manual APK build
-handles, but in non-obvious ways. **None of this can be done on-device** (no
-javac/d8/aapt2 in the proot rootfs); it needs the dev machine with the SDK/NDK
-(`make apk`).
+handles, but in non-obvious ways. **None of this can be done on the phone
+itself** — there's no javac/d8/aapt2 in the bundled prefix or the proot rootfs.
+Either build from a dev machine with the SDK/NDK (`make apk`) or offload the
+build to an Ascii Box (see `ascii-box-builds.md`).
 
 ## Where Java lives, how it's built
 
