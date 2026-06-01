@@ -20,7 +20,8 @@ var providers = {
   sms:      '../../data/providers/sms',
   calllog:  '../../data/providers/calllog',
   fs:       '../../data/providers/fs',
-  system:   '../../data/providers/system'
+  system:   '../../data/providers/system',
+  updater:  '../../data/providers/updater'
 };
 
 var cache = {};

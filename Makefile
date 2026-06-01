@@ -3,6 +3,16 @@ NDK      := $(SDK)/ndk/28.0.13004108
 BUILD_TOOLS := $(SDK)/build-tools/35.0.1
 PLATFORM := $(SDK)/platforms/android-34/android.jar
 
+# Host OS for NDK prebuilt path. macOS = darwin-x86_64, Linux = linux-x86_64.
+# Override with NDK_HOST=... if cross-building from somewhere else.
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+NDK_HOST := darwin-x86_64
+else
+NDK_HOST := linux-x86_64
+endif
+NDK_SYSROOT_LIB := $(NDK)/toolchains/llvm/prebuilt/$(NDK_HOST)/sysroot/usr/lib/aarch64-linux-android
+
 NDK_BUILD := $(NDK)/ndk-build
 AAPT2     := $(BUILD_TOOLS)/aapt2
 ZIPALIGN  := $(BUILD_TOOLS)/zipalign
@@ -15,9 +25,20 @@ OUT       := build
 APK_NAME  := vibe-os.apk
 KEYSTORE  := $(OUT)/debug.keystore
 
+# Release signing — box-build.sh sets KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS
+# from Box secrets. Defaults fall back to the debug keystore.
+KEYSTORE_PATH ?= $(KEYSTORE)
+KEYSTORE_PASS ?= android
+KEY_ALIAS     ?= androiddebugkey
+KEY_PASS      ?= $(KEYSTORE_PASS)
+VERSION_CODE  ?= 1
+VERSION_NAME  ?= 1.0
+RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
+MANIFEST_URL_BASE ?= https://example.invalid
+
 LOADER_APK := vibe-os-loader.apk
 
-.PHONY: all ndk apk install push clean loader-apk loader-install loader-push-so loader-run loader-template
+.PHONY: all ndk apk apk-release install push clean loader-apk loader-install loader-push-so loader-run loader-template
 
 all: apk
 
@@ -49,8 +70,8 @@ apk: ndk dex
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
-		--version-code 1 \
-		--version-name 1.0 \
+		--version-code $(VERSION_CODE) \
+		--version-name $(VERSION_NAME) \
 		-v
 	# Add native libs to APK
 	rm -rf $(OUT)/apk_contents
@@ -59,7 +80,7 @@ apk: ndk dex
 	cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/libs/arm64-v8a/libvibe_egltrace.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
+	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
@@ -85,7 +106,7 @@ apk: ndk dex
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
 	# Create debug keystore if needed
-	@if [ ! -f $(KEYSTORE) ]; then \
+	@if [ ! -f $(KEYSTORE_PATH) ] && [ "$(KEYSTORE_PATH)" = "$(KEYSTORE)" ]; then \
 		keytool -genkey -v \
 			-keystore $(KEYSTORE) \
 			-storepass android \
@@ -96,13 +117,24 @@ apk: ndk dex
 	fi
 	# Sign
 	$(APKSIGNER) sign \
-		--ks $(KEYSTORE) \
-		--ks-pass pass:android \
-		--ks-key-alias androiddebugkey \
-		--key-pass pass:android \
+		--ks $(KEYSTORE_PATH) \
+		--ks-pass pass:$(KEYSTORE_PASS) \
+		--ks-key-alias $(KEY_ALIAS) \
+		--key-pass pass:$(KEY_PASS) \
 		--out $(OUT)/$(APK_NAME) \
 		$(OUT)/apk/aligned.apk
 	@echo "\n✓ Built $(OUT)/$(APK_NAME)"
+
+# Release build: produces $(OUT)/$(RELEASE_APK) + $(OUT)/vibe-latest.json.
+# Driven by box-build.sh — overrides VERSION_CODE/NAME, KEYSTORE_*, MANIFEST_URL_BASE.
+apk-release: apk
+	cp $(OUT)/$(APK_NAME) $(OUT)/$(RELEASE_APK)
+	@SHA=$$(sha256sum $(OUT)/$(RELEASE_APK) | cut -d' ' -f1); \
+	printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "url": "%s/%s",\n  "sha256": "%s",\n  "minSupportedVersionCode": 1,\n  "rolloutPercent": 100\n}\n' \
+	  "$(VERSION_CODE)" "$(VERSION_NAME)" "$(MANIFEST_URL_BASE)" "$(RELEASE_APK)" "$$SHA" \
+	  > $(OUT)/vibe-latest.json
+	@echo "\n✓ Release: $(OUT)/$(RELEASE_APK)"
+	@cat $(OUT)/vibe-latest.json
 
 # Step 3: Install on device
 install: apk
@@ -140,7 +172,7 @@ loader-apk: ndk
 	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
-	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
+	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
 	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
 		cp third_party/wpe/lib/arm64-v8a/*.so* $(OUT)/loader_contents/lib/arm64-v8a/ 2>/dev/null || true; \
 		echo "  WPE libs bundled in APK"; \
