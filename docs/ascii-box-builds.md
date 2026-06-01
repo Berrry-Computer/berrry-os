@@ -9,27 +9,28 @@ iterating from the phone itself.
 ## TL;DR
 
 ```
-                +-------------------+
-                |  phone (this)     |
-                |  ssh + curl       |
-                +---------+---------+
-                          |  POST /boxes/{base}/fork
-                          v
-   +----------------------+----------------------+
-   |  ascii box fork  (4 vCPU / 8 GB / x86_64)   |
-   |  base snapshot has JDK21 + NDK28 + SDK34    |
-   |  $ git pull && make apk                     |
-   +----------------------+----------------------+
-                          |  scp vibe-os.apk
-                          v
-                /sdcard/Download/vibe-os.apk
-                          |
-                          v
-       am start -a ACTION_VIEW (one tap to install)
+        +-------------------+
+        |  phone (this)     |
+        |  ssh + curl       |
+        +---------+---------+
+                  |  POST /boxes/{base}/fork
+                  v
+   +--------------+--------------+
+   |  ascii box fork  (x86_64)   |
+   |  4 vCPU / 8 GB              |
+   |  JDK21 + NDK28 + SDK34      |
+   |  $ git pull && make apk     |
+   +--------------+--------------+
+                  |  scp vibe-os.apk
+                  v
+        /sdcard/Download/vibe-os.apk
+                  |
+                  v
+   am start -a ACTION_VIEW  (one tap)
 
-   one-time:  box-bootstrap.sh -> snapshot as vibe-base
-   per build: fork -> ssh make apk -> scp -> delete fork  (~45 s)
-   no CDN, no manifest, no self-update polling.
+  one-time : box-bootstrap.sh -> vibe-base
+  per build: fork -> make apk -> scp  (~45s)
+  no CDN, no manifest, no self-update poll.
 ```
 
 Mode B (manifest + on-device updater service) layered on top later.
