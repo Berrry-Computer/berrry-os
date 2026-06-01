@@ -189,23 +189,54 @@ BOX_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
 curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/sshkey" \
   -H "Authorization: Bearer $BOX_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"publicKey\":\"$SSH_PUB\"}"
+  -d "{\"key\":\"$SSH_PUB\"}"
 
 BOX_HOST=$(curl -sS "https://ascii.dev/api/box/v1/boxes/$BOX_ID" \
-  -H "Authorization: Bearer $BOX_API_KEY" | jq -r .sshHost)
+  -H "Authorization: Bearer $BOX_API_KEY" | jq -r .ip)
 echo "$BOX_ID $BOX_HOST"
 ```
+
+Box state goes `provisioning` → `idle`. `idle` is the steady, reachable state
+(it does NOT mean stopped); ssh works from there.
 
 ### 4. Bootstrap the toolchain
 
 ```bash
-scp scripts/box-bootstrap.sh "ubuntu@$BOX_HOST":/tmp/
-ssh "ubuntu@$BOX_HOST" 'bash /tmp/box-bootstrap.sh'
+scp scripts/box-bootstrap.sh "user@$BOX_HOST":/tmp/
+ssh "user@$BOX_HOST" 'bash /tmp/box-bootstrap.sh'
 ```
 
 `box-bootstrap.sh` installs JDK 21, Android cmdline-tools, the exact NDK and
-build-tools versions Vibe requires, clones the repo, runs `make ndk` once to
-prove everything compiles, then deletes the build artifacts.
+build-tools versions Vibe requires. It tries to `git clone` the repo
+(`REPO_URL` env, defaults to the public Strawberry-Computer/berrry-os HTTPS
+URL); if that fails (private repo / wrong URL), it skips the clone — push
+the repo separately:
+
+```bash
+# from a checkout that has HEAD == what you want to build
+cd /path/to/berry-os
+git archive --format=tar HEAD | ssh "user@$BOX_HOST" \
+  'mkdir -p ~/work/berry-os && cd ~/work/berry-os && tar x'
+```
+
+After source is on the box, fetch JSC (libjsc.so + headers from npm
+`jsc-android`):
+
+```bash
+ssh "user@$BOX_HOST" 'cd ~/work/berry-os && bash scripts/setup-jsc.sh'
+```
+
+**WPE libs are a separate prereq.** `app/jni/Android.mk` references
+`third_party/wpe/lib/arm64-v8a/lib{glib,gobject,gio,wpe,...}.so` for
+link-time symbol resolution. These are not in git and not in the npm JSC
+package — they come from a Cerbero build of WPE (see
+`docs/wpe-source-overrides.md`). Until they're staged on the box, `make ndk`
+fails with a missing-prebuilt-library error. Three options:
+
+1. Copy `third_party/wpe/` from your Mac/desktop to the box once (cheapest).
+2. Build WPE on the box via Cerbero (hours, gigs).
+3. Patch `Android.mk` to make WPE optional and ship a no-browser APK
+   (medium effort).
 
 ### 5. Snapshot
 
@@ -243,15 +274,15 @@ for i in $(seq 1 30); do
   sleep 2
 done
 FORK_HOST=$(curl -sS "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
-  -H "Authorization: Bearer $BOX_API_KEY" | jq -r .sshHost)
+  -H "Authorization: Bearer $BOX_API_KEY" | jq -r .ip)
 
 # Build
-ssh "ubuntu@$FORK_HOST" 'cd work/berry-os && git pull && make apk'
+ssh "user@$FORK_HOST" 'cd work/berry-os && git pull && make apk'
 
 # Pull APK to phone Downloads (signed with the debug keystore baked into the
 # fork — fine for personal devices; reinstall over an existing same-keystore
 # build will not nuke data).
-scp "ubuntu@$FORK_HOST":work/berry-os/build/vibe-os.apk /sdcard/Download/
+scp "user@$FORK_HOST":work/berry-os/build/vibe-os.apk /sdcard/Download/
 
 # Kill the fork
 curl -sS -X DELETE "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
@@ -315,7 +346,7 @@ CDN_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
   -H "Authorization: Bearer $BOX_API_KEY" \
   -d '{"name":"vibe-cdn","ttlSeconds":0}' | jq -r .id)
 
-ssh "ubuntu@$(box host $CDN_ID)" '
+ssh "user@$(box host $CDN_ID)" '
   sudo apt-get install -y nginx
   sudo mkdir -p /var/www/box
   echo "server { listen 80 default_server; root /var/www/box; autoindex on; }" \

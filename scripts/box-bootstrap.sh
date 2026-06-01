@@ -9,8 +9,13 @@
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/vgrichina/berry-os.git}"
+REPO_URL="${REPO_URL:-https://github.com/Strawberry-Computer/berrry-os.git}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
+# If REPO_URL is unreachable / private, bootstrap skips the clone + smoke
+# build. Push the repo up after bootstrap with:
+#   rsync -az --exclude=build --exclude=.git \
+#     /path/to/berry-os/ user@$BOX_IP:work/berry-os/
+SKIP_CLONE="${SKIP_CLONE:-auto}"
 
 ANDROID_HOME="$HOME/android-sdk"
 NDK_VERSION="28.0.13004108"
@@ -40,13 +45,22 @@ export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 export ANDROID_HOME
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
-log "sdk packages: platform-tools, build-tools, platform, ndk"
-yes | sdkmanager --licenses >/dev/null
-sdkmanager --install \
-  "platform-tools" \
-  "platforms;${PLATFORM_VERSION}" \
-  "build-tools;${BUILD_TOOLS_VERSION}" \
-  "ndk;${NDK_VERSION}"
+log "sdk packages: accept licenses (~30s)"
+# `yes |` under `set -euo pipefail` dies on SIGPIPE — disable pipefail for
+# this one pipeline and discard yes's non-zero exit.
+set +o pipefail
+yes 2>/dev/null | sdkmanager --licenses >/tmp/sdkmanager-licenses.log 2>&1 || true
+set -o pipefail
+tail -3 /tmp/sdkmanager-licenses.log || true
+
+log "sdk packages: platform-tools (~30s)"
+sdkmanager --install "platform-tools" 2>&1 | tail -5
+log "sdk packages: platform ${PLATFORM_VERSION} (~30s)"
+sdkmanager --install "platforms;${PLATFORM_VERSION}" 2>&1 | tail -5
+log "sdk packages: build-tools ${BUILD_TOOLS_VERSION} (~1m)"
+sdkmanager --install "build-tools;${BUILD_TOOLS_VERSION}" 2>&1 | tail -5
+log "sdk packages: NDK ${NDK_VERSION} (~3-4m, biggest download)"
+sdkmanager --install "ndk;${NDK_VERSION}" 2>&1 | tail -5
 
 log "verify NDK landed at expected path"
 test -x "$ANDROID_HOME/ndk/${NDK_VERSION}/ndk-build"
@@ -61,24 +75,43 @@ export PATH="\$ANDROID_HOME/cmdline-tools/latest/bin:\$ANDROID_HOME/platform-too
 # --- end vibe build env ---
 EOF
 
-log "clone repo"
+log "clone repo (best effort)"
 mkdir -p "$HOME/work"
 cd "$HOME/work"
-if [ ! -d berry-os ]; then
-  git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" berry-os
+CLONED=0
+if [ "$SKIP_CLONE" != "1" ] && [ ! -d berry-os ]; then
+  if git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" berry-os 2>/dev/null; then
+    CLONED=1
+  else
+    echo "clone failed (private repo or wrong URL?) — skipping."
+    echo "Push the repo up after bootstrap with:"
+    echo "  rsync -az --exclude=build --exclude=.git \\"
+    echo "    /path/to/berry-os/ user@$(hostname -I | awk '{print $1}'):work/berry-os/"
+  fi
+elif [ -d berry-os ]; then
+  CLONED=1
 fi
-cd berry-os
 
-log "smoke build"
-# The desktop Makefile points at ~/Library/Android/sdk by default. Override.
-make SDK="$ANDROID_HOME" NDK="$ANDROID_HOME/ndk/${NDK_VERSION}" ndk
-
-log "clean smoke artifacts to keep snapshot small"
-rm -rf build/obj build/libs build/java build/classes.dex build/apk build/apk_contents
+if [ "$CLONED" = "1" ]; then
+  cd berry-os
+  log "smoke build (make ndk)"
+  make SDK="$ANDROID_HOME" NDK="$ANDROID_HOME/ndk/${NDK_VERSION}" ndk
+  log "clean smoke artifacts to keep snapshot small"
+  rm -rf build/obj build/libs build/java build/classes.dex build/apk build/apk_contents
+else
+  log "skipping smoke build (no repo cloned)"
+fi
 
 log "bootstrap complete"
 df -h /
 echo
-echo "Next: fork this box and save the snapshot id."
-echo '  curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/fork" \'
-echo '    -H "Authorization: Bearer $BOX_API_KEY" -d "{\"name\":\"vibe-base\"}"'
+echo "Toolchain ready at:"
+echo "  ANDROID_HOME = $ANDROID_HOME"
+echo "  NDK          = $ANDROID_HOME/ndk/${NDK_VERSION}"
+echo "  build-tools  = ${BUILD_TOOLS_VERSION}"
+echo "  platform     = ${PLATFORM_VERSION}"
+echo
+echo "Next steps:"
+echo "  1. rsync the repo up (if clone was skipped)"
+echo "  2. snapshot/fork this box as your vibe-base"
+echo "  3. stop the original to save quota"

@@ -33,12 +33,31 @@ fi
 tar xzf "$TAR"
 rm -f "$TAR"
 
-# jsc-android contains dist/include and dist/android-jsc/
+# jsc-android historically had jni/ dirs directly; newer versions ship AARs
+# (Maven layout under package/dist/org/webkit/android-jsc{,-intl}/<rev>/*.aar).
+# Try the legacy path first, then unzip the AAR.
 mkdir -p lib/arm64-v8a include
 if [ -d package/dist ]; then
     cp -r package/dist/include/* include/ 2>/dev/null || true
+
+    # legacy layout
     cp package/dist/android-jsc-intl/jni/arm64-v8a/libjsc.so lib/arm64-v8a/ 2>/dev/null || \
     cp package/dist/android-jsc/jni/arm64-v8a/libjsc.so lib/arm64-v8a/ 2>/dev/null || true
+
+    # AAR layout fallback
+    if [ ! -f lib/arm64-v8a/libjsc.so ]; then
+        AAR=$(ls package/dist/org/webkit/android-jsc-intl/*/android-jsc-intl-*.aar 2>/dev/null | head -1)
+        [ -z "$AAR" ] && AAR=$(ls package/dist/org/webkit/android-jsc/*/android-jsc-*.aar 2>/dev/null | head -1)
+        if [ -n "$AAR" ]; then
+            echo "Unpacking AAR: $AAR"
+            TMPD=$(mktemp -d)
+            unzip -q "$AAR" -d "$TMPD"
+            cp "$TMPD/jni/arm64-v8a/libjsc.so" lib/arm64-v8a/ 2>/dev/null || true
+            # Headers can also live inside the AAR under /headers/
+            [ -d "$TMPD/headers" ] && cp -r "$TMPD/headers"/* include/ 2>/dev/null || true
+            rm -rf "$TMPD"
+        fi
+    fi
 fi
 
 if [ -f lib/arm64-v8a/libjsc.so ]; then

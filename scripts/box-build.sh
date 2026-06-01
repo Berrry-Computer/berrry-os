@@ -55,8 +55,8 @@ for i in $(seq 1 60); do
   [ "$state" = "running" ] && break
   sleep 2
 done
-SSH_HOST=$(curl -sS "$API/boxes/$FORK_ID" "${AUTH[@]}" | jq -r .sshHost)
-SSH="ssh -o StrictHostKeyChecking=accept-new ubuntu@$SSH_HOST"
+SSH_HOST=$(curl -sS "$API/boxes/$FORK_ID" "${AUTH[@]}" | jq -r .ip)
+SSH="ssh -o StrictHostKeyChecking=accept-new user@$SSH_HOST"
 
 log "build on fork"
 $SSH bash <<EOF
@@ -85,19 +85,19 @@ EOF
 log "pull build outputs back"
 mkdir -p "$LOCAL_OUT"
 scp -o StrictHostKeyChecking=accept-new \
-  "ubuntu@$SSH_HOST:work/berry-os/build/vibe-latest.json" \
-  "ubuntu@$SSH_HOST:work/berry-os/build/vibe-os-*.apk" \
+  "user@$SSH_HOST:work/berry-os/build/vibe-latest.json" \
+  "user@$SSH_HOST:work/berry-os/build/vibe-os-*.apk" \
   "$LOCAL_OUT/"
 
 case "$UPLOAD_MODE" in
   cdn-host)
     : "${BOX_CDN_HOST:?must set BOX_CDN_HOST for cdn-host upload mode}"
     : "${BOX_CDN_BOX_ID:?must set BOX_CDN_BOX_ID for cdn-host upload mode}"
-    CDN_SSH_HOST=$(curl -sS "$API/boxes/$BOX_CDN_BOX_ID" "${AUTH[@]}" | jq -r .sshHost)
+    CDN_SSH_HOST=$(curl -sS "$API/boxes/$BOX_CDN_BOX_ID" "${AUTH[@]}" | jq -r .ip)
     log "upload to cdn box $BOX_CDN_BOX_ID ($CDN_SSH_HOST)"
     scp -o StrictHostKeyChecking=accept-new \
       "$LOCAL_OUT"/vibe-latest.json "$LOCAL_OUT"/vibe-os-*.apk \
-      "ubuntu@$CDN_SSH_HOST:/var/www/box/"
+      "user@$CDN_SSH_HOST:/var/www/box/"
     echo "release URL: https://$BOX_CDN_HOST/vibe-latest.json"
     ;;
   local)
