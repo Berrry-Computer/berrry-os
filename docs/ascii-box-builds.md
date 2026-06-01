@@ -226,6 +226,12 @@ After source is on the box, fetch JSC (libjsc.so + headers from npm
 ssh "user@$BOX_HOST" 'cd ~/work/berry-os && bash scripts/setup-jsc.sh'
 ```
 
+The script places headers at `third_party/jsc/include/JavaScriptCore/*.h` —
+sources include `<JavaScriptCore/JavaScript.h>`, and `Android.mk` only
+adds `third_party/jsc/include` to the search path, so the subdirectory
+matters. If you ever see `fatal error: 'JavaScriptCore/JavaScript.h'
+file not found`, the headers are flat and need to be moved one dir down.
+
 **WPE libs are a separate prereq.** `app/jni/Android.mk` references
 `third_party/wpe/lib/arm64-v8a/lib{glib,gobject,gio,wpe,...}.so` for
 link-time symbol resolution. These are not in git and not in the npm JSC
@@ -238,7 +244,22 @@ fails with a missing-prebuilt-library error. Three options:
 3. Patch `Android.mk` to make WPE optional and ship a no-browser APK
    (medium effort).
 
-### 5. Snapshot
+### 5. Snapshot (warning: persistence is unreliable)
+
+The Box docs claim `/stop` snapshots the FS and `/resume` restores it. In
+practice (verified 2026-06-01 with the toolchain at 2.7 GB and 68 WPE
+prebuilt .so files), the resume came back with only **directory skeletons
+restored** — every large file was silently zeroed out. Forking from the
+snapshot exhibited the same bug.
+
+Until that's fixed on Ascii's side, the pragmatic options are:
+
+- **Keep one box running.** Don't `/stop` it. Build serially in-place.
+  Costs a continuous 4 vCPU / 8 GB slot from your quota.
+- **Re-bootstrap each session.** ~5 min for `apt`+`sdkmanager` plus an
+  initial repo + WPE push. Box auto-archives after TTL anyway.
+
+If you do want to try snapshotting:
 
 ```bash
 SNAP_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/fork" \
@@ -246,6 +267,8 @@ SNAP_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/fork" \
   -d '{"name":"vibe-base"}' | jq -r .id)
 echo "$SNAP_ID" > .box-snapshot-id
 ```
+
+…but verify the fork actually has your install before deleting the source.
 
 Stop the original (snapshot keeps the disk image):
 

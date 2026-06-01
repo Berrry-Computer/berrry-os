@@ -36,9 +36,9 @@ rm -f "$TAR"
 # jsc-android historically had jni/ dirs directly; newer versions ship AARs
 # (Maven layout under package/dist/org/webkit/android-jsc{,-intl}/<rev>/*.aar).
 # Try the legacy path first, then unzip the AAR.
-mkdir -p lib/arm64-v8a include
+mkdir -p lib/arm64-v8a include/JavaScriptCore
 if [ -d package/dist ]; then
-    cp -r package/dist/include/* include/ 2>/dev/null || true
+    cp -r package/dist/include/* include/JavaScriptCore/ 2>/dev/null || true
 
     # legacy layout
     cp package/dist/android-jsc-intl/jni/arm64-v8a/libjsc.so lib/arm64-v8a/ 2>/dev/null || \
@@ -54,10 +54,18 @@ if [ -d package/dist ]; then
             unzip -q "$AAR" -d "$TMPD"
             cp "$TMPD/jni/arm64-v8a/libjsc.so" lib/arm64-v8a/ 2>/dev/null || true
             # Headers can also live inside the AAR under /headers/
-            [ -d "$TMPD/headers" ] && cp -r "$TMPD/headers"/* include/ 2>/dev/null || true
+            [ -d "$TMPD/headers" ] && cp -r "$TMPD/headers"/* include/JavaScriptCore/ 2>/dev/null || true
             rm -rf "$TMPD"
         fi
     fi
+fi
+
+# Source includes use <JavaScriptCore/JavaScript.h>, but our include search
+# path is third_party/jsc/include — so headers must live one level deeper.
+# Migrate flat installs from older versions of this script.
+if [ -f include/JavaScript.h ] && [ ! -f include/JavaScriptCore/JavaScript.h ]; then
+    mkdir -p include/JavaScriptCore
+    mv include/*.h include/JavaScriptCore/ 2>/dev/null || true
 fi
 
 if [ -f lib/arm64-v8a/libjsc.so ]; then
