@@ -83,6 +83,7 @@ module.exports = {
       { spec: 'tool.fonttest@full()', label: 'FontTest' },
       { spec: 'test.egl-service@full()', label: 'EGL Test' }
     ];
+    s.apps.sort(function(a, b) { return a.label.toLowerCase().localeCompare(b.label.toLowerCase()); });
   },
 
   render(ctx, env) {
