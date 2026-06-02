@@ -1,7 +1,7 @@
 // Home — horizontally paginated launcher.
 //   page -1: Claude (search/launch sessions)
 //   page  0: dashboard (status + todos + calendar + recent apps)
-//   page 1..N: 4-col app grid (excludes apps already in the recent strip)
+//   page 1..N: 4-col app grid (all apps; recents strip is in addition)
 // Swipe/arrow/chevron-tap navigates between pages.
 
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -48,6 +48,7 @@ module.exports = {
       { spec: 'input.radio@full()', label: 'Radio' },
       { spec: 'app.recorder@full()', label: 'Record' },
       { spec: 'app.tuner@full()', label: 'Tuner' },
+      { spec: 'app.chords@full()', label: 'Chords' },
       { spec: 'app.reader@full()', label: 'Reader' },
       // Internet
       { spec: 'app.browser@full()', label: 'Browser' },
@@ -109,14 +110,14 @@ module.exports = {
       return;
     }
 
-    // ── Compute apps for grid pages (exclude recents) ──
+    // ── Compute apps for grid pages ──
     var cols = (env.params && env.params.columns) || 4;
     // Icon fills ~60% of column width so labels don't dwarf the glyph on hi-dpi
     var colW = Math.floor((env.w - PAD * 2) / cols);
     var iconSize = Math.max(80, Math.floor(colW * 0.6));
     var rowsPerGridPage = 3;
     var perGridPage = cols * rowsPerGridPage;
-    var gridApps = s.apps.filter(function(a) { return s.recent.indexOf(a.spec) < 0; });
+    var gridApps = s.apps;
     var gridPages = Math.max(1, Math.ceil(gridApps.length / perGridPage));
 
     // Page range: -1 .. (gridPages)
