@@ -47,6 +47,7 @@ module.exports = {
       { spec: 'app.music@full()', label: 'Music' },
       { spec: 'input.radio@full()', label: 'Radio' },
       { spec: 'app.recorder@full()', label: 'Record' },
+      { spec: 'app.tuner@full()', label: 'Tuner' },
       { spec: 'app.reader@full()', label: 'Reader' },
       // Internet
       { spec: 'app.browser@full()', label: 'Browser' },
