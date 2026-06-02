@@ -15,6 +15,15 @@
 #   REPO_DIR           — defaults to /sdcard/berry-os
 #   WPE_LIB_DIR        — defaults to $REPO_DIR/third_party/wpe/lib/arm64-v8a
 #   PUSH_WPE           — set to 1 to (re)push WPE libs this run; default 0
+#   KEYSTORE           — local path to a *.keystore. If set, gets pushed +
+#                        used to sign. Defaults to .box-state/release.keystore
+#                        under REPO_DIR if present.
+#   KEYSTORE_PASS      — keystore + key password. default "android" (matches
+#                        the Makefile's auto-generated debug keystore).
+#   KEY_ALIAS          — default "androiddebugkey"
+#   VERSION_CODE       — default git rev-list count of HEAD (monotonic, safe
+#                        against INSTALL_FAILED_VERSION_DOWNGRADE)
+#   VERSION_NAME       — default git describe
 
 set -euo pipefail
 
@@ -34,6 +43,16 @@ REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
 WPE_LIB_DIR="${WPE_LIB_DIR:-$REPO_DIR/third_party/wpe/lib/arm64-v8a}"
 PUSH_WPE="${PUSH_WPE:-0}"
 
+DEFAULT_KEYSTORE="$REPO_DIR/.box-state/release.keystore"
+KEYSTORE="${KEYSTORE:-}"
+if [ -z "$KEYSTORE" ] && [ -f "$DEFAULT_KEYSTORE" ]; then
+  KEYSTORE="$DEFAULT_KEYSTORE"
+fi
+KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
+KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+VERSION_CODE="${VERSION_CODE:-$(cd "$REPO_DIR" && git rev-list --count HEAD)}"
+VERSION_NAME="${VERSION_NAME:-$(cd "$REPO_DIR" && git describe --tags --always 2>/dev/null || echo dev)}"
+
 API="https://ascii.dev/api/box/v1"
 AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
 
@@ -52,8 +71,8 @@ case "$STATE" in
   idle|running) ;;
   archived|archiving)
     echo "box is $STATE — disk contents are gone (Ascii bug)."
-    echo "to keep boxes alive: pass ttlSeconds:0 on create, or run a"
-    echo "keepalive curl GET against /boxes/\$BOX_ID every ~30 min."
+    echo "to keep boxes alive: pass ttlSeconds:null on create"
+    echo "(0 is invalid; null disables auto-stop — verified 2026-06-01)."
     echo "for now: create a fresh box, re-bootstrap, update BOX_BUILD_ID."
     exit 2 ;;
   *) echo "unexpected state $STATE; aborting"; exit 2 ;;
@@ -82,17 +101,34 @@ if [ "$PUSH_WPE" = "1" ]; then
      && cd $_ && tar x'
 fi
 
-# 4. build
-log "make apk on box"
-$SSH "user@$IP" '
+# 4. push keystore if we have one (so the APK signature matches the
+#    currently-installed Vibe and updates don't trigger an uninstall)
+if [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ]; then
+  log "pushing keystore"
+  $SCP "$KEYSTORE" "user@$IP:work/berry-os/release.keystore"
+  SIGN_VARS="KEYSTORE_PATH=\$HOME/work/berry-os/release.keystore \
+KEYSTORE_PASS=$KEYSTORE_PASS \
+KEY_ALIAS=$KEY_ALIAS \
+KEY_PASS=$KEYSTORE_PASS"
+else
+  log "no keystore — will use debug keystore on box (sig won't match existing install)"
+  SIGN_VARS=""
+fi
+
+# 5. build
+log "make apk on box (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)"
+$SSH "user@$IP" "
   set -e
   cd ~/work/berry-os
-  export ANDROID_HOME=~/android-sdk
-  make SDK=$ANDROID_HOME NDK=$ANDROID_HOME/ndk/28.0.13004108 apk \
-    2>&1 | tail -25
+  export ANDROID_HOME=\$HOME/android-sdk
+  make SDK=\$ANDROID_HOME NDK=\$ANDROID_HOME/ndk/28.0.13004108 \
+    $SIGN_VARS \
+    VERSION_CODE=$VERSION_CODE \
+    VERSION_NAME=$VERSION_NAME \
+    apk 2>&1 | tail -25
   echo
   ls -la build/vibe-os.apk
-'
+"
 
 # 5. pull APK to phone
 log "pulling APK -> $APK_DEST"
@@ -101,7 +137,7 @@ $SCP "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
 
-log "done. install with:"
-echo "  am start -a android.intent.action.VIEW \\"
-echo "    -t application/vnd.android.package-archive \\"
-echo "    -d file://$APK_DEST"
+log "done. install:"
+echo "  open Google Files app -> Downloads -> tap vibe-os.apk"
+echo "  (am start ACTION_VIEW with file:// is blocked on Android Q+;"
+echo "   pm install can't read /sdcard fuse from non-shell UID)"

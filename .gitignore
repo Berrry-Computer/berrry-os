@@ -28,3 +28,4 @@ vibe/data/
 vibe/fonts/
 vibe/lib/
 tmp/
+.box-state/

@@ -184,7 +184,7 @@ ssh-keygen -t ed25519 -N '' \
 BOX_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
   -H "Authorization: Bearer $BOX_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name":"vibe-base-build","ttlSeconds":14400}' | jq -r .id)
+  -d '{"name":"vibe-base-build","ttlSeconds":null}' | jq -r .id)
 
 curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/sshkey" \
   -H "Authorization: Bearer $BOX_API_KEY" \
@@ -244,38 +244,30 @@ fails with a missing-prebuilt-library error. Three options:
 3. Patch `Android.mk` to make WPE optional and ship a no-browser APK
    (medium effort).
 
-### 5. Snapshot (warning: persistence is unreliable)
+### 5. Persistence — keep the box alive
 
-The Box docs claim `/stop` snapshots the FS and `/resume` restores it. In
-practice (verified 2026-06-01 with the toolchain at 2.7 GB and 68 WPE
-prebuilt .so files), the resume came back with only **directory skeletons
-restored** — every large file was silently zeroed out. Forking from the
-snapshot exhibited the same bug.
+`/stop` *should* snapshot the disk and `/resume` *should* restore it (per
+[long-running-tasks](https://docs.ascii.dev/box/long-running-tasks.md)),
+but verified 2026-06-01 the resumed box came back with only directory
+skeletons — large files (2.7 GB SDK/NDK, 68 WPE .so) silently zeroed.
+The fork endpoint behaves the same way if you don't wait for snapshot
+completion. The fork-box reference confirms it returns
+`provisioning, snapshotAvailable: false` — copy is async, you can't
+trust the returned box until `snapshotAvailable: true` AND
+`snapshotCompletedAt` is newer than your last write.
 
-Until that's fixed on Ascii's side, the pragmatic options are:
+Pragmatic workaround (what we actually do):
 
-- **Keep one box running.** Don't `/stop` it. Build serially in-place.
-  Costs a continuous 4 vCPU / 8 GB slot from your quota.
-- **Re-bootstrap each session.** ~5 min for `apt`+`sdkmanager` plus an
-  initial repo + WPE push. Box auto-archives after TTL anyway.
+- **Pass `ttlSeconds: null` on create** to disable auto-stop. `0` is
+  invalid (min is 1); the field defaults to 3600 (1 h), which silently
+  archives your box after an hour. `null` keeps it alive indefinitely
+  (max 30 days, see long-running-tasks).
+- **Never call `/stop`.** When you actually want to bring it down,
+  `DELETE /boxes/{id}` and start fresh next session — the
+  bootstrap is only ~5 min cold.
 
-If you do want to try snapshotting:
-
-```bash
-SNAP_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/fork" \
-  -H "Authorization: Bearer $BOX_API_KEY" \
-  -d '{"name":"vibe-base"}' | jq -r .id)
-echo "$SNAP_ID" > .box-snapshot-id
-```
-
-…but verify the fork actually has your install before deleting the source.
-
-Stop the original (snapshot keeps the disk image):
-
-```bash
-curl -sS -X POST "https://ascii.dev/api/box/v1/boxes/$BOX_ID/stop" \
-  -H "Authorization: Bearer $BOX_API_KEY"
-```
+If you ever do try the snapshot path, poll until
+`snapshotCompletedAt > write_time` before trusting the disk image.
 
 ## Per-build flow — Mode A (no CDN)
 
@@ -311,18 +303,59 @@ scp "user@$FORK_HOST":work/berry-os/build/vibe-os.apk /sdcard/Download/
 curl -sS -X DELETE "https://ascii.dev/api/box/v1/boxes/$FORK_ID" \
   -H "Authorization: Bearer $BOX_API_KEY"
 
-# Trigger install (one tap to confirm)
-am start -a android.intent.action.VIEW \
-  -t application/vnd.android.package-archive \
-  -d file:///sdcard/Download/vibe-os.apk
 ```
 
-Wrap the above in a single script when you're tired of typing it.
+Wrap the above in a single script when you're tired of typing it —
+`scripts/box-rebuild.sh` already does.
 
-The debug keystore lives inside the snapshot from bootstrap, so all forks
-sign with the same key — reinstalls are accepted as updates. If you ever
-need a release-signed APK (e.g. publishing to Play), use Mode B's signing
-setup below.
+### Installing the APK on-device
+
+`am start ACTION_VIEW` with a `file:///sdcard/...` URI does NOT work on
+Android Q+ — the system installer gets "permission denied" because Vibe
+doesn't register a `FileProvider`. `pm install /sdcard/...` also fails
+(SELinux blocks `system_server` from reading fuse); `pm install -S` via
+stdin trips an AppOps null-package error.
+
+Reliable path: open the **Files** (Google Files) app from your launcher,
+navigate to Downloads, tap `vibe-os.apk`. Files passes a proper
+`content://` URI to the installer, which can then read the bytes via
+content provider regardless of fuse perms.
+
+### Keystore — match what's already installed or be ready to uninstall
+
+Every fresh `make apk` auto-generates a debug keystore at
+`build/debug.keystore`. Two builds on different machines produce
+**different** keystores → different cert signatures → install over an
+existing same-package install fails with "Package conflicts with
+existing package", forcing an uninstall (loses app data).
+
+Two ways to avoid that:
+
+1. **Push your existing keystore to the box** and sign with it. The
+   `apk` target reads these overrides:
+
+   ```bash
+   make apk \
+     KEYSTORE_PATH=$HOME/work/berry-os/release.keystore \
+     KEYSTORE_PASS=android \
+     KEY_ALIAS=androiddebugkey \
+     KEY_PASS=android \
+     VERSION_CODE=$(git rev-list --count HEAD) \
+     VERSION_NAME=$(git describe --tags --always)
+   ```
+
+   Same keystore + same signing cert across builds means in-place
+   updates. Stash `release.keystore` somewhere durable on the phone
+   (e.g. `/sdcard/berry-os/.box-state/`) and push it to the box at
+   start of each session.
+
+2. **Stable keystore in the box snapshot.** Drop the keystore into the
+   base bootstrap so every fork inherits it. Don't commit the
+   keystore — gitignored under `*.keystore` already.
+
+`VERSION_CODE` must be `>=` the currently-installed version or the
+install errors with `INSTALL_FAILED_VERSION_DOWNGRADE`. Deriving from
+`git rev-list --count HEAD` is monotonic enough.
 
 ## Per-build flow — Mode B (manifest + self-update)
 
@@ -367,7 +400,7 @@ For nginx-on-Box:
 ```bash
 CDN_ID=$(curl -sS -X POST "https://ascii.dev/api/box/v1/boxes" \
   -H "Authorization: Bearer $BOX_API_KEY" \
-  -d '{"name":"vibe-cdn","ttlSeconds":0}' | jq -r .id)
+  -d '{"name":"vibe-cdn","ttlSeconds":null}' | jq -r .id)
 
 ssh "user@$(box host $CDN_ID)" '
   sudo apt-get install -y nginx
