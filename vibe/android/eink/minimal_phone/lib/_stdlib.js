@@ -17,6 +17,7 @@ var __bus = {
     this.handlers[evt].push(fn);
   },
   off: function(evt, fn) {
+    if (fn === undefined) { delete this.handlers[evt]; return; }
     var arr = this.handlers[evt];
     if (!arr) return;
     var i = arr.indexOf(fn);
@@ -784,3 +785,4 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }
+
