@@ -2464,23 +2464,23 @@ static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectR
     return JSValueMakeUndefined(ctx);
 }
 
-/* ---- env.cache([key], [value]) — per-widget process-lifetime store ----
- * Same shape as env.scratch, but values are JSON-serialized into a C-side
- * KVCache that survives JS/.so hot reload and dies on process restart.
- * env.cache()            -> object with all keys for this widget
- * env.cache(key)         -> value (parsed) or undefined
- * env.cache(key, value)  -> set; null/undefined value deletes the key
+/* ---- env.cache / env.cacheShared — process-lifetime k/v ----
+ * Values are JSON-serialized into a C-side KVCache that survives JS/.so
+ * hot reload and dies on process restart.
+ *
+ * env.cache()           -> object with all keys for THIS widget
+ * env.cache(key)        -> value (parsed) or undefined
+ * env.cache(key, value) -> set; null/undefined value deletes the key
+ *
+ * env.cacheShared(...) takes the same shape but reads/writes a single
+ * cross-widget namespace ("__shared__"). Use for state another widget
+ * needs to see (e.g. terminal publishes sessionTabs, claude widget reads).
  */
-static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    JSCBridge* b = get_bridge(ctx);
-    WidgetData* wd = get_active_widget(b);
-    if (!wd || !b->kv) return JSValueMakeUndefined(ctx);
-
-    const char* ns = wd->id[0] ? wd->id : wd->spec;
+static JSValueRef cache_impl(JSContextRef ctx, JSCBridge* b, const char* ns,
+        size_t argc, const JSValueRef args[]) {
+    if (!b->kv) return JSValueMakeUndefined(ctx);
 
     if (argc == 0) {
-        /* return all entries as an object */
         JSObjectRef out = JSObjectMake(ctx, NULL, NULL);
         for (int i = 0; i < KVCACHE_MAX_ENTRIES; i++) {
             KVEntry* e = &b->kv->entries[i];
@@ -2498,7 +2498,6 @@ static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectR
     if (!key) return JSValueMakeUndefined(ctx);
 
     if (argc >= 2) {
-        /* set or delete */
         if (JSValueIsNull(ctx, args[1]) || JSValueIsUndefined(ctx, args[1])) {
             kvcache_del(b->kv, ns, key);
             free(key);
@@ -2519,7 +2518,6 @@ static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectR
         return args[1];
     }
 
-    /* get */
     const char* stored = kvcache_get(b->kv, ns, key);
     free(key);
     if (!stored) return JSValueMakeUndefined(ctx);
@@ -2527,6 +2525,21 @@ static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectR
     JSValueRef val = JSValueMakeFromJSONString(ctx, vstr);
     JSStringRelease(vstr);
     return val ? val : JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (!wd) return JSValueMakeUndefined(ctx);
+    const char* ns = wd->id[0] ? wd->id : wd->spec;
+    return cache_impl(ctx, b, ns, argc, args);
+}
+
+static JSValueRef js_env_cache_shared(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    return cache_impl(ctx, b, "__shared__", argc, args);
 }
 
 /* ---- env.scratch([key], [value]) — per-widget transient state ---- */
@@ -2705,6 +2718,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "close", js_env_close);
     register_func(ctx, env, "scratch", js_env_scratch);
     register_func(ctx, env, "cache", js_env_cache);
+    register_func(ctx, env, "cacheShared", js_env_cache_shared);
     register_func(ctx, env, "http", js_env_http);
 
     /* fs */

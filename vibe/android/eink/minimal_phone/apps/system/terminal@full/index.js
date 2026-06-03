@@ -5,10 +5,10 @@ var android = require('./_android.js');
 var inlineW = require('./_inline_widgets.js');
 
 var KEYCODE = {
-    A: 29, C: 31, D: 32, E: 33, L: 40,
-    N: 42, P: 44, R: 46, U: 49, V: 50,
-    W: 51, Z: 54,
-    SPACE: 62,
+    A: 29, C: 31, D: 32, E: 33, G: 35,
+    L: 40, N: 42, O: 43, P: 44, R: 46, T: 48,
+    U: 49, V: 50, W: 51, Z: 54,
+    SPACE: 62, ENTER: 66, BACKSPACE: 67,
     DIGIT_1: 8, DIGIT_2: 9, DIGIT_3: 10, DIGIT_4: 11
 };
 var RAW_MODIFIER = {
@@ -57,10 +57,13 @@ function ctrlCharForKeyCode(keyCode) {
         case KEYCODE.C: return 'c';
         case KEYCODE.D: return 'd';
         case KEYCODE.E: return 'e';
+        case KEYCODE.G: return 'g';
         case KEYCODE.L: return 'l';
         case KEYCODE.N: return 'n';
+        case KEYCODE.O: return 'o';
         case KEYCODE.P: return 'p';
         case KEYCODE.R: return 'r';
+        case KEYCODE.T: return 't';
         case KEYCODE.U: return 'u';
         case KEYCODE.W: return 'w';
         case KEYCODE.Z: return 'z';
@@ -359,6 +362,14 @@ function drawInfoScreen(ctx, env) {
     row('RS+E  line end         RS+R  history search');
     row('RS+W  delete word back');
     row('RS+N  next (^N)        RS+P  prev (^P)');
+    row('RS+T  ^T (todos)       RS+O  ^O (verbose)');
+    row('RS+G  ^G (cancel)');
+    gap();
+
+    heading('Claude Code keys (no Esc/Tab on kbd)');
+    row('RS+Bksp     Escape (cancel/dismiss)');
+    row('Alt+Space   Shift+Tab (mode cycle)');
+    row('Alt+Enter   newline in multiline input');
     gap();
 
     heading('Arrows / Paging');
@@ -394,8 +405,11 @@ module.exports = {
             activeTab: 0,
             tabCount: 1,
             showInfo: false,
-            sessionTabs: {},  // sessionId -> tabIdx for live claude sessions (new + resumed)
         });
+        // sessionTabs (claude sessionId -> tabIdx) lives in env.cacheShared
+        // so it dies with the process — exactly when its underlying PTYs do.
+        // Old persisted copy (from before env.cache existed) is purged here.
+        if (env.state.sessionTabs) delete env.state.sessionTabs;
         // On hot reload, terminals survive in C — detect them
         var anyAlive = false;
         var aliveCount = 0;
@@ -458,7 +472,7 @@ module.exports = {
             s.setupMode = 'extracting';
             s.extractStarted = false;
             s.started = false;
-            s.sessionTabs = {};
+            env.cacheShared('sessionTabs', null);
             return;
         }
 
@@ -511,7 +525,7 @@ module.exports = {
         var handoff = handoffRaw != null ? handoffRaw.replace(/^\s+|\s+$/g, '') : '';
         if (handoff.length > 0) {
             env.fs.write(RESUME_HANDOFF, '');  // consume immediately
-            if (!s.sessionTabs) s.sessionTabs = {};
+            var sessionTabs = env.cacheShared('sessionTabs') || {};
 
             // Split off optional initial prompt after the first newline.
             var firstNl = handoff.indexOf('\n');
@@ -525,13 +539,13 @@ module.exports = {
                 ? 'claude --session-id ' + sessId + promptArg
                 : 'claude --resume ' + sessId + promptArg;
 
-            var existingTab = s.sessionTabs[sessId];
+            var existingTab = sessionTabs[sessId];
             if (existingTab != null && env.termAlive(existingTab)) {
                 // Teleport — session already running in that tab
                 s.activeTab = existingTab;
                 tab = existingTab;
             } else {
-                if (existingTab != null) delete s.sessionTabs[sessId];  // stale
+                if (existingTab != null) delete sessionTabs[sessId];  // stale
                 var slot = -1;
                 for (var ri = 0; ri < MAX_TABS; ri++) {
                     if (!env.termAlive(ri)) { slot = ri; break; }
@@ -543,12 +557,13 @@ module.exports = {
                 }
                 s.activeTab = slot;
                 tab = slot;
-                s.sessionTabs[sessId] = slot;  // record now so re-taps teleport
+                sessionTabs[sessId] = slot;  // record now so re-taps teleport
                 s.pendingResumeCmd = claudeCmd;
                 s.pendingResumeTab = slot;
                 s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
                 env.timer(RESUME_SETTLE_MS);
             }
+            env.cacheShared('sessionTabs', sessionTabs);
         }
         if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
             env.termWrite(s.pendingResumeCmd + '\r', s.pendingResumeTab);
@@ -566,7 +581,17 @@ module.exports = {
         var command = env.input.command;
         var mod = sym || command || ctrl;
 
-        if (mod && keyCode) {
+        // Claude Code chords for missing keys:
+        //   Alt+Space  -> Shift+Tab (CSI Z) for cycling permission modes
+        //   Alt+Enter  -> Ctrl+J (LF) for newline inside multiline input
+        //   RS+Bksp    -> Escape for cancel/dismiss
+        if (alt && keyCode === KEYCODE.SPACE) {
+            env.termWrite('\x1b[Z', tab);
+        } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
+            env.termWrite('\n', tab);
+        } else if (mod && keyCode === KEYCODE.BACKSPACE) {
+            env.termWrite('\x1b', tab);
+        } else if (mod && keyCode) {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
                 var newTab = keyCode - KEYCODE.DIGIT_1;
                 if (newTab < s.tabCount) {

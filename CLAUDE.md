@@ -99,7 +99,7 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 | `env.scratch(key, [val])` | per widget | one render-loop pulse; dies on widget destroy / hot reload | press feedback, modal toggles, blink phase |
 | local `var` in render | per call | nothing | trivial intra-frame |
 
-`env.state` auto-saves as JSON to `state/{spec}.json` (singletons) or `state/{spec}/{params_hash}.json` (parameterized instances) after init and render. `env.cache` accepts only JSON-serializable values (stringified into a C-side table); pass `null`/`undefined` as the value to delete. Both have the same call shape as `env.scratch`: `(key)` gets, `(key, val)` sets, `()` returns the whole object for the current widget.
+`env.state` auto-saves as JSON to `state/{spec}.json` (singletons) or `state/{spec}/{params_hash}.json` (parameterized instances) after init and render. `env.cache` accepts only JSON-serializable values (stringified into a C-side table); pass `null`/`undefined` as the value to delete. Both have the same call shape as `env.scratch`: `(key)` gets, `(key, val)` sets, `()` returns the whole object for the current widget. `env.cacheShared(...)` takes the same shape but reads/writes a single cross-widget namespace — use it when one widget needs to publish state another widget reads (e.g. terminal publishes `sessionTabs` for the claude session browser to consume).
 
 **Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`). Editing a widget file destroys all instances of that one widget and reloads it — other widgets, the JSC bridge, and the JS context all stay up. Editing `_stdlib.js` triggers a full JSC tear-down + recreate (terminals and nav stack are detached/reattached, `env.cache` is preserved because it lives on `VibeApp`). Editing the native `.so` (via the loader) recreates the bridge; `VibeApp` is memcpy'd across the swap so `env.cache` survives that too. Process restart wipes everything except `env.state`.
 
@@ -159,7 +159,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
-**State (see State management above):** `env.state` (disk-persisted), `env.cache(key, [val])` (process-lifetime, survives hot reload), `env.scratch(key, [val])` (transient, dies on hot reload).
+**State (see State management above):** `env.state` (disk-persisted), `env.cache(key, [val])` (process-lifetime, survives hot reload, per-widget), `env.cacheShared(key, [val])` (same lifetime, cross-widget namespace), `env.scratch(key, [val])` (transient, dies on hot reload).
 
 **System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.log(msg)` — logcat output.
 

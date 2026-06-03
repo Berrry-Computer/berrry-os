@@ -87,25 +87,18 @@ function _uuid() {
 var TITLE_HEAD_BYTES = 65536;
 
 // Live-session map: which session ids currently have an alive terminal tab.
-// Source of truth is the terminal app's persisted state — its sessionTabs
-// is a {sessionId: tabIdx} map, but most entries can be stale (the file
-// keeps every id ever launched), so we filter by env.termAlive(tabIdx).
-// Returns {sessionId: true} or null on read/parse failure.
-var TERM_STATE_PATH = VIBE_ROOT + '/state/app.terminal@full().json';
+// Terminal publishes {sessionId: tabIdx} into env.cacheShared('sessionTabs');
+// we filter by env.termAlive(tabIdx) since the map can hold stale slots after
+// claude exits but bash stays.
 function _liveSessions(env) {
-  var raw = env.fs.readAbs(TERM_STATE_PATH);
-  if (!raw) return null;
-  try {
-    var st = JSON.parse(raw);
-    var map = st && st.sessionTabs;
-    if (!map || typeof map !== 'object') return null;
-    var live = {};
-    for (var id in map) {
-      var tab = map[id];
-      if (typeof tab === 'number' && env.termAlive(tab)) live[id] = true;
-    }
-    return live;
-  } catch (e) { return null; }
+  var map = env.cacheShared('sessionTabs');
+  if (!map || typeof map !== 'object') return null;
+  var live = {};
+  for (var id in map) {
+    var tab = map[id];
+    if (typeof tab === 'number' && env.termAlive(tab)) live[id] = true;
+  }
+  return live;
 }
 
 module.exports = {
