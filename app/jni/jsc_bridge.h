@@ -5,6 +5,7 @@
 #include "font.h"
 #include "input.h"
 #include "terminal.h"
+#include "kvcache.h"
 
 typedef struct JSCBridge JSCBridge;
 
@@ -14,7 +15,7 @@ typedef struct {
     char params_json[1024];
 } NavEntry;
 
-JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr);
+JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr, KVCache* kv);
 void jsc_set_screen_dpi(JSCBridge* bridge, int dpi);  /* used to compute env.scale */
 int jsc_has_widget(JSCBridge* bridge, const char* spec);
 int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);

@@ -17,6 +17,7 @@
 #include "widget.h"
 #include "hotreload.h"
 #include "jsc_bridge.h"
+#include "kvcache.h"
 #include "net.h"
 #include "paths.h"
 #include "webview.h"
@@ -89,6 +90,8 @@ typedef struct {
      * The loader detects the new struct_size and knows the extra bytes
      * are valid (they were zeroed padding before).
      */
+
+    KVCache kv;                 /* env.cache backing store; process-lifetime */
 
 } VibeApp;
 
@@ -285,7 +288,7 @@ static void vibe_startup(struct android_app* app, int reload) {
     image_init();
 
     /* JSC bridge — always recreated (has function pointers into .so) */
-    v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+    v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr, &v->kv);
     if (!v->jsc) {
         LOGE("JSC init failed!");
         if (!reload) { free(v); app->userData = NULL; }
@@ -630,7 +633,7 @@ static int vibe_tick(struct android_app* app) {
                 jsc_call_destroy(v->jsc, v->boot_specs[i]);
             }
             jsc_destroy(v->jsc);
-            v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr);
+            v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr, &v->kv);
             if (v->jsc) {
                 jsc_terminals_attach(v->jsc, saved_terms);
                 load_and_init_widgets(v);

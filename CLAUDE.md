@@ -90,9 +90,18 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 
 **Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
 
-**State persistence:** Widget state (`env.state`) is auto-saved as JSON. Singletons: `state/{spec}.json`. Parameterized instances: `state/{spec}/{params_hash}.json`. Saved after both init and render calls.
+**State management:** Four tiers, pick by lifetime + scope:
 
-**Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`) — any file change destroys all widgets, reinits the JSC bridge, and reloads everything.
+| API | Scope | Survives | Use for |
+| --- | --- | --- | --- |
+| `env.state` | per widget (auto-keyed by spec + params hash) | disk | persisted user data, app config, last-viewed item |
+| `env.cache(key, [val])` | per widget (auto-namespaced) | hot reload (JS + .so); dies on process restart | mappings to live in-process resources (PTY tabs, http response caches, decoded blobs) |
+| `env.scratch(key, [val])` | per widget | one render-loop pulse; dies on widget destroy / hot reload | press feedback, modal toggles, blink phase |
+| local `var` in render | per call | nothing | trivial intra-frame |
+
+`env.state` auto-saves as JSON to `state/{spec}.json` (singletons) or `state/{spec}/{params_hash}.json` (parameterized instances) after init and render. `env.cache` accepts only JSON-serializable values (stringified into a C-side table); pass `null`/`undefined` as the value to delete. Both have the same call shape as `env.scratch`: `(key)` gets, `(key, val)` sets, `()` returns the whole object for the current widget.
+
+**Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`). Editing a widget file destroys all instances of that one widget and reloads it — other widgets, the JSC bridge, and the JS context all stay up. Editing `_stdlib.js` triggers a full JSC tear-down + recreate (terminals and nav stack are detached/reattached, `env.cache` is preserved because it lives on `VibeApp`). Editing the native `.so` (via the loader) recreates the bridge; `VibeApp` is memcpy'd across the swap so `env.cache` survives that too. Process restart wipes everything except `env.state`.
 
 **Icons:** Each app directory can contain an `icon.js` alongside `index.js` (e.g. `apps/internet/weather@full/icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
 
@@ -150,9 +159,9 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
-**Scratch:** `env.scratch(key)` → get, `env.scratch(key, val)` → set, `env.scratch()` → whole object. Per-widget transient in-memory state, not persisted to disk. Dies on hot reload. For press feedback, modal toggles, blink phase.
+**State (see State management above):** `env.state` (disk-persisted), `env.cache(key, [val])` (process-lifetime, survives hot reload), `env.scratch(key, [val])` (transient, dies on hot reload).
 
-**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.state` — per-widget persistent state object (keyed by spec + params hash for instances). `env.log(msg)` — logcat output.
+**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.log(msg)` — logcat output.
 
 **Input object (`env.input`):**
 - `key` — key name (`"a"`, `"Enter"`, `"Backspace"`), `text` — resolved character (respects Alt)
@@ -215,6 +224,20 @@ echo '{"spec":"app.weather@full()","state":"/sdcard/berry-os/vibe/testbed-state.
 ```
 
 Fields: `spec` (required widget spec), `state` (optional path to JSON state file to inject), `output` (optional PNG output path, defaults to `testbed-output.png`). Uses `stb_image_write.h` for PNG encoding. The widget is rendered full-screen (600×800), state is loaded from the provided file, and the request file is deleted after processing.
+
+## CLI Bridge (`vibe-data`)
+
+File-trigger RPC into the running app's JSC bridge. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.
+
+```bash
+python3 scripts/vibe-data location get
+python3 scripts/vibe-data contacts list --search alice --limit 20
+python3 scripts/vibe-data --raw '{"provider":"location","method":"get"}'
+```
+
+Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{reqId, provider, method, args}`. `main.c:544-574` polls for that file (100ms tick) and emits a `claude_query` event. The `claude_bridge` service (`vibe/android/eink/minimal_phone/services/claude_bridge/index.js`) dispatches to a provider under `data/providers/<name>/index.js` and writes `/sdcard/berry-os/vibe/claude-reply.json`. The CLI polls for a matching `reqId`. Flags: `--timeout SEC`, `--watch SEC`, `--json`, `--quiet`.
+
+Add a new provider by dropping `data/providers/<name>/index.js` (exporting methods as `(env, args) -> data | Promise<data>`) and adding an entry to the `providers` map in `services/claude_bridge/index.js`.
 
 ## Key Implementation Details
 

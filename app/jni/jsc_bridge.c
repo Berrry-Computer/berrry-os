@@ -75,6 +75,7 @@ struct JSCBridge {
     int font_cache_count;
     InputState* input;
     InputManager* input_mgr;
+    KVCache* kv;                 /* process-lifetime k/v store; backs env.cache */
     int screen_dpi;              /* 160 = mdpi baseline; defaults to 160 (scale=1.0) */
 
     /* drawing state */
@@ -2463,6 +2464,71 @@ static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectR
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.cache([key], [value]) — per-widget process-lifetime store ----
+ * Same shape as env.scratch, but values are JSON-serialized into a C-side
+ * KVCache that survives JS/.so hot reload and dies on process restart.
+ * env.cache()            -> object with all keys for this widget
+ * env.cache(key)         -> value (parsed) or undefined
+ * env.cache(key, value)  -> set; null/undefined value deletes the key
+ */
+static JSValueRef js_env_cache(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    WidgetData* wd = get_active_widget(b);
+    if (!wd || !b->kv) return JSValueMakeUndefined(ctx);
+
+    const char* ns = wd->id[0] ? wd->id : wd->spec;
+
+    if (argc == 0) {
+        /* return all entries as an object */
+        JSObjectRef out = JSObjectMake(ctx, NULL, NULL);
+        for (int i = 0; i < KVCACHE_MAX_ENTRIES; i++) {
+            KVEntry* e = &b->kv->entries[i];
+            if (!e->value_json) continue;
+            if (strcmp(e->ns, ns) != 0) continue;
+            JSStringRef vstr = JSStringCreateWithUTF8CString(e->value_json);
+            JSValueRef val = JSValueMakeFromJSONString(ctx, vstr);
+            JSStringRelease(vstr);
+            if (val) set_prop_value(ctx, out, e->key, val);
+        }
+        return (JSValueRef)out;
+    }
+
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    if (!key) return JSValueMakeUndefined(ctx);
+
+    if (argc >= 2) {
+        /* set or delete */
+        if (JSValueIsNull(ctx, args[1]) || JSValueIsUndefined(ctx, args[1])) {
+            kvcache_del(b->kv, ns, key);
+            free(key);
+            return JSValueMakeUndefined(ctx);
+        }
+        JSStringRef json = JSValueCreateJSONString(ctx, args[1], 0, NULL);
+        if (json) {
+            size_t need = JSStringGetMaximumUTF8CStringSize(json);
+            char* buf = (char*)malloc(need);
+            if (buf) {
+                JSStringGetUTF8CString(json, buf, need);
+                kvcache_set(b->kv, ns, key, buf);
+                free(buf);
+            }
+            JSStringRelease(json);
+        }
+        free(key);
+        return args[1];
+    }
+
+    /* get */
+    const char* stored = kvcache_get(b->kv, ns, key);
+    free(key);
+    if (!stored) return JSValueMakeUndefined(ctx);
+    JSStringRef vstr = JSStringCreateWithUTF8CString(stored);
+    JSValueRef val = JSValueMakeFromJSONString(ctx, vstr);
+    JSStringRelease(vstr);
+    return val ? val : JSValueMakeUndefined(ctx);
+}
+
 /* ---- env.scratch([key], [value]) — per-widget transient state ---- */
 static JSValueRef js_env_scratch(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -2638,6 +2704,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
     register_func(ctx, env, "close", js_env_close);
     register_func(ctx, env, "scratch", js_env_scratch);
+    register_func(ctx, env, "cache", js_env_cache);
     register_func(ctx, env, "http", js_env_http);
 
     /* fs */
@@ -2733,7 +2800,7 @@ void jsc_set_screen_dpi(JSCBridge* bridge, int dpi) {
     JSStringRelease(src);
 }
 
-JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr) {
+JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, InputManager* input_mgr, KVCache* kv) {
     JSCBridge* bridge = (JSCBridge*)calloc(1, sizeof(JSCBridge));
     if (!bridge) return NULL;
 
@@ -2741,6 +2808,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->font = font;
     bridge->active_font = font;
     bridge->input = input;
+    bridge->kv = kv;
     bridge->screen_dpi = 160;  /* default mdpi; overwritten by jsc_set_screen_dpi */
 
     /* Load monospace font for terminal */
@@ -3248,13 +3316,16 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         }
     }
 
-    /* Re-create the singleton if it was the active (nav-stack top) widget */
+    /* Re-create the singleton if it was the active (nav-stack top) widget,
+     * or if it's a headless service (which is never on the nav stack but
+     * must keep running across hot reloads). */
     int is_active = 0;
     if (bridge->nav_depth > 0) {
         const char* top = bridge->nav_stack[bridge->nav_depth - 1].spec;
         if (strcmp(top, spec) == 0) is_active = 1;
     }
-    if (is_active) {
+    int is_service = (strncmp(spec, "service.", 8) == 0);
+    if (is_active || is_service) {
         char* js = widget_load_js(spec);
         if (!js) {
             LOGE("Reload: failed to read %s from disk", spec);
