@@ -86,6 +86,28 @@ function _uuid() {
 // message, but far cheaper than reading a multi-MB file whole.
 var TITLE_HEAD_BYTES = 65536;
 
+// Live-session map: which session ids currently have an alive terminal tab.
+// Source of truth is the terminal app's persisted state — its sessionTabs
+// is a {sessionId: tabIdx} map, but most entries can be stale (the file
+// keeps every id ever launched), so we filter by env.termAlive(tabIdx).
+// Returns {sessionId: true} or null on read/parse failure.
+var TERM_STATE_PATH = VIBE_ROOT + '/state/app.terminal@full().json';
+function _liveSessions(env) {
+  var raw = env.fs.readAbs(TERM_STATE_PATH);
+  if (!raw) return null;
+  try {
+    var st = JSON.parse(raw);
+    var map = st && st.sessionTabs;
+    if (!map || typeof map !== 'object') return null;
+    var live = {};
+    for (var id in map) {
+      var tab = map[id];
+      if (typeof tab === 'number' && env.termAlive(tab)) live[id] = true;
+    }
+    return live;
+  } catch (e) { return null; }
+}
+
 module.exports = {
   name: 'app.claude',
   params: {},
@@ -262,11 +284,14 @@ module.exports = {
       ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
       : new Date();
 
+    var live = _liveSessions(env);
+
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
       var it = filtered[vi + scroll];
       var iy = ly.y + vi * rowH;
       var isPressed = env.input.pressed === 'sess:' + it.id;
+      var isLive = !!(live && live[it.id]);
 
       if (isPressed) {
         ctx.fillRect(0, iy, W, rowH);
@@ -281,6 +306,10 @@ module.exports = {
       ctx.setFont(FONT.small);
       var dateW = dateStr ? ctx.measureText(dateStr).width : 0;
       var dateGap = dateStr ? GAP : 0;
+
+      if (isLive) {
+        ctx.fillCircle(PAD / 2, iy + Math.floor(rowH / 2), 3);
+      }
 
       ctx.setFont(compact ? FONT.small : FONT.body);
       var title = truncateText(ctx, it.title, W - PAD * 2 - dateW - dateGap);
