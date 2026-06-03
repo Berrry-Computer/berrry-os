@@ -24,7 +24,8 @@ var providers = {
   calllog:  'calllog',
   fs:       'fs',
   system:   'system',
-  updater:  'updater'
+  updater:  'updater',
+  vibrate:  'vibrate'
 };
 
 var cache = {};
