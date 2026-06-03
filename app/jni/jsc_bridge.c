@@ -405,15 +405,20 @@ static int create_widget_instance(JSCBridge* bridge, const char* spec,
     wd->last_render_time = now_ms();
     wd->override_params = params_val;
 
-    /* Load persisted state from disk */
+    /* Load persisted state from disk. Protect into a C local before
+     * publishing to wd->state — once the ref leaves a C-stack slot for a
+     * heap-resident WidgetData field, the concurrent JSC HeapHelper can
+     * collect it before JSValueProtect runs. */
     JSValueRef loaded = state_load(bridge, spec, params_hash);
+    JSValueRef state_val;
     if (loaded && !JSValueIsNull(bridge->ctx, loaded) &&
         !JSValueIsUndefined(bridge->ctx, loaded)) {
-        wd->state = loaded;
+        state_val = loaded;
     } else {
-        wd->state = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
+        state_val = (JSValueRef)JSObjectMake(bridge->ctx, NULL, NULL);
     }
-    JSValueProtect(bridge->ctx, wd->state);
+    JSValueProtect(bridge->ctx, state_val);
+    wd->state = state_val;
 
     LOGI("Created widget instance: %s (index %d)", wid, idx);
     return idx;
@@ -3281,6 +3286,22 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
         if (wd->scratch) JSValueUnprotect(bridge->ctx, (JSValueRef)wd->scratch);
         memset(wd, 0, sizeof(WidgetData));
+    }
+
+    /* Invalidate require() cache for the reloaded file. Without this, any
+     * widget that did require('<spec>') still sees the OLD exports, and the
+     * old protected ref keeps a dead compiled function alive — which the GC
+     * eventually trips over. Key is the resolved path, which for spec files
+     * equals "<spec>.js" — i.e. the filename we were handed. */
+    for (int i = 0; i < bridge->module_count; i++) {
+        if (strcmp(bridge->modules[i].id, filename) != 0) continue;
+        JSValueRef stale = bridge->modules[i].exports;
+        if (stale && !JSValueIsUndefined(bridge->ctx, stale))
+            JSValueUnprotect(bridge->ctx, stale);
+        bridge->modules[i] = bridge->modules[bridge->module_count - 1];
+        bridge->module_count--;
+        LOGI("Reload: dropped stale module cache entry %s", filename);
+        break;
     }
 
     /* If this is an .icon.js file, clear its icon cache entry and re-render */
