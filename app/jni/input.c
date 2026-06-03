@@ -143,6 +143,36 @@ static const char* alt_char_for_keycode(int32_t keycode) {
     }
 }
 
+/* Shifted-symbol layer — the Minimal Phone kernel synthesises Shift_LEFT +
+ * symbol for several Alt+letter combos (e.g. Alt+N arrives as Shift_LEFT + / → "?").
+ * Right-shift is repurposed as Ctrl, so this only fires on SHIFT_LEFT_ON. */
+static const char* shift_char_for_keycode(int32_t keycode) {
+    switch (keycode) {
+        case AKEYCODE_SLASH:         return "?";
+        case AKEYCODE_1:             return "!";
+        case AKEYCODE_2:             return "@";
+        case AKEYCODE_3:             return "#";
+        case AKEYCODE_4:             return "$";
+        case AKEYCODE_5:             return "%";
+        case AKEYCODE_6:             return "^";
+        case AKEYCODE_7:             return "&";
+        case AKEYCODE_8:             return "*";
+        case AKEYCODE_9:             return "(";
+        case AKEYCODE_0:             return ")";
+        case AKEYCODE_MINUS:         return "_";
+        case AKEYCODE_EQUALS:        return "+";
+        case AKEYCODE_LEFT_BRACKET:  return "{";
+        case AKEYCODE_RIGHT_BRACKET: return "}";
+        case AKEYCODE_BACKSLASH:     return "|";
+        case AKEYCODE_SEMICOLON:     return ":";
+        case AKEYCODE_APOSTROPHE:    return "\"";
+        case AKEYCODE_COMMA:         return "<";
+        case AKEYCODE_PERIOD:        return ">";
+        case AKEYCODE_GRAVE:         return "~";
+        default: return NULL;
+    }
+}
+
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta) {
     if (action != AKEY_EVENT_ACTION_DOWN) return;
 
@@ -221,9 +251,18 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
     state->key = name;
     state->key_code = keycode;
 
-    /* Resolve character: use alt-layer if ALT held, otherwise base */
-    const char* ch = effective_alt ? alt_char_for_keycode(keycode) : name;
+    /* Resolve character. The kernel/keychars file on the Minimal Phone often
+     * pre-resolves Alt+letter to a different keycode (Alt+W → AKEYCODE_1) or
+     * synthesises Shift_LEFT + symbol (Alt+N → Shift_LEFT + /). So:
+     *   1. if ALT held, try the alt-layer table (legacy / bare-letter path),
+     *   2. else if Shift_LEFT held, try the shift-symbol table,
+     *   3. fall back to `name` from keycode_to_string (OS-resolved char). */
     int shift = (meta & AMETA_SHIFT_ON) != 0;
+    int meta_shift_left = (meta & AMETA_SHIFT_LEFT_ON) != 0;
+    const char* ch = NULL;
+    if (effective_alt) ch = alt_char_for_keycode(keycode);
+    if (!ch && meta_shift_left) ch = shift_char_for_keycode(keycode);
+    if (!ch) ch = name;
 
     LOGI("key: keycode=%d scancode=%d name=%s alt=%d sym=%d command=%d ctrl=%d shift=%d ch=%s meta=0x%x",
          keycode, scancode, name ? name : "(null)", effective_alt, effective_sym,
