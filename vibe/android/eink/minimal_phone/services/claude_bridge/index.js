@@ -14,14 +14,17 @@
 
 var REPLY_PATH = VIBE_ROOT + '/claude-reply.json';
 
+// Provider modules are registered by the C widget scanner under their
+// bare directory name (data/providers/<name>/index.js -> spec "<name>").
+// require() doesn't resolve "../" paths, so use the bare spec.
 var providers = {
-  location: '../../data/providers/location',
-  contacts: '../../data/providers/contacts',
-  sms:      '../../data/providers/sms',
-  calllog:  '../../data/providers/calllog',
-  fs:       '../../data/providers/fs',
-  system:   '../../data/providers/system',
-  updater:  '../../data/providers/updater'
+  location: 'location',
+  contacts: 'contacts',
+  sms:      'sms',
+  calllog:  'calllog',
+  fs:       'fs',
+  system:   'system',
+  updater:  'updater'
 };
 
 var cache = {};
@@ -88,6 +91,10 @@ module.exports = {
       env.log('claude_bridge: __bus missing — stdlib not loaded?');
       return;
     }
+    // Drop any stale subscription from a previous load so hot-reload
+    // doesn't accumulate dead closures that re-run old code.
+    __bus.off('claude_query');
+    cache = {};
     __bus.on('claude_query', function(q) { handle(env, q); });
     env.log('claude_bridge: subscribed to claude_query');
   },
