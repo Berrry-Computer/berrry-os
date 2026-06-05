@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# One-time bootstrap for an Ascii Box that will build bootstrap-aarch64.tar.gz
+# (the Vibe userland tarball). Parallel to box-bootstrap.sh (which is for APK
+# builds). Run inside a fresh box (4 vCPU / 8 GB / 80 GB / Ubuntu / x86_64).
+#
+# After this script succeeds:
+#   1. snapshot/fork the box -> save the id as your vibe-packages-base
+#   2. update REPO_URL below if vibe-packages lives elsewhere
+#   3. drive per-build forks from scripts/box-build-bootstrap.sh
+#
+# What it installs:
+#   - docker (vibe-packages cross-compiles inside termux's docker image)
+#   - vibe-packages clone + warm ccache (one cold full build, ~1-2 h on 4 vCPU)
+#   - berry-os clone (for scripts/build-bootstrap.sh that assembles the tarball)
+
+set -euo pipefail
+
+# vibe-packages is NOT a separate repo — it's stock termux/termux-packages with
+# one line changed in scripts/properties.sh:
+#   TERMUX_APP__PACKAGE_NAME="com.vibe.os"   (was com.termux)
+# so debs extract under /data/data/com.vibe.os/files/usr/. We clone upstream
+# and apply the patch here. See docs/claude-code-on-device.md.
+TERMUX_PACKAGES_URL="${TERMUX_PACKAGES_URL:-https://github.com/termux/termux-packages.git}"
+TERMUX_PACKAGES_BRANCH="${TERMUX_PACKAGES_BRANCH:-master}"
+VIBE_PKG_PREFIX="${VIBE_PKG_PREFIX:-com.vibe.os}"
+REPO_URL="${REPO_URL:-https://github.com/Strawberry-Computer/berrry-os.git}"
+REPO_BRANCH="${REPO_BRANCH:-main}"
+SKIP_SEED_BUILD="${SKIP_SEED_BUILD:-0}"
+
+# Packages to seed the ccache with on first build. Override to extend.
+# Current bootstrap inventory + the additions from the missing-tools audit:
+#   jq ripgrep tmux make gh fd tree dnsutils netcat-openbsd
+SEED_PACKAGES="${SEED_PACKAGES:-bash coreutils findutils grep sed gawk \
+  tar gzip xz bzip2 zip unzip file less nano curl wget openssl ca-certificates \
+  git openssh nodejs npm python clang make \
+  jq ripgrep tmux gh fd tree dnsutils netcat-openbsd}"
+
+log() { printf '\n=== %s ===\n' "$*"; }
+
+log "apt: docker + base utils"
+sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  docker.io git curl jq rsync ca-certificates tmux
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+# usermod takes effect on next login. For this session, use sudo for docker.
+
+log "clone termux-packages from $TERMUX_PACKAGES_URL -> ~/work/vibe-packages"
+mkdir -p "$HOME/work"
+cd "$HOME/work"
+if [ ! -d vibe-packages ]; then
+  git clone --depth 1 --branch "$TERMUX_PACKAGES_BRANCH" \
+    "$TERMUX_PACKAGES_URL" vibe-packages
+fi
+
+log "patch scripts/properties.sh: TERMUX_APP__PACKAGE_NAME=$VIBE_PKG_PREFIX"
+cd "$HOME/work/vibe-packages"
+# Idempotent: sed only rewrites if value differs.
+sed -i "s|^TERMUX_APP__PACKAGE_NAME=.*|TERMUX_APP__PACKAGE_NAME=\"$VIBE_PKG_PREFIX\"|" \
+  scripts/properties.sh
+grep '^TERMUX_APP__PACKAGE_NAME=' scripts/properties.sh
+
+log "clone berry-os (for scripts/build-bootstrap.sh)"
+cd "$HOME/work"
+if [ ! -d berry-os ]; then
+  git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" berry-os 2>/dev/null \
+    || echo "berry-os clone failed (private?). Push it up before per-build runs."
+fi
+
+log "pull termux build docker image (~2 GB)"
+# run-docker.sh pulls the image on first use; do it now so it's in the snapshot.
+sudo ./scripts/run-docker.sh true 2>&1 | tail -5 || {
+  echo "docker image pull failed — check ./scripts/run-docker.sh"
+  exit 2
+}
+
+if [ "$SKIP_SEED_BUILD" = "1" ]; then
+  log "SKIP_SEED_BUILD=1 — leaving ccache cold (snapshot will be smaller but"
+  log "first per-build fork pays the ~1-2 h cold-build cost instead)"
+else
+  log "seed build: $SEED_PACKAGES (~1-2 h on 4 vCPU, warms ccache)"
+  # shellcheck disable=SC2086
+  sudo ./scripts/run-docker.sh ./build-package.sh -a aarch64 $SEED_PACKAGES \
+    2>&1 | tail -40
+  log "seed build complete; output:"
+  ls -la output/ | head -20
+fi
+
+log "persist env for future ssh sessions"
+cat >> "$HOME/.bashrc" <<'EOF'
+
+# --- vibe-packages build env (added by box-bootstrap-pkgs.sh) ---
+export VIBE_PACKAGES_DIR="$HOME/work/vibe-packages"
+export BERRY_OS_DIR="$HOME/work/berry-os"
+# --- end vibe-packages build env ---
+EOF
+
+log "bootstrap complete"
+df -h /
+echo
+echo "Toolchain ready at:"
+echo "  vibe-packages = $HOME/work/vibe-packages"
+echo "  berry-os      = $HOME/work/berry-os"
+echo "  docker image  = (pulled, in snapshot)"
+echo
+echo "Next steps:"
+echo "  1. snapshot/fork this box; save fork id as BOX_PKGS_BASE_ID"
+echo "  2. stop the original (or DELETE it; bootstrap is ~30 min cold reseed)"
+echo "  3. from phone/laptop: scripts/box-build-bootstrap.sh"
