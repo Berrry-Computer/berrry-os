@@ -83,7 +83,22 @@ The right answer (for everything except network) is "don't extract, run the ELF 
 
 ## What's already in place
 
-`vibe-packages/` is a fork of termux-packages with `TERMUX_APP__PACKAGE_NAME="com.vibe.os"` baked into `scripts/properties.sh`. The same fork is checked out on the build server (`fast-near-9tb-1:~/vibe-packages/`) and is the only place where `./scripts/run-docker.sh ./build-package.sh -a aarch64 <pkg>` will produce debs that extract to `/data/data/com.vibe.os/files/usr/`.
+`vibe-packages/` is a plain checkout of [termux/termux-packages](https://github.com/termux/termux-packages) (stock `master`) with a **single one-line local edit** in `scripts/properties.sh`:
+
+```diff
+-TERMUX_APP__PACKAGE_NAME="com.termux"
++TERMUX_APP__PACKAGE_NAME="com.vibe.os"
+```
+
+That is the *entire* customization — there is no separate Strawberry-Computer fork repo. To recreate the checkout from scratch:
+
+```bash
+git clone https://github.com/termux/termux-packages.git vibe-packages
+cd vibe-packages
+sed -i 's/^TERMUX_APP__PACKAGE_NAME="com.termux"/TERMUX_APP__PACKAGE_NAME="com.vibe.os"/' scripts/properties.sh
+```
+
+`vibe-packages/` is gitignored by berrry-os (it's a large upstream tree, not vendored). The same checkout lives on the build server (`fast-near-9tb-1:~/vibe-packages/`) and is the only place where `./scripts/run-docker.sh ./build-package.sh -a aarch64 <pkg>` will produce debs that extract to `/data/data/com.vibe.os/files/usr/`.
 
 The on-device userland under `/data/data/com.vibe.os/files/usr/` is a Termux bootstrap relocated to the `com.vibe.os` prefix. It doesn't ship `proot` by default — the steps below add it plus a Debian rootfs.
 
