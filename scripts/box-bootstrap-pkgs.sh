@@ -28,12 +28,11 @@ REPO_BRANCH="${REPO_BRANCH:-main}"
 SKIP_SEED_BUILD="${SKIP_SEED_BUILD:-0}"
 
 # Packages to seed the ccache with on first build. Override to extend.
-# Current bootstrap inventory + the additions from the missing-tools audit:
-#   jq ripgrep tmux make gh fd tree dnsutils netcat-openbsd
-SEED_PACKAGES="${SEED_PACKAGES:-bash coreutils findutils grep sed gawk \
-  tar gzip xz bzip2 zip unzip file less nano curl wget openssl ca-certificates \
-  git openssh nodejs npm python clang make \
-  jq ripgrep tmux gh fd tree dnsutils netcat-openbsd}"
+# These are the ADDITIONS layered on top of bootstrap-aarch64.tar.gz from the
+# existing build server. Don't put bash/coreutils/openssl/etc. here — they're
+# already in the bootstrap and rebuilding them risks tripping the known
+# termux-am/Gradle SDK-license bug for no win.
+SEED_PACKAGES="${SEED_PACKAGES:-jq ripgrep tmux make gh fd tree dnsutils netcat-openbsd}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
 
@@ -83,13 +82,27 @@ if [ "$SKIP_SEED_BUILD" = "1" ]; then
   log "SKIP_SEED_BUILD=1 — leaving ccache cold (snapshot will be smaller but"
   log "first per-build fork pays the ~1-2 h cold-build cost instead)"
 else
-  log "seed build: $SEED_PACKAGES (~1-2 h on 4 vCPU, warms ccache)"
+  log "seed build: $SEED_PACKAGES"
   cd "$HOME/work/vibe-packages"
-  # shellcheck disable=SC2086
-  ./scripts/run-docker.sh ./build-package.sh -a aarch64 $SEED_PACKAGES \
-    2>&1 | tail -40
+  # Per-package loop — one failure (e.g. a transitive termux-am Gradle dep
+  # tripping on the SDK platform-33 license bug) shouldn't kill the batch.
+  # Each package gets its own log line so progress is visible in real time.
+  FAILED=""
+  for pkg in $SEED_PACKAGES; do
+    log "building $pkg"
+    if ./scripts/run-docker.sh ./build-package.sh -a aarch64 "$pkg" 2>&1 \
+        | tail -20; then
+      echo "  $pkg OK"
+    else
+      echo "  $pkg FAILED — continuing"
+      FAILED="$FAILED $pkg"
+    fi
+  done
   log "seed build complete; output:"
-  ls -la output/ | head -20
+  ls -la output/ | head -30
+  if [ -n "$FAILED" ]; then
+    log "FAILED packages:$FAILED"
+  fi
 fi
 
 log "persist env for future ssh sessions"
