@@ -7,10 +7,53 @@ var _scanning = false;
 var _player = 0;
 var _playing = false;
 var _playingIdx = -1;
+var _permRequested = false;
 
 var RECORDINGS_DIR = VIBE_DATA + '/recordings';
 
-function startRecording(env, s) {
+// Inline RECORD_AUDIO grant. The require() cache for lib/_android.js is
+// not invalidated on hot reload, so depending on Android.hasAudioPermission
+// would only work after a full app restart. Inline keeps the recorder
+// self-contained and reloads cleanly.
+function checkAudioPermission(env, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.RECORD_AUDIO'],
+    function(err, result) { cb(!err && result === 0); });
+}
+
+function requestAudioPermission(env, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.newArray('java/lang/String', 1, function(err, perms) {
+    if (err) { cb && cb('array creation failed'); return; }
+    env.jni.setElement(perms, 0, 'android.permission.RECORD_AUDIO', function() {
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+        [perms, 3], function(err) {
+          env.jni.release(perms);
+          cb && cb(err);
+        });
+    });
+  });
+}
+
+function tryStart(env, s) {
+  checkAudioPermission(env, function(ok) {
+    if (!ok) {
+      s.error = _permRequested
+        ? 'Microphone permission denied — enable RECORD_AUDIO in Settings'
+        : 'Requesting microphone permission…';
+      if (!_permRequested) {
+        _permRequested = true;
+        requestAudioPermission(env, function() {});
+      }
+      return;
+    }
+    _permRequested = false;
+    beginRecording(env, s);
+  });
+}
+
+function beginRecording(env, s) {
   var filename = 'rec_' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.3gp';
   var path = RECORDINGS_DIR + '/' + filename;
   s.currentFile = path;
@@ -25,14 +68,18 @@ function startRecording(env, s) {
   env.jni.newObject('android/media/MediaRecorder', '()V', [], function(err, rec) {
     if (err || !rec) { s.error = 'Microphone unavailable'; return; }
     _recorder = rec;
-    env.jni.call(rec, 'setAudioSource', '(I)V', [1], function() {
-      env.jni.call(rec, 'setOutputFormat', '(I)V', [1], function() {
-        env.jni.call(rec, 'setAudioEncoder', '(I)V', [3], function() {
-          env.jni.call(rec, 'setOutputFile', '(Ljava/lang/String;)V', [path], function() {
+    env.jni.call(rec, 'setAudioSource', '(I)V', [1], function(eSrc) {
+      if (eSrc) { s.error = 'setAudioSource: ' + eSrc; return; }
+      env.jni.call(rec, 'setOutputFormat', '(I)V', [1], function(eFmt) {
+        if (eFmt) { s.error = 'setOutputFormat: ' + eFmt; return; }
+        env.jni.call(rec, 'setAudioEncoder', '(I)V', [3], function(eEnc) {
+          if (eEnc) { s.error = 'setAudioEncoder: ' + eEnc; return; }
+          env.jni.call(rec, 'setOutputFile', '(Ljava/lang/String;)V', [path], function(eFile) {
+            if (eFile) { s.error = 'setOutputFile: ' + eFile; return; }
             env.jni.call(rec, 'prepare', '()V', [], function(err2) {
-              if (err2) { s.error = 'Could not start recorder (check mic permission)'; return; }
+              if (err2) { s.error = 'prepare: ' + err2; return; }
               env.jni.call(rec, 'start', '()V', [], function(err3) {
-                if (err3) { s.error = 'Could not start recorder'; return; }
+                if (err3) { s.error = 'start: ' + err3; return; }
                 _recording = true;
                 _startTime = Date.now();
                 _recorderReady = true;
@@ -96,12 +143,19 @@ function scanRecordings(env, s) {
 function playRecording(env, path, idx) {
   stopPlayback(env);
   _playingIdx = idx;
-  env.jni.callStatic('android/media/MediaPlayer', 'create', 'new:()V', [], function(err, p) {
+  env.jni.newObject('android/media/MediaPlayer', '()V', [], function(err, p) {
     if (err || !p) return;
     _player = p;
-    env.jni.call(p, 'setDataSource', '(Ljava/lang/String;)V', [path], function() {
-      env.jni.call(p, 'prepare', '()V', [], function() {
-        env.jni.call(p, 'start', '()V', [], function() { _playing = true; });
+    env.jni.call(p, 'setDataSource', '(Ljava/lang/String;)V', [path], function(e1) {
+      if (e1) { stopPlayback(env); return; }
+      env.jni.call(p, 'prepare', '()V', [], function(e2) {
+        if (e2) { stopPlayback(env); return; }
+        env.jni.call(p, 'setOnCompletionListener',
+          '(Landroid/media/MediaPlayer$OnCompletionListener;)V', [null], function() {});
+        env.jni.call(p, 'start', '()V', [], function(e3) {
+          if (e3) { stopPlayback(env); return; }
+          _playing = true;
+        });
       });
     });
   });
@@ -180,7 +234,7 @@ module.exports = {
       drawButton(ctx, env, 'RECORD', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'rec_btn', { filled: true });
       if (env.input.hit === 'rec_btn' || env.input.key === ' ') {
         s.error = null;
-        startRecording(env, s);
+        tryStart(env, s);
         env.timer(200);
       }
       y += bigBtnH + GAP * 2;

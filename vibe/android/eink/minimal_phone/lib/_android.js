@@ -323,6 +323,31 @@ function hasCameraPermission(env, activity, cb) {
     });
 }
 
+// Standalone RECORD_AUDIO grant (mirrors hasCameraPermission /
+// requestCameraPermission). The OS prompt is dispatched to the activity
+// and Android delivers the result via onRequestPermissionsResult — we
+// don't observe that, so callers poll hasAudioPermission after asking.
+function hasAudioPermission(env, activity, cb) {
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.RECORD_AUDIO'],
+    function(err, result) {
+      cb(!err && result === 0);
+    });
+}
+
+function requestAudioPermission(env, activity, cb) {
+  env.jni.newArray('java/lang/String', 1, function(err, perms) {
+    if (err) { cb('array creation failed'); return; }
+    env.jni.setElement(perms, 0, 'android.permission.RECORD_AUDIO', function() {
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+        [perms, 3], function(err) {
+          env.jni.release(perms);
+          cb(err);
+        });
+    });
+  });
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
@@ -332,6 +357,8 @@ module.exports = {
   locationRequest: locationRequest,
   requestCameraPermission: requestCameraPermission,
   hasCameraPermission: hasCameraPermission,
+  requestAudioPermission: requestAudioPermission,
+  hasAudioPermission: hasAudioPermission,
   radioPlay: radioPlay,
   radioStop: radioStop,
   radioSetVolume: radioSetVolume,
