@@ -57,12 +57,9 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 **How to check environment:** If `/sdcard/berry-os/vibe/android/` exists and is writable, you're on-device. If not, use the make/adb workflow.
 
-**Running Claude Code on-device:** Claude Code's native binary requires Linux (glibc), not Android (bionic). Two paths, both documented in `docs/claude-code-on-device.md`:
+**Running Claude Code on-device:** Claude Code's native binary requires Linux (glibc), not Android (bionic). One supported path, documented in `docs/claude-code-on-device.md`: the official `linux-arm64` ELF binary runs directly under the Vibe-bundled glibc dynamic linker + `bun-shim.so` path translator. The Term app's "Install bun" button bootstraps this. The shell you land in is `/data/data/com.vibe.os/files/usr/bin/bash` — native Android with a Termux-style prefix at `/data/data/com.vibe.os/files/usr/`. `$HOME` is aliased to `/sdcard/berry-os/`; the real bionic home (writable, supports `0600` for ssh keys) is `/data/data/com.vibe.os/files/home/`. Git uses `~/.ssh/id_ed25519` there.
 
-- **No-proot (preferred, default):** the official `linux-arm64` ELF binary runs directly under the Vibe-bundled glibc dynamic linker + `bun-shim.so` path translator. The Term app's "Install bun" button bootstraps this. The shell you land in is `/data/data/com.vibe.os/files/usr/bin/bash` — native Android with a Termux-style prefix at `/data/data/com.vibe.os/files/usr/`. `$HOME` is aliased to `/sdcard/berry-os/`; the real bionic home (writable, supports `0600` for ssh keys) is `/data/data/com.vibe.os/files/home/`. Git uses `~/.ssh/id_ed25519` there.
-- **Proot fallback:** Term → `proot-distro login debian` → `claude`. Debian rootfs at `/data/data/com.vibe.os/files/usr/var/lib/proot-distro/installed-rootfs/debian/`. Heavier; only use if the no-proot path breaks.
-
-Either way `/sdcard/berry-os/` resolves the same, so editing files works directly.
+(The old proot/Debian fallback was removed in June 2026 — rootfs and proot binaries deleted from devices; do not reinstall. Tooling gaps are fixed by adding packages to the vibe-packages bootstrap build instead.)
 
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 

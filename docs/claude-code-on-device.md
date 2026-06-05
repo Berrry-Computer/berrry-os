@@ -2,10 +2,9 @@
 
 Claude Code ships native binaries only for `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`, `win32-arm64`. Node on Android (bionic libc) reports `process.platform === 'android'` and the postinstall refuses.
 
-Two approaches are documented here:
+The supported approach is **no-proot**: run the official `linux-arm64` ELF binary directly under our bundled glibc 2.36 dynamic linker + bun-shim path translator. The same stack that runs our `bun` wrapper also runs `claude`.
 
-- **No-proot** (preferred, faster cold start, lower memory) — run the official `linux-arm64` ELF binary directly under our bundled glibc 2.36 dynamic linker + bun-shim path translator. The same stack that runs our `bun` wrapper also runs `claude`. Section below.
-- **proot fallback** — install Debian via `proot-distro`, then `bun install -g @anthropic-ai/claude-code` inside it. Heavier (rootfs is hundreds of MB) but more compatible if something in the no-proot path breaks. Section starting at "What's already in place".
+> **The proot/Debian fallback was removed in June 2026.** The Debian rootfs, `proot`, and `proot-distro` were deleted from devices (~2.6 GB freed) and the path is no longer supported. The "proot fallback" section below is kept as historical reference only — do not reinstall. Tooling gaps are fixed by adding packages to the vibe-packages bootstrap build instead.
 
 ## No-proot setup
 
