@@ -74,7 +74,7 @@ fi
 log "pull termux build docker image (~2 GB)"
 cd "$HOME/work/vibe-packages"
 # run-docker.sh pulls the image on first use; do it now so it's in the snapshot.
-sudo ./scripts/run-docker.sh true 2>&1 | tail -5 || {
+./scripts/run-docker.sh true 2>&1 | tail -5 || {
   echo "docker image pull failed — check ./scripts/run-docker.sh"
   exit 2
 }
@@ -86,7 +86,7 @@ else
   log "seed build: $SEED_PACKAGES (~1-2 h on 4 vCPU, warms ccache)"
   cd "$HOME/work/vibe-packages"
   # shellcheck disable=SC2086
-  sudo ./scripts/run-docker.sh ./build-package.sh -a aarch64 $SEED_PACKAGES \
+  ./scripts/run-docker.sh ./build-package.sh -a aarch64 $SEED_PACKAGES \
     2>&1 | tail -40
   log "seed build complete; output:"
   ls -la output/ | head -20
