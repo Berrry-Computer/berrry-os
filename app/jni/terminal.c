@@ -795,7 +795,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->wrap_pending = 0;
             } else if (ch == '\a') {
                 esc_log_write("CTL <BEL>\n");
-                /* Bell — ignore */
+                term->bell_pending = 1;
             } else if (ch == '\x0e' || ch == '\x0f') {
                 esc_log_write("CTL <SHIFT-%02X>\n", ch);
                 /* Shift in/out — ignore */
@@ -1323,6 +1323,12 @@ const char* terminal_consume_open_url(Terminal* term) {
     snprintf(url, sizeof(url), "%s", term->pending_open_url);
     term->pending_open_url[0] = '\0';
     return url;
+}
+
+int terminal_consume_bell(Terminal* term) {
+    if (!term || !term->bell_pending) return 0;
+    term->bell_pending = 0;
+    return 1;
 }
 
 /* ---- debug dump ---- */

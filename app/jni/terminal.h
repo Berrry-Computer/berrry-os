@@ -112,6 +112,7 @@ typedef struct {
 
     /* App-facing terminal events */
     char pending_open_url[1024];
+    int bell_pending;
 
     /* Full redraw needed */
     int full_dirty;
@@ -140,5 +141,6 @@ void terminal_scroll_up(Terminal* term, int lines);
 void terminal_scroll_down(Terminal* term, int lines);
 void terminal_scroll_to_bottom(Terminal* term);
 const char* terminal_consume_open_url(Terminal* term);
+int terminal_consume_bell(Terminal* term);
 
 #endif

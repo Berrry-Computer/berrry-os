@@ -1734,6 +1734,17 @@ static JSValueRef js_env_termConsumeOpenUrl(JSContextRef ctx, JSObjectRef functi
     return val;
 }
 
+static JSValueRef js_env_termConsumeBell(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeBoolean(ctx, false);
+    int id = term_id_from_args(ctx, argc, args, 0);
+    if (!b->terminals[id]) return JSValueMakeBoolean(ctx, false);
+
+    terminal_read(b->terminals[id]);
+    return JSValueMakeBoolean(ctx, terminal_consume_bell(b->terminals[id]) ? true : false);
+}
+
 /* ---- termGetLines: return screen content as JS object ---- */
 static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -2756,6 +2767,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "termCtrl", js_env_termCtrl);
     register_func(ctx, env, "termGetLines", js_env_termGetLines);
     register_func(ctx, env, "termConsumeOpenUrl", js_env_termConsumeOpenUrl);
+    register_func(ctx, env, "termConsumeBell", js_env_termConsumeBell);
     register_func(ctx, env, "termResize", js_env_termResize);
     register_func(ctx, env, "termAlive", js_env_termAlive);
     register_func(ctx, env, "termKill", js_env_termKill);
@@ -3214,9 +3226,15 @@ int jsc_terminal_fd(JSCBridge* bridge) {
 int jsc_terminal_read(JSCBridge* bridge) {
     if (!bridge) return 0;
     int total = 0;
-    for (int i = 0; i < MAX_TERMINALS; i++)
-        if (bridge->terminals[i])
-            total += terminal_read(bridge->terminals[i]);
+    for (int i = 0; i < MAX_TERMINALS; i++) {
+        if (!bridge->terminals[i]) continue;
+        total += terminal_read(bridge->terminals[i]);
+        if (terminal_consume_bell(bridge->terminals[i])) {
+            char payload[32];
+            snprintf(payload, sizeof(payload), "{\"tab\":%d}", i);
+            jsc_emit(bridge, "terminal_bell", payload);
+        }
+    }
     return total;
 }
 
