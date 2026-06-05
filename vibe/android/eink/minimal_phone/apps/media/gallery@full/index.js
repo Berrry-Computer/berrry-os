@@ -122,6 +122,7 @@ module.exports = {
     var start = s.page * perPage;
     var end = Math.min(start + perPage, _images.length);
 
+    ctx.setLineWidth(RULE);
     for (var i = start; i < end; i++) {
       var pi = i - start;
       var col = pi % cols;

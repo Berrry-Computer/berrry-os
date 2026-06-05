@@ -932,9 +932,6 @@ module.exports = {
     var ngW = 110; var ngH = 30;
     drawButton(ctx, env, 'New Game', W - PAD - ngW, uiY, ngW, ngH, 'new_game', {});
 
-    // Register touch zones for both grids
-    env.hitZone(gox, goy_enemy, COLS * CELL_W, ROW_LABEL + ROWS * CELL_H, 'enemy_grid_touch');
-    env.hitZone(gox, goy_player, COLS * CELL_W, ROW_LABEL + ROWS * CELL_H, 'player_grid_touch');
   },
 
   destroy(env) {}

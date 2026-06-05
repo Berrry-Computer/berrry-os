@@ -258,8 +258,8 @@ module.exports = {
 
     // Time
     ctx.setFont(FONT.small);
-    ctx.fillText(formatMsTime(s.position), barX, y);
-    rightText(ctx, formatMsTime(totalMs), y, W);
+    ctx.fillText(formatMs(s.position), barX, y);
+    rightText(ctx, formatMs(totalMs), y, W);
     y += FONT.small + GAP * 2;
 
     // Transport
@@ -335,9 +335,3 @@ function loadAndPlay(env, s) {
   });
 }
 
-function formatMsTime(ms) {
-  var totalSec = Math.floor(ms / 1000);
-  var mins = Math.floor(totalSec / 60);
-  var secs = totalSec % 60;
-  return pad2(mins) + ':' + pad2(secs);
-}

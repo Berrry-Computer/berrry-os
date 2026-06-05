@@ -510,7 +510,7 @@ module.exports = {
     if (key === 'Backspace') {
       if (s.chain.length > 1) {
         s.chain.pop();
-        s.cursor = Math.min(s.cursor, s.chain[0].length - 1);
+        s.cursor = Math.min(s.cursor, wordLen - 1);
       }
       return;
     }

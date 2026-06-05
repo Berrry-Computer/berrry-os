@@ -266,9 +266,9 @@ module.exports = {
     ctx.fillText('RECENT', PAD, ly.y);
     ly.gap(GAP + 4);
 
-    var rowH = compact ? 48 : 52;
+    var sessionRowH = compact ? 48 : 52;
     var availH = H - ly.y - PAD;
-    var maxRows = Math.max(1, Math.floor(availH / rowH));
+    var maxRows = Math.max(1, Math.floor(availH / sessionRowH));
 
     if (!compact) {
       if (env.input.key === 'ArrowDown') s.scroll++;
@@ -291,26 +291,26 @@ module.exports = {
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
       var it = filtered[vi + scroll];
-      var iy = ly.y + vi * rowH;
+      var iy = ly.y + vi * sessionRowH;
       var isPressed = env.input.pressed === 'sess:' + it.id;
       var isLive = !!(live && live[it.id]);
 
       if (isPressed) {
-        ctx.fillRect(0, iy, W, rowH);
+        ctx.fillRect(0, iy, W, sessionRowH);
         ctx.setColor('#FFFFFF');
       }
 
       var dateStr = _formatAge(it.mtime, now.getTime());
       ctx.setFont(compact ? FONT.small : FONT.body);
       var tm = ctx.measureText('Mg');
-      var titleY = iy + Math.floor((rowH - tm.height) / 2);
+      var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
       ctx.setFont(FONT.small);
       var dateW = dateStr ? ctx.measureText(dateStr).width : 0;
       var dateGap = dateStr ? GAP : 0;
 
       if (isLive) {
-        ctx.fillCircle(PAD / 2, iy + Math.floor(rowH / 2), 3);
+        ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
       }
 
       ctx.setFont(compact ? FONT.small : FONT.body);
@@ -323,7 +323,7 @@ module.exports = {
       }
 
       if (isPressed) ctx.setColor('#000000');
-      env.hitZone(0, iy, W, rowH, 'sess:' + it.id);
+      env.hitZone(0, iy, W, sessionRowH, 'sess:' + it.id);
 
       if (env.input.hit === 'sess:' + it.id) {
         ctx.unclip();
