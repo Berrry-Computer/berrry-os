@@ -37,12 +37,16 @@ SEED_PACKAGES="${SEED_PACKAGES:-bash coreutils findutils grep sed gawk \
 
 log() { printf '\n=== %s ===\n' "$*"; }
 
-log "apt: docker + base utils"
+log "apt: base utils (+ docker.io if not already installed)"
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  docker.io git curl jq rsync ca-certificates tmux
-sudo systemctl enable --now docker
-sudo usermod -aG docker "$USER"
+APT_PKGS="git curl jq rsync ca-certificates tmux"
+if ! command -v docker >/dev/null 2>&1; then
+  APT_PKGS="$APT_PKGS docker.io"
+fi
+# shellcheck disable=SC2086
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PKGS
+sudo systemctl enable --now docker 2>/dev/null || true
+sudo usermod -aG docker "$USER" 2>/dev/null || true
 # usermod takes effect on next login. For this session, use sudo for docker.
 
 log "clone termux-packages from $TERMUX_PACKAGES_URL -> ~/work/vibe-packages"
