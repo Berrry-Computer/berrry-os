@@ -115,9 +115,10 @@ module.exports = {
   },
 
   _sessions: function(env) {
-    // No caching: scratch survives across renders, so a cache here masks
-    // newly-created session files. readDirStat + a 64KB head per file is
-    // cheap and this widget only renders on page -1.
+    // Per-file title cache keyed by (id, mtime). readDirStat is cheap; the
+    // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
+    // it every frame during a swipe burns enough alloc to push JSC into a
+    // GC/JIT failure. Cache survives hot reload, dies on process restart.
     var entries = env.fs.readDirStat(SESSIONS_DIR);
     if (!entries) {
       env.scratch('sessionsError', 'Sessions dir not found');
@@ -125,19 +126,27 @@ module.exports = {
     }
     env.scratch('sessionsError', null);
 
+    var titles = env.cache('titles') || {};
     var out = [];
     for (var i = 0; i < entries.length; i++) {
       var e = entries[i];
       var fn = e.name;
       if (e.isDir) continue;
       if (fn.length < 7 || fn.substring(fn.length - 6) !== '.jsonl') continue;
-      var head = env.fs.readHead(SESSIONS_DIR + '/' + fn, TITLE_HEAD_BYTES);
-      out.push({
-        id: fn.substring(0, fn.length - 6),
-        title: (head && _extractTitle(head)) || '(no prompt)',
-        mtime: e.mtime || 0
-      });
+      var id = fn.substring(0, fn.length - 6);
+      var mtime = e.mtime || 0;
+      var c = titles[id];
+      var title;
+      if (c && c.mtime === mtime) {
+        title = c.title;
+      } else {
+        var head = env.fs.readHead(SESSIONS_DIR + '/' + fn, TITLE_HEAD_BYTES);
+        title = (head && _extractTitle(head)) || '(no prompt)';
+        titles[id] = { title: title, mtime: mtime };
+      }
+      out.push({ id: id, title: title, mtime: mtime });
     }
+    env.cache('titles', titles);
     out.sort(function(a, b) { return b.mtime - a.mtime; });  // newest first
     return out;
   },
