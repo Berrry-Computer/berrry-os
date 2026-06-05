@@ -36,6 +36,20 @@ function requestAudioPermission(env, cb) {
   });
 }
 
+function playRecordingInner(env, p, path) {
+  _player = p;
+  env.jni.call(p, 'setDataSource', '(Ljava/lang/String;)V', [path], function(e1) {
+    if (e1) { stopPlayback(env); return; }
+    env.jni.call(p, 'prepare', '()V', [], function(e2) {
+      if (e2) { stopPlayback(env); return; }
+      env.jni.call(p, 'start', '()V', [], function(e3) {
+        if (e3) { stopPlayback(env); return; }
+        _playing = true;
+      });
+    });
+  });
+}
+
 function tryStart(env, s) {
   checkAudioPermission(env, function(ok) {
     if (!ok) {
@@ -59,30 +73,40 @@ function beginRecording(env, s) {
   s.currentFile = path;
   s.currentName = filename;
 
-  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
-    if (!err && dir) {
-      env.jni.call(dir, 'mkdirs', '()Z', [], function() { env.jni.release(dir); });
-    }
+  // mkdir -p
+  env.jni.findClass('java/io/File', function(fe, fileCls) {
+    if (fe || fileCls < 0) return;
+    env.jni.newObject(fileCls, '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
+      env.jni.release(fileCls);
+      if (!err && dir) {
+        env.jni.call(dir, 'mkdirs', '()Z', [], function() { env.jni.release(dir); });
+      }
+    });
   });
 
-  env.jni.newObject('android/media/MediaRecorder', '()V', [], function(err, rec) {
-    if (err || !rec) { s.error = 'Microphone unavailable'; return; }
-    _recorder = rec;
-    env.jni.call(rec, 'setAudioSource', '(I)V', [1], function(eSrc) {
-      if (eSrc) { s.error = 'setAudioSource: ' + eSrc; return; }
-      env.jni.call(rec, 'setOutputFormat', '(I)V', [1], function(eFmt) {
-        if (eFmt) { s.error = 'setOutputFormat: ' + eFmt; return; }
-        env.jni.call(rec, 'setAudioEncoder', '(I)V', [3], function(eEnc) {
-          if (eEnc) { s.error = 'setAudioEncoder: ' + eEnc; return; }
-          env.jni.call(rec, 'setOutputFile', '(Ljava/lang/String;)V', [path], function(eFile) {
-            if (eFile) { s.error = 'setOutputFile: ' + eFile; return; }
-            env.jni.call(rec, 'prepare', '()V', [], function(err2) {
-              if (err2) { s.error = 'prepare: ' + err2; return; }
-              env.jni.call(rec, 'start', '()V', [], function(err3) {
-                if (err3) { s.error = 'start: ' + err3; return; }
-                _recording = true;
-                _startTime = Date.now();
-                _recorderReady = true;
+  // newObject takes a class HANDLE, not a string — must findClass first.
+  env.jni.findClass('android/media/MediaRecorder', function(ce, mrCls) {
+    if (ce || mrCls < 0) { s.error = 'MediaRecorder class not found'; return; }
+    env.jni.newObject(mrCls, '()V', [], function(err, rec) {
+      env.jni.release(mrCls);
+      if (err || !rec) { s.error = 'Microphone unavailable: ' + (err || 'null handle'); return; }
+      _recorder = rec;
+      env.jni.call(rec, 'setAudioSource', '(I)V', [1], function(eSrc) {
+        if (eSrc) { s.error = 'setAudioSource: ' + eSrc; return; }
+        env.jni.call(rec, 'setOutputFormat', '(I)V', [1], function(eFmt) {
+          if (eFmt) { s.error = 'setOutputFormat: ' + eFmt; return; }
+          env.jni.call(rec, 'setAudioEncoder', '(I)V', [3], function(eEnc) {
+            if (eEnc) { s.error = 'setAudioEncoder: ' + eEnc; return; }
+            env.jni.call(rec, 'setOutputFile', '(Ljava/lang/String;)V', [path], function(eFile) {
+              if (eFile) { s.error = 'setOutputFile: ' + eFile; return; }
+              env.jni.call(rec, 'prepare', '()V', [], function(err2) {
+                if (err2) { s.error = 'prepare: ' + err2; return; }
+                env.jni.call(rec, 'start', '()V', [], function(err3) {
+                  if (err3) { s.error = 'start: ' + err3; return; }
+                  _recording = true;
+                  _startTime = Date.now();
+                  _recorderReady = true;
+                });
               });
             });
           });
@@ -108,13 +132,16 @@ function stopRecording(env, s) {
 function scanRecordings(env, s) {
   _scanning = true;
   _files = [];
-  env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
-    if (err || !dir) { _scanning = false; return; }
-    env.jni.call(dir, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
-      env.jni.release(dir);
-      if (err2 || !arr) { _scanning = false; return; }
-      env.jni.getArrayLength(arr, function(err3, len) {
-        if (err3 || !len) { _scanning = false; env.jni.release(arr); return; }
+  env.jni.findClass('java/io/File', function(ce, fileCls) {
+    if (ce || fileCls < 0) { _scanning = false; return; }
+    env.jni.newObject(fileCls, '(Ljava/lang/String;)V', [RECORDINGS_DIR], function(err, dir) {
+      env.jni.release(fileCls);
+      if (err || !dir) { _scanning = false; return; }
+      env.jni.call(dir, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
+        env.jni.release(dir);
+        if (err2 || !arr) { _scanning = false; return; }
+        var len = env.jni.getArrayLength(arr);
+        if (!len || len <= 0) { _scanning = false; env.jni.release(arr); return; }
         var pending = len;
         for (var i = 0; i < len; i++) {
           (function(idx) {
@@ -143,20 +170,12 @@ function scanRecordings(env, s) {
 function playRecording(env, path, idx) {
   stopPlayback(env);
   _playingIdx = idx;
-  env.jni.newObject('android/media/MediaPlayer', '()V', [], function(err, p) {
-    if (err || !p) return;
-    _player = p;
-    env.jni.call(p, 'setDataSource', '(Ljava/lang/String;)V', [path], function(e1) {
-      if (e1) { stopPlayback(env); return; }
-      env.jni.call(p, 'prepare', '()V', [], function(e2) {
-        if (e2) { stopPlayback(env); return; }
-        env.jni.call(p, 'setOnCompletionListener',
-          '(Landroid/media/MediaPlayer$OnCompletionListener;)V', [null], function() {});
-        env.jni.call(p, 'start', '()V', [], function(e3) {
-          if (e3) { stopPlayback(env); return; }
-          _playing = true;
-        });
-      });
+  env.jni.findClass('android/media/MediaPlayer', function(ce, mpCls) {
+    if (ce || mpCls < 0) return;
+    env.jni.newObject(mpCls, '()V', [], function(err, p) {
+      env.jni.release(mpCls);
+      if (err || !p) return;
+      playRecordingInner(env, p, path);
     });
   });
 }
