@@ -584,8 +584,8 @@ function drawWayDashed(ctx, way, cx, cy, zoom, W, H, offsetY, dashLen) {
     pts.push(p);
   }
   var n = pts.length;
-  for (var i = 0; i < n; i++) {
-    var a = pts[i], b = pts[(i + 1) % n];
+  for (var i = 0; i < n - 1; i++) {
+    var a = pts[i], b = pts[i + 1];
     var dx = b.x - a.x, dy = b.y - a.y;
     var len = Math.sqrt(dx * dx + dy * dy);
     if (len < 1) continue;
