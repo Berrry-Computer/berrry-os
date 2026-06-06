@@ -67,6 +67,8 @@ function list(env, opts) {
 
   return Promise.all([phoneP, aggP]).then(function(both) {
     var phoneRows = both[0], aggRows = both[1];
+    if (env.log) env.log('contacts.list: phone=' + phoneRows.length
+                          + ' agg=' + aggRows.length);
     var out = [];
     var seenKey = {};
 
@@ -186,3 +188,4 @@ module.exports = {
   add: add,
   remove: remove
 };
+
