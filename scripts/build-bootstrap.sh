@@ -248,7 +248,11 @@ fi
 
 if [ -n "$STRIP_TOOL" ]; then
     echo "  Using $STRIP_TOOL"
-    find "$FLAT_DIR" -type f \( -name "*.so" -o -perm +111 \) | while read -r f; do
+    # -perm +111 is BSD; GNU find wants -perm /111 (any of the three exec bits).
+    # Detect once and pick the right flag.
+    if find /dev/null -perm /111 >/dev/null 2>&1; then PERM_FLAG="-perm /111"
+    else PERM_FLAG="-perm +111"; fi
+    find "$FLAT_DIR" -type f \( -name "*.so" -o $PERM_FLAG \) | while read -r f; do
         # Skip LLVM/clang binaries — stripping can corrupt compiler resource dirs
         case "$(basename "$f")" in
             clang*|llvm*|lld*|lldb*|libLLVM*|libclang*|libLTO*|libMLIR*|libPolly*)
