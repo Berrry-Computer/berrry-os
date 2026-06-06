@@ -60,10 +60,14 @@ module.exports = {
       volume: 80,
       _playerHandle: -1,
     });
-    // Handle not valid across restarts
-    env.state._playerHandle = -1;
-    if (env.state.playing) env.state.playing = false;
-    env.state.buffering = false;
+    // Re-adopt a stream that survived hot reload (live handle parked in
+    // env.cache by radioPlay). If there's none, the handle in state is
+    // stale (process restart) — forget it.
+    if (!android.radioAdopt(env, env.state)) {
+      env.state._playerHandle = -1;
+      env.state.playing = false;
+      env.state.buffering = false;
+    }
 
     // Refetch if empty, or if a previously cached list still contains
     // http:// streams (unplayable — Android blocks cleartext).

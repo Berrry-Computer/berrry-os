@@ -270,6 +270,11 @@ function radioPlay(env, state, url, cb) {
               if (err) { fail(err, mp); return; }
               if (stale()) { discard(mp); return; }
               state._playerHandle = mp;
+              // Park the live handle in env.cache: it survives hot reload /
+              // JSC teardown (same lifetime as the JNI handle itself), so a
+              // re-init'd widget can re-adopt the playing stream instead of
+              // orphaning it. env.state is reset on init and can't carry it.
+              if (env.cache) env.cache('radioHandle', mp);
               state.playing = true;
               state.buffering = false;
               var vol = (state.volume || 100) / 100;
@@ -291,12 +296,28 @@ function radioStop(env, state) {
   if (state._playerHandle > 0) {
     var mp = state._playerHandle;
     state._playerHandle = -1;
+    if (env.cache) env.cache('radioHandle', null);
     env.jni.call(mp, 'stop', '()V', [], function() {
       env.jni.call(mp, 'release', '()V', [], function() {
         env.jni.release(mp);
       });
     });
   }
+}
+
+// android.radioAdopt(env, state) — re-attach a stream that survived hot
+// reload. Returns true if a live player was adopted from env.cache; false
+// means there is no player (or the process restarted and the handle died
+// with it) and state should be reset the old way.
+function radioAdopt(env, state) {
+  var mp = env.cache && env.cache('radioHandle');
+  if (typeof mp === 'number' && mp > 0) {
+    state._playerHandle = mp;
+    state.playing = true;
+    state.buffering = false;
+    return true;
+  }
+  return false;
 }
 
 // android.radioSetVolume(env, state, vol) — vol 0.0-1.0
@@ -413,5 +434,6 @@ module.exports = {
   requestContactsPermission: requestContactsPermission,
   radioPlay: radioPlay,
   radioStop: radioStop,
+  radioAdopt: radioAdopt,
   radioSetVolume: radioSetVolume,
 };
