@@ -1,40 +1,49 @@
 // Contacts — list/add/delete backed by the Android ContactsProvider.
 //
-// State model:
-//   env.cache('list')      — last-known list ({rawId,name,phone,email,..})
-//                            populated on every successful sync;
-//                            survives hot reload, dies on process restart
-//   env.state.scrollY etc  — pure UI state (scroll, search buffer,
-//                            mode flag, add-form buffer)
-//
-// We deliberately do not persist contacts under env.state — the provider
-// is the source of truth and the cache is just a render hint so the first
-// frame doesn't show "Loading…".
+// _contacts is module-level so multiple renders of the same widget
+// instance see the same data; it's wiped on widget destroy / hot reload
+// / process restart, which is fine — the next render kicks off a fresh
+// sync via ensureSync().
 
 var android = require('./_android.js');
 var contactsProvider = require('./contacts');
 
+var _contacts = [];
 var _syncing = false;
 var _syncError = null;
 var _permState = 'unknown';   // 'unknown' | 'granted' | 'asked'
+var _firstRender = true;
+
+function scheduleRerender(env) {
+  // Promise resolution alone doesn't drive the C main loop. env.timer is
+  // a recurring interval — setting it to 50ms once is enough to land the
+  // .then's state changes in a render; subsequent renders bring it back
+  // to 0 / cancelTimers when idle.
+  if (env && env.timer) env.timer(50);
+}
 
 function syncFromProvider(env) {
   if (_syncing) return;
   _syncing = true;
   _syncError = null;
   contactsProvider.list(env, { limit: 500 }).then(function(list) {
-    env.cache('list', list);
+    _contacts = list;
     _syncing = false;
     env.log('contacts: sync got ' + list.length + ' rows');
+    scheduleRerender(env);
   })['catch'](function(err) {
     _syncError = String(err);
     _syncing = false;
     env.log('contacts: sync failed: ' + err);
+    scheduleRerender(env);
   });
 }
 
-function ensurePermissionThenSync(env) {
-  if (_permState === 'granted') return;
+function ensureSync(env) {
+  if (_permState === 'granted') {
+    if (!_syncing && _contacts.length === 0) syncFromProvider(env);
+    return;
+  }
   var act = env.jni.getActivity();
   android.hasContactsPermission(env, act, function(granted) {
     if (granted) {
@@ -43,16 +52,12 @@ function ensurePermissionThenSync(env) {
       return;
     }
     if (_permState === 'asked') {
-      // Already asked once this session; poll again next frame.
-      android.hasContactsPermission(env, act, function(g2) {
-        if (g2) { _permState = 'granted'; syncFromProvider(env); }
-      });
+      scheduleRerender(env);
       return;
     }
     _permState = 'asked';
     android.requestContactsPermission(env, act, function() {
-      // Reply comes back via onRequestPermissionsResult which we don't
-      // observe; next render-tick poll picks it up.
+      scheduleRerender(env);
     });
   });
 }
@@ -68,7 +73,7 @@ module.exports = {
       mode: 'list',
       addBuf: { name: '', phone: '', email: '', field: 0 }
     });
-    ensurePermissionThenSync(env);
+    _firstRender = true;
   },
 
   render(ctx, env) {
@@ -76,7 +81,11 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
-    // In add mode, Back returns to list view instead of exiting the app.
+    if (_firstRender) {
+      _firstRender = false;
+      ensureSync(env);
+    }
+
     if (s.mode === 'add' && backPressed(env)) {
       s.mode = 'list';
       return;
@@ -107,16 +116,12 @@ function renderList(ctx, env, s, W, H, y) {
     s.searchBuf += env.input.text;
   }
 
-  var contacts = env.cache('list') || [];
-
   ctx.setFont(FONT.body);
   var searchBoxH = FONT.body + PAD;
   var addBtnW = searchBoxH;
-  var syncBtnW = Math.max(searchBoxH, ctx.measureText('Sync').width + PAD);
-  var fieldW = W - PAD * 2 - addBtnW - syncBtnW - GAP * 2;
+  var fieldW = W - PAD * 2 - addBtnW - GAP;
   drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search',
     { focused: true, placeholder: 'Search...' });
-
   drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
     'add_new');
   if (env.input.hit === 'add_new') {
@@ -125,32 +130,22 @@ function renderList(ctx, env, s, W, H, y) {
     return;
   }
 
-  drawButton(ctx, env, _syncing ? '...' : 'Sync',
-    PAD + fieldW + GAP + addBtnW + GAP, y, syncBtnW, searchBoxH, 'sync_btn');
-  if (env.input.hit === 'sync_btn' && !_syncing) {
-    if (_permState !== 'granted') ensurePermissionThenSync(env);
-    else syncFromProvider(env);
-  }
-
   y += searchBoxH + GAP;
 
-  // Permission gate UI — first launch or denied.
   if (_permState !== 'granted') {
     ctx.setFont(FONT.body);
     centerText(ctx, _permState === 'asked'
       ? 'Waiting for contacts permission...'
-      : 'Contacts permission needed', y + 80, W);
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'Tap Sync above to (re)request.', y + 110, W);
-    env.timer(500);  // re-check
-    if (_permState === 'asked') ensurePermissionThenSync(env);
+      : 'Requesting contacts permission...', y + 80, W);
+    env.timer(400);
+    ensureSync(env);
     return;
   }
 
-  if (_syncing && contacts.length === 0) {
+  if (_syncing && _contacts.length === 0) {
     ctx.setFont(FONT.body);
     centerText(ctx, 'Loading contacts...', y + 80, W);
-    env.timer(300);
+    env.timer(200);
     return;
   }
 
@@ -162,8 +157,8 @@ function renderList(ctx, env, s, W, H, y) {
 
   var query = s.searchBuf.toLowerCase();
   var filtered = [];
-  for (var i = 0; i < contacts.length; i++) {
-    var c = contacts[i];
+  for (var i = 0; i < _contacts.length; i++) {
+    var c = _contacts[i];
     if (!query || (c.name || '').toLowerCase().indexOf(query) >= 0) {
       filtered.push(c);
     }
@@ -182,7 +177,7 @@ function renderList(ctx, env, s, W, H, y) {
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
     centerText(ctx,
-      contacts.length === 0 ? 'No contacts yet' : 'No matches',
+      _contacts.length === 0 ? 'No contacts yet' : 'No matches',
       y + 60, W);
     return;
   }
@@ -191,7 +186,7 @@ function renderList(ctx, env, s, W, H, y) {
     items: filtered, y: y, h: H - y, rowH: rowH,
     renderItem: function(i, ix, iy, iw) {
       var c = filtered[i];
-      var contactId = 'contact:' + (c.rawId || i);
+      var contactId = 'contact:' + i;
       var rowPressed = env.input.pressed === contactId;
 
       if (rowPressed) {
@@ -212,7 +207,7 @@ function renderList(ctx, env, s, W, H, y) {
       var nameM = ctx.measureText(c.name);
       ctx.fillText(c.name, textX, iy + Math.floor(rowH / 2) - nameM.height);
       ctx.setFont(FONT.label);
-      ctx.fillText(c.phone, textX, iy + Math.floor(rowH / 2) + GAP);
+      ctx.fillText(c.phone || '(no phone)', textX, iy + Math.floor(rowH / 2) + GAP);
 
       if (rowPressed) ctx.setColor('#000000');
       ctx.fillRect(PAD, iy + rowH - RULE, W - PAD * 2, RULE);
@@ -221,12 +216,8 @@ function renderList(ctx, env, s, W, H, y) {
   });
 
   if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
-    var ridStr = env.input.hit.slice(8);
-    var rid = parseInt(ridStr, 10);
-    var c = null;
-    for (var k = 0; k < contacts.length; k++) {
-      if (contacts[k].rawId === rid || k === rid) { c = contacts[k]; break; }
-    }
+    var idx = parseInt(env.input.hit.slice(8), 10);
+    var c = filtered[idx];
     if (c) {
       env.navigate('view.contact@full()', {
         name: c.name,
@@ -236,10 +227,6 @@ function renderList(ctx, env, s, W, H, y) {
       });
     }
   }
-
-  // Promise resolution doesn't drive the main loop — keep render firing
-  // while async work is in flight so the cache update is picked up.
-  if (_syncing) env.timer(300);
 }
 
 function renderAdd(ctx, env, s, W, H, y) {
@@ -301,9 +288,6 @@ function renderAdd(ctx, env, s, W, H, y) {
     ctx.setFont(FONT.small);
     centerText(ctx, _syncError, saveY + saveH + GAP * 2, W);
   }
-
-  // Re-render while the insert is in flight so completion lands visibly.
-  if (_syncing) env.timer(300);
 }
 
 function saveNewContact(env, s) {
@@ -322,10 +306,12 @@ function saveNewContact(env, s) {
     _syncing = false;
     s.mode = 'list';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
-    syncFromProvider(env);  // refresh cache
+    syncFromProvider(env);
+    scheduleRerender(env);
   })['catch'](function(err) {
     env.log('contacts: save failed: ' + err);
     _syncError = 'Save failed: ' + err;
     _syncing = false;
+    scheduleRerender(env);
   });
 }
