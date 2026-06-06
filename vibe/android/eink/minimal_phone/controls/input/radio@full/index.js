@@ -11,8 +11,10 @@ function drawScrew(ctx, cx, cy) {
 
 // Cassette-deck key: thick cap border + inner bevel, inverts while pressed.
 // opts.latched draws it held-down (filled) like a mechanical latching key.
+// opts.label draws mono text instead of an icon (e.g. TUNE IN).
+// opts.capH extends the tap target below the key, over the silkscreen caption.
 function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = pressing(env, x, y, w, h + ((opts && opts.capH) || 0));
   var latched = opts && opts.latched;
   var show = latched ? !isPressed : isPressed;
   if (show) {
@@ -24,9 +26,15 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
   }
   ctx.setLineWidth(1);
   ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
-  drawIcon(ctx, icon, x, y, w, h);
+  if (opts && opts.label) {
+    ctx.setFont(16, 'mono');
+    var m = ctx.measureText(opts.label);
+    ctx.fillText(opts.label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+  } else {
+    drawIcon(ctx, icon, x, y, w, h);
+  }
   if (show) ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, id);
+  env.hitZone(x, y, w, h + ((opts && opts.capH) || 0), id);
 }
 
 // Silkscreen caption centered under a key
@@ -205,10 +213,10 @@ module.exports = {
 
     var bx = PAD + fieldW + GAP;
     if (clearW) {
-      drawIconButton(ctx, env, 'close', bx, y, clearW, fieldH, 'clear_search');
+      drawKey(ctx, env, 'close', bx, y, clearW, fieldH, 'clear_search');
       bx += clearW + GAP;
     }
-    drawButton(ctx, env, 'TUNE IN', bx, y, goW, fieldH, 'search_btn');
+    drawKey(ctx, env, null, bx, y, goW, fieldH, 'search_btn', { label: 'TUNE IN' });
     y += fieldH + 10;
 
     // ── VFD display (black panel, white mono text) ──
@@ -250,25 +258,25 @@ module.exports = {
     y += dpH + 10;
 
     // ── Transport keys (cassette-deck style) ──
-    var keyH = 52;
+    var keyH = 64;
     var skipW = 84, playW = 150;
     var totalW = skipW * 2 + playW + 14 * 2;
     var tbx = Math.floor((W - totalW) / 2);
     var captY = y + keyH + 4;
 
-    drawKey(ctx, env, 'skip_prev', tbx, y, skipW, keyH, 'btn_prev');
+    drawKey(ctx, env, 'skip_prev', tbx, y, skipW, keyH, 'btn_prev', { capH: 22 });
     keyCaption(ctx, 'DOWN', tbx, captY, skipW);
     tbx += skipW + 14;
     drawKey(ctx, env, s.playing ? 'stop' : 'play', tbx, y, playW, keyH, 'btn_play',
-      { latched: s.playing });
+      { latched: s.playing, capH: 22 });
     keyCaption(ctx, 'PLAY/STOP', tbx, captY, playW);
     tbx += playW + 14;
-    drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next');
+    drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next', { capH: 22 });
     keyCaption(ctx, 'UP', tbx, captY, skipW);
     y += keyH + 22;
 
     // ── Volume fader ──
-    var volH = 44;
+    var volH = 48;
     var volKeyW = 48;
     drawKey(ctx, env, 'minus', PAD, y, volKeyW, volH, 'btn_vol_down');
     drawKey(ctx, env, 'plus', W - PAD - volKeyW, y, volKeyW, volH, 'btn_vol_up');
