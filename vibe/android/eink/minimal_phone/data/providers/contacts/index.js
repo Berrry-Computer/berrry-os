@@ -174,12 +174,26 @@ function add(env, c) {
   });
 }
 
-// Delete by raw_contact_id. Cascading: the provider drops associated
-// Data rows automatically.
-function remove(env, rawId) {
-  if (!rawId) return Promise.reject('contacts.remove: bad rawId');
-  return content.delete(env, RAW_CONTACTS_URI,
-    '_id = ?', [String(rawId)]);
+// Delete by raw_contact_id or by aggregate contactId. Delete cascades —
+// removing a Contact also removes its RawContacts and their Data rows.
+// Accepts either a bare id (from the widget), {rawId}, or {contactId}
+// (from the CLI bridge, which always passes an object).
+function remove(env, arg) {
+  var rawId = null, contactId = null;
+  if (typeof arg === 'number') {
+    rawId = arg;
+  } else if (arg && typeof arg === 'object') {
+    rawId = arg.rawId != null ? arg.rawId : null;
+    contactId = arg.contactId != null ? arg.contactId : null;
+  }
+  if (rawId != null) {
+    return content.delete(env, RAW_CONTACTS_URI, '_id = ?', [String(rawId)]);
+  }
+  if (contactId != null) {
+    return content.delete(env, 'content://com.android.contacts/contacts',
+      '_id = ?', [String(contactId)]);
+  }
+  return Promise.reject('contacts.remove: need rawId or contactId');
 }
 
 module.exports = {
