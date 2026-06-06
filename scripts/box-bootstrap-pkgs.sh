@@ -63,6 +63,38 @@ sed -i "s|^TERMUX_APP__PACKAGE_NAME=.*|TERMUX_APP__PACKAGE_NAME=\"$VIBE_PKG_PREF
   scripts/properties.sh
 grep '^TERMUX_APP__PACKAGE_NAME=' scripts/properties.sh
 
+log "patch packages/tmux/build.sh: use release tarball + handle no-autogen"
+# Upstream recipe fetches the github auto-archive (SHA can drift) and
+# unconditionally runs ./autogen.sh, which the maintainer-uploaded release
+# tarball does not ship. Switch to the release asset (stable SHA) and make
+# the autogen call conditional + touch the pre-bootstrapped autotools files
+# so make doesn't try to re-aclocal after our configure.ac patch.
+TMUX_BS="$HOME/work/vibe-packages/packages/tmux/build.sh"
+sed -i \
+  -e "s|^TERMUX_PKG_SRCURL=.*|TERMUX_PKG_SRCURL=https://github.com/tmux/tmux/releases/download/\${TERMUX_PKG_VERSION}/tmux-\${TERMUX_PKG_VERSION}.tar.gz|" \
+  -e "s|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=390759d25fdba016887ec982b808927e637070fd7d03a8021f8ef3102b9ae3c7|" \
+  "$TMUX_BS"
+python3 - "$TMUX_BS" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "\t./autogen.sh"
+new = ("\tif [ -x ./autogen.sh ]; then\n"
+       "\t\t./autogen.sh\n"
+       "\telse\n"
+       "\t\t# release tarball already ships bootstrapped autotools files;\n"
+       "\t\t# our configure.ac.patch left them stale-looking, push mtime\n"
+       "\t\t# forward so make does not try to rerun aclocal/automake.\n"
+       "\t\ttouch aclocal.m4 configure Makefile.in 2>/dev/null || true\n"
+       "\tfi")
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+    print("patched tmux build.sh autogen guard")
+else:
+    print("tmux build.sh autogen guard already applied, skipping")
+PY
+grep -E '^(TERMUX_PKG_SRCURL|TERMUX_PKG_SHA256)=' "$TMUX_BS"
+
 log "clone berry-os (for scripts/build-bootstrap.sh)"
 cd "$HOME/work"
 if [ ! -d berry-os ]; then
