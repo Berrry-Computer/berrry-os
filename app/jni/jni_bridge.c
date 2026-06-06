@@ -2979,6 +2979,521 @@ static JSValueRef js_jni_content_query(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.jni.content.{insert,update,delete} -------------------------
+ *
+ * Same fan-in pattern as content.query: one worker dispatch, all the
+ * ContentResolver dance happens server-side.
+ *
+ * Values are marshaled as Strings via ContentValues.put(String, String).
+ * SQLite type affinity coerces these to the column's declared type at
+ * write time, which is fine for the contacts/sms/calllog providers we
+ * care about. Pass `null` in the JS values object to call putNull().
+ *
+ * insert(uri, values, cb)             — cb(err, insertedUriString)
+ * update(uri, values, sel, args, cb)  — cb(err, rowsAffected)
+ * delete(uri, sel, args, cb)          — cb(err, rowsAffected)
+ */
+
+typedef struct {
+    char* key;
+    char* val;     /* NULL means putNull */
+} ContentKV;
+
+typedef struct {
+    /* WRITE: insert + update share this much */
+    char* uri_str;
+    char* uri_cls;
+    char* uri_field;
+    ContentKV* kvs;
+    int n_kvs;
+    /* UPDATE + DELETE: where clause */
+    char* selection;
+    char** sel_args;
+    int n_sel_args;
+    JSObjectRef callback;
+} ContentWriteTask;
+
+static void content_write_task_free(ContentWriteTask* t) {
+    if (!t) return;
+    free(t->uri_str);
+    free(t->uri_cls);
+    free(t->uri_field);
+    if (t->kvs) {
+        for (int i = 0; i < t->n_kvs; i++) {
+            free(t->kvs[i].key);
+            free(t->kvs[i].val);
+        }
+        free(t->kvs);
+    }
+    free(t->selection);
+    if (t->sel_args) {
+        for (int i = 0; i < t->n_sel_args; i++) free(t->sel_args[i]);
+        free(t->sel_args);
+    }
+    free(t);
+}
+
+/* Build a ContentValues from a flat KV list. Uses put(String, String) for
+ * non-null values; putNull for nulls. Caller deletes the returned local ref. */
+static jobject build_content_values_local(JNIEnv* env, ContentKV* kvs, int n) {
+    jclass cvCls = (*env)->FindClass(env, "android/content/ContentValues");
+    if (!cvCls) return NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, cvCls, "<init>", "()V");
+    jmethodID putStr = (*env)->GetMethodID(env, cvCls, "put",
+        "(Ljava/lang/String;Ljava/lang/String;)V");
+    jmethodID putNull = (*env)->GetMethodID(env, cvCls, "putNull",
+        "(Ljava/lang/String;)V");
+    if (!ctor || !putStr || !putNull) {
+        (*env)->DeleteLocalRef(env, cvCls);
+        return NULL;
+    }
+    jobject cv = (*env)->NewObject(env, cvCls, ctor);
+    if (cv) {
+        for (int i = 0; i < n; i++) {
+            jstring k = (*env)->NewStringUTF(env, kvs[i].key);
+            if (kvs[i].val) {
+                jstring v = (*env)->NewStringUTF(env, kvs[i].val);
+                (*env)->CallVoidMethod(env, cv, putStr, k, v);
+                (*env)->DeleteLocalRef(env, v);
+            } else {
+                (*env)->CallVoidMethod(env, cv, putNull, k);
+            }
+            (*env)->DeleteLocalRef(env, k);
+        }
+    }
+    (*env)->DeleteLocalRef(env, cvCls);
+    return cv;
+}
+
+/* Resolve URI from task (string parse or static field). Returns local ref
+ * (caller deletes) or NULL on failure with *err_out set. uriCls_out, if not
+ * NULL, is set to a local jclass ref the caller must delete. */
+static jobject resolve_uri_local(JNIEnv* env, const char* uri_str,
+                                 const char* uri_cls, const char* uri_field,
+                                 jclass* uriCls_out, char** err_out) {
+    *uriCls_out = NULL;
+    if (uri_str) {
+        jclass uc = find_app_class(env, "android/net/Uri");
+        if (!uc) { (*env)->ExceptionClear(env);
+                   *err_out = strdup("android.net.Uri not found");
+                   return NULL; }
+        jmethodID parse = (*env)->GetStaticMethodID(env, uc,
+            "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        if (!parse) { (*env)->ExceptionClear(env);
+                      (*env)->DeleteLocalRef(env, uc);
+                      *err_out = strdup("Uri.parse not found");
+                      return NULL; }
+        jstring js = (*env)->NewStringUTF(env, uri_str);
+        jobject u = (*env)->CallStaticObjectMethod(env, uc, parse, js);
+        (*env)->DeleteLocalRef(env, js);
+        char* err = get_exception(env);
+        if (err) { (*env)->DeleteLocalRef(env, uc); *err_out = err; return NULL; }
+        *uriCls_out = uc;
+        return u;
+    }
+    if (uri_cls && uri_field) {
+        jclass uc = find_app_class(env, uri_cls);
+        if (!uc) { (*env)->ExceptionClear(env);
+                   *err_out = strdup("URI class not found");
+                   return NULL; }
+        jfieldID fid = (*env)->GetStaticFieldID(env, uc, uri_field,
+            "Landroid/net/Uri;");
+        if (!fid) { (*env)->ExceptionClear(env);
+                    (*env)->DeleteLocalRef(env, uc);
+                    *err_out = strdup("URI field not found");
+                    return NULL; }
+        jobject u = (*env)->GetStaticObjectField(env, uc, fid);
+        *uriCls_out = uc;
+        return u;
+    }
+    *err_out = strdup("no URI provided");
+    return NULL;
+}
+
+/* Get the ContentResolver from g_activity. Returns local ref; caller deletes. */
+static jobject get_resolver_local(JNIEnv* env, char** err_out) {
+    jclass actCls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getCR = (*env)->GetMethodID(env, actCls,
+        "getContentResolver", "()Landroid/content/ContentResolver;");
+    (*env)->DeleteLocalRef(env, actCls);
+    if (!getCR) { (*env)->ExceptionClear(env);
+                  *err_out = strdup("getContentResolver missing");
+                  return NULL; }
+    jobject r = (*env)->CallObjectMethod(env, g_activity, getCR);
+    char* err = get_exception(env);
+    if (err) { *err_out = err; return NULL; }
+    if (!r) { *err_out = strdup("ContentResolver null"); return NULL; }
+    return r;
+}
+
+/* ---- insert ---- */
+
+static void* content_insert_worker(void* arg) {
+    ContentWriteTask* task = (ContentWriteTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+    r.type = RESULT_ERROR;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jclass uriCls = NULL, resolverCls = NULL;
+    jobject uriObj = NULL, resolver = NULL, cv = NULL, insertedUri = NULL;
+
+    char* err = NULL;
+    resolver = get_resolver_local(env, &err);
+    if (!resolver) { r.error = err; goto out; }
+
+    uriObj = resolve_uri_local(env, task->uri_str, task->uri_cls,
+                               task->uri_field, &uriCls, &err);
+    if (!uriObj) { r.error = err; goto out; }
+
+    cv = build_content_values_local(env, task->kvs, task->n_kvs);
+    if (!cv) { (*env)->ExceptionClear(env);
+               r.error = strdup("ContentValues build failed"); goto out; }
+
+    resolverCls = (*env)->GetObjectClass(env, resolver);
+    jmethodID insertM = (*env)->GetMethodID(env, resolverCls, "insert",
+        "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;");
+    if (!insertM) { (*env)->ExceptionClear(env);
+                    r.error = strdup("ContentResolver.insert missing");
+                    goto out; }
+
+    insertedUri = (*env)->CallObjectMethod(env, resolver, insertM, uriObj, cv);
+    err = get_exception(env);
+    if (err) { r.error = err; goto out; }
+
+    if (!insertedUri) {
+        r.type = RESULT_STRING;
+        r.value.sval = NULL;  /* null result */
+    } else {
+        jclass u2cls = (*env)->GetObjectClass(env, insertedUri);
+        jmethodID toStr = (*env)->GetMethodID(env, u2cls, "toString",
+                                              "()Ljava/lang/String;");
+        (*env)->DeleteLocalRef(env, u2cls);
+        if (!toStr) { (*env)->ExceptionClear(env);
+                      r.error = strdup("Uri.toString missing"); goto out; }
+        jstring js = (jstring)(*env)->CallObjectMethod(env, insertedUri, toStr);
+        if (js) {
+            const char* s = (*env)->GetStringUTFChars(env, js, NULL);
+            r.type = RESULT_STRING;
+            r.value.sval = s ? strdup(s) : NULL;
+            if (s) (*env)->ReleaseStringUTFChars(env, js, s);
+            (*env)->DeleteLocalRef(env, js);
+        } else {
+            r.type = RESULT_STRING;
+            r.value.sval = NULL;
+        }
+    }
+
+out:
+    if (insertedUri) (*env)->DeleteLocalRef(env, insertedUri);
+    if (resolverCls) (*env)->DeleteLocalRef(env, resolverCls);
+    if (cv)          (*env)->DeleteLocalRef(env, cv);
+    if (uriObj)      (*env)->DeleteLocalRef(env, uriObj);
+    if (uriCls)      (*env)->DeleteLocalRef(env, uriCls);
+    if (resolver)    (*env)->DeleteLocalRef(env, resolver);
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    content_write_task_free(task);
+    return NULL;
+}
+
+/* ---- update ---- */
+
+static void* content_update_worker(void* arg) {
+    ContentWriteTask* task = (ContentWriteTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+    r.type = RESULT_ERROR;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jclass uriCls = NULL, resolverCls = NULL;
+    jobject uriObj = NULL, resolver = NULL, cv = NULL;
+    jobjectArray selArgs = NULL;
+    jstring jsel = NULL;
+
+    char* err = NULL;
+    resolver = get_resolver_local(env, &err);
+    if (!resolver) { r.error = err; goto out; }
+
+    uriObj = resolve_uri_local(env, task->uri_str, task->uri_cls,
+                               task->uri_field, &uriCls, &err);
+    if (!uriObj) { r.error = err; goto out; }
+
+    cv = build_content_values_local(env, task->kvs, task->n_kvs);
+    if (!cv) { (*env)->ExceptionClear(env);
+               r.error = strdup("ContentValues build failed"); goto out; }
+
+    if (task->sel_args && task->n_sel_args > 0) {
+        selArgs = build_string_array_local(env, task->sel_args,
+                                           task->n_sel_args);
+        if (!selArgs) { (*env)->ExceptionClear(env);
+                        r.error = strdup("selArgs alloc failed"); goto out; }
+    }
+    if (task->selection) jsel = (*env)->NewStringUTF(env, task->selection);
+
+    resolverCls = (*env)->GetObjectClass(env, resolver);
+    jmethodID updateM = (*env)->GetMethodID(env, resolverCls, "update",
+        "(Landroid/net/Uri;Landroid/content/ContentValues;"
+        "Ljava/lang/String;[Ljava/lang/String;)I");
+    if (!updateM) { (*env)->ExceptionClear(env);
+                    r.error = strdup("ContentResolver.update missing");
+                    goto out; }
+
+    jint n = (*env)->CallIntMethod(env, resolver, updateM,
+                                   uriObj, cv, jsel, selArgs);
+    err = get_exception(env);
+    if (err) { r.error = err; goto out; }
+
+    r.type = RESULT_INT;
+    r.value.ival = n;
+
+out:
+    if (jsel)        (*env)->DeleteLocalRef(env, jsel);
+    if (selArgs)     (*env)->DeleteLocalRef(env, selArgs);
+    if (resolverCls) (*env)->DeleteLocalRef(env, resolverCls);
+    if (cv)          (*env)->DeleteLocalRef(env, cv);
+    if (uriObj)      (*env)->DeleteLocalRef(env, uriObj);
+    if (uriCls)      (*env)->DeleteLocalRef(env, uriCls);
+    if (resolver)    (*env)->DeleteLocalRef(env, resolver);
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    content_write_task_free(task);
+    return NULL;
+}
+
+/* ---- delete ---- */
+
+static void* content_delete_worker(void* arg) {
+    ContentWriteTask* task = (ContentWriteTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+    r.type = RESULT_ERROR;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jclass uriCls = NULL, resolverCls = NULL;
+    jobject uriObj = NULL, resolver = NULL;
+    jobjectArray selArgs = NULL;
+    jstring jsel = NULL;
+
+    char* err = NULL;
+    resolver = get_resolver_local(env, &err);
+    if (!resolver) { r.error = err; goto out; }
+
+    uriObj = resolve_uri_local(env, task->uri_str, task->uri_cls,
+                               task->uri_field, &uriCls, &err);
+    if (!uriObj) { r.error = err; goto out; }
+
+    if (task->sel_args && task->n_sel_args > 0) {
+        selArgs = build_string_array_local(env, task->sel_args,
+                                           task->n_sel_args);
+        if (!selArgs) { (*env)->ExceptionClear(env);
+                        r.error = strdup("selArgs alloc failed"); goto out; }
+    }
+    if (task->selection) jsel = (*env)->NewStringUTF(env, task->selection);
+
+    resolverCls = (*env)->GetObjectClass(env, resolver);
+    jmethodID deleteM = (*env)->GetMethodID(env, resolverCls, "delete",
+        "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I");
+    if (!deleteM) { (*env)->ExceptionClear(env);
+                    r.error = strdup("ContentResolver.delete missing");
+                    goto out; }
+
+    jint n = (*env)->CallIntMethod(env, resolver, deleteM,
+                                   uriObj, jsel, selArgs);
+    err = get_exception(env);
+    if (err) { r.error = err; goto out; }
+
+    r.type = RESULT_INT;
+    r.value.ival = n;
+
+out:
+    if (jsel)        (*env)->DeleteLocalRef(env, jsel);
+    if (selArgs)     (*env)->DeleteLocalRef(env, selArgs);
+    if (resolverCls) (*env)->DeleteLocalRef(env, resolverCls);
+    if (uriObj)      (*env)->DeleteLocalRef(env, uriObj);
+    if (uriCls)      (*env)->DeleteLocalRef(env, uriCls);
+    if (resolver)    (*env)->DeleteLocalRef(env, resolver);
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    content_write_task_free(task);
+    return NULL;
+}
+
+/* ---- JS entry points: marshal task args from JS, spawn worker ---- */
+
+/* Read uri arg (string or {cls, field}) into the task. Returns 0 on success. */
+static int parse_uri_arg(JSContextRef ctx, JSValueRef v, ContentWriteTask* t) {
+    if (JSValueIsString(ctx, v)) {
+        t->uri_str = js_to_cstring(ctx, v);
+        return 0;
+    }
+    if (JSValueIsObject(ctx, v)) {
+        JSObjectRef o = JSValueToObject(ctx, v, NULL);
+        if (!o) return -1;
+        JSStringRef ck = JSStringCreateWithUTF8CString("cls");
+        JSStringRef fk = JSStringCreateWithUTF8CString("field");
+        JSValueRef cv = JSObjectGetProperty(ctx, o, ck, NULL);
+        JSValueRef fv = JSObjectGetProperty(ctx, o, fk, NULL);
+        JSStringRelease(ck);
+        JSStringRelease(fk);
+        t->uri_cls = JSValueIsString(ctx, cv) ? js_to_cstring(ctx, cv) : NULL;
+        t->uri_field = JSValueIsString(ctx, fv) ? js_to_cstring(ctx, fv) : NULL;
+        if (t->uri_cls) {
+            for (char* p = t->uri_cls; *p; p++) if (*p == '.') *p = '/';
+        }
+        if (!t->uri_cls || !t->uri_field) return -1;
+        return 0;
+    }
+    return -1;
+}
+
+/* Walk own keys of a JS object into a flat ContentKV[]. Numbers and bools
+ * are coerced to strings; null/undefined → putNull. Caller frees the
+ * returned ContentKV[] via content_write_task_free.
+ *
+ * Returns the kv count and sets *out to the allocated array. */
+static int parse_values_arg(JSContextRef ctx, JSValueRef v,
+                            ContentKV** out, int* out_n) {
+    *out = NULL; *out_n = 0;
+    if (!JSValueIsObject(ctx, v)) return -1;
+    JSObjectRef o = JSValueToObject(ctx, v, NULL);
+    if (!o) return -1;
+    JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, o);
+    size_t n = JSPropertyNameArrayGetCount(names);
+    if (n > 64) n = 64;
+    ContentKV* kvs = calloc(n, sizeof(ContentKV));
+    int count = 0;
+    char buf[64];
+    for (size_t i = 0; i < n; i++) {
+        JSStringRef k = JSPropertyNameArrayGetNameAtIndex(names, i);
+        size_t klen = JSStringGetMaximumUTF8CStringSize(k);
+        char* kbuf = malloc(klen);
+        JSStringGetUTF8CString(k, kbuf, klen);
+        kvs[count].key = kbuf;
+        JSValueRef val = JSObjectGetProperty(ctx, o, k, NULL);
+        if (!val || JSValueIsNull(ctx, val) || JSValueIsUndefined(ctx, val)) {
+            kvs[count].val = NULL;
+        } else if (JSValueIsString(ctx, val)) {
+            kvs[count].val = js_to_cstring(ctx, val);
+        } else if (JSValueIsBoolean(ctx, val)) {
+            kvs[count].val = strdup(JSValueToBoolean(ctx, val) ? "1" : "0");
+        } else if (JSValueIsNumber(ctx, val)) {
+            double d = JSValueToNumber(ctx, val, NULL);
+            /* Whole-number doubles serialize without ".0" so SQLite stores
+             * them as INTEGER under affinity. */
+            if (d == (double)(long long)d) {
+                snprintf(buf, sizeof(buf), "%lld", (long long)d);
+            } else {
+                snprintf(buf, sizeof(buf), "%g", d);
+            }
+            kvs[count].val = strdup(buf);
+        } else {
+            kvs[count].val = NULL;
+        }
+        count++;
+    }
+    JSPropertyNameArrayRelease(names);
+    *out = kvs;
+    *out_n = count;
+    return 0;
+}
+
+/* js_jni_content_insert(uri, values, cb) */
+static JSValueRef js_jni_content_insert(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[],
+        JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 3) return JSValueMakeUndefined(ctx);
+
+    ContentWriteTask* task = calloc(1, sizeof(ContentWriteTask));
+    if (parse_uri_arg(ctx, args[0], task) != 0) {
+        content_write_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+    parse_values_arg(ctx, args[1], &task->kvs, &task->n_kvs);
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, 2);
+    if (!cb) { content_write_task_free(task); return JSValueMakeUndefined(ctx); }
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, content_insert_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* js_jni_content_update(uri, values, sel, args, cb) */
+static JSValueRef js_jni_content_update(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[],
+        JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 5) return JSValueMakeUndefined(ctx);
+
+    ContentWriteTask* task = calloc(1, sizeof(ContentWriteTask));
+    if (parse_uri_arg(ctx, args[0], task) != 0) {
+        content_write_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+    parse_values_arg(ctx, args[1], &task->kvs, &task->n_kvs);
+
+    if (JSValueIsString(ctx, args[2])) {
+        task->selection = js_to_cstring(ctx, args[2]);
+    }
+    task->sel_args = js_array_to_cstrings(ctx, args[3], 32, &task->n_sel_args);
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, 4);
+    if (!cb) { content_write_task_free(task); return JSValueMakeUndefined(ctx); }
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, content_update_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* js_jni_content_delete(uri, sel, args, cb) */
+static JSValueRef js_jni_content_delete(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[],
+        JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 4) return JSValueMakeUndefined(ctx);
+
+    ContentWriteTask* task = calloc(1, sizeof(ContentWriteTask));
+    if (parse_uri_arg(ctx, args[0], task) != 0) {
+        content_write_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    if (JSValueIsString(ctx, args[1])) {
+        task->selection = js_to_cstring(ctx, args[1]);
+    }
+    task->sel_args = js_array_to_cstrings(ctx, args[2], 32, &task->n_sel_args);
+
+    JSObjectRef cb = extract_callback(ctx, args, argc, 3);
+    if (!cb) { content_write_task_free(task); return JSValueMakeUndefined(ctx); }
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, content_delete_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     g_ctx = ctx;
 
@@ -3007,6 +3522,9 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
      * query(); insert/update/delete TBD when widgets need them. */
     JSObjectRef content = JSObjectMake(ctx, NULL, NULL);
     reg_func(ctx, content, "query", js_jni_content_query);
+    reg_func(ctx, content, "insert", js_jni_content_insert);
+    reg_func(ctx, content, "update", js_jni_content_update);
+    reg_func(ctx, content, "delete", js_jni_content_delete);
     set_prop(ctx, jni, "content", content);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));

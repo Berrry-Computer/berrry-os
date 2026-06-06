@@ -1,34 +1,72 @@
+// Contacts — list/add/delete backed by the Android ContactsProvider.
+//
+// State model:
+//   env.cache('list')      — last-known list ({rawId,name,phone,email,..})
+//                            populated on every successful sync;
+//                            survives hot reload, dies on process restart
+//   env.state.scrollY etc  — pure UI state (scroll, search buffer,
+//                            mode flag, add-form buffer)
+//
+// We deliberately do not persist contacts under env.state — the provider
+// is the source of truth and the cache is just a render hint so the first
+// frame doesn't show "Loading…".
+
+var android = require('./_android.js');
 var contactsProvider = require('./contacts');
 
 var _syncing = false;
 var _syncError = null;
+var _permState = 'unknown';   // 'unknown' | 'granted' | 'asked'
+
+function syncFromProvider(env) {
+  if (_syncing) return;
+  _syncing = true;
+  _syncError = null;
+  contactsProvider.list(env, { limit: 500 }).then(function(list) {
+    env.cache('list', list);
+    _syncing = false;
+  })['catch'](function(err) {
+    _syncError = String(err);
+    _syncing = false;
+  });
+}
+
+function ensurePermissionThenSync(env) {
+  if (_permState === 'granted') return;
+  var act = env.jni.getActivity();
+  android.hasContactsPermission(env, act, function(granted) {
+    if (granted) {
+      _permState = 'granted';
+      syncFromProvider(env);
+      return;
+    }
+    if (_permState === 'asked') {
+      // Already asked once this session; poll again next frame.
+      android.hasContactsPermission(env, act, function(g2) {
+        if (g2) { _permState = 'granted'; syncFromProvider(env); }
+      });
+      return;
+    }
+    _permState = 'asked';
+    android.requestContactsPermission(env, act, function() {
+      // Reply comes back via onRequestPermissionsResult which we don't
+      // observe; next render-tick poll picks it up.
+    });
+  });
+}
 
 module.exports = {
   name: 'app.contacts',
   params: {},
 
   init(env) {
-    var s = env.state;
-    if (!s.contacts) s.contacts = [];
-    initState(env, { scrollY: 0, searchBuf: '', mode: 'list', synced: false });
-    if (!s.addBuf) s.addBuf = { name: '', phone: '', email: '', field: 0 };
-
-    s.contacts = s.contacts.filter(function(c) { return typeof c.name === 'string'; });
-    if (s.contacts.length === 0) {
-      s.contacts = [
-        { name: 'Alice Chen', phone: '+1 415 555 0101', email: 'alice@example.com', source: 'phone' },
-        { name: 'Bob Martinez', phone: '+1 212 555 0202', email: 'bob@example.com', source: 'phone' },
-        { name: 'Carol Johnson', phone: '+1 310 555 0303', email: 'carol.j@example.com', source: 'phone' },
-        { name: 'David Kim', phone: '+1 650 555 0404', email: 'david.kim@example.com', source: 'phone' },
-        { name: 'Elena Rossi', phone: '+39 06 555 0505', email: 'elena@example.com', source: 'phone' },
-        { name: 'Frank Okafor', phone: '+234 1 555 0606', email: 'frank.o@example.com', source: 'phone' },
-        { name: 'Grace Liu', phone: '+86 10 5555 0707', email: 'grace.liu@example.com', source: 'phone' },
-        { name: 'Henry Mueller', phone: '+49 30 555 0808', email: 'henry.m@example.com', source: 'phone' },
-        { name: 'Iris Nakamura', phone: '+81 3 5555 0909', email: 'iris.n@example.com', source: 'phone' },
-        { name: 'James Patel', phone: '+91 22 5555 1010', email: 'james.p@example.com', source: 'phone' }
-      ];
-      s.synced = true;
-    }
+    initState(env, {
+      scrollY: 0,
+      searchBuf: '',
+      mode: 'list',
+      addBuf: { name: '', phone: '', email: '', field: 0 }
+    });
+    ensurePermissionThenSync(env);
   },
 
   render(ctx, env) {
@@ -37,7 +75,10 @@ module.exports = {
     var s = env.state;
 
     // In add mode, Back returns to list view instead of exiting the app.
-    if (s.mode === 'add' && backPressed(env)) { s.mode = 'list'; return; }
+    if (s.mode === 'add' && backPressed(env)) {
+      s.mode = 'list';
+      return;
+    }
     if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
@@ -57,19 +98,6 @@ module.exports = {
   }
 };
 
-function mergeContacts(s, phoneContacts) {
-  var existing = {};
-  for (var i = 0; i < s.contacts.length; i++) {
-    existing[s.contacts[i].name + '|' + s.contacts[i].phone] = true;
-  }
-  for (var i = 0; i < phoneContacts.length; i++) {
-    var c = phoneContacts[i];
-    if (!existing[c.name + '|' + c.phone]) {
-      s.contacts.push({ name: c.name, phone: c.phone, email: '', source: 'phone' });
-    }
-  }
-}
-
 function renderList(ctx, env, s, W, H, y) {
   if (env.input.key === 'Backspace' && s.mode === 'list') {
     s.searchBuf = s.searchBuf.slice(0, -1);
@@ -77,51 +105,70 @@ function renderList(ctx, env, s, W, H, y) {
     s.searchBuf += env.input.text;
   }
 
+  var contacts = env.cache('list') || [];
+
   ctx.setFont(FONT.body);
   var searchBoxH = FONT.body + PAD;
   var addBtnW = searchBoxH;
   var syncBtnW = Math.max(searchBoxH, ctx.measureText('Sync').width + PAD);
   var fieldW = W - PAD * 2 - addBtnW - syncBtnW - GAP * 2;
-  drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search', { focused: true, placeholder: 'Search...' });
+  drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search',
+    { focused: true, placeholder: 'Search...' });
 
-  drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new');
+  drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
+    'add_new');
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
     return;
   }
 
-  drawButton(ctx, env, _syncing ? '...' : 'Sync', PAD + fieldW + GAP + addBtnW + GAP, y, syncBtnW, searchBoxH, 'sync_btn');
+  drawButton(ctx, env, _syncing ? '...' : 'Sync',
+    PAD + fieldW + GAP + addBtnW + GAP, y, syncBtnW, searchBoxH, 'sync_btn');
   if (env.input.hit === 'sync_btn' && !_syncing) {
-    _syncing = true;
-    _syncError = null;
-    contactsProvider.list(env, { limit: 500 }).then(function(phoneContacts) {
-      mergeContacts(s, phoneContacts);
-      s.synced = true;
-      _syncing = false;
-    })['catch'](function(err) {
-      _syncError = err;
-      _syncing = false;
-    });
+    if (_permState !== 'granted') ensurePermissionThenSync(env);
+    else syncFromProvider(env);
   }
 
   y += searchBoxH + GAP;
 
-  if (_syncing) {
+  // Permission gate UI — first launch or denied.
+  if (_permState !== 'granted') {
+    ctx.setFont(FONT.body);
+    centerText(ctx, _permState === 'asked'
+      ? 'Waiting for contacts permission...'
+      : 'Contacts permission needed', y + 80, W);
     ctx.setFont(FONT.small);
-    ctx.fillText('Syncing contacts...', PAD, y);
-    y += FONT.small + GAP;
+    centerText(ctx, 'Tap Sync above to (re)request.', y + 110, W);
+    env.timer(500);  // re-check
+    if (_permState === 'asked') ensurePermissionThenSync(env);
+    return;
+  }
+
+  if (_syncing && contacts.length === 0) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'Loading contacts...', y + 80, W);
     env.timer(300);
+    return;
+  }
+
+  if (_syncError) {
+    ctx.setFont(FONT.small);
+    ctx.fillText('Sync error: ' + _syncError, PAD, y);
+    y += FONT.small + GAP;
   }
 
   var query = s.searchBuf.toLowerCase();
   var filtered = [];
-  for (var i = 0; i < s.contacts.length; i++) {
-    if (!query || s.contacts[i].name.toLowerCase().indexOf(query) >= 0) {
-      filtered.push({ idx: i, c: s.contacts[i] });
+  for (var i = 0; i < contacts.length; i++) {
+    var c = contacts[i];
+    if (!query || (c.name || '').toLowerCase().indexOf(query) >= 0) {
+      filtered.push(c);
     }
   }
-  filtered.sort(function(a, b) { return a.c.name < b.c.name ? -1 : 1; });
+  filtered.sort(function(a, b) {
+    return (a.name || '') < (b.name || '') ? -1 : 1;
+  });
 
   ctx.setFont(FONT.body);
   var nameMetrics = ctx.measureText('Mg');
@@ -132,15 +179,17 @@ function renderList(ctx, env, s, W, H, y) {
 
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
-    centerText(ctx, s.contacts.length === 0 ? 'No contacts yet' : 'No matches', y + 60, W);
+    centerText(ctx,
+      contacts.length === 0 ? 'No contacts yet' : 'No matches',
+      y + 60, W);
     return;
   }
 
   scrollList(ctx, env, {
     items: filtered, y: y, h: H - y, rowH: rowH,
     renderItem: function(i, ix, iy, iw) {
-      var c = filtered[i].c;
-      var contactId = 'contact:' + filtered[i].idx;
+      var c = filtered[i];
+      var contactId = 'contact:' + (c.rawId || i);
       var rowPressed = env.input.pressed === contactId;
 
       if (rowPressed) {
@@ -152,7 +201,9 @@ function renderList(ctx, env, s, W, H, y) {
       var nameStr = typeof c.name === 'string' ? c.name : String(c.name);
       var initial = nameStr.charAt(0);
       var im = ctx.measureText(initial);
-      ctx.fillText(initial, ix + Math.floor(avSize / 2) - Math.floor(im.width / 2), iy + GAP + Math.floor((avSize - im.height) / 2));
+      ctx.fillText(initial,
+        ix + Math.floor(avSize / 2) - Math.floor(im.width / 2),
+        iy + GAP + Math.floor((avSize - im.height) / 2));
 
       var textX = ix + avSize + GAP * 2;
       ctx.setFont(FONT.body);
@@ -168,10 +219,19 @@ function renderList(ctx, env, s, W, H, y) {
   });
 
   if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
-    var ci = parseInt(env.input.hit.slice(8));
-    var c = s.contacts[ci];
+    var ridStr = env.input.hit.slice(8);
+    var rid = parseInt(ridStr, 10);
+    var c = null;
+    for (var k = 0; k < contacts.length; k++) {
+      if (contacts[k].rawId === rid || k === rid) { c = contacts[k]; break; }
+    }
     if (c) {
-      env.navigate('view.contact@full()', { name: c.name, phone: c.phone, email: c.email || '' });
+      env.navigate('view.contact@full()', {
+        name: c.name,
+        phone: c.phone,
+        email: c.email || '',
+        rawId: c.rawId
+      });
     }
   }
 }
@@ -187,8 +247,7 @@ function renderAdd(ctx, env, s, W, H, y) {
     var k = keys[buf.field];
     buf[k] = buf[k].slice(0, -1);
   } else if (env.input.key === 'Enter' && buf.name.trim()) {
-    s.contacts.push({ name: buf.name.trim(), phone: buf.phone.trim(), email: buf.email.trim(), source: 'manual' });
-    s.mode = 'list';
+    saveNewContact(env, s);
     return;
   } else if (env.input.text) {
     buf[keys[buf.field]] += env.input.text;
@@ -212,7 +271,8 @@ function renderAdd(ctx, env, s, W, H, y) {
     ctx.fillText(fields[i].toUpperCase(), PAD, fy);
     var boxY = fy + fieldLabelM.height + GAP;
     ctx.setFont(FONT.body);
-    drawTextField(ctx, env, buf[keys[i]] || '', PAD, boxY, W - PAD * 2, boxH, 'field:' + i, { focused: buf.field === i });
+    drawTextField(ctx, env, buf[keys[i]] || '', PAD, boxY, W - PAD * 2, boxH,
+      'field:' + i, { focused: buf.field === i });
   }
 
   if (env.input.hit && env.input.hit.indexOf('field:') === 0) {
@@ -223,10 +283,36 @@ function renderAdd(ctx, env, s, W, H, y) {
   ctx.setFont(FONT.body);
   var saveW = Math.max(140, ctx.measureText('SAVE').width + PAD * 4);
   var saveH = FONT.body + PAD;
-  drawButton(ctx, env, 'SAVE', Math.floor((W - saveW) / 2), saveY, saveW, saveH, 'save', { filled: !!buf.name.trim() });
+  drawButton(ctx, env, _syncing ? 'SAVING...' : 'SAVE',
+    Math.floor((W - saveW) / 2), saveY, saveW, saveH, 'save',
+    { filled: !!buf.name.trim() });
 
-  if (env.input.hit === 'save' && buf.name.trim()) {
-    s.contacts.push({ name: buf.name.trim(), phone: buf.phone.trim(), email: buf.email.trim(), source: 'manual' });
-    s.mode = 'list';
+  if (env.input.hit === 'save' && buf.name.trim() && !_syncing) {
+    saveNewContact(env, s);
   }
+
+  if (_syncError) {
+    ctx.setFont(FONT.small);
+    centerText(ctx, _syncError, saveY + saveH + GAP * 2, W);
+  }
+}
+
+function saveNewContact(env, s) {
+  var buf = s.addBuf;
+  if (_syncing) return;
+  _syncing = true;
+  _syncError = null;
+  contactsProvider.add(env, {
+    name: buf.name.trim(),
+    phone: buf.phone.trim(),
+    email: buf.email.trim()
+  }).then(function() {
+    _syncing = false;
+    s.mode = 'list';
+    s.addBuf = { name: '', phone: '', email: '', field: 0 };
+    syncFromProvider(env);  // refresh cache
+  })['catch'](function(err) {
+    _syncError = 'Save failed: ' + err;
+    _syncing = false;
+  });
 }

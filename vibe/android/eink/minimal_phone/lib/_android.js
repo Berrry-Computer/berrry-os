@@ -348,6 +348,38 @@ function requestAudioPermission(env, activity, cb) {
   });
 }
 
+// READ_CONTACTS + WRITE_CONTACTS grant. Same poll-after-ask pattern as
+// the camera/audio shims above — we don't yet observe the
+// onRequestPermissionsResult callback so the caller is expected to
+// re-check via hasContactsPermission after a tap.
+function hasContactsPermission(env, activity, cb) {
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.READ_CONTACTS'],
+    function(err, read) {
+      if (err || read !== 0) { cb(false); return; }
+      env.jni.call(activity, 'checkSelfPermission',
+        '(Ljava/lang/String;)I', ['android.permission.WRITE_CONTACTS'],
+        function(err2, write) {
+          cb(!err2 && write === 0);
+        });
+    });
+}
+
+function requestContactsPermission(env, activity, cb) {
+  // The newArray(type, [values]) form lands in the same bridge update as
+  // env.jni.content.* — single dispatch instead of newArray + N setElement.
+  env.jni.newArray('java/lang/String',
+    ['android.permission.READ_CONTACTS', 'android.permission.WRITE_CONTACTS'],
+    function(err, perms) {
+      if (err) { cb('perm array alloc failed'); return; }
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+        [perms, 4], function(err2) {
+          env.jni.release(perms);
+          cb(err2);
+        });
+    });
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
@@ -359,6 +391,8 @@ module.exports = {
   hasCameraPermission: hasCameraPermission,
   requestAudioPermission: requestAudioPermission,
   hasAudioPermission: hasAudioPermission,
+  hasContactsPermission: hasContactsPermission,
+  requestContactsPermission: requestContactsPermission,
   radioPlay: radioPlay,
   radioStop: radioStop,
   radioSetVolume: radioSetVolume,
