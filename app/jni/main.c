@@ -747,6 +747,12 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
 
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t keycode = AKeyEvent_getKeyCode(event);
+        /* Don't consume volume keys — return 0 so the framework's default
+         * handling adjusts the system media volume. */
+        if (keycode == AKEYCODE_VOLUME_UP || keycode == AKEYCODE_VOLUME_DOWN ||
+            keycode == AKEYCODE_VOLUME_MUTE) {
+            return 0;
+        }
         int32_t scancode = AKeyEvent_getScanCode(event);
         int32_t action = AKeyEvent_getAction(event);
         int32_t repeat = AKeyEvent_getRepeatCount(event);
