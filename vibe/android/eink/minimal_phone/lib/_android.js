@@ -229,30 +229,46 @@ function radioPlay(env, state, url, cb) {
   if (state._playerHandle > 0) {
     radioStop(env, state);
   }
+  // Generation token: prepare() can take seconds on a slow stream. A second
+  // radioPlay (or radioStop) during that window bumps _playSeq, so the stale
+  // in-flight request releases its player instead of starting a duplicate.
+  var seq = state._playSeq = (state._playSeq || 0) + 1;
   state.playing = true;
   state.buffering = true;
 
+  function stale() { return state._playSeq !== seq; }
+
+  // release() also stops playback if the player already started
+  function discard(mp) {
+    env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+  }
+
   function fail(err, mp) {
+    if (mp) discard(mp);
+    if (stale()) return; // a newer play/stop owns state now
     state.playing = false;
     state.buffering = false;
-    if (mp) env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
     if (cb) cb(String(err || 'playback failed'));
   }
 
   env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
     if (err) { fail(err); return; }
+    if (stale()) { env.jni.release(cls); return; }
 
     env.jni.newObject(cls, '()V', [], function(err, mp) {
       env.jni.release(cls);
       if (err) { fail(err); return; }
+      if (stale()) { discard(mp); return; }
 
       env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
         if (err) { fail(err, mp); return; }
         env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
           env.jni.call(mp, 'prepare', '()V', [], function(err) {
             if (err) { fail(err, mp); return; }
+            if (stale()) { discard(mp); return; }
             env.jni.call(mp, 'start', '()V', [], function(err) {
               if (err) { fail(err, mp); return; }
+              if (stale()) { discard(mp); return; }
               state._playerHandle = mp;
               state.playing = true;
               state.buffering = false;
@@ -269,6 +285,7 @@ function radioPlay(env, state, url, cb) {
 
 // android.radioStop(env, state)
 function radioStop(env, state) {
+  state._playSeq = (state._playSeq || 0) + 1; // cancel any in-flight radioPlay
   state.playing = false;
   state.buffering = false;
   if (state._playerHandle > 0) {
