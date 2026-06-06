@@ -221,6 +221,24 @@ cat > "$ACTUAL_USR/etc/nsswitch.conf" << 'NSS'
 hosts: files dns
 NSS
 
+# Alternatives shims. Termux packages call update-alternatives in their
+# postinst to register short names (nc -> netcat-openbsd, etc). dpkg-deb -x
+# skips postinsts, so we recreate the commonly-needed ones here as plain
+# symlinks. Add a row when a new package needs one — keep the LHS minimal,
+# the RHS is the actual binary name in PREFIX/bin/.
+ALTERNATIVES="
+nc      netcat-openbsd
+ncat    netcat-openbsd
+netcat  netcat-openbsd
+"
+echo "$ALTERNATIVES" | while read -r short long; do
+    [ -z "$short" ] && continue
+    if [ -e "$ACTUAL_USR/bin/$long" ] && [ ! -e "$ACTUAL_USR/bin/$short" ]; then
+        ln -sf "$long" "$ACTUAL_USR/bin/$short"
+        echo "  $short -> $long"
+    fi
+done
+
 # --- Step 3: Flatten and package ---
 echo ""
 echo "--- Step 3: Packaging bootstrap tarball ---"
