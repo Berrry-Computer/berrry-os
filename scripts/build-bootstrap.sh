@@ -48,20 +48,46 @@ echo ""
 echo "--- Step 1: Extracting packages ---"
 
 PREFIX="$BUILD_DIR/prefix"
+# Pick the .deb extractor that exists on the host. BSD tar (macOS) reads ar
+# archives directly, so `tar xf foo.deb` works. GNU tar (Linux) does not, so
+# we need ar(1) — or, even better, dpkg-deb -x which does both steps at once.
+if command -v dpkg-deb >/dev/null 2>&1; then
+    EXTRACTOR=dpkg-deb
+elif command -v ar >/dev/null 2>&1; then
+    EXTRACTOR=ar
+elif tar --version 2>&1 | grep -qi bsdtar; then
+    EXTRACTOR=bsdtar
+else
+    echo "ERROR: need dpkg-deb, ar, or bsdtar to extract .debs"; exit 1
+fi
+echo "Using extractor: $EXTRACTOR"
+
 for deb in "$DEBS_DIR"/*.deb; do
     [ -f "$deb" ] || continue
     echo -n "  Extracting $(basename "$deb")... "
-    EXTRACT_DIR="$BUILD_DIR/tmp/extract"
-    rm -rf "$EXTRACT_DIR"
-    mkdir -p "$EXTRACT_DIR"
-    tar xf "$deb" -C "$EXTRACT_DIR" 2>/dev/null || { echo "SKIP (not ar)"; continue; }
-    DATA_TAR=$(ls "$EXTRACT_DIR"/data.tar.* 2>/dev/null | head -1)
-    if [ -z "$DATA_TAR" ]; then
-        echo "SKIP (no data)"
-        continue
-    fi
-    tar xf "$DATA_TAR" -C "$PREFIX" 2>/dev/null || true
-    echo "OK"
+    case "$EXTRACTOR" in
+        dpkg-deb)
+            dpkg-deb -x "$deb" "$PREFIX" 2>/dev/null && echo "OK" || echo "SKIP (bad deb)"
+            ;;
+        ar|bsdtar)
+            EXTRACT_DIR="$BUILD_DIR/tmp/extract"
+            rm -rf "$EXTRACT_DIR"
+            mkdir -p "$EXTRACT_DIR"
+            if [ "$EXTRACTOR" = "ar" ]; then
+                (cd "$EXTRACT_DIR" && ar x "$deb") 2>/dev/null \
+                    || { echo "SKIP (not ar)"; continue; }
+            else
+                tar xf "$deb" -C "$EXTRACT_DIR" 2>/dev/null \
+                    || { echo "SKIP (not ar)"; continue; }
+            fi
+            DATA_TAR=$(ls "$EXTRACT_DIR"/data.tar.* 2>/dev/null | head -1)
+            if [ -z "$DATA_TAR" ]; then
+                echo "SKIP (no data)"; continue
+            fi
+            tar xf "$DATA_TAR" -C "$PREFIX" 2>/dev/null || true
+            echo "OK"
+            ;;
+    esac
 done
 
 # --- Step 2: Set up home directory and configs ---
