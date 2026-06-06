@@ -22,7 +22,17 @@ var PHONE_URI = {
   field: 'CONTENT_URI'
 };
 
+// Aggregate Contacts URI — used for the "no phone" tail of list().
+// Phone.CONTENT_URI only returns rows that have phone numbers (it's a join
+// of Data rows with mimetype=phone_v2), so a name-only contact created via
+// add() never shows up there. We pick those up with a second query.
+var CONTACTS_URI = {
+  cls: 'android/provider/ContactsContract$Contacts',
+  field: 'CONTENT_URI'
+};
+
 var COLUMNS = ['raw_contact_id', 'display_name', 'data1', 'data4'];
+var AGG_COLUMNS = ['_id', 'display_name'];
 
 // ContactsContract data MIME types
 var MIME_NAME  = 'vnd.android.cursor.item/name';
@@ -37,37 +47,67 @@ var DATA_URI         = 'content://com.android.contacts/data';
 function list(env, opts) {
   opts = opts || {};
   var limit = opts.limit || 500;
-  var selection = null;
-  var args = null;
+  var phoneSel = null, phoneArgs = null;
+  var aggSel = 'has_phone_number = 0';
+  var aggArgs = null;
 
   if (opts.search) {
-    selection = 'display_name LIKE ?';
-    args = ['%' + opts.search + '%'];
+    phoneSel = 'display_name LIKE ?';
+    phoneArgs = ['%' + opts.search + '%'];
+    aggSel = '(' + aggSel + ') AND display_name LIKE ?';
+    aggArgs = ['%' + opts.search + '%'];
   }
 
-  return content.query(env, PHONE_URI, COLUMNS, selection, args,
-                       'display_name ASC')
-    .then(function(rows) {
-      var out = [];
-      var seen = {};
-      for (var i = 0; i < rows.length && out.length < limit; i++) {
-        var r = rows[i];
-        var rawId = parseInt(r[0], 10);
-        var name  = r[1];
-        var phone = r[2];
-        if (!name || !phone) continue;
-        var key = (rawId || name) + '|' + phone;
-        if (seen[key]) continue;
-        seen[key] = true;
-        out.push({
-          rawId: isNaN(rawId) ? null : rawId,
-          name: name,
-          phone: phone,
-          normalized: r[3] || ''
-        });
-      }
-      return out;
+  // Two queries in parallel: contacts WITH phones (one row per number),
+  // and aggregated contacts WITHOUT phones (one row per person).
+  var phoneP = content.query(env, PHONE_URI, COLUMNS, phoneSel, phoneArgs,
+                             'display_name ASC');
+  var aggP = content.query(env, CONTACTS_URI, AGG_COLUMNS, aggSel, aggArgs,
+                           'display_name ASC');
+
+  return Promise.all([phoneP, aggP]).then(function(both) {
+    var phoneRows = both[0], aggRows = both[1];
+    var out = [];
+    var seenKey = {};
+
+    for (var i = 0; i < phoneRows.length && out.length < limit; i++) {
+      var r = phoneRows[i];
+      var rawId = parseInt(r[0], 10);
+      var name  = r[1];
+      var phone = r[2];
+      if (!name || !phone) continue;
+      var key = (rawId || name) + '|' + phone;
+      if (seenKey[key]) continue;
+      seenKey[key] = true;
+      out.push({
+        rawId: isNaN(rawId) ? null : rawId,
+        name: name,
+        phone: phone,
+        normalized: r[3] || ''
+      });
+    }
+
+    // Phoneless contacts. contactId is the aggregate Contact._ID; no rawId
+    // here — delete still works via Contacts.CONTENT_URI lookup-and-delete.
+    for (var j = 0; j < aggRows.length && out.length < limit; j++) {
+      var ar = aggRows[j];
+      var contactId = parseInt(ar[0], 10);
+      var nm = ar[1];
+      if (!nm) continue;
+      out.push({
+        rawId: null,
+        contactId: isNaN(contactId) ? null : contactId,
+        name: nm,
+        phone: '',
+        normalized: ''
+      });
+    }
+
+    out.sort(function(a, b) {
+      return (a.name || '') < (b.name || '') ? -1 : 1;
     });
+    return out;
+  });
 }
 
 function getByPhone(env, number) {
