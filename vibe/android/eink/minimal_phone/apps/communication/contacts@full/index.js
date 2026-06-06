@@ -25,9 +25,11 @@ function syncFromProvider(env) {
   contactsProvider.list(env, { limit: 500 }).then(function(list) {
     env.cache('list', list);
     _syncing = false;
+    env.log('contacts: sync got ' + list.length + ' rows');
   })['catch'](function(err) {
     _syncError = String(err);
     _syncing = false;
+    env.log('contacts: sync failed: ' + err);
   });
 }
 
@@ -234,6 +236,10 @@ function renderList(ctx, env, s, W, H, y) {
       });
     }
   }
+
+  // Promise resolution doesn't drive the main loop — keep render firing
+  // while async work is in flight so the cache update is picked up.
+  if (_syncing) env.timer(300);
 }
 
 function renderAdd(ctx, env, s, W, H, y) {
@@ -295,6 +301,9 @@ function renderAdd(ctx, env, s, W, H, y) {
     ctx.setFont(FONT.small);
     centerText(ctx, _syncError, saveY + saveH + GAP * 2, W);
   }
+
+  // Re-render while the insert is in flight so completion lands visibly.
+  if (_syncing) env.timer(300);
 }
 
 function saveNewContact(env, s) {
@@ -302,16 +311,20 @@ function saveNewContact(env, s) {
   if (_syncing) return;
   _syncing = true;
   _syncError = null;
-  contactsProvider.add(env, {
+  var payload = {
     name: buf.name.trim(),
     phone: buf.phone.trim(),
     email: buf.email.trim()
-  }).then(function() {
+  };
+  env.log('contacts: saving ' + JSON.stringify(payload));
+  contactsProvider.add(env, payload).then(function(rawId) {
+    env.log('contacts: saved rawId=' + rawId);
     _syncing = false;
     s.mode = 'list';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
     syncFromProvider(env);  // refresh cache
   })['catch'](function(err) {
+    env.log('contacts: save failed: ' + err);
     _syncError = 'Save failed: ' + err;
     _syncing = false;
   });
