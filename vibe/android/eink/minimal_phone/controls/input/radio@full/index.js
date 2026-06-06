@@ -37,7 +37,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     if (handleBack(env)) return;
-    var y = drawHeader(ctx, env, 'Radio');
+    var y = drawHeader(ctx, env, 'RADIO');
 
     // --- Input handling ---
     if (!s.editing) {
@@ -46,8 +46,9 @@ module.exports = {
       else if (k === 'p') { togglePlay(env, s); }
       else if (k === 'n') { skipStation(env, s, 1); }
       else if (k === 'b') { skipStation(env, s, -1); }
-      else if (k === '-' || k === 'ArrowDown') { adjustVolume(env, s, -10); }
-      else if (k === '=' || k === '+' || k === 'ArrowUp') { adjustVolume(env, s, 10); }
+      // Arrows are reserved for list scrolling (scrollList wires them up)
+      else if (k === '-') { adjustVolume(env, s, -10); }
+      else if (k === '=' || k === '+') { adjustVolume(env, s, 10); }
     } else {
       var k = env.input.key;
       var t = env.input.text;
@@ -68,9 +69,9 @@ module.exports = {
     if (env.input.hit === 'clear_search') { s.query = ''; }
 
     // --- Search bar ---
-    var fieldH = 36;
+    var fieldH = 48;
     var goW = 72;
-    var clearW = (s.query.length > 0 && !s.editing) ? 36 : 0;
+    var clearW = (s.query.length > 0 && !s.editing) ? 48 : 0;
     var fieldW = W - PAD * 2 - goW - GAP - (clearW ? clearW + GAP : 0);
 
     drawTextField(ctx, env, s.query, PAD, y, fieldW, fieldH, 'search_field', {
@@ -92,14 +93,16 @@ module.exports = {
       var panelX = PAD;
       var panelW = W - PAD * 2;
       var panelY = y;
-      var panelH = 164;
       var px = panelX + PAD;
       var pw = panelW - PAD * 2;
+      var btnH = 48;
+      var volH = 48;
+      // PAD + title + meta + transport + gap + volume + PAD
+      var panelH = PAD + 28 + 24 + btnH + GAP + volH + PAD;
 
-      ctx.fillRect(panelX, panelY, panelW, 3);
-      ctx.fillRect(panelX, panelY + panelH - 3, panelW, 3);
-      ctx.fillRect(panelX, panelY, 3, panelH);
-      ctx.fillRect(panelX + panelW - 3, panelY, 3, panelH);
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+      ctx.setLineWidth(1);
 
       var py = panelY + PAD;
 
@@ -109,13 +112,12 @@ module.exports = {
 
       ctx.setFont(FONT.small);
       var meta = '';
-      if (st.country) meta += st.country;
+      if (st.cc || st.country) meta += st.cc || st.country;
       if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
       if (st.codec) meta += (meta ? ' | ' : '') + st.codec;
       if (meta) ctx.fillText(truncateText(ctx, meta, pw), px, py);
       py += 24;
 
-      var btnH = 44;
       var skipW = 72;
       var playW = 140;
       var totalW = skipW * 2 + playW + GAP * 2;
@@ -128,27 +130,28 @@ module.exports = {
       tbx += playW + GAP;
       if (s.buffering) env.timer(500);
       drawIconButton(ctx, env, 'skip_next', tbx, py, skipW, btnH, 'btn_next');
-      py += btnH + GAP + 4;
+      py += btnH + GAP;
 
-      var volBtnS = 44;
+      var volBtnW = 56;
       var volLabelW = 44;
-      var volBarX = panelX + PAD + volBtnS + GAP;
-      var volBarW = panelW - PAD * 2 - volBtnS * 2 - GAP * 2 - volLabelW - GAP;
-      var volH = 24;
+      var volBarX = panelX + PAD + volBtnW + GAP;
+      var volBarW = panelW - PAD * 2 - volBtnW * 2 - GAP * 2 - volLabelW - GAP;
 
-      drawIconButton(ctx, env, 'minus', panelX + PAD, py, volBtnS, volH, 'btn_vol_down');
+      drawIconButton(ctx, env, 'minus', panelX + PAD, py, volBtnW, volH, 'btn_vol_down');
 
       var blocks = 10;
       var blockGap = 3;
       var blockW = Math.floor((volBarW - blockGap * (blocks - 1)) / blocks);
       var filledBlocks = Math.round(s.volume / 10);
+      var barH = 20;
+      var barY = py + Math.floor((volH - barH) / 2);
 
       for (var bi = 0; bi < blocks; bi++) {
         var bbx = volBarX + bi * (blockW + blockGap);
         if (bi < filledBlocks) {
-          ctx.fillRect(bbx, py + 2, blockW, volH - 4);
+          ctx.fillRect(bbx, barY, blockW, barH);
         } else {
-          ctx.strokeRect(bbx, py + 2, blockW, volH - 4);
+          ctx.strokeRect(bbx, barY, blockW, barH);
         }
       }
 
@@ -157,7 +160,7 @@ module.exports = {
       var vm = ctx.measureText(volStr);
       ctx.fillText(volStr, volBarX + volBarW + GAP, py + Math.floor((volH - vm.height) / 2));
 
-      drawIconButton(ctx, env, 'plus', panelX + panelW - PAD - volBtnS, py, volBtnS, volH, 'btn_vol_up');
+      drawIconButton(ctx, env, 'plus', panelX + panelW - PAD - volBtnW, py, volBtnW, volH, 'btn_vol_up');
 
       y += panelH + GAP;
     }
@@ -179,8 +182,8 @@ module.exports = {
       ctx.fillText(s.stations.length + ' stations', PAD, y);
       y += 18;
     }
-    ctx.fillRect(PAD, y, W - PAD * 2, 1);
-    y += 1 + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
 
     // --- Station list ---
     var rowH = 56;
@@ -211,7 +214,7 @@ module.exports = {
 
         ctx.setFont(FONT.small);
         var meta = '';
-        if (st.country) meta += st.country;
+        if (st.cc || st.country) meta += st.cc || st.country;
         if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
         if (meta) {
           ctx.fillText(truncateText(ctx, meta, w - GAP * 2), x + GAP, iy + 30);
@@ -220,7 +223,7 @@ module.exports = {
         if (isCurrent) ctx.setColor('#000000');
 
         if (!isCurrent) {
-          ctx.fillRect(x + GAP, iy + rowH - 2, w - GAP * 2, 1);
+          ctx.fillRect(x + GAP, iy + rowH - RULE, w - GAP * 2, RULE);
         }
 
         env.hitZone(x, iy, w, rowH, id);
@@ -311,6 +314,7 @@ function fetchStations(env, query) {
             name: d.name || 'Unknown',
             url: d.url_resolved || d.url,
             tags: (d.tags || '').split(',').slice(0, 3).join(', '),
+            cc: d.countrycode || '',
             country: d.country || '',
             codec: d.codec || ''
           });
