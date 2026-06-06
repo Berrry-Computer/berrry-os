@@ -152,7 +152,6 @@ function openUrl(env, url) {
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
-var VIBE_SHELL_PATH = VIBE_PREFIX + '/bin/vibe-shell';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
 
