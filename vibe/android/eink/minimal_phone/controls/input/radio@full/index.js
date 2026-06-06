@@ -194,7 +194,7 @@ module.exports = {
 
     // ── Search row ──
     var fieldH = 48;
-    var goW = 88;
+    var goW = 110;
     var clearW = (s.query.length > 0 && !s.editing) ? 48 : 0;
     var fieldW = W - PAD * 2 - goW - GAP - (clearW ? clearW + GAP : 0);
 
@@ -208,7 +208,7 @@ module.exports = {
       drawIconButton(ctx, env, 'close', bx, y, clearW, fieldH, 'clear_search');
       bx += clearW + GAP;
     }
-    drawButton(ctx, env, 'TUNE', bx, y, goW, fieldH, 'search_btn');
+    drawButton(ctx, env, 'TUNE IN', bx, y, goW, fieldH, 'search_btn');
     y += fieldH + 10;
 
     // ── VFD display (black panel, white mono text) ──
