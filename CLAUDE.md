@@ -61,6 +61,8 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 (The old proot/Debian fallback was removed in June 2026 — rootfs and proot binaries deleted from devices; do not reinstall. Tooling gaps are fixed by adding packages to the vibe-packages bootstrap build instead.)
 
+**On-device CLI tools beyond the basics:** `jq`, `rg` (ripgrep), `fd`, `tree`, `tmux`, `make`, `gh`, `dig`/`nslookup`/`host`, `nc`/`netcat-openbsd` are all in `$PREFIX/bin/` (added June 2026). Add more by appending to `SEED_PACKAGES` in `scripts/box-bootstrap-pkgs.sh`, then rebuilding via `scripts/box-build-bootstrap.sh` (forks an Ascii Box, builds debs, repacks `bootstrap-aarch64.tar.gz`). Per-package build runs in a detached tmux session on the box so phone disconnects don't kill it. `scripts/build-bootstrap.sh` then assembles the tarball; supports both Linux (`dpkg-deb`) and macOS (`bsdtar`) hosts.
+
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
 
 ## Architecture
