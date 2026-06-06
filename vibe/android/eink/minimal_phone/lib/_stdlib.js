@@ -71,6 +71,8 @@ function drawIcon(ctx, name, x, y, w, h) {
   var s = Math.min(w, h);
   var r = Math.floor(s / 2);
   var t = Math.max(2, Math.floor(s / 8));
+  // E-ink: 1px strokes disappear — stroke icons get 2-3px lines
+  ctx.setLineWidth(Math.max(2, Math.min(3, Math.floor(s / 12))));
 
   if (name === 'back' || name === 'chevron_left') {
     // < chevron
@@ -104,13 +106,10 @@ function drawIcon(ctx, name, x, y, w, h) {
     ctx.drawLine(cx, cy + d, cx - d, cy - d);
     ctx.drawLine(cx, cy + d, cx + d, cy - d);
   } else if (name === 'play') {
-    // Right-pointing triangle
-    var d = Math.floor(r * 0.6);
-    // Fill triangle with horizontal lines
-    for (var i = -d; i <= d; i++) {
-      var hw = Math.floor(d * (d - Math.abs(i)) / d);
-      if (hw > 0) ctx.fillRect(cx - Math.floor(d * 0.3), cy + i, hw, 1);
-    }
+    // Right-pointing filled triangle
+    var d = Math.floor(r * 0.55);
+    var hw = Math.floor(d * 0.8);
+    ctx.fillPolygon([cx - hw, cy - d, cx - hw, cy + d, cx + hw, cy]);
   } else if (name === 'stop') {
     var d = Math.floor(r * 0.45);
     ctx.fillRect(cx - d, cy - d, d * 2, d * 2);
@@ -121,23 +120,25 @@ function drawIcon(ctx, name, x, y, w, h) {
     ctx.fillRect(cx - gap - bw, cy - d, bw, d * 2);
     ctx.fillRect(cx + gap, cy - d, bw, d * 2);
   } else if (name === 'prev' || name === 'skip_prev') {
-    // |<< — bar + two chevrons
-    var d = Math.floor(r * 0.5);
-    ctx.fillRect(cx - d, cy - d, t, d * 2);
-    var mx = cx - d + t + 2;
-    ctx.drawLine(mx + d * 0.7, cy - d * 0.7, mx, cy);
-    ctx.drawLine(mx, cy, mx + d * 0.7, cy + d * 0.7);
-    ctx.drawLine(mx + d * 1.1, cy - d * 0.7, mx + d * 0.4, cy);
-    ctx.drawLine(mx + d * 0.4, cy, mx + d * 1.1, cy + d * 0.7);
+    // |<< — bar + two filled triangles (cassette-deck style)
+    var d = Math.floor(r * 0.42);
+    var tw = Math.floor(d * 1.1);
+    var bw = Math.max(3, Math.floor(d * 0.3));
+    var lx = cx - Math.floor((bw + 2 + tw * 2) / 2);
+    ctx.fillRect(lx, cy - d, bw, d * 2);
+    var t1 = lx + bw + 2;
+    ctx.fillPolygon([t1 + tw, cy - d, t1 + tw, cy + d, t1, cy]);
+    ctx.fillPolygon([t1 + tw * 2, cy - d, t1 + tw * 2, cy + d, t1 + tw, cy]);
   } else if (name === 'next' || name === 'skip_next') {
-    // >>| — two chevrons + bar
-    var d = Math.floor(r * 0.5);
-    ctx.fillRect(cx + d - t, cy - d, t, d * 2);
-    var mx = cx + d - t - 2;
-    ctx.drawLine(mx - d * 0.7, cy - d * 0.7, mx, cy);
-    ctx.drawLine(mx, cy, mx - d * 0.7, cy + d * 0.7);
-    ctx.drawLine(mx - d * 1.1, cy - d * 0.7, mx - d * 0.4, cy);
-    ctx.drawLine(mx - d * 0.4, cy, mx - d * 1.1, cy + d * 0.7);
+    // >>| — two filled triangles + bar (cassette-deck style)
+    var d = Math.floor(r * 0.42);
+    var tw = Math.floor(d * 1.1);
+    var bw = Math.max(3, Math.floor(d * 0.3));
+    var rx = cx + Math.floor((bw + 2 + tw * 2) / 2);
+    ctx.fillRect(rx - bw, cy - d, bw, d * 2);
+    var t1 = rx - bw - 2;
+    ctx.fillPolygon([t1 - tw, cy - d, t1 - tw, cy + d, t1, cy]);
+    ctx.fillPolygon([t1 - tw * 2, cy - d, t1 - tw * 2, cy + d, t1 - tw, cy]);
   } else if (name === 'search') {
     var lr = Math.floor(r * 0.4);
     ctx.drawCircle(cx - Math.floor(r * 0.1), cy - Math.floor(r * 0.1), lr);
@@ -145,6 +146,7 @@ function drawIcon(ctx, name, x, y, w, h) {
     var hy = cy - Math.floor(r * 0.1) + Math.floor(lr * 0.7);
     ctx.drawLine(hx, hy, hx + Math.floor(r * 0.4), hy + Math.floor(r * 0.4));
   }
+  ctx.setLineWidth(1);
 }
 
 // ── Touch helpers (widget-local coordinates) ──
