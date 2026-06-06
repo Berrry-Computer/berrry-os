@@ -186,11 +186,18 @@ function remove(env, arg) {
     rawId = arg.rawId != null ? arg.rawId : null;
     contactId = arg.contactId != null ? arg.contactId : null;
   }
+  // ContactsContract.RawContacts default-soft-deletes (sets deleted=1
+   // and waits for a sync adapter to purge). caller_is_syncadapter=true
+  // forces an immediate hard delete and gives us the real rows-affected
+  // count back.
   if (rawId != null) {
-    return content.delete(env, RAW_CONTACTS_URI, '_id = ?', [String(rawId)]);
+    return content.delete(env,
+      RAW_CONTACTS_URI + '?caller_is_syncadapter=true',
+      '_id = ?', [String(rawId)]);
   }
   if (contactId != null) {
-    return content.delete(env, 'content://com.android.contacts/contacts',
+    return content.delete(env,
+      'content://com.android.contacts/contacts?caller_is_syncadapter=true',
       '_id = ?', [String(contactId)]);
   }
   return Promise.reject('contacts.remove: need rawId or contactId');
@@ -202,4 +209,6 @@ module.exports = {
   add: add,
   remove: remove
 };
+
+
 

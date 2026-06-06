@@ -28,14 +28,16 @@ var providers = {
   vibrate:  'vibrate'
 };
 
-var cache = {};
+// No local cache — require() at the bridge level already memoizes, and
+// when a provider file hot-reloads its module cache entry is dropped so
+// the next require() picks up the new exports. A local cache here would
+// shadow that and hand back stale exports until this service itself
+// reloaded.
 function load(name, env) {
-  if (cache[name]) return cache[name];
   var path = providers[name];
   if (!path) return null;
   try {
-    cache[name] = require(path);
-    return cache[name];
+    return require(path);
   } catch (e) {
     env.log('claude_bridge: require ' + name + ' failed: ' + e);
     return null;
@@ -96,7 +98,6 @@ module.exports = {
     // doesn't accumulate dead closures that re-run old code.
     __bus.off('claude_query');
     __bus.off('terminal_bell');
-    cache = {};
     __bus.on('claude_query', function(q) { handle(env, q); });
     __bus.on('terminal_bell', function() {
       var v = load('vibrate', env);
@@ -120,3 +121,4 @@ module.exports = {
     ctx.fillText('providers: ' + Object.keys(providers).join(', '), 20, 140);
   }
 };
+
