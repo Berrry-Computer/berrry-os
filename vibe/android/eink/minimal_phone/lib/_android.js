@@ -222,43 +222,43 @@ function tryProvider(env, activity, lm, provider, cb) {
 
 // --- MediaPlayer (Radio) ---
 
-// android.radioPlay(env, state, url) — creates MediaPlayer, stores handle in state._playerHandle
-function radioPlay(env, state, url) {
+// android.radioPlay(env, state, url, [cb]) — creates MediaPlayer, stores handle
+// in state._playerHandle. Sets state.buffering while connecting; cb(err) fires
+// on failure (err is a short string) or cb(null) once playback starts.
+function radioPlay(env, state, url, cb) {
   if (state._playerHandle > 0) {
     radioStop(env, state);
   }
   state.playing = true;
+  state.buffering = true;
+
+  function fail(err, mp) {
+    state.playing = false;
+    state.buffering = false;
+    if (mp) env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+    if (cb) cb(String(err || 'playback failed'));
+  }
 
   env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
-    if (err) { state.playing = false; return; }
+    if (err) { fail(err); return; }
 
     env.jni.newObject(cls, '()V', [], function(err, mp) {
       env.jni.release(cls);
-      if (err) { state.playing = false; return; }
+      if (err) { fail(err); return; }
 
       env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
-        if (err) {
-          env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-          state.playing = false;
-          return;
-        }
+        if (err) { fail(err, mp); return; }
         env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
           env.jni.call(mp, 'prepare', '()V', [], function(err) {
-            if (err) {
-              env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-              state.playing = false;
-              return;
-            }
+            if (err) { fail(err, mp); return; }
             env.jni.call(mp, 'start', '()V', [], function(err) {
-              if (err) {
-                env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-                state.playing = false;
-                return;
-              }
+              if (err) { fail(err, mp); return; }
               state._playerHandle = mp;
               state.playing = true;
+              state.buffering = false;
               var vol = (state.volume || 100) / 100;
               env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
+              if (cb) cb(null);
             });
           });
         });
@@ -270,6 +270,7 @@ function radioPlay(env, state, url) {
 // android.radioStop(env, state)
 function radioStop(env, state) {
   state.playing = false;
+  state.buffering = false;
   if (state._playerHandle > 0) {
     var mp = state._playerHandle;
     state._playerHandle = -1;

@@ -19,10 +19,15 @@ module.exports = {
     // Handle not valid across restarts
     env.state._playerHandle = -1;
     if (env.state.playing) env.state.playing = false;
+    env.state.buffering = false;
 
-    if (env.state.stations.length === 0) {
-      fetchStations(env, '');
+    // Refetch if empty, or if a previously cached list still contains
+    // http:// streams (unplayable — Android blocks cleartext).
+    var stale = env.state.stations.length === 0;
+    for (var i = 0; i < env.state.stations.length && !stale; i++) {
+      if ((env.state.stations[i].url || '').indexOf('https:') !== 0) stale = true;
     }
+    if (stale) fetchStations(env, '');
   },
 
   render(ctx, env) {
@@ -118,8 +123,10 @@ module.exports = {
 
       drawIconButton(ctx, env, 'skip_prev', tbx, py, skipW, btnH, 'btn_prev');
       tbx += skipW + GAP;
-      drawButton(ctx, env, s.playing ? 'STOP' : 'PLAY', tbx, py, playW, btnH, 'btn_play', { filled: s.playing });
+      var playLabel = s.buffering ? '...' : (s.playing ? 'STOP' : 'PLAY');
+      drawButton(ctx, env, playLabel, tbx, py, playW, btnH, 'btn_play', { filled: s.playing });
       tbx += playW + GAP;
+      if (s.buffering) env.timer(500);
       drawIconButton(ctx, env, 'skip_next', tbx, py, skipW, btnH, 'btn_next');
       py += btnH + GAP + 4;
 
@@ -163,7 +170,10 @@ module.exports = {
       centerText(ctx, 'Loading stations...', y, W);
       y += 22;
     } else if (s.error) {
-      ctx.fillText('Error: ' + s.error, PAD, y);
+      ctx.fillText(truncateText(ctx, 'Error: ' + s.error, W - PAD * 2), PAD, y);
+      y += 18;
+    } else if (s.buffering) {
+      ctx.fillText('Connecting...', PAD, y);
       y += 18;
     } else {
       ctx.fillText(s.stations.length + ' stations', PAD, y);
@@ -220,7 +230,7 @@ module.exports = {
             android.radioStop(env, s);
           } else {
             s.current = i;
-            android.radioPlay(env, s, st.url);
+            playStation(env, s, st.url);
           }
         }
       }
@@ -233,11 +243,21 @@ module.exports = {
   }
 };
 
+function playStation(env, s, url) {
+  s.error = null;
+  android.radioPlay(env, s, url, function(err) {
+    if (err) {
+      // Strip java exception prefix for a readable one-liner
+      s.error = err.replace(/^.*Exception:?\s*/, '').slice(0, 80) || 'stream failed';
+    }
+  });
+}
+
 function togglePlay(env, s) {
   if (s.playing) {
     android.radioStop(env, s);
   } else if (s.current != null && s.stations[s.current]) {
-    android.radioPlay(env, s, s.stations[s.current].url);
+    playStation(env, s, s.stations[s.current].url);
   }
 }
 
@@ -252,7 +272,7 @@ function skipStation(env, s, dir) {
     if (next >= s.stations.length) next = 0;
   }
   s.current = next;
-  android.radioPlay(env, s, s.stations[next].url);
+  playStation(env, s, s.stations[next].url);
 }
 
 function adjustVolume(env, s, delta) {
@@ -266,7 +286,9 @@ function fetchStations(env, query) {
   s.error = null;
 
   var base = 'https://de1.api.radio-browser.info/json/stations/search';
-  var params = '?limit=50&order=clickcount&reverse=true&hidebroken=true';
+  // is_https: cleartext http is blocked by Android (targetSdk 28, no
+  // usesCleartextTraffic) — only https streams can actually play.
+  var params = '?limit=50&order=clickcount&reverse=true&hidebroken=true&is_https=true';
   if (query && query.length > 0) {
     params += '&name=' + encodeURIComponent(query);
   } else {
