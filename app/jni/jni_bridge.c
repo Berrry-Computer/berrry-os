@@ -121,7 +121,8 @@ typedef enum {
     RESULT_BOOL,
     RESULT_STRING,   /* char* (freed after delivery) */
     RESULT_VOID,
-    RESULT_ERROR     /* char* error message */
+    RESULT_ERROR,    /* char* error message */
+    RESULT_ROWS      /* 2D string array — for content.query */
 } ResultType;
 
 typedef struct {
@@ -132,6 +133,11 @@ typedef struct {
         double dval;
         int bval;
         char* sval;     /* malloc'd */
+        struct {
+            char*** rows;   /* rows[r][c]; each cell malloc'd or NULL */
+            int row_count;
+            int col_count;
+        } rows;
     } value;
     char* error;        /* malloc'd or NULL */
     JSObjectRef callback;  /* GC-protected */
@@ -141,6 +147,16 @@ static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 static PendingResult g_pending[MAX_PENDING];
 static int g_pending_count = 0;
 
+static void free_rows(char*** rows, int row_count, int col_count) {
+    if (!rows) return;
+    for (int i = 0; i < row_count; i++) {
+        if (!rows[i]) continue;
+        for (int c = 0; c < col_count; c++) free(rows[i][c]);
+        free(rows[i]);
+    }
+    free(rows);
+}
+
 static void push_result(PendingResult r) {
     pthread_mutex_lock(&g_mutex);
     if (g_pending_count < MAX_PENDING) {
@@ -149,6 +165,10 @@ static void push_result(PendingResult r) {
         LOGE("JNI result queue full, dropping");
         free(r.error);
         if (r.type == RESULT_STRING) free(r.value.sval);
+        if (r.type == RESULT_ROWS) {
+            free_rows(r.value.rows.rows, r.value.rows.row_count,
+                      r.value.rows.col_count);
+        }
     }
     pthread_mutex_unlock(&g_mutex);
 }
@@ -1306,12 +1326,71 @@ static void* array_worker(void* arg) {
         r.type = RESULT_ERROR;
         r.error = err ? err : strdup("NewArray failed");
     } else {
-        jobject gref = (*env)->NewGlobalRef(env, arr);
-        (*env)->DeleteLocalRef(env, arr);
-        int h = handle_alloc_global(gref, HANDLE_OBJECT);
-        if (h < 0) (*env)->DeleteGlobalRef(env, gref);
-        r.type = RESULT_HANDLE;
-        r.value.handle = h;
+        /* If newArray was called with a values array (overload), populate
+         * the freshly-allocated array before promoting to a global ref. */
+        if (task->arg_count > 0) {
+            int n = task->arg_count < len ? task->arg_count : len;
+            for (int i = 0; i < n; i++) {
+                SerArg* v = &task->args[i];
+                switch (v->type) {
+                    case SARG_INT: {
+                        jint x = v->i;
+                        (*env)->SetIntArrayRegion(env, (jintArray)arr, i, 1, &x);
+                        break;
+                    }
+                    case SARG_LONG: {
+                        jlong x = v->j;
+                        (*env)->SetLongArrayRegion(env, (jlongArray)arr, i, 1, &x);
+                        break;
+                    }
+                    case SARG_FLOAT: {
+                        jfloat x = v->f;
+                        (*env)->SetFloatArrayRegion(env, (jfloatArray)arr, i, 1, &x);
+                        break;
+                    }
+                    case SARG_DOUBLE: {
+                        jdouble x = v->d;
+                        (*env)->SetDoubleArrayRegion(env, (jdoubleArray)arr, i, 1, &x);
+                        break;
+                    }
+                    case SARG_BOOL: {
+                        jboolean x = v->z;
+                        (*env)->SetBooleanArrayRegion(env, (jbooleanArray)arr, i, 1, &x);
+                        break;
+                    }
+                    case SARG_STRING: {
+                        jstring s = v->s ? (*env)->NewStringUTF(env, v->s) : NULL;
+                        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, i, s);
+                        if (s) (*env)->DeleteLocalRef(env, s);
+                        break;
+                    }
+                    case SARG_HANDLE: {
+                        jobject o = handle_get(v->handle);
+                        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, i, o);
+                        break;
+                    }
+                    case SARG_NULL:
+                        (*env)->SetObjectArrayElement(env, (jobjectArray)arr, i, NULL);
+                        break;
+                }
+            }
+            char* err2 = get_exception(env);
+            if (err2) {
+                r.type = RESULT_ERROR;
+                r.error = err2;
+                (*env)->DeleteLocalRef(env, arr);
+                arr = NULL;
+            }
+        }
+
+        if (arr) {
+            jobject gref = (*env)->NewGlobalRef(env, arr);
+            (*env)->DeleteLocalRef(env, arr);
+            int h = handle_alloc_global(gref, HANDLE_OBJECT);
+            if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+            r.type = RESULT_HANDLE;
+            r.value.handle = h;
+        }
     }
 
     (*g_vm)->DetachCurrentThread(g_vm);
@@ -1320,13 +1399,43 @@ static void* array_worker(void* arg) {
     return NULL;
 }
 
+/* env.jni.newArray(type, lengthOrValues, callback)
+ *
+ * Two forms:
+ *   newArray("long", 8, cb)              — alloc empty long[8]
+ *   newArray("java/lang/String",
+ *            ["a","b","c"], cb)          — alloc + populate from JS array
+ *
+ * The values-array form is capped at MAX_ARGS entries. For larger arrays,
+ * use the length form and follow up with setElement calls.
+ */
 static JSValueRef js_jni_newArray(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 3) return JSValueMakeUndefined(ctx);
 
     char* type = js_to_cstring(ctx, args[0]);
-    int length = (int)JSValueToNumber(ctx, args[1], NULL);
-    if (!type || length < 0) { free(type); return JSValueMakeUndefined(ctx); }
+    if (!type) return JSValueMakeUndefined(ctx);
+
+    int length = 0;
+    JSObjectRef val_arr = NULL;
+    if (JSValueIsNumber(ctx, args[1])) {
+        length = (int)JSValueToNumber(ctx, args[1], NULL);
+    } else if (JSValueIsObject(ctx, args[1])) {
+        val_arr = JSValueToObject(ctx, args[1], NULL);
+        if (val_arr) {
+            JSStringRef lk = JSStringCreateWithUTF8CString("length");
+            JSValueRef lv = JSObjectGetProperty(ctx, val_arr, lk, NULL);
+            JSStringRelease(lk);
+            length = (int)JSValueToNumber(ctx, lv, NULL);
+            if (length > MAX_ARGS) {
+                LOGE("newArray: values overload capped at %d, got %d",
+                     MAX_ARGS, length);
+                free(type);
+                return JSValueMakeUndefined(ctx);
+            }
+        }
+    }
+    if (length < 0) { free(type); return JSValueMakeUndefined(ctx); }
 
     JSObjectRef cb = extract_callback(ctx, args, argc, 2);
     if (!cb) { free(type); return JSValueMakeUndefined(ctx); }
@@ -1335,6 +1444,46 @@ static JSValueRef js_jni_newArray(JSContextRef ctx, JSObjectRef function,
     task->class_name = type;
     task->obj_handle = length;
     task->callback = cb;
+
+    /* Serialize values when called with the array overload. Type coercion
+     * follows the declared element type so primitive arrays get jint/jlong
+     * etc., and object arrays get strings, handles, or null. */
+    if (val_arr) {
+        int is_int = (strcmp(type, "int") == 0 || strcmp(type, "byte") == 0
+                   || strcmp(type, "char") == 0 || strcmp(type, "short") == 0);
+        int is_long = strcmp(type, "long") == 0;
+        int is_float = strcmp(type, "float") == 0;
+        int is_double = strcmp(type, "double") == 0;
+        int is_bool = strcmp(type, "boolean") == 0;
+        int is_prim = is_int || is_long || is_float || is_double || is_bool;
+
+        for (int i = 0; i < length; i++) {
+            JSValueRef v = JSObjectGetPropertyAtIndex(ctx, val_arr, i, NULL);
+            SerArg* a = &task->args[i];
+            if (!v || JSValueIsNull(ctx, v) || JSValueIsUndefined(ctx, v)) {
+                a->type = SARG_NULL;
+            } else if (JSValueIsString(ctx, v)) {
+                a->type = SARG_STRING;
+                a->s = js_to_cstring(ctx, v);
+            } else if (JSValueIsBoolean(ctx, v)) {
+                a->type = is_prim ? SARG_BOOL : SARG_NULL;
+                a->z = JSValueToBoolean(ctx, v) ? JNI_TRUE : JNI_FALSE;
+            } else if (JSValueIsNumber(ctx, v)) {
+                double n = JSValueToNumber(ctx, v, NULL);
+                if (is_int)        { a->type = SARG_INT;    a->i = (jint)n; }
+                else if (is_long)  { a->type = SARG_LONG;   a->j = (jlong)n; }
+                else if (is_float) { a->type = SARG_FLOAT;  a->f = (jfloat)n; }
+                else if (is_double){ a->type = SARG_DOUBLE; a->d = (jdouble)n; }
+                else if (is_bool)  { a->type = SARG_BOOL;
+                                     a->z = n ? JNI_TRUE : JNI_FALSE; }
+                else               { a->type = SARG_HANDLE;
+                                     a->handle = (int)n; }
+            } else {
+                a->type = SARG_NULL;
+            }
+        }
+        task->arg_count = length;
+    }
 
     pthread_t thread;
     pthread_attr_t attr;
@@ -2396,6 +2545,10 @@ int jni_bridge_pump(void) {
         if (!r->callback) {
             free(r->error);
             if (r->type == RESULT_STRING) free(r->value.sval);
+            if (r->type == RESULT_ROWS) {
+                free_rows(r->value.rows.rows, r->value.rows.row_count,
+                          r->value.rows.col_count);
+            }
             continue;
         }
 
@@ -2431,6 +2584,30 @@ int jni_bridge_pump(void) {
                 case RESULT_VOID:
                     result_val = JSValueMakeUndefined(ctx);
                     break;
+                case RESULT_ROWS: {
+                    char*** rs = r->value.rows.rows;
+                    int rc = r->value.rows.row_count;
+                    int cc = r->value.rows.col_count;
+                    JSObjectRef out = JSObjectMakeArray(ctx, 0, NULL, NULL);
+                    for (int ri = 0; ri < rc; ri++) {
+                        JSValueRef cells[64];
+                        int n = cc < 64 ? cc : 64;
+                        for (int c = 0; c < n; c++) {
+                            if (rs[ri] && rs[ri][c]) {
+                                JSStringRef s = JSStringCreateWithUTF8CString(rs[ri][c]);
+                                cells[c] = JSValueMakeString(ctx, s);
+                                JSStringRelease(s);
+                            } else {
+                                cells[c] = JSValueMakeNull(ctx);
+                            }
+                        }
+                        JSObjectRef row = JSObjectMakeArray(ctx, n, cells, NULL);
+                        JSObjectSetPropertyAtIndex(ctx, out, ri, row, NULL);
+                    }
+                    result_val = out;
+                    free_rows(rs, rc, cc);
+                    break;
+                }
                 case RESULT_ERROR:
                     break; /* handled above */
             }
@@ -2472,6 +2649,336 @@ jobject jni_bridge_get_activity(void) {
     return g_activity;
 }
 
+/* ---- env.jni.content.query — single-call ContentResolver wrapper ----
+ *
+ * Collapses (getContentResolver -> Uri.parse -> newArray * 2 -> resolver.query
+ * -> moveToNext loop -> getString * cols -> close -> release * N) into ONE
+ * worker dispatch. For a 200-row × 6-column SMS query that means 1 round-trip
+ * instead of ~1200, and the JS caller can `.then(rows => ...)` directly.
+ *
+ * JS:
+ *   env.jni.content.query(uri, columns, selection, selectionArgs, sort, cb)
+ *     uri            — string ('content://sms') OR
+ *                      {cls, field} for static URI fields like
+ *                      ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+ *     columns        — array of column names (required, non-empty)
+ *     selection      — SQL WHERE clause string or null
+ *     selectionArgs  — array of strings for ? bind params, or null
+ *     sort           — ORDER BY string or null
+ *     cb(err, rows)  — rows is an array of arrays of strings
+ */
+
+typedef struct {
+    char* uri_str;       /* set if URI passed as string */
+    char* uri_cls;       /* set if URI passed as {cls, field} */
+    char* uri_field;
+    char** columns;
+    int n_columns;
+    char* selection;
+    char** sel_args;
+    int n_sel_args;
+    char* sort_order;
+    JSObjectRef callback;
+} ContentQueryTask;
+
+static void content_query_task_free(ContentQueryTask* t) {
+    if (!t) return;
+    free(t->uri_str);
+    free(t->uri_cls);
+    free(t->uri_field);
+    if (t->columns) {
+        for (int i = 0; i < t->n_columns; i++) free(t->columns[i]);
+        free(t->columns);
+    }
+    free(t->selection);
+    if (t->sel_args) {
+        for (int i = 0; i < t->n_sel_args; i++) free(t->sel_args[i]);
+        free(t->sel_args);
+    }
+    free(t->sort_order);
+    free(t);
+}
+
+static jobjectArray build_string_array_local(JNIEnv* env, char** strs, int n) {
+    jclass sclass = (*env)->FindClass(env, "java/lang/String");
+    if (!sclass) return NULL;
+    jobjectArray arr = (*env)->NewObjectArray(env, n, sclass, NULL);
+    for (int i = 0; i < n && arr; i++) {
+        jstring s = strs[i] ? (*env)->NewStringUTF(env, strs[i]) : NULL;
+        (*env)->SetObjectArrayElement(env, arr, i, s);
+        if (s) (*env)->DeleteLocalRef(env, s);
+    }
+    (*env)->DeleteLocalRef(env, sclass);
+    return arr;
+}
+
+static void* content_query_worker(void* arg) {
+    ContentQueryTask* task = (ContentQueryTask*)arg;
+    PendingResult r = {0};
+    r.callback = task->callback;
+    r.type = RESULT_ERROR;
+
+    JNIEnv* env;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    jobject uriObj = NULL, resolver = NULL, cursor = NULL;
+    jobjectArray projection = NULL, selArgs = NULL;
+    jstring jsel = NULL, jsort = NULL;
+    jclass uriCls = NULL, resolverCls = NULL, cursorCls = NULL;
+    char*** rows = NULL;
+    int row_count = 0, row_cap = 0;
+    int col_count = task->n_columns;
+
+    /* 1. ContentResolver from activity */
+    jclass actCls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getCR = (*env)->GetMethodID(env, actCls,
+        "getContentResolver", "()Landroid/content/ContentResolver;");
+    (*env)->DeleteLocalRef(env, actCls);
+    if (!getCR) {
+        (*env)->ExceptionClear(env);
+        r.error = strdup("getContentResolver method missing");
+        goto out;
+    }
+    resolver = (*env)->CallObjectMethod(env, g_activity, getCR);
+    {
+        char* err = get_exception(env);
+        if (err) { r.error = err; goto out; }
+    }
+    if (!resolver) { r.error = strdup("ContentResolver is null"); goto out; }
+
+    /* 2. URI — either parse a string or read a static field */
+    if (task->uri_str) {
+        uriCls = find_app_class(env, "android/net/Uri");
+        if (!uriCls) { (*env)->ExceptionClear(env);
+                       r.error = strdup("android.net.Uri not found");
+                       goto out; }
+        jmethodID parse = (*env)->GetStaticMethodID(env, uriCls,
+            "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        if (!parse) { (*env)->ExceptionClear(env);
+                      r.error = strdup("Uri.parse not found"); goto out; }
+        jstring js = (*env)->NewStringUTF(env, task->uri_str);
+        uriObj = (*env)->CallStaticObjectMethod(env, uriCls, parse, js);
+        (*env)->DeleteLocalRef(env, js);
+        char* err = get_exception(env);
+        if (err) { r.error = err; goto out; }
+    } else if (task->uri_cls && task->uri_field) {
+        jclass uc = find_app_class(env, task->uri_cls);
+        if (!uc) { (*env)->ExceptionClear(env);
+                   r.error = strdup("URI class not found"); goto out; }
+        jfieldID fid = (*env)->GetStaticFieldID(env, uc, task->uri_field,
+            "Landroid/net/Uri;");
+        if (!fid) { (*env)->ExceptionClear(env);
+                    (*env)->DeleteLocalRef(env, uc);
+                    r.error = strdup("URI field not found"); goto out; }
+        uriObj = (*env)->GetStaticObjectField(env, uc, fid);
+        (*env)->DeleteLocalRef(env, uc);
+    } else {
+        r.error = strdup("no URI provided");
+        goto out;
+    }
+    if (!uriObj) { r.error = strdup("URI resolves to null"); goto out; }
+
+    /* 3. String[] projection (required for typed cursor reads below) */
+    projection = build_string_array_local(env, task->columns, task->n_columns);
+    if (!projection) { (*env)->ExceptionClear(env);
+                       r.error = strdup("projection alloc failed"); goto out; }
+
+    /* 4. String[] selection args (optional) */
+    if (task->sel_args && task->n_sel_args > 0) {
+        selArgs = build_string_array_local(env, task->sel_args,
+                                           task->n_sel_args);
+        if (!selArgs) { (*env)->ExceptionClear(env);
+                        r.error = strdup("selArgs alloc failed");
+                        goto out; }
+    }
+
+    if (task->selection)  jsel  = (*env)->NewStringUTF(env, task->selection);
+    if (task->sort_order) jsort = (*env)->NewStringUTF(env, task->sort_order);
+
+    /* 5. resolver.query(...) */
+    resolverCls = (*env)->GetObjectClass(env, resolver);
+    jmethodID queryM = (*env)->GetMethodID(env, resolverCls, "query",
+        "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;"
+        "[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;");
+    if (!queryM) { (*env)->ExceptionClear(env);
+                   r.error = strdup("ContentResolver.query not found");
+                   goto out; }
+
+    cursor = (*env)->CallObjectMethod(env, resolver, queryM,
+        uriObj, projection, jsel, selArgs, jsort);
+    {
+        char* err = get_exception(env);
+        if (err) { r.error = err; goto out; }
+    }
+    if (!cursor) {
+        /* Some providers return null on permission denial. */
+        r.error = strdup("query returned null cursor (permission?)");
+        goto out;
+    }
+
+    /* 6. Iterate. All columns read as String via Cursor.getString(i). */
+    cursorCls = (*env)->GetObjectClass(env, cursor);
+    jmethodID mNext = (*env)->GetMethodID(env, cursorCls, "moveToNext", "()Z");
+    jmethodID mGetS = (*env)->GetMethodID(env, cursorCls, "getString",
+                                          "(I)Ljava/lang/String;");
+    jmethodID mClose = (*env)->GetMethodID(env, cursorCls, "close", "()V");
+    if (!mNext || !mGetS || !mClose) {
+        (*env)->ExceptionClear(env);
+        r.error = strdup("Cursor methods missing");
+        goto out;
+    }
+
+    while (1) {
+        jboolean has = (*env)->CallBooleanMethod(env, cursor, mNext);
+        if (!has) break;
+        if (row_count >= 5000) { LOGI("content.query: row cap hit"); break; }
+        if (row_count >= row_cap) {
+            int new_cap = row_cap ? row_cap * 2 : 64;
+            char*** nr = realloc(rows, new_cap * sizeof(char**));
+            if (!nr) { r.error = strdup("rows OOM"); goto out; }
+            rows = nr;
+            row_cap = new_cap;
+        }
+        char** row = calloc(col_count, sizeof(char*));
+        for (int c = 0; c < col_count; c++) {
+            jstring cell = (jstring)(*env)->CallObjectMethod(env, cursor,
+                                                             mGetS, c);
+            if (cell) {
+                const char* s = (*env)->GetStringUTFChars(env, cell, NULL);
+                if (s) {
+                    row[c] = strdup(s);
+                    (*env)->ReleaseStringUTFChars(env, cell, s);
+                }
+                (*env)->DeleteLocalRef(env, cell);
+            }
+        }
+        rows[row_count++] = row;
+    }
+
+    (*env)->CallVoidMethod(env, cursor, mClose);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+
+    r.type = RESULT_ROWS;
+    r.value.rows.rows = rows;
+    r.value.rows.row_count = row_count;
+    r.value.rows.col_count = col_count;
+    rows = NULL; /* ownership transferred */
+
+out:
+    if (rows) free_rows(rows, row_count, col_count);
+    if (cursorCls)  (*env)->DeleteLocalRef(env, cursorCls);
+    if (cursor)     (*env)->DeleteLocalRef(env, cursor);
+    if (resolverCls)(*env)->DeleteLocalRef(env, resolverCls);
+    if (resolver)   (*env)->DeleteLocalRef(env, resolver);
+    if (jsort)      (*env)->DeleteLocalRef(env, jsort);
+    if (jsel)       (*env)->DeleteLocalRef(env, jsel);
+    if (selArgs)    (*env)->DeleteLocalRef(env, selArgs);
+    if (projection) (*env)->DeleteLocalRef(env, projection);
+    if (uriObj)     (*env)->DeleteLocalRef(env, uriObj);
+    if (uriCls)     (*env)->DeleteLocalRef(env, uriCls);
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    push_result(r);
+    content_query_task_free(task);
+    return NULL;
+}
+
+/* Pull a string array off args[idx] into a fresh char**.
+ * Returns NULL if args[idx] isn't an array; *out_count set to 0 then. */
+static char** js_array_to_cstrings(JSContextRef ctx, JSValueRef v,
+                                   int max, int* out_count) {
+    *out_count = 0;
+    if (!JSValueIsObject(ctx, v)) return NULL;
+    JSObjectRef arr = JSValueToObject(ctx, v, NULL);
+    if (!arr) return NULL;
+    JSStringRef lk = JSStringCreateWithUTF8CString("length");
+    JSValueRef lv = JSObjectGetProperty(ctx, arr, lk, NULL);
+    JSStringRelease(lk);
+    int n = (int)JSValueToNumber(ctx, lv, NULL);
+    if (n < 0) n = 0;
+    if (n > max) n = max;
+    if (n == 0) return NULL;
+    char** out = calloc(n, sizeof(char*));
+    for (int i = 0; i < n; i++) {
+        JSValueRef e = JSObjectGetPropertyAtIndex(ctx, arr, i, NULL);
+        out[i] = JSValueIsString(ctx, e) ? js_to_cstring(ctx, e) : NULL;
+    }
+    *out_count = n;
+    return out;
+}
+
+static JSValueRef js_jni_content_query(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[],
+        JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 6) return JSValueMakeUndefined(ctx);
+
+    ContentQueryTask* task = calloc(1, sizeof(ContentQueryTask));
+
+    /* arg 0: uri — string or {cls, field} */
+    if (JSValueIsString(ctx, args[0])) {
+        task->uri_str = js_to_cstring(ctx, args[0]);
+    } else if (JSValueIsObject(ctx, args[0])) {
+        JSObjectRef o = JSValueToObject(ctx, args[0], NULL);
+        if (o) {
+            JSStringRef ck = JSStringCreateWithUTF8CString("cls");
+            JSStringRef fk = JSStringCreateWithUTF8CString("field");
+            JSValueRef cv = JSObjectGetProperty(ctx, o, ck, NULL);
+            JSValueRef fv = JSObjectGetProperty(ctx, o, fk, NULL);
+            JSStringRelease(ck);
+            JSStringRelease(fk);
+            task->uri_cls = JSValueIsString(ctx, cv)
+                            ? js_to_cstring(ctx, cv) : NULL;
+            task->uri_field = JSValueIsString(ctx, fv)
+                              ? js_to_cstring(ctx, fv) : NULL;
+            if (task->uri_cls) {
+                for (char* p = task->uri_cls; *p; p++)
+                    if (*p == '.') *p = '/';
+            }
+        }
+    }
+    if (!task->uri_str && !(task->uri_cls && task->uri_field)) {
+        content_query_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    /* arg 1: columns (required) */
+    task->columns = js_array_to_cstrings(ctx, args[1], 64, &task->n_columns);
+    if (task->n_columns == 0) {
+        content_query_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+
+    /* arg 2: selection (string or null) */
+    if (JSValueIsString(ctx, args[2])) {
+        task->selection = js_to_cstring(ctx, args[2]);
+    }
+
+    /* arg 3: selectionArgs (array or null) */
+    task->sel_args = js_array_to_cstrings(ctx, args[3], 32, &task->n_sel_args);
+
+    /* arg 4: sortOrder (string or null) */
+    if (JSValueIsString(ctx, args[4])) {
+        task->sort_order = js_to_cstring(ctx, args[4]);
+    }
+
+    /* arg 5: callback */
+    JSObjectRef cb = extract_callback(ctx, args, argc, 5);
+    if (!cb) {
+        content_query_task_free(task);
+        return JSValueMakeUndefined(ctx);
+    }
+    task->callback = cb;
+
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, content_query_worker, task);
+    pthread_attr_destroy(&attr);
+    return JSValueMakeUndefined(ctx);
+}
+
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     g_ctx = ctx;
 
@@ -2495,6 +3002,12 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "readBuffer", js_jni_readBuffer);
     reg_func(ctx, jni, "writeBuffer", js_jni_writeBuffer);
     reg_func(ctx, jni, "createProxy", js_jni_createProxy);
+
+    /* env.jni.content — namespaced ContentResolver helpers. Currently only
+     * query(); insert/update/delete TBD when widgets need them. */
+    JSObjectRef content = JSObjectMake(ctx, NULL, NULL);
+    reg_func(ctx, content, "query", js_jni_content_query);
+    set_prop(ctx, jni, "content", content);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));
 
