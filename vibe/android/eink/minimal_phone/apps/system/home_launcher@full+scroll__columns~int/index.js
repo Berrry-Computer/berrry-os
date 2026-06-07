@@ -307,60 +307,13 @@ module.exports = {
   _drawNav: function(ctx, env, page, minPage, maxPage, y, h) {
     var W = env.w;
     var totalPages = maxPage - minPage + 1;
-    var displayIdx = page - minPage;  // 0..totalPages-1
 
-    // Separator rule above nav strip so the recents bar doesn't visually bleed into chevrons/dots
+    // Separator rule above nav strip so the recents bar doesn't visually bleed into the pager
     ctx.setColor('#000000');
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
 
-    var arrowW = 64;
-    var midY = y + Math.floor(h / 2);
-
-    // Chevrons
-    var prevPressed = env.input.pressed === '_page_prev';
-    var nextPressed = env.input.pressed === '_page_next';
-
-    if (page > minPage) {
-      if (prevPressed) {
-        ctx.fillRect(0, y, arrowW + PAD, h);
-        ctx.setColor('#FFFFFF');
-      }
-      drawIcon(ctx, 'chevron_left', PAD, y, arrowW, h);
-      if (prevPressed) ctx.setColor('#000000');
-    }
-    env.hitZone(0, y, arrowW + PAD, h, '_page_prev');
-
-    if (page < maxPage) {
-      if (nextPressed) {
-        ctx.fillRect(W - arrowW - PAD, y, arrowW + PAD, h);
-        ctx.setColor('#FFFFFF');
-      }
-      drawIcon(ctx, 'chevron_right', W - arrowW - PAD, y, arrowW, h);
-      if (nextPressed) ctx.setColor('#000000');
-    }
-    env.hitZone(W - arrowW - PAD, y, arrowW + PAD, h, '_page_next');
-
-    // Dots
-    var dotR = 5;
-    var dotGap = 14;
-    if (totalPages <= 8) {
-      var dotsW = totalPages * dotR * 2 + (totalPages - 1) * dotGap;
-      var dx = Math.floor((W - dotsW) / 2);
-      for (var p = 0; p < totalPages; p++) {
-        var px = dx + p * (dotR * 2 + dotGap);
-        var dotCx = px + dotR;
-        if (p === displayIdx) {
-          ctx.fillCircle(dotCx, midY, dotR);
-        } else {
-          ctx.drawCircle(dotCx, midY, dotR);
-        }
-      }
-    } else {
-      ctx.setFont(FONT.small);
-      var label = (displayIdx + 1) + ' / ' + totalPages;
-      var lm = ctx.measureText(label);
-      ctx.fillText(label, Math.floor((W - lm.width) / 2), midY - Math.floor(lm.height / 2));
-    }
+    // Shared pager (small chevrons + dots, matches weather). page is 0-based here.
+    drawPageIndicator(ctx, env, page - minPage, totalPages, PAD, y, W - PAD * 2, h);
   },
 
   destroy(env) {
