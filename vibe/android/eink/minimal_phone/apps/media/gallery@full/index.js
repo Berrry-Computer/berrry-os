@@ -1,10 +1,26 @@
 var _images = null;
 var _scanning = false;
+var _scanStart = 0;    // epoch ms when the current scan began
+var _lastScanAt = 0;   // epoch ms of the last completed scan (for freshness check)
 var _scanDirs = ['/sdcard/DCIM/Camera', '/sdcard/Pictures', '/sdcard/Download', VIBE_DATA + '/photos'];
+
+// Cheap mtime probe: a new photo (from the Camera app) bumps the containing
+// directory's mtime, so we can re-scan only when something actually changed.
+// Gallery is a singleton — env.back() doesn't destroy it (see jsc_bridge.c),
+// so init()/scanImages() runs once per process. Without this, photos captured
+// after the first open never show up until a process restart.
+function dirsChangedSince(env, t) {
+  for (var i = 0; i < _scanDirs.length; i++) {
+    var st = env.fs.stat(_scanDirs[i]);
+    if (st && st.mtime && st.mtime > t) return true;
+  }
+  return false;
+}
 
 function scanImages(env) {
   if (_scanning) return;
   _scanning = true;
+  _scanStart = Date.now();
   _images = [];
   var pending = _scanDirs.length;
 
@@ -46,6 +62,7 @@ function scanImages(env) {
 
 function sortImages() {
   if (_images) _images.sort(function(a, b) { return b.modified - a.modified; });
+  _lastScanAt = _scanStart;
 }
 
 function isImageFile(name) {
@@ -67,6 +84,12 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
+
+    // Re-scan when a photo dir changed since our last scan (e.g. a new
+    // capture from the Camera app). Singletons aren't re-init'd on Back, so
+    // render is the only place to notice. Cheap: render only fires on input/nav
+    // for the gallery, and this is a handful of stat() calls.
+    if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -103,6 +126,9 @@ module.exports = {
 
     ctx.setFont(FONT.small);
     ctx.fillText(_images.length + ' images', PAD, y);
+    var rsW = 90, rsH = FONT.small + 14;
+    drawButton(ctx, env, 'Rescan', W - PAD - rsW, y - 8, rsW, rsH, 'rescan');
+    if (env.input.hit === 'rescan') { scanImages(env); return; }
     y += FONT.small + GAP;
     gridY = y;
 
