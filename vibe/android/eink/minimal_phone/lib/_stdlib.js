@@ -76,15 +76,13 @@ function drawIcon(ctx, name, x, y, w, h) {
 
   if (name === 'back' || name === 'chevron_left') {
     // < chevron
-    var ax = cx + Math.floor(r * 0.3);
-    var bx = cx - Math.floor(r * 0.3);
-    ctx.drawLine(ax, cy - r * 0.6, bx, cy);
-    ctx.drawLine(bx, cy, ax, cy + r * 0.6);
+    var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
+    ctx.drawLine(cx + hx, cy - vy, cx - hx, cy);
+    ctx.drawLine(cx - hx, cy, cx + hx, cy + vy);
   } else if (name === 'chevron_right') {
-    var ax = cx - Math.floor(r * 0.3);
-    var bx = cx + Math.floor(r * 0.3);
-    ctx.drawLine(ax, cy - r * 0.6, bx, cy);
-    ctx.drawLine(bx, cy, ax, cy + r * 0.6);
+    var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
+    ctx.drawLine(cx - hx, cy - vy, cx + hx, cy);
+    ctx.drawLine(cx + hx, cy, cx - hx, cy + vy);
   } else if (name === 'close' || name === 'delete') {
     // X cross
     var d = Math.floor(r * 0.5);
@@ -229,7 +227,8 @@ function drawHeader(ctx, env, title) {
     ctx.setColor('#FFFFFF');
   }
   var iconSz = FONT.back;
-  drawIcon(ctx, 'back', PAD, y - 2, iconSz, iconSz);
+  var backTm = ctx.measureText('Back');
+  drawIcon(ctx, 'back', PAD, y + Math.floor((backTm.height - iconSz) / 2), iconSz, iconSz);
   ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
   if (backIsPressed) ctx.setColor('#000000');
 
