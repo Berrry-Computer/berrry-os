@@ -98,7 +98,7 @@ module.exports = {
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var cellH = cellW;
     var gridY = y;
-    var gridH = H - gridY - PAD;
+    var gridH = H - gridY - PAD - 72;  // reserve bottom pager strip
     var rowsVisible = Math.floor(gridH / (cellH + margin));
 
     ctx.setFont(FONT.small);
@@ -118,6 +118,8 @@ module.exports = {
     }
     if (env.input.key === 'ArrowRight') s.page = Math.min(s.page + 1, totalPages - 1);
     if (env.input.key === 'ArrowLeft') s.page = Math.max(s.page - 1, 0);
+    if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
+    if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
 
     var start = s.page * perPage;
     var end = Math.min(start + perPage, _images.length);
@@ -148,11 +150,7 @@ module.exports = {
       }
     }
 
-    if (totalPages > 1) {
-      var indY = H - 30;
-      ctx.setFont(FONT.small);
-      centerText(ctx, (s.page + 1) + ' / ' + totalPages, indY, W);
-    }
+    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - PAD - 72, W - PAD * 2, 72);
   },
 
   destroy(env) { env.cancelTimers(); }
