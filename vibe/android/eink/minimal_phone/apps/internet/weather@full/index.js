@@ -6,12 +6,12 @@ function fetchForCity(env, idx) {
   var c = s.cities[idx];
   if (!c || _inflight[idx]) return;
   var now = Date.now();
-  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C') return;
+  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null) return;
   _inflight[idx] = true;
   var url = 'https://api.open-meteo.com/v1/forecast'
     + '?latitude=' + c.lat + '&longitude=' + c.lon
-    + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m'
-    + '&daily=weather_code,temperature_2m_max,temperature_2m_min'
+    + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,apparent_temperature'
+    + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
     + '&temperature_unit=celsius&wind_speed_unit=kmh'
     + '&timezone=auto&forecast_days=7';
   env.http(url, {}, function(res) {
@@ -25,6 +25,7 @@ function fetchForCity(env, idx) {
       temp: Math.round(d.current.temperature_2m),
       humidity: Math.round(d.current.relative_humidity_2m),
       wind: Math.round(d.current.wind_speed_10m),
+      feels: d.current.apparent_temperature != null ? Math.round(d.current.apparent_temperature) : null,
       code: d.current.weather_code
     };
     c.daily = [];
@@ -35,6 +36,8 @@ function fetchForCity(env, idx) {
         day: i === 0 ? 'Today' : days[date.getDay()],
         hi: Math.round(d.daily.temperature_2m_max[i]),
         lo: Math.round(d.daily.temperature_2m_min[i]),
+        precip: (d.daily.precipitation_probability_max && d.daily.precipitation_probability_max[i] != null)
+          ? Math.round(d.daily.precipitation_probability_max[i]) : null,
         code: d.daily.weather_code[i]
       });
     }
@@ -388,36 +391,53 @@ module.exports = {
       return;
     }
 
-    // City name
+    // --- Header band: city/region left, condition right ---
+    var parts = c.name.split(',');
+    var city = parts[0].trim();
+    var region = parts.length > 1 ? parts[1].trim() : '';
     ctx.setFont(FONT.section);
-    centerText(ctx, c.name, y, W);
-    y += ctx.measureText(c.name).height + GAP;
+    var cityH = ctx.measureText(city).height;
+    ctx.fillText(city, PAD, y);
+    ctx.setFont(FONT.body);
+    var cond = weatherDesc(c.current.code);
+    var cm = ctx.measureText(cond);
+    ctx.fillText(cond, W - PAD - cm.width, y + Math.floor((cityH - cm.height) / 2));
+    y += cityH;
+    if (region) {
+      ctx.setFont(FONT.small);
+      ctx.fillText(region, PAD, y + 2);
+      y += ctx.measureText(region).height + 2;
+    }
+    y += GAP;
 
-    // Weather icon
-    var iconSize = 150;
-    drawWeatherIcon(ctx, Math.floor(W / 2), y + Math.floor(iconSize / 2), iconSize, c.current.code);
-    y += iconSize + GAP;
+    // --- Hero band: icon | big temp | hi/lo/feels column ---
+    var heroH = 130, iconSize = 110;
+    drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
 
-    // Temperature
     ctx.setFont(FONT.jumbo);
     var tempStr = c.current.temp + '\xB0';
-    centerText(ctx, tempStr, y, W);
-    y += ctx.measureText(tempStr).height + 2;
+    var tmm = ctx.measureText(tempStr);
+    ctx.fillText(tempStr, Math.floor(W / 2 - tmm.width / 2), y + Math.floor((heroH - tmm.height) / 2));
 
-    // Condition
-    ctx.setFont(FONT.section);
-    centerText(ctx, weatherDesc(c.current.code), y, W);
-    y += ctx.measureText('X').height + GAP;
-
-    // Details
+    var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
     ctx.setFont(FONT.body);
-    var left = 'Humidity ' + c.current.humidity + '%';
-    var right = 'Wind ' + c.current.wind + ' km/h';
-    var lm = ctx.measureText(left), rm = ctx.measureText(right);
-    var dw = lm.width + GAP * 4 + rm.width;
-    var dx = Math.floor((W - dw) / 2);
-    ctx.fillText(left, dx, y); ctx.fillText(right, dx + lm.width + GAP * 4, y);
-    y += lm.height + GAP;
+    var statX = W - PAD - 95, lh = ctx.measureText('X').height + 10;
+    var rows = ['H ' + today.hi + '\xB0', 'L ' + today.lo + '\xB0'];
+    if (c.current.feels != null) rows.push('Feels ' + c.current.feels + '\xB0');
+    var sy = y + Math.floor((heroH - lh * rows.length) / 2);
+    for (var ri = 0; ri < rows.length; ri++) ctx.fillText(rows[ri], statX, sy + ri * lh);
+    y += heroH + GAP;
+
+    // --- Stat strip: humidity | wind | precip, evenly spread ---
+    ctx.setFont(FONT.body);
+    var stats = ['Humid ' + c.current.humidity + '%', 'Wind ' + c.current.wind + 'km/h'];
+    if (today.precip != null) stats.push('Precip ' + today.precip + '%');
+    var totalW = 0, mws = [];
+    for (var si = 0; si < stats.length; si++) { var mw = ctx.measureText(stats[si]).width; mws.push(mw); totalW += mw; }
+    var gapW = Math.floor((W - PAD * 2 - totalW) / (stats.length + 1));
+    var sx = PAD + gapW;
+    for (var si2 = 0; si2 < stats.length; si2++) { ctx.fillText(stats[si2], sx, y); sx += mws[si2] + gapW; }
+    y += ctx.measureText('X').height + GAP;
 
     // Forecast header
     ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
