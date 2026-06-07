@@ -46,6 +46,39 @@ Z→7 X→8 C→9 V→* B→% N→? M→,
 | 8 | X |
 | 9 | C |
 
+## Side / Dedicated Keys
+
+All routed through the same `aw9523b-key` node (no separate `gpio-keys` device exposed). Scancodes from `/system/usr/keylayout/aw9523b-key.kl`.
+
+**Standard:**
+| Key | Scancode | Android keycode |
+|-----|----------|-----------------|
+| Power | 116 / 154 | `POWER` |
+| Volume Up | 115 | `VOLUME_UP` |
+| Volume Down | 114 | `VOLUME_DOWN` |
+| Volume Mute | 113 | `VOLUME_MUTE` |
+
+**Custom (MP01-specific):**
+| Key | Scancode | Android keycode | App handling |
+|-----|----------|-----------------|--------------|
+| EM | 666 | `EM` | not handled |
+| MIC | 667 | `MIC` | produces `.` with shift/alt; bare press unmapped |
+| AREFRESH | 668 | `AREFRESH` | e-ink force-refresh, goes to refresh service not app |
+
+Note: the live input devices can't be enumerated from inside the app sandbox — `/proc/bus/input/devices` and `getevent -lp` are blocked for `untrusted_app` (uid not in group `input`, SELinux deny). The keylayout `.kl` is the authoritative source for emitted scancodes; physical wiring/placement needs root or adb `getevent` from a dev machine.
+
+## Under-Screen Capacitive Buttons
+
+Three capacitive nav buttons below the display, emitted by the **FocalTech touch controller** (`fts_ts`, `/dev/input/event3`) — a separate input node from the `aw9523b-key` keyboard. Confirmed live via `getevent -lt`:
+
+| Button | Key event | Scancode | Android keycode |
+|--------|-----------|----------|-----------------|
+| Back | `KEY_BACK` | 158 | `BACK` |
+| Home | `KEY_HOMEPAGE` | 172 | `HOME` |
+| Menu | (third capacitive button) | — | `MENU` (scancode not yet captured) |
+
+The Vibe app sees Back as `AKEYCODE_BACK` → `env.input.key === "Back"` (handled by `handleBack` in `_stdlib.js`); Home goes to the launcher via the system. There's no OS-level virtualkeys map for these — they arrive as real key events from the touch controller, not as on-screen touch coordinates.
+
 ## System Files
 - Key layout: `/system/usr/keylayout/aw9523b-key.kl`
 - Character map: `/system/usr/keychars/aw9523b-key.kcm`
