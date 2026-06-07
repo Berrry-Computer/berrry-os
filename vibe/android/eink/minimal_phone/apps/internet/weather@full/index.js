@@ -1,4 +1,5 @@
 // --- Weather data helpers ---
+// Cities: My Location + San Francisco + Oakland by default.
 var _inflight = {};
 
 function fetchForCity(env, idx) {
@@ -220,6 +221,8 @@ function ensureDefaults(env) {
   if (!s.cities) {
     s.cities = [
       { name: 'My Location', lat: 37.7749, lon: -122.4194, isLocal: true, current: null, daily: null, lastFetch: 0, error: null },
+      { name: 'San Francisco, California, United States', lat: 37.7749, lon: -122.4194, current: null, daily: null, lastFetch: 0, error: null },
+      { name: 'Oakland, California, United States', lat: 37.8044, lon: -122.2712, current: null, daily: null, lastFetch: 0, error: null },
       { name: 'New York', lat: 40.7128, lon: -74.0060, current: null, daily: null, lastFetch: 0, error: null },
       { name: 'London', lat: 51.5074, lon: -0.1278, current: null, daily: null, lastFetch: 0, error: null }
     ];
@@ -262,20 +265,27 @@ function renderList(ctx, env) {
       var pressed = env.input.pressed === rowId;
       if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
-      ctx.setFont(FONT.title);
-      var lm = ctx.measureText(c.name);
-      ctx.fillText(c.name, ix + GAP, iy + Math.floor((rowH - lm.height) / 2));
+      var delRes = c.isLocal ? 0 : 40;
 
+      // Temp on the right first, so we know how much room the name has.
+      var tempX = ix + iw - GAP - delRes;
       if (c.current) {
         ctx.setFont(FONT.heading);
         var temp = c.current.temp + '\xB0';
         var tm = ctx.measureText(temp);
-        var tempX = ix + iw - GAP - tm.width - (c.isLocal ? 0 : 40);
+        tempX = ix + iw - GAP - tm.width - delRes;
         ctx.fillText(temp, tempX, iy + Math.floor((rowH - tm.height) / 2));
       }
 
+      // Name, truncated so it never collides with the temp/delete column.
+      ctx.setFont(FONT.title);
+      var nameMaxW = tempX - GAP - (ix + GAP);
+      var nm = truncateText(ctx, c.name, nameMaxW);
+      var lm = ctx.measureText(nm);
+      ctx.fillText(nm, ix + GAP, iy + Math.floor((rowH - lm.height) / 2));
+
       if (pressed) ctx.setColor('#000000');
-      env.hitZone(ix, iy, iw - (c.isLocal ? 0 : 40), rowH, rowId);
+      env.hitZone(ix, iy, iw - delRes, rowH, rowId);
 
       if (!c.isLocal) {
         var xbx = ix + iw - GAP - 20;
@@ -343,6 +353,20 @@ function renderSearch(ctx, env) {
   }
 }
 
+// Compact "Cities" button in the top bar (right-aligned, header height).
+function drawTopCities(ctx, env) {
+  var W = env.w, y = PAD;
+  ctx.setFont(FONT.back);
+  var label = 'Cities';
+  var m = ctx.measureText(label);
+  var bw = m.width + GAP * 2, bx = W - PAD - bw, by = y - 4, bh = m.height + 8;
+  var pressed = pressing(env, bx, by, bw, bh);
+  if (pressed) { ctx.fillRect(bx, by, bw, bh); ctx.setColor('#FFFFFF'); }
+  ctx.fillText(label, bx + GAP, y);
+  if (pressed) ctx.setColor('#000000');
+  env.hitZone(bx, by, bw, bh, 'list_btn');
+}
+
 // ==========================================================
 module.exports = {
   name: 'app.weather',
@@ -381,13 +405,12 @@ module.exports = {
 
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'WEATHER');
+    drawTopCities(ctx, env);
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2 - 90 - GAP, 72);
-      ctx.setFont(FONT.small);
-      drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
       return;
     }
 
@@ -486,10 +509,8 @@ module.exports = {
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
     }
 
-    // Page indicator + cities button (indicator shrunk to leave room for Cities)
-    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2 - 90 - GAP, 72);
-    ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Cities', W - PAD - 90, H - PAD - 48, 90, 48, 'list_btn');
+    // Page indicator (Cities now lives in the top bar)
+    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
   },
 
   destroy(env) { env.cancelTimers(); }
