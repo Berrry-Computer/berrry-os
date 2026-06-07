@@ -17,52 +17,30 @@ function dirsChangedSince(env, t) {
   return false;
 }
 
+// Synchronous one-pass scan via env.fs.readDirStat. The old version walked a
+// deep async JNI File.listFiles callback chain; if any link failed to fire its
+// callback on-device, _scanning stuck at true and the gallery hung forever on
+// "Scanning for images...". readDirStat returns [{name,size,mtime,isDir}] in a
+// single readdir+stat pass — instant, and impossible to leave half-finished.
 function scanImages(env) {
-  if (_scanning) return;
   _scanning = true;
   _scanStart = Date.now();
   _images = [];
-  var pending = _scanDirs.length;
 
   for (var d = 0; d < _scanDirs.length; d++) {
-    (function(dir) {
-      env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
-        if (err || !dirHandle) { if (--pending === 0) { _scanning = false; sortImages(); } return; }
-        env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
-          env.jni.release(dirHandle);
-          if (err2 || !arr) { if (--pending === 0) { _scanning = false; sortImages(); } return; }
-          env.jni.getArrayLength(arr, function(err3, len) {
-            if (err3 || !len) { env.jni.release(arr); if (--pending === 0) { _scanning = false; sortImages(); } return; }
-            var filePending = len;
-            for (var i = 0; i < len; i++) {
-              (function(idx) {
-                env.jni.getArrayElement(arr, idx, function(err4, fh) {
-                  if (!fh) { if (--filePending === 0) { env.jni.release(arr); if (--pending === 0) { _scanning = false; sortImages(); } } return; }
-                  env.jni.call(fh, 'getName', '()Ljava/lang/String;', [], function(e1, name) {
-                    env.jni.call(fh, 'getAbsolutePath', '()Ljava/lang/String;', [], function(e2, path) {
-                      env.jni.call(fh, 'lastModified', '()J', [], function(e3, modified) {
-                        if (name && isImageFile(name)) {
-                          _images.push({ name: name, path: path, modified: modified || 0 });
-                        }
-                        env.jni.release(fh);
-                        if (--filePending === 0) { env.jni.release(arr); if (--pending === 0) { _scanning = false; sortImages(); } }
-                      });
-                    });
-                  });
-                });
-              })(i);
-            }
-            if (len === 0) { env.jni.release(arr); if (--pending === 0) { _scanning = false; sortImages(); } }
-          });
-        });
-      });
-    })(_scanDirs[d]);
+    var dir = _scanDirs[d];
+    var entries = env.fs.readDirStat(dir);
+    if (!entries) continue;
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e.isDir || !isImageFile(e.name)) continue;
+      _images.push({ name: e.name, path: dir + '/' + e.name, modified: e.mtime || 0 });
+    }
   }
-}
 
-function sortImages() {
-  if (_images) _images.sort(function(a, b) { return b.modified - a.modified; });
+  _images.sort(function(a, b) { return b.modified - a.modified; });
   _lastScanAt = _scanStart;
+  _scanning = false;
 }
 
 function isImageFile(name) {
