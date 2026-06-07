@@ -25,7 +25,8 @@ var providers = {
   fs:       'fs',
   system:   'system',
   updater:  'updater',
-  vibrate:  'vibrate'
+  vibrate:  'vibrate',
+  audio:    'audio'
 };
 
 // No local cache — require() at the bridge level already memoizes, and
