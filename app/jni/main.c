@@ -71,6 +71,7 @@ typedef struct {
     int needs_render;
     int window_w;
     int window_h;
+    int screen_dpi;            /* last DPI pushed to JSC; re-applied after stdlib full reload */
 
     /* === Reload state (used during .so hot reload transition) === */
     NavEntry saved_nav[8];
@@ -635,6 +636,10 @@ static int vibe_tick(struct android_app* app) {
             jsc_destroy(v->jsc);
             v->jsc = jsc_init(&v->fb, &v->font, &v->input, &v->input_mgr, &v->kv);
             if (v->jsc) {
+                /* Re-apply DPI scale: jsc_init resets stdlib FONT/PAD/GAP to
+                 * unscaled base values, so without this everything shrinks on
+                 * high-dpi displays after every _stdlib.js reload. */
+                if (v->screen_dpi > 0) jsc_set_screen_dpi(v->jsc, v->screen_dpi);
                 jsc_terminals_attach(v->jsc, saved_terms);
                 load_and_init_widgets(v);
                 for (int n = 0; n < saved_depth; n++) {
@@ -699,6 +704,7 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
                         dpi = 160;
                     }
                     LOGI("Display: %dx%d @ %ddpi (scale=%.2f)", pw, ph, dpi, dpi / 160.0);
+                    vibe->screen_dpi = dpi;
                     jsc_set_screen_dpi(vibe->jsc, dpi);
 
                     /* Update boot widget rects to fill new surface */
