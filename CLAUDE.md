@@ -238,6 +238,28 @@ Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{req
 
 Add a new provider by dropping `data/providers/<name>/index.js` (exporting methods as `(env, args) -> data | Promise<data>`) and adding an entry to the `providers` map in `services/claude_bridge/index.js`.
 
+## Inline Widgets in the Terminal (ask-the-user loop)
+
+The terminal app renders real Vibe widgets **inline over its own screen rows**, so a program running in the PTY (a shell script, or Claude Code itself) can pop up an interactive widget and read the user's answer back. This is plain-text, not an escape sequence, so it survives Claude Code's TUI renderer.
+
+**Protocol:** print a lone line (after trimming) of the form `vibe://<spec>?<k>=<v>&...&_rows=N`. The terminal scans its screen buffer (`apps/system/terminal@full/_inline_widgets.js`, regex `/^vibe:\/\/(\S+)$/`), clears that line + `_rows` rows, and renders the widget there via `env.render(spec, {embedded:true, params:{...query, _replyTab: tab}})`. Underscore keys (`_rows`) are presentation-only; all other (URL-encoded) query pairs become the child's `params`. Spec charset is restricted (`[a-z0-9.@+_-]`, no `/` or `..`).
+
+**Reply stream (widget -> program):** the widget gets `env.params._replyTab` (the PTY id) and calls `env.termWrite(answer + '\r', tab)` — the `\r` submits the line into that PTY's stdin. If Claude printed the URL, the answer arrives as its next user turn; a shell script reads it with `read -r REPLY` right after the `echo`.
+
+**CAUTION:** never emit a bare `vibe://...` line in chat/docs you expect to show on-device — the scanner reads the *live screen buffer* and will render it as a real widget. Wrap it in a shell command or prefix the line so the trimmed text doesn't start with `vibe://`.
+
+**Generic ask widget:** `app.ask@full` (`apps/system/ask@full/index.js`) covers the common cases — params `q` (question, wraps), `a`..`f` (up to 6 choices), `multi=1` (multi-select, `[Send]` submits comma-joined), `free=0` (hide the free-text "Other" field), `placeholder`. Tapping a choice replies immediately (single mode); bare keypresses go to the free-text field, Enter or `[Send]` submits the typed/selected answer. `app.citypick@full` is the original minimal demo. Example invocations (shown as shell so they don't trip the scanner):
+
+```bash
+echo 'vibe://app.ask@full?q=Deploy%20now%3F&a=Yes&b=No&_rows=8'                       # yes/no
+echo 'vibe://app.ask@full?q=Pick%20a%20city&a=Paris&b=Tokyo&c=NYC&_rows=12'           # choices + free text
+echo 'vibe://app.ask@full?q=Which%20files%3F&a=src&b=tests&c=docs&multi=1&_rows=14'    # multi-select
+echo 'vibe://app.ask@full?q=Commit%20message%3F&free=1&placeholder=type...&_rows=6'    # free-text only
+read -r REPLY   # blocks until the user taps/submits; widget termWrite's the answer + \r
+```
+
+Note: a brand-new widget directory isn't in the resolution map until a tree rescan — trigger one by rewriting `lib/_stdlib.js` (forces a full JSC reload), since a new dir alone won't hot-reload.
+
 ## Key Implementation Details
 
 - `VibeApp` struct is heap-allocated (calloc) — the ~1.9MB framebuffer would overflow the stack
