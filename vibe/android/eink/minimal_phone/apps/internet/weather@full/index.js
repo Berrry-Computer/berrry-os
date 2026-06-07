@@ -6,13 +6,13 @@ function fetchForCity(env, idx) {
   var c = s.cities[idx];
   if (!c || _inflight[idx]) return;
   var now = Date.now();
-  if (c.lastFetch && now - c.lastFetch < 600000 && c.current) return;
+  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C') return;
   _inflight[idx] = true;
   var url = 'https://api.open-meteo.com/v1/forecast'
     + '?latitude=' + c.lat + '&longitude=' + c.lon
     + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m'
     + '&daily=weather_code,temperature_2m_max,temperature_2m_min'
-    + '&temperature_unit=fahrenheit&wind_speed_unit=mph'
+    + '&temperature_unit=celsius&wind_speed_unit=kmh'
     + '&timezone=auto&forecast_days=7';
   env.http(url, {}, function(res) {
     _inflight[idx] = false;
@@ -39,6 +39,7 @@ function fetchForCity(env, idx) {
       });
     }
     c.lastFetch = Date.now();
+    c.unit = 'C';
     c.error = null;
   });
 }
@@ -411,7 +412,7 @@ module.exports = {
     // Details
     ctx.setFont(FONT.body);
     var left = 'Humidity ' + c.current.humidity + '%';
-    var right = 'Wind ' + c.current.wind + ' mph';
+    var right = 'Wind ' + c.current.wind + ' km/h';
     var lm = ctx.measureText(left), rm = ctx.measureText(right);
     var dw = lm.width + GAP * 4 + rm.width;
     var dx = Math.floor((W - dw) / 2);
