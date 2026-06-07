@@ -48,6 +48,64 @@ function isImageFile(name) {
   return n.indexOf('.jpg') >= 0 || n.indexOf('.jpeg') >= 0 || n.indexOf('.png') >= 0 || n.indexOf('.bmp') >= 0;
 }
 
+// ---- date grouping ----------------------------------------------------------
+
+var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function startOfDay(t) { var d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }
+
+function dateLabel(ms, now) {
+  if (!ms) return 'Unknown';
+  var sod = startOfDay(now), day = 86400000;
+  if (ms >= sod) return 'Today';
+  if (ms >= sod - day) return 'Yesterday';
+  var d = new Date(ms);
+  var lbl = MON[d.getMonth()] + ' ' + d.getDate();
+  if (d.getFullYear() !== new Date(now).getFullYear()) lbl += ', ' + d.getFullYear();
+  return lbl;
+}
+
+// Lay images (newest-first) into pages of header + thumbnail-rows. A date
+// header repeats at the top of any page where its group continues, so a run
+// of photos split across a page boundary stays labelled. Returns an array of
+// pages; each page is an array of entries: {type:'h',label} | {type:'r',idx:[]}.
+function buildPages(geom) {
+  // Group consecutive images sharing a date label (list is already sorted).
+  var groups = [], curLabel = null, cur = null;
+  for (var i = 0; i < _images.length; i++) {
+    var lbl = dateLabel(_images[i].modified, geom.now);
+    if (lbl !== curLabel) { curLabel = lbl; cur = { label: lbl, idx: [] }; groups.push(cur); }
+    cur.idx.push(i);
+  }
+
+  // Flatten to a stream of header / row entries.
+  var entries = [];
+  for (var g = 0; g < groups.length; g++) {
+    entries.push({ type: 'h', label: groups[g].label });
+    var idx = groups[g].idx;
+    for (var r = 0; r < idx.length; r += geom.cols) {
+      entries.push({ type: 'r', label: groups[g].label, idx: idx.slice(r, r + geom.cols) });
+    }
+  }
+
+  // Paginate. Break before an entry that won't fit; a header needs room for
+  // at least one row after it (no orphan headers). On a forced break before a
+  // row, re-emit its header so the continued group stays titled.
+  var pages = [], page = [], used = 0;
+  for (var e = 0; e < entries.length; e++) {
+    var ent = entries[e];
+    var h = ent.type === 'h' ? geom.headerH : geom.rowH;
+    var need = ent.type === 'h' ? geom.headerH + geom.rowH : geom.rowH;
+    if (used + need > geom.gridH && page.length > 0) {
+      pages.push(page); page = []; used = 0;
+      if (ent.type === 'r') { page.push({ type: 'h', label: ent.label }); used += geom.headerH; }
+    }
+    page.push(ent); used += h;
+  }
+  if (page.length) pages.push(page);
+  return pages.length ? pages : [[]];
+}
+
 module.exports = {
   name: 'app.gallery',
   params: {},
@@ -64,9 +122,9 @@ module.exports = {
     if (handleBack(env)) return;
 
     // Re-scan when a photo dir changed since our last scan (e.g. a new
-    // capture from the Camera app). Singletons aren't re-init'd on Back, so
-    // render is the only place to notice. Cheap: render only fires on input/nav
-    // for the gallery, and this is a handful of stat() calls.
+    // capture from the Camera app, or a delete in the viewer). Singletons
+    // aren't re-init'd on Back, so render is the only place to notice. Cheap:
+    // render only fires on input/nav, and this is a handful of stat() calls.
     if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
 
     ctx.clear('#FFFFFF');
@@ -84,37 +142,45 @@ module.exports = {
 
     if (!_images || _images.length === 0) {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No images found', H / 2 - 20, W);
+      centerText(ctx, 'No photos found', H / 2 - 20, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Place .jpg/.png files in', H / 2 + 10, W);
-      centerText(ctx, '/sdcard/Pictures/ or /sdcard/DCIM/', H / 2 + 30, W);
+      centerText(ctx, 'Take one with the Camera, or place', H / 2 + 10, W);
+      centerText(ctx, '.jpg/.png in /sdcard/DCIM or Pictures', H / 2 + 30, W);
 
-      drawButton(ctx, env, 'Rescan', Math.floor(W / 2 - 60), H / 2 + 60, 120, 48, 'rescan');
+      drawButton(ctx, env, 'Camera', Math.floor(W / 2 - 128), H / 2 + 60, 120, 48, 'gocam');
+      drawButton(ctx, env, 'Rescan', Math.floor(W / 2 + 8), H / 2 + 60, 120, 48, 'rescan');
+      if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
       if (env.input.hit === 'rescan') scanImages(env);
       return;
     }
 
-    var cols = 3;
-    var margin = 4;
+    // ---- count line + Camera / Rescan actions ----
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    ctx.fillText(_images.length + (_images.length === 1 ? ' photo' : ' photos'), PAD, y);
+    var bW = 84, bH = FONT.small + 14, bGap = 8;
+    var rsX = W - PAD - bW, camX = rsX - bGap - bW;
+    drawButton(ctx, env, 'Camera', camX, y - 8, bW, bH, 'gocam');
+    drawButton(ctx, env, 'Rescan', rsX, y - 8, bW, bH, 'rescan');
+    if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
+    if (env.input.hit === 'rescan') { scanImages(env); return; }
+    y += FONT.small + GAP;
+
+    // ---- grid geometry ----
+    var cols = 3, margin = 4;
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var cellH = cellW;
     var gridY = y;
-    var gridH = H - gridY - GAP - 48;  // reserve bottom pager strip
-    var rowsVisible = Math.floor(gridH / (cellH + margin));
+    var gridH = H - gridY - GAP - 48;          // reserve bottom pager strip
+    var headerH = FONT.body + 12;
+    var rowH = cellH + margin;
 
-    ctx.setFont(FONT.small);
-    ctx.fillText(_images.length + ' images', PAD, y);
-    var rsW = 90, rsH = FONT.small + 14;
-    drawButton(ctx, env, 'Rescan', W - PAD - rsW, y - 8, rsW, rsH, 'rescan');
-    if (env.input.hit === 'rescan') { scanImages(env); return; }
-    y += FONT.small + GAP;
-    gridY = y;
-
-    var perPage = rowsVisible * cols;
-    var totalPages = Math.ceil(_images.length / perPage);
+    var pages = buildPages({ cols: cols, gridH: gridH, headerH: headerH, rowH: rowH, now: Date.now() });
+    var totalPages = pages.length;
     if (s.page >= totalPages) s.page = totalPages - 1;
     if (s.page < 0) s.page = 0;
 
+    // ---- page navigation ----
     var sw = env.input.swipe;
     if (sw && sw.active) {
       if (sw.dir === 'left') s.page = Math.min(s.page + 1, totalPages - 1);
@@ -125,33 +191,44 @@ module.exports = {
     if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
     if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
 
-    var start = s.page * perPage;
-    var end = Math.min(start + perPage, _images.length);
-
+    // ---- render current page ----
+    var entries = pages[s.page] || [];
+    var yy = gridY;
     ctx.setLineWidth(RULE);
-    for (var i = start; i < end; i++) {
-      var pi = i - start;
-      var col = pi % cols;
-      var row = Math.floor(pi / cols);
-      var cx = PAD + col * (cellW + margin);
-      var cy = gridY + row * (cellH + margin);
-
-      var hitId = 'img_' + i;
-      var pressed = env.input.pressed === hitId;
-
-      ctx.strokeRect(cx, cy, cellW, cellH);
-      if (pressed) ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
-
-      env.image(_images[i].path, cx + 1, cy + 1, cellW - 2, cellH - 2);
-
-      env.hitZone(cx, cy, cellW, cellH, hitId);
+    var tapped = -1;
+    for (var e = 0; e < entries.length; e++) {
+      var ent = entries[e];
+      if (ent.type === 'h') {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        ctx.fillText(ent.label, PAD, yy);
+        var lblW = ctx.measureText(ent.label).width;
+        ctx.fillRect(PAD + lblW + GAP, yy + FONT.body / 2, W - PAD * 2 - lblW - GAP, RULE);
+        yy += headerH;
+        continue;
+      }
+      for (var c = 0; c < ent.idx.length; c++) {
+        var gi = ent.idx[c];
+        var cx = PAD + c * (cellW + margin);
+        var hitId = 'img_' + gi;
+        ctx.setColor('#000000');
+        ctx.strokeRect(cx, yy, cellW, cellH);
+        if (env.input.pressed === hitId) ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
+        env.image(_images[gi].path, cx + 1, yy + 1, cellW - 2, cellH - 2);
+        env.hitZone(cx, yy, cellW, cellH, hitId);
+        if (env.input.hit === hitId) tapped = gi;
+      }
+      yy += rowH;
     }
 
-    for (var i = start; i < end; i++) {
-      if (env.input.hit === 'img_' + i) {
-        env.navigate('view.gallery.image@full()', { path: _images[i].path, name: _images[i].name });
-        break;
-      }
+    if (tapped >= 0) {
+      // Publish the full roll so the viewer can swipe through it; pass the
+      // tapped position as the start index.
+      env.cacheShared('galleryRoll', _images.map(function(im) {
+        return { path: im.path, name: im.name };
+      }));
+      env.navigate('view.gallery.image@full()', { index: tapped });
+      return;
     }
 
     drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - 48, W - PAD * 2, 48);
