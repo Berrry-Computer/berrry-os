@@ -235,7 +235,7 @@ function ensureDefaults(env) {
 function renderList(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (handleBack(env)) { s.view = 'weather'; return; }
+  if (backPressed(env)) { s.view = 'weather'; return; }
   if (env.input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return; }
 
   // Prefetch all cities
@@ -306,7 +306,7 @@ function renderList(ctx, env) {
 function renderSearch(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (handleBack(env)) { s.view = 'list'; return; }
+  if (backPressed(env)) { s.view = 'list'; return; }
 
   if (env.input.key === 'Backspace') { s.searchBuf = s.searchBuf.substring(0, s.searchBuf.length - 1); }
   else if (env.input.key === 'Enter' && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); }
