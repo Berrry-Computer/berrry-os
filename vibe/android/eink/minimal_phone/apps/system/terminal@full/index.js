@@ -227,22 +227,6 @@ function tabCount(env) {
     return Math.max(n, 1);
 }
 
-function drawPageDots(ctx, env, y, active, total) {
-    var dotR = 4;
-    var dotGap = 16;
-    var totalW = total * dotGap;
-    var startX = Math.floor((env.w - totalW) / 2) + dotGap / 2;
-
-    for (var i = 0; i < total; i++) {
-        var cx = startX + i * dotGap;
-        if (i === active) {
-            ctx.fillCircle(cx, y, dotR);
-        } else {
-            ctx.drawCircle(cx, y, dotR);
-        }
-    }
-}
-
 function drawSetupScreen(ctx, env) {
     var key = env.input.key;
     if (handleBack(env)) return;
@@ -500,6 +484,10 @@ module.exports = {
                 env.termScroll(-5, tab);
             }
         }
+
+        // --- Pager chevrons switch tabs ---
+        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
+        if (env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
         tab = s.activeTab;
 
         // --- Back handling: tap "< Back" or hardware Back key ---
@@ -674,8 +662,8 @@ module.exports = {
             env.hitZone(rightX - ntm.width - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
         }
 
-        var dotsH = s.tabCount > 1 ? 40 : 0;
-        var termH = env.h - headerY - dotsH;
+        var pagerH = s.tabCount > 1 ? (48 + GAP) : 0;  // reserve bottom pager strip
+        var termH = env.h - headerY - pagerH;
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
@@ -688,10 +676,8 @@ module.exports = {
             }
         }
 
-        // Page dots (only if multiple tabs)
-        if (s.tabCount > 1) {
-            drawPageDots(ctx, env, headerY + termH + 12, tab, s.tabCount);
-        }
+        // Tab pager (shared widget; only shows when multiple tabs)
+        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, env.h - GAP - 48, env.w - PAD * 2, 48);
 
         // URL detection — auto-open OAuth
         var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;

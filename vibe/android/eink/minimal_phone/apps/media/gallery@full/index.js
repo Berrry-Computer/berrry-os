@@ -98,7 +98,7 @@ module.exports = {
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var cellH = cellW;
     var gridY = y;
-    var gridH = H - gridY - PAD - 72;  // reserve bottom pager strip
+    var gridH = H - gridY - GAP - 48;  // reserve bottom pager strip
     var rowsVisible = Math.floor(gridH / (cellH + margin));
 
     ctx.setFont(FONT.small);
@@ -150,7 +150,7 @@ module.exports = {
       }
     }
 
-    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - PAD - 72, W - PAD * 2, 72);
+    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - 48, W - PAD * 2, 48);
   },
 
   destroy(env) { env.cancelTimers(); }

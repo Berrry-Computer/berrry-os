@@ -410,7 +410,7 @@ module.exports = {
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
       centerText(ctx, c.error || 'Loading...', y + 40, W);
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
       return;
     }
 
@@ -510,7 +510,7 @@ module.exports = {
     }
 
     // Page indicator (Cities now lives in the top bar)
-    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - PAD - 72, W - PAD * 2, 72);
+    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
   },
 
   destroy(env) { env.cancelTimers(); }

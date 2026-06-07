@@ -92,7 +92,7 @@ module.exports = {
     var s = env.state;
 
     var SECTION = 24;
-    var STRIP_H = 72;          // bottom navigation strip
+    var STRIP_H = 48;          // bottom navigation strip
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
     // ── Handle launch hits ──
@@ -168,7 +168,7 @@ module.exports = {
     y += 3 + GAP;
 
     var contentY = y;
-    var contentH = H - contentY - STRIP_H - PAD;
+    var contentH = H - contentY - STRIP_H - GAP;
 
     // ── Page content ──
     if (s.page === -1) {
@@ -180,7 +180,7 @@ module.exports = {
     }
 
     // ── Bottom navigation strip (chevrons + dots) ──
-    this._drawNav(ctx, env, s.page, minPage, maxPage, H - PAD - STRIP_H, STRIP_H);
+    this._drawNav(ctx, env, s.page, minPage, maxPage, H - GAP - STRIP_H, STRIP_H);
 
     // Re-arm timer synced to next minute (status)
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
