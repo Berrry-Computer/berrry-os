@@ -224,6 +224,8 @@ echo '{"spec":"app.weather@full()","state":"/sdcard/berry-os/vibe/testbed-state.
 
 Fields: `spec` (required widget spec), `state` (optional path to JSON state file to inject), `output` (optional PNG output path, defaults to `testbed-output.png`). Uses `stb_image_write.h` for PNG encoding. The widget is rendered full-screen (600×800), state is loaded from the provided file, and the request file is deleted after processing.
 
+**Scriptable harness (multi-frame, seeded, with input events):** the plain testbed renders one frame and can only inject `state`. To seed `params`/`cacheShared` and drive an input-event timeline against a virtual clock, use the runner widget `dev/testbed_runner@full/index.js` (spec `app.testbed_runner@full`). Trigger it by writing the script to `vibe/testbed-run.json`, then `echo '{"spec":"app.testbed_runner@full()"}' > vibe/testbed.json`. The runner reads the script, seeds everything, steps the events, captures one PNG per frame, and writes a summary to `vibe/data/testbed-run-result.json`. The schema and semantics are documented at the top of that widget file. It relies on native primitives `env._tbTime/_tbInput/_tbClearZones/_tbSavePng` (in `jsc_bridge.c`), so it needs a native build + app restart to activate.
+
 ## CLI Bridge (`vibe-data`)
 
 File-trigger RPC into the running app's JSC bridge. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.
