@@ -372,8 +372,11 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   } else if (!(opts && opts.ghost)) {
     ctx.strokeRect(x, y, w, h);
   }
-  var m = ctx.measureText(label);
-  ctx.fillText(label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+  // Ellipsize labels that would overflow the button (e.g. tight grid cells in
+  // app.ask). Keeps a small horizontal inset so text never kisses the border.
+  var fitted = truncateText(ctx, label, w - GAP * 2);
+  var m = ctx.measureText(fitted);
+  ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   if (show) ctx.setColor('#000000');
   if (id) env.hitZone(x, y, w, h, id);
   return tapped(env, x, y, w, h);
