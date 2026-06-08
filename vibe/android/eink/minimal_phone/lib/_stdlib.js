@@ -382,6 +382,14 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   return tapped(env, x, y, w, h);
 }
 
+// Intrinsic width for a drawButton holding `label` at the current font. Matches
+// drawButton's GAP*2 ellipsize inset, so a slot sized to this never truncates.
+// Pair with layoutX.split([-1, buttonWidth(ctx, label)], GAP) for a flex field
+// next to a content-sized button.
+function buttonWidth(ctx, label) {
+  return Math.ceil(ctx.measureText(label).width) + GAP * 2;
+}
+
 // Word-wrap `text` to fit within maxW px at the current font. Honors explicit
 // newlines and char-splits any single word too long to fit. Returns lines[].
 function wrapText(ctx, text, maxW) {

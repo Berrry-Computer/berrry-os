@@ -206,15 +206,17 @@ module.exports = {
 
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
-    var btnW = compact ? 70 : 88;
-    var fieldX = PAD, fieldW = W - PAD * 2 - btnW - GAP;
+    // Field flexes; the New button sizes to its label so it never ellipsizes.
+    var newLabel = '+ New';
+    var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
+    var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
       placeholder: 'Type prompt + Enter, or search' };
     var rowH = Math.max(48, textFieldHeight(ctx, s.query, fieldW, fieldOpts));
 
     var ry = ly.reserve(rowH);
     drawTextField(ctx, env, s.query, fieldX, ry, fieldW, rowH, 'search', fieldOpts);
-    if (drawButton(ctx, env, '+ New', fieldX + fieldW + GAP, ry, btnW, 48, 'new_session', { filled: true })) {
+    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_session', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
