@@ -74,7 +74,7 @@ module.exports = {
     // The bottom strip grows into a confirm bar when deleting; the photo
     // resizes to sit fully above it (no full-screen dim — the photo stays
     // visible the whole time).
-    var botH = confirm ? 120 : 70;
+    var botH = confirm ? 140 : 70;
     var imgH = H - imgY - botH;
     env.image(cur.path, 0, imgY, W, imgH);
 
@@ -83,11 +83,12 @@ module.exports = {
     ctx.fillRect(0, stripY, W, RULE);
 
     if (confirm) {
+      var qy = stripY + 16;
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Delete this photo?', stripY + 16, W);
+      centerText(ctx, 'Delete this photo?', qy, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), stripY + 16 + FONT.body + 4, W);
-      var bbh = 50, bby = H - bbh - 12, bbw = Math.floor((W - PAD * 3) / 2);
+      centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), qy + FONT.body + 8, W);
+      var bbh = 50, bby = H - bbh - 14, bbw = Math.floor((W - PAD * 3) / 2);
       drawButton(ctx, env, 'Cancel', PAD, bby, bbw, bbh, 'cancel');
       drawButton(ctx, env, 'Delete', W - PAD - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
     } else {
