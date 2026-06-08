@@ -144,8 +144,13 @@ typedef struct {
 } PendingResult;
 
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
-static PendingResult g_pending[MAX_PENDING];
+/* Growable async-result queue. Fixed-size queues silently dropped callbacks
+ * on overflow (a burst of async jni.call()s — e.g. camera open — could exceed
+ * the cap), which hung the JS continuation forever. The buffer grows instead.
+ * MAX_PENDING is the initial capacity; it doubles as needed. */
+static PendingResult* g_pending = NULL;
 static int g_pending_count = 0;
+static int g_pending_cap = 0;
 
 static void free_rows(char*** rows, int row_count, int col_count) {
     if (!rows) return;
@@ -159,17 +164,24 @@ static void free_rows(char*** rows, int row_count, int col_count) {
 
 static void push_result(PendingResult r) {
     pthread_mutex_lock(&g_mutex);
-    if (g_pending_count < MAX_PENDING) {
-        g_pending[g_pending_count++] = r;
-    } else {
-        LOGE("JNI result queue full, dropping");
-        free(r.error);
-        if (r.type == RESULT_STRING) free(r.value.sval);
-        if (r.type == RESULT_ROWS) {
-            free_rows(r.value.rows.rows, r.value.rows.row_count,
-                      r.value.rows.col_count);
+    if (g_pending_count >= g_pending_cap) {
+        int ncap = g_pending_cap ? g_pending_cap * 2 : MAX_PENDING;
+        PendingResult* np = realloc(g_pending, ncap * sizeof(PendingResult));
+        if (!np) {
+            pthread_mutex_unlock(&g_mutex);
+            LOGE("JNI result queue OOM (cap %d), dropping", g_pending_cap);
+            free(r.error);
+            if (r.type == RESULT_STRING) free(r.value.sval);
+            if (r.type == RESULT_ROWS) {
+                free_rows(r.value.rows.rows, r.value.rows.row_count,
+                          r.value.rows.col_count);
+            }
+            return;
         }
+        g_pending = np;
+        g_pending_cap = ncap;
     }
+    g_pending[g_pending_count++] = r;
     pthread_mutex_unlock(&g_mutex);
 }
 
@@ -2446,6 +2458,8 @@ void jni_bridge_init(struct android_app* app) {
     g_vm = app->activity->vm;
     memset(g_handles, 0, sizeof(g_handles));
     g_pending_count = 0;
+    g_pending_cap = 0;
+    g_pending = NULL;
 
     JNIEnv* env;
     (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
@@ -2490,7 +2504,10 @@ void jni_bridge_destroy(void) {
             JSValueUnprotect(g_ctx, g_pending[i].callback);
         }
     }
+    free(g_pending);
+    g_pending = NULL;
     g_pending_count = 0;
+    g_pending_cap = 0;
 
     /* Drain any queued proxy invocations (release grefs + strings). */
     while (g_proxy_q_count > 0) {
@@ -2527,15 +2544,14 @@ int jni_bridge_pump(void) {
 
     int proxy_dispatched = drain_proxy_queue();
 
-    PendingResult batch[MAX_PENDING];
-    int count = 0;
-
+    /* Swap the whole queue out under the lock so workers can keep enqueueing
+     * (into a fresh buffer) while we dispatch this batch. */
     pthread_mutex_lock(&g_mutex);
-    count = g_pending_count;
-    if (count > 0) {
-        memcpy(batch, g_pending, count * sizeof(PendingResult));
-        g_pending_count = 0;
-    }
+    PendingResult* batch = g_pending;
+    int count = g_pending_count;
+    g_pending = NULL;
+    g_pending_count = 0;
+    g_pending_cap = 0;
     pthread_mutex_unlock(&g_mutex);
 
     JSContextRef ctx = g_ctx;
@@ -2625,6 +2641,7 @@ int jni_bridge_pump(void) {
         JSValueUnprotect(ctx, r->callback);
     }
 
+    free(batch);
     return count + proxy_dispatched;
 }
 
