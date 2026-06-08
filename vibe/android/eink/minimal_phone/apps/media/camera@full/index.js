@@ -18,6 +18,16 @@ var W = 600;          // preview size — matches screen for 1:1 blit
 var H = 800;
 var YUV_420_888 = 35;
 var TEMPLATE_PREVIEW = 1;
+var TEMPLATE_STILL_CAPTURE = 2;
+var JPEG_FORMAT = 256;        // ImageFormat.JPEG
+// Full-res still: a dedicated JPEG ImageReader is added to the session so a
+// still capture saves a real photo, not the preview-res frame. 1920x1080 is a
+// near-universally supported JPEG size; if the device can't do preview+JPEG
+// together the session config falls back to preview-only (see onConfigureFailed)
+// and capture uses the legacy preview-frame path — so this never bricks capture.
+// TODO: query StreamConfigurationMap for the true max JPEG size + set
+// JPEG_ORIENTATION so saved files are tagged portrait.
+var JPEG_W = 1920, JPEG_H = 1080;
 
 var _stridebuf = null;   // raw strided buffer read straight from the Y plane
 var _rotated = null;     // rotated luma in display orientation
@@ -40,6 +50,13 @@ var _stateCb = null;
 var _sessionCb = null;
 var _availCb = null;
 var _started = false;  // guards the one-shot open sequence; reset on teardown
+
+// Full-res capture (best-effort; null/disabled => fall back to preview save).
+var _jpegReader = null;
+var _jpegSurface = null;
+var _jpegCb = null;
+var _jpegDisabled = false;   // set true if preview+JPEG session config fails
+var _capturing = false;
 
 function setStatus(env, msg) {
   _statusMsg = msg;
@@ -145,22 +162,56 @@ function openCamera(env) {
               function(e2, surface) {
                 if (e2 || surface < 0) { fail(env, 'getSurface'); return; }
                 _surface = surface;
-
-                _stateCb = env.jni.createProxy(
-                  'android/hardware/camera2/CameraDevice$StateCallback',
-                  function(m, a) { onCameraStateEvent(env, m, a); });
-                if (_stateCb < 0) { fail(env, 'stateCb proxy'); return; }
-
-                _state = 'opening';
-                env.jni.call(_cm, 'openCamera',
-                  '(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V',
-                  [camId, _stateCb, _handler], function(e3) {
-                    if (e3) fail(env, 'openCamera: ' + e3);
-                  });
+                // Best-effort full-res JPEG reader, then open the device.
+                createJpegReader(env, function() { openDevice(env, camId); });
               });
           });
       });
   });
+}
+
+// Best-effort full-res JPEG ImageReader. Calls done() regardless — on any
+// failure it leaves _jpegReader null so capture falls back to preview save.
+function createJpegReader(env, done) {
+  env.jni.callStatic('android/media/ImageReader', 'newInstance',
+    '(IIII)Landroid/media/ImageReader;', [JPEG_W, JPEG_H, JPEG_FORMAT, 1],
+    function(e1, reader) {
+      if (e1 || reader < 0) { env.log('camera: no jpeg reader (' + e1 + ')'); done(); return; }
+      _jpegReader = reader;
+      _jpegCb = env.jni.createProxy(
+        'android/media/ImageReader$OnImageAvailableListener',
+        function(method, args) { releaseArgs(env, args); onJpegAvailable(env); });
+      if (_jpegCb < 0) { _jpegReader = releaseHandle(env, _jpegReader); done(); return; }
+      env.jni.call(_jpegReader, 'setOnImageAvailableListener',
+        '(Landroid/media/ImageReader$OnImageAvailableListener;Landroid/os/Handler;)V',
+        [_jpegCb, _handler], function() {
+          env.jni.call(_jpegReader, 'getSurface', '()Landroid/view/Surface;', [],
+            function(e2, surface) {
+              if (e2 || surface < 0) {
+                _jpegCb = releaseHandle(env, _jpegCb);
+                _jpegReader = releaseHandle(env, _jpegReader);
+                done(); return;
+              }
+              _jpegSurface = surface;
+              env.log('camera: jpeg reader ' + JPEG_W + 'x' + JPEG_H);
+              done();
+            });
+        });
+    });
+}
+
+function openDevice(env, camId) {
+  _stateCb = env.jni.createProxy(
+    'android/hardware/camera2/CameraDevice$StateCallback',
+    function(m, a) { onCameraStateEvent(env, m, a); });
+  if (_stateCb < 0) { fail(env, 'stateCb proxy'); return; }
+
+  _state = 'opening';
+  env.jni.call(_cm, 'openCamera',
+    '(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V',
+    [camId, _stateCb, _handler], function(e3) {
+      if (e3) fail(env, 'openCamera: ' + e3);
+    });
 }
 
 function onCameraStateEvent(env, method, args) {
@@ -189,11 +240,13 @@ function configureSession(env) {
 
       env.jni.call(_reqBuilder, 'addTarget', '(Landroid/view/Surface;)V',
         [_surface], function() {
-          env.jni.callStatic('java/util/Collections', 'singletonList',
-            '(Ljava/lang/Object;)Ljava/util/List;', [_surface],
-            function(e2, list) {
-              if (e2 || list < 0) { fail(env, 'singletonList'); return; }
+          // Session surfaces: preview + (full-res JPEG when available). Only
+          // the preview surface is a target of the repeating preview request;
+          // the JPEG surface is used by the one-shot still capture.
+          env.jni.newObject('java/util/ArrayList', '()V', [], function(eL, list) {
+            if (eL || list < 0) { fail(env, 'ArrayList'); return; }
 
+            function finish() {
               _sessionCb = env.jni.createProxy(
                 'android/hardware/camera2/CameraCaptureSession$StateCallback',
                 function(m, a) { onSessionStateEvent(env, m, a); });
@@ -205,7 +258,17 @@ function configureSession(env) {
                   env.jni.release(list);
                   if (e3) fail(env, 'createCaptureSession: ' + e3);
                 });
+            }
+
+            env.jni.call(list, 'add', '(Ljava/lang/Object;)Z', [_surface], function() {
+              if (_jpegSurface && !_jpegDisabled) {
+                env.jni.call(list, 'add', '(Ljava/lang/Object;)Z', [_jpegSurface],
+                  function() { finish(); });
+              } else {
+                finish();
+              }
             });
+          });
         });
     });
 }
@@ -229,8 +292,17 @@ function onSessionStateEvent(env, method, args) {
           });
       });
   } else if (method === 'onConfigureFailed') {
-    fail(env, 'session configure failed');
     releaseArgs(env, args);
+    if (_jpegSurface && !_jpegDisabled) {
+      // The device likely can't run preview + full-res JPEG together. Drop the
+      // JPEG surface and retry preview-only; capture falls back to preview save.
+      _jpegDisabled = true;
+      _sessionCb = releaseHandle(env, _sessionCb);
+      env.log('camera: preview+jpeg session failed, retrying preview-only');
+      configureSession(env);
+    } else {
+      fail(env, 'session configure failed');
+    }
   } else {
     releaseArgs(env, args);
   }
@@ -315,12 +387,76 @@ function grabFrame(env) {
   return true;
 }
 
+// Capture entry point. Prefer a full-res still via the JPEG ImageReader; fall
+// back to the preview-frame save when the JPEG path isn't available.
+function saveSnapshot(env) {
+  if (_state !== 'live') return;
+  if (_jpegReader && _jpegSurface && !_jpegDisabled && _session && !_capturing) {
+    saveFullRes(env);
+  } else {
+    savePreviewSnapshot(env);
+  }
+}
+
+// Full-res still: build a STILL_CAPTURE request targeting the JPEG surface and
+// fire a one-shot capture. The image lands in onJpegAvailable (the JPEG reader's
+// listener), which writes the already-encoded bytes to disk.
+function saveFullRes(env) {
+  _capturing = true;
+  setStatus(env, 'capturing…');
+  env.jni.call(_device, 'createCaptureRequest',
+    '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
+    [TEMPLATE_STILL_CAPTURE], function(e1, builder) {
+      if (e1 || builder < 0) { _capturing = false; savePreviewSnapshot(env); return; }
+      env.jni.call(builder, 'addTarget', '(Landroid/view/Surface;)V', [_jpegSurface], function() {
+        env.jni.call(builder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
+          function(e2, req) {
+            env.jni.release(builder);
+            if (e2 || req < 0) { _capturing = false; savePreviewSnapshot(env); return; }
+            env.jni.call(_session, 'capture',
+              '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
+              [req, null, _handler], function(e3) {
+                env.jni.release(req);
+                if (e3) { _capturing = false; setStatus(env, 'capture failed'); }
+              });
+          });
+      });
+    });
+}
+
+// JPEG reader listener: read the encoded bytes (single plane) and write them.
+function onJpegAvailable(env) {
+  var img = env.jni.callSync(_jpegReader, 'acquireLatestImage',
+                             '()Landroid/media/Image;', []);
+  if (!img || img < 0) { _capturing = false; return; }
+  var planes = env.jni.callSync(img, 'getPlanes', '()[Landroid/media/Image$Plane;', []);
+  var plane = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
+              '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 0]);
+  var buf = env.jni.callSync(plane, 'getBuffer', '()Ljava/nio/ByteBuffer;', []);
+  var len = env.jni.callSync(buf, 'remaining', '()I', []);
+  var ok = false, name = '';
+  if (len > 0) {
+    var jpeg = new Uint8Array(len);
+    env.jni.readBuffer(buf, jpeg);
+    name = 'IMG_' + Date.now() + '.jpg';
+    var wrote = env.fs.writeBytes('/sdcard/DCIM/Camera/' + name, jpeg);
+    ok = wrote > 0;
+  }
+  env.jni.release(buf);
+  env.jni.release(plane);
+  env.jni.release(planes);
+  env.jni.callSync(img, 'close', '()V', []);
+  env.jni.release(img);
+  _capturing = false;
+  setStatus(env, ok ? 'saved ' + name : 'capture: write failed');
+}
+
 // Save a color JPEG of the current scene to /sdcard/DCIM/Camera/.
 // Acquires a fresh YUV_420_888 image, reads all three planes (Y + U + V),
 // de-strides + rotates each 90° CW into portrait orientation, packs into an
 // NV21 byte[] (Y followed by interleaved VU at half resolution), and hands
 // it to android.graphics.YuvImage.compressToJpeg.
-function saveSnapshot(env) {
+function savePreviewSnapshot(env) {
   if (_state !== 'live' || !_reader) return;
   setStatus(env, 'capturing…');
 
@@ -464,16 +600,20 @@ function destroy(env) {
   if (_session) { try { env.jni.callSync(_session, 'close', '()V', []); } catch(e){} _session = releaseHandle(env, _session); }
   if (_device)  { try { env.jni.callSync(_device,  'close', '()V', []); } catch(e){} _device  = releaseHandle(env, _device); }
   if (_reader)  { try { env.jni.callSync(_reader,  'close', '()V', []); } catch(e){} _reader  = releaseHandle(env, _reader); }
+  if (_jpegReader) { try { env.jni.callSync(_jpegReader, 'close', '()V', []); } catch(e){} _jpegReader = releaseHandle(env, _jpegReader); }
   if (_bg)      { try { env.jni.callSync(_bg, 'quitSafely', '()Z', []); } catch(e){} _bg      = releaseHandle(env, _bg); }
   _surface    = releaseHandle(env, _surface);
+  _jpegSurface = releaseHandle(env, _jpegSurface);
   _reqBuilder = releaseHandle(env, _reqBuilder);
   _handler    = releaseHandle(env, _handler);
   _cm         = releaseHandle(env, _cm);
   _stateCb    = releaseHandle(env, _stateCb);   // also clears JS cb slot
   _sessionCb  = releaseHandle(env, _sessionCb);
   _availCb    = releaseHandle(env, _availCb);
+  _jpegCb     = releaseHandle(env, _jpegCb);
   _camW = _camH = _rowStride = _rotW = _rotH = 0;
   _stridebuf = null; _rotated = null;
+  _jpegDisabled = false; _capturing = false;
   _state = 'init';
   _started = false;  // allow ensureOpen to re-open on re-navigation
 }
