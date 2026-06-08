@@ -108,13 +108,14 @@ function findUrls(screen) {
 //   vibe://<spec>?<params>&_rows=N  line and render the real widget inline.
 // Detection + render live in _inline_widgets.js so the testbed harness can
 // exercise the same code with a synthetic screen.
-function drawInlineWidgets(ctx, env, x, y, w, h, tab) {
+function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow) {
     var screen = env.termGetLines(tab);
     if (!screen) return;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + 4;
-    inlineW.renderInlineWidgets(ctx, env, screen.lines, { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab });
+    inlineW.renderInlineWidgets(ctx, env, screen.lines,
+        { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow });
 }
 
 function openUrl(env, url) {
@@ -559,6 +560,39 @@ module.exports = {
             s.pendingResumeAt = null;
         }
 
+        // --- Inline-widget keyboard focus ---
+        // Inline widgets (e.g. app.ask) can carry a text field. By default the
+        // keyboard drives the PTY; tapping a widget hands focus to it so typed
+        // keys land in the widget, not the shell — and the widget ignores keys
+        // while unfocused, so input never double-lands. Tap the terminal body or
+        // press Escape to return focus to the shell. Default (nothing tapped) is
+        // unchanged: inlineFocused stays false and the PTY gets every key.
+        var inlineFocused = false;
+        if (s._headerY != null) {
+            var fscreen = env.termGetLines(tab);
+            var flines = fscreen && fscreen.lines ? fscreen.lines : null;
+            if (flines) {
+                ctx.setFont(TERM_FONT, 'mono');
+                var fCellH = ctx.measureText('M').height + 4;
+                var ft = env.input.touch;
+                var fIsTap = ft && ft.active && (ft.type === 'tap' || ft.type === 'hold');
+                var fTappedRow = null, fStillThere = false;
+                for (var fr = 0; fr < flines.length; fr++) {
+                    var fwd = inlineW.parseWidgetUrl(flines[fr]);
+                    if (!fwd) continue;
+                    if (fr === s.inlineFocusRow) fStillThere = true;
+                    if (fIsTap) {
+                        var fwy = s._headerY + fr * fCellH;
+                        if (ft.y >= fwy && ft.y < fwy + fwd.rows * fCellH) fTappedRow = fr;
+                    }
+                }
+                if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;  // widget gone
+                if (fIsTap) s.inlineFocusRow = fTappedRow;  // null = tapped the shell body
+                if (s.inlineFocusRow != null && key === 'Escape') s.inlineFocusRow = null;
+                inlineFocused = (s.inlineFocusRow != null);
+            }
+        }
+
         // --- Input handling ---
         var sym = env.input.sym;
         var alt = env.input.alt;
@@ -568,6 +602,9 @@ module.exports = {
         var command = env.input.command;
         var mod = sym || command || ctrl;
 
+        // When an inline widget owns the keyboard, swallow all keys here so they
+        // reach the widget (it reads env.input during render) instead of the PTY.
+        if (!inlineFocused) {
         // Claude Code chords for missing keys:
         //   Alt+Space  -> Shift+Tab (CSI Z) for cycling permission modes
         //   Alt+Enter  -> Ctrl+J (LF) for newline inside multiline input
@@ -621,6 +658,7 @@ module.exports = {
         } else if (text && !mod) {
             env.termWrite(text, tab);
         }
+        }  // end if (!inlineFocused)
 
         // --- Render ---
         ctx.clear('#FFFFFF');
@@ -629,6 +667,7 @@ module.exports = {
         // Header with "New Tab" button
         var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
         var headerY = drawHeader(ctx, env, title);
+        s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
         var rightX = env.w - PAD;
 
         // Info button — filled black circle with white "i", right of title
@@ -667,7 +706,7 @@ module.exports = {
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
-            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
+            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);

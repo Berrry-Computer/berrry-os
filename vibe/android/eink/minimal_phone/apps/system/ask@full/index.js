@@ -43,7 +43,15 @@ module.exports = {
     if (env.state.draft == null) env.state.draft = '';
     if (env.state.sel == null) env.state.sel = {};
 
+    // Inline (in-terminal) instances own the keyboard only when the terminal has
+    // handed us focus (user tapped this widget); otherwise typed keys belong to
+    // the PTY. Full-screen instances (no _replyTab) always take keys. Taps on
+    // choice buttons still work regardless of focus (handled below).
+    var inline = p._replyTab != null;
+    var focused = !inline || p._focused === true;
+
     // --- key input -> draft (the field is the only text sink) ---
+    if (focused) {
     var k = env.input.key;
     if (k === 'Enter') {
       var d = env.state.draft;
@@ -59,6 +67,7 @@ module.exports = {
     } else if (env.input.text && env.input.text.length === 1) {
       env.state.draft += env.input.text;
     }
+    }  // end if (focused)
 
     var W = env.w, H = env.h, pad = GAP;
     ctx.clear('#FFFFFF');
@@ -79,7 +88,7 @@ module.exports = {
       var fw = W - pad * 2 - (showField ? GAP + sw : 0);
       if (showField) {
         drawTextField(ctx, env, env.state.draft, pad, bottomTop, fw, ih, 'fld',
-          { focused: true, placeholder: p.placeholder || 'Other...' });
+          { focused: focused, placeholder: p.placeholder || 'Other...' });
       }
       var bx = showField ? pad + fw + GAP : pad;
       var bwSend = showField ? sw : W - pad * 2;

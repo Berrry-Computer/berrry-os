@@ -69,6 +69,11 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         var params = {};
         for (var k in wd.params) params[k] = wd.params[k];
         if (geom.tab != null) params._replyTab = geom.tab;  // reply -> Claude's PTY
+        // Keyboard focus: the terminal decides which inline widget (by row) owns
+        // the keyboard. The focused child reads typed keys; others ignore them so
+        // input doesn't double-land in both the PTY and the field. See terminal
+        // index.js inline-focus block.
+        params._focused = (geom.focusRow === r);
 
         ctx.clip(geom.x, wy, geom.w, wh);
         ctx.clear('#FFFFFF');                  // hide the url line + reserved blanks
