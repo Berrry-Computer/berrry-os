@@ -435,23 +435,24 @@ module.exports = {
 
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
 
-    // --- Top bar: back chevron + city title + Cities button (city is the title) ---
+    // --- Top bar: back + city title + Cities button, vertically centered in a 48px bar ---
     var parts = c.name.split(',');
     var city = parts[0].trim();
     var region = parts.length > 1 ? parts[1].trim() : '';
+    var barH = 48;
     ctx.setFont(FONT.section);
-    ctx.fillText('<', PAD, PAD);
-    var backW = ctx.measureText('<').width;
-    env.hitZone(0, 0, PAD + backW + GAP * 2, 46, 'back_btn');
+    var backCh = '<', backW = ctx.measureText(backCh).width;
+    ctx.fillText(backCh, PAD, Math.floor((barH - ctx.measureText(backCh).height) / 2));
+    env.hitZone(0, 0, PAD + backW + GAP * 3, barH, 'back_btn');
     ctx.setFont(FONT.small);
-    var btnW = 100, btnH = 36, btnX = W - PAD - btnW;
-    drawButton(ctx, env, 'Cities', btnX, 6, btnW, btnH, 'list_btn');
-    ctx.setFont(FONT.section);
+    var btnW = 100, btnH = 34, btnX = W - PAD - btnW;
+    drawButton(ctx, env, 'Cities', btnX, Math.floor((barH - btnH) / 2), btnW, btnH, 'list_btn');
+    ctx.setFont(FONT.title);
     var titleX = PAD + backW + GAP * 2;
     var titleStr = truncateText(ctx, region ? city + ', ' + region : city, btnX - GAP - titleX);
-    ctx.fillText(titleStr, titleX, PAD);
-    var y = 46;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP;
+    ctx.fillText(titleStr, titleX, Math.floor((barH - ctx.measureText(titleStr).height) / 2));
+    var y = barH;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
@@ -460,28 +461,34 @@ module.exports = {
       return;
     }
 
-    // --- Hero: icon | big temp | stacked detail column (folds condition + stats) ---
+    // --- Hero: icon | temp + condition | compact stat column ---
     var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
-    var heroH = 124, iconSize = 92;
+    var heroH = 118, iconSize = 86;
     drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
 
-    var dlines = [{ t: weatherDesc(c.current.code), f: FONT.body },
-                  { t: 'H ' + today.hi + '\xB0  L ' + today.lo + '\xB0', f: FONT.small }];
-    if (c.current.feels != null) dlines.push({ t: 'Feels ' + c.current.feels + '\xB0', f: FONT.small });
-    dlines.push({ t: 'Hum ' + c.current.humidity + '%', f: FONT.small });
-    dlines.push({ t: 'Wind ' + c.current.wind + 'km/h', f: FONT.small });
-    if (today.precip != null) dlines.push({ t: 'Precip ' + today.precip + '%', f: FONT.small });
+    // Right column: a few key stats only (precip lives on the graph + 7-day below)
+    var slines = ['H ' + today.hi + '\xB0  L ' + today.lo + '\xB0'];
+    if (c.current.feels != null) slines.push('Feels ' + c.current.feels + '\xB0');
+    slines.push('Hum ' + c.current.humidity + '%');
+    slines.push('Wind ' + c.current.wind + 'km/h');
+    ctx.setFont(FONT.small);
     var colW = 0;
-    for (var di = 0; di < dlines.length; di++) { ctx.setFont(dlines[di].f); var dw = ctx.measureText(dlines[di].t).width; if (dw > colW) colW = dw; }
-    var colX = W - PAD - colW, lineH = 20;
-    var cy = y + Math.floor((heroH - dlines.length * lineH) / 2);
-    for (var di2 = 0; di2 < dlines.length; di2++) { ctx.setFont(dlines[di2].f); ctx.fillText(dlines[di2].t, colX, cy + di2 * lineH); }
+    for (var di = 0; di < slines.length; di++) { var dw = ctx.measureText(slines[di]).width; if (dw > colW) colW = dw; }
+    var colX = W - PAD - colW, lineH = 22;
+    var cyS = y + Math.floor((heroH - slines.length * lineH) / 2);
+    for (var di2 = 0; di2 < slines.length; di2++) ctx.fillText(slines[di2], colX, cyS + di2 * lineH);
 
-    ctx.setFont(FONT.jumbo);
-    var tempStr = c.current.temp + '\xB0';
-    var tmm = ctx.measureText(tempStr);
+    // Center: big temp with condition beneath it
     var tempCx = Math.floor((PAD + iconSize + GAP + colX - GAP) / 2);
-    ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), y + Math.floor((heroH - tmm.height) / 2));
+    ctx.setFont(FONT.jumbo);
+    var tempStr = c.current.temp + '\xB0', tmm = ctx.measureText(tempStr);
+    ctx.setFont(FONT.body);
+    var cond = weatherDesc(c.current.code), cmh = ctx.measureText(cond).height, cmw = ctx.measureText(cond).width;
+    var stackTop = y + Math.floor((heroH - (tmm.height + 2 + cmh)) / 2);
+    ctx.setFont(FONT.jumbo);
+    ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), stackTop);
+    ctx.setFont(FONT.body);
+    ctx.fillText(cond, tempCx - Math.floor(cmw / 2), stackTop + tmm.height + 2);
     y += heroH + GAP;
 
     // --- Hourly graph (next 12h): temp curve + day/night shading + precip ---
