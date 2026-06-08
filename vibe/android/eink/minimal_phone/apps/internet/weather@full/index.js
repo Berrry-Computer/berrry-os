@@ -353,20 +353,6 @@ function renderSearch(ctx, env) {
   }
 }
 
-// Compact "Cities" button in the top bar (right-aligned, header height).
-function drawTopCities(ctx, env) {
-  var W = env.w, y = PAD;
-  ctx.setFont(FONT.back);
-  var label = 'Cities';
-  var m = ctx.measureText(label);
-  var bw = m.width + GAP * 2, bx = W - PAD - bw, by = y - 4, bh = m.height + 8;
-  var pressed = pressing(env, bx, by, bw, bh);
-  if (pressed) { ctx.fillRect(bx, by, bw, bh); ctx.setColor('#FFFFFF'); }
-  ctx.fillText(label, bx + GAP, y);
-  if (pressed) ctx.setColor('#000000');
-  env.hitZone(bx, by, bw, bh, 'list_btn');
-}
-
 // ==========================================================
 module.exports = {
   name: 'app.weather',
@@ -404,8 +390,7 @@ module.exports = {
     fetchForCity(env, s.page);
 
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'WEATHER');
-    drawTopCities(ctx, env);
+    var y = drawHeader(ctx, env, 'WEATHER', { action: { label: 'Cities', id: 'list_btn' } });
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);

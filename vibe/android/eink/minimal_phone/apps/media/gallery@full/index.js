@@ -130,8 +130,16 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'GALLERY');
+    // Camera / Rescan live in the navbar's action slot now.
+    var y = drawHeader(ctx, env, 'GALLERY', { actions: [
+      { label: 'Rescan', id: 'rescan' },
+      { label: 'Camera', id: 'gocam' },
+    ] });
     y += GAP;
+
+    // Action handling runs before the early returns so it works in every state.
+    if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
+    if (env.input.hit === 'rescan') { scanImages(env); return; }
 
     if (_scanning) {
       ctx.setFont(FONT.body);
@@ -146,24 +154,13 @@ module.exports = {
       ctx.setFont(FONT.small);
       centerText(ctx, 'Take one with the Camera, or place', H / 2 + 10, W);
       centerText(ctx, '.jpg/.png in /sdcard/DCIM or Pictures', H / 2 + 30, W);
-
-      drawButton(ctx, env, 'Camera', Math.floor(W / 2 - 128), H / 2 + 60, 120, 48, 'gocam');
-      drawButton(ctx, env, 'Rescan', Math.floor(W / 2 + 8), H / 2 + 60, 120, 48, 'rescan');
-      if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
-      if (env.input.hit === 'rescan') scanImages(env);
       return;
     }
 
-    // ---- count line + Camera / Rescan actions ----
+    // ---- count line ----
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     ctx.fillText(_images.length + (_images.length === 1 ? ' photo' : ' photos'), PAD, y);
-    var bW = 84, bH = FONT.small + 14, bGap = 8;
-    var rsX = W - PAD - bW, camX = rsX - bGap - bW;
-    drawButton(ctx, env, 'Camera', camX, y - 8, bW, bH, 'gocam');
-    drawButton(ctx, env, 'Rescan', rsX, y - 8, bW, bH, 'rescan');
-    if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
-    if (env.input.hit === 'rescan') { scanImages(env); return; }
     y += FONT.small + GAP;
 
     // ---- grid geometry ----
