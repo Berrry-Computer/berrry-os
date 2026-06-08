@@ -1,8 +1,38 @@
 var smsProvider = require('./sms');
+var contactsProvider = require('./contacts');
 
 var _conversation = null;
 var _loadingConvo = false;
 var _sending = false;
+var _pinBottom = false;   // jump scroll to newest on next render
+
+// Contact name resolution for the header (matched by trailing phone digits).
+var _contacts = null;
+var _contactsLoading = false;
+
+function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
+
+function loadContacts(env) {
+  if (_contacts || _contactsLoading) return;
+  _contactsLoading = true;
+  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
+    _contacts = c || [];
+    _contactsLoading = false;
+  })['catch'](function() { _contacts = []; _contactsLoading = false; });
+}
+
+function resolveName(addr) {
+  if (!_contacts || !_contacts.length) return null;
+  var d = digitsOf(addr);
+  if (d.length < 6) return null;
+  var tail = d.slice(-10);
+  for (var i = 0; i < _contacts.length; i++) {
+    var p = digitsOf(_contacts[i].phone);
+    if (p.length < 6) continue;
+    if (p === d || p.slice(-10) === tail) return _contacts[i].name;
+  }
+  return null;
+}
 
 function formatTime(ts) {
   var d = new Date(ts);
@@ -14,6 +44,30 @@ function formatTime(ts) {
   return months[d.getMonth()] + ' ' + d.getDate();
 }
 
+var LINE_H = FONT.body + 4;
+var BUB_PADX = GAP;
+var BUB_TOP = GAP;
+var BUB_BOT = 6;
+var BUB_GAP = GAP;
+
+// Measure one message into a wrapped bubble. Returns {lines, w, h}.
+function layoutBubble(ctx, body, maxW) {
+  ctx.setFont(FONT.body);
+  var wrapW = maxW - BUB_PADX * 2;
+  var lines = wrapText(ctx, body || '', wrapW);
+  if (!lines.length) lines = [''];
+  var longest = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var lw = ctx.measureText(lines[i]).width;
+    if (lw > longest) longest = lw;
+  }
+  ctx.setFont(FONT.small);
+  var timeBlock = FONT.small + 4;
+  var w = Math.min(maxW, longest + BUB_PADX * 2);
+  var h = BUB_TOP + lines.length * LINE_H + timeBlock + BUB_BOT;
+  return { lines: lines, w: w, h: h };
+}
+
 module.exports = {
   name: 'view.sms.convo',
 
@@ -22,13 +76,17 @@ module.exports = {
     initState(env, {
       threadId: p.threadId || 0,
       address: p.address || 'Unknown',
+      name: p.name || '',
       msgBuf: '',
       convoScroll: 0
     });
+    loadContacts(env);
     _loadingConvo = true;
+    _pinBottom = true;
     smsProvider.messages(env, env.state.threadId, { limit: 100 }).then(function(msgs) {
       _conversation = msgs;
       _loadingConvo = false;
+      _pinBottom = true;
     })['catch'](function() {
       _conversation = [];
       _loadingConvo = false;
@@ -44,7 +102,8 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, s.address);
+    var title = s.name || resolveName(s.address) || s.address;
+    var y = drawHeader(ctx, env, title);
     y += GAP;
 
     if (_loadingConvo) {
@@ -59,61 +118,99 @@ module.exports = {
     var inputY = H - inputH - PAD;
 
     var msgs = _conversation || [];
+    var listTop = y;
     var listH = inputY - y - GAP;
-    var rowH = 52;
+    var listBottom = listTop + listH;
+    var margin = PAD;
+    var contentW = W - margin * 2;
+    var maxBubW = Math.floor(W * 0.72);
 
-    if (msgs.length > 0) {
-      scrollList(ctx, env, {
-        items: msgs.length, y: y, h: listH, rowH: rowH, stateKey: 'convoScroll',
-        renderItem: function(i, ix, iy, iw) {
-          var m = msgs[i];
-          var isSent = m.type === 2;
-          var msgW = Math.min(iw * 0.75, ctx.measureText(m.body).width + PAD * 2);
+    // Layout pass: measure every wrapped bubble and stack them vertically.
+    var layout = [];
+    var contentH = 0;
+    for (var i = 0; i < msgs.length; i++) {
+      var b = layoutBubble(ctx, msgs[i].body, maxBubW);
+      layout.push({ top: contentH, lay: b });
+      contentH += b.h + BUB_GAP;
+    }
+    if (contentH > 0) contentH -= BUB_GAP;
 
-          if (isSent) {
-            var mx = ix + iw - msgW;
-            ctx.fillRect(mx, iy + 2, msgW, rowH - 6);
-            ctx.setColor('#FFFFFF');
-            ctx.setFont(FONT.body);
-            ctx.fillText(truncateText(ctx, m.body, msgW - PAD), mx + GAP, iy + GAP + 2);
-            ctx.setFont(FONT.small);
-            ctx.fillText(formatTime(m.date), mx + GAP, iy + rowH - FONT.small - 4);
-            ctx.setColor('#000000');
-          } else {
-            ctx.strokeRect(ix, iy + 2, msgW, rowH - 6);
-            ctx.setFont(FONT.body);
-            ctx.fillText(truncateText(ctx, m.body, msgW - PAD), ix + GAP, iy + GAP + 2);
-            ctx.setFont(FONT.small);
-            ctx.fillText(formatTime(m.date), ix + GAP, iy + rowH - FONT.small - 4);
-          }
+    var maxScroll = Math.max(0, contentH - listH);
+
+    // Scroll input (pixel-based, since rows vary in height).
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'up') s.convoScroll = (s.convoScroll || 0) + Math.floor(listH * 0.6);
+      if (sw.dir === 'down') s.convoScroll = (s.convoScroll || 0) - Math.floor(listH * 0.6);
+    }
+    if (env.input.key === 'ArrowDown') s.convoScroll = (s.convoScroll || 0) + 60;
+    if (env.input.key === 'ArrowUp') s.convoScroll = (s.convoScroll || 0) - 60;
+    if (env.input.key === 'PageDown') s.convoScroll = (s.convoScroll || 0) + listH;
+    if (env.input.key === 'PageUp') s.convoScroll = (s.convoScroll || 0) - listH;
+
+    if (_pinBottom) { s.convoScroll = maxScroll; _pinBottom = false; }
+    if (s.convoScroll == null) s.convoScroll = 0;
+    if (s.convoScroll > maxScroll) s.convoScroll = maxScroll;
+    if (s.convoScroll < 0) s.convoScroll = 0;
+
+    if (msgs.length === 0) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'No messages yet', listTop + 40, W);
+    } else {
+      ctx.clip(0, listTop, W, listH);
+      for (var j = 0; j < msgs.length; j++) {
+        var m = msgs[j];
+        var lo = layout[j];
+        var bubTop = listTop + lo.top - s.convoScroll;
+        var bh = lo.lay.h, bw = lo.lay.w, lines = lo.lay.lines;
+        if (bubTop + bh < listTop || bubTop > listBottom) continue;
+
+        var isSent = m.type === 2;
+        var bx = isSent ? (margin + contentW - bw) : margin;
+
+        if (isSent) {
+          ctx.setColor('#000000');
+          ctx.fillRect(bx, bubTop, bw, bh);
+          ctx.setColor('#FFFFFF');
+        } else {
+          ctx.setColor('#000000');
+          ctx.strokeRect(bx, bubTop, bw, bh);
         }
-      });
+
+        ctx.setFont(FONT.body);
+        for (var k = 0; k < lines.length; k++) {
+          ctx.fillText(lines[k], bx + BUB_PADX, bubTop + BUB_TOP + k * LINE_H);
+        }
+
+        ctx.setFont(FONT.small);
+        var tstr = formatTime(m.date);
+        var tw = ctx.measureText(tstr).width;
+        ctx.fillText(tstr, bx + bw - tw - BUB_PADX, bubTop + bh - FONT.small - 4);
+
+        ctx.setColor('#000000');
+      }
+      ctx.unclip();
+    }
+
+    function sendMsg(text) {
+      s.msgBuf = '';
+      _sending = true;
+      smsProvider.send(env, s.address, text).then(function() {
+        if (!_conversation) _conversation = [];
+        _conversation.push({ address: s.address, body: text, date: Date.now(), type: 2 });
+        _sending = false;
+        _pinBottom = true;
+      })['catch'](function() { _sending = false; });
     }
 
     if (env.input.key === 'Backspace') s.msgBuf = s.msgBuf.slice(0, -1);
-    else if (env.input.key === 'Enter' && s.msgBuf.trim()) {
-      var msg = s.msgBuf.trim();
-      s.msgBuf = '';
-      _sending = true;
-      smsProvider.send(env, s.address, msg).then(function() {
-        if (!_conversation) _conversation = [];
-        _conversation.push({ address: s.address, body: msg, date: Date.now(), type: 2 });
-        _sending = false;
-      })['catch'](function() { _sending = false; });
-    } else if (env.input.text) s.msgBuf += env.input.text;
+    else if (env.input.key === 'Enter' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
+    else if (env.input.text) s.msgBuf += env.input.text;
 
     drawTextField(ctx, env, s.msgBuf, PAD, inputY, W - PAD * 2 - sendBtnW - GAP, inputH, 'msg_input', { focused: true, placeholder: 'Type message...' });
     drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0 });
 
-    if (env.input.hit === 'send_btn' && s.msgBuf.trim()) {
-      var msg2 = s.msgBuf.trim();
-      s.msgBuf = '';
-      _sending = true;
-      smsProvider.send(env, s.address, msg2).then(function() {
-        if (_conversation) _conversation.push({ address: s.address, body: msg2, date: Date.now(), type: 2 });
-        _sending = false;
-      })['catch'](function() { _sending = false; });
-    }
+    if (env.input.hit === 'send_btn' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
 
     if (_sending) env.timer(300);
   },
