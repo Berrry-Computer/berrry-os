@@ -266,9 +266,11 @@ module.exports = {
     ctx.fillText('RECENT', PAD, ly.y);
     ly.gap(GAP + 4);
 
-    var sessionRowH = compact ? 48 : 52;
+    var minRowH = compact ? 56 : 72;
     var availH = H - ly.y - PAD;
-    var maxRows = Math.max(1, Math.floor(availH / sessionRowH));
+    var maxRows = Math.max(1, Math.floor(availH / minRowH));
+    // expand rows to fill the full vertical space when the list is full
+    var sessionRowH = filtered.length >= maxRows ? Math.floor(availH / maxRows) : minRowH;
 
     if (!compact) {
       if (env.input.key === 'ArrowDown') s.scroll++;
