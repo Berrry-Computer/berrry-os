@@ -218,8 +218,8 @@ function isEmbedded(env) {
 // ghost}, ...] renders compact right-side buttons inside the header band, laid
 // out right-to-left in array order; read taps via env.input.hit === act.id
 // (drawHeader registers each hitZone). opts.action (singular) is accepted as a
-// shorthand for a one-element actions array. Keep titles short when using
-// actions — a long centered title can collide with the buttons.
+// shorthand for a one-element actions array. The title centers in the free
+// band between Back and the actions (truncating to fit) so it never collides.
 // This is the one place Back chrome lives — don't hand-roll back buttons.
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
@@ -239,10 +239,12 @@ function drawHeader(ctx, env, title, opts) {
   drawIcon(ctx, 'back', PAD, y + Math.floor((backTm.height - iconSz) / 2), iconSz, iconSz);
   ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
   if (backIsPressed) ctx.setColor('#000000');
+  var backRight = PAD + iconSz + Math.floor(GAP / 2) + backTm.width;
 
   // Optional right-side action buttons, laid out right-to-left and kept within
   // the header band so they clear the rule below.
   var actions = (opts && opts.actions) || (opts && opts.action ? [opts.action] : null);
+  var actionsLeft = W - PAD;   // left edge of the leftmost action (for title fit)
   if (actions) {
     var ah = FONT.back + 14, ay = y - 4, apadx = 12, ar = W - PAD;
     for (var ai = 0; ai < actions.length; ai++) {
@@ -261,14 +263,28 @@ function drawHeader(ctx, env, title, opts) {
       if (afill) ctx.setColor('#000000');
       if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
       ar = ax - GAP;
+      actionsLeft = ax;
     }
   }
 
-  // Title
+  // Title. With no chrome on the right, center across the full width (classic
+  // look). When actions (and/or a wide title) would collide, center within the
+  // free band between Back and the leftmost action, truncating to fit — so the
+  // title stays balanced and never overlaps the buttons.
   ctx.setColor('#000000');
   ctx.setFont(FONT.title);
   var ttm = ctx.measureText(title);
-  ctx.fillText(title, Math.floor((W - ttm.width) / 2), y);
+  var fullTx = Math.floor((W - ttm.width) / 2);
+  var bandL = backRight + GAP, bandR = actionsLeft - GAP, bandW = bandR - bandL;
+  if (actions || fullTx < bandL || fullTx + ttm.width > bandR) {
+    var fitted = truncateText(ctx, title, bandW);
+    var ftm = ctx.measureText(fitted);
+    var tx = bandL + Math.floor((bandW - ftm.width) / 2);
+    if (tx < bandL) tx = bandL;
+    ctx.fillText(fitted, tx, y);
+  } else {
+    ctx.fillText(title, fullTx, y);
+  }
   y += ttm.height + GAP;
 
   // Rule
