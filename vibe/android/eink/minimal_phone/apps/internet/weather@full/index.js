@@ -435,24 +435,9 @@ module.exports = {
 
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
 
-    // --- Top bar: back + city title + Cities button, vertically centered in a 48px bar ---
-    var parts = c.name.split(',');
-    var city = parts[0].trim();
-    var region = parts.length > 1 ? parts[1].trim() : '';
-    var barH = 48;
-    ctx.setFont(FONT.section);
-    var backCh = '<', backW = ctx.measureText(backCh).width;
-    ctx.fillText(backCh, PAD, Math.floor((barH - ctx.measureText(backCh).height) / 2));
-    env.hitZone(0, 0, PAD + backW + GAP * 3, barH, 'back_btn');
-    ctx.setFont(FONT.small);
-    var btnW = 100, btnH = 34, btnX = W - PAD - btnW;
-    drawButton(ctx, env, 'Cities', btnX, Math.floor((barH - btnH) / 2), btnW, btnH, 'list_btn');
-    ctx.setFont(FONT.title);
-    var titleX = PAD + backW + GAP * 2;
-    var titleStr = truncateText(ctx, region ? city + ', ' + region : city, btnX - GAP - titleX);
-    ctx.fillText(titleStr, titleX, Math.floor((barH - ctx.measureText(titleStr).height) / 2));
-    var y = barH;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
+    // --- Standard header: Back + city as the title + Cities action button ---
+    var title = c.name.split(',')[0].trim();
+    var y = drawHeader(ctx, env, title, { action: { label: 'Cities', id: 'list_btn' } });
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
