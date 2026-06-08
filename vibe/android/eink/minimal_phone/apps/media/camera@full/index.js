@@ -57,7 +57,6 @@ var _jpegSurface = null;
 var _jpegCb = null;
 var _jpegDisabled = false;   // set true if preview+JPEG session config fails
 var _capturing = false;
-var _sensorOrientation = 90;  // queried from CameraCharacteristics; tags the JPEG
 
 function setStatus(env, msg) {
   _statusMsg = msg;
@@ -143,10 +142,6 @@ function openCamera(env) {
     var camId = '0';
     setStatus(env, 'opening camera ' + camId);
 
-    // Query sensor orientation + true max JPEG size before allocating the JPEG
-    // reader. Best-effort: falls back to defaults (90°, 1920x1080) on failure.
-    queryCameraInfo(env, camId, function() {
-
     env.jni.callStatic('android/media/ImageReader', 'newInstance',
       '(IIII)Landroid/media/ImageReader;', [W, H, YUV_420_888, 2],
       function(e1, reader) {
@@ -172,82 +167,7 @@ function openCamera(env) {
               });
           });
       });
-
-    });  // queryCameraInfo
   });
-}
-
-// Read CameraCharacteristics: sensor orientation (for JPEG tagging) and the
-// largest supported JPEG output size. Always calls done(); leaves defaults on
-// any failure. Uses getStaticField for the CameraCharacteristics$Key constants.
-function queryCameraInfo(env, camId, done) {
-  env.jni.call(_cm, 'getCameraCharacteristics',
-    '(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;',
-    [camId], function(e1, chars) {
-      if (e1 || chars < 0) { done(); return; }
-
-      function readMaxJpeg() {
-        env.jni.getStaticField('android/hardware/camera2/CameraCharacteristics',
-          'SCALER_STREAM_CONFIGURATION_MAP',
-          'Landroid/hardware/camera2/CameraCharacteristics$Key;', function(e2, mapKey) {
-            if (e2 || mapKey < 0) { env.jni.release(chars); done(); return; }
-            env.jni.call(chars, 'get',
-              '(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;',
-              [mapKey], function(e3, map) {
-                env.jni.release(mapKey);
-                if (e3 || map < 0) { env.jni.release(chars); done(); return; }
-                env.jni.call(map, 'getOutputSizes', '(I)[Landroid/util/Size;',
-                  [JPEG_FORMAT], function(e4, sizes) {
-                    env.jni.release(map);
-                    if (!e4 && sizes >= 0) {
-                      pickMaxSize(env, sizes);
-                      env.jni.release(sizes);
-                    }
-                    env.jni.release(chars);
-                    done();
-                  });
-              });
-          });
-      }
-
-      // Sensor orientation first (Integer-valued key), then the size map.
-      env.jni.getStaticField('android/hardware/camera2/CameraCharacteristics',
-        'SENSOR_ORIENTATION',
-        'Landroid/hardware/camera2/CameraCharacteristics$Key;', function(e5, soKey) {
-          if (e5 || soKey < 0) { readMaxJpeg(); return; }
-          env.jni.call(chars, 'get',
-            '(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;',
-            [soKey], function(e6, soVal) {
-              env.jni.release(soKey);
-              if (!e6 && soVal >= 0) {
-                var so = env.jni.callSync(soVal, 'intValue', '()I', []);
-                if (typeof so === 'number') _sensorOrientation = so;
-                env.jni.release(soVal);
-              }
-              readMaxJpeg();
-            });
-        });
-    });
-}
-
-// Pick the largest-area Size from a Size[] handle into JPEG_W/JPEG_H.
-function pickMaxSize(env, sizes) {
-  var n = env.jni.getArrayLength(sizes);
-  if (!n || n < 1) return;
-  var bestArea = 0, bw = 0, bh = 0;
-  for (var i = 0; i < n; i++) {
-    var sz = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
-             '(Ljava/lang/Object;I)Ljava/lang/Object;', [sizes, i]);
-    if (!sz || sz < 0) continue;
-    var w = env.jni.callSync(sz, 'getWidth', '()I', []);
-    var h = env.jni.callSync(sz, 'getHeight', '()I', []);
-    env.jni.release(sz);
-    if (w * h > bestArea) { bestArea = w * h; bw = w; bh = h; }
-  }
-  if (bw > 0 && bh > 0) {
-    JPEG_W = bw; JPEG_H = bh;
-    env.log('camera: max jpeg ' + bw + 'x' + bh + ', sensor ' + _sensorOrientation + '°');
-  }
 }
 
 // Best-effort full-res JPEG ImageReader. Calls done() regardless — on any
@@ -488,8 +408,7 @@ function saveFullRes(env) {
     '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
     [TEMPLATE_STILL_CAPTURE], function(e1, builder) {
       if (e1 || builder < 0) { _capturing = false; savePreviewSnapshot(env); return; }
-
-      function buildAndCapture() {
+      env.jni.call(builder, 'addTarget', '(Landroid/view/Surface;)V', [_jpegSurface], function() {
         env.jni.call(builder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
           function(e2, req) {
             env.jni.release(builder);
@@ -499,25 +418,6 @@ function saveFullRes(env) {
               [req, null, _handler], function(e3) {
                 env.jni.release(req);
                 if (e3) { _capturing = false; setStatus(env, 'capture failed'); }
-              });
-          });
-      }
-
-      env.jni.call(builder, 'addTarget', '(Landroid/view/Surface;)V', [_jpegSurface], function() {
-        // Tag the JPEG with the sensor orientation so it saves upright. Set is
-        // best-effort: skip straight to capture if the key/boxing fails.
-        env.jni.getStaticField('android/hardware/camera2/CaptureRequest', 'JPEG_ORIENTATION',
-          'Landroid/hardware/camera2/CaptureRequest$Key;', function(ek, oKey) {
-            if (ek || oKey < 0) { buildAndCapture(); return; }
-            env.jni.callStatic('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;',
-              [_sensorOrientation], function(ev, iv) {
-                if (ev || iv < 0) { env.jni.release(oKey); buildAndCapture(); return; }
-                env.jni.call(builder, 'set',
-                  '(Landroid/hardware/camera2/CaptureRequest$Key;Ljava/lang/Object;)V',
-                  [oKey, iv], function() {
-                    env.jni.release(oKey); env.jni.release(iv);
-                    buildAndCapture();
-                  });
               });
           });
       });
