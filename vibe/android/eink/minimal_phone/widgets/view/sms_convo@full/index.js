@@ -51,7 +51,9 @@ var BUB_BOT = 6;
 var BUB_GAP = GAP;
 
 // Measure one message into a wrapped bubble. Returns {lines, w, h}.
-function layoutBubble(ctx, body, maxW) {
+// timeStr is included in the width so the timestamp never spills out of a
+// bubble whose body is narrower than the time label.
+function layoutBubble(ctx, body, timeStr, maxW) {
   ctx.setFont(FONT.body);
   var wrapW = maxW - BUB_PADX * 2;
   var lines = wrapText(ctx, body || '', wrapW);
@@ -62,8 +64,9 @@ function layoutBubble(ctx, body, maxW) {
     if (lw > longest) longest = lw;
   }
   ctx.setFont(FONT.small);
+  var timeW = ctx.measureText(timeStr).width;
   var timeBlock = FONT.small + 4;
-  var w = Math.min(maxW, longest + BUB_PADX * 2);
+  var w = Math.min(maxW, Math.max(longest, timeW) + BUB_PADX * 2);
   var h = BUB_TOP + lines.length * LINE_H + timeBlock + BUB_BOT;
   return { lines: lines, w: w, h: h };
 }
@@ -129,7 +132,7 @@ module.exports = {
     var layout = [];
     var contentH = 0;
     for (var i = 0; i < msgs.length; i++) {
-      var b = layoutBubble(ctx, msgs[i].body, maxBubW);
+      var b = layoutBubble(ctx, msgs[i].body, formatTime(msgs[i].date), maxBubW);
       layout.push({ top: contentH, lay: b });
       contentH += b.h + BUB_GAP;
     }
