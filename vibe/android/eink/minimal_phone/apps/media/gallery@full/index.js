@@ -106,6 +106,23 @@ function buildPages(geom) {
   return pages.length ? pages : [[]];
 }
 
+// Draw a photo cropped to fill the cell (center-crop / "cover"), not letterboxed.
+// env.image aspect-FITS into its rect, so to COVER we scale the image up to the
+// larger of the two ratios and clip to the cell. Falls back to a plain fit if
+// dimensions are unavailable.
+function drawThumb(ctx, env, path, x, y, w, h) {
+  var info = env.imageInfo(path);
+  ctx.clip(x, y, w, h);
+  if (info && info.width > 0 && info.height > 0) {
+    var cover = Math.max(w / info.width, h / info.height);
+    var dw = Math.round(info.width * cover), dh = Math.round(info.height * cover);
+    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh);
+  } else {
+    env.image(path, x, y, w, h);
+  }
+  ctx.unclip();
+}
+
 module.exports = {
   name: 'app.gallery',
   params: {},
@@ -190,7 +207,6 @@ module.exports = {
     // ---- render current page ----
     var entries = pages[s.page] || [];
     var yy = gridY;
-    ctx.setLineWidth(RULE);
     var tapped = -1;
     for (var e = 0; e < entries.length; e++) {
       var ent = entries[e];
@@ -207,10 +223,14 @@ module.exports = {
         var gi = ent.idx[c];
         var cx = PAD + c * (cellW + margin);
         var hitId = 'img_' + gi;
-        ctx.setColor('#000000');
-        ctx.strokeRect(cx, yy, cellW, cellH);
-        if (env.input.pressed === hitId) ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
-        env.image(_images[gi].path, cx + 1, yy + 1, cellW - 2, cellH - 2);
+        // Photo cropped to fill the cell; no resting border (the gap separates
+        // them). Press shows a thin inset frame for feedback.
+        drawThumb(ctx, env, _images[gi].path, cx, yy, cellW, cellH);
+        if (env.input.pressed === hitId) {
+          ctx.setColor('#000000');
+          ctx.setLineWidth(RULE);
+          ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
+        }
         env.hitZone(cx, yy, cellW, cellH, hitId);
         if (env.input.hit === hitId) tapped = gi;
       }
