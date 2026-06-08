@@ -1,6 +1,38 @@
 var smsProvider = require('./sms');
+var contactsProvider = require('./contacts');
 
 var _sending = false;
+
+// Contacts loaded once; autocomplete filters locally by name or number.
+var _contacts = null;
+var _contactsLoading = false;
+
+function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
+
+function loadContacts(env) {
+  if (_contacts || _contactsLoading) return;
+  _contactsLoading = true;
+  contactsProvider.list(env, { limit: 1000 }).then(function(c) {
+    _contacts = c || [];
+    _contactsLoading = false;
+  })['catch'](function() { _contacts = []; _contactsLoading = false; });
+}
+
+function matchContacts(query, limit) {
+  if (!_contacts || !_contacts.length) return [];
+  var qLower = String(query || '').trim().toLowerCase();
+  var qDigits = digitsOf(query);
+  if (!qLower) return [];
+  var out = [];
+  for (var i = 0; i < _contacts.length && out.length < limit; i++) {
+    var c = _contacts[i];
+    if (!c.phone) continue;
+    var nameHit = c.name && c.name.toLowerCase().indexOf(qLower) >= 0;
+    var phoneHit = qDigits.length >= 2 && digitsOf(c.phone).indexOf(qDigits) >= 0;
+    if (nameHit || phoneHit) out.push(c);
+  }
+  return out;
+}
 
 module.exports = {
   name: 'view.sms.compose',
@@ -8,9 +40,12 @@ module.exports = {
   init(env) {
     initState(env, {
       composeNumber: '',
+      composeName: '',
+      picked: '',        // composeNumber value that was chosen from a suggestion
       msgBuf: '',
       composeFocus: 'number'
     });
+    loadContacts(env);
   },
 
   render(ctx, env) {
@@ -34,13 +69,55 @@ module.exports = {
     y += FONT.label + GAP;
 
     if (s.composeFocus === 'number') {
-      if (env.input.key === 'Backspace') s.composeNumber = s.composeNumber.slice(0, -1);
+      if (env.input.key === 'Backspace') { s.composeNumber = s.composeNumber.slice(0, -1); s.composeName = ''; }
       else if (env.input.key === 'Enter') s.composeFocus = 'message';
-      else if (env.input.text) s.composeNumber += env.input.text;
+      else if (env.input.text) { s.composeNumber += env.input.text; s.composeName = ''; }
     }
-    drawTextField(ctx, env, s.composeNumber, PAD, y, W - PAD * 2, 48, 'to_field', { focused: s.composeFocus === 'number', placeholder: 'Phone number' });
+    drawTextField(ctx, env, s.composeNumber, PAD, y, W - PAD * 2, 48, 'to_field', { focused: s.composeFocus === 'number', placeholder: 'Name or number' });
     if (env.input.hit === 'to_field') s.composeFocus = 'number';
-    y += 48 + GAP * 2;
+    y += 48 + GAP;
+
+    // Resolved-contact hint, or live autocomplete suggestions while typing.
+    var suggestions = (s.composeFocus === 'number' && s.composeNumber !== s.picked)
+      ? matchContacts(s.composeNumber, 4) : [];
+
+    if (s.composeName) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      ctx.fillText('-> ' + s.composeName, PAD, y);
+      y += FONT.small + GAP;
+    } else if (suggestions.length) {
+      var sugH = 44;
+      for (var i = 0; i < suggestions.length; i++) {
+        var c = suggestions[i];
+        var sid = 'sug_' + i;
+        var pressed = env.input.pressed === sid;
+        if (pressed) { ctx.fillRect(PAD, y, W - PAD * 2, sugH); ctx.setColor('#FFFFFF'); }
+        else { ctx.setColor('#000000'); }
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, c.name || c.phone, W - PAD * 2 - 140), PAD + GAP, y + 4);
+        ctx.setFont(FONT.small);
+        rightText(ctx, c.phone, y + 8, W - PAD);
+        if (!pressed) { ctx.fillRect(PAD, y + sugH - RULE, W - PAD * 2, RULE); }
+        ctx.setColor('#000000');
+        env.hitZone(PAD, y, W - PAD * 2, sugH, sid);
+        y += sugH;
+      }
+      y += GAP;
+
+      for (var j = 0; j < suggestions.length; j++) {
+        if (env.input.hit === 'sug_' + j) {
+          var pick = suggestions[j];
+          s.composeNumber = pick.phone;
+          s.composeName = pick.name || '';
+          s.picked = pick.phone;
+          s.composeFocus = 'message';
+          break;
+        }
+      }
+    } else {
+      y += GAP;
+    }
 
     ctx.setFont(FONT.label);
     ctx.fillText('MESSAGE', PAD, y);
