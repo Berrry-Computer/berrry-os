@@ -214,9 +214,12 @@ function isEmbedded(env) {
 }
 
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
-// title + rule. Returns the content-top y. opts.action = {label, id, filled,
-// ghost} renders a compact right-side button inside the header band; read its
-// tap via env.input.hit === opts.action.id (drawHeader registers the hitZone).
+// title + rule. Returns the content-top y. opts.actions = [{label, id, filled,
+// ghost}, ...] renders compact right-side buttons inside the header band, laid
+// out right-to-left in array order; read taps via env.input.hit === act.id
+// (drawHeader registers each hitZone). opts.action (singular) is accepted as a
+// shorthand for a one-element actions array. Keep titles short when using
+// actions — a long centered title can collide with the buttons.
 // This is the one place Back chrome lives — don't hand-roll back buttons.
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
@@ -237,21 +240,28 @@ function drawHeader(ctx, env, title, opts) {
   ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
   if (backIsPressed) ctx.setColor('#000000');
 
-  // Optional right-side action button, kept within the header band so it
-  // clears the rule below.
-  var act = opts && opts.action;
-  if (act) {
-    ctx.setFont(FONT.back);
-    var am = ctx.measureText(act.label);
-    var apadx = 12, ah = FONT.back + 14, aw = Math.ceil(am.width) + apadx * 2;
-    var ax = W - PAD - aw, ay = y - 4;
-    var ap = pressing(env, ax, ay, aw, ah);
-    var afill = act.filled ? !ap : ap;
-    if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
-    else if (!act.ghost) { ctx.setLineWidth(RULE); ctx.strokeRect(ax, ay, aw, ah); }
-    ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
-    if (afill) ctx.setColor('#000000');
-    if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
+  // Optional right-side action buttons, laid out right-to-left and kept within
+  // the header band so they clear the rule below.
+  var actions = (opts && opts.actions) || (opts && opts.action ? [opts.action] : null);
+  if (actions) {
+    var ah = FONT.back + 14, ay = y - 4, apadx = 12, ar = W - PAD;
+    for (var ai = 0; ai < actions.length; ai++) {
+      var act = actions[ai];
+      if (!act) continue;
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.back);
+      var am = ctx.measureText(act.label);
+      var aw = Math.ceil(am.width) + apadx * 2;
+      var ax = ar - aw;
+      var ap = pressing(env, ax, ay, aw, ah);
+      var afill = act.filled ? !ap : ap;
+      if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
+      else if (!act.ghost) { ctx.setLineWidth(RULE); ctx.strokeRect(ax, ay, aw, ah); }
+      ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
+      if (afill) ctx.setColor('#000000');
+      if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
+      ar = ax - GAP;
+    }
   }
 
   // Title
