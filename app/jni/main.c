@@ -94,6 +94,11 @@ typedef struct {
 
     KVCache kv;                 /* env.cache backing store; process-lifetime */
 
+    /* Last launcher-alias spec we deep-linked to (see read_intent_spec). Lets
+     * us re-read the intent on resume for the singleTask warm-launch case
+     * without re-navigating on ordinary resumes. Empty = none consumed yet. */
+    char last_intent_spec[256];
+
 } VibeApp;
 
 /* --- Helpers --- */
@@ -215,6 +220,77 @@ static void render_all_widgets(VibeApp* vibe) {
     }
 
     vibe->fb.dirty = 1;
+}
+
+/*
+ * Read the "vibe.spec" meta-data off the component that launched us (the
+ * activity-alias the user tapped in the drawer). NativeActivity reports the
+ * launched component via getIntent().getComponent(); the alias declares both
+ * android.app.lib_name (so the .so loads) and vibe.spec in its <meta-data>.
+ * Returns 1 and fills out[] when a non-empty spec is present, else 0.
+ */
+static int read_intent_spec(struct android_app* app, char* out, int cap) {
+    if (!app || !app->activity || !app->activity->clazz) return 0;
+    JNIEnv* env;
+    (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+    jobject activity = app->activity->clazz;
+    int found = 0;
+
+    jclass acls = (*env)->GetObjectClass(env, activity);
+    jmethodID mGetIntent = (*env)->GetMethodID(env, acls, "getIntent",
+        "()Landroid/content/Intent;");
+    jobject intent = mGetIntent ? (*env)->CallObjectMethod(env, activity, mGetIntent) : NULL;
+    if (intent) {
+        jclass icls = (*env)->GetObjectClass(env, intent);
+        jmethodID mGetComp = (*env)->GetMethodID(env, icls, "getComponent",
+            "()Landroid/content/ComponentName;");
+        jobject comp = mGetComp ? (*env)->CallObjectMethod(env, intent, mGetComp) : NULL;
+
+        jmethodID mGetPM = (*env)->GetMethodID(env, acls, "getPackageManager",
+            "()Landroid/content/pm/PackageManager;");
+        jobject pm = mGetPM ? (*env)->CallObjectMethod(env, activity, mGetPM) : NULL;
+
+        if (comp && pm) {
+            jclass pmcls = (*env)->GetObjectClass(env, pm);
+            jmethodID mGAI = (*env)->GetMethodID(env, pmcls, "getActivityInfo",
+                "(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;");
+            /* PackageManager.GET_META_DATA = 128 */
+            jobject ai = mGAI ? (*env)->CallObjectMethod(env, pm, mGAI, comp, 128) : NULL;
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (ai) {
+                jclass aicls = (*env)->GetObjectClass(env, ai);
+                jfieldID fMeta = (*env)->GetFieldID(env, aicls, "metaData",
+                    "Landroid/os/Bundle;");
+                jobject bundle = fMeta ? (*env)->GetObjectField(env, ai, fMeta) : NULL;
+                if (bundle) {
+                    jclass bcls = (*env)->GetObjectClass(env, bundle);
+                    jmethodID mGetString = (*env)->GetMethodID(env, bcls, "getString",
+                        "(Ljava/lang/String;)Ljava/lang/String;");
+                    jstring key = (*env)->NewStringUTF(env, "vibe.spec");
+                    jstring val = mGetString ?
+                        (jstring)(*env)->CallObjectMethod(env, bundle, mGetString, key) : NULL;
+                    if (val) {
+                        const char* s = (*env)->GetStringUTFChars(env, val, NULL);
+                        if (s && s[0]) { strncpy(out, s, cap - 1); out[cap - 1] = '\0'; found = 1; }
+                        if (s) (*env)->ReleaseStringUTFChars(env, val, s);
+                        (*env)->DeleteLocalRef(env, val);
+                    }
+                    (*env)->DeleteLocalRef(env, key);
+                    (*env)->DeleteLocalRef(env, bundle);
+                    (*env)->DeleteLocalRef(env, bcls);
+                }
+                (*env)->DeleteLocalRef(env, ai);
+                (*env)->DeleteLocalRef(env, aicls);
+            }
+            (*env)->DeleteLocalRef(env, pmcls);
+        }
+        if (comp) (*env)->DeleteLocalRef(env, comp);
+        if (pm) (*env)->DeleteLocalRef(env, pm);
+        (*env)->DeleteLocalRef(env, icls);
+        (*env)->DeleteLocalRef(env, intent);
+    }
+    (*env)->DeleteLocalRef(env, acls);
+    return found;
 }
 
 /* --- API functions (called by loader or by android_main) --- */
@@ -343,9 +419,21 @@ static void vibe_startup(struct android_app* app, int reload) {
             const char* spec = (*env)->GetStringUTFChars(env, val, NULL);
             LOGI("Intent navigate: %s", spec);
             jsc_nav_push(v->jsc, spec);
+            strncpy(v->last_intent_spec, spec, sizeof(v->last_intent_spec) - 1);
             (*env)->ReleaseStringUTFChars(env, val, spec);
         }
         (*env)->DeleteLocalRef(env, key);
+
+        /* No explicit --es navigate? Fall back to the launcher-alias spec, so
+         * cold-launching a per-app drawer icon opens straight into that app. */
+        if (!val) {
+            char spec[256] = {0};
+            if (read_intent_spec(app, spec, sizeof(spec))) {
+                LOGI("Alias launch spec: %s", spec);
+                jsc_nav_push(v->jsc, spec);
+                strncpy(v->last_intent_spec, spec, sizeof(v->last_intent_spec) - 1);
+            }
+        }
     }
 
     /* Clear to white (e-ink) */
@@ -735,6 +823,20 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
             if (app->window) {
                 vibe->window_ready = 1;
                 vibe->needs_render = 1;
+            }
+            /* Warm launch: with singleTask, tapping a per-app drawer icon while
+             * Vibe is already alive delivers onNewIntent (which calls
+             * setIntent) rather than onCreate. Re-read the intent's alias spec
+             * and navigate if it changed since we last consumed one. */
+            if (vibe->jsc) {
+                char spec[256] = {0};
+                if (read_intent_spec(app, spec, sizeof(spec)) &&
+                    strcmp(spec, vibe->last_intent_spec) != 0) {
+                    LOGI("Alias resume spec: %s", spec);
+                    jsc_nav_push(vibe->jsc, spec);
+                    strncpy(vibe->last_intent_spec, spec, sizeof(vibe->last_intent_spec) - 1);
+                    vibe->needs_render = 1;
+                }
             }
             break;
 
