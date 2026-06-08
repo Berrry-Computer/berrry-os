@@ -479,7 +479,7 @@ module.exports = {
       y += ctx.measureText('N').height + GAP;
 
       var gx = PAD + 6, gw = W - PAD * 2 - 12;
-      var plotTop = y + 20, plotH = 60, baseY = plotTop + plotH;
+      var plotTop = y + 20, plotH = 52, baseY = plotTop + plotH;
       var n = hrs.length, mn = 999, mx = -999;
       for (var hi2 = 0; hi2 < n; hi2++) { if (hrs[hi2].temp < mn) mn = hrs[hi2].temp; if (hrs[hi2].temp > mx) mx = hrs[hi2].temp; }
       var rng = (mx - mn) || 1;
@@ -543,8 +543,8 @@ module.exports = {
     }
     var tRange = gHi - gLo || 1;
 
-    // Dynamically size rows to fill remaining space (reserve bottom row for page indicator + Cities button)
-    var btmRes = PAD + 72 + GAP;
+    // Dynamically size rows to fill remaining space (reserve bottom row for the page indicator only; Cities lives in the top bar)
+    var btmRes = 48 + GAP * 2;
     var availH = H - btmRes - y;
     var numDays = Math.min(c.daily.length, 7);
     var rowH = Math.floor(availH / numDays);
