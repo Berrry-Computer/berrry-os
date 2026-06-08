@@ -7,13 +7,13 @@ function fetchForCity(env, idx) {
   var c = s.cities[idx];
   if (!c || _inflight[idx]) return;
   var now = Date.now();
-  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly) return;
+  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly && c.sun) return;
   _inflight[idx] = true;
   var url = 'https://api.open-meteo.com/v1/forecast'
     + '?latitude=' + c.lat + '&longitude=' + c.lon
     + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,apparent_temperature'
-    + '&hourly=temperature_2m,weather_code'
-    + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
+    + '&hourly=temperature_2m,weather_code,precipitation_probability'
+    + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset'
     + '&temperature_unit=celsius&wind_speed_unit=kmh'
     + '&timezone=auto&forecast_days=7';
   env.http(url, {}, function(res) {
@@ -51,13 +51,28 @@ function fetchForCity(env, idx) {
       for (var hi = 0; hi < d.hourly.time.length; hi++) {
         if (d.hourly.time[hi].substring(0, 13) >= curPrefix) { startIdx = hi; break; }
       }
+      var pp = d.hourly.precipitation_probability;
       for (var k = startIdx; k < d.hourly.time.length && c.hourly.length < 12; k++) {
         c.hourly.push({
           h: parseInt(d.hourly.time[k].substring(11, 13), 10),
           temp: Math.round(d.hourly.temperature_2m[k]),
-          code: d.hourly.weather_code[k]
+          code: d.hourly.weather_code[k],
+          pp: (pp && pp[k] != null) ? Math.round(pp[k]) : null
         });
       }
+    }
+    // Today's sunrise / sunset (local), as fractional hours for graph placement.
+    c.sun = null;
+    if (d.daily && d.daily.sunrise && d.daily.sunset && d.daily.sunrise[0] && d.daily.sunset[0]) {
+      var hourFrac = function(iso) {
+        return parseInt(iso.substring(11, 13), 10) + parseInt(iso.substring(14, 16), 10) / 60;
+      };
+      c.sun = {
+        riseH: hourFrac(d.daily.sunrise[0]),
+        setH: hourFrac(d.daily.sunset[0]),
+        riseLabel: fmtClock(d.daily.sunrise[0]),
+        setLabel: fmtClock(d.daily.sunset[0])
+      };
     }
     c.lastFetch = Date.now();
     c.unit = 'C';
@@ -238,6 +253,12 @@ function fmtHour(h) {
   return hr + ap;
 }
 
+function fmtClock(iso) {
+  var h = parseInt(iso.substring(11, 13), 10), m = iso.substring(14, 16);
+  var ap = h < 12 ? 'a' : 'p', hr = h % 12; if (hr === 0) hr = 12;
+  return hr + ':' + m + ap;
+}
+
 
 function ensureDefaults(env) {
   var s = env.state;
@@ -413,7 +434,24 @@ module.exports = {
     fetchForCity(env, s.page);
 
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'WEATHER', { action: { label: 'Cities', id: 'list_btn' } });
+
+    // --- Top bar: back chevron + city title + Cities button (city is the title) ---
+    var parts = c.name.split(',');
+    var city = parts[0].trim();
+    var region = parts.length > 1 ? parts[1].trim() : '';
+    ctx.setFont(FONT.section);
+    ctx.fillText('<', PAD, PAD);
+    var backW = ctx.measureText('<').width;
+    env.hitZone(0, 0, PAD + backW + GAP * 2, 46, 'back_btn');
+    ctx.setFont(FONT.small);
+    var btnW = 100, btnH = 36, btnX = W - PAD - btnW;
+    drawButton(ctx, env, 'Cities', btnX, 6, btnW, btnH, 'list_btn');
+    ctx.setFont(FONT.section);
+    var titleX = PAD + backW + GAP * 2;
+    var titleStr = truncateText(ctx, region ? city + ', ' + region : city, btnX - GAP - titleX);
+    ctx.fillText(titleStr, titleX, PAD);
+    var y = 46;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP;
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
@@ -422,55 +460,31 @@ module.exports = {
       return;
     }
 
-    // --- Header band: city/region left, condition right ---
-    var parts = c.name.split(',');
-    var city = parts[0].trim();
-    var region = parts.length > 1 ? parts[1].trim() : '';
-    ctx.setFont(FONT.section);
-    var cityH = ctx.measureText(city).height;
-    ctx.fillText(city, PAD, y);
-    ctx.setFont(FONT.body);
-    var cond = weatherDesc(c.current.code);
-    var cm = ctx.measureText(cond);
-    ctx.fillText(cond, W - PAD - cm.width, y + Math.floor((cityH - cm.height) / 2));
-    y += cityH;
-    if (region) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(region, PAD, y + 2);
-      y += ctx.measureText(region).height + 2;
-    }
-    y += GAP;
-
-    // --- Hero band: icon | big temp | hi/lo/feels column ---
-    var heroH = 130, iconSize = 110;
+    // --- Hero: icon | big temp | stacked detail column (folds condition + stats) ---
+    var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
+    var heroH = 124, iconSize = 92;
     drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
+
+    var dlines = [{ t: weatherDesc(c.current.code), f: FONT.body },
+                  { t: 'H ' + today.hi + '\xB0  L ' + today.lo + '\xB0', f: FONT.small }];
+    if (c.current.feels != null) dlines.push({ t: 'Feels ' + c.current.feels + '\xB0', f: FONT.small });
+    dlines.push({ t: 'Hum ' + c.current.humidity + '%', f: FONT.small });
+    dlines.push({ t: 'Wind ' + c.current.wind + 'km/h', f: FONT.small });
+    if (today.precip != null) dlines.push({ t: 'Precip ' + today.precip + '%', f: FONT.small });
+    var colW = 0;
+    for (var di = 0; di < dlines.length; di++) { ctx.setFont(dlines[di].f); var dw = ctx.measureText(dlines[di].t).width; if (dw > colW) colW = dw; }
+    var colX = W - PAD - colW, lineH = 20;
+    var cy = y + Math.floor((heroH - dlines.length * lineH) / 2);
+    for (var di2 = 0; di2 < dlines.length; di2++) { ctx.setFont(dlines[di2].f); ctx.fillText(dlines[di2].t, colX, cy + di2 * lineH); }
 
     ctx.setFont(FONT.jumbo);
     var tempStr = c.current.temp + '\xB0';
     var tmm = ctx.measureText(tempStr);
-    ctx.fillText(tempStr, Math.floor(W / 2 - tmm.width / 2), y + Math.floor((heroH - tmm.height) / 2));
-
-    var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
-    ctx.setFont(FONT.body);
-    var statX = W - PAD - 95, lh = ctx.measureText('X').height + 10;
-    var rows = ['H ' + today.hi + '\xB0', 'L ' + today.lo + '\xB0'];
-    if (c.current.feels != null) rows.push('Feels ' + c.current.feels + '\xB0');
-    var sy = y + Math.floor((heroH - lh * rows.length) / 2);
-    for (var ri = 0; ri < rows.length; ri++) ctx.fillText(rows[ri], statX, sy + ri * lh);
+    var tempCx = Math.floor((PAD + iconSize + GAP + colX - GAP) / 2);
+    ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), y + Math.floor((heroH - tmm.height) / 2));
     y += heroH + GAP;
 
-    // --- Stat strip: humidity | wind | precip, evenly spread ---
-    ctx.setFont(FONT.body);
-    var stats = ['Humid ' + c.current.humidity + '%', 'Wind ' + c.current.wind + 'km/h'];
-    if (today.precip != null) stats.push('Precip ' + today.precip + '%');
-    var totalW = 0, mws = [];
-    for (var si = 0; si < stats.length; si++) { var mw = ctx.measureText(stats[si]).width; mws.push(mw); totalW += mw; }
-    var gapW = Math.floor((W - PAD * 2 - totalW) / (stats.length + 1));
-    var sx = PAD + gapW;
-    for (var si2 = 0; si2 < stats.length; si2++) { ctx.fillText(stats[si2], sx, y); sx += mws[si2] + gapW; }
-    y += ctx.measureText('X').height + GAP;
-
-    // --- Hourly temperature graph (next 12h, line + dots) ---
+    // --- Hourly graph (next 12h): temp curve + day/night shading + precip ---
     var hrs = c.hourly || [];
     if (hrs.length >= 2) {
       ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
@@ -479,31 +493,61 @@ module.exports = {
       y += ctx.measureText('N').height + GAP;
 
       var gx = PAD + 6, gw = W - PAD * 2 - 12;
-      var plotTop = y + 20, plotH = 52, baseY = plotTop + plotH;
-      var n = hrs.length, mn = 999, mx = -999;
-      for (var hi2 = 0; hi2 < n; hi2++) { if (hrs[hi2].temp < mn) mn = hrs[hi2].temp; if (hrs[hi2].temp > mx) mx = hrs[hi2].temp; }
-      var rng = (mx - mn) || 1;
+      var plotTop = y + 18, plotH = 50, baseY = plotTop + plotH;
+      var n = hrs.length, mn = 999, mx = -999, maxPP = 0;
+      for (var hi2 = 0; hi2 < n; hi2++) {
+        if (hrs[hi2].temp < mn) mn = hrs[hi2].temp;
+        if (hrs[hi2].temp > mx) mx = hrs[hi2].temp;
+        if (hrs[hi2].pp != null && hrs[hi2].pp > maxPP) maxPP = hrs[hi2].pp;
+      }
+      var rng = (mx - mn) || 1, ws = hrs[0].h, span = (n - 1) || 1;
       var pts = [];
       for (var hi3 = 0; hi3 < n; hi3++) {
-        var px = gx + Math.floor(gw * hi3 / (n - 1));
+        var px = gx + Math.floor(gw * hi3 / span);
         var py = baseY - Math.floor((hrs[hi3].temp - mn) / rng * plotH);
-        pts.push({ x: px, y: py, t: hrs[hi3].temp, h: hrs[hi3].h });
+        pts.push({ x: px, y: py, t: hrs[hi3].temp, h: hrs[hi3].h, pp: hrs[hi3].pp });
+      }
+
+      // Day/night: dotted texture over night columns (drawn first, under the curve)
+      if (c.sun) {
+        ctx.setColor('#000000');
+        for (var nx = gx; nx <= gx + gw; nx += 6) {
+          var hod = (ws + (nx - gx) / gw * span) % 24;
+          if (hod < c.sun.riseH || hod >= c.sun.setH)
+            for (var ny = plotTop + 4; ny < baseY; ny += 8) ctx.fillRect(nx, ny, 1, 1);
+        }
       }
 
       // Stippled baseline
       for (var bx = gx; bx < gx + gw; bx += 4) ctx.fillRect(bx, baseY, 2, 2);
-      // Curve
+      // Curve + dots
       ctx.setLineWidth(2);
       for (var li = 0; li < n - 1; li++) ctx.drawLine(pts[li].x, pts[li].y, pts[li + 1].x, pts[li + 1].y);
       ctx.setLineWidth(1);
-      // Dots
-      for (var di = 0; di < n; di++) ctx.fillCircle(pts[di].x, pts[di].y, 3);
+      for (var di3 = 0; di3 < n; di3++) ctx.fillCircle(pts[di3].x, pts[di3].y, 3);
+
+      // Sunrise / sunset markers (dashed vertical line + time label)
+      if (c.sun) {
+        var events = [];
+        var sv = c.sun.setH; while (sv < ws) sv += 24;
+        if (sv <= ws + span) events.push({ x: gx + Math.floor(gw * (sv - ws) / span), lbl: c.sun.setLabel });
+        var rv = c.sun.riseH; while (rv < ws) rv += 24;
+        if (rv <= ws + span) events.push({ x: gx + Math.floor(gw * (rv - ws) / span), lbl: c.sun.riseLabel });
+        ctx.setFont(FONT.small);
+        for (var ev = 0; ev < events.length; ev++) {
+          var emx = events[ev].x;
+          for (var my = plotTop; my < baseY; my += 6) ctx.fillRect(emx, my, 1, 3);
+          var el = events[ev].lbl, elm = ctx.measureText(el);
+          var elx = emx - Math.floor(elm.width / 2);
+          if (elx < gx) elx = gx; if (elx + elm.width > gx + gw) elx = gx + gw - elm.width;
+          ctx.fillText(el, elx, plotTop - elm.height - 1);
+        }
+      }
 
       // Temp labels on first/last/min/max points only
       var minI = 0, maxI = 0;
       for (var mi = 0; mi < n; mi++) { if (pts[mi].t < pts[minI].t) minI = mi; if (pts[mi].t > pts[maxI].t) maxI = mi; }
       var lbls = {}; lbls[0] = 1; lbls[n - 1] = 1;
-      // Add min/max only if not crowding an endpoint (avoids overlapping labels).
       if (minI > 1 && minI < n - 2) lbls[minI] = 1;
       if (maxI > 1 && maxI < n - 2) lbls[maxI] = 1;
       ctx.setFont(FONT.small);
@@ -526,7 +570,29 @@ module.exports = {
         if (tx < gx) tx = gx; if (tx + lm.width > gx + gw) tx = gx + gw - lm.width;
         ctx.fillText(lbl, tx, baseY + 5);
       }
-      y = baseY + 5 + ctx.measureText('N').height + GAP;
+      var afterTicksY = baseY + 5 + ctx.measureText('N').height;
+
+      // Precip bars under the ticks (only when rain is expected); label the peak bar
+      if (maxPP > 0) {
+        var ppH = 14, ppBaseY = afterTicksY + 14 + ppH, pmaxI = -1;
+        ctx.setColor('#000000');
+        for (var pp2 = 0; pp2 < n; pp2++) {
+          if (pts[pp2].pp == null || pts[pp2].pp <= 0) continue;
+          var bh = Math.max(3, Math.round(pts[pp2].pp / 100 * ppH));
+          ctx.fillRect(pts[pp2].x - 3, ppBaseY - bh, 6, bh);
+          if (pmaxI < 0 || pts[pp2].pp > pts[pmaxI].pp) pmaxI = pp2;
+        }
+        if (pmaxI >= 0) {
+          ctx.setFont(FONT.small);
+          var pl = pts[pmaxI].pp + '%', plm = ctx.measureText(pl);
+          var plx = pts[pmaxI].x - Math.floor(plm.width / 2);
+          if (plx < gx) plx = gx; if (plx + plm.width > gx + gw) plx = gx + gw - plm.width;
+          ctx.fillText(pl, plx, ppBaseY - ppH - plm.height);
+        }
+        y = ppBaseY + GAP;
+      } else {
+        y = afterTicksY + GAP;
+      }
     }
 
     // Forecast header
