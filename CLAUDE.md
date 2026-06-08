@@ -193,7 +193,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 - `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`
 - `drawTextField(ctx, env, text, x, y, w, h, id, opts)` — text input field with cursor. Options: `{focused, placeholder}`
 
-**Note:** `_stdlib.js` is evaluated during `jsc_init`, not via hot reload. App restart required for stdlib changes.
+**Note:** `_stdlib.js` is evaluated during `jsc_init`. Saving it does NOT require an app restart — inotify detects the change and triggers a full JSC tear-down + recreate automatically (`main.c` returns `-2` → `jsc_destroy`/`jsc_init`), re-evaluating stdlib and all boot widgets. Nav stack and terminals are preserved across the swap, and `env.cache` survives (it lives on `VibeApp`); `env.scratch` is lost. Other `lib/*.js` files are not individually watched — touch `_stdlib.js` to force the full reload that picks them up.
 
 ## WPE Remote Inspector
 
