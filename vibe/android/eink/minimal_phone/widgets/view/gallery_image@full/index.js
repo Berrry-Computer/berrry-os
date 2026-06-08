@@ -66,44 +66,40 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Unified navbar: Back + "i / n" title + Delete action (hidden while the
-    // confirm overlay is up so nothing is tappable behind it).
+    // Unified navbar: Back + "i / n" title + Delete action (hidden while
+    // confirming so nothing is tappable behind the confirm bar).
     var imgY = drawHeader(ctx, env, (s.index + 1) + ' / ' + roll.length,
                           confirm ? null : { action: { label: 'Delete', id: 'del' } });
 
-    var botH = 70;
+    // The bottom strip grows into a confirm bar when deleting; the photo
+    // resizes to sit fully above it (no full-screen dim — the photo stays
+    // visible the whole time).
+    var botH = confirm ? 120 : 70;
     var imgH = H - imgY - botH;
-
-    // Photo
     env.image(cur.path, 0, imgY, W, imgH);
 
-    // Bottom strip: < Prev | name | Next >, then dimensions.
     var stripY = H - botH;
     ctx.setColor('#000000');
     ctx.fillRect(0, stripY, W, RULE);
-    var line1 = stripY + 10, line2 = line1 + FONT.body + 6;
-    ctx.setFont(FONT.body);
-    if (s.index > 0) ctx.fillText('< Prev', PAD, line1);
-    centerText(ctx, truncateText(ctx, cur.name || '', W * 0.5), line1, W);
-    if (s.index < roll.length - 1) rightText2(ctx, 'Next >', W - PAD, line1);
-
-    var info = env.imageInfo(cur.path);
-    if (info) { ctx.setFont(FONT.small); centerText(ctx, info.width + ' x ' + info.height, line2, W); }
 
     if (confirm) {
-      // Dim the photo, then an opaque confirm card.
-      ctx.setColor('#FFFFFF'); ctx.setAlpha(0.82); ctx.fillRect(0, 0, W, H); ctx.setAlpha(1);
-      var cw = 340, ch = 190, cxb = (W - cw) / 2, cyb = (H - ch) / 2;
-      ctx.setColor('#FFFFFF'); ctx.fillRect(cxb, cyb, cw, ch);
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cxb, cyb, cw, ch);
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Delete this photo?', cyb + 26, W);
+      centerText(ctx, 'Delete this photo?', stripY + 16, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, truncateText(ctx, cur.name || '', cw - 40), cyb + 58, W);
-      var bbw = 130, bbh = 50, bby = cyb + ch - 66;
-      drawButton(ctx, env, 'Cancel', cxb + 22, bby, bbw, bbh, 'cancel');
-      drawButton(ctx, env, 'Delete', cxb + cw - 22 - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
+      centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), stripY + 16 + FONT.body + 4, W);
+      var bbh = 50, bby = H - bbh - 12, bbw = Math.floor((W - PAD * 3) / 2);
+      drawButton(ctx, env, 'Cancel', PAD, bby, bbw, bbh, 'cancel');
+      drawButton(ctx, env, 'Delete', W - PAD - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
     } else {
+      // Nav strip: < Prev | name | Next >, then dimensions.
+      var line1 = stripY + 10, line2 = line1 + FONT.body + 6;
+      ctx.setFont(FONT.body);
+      if (s.index > 0) ctx.fillText('< Prev', PAD, line1);
+      centerText(ctx, truncateText(ctx, cur.name || '', W * 0.5), line1, W);
+      if (s.index < roll.length - 1) rightText2(ctx, 'Next >', W - PAD, line1);
+      var info = env.imageInfo(cur.path);
+      if (info) { ctx.setFont(FONT.small); centerText(ctx, info.width + ' x ' + info.height, line2, W); }
+
       // Side tap-bands over the image double as prev/next (Back + Delete are
       // registered by drawHeader). Start below the header so they don't steal
       // Back taps.
