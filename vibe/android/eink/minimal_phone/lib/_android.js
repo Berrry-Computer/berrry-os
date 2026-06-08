@@ -327,6 +327,17 @@ function radioSetVolume(env, state, vol) {
   }
 }
 
+// android.radioIsPlaying(env, state, cb) — cb(true|false). MediaPlayer gives
+// us no callback when an HTTP stream silently dies (WiFi<->cellular switch,
+// remote drop), so the widget polls this and re-tunes when it goes false.
+// false if there is no live handle.
+function radioIsPlaying(env, state, cb) {
+  if (!(state._playerHandle > 0)) { cb(false); return; }
+  env.jni.call(state._playerHandle, 'isPlaying', '()Z', [], function(err, v) {
+    cb(!err && !!v);
+  });
+}
+
 // Request CAMERA (+ optional RECORD_AUDIO) at runtime. Mirrors
 // requestLocationPermission: build a String[], call
 // activity.requestPermissions, then poll checkSelfPermission to confirm.
@@ -436,4 +447,5 @@ module.exports = {
   radioStop: radioStop,
   radioAdopt: radioAdopt,
   radioSetVolume: radioSetVolume,
+  radioIsPlaying: radioIsPlaying,
 };

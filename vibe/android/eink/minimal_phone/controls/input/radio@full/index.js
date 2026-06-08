@@ -1,5 +1,11 @@
 var android = require('./_android.js');
 
+// Heartbeat: how often to check the stream is still alive, and how many
+// silent-drop reconnects to attempt before giving up. A WiFi<->cellular
+// hand-off can take several seconds, so 6 tries * ~3s covers the gap.
+var HEARTBEAT_MS = 3000;
+var MAX_RECONNECT = 6;
+
 // ── 80s receiver faceplate helpers ──
 
 function drawScrew(ctx, cx, cy) {
@@ -114,6 +120,36 @@ module.exports = {
     if (env.input.hit === 'btn_vol_down') { adjustVolume(env, s, -10); }
     if (env.input.hit === 'btn_vol_up') { adjustVolume(env, s, 10); }
     if (env.input.hit === 'clear_search') { s.query = ''; }
+
+    // --- Heartbeat: detect silent drops and auto-reconnect ---
+    // MediaPlayer never tells us when a network stream dies (the common
+    // cause: connectivity switches WiFi<->cellular). Poll isPlaying() while
+    // we think we're playing; if it goes false, re-tune the same station a
+    // few times before giving up. Gated on !buffering so an in-flight
+    // (re)connect is never interrupted, and on a single in-flight poll.
+    if (s.playing && !s.buffering && s.current != null) {
+      env.timer(HEARTBEAT_MS);
+      if (!env.scratch('healthPending')) {
+        env.scratch('healthPending', true);
+        android.radioIsPlaying(env, s, function(alive) {
+          env.scratch('healthPending', false);
+          if (!s.playing || s.buffering) return; // state moved on
+          if (alive) { env.scratch('reconnects', 0); return; }
+          var n = env.scratch('reconnects') || 0;
+          if (n >= MAX_RECONNECT) {
+            android.radioStop(env, s);
+            s.error = 'stream dropped';
+            env.scratch('reconnects', 0);
+            return;
+          }
+          env.scratch('reconnects', n + 1);
+          reconnect(env, s);
+        });
+      }
+    } else if (!s.editing && !s.buffering) {
+      // Idle: stop the recurring timer so e-ink isn't refreshed for nothing.
+      env.cancelTimers();
+    }
 
     // ══ Faceplate chrome ══
     ctx.setLineWidth(RULE);
@@ -395,10 +431,25 @@ module.exports = {
 
 function playStation(env, s, url) {
   s.error = null;
+  env.scratch('reconnects', 0); // fresh user-initiated tune resets the budget
   android.radioPlay(env, s, url, function(err) {
     if (err) {
       // Strip java exception prefix for a readable one-liner
       s.error = err.replace(/^.*Exception:?\s*/, '').slice(0, 80) || 'stream failed';
+    }
+  });
+}
+
+// Re-tune the current station after a silent drop. Unlike playStation this
+// keeps the heartbeat alive on failure (the new network may not be up yet),
+// so the next tick retries until MAX_RECONNECT is hit.
+function reconnect(env, s) {
+  if (s.current == null || !s.stations[s.current]) return;
+  s.error = 'reconnecting';
+  android.radioPlay(env, s, s.stations[s.current].url, function(err) {
+    if (err) {
+      s.playing = true;    // radioPlay cleared these on failure; re-arm so
+      s.buffering = false; // the heartbeat polls + retries on the next tick
     }
   });
 }
