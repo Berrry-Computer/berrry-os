@@ -223,6 +223,8 @@ function isEmbedded(env) {
 // This is the one place Back chrome lives — don't hand-roll back buttons.
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
+  // The top-of-stack full screen owns the recents card identity.
+  setAppTask(env, title);
   var W = env.w;
   var y = PAD;
   _updateBackZone(env);
@@ -300,7 +302,10 @@ function drawHeader(ctx, env, title, opts) {
 function backPressed(env) {
   _updateBackZone(env);
   var bz = _backZone;
-  return env.input.key === 'Escape' || tapped(env, bz.x, bz.y, bz.w, bz.h);
+  // 'Back' is the hardware/system back key/gesture (AKEYCODE_BACK); 'Escape' is
+  // the keyboard key. Both pop, matching native back behavior.
+  return env.input.key === 'Escape' || env.input.key === 'Back' ||
+         tapped(env, bz.x, bz.y, bz.w, bz.h);
 }
 
 function handleBack(env) {
@@ -310,6 +315,48 @@ function handleBack(env) {
     return true;
   }
   return false;
+}
+
+// minimizeApp(env) — send the whole task to the background, like pressing Home
+// or back-ing out of a normal Android app. Use at the nav root (home launcher)
+// so system Back leaves Vibe instead of dead-ending. moveTaskToBack keeps the
+// process + state alive (unlike finish()), so resuming is instant. Runs on the
+// JS/UI thread via callSync, which is where activity methods must run.
+function minimizeApp(env) {
+  if (!env.jni) return false;
+  var a = env.jni.getActivity();
+  if (a == null || a < 0) return false;
+  try {
+    env.jni.callSync(a, 'moveTaskToBack', '(Z)Z', [true]);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// setAppTask(env, label) — set the Android recents/app-switcher card label to
+// the current screen ("Weather" instead of "Vibe OS") so internal navigation is
+// reflected at the system level. Cached cross-widget by label so it only fires
+// JNI when the label actually changes (not every frame). The TaskDescription
+// String ctor + Activity.setTaskDescription must run on the UI thread; the async
+// findClass->newObject->call chain hops back to it. iconRes/color are left to
+// the system default to stay version-robust across Android releases.
+function setAppTask(env, label) {
+  if (!env.jni || !label) return;
+  if (env.cacheShared('taskLabel') === label) return;
+  env.cacheShared('taskLabel', label);  // optimistic: avoid re-entrancy storms
+  var a = env.jni.getActivity();
+  if (a == null || a < 0) return;
+  env.jni.findClass('android/app/ActivityManager$TaskDescription', function(err, cls) {
+    if (err || cls == null || cls < 0) return;
+    env.jni.newObject(cls, '(Ljava/lang/String;)V', [label], function(e2, td) {
+      if (e2 || td == null || td < 0) return;
+      env.jni.call(a, 'setTaskDescription',
+        '(Landroid/app/ActivityManager$TaskDescription;)V', [td], function() {
+          env.jni.release(td);
+        });
+    });
+  });
 }
 
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {

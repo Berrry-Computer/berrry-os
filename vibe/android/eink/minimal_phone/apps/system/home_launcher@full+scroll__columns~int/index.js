@@ -91,6 +91,9 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
+    // The launcher is the nav root, so it owns the default recents-card label.
+    setAppTask(env, 'Vibe OS');
+
     var SECTION = 24;
     var STRIP_H = 48;          // bottom navigation strip
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
@@ -108,6 +111,14 @@ module.exports = {
         _pushRecent(s, rspec);
         env.navigate(rspec);
       }
+      return;
+    }
+
+    // System Back / Escape at the nav root: background the task like a normal
+    // Android app instead of dead-ending. moveTaskToBack keeps state + process
+    // alive so reopening resumes instantly.
+    if (env.input.key === 'Back' || env.input.key === 'Escape') {
+      minimizeApp(env);
       return;
     }
 
