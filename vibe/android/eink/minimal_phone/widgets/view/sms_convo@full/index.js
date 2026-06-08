@@ -5,6 +5,9 @@ var _conversation = null;
 var _loadingConvo = false;
 var _sending = false;
 var _pinBottom = false;   // jump scroll to newest on next render
+var _lastConvoPoll = 0;
+var _convoPolling = false;
+var CONVO_POLL_MS = 4000; // live refresh while a thread is open
 
 // Contact name resolution for the header (matched by trailing phone digits).
 var _contacts = null;
@@ -42,6 +45,28 @@ function formatTime(ts) {
   }
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate();
+}
+
+// Silent re-poll of the open thread so incoming texts appear without leaving.
+// Replaces _conversation only when the tail actually changed, so a quiet poll
+// doesn't churn the screen; re-pins to bottom when the user was already there.
+function pollMessages(env, threadId, atBottom) {
+  if (_convoPolling) return;
+  _convoPolling = true;
+  smsProvider.messages(env, threadId, { limit: 100 }).then(function(msgs) {
+    _convoPolling = false;
+    var n = msgs || [];
+    if (!_conversation) { _conversation = n; if (atBottom) _pinBottom = true; return; }
+    var a = _conversation;
+    var la = a.length ? a[a.length - 1] : null;
+    var ln = n.length ? n[n.length - 1] : null;
+    var changed = n.length !== a.length ||
+      (la && ln && (la.date !== ln.date || la.body !== ln.body));
+    if (changed) {
+      _conversation = n;
+      if (atBottom) _pinBottom = true;
+    }
+  })['catch'](function() { _convoPolling = false; });
 }
 
 var LINE_H = FONT.body + 4;
@@ -156,6 +181,15 @@ module.exports = {
     if (s.convoScroll > maxScroll) s.convoScroll = maxScroll;
     if (s.convoScroll < 0) s.convoScroll = 0;
 
+    // Live refresh: poll for incoming messages on an interval. Skip while a
+    // send is in flight so we don't clobber the optimistic bubble pre-persist.
+    var atBottom = s.convoScroll >= maxScroll - 2;
+    var pollNow = Date.now();
+    if (!_sending && pollNow - _lastConvoPoll >= CONVO_POLL_MS) {
+      _lastConvoPoll = pollNow;
+      pollMessages(env, s.threadId, atBottom);
+    }
+
     if (msgs.length === 0) {
       ctx.setFont(FONT.body);
       centerText(ctx, 'No messages yet', listTop + 40, W);
@@ -215,7 +249,7 @@ module.exports = {
 
     if (env.input.hit === 'send_btn' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
 
-    if (_sending) env.timer(300);
+    env.timer(_sending ? 300 : CONVO_POLL_MS);  // wake to re-poll (faster mid-send)
   },
 
   destroy(env) { env.cancelTimers(); }

@@ -5,6 +5,8 @@ var _threads = null;
 var _loading = false;
 var _loadError = null;
 var _dirty = false;
+var _lastListPoll = 0;
+var LIST_POLL_MS = 5000;  // live refresh while the list is open
 
 // Contact name resolution (loaded once, matched by trailing phone digits).
 var _contacts = null;
@@ -78,8 +80,18 @@ module.exports = {
     // received messages show up without a process restart.
     if (_dirty && !_loading) { _dirty = false; loadThreads(env); }
 
+    // Live refresh: silently re-poll threads on an interval so incoming
+    // messages bump the list without navigating away. loadThreads keeps the
+    // current list visible (the loading screen only shows when _threads null).
+    var nowMs = Date.now();
+    if (!_loading && nowMs - _lastListPoll >= LIST_POLL_MS) {
+      _lastListPoll = nowMs;
+      loadThreads(env);
+    }
+
     if (env.input.hit === 'new_btn' || env.input.key === 'n') {
       _dirty = true;
+      env.cancelTimers();  // stop polling while backgrounded
       env.navigate('view.sms.compose@full()');
       return;
     }
@@ -139,6 +151,7 @@ module.exports = {
           var t = _threads[i];
           var nm = resolveName(t.address) || t.address;
           _dirty = true;
+          env.cancelTimers();  // stop polling while backgrounded
           env.navigate('view.sms.convo@full()', { threadId: t.threadId, address: t.address, name: nm });
           break;
         }
@@ -147,6 +160,8 @@ module.exports = {
 
     var btnY = H - 52 - PAD;
     drawButton(ctx, env, 'New Message (N)', PAD, btnY, W - PAD * 2, 52, 'new_btn', { filled: true });
+
+    env.timer(LIST_POLL_MS);  // wake periodically to re-poll
   },
 
   destroy(env) { env.cancelTimers(); }
