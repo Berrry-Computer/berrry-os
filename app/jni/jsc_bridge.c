@@ -333,6 +333,7 @@ static void destroy_widget_slot(JSCBridge* bridge, int idx) {
     if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
     if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
     if (wd->scratch) JSValueUnprotect(bridge->ctx, wd->scratch);
+    if (wd->override_params) JSValueUnprotect(bridge->ctx, wd->override_params);
     memset(wd, 0, sizeof(WidgetData));
     /* alive is now 0 from memset */
 }
@@ -408,7 +409,12 @@ static int create_widget_instance(JSCBridge* bridge, const char* spec,
     wd->widget_obj = widget_obj;
     wd->alive = 1;
     wd->last_render_time = now_ms();
+    /* Protect override_params: like state/widget_obj, once this ref lives in a
+     * heap WidgetData field rather than a C-stack slot, the concurrent JSC
+     * HeapHelper can collect it, leaving a dangling ref that crashes the next
+     * render's env build (JSObjectGetProperty on a freed cell). */
     wd->override_params = params_val;
+    if (wd->override_params) JSValueProtect(bridge->ctx, wd->override_params);
 
     /* Load persisted state from disk. Protect into a C local before
      * publishing to wd->state — once the ref leaves a C-stack slot for a
@@ -1287,7 +1293,16 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         child->rect_w = cw;
         child->rect_h = ch;
         child->embedded = embedded_flag;
-        child->override_params = child_params;
+        /* Reassigned every render (opts is rebuilt each call, so child_params is
+         * normally a fresh ref). Protect the new ref before dropping the old so
+         * the concurrent HeapHelper never sees override_params unprotected.
+         * Skip when unchanged to keep the protect count balanced (the create
+         * path above already protected it). */
+        if (child->override_params != child_params) {
+            if (child_params) JSValueProtect(b->ctx, child_params);
+            if (child->override_params) JSValueUnprotect(b->ctx, child->override_params);
+            child->override_params = child_params;
+        }
         child->last_render_time = now_ms();
 
         /* Set clip to child rect */
@@ -3449,6 +3464,7 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
         if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
         if (wd->scratch) JSValueUnprotect(bridge->ctx, (JSValueRef)wd->scratch);
+        if (wd->override_params) JSValueUnprotect(bridge->ctx, wd->override_params);
         memset(wd, 0, sizeof(WidgetData));
     }
 
@@ -3586,6 +3602,9 @@ void jsc_destroy(JSCBridge* bridge) {
         }
         if (bridge->widgets[i].scratch) {
             JSValueUnprotect(bridge->ctx, (JSValueRef)bridge->widgets[i].scratch);
+        }
+        if (bridge->widgets[i].override_params) {
+            JSValueUnprotect(bridge->ctx, bridge->widgets[i].override_params);
         }
     }
 
