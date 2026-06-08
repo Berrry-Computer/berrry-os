@@ -7,11 +7,12 @@ function fetchForCity(env, idx) {
   var c = s.cities[idx];
   if (!c || _inflight[idx]) return;
   var now = Date.now();
-  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null) return;
+  if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly) return;
   _inflight[idx] = true;
   var url = 'https://api.open-meteo.com/v1/forecast'
     + '?latitude=' + c.lat + '&longitude=' + c.lon
     + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,apparent_temperature'
+    + '&hourly=temperature_2m,weather_code'
     + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
     + '&temperature_unit=celsius&wind_speed_unit=kmh'
     + '&timezone=auto&forecast_days=7';
@@ -41,6 +42,22 @@ function fetchForCity(env, idx) {
           ? Math.round(d.daily.precipitation_probability_max[i]) : null,
         code: d.daily.weather_code[i]
       });
+    }
+    // Next 12 hours starting from the current hour.
+    c.hourly = [];
+    if (d.hourly && d.hourly.time) {
+      var curPrefix = d.current.time.substring(0, 13); // "2026-06-07T15"
+      var startIdx = 0;
+      for (var hi = 0; hi < d.hourly.time.length; hi++) {
+        if (d.hourly.time[hi].substring(0, 13) >= curPrefix) { startIdx = hi; break; }
+      }
+      for (var k = startIdx; k < d.hourly.time.length && c.hourly.length < 12; k++) {
+        c.hourly.push({
+          h: parseInt(d.hourly.time[k].substring(11, 13), 10),
+          temp: Math.round(d.hourly.temperature_2m[k]),
+          code: d.hourly.weather_code[k]
+        });
+      }
     }
     c.lastFetch = Date.now();
     c.unit = 'C';
@@ -213,6 +230,12 @@ function weatherDesc(code) {
   if (code >= 80 && code <= 82) return 'Rain Showers'; if (code >= 85 && code <= 86) return 'Snow Showers';
   if (code === 95) return 'Thunderstorm'; if (code >= 96) return 'Thunderstorm + Hail';
   return 'Unknown';
+}
+
+function fmtHour(h) {
+  var ap = h < 12 ? 'a' : 'p';
+  var hr = h % 12; if (hr === 0) hr = 12;
+  return hr + ap;
 }
 
 
@@ -446,6 +469,65 @@ module.exports = {
     var sx = PAD + gapW;
     for (var si2 = 0; si2 < stats.length; si2++) { ctx.fillText(stats[si2], sx, y); sx += mws[si2] + gapW; }
     y += ctx.measureText('X').height + GAP;
+
+    // --- Hourly temperature graph (next 12h, line + dots) ---
+    var hrs = c.hourly || [];
+    if (hrs.length >= 2) {
+      ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
+      ctx.setFont(FONT.label); ctx.setColor('#000000');
+      ctx.fillText('NEXT 12 HOURS', PAD, y);
+      y += ctx.measureText('N').height + GAP;
+
+      var gx = PAD + 6, gw = W - PAD * 2 - 12;
+      var plotTop = y + 20, plotH = 60, baseY = plotTop + plotH;
+      var n = hrs.length, mn = 999, mx = -999;
+      for (var hi2 = 0; hi2 < n; hi2++) { if (hrs[hi2].temp < mn) mn = hrs[hi2].temp; if (hrs[hi2].temp > mx) mx = hrs[hi2].temp; }
+      var rng = (mx - mn) || 1;
+      var pts = [];
+      for (var hi3 = 0; hi3 < n; hi3++) {
+        var px = gx + Math.floor(gw * hi3 / (n - 1));
+        var py = baseY - Math.floor((hrs[hi3].temp - mn) / rng * plotH);
+        pts.push({ x: px, y: py, t: hrs[hi3].temp, h: hrs[hi3].h });
+      }
+
+      // Stippled baseline
+      for (var bx = gx; bx < gx + gw; bx += 4) ctx.fillRect(bx, baseY, 2, 2);
+      // Curve
+      ctx.setLineWidth(2);
+      for (var li = 0; li < n - 1; li++) ctx.drawLine(pts[li].x, pts[li].y, pts[li + 1].x, pts[li + 1].y);
+      ctx.setLineWidth(1);
+      // Dots
+      for (var di = 0; di < n; di++) ctx.fillCircle(pts[di].x, pts[di].y, 3);
+
+      // Temp labels on first/last/min/max points only
+      var minI = 0, maxI = 0;
+      for (var mi = 0; mi < n; mi++) { if (pts[mi].t < pts[minI].t) minI = mi; if (pts[mi].t > pts[maxI].t) maxI = mi; }
+      var lbls = {}; lbls[0] = 1; lbls[n - 1] = 1;
+      // Add min/max only if not crowding an endpoint (avoids overlapping labels).
+      if (minI > 1 && minI < n - 2) lbls[minI] = 1;
+      if (maxI > 1 && maxI < n - 2) lbls[maxI] = 1;
+      ctx.setFont(FONT.small);
+      for (var key in lbls) {
+        var pi = +key, p = pts[pi];
+        var ts = p.t + '\xB0', tm = ctx.measureText(ts);
+        var lx = p.x - Math.floor(tm.width / 2);
+        if (lx < gx) lx = gx; if (lx + tm.width > gx + gw) lx = gx + gw - tm.width;
+        var ly = p.y - tm.height - 3;
+        if (ly < plotTop - tm.height - 2) ly = p.y + 5;
+        ctx.fillText(ts, lx, ly);
+      }
+
+      // Hour ticks every 3h
+      ctx.setFont(FONT.small);
+      for (var ti = 0; ti < n; ti += 3) {
+        var tp = pts[ti], lbl = ti === 0 ? 'Now' : fmtHour(tp.h);
+        var lm = ctx.measureText(lbl);
+        var tx = tp.x - Math.floor(lm.width / 2);
+        if (tx < gx) tx = gx; if (tx + lm.width > gx + gw) tx = gx + gw - lm.width;
+        ctx.fillText(lbl, tx, baseY + 5);
+      }
+      y = baseY + 5 + ctx.measureText('N').height + GAP;
+    }
 
     // Forecast header
     ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
