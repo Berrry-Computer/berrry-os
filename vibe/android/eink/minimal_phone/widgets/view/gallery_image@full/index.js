@@ -33,7 +33,8 @@ module.exports = {
 
     // ---- input (resolved against last frame's hitZones) ----
     if (confirm) {
-      if (env.input.hit === 'cancel') { env.scratch('confirm', false); confirm = false; }
+      // Back or Cancel both dismiss the confirm.
+      if (backPressed(env) || env.input.hit === 'cancel') { env.scratch('confirm', false); confirm = false; }
       else if (env.input.hit === 'confirmdel') {
         var victim = roll[s.index];
         if (victim) env.fs.unlink(victim.path);
@@ -65,34 +66,29 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Back (top-left)
-    ctx.setFont(FONT.back);
-    var bp = pressing(env, 0, 0, 120, 48);
-    if (bp) { ctx.fillRect(0, 0, 120, 48); ctx.setColor('#FFFFFF'); }
-    drawIcon(ctx, 'back', PAD, PAD - 2, 16, 20);
-    ctx.fillText('Back', PAD + 18, PAD);
-    if (bp) ctx.setColor('#000000');
+    // Unified navbar: Back + "i / n" title + Delete action (hidden while the
+    // confirm overlay is up so nothing is tappable behind it).
+    var imgY = drawHeader(ctx, env, (s.index + 1) + ' / ' + roll.length,
+                          confirm ? null : { action: { label: 'Delete', id: 'del' } });
 
-    var imgY = 56, botH = 70;
+    var botH = 70;
     var imgH = H - imgY - botH;
 
     // Photo
     env.image(cur.path, 0, imgY, W, imgH);
 
-    // Bottom strip: < Prev | i/n | Next >, then name + dimensions.
+    // Bottom strip: < Prev | name | Next >, then dimensions.
     var stripY = H - botH;
     ctx.setColor('#000000');
     ctx.fillRect(0, stripY, W, RULE);
     var line1 = stripY + 10, line2 = line1 + FONT.body + 6;
     ctx.setFont(FONT.body);
     if (s.index > 0) ctx.fillText('< Prev', PAD, line1);
-    centerText(ctx, (s.index + 1) + ' / ' + roll.length, line1, W);
+    centerText(ctx, truncateText(ctx, cur.name || '', W * 0.5), line1, W);
     if (s.index < roll.length - 1) rightText2(ctx, 'Next >', W - PAD, line1);
 
-    ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, cur.name || '', W * 0.55), PAD, line2);
     var info = env.imageInfo(cur.path);
-    if (info) rightText2(ctx, info.width + ' x ' + info.height, W - PAD, line2);
+    if (info) { ctx.setFont(FONT.small); centerText(ctx, info.width + ' x ' + info.height, line2, W); }
 
     if (confirm) {
       // Dim the photo, then an opaque confirm card.
@@ -108,10 +104,9 @@ module.exports = {
       drawButton(ctx, env, 'Cancel', cxb + 22, bby, bbw, bbh, 'cancel');
       drawButton(ctx, env, 'Delete', cxb + cw - 22 - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
     } else {
-      // Interactive zones (registered for next frame).
-      env.hitZone(0, 0, 120, 48, 'back_btn');
-      drawButton(ctx, env, 'Delete', W - PAD - 90, 6, 90, 40, 'del');
-      // Side tap-bands over the image double as prev/next.
+      // Side tap-bands over the image double as prev/next (Back + Delete are
+      // registered by drawHeader). Start below the header so they don't steal
+      // Back taps.
       var bandW = Math.floor(W * 0.30);
       if (s.index > 0) env.hitZone(0, imgY, bandW, imgH + botH, 'nav_prev');
       if (s.index < roll.length - 1) env.hitZone(W - bandW, imgY, bandW, imgH + botH, 'nav_next');
