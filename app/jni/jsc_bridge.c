@@ -187,6 +187,11 @@ static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* m
 /* Global bridge pointer - only one bridge at a time */
 static JSCBridge* g_bridge = NULL;
 
+/* Testbed harness: when > 0, env.system.time (and a redefined JS Date.now)
+ * report this virtual epoch-ms instead of the wall clock, so scripted renders
+ * are deterministic. Set via env._tbTime(); 0 disables. */
+static int64_t g_tb_virtual_ms = 0;
+
 static JSCBridge* get_bridge(JSContextRef ctx) {
     (void)ctx;
     return g_bridge;
@@ -2558,6 +2563,140 @@ static JSValueRef js_env_cache_shared(JSContextRef ctx, JSObjectRef function, JS
     return cache_impl(ctx, b, "__shared__", argc, args);
 }
 
+/* ============================================================
+ * Testbed harness primitives. These are the only native pieces the JS
+ * testbed runner can't reach: the virtual clock, synthetic input injection,
+ * hit-zone clearing, and PNG capture. Everything else (parsing the request,
+ * seeding cacheShared/state, sequencing events, calling env.render of the
+ * target) lives in the hot-reloadable runner widget.
+ * ============================================================ */
+
+/* env._tbTime(ms) — pin the virtual clock (0 restores the wall clock). Also
+ * redefines JS Date.now so widgets that call it (not just env.system.time)
+ * see virtual time. The original is stashed once as Date.__realNow. */
+static JSValueRef js_env_tb_time(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    g_tb_virtual_ms = (argc >= 1) ? (int64_t)JSValueToNumber(ctx, args[0], NULL) : 0;
+    char js[256];
+    if (g_tb_virtual_ms > 0) {
+        snprintf(js, sizeof(js),
+            "if(!Date.__realNow)Date.__realNow=Date.now;Date.now=function(){return %lld;};",
+            (long long)g_tb_virtual_ms);
+    } else {
+        snprintf(js, sizeof(js), "if(Date.__realNow)Date.now=Date.__realNow;");
+    }
+    JSStringRef s = JSStringCreateWithUTF8CString(js);
+    JSEvaluateScript(ctx, s, NULL, NULL, 0, NULL);
+    JSStringRelease(s);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* Stable storage for an injected key name / hit id (env.input.hit normally
+ * points into a live hit zone; injected ones need somewhere to live). */
+static char g_tb_key[64];
+static char g_tb_hit[64];
+
+/* env._tbInput({tap:"id"} | {tapAt:[x,y]} | {key:"Name", text:"t"} | {swipe:"left"})
+ * Sets the synthetic input the next env.render(target) will expose as env.input.
+ * Resolves taps against the hit zones registered by the previous render. */
+static JSValueRef js_env_tb_input(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeUndefined(ctx);
+    input_reset_event(b->input);
+    if (argc < 1 || !JSValueIsObject(ctx, args[0])) return JSValueMakeUndefined(ctx);
+    JSObjectRef o = JSValueToObject(ctx, args[0], NULL);
+
+    JSValueRef tap = get_prop(ctx, o, "tap");
+    if (tap && JSValueIsString(ctx, tap)) {
+        char* id = jsvalue_to_cstring(ctx, tap);
+        /* Find the matching zone so touch.x/y land on it (for pressed/center). */
+        for (int i = b->input_mgr->count - 1; i >= 0; i--) {
+            if (strcmp(b->input_mgr->zones[i].id, id) == 0) {
+                b->input->touch.x = b->input_mgr->zones[i].x + b->input_mgr->zones[i].w / 2;
+                b->input->touch.y = b->input_mgr->zones[i].y + b->input_mgr->zones[i].h / 2;
+                break;
+            }
+        }
+        strncpy(g_tb_hit, id, sizeof(g_tb_hit) - 1); g_tb_hit[sizeof(g_tb_hit) - 1] = '\0';
+        b->input->hit = g_tb_hit;
+        strncpy(b->input->pressed_id, id, sizeof(b->input->pressed_id) - 1);
+        b->input->pressed_id[sizeof(b->input->pressed_id) - 1] = '\0';
+        b->input->pressed = b->input->pressed_id;
+        b->input->touch.active = 1; b->input->touch.type = "tap";
+        free(id);
+    }
+
+    JSValueRef tapAt = get_prop(ctx, o, "tapAt");
+    if (tapAt && JSValueIsObject(ctx, tapAt)) {
+        JSObjectRef arr = JSValueToObject(ctx, tapAt, NULL);
+        int x = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 0, NULL), NULL);
+        int y = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 1, NULL), NULL);
+        b->input->touch.x = x; b->input->touch.y = y;
+        b->input->touch.active = 1; b->input->touch.type = "tap";
+        const char* hit = input_test_hit(b->input_mgr, x, y);
+        if (hit) {
+            strncpy(g_tb_hit, hit, sizeof(g_tb_hit) - 1); g_tb_hit[sizeof(g_tb_hit) - 1] = '\0';
+            b->input->hit = g_tb_hit;
+            strncpy(b->input->pressed_id, hit, sizeof(b->input->pressed_id) - 1);
+            b->input->pressed_id[sizeof(b->input->pressed_id) - 1] = '\0';
+            b->input->pressed = b->input->pressed_id;
+        }
+    }
+
+    JSValueRef key = get_prop(ctx, o, "key");
+    if (key && JSValueIsString(ctx, key)) {
+        char* k = jsvalue_to_cstring(ctx, key);
+        strncpy(g_tb_key, k, sizeof(g_tb_key) - 1); g_tb_key[sizeof(g_tb_key) - 1] = '\0';
+        b->input->key = g_tb_key;
+        free(k);
+    }
+    JSValueRef text = get_prop(ctx, o, "text");
+    if (text && JSValueIsString(ctx, text)) {
+        char* tx = jsvalue_to_cstring(ctx, text);
+        strncpy(b->input->text, tx, sizeof(b->input->text) - 1);
+        b->input->text[sizeof(b->input->text) - 1] = '\0';
+        b->input->text_len = (int)strlen(b->input->text);
+        free(tx);
+    }
+
+    JSValueRef swipe = get_prop(ctx, o, "swipe");
+    if (swipe && JSValueIsString(ctx, swipe)) {
+        char* d = jsvalue_to_cstring(ctx, swipe);
+        b->input->swipe.active = 1;
+        if (!strcmp(d, "left")) b->input->swipe.dir = "left";
+        else if (!strcmp(d, "right")) b->input->swipe.dir = "right";
+        else if (!strcmp(d, "up")) b->input->swipe.dir = "up";
+        else if (!strcmp(d, "down")) b->input->swipe.dir = "down";
+        free(d);
+    }
+    return JSValueMakeUndefined(ctx);
+}
+
+/* env._tbClearZones() — drop hit zones so the next render starts clean (nested
+ * env.render calls otherwise accumulate zones in the shared InputManager). */
+static JSValueRef js_env_tb_clear_zones(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (b) input_clear_hit_zones(b->input_mgr);
+    return JSValueMakeUndefined(ctx);
+}
+
+/* env._tbSavePng(path) — capture the current framebuffer to a PNG. */
+static JSValueRef js_env_tb_save_png(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeBoolean(ctx, 0);
+    char* path = jsvalue_to_cstring(ctx, args[0]);
+    int ok = (fb_save_png(b->fb, path) == 0);
+    free(path);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
 /* ---- env.scratch([key], [value]) — per-widget transient state ---- */
 static JSValueRef js_env_scratch(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -2687,9 +2826,10 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
 
     /* system */
     JSObjectRef sys = JSObjectMake(ctx, NULL, NULL);
-    /* Create a JS Date object for env.system.time */
-    time_t t = time(NULL);
-    double epoch_ms = (double)t * 1000.0;
+    /* Create a JS Date object for env.system.time. The testbed harness can
+     * pin this to a virtual clock for deterministic scripted renders. */
+    double epoch_ms = g_tb_virtual_ms > 0 ? (double)g_tb_virtual_ms
+                                          : (double)time(NULL) * 1000.0;
     JSValueRef date_args[1] = { JSValueMakeNumber(ctx, epoch_ms) };
     JSObjectRef date_ctor = (JSObjectRef)get_prop(ctx, JSContextGetGlobalObject(ctx), "Date");
     JSObjectRef date_obj = JSObjectCallAsConstructor(ctx, date_ctor, 1, date_args, NULL);
@@ -2736,6 +2876,12 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "cache", js_env_cache);
     register_func(ctx, env, "cacheShared", js_env_cache_shared);
     register_func(ctx, env, "http", js_env_http);
+
+    /* testbed harness primitives (see js_env_tb_* above) */
+    register_func(ctx, env, "_tbTime", js_env_tb_time);
+    register_func(ctx, env, "_tbInput", js_env_tb_input);
+    register_func(ctx, env, "_tbClearZones", js_env_tb_clear_zones);
+    register_func(ctx, env, "_tbSavePng", js_env_tb_save_png);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
