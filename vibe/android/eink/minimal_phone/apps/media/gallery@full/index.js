@@ -157,19 +157,18 @@ module.exports = {
       return;
     }
 
-    // ---- count line ----
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText(_images.length + (_images.length === 1 ? ' photo' : ' photos'), PAD, y);
-    y += FONT.small + GAP;
-
     // ---- grid geometry ----
-    var cols = 3, margin = 4;
+    // No count line — the vertical space goes to the grid. Cap cell height so
+    // at least MIN_ROWS date-captioned rows (header + thumbnails) always fit a
+    // page, even in the worst case of one date per row. Cells stay square until
+    // that cap bites, then become slightly letterboxed.
+    var cols = 3, margin = 4, MIN_ROWS = 3;
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
-    var cellH = cellW;
     var gridY = y;
     var gridH = H - gridY - GAP - 48;          // reserve bottom pager strip
     var headerH = FONT.body + 12;
+    var maxCellH = Math.floor(gridH / MIN_ROWS) - headerH - margin;
+    var cellH = Math.min(cellW, maxCellH);
     var rowH = cellH + margin;
 
     var pages = buildPages({ cols: cols, gridH: gridH, headerH: headerH, rowH: rowH, now: Date.now() });
