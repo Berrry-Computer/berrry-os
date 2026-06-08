@@ -43,6 +43,25 @@ module.exports = {
     if (env.state.draft == null) env.state.draft = '';
     if (env.state.sel == null) env.state.sel = {};
 
+    // Auto-height: when the inline host renders with _rows=auto it sets this
+    // shared flag and renders us once to learn our natural height. Publish the
+    // pixel height and return before drawing/handling input. Keep this in sync
+    // with the layout below (question band + choice grid + field).
+    var measuring = env.cacheShared('_inlineMeasuring');
+    if (measuring) {
+      ctx.setFont(FONT.body);
+      var mlines = wrapText(ctx, p.q || 'Choose:', env.w - GAP * 2);
+      var mh = GAP + mlines.length * (FONT.body + 6) + GAP;     // question band
+      if (opts.length) {
+        var mRows = Math.ceil(opts.length / 2);
+        mh += mRows * 56 + GAP * (mRows - 1) + GAP;             // choice grid (~56px/btn)
+      }
+      if (showField || multi) mh += 52 + GAP;                  // text field + Send
+      mh += GAP;                                               // bottom breathing room
+      env.cacheShared(measuring, mh);
+      return;
+    }
+
     // Inline (in-terminal) instances own the keyboard only when the terminal has
     // handed us focus (user tapped this widget); otherwise typed keys belong to
     // the PTY. Full-screen instances (no _replyTab) always take keys. Taps on
