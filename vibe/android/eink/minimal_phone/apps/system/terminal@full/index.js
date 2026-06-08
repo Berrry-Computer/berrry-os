@@ -156,6 +156,16 @@ var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
 
+// Glyphs Claude Code's TUI uses that are absent from the C font fallback chain
+// (NotoSansSymbols subsets) and render as .notdef boxes. Map each to a visually
+// near-identical codepoint that the chain *does* cover. PTY-only; drop these
+// when font.c gains a fallback font that covers Miscellaneous Technical.
+var GLYPH_SUB = {
+    '⏺': '●', // tool-call bullet      -> black circle
+    '⎿': '└', // tool-result branch    -> box up-right
+    '✻': '✶', // spinner sparkle frame -> six-point star
+};
+
 // Session hand-off: claude widget writes either "<id>" (resume) or "NEW:<id>"
 // (start fresh with a minted id), optionally followed by "\n<prompt>" — an
 // initial message that gets shell-quoted onto the claude command line.
@@ -209,6 +219,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
 
         for (var c = 0; c < line.length && c < cols; c++) {
             var ch = line[c];
+            if (GLYPH_SUB[ch]) ch = GLYPH_SUB[ch];
             var isInverse = rowAttrs && (rowAttrs[c] & ATTR_INVERSE);
             var isCursor = isCursorRow && c === screen.cursorCol;
             if (ch === ' ' && !isInverse && !isCursor) continue;
