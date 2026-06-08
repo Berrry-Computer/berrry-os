@@ -64,19 +64,6 @@ public class VibeNativeActivity extends NativeActivity {
         Log.i(TAG, "VibeNativeActivity ready, IME view attached");
     }
 
-    /**
-     * singleTask means tapping a per-app launcher alias while we're already
-     * running re-uses this instance and delivers the new intent here instead of
-     * a fresh onCreate. Persist it via setIntent so the native layer's
-     * getIntent() (read on APP_CMD_RESUME) sees the tapped alias and can
-     * deep-link into that app. See read_intent_spec() in main.c.
-     */
-    @Override
-    protected void onNewIntent(android.content.Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-    }
-
     /** Called from native via JNI on the main thread. */
     public void showSoftInput() {
         runOnUiThread(new Runnable() {
