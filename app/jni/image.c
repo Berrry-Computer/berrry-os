@@ -16,11 +16,18 @@
 
 #define IMAGE_CACHE_SIZE 16
 #define MAX_IMAGE_PIXELS (4096 * 4096)
+/* Cap cached bitmaps to this longest-side size. The screen is 600x800, so
+ * storing multi-thousand-pixel decodes is pure waste — a 4000px photo would
+ * pin 64MB in one cache slot. Downscaling on load bounds each slot to
+ * ~CAP*CAP*4 (≈6.5MB at 1280) and keeps a full gallery's worth in memory.
+ * image_info still reports the ORIGINAL dimensions (stored as ow/oh). */
+#define IMAGE_CACHE_CAP 1280
 
 typedef struct {
     char path[512];
-    uint32_t* pixels;  /* ABGR format matching framebuffer */
-    int w, h;
+    uint32_t* pixels;  /* ABGR format matching framebuffer (possibly downscaled) */
+    int w, h;          /* dimensions of the cached (possibly downscaled) bitmap */
+    int ow, oh;        /* original decoded dimensions, for image_info */
     int lru;           /* higher = more recently used */
 } CachedImage;
 
@@ -104,9 +111,34 @@ static CachedImage* load_image(const char* path) {
     if (!rgba) { LOGE("Decode failed: %s", path); return NULL; }
     if ((long)w * h > MAX_IMAGE_PIXELS) { stbi_image_free(rgba); return NULL; }
 
+    int ow = w, oh = h;       /* remember original size for image_info */
+
+    /* Downscale (nearest) to the cache cap so big photos don't pin huge
+     * buffers. Aspect is preserved, so callers' fit/cover math is unaffected. */
+    int rgba_is_malloc = 0;
+    if (w > IMAGE_CACHE_CAP || h > IMAGE_CACHE_CAP) {
+        float s = (w >= h) ? (float)IMAGE_CACHE_CAP / w : (float)IMAGE_CACHE_CAP / h;
+        int nw = (int)(w * s); if (nw < 1) nw = 1;
+        int nh = (int)(h * s); if (nh < 1) nh = 1;
+        unsigned char* small = (unsigned char*)malloc((size_t)nw * nh * 4);
+        if (small) {
+            for (int y = 0; y < nh; y++) {
+                int sy = (int)(y / s); if (sy >= h) sy = h - 1;
+                for (int x = 0; x < nw; x++) {
+                    int sx = (int)(x / s); if (sx >= w) sx = w - 1;
+                    memcpy(small + ((size_t)y * nw + x) * 4,
+                           rgba + ((size_t)sy * w + sx) * 4, 4);
+                }
+            }
+            stbi_image_free(rgba);
+            rgba = small; rgba_is_malloc = 1;
+            w = nw; h = nh;
+        }
+    }
+
     /* Convert RGBA to ABGR (framebuffer format) */
-    uint32_t* pixels = (uint32_t*)malloc(w * h * 4);
-    if (!pixels) { stbi_image_free(rgba); return NULL; }
+    uint32_t* pixels = (uint32_t*)malloc((size_t)w * h * 4);
+    if (!pixels) { if (rgba_is_malloc) free(rgba); else stbi_image_free(rgba); return NULL; }
     for (int i = 0; i < w * h; i++) {
         unsigned char r = rgba[i * 4 + 0];
         unsigned char g = rgba[i * 4 + 1];
@@ -114,7 +146,7 @@ static CachedImage* load_image(const char* path) {
         unsigned char a = rgba[i * 4 + 3];
         pixels[i] = ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
     }
-    stbi_image_free(rgba);
+    if (rgba_is_malloc) free(rgba); else stbi_image_free(rgba);
 
     CachedImage* slot = find_slot();
     strncpy(slot->path, path, sizeof(slot->path) - 1);
@@ -122,17 +154,20 @@ static CachedImage* load_image(const char* path) {
     slot->pixels = pixels;
     slot->w = w;
     slot->h = h;
+    slot->ow = ow;
+    slot->oh = oh;
     slot->lru = ++lru_counter;
 
-    LOGI("Loaded %s (%dx%d)", path, w, h);
+    LOGI("Loaded %s (%dx%d, orig %dx%d)", path, w, h, ow, oh);
     return slot;
 }
 
 int image_info(const char* path, int* out_w, int* out_h) {
     CachedImage* img = load_image(path);
     if (!img) return 0;
-    *out_w = img->w;
-    *out_h = img->h;
+    /* Report the original (pre-downscale) dimensions. */
+    *out_w = img->ow;
+    *out_h = img->oh;
     return 1;
 }
 
