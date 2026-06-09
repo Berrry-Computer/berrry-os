@@ -77,6 +77,28 @@ function del(env, uri, selection, selArgs) {
   });
 }
 
+// observe(env, uri, onChange) -> handle (number) or -1
+//   Live ContentObserver. onChange(uriString|null) fires whenever the provider
+//   notifies a change under `uri`; the native pump sets needs_render, so the UI
+//   refreshes with no polling. Returns -1 if the native bridge lacks observe
+//   support (older .so / DEX without JsContentObserver) — callers should fall
+//   back to polling on -1. Pass the handle to unobserve() on widget destroy,
+//   else the observer leaks.
+function observe(env, uri, onChange) {
+  var c = bridge(env);
+  if (!c || !c.observe) return -1;
+  return c.observe(uri, function (method, args) {
+    if (method === 'onChange') onChange(args && args[1]);
+  });
+}
+
+// unobserve(env, handle) — unregister an observer returned by observe().
+function unobserve(env, handle) {
+  var c = bridge(env);
+  if (!c || !c.unobserve || handle == null || handle < 0) return;
+  c.unobserve(handle);
+}
+
 function queryAsObjects(env, uri, columns, selection, selArgs, sortOrder) {
   return query(env, uri, columns, selection, selArgs, sortOrder)
     .then(function(rows) {
@@ -93,5 +115,7 @@ module.exports = {
   queryAsObjects: queryAsObjects,
   insert: insert,
   update: update,
-  delete: del
+  delete: del,
+  observe: observe,
+  unobserve: unobserve
 };

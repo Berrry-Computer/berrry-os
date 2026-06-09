@@ -106,6 +106,8 @@ static const struct { const char* iface; const char* shim; } g_shims[] = {
      "com/vibe/os/JsCameraCaptureCallback"},
     {"android/bluetooth/BluetoothGattCallback",
      "com/vibe/os/JsBluetoothGattCallback"},
+    {"android/database/ContentObserver",
+     "com/vibe/os/JsContentObserver"},
 };
 static const int g_shim_count = (int)(sizeof(g_shims) / sizeof(g_shims[0]));
 
@@ -2050,40 +2052,26 @@ static JSValueRef js_jni_getArrayElement(JSContextRef ctx, JSObjectRef function,
  * keep, otherwise the handle table fills up under a frame-rate listener.
  * Primitives are unboxed; Strings are auto-marshaled.
  */
-static JSValueRef js_jni_createProxy(JSContextRef ctx, JSObjectRef function,
-        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 2) return JSValueMakeNumber(ctx, -1);
-    char* iface = js_to_cstring(ctx, args[0]);
-    if (!iface) return JSValueMakeNumber(ctx, -1);
-    for (char* p = iface; *p; p++) if (*p == '.') *p = '/';
-
-    JSObjectRef fn = JSValueIsObject(ctx, args[1])
-        ? JSValueToObject(ctx, args[1], NULL) : NULL;
-    if (!fn || !JSObjectIsFunction(ctx, fn)) {
-        free(iface); return JSValueMakeNumber(ctx, -1);
-    }
-
+/* Build a Java proxy/shim for `iface` (slash form) backed by JS `fn`. Runs on
+ * the JS thread with an already-acquired `env`. On success returns a handle
+ * (>=0), protects `fn`, and stores it in g_proxy_cb so the proxy-queue drain
+ * can invoke it; the handle's proxy_id is set so handle_free releases the slot.
+ * Returns -1 on failure (fn left unprotected). Shared by createProxy and
+ * content.observe. */
+static int create_proxy_handle(JNIEnv* env, const char* iface,
+                               JSContextRef ctx, JSObjectRef fn) {
     int pid = -1;
     for (int i = 0; i < MAX_PROXIES; i++) {
         if (!g_proxy_cb[i]) { pid = i; break; }
     }
-    if (pid < 0) {
-        LOGE("createProxy: proxy table full");
-        free(iface); return JSValueMakeNumber(ctx, -1);
-    }
+    if (pid < 0) { LOGE("createProxy: proxy table full"); return -1; }
 
-    int att; JNIEnv* env = jni_bridge_get_env(&att);
-    if (!env) { free(iface); return JSValueMakeNumber(ctx, -1); }
-
-    int handle = -1;
     jclass handlerC = find_app_class(env, "com/vibe/os/JsProxyHandler");
     if (!handlerC) {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         LOGE("createProxy: JsProxyHandler class not found "
              "(stock NativeActivity build?)");
-        jni_bridge_release_env(att);
-        free(iface);
-        return JSValueMakeNumber(ctx, -1);
+        return -1;
     }
     jmethodID hctor = (*env)->GetMethodID(env, handlerC, "<init>", "(J)V");
     jobject handler = (*env)->NewObject(env, handlerC, hctor, (jlong)pid);
@@ -2125,6 +2113,7 @@ static JSValueRef js_jni_createProxy(JSContextRef ctx, JSObjectRef function,
     char* err = get_exception(env);
     if (err) { LOGE("createProxy: %s", err); free(err); }
 
+    int handle = -1;
     if (proxy) {
         jobject gref = (*env)->NewGlobalRef(env, proxy);
         handle = handle_alloc_global(gref, HANDLE_OBJECT);
@@ -2134,12 +2123,34 @@ static JSValueRef js_jni_createProxy(JSContextRef ctx, JSObjectRef function,
     }
     if (handler) (*env)->DeleteLocalRef(env, handler);
     (*env)->DeleteLocalRef(env, handlerC);
-    jni_bridge_release_env(att);
-    free(iface);
 
-    if (handle < 0) return JSValueMakeNumber(ctx, -1);
+    if (handle < 0) return -1;
     JSValueProtect(ctx, fn);
     g_proxy_cb[pid] = fn;
+    return handle;
+}
+
+static JSValueRef js_jni_createProxy(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 2) return JSValueMakeNumber(ctx, -1);
+    char* iface = js_to_cstring(ctx, args[0]);
+    if (!iface) return JSValueMakeNumber(ctx, -1);
+    for (char* p = iface; *p; p++) if (*p == '.') *p = '/';
+
+    JSObjectRef fn = JSValueIsObject(ctx, args[1])
+        ? JSValueToObject(ctx, args[1], NULL) : NULL;
+    if (!fn || !JSObjectIsFunction(ctx, fn)) {
+        free(iface); return JSValueMakeNumber(ctx, -1);
+    }
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) { free(iface); return JSValueMakeNumber(ctx, -1); }
+
+    int handle = create_proxy_handle(env, iface, ctx, fn);
+
+    jni_bridge_release_env(att);
+    free(iface);
     return JSValueMakeNumber(ctx, handle);
 }
 
@@ -3511,6 +3522,129 @@ static JSValueRef js_jni_content_delete(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeUndefined(ctx);
 }
 
+/* ---- env.jni.content.observe / unobserve — live ContentObserver ----
+ *
+ * observe(uri, cb) -> handle (number, -1 on failure)
+ *   Registers a ContentObserver on `uri` (notifyForDescendants=true). On any
+ *   change the provider notifies, cb(method, [selfChange, uriString]) fires on
+ *   the JS thread during jni_bridge_pump — which sets needs_render, so the UI
+ *   refreshes with no polling. Keep the returned handle and pass it to
+ *   unobserve() when the widget is destroyed, else the observer (and its global
+ *   ref) leak. Synchronous: registerContentObserver does no I/O.
+ *
+ * unobserve(handle)
+ *   Unregisters the observer and frees the handle + proxy slot.
+ *
+ * Requires the JsContentObserver shim in the DEX (g_shims) — older builds
+ * return -1 from observe(), so JS callers should fall back to polling.
+ */
+
+/* getContentResolver() on the main thread. Caller owns the returned local ref. */
+static jobject get_content_resolver(JNIEnv* env) {
+    jclass actCls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getCR = (*env)->GetMethodID(env, actCls,
+        "getContentResolver", "()Landroid/content/ContentResolver;");
+    (*env)->DeleteLocalRef(env, actCls);
+    if (!getCR) { if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                  return NULL; }
+    jobject resolver = (*env)->CallObjectMethod(env, g_activity, getCR);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return NULL; }
+    return resolver;
+}
+
+static JSValueRef js_jni_content_observe(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 2 || !JSValueIsString(ctx, args[0]))
+        return JSValueMakeNumber(ctx, -1);
+    JSObjectRef fn = JSValueIsObject(ctx, args[1])
+        ? JSValueToObject(ctx, args[1], NULL) : NULL;
+    if (!fn || !JSObjectIsFunction(ctx, fn)) return JSValueMakeNumber(ctx, -1);
+    char* uri = js_to_cstring(ctx, args[0]);
+    if (!uri) return JSValueMakeNumber(ctx, -1);
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) { free(uri); return JSValueMakeNumber(ctx, -1); }
+
+    int handle = create_proxy_handle(env, "android/database/ContentObserver",
+                                     ctx, fn);
+    if (handle < 0) {
+        jni_bridge_release_env(att); free(uri);
+        return JSValueMakeNumber(ctx, -1);
+    }
+    jobject observer = handle_get(handle);
+
+    int ok = 0;
+    jobject resolver = get_content_resolver(env);
+    if (resolver) {
+        jobject uriObj = NULL;
+        jclass uriCls = find_app_class(env, "android/net/Uri");
+        if (uriCls) {
+            jmethodID parse = (*env)->GetStaticMethodID(env, uriCls, "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;");
+            if (parse) {
+                jstring js = (*env)->NewStringUTF(env, uri);
+                uriObj = (*env)->CallStaticObjectMethod(env, uriCls, parse, js);
+                (*env)->DeleteLocalRef(env, js);
+            }
+            (*env)->DeleteLocalRef(env, uriCls);
+        }
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        if (uriObj) {
+            jclass resCls = (*env)->GetObjectClass(env, resolver);
+            jmethodID reg = (*env)->GetMethodID(env, resCls,
+                "registerContentObserver",
+                "(Landroid/net/Uri;ZLandroid/database/ContentObserver;)V");
+            if (reg) {
+                (*env)->CallVoidMethod(env, resolver, reg, uriObj,
+                                       (jboolean)JNI_TRUE, observer);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+                else ok = 1;
+            }
+            (*env)->DeleteLocalRef(env, resCls);
+            (*env)->DeleteLocalRef(env, uriObj);
+        }
+        (*env)->DeleteLocalRef(env, resolver);
+    }
+
+    if (!ok) { handle_free(env, handle); handle = -1; }
+    jni_bridge_release_env(att);
+    free(uri);
+    return JSValueMakeNumber(ctx, handle);
+}
+
+static JSValueRef js_jni_content_unobserve(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 1 || !JSValueIsNumber(ctx, args[0]))
+        return JSValueMakeUndefined(ctx);
+    int handle = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (handle < 0) return JSValueMakeUndefined(ctx);
+
+    int att; JNIEnv* env = jni_bridge_get_env(&att);
+    if (!env) return JSValueMakeUndefined(ctx);
+
+    jobject observer = handle_get(handle);
+    if (observer) {
+        jobject resolver = get_content_resolver(env);
+        if (resolver) {
+            jclass resCls = (*env)->GetObjectClass(env, resolver);
+            jmethodID unreg = (*env)->GetMethodID(env, resCls,
+                "unregisterContentObserver",
+                "(Landroid/database/ContentObserver;)V");
+            if (unreg) {
+                (*env)->CallVoidMethod(env, resolver, unreg, observer);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, resCls);
+            (*env)->DeleteLocalRef(env, resolver);
+        }
+        handle_free(env, handle);
+    }
+    jni_bridge_release_env(att);
+    return JSValueMakeUndefined(ctx);
+}
+
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     g_ctx = ctx;
 
@@ -3542,6 +3676,8 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, content, "insert", js_jni_content_insert);
     reg_func(ctx, content, "update", js_jni_content_update);
     reg_func(ctx, content, "delete", js_jni_content_delete);
+    reg_func(ctx, content, "observe", js_jni_content_observe);
+    reg_func(ctx, content, "unobserve", js_jni_content_unobserve);
     set_prop(ctx, jni, "content", content);
 
     set_prop(ctx, jni, "HANDLE_MAX", JSValueMakeNumber(ctx, JNI_BRIDGE_MAX_HANDLES));
