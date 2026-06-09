@@ -491,9 +491,9 @@ module.exports = {
             } else if (env.input.swipe.dir === 'right' && tab > 0) {
                 s.activeTab = tab - 1;
             } else if (env.input.swipe.dir === 'down') {
-                env.termScroll(5, tab);
+                env.termScroll(12, tab);
             } else if (env.input.swipe.dir === 'up') {
-                env.termScroll(-5, tab);
+                env.termScroll(-12, tab);
             }
         }
 
