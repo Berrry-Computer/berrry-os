@@ -97,8 +97,23 @@ function send(env, to, body) {
   });
 }
 
+// observe(env, onChange) -> handle (number, -1 if unsupported)
+//   Fires onChange whenever the SMS store changes (incoming/sent/deleted), so
+//   the inbox and open threads update live with no polling. Pass the handle to
+//   unobserve() on widget destroy. Returns -1 on builds without native
+//   ContentObserver support — callers should poll as a fallback.
+function observe(env, onChange) {
+  return content.observe(env, 'content://sms', onChange);
+}
+
+function unobserve(env, handle) {
+  content.unobserve(env, handle);
+}
+
 module.exports = {
   threads: threads,
   messages: messages,
-  send: send
+  send: send,
+  observe: observe,
+  unobserve: unobserve
 };

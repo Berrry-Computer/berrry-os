@@ -6,7 +6,40 @@ var _loading = false;
 var _loadError = null;
 var _dirty = false;
 var _lastListPoll = 0;
-var LIST_POLL_MS = 5000;  // live refresh while the list is open
+var LIST_POLL_MS = 5000;     // poll fallback when no live observer
+var IDLE_TIMER_MS = 20000;   // safety wake when the observer is driving
+
+// Live ContentObserver state (see widgets/view/sms_convo for the same pattern).
+var _obsHandle = -1;
+var _obsActive = false;
+var _useObserver = false;
+
+function ensureObserver(env) {
+  if (_obsActive) return;
+  _obsActive = true;
+  var stale = env.cache('smsListObs');
+  if (stale != null && stale >= 0) {
+    smsProvider.unobserve(env, stale);
+    env.cache('smsListObs', null);
+  }
+  var h = smsProvider.observe(env, function () {
+    if (!_loading) loadThreads(env);
+  });
+  _obsHandle = h;
+  if (h >= 0) { _useObserver = true; env.cache('smsListObs', h); }
+}
+
+function dropObserver(env) {
+  if (_obsHandle >= 0) smsProvider.unobserve(env, _obsHandle);
+  else {
+    var c = env.cache('smsListObs');
+    if (c != null && c >= 0) smsProvider.unobserve(env, c);
+  }
+  env.cache('smsListObs', null);
+  _obsHandle = -1;
+  _obsActive = false;
+  _useObserver = false;
+}
 
 // Contact name resolution (loaded once, matched by trailing phone digits).
 var _contacts = null;
@@ -80,13 +113,16 @@ module.exports = {
     // received messages show up without a process restart.
     if (_dirty && !_loading) { _dirty = false; loadThreads(env); }
 
-    // Live refresh: silently re-poll threads on an interval so incoming
-    // messages bump the list without navigating away. loadThreads keeps the
-    // current list visible (the loading screen only shows when _threads null).
-    var nowMs = Date.now();
-    if (!_loading && nowMs - _lastListPoll >= LIST_POLL_MS) {
-      _lastListPoll = nowMs;
-      loadThreads(env);
+    // Live refresh. Prefer the SMS-store ContentObserver (no e-ink churn);
+    // loadThreads keeps the current list visible (the loading screen only
+    // shows when _threads is null). Fall back to interval polling on -1.
+    ensureObserver(env);
+    if (!_useObserver) {
+      var nowMs = Date.now();
+      if (!_loading && nowMs - _lastListPoll >= LIST_POLL_MS) {
+        _lastListPoll = nowMs;
+        loadThreads(env);
+      }
     }
 
     if (env.input.hit === 'new_btn' || env.input.key === 'n') {
@@ -161,8 +197,12 @@ module.exports = {
     var btnY = H - 52 - PAD;
     drawButton(ctx, env, 'New Message (N)', PAD, btnY, W - PAD * 2, 52, 'new_btn', { filled: true });
 
-    env.timer(LIST_POLL_MS);  // wake periodically to re-poll
+    // Observer wakes us on change; keep only a slow safety timer when it's live.
+    env.timer(_useObserver ? IDLE_TIMER_MS : LIST_POLL_MS);
   },
 
-  destroy(env) { env.cancelTimers(); }
+  destroy(env) {
+    dropObserver(env);
+    env.cancelTimers();
+  }
 };

@@ -7,7 +7,46 @@ var _sending = false;
 var _pinBottom = false;   // jump scroll to newest on next render
 var _lastConvoPoll = 0;
 var _convoPolling = false;
-var CONVO_POLL_MS = 4000; // live refresh while a thread is open
+var CONVO_POLL_MS = 4000;     // poll fallback when no live observer
+var IDLE_TIMER_MS = 15000;    // safety wake when the observer is driving
+
+// Live ContentObserver state. When the native bridge supports observe() we
+// drive refreshes off SMS-store change notifications (no e-ink polling churn);
+// otherwise we fall back to the interval poll above.
+var _obsHandle = -1;
+var _obsActive = false;       // re-runs after hot reload (module re-eval)
+var _useObserver = false;
+var _atBottom = true;         // last-known scroll position, read by the observer
+
+// Register the SMS-store observer once per load. Cleans any stale handle left
+// in cache by a previous load (hot reload drops module vars but keeps cache),
+// then subscribes. On -1 the build has no native observer -> stay on polling.
+function ensureObserver(env, threadId) {
+  if (_obsActive) return;
+  _obsActive = true;
+  var stale = env.cache('smsConvoObs');
+  if (stale != null && stale >= 0) {
+    smsProvider.unobserve(env, stale);
+    env.cache('smsConvoObs', null);
+  }
+  var h = smsProvider.observe(env, function () {
+    pollMessages(env, threadId, _atBottom);
+  });
+  _obsHandle = h;
+  if (h >= 0) { _useObserver = true; env.cache('smsConvoObs', h); }
+}
+
+function dropObserver(env) {
+  if (_obsHandle >= 0) smsProvider.unobserve(env, _obsHandle);
+  else {
+    var c = env.cache('smsConvoObs');
+    if (c != null && c >= 0) smsProvider.unobserve(env, c);
+  }
+  env.cache('smsConvoObs', null);
+  _obsHandle = -1;
+  _obsActive = false;
+  _useObserver = false;
+}
 
 // Contact name resolution for the header (matched by trailing phone digits).
 var _contacts = null;
@@ -181,13 +220,17 @@ module.exports = {
     if (s.convoScroll > maxScroll) s.convoScroll = maxScroll;
     if (s.convoScroll < 0) s.convoScroll = 0;
 
-    // Live refresh: poll for incoming messages on an interval. Skip while a
-    // send is in flight so we don't clobber the optimistic bubble pre-persist.
-    var atBottom = s.convoScroll >= maxScroll - 2;
-    var pollNow = Date.now();
-    if (!_sending && pollNow - _lastConvoPoll >= CONVO_POLL_MS) {
-      _lastConvoPoll = pollNow;
-      pollMessages(env, s.threadId, atBottom);
+    // Live refresh. Prefer the SMS-store ContentObserver (no e-ink churn);
+    // fall back to interval polling when the native bridge lacks observe().
+    // Skip while a send is in flight so we don't clobber the optimistic bubble.
+    _atBottom = s.convoScroll >= maxScroll - 2;
+    ensureObserver(env, s.threadId);
+    if (!_useObserver) {
+      var pollNow = Date.now();
+      if (!_sending && pollNow - _lastConvoPoll >= CONVO_POLL_MS) {
+        _lastConvoPoll = pollNow;
+        pollMessages(env, s.threadId, _atBottom);
+      }
     }
 
     if (msgs.length === 0) {
@@ -249,8 +292,13 @@ module.exports = {
 
     if (env.input.hit === 'send_btn' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
 
-    env.timer(_sending ? 300 : CONVO_POLL_MS);  // wake to re-poll (faster mid-send)
+    // Mid-send we poll fast for the sent row; otherwise the observer wakes us
+    // on change, so we only keep a slow safety timer (or the poll interval).
+    env.timer(_sending ? 300 : (_useObserver ? IDLE_TIMER_MS : CONVO_POLL_MS));
   },
 
-  destroy(env) { env.cancelTimers(); }
+  destroy(env) {
+    dropObserver(env);
+    env.cancelTimers();
+  }
 };
