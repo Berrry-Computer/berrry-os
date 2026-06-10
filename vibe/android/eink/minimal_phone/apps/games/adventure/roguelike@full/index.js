@@ -303,11 +303,17 @@ var _cellH = 0;
 var _mapOffX = 0;
 var _mapOffY = 0;
 
-function initCellSize(ctx) {
-  ctx.setFont(FONT.body);
-  var m = ctx.measureText('@');
-  _cellW = Math.ceil(m.width * 1.1);
-  _cellH = FONT.body + 4;
+// Size cells to fill the given map area (leaving GAP for the frame), and pick a
+// glyph font that fits a cell. Returns the fonts used for visible/remembered.
+function layoutMap(mapW, mapH, originY) {
+  _cellW = Math.floor((mapW - GAP * 2) / DCOLS);
+  _cellH = Math.floor((mapH - GAP * 2) / DROWS);
+  var visW = DCOLS * _cellW;
+  var visH = DROWS * _cellH;
+  _mapOffX = Math.max(0, Math.floor((mapW - visW) / 2));
+  _mapOffY = originY + Math.max(0, Math.floor((mapH - visH) / 2));
+  var fov = Math.min(_cellW, _cellH);                       // visible-tile glyph
+  return { visW: visW, visH: visH, fov: fov, dim: Math.max(FONT.small, Math.round(fov * 0.75)) };
 }
 
 function cellX(c) { return _mapOffX + c * _cellW; }
@@ -533,19 +539,22 @@ module.exports = {
     }
 
     // --- Map rendering ---
-    initCellSize(ctx);
-
     var statusH = 66;
     var msgH = 28;
     var headerH = drawHeader(ctx, env, 'Rogue  Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
     var mapAreaW = W;
 
-    // Map offset: center the visible area
-    var visW = DCOLS * _cellW;
-    var visH = DROWS * _cellH;
-    _mapOffX = Math.max(0, Math.floor((mapAreaW - visW) / 2));
-    _mapOffY = headerH + Math.max(0, Math.floor((mapAreaH - visH) / 2));
+    // Size cells to fill the area; mono font keeps the grid aligned.
+    var lay = layoutMap(mapAreaW, mapAreaH, headerH);
+    ctx.setFont(lay.fov, 'mono'); var fovAdv = ctx.measureText('@').width;
+    ctx.setFont(lay.dim, 'mono'); var dimAdv = ctx.measureText('@').width;
+
+    // Draw a glyph centered in its cell at the given font.
+    function glyph(c, r, ch, font, adv) {
+      ctx.setFont(font, 'mono');
+      ctx.fillText(ch, cellX(c) + (_cellW - adv) / 2, cellY(r) + (_cellH - font) / 2);
+    }
 
     // Tap anywhere on the map to step toward the tap (touch movement)
     env.hitZone(0, headerH, W, mapAreaH, 'map_tap');
@@ -553,28 +562,24 @@ module.exports = {
     // Frame the dungeon viewport so it reads as a distinct panel
     ctx.setColor('#000000');
     ctx.setLineWidth(RULE);
-    ctx.strokeRect(_mapOffX - GAP, _mapOffY - GAP, visW + GAP * 2, visH + GAP * 2);
+    ctx.strokeRect(_mapOffX - GAP, _mapOffY - GAP, lay.visW + GAP * 2, lay.visH + GAP * 2);
     ctx.setLineWidth(1);
 
-    // Draw map tiles. In-FOV = solid black at body size. Explored-but-not-FOV =
-    // smaller glyph (FONT.small) to show "remembered, not visible" without color.
+    // Draw map tiles. In-FOV = full-size glyph; explored-but-not-visible = a
+    // smaller glyph (no color) to read as "remembered, not seen".
     ctx.setColor('#000000');
     for (var r = 0; r < DROWS; r++) {
       for (var c = 0; c < DCOLS; c++) {
         var idx = mapIdx(c, r);
+        if (!_explored[idx]) continue;
         var inFov = _fov[idx];
-        var explored = _explored[idx];
-        if (!explored) continue;
-
         var tile = _map[idx];
-        var glyph = ' ';
-        if (tile === T_WALL)  glyph = '#';
-        else if (tile === T_FLOOR) glyph = '.';
-        else if (tile === T_DOOR)  glyph = '+';
-        else if (tile === T_STAIR) glyph = '>';
-
-        ctx.setFont(inFov ? FONT.body : FONT.small);
-        ctx.fillText(glyph, cellX(c), cellY(r) + _cellH - 2);
+        var ch = ' ';
+        if (tile === T_WALL)  ch = '#';
+        else if (tile === T_FLOOR) ch = '.';
+        else if (tile === T_DOOR)  ch = '+';
+        else if (tile === T_STAIR) ch = '>';
+        glyph(c, r, ch, inFov ? lay.fov : lay.dim, inFov ? fovAdv : dimAdv);
       }
     }
 
@@ -585,26 +590,24 @@ module.exports = {
       if (it.taken) continue;
       var idx = mapIdx(it.c, it.r);
       if (!_fov[idx] && !_explored[idx]) continue;
-      ctx.setFont(_fov[idx] ? FONT.body : FONT.small);
-      ctx.fillText(it.glyph, cellX(it.c), cellY(it.r) + _cellH - 2);
+      var iv = _fov[idx];
+      glyph(it.c, it.r, it.glyph, iv ? lay.fov : lay.dim, iv ? fovAdv : dimAdv);
     }
 
-    // Draw monsters
-    ctx.setFont(FONT.body);
+    // Draw monsters (only visible in FOV)
     for (var i = 0; i < _monsters.length; i++) {
       var mon = _monsters[i];
       if (!mon.alive) continue;
       var idx = mapIdx(mon.c, mon.r);
-      if (!_fov[idx]) continue; // monsters only visible in FOV
+      if (!_fov[idx]) continue;
       ctx.setColor('#000000');
-      ctx.fillText(mon.glyph, cellX(mon.c), cellY(mon.r) + _cellH - 2);
+      glyph(mon.c, mon.r, mon.glyph, lay.fov, fovAdv);
 
-      // HP bar above monster
-      var bw = _cellW - 2;
-      var bh = 3;
-      var bx = cellX(mon.c) + 1;
-      var by = cellY(mon.r) - 1;
-      ctx.setColor('#000000');
+      // HP bar pinned to the top of the cell
+      var bw = _cellW - 4;
+      var bh = 4;
+      var bx = cellX(mon.c) + 2;
+      var by = cellY(mon.r) + 1;
       ctx.strokeRect(bx, by, bw, bh);
       var hpFrac = Math.max(0, mon.hp / mon.maxHp);
       ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
@@ -612,8 +615,7 @@ module.exports = {
 
     // Draw player
     ctx.setColor('#000000');
-    ctx.setFont(FONT.body);
-    ctx.fillText('@', cellX(s.pc), cellY(s.pr) + _cellH - 2);
+    glyph(s.pc, s.pr, '@', lay.fov, fovAdv);
 
     // Message bar — current message centered, falls back to a tap hint
     var msgY = headerH + mapAreaH;
