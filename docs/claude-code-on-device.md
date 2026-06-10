@@ -1,81 +1,76 @@
 # Running Claude Code On-Device
 
-Claude Code ships native binaries only for `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`, `win32-arm64`. Node on Android (bionic libc) reports `process.platform === 'android'` and the postinstall refuses.
+Claude Code ships native binaries only for `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`, `win32-arm64`. Node on Android (bionic libc) reports `process.platform === 'android'` and the npm postinstall refuses; the npm tarball no longer ships `cli.js` anyway (just an `install.cjs` that downloads the native binary).
 
-The supported approach is **no-proot**: run the official `linux-arm64` ELF binary directly under our bundled glibc 2.36 dynamic linker + bun-shim path translator. The same stack that runs our `bun` wrapper also runs `claude`.
+The current approach is **node + JS bun-shim**: unpack the JS bundle (`cli.js`) out of the official `linux-arm64` ELF, run it under the device's bionic **Node** (`$PREFIX/bin/node`), and load a small pure-JS polyfill for the `Bun.*` API surface `cli.js` touches. This is what `claude` resolves to on-device.
+
+Why this and not the raw ELF under glibc (the older path, kept below): bionic Node gets Android's per-UID `SO_MARK`/fwmark socket tagging for free, so **network works**. The glibc-loader path runs the binary but every `connect()` is dropped by the kernel's ip rules. See `tools/bun-shim-experiment/README.md` for the full reasoning (the binary issues raw `svc #0` syscalls, so an `LD_PRELOAD` fwmark shim can't intercept them).
 
 > **The proot/Debian fallback was removed in June 2026.** The Debian rootfs, `proot`, and `proot-distro` were deleted from devices (~2.6 GB freed) and the path is no longer supported. The "proot fallback" section below is kept as historical reference only — do not reinstall. Tooling gaps are fixed by adding packages to the vibe-packages bootstrap build instead.
 
-## No-proot setup
+## node + JS bun-shim (current)
 
-### Prerequisites
+The pieces live in `vibe/claude-node/`:
 
-`bun-runtime-vibe.tar.xz` must already be installed (it provides `$PREFIX/glibc/lib/ld-linux-aarch64.so.1` and `$PREFIX/lib/bun-shim.so`). Use the terminal app's "Install bun" header button to install it from `/sdcard/berry-os/vibe/bun-runtime-vibe.tar.xz`.
+| File | Role |
+|---|---|
+| `cli.js` | JS bundle extracted from the ELF (the `// @bun @bytecode @bun-cjs` wrapper). |
+| `launch.cjs` | Node entrypoint: stubs the bunfs-resident `.node` addons, strips the bun wrapper, `new Function()`s the body. |
+| `bun-shim.js` | Pure-JS `Bun.*` polyfill (+ an Android `/storage` lstat patch for Node ≥25's module resolution). Loaded with `node -r`. |
 
-### 1. Download the Linux/arm64 claude binary
+### How `claude()` is wired
 
-Anthropic publishes ELF builds at `https://downloads.claude.ai/claude-code-releases/`. The URL pattern (from `https://claude.ai/install.sh`):
-
-```bash
-VERSION=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)
-curl -fsSL "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-arm64/claude" -o /tmp/claude
-adb push /tmp/claude /sdcard/berry-os/vibe/claude-elf
-```
-
-### 2. Copy to a non-fuse filesystem and run
-
-`/sdcard` is fuse-mounted and refuses `mmap PROT_EXEC` — the binary must live on `/data/data`. Run `scripts/setup-claude-elf.sh` on-device (push it once via `adb push` or include it in the bootstrap) to copy `claude-elf → $PREFIX/opt/claude` and smoke-test:
+`/sdcard/berry-os/.bashrc` (sourced via `.profile`; the terminal sets `HOME=/sdcard/berry-os`) defines:
 
 ```sh
-bash /sdcard/berry-os/vibe/setup-claude-elf.sh
-# === Copied 232437384 bytes ===
-# === Running claude --version ===
-# 2.1.141 (Claude Code)
-```
-
-### 3. How `claude()` is wired
-
-The `.bashrc` in our bootstrap (see `scripts/build-bootstrap.sh`) defines:
-
-```sh
+CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node
 claude() {
-  LD_PRELOAD="$PREFIX/lib/bun-shim.so" \
-    "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" \
-    --library-path "$PREFIX/glibc/lib" \
-    "$PREFIX/opt/claude" "$@"
+  node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
+  status=$?; [ -t 1 ] && printf '\r\n'; return "$status"
 }
 ```
 
-The terminal app's `terminal.c` sets `HOME=/sdcard/berry-os` (not `$PREFIX/home`), so on-device the function lives in `/sdcard/berry-os/.bashrc` (sourced via `.profile` per terminal.c's `--rcfile` arg).
+### Updating to a new version
 
-### Why this works
+1. Download the latest `linux-arm64` ELF (URL pattern from `https://claude.ai/install.sh`; verify the sha256 against the per-version `manifest.json`):
 
-The Linux/arm64 `claude` is a Bun standalone executable — Bun's runtime is statically linked except for glibc. Our bun-shim was already built to host bun on Android; it also hosts claude. No code changes needed in `claude` itself, no extraction, no Bun-API polyfills.
+   ```bash
+   BASE=https://downloads.claude.ai/claude-code-releases
+   VER=$(curl -fsSL "$BASE/latest")
+   curl -fsSL "$BASE/$VER/linux-arm64/claude" -o "$TMPDIR/claude-$VER"
+   curl -fsSL "$BASE/$VER/manifest.json" | jq -r '.platforms["linux-arm64"].checksum'
+   sha256sum "$TMPDIR/claude-$VER"
+   ```
 
-### Status
+2. Unpack the bundle (locates `cli.js` by byte-pattern — works on any Bun-compiled ELF, no container parsing):
 
-- `claude --version`, `claude --help`, `claude` interactive UI all work — process launches, parses prompt, renders TUI.
-- **Network calls fail (ConnectionRefused / FailedToOpenSocket).** Bionic-linked tools (curl, `$PREFIX/bin/node` fetch) on the same device reach `https://api.anthropic.com` fine, so it's not a permission issue. Bun/claude going through our bundled glibc do not. Root cause is Android's per-UID network routing: bionic libc sets `SO_MARK` (fwmark) on every socket so the kernel's ip rules permit traffic; glibc doesn't, so connect() gets dropped. Bun's raw `Bun.connect()` reproduces this independently of claude.
+   ```bash
+   node scripts/unpack-claude.js "$TMPDIR/claude-$VER" "$TMPDIR/unpacked"
+   ```
 
-### Pitfalls we hit (and avoided)
+3. Drop the new `cli.js` + `launch.cjs` into `vibe/claude-node/` (keep the existing `bun-shim.js`). Add `Bun.*` polyfills to `bun-shim.js` only if a new release trips a `ReferenceError`.
 
-1. **Mach-O extraction** — initial attempt extracted cli.js from the macOS Mach-O binary. The Linux ELF has different bytes; even with the right binary, extracting source loses the `Bun` global (claude uses Bun.serve, Bun.file, etc.).
-2. **Bun parser bug** — running the 14MB extracted cli.js through our bundled bun 1.3.10 trips a parser bug on aarch64 (works on local 1.3.13). `new Function()` and `eval()` both fail.
-3. **node fallback** — running cli.js under node makes `--version` work (short-circuits) but breaks on first `Bun.*` call.
-4. **fuse no-exec-mmap** — `/sdcard/.../claude-elf` "failed to map segment from shared object". Move to `/data/data/.../opt/claude`.
-5. **DNS** — glibc reads `/etc/resolv.conf`, which doesn't exist on Android. Workaround: write `$PREFIX/etc/resolv.conf` with public nameservers (8.8.8.8, 1.1.1.1). bun-shim translates `/etc/` to `$PREFIX/etc/`.
+### Verifying a new version actually runs
 
-### Open: fixing SO_MARK
+`--version` short-circuits before most of the runtime, so it proves almost nothing. Smoke-test the full Bun-API + network path:
 
-To actually use claude over the network without proot, the bun-shim needs to intercept `socket()` (or `connect()`) and apply the right fwmark. Options:
+```sh
+claude mcp list                 # makes live network calls to MCP servers
+claude -p "reply with: PONG"    # real API inference round-trip
+```
 
-- Find the current netId via `/proc/net/route` or netlink and set `SO_MARK` via `setsockopt`.
-- Wrap `socket()` to dlopen bionic's `libc.so` and forward — but that means mixing bionic and glibc malloc/fd-table state, which is fragile.
-- Bridge through a bionic-linked helper daemon (Termux's `termux-x11` does this for X11 sockets — the pattern is "talk to a bionic-side companion over AF_UNIX").
+If both return real output, the bundle + shim + bionic-node networking are all healthy on that version. (A harmless `Cannot open directory .../etc/tls/certs` warning prints either way; it falls back fine.)
 
-Until then, network-dependent claude commands need the proot fallback below.
+### Pitfalls (mostly historical, now solved)
 
-The right answer (for everything except network) is "don't extract, run the ELF directly under our existing glibc-runner."
+1. **Extraction loses the `Bun` global** — `cli.js` uses `Bun.serve`, `Bun.file`, etc. Solved by `bun-shim.js` (load via `node -r`).
+2. **Bun parser bug on aarch64** — running the bundle through bundled bun 1.3.10 trips a parser bug; `eval()`/`new Function()` under bun fail. Sidestepped by running under Node, with `launch.cjs` building the body via `new Function()` (Node handles 16MB fine; bun's CJS loader is picky about the wrapper shape).
+3. **fuse no-exec-mmap** — only matters for the raw-ELF path: `/sdcard/...` refuses `mmap PROT_EXEC`, so the ELF had to live on `/data/data`. The node path runs plain JS, so the unpacked bundle can sit anywhere.
+4. **DNS (glibc path only)** — glibc reads `/etc/resolv.conf`, absent on Android. Not an issue under bionic Node.
+
+### Older alternative: raw ELF under glibc loader
+
+The `linux-arm64` ELF also runs directly under our bundled glibc 2.36 linker + `bun-shim.so` path translator (`run-claude-new.sh` shows the invocation; needs `bun-runtime-vibe.tar.xz` installed via the terminal's "Install bun" button). Process launches, TUI renders, `--version`/`--help` work — but **network calls fail** (the `SO_MARK` issue above), so this path is only useful for offline checks. Prefer the node path.
 
 ---
 
