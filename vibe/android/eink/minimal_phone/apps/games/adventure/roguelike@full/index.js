@@ -313,6 +313,29 @@ function initCellSize(ctx) {
 function cellX(c) { return _mapOffX + c * _cellW; }
 function cellY(r) { return _mapOffY + r * _cellH; }
 
+// ---- Floor persistence (close the re-enter-app grind exploit) ----
+// The map is deterministic from (seed, level) so it regenerates for free; only
+// the mutable bits — monster hp/pos/alive, item taken flags, explored fog —
+// need saving. Stored under env.state keyed by the floor the globals belong to.
+function packBools(arr) {
+  var s = '';
+  for (var i = 0; i < arr.length; i++) s += arr[i] ? '1' : '0';
+  return s;
+}
+function unpackBools(str, len) {
+  var a = new Array(len);
+  for (var i = 0; i < len; i++) a[i] = (str && str.charCodeAt(i) === 49);
+  return a;
+}
+function saveFloor(s) {
+  s.floor = {
+    level: _mapLevel,
+    monsters: _monsters,
+    items: _items,
+    explored: packBools(_explored)
+  };
+}
+
 // ---- Player turn: move/attack one step by (dc,dr) ----
 function attemptMove(s, dc, dr) {
   var nc = s.pc + dc, nr = s.pr + dr;
@@ -402,7 +425,8 @@ module.exports = {
       seed: Math.floor(rngNext() * 100000 + 12345),
       msg: 'Welcome to the dungeon!',
       turns: 0,
-      won: false
+      won: false,
+      floor: null          // saved mutable state of the current floor
     });
     _msgTimer = 90;
   },
@@ -423,8 +447,17 @@ module.exports = {
     if (_map === null || _mapLevel !== s.dungeon) {
       _mapLevel = s.dungeon;
       var start = generateDungeon(s.dungeon, s.seed);
-      s.pc = start.pc;
-      s.pr = start.pr;
+      if (s.floor && s.floor.level === s.dungeon && s.floor.monsters) {
+        // Returning to an in-progress floor: overlay saved mutable state and
+        // keep the persisted player position (don't teleport to the entrance).
+        _monsters = s.floor.monsters;
+        _items = s.floor.items;
+        _explored = unpackBools(s.floor.explored, DCOLS * DROWS);
+      } else {
+        // Fresh floor: spawn stays as generated, player starts at the entrance.
+        s.pc = start.pc;
+        s.pr = start.pr;
+      }
       updateFov(s.pc, s.pr);
     }
 
@@ -493,6 +526,7 @@ module.exports = {
         s.seed = Math.floor(Math.random() * 100000 + 12345);
         s.msg = 'Welcome to the dungeon!';
         _msgTimer = 90;
+        s.floor = null;
         _map = null; _mapLevel = -1;
       }
       return;
@@ -627,6 +661,10 @@ module.exports = {
       var cm = ctx.measureText(chips[ci]);
       ctx.fillText(chips[ci], cx + (chipW - cm.width) / 2, row2Y);
     }
+
+    // Persist the current floor's mutable state so leaving + reopening the app
+    // resumes it instead of regenerating a full, freshly-stocked floor.
+    saveFloor(s);
   },
 
   destroy(env) {
