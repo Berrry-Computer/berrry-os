@@ -290,7 +290,7 @@ function checkLevelUp(state) {
     state.maxHp += 5;
     state.hp = Math.min(state.hp + 5, state.maxHp);
     state.atk++;
-    state.def = Math.floor(state.def + 0.5);
+    if (state.level % 2 === 0) state.def++; // DEF grows every other level
     state.msg = 'Level up! Now level ' + state.level + '!';
     _msgTimer = 90;
     needed = xpForLevel(state.level + 1);
@@ -312,6 +312,77 @@ function initCellSize(ctx) {
 
 function cellX(c) { return _mapOffX + c * _cellW; }
 function cellY(r) { return _mapOffY + r * _cellH; }
+
+// ---- Player turn: move/attack one step by (dc,dr) ----
+function attemptMove(s, dc, dr) {
+  var nc = s.pc + dc, nr = s.pr + dr;
+  var tile = mapGet(nc, nr);
+  var mon = monsterAt(nc, nr);
+
+  if (mon) {
+    // Bump attack
+    var dmg = Math.max(1, s.atk - mon.def + rngInt(-1,2));
+    if (rngInt(0,9) === 0) dmg = dmg * 2; // crit
+    mon.hp -= dmg;
+    s.turns++;
+    if (mon.hp <= 0) {
+      mon.alive = false;
+      s.xp += mon.xp;
+      s.gold += mon.gold;
+      s.score += mon.xp * s.dungeon;
+      s.msg = 'You kill ' + mon.name + '! (' + mon.xp + 'xp, ' + mon.gold + 'g)';
+      _msgTimer = 60;
+      checkLevelUp(s);
+    } else {
+      s.msg = 'You hit ' + mon.name + ' for ' + dmg + '! (' + mon.hp + 'hp left)';
+      _msgTimer = 60;
+    }
+    moveMonsters(s);
+  } else if (tile === T_FLOOR || tile === T_DOOR || tile === T_STAIR) {
+    s.pc = nc; s.pr = nr;
+    s.turns++;
+
+    // Pick up items
+    var it = itemAt(nc, nr);
+    if (it) {
+      it.taken = true;
+      if (it.kind === 'potion') {
+        var heal = it.val;
+        s.hp = Math.min(s.maxHp, s.hp + heal);
+        s.msg = 'You drink a potion. +' + heal + ' HP!';
+      } else if (it.kind === 'sword') {
+        s.atk += it.val;
+        s.msg = 'You grab a sword. ATK +' + it.val + '!';
+      } else if (it.kind === 'shield') {
+        s.def += it.val;
+        s.msg = 'You grab a shield. DEF +' + it.val + '!';
+      } else if (it.kind === 'gold') {
+        s.gold += it.val;
+        s.msg = 'You pick up ' + it.val + ' gold!';
+      }
+      _msgTimer = 60;
+    }
+
+    // Stairs
+    if (tile === T_STAIR) {
+      s.dungeon++;
+      s.score += s.dungeon * 20;
+      s.msg = 'You descend to level ' + s.dungeon + '...';
+      _msgTimer = 90;
+      _map = null; // force regen
+    }
+
+    updateFov(s.pc, s.pr);
+    moveMonsters(s);
+  }
+
+  // Death check
+  if (s.hp <= 0) {
+    s.hp = 0;
+    s.dead = true;
+    s.msg = 'You have died!';
+  }
+}
 
 module.exports = {
   name: 'app.roguelike',
@@ -352,14 +423,8 @@ module.exports = {
     if (_map === null || _mapLevel !== s.dungeon) {
       _mapLevel = s.dungeon;
       var start = generateDungeon(s.dungeon, s.seed);
-      if (s.dungeon === 1 || _map === null) {
-        // Only reset player pos on first load or explicit new game
-        s.pc = start.pc;
-        s.pr = start.pr;
-      } else {
-        s.pc = start.pc;
-        s.pr = start.pr;
-      }
+      s.pc = start.pc;
+      s.pr = start.pr;
       updateFov(s.pc, s.pr);
     }
 
@@ -373,75 +438,19 @@ module.exports = {
       if (key === 'a' || key === 'ArrowLeft')  { dc = -1; moved = true; }
       if (key === 'd' || key === 'ArrowRight') { dc =  1; moved = true; }
 
-      if (moved) {
-        var nc = s.pc + dc, nr = s.pr + dr;
-        var tile = mapGet(nc, nr);
-        var mon = monsterAt(nc, nr);
-
-        if (mon) {
-          // Bump attack
-          var dmg = Math.max(1, s.atk - mon.def + rngInt(-1,2));
-          if (rngInt(0,9) === 0) dmg = dmg * 2; // crit
-          mon.hp -= dmg;
-          s.turns++;
-          if (mon.hp <= 0) {
-            mon.alive = false;
-            s.xp += mon.xp;
-            s.gold += mon.gold;
-            s.score += mon.xp * s.dungeon;
-            s.msg = 'You kill ' + mon.name + '! (' + mon.xp + 'xp, ' + mon.gold + 'g)';
-            _msgTimer = 60;
-            checkLevelUp(s);
-          } else {
-            s.msg = 'You hit ' + mon.name + ' for ' + dmg + '! (' + mon.hp + 'hp left)';
-            _msgTimer = 60;
-          }
-          moveMonsters(s);
-        } else if (tile === T_FLOOR || tile === T_DOOR || tile === T_STAIR) {
-          s.pc = nc; s.pr = nr;
-          s.turns++;
-
-          // Pick up items
-          var it = itemAt(nc, nr);
-          if (it) {
-            it.taken = true;
-            if (it.kind === 'potion') {
-              var heal = it.val;
-              s.hp = Math.min(s.maxHp, s.hp + heal);
-              s.msg = 'You drink a potion. +' + heal + ' HP!';
-            } else if (it.kind === 'sword') {
-              s.atk += it.val;
-              s.msg = 'You grab a sword. ATK +' + it.val + '!';
-            } else if (it.kind === 'shield') {
-              s.def += it.val;
-              s.msg = 'You grab a shield. DEF +' + it.val + '!';
-            } else if (it.kind === 'gold') {
-              s.gold += it.val;
-              s.msg = 'You pick up ' + it.val + ' gold!';
-            }
-            _msgTimer = 60;
-          }
-
-          // Stairs
-          if (tile === T_STAIR) {
-            s.dungeon++;
-            s.score += s.dungeon * 20;
-            s.msg = 'You descend to level ' + s.dungeon + '...';
-            _msgTimer = 90;
-            _map = null; // force regen
-          }
-
-          updateFov(s.pc, s.pr);
-          moveMonsters(s);
-        }
-
-        // Death check
-        if (s.hp <= 0) {
-          s.hp = 0;
-          s.dead = true;
-          s.msg = 'You have died!';
+      // Tap anywhere on the map to step one tile toward the tap (touch UI)
+      if (!moved && env.input.hit === 'map_tap' && _cellW > 0) {
+        var tc = Math.floor((env.input.touch.x - _mapOffX) / _cellW);
+        var tr = Math.floor((env.input.touch.y - _mapOffY) / _cellH);
+        var ddc = tc - s.pc, ddr = tr - s.pr;
+        if (ddc !== 0 || ddr !== 0) {
+          if (Math.abs(ddc) >= Math.abs(ddr)) dc = ddc > 0 ? 1 : -1;
+          else dr = ddr > 0 ? 1 : -1;
+          moved = true;
         }
       }
+
+      if (moved) attemptMove(s, dc, dr);
 
       // Decay message timer
       if (_msgTimer > 0) _msgTimer--;
@@ -451,19 +460,29 @@ module.exports = {
     ctx.clear('#FFFFFF');
 
     if (s.dead) {
-      // Death screen
-      var dy = 150;
+      // Death screen — centered tombstone panel
+      var panelW = 320, panelH = 300;
+      var panelX = (W - panelW) / 2, panelY = 160;
+      ctx.setColor('#000000');
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+      ctx.setLineWidth(1);
+
+      var dy = panelY + 40;
       ctx.setColor('#000000');
       ctx.setFont(FONT.hero);
       centerText(ctx, 'YOU DIED', dy, W);
-      dy += 60;
+      dy += 56;
+      ctx.fillRect(panelX + PAD, dy, panelW - PAD * 2, RULE); // divider rule
+      dy += GAP + 8;
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Floor: ' + s.dungeon + '  Level: ' + s.level, dy, W);
-      dy += 30;
-      centerText(ctx, 'Gold: ' + s.gold + '  Turns: ' + s.turns, dy, W);
-      dy += 30;
-      centerText(ctx, 'Score: ' + s.score, dy, W);
-      dy += 60;
+      centerText(ctx, 'Floor ' + s.dungeon + '   Level ' + s.level, dy, W);
+      dy += 32;
+      centerText(ctx, 'Gold ' + s.gold + '   Turns ' + s.turns, dy, W);
+      dy += 32;
+      ctx.setFont(FONT.section);
+      centerText(ctx, 'Score ' + s.score, dy, W);
+      dy = panelY + panelH + GAP * 3;
       drawButton(ctx, env, 'New Game', W/2 - 80, dy, 160, 48, 'newgame_btn', {filled: true});
       if (env.input.hit === 'newgame_btn') {
         // Reset
@@ -482,8 +501,8 @@ module.exports = {
     // --- Map rendering ---
     initCellSize(ctx);
 
-    var statusH = 56;
-    var msgH = 22;
+    var statusH = 66;
+    var msgH = 28;
     var headerH = drawHeader(ctx, env, 'Rogue  Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
     var mapAreaW = W;
@@ -493,6 +512,15 @@ module.exports = {
     var visH = DROWS * _cellH;
     _mapOffX = Math.max(0, Math.floor((mapAreaW - visW) / 2));
     _mapOffY = headerH + Math.max(0, Math.floor((mapAreaH - visH) / 2));
+
+    // Tap anywhere on the map to step toward the tap (touch movement)
+    env.hitZone(0, headerH, W, mapAreaH, 'map_tap');
+
+    // Frame the dungeon viewport so it reads as a distinct panel
+    ctx.setColor('#000000');
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(_mapOffX - GAP, _mapOffY - GAP, visW + GAP * 2, visH + GAP * 2);
+    ctx.setLineWidth(1);
 
     // Draw map tiles. In-FOV = solid black at body size. Explored-but-not-FOV =
     // smaller glyph (FONT.small) to show "remembered, not visible" without color.
@@ -553,38 +581,52 @@ module.exports = {
     ctx.setFont(FONT.body);
     ctx.fillText('@', cellX(s.pc), cellY(s.pr) + _cellH - 2);
 
-    // Message bar
+    // Message bar — current message centered, falls back to a tap hint
     var msgY = headerH + mapAreaH;
     ctx.setColor('#000000');
     ctx.fillRect(0, msgY, W, RULE);
-    if (_msgTimer > 0 && s.msg) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(s.msg, PAD, msgY + RULE + 3);
-    }
+    ctx.setFont(FONT.small);
+    var msgText = (_msgTimer > 0 && s.msg) ? s.msg : 'Tap a tile or use WASD to move';
+    centerText(ctx, truncateText(ctx, msgText, W - PAD * 2), msgY + (msgH - FONT.small) / 2 + RULE, W);
 
-    // Status bar — two compact rows
+    // Status bar — HP bar row + stat chips row
     var stY = H - statusH;
     ctx.setColor('#000000');
     ctx.fillRect(0, stY, W, RULE);
 
+    // Row 1: labelled HP bar with rounded track + fill, value to the right
+    var row1Y = stY + GAP;
+    var barH = 16;
     ctx.setFont(FONT.small);
-    var row1Y = stY + RULE + 4;
-
-    // Row 1: HP bar + core stats
-    var hpBarW = 100;
-    var hpBarH = 10;
-    var hpBarX = PAD;
-    var hpBarY = row1Y;
     ctx.setColor('#000000');
-    ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
+    ctx.fillText('HP', PAD, row1Y + (barH - FONT.small) / 2);
+    var barX = PAD + 28;
+    var barW = 210;
     var hpPct = Math.max(0, s.hp / s.maxHp);
-    ctx.fillRect(hpBarX, hpBarY, Math.round(hpBarW * hpPct), hpBarH);
-    ctx.setFont(FONT.small);
-    ctx.fillText(s.hp + '/' + s.maxHp + ' ATK:' + s.atk + ' DEF:' + s.def, hpBarX + hpBarW + 4, row1Y);
+    ctx.setColor('#DDDDDD');
+    ctx.fillRoundRect(barX, row1Y, barW, barH, barH / 2);
+    ctx.setColor('#000000');
+    if (hpPct > 0) ctx.fillRoundRect(barX, row1Y, Math.max(barH, Math.round(barW * hpPct)), barH, barH / 2);
+    ctx.fillText(s.hp + ' / ' + s.maxHp, barX + barW + GAP, row1Y + (barH - FONT.small) / 2);
 
-    // Row 2: level, xp, gold, turn
-    var row2Y = row1Y + FONT.small + 4;
-    ctx.fillText('LVL:' + s.level + ' XP:' + s.xp + '/' + xpForLevel(s.level+1) + '  Gold:' + s.gold + '  T:' + s.turns, PAD, row2Y);
+    // Row 2: stat chips, evenly spread across the width
+    var row2Y = row1Y + barH + GAP;
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    var chips = [
+      'ATK ' + s.atk,
+      'DEF ' + s.def,
+      'LVL ' + s.level,
+      'XP ' + s.xp + '/' + xpForLevel(s.level + 1),
+      'G ' + s.gold,
+      'T ' + s.turns
+    ];
+    var chipW = (W - PAD * 2) / chips.length;
+    for (var ci = 0; ci < chips.length; ci++) {
+      var cx = PAD + ci * chipW;
+      var cm = ctx.measureText(chips[ci]);
+      ctx.fillText(chips[ci], cx + (chipW - cm.width) / 2, row2Y);
+    }
   },
 
   destroy(env) {
