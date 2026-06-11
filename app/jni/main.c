@@ -794,10 +794,17 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
 
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t keycode = AKeyEvent_getKeyCode(event);
-        /* Don't consume volume keys — return 0 so the framework's default
-         * handling adjusts the system media volume. */
+        /* Volume keys: forward to JS (so widgets like Camera can use them as a
+         * shutter via env.input.key === "VolumeUp"/"VolumeDown") but return 0
+         * so the framework still adjusts the system media volume. No other
+         * widget listens for those key names, so this is transparent elsewhere. */
         if (keycode == AKEYCODE_VOLUME_UP || keycode == AKEYCODE_VOLUME_DOWN ||
             keycode == AKEYCODE_VOLUME_MUTE) {
+            if (AKeyEvent_getRepeatCount(event) == 0) {
+                input_handle_key(&vibe->input, keycode, AKeyEvent_getScanCode(event),
+                                 AKeyEvent_getAction(event), AKeyEvent_getMetaState(event));
+                vibe->needs_render = 1;
+            }
             return 0;
         }
         int32_t scancode = AKeyEvent_getScanCode(event);
