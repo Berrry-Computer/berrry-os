@@ -1,5 +1,5 @@
 // Vibe OS Standard Library — auto-loaded before widgets
-// (touch: reload for _android.deviceTimezone + calendar provider updates)
+// (touch: register app.eventedit widget + calendar compose split)
 
 // Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
 // app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/

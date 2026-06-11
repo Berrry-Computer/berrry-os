@@ -1,0 +1,209 @@
+// Event compose / edit — its own navigable widget.
+//
+// The calendar app pushes this via env.navigate('app.eventedit@full()') after
+// publishing a payload to cacheShared('calCompose'):
+//   { mode:'new'|'edit', date:{y,m,d}, calId?, eventId?, title?,
+//     allDay?, start?, end? }
+// On save/cancel it sets cacheShared('calDirty', true) and env.back()s; the
+// calendar reloads when it sees that flag. Writes go through the shared
+// data/providers/calendar provider.
+
+var android = require('./_android.js');
+var calProvider = require('./calendar');
+
+var _cals = [];           // module cache (process-lifetime)
+var _loading = false;
+var _err = null;
+var _deviceTz = null;
+
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function writableCals() { return _cals.filter(function(c) { return c.writable; }); }
+function calById(id) {
+  for (var i = 0; i < _cals.length; i++) if (_cals[i].id === id) return _cals[i];
+  return null;
+}
+function durLabel(min) {
+  var h = Math.floor(min / 60), m = min % 60;
+  if (h && m) return h + 'h ' + m + 'm';
+  if (h) return h + 'h';
+  return m + 'm';
+}
+
+function loadCals(env) {
+  if (_loading || _cals.length) return;
+  _loading = true; _err = null;
+  calProvider.listCalendars(env).then(function(c) {
+    _cals = c; _loading = false; if (env.timer) env.timer(50);
+  })['catch'](function(e) { _err = String(e); _loading = false; if (env.timer) env.timer(50); });
+  if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
+}
+
+// label on the left, [-] value [+] on the right (96px value slot).
+function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
+  var btn = h;
+  ctx.setFont(FONT.body);
+  ctx.setColor('#000000');
+  ctx.fillText(label, x, y + Math.floor((h - FONT.body) / 2));
+  var plusX = x + w - btn;
+  var minusX = plusX - btn - 96;
+  drawButton(ctx, env, '-', minusX, y, btn, h, idMinus);
+  drawButton(ctx, env, '+', plusX, y, btn, h, idPlus);
+  ctx.setFont(FONT.body);
+  ctx.setColor('#000000');
+  var vm = ctx.measureText(valueText);
+  var valCx = (minusX + btn + plusX) / 2;
+  ctx.fillText(valueText, valCx - vm.width / 2, y + Math.floor((h - vm.height) / 2));
+}
+
+function finish(env) {
+  env.cacheShared('calDirty', true);
+  env.back();
+}
+
+function save(env) {
+  var st = env.state;
+  if (!st.title) return;
+  var allDay = st.composeMode === 'allday';
+  var ev = { title: st.title, allDay: allDay };
+  if (allDay) {
+    var s = Date.UTC(st.y, st.m, st.d);
+    ev.start = s; ev.end = s + 86400000;
+  } else {
+    var ts = new Date(st.y, st.m, st.d, st.hour, st.min, 0, 0).getTime();
+    ev.start = ts; ev.end = ts + st.durMin * 60000;
+  }
+
+  var p;
+  if (st.mode === 'edit') {
+    ev.id = st.eventId;
+    var ec = calById(st.calId);
+    ev.tz = (ec && ec.tz) || _deviceTz;
+    p = calProvider.updateEvent(env, ev);
+  } else {
+    var wc = writableCals();
+    if (!wc.length) return;
+    var cal = wc[clamp(st.calIdx, 0, wc.length - 1)];
+    ev.calId = cal.id;
+    ev.tz = cal.tz || _deviceTz;
+    env.cacheShared('calLastCalId', cal.id);
+    p = calProvider.addEvent(env, ev);
+  }
+  p.then(function() { finish(env); })
+   ['catch'](function(e) { _err = String(e); if (env.timer) env.timer(50); });
+}
+
+module.exports = {
+  name: 'app.eventedit',
+  params: {},
+
+  init(env) {
+    var p = env.cacheShared('calCompose') || {};
+    var st = env.state;
+    var now = env.system.time;
+    st.mode = p.mode === 'edit' ? 'edit' : 'new';
+    st.eventId = (p.eventId != null) ? p.eventId : null;
+    st.y = p.date ? p.date.y : now.getFullYear();
+    st.m = p.date ? p.date.m : now.getMonth();
+    st.d = p.date ? p.date.d : now.getDate();
+    st.title = p.title || '';
+    st.calId = (p.calId != null) ? p.calId : null;
+
+    if (st.mode === 'edit' && p.start != null) {
+      st.composeMode = p.allDay ? 'allday' : 'timed';
+      var sd = new Date(p.start);
+      st.hour = sd.getHours();
+      st.min = Math.round(sd.getMinutes() / 15) * 15 % 60;
+      st.durMin = (p.end != null && p.end > p.start)
+        ? Math.max(15, Math.round((p.end - p.start) / 60000)) : 60;
+    } else {
+      st.composeMode = 'timed';
+      st.hour = 9; st.min = 0; st.durMin = 60;
+    }
+    st.calIdx = 0;
+    _cals = [];  // re-fetch fresh each open (cheap, keeps writable list current)
+  },
+
+  render(ctx, env) {
+    ctx.clear('#FFFFFF');
+    loadCals(env);
+
+    var W = env.w;
+    var st = env.state;
+    var editing = st.mode === 'edit';
+    var wc = writableCals();
+    // In edit mode, lock to the event's own calendar; in new mode, pick.
+    var cal = editing ? calById(st.calId)
+                      : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
+
+    var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
+    if (env.input.hit === 'back_btn' || env.input.key === 'Escape') { env.back(); return; }
+
+    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    ctx.setFont(FONT.body); ctx.setColor('#000000');
+    ctx.fillText(months[st.m] + ' ' + st.d + ', ' + st.y, PAD, y);
+    y += FONT.body + GAP * 2;
+
+    var fieldH = 48;
+    drawTextField(ctx, env, st.title, PAD, y, W - PAD * 2, fieldH, 'title_input', { focused: true, placeholder: 'Event title' });
+    if (env.input.key === 'Backspace') st.title = st.title.slice(0, -1);
+    else if (env.input.text && env.input.text.length === 1) st.title += env.input.text;
+    y += fieldH + GAP * 2;
+
+    var halfW = (W - PAD * 2 - GAP) / 2;
+    drawButton(ctx, env, 'All day', PAD, y, halfW, fieldH, 'mode_allday', { filled: st.composeMode === 'allday' });
+    drawButton(ctx, env, 'Timed', PAD + halfW + GAP, y, halfW, fieldH, 'mode_timed', { filled: st.composeMode === 'timed' });
+    if (env.input.hit === 'mode_allday') st.composeMode = 'allday';
+    if (env.input.hit === 'mode_timed') st.composeMode = 'timed';
+    y += fieldH + GAP * 2;
+
+    if (st.composeMode === 'timed') {
+      var rowH = 48;
+      drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
+      if (env.input.hit === 'hr_minus') st.hour = (st.hour + 23) % 24;
+      if (env.input.hit === 'hr_plus') st.hour = (st.hour + 1) % 24;
+      y += rowH + GAP;
+      drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
+      if (env.input.hit === 'min_minus') st.min = (st.min + 45) % 60;
+      if (env.input.hit === 'min_plus') st.min = (st.min + 15) % 60;
+      y += rowH + GAP;
+      drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
+      if (env.input.hit === 'dur_minus') st.durMin = clamp(st.durMin - 15, 15, 1440);
+      if (env.input.hit === 'dur_plus') st.durMin = clamp(st.durMin + 15, 15, 1440);
+      y += rowH + GAP * 2;
+    }
+
+    ctx.setFont(FONT.small); ctx.setColor('#000000');
+    ctx.fillText('CALENDAR', PAD, y);
+    y += FONT.small + GAP;
+    var calLabel = cal ? (cal.name + (cal.account ? '  (' + cal.account + ')' : ''))
+                       : (_loading ? 'Loading…' : 'No writable calendar');
+    ctx.setFont(FONT.body);
+    if (editing) {
+      // Read-only: calendar moves aren't supported on edit.
+      ctx.fillText(truncateText(ctx, calLabel, W - PAD * 2), PAD, y + (fieldH - FONT.body) / 2);
+    } else {
+      calLabel = truncateText(ctx, calLabel + (wc.length > 1 ? '   ⟳' : ''), W - PAD * 2 - GAP * 2);
+      drawButton(ctx, env, calLabel, PAD, y, W - PAD * 2, fieldH, 'cal_cycle');
+      if (env.input.hit === 'cal_cycle' && wc.length) {
+        st.calIdx = (clamp(st.calIdx, 0, wc.length - 1) + 1) % wc.length;
+      }
+    }
+    y += fieldH + GAP * 2;
+
+    var canSave = !!st.title && !!cal;
+    drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel');
+    drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
+    if (env.input.hit === 'cancel') { env.back(); return; }
+    if ((env.input.hit === 'save' || env.input.key === 'Enter') && canSave) save(env);
+
+    if (_err) {
+      y += fieldH + GAP;
+      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.fillText(truncateText(ctx, 'Error: ' + _err, W - PAD * 2), PAD, y);
+    }
+
+    if (_loading) env.timer(50); else env.cancelTimers();
+  },
+
+  destroy(env) { env.cancelTimers(); }
+};

@@ -27,12 +27,6 @@ function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
 }
 
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
-
-function writableCals() {
-  return _cals.filter(function(c) { return c.writable; });
-}
-
 // Date keys a single event covers. All-day events store dtstart at UTC
 // midnight (read in UTC); timed events are absolute (read in local). A
 // multi-day event lands under every day in [start, end), so it shows on each
@@ -62,13 +56,6 @@ function timeLabel(ev) {
   if (ev.allDay) return '';
   var d = new Date(ev.start);
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-}
-
-function durLabel(min) {
-  var h = Math.floor(min / 60), m = min % 60;
-  if (h && m) return h + 'h ' + m + 'm';
-  if (h) return h + 'h';
-  return m + 'm';
 }
 
 function rangeCovers(start, end) {
@@ -150,62 +137,38 @@ function deleteEvent(env, ev) {
     ['catch'](function(err) { _syncError = String(err); scheduleRerender(env); });
 }
 
-function openCompose(env) {
+// Compose/edit lives in its own widget (app.eventedit@full). We publish a
+// payload to cacheShared('calCompose') and navigate; it writes via the
+// provider and sets cacheShared('calDirty') before returning, which we pick
+// up in render() to reload.
+function navCompose(env, payload) {
+  env.cacheShared('calCompose', payload);
+  env.navigate('app.eventedit@full()');
+}
+
+function openNew(env) {
   var st = env.state;
-  st.addingEvent = true;
-  st.eventText = '';
-  // Restore the last-used calendar if it's still writable.
-  var wc = writableCals();
-  st.composeCalIdx = 0;
-  for (var i = 0; i < wc.length; i++) {
-    if (wc[i].id === st.calId) { st.composeCalIdx = i; break; }
-  }
+  navCompose(env, {
+    mode: 'new',
+    date: { y: st.viewYear, m: st.viewMonth, d: st.selectedDay },
+    calId: env.cacheShared('calLastCalId')
+  });
 }
 
-function closeCompose(env) {
-  env.state.addingEvent = false;
-  env.state.eventText = '';
-}
-
-function saveCompose(env) {
-  var st = env.state;
-  var wc = writableCals();
-  if (!st.eventText || !wc.length) return;
-  var cal = wc[clamp(st.composeCalIdx, 0, wc.length - 1)];
-  var y = st.viewYear, m = st.viewMonth, d = st.selectedDay;
-  var ev = { calId: cal.id, title: st.eventText };
-  if (st.composeMode === 'allday') {
-    var s = Date.UTC(y, m, d);
-    ev.start = s; ev.end = s + 86400000; ev.allDay = true;
-  } else {
-    var ts = new Date(y, m, d, st.composeHour, st.composeMin, 0, 0).getTime();
-    ev.start = ts; ev.end = ts + st.composeDurMin * 60000;
-    ev.allDay = false; ev.tz = cal.tz || _deviceTz;
-  }
-  st.calId = cal.id;  // remember choice
-  calProvider.addEvent(env, ev)
-    .then(function() { closeCompose(env); reloadCurrent(env); })
-    ['catch'](function(err) { _syncError = String(err); scheduleRerender(env); });
-}
-
-// label on the left, [-] value [+] on the right. Returns nothing; the caller
-// inspects env.input.hit for idMinus / idPlus.
-function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
-  var btn = h;  // square +/- buttons
-  ctx.setFont(FONT.body);
-  ctx.setColor('#000000');
-  ctx.fillText(label, x, y + Math.floor((h - FONT.body) / 2));
-
-  var plusX = x + w - btn;
-  var minusX = plusX - btn - 96;  // value sits between the two buttons
-  drawButton(ctx, env, '-', minusX, y, btn, h, idMinus);
-  drawButton(ctx, env, '+', plusX, y, btn, h, idPlus);
-
-  ctx.setFont(FONT.body);
-  ctx.setColor('#000000');
-  var vm = ctx.measureText(valueText);
-  var valCx = (minusX + btn + plusX) / 2;
-  ctx.fillText(valueText, valCx - vm.width / 2, y + Math.floor((h - vm.height) / 2));
+function openEdit(env, ev) {
+  var d = new Date(ev.start);
+  navCompose(env, {
+    mode: 'edit',
+    eventId: ev.id,
+    calId: ev.calId,
+    title: ev.title,
+    allDay: ev.allDay,
+    start: ev.start,
+    end: ev.end,
+    date: ev.allDay
+      ? { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate() }
+      : { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() }
+  });
 }
 
 module.exports = {
@@ -214,16 +177,6 @@ module.exports = {
 
   init(env) {
     var now = env.system.time;
-    initState(env, {
-      addingEvent: false,
-      eventText: '',
-      composeMode: 'timed',   // 'timed' | 'allday'
-      composeHour: 9,
-      composeMin: 0,
-      composeDurMin: 60,
-      composeCalIdx: 0,
-      calId: null
-    });
     // View state always resets to today on open.
     env.state.viewYear = now.getFullYear();
     env.state.viewMonth = now.getMonth();
@@ -232,19 +185,18 @@ module.exports = {
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    var st = env.state;
     var now = env.system.time;
+
+    // Reload after the compose widget reported a write.
+    if (env.cacheShared('calDirty')) {
+      env.cacheShared('calDirty', null);
+      reloadCurrent(env);
+    }
 
     if (isEmbedded(env)) {
       var cs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       ensureSync(env, cs, cs + 45 * 86400000);
       this._renderCompact(ctx, env, now);
-      this._tickTimers(env);
-      return;
-    }
-
-    if (st.addingEvent) {
-      this._renderCompose(ctx, env);
       this._tickTimers(env);
       return;
     }
@@ -447,6 +399,10 @@ module.exports = {
         var lineText = truncateText(ctx, label, W - PAD * 2 - 16 - delBtnSize - GAP);
         ctx.fillText(lineText, PAD + 16, evY + Math.floor((evRowH - evMetrics.height) / 2));
 
+        // Tap the row (not the delete button) to edit.
+        env.hitZone(PAD, evY, W - PAD * 2 - delBtnSize - GAP, evRowH, 'edit_' + ei);
+        if (env.input.hit === 'edit_' + ei) openEdit(env, ev);
+
         drawIconButton(ctx, env, 'close', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + ei, { ghost: true });
         if (env.input.hit === 'del_' + ei) deleteEvent(env, ev);
         y += evRowH;
@@ -455,93 +411,10 @@ module.exports = {
 
     y += GAP;
 
-    // Add event — opens the compose view
+    // Add event — opens the compose widget
     var canAdd = !!_writeCal;
     drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, y, W - PAD * 2, 48, 'add_event');
-    if (canAdd && env.input.hit === 'add_event') openCompose(env);
-  },
-
-  // Full-screen compose: title, all-day/timed toggle, time + duration
-  // steppers, and a calendar picker that cycles writable calendars.
-  _renderCompose: function(ctx, env) {
-    var W = env.w;
-    var st = env.state;
-    var wc = writableCals();
-    var cal = wc.length ? wc[clamp(st.composeCalIdx, 0, wc.length - 1)] : null;
-
-    var y = drawHeader(ctx, env, 'New Event');
-    if (env.input.hit === 'back_btn' || env.input.key === 'Escape') {
-      closeCompose(env); return;
-    }
-
-    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    ctx.fillText(months[st.viewMonth] + ' ' + st.selectedDay + ', ' + st.viewYear, PAD, y);
-    y += FONT.body + GAP * 2;
-
-    // Title field (captures typed text)
-    var fieldH = 48;
-    drawTextField(ctx, env, st.eventText, PAD, y, W - PAD * 2, fieldH, 'title_input', { focused: true, placeholder: 'Event title' });
-    if (env.input.key === 'Backspace') st.eventText = st.eventText.slice(0, -1);
-    else if (env.input.text && env.input.text.length === 1) st.eventText += env.input.text;
-    y += fieldH + GAP * 2;
-
-    // All-day / Timed toggle
-    var halfW = (W - PAD * 2 - GAP) / 2;
-    drawButton(ctx, env, 'All day', PAD, y, halfW, fieldH, 'mode_allday', { filled: st.composeMode === 'allday' });
-    drawButton(ctx, env, 'Timed', PAD + halfW + GAP, y, halfW, fieldH, 'mode_timed', { filled: st.composeMode === 'timed' });
-    if (env.input.hit === 'mode_allday') st.composeMode = 'allday';
-    if (env.input.hit === 'mode_timed') st.composeMode = 'timed';
-    y += fieldH + GAP * 2;
-
-    // Time + duration steppers (timed only)
-    if (st.composeMode === 'timed') {
-      var rowH = 48;
-      var timeStr = pad2(st.composeHour) + ':' + pad2(st.composeMin);
-      drawStepper(ctx, env, 'Start', timeStr, PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
-      if (env.input.hit === 'hr_minus') st.composeHour = (st.composeHour + 23) % 24;
-      if (env.input.hit === 'hr_plus') st.composeHour = (st.composeHour + 1) % 24;
-      y += rowH + GAP;
-
-      drawStepper(ctx, env, 'Minute', pad2(st.composeMin), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
-      if (env.input.hit === 'min_minus') st.composeMin = (st.composeMin + 45) % 60;
-      if (env.input.hit === 'min_plus') st.composeMin = (st.composeMin + 15) % 60;
-      y += rowH + GAP;
-
-      drawStepper(ctx, env, 'Duration', durLabel(st.composeDurMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
-      if (env.input.hit === 'dur_minus') st.composeDurMin = clamp(st.composeDurMin - 15, 15, 1440);
-      if (env.input.hit === 'dur_plus') st.composeDurMin = clamp(st.composeDurMin + 15, 15, 1440);
-      y += rowH + GAP * 2;
-    }
-
-    // Calendar picker — tap to cycle writable calendars
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText('CALENDAR', PAD, y);
-    y += FONT.small + GAP;
-    var calLabel = cal ? (cal.name + (cal.account ? '  (' + cal.account + ')' : '')) : 'No writable calendar';
-    ctx.setFont(FONT.body);
-    calLabel = truncateText(ctx, calLabel + (wc.length > 1 ? '   ⟳' : ''), W - PAD * 2 - GAP * 2);
-    drawButton(ctx, env, calLabel, PAD, y, W - PAD * 2, fieldH, 'cal_cycle');
-    if (env.input.hit === 'cal_cycle' && wc.length) {
-      st.composeCalIdx = (clamp(st.composeCalIdx, 0, wc.length - 1) + 1) % wc.length;
-    }
-    y += fieldH + GAP * 2;
-
-    // Cancel / Save
-    var canSave = !!st.eventText && !!cal;
-    drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'compose_cancel');
-    drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'compose_save', { filled: canSave });
-    if (env.input.hit === 'compose_cancel') { closeCompose(env); return; }
-    if ((env.input.hit === 'compose_save' || env.input.key === 'Enter') && canSave) saveCompose(env);
-
-    if (_syncError) {
-      y += fieldH + GAP;
-      ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
-      ctx.fillText(truncateText(ctx, 'Error: ' + _syncError, W - PAD * 2), PAD, y);
-    }
+    if (canAdd && env.input.hit === 'add_event') openNew(env);
   },
 
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
