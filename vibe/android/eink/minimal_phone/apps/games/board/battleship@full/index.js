@@ -56,7 +56,11 @@ function canPlace(grid, col, row, size, horiz) {
     var c = horiz ? col + i : col;
     var r = horiz ? row : row + i;
     if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return false;
-    if (gridGet(grid, c, r) !== 0) return false;
+    // the cell and all 8 neighbors must be clear -> ships never touch
+    // (including diagonally). gridGet returns -1 off-board, so edges are fine.
+    for (var dr = -1; dr <= 1; dr++)
+      for (var dc = -1; dc <= 1; dc++)
+        if (gridGet(grid, c + dc, r + dr) === 1) return false;
   }
   return true;
 }
