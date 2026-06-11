@@ -122,12 +122,25 @@ module.exports = {
       return;
     }
 
-    // ── Compute apps for grid pages ──
+    // ── Compute layout + apps for grid pages ──
     var cols = (env.params && env.params.columns) || 4;
     // Icon fills ~60% of column width so labels don't dwarf the glyph on hi-dpi
     var colW = Math.floor((env.w - PAD * 2) / cols);
     var iconSize = Math.max(80, Math.floor(colW * 0.6));
-    var rowsPerGridPage = 3;
+
+    // Vertical budget: replicate the status-strip + nav-strip reservations here so
+    // we can auto-fit as many grid rows as the screen allows (was a hardcoded 3).
+    ctx.setFont(FONT.body);
+    var statusH = ctx.measureText('Mg').height;
+    var contentY = SECTION + statusH + GAP + 3 + GAP;
+    var contentH = H - contentY - STRIP_H - GAP;
+
+    ctx.setFont(FONT.small);
+    var gridLabelH = ctx.measureText('Mg').height;
+    // Must match _renderGrid's rowH exactly so rows don't overflow the nav strip.
+    var gridRowH = iconSize + GAP + gridLabelH + GAP * 2;
+    var gridBodyH = contentH - (FONT.section + GAP * 2);  // minus "APPS / Page N" header
+    var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var perGridPage = cols * rowsPerGridPage;
     var gridApps = s.apps;
     var gridPages = Math.max(1, Math.ceil(gridApps.length / perGridPage));
@@ -177,9 +190,7 @@ module.exports = {
     y += statusM.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, 3);
     y += 3 + GAP;
-
-    var contentY = y;
-    var contentH = H - contentY - STRIP_H - GAP;
+    // contentY / contentH were computed above (identical to `y` here).
 
     // ── Page content ──
     if (s.page === -1) {
