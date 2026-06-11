@@ -60,6 +60,7 @@ var _capturing = false;
 
 // UI / UX state (prefs live in env.state: lens, timerSec, bw, ev).
 var _camCount = 1;       // how many lenses (from getCameraIdList); >1 => show Flip
+var _sensorOrientation = 90;  // SENSOR_ORIENTATION of the open lens; drives JPEG_ORIENTATION
 var _torchOn = false;    // FLASH_MODE_TORCH on the repeating request (back lens)
 var _countdownEnd = 0;   // epoch ms the self-timer fires at (0 = idle)
 var _flashUntil = 0;     // epoch ms to keep the shutter blink visible until
@@ -157,9 +158,40 @@ function openCamera(env) {
       if (s.lens === undefined || s.lens >= _camCount) s.lens = 0;
       var camId = '' + s.lens;
       setStatus(env, 'opening camera ' + camId);
-      openWithId(env, camId);
+      // Read SENSOR_ORIENTATION so saved full-res JPEGs are tagged upright; the
+      // device is locked portrait so JPEG_ORIENTATION = the sensor angle. Best
+      // effort — open regardless of whether the read succeeds.
+      readSensorOrientation(env, camId, function() { openWithId(env, camId); });
     });
   });
+}
+
+// _cm.getCameraCharacteristics(camId).get(SENSOR_ORIENTATION) -> int, stored in
+// _sensorOrientation (default 90 if anything fails).
+function readSensorOrientation(env, camId, done) {
+  _sensorOrientation = 90;
+  env.jni.call(_cm, 'getCameraCharacteristics',
+    '(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;',
+    [camId], function(e1, chars) {
+      if (e1 || !chars || chars < 0) { done(); return; }
+      env.jni.getStaticField('android/hardware/camera2/CameraCharacteristics',
+        'SENSOR_ORIENTATION', 'Landroid/hardware/camera2/CameraCharacteristics$Key;',
+        function(e2, keyH) {
+          if (e2 || !keyH || keyH < 0) { env.jni.release(chars); done(); return; }
+          env.jni.call(chars, 'get',
+            '(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;',
+            [keyH], function(e3, intObj) {
+              env.jni.release(keyH);
+              if (e3 || !intObj || intObj < 0) { env.jni.release(chars); done(); return; }
+              var v = env.jni.callSync(intObj, 'intValue', '()I', []);
+              if (typeof v === 'number' && v >= 0) _sensorOrientation = v;
+              env.jni.release(intObj);
+              env.jni.release(chars);
+              env.log('camera: sensor orientation ' + _sensorOrientation);
+              done();
+            });
+        });
+    });
 }
 
 function openWithId(env, camId) {
@@ -347,15 +379,15 @@ function applyRepeating(env, done) {
 
 // builder.set(CaptureRequest.<field>, Integer.valueOf(value)). The key is a
 // static CaptureRequest$Key field; the value must be boxed for the Object param.
-function setRequestKey(env, fieldName, valueInt, done) {
-  if (!_reqBuilder) { if (done) done(); return; }
+function setRequestKey(env, builder, fieldName, valueInt, done) {
+  if (!builder) { if (done) done(); return; }
   env.jni.getStaticField('android/hardware/camera2/CaptureRequest', fieldName,
     'Landroid/hardware/camera2/CaptureRequest$Key;', function(e1, keyH) {
       if (e1 || !keyH || keyH < 0) { if (done) done(); return; }
       env.jni.callStatic('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;',
         [valueInt], function(e2, intH) {
           if (e2 || !intH || intH < 0) { env.jni.release(keyH); if (done) done(); return; }
-          env.jni.call(_reqBuilder, 'set',
+          env.jni.call(builder, 'set',
             '(Landroid/hardware/camera2/CaptureRequest$Key;Ljava/lang/Object;)V',
             [keyH, intH], function() {
               env.jni.release(keyH); env.jni.release(intH);
@@ -369,8 +401,8 @@ function setRequestKey(env, fieldName, valueInt, done) {
 // then restart the repeating request so they take effect on the live preview.
 function applyControls(env, done) {
   var ev = (env.state && env.state.ev) || 0;
-  setRequestKey(env, 'CONTROL_AE_EXPOSURE_COMPENSATION', ev, function() {
-    setRequestKey(env, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
+  setRequestKey(env, _reqBuilder, 'CONTROL_AE_EXPOSURE_COMPENSATION', ev, function() {
+    setRequestKey(env, _reqBuilder, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
       applyRepeating(env, done);
     });
   });
@@ -412,15 +444,15 @@ function fireCapture(env) {
 function triggerFocus(env, lx, ly) {
   _focusAt = { x: lx, y: ly, until: Date.now() + 900 };
   if (_state !== 'live' || !_session || !_reqBuilder) return;
-  setRequestKey(env, 'CONTROL_AF_TRIGGER', 1, function() {
+  setRequestKey(env, _reqBuilder, 'CONTROL_AF_TRIGGER', 1, function() {
     env.jni.call(_reqBuilder, 'build',
       '()Landroid/hardware/camera2/CaptureRequest;', [], function(e1, req) {
-        if (e1 || req < 0) { setRequestKey(env, 'CONTROL_AF_TRIGGER', 0, function(){}); return; }
+        if (e1 || req < 0) { setRequestKey(env, _reqBuilder, 'CONTROL_AF_TRIGGER', 0, function(){}); return; }
         env.jni.call(_session, 'capture',
           '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
           [req, null, _handler], function() {
             env.jni.release(req);
-            setRequestKey(env, 'CONTROL_AF_TRIGGER', 0, function(){});
+            setRequestKey(env, _reqBuilder, 'CONTROL_AF_TRIGGER', 0, function(){});
           });
       });
   });
@@ -550,6 +582,9 @@ function saveFullRes(env) {
     '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
     [TEMPLATE_STILL_CAPTURE], function(e1, builder) {
       if (e1 || builder < 0) { _capturing = false; savePreviewSnapshot(env); return; }
+      // Tag the JPEG upright. Device is locked portrait, so the desired angle is
+      // the sensor orientation (same formula for front: deviceOrientation 0).
+      setRequestKey(env, builder, 'JPEG_ORIENTATION', _sensorOrientation, function() {
       env.jni.call(builder, 'addTarget', '(Landroid/view/Surface;)V', [_jpegSurface], function() {
         env.jni.call(builder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
           function(e2, req) {
@@ -562,6 +597,7 @@ function saveFullRes(env) {
                 if (e3) { _capturing = false; setStatus(env, 'capture failed'); }
               });
           });
+      });
       });
     });
 }
