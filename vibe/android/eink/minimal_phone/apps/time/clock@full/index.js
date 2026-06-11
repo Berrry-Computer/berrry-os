@@ -100,12 +100,15 @@ var TIMER_PRESETS = [
   { label: '50m', secs: 3000 }
 ];
 
-function formatOffset(off) {
-  var sign = off >= 0 ? '+' : '-';
-  var abs = Math.abs(off);
-  var h = Math.floor(abs);
-  var m = Math.round((abs - h) * 60);
-  return sign + h + ':' + pad2(m);
+// A city's current wall time given its UTC offset (hours, may be fractional like
+// +5.5). Works in whole minutes so half-hour zones are exact. dayDelta is -1/0/+1
+// vs the local day.
+function cityTime(now, offset) {
+  var localOffset = -now.getTimezoneOffset() / 60;
+  var total = now.getHours() * 60 + now.getMinutes() + Math.round((offset - localOffset) * 60);
+  var dayDelta = Math.floor(total / 1440);
+  var min = ((total % 1440) + 1440) % 1440;
+  return { h: Math.floor(min / 60), m: min % 60, dayDelta: dayDelta };
 }
 
 function drawTabBar(ctx, env, tab, running) {
@@ -129,7 +132,7 @@ function drawTabBar(ctx, env, tab, running) {
     var lx = tx + Math.floor((tabW - tm.width) / 2);
     var ly = Math.floor((barH - FONT.body) / 2);
     ctx.fillText(label, lx, ly);
-    if (isRun) ctx.fillCircle(lx + tm.width + 7, ly + 5, 3);
+    if (isRun) ctx.fillCircle(lx + tm.width + 9, ly + Math.floor(FONT.body / 2), 3);
     if (i === tab) ctx.fillRect(lx, barH - 6, tm.width, 3);
     env.hitZone(tx, 0, tabW, barH, 'tab_' + i);
   }
@@ -158,9 +161,69 @@ function drawSectionHeader(ctx, env, title, hitId, y) {
   return hdrH + GAP;
 }
 
+// Cities not yet added, in preset order.
+function availableZones(s) {
+  var out = [];
+  for (var i = 0; i < ZONES_PRESET.length; i++) {
+    var taken = false;
+    for (var j = 0; j < s.zones.length; j++) {
+      if (s.zones[j].city === ZONES_PRESET[i].city) { taken = true; break; }
+    }
+    if (!taken) out.push(ZONES_PRESET[i]);
+  }
+  return out;
+}
+
+// Dedicated full-screen city picker: its own compact title, and each city shows
+// the time there NOW (more useful than a raw UTC offset). The tab-bar chevron
+// cancels it (handled in render()).
+function renderZonePicker(ctx, env, y) {
+  var W = env.w, H = env.h, s = env.state;
+  var now = env.system.time;
+
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.section);
+  centerText(ctx, 'Add a city', y, W);
+  y += FONT.section + GAP;
+  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+  y += RULE + GAP;
+
+  var available = availableZones(s);
+  if (available.length === 0) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'All cities added', y + GAP * 3, W);
+    return;
+  }
+
+  var rowH = 58;
+  scrollList(ctx, env, {
+    items: available, y: y, h: H - y, rowH: rowH, stateKey: 'zoneScroll',
+    renderItem: function(idx, ix, iy, iw) {
+      var z = available[idx];
+      var t = cityTime(now, z.offset);
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      ctx.fillText(z.city, ix, iy + Math.floor((rowH - FONT.body) / 2));
+      rightText(ctx, fmtHM(t.h, t.m, s.hour24), iy + Math.floor((rowH - FONT.body) / 2), W);
+      env.hitZone(ix, iy, W - PAD * 2, rowH, 'addzone_' + idx);
+      ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
+    }
+  });
+
+  for (var k = 0; k < available.length; k++) {
+    if (env.input.hit === 'addzone_' + k) {
+      s.zones.push({ city: available[k].city, offset: available[k].offset });
+      s.addingZone = false;
+      break;
+    }
+  }
+}
+
 // ── Clock tab ──
 function renderClock(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
+
+  if (s.addingZone) { renderZonePicker(ctx, env, y); return; }
 
   var now = env.system.time;
   var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
@@ -193,55 +256,6 @@ function renderClock(ctx, env, y) {
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
   y += RULE + GAP;
 
-  if (s.addingZone) {
-    // Zone picker
-    ctx.setFont(FONT.section);
-    centerText(ctx, 'Add time zone', y, W);
-    var hm = ctx.measureText('Add time zone');
-    y += hm.height + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
-
-    // Filter out already-added zones
-    var available = [];
-    for (var i = 0; i < ZONES_PRESET.length; i++) {
-      var already = false;
-      for (var j = 0; j < s.zones.length; j++) {
-        if (s.zones[j].city === ZONES_PRESET[i].city) { already = true; break; }
-      }
-      if (!already) available.push(ZONES_PRESET[i]);
-    }
-
-    if (available.length === 0) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'All zones added', y + GAP * 2, W);
-      return;
-    }
-
-    var rowH = 50;
-    scrollList(ctx, env, {
-      items: available, y: y, h: H - y, rowH: rowH, stateKey: 'zoneScroll',
-      renderItem: function(idx, ix, iy, iw) {
-        var z = available[idx];
-        ctx.setFont(FONT.body);
-        ctx.fillText(z.city, ix, iy + Math.floor((rowH - 18) / 2));
-        rightText(ctx, formatOffset(z.offset), iy + Math.floor((rowH - 18) / 2), W);
-        env.hitZone(ix, iy, W - PAD * 2, rowH, 'addzone_' + idx);
-        ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
-      }
-    });
-
-    // Handle zone selection
-    for (var k = 0; k < available.length; k++) {
-      if (env.input.hit === 'addzone_' + k) {
-        s.zones.push({ city: available[k].city, offset: available[k].offset });
-        s.addingZone = false;
-        break;
-      }
-    }
-    return;
-  }
-
   // "Cities" section header with a quiet + at the right — the action recedes,
   // the times become the content.
   y += drawSectionHeader(ctx, env, 'Cities', 'add_zone', y);
@@ -258,19 +272,13 @@ function renderClock(ctx, env, y) {
   }
 
   // Zone list
-  var localOffset = -now.getTimezoneOffset() / 60;
   var rowH2 = 50;
   scrollList(ctx, env, {
     items: s.zones, y: y, h: H - y, rowH: rowH2, stateKey: 'zoneListScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = s.zones[idx];
-      var dh = z.offset - localOffset;
-      var rawH = hours + dh;
-      var zoneMins = minutes + Math.round((dh % 1) * 60);
-      if (zoneMins >= 60) { zoneMins -= 60; rawH++; }
-      if (zoneMins < 0) { zoneMins += 60; rawH--; }
-      var dayDelta = Math.floor(rawH / 24);
-      var zoneHours = ((rawH % 24) + 24) % 24;
+      var t = cityTime(now, z.offset);
+      var zoneHours = t.h, zoneMins = t.m, dayDelta = t.dayDelta;
 
       ctx.setFont(FONT.body);
       ctx.fillText(z.city, ix, iy + Math.floor((rowH2 - 18) / 2));
@@ -422,8 +430,9 @@ function renderAlarm(ctx, env, y) {
     }
     y += GAP;
 
-    // Label field
+    // Label field (reset font — the digit boxes left it at jumbo)
     var lblH = 46;
+    ctx.setFont(FONT.body);
     drawTextField(ctx, env, s.alarmLabel || '', PAD, y, W - PAD * 2, lblH, 'afield_label',
       { focused: s.alarmEditField === 'label', placeholder: 'Label (optional)' });
     env.hitZone(PAD, y, W - PAD * 2, lblH, 'afield_label');
@@ -488,10 +497,11 @@ function renderAlarm(ctx, env, y) {
   y += drawSectionHeader(ctx, env, headline, 'add_alarm', y);
 
   if (s.alarms.length === 0) {
+    var cy0 = y + Math.floor((H - y) / 2) - FONT.body;
     ctx.setFont(FONT.body);
-    centerText(ctx, 'No alarms yet', y + GAP * 2, W);
+    centerText(ctx, 'No alarms yet', cy0, W);
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Tap + to add one', y + GAP * 2 + FONT.body + GAP, W);
+    centerText(ctx, 'Tap + to add one', cy0 + FONT.body + GAP, W);
     return;
   }
 
@@ -667,7 +677,14 @@ function renderTimer(ctx, env, y) {
     // Edit mode — one microwave display. Type digits; they load from the right.
     var hasDigits = (s.timerDigits || '').length > 0;
     var disp = timerDigitsToDisplay(s.timerDigits);
-    var dy = y + GAP * 3;
+
+    // Vertically center the whole cluster (display + hint + presets [+ pips]) in
+    // the area between the tab bar and the buttons — no more top-heavy void.
+    var hasPips = s.sessionsDone > 0;
+    var blockH = FONT.jumbo + GAP + FONT.small + GAP * 3 + 40
+      + (hasPips ? (GAP * 3 + 10 + GAP + FONT.small) : 0);
+    var availH = (btnY - GAP) - y;
+    var dy = y + Math.max(GAP * 2, Math.floor((availH - blockH) / 2));
 
     ctx.setFont(FONT.jumbo);
     if (!hasDigits) ctx.setAlpha(0.35);   // dim the 00:00 placeholder
@@ -714,11 +731,13 @@ function renderTimer(ctx, env, y) {
     }
   }
 
-  // Buttons
+  // Buttons. Start is filled only when there's a time to start; otherwise it
+  // recedes to an outline so the screen doesn't promise an action that no-ops.
   var btnW = Math.floor((W - PAD * 3) / 2);
   ctx.setFont(FONT.section);
   var startLabel = s.timerRunning ? 'Pause' : 'Start';
-  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { filled: true });
+  var canStart = s.timerRunning || s.timerRemaining > 0 || timerDigitsToSecs(s.timerDigits) > 0;
+  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', canStart ? { filled: true } : {});
   drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
 }
 
@@ -745,7 +764,7 @@ function checkAlarms(env) {
       if (!a.enabled || pad2(a.hour) + ':' + pad2(a.minute) !== key) continue;
       var days = alarmDays(a);
       if (days.length && days.indexOf(today) === -1) continue;
-      s.alarmRinging = { hour: a.hour, minute: a.minute, id: a.id, repeat: a.repeat };
+      s.alarmRinging = { hour: a.hour, minute: a.minute, id: a.id, repeat: a.repeat, label: a.label };
       s.alarmFiredKey = key;
       s.alarmRingBuzzAt = 0;
       if (a.repeat === 'once') a.enabled = false;
@@ -759,12 +778,6 @@ function checkAlarms(env) {
 
 function renderAlarmRing(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
-
-  // Re-buzz every ~2.5s while the alarm is ringing
-  if (!s.alarmRingBuzzAt || Date.now() - s.alarmRingBuzzAt > 2500) {
-    android.vibratePattern(env, [0, 500, 300, 500]);
-    s.alarmRingBuzzAt = Date.now();
-  }
   env.timer(1500);
 
   ctx.clear('#FFFFFF');
@@ -778,6 +791,12 @@ function renderAlarmRing(ctx, env) {
   ctx.setFont(FONT.jumbo);
   var tm = ctx.measureText(timeStr);
   ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), Math.floor(H * 0.30));
+
+  // Label (if any) tells you which alarm this is
+  if (a.label) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, a.label, Math.floor(H * 0.30) + FONT.jumbo + GAP, W);
+  }
 
   var btnH = 60;
   var btnW = Math.floor((W - PAD * 3) / 2);
@@ -797,6 +816,13 @@ function renderAlarmRing(ctx, env) {
     s.alarmRinging = null;
     s.snoozeAt = null;
     s.snoozeAlarm = null;
+  }
+
+  // Re-buzz every ~2.5s. Done LAST so a vibrator/JNI hiccup can never abort the
+  // frame before the alert is drawn (a blank alarm screen is the worst failure).
+  if (s.alarmRinging && (!s.alarmRingBuzzAt || Date.now() - s.alarmRingBuzzAt > 2500)) {
+    android.vibratePattern(env, [0, 500, 300, 500]);
+    s.alarmRingBuzzAt = Date.now();
   }
 }
 
@@ -868,7 +894,7 @@ module.exports = {
       for (var ai = 0; ai < s.alarms.length; ai++) {
         var fa = s.alarms[ai];
         if (fa.enabled && fa.hour === fh && fa.minute === fm) {
-          s.alarmRinging = { hour: fh, minute: fm, id: fa.id, repeat: fa.repeat };
+          s.alarmRinging = { hour: fh, minute: fm, id: fa.id, repeat: fa.repeat, label: fa.label };
           s.alarmRingBuzzAt = 0;
           // setAlarmClock is one-shot: re-arm repeats for their next occurrence;
           // a 'once' alarm has done its job, so switch it off.
