@@ -20,6 +20,7 @@ var REPLY_PATH = VIBE_ROOT + '/claude-reply.json';
 var providers = {
   location: 'location',
   contacts: 'contacts',
+  calendar: 'calendar',
   sms:      'sms',
   calllog:  'calllog',
   fs:       'fs',

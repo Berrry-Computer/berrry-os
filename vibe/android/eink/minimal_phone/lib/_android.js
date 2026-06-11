@@ -430,6 +430,37 @@ function requestContactsPermission(env, activity, cb) {
     });
 }
 
+// READ_CALENDAR + WRITE_CALENDAR grant. Same poll-after-ask pattern as the
+// contacts shim above — Android delivers the grant via
+// onRequestPermissionsResult, which we don't observe, so callers re-check
+// via hasCalendarPermission after a tap. Note: both perms must be declared
+// in AndroidManifest.xml or the OS auto-denies without showing a prompt.
+function hasCalendarPermission(env, activity, cb) {
+  env.jni.call(activity, 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.READ_CALENDAR'],
+    function(err, read) {
+      if (err || read !== 0) { cb(false); return; }
+      env.jni.call(activity, 'checkSelfPermission',
+        '(Ljava/lang/String;)I', ['android.permission.WRITE_CALENDAR'],
+        function(err2, write) {
+          cb(!err2 && write === 0);
+        });
+    });
+}
+
+function requestCalendarPermission(env, activity, cb) {
+  env.jni.newArray('java/lang/String',
+    ['android.permission.READ_CALENDAR', 'android.permission.WRITE_CALENDAR'],
+    function(err, perms) {
+      if (err) { cb('perm array alloc failed'); return; }
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+        [perms, 5], function(err2) {
+          env.jni.release(perms);
+          cb(err2);
+        });
+    });
+}
+
 // --- Alarms (AlarmManager.setAlarmClock — no permission, fires through Doze) ---
 
 // FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT ; cancel uses IMMUTABLE | NO_CREATE.
@@ -545,6 +576,8 @@ module.exports = {
   hasAudioPermission: hasAudioPermission,
   hasContactsPermission: hasContactsPermission,
   requestContactsPermission: requestContactsPermission,
+  hasCalendarPermission: hasCalendarPermission,
+  requestCalendarPermission: requestCalendarPermission,
   radioPlay: radioPlay,
   radioStop: radioStop,
   radioAdopt: radioAdopt,

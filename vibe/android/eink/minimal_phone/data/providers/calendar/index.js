@@ -1,0 +1,153 @@
+// Calendar ContentProvider
+//
+// Reads/writes the Android CalendarProvider (content://com.android.calendar).
+// On a phone signed into a Google account the Google sync adapter populates
+// this same provider, so listing events here returns Google Calendar events
+// for free, two-way, with no OAuth in our code.
+//
+// Requires READ_CALENDAR / WRITE_CALENDAR in AndroidManifest.xml (added
+// alongside this provider). Until the APK is rebuilt with those, every call
+// rejects with a permission error — the widget shows a "grant access" state.
+//
+// Usage:
+//   var cal = require('./calendar');
+//   cal.listCalendars(env)
+//     -> Promise<[{id, name, account, color, tz, writable, visible}]>
+//   cal.listEvents(env, {start, end})        // epoch ms range
+//     -> Promise<[{id, eventId, calId, title, start, end, allDay, location}]>
+//   cal.addEvent(env, {calId, title, start, end, allDay, location, tz, desc})
+//     -> Promise<eventId>
+//   cal.removeEvent(env, eventId)
+//     -> Promise<rowsAffected>
+//
+// `id` on a listEvents row is the instance event_id (same as the Events._ID);
+// pass it straight to removeEvent.
+
+var content = require('./_content.js');
+
+var CALENDARS_URI = 'content://com.android.calendar/calendars';
+var EVENTS_URI    = 'content://com.android.calendar/events';
+// Instances expands recurring events into concrete occurrences. The query
+// window is baked into the path as /when/<beginMs>/<endMs>.
+var INSTANCES_BASE = 'content://com.android.calendar/instances/when';
+
+// CalendarContract.Calendars column names.
+var CAL_COLS = ['_id', 'calendar_displayName', 'account_name',
+                'calendar_color', 'calendar_timezone',
+                'calendar_access_level', 'visible'];
+// CAL_ACCESS_CONTRIBUTOR — minimum level that may insert events.
+var CAL_ACCESS_CONTRIBUTOR = 500;
+
+// CalendarContract.Instances column names (Instances inherits Events cols
+// plus begin/end/event_id).
+var INST_COLS = ['event_id', 'begin', 'end', 'title', 'allDay',
+                 'eventLocation', 'calendar_id'];
+
+function n(v) { var x = parseInt(v, 10); return isNaN(x) ? null : x; }
+
+function listCalendars(env) {
+  return content.query(env, CALENDARS_URI, CAL_COLS, null, null,
+                       'calendar_displayName ASC')
+    .then(function(rows) {
+      return rows.map(function(r) {
+        var access = n(r[5]);
+        return {
+          id: n(r[0]),
+          name: r[1] || '(unnamed)',
+          account: r[2] || '',
+          color: n(r[3]),
+          tz: r[4] || null,
+          writable: access != null && access >= CAL_ACCESS_CONTRIBUTOR,
+          visible: r[6] === '1' || r[6] === 1
+        };
+      });
+    });
+}
+
+// Events whose instances overlap [start, end). Returns one row per instance
+// (recurring events expanded). Sorted by start ascending.
+function listEvents(env, opts) {
+  opts = opts || {};
+  var start = opts.start, end = opts.end;
+  if (start == null || end == null) {
+    return Promise.reject('calendar.listEvents: need {start, end}');
+  }
+  var uri = INSTANCES_BASE + '/' + Math.floor(start) + '/' + Math.floor(end);
+  return content.query(env, uri, INST_COLS, null, null, 'begin ASC')
+    .then(function(rows) {
+      var out = [];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var eid = n(r[0]);
+        if (eid == null) continue;
+        out.push({
+          id: eid,
+          eventId: eid,
+          calId: n(r[6]),
+          title: r[3] || '(no title)',
+          start: n(r[1]),
+          end: n(r[2]),
+          allDay: r[4] === '1' || r[4] === 1,
+          location: r[5] || ''
+        });
+      }
+      return out;
+    });
+}
+
+// Parse 'content://com.android.calendar/events/42' -> 42.
+function tailId(uri) {
+  if (!uri) return null;
+  var m = String(uri).match(/\/(\d+)(?:\?|$)/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+// Insert an event. For all-day events CalendarContract requires UTC-midnight
+// boundaries and eventTimezone='UTC'; for timed events dtstart/dtend are
+// absolute epoch ms and the timezone is the owning calendar's zone.
+function addEvent(env, ev) {
+  if (!ev || ev.calId == null) {
+    return Promise.reject('calendar.addEvent: need calId');
+  }
+  if (!ev.title) return Promise.reject('calendar.addEvent: need title');
+  if (ev.start == null || ev.end == null) {
+    return Promise.reject('calendar.addEvent: need start/end');
+  }
+  var values = {
+    calendar_id: ev.calId,
+    title: ev.title,
+    dtstart: Math.floor(ev.start),
+    dtend: Math.floor(ev.end),
+    hasAlarm: 0
+  };
+  if (ev.allDay) {
+    values.allDay = 1;
+    values.eventTimezone = 'UTC';
+  } else {
+    values.allDay = 0;
+    values.eventTimezone = ev.tz || 'UTC';
+  }
+  if (ev.location) values.eventLocation = ev.location;
+  if (ev.desc) values.description = ev.desc;
+
+  return content.insert(env, EVENTS_URI, values).then(function(uri) {
+    var id = tailId(uri);
+    if (id == null) return Promise.reject('calendar.addEvent: no id back');
+    return id;
+  });
+}
+
+function removeEvent(env, arg) {
+  var id = (typeof arg === 'number') ? arg
+         : (arg && arg.eventId != null) ? arg.eventId
+         : (arg && arg.id != null) ? arg.id : null;
+  if (id == null) return Promise.reject('calendar.removeEvent: need eventId');
+  return content.delete(env, EVENTS_URI, '_id = ?', [String(id)]);
+}
+
+module.exports = {
+  listCalendars: listCalendars,
+  listEvents: listEvents,
+  addEvent: addEvent,
+  removeEvent: removeEvent
+};
