@@ -63,10 +63,71 @@ function rangeCovers(start, end) {
          start >= _rangeStart && end <= _rangeEnd;
 }
 
+var MONTHS = ['January','February','March','April','May','June',
+              'July','August','September','October','November','December'];
+var MON3 = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var DOW3 = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+var DOW_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+
+function localKey(y, m, d) {
+  var dd = new Date(y, m, d);
+  return dd.getFullYear() + '-' + pad2(dd.getMonth() + 1) + '-' + pad2(dd.getDate());
+}
+function byStart(a, b) { return (a.start || 0) - (b.start || 0); }
+function eventsOn(y, m, d) {
+  return (_events[localKey(y, m, d)] || []).slice().sort(byStart);
+}
+
+// Move the focused date (viewYear/Month/selectedDay) by `days`, normalizing.
+function shiftDate(st, days) {
+  var d = new Date(st.viewYear, st.viewMonth, st.selectedDay + days);
+  st.viewYear = d.getFullYear();
+  st.viewMonth = d.getMonth();
+  st.selectedDay = d.getDate();
+}
+
+// Permission / loading gate shared by all views. Returns true if it drew the
+// gate (caller should stop), false when access is granted.
+function drawPermGate(ctx, env, y) {
+  if (_permState === 'granted') return false;
+  ctx.setFont(FONT.small);
+  ctx.setColor('#000000');
+  ctx.fillText(_permState === 'asked'
+    ? 'Calendar access needed — tap Grant'
+    : 'Checking calendar access...', PAD, y);
+  if (_permState === 'asked') {
+    drawButton(ctx, env, 'Grant access', PAD, y + FONT.small + GAP, env.w - PAD * 2, 48, 'grant');
+    if (env.input.hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); }
+  }
+  return true;
+}
+
+// One agenda row: bullet + time + title, with a delete button. Row tap edits,
+// X deletes. Ids are keyed by ev.id so they're unique across the screen.
+function drawAgendaEvent(ctx, env, ev, x, y, w, rowH) {
+  var del = 44;
+  ctx.setColor('#000000');
+  ctx.fillCircle(x + 4, y + Math.floor(rowH / 2), 3);
+  ctx.setFont(FONT.body);
+  var fm = ctx.measureText('Mg');
+  var tl = timeLabel(ev);
+  var label = (tl ? tl + '  ' : '') + ev.title;
+  var t = truncateText(ctx, label, w - 16 - del - GAP);
+  ctx.fillText(t, x + 16, y + Math.floor((rowH - fm.height) / 2));
+  env.hitZone(x, y, w - del - GAP, rowH, 'edit_' + ev.id);
+  if (env.input.hit === 'edit_' + ev.id) openEdit(env, ev);
+  drawIconButton(ctx, env, 'close', x + w - del, y + Math.floor((rowH - del) / 2), del, del, 'del_' + ev.id, { ghost: true });
+  if (env.input.hit === 'del_' + ev.id) deleteEvent(env, ev);
+}
+
 function loadRange(env, start, end) {
   if (_syncing) return;
   _syncing = true;
   _syncError = null;
+  // Pad the fetched window by a week each side so day/week navigation within
+  // (and just across) the focus period reuses the cache instead of refetching.
+  var PAD7 = 7 * 86400000;
+  var qStart = start - PAD7, qEnd = end + PAD7;
   var calsP = _cals.length ? Promise.resolve(_cals)
                            : calProvider.listCalendars(env);
   calsP.then(function(cals) {
@@ -77,7 +138,7 @@ function loadRange(env, start, end) {
       }
     }
     if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
-    return calProvider.listEvents(env, { start: start, end: end });
+    return calProvider.listEvents(env, { start: qStart, end: qEnd });
   }).then(function(list) {
     // Drop events from hidden/un-synced calendars.
     var visible = {};
@@ -90,8 +151,8 @@ function loadRange(env, start, end) {
       for (var j = 0; j < keys.length; j++) (map[keys[j]] = map[keys[j]] || []).push(ev);
     }
     _events = map;
-    _rangeStart = start;
-    _rangeEnd = end;
+    _rangeStart = qStart;
+    _rangeEnd = qEnd;
     _syncing = false;
     env.log('calendar: loaded ' + list.length + ' events');
     scheduleRerender(env);
@@ -186,6 +247,8 @@ module.exports = {
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     var now = env.system.time;
+    var st = env.state;
+    if (!st.viewMode) st.viewMode = 'month';
 
     // Reload after the compose widget reported a write.
     if (env.cacheShared('calDirty')) {
@@ -202,71 +265,100 @@ module.exports = {
     }
 
     if (handleBack(env)) return;
-    this._renderMonth(ctx, env, now);
+
+    var range = this._range(env);
+    ensureSync(env, range.start, range.end);
+    var y = this._drawChrome(ctx, env, range, now);
+
+    if (st.viewMode === 'day') this._renderDay(ctx, env, y, now);
+    else if (st.viewMode === 'week') this._renderWeek(ctx, env, y, now);
+    else this._renderMonth(ctx, env, y, now);
+
     this._tickTimers(env);
   },
 
-  _renderMonth: function(ctx, env, now) {
+  // {start, end, title} for the current view mode.
+  _range: function(env) {
+    var st = env.state;
+    var mode = st.viewMode || 'month';
+    if (mode === 'month') {
+      return {
+        start: new Date(st.viewYear, st.viewMonth, 1).getTime(),
+        end: new Date(st.viewYear, st.viewMonth + 1, 1).getTime(),
+        title: MONTHS[st.viewMonth] + ' ' + st.viewYear
+      };
+    }
+    if (mode === 'day') {
+      var d0 = new Date(st.viewYear, st.viewMonth, st.selectedDay);
+      return {
+        start: d0.getTime(), end: d0.getTime() + 86400000,
+        title: DOW3[d0.getDay()] + ', ' + MON3[d0.getMonth()] + ' ' + d0.getDate()
+      };
+    }
+    var sel = new Date(st.viewYear, st.viewMonth, st.selectedDay);
+    var ws = new Date(st.viewYear, st.viewMonth, st.selectedDay - sel.getDay());
+    var we = new Date(ws.getTime() + 6 * 86400000);
+    var title = MON3[ws.getMonth()] + ' ' + ws.getDate() + ' – ' +
+                (we.getMonth() === ws.getMonth() ? '' : MON3[we.getMonth()] + ' ') + we.getDate();
+    return { start: ws.getTime(), end: ws.getTime() + 7 * 86400000, title: title };
+  },
+
+  // back + title row, then [<] [D][W][M] [Today] [>]. Returns content-top y.
+  _drawChrome: function(ctx, env, range, now) {
+    var st = env.state, W = env.w;
+    var y = drawHeader(ctx, env, range.title);
+    var h = 48;
+    drawIconButton(ctx, env, 'chevron_left', PAD, y, 52, h, 'cal_prev');
+    drawIconButton(ctx, env, 'chevron_right', W - PAD - 52, y, 52, h, 'cal_next');
+
+    var seg = 46, todayW = 100, grp = seg * 3 + todayW + GAP * 3;
+    var gx = Math.floor((W - grp) / 2);
+    var mode = st.viewMode || 'month';
+    drawButton(ctx, env, 'D', gx, y, seg, h, 'vm_day', { filled: mode === 'day' });
+    drawButton(ctx, env, 'W', gx + (seg + GAP), y, seg, h, 'vm_week', { filled: mode === 'week' });
+    drawButton(ctx, env, 'M', gx + (seg + GAP) * 2, y, seg, h, 'vm_month', { filled: mode === 'month' });
+    drawButton(ctx, env, 'Today', gx + (seg + GAP) * 3, y, todayW, h, 'cal_today');
+
+    if (env.input.hit === 'vm_day') st.viewMode = 'day';
+    else if (env.input.hit === 'vm_week') st.viewMode = 'week';
+    else if (env.input.hit === 'vm_month') st.viewMode = 'month';
+
+    if (env.input.hit === 'cal_today') {
+      st.viewYear = now.getFullYear(); st.viewMonth = now.getMonth(); st.selectedDay = now.getDate();
+    }
+    var goPrev = env.input.hit === 'cal_prev' || env.input.key === 'ArrowLeft';
+    var goNext = env.input.hit === 'cal_next' || env.input.key === 'ArrowRight';
+    if (goPrev || goNext) {
+      var dir = goNext ? 1 : -1;
+      if ((st.viewMode || 'month') === 'month') {
+        st.viewMonth += dir;
+        if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
+        if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
+        st.selectedDay = 1;
+      } else if (st.viewMode === 'week') {
+        shiftDate(st, 7 * dir);
+      } else {
+        shiftDate(st, dir);
+      }
+    }
+    return y + h + GAP * 2;
+  },
+
+  _renderMonth: function(ctx, env, y, now) {
     var W = env.w;
     var st = env.state;
     var todayY = now.getFullYear();
     var todayM = now.getMonth();
     var todayD = now.getDate();
 
-    // Navigation keys
-    if (env.input.key === 'ArrowLeft') {
-      st.viewMonth--;
-      if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
-      st.selectedDay = 1;
-    }
-    if (env.input.key === 'ArrowRight') {
-      st.viewMonth++;
-      if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
-      st.selectedDay = 1;
-    }
-    if (env.input.key === 'ArrowUp' && st.selectedDay > 7) {
-      st.selectedDay -= 7;
-    }
+    // Up/Down move the selection by a week (Left/Right handled by chrome).
+    if (env.input.key === 'ArrowUp' && st.selectedDay > 7) st.selectedDay -= 7;
     if (env.input.key === 'ArrowDown') {
       var maxDay = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
       if (st.selectedDay + 7 <= maxDay) st.selectedDay += 7;
     }
 
-    // Load the visible month's events.
-    var monthStart = new Date(st.viewYear, st.viewMonth, 1).getTime();
-    var monthEnd = new Date(st.viewYear, st.viewMonth + 1, 1).getTime();
-    ensureSync(env, monthStart, monthEnd);
-
-    // Header
-    var months = ['January','February','March','April','May','June',
-                     'July','August','September','October','November','December'];
-    var title = months[st.viewMonth] + ' ' + st.viewYear;
-    var y = drawHeader(ctx, env, title);
-
-    // Prev / Next / Today buttons
-    var btnW = 70;
-    var btnH = 48;
-    drawIconButton(ctx, env, 'chevron_left', PAD, y, btnW, btnH, 'prev_month');
-    drawIconButton(ctx, env, 'chevron_right', W - PAD - btnW, y, btnW, btnH, 'next_month');
-    drawButton(ctx, env, 'Today', W / 2 - 60, y, 120, btnH, 'go_today');
-
-    if (env.input.hit === 'prev_month') {
-      st.viewMonth--;
-      if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
-      st.selectedDay = 1;
-    }
-    if (env.input.hit === 'next_month') {
-      st.viewMonth++;
-      if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
-      st.selectedDay = 1;
-    }
-    if (env.input.hit === 'go_today') {
-      st.viewYear = todayY;
-      st.viewMonth = todayM;
-      st.selectedDay = todayD;
-    }
-
-    y += btnH + GAP * 2;
+    var months = MONTHS;
 
     // Day-of-week headers
     var days = ['Su','Mo','Tu','We','Th','Fr','Sa'];
@@ -415,6 +507,79 @@ module.exports = {
     var canAdd = !!_writeCal;
     drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, y, W - PAD * 2, 48, 'add_event');
     if (canAdd && env.input.hit === 'add_event') openNew(env);
+  },
+
+  // Day view: scrollable agenda of the selected day + add button.
+  _renderDay: function(ctx, env, y, now) {
+    var W = env.w, H = env.h, st = env.state;
+    if (drawPermGate(ctx, env, y)) return;
+
+    var evs = eventsOn(st.viewYear, st.viewMonth, st.selectedDay);
+    var addH = 56, rowH = 44;
+    var listH = H - y - addH - GAP;
+
+    if (evs.length === 0) {
+      ctx.setFont(FONT.small); ctx.setColor('#000000');
+      ctx.fillText(_syncing ? 'Loading...' : (_syncError ? ('Error: ' + _syncError) : 'No events'), PAD, y);
+    } else {
+      scrollList(ctx, env, {
+        items: evs, y: y, h: listH, rowH: rowH, stateKey: 'dayScroll',
+        renderItem: function(i, x, iy, w) { drawAgendaEvent(ctx, env, evs[i], x, iy, w, rowH); }
+      });
+    }
+
+    var canAdd = !!_writeCal;
+    var by = H - addH;
+    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, by, W - PAD * 2, 48, 'add_event');
+    if (canAdd && env.input.hit === 'add_event') openNew(env);
+  },
+
+  // Week view: 7 stacked day sections (header + events), scrollable. Tapping
+  // a day's "+" adds an event on that day; tapping an event edits it.
+  _renderWeek: function(ctx, env, y, now) {
+    var W = env.w, H = env.h, st = env.state;
+    if (drawPermGate(ctx, env, y)) return;
+
+    var sel = new Date(st.viewYear, st.viewMonth, st.selectedDay);
+    var ws = new Date(st.viewYear, st.viewMonth, st.selectedDay - sel.getDay());
+    var todayKey = localKey(now.getFullYear(), now.getMonth(), now.getDate());
+
+    var items = [];
+    for (var i = 0; i < 7; i++) {
+      var d = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + i);
+      items.push({ kind: 'day', date: d });
+      var evs = eventsOn(d.getFullYear(), d.getMonth(), d.getDate());
+      if (evs.length === 0) items.push({ kind: 'empty' });
+      else for (var j = 0; j < evs.length; j++) items.push({ kind: 'event', ev: evs[j] });
+    }
+
+    var rowH = 40;
+    scrollList(ctx, env, {
+      items: items, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'weekScroll',
+      renderItem: function(i, x, iy, w) {
+        var it = items[i];
+        if (it.kind === 'day') {
+          var key = localKey(it.date.getFullYear(), it.date.getMonth(), it.date.getDate());
+          ctx.setFont(FONT.section); ctx.setColor('#000000');
+          var lbl = DOW3[it.date.getDay()] + ' ' + it.date.getDate();
+          ctx.fillText(lbl, x, iy + Math.floor((rowH - FONT.section) / 2));
+          if (key === todayKey) ctx.fillRect(x, iy + rowH - 4, ctx.measureText(lbl).width, 2);
+          var aw = 40;
+          drawButton(ctx, env, '+', x + w - aw, iy + Math.floor((rowH - 36) / 2), aw, 36, 'addday_' + key);
+          if (env.input.hit === 'addday_' + key) {
+            st.viewYear = it.date.getFullYear();
+            st.viewMonth = it.date.getMonth();
+            st.selectedDay = it.date.getDate();
+            openNew(env);
+          }
+        } else if (it.kind === 'empty') {
+          ctx.setFont(FONT.small); ctx.setColor('#000000');
+          ctx.fillText('—', x + 16, iy + Math.floor((rowH - FONT.small) / 2));
+        } else {
+          drawAgendaEvent(ctx, env, it.ev, x + 12, iy, w - 12, rowH);
+        }
+      }
+    });
   },
 
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
