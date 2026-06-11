@@ -70,7 +70,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'SOUND');
+    var y = drawHeader(ctx, env, 'Sound');
     y += GAP * 2;
 
     if (!_loaded) {

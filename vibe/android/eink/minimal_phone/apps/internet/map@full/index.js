@@ -362,7 +362,7 @@ module.exports = {
 
     // === TOP BAR (standard header) ===
     ctx.setColor('#000000');
-    var hdrY = drawHeader(ctx, env, 'MAP');
+    var hdrY = drawHeader(ctx, env, 'Map');
     // Zoom level + GPS indicator (right side of header)
     ctx.setFont(FONT.small);
     var hasGps = env.location && env.location.valid;
@@ -628,7 +628,7 @@ function renderSearch(ctx, env) {
     return;
   }
 
-  var y = drawHeader(ctx, env, 'SEARCH');
+  var y = drawHeader(ctx, env, 'Search');
 
   // Text field
   y += GAP;
@@ -692,7 +692,7 @@ function renderResults(ctx, env) {
     return;
   }
 
-  var y = drawHeader(ctx, env, 'RESULTS');
+  var y = drawHeader(ctx, env, 'Results');
 
   if (_searching) {
     ctx.setFont(FONT.body);

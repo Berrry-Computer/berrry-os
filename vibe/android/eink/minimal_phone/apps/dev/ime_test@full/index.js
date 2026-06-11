@@ -7,7 +7,7 @@ module.exports = {
     const s = env.state;
     ctx.clear("#ffffff");
     ctx.setColor("#000000");
-    drawHeader(ctx, env, "IME TEST");
+    drawHeader(ctx, env, "IME Test");
     handleBack(env);
 
     if (env.input.text && env.input.text.length > 0) {

@@ -25,7 +25,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'SETTINGS');
+    var y = drawHeader(ctx, env, 'Settings');
     y += GAP;
 
     // Settings items

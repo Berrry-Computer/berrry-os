@@ -43,7 +43,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'PHONE');
+    var y = drawHeader(ctx, env, 'Phone');
     y += GAP;
 
     // Tab bar

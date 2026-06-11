@@ -170,7 +170,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Header
-    var y = drawHeader(ctx, env, 'SOLITAIRE');
+    var y = drawHeader(ctx, env, 'Solitaire');
 
     // Top row: Stock, Waste, gap, 4 Foundations
     var topY = y + 2;

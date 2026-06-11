@@ -211,7 +211,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'EMAIL'));
+    var ly = layoutY(drawHeader(ctx, env, 'Email'));
 
     // Setup + Refresh buttons in header area (sized so labels fit)
     var headerBtnY = PAD - 4;

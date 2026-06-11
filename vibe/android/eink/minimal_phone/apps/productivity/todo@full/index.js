@@ -26,7 +26,7 @@ module.exports = {
       if (handleBack(env)) return;
     }
 
-    var ly = layoutY(compact ? PAD : drawHeader(ctx, env, 'TODO'));
+    var ly = layoutY(compact ? PAD : drawHeader(ctx, env, 'Todo'));
     if (compact) {
       // Compact header
       ctx.setFont(FONT.section);

@@ -32,7 +32,7 @@ module.exports = {
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
-    var ly = layoutY(drawHeader(ctx, env, 'NOTES'))
+    var ly = layoutY(drawHeader(ctx, env, 'Notes'))
     ly.gap()
 
     // Search/create field

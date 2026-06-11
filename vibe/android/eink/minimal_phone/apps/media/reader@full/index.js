@@ -24,7 +24,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'READER');
+    var y = drawHeader(ctx, env, 'Reader');
 
     ctx.setFont(FONT.body);
     y += GAP;

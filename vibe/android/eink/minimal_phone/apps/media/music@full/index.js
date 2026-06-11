@@ -206,7 +206,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'MUSIC');
+    var y = drawHeader(ctx, env, 'Music');
     y += GAP;
 
     if (!s.scanDone) {

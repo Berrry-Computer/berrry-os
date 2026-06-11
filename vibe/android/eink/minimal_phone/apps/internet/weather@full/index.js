@@ -297,7 +297,7 @@ function renderList(ctx, env) {
   }
 
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'CITIES');
+  var y = drawHeader(ctx, env, 'Cities');
 
   var rowH = 70;
   var listH = H - y - 48 - GAP * 3;
@@ -367,7 +367,7 @@ function renderSearch(ctx, env) {
   }
 
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'ADD CITY');
+  var y = drawHeader(ctx, env, 'Add City');
   y += GAP;
 
   drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, 48, 'search_field', { focused: true, placeholder: 'Type city name, press Enter' });

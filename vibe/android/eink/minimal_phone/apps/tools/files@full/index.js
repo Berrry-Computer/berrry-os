@@ -29,7 +29,7 @@ module.exports = {
 
     if (handleBack(env)) return;
 
-    var y = drawHeader(ctx, env, 'FILES');
+    var y = drawHeader(ctx, env, 'Files');
     y += GAP;
 
     var fieldH = 44;

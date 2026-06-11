@@ -44,7 +44,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'STOPWATCH');
+    var y = drawHeader(ctx, env, 'Stopwatch');
     y += H < 360 ? GAP : GAP * 3;
 
     // Time display — scale to available height so the same widget fits

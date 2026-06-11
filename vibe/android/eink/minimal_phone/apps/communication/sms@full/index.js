@@ -141,7 +141,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'MESSAGES');
+    var y = drawHeader(ctx, env, 'Messages');
     y += GAP;
 
     // Re-check default-app status while unknown/not-default (cheap JNI call,

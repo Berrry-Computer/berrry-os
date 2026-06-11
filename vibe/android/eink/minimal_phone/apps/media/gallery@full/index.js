@@ -148,7 +148,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Camera / Rescan live in the navbar's action slot now.
-    var y = drawHeader(ctx, env, 'GALLERY', { actions: [
+    var y = drawHeader(ctx, env, 'Gallery', { actions: [
       { label: 'Rescan', id: 'rescan' },
       { label: 'Camera', id: 'gocam' },
     ] });

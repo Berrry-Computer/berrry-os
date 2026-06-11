@@ -533,7 +533,7 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var headerY = drawHeader(ctx, env, 'BATTLESHIP');
+    var headerY = drawHeader(ctx, env, 'Battleship');
 
     // Footer height reserved below the big board (depends on phase)
     var footerH = s.phase === 'place' ? 100 : 215;

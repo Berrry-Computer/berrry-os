@@ -616,7 +616,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Header
-    var y = drawHeader(ctx, env, 'CHESS');
+    var y = drawHeader(ctx, env, 'Chess');
 
     // Board layout
     var boardSize = 480; // 8 * 60

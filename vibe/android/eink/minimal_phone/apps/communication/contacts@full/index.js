@@ -95,7 +95,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'CONTACTS');
+    var y = drawHeader(ctx, env, 'Contacts');
 
     if (s.mode === 'add') {
       renderAdd(ctx, env, s, W, H, y);

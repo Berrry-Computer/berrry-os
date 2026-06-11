@@ -145,7 +145,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'CONNECTIVITY'));
+    var ly = layoutY(drawHeader(ctx, env, 'Connectivity'));
     ly.gap();
 
     if (!_loaded) {

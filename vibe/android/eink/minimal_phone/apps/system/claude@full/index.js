@@ -175,7 +175,7 @@ module.exports = {
 
     if (!compact && handleBack(env)) return;
 
-    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'CLAUDE');
+    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'Claude');
     var ly = layoutY(headerBaseY);
 
     if (compact) {

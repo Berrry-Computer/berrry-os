@@ -213,7 +213,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'RECORDER');
+    var y = drawHeader(ctx, env, 'Recorder');
     y += GAP * 2;
 
     // Recording controls

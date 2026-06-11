@@ -1241,7 +1241,7 @@ function drawCursor(ctx, s) {
 function drawTechScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'TECHNOLOGY');
+  var y = drawHeader(ctx, env, 'Technology');
 
   // Back to map (don't use handleBack — it calls env.back())
   if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'q') {
@@ -1438,7 +1438,7 @@ function drawCityScreen(ctx, env, s, W, H) {
 function drawHelpScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'HOW TO PLAY');
+  var y = drawHeader(ctx, env, 'How to Play');
 
   if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'i' || env.input.key === 'q') {
     s.screen = 'map';
@@ -1555,7 +1555,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // ── Header with back button ──
-    var hdrY = drawHeader(ctx, env, 'PAPERCIV');
+    var hdrY = drawHeader(ctx, env, 'PaperCiv');
     if (handleBack(env)) return;
 
     ctx.setFont(FONT.small);
