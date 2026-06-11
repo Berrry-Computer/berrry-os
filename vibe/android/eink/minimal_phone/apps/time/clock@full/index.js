@@ -45,14 +45,13 @@ var ZONES_PRESET = [
   { city: 'Honolulu', offset: -10 }
 ];
 
+// Quick timers + focus blocks (25/50m) — Pomodoro folded in as presets.
 var TIMER_PRESETS = [
-  { label: '1m', secs: 60 },
   { label: '5m', secs: 300 },
   { label: '10m', secs: 600 },
-  { label: '30m', secs: 1800 }
+  { label: '25m', secs: 1500 },
+  { label: '50m', secs: 3000 }
 ];
-
-var POMO_PRESETS = [15, 25, 50];
 
 function formatOffset(off) {
   var sign = off >= 0 ? '+' : '-';
@@ -62,39 +61,34 @@ function formatOffset(off) {
   return sign + h + ':' + pad2(m);
 }
 
-function drawTabBar(ctx, env, tab, timerRunning, pomoRunning) {
+function drawTabBar(ctx, env, tab, running) {
   var W = env.w;
+  var barH = 50;
 
-  // Minimal back chevron — no redundant title; the active tab labels the screen.
-  var backH = 36;
+  // One bar: back chevron inline at the left, tabs filling the rest.
   ctx.setColor('#000000');
-  drawIcon(ctx, 'back', PAD, Math.floor((backH - 22) / 2), 22, 22);
-  env.hitZone(0, 0, 76, backH, 'back_btn');
+  drawIcon(ctx, 'back', PAD, Math.floor((barH - 24) / 2), 24, 24);
+  var leftInset = PAD + 24 + GAP;
+  env.hitZone(0, 0, leftInset, barH, 'back_btn');
 
-  // Quiet text tabs below the back row; active carries an underline.
-  // Hit zones start at y0 so they don't cover the back chevron.
-  var y0 = backH;
-  var tabH = 42;
-  var tabW = Math.floor(W / TABS.length);
-
+  // Tabs distributed across the space right of the chevron; active underlined.
+  var tabW = Math.floor((W - leftInset) / TABS.length);
   ctx.setFont(FONT.body);
   for (var i = 0; i < TABS.length; i++) {
-    var tx = i * tabW;
+    var tx = leftInset + i * tabW;
     var label = TABS[i];
-    var running = (i === 2 && (timerRunning || pomoRunning));
+    var isRun = (i === 2 && running);
     var tm = ctx.measureText(label);
     var lx = tx + Math.floor((tabW - tm.width) / 2);
-    var ly = y0 + Math.floor((tabH - FONT.body) / 2);
-    ctx.setColor('#000000');
+    var ly = Math.floor((barH - FONT.body) / 2);
     ctx.fillText(label, lx, ly);
-    if (running) ctx.fillCircle(lx + tm.width + 7, ly + 5, 3);
-    if (i === tab) ctx.fillRect(lx, y0 + tabH - 4, tm.width, 3);
-    env.hitZone(tx, y0, tabW, tabH, 'tab_' + i);
+    if (isRun) ctx.fillCircle(lx + tm.width + 7, ly + 5, 3);
+    if (i === tab) ctx.fillRect(lx, barH - 6, tm.width, 3);
+    env.hitZone(tx, 0, tabW, barH, 'tab_' + i);
   }
 
-  var bottomY = y0 + tabH;
-  ctx.fillRect(0, bottomY, W, RULE);
-  return bottomY + RULE + GAP;
+  ctx.fillRect(0, barH, W, RULE);
+  return barH + RULE + GAP;
 }
 
 // ── Clock tab ──
@@ -184,7 +178,7 @@ function renderClock(ctx, env, y) {
   // Add zone button (secondary — ghost so it recedes under the time)
   var btnH = 40;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Add zone', PAD, y, W - PAD * 2, btnH, 'add_zone', { ghost: true });
+  drawButton(ctx, env, 'Add zone', PAD, y, W - PAD * 2, btnH, 'add_zone', {});
   y += btnH + GAP;
 
   if (env.input.hit === 'add_zone') {
@@ -384,7 +378,7 @@ function renderAlarm(ctx, env, y) {
 
   var btnAH = 46;
   ctx.setFont(FONT.section);
-  drawButton(ctx, env, 'New alarm', PAD, y, W - PAD * 2, btnAH, 'add_alarm', { ghost: true });
+  drawButton(ctx, env, 'New alarm', PAD, y, W - PAD * 2, btnAH, 'add_alarm', {});
   y += btnAH + GAP;
 
   // The single most useful line: when does it next ring?
@@ -451,29 +445,7 @@ function renderAlarm(ctx, env, y) {
   });
 }
 
-// ── Timer tab (Timer + Pomodoro, one screen) ──
-function renderTimerTab(ctx, env, y) {
-  var W = env.w, s = env.state;
-
-  if (env.input.hit === 'tmode_timer') s.timerMode = 'timer';
-  if (env.input.hit === 'tmode_pomo') s.timerMode = 'pomo';
-
-  // Segmented mode toggle: Timer | Pomodoro (active is filled)
-  var segH = 38;
-  var segW = Math.floor((W - PAD * 2) / 2);
-  var pomo = s.timerMode === 'pomo';
-  ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Timer', PAD, y, segW, segH, 'tmode_timer', { filled: !pomo });
-  drawButton(ctx, env, 'Pomodoro', PAD + segW, y, segW, segH, 'tmode_pomo', { filled: pomo });
-  y += segH + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP;
-
-  if (pomo) renderPomo(ctx, env, y);
-  else renderTimer(ctx, env, y);
-}
-
-// ── Timer ──
+// ── Timer (countdown + focus presets; Pomodoro folded in) ──
 function renderTimer(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
 
@@ -488,6 +460,7 @@ function renderTimer(ctx, env, y) {
     if (s.timerRemaining <= 0) {
       s.timerRunning = false;
       s.timerLastTick = null;
+      s.sessionsDone = (s.sessionsDone || 0) + 1;
       android.vibratePattern(env, [0, 400, 200, 400]);
       env.cancelTimers();
     } else {
@@ -673,6 +646,18 @@ function renderTimer(ctx, env, y) {
       var px = PAD + pr * (presetW + GAP);
       drawButton(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, 40, 'tpreset_' + pr, {});
     }
+
+    // Focus tally — completed timers today, as filled pips (Pomodoro, folded in)
+    if (s.sessionsDone > 0) {
+      var pipsY = presetY + 40 + GAP * 3;
+      var n = Math.min(s.sessionsDone, 12);
+      var pipGap = 18, pipR = 5;
+      var rowW = (n - 1) * pipGap;
+      var px0 = Math.floor((W - rowW) / 2);
+      for (var k = 0; k < n; k++) ctx.fillCircle(px0 + k * pipGap, pipsY, pipR);
+      ctx.setFont(FONT.small);
+      centerText(ctx, s.sessionsDone + ' done today', pipsY + pipR + GAP, W);
+    }
   }
 
   // Buttons
@@ -681,107 +666,6 @@ function renderTimer(ctx, env, y) {
   var startLabel = s.timerRunning ? 'Pause' : 'Start';
   drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { filled: true });
   drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
-}
-
-// ── Pomodoro tab ──
-function renderPomo(ctx, env, y) {
-  var W = env.w, H = env.h, s = env.state;
-
-  // Tick
-  if (s.pomoRunning && s.pomoLastTick) {
-    var now = Date.now();
-    var elapsed = Math.floor((now - s.pomoLastTick) / 1000);
-    if (elapsed > 0) {
-      s.pomoRemaining = Math.max(0, s.pomoRemaining - elapsed);
-      s.pomoLastTick = now;
-    }
-    if (s.pomoRemaining <= 0) {
-      s.pomoCompleted++;
-      s.pomoRunning = false;
-      s.pomoRemaining = s.pomoDuration * 60;
-      s.pomoLastTick = null;
-      android.vibratePattern(env, [0, 400, 200, 400]);
-      env.cancelTimers();
-    } else {
-      env.timer(1000);
-    }
-  }
-
-  // Duration presets
-  for (var p = 0; p < POMO_PRESETS.length; p++) {
-    if (env.input.hit === 'ppreset_' + p && !s.pomoRunning) {
-      s.pomoDuration = POMO_PRESETS[p];
-      s.pomoRemaining = POMO_PRESETS[p] * 60;
-    }
-  }
-
-  // Controls
-  if (env.input.hit === 'pomo_start') {
-    if (s.pomoRunning) {
-      if (s.pomoLastTick) {
-        var e2 = Math.floor((Date.now() - s.pomoLastTick) / 1000);
-        s.pomoRemaining = Math.max(0, s.pomoRemaining - e2);
-      }
-      s.pomoRunning = false;
-      s.pomoLastTick = null;
-      env.cancelTimers();
-    } else {
-      s.pomoRunning = true;
-      s.pomoLastTick = Date.now();
-      env.timer(1000);
-    }
-  }
-  if (env.input.hit === 'pomo_reset') {
-    s.pomoRunning = false;
-    s.pomoRemaining = s.pomoDuration * 60;
-    s.pomoLastTick = null;
-    s.pomoCompleted = 0;
-    env.cancelTimers();
-  }
-
-  // Duration presets
-  var presetW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
-  ctx.setFont(FONT.body);
-  for (var pr = 0; pr < POMO_PRESETS.length; pr++) {
-    var px = PAD + pr * (presetW + GAP);
-    var label = POMO_PRESETS[pr] + 'm';
-    var active = s.pomoDuration === POMO_PRESETS[pr];
-    drawButton(ctx, env, label, px, y, presetW, 40, 'ppreset_' + pr, { filled: active });
-  }
-  y += 40 + GAP;
-
-  // Session counter — anchored below the preset row, right-aligned
-  ctx.setFont(FONT.small);
-  rightText(ctx, 'Session ' + s.pomoCompleted + ' / ' + s.pomoSessions, y, W);
-  y += FONT.small + GAP;
-
-  var btnH = 50;
-  var btnY = H - btnH - PAD;
-
-  // Time display
-  var timeStr = pad2(Math.floor(s.pomoRemaining / 60)) + ':' + pad2(s.pomoRemaining % 60);
-  var timeAreaH = btnY - GAP - 8 - y;
-  ctx.setFont(FONT.jumbo);
-  centerText(ctx, timeStr, y + Math.floor((timeAreaH - 64) / 2), W);
-
-  // Progress bar — bold enough to read on e-ink (with breathing room above buttons)
-  var barH = 12;
-  var barY = btnY - GAP * 2 - barH;
-  var totalSecs = s.pomoDuration * 60;
-  var progress = totalSecs > 0 ? 1 - s.pomoRemaining / totalSecs : 0;
-  var barW = W - PAD * 2;
-  ctx.fillRoundRect(PAD, barY, barW, barH, Math.floor(barH / 2));
-  ctx.setColor('#FFFFFF');
-  ctx.fillRoundRect(PAD + 2, barY + 2, barW - 4, barH - 4, Math.floor((barH - 4) / 2));
-  ctx.setColor('#000000');
-  if (progress > 0) ctx.fillRoundRect(PAD, barY, Math.max(Math.floor(barW * progress), barH), barH, Math.floor(barH / 2));
-
-  // Buttons
-  var btnW = Math.floor((W - PAD * 3) / 2);
-  ctx.setFont(FONT.section);
-  var startLabel = s.pomoRunning ? 'Pause' : 'Start';
-  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'pomo_start', { filled: true });
-  drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'pomo_reset', { ghost: true });
 }
 
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
@@ -881,23 +765,16 @@ module.exports = {
       alarmRingBuzzAt: 0,
       snoozeAt: null,
       snoozeAlarm: null,
-      // Timer
-      timerMode: 'timer',
+      // Timer (Pomodoro folded in via focus presets + session pips)
       timerEditH: '00',
-      timerEditM: '05',
+      timerEditM: '25',
       timerEditS: '00',
       timerEditField: 'm',
       timerRemaining: 0,
       timerTotal: 0,
       timerRunning: false,
       timerLastTick: null,
-      // Pomodoro
-      pomoDuration: 25,
-      pomoRemaining: 1500,
-      pomoRunning: false,
-      pomoCompleted: 0,
-      pomoSessions: 4,
-      pomoLastTick: null
+      sessionsDone: 0
     });
 
     // Migrate alarms saved before they had ids, then (re)arm enabled ones so
@@ -913,12 +790,12 @@ module.exports = {
   render(ctx, env) {
     var s = env.state;
 
-    // Baseline wake so alarms can fire from any tab. Running timer/pomo want a
+    // Baseline wake so alarms can fire from any tab. A running timer wants a
     // 1s tick; otherwise wake on the next minute boundary. Tab handlers may
     // re-arm a finer interval — last call wins, all consistent with this.
     var now = env.system.time;
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    env.timer((s.timerRunning || s.pomoRunning) ? 1000 : Math.max(1000, msToNextMin));
+    env.timer(s.timerRunning ? 1000 : Math.max(1000, msToNextMin));
 
     // An OS alarm that launched/foregrounded us hands off via env.consumeAlarmFire()
     // ("HH:MM"). Ring it and re-arm that alarm for tomorrow (setAlarmClock is one-shot).
@@ -956,11 +833,11 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawTabBar(ctx, env, s.tab, s.timerRunning, s.pomoRunning);
+    var y = drawTabBar(ctx, env, s.tab, s.timerRunning);
 
     if (s.tab === 0) renderClock(ctx, env, y);
     else if (s.tab === 1) renderAlarm(ctx, env, y);
-    else renderTimerTab(ctx, env, y);
+    else renderTimer(ctx, env, y);
   },
 
   destroy(env) {
