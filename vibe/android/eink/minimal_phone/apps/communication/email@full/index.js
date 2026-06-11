@@ -211,15 +211,12 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'Email'));
-
-    // Setup + Refresh buttons in header area (sized so labels fit)
-    var headerBtnY = PAD - 4;
-    var btnW = 90;
-    if (s.serverUrl) {
-      drawButton(ctx, env, _fetching ? '...' : 'Sync', W - PAD - btnW * 2 - GAP, headerBtnY, btnW, 48, 'refresh_btn');
-    }
-    drawButton(ctx, env, 'Setup', W - PAD - btnW, headerBtnY, btnW, 48, 'setup_btn');
+    // Setup (+ Sync when connected) as header actions, so they stay inside the
+    // header band and clear the rule (were hand-drawn 48px tall and straddled
+    // it). actions[0] is rightmost, so Setup sits at the far right.
+    var acts = [{ label: 'Setup', id: 'setup_btn' }];
+    if (s.serverUrl) acts.push({ label: _fetching ? '...' : 'Sync', id: 'refresh_btn' });
+    var ly = layoutY(drawHeader(ctx, env, 'Email', { actions: acts }));
 
     var y = ly.y;
 

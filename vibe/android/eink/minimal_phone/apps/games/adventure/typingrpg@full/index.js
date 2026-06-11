@@ -333,18 +333,20 @@ function renderTitle(ctx, env) {
   var cx = env.w / 2;
   ctx.setFont(FONT.hero);
   var m = ctx.measureText('TYPING RPG');
-  ctx.fillText('TYPING RPG', cx - m.width / 2, 160);
+  ctx.fillText('TYPING RPG', cx - m.width / 2, 150);
 
-  // Sword underline
+  // Sword underline — anchored below the title text (was a fixed y that
+  // sliced through the 42px hero glyphs).
+  var swY = 150 + m.height + 6;
   ctx.setColor('#000000');
-  ctx.fillRect(cx - 120, 182, 240, RULE);
-  ctx.fillRect(cx + 115, 172, 12, 22);
-  ctx.fillRect(cx + 104, 180, 34, 6);
+  ctx.fillRect(cx - 120, swY, 240, RULE);
+  ctx.fillRect(cx + 115, swY - 10, 12, 22);
+  ctx.fillRect(cx + 104, swY - 2, 34, 6);
 
   ctx.setFont(FONT.body);
   var sub = 'Type words to battle enemies!';
   var sm = ctx.measureText(sub);
-  ctx.fillText(sub, cx - sm.width / 2, 220);
+  ctx.fillText(sub, cx - sm.width / 2, swY + 26);
 
   // Stats
   if (env.state.maxWave > 0) {

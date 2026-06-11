@@ -850,7 +850,7 @@ function render(ctx, env) {
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
   var evLabel = 'EV ' + (s.ev > 0 ? '+' : '') + (s.ev || 0);
   var evm = ctx.measureText(evLabel);
-  ctx.fillText(evLabel, rx + (rw * 2 + rg - evm.width) / 2, ry2 + rh + 2);
+  ctx.fillText(evLabel, rx + (rw * 2 + rg - evm.width) / 2, ry2 + rh + 8);
 
   // ---- input ----
   var hit = env.input.hit;
