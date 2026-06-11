@@ -156,10 +156,10 @@ render(ctx, env) {
     // ---- Draw header ----
     ctx.setColor('#000000');
 
-    // Back button (72px touch target)
+    // Back button (72px touch target). Use the shared back icon so the glyph
+    // matches drawHeader/clock/simcity (was a bare U+2190 arrow).
     env.hitZone(0, 0, 72, HEADER_H, 'back_btn');
-    ctx.setFont(FONT.back);
-    ctx.fillText('\u2190', PAD, Math.floor((HEADER_H - FONT.back) / 2));
+    drawIcon(ctx, 'back', PAD, Math.floor((HEADER_H - FONT.back) / 2), FONT.back, FONT.back);
 
     // URL bar — vertically centered in header
     const urlX = 56;

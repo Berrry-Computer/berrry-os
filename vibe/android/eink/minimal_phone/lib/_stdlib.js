@@ -214,6 +214,18 @@ function isEmbedded(env) {
   return !!env.embedded;
 }
 
+// toTitleCase — re-case ONLY all-caps words, so SHOUTING app names ("NOTES",
+// "HOW TO PLAY") become Title Case ("Notes", "How To Play") while already-cased
+// or dynamic titles ("New York", "Email Setup", "Rogue Floor 1", "README.md")
+// pass through untouched. A run of caps is matched whole, so true acronyms get
+// lowercased too — none are in use as header titles today; revisit if one shows
+// up (special-case it here rather than scattering casing across apps).
+function toTitleCase(s) {
+  return String(s).replace(/[A-Z][A-Z0-9]*/g, function (w) {
+    return w.charAt(0) + w.slice(1).toLowerCase();
+  });
+}
+
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
 // title + rule. Returns the content-top y. opts.actions = [{label, id, filled,
 // ghost}, ...] renders compact right-side buttons inside the header band, laid
@@ -224,6 +236,7 @@ function isEmbedded(env) {
 // This is the one place Back chrome lives — don't hand-roll back buttons.
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
+  title = toTitleCase(title || '');
   // The top-of-stack full screen owns the recents card identity.
   setAppTask(env, title);
   var W = env.w;
