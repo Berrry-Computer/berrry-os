@@ -22,6 +22,7 @@ var _permState = 'unknown'; // 'unknown' | 'granted' | 'asked'
 var _rangeStart = null;     // currently-loaded window [start, end)
 var _rangeEnd = null;
 var _deviceTz = null;       // device IANA zone, fetched once for writes
+var _observer = null;       // null=not tried, -1=unsupported, >=0 live handle
 
 function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
@@ -164,10 +165,20 @@ function loadRange(env, start, end) {
   });
 }
 
+// Register a one-shot live observer once access is granted. On any external
+// change (Google sync, edits elsewhere) we invalidate + reload. Returns -1 on
+// old bridges with no observe support — we just stop retrying then.
+function ensureObserver(env) {
+  if (_observer !== null || _permState !== 'granted') return;
+  var h = calProvider.observeEvents(env, function() { reloadCurrent(env); });
+  _observer = (h != null && h >= 0) ? h : -1;
+}
+
 // Permission gate + load. Re-checks permission every render until granted
 // (Android's grant result isn't observed, so we poll via re-render).
 function ensureSync(env, start, end) {
   if (_permState === 'granted') {
+    ensureObserver(env);
     if (!_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
     return;
   }
@@ -664,5 +675,9 @@ module.exports = {
 
   destroy(env) {
     env.cancelTimers();
+    if (_observer != null && _observer >= 0) {
+      calProvider.unobserve(env, _observer);
+    }
+    _observer = null;  // re-register on next open
   }
 };

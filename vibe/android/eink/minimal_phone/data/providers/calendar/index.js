@@ -165,8 +165,22 @@ function removeEvent(env, arg) {
   return content.delete(env, EVENTS_URI, '_id = ?', [String(id)]);
 }
 
+// Live ContentObserver on the events table. onChange() fires (and the native
+// pump flags a render) whenever any event changes — incl. Google sync writes.
+// Returns a handle (number) or -1 if the native bridge lacks observe support;
+// pass the handle to unobserve() on teardown. Observing the events URI also
+// catches inserts/deletes under it.
+function observeEvents(env, onChange) {
+  return content.observe(env, EVENTS_URI, onChange);
+}
+function unobserve(env, handle) {
+  return content.unobserve(env, handle);
+}
+
 module.exports = {
   listCalendars: listCalendars,
+  observeEvents: observeEvents,
+  unobserve: unobserve,
   updateEvent: updateEvent,
   listEvents: listEvents,
   addEvent: addEvent,
