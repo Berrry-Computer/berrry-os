@@ -499,18 +499,22 @@ function grabFrame(env) {
   if (!_stridebuf || _stridebuf.length < need) _stridebuf = new Uint8Array(need);
   env.jni.readBuffer(buf, _stridebuf);
 
-  // 90° CW rotation: original (x, y) → rotated (sh-1-y, x). Destination
-  // is _rotW × _rotH. ~480k pixel writes per frame — slow but fine at 10 Hz.
+  // Back lens: 90° CW rotation, src(x,y) → dst row=x, col=sh-1-y.
+  // Front lens sensor is mounted 180° from the back, so the same transform
+  // comes out upside down; flip the output row (sw-1-x) to make it upright,
+  // which also gives the conventional mirrored selfie preview.
   var rn = _rotW * _rotH;
   if (!_rotated || _rotated.length < rn) _rotated = new Uint8Array(rn);
   var rstride = _rowStride;
   var sw = _camW, sh = _camH;
   var rotW = _rotW;
+  var front = !!(env.state && env.state.lens);
   for (var y = 0; y < sh; y++) {
     var srcRow = y * rstride;
     var dstCol = sh - 1 - y;
     for (var x = 0; x < sw; x++) {
-      _rotated[x * rotW + dstCol] = _stridebuf[srcRow + x];
+      var outRow = front ? (sw - 1 - x) : x;
+      _rotated[outRow * rotW + dstCol] = _stridebuf[srcRow + x];
     }
   }
 
@@ -648,10 +652,12 @@ function savePreviewSnapshot(env, bw) {
   var nv21 = new Uint8Array(nv21Len);
 
   // Y: rotated(rx, ry) ← src(sx, sy) where sx = ry, sy = camH - 1 - rx.
-  // Matches grabFrame's rotation so the saved file matches the preview.
+  // Matches grabFrame's rotation so the saved file matches the preview; front
+  // lens flips the output row (h-1-ry) to stay upright, same as the preview.
+  var front = !!(env.state && env.state.lens);
   for (var ry = 0; ry < h; ry++) {
     var sx = ry;
-    var rowBase = ry * w;
+    var rowBase = (front ? (h - 1 - ry) : ry) * w;
     for (var rx = 0; rx < w; rx++) {
       var sy = camH - 1 - rx;
       nv21[rowBase + rx] = yBuf[sy * yRS + sx];
@@ -664,7 +670,7 @@ function savePreviewSnapshot(env, bw) {
   for (var cry = 0; cry < outChH; cry++) {
     var csx = cry;
     if (csx >= chW) continue;
-    var crowBase = cBase + cry * w;
+    var crowBase = cBase + (front ? (outChH - 1 - cry) : cry) * w;
     for (var crx = 0; crx < outChW; crx++) {
       var csy = chH - 1 - crx;
       if (csy < 0) continue;
@@ -770,6 +776,23 @@ function destroy(env) {
   _focusAt = null; _savedToastUntil = 0;
 }
 
+// Floating control chip: a black-bordered white pill (or solid black when
+// active/pressed) that stays legible over the live preview. drawButton can't be
+// used here — it's transparent-interior and min-48px tall. Pass id=null for a
+// non-interactive label chip (e.g. the EV value readout).
+function chip(ctx, env, label, x, y, w, h, id, active) {
+  var inv = active || (id && env.input.pressed === id);
+  ctx.setColor('#000000');
+  ctx.fillRoundRect(x, y, w, h, 8);                 // border + active fill
+  if (!inv) { ctx.setColor('#ffffff'); ctx.fillRoundRect(x + RULE, y + RULE, w - 2 * RULE, h - 2 * RULE, 6); }
+  ctx.setColor(inv ? '#ffffff' : '#000000');
+  ctx.setFont(FONT.small);
+  var m = ctx.measureText(label);
+  ctx.fillText(label, x + (w - m.width) / 2, y + (h - FONT.small) / 2);
+  ctx.setColor('#000000');
+  if (id) env.hitZone(x, y, w, h, id);
+}
+
 function render(ctx, env) {
   // Re-open after a Back teardown: the singleton slot survives navigation,
   // so init() won't run again — render is the only re-entry point.
@@ -781,85 +804,89 @@ function render(ctx, env) {
   // bar never falls under the screen inset.
   var LW = env.w, LH = env.h;
 
+  // ---- full-bleed preview (cover: fill the screen, crop the overflow) ----
+  // fb_blit_luma clips to the framebuffer, so an oversized dst rect is safe.
   ctx.clear('#ffffff');
-
-  // Header: Back + title; Torch action (back lens only, filled when on).
-  // Flip moved to the capture row since it's a framing control, not chrome.
-  var acts = [];
-  if (!s.lens) acts.push({ label: 'Torch', id: 'torch', filled: _torchOn });
-  var top = drawHeader(ctx, env, 'Camera', acts.length ? { actions: acts } : null);
-
-  // ---- settings strip: EV stepper (left) + Timer / B&W toggles (right) ----
-  var stripH = 34, stripY = top + 6;
-  ctx.setColor('#000000'); ctx.setFont(FONT.small);
-  ctx.fillText('EV', PAD, stripY + (stripH - FONT.small) / 2);
-  var sbW = 38;
-  var evMinusX = PAD + 28;
-  drawButton(ctx, env, '-', evMinusX, stripY, sbW, stripH, 'evdn');
-  // EV as notches (one tap = one notch), not raw units — no false precision.
-  var evSteps = Math.round((s.ev || 0) / STEP_EV);
-  var evVal = (evSteps > 0 ? '+' : '') + evSteps;
-  var evValX = evMinusX + sbW + 4, evValW = 30;
-  ctx.setColor('#000000'); ctx.setFont(FONT.body);
-  var evvm = ctx.measureText(evVal);
-  ctx.fillText(evVal, evValX + (evValW - evvm.width) / 2, stripY + (stripH - FONT.body) / 2);
-  var evPlusX = evValX + evValW + 4;
-  drawButton(ctx, env, '+', evPlusX, stripY, sbW, stripH, 'evup');
-  var tgW = 76, tgG = 6;
-  var bwX = LW - PAD - tgW, tmX = bwX - tgG - tgW;
-  drawButton(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer',
-             tmX, stripY, tgW, stripH, 'timer', { filled: !!s.timerSec });
-  drawButton(ctx, env, 'B&W', bwX, stripY, tgW, stripH, 'bw', { filled: !!s.bw });
-
-  // ---- preview ----
-  var barH = 120;
-  var view_y = stripY + stripH + 8;
-  var view_h = LH - view_y - barH;
-
-  // Letterbox to preserve aspect of the rotated frame.
   var sw = _rotW || W, sh = _rotH || H;
   var aspect = sw / sh;
-  var draw_w = view_h * aspect;
-  var draw_h = view_h;
-  if (draw_w > LW) { draw_w = LW; draw_h = LW / aspect; }
+  var draw_w, draw_h;
+  if (aspect < LW / LH) { draw_w = LW; draw_h = LW / aspect; }   // match width
+  else { draw_h = LH; draw_w = LH * aspect; }                    // match height
   var draw_x = (LW - draw_w) / 2;
-  var draw_y = view_y + (view_h - draw_h) / 2;
+  var draw_y = (LH - draw_h) / 2;
 
   // grabFrame refreshes _rotated in place; it returns false on ticks where no
   // NEW image is ready yet (2-buffer reader pulled at ~10Hz). Keep the last
   // good frame so the preview doesn't flicker to status text between pulls.
   grabFrame(env);
-  if (_state === 'live' && _rotated) {
-    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
-                 { dither: 'bayer' });
-    env.hitZone(draw_x, draw_y, draw_w, draw_h, 'focus_preview');  // tap = focus
+  var live = _state === 'live' && _rotated;
+  if (live) {
+    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer' });
   } else {
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.body);
-    centerText(ctx, _statusMsg || _state, view_y + view_h / 2, LW);
+    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    centerText(ctx, _statusMsg || _state, LH / 2, LW);
   }
 
-  // Self-timer countdown overlay: big number over the preview; fire at zero.
+  // Control geometry (chips float over the image).
+  var chipH = 40, topY = 12;
+  var scx = LW / 2, scy = LH - 56, sr = 44;       // shutter
+  var setY = scy - sr - 12 - chipH;               // settings row sits above it
+
+  // Tap-to-focus zone: only the central band between the top and bottom
+  // controls, so chip taps never get swallowed by it.
+  if (live) {
+    var fzTop = topY + chipH + 8, fzBot = setY - 8;
+    env.hitZone(0, fzTop, LW, fzBot - fzTop, 'focus_preview');
+  }
+
+  // ---- top floating chips: Back (left); Flip + Torch (right) ----
+  chip(ctx, env, 'Back', 12, topY, 64, chipH, 'back_chip');
+  var rEdge = LW - 12;
+  if (_camCount > 1) {
+    rEdge -= 70; chip(ctx, env, s.lens ? 'Front' : 'Back', rEdge, topY, 70, chipH, 'flip');
+    rEdge -= 8;
+  }
+  if (!s.lens) { rEdge -= 72; chip(ctx, env, 'Torch', rEdge, topY, 72, chipH, 'torch', _torchOn); }
+
+  // ---- settings row: EV stepper (left) + Timer / B&W (right) ----
+  var evSteps = Math.round((s.ev || 0) / STEP_EV);     // notches, not raw units
+  var evVal = (evSteps > 0 ? '+' : '') + evSteps;
+  chip(ctx, env, 'EV-', 12, setY, 52, chipH, 'evdn');
+  chip(ctx, env, evVal, 68, setY, 44, chipH, null);    // readout, non-interactive
+  chip(ctx, env, 'EV+', 116, setY, 52, chipH, 'evup');
+  var bwX = LW - 12 - 64, tmX = bwX - 6 - 72;
+  chip(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer', tmX, setY, 72, chipH, 'timer', !!s.timerSec);
+  chip(ctx, env, 'B&W', bwX, setY, 64, chipH, 'bw', !!s.bw);
+
+  // ---- thumbnail (left) -> Gallery ----
+  var th = 76, tx = PAD, ty = scy - th / 2;
+  ctx.setColor('#ffffff'); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(tx, ty, th, th);
+  if (_lastShot) {
+    ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
+    env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
+    ctx.unclip();
+  }
+  env.hitZone(tx - 3, ty - 3, th + 6, th + 6, 'open_gallery');
+
+  // ---- shutter (center): disc with a white halo so it reads over any image ----
+  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr + 6);
+  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr);
+  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 6);
+  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 13);
+  env.hitZone(scx - sr - 6, scy - sr - 6, (sr + 6) * 2, (sr + 6) * 2, 'shutter');
+
+  // ---- overlays ----
+  // Self-timer countdown: big number over screen center; fire at zero.
   if (_countdownEnd) {
     if (now >= _countdownEnd) { _countdownEnd = 0; fireCapture(env); }
     else {
-      ctx.setColor('#000000');
-      ctx.setFont(96);
-      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000),
-                 view_y + view_h / 2 - 48, LW);
+      ctx.setColor('#000000'); ctx.setFont(96);
+      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000), LH / 2 - 48, LW);
     }
   }
 
-  // Shutter feedback: brief dark blink over the preview, self-clearing.
-  if (_flashUntil) {
-    if (now < _flashUntil) {
-      ctx.setColor('#000000');
-      ctx.fillRect(draw_x, draw_y, draw_w, draw_h);
-      env.timeout(60);
-    } else { _flashUntil = 0; }
-  }
-
-  // Tap-to-focus reticle: a square box at the tap point for a moment.
+  // Tap-to-focus reticle at the tap point.
   if (_focusAt) {
     if (now < _focusAt.until) {
       ctx.setColor('#000000'); ctx.setLineWidth(RULE);
@@ -869,48 +896,27 @@ function render(ctx, env) {
     } else { _focusAt = null; }
   }
 
-  // "Saved" confirmation chip over the preview (live captures otherwise have
-  // no on-screen confirmation beyond the thumbnail swap).
+  // "Saved" confirmation chip near the top-center (the thumbnail swap is easy
+  // to miss on a full-bleed preview).
   if (_savedToastUntil) {
-    if (now < _savedToastUntil && draw_h > 0) {
+    if (now < _savedToastUntil) {
       ctx.setFont(FONT.small);
-      var msg = 'Saved';
-      var mw = ctx.measureText(msg).width;
-      var pillW = mw + 24, pillH = 30;
-      var pillX = (LW - pillW) / 2, pillY = draw_y + draw_h - pillH - 12;
-      ctx.setColor('#000000'); ctx.fillRoundRect(pillX, pillY, pillW, pillH, 8);
-      ctx.setColor('#ffffff'); ctx.fillText(msg, pillX + 12, pillY + (pillH - FONT.small) / 2);
+      var mw = ctx.measureText('Saved').width, pw = mw + 28, ph = 32;
+      var px = (LW - pw) / 2, py = topY + chipH + 14;
+      ctx.setColor('#000000'); ctx.fillRoundRect(px, py, pw, ph, 8);
+      ctx.setColor('#ffffff'); ctx.fillText('Saved', px + 14, py + (ph - FONT.small) / 2);
+      ctx.setColor('#000000');
       env.timeout(150);
     } else { _savedToastUntil = 0; }
   }
 
-  // ---- capture row: thumbnail | shutter | flip ----
-  ctx.setColor('#000000');
-  ctx.fillRect(0, LH - barH, LW, RULE);
-  var rowMidY = LH - barH + barH / 2;
-
-  // Thumbnail of the latest shot (left) -> Gallery.
-  var th = 84, tx = PAD, ty = rowMidY - th / 2;
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-  ctx.strokeRect(tx, ty, th, th);
-  if (_lastShot) {
-    ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
-    env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
-    ctx.unclip();
-  }
-  env.hitZone(tx, ty, th, th, 'open_gallery');
-
-  // Shutter (center): big filled disc with a white ring.
-  var scx = LW / 2, scy = rowMidY, sr = 44;
-  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr);
-  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 5);
-  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 12);
-  env.hitZone(scx - sr, scy - sr, sr * 2, sr * 2, 'shutter');
-
-  // Flip (right): only when a 2nd lens exists; labels the lens you'll switch to.
-  if (_camCount > 1) {
-    var fw = 84, fh = 60, fx = LW - PAD - fw, fy = rowMidY - fh / 2;
-    drawButton(ctx, env, s.lens ? 'Front' : 'Back', fx, fy, fw, fh, 'flip');
+  // Shutter feedback: brief full-screen dark blink, self-clearing. Drawn last
+  // so it flashes over everything.
+  if (_flashUntil) {
+    if (now < _flashUntil) {
+      ctx.setColor('#000000'); ctx.fillRect(0, 0, LW, LH);
+      env.timeout(60);
+    } else { _flashUntil = 0; }
   }
 
   // ---- input ----
@@ -935,7 +941,7 @@ function render(ctx, env) {
 
   // Tap anywhere retries the permission flow after a denial.
   if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
-      && hit !== 'back_btn') {
+      && hit !== 'back_chip') {
     open(env);
   }
 
@@ -948,8 +954,9 @@ function render(ctx, env) {
 
   // Back: release the camera BEFORE popping nav. The slot is a singleton and
   // survives navigation, so without this the CameraDevice stays open in the
-  // background until Android forcibly disables it (onError code=3).
-  if (backPressed(env)) {
+  // background until Android forcibly disables it (onError code=3). No
+  // drawHeader here, so handle the back chip + hardware/Escape keys directly.
+  if (hit === 'back_chip' || env.input.key === 'Escape' || env.input.key === 'Back') {
     destroy(env);
     env.back();
     return;
