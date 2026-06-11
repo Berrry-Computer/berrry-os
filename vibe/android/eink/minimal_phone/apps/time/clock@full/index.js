@@ -1,3 +1,5 @@
+var android = require('./_android.js');
+
 var TABS = ['CLOCK', 'ALARM', 'TIMER', 'POMO'];
 
 var ZONES_PRESET = [
@@ -195,25 +197,32 @@ function renderClock(ctx, env, y) {
       ctx.setFont(FONT.body);
       ctx.fillText(z.city, ix, iy + Math.floor((rowH2 - 18) / 2));
 
-      var zoneTime = pad2(zoneHours) + ':' + pad2(zoneMins);
+      // Delete button at the right edge
+      var delSz = 30;
+      var delX = W - PAD - delSz;
+      var delY = iy + Math.floor((rowH2 - delSz) / 2);
+      drawIcon(ctx, 'delete', delX, delY, delSz, delSz);
+      env.hitZone(delX - GAP, iy, delSz + GAP * 2, rowH2, 'delzone_' + idx);
+
+      // Right-aligned offset, then time — both to the left of the delete button
+      var rightEdge = delX - GAP * 2;
       var offsetStr = formatOffset(z.offset);
       ctx.setFont(FONT.small);
       var ofsm = ctx.measureText(offsetStr);
-      ctx.fillText(offsetStr, W - PAD - ofsm.width, iy + Math.floor((rowH2 - 16) / 2));
+      ctx.fillText(offsetStr, rightEdge - ofsm.width, iy + Math.floor((rowH2 - 16) / 2));
 
+      var zoneTime = pad2(zoneHours) + ':' + pad2(zoneMins);
       ctx.setFont(FONT.body);
       var ztm = ctx.measureText(zoneTime);
-      ctx.fillText(zoneTime, W - PAD - ofsm.width - GAP * 2 - ztm.width, iy + Math.floor((rowH2 - 18) / 2));
+      ctx.fillText(zoneTime, rightEdge - ofsm.width - GAP * 2 - ztm.width, iy + Math.floor((rowH2 - 18) / 2));
 
-      // Delete
-      env.hitZone(ix, iy, W - PAD * 2, rowH2, 'delzone_' + idx);
       ctx.fillRect(ix, iy + rowH2 - RULE, W - PAD * 2, RULE);
     }
   });
 
-  // Handle zone deletion (long press area — use swipe left or key 'd')
+  // Handle zone deletion
   for (var d = 0; d < s.zones.length; d++) {
-    if (env.input.hit === 'delzone_' + d && env.input.text === 'd') {
+    if (env.input.hit === 'delzone_' + d) {
       s.zones.splice(d, 1);
       break;
     }
@@ -403,7 +412,7 @@ function renderTimer(ctx, env, y) {
     if (s.timerRemaining <= 0) {
       s.timerRunning = false;
       s.timerLastTick = null;
-      env.vibrate(500);
+      android.vibratePattern(env, [0, 400, 200, 400]);
       env.cancelTimers();
     } else {
       env.timer(1000);
@@ -611,7 +620,7 @@ function renderPomo(ctx, env, y) {
       s.pomoRunning = false;
       s.pomoRemaining = s.pomoDuration * 60;
       s.pomoLastTick = null;
-      env.vibrate(500);
+      android.vibratePattern(env, [0, 400, 200, 400]);
       env.cancelTimers();
     } else {
       env.timer(1000);
@@ -692,6 +701,77 @@ function renderPomo(ctx, env, y) {
   drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'pomo_reset', {});
 }
 
+// ── Alarm firing (foreground only — the OS has no background scheduler) ──
+function checkAlarms(env) {
+  var s = env.state;
+  var now = env.system.time;
+  var key = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+
+  // Snooze elapsed → ring again
+  if (!s.alarmRinging && s.snoozeAt && Date.now() >= s.snoozeAt) {
+    s.alarmRinging = s.snoozeAlarm || { hour: now.getHours(), minute: now.getMinutes() };
+    s.snoozeAt = null;
+    s.alarmRingBuzzAt = 0;
+  }
+
+  // Scheduled alarm matches the current minute → ring (once per minute)
+  if (!s.alarmRinging && s.alarmFiredKey !== key) {
+    for (var i = 0; i < s.alarms.length; i++) {
+      var a = s.alarms[i];
+      if (a.enabled && pad2(a.hour) + ':' + pad2(a.minute) === key) {
+        s.alarmRinging = { hour: a.hour, minute: a.minute };
+        s.alarmFiredKey = key;
+        s.alarmRingBuzzAt = 0;
+        break;
+      }
+    }
+  }
+
+  // Clear the per-minute guard once the minute rolls over
+  if (s.alarmFiredKey && s.alarmFiredKey !== key) s.alarmFiredKey = null;
+}
+
+function renderAlarmRing(ctx, env) {
+  var W = env.w, H = env.h, s = env.state;
+
+  // Re-buzz every ~2.5s while the alarm is ringing
+  if (!s.alarmRingBuzzAt || Date.now() - s.alarmRingBuzzAt > 2500) {
+    android.vibratePattern(env, [0, 500, 300, 500]);
+    s.alarmRingBuzzAt = Date.now();
+  }
+  env.timer(1500);
+
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+
+  ctx.setFont(FONT.section);
+  centerText(ctx, 'ALARM', Math.floor(H * 0.22), W);
+
+  var a = s.alarmRinging;
+  var timeStr = pad2(a.hour) + ':' + pad2(a.minute);
+  ctx.setFont(FONT.jumbo);
+  var tm = ctx.measureText(timeStr);
+  ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), Math.floor(H * 0.30));
+
+  var btnH = 60;
+  var btnW = Math.floor((W - PAD * 3) / 2);
+  var by = Math.floor(H * 0.64);
+  ctx.setFont(FONT.section);
+  drawButton(ctx, env, 'SNOOZE 5m', PAD, by, btnW, btnH, 'alarm_snooze', {});
+  drawButton(ctx, env, 'DISMISS', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+
+  if (env.input.hit === 'alarm_snooze') {
+    s.snoozeAlarm = a;
+    s.snoozeAt = Date.now() + 5 * 60 * 1000;
+    s.alarmRinging = null;
+  }
+  if (env.input.hit === 'alarm_dismiss' || env.input.key === 'Escape' || env.input.key === 'Enter') {
+    s.alarmRinging = null;
+    s.snoozeAt = null;
+    s.snoozeAlarm = null;
+  }
+}
+
 module.exports = {
   name: 'app.clock',
   params: {},
@@ -711,6 +791,11 @@ module.exports = {
       alarmEditM: '00',
       alarmEditField: 'hour',
       alarmScroll: 0,
+      alarmRinging: null,
+      alarmFiredKey: null,
+      alarmRingBuzzAt: 0,
+      snoozeAt: null,
+      snoozeAlarm: null,
       // Timer
       timerEditH: '00',
       timerEditM: '05',
@@ -732,6 +817,17 @@ module.exports = {
 
   render(ctx, env) {
     var s = env.state;
+
+    // Baseline wake so alarms can fire from any tab. Running timer/pomo want a
+    // 1s tick; otherwise wake on the next minute boundary. Tab handlers may
+    // re-arm a finer interval — last call wins, all consistent with this.
+    var now = env.system.time;
+    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+    env.timer((s.timerRunning || s.pomoRunning) ? 1000 : Math.max(1000, msToNextMin));
+
+    // Alarm check + ring overlay take precedence over everything else
+    checkAlarms(env);
+    if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
 
     // Back handling — exit sub-screens first, then leave app
     if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
