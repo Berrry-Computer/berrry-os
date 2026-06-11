@@ -318,8 +318,61 @@ function screenToCell(gox, goy, sx, sy) {
   return [c, r];
 }
 
+// ── Paper-feel mark helpers ─────────────────────────────────────────────────
+// Deterministic per-cell hash → stable jitter (marks must not jiggle on e-ink).
+function hash2(c, r, k) {
+  var h = Math.imul(c + 1, 73856093) ^ Math.imul(r + 1, 19349663) ^ Math.imul(k + 1, 83492791);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
+}
+function jit(c, r, k, amp) { return (hash2(c, r, k) - 0.5) * 2 * amp; }
+
+// Diagonal pencil-hatch fill, continuous across adjacent cells (global pattern).
+function hatch(ctx, x, y, w, h, spacing, color) {
+  ctx.clip(x, y, w, h);
+  ctx.setColor(color);
+  ctx.setLineWidth(1);
+  var bMin = Math.floor((y - (x + w)) / spacing) * spacing;
+  var bMax = (y + h) - x;
+  for (var b = bMin; b <= bMax; b += spacing)
+    ctx.drawLine(x, x + b, x + w, x + w + b);
+  ctx.unclip();
+  ctx.setColor('#000000');
+}
+
+// Hand-drawn double X for a hit: jittered endpoints, slight overshoot.
+function drawHitMark(ctx, sx, sy, w, h, c, r) {
+  ctx.setColor('#000000');
+  ctx.setLineWidth(Math.max(2, Math.round(w / 11)));
+  var pad  = Math.max(3, Math.round(w * 0.18));
+  var over = Math.max(1, Math.round(w * 0.06));
+  var amp  = Math.max(1, Math.round(w * 0.06));
+  var x0 = sx + pad, y0 = sy + pad, x1 = sx + w - pad, y1 = sy + h - pad;
+  for (var p = 0; p < 2; p++) {
+    var o = p * 8;   // second pass uses different hash slots -> sketchy double stroke
+    ctx.drawLine(x0 - over + jit(c,r,1+o,amp), y0 - over + jit(c,r,2+o,amp),
+                 x1 + over + jit(c,r,3+o,amp), y1 + over + jit(c,r,4+o,amp));
+    ctx.drawLine(x1 + over + jit(c,r,5+o,amp), y0 - over + jit(c,r,6+o,amp),
+                 x0 - over + jit(c,r,7+o,amp), y1 + over + jit(c,r,8+o,amp));
+  }
+  ctx.setLineWidth(1);
+}
+
+// Hand-drawn hollow ring for a miss.
+function drawMissMark(ctx, sx, sy, w, h, c, r) {
+  ctx.setColor('#000000');
+  ctx.setLineWidth(2);
+  var rad = Math.max(3, Math.round(w * 0.22));
+  var amp = Math.max(1, Math.round(w * 0.05));
+  ctx.drawCircle(sx + Math.round(w / 2) + jit(c,r,17,amp),
+                 sy + Math.round(h / 2) + jit(c,r,18,amp), rad);
+  ctx.setLineWidth(1);
+}
+
 // ── Big-board drawing ──────────────────────────────────────────────────────────
 function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label) {
+  ctx.setColor('#000000');
   ctx.setFont(FONT.small);
   if (label) ctx.fillText(label, gox, goy - 18);
 
@@ -333,46 +386,40 @@ function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label) {
     ctx.fillText(numStr, gox - nm.width - 3, goy + ROW_LABEL + r * CELL_H + Math.floor((CELL_H - nm.height) / 2));
   }
 
+  var gy0 = goy + ROW_LABEL;
   for (var row = 0; row < ROWS; row++) {
     for (var col = 0; col < COLS; col++) {
       var sx = gox + col * CELL_W;
-      var sy = goy + ROW_LABEL + row * CELL_H;
+      var sy = gy0 + row * CELL_H;
       var view = gridGet(viewGrid, col, row);
       var ship = shipGrid ? gridGet(shipGrid, col, row) : 0;
 
+      // graph-paper cell: light hairline
+      ctx.setColor('#C8C8C8'); ctx.setLineWidth(1);
       ctx.strokeRect(sx, sy, CELL_W, CELL_H);
+      ctx.setColor('#000000');
 
-      if (showShips && ship === 1 && view !== 3) {
-        ctx.setColor('#BBBBBB');
-        ctx.fillRect(sx + 1, sy + 1, CELL_W - 2, CELL_H - 2);
-        ctx.setColor('#000000');
-        ctx.strokeRect(sx, sy, CELL_W, CELL_H);
-      }
+      if (showShips && ship === 1 && view !== 3)
+        hatch(ctx, sx + 1, sy + 1, CELL_W - 1, CELL_H - 1, 4, '#777777');
 
-      if (view === 3) {
-        ctx.setColor('#000000');
-        ctx.fillRect(sx + 1, sy + 1, CELL_W - 2, CELL_H - 2);
-        ctx.setColor('#FFFFFF');
-        var cx2 = sx + Math.floor(CELL_W / 2), cy2 = sy + Math.floor(CELL_H / 2);
-        var r2 = Math.floor(CELL_W / 2) - 4;
-        ctx.drawLine(cx2 - r2, cy2 - r2, cx2 + r2, cy2 + r2);
-        ctx.drawLine(cx2 + r2, cy2 - r2, cx2 - r2, cy2 + r2);
-        ctx.setColor('#000000');
-      } else if (view === 2) {
-        var dotR = Math.max(2, Math.floor(CELL_W / 7));
-        ctx.fillCircle(sx + Math.floor(CELL_W / 2), sy + Math.floor(CELL_H / 2), dotR);
-      }
+      if (view === 3)      drawHitMark(ctx, sx, sy, CELL_W, CELL_H, col, row);
+      else if (view === 2) drawMissMark(ctx, sx, sy, CELL_W, CELL_H, col, row);
     }
   }
 
+  // bold frame around the play area
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+  ctx.strokeRect(gox, gy0, COLS * CELL_W, ROWS * CELL_H);
+  ctx.setLineWidth(1);
+
   if (ships) {
     var flags = sunkFlags(ships, viewGrid);
-    ctx.setLineWidth(2);
+    ctx.setLineWidth(RULE);
     for (var si = 0; si < ships.length; si++) {
       if (!flags[si]) continue;
       var sh = ships[si];
       var sx0 = gox + sh.col * CELL_W - 1;
-      var sy0 = goy + ROW_LABEL + sh.row * CELL_H - 1;
+      var sy0 = gy0 + sh.row * CELL_H - 1;
       var sw = (sh.horiz ? sh.size : 1) * CELL_W + 2;
       var sh2 = (sh.horiz ? 1 : sh.size) * CELL_H + 2;
       ctx.strokeRect(sx0, sy0, sw, sh2);
@@ -410,7 +457,8 @@ function drawMiniGrid(ctx, x, y, cell, viewGrid, shipGrid, kind) {
       var sx = x + col * cell, sy = y + row * cell;
       var view = gridGet(viewGrid, col, row);
       var ship = shipGrid ? gridGet(shipGrid, col, row) : 0;
-      ctx.strokeRect(sx, sy, cell, cell);
+      ctx.setColor('#C8C8C8'); ctx.strokeRect(sx, sy, cell, cell);
+      ctx.setColor('#000000');
       if (kind === 'fleet' && ship === 1 && view !== 3) {
         ctx.setColor('#BBBBBB');
         ctx.fillRect(sx + 1, sy + 1, cell - 1, cell - 1);
