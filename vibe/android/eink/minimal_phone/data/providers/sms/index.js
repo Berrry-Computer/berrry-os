@@ -110,10 +110,20 @@ function unobserve(env, handle) {
   content.unobserve(env, handle);
 }
 
+// markRead(env, threadId) → Promise<rowsAffected>
+//   Clears the unread flag on every inbox row in the thread, so the inbox dot
+//   and the system unread badge both drop. The observer fires on the update, so
+//   the inbox list refreshes on its own.
+function markRead(env, threadId) {
+  return content.update(env, 'content://sms', { read: 1 },
+    'thread_id = ? AND read = 0', [String(threadId)]);
+}
+
 module.exports = {
   threads: threads,
   messages: messages,
   send: send,
+  markRead: markRead,
   observe: observe,
   unobserve: unobserve
 };

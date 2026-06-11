@@ -2,6 +2,7 @@ var smsProvider = require('./sms');
 var contactsProvider = require('./contacts');
 
 var _sending = false;
+var _sendErr = false;     // last send rejected; keep the text + show a notice
 
 // Contacts loaded once; autocomplete filters locally by name or number.
 var _contacts = null;
@@ -124,32 +125,41 @@ module.exports = {
     y += FONT.label + GAP;
 
     if (s.composeFocus === 'message') {
-      if (env.input.key === 'Backspace') s.msgBuf = s.msgBuf.slice(0, -1);
-      else if (env.input.text && env.input.key !== 'Tab') s.msgBuf += env.input.text;
+      if (env.input.key === 'Backspace') { s.msgBuf = s.msgBuf.slice(0, -1); _sendErr = false; }
+      else if (env.input.text && env.input.key !== 'Tab') { s.msgBuf += env.input.text; _sendErr = false; }
     }
     drawTextField(ctx, env, s.msgBuf, PAD, y, W - PAD * 2, 120, 'msg_field', { focused: s.composeFocus === 'message', placeholder: 'Type message...' });
     if (env.input.hit === 'msg_field') s.composeFocus = 'message';
     y += 120 + GAP * 2;
 
     var canSend = s.composeNumber.trim().length > 0 && s.msgBuf.trim().length > 0;
-    drawButton(ctx, env, _sending ? 'Sending...' : 'Send', PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend });
+    var sendLabel = _sending ? 'Sending...' : (_sendErr ? 'Retry' : 'Send');
+    drawButton(ctx, env, sendLabel, PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend });
 
+    if (_sendErr) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      ctx.fillText('Send failed — message kept, tap Retry', PAD, y + 52 + GAP);
+    }
+
+    // Leave the typed text in place until the send resolves; only navigate away
+    // on success. A failure keeps the draft so the user can retry.
     function doSend(number, message) {
       _sending = true;
+      _sendErr = false;
       smsProvider.send(env, number, message).then(function() {
         _sending = false;
+        s.msgBuf = '';
         env.back();
-      })['catch'](function() { _sending = false; });
+      })['catch'](function() { _sending = false; _sendErr = true; });
     }
 
     if (env.input.hit === 'send_btn' && canSend) {
       doSend(s.composeNumber.trim(), s.msgBuf.trim());
-      s.msgBuf = '';
     }
 
     if (env.input.key === 'Enter' && s.composeFocus === 'message' && canSend) {
       doSend(s.composeNumber.trim(), s.msgBuf.trim());
-      s.msgBuf = '';
     }
   },
 

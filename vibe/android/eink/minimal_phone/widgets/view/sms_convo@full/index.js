@@ -4,6 +4,7 @@ var contactsProvider = require('./contacts');
 var _conversation = null;
 var _loadingConvo = false;
 var _sending = false;
+var _sendErr = false;     // last send rejected; keep the text + show a notice
 var _pinBottom = false;   // jump scroll to newest on next render
 var _lastConvoPoll = 0;
 var _convoPolling = false;
@@ -150,6 +151,7 @@ module.exports = {
     loadContacts(env);
     _loadingConvo = true;
     _pinBottom = true;
+    _sendErr = false;
     smsProvider.messages(env, env.state.threadId, { limit: 100 }).then(function(msgs) {
       _conversation = msgs;
       _loadingConvo = false;
@@ -158,6 +160,10 @@ module.exports = {
       _conversation = [];
       _loadingConvo = false;
     });
+    // Clear the unread flag for this thread (inbox dot + system badge). This is
+    // a write to content://sms, which the system only honors for the default
+    // SMS app / WRITE_SMS holder — a no-op (0 rows) otherwise. Best-effort.
+    smsProvider.markRead(env, env.state.threadId)['catch'](function() {});
   },
 
   render(ctx, env) {
@@ -273,19 +279,28 @@ module.exports = {
     }
 
     function sendMsg(text) {
-      s.msgBuf = '';
+      // Keep the typed text until the send actually succeeds — on failure the
+      // user gets it back to retry instead of silently losing it.
       _sending = true;
+      _sendErr = false;
       smsProvider.send(env, s.address, text).then(function() {
+        s.msgBuf = '';
         if (!_conversation) _conversation = [];
         _conversation.push({ address: s.address, body: text, date: Date.now(), type: 2 });
         _sending = false;
         _pinBottom = true;
-      })['catch'](function() { _sending = false; });
+      })['catch'](function() { _sending = false; _sendErr = true; });
     }
 
-    if (env.input.key === 'Backspace') s.msgBuf = s.msgBuf.slice(0, -1);
+    if (env.input.key === 'Backspace') { s.msgBuf = s.msgBuf.slice(0, -1); _sendErr = false; }
     else if (env.input.key === 'Enter' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
-    else if (env.input.text) s.msgBuf += env.input.text;
+    else if (env.input.text) { s.msgBuf += env.input.text; _sendErr = false; }
+
+    if (_sendErr) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      ctx.fillText('Send failed — tap Send to retry', PAD, inputY - FONT.small - 4);
+    }
 
     drawTextField(ctx, env, s.msgBuf, PAD, inputY, W - PAD * 2 - sendBtnW - GAP, inputH, 'msg_input', { focused: true, placeholder: 'Type message...' });
     drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0 });
