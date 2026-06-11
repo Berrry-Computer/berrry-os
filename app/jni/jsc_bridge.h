@@ -30,6 +30,7 @@ int jsc_check_nav(JSCBridge* bridge);     /* returns 1 if navigation changed */
 const char* jsc_nav_top(JSCBridge* bridge); /* current nav target or NULL */
 void jsc_nav_clear(JSCBridge* bridge);    /* clear the nav dirty flag */
 void jsc_nav_push(JSCBridge* bridge, const char* spec); /* push spec onto nav stack */
+void jsc_set_pending_alarm(const char* hm); /* stash alarm "HH:MM" for env.consumeAlarmFire() */
 int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out);
 void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
                                const char* params_hash, const char* params_json);

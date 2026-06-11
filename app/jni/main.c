@@ -30,6 +30,9 @@
 
 static volatile sig_atomic_t g_dump_requested = 0;
 static void sigusr1_handler(int sig) { (void)sig; g_dump_requested = 1; }
+
+/* Set at startup so the Java onNewIntent JNI callback can re-read the intent. */
+static struct android_app* g_app = NULL;
 #define MAX_BOOT_WIDGETS 16
 
 /*
@@ -223,8 +226,63 @@ static void render_all_widgets(VibeApp* vibe) {
  * Allocate + init VibeApp, or re-init after hot reload.
  * reload=0: first boot. reload=1: .so was swapped.
  */
+/*
+ * Read launch/relaunch intent extras and route them:
+ *   navigate="spec"  → push spec onto the nav stack
+ *   alarm="HH:MM"    → hand off to env.consumeAlarmFire() so the clock rings
+ * Used on cold start and from the Java onNewIntent callback (singleTask).
+ */
+static void apply_launch_intent(VibeApp* v, struct android_app* app) {
+    JNIEnv* env;
+    (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+    jclass cls = (*env)->GetObjectClass(env, app->activity->clazz);
+    jmethodID getIntent = (*env)->GetMethodID(env, cls, "getIntent",
+        "()Landroid/content/Intent;");
+    jobject intent_obj = (*env)->CallObjectMethod(env, app->activity->clazz, getIntent);
+    if (!intent_obj) return;
+    jclass intentCls = (*env)->GetObjectClass(env, intent_obj);
+    jmethodID getExtra = (*env)->GetMethodID(env, intentCls, "getStringExtra",
+        "(Ljava/lang/String;)Ljava/lang/String;");
+
+    jstring navKey = (*env)->NewStringUTF(env, "navigate");
+    jstring navVal = (jstring)(*env)->CallObjectMethod(env, intent_obj, getExtra, navKey);
+    if (navVal) {
+        const char* spec = (*env)->GetStringUTFChars(env, navVal, NULL);
+        LOGI("Intent navigate: %s", spec);
+        jsc_nav_push(v->jsc, spec);
+        (*env)->ReleaseStringUTFChars(env, navVal, spec);
+        (*env)->DeleteLocalRef(env, navVal);
+    }
+    (*env)->DeleteLocalRef(env, navKey);
+
+    jstring almKey = (*env)->NewStringUTF(env, "alarm");
+    jstring almVal = (jstring)(*env)->CallObjectMethod(env, intent_obj, getExtra, almKey);
+    if (almVal) {
+        const char* hm = (*env)->GetStringUTFChars(env, almVal, NULL);
+        LOGI("Intent alarm fire: %s", hm);
+        jsc_set_pending_alarm(hm);
+        (*env)->ReleaseStringUTFChars(env, almVal, hm);
+        (*env)->DeleteLocalRef(env, almVal);
+    }
+    (*env)->DeleteLocalRef(env, almKey);
+}
+
+/*
+ * Called from Java VibeNativeActivity.onNewIntent (via JNI) when an alarm
+ * PendingIntent re-launches us while alive. Re-read the intent and request a
+ * render so the clock picks up the handoff.
+ */
+void vibe_handle_new_intent(void) {
+    if (!g_app) return;
+    VibeApp* v = (VibeApp*)g_app->userData;
+    if (!v || v->magic != VIBE_APP_MAGIC || !v->jsc) return;
+    apply_launch_intent(v, g_app);
+    v->needs_render = 1;
+}
+
 static void vibe_startup(struct android_app* app, int reload) {
     VibeApp* v;
+    g_app = app;
 
     if (reload) {
         v = (VibeApp*)app->userData;
@@ -327,25 +385,8 @@ static void vibe_startup(struct android_app* app, int reload) {
     }
 
     if (!reload) {
-        /* Check intent for --es navigate "spec" */
-        JNIEnv* env;
-        (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
-        jclass cls = (*env)->GetObjectClass(env, app->activity->clazz);
-        jmethodID getIntent = (*env)->GetMethodID(env, cls, "getIntent",
-            "()Landroid/content/Intent;");
-        jobject intent_obj = (*env)->CallObjectMethod(env, app->activity->clazz, getIntent);
-        jclass intentCls = (*env)->GetObjectClass(env, intent_obj);
-        jmethodID getExtra = (*env)->GetMethodID(env, intentCls, "getStringExtra",
-            "(Ljava/lang/String;)Ljava/lang/String;");
-        jstring key = (*env)->NewStringUTF(env, "navigate");
-        jstring val = (jstring)(*env)->CallObjectMethod(env, intent_obj, getExtra, key);
-        if (val) {
-            const char* spec = (*env)->GetStringUTFChars(env, val, NULL);
-            LOGI("Intent navigate: %s", spec);
-            jsc_nav_push(v->jsc, spec);
-            (*env)->ReleaseStringUTFChars(env, val, spec);
-        }
-        (*env)->DeleteLocalRef(env, key);
+        /* Route launch-intent extras: navigate="spec", alarm="HH:MM" */
+        apply_launch_intent(v, app);
     }
 
     /* Clear to white (e-ink) */

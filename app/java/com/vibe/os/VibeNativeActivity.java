@@ -2,6 +2,7 @@ package com.vibe.os;
 
 import android.app.NativeActivity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.Editable;
@@ -38,6 +39,20 @@ public class VibeNativeActivity extends NativeActivity {
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeBackspace(int count);
     public static native void nativeOnImeKey(int keycode);
+    public static native void nativeOnNewIntent();
+
+    /*
+     * launchMode=singleTask delivers re-launches (e.g. an alarm PendingIntent
+     * firing while we're alive) here, not onCreate. NativeActivity's glue keeps
+     * returning the original intent unless we setIntent(), so update it and
+     * signal native to re-read the extras (navigate / alarm).
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        nativeOnNewIntent();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

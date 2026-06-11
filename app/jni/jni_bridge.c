@@ -2417,6 +2417,14 @@ static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
     }
 }
 
+/* Implemented in main.c — re-reads the (new) launch intent and requests a render. */
+extern void vibe_handle_new_intent(void);
+
+static void JNICALL on_new_intent(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    vibe_handle_new_intent();
+}
+
 static void register_ime_natives(JNIEnv* env) {
     jclass cls = find_app_class(env, "com/vibe/os/VibeNativeActivity");
     if (!cls) {
@@ -2429,8 +2437,9 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnImeCommit",    "(Ljava/lang/String;)V", (void*)ime_on_commit    },
         { "nativeOnImeBackspace", "(I)V",                  (void*)ime_on_backspace },
         { "nativeOnImeKey",       "(I)V",                  (void*)ime_on_key       },
+        { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
     };
-    if ((*env)->RegisterNatives(env, cls, methods, 3) < 0) {
+    if ((*env)->RegisterNatives(env, cls, methods, 4) < 0) {
         LOGE("RegisterNatives for VibeNativeActivity failed");
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     } else {

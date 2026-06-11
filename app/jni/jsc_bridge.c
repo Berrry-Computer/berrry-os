@@ -187,6 +187,15 @@ static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* m
 /* Global bridge pointer - only one bridge at a time */
 static JSCBridge* g_bridge = NULL;
 
+/* Pending alarm handoff: set from main.c when an alarm PendingIntent launched
+ * or foregrounded us (the "alarm"="HH:MM" intent extra). Drained once by the
+ * clock widget via env.consumeAlarmFire(). */
+static char g_pending_alarm[16] = {0};
+void jsc_set_pending_alarm(const char* hm) {
+    if (!hm) { g_pending_alarm[0] = '\0'; return; }
+    snprintf(g_pending_alarm, sizeof(g_pending_alarm), "%s", hm);
+}
+
 /* Testbed harness: when > 0, env.system.time (and a redefined JS Date.now)
  * report this virtual epoch-ms instead of the wall clock, so scripted renders
  * are deterministic. Set via env._tbTime(); 0 disables. */
@@ -1754,6 +1763,19 @@ static JSValueRef js_env_termConsumeOpenUrl(JSContextRef ctx, JSObjectRef functi
     return val;
 }
 
+/* env.consumeAlarmFire() — returns "HH:MM" once if an alarm intent fired us,
+ * else undefined. Drains the handoff so it only triggers a ring one time. */
+static JSValueRef js_env_consumeAlarmFire(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    if (!g_pending_alarm[0]) return JSValueMakeUndefined(ctx);
+    JSStringRef str = JSStringCreateWithUTF8CString(g_pending_alarm);
+    JSValueRef val = JSValueMakeString(ctx, str);
+    JSStringRelease(str);
+    g_pending_alarm[0] = '\0';
+    return val;
+}
+
 static JSValueRef js_env_termConsumeBell(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -2891,6 +2913,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "cache", js_env_cache);
     register_func(ctx, env, "cacheShared", js_env_cache_shared);
     register_func(ctx, env, "http", js_env_http);
+    register_func(ctx, env, "consumeAlarmFire", js_env_consumeAlarmFire);
 
     /* testbed harness primitives (see js_env_tb_* above) */
     register_func(ctx, env, "_tbTime", js_env_tb_time);

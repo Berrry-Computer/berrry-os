@@ -243,8 +243,10 @@ function renderAlarm(ctx, env, y) {
       var h = parseInt(s.alarmEditH, 10);
       var m = parseInt(s.alarmEditM, 10);
       if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-        s.alarms.push({ hour: h, minute: m, enabled: true });
+        var id = s.alarmNextId++;
+        s.alarms.push({ id: id, hour: h, minute: m, enabled: true });
         s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
+        android.scheduleAlarm(env, id, h, m);
       }
       s.alarmAdding = false;
       return;
@@ -341,8 +343,17 @@ function renderAlarm(ctx, env, y) {
   }
 
   for (var i = 0; i < s.alarms.length; i++) {
-    if (env.input.hit === 'atoggle_' + i) s.alarms[i].enabled = !s.alarms[i].enabled;
-    if (env.input.hit === 'adel_' + i) { s.alarms.splice(i, 1); break; }
+    if (env.input.hit === 'atoggle_' + i) {
+      var al = s.alarms[i];
+      al.enabled = !al.enabled;
+      if (al.enabled) android.scheduleAlarm(env, al.id, al.hour, al.minute);
+      else android.cancelAlarm(env, al.id);
+    }
+    if (env.input.hit === 'adel_' + i) {
+      android.cancelAlarm(env, s.alarms[i].id);
+      s.alarms.splice(i, 1);
+      break;
+    }
   }
 
   var btnAH = 46;
@@ -786,6 +797,7 @@ module.exports = {
       zoneListScroll: 0,
       // Alarm
       alarms: [],
+      alarmNextId: 1,
       alarmAdding: false,
       alarmEditH: '08',
       alarmEditM: '00',
@@ -813,6 +825,15 @@ module.exports = {
       pomoSessions: 4,
       pomoLastTick: null
     });
+
+    // Migrate alarms saved before they had ids, then (re)arm enabled ones so
+    // the schedule self-heals whenever the clock app is opened.
+    var s = env.state;
+    for (var i = 0; i < s.alarms.length; i++) {
+      var a = s.alarms[i];
+      if (a.id == null) a.id = s.alarmNextId++;
+      if (a.enabled) android.scheduleAlarm(env, a.id, a.hour, a.minute);
+    }
   },
 
   render(ctx, env) {
@@ -824,6 +845,22 @@ module.exports = {
     var now = env.system.time;
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
     env.timer((s.timerRunning || s.pomoRunning) ? 1000 : Math.max(1000, msToNextMin));
+
+    // An OS alarm that launched/foregrounded us hands off via env.consumeAlarmFire()
+    // ("HH:MM"). Ring it and re-arm that alarm for tomorrow (setAlarmClock is one-shot).
+    var fired = env.consumeAlarmFire && env.consumeAlarmFire();
+    if (fired) {
+      var parts = fired.split(':');
+      var fh = parseInt(parts[0], 10), fm = parseInt(parts[1], 10);
+      s.alarmRinging = { hour: fh, minute: fm };
+      s.alarmRingBuzzAt = 0;
+      for (var ai = 0; ai < s.alarms.length; ai++) {
+        var fa = s.alarms[ai];
+        if (fa.enabled && fa.hour === fh && fa.minute === fm) {
+          android.scheduleAlarm(env, fa.id, fa.hour, fa.minute);
+        }
+      }
+    }
 
     // Alarm check + ring overlay take precedence over everything else
     checkAlarms(env);

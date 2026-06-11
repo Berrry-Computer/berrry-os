@@ -430,9 +430,111 @@ function requestContactsPermission(env, activity, cb) {
     });
 }
 
+// --- Alarms (AlarmManager.setAlarmClock — no permission, fires through Doze) ---
+
+// FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT ; cancel uses IMMUTABLE | NO_CREATE.
+var ALARM_PI_NEW = 0x4000000 | 0x8000000;
+var ALARM_PI_FIND = 0x4000000 | 0x20000000;
+var ALARM_NAV_SPEC = 'app.clock@full()';
+var ALARM_ACTION = 'com.vibe.os.ALARM';
+
+function _pad2(n) { return ('0' + n).slice(-2); }
+
+// Next future epoch-ms for hour:minute (today if still ahead, else +1 day).
+function nextAlarmTime(hour, minute) {
+  var now = new Date();
+  var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
+  if (t.getTime() <= now.getTime()) t = new Date(t.getTime() + 86400000);
+  return t.getTime();
+}
+
+// Build the launch Intent → PendingIntent for alarm `id`. create=false uses
+// NO_CREATE (returns existing PI for cancel, or null). cb(pi|null).
+function buildAlarmPI(env, id, hm, create, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.findClass('com/vibe/os/VibeNativeActivity', function(err, actCls) {
+    if (err) { cb(null); return; }
+    env.jni.findClass('android/content/Intent', function(err, intentCls) {
+      if (err) { env.jni.release(actCls); cb(null); return; }
+      env.jni.newObject(intentCls, '(Landroid/content/Context;Ljava/lang/Class;)V',
+        [activity, actCls], function(err, intent) {
+          env.jni.release(intentCls);
+          env.jni.release(actCls);
+          if (err) { cb(null); return; }
+          env.jni.call(intent, 'setAction', '(Ljava/lang/String;)Landroid/content/Intent;',
+            [ALARM_ACTION], function() {
+              env.jni.call(intent, 'putExtra',
+                '(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;',
+                ['navigate', ALARM_NAV_SPEC], function() {
+                  env.jni.call(intent, 'putExtra',
+                    '(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;',
+                    ['alarm', hm || ''], function() {
+                      var flags = create ? ALARM_PI_NEW : ALARM_PI_FIND;
+                      env.jni.callStatic('android/app/PendingIntent', 'getActivity',
+                        '(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;',
+                        [activity, id, intent, flags], function(err, pi) {
+                          env.jni.release(intent);
+                          if (err || pi < 0) { cb(null); return; }
+                          cb(pi);
+                        });
+                    });
+                });
+            });
+        });
+    });
+  });
+}
+
+// android.scheduleAlarm(env, id, hour, minute) — arm a one-shot OS alarm for
+// the next occurrence of hour:minute. Re-arm daily on fire / on boot.
+function scheduleAlarm(env, id, hour, minute) {
+  var triggerMs = nextAlarmTime(hour, minute);
+  var hm = _pad2(hour) + ':' + _pad2(minute);
+  buildAlarmPI(env, id, hm, true, function(pi) {
+    if (pi === null) { env.log('scheduleAlarm ' + id + ': PI build failed'); return; }
+    env.jni.getService('alarm', function(err, am) {
+      if (err) { env.jni.release(pi); return; }
+      env.jni.findClass('android/app/AlarmManager$AlarmClockInfo', function(err, infoCls) {
+        if (err) { env.jni.release(am); env.jni.release(pi); return; }
+        env.jni.newObject(infoCls, '(JLandroid/app/PendingIntent;)V',
+          [triggerMs, pi], function(err, info) {
+            env.jni.release(infoCls);
+            if (err) { env.jni.release(am); env.jni.release(pi); return; }
+            env.jni.call(am, 'setAlarmClock',
+              '(Landroid/app/AlarmManager$AlarmClockInfo;Landroid/app/PendingIntent;)V',
+              [info, pi], function(err) {
+                env.jni.release(info);
+                env.jni.release(am);
+                env.jni.release(pi);
+                if (err) env.log('setAlarmClock ' + id + ' error: ' + err);
+                else env.log('alarm ' + id + ' armed for ' + hm);
+              });
+          });
+      });
+    });
+  });
+}
+
+// android.cancelAlarm(env, id) — cancel a previously-armed alarm.
+function cancelAlarm(env, id) {
+  buildAlarmPI(env, id, '', false, function(pi) {
+    if (pi === null) return;  // nothing armed
+    env.jni.getService('alarm', function(err, am) {
+      if (err) { env.jni.release(pi); return; }
+      env.jni.call(am, 'cancel', '(Landroid/app/PendingIntent;)V', [pi], function() {
+        env.jni.release(am);
+        env.jni.release(pi);
+        env.log('alarm ' + id + ' canceled');
+      });
+    });
+  });
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
+  scheduleAlarm: scheduleAlarm,
+  cancelAlarm: cancelAlarm,
   openUrl: openUrl,
   clipboardSet: clipboardSet,
   clipboardGet: clipboardGet,
