@@ -1,6 +1,30 @@
 var android = require('./_android.js');
 
-var TABS = ['CLOCK', 'ALARM', 'TIMER', 'POMO'];
+var TABS = ['Clock', 'Alarm', 'Timer', 'Pomodoro'];
+
+// Format hour:minute respecting the 12/24h preference.
+function fmtHM(h, m, hour24) {
+  if (hour24) return pad2(h) + ':' + pad2(m);
+  var ap = h < 12 ? 'AM' : 'PM';
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  return h12 + ':' + pad2(m) + ' ' + ap;
+}
+
+// "in 7h 30m" / "in 45m" until a future epoch-ms.
+function fmtUntil(ms) {
+  var mins = Math.max(0, Math.round((ms - Date.now()) / 60000));
+  var h = Math.floor(mins / 60), m = mins % 60;
+  if (h > 0) return 'in ' + h + 'h ' + m + 'm';
+  return 'in ' + m + 'm';
+}
+
+// Next epoch-ms a daily hour:minute fires (today if ahead, else tomorrow).
+function nextFire(h, m) {
+  var now = new Date();
+  var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0);
+  if (t.getTime() <= now.getTime()) t = new Date(t.getTime() + 86400000);
+  return t.getTime();
+}
 
 var ZONES_PRESET = [
   { city: 'UTC', offset: 0 },
@@ -41,47 +65,34 @@ function formatOffset(off) {
 function drawTabBar(ctx, env, tab, timerRunning, pomoRunning) {
   var W = env.w;
 
-  // Back button row — match stdlib drawHeader style: chevron + "Back" label
-  var backH = 32;
-  ctx.setFont(FONT.back);
-  drawIcon(ctx, 'back', PAD, 2, 18, backH - 4);
+  // Minimal back chevron — no redundant title; the active tab labels the screen.
+  var backH = 34;
   ctx.setColor('#000000');
-  ctx.fillText('Back', PAD + 22, 2 + Math.floor((backH - FONT.back) / 2));
-  env.hitZone(0, 0, PAD + 22 + ctx.measureText('Back').width + GAP, backH, 'back_btn');
+  drawIcon(ctx, 'back', PAD, Math.floor((backH - 20) / 2), 20, 20);
+  env.hitZone(0, 0, PAD + 20 + GAP, backH, 'back_btn');
 
-  // Title
-  ctx.setFont(FONT.section);
-  centerText(ctx, 'CLOCK', 6, W);
+  // Quiet text tabs; the active one carries an underline (no heavy boxes).
+  var y0 = backH;
+  var tabH = 40;
+  var tabW = Math.floor(W / TABS.length);
 
-  var y0 = backH + GAP;
-
-  // Tabs
-  var tabH = 38;
-  var tabW = Math.floor((W - PAD * 2) / TABS.length);
-
-  ctx.setFont(FONT.small);
+  ctx.setFont(FONT.body);
   for (var i = 0; i < TABS.length; i++) {
-    var tx = PAD + i * tabW;
+    var tx = i * tabW;
     var label = TABS[i];
-    var dot = (i === 2 && timerRunning) || (i === 3 && pomoRunning);
-    if (dot) label = label + '\u2022';
-
-    if (i === tab) {
-      ctx.setColor('#000000');
-      ctx.fillRect(tx, y0, tabW, tabH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.setColor('#000000');
-      ctx.strokeRect(tx, y0, tabW, tabH);
-    }
+    var running = (i === 2 && timerRunning) || (i === 3 && pomoRunning);
     var tm = ctx.measureText(label);
-    ctx.fillText(label, tx + Math.floor((tabW - tm.width) / 2), y0 + Math.floor((tabH - tm.height) / 2));
+    var lx = tx + Math.floor((tabW - tm.width) / 2);
+    var ly = y0 + Math.floor((tabH - FONT.body) / 2);
     ctx.setColor('#000000');
-    env.hitZone(tx, y0, tabW, tabH, 'tab_' + i);
+    ctx.fillText(label, lx, ly);
+    if (running) ctx.fillCircle(lx + tm.width + 7, ly + 5, 3);
+    if (i === tab) ctx.fillRect(lx, y0 + tabH - 4, tm.width, 3);
+    env.hitZone(tx, 0, tabW, y0 + tabH, 'tab_' + i);
   }
 
   var bottomY = y0 + tabH;
-  ctx.fillRect(PAD, bottomY, W - PAD * 2, RULE);
+  ctx.fillRect(0, bottomY, W, RULE);
   return bottomY + RULE + GAP;
 }
 
@@ -95,22 +106,27 @@ function renderClock(ctx, env, y) {
 
   var hours = now.getHours();
   var minutes = now.getMinutes();
-  var display = pad2(hours) + ':' + pad2(minutes);
+  var display = fmtHM(hours, minutes, s.hour24);
 
-  // Current time
+  // Current time — the hero
   ctx.setFont(FONT.jumbo);
   var tm = ctx.measureText(display);
   ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
-  y += tm.height + GAP;
+  y += FONT.jumbo + GAP;
 
-  // Date
+  // Date, with a quiet tappable 12/24h toggle at the right edge
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
   ctx.setFont(FONT.body);
   centerText(ctx, dateStr, y, W);
-  var dm = ctx.measureText(dateStr);
-  y += dm.height + GAP * 2;
+  ctx.setFont(FONT.small);
+  var fmtLabel = s.hour24 ? '24h' : '12h';
+  var flm = ctx.measureText(fmtLabel);
+  ctx.fillText(fmtLabel, W - PAD - flm.width, y + 2);
+  env.hitZone(W - PAD - flm.width - GAP, y - 6, flm.width + GAP * 2, FONT.body + 12, 'fmt_toggle');
+  if (env.input.hit === 'fmt_toggle') s.hour24 = !s.hour24;
+  y += FONT.body + GAP * 2;
 
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
   y += RULE + GAP;
@@ -118,8 +134,8 @@ function renderClock(ctx, env, y) {
   if (s.addingZone) {
     // Zone picker
     ctx.setFont(FONT.section);
-    centerText(ctx, 'ADD TIME ZONE', y, W);
-    var hm = ctx.measureText('ADD TIME ZONE');
+    centerText(ctx, 'Add time zone', y, W);
+    var hm = ctx.measureText('Add time zone');
     y += hm.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
@@ -164,10 +180,10 @@ function renderClock(ctx, env, y) {
     return;
   }
 
-  // Add zone button
+  // Add zone button (secondary — ghost so it recedes under the time)
   var btnH = 40;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, '+ ADD ZONE', PAD, y, W - PAD * 2, btnH, 'add_zone', {});
+  drawButton(ctx, env, 'Add zone', PAD, y, W - PAD * 2, btnH, 'add_zone', { ghost: true });
   y += btnH + GAP;
 
   if (env.input.hit === 'add_zone') {
@@ -177,7 +193,7 @@ function renderClock(ctx, env, y) {
 
   if (s.zones.length === 0) {
     ctx.setFont(FONT.small);
-    centerText(ctx, 'No time zones added', y + GAP * 2, W);
+    centerText(ctx, 'Add a city to see its time', y + GAP * 2, W);
     return;
   }
 
@@ -188,11 +204,13 @@ function renderClock(ctx, env, y) {
     items: s.zones, y: y, h: H - y, rowH: rowH2, stateKey: 'zoneListScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = s.zones[idx];
-      var zoneHours = hours + (z.offset - localOffset);
-      var zoneMins = minutes + Math.round(((z.offset - localOffset) % 1) * 60);
-      if (zoneMins >= 60) { zoneMins -= 60; zoneHours++; }
-      if (zoneMins < 0) { zoneMins += 60; zoneHours--; }
-      zoneHours = ((zoneHours % 24) + 24) % 24;
+      var dh = z.offset - localOffset;
+      var rawH = hours + dh;
+      var zoneMins = minutes + Math.round((dh % 1) * 60);
+      if (zoneMins >= 60) { zoneMins -= 60; rawH++; }
+      if (zoneMins < 0) { zoneMins += 60; rawH--; }
+      var dayDelta = Math.floor(rawH / 24);
+      var zoneHours = ((rawH % 24) + 24) % 24;
 
       ctx.setFont(FONT.body);
       ctx.fillText(z.city, ix, iy + Math.floor((rowH2 - 18) / 2));
@@ -204,17 +222,21 @@ function renderClock(ctx, env, y) {
       drawIcon(ctx, 'delete', delX, delY, delSz, delSz);
       env.hitZone(delX - GAP, iy, delSz + GAP * 2, rowH2, 'delzone_' + idx);
 
-      // Right-aligned offset, then time — both to the left of the delete button
+      // Day difference (what actually matters for a call) instead of raw offset
       var rightEdge = delX - GAP * 2;
-      var offsetStr = formatOffset(z.offset);
-      ctx.setFont(FONT.small);
-      var ofsm = ctx.measureText(offsetStr);
-      ctx.fillText(offsetStr, rightEdge - ofsm.width, iy + Math.floor((rowH2 - 16) / 2));
+      var dayStr = dayDelta > 0 ? 'Tomorrow' : (dayDelta < 0 ? 'Yesterday' : '');
+      var dayW = 0;
+      if (dayStr) {
+        ctx.setFont(FONT.small);
+        dayW = ctx.measureText(dayStr).width;
+        ctx.fillText(dayStr, rightEdge - dayW, iy + Math.floor((rowH2 - 16) / 2));
+      }
 
-      var zoneTime = pad2(zoneHours) + ':' + pad2(zoneMins);
+      var zoneTime = fmtHM(zoneHours, zoneMins, s.hour24);
       ctx.setFont(FONT.body);
       var ztm = ctx.measureText(zoneTime);
-      ctx.fillText(zoneTime, rightEdge - ofsm.width - GAP * 2 - ztm.width, iy + Math.floor((rowH2 - 18) / 2));
+      var ztRight = dayStr ? rightEdge - dayW - GAP * 2 : rightEdge;
+      ctx.fillText(zoneTime, ztRight - ztm.width, iy + Math.floor((rowH2 - 18) / 2));
 
       ctx.fillRect(ix, iy + rowH2 - RULE, W - PAD * 2, RULE);
     }
@@ -281,8 +303,8 @@ function renderAlarm(ctx, env, y) {
 
     y += GAP;
     ctx.setFont(FONT.section);
-    centerText(ctx, 'NEW ALARM', y, W);
-    var lm = ctx.measureText('NEW ALARM');
+    centerText(ctx, 'New alarm', y, W);
+    var lm = ctx.measureText('New alarm');
     y += lm.height + GAP * 3;
 
     var digitW = 120, digitH = 80, colonW = 30;
@@ -320,17 +342,20 @@ function renderAlarm(ctx, env, y) {
     if (minFoc) ctx.setColor('#000000');
     env.hitZone(startX + digitW + colonW, y, digitW, digitH, 'afield_min');
 
-    y += digitH + GAP;
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'Up/Down adjust, Tab switch, digits type', y, W);
-    var hintM = ctx.measureText('Up');
-    y += hintM.height + GAP * 3;
+    y += digitH + GAP * 2;
+    // In 12h mode, show the resulting time so AM/PM is unambiguous.
+    if (!s.hour24) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
+      y += FONT.body + GAP;
+    }
+    y += GAP * 2;
 
     var btnW = Math.floor((W - PAD * 3) / 2);
     var btnH = 50;
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, 'CANCEL', PAD, y, btnW, btnH, 'alarm_cancel', {});
-    drawButton(ctx, env, 'SAVE', PAD * 2 + btnW, y, btnW, btnH, 'alarm_save', { filled: true });
+    drawButton(ctx, env, 'Cancel', PAD, y, btnW, btnH, 'alarm_cancel', { ghost: true });
+    drawButton(ctx, env, 'Save', PAD * 2 + btnW, y, btnW, btnH, 'alarm_save', { filled: true });
     return;
   }
 
@@ -358,50 +383,67 @@ function renderAlarm(ctx, env, y) {
 
   var btnAH = 46;
   ctx.setFont(FONT.section);
-  drawButton(ctx, env, '+ NEW ALARM', PAD, y, W - PAD * 2, btnAH, 'add_alarm', {});
+  drawButton(ctx, env, 'New alarm', PAD, y, W - PAD * 2, btnAH, 'add_alarm', { ghost: true });
   y += btnAH + GAP;
+
+  // The single most useful line: when does it next ring?
+  var nextMs = null;
+  for (var ni = 0; ni < s.alarms.length; ni++) {
+    var na = s.alarms[ni];
+    if (!na.enabled) continue;
+    var nf = nextFire(na.hour, na.minute);
+    if (nextMs === null || nf < nextMs) nextMs = nf;
+  }
+  ctx.setFont(FONT.small);
+  if (nextMs !== null) centerText(ctx, 'Next alarm ' + fmtUntil(nextMs), y, W);
+  else if (s.alarms.length) centerText(ctx, 'All alarms off', y, W);
+  y += FONT.small + GAP;
+
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
   y += RULE + GAP;
 
   if (s.alarms.length === 0) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'No alarms yet', y + GAP * 2, W);
     ctx.setFont(FONT.small);
-    centerText(ctx, 'No alarms set', y + GAP * 3, W);
+    centerText(ctx, 'Tap New alarm to add one', y + GAP * 2 + FONT.body + GAP, W);
     return;
   }
 
-  var rowH = 60;
+  var rowH = 64;
   scrollList(ctx, env, {
     items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
       var alarm = s.alarms[j];
+      ctx.setColor('#000000');
       ctx.setFont(FONT.heading);
-      var ts = pad2(alarm.hour) + ':' + pad2(alarm.minute);
-      var atm = ctx.measureText(ts);
-      ctx.fillText(ts, ix, iy + Math.floor((rowH - atm.height) / 2));
+      var ts = fmtHM(alarm.hour, alarm.minute, s.hour24);
+      ctx.fillText(ts, ix, iy + Math.floor((rowH - FONT.heading) / 2));
 
-      // Toggle
-      var togW = 50, togH = 36;
-      var togX = W - PAD - togW - 60;
-      var togY = iy + Math.floor((rowH - togH) / 2);
-      ctx.setFont(FONT.small);
+      // Trash at far right — same delete language as the world-clock rows
+      var delSz = 30;
+      var delX = W - PAD - delSz;
+      drawIcon(ctx, 'delete', delX, iy + Math.floor((rowH - delSz) / 2), delSz, delSz);
+      env.hitZone(delX - GAP, iy, delSz + GAP * 2, rowH, 'adel_' + j);
+
+      // Real pill toggle: solid track + knob right = on; outline + knob left = off
+      var twW = 52, twH = 30, knobR = 11;
+      var twX = delX - GAP * 2 - twW;
+      var twY = iy + Math.floor((rowH - twH) / 2);
+      var cy = twY + Math.floor(twH / 2);
       if (alarm.enabled) {
-        ctx.fillRect(togX, togY, togW, togH);
+        ctx.fillRoundRect(twX, twY, twW, twH, Math.floor(twH / 2));
         ctx.setColor('#FFFFFF');
-        var onm = ctx.measureText('ON');
-        ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
+        ctx.fillCircle(twX + twW - Math.floor(twH / 2), cy, knobR);
         ctx.setColor('#000000');
       } else {
-        ctx.strokeRect(togX, togY, togW, togH);
-        var offm = ctx.measureText('OFF');
-        ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
+        ctx.fillRoundRect(twX, twY, twW, twH, Math.floor(twH / 2));
+        ctx.setColor('#FFFFFF');
+        ctx.fillRoundRect(twX + 2, twY + 2, twW - 4, twH - 4, Math.floor((twH - 4) / 2));
+        ctx.setColor('#000000');
+        ctx.fillCircle(twX + Math.floor(twH / 2), cy, knobR);
       }
-      env.hitZone(togX, togY, togW, togH, 'atoggle_' + j);
-
-      // Delete
-      var delW = 48, delH = 48;
-      var delX = W - PAD - delW;
-      var delY = iy + Math.floor((rowH - delH) / 2);
-      drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'adel_' + j, {});
+      env.hitZone(twX - GAP, iy, twW + GAP * 2, rowH, 'atoggle_' + j);
 
       ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
     }
@@ -546,12 +588,16 @@ function renderTimer(ctx, env, y) {
     ctx.setFont(FONT.jumbo);
     centerText(ctx, timeStr, y + Math.floor((timeAreaH - 64) / 2), W);
 
-    // Progress bar
-    var barY = btnY - GAP - 6;
+    // Progress bar — bold enough to read on e-ink
+    var barH = 12;
+    var barY = btnY - GAP - barH;
     var progress = s.timerTotal > 0 ? 1 - s.timerRemaining / s.timerTotal : 0;
     var barW = W - PAD * 2;
-    ctx.strokeRect(PAD, barY, barW, 6);
-    if (progress > 0) ctx.fillRect(PAD, barY, Math.floor(barW * progress), 6);
+    ctx.fillRoundRect(PAD, barY, barW, barH, Math.floor(barH / 2));
+    ctx.setColor('#FFFFFF');
+    ctx.fillRoundRect(PAD + 2, barY + 2, barW - 4, barH - 4, Math.floor((barH - 4) / 2));
+    ctx.setColor('#000000');
+    if (progress > 0) ctx.fillRoundRect(PAD, barY, Math.max(Math.floor(barW * progress), barH), barH, Math.floor(barH / 2));
   } else {
     // Edit mode
     var digitW = 90, digitH = 70, colonW = 20;
@@ -609,9 +655,9 @@ function renderTimer(ctx, env, y) {
   // Buttons
   var btnW = Math.floor((W - PAD * 3) / 2);
   ctx.setFont(FONT.section);
-  var startLabel = s.timerRunning ? 'PAUSE' : 'START';
-  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', {});
-  drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', {});
+  var startLabel = s.timerRunning ? 'Pause' : 'Start';
+  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { filled: true });
+  drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
 }
 
 // ── Pomodoro tab ──
@@ -695,21 +741,24 @@ function renderPomo(ctx, env, y) {
   ctx.setFont(FONT.jumbo);
   centerText(ctx, timeStr, y + Math.floor((timeAreaH - 64) / 2), W);
 
-  // Progress bar (with breathing room above buttons)
-  var barY = btnY - GAP * 2 - 6;
+  // Progress bar — bold enough to read on e-ink (with breathing room above buttons)
+  var barH = 12;
+  var barY = btnY - GAP * 2 - barH;
   var totalSecs = s.pomoDuration * 60;
   var progress = totalSecs > 0 ? 1 - s.pomoRemaining / totalSecs : 0;
   var barW = W - PAD * 2;
-  ctx.strokeRect(PAD, barY, barW, 6);
-  // Always show a visible baseline so the bar reads as "filled to 0%" rather than empty
-  ctx.fillRect(PAD, barY, Math.max(Math.floor(barW * progress), 2), 6);
+  ctx.fillRoundRect(PAD, barY, barW, barH, Math.floor(barH / 2));
+  ctx.setColor('#FFFFFF');
+  ctx.fillRoundRect(PAD + 2, barY + 2, barW - 4, barH - 4, Math.floor((barH - 4) / 2));
+  ctx.setColor('#000000');
+  if (progress > 0) ctx.fillRoundRect(PAD, barY, Math.max(Math.floor(barW * progress), barH), barH, Math.floor(barH / 2));
 
   // Buttons
   var btnW = Math.floor((W - PAD * 3) / 2);
   ctx.setFont(FONT.section);
-  var startLabel = s.pomoRunning ? 'PAUSE' : 'START';
-  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'pomo_start', {});
-  drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'pomo_reset', {});
+  var startLabel = s.pomoRunning ? 'Pause' : 'Start';
+  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'pomo_start', { filled: true });
+  drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'pomo_reset', { ghost: true });
 }
 
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
@@ -756,10 +805,10 @@ function renderAlarmRing(ctx, env) {
   ctx.setColor('#000000');
 
   ctx.setFont(FONT.section);
-  centerText(ctx, 'ALARM', Math.floor(H * 0.22), W);
+  centerText(ctx, 'Alarm', Math.floor(H * 0.22), W);
 
   var a = s.alarmRinging;
-  var timeStr = pad2(a.hour) + ':' + pad2(a.minute);
+  var timeStr = fmtHM(a.hour, a.minute, s.hour24);
   ctx.setFont(FONT.jumbo);
   var tm = ctx.measureText(timeStr);
   ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), Math.floor(H * 0.30));
@@ -768,8 +817,8 @@ function renderAlarmRing(ctx, env) {
   var btnW = Math.floor((W - PAD * 3) / 2);
   var by = Math.floor(H * 0.64);
   ctx.setFont(FONT.section);
-  drawButton(ctx, env, 'SNOOZE 5m', PAD, by, btnW, btnH, 'alarm_snooze', {});
-  drawButton(ctx, env, 'DISMISS', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+  drawButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
+  drawButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
 
   if (env.input.hit === 'alarm_snooze') {
     s.snoozeAlarm = a;
@@ -790,6 +839,7 @@ module.exports = {
   init(env) {
     initState(env, {
       tab: 0,
+      hour24: true,
       // Clock
       zones: [],
       addingZone: false,
