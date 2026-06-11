@@ -65,6 +65,8 @@ var _countdownEnd = 0;   // epoch ms the self-timer fires at (0 = idle)
 var _flashUntil = 0;     // epoch ms to keep the shutter blink visible until
 var _lastShot = null;    // path of newest photo for the corner thumbnail
 var _lastSavedMsg = '';  // de-dupes the post-save thumbnail rescan
+var _focusAt = null;        // {x,y,until} tap-to-focus reticle
+var _savedToastUntil = 0;   // epoch ms to keep the "Saved" chip visible until
 
 var STEP_EV = 4, MAX_EV = 12;
 
@@ -383,6 +385,7 @@ function switchLens(env) {
   env.state.lens = ((env.state.lens || 0) + 1) % _camCount;
   teardown(env);
   _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
+  _focusAt = null; _savedToastUntil = 0;
   _started = true;
   open(env);
 }
@@ -400,6 +403,27 @@ function triggerShutter(env) {
 function fireCapture(env) {
   _flashUntil = Date.now() + 160;   // brief dark blink as shutter feedback
   saveSnapshot(env);
+}
+
+// Tap-to-focus: drop a reticle at the tap point and fire a one-shot AF trigger
+// (CONTROL_AF_TRIGGER START), then reset the trigger to IDLE so the repeating
+// preview request doesn't re-trigger every frame. No metering region — this
+// just re-runs the AF cycle, which is what a tap should do here.
+function triggerFocus(env, lx, ly) {
+  _focusAt = { x: lx, y: ly, until: Date.now() + 900 };
+  if (_state !== 'live' || !_session || !_reqBuilder) return;
+  setRequestKey(env, 'CONTROL_AF_TRIGGER', 1, function() {
+    env.jni.call(_reqBuilder, 'build',
+      '()Landroid/hardware/camera2/CaptureRequest;', [], function(e1, req) {
+        if (e1 || req < 0) { setRequestKey(env, 'CONTROL_AF_TRIGGER', 0, function(){}); return; }
+        env.jni.call(_session, 'capture',
+          '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
+          [req, null, _handler], function() {
+            env.jni.release(req);
+            setRequestKey(env, 'CONTROL_AF_TRIGGER', 0, function(){});
+          });
+      });
+  });
 }
 
 // Newest jpg in the camera roll, for the corner thumbnail. One readdir+stat
@@ -743,6 +767,7 @@ function destroy(env) {
   teardown(env);
   _started = false;  // allow ensureOpen to re-open on re-navigation
   _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
+  _focusAt = null; _savedToastUntil = 0;
 }
 
 function render(ctx, env) {
@@ -758,17 +783,38 @@ function render(ctx, env) {
 
   ctx.clear('#ffffff');
 
-  // Header: Back + title, plus Flip (when a 2nd lens exists) and Torch (back
-  // lens only). Torch shows filled when on.
+  // Header: Back + title; Torch action (back lens only, filled when on).
+  // Flip moved to the capture row since it's a framing control, not chrome.
   var acts = [];
-  if (_camCount > 1) acts.push({ label: s.lens ? 'Front' : 'Back', id: 'flip' });
   if (!s.lens) acts.push({ label: 'Torch', id: 'torch', filled: _torchOn });
   var top = drawHeader(ctx, env, 'Camera', acts.length ? { actions: acts } : null);
 
-  // Bottom control bar. Inset from the screen edge so nothing clips.
-  var barH = 168;
-  var view_y = top;
-  var view_h = LH - top - barH;
+  // ---- settings strip: EV stepper (left) + Timer / B&W toggles (right) ----
+  var stripH = 34, stripY = top + 6;
+  ctx.setColor('#000000'); ctx.setFont(FONT.small);
+  ctx.fillText('EV', PAD, stripY + (stripH - FONT.small) / 2);
+  var sbW = 38;
+  var evMinusX = PAD + 28;
+  drawButton(ctx, env, '-', evMinusX, stripY, sbW, stripH, 'evdn');
+  // EV as notches (one tap = one notch), not raw units — no false precision.
+  var evSteps = Math.round((s.ev || 0) / STEP_EV);
+  var evVal = (evSteps > 0 ? '+' : '') + evSteps;
+  var evValX = evMinusX + sbW + 4, evValW = 30;
+  ctx.setColor('#000000'); ctx.setFont(FONT.body);
+  var evvm = ctx.measureText(evVal);
+  ctx.fillText(evVal, evValX + (evValW - evvm.width) / 2, stripY + (stripH - FONT.body) / 2);
+  var evPlusX = evValX + evValW + 4;
+  drawButton(ctx, env, '+', evPlusX, stripY, sbW, stripH, 'evup');
+  var tgW = 76, tgG = 6;
+  var bwX = LW - PAD - tgW, tmX = bwX - tgG - tgW;
+  drawButton(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer',
+             tmX, stripY, tgW, stripH, 'timer', { filled: !!s.timerSec });
+  drawButton(ctx, env, 'B&W', bwX, stripY, tgW, stripH, 'bw', { filled: !!s.bw });
+
+  // ---- preview ----
+  var barH = 120;
+  var view_y = stripY + stripH + 8;
+  var view_h = LH - view_y - barH;
 
   // Letterbox to preserve aspect of the rotated frame.
   var sw = _rotW || W, sh = _rotH || H;
@@ -786,7 +832,7 @@ function render(ctx, env) {
   if (_state === 'live' && _rotated) {
     ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
                  { dither: 'bayer' });
-    env.hitZone(draw_x, draw_y, draw_w, draw_h, 'shoot_preview');  // tap = shoot
+    env.hitZone(draw_x, draw_y, draw_w, draw_h, 'focus_preview');  // tap = focus
   } else {
     ctx.setColor('#000000');
     ctx.setFont(FONT.body);
@@ -813,13 +859,38 @@ function render(ctx, env) {
     } else { _flashUntil = 0; }
   }
 
-  // ---- bottom control bar ----
+  // Tap-to-focus reticle: a square box at the tap point for a moment.
+  if (_focusAt) {
+    if (now < _focusAt.until) {
+      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+      var fr = 26;
+      ctx.strokeRect(_focusAt.x - fr, _focusAt.y - fr, fr * 2, fr * 2);
+      env.timeout(80);
+    } else { _focusAt = null; }
+  }
+
+  // "Saved" confirmation chip over the preview (live captures otherwise have
+  // no on-screen confirmation beyond the thumbnail swap).
+  if (_savedToastUntil) {
+    if (now < _savedToastUntil && draw_h > 0) {
+      ctx.setFont(FONT.small);
+      var msg = 'Saved';
+      var mw = ctx.measureText(msg).width;
+      var pillW = mw + 24, pillH = 30;
+      var pillX = (LW - pillW) / 2, pillY = draw_y + draw_h - pillH - 12;
+      ctx.setColor('#000000'); ctx.fillRoundRect(pillX, pillY, pillW, pillH, 8);
+      ctx.setColor('#ffffff'); ctx.fillText(msg, pillX + 12, pillY + (pillH - FONT.small) / 2);
+      env.timeout(150);
+    } else { _savedToastUntil = 0; }
+  }
+
+  // ---- capture row: thumbnail | shutter | flip ----
   ctx.setColor('#000000');
   ctx.fillRect(0, LH - barH, LW, RULE);
-  var rowTop = LH - barH + 16;
+  var rowMidY = LH - barH + barH / 2;
 
   // Thumbnail of the latest shot (left) -> Gallery.
-  var th = 84, tx = PAD, ty = rowTop;
+  var th = 84, tx = PAD, ty = rowMidY - th / 2;
   ctx.setColor('#000000'); ctx.setLineWidth(RULE);
   ctx.strokeRect(tx, ty, th, th);
   if (_lastShot) {
@@ -829,28 +900,18 @@ function render(ctx, env) {
   }
   env.hitZone(tx, ty, th, th, 'open_gallery');
 
-  // Shutter (center): filled disc with a white ring.
-  var scx = LW / 2, scy = ty + th / 2, sr = 40;
+  // Shutter (center): big filled disc with a white ring.
+  var scx = LW / 2, scy = rowMidY, sr = 44;
   ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr);
   ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 5);
-  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 11);
+  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 12);
   env.hitZone(scx - sr, scy - sr, sr * 2, sr * 2, 'shutter');
 
-  // Right toggles: Timer / B&W (top), EV- / EV+ (bottom).
-  var rw = 80, rh = 38, rg = 6;
-  var rx = LW - PAD - (rw * 2 + rg);
-  var ry1 = rowTop, ry2 = rowTop + rh + rg;
-  drawButton(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer',
-             rx, ry1, rw, rh, 'timer', { filled: !!s.timerSec });
-  drawButton(ctx, env, s.bw ? 'B&W' : 'Color',
-             rx + rw + rg, ry1, rw, rh, 'bw', { filled: !!s.bw });
-  drawButton(ctx, env, 'EV-', rx, ry2, rw, rh, 'evdn');
-  drawButton(ctx, env, 'EV+', rx + rw + rg, ry2, rw, rh, 'evup');
-  // Current EV value, centered under the EV row.
-  ctx.setColor('#000000'); ctx.setFont(FONT.small);
-  var evLabel = 'EV ' + (s.ev > 0 ? '+' : '') + (s.ev || 0);
-  var evm = ctx.measureText(evLabel);
-  ctx.fillText(evLabel, rx + (rw * 2 + rg - evm.width) / 2, ry2 + rh + 8);
+  // Flip (right): only when a 2nd lens exists; labels the lens you'll switch to.
+  if (_camCount > 1) {
+    var fw = 84, fh = 60, fx = LW - PAD - fw, fy = rowMidY - fh / 2;
+    drawButton(ctx, env, s.lens ? 'Front' : 'Back', fx, fy, fw, fh, 'flip');
+  }
 
   // ---- input ----
   var hit = env.input.hit;
@@ -861,7 +922,12 @@ function render(ctx, env) {
   if (hit === 'bw') { s.bw = !s.bw; }
   if (hit === 'evup' && _state === 'live') { s.ev = Math.min(MAX_EV, (s.ev || 0) + STEP_EV); applyControls(env); }
   if (hit === 'evdn' && _state === 'live') { s.ev = Math.max(-MAX_EV, (s.ev || 0) - STEP_EV); applyControls(env); }
-  if ((hit === 'shutter' || hit === 'shoot_preview') && _state === 'live') triggerShutter(env);
+  if (hit === 'focus_preview' && _state === 'live') {
+    var tfx = (env.input.touch && env.input.touch.x) || (draw_x + draw_w / 2);
+    var tfy = (env.input.touch && env.input.touch.y) || (draw_y + draw_h / 2);
+    triggerFocus(env, tfx, tfy);
+  }
+  if (hit === 'shutter' && _state === 'live') triggerShutter(env);
   // Volume key shutter (active once the native build forwards VOLUME_* to JS).
   if ((env.input.key === 'VolumeDown' || env.input.key === 'VolumeUp') && _state === 'live') {
     triggerShutter(env);
@@ -876,6 +942,7 @@ function render(ctx, env) {
   // Refresh the thumbnail exactly once per successful save.
   if (_statusMsg.indexOf('saved') === 0 && _statusMsg !== _lastSavedMsg) {
     _lastSavedMsg = _statusMsg;
+    _savedToastUntil = Date.now() + 1200;
     scanThumb(env);
   }
 
