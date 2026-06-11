@@ -158,37 +158,38 @@ function openCamera(env) {
       if (s.lens === undefined || s.lens >= _camCount) s.lens = 0;
       var camId = '' + s.lens;
       setStatus(env, 'opening camera ' + camId);
-      // Read SENSOR_ORIENTATION so saved full-res JPEGs are tagged upright; the
-      // device is locked portrait so JPEG_ORIENTATION = the sensor angle. Best
-      // effort — open regardless of whether the read succeeds.
-      readSensorOrientation(env, camId, function() { openWithId(env, camId); });
+      // Open immediately. Read SENSOR_ORIENTATION best-effort in the background
+      // so full-res JPEGs get tagged upright; a failure here must NOT block the
+      // open (default 90 is correct for typical back sensors).
+      openWithId(env, camId);
+      try { readSensorOrientation(env, camId); } catch (e) { env.log('camera: sensor read threw ' + e); }
     });
   });
 }
 
 // _cm.getCameraCharacteristics(camId).get(SENSOR_ORIENTATION) -> int, stored in
-// _sensorOrientation (default 90 if anything fails).
-function readSensorOrientation(env, camId, done) {
+// _sensorOrientation (default 90 if anything fails). Fire-and-forget; logs which
+// step fails so a JNI hiccup is debuggable without blocking capture.
+function readSensorOrientation(env, camId) {
   _sensorOrientation = 90;
   env.jni.call(_cm, 'getCameraCharacteristics',
     '(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;',
     [camId], function(e1, chars) {
-      if (e1 || !chars || chars < 0) { done(); return; }
+      if (e1 || !chars || chars < 0) { env.log('camera: chars err ' + e1); return; }
       env.jni.getStaticField('android/hardware/camera2/CameraCharacteristics',
         'SENSOR_ORIENTATION', 'Landroid/hardware/camera2/CameraCharacteristics$Key;',
         function(e2, keyH) {
-          if (e2 || !keyH || keyH < 0) { env.jni.release(chars); done(); return; }
+          if (e2 || !keyH || keyH < 0) { env.log('camera: orient key err ' + e2); env.jni.release(chars); return; }
           env.jni.call(chars, 'get',
             '(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;',
             [keyH], function(e3, intObj) {
               env.jni.release(keyH);
-              if (e3 || !intObj || intObj < 0) { env.jni.release(chars); done(); return; }
+              if (e3 || !intObj || intObj < 0) { env.log('camera: orient get err ' + e3); env.jni.release(chars); return; }
               var v = env.jni.callSync(intObj, 'intValue', '()I', []);
               if (typeof v === 'number' && v >= 0) _sensorOrientation = v;
               env.jni.release(intObj);
               env.jni.release(chars);
               env.log('camera: sensor orientation ' + _sensorOrientation);
-              done();
             });
         });
     });
