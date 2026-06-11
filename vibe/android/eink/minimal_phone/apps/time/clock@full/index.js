@@ -73,23 +73,48 @@ function secsToTimerDigits(secs) {
   return d.replace(/^0+/, '');
 }
 
+// One city per standard (non-DST) UTC offset from -11 to +14, west to east, so
+// the picker reads geographically. ASCII names only (the font is ASCII-only).
 var ZONES_PRESET = [
+  { city: 'Pago Pago', offset: -11 },
+  { city: 'Honolulu', offset: -10 },
+  { city: 'Anchorage', offset: -9 },
+  { city: 'LA', offset: -8 },
+  { city: 'Denver', offset: -7 },
+  { city: 'Chicago', offset: -6 },
+  { city: 'New York', offset: -5 },
+  { city: 'Santiago', offset: -4 },
+  { city: 'St Johns', offset: -3.5 },
+  { city: 'Buenos Aires', offset: -3 },
+  { city: 'Noronha', offset: -2 },
+  { city: 'Azores', offset: -1 },
   { city: 'UTC', offset: 0 },
   { city: 'London', offset: 0 },
   { city: 'Paris', offset: 1 },
   { city: 'Berlin', offset: 1 },
+  { city: 'Kyiv', offset: 2 },
+  { city: 'Cairo', offset: 2 },
   { city: 'Moscow', offset: 3 },
+  { city: 'Istanbul', offset: 3 },
+  { city: 'Tehran', offset: 3.5 },
   { city: 'Dubai', offset: 4 },
+  { city: 'Kabul', offset: 4.5 },
+  { city: 'Karachi', offset: 5 },
   { city: 'Mumbai', offset: 5.5 },
+  { city: 'Kathmandu', offset: 5.75 },
+  { city: 'Dhaka', offset: 6 },
+  { city: 'Yangon', offset: 6.5 },
+  { city: 'Bangkok', offset: 7 },
+  { city: 'Singapore', offset: 8 },
   { city: 'Shanghai', offset: 8 },
   { city: 'Tokyo', offset: 9 },
-  { city: 'Sydney', offset: 11 },
-  { city: 'Auckland', offset: 13 },
-  { city: 'New York', offset: -5 },
-  { city: 'Chicago', offset: -6 },
-  { city: 'Denver', offset: -7 },
-  { city: 'LA', offset: -8 },
-  { city: 'Honolulu', offset: -10 }
+  { city: 'Seoul', offset: 9 },
+  { city: 'Adelaide', offset: 9.5 },
+  { city: 'Sydney', offset: 10 },
+  { city: 'Noumea', offset: 11 },
+  { city: 'Auckland', offset: 12 },
+  { city: 'Samoa', offset: 13 },
+  { city: 'Kiritimati', offset: 14 }
 ];
 
 // Quick timers + focus blocks (25/50m) — Pomodoro folded in as presets.
@@ -509,14 +534,15 @@ function renderAlarm(ctx, env, y) {
     return;
   }
 
-  var rowH = 72;
+  var rowH = 80;
   scrollList(ctx, env, {
     items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
       var alarm = s.alarms[j];
       ctx.setColor('#000000');
 
-      // Time, then a quiet subline: label · repeat.
+      // Time, then a quiet subline: label · repeat. The subline sits well above
+      // the row rule so its descenders (e.g. "Every day") don't cross it.
       var sub = [];
       if (alarm.label) sub.push(alarm.label);
       sub.push(repeatLabel(alarm.repeat));
@@ -528,7 +554,7 @@ function renderAlarm(ctx, env, y) {
       ctx.fillText(ts, ix, tTop);
       if (hasSub) {
         ctx.setFont(FONT.small);
-        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 130), ix, tTop + FONT.heading + 2);
+        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 130), ix, iy + rowH - FONT.small - 14);
       }
 
       // Trash at far right — same delete language as the world-clock rows
