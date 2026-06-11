@@ -14,18 +14,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "net.h"
 #include "jni_bridge.h"
 #include "webview.h"
 
-/* ---- net.h (HTTP needs the app's JavaVM; drop requests silently) ---- */
-void net_init(struct android_app* app) { (void)app; }
-void net_request(const char* url, const char* method, const char* headers,
-                 const char* post_body, net_callback_t cb, void* userdata) {
-    (void)url; (void)method; (void)headers; (void)post_body; (void)cb; (void)userdata;
-}
-int  net_pump(void) { return 0; }
-void net_destroy(void) {}
+/* net.h is implemented for real in testbed_net.c (curl-backed), so env.http
+ * works headless. Everything below stays a no-op (needs JVM/WPE). */
 
 /* ---- jni_bridge.h (no JVM headless) ---- */
 void jni_bridge_init(struct android_app* app) { (void)app; }

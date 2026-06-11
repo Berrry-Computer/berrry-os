@@ -10,10 +10,11 @@
  *     so it never clobbers the live app's saved state,
  *   - never touches an ANativeWindow, so it never flashes the device screen.
  *
- * Headless limits: there is no JavaVM, so HTTP (env.http), WebView (env.web.*),
- * the JNI clipboard/keyboard, and terminals are stubbed no-ops (see
- * testbed_stubs.c). Data-driven widgets (weather, etc.) must be seeded with
- * --state, exactly like the existing testbed.json flow.
+ * HTTP works: env.http is backed by the `curl` binary (testbed_net.c), so
+ * data-driven widgets fetch live over the network. WebView (env.web.*), the
+ * JNI clipboard/keyboard, and terminals have no JavaVM/WPE headless and stay
+ * stubbed no-ops (see testbed_stubs.c). Seed those-dependent widgets with
+ * --state instead.
  *
  * Built by scripts/build-testbed.sh. Run:
  *   vibe-testbed <spec> [--state f.json] [--out out.png] [--w 600] [--h 800]
@@ -30,6 +31,7 @@
 #include "kvcache.h"
 #include "widget.h"
 #include "jsc_bridge.h"
+#include "net.h"
 
 static char* read_file(const char* path, long* out_len) {
     FILE* f = fopen(path, "rb");
@@ -114,6 +116,7 @@ int main(int argc, char** argv) {
     memset(&kv, 0, sizeof(kv));
 
     widget_scan_init();
+    net_init(NULL);  /* curl-backed; safe with no android_app (see testbed_net.c) */
 
     JSCBridge* jsc = jsc_init(&fb, &font, &input, &input_mgr, &kv);
     if (!jsc) {
@@ -136,6 +139,18 @@ int main(int argc, char** argv) {
     input_clear_hit_zones(&input_mgr);
     jsc_set_rect(jsc, spec, 0, 0, w, h);
     jsc_call_render(jsc, spec); /* auto-calls init() on first render */
+
+    /* HTTP settle loop: env.http requests issued during init/render run
+     * synchronously in net_request and queue their results; net_pump fires the
+     * JS callbacks (which set state), then we re-render to paint the response.
+     * A callback may issue follow-up requests, so loop until the queue drains.
+     * Capped so a misbehaving widget can't spin forever. */
+    for (int i = 0; i < 16; i++) {
+        if (net_pump() <= 0) break;
+        input_clear_hit_zones(&input_mgr);
+        jsc_set_rect(jsc, spec, 0, 0, w, h);
+        jsc_call_render(jsc, spec);
+    }
 
     if (fb_save_png(&fb, out_path) != 0) {
         fprintf(stderr, "error: png save failed: %s\n", out_path);

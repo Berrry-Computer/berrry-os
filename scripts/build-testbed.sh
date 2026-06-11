@@ -62,6 +62,7 @@ $JNI/terminal.c
 TB_SRC="
 $TB/testbed_main.c
 $TB/testbed_stubs.c
+$TB/testbed_net.c
 "
 SRC_FILES="$JNI_SRC $TB_SRC"
 
