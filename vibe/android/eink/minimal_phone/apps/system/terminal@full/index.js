@@ -32,7 +32,7 @@ var CHAR_MAP = {
     'x': '(', 'q': ')', 'f': '[', 's': ']', 'o': '{', 'y': '}',
 };
 
-var MAX_TABS = 4;
+var MAX_TABS = 16;
 
 var URL_REGEX = /https?:\/\/[^\s\x00-\x1f"'<>()]+/g;
 var pasteSeq = 0;

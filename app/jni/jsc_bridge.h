@@ -38,7 +38,7 @@ int jsc_nav_get_entry(JSCBridge* bridge, int index, NavEntry* out);
 int jsc_load_widget_with_params(JSCBridge* bridge, const char* spec,
                                  const char* js_source, const char* params_json);
 int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
-#define MAX_TERMINALS 4
+#define MAX_TERMINALS 16
 
 Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns first active terminal or NULL */
 Terminal* jsc_terminal_get_id(JSCBridge* bridge, int id); /* returns terminal by id */
