@@ -15,7 +15,7 @@ var calProvider = require('./calendar');
 
 var _events = {};          // dateKey "YYYY-MM-DD" -> [ev]
 var _cals = [];            // calendars from the provider
-var _writeCal = null;      // first writable calendar {id, tz}
+var _writeCal = null;      // first writable calendar {id, tz} (month-view gate)
 var _syncing = false;
 var _syncError = null;
 var _permState = 'unknown'; // 'unknown' | 'granted' | 'asked'
@@ -24,6 +24,12 @@ var _rangeEnd = null;
 
 function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
+}
+
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+function writableCals() {
+  return _cals.filter(function(c) { return c.writable; });
 }
 
 // Local date key for grid bucketing. All-day events store dtstart at UTC
@@ -40,6 +46,13 @@ function timeLabel(ev) {
   if (ev.allDay) return '';
   var d = new Date(ev.start);
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+function durLabel(min) {
+  var h = Math.floor(min / 60), m = min % 60;
+  if (h && m) return h + 'h ' + m + 'm';
+  if (h) return h + 'h';
+  return m + 'm';
 }
 
 function rangeCovers(start, end) {
@@ -109,19 +122,68 @@ function reloadCurrent(env) {
   scheduleRerender(env);
 }
 
-function addAllDayEvent(env, y, m, d, title) {
-  if (!_writeCal) { _syncError = 'No writable calendar found'; scheduleRerender(env); return; }
-  var start = Date.UTC(y, m, d);
-  calProvider.addEvent(env, {
-    calId: _writeCal.id, title: title, start: start, end: start + 86400000, allDay: true
-  }).then(function() { reloadCurrent(env); })
-    ['catch'](function(err) { _syncError = String(err); scheduleRerender(env); });
-}
-
 function deleteEvent(env, ev) {
   calProvider.removeEvent(env, ev.id)
     .then(function() { reloadCurrent(env); })
     ['catch'](function(err) { _syncError = String(err); scheduleRerender(env); });
+}
+
+function openCompose(env) {
+  var st = env.state;
+  st.addingEvent = true;
+  st.eventText = '';
+  // Restore the last-used calendar if it's still writable.
+  var wc = writableCals();
+  st.composeCalIdx = 0;
+  for (var i = 0; i < wc.length; i++) {
+    if (wc[i].id === st.calId) { st.composeCalIdx = i; break; }
+  }
+}
+
+function closeCompose(env) {
+  env.state.addingEvent = false;
+  env.state.eventText = '';
+}
+
+function saveCompose(env) {
+  var st = env.state;
+  var wc = writableCals();
+  if (!st.eventText || !wc.length) return;
+  var cal = wc[clamp(st.composeCalIdx, 0, wc.length - 1)];
+  var y = st.viewYear, m = st.viewMonth, d = st.selectedDay;
+  var ev = { calId: cal.id, title: st.eventText };
+  if (st.composeMode === 'allday') {
+    var s = Date.UTC(y, m, d);
+    ev.start = s; ev.end = s + 86400000; ev.allDay = true;
+  } else {
+    var ts = new Date(y, m, d, st.composeHour, st.composeMin, 0, 0).getTime();
+    ev.start = ts; ev.end = ts + st.composeDurMin * 60000;
+    ev.allDay = false; ev.tz = cal.tz;
+  }
+  st.calId = cal.id;  // remember choice
+  calProvider.addEvent(env, ev)
+    .then(function() { closeCompose(env); reloadCurrent(env); })
+    ['catch'](function(err) { _syncError = String(err); scheduleRerender(env); });
+}
+
+// label on the left, [-] value [+] on the right. Returns nothing; the caller
+// inspects env.input.hit for idMinus / idPlus.
+function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
+  var btn = h;  // square +/- buttons
+  ctx.setFont(FONT.body);
+  ctx.setColor('#000000');
+  ctx.fillText(label, x, y + Math.floor((h - FONT.body) / 2));
+
+  var plusX = x + w - btn;
+  var minusX = plusX - btn - 96;  // value sits between the two buttons
+  drawButton(ctx, env, '-', minusX, y, btn, h, idMinus);
+  drawButton(ctx, env, '+', plusX, y, btn, h, idPlus);
+
+  ctx.setFont(FONT.body);
+  ctx.setColor('#000000');
+  var vm = ctx.measureText(valueText);
+  var valCx = (minusX + btn + plusX) / 2;
+  ctx.fillText(valueText, valCx - vm.width / 2, y + Math.floor((h - vm.height) / 2));
 }
 
 module.exports = {
@@ -130,7 +192,16 @@ module.exports = {
 
   init(env) {
     var now = env.system.time;
-    initState(env, { addingEvent: false, eventText: '' });
+    initState(env, {
+      addingEvent: false,
+      eventText: '',
+      composeMode: 'timed',   // 'timed' | 'allday'
+      composeHour: 9,
+      composeMin: 0,
+      composeDurMin: 60,
+      composeCalIdx: 0,
+      calId: null
+    });
     // View state always resets to today on open.
     env.state.viewYear = now.getFullYear();
     env.state.viewMonth = now.getMonth();
@@ -139,37 +210,45 @@ module.exports = {
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (handleBack(env)) return;
-
-    var W = env.w;
-    var H = env.h;
     var st = env.state;
     var now = env.system.time;
-    var todayY = now.getFullYear();
-    var todayM = now.getMonth();
-    var todayD = now.getDate();
 
     if (isEmbedded(env)) {
-      // Load ~6 weeks ahead for the "up next" list.
-      var cs = new Date(todayY, todayM, todayD).getTime();
+      var cs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       ensureSync(env, cs, cs + 45 * 86400000);
       this._renderCompact(ctx, env, now);
       this._tickTimers(env);
       return;
     }
 
+    if (st.addingEvent) {
+      this._renderCompose(ctx, env);
+      this._tickTimers(env);
+      return;
+    }
+
+    if (handleBack(env)) return;
+    this._renderMonth(ctx, env, now);
+    this._tickTimers(env);
+  },
+
+  _renderMonth: function(ctx, env, now) {
+    var W = env.w;
+    var st = env.state;
+    var todayY = now.getFullYear();
+    var todayM = now.getMonth();
+    var todayD = now.getDate();
+
     // Navigation keys
     if (env.input.key === 'ArrowLeft') {
       st.viewMonth--;
       if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
       st.selectedDay = 1;
-      st.addingEvent = false;
     }
     if (env.input.key === 'ArrowRight') {
       st.viewMonth++;
       if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
       st.selectedDay = 1;
-      st.addingEvent = false;
     }
     if (env.input.key === 'ArrowUp' && st.selectedDay > 7) {
       st.selectedDay -= 7;
@@ -201,19 +280,16 @@ module.exports = {
       st.viewMonth--;
       if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
       st.selectedDay = 1;
-      st.addingEvent = false;
     }
     if (env.input.hit === 'next_month') {
       st.viewMonth++;
       if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
       st.selectedDay = 1;
-      st.addingEvent = false;
     }
     if (env.input.hit === 'go_today') {
       st.viewYear = todayY;
       st.viewMonth = todayM;
       st.selectedDay = todayD;
-      st.addingEvent = false;
     }
 
     y += btnH + GAP * 2;
@@ -257,10 +333,7 @@ module.exports = {
       var hasEvents = _events[dateKey] && _events[dateKey].length > 0;
 
       env.hitZone(gridLeft + col * cellW, y + row * cellH, cellW, cellH, 'day_' + d);
-      if (env.input.hit === 'day_' + d) {
-        st.selectedDay = d;
-        st.addingEvent = false;
-      }
+      if (env.input.hit === 'day_' + d) st.selectedDay = d;
 
       if (isToday) {
         ctx.setColor('#000000');
@@ -298,7 +371,6 @@ module.exports = {
     var selKey = st.viewYear + '-' + pad2(st.viewMonth + 1) + '-' + pad2(st.selectedDay);
     var selEvents = _events[selKey] || [];
 
-    // Date heading
     ctx.setFont(FONT.section);
     ctx.setColor('#000000');
     var dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -323,7 +395,6 @@ module.exports = {
         drawButton(ctx, env, 'Grant access', PAD, y, W - PAD * 2, 48, 'grant');
         if (env.input.hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); }
       }
-      this._tickTimers(env);
       return;
     }
 
@@ -337,7 +408,7 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.fillText('Loading...', PAD, y);
       y += evMetrics.height + GAP;
-    } else if (selEvents.length === 0 && !st.addingEvent) {
+    } else if (selEvents.length === 0) {
       ctx.setFont(FONT.small);
       ctx.fillText(_syncError ? ('Error: ' + _syncError) : 'No events', PAD, y);
       y += evMetrics.height + GAP;
@@ -355,48 +426,100 @@ module.exports = {
         ctx.fillText(lineText, PAD + 16, evY + Math.floor((evRowH - evMetrics.height) / 2));
 
         drawIconButton(ctx, env, 'close', W - PAD - delBtnSize, evY + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + ei, { ghost: true });
-        if (env.input.hit === 'del_' + ei) {
-          deleteEvent(env, ev);
-        }
+        if (env.input.hit === 'del_' + ei) deleteEvent(env, ev);
         y += evRowH;
       }
     }
 
     y += GAP;
 
-    // Add event (creates an all-day event on the selected day)
-    var addBtnH = 48;
-    if (st.addingEvent) {
-      var tfH = addBtnH;
-      var saveBtnW = 70;
-      drawTextField(ctx, env, st.eventText, PAD, y, W - PAD * 2 - saveBtnW - GAP, tfH, 'event_input');
+    // Add event — opens the compose view
+    var canAdd = !!_writeCal;
+    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, y, W - PAD * 2, 48, 'add_event');
+    if (canAdd && env.input.hit === 'add_event') openCompose(env);
+  },
 
-      if (env.input.key === 'Backspace') {
-        st.eventText = st.eventText.slice(0, -1);
-      } else if (env.input.text && env.input.text.length === 1) {
-        st.eventText += env.input.text;
-      }
+  // Full-screen compose: title, all-day/timed toggle, time + duration
+  // steppers, and a calendar picker that cycles writable calendars.
+  _renderCompose: function(ctx, env) {
+    var W = env.w;
+    var st = env.state;
+    var wc = writableCals();
+    var cal = wc.length ? wc[clamp(st.composeCalIdx, 0, wc.length - 1)] : null;
 
-      drawButton(ctx, env, 'Save', W - PAD - saveBtnW, y, saveBtnW, tfH, 'save_event');
-      if ((env.input.hit === 'save_event' || env.input.key === 'Enter') && st.eventText.length > 0) {
-        addAllDayEvent(env, st.viewYear, st.viewMonth, st.selectedDay, st.eventText);
-        st.eventText = '';
-        st.addingEvent = false;
-      }
-      if (env.input.key === 'Escape') {
-        st.addingEvent = false;
-        st.eventText = '';
-      }
-    } else {
-      var canAdd = !!_writeCal;
-      drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, y, W - PAD * 2, addBtnH, 'add_event');
-      if (canAdd && env.input.hit === 'add_event') {
-        st.addingEvent = true;
-        st.eventText = '';
-      }
+    var y = drawHeader(ctx, env, 'New Event');
+    if (env.input.hit === 'back_btn' || env.input.key === 'Escape') {
+      closeCompose(env); return;
     }
 
-    this._tickTimers(env);
+    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    ctx.setFont(FONT.body);
+    ctx.setColor('#000000');
+    ctx.fillText(months[st.viewMonth] + ' ' + st.selectedDay + ', ' + st.viewYear, PAD, y);
+    y += FONT.body + GAP * 2;
+
+    // Title field (captures typed text)
+    var fieldH = 48;
+    drawTextField(ctx, env, st.eventText, PAD, y, W - PAD * 2, fieldH, 'title_input', { focused: true, placeholder: 'Event title' });
+    if (env.input.key === 'Backspace') st.eventText = st.eventText.slice(0, -1);
+    else if (env.input.text && env.input.text.length === 1) st.eventText += env.input.text;
+    y += fieldH + GAP * 2;
+
+    // All-day / Timed toggle
+    var halfW = (W - PAD * 2 - GAP) / 2;
+    drawButton(ctx, env, 'All day', PAD, y, halfW, fieldH, 'mode_allday', { filled: st.composeMode === 'allday' });
+    drawButton(ctx, env, 'Timed', PAD + halfW + GAP, y, halfW, fieldH, 'mode_timed', { filled: st.composeMode === 'timed' });
+    if (env.input.hit === 'mode_allday') st.composeMode = 'allday';
+    if (env.input.hit === 'mode_timed') st.composeMode = 'timed';
+    y += fieldH + GAP * 2;
+
+    // Time + duration steppers (timed only)
+    if (st.composeMode === 'timed') {
+      var rowH = 48;
+      var timeStr = pad2(st.composeHour) + ':' + pad2(st.composeMin);
+      drawStepper(ctx, env, 'Start', timeStr, PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
+      if (env.input.hit === 'hr_minus') st.composeHour = (st.composeHour + 23) % 24;
+      if (env.input.hit === 'hr_plus') st.composeHour = (st.composeHour + 1) % 24;
+      y += rowH + GAP;
+
+      drawStepper(ctx, env, 'Minute', pad2(st.composeMin), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
+      if (env.input.hit === 'min_minus') st.composeMin = (st.composeMin + 45) % 60;
+      if (env.input.hit === 'min_plus') st.composeMin = (st.composeMin + 15) % 60;
+      y += rowH + GAP;
+
+      drawStepper(ctx, env, 'Duration', durLabel(st.composeDurMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
+      if (env.input.hit === 'dur_minus') st.composeDurMin = clamp(st.composeDurMin - 15, 15, 1440);
+      if (env.input.hit === 'dur_plus') st.composeDurMin = clamp(st.composeDurMin + 15, 15, 1440);
+      y += rowH + GAP * 2;
+    }
+
+    // Calendar picker — tap to cycle writable calendars
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    ctx.fillText('CALENDAR', PAD, y);
+    y += FONT.small + GAP;
+    var calLabel = cal ? (cal.name + (cal.account ? '  (' + cal.account + ')' : '')) : 'No writable calendar';
+    ctx.setFont(FONT.body);
+    calLabel = truncateText(ctx, calLabel + (wc.length > 1 ? '   ⟳' : ''), W - PAD * 2 - GAP * 2);
+    drawButton(ctx, env, calLabel, PAD, y, W - PAD * 2, fieldH, 'cal_cycle');
+    if (env.input.hit === 'cal_cycle' && wc.length) {
+      st.composeCalIdx = (clamp(st.composeCalIdx, 0, wc.length - 1) + 1) % wc.length;
+    }
+    y += fieldH + GAP * 2;
+
+    // Cancel / Save
+    var canSave = !!st.eventText && !!cal;
+    drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'compose_cancel');
+    drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'compose_save', { filled: canSave });
+    if (env.input.hit === 'compose_cancel') { closeCompose(env); return; }
+    if ((env.input.hit === 'compose_save' || env.input.key === 'Enter') && canSave) saveCompose(env);
+
+    if (_syncError) {
+      y += fieldH + GAP;
+      ctx.setFont(FONT.small);
+      ctx.setColor('#000000');
+      ctx.fillText(truncateText(ctx, 'Error: ' + _syncError, W - PAD * 2), PAD, y);
+    }
   },
 
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
