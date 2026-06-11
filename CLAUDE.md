@@ -226,6 +226,17 @@ Fields: `spec` (required widget spec), `state` (optional path to JSON state file
 
 **Scriptable harness (multi-frame, seeded, with input events):** the plain testbed renders one frame and can only inject `state`. To seed `params`/`cacheShared` and drive an input-event timeline against a virtual clock, use the runner widget `dev/testbed_runner@full/index.js` (spec `app.testbed_runner@full`). Trigger it by writing the script to `vibe/testbed-run.json`, then `echo '{"spec":"app.testbed_runner@full()"}' > vibe/testbed.json`. The runner reads the script, seeds everything, steps the events, captures one PNG per frame, and writes a summary to `vibe/data/testbed-run-result.json`. The schema and semantics are documented at the top of that widget file. It relies on native primitives `env._tbTime/_tbInput/_tbClearZones/_tbSavePng` (in `jsc_bridge.c`), so it needs a native build + app restart to activate.
 
+**Standalone offscreen testbed (separate process, no live-app contact):** the two paths above run inside the live app — they render into the on-screen framebuffer (a visible flash) and write to the real `state/` dir. `vibe-testbed` is a separate executable that reuses the real C renderer + a fresh JSC context to render one widget to a PNG with its own framebuffer and a sandboxed `state-testbed/` dir, so it never touches the running app's screen or saved state. Source in `app/testbed/` (`testbed_main.c` + `testbed_stubs.c` — HTTP/WebView/JNI are headless no-ops, so data-driven widgets must be seeded with `--state`). Build + run:
+
+```bash
+bash scripts/build-testbed.sh                       # builds $PREFIX/bin/vibe-testbed
+vibe-testbed 'app.clock@full()' --out out.png        # render to PNG
+vibe-testbed 'app.weather@full()' --state s.json     # seed state (no live HTTP)
+# flags: --state f.json  --out out.png  --w 600  --h 800
+```
+
+Builds on-device (clang in the bootstrap) or on an Ascii Box. Needs `libjsc.so` (from `scripts/build-native.sh`) and `libc++_shared.so` (auto-extracted from the APK) in `$DATA_DIR/lib`. State is sandboxed via a compile-time `-DSTATE_DIR` override (see `app/jni/paths.h`).
+
 ## CLI Bridge (`vibe-data`)
 
 File-trigger RPC into the running app's JSC bridge. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.

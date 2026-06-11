@@ -29,3 +29,6 @@ vibe/fonts/
 vibe/lib/
 tmp/
 .box-state/
+
+# Standalone testbed sandbox state (runtime output)
+vibe/state-testbed/

@@ -1,0 +1,79 @@
+/*
+ * testbed_stubs.c — no-op implementations of the platform-bound modules that
+ * jsc_bridge.c references but the offscreen testbed can't (and shouldn't) run.
+ *
+ * The standalone testbed is an EXECUTABLE, so every symbol jsc_bridge.c calls
+ * must resolve at link time. In the real app these come from net.c / jni_bridge.c
+ * / webview_wpe.c, all of which need a JavaVM, JNI, or the WPE/glib stack — none
+ * of which exist in a headless render. Stubbing them here keeps the link clean
+ * and makes env.http / env.web.* / clipboard / keyboard silently inert.
+ *
+ * (terminal.c, image.c, kvcache.c, input.c, widget.c are compiled for real —
+ * they're self-contained and harmless when not exercised.)
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#include "net.h"
+#include "jni_bridge.h"
+#include "webview.h"
+
+/* ---- net.h (HTTP needs the app's JavaVM; drop requests silently) ---- */
+void net_init(struct android_app* app) { (void)app; }
+void net_request(const char* url, const char* method, const char* headers,
+                 const char* post_body, net_callback_t cb, void* userdata) {
+    (void)url; (void)method; (void)headers; (void)post_body; (void)cb; (void)userdata;
+}
+int  net_pump(void) { return 0; }
+void net_destroy(void) {}
+
+/* ---- jni_bridge.h (no JVM headless) ---- */
+void jni_bridge_init(struct android_app* app) { (void)app; }
+void jni_bridge_destroy(void) {}
+void jni_bridge_set_input(InputState* input, int* needs_render) {
+    (void)input; (void)needs_render;
+}
+void jni_bridge_show_keyboard(void) {}
+void jni_bridge_hide_keyboard(void) {}
+int  jni_bridge_pump(void) { return 0; }
+void jni_bridge_register(JSContextRef ctx, JSObjectRef env) { (void)ctx; (void)env; }
+JNIEnv* jni_bridge_get_env(int* was_attached) {
+    if (was_attached) *was_attached = 0;
+    return NULL;
+}
+void jni_bridge_release_env(int was_attached) { (void)was_attached; }
+jobject jni_bridge_get_activity(void) { return NULL; }
+
+/* ---- webview.h (WPE/glib not linked) ---- */
+void webview_init(struct android_app* app) { (void)app; }
+void webview_destroy(void) {}
+void webview_set_app(struct android_app* app) { (void)app; }
+void webview_ensure_started(void) {}
+void webview_set_view_height(int h) { (void)h; }
+void webview_load(const char* url) { (void)url; }
+int  webview_is_ready(void) { return 0; }
+int  webview_is_loading(void) { return 0; }
+void webview_scroll_to_page(int page) { (void)page; }
+int  webview_capture(void) { return 0; }
+int  webview_get_page(void) { return 0; }
+int  webview_get_total_pages(void) { return 0; }
+int  webview_get_content_height(void) { return 0; }
+const char* webview_get_title(void) { return ""; }
+const char* webview_get_url(void) { return ""; }
+void webview_go_back(void) {}
+void webview_go_forward(void) {}
+void webview_inject_js(const char* js) { (void)js; }
+void webview_tap(int x, int y) { (void)x; (void)y; }
+void webview_send_key(uint32_t keysym, int pressed, uint32_t modifiers) {
+    (void)keysym; (void)pressed; (void)modifiers;
+}
+void webview_commit_text(const char* text) { (void)text; }
+void webview_delete_surrounding(int offset, uint32_t n_chars) {
+    (void)offset; (void)n_chars;
+}
+int  webview_pump(void) { return 0; }
+const uint32_t* webview_get_pixels(void) { return NULL; }
+int  webview_pixels_dirty(void) { return 0; }
+void webview_pixels_clear_dirty(void) {}
+WebViewState* webview_get_state(void) { return NULL; }
+void webview_set_state(WebViewState* state) { (void)state; }

@@ -1,0 +1,147 @@
+/*
+ * testbed_main.c — standalone offscreen widget -> PNG renderer.
+ *
+ * A SEPARATE PROCESS that reuses the real C renderer + JSC bridge to render a
+ * single widget to a PNG. Unlike the in-app testbed path (main.c, triggered by
+ * testbed.json), this:
+ *   - has its OWN framebuffer, font, JSC context, input + cache (nothing shared
+ *     with the running app),
+ *   - writes state to a SANDBOXED STATE_DIR (set via -DSTATE_DIR at build time),
+ *     so it never clobbers the live app's saved state,
+ *   - never touches an ANativeWindow, so it never flashes the device screen.
+ *
+ * Headless limits: there is no JavaVM, so HTTP (env.http), WebView (env.web.*),
+ * the JNI clipboard/keyboard, and terminals are stubbed no-ops (see
+ * testbed_stubs.c). Data-driven widgets (weather, etc.) must be seeded with
+ * --state, exactly like the existing testbed.json flow.
+ *
+ * Built by scripts/build-testbed.sh. Run:
+ *   vibe-testbed <spec> [--state f.json] [--out out.png] [--w 600] [--h 800]
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "paths.h"
+#include "renderer.h"
+#include "font.h"
+#include "input.h"
+#include "kvcache.h"
+#include "widget.h"
+#include "jsc_bridge.h"
+
+static char* read_file(const char* path, long* out_len) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n < 0) { fclose(f); return NULL; }
+    char* buf = (char*)malloc((size_t)n + 1);
+    if (!buf) { fclose(f); return NULL; }
+    long r = (long)fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    buf[r] = '\0';
+    if (out_len) *out_len = r;
+    return buf;
+}
+
+/* Seed the sandbox STATE_DIR with the injected state as the widget's singleton
+ * state file, so jsc_init/create_widget_instance reads it on first render.
+ * Mirrors jsc_bridge.c state_path(): STATE_DIR/<spec>.json for a singleton. */
+static void inject_state(const char* spec, const char* state_path) {
+    long n = 0;
+    char* data = read_file(state_path, &n);
+    if (!data) {
+        fprintf(stderr, "warn: cannot read --state %s\n", state_path);
+        return;
+    }
+    mkdir(STATE_DIR, 0775);
+    char dst[640];
+    snprintf(dst, sizeof(dst), "%s%s.json", STATE_DIR, spec);
+    FILE* o = fopen(dst, "w");
+    if (o) {
+        fwrite(data, 1, (size_t)n, o);
+        fclose(o);
+    } else {
+        fprintf(stderr, "warn: cannot write sandbox state %s\n", dst);
+    }
+    free(data);
+}
+
+int main(int argc, char** argv) {
+    const char* spec = NULL;
+    const char* state_path = NULL;
+    const char* out_path = VIBE_ROOT "/testbed-output.png";
+    int w = DEFAULT_SCREEN_W, h = DEFAULT_SCREEN_H;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
+        else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--h") && i + 1 < argc) h = atoi(argv[++i]);
+        else if (argv[i][0] != '-') spec = argv[i];
+    }
+    if (!spec || w <= 0 || h <= 0) {
+        fprintf(stderr,
+            "usage: vibe-testbed <spec> [--state f.json] [--out out.png] "
+            "[--w 600] [--h 800]\n");
+        return 2;
+    }
+
+    /* Seed sandbox state before the bridge reads it. STATE_DIR is the
+     * compile-time-overridden sandbox path (see scripts/build-testbed.sh). */
+    if (state_path) inject_state(spec, state_path);
+
+    FrameBuffer fb;
+    if (fb_init(&fb, w, h) != 0) {
+        fprintf(stderr, "error: fb_init failed\n");
+        return 1;
+    }
+    fb_clear(&fb, color_from_hex("#ffffff"));
+
+    FontRenderer font;
+    memset(&font, 0, sizeof(font));
+    if (font_init(&font, NULL) != 0)
+        fprintf(stderr, "warn: font_init failed (text may be blank)\n");
+
+    InputState input;
+    InputManager input_mgr;
+    KVCache kv;
+    memset(&input, 0, sizeof(input));
+    memset(&input_mgr, 0, sizeof(input_mgr));
+    memset(&kv, 0, sizeof(kv));
+
+    widget_scan_init();
+
+    JSCBridge* jsc = jsc_init(&fb, &font, &input, &input_mgr, &kv);
+    if (!jsc) {
+        fprintf(stderr, "error: jsc_init failed\n");
+        return 1;
+    }
+
+    char* js = widget_load_js(spec);
+    if (!js) {
+        fprintf(stderr, "error: widget not found: %s\n", spec);
+        return 1;
+    }
+    int loaded = jsc_load_widget(jsc, spec, js);
+    free(js);
+    if (loaded != 0) {
+        fprintf(stderr, "error: widget load/eval failed: %s\n", spec);
+        return 1;
+    }
+
+    input_clear_hit_zones(&input_mgr);
+    jsc_set_rect(jsc, spec, 0, 0, w, h);
+    jsc_call_render(jsc, spec); /* auto-calls init() on first render */
+
+    if (fb_save_png(&fb, out_path) != 0) {
+        fprintf(stderr, "error: png save failed: %s\n", out_path);
+        return 1;
+    }
+
+    printf("ok: %s -> %s (%dx%d)\n", spec, out_path, w, h);
+    return 0;
+}
