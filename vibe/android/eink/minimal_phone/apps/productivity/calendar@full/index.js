@@ -21,6 +21,7 @@ var _syncError = null;
 var _permState = 'unknown'; // 'unknown' | 'granted' | 'asked'
 var _rangeStart = null;     // currently-loaded window [start, end)
 var _rangeEnd = null;
+var _deviceTz = null;       // device IANA zone, fetched once for writes
 
 function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
@@ -32,14 +33,29 @@ function writableCals() {
   return _cals.filter(function(c) { return c.writable; });
 }
 
-// Local date key for grid bucketing. All-day events store dtstart at UTC
-// midnight, so read them in UTC; timed events are absolute, read in local.
-function eventDateKey(ev) {
-  var d = new Date(ev.start);
-  if (ev.allDay) {
-    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+// Date keys a single event covers. All-day events store dtstart at UTC
+// midnight (read in UTC); timed events are absolute (read in local). A
+// multi-day event lands under every day in [start, end), so it shows on each
+// spanned cell. setDate/setUTCDate increments are DST-safe.
+function dayKey(d, utc) {
+  return utc
+    ? d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+    : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function eventDayKeys(ev) {
+  var utc = !!ev.allDay;
+  var endMs = (ev.end != null && ev.end > ev.start) ? ev.end - 1 : ev.start;
+  var cur = new Date(ev.start);
+  var endK = dayKey(new Date(endMs), utc);
+  var keys = [], guard = 0;
+  while (guard++ < 400) {
+    var k = dayKey(cur, utc);
+    keys.push(k);
+    if (k === endK) break;
+    if (utc) cur.setUTCDate(cur.getUTCDate() + 1);
+    else cur.setDate(cur.getDate() + 1);
   }
-  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  return keys;
 }
 
 function timeLabel(ev) {
@@ -73,12 +89,18 @@ function loadRange(env, start, end) {
         if (cals[i].writable) { _writeCal = { id: cals[i].id, tz: cals[i].tz }; break; }
       }
     }
+    if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
     return calProvider.listEvents(env, { start: start, end: end });
   }).then(function(list) {
+    // Drop events from hidden/un-synced calendars.
+    var visible = {};
+    for (var c = 0; c < _cals.length; c++) if (_cals[c].visible) visible[_cals[c].id] = true;
     var map = {};
     for (var i = 0; i < list.length; i++) {
-      var k = eventDateKey(list[i]);
-      (map[k] = map[k] || []).push(list[i]);
+      var ev = list[i];
+      if (ev.calId != null && !visible[ev.calId]) continue;
+      var keys = eventDayKeys(ev);
+      for (var j = 0; j < keys.length; j++) (map[keys[j]] = map[keys[j]] || []).push(ev);
     }
     _events = map;
     _rangeStart = start;
@@ -158,7 +180,7 @@ function saveCompose(env) {
   } else {
     var ts = new Date(y, m, d, st.composeHour, st.composeMin, 0, 0).getTime();
     ev.start = ts; ev.end = ts + st.composeDurMin * 60000;
-    ev.allDay = false; ev.tz = cal.tz;
+    ev.allDay = false; ev.tz = cal.tz || _deviceTz;
   }
   st.calId = cal.id;  // remember choice
   calProvider.addEvent(env, ev)

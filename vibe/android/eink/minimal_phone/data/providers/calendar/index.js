@@ -137,6 +137,26 @@ function addEvent(env, ev) {
   });
 }
 
+// Patch an existing event. Only the fields present in `ev` are written
+// (calendar_id is intentionally not moved — cross-calendar moves are flaky).
+function updateEvent(env, ev) {
+  var id = ev && (ev.id != null ? ev.id : ev.eventId);
+  if (id == null) return Promise.reject('calendar.updateEvent: need id');
+  var values = {};
+  if (ev.title != null) values.title = ev.title;
+  if (ev.start != null) values.dtstart = Math.floor(ev.start);
+  if (ev.end != null) values.dtend = Math.floor(ev.end);
+  if (ev.allDay != null) {
+    values.allDay = ev.allDay ? 1 : 0;
+    values.eventTimezone = ev.allDay ? 'UTC' : (ev.tz || 'UTC');
+  } else if (ev.tz != null) {
+    values.eventTimezone = ev.tz;
+  }
+  if (ev.location != null) values.eventLocation = ev.location;
+  if (ev.desc != null) values.description = ev.desc;
+  return content.update(env, EVENTS_URI, values, '_id = ?', [String(id)]);
+}
+
 function removeEvent(env, arg) {
   var id = (typeof arg === 'number') ? arg
          : (arg && arg.eventId != null) ? arg.eventId
@@ -147,6 +167,7 @@ function removeEvent(env, arg) {
 
 module.exports = {
   listCalendars: listCalendars,
+  updateEvent: updateEvent,
   listEvents: listEvents,
   addEvent: addEvent,
   removeEvent: removeEvent

@@ -448,6 +448,20 @@ function hasCalendarPermission(env, activity, cb) {
     });
 }
 
+// Device default IANA timezone id (e.g. "America/New_York"), async.
+// Used as the eventTimezone for calendar writes when the target calendar
+// reports no zone of its own. Falls back to null on any failure.
+function deviceTimezone(env, cb) {
+  env.jni.callStatic('java/util/TimeZone', 'getDefault',
+    '()Ljava/util/TimeZone;', [], function(err, tz) {
+      if (err || !tz) { cb(null); return; }
+      env.jni.call(tz, 'getID', '()Ljava/lang/String;', [], function(err2, id) {
+        env.jni.release(tz);
+        cb(err2 ? null : id);
+      });
+    });
+}
+
 function requestCalendarPermission(env, activity, cb) {
   env.jni.newArray('java/lang/String',
     ['android.permission.READ_CALENDAR', 'android.permission.WRITE_CALENDAR'],
@@ -578,6 +592,7 @@ module.exports = {
   requestContactsPermission: requestContactsPermission,
   hasCalendarPermission: hasCalendarPermission,
   requestCalendarPermission: requestCalendarPermission,
+  deviceTimezone: deviceTimezone,
   radioPlay: radioPlay,
   radioStop: radioStop,
   radioAdopt: radioAdopt,
