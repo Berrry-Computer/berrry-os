@@ -141,24 +141,30 @@ function drawTabBar(ctx, env, tab, running) {
   return barH + RULE + GAP;
 }
 
-// A section header row drawn at y: bold title (or pre-measured left text) at the
-// left, a tappable + box at the right, rule under it. Returns height consumed.
+// A section header row drawn at y: bold title at the left, a generous tactile
+// add-key at the right, rule under it. Returns height consumed.
 function drawSectionHeader(ctx, env, title, hitId, y) {
   var W = env.w;
-  var hdrH = 38;
+  var hdrH = 56;
   ctx.setColor('#000000');
   ctx.setFont(FONT.section);
   ctx.fillText(title, PAD, y + Math.floor((hdrH - FONT.section) / 2));
 
-  var sz = 32;
+  // Add: a solid rounded key (like a hardware button) — big, obvious, easy to
+  // hit. Plus drawn as two white bars so it renders regardless of icon color.
+  var sz = 46;
   var bx = W - PAD - sz, by = y + Math.floor((hdrH - sz) / 2);
-  ctx.setLineWidth(2);
-  ctx.strokeRect(bx, by, sz, sz);
-  drawIcon(ctx, 'plus', bx + 7, by + 7, sz - 14, sz - 14);
-  env.hitZone(bx - GAP, y, sz + GAP * 2, hdrH, hitId);
+  ctx.fillRoundRect(bx, by, sz, sz, 12);
+  ctx.setColor('#FFFFFF');
+  var cx = bx + sz / 2, cy = by + sz / 2, arm = 10, th = 3;
+  ctx.fillRect(cx - arm, cy - th, arm * 2, th * 2);
+  ctx.fillRect(cx - th, cy - arm, th * 2, arm * 2);
+  ctx.setColor('#000000');
+  // Comfortable tap target around the whole key.
+  env.hitZone(bx - GAP * 2, y, sz + PAD + GAP * 2, hdrH, hitId);
 
-  ctx.fillRect(PAD, y + hdrH - RULE, W - PAD * 2, RULE);
-  return hdrH + GAP;
+  ctx.fillRect(PAD, y + hdrH, W - PAD * 2, RULE);
+  return hdrH + RULE + GAP * 2;
 }
 
 // Cities not yet added, in preset order.
@@ -251,13 +257,10 @@ function renderClock(ctx, env, y) {
   ctx.fillText(fmtLabel, W - PAD - flm.width, y + 2);
   env.hitZone(W - PAD - flm.width - GAP, y - 6, flm.width + GAP * 2, FONT.body + 12, 'fmt_toggle');
   if (env.input.hit === 'fmt_toggle') s.hour24 = !s.hour24;
-  y += FONT.body + GAP * 2;
+  y += FONT.body + GAP * 3;
 
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP;
-
-  // "Cities" section header with a quiet + at the right — the action recedes,
-  // the times become the content.
+  // "Cities" section header (its own rule is the only separator — no second rule
+  // boxing the label in) with the add-key at the right.
   y += drawSectionHeader(ctx, env, 'Cities', 'add_zone', y);
 
   if (env.input.hit === 'add_zone') {
@@ -272,7 +275,7 @@ function renderClock(ctx, env, y) {
   }
 
   // Zone list
-  var rowH2 = 50;
+  var rowH2 = 60;
   scrollList(ctx, env, {
     items: s.zones, y: y, h: H - y, rowH: rowH2, stateKey: 'zoneListScroll',
     renderItem: function(idx, ix, iy, iw) {
@@ -283,15 +286,15 @@ function renderClock(ctx, env, y) {
       ctx.setFont(FONT.body);
       ctx.fillText(z.city, ix, iy + Math.floor((rowH2 - 18) / 2));
 
-      // Delete button at the right edge
+      // Delete, pulled in from the hard edge so it isn't cramped against the border
       var delSz = 30;
       var delX = W - PAD - delSz;
       var delY = iy + Math.floor((rowH2 - delSz) / 2);
       drawIcon(ctx, 'delete', delX, delY, delSz, delSz);
-      env.hitZone(delX - GAP, iy, delSz + GAP * 2, rowH2, 'delzone_' + idx);
+      env.hitZone(delX - GAP * 2, iy, delSz + GAP * 3, rowH2, 'delzone_' + idx);
 
       // Day difference (what actually matters for a call) instead of raw offset
-      var rightEdge = delX - GAP * 2;
+      var rightEdge = delX - GAP * 3;
       var dayStr = dayDelta > 0 ? 'Tomorrow' : (dayDelta < 0 ? 'Yesterday' : '');
       var dayW = 0;
       if (dayStr) {
@@ -494,6 +497,7 @@ function renderAlarm(ctx, env, y) {
   }
   var headline = nextMs !== null ? 'Next ' + fmtUntil(nextMs)
     : (s.alarms.length ? 'All alarms off' : 'Alarms');
+  y += GAP;
   y += drawSectionHeader(ctx, env, headline, 'add_alarm', y);
 
   if (s.alarms.length === 0) {
@@ -531,11 +535,12 @@ function renderAlarm(ctx, env, y) {
       var delSz = 30;
       var delX = W - PAD - delSz;
       drawIcon(ctx, 'delete', delX, iy + Math.floor((rowH - delSz) / 2), delSz, delSz);
-      env.hitZone(delX - GAP, iy, delSz + GAP * 2, rowH, 'adel_' + j);
+      env.hitZone(delX - GAP * 2, iy, delSz + GAP * 3, rowH, 'adel_' + j);
 
-      // Real pill toggle: solid track + knob right = on; outline + knob left = off
+      // Real pill toggle: solid track + knob right = on; outline + knob left = off.
+      // Spaced well clear of the delete so the two don't mis-tap.
       var twW = 52, twH = 30, knobR = 11;
-      var twX = delX - GAP * 2 - twW;
+      var twX = delX - GAP * 3 - twW;
       var twY = iy + Math.floor((rowH - twH) / 2);
       var cy = twY + Math.floor(twH / 2);
       if (alarm.enabled) {
