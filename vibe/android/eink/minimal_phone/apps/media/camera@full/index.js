@@ -58,6 +58,16 @@ var _jpegCb = null;
 var _jpegDisabled = false;   // set true if preview+JPEG session config fails
 var _capturing = false;
 
+// UI / UX state (prefs live in env.state: lens, timerSec, bw, ev).
+var _camCount = 1;       // how many lenses (from getCameraIdList); >1 => show Flip
+var _torchOn = false;    // FLASH_MODE_TORCH on the repeating request (back lens)
+var _countdownEnd = 0;   // epoch ms the self-timer fires at (0 = idle)
+var _flashUntil = 0;     // epoch ms to keep the shutter blink visible until
+var _lastShot = null;    // path of newest photo for the corner thumbnail
+var _lastSavedMsg = '';  // de-dupes the post-save thumbnail rescan
+
+var STEP_EV = 4, MAX_EV = 12;
+
 function setStatus(env, msg) {
   _statusMsg = msg;
   env.log('camera: ' + msg);
@@ -136,12 +146,21 @@ function openCamera(env) {
   env.jni.getService('camera', function(err, cm) {
     if (err || cm < 0) { fail(env, 'CameraManager'); return; }
     _cm = cm;
+    // Count lenses so the header only shows Flip when a 2nd camera exists.
+    // We address lenses by index string ("0" back, "1" front) rather than
+    // reading the id strings out of the array — a count is all the UI needs.
+    env.jni.call(_cm, 'getCameraIdList', '()[Ljava/lang/String;', [], function(eL, arr) {
+      if (!eL && arr >= 0) { _camCount = env.jni.getArrayLength(arr) || 1; env.jni.release(arr); }
+      var s = env.state || {};
+      if (s.lens === undefined || s.lens >= _camCount) s.lens = 0;
+      var camId = '' + s.lens;
+      setStatus(env, 'opening camera ' + camId);
+      openWithId(env, camId);
+    });
+  });
+}
 
-    // Default to camera id "0" (back lens on every device we target). The
-    // doc-mentioned LENS_FACING walk needs more JNI ceremony; defer.
-    var camId = '0';
-    setStatus(env, 'opening camera ' + camId);
-
+function openWithId(env, camId) {
     env.jni.callStatic('android/media/ImageReader', 'newInstance',
       '(IIII)Landroid/media/ImageReader;', [W, H, YUV_420_888, 2],
       function(e1, reader) {
@@ -167,7 +186,6 @@ function openCamera(env) {
               });
           });
       });
-  });
 }
 
 // Best-effort full-res JPEG ImageReader. Calls done() regardless — on any
@@ -283,20 +301,12 @@ function onSessionStateEvent(env, method, args) {
   if (method === 'onConfigured') {
     _session = args[0];
     for (var i = 1; i < args.length; i++) releaseArgs(env, [args[i]]);
-
-    env.jni.call(_reqBuilder, 'build',
-      '()Landroid/hardware/camera2/CaptureRequest;', [], function(e1, req) {
-        if (e1 || req < 0) { fail(env, 'build request'); return; }
-        env.jni.call(_session, 'setRepeatingRequest',
-          '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
-          [req, null, _handler], function(e2) {
-            env.jni.release(req);
-            if (e2) { fail(env, 'setRepeatingRequest: ' + e2); return; }
-            _state = 'live';
-            setStatus(env, 'live');
-            env.timer(100);  // ~10 Hz pull — e-ink can't refresh faster usefully
-          });
-      });
+    // Push the current EV + torch onto the builder, then start frames.
+    applyControls(env, function() {
+      _state = 'live';
+      setStatus(env, 'live');
+      env.timer(100);  // ~10 Hz pull — e-ink can't refresh faster usefully
+    });
   } else if (method === 'onConfigureFailed') {
     releaseArgs(env, args);
     if (_jpegSurface && !_jpegDisabled) {
@@ -312,6 +322,101 @@ function onSessionStateEvent(env, method, args) {
   } else {
     releaseArgs(env, args);
   }
+}
+
+// ---- live controls: exposure + torch ----------------------------------------
+
+// (Re)build the repeating preview request from _reqBuilder's current state and
+// start it flowing. Used at first configure and after any control change.
+function applyRepeating(env, done) {
+  if (!_session || !_reqBuilder) { if (done) done(); return; }
+  env.jni.call(_reqBuilder, 'build',
+    '()Landroid/hardware/camera2/CaptureRequest;', [], function(e1, req) {
+      if (e1 || req < 0) { fail(env, 'build request'); return; }
+      env.jni.call(_session, 'setRepeatingRequest',
+        '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
+        [req, null, _handler], function(e2) {
+          env.jni.release(req);
+          if (e2) { fail(env, 'setRepeatingRequest: ' + e2); return; }
+          if (done) done();
+        });
+    });
+}
+
+// builder.set(CaptureRequest.<field>, Integer.valueOf(value)). The key is a
+// static CaptureRequest$Key field; the value must be boxed for the Object param.
+function setRequestKey(env, fieldName, valueInt, done) {
+  if (!_reqBuilder) { if (done) done(); return; }
+  env.jni.getStaticField('android/hardware/camera2/CaptureRequest', fieldName,
+    'Landroid/hardware/camera2/CaptureRequest$Key;', function(e1, keyH) {
+      if (e1 || !keyH || keyH < 0) { if (done) done(); return; }
+      env.jni.callStatic('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;',
+        [valueInt], function(e2, intH) {
+          if (e2 || !intH || intH < 0) { env.jni.release(keyH); if (done) done(); return; }
+          env.jni.call(_reqBuilder, 'set',
+            '(Landroid/hardware/camera2/CaptureRequest$Key;Ljava/lang/Object;)V',
+            [keyH, intH], function() {
+              env.jni.release(keyH); env.jni.release(intH);
+              if (done) done();
+            });
+        });
+    });
+}
+
+// Apply EV compensation + torch (FLASH_MODE_TORCH=2 / OFF=0) to the builder,
+// then restart the repeating request so they take effect on the live preview.
+function applyControls(env, done) {
+  var ev = (env.state && env.state.ev) || 0;
+  setRequestKey(env, 'CONTROL_AE_EXPOSURE_COMPENSATION', ev, function() {
+    setRequestKey(env, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
+      applyRepeating(env, done);
+    });
+  });
+}
+
+// ---- lens flip --------------------------------------------------------------
+
+// Tear the camera down and re-open on the next lens. The singleton slot
+// survives, so we drive a manual teardown + open rather than destroy/init.
+function switchLens(env) {
+  if (_camCount < 2) return;
+  env.state.lens = ((env.state.lens || 0) + 1) % _camCount;
+  teardown(env);
+  _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
+  _started = true;
+  open(env);
+}
+
+// ---- shutter + thumbnail ----------------------------------------------------
+
+// Shutter entry point: honor the self-timer, else fire immediately.
+function triggerShutter(env) {
+  if (_state !== 'live' || _countdownEnd) return;
+  var t = (env.state && env.state.timerSec) || 0;
+  if (t > 0) _countdownEnd = Date.now() + t * 1000;
+  else fireCapture(env);
+}
+
+function fireCapture(env) {
+  _flashUntil = Date.now() + 160;   // brief dark blink as shutter feedback
+  saveSnapshot(env);
+}
+
+// Newest jpg in the camera roll, for the corner thumbnail. One readdir+stat
+// pass; called at init and once after each save.
+function scanThumb(env) {
+  var entries = env.fs.readDirStat('/sdcard/DCIM/Camera');
+  if (!entries) return;
+  var best = null, bestM = -1;
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (e.isDir) continue;
+    var n = e.name.toLowerCase();
+    if (n.indexOf('.jpg') < 0 && n.indexOf('.jpeg') < 0) continue;
+    var m = e.mtime || 0;
+    if (m > bestM) { bestM = m; best = e.name; }
+  }
+  if (best) _lastShot = '/sdcard/DCIM/Camera/' + best;
 }
 
 // ---- per-frame --------------------------------------------------------------
@@ -397,10 +502,13 @@ function grabFrame(env) {
 // back to the preview-frame save when the JPEG path isn't available.
 function saveSnapshot(env) {
   if (_state !== 'live') return;
-  if (_jpegReader && _jpegSurface && !_jpegDisabled && _session && !_capturing) {
+  // B&W save goes through the preview path (we control the chroma bytes there);
+  // the full-res JPEG reader only yields color.
+  var bw = !!(env.state && env.state.bw);
+  if (!bw && _jpegReader && _jpegSurface && !_jpegDisabled && _session && !_capturing) {
     saveFullRes(env);
   } else {
-    savePreviewSnapshot(env);
+    savePreviewSnapshot(env, bw);
   }
 }
 
@@ -462,7 +570,7 @@ function onJpegAvailable(env) {
 // de-strides + rotates each 90° CW into portrait orientation, packs into an
 // NV21 byte[] (Y followed by interleaved VU at half resolution), and hands
 // it to android.graphics.YuvImage.compressToJpeg.
-function savePreviewSnapshot(env) {
+function savePreviewSnapshot(env, bw) {
   if (_state !== 'live' || !_reader) return;
   setStatus(env, 'capturing…');
 
@@ -542,6 +650,10 @@ function savePreviewSnapshot(env) {
     }
   }
 
+  // B&W: flatten chroma to neutral (128) so the saved JPEG is grayscale,
+  // matching the e-ink preview.
+  if (bw) { for (var ci = ySize; ci < nv21Len; ci++) nv21[ci] = 128; }
+
   env.jni.newArray('byte', nv21Len, function(err, byteArr) {
     if (err || byteArr < 0) { setStatus(env, 'capture: alloc failed'); return; }
     env.jni.writeBuffer(byteArr, nv21);
@@ -596,10 +708,14 @@ function savePreviewSnapshot(env) {
 // ---- widget surface ---------------------------------------------------------
 
 function init(env) {
+  initState(env, { lens: 0, timerSec: 0, bw: false, ev: 0 });
+  scanThumb(env);
   ensureOpen(env);
 }
 
-function destroy(env) {
+// Full hardware teardown that keeps the widget (and UI prefs) alive — shared by
+// destroy (on Back) and switchLens (on lens flip).
+function teardown(env) {
   // callSync (not async call) so release happens AFTER the JNI call sees
   // the handle. Otherwise we race: release frees the global ref before
   // the worker thread dereferences it → SIGSEGV in do_instance_call.
@@ -621,7 +737,12 @@ function destroy(env) {
   _stridebuf = null; _rotated = null;
   _jpegDisabled = false; _capturing = false;
   _state = 'init';
+}
+
+function destroy(env) {
+  teardown(env);
   _started = false;  // allow ensureOpen to re-open on re-navigation
+  _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
 }
 
 function render(ctx, env) {
@@ -629,60 +750,135 @@ function render(ctx, env) {
   // so init() won't run again — render is the only re-entry point.
   ensureOpen(env);
 
+  var s = env.state;
+  var now = Date.now();
+  // Lay out from env.w/env.h (the canvas is ~755 tall, not 800) so the bottom
+  // bar never falls under the screen inset.
+  var LW = env.w, LH = env.h;
+
   ctx.clear('#ffffff');
 
-  // Standard header gives us the Back button + title + rule separator
-  // and registers the 'back_btn' hitZone that handleBack listens for.
-  var top = drawHeader(ctx, env, 'Camera');
+  // Header: Back + title, plus Flip (when a 2nd lens exists) and Torch (back
+  // lens only). Torch shows filled when on.
+  var acts = [];
+  if (_camCount > 1) acts.push({ label: s.lens ? 'Front' : 'Back', id: 'flip' });
+  if (!s.lens) acts.push({ label: 'Torch', id: 'torch', filled: _torchOn });
+  var top = drawHeader(ctx, env, 'Camera', acts.length ? { actions: acts } : null);
 
-  // Bottom strip for capture button. Leaves slack above the screen edge
-  // so the label clears any device nav inset.
-  var bottomH = 110;
+  // Bottom control bar. Inset from the screen edge so nothing clips.
+  var barH = 168;
   var view_y = top;
-  var view_h = H - top - bottomH;
+  var view_h = LH - top - barH;
 
   // Letterbox to preserve aspect of the rotated frame.
   var sw = _rotW || W, sh = _rotH || H;
   var aspect = sw / sh;
   var draw_w = view_h * aspect;
   var draw_h = view_h;
-  if (draw_w > W) { draw_w = W; draw_h = W / aspect; }
-  var draw_x = (W - draw_w) / 2;
+  if (draw_w > LW) { draw_w = LW; draw_h = LW / aspect; }
+  var draw_x = (LW - draw_w) / 2;
   var draw_y = view_y + (view_h - draw_h) / 2;
 
   // grabFrame refreshes _rotated in place; it returns false on ticks where no
-  // NEW image is ready yet (2-buffer reader pulled at ~10Hz). We must NOT fall
-  // back to the status text on those ticks — render clears the screen every
-  // frame, so swapping to text whenever a frame is briefly unavailable makes
-  // the preview flicker between the image and "live". Keep the last good
-  // frame; only show status before the first frame arrives or when not live.
+  // NEW image is ready yet (2-buffer reader pulled at ~10Hz). Keep the last
+  // good frame so the preview doesn't flicker to status text between pulls.
   grabFrame(env);
   if (_state === 'live' && _rotated) {
     ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h,
                  { dither: 'bayer' });
+    env.hitZone(draw_x, draw_y, draw_w, draw_h, 'shoot_preview');  // tap = shoot
   } else {
     ctx.setColor('#000000');
     ctx.setFont(FONT.body);
-    centerText(ctx, _statusMsg || _state, view_y + view_h / 2, W);
+    centerText(ctx, _statusMsg || _state, view_y + view_h / 2, LW);
   }
 
-  // Rule above the capture bar, then the button.
+  // Self-timer countdown overlay: big number over the preview; fire at zero.
+  if (_countdownEnd) {
+    if (now >= _countdownEnd) { _countdownEnd = 0; fireCapture(env); }
+    else {
+      ctx.setColor('#000000');
+      ctx.setFont(96);
+      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000),
+                 view_y + view_h / 2 - 48, LW);
+    }
+  }
+
+  // Shutter feedback: brief dark blink over the preview, self-clearing.
+  if (_flashUntil) {
+    if (now < _flashUntil) {
+      ctx.setColor('#000000');
+      ctx.fillRect(draw_x, draw_y, draw_w, draw_h);
+      env.timeout(60);
+    } else { _flashUntil = 0; }
+  }
+
+  // ---- bottom control bar ----
   ctx.setColor('#000000');
-  ctx.fillRect(0, H - bottomH, W, RULE);
-  // Inset the button generously from the bottom edge so it isn't clipped
-  // by the screen's bottom inset on devices like the MP.
-  drawButton(ctx, env, _state === 'live' ? 'Capture' : _state,
-             PAD, H - bottomH + 10, W - 2 * PAD, bottomH - 50,
-             'cap_btn', { filled: _state === 'live' });
+  ctx.fillRect(0, LH - barH, LW, RULE);
+  var rowTop = LH - barH + 16;
 
-  if (env.input.hit === 'cap_btn' && _state === 'live') {
-    saveSnapshot(env);
+  // Thumbnail of the latest shot (left) -> Gallery.
+  var th = 84, tx = PAD, ty = rowTop;
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+  ctx.strokeRect(tx, ty, th, th);
+  if (_lastShot) {
+    ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
+    env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
+    ctx.unclip();
   }
+  env.hitZone(tx, ty, th, th, 'open_gallery');
+
+  // Shutter (center): filled disc with a white ring.
+  var scx = LW / 2, scy = ty + th / 2, sr = 40;
+  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr);
+  ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 5);
+  ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 11);
+  env.hitZone(scx - sr, scy - sr, sr * 2, sr * 2, 'shutter');
+
+  // Right toggles: Timer / B&W (top), EV- / EV+ (bottom).
+  var rw = 80, rh = 38, rg = 6;
+  var rx = LW - PAD - (rw * 2 + rg);
+  var ry1 = rowTop, ry2 = rowTop + rh + rg;
+  drawButton(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer',
+             rx, ry1, rw, rh, 'timer', { filled: !!s.timerSec });
+  drawButton(ctx, env, s.bw ? 'B&W' : 'Color',
+             rx + rw + rg, ry1, rw, rh, 'bw', { filled: !!s.bw });
+  drawButton(ctx, env, 'EV-', rx, ry2, rw, rh, 'evdn');
+  drawButton(ctx, env, 'EV+', rx + rw + rg, ry2, rw, rh, 'evup');
+  // Current EV value, centered under the EV row.
+  ctx.setColor('#000000'); ctx.setFont(FONT.small);
+  var evLabel = 'EV ' + (s.ev > 0 ? '+' : '') + (s.ev || 0);
+  var evm = ctx.measureText(evLabel);
+  ctx.fillText(evLabel, rx + (rw * 2 + rg - evm.width) / 2, ry2 + rh + 2);
+
+  // ---- input ----
+  var hit = env.input.hit;
+  if (hit === 'flip') { switchLens(env); return; }
+  if (hit === 'open_gallery') { env.navigate('app.gallery@full()'); return; }
+  if (hit === 'torch' && _state === 'live') { _torchOn = !_torchOn; applyControls(env); }
+  if (hit === 'timer') { s.timerSec = s.timerSec === 0 ? 3 : (s.timerSec === 3 ? 10 : 0); }
+  if (hit === 'bw') { s.bw = !s.bw; }
+  if (hit === 'evup' && _state === 'live') { s.ev = Math.min(MAX_EV, (s.ev || 0) + STEP_EV); applyControls(env); }
+  if (hit === 'evdn' && _state === 'live') { s.ev = Math.max(-MAX_EV, (s.ev || 0) - STEP_EV); applyControls(env); }
+  if ((hit === 'shutter' || hit === 'shoot_preview') && _state === 'live') triggerShutter(env);
+  // Volume key shutter (active once the native build forwards VOLUME_* to JS).
+  if ((env.input.key === 'VolumeDown' || env.input.key === 'VolumeUp') && _state === 'live') {
+    triggerShutter(env);
+  }
+
   // Tap anywhere retries the permission flow after a denial.
   if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
-      && env.input.hit !== 'back_btn' && env.input.hit !== 'cap_btn') {
+      && hit !== 'back_btn') {
     open(env);
   }
+
+  // Refresh the thumbnail exactly once per successful save.
+  if (_statusMsg.indexOf('saved') === 0 && _statusMsg !== _lastSavedMsg) {
+    _lastSavedMsg = _statusMsg;
+    scanThumb(env);
+  }
+
   // Back: release the camera BEFORE popping nav. The slot is a singleton and
   // survives navigation, so without this the CameraDevice stays open in the
   // background until Android forcibly disables it (onError code=3).
