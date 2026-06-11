@@ -243,7 +243,12 @@ function configureSession(env) {
           // Session surfaces: preview + (full-res JPEG when available). Only
           // the preview surface is a target of the repeating preview request;
           // the JPEG surface is used by the one-shot still capture.
-          env.jni.newObject('java/util/ArrayList', '()V', [], function(eL, list) {
+          // newObject needs a class HANDLE (not a name string) — resolve via
+          // findClass first, like every other newObject in this file.
+          env.jni.findClass('java/util/ArrayList', function(eC, alCls) {
+            if (eC || alCls < 0) { fail(env, 'ArrayList cls'); return; }
+            env.jni.newObject(alCls, '()V', [], function(eL, list) {
+            env.jni.release(alCls);
             if (eL || list < 0) { fail(env, 'ArrayList'); return; }
 
             function finish() {
@@ -267,6 +272,7 @@ function configureSession(env) {
               } else {
                 finish();
               }
+            });
             });
           });
         });
