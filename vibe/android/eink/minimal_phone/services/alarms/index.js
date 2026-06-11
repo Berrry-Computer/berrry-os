@@ -29,7 +29,8 @@ module.exports = {
     for (var i = 0; i < s.alarms.length; i++) {
       var a = s.alarms[i];
       if (a && a.enabled && a.id != null) {
-        android.scheduleAlarm(env, a.id, a.hour, a.minute);
+        var days = a.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : [];
+        android.scheduleAlarm(env, a.id, a.hour, a.minute, days);
         n++;
       }
     }

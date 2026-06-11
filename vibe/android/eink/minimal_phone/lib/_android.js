@@ -485,12 +485,18 @@ var ALARM_ACTION = 'com.vibe.os.ALARM';
 
 function _pad2(n) { return ('0' + n).slice(-2); }
 
-// Next future epoch-ms for hour:minute (today if still ahead, else +1 day).
-function nextAlarmTime(hour, minute) {
+// Next future epoch-ms for hour:minute. `days` is an optional array of weekday
+// indices (0=Sun..6=Sat) the alarm may fire on; empty/omitted = any day (today
+// if still ahead, else tomorrow). With days set, scans forward to the next
+// allowed weekday whose time is still in the future.
+function nextAlarmTime(hour, minute, days) {
   var now = new Date();
-  var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
-  if (t.getTime() <= now.getTime()) t = new Date(t.getTime() + 86400000);
-  return t.getTime();
+  for (var i = 0; i < 8; i++) {
+    var t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, hour, minute, 0, 0);
+    if (t.getTime() <= now.getTime()) continue;
+    if (!days || days.length === 0 || days.indexOf(t.getDay()) !== -1) return t.getTime();
+  }
+  return now.getTime() + 86400000; // fallback (shouldn't hit)
 }
 
 // Build the launch Intent → PendingIntent for alarm `id`. create=false uses
@@ -532,8 +538,8 @@ function buildAlarmPI(env, id, hm, create, cb) {
 
 // android.scheduleAlarm(env, id, hour, minute) — arm a one-shot OS alarm for
 // the next occurrence of hour:minute. Re-arm daily on fire / on boot.
-function scheduleAlarm(env, id, hour, minute) {
-  var triggerMs = nextAlarmTime(hour, minute);
+function scheduleAlarm(env, id, hour, minute, days) {
+  var triggerMs = nextAlarmTime(hour, minute, days);
   var hm = _pad2(hour) + ':' + _pad2(minute);
   buildAlarmPI(env, id, hm, true, function(pi) {
     if (pi === null) { env.log('scheduleAlarm ' + id + ': PI build failed'); return; }

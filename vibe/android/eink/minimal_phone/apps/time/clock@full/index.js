@@ -18,12 +18,59 @@ function fmtUntil(ms) {
   return 'in ' + m + 'm';
 }
 
-// Next epoch-ms a daily hour:minute fires (today if ahead, else tomorrow).
-function nextFire(h, m) {
+// Next epoch-ms a hour:minute fires, honoring an optional allowed-weekday set
+// (0=Sun..6=Sat; empty = any day). Mirrors _android.js nextAlarmTime so the UI
+// "next alarm in …" line agrees with what the OS was actually armed for.
+function nextFire(h, m, days) {
   var now = new Date();
-  var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0);
-  if (t.getTime() <= now.getTime()) t = new Date(t.getTime() + 86400000);
-  return t.getTime();
+  for (var i = 0; i < 8; i++) {
+    var t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m, 0, 0);
+    if (t.getTime() <= now.getTime()) continue;
+    if (!days || days.length === 0 || days.indexOf(t.getDay()) !== -1) return t.getTime();
+  }
+  return now.getTime() + 86400000;
+}
+
+// Repeat model: 'once' | 'daily' | 'weekdays'. Scheduling only needs the
+// allowed-weekday set (empty = any day); 'once' vs 'daily' differ only in
+// whether we re-arm after firing.
+function alarmDays(a) {
+  return a && a.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : [];
+}
+function repeatLabel(repeat) {
+  if (repeat === 'once') return 'Once';
+  if (repeat === 'weekdays') return 'Weekdays';
+  return 'Every day';
+}
+var REPEAT_OPTS = [
+  { key: 'once', label: 'Once' },
+  { key: 'daily', label: 'Every day' },
+  { key: 'weekdays', label: 'Weekdays' }
+];
+
+// ── Microwave timer entry ──────────────────────────────────────────────
+// One right-loading digit buffer (a string of digits). The last two digits
+// are seconds, the next two minutes, the rest hours — exactly like punching a
+// microwave keypad. No fields, no arrows, no tab.
+function timerDigitsToSecs(d) {
+  d = d || '';
+  if (!d.length) return 0;
+  var ss = parseInt(d.slice(-2) || '0', 10);
+  var mm = parseInt(d.slice(-4, -2) || '0', 10);
+  var hh = parseInt(d.slice(0, -4) || '0', 10);
+  return hh * 3600 + mm * 60 + ss;
+}
+function timerDigitsToDisplay(d) {
+  d = d || '';
+  while (d.length < 4) d = '0' + d;
+  var ss = d.slice(-2), mm = d.slice(-4, -2), hh = d.slice(0, -4);
+  if (hh && parseInt(hh, 10) > 0) return parseInt(hh, 10) + ':' + mm + ':' + ss;
+  return mm + ':' + ss;
+}
+function secsToTimerDigits(secs) {
+  var hh = Math.floor(secs / 3600), mm = Math.floor((secs % 3600) / 60), ss = secs % 60;
+  var d = hh > 0 ? (String(hh) + pad2(mm) + pad2(ss)) : (String(mm) + pad2(ss));
+  return d.replace(/^0+/, '');
 }
 
 var ZONES_PRESET = [
@@ -89,6 +136,26 @@ function drawTabBar(ctx, env, tab, running) {
 
   ctx.fillRect(0, barH, W, RULE);
   return barH + RULE + GAP;
+}
+
+// A section header row drawn at y: bold title (or pre-measured left text) at the
+// left, a tappable + box at the right, rule under it. Returns height consumed.
+function drawSectionHeader(ctx, env, title, hitId, y) {
+  var W = env.w;
+  var hdrH = 38;
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.section);
+  ctx.fillText(title, PAD, y + Math.floor((hdrH - FONT.section) / 2));
+
+  var sz = 32;
+  var bx = W - PAD - sz, by = y + Math.floor((hdrH - sz) / 2);
+  ctx.setLineWidth(2);
+  ctx.strokeRect(bx, by, sz, sz);
+  drawIcon(ctx, 'plus', bx + 7, by + 7, sz - 14, sz - 14);
+  env.hitZone(bx - GAP, y, sz + GAP * 2, hdrH, hitId);
+
+  ctx.fillRect(PAD, y + hdrH - RULE, W - PAD * 2, RULE);
+  return hdrH + GAP;
 }
 
 // ── Clock tab ──
@@ -175,11 +242,9 @@ function renderClock(ctx, env, y) {
     return;
   }
 
-  // Add zone button (secondary — ghost so it recedes under the time)
-  var btnH = 40;
-  ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Add zone', PAD, y, W - PAD * 2, btnH, 'add_zone', {});
-  y += btnH + GAP;
+  // "Cities" section header with a quiet + at the right — the action recedes,
+  // the times become the content.
+  y += drawSectionHeader(ctx, env, 'Cities', 'add_zone', y);
 
   if (env.input.hit === 'add_zone') {
     s.addingZone = true;
@@ -188,7 +253,7 @@ function renderClock(ctx, env, y) {
 
   if (s.zones.length === 0) {
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Add a city to see its time', y + GAP * 2, W);
+    centerText(ctx, 'Tap + to add a city', y + GAP * 2, W);
     return;
   }
 
@@ -256,53 +321,64 @@ function renderAlarm(ctx, env, y) {
       s.alarmAdding = false;
       return;
     }
-    if (env.input.hit === 'alarm_save' || env.input.key === 'Enter') {
+    if (env.input.hit === 'alarm_save' || (env.input.key === 'Enter' && s.alarmEditField !== 'label')) {
       var h = parseInt(s.alarmEditH, 10);
       var m = parseInt(s.alarmEditM, 10);
       if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
         var id = s.alarmNextId++;
-        s.alarms.push({ id: id, hour: h, minute: m, enabled: true });
+        var al = { id: id, hour: h, minute: m, enabled: true,
+                   label: (s.alarmLabel || '').trim(), repeat: s.alarmRepeat || 'daily' };
+        s.alarms.push(al);
         s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
-        android.scheduleAlarm(env, id, h, m);
+        android.scheduleAlarm(env, id, h, m, alarmDays(al));
       }
       s.alarmAdding = false;
       return;
     }
+
+    // Focus routing: tap a field; Tab cycles hour → min → label.
     if (env.input.hit === 'afield_hour') s.alarmEditField = 'hour';
     if (env.input.hit === 'afield_min') s.alarmEditField = 'min';
-    if (env.input.key === 'Tab' || env.input.key === 'ArrowRight' || env.input.key === 'ArrowLeft') {
-      s.alarmEditField = s.alarmEditField === 'hour' ? 'min' : 'hour';
+    if (env.input.hit === 'afield_label') s.alarmEditField = 'label';
+    if (env.input.key === 'Tab') {
+      s.alarmEditField = s.alarmEditField === 'hour' ? 'min'
+        : (s.alarmEditField === 'min' ? 'label' : 'hour');
     }
-    if (env.input.key === 'ArrowUp') {
-      if (s.alarmEditField === 'hour') s.alarmEditH = pad2((parseInt(s.alarmEditH, 10) + 1) % 24);
-      else s.alarmEditM = pad2((parseInt(s.alarmEditM, 10) + 1) % 60);
+    for (var rp = 0; rp < REPEAT_OPTS.length; rp++) {
+      if (env.input.hit === 'arep_' + REPEAT_OPTS[rp].key) s.alarmRepeat = REPEAT_OPTS[rp].key;
     }
-    if (env.input.key === 'ArrowDown') {
-      if (s.alarmEditField === 'hour') s.alarmEditH = pad2((parseInt(s.alarmEditH, 10) + 23) % 24);
-      else s.alarmEditM = pad2((parseInt(s.alarmEditM, 10) + 59) % 60);
-    }
-    if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
-      var digit = env.input.text;
-      if (s.alarmEditField === 'hour') {
-        var nh = s.alarmEditH.length >= 2 ? digit : s.alarmEditH + digit;
-        s.alarmEditH = parseInt(nh, 10) <= 23 ? (nh.length >= 2 ? nh : '0' + nh) : '0' + digit;
-      } else {
-        var nm = s.alarmEditM.length >= 2 ? digit : s.alarmEditM + digit;
-        s.alarmEditM = parseInt(nm, 10) <= 59 ? (nm.length >= 2 ? nm : '0' + nm) : '0' + digit;
+
+    if (s.alarmEditField === 'label') {
+      // Letters (and digits) build the label; Backspace trims it.
+      if (env.input.key === 'Backspace') s.alarmLabel = (s.alarmLabel || '').slice(0, -1);
+      else if (env.input.text && env.input.text.length === 1 && env.input.text >= ' ' && (s.alarmLabel || '').length < 24) {
+        s.alarmLabel = (s.alarmLabel || '') + env.input.text;
       }
-    }
-    if (env.input.key === 'Backspace') {
-      if (s.alarmEditField === 'hour') s.alarmEditH = '00';
-      else s.alarmEditM = '00';
+    } else {
+      // Hour/minute digit entry.
+      if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
+        var digit = env.input.text;
+        if (s.alarmEditField === 'hour') {
+          var nh = s.alarmEditH.length >= 2 ? digit : s.alarmEditH + digit;
+          s.alarmEditH = parseInt(nh, 10) <= 23 ? (nh.length >= 2 ? nh : '0' + nh) : '0' + digit;
+        } else {
+          var nm = s.alarmEditM.length >= 2 ? digit : s.alarmEditM + digit;
+          s.alarmEditM = parseInt(nm, 10) <= 59 ? (nm.length >= 2 ? nm : '0' + nm) : '0' + digit;
+        }
+      }
+      if (env.input.key === 'Backspace') {
+        if (s.alarmEditField === 'hour') s.alarmEditH = '00';
+        else s.alarmEditM = '00';
+      }
     }
 
     y += GAP;
     ctx.setFont(FONT.section);
     centerText(ctx, 'New alarm', y, W);
     var lm = ctx.measureText('New alarm');
-    y += lm.height + GAP * 3;
+    y += lm.height + GAP * 2;
 
-    var digitW = 120, digitH = 80, colonW = 30;
+    var digitW = 120, digitH = 64, colonW = 30;
     var totalW = digitW * 2 + colonW;
     var startX = Math.floor((W - totalW) / 2);
 
@@ -337,20 +413,41 @@ function renderAlarm(ctx, env, y) {
     if (minFoc) ctx.setColor('#000000');
     env.hitZone(startX + digitW + colonW, y, digitW, digitH, 'afield_min');
 
-    y += digitH + GAP * 2;
+    y += digitH + GAP;
     // In 12h mode, show the resulting time so AM/PM is unambiguous.
     if (!s.hour24) {
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.small);
       centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
-      y += FONT.body + GAP;
+      y += FONT.small + GAP;
     }
-    y += GAP * 2;
+    y += GAP;
+
+    // Label field
+    var lblH = 46;
+    drawTextField(ctx, env, s.alarmLabel || '', PAD, y, W - PAD * 2, lblH, 'afield_label',
+      { focused: s.alarmEditField === 'label', placeholder: 'Label (optional)' });
+    env.hitZone(PAD, y, W - PAD * 2, lblH, 'afield_label');
+    y += lblH + GAP * 2;
+
+    // Repeat chips
+    ctx.setFont(FONT.small);
+    ctx.fillText('Repeat', PAD, y);
+    y += FONT.small + GAP;
+    var chipH = 44;
+    var chipW = Math.floor((W - PAD * 2 - GAP * (REPEAT_OPTS.length - 1)) / REPEAT_OPTS.length);
+    ctx.setFont(FONT.body);
+    for (var c = 0; c < REPEAT_OPTS.length; c++) {
+      var cx = PAD + c * (chipW + GAP);
+      var sel = (s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key;
+      drawButton(ctx, env, REPEAT_OPTS[c].label, cx, y, chipW, chipH, 'arep_' + REPEAT_OPTS[c].key, { filled: sel });
+    }
 
     var btnW = Math.floor((W - PAD * 3) / 2);
     var btnH = 50;
+    var btnY = H - btnH - PAD;
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, 'Cancel', PAD, y, btnW, btnH, 'alarm_cancel', { ghost: true });
-    drawButton(ctx, env, 'Save', PAD * 2 + btnW, y, btnW, btnH, 'alarm_save', { filled: true });
+    drawButton(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { ghost: true });
+    drawButton(ctx, env, 'Save', PAD * 2 + btnW, btnY, btnW, btnH, 'alarm_save', { filled: true });
     return;
   }
 
@@ -360,14 +457,16 @@ function renderAlarm(ctx, env, y) {
     s.alarmEditH = '08';
     s.alarmEditM = '00';
     s.alarmEditField = 'hour';
+    s.alarmLabel = '';
+    s.alarmRepeat = 'daily';
   }
 
   for (var i = 0; i < s.alarms.length; i++) {
     if (env.input.hit === 'atoggle_' + i) {
-      var al = s.alarms[i];
-      al.enabled = !al.enabled;
-      if (al.enabled) android.scheduleAlarm(env, al.id, al.hour, al.minute);
-      else android.cancelAlarm(env, al.id);
+      var at = s.alarms[i];
+      at.enabled = !at.enabled;
+      if (at.enabled) android.scheduleAlarm(env, at.id, at.hour, at.minute, alarmDays(at));
+      else android.cancelAlarm(env, at.id);
     }
     if (env.input.hit === 'adel_' + i) {
       android.cancelAlarm(env, s.alarms[i].id);
@@ -376,44 +475,47 @@ function renderAlarm(ctx, env, y) {
     }
   }
 
-  var btnAH = 46;
-  ctx.setFont(FONT.section);
-  drawButton(ctx, env, 'New alarm', PAD, y, W - PAD * 2, btnAH, 'add_alarm', {});
-  y += btnAH + GAP;
-
-  // The single most useful line: when does it next ring?
+  // Header: next-ring headline on the left, + on the right.
   var nextMs = null;
   for (var ni = 0; ni < s.alarms.length; ni++) {
     var na = s.alarms[ni];
     if (!na.enabled) continue;
-    var nf = nextFire(na.hour, na.minute);
+    var nf = nextFire(na.hour, na.minute, alarmDays(na));
     if (nextMs === null || nf < nextMs) nextMs = nf;
   }
-  ctx.setFont(FONT.small);
-  if (nextMs !== null) centerText(ctx, 'Next alarm ' + fmtUntil(nextMs), y, W);
-  else if (s.alarms.length) centerText(ctx, 'All alarms off', y, W);
-  y += FONT.small + GAP;
-
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP;
+  var headline = nextMs !== null ? 'Next ' + fmtUntil(nextMs)
+    : (s.alarms.length ? 'All alarms off' : 'Alarms');
+  y += drawSectionHeader(ctx, env, headline, 'add_alarm', y);
 
   if (s.alarms.length === 0) {
     ctx.setFont(FONT.body);
     centerText(ctx, 'No alarms yet', y + GAP * 2, W);
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Tap New alarm to add one', y + GAP * 2 + FONT.body + GAP, W);
+    centerText(ctx, 'Tap + to add one', y + GAP * 2 + FONT.body + GAP, W);
     return;
   }
 
-  var rowH = 64;
+  var rowH = 72;
   scrollList(ctx, env, {
     items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
       var alarm = s.alarms[j];
       ctx.setColor('#000000');
+
+      // Time, then a quiet subline: label · repeat.
+      var sub = [];
+      if (alarm.label) sub.push(alarm.label);
+      sub.push(repeatLabel(alarm.repeat));
+      var subStr = sub.join('  ' + String.fromCharCode(183) + '  ');
+      var hasSub = subStr.length > 0;
       ctx.setFont(FONT.heading);
+      var tTop = hasSub ? iy + 12 : iy + Math.floor((rowH - FONT.heading) / 2);
       var ts = fmtHM(alarm.hour, alarm.minute, s.hour24);
-      ctx.fillText(ts, ix, iy + Math.floor((rowH - FONT.heading) / 2));
+      ctx.fillText(ts, ix, tTop);
+      if (hasSub) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 130), ix, tTop + FONT.heading + 2);
+      }
 
       // Trash at far right — same delete language as the world-clock rows
       var delSz = 30;
@@ -485,8 +587,8 @@ function renderTimer(ctx, env, y) {
       s.timerLastTick = Date.now();
       env.timer(1000);
     } else {
-      // Start from edit fields
-      var secs = parseInt(s.timerEditH, 10) * 3600 + parseInt(s.timerEditM, 10) * 60 + parseInt(s.timerEditS, 10);
+      // Start from the microwave buffer
+      var secs = timerDigitsToSecs(s.timerDigits);
       if (secs > 0) {
         s.timerTotal = secs;
         s.timerRemaining = secs;
@@ -501,62 +603,29 @@ function renderTimer(ctx, env, y) {
     s.timerRemaining = 0;
     s.timerLastTick = null;
     s.timerTotal = 0;
+    s.timerDigits = '';
     env.cancelTimers();
   }
 
-  // Presets
+  // Presets load the microwave buffer
   for (var p = 0; p < TIMER_PRESETS.length; p++) {
     if (env.input.hit === 'tpreset_' + p && !s.timerRunning) {
-      var ps = TIMER_PRESETS[p].secs;
-      s.timerEditH = pad2(Math.floor(ps / 3600));
-      s.timerEditM = pad2(Math.floor((ps % 3600) / 60));
-      s.timerEditS = pad2(ps % 60);
+      s.timerDigits = secsToTimerDigits(TIMER_PRESETS[p].secs);
       s.timerRemaining = 0;
     }
   }
 
-  // Edit field navigation (when not running and not paused)
+  // Microwave digit entry (when not running and not paused). Digits load from
+  // the right; Backspace drops the last; Enter starts.
   if (!s.timerRunning && s.timerRemaining === 0) {
-    if (env.input.key === 'Tab' || env.input.key === 'ArrowRight') {
-      if (s.timerEditField === 'h') s.timerEditField = 'm';
-      else if (s.timerEditField === 'm') s.timerEditField = 's';
-      else s.timerEditField = 'h';
-    }
-    if (env.input.key === 'ArrowLeft') {
-      if (s.timerEditField === 's') s.timerEditField = 'm';
-      else if (s.timerEditField === 'm') s.timerEditField = 'h';
-      else s.timerEditField = 's';
-    }
-    if (env.input.hit === 'tfield_h') s.timerEditField = 'h';
-    if (env.input.hit === 'tfield_m') s.timerEditField = 'm';
-    if (env.input.hit === 'tfield_s') s.timerEditField = 's';
-
-    if (env.input.key === 'ArrowUp') {
-      if (s.timerEditField === 'h') s.timerEditH = pad2((parseInt(s.timerEditH, 10) + 1) % 24);
-      else if (s.timerEditField === 'm') s.timerEditM = pad2((parseInt(s.timerEditM, 10) + 1) % 60);
-      else s.timerEditS = pad2((parseInt(s.timerEditS, 10) + 1) % 60);
-    }
-    if (env.input.key === 'ArrowDown') {
-      if (s.timerEditField === 'h') s.timerEditH = pad2((parseInt(s.timerEditH, 10) + 23) % 24);
-      else if (s.timerEditField === 'm') s.timerEditM = pad2((parseInt(s.timerEditM, 10) + 59) % 60);
-      else s.timerEditS = pad2((parseInt(s.timerEditS, 10) + 59) % 60);
-    }
     if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
-      var d = env.input.text;
-      if (s.timerEditField === 'h') {
-        var v = s.timerEditH.length >= 2 ? d : s.timerEditH + d;
-        s.timerEditH = parseInt(v, 10) <= 23 ? (v.length >= 2 ? v : '0' + v) : '0' + d;
-      } else if (s.timerEditField === 'm') {
-        var v2 = s.timerEditM.length >= 2 ? d : s.timerEditM + d;
-        s.timerEditM = parseInt(v2, 10) <= 59 ? (v2.length >= 2 ? v2 : '0' + v2) : '0' + d;
-      } else {
-        var v3 = s.timerEditS.length >= 2 ? d : s.timerEditS + d;
-        s.timerEditS = parseInt(v3, 10) <= 59 ? (v3.length >= 2 ? v3 : '0' + v3) : '0' + d;
-      }
+      var nd = (s.timerDigits || '') + env.input.text;
+      if (nd === '0') nd = '';                 // leading zero is a no-op
+      if (nd.length <= 6) s.timerDigits = nd;  // cap at H H : M M : S S
     }
+    if (env.input.key === 'Backspace') s.timerDigits = (s.timerDigits || '').slice(0, -1);
     if (env.input.key === 'Enter') {
-      // Start via Enter
-      var startSecs = parseInt(s.timerEditH, 10) * 3600 + parseInt(s.timerEditM, 10) * 60 + parseInt(s.timerEditS, 10);
+      var startSecs = timerDigitsToSecs(s.timerDigits);
       if (startSecs > 0) {
         s.timerTotal = startSecs;
         s.timerRemaining = startSecs;
@@ -595,51 +664,36 @@ function renderTimer(ctx, env, y) {
     ctx.setColor('#000000');
     if (progress > 0) ctx.fillRoundRect(PAD, barY, Math.max(Math.floor(barW * progress), barH), barH, Math.floor(barH / 2));
   } else {
-    // Edit mode
-    var digitW = 90, digitH = 70, colonW = 20;
-    var totalW2 = digitW * 3 + colonW * 2;
-    var sx = Math.floor((W - totalW2) / 2);
-    var dy = y + GAP * 2;
-
-    var fields = [
-      { key: 'h', val: s.timerEditH, x: sx },
-      { key: 'm', val: s.timerEditM, x: sx + digitW + colonW },
-      { key: 's', val: s.timerEditS, x: sx + (digitW + colonW) * 2 }
-    ];
-    var labels = ['hrs', 'min', 'sec'];
+    // Edit mode — one microwave display. Type digits; they load from the right.
+    var hasDigits = (s.timerDigits || '').length > 0;
+    var disp = timerDigitsToDisplay(s.timerDigits);
+    var dy = y + GAP * 3;
 
     ctx.setFont(FONT.jumbo);
-    for (var f = 0; f < 3; f++) {
-      var fi = fields[f];
-      var foc = s.timerEditField === fi.key;
-      if (foc) {
-        ctx.fillRect(fi.x, dy, digitW, digitH);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.strokeRect(fi.x, dy, digitW, digitH);
-      }
-      var fm = ctx.measureText(fi.val);
-      ctx.fillText(fi.val, fi.x + Math.floor((digitW - fm.width) / 2), dy + Math.floor((digitH - fm.height) / 2));
-      if (foc) ctx.setColor('#000000');
-      env.hitZone(fi.x, dy, digitW, digitH, 'tfield_' + fi.key);
+    if (!hasDigits) ctx.setAlpha(0.35);   // dim the 00:00 placeholder
+    var dm = ctx.measureText(disp);
+    var dispX = Math.floor((W - dm.width) / 2);
+    ctx.fillText(disp, dispX, dy);
+    ctx.setAlpha(1.0);
 
-      // Colon between fields
-      if (f < 2) {
-        var cx2 = fi.x + digitW;
-        var cm2 = ctx.measureText(':');
-        ctx.fillText(':', cx2 + Math.floor((colonW - cm2.width) / 2), dy + Math.floor((digitH - cm2.height) / 2));
+    // Backspace key to the right of the number (touch parity with the keyboard)
+    if (hasDigits) {
+      var bsSz = 34;
+      var bsX = dispX + dm.width + GAP * 2;
+      var bsY = dy + Math.floor((FONT.jumbo - bsSz) / 2);
+      if (bsX + bsSz <= W - PAD) {
+        drawIcon(ctx, 'delete', bsX, bsY, bsSz, bsSz);
+        env.hitZone(bsX - GAP, dy - GAP, bsSz + GAP * 2, FONT.jumbo + GAP * 2, 'timer_bs');
       }
     }
+    if (env.input.hit === 'timer_bs') s.timerDigits = (s.timerDigits || '').slice(0, -1);
 
-    // Labels
+    // Hint
     ctx.setFont(FONT.small);
-    for (var l = 0; l < 3; l++) {
-      var lm2 = ctx.measureText(labels[l]);
-      ctx.fillText(labels[l], fields[l].x + Math.floor((digitW - lm2.width) / 2), dy + digitH + GAP);
-    }
+    centerText(ctx, hasDigits ? 'h  m  s' : 'type minutes, then seconds', dy + FONT.jumbo + GAP, W);
 
     // Presets
-    var presetY = dy + digitH + GAP + 20 + GAP * 2;
+    var presetY = dy + FONT.jumbo + GAP + FONT.small + GAP * 3;
     var presetW = Math.floor((W - PAD * 2 - GAP * (TIMER_PRESETS.length - 1)) / TIMER_PRESETS.length);
     ctx.setFont(FONT.body);
     for (var pr = 0; pr < TIMER_PRESETS.length; pr++) {
@@ -681,16 +735,21 @@ function checkAlarms(env) {
     s.alarmRingBuzzAt = 0;
   }
 
-  // Scheduled alarm matches the current minute → ring (once per minute)
+  // Scheduled alarm matches the current minute and an allowed weekday → ring
+  // (once per minute). Mirrors the OS schedule; the day check keeps a
+  // Weekdays alarm silent on the weekend if the app is open.
   if (!s.alarmRinging && s.alarmFiredKey !== key) {
+    var today = now.getDay();
     for (var i = 0; i < s.alarms.length; i++) {
       var a = s.alarms[i];
-      if (a.enabled && pad2(a.hour) + ':' + pad2(a.minute) === key) {
-        s.alarmRinging = { hour: a.hour, minute: a.minute };
-        s.alarmFiredKey = key;
-        s.alarmRingBuzzAt = 0;
-        break;
-      }
+      if (!a.enabled || pad2(a.hour) + ':' + pad2(a.minute) !== key) continue;
+      var days = alarmDays(a);
+      if (days.length && days.indexOf(today) === -1) continue;
+      s.alarmRinging = { hour: a.hour, minute: a.minute, id: a.id, repeat: a.repeat };
+      s.alarmFiredKey = key;
+      s.alarmRingBuzzAt = 0;
+      if (a.repeat === 'once') a.enabled = false;
+      break;
     }
   }
 
@@ -733,6 +792,8 @@ function renderAlarmRing(ctx, env) {
     s.alarmRinging = null;
   }
   if (env.input.hit === 'alarm_dismiss' || env.input.key === 'Escape' || env.input.key === 'Enter') {
+    // A 'once' alarm is already switched off; make sure no stale OS alarm lingers.
+    if (a && a.repeat === 'once' && a.id != null) android.cancelAlarm(env, a.id);
     s.alarmRinging = null;
     s.snoozeAt = null;
     s.snoozeAlarm = null;
@@ -759,6 +820,8 @@ module.exports = {
       alarmEditH: '08',
       alarmEditM: '00',
       alarmEditField: 'hour',
+      alarmLabel: '',
+      alarmRepeat: 'daily',
       alarmScroll: 0,
       alarmRinging: null,
       alarmFiredKey: null,
@@ -766,10 +829,7 @@ module.exports = {
       snoozeAt: null,
       snoozeAlarm: null,
       // Timer (Pomodoro folded in via focus presets + session pips)
-      timerEditH: '00',
-      timerEditM: '25',
-      timerEditS: '00',
-      timerEditField: 'm',
+      timerDigits: '2500',
       timerRemaining: 0,
       timerTotal: 0,
       timerRunning: false,
@@ -783,7 +843,9 @@ module.exports = {
     for (var i = 0; i < s.alarms.length; i++) {
       var a = s.alarms[i];
       if (a.id == null) a.id = s.alarmNextId++;
-      if (a.enabled) android.scheduleAlarm(env, a.id, a.hour, a.minute);
+      if (a.label == null) a.label = '';
+      if (a.repeat == null) a.repeat = 'daily';   // pre-repeat alarms were daily
+      if (a.enabled) android.scheduleAlarm(env, a.id, a.hour, a.minute, alarmDays(a));
     }
   },
 
@@ -803,14 +865,19 @@ module.exports = {
     if (fired) {
       var parts = fired.split(':');
       var fh = parseInt(parts[0], 10), fm = parseInt(parts[1], 10);
-      s.alarmRinging = { hour: fh, minute: fm };
-      s.alarmRingBuzzAt = 0;
       for (var ai = 0; ai < s.alarms.length; ai++) {
         var fa = s.alarms[ai];
         if (fa.enabled && fa.hour === fh && fa.minute === fm) {
-          android.scheduleAlarm(env, fa.id, fa.hour, fa.minute);
+          s.alarmRinging = { hour: fh, minute: fm, id: fa.id, repeat: fa.repeat };
+          s.alarmRingBuzzAt = 0;
+          // setAlarmClock is one-shot: re-arm repeats for their next occurrence;
+          // a 'once' alarm has done its job, so switch it off.
+          if (fa.repeat === 'once') fa.enabled = false;
+          else android.scheduleAlarm(env, fa.id, fa.hour, fa.minute, alarmDays(fa));
+          break;
         }
       }
+      if (!s.alarmRinging) { s.alarmRinging = { hour: fh, minute: fm }; s.alarmRingBuzzAt = 0; }
     }
 
     // Alarm check + ring overlay take precedence over everything else
