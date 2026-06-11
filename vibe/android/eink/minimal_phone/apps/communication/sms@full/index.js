@@ -14,6 +14,12 @@ var _obsHandle = -1;
 var _obsActive = false;
 var _useObserver = false;
 
+// Default-SMS-app state. null = unknown; re-checked on a slow cadence while not
+// default (the rare transitional state), so the banner clears once the user
+// grants the role. Stops checking once true.
+var _isDefault = null;
+var _lastDefChk = 0;
+
 function ensureObserver(env) {
   if (_obsActive) return;
   _obsActive = true;
@@ -137,6 +143,20 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'MESSAGES');
     y += GAP;
+
+    // Re-check default-app status while unknown/not-default (cheap JNI call,
+    // throttled). Once we're default, sent rows persist + mark-read works.
+    var nowD = Date.now();
+    if (_isDefault !== true && nowD - _lastDefChk > 2000) {
+      _lastDefChk = nowD;
+      smsProvider.isDefault(env).then(function(v) { _isDefault = v; });
+    }
+    if (_isDefault === false) {
+      var bnH = 48;
+      drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', {});
+      if (env.input.hit === 'set_default') smsProvider.requestDefault(env);
+      y += bnH + GAP;
+    }
 
     if (_loading && !_threads) {
       ctx.setFont(FONT.body);

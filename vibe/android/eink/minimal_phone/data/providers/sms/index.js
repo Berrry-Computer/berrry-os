@@ -76,8 +76,8 @@ function messages(env, threadId, opts) {
     });
 }
 
-// send(env, to, body) → Promise
-function send(env, to, body) {
+// transmit(env, to, body) → Promise — push the SMS out over the radio.
+function transmit(env, to, body) {
   return new Promise(function(resolve, reject) {
     env.jni.findClass('android/telephony/SmsManager', function(err, cls) {
       if (err) { reject(err); return; }
@@ -95,6 +95,42 @@ function send(env, to, body) {
         });
     });
   });
+}
+
+// send(env, to, body) → Promise (resolves once the radio accepts it).
+//   When Vibe is the default SMS app the system no longer records our outgoing
+//   messages, so we persist the sent row ourselves. When NOT default the OEM
+//   stack writes it — inserting then would duplicate — so the insert is gated
+//   on isDefault. Best-effort: a failed insert never rejects the send.
+function send(env, to, body) {
+  return transmit(env, to, body).then(function() {
+    isDefault(env).then(function(def) {
+      if (!def) return;
+      content.insert(env, 'content://sms/sent', {
+        address: to, body: body, date: Date.now(),
+        type: 2, read: 1
+      })['catch'](function() {});
+    })['catch'](function() {});
+  });
+}
+
+// isDefault(env) → Promise<bool> — is Vibe the default SMS app? Only then can
+// we write content://sms (sent rows, mark-read) and receive SMS_DELIVER.
+function isDefault(env) {
+  return new Promise(function(resolve) {
+    var a = env.jni && env.jni.getActivity ? env.jni.getActivity() : -1;
+    if (a == null || a < 0) { resolve(false); return; }
+    env.jni.call(a, 'isDefaultSms', '()Z', [], function(err, v) {
+      resolve(!err && !!v);
+    });
+  });
+}
+
+// requestDefault(env) — launch the system "default SMS app" chooser.
+function requestDefault(env) {
+  var a = env.jni && env.jni.getActivity ? env.jni.getActivity() : -1;
+  if (a == null || a < 0) return;
+  env.jni.call(a, 'requestDefaultSms', '()V', [], function() {});
 }
 
 // observe(env, onChange) -> handle (number, -1 if unsupported)
@@ -124,6 +160,8 @@ module.exports = {
   messages: messages,
   send: send,
   markRead: markRead,
+  isDefault: isDefault,
+  requestDefault: requestDefault,
   observe: observe,
   unobserve: unobserve
 };
