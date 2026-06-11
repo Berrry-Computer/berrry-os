@@ -1,6 +1,6 @@
 var android = require('./_android.js');
 
-var TABS = ['Clock', 'Alarm', 'Timer', 'Pomodoro'];
+var TABS = ['Clock', 'Alarm', 'Timer'];
 
 // Format hour:minute respecting the 12/24h preference.
 function fmtHM(h, m, hour24) {
@@ -66,21 +66,22 @@ function drawTabBar(ctx, env, tab, timerRunning, pomoRunning) {
   var W = env.w;
 
   // Minimal back chevron — no redundant title; the active tab labels the screen.
-  var backH = 34;
+  var backH = 36;
   ctx.setColor('#000000');
-  drawIcon(ctx, 'back', PAD, Math.floor((backH - 20) / 2), 20, 20);
-  env.hitZone(0, 0, PAD + 20 + GAP, backH, 'back_btn');
+  drawIcon(ctx, 'back', PAD, Math.floor((backH - 22) / 2), 22, 22);
+  env.hitZone(0, 0, 76, backH, 'back_btn');
 
-  // Quiet text tabs; the active one carries an underline (no heavy boxes).
+  // Quiet text tabs below the back row; active carries an underline.
+  // Hit zones start at y0 so they don't cover the back chevron.
   var y0 = backH;
-  var tabH = 40;
+  var tabH = 42;
   var tabW = Math.floor(W / TABS.length);
 
   ctx.setFont(FONT.body);
   for (var i = 0; i < TABS.length; i++) {
     var tx = i * tabW;
     var label = TABS[i];
-    var running = (i === 2 && timerRunning) || (i === 3 && pomoRunning);
+    var running = (i === 2 && (timerRunning || pomoRunning));
     var tm = ctx.measureText(label);
     var lx = tx + Math.floor((tabW - tm.width) / 2);
     var ly = y0 + Math.floor((tabH - FONT.body) / 2);
@@ -88,7 +89,7 @@ function drawTabBar(ctx, env, tab, timerRunning, pomoRunning) {
     ctx.fillText(label, lx, ly);
     if (running) ctx.fillCircle(lx + tm.width + 7, ly + 5, 3);
     if (i === tab) ctx.fillRect(lx, y0 + tabH - 4, tm.width, 3);
-    env.hitZone(tx, 0, tabW, y0 + tabH, 'tab_' + i);
+    env.hitZone(tx, y0, tabW, tabH, 'tab_' + i);
   }
 
   var bottomY = y0 + tabH;
@@ -450,7 +451,29 @@ function renderAlarm(ctx, env, y) {
   });
 }
 
-// ── Timer tab ──
+// ── Timer tab (Timer + Pomodoro, one screen) ──
+function renderTimerTab(ctx, env, y) {
+  var W = env.w, s = env.state;
+
+  if (env.input.hit === 'tmode_timer') s.timerMode = 'timer';
+  if (env.input.hit === 'tmode_pomo') s.timerMode = 'pomo';
+
+  // Segmented mode toggle: Timer | Pomodoro (active is filled)
+  var segH = 38;
+  var segW = Math.floor((W - PAD * 2) / 2);
+  var pomo = s.timerMode === 'pomo';
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, 'Timer', PAD, y, segW, segH, 'tmode_timer', { filled: !pomo });
+  drawButton(ctx, env, 'Pomodoro', PAD + segW, y, segW, segH, 'tmode_pomo', { filled: pomo });
+  y += segH + GAP;
+  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+  y += RULE + GAP;
+
+  if (pomo) renderPomo(ctx, env, y);
+  else renderTimer(ctx, env, y);
+}
+
+// ── Timer ──
 function renderTimer(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
 
@@ -859,6 +882,7 @@ module.exports = {
       snoozeAt: null,
       snoozeAlarm: null,
       // Timer
+      timerMode: 'timer',
       timerEditH: '00',
       timerEditM: '05',
       timerEditS: '00',
@@ -916,8 +940,9 @@ module.exports = {
     checkAlarms(env);
     if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
 
-    // Back handling — exit sub-screens first, then leave app
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+    // Back handling — exit sub-screens first, then leave app. 'Back' is the
+    // hardware/system back key (AKEYCODE_BACK); 'Escape' is the keyboard key.
+    if (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'back_btn') {
       if (s.addingZone) { s.addingZone = false; }
       else if (s.alarmAdding) { s.alarmAdding = false; }
       else { env.back(); return; }
@@ -935,8 +960,7 @@ module.exports = {
 
     if (s.tab === 0) renderClock(ctx, env, y);
     else if (s.tab === 1) renderAlarm(ctx, env, y);
-    else if (s.tab === 2) renderTimer(ctx, env, y);
-    else if (s.tab === 3) renderPomo(ctx, env, y);
+    else renderTimerTab(ctx, env, y);
   },
 
   destroy(env) {
