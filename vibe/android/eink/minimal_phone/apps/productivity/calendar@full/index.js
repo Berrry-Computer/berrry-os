@@ -314,25 +314,29 @@ module.exports = {
     return { start: ws.getTime(), end: ws.getTime() + 7 * 86400000, title: title };
   },
 
-  // back + title row, then [<] [D][W][M] [Today] [>]. Returns content-top y.
+  // Header carries Back + the D/W/M switcher; a thin nav band below holds the
+  // prev/next chevrons (screen edges, big targets) flanking a centered Today.
+  // Returns content-top y.
   _drawChrome: function(ctx, env, range, now) {
     var st = env.state, W = env.w;
-    var y = drawHeader(ctx, env, range.title);
-    var h = 48;
-    drawIconButton(ctx, env, 'chevron_left', PAD, y, 52, h, 'cal_prev');
-    drawIconButton(ctx, env, 'chevron_right', W - PAD - 52, y, 52, h, 'cal_next');
-
-    var seg = 46, todayW = 100, grp = seg * 3 + todayW + GAP * 3;
-    var gx = Math.floor((W - grp) / 2);
     var mode = st.viewMode || 'month';
-    drawButton(ctx, env, 'D', gx, y, seg, h, 'vm_day', { filled: mode === 'day' });
-    drawButton(ctx, env, 'W', gx + (seg + GAP), y, seg, h, 'vm_week', { filled: mode === 'week' });
-    drawButton(ctx, env, 'M', gx + (seg + GAP) * 2, y, seg, h, 'vm_month', { filled: mode === 'month' });
-    drawButton(ctx, env, 'Today', gx + (seg + GAP) * 3, y, todayW, h, 'cal_today');
 
+    // Actions lay out right-to-left, so pass [M,W,D] to read "D W M".
+    var y = drawHeader(ctx, env, range.title, { actions: [
+      { label: 'M', id: 'vm_month', filled: mode === 'month' },
+      { label: 'W', id: 'vm_week',  filled: mode === 'week'  },
+      { label: 'D', id: 'vm_day',   filled: mode === 'day'   }
+    ]});
     if (env.input.hit === 'vm_day') st.viewMode = 'day';
     else if (env.input.hit === 'vm_week') st.viewMode = 'week';
     else if (env.input.hit === 'vm_month') st.viewMode = 'month';
+
+    // Nav band: ‹            Today            ›
+    var bandH = 48, chev = 48, cy = y + Math.floor((bandH - chev) / 2);
+    drawIconButton(ctx, env, 'chevron_left', PAD, cy, chev, chev, 'cal_prev', { ghost: true });
+    drawIconButton(ctx, env, 'chevron_right', W - PAD - chev, cy, chev, chev, 'cal_next', { ghost: true });
+    var todayW = 112;
+    drawButton(ctx, env, 'Today', Math.floor((W - todayW) / 2), y, todayW, bandH, 'cal_today');
 
     if (env.input.hit === 'cal_today') {
       st.viewYear = now.getFullYear(); st.viewMonth = now.getMonth(); st.selectedDay = now.getDate();
@@ -352,7 +356,7 @@ module.exports = {
         shiftDate(st, dir);
       }
     }
-    return y + h + GAP * 2;
+    return y + bandH + GAP * 2;
   },
 
   _renderMonth: function(ctx, env, y, now) {
@@ -402,7 +406,7 @@ module.exports = {
 
       var cx = gridLeft + col * cellW + cellW / 2;
       var cy = y + row * cellH + cellH / 2;
-      var r = 14;
+      var r = 17;
 
       var isToday = isCurrentMonth && d === todayD;
       var isSelected = d === st.selectedDay;
@@ -433,7 +437,9 @@ module.exports = {
 
       if (hasEvents) {
         ctx.setColor('#000000');
-        ctx.fillCircle(cx, cy + r + 4, 2);
+        var nd = Math.min(_events[dateKey].length, 3);
+        var dgap = 7, dx0 = cx - ((nd - 1) * dgap) / 2;
+        for (var di = 0; di < nd; di++) ctx.fillCircle(dx0 + di * dgap, cy + r + 4, 2);
       }
     }
 
@@ -478,7 +484,7 @@ module.exports = {
     // Event list
     ctx.setFont(FONT.body);
     var evMetrics = ctx.measureText('Mg');
-    var evRowH = Math.max(evMetrics.height + GAP * 2, 44);
+    var evRowH = Math.max(evMetrics.height + GAP * 2, 52);
     var delBtnSize = 44;
 
     if (_syncing && selEvents.length === 0) {
