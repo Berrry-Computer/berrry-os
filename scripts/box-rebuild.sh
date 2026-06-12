@@ -78,10 +78,16 @@ case "$STATE" in
   *) echo "unexpected state $STATE; aborting"; exit 2 ;;
 esac
 
+# known_hosts must live on a writable fs. $HOME is /sdcard (fuse) on-device and
+# can't create the file ("Failed to add the host..."), so anchor it next to the
+# ssh key (bionic home), falling back to $HOME elsewhere.
+KNOWN_HOSTS="${KNOWN_HOSTS:-$(dirname "$BOX_SSH_KEY")/known_hosts}"
+mkdir -p "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || KNOWN_HOSTS="$HOME/.ssh/known_hosts"
+
 SSH="ssh -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
-     -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+     -o UserKnownHostsFile=$KNOWN_HOSTS"
 SCP="scp -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
-     -o UserKnownHostsFile=$HOME/.ssh/known_hosts -q"
+     -o UserKnownHostsFile=$KNOWN_HOSTS -q"
 
 # 2. push HEAD source (git archive = tracked files only, ~20 MB)
 log "pushing HEAD source"
