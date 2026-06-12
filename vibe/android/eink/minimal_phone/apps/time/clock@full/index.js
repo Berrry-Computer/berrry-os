@@ -840,6 +840,7 @@ function renderAlarmRing(ctx, env) {
     s.snoozeAlarm = a;
     s.snoozeAt = Date.now() + 5 * 60 * 1000;
     s.alarmRinging = null;
+    android.clearAlarmMode(env); // let the device re-lock until snooze re-fires
   }
   if (env.input.hit === 'alarm_dismiss' || env.input.key === 'Escape' || env.input.key === 'Enter') {
     // A 'once' alarm is already switched off; make sure no stale OS alarm lingers.
@@ -847,6 +848,7 @@ function renderAlarmRing(ctx, env) {
     s.alarmRinging = null;
     s.snoozeAt = null;
     s.snoozeAlarm = null;
+    android.clearAlarmMode(env); // drop over-lock + wakelock; allow screen to sleep
   }
 
   // Re-buzz every ~2.5s. Done LAST so a vibrator/JNI hiccup can never abort the

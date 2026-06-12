@@ -1,5 +1,6 @@
 package com.vibe.os;
 
+import android.app.KeyguardManager;
 import android.app.NativeActivity;
 import android.app.role.RoleManager;
 import android.content.Context;
@@ -7,6 +8,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Telephony;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
@@ -54,12 +56,18 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && intent.hasExtra("alarm")) enterAlarmMode();
         nativeOnNewIntent();
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        /* A cold-start launch from an alarm PendingIntent must show over the
+         * keyguard and wake the screen, or the ring only appears once the user
+         * unlocks. Detect the alarm extra before native reads it. */
+        if (getIntent() != null && getIntent().hasExtra("alarm")) enterAlarmMode();
 
         /* If the device has a hardware keyboard (MP QWERTY etc.), skip the
          * IME view entirely. A focused text-editor view causes IMEs to show
@@ -80,6 +88,78 @@ public class VibeNativeActivity extends NativeActivity {
         root.addView(imeView, lp);
 
         Log.i(TAG, "VibeNativeActivity ready, IME view attached");
+    }
+
+    private PowerManager.WakeLock alarmWake;
+
+    /**
+     * Make this activity display over the lock screen and wake the display.
+     * Called when an alarm PendingIntent delivers us (cold start or onNewIntent).
+     * Without this the alarm fires on time but the ring stays queued behind the
+     * keyguard until the user unlocks manually.
+     */
+    private void enterAlarmMode() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        setShowWhenLocked(true);
+                        setTurnScreenOn(true);
+                        KeyguardManager km = (KeyguardManager)
+                            getSystemService(Context.KEYGUARD_SERVICE);
+                        if (km != null) km.requestDismissKeyguard(VibeNativeActivity.this, null);
+                    } else {
+                        getWindow().addFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                          | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                          | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+                    }
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        if (alarmWake == null) {
+                            alarmWake = pm.newWakeLock(
+                                PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                              | PowerManager.ACQUIRE_CAUSES_WAKEUP, "vibe:alarm");
+                            alarmWake.setReferenceCounted(false);
+                        }
+                        if (!alarmWake.isHeld()) alarmWake.acquire(120000); /* 2-min safety cap */
+                    }
+                    Log.i(TAG, "enterAlarmMode: showing over keyguard, screen woken");
+                } catch (Throwable t) {
+                    Log.w(TAG, "enterAlarmMode failed", t);
+                }
+            }
+        });
+    }
+
+    /**
+     * Drop the over-lock / keep-awake state once the ring is dismissed, so the
+     * device can re-lock and the screen can sleep. Called from JS via
+     * env.jni.call(getActivity(), "exitAlarmMode", "()V", ...).
+     */
+    public void exitAlarmMode() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        setShowWhenLocked(false);
+                        setTurnScreenOn(false);
+                    } else {
+                        getWindow().clearFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                          | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                          | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+                    }
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    if (alarmWake != null && alarmWake.isHeld()) alarmWake.release();
+                    Log.i(TAG, "exitAlarmMode: keyguard/wakelock cleared");
+                } catch (Throwable t) {
+                    Log.w(TAG, "exitAlarmMode failed", t);
+                }
+            }
+        });
     }
 
     private static final int REQ_DEFAULT_SMS = 4242;

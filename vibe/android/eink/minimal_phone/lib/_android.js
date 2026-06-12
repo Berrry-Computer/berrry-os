@@ -581,11 +581,21 @@ function cancelAlarm(env, id) {
   });
 }
 
+// android.clearAlarmMode(env) — drop the over-lock / keep-awake state the
+// activity entered when an alarm PendingIntent woke it, so the device can
+// re-lock and the screen can sleep. Call when the ring overlay is dismissed.
+function clearAlarmMode(env) {
+  if (!env.jni) return;
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'exitAlarmMode', '()V', [], function() {});
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
   scheduleAlarm: scheduleAlarm,
   cancelAlarm: cancelAlarm,
+  clearAlarmMode: clearAlarmMode,
   openUrl: openUrl,
   clipboardSet: clipboardSet,
   clipboardGet: clipboardGet,
