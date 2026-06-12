@@ -1,0 +1,85 @@
+# Running OpenAI Codex CLI On-Device
+
+`codex` runs in the terminal on the Minimal Phone. Unlike Claude Code (a Bun
+JS bundle we run under bionic Node), Codex ships **only a static
+`aarch64-unknown-linux-musl` binary** — there is no JS to re-host. The binary
+execs fine on Android, but three things break and the `codex` wrapper
+(`vibe/codex/codex`, installed to `$PREFIX/bin/codex`) fixes all of them.
+
+## Install / upgrade
+
+```bash
+bash scripts/install-codex.sh            # latest
+bash scripts/install-codex.sh 0.139.0    # pin a version
+```
+
+This fetches the arm64 platform tarball from npm, drops the vendor tree
+(binary + bundled `rg`/`bwrap`/`zsh` + resources) into `$PREFIX/opt/codex`, and
+installs the wrapper. The ~197 MB binary lives on `/data` (not in the repo).
+
+Authenticate (no browser callback server needed on device):
+
+```bash
+codex login --device-auth                       # prints a URL + code
+printenv OPENAI_API_KEY | codex login --with-api-key
+```
+
+Then just `codex` for the TUI, or `codex exec "..."` non-interactively.
+
+## The three Android fixups (what the wrapper does)
+
+### 1. `flock()` is ENOSYS on `/sdcard` → `CODEX_HOME` on ext4
+The app-server that `codex exec`/the TUI spins up locks its state DBs with
+`flock(2)`. `/sdcard` is a FUSE (sdcardfs) mount that doesn't implement
+`flock`, so it returns **ENOSYS** and codex dies with
+`failed to initialize in-process app-server client: Function not implemented
+(os error 38)`. (Found by ptrace: the failing call is syscall 32 = `flock`.)
+Fix: the wrapper sets `CODEX_HOME=/data/data/com.vibe.os/files/home/.codex`,
+which is ext4 and supports `flock`.
+
+### 2. No DNS + no fwmark → a bionic-node loopback proxy
+The musl binary has two networking problems on Android:
+- **DNS:** musl reads `/etc/resolv.conf`, which doesn't exist on Android
+  (bionic resolves via `netd`/system properties). Result:
+  `dns error ... failed to lookup address information: Try again`.
+- **Routing:** Android enforces per-UID routing via `SO_MARK`/fwmark. Bionic's
+  `connect()` auto-tags every socket by talking to `fwmarkd`; musl doesn't, so
+  the kernel drops the SYN. (Same root cause that sank the raw-ELF Claude path —
+  see `tools/bun-shim-experiment/README.md`.)
+
+Both are solved by routing codex through **`vibe/codex/codex-proxy.js`**, a tiny
+HTTP `CONNECT` proxy run under **bionic Node**. Codex connects to
+`127.0.0.1:8891` (loopback needs no fwmark and no DNS) and the proxy — being a
+bionic process — does the DNS lookup and the fwmark-tagged outbound connect for
+free. The wrapper exports `HTTPS_PROXY`/`ALL_PROXY` pointing at it and
+self-starts it (`setsid node …`) if the port is idle; `.bashrc` also warms it at
+login. Codex's `reqwest` honors the proxy env vars for both `https://` and the
+`wss://` Responses WebSocket (CONNECT tunnels either).
+
+### 3. No findable CA store → `SSL_CERT_FILE`
+The static binary can't find Android's CA store (cert dir layout differs from
+what musl/rustls probe), giving
+`no native root CA certificates found`. The wrapper points
+`SSL_CERT_FILE`/`SSL_CERT_DIR` at the bootstrap bundle
+(`$PREFIX/etc/tls/cert.pem`, the same one curl uses).
+
+## Verifying
+
+```bash
+codex doctor                 # reachability/websocket should pass once proxy is up
+codex exec "say hi"          # real round-trip (needs auth)
+```
+
+With a bad key you'll get a real `401 Unauthorized` (cf-ray + request id) from
+`api.openai.com` over both the WebSocket and HTTPS paths — that confirms DNS,
+routing, TLS, and the app-server are all healthy and only auth is missing.
+
+## Known rough edges
+- `WARNING: proceeding, even though we could not create PATH aliases: Function
+  not implemented` prints on every run — codex tries to hardlink/symlink its
+  bundled tools into a PATH dir; harmless (it falls back to the bundled `rg`).
+- Editing files under `/sdcard` may hit the same `flock` ENOSYS if codex locks
+  in the working tree; prefer running codex against repos on `/data`, or expect
+  occasional lock warnings on `/sdcard`.
+- The proxy listens only on `127.0.0.1`; it's an open CONNECT proxy to anywhere,
+  so keep it loopback-only (it is).
