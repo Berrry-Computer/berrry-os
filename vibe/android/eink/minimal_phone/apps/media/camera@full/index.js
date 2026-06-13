@@ -403,8 +403,13 @@ function setRequestKey(env, builder, fieldName, valueInt, done) {
 function applyControls(env, done) {
   var ev = (env.state && env.state.ev) || 0;
   setRequestKey(env, _reqBuilder, 'CONTROL_AE_EXPOSURE_COMPENSATION', ev, function() {
-    setRequestKey(env, _reqBuilder, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
-      applyRepeating(env, done);
+    // FLASH_MODE_TORCH is only honored when AE is in plain ON mode (1); the
+    // preview template's auto-flash AE mode silently overrides FLASH_MODE on
+    // most devices, so pin AE_MODE=ON before setting the torch.
+    setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 1, function() {
+      setRequestKey(env, _reqBuilder, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
+        applyRepeating(env, done);
+      });
     });
   });
 }
