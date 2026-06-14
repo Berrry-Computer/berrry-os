@@ -144,6 +144,14 @@ function drawIcon(ctx, name, x, y, w, h) {
     var hx = cx - Math.floor(r * 0.1) + Math.floor(lr * 0.7);
     var hy = cy - Math.floor(r * 0.1) + Math.floor(lr * 0.7);
     ctx.drawLine(hx, hy, hx + Math.floor(r * 0.4), hy + Math.floor(r * 0.4));
+  } else if (name === 'menu') {
+    // hamburger — three stacked bars
+    var bw = Math.floor(r * 0.7);
+    var bh = Math.max(2, Math.floor(s / 10));
+    var bgap = Math.floor(r * 0.42);
+    for (var mb = -1; mb <= 1; mb++) {
+      ctx.fillRect(cx - bw, cy + mb * bgap - Math.floor(bh / 2), bw * 2, bh);
+    }
   }
   ctx.setLineWidth(1);
 }
@@ -216,7 +224,9 @@ function isEmbedded(env) {
 
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
 // title + rule. Returns the content-top y. opts.actions = [{label, id, filled,
-// ghost}, ...] renders compact right-side buttons inside the header band, laid
+// ghost}, ...] renders compact right-side buttons inside the header band; pass
+// {icon, id} instead of {label} for a square vector-icon button (e.g. a 'menu'
+// hamburger for overflow). Buttons are laid
 // out right-to-left in array order; read taps via env.input.hit === act.id
 // (drawHeader registers each hitZone). opts.action (singular) is accepted as a
 // shorthand for a one-element actions array. The title centers in the free
@@ -255,14 +265,22 @@ function drawHeader(ctx, env, title, opts) {
       if (!act) continue;
       ctx.setColor('#000000');
       ctx.setFont(FONT.back);
-      var am = ctx.measureText(act.label);
-      var aw = Math.ceil(am.width) + apadx * 2;
+      // act.icon renders a square vector-icon button (e.g. 'menu'); otherwise
+      // act.label renders a text button.
+      var am, aw;
+      if (act.icon) {
+        aw = ah;
+      } else {
+        am = ctx.measureText(act.label);
+        aw = Math.ceil(am.width) + apadx * 2;
+      }
       var ax = ar - aw;
       var ap = pressing(env, ax, ay, aw, ah);
       var afill = act.filled ? !ap : ap;
       if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
       else if (!act.ghost) { ctx.setLineWidth(RULE); ctx.strokeRect(ax, ay, aw, ah); }
-      ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
+      if (act.icon) drawIcon(ctx, act.icon, ax, ay, aw, ah);
+      else ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
       if (afill) ctx.setColor('#000000');
       if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
       ar = ax - GAP;

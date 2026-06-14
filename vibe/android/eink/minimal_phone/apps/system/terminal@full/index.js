@@ -239,6 +239,59 @@ function tabCount(env) {
     return Math.max(n, 1);
 }
 
+// Right-side header actions for the current state. Same {label,id} shape the
+// stdlib drawHeader consumes; ids match the existing env.input.hit dispatch.
+function headerActions(env, s) {
+    var acts = [];
+    if (s.tabCount < MAX_TABS) acts.push({ label: 'New Tab', id: 'new_tab' });
+    if (env.fileExists(BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    acts.push({ label: 'Info', id: 'info_btn' });
+    return acts;
+}
+
+// True when all action buttons fit the header band beside Back + title. Mirrors
+// drawHeader's own metrics (FONT.back labels, 12px h-pad, GAP gaps) so the
+// inline/overflow decision matches what drawHeader would actually lay out.
+function headerActionsFit(ctx, env, title, acts) {
+    var W = env.w;
+    ctx.setFont(FONT.back);
+    var backW = PAD + FONT.back + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+    ctx.setFont(FONT.title);
+    var titleW = ctx.measureText(title).width;
+    ctx.setFont(FONT.back);
+    var apadx = 12, total = 0;
+    for (var i = 0; i < acts.length; i++) {
+        total += Math.ceil(ctx.measureText(acts[i].label).width) + apadx * 2;
+        if (i > 0) total += GAP;
+    }
+    var avail = (W - PAD) - (backW + GAP + titleW + GAP);
+    return total <= avail;
+}
+
+// Overflow dropdown: a right-anchored panel listing the actions as rows. Drawn
+// last so it overlays the terminal; item hitZones register last so they win
+// over anything beneath. A full-screen scrim zone behind it dismisses on an
+// outside tap. Items reuse the same ids, so the normal hit dispatch handles them.
+function drawHeaderMenu(ctx, env, acts, headerY) {
+    var W = env.w;
+    env.hitZone(0, 0, W, env.h, 'menu_scrim');
+    var rowH = 52, menuW = 220, pad = GAP;
+    var menuH = acts.length * rowH + pad * 2;
+    var mx = W - PAD - menuW, my = headerY;
+    ctx.setColor('#FFFFFF'); ctx.fillRect(mx, my, menuW, menuH);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(mx, my, menuW, menuH);
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < acts.length; i++) {
+        var ry = my + pad + i * rowH;
+        var pressed = pressing(env, mx, ry, menuW, rowH);
+        if (pressed) { ctx.fillRect(mx, ry, menuW, rowH); ctx.setColor('#FFFFFF'); }
+        ctx.fillText(acts[i].label, mx + PAD, ry + Math.floor((rowH - FONT.body) / 2));
+        if (pressed) ctx.setColor('#000000');
+        if (i < acts.length - 1) ctx.fillRect(mx, ry + rowH, menuW, RULE);
+        env.hitZone(mx, ry, menuW, rowH, acts[i].id);
+    }
+}
+
 function drawSetupScreen(ctx, env) {
     var key = env.input.key;
     if (handleBack(env)) return;
@@ -400,6 +453,7 @@ module.exports = {
             activeTab: 0,
             tabCount: 1,
             showInfo: false,
+            menuOpen: false,
         });
         // sessionTabs (claude sessionId -> tabIdx) lives in env.cacheShared
         // so it dies with the process — exactly when its underlying PTYs do.
@@ -455,9 +509,15 @@ module.exports = {
         var hit = env.input.hit;
         var tab = s.activeTab;
 
+        // --- Overflow menu (hamburger) toggle / dismiss ---
+        if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return; }
+        if (hit === 'menu_scrim') { s.menuOpen = false; return; }
+        if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return; }
+
         // --- Info button — open shortcut reference ---
         if (hit === 'info_btn') {
             s.showInfo = true;
+            s.menuOpen = false;
             return;
         }
 
@@ -467,12 +527,14 @@ module.exports = {
             s.setupMode = 'extracting';
             s.extractStarted = false;
             s.started = false;
+            s.menuOpen = false;
             env.cacheShared('sessionTabs', null);
             return;
         }
 
         // --- "New Tab" in header ---
         if (hit === 'new_tab') {
+            s.menuOpen = false;
             // Find first unused slot
             for (var i = 0; i < MAX_TABS; i++) {
                 if (!env.termAlive(i)) {
@@ -675,42 +737,17 @@ module.exports = {
         ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
 
-        // Header with "New Tab" button
+        // Normal header bar: Back + title + right actions (New Tab / Reinstall
+        // / Info). When they don't fit the band, collapse to a single hamburger
+        // that opens an overflow dropdown (drawn last, below).
         var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
-        var headerY = drawHeader(ctx, env, title);
+        var acts = headerActions(env, s);
+        var overflow = !headerActionsFit(ctx, env, title, acts);
+        if (!overflow) s.menuOpen = false;
+        var headerY = drawHeader(ctx, env, title, {
+            actions: overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts
+        });
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
-        var rightX = env.w - PAD;
-
-        // Info button — filled black circle with white "i", right of title
-        ctx.setFont(FONT.title);
-        var titleM = ctx.measureText(title);
-        var titleEndX = Math.floor((env.w - titleM.width) / 2) + titleM.width;
-        var infoR = 15;
-        var infoCx = titleEndX + GAP + infoR + 2;
-        var infoCy = PAD + 11;
-        ctx.fillCircle(infoCx, infoCy, infoR);
-        ctx.setColor('#FFFFFF');
-        ctx.setFont(FONT.title);
-        var iim = ctx.measureText('i');
-        ctx.fillText('i', infoCx - iim.width / 2, PAD - 1);
-        ctx.setColor('#000000');
-        env.hitZone(infoCx - 28, 0, 56, 60, 'info_btn');
-
-        // "Reinstall" button — re-extracts bootstrap if tarball is on /sdcard.
-        if (env.fileExists(BOOTSTRAP_SD)) {
-            ctx.setFont(FONT.back);
-            var rim = ctx.measureText('Reinstall');
-            ctx.fillText('Reinstall', rightX - rim.width, PAD);
-            env.hitZone(rightX - rim.width - 4, 0, rim.width + PAD, PAD * 2 + GAP, 'reinstall_bs');
-            rightX -= rim.width + GAP * 2;
-        }
-// "New Tab" button right-aligned, same baseline as Back/title
-        if (s.tabCount < MAX_TABS) {
-            ctx.setFont(FONT.back);
-            var ntm = ctx.measureText('New Tab');
-            ctx.fillText('New Tab', rightX - ntm.width, PAD);
-            env.hitZone(rightX - ntm.width - 4, 0, ntm.width + PAD, PAD * 2 + GAP, 'new_tab');
-        }
 
         var pagerH = s.tabCount > 1 ? (48 + GAP) : 0;  // reserve bottom pager strip
         var termH = env.h - headerY - pagerH;
@@ -728,6 +765,9 @@ module.exports = {
 
         // Tab pager (shared widget; only shows when multiple tabs)
         drawPageIndicator(ctx, env, tab, s.tabCount, PAD, env.h - GAP - 48, env.w - PAD * 2, 48);
+
+        // Overflow menu overlay — drawn last so it sits above terminal + pager.
+        if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
 
         // URL detection — auto-open OAuth
         var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
