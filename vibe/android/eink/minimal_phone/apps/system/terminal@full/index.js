@@ -21,15 +21,18 @@ var CTRL_MAP = {
     w: 'w', k: 'k', p: 'p', n: 'n',
 };
 
+// Arrows for letters with no Ctrl shortcut. l/u are intentionally absent —
+// they carry Ctrl+L (clear) / Ctrl+U (clear line), which take priority.
 var NAV_MAP = {
-    h: 'left', j: 'down', k: 'up', l: 'right',
-    u: 'pgup', m: 'pgdown',
+    h: 'left', j: 'down', k: 'up', m: 'pgdown',
 };
 
-// SYM + key → insert character (for chars missing from keyboard)
+// RShift + key → insert a character missing from the keyboard. t/g/o are
+// intentionally absent — they carry Ctrl+T / Ctrl+G / Ctrl+O, which take
+// priority (so ~ ` { are not on RShift; use the Alt layer for those).
 var CHAR_MAP = {
-    '.': '/', 'i': '|', 't': '~', 'b': '\\', 'g': '`',
-    'x': '(', 'q': ')', 'f': '[', 's': ']', 'o': '{', 'y': '}',
+    '.': '/', 'i': '|', 'b': '\\',
+    'x': '(', 'q': ')', 'f': '[', 's': ']', 'y': '}',
 };
 
 var MAX_TABS = 16;
@@ -385,41 +388,35 @@ function getShell(s, env) {
 // Shortcut reference content as a flat op list so it can be measured and
 // scrolled. h = section heading, r = row, g = blank gap.
 var INFO_OPS = [
-    ['h', 'Modifier'],
-    ['r', 'RShift acts as Ctrl (SYM key unreachable)'],
+    ['h', 'Right Shift = Ctrl'],
+    ['r', 'RS + letter  ->  Ctrl-letter'],
     ['g'],
-    ['h', 'Control'],
-    ['r', 'RS+C  ^C interrupt     RS+D  ^D EOF'],
-    ['r', 'RS+Z  ^Z suspend       RS+A  line start'],
-    ['r', 'RS+E  line end         RS+R  history search'],
-    ['r', 'RS+W  delete word back'],
-    ['r', 'RS+N  next (^N)        RS+P  prev (^P)'],
-    ['r', 'RS+T  ^T (todos)       RS+O  ^O (verbose)'],
-    ['r', 'RS+G  ^G (cancel)'],
+    ['h', 'Claude Code'],
+    ['r', 'RS+Bksp   Esc (cancel / dismiss)'],
+    ['r', 'RS+T  todos      RS+O  verbose'],
+    ['r', 'RS+R  history    RS+G  cancel'],
+    ['r', 'Alt+Space  Shift+Tab (mode cycle)'],
+    ['r', 'Alt+Enter  newline (multiline)'],
     ['g'],
-    ['h', 'Claude Code keys (no Esc/Tab on kbd)'],
-    ['r', 'RS+Bksp     Escape (cancel/dismiss)'],
-    ['r', 'Alt+Space   Shift+Tab (mode cycle)'],
-    ['r', 'Alt+Enter   newline in multiline input'],
-    ['g'],
-    ['h', 'Arrows / Paging'],
-    ['r', 'RS+H left   RS+J down   RS+K up   RS+L right'],
-    ['r', 'RS+U  page up          RS+M  page down'],
+    ['h', 'Shell'],
+    ['r', 'RS+C ^C   RS+D ^D   RS+Z ^Z'],
+    ['r', 'RS+A start    RS+E end'],
+    ['r', 'RS+U clear ln RS+W del word'],
+    ['r', 'RS+L clear    RS+R search'],
+    ['r', 'RS+P prev     RS+N next'],
     ['g'],
     ['h', 'Tabs / Paste'],
-    ['r', 'RS+V  paste clipboard'],
-    ['r', 'RS+1..4  switch tab    RS+Space  Tab key'],
-    ['r', 'swipe left/right  switch tab'],
+    ['r', 'RS+V paste       RS+Space Tab'],
+    ['r', 'RS+1..4 tab    swipe L/R tab'],
+    ['g'],
+    ['h', 'Arrows / Scroll'],
+    ['r', 'RS+H left  RS+J down  RS+K up'],
+    ['r', 'RS+M page dn   swipe up/dn scroll'],
     ['g'],
     ['h', 'Symbols (missing keys)'],
-    ['r', 'RS+.  /    RS+I  |    RS+T  ~'],
-    ['r', 'RS+B  \\    RS+G  `'],
-    ['r', 'RS+X  (    RS+Q  )'],
-    ['r', 'RS+F  [    RS+S  ]'],
-    ['r', 'RS+O  {    RS+Y  }'],
-    ['g'],
-    ['h', 'Scroll'],
-    ['r', 'swipe up/down  scroll terminal buffer'],
+    ['r', 'RS+. /   RS+I |   RS+B \\'],
+    ['r', 'RS+X (   RS+Q )   RS+F ['],
+    ['r', 'RS+S ]   RS+Y }'],
 ];
 
 function infoOpHeight(op) {
@@ -769,14 +766,17 @@ module.exports = {
             } else if (keyCode === KEYCODE.SPACE) {
                 env.termKey('tab', tab);
             } else {
+                // Right Shift = Ctrl: a letter with a Ctrl meaning sends
+                // Ctrl-letter (the shell / Claude Code shortcuts). Only letters
+                // with no Ctrl meaning fall through to the arrow / symbol maps.
                 var lower = resolveShortcutKey(key);
-                if (NAV_MAP[lower]) {
+                var cc = ctrlCharForKeyCode(keyCode);
+                if (cc) {
+                    env.termCtrl(cc, tab);
+                } else if (NAV_MAP[lower]) {
                     env.termKey(NAV_MAP[lower], tab);
                 } else if (CHAR_MAP[lower]) {
                     env.termWrite(CHAR_MAP[lower], tab);
-                } else {
-                    var ctrl = ctrlCharForKeyCode(keyCode);
-                    if (ctrl) env.termCtrl(ctrl, tab);
                 }
             }
         } else if (key === 'Enter') {
