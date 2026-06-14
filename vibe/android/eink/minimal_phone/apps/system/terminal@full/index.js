@@ -382,65 +382,91 @@ function getShell(s, env) {
     return BASH_PATH;
 }
 
+// Shortcut reference content as a flat op list so it can be measured and
+// scrolled. h = section heading, r = row, g = blank gap.
+var INFO_OPS = [
+    ['h', 'Modifier'],
+    ['r', 'RShift acts as Ctrl (SYM key unreachable)'],
+    ['g'],
+    ['h', 'Control'],
+    ['r', 'RS+C  ^C interrupt     RS+D  ^D EOF'],
+    ['r', 'RS+Z  ^Z suspend       RS+A  line start'],
+    ['r', 'RS+E  line end         RS+R  history search'],
+    ['r', 'RS+W  delete word back'],
+    ['r', 'RS+N  next (^N)        RS+P  prev (^P)'],
+    ['r', 'RS+T  ^T (todos)       RS+O  ^O (verbose)'],
+    ['r', 'RS+G  ^G (cancel)'],
+    ['g'],
+    ['h', 'Claude Code keys (no Esc/Tab on kbd)'],
+    ['r', 'RS+Bksp     Escape (cancel/dismiss)'],
+    ['r', 'Alt+Space   Shift+Tab (mode cycle)'],
+    ['r', 'Alt+Enter   newline in multiline input'],
+    ['g'],
+    ['h', 'Arrows / Paging'],
+    ['r', 'RS+H left   RS+J down   RS+K up   RS+L right'],
+    ['r', 'RS+U  page up          RS+M  page down'],
+    ['g'],
+    ['h', 'Tabs / Paste'],
+    ['r', 'RS+V  paste clipboard'],
+    ['r', 'RS+1..4  switch tab    RS+Space  Tab key'],
+    ['r', 'swipe left/right  switch tab'],
+    ['g'],
+    ['h', 'Symbols (missing keys)'],
+    ['r', 'RS+.  /    RS+I  |    RS+T  ~'],
+    ['r', 'RS+B  \\    RS+G  `'],
+    ['r', 'RS+X  (    RS+Q  )'],
+    ['r', 'RS+F  [    RS+S  ]'],
+    ['r', 'RS+O  {    RS+Y  }'],
+    ['g'],
+    ['h', 'Scroll'],
+    ['r', 'swipe up/down  scroll terminal buffer'],
+];
+
+function infoOpHeight(op) {
+    if (op[0] === 'h') return FONT.body + 6;
+    if (op[0] === 'r') return FONT.small + 4;
+    return GAP;
+}
+
 function drawInfoScreen(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Shortcuts');
-    y += GAP;
+    var top = drawHeader(ctx, env, 'Shortcuts');
+    var viewY = top + GAP;
+    var viewH = env.h - viewY - GAP;
 
-    function heading(label) {
-        ctx.setFont(FONT.body);
-        ctx.fillText(label, PAD, y);
-        y += FONT.body + 4;
+    var total = 0;
+    for (var i = 0; i < INFO_OPS.length; i++) total += infoOpHeight(INFO_OPS[i]);
+    var maxScroll = Math.max(0, total - viewH);
+
+    var sc = env.state.infoScroll || 0;
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+        if (sw.dir === 'up') sc += 80;
+        else if (sw.dir === 'down') sc -= 80;
     }
-    function row(text) {
-        ctx.setFont(FONT.small);
-        ctx.fillText(text, PAD + GAP, y);
-        y += FONT.small + 4;
+    if (sc < 0) sc = 0;
+    if (sc > maxScroll) sc = maxScroll;
+    env.state.infoScroll = sc;
+
+    ctx.clip(0, viewY, env.w, viewH);
+    var y = viewY - sc;
+    for (var j = 0; j < INFO_OPS.length; j++) {
+        var op = INFO_OPS[j];
+        var oh = infoOpHeight(op);
+        if (op[0] !== 'g' && y + oh > viewY && y < viewY + viewH) {
+            if (op[0] === 'h') { ctx.setFont(FONT.body); ctx.fillText(op[1], PAD, y); }
+            else { ctx.setFont(FONT.small); ctx.fillText(op[1], PAD + GAP, y); }
+        }
+        y += oh;
     }
-    function gap() { y += GAP; }
+    ctx.unclip();
 
-    heading('Modifier');
-    row('RShift acts as Ctrl (SYM key unreachable)');
-    gap();
-
-    heading('Control');
-    row('RS+C  ^C interrupt     RS+D  ^D EOF');
-    row('RS+Z  ^Z suspend       RS+A  line start');
-    row('RS+E  line end         RS+R  history search');
-    row('RS+W  delete word back');
-    row('RS+N  next (^N)        RS+P  prev (^P)');
-    row('RS+T  ^T (todos)       RS+O  ^O (verbose)');
-    row('RS+G  ^G (cancel)');
-    gap();
-
-    heading('Claude Code keys (no Esc/Tab on kbd)');
-    row('RS+Bksp     Escape (cancel/dismiss)');
-    row('Alt+Space   Shift+Tab (mode cycle)');
-    row('Alt+Enter   newline in multiline input');
-    gap();
-
-    heading('Arrows / Paging');
-    row('RS+H left   RS+J down   RS+K up   RS+L right');
-    row('RS+U  page up          RS+M  page down');
-    gap();
-
-    heading('Tabs / Paste');
-    row('RS+V  paste clipboard');
-    row('RS+1..4  switch tab    RS+Space  Tab key');
-    row('swipe left/right  switch tab');
-    gap();
-
-    heading('Symbols (missing keys)');
-    row('RS+.  /    RS+I  |    RS+T  ~');
-    row('RS+B  \\    RS+G  `');
-    row('RS+X  (    RS+Q  )');
-    row('RS+F  [    RS+S  ]');
-    row('RS+O  {    RS+Y  }');
-    gap();
-
-    heading('Scroll');
-    row('swipe up/down  scroll terminal buffer');
+    // Scroll affordance: a down-chevron when more content sits below the fold.
+    if (sc < maxScroll) {
+        ctx.setColor('#000000');
+        drawIcon(ctx, 'down', env.w - PAD - 18, env.h - GAP - 18, 18, 18);
+    }
 }
 
 module.exports = {
@@ -454,6 +480,7 @@ module.exports = {
             tabCount: 1,
             showInfo: false,
             menuOpen: false,
+            infoScroll: 0,
         });
         // sessionTabs (claude sessionId -> tabIdx) lives in env.cacheShared
         // so it dies with the process — exactly when its underlying PTYs do.
@@ -496,7 +523,9 @@ module.exports = {
 
         var infoJustClosed = false;
         if (s.showInfo) {
-            if (key === 'Escape' || tapped(env, 0, 0, 120, 48)) {
+            // backPressed handles the on-screen Back tap, the hardware Back
+            // key/gesture, and Escape — so one press always closes the screen.
+            if (backPressed(env)) {
                 s.showInfo = false;
                 infoJustClosed = true;
                 // fall through and render the terminal this same frame
@@ -518,6 +547,7 @@ module.exports = {
         if (hit === 'info_btn') {
             s.showInfo = true;
             s.menuOpen = false;
+            s.infoScroll = 0;
             return;
         }
 
