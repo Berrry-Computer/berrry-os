@@ -20,25 +20,25 @@ Doc.prototype.rule = function () {
   this.c.fillRect(this.x, this.y, this.w, RULE); this.y += RULE + 12; return this;
 };
 Doc.prototype.section = function (t) {
-  this.y += 14; this.c.setColor('#000000'); this.c.setFont(19, FB);
-  this.c.fillText(t, this.x, this.y); this.y += 30; return this;
+  this.y += 16; this.c.setColor('#000000'); this.c.setFont(23, FB);
+  this.c.fillText(t, this.x, this.y); this.y += 36; return this;
 };
 Doc.prototype.code = function (t) {
   this.c.setColor('#000000');
-  this.c.fillRect(this.x, this.y, 3, 19);          // blockquote rule
-  this.c.setFont(15);                               // mono
-  this.c.fillText(t, this.x + 12, this.y + 2); this.y += 25; return this;
+  this.c.fillRect(this.x, this.y, 3, 22);          // blockquote rule
+  this.c.setFont(17);                               // mono
+  this.c.fillText(t, this.x + 12, this.y + 3); this.y += 30; return this;
 };
 Doc.prototype.prose = function (t) {
-  this.c.setColor('#000000'); this.c.setFont(16, FP);
+  this.c.setColor('#000000'); this.c.setFont(19, FP);
   var L = wrapText(this.c, t, this.w);
-  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 23; }
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 27; }
   return this;
 };
 Doc.prototype.note = function (t) {
-  this.c.setColor('#000000'); this.c.setFont(14, FP);
+  this.c.setColor('#000000'); this.c.setFont(17, FP);
   var L = wrapText(this.c, t, this.w);
-  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 20; }
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 24; }
   return this;
 };
 
@@ -56,7 +56,7 @@ function bookHeader(ctx, env, title) {
   if (pressed) ctx.setColor('#000000');
 
   var ty = PAD + 34;
-  ctx.setFont(30, FB);
+  ctx.setFont(32, FB);
   ctx.fillText(title, MARGIN, ty);
   var ry = ty + 34;
   ctx.setColor('#000000');
@@ -145,7 +145,7 @@ function pgTypography(ctx, env, s, y) {
     ctx.setColor('#000000');
     ctx.setFont(f.size);
     ctx.fillText('FONT.' + f.name, MARGIN, d.y);
-    ctx.setFont(13, FP);
+    ctx.setFont(15, FP);
     var cap = f.size + 'px';
     var cm = ctx.measureText(cap);
     ctx.fillText(cap, env.w - MARGIN - cm.width, d.y + Math.floor((rowH - 13) / 2));
@@ -166,7 +166,7 @@ function pgSpacing(ctx, env, s, y) {
     var it = items[i];
     ctx.setColor('#000000'); ctx.setFont(16);
     ctx.fillText(it.name + ' = ' + it.val, MARGIN, d.y);
-    ctx.setFont(14, FP);
+    ctx.setFont(16, FP);
     ctx.fillText(it.desc, MARGIN + 130, d.y + 1);
     ctx.fillRect(MARGIN + 300, d.y - 2, it.val * 4, 14);
     d.y += 30;
@@ -184,7 +184,7 @@ function pgSpacing(ctx, env, s, y) {
   }
   ctx.setColor('#000000');
   d.y += 36;
-  ctx.setFont(13, FP);
+  ctx.setFont(15, FP);
   ctx.fillText('#000000', MARGIN, d.y);
   var wm = ctx.measureText('#FFFFFF');
   ctx.fillText('#FFFFFF', MARGIN + 8 * swatchW - 2 - wm.width, d.y);
@@ -243,7 +243,7 @@ function pgShapes(ctx, env, s, y) {
     ctx.setLineWidth(widths[i]);
     var lx = MARGIN + i * 100;
     ctx.drawLine(lx, d.y, lx + 76, d.y + 30);
-    ctx.setFont(13, FP);
+    ctx.setFont(15, FP);
     ctx.fillText('w=' + widths[i], lx, d.y + 36);
   }
   ctx.setLineWidth(1);
@@ -279,7 +279,7 @@ function pgText(ctx, env, s, y) {
   var m = ctx.measureText(sample);
   ctx.fillText(sample, MARGIN, d.y);
   ctx.strokeRect(MARGIN, d.y, m.width, m.height);
-  ctx.setFont(13, FP);
+  ctx.setFont(15, FP);
   ctx.fillText('w=' + m.width + ' h=' + m.height, MARGIN + m.width + GAP, d.y + 4);
   d.y += m.height + 18;
 
@@ -387,7 +387,7 @@ function pgState(ctx, env, s, y) {
   drawButton(ctx, env, 'cache +1', MARGIN + 160, d.y, 150, 48, 'st_cache');
   drawButton(ctx, env, 'scratch +1', MARGIN + 320, d.y, 150, 48, 'st_scratch', { ghost: true });
   d.y += 58;
-  ctx.setFont(18, FB);
+  ctx.setFont(20, FB);
   ctx.setColor('#000000');
   ctx.fillText('state ' + stateCount + '    cache ' + cacheCount + '    scratch ' + scratchCount, MARGIN, d.y);
   d.y += 30;
@@ -414,7 +414,7 @@ function pgHttpFs(ctx, env, s, y) {
       else { s.httpResult = (resp && resp.error) || 'no response'; s.httpStatus = 'failed'; }
     });
   }
-  ctx.setFont(14, FP);
+  ctx.setFont(16, FP);
   ctx.fillText((s.httpStatus || 'idle') + '  ' + (s.httpResult || ''), MARGIN + 162, d.y + 16);
   d.y += 58;
 
@@ -424,7 +424,7 @@ function pgHttpFs(ctx, env, s, y) {
   drawButton(ctx, env, 'Read', MARGIN + 130, d.y, 120, 48, 'do_read');
   if (env.input.hit === 'do_write') s.fsWriteStatus = env.fs.write('manual_test.txt', 'Hello from the manual!') ? 'wrote ok' : 'failed';
   if (env.input.hit === 'do_read') { var data = env.fs.read('manual_test.txt'); s.fsReadResult = data !== null ? ('"' + data + '"') : '(not found)'; }
-  ctx.setFont(14, FP);
+  ctx.setFont(16, FP);
   ctx.fillText(s.fsWriteStatus || '', MARGIN + 262, d.y + 8);
   ctx.fillText(s.fsReadResult || '', MARGIN + 262, d.y + 28);
   d.y += 58;
@@ -445,7 +445,7 @@ function pgCompose(ctx, env, s, y) {
 
   d.code('env.render(spec, {x,y,w,h,params,embedded})');
   env.render('display.battery@small()', { x: MARGIN, y: d.y, w: 250, h: 50 });
-  ctx.setColor('#000000'); ctx.setFont(13, FP);
+  ctx.setColor('#000000'); ctx.setFont(15, FP);
   ctx.fillText('display.battery@small,', MARGIN + 262, d.y + 16);
   ctx.fillText('rendered inline', MARGIN + 262, d.y + 32);
   d.y += 62;
@@ -456,7 +456,7 @@ function pgCompose(ctx, env, s, y) {
   for (var i = 0; i < iconSpecs.length; i++) {
     var ix = MARGIN + i * (iconSize + 24);
     env.renderIcon(iconSpecs[i], { x: ix, y: d.y, w: iconSize, h: iconSize });
-    ctx.setColor('#000000'); ctx.setFont(13, FP);
+    ctx.setColor('#000000'); ctx.setFont(15, FP);
     ctx.fillText(iconSpecs[i].split('.')[1].split('@')[0], ix, d.y + iconSize + 4);
   }
   d.y += iconSize + 28;
@@ -488,9 +488,9 @@ function pgLists(ctx, env, s, y) {
   d.y += used + 14;
 
   d.rule();
-  d.code('scrollList(ctx,env,{items,y,h,rowH,renderItem,stateKey})');
+  d.code('scrollList(ctx, env, {items,y,h,rowH,...})');
   d.note('Vertical scroll via swipe / arrows.');
-  d.code('pageList(ctx,env,{items,y,h,rowH,cols,renderItem,...})');
+  d.code('pageList(ctx, env, {items,y,h,rowH,cols,...})');
   d.note('Paged grid + indicator — this manual is built on it.');
   d.sp(4);
   d.code('clampScroll(99,20,6) = ' + clampScroll(99, 20, 6));
@@ -508,7 +508,7 @@ function pgIcons(ctx, env, s, y) {
     var cx = MARGIN + (i % cols) * cellW;
     var cy = d.y + Math.floor(i / cols) * (icoS + 24);
     drawIcon(ctx, names[i], cx, cy, icoS, icoS);
-    ctx.setColor('#000000'); ctx.setFont(11, FP);
+    ctx.setColor('#000000'); ctx.setFont(13, FP);
     ctx.fillText(truncateText(ctx, names[i], cellW - 2), cx, cy + icoS + 3);
   }
   d.y += Math.ceil(names.length / cols) * (icoS + 24) + 8;
@@ -595,7 +595,7 @@ function pgTimers(ctx, env, s, y) {
   var d = new Doc(ctx, env, y);
 
   d.code('env.timer(ms) — recurring render');
-  ctx.setFont(18, FB); ctx.setColor('#000000');
+  ctx.setFont(20, FB); ctx.setColor('#000000');
   ctx.fillText('Ticks: ' + (s.timerTicks || 0), MARGIN, d.y);
   d.y += 28;
   ctx.setFont(FONT.body);
