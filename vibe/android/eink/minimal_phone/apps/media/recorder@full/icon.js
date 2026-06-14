@@ -1,18 +1,22 @@
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var cx = w / 2, cy = h / 2;
-  var s = Math.min(w, h) * 0.3;
+  var S = Math.min(w, h);
+  var t = Math.max(2, Math.floor(S / 22));
   ctx.setColor('#000000');
-  // Microphone body
-  ctx.strokeRect(cx - s * 0.35, cy - s, s * 0.7, s * 1.3);
-  ctx.strokeRect(cx - s * 0.35 + 1, cy - s + 1, s * 0.7 - 2, s * 1.3 - 2);
-  // Rounded top
-  ctx.drawCircle(cx, cy - s, s * 0.35);
-  // Stand
-  ctx.drawLine(cx, cy + s * 0.3, cx, cy + s * 0.8);
-  ctx.fillRect(cx - s * 0.3, cy + s * 0.75, s * 0.6, 3);
-  // Arc around mic
-  var arcR = s * 0.55;
-  ctx.drawLine(cx - arcR, cy - s * 0.2, cx - arcR, cy + s * 0.15);
-  ctx.drawLine(cx + arcR, cy - s * 0.2, cx + arcR, cy + s * 0.15);
+  // Mic capsule — solid rounded bar (bold)
+  var mw = S * 0.26, mh = S * 0.40;
+  var mx = cx - mw / 2, my = cy - S * 0.30;
+  if (ctx.fillRoundRect) ctx.fillRoundRect(mx, my, mw, mh, mw / 2);
+  else ctx.fillRect(mx, my, mw, mh);
+  // Cradle — thick U (bottom half of a ring)
+  var cr = S * 0.24, ccy = my + mh * 0.45;
+  ctx.setLineWidth(t);
+  ctx.clip(cx - cr - t, ccy, cr * 2 + t * 2, cr + t);
+  ctx.drawCircle(cx, ccy, cr);
+  ctx.unclip();
+  // Stand + base
+  ctx.setLineWidth(1);
+  ctx.fillRect(cx - Math.floor(t / 2), ccy + cr - t, t, S * 0.12);
+  ctx.fillRect(cx - S * 0.14, ccy + cr + S * 0.10, S * 0.28, t);
 };

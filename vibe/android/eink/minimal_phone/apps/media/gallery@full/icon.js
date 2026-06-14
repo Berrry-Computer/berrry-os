@@ -1,16 +1,21 @@
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
-  var s = Math.min(w, h) * 0.35;
   var cx = w / 2, cy = h / 2;
+  var S = Math.min(w, h);
+  var t = Math.max(2, Math.floor(S / 22));
   ctx.setColor('#000000');
-  // Frame
-  ctx.strokeRect(cx - s, cy - s * 0.8, s * 2, s * 1.6);
-  ctx.strokeRect(cx - s + 1, cy - s * 0.8 + 1, s * 2 - 2, s * 1.6 - 2);
-  // Mountain
-  ctx.drawLine(cx - s * 0.6, cy + s * 0.4, cx - s * 0.1, cy - s * 0.2);
-  ctx.drawLine(cx - s * 0.1, cy - s * 0.2, cx + s * 0.2, cy + s * 0.1);
-  ctx.drawLine(cx + s * 0.2, cy + s * 0.1, cx + s * 0.6, cy - s * 0.3);
-  ctx.drawLine(cx + s * 0.6, cy - s * 0.3, cx + s * 0.8, cy + s * 0.4);
+  // Photo frame — thick outline
+  var fw = S * 0.70, fh = S * 0.56;
+  var fx = cx - fw / 2, fy = cy - fh / 2;
+  ctx.setLineWidth(t);
+  ctx.strokeRect(fx, fy, fw, fh);
+  // Contents clipped inside the frame
+  ctx.clip(fx + t, fy + t, fw - t * 2, fh - t * 2);
   // Sun
-  ctx.fillCircle(cx - s * 0.4, cy - s * 0.35, s * 0.15);
+  ctx.fillCircle(fx + fw * 0.28, fy + fh * 0.32, S * 0.07);
+  // Mountains — solid triangles read bold (vs 1px polylines)
+  ctx.fillPolygon([fx + fw * 0.06, fy + fh, fx + fw * 0.44, fy + fh * 0.42, fx + fw * 0.78, fy + fh]);
+  ctx.fillPolygon([fx + fw * 0.50, fy + fh, fx + fw * 0.80, fy + fh * 0.58, fx + fw * 1.02, fy + fh]);
+  ctx.unclip();
+  ctx.setLineWidth(1);
 };
