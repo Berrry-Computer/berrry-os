@@ -1,3 +1,7 @@
+// Live, interactive API reference. Every page exercises the real ctx/env/stdlib
+// APIs so you can both read the signature and see/tap the result.
+var android = require('./_android.js');
+
 module.exports = {
   name: 'app.manual',
   params: {},
@@ -11,7 +15,9 @@ module.exports = {
       httpStatus: null,
       httpResult: null,
       fsWriteStatus: null,
-      fsReadResult: null
+      fsReadResult: null,
+      stateCount: 0,
+      clipResult: null
     });
   },
 
@@ -23,17 +29,19 @@ module.exports = {
     var H = env.h;
 
     var pages = [
-      'Typography', 'Spacing & Color', 'Components', 'Drawing',
-      'Text', 'Alpha & Clip', 'Input & System', 'HTTP & FS',
-      'Compose', 'Timers & Haptics'
+      'Typography', 'Spacing & Color', 'Components', 'Shapes',
+      'Text', 'Alpha & Clip', 'Input & Identity', 'State',
+      'HTTP & FS', 'Compose', 'Lists & Layout', 'Icons & Patterns',
+      'Clipboard & Keys', 'Android & Audio', 'Timers & Log'
     ];
     var renderers = [
-      pgTypography, pgSpacing, pgComponents, pgDrawing,
-      pgText, pgAlphaClip, pgInputSystem, pgHttpFs,
-      pgCompose, pgTimersHaptics
+      pgTypography, pgSpacing, pgComponents, pgShapes,
+      pgText, pgAlphaClip, pgInputSystem, pgState,
+      pgHttpFs, pgCompose, pgLists, pgIcons,
+      pgClipboard, pgAndroid, pgTimers
     ];
 
-    // Digit jump (Alt+W=1 .. Alt+C=9, Alt+0=10)
+    // Digit jump (Alt+W=1 .. Alt+C=9, Alt+0=10). Pages 11+ via swipe / arrows.
     var digit = env.input.text;
     if (digit >= '1' && digit <= '9' && parseInt(digit) <= pages.length) s.page = parseInt(digit) - 1;
     if (digit === '0' && pages.length >= 10) s.page = 9;
@@ -164,10 +172,11 @@ function pgComponents(ctx, env, s, ox, y, aw, ah) {
   drawTextField(ctx, env, '', ox, y, aw, 36, 'demo_field', { placeholder: 'Placeholder text...' });
   y += 46;
 
-  // drawHeader / handleBack
+  // drawHeader / handleBack / buttonWidth
   ctx.setFont(FONT.small);
-  ctx.fillText('drawHeader(ctx,env,title) — see top of page', ox, y); y += 22;
-  ctx.fillText('handleBack(env) — Escape + back_btn', ox, y); y += 28;
+  ctx.fillText('drawHeader(ctx,env,title) — see top of page', ox, y); y += 20;
+  ctx.fillText('handleBack(env) — Escape + back_btn', ox, y); y += 20;
+  ctx.fillText('buttonWidth(ctx,label) = ' + buttonWidth(ctx, 'Save') + ' for "Save"', ox, y); y += 26;
 
   // Formatters
   ctx.setFont(FONT.section);
@@ -179,66 +188,55 @@ function pgComponents(ctx, env, s, ox, y, aw, ah) {
   ctx.fillText('formatSec(3661) = "' + formatSec(3661) + '"', ox, y);
 }
 
-// === PAGE 4: DRAWING ===
-function pgDrawing(ctx, env, s, ox, y, aw, ah) {
+// === PAGE 4: SHAPES ===
+function pgShapes(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
 
-  // ctx.clear
-  ctx.fillText('ctx.clear(color)', ox, y); y += 20;
-  ctx.strokeRect(ox, y, aw, 24);
-  fillStipple(ctx, ox + 1, y + 1, aw - 2, 22);
-  ctx.setFont(FONT.label);
-  ctx.fillText('(clears entire widget)', ox + 4, y + 5);
-  ctx.setFont(FONT.small);
-  y += 32;
-
-  // ctx.setColor — design system uses B&W only
-  ctx.fillText('ctx.setColor(hex)  [B&W only on e-ink]', ox, y); y += 20;
-  ctx.fillRect(ox, y, 40, 20);
-  ctx.strokeRect(ox + 50, y, 40, 20);
-  fillStipple(ctx, ox + 100, y, 40, 20);
-  ctx.strokeRect(ox + 100, y, 40, 20);
-  fillHatch(ctx, ox + 150, y, 40, 20);
-  ctx.strokeRect(ox + 150, y, 40, 20);
-  y += 28;
-
-  // ctx.fillRect
-  ctx.fillText('ctx.fillRect(x,y,w,h)', ox, y); y += 20;
-  ctx.fillRect(ox, y, 80, 36);
-  ctx.fillRect(ox + 100, y, 50, 36);
-  ctx.fillRect(ox + 170, y, 120, 18);
+  // fillRect / strokeRect
+  ctx.fillText('ctx.fillRect / strokeRect(x,y,w,h)', ox, y); y += 20;
+  ctx.fillRect(ox, y, 110, 34);
+  ctx.strokeRect(ox + 130, y, 110, 34);
   y += 44;
 
-  // ctx.strokeRect
-  ctx.fillText('ctx.strokeRect(x,y,w,h)', ox, y); y += 20;
-  ctx.strokeRect(ox, y, 80, 36);
-  ctx.strokeRect(ox + 100, y, 50, 36);
-  ctx.strokeRect(ox + 170, y, 120, 18);
+  // fillRoundRect
+  ctx.fillText('ctx.fillRoundRect(x,y,w,h,r)', ox, y); y += 20;
+  ctx.fillRoundRect(ox, y, 110, 34, 6);
+  ctx.fillRoundRect(ox + 130, y, 110, 34, 16);
   y += 44;
 
-  // ctx.drawLine
-  ctx.fillText('ctx.drawLine(x1,y1,x2,y2)', ox, y); y += 20;
-  ctx.drawLine(ox, y, ox + 100, y + 36);
-  ctx.drawLine(ox + 50, y, ox + 150, y + 36);
-  ctx.drawLine(ox + 100, y, ox + 200, y + 36);
-  ctx.drawLine(ox + 200, y, ox + 250, y + 36);
-  y += 44;
+  // setLineWidth + drawLine
+  ctx.fillText('ctx.setLineWidth(w) + drawLine(x1,y1,x2,y2)', ox, y); y += 20;
+  var widths = [1, 3, 6];
+  for (var i = 0; i < widths.length; i++) {
+    ctx.setLineWidth(widths[i]);
+    var lx = ox + i * 90;
+    ctx.drawLine(lx, y, lx + 70, y + 30);
+    ctx.setFont(FONT.label);
+    ctx.fillText('w=' + widths[i], lx, y + 34);
+    ctx.setFont(FONT.small);
+  }
+  ctx.setLineWidth(1);
+  y += 56;
 
-  // ctx.fillCircle
-  ctx.fillText('ctx.fillCircle(cx,cy,r)', ox, y); y += 20;
+  // fillCircle / drawCircle
+  ctx.fillText('ctx.fillCircle / drawCircle(cx,cy,r)', ox, y); y += 20;
   ctx.fillCircle(ox + 20, y + 18, 18);
-  ctx.fillCircle(ox + 65, y + 18, 14);
-  ctx.fillCircle(ox + 105, y + 18, 10);
-  ctx.fillCircle(ox + 135, y + 18, 6);
-  y += 44;
+  ctx.fillCircle(ox + 60, y + 18, 12);
+  ctx.drawCircle(ox + 130, y + 18, 18);
+  ctx.drawCircle(ox + 170, y + 18, 12);
+  y += 50;
 
-  // ctx.drawCircle
-  ctx.fillText('ctx.drawCircle(cx,cy,r)', ox, y); y += 20;
-  ctx.drawCircle(ox + 20, y + 18, 18);
-  ctx.drawCircle(ox + 65, y + 18, 14);
-  ctx.drawCircle(ox + 105, y + 18, 10);
-  ctx.drawCircle(ox + 135, y + 18, 6);
+  // fillPolygon
+  ctx.fillText('ctx.fillPolygon([x1,y1,x2,y2,...])', ox, y); y += 20;
+  // triangle
+  ctx.fillPolygon([ox, y + 36, ox + 50, y, ox + 100, y + 36]);
+  // right arrow
+  var ax = ox + 140;
+  ctx.fillPolygon([ax, y + 8, ax + 40, y + 8, ax + 40, y, ax + 70, y + 18,
+                   ax + 40, y + 36, ax + 40, y + 28, ax, y + 28]);
+  ctx.setFont(FONT.label);
+  ctx.fillText('triangle + arrow (flat coord pairs)', ox, y + 44);
 }
 
 // === PAGE 5: TEXT ===
@@ -332,7 +330,7 @@ function pgAlphaClip(ctx, env, s, ox, y, aw, ah) {
   ctx.fillText('Circle r=100 clipped to 200x140', clipX, clipY + clipH + GAP);
 }
 
-// === PAGE 7: INPUT & SYSTEM ===
+// === PAGE 7: INPUT & IDENTITY ===
 function pgInputSystem(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
   var inp = env.input;
@@ -346,13 +344,11 @@ function pgInputSystem(ctx, env, s, ox, y, aw, ah) {
   ctx.fillText('hit: ' + (inp.hit || '(none)'), ox, y);
   ctx.fillText('pressed: ' + (inp.pressed || '(none)'), ox + 240, y); y += 24;
 
-  // Touch
+  // Touch + swipe
   var t = inp.touch || {};
   ctx.setFont(FONT.small);
   ctx.fillText('touch: x=' + Math.floor(t.x || 0) + ' y=' + Math.floor(t.y || 0) + ' type=' + (t.type || 'null') + ' active=' + (t.active || false), ox, y);
   y += 20;
-
-  // Swipe
   var sw = inp.swipe || {};
   ctx.fillText('swipe: dir=' + (sw.dir || 'null') + ' active=' + (sw.active || false), ox, y);
   y += 26;
@@ -366,45 +362,79 @@ function pgInputSystem(ctx, env, s, ox, y, aw, ah) {
   y += 48;
   if (inp.hit === 'btn_a' || inp.hit === 'btn_b' || inp.hit === 'btn_c') s.lastHit = inp.hit;
   ctx.setFont(FONT.small);
-  ctx.fillText('Last tapped: ' + (s.lastHit || '(none)'), ox, y); y += 28;
+  ctx.fillText('Last tapped: ' + (s.lastHit || '(none)'), ox, y); y += 26;
 
   // Separator
   ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
 
-  // System
+  // System time + battery (compact)
   ctx.setFont(FONT.small);
-  ctx.fillText('env.system.time', ox, y); y += 20;
-  ctx.setFont(FONT.body);
   var tm = env.system.time;
-  ctx.fillText(pad2(tm.getHours()) + ':' + pad2(tm.getMinutes()) + ':' + pad2(tm.getSeconds()), ox, y);
-  ctx.setFont(FONT.small);
-  ctx.fillText(tm.getFullYear() + '-' + pad2(tm.getMonth() + 1) + '-' + pad2(tm.getDate()), ox + 140, y);
-  y += 26;
+  ctx.fillText('env.system.time = ' + pad2(tm.getHours()) + ':' + pad2(tm.getMinutes()) + ':' + pad2(tm.getSeconds()), ox, y);
+  ctx.fillText('env.system.battery = ' + env.system.battery + '%', ox + 280, y);
+  y += 24;
 
-  // Battery
-  ctx.fillText('env.system.battery', ox, y); y += 20;
-  ctx.setFont(FONT.body);
-  var bat = env.system.battery;
-  ctx.fillText(bat + '%', ox, y);
-  var barX = ox + 60;
-  ctx.strokeRect(barX, y, 200, 18);
-  ctx.fillRect(barX, y, Math.floor(200 * bat / 100), 18);
-  y += 28;
-
-  // Dimensions
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.w=' + env.w + '  env.h=' + env.h + '  env.x=' + env.x + '  env.y=' + env.y, ox, y);
+  // Identity + geometry
+  ctx.fillText('env.spec = ' + env.spec, ox, y); y += 20;
+  ctx.fillText('env.instanceId = ' + (env.instanceId || '(singleton)'), ox, y); y += 20;
+  ctx.fillText('env.embedded = ' + (env.embedded || false) + '   isEmbedded(env) = ' + isEmbedded(env), ox, y); y += 20;
+  ctx.fillText('env.x=' + env.x + ' y=' + env.y + ' w=' + env.w + ' h=' + env.h, ox, y); y += 20;
+  var scr = env.screen || {};
+  ctx.fillText('env.screen = ' + scr.w + 'x' + scr.h + ' @' + scr.dpi + 'dpi   env.scale = ' + env.scale, ox, y);
 
   env.timer(100);
 }
 
-// === PAGE 8: HTTP & FS ===
+// === PAGE 8: STATE ===
+function pgState(ctx, env, s, ox, y, aw, ah) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  ctx.fillText('Four tiers — pick by lifetime + scope:', ox, y); y += 22;
+
+  var rows = [
+    'env.state    persisted to disk (survives restart)',
+    'env.cache    process-life, survives hot reload',
+    'env.scratch  transient, dies on widget reload',
+    'local var    one render call'
+  ];
+  for (var i = 0; i < rows.length; i++) { ctx.fillText(rows[i], ox, y); y += 20; }
+  y += 8;
+
+  // Handle taps first, then read fresh values for display
+  if (env.input.hit === 'st_state') s.stateCount = (s.stateCount || 0) + 1;
+  if (env.input.hit === 'st_cache') env.cache('demoCount', (env.cache('demoCount') || 0) + 1);
+  if (env.input.hit === 'st_scratch') env.scratch('demoCount', (env.scratch('demoCount') || 0) + 1);
+
+  var stateCount = s.stateCount || 0;
+  var cacheCount = env.cache('demoCount') || 0;
+  var scratchCount = env.scratch('demoCount') || 0;
+
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, 'state +1', ox, y, 150, 42, 'st_state');
+  drawButton(ctx, env, 'cache +1', ox + 160, y, 150, 42, 'st_cache');
+  drawButton(ctx, env, 'scratch +1', ox + 320, y, 150, 42, 'st_scratch', { ghost: true });
+  y += 52;
+
+  ctx.setFont(FONT.small);
+  ctx.fillText('state=' + stateCount + '   cache=' + cacheCount + '   scratch=' + scratchCount, ox, y); y += 26;
+
+  ctx.fillText('Save this file -> scratch resets to 0;', ox, y); y += 18;
+  ctx.fillText('cache + state survive. Restart app -> only state survives.', ox, y); y += 26;
+
+  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
+  ctx.fillText('env.cache(key,[val])        per-widget, JSON values', ox, y); y += 18;
+  ctx.fillText('env.cacheShared(key,[val])  cross-widget namespace', ox, y); y += 18;
+  ctx.fillText('env.scratch(key,[val])      transient per-widget', ox, y); y += 18;
+  ctx.fillText('initState(env, defaults)    set keys only if null', ox, y);
+}
+
+// === PAGE 9: HTTP & FS ===
 function pgHttpFs(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
 
   // env.http
   ctx.setFont(FONT.small);
-  ctx.fillText('env.http(url, opts, callback)', ox, y); y += 20;
+  ctx.fillText('env.http(url, opts, cb) -> {status, body, json, error}', ox, y); y += 20;
   ctx.setFont(FONT.body);
   drawButton(ctx, env, 'Fetch IP', ox, y, 140, 40, 'do_http');
   if (env.input.hit === 'do_http') {
@@ -422,48 +452,53 @@ function pgHttpFs(ctx, env, s, ox, y, aw, ah) {
       }
     });
   }
-  y += 48;
   ctx.setFont(FONT.small);
-  ctx.fillText(s.httpStatus || '(not fetched)', ox, y); y += 18;
-  ctx.fillText(s.httpResult || '', ox, y); y += 32;
+  ctx.fillText((s.httpStatus || '(not fetched)') + '  ' + (s.httpResult || ''), ox + 150, y + 12);
+  y += 50;
 
-  // env.fs.write
-  ctx.fillText('env.fs.write(path, data)', ox, y); y += 20;
+  // env.fs.write / read
+  ctx.fillText('env.fs.write(path,data) / read(path)', ox, y); y += 20;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Write File', ox, y, 140, 40, 'do_write');
+  drawButton(ctx, env, 'Write', ox, y, 110, 40, 'do_write');
+  drawButton(ctx, env, 'Read', ox + 120, y, 110, 40, 'do_read');
   if (env.input.hit === 'do_write') {
     var ok = env.fs.write('manual_test.txt', 'Hello from the manual!');
-    s.fsWriteStatus = ok ? 'Written OK' : 'Write failed';
+    s.fsWriteStatus = ok ? 'wrote data/manual_test.txt' : 'write failed';
   }
-  y += 48;
-  ctx.setFont(FONT.small);
-  ctx.fillText('Path: data/manual_test.txt', ox, y); y += 18;
-  ctx.fillText(s.fsWriteStatus || '', ox, y); y += 32;
-
-  // env.fs.read
-  ctx.fillText('env.fs.read(path)', ox, y); y += 20;
-  ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Read File', ox, y, 140, 40, 'do_read');
   if (env.input.hit === 'do_read') {
     var data = env.fs.read('manual_test.txt');
-    s.fsReadResult = data !== null ? ('"' + data + '"') : '(null — file not found)';
+    s.fsReadResult = data !== null ? ('"' + data + '"') : '(null — not found)';
   }
-  y += 48;
   ctx.setFont(FONT.small);
-  ctx.fillText(s.fsReadResult || '(not read yet)', ox, y); y += 32;
+  ctx.fillText(s.fsWriteStatus || '', ox + 240, y + 4);
+  ctx.fillText(s.fsReadResult || '', ox + 240, y + 24);
+  y += 52;
 
-  // env.fileExists
-  ctx.fillText('env.fileExists(absolutePath)', ox, y); y += 20;
-  ctx.fillText('Returns bool for absolute paths', ox, y);
+  // Live stat/readDir
+  var st = env.fs.stat('manual_test.txt');
+  var dir = env.fs.readDir(VIBE_DATA) || [];
+  ctx.fillText('stat(manual_test.txt) = ' + (st ? (st.size + 'b, isDir=' + st.isDir) : 'null'), ox, y); y += 18;
+  ctx.fillText('readDir(VIBE_DATA) -> ' + dir.length + ' entries', ox, y); y += 26;
+
+  // Full FS surface
+  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
+  var fns = [
+    'readDirStat(p)  [{name,size,mtime,isDir}] (one pass)',
+    'readHead(p,n) / readTail(p,n)  first/last n bytes',
+    'readAbs(p) / fileExists(p)  absolute paths',
+    'writeBytes(p, uint8Array)  binary write',
+    'unlink(p)  delete a file'
+  ];
+  for (var i = 0; i < fns.length; i++) { ctx.fillText('env.fs.' + fns[i], ox, y); y += 18; }
 }
 
-// === PAGE 9: COMPOSE ===
+// === PAGE 10: COMPOSE ===
 function pgCompose(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
 
   // env.render
   ctx.setFont(FONT.small);
-  ctx.fillText('env.render(spec, {x,y,w,h,params})', ox, y); y += 20;
+  ctx.fillText('env.render(spec, {x,y,w,h,params,embedded})', ox, y); y += 20;
   ctx.fillText('Renders a child widget inline:', ox, y); y += 24;
 
   env.render('display.clock@small', { x: ox, y: y, w: 280, h: 60 });
@@ -475,7 +510,7 @@ function pgCompose(ctx, env, s, ox, y, aw, ah) {
   env.render('display.clock@small', { x: ox, y: y, w: 200, h: 50 });
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  ctx.fillText('(another instance)', ox + 210, y + 16);
+  ctx.fillText('(same singleton instance)', ox + 210, y + 16);
   y += 62;
 
   // env.renderIcon
@@ -494,34 +529,176 @@ function pgCompose(ctx, env, s, ox, y, aw, ah) {
   }
   y += iconSize + 28;
 
-  // env.navigate / env.back
+  // nav + lifecycle
   ctx.setFont(FONT.small);
-  ctx.fillText('env.navigate(spec) — push widget to nav stack', ox, y); y += 20;
-  ctx.fillText('env.back() — pop nav stack (max depth 8)', ox, y); y += 28;
+  ctx.fillText('env.navigate(spec) — push (max depth 8)', ox, y); y += 18;
+  ctx.fillText('env.back() — pop nav stack', ox, y); y += 18;
+  ctx.fillText('env.close(spec, params) — destroy instance + del state', ox, y); y += 18;
+  ctx.fillText('Pass embedded:true so the child drops chrome.', ox, y); y += 24;
 
   // env.params
-  ctx.fillText('env.params — from parent render call:', ox, y); y += 20;
-  var paramKeys = Object.keys(env.params);
-  if (paramKeys.length === 0) {
-    ctx.fillText('  (no params — launched directly)', ox, y);
-  } else {
-    for (var i = 0; i < paramKeys.length; i++) {
-      ctx.fillText('  ' + paramKeys[i] + ': ' + env.params[paramKeys[i]], ox, y);
-      y += 18;
-    }
-  }
+  ctx.fillText('env.params (' + Object.keys(env.params).length + ' from parent render call)', ox, y);
 }
 
-// === PAGE 10: TIMERS & HAPTICS ===
-function pgTimersHaptics(ctx, env, s, ox, y, aw, ah) {
+// === PAGE 11: LISTS & LAYOUT ===
+function pgLists(ctx, env, s, ox, y, aw, ah) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+
+  // wrapText (live)
+  ctx.fillText('wrapText(ctx, text, maxW) -> [lines]', ox, y); y += 20;
+  ctx.setFont(FONT.body);
+  var para = 'wrapText breaks a paragraph into lines that fit a given pixel width, splitting long words too.';
+  var lines = wrapText(ctx, para, aw - 8);
+  ctx.strokeRect(ox, y, aw, lines.length * 24 + 8);
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], ox + 4, y + 6 + i * 24);
+  y += lines.length * 24 + 18;
+
+  // flowRow (live)
+  ctx.setFont(FONT.small);
+  ctx.fillText('flowRow(ctx, env, {items,x,y,w}) — wrapping pills', ox, y); y += 22;
+  ctx.setFont(FONT.body);
+  var used = flowRow(ctx, env, {
+    items: ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'],
+    x: ox, y: y, w: aw, rowH: 36
+  });
+  y += used + 14;
+
+  // Signatures for stateful list helpers (not live — they own swipe/arrows)
+  ctx.setFont(FONT.small);
+  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
+  ctx.fillText('scrollList(ctx,env,{items,y,h,rowH,renderItem,stateKey})', ox, y); y += 18;
+  ctx.fillText('  vertical scroll via swipe / arrows', ox, y); y += 18;
+  ctx.fillText('pageList(ctx,env,{items,y,h,rowH,cols,renderItem,...})', ox, y); y += 18;
+  ctx.fillText('  paged grid + indicator (this manual uses it)', ox, y); y += 18;
+  ctx.fillText('clampScroll(y,count,visible) = ' + clampScroll(99, 20, 6) + ' (y=99,n=20,vis=6)', ox, y);
+}
+
+// === PAGE 12: ICONS & PATTERNS ===
+function pgIcons(ctx, env, s, ox, y, aw, ah) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+
+  // drawIcon gallery
+  ctx.fillText('drawIcon(ctx, name, x, y, w, h)', ox, y); y += 22;
+  var names = ['back', 'chevron_right', 'close', 'plus', 'minus', 'up',
+               'down', 'play', 'stop', 'pause', 'prev', 'next', 'search', 'menu'];
+  var cols = 6, cellW = Math.floor(aw / cols), icoS = 40;
+  for (var i = 0; i < names.length; i++) {
+    var cx = ox + (i % cols) * cellW;
+    var cy = y + Math.floor(i / cols) * (icoS + 22);
+    drawIcon(ctx, names[i], cx, cy, icoS, icoS);
+    ctx.setFont(FONT.label);
+    ctx.fillText(truncateText(ctx, names[i], cellW - 4), cx, cy + icoS + 2);
+  }
+  y += Math.ceil(names.length / cols) * (icoS + 22) + 6;
+
+  // fill patterns
+  ctx.setFont(FONT.small);
+  ctx.fillText('fillStipple / fillHatch(ctx, x, y, w, h)', ox, y); y += 22;
+  fillStipple(ctx, ox, y, 110, 44); ctx.strokeRect(ox, y, 110, 44);
+  fillHatch(ctx, ox + 130, y, 110, 44); ctx.strokeRect(ox + 130, y, 110, 44);
+  y += 58;
+
+  // images
+  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
+  ctx.fillText('env.image(absPath, x, y, w, h) -> bool  (draws PNG/JPEG)', ox, y); y += 18;
+  ctx.fillText('env.imageInfo(absPath) -> {width, height} | null', ox, y); y += 18;
+  ctx.fillText('ctx.blitLuma(u8, sw, sh, dx, dy, dw, dh, {dither})', ox, y); y += 18;
+  ctx.fillText('  dither: "atkinson" | "bayer" — 8-bit gray buffer', ox, y);
+}
+
+// === PAGE 13: CLIPBOARD & KEYS ===
+function pgClipboard(ctx, env, s, ox, y, aw, ah) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+
+  ctx.fillText('env.clipboard.set(text) / get() -> string|null', ox, y); y += 22;
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, 'Copy sample', ox, y, 160, 42, 'cb_set');
+  drawButton(ctx, env, 'Paste', ox + 170, y, 120, 42, 'cb_get');
+  if (env.input.hit === 'cb_set') {
+    env.clipboard.set('Copied from the manual @ ' + pad2(env.system.time.getHours()) + ':' + pad2(env.system.time.getMinutes()));
+    s.clipResult = '(copied)';
+  }
+  if (env.input.hit === 'cb_get') {
+    var c = env.clipboard.get();
+    s.clipResult = c !== null ? ('"' + c + '"') : '(empty)';
+  }
+  y += 52;
+  ctx.setFont(FONT.small);
+  ctx.fillText('clipboard: ' + (s.clipResult || '(none)'), ox, y); y += 30;
+
+  // soft keyboard
+  ctx.fillText('env.showKeyboard() / hideKeyboard()', ox, y); y += 22;
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, 'Show KB', ox, y, 150, 42, 'kb_show');
+  drawButton(ctx, env, 'Hide KB', ox + 160, y, 150, 42, 'kb_hide', { ghost: true });
+  if (env.input.hit === 'kb_show') env.showKeyboard();
+  if (env.input.hit === 'kb_hide') env.hideKeyboard();
+  y += 52;
+  ctx.setFont(FONT.small);
+  ctx.fillText('(toggles the on-screen IME; physical QWERTY always works)', ox, y);
+}
+
+// === PAGE 14: ANDROID & AUDIO ===
+function pgAndroid(ctx, env, s, ox, y, aw, ah) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  ctx.fillText("var android = require('./_android.js');", ox, y); y += 26;
+
+  // vibrate
+  ctx.fillText('android.vibrate(env, ms)', ox, y); y += 20;
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, '50ms', ox, y, 80, 40, 'vib50');
+  drawButton(ctx, env, '100ms', ox + 90, y, 90, 40, 'vib100');
+  drawButton(ctx, env, '200ms', ox + 190, y, 90, 40, 'vib200');
+  if (android) {
+    if (env.input.hit === 'vib50') android.vibrate(env, 50);
+    if (env.input.hit === 'vib100') android.vibrate(env, 100);
+    if (env.input.hit === 'vib200') android.vibrate(env, 200);
+  }
+  y += 50;
+
+  // vibratePattern
+  ctx.setFont(FONT.small);
+  ctx.fillText('android.vibratePattern(env, [wait,vibe,...])', ox, y); y += 20;
+  ctx.setFont(FONT.body);
+  drawButton(ctx, env, 'SOS', ox, y, 110, 40, 'vib_sos');
+  drawButton(ctx, env, 'Heartbeat', ox + 120, y, 150, 40, 'vib_heart');
+  if (android) {
+    if (env.input.hit === 'vib_sos') android.vibratePattern(env, [0,100,100,100,100,100,200,300,100,300,100,300,200,100,100,100,100,100]);
+    if (env.input.hit === 'vib_heart') android.vibratePattern(env, [0,80,120,80,400]);
+  }
+  y += 52;
+
+  // remaining android.* surface
+  ctx.setFont(FONT.small);
+  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
+  var lines = [
+    'radioPlay(env, state, url, cb) / radioStop(env, state)',
+    'radioIsPlaying(env, state, cb) / radioSetVolume(env, state, v)',
+    'openUrl(env, url)   clipboardSet/Get(env[, text])',
+    'scheduleAlarm / cancelAlarm   deviceTimezone(env, cb)',
+    'has/request CameraPermission, AudioPermission,',
+    '  ContactsPermission, CalendarPermission(env[, cb])'
+  ];
+  for (var i = 0; i < lines.length; i++) { ctx.fillText('android.' + lines[i], ox, y); y += 18; }
+  y += 6;
+  ctx.fillText('env.jni.{findClass,newObject,call,callStatic,getField,...}', ox, y); y += 16;
+  ctx.fillText('  low-level JNI under all of the above', ox, y);
+}
+
+// === PAGE 15: TIMERS & LOG ===
+function pgTimers(ctx, env, s, ox, y, aw, ah) {
   ctx.setColor('#000000');
 
-  // env.timer
+  // env.timer (live)
   ctx.setFont(FONT.small);
   ctx.fillText('env.timer(ms) — recurring render interval', ox, y); y += 20;
   ctx.setFont(FONT.body);
   ctx.fillText('Ticks: ' + (s.timerTicks || 0), ox, y); y += 28;
-  drawButton(ctx, env, s.timerRunning ? 'Stop Timer' : 'Start Timer', ox, y, 160, 40, 'toggle_timer');
+  drawButton(ctx, env, s.timerRunning ? 'Stop Timer' : 'Start Timer', ox, y, 160, 42, 'toggle_timer');
   if (env.input.hit === 'toggle_timer') {
     s.timerRunning = !s.timerRunning;
     if (!s.timerRunning) env.cancelTimers();
@@ -530,50 +707,20 @@ function pgTimersHaptics(ctx, env, s, ox, y, aw, ah) {
     s.timerTicks = (s.timerTicks || 0) + 1;
     env.timer(500);
   }
-  y += 52;
+  y += 54;
 
-  // env.timeout
   ctx.setFont(FONT.small);
-  ctx.fillText('env.timeout(ms) — one-shot delayed render', ox, y); y += 28;
+  ctx.fillText('env.timeout(ms) — one-shot delayed render', ox, y); y += 20;
+  ctx.fillText('env.cancelTimers() — stop timer + timeout', ox, y); y += 30;
 
-  // env.cancelTimers
-  ctx.fillText('env.cancelTimers() — stop all timers', ox, y); y += 28;
-
-  // env.vibrate single
-  ctx.fillText('env.vibrate(ms) — single pulse', ox, y); y += 20;
+  // env.log (live)
+  ctx.fillText('env.log(msg) — writes to logcat (tag Vibe/JSC)', ox, y); y += 20;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, '50ms', ox, y, 80, 40, 'vib50');
-  drawButton(ctx, env, '100ms', ox + 90, y, 80, 40, 'vib100');
-  drawButton(ctx, env, '200ms', ox + 180, y, 80, 40, 'vib200');
-  if (env.input.hit === 'vib50') env.vibrate(50);
-  if (env.input.hit === 'vib100') env.vibrate(100);
-  if (env.input.hit === 'vib200') env.vibrate(200);
-  y += 52;
-
-  // env.vibrate pattern
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.vibrate([wait,vibe,...]) — pattern', ox, y); y += 20;
-  ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'SOS', ox, y, 100, 40, 'vib_sos');
-  drawButton(ctx, env, 'Heartbeat', ox + 110, y, 130, 40, 'vib_heart');
-  if (env.input.hit === 'vib_sos') {
-    env.vibrate([0,100,100,100,100,100,200,300,100,300,100,300,200,100,100,100,100,100]);
-  }
-  if (env.input.hit === 'vib_heart') {
-    env.vibrate([0,80,120,80,400]);
-  }
-  y += 52;
-
-  // env.radio
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.radio.play(url) / .stop() / .isPlaying()', ox, y); y += 20;
-  ctx.fillText('(available for audio streaming)', ox, y); y += 28;
-
-  // env.log
-  ctx.fillText('env.log(msg) — writes to logcat', ox, y); y += 20;
-  ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Log Message', ox, y, 160, 40, 'do_log');
+  drawButton(ctx, env, 'Log Message', ox, y, 180, 42, 'do_log');
   if (env.input.hit === 'do_log') {
     env.log('Manual app log test at ' + new Date().toISOString());
   }
+  y += 54;
+  ctx.setFont(FONT.small);
+  ctx.fillText('Tail it: ./scripts/logs.sh   (or adb logcat | grep Vibe)', ox, y);
 }
