@@ -1,6 +1,68 @@
-// Live, interactive API reference. Every page exercises the real ctx/env/stdlib
-// APIs so you can both read the signature and see/tap the result.
+// Live, interactive API reference, set like a small book: proportional prose
+// for description, monospace for code/API signatures, a steady vertical rhythm.
+// Every page exercises the real ctx/env/stdlib APIs so you can read the
+// signature and see/tap the result.
 var android = require('./_android.js');
+
+// ── Book type system ────────────────────────────────────────────────────────
+var MARGIN = 28;            // text block left/right margin
+var FP = 'DroidSans';       // prose (proportional)
+var FB = 'DroidSans-Bold';  // headings (proportional bold)
+// code/API tokens use the default font (Droid Sans Mono) via setFont(size)
+
+// Page-local layout cursor. Keeps every page on the same baseline grid.
+function Doc(ctx, env, y) {
+  this.c = ctx; this.x = MARGIN; this.y = y; this.w = env.w - MARGIN * 2;
+}
+Doc.prototype.sp = function (n) { this.y += n; return this; };
+Doc.prototype.rule = function () {
+  this.y += 6; this.c.setColor('#000000');
+  this.c.fillRect(this.x, this.y, this.w, RULE); this.y += RULE + 12; return this;
+};
+Doc.prototype.section = function (t) {
+  this.y += 14; this.c.setColor('#000000'); this.c.setFont(19, FB);
+  this.c.fillText(t, this.x, this.y); this.y += 30; return this;
+};
+Doc.prototype.code = function (t) {
+  this.c.setColor('#000000');
+  this.c.fillRect(this.x, this.y, 3, 19);          // blockquote rule
+  this.c.setFont(15);                               // mono
+  this.c.fillText(t, this.x + 12, this.y + 2); this.y += 25; return this;
+};
+Doc.prototype.prose = function (t) {
+  this.c.setColor('#000000'); this.c.setFont(16, FP);
+  var L = wrapText(this.c, t, this.w);
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 23; }
+  return this;
+};
+Doc.prototype.note = function (t) {
+  this.c.setColor('#000000'); this.c.setFont(14, FP);
+  var L = wrapText(this.c, t, this.w);
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 20; }
+  return this;
+};
+
+// Chapter-opener header: Back + proportional title + rule. handleBack() (called
+// in render) owns the actual tap/Escape; this only draws.
+function bookHeader(ctx, env, title) {
+  var W = env.w;
+  setAppTask(env, 'Manual');
+  ctx.setColor('#000000');
+  var pressed = pressing(env, 0, 0, Math.max(120, PAD * 2 + FONT.back * 4), Math.max(48, PAD + FONT.back + GAP));
+  if (pressed) { ctx.fillRect(PAD - 6, PAD - 6, 92, 34); ctx.setColor('#FFFFFF'); }
+  ctx.setFont(FONT.back);
+  drawIcon(ctx, 'back', PAD, PAD + 1, 16, 16);
+  ctx.fillText('Back', PAD + 20, PAD);
+  if (pressed) ctx.setColor('#000000');
+
+  var ty = PAD + 34;
+  ctx.setFont(30, FB);
+  ctx.fillText(title, MARGIN, ty);
+  var ry = ty + 34;
+  ctx.setColor('#000000');
+  ctx.fillRect(MARGIN, ry, W - MARGIN * 2, RULE);
+  return ry + RULE + 14;
+}
 
 module.exports = {
   name: 'app.manual',
@@ -25,7 +87,6 @@ module.exports = {
     if (handleBack(env)) return;
 
     var s = env.state;
-    var W = env.w;
     var H = env.h;
 
     var pages = [
@@ -54,10 +115,9 @@ module.exports = {
     pageList(ctx, env, {
       items: pages.length, y: 0, h: contentH, rowH: contentH,
       stateKey: 'page', wrap: true,
-      renderItem: function(i, ix, iy, iw) {
-        var py = drawHeader(ctx, env, pages[i]);
-        py += GAP;
-        renderers[i](ctx, env, s, PAD, py, W - PAD * 2, contentH - py);
+      renderItem: function (i, ix, iy, iw) {
+        var py = bookHeader(ctx, env, pages[i]);
+        renderers[i](ctx, env, s, py);
       }
     });
   },
@@ -67,660 +127,491 @@ module.exports = {
   }
 };
 
-// === PAGE 1: TYPOGRAPHY ===
-function pgTypography(ctx, env, s, ox, y, aw, ah) {
-  var fonts = [
-    { name: 'FONT.jumbo', size: FONT.jumbo, desc: '64px' },
-    { name: 'FONT.hero', size: FONT.hero, desc: '42px' },
-    { name: 'FONT.heading', size: FONT.heading, desc: '28px' },
-    { name: 'FONT.title', size: FONT.title, desc: '22px' },
-    { name: 'FONT.section', size: FONT.section, desc: '20px' },
-    { name: 'FONT.body', size: FONT.body, desc: '18px' },
-    { name: 'FONT.small', size: FONT.small, desc: '16px' },
-    { name: 'FONT.label', size: FONT.label, desc: '15px' },
-    { name: 'FONT.back', size: FONT.back, desc: '18px (back btn)' }
-  ];
+// === 1. TYPOGRAPHY — type specimen ===
+function pgTypography(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+  d.prose('The scale, FONT.*, applied to the default monospace face.').sp(6);
 
+  var fonts = [
+    { name: 'jumbo', size: FONT.jumbo }, { name: 'hero', size: FONT.hero },
+    { name: 'heading', size: FONT.heading }, { name: 'title', size: FONT.title },
+    { name: 'section', size: FONT.section }, { name: 'body', size: FONT.body },
+    { name: 'small', size: FONT.small }, { name: 'label', size: FONT.label },
+    { name: 'back', size: FONT.back }
+  ];
   for (var i = 0; i < fonts.length; i++) {
     var f = fonts[i];
-    if (y > 740) break;
-    ctx.setFont(f.size);
+    var rowH = Math.max(f.size, 22);
     ctx.setColor('#000000');
-    ctx.fillText(f.name, ox, y);
-    ctx.setFont(FONT.small);
-    var dm = ctx.measureText(f.desc);
-    ctx.fillText(f.desc, env.w - dm.width - PAD, y);
-    y += Math.max(f.size, 20) + GAP;
+    ctx.setFont(f.size);
+    ctx.fillText('FONT.' + f.name, MARGIN, d.y);
+    ctx.setFont(13, FP);
+    var cap = f.size + 'px';
+    var cm = ctx.measureText(cap);
+    ctx.fillText(cap, env.w - MARGIN - cm.width, d.y + Math.floor((rowH - 13) / 2));
+    d.y += rowH + GAP;
   }
 }
 
-// === PAGE 2: SPACING & COLOR ===
-function pgSpacing(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
-
+// === 2. SPACING & COLOR ===
+function pgSpacing(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+  d.section('Metrics');
   var items = [
-    { name: 'PAD', val: PAD, desc: 'Page padding' },
-    { name: 'GAP', val: GAP, desc: 'Element spacing' },
-    { name: 'RULE', val: RULE, desc: 'Divider thickness' }
+    { name: 'PAD', val: PAD, desc: 'page padding' },
+    { name: 'GAP', val: GAP, desc: 'element spacing' },
+    { name: 'RULE', val: RULE, desc: 'divider thickness' }
   ];
-
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
-    ctx.setFont(FONT.body);
-    ctx.fillText(it.name + ' = ' + it.val + 'px', ox, y);
-    ctx.setFont(FONT.small);
-    ctx.fillText(it.desc, ox + 200, y);
-    y += 28;
-    ctx.fillRect(ox, y, it.val * 4, 8);
-    y += 20;
+    ctx.setColor('#000000'); ctx.setFont(16);
+    ctx.fillText(it.name + ' = ' + it.val, MARGIN, d.y);
+    ctx.setFont(14, FP);
+    ctx.fillText(it.desc, MARGIN + 130, d.y + 1);
+    ctx.fillRect(MARGIN + 300, d.y - 2, it.val * 4, 14);
+    d.y += 30;
   }
 
-  y += GAP;
-  ctx.setFont(FONT.section);
-  ctx.fillText('Colors', ox, y);
-  y += 28;
-  ctx.setFont(FONT.body);
-  ctx.fillText('ctx.setColor(hex)', ox, y); y += 24;
-  ctx.setFont(FONT.small);
-  ctx.fillText('#000000 = black   #FFFFFF = white', ox, y); y += 22;
-  ctx.fillText('Grayscale strip:', ox, y); y += 22;
-
-  var swatchW = Math.floor(aw / 8);
+  d.section('Color — ctx.setColor(hex)');
+  d.prose('Black on white only for meaning. Greys dither badly on e-ink; use them for decoration, never text.');
+  d.sp(4);
+  var swatchW = Math.floor(d.w / 8);
   for (var g = 0; g < 8; g++) {
     var hex = Math.floor(g * 255 / 7);
     var h = hex < 16 ? '0' + hex.toString(16) : hex.toString(16);
     ctx.setColor('#' + h + h + h);
-    ctx.fillRect(ox + g * swatchW, y, swatchW - 2, 24);
+    ctx.fillRect(MARGIN + g * swatchW, d.y, swatchW - 2, 30);
   }
   ctx.setColor('#000000');
-  y += 36;
-
-  // Labels under swatches
-  ctx.setFont(FONT.label);
-  ctx.fillText('#000', ox, y);
-  ctx.fillText('#FFF', ox + 7 * swatchW, y);
+  d.y += 36;
+  ctx.setFont(13, FP);
+  ctx.fillText('#000000', MARGIN, d.y);
+  var wm = ctx.measureText('#FFFFFF');
+  ctx.fillText('#FFFFFF', MARGIN + 8 * swatchW - 2 - wm.width, d.y);
 }
 
-// === PAGE 3: COMPONENTS ===
-function pgComponents(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 3. COMPONENTS ===
+function pgComponents(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // drawButton
-  ctx.setFont(FONT.small);
-  ctx.fillText('drawButton(ctx,env,label,x,y,w,h,id,opts)', ox, y); y += 22;
+  d.code('drawButton(ctx,env,label,x,y,w,h,id,opts)');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Default', ox, y, 120, 36, 'demo_btn1');
-  drawButton(ctx, env, 'Filled', ox + 130, y, 120, 36, 'demo_btn2', { filled: true });
-  drawButton(ctx, env, 'Ghost', ox + 260, y, 120, 36, 'demo_btn3', { ghost: true });
-  y += 46;
+  drawButton(ctx, env, 'Default', MARGIN, d.y, 120, 48, 'demo_btn1');
+  drawButton(ctx, env, 'Filled', MARGIN + 132, d.y, 120, 48, 'demo_btn2', { filled: true });
+  drawButton(ctx, env, 'Ghost', MARGIN + 264, d.y, 120, 48, 'demo_btn3', { ghost: true });
+  d.y += 60;
 
-  // drawIconButton
-  ctx.setFont(FONT.small);
-  ctx.fillText('drawIconButton(ctx,env,icon,x,y,w,h,id,opts)', ox, y); y += 22;
+  d.code('drawIconButton(ctx,env,icon,x,y,w,h,id,opts)');
+  var bx = MARGIN;
+  var icons = [['play', null], ['stop', null], ['search', null], ['plus', { filled: true }], ['close', { ghost: true }]];
+  for (var i = 0; i < icons.length; i++) { drawIconButton(ctx, env, icons[i][0], bx, d.y, 48, 48, 'ib_' + i, icons[i][1]); bx += 56; }
+  d.y += 60;
+
+  d.code('drawTextField(ctx,env,text,x,y,w,h,id,opts)');
   ctx.setFont(FONT.body);
-  drawIconButton(ctx, env, 'play', ox, y, 44, 44, 'ib_play');
-  drawIconButton(ctx, env, 'stop', ox + 54, y, 44, 44, 'ib_stop');
-  drawIconButton(ctx, env, 'search', ox + 108, y, 44, 44, 'ib_search');
-  drawIconButton(ctx, env, 'plus', ox + 162, y, 44, 44, 'ib_plus', { filled: true });
-  drawIconButton(ctx, env, 'close', ox + 216, y, 44, 44, 'ib_close', { ghost: true });
-  y += 54;
+  drawTextField(ctx, env, '', MARGIN, d.y, d.w, 48, 'demo_field', { placeholder: 'Placeholder text...' });
+  d.y += 58;
 
-  // drawTextField
-  ctx.setFont(FONT.small);
-  ctx.fillText('drawTextField(ctx,env,text,x,y,w,h,id,opts)', ox, y); y += 22;
-  ctx.setFont(FONT.body);
-  drawTextField(ctx, env, '', ox, y, aw, 36, 'demo_field', { placeholder: 'Placeholder text...' });
-  y += 46;
-
-  // drawHeader / handleBack / buttonWidth
-  ctx.setFont(FONT.small);
-  ctx.fillText('drawHeader(ctx,env,title) — see top of page', ox, y); y += 20;
-  ctx.fillText('handleBack(env) — Escape + back_btn', ox, y); y += 20;
-  ctx.fillText('buttonWidth(ctx,label) = ' + buttonWidth(ctx, 'Save') + ' for "Save"', ox, y); y += 26;
-
-  // Formatters
-  ctx.setFont(FONT.section);
-  ctx.fillText('Formatters', ox, y); y += 24;
-  ctx.setFont(FONT.body);
-  ctx.fillText('pad2(7) = "' + pad2(7) + '"', ox, y); y += 24;
-  ctx.fillText('formatMs(125000) = "' + formatMs(125000) + '"', ox, y); y += 24;
-  ctx.fillText('formatHMS(3725000) = "' + formatHMS(3725000) + '"', ox, y); y += 24;
-  ctx.fillText('formatSec(3661) = "' + formatSec(3661) + '"', ox, y);
+  d.section('Formatters');
+  d.code('pad2(7) = "' + pad2(7) + '"');
+  d.code('formatMs(125000) = "' + formatMs(125000) + '"');
+  d.code('formatHMS(3725000) = "' + formatHMS(3725000) + '"');
+  d.code('formatSec(3661) = "' + formatSec(3661) + '"');
+  d.code('buttonWidth(ctx,"Save") = ' + buttonWidth(ctx, 'Save'));
+  d.sp(8);
+  d.note('drawHeader / handleBack draw the navbar shown above.');
 }
 
-// === PAGE 4: SHAPES ===
-function pgShapes(ctx, env, s, ox, y, aw, ah) {
+// === 4. SHAPES ===
+function pgShapes(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+
+  d.code('ctx.fillRect / strokeRect(x,y,w,h)');
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
+  ctx.fillRect(MARGIN, d.y, 120, 34);
+  ctx.strokeRect(MARGIN + 140, d.y, 120, 34);
+  d.y += 46;
 
-  // fillRect / strokeRect
-  ctx.fillText('ctx.fillRect / strokeRect(x,y,w,h)', ox, y); y += 20;
-  ctx.fillRect(ox, y, 110, 34);
-  ctx.strokeRect(ox + 130, y, 110, 34);
-  y += 44;
+  d.code('ctx.fillRoundRect(x,y,w,h,r)');
+  ctx.fillRoundRect(MARGIN, d.y, 120, 34, 6);
+  ctx.fillRoundRect(MARGIN + 140, d.y, 120, 34, 16);
+  d.y += 46;
 
-  // fillRoundRect
-  ctx.fillText('ctx.fillRoundRect(x,y,w,h,r)', ox, y); y += 20;
-  ctx.fillRoundRect(ox, y, 110, 34, 6);
-  ctx.fillRoundRect(ox + 130, y, 110, 34, 16);
-  y += 44;
-
-  // setLineWidth + drawLine
-  ctx.fillText('ctx.setLineWidth(w) + drawLine(x1,y1,x2,y2)', ox, y); y += 20;
+  d.code('ctx.setLineWidth(w) + drawLine(x1,y1,x2,y2)');
   var widths = [1, 3, 6];
   for (var i = 0; i < widths.length; i++) {
     ctx.setLineWidth(widths[i]);
-    var lx = ox + i * 90;
-    ctx.drawLine(lx, y, lx + 70, y + 30);
-    ctx.setFont(FONT.label);
-    ctx.fillText('w=' + widths[i], lx, y + 34);
-    ctx.setFont(FONT.small);
+    var lx = MARGIN + i * 100;
+    ctx.drawLine(lx, d.y, lx + 76, d.y + 30);
+    ctx.setFont(13, FP);
+    ctx.fillText('w=' + widths[i], lx, d.y + 36);
   }
   ctx.setLineWidth(1);
-  y += 56;
+  d.y += 60;
 
-  // fillCircle / drawCircle
-  ctx.fillText('ctx.fillCircle / drawCircle(cx,cy,r)', ox, y); y += 20;
-  ctx.fillCircle(ox + 20, y + 18, 18);
-  ctx.fillCircle(ox + 60, y + 18, 12);
-  ctx.drawCircle(ox + 130, y + 18, 18);
-  ctx.drawCircle(ox + 170, y + 18, 12);
-  y += 50;
+  d.code('ctx.fillCircle / drawCircle(cx,cy,r)');
+  ctx.fillCircle(MARGIN + 20, d.y + 18, 18);
+  ctx.fillCircle(MARGIN + 62, d.y + 18, 12);
+  ctx.drawCircle(MARGIN + 140, d.y + 18, 18);
+  ctx.drawCircle(MARGIN + 182, d.y + 18, 12);
+  d.y += 52;
 
-  // fillPolygon
-  ctx.fillText('ctx.fillPolygon([x1,y1,x2,y2,...])', ox, y); y += 20;
-  // triangle
-  ctx.fillPolygon([ox, y + 36, ox + 50, y, ox + 100, y + 36]);
-  // right arrow
-  var ax = ox + 140;
-  ctx.fillPolygon([ax, y + 8, ax + 40, y + 8, ax + 40, y, ax + 70, y + 18,
-                   ax + 40, y + 36, ax + 40, y + 28, ax, y + 28]);
-  ctx.setFont(FONT.label);
-  ctx.fillText('triangle + arrow (flat coord pairs)', ox, y + 44);
+  d.code('ctx.fillPolygon([x1,y1,x2,y2,...])');
+  ctx.fillPolygon([MARGIN, d.y + 36, MARGIN + 50, d.y, MARGIN + 100, d.y + 36]);
+  var ax = MARGIN + 150;
+  ctx.fillPolygon([ax, d.y + 8, ax + 40, d.y + 8, ax + 40, d.y, ax + 70, d.y + 18,
+                   ax + 40, d.y + 36, ax + 40, d.y + 28, ax, d.y + 28]);
+  d.y += 44;
+  d.note('Flat array of coordinate pairs — diagonals, arrows, any silhouette.');
 }
 
-// === PAGE 5: TEXT ===
-function pgText(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 5. TEXT ===
+function pgText(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // ctx.setFont
-  ctx.setFont(FONT.small);
-  ctx.fillText('ctx.setFont(size, [fontName])', ox, y); y += 20;
-  ctx.fillText('Set font size in points. "mono" for monospace.', ox, y); y += 28;
+  d.code('ctx.setFont(size, [name])  ctx.fillText(text, x, y)');
+  d.note('Default face is monospace; pass "mono" or a /system/fonts name.');
+  d.sp(4);
 
-  // ctx.fillText
-  ctx.fillText('ctx.fillText(text, x, y)', ox, y); y += 20;
-  ctx.setFont(FONT.body);
-  ctx.fillText('Hello from fillText!', ox, y); y += 28;
-
-  // ctx.measureText
-  ctx.setFont(FONT.small);
-  ctx.fillText('ctx.measureText(text) -> {width, height}', ox, y); y += 20;
+  d.code('ctx.measureText(text) -> {width, height}');
   ctx.setFont(FONT.body);
   var sample = 'Measured text';
   var m = ctx.measureText(sample);
-  ctx.fillText(sample, ox, y);
-  ctx.strokeRect(ox, y, m.width, m.height);
-  ctx.setFont(FONT.small);
-  ctx.fillText('w=' + m.width + ' h=' + m.height, ox + m.width + GAP, y + 4);
-  y += m.height + 20;
+  ctx.fillText(sample, MARGIN, d.y);
+  ctx.strokeRect(MARGIN, d.y, m.width, m.height);
+  ctx.setFont(13, FP);
+  ctx.fillText('w=' + m.width + ' h=' + m.height, MARGIN + m.width + GAP, d.y + 4);
+  d.y += m.height + 18;
 
-  // centerText
-  ctx.fillText('centerText(ctx, text, y, w)', ox, y); y += 20;
+  d.code('centerText(ctx, text, y, w)');
   ctx.setFont(FONT.body);
-  ctx.strokeRect(ox, y, aw, 24);
-  centerText(ctx, 'Centered!', y + 2, aw + ox * 2);
-  y += 34;
+  ctx.strokeRect(MARGIN, d.y, d.w, 28);
+  centerText(ctx, 'Centered', d.y + 4, env.w);
+  d.y += 40;
 
-  // rightText
-  ctx.setFont(FONT.small);
-  ctx.fillText('rightText(ctx, text, y, w)', ox, y); y += 20;
+  d.code('rightText(ctx, text, y, w)');
   ctx.setFont(FONT.body);
-  ctx.strokeRect(ox, y, aw, 24);
-  rightText(ctx, 'Right-aligned!', y + 2, ox + aw);
-  y += 34;
+  ctx.strokeRect(MARGIN, d.y, d.w, 28);
+  rightText(ctx, 'Right-aligned', d.y + 4, MARGIN + d.w);
+  d.y += 40;
 
-  // truncateText
-  ctx.setFont(FONT.small);
-  ctx.fillText('truncateText(ctx, text, maxW)', ox, y); y += 20;
+  d.code('truncateText(ctx, text, maxW)');
   ctx.setFont(FONT.body);
-  var longText = 'This is a very long piece of text that should be truncated with ellipsis';
-  var truncated = truncateText(ctx, longText, 280);
-  ctx.fillText(truncated, ox, y);
+  var longText = 'This long sentence is clipped with an ellipsis to fit its column';
+  ctx.fillText(truncateText(ctx, longText, d.w), MARGIN, d.y);
+  d.y += 30;
+
+  d.code('wrapText(ctx, text, maxW) -> [lines]  (see Lists)');
 }
 
-// === PAGE 6: ALPHA & CLIP ===
-function pgAlphaClip(ctx, env, s, ox, y, aw, ah) {
+// === 6. ALPHA & CLIP ===
+function pgAlphaClip(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+
+  d.section('ctx.setAlpha — avoid on e-ink');
+  d.prose('Dithering eats partial opacity. Use stipple or hatch fills for distinct tones instead:');
+  d.sp(4);
+  fillStipple(ctx, MARGIN, d.y, 90, 54); ctx.strokeRect(MARGIN, d.y, 90, 54);
+  fillHatch(ctx, MARGIN + 110, d.y, 90, 54); ctx.strokeRect(MARGIN + 110, d.y, 90, 54);
+  ctx.setColor('#000000'); ctx.fillRect(MARGIN + 220, d.y, 90, 54);
+  d.y += 74;
+
+  d.section('ctx.clip(x,y,w,h) / ctx.unclip()');
+  var clipX = MARGIN, clipY = d.y, clipW = 220, clipH = 130;
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-
-  // ctx.setAlpha — exists but discouraged on e-ink (dithering eats it)
-  ctx.fillText('ctx.setAlpha — avoid on e-ink', ox, y); y += 22;
-  ctx.fillText('Use stipple/hatch for distinct fills instead:', ox, y); y += 22;
-  fillStipple(ctx, ox, y, 80, 50);
-  ctx.strokeRect(ox, y, 80, 50);
-  fillHatch(ctx, ox + 100, y, 80, 50);
-  ctx.strokeRect(ox + 100, y, 80, 50);
-  ctx.fillRect(ox + 200, y, 80, 50);
-  y += 70;
-
-  // ctx.clip / ctx.unclip
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('ctx.clip(x,y,w,h) / ctx.unclip()', ox, y); y += 22;
-
-  var clipX = ox + 20;
-  var clipY = y;
-  var clipW = 200;
-  var clipH = 140;
   ctx.strokeRect(clipX - 1, clipY - 1, clipW + 2, clipH + 2);
-  ctx.setFont(FONT.small);
-  ctx.fillText('clip rect', clipX + clipW + GAP, clipY + 4);
-
   ctx.clip(clipX, clipY, clipW, clipH);
-  ctx.setColor('#000000');
-  ctx.fillCircle(clipX + 100, clipY + 70, 100);
+  ctx.fillCircle(clipX + 110, clipY + 65, 95);
   ctx.setColor('#FFFFFF');
   ctx.setFont(FONT.body);
-  ctx.fillText('Clipped!', clipX + 40, clipY + 62);
+  ctx.fillText('Clipped', clipX + 56, clipY + 56);
   ctx.unclip();
-
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('Circle r=100 clipped to 200x140', clipX, clipY + clipH + GAP);
+  d.y += clipH + 10;
+  d.note('Circle r=95 clipped to a ' + clipW + '×' + clipH + ' rect.');
 }
 
-// === PAGE 7: INPUT & IDENTITY ===
-function pgInputSystem(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 7. INPUT & IDENTITY ===
+function pgInputSystem(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
   var inp = env.input;
 
-  // Live input display
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.input — live state', ox, y); y += 22;
-  ctx.setFont(FONT.body);
-  ctx.fillText('key: ' + (inp.key || '(none)'), ox, y);
-  ctx.fillText('text: ' + (inp.text || '(none)'), ox + 240, y); y += 24;
-  ctx.fillText('hit: ' + (inp.hit || '(none)'), ox, y);
-  ctx.fillText('pressed: ' + (inp.pressed || '(none)'), ox + 240, y); y += 24;
+  d.section('env.input — live');
+  d.code('key=' + (inp.key || '-') + '   text=' + (inp.text || '-'));
+  d.code('hit=' + (inp.hit || '-') + '   pressed=' + (inp.pressed || '-'));
+  var t = inp.touch || {}, sw = inp.swipe || {};
+  d.code('touch ' + Math.floor(t.x || 0) + ',' + Math.floor(t.y || 0) + ' ' + (t.type || 'null') + '   swipe ' + (sw.dir || 'null'));
+  d.sp(6);
 
-  // Touch + swipe
-  var t = inp.touch || {};
-  ctx.setFont(FONT.small);
-  ctx.fillText('touch: x=' + Math.floor(t.x || 0) + ' y=' + Math.floor(t.y || 0) + ' type=' + (t.type || 'null') + ' active=' + (t.active || false), ox, y);
-  y += 20;
-  var sw = inp.swipe || {};
-  ctx.fillText('swipe: dir=' + (sw.dir || 'null') + ' active=' + (sw.active || false), ox, y);
-  y += 26;
-
-  // Hit zone buttons
-  ctx.fillText('env.hitZone — tap buttons:', ox, y); y += 22;
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'A', ox, y, 100, 40, 'btn_a');
-  drawButton(ctx, env, 'B', ox + 110, y, 100, 40, 'btn_b');
-  drawButton(ctx, env, 'C', ox + 220, y, 100, 40, 'btn_c');
-  y += 48;
+  drawButton(ctx, env, 'A', MARGIN, d.y, 96, 48, 'btn_a');
+  drawButton(ctx, env, 'B', MARGIN + 106, d.y, 96, 48, 'btn_b');
+  drawButton(ctx, env, 'C', MARGIN + 212, d.y, 96, 48, 'btn_c');
   if (inp.hit === 'btn_a' || inp.hit === 'btn_b' || inp.hit === 'btn_c') s.lastHit = inp.hit;
-  ctx.setFont(FONT.small);
-  ctx.fillText('Last tapped: ' + (s.lastHit || '(none)'), ox, y); y += 26;
+  d.y += 58;
+  d.note('env.hitZone(x,y,w,h,id) — last tapped: ' + (s.lastHit || 'none'));
+  d.rule();
 
-  // Separator
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-
-  // System time + battery (compact)
-  ctx.setFont(FONT.small);
-  var tm = env.system.time;
-  ctx.fillText('env.system.time = ' + pad2(tm.getHours()) + ':' + pad2(tm.getMinutes()) + ':' + pad2(tm.getSeconds()), ox, y);
-  ctx.fillText('env.system.battery = ' + env.system.battery + '%', ox + 280, y);
-  y += 24;
-
-  // Identity + geometry
-  ctx.fillText('env.spec = ' + env.spec, ox, y); y += 20;
-  ctx.fillText('env.instanceId = ' + (env.instanceId || '(singleton)'), ox, y); y += 20;
-  ctx.fillText('env.embedded = ' + (env.embedded || false) + '   isEmbedded(env) = ' + isEmbedded(env), ox, y); y += 20;
-  ctx.fillText('env.x=' + env.x + ' y=' + env.y + ' w=' + env.w + ' h=' + env.h, ox, y); y += 20;
+  d.section('Identity & geometry');
+  d.code('env.spec = ' + env.spec);
+  d.code('env.instanceId = ' + (env.instanceId || '(singleton)'));
+  d.code('env.embedded = ' + (env.embedded || false) + '   isEmbedded = ' + isEmbedded(env));
+  d.code('env.x,y,w,h = ' + env.x + ',' + env.y + ',' + env.w + ',' + env.h);
   var scr = env.screen || {};
-  ctx.fillText('env.screen = ' + scr.w + 'x' + scr.h + ' @' + scr.dpi + 'dpi   env.scale = ' + env.scale, ox, y);
+  d.code('env.screen = ' + scr.w + '×' + scr.h + ' @' + scr.dpi + '   env.scale = ' + env.scale);
+  d.code('env.system.time ' + pad2(env.system.time.getHours()) + ':' + pad2(env.system.time.getMinutes()) + '   battery ' + env.system.battery + '%');
 
   env.timer(100);
 }
 
-// === PAGE 8: STATE ===
-function pgState(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('Four tiers — pick by lifetime + scope:', ox, y); y += 22;
+// === 8. STATE ===
+function pgState(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+  d.prose('Four tiers — pick by lifetime and scope.');
+  d.sp(2);
+  d.code('env.state     disk — survives restart');
+  d.code('env.cache     process — survives hot reload');
+  d.code('env.scratch   transient — dies on reload');
+  d.code('local var     one render call');
+  d.sp(8);
 
-  var rows = [
-    'env.state    persisted to disk (survives restart)',
-    'env.cache    process-life, survives hot reload',
-    'env.scratch  transient, dies on widget reload',
-    'local var    one render call'
-  ];
-  for (var i = 0; i < rows.length; i++) { ctx.fillText(rows[i], ox, y); y += 20; }
-  y += 8;
-
-  // Handle taps first, then read fresh values for display
   if (env.input.hit === 'st_state') s.stateCount = (s.stateCount || 0) + 1;
   if (env.input.hit === 'st_cache') env.cache('demoCount', (env.cache('demoCount') || 0) + 1);
   if (env.input.hit === 'st_scratch') env.scratch('demoCount', (env.scratch('demoCount') || 0) + 1);
-
   var stateCount = s.stateCount || 0;
   var cacheCount = env.cache('demoCount') || 0;
   var scratchCount = env.scratch('demoCount') || 0;
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'state +1', ox, y, 150, 42, 'st_state');
-  drawButton(ctx, env, 'cache +1', ox + 160, y, 150, 42, 'st_cache');
-  drawButton(ctx, env, 'scratch +1', ox + 320, y, 150, 42, 'st_scratch', { ghost: true });
-  y += 52;
-
-  ctx.setFont(FONT.small);
-  ctx.fillText('state=' + stateCount + '   cache=' + cacheCount + '   scratch=' + scratchCount, ox, y); y += 26;
-
-  ctx.fillText('Save this file -> scratch resets to 0;', ox, y); y += 18;
-  ctx.fillText('cache + state survive. Restart app -> only state survives.', ox, y); y += 26;
-
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-  ctx.fillText('env.cache(key,[val])        per-widget, JSON values', ox, y); y += 18;
-  ctx.fillText('env.cacheShared(key,[val])  cross-widget namespace', ox, y); y += 18;
-  ctx.fillText('env.scratch(key,[val])      transient per-widget', ox, y); y += 18;
-  ctx.fillText('initState(env, defaults)    set keys only if null', ox, y);
+  drawButton(ctx, env, 'state +1', MARGIN, d.y, 150, 48, 'st_state');
+  drawButton(ctx, env, 'cache +1', MARGIN + 160, d.y, 150, 48, 'st_cache');
+  drawButton(ctx, env, 'scratch +1', MARGIN + 320, d.y, 150, 48, 'st_scratch', { ghost: true });
+  d.y += 58;
+  ctx.setFont(18, FB);
+  ctx.setColor('#000000');
+  ctx.fillText('state ' + stateCount + '    cache ' + cacheCount + '    scratch ' + scratchCount, MARGIN, d.y);
+  d.y += 30;
+  d.note('Save this file → scratch resets; cache + state survive. Restart the app → only state survives.');
+  d.rule();
+  d.code('env.cache(key,[val])        per-widget, JSON');
+  d.code('env.cacheShared(key,[val])  cross-widget');
+  d.code('env.scratch(key,[val])      transient');
+  d.code('initState(env, defaults)    set if null');
 }
 
-// === PAGE 9: HTTP & FS ===
-function pgHttpFs(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 9. HTTP & FS ===
+function pgHttpFs(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // env.http
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.http(url, opts, cb) -> {status, body, json, error}', ox, y); y += 20;
+  d.code('env.http(url, opts, cb) -> {status,body,json,error}');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Fetch IP', ox, y, 140, 40, 'do_http');
+  drawButton(ctx, env, 'Fetch IP', MARGIN, d.y, 150, 48, 'do_http');
   if (env.input.hit === 'do_http') {
     s.httpStatus = 'Loading...';
-    env.http('https://api.ipify.org?format=json', {}, function(resp) {
-      if (resp && resp.json) {
-        s.httpResult = 'IP: ' + resp.json.ip;
-        s.httpStatus = 'Status: ' + resp.status;
-      } else if (resp && resp.body) {
-        s.httpResult = resp.body.substring(0, 80);
-        s.httpStatus = 'Status: ' + resp.status;
-      } else {
-        s.httpResult = 'Error: ' + ((resp && resp.error) || 'no response');
-        s.httpStatus = 'Failed';
-      }
+    env.http('https://api.ipify.org?format=json', {}, function (resp) {
+      if (resp && resp.json) { s.httpResult = 'IP ' + resp.json.ip; s.httpStatus = '' + resp.status; }
+      else if (resp && resp.body) { s.httpResult = resp.body.substring(0, 60); s.httpStatus = '' + resp.status; }
+      else { s.httpResult = (resp && resp.error) || 'no response'; s.httpStatus = 'failed'; }
     });
   }
-  ctx.setFont(FONT.small);
-  ctx.fillText((s.httpStatus || '(not fetched)') + '  ' + (s.httpResult || ''), ox + 150, y + 12);
-  y += 50;
+  ctx.setFont(14, FP);
+  ctx.fillText((s.httpStatus || 'idle') + '  ' + (s.httpResult || ''), MARGIN + 162, d.y + 16);
+  d.y += 58;
 
-  // env.fs.write / read
-  ctx.fillText('env.fs.write(path,data) / read(path)', ox, y); y += 20;
+  d.code('env.fs.write(path,data)  env.fs.read(path)');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Write', ox, y, 110, 40, 'do_write');
-  drawButton(ctx, env, 'Read', ox + 120, y, 110, 40, 'do_read');
-  if (env.input.hit === 'do_write') {
-    var ok = env.fs.write('manual_test.txt', 'Hello from the manual!');
-    s.fsWriteStatus = ok ? 'wrote data/manual_test.txt' : 'write failed';
-  }
-  if (env.input.hit === 'do_read') {
-    var data = env.fs.read('manual_test.txt');
-    s.fsReadResult = data !== null ? ('"' + data + '"') : '(null — not found)';
-  }
-  ctx.setFont(FONT.small);
-  ctx.fillText(s.fsWriteStatus || '', ox + 240, y + 4);
-  ctx.fillText(s.fsReadResult || '', ox + 240, y + 24);
-  y += 52;
+  drawButton(ctx, env, 'Write', MARGIN, d.y, 120, 48, 'do_write');
+  drawButton(ctx, env, 'Read', MARGIN + 130, d.y, 120, 48, 'do_read');
+  if (env.input.hit === 'do_write') s.fsWriteStatus = env.fs.write('manual_test.txt', 'Hello from the manual!') ? 'wrote ok' : 'failed';
+  if (env.input.hit === 'do_read') { var data = env.fs.read('manual_test.txt'); s.fsReadResult = data !== null ? ('"' + data + '"') : '(not found)'; }
+  ctx.setFont(14, FP);
+  ctx.fillText(s.fsWriteStatus || '', MARGIN + 262, d.y + 8);
+  ctx.fillText(s.fsReadResult || '', MARGIN + 262, d.y + 28);
+  d.y += 58;
 
-  // Live stat/readDir
   var st = env.fs.stat('manual_test.txt');
   var dir = env.fs.readDir(VIBE_DATA) || [];
-  ctx.fillText('stat(manual_test.txt) = ' + (st ? (st.size + 'b, isDir=' + st.isDir) : 'null'), ox, y); y += 18;
-  ctx.fillText('readDir(VIBE_DATA) -> ' + dir.length + ' entries', ox, y); y += 26;
-
-  // Full FS surface
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-  var fns = [
-    'readDirStat(p)  [{name,size,mtime,isDir}] (one pass)',
-    'readHead(p,n) / readTail(p,n)  first/last n bytes',
-    'readAbs(p) / fileExists(p)  absolute paths',
-    'writeBytes(p, uint8Array)  binary write',
-    'unlink(p)  delete a file'
-  ];
-  for (var i = 0; i < fns.length; i++) { ctx.fillText('env.fs.' + fns[i], ox, y); y += 18; }
+  d.note('stat -> ' + (st ? st.size + 'b' : 'null') + '   readDir(VIBE_DATA) -> ' + dir.length + ' entries');
+  d.rule();
+  d.code('readDirStat(p)  [{name,size,mtime,isDir}]');
+  d.code('readHead(p,n) / readTail(p,n)  byte slices');
+  d.code('readAbs(p) / fileExists(p)  absolute');
+  d.code('writeBytes(p, u8)  /  unlink(p)');
 }
 
-// === PAGE 10: COMPOSE ===
-function pgCompose(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 10. COMPOSE ===
+function pgCompose(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // env.render
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.render(spec, {x,y,w,h,params,embedded})', ox, y); y += 20;
-  ctx.fillText('Renders a child widget inline:', ox, y); y += 24;
+  d.code('env.render(spec, {x,y,w,h,params,embedded})');
+  env.render('display.battery@small()', { x: MARGIN, y: d.y, w: 250, h: 50 });
+  ctx.setColor('#000000'); ctx.setFont(13, FP);
+  ctx.fillText('display.battery@small,', MARGIN + 262, d.y + 16);
+  ctx.fillText('rendered inline', MARGIN + 262, d.y + 32);
+  d.y += 62;
 
-  env.render('display.clock@small', { x: ox, y: y, w: 280, h: 60 });
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('display.clock@small', ox + 290, y + 20);
-  y += 72;
-
-  env.render('display.clock@small', { x: ox, y: y, w: 200, h: 50 });
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('(same singleton instance)', ox + 210, y + 16);
-  y += 62;
-
-  // env.renderIcon
-  ctx.fillText('env.renderIcon(spec, {x,y,w,h})', ox, y); y += 20;
-  ctx.fillText('Renders cached app icon:', ox, y); y += 24;
-
-  var iconSize = 48;
+  d.code('env.renderIcon(spec, {x,y,w,h})');
+  var iconSize = 50;
   var iconSpecs = ['app.techdemo@full()', 'app.weather@full()', 'app.notes@full()'];
   for (var i = 0; i < iconSpecs.length; i++) {
-    var ix = ox + i * (iconSize + GAP * 2);
-    env.renderIcon(iconSpecs[i], { x: ix, y: y, w: iconSize, h: iconSize });
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    var short = iconSpecs[i].split('.')[1].split('@')[0];
-    ctx.fillText(short, ix, y + iconSize + 4);
+    var ix = MARGIN + i * (iconSize + 24);
+    env.renderIcon(iconSpecs[i], { x: ix, y: d.y, w: iconSize, h: iconSize });
+    ctx.setColor('#000000'); ctx.setFont(13, FP);
+    ctx.fillText(iconSpecs[i].split('.')[1].split('@')[0], ix, d.y + iconSize + 4);
   }
-  y += iconSize + 28;
+  d.y += iconSize + 28;
 
-  // nav + lifecycle
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.navigate(spec) — push (max depth 8)', ox, y); y += 18;
-  ctx.fillText('env.back() — pop nav stack', ox, y); y += 18;
-  ctx.fillText('env.close(spec, params) — destroy instance + del state', ox, y); y += 18;
-  ctx.fillText('Pass embedded:true so the child drops chrome.', ox, y); y += 24;
-
-  // env.params
-  ctx.fillText('env.params (' + Object.keys(env.params).length + ' from parent render call)', ox, y);
+  d.section('Navigation');
+  d.code('env.navigate(spec)   push (depth 8)');
+  d.code('env.back()           pop');
+  d.code('env.close(spec, params)   destroy + del state');
+  d.sp(6);
+  d.note('Pass embedded:true so the child drops its chrome. env.params holds ' + Object.keys(env.params).length + ' keys from the parent render call.');
 }
 
-// === PAGE 11: LISTS & LAYOUT ===
-function pgLists(ctx, env, s, ox, y, aw, ah) {
+// === 11. LISTS & LAYOUT ===
+function pgLists(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+
+  d.code('wrapText(ctx, text, maxW) -> [lines]');
+  ctx.setFont(FONT.body);
+  var para = 'wrapText breaks a paragraph into lines that fit a pixel width, splitting over-long words.';
+  var lines = wrapText(ctx, para, d.w - 8);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
+  ctx.strokeRect(MARGIN, d.y, d.w, lines.length * 24 + 10);
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], MARGIN + 5, d.y + 7 + i * 24);
+  d.y += lines.length * 24 + 22;
 
-  // wrapText (live)
-  ctx.fillText('wrapText(ctx, text, maxW) -> [lines]', ox, y); y += 20;
+  d.code('flowRow(ctx, env, {items,x,y,w}) — wrapping pills');
   ctx.setFont(FONT.body);
-  var para = 'wrapText breaks a paragraph into lines that fit a given pixel width, splitting long words too.';
-  var lines = wrapText(ctx, para, aw - 8);
-  ctx.strokeRect(ox, y, aw, lines.length * 24 + 8);
-  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], ox + 4, y + 6 + i * 24);
-  y += lines.length * 24 + 18;
+  var used = flowRow(ctx, env, { items: ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], x: MARGIN, y: d.y, w: d.w, rowH: 40 });
+  d.y += used + 14;
 
-  // flowRow (live)
-  ctx.setFont(FONT.small);
-  ctx.fillText('flowRow(ctx, env, {items,x,y,w}) — wrapping pills', ox, y); y += 22;
-  ctx.setFont(FONT.body);
-  var used = flowRow(ctx, env, {
-    items: ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'],
-    x: ox, y: y, w: aw, rowH: 36
-  });
-  y += used + 14;
-
-  // Signatures for stateful list helpers (not live — they own swipe/arrows)
-  ctx.setFont(FONT.small);
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-  ctx.fillText('scrollList(ctx,env,{items,y,h,rowH,renderItem,stateKey})', ox, y); y += 18;
-  ctx.fillText('  vertical scroll via swipe / arrows', ox, y); y += 18;
-  ctx.fillText('pageList(ctx,env,{items,y,h,rowH,cols,renderItem,...})', ox, y); y += 18;
-  ctx.fillText('  paged grid + indicator (this manual uses it)', ox, y); y += 18;
-  ctx.fillText('clampScroll(y,count,visible) = ' + clampScroll(99, 20, 6) + ' (y=99,n=20,vis=6)', ox, y);
+  d.rule();
+  d.code('scrollList(ctx,env,{items,y,h,rowH,renderItem,stateKey})');
+  d.note('Vertical scroll via swipe / arrows.');
+  d.code('pageList(ctx,env,{items,y,h,rowH,cols,renderItem,...})');
+  d.note('Paged grid + indicator — this manual is built on it.');
+  d.sp(4);
+  d.code('clampScroll(99,20,6) = ' + clampScroll(99, 20, 6));
 }
 
-// === PAGE 12: ICONS & PATTERNS ===
-function pgIcons(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
+// === 12. ICONS & PATTERNS ===
+function pgIcons(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // drawIcon gallery
-  ctx.fillText('drawIcon(ctx, name, x, y, w, h)', ox, y); y += 22;
+  d.code('drawIcon(ctx, name, x, y, w, h)');
   var names = ['back', 'chevron_right', 'close', 'plus', 'minus', 'up',
                'down', 'play', 'stop', 'pause', 'prev', 'next', 'search', 'menu'];
-  var cols = 6, cellW = Math.floor(aw / cols), icoS = 40;
+  var cols = 7, cellW = Math.floor(d.w / cols), icoS = 40;
   for (var i = 0; i < names.length; i++) {
-    var cx = ox + (i % cols) * cellW;
-    var cy = y + Math.floor(i / cols) * (icoS + 22);
+    var cx = MARGIN + (i % cols) * cellW;
+    var cy = d.y + Math.floor(i / cols) * (icoS + 24);
     drawIcon(ctx, names[i], cx, cy, icoS, icoS);
-    ctx.setFont(FONT.label);
-    ctx.fillText(truncateText(ctx, names[i], cellW - 4), cx, cy + icoS + 2);
+    ctx.setColor('#000000'); ctx.setFont(11, FP);
+    ctx.fillText(truncateText(ctx, names[i], cellW - 2), cx, cy + icoS + 3);
   }
-  y += Math.ceil(names.length / cols) * (icoS + 22) + 6;
+  d.y += Math.ceil(names.length / cols) * (icoS + 24) + 8;
 
-  // fill patterns
-  ctx.setFont(FONT.small);
-  ctx.fillText('fillStipple / fillHatch(ctx, x, y, w, h)', ox, y); y += 22;
-  fillStipple(ctx, ox, y, 110, 44); ctx.strokeRect(ox, y, 110, 44);
-  fillHatch(ctx, ox + 130, y, 110, 44); ctx.strokeRect(ox + 130, y, 110, 44);
-  y += 58;
+  d.code('fillStipple / fillHatch(ctx, x, y, w, h)');
+  fillStipple(ctx, MARGIN, d.y, 120, 46); ctx.strokeRect(MARGIN, d.y, 120, 46);
+  fillHatch(ctx, MARGIN + 140, d.y, 120, 46); ctx.strokeRect(MARGIN + 140, d.y, 120, 46);
+  d.y += 60;
 
-  // images
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-  ctx.fillText('env.image(absPath, x, y, w, h) -> bool  (draws PNG/JPEG)', ox, y); y += 18;
-  ctx.fillText('env.imageInfo(absPath) -> {width, height} | null', ox, y); y += 18;
-  ctx.fillText('ctx.blitLuma(u8, sw, sh, dx, dy, dw, dh, {dither})', ox, y); y += 18;
-  ctx.fillText('  dither: "atkinson" | "bayer" — 8-bit gray buffer', ox, y);
+  d.rule();
+  d.code('env.image(absPath, x, y, w, h) -> bool');
+  d.code('env.imageInfo(absPath) -> {width,height}|null');
+  d.code('ctx.blitLuma(u8, sw, sh, dx, dy, dw, dh, {dither})');
+  d.note('blitLuma dither: "atkinson" | "bayer" — 8-bit gray buffer.');
 }
 
-// === PAGE 13: CLIPBOARD & KEYS ===
-function pgClipboard(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
+// === 13. CLIPBOARD & KEYS ===
+function pgClipboard(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  ctx.fillText('env.clipboard.set(text) / get() -> string|null', ox, y); y += 22;
+  d.code('env.clipboard.set(text)  env.clipboard.get()');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Copy sample', ox, y, 160, 42, 'cb_set');
-  drawButton(ctx, env, 'Paste', ox + 170, y, 120, 42, 'cb_get');
+  drawButton(ctx, env, 'Copy sample', MARGIN, d.y, 170, 48, 'cb_set');
+  drawButton(ctx, env, 'Paste', MARGIN + 180, d.y, 130, 48, 'cb_get');
   if (env.input.hit === 'cb_set') {
-    env.clipboard.set('Copied from the manual @ ' + pad2(env.system.time.getHours()) + ':' + pad2(env.system.time.getMinutes()));
+    env.clipboard.set('Copied @ ' + pad2(env.system.time.getHours()) + ':' + pad2(env.system.time.getMinutes()));
     s.clipResult = '(copied)';
   }
-  if (env.input.hit === 'cb_get') {
-    var c = env.clipboard.get();
-    s.clipResult = c !== null ? ('"' + c + '"') : '(empty)';
-  }
-  y += 52;
-  ctx.setFont(FONT.small);
-  ctx.fillText('clipboard: ' + (s.clipResult || '(none)'), ox, y); y += 30;
+  if (env.input.hit === 'cb_get') { var c = env.clipboard.get(); s.clipResult = c !== null ? ('"' + c + '"') : '(empty)'; }
+  d.y += 58;
+  d.note('clipboard: ' + (s.clipResult || 'none'));
+  d.rule();
 
-  // soft keyboard
-  ctx.fillText('env.showKeyboard() / hideKeyboard()', ox, y); y += 22;
+  d.code('env.showKeyboard()  env.hideKeyboard()');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Show KB', ox, y, 150, 42, 'kb_show');
-  drawButton(ctx, env, 'Hide KB', ox + 160, y, 150, 42, 'kb_hide', { ghost: true });
+  drawButton(ctx, env, 'Show KB', MARGIN, d.y, 150, 48, 'kb_show');
+  drawButton(ctx, env, 'Hide KB', MARGIN + 160, d.y, 150, 48, 'kb_hide', { ghost: true });
   if (env.input.hit === 'kb_show') env.showKeyboard();
   if (env.input.hit === 'kb_hide') env.hideKeyboard();
-  y += 52;
-  ctx.setFont(FONT.small);
-  ctx.fillText('(toggles the on-screen IME; physical QWERTY always works)', ox, y);
+  d.y += 58;
+  d.note('Toggles the on-screen IME; the physical QWERTY always works.');
 }
 
-// === PAGE 14: ANDROID & AUDIO ===
-function pgAndroid(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText("var android = require('./_android.js');", ox, y); y += 26;
+// === 14. ANDROID & AUDIO ===
+function pgAndroid(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
+  d.code("var android = require('./_android.js')");
+  d.sp(4);
 
-  // vibrate
-  ctx.fillText('android.vibrate(env, ms)', ox, y); y += 20;
+  d.code('android.vibrate(env, ms)');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, '50ms', ox, y, 80, 40, 'vib50');
-  drawButton(ctx, env, '100ms', ox + 90, y, 90, 40, 'vib100');
-  drawButton(ctx, env, '200ms', ox + 190, y, 90, 40, 'vib200');
+  drawButton(ctx, env, '50', MARGIN, d.y, 80, 48, 'vib50');
+  drawButton(ctx, env, '100', MARGIN + 90, d.y, 90, 48, 'vib100');
+  drawButton(ctx, env, '200', MARGIN + 190, d.y, 90, 48, 'vib200');
   if (android) {
     if (env.input.hit === 'vib50') android.vibrate(env, 50);
     if (env.input.hit === 'vib100') android.vibrate(env, 100);
     if (env.input.hit === 'vib200') android.vibrate(env, 200);
   }
-  y += 50;
+  d.y += 58;
 
-  // vibratePattern
-  ctx.setFont(FONT.small);
-  ctx.fillText('android.vibratePattern(env, [wait,vibe,...])', ox, y); y += 20;
+  d.code('android.vibratePattern(env, [wait,vibe,...])');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'SOS', ox, y, 110, 40, 'vib_sos');
-  drawButton(ctx, env, 'Heartbeat', ox + 120, y, 150, 40, 'vib_heart');
+  drawButton(ctx, env, 'SOS', MARGIN, d.y, 110, 48, 'vib_sos');
+  drawButton(ctx, env, 'Heartbeat', MARGIN + 120, d.y, 160, 48, 'vib_heart');
   if (android) {
-    if (env.input.hit === 'vib_sos') android.vibratePattern(env, [0,100,100,100,100,100,200,300,100,300,100,300,200,100,100,100,100,100]);
-    if (env.input.hit === 'vib_heart') android.vibratePattern(env, [0,80,120,80,400]);
+    if (env.input.hit === 'vib_sos') android.vibratePattern(env, [0, 100, 100, 100, 100, 100, 200, 300, 100, 300, 100, 300, 200, 100, 100, 100, 100, 100]);
+    if (env.input.hit === 'vib_heart') android.vibratePattern(env, [0, 80, 120, 80, 400]);
   }
-  y += 52;
+  d.y += 58;
 
-  // remaining android.* surface
-  ctx.setFont(FONT.small);
-  ctx.fillRect(ox, y, aw, RULE); y += RULE + GAP;
-  var lines = [
-    'radioPlay(env, state, url, cb) / radioStop(env, state)',
-    'radioIsPlaying(env, state, cb) / radioSetVolume(env, state, v)',
-    'openUrl(env, url)   clipboardSet/Get(env[, text])',
-    'scheduleAlarm / cancelAlarm   deviceTimezone(env, cb)',
-    'has/request CameraPermission, AudioPermission,',
-    '  ContactsPermission, CalendarPermission(env[, cb])'
-  ];
-  for (var i = 0; i < lines.length; i++) { ctx.fillText('android.' + lines[i], ox, y); y += 18; }
-  y += 6;
-  ctx.fillText('env.jni.{findClass,newObject,call,callStatic,getField,...}', ox, y); y += 16;
-  ctx.fillText('  low-level JNI under all of the above', ox, y);
+  d.rule();
+  d.code('radioPlay(env,state,url,cb)  radioStop(env,state)');
+  d.code('radioIsPlaying / radioSetVolume(env,state[,v])');
+  d.code('openUrl(env,url)   clipboardSet/Get(env[,text])');
+  d.code('scheduleAlarm / cancelAlarm   deviceTimezone');
+  d.code('has/request {Camera,Audio,Contacts,Calendar}Perm');
+  d.sp(6);
+  d.note('env.jni.{findClass,newObject,call,callStatic,getField} is the low-level bridge under all of these.');
 }
 
-// === PAGE 15: TIMERS & LOG ===
-function pgTimers(ctx, env, s, ox, y, aw, ah) {
-  ctx.setColor('#000000');
+// === 15. TIMERS & LOG ===
+function pgTimers(ctx, env, s, y) {
+  var d = new Doc(ctx, env, y);
 
-  // env.timer (live)
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.timer(ms) — recurring render interval', ox, y); y += 20;
+  d.code('env.timer(ms) — recurring render');
+  ctx.setFont(18, FB); ctx.setColor('#000000');
+  ctx.fillText('Ticks: ' + (s.timerTicks || 0), MARGIN, d.y);
+  d.y += 28;
   ctx.setFont(FONT.body);
-  ctx.fillText('Ticks: ' + (s.timerTicks || 0), ox, y); y += 28;
-  drawButton(ctx, env, s.timerRunning ? 'Stop Timer' : 'Start Timer', ox, y, 160, 42, 'toggle_timer');
-  if (env.input.hit === 'toggle_timer') {
-    s.timerRunning = !s.timerRunning;
-    if (!s.timerRunning) env.cancelTimers();
-  }
-  if (s.timerRunning) {
-    s.timerTicks = (s.timerTicks || 0) + 1;
-    env.timer(500);
-  }
-  y += 54;
+  drawButton(ctx, env, s.timerRunning ? 'Stop' : 'Start', MARGIN, d.y, 160, 48, 'toggle_timer');
+  if (env.input.hit === 'toggle_timer') { s.timerRunning = !s.timerRunning; if (!s.timerRunning) env.cancelTimers(); }
+  if (s.timerRunning) { s.timerTicks = (s.timerTicks || 0) + 1; env.timer(500); }
+  d.y += 60;
 
-  ctx.setFont(FONT.small);
-  ctx.fillText('env.timeout(ms) — one-shot delayed render', ox, y); y += 20;
-  ctx.fillText('env.cancelTimers() — stop timer + timeout', ox, y); y += 30;
+  d.code('env.timeout(ms) — one-shot');
+  d.code('env.cancelTimers() — stop both');
+  d.sp(8);
 
-  // env.log (live)
-  ctx.fillText('env.log(msg) — writes to logcat (tag Vibe/JSC)', ox, y); y += 20;
+  d.code('env.log(msg) — logcat (tag Vibe/JSC)');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Log Message', ox, y, 180, 42, 'do_log');
-  if (env.input.hit === 'do_log') {
-    env.log('Manual app log test at ' + new Date().toISOString());
-  }
-  y += 54;
-  ctx.setFont(FONT.small);
-  ctx.fillText('Tail it: ./scripts/logs.sh   (or adb logcat | grep Vibe)', ox, y);
+  drawButton(ctx, env, 'Log Message', MARGIN, d.y, 190, 48, 'do_log');
+  if (env.input.hit === 'do_log') env.log('Manual log test at ' + new Date().toISOString());
+  d.y += 58;
+  d.note('Tail it: ./scripts/logs.sh  (or adb logcat | grep Vibe)');
 }
