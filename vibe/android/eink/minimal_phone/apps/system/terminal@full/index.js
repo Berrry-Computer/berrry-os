@@ -428,45 +428,70 @@ function infoOpHeight(op) {
     return GAP;
 }
 
+// Group the flat op list into sections (heading + its rows + trailing gap) so
+// pagination never splits a section across pages.
+function infoSections() {
+    var secs = [], cur = null;
+    for (var i = 0; i < INFO_OPS.length; i++) {
+        var op = INFO_OPS[i];
+        if (op[0] === 'h') { cur = [op]; secs.push(cur); }
+        else if (cur) cur.push(op);
+    }
+    return secs;
+}
+
+function sectionHeight(sec) {
+    var h = 0;
+    for (var i = 0; i < sec.length; i++) h += infoOpHeight(sec[i]);
+    return h;
+}
+
 function drawInfoScreen(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var top = drawHeader(ctx, env, 'Shortcuts');
+    var pagerH = 48 + GAP;
     var viewY = top + GAP;
-    var viewH = env.h - viewY - GAP;
+    var viewH = env.h - viewY - pagerH;
 
-    var total = 0;
-    for (var i = 0; i < INFO_OPS.length; i++) total += infoOpHeight(INFO_OPS[i]);
-    var maxScroll = Math.max(0, total - viewH);
+    // Greedily pack whole sections into pages that fit the viewport.
+    var secs = infoSections();
+    var pages = [], cur = [], curH = 0;
+    for (var i = 0; i < secs.length; i++) {
+        var sh = sectionHeight(secs[i]);
+        if (cur.length && curH + sh > viewH) { pages.push(cur); cur = []; curH = 0; }
+        cur.push(secs[i]); curH += sh;
+    }
+    if (cur.length) pages.push(cur);
 
-    var sc = env.state.infoScroll || 0;
+    var pg = env.state.infoPage || 0;
+    if (pg >= pages.length) pg = pages.length - 1;
+    if (pg < 0) pg = 0;
+
+    // Swipe left/right (and the pager chevrons) flip pages.
     var sw = env.input.swipe;
     if (sw && sw.active) {
-        if (sw.dir === 'up') sc += 80;
-        else if (sw.dir === 'down') sc -= 80;
+        if (sw.dir === 'left' && pg < pages.length - 1) pg++;
+        else if (sw.dir === 'right' && pg > 0) pg--;
     }
-    if (sc < 0) sc = 0;
-    if (sc > maxScroll) sc = maxScroll;
-    env.state.infoScroll = sc;
+    if (env.input.hit === '_page_next' && pg < pages.length - 1) pg++;
+    if (env.input.hit === '_page_prev' && pg > 0) pg--;
+    env.state.infoPage = pg;
 
-    ctx.clip(0, viewY, env.w, viewH);
-    var y = viewY - sc;
-    for (var j = 0; j < INFO_OPS.length; j++) {
-        var op = INFO_OPS[j];
-        var oh = infoOpHeight(op);
-        if (op[0] !== 'g' && y + oh > viewY && y < viewY + viewH) {
+    var y = viewY;
+    var page = pages[pg] || [];
+    for (var s = 0; s < page.length; s++) {
+        var sec = page[s];
+        for (var o = 0; o < sec.length; o++) {
+            var op = sec[o];
             if (op[0] === 'h') { ctx.setFont(FONT.body); ctx.fillText(op[1], PAD, y); }
-            else { ctx.setFont(FONT.small); ctx.fillText(op[1], PAD + GAP, y); }
+            else if (op[0] === 'r') { ctx.setFont(FONT.small); ctx.fillText(op[1], PAD + GAP, y); }
+            y += infoOpHeight(op);
         }
-        y += oh;
     }
-    ctx.unclip();
 
-    // Scroll affordance: a down-chevron when more content sits below the fold.
-    if (sc < maxScroll) {
-        ctx.setColor('#000000');
-        drawIcon(ctx, 'down', env.w - PAD - 18, env.h - GAP - 18, 18, 18);
-    }
+    // Page indicator + chevrons (no-ops when there's a single page).
+    drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - 48, env.w - PAD * 2, 48);
 }
 
 module.exports = {
@@ -480,7 +505,7 @@ module.exports = {
             tabCount: 1,
             showInfo: false,
             menuOpen: false,
-            infoScroll: 0,
+            infoPage: 0,
         });
         // sessionTabs (claude sessionId -> tabIdx) lives in env.cacheShared
         // so it dies with the process — exactly when its underlying PTYs do.
@@ -547,7 +572,7 @@ module.exports = {
         if (hit === 'info_btn') {
             s.showInfo = true;
             s.menuOpen = false;
-            s.infoScroll = 0;
+            s.infoPage = 0;
             return;
         }
 
