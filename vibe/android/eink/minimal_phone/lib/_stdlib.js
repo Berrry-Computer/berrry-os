@@ -72,8 +72,11 @@ function drawIcon(ctx, name, x, y, w, h) {
   var s = Math.min(w, h);
   var r = Math.floor(s / 2);
   var t = Math.max(2, Math.floor(s / 8));
-  // E-ink: 1px strokes disappear — stroke icons get 2-3px lines
-  ctx.setLineWidth(Math.max(2, Math.min(3, Math.floor(s / 12))));
+  // E-ink: 1px strokes disappear, and a 3px cap left big buttons' stroked
+  // glyphs (back, chevrons, X, search) looking thin next to the filled ones.
+  // Scale the stroke with size instead so weight stays consistent: ~2px at
+  // header size (18px), ~5px on a 64px transport button.
+  ctx.setLineWidth(Math.max(2, Math.round(s / 12)));
 
   if (name === 'back' || name === 'chevron_left') {
     // < chevron
