@@ -124,13 +124,22 @@ module.exports = {
       var gridBottom = bottomTop - (showField || multi ? GAP : 0);
       var cols = 2, rows = Math.ceil(opts.length / cols);
       var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
-      var bh = Math.max(48, Math.floor((gridBottom - top - GAP * (rows - 1)) / rows));
+      // Fit the grid into the band between question and field. Prefer 48px
+      // touch targets, but shrink (never below ~1) when the box is short so
+      // the grid can't overflow into the field/Send and overlap it.
+      var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
+      var bh = fit >= 48 ? fit : Math.max(1, fit);
       for (var n = 0; n < opts.length; n++) {
         var c = n % cols, r = Math.floor(n / cols);
         var x = pad + c * (bw + GAP), y = top + r * (bh + GAP);
         var sel = multi && env.state.sel[n];
         var label = (multi ? (sel ? '[x] ' : '[ ] ') : '') + opts[n];
-        if (drawButton(ctx, env, label, x, y, bw, bh, 'opt:' + n, { filled: sel })) {
+        // Clip the label to the button so a shrunk (cramped) button can never
+        // bleed its text over the neighbouring row / field.
+        ctx.clip(x, y, bw, bh);
+        var hitBtn = drawButton(ctx, env, label, x, y, bw, bh, 'opt:' + n, { filled: sel });
+        ctx.unclip();
+        if (hitBtn) {
           if (multi) { env.state.sel[n] = !env.state.sel[n]; }
           else { reply(env, opts[n]); }
         }
