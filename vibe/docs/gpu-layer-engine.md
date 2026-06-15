@@ -282,6 +282,61 @@ handle; the per-frame command stream is small (a few binds +
 draws per layer), so its bridge cost is negligible. Heavy data
 (vertices) never crosses per frame.
 
+## Widget lifecycle: `layout` vs `render`
+
+The retained model splits today's single `render(ctx, env)` into
+two distinct jobs, so each gets its own name:
+
+```
+module.exports = {
+  init(env)    {}  // create layers once
+  layout(env)  {}  // reconcile on CHANGE: create/destroy
+                   //   layers, set targets, redraw dirty
+                   //   textures. NO per-frame loop, NO pixels.
+  render(ctx)  {}  // paint ONE layer's texture (on dirty).
+                   //   this is the only place pixels happen.
+  destroy(env) {}
+}
+```
+
+Two decoupled loops:
+
+```
+LOGICAL (JS, on change only)
+  state changes -> layout(env) reconciles the tree
+  + sets animation targets. runs once per change.
+
+VISUAL (C render thread, every vsync)
+  applies committed targets: interp transform/opacity,
+  composite textures. NO JS. drives the whole animation.
+```
+
+Key distinction that resolves the confusion: **moving a layer
+is not redrawing it**. Position/opacity changes are applied by C
+to the existing texture (JS asleep). Only content changes (text,
+checkbox) trigger a one-shot `render(ctx)` for that layer.
+
+So `layout` fires on input / data / nav — **not** on animation
+frames. The per-frame timer you used to need for animation goes
+away; C owns motion from the last committed targets.
+
+Why these names:
+
+```
+layout   declarative "declare the desired arrangement /
+         target state on change". no per-frame or
+         geometry-only baggage if read as "declare state".
+render   KEEPS meaning "make pixels" -> no retraining, no
+         breakage. now paints into a layer texture, not the
+         whole screen.
+(never animate -- it would lie about when it runs; the
+ hook sets targets, it does not run the animation.)
+```
+
+Migration: a legacy widget with only `render` = one CPU layer,
+auto-reconciled. Add `layout` only when you want a retained,
+animated tree.
+
 ## Overflow policy (defensive, ~never hit)
 
 ```
