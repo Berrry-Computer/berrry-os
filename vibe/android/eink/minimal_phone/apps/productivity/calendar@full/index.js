@@ -410,7 +410,7 @@ module.exports = {
     for (var i = 0; i < 7; i++) {
       var cx0 = gridLeft + i * cellW + cellW / 2;
       m = ctx.measureText(days[i]);
-      ctx.setColor(i === todayCol ? '#000000' : '#777777');
+      ctx.setColor('#000000');
       ctx.fillText(days[i], cx0 - m.width / 2, y);
     }
     y += m.height + GAP;
@@ -607,7 +607,7 @@ module.exports = {
       ctx.setColor('#BBBBBB');
       ctx.drawLine(gutter, ly, W - PAD, ly);
       if (h < 24) {
-        ctx.setColor('#777777'); ctx.setFont(FONT.small);
+        ctx.setColor('#000000'); ctx.setFont(FONT.small);
         var hl = pad2(h) + ':00';
         ctx.fillText(hl, PAD, ly + 4);
       }
@@ -675,7 +675,7 @@ module.exports = {
       var dk = localKey(dd.getFullYear(), dd.getMonth(), dd.getDate());
       var isTod = dk === todayKey;
       var isSel = dd.getDate() === st.selectedDay && dd.getMonth() === st.viewMonth;
-      ctx.setColor('#777777'); ctx.setFont(FONT.small);
+      ctx.setColor('#000000'); ctx.setFont(FONT.small);
       var lm = ctx.measureText(DOW1[c]);
       ctx.fillText(DOW1[c], mid - lm.width / 2, y);
       var numY = y + FONT.small + 6, r = 15;
