@@ -78,16 +78,31 @@ function drawIcon(ctx, name, x, y, w, h) {
   // header size (18px), ~5px on a 64px transport button.
   var lw = Math.max(2, Math.round(s / 12));
   ctx.setLineWidth(lw);
+  // Chevrons/arrows are drawn as one arm mirrored onto the other so both
+  // halves are pixel-identical. (The C thick-line routine truncates the two
+  // oppositely-signed arm offsets asymmetrically, which left e.g. a back
+  // chevron with a 19px top arm and a 17px bottom arm.)
+  var ihw = lw / 2;
+  function _seg(x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1, L = Math.sqrt(dx * dx + dy * dy) || 1;
+    var nx = -dy / L * ihw, ny = dx / L * ihw;
+    return [Math.round(x1 + nx), Math.round(y1 + ny), Math.round(x2 + nx), Math.round(y2 + ny),
+            Math.round(x2 - nx), Math.round(y2 - ny), Math.round(x1 - nx), Math.round(y1 - ny)];
+  }
+  function _mirY(p, ay) { return [p[0], 2 * ay - p[1], p[2], 2 * ay - p[3], p[4], 2 * ay - p[5], p[6], 2 * ay - p[7]]; }
+  function _mirX(p, ax) { return [2 * ax - p[0], p[1], 2 * ax - p[2], p[3], 2 * ax - p[4], p[5], 2 * ax - p[6], p[7]]; }
 
   if (name === 'back' || name === 'chevron_left') {
-    // < chevron
+    // < chevron — top arm mirrored across cy, round join fills the tip
     var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
-    ctx.drawLine(cx + hx, cy - vy, cx - hx, cy);
-    ctx.drawLine(cx - hx, cy, cx + hx, cy + vy);
+    var q = _seg(cx + hx, cy - vy, cx - hx, cy);
+    ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
+    ctx.fillCircle(cx - hx, cy, ihw);
   } else if (name === 'chevron_right') {
     var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
-    ctx.drawLine(cx - hx, cy - vy, cx + hx, cy);
-    ctx.drawLine(cx + hx, cy, cx - hx, cy + vy);
+    var q = _seg(cx - hx, cy - vy, cx + hx, cy);
+    ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
+    ctx.fillCircle(cx + hx, cy, ihw);
   } else if (name === 'close' || name === 'delete') {
     // X cross
     var d = Math.floor(r * 0.5);
@@ -102,13 +117,16 @@ function drawIcon(ctx, name, x, y, w, h) {
     var d = Math.floor(r * 0.6), hw = Math.floor(lw / 2);
     ctx.fillRect(cx - d, cy - hw, d * 2, lw);
   } else if (name === 'up') {
+    // ^ chevron — left arm mirrored across cx, round join fills the apex
     var d = Math.floor(r * 0.5);
-    ctx.drawLine(cx, cy - d, cx - d, cy + d);
-    ctx.drawLine(cx, cy - d, cx + d, cy + d);
+    var q = _seg(cx, cy - d, cx - d, cy + d);
+    ctx.fillPolygon(q); ctx.fillPolygon(_mirX(q, cx));
+    ctx.fillCircle(cx, cy - d, ihw);
   } else if (name === 'down') {
     var d = Math.floor(r * 0.5);
-    ctx.drawLine(cx, cy + d, cx - d, cy - d);
-    ctx.drawLine(cx, cy + d, cx + d, cy - d);
+    var q = _seg(cx, cy + d, cx - d, cy - d);
+    ctx.fillPolygon(q); ctx.fillPolygon(_mirX(q, cx));
+    ctx.fillCircle(cx, cy + d, ihw);
   } else if (name === 'play') {
     // Right-pointing filled triangle
     var d = Math.floor(r * 0.55);
