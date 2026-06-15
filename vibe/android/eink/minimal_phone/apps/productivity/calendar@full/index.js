@@ -543,27 +543,115 @@ module.exports = {
   },
 
   // Day view: scrollable agenda of the selected day + add button.
+  // Day view: a traditional hourly timeline. Hours run down the left gutter;
+  // timed events are blocks positioned by start/duration. Drag (or Up/Down) to
+  // scroll the 24h column; all-day events sit in a pinned band on top.
   _renderDay: function(ctx, env, y, now) {
     var W = env.w, H = env.h, st = env.state;
     if (drawPermGate(ctx, env, y)) return;
 
     var evs = eventsOn(st.viewYear, st.viewMonth, st.selectedDay);
-    var addH = 56, rowH = 44;
-    var listH = H - y - addH - GAP;
+    var timed = [], allday = [];
+    for (var i = 0; i < evs.length; i++) (evs[i].allDay ? allday : timed).push(evs[i]);
 
-    if (evs.length === 0) {
-      ctx.setFont(FONT.small); ctx.setColor('#000000');
-      ctx.fillText(_syncing ? 'Loading...' : (_syncError ? ('Error: ' + _syncError) : 'No events'), PAD, y);
-    } else {
-      scrollList(ctx, env, {
-        items: evs, y: y, h: listH, rowH: rowH, stateKey: 'dayScroll',
-        renderItem: function(i, x, iy, w) { drawAgendaEvent(ctx, env, evs[i], x, iy, w, rowH); }
-      });
+    var isToday = localKey(st.viewYear, st.viewMonth, st.selectedDay) ===
+                  localKey(now.getFullYear(), now.getMonth(), now.getDate());
+
+    // Pinned all-day band.
+    var top = y;
+    if (allday.length) {
+      var bandRowH = 34;
+      for (var a = 0; a < allday.length; a++) {
+        drawAgendaEvent(ctx, env, allday[a], PAD, top, W - PAD * 2, bandRowH);
+        top += bandRowH;
+      }
+      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+      ctx.drawLine(PAD, top + 2, W - PAD, top + 2);
+      top += GAP;
     }
 
+    var addH = 56;
+    var areaTop = top, areaBottom = H - addH - GAP, viewH = areaBottom - areaTop;
+    var gutter = 50, hourH = 56, fullH = 24 * hourH;
+    var maxScroll = Math.max(0, fullH - viewH);
+
+    // Default scroll: today -> ~1h before now; else first event; else 8:00.
+    if (st.dayScrollPx == null) {
+      var sh = 8;
+      if (isToday) sh = Math.max(0, now.getHours() - 1);
+      else if (timed.length) sh = Math.max(0, new Date(timed[0].start).getHours() - 1);
+      st.dayScrollPx = Math.min(maxScroll, sh * hourH);
+    }
+
+    // Drag / key scroll (px). Anchor the scroll value at gesture start.
+    var drag = env.input.drag;
+    if (drag && drag.active) {
+      if (st.dayDragAnchor == null) st.dayDragAnchor = st.dayScrollPx;
+      st.dayScrollPx = st.dayDragAnchor - (drag.y - drag.startY);
+    } else if (st.dayDragAnchor != null) {
+      st.dayDragAnchor = null;
+    }
+    if (env.input.key === 'ArrowDown') st.dayScrollPx += hourH;
+    if (env.input.key === 'ArrowUp') st.dayScrollPx -= hourH;
+    if (st.dayScrollPx < 0) st.dayScrollPx = 0;
+    if (st.dayScrollPx > maxScroll) st.dayScrollPx = maxScroll;
+    var scroll = st.dayScrollPx;
+
+    ctx.clip(0, areaTop, W, viewH);
+
+    // Hour grid + labels.
+    ctx.setLineWidth(1);
+    for (var h = 0; h <= 24; h++) {
+      var ly = areaTop + h * hourH - scroll;
+      if (ly < areaTop - 1 || ly > areaBottom + 1) continue;
+      ctx.setColor('#BBBBBB');
+      ctx.drawLine(gutter, ly, W - PAD, ly);
+      if (h < 24) {
+        ctx.setColor('#777777'); ctx.setFont(FONT.small);
+        var hl = pad2(h) + ':00';
+        ctx.fillText(hl, PAD, ly + 4);
+      }
+    }
+
+    // "Now" line.
+    if (isToday) {
+      var nowY = areaTop + (now.getHours() * 60 + now.getMinutes()) / 60 * hourH - scroll;
+      if (nowY >= areaTop && nowY <= areaBottom) {
+        ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+        ctx.drawLine(gutter, nowY, W - PAD, nowY);
+        ctx.fillCircle(gutter, nowY, 4);
+      }
+    }
+
+    // Event blocks.
+    var bx = gutter + 6, bw = W - PAD - bx;
+    for (var e = 0; e < timed.length; e++) {
+      var ev = timed[e], sd = new Date(ev.start);
+      var startMin = sd.getHours() * 60 + sd.getMinutes();
+      var durMin = (ev.end != null && ev.end > ev.start) ? (ev.end - ev.start) / 60000 : 60;
+      var ey = areaTop + startMin / 60 * hourH - scroll;
+      var eh = Math.max(26, durMin / 60 * hourH - 3);
+      if (ey + eh < areaTop || ey > areaBottom) continue;
+      ctx.setColor('#000000'); ctx.fillRoundRect(bx, ey, bw, eh, 6);
+      ctx.clip(bx, ey, bw, eh);
+      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.body);
+      var et = truncateText(ctx, ev.title, bw - 16);
+      ctx.fillText(et, bx + 10, ey + 6);
+      if (eh >= 46) {
+        ctx.setFont(FONT.small);
+        var ed = new Date(ev.end || ev.start);
+        var rng = pad2(sd.getHours()) + ':' + pad2(sd.getMinutes()) + '–' +
+                  pad2(ed.getHours()) + ':' + pad2(ed.getMinutes());
+        ctx.fillText(rng, bx + 10, ey + 6 + FONT.body + 2);
+      }
+      ctx.clip(0, areaTop, W, viewH);
+      env.hitZone(bx, Math.max(areaTop, ey), bw, Math.min(eh, areaBottom - ey), 'edit_' + ev.id);
+      if (env.input.hit === 'edit_' + ev.id) openEdit(env, ev);
+    }
+    ctx.unclip();
+
     var canAdd = !!_writeCal;
-    var by = H - addH;
-    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, by, W - PAD * 2, 48, 'add_event');
+    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, H - addH, W - PAD * 2, 48, 'add_event');
     if (canAdd && env.input.hit === 'add_event') openNew(env);
   },
 
@@ -576,6 +664,39 @@ module.exports = {
     var sel = new Date(st.viewYear, st.viewMonth, st.selectedDay);
     var ws = new Date(st.viewYear, st.viewMonth, st.selectedDay - sel.getDay());
     var todayKey = localKey(now.getFullYear(), now.getMonth(), now.getDate());
+    var DOW1 = ['S','M','T','W','T','F','S'];
+
+    // Week strip: 7 columns (letter / date / event-dot). Tap a day to drill
+    // into its Day view. Today = filled disc; selected = soft ring.
+    var stripH = 64, colW = (W - PAD * 2) / 7;
+    for (var c = 0; c < 7; c++) {
+      var dd = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + c);
+      var cx = PAD + c * colW, mid = cx + colW / 2;
+      var dk = localKey(dd.getFullYear(), dd.getMonth(), dd.getDate());
+      var isTod = dk === todayKey;
+      var isSel = dd.getDate() === st.selectedDay && dd.getMonth() === st.viewMonth;
+      ctx.setColor('#777777'); ctx.setFont(FONT.small);
+      var lm = ctx.measureText(DOW1[c]);
+      ctx.fillText(DOW1[c], mid - lm.width / 2, y);
+      var numY = y + FONT.small + 6, r = 15;
+      if (isTod) { ctx.setColor('#000000'); ctx.fillCircle(mid, numY + r - 2, r); }
+      else if (isSel) { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(mid, numY + r - 2, r); }
+      ctx.setColor(isTod ? '#FFFFFF' : '#000000'); ctx.setFont(FONT.body);
+      var nm = ctx.measureText('' + dd.getDate());
+      ctx.fillText('' + dd.getDate(), mid - nm.width / 2, numY + r - 2 - FONT.body / 2);
+      if ((_events[dk] || []).length) {
+        ctx.setColor(isTod ? '#FFFFFF' : '#000000');
+        ctx.fillCircle(mid, numY + 2 * r + 4, 3);
+      }
+      env.hitZone(cx, y, colW, stripH, 'wkday_' + c);
+      if (env.input.hit === 'wkday_' + c) {
+        st.viewYear = dd.getFullYear(); st.viewMonth = dd.getMonth();
+        st.selectedDay = dd.getDate(); st.viewMode = 'day'; st.dayScrollPx = null;
+      }
+    }
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+    ctx.drawLine(PAD, y + stripH, W - PAD, y + stripH);
+    y = y + stripH + GAP;
 
     var items = [];
     for (var i = 0; i < 7; i++) {
