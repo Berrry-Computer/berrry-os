@@ -26,7 +26,15 @@ Doc.prototype.section = function (t) {
 Doc.prototype.code = function (t) {
   this.c.setColor('#000000');
   this.c.fillRect(this.x, this.y, 3, 22);          // blockquote rule
-  this.c.setFont(FONT.body);                        // mono, 18 — matches other apps
+  // Auto-fit: signatures are single lines that must not clip on the right,
+  // whatever the real drawable width turns out to be. Shrink the mono face
+  // until the token fits the available column, with a legible floor.
+  var avail = this.w - 12;
+  var size = FONT.body;
+  this.c.setFont(size);
+  while (size > 13 && this.c.measureText(t).width > avail) {
+    size -= 1; this.c.setFont(size);
+  }
   this.c.fillText(t, this.x + 12, this.y + 2); this.y += 30; return this;
 };
 Doc.prototype.prose = function (t) {
