@@ -76,7 +76,8 @@ function drawIcon(ctx, name, x, y, w, h) {
   // glyphs (back, chevrons, X, search) looking thin next to the filled ones.
   // Scale the stroke with size instead so weight stays consistent: ~2px at
   // header size (18px), ~5px on a 64px transport button.
-  ctx.setLineWidth(Math.max(2, Math.round(s / 12)));
+  var lw = Math.max(2, Math.round(s / 12));
+  ctx.setLineWidth(lw);
 
   if (name === 'back' || name === 'chevron_left') {
     // < chevron
@@ -93,12 +94,13 @@ function drawIcon(ctx, name, x, y, w, h) {
     ctx.drawLine(cx - d, cy - d, cx + d, cy + d);
     ctx.drawLine(cx + d, cy - d, cx - d, cy + d);
   } else if (name === 'plus') {
-    var d = Math.floor(r * 0.6);
-    ctx.fillRect(cx - d, cy - t, d * 2, t * 2);
-    ctx.fillRect(cx - t, cy - d, t * 2, d * 2);
+    // Bars at stroke weight so the cross matches the chevron/X glyphs.
+    var d = Math.floor(r * 0.6), hw = Math.floor(lw / 2);
+    ctx.fillRect(cx - d, cy - hw, d * 2, lw);
+    ctx.fillRect(cx - hw, cy - d, lw, d * 2);
   } else if (name === 'minus') {
-    var d = Math.floor(r * 0.6);
-    ctx.fillRect(cx - d, cy - t, d * 2, t * 2);
+    var d = Math.floor(r * 0.6), hw = Math.floor(lw / 2);
+    ctx.fillRect(cx - d, cy - hw, d * 2, lw);
   } else if (name === 'up') {
     var d = Math.floor(r * 0.5);
     ctx.drawLine(cx, cy - d, cx - d, cy + d);
