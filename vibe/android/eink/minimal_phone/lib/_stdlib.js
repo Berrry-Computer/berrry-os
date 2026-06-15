@@ -92,17 +92,20 @@ function drawIcon(ctx, name, x, y, w, h) {
   function _mirY(p, ay) { return [p[0], 2 * ay - p[1], p[2], 2 * ay - p[3], p[4], 2 * ay - p[5], p[6], 2 * ay - p[7]]; }
   function _mirX(p, ax) { return [2 * ax - p[0], p[1], 2 * ax - p[2], p[3], 2 * ax - p[4], p[5], 2 * ax - p[6], p[7]]; }
 
-  if (name === 'back' || name === 'chevron_left') {
-    // < chevron — top arm mirrored across cy, round join fills the tip
+  if (name === 'back' || name === 'chevron_left' || name === 'chevron_right') {
+    // Chevron: build the canonical LEFT arm once, then mirror — across cy for
+    // the two halves, and across cx for the right-pointing variant — so left
+    // and right are pixel-identical (recomputing the right arm from opposite-
+    // sign directions rounded it 2px thinner).
     var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
     var q = _seg(cx + hx, cy - vy, cx - hx, cy);
-    ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
-    ctx.fillCircle(cx - hx, cy, ihw);
-  } else if (name === 'chevron_right') {
-    var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
-    var q = _seg(cx - hx, cy - vy, cx + hx, cy);
-    ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
-    ctx.fillCircle(cx + hx, cy, ihw);
+    if (name === 'chevron_right') {
+      ctx.fillPolygon(_mirX(q, cx)); ctx.fillPolygon(_mirX(_mirY(q, cy), cx));
+      ctx.fillCircle(cx + hx, cy, ihw);
+    } else {
+      ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
+      ctx.fillCircle(cx - hx, cy, ihw);
+    }
   } else if (name === 'close' || name === 'delete') {
     // X cross
     var d = Math.floor(r * 0.5);
@@ -116,17 +119,18 @@ function drawIcon(ctx, name, x, y, w, h) {
   } else if (name === 'minus') {
     var d = Math.floor(r * 0.6), hw = Math.floor(lw / 2);
     ctx.fillRect(cx - d, cy - hw, d * 2, lw);
-  } else if (name === 'up') {
-    // ^ chevron — left arm mirrored across cx, round join fills the apex
+  } else if (name === 'up' || name === 'down') {
+    // Arrow: canonical UP left arm, mirrored across cx for the right half and
+    // across cy for the down variant — so up and down are pixel-identical.
     var d = Math.floor(r * 0.5);
     var q = _seg(cx, cy - d, cx - d, cy + d);
-    ctx.fillPolygon(q); ctx.fillPolygon(_mirX(q, cx));
-    ctx.fillCircle(cx, cy - d, ihw);
-  } else if (name === 'down') {
-    var d = Math.floor(r * 0.5);
-    var q = _seg(cx, cy + d, cx - d, cy - d);
-    ctx.fillPolygon(q); ctx.fillPolygon(_mirX(q, cx));
-    ctx.fillCircle(cx, cy + d, ihw);
+    if (name === 'down') {
+      ctx.fillPolygon(_mirY(q, cy)); ctx.fillPolygon(_mirY(_mirX(q, cx), cy));
+      ctx.fillCircle(cx, cy + d, ihw);
+    } else {
+      ctx.fillPolygon(q); ctx.fillPolygon(_mirX(q, cx));
+      ctx.fillCircle(cx, cy - d, ihw);
+    }
   } else if (name === 'play') {
     // Right-pointing filled triangle
     var d = Math.floor(r * 0.55);
