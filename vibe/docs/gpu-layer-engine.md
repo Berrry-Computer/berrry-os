@@ -337,6 +337,126 @@ Migration: a legacy widget with only `render` = one CPU layer,
 auto-reconciled. Add `layout` only when you want a retained,
 animated tree.
 
+## Declarative API (components)
+
+The imperative tier (`L.create/set/commit`) is the low level.
+On top sits a React/SwiftUI-style declarative tier: `layout(env)`
+returns a node tree built from pure helper functions; the engine
+diffs it by key and animates the difference. No coordinate math,
+no per-node `ctx` callbacks, no `this.rows` bookkeeping.
+
+Three altitudes, pick per widget:
+
+```
+HIGH  components (Row, Header) -- most apps
+MID   ui primitives (vstack, text, checkbox)
+LOW   raw layers (L.create/set) + canvas()
+```
+
+`env.ui` helper catalog:
+
+```
+containers  vstack(opts, kids) hstack(...) box(...)
+            zstack(...) spacer(n) list(arr, fn)
+drawables   text(s, style) checkbox(on) rule()
+            icon(name) image(handle) canvas({draw})
+modifiers   .key .pad .gap .on{tap,swipe}
+            .deps .transition .enter .exit
+anim preset SLIDE_IN FADE SPRING POP (named, reused)
+```
+
+- Containers auto-position children, so insert / remove / reorder
+  changes a child's computed position and the engine animates the
+  move for free (FLIP-style layout animation).
+- Drawables carry their own draw; raw `ctx` only via `canvas({draw})`.
+- Components are plain functions returning nodes — reusable,
+  composable, unit-testable.
+- `deps` is the repaint trigger: a layer's texture is repainted
+  only when its `deps` change; moves/fades never repaint.
+
+It all compiles down to the same retained tree + C animation:
+
+```
+vstack/text/... = pure fns -> plain node tree
+layout() returns tree -> engine diffs by key
+containers compute x/y/h before diff
+text()/checkbox() -> CPU layers w/ built-in draw
+canvas() -> CPU layer w/ your draw cb
+```
+
+The diff runs on `env.invalidate()` (on change, a few times/sec),
+NOT per frame — so the declarative tier keeps retained-tree perf;
+the 60fps interpolation stays in C.
+
+## Identity: keys vs slots
+
+Two id concepts, never conflated:
+
+```
+KEY    app-facing STRING, stable across layout()
+       runs ('row:3'). used for DIFFING.
+SLOT   engine-facing INT index into the shared
+       buffers: PRESENT[field][slot]. assigned on
+       create, recycled on destroy.
+```
+
+The engine owns the map and translates:
+
+```
+key 'row:3' --map--> slot 17
+set() writes slot 17 in PATCH/PRESENT.
+the app only ever uses keys.
+```
+
+Reconcile by key:
+
+```
+diff(prevTree, nextTree):
+  key in both  -> reuse slot, set new targets
+  key only new -> alloc free slot, enter anim
+  key only old -> exit anim, then free slot
+```
+
+Slot allocation = free list over [0, MAX_LAYERS):
+
+```
+freeList: stack of unused slot ints
+create:  pop slot, bind key->slot
+destroy: clear PRESENT[*][slot], push slot back
+=> recycle within the fixed 16384 cap, no realloc
+```
+
+Key scoping (so components don't collide), React-style
+path keys:
+
+```
+local keys scoped by tree PATH:
+  'root' / 'root/list' / 'root/list/row:3'
+the full path string is the map key, so two
+components can both use local key 'header' safely.
+```
+
+Rules that matter:
+
+```
+1 list items NEED data-id keys ('row:'+t.id).
+  index keys break animation identity on insert/
+  remove/reorder (the React footgun).
+2 keys must be stable across renders, else the
+  engine sees a new layer -> wrong enter/exit.
+3 unkeyed nodes -> auto path key by position.
+  fine for static chrome, NOT for lists.
+```
+
+Full chain:
+
+```
+app:    key 'row:3'
+engine: key -> slot 17 (map + free list)
+buffer: PRESENT[POSY][17] = ...
+GPU:    instance 17 drawn at that transform
+```
+
 ## Overflow policy (defensive, ~never hit)
 
 ```
