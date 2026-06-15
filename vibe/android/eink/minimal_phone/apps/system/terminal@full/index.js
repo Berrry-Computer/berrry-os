@@ -111,14 +111,17 @@ function findUrls(screen) {
 //   vibe://<spec>?<params>&_rows=N  line and render the real widget inline.
 // Detection + render live in _inline_widgets.js so the testbed harness can
 // exercise the same code with a synthetic screen.
+// Renders inline widgets and modal launch-chips. Returns the modal placement
+// {spec, params} tapped this frame (or null) so the caller can open it.
 function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow) {
     var screen = env.termGetLines(tab);
-    if (!screen) return;
+    if (!screen) return null;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + 4;
-    inlineW.renderInlineWidgets(ctx, env, screen.lines,
-        { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow });
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow };
+    inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
+    return inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }
 
 function openUrl(env, url) {
@@ -616,9 +619,38 @@ module.exports = {
         if (env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
         tab = s.activeTab;
 
+        // --- Modal inline widget (berrry box with the `modal` verb) ---
+        // Lives in env.cache so it dies with the process, not persisted. Esc or
+        // the modal header's Back closes it — handled here, BEFORE the terminal's
+        // own back handling, so closing the modal never pops the nav stack.
+        var modal = env.cache('modal');
+        var modalJustClosed = false;
+        if (modal && (key === 'Escape' || hit === 'back_btn')) {
+            env.cache('modal', null);
+            modal = null;
+            modalJustClosed = true;
+        }
+        var modalOpen = !!modal;
+
+        // Open a modal when its launch chip was tapped (hit resolves this frame,
+        // so the modal renders immediately below, no extra round-trip).
+        if (!modalOpen && !modalJustClosed && typeof hit === 'string' && hit.indexOf('berrry_modal_') === 0) {
+            var mfs = env.termGetLines(tab);
+            var mplaces = (mfs && mfs.lines) ? inlineW.scanWidgets(mfs.lines) : [];
+            for (var mpi = 0; mpi < mplaces.length; mpi++) {
+                var mpp = mplaces[mpi];
+                if (mpp.modal && ('berrry_modal_' + mpp.row) === hit) {
+                    env.cache('modal', { spec: mpp.spec, params: mpp.params, tab: tab });
+                    modal = env.cache('modal');
+                    modalOpen = true;
+                    break;
+                }
+            }
+        }
+
         // --- Back handling: tap "< Back" or hardware Back key ---
-        // Skip if we just consumed the back tap to close the info screen.
-        if (!infoJustClosed && handleBack(env)) return;
+        // Skip if we just consumed the back tap to close the info / modal.
+        if (!infoJustClosed && !modalJustClosed && handleBack(env)) return;
 
         // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
         if (!env.termAlive(0)) {
@@ -693,7 +725,7 @@ module.exports = {
         // press Escape to return focus to the shell. Default (nothing tapped) is
         // unchanged: inlineFocused stays false and the PTY gets every key.
         var inlineFocused = false;
-        if (s._headerY != null) {
+        if (s._headerY != null && !modalOpen) {
             var fscreen = env.termGetLines(tab);
             var flines = fscreen && fscreen.lines ? fscreen.lines : null;
             if (flines) {
@@ -705,7 +737,7 @@ module.exports = {
                 var fplaces = inlineW.scanWidgets(flines);
                 for (var fp = 0; fp < fplaces.length; fp++) {
                     var fwd = fplaces[fp];
-                    if (fwd.full) continue;  // modal, not an inline focus target
+                    if (fwd.modal) continue;  // modal chip, not an inline focus target
                     var fRows = (fwd.rows === 'auto') ? 8 : fwd.rows;
                     if (fwd.row === s.inlineFocusRow) fStillThere = true;
                     if (fIsTap) {
@@ -729,9 +761,10 @@ module.exports = {
         var command = env.input.command;
         var mod = sym || command || ctrl;
 
-        // When an inline widget owns the keyboard, swallow all keys here so they
-        // reach the widget (it reads env.input during render) instead of the PTY.
-        if (!inlineFocused) {
+        // When an inline widget owns the keyboard — or a modal is open — swallow
+        // all keys here so they reach the widget (it reads env.input during
+        // render) instead of the PTY.
+        if (!inlineFocused && !modalOpen) {
         // Claude Code chords for missing keys:
         //   Alt+Space  -> Shift+Tab (CSI Z) for cycling permission modes
         //   Alt+Enter  -> Ctrl+J (LF) for newline inside multiline input
@@ -794,6 +827,21 @@ module.exports = {
         ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
 
+        // Modal inline widget: own header (Back + title) + the widget fullscreen
+        // below it, decoupled from the terminal body so it never collides with
+        // the input. Esc / Back close it (handled above). Render + bail.
+        if (modalOpen) {
+            var mTitle = inlineW.shortSpec(modal.spec);
+            var mHeaderY = drawHeader(ctx, env, mTitle);
+            var mParams = {};
+            for (var mk in modal.params) mParams[mk] = modal.params[mk];
+            mParams._replyTab = modal.tab;
+            mParams._focused = true;
+            var mSpec = modal.spec.indexOf('(') >= 0 ? modal.spec : modal.spec + '()';
+            env.render(mSpec, { x: 0, y: mHeaderY, w: env.w, h: env.h - mHeaderY, embedded: true, params: mParams });
+            return;
+        }
+
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
@@ -811,7 +859,13 @@ module.exports = {
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
-            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
+            var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
+            // Fallback (chip tapped but hit arrived after the input pass): cache
+            // it and nudge a re-render so the modal shows next frame.
+            if (opened) {
+                env.cache('modal', { spec: opened.spec, params: opened.params, tab: tab });
+                env.timeout(30);
+            }
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);

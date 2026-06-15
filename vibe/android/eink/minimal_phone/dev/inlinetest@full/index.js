@@ -7,7 +7,7 @@
 var inlineW = require('./_inline_widgets.js');
 
 // A fake terminal screen: prose + a self-reserving berrry box (its line count
-// IS the height) + a legacy single-line url, so both paths are exercised.
+// IS the height), then a `modal` box that renders as a launch chip.
 var FAKE_LINES = [
   '$ weather paris',
   'Pick a city:',
@@ -17,7 +17,10 @@ var FAKE_LINES = [
   '| ? a=Paris           |',
   '| ? b=Tokyo           |',
   '| ? c=NYC             |',
-  '|                     |',
+  '+---------------------+',
+  '$ show all glyphs',
+  '+- berrry modal ------+',
+  '| @ app.buttonsheet@full |',
   '+---------------------+',
   '$ '
 ];
@@ -54,9 +57,9 @@ module.exports = {
     }
 
     // Real detection + inline render (tab:0 — no live PTY, reply is a no-op here).
-    var n = inlineW.renderInlineWidgets(ctx, env, FAKE_LINES, {
-      x: x, y: y, w: w, h: h, cellH: cellH, tab: 0
-    });
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: 0 };
+    var n = inlineW.renderInlineWidgets(ctx, env, FAKE_LINES, geom);
+    inlineW.renderModalChips(ctx, env, FAKE_LINES, geom);  // modal boxes -> chips
 
     // Status line at the bottom.
     ctx.setFont(FONT.small);

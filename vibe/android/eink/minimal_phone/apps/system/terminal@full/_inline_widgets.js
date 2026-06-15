@@ -34,7 +34,7 @@ var DEFAULT_WIDGET_ROWS = 8;
 // Box markers. Top carries the keyword; bottom is a plain rule. Content lines
 // tag the spec with "@" and each param with "?", one per line so nothing on a
 // line is long enough to wrap (a wrapped line would break single-row matching).
-var BOX_TOP_RE = /^\+-+\s*berrry\s*-+\+$/;
+var BOX_TOP_RE = /^\+-+\s*berrry(\s+modal)?\s*-+\+$/;  // group1 set -> modal
 var BOX_BOT_RE = /^\+-+\+$/;
 var BOX_SPEC_RE = /^\|\s*@\s*(\S+)\s*\|$/;
 var BOX_PARAM_RE = /^\|\s*\?\s*(\S+)\s*\|$/;
@@ -88,7 +88,10 @@ function parseWidgetUrl(line) {
 
 // --- Box form: starts at line i if it's a top marker; returns the span. ---
 function parseWidgetBox(lines, i) {
-    if (!lines || !BOX_TOP_RE.test(trim(lines[i]))) return null;
+    if (!lines) return null;
+    var mtop = BOX_TOP_RE.exec(trim(lines[i]));
+    if (!mtop) return null;
+    var modal = !!mtop[1];
     var spec = null, params = {};
     for (var j = i + 1; j < lines.length; j++) {
         var ln = trim(lines[j]);
@@ -100,7 +103,7 @@ function parseWidgetBox(lines, i) {
         }
         if (BOX_BOT_RE.test(ln)) {
             if (!specSafe(spec)) return null;
-            return { spec: spec, params: params, top: i, bottom: j, rows: j - i + 1 };
+            return { spec: spec, params: params, top: i, bottom: j, rows: j - i + 1, modal: modal };
         }
         var ms = BOX_SPEC_RE.exec(ln);
         if (ms) { spec = ms[1]; continue; }
@@ -119,12 +122,12 @@ function scanWidgets(lines) {
     for (var r = 0; r < lines.length; r++) {
         var box = parseWidgetBox(lines, r);
         if (box) {
-            out.push({ kind: 'box', row: box.top, rows: box.rows, spec: box.spec, params: box.params, full: false });
+            out.push({ kind: 'box', row: box.top, rows: box.rows, spec: box.spec, params: box.params, modal: box.modal });
             r = box.bottom;
             continue;
         }
         var url = parseWidgetUrl(lines[r]);
-        if (url) out.push({ kind: 'url', row: r, rows: url.rows, spec: url.spec, params: url.params, full: url.full });
+        if (url) out.push({ kind: 'url', row: r, rows: url.rows, spec: url.spec, params: url.params, modal: url.full });
     }
     return out;
 }
@@ -136,7 +139,7 @@ function renderInlineWidgets(ctx, env, lines, geom) {
     var count = 0;
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
-        if (p.full) continue;  // modal handled elsewhere, never inline
+        if (p.modal) continue;  // modal -> launch chip (renderModalChips), never inline
 
         var wy = geom.y + p.row * geom.cellH;
         if (wy >= geom.y + geom.h) continue;
@@ -181,9 +184,54 @@ function renderInlineWidgets(ctx, env, lines, geom) {
     return count;
 }
 
+// Short, human title for a spec: app.buttonsheet@full -> buttonsheet.
+function shortSpec(spec) {
+    return spec.replace(/^app\./, '').replace(/@.*$/, '');
+}
+
+// Modal placements render as a small tappable launch chip in their (small) box
+// footprint instead of inline — the real widget opens fullscreen on tap, fully
+// decoupled from the URL row so it can't collide with the input. Returns the
+// tapped placement {spec, params} this frame, or null. The terminal owns the
+// actual fullscreen overlay + dismiss; here we only draw the chip + hit-test.
+function renderModalChips(ctx, env, lines, geom) {
+    var places = scanWidgets(lines);
+    var tapped = null;
+    for (var pi = 0; pi < places.length; pi++) {
+        var p = places[pi];
+        if (!p.modal) continue;
+        var wy = geom.y + p.row * geom.cellH;
+        if (wy >= geom.y + geom.h) continue;
+        var rows = (p.rows === 'auto' || !p.rows) ? 3 : p.rows;
+        var wh = rows * geom.cellH;
+        if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
+        if (wh < geom.cellH) continue;
+
+        var id = 'berrry_modal_' + p.row;
+        var down = (env.input.pressed === id);
+
+        ctx.clip(geom.x, wy, geom.w, wh); ctx.clear('#FFFFFF'); ctx.unclip();
+        ctx.setColor('#000000');
+        ctx.setLineWidth(RULE);
+        if (down) ctx.fillRect(geom.x, wy, geom.w, wh);
+        else ctx.strokeRect(geom.x, wy, geom.w, wh);
+
+        ctx.setColor(down ? '#FFFFFF' : '#000000');
+        ctx.setFont(FONT.body);
+        var label = '>> open ' + shortSpec(p.spec);
+        ctx.fillText(label, geom.x + 14, wy + Math.floor((wh - FONT.body) / 2));
+
+        env.hitZone(geom.x, wy, geom.w, wh, id);
+        if (env.input.hit === id) tapped = { spec: p.spec, params: p.params };
+    }
+    return tapped;
+}
+
 module.exports = {
     parseWidgetUrl: parseWidgetUrl,
     parseWidgetBox: parseWidgetBox,
     scanWidgets: scanWidgets,
-    renderInlineWidgets: renderInlineWidgets
+    shortSpec: shortSpec,
+    renderInlineWidgets: renderInlineWidgets,
+    renderModalChips: renderModalChips
 };
