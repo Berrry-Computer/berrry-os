@@ -702,13 +702,15 @@ module.exports = {
                 var ft = env.input.touch;
                 var fIsTap = ft && ft.active && (ft.type === 'tap' || ft.type === 'hold');
                 var fTappedRow = null, fStillThere = false;
-                for (var fr = 0; fr < flines.length; fr++) {
-                    var fwd = inlineW.parseWidgetUrl(flines[fr]);
-                    if (!fwd) continue;
-                    if (fr === s.inlineFocusRow) fStillThere = true;
+                var fplaces = inlineW.scanWidgets(flines);
+                for (var fp = 0; fp < fplaces.length; fp++) {
+                    var fwd = fplaces[fp];
+                    if (fwd.full) continue;  // modal, not an inline focus target
+                    var fRows = (fwd.rows === 'auto') ? 8 : fwd.rows;
+                    if (fwd.row === s.inlineFocusRow) fStillThere = true;
                     if (fIsTap) {
-                        var fwy = s._headerY + fr * fCellH;
-                        if (ft.y >= fwy && ft.y < fwy + fwd.rows * fCellH) fTappedRow = fr;
+                        var fwy = s._headerY + fwd.row * fCellH;
+                        if (ft.y >= fwy && ft.y < fwy + fRows * fCellH) fTappedRow = fwd.row;
                     }
                 }
                 if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;  // widget gone

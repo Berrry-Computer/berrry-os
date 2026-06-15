@@ -257,11 +257,25 @@ Add a new provider by dropping `data/providers/<name>/index.js` (exporting metho
 
 The terminal app renders real Vibe widgets **inline over its own screen rows**, so a program running in the PTY (a shell script, or Claude Code itself) can pop up an interactive widget and read the user's answer back. This is plain-text, not an escape sequence, so it survives Claude Code's TUI renderer.
 
-**Protocol:** print a lone line (after trimming) of the form `vibe://<spec>?<k>=<v>&...&_rows=N`. The terminal scans its screen buffer (`apps/system/terminal@full/_inline_widgets.js`, regex `/^vibe:\/\/(\S+)$/`), clears that line + `_rows` rows, and renders the widget there via `env.render(spec, {embedded:true, params:{...query, _replyTab: tab}})`. Underscore keys (`_rows`) are presentation-only; all other (URL-encoded) query pairs become the child's `params`. Spec charset is restricted (`[a-z0-9.@+_-]`, no `/` or `..`). `_rows=N` fixes the height (omit → 8 rows); `_rows=auto` sizes to the child's natural height via a same-frame measure pass — the host sets `cacheShared('_inlineMeasuring')` to a key, renders the child once (the child must publish its desired pixel height to that key and `return` before drawing), then sizes to it. Opt-in: only widgets that honor the flag (e.g. `app.ask`) should use `auto`. Keep the URL ≤79 chars or the 80-col terminal wraps it and the scanner reads a truncated query.
+**Box DSL (preferred — self-reserving):** print a fenced ASCII box; the lines you draw **are** the reserved rows, so the height can't desync from the input (unlike a single-line `_rows=N`, which only *promises* a height and overlays whatever's beneath it — typically Claude's input box). Shape, ~25 cols wide so nothing wraps:
+
+```
++- berrry ------------+
+| @ app.ask@full      |     spec, tagged with @
+| ? q=Pick%20a%20city |     one url-encoded param per line, tagged with ?
+| ? a=Paris           |
+| ? b=Tokyo           |
+|                     |     filler lines count toward height
++---------------------+
+```
+
+Height = (bottom rule row − top marker row + 1). Params go one-per-line so no line is long enough to wrap; a single accidental wrap is stitched. If the host isn't there / the spec is bad, the user just sees a labeled box (graceful fallback). Markers: top `/^\+-+ berrry -+\+$/`, bottom `/^\+-+\+$/`, spec `| @ <spec> |`, param `| ? k=v |`. Parsing + render live in `apps/system/terminal@full/_inline_widgets.js` (`scanWidgets`); `dev/inlinetest@full` renders it offscreen for review.
+
+**Single-line form (legacy overlay):** print a lone line `berrry://<spec>?<k>=<v>&...&_rows=N` (regex `/^(?:berrry|vibe):\/\/(\S+)$/`; `vibe://` still accepted). The terminal clears that line + `_rows` rows and renders the widget via `env.render(spec, {embedded:true, params:{...query, _replyTab: tab}})`. `_rows=N` fixes the height (omit → 8); `_rows=auto` measures the child (host sets `cacheShared('_inlineMeasuring')`, child publishes its pixel height there and `return`s before drawing); `_rows=full` flags it for the fullscreen-modal path. Underscore keys are presentation-only; other pairs become `params`. Spec charset `[a-z0-9.@+_-]`, no `/`/`..`. **Caller must reserve the rows itself** (the box DSL avoids this) and keep the line ≤79 cols or the 80-col terminal wraps it and the scanner truncates the query.
 
 **Reply stream (widget -> program):** the widget gets `env.params._replyTab` (the PTY id) and calls `env.termWrite(answer + '\r', tab)` — the `\r` submits the line into that PTY's stdin. If Claude printed the URL, the answer arrives as its next user turn; a shell script reads it with `read -r REPLY` right after the `echo`.
 
-**CAUTION:** never emit a bare `vibe://...` line in chat/docs you expect to show on-device — the scanner reads the *live screen buffer* and will render it as a real widget. Wrap it in a shell command or prefix the line so the trimmed text doesn't start with `vibe://`.
+**CAUTION:** never emit a bare `berrry://...`/`vibe://...` line (or a `+- berrry -+` box) in chat/docs you expect to show on-device — the scanner reads the *live screen buffer* and will render it as a real widget. Wrap it in a shell command or prefix the line so the trimmed text doesn't start with the marker.
 
 **Generic ask widget:** `app.ask@full` (`apps/system/ask@full/index.js`) covers the common cases — params `q` (question, wraps), `a`..`f` (up to 6 choices), `multi=1` (multi-select, `[Send]` submits comma-joined), `free=0` (hide the free-text "Other" field), `placeholder`. Tapping a choice replies immediately (single mode); bare keypresses go to the free-text field, Enter or `[Send]` submits the typed/selected answer. `app.citypick@full` is the original minimal demo. Example invocations (shown as shell so they don't trip the scanner):
 

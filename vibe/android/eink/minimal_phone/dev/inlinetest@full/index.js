@@ -6,12 +6,19 @@
 //     > /sdcard/berry-os/vibe/testbed.json
 var inlineW = require('./_inline_widgets.js');
 
-// A fake terminal screen: prose + a lone widget url + reserved blank rows.
+// A fake terminal screen: prose + a self-reserving berrry box (its line count
+// IS the height) + a legacy single-line url, so both paths are exercised.
 var FAKE_LINES = [
   '$ weather paris',
-  'Here is a city picker:',
-  'vibe://app.citypick@full?_rows=8',
-  '', '', '', '', '', '', '',
+  'Pick a city:',
+  '+- berrry ------------+',
+  '| @ app.ask@full      |',
+  '| ? q=Pick%20a%20city |',
+  '| ? a=Paris           |',
+  '| ? b=Tokyo           |',
+  '| ? c=NYC             |',
+  '|                     |',
+  '+---------------------+',
   '$ '
 ];
 
