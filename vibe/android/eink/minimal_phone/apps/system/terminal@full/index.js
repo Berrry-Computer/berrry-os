@@ -625,7 +625,11 @@ module.exports = {
         // own back handling, so closing the modal never pops the nav stack.
         var modal = env.cache('modal');
         var modalJustClosed = false;
-        if (modal && (key === 'Escape' || hit === 'back_btn')) {
+        // Use the canonical backPressed() predicate (Escape, the hardware Back
+        // key, AND a tap in the back zone) so EVERY back trigger closes the
+        // modal here and is consumed before handleBack — otherwise hardware Back
+        // falls through to env.back() and pops the terminal off the nav stack.
+        if (modal && backPressed(env)) {
             env.cache('modal', null);
             modal = null;
             modalJustClosed = true;
