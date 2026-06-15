@@ -304,8 +304,9 @@ function drawHeader(ctx, env, title, opts) {
       var ax = ar - aw;
       var ap = pressing(env, ax, ay, aw, ah);
       var afill = act.filled ? !ap : ap;
+      // Header actions are borderless by default — like Back, just text/icon
+      // with fill-on-press feedback. Pass {filled:true} for a solid button.
       if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
-      else if (!act.ghost) { ctx.setLineWidth(RULE); ctx.strokeRect(ax, ay, aw, ah); }
       if (act.icon) drawIcon(ctx, act.icon, ax, ay, aw, ah);
       else ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
       if (afill) ctx.setColor('#000000');
