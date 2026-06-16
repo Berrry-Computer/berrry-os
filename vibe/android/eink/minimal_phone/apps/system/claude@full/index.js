@@ -119,15 +119,14 @@ var TITLE_HEAD_BYTES = 65536;
 // env.cacheShared('sessionTabs').
 // we filter by env.termAlive(tabIdx) since the map can hold stale slots after
 // claude exits but bash stays.
-function _liveSessions(env, provider) {
+function _liveSessions(env) {
   var map = env.cacheShared('sessionTabs');
   if (!map || typeof map !== 'object') return null;
   var live = {};
   for (var key in map) {
     var tab = map[key];
     if (typeof tab === 'number' && env.termAlive(tab)) {
-      var prefix = provider + ':';
-      if (key.indexOf(prefix) === 0) live[key.substring(prefix.length)] = true;
+      live[key] = true;
     }
   }
   return live;
@@ -139,7 +138,6 @@ module.exports = {
 
   init(env) {
     initState(env, {
-      provider: 'claude',
       query: '',
       scroll: 0
     });
@@ -148,7 +146,9 @@ module.exports = {
   },
 
   _sessions: function(env) {
-    return env.state.provider === 'codex' ? this._codexSessions(env) : this._claudeSessions(env);
+    var sessions = this._claudeSessions(env).concat(this._codexSessions(env));
+    sessions.sort(function(a, b) { return b.mtime - a.mtime; });
+    return sessions;
   },
 
   _claudeSessions: function(env) {
@@ -158,10 +158,10 @@ module.exports = {
     // GC/JIT failure. Cache survives hot reload, dies on process restart.
     var entries = env.fs.readDirStat(SESSIONS_DIR);
     if (!entries) {
-      env.scratch('sessionsError', 'Sessions dir not found');
+      env.scratch('claudeSessionsError', 'Claude sessions not readable');
       return [];
     }
-    env.scratch('sessionsError', null);
+    env.scratch('claudeSessionsError', null);
 
     var titles = env.cache('titles') || {};
     var out = [];
@@ -193,10 +193,10 @@ module.exports = {
     var years = env.fs.readDirStat(CODEX_SESSIONS_DIR);
     if (!years) {
       env.scratch('codexProbe', 'readDirStat returned null for ' + CODEX_SESSIONS_DIR);
-      env.scratch('sessionsError', 'Codex sessions not readable');
+      env.scratch('codexSessionsError', 'Codex sessions not readable');
       return out;
     }
-    env.scratch('sessionsError', null);
+    env.scratch('codexSessionsError', null);
 
     var titles = env.cache('codexTitles') || {};
     var rolloutCount = 0;
@@ -242,8 +242,8 @@ module.exports = {
     return out;
   },
 
-  _launchSession: function(env, sessionId, prompt) {
-    var provider = env.state.provider || 'claude';
+  _launchSession: function(env, sessionId, prompt, provider) {
+    provider = provider || 'claude';
     var action = sessionId ? 'resume' : 'new';
     var id = sessionId || (provider === 'claude' ? _uuid() : '');
     env.fs.write(AGENT_HANDOFF, JSON.stringify({
@@ -261,7 +261,6 @@ module.exports = {
     var s = env.state;
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
-    if (!s.provider) s.provider = 'claude';
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -278,20 +277,6 @@ module.exports = {
       ly.gap();
     }
 
-    var tabH = 48;
-    var tabRow = layoutX(PAD, W - PAD * 2).cols(2, GAP);
-    if (drawButton(ctx, env, 'Claude', tabRow[0].x, ly.y, tabRow[0].w, tabH, 'provider_claude', { filled: s.provider === 'claude' })) {
-      s.provider = 'claude';
-      s.scroll = 0;
-      s.query = '';
-    }
-    if (drawButton(ctx, env, 'Codex', tabRow[1].x, ly.y, tabRow[1].w, tabH, 'provider_codex', { filled: s.provider === 'codex' })) {
-      s.provider = 'codex';
-      s.scroll = 0;
-      s.query = '';
-    }
-    ly.gap(tabH + (compact ? GAP / 2 : GAP));
-
     // Prompt field + new-session button share one row. Typing filters the
     // list; Enter (or tapping + New) kicks off a session, using the query as
     // the initial prompt (empty query = plain shell start). The field
@@ -303,7 +288,7 @@ module.exports = {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt);
+      this._launchSession(env, '', prompt, 'codex');
       return;
     } else if (env.input.text && env.input.text.length === 1) {
       s.query += env.input.text;
@@ -312,8 +297,8 @@ module.exports = {
 
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
-    // Field flexes; the New button sizes to its label so it never ellipsizes.
-    var newLabel = '+ New';
+    // Field flexes; new sessions currently default to Codex.
+    var newLabel = 'Codex';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
@@ -322,39 +307,37 @@ module.exports = {
 
     var ry = ly.reserve(rowH);
     drawTextField(ctx, env, s.query, fieldX, ry, fieldW, rowH, 'search', fieldOpts);
-    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_session', { filled: true })) {
+    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_codex', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt);
+      this._launchSession(env, '', prompt, 'codex');
       return;
     }
     ly.gap(GAP * 2);
 
     var sessions = this._sessions(env);
-    var err = env.scratch('sessionsError');
+    var claudeErr = env.scratch('claudeSessionsError');
+    var codexErr = env.scratch('codexSessionsError');
+    var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
     var q = (s.query || '').toLowerCase();
     var filtered = sessions.filter(function(it) {
       if (!q) return true;
-      return ((it.title || '') + ' ' + it.id).toLowerCase().indexOf(q) >= 0;
+      return ((it.title || '') + ' ' + it.id + ' ' + it.provider).toLowerCase().indexOf(q) >= 0;
     });
 
     if (err) {
       ctx.setFont(FONT.small);
       ctx.fillText(err, PAD, ly.y);
-      if (s.provider === 'codex') {
-        var probe = env.scratch('codexProbe');
-        if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, ly.y + FONT.small + 6);
-      }
+      var probe = env.scratch('codexProbe');
+      if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, ly.y + FONT.small + 6);
       return;
     }
 
     if (filtered.length === 0) {
       ctx.setFont(FONT.small);
       var msg = sessions.length === 0
-        ? (s.provider === 'codex'
-          ? 'No Codex sessions found.'
-          : 'No sessions yet. Tap "+ New session" to start one.')
+        ? 'No sessions yet.'
         : 'No matches for "' + s.query + '".';
       var maxW = W - PAD * 2;
       var words = msg.split(' ');
@@ -372,10 +355,8 @@ module.exports = {
         }
       }
       if (line) ctx.fillText(line, PAD, yy);
-      if (s.provider === 'codex') {
-        var probe = env.scratch('codexProbe');
-        if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
-      }
+      var probe = env.scratch('codexProbe');
+      if (sessions.length === 0 && probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
       return;
     }
 
@@ -406,14 +387,15 @@ module.exports = {
       ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
       : new Date();
 
-    var live = _liveSessions(env, s.provider);
+    var live = _liveSessions(env);
 
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
       var it = filtered[vi + scroll];
       var iy = ly.y + vi * sessionRowH;
-      var isPressed = env.input.pressed === 'sess:' + it.id;
-      var isLive = !!(live && live[it.id]);
+      var rowKey = it.provider + ':' + it.id;
+      var isPressed = env.input.pressed === 'sess:' + rowKey;
+      var isLive = !!(live && live[rowKey]);
 
       if (isPressed) {
         ctx.fillRect(0, iy, W, sessionRowH);
@@ -428,14 +410,21 @@ module.exports = {
       ctx.setFont(FONT.small);
       var dateW = dateStr ? ctx.measureText(dateStr).width : 0;
       var dateGap = dateStr ? GAP : 0;
+      var model = it.provider === 'codex' ? 'Codex' : 'Claude';
+      var modelW = ctx.measureText(model).width;
+      var modelGap = GAP;
 
       if (isLive) {
         ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
       }
 
       ctx.setFont(compact ? FONT.small : FONT.body);
-      var title = truncateText(ctx, it.title, W - PAD * 2 - dateW - dateGap);
+      var titleMaxW = W - PAD * 2 - dateW - dateGap - modelW - modelGap;
+      var title = truncateText(ctx, it.title, titleMaxW);
       ctx.fillText(title, PAD, titleY);
+
+      ctx.setFont(FONT.small);
+      ctx.fillText(model, PAD + titleMaxW + modelGap, titleY + 2);
 
       if (dateStr) {
         ctx.setFont(FONT.small);
@@ -443,11 +432,11 @@ module.exports = {
       }
 
       if (isPressed) ctx.setColor('#000000');
-      env.hitZone(0, iy, W, sessionRowH, 'sess:' + it.id);
+      env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
 
-      if (env.input.hit === 'sess:' + it.id) {
+      if (env.input.hit === 'sess:' + rowKey) {
         ctx.unclip();
-        this._launchSession(env, it.id);
+        this._launchSession(env, it.id, '', it.provider);
         return;
       }
     }

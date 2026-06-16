@@ -508,7 +508,11 @@ static int vibe_tick(struct android_app* app) {
                 unlink(VIBE_ROOT "/term_dump_req");
                 for (int t = 0; t < MAX_TERMINALS; t++) {
                     Terminal* term = jsc_terminal_get_id(v->jsc, t);
-                    if (term) { terminal_dump(term, VIBE_ROOT "/term_dump.txt"); break; }
+                    if (!term) continue;
+                    char dump_path[256];
+                    snprintf(dump_path, sizeof(dump_path), VIBE_ROOT "/term_dump_%d.txt", t);
+                    terminal_dump(term, dump_path);
+                    if (t == 0) terminal_dump(term, VIBE_ROOT "/term_dump.txt");
                 }
             }
         }

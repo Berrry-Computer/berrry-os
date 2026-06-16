@@ -198,6 +198,7 @@ function buildAgentCommand(h) {
             var awk = "awk '/\\\"type\\\":\\\"thread.started\\\"/ { if (match($0, /\\\"thread_id\\\":\\\"[^\\\"]+\\\"/)) { s=substr($0,RSTART,RLENGTH); sub(/^\\\"thread_id\\\":\\\"/,\\\"\\\",s); sub(/\\\"$/,\\\"\\\",s); print s; exit } } }'";
             var cmd = 'OUT="${TMPDIR:-/data/data/com.vibe.os/files/usr/tmp}/codex-agent-new.jsonl"'
                 + '; mkdir -p "$(dirname "$OUT")"'
+                + '; echo "Starting Codex session..."'
                 + '; codex exec --json' + cdArg + ' ' + shellQuote(initPrompt)
                 + ' > "$OUT" </dev/null'
                 + '; ID=$(' + awk + ' "$OUT")'
@@ -237,6 +238,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
     if (!screen) return;
 
     ctx.setFont(TERM_FONT, 'mono');
+    ctx.setColor('#000000');
     var m = ctx.measureText('M');
     var cellW = m.width;
     var cellH = m.height + 4;
@@ -248,7 +250,8 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
 
     if (cols !== screen.cols || rows !== screen.rows) {
         env.termResize(cols, rows, tabId);
-        return;
+        cols = Math.min(cols, screen.cols);
+        rows = Math.min(rows, screen.rows);
     }
 
     var ATTR_INVERSE = 2;
@@ -283,6 +286,45 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
             if (isInverse || isCursor) ctx.setColor('#000000');
         }
     }
+}
+
+function termScreenHasText(env, tabId) {
+    var screen = env.termGetLines(tabId);
+    if (!screen || !screen.lines) return false;
+    for (var i = 0; i < screen.lines.length; i++) {
+        var line = screen.lines[i] || '';
+        if (line.replace(/\s+/g, '').length > 0) return true;
+    }
+    return false;
+}
+
+function rescueBlankShell(env, s, tabId) {
+    s.blankSince = s.blankSince || {};
+    s.blankRescue = s.blankRescue || {};
+    var key = String(tabId);
+    var screen = env.termGetLines(tabId);
+
+    if (termScreenHasText(env, tabId)) {
+        delete s.blankSince[key];
+        delete s.blankRescue[key];
+        return false;
+    }
+
+    if (!screen || screen.cursorRow > 1 || screen.cursorCol > 1) {
+        return false;
+    }
+
+    var now = Date.now();
+    if (!s.blankSince[key]) s.blankSince[key] = now;
+    if (!s.blankRescue[key] && now - s.blankSince[key] > 1200) {
+        env.termWrite('exec "${PREFIX:-/data/data/com.vibe.os/files/usr}/bin/bash" --rcfile "${HOME:-/sdcard/berry-os}/.profile" -i\r', tabId);
+        s.blankRescue[key] = now;
+        env.timer(250);
+        return true;
+    }
+
+    env.timer(250);
+    return false;
 }
 
 // Count how many tabs are open (alive)
@@ -847,6 +889,13 @@ module.exports = {
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
+            if (rescueBlankShell(env, s, tab)) {
+                ctx.setFont(FONT.body);
+                centerText(ctx, 'Starting shell...', headerY + 40, env.w);
+            } else if (!termScreenHasText(env, tab)) {
+                ctx.setFont(FONT.body);
+                centerText(ctx, 'Starting shell...', headerY + 40, env.w);
+            }
             var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
             // Chip tapped: push the modal onto the real nav stack. The payload
             // rides in cacheShared (navigate's own params are size-limited); the
