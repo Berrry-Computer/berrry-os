@@ -289,6 +289,19 @@ echo 'vibe://app.ask@full?q=Commit%20message%3F&free=1&placeholder=type...&_rows
 read -r REPLY   # blocks until the user taps/submits; widget termWrite's the answer + \r
 ```
 
+**Design-choice picker:** `app.pick@full` (`apps/system/pick@full/index.js`) shows several **option widgets** one per page — the user swipes (or taps the pager arrows) between them and taps "Pick"; the chosen label replies back and the modal auto-closes. Use it (as a `berrry modal` box) to present design choices as real rendered widgets instead of a text survey. Params: `q` (prompt), `o1`..`o8` (option widget specs, rendered embedded as the preview), `l1`..`l8` (labels; the label is the reply). Typically the options are small preview widgets you author per choice. Box form:
+
+```
++- berrry modal -+
+| @ app.pick@full |
+| ? q=Which layout? |
+| ? o1=dev.preview_a@full |
+| ? l1=Compact |
+| ? o2=dev.preview_b@full |
+| ? l2=Spacious |
++----------------+
+```
+
 Note: a brand-new widget directory isn't in the resolution map until a tree rescan — trigger one by rewriting `lib/_stdlib.js` (forces a full JSC reload), since a new dir alone won't hot-reload.
 
 ## Key Implementation Details
