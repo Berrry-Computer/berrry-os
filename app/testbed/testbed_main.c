@@ -72,14 +72,76 @@ static void inject_state(const char* spec, const char* state_path) {
     free(data);
 }
 
+/* JS prelude installing globalThis.__tbMakeJni — a fixture-backed fake of
+ * env.jni. The testbed_stubs jni_bridge_register() calls it per env build, so
+ * provider/permission widgets (calendar, contacts, ...) render hermetically
+ * against globalThis.__tbFakes. Fixture shape:
+ *   { perm: {"<permString>"|"*": "granted"},
+ *     content: { calendars:[{col:val,...}], instances:[...], events:[...] } }
+ * Rows are column-keyed objects; query() reassembles them in the column order
+ * the provider requested, so it's provider-agnostic. */
+static const char* TB_FAKE_JNI_PRELUDE =
+"globalThis.__tbMakeJni = function(env){\n"
+"  var F = globalThis.__tbFakes || {};\n"
+"  function tableFor(uri){\n"
+"    uri = String(uri||'');\n"
+"    if (/calendars/.test(uri)) return 'calendars';\n"
+"    if (/instances/.test(uri)) return 'instances';\n"
+"    if (/events/.test(uri))    return 'events';\n"
+"    var m = uri.match(/content:\\/\\/[^/]+\\/([a-zA-Z_]+)/);\n"
+"    return m ? m[1] : null;\n"
+"  }\n"
+"  function rowsFor(uri, columns){\n"
+"    var key = tableFor(uri);\n"
+"    var rows = (F.content && F.content[key]) || [];\n"
+"    columns = columns || [];\n"
+"    return rows.map(function(o){\n"
+"      return columns.map(function(c){ return (o && c in o) ? String(o[c]) : null; });\n"
+"    });\n"
+"  }\n"
+"  function permResult(perm){\n"
+"    var p = F.perm || {};\n"
+"    var v = (p[perm] != null) ? p[perm] : p['*'];\n"
+"    return (v === 'granted' || v === 0 || v === true) ? 0 : -1;\n"
+"  }\n"
+"  var noop = function(){ var cb = arguments[arguments.length-1]; if (typeof cb==='function') cb(null, null); };\n"
+"  return {\n"
+"    getActivity: function(){ return 1; },\n"
+"    release: function(){},\n"
+"    getService: function(name, cb){ cb(null, 1); },\n"
+"    findClass: function(n, cb){ cb(null, 1); },\n"
+"    newObject: function(){ var cb=arguments[arguments.length-1]; cb(null, 1); },\n"
+"    newArray: function(){ var cb=arguments[arguments.length-1]; cb(null, 1); },\n"
+"    setElement: function(){ var cb=arguments[arguments.length-1]; cb(null); },\n"
+"    getField: noop, getStaticField: noop,\n"
+"    getArrayLength: function(){ return 0; },\n"
+"    callStatic: noop, callStaticSync: function(){ return null; },\n"
+"    callSync: function(){ return 0; },\n"
+"    call: function(handle, method, sig, args, cb){\n"
+"      if (method === 'checkSelfPermission') { cb(null, permResult(args && args[0])); return; }\n"
+"      if (typeof cb === 'function') cb(null, null);\n"
+"    },\n"
+"    content: {\n"
+"      query: function(uri, columns, sel, args, sort, cb){ cb(null, rowsFor(uri, columns)); },\n"
+"      insert: function(uri, values, cb){ cb(null, 'content://fake/1'); },\n"
+"      update: function(uri, values, sel, args, cb){ cb(null, 1); },\n"
+"      'delete': function(uri, sel, args, cb){ cb(null, 1); },\n"
+"      observe: function(uri, cb){ return -1; },\n"
+"      unobserve: function(){}\n"
+"    }\n"
+"  };\n"
+"};\n";
+
 int main(int argc, char** argv) {
     const char* spec = NULL;
     const char* state_path = NULL;
+    const char* fakes_path = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
     int w = DEFAULT_SCREEN_W, h = DEFAULT_SCREEN_H;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
+        else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--h") && i + 1 < argc) h = atoi(argv[++i]);
@@ -87,8 +149,8 @@ int main(int argc, char** argv) {
     }
     if (!spec || w <= 0 || h <= 0) {
         fprintf(stderr,
-            "usage: vibe-testbed <spec> [--state f.json] [--out out.png] "
-            "[--w 600] [--h 800]\n");
+            "usage: vibe-testbed <spec> [--state f.json] [--fakes fx.json] "
+            "[--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
 
@@ -124,6 +186,28 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    /* Install fixture-backed fakes (env.jni provider/permission) before the
+     * first render. The fixture file is valid JSON, so it embeds directly as a
+     * JS expression. testbed_stubs jni_bridge_register() wires env.jni to the
+     * prelude per env build. */
+    if (fakes_path) {
+        long fn = 0;
+        char* fjson = read_file(fakes_path, &fn);
+        if (!fjson) {
+            fprintf(stderr, "warn: cannot read --fakes %s\n", fakes_path);
+        } else {
+            size_t need = (size_t)fn + 64;
+            char* setter = (char*)malloc(need);
+            snprintf(setter, need, "globalThis.__tbFakes = %s;", fjson);
+            if (jsc_eval(jsc, setter) != 0)
+                fprintf(stderr, "warn: --fakes JSON failed to eval\n");
+            if (jsc_eval(jsc, TB_FAKE_JNI_PRELUDE) != 0)
+                fprintf(stderr, "warn: fake-jni prelude failed to eval\n");
+            free(setter);
+            free(fjson);
+        }
+    }
+
     char* js = widget_load_js(spec);
     if (!js) {
         fprintf(stderr, "error: widget not found: %s\n", spec);
@@ -145,8 +229,15 @@ int main(int argc, char** argv) {
      * JS callbacks (which set state), then we re-render to paint the response.
      * A callback may issue follow-up requests, so loop until the queue drains.
      * Capped so a misbehaving widget can't spin forever. */
+    /* With --fakes, env.jni callbacks fire synchronously but the provider wraps
+     * them in Promises, so the data lands across a few microtask hops
+     * (listCalendars -> listEvents -> state). JSC drains microtasks at each
+     * render boundary, so force a minimum of re-renders to let the chain settle
+     * even when net_pump has nothing. */
+    int min_iters = fakes_path ? 5 : 0;
     for (int i = 0; i < 16; i++) {
-        if (net_pump() <= 0) break;
+        int pumped = net_pump();
+        if (pumped <= 0 && i >= min_iters) break;
         input_clear_hit_zones(&input_mgr);
         jsc_set_rect(jsc, spec, 0, 0, w, h);
         jsc_call_render(jsc, spec);

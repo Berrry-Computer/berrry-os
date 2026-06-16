@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <JavaScriptCore/JavaScript.h>
+
 #include "jni_bridge.h"
 #include "webview.h"
 
@@ -29,7 +31,27 @@ void jni_bridge_set_input(InputState* input, int* needs_render) {
 void jni_bridge_show_keyboard(void) {}
 void jni_bridge_hide_keyboard(void) {}
 int  jni_bridge_pump(void) { return 0; }
-void jni_bridge_register(JSContextRef ctx, JSObjectRef env) { (void)ctx; (void)env; }
+/* Headless: there's no JavaVM. But if the testbed installed a JS fake
+ * (globalThis.__tbMakeJni, from --fakes), set env.jni = __tbMakeJni(env) so
+ * provider/permission-backed widgets (calendar, contacts, ...) render against
+ * fixtures. Called by the bridge each time it builds an env object. */
+void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
+    if (!ctx || !env) return;
+    JSObjectRef global = JSContextGetGlobalObject(ctx);
+    JSStringRef mk = JSStringCreateWithUTF8CString("__tbMakeJni");
+    JSValueRef fnv = JSObjectGetProperty(ctx, global, mk, NULL);
+    JSStringRelease(mk);
+    if (!fnv || !JSValueIsObject(ctx, fnv)) return;
+    JSObjectRef fn = JSValueToObject(ctx, fnv, NULL);
+    if (!fn || !JSObjectIsFunction(ctx, fn)) return;
+    JSValueRef args[1] = { env };
+    JSValueRef res = JSObjectCallAsFunction(ctx, fn, NULL, 1, args, NULL);
+    if (res && JSValueIsObject(ctx, res)) {
+        JSStringRef jni = JSStringCreateWithUTF8CString("jni");
+        JSObjectSetProperty(ctx, env, jni, res, kJSPropertyAttributeNone, NULL);
+        JSStringRelease(jni);
+    }
+}
 JNIEnv* jni_bridge_get_env(int* was_attached) {
     if (was_attached) *was_attached = 0;
     return NULL;

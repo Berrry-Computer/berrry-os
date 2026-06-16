@@ -3242,6 +3242,21 @@ void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
     call_widget_func(bridge, idx, "render");
 }
 
+int jsc_eval(JSCBridge* bridge, const char* code) {
+    if (!bridge || !bridge->ctx || !code) return -1;
+    JSStringRef src = JSStringCreateWithUTF8CString(code);
+    JSValueRef exc = NULL;
+    JSEvaluateScript(bridge->ctx, src, NULL, NULL, 0, &exc);
+    JSStringRelease(src);
+    if (exc) {
+        char* msg = jsvalue_to_cstring(bridge->ctx, exc);
+        LOGE("jsc_eval exception: %s", msg ? msg : "(unknown)");
+        free(msg);
+        return -1;
+    }
+    return 0;
+}
+
 void jsc_call_destroy(JSCBridge* bridge, const char* widget_id) {
     int idx = find_widget(bridge, widget_id);
     if (idx < 0) return;

@@ -22,6 +22,11 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);
 void jsc_call_init(JSCBridge* bridge, const char* widget_id);
 void jsc_call_render(JSCBridge* bridge, const char* widget_id);
 void jsc_call_destroy(JSCBridge* bridge, const char* widget_id);
+
+/* Evaluate a JS snippet in the bridge's global context. Returns 0 on success,
+ * -1 on a JS exception (logged). Used by the offscreen testbed to install
+ * fixtures / fakes before rendering. */
+int jsc_eval(JSCBridge* bridge, const char* code);
 void jsc_set_rect(JSCBridge* bridge, const char* widget_id, int x, int y, int w, int h);
 void jsc_set_params(JSCBridge* bridge, const char* widget_id, const char* params_json);
 void jsc_destroy(JSCBridge* bridge);

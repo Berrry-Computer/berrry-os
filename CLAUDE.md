@@ -234,8 +234,11 @@ Fields: `spec` (required widget spec), `state` (optional path to JSON state file
 bash scripts/build-testbed.sh                       # builds $PREFIX/bin/vibe-testbed
 vibe-testbed 'app.clock@full()' --out out.png        # render to PNG
 vibe-testbed 'app.weather@full()' --state s.json     # seed state; env.http also works live
-# flags: --state f.json  --out out.png  --w 600  --h 800
+vibe-testbed 'app.calendar@full()' --fakes fx.json   # fixture-backed provider/permission
+# flags: --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800
 ```
+
+`--fakes fx.json` makes provider/permission-gated widgets (calendar, contacts, sms — anything going through `env.jni.content` / `checkSelfPermission`) render hermetically: `testbed_stubs.c:jni_bridge_register` installs a JS fake of `env.jni` (the `TB_FAKE_JNI_PRELUDE` in `testbed_main.c`) backed by the fixture. Fixture shape: `{ perm:{"*":"granted"}, content:{ <table>:[ {col:val,...}, ... ] } }` — rows are column-keyed objects, and `content.query` reassembles them in whatever column order the provider asked for, so it's provider-agnostic (table picked from the URI: `calendars`/`instances`/`events`/…). Example generator + sample: `vibe/data/test/calendar-fixture.json`. Caveat: a widget whose `init()` unconditionally overwrites a state field (e.g. calendar forces `selectedDay=today`) will clobber that injected `--state` field on the first render — fixtures fix *data*, not init-forced state.
 
 Builds on-device (clang in the bootstrap) or on an Ascii Box. Needs `libjsc.so` (from `scripts/build-native.sh`) and `libc++_shared.so` (auto-extracted from the APK) in `$DATA_DIR/lib`. State is sandboxed via a compile-time `-DSTATE_DIR` override (see `app/jni/paths.h`).
 
