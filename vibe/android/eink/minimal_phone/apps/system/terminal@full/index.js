@@ -298,6 +298,12 @@ function termScreenHasText(env, tabId) {
     return false;
 }
 
+function termLooksNewborn(env, tabId) {
+    var screen = env.termGetLines(tabId);
+    if (!screen || termScreenHasText(env, tabId)) return false;
+    return screen.cursorRow <= 1 && screen.cursorCol <= 1;
+}
+
 function rescueBlankShell(env, s, tabId) {
     s.blankSince = s.blankSince || {};
     s.blankRescue = s.blankRescue || {};
@@ -310,7 +316,7 @@ function rescueBlankShell(env, s, tabId) {
         return false;
     }
 
-    if (!screen || screen.cursorRow > 1 || screen.cursorCol > 1) {
+    if (!termLooksNewborn(env, tabId)) {
         return false;
     }
 
@@ -891,9 +897,11 @@ module.exports = {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
             if (rescueBlankShell(env, s, tab)) {
                 ctx.setFont(FONT.body);
+                ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
-            } else if (!termScreenHasText(env, tab)) {
+            } else if (termLooksNewborn(env, tab)) {
                 ctx.setFont(FONT.body);
+                ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
             var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
