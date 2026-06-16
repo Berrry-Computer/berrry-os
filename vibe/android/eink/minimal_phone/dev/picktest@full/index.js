@@ -1,16 +1,18 @@
-// Renders app.pick with a few real option widgets so the pager can be reviewed
-// offscreen: vibe-testbed 'app.picktest@full()' --w 600 --h 720
+// Renders app.pick the way modal_host does (below a ~60px header band) with the
+// counter shown first, so the pager position + preview clipping can be checked.
+// vibe-testbed 'app.picktest@full()' --w 600 --h 800
 module.exports = {
   name: 'app.picktest',
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    ctx.fillRect(0, 56, env.w, RULE);  // simulate modal_host header strip
     env.render('app.pick@full()', {
-      x: 0, y: 0, w: env.w, h: env.h, embedded: true,
+      x: 0, y: 60, w: env.w, h: env.h - 60, embedded: true,
       params: {
         q: 'Which layout do you prefer?',
-        o1: 'display.battery@small', l1: 'Battery',
-        o2: 'view.counter@small', l2: 'Counter',
-        o3: 'display.weather_week@small', l3: 'Weather week'
+        o1: 'view.counter@small', l1: 'Counter',
+        o2: 'display.battery@small', l2: 'Battery'
       }
     });
   }

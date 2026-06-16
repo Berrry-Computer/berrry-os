@@ -1,5 +1,5 @@
 // Vibe OS Standard Library — auto-loaded before widgets
-// (touch: revert nav modal -> overlay; drop modal_host)
+// (touch: nav-stack modal working; pick layout fix)
 
 // Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
 // app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/

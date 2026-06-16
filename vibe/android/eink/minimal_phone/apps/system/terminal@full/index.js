@@ -601,13 +601,8 @@ module.exports = {
             }
         }
 
-        // While a modal is open, terminal nav (tab swipe/scroll, pager chevrons)
-        // is suppressed — those gestures belong to the modal child, otherwise a
-        // swipe/arrow double-lands (switches a tab AND pages the modal).
-        var modalNow = !!env.cache('modal');
-
         // --- Swipe left/right to switch tabs ---
-        if (!modalNow && env.input.swipe && env.input.swipe.active) {
+        if (env.input.swipe && env.input.swipe.active) {
             if (env.input.swipe.dir === 'left' && tab < s.tabCount - 1) {
                 s.activeTab = tab + 1;
             } else if (env.input.swipe.dir === 'right' && tab > 0) {
@@ -620,48 +615,13 @@ module.exports = {
         }
 
         // --- Pager chevrons switch tabs ---
-        if (!modalNow && env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
-        if (!modalNow && env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
+        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
+        if (env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
         tab = s.activeTab;
 
-        // --- Modal inline widget (berrry box with the `modal` verb) ---
-        // Lives in env.cache so it dies with the process, not persisted. Esc or
-        // the modal header's Back closes it — handled here, BEFORE the terminal's
-        // own back handling, so closing the modal never pops the nav stack.
-        var modal = env.cache('modal');
-        var modalJustClosed = false;
-        // Use the canonical backPressed() predicate (Escape, the hardware Back
-        // key, AND a tap in the back zone) so EVERY back trigger closes the
-        // modal here and is consumed before handleBack — otherwise hardware Back
-        // falls through to env.back() and pops the terminal off the nav stack.
-        if (modal && backPressed(env)) {
-            env.cache('modal', null);
-            modal = null;
-            modalJustClosed = true;
-        }
-        var modalOpen = !!modal;
-
-        // Auto-close once the inline child replied (it can't self-dismiss). The
-        // child sets cacheShared('_inlineReplied') during the previous frame's
-        // modal render; consume it here. Clear any stale flag when no modal is
-        // open (e.g. an inline, non-modal ask replied).
-        if (env.cacheShared('_inlineReplied')) {
-            env.cacheShared('_inlineReplied', null);
-            if (modalOpen) {
-                env.cache('modal', null);
-                modal = null;
-                modalOpen = false;
-                modalJustClosed = true;
-            }
-        }
-
-        // (The chip tap that opens a modal is detected during render — see the
-        // drawInlineWidgets call site — and opened on the NEXT frame, after the
-        // tap releases, so it can't click through onto the modal's buttons.)
-
         // --- Back handling: tap "< Back" or hardware Back key ---
-        // Skip if we just consumed the back tap to close the info / modal.
-        if (!infoJustClosed && !modalJustClosed && handleBack(env)) return;
+        // Skip if we just consumed the back tap to close the info screen.
+        if (!infoJustClosed && handleBack(env)) return;
 
         // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
         if (!env.termAlive(0)) {
@@ -736,7 +696,7 @@ module.exports = {
         // press Escape to return focus to the shell. Default (nothing tapped) is
         // unchanged: inlineFocused stays false and the PTY gets every key.
         var inlineFocused = false;
-        if (s._headerY != null && !modalOpen) {
+        if (s._headerY != null) {
             var fscreen = env.termGetLines(tab);
             var flines = fscreen && fscreen.lines ? fscreen.lines : null;
             if (flines) {
@@ -772,10 +732,9 @@ module.exports = {
         var command = env.input.command;
         var mod = sym || command || ctrl;
 
-        // When an inline widget owns the keyboard — or a modal is open — swallow
-        // all keys here so they reach the widget (it reads env.input during
-        // render) instead of the PTY.
-        if (!inlineFocused && !modalOpen) {
+        // When an inline widget owns the keyboard, swallow all keys here so they
+        // reach the widget (it reads env.input during render) instead of the PTY.
+        if (!inlineFocused) {
         // Claude Code chords for missing keys:
         //   Alt+Space  -> Shift+Tab (CSI Z) for cycling permission modes
         //   Alt+Enter  -> Ctrl+J (LF) for newline inside multiline input
@@ -838,35 +797,6 @@ module.exports = {
         ctx.clear('#FFFFFF');
         ctx.setColor('#000000');
 
-        // Modal inline widget: own header (Back + title) + the widget fullscreen
-        // below it, decoupled from the terminal body so it never collides with
-        // the input. Esc / Back close it (handled above). Render + bail.
-        if (modalOpen) {
-            // The child can drive the header: a title + one right-action, both
-            // published via cacheShared('_modalHdr') on its previous frame. A tap
-            // on the action is reported back via cacheShared('_modalActionFired').
-            var mHdr = env.cacheShared('_modalHdr');
-            var mTitle = (mHdr && mHdr.title) || (modal.params && modal.params.q) || inlineW.shortSpec(modal.spec);
-            var mOpts = (mHdr && mHdr.action)
-                ? { actions: [{ label: mHdr.action, id: 'modal_action', filled: true }] } : undefined;
-            var mHeaderY = drawHeader(ctx, env, mTitle, mOpts);
-            if (hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
-            // Hold off rendering the interactive child while the opening tap is
-            // still down — drawing buttons now would let that tap hit-test (by
-            // geometry) and fire one. Show header only until the touch releases.
-            if (env.cache('modalArm')) {
-                if (env.input.touch && env.input.touch.active) return;
-                env.cache('modalArm', null);
-            }
-            var mParams = {};
-            for (var mk in modal.params) mParams[mk] = modal.params[mk];
-            mParams._replyTab = modal.tab;
-            mParams._focused = true;
-            var mSpec = modal.spec.indexOf('(') >= 0 ? modal.spec : modal.spec + '()';
-            env.render(mSpec, { x: 0, y: mHeaderY, w: env.w, h: env.h - mHeaderY, embedded: true, params: mParams });
-            return;
-        }
-
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
@@ -885,16 +815,16 @@ module.exports = {
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
             var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
-            // Chip tapped: cache the modal and nudge a re-render so it opens NEXT
-            // frame (after this tap releases). 'modalArm' makes the modal hold off
-            // rendering its interactive child until the opening touch lifts, so
-            // the tap can't click straight through onto a button.
+            // Chip tapped: push the modal onto the real nav stack. The payload
+            // rides in cacheShared (navigate's own params are size-limited); the
+            // host renders it full-screen on the next frame and only IT runs
+            // while it's up, so terminal gestures can't double-land.
             if (opened) {
-                env.cache('modal', { spec: opened.spec, params: opened.params, tab: tab });
-                env.cache('modalArm', 1);
-                env.cacheShared('_modalHdr', null);          // drop any prior child's header
+                env.cacheShared('_modalData', { spec: opened.spec, params: opened.params, tab: tab });
+                env.cacheShared('_modalHdr', null);
                 env.cacheShared('_modalActionFired', null);
-                env.timeout(30);
+                env.cacheShared('_inlineReplied', null);
+                env.navigate('app.modal_host@full()', { k: '_modalData' });
             }
         } else {
             ctx.setFont(FONT.body);

@@ -71,12 +71,13 @@ module.exports = {
     centerText(ctx, opts[page].label + '  (' + (page + 1) + '/' + n + ')', y, W);
     y += FONT.section + GAP;
 
-    // --- pager pinned to the bottom ---
-    var pagerH = 44;
-    var pagerY = H - GAP - pagerH;
+    // --- pager pinned flush to the bottom; a rule strip sits above it ---
+    var pagerH = 48;
+    var pagerY = H - pagerH;
+    var bandTop = pagerY - GAP - RULE;
 
-    // --- option preview: fills the rest of the screen, no border/chrome ---
-    var cTop = y, cH = pagerY - GAP - cTop;
+    // --- option preview: fills the space above the rule, no border/chrome ---
+    var cTop = y, cH = bandTop - GAP - cTop;
     if (cH > 32) {
       var spec = opts[page].spec.indexOf('(') >= 0 ? opts[page].spec : opts[page].spec + '()';
       ctx.clip(PAD, cTop, W - PAD * 2, cH);
@@ -84,6 +85,13 @@ module.exports = {
       ctx.unclip();
     }
 
+    // Paint a white band + separator rule over the bottom strip BEFORE the
+    // pager, so any option that draws past its rect (nested-clip slop) can't
+    // bleed into the pager.
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(0, bandTop, W, H - bandTop);
+    ctx.setColor('#000000');
+    ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
     drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
   }
 };
