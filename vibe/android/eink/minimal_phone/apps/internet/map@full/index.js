@@ -24,6 +24,25 @@ var _lastZoom = -1;
 var _gps = { valid: false, lat: 0, lon: 0 };
 var _gpsFetching = false;
 
+// Curated pins overlaid on the map (data/latefood.json: items[] w/ lat/lon).
+var _pins = null;
+
+function loadPins(env) {
+  _pins = [];
+  try {
+    var raw = env.fs && env.fs.read('latefood.json');
+    if (!raw) return;
+    var data = JSON.parse(raw);
+    var items = (data && data.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (typeof it.lat === 'number' && typeof it.lon === 'number') {
+        _pins.push(it);
+      }
+    }
+  } catch (e) { _pins = []; }
+}
+
 function requestLocation(env) {
   if (_gpsFetching) return;
   var prov;
@@ -275,6 +294,7 @@ module.exports = {
     // Request fresh GPS fix (async; centers on arrival in render)
     requestLocation(env);
 
+    loadPins(env);
     fetchMapData(env);
     env.timer(5000); // periodic refresh + location updates
   },
@@ -454,6 +474,16 @@ module.exports = {
       }
     }
 
+    // Draw curated food pins (labeled, on top of map data)
+    if (_pins && _pins.length) {
+      for (var pi = 0; pi < _pins.length; pi++) {
+        var pin = _pins[pi];
+        var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, W, mapH);
+        if (pp.x < -30 || pp.x > W + 30 || pp.y < -20 || pp.y > mapH + 20) continue;
+        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W);
+      }
+    }
+
     ctx.unclip();
 
     // Coordinates + loading overlay (above bottom bar, with clearance from divider)
@@ -497,8 +527,32 @@ module.exports = {
     _mapData = null;
     _classified = null;
     _lastBBox = null;
+    _pins = null;
   }
 };
+
+// Teardrop pin with a white-haloed label. Tip sits exactly on (x, y).
+// Starred pins get a faux-bold label so the two late-night picks stand out.
+function drawFoodPin(ctx, x, y, pin, W) {
+  var r = 7, cy = y - 12;
+  ctx.setColor('#000000');
+  ctx.fillCircle(x, cy, r);
+  ctx.fillPolygon([x - 5, cy + 3, x + 5, cy + 3, x, y]);
+  ctx.setColor('#FFFFFF');
+  ctx.fillCircle(x, cy, 3);
+
+  ctx.setFont(FONT.small);
+  var name = pin.name || '';
+  var tm = ctx.measureText(name);
+  var lx = x + r + 4;
+  if (lx + tm.width + 6 > W - 4) lx = x - r - 4 - tm.width - 4; // flip near right edge
+  var ly = cy - Math.floor(FONT.small / 2);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(lx - 2, ly - 2, tm.width + 6, FONT.small + 6);
+  ctx.setColor('#000000');
+  ctx.fillText(name, lx + 1, ly);
+  if (pin.star) ctx.fillText(name, lx + 2, ly); // faux-bold
+}
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
   ctx.setColor('#000000');
