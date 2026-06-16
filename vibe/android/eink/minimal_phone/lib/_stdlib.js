@@ -1,5 +1,5 @@
 // Vibe OS Standard Library — auto-loaded before widgets
-// (touch: tree rescan to register apps/system/pick@full v2)
+// (touch: full reload for pick@full modal-header rework)
 
 // Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
 // app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/
