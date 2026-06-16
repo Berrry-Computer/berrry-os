@@ -837,8 +837,15 @@ module.exports = {
         // below it, decoupled from the terminal body so it never collides with
         // the input. Esc / Back close it (handled above). Render + bail.
         if (modalOpen) {
-            var mTitle = inlineW.shortSpec(modal.spec);
-            var mHeaderY = drawHeader(ctx, env, mTitle);
+            // The child can drive the header: a title + one right-action, both
+            // published via cacheShared('_modalHdr') on its previous frame. A tap
+            // on the action is reported back via cacheShared('_modalActionFired').
+            var mHdr = env.cacheShared('_modalHdr');
+            var mTitle = (mHdr && mHdr.title) || (modal.params && modal.params.q) || inlineW.shortSpec(modal.spec);
+            var mOpts = (mHdr && mHdr.action)
+                ? { actions: [{ label: mHdr.action, id: 'modal_action', filled: true }] } : undefined;
+            var mHeaderY = drawHeader(ctx, env, mTitle, mOpts);
+            if (hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
             // Hold off rendering the interactive child while the opening tap is
             // still down — drawing buttons now would let that tap hit-test (by
             // geometry) and fire one. Show header only until the touch releases.
@@ -880,6 +887,8 @@ module.exports = {
             if (opened) {
                 env.cache('modal', { spec: opened.spec, params: opened.params, tab: tab });
                 env.cache('modalArm', 1);
+                env.cacheShared('_modalHdr', null);          // drop any prior child's header
+                env.cacheShared('_modalActionFired', null);
                 env.timeout(30);
             }
         } else {
