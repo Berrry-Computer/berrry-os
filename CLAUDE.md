@@ -63,6 +63,87 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 **Running Codex CLI on-device:** `codex` also runs in the terminal. Unlike Claude it ships only a static `aarch64-musl` binary (no JS to re-host), so a wrapper (`vibe/codex/codex` → `$PREFIX/bin/codex`) patches three Android breakages: `flock()` is ENOSYS on `/sdcard` FUSE (→ `CODEX_HOME` on ext4), musl has no DNS/fwmark (→ route through a bionic-node loopback CONNECT proxy, `vibe/codex/codex-proxy.js`), and no findable CA store (→ `SSL_CERT_FILE`). Install/upgrade with `scripts/install-codex.sh`; auth with `codex login --device-auth`. Full writeup: `docs/codex-on-device.md`.
 
+## First-Class Agent Support Design
+
+For now this repo treats `CLAUDE.md` as the main agent-facing guide. The target design is one first-class Agent app with Claude Code and Codex as interchangeable providers, not two separate hardcoded apps.
+
+```text
+vibe/android/eink/minimal_phone/
+├─ lib/
+│  └─ _agents.js                  # provider descriptors: claude, codex
+├─ apps/system/
+│  ├─ agent@full/                 # unified session browser
+│  ├─ claude@full/                # old app / compatibility alias
+│  └─ terminal@full/              # consumes provider handoff
+└─ services/
+   └─ agent_bridge/               # future rename of claude_bridge
+
+vibe/data/
+├─ .agent-handoff.json            # terminal handoff
+├─ agent-query.json               # future rename of claude-query.json
+└─ agent-reply.json               # future rename of claude-reply.json
+```
+
+Handoff should be JSON, not the current Claude-only `.term-resume-id` string:
+
+```json
+{
+  "provider": "codex",
+  "action": "resume",
+  "sessionId": "019eced9-effa-76b0-98e6-32231ec1bbf7",
+  "prompt": "optional followup",
+  "cwd": "/storage/emulated/0/berry-os",
+  "ts": 1781580000000
+}
+```
+
+Terminal live-tab tracking must be provider-scoped:
+
+```text
+old: sessionTabs[sessionId] = tab
+new: sessionTabs[provider + ':' + sessionId] = tab
+```
+
+Provider behavior:
+
+```text
+Claude
+  list sessions: scan .claude/projects/.../*.jsonl
+  new session:   app mints uuid, runs claude --session-id <id> <prompt>
+  resume:        claude --resume <id> <prompt>
+
+Codex
+  list sessions: query $CODEX_HOME/state_5.sqlite table threads
+  new session:   run headless codex exec, then read generated id from threads
+  resume:        codex resume <id> <prompt>
+```
+
+Codex cannot be treated exactly like Claude because the CLI does not expose a documented `--session-id` equivalent. To create a new Codex session with a known id, use Codex itself to create a real persisted thread, then discover the generated id:
+
+```bash
+codex exec --json --cd /storage/emulated/0/berry-os \
+  "Initialize this session for later interactive resume. Do not modify files. Reply only: ready."
+
+sqlite3 $CODEX_HOME/state_5.sqlite \
+  "select id from threads where cwd = '/storage/emulated/0/berry-os' order by created_at desc limit 1;"
+
+codex resume <id>
+```
+
+This has been proven by `scripts/codex-create-session-poc.sh`: it created a persisted Codex thread and discovered id `019eced9-effa-76b0-98e6-32231ec1bbf7`, whose rollout file landed under `$CODEX_HOME/sessions/2026/06/16/`. Do not fake Codex DB rows for first-class support; write support code around Codex's own persisted session creation.
+
+Migration order:
+
+```text
+1. Add lib/_agents.js with Claude + Codex descriptors.
+2. Add .agent-handoff.json support in terminal@full.
+3. Change sessionTabs to provider:id keys.
+4. Generalize app.claude UI into app.agent.
+5. Implement Codex listSessions from state_5.sqlite threads.
+6. Implement Codex + New using the POC flow.
+7. Rename claude_bridge / vibe-data after behavior works.
+```
+
 **On-device CLI tools beyond the basics:** `jq`, `rg` (ripgrep), `fd`, `tree`, `tmux`, `make`, `gh`, `dig`/`nslookup`/`host`, `nc`/`netcat-openbsd` are all in `$PREFIX/bin/` (added June 2026). Add more by appending to `SEED_PACKAGES` in `scripts/box-bootstrap-pkgs.sh`, then rebuilding via `scripts/box-build-bootstrap.sh` (forks an Ascii Box, builds debs, repacks `bootstrap-aarch64.tar.gz`). Per-package build runs in a detached tmux session on the box so phone disconnects don't kill it. `scripts/build-bootstrap.sh` then assembles the tarball; supports both Linux (`dpkg-deb`) and macOS (`bsdtar`) hosts.
 
 No test suite. Testing is manual: deploy to device, take screenshots, read logcat.
