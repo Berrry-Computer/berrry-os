@@ -7,7 +7,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     env.render('app.ask@full()', {
       x: 0, y: 0, w: env.w, h: env.h, embedded: true,
-      params: { q: 'Pick a city', a: 'Paris', b: 'Tokyo', c: 'NYC' }
+      params: {
+        q: 'Should we deploy the new release to production right now, or hold for another round of testing first?',
+        a: 'Yes, ship it now',
+        b: 'No',
+        c: 'Let me check with the team first',
+        d: 'Maybe later'
+      }
     });
   }
 };

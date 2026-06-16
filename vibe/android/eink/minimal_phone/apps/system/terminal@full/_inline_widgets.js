@@ -100,12 +100,15 @@ function parseWidgetBox(lines, i) {
     var spec = null, params = {};
     for (var j = i + 1; j < lines.length; j++) {
         var ln = trim(lines[j]);
-        // Light stitch: a content row that lost its closing '|' may be a wrap —
-        // glue the next row on, but ONLY when that next row isn't itself a fresh
-        // tag / bottom rule (else a legitimately border-less line would eat it).
-        if (ln.charAt(0) === '|' && ln.charAt(ln.length - 1) !== '|' && j + 1 < lines.length) {
-            var nxt = trim(lines[j + 1]);
-            if (!(BOX_SPEC_RE.test(nxt) || BOX_PARAM_RE.test(nxt) || BOX_BOT_RE.test(nxt))) {
+        // Stitch wrapped content rows: a line that began with '|' but hasn't
+        // closed with '|' continues on the following row(s) (a long param value
+        // can wrap several times). Glue them on until it closes — but stop if the
+        // next row is itself a fresh tag / bottom rule, so a legitimately
+        // border-less line can't swallow the rest of the box.
+        if (ln.charAt(0) === '|') {
+            while (ln.charAt(ln.length - 1) !== '|' && j + 1 < lines.length) {
+                var nxt = trim(lines[j + 1]);
+                if (BOX_SPEC_RE.test(nxt) || BOX_PARAM_RE.test(nxt) || BOX_BOT_RE.test(nxt)) break;
                 ln = ln + nxt;
                 j++;
             }
