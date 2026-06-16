@@ -650,21 +650,9 @@ module.exports = {
             }
         }
 
-        // Open a modal when its launch chip was tapped (hit resolves this frame,
-        // so the modal renders immediately below, no extra round-trip).
-        if (!modalOpen && !modalJustClosed && typeof hit === 'string' && hit.indexOf('berrry_modal_') === 0) {
-            var mfs = env.termGetLines(tab);
-            var mplaces = (mfs && mfs.lines) ? inlineW.scanWidgets(mfs.lines) : [];
-            for (var mpi = 0; mpi < mplaces.length; mpi++) {
-                var mpp = mplaces[mpi];
-                if (mpp.modal && ('berrry_modal_' + mpp.row) === hit) {
-                    env.cache('modal', { spec: mpp.spec, params: mpp.params, tab: tab });
-                    modal = env.cache('modal');
-                    modalOpen = true;
-                    break;
-                }
-            }
-        }
+        // (The chip tap that opens a modal is detected during render — see the
+        // drawInlineWidgets call site — and opened on the NEXT frame, after the
+        // tap releases, so it can't click through onto the modal's buttons.)
 
         // --- Back handling: tap "< Back" or hardware Back key ---
         // Skip if we just consumed the back tap to close the info / modal.
@@ -851,6 +839,13 @@ module.exports = {
         if (modalOpen) {
             var mTitle = inlineW.shortSpec(modal.spec);
             var mHeaderY = drawHeader(ctx, env, mTitle);
+            // Hold off rendering the interactive child while the opening tap is
+            // still down — drawing buttons now would let that tap hit-test (by
+            // geometry) and fire one. Show header only until the touch releases.
+            if (env.cache('modalArm')) {
+                if (env.input.touch && env.input.touch.active) return;
+                env.cache('modalArm', null);
+            }
             var mParams = {};
             for (var mk in modal.params) mParams[mk] = modal.params[mk];
             mParams._replyTab = modal.tab;
@@ -878,10 +873,13 @@ module.exports = {
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
             var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
-            // Fallback (chip tapped but hit arrived after the input pass): cache
-            // it and nudge a re-render so the modal shows next frame.
+            // Chip tapped: cache the modal and nudge a re-render so it opens NEXT
+            // frame (after this tap releases). 'modalArm' makes the modal hold off
+            // rendering its interactive child until the opening touch lifts, so
+            // the tap can't click straight through onto a button.
             if (opened) {
                 env.cache('modal', { spec: opened.spec, params: opened.params, tab: tab });
+                env.cache('modalArm', 1);
                 env.timeout(30);
             }
         } else {
