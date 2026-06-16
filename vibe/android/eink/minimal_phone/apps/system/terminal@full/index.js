@@ -601,8 +601,13 @@ module.exports = {
             }
         }
 
+        // While a modal is open, terminal nav (tab swipe/scroll, pager chevrons)
+        // is suppressed — those gestures belong to the modal child, otherwise a
+        // swipe/arrow double-lands (switches a tab AND pages the modal).
+        var modalNow = !!env.cache('modal');
+
         // --- Swipe left/right to switch tabs ---
-        if (env.input.swipe && env.input.swipe.active) {
+        if (!modalNow && env.input.swipe && env.input.swipe.active) {
             if (env.input.swipe.dir === 'left' && tab < s.tabCount - 1) {
                 s.activeTab = tab + 1;
             } else if (env.input.swipe.dir === 'right' && tab > 0) {
@@ -615,8 +620,8 @@ module.exports = {
         }
 
         // --- Pager chevrons switch tabs ---
-        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
-        if (env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
+        if (!modalNow && env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
+        if (!modalNow && env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
         tab = s.activeTab;
 
         // --- Modal inline widget (berrry box with the `modal` verb) ---
