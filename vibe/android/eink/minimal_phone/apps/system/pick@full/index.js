@@ -76,6 +76,16 @@ module.exports = {
     var pagerY = H - pagerH;
     var bandTop = pagerY - GAP - RULE;
 
+    // Draw the pager + separator rule FIRST, while our draw offset is still
+    // correct. env.render() zeroes the bridge draw offset on return (it does not
+    // restore the parent's), so anything drawn AFTER a child render lands at the
+    // wrong y. Rendering the (clipped) option preview LAST sidesteps that — its
+    // own offset is set correctly during its render, and the clip keeps it from
+    // overdrawing the pager.
+    ctx.setColor('#000000');
+    ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
+    drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
+
     // --- option preview: fills the space above the rule, no border/chrome ---
     var cTop = y, cH = bandTop - GAP - cTop;
     if (cH > 32) {
@@ -84,14 +94,5 @@ module.exports = {
       env.render(spec, { x: PAD, y: cTop, w: W - PAD * 2, h: cH, embedded: true });
       ctx.unclip();
     }
-
-    // Paint a white band + separator rule over the bottom strip BEFORE the
-    // pager, so any option that draws past its rect (nested-clip slop) can't
-    // bleed into the pager.
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(0, bandTop, W, H - bandTop);
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
-    drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
   }
 };
