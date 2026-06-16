@@ -29,6 +29,8 @@ function reply(env, text) {
   env.state.sel = {};
   if (tab == null) { env.log('ask: no _replyTab (got: ' + text + ')'); return; }
   env.termWrite(text + '\r', tab);   // \r submits the line to the reader
+  // Signal a host modal to auto-close — the widget can't dismiss itself.
+  if (env.cacheShared) env.cacheShared('_inlineReplied', 1);
 }
 
 module.exports = {

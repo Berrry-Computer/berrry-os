@@ -636,6 +636,20 @@ module.exports = {
         }
         var modalOpen = !!modal;
 
+        // Auto-close once the inline child replied (it can't self-dismiss). The
+        // child sets cacheShared('_inlineReplied') during the previous frame's
+        // modal render; consume it here. Clear any stale flag when no modal is
+        // open (e.g. an inline, non-modal ask replied).
+        if (env.cacheShared('_inlineReplied')) {
+            env.cacheShared('_inlineReplied', null);
+            if (modalOpen) {
+                env.cache('modal', null);
+                modal = null;
+                modalOpen = false;
+                modalJustClosed = true;
+            }
+        }
+
         // Open a modal when its launch chip was tapped (hit resolves this frame,
         // so the modal renders immediately below, no extra round-trip).
         if (!modalOpen && !modalJustClosed && typeof hit === 'string' && hit.indexOf('berrry_modal_') === 0) {
