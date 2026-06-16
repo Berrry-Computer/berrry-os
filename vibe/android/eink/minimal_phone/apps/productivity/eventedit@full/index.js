@@ -29,6 +29,37 @@ function durLabel(min) {
   return m + 'm';
 }
 
+// Snapshot the calCompose payload into editable state. Runs from init() and
+// again from render() whenever a newer payload (_token) arrives, so re-opening
+// the editor for a different event doesn't show the previous one's data.
+function seedFromPayload(env) {
+  var p = env.cacheShared('calCompose') || {};
+  var st = env.state;
+  var now = env.system.time;
+  st.mode = p.mode === 'edit' ? 'edit' : 'new';
+  st.eventId = (p.eventId != null) ? p.eventId : null;
+  st.y = p.date ? p.date.y : now.getFullYear();
+  st.m = p.date ? p.date.m : now.getMonth();
+  st.d = p.date ? p.date.d : now.getDate();
+  st.title = p.title || '';
+  st.calId = (p.calId != null) ? p.calId : null;
+
+  if (st.mode === 'edit' && p.start != null) {
+    st.composeMode = p.allDay ? 'allday' : 'timed';
+    var sd = new Date(p.start);
+    st.hour = sd.getHours();
+    st.min = Math.round(sd.getMinutes() / 15) * 15 % 60;
+    st.durMin = (p.end != null && p.end > p.start)
+      ? Math.max(15, Math.round((p.end - p.start) / 60000)) : 60;
+  } else {
+    st.composeMode = 'timed';
+    st.hour = 9; st.min = 0; st.durMin = 60;
+  }
+  st.calIdx = 0;
+  st._seedTok = p._token;
+  _cals = [];  // re-fetch fresh each open (cheap, keeps writable list current)
+}
+
 function loadCals(env) {
   if (_loading || _cals.length) return;
   _loading = true; _err = null;
@@ -96,35 +127,15 @@ module.exports = {
   name: 'app.eventedit',
   params: {},
 
-  init(env) {
-    var p = env.cacheShared('calCompose') || {};
-    var st = env.state;
-    var now = env.system.time;
-    st.mode = p.mode === 'edit' ? 'edit' : 'new';
-    st.eventId = (p.eventId != null) ? p.eventId : null;
-    st.y = p.date ? p.date.y : now.getFullYear();
-    st.m = p.date ? p.date.m : now.getMonth();
-    st.d = p.date ? p.date.d : now.getDate();
-    st.title = p.title || '';
-    st.calId = (p.calId != null) ? p.calId : null;
-
-    if (st.mode === 'edit' && p.start != null) {
-      st.composeMode = p.allDay ? 'allday' : 'timed';
-      var sd = new Date(p.start);
-      st.hour = sd.getHours();
-      st.min = Math.round(sd.getMinutes() / 15) * 15 % 60;
-      st.durMin = (p.end != null && p.end > p.start)
-        ? Math.max(15, Math.round((p.end - p.start) / 60000)) : 60;
-    } else {
-      st.composeMode = 'timed';
-      st.hour = 9; st.min = 0; st.durMin = 60;
-    }
-    st.calIdx = 0;
-    _cals = [];  // re-fetch fresh each open (cheap, keeps writable list current)
-  },
+  init(env) { seedFromPayload(env); },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
+    // This is a navigable singleton — env.back() doesn't destroy it and init()
+    // only runs once, so re-seed when the calendar hands over a fresh payload
+    // (new _token). Token-gated so it never clobbers the user's mid-edit typing.
+    var pl = env.cacheShared('calCompose') || {};
+    if (env.state._seedTok !== pl._token) seedFromPayload(env);
     loadCals(env);
 
     var W = env.w;

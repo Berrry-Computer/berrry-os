@@ -247,6 +247,10 @@ function deleteEvent(env, ev) {
 // provider and sets cacheShared('calDirty') before returning, which we pick
 // up in render() to reload.
 function navCompose(env, payload) {
+  // eventedit is a navigable singleton (init runs once); bump a token so it
+  // re-seeds from this payload on every open instead of showing the last event.
+  payload._token = (env.cacheShared('calComposeSeq') || 0) + 1;
+  env.cacheShared('calComposeSeq', payload._token);
   env.cacheShared('calCompose', payload);
   env.navigate('app.eventedit@full()');
 }
