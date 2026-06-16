@@ -317,6 +317,18 @@ module.exports = {
 
     var inp = env.input;
 
+    // Modal Back integration: when embedded, the host forwards a Back press as
+    // '_modalBackToChild' if we're in a sub-view, so we pop search/results back
+    // to the map instead of the host closing the whole modal. Then publish
+    // '_modalSubview' so the host knows whether the next Back is ours or its.
+    if (isEmbedded(env) && env.cacheShared) {
+      if (env.cacheShared('_modalBackToChild')) {
+        env.cacheShared('_modalBackToChild', null);
+        s.mode = 'map';
+      }
+      env.cacheShared('_modalSubview', s.mode === 'map' ? 0 : 1);
+    }
+
     // Auto-center on first GPS fix (handles the init() race)
     if (!s._gpsLocked && _gps.valid) {
       centerOnLocation(s, _gps);

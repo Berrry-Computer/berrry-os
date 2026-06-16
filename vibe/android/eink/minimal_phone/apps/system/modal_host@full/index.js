@@ -27,10 +27,20 @@ module.exports = {
       env.cacheShared('_modalHdr', null);
       env.cacheShared('_modalActionFired', null);
       env.cacheShared('_inlineReplied', null);
+      env.cacheShared('_modalSubview', null);
+      env.cacheShared('_modalBackToChild', null);
     }
 
-    // Back (Esc / back-zone tap / hardware Back) — handleBack pops the stack.
-    if (handleBack(env)) { cleanup(); return; }
+    // Back (Esc / back-zone tap / hardware Back) — detected in our own coord
+    // space via backPressed(). If the child is showing a sub-view (it published
+    // '_modalSubview'), don't pop the modal: signal the child to pop its own
+    // view first ('_modalBackToChild') and fall through to render it. Only pop
+    // the modal when the child is at its root.
+    if (backPressed(env)) {
+      var childSubview = env.cacheShared && env.cacheShared('_modalSubview');
+      if (childSubview) { env.cacheShared('_modalBackToChild', 1); }
+      else { cleanup(); env.back(); return; }
+    }
     // Child replied (tapped a choice / the action) — pop back to the terminal,
     // where its answer has already landed in the PTY via _replyTab.
     if (env.cacheShared && env.cacheShared('_inlineReplied')) { cleanup(); env.back(); return; }
