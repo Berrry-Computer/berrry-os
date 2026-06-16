@@ -3158,6 +3158,13 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     JSObjectRef func = JSValueToObject(bridge->ctx, func_val, NULL);
     if (!func || !JSObjectIsFunction(bridge->ctx, func)) return;
 
+    /* Save the caller's render context so a nested env.render() restores it on
+     * return — otherwise a parent that draws AFTER rendering a child would use a
+     * zeroed offset (its footer/pager would land at the wrong y). */
+    int prev_active = bridge->active_widget;
+    int prev_off_x = bridge->draw_offset_x;
+    int prev_off_y = bridge->draw_offset_y;
+
     bridge->active_widget = idx;
     bridge->draw_offset_x = wd->rect_x;
     bridge->draw_offset_y = wd->rect_y;
@@ -3204,9 +3211,9 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
         }
     }
 
-    bridge->active_widget = -1;
-    bridge->draw_offset_x = 0;
-    bridge->draw_offset_y = 0;
+    bridge->active_widget = prev_active;
+    bridge->draw_offset_x = prev_off_x;
+    bridge->draw_offset_y = prev_off_y;
 }
 
 void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
