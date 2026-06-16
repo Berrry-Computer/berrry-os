@@ -265,6 +265,12 @@ module.exports = {
     });
     var s = env.state;
 
+    // Search/results are transient views, not a persisted location. If a prior
+    // session left mode='search' it would reopen stuck on the search screen
+    // (and in a modal the only Back pops the whole modal, never exiting search).
+    // Always open on the map itself.
+    s.mode = 'map';
+
     // Clean up stale keys from old code that stored transient data in state
     delete s._mapData;
     delete s._lastBBox;
