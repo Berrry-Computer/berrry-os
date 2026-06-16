@@ -619,8 +619,9 @@ function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
     }
   }
 
-  // Draw POIs (only at zoom >= 17)
-  if (zoom >= 17) {
+  // Draw generic OSM POIs (only at zoom >= 17) — but suppress them entirely
+  // when curated pins are overlaid, so they don't clutter / compete with them.
+  if (zoom >= 17 && !(_pins && _pins.length)) {
     ctx.setFont(FONT.small, 'mono');
     for (var i = 0; i < cl.pois.length; i++) {
       var poi = cl.pois[i];
