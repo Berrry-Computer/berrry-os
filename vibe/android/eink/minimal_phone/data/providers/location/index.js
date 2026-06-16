@@ -68,7 +68,10 @@ function get(env, opts) {
           '(Ljava/lang/String;)Landroid/location/Location;',
           [src], function(err, h) {
             if (err) { reject(err); return; }
-            if (!h) { resolve(null); return; }    // no fix from this provider
+            // Bridge returns -1 (not 0) for a null jobject, so a provider with
+            // no last-known fix comes back as h<1. Treat any non-positive handle
+            // as "no fix" and fall through to the next source — never deref it.
+            if (!h || h < 1) { resolve(null); return; }
             readLocation(env, h).then(function(loc) {
               loc.src = src;
               resolve(loc);
