@@ -19,6 +19,25 @@ var _searchError = null;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
+// GPS fix via the shared location provider (env.location/locationRequest are not
+// implemented natively — the provider is the real path, reusing env.jni).
+var _gps = { valid: false, lat: 0, lon: 0 };
+var _gpsFetching = false;
+
+function requestLocation(env) {
+  if (_gpsFetching) return;
+  var prov;
+  try { prov = require('location'); } catch (e) { return; }
+  if (!prov || !prov.get) return;
+  _gpsFetching = true;
+  Promise.resolve(prov.get(env)).then(function(r) {
+    _gpsFetching = false;
+    if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+      _gps = { valid: true, lat: r.lat, lon: r.lng };
+    }
+  }, function() { _gpsFetching = false; });
+}
+
 function updateZoomCache(zoom) {
   if (zoom !== _lastZoom) {
     _lastZoom = zoom;
@@ -233,9 +252,9 @@ module.exports = {
     delete s._searchError;
     delete s._selectedPoi;
 
-    // Use GPS location if available, otherwise keep default
-    if (env.location && env.location.valid) {
-      centerOnLocation(s, env.location);
+    // Use GPS location if already cached this process, otherwise keep default
+    if (_gps.valid) {
+      centerOnLocation(s, _gps);
       s._gpsLocked = true;
     }
 
@@ -253,8 +272,8 @@ module.exports = {
     _searchResults = [];
     _searchError = null;
 
-    // Request fresh GPS fix
-    if (env.locationRequest) env.locationRequest();
+    // Request fresh GPS fix (async; centers on arrival in render)
+    requestLocation(env);
 
     fetchMapData(env);
     env.timer(5000); // periodic refresh + location updates
@@ -268,15 +287,15 @@ module.exports = {
     var inp = env.input;
 
     // Auto-center on first GPS fix (handles the init() race)
-    if (!s._gpsLocked && env.location && env.location.valid) {
-      centerOnLocation(s, env.location);
+    if (!s._gpsLocked && _gps.valid) {
+      centerOnLocation(s, _gps);
       s._gpsLocked = true;
       fetchMapData(env);
     }
 
-    // Handle deferred locate-me (location arrives one frame after request)
-    if (s._locateRequested && env.location && env.location.valid) {
-      centerOnLocation(s, env.location);
+    // Handle deferred locate-me (fix arrives a frame or two after request)
+    if (s._locateRequested && _gps.valid) {
+      centerOnLocation(s, _gps);
       s._locateRequested = false;
       fetchMapData(env);
     }
@@ -344,13 +363,13 @@ module.exports = {
       if (inp.swipe.dir === 'right') { s.cx -= PAN_PX * 2; moved = true; }
     }
 
-    // Handle locate me (request GPS, center on next frame)
+    // Handle locate me (request GPS, center when the fix arrives)
     if (inp.hit === 'locate_btn' || inp.key === 'l') {
-      if (env.locationRequest) env.locationRequest();
+      requestLocation(env);
       s._locateRequested = true;
-      // Also try current location in case it's already valid
-      if (env.location && env.location.valid) {
-        centerOnLocation(s, env.location);
+      // Also use a cached fix immediately if we already have one
+      if (_gps.valid) {
+        centerOnLocation(s, _gps);
         s._locateRequested = false;
         moved = true;
       }
@@ -365,7 +384,7 @@ module.exports = {
     var hdrY = drawHeader(ctx, env, 'Map');
     // Zoom level + GPS indicator (right side of header)
     ctx.setFont(FONT.small);
-    var hasGps = env.location && env.location.valid;
+    var hasGps = _gps.valid;
     var zoomText = 'Zoom ' + s.zoom;
     var zm = ctx.measureText(zoomText);
     rightText(ctx, zoomText, PAD + 2, W);
@@ -387,8 +406,8 @@ module.exports = {
     }
 
     // Draw GPS position marker
-    if (env.location && env.location.valid) {
-      var gp = toScreen(env.location.lat, env.location.lon, s.cx, s.cy, s.zoom, W, mapH);
+    if (_gps.valid) {
+      var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, W, mapH);
       if (gp.x > -20 && gp.x < W + 20 && gp.y > -20 && gp.y < mapH + 20) {
         var gpY = gp.y + mapTop;
         // Outer ring
