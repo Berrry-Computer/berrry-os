@@ -12,6 +12,7 @@ var _mapData = null;       // raw Overpass elements
 var _classified = null;    // {water, parks, buildings, roads, pois}
 var _lastBBox = null;
 var _fetching = false;
+var _refetchPending = false;
 var _fetchError = null;
 var _searching = false;
 var _searchResults = [];
@@ -177,7 +178,11 @@ function getMapH(env) {
 }
 
 function fetchMapData(env) {
-  if (_fetching) return;
+  // Already fetching? Don't drop this request — the view may have moved (e.g.
+  // GPS just recentered from the default to the real location). Queue a refetch
+  // for when the in-flight one lands, so we don't end up showing stale geometry
+  // for a different area (blank map at the new center).
+  if (_fetching) { _refetchPending = true; return; }
   var s = env.state;
   var bbox = getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env));
   var q = buildOverpassQuery(bbox, s.zoom);
@@ -188,11 +193,12 @@ function fetchMapData(env) {
     _fetching = false;
     if (res.error || !res.json) {
       _fetchError = res.error || 'API error';
-      return;
+    } else {
+      _mapData = res.json.elements || [];
+      _classified = classifyElements(_mapData);
+      _lastBBox = bbox;
     }
-    _mapData = res.json.elements || [];
-    _classified = classifyElements(_mapData);
-    _lastBBox = bbox;
+    if (_refetchPending) { _refetchPending = false; fetchMapData(env); }
   });
 }
 
@@ -284,6 +290,7 @@ module.exports = {
     _classified = null;
     _lastBBox = null;
     _fetching = false;
+    _refetchPending = false;
     _fetchError = null;
     _searching = false;
     _searchResults = [];
