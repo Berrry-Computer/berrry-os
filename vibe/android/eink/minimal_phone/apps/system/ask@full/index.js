@@ -126,11 +126,12 @@ module.exports = {
       var gridBottom = bottomTop - (showField || multi ? GAP : 0);
       var cols = 2, rows = Math.ceil(opts.length / cols);
       var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
-      // Fit the grid into the band between question and field. Prefer 48px
-      // touch targets, but shrink (never below ~1) when the box is short so
-      // the grid can't overflow into the field/Send and overlap it.
+      // Fit the grid into the band between question and field, but CAP the
+      // button height so a tall (fullscreen modal) instance doesn't blow the
+      // choices up into giant slabs. Shrink below 48 only when the box is short
+      // so the grid can't overflow into the field/Send and overlap it.
       var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
-      var bh = fit >= 48 ? fit : Math.max(1, fit);
+      var bh = Math.max(1, Math.min(fit, 64));
       for (var n = 0; n < opts.length; n++) {
         var c = n % cols, r = Math.floor(n / cols);
         var x = pad + c * (bw + GAP), y = top + r * (bh + GAP);
