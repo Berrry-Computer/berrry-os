@@ -571,6 +571,26 @@ static int vibe_tick(struct android_app* app) {
                         }
                         render_nav_widget(v, tb_spec);
 
+                        /* Settle async-gated widgets (provider / permission /
+                         * http): pump the same async deliverers the main loop
+                         * uses and re-render until two consecutive quiet ticks,
+                         * capped at ~3s. Without this the first frame is empty
+                         * for anything behind an async API (e.g. the calendar
+                         * permission + ContentResolver query). */
+                        {
+                            int quiet = 0;
+                            for (int it = 0; it < 60 && quiet < 2; it++) {
+                                usleep(50 * 1000);
+                                int busy = 0;
+                                if (jsc_check_timers(v->jsc)) busy = 1;
+                                if (net_pump() > 0) busy = 1;
+                                if (jni_bridge_pump() > 0) busy = 1;
+                                fb_clear(&v->fb, color_from_hex("#ffffff"));
+                                render_nav_widget(v, tb_spec);
+                                quiet = busy ? 0 : (quiet + 1);
+                            }
+                        }
+
                         if (fb_save_png(&v->fb, tb_output) == 0) {
                             LOGI("Testbed: saved %s", tb_output);
                         } else {
