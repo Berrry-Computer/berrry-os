@@ -41,21 +41,18 @@ var DEFAULT_WIDGET_ROWS = 8;
 // specSafe(), so the loose tag matches can't run away on ordinary terminal text.
 var BOX_TOP_RE = /^\+[-\s]*berrry(\s+modal)?[-\s]*\+?$/;  // group1 set -> modal
 var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trailing + optional)
-var BOX_SPEC_RE = /^[|\s]*@\s*([a-z0-9][a-z0-9.@+_-]*)/i;  // | @ spec | (closing | optional)
-var BOX_PARAM_RE = /^[|\s]*\?\s*([^\s|]+)/;                // | ? k=v |  (closing | optional)
 
 function trim(s) { return (s || '').replace(/^\s+|\s+$/g, ''); }
 
-function specSafe(spec) {
-    return !!spec && SPEC_SAFE_RE.test(spec) && spec.indexOf('..') < 0 && spec.indexOf('/') < 0;
+function decode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+
+// Inner text of a box content row, border pipes + padding stripped.
+function boxInner(ln) {
+    return trim(ln.replace(/^\|+/, '').replace(/\|+$/, ''));
 }
 
-function addParam(params, kv) {
-    var eq = kv.indexOf('=');
-    var k = eq < 0 ? kv : kv.substring(0, eq);
-    var v = eq < 0 ? '' : kv.substring(eq + 1);
-    try { k = decodeURIComponent(k); v = decodeURIComponent(v); } catch (e) {}
-    if (k && k.charAt(0) !== '_') params[k] = v;
+function specSafe(spec) {
+    return !!spec && SPEC_SAFE_RE.test(spec) && spec.indexOf('..') < 0 && spec.indexOf('/') < 0;
 }
 
 // --- Single-line form ---
@@ -97,18 +94,17 @@ function parseWidgetBox(lines, i) {
     var mtop = BOX_TOP_RE.exec(trim(lines[i]));
     if (!mtop) return null;
     var modal = !!mtop[1];
-    var spec = null, params = {};
+    var spec = null, params = {}, lastKey = null;
     for (var j = i + 1; j < lines.length; j++) {
         var ln = trim(lines[j]);
-        // Stitch wrapped content rows: a line that began with '|' but hasn't
-        // closed with '|' continues on the following row(s) (a long param value
-        // can wrap several times). Glue them on until it closes — but stop if the
-        // next row is itself a fresh tag / bottom rule, so a legitimately
-        // border-less line can't swallow the rest of the box.
+        // Screen-wrap stitch: a content row that began with '|' but didn't close
+        // with '|' got soft-wrapped — glue following rows on until it closes.
+        // Stop at a fresh tag / bottom rule so a border-less line can't swallow
+        // the rest of the box.
         if (ln.charAt(0) === '|') {
             while (ln.charAt(ln.length - 1) !== '|' && j + 1 < lines.length) {
                 var nxt = trim(lines[j + 1]);
-                if (BOX_SPEC_RE.test(nxt) || BOX_PARAM_RE.test(nxt) || BOX_BOT_RE.test(nxt)) break;
+                if (BOX_BOT_RE.test(nxt) || /^\|\s*[@?]/.test(nxt)) break;
                 ln = ln + nxt;
                 j++;
             }
@@ -117,11 +113,25 @@ function parseWidgetBox(lines, i) {
             if (!specSafe(spec)) return null;
             return { spec: spec, params: params, top: i, bottom: j, rows: j - i + 1, modal: modal };
         }
-        var ms = BOX_SPEC_RE.exec(ln);
-        if (ms) { spec = ms[1]; continue; }
-        var mp = BOX_PARAM_RE.exec(ln);
-        if (mp) { addParam(params, mp[1]); continue; }
-        // anything else is filler — still counts toward height
+        var inner = boxInner(ln);
+        if (!inner) continue;  // blank filler row
+        var c0 = inner.charAt(0);
+        if (c0 === '@') {
+            // | @ spec |
+            var sm = /^@\s*([a-z0-9][a-z0-9.@+_-]*)/i.exec(inner);
+            if (sm) { spec = sm[1]; lastKey = null; }
+        } else if (c0 === '?') {
+            // | ? key=value |  — value runs to the close, may hold spaces, and
+            // may be plain text or url-encoded.
+            var pm = /^\?\s*([a-z0-9_]+)\s*=\s*([\s\S]*)$/i.exec(inner);
+            if (pm && pm[1].charAt(0) !== '_') { params[pm[1]] = decode(pm[2]); lastKey = pm[1]; }
+            else lastKey = null;
+        } else if (lastKey) {
+            // Continuation: a plain | text | row extends the previous value, so a
+            // long question can be split across several short box lines (each
+            // short enough that the host won't truncate it). Joined with a space.
+            params[lastKey] = (params[lastKey] + ' ' + decode(inner)).replace(/\s+/g, ' ');
+        }
     }
     return null;  // no closing rule found
 }

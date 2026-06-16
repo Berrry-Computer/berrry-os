@@ -262,14 +262,14 @@ The terminal app renders real Vibe widgets **inline over its own screen rows**, 
 ```
 +- berrry ------------+
 | @ app.ask@full      |     spec, tagged with @
-| ? q=Pick%20a%20city |     one url-encoded param per line, tagged with ?
-| ? a=Paris           |
+| ? q=Pick a city     |     one param per line, tagged with ?
+| ? a=Paris           |     values are plain text (spaces ok) or %-encoded
 | ? b=Tokyo           |
 |                     |     filler lines count toward height
 +---------------------+
 ```
 
-Height = (bottom rule row − top marker row + 1). Params go one-per-line so no line is long enough to wrap; a single accidental wrap is stitched. If the host isn't there / the spec is bad, the user just sees a labeled box (graceful fallback). Markers: top `/^\+-+ berrry( modal)? -+\+$/`, bottom `/^\+-+\+$/`, spec `| @ <spec> |`, param `| ? k=v |`. Parsing + render live in `apps/system/terminal@full/_inline_widgets.js` (`scanWidgets`); `dev/inlinetest@full` renders it offscreen for review.
+Height = (bottom rule row − top marker row + 1). Param values run to the closing `|`, hold spaces, and may be plain text or url-encoded. A long value (e.g. a full-sentence question) is **split across several short box lines** — a `| ... |` row that isn't a fresh `@`/`?` tag is a *continuation* appended to the previous value (space-joined). This matters because the host **truncates** an over-long single line, so keep every line short and continue onto the next. A soft-wrapped row (no closing `|`) is also stitched. If the host isn't there / the spec is bad, the user just sees a labeled box (graceful fallback). Parsing + render live in `apps/system/terminal@full/_inline_widgets.js` (`scanWidgets`); `dev/inlinetest@full` renders it offscreen for review.
 
 **Modal variant:** add the `modal` verb to the top marker — `+- berrry modal -+` — for widgets too big to sit inline (a contact sheet) or that shouldn't share the row with the input. Instead of rendering in place, the box draws as a small tappable launch chip (`>> open <name>`); tapping opens the widget **fullscreen** in the terminal (own Back/title header, the child rendered `embedded:true` below it), fully decoupled from the URL row so it can never collide with the input. Esc or the modal's Back closes it. Modal state lives in `env.cache` (dies with the process, not persisted). The single-line `_rows=full` flag maps to the same modal path. Reply still works via `_replyTab` (the widget can't self-dismiss yet — the user closes the modal after answering).
 
