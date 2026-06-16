@@ -5,7 +5,7 @@ var TILE_SIZE = 256;
 var MIN_ZOOM = 13;
 var MAX_ZOOM = 18;
 var PAN_PX = 80;
-var BAR_H = 52; // bottom bar height (RULE + 1 + 48 + 1)
+var BAR_H = 74; // bottom bar height: RULE + 72px touch-target buttons
 
 // Transient data — kept out of env.state to avoid JSON serialization
 var _mapData = null;       // raw Overpass elements
@@ -148,15 +148,13 @@ function classifyElements(elements) {
 
 function buildOverpassQuery(bbox, zoom) {
   var b = bbox.s + ',' + bbox.w + ',' + bbox.n + ',' + bbox.e;
-  var q = '[out:json][timeout:10];(';
+  var q = '[out:json][timeout:25];(';
   // Roads
   q += 'way["highway"~"motorway|trunk|primary|secondary|tertiary|residential|service|unclassified"](' + b + ');';
-  // Footways only at higher zoom
-  if (zoom >= 16) {
+  // Footways + buildings only at the highest zoom — at the default zoom these
+  // dominate the payload and make the server-side query time out (blank map).
+  if (zoom >= 17) {
     q += 'way["highway"~"footway|path|cycleway|pedestrian"](' + b + ');';
-  }
-  // Buildings at high zoom
-  if (zoom >= 16) {
     q += 'way["building"](' + b + ');';
   }
   // Water
