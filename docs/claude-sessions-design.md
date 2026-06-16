@@ -19,12 +19,12 @@ the next iteration relax those constraints.
 │  parse first non-meta user msg → title       │ │
 │  regex-scan for last "timestamp" → mtime sub │ │
 │  cache in env.scratch('sessions')            │ │
-│  tap → env.fs.write('.term-resume-id', id)   │ │
+│  tap → env.fs.write('.agent-handoff.json')   │ │
 │         env.navigate('app.terminal@full()')  │ │
 └──────────────────────────────────────────────┘ │
                                                  │
 ┌──── app.terminal@full() ──────────────────────┐│
-│  every render: env.fs.read('.term-resume-id') ││
+│  every render: env.fs.read('.agent-handoff.json') ││
 │  if non-empty:                                ││
 │    if sessionTabs[id] alive → switch tab      ││
 │    else: pick free slot, termStart, queue     ││
@@ -189,5 +189,5 @@ from a manual `claude --resume` in the shell.
 
 - `vibe/android/eink/minimal_phone/apps/system/claude@full/index.js` — widget
 - `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js` — handoff consumer
-- `vibe/data/.term-resume-id` — single-shot handoff (sessionId or empty)
+- `vibe/data/.agent-handoff.json` — single-shot agent handoff JSON
 - `~/.claude/projects/-storage-emulated-0-berry-os/*.jsonl` — Claude's own session log (read-only)

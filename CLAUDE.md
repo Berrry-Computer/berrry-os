@@ -84,7 +84,7 @@ vibe/data/
 └─ agent-reply.json               # future rename of claude-reply.json
 ```
 
-Handoff should be JSON, not the current Claude-only `.term-resume-id` string:
+Handoff is JSON:
 
 ```json
 {
@@ -114,23 +114,23 @@ Claude
 
 Codex
   list sessions: query $CODEX_HOME/state_5.sqlite table threads
-  new session:   run headless codex exec, then read generated id from threads
+  new session:   run headless codex exec --json, parse thread.started.thread_id
   resume:        codex resume <id> <prompt>
 ```
 
-Codex cannot be treated exactly like Claude because the CLI does not expose a documented `--session-id` equivalent. To create a new Codex session with a known id, use Codex itself to create a real persisted thread, then discover the generated id:
+Codex cannot be treated exactly like Claude because the CLI does not expose a documented `--session-id` equivalent. To create a new Codex session with a known id, use Codex itself to create a real persisted thread, then parse the generated id from JSONL:
 
 ```bash
 codex exec --json --cd /storage/emulated/0/berry-os \
   "Initialize this session for later interactive resume. Do not modify files. Reply only: ready."
 
-sqlite3 $CODEX_HOME/state_5.sqlite \
-  "select id from threads where cwd = '/storage/emulated/0/berry-os' order by created_at desc limit 1;"
+# first JSONL event:
+# {"type":"thread.started","thread_id":"019eced9-effa-76b0-98e6-32231ec1bbf7"}
 
 codex resume <id>
 ```
 
-This has been proven by `scripts/codex-create-session-poc.sh`: it created a persisted Codex thread and discovered id `019eced9-effa-76b0-98e6-32231ec1bbf7`, whose rollout file landed under `$CODEX_HOME/sessions/2026/06/16/`. Do not fake Codex DB rows for first-class support; write support code around Codex's own persisted session creation.
+This has been proven by `scripts/codex-create-session-poc.sh`: it created a persisted Codex thread, parsed id `019eced9-effa-76b0-98e6-32231ec1bbf7` from `thread.started`, and confirmed the matching rollout file landed under `$CODEX_HOME/sessions/2026/06/16/`. SQLite remains useful for listing sessions and fallback lookup. Do not fake Codex DB rows for first-class support; write support code around Codex's own persisted session creation.
 
 Migration order:
 

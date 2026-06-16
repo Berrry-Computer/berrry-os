@@ -172,15 +172,64 @@ var GLYPH_SUB = {
     '✻': '✶', // spinner sparkle frame -> six-point star
 };
 
-// Session hand-off: claude widget writes either "<id>" (resume) or "NEW:<id>"
-// (start fresh with a minted id), optionally followed by "\n<prompt>" — an
-// initial message that gets shell-quoted onto the claude command line.
-// On shell ready we type the matching command.
-var RESUME_HANDOFF = '.term-resume-id';
+// Agent hand-off: app.claude writes JSON to .agent-handoff.json.
+var AGENT_HANDOFF = '.agent-handoff.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 
 function shellQuote(s) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+function buildAgentCommand(h) {
+    var provider = h.provider || 'claude';
+    var action = h.action || 'resume';
+    var id = h.sessionId || '';
+    var prompt = h.prompt || '';
+    var cwd = h.cwd || '';
+    var promptArg = prompt.length > 0 ? ' ' + shellQuote(prompt) : '';
+    var cdArg = cwd.length > 0 ? ' --cd ' + shellQuote(cwd) : '';
+
+    if (provider === 'codex') {
+        if (action === 'resume' && id) {
+            return 'codex resume' + cdArg + ' ' + id + promptArg;
+        }
+        if (action === 'new') {
+            var initPrompt = prompt || 'Initialize this session for later interactive resume. Do not modify files. Reply only: ready.';
+            var awk = "awk '/\\\"type\\\":\\\"thread.started\\\"/ { if (match($0, /\\\"thread_id\\\":\\\"[^\\\"]+\\\"/)) { s=substr($0,RSTART,RLENGTH); sub(/^\\\"thread_id\\\":\\\"/,\\\"\\\",s); sub(/\\\"$/,\\\"\\\",s); print s; exit } } }'";
+            var cmd = 'OUT="${TMPDIR:-/data/data/com.vibe.os/files/usr/tmp}/codex-agent-new.jsonl"'
+                + '; mkdir -p "$(dirname "$OUT")"'
+                + '; codex exec --json' + cdArg + ' ' + shellQuote(initPrompt)
+                + ' > "$OUT" </dev/null'
+                + '; ID=$(' + awk + ' "$OUT")'
+                + '; if [ -n "$ID" ]; then exec codex resume' + cdArg + ' "$ID"; else echo "Codex did not emit thread_id"; cat "$OUT"; fi';
+            return 'sh -lc ' + shellQuote(cmd);
+        }
+        return 'codex' + cdArg + promptArg;
+    }
+
+    if (action === 'new') {
+        return 'claude --session-id ' + id + promptArg;
+    }
+    return 'claude --resume ' + id + promptArg;
+}
+
+function readAgentHandoff(env) {
+    var raw = env.fs.read(AGENT_HANDOFF);
+    var text = raw != null ? raw.replace(/^\s+|\s+$/g, '') : '';
+    if (!text) return null;
+    env.fs.write(AGENT_HANDOFF, '');
+    try {
+        var h = JSON.parse(text);
+        if (!h || typeof h !== 'object') return null;
+        h.provider = h.provider || 'claude';
+        h.action = h.action || 'resume';
+        h.sessionId = h.sessionId || '';
+        h.prompt = h.prompt || '';
+        return h;
+    } catch (e) {
+        env.log('bad agent handoff json: ' + e);
+        return null;
+    }
 }
 
 function drawTermLines(ctx, env, x, y, w, h, tabId) {
@@ -631,37 +680,21 @@ module.exports = {
             env.timer(100);
         }
 
-        // --- Claude session hand-off ---
-        // app.claude wrote either "<id>" (resume) or "NEW:<id>" (start fresh).
-        // Either way the id is known up front, so we map it to a tab:
-        //   - if that session is already live, teleport to its tab;
-        //   - otherwise spawn a tab and queue the matching claude command once
-        //     the shell prompt has settled.
-        var handoffRaw = env.fs.read(RESUME_HANDOFF);
-        var handoff = handoffRaw != null ? handoffRaw.replace(/^\s+|\s+$/g, '') : '';
-        if (handoff.length > 0) {
-            env.fs.write(RESUME_HANDOFF, '');  // consume immediately
+        // --- Agent session hand-off ---
+        // app.claude writes JSON. Terminal maps provider:id to a live tab.
+        var agentHandoff = readAgentHandoff(env);
+        if (agentHandoff && (agentHandoff.sessionId || agentHandoff.action === 'new')) {
             var sessionTabs = env.cacheShared('sessionTabs') || {};
-
-            // Split off optional initial prompt after the first newline.
-            var firstNl = handoff.indexOf('\n');
-            var idPart = firstNl < 0 ? handoff : handoff.substring(0, firstNl);
-            var initialPrompt = firstNl < 0 ? '' : handoff.substring(firstNl + 1);
-
-            var isNew = idPart.indexOf('NEW:') === 0;
-            var sessId = isNew ? idPart.substring(4) : idPart;
-            var promptArg = initialPrompt.length > 0 ? ' ' + shellQuote(initialPrompt) : '';
-            var claudeCmd = isNew
-                ? 'claude --session-id ' + sessId + promptArg
-                : 'claude --resume ' + sessId + promptArg;
-
-            var existingTab = sessionTabs[sessId];
+            var sessId = agentHandoff.sessionId;
+            var tabKey = (agentHandoff.provider || 'claude') + ':' + (sessId || ('new:' + (agentHandoff.ts || Date.now())));
+            var agentCmd = buildAgentCommand(agentHandoff);
+            var existingTab = sessionTabs[tabKey];
             if (existingTab != null && env.termAlive(existingTab)) {
                 // Teleport — session already running in that tab
                 s.activeTab = existingTab;
                 tab = existingTab;
             } else {
-                if (existingTab != null) delete sessionTabs[sessId];  // stale
+                if (existingTab != null) delete sessionTabs[tabKey];  // stale
                 var slot = -1;
                 for (var ri = 0; ri < MAX_TABS; ri++) {
                     if (!env.termAlive(ri)) { slot = ri; break; }
@@ -673,8 +706,8 @@ module.exports = {
                 }
                 s.activeTab = slot;
                 tab = slot;
-                sessionTabs[sessId] = slot;  // record now so re-taps teleport
-                s.pendingResumeCmd = claudeCmd;
+                sessionTabs[tabKey] = slot;  // record now so re-taps teleport
+                s.pendingResumeCmd = agentCmd;
                 s.pendingResumeTab = slot;
                 s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
                 env.timer(RESUME_SETTLE_MS);

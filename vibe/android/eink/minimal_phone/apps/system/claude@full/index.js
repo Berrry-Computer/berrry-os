@@ -1,11 +1,8 @@
-// Claude — session browser + launcher.
-// Scans /sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os/*.jsonl,
-// extracts a title from the first real user message and the latest activity
-// timestamp from the last line. Tapping a row writes the session id to a
-// hand-off file and navigates to the terminal, which picks it up and runs
-// `claude --resume <id>`.
+// Agents — Claude/Codex session browser + launcher.
+// Kept as app.claude for launcher compatibility.
 var SESSIONS_DIR = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
-var RESUME_HANDOFF = '.term-resume-id';  // resolved under vibe/data/
+var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
+var AGENT_HANDOFF = '.agent-handoff.json';
 
 var META_PREFIXES = [
   '<command-name>', '<command-message>', '<command-args>',
@@ -32,6 +29,12 @@ function _firstTextFromContent(content) {
   return null;
 }
 
+function _clipTitle(first) {
+  first = (first || '').split('\n')[0].replace(/^\s+|\s+$/g, '');
+  if (!first) return null;
+  return first.length > 80 ? first.substring(0, 77) + '...' : first;
+}
+
 function _extractTitle(data) {
   // Walk lines until we find a real user message. Bail early once found.
   var i = 0, n = data.length;
@@ -48,10 +51,35 @@ function _extractTitle(data) {
       if (rec.type !== 'user' || rec.isMeta) continue;
       var text = _firstTextFromContent(rec.message && rec.message.content);
       if (!text || _isMetaContent(text)) continue;
-      // First line of the message, trimmed.
-      var first = text.split('\n')[0].replace(/^\s+|\s+$/g, '');
+      var first = _clipTitle(text);
       if (!first) continue;
-      return first.length > 80 ? first.substring(0, 77) + '...' : first;
+      return first;
+    } catch (e) {}
+  }
+  return null;
+}
+
+function _extractCodexTitle(data) {
+  var i = 0, n = data.length;
+  while (i < n) {
+    var nl = data.indexOf('\n', i);
+    var end = nl < 0 ? n : nl;
+    var line = data.substring(i, end);
+    i = end + 1;
+    if (!line || line.charAt(0) !== '{') continue;
+    try {
+      var rec = JSON.parse(line);
+      var text = null;
+      if (rec.type === 'event_msg' && rec.payload && rec.payload.type === 'user_message') {
+        text = rec.payload.message;
+      } else if (rec.type === 'response_item' && rec.payload && rec.payload.type === 'message' && rec.payload.role === 'user') {
+        text = _firstTextFromContent(rec.payload.content);
+      }
+      if (!text || _isMetaContent(text)) continue;
+      if (text.indexOf('<environment_context>') === 0) continue;
+      if (text.indexOf('<permissions instructions>') === 0) continue;
+      var first = _clipTitle(text);
+      if (first) return first;
     } catch (e) {}
   }
   return null;
@@ -87,16 +115,20 @@ function _uuid() {
 var TITLE_HEAD_BYTES = 65536;
 
 // Live-session map: which session ids currently have an alive terminal tab.
-// Terminal publishes {sessionId: tabIdx} into env.cacheShared('sessionTabs');
+// Terminal publishes {"provider:sessionId": tabIdx} into
+// env.cacheShared('sessionTabs').
 // we filter by env.termAlive(tabIdx) since the map can hold stale slots after
 // claude exits but bash stays.
-function _liveSessions(env) {
+function _liveSessions(env, provider) {
   var map = env.cacheShared('sessionTabs');
   if (!map || typeof map !== 'object') return null;
   var live = {};
-  for (var id in map) {
-    var tab = map[id];
-    if (typeof tab === 'number' && env.termAlive(tab)) live[id] = true;
+  for (var key in map) {
+    var tab = map[key];
+    if (typeof tab === 'number' && env.termAlive(tab)) {
+      var prefix = provider + ':';
+      if (key.indexOf(prefix) === 0) live[key.substring(prefix.length)] = true;
+    }
   }
   return live;
 }
@@ -107,14 +139,19 @@ module.exports = {
 
   init(env) {
     initState(env, {
+      provider: 'claude',
       query: '',
       scroll: 0
     });
     // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
-    env.fs.write(RESUME_HANDOFF, '');
+    env.fs.write(AGENT_HANDOFF, '');
   },
 
   _sessions: function(env) {
+    return env.state.provider === 'codex' ? this._codexSessions(env) : this._claudeSessions(env);
+  },
+
+  _claudeSessions: function(env) {
     // Per-file title cache keyed by (id, mtime). readDirStat is cheap; the
     // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
     // it every frame during a swipe burns enough alloc to push JSC into a
@@ -144,24 +181,79 @@ module.exports = {
         title = (head && _extractTitle(head)) || '(no prompt)';
         titles[id] = { title: title, mtime: mtime };
       }
-      out.push({ id: id, title: title, mtime: mtime });
+      out.push({ provider: 'claude', id: id, title: title, mtime: mtime });
     }
     env.cache('titles', titles);
     out.sort(function(a, b) { return b.mtime - a.mtime; });  // newest first
     return out;
   },
 
+  _codexSessions: function(env) {
+    var out = [];
+    var years = env.fs.readDirStat(CODEX_SESSIONS_DIR);
+    if (!years) {
+      env.scratch('codexProbe', 'readDirStat returned null for ' + CODEX_SESSIONS_DIR);
+      env.scratch('sessionsError', 'Codex sessions not readable');
+      return out;
+    }
+    env.scratch('sessionsError', null);
+
+    var titles = env.cache('codexTitles') || {};
+    var rolloutCount = 0;
+    for (var yi = 0; yi < years.length; yi++) {
+      if (!years[yi].isDir) continue;
+      var ydir = CODEX_SESSIONS_DIR + '/' + years[yi].name;
+      var months = env.fs.readDirStat(ydir) || [];
+      for (var mi = 0; mi < months.length; mi++) {
+        if (!months[mi].isDir) continue;
+        var mdir = ydir + '/' + months[mi].name;
+        var days = env.fs.readDirStat(mdir) || [];
+        for (var di = 0; di < days.length; di++) {
+          if (!days[di].isDir) continue;
+          var ddir = mdir + '/' + days[di].name;
+          var files = env.fs.readDirStat(ddir) || [];
+          for (var fi = 0; fi < files.length; fi++) {
+            var e = files[fi];
+            var fn = e.name;
+            if (e.isDir || fn.indexOf('rollout-') !== 0 || fn.substring(fn.length - 6) !== '.jsonl') continue;
+            rolloutCount++;
+            var m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
+            if (!m) continue;
+            var id = m[1];
+            var path = ddir + '/' + fn;
+            var mtime = e.mtime || 0;
+            var c = titles[id];
+            var title;
+            if (c && c.mtime === mtime) {
+              title = c.title;
+            } else {
+              var head = env.fs.readHead(path, TITLE_HEAD_BYTES);
+              title = (head && _extractCodexTitle(head)) || '(codex session)';
+              titles[id] = { title: title, mtime: mtime };
+            }
+            out.push({ provider: 'codex', id: id, title: title, mtime: mtime });
+          }
+        }
+      }
+    }
+    env.cache('codexTitles', titles);
+    out.sort(function(a, b) { return b.mtime - a.mtime; });
+    env.scratch('codexProbe', 'years=' + years.length + ' rollouts=' + rolloutCount + ' sessions=' + out.length);
+    return out;
+  },
+
   _launchSession: function(env, sessionId, prompt) {
-    // Hand off to the terminal via .term-resume-id:
-    //   "<id>"     → resume that existing session (`claude --resume <id>`)
-    //   "NEW:<id>" → start a new session with a minted id (`claude --session-id <id>`)
-    // An optional initial prompt is appended after a newline; the terminal
-    // shell-quotes it onto the claude command line so it's the first message.
-    // Minting the id here means both this list and the terminal know it up
-    // front, so no wrapper script is needed to discover it after the fact.
-    var handoff = sessionId ? sessionId : 'NEW:' + _uuid();
-    if (prompt && prompt.length > 0) handoff += '\n' + prompt;
-    env.fs.write(RESUME_HANDOFF, handoff);
+    var provider = env.state.provider || 'claude';
+    var action = sessionId ? 'resume' : 'new';
+    var id = sessionId || (provider === 'claude' ? _uuid() : '');
+    env.fs.write(AGENT_HANDOFF, JSON.stringify({
+      provider: provider,
+      action: action,
+      sessionId: id,
+      prompt: prompt || '',
+      cwd: '/storage/emulated/0/berry-os',
+      ts: Date.now()
+    }));
     env.navigate('app.terminal@full()');
   },
 
@@ -169,22 +261,36 @@ module.exports = {
     var s = env.state;
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
+    if (!s.provider) s.provider = 'claude';
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     if (!compact && handleBack(env)) return;
 
-    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'Claude');
+    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'Agents');
     var ly = layoutY(headerBaseY);
 
     if (compact) {
       ctx.setFont(FONT.section);
-      ly.text(ctx, 'CLAUDE', { x: PAD });
-      ly.gap(GAP);
+      ly.gap(2);
     } else {
       ly.gap();
     }
+
+    var tabH = 48;
+    var tabRow = layoutX(PAD, W - PAD * 2).cols(2, GAP);
+    if (drawButton(ctx, env, 'Claude', tabRow[0].x, ly.y, tabRow[0].w, tabH, 'provider_claude', { filled: s.provider === 'claude' })) {
+      s.provider = 'claude';
+      s.scroll = 0;
+      s.query = '';
+    }
+    if (drawButton(ctx, env, 'Codex', tabRow[1].x, ly.y, tabRow[1].w, tabH, 'provider_codex', { filled: s.provider === 'codex' })) {
+      s.provider = 'codex';
+      s.scroll = 0;
+      s.query = '';
+    }
+    ly.gap(tabH + (compact ? GAP / 2 : GAP));
 
     // Prompt field + new-session button share one row. Typing filters the
     // list; Enter (or tapping + New) kicks off a session, using the query as
@@ -236,13 +342,19 @@ module.exports = {
     if (err) {
       ctx.setFont(FONT.small);
       ctx.fillText(err, PAD, ly.y);
+      if (s.provider === 'codex') {
+        var probe = env.scratch('codexProbe');
+        if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, ly.y + FONT.small + 6);
+      }
       return;
     }
 
     if (filtered.length === 0) {
       ctx.setFont(FONT.small);
       var msg = sessions.length === 0
-        ? 'No sessions yet. Tap "+ New session" to start one.'
+        ? (s.provider === 'codex'
+          ? 'No Codex sessions found.'
+          : 'No sessions yet. Tap "+ New session" to start one.')
         : 'No matches for "' + s.query + '".';
       var maxW = W - PAD * 2;
       var words = msg.split(' ');
@@ -260,6 +372,10 @@ module.exports = {
         }
       }
       if (line) ctx.fillText(line, PAD, yy);
+      if (s.provider === 'codex') {
+        var probe = env.scratch('codexProbe');
+        if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
+      }
       return;
     }
 
@@ -290,7 +406,7 @@ module.exports = {
       ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
       : new Date();
 
-    var live = _liveSessions(env);
+    var live = _liveSessions(env, s.provider);
 
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {

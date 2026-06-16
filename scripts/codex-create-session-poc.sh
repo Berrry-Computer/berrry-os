@@ -1,10 +1,10 @@
 #!/data/data/com.vibe.os/files/usr/bin/bash
 # Proof of concept: create a real Codex session headlessly, discover its
-# generated thread id, and print the resume command.
+# generated thread id from JSONL, and print the resume command.
 #
 # This intentionally does not write Codex's sqlite DB. Codex creates the
-# thread/transcript through its own supported `exec` path; we only query the
-# resulting metadata.
+# thread/transcript through its own supported `exec` path; we parse the
+# `thread.started` JSONL event and only use sqlite as a fallback.
 
 set -euo pipefail
 
@@ -51,19 +51,45 @@ echo "creating Codex session in: $CWD_ARG" >&2
 echo "before: created_at=$before_created id=${before_id:-none}" >&2
 
 # Do not pass --ephemeral: we need Codex to persist the thread and rollout file.
-# --json is useful for debugging but the DB is the source of truth for this POC.
+# --json emits the generated thread id as the first thread.started event.
 mkdir -p "$OUT_DIR"
-"$CODEX" exec --json --cd "$CWD_ARG" "$PROMPT" >"$OUT_JSONL"
+"$CODEX" exec --json --cd "$CWD_ARG" "$PROMPT" >"$OUT_JSONL" </dev/null
 
-row=$("$SQLITE" -separator $'\t' "$STATE_DB" "
-  select id, created_at, updated_at, title, rollout_path
-  from threads
-  where cwd = $CWD_SQL
-    and created_at >= $before_created
-    and id != '$(printf '%s' "$before_id" | sed "s/'/''/g")'
-  order by created_at desc, updated_at desc
-  limit 1;
-")
+id=$(awk '
+  /"type":"thread.started"/ {
+    if (match($0, /"thread_id":"[^"]+"/)) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^"thread_id":"/, "", s)
+      sub(/"$/, "", s)
+      print s
+      exit
+    }
+  }
+' "$OUT_JSONL")
+
+row=
+if [ -n "$id" ]; then
+  ID_SQL=$(sql_quote "$id")
+  row=$("$SQLITE" -separator $'\t' "$STATE_DB" "
+    select id, created_at, updated_at, title, rollout_path
+    from threads
+    where id = $ID_SQL
+    limit 1;
+  ")
+fi
+
+if [ -z "$row" ]; then
+  echo "warning: thread.started id missing from JSONL or DB; falling back to newest thread row" >&2
+  row=$("$SQLITE" -separator $'\t' "$STATE_DB" "
+    select id, created_at, updated_at, title, rollout_path
+    from threads
+    where cwd = $CWD_SQL
+      and created_at >= $before_created
+      and id != '$(printf '%s' "$before_id" | sed "s/'/''/g")'
+    order by created_at desc, updated_at desc
+    limit 1;
+  ")
+fi
 
 if [ -z "$row" ]; then
   row=$("$SQLITE" -separator $'\t' "$STATE_DB" "
