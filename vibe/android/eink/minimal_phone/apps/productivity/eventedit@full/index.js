@@ -136,7 +136,7 @@ module.exports = {
                       : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
 
     var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
-    if (env.input.hit === 'back_btn' || env.input.key === 'Escape') { env.back(); return; }
+    if (handleBack(env)) return;
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     ctx.setFont(FONT.body); ctx.setColor('#000000');
