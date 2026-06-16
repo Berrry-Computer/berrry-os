@@ -34,10 +34,15 @@ var DEFAULT_WIDGET_ROWS = 8;
 // Box markers. Top carries the keyword; bottom is a plain rule. Content lines
 // tag the spec with "@" and each param with "?", one per line so nothing on a
 // line is long enough to wrap (a wrapped line would break single-row matching).
-var BOX_TOP_RE = /^\+-+\s*berrry(\s+modal)?\s*-+\+$/;  // group1 set -> modal
-var BOX_BOT_RE = /^\+-+\+$/;
-var BOX_SPEC_RE = /^\|\s*@\s*(\S+)\s*\|$/;
-var BOX_PARAM_RE = /^\|\s*\?\s*(\S+)\s*\|$/;
+// Markers, deliberately tolerant so an occasionally-mangled render (a wrapped
+// line that dropped its trailing border, stray spacing) still parses instead of
+// falling back to raw text. They stay scoped: a box only exists between a
+// `berrry` top marker and a `+--+` bottom rule, and the spec must pass
+// specSafe(), so the loose tag matches can't run away on ordinary terminal text.
+var BOX_TOP_RE = /^\+[-\s]*berrry(\s+modal)?[-\s]*\+?$/;  // group1 set -> modal
+var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trailing + optional)
+var BOX_SPEC_RE = /^[|\s]*@\s*([a-z0-9][a-z0-9.@+_-]*)/i;  // | @ spec | (closing | optional)
+var BOX_PARAM_RE = /^[|\s]*\?\s*([^\s|]+)/;                // | ? k=v |  (closing | optional)
 
 function trim(s) { return (s || '').replace(/^\s+|\s+$/g, ''); }
 
@@ -95,11 +100,15 @@ function parseWidgetBox(lines, i) {
     var spec = null, params = {};
     for (var j = i + 1; j < lines.length; j++) {
         var ln = trim(lines[j]);
-        // Light stitch: a content row that lost its closing '|' wrapped — glue
-        // the next screen row on before matching (covers a single wrap).
+        // Light stitch: a content row that lost its closing '|' may be a wrap —
+        // glue the next row on, but ONLY when that next row isn't itself a fresh
+        // tag / bottom rule (else a legitimately border-less line would eat it).
         if (ln.charAt(0) === '|' && ln.charAt(ln.length - 1) !== '|' && j + 1 < lines.length) {
-            ln = ln + trim(lines[j + 1]);
-            j++;
+            var nxt = trim(lines[j + 1]);
+            if (!(BOX_SPEC_RE.test(nxt) || BOX_PARAM_RE.test(nxt) || BOX_BOT_RE.test(nxt))) {
+                ln = ln + nxt;
+                j++;
+            }
         }
         if (BOX_BOT_RE.test(ln)) {
             if (!specSafe(spec)) return null;
