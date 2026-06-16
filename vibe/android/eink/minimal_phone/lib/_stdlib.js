@@ -1,5 +1,5 @@
 // Vibe OS Standard Library — auto-loaded before widgets
-// (touch: register apps/system/modal_host@full for nav-stack modals)
+// (touch: re-register modal_host@full + loop-safe no-data path)
 
 // Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
 // app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/

@@ -21,32 +21,39 @@ module.exports = {
   render: function (ctx, env) {
     var k = env.params && env.params.k;
     var data = (k && env.cacheShared) ? env.cacheShared(k) : null;
-    if (!data || !data.spec) { env.back(); return; }
 
-    var cleanup = function () {
+    function cleanup() {
       if (k) env.cacheShared(k, null);
       env.cacheShared('_modalHdr', null);
       env.cacheShared('_modalActionFired', null);
       env.cacheShared('_inlineReplied', null);
-    };
+    }
 
     // Back (Esc / back-zone tap / hardware Back) — handleBack pops the stack.
     if (handleBack(env)) { cleanup(); return; }
-
     // Child replied (tapped a choice / the action) — pop back to the terminal,
     // where its answer has already landed in the PTY via _replyTab.
-    if (env.cacheShared('_inlineReplied')) { cleanup(); env.back(); return; }
+    if (env.cacheShared && env.cacheShared('_inlineReplied')) { cleanup(); env.back(); return; }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     // Header: title + optional child-published right-action.
-    var hdr = env.cacheShared('_modalHdr');
-    var title = (hdr && hdr.title) || (data.params && data.params.q) || shortSpec(data.spec);
+    var hdr = env.cacheShared && env.cacheShared('_modalHdr');
+    var title = (hdr && hdr.title) || (data && data.params && data.params.q)
+      || (data && shortSpec(data.spec)) || 'Modal';
     var acts = (hdr && hdr.action)
       ? { actions: [{ label: hdr.action, id: 'modal_action', filled: true }] } : undefined;
     var y = drawHeader(ctx, env, title, acts);
     if (env.input.hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
+
+    // No payload? Show a state (NOT env.back — that could loop with the chip
+    // re-firing) and let Back get out.
+    if (!data || !data.spec) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'No modal data', y + 40, env.w);
+      return;
+    }
 
     // Don't let the tap that opened us (still held across the navigate) click
     // through onto the child's buttons (drawButton hit-tests by geometry).
