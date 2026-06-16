@@ -124,7 +124,17 @@ module.exports = {
     // --- choices grid (fills the gap between question and field) ---
     if (opts.length) {
       var gridBottom = bottomTop - (showField || multi ? GAP : 0);
-      var cols = 2, rows = Math.ceil(opts.length / cols);
+      // Two columns by default, but drop to a single full-width column when any
+      // label is too long for a half-width button — full width fits most
+      // answers without ellipsizing (uses the space instead of cutting text).
+      ctx.setFont(FONT.body);
+      var halfBw = Math.floor((W - pad * 2 - GAP) / 2);
+      var anyLong = false;
+      for (var li = 0; li < opts.length; li++) {
+        var lbl = (multi ? '[x] ' : '') + opts[li];
+        if (ctx.measureText(lbl).width > halfBw - GAP * 2) { anyLong = true; break; }
+      }
+      var cols = anyLong ? 1 : 2, rows = Math.ceil(opts.length / cols);
       var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
       // Fit the grid into the band between question and field, but CAP the
       // button height so a tall (fullscreen modal) instance doesn't blow the

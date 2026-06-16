@@ -522,22 +522,25 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
 
   var tm = ctx.measureText(display || placeholder || 'M');
   var textY = y + Math.floor((h - tm.height) / 2);
+  var iw = Math.max(1, w - GAP * 2);
 
+  // Clip to the field and scroll horizontally so a long value keeps its tail
+  // (and the cursor) in view instead of spilling past the border.
+  ctx.clip(x + GAP, y, iw, h);
   if (!display && placeholder && !focused) {
     ctx.fillText(placeholder, x + GAP, textY);
   } else {
-    ctx.fillText(display, x + GAP, textY);
-  }
-
-  // Blinking cursor when focused
-  if (focused && !isPressed) {
-    var blink = Math.floor(Date.now() / 500) % 2 === 0;
-    if (blink) {
-      var cursorX = x + GAP + ctx.measureText(display).width + 1;
-      ctx.fillRect(cursorX, textY, 2, tm.height);
+    var dw = ctx.measureText(display).width;
+    var off = focused ? Math.max(0, dw - iw) : 0;
+    ctx.fillText(display, x + GAP - off, textY);
+    if (focused && !isPressed) {
+      if (Math.floor(Date.now() / 500) % 2 === 0) {
+        ctx.fillRect(x + GAP + (dw - off) + 1, textY, 2, tm.height);
+      }
+      env.timer(500 - (Date.now() % 500) + 10);
     }
-    env.timer(500 - (Date.now() % 500) + 10);
   }
+  ctx.unclip();
 
   if (isPressed) ctx.setColor('#000000');
   if (id) env.hitZone(x, y, w, h, id);
