@@ -249,6 +249,40 @@ function isEmbedded(env) {
   return !!env.embedded;
 }
 
+// ── Navigate-for-result: startActivityForResult-style flow over the nav stack ──
+// Lets a screen push another screen as a separate widget and get a value back,
+// instead of hand-rolling an in-widget s.mode state machine. Built on the nav
+// stack + cacheShared (navigate's own params are size-limited, so the value
+// rides in cacheShared, keyed by a caller-chosen token).
+//
+//   caller:  navigateForResult(env, 'app.foo@full', {seed:1}, 'pick')
+//   child:   returnResult(env, env.params._resultToken, {lat, lon})   // pops
+//   caller:  var r = takeResult(env, 'pick')  // each render; null until picked
+//
+// The child reads its token from env.params._resultToken and need not know the
+// caller. Back without returnResult() just pops with no result (takeResult null).
+function navigateForResult(env, spec, params, token) {
+  var p = {};
+  if (params) for (var k in params) p[k] = params[k];
+  p._resultToken = token;
+  env.cacheShared('_result:' + token, null);  // clear any stale value
+  env.navigate(spec.indexOf('(') >= 0 ? spec : spec + '()', p);
+}
+
+function returnResult(env, token, value) {
+  if (token) env.cacheShared('_result:' + token, { v: value });
+  env.back();
+}
+
+// Read + consume the result for `token` (null if none yet). Idempotent: once
+// taken it's cleared, so calling it every render is safe.
+function takeResult(env, token) {
+  var box = env.cacheShared && env.cacheShared('_result:' + token);
+  if (!box) return null;
+  env.cacheShared('_result:' + token, null);
+  return box.v;
+}
+
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
 // title + rule. Returns the content-top y. opts.actions = [{label, id, filled,
 // ghost}, ...] renders compact right-side buttons inside the header band; pass

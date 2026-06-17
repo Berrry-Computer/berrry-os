@@ -317,16 +317,15 @@ module.exports = {
 
     var inp = env.input;
 
-    // Modal Back integration: when embedded, the host forwards a Back press as
-    // '_modalBackToChild' if we're in a sub-view, so we pop search/results back
-    // to the map instead of the host closing the whole modal. Then publish
-    // '_modalSubview' so the host knows whether the next Back is ours or its.
-    if (isEmbedded(env) && env.cacheShared) {
-      if (env.cacheShared('_modalBackToChild')) {
-        env.cacheShared('_modalBackToChild', null);
-        s.mode = 'map';
-      }
-      env.cacheShared('_modalSubview', s.mode === 'map' ? 0 : 1);
+    // A search screen (app.mapsearch) we pushed may have returned a place to
+    // recenter on. Search/results are now their own nav-stack widgets, not an
+    // in-widget mode, so there's no modal-Back handshake to maintain here.
+    var goto_ = takeResult(env, 'mapGoto');
+    if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
+      s.lat = goto_.lat; s.lon = goto_.lon;
+      s.cx = lon2x(s.lon, s.zoom);
+      s.cy = lat2y(s.lat, s.zoom);
+      fetchMapData(env);
     }
 
     // Auto-center on first GPS fix (handles the init() race)
@@ -341,16 +340,6 @@ module.exports = {
       centerOnLocation(s, _gps);
       s._locateRequested = false;
       fetchMapData(env);
-    }
-
-    // Mode: search
-    if (s.mode === 'search') {
-      renderSearch(ctx, env);
-      return;
-    }
-    if (s.mode === 'results') {
-      renderResults(ctx, env);
-      return;
     }
 
     // === MAP MODE ===
@@ -385,9 +374,11 @@ module.exports = {
       }
     }
 
-    // Search shortcut (F for find; / is unreachable on QWERTY keyboard)
+    // Search: push the search screen as a separate nav-stack widget; it returns
+    // a {lat, lon} we recenter on (consumed via takeResult above). F = find; '/'
+    // is unreachable on the QWERTY keyboard.
     if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
-      s.mode = 'search';
+      navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
       return;
     }
 
