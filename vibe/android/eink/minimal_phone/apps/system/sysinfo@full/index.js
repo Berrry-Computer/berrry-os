@@ -13,55 +13,69 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'System');
-    y += GAP;
 
     var W = env.w;
-    var labelX = PAD;
-    var valueX = 160;
-    var rowH = 36;
-    var barW = 200;
-    var barH = 14;
+    var contentW = W - PAD * 2;
+    var ly = layoutY(drawHeader(ctx, env, 'System'));
+    ly.gap();
+
+    var rowH = uiSize(36, env, { min: 36, max: 50 });
+    var sectionH = uiSize(36, env, { min: 36, max: 52 });
+    var barH = uiSize(14, env, { min: 14, max: 22 });
+    var columns = layoutX(PAD, contentW).split([
+      uiSize(190, env, { min: 180, max: 260 }),
+      -1
+    ], GAP * 2);
 
     function drawRow(label, value) {
+      var rowY = ly.reserve(rowH);
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
-      ctx.fillText(label, labelX, y);
+      var labelM = ctx.measureText(label);
+      ctx.fillText(label, columns[0].x, rowY + Math.floor((rowH - labelM.height) / 2));
+
       ctx.setFont(FONT.body);
-      ctx.fillText(value, valueX, y);
-      y += rowH;
+      var fitted = truncateText(ctx, value, columns[1].w);
+      var valueM = ctx.measureText(fitted);
+      ctx.fillText(fitted, columns[1].x, rowY + Math.floor((rowH - valueM.height) / 2));
     }
 
     function drawDivider() {
-      y += GAP / 2;
+      ly.gap(Math.floor(GAP / 2));
       ctx.setColor('#000000');
-      ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-      y += RULE + GAP;
+      ly.rule(ctx, contentW, PAD);
+    }
+
+    function drawSection(title) {
+      var sectionY = ly.reserve(sectionH);
+      ctx.setFont(FONT.section);
+      ctx.setColor('#000000');
+      var titleM = ctx.measureText(title);
+      ctx.fillText(title, PAD, sectionY + Math.floor((sectionH - titleM.height) / 2));
     }
 
     // Battery section
-    ctx.setFont(FONT.section);
-    ctx.setColor('#000000');
-    ctx.fillText('Battery', PAD, y);
-    y += rowH;
+    drawSection('Battery');
 
-    var bat = env.system.battery;
+    var bat = env.system && env.system.battery != null ? env.system.battery : null;
+    var batText = bat == null ? 'N/A' : bat + '%';
+    var batY = ly.reserve(rowH);
     ctx.setFont(FONT.body);
-    ctx.fillText(bat + '%', labelX, y);
+    var batM = ctx.measureText(batText);
+    var batCols = layoutX(PAD, contentW).split([Math.ceil(batM.width), -1], GAP * 3);
+    ctx.fillText(batText, batCols[0].x, batY + Math.floor((rowH - batM.height) / 2));
 
-    var bx = labelX + 60;
-    var by = y + Math.floor((FONT.body - barH) / 2);
+    var bx = batCols[1].x;
+    var by = batY + Math.floor((rowH - barH) / 2);
+    var barW = batCols[1].w;
     ctx.strokeRect(bx, by, barW, barH);
-    var fill = Math.round((bat / 100) * (barW - 4));
+    var fill = bat == null ? 0 : Math.round((clamp(bat, 0, 100) / 100) * (barW - 4));
     ctx.fillRect(bx + 2, by + 2, fill, barH - 4);
-    y += rowH;
 
     drawDivider();
 
     // Date & Time
-    ctx.setFont(FONT.section);
-    ctx.fillText('Date & Time', PAD, y);
-    y += rowH;
+    drawSection('Date & Time');
 
     var now = env.system.time;
     var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -75,9 +89,7 @@ module.exports = {
     drawDivider();
 
     // Device info
-    ctx.setFont(FONT.section);
-    ctx.fillText('Device', PAD, y);
-    y += rowH;
+    drawSection('Device');
 
     drawRow('Model', 'Minimal Phone');
     drawRow('Display', '600 x 800 e-ink');
@@ -86,9 +98,7 @@ module.exports = {
     drawDivider();
 
     // Software
-    ctx.setFont(FONT.section);
-    ctx.fillText('Software', PAD, y);
-    y += rowH;
+    drawSection('Software');
 
     drawRow('OS', 'Vibe OS v0.1');
     drawRow('Renderer', 'Canvas / ABGR');
@@ -100,12 +110,12 @@ module.exports = {
     var elapsed = Date.now() - env.state.initTime;
     var uptimeStr = formatSec(Math.floor(elapsed / 1000));
 
-    ctx.setFont(FONT.section);
-    ctx.fillText('Uptime', PAD, y);
-    y += rowH;
+    drawSection('Uptime');
 
+    var uptimeY = ly.reserve(rowH);
     ctx.setFont(FONT.body);
-    ctx.fillText(uptimeStr, labelX, y);
+    var uptimeM = ctx.measureText(uptimeStr);
+    ctx.fillText(uptimeStr, PAD, uptimeY + Math.floor((rowH - uptimeM.height) / 2));
 
     env.timer(1000);
   },
@@ -114,4 +124,3 @@ module.exports = {
     env.cancelTimers();
   }
 };
-
