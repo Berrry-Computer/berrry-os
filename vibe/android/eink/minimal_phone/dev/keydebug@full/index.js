@@ -5,6 +5,8 @@ module.exports = {
   init(env) {
     initState(env, {
       events: [],
+      keyEvents: [],
+      seq: 0,
       // Tracking variables for synthesizing touch lifecycle events.
       // We see frames where `pressed` is set (DOWN held) and frames where
       // `touch.active` is set (UP fired). Use change detection to log edges.
@@ -21,7 +23,24 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
-    if (env.input.hit === 'clear_btn') { s.events = []; }
+    if (env.input.hit === 'clear_btn') {
+      s.events = [];
+      s.keyEvents = [];
+      s.seq = 0;
+      env.fs.write('keydebug-events.log', '');
+    }
+    if (env.input.hit === 'bridge_on' || env.input.hit === 'bridge_off') {
+      if (env.jni && env.jni.getActivity) {
+        env.jni.call(env.jni.getActivity(), 'setHardwareBridgeEnabled', '(Z)V',
+          [env.input.hit === 'bridge_on'], function() {});
+      }
+    }
+    if (env.input.hit === 'consume_on' || env.input.hit === 'consume_off') {
+      if (env.jni && env.jni.getActivity) {
+        env.jni.call(env.jni.getActivity(), 'setConsumeHardwareKeys', '(Z)V',
+          [env.input.hit === 'consume_on'], function() {});
+      }
+    }
 
     var i = env.input;
 
@@ -33,6 +52,55 @@ module.exports = {
       s.events.push(ts + ' ' + line);
       if (s.events.length > 200) s.events.shift();
       env.log(line);
+    }
+
+    function keySnapshot(input) {
+      return {
+        seq: ++s.seq,
+        ts: Date.now(),
+        key: input.key || '',
+        text: input.text || '',
+        keyCode: input.keyCode || 0,
+        rawKeyCode: input.rawKeyCode || 0,
+        alt: !!input.alt,
+        sym: !!input.sym,
+        ctrl: !!input.ctrl,
+        command: !!input.command,
+        altLatched: !!input.altLatched,
+        symLatched: !!input.symLatched,
+        ctrlLatched: !!input.ctrlLatched,
+        commandLatched: !!input.commandLatched
+      };
+    }
+
+    function shortKeyEvent(e) {
+      var mods = '';
+      if (e.alt) mods += 'A';
+      if (e.sym) mods += 'S';
+      if (e.ctrl) mods += 'C';
+      if (e.command) mods += 'M';
+      if (!mods) mods = '-';
+      var latch = '';
+      if (e.altLatched) latch += 'A';
+      if (e.symLatched) latch += 'S';
+      if (e.ctrlLatched) latch += 'C';
+      if (e.commandLatched) latch += 'M';
+      if (!latch) latch = '-';
+      return '#' + e.seq
+        + ' key=' + JSON.stringify(e.key)
+        + ' text=' + JSON.stringify(e.text)
+        + ' kc=' + e.keyCode
+        + ' raw=' + e.rawKeyCode
+        + ' mods=' + mods
+        + ' latch=' + latch;
+    }
+
+    function saveKeyLog() {
+      var out = [];
+      for (var n = 0; n < s.keyEvents.length; n++) {
+        out.push(JSON.stringify(s.keyEvents[n]));
+      }
+      env.fs.write('keydebug-events.log', out.join('\n') + (out.length ? '\n' : ''));
     }
 
     // DOWN edge: pressed transitions from null → id
@@ -77,11 +145,11 @@ module.exports = {
 
     // KEY (compact)
     if (i.key || i.keyCode || i.rawKeyCode || i.text) {
-      var k = 'KEY   "' + (i.key || '?') + '"';
-      if (i.text) k += ' text="' + i.text + '"';
-      if (i.alt) k += ' [A]';
-      if (i.sym) k += ' [S]';
-      if (i.ctrl) k += ' [C]';
+      var ev = keySnapshot(i);
+      s.keyEvents.push(ev);
+      if (s.keyEvents.length > 80) s.keyEvents.shift();
+      saveKeyLog();
+      var k = 'KEY   ' + shortKeyEvent(ev);
       push(k);
     }
 
@@ -114,7 +182,31 @@ module.exports = {
       + ' (' + i.drag.x + ',' + i.drag.y + ')');
     row('swipe', i.swipe.active ? i.swipe.dir : '0');
     row('hit', i.hit || '(none)');
+    row('key', (i.key || '(none)') + ' kc=' + (i.keyCode || 0) + ' raw=' + (i.rawKeyCode || 0));
+    row('text', i.text || '(none)');
+    row('mods', 'A=' + (i.alt ? 1 : 0) + ' S=' + (i.sym ? 1 : 0)
+      + ' C=' + (i.ctrl ? 1 : 0) + ' M=' + (i.command ? 1 : 0));
+    row('latch', 'A=' + (i.altLatched ? 1 : 0) + ' S=' + (i.symLatched ? 1 : 0)
+      + ' C=' + (i.ctrlLatched ? 1 : 0) + ' M=' + (i.commandLatched ? 1 : 0));
+    var inputDebug = '(no jni)';
+    if (env.jni && env.jni.getActivity && env.jni.callSync) {
+      try {
+        inputDebug = env.jni.callSync(env.jni.getActivity(), 'inputDebugState', '()Ljava/lang/String;', []);
+      } catch (e) {
+        inputDebug = 'jni err';
+      }
+    }
+    row('activity', inputDebug);
+    row('seq', s.seq + '  log=data/keydebug-events.log');
     y += 4;
+
+    ctx.setFont(FONT.small);
+    var by = y, bw = 130, bh = 34, gap = 8;
+    drawButton(ctx, env, 'Bridge On', PAD, by, bw, bh, 'bridge_on');
+    drawButton(ctx, env, 'Bridge Off', PAD + bw + gap, by, bw, bh, 'bridge_off');
+    drawButton(ctx, env, 'Consume On', PAD + (bw + gap) * 2, by, bw, bh, 'consume_on');
+    drawButton(ctx, env, 'Consume Off', PAD + (bw + gap) * 3, by, bw, bh, 'consume_off');
+    y += bh + 6;
 
     // ---- Test zones row ----
     ctx.setFont(FONT.body);

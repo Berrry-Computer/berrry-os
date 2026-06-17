@@ -33,6 +33,7 @@ var NAV_MAP = {
 var CHAR_MAP = {
     '.': '/', 'i': '|', 'b': '\\',
     'x': '(', 'q': ')', 'f': '[', 's': ']', 'y': '}',
+    'n': '/',
 };
 
 var MAX_TABS = 16;
@@ -592,9 +593,9 @@ var INFO_OPS = [
     ['r', 'RS+M page dn   swipe up/dn scroll'],
     ['g'],
     ['h', 'Symbols (missing keys)'],
-    ['r', 'RS+. /   RS+I |   RS+B \\'],
-    ['r', 'RS+X (   RS+Q )   RS+F ['],
-    ['r', 'RS+S ]   RS+Y }'],
+    ['r', 'RS+N /   RS+. /   RS+I |'],
+    ['r', 'RS+B \\   RS+X (   RS+Q )'],
+    ['r', 'RS+F [   RS+S ]   RS+Y }'],
 ];
 
 function infoOpHeight(op) {
@@ -900,7 +901,7 @@ module.exports = {
         var keyCode = env.input.keyCode;
         var rawKeyCode = env.input.rawKeyCode;
         var command = env.input.command;
-        var mod = sym || command || ctrl;
+        var mod = ctrl;
 
         // When an inline widget owns the keyboard, swallow all keys here so they
         // reach the widget (it reads env.input during render) instead of the PTY.
@@ -958,6 +959,8 @@ module.exports = {
             env.termWrite('\r', tab);
         } else if (key === 'Backspace') {
             env.termWrite('\x7f', tab);
+        } else if (keyCode === KEYCODE.N && text === 'N') {
+            env.termWrite('/', tab);
         } else if (text && !mod) {
             env.termWrite(text, tab);
         }

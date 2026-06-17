@@ -39,6 +39,8 @@ public class VibeNativeActivity extends NativeActivity {
     private static final String TAG = "VibeIME";
 
     private InputView imeView;
+    private boolean hardwareBridgeEnabled = true;
+    private boolean consumeHardwareKeys = true;
 
     /* Native callbacks implemented in jni_bridge.c via RegisterNatives. */
     public static native void nativeOnImeCommit(String text);
@@ -59,15 +61,33 @@ public class VibeNativeActivity extends NativeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (shouldNativeOwnKey(event)) {
+        if (hardwareBridgeEnabled && shouldNativeOwnKey(event)) {
             nativeOnHardwareKey(event.getKeyCode(), event.getScanCode(),
                 event.getAction(), event.getMetaState());
             Log.i(TAG, "hardware key consumed: keycode="
                 + event.getKeyCode() + " scancode=" + event.getScanCode()
                 + " meta=0x" + Integer.toHexString(event.getMetaState()));
-            return true;
+            if (consumeHardwareKeys) return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    public String inputDebugState() {
+        return "bridge=" + (hardwareBridgeEnabled ? 1 : 0)
+            + " consume=" + (consumeHardwareKeys ? 1 : 0)
+            + " imeAttached=" + (imeView != null ? 1 : 0)
+            + " imeFocused=" + (imeView != null && imeView.hasFocus() ? 1 : 0)
+            + " keyboard=" + getResources().getConfiguration().keyboard;
+    }
+
+    public void setHardwareBridgeEnabled(boolean enabled) {
+        hardwareBridgeEnabled = enabled;
+        Log.i(TAG, "hardwareBridgeEnabled=" + enabled);
+    }
+
+    public void setConsumeHardwareKeys(boolean enabled) {
+        consumeHardwareKeys = enabled;
+        Log.i(TAG, "consumeHardwareKeys=" + enabled);
     }
 
     /*

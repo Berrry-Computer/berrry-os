@@ -2800,6 +2800,10 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, input_obj, "sym", bridge->input->sym);
     set_prop_bool(ctx, input_obj, "command", bridge->input->command);
     set_prop_bool(ctx, input_obj, "ctrl", bridge->input->ctrl);
+    set_prop_bool(ctx, input_obj, "altLatched", bridge->input->alt_latched);
+    set_prop_bool(ctx, input_obj, "symLatched", bridge->input->sym_latched);
+    set_prop_bool(ctx, input_obj, "commandLatched", bridge->input->command_latched);
+    set_prop_bool(ctx, input_obj, "ctrlLatched", bridge->input->ctrl_latched);
 
     /* touch — convert to widget-local coordinates */
     int ox = wd->rect_x, oy = wd->rect_y;

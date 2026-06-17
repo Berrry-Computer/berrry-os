@@ -175,6 +175,10 @@ static const char* shift_char_for_keycode(int32_t keycode) {
     }
 }
 
+static int is_ctrl_key(int32_t keycode, int32_t scancode) {
+    return keycode == AKEYCODE_SHIFT_RIGHT || scancode == 54;
+}
+
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta) {
     if (action != AKEY_EVENT_ACTION_DOWN) return;
 
@@ -191,7 +195,7 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
     int alt = (meta & AMETA_ALT_ON) != 0;
     int sym = (meta & AMETA_SYM_ON) != 0;
     /* Right shift acts as Ctrl on the Minimal Phone keyboard */
-    int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0;
+    int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0 || is_ctrl_key(keycode, scancode);
     state->alt = alt;
     state->sym = sym;
     state->command = 0;
@@ -225,9 +229,9 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
         return;
     }
 
-    if (keycode == AKEYCODE_SHIFT_RIGHT) {
+    if (is_ctrl_key(keycode, scancode)) {
         state->key = "Ctrl";
-        state->key_code = keycode;
+        state->key_code = AKEYCODE_SHIFT_RIGHT;
         state->ctrl = 1;
         state->ctrl_latched = 1;
         LOGI("key: code=%d name=Ctrl latched=1 meta=0x%x", keycode, meta);
@@ -239,7 +243,7 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
     }
 
     if (!state->alt && state->alt_latched &&
-        keycode != AKEYCODE_SHIFT_LEFT && keycode != AKEYCODE_SHIFT_RIGHT) {
+        keycode != AKEYCODE_SHIFT_LEFT && !is_ctrl_key(keycode, scancode)) {
         state->alt = 1;
     }
     if (!state->sym && state->sym_latched) {
@@ -278,7 +282,7 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
          state->command, state->ctrl, shift, ch ? ch : "(null)", meta);
 
     if (state->alt_latched &&
-        keycode != AKEYCODE_SHIFT_LEFT && keycode != AKEYCODE_SHIFT_RIGHT) {
+        keycode != AKEYCODE_SHIFT_LEFT && !is_ctrl_key(keycode, scancode)) {
         LOGI("key: consumed latched ALT for keycode=%d scancode=%d name=%s",
              keycode, scancode, name ? name : "(null)");
         state->alt_latched = 0;
@@ -293,7 +297,7 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
              keycode, scancode, name ? name : "(null)");
         state->command_latched = 0;
     }
-    if (state->ctrl_latched && keycode != AKEYCODE_SHIFT_LEFT) {
+    if (state->ctrl_latched && keycode != AKEYCODE_SHIFT_LEFT && !is_ctrl_key(keycode, scancode)) {
         LOGI("key: consumed latched CTRL for keycode=%d scancode=%d name=%s",
              keycode, scancode, name ? name : "(null)");
         state->ctrl_latched = 0;
