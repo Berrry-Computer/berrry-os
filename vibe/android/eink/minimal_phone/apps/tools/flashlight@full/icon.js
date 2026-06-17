@@ -8,14 +8,14 @@ module.exports = function(ctx, env) {
     var bh = Math.floor(s * 0.28);
     // Torch body (outline)
     var bodyY = cy - Math.floor(bh * 0.3);
-    for (var i = 0; i < t; i++) ctx.strokeRect(cx - bw + i, bodyY + i, bw * 2 - i * 2, bh - i * 2);
+    ctx.strokeRect(cx - bw, bodyY, bw * 2, bh);
     // Beam lines (rays going up)
     var beamH = Math.floor(s * 0.2);
     var beamTop = bodyY - beamH;
     // Three rays
-    for (var i = 0; i < t; i++) ctx.drawLine(cx + i, beamTop, cx + i, bodyY);
-    for (var i = 0; i < t; i++) ctx.drawLine(cx - bw + i, bodyY, cx - bw - Math.floor(bw * 0.4) + i, beamTop);
-    for (var i = 0; i < t; i++) ctx.drawLine(cx + bw + i, bodyY, cx + bw + Math.floor(bw * 0.4) + i, beamTop);
+    ctx.drawLine(cx, beamTop, cx, bodyY);
+    ctx.drawLine(cx - bw, bodyY, cx - bw - Math.floor(bw * 0.4), beamTop);
+    ctx.drawLine(cx + bw, bodyY, cx + bw + Math.floor(bw * 0.4), beamTop);
     // Base
     var baseW = Math.floor(bw * 0.7);
     ctx.fillRect(cx - baseW, bodyY + bh, baseW * 2, t);

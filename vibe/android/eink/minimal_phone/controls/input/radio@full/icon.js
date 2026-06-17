@@ -21,6 +21,7 @@ module.exports = function(ctx, env) {
         ctx.fillRect(dlx, dly, dlw, t);
     }
     // Antenna
-    ctx.fillRect(rx + Math.floor(rw * 0.2), ry - Math.floor(s * 0.18), t, Math.floor(s * 0.18));
-    ctx.fillCircle(rx + Math.floor(rw * 0.2) + Math.floor(t / 2), ry - Math.floor(s * 0.18), t);
+    var ax = rx + Math.floor(rw * 0.2);
+    ctx.drawLine(ax, ry - Math.floor(s * 0.18), ax, ry);
+    ctx.fillCircle(ax, ry - Math.floor(s * 0.18), Math.max(2, Math.floor(t / 2)));
 }

@@ -6,9 +6,7 @@ module.exports = function(ctx, env) {
     var spine = t + 1;
     ctx.setColor('#000000');
     // Book outline
-    for (var i = 0; i < t; i++) {
-        ctx.strokeRect(pad + spine + i, pad + i, w - pad * 2 - spine - i * 2, h - pad * 2 - i * 2);
-    }
+    ctx.strokeRect(pad + spine, pad, w - pad * 2 - spine, h - pad * 2);
     // Spine
     ctx.fillRect(pad, pad, spine, h - pad * 2);
     // "Aa" text
