@@ -368,20 +368,23 @@ function drawHeader(ctx, env, title, opts) {
   // The top-of-stack full screen owns the recents card identity.
   setAppTask(env, title);
   var W = env.w;
-  var y = PAD;
+  var rowY = PAD - 4;
+  var rowH = FONT.back + 14;
   _updateBackZone(env);
   var bz = _backZone;
   // Back button
   ctx.setFont(FONT.back);
+  var backTm = ctx.measureText('Back');
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  var backTextY = rowY + Math.floor((rowH - backTm.height) / 2);
+  var backIconY = rowY + Math.floor((rowH - iconSz) / 2);
   var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
   if (backIsPressed) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
     ctx.setColor('#FFFFFF');
   }
-  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
-  var backTm = ctx.measureText('Back');
-  drawIcon(ctx, 'back', PAD, y + Math.floor((backTm.height - iconSz) / 2), iconSz, iconSz);
-  ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
+  drawIcon(ctx, 'back', PAD, backIconY, iconSz, iconSz);
+  ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), backTextY);
   if (backIsPressed) ctx.setColor('#000000');
   var backRight = PAD + iconSz + Math.floor(GAP / 2) + backTm.width;
 
@@ -390,7 +393,7 @@ function drawHeader(ctx, env, title, opts) {
   var actions = (opts && opts.actions) || (opts && opts.action ? [opts.action] : null);
   var actionsLeft = W - PAD;   // left edge of the leftmost action (for title fit)
   if (actions) {
-    var ah = FONT.back + 14, ay = y - 4, apadx = 12, ar = W - PAD;
+    var ah = rowH, ay = rowY, apadx = 12, ar = W - PAD;
     for (var ai = 0; ai < actions.length; ai++) {
       var act = actions[ai];
       if (!act) continue;
@@ -427,6 +430,7 @@ function drawHeader(ctx, env, title, opts) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.title);
   var ttm = ctx.measureText(title);
+  var titleY = rowY + Math.floor((rowH - ttm.height) / 2);
   var fullTx = Math.floor((W - ttm.width) / 2);
   var bandL = backRight + GAP, bandR = actionsLeft - GAP, bandW = bandR - bandL;
   if (actions || fullTx < bandL || fullTx + ttm.width > bandR) {
@@ -434,11 +438,11 @@ function drawHeader(ctx, env, title, opts) {
     var ftm = ctx.measureText(fitted);
     var tx = bandL + Math.floor((bandW - ftm.width) / 2);
     if (tx < bandL) tx = bandL;
-    ctx.fillText(fitted, tx, y);
+    ctx.fillText(fitted, tx, titleY);
   } else {
-    ctx.fillText(title, fullTx, y);
+    ctx.fillText(title, fullTx, titleY);
   }
-  y += ttm.height + GAP;
+  var y = rowY + rowH + GAP;
 
   // Rule
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);

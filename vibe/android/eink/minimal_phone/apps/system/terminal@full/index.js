@@ -421,6 +421,38 @@ function tabCount(env) {
     return Math.max(n, 1);
 }
 
+function setActiveTab(s, tab) {
+    if (tab == null || tab < 0) tab = 0;
+    if (tab >= MAX_TABS) tab = MAX_TABS - 1;
+    if (s.activeTab !== tab) {
+        s.activeTab = tab;
+        s.inlineFocusRow = null;
+    }
+}
+
+function syncTabs(env, s) {
+    var count = tabCount(env);
+    s.tabCount = count;
+
+    var active = s.activeTab;
+    if (active == null || active < 0 || active >= MAX_TABS) {
+        setActiveTab(s, 0);
+        active = 0;
+    }
+
+    if (env.termAlive(active)) return s.activeTab;
+
+    for (var i = 0; i < MAX_TABS; i++) {
+        if (env.termAlive(i)) {
+            setActiveTab(s, i);
+            return s.activeTab;
+        }
+    }
+
+    setActiveTab(s, 0);
+    return s.activeTab;
+}
+
 // Right-side header actions for the current state. Same {label,id} shape the
 // stdlib drawHeader consumes; ids match the existing env.input.hit dispatch.
 function headerActions(env, s) {
@@ -628,7 +660,8 @@ function drawInfoScreen(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var top = drawHeader(ctx, env, 'Shortcuts');
-    var pagerH = 48 + GAP;
+    var pagerIndicatorH = uiCompactPagerHeight(env);
+    var pagerH = pagerIndicatorH + GAP;
     var viewY = top + GAP;
     var viewH = env.h - viewY - pagerH;
 
@@ -669,7 +702,7 @@ function drawInfoScreen(ctx, env) {
     }
 
     // Page indicator + chevrons (no-ops when there's a single page).
-    drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - 48, env.w - PAD * 2, 48);
+    drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
 }
 
 module.exports = {
@@ -739,7 +772,7 @@ module.exports = {
         }
 
         var hit = env.input.hit;
-        var tab = s.activeTab;
+        var tab = syncTabs(env, s);
 
         // --- Overflow menu (hamburger) toggle / dismiss ---
         if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return; }
@@ -772,19 +805,20 @@ module.exports = {
             for (var i = 0; i < MAX_TABS; i++) {
                 if (!env.termAlive(i)) {
                     env.termStart(getShell(s, env), i);
-                    s.activeTab = i;
+                    setActiveTab(s, i);
                     if (i + 1 > s.tabCount) s.tabCount = i + 1;
                     break;
                 }
             }
+            tab = s.activeTab;
         }
 
         // --- Swipe left/right to switch tabs ---
         if (env.input.swipe && env.input.swipe.active) {
             if (env.input.swipe.dir === 'left' && tab < s.tabCount - 1) {
-                s.activeTab = tab + 1;
+                setActiveTab(s, tab + 1);
             } else if (env.input.swipe.dir === 'right' && tab > 0) {
-                s.activeTab = tab - 1;
+                setActiveTab(s, tab - 1);
             } else if (env.input.swipe.dir === 'down') {
                 env.termScroll(12, tab);
             } else if (env.input.swipe.dir === 'up') {
@@ -793,9 +827,9 @@ module.exports = {
         }
 
         // --- Pager chevrons switch tabs ---
-        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) s.activeTab = tab + 1;
-        if (env.input.hit === '_page_prev' && tab > 0) s.activeTab = tab - 1;
-        tab = s.activeTab;
+        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) setActiveTab(s, tab + 1);
+        if (env.input.hit === '_page_prev' && tab > 0) setActiveTab(s, tab - 1);
+        tab = syncTabs(env, s);
 
         // --- Back handling: tap "< Back" or hardware Back key ---
         // Skip if we just consumed the back tap to close the info screen.
@@ -806,6 +840,7 @@ module.exports = {
             env.termStart(getShell(s, env), 0);
             s.started = true;
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
+            tab = syncTabs(env, s);
             env.timer(100);
         }
 
@@ -820,7 +855,7 @@ module.exports = {
             var existingTab = sessionTabs[tabKey];
             if (existingTab != null && env.termAlive(existingTab)) {
                 // Teleport — session already running in that tab
-                s.activeTab = existingTab;
+                setActiveTab(s, existingTab);
                 tab = existingTab;
             } else {
                 if (existingTab != null) delete sessionTabs[tabKey];  // stale
@@ -828,12 +863,12 @@ module.exports = {
                 for (var ri = 0; ri < MAX_TABS; ri++) {
                     if (!env.termAlive(ri)) { slot = ri; break; }
                 }
-                if (slot < 0) slot = s.activeTab;  // all full → use current
+                if (slot < 0) slot = s.activeTab;  // all full -> use current
                 if (!env.termAlive(slot)) {
                     env.termStart(getShell(s, env), slot);
                     if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
                 }
-                s.activeTab = slot;
+                setActiveTab(s, slot);
                 tab = slot;
                 sessionTabs[tabKey] = slot;  // record now so re-taps teleport
                 if ((agentHandoff.provider || 'claude') === 'codex' && agentHandoff.action === 'new') {
@@ -922,10 +957,12 @@ module.exports = {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
                 var newTab = keyCode - KEYCODE.DIGIT_1;
                 if (newTab < s.tabCount) {
-                    s.activeTab = newTab;
+                    setActiveTab(s, newTab);
+                    tab = s.activeTab;
                 } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
                     env.termStart(getShell(s, env), newTab);
-                    s.activeTab = newTab;
+                    setActiveTab(s, newTab);
+                    tab = s.activeTab;
                     s.tabCount = newTab + 1;
                 }
             } else if (keyCode === KEYCODE.V) {
@@ -984,7 +1021,8 @@ module.exports = {
         });
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
-        var pagerH = s.tabCount > 1 ? (48 + GAP) : 0;  // reserve bottom pager strip
+        var pagerIndicatorH = uiCompactPagerHeight(env);
+        var pagerH = s.tabCount > 1 ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip
         var termH = env.h - headerY - pagerH;
 
         if (env.termAlive(tab)) {
@@ -1019,7 +1057,7 @@ module.exports = {
         }
 
         // Tab pager (shared widget; only shows when multiple tabs)
-        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, env.h - GAP - 48, env.w - PAD * 2, 48);
+        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
