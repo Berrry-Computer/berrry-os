@@ -21,6 +21,16 @@ function _labelForSpec(apps, spec) {
   return spec;
 }
 
+function _pruneRecent(s, apps) {
+  if (!s.recent || !s.recent.length) return;
+  var keep = [];
+  for (var i = 0; i < s.recent.length; i++) {
+    var spec = s.recent[i];
+    if (_labelForSpec(apps, spec) !== spec) keep.push(spec);
+  }
+  s.recent = keep;
+}
+
 function _fitText(ctx, text, maxW) {
   if (maxW <= 0) return '';
   if (ctx.measureText(text).width <= maxW) return text;
@@ -91,6 +101,7 @@ module.exports = {
       { spec: 'test.egl-service@full()', label: 'EGL Test' }
     ];
     s.apps.sort(function(a, b) { return a.label.toLowerCase().localeCompare(b.label.toLowerCase()); });
+    _pruneRecent(s, s.apps);
   },
 
   render(ctx, env) {
@@ -100,6 +111,7 @@ module.exports = {
 
     // The launcher is the nav root, so it owns the default recents-card label.
     setAppTask(env, 'Vibe OS');
+    _pruneRecent(s, s.apps);
 
     var SECTION = 24;
     var STRIP_H = RULE + uiPagerHeight(env);  // separator rule + tap-target pager
@@ -281,7 +293,8 @@ module.exports = {
     var W = env.w;
     var s = env.state;
     var iconSize = metrics.iconSize;
-    var cols = 5;
+    var cols = Math.min(5, s.recent ? s.recent.length : 0);
+    if (!cols) return;
     var slotW = Math.floor((W - PAD * 2) / cols);
 
     ctx.setFont(FONT.small);
@@ -299,7 +312,7 @@ module.exports = {
         env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
         ctx.setColor('#000000');
         ctx.setFont(FONT.small);
-        var rlbl = _labelForSpec(s.apps, rspec);
+        var rlbl = _fitText(ctx, _labelForSpec(s.apps, rspec), slotW - GAP * 2);
         var rlm = ctx.measureText(rlbl);
         ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
         env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, 'recent:' + ri);

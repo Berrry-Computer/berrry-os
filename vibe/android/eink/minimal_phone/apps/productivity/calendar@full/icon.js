@@ -1,7 +1,8 @@
 module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
-    var t = Math.max(2, Math.floor(s / 26)); // border thickness
+    // Keep the outline weight stable across launcher scales.
+    var t = 4;
 
     // Leave headroom above the page for the two binding rings.
     var m = Math.floor(s * 0.11);
@@ -16,15 +17,12 @@ module.exports = function(ctx, env) {
     var ringW = Math.max(3, Math.floor(s * 0.05));
     var ringInset = Math.floor(bodyW * 0.27);
     ctx.setColor('#000000');
-    for (var i = 0; i < t; i++) {
-        ctx.strokeRect(bodyL + ringInset - ringW / 2 + i, m + i, ringW - i * 2, ringH + r - i * 2);
-        ctx.strokeRect(bodyL + bodyW - ringInset - ringW / 2 + i, m + i, ringW - i * 2, ringH + r - i * 2);
-    }
+    ctx.setLineWidth(t);
+    ctx.strokeRect(bodyL + ringInset - ringW / 2, m, ringW, ringH + r);
+    ctx.strokeRect(bodyL + bodyW - ringInset - ringW / 2, m, ringW, ringH + r);
 
     // Outline the calendar body instead of filling it.
-    for (var i = 0; i < t; i++) {
-        ctx.strokeRect(bodyL + i, bodyTop + i, bodyW - i * 2, bodyH - i * 2);
-    }
+    ctx.strokeRect(bodyL, bodyTop, bodyW, bodyH);
 
     // Small divider bar keeps the same visual structure as the filled version.
     var headH = Math.floor(bodyH * 0.22);
