@@ -181,6 +181,13 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
     LOGI("key down raw: keycode=%d scancode=%d meta=0x%x", keycode, scancode, meta);
     state->raw_key_code = scancode;
 
+    if (scancode == 667 ||
+        keycode == AKEYCODE_VOICE_ASSIST ||
+        keycode == AKEYCODE_ASSIST ||
+        keycode == AKEYCODE_SEARCH) {
+        keycode = AKEYCODE_PERIOD;
+    }
+
     int alt = (meta & AMETA_ALT_ON) != 0;
     int sym = (meta & AMETA_SYM_ON) != 0;
     /* Right shift acts as Ctrl on the Minimal Phone keyboard */

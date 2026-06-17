@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fast incremental rebuild on a long-running Ascii Box.
 #
-# Pushes the current HEAD source tree, runs `make apk`, pulls the APK to
+# Pushes committed HEAD, runs `make apk`, pulls the APK to
 # /sdcard/Download. Assumes you've already bootstrapped the toolchain on the
 # box once (see scripts/box-bootstrap.sh + docs/ascii-box-builds.md) and that
 # you have NOT /stop'd the box (archive eats the disk content — keep it
@@ -15,6 +15,7 @@
 #   REPO_DIR           — defaults to /sdcard/berry-os
 #   WPE_LIB_DIR        — defaults to $REPO_DIR/third_party/wpe/lib/arm64-v8a
 #   PUSH_WPE           — set to 1 to (re)push WPE libs this run; default 0
+#   JSC_LIB            — defaults to $REPO_DIR/vibe/lib/libjsc.so fallback
 #   KEYSTORE           — local path to a *.keystore. If set, gets pushed +
 #                        used to sign. Defaults to .box-state/release.keystore
 #                        under REPO_DIR if present.
@@ -24,6 +25,7 @@
 #   VERSION_CODE       — default git rev-list count of HEAD (monotonic, safe
 #                        against INSTALL_FAILED_VERSION_DOWNGRADE)
 #   VERSION_NAME       — default git describe
+#   SOURCE_REF         — git ref to build. default HEAD
 
 set -euo pipefail
 
@@ -42,6 +44,7 @@ APK_DEST="${APK_DEST:-/sdcard/Download/vibe-os.apk}"
 REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
 WPE_LIB_DIR="${WPE_LIB_DIR:-$REPO_DIR/third_party/wpe/lib/arm64-v8a}"
 PUSH_WPE="${PUSH_WPE:-0}"
+SOURCE_REF="${SOURCE_REF:-HEAD}"
 
 DEFAULT_KEYSTORE="$REPO_DIR/.box-state/release.keystore"
 KEYSTORE="${KEYSTORE:-}"
@@ -50,8 +53,8 @@ if [ -z "$KEYSTORE" ] && [ -f "$DEFAULT_KEYSTORE" ]; then
 fi
 KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
 KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
-VERSION_CODE="${VERSION_CODE:-$(cd "$REPO_DIR" && git rev-list --count HEAD)}"
-VERSION_NAME="${VERSION_NAME:-$(cd "$REPO_DIR" && git describe --tags --always 2>/dev/null || echo dev)}"
+VERSION_CODE="${VERSION_CODE:-$(cd "$REPO_DIR" && git rev-list --count "$SOURCE_REF")}"
+VERSION_NAME="${VERSION_NAME:-$(cd "$REPO_DIR" && git describe --tags --always "$SOURCE_REF" 2>/dev/null || git rev-parse --short "$SOURCE_REF")}"
 
 API="https://ascii.dev/api/box/v1"
 AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
@@ -86,32 +89,59 @@ mkdir -p "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || KNOWN_HOSTS="$HOME/.ssh/know
 
 SSH="ssh -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
      -o UserKnownHostsFile=$KNOWN_HOSTS"
-SCP="scp -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
-     -o UserKnownHostsFile=$KNOWN_HOSTS -q"
+RSYNC=(rsync -az --partial --append-verify --info=progress2 -e "$SSH")
 
-# 2. push HEAD source (git archive = tracked files only, ~20 MB)
-log "pushing HEAD source"
+# 2. push a clean export of SOURCE_REF. The export directory keeps transfers
+# resumable via rsync without allowing unrelated working-tree edits into APKs.
+log "rsync source ref $SOURCE_REF"
 cd "$REPO_DIR"
-git archive --format=tar HEAD | $SSH "user@$IP" \
-  'mkdir -p ~/work/berry-os && cd ~/work/berry-os && tar x'
+SRC_TMP="${TMPDIR:-/data/data/com.vibe.os/files/usr/tmp}/box-rebuild-src.$$"
+rm -rf "$SRC_TMP"
+mkdir -p "$SRC_TMP"
+trap 'rm -rf "$SRC_TMP"' EXIT
+git archive --format=tar "$SOURCE_REF" | tar -C "$SRC_TMP" -xf -
+"${RSYNC[@]}" --delete "$SRC_TMP"/ "user@$IP:work/berry-os/"
+
+# Ensure JSC prebuilts exist. They are intentionally not tracked in git archive
+# builds, so recover them from the box sysroot or the local runtime copy.
+log "checking JSC prebuilts"
+$SSH "user@$IP" '
+  set -e
+  cd ~/work/berry-os
+  if [ ! -f third_party/jsc/include/JavaScriptCore/JavaScript.h ] &&
+     [ -d app/sysroot/usr/include/JavaScriptCore ]; then
+    mkdir -p third_party/jsc/include
+    cp -a app/sysroot/usr/include/JavaScriptCore third_party/jsc/include/
+  fi
+'
+JSC_LIB="${JSC_LIB:-$REPO_DIR/vibe/lib/libjsc.so}"
+if ! $SSH "user@$IP" 'test -f ~/work/berry-os/third_party/jsc/lib/arm64-v8a/libjsc.so'; then
+  if [ ! -f "$JSC_LIB" ]; then
+    echo "missing JSC lib on box and local fallback not found: $JSC_LIB"
+    echo "run scripts/setup-jsc.sh on the box or set JSC_LIB"
+    exit 2
+  fi
+  log "rsync JSC lib"
+  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/third_party/jsc/lib/arm64-v8a'
+  "${RSYNC[@]}" "$JSC_LIB" "user@$IP:work/berry-os/third_party/jsc/lib/arm64-v8a/libjsc.so"
+fi
 
 # 3. optionally re-push WPE libs (only if PUSH_WPE=1)
-if [ "$PUSH_WPE" = "1" ]; then
-  log "pushing WPE libs"
+if [ "$PUSH_WPE" = "1" ] ||
+   ! $SSH "user@$IP" 'test -f ~/work/berry-os/third_party/wpe/lib/arm64-v8a/libglib-2.0.so'; then
+  log "rsync WPE libs"
   if [ ! -d "$WPE_LIB_DIR" ]; then
     echo "WPE dir not found at $WPE_LIB_DIR"; exit 2
   fi
-  cd "$WPE_LIB_DIR"
-  tar c . | $SSH "user@$IP" \
-    'mkdir -p ~/work/berry-os/third_party/wpe/lib/arm64-v8a \
-     && cd $_ && tar x'
+  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/third_party/wpe/lib/arm64-v8a'
+  "${RSYNC[@]}" "$WPE_LIB_DIR"/ "user@$IP:work/berry-os/third_party/wpe/lib/arm64-v8a/"
 fi
 
 # 4. push keystore if we have one (so the APK signature matches the
 #    currently-installed Vibe and updates don't trigger an uninstall)
 if [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ]; then
-  log "pushing keystore"
-  $SCP "$KEYSTORE" "user@$IP:work/berry-os/release.keystore"
+  log "rsync keystore"
+  "${RSYNC[@]}" "$KEYSTORE" "user@$IP:work/berry-os/release.keystore"
   SIGN_VARS="KEYSTORE_PATH=\$HOME/work/berry-os/release.keystore \
 KEYSTORE_PASS=$KEYSTORE_PASS \
 KEY_ALIAS=$KEY_ALIAS \
@@ -137,9 +167,9 @@ $SSH "user@$IP" "
 "
 
 # 5. pull APK to phone
-log "pulling APK -> $APK_DEST"
+log "rsync APK -> $APK_DEST"
 mkdir -p "$(dirname "$APK_DEST")"
-$SCP "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
+"${RSYNC[@]}" "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
 

@@ -44,7 +44,31 @@ public class VibeNativeActivity extends NativeActivity {
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeBackspace(int count);
     public static native void nativeOnImeKey(int keycode);
+    public static native void nativeOnHardwareKey(int keycode, int scancode, int action, int metaState);
     public static native void nativeOnNewIntent();
+
+    private static boolean shouldNativeOwnKey(KeyEvent event) {
+        if (event == null || event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0) {
+            return false;
+        }
+        int kc = event.getKeyCode();
+        return kc != KeyEvent.KEYCODE_VOLUME_UP
+            && kc != KeyEvent.KEYCODE_VOLUME_DOWN
+            && kc != KeyEvent.KEYCODE_VOLUME_MUTE;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (shouldNativeOwnKey(event)) {
+            nativeOnHardwareKey(event.getKeyCode(), event.getScanCode(),
+                event.getAction(), event.getMetaState());
+            Log.i(TAG, "hardware key consumed: keycode="
+                + event.getKeyCode() + " scancode=" + event.getScanCode()
+                + " meta=0x" + Integer.toHexString(event.getMetaState()));
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
 
     /*
      * launchMode=singleTask delivers re-launches (e.g. an alarm PendingIntent
@@ -83,6 +107,8 @@ public class VibeNativeActivity extends NativeActivity {
          * NativeActivity's surface so the IME can target it for
          * InputConnection. Focus is granted lazily in showSoftInput(). */
         imeView = new InputView(this);
+        imeView.setFocusable(false);
+        imeView.setFocusableInTouchMode(false);
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         root.addView(imeView, lp);

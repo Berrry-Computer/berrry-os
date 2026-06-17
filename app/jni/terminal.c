@@ -217,6 +217,8 @@ static void reset_terminal_state(Terminal* term) {
     term->bracketed_paste_mode = 0;
     term->keyboard_protocol_mode = 0;
     term->wrap_pending = 0;
+    term->last_printed_ch = ' ';
+    term->last_printed_attr = 0;
     term->osc_len = 0;
     term->pending_open_url[0] = '\0';
     memset(term->row_wrapped, 0, sizeof(term->row_wrapped));
@@ -416,6 +418,8 @@ static void put_char(Terminal* term, uint32_t ch) {
         term->cells[r][c].attr = term->current_attr;
         term->cells[r][c].flags = 0;
         term->cells[r][c].dirty = 1;
+        term->last_printed_ch = ch;
+        term->last_printed_attr = term->current_attr;
         if (width == 2 && c + 1 < term->cols) {
             term->cells[r][c + 1].ch = ' ';
             term->cells[r][c + 1].attr = term->current_attr;
@@ -595,6 +599,30 @@ static void handle_csi(Terminal* term, char final_ch) {
         return;
     }
 
+    if (private_prefix == '>') {
+        switch (final_ch) {
+            case 'm': /* XTMODKEYS - modify keyboard encoding modes */
+                for (int i = 0; i < nparam; i += 2) {
+                    if (params[i] == 4 || params[i] == 7) {
+                        term->keyboard_protocol_mode = (i + 1 < nparam) ? params[i + 1] : 0;
+                    }
+                }
+                break;
+            case 'u': /* XTQMODKEYS - query keyboard encoding modes. Report disabled. */
+                if (term->master_fd >= 0 && nparam > 0) {
+                    char reply[32];
+                    int len_reply = snprintf(reply, sizeof(reply), "\x1b[>%d;0u", params[0]);
+                    write(term->master_fd, reply, len_reply);
+                }
+                break;
+            default:
+                LOGI("CSI private prefix '%c' ignored: %.*s%c", private_prefix, term->csi_len, term->csi_buf, final_ch);
+                esc_log_write("CSI private '%c' %.*s%c\n", private_prefix, term->csi_len, term->csi_buf, final_ch);
+                break;
+        }
+        return;
+    }
+
     if (private_prefix) {
         LOGI("CSI private prefix '%c' ignored: %.*s%c", private_prefix, term->csi_len, term->csi_buf, final_ch);
         esc_log_write("CSI private '%c' %.*s%c\n", private_prefix, term->csi_len, term->csi_buf, final_ch);
@@ -634,6 +662,7 @@ static void handle_csi(Terminal* term, char final_ch) {
             term->wrap_pending = 0;
             break;
         case 'G': /* CHA — cursor horizontal absolute */
+        case '`': /* HPA - horizontal position absolute */
             term->cursor_col = n - 1;
             if (term->cursor_col < 0) term->cursor_col = 0;
             if (term->cursor_col >= term->cols) term->cursor_col = term->cols - 1;
@@ -711,14 +740,43 @@ static void handle_csi(Terminal* term, char final_ch) {
         case 'T': /* SD — scroll down */
             scroll_region_down(term, term->scroll_top, term->scroll_bottom, n);
             break;
+        case 'I': /* CHT — cursor forward tabulation */
+            term->cursor_col = ((term->cursor_col / 8) + n) * 8;
+            if (term->cursor_col >= term->cols) term->cursor_col = term->cols - 1;
+            term->wrap_pending = 0;
+            break;
+        case 'Z': /* CBT — cursor backward tabulation */
+            term->cursor_col = ((term->cursor_col / 8) - n) * 8;
+            if (term->cursor_col < 0) term->cursor_col = 0;
+            term->wrap_pending = 0;
+            break;
         case 'X': /* ECH — erase characters */
             for (int c = term->cursor_col; c < term->cursor_col + n && c < term->cols; c++) {
                 mark_cell_blank(term, term->cursor_row, c);
             }
             break;
+        case 'a': /* HPR — horizontal position relative */
+            term->cursor_col += n;
+            if (term->cursor_col >= term->cols) term->cursor_col = term->cols - 1;
+            term->wrap_pending = 0;
+            break;
+        case 'b': /* REP — repeat preceding printable character */
+            {
+                uint8_t saved_attr = term->current_attr;
+                term->current_attr = term->last_printed_attr;
+                for (int i = 0; i < n; i++) put_char(term, term->last_printed_ch ? term->last_printed_ch : ' ');
+                term->current_attr = saved_attr;
+            }
+            break;
         case 'd': /* VPA — vertical position absolute */
             set_cursor_position(term, (term->origin_mode ? term->scroll_top : 0) + n - 1, term->cursor_col);
             term->wrap_pending = 0;
+            break;
+        case 'e': /* VPR — vertical position relative */
+            term->cursor_row = clamp_int(term->cursor_row + n, cursor_row_min(term), cursor_row_max(term));
+            term->wrap_pending = 0;
+            break;
+        case 'g': /* TBC — tab clear. We use fixed stops, so ignore. */
             break;
         case 'm': /* SGR — select graphic rendition */
             if (nparam == 0) {
@@ -785,6 +843,7 @@ static void handle_csi(Terminal* term, char final_ch) {
             if (term->cursor_col >= term->cols) term->cursor_col = term->cols - 1;
             term->wrap_pending = term->csi_saved_wrap_pending;
             break;
+        case 'q': /* DECSCUSR — cursor style */
         case 't': /* Window manipulation — ignore (XTWINOPS: resize, iconify, etc.) */
             break;
         case 'c': /* DA — device attributes */
@@ -800,7 +859,8 @@ static void handle_csi(Terminal* term, char final_ch) {
     /* Log cursor position after cursor-moving commands */
     if (final_ch == 'A' || final_ch == 'B' || final_ch == 'C' || final_ch == 'D' ||
         final_ch == 'E' || final_ch == 'F' || final_ch == 'G' || final_ch == 'H' ||
-        final_ch == 'f' || final_ch == 'd') {
+        final_ch == 'I' || final_ch == 'Z' || final_ch == '`' || final_ch == 'a' ||
+        final_ch == 'e' || final_ch == 'f' || final_ch == 'd') {
         LOGI("CSI %.*s%c -> cursor=(%d,%d)", term->csi_len, term->csi_buf, final_ch, term->cursor_row, term->cursor_col);
     }
 }
@@ -812,6 +872,23 @@ static void parse_byte(Terminal* term, unsigned char ch) {
         case PS_NORMAL:
             if (ch == '\x1b') {
                 term->parse_state = PS_ESC;
+            } else if (term->utf8_remain == 0 && ch == 0x9b) {
+                term->parse_state = PS_CSI;
+                term->csi_len = 0;
+            } else if (term->utf8_remain == 0 && ch == 0x9d) {
+                term->parse_state = PS_OSC;
+                term->osc_len = 0;
+            } else if (term->utf8_remain == 0 && ch == 0x90) {
+                esc_log_write("DCS start C1\n");
+                term->parse_state = PS_DCS;
+            } else if (term->utf8_remain == 0 && ch == 0x9e) {
+                esc_log_write("PM start C1\n");
+                term->parse_state = PS_PM;
+            } else if (term->utf8_remain == 0 && ch == 0x9f) {
+                esc_log_write("APC start C1\n");
+                term->parse_state = PS_APC;
+            } else if (term->utf8_remain == 0 && ch == 0x9c) {
+                /* ST outside a control string: ignore. */
             } else if (ch == '\r') {
                 esc_log_write("CTL <CR>\n");
                 term->cursor_col = 0;

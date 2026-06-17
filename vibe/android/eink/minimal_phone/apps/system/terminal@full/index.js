@@ -120,6 +120,28 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow) {
     var m = ctx.measureText('M');
     var cellH = m.height + 4;
     var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow };
+
+    // DEBUG: when a 'berrry' marker is on screen, dump the exact lines the
+    // scanner sees (once per distinct screen) so we can see how the host
+    // mangled the box. Remove after diagnosing.
+    if (screen.lines) {
+        var hasMk = false;
+        for (var li = 0; li < screen.lines.length; li++) {
+            if (screen.lines[li] && screen.lines[li].indexOf('berrry') >= 0) { hasMk = true; break; }
+        }
+        if (hasMk) {
+            var dump = '';
+            for (var di = 0; di < screen.lines.length; di++) {
+                var L = screen.lines[di] || '';
+                if (L.replace(/\s+/g, '').length) dump += di + ': ' + JSON.stringify(L) + '\n';
+            }
+            if (env.cache('bsDbg') !== dump) {
+                env.cache('bsDbg', dump);
+                env.fs.write('berrry-screen.log', dump);
+            }
+        }
+    }
+
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
     return inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }

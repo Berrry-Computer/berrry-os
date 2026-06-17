@@ -1823,7 +1823,15 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             if (src < 0 || src >= trows) {
                 row = NULL;
             } else {
-                row = sync_mode ? term->sync_cells[src] : term->cells[src];
+                /*
+                 * Codex/rust TUI output uses DEC synchronized output
+                 * (?2026h/?2026l) around frequent small frames. Freezing the
+                 * app-facing buffer at ?2026h makes the e-ink terminal repaint
+                 * the previous frame while bytes are still arriving, which
+                 * looks like repeated/stuck rows. The parser still tracks the
+                 * mode, but the widget should render the latest parsed cells.
+                 */
+                row = term->cells[src];
             }
         }
 
@@ -1876,9 +1884,9 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     JSObjectRef attrs = JSObjectMakeArray(ctx, trows, attrVals, NULL);
 
     /* Build result object: {lines, attrs, cursorRow, cursorCol, rows, cols, scrolled} */
-    int cursor_row = sync_mode ? term->sync_cursor_row : term->cursor_row;
-    int cursor_col = sync_mode ? term->sync_cursor_col : term->cursor_col;
-    int cursor_visible = sync_mode ? term->sync_cursor_visible : term->cursor_visible;
+    int cursor_row = term->cursor_row;
+    int cursor_col = term->cursor_col;
+    int cursor_visible = term->cursor_visible;
     LOGI("termGetLines: cursor=(%d,%d) visible=%d scroll=%d sync=%d", cursor_row, cursor_col, cursor_visible, scroll, sync_mode);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_value(ctx, result, "lines", lines);

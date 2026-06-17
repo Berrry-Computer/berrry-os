@@ -80,6 +80,8 @@ typedef struct {
 
     /* Current SGR attributes */
     uint8_t current_attr;
+    uint32_t last_printed_ch;
+    uint8_t last_printed_attr;
 
     /* Alternate screen buffer */
     TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
