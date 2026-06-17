@@ -2,12 +2,13 @@ module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var cx = w / 2, cy = h / 2;
   var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 25));
 
   ctx.setColor('#000000');
+  ctx.setLineWidth(t);
 
-  // Classic filled-handset glyph (Material/iOS style), tilted -45°.
-  // Built as a single filled polygon: trapezoidal ear pad, narrowing neck,
-  // gently bowed shaft, narrowing neck, trapezoidal mouth pad.
+  // Handset outline, tilted -45°. Keep the same silhouette, but render it as
+  // a stroke-based icon so it matches the rest of the launcher set.
   // Local frame: handset runs along +Y axis; +X is "outside" of the curve.
 
   var L = s * 0.78;            // total length
@@ -58,11 +59,7 @@ module.exports = function(ctx, env) {
   var poly = [];
   var N = 14;
 
-  // Ear pad top (flat across)
-  poly.push(tx(padW / 2, yEarTip), ty(padW / 2, yEarTip));
-  poly.push(tx(-padW / 2, yEarTip), ty(-padW / 2, yEarTip));
-
-  // Wait — we need to traverse the full outline in order. Restart cleanly:
+  // Traverse the full outline in order.
   poly = [];
   // Start at ear-tip outer corner, go along outer edge down to mouth-tip
   poly.push(tx(padW / 2, yEarTip), ty(padW / 2, yEarTip));
@@ -91,5 +88,8 @@ module.exports = function(ctx, env) {
   poly.push(tx(-padW / 2, yEarNeck), ty(-padW / 2, yEarNeck));
   poly.push(tx(-padW / 2, yEarTip), ty(-padW / 2, yEarTip));
 
-  ctx.fillPolygon(poly);
+  for (var i = 0; i < poly.length; i += 2) {
+    var j = (i + 2) % poly.length;
+    ctx.drawLine(poly[i], poly[i + 1], poly[j], poly[j + 1]);
+  }
 };

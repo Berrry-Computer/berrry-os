@@ -16,27 +16,29 @@ module.exports = function(ctx, env) {
     var ringW = Math.max(3, Math.floor(s * 0.05));
     var ringInset = Math.floor(bodyW * 0.27);
     ctx.setColor('#000000');
-    ctx.fillRoundRect(bodyL + ringInset - ringW / 2, m, ringW, ringH + r, Math.floor(ringW / 2));
-    ctx.fillRoundRect(bodyL + bodyW - ringInset - ringW / 2, m, ringW, ringH + r, Math.floor(ringW / 2));
+    for (var i = 0; i < t; i++) {
+        ctx.strokeRect(bodyL + ringInset - ringW / 2 + i, m + i, ringW - i * 2, ringH + r - i * 2);
+        ctx.strokeRect(bodyL + bodyW - ringInset - ringW / 2 + i, m + i, ringW - i * 2, ringH + r - i * 2);
+    }
 
-    // Solid black calendar body (becomes the header + the border).
-    ctx.fillRoundRect(bodyL, bodyTop, bodyW, bodyH, r);
+    // Outline the calendar body instead of filling it.
+    for (var i = 0; i < t; i++) {
+        ctx.strokeRect(bodyL + i, bodyTop + i, bodyW - i * 2, bodyH - i * 2);
+    }
 
-    // White page carved out below the filled header bar.
+    // Small divider bar keeps the same visual structure as the filled version.
     var headH = Math.floor(bodyH * 0.22);
     var pageTop = bodyTop + headH;
-    ctx.setColor('#ffffff');
-    ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, bodyH - headH - t);
+    ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, 1);
 
-    // Big bold day number, centered in the white page.
+    // Day number, centered in the body.
     ctx.setColor('#000000');
     var num = '31';
     var fs = Math.floor(bodyH * 0.42);
     ctx.setFont(fs);
     var tm = ctx.measureText(num);
-    var pageH = bodyB - t - pageTop;
     var nx = bodyL + (bodyW - tm.width) / 2;
-    var ny = pageTop + (pageH - fs) / 2;
+    var ny = bodyTop + (bodyH - fs) / 2;
     var b = Math.max(1, Math.floor(s / 80)); // fake-bold offset
     ctx.fillText(num, nx, ny);
     ctx.fillText(num, nx + b, ny);
