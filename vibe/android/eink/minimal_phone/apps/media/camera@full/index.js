@@ -75,6 +75,7 @@ var _focusAt = null;        // {x,y,until} tap-to-focus reticle
 var _savedToastUntil = 0;   // epoch ms to keep the "Saved" chip visible until
 var _permCheckAt = 0;
 var _permChecking = false;
+var _retryOpenAt = 0;
 
 var STEP_EV = 4, MAX_EV = 12;
 
@@ -144,6 +145,23 @@ function pollPermissionRetry(env, now) {
       env.timer(700);
     }
   });
+}
+
+function scheduleOpenRetry(env, msg, delayMs) {
+  teardown(env);
+  _started = false;
+  _state = 'error';
+  _statusMsg = msg;
+  _retryOpenAt = Date.now() + delayMs;
+  env.timer(delayMs);
+}
+
+function pollOpenRetry(env, now) {
+  if (_state !== 'error' || !_retryOpenAt || now < _retryOpenAt) return;
+  _retryOpenAt = 0;
+  _state = 'init';
+  setStatus(env, 'reopening camera');
+  ensureOpen(env);
 }
 
 function startBackgroundThread(env, done) {
@@ -299,9 +317,11 @@ function onCameraStateEvent(env, method, args) {
     for (var i = 1; i < args.length; i++) releaseArgs(env, [args[i]]);
     configureSession(env);
   } else if (method === 'onDisconnected' || method === 'onError') {
-    fail(env, 'camera ' + method + (args[1] !== undefined ? ' code=' + args[1] : ''));
+    var msg = 'camera ' + method + (args[1] !== undefined ? ' code=' + args[1] : '');
     if (!_device && args[0]) _device = args[0];
     for (var j = 1; j < args.length; j++) releaseArgs(env, [args[j]]);
+    if (method === 'onError') scheduleOpenRetry(env, msg + ' - retrying', 1200);
+    else fail(env, msg);
   } else {
     releaseArgs(env, args);
   }
@@ -988,6 +1008,7 @@ function teardown(env) {
   _jpegDisabled = false; _capturing = false;
   _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
   _permCheckAt = 0; _permChecking = false;
+  _retryOpenAt = 0;
   _state = 'init';
 }
 
@@ -1004,7 +1025,7 @@ function destroy(env) {
 // non-interactive label chip (e.g. the EV value readout).
 function chip(ctx, env, label, x, y, w, h, id, active) {
   var inv = active || (id && env.input.pressed === id);
-  var radius = uiSize(8, env, { min: 8, max: 14 });
+  var radius = uiSize(10, env, { min: 10, max: 16 });
   ctx.setColor('#000000');
   ctx.fillRoundRect(x, y, w, h, radius);            // border + active fill
   if (!inv) {
@@ -1018,14 +1039,17 @@ function chip(ctx, env, label, x, y, w, h, id, active) {
   var m = ctx.measureText(text);
   ctx.fillText(text, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   ctx.setColor('#000000');
-  if (id) env.hitZone(x, y, w, h, id);
+  if (id) {
+    var hitSlop = uiSize(10, env, { min: 10, max: 18 });
+    env.hitZone(x - hitSlop, y - hitSlop, w + hitSlop * 2, h + hitSlop * 2, id);
+  }
 }
 
 function chipWidth(ctx, env, label, minW) {
   ctx.setFont(FONT.small);
-  var pad = uiSize(12, env, { min: 12, max: 20 });
+  var pad = uiSize(16, env, { min: 16, max: 26 });
   var m = ctx.measureText(label);
-  return Math.max(uiTouchSize(env, minW || 48, { min: minW || 48, max: 140 }), m.width + pad * 2);
+  return Math.max(uiTouchSize(env, minW || 64, { min: minW || 64, max: 180 }), m.width + pad * 2);
 }
 
 function render(ctx, env) {
@@ -1036,6 +1060,7 @@ function render(ctx, env) {
   var s = env.state;
   var now = Date.now();
   pollPermissionRetry(env, now);
+  pollOpenRetry(env, now);
   // Advance an in-flight flash shot (AE metering -> still capture).
   pumpFlashCapture(env);
   // Lay out from env.w/env.h (the canvas is ~755 tall, not 800) so the bottom
@@ -1067,9 +1092,9 @@ function render(ctx, env) {
 
   // Control geometry (chips float over the image).
   var edge = PAD;
-  var chipH = uiTouchSize(env, 52, { min: 52, max: 72 });
-  var topY = uiSize(16, env, { min: 16, max: 28 });
-  var controlGap = uiSize(10, env, { min: 10, max: 18 });
+  var chipH = uiTouchSize(env, 64, { min: 64, max: 88 });
+  var topY = uiSize(20, env, { min: 20, max: 34 });
+  var controlGap = uiSize(14, env, { min: 14, max: 24 });
   var sr = Math.floor(uiTouchSize(env, 112, { min: 112, max: 148 }) / 2);
   var shutterPad = uiSize(20, env, { min: 20, max: 30 });
   var bottomPad = uiSize(72, env, { min: 72, max: 104 });
@@ -1085,33 +1110,33 @@ function render(ctx, env) {
   }
 
   // ---- top floating chips: Back (left); Flip + Torch (right) ----
-  var backW = chipWidth(ctx, env, 'Back', 72);
+  var backW = chipWidth(ctx, env, 'Back', 104);
   chip(ctx, env, 'Back', edge, topY, backW, chipH, 'back_chip');
   var rEdge = LW - edge;
   if (_camCount > 1) {
     var flipLabel = s.lens ? 'Front' : 'Rear';
-    var flipW = chipWidth(ctx, env, flipLabel, 76);
+    var flipW = chipWidth(ctx, env, flipLabel, 104);
     rEdge -= flipW; chip(ctx, env, flipLabel, rEdge, topY, flipW, chipH, 'flip');
     rEdge -= controlGap;
   }
   if (!s.lens) {
-    var flashW = chipWidth(ctx, env, 'Flash', 84);
+    var flashW = chipWidth(ctx, env, 'Flash', 112);
     rEdge -= flashW; chip(ctx, env, 'Flash', rEdge, topY, flashW, chipH, 'torch', _flashOn);
   }
 
   // ---- settings row: EV stepper (left) + Timer / B&W (right) ----
   var evSteps = Math.round((s.ev || 0) / STEP_EV);     // notches, not raw units
   var evVal = (evSteps > 0 ? '+' : '') + evSteps;
-  var evDnW = chipWidth(ctx, env, 'EV-', 64);
-  var evValW = chipWidth(ctx, env, evVal, 52);
-  var evUpW = chipWidth(ctx, env, 'EV+', 64);
+  var evDnW = chipWidth(ctx, env, 'EV-', 88);
+  var evValW = chipWidth(ctx, env, evVal, 72);
+  var evUpW = chipWidth(ctx, env, 'EV+', 88);
   var evCols = layoutX(edge, evDnW + evValW + evUpW + controlGap * 2).split([evDnW, evValW, evUpW], controlGap);
   chip(ctx, env, 'EV-', evCols[0].x, setY, evCols[0].w, chipH, 'evdn');
   chip(ctx, env, evVal, evCols[1].x, setY, evCols[1].w, chipH, null);    // readout, non-interactive
   chip(ctx, env, 'EV+', evCols[2].x, setY, evCols[2].w, chipH, 'evup');
   var timerLabel = s.timerSec ? s.timerSec + 's' : 'Timer';
-  var timerW = chipWidth(ctx, env, timerLabel, 84);
-  var bwW = chipWidth(ctx, env, 'B&W', 72);
+  var timerW = chipWidth(ctx, env, timerLabel, 112);
+  var bwW = chipWidth(ctx, env, 'B&W', 96);
   var rightCols = layoutX(LW - edge - timerW - bwW - controlGap, timerW + bwW + controlGap).split([timerW, bwW], controlGap);
   chip(ctx, env, timerLabel, rightCols[0].x, setY, rightCols[0].w, chipH, 'timer', !!s.timerSec);
   chip(ctx, env, 'B&W', rightCols[1].x, setY, rightCols[1].w, chipH, 'bw', !!s.bw);
