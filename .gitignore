@@ -18,6 +18,7 @@ vibe-packages/
 _bak/
 vibe/.bash_history
 vibe/.cache/
+vibe/.claude/
 vibe/.claude.json
 vibe/.gitconfig
 vibe/.npm/
@@ -32,3 +33,31 @@ tmp/
 
 # Standalone testbed sandbox state (runtime output)
 vibe/state-testbed/
+
+# On-device HOME/runtime clutter when the repo is used as $HOME
+.bash_history
+.bashrc
+.profile
+.gitconfig
+.cache/
+.local/
+.npm/
+.claude.json
+.claude.json.tmp.*
+
+# Generated/unpacked Claude Code bundles. Keep vibe/claude-node/{bun-shim.js,launch.cjs,vendor/}
+# trackable; only the extracted upstream bundle is generated.
+vibe/claude-node/cli.js*
+vibe/claude-unpacked/
+
+# Scratch output from on-device debugging/testbeds
+*.log
+vibe/*.png
+vibe/*-state.json
+vibe/*_state.json
+vibe/term_dump_*.txt
+vibe/pty_session.log
+vibe/shim-init.log
+
+# Accidental duplicate widget tree under the wrong prefix
+vibe/android/android/
