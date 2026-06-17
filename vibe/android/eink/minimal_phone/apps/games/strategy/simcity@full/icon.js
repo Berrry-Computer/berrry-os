@@ -19,11 +19,11 @@ module.exports = function(ctx, env) {
     var bx = startX + i * (bw + gap);
     var bh = Math.floor(s * heights[i]);
     var by = gy - bh;
-    ctx.fillRect(bx, by, bw, bh);
-    // White window grid
-    ctx.setColor('#FFFFFF');
-    var ws = Math.max(2, Math.floor(s / 22));
-    var pad = Math.max(2, Math.floor(s / 28));
+    ctx.strokeRect(bx, by, bw, bh);
+    // Window grid
+    ctx.setColor('#000000');
+    var ws = Math.max(2, Math.floor(s / 24));
+    var pad = Math.max(2, Math.floor(s / 30));
     for (var wy = by + pad; wy + ws <= by + bh - pad; wy += ws + pad) {
       for (var wx = bx + pad; wx + ws <= bx + bw - pad; wx += ws + pad) {
         ctx.fillRect(wx, wy, ws, ws);
