@@ -12,6 +12,7 @@ module.exports = function(ctx, env) {
   var ey = cy - Math.floor(eh / 2);
 
   ctx.setColor('#000000');
+  ctx.setLineWidth(t);
 
   // Envelope body
   ctx.strokeRect(ex, ey, ew, eh);
@@ -19,8 +20,6 @@ module.exports = function(ctx, env) {
   // Flap — V shape from top corners to center
   var midX = cx;
   var midY = cy + 2;
-  for (var i = 0; i < t; i++) {
-    ctx.drawLine(ex + i, ey, midX, midY + i);
-    ctx.drawLine(midX, midY + i, ex + ew - i, ey);
-  }
+  ctx.drawLine(ex, ey, midX, midY);
+  ctx.drawLine(midX, midY, ex + ew, ey);
 }

@@ -7,23 +7,18 @@ module.exports = function(ctx, env) {
     var r = s * 0.35;
 
     ctx.setColor('#000000');
+    ctx.setLineWidth(t);
 
     // Globe circle
-    for (var k = 0; k < t; k++) {
-        ctx.drawCircle(cx, cy, r - k);
-    }
+    ctx.drawCircle(cx, cy, r);
 
     // Horizontal lines
-    for (var k = 0; k < t; k++) {
-        ctx.drawLine(cx - r, cy + k, cx + r, cy + k);
-        ctx.drawLine(cx - r * 0.8, cy - r * 0.5 + k, cx + r * 0.8, cy - r * 0.5 + k);
-        ctx.drawLine(cx - r * 0.8, cy + r * 0.5 + k, cx + r * 0.8, cy + r * 0.5 + k);
-    }
+    ctx.drawLine(cx - r, cy, cx + r, cy);
+    ctx.drawLine(cx - r * 0.8, cy - r * 0.5, cx + r * 0.8, cy - r * 0.5);
+    ctx.drawLine(cx - r * 0.8, cy + r * 0.5, cx + r * 0.8, cy + r * 0.5);
 
     // Vertical ellipse (meridian)
-    for (var k = 0; k < t; k++) {
-        ctx.drawLine(cx + k, cy - r, cx + k, cy + r);
-    }
+    ctx.drawLine(cx, cy - r, cx, cy + r);
 
     // Curved meridian approximation
     var steps = 8;
@@ -34,9 +29,7 @@ module.exports = function(ctx, env) {
         var y1 = cy + Math.cos(t1) * r * -1;
         var x2 = cx + Math.sin(t2) * r * 0.5;
         var y2 = cy + Math.cos(t2) * r * -1;
-        for (var k = 0; k < t; k++) {
-            ctx.drawLine(x1 + k, y1, x2 + k, y2);
-        }
+        ctx.drawLine(x1, y1, x2, y2);
     }
     for (var i = 0; i < steps; i++) {
         var t1 = -Math.PI / 2 + (Math.PI * i) / steps;
@@ -45,8 +38,6 @@ module.exports = function(ctx, env) {
         var y1 = cy + Math.cos(t1) * r * -1;
         var x2 = cx - Math.sin(t2) * r * 0.5;
         var y2 = cy + Math.cos(t2) * r * -1;
-        for (var k = 0; k < t; k++) {
-            ctx.drawLine(x1 + k, y1, x2 + k, y2);
-        }
+        ctx.drawLine(x1, y1, x2, y2);
     }
 }

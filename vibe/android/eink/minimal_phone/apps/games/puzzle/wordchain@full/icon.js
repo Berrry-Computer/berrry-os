@@ -16,6 +16,7 @@ module.exports = function(ctx, env) {
   var y0 = Math.floor(cy - tile / 2);
 
   var letters = ['C', 'A', 'T'];
+  ctx.setLineWidth(t);
   ctx.setFont(Math.floor(tile * 0.7));
   for (var i = 0; i < 3; i++) {
     var x = x0 + i * (tile + gap);
@@ -27,9 +28,7 @@ module.exports = function(ctx, env) {
     } else {
       // Outer tiles: outline only, black letter
       ctx.setColor('#000000');
-      for (var k = 0; k < t; k++) {
-        ctx.strokeRect(x + k, y0 + k, tile - k * 2, tile - k * 2);
-      }
+      ctx.strokeRect(x, y0, tile, tile);
     }
     var m = ctx.measureText(letters[i]);
     var lx = x + Math.floor((tile - m.width) / 2);

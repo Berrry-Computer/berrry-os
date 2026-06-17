@@ -10,7 +10,7 @@ module.exports = function(ctx, env) {
   ctx.drawCircle(cx, cy, r);
 
   // 12 o'clock tick (small notch at top)
-  for (var i = 0; i < t; i++) ctx.drawLine(cx + i - Math.floor(t / 2), cy - r + 1, cx + i - Math.floor(t / 2), cy - r + Math.floor(r * 0.18));
+  ctx.drawLine(cx, cy - r + 1, cx, cy - r + Math.floor(r * 0.18));
 
   // Classic 10:10 hands.
   // Minute hand: from center to upper-right (≈ 2 o'clock direction), longer.

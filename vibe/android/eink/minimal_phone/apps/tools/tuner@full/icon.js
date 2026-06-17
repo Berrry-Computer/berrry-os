@@ -27,7 +27,7 @@ module.exports = function(ctx, env) {
   ctx.fillRect(cx - footW / 2, stemY + stemLen - t, footW, t);
 
   // Two tiny "ringing" arcs on either side of the upper tines to hint sound
-  ctx.setLineWidth(Math.max(1, Math.floor(t / 2)));
+  ctx.setLineWidth(t);
   var arcR = Math.floor(s * 0.10);
   var arcY = tineTop + Math.floor(tineLen * 0.25);
   ctx.drawCircle(cx - tineGap - t - arcR - 2, arcY, arcR);

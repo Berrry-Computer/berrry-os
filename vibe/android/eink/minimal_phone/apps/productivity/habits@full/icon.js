@@ -22,6 +22,7 @@ module.exports = function(ctx, env) {
   ];
 
   ctx.setColor('#000000');
+  ctx.setLineWidth(t);
   for (var r = 0; r < rows; r++) {
     for (var c = 0; c < cols; c++) {
       var x = x0 + c * (cell + gap);
@@ -29,10 +30,8 @@ module.exports = function(ctx, env) {
       if (pat[r][c]) {
         ctx.fillRect(x, y, cell, cell);
       } else {
-        // Outline only — draw thick border by stacking strokeRects
-        for (var i = 0; i < t; i++) {
-          ctx.strokeRect(x + i, y + i, cell - i * 2, cell - i * 2);
-        }
+        // Outline only.
+        ctx.strokeRect(x, y, cell, cell);
       }
     }
   }

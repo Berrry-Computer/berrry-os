@@ -7,6 +7,7 @@ module.exports = function(ctx, env) {
     var gx = W * 0.15, gy = H * 0.15;
     var gw = W * 0.7, gh = H * 0.7;
     var cw = gw / 3, ch = gh / 3;
+    ctx.setLineWidth(t);
     for (var r = 0; r < 3; r++)
         for (var c = 0; c < 3; c++)
             ctx.strokeRect(gx + c * cw, gy + r * ch, cw, ch);

@@ -1,10 +1,12 @@
 module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
+    var s = Math.min(w, h);
+    var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     var bw = Math.floor(w * 0.6), bh = Math.floor(h * 0.75);
     var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);
+    ctx.setLineWidth(t);
     ctx.strokeRect(bx, by, bw, bh);
-    ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
     var dh = Math.floor(bh * 0.22);
     ctx.fillRect(bx + 4, by + 4, bw - 8, dh);
     var gy = by + dh + 6;

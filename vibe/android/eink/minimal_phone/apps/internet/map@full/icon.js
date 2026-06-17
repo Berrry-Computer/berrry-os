@@ -7,6 +7,7 @@ module.exports = function(ctx, env) {
   var s = S * 0.35;
 
   ctx.setColor('#000000');
+  ctx.setLineWidth(t);
 
   // Map outline
   var mx = cx - s, my = cy - s * 0.8;
@@ -15,10 +16,8 @@ module.exports = function(ctx, env) {
 
   // Fold lines
   var third = mw / 3;
-  for (var i = 0; i < t; i++) {
-    ctx.drawLine(mx + third + i, my, mx + third + i, my + mh);
-    ctx.drawLine(mx + third * 2 + i, my, mx + third * 2 + i, my + mh);
-  }
+  ctx.drawLine(mx + third, my, mx + third, my + mh);
+  ctx.drawLine(mx + third * 2, my, mx + third * 2, my + mh);
 
   // Road lines
   ctx.fillRect(mx + 4, cy, mw - 8, t);

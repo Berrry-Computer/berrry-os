@@ -8,6 +8,7 @@ module.exports = function(ctx, env) {
     var bh = Math.floor(s * 0.28);
     // Torch body (outline)
     var bodyY = cy - Math.floor(bh * 0.3);
+    ctx.setLineWidth(t);
     ctx.strokeRect(cx - bw, bodyY, bw * 2, bh);
     // Beam lines (rays going up)
     var beamH = Math.floor(s * 0.2);

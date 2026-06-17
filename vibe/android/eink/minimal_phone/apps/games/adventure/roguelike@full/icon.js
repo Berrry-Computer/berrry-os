@@ -1,7 +1,7 @@
 module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 18)); // wall thickness
+    var t = Math.max(2, Math.floor(s / 25)); // wall thickness
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
 

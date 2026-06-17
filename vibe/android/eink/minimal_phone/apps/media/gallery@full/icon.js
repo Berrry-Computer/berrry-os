@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var cx = w / 2, cy = h / 2;
   var S = Math.min(w, h);
-  var t = Math.max(2, Math.floor(S / 22));
+  var t = Math.max(2, Math.floor(S / 32));
   ctx.setColor('#000000');
   // Photo frame — thick outline
   var fw = S * 0.70, fh = S * 0.56;

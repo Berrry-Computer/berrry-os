@@ -1,8 +1,7 @@
 module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
-    // Keep the outline weight stable across launcher scales.
-    var t = 4;
+    var t = Math.max(2, Math.floor(s / 25));
 
     // Leave headroom above the page for the two binding rings.
     var m = Math.floor(s * 0.11);

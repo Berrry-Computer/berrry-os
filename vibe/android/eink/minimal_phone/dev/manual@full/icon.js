@@ -4,6 +4,7 @@ module.exports = function(ctx, env) {
     var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
+    ctx.setLineWidth(t);
     // Book shape
     var bw = Math.floor(s * 0.55), bh = Math.floor(s * 0.7);
     var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);

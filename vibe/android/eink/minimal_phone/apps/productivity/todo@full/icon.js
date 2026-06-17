@@ -7,9 +7,8 @@ module.exports = function(ctx, env) {
     // List paper background
     var pw = Math.floor(w * 0.72), ph = Math.floor(h * 0.78);
     var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
-    for (var i = 0; i < t; i++) {
-        ctx.strokeRect(px + i, py + i, pw - i * 2, ph - i * 2);
-    }
+    ctx.setLineWidth(t);
+    ctx.strokeRect(px, py, pw, ph);
 
     // Three rows: ☑ ☑ ☐ pattern
     var rowGap = Math.floor(ph / 4);
@@ -18,7 +17,6 @@ module.exports = function(ctx, env) {
     var lineRight = px + pw - Math.floor(pw * 0.12);
     var checkX = px + Math.floor(pw * 0.12);
 
-    ctx.setLineWidth(t);
     for (var r = 0; r < 3; r++) {
         var ry = py + rowGap * (r + 1) - Math.floor(checkSize / 2);
         // Checkbox

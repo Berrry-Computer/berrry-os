@@ -4,6 +4,7 @@ module.exports = function(ctx, env) {
     var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
+    ctx.setLineWidth(t);
     // Castle tower outline
     var tw = Math.floor(s * 0.5), th = Math.floor(s * 0.45);
     var tx = cx - Math.floor(tw / 2), ty = cy - Math.floor(th / 2) + Math.floor(s * 0.08);

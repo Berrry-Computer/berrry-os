@@ -5,6 +5,7 @@ module.exports = function(ctx, env) {
     var pad = Math.floor(s * 0.06);
     var spine = t + 1;
     ctx.setColor('#000000');
+    ctx.setLineWidth(t);
     // Book outline
     ctx.strokeRect(pad + spine, pad, w - pad * 2 - spine, h - pad * 2);
     // Spine

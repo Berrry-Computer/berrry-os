@@ -11,7 +11,7 @@ module.exports = function(ctx, env) {
     ctx.strokeRect(rx, ry, rw, rh);
     // Speaker circle
     var sr = Math.floor(s * 0.1);
-    for (var i = 0; i < t; i++) ctx.drawCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), sr - i);
+    ctx.drawCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), sr);
     ctx.fillCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), Math.floor(sr * 0.4));
     // Dial lines
     var dlx = rx + Math.floor(rw * 0.1);

@@ -6,7 +6,8 @@ module.exports = function(ctx, env) {
     // 2x2 board outline
     var bs = Math.floor(s * 0.6);
     var bx = cx - Math.floor(bs / 2), by = cy - Math.floor(bs / 2);
-    for (var i = 0; i < t; i++) ctx.strokeRect(bx + i, by + i, bs - i * 2, bs - i * 2);
+    ctx.setLineWidth(t);
+    ctx.strokeRect(bx, by, bs, bs);
     // Cross divider
     ctx.fillRect(bx, cy - Math.floor(t / 2), bs, t);
     ctx.fillRect(cx - Math.floor(t / 2), by, t, bs);
