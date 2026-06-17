@@ -156,6 +156,11 @@ module.exports = {
     // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
     // it every frame during a swipe burns enough alloc to push JSC into a
     // GC/JIT failure. Cache survives hot reload, dies on process restart.
+    var dir = env.fs.stat(SESSIONS_DIR);
+    if (!dir || !dir.isDir) {
+      env.scratch('claudeSessionsError', null);
+      return [];
+    }
     var entries = env.fs.readDirStat(SESSIONS_DIR);
     if (!entries) {
       env.scratch('claudeSessionsError', 'Claude sessions not readable');
@@ -190,6 +195,12 @@ module.exports = {
 
   _codexSessions: function(env) {
     var out = [];
+    var base = env.fs.stat(CODEX_SESSIONS_DIR);
+    if (!base || !base.isDir) {
+      env.scratch('codexProbe', null);
+      env.scratch('codexSessionsError', null);
+      return out;
+    }
     var years = env.fs.readDirStat(CODEX_SESSIONS_DIR);
     if (!years) {
       env.scratch('codexProbe', 'readDirStat returned null for ' + CODEX_SESSIONS_DIR);

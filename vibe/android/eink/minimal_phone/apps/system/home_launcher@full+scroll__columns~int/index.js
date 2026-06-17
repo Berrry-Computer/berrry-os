@@ -5,6 +5,7 @@
 // Swipe/arrow/chevron-tap navigates between pages.
 
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function _pushRecent(s, spec) {
@@ -18,6 +19,13 @@ function _pushRecent(s, spec) {
 function _labelForSpec(apps, spec) {
   for (var i = 0; i < apps.length; i++) if (apps[i].spec === spec) return apps[i].label;
   return spec;
+}
+
+function _fitText(ctx, text, maxW) {
+  if (maxW <= 0) return '';
+  if (ctx.measureText(text).width <= maxW) return text;
+  if (ctx.measureText('...').width > maxW) return '';
+  return truncateText(ctx, text, maxW);
 }
 
 module.exports = {
@@ -95,7 +103,8 @@ module.exports = {
     setAppTask(env, 'Vibe OS');
 
     var SECTION = 24;
-    var STRIP_H = 48;          // bottom navigation strip
+    var STRIP_H = RULE + uiPagerHeight(env);  // separator rule + tap-target pager
+    var NAV_BOTTOM_PAD = 20;   // keep pager clear of gesture nav bars
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
     // ── Handle launch hits ──
@@ -133,7 +142,8 @@ module.exports = {
     ctx.setFont(FONT.body);
     var statusH = ctx.measureText('Mg').height;
     var contentY = SECTION + statusH + GAP + 3 + GAP;
-    var contentH = H - contentY - STRIP_H - GAP;
+    var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
+    var contentH = Math.max(1, navTop - contentY);
 
     ctx.setFont(FONT.small);
     var gridLabelH = ctx.measureText('Mg').height;
@@ -170,21 +180,35 @@ module.exports = {
     // ── Status strip (all pages) ──
     var y = SECTION;
     var now = env.system ? env.system.time : new Date();
-    var dateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
+    var fullDateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
+    var shortDateStr = _daysShort[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var hours = now.getHours();
     var minutes = now.getMinutes();
     var h12 = hours % 12 || 12;
     var ampm = hours < 12 ? 'AM' : 'PM';
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
     ctx.setFont(FONT.body);
-    ctx.fillText(dateStr, PAD, y);
     var timeM = ctx.measureText(timeStr);
-    ctx.fillText(timeStr, Math.floor((W - timeM.width) / 2), y);
     var batSrc = (env.system && env.system.battery != null) ? env.system.battery : env.battery;
+    var batStr = null;
+    var batm = null;
+    var batX = W - PAD;
     if (batSrc != null) {
-      var batStr = batSrc + '%';
-      var batm = ctx.measureText(batStr);
-      ctx.fillText(batStr, W - batm.width - PAD, y);
+      batStr = batSrc + '%';
+      batm = ctx.measureText(batStr);
+      batX = W - batm.width - PAD;
+    }
+    var timeX = Math.floor((W - timeM.width) / 2);
+    var timeRightLimit = batStr ? batX - GAP : W - PAD;
+    if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
+    if (timeX < PAD) timeX = PAD;
+    var dateMaxW = Math.max(0, timeX - PAD - GAP);
+    var dateStr = ctx.measureText(fullDateStr).width <= dateMaxW ? fullDateStr : shortDateStr;
+    dateStr = _fitText(ctx, dateStr, dateMaxW);
+    if (dateStr) ctx.fillText(dateStr, PAD, y);
+    ctx.fillText(timeStr, timeX, y);
+    if (batStr) {
+      ctx.fillText(batStr, batX, y);
     }
     var statusM = ctx.measureText('Mg');
     y += statusM.height + GAP;
@@ -202,7 +226,7 @@ module.exports = {
     }
 
     // ── Bottom navigation strip (chevrons + dots) ──
-    this._drawNav(ctx, env, s.page, minPage, maxPage, H - GAP - STRIP_H, STRIP_H);
+    this._drawNav(ctx, env, s.page, minPage, maxPage, navTop, STRIP_H);
 
     // Re-arm timer synced to next minute (status)
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
@@ -217,10 +241,11 @@ module.exports = {
     var W = env.w;
     var s = env.state;
 
-    var recentH = 110;  // 60 icon + GAP + label + GAP
-    var halfH = Math.floor((h - recentH) / 2);
-    var todoH = halfH;
-    var calH = halfH;
+    var recent = this._recentMetrics(ctx, env);
+    var bottomPad = GAP * 2;
+    var upperH = Math.max(0, h - RULE * 2 - GAP - recent.contentH - bottomPad);
+    var todoH = Math.floor(upperH / 2);
+    var calH = upperH - todoH;
 
     // Embedded todo
     env.render('app.todo@full()', { x: 0, y: y, w: W, h: todoH, embedded: true });
@@ -231,26 +256,36 @@ module.exports = {
     ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
 
     // Embedded calendar
-    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH - RULE, embedded: true });
+    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH, embedded: true });
 
     // Thin rule before recents
-    var ry2 = y + todoH + calH;
+    var ry2 = y + todoH + RULE + calH;
     ctx.fillRect(PAD, ry2, W - PAD * 2, RULE);
 
-    // Recent apps strip — top-anchored, stays well above nav strip
+    // Recent apps strip, with measured label height reserved above the pager.
     var stripTop = ry2 + RULE + GAP;
-    this._drawRecentStrip(ctx, env, stripTop);
+    this._drawRecentStrip(ctx, env, stripTop, recent);
   },
 
-  _drawRecentStrip: function(ctx, env, topY) {
+  _recentMetrics: function(ctx, env) {
+    ctx.setFont(FONT.small);
+    var iconSize = uiIconSize(env, 108, { min: 96, max: 144 });
+    var labelM = ctx.measureText('Mg');
+    return {
+      iconSize: iconSize,
+      labelH: labelM.height,
+      contentH: iconSize + GAP + labelM.height
+    };
+  },
+
+  _drawRecentStrip: function(ctx, env, topY, metrics) {
     var W = env.w;
     var s = env.state;
-    var iconSize = 56;  // smaller than before so icon+label fits cleanly above nav strip
+    var iconSize = metrics.iconSize;
     var cols = 5;
     var slotW = Math.floor((W - PAD * 2) / cols);
 
     ctx.setFont(FONT.small);
-    var labelM = ctx.measureText('Mg');
 
     var y = topY;
     var labelY = y + iconSize + GAP;
@@ -268,7 +303,7 @@ module.exports = {
         var rlbl = _labelForSpec(s.apps, rspec);
         var rlm = ctx.measureText(rlbl);
         ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
-        env.hitZone(rx - 4, y, iconSize + 8, iconSize + GAP + labelM.height, 'recent:' + ri);
+        env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, 'recent:' + ri);
       } else {
         ctx.setColor('#CCCCCC');
         ctx.setLineWidth(1);
@@ -329,13 +364,14 @@ module.exports = {
   _drawNav: function(ctx, env, page, minPage, maxPage, y, h) {
     var W = env.w;
     var totalPages = maxPage - minPage + 1;
+    var pagerH = Math.max(1, h - RULE);
 
     // Separator rule above nav strip so the recents bar doesn't visually bleed into the pager
     ctx.setColor('#000000');
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
 
     // Shared pager (small chevrons + dots, matches weather). page is 0-based here.
-    drawPageIndicator(ctx, env, page - minPage, totalPages, PAD, y, W - PAD * 2, h);
+    drawPageIndicator(ctx, env, page - minPage, totalPages, PAD, y + RULE, W - PAD * 2, pagerH);
   },
 
   destroy(env) {

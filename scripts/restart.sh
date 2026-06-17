@@ -11,5 +11,6 @@ if [ "$1" = "--clean" ] || [ "$1" = "-c" ]; then
 fi
 
 sleep 0.5
-adb shell am start -n com.vibe.os/android.app.NativeActivity
+ACTIVITY="$(adb shell cmd package resolve-activity --brief com.vibe.os | tail -n 1 | tr -d '\r')"
+adb shell am start -n "$ACTIVITY"
 echo "App restarted"

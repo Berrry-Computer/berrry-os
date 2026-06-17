@@ -42,6 +42,67 @@ var GAP = 8;
 var RULE = 3;
 var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
+// Responsive size tokens:
+// - base DPI scaling is applied natively to PAD/GAP/FONT.
+// - these helpers add a small width-based bump for icons/touch targets and a
+//   small height-based bump for vertical controls on taller screens.
+var UI_REF_W = 1084;
+var UI_REF_H = 2286;
+function clamp(v, lo, hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function uiRoomScale(env) {
+  var w = env && env.w ? env.w : UI_REF_W;
+  return clamp(w / UI_REF_W, 0.9, 1.2);
+}
+
+function uiTallScale(env) {
+  var h = env && env.h ? env.h : UI_REF_H;
+  return clamp(h / UI_REF_H, 0.9, 1.2);
+}
+
+function uiSize(base, env, opts) {
+  opts = opts || {};
+  var room = uiRoomScale(env);
+  var gain = opts.gain != null ? opts.gain : 0.75;
+  var scale = 1 + (room - 1) * gain;
+  var min = opts.min != null ? opts.min : 0;
+  var max = opts.max != null ? opts.max : 1000000;
+  return clamp(Math.round(base * scale), min, max);
+}
+
+function uiIconSize(env, base, opts) {
+  opts = opts || {};
+  return uiSize(base, env, {
+    gain: opts.gain != null ? opts.gain : 0.9,
+    min: opts.min != null ? opts.min : base,
+    max: opts.max != null ? opts.max : Math.round(base * 1.4)
+  });
+}
+
+function uiTouchSize(env, base, opts) {
+  opts = opts || {};
+  return uiSize(base, env, {
+    gain: opts.gain != null ? opts.gain : 1.0,
+    min: opts.min != null ? opts.min : base,
+    max: opts.max != null ? opts.max : Math.round(base * 1.5)
+  });
+}
+
+function uiPagerHeight(env, opts) {
+  opts = opts || {};
+  var tall = uiTallScale(env);
+  var base = opts.base != null ? opts.base : 96;
+  var gain = opts.gain != null ? opts.gain : 1.0;
+  var min = opts.min != null ? opts.min : 96;
+  var max = opts.max != null ? opts.max : 136;
+  var scale = 1 + (tall - 1) * gain;
+  return clamp(Math.round(base * scale), min, max);
+}
+
 // ── Stipple / hatch fills ──
 // fillStipple: fine 50% pixel grid — looks like a uniform gray on e-ink, distinct from solid black or white
 function fillStipple(ctx, x, y, w, h) {
@@ -234,10 +295,11 @@ var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 function _updateBackZone(env) {
   // Zone covers the visible back icon+label with generous slop for big touch targets.
   // Sized from scaled stdlib constants so it grows on high-dpi displays.
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
   _backZone.x = 0;
   _backZone.y = 0;
-  _backZone.w = Math.max(120, PAD * 2 + FONT.back * 4);
-  _backZone.h = Math.max(48, PAD + FONT.back + GAP);
+  _backZone.w = Math.max(120, PAD * 2 + iconSz * 4);
+  _backZone.h = Math.max(48, PAD + iconSz + GAP);
 }
 
 // True when the widget is rendered into a slot smaller than full-screen
@@ -308,7 +370,7 @@ function drawHeader(ctx, env, title, opts) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
     ctx.setColor('#FFFFFF');
   }
-  var iconSz = FONT.back;
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
   var backTm = ctx.measureText('Back');
   drawIcon(ctx, 'back', PAD, y + Math.floor((backTm.height - iconSz) / 2), iconSz, iconSz);
   ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), y);
@@ -903,7 +965,7 @@ function pageList(ctx, env, opts) {
 
   // Page indicator
   if (totalPages > 1) {
-    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH, env.w - margin * 2, 72);
+    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH, env.w - margin * 2, uiPagerHeight(env));
   }
 
   return { page: s[key], totalPages: totalPages, perPage: perPage };
@@ -917,6 +979,9 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   var halfW = Math.floor(w / 2);
   var prevPressed = env && env.input.pressed === '_page_prev';
   var nextPressed = env && env.input.pressed === '_page_next';
+  var insetY = Math.max(4, Math.floor(h * 0.08));
+  var innerY = y + insetY;
+  var innerH = Math.max(28, h - insetY * 2);
 
   // Press inversion for left half
   if (prevPressed && page > 0) {
@@ -930,26 +995,26 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     if (!prevPressed) ctx.setColor('#FFFFFF');
   }
 
-  var arrowW = 24;
+  var arrowW = uiIconSize(env, 84, { min: 72, max: 112, gain: 1.0 });
   var centerW = w - arrowW * 2;
-  var midY = y + Math.floor(h / 2);
+  var midY = innerY + Math.floor(innerH / 2);
 
   // Left arrow
   if (page > 0) {
-    drawIcon(ctx, 'chevron_left', x, y, arrowW, h);
+    drawIcon(ctx, 'chevron_left', x, innerY, arrowW, innerH);
   }
 
   // Right arrow
   if (page < total - 1) {
-    drawIcon(ctx, 'chevron_right', x + w - arrowW, y, arrowW, h);
+    drawIcon(ctx, 'chevron_right', x + w - arrowW, innerY, arrowW, innerH);
   }
 
   // Center: dots (≤6) or "N / M" text (>6)
   var centerCx = x + arrowW + Math.floor(centerW / 2);
 
   if (total <= 6) {
-    var dotR = 4;
-    var dotGap = 8;
+    var dotR = uiIconSize(env, 7, { min: 6, max: 10, gain: 0.8 });
+    var dotGap = uiIconSize(env, 10, { min: 8, max: 14, gain: 0.8 });
     var dotsW = total * dotR * 2 + (total - 1) * dotGap;
     var dx = centerCx - Math.floor(dotsW / 2);
     for (var p = 0; p < total; p++) {
@@ -977,4 +1042,3 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }
-
