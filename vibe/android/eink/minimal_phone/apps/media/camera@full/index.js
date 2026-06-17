@@ -73,6 +73,8 @@ var _lastShot = null;    // path of newest photo for the corner thumbnail
 var _lastSavedMsg = '';  // de-dupes the post-save thumbnail rescan
 var _focusAt = null;        // {x,y,until} tap-to-focus reticle
 var _savedToastUntil = 0;   // epoch ms to keep the "Saved" chip visible until
+var _permCheckAt = 0;
+var _permChecking = false;
 
 var STEP_EV = 4, MAX_EV = 12;
 
@@ -117,11 +119,30 @@ function open(env) {
       _state = 'no_perm';
       setStatus(env, 'requesting permission');
       Android.requestCameraPermission(env, activity, false, function() {
-        setStatus(env, 'tap to retry after granting permission');
+        _permCheckAt = Date.now() + 500;
+        setStatus(env, 'waiting for camera permission');
+        env.timer(500);
       });
       return;
     }
     startBackgroundThread(env, function() { openCamera(env); });
+  });
+}
+
+function pollPermissionRetry(env, now) {
+  if (_state !== 'no_perm' || _permChecking || now < _permCheckAt) return;
+  _permChecking = true;
+  Android.hasCameraPermission(env, env.jni.getActivity(), function(ok) {
+    _permChecking = false;
+    if (ok) {
+      _state = 'init';
+      _started = false;
+      _permCheckAt = 0;
+      ensureOpen(env);
+    } else {
+      _permCheckAt = Date.now() + 700;
+      env.timer(700);
+    }
   });
 }
 
@@ -966,6 +987,7 @@ function teardown(env) {
   _stridebuf = null; _rotated = null;
   _jpegDisabled = false; _capturing = false;
   _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
+  _permCheckAt = 0; _permChecking = false;
   _state = 'init';
 }
 
@@ -982,15 +1004,28 @@ function destroy(env) {
 // non-interactive label chip (e.g. the EV value readout).
 function chip(ctx, env, label, x, y, w, h, id, active) {
   var inv = active || (id && env.input.pressed === id);
+  var radius = uiSize(8, env, { min: 8, max: 14 });
   ctx.setColor('#000000');
-  ctx.fillRoundRect(x, y, w, h, 8);                 // border + active fill
-  if (!inv) { ctx.setColor('#ffffff'); ctx.fillRoundRect(x + RULE, y + RULE, w - 2 * RULE, h - 2 * RULE, 6); }
+  ctx.fillRoundRect(x, y, w, h, radius);            // border + active fill
+  if (!inv) {
+    ctx.setColor('#ffffff');
+    ctx.fillRoundRect(x + RULE, y + RULE, w - 2 * RULE, h - 2 * RULE, Math.max(0, radius - RULE));
+  }
   ctx.setColor(inv ? '#ffffff' : '#000000');
   ctx.setFont(FONT.small);
-  var m = ctx.measureText(label);
-  ctx.fillText(label, x + (w - m.width) / 2, y + (h - FONT.small) / 2);
+  var pad = uiSize(12, env, { min: 12, max: 20 });
+  var text = truncateText(ctx, label, w - pad * 2);
+  var m = ctx.measureText(text);
+  ctx.fillText(text, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   ctx.setColor('#000000');
   if (id) env.hitZone(x, y, w, h, id);
+}
+
+function chipWidth(ctx, env, label, minW) {
+  ctx.setFont(FONT.small);
+  var pad = uiSize(12, env, { min: 12, max: 20 });
+  var m = ctx.measureText(label);
+  return Math.max(uiTouchSize(env, minW || 48, { min: minW || 48, max: 140 }), m.width + pad * 2);
 }
 
 function render(ctx, env) {
@@ -1000,6 +1035,7 @@ function render(ctx, env) {
 
   var s = env.state;
   var now = Date.now();
+  pollPermissionRetry(env, now);
   // Advance an in-flight flash shot (AE metering -> still capture).
   pumpFlashCapture(env);
   // Lay out from env.w/env.h (the canvas is ~755 tall, not 800) so the bottom
@@ -1030,9 +1066,16 @@ function render(ctx, env) {
   }
 
   // Control geometry (chips float over the image).
-  var chipH = 40, topY = 12;
-  var scx = LW / 2, scy = LH - 56, sr = 44;       // shutter
-  var setY = scy - sr - 12 - chipH;               // settings row sits above it
+  var edge = PAD;
+  var chipH = uiTouchSize(env, 52, { min: 52, max: 72 });
+  var topY = uiSize(16, env, { min: 16, max: 28 });
+  var controlGap = uiSize(10, env, { min: 10, max: 18 });
+  var sr = Math.floor(uiTouchSize(env, 112, { min: 112, max: 148 }) / 2);
+  var shutterPad = uiSize(20, env, { min: 20, max: 30 });
+  var bottomPad = uiSize(72, env, { min: 72, max: 104 });
+  var scx = Math.floor(LW / 2);
+  var scy = LH - bottomPad - sr;                  // shutter
+  var setY = scy - sr - shutterPad - chipH;       // settings row sits above it
 
   // Tap-to-focus zone: only the central band between the top and bottom
   // controls, so chip taps never get swallowed by it.
@@ -1042,26 +1085,40 @@ function render(ctx, env) {
   }
 
   // ---- top floating chips: Back (left); Flip + Torch (right) ----
-  chip(ctx, env, 'Back', 12, topY, 64, chipH, 'back_chip');
-  var rEdge = LW - 12;
+  var backW = chipWidth(ctx, env, 'Back', 72);
+  chip(ctx, env, 'Back', edge, topY, backW, chipH, 'back_chip');
+  var rEdge = LW - edge;
   if (_camCount > 1) {
-    rEdge -= 70; chip(ctx, env, s.lens ? 'Front' : 'Back', rEdge, topY, 70, chipH, 'flip');
-    rEdge -= 8;
+    var flipLabel = s.lens ? 'Front' : 'Rear';
+    var flipW = chipWidth(ctx, env, flipLabel, 76);
+    rEdge -= flipW; chip(ctx, env, flipLabel, rEdge, topY, flipW, chipH, 'flip');
+    rEdge -= controlGap;
   }
-  if (!s.lens) { rEdge -= 72; chip(ctx, env, 'Flash', rEdge, topY, 72, chipH, 'torch', _flashOn); }
+  if (!s.lens) {
+    var flashW = chipWidth(ctx, env, 'Flash', 84);
+    rEdge -= flashW; chip(ctx, env, 'Flash', rEdge, topY, flashW, chipH, 'torch', _flashOn);
+  }
 
   // ---- settings row: EV stepper (left) + Timer / B&W (right) ----
   var evSteps = Math.round((s.ev || 0) / STEP_EV);     // notches, not raw units
   var evVal = (evSteps > 0 ? '+' : '') + evSteps;
-  chip(ctx, env, 'EV-', 12, setY, 52, chipH, 'evdn');
-  chip(ctx, env, evVal, 68, setY, 44, chipH, null);    // readout, non-interactive
-  chip(ctx, env, 'EV+', 116, setY, 52, chipH, 'evup');
-  var bwX = LW - 12 - 64, tmX = bwX - 6 - 72;
-  chip(ctx, env, s.timerSec ? s.timerSec + 's' : 'Timer', tmX, setY, 72, chipH, 'timer', !!s.timerSec);
-  chip(ctx, env, 'B&W', bwX, setY, 64, chipH, 'bw', !!s.bw);
+  var evDnW = chipWidth(ctx, env, 'EV-', 64);
+  var evValW = chipWidth(ctx, env, evVal, 52);
+  var evUpW = chipWidth(ctx, env, 'EV+', 64);
+  var evCols = layoutX(edge, evDnW + evValW + evUpW + controlGap * 2).split([evDnW, evValW, evUpW], controlGap);
+  chip(ctx, env, 'EV-', evCols[0].x, setY, evCols[0].w, chipH, 'evdn');
+  chip(ctx, env, evVal, evCols[1].x, setY, evCols[1].w, chipH, null);    // readout, non-interactive
+  chip(ctx, env, 'EV+', evCols[2].x, setY, evCols[2].w, chipH, 'evup');
+  var timerLabel = s.timerSec ? s.timerSec + 's' : 'Timer';
+  var timerW = chipWidth(ctx, env, timerLabel, 84);
+  var bwW = chipWidth(ctx, env, 'B&W', 72);
+  var rightCols = layoutX(LW - edge - timerW - bwW - controlGap, timerW + bwW + controlGap).split([timerW, bwW], controlGap);
+  chip(ctx, env, timerLabel, rightCols[0].x, setY, rightCols[0].w, chipH, 'timer', !!s.timerSec);
+  chip(ctx, env, 'B&W', rightCols[1].x, setY, rightCols[1].w, chipH, 'bw', !!s.bw);
 
   // ---- thumbnail (left) -> Gallery ----
-  var th = 76, tx = PAD, ty = scy - th / 2;
+  var th = uiTouchSize(env, 76, { min: 76, max: 112 });
+  var tx = edge, ty = Math.floor(scy - th / 2);
   ctx.setColor('#ffffff'); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
   ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(tx, ty, th, th);
   if (_lastShot) {
@@ -1083,8 +1140,9 @@ function render(ctx, env) {
   if (_countdownEnd) {
     if (now >= _countdownEnd) { _countdownEnd = 0; fireCapture(env); }
     else {
-      ctx.setColor('#000000'); ctx.setFont(96);
-      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000), LH / 2 - 48, LW);
+      var countdownFont = uiSize(96, env, { min: 96, max: 140 });
+      ctx.setColor('#000000'); ctx.setFont(countdownFont);
+      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000), LH / 2 - countdownFont / 2, LW);
     }
   }
 
@@ -1092,7 +1150,7 @@ function render(ctx, env) {
   if (_focusAt) {
     if (now < _focusAt.until) {
       ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      var fr = 26;
+      var fr = uiSize(26, env, { min: 26, max: 42 });
       ctx.strokeRect(_focusAt.x - fr, _focusAt.y - fr, fr * 2, fr * 2);
       env.timeout(80);
     } else { _focusAt = null; }
@@ -1103,10 +1161,12 @@ function render(ctx, env) {
   if (_savedToastUntil) {
     if (now < _savedToastUntil) {
       ctx.setFont(FONT.small);
-      var mw = ctx.measureText('Saved').width, pw = mw + 28, ph = 32;
+      var savedM = ctx.measureText('Saved');
+      var pw = savedM.width + uiSize(28, env, { min: 28, max: 44 });
+      var ph = uiTouchSize(env, 36, { min: 36, max: 52 });
       var px = (LW - pw) / 2, py = topY + chipH + 14;
       ctx.setColor('#000000'); ctx.fillRoundRect(px, py, pw, ph, 8);
-      ctx.setColor('#ffffff'); ctx.fillText('Saved', px + 14, py + (ph - FONT.small) / 2);
+      ctx.setColor('#ffffff'); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
       ctx.setColor('#000000');
       env.timeout(150);
     } else { _savedToastUntil = 0; }
