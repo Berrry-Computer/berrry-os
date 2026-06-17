@@ -49,6 +49,11 @@ var _reqBuilder = null;
 var _stateCb = null;
 var _sessionCb = null;
 var _availCb = null;
+var _captureCb = null;  // CaptureCallback on the repeating request; reads AE state
+var _aeStateKey = null; // cached CaptureResult.CONTROL_AE_STATE key handle
+var _lastAeState = -1;  // most recent CONTROL_AE_STATE (0..5), -1 unknown
+var _flashSeq = 'idle'; // 'idle' | 'metering' | 'capturing' — flash-photo state machine
+var _flashDeadline = 0; // epoch ms timeout fallback for AE convergence
 var _started = false;  // guards the one-shot open sequence; reset on teardown
 
 // Full-res capture (best-effort; null/disabled => fall back to preview save).
@@ -61,7 +66,7 @@ var _capturing = false;
 // UI / UX state (prefs live in env.state: lens, timerSec, bw, ev).
 var _camCount = 1;       // how many lenses (from getCameraIdList); >1 => show Flip
 var _sensorOrientation = 90;  // SENSOR_ORIENTATION of the open lens; drives JPEG_ORIENTATION
-var _torchOn = false;    // FLASH_MODE_TORCH on the repeating request (back lens)
+var _flashOn = false;    // flash fires on still capture (back lens); HW has no preview torch
 var _countdownEnd = 0;   // epoch ms the self-timer fires at (0 = idle)
 var _flashUntil = 0;     // epoch ms to keep the shutter blink visible until
 var _lastShot = null;    // path of newest photo for the corner thumbnail
@@ -336,11 +341,14 @@ function onSessionStateEvent(env, method, args) {
   if (method === 'onConfigured') {
     _session = args[0];
     for (var i = 1; i < args.length; i++) releaseArgs(env, [args[i]]);
-    // Push the current EV + torch onto the builder, then start frames.
-    applyControls(env, function() {
-      _state = 'live';
-      setStatus(env, 'live');
-      env.timer(100);  // ~10 Hz pull — e-ink can't refresh faster usefully
+    // Resolve the AE-state result key + a CaptureCallback so the flash sequence
+    // can watch AE convergence, then push EV and start frames.
+    ensureFlashWatcher(env, function() {
+      applyControls(env, function() {
+        _state = 'live';
+        setStatus(env, 'live');
+        env.timer(100);  // ~10 Hz pull — e-ink can't refresh faster usefully
+      });
     });
   } else if (method === 'onConfigureFailed') {
     releaseArgs(env, args);
@@ -370,9 +378,9 @@ function applyRepeating(env, done) {
       if (e1 || req < 0) { fail(env, 'build request'); return; }
       env.jni.call(_session, 'setRepeatingRequest',
         '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
-        [req, null, _handler], function(e2) {
+        [req, _captureCb, _handler], function(e2) {
           env.jni.release(req);
-          if (e2) { fail(env, 'setRepeatingRequest: ' + e2); return; }
+          if (e2) { env.log('camera: setRepeatingRequest err ' + e2); fail(env, 'setRepeatingRequest: ' + e2); return; }
           if (done) done();
         });
     });
@@ -398,20 +406,146 @@ function setRequestKey(env, builder, fieldName, valueInt, done) {
     });
 }
 
-// Apply EV compensation + torch (FLASH_MODE_TORCH=2 / OFF=0) to the builder,
-// then restart the repeating request so they take effect on the live preview.
+// Apply EV compensation to the builder, then restart the repeating request.
 function applyControls(env, done) {
   var ev = (env.state && env.state.ev) || 0;
   setRequestKey(env, _reqBuilder, 'CONTROL_AE_EXPOSURE_COMPENSATION', ev, function() {
-    // FLASH_MODE_TORCH is only honored when AE is in plain ON mode (1); the
-    // preview template's auto-flash AE mode silently overrides FLASH_MODE on
-    // most devices, so pin AE_MODE=ON before setting the torch.
-    setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 1, function() {
-      setRequestKey(env, _reqBuilder, 'FLASH_MODE', _torchOn ? 2 : 0, function() {
-        applyRepeating(env, done);
-      });
-    });
+    applyRepeating(env, done);
   });
+}
+
+// Fire a one-shot AE precapture trigger on the preview builder. This is the
+// piece the stock MediaTek camera uses (sendAePreTriggerCaptureRequest ->
+// CONTROL_AE_PRECAPTURE_TRIGGER_START): the HAL ignores a cold FLASH_MODE_TORCH
+// but honors it once an AE precapture cycle is running. We set START on a single
+// capture(), then reset the builder key to IDLE so the repeating request doesn't
+// re-trigger every frame.
+function sendPrecaptureTrigger(env, done) {
+  if (!_session || !_reqBuilder) { if (done) done(); return; }
+  setRequestKey(env, _reqBuilder, 'CONTROL_AE_PRECAPTURE_TRIGGER', 1, function() {
+    env.jni.call(_reqBuilder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
+      function(e1, req) {
+        if (e1 || req < 0) { env.log('camera: precap build err ' + e1); if (done) done(); return; }
+        env.jni.call(_session, 'capture',
+          '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
+          [req, null, _handler], function(e2) {
+            env.jni.release(req);
+            if (e2) env.log('camera: precap capture err ' + e2);
+            else env.log('camera: precap trigger sent');
+            // Reset to IDLE so the ongoing repeating request stops re-triggering.
+            setRequestKey(env, _reqBuilder, 'CONTROL_AE_PRECAPTURE_TRIGGER', 0,
+              function() { if (done) done(); });
+          });
+      });
+  });
+}
+
+// ---- flash photo (stock-MediaTek-style AE precapture sequence) --------------
+//
+// This HW won't light the LED from a repeating preview request at all; the flash
+// only fires during a real still capture, and only after an AE precapture cycle
+// has converged. So a flash shot is a state machine, mirroring the stock app:
+//   1. set CONTROL_AE_MODE=ON_ALWAYS_FLASH on the preview, restart repeating
+//   2. fire CONTROL_AE_PRECAPTURE_TRIGGER=START (sendPrecaptureTrigger)
+//   3. _captureCb reads CONTROL_AE_STATE off every result frame
+//   4. once AE is CONVERGED/FLASH_REQUIRED/LOCKED (or we time out), fire the
+//      still capture — the HAL fires the flash for that frame
+//   5. afterwards reset AE_MODE=ON and restart the plain preview
+// The render loop (driven by the 100ms timer) advances steps 3->4 on the main
+// thread so we never start a capture from the JNI callback thread.
+
+// CONTROL_AE_STATE values we treat as "ready to shoot".
+function aeReady(s) { return s === 2 /*CONVERGED*/ || s === 3 /*LOCKED*/ || s === 4 /*FLASH_REQUIRED*/; }
+
+// Build the CaptureCallback proxy + resolve the AE-state result key once.
+function ensureFlashWatcher(env, done) {
+  if (_captureCb && _aeStateKey) { if (done) done(); return; }
+  if (!_captureCb) {
+    _captureCb = env.jni.createProxy(
+      'android/hardware/camera2/CameraCaptureSession$CaptureCallback',
+      function(method, args) { onPreviewResult(env, method, args); });
+    if (_captureCb < 0) { _captureCb = null; env.log('camera: captureCb proxy failed'); }
+  }
+  env.jni.getStaticField('android/hardware/camera2/CaptureResult', 'CONTROL_AE_STATE',
+    'Landroid/hardware/camera2/CaptureResult$Key;', function(e, keyH) {
+      if (!e && keyH && keyH >= 0) _aeStateKey = keyH;
+      else env.log('camera: AE_STATE key err ' + e);
+      if (done) done();
+    });
+}
+
+// CaptureCallback dispatch. Fires every frame on the JNI worker thread. Only
+// reads AE state while a flash shot is metering; always frees the *object* arg
+// handles for the method. CRITICAL: primitive args (timestamp/frameNumber/seqId)
+// arrive as JS number VALUES, not handles — releasing one would alias and free a
+// live handle slot (handles are small sequential indices). So release per-method.
+function onPreviewResult(env, method, args) {
+  if (!args) return;
+  if (method === 'onCaptureCompleted' && _flashSeq === 'metering' && _aeStateKey && args.length >= 3) {
+    var result = args[2];
+    if (typeof result === 'number' && result >= 0) {
+      var intObj = env.jni.callSync(result, 'get',
+        '(Landroid/hardware/camera2/CaptureResult$Key;)Ljava/lang/Object;', [_aeStateKey]);
+      if (typeof intObj === 'number' && intObj >= 0) {
+        var v = env.jni.callSync(intObj, 'intValue', '()I', []);
+        env.jni.release(intObj);
+        if (typeof v === 'number') _lastAeState = v;
+      }
+    }
+  }
+  // How many leading args are object handles for this callback method:
+  //  started(session,request,long,long)=2  progressed/completed/failed/
+  //  bufferLost(session,request,obj,...)=3  sequence*(session,int,long)=1
+  var objCount;
+  switch (method) {
+    case 'onCaptureStarted': objCount = 2; break;
+    case 'onCaptureProgressed':
+    case 'onCaptureCompleted':
+    case 'onCaptureFailed':
+    case 'onCaptureBufferLost': objCount = 3; break;
+    case 'onCaptureSequenceCompleted':
+    case 'onCaptureSequenceAborted': objCount = 1; break;
+    default: objCount = args.length; break;
+  }
+  for (var i = 0; i < objCount && i < args.length; i++) {
+    var a = args[i];
+    if (typeof a === 'number' && a > 0) env.jni.release(a);
+  }
+}
+
+// Kick off a flash shot: enable always-flash AE on the preview, trigger
+// precapture, and arm the metering state. saveSnapshot routes here when flash
+// is on and the JPEG path is available.
+function beginFlashCapture(env) {
+  _flashSeq = 'metering';
+  _lastAeState = -1;
+  _flashDeadline = Date.now() + 1500;  // stock app's "go to capture immediately" fallback
+  setStatus(env, 'flash…');
+  setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 3 /*ON_ALWAYS_FLASH*/, function() {
+    applyRepeating(env, function() { sendPrecaptureTrigger(env); });
+  });
+  env.timer(60);  // poll faster while metering
+}
+
+// Called from render each frame: if metering is done (AE ready or timed out),
+// fire the still capture once.
+function pumpFlashCapture(env) {
+  if (_flashSeq !== 'metering') return;
+  if (aeReady(_lastAeState) || Date.now() > _flashDeadline) {
+    env.log('camera: flash metering done aeState=' + _lastAeState + ' -> capture');
+    _flashSeq = 'capturing';
+    saveFullRes(env);
+  }
+}
+
+// Restore plain preview after a flash shot completes (called from onJpegAvailable).
+function endFlashCapture(env) {
+  if (_flashSeq === 'idle') return;
+  _flashSeq = 'idle';
+  setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 1 /*ON*/, function() {
+    applyRepeating(env);
+  });
+  env.timer(100);
 }
 
 // ---- lens flip --------------------------------------------------------------
@@ -422,7 +556,7 @@ function switchLens(env) {
   if (_camCount < 2) return;
   env.state.lens = ((env.state.lens || 0) + 1) % _camCount;
   teardown(env);
-  _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
+  _flashOn = false; _countdownEnd = 0; _flashUntil = 0;
   _focusAt = null; _savedToastUntil = 0;
   _started = true;
   open(env);
@@ -568,10 +702,15 @@ function grabFrame(env) {
 // back to the preview-frame save when the JPEG path isn't available.
 function saveSnapshot(env) {
   if (_state !== 'live') return;
+  if (_flashSeq !== 'idle') return;
   // B&W save goes through the preview path (we control the chroma bytes there);
   // the full-res JPEG reader only yields color.
   var bw = !!(env.state && env.state.bw);
-  if (!bw && _jpegReader && _jpegSurface && !_jpegDisabled && _session && !_capturing) {
+  var jpegPath = !bw && _jpegReader && _jpegSurface && !_jpegDisabled && _session && !_capturing;
+  if (jpegPath && _flashOn && _flashSeq === 'idle') {
+    // Flash shot: meter with the precapture sequence first, then saveFullRes.
+    beginFlashCapture(env);
+  } else if (jpegPath) {
     saveFullRes(env);
   } else {
     savePreviewSnapshot(env, bw);
@@ -587,7 +726,11 @@ function saveFullRes(env) {
   env.jni.call(_device, 'createCaptureRequest',
     '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
     [TEMPLATE_STILL_CAPTURE], function(e1, builder) {
-      if (e1 || builder < 0) { _capturing = false; savePreviewSnapshot(env); return; }
+      if (e1 || builder < 0) { _capturing = false; if (_flashSeq !== 'idle') endFlashCapture(env); savePreviewSnapshot(env); return; }
+      // During a flash shot AE is already converged from the precapture cycle;
+      // ON_ALWAYS_FLASH (3) on the still makes the HAL fire the main flash for it.
+      var flashShot = _flashSeq === 'capturing';
+      maybeSetAeFlash(env, builder, flashShot, function() {
       // Tag the JPEG upright. Device is locked portrait, so the desired angle is
       // the sensor orientation (same formula for front: deviceOrientation 0).
       setRequestKey(env, builder, 'JPEG_ORIENTATION', _sensorOrientation, function() {
@@ -595,24 +738,35 @@ function saveFullRes(env) {
         env.jni.call(builder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
           function(e2, req) {
             env.jni.release(builder);
-            if (e2 || req < 0) { _capturing = false; savePreviewSnapshot(env); return; }
+            if (e2 || req < 0) { _capturing = false; if (_flashSeq !== 'idle') endFlashCapture(env); savePreviewSnapshot(env); return; }
             env.jni.call(_session, 'capture',
               '(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I',
               [req, null, _handler], function(e3) {
                 env.jni.release(req);
-                if (e3) { _capturing = false; setStatus(env, 'capture failed'); }
+                if (e3) { _capturing = false; setStatus(env, 'capture failed'); if (_flashSeq !== 'idle') endFlashCapture(env); }
               });
           });
       });
       });
+      });
     });
+}
+
+// Conditionally set CONTROL_AE_MODE=ON_ALWAYS_FLASH on a capture builder.
+function maybeSetAeFlash(env, builder, on, done) {
+  if (!on) { if (done) done(); return; }
+  setRequestKey(env, builder, 'CONTROL_AE_MODE', 3, done);
 }
 
 // JPEG reader listener: read the encoded bytes (single plane) and write them.
 function onJpegAvailable(env) {
   var img = env.jni.callSync(_jpegReader, 'acquireLatestImage',
                              '()Landroid/media/Image;', []);
-  if (!img || img < 0) { _capturing = false; return; }
+  if (!img || img < 0) {
+    _capturing = false;
+    if (_flashSeq !== 'idle') endFlashCapture(env);
+    return;
+  }
   var planes = env.jni.callSync(img, 'getPlanes', '()[Landroid/media/Image$Plane;', []);
   var plane = env.jni.callStaticSync('java/lang/reflect/Array', 'get',
               '(Ljava/lang/Object;I)Ljava/lang/Object;', [planes, 0]);
@@ -633,6 +787,7 @@ function onJpegAvailable(env) {
   env.jni.release(img);
   _capturing = false;
   setStatus(env, ok ? 'saved ' + name : 'capture: write failed');
+  if (_flashSeq !== 'idle') endFlashCapture(env);  // restore plain preview
 }
 
 // Save a color JPEG of the current scene to /sdcard/DCIM/Camera/.
@@ -805,16 +960,19 @@ function teardown(env) {
   _sessionCb  = releaseHandle(env, _sessionCb);
   _availCb    = releaseHandle(env, _availCb);
   _jpegCb     = releaseHandle(env, _jpegCb);
+  _captureCb  = releaseHandle(env, _captureCb);
+  _aeStateKey = releaseHandle(env, _aeStateKey);
   _camW = _camH = _rowStride = _rotW = _rotH = 0;
   _stridebuf = null; _rotated = null;
   _jpegDisabled = false; _capturing = false;
+  _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
   _state = 'init';
 }
 
 function destroy(env) {
   teardown(env);
   _started = false;  // allow ensureOpen to re-open on re-navigation
-  _torchOn = false; _countdownEnd = 0; _flashUntil = 0;
+  _flashOn = false; _countdownEnd = 0; _flashUntil = 0;
   _focusAt = null; _savedToastUntil = 0;
 }
 
@@ -842,6 +1000,8 @@ function render(ctx, env) {
 
   var s = env.state;
   var now = Date.now();
+  // Advance an in-flight flash shot (AE metering -> still capture).
+  pumpFlashCapture(env);
   // Lay out from env.w/env.h (the canvas is ~755 tall, not 800) so the bottom
   // bar never falls under the screen inset.
   var LW = env.w, LH = env.h;
@@ -888,7 +1048,7 @@ function render(ctx, env) {
     rEdge -= 70; chip(ctx, env, s.lens ? 'Front' : 'Back', rEdge, topY, 70, chipH, 'flip');
     rEdge -= 8;
   }
-  if (!s.lens) { rEdge -= 72; chip(ctx, env, 'Torch', rEdge, topY, 72, chipH, 'torch', _torchOn); }
+  if (!s.lens) { rEdge -= 72; chip(ctx, env, 'Flash', rEdge, topY, 72, chipH, 'torch', _flashOn); }
 
   // ---- settings row: EV stepper (left) + Timer / B&W (right) ----
   var evSteps = Math.round((s.ev || 0) / STEP_EV);     // notches, not raw units
@@ -965,7 +1125,7 @@ function render(ctx, env) {
   var hit = env.input.hit;
   if (hit === 'flip') { switchLens(env); return; }
   if (hit === 'open_gallery') { env.navigate('app.gallery@full()'); return; }
-  if (hit === 'torch' && _state === 'live') { _torchOn = !_torchOn; applyControls(env); }
+  if (hit === 'torch' && _state === 'live') { _flashOn = !_flashOn; }
   if (hit === 'timer') { s.timerSec = s.timerSec === 0 ? 3 : (s.timerSec === 3 ? 10 : 0); }
   if (hit === 'bw') { s.bw = !s.bw; }
   if (hit === 'evup' && _state === 'live') { s.ev = Math.min(MAX_EV, (s.ev || 0) + STEP_EV); applyControls(env); }
