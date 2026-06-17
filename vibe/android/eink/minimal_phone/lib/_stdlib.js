@@ -99,12 +99,16 @@ function uiTouchSize(env, base, opts) {
 function uiPagerHeight(env, opts) {
   opts = opts || {};
   var tall = uiTallScale(env);
-  var base = opts.base != null ? opts.base : 96;
+  var base = opts.base != null ? opts.base : 64;
   var gain = opts.gain != null ? opts.gain : 1.0;
-  var min = opts.min != null ? opts.min : 96;
-  var max = opts.max != null ? opts.max : 136;
+  var min = opts.min != null ? opts.min : 56;
+  var max = opts.max != null ? opts.max : 80;
   var scale = uiScale(env) * (1 + (tall - 1) * gain);
   return clamp(Math.round(base * scale), min, max);
+}
+
+function uiCompactPagerHeight(env) {
+  return uiPagerHeight(env, { base: 48, min: 48, max: 64 });
 }
 
 // ── Stipple / hatch fills ──
@@ -1102,18 +1106,20 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     if (!prevPressed) ctx.setColor('#FFFFFF');
   }
 
-  var arrowW = uiIconSize(env, 84, { min: 72, max: 112, gain: 1.0 });
+  var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
   var centerW = w - arrowW * 2;
   var midY = innerY + Math.floor(innerH / 2);
+  var arrowH = Math.min(innerH, arrowW);
+  var arrowY = midY - Math.floor(arrowH / 2);
 
   // Left arrow
   if (page > 0) {
-    drawIcon(ctx, 'chevron_left', x, innerY, arrowW, innerH);
+    drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
   }
 
   // Right arrow
   if (page < total - 1) {
-    drawIcon(ctx, 'chevron_right', x + w - arrowW, innerY, arrowW, innerH);
+    drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
   }
 
   // Center: dots (≤6) or "N / M" text (>6)
