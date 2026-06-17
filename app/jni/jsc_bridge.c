@@ -2096,8 +2096,13 @@ static JSValueRef js_require(JSContextRef ctx, JSObjectRef function,
 
 static JSValueRef js_env_showKeyboard(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* ex) {
-    (void)function; (void)thisObject; (void)argc; (void)args; (void)ex;
-    jni_bridge_show_keyboard();
+    (void)function; (void)thisObject; (void)ex;
+    char* mode = NULL;
+    if (argc > 0 && !JSValueIsUndefined(ctx, args[0]) && !JSValueIsNull(ctx, args[0])) {
+        mode = jsvalue_to_cstring(ctx, args[0]);
+    }
+    jni_bridge_show_keyboard(mode ? mode : "text");
+    free(mode);
     return JSValueMakeUndefined(ctx);
 }
 

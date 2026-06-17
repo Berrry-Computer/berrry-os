@@ -5,12 +5,12 @@ import android.app.NativeActivity;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Telephony;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -113,19 +113,10 @@ public class VibeNativeActivity extends NativeActivity {
          * unlocks. Detect the alarm extra before native reads it. */
         if (getIntent() != null && getIntent().hasExtra("alarm")) enterAlarmMode();
 
-        /* If the device has a hardware keyboard (MP QWERTY etc.), skip the
-         * IME view entirely. A focused text-editor view causes IMEs to show
-         * their candidates/suggestion strip even when no soft keys are drawn,
-         * eating ~80px of screen for no benefit. */
-        int kb = getResources().getConfiguration().keyboard;
-        if (kb != Configuration.KEYBOARD_NOKEYS && kb != Configuration.KEYBOARD_UNDEFINED) {
-            Log.i(TAG, "Hardware keyboard present (keyboard=" + kb + "), skipping IME view");
-            return;
-        }
-
-        /* No hardware keyboard — attach a hidden focusable view on top of
-         * NativeActivity's surface so the IME can target it for
-         * InputConnection. Focus is granted lazily in showSoftInput(). */
+        /* Attach a hidden view on top of NativeActivity's surface so the IME
+         * can target an InputConnection. Do this even when Android reports a
+         * keyboard: touch/pen controllers can advertise KEYBOARD sources, and
+         * the view is not focusable until showSoftInput() is explicitly called. */
         imeView = new InputView(this);
         imeView.setFocusable(false);
         imeView.setFocusableInTouchMode(false);
@@ -133,7 +124,8 @@ public class VibeNativeActivity extends NativeActivity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         root.addView(imeView, lp);
 
-        Log.i(TAG, "VibeNativeActivity ready, IME view attached");
+        Log.i(TAG, "VibeNativeActivity ready, IME view attached; keyboard="
+            + getResources().getConfiguration().keyboard);
     }
 
     private PowerManager.WakeLock alarmWake;
@@ -257,17 +249,24 @@ public class VibeNativeActivity extends NativeActivity {
 
     /** Called from native via JNI on the main thread. */
     public void showSoftInput() {
+        showSoftInput("text");
+    }
+
+    /** Called from native via JNI on the main thread. */
+    public void showSoftInput(final String mode) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (imeView == null) return;
+                imeView.setInputMode(mode);
                 imeView.setFocusable(true);
                 imeView.setFocusableInTouchMode(true);
                 imeView.requestFocus();
                 InputMethodManager imm = (InputMethodManager)
                     getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) {
+                    imm.restartInput(imeView);
                     imm.showSoftInput(imeView, InputMethodManager.SHOW_IMPLICIT);
-                    Log.i(TAG, "showSoftInput");
+                    Log.i(TAG, "showSoftInput mode=" + imeView.getInputMode());
                 }
             }
         });
@@ -292,16 +291,30 @@ public class VibeNativeActivity extends NativeActivity {
 
     /** Invisible focusable view that owns the IME InputConnection. */
     private static class InputView extends View {
+        private String inputMode = "text";
+
         InputView(Context ctx) { super(ctx); }
+
+        void setInputMode(String mode) {
+            inputMode = (mode != null && mode.equals("number")) ? "number" : "text";
+        }
+
+        String getInputMode() { return inputMode; }
 
         @Override
         public boolean onCheckIsTextEditor() { return true; }
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            outAttrs.inputType = EditorInfo.TYPE_CLASS_TEXT
-                | EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | EditorInfo.TYPE_TEXT_FLAG_IME_MULTI_LINE;
+            if ("number".equals(inputMode)) {
+                outAttrs.inputType = InputType.TYPE_CLASS_NUMBER
+                    | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    | InputType.TYPE_NUMBER_FLAG_SIGNED;
+            } else {
+                outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
+            }
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_ACTION_DONE;
@@ -367,7 +380,12 @@ public class VibeNativeActivity extends NativeActivity {
                 if (kc == KeyEvent.KEYCODE_DEL) {
                     nativeOnImeBackspace(1);
                 } else {
-                    nativeOnImeKey(kc);
+                    int unicode = event.getUnicodeChar();
+                    if (unicode > 0 && !Character.isISOControl(unicode)) {
+                        nativeOnImeCommit(new String(Character.toChars(unicode)));
+                    } else {
+                        nativeOnImeKey(kc);
+                    }
                 }
             }
             return true;

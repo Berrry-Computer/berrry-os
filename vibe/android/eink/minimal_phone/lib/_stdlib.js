@@ -647,6 +647,109 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   return tapped(env, x, y, w, h);
 }
 
+function _fieldFilterValue(prev, raw, filter, opts) {
+  prev = String(prev == null ? '' : prev);
+  raw = String(raw == null ? '' : raw);
+  var next = prev;
+  for (var i = 0; i < raw.length; i++) {
+    var ch = raw[i];
+    var candidate = next + ch;
+    if (typeof filter === 'function') {
+      candidate = filter(candidate, next, ch, opts || {});
+      if (candidate != null) next = String(candidate);
+      continue;
+    }
+    if (filter === 'integer') {
+      if (ch >= '0' && ch <= '9') next += ch;
+      else if (ch === '-' && next.length === 0) next += ch;
+    } else if (filter === 'decimal' || filter === 'number') {
+      if (ch >= '0' && ch <= '9') next += ch;
+      else if (ch === '.' && next.indexOf('.') < 0) next += ch;
+      else if (ch === '-' && next.length === 0) next += ch;
+    } else if (filter === 'money') {
+      if (ch >= '0' && ch <= '9') {
+        var dot = next.indexOf('.');
+        if (dot < 0 || next.length - dot <= 2) next += ch;
+      } else if (ch === '.' && next.indexOf('.') < 0) {
+        next += ch;
+      }
+    } else if (filter === 'phone') {
+      if ((ch >= '0' && ch <= '9') || ch === '+' || ch === '-' || ch === ' ' || ch === '(' || ch === ')') next += ch;
+    } else {
+      next += ch;
+    }
+    if (opts && opts.maxLen && next.length > opts.maxLen) next = next.slice(0, opts.maxLen);
+  }
+  return next;
+}
+
+// Immediate-mode text input: handles focus, keyboard, typed text, backspace,
+// filtering, hit zone, and drawing. The app owns state[key]; this helper just
+// mutates it during the render frame that carries env.input.
+function inputField(ctx, env, state, key, opts) {
+  opts = opts || {};
+  var id = opts.id || key;
+  var focusKey = opts.focusKey || 'focus';
+  var x = opts.x, y = opts.y, w = opts.w, h = opts.h;
+  if (opts.rect) { x = opts.rect[0]; y = opts.rect[1]; w = opts.rect[2]; h = opts.rect[3]; }
+
+  if (state[key] == null) state[key] = '';
+  var before = String(state[key]);
+  var focused = state[focusKey] === id;
+  var submitted = false;
+
+  if (env.input.hit === id) {
+    state[focusKey] = id;
+    focused = true;
+    env.showKeyboard(opts.keyboard || opts.mode || 'text');
+  } else if (focused && env.input.hit) {
+    state[focusKey] = null;
+    focused = false;
+    env.hideKeyboard();
+  }
+
+  if (focused) {
+    var keyName = env.input.key;
+    if (keyName === 'Backspace') {
+      state[key] = before.slice(0, -1);
+    } else if (keyName === 'Enter') {
+      submitted = true;
+      if (opts.hideOnSubmit) {
+        state[focusKey] = null;
+        focused = false;
+        env.hideKeyboard();
+      }
+    } else if (keyName === 'Escape') {
+      state[focusKey] = null;
+      focused = false;
+      env.hideKeyboard();
+    } else {
+      var raw = env.input.text;
+      if (!raw && keyName && keyName.length === 1) raw = keyName;
+      if (raw) state[key] = _fieldFilterValue(before, raw, opts.filter || 'text', opts);
+    }
+  }
+
+  var value = String(state[key] == null ? '' : state[key]);
+  var display = value || opts.emptyDisplay || '';
+  var line = focused ? (opts.focusLineWidth || RULE) : (opts.lineWidth || 1);
+  ctx.setLineWidth(line);
+  drawTextField(ctx, env, display, x, y, w, h, id, {
+    focused: focused,
+    placeholder: opts.placeholder,
+    multiline: opts.multiline,
+    maxLines: opts.maxLines
+  });
+  ctx.setLineWidth(1);
+
+  return {
+    value: value,
+    focused: focused,
+    changed: value !== before,
+    submitted: submitted
+  };
+}
+
 function initState(env, defaults) {
   var s = env.state;
   var keys = Object.keys(defaults);

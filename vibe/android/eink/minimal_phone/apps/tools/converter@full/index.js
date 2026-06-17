@@ -49,7 +49,8 @@ module.exports = {
       catIdx: 0,
       fromIdx: 0,
       toIdx: 1,
-      input: ''
+      input: '',
+      focus: null
     });
   },
 
@@ -69,17 +70,6 @@ module.exports = {
     var chevronSize = uiIconSize(env, 44, { min: 44, max: 56 });
     var labelW = uiSize(112, env, { min: 104, max: 150 });
     var inputH = uiTouchSize(env, 64, { min: 64, max: 82 });
-
-    // Handle input before drawing so this frame reflects the current action.
-    var key = env.input.key;
-    var text = env.input.text;
-    if (key === 'Backspace') {
-      s.input = s.input.slice(0, -1);
-    } else if (text && (text >= '0' && text <= '9' || text === '.' || text === '-')) {
-      if (text === '.' && s.input.indexOf('.') >= 0) { /* skip duplicate dot */ }
-      else if (text === '-' && s.input.length > 0) { /* minus only at start */ }
-      else s.input = s.input + text;
-    }
 
     if (env.input.hit === 'cat_prev' || env.input.hit === 'cat_next') {
       var dir = env.input.hit === 'cat_prev' ? -1 : 1;
@@ -153,11 +143,17 @@ module.exports = {
     ctx.setFont(FONT.small);
     ly.text(ctx, 'Value:', { x: PAD, gap: GAP });
     var inputY = ly.reserve(inputH);
-    ctx.strokeRect(PAD, inputY, contentW, inputH);
     ctx.setFont(FONT.body);
-    var inputText = truncateText(ctx, s.input || '0', contentW - GAP * 2);
-    var inputM = ctx.measureText(inputText);
-    ctx.fillText(inputText, PAD + GAP, inputY + Math.floor((inputH - inputM.height) / 2));
+    inputField(ctx, env, s, 'input', {
+      id: 'value_input',
+      x: PAD,
+      y: inputY,
+      w: contentW,
+      h: inputH,
+      keyboard: 'number',
+      filter: 'decimal',
+      emptyDisplay: '0'
+    });
     ly.gap(GAP * 2);
 
     // --- From unit selector ---
@@ -187,6 +183,7 @@ module.exports = {
   },
 
   destroy(env) {
+    env.hideKeyboard();
     env.cancelTimers();
   }
 };

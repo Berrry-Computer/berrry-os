@@ -83,6 +83,11 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_4: return "4"; case AKEYCODE_5: return "5";
         case AKEYCODE_6: return "6"; case AKEYCODE_7: return "7";
         case AKEYCODE_8: return "8"; case AKEYCODE_9: return "9";
+        case AKEYCODE_NUMPAD_0: return "0"; case AKEYCODE_NUMPAD_1: return "1";
+        case AKEYCODE_NUMPAD_2: return "2"; case AKEYCODE_NUMPAD_3: return "3";
+        case AKEYCODE_NUMPAD_4: return "4"; case AKEYCODE_NUMPAD_5: return "5";
+        case AKEYCODE_NUMPAD_6: return "6"; case AKEYCODE_NUMPAD_7: return "7";
+        case AKEYCODE_NUMPAD_8: return "8"; case AKEYCODE_NUMPAD_9: return "9";
         case AKEYCODE_SPACE: return " ";
         case AKEYCODE_ENTER: return "Enter";
         case AKEYCODE_DEL: return "Backspace";
@@ -119,6 +124,10 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_FUNCTION: return "Fn";
         case AKEYCODE_FORWARD_DEL: return "Delete";
         case AKEYCODE_NUMPAD_MULTIPLY: return "*";
+        case AKEYCODE_NUMPAD_DOT: return ".";
+        case AKEYCODE_NUMPAD_SUBTRACT: return "-";
+        case AKEYCODE_NUMPAD_ADD: return "+";
+        case AKEYCODE_NUMPAD_ENTER: return "Enter";
         case 666: return "0";   /* EM key — Minimal Phone's dedicated 0 key */
         case 667: return ".";   /* MIC key — Minimal Phone's dedicated dot key */
         default: return NULL;

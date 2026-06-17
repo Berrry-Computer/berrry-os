@@ -2478,7 +2478,31 @@ static void call_activity_void(const char* method_name) {
     jni_bridge_release_env(attached);
 }
 
-void jni_bridge_show_keyboard(void) { call_activity_void("showSoftInput"); }
+static void call_activity_string(const char* method_name, const char* arg) {
+    if (!g_vm || !g_activity) return;
+    int attached = 0;
+    JNIEnv* env = jni_bridge_get_env(&attached);
+    if (!env) return;
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID m = (*env)->GetMethodID(env, cls, method_name, "(Ljava/lang/String;)V");
+    if (m) {
+        jstring jarg = (*env)->NewStringUTF(env, arg ? arg : "");
+        (*env)->CallVoidMethod(env, g_activity, m, jarg);
+        (*env)->DeleteLocalRef(env, jarg);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+    } else {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        LOGI("%s(String) not found on activity, falling back to no-arg", method_name);
+        call_activity_void(method_name);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    jni_bridge_release_env(attached);
+}
+
+void jni_bridge_show_keyboard(const char* mode) { call_activity_string("showSoftInput", mode ? mode : "text"); }
 void jni_bridge_hide_keyboard(void) { call_activity_void("hideSoftInput"); }
 
 void jni_bridge_init(struct android_app* app) {

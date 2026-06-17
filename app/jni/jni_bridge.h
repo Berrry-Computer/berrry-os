@@ -17,7 +17,7 @@ void jni_bridge_set_input(InputState* input, int* needs_render);
 
 /* Show/hide soft keyboard. Calls VibeNativeActivity.showSoftInput / hideSoftInput
  * on the UI thread. No-op if running under stock NativeActivity. */
-void jni_bridge_show_keyboard(void);
+void jni_bridge_show_keyboard(const char* mode);
 void jni_bridge_hide_keyboard(void);
 
 /* Dispatch completed async JNI results. Called from main loop. Returns count. */
