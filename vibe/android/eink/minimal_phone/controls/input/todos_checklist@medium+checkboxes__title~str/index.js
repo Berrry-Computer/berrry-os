@@ -61,6 +61,20 @@ module.exports = {
     var boxH = Math.max(48, inputM.height + PAD);
     var inputY = H - boxH;
 
+    var inputFieldResult = inputField(ctx, env, s, 'inputBuf', {
+      id: 'input_focus',
+      x: PAD,
+      y: inputY,
+      w: W - PAD * 2,
+      h: boxH,
+      focused: true
+    });
+    if (inputFieldResult.submitted && s.inputBuf.trim()) {
+      items.push({ text: s.inputBuf.trim(), done: false });
+      s.inputBuf = '';
+      s.scrollY = items.length;
+    }
+
     // Items area
     var startY = headerH + 1 + GAP;
     var listH = inputY - startY;
@@ -116,20 +130,6 @@ module.exports = {
     if (items.length === 0) {
       ctx.setFont(FONT.small);
       centerText(ctx, 'No tasks yet', startY + GAP * 2, W);
-    }
-
-    var inputFieldResult = inputField(ctx, env, s, 'inputBuf', {
-      id: 'input_focus',
-      x: PAD,
-      y: inputY,
-      w: W - PAD * 2,
-      h: boxH,
-      focused: true
-    });
-    if (inputFieldResult.submitted && s.inputBuf.trim()) {
-      items.push({ text: s.inputBuf.trim(), done: false });
-      s.inputBuf = '';
-      s.scrollY = items.length;
     }
   },
 
