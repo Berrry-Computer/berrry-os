@@ -7,9 +7,7 @@ module.exports = function(ctx, env) {
     var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
     var fold = Math.floor(pw * 0.28);
     // Page outline
-    for (var i = 0; i < t; i++) {
-        ctx.strokeRect(px + i, py + i, pw - i * 2, ph - i * 2);
-    }
+    ctx.strokeRect(px, py, pw, ph);
     // Fold: clear corner, draw fold lines
     ctx.setColor('#FFFFFF');
     ctx.fillRect(px + pw - fold, py, fold + 1, fold + 1);

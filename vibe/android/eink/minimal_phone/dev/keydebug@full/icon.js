@@ -8,7 +8,7 @@ module.exports = function(ctx, env) {
     // Keyboard outline
     var kw = Math.floor(s * 0.7), kh = Math.floor(s * 0.4);
     var kx = cx - Math.floor(kw / 2), ky = cy - Math.floor(kh / 2);
-    for (var i = 0; i < t; i++) ctx.strokeRect(kx + i, ky + i, kw - i * 2, kh - i * 2);
+    ctx.strokeRect(kx, ky, kw, kh);
     // Key rows
     var pad = Math.floor(kw * 0.08);
     var rowH = Math.floor((kh - pad * 2) / 3);

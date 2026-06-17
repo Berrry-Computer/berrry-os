@@ -9,8 +9,7 @@ module.exports = function(ctx, env) {
     var cw = gw / 3, ch = gh / 3;
     for (var r = 0; r < 3; r++)
         for (var c = 0; c < 3; c++)
-            for (var i = 0; i < t; i++)
-                ctx.strokeRect(gx + c * cw + i, gy + r * ch + i, cw - i * 2, ch - i * 2);
+            ctx.strokeRect(gx + c * cw, gy + r * ch, cw, ch);
     // Mine in center cell
     var mcx = gx + 1.5 * cw, mcy = gy + 1.5 * ch;
     ctx.fillCircle(mcx, mcy, Math.min(cw, ch) * 0.25);

@@ -7,7 +7,7 @@ module.exports = function(ctx, env) {
     // Book shape
     var bw = Math.floor(s * 0.55), bh = Math.floor(s * 0.7);
     var bx = cx - Math.floor(bw / 2), by = cy - Math.floor(bh / 2);
-    for (var i = 0; i < t; i++) ctx.strokeRect(bx + i, by + i, bw - i * 2, bh - i * 2);
+    ctx.strokeRect(bx, by, bw, bh);
     // Spine
     ctx.fillRect(bx, by, t + 1, bh);
     // Text lines

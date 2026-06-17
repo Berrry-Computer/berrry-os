@@ -11,7 +11,7 @@ module.exports = function(ctx, env) {
   // Map outline
   var mx = cx - s, my = cy - s * 0.8;
   var mw = s * 2, mh = s * 1.6;
-  for (var i = 0; i < t; i++) ctx.strokeRect(mx + i, my + i, mw - i * 2, mh - i * 2);
+  ctx.strokeRect(mx, my, mw, mh);
 
   // Fold lines
   var third = mw / 3;

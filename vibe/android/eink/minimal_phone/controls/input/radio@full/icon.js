@@ -8,19 +8,19 @@ module.exports = function(ctx, env) {
     // Radio body
     var rw = Math.floor(s * 0.64), rh = Math.floor(s * 0.4);
     var rx = cx - Math.floor(rw / 2), ry = cy - Math.floor(rh / 2) + Math.floor(s * 0.05);
-    for (var i = 0; i < t; i++) ctx.strokeRect(rx + i, ry + i, rw - i * 2, rh - i * 2);
+    ctx.strokeRect(rx, ry, rw, rh);
     // Speaker circle
     var sr = Math.floor(s * 0.1);
-    ctx.drawCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), sr);
+    for (var i = 0; i < t; i++) ctx.drawCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), sr - i);
     ctx.fillCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), Math.floor(sr * 0.4));
     // Dial lines
     var dlx = rx + Math.floor(rw * 0.1);
     var dlw = Math.floor(rw * 0.3);
     for (var i = 0; i < 3; i++) {
         var dly = ry + Math.floor(rh * 0.25) + i * Math.floor(rh * 0.2);
-        ctx.drawLine(dlx, dly, dlx + dlw, dly);
+        ctx.fillRect(dlx, dly, dlw, t);
     }
     // Antenna
-    ctx.drawLine(rx + Math.floor(rw * 0.2), ry - Math.floor(s * 0.18), rx + Math.floor(rw * 0.2), ry);
-    ctx.fillCircle(rx + Math.floor(rw * 0.2), ry - Math.floor(s * 0.18), Math.max(2, Math.floor(t / 2)));
+    ctx.fillRect(rx + Math.floor(rw * 0.2), ry - Math.floor(s * 0.18), t, Math.floor(s * 0.18));
+    ctx.fillCircle(rx + Math.floor(rw * 0.2) + Math.floor(t / 2), ry - Math.floor(s * 0.18), t);
 }

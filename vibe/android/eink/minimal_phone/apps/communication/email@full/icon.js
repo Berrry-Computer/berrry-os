@@ -14,7 +14,7 @@ module.exports = function(ctx, env) {
   ctx.setColor('#000000');
 
   // Envelope body
-  for (var i = 0; i < t; i++) ctx.strokeRect(ex + i, ey + i, ew - i * 2, eh - i * 2);
+  ctx.strokeRect(ex, ey, ew, eh);
 
   // Flap — V shape from top corners to center
   var midX = cx;
