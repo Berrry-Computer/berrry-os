@@ -8,7 +8,7 @@ var SPECS = [
   ['app.paperciv@full()', 'PaperCiv'],
   ['app.roguelike@full()', 'Rogue'],
   ['app.typingrpg@full()', 'TypeRPG'],
-  ['app.battleship@full()', 'Battle'],
+  ['app.battleship@full()', 'Sea Battle'],
   ['app.chess@full()', 'Chess'],
   ['app.solitaire@full()', 'Solitaire'],
   ['app.minesweeper@full()', 'Mines'],

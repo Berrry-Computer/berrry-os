@@ -1,19 +1,19 @@
 module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
-    var t = Math.max(2, Math.floor(s / 22)); // border thickness
+    var t = Math.max(2, Math.floor(s / 26)); // border thickness
 
     // Leave headroom above the page for the two binding rings.
-    var m = Math.floor(s * 0.09);
+    var m = Math.floor(s * 0.11);
     var ringH = Math.floor(s * 0.1);
     var bodyTop = m + ringH;
     var bodyL = m, bodyB = H - m;
     var bodyW = W - m * 2;
     var bodyH = bodyB - bodyTop;
-    var r = Math.floor(s * 0.07);
+    var r = Math.floor(s * 0.06);
 
     // Binding rings poking up above the calendar's top edge.
-    var ringW = Math.max(3, Math.floor(s * 0.055));
+    var ringW = Math.max(3, Math.floor(s * 0.05));
     var ringInset = Math.floor(bodyW * 0.27);
     ctx.setColor('#000000');
     ctx.fillRoundRect(bodyL + ringInset - ringW / 2, m, ringW, ringH + r, Math.floor(ringW / 2));
@@ -23,7 +23,7 @@ module.exports = function(ctx, env) {
     ctx.fillRoundRect(bodyL, bodyTop, bodyW, bodyH, r);
 
     // White page carved out below the filled header bar.
-    var headH = Math.floor(bodyH * 0.24);
+    var headH = Math.floor(bodyH * 0.22);
     var pageTop = bodyTop + headH;
     ctx.setColor('#ffffff');
     ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, bodyH - headH - t);
@@ -31,7 +31,7 @@ module.exports = function(ctx, env) {
     // Big bold day number, centered in the white page.
     ctx.setColor('#000000');
     var num = '31';
-    var fs = Math.floor(bodyH * 0.46);
+    var fs = Math.floor(bodyH * 0.42);
     ctx.setFont(fs);
     var tm = ctx.measureText(num);
     var pageH = bodyB - t - pageTop;

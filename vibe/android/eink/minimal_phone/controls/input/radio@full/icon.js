@@ -1,11 +1,11 @@
 module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 25));
+    var t = Math.max(2, Math.floor(s / 21));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
     // Radio body
-    var rw = Math.floor(s * 0.6), rh = Math.floor(s * 0.38);
+    var rw = Math.floor(s * 0.64), rh = Math.floor(s * 0.4);
     var rx = cx - Math.floor(rw / 2), ry = cy - Math.floor(rh / 2) + Math.floor(s * 0.05);
     for (var i = 0; i < t; i++) ctx.strokeRect(rx + i, ry + i, rw - i * 2, rh - i * 2);
     // Speaker circle

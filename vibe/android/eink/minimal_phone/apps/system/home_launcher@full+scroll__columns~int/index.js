@@ -78,7 +78,7 @@ module.exports = {
       { spec: 'app.wordchain@full()', label: 'Words' },
       { spec: 'app.chess@full()', label: 'Chess' },
       { spec: 'app.typingrpg@full()', label: 'TypeRPG' },
-      { spec: 'app.battleship@full()', label: 'Battle' },
+      { spec: 'app.battleship@full()', label: 'Sea Battle' },
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },

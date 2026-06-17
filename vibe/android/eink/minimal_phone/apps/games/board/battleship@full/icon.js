@@ -2,8 +2,8 @@ module.exports = function(ctx, env) {
     var W = env.w, H = env.h;
     var s = Math.min(W, H);
     var N = 4;                                  // 4x4 reads boldly even at 40px
-    var t = Math.max(2, Math.round(s / 24));    // grid line thickness
-    var gs = Math.floor((s * 0.84) / N);
+    var t = Math.max(2, Math.round(s / 30));    // grid line thickness
+    var gs = Math.floor((s * 0.80) / N);
     var span = N * gs;
     var ox = Math.floor((W - span) / 2);
     var oy = Math.floor((H - span) / 2);
@@ -17,7 +17,7 @@ module.exports = function(ctx, env) {
     for (var c = 0; c <= N; c++) ctx.fillRect(ox + c * gs, oy, t, span + t);
 
     // Ship silhouette: filled rounded bar spanning two cells
-    var pad = Math.max(2, Math.floor(gs * 0.22));
+    var pad = Math.max(2, Math.floor(gs * 0.28));
     var shx = cellX(1) + pad, shy = cellY(0) + pad;
     var shw = 2 * gs - 2 * pad, shh = gs - 2 * pad;
     if (ctx.fillRoundRect) ctx.fillRoundRect(shx, shy, shw, shh, Math.floor(shh / 2));
