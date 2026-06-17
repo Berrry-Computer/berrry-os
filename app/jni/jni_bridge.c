@@ -2448,7 +2448,8 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnHardwareKey",  "(IIII)V",               (void*)on_hardware_key  },
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
     };
-    if ((*env)->RegisterNatives(env, cls, methods, 5) < 0) {
+    if ((*env)->RegisterNatives(env, cls, methods,
+            sizeof(methods) / sizeof(methods[0])) < 0) {
         LOGE("RegisterNatives for VibeNativeActivity failed");
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     } else {
