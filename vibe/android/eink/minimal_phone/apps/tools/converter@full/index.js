@@ -56,53 +56,21 @@ module.exports = {
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Converter');
+    var ly = layoutY(drawHeader(ctx, env, 'Converter'));
     if (handleBack(env)) return;
 
     var W = env.w;
+    var contentW = W - PAD * 2;
     var s = env.state;
-    var cat = CATEGORIES[s.catIdx];
-    var units = UNITS[cat];
 
-    // Clamp unit indices
-    if (s.fromIdx >= units.length) s.fromIdx = 0;
-    if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
+    var rowH = uiTouchSize(env, 72, { min: 72, max: 96 });
+    var catBtnW = uiTouchSize(env, 72, { min: 72, max: 96 });
+    var unitBtnW = uiTouchSize(env, 72, { min: 72, max: 96 });
+    var chevronSize = uiIconSize(env, 44, { min: 44, max: 56 });
+    var labelW = uiSize(112, env, { min: 104, max: 150 });
+    var inputH = uiTouchSize(env, 64, { min: 64, max: 82 });
 
-    // --- Category selector ---
-    y += GAP;
-    var catBtnW = 50;
-    var catLabelW = W - 2 * PAD - 2 * (catBtnW + GAP);
-    var catH = 48;
-    drawIconButton(ctx, env, 'chevron_left', PAD, y, catBtnW, catH, 'cat_prev');
-    if (env.input.hit === 'cat_prev') {
-      s.catIdx = (s.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
-      s.fromIdx = 0;
-      s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
-      s.input = '';
-    }
-    ctx.setFont(FONT.section);
-    ctx.setColor('#000000');
-    centerText(ctx, cat, y + 12, W);
-    drawIconButton(ctx, env, 'chevron_right', W - PAD - catBtnW, y, catBtnW, catH, 'cat_next');
-    if (env.input.hit === 'cat_next') {
-      s.catIdx = (s.catIdx + 1) % CATEGORIES.length;
-      s.fromIdx = 0;
-      s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
-      s.input = '';
-    }
-    y += catH + GAP * 2;
-
-    // --- Input field ---
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    ctx.fillText('Value:', PAD, y);
-    y += 20;
-    var inputH = 44;
-    ctx.strokeRect(PAD, y, W - 2 * PAD, inputH);
-    ctx.setFont(FONT.body);
-    ctx.fillText(s.input || '0', PAD + 8, y + 14);
-
-    // Handle keyboard input
+    // Handle input before drawing so this frame reflects the current action.
     var key = env.input.key;
     var text = env.input.text;
     if (key === 'Backspace') {
@@ -112,69 +80,113 @@ module.exports = {
       else if (text === '-' && s.input.length > 0) { /* minus only at start */ }
       else s.input = s.input + text;
     }
-    y += inputH + GAP * 2;
 
-    // --- From unit selector ---
-    var unitBtnW = 48;
-    var unitLabelW = 80;
-    var rowH = 48;
+    if (env.input.hit === 'cat_prev' || env.input.hit === 'cat_next') {
+      var dir = env.input.hit === 'cat_prev' ? -1 : 1;
+      s.catIdx = (s.catIdx + dir + CATEGORIES.length) % CATEGORIES.length;
+      s.fromIdx = 0;
+      s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
+      s.input = '';
+    }
 
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    ctx.fillText('From:', PAD, y + 14);
+    var cat = CATEGORIES[s.catIdx];
+    var units = UNITS[cat];
 
-    var fromX = PAD + 60;
-    drawIconButton(ctx, env, 'chevron_left', fromX, y, unitBtnW, rowH, 'from_prev');
+    // Clamp unit indices for the current category.
+    if (s.fromIdx >= units.length) s.fromIdx = 0;
+    if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
+
     if (env.input.hit === 'from_prev') s.fromIdx = (s.fromIdx - 1 + units.length) % units.length;
-
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    var fromUnit = units[s.fromIdx];
-    var fromLabelX = fromX + unitBtnW + GAP;
-    var fm = ctx.measureText(fromUnit);
-    ctx.fillText(fromUnit, fromLabelX + (unitLabelW - fm.width) / 2, y + 14);
-
-    drawIconButton(ctx, env, 'chevron_right', fromLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'from_next');
     if (env.input.hit === 'from_next') s.fromIdx = (s.fromIdx + 1) % units.length;
-
-    y += rowH + GAP;
-
-    // --- To unit selector ---
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    ctx.fillText('To:', PAD, y + 14);
-
-    var toX = PAD + 60;
-    drawIconButton(ctx, env, 'chevron_left', toX, y, unitBtnW, rowH, 'to_prev');
     if (env.input.hit === 'to_prev') s.toIdx = (s.toIdx - 1 + units.length) % units.length;
-
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    var toUnit = units[s.toIdx];
-    var toLabelX = toX + unitBtnW + GAP;
-    var tm = ctx.measureText(toUnit);
-    ctx.fillText(toUnit, toLabelX + (unitLabelW - tm.width) / 2, y + 14);
-
-    drawIconButton(ctx, env, 'chevron_right', toLabelX + unitLabelW + GAP, y, unitBtnW, rowH, 'to_next');
     if (env.input.hit === 'to_next') s.toIdx = (s.toIdx + 1) % units.length;
 
-    y += rowH + GAP * 2;
+    function drawCenteredText(text, x, y, w, h, font) {
+      ctx.setFont(font);
+      ctx.setColor('#000000');
+      var fitted = truncateText(ctx, text, w);
+      var m = ctx.measureText(fitted);
+      ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+    }
+
+    function drawChevronButton(icon, x, y, w, h, id) {
+      var pressed = pressing(env, x, y, w, h);
+      if (pressed) {
+        ctx.fillRect(x, y, w, h);
+        ctx.setColor('#FFFFFF');
+      } else {
+        ctx.setColor('#000000');
+      }
+      var ix = x + Math.floor((w - chevronSize) / 2);
+      var iy = y + Math.floor((h - chevronSize) / 2);
+      drawIcon(ctx, icon, ix, iy, chevronSize, chevronSize);
+      if (pressed) ctx.setColor('#000000');
+      env.hitZone(x, y, w, h, id);
+    }
+
+    function drawUnitRow(label, unit, prevId, nextId) {
+      var ry = ly.reserve(rowH);
+      var cols = layoutX(PAD, contentW).split([labelW, unitBtnW, -1, unitBtnW], GAP);
+
+      ctx.setFont(FONT.body);
+      ctx.setColor('#000000');
+      var labelText = truncateText(ctx, label, cols[0].w);
+      var lm = ctx.measureText(labelText);
+      ctx.fillText(labelText, cols[0].x, ry + Math.floor((rowH - lm.height) / 2));
+
+      drawChevronButton('chevron_left', cols[1].x, ry, cols[1].w, rowH, prevId);
+      drawCenteredText(unit, cols[2].x, ry, cols[2].w, rowH, FONT.body);
+      drawChevronButton('chevron_right', cols[3].x, ry, cols[3].w, rowH, nextId);
+    }
+
+    // --- Category selector ---
+    ly.gap();
+    var catY = ly.reserve(rowH);
+    var catCols = layoutX(PAD, contentW).split([catBtnW, -1, catBtnW], GAP);
+    drawChevronButton('chevron_left', catCols[0].x, catY, catCols[0].w, rowH, 'cat_prev');
+    drawCenteredText(cat, catCols[1].x, catY, catCols[1].w, rowH, FONT.section);
+    drawChevronButton('chevron_right', catCols[2].x, catY, catCols[2].w, rowH, 'cat_next');
+    ly.gap(GAP * 2);
+
+    // --- Input field ---
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    ly.text(ctx, 'Value:', { x: PAD, gap: GAP });
+    var inputY = ly.reserve(inputH);
+    ctx.strokeRect(PAD, inputY, contentW, inputH);
+    ctx.setFont(FONT.body);
+    var inputText = truncateText(ctx, s.input || '0', contentW - GAP * 2);
+    var inputM = ctx.measureText(inputText);
+    ctx.fillText(inputText, PAD + GAP, inputY + Math.floor((inputH - inputM.height) / 2));
+    ly.gap(GAP * 2);
+
+    // --- From unit selector ---
+    var fromUnit = units[s.fromIdx];
+    drawUnitRow('From:', fromUnit, 'from_prev', 'from_next');
+
+    ly.gap();
+
+    // --- To unit selector ---
+    var toUnit = units[s.toIdx];
+    drawUnitRow('To:', toUnit, 'to_prev', 'to_next');
+
+    ly.gap(GAP * 2);
 
     // --- Result ---
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP * 2;
+    ly.rule(ctx, contentW, PAD);
+    ly.gap();
 
     var inputVal = parseFloat(s.input || '0');
     var result = convert(inputVal, units[s.fromIdx], units[s.toIdx]);
     var resultStr = formatResult(result);
 
     ctx.setFont(FONT.heading);
-    centerText(ctx, resultStr + ' ' + units[s.toIdx], y, W);
+    var resultText = truncateText(ctx, resultStr + ' ' + units[s.toIdx], contentW);
+    centerText(ctx, resultText, ly.y, W);
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
-
