@@ -814,18 +814,19 @@ module.exports = {
       return;
     }
 
-    var rowH = 32;
+    var rowH = 0;
     var availH = H - ly.y - PAD;
-    var maxRows = Math.max(1, Math.floor(availH / rowH));
-
+    ctx.setFont(FONT.small);
+    var dateH = ctx.measureText('Mg').height;
     ctx.setFont(FONT.body);
-    var tm = ctx.measureText('Mg');
-    var dateColW = 92;
+    var bodyH = ctx.measureText('Mg').height;
+    rowH = Math.max(dateH + bodyH + GAP + 8, 44);
+    var maxRows = Math.max(1, Math.floor(availH / rowH));
 
     for (var i = 0; i < upcoming.length && i < maxRows; i++) {
       var u = upcoming[i];
       var iy = ly.y + i * rowH;
-      var midY = iy + Math.floor((rowH - tm.height) / 2);
+      var row = layoutY(iy + 3);
 
       var parts = u.key.split('-');
       var dd = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
@@ -839,10 +840,11 @@ module.exports = {
       var text = (tl ? tl + ' ' : '') + u.ev.title;
 
       ctx.setFont(FONT.small);
-      ctx.fillText(label, PAD, midY + 2);
+      row.text(ctx, label, { x: PAD });
+      row.gap(2);
       ctx.setFont(FONT.body);
-      var trunc = truncateText(ctx, text, W - PAD - dateColW - PAD);
-      ctx.fillText(trunc, PAD + dateColW, midY);
+      var trunc = truncateText(ctx, text, W - PAD * 2);
+      row.text(ctx, trunc, { x: PAD });
     }
 
     if (upcoming.length > maxRows) {

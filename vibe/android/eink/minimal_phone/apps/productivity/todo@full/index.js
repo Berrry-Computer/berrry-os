@@ -84,7 +84,7 @@ module.exports = {
       return;
     }
 
-    var rowH = compact ? 36 : 48;
+    var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 }) : 48;
     var availH = H - ly.y - (compact ? PAD : PAD * 2);
     var maxRows = Math.max(1, Math.floor(availH / rowH));
     var listCount = Math.min(items.length, maxRows);
@@ -103,7 +103,10 @@ module.exports = {
       scroll = s.scroll;
     }
 
-    var checkSize = compact ? 18 : 22;
+    var checkSize = uiTouchSize(env, compact ? 44 : 38, {
+      min: compact ? 40 : 36,
+      max: compact ? 56 : 46
+    });
     var delSize = 40;
 
     ctx.clip(0, ly.y, W, availH);
@@ -116,13 +119,15 @@ module.exports = {
       var checkX = PAD;
       var checkY = midY - Math.floor(checkSize / 2);
       ctx.setColor('#000000');
-      ctx.setLineWidth(2);
+      ctx.setLineWidth(Math.max(2, Math.round(checkSize / 8)));
       ctx.strokeRect(checkX, checkY, checkSize, checkSize);
       if (it.done) {
-        ctx.drawLine(checkX + 3, midY, checkX + Math.floor(checkSize * 0.4), checkY + checkSize - 4);
-        ctx.drawLine(checkX + Math.floor(checkSize * 0.4), checkY + checkSize - 4, checkX + checkSize - 2, checkY + 2);
+        var inset = Math.max(3, Math.round(checkSize * 0.18));
+        var kink = Math.floor(checkSize * 0.42);
+        ctx.drawLine(checkX + inset, midY, checkX + kink, checkY + checkSize - inset);
+        ctx.drawLine(checkX + kink, checkY + checkSize - inset, checkX + checkSize - inset, checkY + inset);
       }
-      env.hitZone(0, iy, 60, rowH, 'toggle:' + it.id);
+      env.hitZone(0, iy, W, rowH, 'toggle:' + it.id);
       if (env.input.hit === 'toggle:' + it.id) {
         for (var k = 0; k < s.items.length; k++) {
           if (s.items[k].id === it.id) { s.items[k].done = !s.items[k].done; break; }

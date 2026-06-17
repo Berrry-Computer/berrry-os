@@ -54,6 +54,10 @@ function clamp(v, lo, hi) {
   return v;
 }
 
+function uiScale(env) {
+  return env && env.scale != null ? env.scale : 1;
+}
+
 function uiRoomScale(env) {
   var w = env && env.w ? env.w : UI_REF_W;
   return clamp(w / UI_REF_W, 0.9, 1.2);
@@ -68,7 +72,7 @@ function uiSize(base, env, opts) {
   opts = opts || {};
   var room = uiRoomScale(env);
   var gain = opts.gain != null ? opts.gain : 0.75;
-  var scale = 1 + (room - 1) * gain;
+  var scale = uiScale(env) * (1 + (room - 1) * gain);
   var min = opts.min != null ? opts.min : 0;
   var max = opts.max != null ? opts.max : 1000000;
   return clamp(Math.round(base * scale), min, max);
@@ -99,7 +103,7 @@ function uiPagerHeight(env, opts) {
   var gain = opts.gain != null ? opts.gain : 1.0;
   var min = opts.min != null ? opts.min : 96;
   var max = opts.max != null ? opts.max : 136;
-  var scale = 1 + (tall - 1) * gain;
+  var scale = uiScale(env) * (1 + (tall - 1) * gain);
   return clamp(Math.round(base * scale), min, max);
 }
 
