@@ -298,7 +298,7 @@ module.exports = {
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
     // Field flexes; new sessions currently default to Codex.
-    var newLabel = 'Codex';
+    var newLabel = 'New';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
@@ -307,7 +307,7 @@ module.exports = {
 
     var ry = ly.reserve(rowH);
     drawTextField(ctx, env, s.query, fieldX, ry, fieldW, rowH, 'search', fieldOpts);
-    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_codex', { filled: true })) {
+    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;

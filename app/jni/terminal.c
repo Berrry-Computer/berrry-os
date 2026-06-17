@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <time.h>
 #include <pty.h>
 #include <android/log.h>
@@ -138,6 +139,46 @@ static int clamp_int(int value, int min_value, int max_value) {
     if (value < min_value) return min_value;
     if (value > max_value) return max_value;
     return value;
+}
+
+static void init_sane_termios(struct termios* tio) {
+    memset(tio, 0, sizeof(*tio));
+    tio->c_iflag = BRKINT | ICRNL | IXON;
+    tio->c_oflag = OPOST | ONLCR;
+    tio->c_cflag = CS8 | CREAD;
+    tio->c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN;
+#ifdef ECHOCTL
+    tio->c_lflag |= ECHOCTL;
+#endif
+#ifdef ECHOKE
+    tio->c_lflag |= ECHOKE;
+#endif
+
+    for (int i = 0; i < NCCS; i++) tio->c_cc[i] = _POSIX_VDISABLE;
+    tio->c_cc[VINTR] = 3;     /* ^C */
+    tio->c_cc[VQUIT] = 28;    /* ^\ */
+    tio->c_cc[VERASE] = 127;  /* DEL */
+    tio->c_cc[VKILL] = 21;    /* ^U */
+    tio->c_cc[VEOF] = 4;      /* ^D */
+    tio->c_cc[VMIN] = 1;
+    tio->c_cc[VTIME] = 0;
+#ifdef VSUSP
+    tio->c_cc[VSUSP] = 26;    /* ^Z */
+#endif
+#ifdef VSTART
+    tio->c_cc[VSTART] = 17;   /* ^Q */
+#endif
+#ifdef VSTOP
+    tio->c_cc[VSTOP] = 19;    /* ^S */
+#endif
+#ifdef VREPRINT
+    tio->c_cc[VREPRINT] = 18; /* ^R */
+#endif
+#ifdef VWERASE
+    tio->c_cc[VWERASE] = 23;  /* ^W */
+#endif
+    cfsetispeed(tio, B38400);
+    cfsetospeed(tio, B38400);
 }
 
 static int cursor_row_min(const Terminal* term) {
@@ -1016,7 +1057,9 @@ int terminal_start(Terminal* term, const char* shell) {
     };
 
     int master;
-    pid_t pid = forkpty(&master, NULL, NULL, &ws);
+    struct termios tio;
+    init_sane_termios(&tio);
+    pid_t pid = forkpty(&master, NULL, &tio, &ws);
 
     if (pid < 0) {
         LOGE("forkpty failed: %s", strerror(errno));

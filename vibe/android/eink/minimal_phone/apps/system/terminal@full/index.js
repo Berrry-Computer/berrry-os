@@ -161,6 +161,7 @@ var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
+var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 
 // Glyphs Claude Code's TUI uses that are absent from the C font fallback chain
 // (NotoSansSymbols subsets) and render as .notdef boxes. Map each to a visually
@@ -175,6 +176,7 @@ var GLYPH_SUB = {
 // Agent hand-off: app.claude writes JSON to .agent-handoff.json.
 var AGENT_HANDOFF = '.agent-handoff.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
+var AGENT_DETECT_MS = 60000;
 
 function shellQuote(s) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -194,16 +196,7 @@ function buildAgentCommand(h) {
             return 'codex resume' + cdArg + ' ' + id + promptArg;
         }
         if (action === 'new') {
-            var initPrompt = prompt || 'Initialize this session for later interactive resume. Do not modify files. Reply only: ready.';
-            var awk = "awk '/\\\"type\\\":\\\"thread.started\\\"/ { if (match($0, /\\\"thread_id\\\":\\\"[^\\\"]+\\\"/)) { s=substr($0,RSTART,RLENGTH); sub(/^\\\"thread_id\\\":\\\"/,\\\"\\\",s); sub(/\\\"$/,\\\"\\\",s); print s; exit } } }'";
-            var cmd = 'OUT="${TMPDIR:-/data/data/com.vibe.os/files/usr/tmp}/codex-agent-new.jsonl"'
-                + '; mkdir -p "$(dirname "$OUT")"'
-                + '; echo "Starting Codex session..."'
-                + '; codex exec --json' + cdArg + ' ' + shellQuote(initPrompt)
-                + ' > "$OUT" </dev/null'
-                + '; ID=$(' + awk + ' "$OUT")'
-                + '; if [ -n "$ID" ]; then exec codex resume' + cdArg + ' "$ID"; else echo "Codex did not emit thread_id"; cat "$OUT"; fi';
-            return 'sh -lc ' + shellQuote(cmd);
+            return 'codex' + cdArg + promptArg;
         }
         return 'codex' + cdArg + promptArg;
     }
@@ -212,6 +205,69 @@ function buildAgentCommand(h) {
         return 'claude --session-id ' + id + promptArg;
     }
     return 'claude --resume ' + id + promptArg;
+}
+
+function parseCodexRolloutName(fn) {
+    var m = /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
+    if (!m) return null;
+    var iso = m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z';
+    var ts = Date.parse(iso);
+    if (!ts) return null;
+    return { id: m[7], ts: ts };
+}
+
+function findNewCodexSession(env, sinceMs) {
+    var best = null;
+    var minTs = (sinceMs || 0) - 60000;
+    var years = env.fs.readDirStat(CODEX_SESSIONS_DIR) || [];
+    for (var yi = 0; yi < years.length; yi++) {
+        if (!years[yi].isDir) continue;
+        var ydir = CODEX_SESSIONS_DIR + '/' + years[yi].name;
+        var months = env.fs.readDirStat(ydir) || [];
+        for (var mi = 0; mi < months.length; mi++) {
+            if (!months[mi].isDir) continue;
+            var mdir = ydir + '/' + months[mi].name;
+            var days = env.fs.readDirStat(mdir) || [];
+            for (var di = 0; di < days.length; di++) {
+                if (!days[di].isDir) continue;
+                var ddir = mdir + '/' + days[di].name;
+                var files = env.fs.readDirStat(ddir) || [];
+                for (var fi = 0; fi < files.length; fi++) {
+                    if (files[fi].isDir) continue;
+                    var parsed = parseCodexRolloutName(files[fi].name);
+                    if (!parsed || parsed.ts < minTs) continue;
+                    if (!best || parsed.ts > best.ts) {
+                        best = { id: parsed.id, ts: parsed.ts, path: ddir + '/' + files[fi].name };
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+
+function resolvePendingAgentSession(env, s) {
+    var p = s.pendingAgentDetect;
+    if (!p || p.provider !== 'codex') return;
+    var now = Date.now();
+    if (p.tab == null || !env.termAlive(p.tab)) {
+        s.pendingAgentDetect = null;
+        return;
+    }
+
+    var found = findNewCodexSession(env, p.since || now);
+    if (found) {
+        var sessionTabs = env.cacheShared('sessionTabs') || {};
+        if (p.tempKey) delete sessionTabs[p.tempKey];
+        sessionTabs['codex:' + found.id] = p.tab;
+        env.cacheShared('sessionTabs', sessionTabs);
+        s.pendingAgentDetect = null;
+        env.log('codex session detected id=' + found.id + ' tab=' + p.tab);
+        return;
+    }
+
+    if (now < (p.until || 0)) env.timer(1000);
+    else s.pendingAgentDetect = null;
 }
 
 function readAgentHandoff(env) {
@@ -604,7 +660,7 @@ module.exports = {
             menuOpen: false,
             infoPage: 0,
         });
-        // sessionTabs (claude sessionId -> tabIdx) lives in env.cacheShared
+        // sessionTabs (provider:sessionId -> tabIdx) lives in env.cacheShared
         // so it dies with the process — exactly when its underlying PTYs do.
         // Old persisted copy (from before env.cache existed) is purged here.
         if (env.state.sessionTabs) delete env.state.sessionTabs;
@@ -755,6 +811,16 @@ module.exports = {
                 s.activeTab = slot;
                 tab = slot;
                 sessionTabs[tabKey] = slot;  // record now so re-taps teleport
+                if ((agentHandoff.provider || 'claude') === 'codex' && agentHandoff.action === 'new') {
+                    var detectSince = agentHandoff.ts || Date.now();
+                    s.pendingAgentDetect = {
+                        provider: 'codex',
+                        tab: slot,
+                        tempKey: tabKey,
+                        since: detectSince,
+                        until: detectSince + AGENT_DETECT_MS
+                    };
+                }
                 s.pendingResumeCmd = agentCmd;
                 s.pendingResumeTab = slot;
                 s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
@@ -768,6 +834,7 @@ module.exports = {
             s.pendingResumeTab = null;
             s.pendingResumeAt = null;
         }
+        resolvePendingAgentSession(env, s);
 
         // --- Inline-widget keyboard focus ---
         // Inline widgets (e.g. app.ask) can carry a text field. By default the
