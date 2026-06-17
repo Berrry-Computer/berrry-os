@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var cx = w / 2;
   var S = Math.min(w, h);
-  var t = Math.max(2, Math.floor(S / 18)); // bold
+  var t = Math.max(2, Math.floor(S / 25));
   var by = h / 2 + S * 0.22; // base point of the fan
   ctx.setColor('#000000');
   // Concentric arcs (top halves only) — the classic wifi fan, drawn thick

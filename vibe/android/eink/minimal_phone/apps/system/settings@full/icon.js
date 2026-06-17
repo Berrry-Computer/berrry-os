@@ -41,7 +41,11 @@ module.exports = function(ctx, env) {
     poly.push(cy + Math.sin(a) * r);
   }
   ctx.setColor('#000000');
-  ctx.fillPolygon(poly);
+  ctx.setLineWidth(t);
+  for (var i = 0; i < poly.length; i += 2) {
+    var j = (i + 2) % poly.length;
+    ctx.drawLine(poly[i], poly[i + 1], poly[j], poly[j + 1]);
+  }
 
   // Center hole (white)
   ctx.setColor('#FFFFFF');
