@@ -497,7 +497,6 @@ module.exports = {
       var cell = gridCols[col];
       var cx = cell.x + cell.w / 2;
       var cy = gridStartY + row * cellH + cellH / 2;
-      var r = Math.min(uiSize(20, env, { min: 20, max: 34 }), Math.floor(cellH / 2) - 4, Math.floor(cell.w / 2) - 4);
 
       var isToday = isCurrentMonth && d === todayD;
       var isSelected = d === st.selectedDay;
@@ -511,6 +510,16 @@ module.exports = {
         else st.selectedDay = d;
       }
 
+      ctx.setFont(FONT.body);
+      var txt = '' + d;
+      var tm = ctx.measureText(txt);
+      var markerPad = uiSize(7, env, { min: 7, max: 11 });
+      var r = Math.min(
+        Math.max(Math.ceil(tm.width / 2), Math.ceil(tm.height / 2)) + markerPad,
+        Math.floor(cellH / 2) - uiSize(8, env, { min: 8, max: 14 }),
+        Math.floor(cell.w / 2) - uiSize(6, env, { min: 6, max: 10 })
+      );
+
       // Today = solid black disc (white number); selection = soft gray disc.
       if (isToday) {
         ctx.setColor('#000000'); ctx.fillCircle(cx, cy, r); ctx.setColor('#FFFFFF');
@@ -520,17 +529,17 @@ module.exports = {
         ctx.setColor('#000000');
       }
 
-      ctx.setFont(FONT.body);
-      var txt = '' + d;
-      var tm = ctx.measureText(txt);
       ctx.fillText(txt, cx - tm.width / 2, cy - tm.height / 2);
 
       if (hasEvents) {
-        ctx.setColor(isToday ? '#FFFFFF' : '#000000');
+        ctx.setColor('#000000');
         var nd = Math.min(_events[dateKey].length, 3);
         var dgap = uiSize(7, env, { min: 7, max: 12 });
         var dx0 = cx - ((nd - 1) * dgap) / 2;
-        var dotY = Math.min(cy + uiSize(15, env, { min: 15, max: 24 }), gridStartY + row * cellH + cellH - uiSize(5, env, { min: 5, max: 8 }));
+        var dotY = Math.min(
+          cy + r + uiSize(8, env, { min: 8, max: 12 }),
+          gridStartY + row * cellH + cellH - uiSize(5, env, { min: 5, max: 8 })
+        );
         for (var di = 0; di < nd; di++) ctx.fillCircle(dx0 + di * dgap, dotY, 2);
       }
     }
@@ -653,7 +662,8 @@ module.exports = {
 
     var addH = uiTouchSize(env, 56, { min: 56, max: 82 });
     var areaTop = top, areaBottom = H - addH - GAP, viewH = areaBottom - areaTop;
-    var gutter = uiSize(50, env, { min: 50, max: 80 });
+    ctx.setFont(FONT.small);
+    var gutter = PAD + ctx.measureText('23:00').width + uiSize(18, env, { min: 18, max: 30 });
     var hourH = uiSize(56, env, { min: 56, max: 88 });
     var fullH = 24 * hourH;
     var maxScroll = Math.max(0, fullH - viewH);
@@ -719,14 +729,25 @@ module.exports = {
       ctx.setColor('#000000'); ctx.fillRoundRect(bx, ey, bw, eh, uiSize(6, env, { min: 6, max: 10 }));
       ctx.clip(bx, ey, bw, eh);
       ctx.setColor('#FFFFFF'); ctx.setFont(FONT.body);
+      var bodyM = ctx.measureText('Mg');
+      ctx.setFont(FONT.small);
+      var smallM = ctx.measureText('Mg');
+      var textGap = Math.floor(GAP / 2);
+      var twoLineH = bodyM.height + smallM.height + textGap;
+      var canShowTime = eh >= twoLineH + eventPad;
+      ctx.setFont(canShowTime ? FONT.body : FONT.small);
+      var titleM = ctx.measureText('Mg');
       var et = truncateText(ctx, ev.title, bw - eventPad * 2);
-      ctx.fillText(et, bx + eventPad, ey + Math.floor(eventPad * 0.6));
-      if (eh >= uiSize(46, env, { min: 46, max: 66 })) {
+      var titleY = canShowTime
+        ? ey + Math.max(2, Math.floor(eventPad * 0.45))
+        : ey + Math.floor((eh - titleM.height) / 2);
+      ctx.fillText(et, bx + eventPad, titleY);
+      if (canShowTime) {
         ctx.setFont(FONT.small);
         var ed = new Date(ev.end || ev.start);
         var rng = pad2(sd.getHours()) + ':' + pad2(sd.getMinutes()) + '-' +
                   pad2(ed.getHours()) + ':' + pad2(ed.getMinutes());
-        ctx.fillText(rng, bx + eventPad, ey + Math.floor(eventPad * 0.6) + FONT.body + Math.floor(GAP / 2));
+        ctx.fillText(rng, bx + eventPad, titleY + bodyM.height + textGap);
       }
       ctx.clip(0, areaTop, W, viewH);
       env.hitZone(bx, Math.max(areaTop, ey), bw, Math.min(eh, areaBottom - ey), 'edit_' + ev.id);
@@ -748,31 +769,56 @@ module.exports = {
     var sel = new Date(st.viewYear, st.viewMonth, st.selectedDay);
     var ws = new Date(st.viewYear, st.viewMonth, st.selectedDay - sel.getDay());
     var todayKey = localKey(now.getFullYear(), now.getMonth(), now.getDate());
-    var DOW1 = ['S','M','T','W','T','F','S'];
 
-    // Week strip: 7 columns (letter / date / event-dot). Tap a day to drill
-    // into its Day view. Today = filled disc; selected = soft ring.
-    var stripH = uiSize(64, env, { min: 64, max: 104 });
+    // Week strip: 7 columns with metric-based vertical spacing. Keep the
+    // tappable columns tall, but keep date markers compact so adjacent days do
+    // not visually crowd each other on the narrow phone screen.
     var weekCols = layoutX(PAD, W - PAD * 2).cols(7);
+    ctx.setFont(FONT.small);
+    var dowM = ctx.measureText('Wed');
+    ctx.setFont(FONT.body);
+    var maxDateW = 0, maxDateH = 0;
+    for (var wc = 0; wc < 7; wc++) {
+      var wd = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + wc);
+      var wdm = ctx.measureText('' + wd.getDate());
+      if (wdm.width > maxDateW) maxDateW = wdm.width;
+      if (wdm.height > maxDateH) maxDateH = wdm.height;
+    }
+    var markerPad = uiSize(5, env, { min: 5, max: 8 });
+    var maxMarkerR = Math.max(8, Math.floor(weekCols[0].w / 2) - uiSize(8, env, { min: 8, max: 12 }));
+    var markerR = Math.min(maxMarkerR, Math.max(
+      Math.ceil(maxDateW / 2) + markerPad,
+      Math.ceil(maxDateH / 2) + markerPad
+    ));
+    var dotR = uiSize(3, env, { min: 3, max: 5 });
+    var rowGap = uiSize(9, env, { min: 9, max: 14 });
+    var dotGap = uiSize(8, env, { min: 8, max: 12 });
+    var bottomPad = uiSize(12, env, { min: 12, max: 18 });
+    var labelY = y;
+    var markerCy = labelY + dowM.height + rowGap + markerR;
+    var dotY = markerCy + markerR + dotGap;
+    var stripH = Math.max(
+      uiTouchSize(env, 82, { min: 82, max: 118 }),
+      dotY - y + dotR + bottomPad
+    );
     for (var c = 0; c < 7; c++) {
       var dd = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + c);
       var cx = weekCols[c].x, colW = weekCols[c].w, mid = cx + colW / 2;
       var dk = localKey(dd.getFullYear(), dd.getMonth(), dd.getDate());
       var isTod = dk === todayKey;
-      var isSel = dd.getDate() === st.selectedDay && dd.getMonth() === st.viewMonth;
+      var isSel = dd.getFullYear() === st.viewYear && dd.getMonth() === st.viewMonth && dd.getDate() === st.selectedDay;
       ctx.setColor('#000000'); ctx.setFont(FONT.small);
-      var lm = ctx.measureText(DOW1[c]);
-      ctx.fillText(DOW1[c], mid - lm.width / 2, y);
-      var r = uiSize(15, env, { min: 15, max: 24 });
-      var numY = y + FONT.small + uiSize(6, env, { min: 6, max: 10 });
-      if (isTod) { ctx.setColor('#000000'); ctx.fillCircle(mid, numY + r - 2, r); }
-      else if (isSel) { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(mid, numY + r - 2, r); }
+      var dayLabel = DOW3[c];
+      var lm = ctx.measureText(dayLabel);
+      ctx.fillText(dayLabel, mid - lm.width / 2, labelY);
+      if (isTod) { ctx.setColor('#000000'); ctx.fillCircle(mid, markerCy, markerR); }
+      else if (isSel) { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(mid, markerCy, markerR); }
       ctx.setColor(isTod ? '#FFFFFF' : '#000000'); ctx.setFont(FONT.body);
       var nm = ctx.measureText('' + dd.getDate());
-      ctx.fillText('' + dd.getDate(), mid - nm.width / 2, numY + r - 2 - FONT.body / 2);
+      ctx.fillText('' + dd.getDate(), mid - nm.width / 2, markerCy - Math.floor(nm.height / 2));
       if ((_events[dk] || []).length) {
-        ctx.setColor(isTod ? '#FFFFFF' : '#000000');
-        ctx.fillCircle(mid, numY + 2 * r + uiSize(4, env, { min: 4, max: 8 }), uiSize(3, env, { min: 3, max: 5 }));
+        ctx.setColor('#000000');
+        ctx.fillCircle(mid, dotY, dotR);
       }
       // Tap a strip day to select it; the agenda below follows. (Tap the same
       // day in Month, or use the Day tab, to open the full hourly timeline.)
