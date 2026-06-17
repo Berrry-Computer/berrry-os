@@ -7,10 +7,8 @@ module.exports = function(ctx, env) {
     var bw = Math.floor(w * 0.3);
     var bh = Math.floor(h * 0.4);
     var spine = 2;
-    for (var i = 0; i < t; i++) {
-      ctx.strokeRect(cx - bw - spine + i, cy - bh + i, bw - i * 2, bh * 2 - i * 2);
-      ctx.strokeRect(cx + spine + i, cy - bh + i, bw - i * 2, bh * 2 - i * 2);
-    }
+    ctx.strokeRect(cx - bw - spine, cy - bh, bw, bh * 2);
+    ctx.strokeRect(cx + spine, cy - bh, bw, bh * 2);
     ctx.fillRect(cx - spine, cy - bh, spine * 2, bh * 2);
     var lx = cx - bw - spine + 4;
     var ly = cy - bh + 6;
