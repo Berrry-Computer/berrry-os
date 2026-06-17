@@ -8,10 +8,11 @@ var MAX_RECONNECT = 6;
 
 // ── 80s receiver faceplate helpers ──
 
-function drawScrew(ctx, cx, cy) {
+function drawScrew(ctx, env, cx, cy) {
+  var r = uiSize(6, env, { min: 6, max: 9 });
   ctx.setLineWidth(2);
-  ctx.drawCircle(cx, cy, 6);
-  ctx.drawLine(cx - 3, cy + 3, cx + 3, cy - 3);
+  ctx.drawCircle(cx, cy, r);
+  ctx.drawLine(cx - Math.floor(r / 2), cy + Math.floor(r / 2), cx + Math.floor(r / 2), cy - Math.floor(r / 2));
   ctx.setLineWidth(1);
 }
 
@@ -20,6 +21,7 @@ function drawScrew(ctx, cx, cy) {
 // opts.label draws mono text instead of an icon (e.g. TUNE IN).
 // opts.capH extends the tap target below the key, over the silkscreen caption.
 function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
+  var bevel = uiSize(5, env, { min: 5, max: 8 });
   var isPressed = pressing(env, x, y, w, h + ((opts && opts.capH) || 0));
   var latched = opts && opts.latched;
   var show = latched ? !isPressed : isPressed;
@@ -31,9 +33,9 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
     ctx.strokeRect(x, y, w, h);
   }
   ctx.setLineWidth(1);
-  ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
+  ctx.strokeRect(x + bevel, y + bevel, w - bevel * 2, h - bevel * 2);
   if (opts && opts.label) {
-    ctx.setFont(16, 'mono');
+    ctx.setFont(FONT.label, 'mono');
     var m = ctx.measureText(opts.label);
     ctx.fillText(opts.label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   } else {
@@ -45,7 +47,7 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
 
 // Silkscreen caption centered under a key
 function keyCaption(ctx, label, x, y, w) {
-  ctx.setFont(14, 'mono');
+  ctx.setFont(FONT.label, 'mono');
   var m = ctx.measureText(label);
   ctx.fillText(label, x + Math.floor((w - m.width) / 2), y);
 }
@@ -61,6 +63,7 @@ module.exports = {
       current: null,
       scrollY: 0,
       query: '',
+      focus: null,
       editing: false,
       error: null,
       volume: 80,
@@ -93,33 +96,24 @@ module.exports = {
     if (handleBack(env)) return;
 
     // --- Input handling ---
-    if (!s.editing) {
+    if (s.focus !== 'search_field') {
       var k = env.input.key;
-      if (k === 's') { s.editing = true; }
-      else if (k === 'p') { togglePlay(env, s); }
+      if (k === 'p') { togglePlay(env, s); }
       else if (k === 'n') { skipStation(env, s, 1); }
       else if (k === 'b') { skipStation(env, s, -1); }
       // Arrows are reserved for list scrolling (scrollList wires them up)
       else if (k === '-') { adjustVolume(env, s, -10); }
       else if (k === '=' || k === '+') { adjustVolume(env, s, 10); }
-    } else {
-      var k = env.input.key;
-      var t = env.input.text;
-      if (k === 'Backspace') { s.query = s.query.slice(0, -1); }
-      else if (k === 'Enter') { s.editing = false; s.scrollY = 0; fetchStations(env, s.query); }
-      else if (k === 'Escape') { s.editing = false; }
-      else if (t && t.length === 1) { s.query += t; }
     }
 
     // --- Hit zone actions ---
-    if (env.input.hit === 'search_field') { s.editing = true; env.timer(500); }
-    if (env.input.hit === 'search_btn') { s.editing = false; s.scrollY = 0; fetchStations(env, s.query); }
+    if (env.input.hit === 'search_btn') { s.focus = null; s.editing = false; env.hideKeyboard(); s.scrollY = 0; fetchStations(env, s.query); }
     if (env.input.hit === 'btn_play') { togglePlay(env, s); }
     if (env.input.hit === 'btn_prev') { skipStation(env, s, -1); }
     if (env.input.hit === 'btn_next') { skipStation(env, s, 1); }
     if (env.input.hit === 'btn_vol_down') { adjustVolume(env, s, -10); }
     if (env.input.hit === 'btn_vol_up') { adjustVolume(env, s, 10); }
-    if (env.input.hit === 'clear_search') { s.query = ''; }
+    if (env.input.hit === 'clear_search') { s.query = ''; s.focus = null; s.editing = false; env.hideKeyboard(); }
 
     // --- Heartbeat: detect silent drops and auto-reconnect ---
     // MediaPlayer never tells us when a network stream dies (the common
@@ -146,87 +140,106 @@ module.exports = {
           reconnect(env, s);
         });
       }
-    } else if (!s.editing && !s.buffering) {
+    } else if (s.focus !== 'search_field' && !s.buffering) {
       // Idle: stop the recurring timer so e-ink isn't refreshed for nothing.
       env.cancelTimers();
     }
 
     // ══ Faceplate chrome ══
+    var frameInset = uiSize(8, env, { min: 8, max: 16 });
+    var screwInset = uiSize(22, env, { min: 22, max: 34 });
+    var smallGap = uiSize(6, env, { min: 6, max: 10 });
+    var chromeGap = uiSize(10, env, { min: 10, max: 18 });
     ctx.setLineWidth(RULE);
-    ctx.strokeRect(8, 8, W - 16, H - 16);
+    ctx.strokeRect(frameInset, frameInset, W - frameInset * 2, H - frameInset * 2);
     ctx.setLineWidth(1);
-    drawScrew(ctx, 22, 22);
-    drawScrew(ctx, W - 22, 22);
-    drawScrew(ctx, 22, H - 22);
-    drawScrew(ctx, W - 22, H - 22);
+    drawScrew(ctx, env, screwInset, screwInset);
+    drawScrew(ctx, env, W - screwInset, screwInset);
+    drawScrew(ctx, env, screwInset, H - screwInset);
+    drawScrew(ctx, env, W - screwInset, H - screwInset);
 
     // ── Header: back, model plate, band badge ──
-    var hy = 22;
-    var backIsPressed = pressing(env, 0, 0, 120, 48);
+    var headerY = PAD;
+    var backW = uiTouchSize(env, 120, { min: 120, max: 184 });
+    var backH = uiTouchSize(env, 48, { min: 48, max: 68 });
+    var backIcon = uiIconSize(env, 18, { min: 18, max: 28 });
+    var backIsPressed = pressing(env, 0, 0, backW, backH);
     if (backIsPressed) {
-      ctx.fillRect(0, 0, 120, 48);
+      ctx.fillRect(0, 0, backW, backH);
       ctx.setColor('#FFFFFF');
     }
-    drawIcon(ctx, 'back', 38, hy - 2, 18, 18);
-    ctx.setFont(14, 'mono');
-    ctx.fillText('BACK', 60, hy);
+    ctx.setFont(FONT.label, 'mono');
+    var backM = ctx.measureText('BACK');
+    var backTextX = PAD + backIcon + Math.floor(GAP / 2);
+    var backY = headerY + Math.floor((backH - backM.height) / 2);
+    drawIcon(ctx, 'back', PAD, backY + Math.floor((backM.height - backIcon) / 2), backIcon, backIcon);
+    ctx.fillText('BACK', backTextX, backY);
     if (backIsPressed) ctx.setColor('#000000');
 
     // Model plate (boxed, like a stamped badge)
     ctx.setFont(FONT.title);
     var model = 'RADIO RX-86';
     var mm = ctx.measureText(model);
-    var plateW = mm.width + 28;
+    var platePadX = uiSize(14, env, { min: 14, max: 24 });
+    var plateH = Math.max(uiTouchSize(env, 36, { min: 36, max: 56 }), mm.height + smallGap * 2);
+    var plateW = mm.width + platePadX * 2;
     var plateX = Math.floor((W - plateW) / 2);
     ctx.setLineWidth(RULE);
-    ctx.strokeRect(plateX, 14, plateW, 36);
+    ctx.strokeRect(plateX, headerY, plateW, plateH);
     ctx.setLineWidth(1);
-    ctx.fillText(model, plateX + 14, 14 + Math.floor((36 - mm.height) / 2));
+    ctx.fillText(model, plateX + platePadX, headerY + Math.floor((plateH - mm.height) / 2));
 
-    ctx.setFont(14, 'mono');
+    ctx.setFont(FONT.label, 'mono');
     var badge = 'FM/ST';
     var bm = ctx.measureText(badge);
-    ctx.fillText(badge, W - 44 - bm.width, hy);
+    ctx.fillText(badge, W - PAD - bm.width, headerY + Math.floor((plateH - bm.height) / 2));
 
     // Double pinstripe under header
-    var y = 58;
+    var y = headerY + plateH + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    ctx.fillRect(PAD, y + RULE + 3, W - PAD * 2, 1);
-    y += 12;
+    ctx.fillRect(PAD, y + RULE + Math.max(3, Math.floor(GAP / 3)), W - PAD * 2, 1);
+    y += RULE + chromeGap;
 
     // ── Tuning dial window ──
-    var dialX = PAD, dialW = W - PAD * 2, dialH = 58;
+    var dialX = PAD, dialW = W - PAD * 2;
+    var dialH = uiSize(58, env, { min: 58, max: 88 });
     ctx.setLineWidth(RULE);
     ctx.strokeRect(dialX, y, dialW, dialH);
     ctx.setLineWidth(1);
 
-    var scaleX = dialX + 16;
-    var scaleW = dialW - 32;
-    ctx.setFont(14, 'mono');
+    var scalePad = uiSize(16, env, { min: 16, max: 28 });
+    ctx.setFont(FONT.label, 'mono');
+    var fmM = ctx.measureText('FM');
+    var mhz = 'MHz';
+    var mhzm = ctx.measureText(mhz);
+    var scaleX = dialX + Math.max(scalePad, Math.ceil(fmM.width) + scalePad);
+    var scaleR = dialX + dialW - Math.max(scalePad, Math.ceil(mhzm.width) + scalePad);
+    var scaleW = scaleR - scaleX;
+    var tickTop = y + Math.floor(dialH * 0.45);
+    var majorH = uiSize(14, env, { min: 14, max: 22 });
+    var minorH = uiSize(8, env, { min: 8, max: 14 });
     var nLabels = 11; // 88..108 MHz every 2
     for (var li = 0; li < nLabels; li++) {
       var fx = scaleX + Math.floor(scaleW * li / (nLabels - 1));
       var lbl = String(88 + li * 2);
       var lm = ctx.measureText(lbl);
-      ctx.fillText(lbl, fx - Math.floor(lm.width / 2), y + 6);
-      ctx.fillRect(fx - 1, y + 26, 2, 14); // major tick
+      ctx.fillText(lbl, fx - Math.floor(lm.width / 2), y + smallGap);
+      ctx.fillRect(fx - 1, tickTop, 2, majorH); // major tick
       if (li < nLabels - 1) {
         for (var ti = 1; ti < 4; ti++) {
           var sx = scaleX + Math.floor(scaleW * (li + ti / 4) / (nLabels - 1));
-          ctx.fillRect(sx, y + 26, 1, 8); // minor tick
+          ctx.fillRect(sx, tickTop, 1, minorH); // minor tick
         }
       }
     }
-    ctx.fillText('FM', dialX + 8, y + dialH - 18);
-    var mhz = 'MHz';
-    var mhzm = ctx.measureText(mhz);
-    ctx.fillText(mhz, dialX + dialW - 8 - mhzm.width, y + dialH - 18);
+    ctx.fillText('FM', dialX + Math.floor(scalePad / 2), y + dialH - FONT.label - smallGap);
+    ctx.fillText(mhz, dialX + dialW - Math.floor(scalePad / 2) - mhzm.width, y + dialH - FONT.label - smallGap);
 
     // Needle tracks position in the station list
     var nlen = s.stations.length;
     var frac = nlen > 1 ? (s.current == null ? 0 : s.current) / (nlen - 1) : 0;
     var nx = scaleX + Math.floor(scaleW * frac);
-    ctx.fillRect(nx - 1, y + 4, 3, dialH - 8);
+    ctx.fillRect(nx - Math.floor(RULE / 2), y + smallGap, RULE, dialH - smallGap * 2);
 
     // Tap dial to tune straight to that spot on the band
     env.hitZone(dialX, y, dialW, dialH, 'dial');
@@ -241,40 +254,61 @@ module.exports = {
     y += dialH + GAP;
 
     // ── Search row ──
-    var fieldH = 48;
-    var goW = 110;
-    var clearW = (s.query.length > 0 && !s.editing) ? 48 : 0;
-    var fieldW = W - PAD * 2 - goW - GAP - (clearW ? clearW + GAP : 0);
+    var fieldH = uiTouchSize(env, 48, { min: 48, max: 72 });
+    ctx.setFont(FONT.label, 'mono');
+    var goW = Math.max(
+      uiSize(110, env, { min: 110, max: 220 }),
+      Math.ceil(ctx.measureText('TUNE IN').width) + GAP * 3
+    );
+    var clearW = (s.query.length > 0 && !s.editing) ? fieldH : 0;
+    var searchCols = clearW
+      ? layoutX(PAD, W - PAD * 2).split([-1, clearW, goW], GAP)
+      : layoutX(PAD, W - PAD * 2).split([-1, goW], GAP);
 
-    drawTextField(ctx, env, s.query, PAD, y, fieldW, fieldH, 'search_field', {
-      focused: s.editing,
-      placeholder: 'Search stations...'
+    var search = inputField(ctx, env, s, 'query', {
+      id: 'search_field',
+      focusKey: 'focus',
+      x: searchCols[0].x,
+      y: y,
+      w: searchCols[0].w,
+      h: fieldH,
+      keyboard: 'text',
+      filter: 'text',
+      placeholder: 'Search stations...',
+      hideOnSubmit: true
     });
-
-    var bx = PAD + fieldW + GAP;
-    if (clearW) {
-      drawKey(ctx, env, 'close', bx, y, clearW, fieldH, 'clear_search');
-      bx += clearW + GAP;
+    s.editing = search.focused;
+    if (search.submitted) {
+      s.scrollY = 0;
+      fetchStations(env, s.query);
     }
-    drawKey(ctx, env, null, bx, y, goW, fieldH, 'search_btn', { label: 'TUNE IN' });
-    y += fieldH + 10;
+
+    if (clearW) {
+      drawKey(ctx, env, 'close', searchCols[1].x, y, searchCols[1].w, fieldH, 'clear_search');
+    }
+    var goCol = searchCols[searchCols.length - 1];
+    drawKey(ctx, env, null, goCol.x, y, goCol.w, fieldH, 'search_btn', { label: 'TUNE IN' });
+    y += fieldH + chromeGap;
 
     // ── VFD display (black panel, white mono text) ──
-    var dpX = PAD, dpW = W - PAD * 2, dpH = 86;
+    var dpX = PAD, dpW = W - PAD * 2, dpH = uiSize(112, env, { min: 112, max: 156 });
     ctx.fillRect(dpX, y, dpW, dpH);
     ctx.setColor('#FFFFFF');
-    var dlx = dpX + 14;
-    var dlw = dpW - 28;
+    var displayPad = uiSize(14, env, { min: 14, max: 24 });
+    var dlx = dpX + displayPad;
+    var dlw = dpW - displayPad * 2;
 
     var st = (s.current != null) ? s.stations[s.current] : null;
-    ctx.setFont(20, 'mono');
+    ctx.setFont(FONT.section, 'mono');
     var line1;
     if (s.loading) line1 = 'SCANNING...';
     else if (st) line1 = st.name.toUpperCase();
     else line1 = '-- SELECT STATION --';
-    ctx.fillText(truncateText(ctx, line1, dlw), dlx, y + 10);
+    var line1M = ctx.measureText('Mg');
+    ctx.fillText(truncateText(ctx, line1, dlw), dlx, y + displayPad);
 
-    ctx.setFont(14, 'mono');
+    ctx.setFont(FONT.label, 'mono');
+    var smallM = ctx.measureText('Mg');
     var line2 = '';
     if (s.error) {
       line2 = 'ERR ' + s.error;
@@ -283,89 +317,111 @@ module.exports = {
       if (st.tags) line2 += (line2 ? ' - ' : '') + st.tags;
       if (st.codec) line2 += (line2 ? ' | ' : '') + st.codec;
     }
-    if (line2) ctx.fillText(truncateText(ctx, line2, dlw), dlx, y + 38);
-
-    // Status row: preset / transport state left, volume + stereo right
+    // Status row: metadata/error left, volume + transport state right. Keep it
+    // to one measured row so transient errors never overprint STOP/PLAY.
     var stat = '';
     if (s.current != null) stat += 'P' + pad2(s.current + 1) + '  ';
     stat += s.buffering ? '~TUNING' : (s.playing ? '>PLAY' : ' STOP');
-    ctx.fillText(stat, dlx, y + 60);
     var rstat = 'VOL ' + s.volume + (s.playing && !s.buffering ? '  ST' : '');
     var rm = ctx.measureText(rstat);
-    ctx.fillText(rstat, dlx + dlw - rm.width, y + 60);
+    var statY = y + dpH - displayPad - smallM.height;
+    var leftStat = line2 || stat;
+    ctx.fillText(truncateText(ctx, leftStat, dlw - rm.width - GAP), dlx, statY);
+    ctx.fillText(rstat, dlx + dlw - rm.width, statY);
     ctx.setColor('#000000');
     if (s.buffering) env.timer(500);
-    y += dpH + 10;
+    y += dpH + chromeGap;
 
     // ── Transport keys (cassette-deck style) ──
-    var keyH = 64;
-    var skipW = 84, playW = 150;
-    var totalW = skipW * 2 + playW + 14 * 2;
+    var keyH = uiTouchSize(env, 64, { min: 64, max: 96 });
+    var skipW = uiTouchSize(env, 84, { min: 84, max: 128 });
+    var playW = uiSize(150, env, { min: 150, max: 232 });
+    var keyGap = uiSize(14, env, { min: 14, max: 24 });
+    var capH = uiSize(22, env, { min: 22, max: 34 });
+    var totalW = skipW * 2 + playW + keyGap * 2;
     var tbx = Math.floor((W - totalW) / 2);
-    var captY = y + keyH + 4;
+    var captY = y + keyH + Math.floor(GAP / 2);
 
-    drawKey(ctx, env, 'skip_prev', tbx, y, skipW, keyH, 'btn_prev', { capH: 22 });
+    drawKey(ctx, env, 'skip_prev', tbx, y, skipW, keyH, 'btn_prev', { capH: capH });
     keyCaption(ctx, 'DOWN', tbx, captY, skipW);
-    tbx += skipW + 14;
+    tbx += skipW + keyGap;
     drawKey(ctx, env, s.playing ? 'stop' : 'play', tbx, y, playW, keyH, 'btn_play',
-      { latched: s.playing, capH: 22 });
+      { latched: s.playing, capH: capH });
     keyCaption(ctx, 'PLAY/STOP', tbx, captY, playW);
-    tbx += playW + 14;
-    drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next', { capH: 22 });
+    tbx += playW + keyGap;
+    drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next', { capH: capH });
     keyCaption(ctx, 'UP', tbx, captY, skipW);
-    y += keyH + 22;
+    y += keyH + capH;
 
     // ── Volume fader ──
-    var volH = 48;
-    var volKeyW = 48;
+    var volH = uiTouchSize(env, 48, { min: 48, max: 72 });
+    var volKeyW = volH;
     drawKey(ctx, env, 'minus', PAD, y, volKeyW, volH, 'btn_vol_down');
     drawKey(ctx, env, 'plus', W - PAD - volKeyW, y, volKeyW, volH, 'btn_vol_up');
 
-    var trkX = PAD + volKeyW + 16;
-    var trkW = W - (PAD + volKeyW + 16) * 2;
-    var trkCY = y + 14;
+    var faderGap = uiSize(16, env, { min: 16, max: 28 });
+    var trkX = PAD + volKeyW + faderGap;
+    var trkW = W - (PAD + volKeyW + faderGap) * 2;
+    var trkCY = y + Math.floor(volH * 0.3);
     // tick ruler
     for (var vi = 0; vi <= 10; vi++) {
       var vx = trkX + Math.floor(trkW * vi / 10);
-      ctx.fillRect(vx - 1, trkCY - 10, 2, vi % 5 === 0 ? 10 : 6);
+      ctx.fillRect(vx - 1, trkCY - uiSize(10, env, { min: 10, max: 16 }), 2, vi % 5 === 0 ? uiSize(10, env, { min: 10, max: 16 }) : uiSize(6, env, { min: 6, max: 10 }));
     }
     // track + knob
     ctx.fillRect(trkX, trkCY + 2, trkW, RULE);
     var knobX = trkX + Math.floor(trkW * s.volume / 100);
-    ctx.fillRect(knobX - 7, trkCY - 8, 14, 22);
+    var knobW = uiSize(14, env, { min: 14, max: 22 });
+    var knobH = uiSize(22, env, { min: 22, max: 34 });
+    ctx.fillRect(knobX - Math.floor(knobW / 2), trkCY - Math.floor(knobH * 0.36), knobW, knobH);
     ctx.setColor('#FFFFFF');
-    ctx.fillRect(knobX - 1, trkCY - 4, 2, 14); // grip line
+    ctx.fillRect(knobX - 1, trkCY - Math.floor(knobH * 0.18), 2, Math.floor(knobH * 0.64)); // grip line
     ctx.setColor('#000000');
 
-    ctx.setFont(14, 'mono');
-    ctx.fillText('MIN', trkX, y + volH - 14);
-    keyCaption(ctx, 'VOLUME', trkX, y + volH - 14, trkW);
+    ctx.setFont(FONT.label, 'mono');
+    var labelY = y + volH - FONT.label;
+    ctx.fillText('MIN', trkX, labelY);
+    keyCaption(ctx, 'VOLUME', trkX, labelY, trkW);
     var maxm = ctx.measureText('MAX');
-    ctx.fillText('MAX', trkX + trkW - maxm.width, y + volH - 14);
+    ctx.fillText('MAX', trkX + trkW - maxm.width, labelY);
 
     // Tap the fader to set volume directly
-    env.hitZone(trkX - 8, y - 4, trkW + 16, volH, 'vol_bar');
+    env.hitZone(trkX - Math.floor(faderGap / 2), y, trkW + faderGap, volH, 'vol_bar');
     if (env.input.hit === 'vol_bar') {
       var vfrac = (env.input.touch.x - trkX) / trkW;
-      s.volume = Math.max(0, Math.min(100, Math.round(vfrac * 10) * 10));
+      s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
       android.radioSetVolume(env, s, s.volume / 100);
     }
     y += volH + GAP;
 
     // ── Preset memory list ──
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + 6;
-    ctx.setFont(14, 'mono');
+    y += RULE + smallGap;
+    ctx.setFont(FONT.label, 'mono');
     ctx.fillText('PRESET MEMORY', PAD, y);
     var cnt = s.loading ? 'SCANNING...' : (s.stations.length + ' STATIONS');
     var cm = ctx.measureText(cnt);
     ctx.fillText(cnt, W - PAD - cm.width, y);
-    y += 20;
+    y += ctx.measureText('Mg').height + smallGap;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + 4;
+    y += RULE + Math.floor(GAP / 2);
 
-    var rowH = 56;
-    var listH = H - y - 36;
+    ctx.setFont(FONT.body, 'mono');
+    var bodyM = ctx.measureText('Mg');
+    ctx.setFont(FONT.small);
+    var metaM = ctx.measureText('Mg');
+    var rowPadY = uiSize(8, env, { min: 8, max: 14 });
+    var rowH = Math.max(
+      uiTouchSize(env, 56, { min: 56, max: 84 }),
+      rowPadY * 2 + bodyM.height + Math.floor(GAP / 2) + metaM.height
+    );
+    var listH = Math.max(0, H - y - PAD - frameInset);
+    ctx.setFont(FONT.body, 'mono');
+    var presetNumW = Math.max(
+      uiSize(38, env, { min: 38, max: 72 }),
+      Math.ceil(ctx.measureText('00').width) + GAP * 2
+    );
+    var metaY = rowPadY + bodyM.height + Math.floor(GAP / 2);
 
     scrollList(ctx, env, {
       items: s.stations,
@@ -385,22 +441,22 @@ module.exports = {
         }
 
         // Preset number, hardware-style
-        ctx.setFont(18, 'mono');
-        ctx.fillText(pad2(i + 1), x + GAP, iy + 8);
-        var nameX = x + GAP + 38;
+        ctx.setFont(FONT.body, 'mono');
+        ctx.fillText(pad2(i + 1), x + GAP, iy + rowPadY);
+        var nameX = x + GAP + presetNumW;
 
         ctx.setFont(FONT.body);
         var playIcon = isPlaying ? '>>  ' : '';
         var maxNameW = w - GAP - (nameX - x) - (playIcon ? ctx.measureText(playIcon).width : 0);
         var name = playIcon + truncateText(ctx, st.name, maxNameW);
-        ctx.fillText(name, nameX, iy + 8);
+        ctx.fillText(name, nameX, iy + rowPadY);
 
         ctx.setFont(FONT.small);
         var meta = '';
         if (st.cc || st.country) meta += st.cc || st.country;
         if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
         if (meta) {
-          ctx.fillText(truncateText(ctx, meta, w - GAP - (nameX - x)), nameX, iy + 30);
+          ctx.fillText(truncateText(ctx, meta, w - GAP - (nameX - x)), nameX, iy + metaY);
         }
 
         if (isCurrent) ctx.setColor('#000000');
@@ -424,6 +480,7 @@ module.exports = {
   },
 
   destroy(env) {
+    env.hideKeyboard();
     env.cancelTimers();
     android.radioStop(env, env.state);
   }
@@ -477,7 +534,7 @@ function skipStation(env, s, dir) {
 }
 
 function adjustVolume(env, s, delta) {
-  s.volume = Math.max(0, Math.min(100, s.volume + delta));
+  s.volume = clamp(s.volume + delta, 0, 100);
   android.radioSetVolume(env, s, s.volume / 100);
 }
 

@@ -6,6 +6,7 @@ import { createCanvas, registerFont } from 'canvas';
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
 import { resolve, dirname, join, basename } from 'path';
 import { fileURLToPath } from 'url';
+import Module from 'module';
 import fixtures from './fixtures.js';
 
 // ── HTTP cache for multi-pass rendering ──
@@ -121,7 +122,50 @@ function allWidgetSpecs() {
   return [...widgetMap.keys()].filter(s => !s.startsWith('_'));
 }
 
-const W = 600, H = 800;
+function argValue(name, fallback) {
+  const idx = process.argv.indexOf(name);
+  if (idx >= 0 && idx + 1 < process.argv.length) return process.argv[idx + 1];
+  return fallback;
+}
+
+const W = parseInt(argValue('--w', process.env.TESTBED_W || '600'), 10);
+const H = parseInt(argValue('--h', process.env.TESTBED_H || '800'), 10);
+
+const androidStub = {
+  radioPlay(env, state, url, cb) { state.playing = true; state.buffering = false; if (cb) cb(null); },
+  radioStop(env, state) { state.playing = false; state.buffering = false; },
+  radioAdopt() { return false; },
+  radioSetVolume() {},
+  radioIsPlaying(env, state, cb) { if (cb) cb(!!(state && state.playing)); },
+  hasCalendarPermission(env, activity, cb) { if (cb) cb(true); },
+  requestCalendarPermission(env, activity, cb) { if (cb) cb(true); },
+  deviceTimezone(env, cb) { if (cb) cb('America/Los_Angeles'); }
+};
+
+const calendarProviderStub = {
+  listCalendars() {
+    return Promise.resolve([{ id: 1, name: 'Test Calendar', writable: true, visible: true, tz: 'America/Los_Angeles' }]);
+  },
+  listEvents() {
+    return Promise.resolve([
+      { id: 101, calId: 1, title: 'Team standup', start: new Date(2026, 5, 17, 9, 30).getTime(), end: new Date(2026, 5, 17, 10, 0).getTime(), allDay: false },
+      { id: 102, calId: 1, title: 'Design review', start: new Date(2026, 5, 17, 14, 0).getTime(), end: new Date(2026, 5, 17, 15, 0).getTime(), allDay: false },
+      { id: 103, calId: 1, title: 'Ship layout fixes', start: new Date(2026, 5, 18).getTime(), end: new Date(2026, 5, 19).getTime(), allDay: true }
+    ]);
+  },
+  addEvent() { return Promise.resolve(1); },
+  removeEvent() { return Promise.resolve(1); },
+  observeEvents() { return -1; },
+  unobserve() {}
+};
+
+const originalLoad = Module._load;
+Module._load = function(request, parent, isMain) {
+  if (request === './_android.js' || request === '_android') return androidStub;
+  if (request === './calendar') return calendarProviderStub;
+  if (request === './_content.js') return { query: () => Promise.resolve([]), insert: () => Promise.resolve(null), remove: () => Promise.resolve(0) };
+  return originalLoad.apply(this, arguments);
+};
 
 // ── Register fonts (matching Android device) ──
 const defaultFont = join(FONTS_DIR, 'default.ttf');       // DroidSansMono
@@ -154,6 +198,7 @@ function makeCtx(canvas) {
   let currentAlpha = 1.0;
   let fontSize = 18;
   let fontFamily = 'VibeDefault';
+  let lineWidth = 1;
   let clipStack = [];
 
   function applyFont() {
@@ -178,6 +223,10 @@ function makeCtx(canvas) {
       currentAlpha = a;
       c.globalAlpha = a;
     },
+    setLineWidth(w) {
+      lineWidth = Math.max(1, w || 1);
+      c.lineWidth = lineWidth;
+    },
     fillRect(x, y, w, h) {
       c.globalAlpha = currentAlpha;
       c.fillStyle = currentColor;
@@ -186,8 +235,15 @@ function makeCtx(canvas) {
     strokeRect(x, y, w, h) {
       c.globalAlpha = currentAlpha;
       c.strokeStyle = currentColor;
-      c.lineWidth = 1;
+      c.lineWidth = lineWidth;
       c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    },
+    fillRoundRect(x, y, w, h, r) {
+      c.globalAlpha = currentAlpha;
+      c.fillStyle = currentColor;
+      c.beginPath();
+      c.roundRect(x, y, w, h, r);
+      c.fill();
     },
     fillCircle(cx_, cy_, r) {
       c.globalAlpha = currentAlpha;
@@ -197,14 +253,24 @@ function makeCtx(canvas) {
     drawCircle(cx_, cy_, r) {
       c.globalAlpha = currentAlpha;
       c.strokeStyle = currentColor;
-      c.lineWidth = 1;
+      c.lineWidth = lineWidth;
       c.beginPath(); c.arc(cx_, cy_, r, 0, Math.PI * 2); c.stroke();
     },
     drawLine(x1, y1, x2, y2) {
       c.globalAlpha = currentAlpha;
       c.strokeStyle = currentColor;
-      c.lineWidth = 1;
+      c.lineWidth = lineWidth;
       c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    },
+    fillPolygon(points) {
+      if (!points || points.length < 6) return;
+      c.globalAlpha = currentAlpha;
+      c.fillStyle = currentColor;
+      c.beginPath();
+      c.moveTo(points[0], points[1]);
+      for (let i = 2; i < points.length; i += 2) c.lineTo(points[i], points[i + 1]);
+      c.closePath();
+      c.fill();
     },
     setFont(size, name) {
       fontSize = size;
@@ -239,13 +305,19 @@ function translatedCtx(base, dx, dy) {
   return {
     _c: base._c,
     clear: base.clear,
-    setColor: base.setColor, setAlpha: base.setAlpha, setFont: base.setFont,
+    setColor: base.setColor, setAlpha: base.setAlpha, setLineWidth: base.setLineWidth, setFont: base.setFont,
     measureText: base.measureText,
     fillRect(x,y,w,h) { base.fillRect(x+dx,y+dy,w,h); },
     strokeRect(x,y,w,h) { base.strokeRect(x+dx,y+dy,w,h); },
+    fillRoundRect(x,y,w,h,r) { base.fillRoundRect(x+dx,y+dy,w,h,r); },
     fillCircle(cx,cy,r) { base.fillCircle(cx+dx,cy+dy,r); },
     drawCircle(cx,cy,r) { base.drawCircle(cx+dx,cy+dy,r); },
     drawLine(x1,y1,x2,y2) { base.drawLine(x1+dx,y1+dy,x2+dx,y2+dy); },
+    fillPolygon(points) {
+      const moved = [];
+      for (let i = 0; i < points.length; i += 2) moved.push(points[i] + dx, points[i + 1] + dy);
+      base.fillPolygon(moved);
+    },
     fillText(t,x,y) { base.fillText(t,x+dx,y+dy); },
     clip(x,y,w,h) { base.clip(x+dx,y+dy,w,h); },
     unclip: base.unclip
@@ -268,9 +340,12 @@ async function loadIcons() {
 // ── ENV shim ──
 function makeEnv(ctx, canvas, widgetState, params) {
   let hitZones = [];
+  const sharedCache = makeEnv._sharedCache || (makeEnv._sharedCache = {});
 
   const env = {
     x: 0, y: 0, w: W, h: H,
+    screen: { w: W, h: H },
+    scale: W > 800 ? 2.62 : 1,
     state: widgetState,
     params: params || {},
     input: {
@@ -281,11 +356,41 @@ function makeEnv(ctx, canvas, widgetState, params) {
       hit: null, pressed: null
     },
     system: { time: new Date(), battery: 85 },
+    jni: {
+      getActivity() { return 1; },
+      call() {},
+      callSync() { return true; },
+      findClass(name, cb) { if (cb) cb(null, 1); },
+      newObject(cls, sig, args, cb) { if (cb) cb(null, 1); },
+      release() {}
+    },
     navigate(spec) { console.log('[navigate]', spec); },
     back() { console.log('[back]'); },
     timer(ms) { /* no-op for static render */ },
     timeout(ms) { /* no-op */ },
     cancelTimers() {},
+    showKeyboard() {},
+    hideKeyboard() {},
+    cache(key, val) {
+      if (!this._cache) this._cache = {};
+      if (arguments.length === 0) return this._cache;
+      if (arguments.length === 1) return this._cache[key];
+      if (val == null) delete this._cache[key]; else this._cache[key] = val;
+      return val;
+    },
+    scratch(key, val) {
+      if (!this._scratch) this._scratch = {};
+      if (arguments.length === 0) return this._scratch;
+      if (arguments.length === 1) return this._scratch[key];
+      if (val == null) delete this._scratch[key]; else this._scratch[key] = val;
+      return val;
+    },
+    cacheShared(key, val) {
+      if (arguments.length === 0) return sharedCache;
+      if (arguments.length === 1) return sharedCache[key];
+      if (val == null) delete sharedCache[key]; else sharedCache[key] = val;
+      return val;
+    },
     hitZone(x, y, w, h, id) { hitZones.push({ x, y, w, h, id }); },
     render(spec, opts) {
       const ox = opts.x || 0, oy = opts.y || 0;
@@ -362,6 +467,13 @@ async function loadStdlib() {
   const script = `(function(){${code}}).call(globalThis);`;
   // Actually need to hoist vars — use indirect eval
   (0, eval)(code);
+  if (W > 800 && typeof FONT !== 'undefined') {
+    var scale = W >= 1000 ? 2.62 : W / 600;
+    globalThis.PAD = Math.round(PAD * scale);
+    globalThis.GAP = Math.round(GAP * scale);
+    globalThis.RULE = Math.max(1, Math.round(RULE * scale));
+    for (const k of Object.keys(FONT)) FONT[k] = Math.round(FONT[k] * scale);
+  }
 }
 
 // ── Render a single scenario to PNG ──
@@ -464,7 +576,11 @@ async function renderWidget(specOrFile) {
 async function main() {
   const args = process.argv.slice(2);
   const watchMode = args.includes('--watch');
-  const widgetArgs = args.filter(a => !a.startsWith('--'));
+  const skip = new Set();
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--w' || args[i] === '--h') skip.add(i + 1);
+  }
+  const widgetArgs = args.filter((a, i) => !a.startsWith('--') && !skip.has(i));
 
   await loadStdlib();
   await loadIcons();
