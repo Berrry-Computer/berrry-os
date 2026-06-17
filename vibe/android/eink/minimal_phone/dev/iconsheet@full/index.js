@@ -25,7 +25,6 @@ var SPECS = [
   ['app.recorder@full()', 'Record'],
   ['app.calendar@full()', 'Calendar'],
   ['app.habits@full()', 'Habits'],
-  ['app.multi-counter@full()', 'MultiCtr'],
   ['app.notes@full()', 'Notes'],
   ['app.todo@full()', 'Todo'],
   ['app.ask@full()', 'Ask'],
