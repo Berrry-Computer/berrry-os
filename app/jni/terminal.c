@@ -1240,13 +1240,17 @@ int terminal_start(Terminal* term, const char* shell) {
             }
         }
 
-        /* Use --rcfile to source our profile directly, bypassing
-           /etc/profile and /etc/profile.d/ which may have Termux leftovers */
-        char profile_buf[256];
-        snprintf(profile_buf, sizeof(profile_buf), "%s/.profile", home_buf);
-        execl(shell, shell, "--rcfile", profile_buf, "-i", NULL);
-        /* Fallback */
-        execl(shell, shell, "-l", NULL);
+        if (strcmp(shell, "/system/bin/sh") == 0 || strcmp(shell, "sh") == 0) {
+            execl(shell, "sh", NULL);
+        } else {
+            /* Use --rcfile to source our profile directly, bypassing
+               /etc/profile and /etc/profile.d/ which may have Termux leftovers */
+            char profile_buf[256];
+            snprintf(profile_buf, sizeof(profile_buf), "%s/.profile", home_buf);
+            execl(shell, shell, "--rcfile", profile_buf, "-i", NULL);
+            /* Fallback */
+            execl(shell, shell, "-l", NULL);
+        }
         /* If exec failed, try /system/bin/sh */
         execl("/system/bin/sh", "sh", NULL);
         _exit(127);

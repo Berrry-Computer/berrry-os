@@ -478,27 +478,29 @@ function drawSetupScreen(ctx, env) {
     var key = env.input.key;
     if (handleBack(env)) return;
 
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Terminal Setup');
     var W = env.w;
     var bw = W - PAD * 2;
 
-    y += GAP;
+    function line(text, fontSize, gap) {
+        ctx.setFont(fontSize);
+        var m = centerText(ctx, text, y, W);
+        y += m.height + (gap == null ? GAP : gap);
+    }
+
+    y += PAD;
+    line('Shell environment not found.', FONT.body, 16);
+    line('Install bash, git, node, and tools.', FONT.body, 12);
+    line(env.fileExists(BOOTSTRAP_SD) ? 'Bootstrap archive ready.' : 'Push bootstrap archive first.', FONT.small, 28);
+
     ctx.setFont(FONT.body);
-    centerText(ctx, 'Shell environment not found.', y, W); y += 28;
-    centerText(ctx, 'Install ~80MB of tools:', y, W); y += 28;
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'bash, git, node, claude-code', y, W); y += 40;
+    drawButton(ctx, env, 'Install from SD card', PAD, y, bw, 76, 'btn_sd');
+    y += 76 + 24;
 
-    drawButton(ctx, env, '1. Install from SD card', PAD, y, bw, 50, 'btn_sd');
-    y += 58;
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'adb push bootstrap-aarch64.tar.gz /sdcard/berry-os/vibe/', y, W);
-    y += 40;
-
-    drawButton(ctx, env, '2. Use basic shell (sh)', PAD, y, bw, 50, 'btn_sh');
-    y += 58;
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'No git, node, or claude', y, W);
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, 'Use sh without git', PAD, y, bw, 76, 'btn_sh');
 
     if (env.input.hit === 'btn_sd' || key === '1') {
         env.state.setupMode = 'extracting';
