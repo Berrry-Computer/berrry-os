@@ -24,7 +24,7 @@ function titleFor(path) {
 
 function setDirectory(s, path) {
   s.path = cleanPath(path);
-  s.scrollY = 0;
+  s.page = 0;
   s.inputFocused = false;
 }
 
@@ -65,7 +65,7 @@ module.exports = {
       path: cleanPath(p.path || VIBE_ROOT),
       inputPath: '',
       inputFocused: false,
-      scrollY: 0
+      page: 0
     });
   },
 
@@ -119,13 +119,6 @@ module.exports = {
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
-    var key = env.input.key;
-    if (key === 'ArrowDown' || key === 'j') s.scrollY += 40;
-    if (key === 'ArrowUp' || key === 'k') s.scrollY -= 40;
-    if (key === 'Page_Down' || key === ' ') s.scrollY += H - y - PAD;
-    if (key === 'Page_Up') s.scrollY -= H - y - PAD;
-    if (s.scrollY < 0) s.scrollY = 0;
-
     var rawEntries = env.fs.readDirStat(s.path);
     var entries = rawEntries ? sortedEntries(rawEntries) : null;
     var rows = [];
@@ -149,12 +142,33 @@ module.exports = {
     }
 
     var rowH = 48;
-    var listH = H - y - PAD;
-    var totalH = rows.length * rowH;
-    var maxScroll = Math.max(0, totalH - listH);
-    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
-    var start = Math.floor(s.scrollY / rowH);
-    var maxRows = Math.floor(listH / rowH) + 1;
+    var pagerH = 48;
+    var listH = H - y - GAP - pagerH;
+    var rowsPerPage = Math.max(1, Math.floor(listH / rowH));
+    var totalPages = Math.max(1, Math.ceil(rows.length / rowsPerPage));
+    if (s.page == null) s.page = 0;
+    if (s.page >= totalPages) s.page = totalPages - 1;
+    if (s.page < 0) s.page = 0;
+
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') s.page = Math.min(s.page + 1, totalPages - 1);
+      if (sw.dir === 'right') s.page = Math.max(s.page - 1, 0);
+    }
+    var key = env.input.key;
+    if (!s.inputFocused) {
+      if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') {
+        s.page = Math.min(s.page + 1, totalPages - 1);
+      }
+      if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') {
+        s.page = Math.max(s.page - 1, 0);
+      }
+    }
+    if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
+    if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
+
+    var start = s.page * rowsPerPage;
+    var end = Math.min(start + rowsPerPage, rows.length);
 
     ctx.clip(0, y, W, listH);
     if (!entries) {
@@ -164,7 +178,7 @@ module.exports = {
       ctx.setFont(FONT.body);
       ctx.fillText('(empty)', PAD, y + 8);
     } else {
-      for (var r = start; r < rows.length && r < start + maxRows; r++) {
+      for (var r = start; r < end; r++) {
         var row = rows[r];
         var ry = y + (r - start) * rowH;
         var rowId = 'row:' + r;
@@ -195,11 +209,7 @@ module.exports = {
     }
     ctx.unclip();
 
-    if (totalH > listH) {
-      var barH = Math.max(20, Math.floor(listH * listH / totalH));
-      var barY = y + Math.floor((s.scrollY / maxScroll) * (listH - barH));
-      ctx.fillRect(W - 6, barY, 4, barH);
-    }
+    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
   },
 
   destroy(env) {
