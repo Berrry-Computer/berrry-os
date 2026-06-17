@@ -4,6 +4,7 @@ module.exports = function(ctx, env) {
     var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
+    ctx.setLineWidth(t);
     // Keyboard outline
     var kw = Math.floor(s * 0.7), kh = Math.floor(s * 0.4);
     var kx = cx - Math.floor(kw / 2), ky = cy - Math.floor(kh / 2);
@@ -18,7 +19,7 @@ module.exports = function(ctx, env) {
         var keyW = Math.floor((kw - pad * 2 - (cols - 1) * keyGap) / cols);
         for (var c = 0; c < cols; c++) {
             var keyX = kx + pad + c * (keyW + keyGap);
-            ctx.fillRect(keyX, ry, keyW, keyGap);
+            ctx.drawLine(keyX, ry + Math.floor(keyGap / 2), keyX + keyW, ry + Math.floor(keyGap / 2));
         }
     }
 }
