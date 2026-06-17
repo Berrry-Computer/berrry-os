@@ -5,26 +5,22 @@ module.exports = {
     var p = env.params || {};
     initState(env, {
       path: p.path || '',
-      content: null,
       scrollY: 0
     });
-    var s = env.state;
-    if (s.content === null && s.path) {
-      var text = env.fs.read(s.path);
-      s.content = (text != null) ? text : '(Could not read file)';
-    }
+    if (env.state.content !== undefined) delete env.state.content;
   },
 
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
+    var path = s.path || '';
 
     if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, s.path);
+    var y = drawHeader(ctx, env, path);
     y += GAP;
 
     var key = env.input.key;
@@ -37,7 +33,8 @@ module.exports = {
     ctx.setFont(FONT.small);
     var lineM = ctx.measureText('M');
     var lineH = lineM.height + GAP;
-    var lines = (s.content || '(empty)').split('\n');
+    var content = readFile(env, path);
+    var lines = (content || '(empty)').split('\n');
     var visibleStart = Math.floor(s.scrollY / lineH);
     var visibleCount = Math.floor((H - y - PAD) / lineH) + 1;
 
@@ -68,3 +65,15 @@ module.exports = {
 
   destroy(env) {}
 };
+
+function readFile(env, path) {
+  if (!path) return '(No file selected)';
+  var st = env.fs.stat(path);
+  var key = path + '|' + (st ? st.mtime : 0) + '|' + (st ? st.size : 0);
+  var cached = env.cache('fileContent');
+  if (cached && cached.key === key) return cached.text;
+  var text = path[0] === '/' ? env.fs.readAbs(path) : env.fs.read(path);
+  if (text == null) text = '(Could not read file)';
+  env.cache('fileContent', { key: key, text: text });
+  return text;
+}

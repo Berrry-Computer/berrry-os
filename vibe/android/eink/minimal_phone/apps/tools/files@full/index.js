@@ -1,35 +1,86 @@
+function cleanPath(path) {
+  path = (path || '').trim();
+  if (!path) return VIBE_ROOT;
+  if (path[0] !== '/') path = VIBE_ROOT + '/' + path;
+  while (path.length > 1 && path[path.length - 1] === '/') path = path.substring(0, path.length - 1);
+  return path;
+}
+
+function parentPath(path) {
+  path = cleanPath(path);
+  if (path === VIBE_ROOT) return VIBE_ROOT;
+  var i = path.lastIndexOf('/');
+  if (i <= 0) return VIBE_ROOT;
+  var p = path.substring(0, i);
+  return p.indexOf(VIBE_ROOT) === 0 ? p : VIBE_ROOT;
+}
+
+function titleFor(path) {
+  path = cleanPath(path);
+  if (path === VIBE_ROOT) return 'Files';
+  if (path.indexOf(VIBE_ROOT + '/') === 0) return path.substring(VIBE_ROOT.length + 1);
+  return path;
+}
+
+function setDirectory(s, path) {
+  s.path = cleanPath(path);
+  s.scrollY = 0;
+  s.inputFocused = false;
+}
+
+function openPath(env, s, path) {
+  path = cleanPath(path);
+  var st = env.fs.stat(path);
+  if (st && st.isDir) setDirectory(s, path);
+  else env.navigate('view.file@full()', { path: path });
+}
+
+function sortedEntries(entries) {
+  entries.sort(function(a, b) {
+    if (!!a.isDir !== !!b.isDir) return a.isDir ? -1 : 1;
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+  return entries;
+}
+
+function collapsedDir(env, basePath, name) {
+  var parts = [name];
+  var path = basePath + '/' + name;
+  for (var depth = 0; depth < 12; depth++) {
+    var entries = env.fs.readDirStat(path);
+    if (!entries || entries.length !== 1 || !entries[0].isDir) break;
+    parts.push(entries[0].name);
+    path += '/' + entries[0].name;
+  }
+  return { name: parts.join('/'), path: path };
+}
+
 module.exports = {
   name: 'app.files',
   params: {},
 
   init(env) {
+    var p = env.params || {};
     initState(env, {
+      path: cleanPath(p.path || VIBE_ROOT),
       inputPath: '',
       inputFocused: false,
-      expandedDir: -1,
+      scrollY: 0
     });
-    // Read actual directory contents from /sdcard/berry-os/vibe/
-    var entries = [];
-    var topDirs = ['android', 'state', 'fonts', 'data'];
-    for (var i = 0; i < topDirs.length; i++) {
-      var dirName = topDirs[i];
-      var list = env.fs.readDir(VIBE_ROOT + '/' + dirName);
-      entries.push({ name: dirName + '/', type: 'dir', files: list || [] });
-    }
-    env.state.entries = entries;
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    s.path = cleanPath(s.path || VIBE_ROOT);
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     if (handleBack(env)) return;
 
-    var y = drawHeader(ctx, env, 'Files');
+    var y = drawHeader(ctx, env, titleFor(s.path));
     y += GAP;
 
     var fieldH = 44;
@@ -39,25 +90,28 @@ module.exports = {
       if (env.input.key === 'Backspace') {
         s.inputPath = s.inputPath.substring(0, s.inputPath.length - 1);
       } else if (env.input.key === 'Enter' && s.inputPath) {
-        env.navigate('view.file@full()', { path: s.inputPath });
+        openPath(env, s, s.inputPath);
         return;
       } else if (env.input.text && env.input.text.length === 1) {
         s.inputPath = (s.inputPath || '') + env.input.text;
       }
     }
 
-    drawTextField(ctx, env, s.inputPath, PAD, y, W - PAD * 2 - 60, fieldH, 'path_input', {
+    drawButton(ctx, env, 'Top', PAD, y, 58, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
+    drawTextField(ctx, env, s.inputPath, PAD + 66, y, W - PAD * 2 - 126, fieldH, 'path_input', {
       focused: s.inputFocused,
-      placeholder: 'type path...',
+      placeholder: 'path...',
     });
     var goPressed = env.input.pressed === 'go_btn';
     drawButton(ctx, env, 'GO', W - PAD - 50, y, 50, fieldH, 'go_btn', { filled: goPressed });
-    env.hitZone(PAD, y, W - PAD * 2 - 60, fieldH, 'path_input');
+    env.hitZone(PAD + 66, y, W - PAD * 2 - 126, fieldH, 'path_input');
 
-    if (env.input.hit === 'path_input') {
+    if (env.input.hit === 'top_btn') {
+      setDirectory(s, VIBE_ROOT);
+    } else if (env.input.hit === 'path_input') {
       s.inputFocused = !s.inputFocused;
     } else if (env.input.hit === 'go_btn' && s.inputPath) {
-      env.navigate('view.file@full()', { path: s.inputPath });
+      openPath(env, s, s.inputPath);
       return;
     }
 
@@ -65,60 +119,86 @@ module.exports = {
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
-    ctx.setFont(FONT.body);
+    var key = env.input.key;
+    if (key === 'ArrowDown' || key === 'j') s.scrollY += 40;
+    if (key === 'ArrowUp' || key === 'k') s.scrollY -= 40;
+    if (key === 'Page_Down' || key === ' ') s.scrollY += H - y - PAD;
+    if (key === 'Page_Up') s.scrollY -= H - y - PAD;
+    if (s.scrollY < 0) s.scrollY = 0;
+
+    var rawEntries = env.fs.readDirStat(s.path);
+    var entries = rawEntries ? sortedEntries(rawEntries) : null;
+    var rows = [];
+    if (s.path !== VIBE_ROOT) rows.push({ name: '..', isDir: true, path: parentPath(s.path), up: true });
+    if (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        var name = entries[i].name;
+        var path = s.path + '/' + name;
+        if (entries[i].isDir) {
+          var collapsed = collapsedDir(env, s.path, name);
+          name = collapsed.name;
+          path = collapsed.path;
+        }
+        rows.push({
+          name: name,
+          isDir: entries[i].isDir,
+          size: entries[i].size || 0,
+          path: path
+        });
+      }
+    }
+
     var rowH = 48;
+    var listH = H - y - PAD;
+    var totalH = rows.length * rowH;
+    var maxScroll = Math.max(0, totalH - listH);
+    if (s.scrollY > maxScroll) s.scrollY = maxScroll;
+    var start = Math.floor(s.scrollY / rowH);
+    var maxRows = Math.floor(listH / rowH) + 1;
 
-    for (var d = 0; d < s.entries.length; d++) {
-      var dir = s.entries[d];
-      var dirId = 'dir:' + d;
-      var isExpanded = s.expandedDir === d;
-
-      var dirPressed = env.input.pressed === dirId;
-      if (dirPressed) {
-        ctx.fillRect(0, y, W, rowH);
-        ctx.setColor('#FFFFFF');
-      }
+    ctx.clip(0, y, W, listH);
+    if (!entries) {
       ctx.setFont(FONT.body);
-      var arrow = isExpanded ? 'v ' : '> ';
-      ctx.fillText(arrow + dir.name, PAD, y + 8);
-      if (dirPressed) ctx.setColor('#000000');
-      env.hitZone(0, y, W, rowH, dirId);
-
-      if (env.input.hit === dirId) {
-        s.expandedDir = isExpanded ? -1 : d;
-      }
-
-      y += rowH;
-
-      if (isExpanded && dir.files.length > 0) {
-        for (var f = 0; f < dir.files.length; f++) {
-          var fileName = dir.files[f];
-          var fileId = 'file:' + dir.name + fileName;
-          var filePressed = env.input.pressed === fileId;
-
-          if (filePressed) {
-            ctx.fillRect(0, y, W, rowH);
-            ctx.setColor('#FFFFFF');
-          }
+      ctx.fillText('Could not read directory', PAD, y + 8);
+    } else if (rows.length === 0) {
+      ctx.setFont(FONT.body);
+      ctx.fillText('(empty)', PAD, y + 8);
+    } else {
+      for (var r = start; r < rows.length && r < start + maxRows; r++) {
+        var row = rows[r];
+        var ry = y + (r - start) * rowH;
+        var rowId = 'row:' + r;
+        var pressed = env.input.pressed === rowId;
+        if (pressed) {
+          ctx.setColor('#000000');
+          ctx.fillRect(0, ry, W, rowH);
+          ctx.setColor('#FFFFFF');
+        }
+        ctx.setFont(FONT.body);
+        var label = (row.isDir ? '> ' : '  ') + row.name + (row.isDir && !row.up ? '/' : '');
+        ctx.fillText(label, PAD, ry + 8);
+        if (!row.isDir) {
+          var sizeText = '' + row.size + 'b';
           ctx.setFont(FONT.small);
-          ctx.fillText('  ' + fileName, PAD + 16, y + 10);
-          if (filePressed) ctx.setColor('#000000');
-          env.hitZone(0, y, W, rowH, fileId);
-
-          if (env.input.hit === fileId) {
-            env.navigate('view.file@full()', { path: dir.name + fileName });
-            return;
-          }
-
-          y += rowH;
-          if (y > H - PAD) break;
+          var sm = ctx.measureText(sizeText);
+          ctx.fillText(sizeText, W - PAD - sm.width, ry + 13);
+        }
+        if (pressed) ctx.setColor('#000000');
+        env.hitZone(0, ry, W, rowH, rowId);
+        if (env.input.hit === rowId) {
+          if (row.isDir) setDirectory(s, row.path);
+          else env.navigate('view.file@full()', { path: row.path });
+          ctx.unclip();
+          return;
         }
       }
+    }
+    ctx.unclip();
 
-      ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-      y += RULE;
-
-      if (y > H - PAD) break;
+    if (totalH > listH) {
+      var barH = Math.max(20, Math.floor(listH * listH / totalH));
+      var barY = y + Math.floor((s.scrollY / maxScroll) * (listH - barH));
+      ctx.fillRect(W - 6, barY, 4, barH);
     }
   },
 
