@@ -35,17 +35,6 @@ module.exports = {
       drawButton(ctx, env, 'Clear', W - PAD - clrM.width - GAP * 2, PAD - 2, clrM.width + GAP * 2, 28, 'clear_done');
     }
 
-    // Handle keyboard input
-    if (env.input.key === 'Enter' && s.inputBuf.trim()) {
-      items.push({ text: s.inputBuf.trim(), done: false });
-      s.inputBuf = '';
-      s.scrollY = items.length; // will be clamped below
-    } else if (env.input.key === 'Backspace') {
-      s.inputBuf = s.inputBuf.slice(0, -1);
-    } else if (env.input.text) {
-      s.inputBuf += env.input.text;
-    }
-
     // Handle tap to toggle / clear done
     if (env.input.hit === 'clear_done') {
       for (var di = items.length - 1; di >= 0; di--) {
@@ -129,8 +118,19 @@ module.exports = {
       centerText(ctx, 'No tasks yet', startY + GAP * 2, W);
     }
 
-    // Input field
-    drawTextField(ctx, env, s.inputBuf, PAD, inputY, W - PAD * 2, boxH, 'input_focus', { focused: true });
+    var inputFieldResult = inputField(ctx, env, s, 'inputBuf', {
+      id: 'input_focus',
+      x: PAD,
+      y: inputY,
+      w: W - PAD * 2,
+      h: boxH,
+      focused: true
+    });
+    if (inputFieldResult.submitted && s.inputBuf.trim()) {
+      items.push({ text: s.inputBuf.trim(), done: false });
+      s.inputBuf = '';
+      s.scrollY = items.length;
+    }
   },
 
   destroy(env) {

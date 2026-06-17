@@ -155,9 +155,15 @@ module.exports = {
     y += FONT.body + GAP * 2;
 
     var fieldH = 48;
-    drawTextField(ctx, env, st.title, PAD, y, W - PAD * 2, fieldH, 'title_input', { focused: true, placeholder: 'Event title' });
-    if (env.input.key === 'Backspace') st.title = st.title.slice(0, -1);
-    else if (env.input.text && env.input.text.length === 1) st.title += env.input.text;
+    inputField(ctx, env, st, 'title', {
+      id: 'title_input',
+      x: PAD,
+      y: y,
+      w: W - PAD * 2,
+      h: fieldH,
+      focused: true,
+      placeholder: 'Event title'
+    });
     y += fieldH + GAP * 2;
 
     var halfW = (W - PAD * 2 - GAP) / 2;

@@ -71,25 +71,6 @@ module.exports = {
     var inline = p._replyTab != null;
     var focused = !inline || p._focused === true;
 
-    // --- key input -> draft (the field is the only text sink) ---
-    if (focused) {
-    var k = env.input.key;
-    if (k === 'Enter') {
-      var d = env.state.draft;
-      if (multi) {
-        var picked = opts.filter(function (_, i) { return env.state.sel[i]; });
-        if (d) picked.push(d);
-        if (picked.length) reply(env, picked.join(', '));
-      } else if (d) {
-        reply(env, d);
-      }
-    } else if (k === 'Backspace') {
-      env.state.draft = env.state.draft.slice(0, -1);
-    } else if (env.input.text && env.input.text.length === 1) {
-      env.state.draft += env.input.text;
-    }
-    }  // end if (focused)
-
     var W = env.w, H = env.h, pad = GAP;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -108,8 +89,29 @@ module.exports = {
       var sw = 96;
       var fw = W - pad * 2 - (showField ? GAP + sw : 0);
       if (showField) {
-        drawTextField(ctx, env, env.state.draft, pad, bottomTop, fw, ih, 'fld',
-          { focused: focused, placeholder: p.placeholder || 'Other...' });
+        var draftField = inputField(ctx, env, env.state, 'draft', {
+          id: 'fld',
+          x: pad,
+          y: bottomTop,
+          w: fw,
+          h: ih,
+          focused: focused,
+          placeholder: p.placeholder || 'Other...'
+        });
+        if (draftField.submitted) {
+          var d = env.state.draft;
+          if (multi) {
+            var picked = opts.filter(function (_, i) { return env.state.sel[i]; });
+            if (d) picked.push(d);
+            if (picked.length) reply(env, picked.join(', '));
+          } else if (d) {
+            reply(env, d);
+          }
+        }
+      }
+      if (!showField && focused && env.input.key === 'Enter') {
+        var picked0 = opts.filter(function (_, k) { return env.state.sel[k]; });
+        if (picked0.length) reply(env, picked0.join(', '));
       }
       var bx = showField ? pad + fw + GAP : pad;
       var bwSend = showField ? sw : W - pad * 2;

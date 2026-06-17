@@ -352,10 +352,6 @@ function renderSearch(ctx, env) {
 
   if (backPressed(env)) { s.view = 'list'; return; }
 
-  if (env.input.key === 'Backspace') { s.searchBuf = s.searchBuf.substring(0, s.searchBuf.length - 1); }
-  else if (env.input.key === 'Enter' && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); }
-  else if (env.input.text && env.input.text.length === 1) { s.searchBuf += env.input.text; }
-
   for (var i = 0; i < (s.searchResults ? s.searchResults.length : 0); i++) {
     if (env.input.hit === 'result_' + i) {
       var r = s.searchResults[i];
@@ -370,7 +366,16 @@ function renderSearch(ctx, env) {
   var y = drawHeader(ctx, env, 'Add City');
   y += GAP;
 
-  drawTextField(ctx, env, s.searchBuf, PAD, y, W - PAD * 2, 48, 'search_field', { focused: true, placeholder: 'Type city name, press Enter' });
+  var searchField = inputField(ctx, env, s, 'searchBuf', {
+    id: 'search_field',
+    x: PAD,
+    y: y,
+    w: W - PAD * 2,
+    h: 48,
+    focused: true,
+    placeholder: 'Type city name, press Enter'
+  });
+  if (searchField.submitted && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); }
   y += 48 + GAP * 2;
 
   if (s.searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y, W); return; }

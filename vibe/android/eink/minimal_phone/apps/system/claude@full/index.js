@@ -292,20 +292,6 @@ module.exports = {
     // list; Enter (or tapping + New) kicks off a session, using the query as
     // the initial prompt (empty query = plain shell start). The field
     // auto-expands as a long prompt wraps; the button stays anchored top-right.
-    if (env.input.key === 'Backspace') {
-      s.query = s.query.slice(0, -1);
-      s.scroll = 0;
-    } else if (env.input.key === 'Enter') {
-      var prompt = s.query;
-      s.query = '';
-      s.scroll = 0;
-      this._launchSession(env, '', prompt, 'codex');
-      return;
-    } else if (env.input.text && env.input.text.length === 1) {
-      s.query += env.input.text;
-      s.scroll = 0;
-    }
-
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
     // Field flexes; new sessions currently default to Codex.
@@ -317,7 +303,25 @@ module.exports = {
     var rowH = Math.max(48, textFieldHeight(ctx, s.query, fieldW, fieldOpts));
 
     var ry = ly.reserve(rowH);
-    drawTextField(ctx, env, s.query, fieldX, ry, fieldW, rowH, 'search', fieldOpts);
+    var promptField = inputField(ctx, env, s, 'query', {
+      id: 'search',
+      x: fieldX,
+      y: ry,
+      w: fieldW,
+      h: rowH,
+      focused: true,
+      multiline: true,
+      maxLines: maxLines,
+      placeholder: 'Type prompt + Enter, or search'
+    });
+    if (promptField.changed) s.scroll = 0;
+    if (promptField.submitted) {
+      var prompt = s.query;
+      s.query = '';
+      s.scroll = 0;
+      this._launchSession(env, '', prompt, 'codex');
+      return;
+    }
     if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true })) {
       var prompt = s.query;
       s.query = '';

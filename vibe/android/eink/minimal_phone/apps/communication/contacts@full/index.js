@@ -110,18 +110,19 @@ module.exports = {
 };
 
 function renderList(ctx, env, s, W, H, y) {
-  if (env.input.key === 'Backspace' && s.mode === 'list') {
-    s.searchBuf = s.searchBuf.slice(0, -1);
-  } else if (env.input.text && s.mode === 'list') {
-    s.searchBuf += env.input.text;
-  }
-
   ctx.setFont(FONT.body);
   var searchBoxH = FONT.body + PAD;
   var addBtnW = searchBoxH;
   var fieldW = W - PAD * 2 - addBtnW - GAP;
-  drawTextField(ctx, env, s.searchBuf, PAD, y, fieldW, searchBoxH, 'search',
-    { focused: true, placeholder: 'Search...' });
+  inputField(ctx, env, s, 'searchBuf', {
+    id: 'search',
+    x: PAD,
+    y: y,
+    w: fieldW,
+    h: searchBoxH,
+    focused: true,
+    placeholder: 'Search...'
+  });
   drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
     'add_new');
   if (env.input.hit === 'add_new') {
@@ -236,14 +237,6 @@ function renderAdd(ctx, env, s, W, H, y) {
 
   if (env.input.key === 'Tab') {
     buf.field = (buf.field + 1) % 3;
-  } else if (env.input.key === 'Backspace') {
-    var k = keys[buf.field];
-    buf[k] = buf[k].slice(0, -1);
-  } else if (env.input.key === 'Enter' && buf.name.trim()) {
-    saveNewContact(env, s);
-    return;
-  } else if (env.input.text) {
-    buf[keys[buf.field]] += env.input.text;
   }
 
   y += GAP;
@@ -257,6 +250,7 @@ function renderAdd(ctx, env, s, W, H, y) {
   var fieldInputM = ctx.measureText('Mg');
   var boxH = fieldInputM.height + PAD;
   var fieldH = fieldLabelM.height + GAP + boxH + GAP;
+  var submitted = false;
 
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
@@ -264,13 +258,18 @@ function renderAdd(ctx, env, s, W, H, y) {
     ctx.fillText(fields[i].toUpperCase(), PAD, fy);
     var boxY = fy + fieldLabelM.height + GAP;
     ctx.setFont(FONT.body);
-    drawTextField(ctx, env, buf[keys[i]] || '', PAD, boxY, W - PAD * 2, boxH,
-      'field:' + i, { focused: buf.field === i });
+    var field = inputField(ctx, env, buf, keys[i], {
+      id: 'field:' + i,
+      focusKey: 'field',
+      focusValue: i,
+      x: PAD,
+      y: boxY,
+      w: W - PAD * 2,
+      h: boxH
+    });
+    if (field.submitted) submitted = true;
   }
-
-  if (env.input.hit && env.input.hit.indexOf('field:') === 0) {
-    buf.field = parseInt(env.input.hit.slice(6));
-  }
+  if (submitted && buf.name.trim()) { saveNewContact(env, s); return; }
 
   var saveY = y + fields.length * fieldH + GAP * 2;
   ctx.setFont(FONT.body);
@@ -315,4 +314,3 @@ function saveNewContact(env, s) {
     scheduleRerender(env);
   });
 }
-

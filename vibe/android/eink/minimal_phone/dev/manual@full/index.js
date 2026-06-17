@@ -87,7 +87,8 @@ module.exports = {
       fsWriteStatus: null,
       fsReadResult: null,
       stateCount: 0,
-      clipResult: null
+      clipResult: null,
+      demoInput: ''
     });
   },
 
@@ -218,6 +219,16 @@ function pgComponents(ctx, env, s, y) {
   d.code('drawTextField(ctx,env,text,x,y,w,h,id,opts)');
   ctx.setFont(FONT.body);
   drawTextField(ctx, env, '', MARGIN, d.y, d.w, 48, 'demo_field', { placeholder: 'Placeholder text...' });
+  d.y += 58;
+  d.code('inputField(ctx,env,state,key,opts)');
+  inputField(ctx, env, env.state, 'demoInput', {
+    id: 'demo_input',
+    x: MARGIN,
+    y: d.y,
+    w: d.w,
+    h: 48,
+    placeholder: 'Tap to type...'
+  });
   d.y += 58;
 
   d.section('Formatters');

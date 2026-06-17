@@ -137,31 +137,20 @@ module.exports = {
     var fieldW = W - PAD * 2 - 80 - GAP;
     var fieldH = 44;
 
-    // Handle text input
-    if (env.state.inputFocused) {
-      if (env.input.key === 'Backspace') {
-        env.state.inputText = env.state.inputText.slice(0, -1);
-      } else if (env.input.key === 'Enter') {
-        if (env.state.inputText.trim()) {
-          habits.push({ name: env.state.inputText.trim(), days: {} });
-          env.state.inputText = '';
-        }
-      } else if (env.input.text && env.input.text.length === 1) {
-        env.state.inputText += env.input.text;
-      }
-    }
-
-    if (env.input.hit === 'input_field') {
-      env.state.inputFocused = true;
-    } else if (env.input.hit && env.input.hit !== 'input_field') {
-      env.state.inputFocused = false;
-    }
-
     ctx.setFont(FONT.body);
-    drawTextField(ctx, env, env.state.inputText, PAD, inputY, fieldW, fieldH, 'input_field', {
-      focused: env.state.inputFocused,
+    var habitField = inputField(ctx, env, env.state, 'inputText', {
+      id: 'input_field',
+      focusKey: 'inputFocus',
+      x: PAD,
+      y: inputY,
+      w: fieldW,
+      h: fieldH,
       placeholder: 'New habit...'
     });
+    if (habitField.submitted && env.state.inputText.trim()) {
+      habits.push({ name: env.state.inputText.trim(), days: {} });
+      env.state.inputText = '';
+    }
 
     ctx.setColor('#000000');
     drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, 80, fieldH, 'add_btn', { filled: true });
@@ -176,4 +165,3 @@ module.exports = {
     env.cancelTimers();
   }
 };
-

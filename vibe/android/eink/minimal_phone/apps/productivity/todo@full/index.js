@@ -46,9 +46,17 @@ module.exports = {
     if (!compact) {
       ly.gap();
       var fieldH = 48;
-      if (env.input.key === 'Backspace') {
-        s.query = s.query.slice(0, -1);
-      } else if (env.input.key === 'Enter') {
+      var fy = ly.reserve(fieldH);
+      var field = inputField(ctx, env, s, 'query', {
+        id: 'todo_input',
+        x: PAD,
+        y: fy,
+        w: W - PAD * 2,
+        h: fieldH,
+        focused: true,
+        placeholder: 'Type then Enter to add...'
+      });
+      if (field.submitted) {
         if (s.query.length > 0) {
           s.items.unshift({
             id: s.nextId++,
@@ -58,13 +66,7 @@ module.exports = {
           });
           s.query = '';
         }
-      } else if (env.input.text && env.input.text.length === 1) {
-        s.query += env.input.text;
       }
-      var fy = ly.reserve(fieldH);
-      drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'todo_input', {
-        focused: true, placeholder: 'Type then Enter to add…'
-      });
       ly.gap(GAP);
     }
 

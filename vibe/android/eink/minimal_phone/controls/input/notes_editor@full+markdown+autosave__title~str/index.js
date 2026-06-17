@@ -53,11 +53,23 @@ module.exports = {
     var fieldH = 36;
     var fieldY = y;
 
-    // Handle typing into search field
-    if (env.input.key === 'Backspace') {
-      s.query = s.query.slice(0, -1);
-      s.listScroll = 0;
-    } else if (env.input.key === 'Enter') {
+    if (env.input.key === 'ArrowDown') {
+      s.listScroll++;
+    } else if (env.input.key === 'ArrowUp') {
+      if (s.listScroll > 0) s.listScroll--;
+    }
+
+    var searchField = inputField(ctx, env, s, 'query', {
+      id: 'search',
+      x: PAD,
+      y: fieldY,
+      w: W - PAD * 2,
+      h: fieldH,
+      focused: true,
+      placeholder: 'Search or create...'
+    });
+    if (searchField.changed) s.listScroll = 0;
+    if (searchField.submitted) {
       var filtered = this._filter(s.notes, s.query);
       if (filtered.length > 0) {
         // Open first match
@@ -73,18 +85,7 @@ module.exports = {
         s.cursorCol = 0;
       }
       return;
-    } else if (env.input.key === 'ArrowDown') {
-      s.listScroll++;
-    } else if (env.input.key === 'ArrowUp') {
-      if (s.listScroll > 0) s.listScroll--;
-    } else if (env.input.text) {
-      s.query += env.input.text;
-      s.listScroll = 0;
     }
-
-    drawTextField(ctx, env, s.query, PAD, fieldY, W - PAD * 2, fieldH, 'search', {
-      focused: true, placeholder: 'Search or create...'
-    });
     y = fieldY + fieldH + GAP * 2;
 
     // Filter and sort notes

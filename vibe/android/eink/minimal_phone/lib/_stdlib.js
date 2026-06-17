@@ -697,20 +697,22 @@ function _fieldFilterValue(prev, raw, filter, opts) {
 function inputField(ctx, env, state, key, opts) {
   opts = opts || {};
   var id = opts.id || key;
+  var focusValue = opts.focusValue != null ? opts.focusValue : id;
   var focusKey = opts.focusKey || 'focus';
   var x = opts.x, y = opts.y, w = opts.w, h = opts.h;
   if (opts.rect) { x = opts.rect[0]; y = opts.rect[1]; w = opts.rect[2]; h = opts.rect[3]; }
 
   if (state[key] == null) state[key] = '';
   var before = String(state[key]);
-  var focused = state[focusKey] === id;
+  var forcedFocus = opts.focused === true;
+  var focused = forcedFocus || state[focusKey] === focusValue;
   var submitted = false;
 
   if (env.input.hit === id) {
-    state[focusKey] = id;
+    state[focusKey] = focusValue;
     focused = true;
     env.showKeyboard(opts.keyboard || opts.mode || 'text');
-  } else if (focused && env.input.hit) {
+  } else if (!forcedFocus && focused && env.input.hit) {
     state[focusKey] = null;
     focused = false;
     env.hideKeyboard();

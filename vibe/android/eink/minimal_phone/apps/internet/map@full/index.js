@@ -720,21 +720,20 @@ function renderSearch(ctx, env) {
 
   // Text field
   y += GAP;
-  if (env.input.key && env.input.key !== 'Enter' && env.input.key !== 'Backspace') {
-    if (env.input.text) {
-      s.searchText += env.input.text;
-    }
-  }
-  if (env.input.key === 'Backspace') {
-    s.searchText = s.searchText.slice(0, -1);
-  }
-  if (env.input.key === 'Enter' && s.searchText.length > 0) {
+  var searchField = inputField(ctx, env, s, 'searchText', {
+    id: 'search_field',
+    x: PAD,
+    y: y,
+    w: W - PAD * 2,
+    h: 40,
+    focused: true,
+    placeholder: 'Search places...'
+  });
+  if (searchField.submitted && s.searchText.length > 0) {
     searchPlace(env, s.searchText);
     s.mode = 'results';
     return;
   }
-
-  drawTextField(ctx, env, s.searchText, PAD, y, W - PAD * 2, 40, 'search_field', { focused: true, placeholder: 'Search places...' });
   y += 50;
 
   // Search button

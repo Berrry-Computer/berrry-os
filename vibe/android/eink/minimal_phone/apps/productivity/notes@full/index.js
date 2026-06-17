@@ -37,10 +37,24 @@ module.exports = {
 
     // Search/create field
     var fieldH = FONT.body + PAD
-    if (env.input.key === 'Backspace') {
-      s.query = s.query.slice(0, -1)
-      s.listScroll = 0
-    } else if (env.input.key === 'Enter') {
+    if (env.input.key === 'ArrowDown') {
+      s.listScroll++
+    } else if (env.input.key === 'ArrowUp') {
+      if (s.listScroll > 0) s.listScroll--
+    }
+
+    var fy = ly.reserve(fieldH)
+    var searchField = inputField(ctx, env, s, 'query', {
+      id: 'search',
+      x: PAD,
+      y: fy,
+      w: W - PAD * 2,
+      h: fieldH,
+      focused: true,
+      placeholder: 'Search or create...'
+    })
+    if (searchField.changed) s.listScroll = 0
+    if (searchField.submitted) {
       var filtered = this._filter(s.notes, s.query)
       if (filtered.length > 0) {
         s.activeId = filtered[0].id
@@ -53,19 +67,8 @@ module.exports = {
         s.activeId = id
       }
       return
-    } else if (env.input.key === 'ArrowDown') {
-      s.listScroll++
-    } else if (env.input.key === 'ArrowUp') {
-      if (s.listScroll > 0) s.listScroll--
-    } else if (env.input.text) {
-      s.query += env.input.text
-      s.listScroll = 0
     }
 
-    var fy = ly.reserve(fieldH)
-    drawTextField(ctx, env, s.query, PAD, fy, W - PAD * 2, fieldH, 'search', {
-      focused: true, placeholder: 'Search or create...'
-    })
     ly.gap(GAP * 2)
 
     // Filter and sort

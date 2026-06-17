@@ -384,13 +384,7 @@ function renderAlarm(ctx, env, y) {
       if (env.input.hit === 'arep_' + REPEAT_OPTS[rp].key) s.alarmRepeat = REPEAT_OPTS[rp].key;
     }
 
-    if (s.alarmEditField === 'label') {
-      // Letters (and digits) build the label; Backspace trims it.
-      if (env.input.key === 'Backspace') s.alarmLabel = (s.alarmLabel || '').slice(0, -1);
-      else if (env.input.text && env.input.text.length === 1 && env.input.text >= ' ' && (s.alarmLabel || '').length < 24) {
-        s.alarmLabel = (s.alarmLabel || '') + env.input.text;
-      }
-    } else {
+    if (s.alarmEditField !== 'label') {
       // Hour/minute digit entry.
       if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
         var digit = env.input.text;
@@ -461,9 +455,17 @@ function renderAlarm(ctx, env, y) {
     // Label field (reset font — the digit boxes left it at jumbo)
     var lblH = 46;
     ctx.setFont(FONT.body);
-    drawTextField(ctx, env, s.alarmLabel || '', PAD, y, W - PAD * 2, lblH, 'afield_label',
-      { focused: s.alarmEditField === 'label', placeholder: 'Label (optional)' });
-    env.hitZone(PAD, y, W - PAD * 2, lblH, 'afield_label');
+    inputField(ctx, env, s, 'alarmLabel', {
+      id: 'afield_label',
+      focusKey: 'alarmEditField',
+      focusValue: 'label',
+      x: PAD,
+      y: y,
+      w: W - PAD * 2,
+      h: lblH,
+      maxLen: 24,
+      placeholder: 'Label (optional)'
+    });
     y += lblH + GAP * 2;
 
     // Repeat chips

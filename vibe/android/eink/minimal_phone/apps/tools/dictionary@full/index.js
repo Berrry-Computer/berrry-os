@@ -48,20 +48,20 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Dictionary');
     y += GAP;
 
-    if (env.input.text && env.input.text.length === 1) {
-      s.query += env.input.text;
-      s.scroll = 0;
-    }
-    if (env.input.key === 'Backspace') {
-      s.query = s.query.slice(0, -1);
-      s.scroll = 0;
-    }
-    if (env.input.key === 'Enter' && s.query.trim()) {
+    var searchField = inputField(ctx, env, s, 'query', {
+      id: 'search',
+      x: PAD,
+      y: y,
+      w: w - PAD * 2,
+      h: 48,
+      focused: true,
+      placeholder: 'Type word, press Enter...'
+    });
+    if (searchField.changed) s.scroll = 0;
+    if (searchField.submitted && s.query.trim()) {
       selectWord(env, s.query.trim());
       return;
     }
-
-    drawTextField(ctx, env, s.query, PAD, y, w - PAD * 2, 48, 'search', { focused: true, placeholder: 'Type word, press Enter...' });
     y += 48 + GAP * 2;
 
     if (_fetching) {

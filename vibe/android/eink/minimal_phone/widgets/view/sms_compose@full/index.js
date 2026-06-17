@@ -69,13 +69,18 @@ module.exports = {
     ctx.fillText('TO', PAD, y);
     y += FONT.label + GAP;
 
-    if (s.composeFocus === 'number') {
-      if (env.input.key === 'Backspace') { s.composeNumber = s.composeNumber.slice(0, -1); s.composeName = ''; }
-      else if (env.input.key === 'Enter') s.composeFocus = 'message';
-      else if (env.input.text) { s.composeNumber += env.input.text; s.composeName = ''; }
-    }
-    drawTextField(ctx, env, s.composeNumber, PAD, y, W - PAD * 2, 48, 'to_field', { focused: s.composeFocus === 'number', placeholder: 'Name or number' });
-    if (env.input.hit === 'to_field') s.composeFocus = 'number';
+    var toField = inputField(ctx, env, s, 'composeNumber', {
+      id: 'to_field',
+      focusKey: 'composeFocus',
+      focusValue: 'number',
+      x: PAD,
+      y: y,
+      w: W - PAD * 2,
+      h: 48,
+      placeholder: 'Name or number'
+    });
+    if (toField.changed) s.composeName = '';
+    if (toField.submitted) s.composeFocus = 'message';
     y += 48 + GAP;
 
     // Resolved-contact hint, or live autocomplete suggestions while typing.
@@ -124,12 +129,17 @@ module.exports = {
     ctx.fillText('MESSAGE', PAD, y);
     y += FONT.label + GAP;
 
-    if (s.composeFocus === 'message') {
-      if (env.input.key === 'Backspace') { s.msgBuf = s.msgBuf.slice(0, -1); _sendErr = false; }
-      else if (env.input.text && env.input.key !== 'Tab') { s.msgBuf += env.input.text; _sendErr = false; }
-    }
-    drawTextField(ctx, env, s.msgBuf, PAD, y, W - PAD * 2, 120, 'msg_field', { focused: s.composeFocus === 'message', placeholder: 'Type message...' });
-    if (env.input.hit === 'msg_field') s.composeFocus = 'message';
+    var msgField = inputField(ctx, env, s, 'msgBuf', {
+      id: 'msg_field',
+      focusKey: 'composeFocus',
+      focusValue: 'message',
+      x: PAD,
+      y: y,
+      w: W - PAD * 2,
+      h: 120,
+      placeholder: 'Type message...'
+    });
+    if (msgField.changed) _sendErr = false;
     y += 120 + GAP * 2;
 
     var canSend = s.composeNumber.trim().length > 0 && s.msgBuf.trim().length > 0;
@@ -158,7 +168,7 @@ module.exports = {
       doSend(s.composeNumber.trim(), s.msgBuf.trim());
     }
 
-    if (env.input.key === 'Enter' && s.composeFocus === 'message' && canSend) {
+    if (msgField.submitted && canSend) {
       doSend(s.composeNumber.trim(), s.msgBuf.trim());
     }
   },

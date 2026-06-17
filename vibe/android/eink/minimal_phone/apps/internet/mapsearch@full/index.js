@@ -35,17 +35,18 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Search');
     var inp = env.input;
 
-    // Text input
-    if (inp.key && inp.key !== 'Enter' && inp.key !== 'Backspace' && inp.text) {
-      s.q += inp.text;
-    }
-    if (inp.key === 'Backspace') s.q = s.q.slice(0, -1);
-    if (inp.key === 'Enter' && s.q) runSearch(env, s.q);
-
     y += GAP;
     var fieldW = W - PAD * 2 - 80 - GAP;
-    drawTextField(ctx, env, s.q, PAD, y, fieldW, 44, 'q',
-      { focused: true, placeholder: 'Place or address' });
+    var searchField = inputField(ctx, env, s, 'q', {
+      id: 'q',
+      x: PAD,
+      y: y,
+      w: fieldW,
+      h: 44,
+      focused: true,
+      placeholder: 'Place or address'
+    });
+    if (searchField.submitted && s.q) runSearch(env, s.q);
     drawButton(ctx, env, 'Go', W - PAD - 80, y, 80, 44, 'go', { filled: true });
     if (inp.hit === 'go' && s.q) runSearch(env, s.q);
     y += 44 + GAP;

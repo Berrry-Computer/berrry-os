@@ -292,17 +292,23 @@ module.exports = {
       })['catch'](function() { _sending = false; _sendErr = true; });
     }
 
-    if (env.input.key === 'Backspace') { s.msgBuf = s.msgBuf.slice(0, -1); _sendErr = false; }
-    else if (env.input.key === 'Enter' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
-    else if (env.input.text) { s.msgBuf += env.input.text; _sendErr = false; }
-
     if (_sendErr) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
       ctx.fillText('Send failed — tap Send to retry', PAD, inputY - FONT.small - 4);
     }
 
-    drawTextField(ctx, env, s.msgBuf, PAD, inputY, W - PAD * 2 - sendBtnW - GAP, inputH, 'msg_input', { focused: true, placeholder: 'Type message...' });
+    var msgField = inputField(ctx, env, s, 'msgBuf', {
+      id: 'msg_input',
+      x: PAD,
+      y: inputY,
+      w: W - PAD * 2 - sendBtnW - GAP,
+      h: inputH,
+      focused: true,
+      placeholder: 'Type message...'
+    });
+    if (msgField.changed) _sendErr = false;
+    if (msgField.submitted && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
     drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0 });
 
     if (env.input.hit === 'send_btn' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());

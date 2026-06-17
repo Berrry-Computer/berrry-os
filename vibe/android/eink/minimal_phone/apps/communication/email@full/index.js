@@ -134,19 +134,23 @@ module.exports = {
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
       var focused = s.setupField === i;
-      if (focused) {
-        if (env.input.key === 'Backspace') s[f.key] = s[f.key].slice(0, -1);
-        else if (env.input.text && env.input.key !== 'Tab') s[f.key] += env.input.text;
-      }
 
       ctx.setFont(FONT.label);
       ctx.fillText(f.label.toUpperCase(), PAD, ly.y);
       ly.advance(FONT.label + GAP);
       ctx.setFont(FONT.body);
-      drawTextField(ctx, env, s[f.key], PAD, ly.y, W - PAD * 2, fieldH, 'setup_' + i, { focused: focused, placeholder: f.placeholder });
+      inputField(ctx, env, s, f.key, {
+        id: 'setup_' + i,
+        focusKey: 'setupField',
+        focusValue: i,
+        x: PAD,
+        y: ly.y,
+        w: W - PAD * 2,
+        h: fieldH,
+        focused: focused,
+        placeholder: f.placeholder
+      });
       ly.advance(fieldH + GAP * 2);
-
-      if (env.input.hit === 'setup_' + i) s.setupField = i;
     }
 
     ly.gap();
@@ -401,12 +405,7 @@ module.exports = {
     var key = env.input.key;
     var text = env.input.text;
 
-    if (s.composeFocus === 'to' || s.composeFocus === 'subject') {
-      var field = s.composeFocus === 'to' ? 'composeTo' : 'composeSubject';
-      if (key === 'Backspace') s[field] = s[field].slice(0, -1);
-      else if (key === 'Enter') s.composeFocus = s.composeFocus === 'to' ? 'subject' : 'body';
-      else if (text && key !== 'Escape' && key !== 'Tab') s[field] += text;
-    } else if (s.composeFocus === 'body') {
+    if (s.composeFocus === 'body') {
       var lines = s.composeLines;
       if (!lines) { lines = ['']; s.composeLines = lines; }
       var cl = s.composeCursorLine;
@@ -462,16 +461,32 @@ module.exports = {
     ctx.setFont(FONT.body);
     ctx.fillText('To:', PAD, ly.y + (fieldH - FONT.body) / 2);
     var labelW = ctx.measureText('To:').width + GAP;
-    drawTextField(ctx, env, s.composeTo, PAD + labelW, ly.y, W - PAD * 2 - labelW, fieldH, 'field_to', {
-      focused: s.composeFocus === 'to', placeholder: 'recipient'
+    var toField = inputField(ctx, env, s, 'composeTo', {
+      id: 'field_to',
+      focusKey: 'composeFocus',
+      focusValue: 'to',
+      x: PAD + labelW,
+      y: ly.y,
+      w: W - PAD * 2 - labelW,
+      h: fieldH,
+      placeholder: 'recipient'
     });
+    if (toField.submitted) s.composeFocus = 'subject';
     ly.advance(fieldH + GAP);
 
     ctx.fillText('Subj:', PAD, ly.y + (fieldH - FONT.body) / 2);
     labelW = ctx.measureText('Subj:').width + GAP;
-    drawTextField(ctx, env, s.composeSubject, PAD + labelW, ly.y, W - PAD * 2 - labelW, fieldH, 'field_subject', {
-      focused: s.composeFocus === 'subject', placeholder: 'subject'
+    var subjectField = inputField(ctx, env, s, 'composeSubject', {
+      id: 'field_subject',
+      focusKey: 'composeFocus',
+      focusValue: 'subject',
+      x: PAD + labelW,
+      y: ly.y,
+      w: W - PAD * 2 - labelW,
+      h: fieldH,
+      placeholder: 'subject'
     });
+    if (subjectField.submitted) s.composeFocus = 'body';
     ly.advance(fieldH + GAP);
 
     ly.rule(ctx, W - PAD * 2, PAD);

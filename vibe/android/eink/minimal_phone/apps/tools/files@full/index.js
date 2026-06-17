@@ -25,7 +25,7 @@ function titleFor(path) {
 function setDirectory(s, path) {
   s.path = cleanPath(path);
   s.page = 0;
-  s.inputFocused = false;
+  s.inputFocus = null;
 }
 
 function openPath(env, s, path) {
@@ -64,8 +64,9 @@ module.exports = {
     initState(env, {
       path: cleanPath(p.path || VIBE_ROOT),
       inputPath: '',
-      inputFocused: false,
-      page: 0
+      inputFocus: null,
+      page: 0,
+      expandedDir: -1,
     });
   },
 
@@ -86,30 +87,26 @@ module.exports = {
     var fieldH = 44;
     ctx.setFont(FONT.body);
 
-    if (s.inputFocused) {
-      if (env.input.key === 'Backspace') {
-        s.inputPath = s.inputPath.substring(0, s.inputPath.length - 1);
-      } else if (env.input.key === 'Enter' && s.inputPath) {
-        openPath(env, s, s.inputPath);
-        return;
-      } else if (env.input.text && env.input.text.length === 1) {
-        s.inputPath = (s.inputPath || '') + env.input.text;
-      }
-    }
-
     drawButton(ctx, env, 'Top', PAD, y, 58, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
-    drawTextField(ctx, env, s.inputPath, PAD + 66, y, W - PAD * 2 - 126, fieldH, 'path_input', {
-      focused: s.inputFocused,
+    var pathField = inputField(ctx, env, s, 'inputPath', {
+      id: 'path_input',
+      focusKey: 'inputFocus',
+      x: PAD + 66,
+      y: y,
+      w: W - PAD * 2 - 126,
+      h: fieldH,
       placeholder: 'path...',
+      hideOnSubmit: true
     });
+    if (pathField.submitted && s.inputPath) {
+      openPath(env, s, s.inputPath);
+      return;
+    }
     var goPressed = env.input.pressed === 'go_btn';
     drawButton(ctx, env, 'GO', W - PAD - 50, y, 50, fieldH, 'go_btn', { filled: goPressed });
-    env.hitZone(PAD + 66, y, W - PAD * 2 - 126, fieldH, 'path_input');
 
     if (env.input.hit === 'top_btn') {
       setDirectory(s, VIBE_ROOT);
-    } else if (env.input.hit === 'path_input') {
-      s.inputFocused = !s.inputFocused;
     } else if (env.input.hit === 'go_btn' && s.inputPath) {
       openPath(env, s, s.inputPath);
       return;
@@ -156,7 +153,7 @@ module.exports = {
       if (sw.dir === 'right') s.page = Math.max(s.page - 1, 0);
     }
     var key = env.input.key;
-    if (!s.inputFocused) {
+    if (!s.inputFocus) {
       if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') {
         s.page = Math.min(s.page + 1, totalPages - 1);
       }
