@@ -56,6 +56,7 @@ function seedFromPayload(env) {
     st.hour = 9; st.min = 0; st.durMin = 60;
   }
   st.calIdx = 0;
+  st.titleFocus = null;
   st._seedTok = p._token;
   _cals = [];  // re-fetch fresh each open (cheap, keeps writable list current)
 }
@@ -69,25 +70,42 @@ function loadCals(env) {
   if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
 }
 
-// label on the left, [-] value [+] on the right (96px value slot).
+// label on the left, icon buttons + stable value box on the right.
 function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
-  var btn = h;
+  var btn = uiTouchSize(env, h, { min: 72, max: 96 });
+  var gap = GAP;
+  var valueW = uiSize(168, env, { min: 140, max: 210 });
   ctx.setFont(FONT.body);
   ctx.setColor('#000000');
-  ctx.fillText(label, x, y + Math.floor((h - FONT.body) / 2));
-  var plusX = x + w - btn;
-  var minusX = plusX - btn - 96;
-  drawButton(ctx, env, '-', minusX, y, btn, h, idMinus);
-  drawButton(ctx, env, '+', plusX, y, btn, h, idPlus);
+  var lm = ctx.measureText(label);
+  var minControlX = x + lm.width + gap * 2;
+  var controlW = btn * 2 + valueW + gap * 2;
+  var controlX = x + w - controlW;
+  if (controlX < minControlX) {
+    valueW = Math.max(uiSize(116, env, { min: 104, max: 140 }), x + w - minControlX - btn * 2 - gap * 2);
+    controlW = btn * 2 + valueW + gap * 2;
+    controlX = x + w - controlW;
+  }
+  ctx.fillText(label, x, y + Math.floor((btn - lm.height) / 2));
+
+  var minusX = controlX;
+  var valueX = minusX + btn + gap;
+  var plusX = valueX + valueW + gap;
+  drawIconButton(ctx, env, 'minus', minusX, y, btn, btn, idMinus);
+  ctx.setLineWidth(uiControlStroke(env));
+  ctx.strokeRect(valueX, y, valueW, btn);
+  ctx.setLineWidth(1);
   ctx.setFont(FONT.body);
   ctx.setColor('#000000');
   var vm = ctx.measureText(valueText);
-  var valCx = (minusX + btn + plusX) / 2;
-  ctx.fillText(valueText, valCx - vm.width / 2, y + Math.floor((h - vm.height) / 2));
+  ctx.fillText(valueText, valueX + Math.floor((valueW - vm.width) / 2), y + Math.floor((btn - vm.height) / 2));
+  drawIconButton(ctx, env, 'plus', plusX, y, btn, btn, idPlus);
+  return btn;
 }
 
 function finish(env) {
   env.cacheShared('calDirty', true);
+  env.hideKeyboard();
   env.back();
 }
 
@@ -147,6 +165,11 @@ module.exports = {
                       : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
 
     var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
+    if (st.titleFocus && backPressed(env)) {
+      st.titleFocus = null;
+      env.hideKeyboard();
+      return;
+    }
     if (handleBack(env)) return;
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -154,14 +177,15 @@ module.exports = {
     ctx.fillText(months[st.m] + ' ' + st.d + ', ' + st.y, PAD, y);
     y += FONT.body + GAP * 2;
 
-    var fieldH = 48;
+    var fieldH = uiTouchSize(env, 78, { min: 72, max: 104 });
     inputField(ctx, env, st, 'title', {
       id: 'title_input',
+      focusKey: 'titleFocus',
+      focusValue: 'title',
       x: PAD,
       y: y,
       w: W - PAD * 2,
       h: fieldH,
-      focused: true,
       placeholder: 'Event title'
     });
     y += fieldH + GAP * 2;
@@ -174,19 +198,19 @@ module.exports = {
     y += fieldH + GAP * 2;
 
     if (st.composeMode === 'timed') {
-      var rowH = 48;
-      drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
+      var rowH = uiTouchSize(env, 78, { min: 72, max: 96 });
+      var usedH = drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
       if (env.input.hit === 'hr_minus') st.hour = (st.hour + 23) % 24;
       if (env.input.hit === 'hr_plus') st.hour = (st.hour + 1) % 24;
-      y += rowH + GAP;
-      drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
+      y += usedH + GAP;
+      usedH = drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
       if (env.input.hit === 'min_minus') st.min = (st.min + 45) % 60;
       if (env.input.hit === 'min_plus') st.min = (st.min + 15) % 60;
-      y += rowH + GAP;
-      drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
+      y += usedH + GAP;
+      usedH = drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
       if (env.input.hit === 'dur_minus') st.durMin = clamp(st.durMin - 15, 15, 1440);
       if (env.input.hit === 'dur_plus') st.durMin = clamp(st.durMin + 15, 15, 1440);
-      y += rowH + GAP * 2;
+      y += usedH + GAP * 2;
     }
 
     ctx.setFont(FONT.small); ctx.setColor('#000000');
@@ -210,7 +234,7 @@ module.exports = {
     var canSave = !!st.title && !!cal;
     drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel');
     drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
-    if (env.input.hit === 'cancel') { env.back(); return; }
+    if (env.input.hit === 'cancel') { env.hideKeyboard(); env.back(); return; }
     if ((env.input.hit === 'save' || env.input.key === 'Enter') && canSave) save(env);
 
     if (_err) {
