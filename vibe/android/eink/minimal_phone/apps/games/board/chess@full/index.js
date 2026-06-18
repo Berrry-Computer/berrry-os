@@ -40,11 +40,14 @@ function drawPieceIcon(ctx, type, cx, cy, r, fg, bg) {
     rect(-9, 7, 18, 4);
     rect(-12, 11, 24, 4);
   } else if (type === 2) { // Knight
-    poly([-7,-12, 2,-15, 10,-9, 8,-3, 3,-1, 8,5, 5,9, -5,9, -7,4, -4,-1, -8,-4]);
-    rect(-7, 8, 17, 4);
+    poly([
+      -8,12, 9,12, 7,8, 3,5, 7,1, 9,-4,
+      6,-9, 1,-13, -6,-12, -10,-7, -7,-4,
+      -2,-3, -5,2, -3,7, -8,8
+    ]);
     rect(-11, 12, 24, 4);
     ctx.setColor(bg);
-    circle(2, -8, 1.4);
+    circle(1, -9, 1.2);
     poly([5,-6, 9,-5, 6,-3]);
     ctx.setColor(fg);
   } else if (type === 3) { // Bishop
@@ -73,11 +76,12 @@ function drawPieceIcon(ctx, type, cx, cy, r, fg, bg) {
     rect(-9, 7, 18, 4);
     rect(-13, 11, 26, 4);
   } else if (type === 6) { // King
-    rect(-2, -15, 4, 8);
-    rect(-7, -12, 14, 3);
-    poly([-9,-6, 9,-6, 6,7, -6,7]);
-    rect(-8, 7, 16, 4);
-    rect(-12, 11, 24, 4);
+    rect(-2, -15, 4, 7);
+    rect(-8, -12, 16, 3);
+    rect(-5, -7, 10, 4);
+    poly([-10,-3, 10,-3, 7,8, -7,8]);
+    rect(-9, 8, 18, 4);
+    rect(-13, 12, 26, 4);
   }
 }
 
