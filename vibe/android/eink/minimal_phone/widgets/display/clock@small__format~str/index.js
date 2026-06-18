@@ -27,9 +27,17 @@ module.exports = {
     }
 
     ctx.setColor('#000000');
-    ctx.setFont(FONT.hero);
+    var maxW = Math.max(1, W - PAD * 2);
+    var fontSize = FONT.hero;
+    while (fontSize > FONT.body) {
+      ctx.setFont(fontSize);
+      if (ctx.measureText(display).width <= maxW) break;
+      fontSize -= 2;
+    }
+    ctx.setFont(fontSize);
     var m = ctx.measureText(display);
-    ctx.fillText(display, Math.max(PAD, Math.floor((W - m.width) / 2)), Math.floor((H - m.height) / 2));
+    ctx.fillText(display, Math.max(PAD, Math.floor((W - m.width) / 2)),
+                 Math.floor((H - m.height) / 2));
   },
 
   destroy(env) {

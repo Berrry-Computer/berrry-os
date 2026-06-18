@@ -2,6 +2,52 @@ var android = require('./_android.js');
 
 var TABS = ['Clock', 'Alarm', 'Timer'];
 
+function fitFont(ctx, text, maxSize, minSize, maxW) {
+  var size = maxSize;
+  while (size > minSize) {
+    ctx.setFont(size);
+    if (ctx.measureText(text).width <= maxW) break;
+    size -= 2;
+  }
+  ctx.setFont(size);
+  return size;
+}
+
+function fontHeight(ctx, size, sample) {
+  ctx.setFont(size);
+  var m = ctx.measureText(sample || 'Ag');
+  return Math.max(size, m.height || 0);
+}
+
+function standardHeaderMetrics(env) {
+  var rowY = PAD - 4;
+  var rowH = FONT.back + 14;
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  var backW = Math.max(120, PAD * 2 + iconSz * 4);
+  var ruleY = rowY + rowH + GAP;
+  return {
+    rowY: rowY,
+    rowH: rowH,
+    iconSz: Math.min(iconSz, rowH),
+    backW: backW,
+    ruleY: ruleY,
+    contentY: ruleY + RULE + GAP
+  };
+}
+
+function clockBottomInset(env) {
+  return uiSize(104, env, { min: 88, max: 136 });
+}
+
+function clockControlStroke() {
+  return Math.max(1, Math.round(RULE / 2));
+}
+
+function drawClockButton(ctx, env, label, x, y, w, h, id, opts) {
+  ctx.setLineWidth(clockControlStroke());
+  return drawButton(ctx, env, label, x, y, w, h, id, opts);
+}
+
 // Format hour:minute respecting the 12/24h preference.
 function fmtHM(h, m, hour24) {
   if (hour24) return pad2(h) + ':' + pad2(m);
@@ -138,55 +184,64 @@ function cityTime(now, offset) {
 
 function drawTabBar(ctx, env, tab, running) {
   var W = env.w;
-  var barH = 50;
+  var chrome = standardHeaderMetrics(env);
 
-  // One bar: back chevron inline at the left, tabs filling the rest.
+  // Standard navbar frame: back chevron inline at the left, tabs filling the rest.
   ctx.setColor('#000000');
-  drawIcon(ctx, 'back', PAD, Math.floor((barH - 24) / 2), 24, 24);
-  var leftInset = PAD + 24 + GAP;
-  env.hitZone(0, 0, leftInset, barH, 'back_btn');
+  var cols = layoutX(0, W).split([chrome.backW, -1]);
+  var backSz = chrome.iconSz;
+  drawIcon(ctx, 'back', PAD, chrome.rowY + Math.floor((chrome.rowH - backSz) / 2), backSz, backSz);
+  env.hitZone(cols[0].x, 0, cols[0].w, chrome.contentY, 'back_btn');
 
   // Tabs distributed across the space right of the chevron; active underlined.
-  var tabW = Math.floor((W - leftInset) / TABS.length);
-  ctx.setFont(FONT.body);
+  var tabCols = layoutX(cols[1].x, cols[1].w).cols(TABS.length);
   for (var i = 0; i < TABS.length; i++) {
-    var tx = leftInset + i * tabW;
+    var col = tabCols[i];
     var label = TABS[i];
     var isRun = (i === 2 && running);
+    fitFont(ctx, label, FONT.title, FONT.body, col.w - GAP * 2);
     var tm = ctx.measureText(label);
-    var lx = tx + Math.floor((tabW - tm.width) / 2);
-    var ly = Math.floor((barH - FONT.body) / 2);
+    var lx = col.x + Math.floor((col.w - tm.width) / 2);
+    var ly = chrome.rowY + Math.floor((chrome.rowH - tm.height) / 2);
     ctx.fillText(label, lx, ly);
-    if (isRun) ctx.fillCircle(lx + tm.width + 9, ly + Math.floor(FONT.body / 2), 3);
-    if (i === tab) ctx.fillRect(lx, barH - 6, tm.width, 3);
-    env.hitZone(tx, 0, tabW, barH, 'tab_' + i);
+    if (isRun) ctx.fillCircle(lx + tm.width + GAP, ly + Math.floor(tm.height / 2), 5);
+    if (i === tab) ctx.fillRect(lx, chrome.ruleY - RULE * 2, tm.width, RULE);
+    env.hitZone(col.x, 0, col.w, chrome.contentY, 'tab_' + i);
   }
 
-  ctx.fillRect(0, barH, W, RULE);
-  return barH + RULE + GAP;
+  ctx.fillRect(0, chrome.ruleY, W, RULE);
+  return chrome.contentY;
 }
 
 // A section header row drawn at y: bold title at the left, a generous tactile
 // add-key at the right, rule under it. Returns height consumed.
 function drawSectionHeader(ctx, env, title, hitId, y) {
   var W = env.w;
-  var hdrH = 56;
+  var chrome = standardHeaderMetrics(env);
+  var hdrH = uiTouchSize(env, 108, { min: 96, max: 128 });
+  var addSize = Math.min(uiTouchSize(env, 92, { min: 84, max: 112 }), hdrH - GAP * 2);
+  var addSlotW = Math.max(addSize + GAP * 2, chrome.backW - PAD);
+  var cols = layoutX(PAD, W - PAD * 2).split([-1, addSlotW], GAP);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.section);
-  ctx.fillText(title, PAD, y + Math.floor((hdrH - FONT.section) / 2));
+  fitFont(ctx, title, FONT.title, FONT.section, cols[0].w);
+  var tm = ctx.measureText(title);
+  ctx.fillText(title, PAD, y + Math.floor((hdrH - tm.height) / 2));
 
   // Add: a solid rounded key (like a hardware button) — big, obvious, easy to
   // hit. Plus drawn as two white bars so it renders regardless of icon color.
-  var sz = 46;
-  var bx = W - PAD - sz, by = y + Math.floor((hdrH - sz) / 2);
-  ctx.fillRoundRect(bx, by, sz, sz, 12);
+  var sz = addSize;
+  var bx = cols[1].x + cols[1].w - sz;
+  var by = y + Math.floor((hdrH - sz) / 2);
+  ctx.fillRoundRect(bx, by, sz, sz, uiSize(12, env, { min: 10, max: 18 }));
   ctx.setColor('#FFFFFF');
-  var cx = bx + sz / 2, cy = by + sz / 2, arm = 10, th = 3;
+  var cx = bx + sz / 2, cy = by + sz / 2;
+  var arm = Math.floor(sz * 0.23);
+  var th = Math.max(5, Math.floor(sz * 0.055));
   ctx.fillRect(cx - arm, cy - th, arm * 2, th * 2);
   ctx.fillRect(cx - th, cy - arm, th * 2, arm * 2);
   ctx.setColor('#000000');
   // Comfortable tap target around the whole key.
-  env.hitZone(bx - GAP * 2, y, sz + PAD + GAP * 2, hdrH, hitId);
+  env.hitZone(cols[1].x, y, cols[1].w, hdrH, hitId);
 
   ctx.fillRect(PAD, y + hdrH, W - PAD * 2, RULE);
   return hdrH + RULE + GAP * 2;
@@ -226,18 +281,21 @@ function renderZonePicker(ctx, env, y) {
     return;
   }
 
-  var rowH = 58;
+  var pickerRowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 88 }),
+                            fontHeight(ctx, FONT.body, 'Pago Pago') + GAP * 3);
   scrollList(ctx, env, {
-    items: available, y: y, h: H - y, rowH: rowH, stateKey: 'zoneScroll',
+    items: available, y: y, h: H - y, rowH: pickerRowH, stateKey: 'zoneScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = available[idx];
       var t = cityTime(now, z.offset);
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      ctx.fillText(z.city, ix, iy + Math.floor((rowH - FONT.body) / 2));
-      rightText(ctx, fmtHM(t.h, t.m, s.hour24), iy + Math.floor((rowH - FONT.body) / 2), W);
-      env.hitZone(ix, iy, W - PAD * 2, rowH, 'addzone_' + idx);
-      ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
+      var cityM = ctx.measureText(z.city);
+      var textY = iy + Math.floor((pickerRowH - cityM.height) / 2);
+      ctx.fillText(z.city, ix, textY);
+      rightText(ctx, fmtHM(t.h, t.m, s.hour24), textY, W);
+      env.hitZone(ix, iy, W - PAD * 2, pickerRowH, 'addzone_' + idx);
+      ctx.fillRect(ix, iy + pickerRowH - RULE, W - PAD * 2, RULE);
     }
   });
 
@@ -265,24 +323,33 @@ function renderClock(ctx, env, y) {
   var display = fmtHM(hours, minutes, s.hour24);
 
   // Current time — the hero
-  ctx.setFont(FONT.jumbo);
+  fitFont(ctx, display, FONT.jumbo, FONT.heading, W - PAD * 2);
   var tm = ctx.measureText(display);
   ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
-  y += FONT.jumbo + GAP;
+  y += tm.height + GAP * 2;
 
-  // Date, with a quiet tappable 12/24h toggle at the right edge
+  // Date, with a quiet tappable 12/24h toggle grouped on the same baseline.
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
-  ctx.setFont(FONT.body);
-  centerText(ctx, dateStr, y, W);
-  ctx.setFont(FONT.small);
   var fmtLabel = s.hour24 ? '24h' : '12h';
+  var dateGap = GAP * 3;
+  ctx.setFont(FONT.small);
   var flm = ctx.measureText(fmtLabel);
-  ctx.fillText(fmtLabel, W - PAD - flm.width, y + 2);
-  env.hitZone(W - PAD - flm.width - GAP, y - 6, flm.width + GAP * 2, FONT.body + 12, 'fmt_toggle');
+  var dateFont = fitFont(ctx, dateStr, FONT.body, FONT.small, W - PAD * 2 - flm.width - dateGap);
+  var dm = ctx.measureText(dateStr);
+  ctx.setFont(FONT.small);
+  flm = ctx.measureText(fmtLabel);
+  var metaW = dm.width + dateGap + flm.width;
+  var metaX = Math.floor((W - metaW) / 2);
+  var metaH = Math.max(dm.height, flm.height);
+  ctx.setFont(dateFont);
+  ctx.fillText(dateStr, metaX, y + Math.floor((metaH - dm.height) / 2));
+  ctx.setFont(FONT.small);
+  ctx.fillText(fmtLabel, metaX + dm.width + dateGap, y + Math.floor((metaH - flm.height) / 2));
+  env.hitZone(metaX + dm.width + dateGap - GAP, y - GAP, flm.width + GAP * 2, metaH + GAP * 2, 'fmt_toggle');
   if (env.input.hit === 'fmt_toggle') s.hour24 = !s.hour24;
-  y += FONT.body + GAP * 3;
+  y += metaH + GAP * 3;
 
   // "Cities" section header (its own rule is the only separator — no second rule
   // boxing the label in) with the add-key at the right.
@@ -300,41 +367,48 @@ function renderClock(ctx, env, y) {
   }
 
   // Zone list
-  var rowH2 = 60;
+  var zoneRowH = Math.max(uiTouchSize(env, 68, { min: 64, max: 92 }),
+                          fontHeight(ctx, FONT.body, 'Denver') + GAP * 3);
   scrollList(ctx, env, {
-    items: s.zones, y: y, h: H - y, rowH: rowH2, stateKey: 'zoneListScroll',
+    items: s.zones, y: y, h: H - y, rowH: zoneRowH, stateKey: 'zoneListScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = s.zones[idx];
       var t = cityTime(now, z.offset);
       var zoneHours = t.h, zoneMins = t.m, dayDelta = t.dayDelta;
 
       ctx.setFont(FONT.body);
-      ctx.fillText(z.city, ix, iy + Math.floor((rowH2 - 18) / 2));
+      var cityM = ctx.measureText(z.city);
+      var textY = iy + Math.floor((zoneRowH - cityM.height) / 2);
+      ctx.fillText(z.city, ix, textY);
 
-      // Delete, pulled in from the hard edge so it isn't cramped against the border
-      var delSz = 30;
-      var delX = W - PAD - delSz;
-      var delY = iy + Math.floor((rowH2 - delSz) / 2);
-      drawIcon(ctx, 'delete', delX, delY, delSz, delSz);
-      env.hitZone(delX - GAP * 2, iy, delSz + GAP * 3, rowH2, 'delzone_' + idx);
+      // Delete gets a visible icon-button and a full touch slot.
+      var chrome = standardHeaderMetrics(env);
+      var delSlotW = Math.max(chrome.rowH, uiTouchSize(env, 52, { min: 48, max: 68 }));
+      var delBtn = Math.min(delSlotW, zoneRowH - GAP * 2);
+      var delSlotX = W - PAD - delSlotW;
+      var delX = delSlotX + Math.floor((delSlotW - delBtn) / 2);
+      var delY = iy + Math.floor((zoneRowH - delBtn) / 2);
+      drawIconButton(ctx, env, 'delete', delX, delY, delBtn, delBtn, null, { ghost: true });
+      env.hitZone(delSlotX, iy, delSlotW, zoneRowH, 'delzone_' + idx);
 
       // Day difference (what actually matters for a call) instead of raw offset
-      var rightEdge = delX - GAP * 3;
+      var rightEdge = delSlotX - GAP * 2;
       var dayStr = dayDelta > 0 ? 'Tomorrow' : (dayDelta < 0 ? 'Yesterday' : '');
       var dayW = 0;
       if (dayStr) {
         ctx.setFont(FONT.small);
         dayW = ctx.measureText(dayStr).width;
-        ctx.fillText(dayStr, rightEdge - dayW, iy + Math.floor((rowH2 - 16) / 2));
+        var dayM = ctx.measureText(dayStr);
+        ctx.fillText(dayStr, rightEdge - dayW, iy + Math.floor((zoneRowH - dayM.height) / 2));
       }
 
       var zoneTime = fmtHM(zoneHours, zoneMins, s.hour24);
       ctx.setFont(FONT.body);
       var ztm = ctx.measureText(zoneTime);
       var ztRight = dayStr ? rightEdge - dayW - GAP * 2 : rightEdge;
-      ctx.fillText(zoneTime, ztRight - ztm.width, iy + Math.floor((rowH2 - 18) / 2));
+      ctx.fillText(zoneTime, ztRight - ztm.width, iy + Math.floor((zoneRowH - ztm.height) / 2));
 
-      ctx.fillRect(ix, iy + rowH2 - RULE, W - PAD * 2, RULE);
+      ctx.fillRect(ix, iy + zoneRowH - RULE, W - PAD * 2, RULE);
     }
   });
 
@@ -408,17 +482,21 @@ function renderAlarm(ctx, env, y) {
     var lm = ctx.measureText('New alarm');
     y += lm.height + GAP * 2;
 
-    var digitW = 120, digitH = 64, colonW = 30;
+    var digitH = uiTouchSize(env, 120, { min: 104, max: 148 });
+    var colonW = uiSize(46, env, { min: 40, max: 64 });
+    var digitW = Math.floor((W - PAD * 2 - colonW) / 2);
     var totalW = digitW * 2 + colonW;
     var startX = Math.floor((W - totalW) / 2);
+    var digitFont = fitFont(ctx, '00', FONT.jumbo, FONT.heading, digitW - GAP * 3);
 
     // Hour box
-    ctx.setFont(FONT.jumbo);
+    ctx.setFont(digitFont);
     var hourFoc = s.alarmEditField === 'hour';
     if (hourFoc) {
       ctx.fillRect(startX, y, digitW, digitH);
       ctx.setColor('#FFFFFF');
     } else {
+      ctx.setLineWidth(clockControlStroke());
       ctx.strokeRect(startX, y, digitW, digitH);
     }
     var hm = ctx.measureText(s.alarmEditH);
@@ -427,6 +505,7 @@ function renderAlarm(ctx, env, y) {
     env.hitZone(startX, y, digitW, digitH, 'afield_hour');
 
     // Colon
+    ctx.setFont(digitFont);
     var cm = ctx.measureText(':');
     ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), y + Math.floor((digitH - cm.height) / 2));
 
@@ -436,6 +515,7 @@ function renderAlarm(ctx, env, y) {
       ctx.fillRect(startX + digitW + colonW, y, digitW, digitH);
       ctx.setColor('#FFFFFF');
     } else {
+      ctx.setLineWidth(clockControlStroke());
       ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
     }
     var mm = ctx.measureText(s.alarmEditM);
@@ -453,7 +533,7 @@ function renderAlarm(ctx, env, y) {
     y += GAP;
 
     // Label field (reset font — the digit boxes left it at jumbo)
-    var lblH = 46;
+    var lblH = uiTouchSize(env, 64, { min: 60, max: 86 });
     ctx.setFont(FONT.body);
     inputField(ctx, env, s, 'alarmLabel', {
       id: 'afield_label',
@@ -472,21 +552,21 @@ function renderAlarm(ctx, env, y) {
     ctx.setFont(FONT.small);
     ctx.fillText('Repeat', PAD, y);
     y += FONT.small + GAP;
-    var chipH = 44;
+    var chipH = uiTouchSize(env, 64, { min: 60, max: 86 });
     var chipW = Math.floor((W - PAD * 2 - GAP * (REPEAT_OPTS.length - 1)) / REPEAT_OPTS.length);
     ctx.setFont(FONT.body);
     for (var c = 0; c < REPEAT_OPTS.length; c++) {
       var cx = PAD + c * (chipW + GAP);
       var sel = (s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key;
-      drawButton(ctx, env, REPEAT_OPTS[c].label, cx, y, chipW, chipH, 'arep_' + REPEAT_OPTS[c].key, { filled: sel });
+      drawClockButton(ctx, env, REPEAT_OPTS[c].label, cx, y, chipW, chipH, 'arep_' + REPEAT_OPTS[c].key, { filled: sel });
     }
 
     var btnW = Math.floor((W - PAD * 3) / 2);
-    var btnH = 50;
-    var btnY = H - btnH - PAD;
+    var btnH = uiTouchSize(env, 76, { min: 68, max: 98 });
+    var btnY = H - btnH - clockBottomInset(env);
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { ghost: true });
-    drawButton(ctx, env, 'Save', PAD * 2 + btnW, btnY, btnW, btnH, 'alarm_save', { filled: true });
+    drawClockButton(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { ghost: true });
+    drawClockButton(ctx, env, 'Save', PAD * 2 + btnW, btnY, btnW, btnH, 'alarm_save', { filled: true });
     return;
   }
 
@@ -536,7 +616,8 @@ function renderAlarm(ctx, env, y) {
     return;
   }
 
-  var rowH = 80;
+  var rowH = Math.max(uiTouchSize(env, 92, { min: 84, max: 120 }),
+                      fontHeight(ctx, FONT.heading, '8:00 PM') + fontHeight(ctx, FONT.small, 'Every day') + GAP * 4);
   scrollList(ctx, env, {
     items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
@@ -551,24 +632,30 @@ function renderAlarm(ctx, env, y) {
       var subStr = sub.join('  ' + String.fromCharCode(183) + '  ');
       var hasSub = subStr.length > 0;
       ctx.setFont(FONT.heading);
-      var tTop = hasSub ? iy + 12 : iy + Math.floor((rowH - FONT.heading) / 2);
       var ts = fmtHM(alarm.hour, alarm.minute, s.hour24);
+      var timeM = ctx.measureText(ts);
+      var tTop = hasSub ? iy + GAP * 2 : iy + Math.floor((rowH - timeM.height) / 2);
       ctx.fillText(ts, ix, tTop);
       if (hasSub) {
         ctx.setFont(FONT.small);
-        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 130), ix, iy + rowH - FONT.small - 14);
+        var subM = ctx.measureText(subStr);
+        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 170), ix, iy + rowH - subM.height - GAP * 2);
       }
 
       // Trash at far right — same delete language as the world-clock rows
-      var delSz = 30;
-      var delX = W - PAD - delSz;
+      var delSlotW = uiTouchSize(env, 58, { min: 52, max: 72 });
+      var delSz = Math.min(uiIconSize(env, 42, { min: 36, max: 54 }), rowH - GAP * 2);
+      var delSlotX = W - PAD - delSlotW;
+      var delX = delSlotX + Math.floor((delSlotW - delSz) / 2);
       drawIcon(ctx, 'delete', delX, iy + Math.floor((rowH - delSz) / 2), delSz, delSz);
-      env.hitZone(delX - GAP * 2, iy, delSz + GAP * 3, rowH, 'adel_' + j);
+      env.hitZone(delSlotX, iy, delSlotW, rowH, 'adel_' + j);
 
       // Real pill toggle: solid track + knob right = on; outline + knob left = off.
       // Spaced well clear of the delete so the two don't mis-tap.
-      var twW = 52, twH = 30, knobR = 11;
-      var twX = delX - GAP * 3 - twW;
+      var twW = uiTouchSize(env, 64, { min: 58, max: 82 });
+      var twH = uiTouchSize(env, 36, { min: 32, max: 48 });
+      var knobR = Math.floor(twH * 0.36);
+      var twX = delSlotX - GAP * 3 - twW;
       var twY = iy + Math.floor((rowH - twH) / 2);
       var cy = twY + Math.floor(twH / 2);
       if (alarm.enabled) {
@@ -679,8 +766,8 @@ function renderTimer(ctx, env, y) {
     }
   }
 
-  var btnH = 50;
-  var btnY = H - btnH - PAD;
+  var btnH = uiTouchSize(env, 78, { min: 70, max: 100 });
+  var btnY = H - btnH - clockBottomInset(env);
 
   if (s.timerRunning || s.timerRemaining > 0) {
     // Running/paused display
@@ -693,8 +780,9 @@ function renderTimer(ctx, env, y) {
     }
 
     var timeAreaH = btnY - GAP - 8 - y;
-    ctx.setFont(FONT.jumbo);
-    centerText(ctx, timeStr, y + Math.floor((timeAreaH - 64) / 2), W);
+    fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2);
+    var runM = ctx.measureText(timeStr);
+    ctx.fillText(timeStr, Math.floor((W - runM.width) / 2), y + Math.floor((timeAreaH - runM.height) / 2));
 
     // Progress bar — bold enough to read on e-ink
     var barH = 12;
@@ -714,12 +802,15 @@ function renderTimer(ctx, env, y) {
     // Vertically center the whole cluster (display + hint + presets [+ pips]) in
     // the area between the tab bar and the buttons — no more top-heavy void.
     var hasPips = s.sessionsDone > 0;
-    var blockH = FONT.jumbo + GAP + FONT.small + GAP * 3 + 40
+    fitFont(ctx, disp, FONT.jumbo, FONT.heading, W - PAD * 2 - uiTouchSize(env, 64, { min: 56, max: 82 }));
+    var dispM0 = ctx.measureText(disp);
+    var presetH = uiTouchSize(env, 64, { min: 60, max: 84 });
+    var blockH = dispM0.height + GAP * 2 + FONT.small + GAP * 4 + presetH
       + (hasPips ? (GAP * 3 + 10 + GAP + FONT.small) : 0);
     var availH = (btnY - GAP) - y;
-    var dy = y + Math.max(GAP * 2, Math.floor((availH - blockH) / 2));
+    var dy = y + Math.max(GAP * 4, Math.floor((availH - blockH) * 0.45));
 
-    ctx.setFont(FONT.jumbo);
+    fitFont(ctx, disp, FONT.jumbo, FONT.heading, W - PAD * 2 - uiTouchSize(env, 64, { min: 56, max: 82 }));
     if (!hasDigits) ctx.setAlpha(0.35);   // dim the 00:00 placeholder
     var dm = ctx.measureText(disp);
     var dispX = Math.floor((W - dm.width) / 2);
@@ -728,32 +819,32 @@ function renderTimer(ctx, env, y) {
 
     // Backspace key to the right of the number (touch parity with the keyboard)
     if (hasDigits) {
-      var bsSz = 34;
+      var bsSz = uiIconSize(env, 48, { min: 42, max: 62 });
       var bsX = dispX + dm.width + GAP * 2;
-      var bsY = dy + Math.floor((FONT.jumbo - bsSz) / 2);
+      var bsY = dy + Math.floor((dm.height - bsSz) / 2);
       if (bsX + bsSz <= W - PAD) {
         drawIcon(ctx, 'delete', bsX, bsY, bsSz, bsSz);
-        env.hitZone(bsX - GAP, dy - GAP, bsSz + GAP * 2, FONT.jumbo + GAP * 2, 'timer_bs');
+        env.hitZone(bsX - GAP * 2, dy - GAP, bsSz + GAP * 4, dm.height + GAP * 2, 'timer_bs');
       }
     }
     if (env.input.hit === 'timer_bs') s.timerDigits = (s.timerDigits || '').slice(0, -1);
 
     // Hint
     ctx.setFont(FONT.small);
-    centerText(ctx, hasDigits ? 'h  m  s' : 'type minutes, then seconds', dy + FONT.jumbo + GAP, W);
+    centerText(ctx, hasDigits ? 'h  m  s' : 'type minutes, then seconds', dy + dm.height + GAP, W);
 
     // Presets
-    var presetY = dy + FONT.jumbo + GAP + FONT.small + GAP * 3;
+    var presetY = dy + dm.height + GAP + FONT.small + GAP * 3;
     var presetW = Math.floor((W - PAD * 2 - GAP * (TIMER_PRESETS.length - 1)) / TIMER_PRESETS.length);
     ctx.setFont(FONT.body);
     for (var pr = 0; pr < TIMER_PRESETS.length; pr++) {
       var px = PAD + pr * (presetW + GAP);
-      drawButton(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, 40, 'tpreset_' + pr, {});
+      drawClockButton(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, presetH, 'tpreset_' + pr, {});
     }
 
     // Focus tally — completed timers today, as filled pips (Pomodoro, folded in)
     if (s.sessionsDone > 0) {
-      var pipsY = presetY + 40 + GAP * 3;
+      var pipsY = presetY + presetH + GAP * 3;
       var n = Math.min(s.sessionsDone, 12);
       var pipGap = 18, pipR = 5;
       var rowW = (n - 1) * pipGap;
@@ -770,8 +861,8 @@ function renderTimer(ctx, env, y) {
   ctx.setFont(FONT.section);
   var startLabel = s.timerRunning ? 'Pause' : 'Start';
   var canStart = s.timerRunning || s.timerRemaining > 0 || timerDigitsToSecs(s.timerDigits) > 0;
-  drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', canStart ? { filled: true } : {});
-  drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
+  drawClockButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', canStart ? { filled: true } : {});
+  drawClockButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
 }
 
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
@@ -835,8 +926,8 @@ function renderAlarmRing(ctx, env) {
   var btnW = Math.floor((W - PAD * 3) / 2);
   var by = Math.floor(H * 0.64);
   ctx.setFont(FONT.section);
-  drawButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
-  drawButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+  drawClockButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
+  drawClockButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
 
   if (env.input.hit === 'alarm_snooze') {
     s.snoozeAlarm = a;
