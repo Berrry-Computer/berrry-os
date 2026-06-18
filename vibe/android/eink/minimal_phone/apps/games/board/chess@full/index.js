@@ -600,6 +600,7 @@ module.exports = {
       playerWhite: true, // player is always white
       aiColor: false,    // AI plays black (false = black)
       thinking: false,
+      keyboardMode: false,
       message: ''
     });
     _validMoves = null;
@@ -619,9 +620,14 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Chess');
 
     // Board layout
-    var boardSize = 480; // 8 * 60
-    var cellSize = 60;
-    var boardX = (W - boardSize) / 2; // centered horizontally
+    var footerReserve = 190;
+    var rankGutter = 56;
+    var maxBoardByWidth = W - PAD * 2 - rankGutter; // rank labels + edge padding
+    var maxBoardByHeight = H - y - footerReserve; // status + controls above nav area
+    var boardSize = Math.floor(Math.min(maxBoardByWidth, maxBoardByHeight) / 8) * 8;
+    boardSize = Math.max(480, boardSize);
+    var cellSize = boardSize / 8;
+    var boardX = Math.floor((W - boardSize) / 2); // centered horizontally
     var boardY = y + 8;
 
     // Draw board
@@ -688,19 +694,21 @@ module.exports = {
           var white = isWhite(p);
           var pcx = bx + cellSize/2;
           var pcy = by + cellSize/2;
+          var pieceR = Math.floor(cellSize * 0.36);
+          var iconR = Math.floor(pieceR * 0.72);
           if (white) {
             // White piece: white fill circle with black icon
             ctx.setColor('#FFFFFF');
-            ctx.fillCircle(pcx, pcy, 22);
+            ctx.fillCircle(pcx, pcy, pieceR);
             ctx.setColor('#000000');
-            ctx.drawCircle(pcx, pcy, 22);
-            drawPieceIcon(ctx, pieceType(p), pcx, pcy, 16);
+            ctx.drawCircle(pcx, pcy, pieceR);
+            drawPieceIcon(ctx, pieceType(p), pcx, pcy, iconR);
           } else {
             // Black piece: black fill circle with white icon
             ctx.setColor('#000000');
-            ctx.fillCircle(pcx, pcy, 22);
+            ctx.fillCircle(pcx, pcy, pieceR);
             ctx.setColor('#FFFFFF');
-            drawPieceIcon(ctx, pieceType(p), pcx, pcy, 16);
+            drawPieceIcon(ctx, pieceType(p), pcx, pcy, iconR);
           }
         }
 
@@ -713,14 +721,18 @@ module.exports = {
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     for (r=0;r<8;r++) {
-      ctx.fillText('' + (8-r), boardX - 14, boardY + r*cellSize + cellSize/2 - 6);
+      var rankLabel = '' + (8-r);
+      var rankM = ctx.measureText(rankLabel);
+      ctx.fillText(rankLabel, boardX - 18 - rankM.width, boardY + r*cellSize + cellSize/2 - 6);
     }
     for (c=0;c<8;c++) {
-      ctx.fillText(String.fromCharCode(97+c), boardX + c*cellSize + cellSize/2 - 4, boardY + 8*cellSize + 4);
+      var fileLabel = String.fromCharCode(97+c);
+      var fileM = ctx.measureText(fileLabel);
+      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + 14);
     }
 
     // Info panel below board
-    var infoY = boardY + boardSize + 20;
+    var infoY = boardY + boardSize + 70;
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
 
@@ -756,10 +768,10 @@ module.exports = {
 
     // Input buffer display
     var inputY = capY + FONT.small + GAP + 4;
-    if (!s.gameOver && s.whiteTurn) {
+    if (!s.gameOver && s.whiteTurn && (s.keyboardMode || s.inputBuf)) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      ctx.fillText('Type move (e2e4) + Enter:', PAD, inputY);
+      ctx.fillText('Move:', PAD, inputY);
       inputY += FONT.small + 4;
       ctx.strokeRect(PAD, inputY, 160, 28);
       ctx.setFont(FONT.body);
@@ -775,9 +787,13 @@ module.exports = {
     }
 
     // New Game button
-    var btnW = 140, btnH = 48;
+    ctx.setFont(FONT.body);
+    var btnW = Math.max(220, buttonWidth(ctx, 'New Game') + 24), btnH = 56;
     var btnX = (W - btnW) / 2;
-    drawButton(ctx, env, 'New Game', btnX, H - PAD - btnH, btnW, btnH, 'newgame', {});
+    var btnY = inputY + GAP;
+    var maxBtnY = H - footerReserve + GAP;
+    if (btnY > maxBtnY) btnY = maxBtnY;
+    drawButton(ctx, env, 'New Game', btnX, btnY, btnW, btnH, 'newgame', {});
 
     // Handle input
     this._handleInput(env, boardX, boardY, cellSize);
@@ -804,6 +820,8 @@ module.exports = {
       s.lastMove = null;
       s.moveCount = 0;
       s.thinking = false;
+      env.cancelTimers();
+      s.keyboardMode = false;
       s.message = '';
       _validMoves = null;
       _validMovesFor = -1;
@@ -821,6 +839,7 @@ module.exports = {
       }
       var aiMv = bestMove(s.board, false, s.epSq, s.castleRights);
       s.thinking = false;
+      env.cancelTimers();
       if (aiMv) {
         this._applyPlayerMove(s, aiMv);
       }
@@ -837,6 +856,7 @@ module.exports = {
 
     // Keyboard input
     if (key && s.whiteTurn) {
+      s.keyboardMode = true;
       if (key === 'Enter') {
         if (s.inputBuf.length > 0) {
           var mv = parseAlgebraic(s.board, s.inputBuf, true, s.epSq, s.castleRights);
@@ -969,6 +989,7 @@ module.exports = {
   },
 
   destroy: function(env) {
+    env.cancelTimers();
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';
