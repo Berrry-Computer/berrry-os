@@ -716,13 +716,16 @@ function inputField(ctx, env, state, key, opts) {
   var before = String(state[key]);
   var forcedFocus = opts.focused === true;
   var focused = forcedFocus || state[focusKey] === focusValue;
+  var touch = env.input.touch || {};
+  var outsideTap = touch.active && (touch.type === 'tap' || touch.type === 'hold') &&
+    !(touch.x >= x && touch.x < x + w && touch.y >= y && touch.y < y + h);
   var submitted = false;
 
   if (env.input.hit === id) {
     state[focusKey] = focusValue;
     focused = true;
     env.showKeyboard(opts.keyboard || opts.mode || 'text');
-  } else if (!forcedFocus && focused && env.input.hit) {
+  } else if (!forcedFocus && focused && (env.input.hit || outsideTap)) {
     state[focusKey] = null;
     focused = false;
     env.hideKeyboard();

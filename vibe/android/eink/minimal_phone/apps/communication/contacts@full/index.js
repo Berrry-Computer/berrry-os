@@ -88,6 +88,12 @@ module.exports = {
 
     if (s.mode === 'add' && backPressed(env)) {
       s.mode = 'list';
+      env.hideKeyboard();
+      return;
+    }
+    if (s.mode === 'list' && s.searchFocus && backPressed(env)) {
+      s.searchFocus = null;
+      env.hideKeyboard();
       return;
     }
     if (handleBack(env)) return;
@@ -116,11 +122,12 @@ function renderList(ctx, env, s, W, H, y) {
   var fieldW = W - PAD * 2 - addBtnW - GAP;
   inputField(ctx, env, s, 'searchBuf', {
     id: 'search',
+    focusKey: 'searchFocus',
+    focusValue: 'search',
     x: PAD,
     y: y,
     w: fieldW,
     h: searchBoxH,
-    focused: true,
     placeholder: 'Search...'
   });
   drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
@@ -128,6 +135,8 @@ function renderList(ctx, env, s, W, H, y) {
   if (env.input.hit === 'add_new') {
     s.mode = 'add';
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
+    s.searchFocus = null;
+    env.showKeyboard('text');
     return;
   }
 
@@ -304,7 +313,9 @@ function saveNewContact(env, s) {
     env.log('contacts: saved rawId=' + rawId);
     _syncing = false;
     s.mode = 'list';
+    s.searchFocus = null;
     s.addBuf = { name: '', phone: '', email: '', field: 0 };
+    env.hideKeyboard();
     syncFromProvider(env);
     scheduleRerender(env);
   })['catch'](function(err) {
