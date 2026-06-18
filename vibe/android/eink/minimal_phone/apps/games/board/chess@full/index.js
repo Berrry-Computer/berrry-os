@@ -674,7 +674,7 @@ module.exports = {
         if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
           ctx.setColor('#000000');
           ctx.setLineWidth(markLine);
-          ctx.strokeRect(bx + markLine/2, by + markLine/2, cellSize - markLine, cellSize - markLine);
+          ctx.strokeRect(bx, by, cellSize, cellSize);
           ctx.setLineWidth(1);
         }
 
@@ -682,7 +682,7 @@ module.exports = {
         if (s.selected === sq) {
           ctx.setColor('#000000');
           ctx.setLineWidth(markLine);
-          ctx.strokeRect(bx + markLine/2, by + markLine/2, cellSize - markLine, cellSize - markLine);
+          ctx.strokeRect(bx, by, cellSize, cellSize);
           ctx.setLineWidth(1);
         }
 
