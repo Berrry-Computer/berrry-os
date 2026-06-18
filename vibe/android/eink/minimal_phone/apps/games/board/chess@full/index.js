@@ -654,6 +654,9 @@ module.exports = {
     var cellSize = boardSize / 8;
     var boardX = Math.floor((W - boardSize) / 2); // centered horizontally
     var boardY = y + 8;
+    var gridLine = Math.max(2, Math.floor(cellSize * 0.025));
+    var pieceLine = Math.max(2, Math.floor(cellSize * 0.03));
+    var markLine = Math.max(3, Math.floor(cellSize * 0.045));
 
     // Draw board
     var sq, r, c, bx, by;
@@ -676,16 +679,17 @@ module.exports = {
         // Highlight last move — thick black border
         if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
           ctx.setColor('#000000');
-          ctx.strokeRect(bx + 1, by + 1, cellSize - 2, cellSize - 2);
-          ctx.strokeRect(bx + 2, by + 2, cellSize - 4, cellSize - 4);
+          ctx.setLineWidth(markLine);
+          ctx.strokeRect(bx + markLine/2, by + markLine/2, cellSize - markLine, cellSize - markLine);
+          ctx.setLineWidth(1);
         }
 
         // Selected square — thick black border
         if (s.selected === sq) {
           ctx.setColor('#000000');
-          ctx.strokeRect(bx, by, cellSize, cellSize);
-          ctx.strokeRect(bx + 1, by + 1, cellSize - 2, cellSize - 2);
-          ctx.strokeRect(bx + 2, by + 2, cellSize - 4, cellSize - 4);
+          ctx.setLineWidth(markLine);
+          ctx.strokeRect(bx + markLine/2, by + markLine/2, cellSize - markLine, cellSize - markLine);
+          ctx.setLineWidth(1);
         }
 
         // Valid move dots
@@ -711,7 +715,9 @@ module.exports = {
 
         // Board border
         ctx.setColor('#000000');
+        ctx.setLineWidth(gridLine);
         ctx.strokeRect(bx, by, cellSize, cellSize);
+        ctx.setLineWidth(1);
 
         // Draw piece
         var p = s.board[sq];
@@ -726,7 +732,9 @@ module.exports = {
             ctx.setColor('#FFFFFF');
             ctx.fillCircle(pcx, pcy, pieceR);
             ctx.setColor('#000000');
+            ctx.setLineWidth(pieceLine);
             ctx.drawCircle(pcx, pcy, pieceR);
+            ctx.setLineWidth(1);
             drawPieceIcon(ctx, pieceType(p), pcx, pcy, iconR, '#000000', '#FFFFFF');
           } else {
             // Black piece: black fill circle with white icon
