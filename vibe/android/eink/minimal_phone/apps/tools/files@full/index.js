@@ -84,18 +84,23 @@ module.exports = {
     var y = drawHeader(ctx, env, titleFor(s.path));
     y += GAP;
 
-    var fieldH = 44;
     ctx.setFont(FONT.body);
+    var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
+    var topW = Math.max(uiTouchSize(env, 64, { min: 62, max: 90 }), buttonWidth(ctx, 'Top'));
+    var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(ctx, 'GO'));
+    var inputCols = layoutX(PAD, W - PAD * 2).split([topW, -1, goW], GAP);
 
-    drawButton(ctx, env, 'Top', PAD, y, 58, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
+    drawButton(ctx, env, 'Top', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
     var pathField = inputField(ctx, env, s, 'inputPath', {
       id: 'path_input',
       focusKey: 'inputFocus',
-      x: PAD + 66,
+      x: inputCols[1].x,
       y: y,
-      w: W - PAD * 2 - 126,
+      w: inputCols[1].w,
       h: fieldH,
       placeholder: 'path...',
+      lineWidth: uiControlStroke(env),
+      focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
       hideOnSubmit: true
     });
     if (pathField.submitted && s.inputPath) {
@@ -103,7 +108,7 @@ module.exports = {
       return;
     }
     var goPressed = env.input.pressed === 'go_btn';
-    drawButton(ctx, env, 'GO', W - PAD - 50, y, 50, fieldH, 'go_btn', { filled: goPressed });
+    drawButton(ctx, env, 'GO', inputCols[2].x, y, inputCols[2].w, fieldH, 'go_btn', { filled: goPressed });
 
     if (env.input.hit === 'top_btn') {
       setDirectory(s, VIBE_ROOT);
@@ -113,8 +118,9 @@ module.exports = {
     }
 
     y += fieldH + GAP * 2;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    var ruleH = uiControlStroke(env);
+    ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
+    y += ruleH + GAP;
 
     var rawEntries = env.fs.readDirStat(s.path);
     var entries = rawEntries ? sortedEntries(rawEntries) : null;
@@ -138,8 +144,8 @@ module.exports = {
       }
     }
 
-    var rowH = 48;
-    var pagerH = 48;
+    var rowH = uiTouchSize(env, 64, { min: 58, max: 84 });
+    var pagerH = uiCompactPagerHeight(env);
     var listH = H - y - GAP - pagerH;
     var rowsPerPage = Math.max(1, Math.floor(listH / rowH));
     var totalPages = Math.max(1, Math.ceil(rows.length / rowsPerPage));
@@ -187,13 +193,17 @@ module.exports = {
         }
         ctx.setFont(FONT.body);
         var label = (row.isDir ? '> ' : '  ') + row.name + (row.isDir && !row.up ? '/' : '');
-        ctx.fillText(label, PAD, ry + 8);
+        var labelY = ry + Math.floor((rowH - ctx.measureText('M').height) / 2);
+        var labelW = W - PAD * 2;
         if (!row.isDir) {
           var sizeText = '' + row.size + 'b';
           ctx.setFont(FONT.small);
           var sm = ctx.measureText(sizeText);
-          ctx.fillText(sizeText, W - PAD - sm.width, ry + 13);
+          labelW = Math.max(1, labelW - sm.width - GAP * 2);
+          ctx.fillText(sizeText, W - PAD - sm.width, ry + Math.floor((rowH - sm.height) / 2));
         }
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, label, labelW), PAD, labelY);
         if (pressed) ctx.setColor('#000000');
         env.hitZone(0, ry, W, rowH, rowId);
         if (env.input.hit === rowId) {

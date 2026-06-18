@@ -25,10 +25,11 @@ module.exports = {
 
     ctx.setFont(FONT.small);
     var lineM = ctx.measureText('M');
-    var lineH = lineM.height + GAP;
+    var lineGap = uiSize(GAP, env, { min: GAP, max: GAP * 2 });
+    var lineH = lineM.height + lineGap;
     var content = readFile(env, path);
     var lines = (content || '(empty)').split('\n');
-    var pagerH = 48;
+    var pagerH = uiCompactPagerHeight(env);
     var viewH = H - y - GAP - pagerH;
     var visibleCount = Math.max(1, Math.floor(viewH / lineH));
     var totalPages = Math.max(1, Math.ceil(lines.length / visibleCount));
@@ -52,18 +53,22 @@ module.exports = {
     if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
 
     var visibleStart = s.page * visibleCount;
+    var lastVisible = Math.min(lines.length, visibleStart + visibleCount);
+    var gutterLabel = '' + Math.max(1, lastVisible);
+    var gutterW = Math.max(ctx.measureText(gutterLabel).width + GAP * 2, uiSize(44, env, { min: 40, max: 64 }));
+    var textX = PAD + gutterW;
+    var textW = Math.max(1, W - textX - PAD);
 
     ctx.clip(0, y, W, viewH);
-    for (var i = visibleStart; i < Math.min(lines.length, visibleStart + visibleCount); i++) {
+    for (var i = visibleStart; i < lastVisible; i++) {
       var ly = y + (i - visibleStart) * lineH;
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
       var numStr = '' + (i + 1);
       var numM = ctx.measureText(numStr);
-      ctx.fillText(numStr, PAD + 24 - numM.width, ly);
-      var line = lines[i];
-      if (line.length > 70) line = line.substring(0, 70) + '...';
-      ctx.fillText(line, PAD + 32, ly);
+      ctx.fillText(numStr, PAD + gutterW - GAP - numM.width, ly);
+      var line = truncateText(ctx, lines[i], textW);
+      ctx.fillText(line, textX, ly);
     }
     ctx.unclip();
 
