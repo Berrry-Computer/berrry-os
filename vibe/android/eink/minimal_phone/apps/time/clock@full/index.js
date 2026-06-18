@@ -323,6 +323,7 @@ function renderClock(ctx, env, y) {
   var display = fmtHM(hours, minutes, s.hour24);
 
   // Current time — the hero
+  y += uiSize(32, env, { min: 24, max: 48 });
   fitFont(ctx, display, FONT.jumbo, FONT.heading, W - PAD * 2);
   var tm = ctx.measureText(display);
   ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
