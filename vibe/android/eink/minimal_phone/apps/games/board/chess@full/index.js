@@ -665,15 +665,9 @@ module.exports = {
         sq = rc(r,c);
         bx = boardX + c * cellSize;
         by = boardY + r * cellSize;
-        var isLight = (r+c) % 2 === 0;
-
-        // Base square: light = white, dark = stippled
+        // Base square: line-grid board, no textured fills.
         ctx.setColor('#FFFFFF');
         ctx.fillRect(bx, by, cellSize, cellSize);
-        if (!isLight) {
-          ctx.setColor('#000000');
-          fillStipple(ctx, bx, by, cellSize, cellSize);
-        }
         ctx.setColor('#000000');
 
         // Highlight last move — thick black border
@@ -713,10 +707,13 @@ module.exports = {
           }
         }
 
-        // Board border
+        // Board grid: draw top/left for every cell, plus outer right/bottom.
         ctx.setColor('#000000');
         ctx.setLineWidth(gridLine);
-        ctx.strokeRect(bx, by, cellSize, cellSize);
+        ctx.drawLine(bx, by, bx + cellSize, by);
+        ctx.drawLine(bx, by, bx, by + cellSize);
+        if (c === 7) ctx.drawLine(bx + cellSize, by, bx + cellSize, by + cellSize);
+        if (r === 7) ctx.drawLine(bx, by + cellSize, bx + cellSize, by + cellSize);
         ctx.setLineWidth(1);
 
         // Draw piece
