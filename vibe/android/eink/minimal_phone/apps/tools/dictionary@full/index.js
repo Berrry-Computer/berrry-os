@@ -1,24 +1,3 @@
-var _result = null;
-var _fetching = false;
-var _fetchError = null;
-
-function lookupWord(env, word) {
-  if (!word || _fetching) return;
-  _fetching = true;
-  _fetchError = null;
-  _result = null;
-  var url = 'https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(word.toLowerCase().trim());
-  env.http(url, {}, function(res) {
-    _fetching = false;
-    if (res.error) { _fetchError = res.error; return; }
-    if (res.json && res.json.length > 0) {
-      _result = res.json[0];
-    } else {
-      _fetchError = 'Word not found';
-    }
-  });
-}
-
 module.exports = {
   name: 'app.dictionary',
   params: {},
@@ -26,7 +5,6 @@ module.exports = {
   init(env) {
     initState(env, {
       query: '',
-      viewing: false,
       history: [],
       scroll: 0
     });
@@ -38,11 +16,6 @@ module.exports = {
     var w = env.w;
     var h = env.h;
     var s = env.state;
-
-    if (s.viewing) {
-      renderDefinition(ctx, env, s, w, h);
-      return;
-    }
 
     if (handleBack(env)) return;
     var y = drawHeader(ctx, env, 'Dictionary');
@@ -63,17 +36,6 @@ module.exports = {
       return;
     }
     y += 48 + GAP * 2;
-
-    if (_fetching) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Looking up...', y + 40, w);
-      env.timer(200);
-      return;
-    }
-    if (_fetchError) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, _fetchError, y + 40, w);
-    }
 
     // History
     if (s.history && s.history.length > 0) {
@@ -116,7 +78,6 @@ module.exports = {
 
 function selectWord(env, word) {
   env.state.query = word;
-  env.state.viewing = true;
   var hist = env.state.history || [];
   var nh = [word];
   for (var i = 0; i < hist.length; i++) {
@@ -124,130 +85,5 @@ function selectWord(env, word) {
   }
   if (nh.length > 20) nh = nh.slice(0, 20);
   env.state.history = nh;
-  lookupWord(env, word);
-}
-
-function renderDefinition(ctx, env, s, w, h) {
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-    s.viewing = false;
-    _result = null;
-    _fetchError = null;
-    return;
-  }
-
-  var y = drawHeader(ctx, env, 'Definition');
-  y += GAP * 2;
-
-  if (_fetching) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Looking up "' + s.query + '"...', y + 40, w);
-    env.timer(200);
-    return;
-  }
-
-  if (_fetchError) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, _fetchError, y + 40, w);
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'Press Escape to go back', y + 80, w);
-    return;
-  }
-
-  if (!_result) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'No data', y + 40, w);
-    return;
-  }
-
-  var entry = _result;
-  var maxW = w - PAD * 2;
-
-  // Word
-  ctx.setFont(FONT.heading);
-  ctx.fillText(entry.word, PAD, y);
-  y += FONT.heading + GAP;
-
-  // Phonetic
-  if (entry.phonetic) {
-    ctx.setFont(FONT.small);
-    ctx.fillText(entry.phonetic, PAD, y);
-    y += FONT.small + GAP;
-  }
-
-  ctx.fillRect(PAD, y, maxW, RULE);
-  y += RULE + GAP * 2;
-
-  // Scroll for definitions
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'up') s.defScroll = (s.defScroll || 0) + 40;
-    if (sw.dir === 'down') s.defScroll = (s.defScroll || 0) - 40;
-  }
-  if (env.input.key === 'ArrowDown') s.defScroll = (s.defScroll || 0) + 30;
-  if (env.input.key === 'ArrowUp') s.defScroll = (s.defScroll || 0) - 30;
-  if (!s.defScroll) s.defScroll = 0;
-  if (s.defScroll < 0) s.defScroll = 0;
-
-  var contentTop = y;
-  ctx.clip(0, contentTop, w, h - contentTop);
-  var cy = contentTop - s.defScroll;
-
-  var meanings = entry.meanings || [];
-  for (var mi = 0; mi < meanings.length; mi++) {
-    var meaning = meanings[mi];
-    if (cy > h) break;
-
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    ctx.fillText(meaning.partOfSpeech || '', PAD, cy);
-    cy += FONT.body + GAP;
-
-    var defs = meaning.definitions || [];
-    for (var di = 0; di < defs.length && di < 4; di++) {
-      if (cy > h + 100) break;
-      var def = defs[di];
-      ctx.setFont(FONT.body);
-      cy = wrapText(ctx, (di + 1) + '. ' + def.definition, PAD + 10, cy, maxW - 10, FONT.body);
-      cy += 4;
-
-      if (def.example) {
-        ctx.setFont(FONT.small);
-        cy = wrapText(ctx, '"' + def.example + '"', PAD + 20, cy, maxW - 20, FONT.small);
-        cy += 4;
-      }
-    }
-
-    // Synonyms
-    if (meaning.synonyms && meaning.synonyms.length > 0) {
-      ctx.setFont(FONT.small);
-      var synText = 'Syn: ' + meaning.synonyms.slice(0, 5).join(', ');
-      cy = wrapText(ctx, synText, PAD, cy + 4, maxW, FONT.small);
-    }
-
-    cy += GAP * 2;
-  }
-
-  ctx.unclip();
-}
-
-function wrapText(ctx, text, x, y, maxW, fontSize) {
-  var words = text.split(' ');
-  var line = '';
-  ctx.setFont(fontSize);
-  for (var i = 0; i < words.length; i++) {
-    var test = line ? line + ' ' + words[i] : words[i];
-    var m = ctx.measureText(test);
-    if (m.width > maxW && line) {
-      ctx.fillText(line, x, y);
-      y += fontSize + GAP;
-      line = words[i];
-    } else {
-      line = test;
-    }
-  }
-  if (line) {
-    ctx.fillText(line, x, y);
-    y += fontSize + 4;
-  }
-  return y;
+  env.navigate('view.dictionary@full()', { word: word });
 }
