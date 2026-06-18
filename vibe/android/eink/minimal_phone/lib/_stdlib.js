@@ -601,7 +601,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else {
-    ctx.setLineWidth(uiControlStroke(env));
+    ctx.setLineWidth((opts && opts.lineWidth) || uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
     ctx.setLineWidth(1);
   }
@@ -755,10 +755,12 @@ function inputField(ctx, env, state, key, opts) {
 
   var value = String(state[key] == null ? '' : state[key]);
   var display = value || opts.emptyDisplay || '';
-  var line = focused ? (opts.focusLineWidth || RULE) : (opts.lineWidth || 1);
+  var baseLine = opts.lineWidth || uiControlStroke(env);
+  var line = focused ? (opts.focusLineWidth || Math.max(baseLine, uiSize(RULE, env, { min: RULE, max: RULE + 2 }))) : baseLine;
   ctx.setLineWidth(line);
   drawTextField(ctx, env, display, x, y, w, h, id, {
     focused: focused,
+    lineWidth: line,
     placeholder: opts.placeholder,
     multiline: opts.multiline,
     maxLines: opts.maxLines
