@@ -103,7 +103,9 @@ module.exports = {
         ctx.fillRect(startX, y, digitW, digitH);
         ctx.setColor('#FFFFFF');
       } else {
+        ctx.setLineWidth(uiControlStroke(env));
         ctx.strokeRect(startX, y, digitW, digitH);
+        ctx.setLineWidth(1);
       }
       var hm = ctx.measureText(s.editHour);
       ctx.fillText(s.editHour, startX + Math.floor((digitW - hm.width) / 2), y + Math.floor((digitH - hm.height) / 2));
@@ -121,7 +123,9 @@ module.exports = {
         ctx.fillRect(startX + digitW + colonW, y, digitW, digitH);
         ctx.setColor('#FFFFFF');
       } else {
+        ctx.setLineWidth(uiControlStroke(env));
         ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
+        ctx.setLineWidth(1);
       }
       var mm = ctx.measureText(s.editMinute);
       ctx.fillText(s.editMinute, startX + digitW + colonW + Math.floor((digitW - mm.width) / 2), y + Math.floor((digitH - mm.height) / 2));
@@ -210,7 +214,9 @@ module.exports = {
           ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
           ctx.setColor('#000000');
         } else {
+          ctx.setLineWidth(uiControlStroke(env));
           ctx.strokeRect(togX, togY, togW, togH);
+          ctx.setLineWidth(1);
           var offm = ctx.measureText('OFF');
           ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
         }
@@ -234,4 +240,3 @@ module.exports = {
     env.cancelTimers();
   }
 };
-

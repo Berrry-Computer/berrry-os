@@ -39,12 +39,11 @@ function clockBottomInset(env) {
   return uiSize(104, env, { min: 88, max: 136 });
 }
 
-function clockControlStroke() {
-  return Math.max(1, Math.round(RULE / 2));
+function clockControlStroke(env) {
+  return uiControlStroke(env);
 }
 
 function drawClockButton(ctx, env, label, x, y, w, h, id, opts) {
-  ctx.setLineWidth(clockControlStroke());
   return drawButton(ctx, env, label, x, y, w, h, id, opts);
 }
 
@@ -497,8 +496,9 @@ function renderAlarm(ctx, env, y) {
       ctx.fillRect(startX, y, digitW, digitH);
       ctx.setColor('#FFFFFF');
     } else {
-      ctx.setLineWidth(clockControlStroke());
+      ctx.setLineWidth(clockControlStroke(env));
       ctx.strokeRect(startX, y, digitW, digitH);
+      ctx.setLineWidth(1);
     }
     var hm = ctx.measureText(s.alarmEditH);
     ctx.fillText(s.alarmEditH, startX + Math.floor((digitW - hm.width) / 2), y + Math.floor((digitH - hm.height) / 2));
@@ -516,8 +516,9 @@ function renderAlarm(ctx, env, y) {
       ctx.fillRect(startX + digitW + colonW, y, digitW, digitH);
       ctx.setColor('#FFFFFF');
     } else {
-      ctx.setLineWidth(clockControlStroke());
+      ctx.setLineWidth(clockControlStroke(env));
       ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
+      ctx.setLineWidth(1);
     }
     var mm = ctx.measureText(s.alarmEditM);
     ctx.fillText(s.alarmEditM, startX + digitW + colonW + Math.floor((digitW - mm.width) / 2), y + Math.floor((digitH - mm.height) / 2));

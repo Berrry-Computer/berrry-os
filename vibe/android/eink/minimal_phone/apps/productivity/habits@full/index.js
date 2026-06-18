@@ -95,7 +95,9 @@ module.exports = {
           ctx.setLineWidth(1);
           ctx.setColor('#000000');
         } else {
+          ctx.setLineWidth(uiControlStroke(env));
           ctx.strokeRect(bx, by, boxSize, boxSize);
+          ctx.setLineWidth(1);
         }
 
         if (env.input.hit === id) {

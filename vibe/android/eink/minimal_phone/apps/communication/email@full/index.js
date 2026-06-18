@@ -495,7 +495,9 @@ module.exports = {
     var bodyTop = ly.y;
     var bodyH = H - ly.y - sendBtnH - PAD * 2;
 
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(PAD, bodyTop, W - PAD * 2, bodyH);
+    ctx.setLineWidth(1);
     env.hitZone(PAD, bodyTop, W - PAD * 2, bodyH, 'field_body');
 
     var lines = s.composeLines || [''];

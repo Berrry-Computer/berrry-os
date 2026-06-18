@@ -829,7 +829,9 @@ function renderResults(ctx, env) {
 
     // Result card
     ctx.setColor('#000000');
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(PAD, y, W - PAD * 2, 56);
+    ctx.setLineWidth(1);
     ctx.setFont(FONT.body);
     var numLabel = (i + 1) + '. ';
     ctx.fillText(numLabel, PAD + 8, y + 6);

@@ -166,7 +166,9 @@ render(ctx, env) {
     const urlW = w - urlX - PAD;
     const barY = 12;
     const barH = HEADER_H - 24;
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(urlX, barY, urlW, barH);
+    ctx.setLineWidth(1);
     env.hitZone(urlX, 0, urlW, HEADER_H, 'url_bar');
 
     ctx.setFont(FONT.small);

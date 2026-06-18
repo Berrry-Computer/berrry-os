@@ -96,6 +96,10 @@ function uiTouchSize(env, base, opts) {
   });
 }
 
+function uiControlStroke(env) {
+  return uiSize(Math.max(1, Math.round(RULE / 2)), env, { min: 1, max: RULE });
+}
+
 function uiPagerHeight(env, opts) {
   opts = opts || {};
   var tall = uiTallScale(env);
@@ -278,7 +282,9 @@ function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else if (!(opts && opts.ghost)) {
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
+    ctx.setLineWidth(1);
   }
   drawIcon(ctx, icon, x, y, w, h);
   if (show) ctx.setColor('#000000');
@@ -525,7 +531,9 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else if (!(opts && opts.ghost)) {
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
+    ctx.setLineWidth(1);
   }
   // Ellipsize labels that would overflow the button (e.g. tight grid cells in
   // app.ask). Keeps a small horizontal inset so text never kisses the border.
@@ -593,7 +601,9 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else {
+    ctx.setLineWidth(uiControlStroke(env));
     ctx.strokeRect(x, y, w, h);
+    ctx.setLineWidth(1);
   }
 
   var display = text || '';
