@@ -14,6 +14,8 @@ var _sketchGrid = null;
 var _treeCache = null;
 var _treeCacheKey = '';
 var _spiroProgress = 0;
+var _ripples = [];
+var EINK_ANIM_MS = 900;
 
 // Life presets
 var LIFE_PRESETS = {
@@ -59,7 +61,10 @@ module.exports = {
       treeBranch: 70,
       mazePlayerX: 0,
       mazePlayerY: 0,
-      mazeSolved: false
+      mazeSolved: false,
+      scopePhase: 0,
+      scopeA: 3,
+      scopeB: 4
     });
   },
 
@@ -73,8 +78,8 @@ module.exports = {
     if (s.demo == null) s.demo = 0;
     if (s.seed == null) s.seed = 42;
 
-    var demos = ['Maze', 'Life', 'Spirograph', 'Sketch', 'Tree', 'Halftone'];
-    var demoRenderers = [renderMaze, renderLife, renderSpirograph, renderSketch, renderTree, renderHalftone];
+    var demos = ['Maze', 'Life', 'Spiro', 'Sketch', 'Tree', 'Halftone', 'Ripples', 'Scope'];
+    var demoRenderers = [renderMaze, renderLife, renderSpirograph, renderSketch, renderTree, renderHalftone, renderRipples, renderScope];
 
     // Direct digit jump
     var digit = env.input.text;
@@ -82,27 +87,54 @@ module.exports = {
       s.demo = parseInt(digit) - 1;
     }
 
+    if (env.input.swipe && env.input.swipe.active) {
+      if (env.input.swipe.dir === 'left') s.demo = (s.demo + 1) % demos.length;
+      if (env.input.swipe.dir === 'right') s.demo = (s.demo + demos.length - 1) % demos.length;
+    }
+    if (env.input.hit && env.input.hit.indexOf('tab_') === 0) {
+      s.demo = parseInt(env.input.hit.slice(4), 10);
+    }
+    s.demo = clamp(s.demo, 0, demos.length - 1);
+
     ctx.clear('#FFFFFF');
 
-    var indH = 44 + GAP;
-    var contentH = H - indH;
-
-    pageList(ctx, env, {
-      items: demos.length, y: 0, h: contentH, rowH: contentH,
-      stateKey: 'demo', wrap: true,
-      renderItem: function(i, ix, iy, iw) {
-        var py = drawHeader(ctx, env, demos[i]);
-        py += GAP;
-        var demoH = contentH - py - GAP;
-        demoRenderers[i](ctx, env, s, PAD, py, W - PAD * 2, demoH);
-      }
-    });
+    var contentTop = drawHeader(ctx, env, demos[s.demo]);
+    contentTop += GAP;
+    var tabH = uiTouchSize(env, 78, { min: 72, max: 104 });
+    var bottomInset = uiSize(34, env, { min: 28, max: 48 });
+    var tabY = H - bottomInset - tabH;
+    var contentBottom = tabY - GAP;
+    demoRenderers[s.demo](ctx, env, s, PAD, contentTop, W - PAD * 2, contentBottom - contentTop);
+    drawDemoTabs(ctx, env, demos, s.demo, PAD, tabY, W - PAD * 2, tabH);
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
+
+function demoAction(ctx, env, label, x, y, w, id, opts) {
+  var h = uiTouchSize(env, 64, { min: 60, max: 86 });
+  drawButton(ctx, env, label, x, y, w, h, id, opts);
+  return h;
+}
+
+function demoButtonH(env) {
+  return uiTouchSize(env, 64, { min: 60, max: 86 });
+}
+
+function drawDemoTabs(ctx, env, demos, active, x, y, w, h) {
+  var n = demos.length;
+  var gap = Math.max(4, Math.floor(GAP / 2));
+  var cellW = Math.floor((w - gap * (n - 1)) / n);
+  ctx.setFont(FONT.small);
+  for (var i = 0; i < n; i++) {
+    var tx = x + i * (cellW + gap);
+    var tw = i === n - 1 ? x + w - tx : cellW;
+    var filled = i === active;
+    drawButton(ctx, env, String(i + 1), tx, y, tw, h, 'tab_' + i, { filled: filled });
+  }
+}
 
 // === SEEDED RANDOM ===
 function mkRng(seed) {
@@ -131,8 +163,10 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
 
   var cols = MAZE_COLS;
   var rows = MAZE_ROWS;
+  var actionH = demoButtonH(env);
+  var footerH = actionH + FONT.small + GAP * 3;
   var cellW = Math.floor(aw / cols);
-  var cellH = Math.floor((ah - 60) / rows);
+  var cellH = Math.floor((ah - footerH) / rows);
   var cell = Math.min(cellW, cellH);
   var mw = cols * cell;
   var mh = rows * cell;
@@ -165,6 +199,7 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
   }
 
   // Draw maze walls
+  ctx.setLineWidth(uiControlStroke(env));
   for (var r = 0; r < rows; r++) {
     for (var c = 0; c < cols; c++) {
       var wi = r * cols + c;
@@ -177,6 +212,7 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
       if (w & 8) ctx.drawLine(x, y, x, y + cell);
     }
   }
+  ctx.setLineWidth(1);
 
   // Exit marker
   ctx.drawCircle(mx + (cols - 1) * cell + Math.floor(cell / 2), my + (rows - 1) * cell + Math.floor(cell / 2), Math.floor(cell / 4));
@@ -196,10 +232,10 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
   }
   ctx.setFont(FONT.small);
   ctx.fillText('WASD to move', ox, btnY);
-  btnY += 18;
+  btnY += FONT.small + GAP;
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'New Maze [Space]', ox + Math.floor((aw - 190) / 2), btnY, 190, 44, 'regen');
+  demoAction(ctx, env, 'New', ox + Math.floor((aw - 220) / 2), btnY, 220, 'regen');
 }
 
 function generateMaze(cols, rows, seed) {
@@ -244,7 +280,8 @@ function generateMaze(cols, rows, seed) {
 function renderLife(ctx, env, s, ox, oy, aw, ah) {
   var cols = LIFE_COLS;
   var rows = LIFE_ROWS;
-  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - 70) / rows));
+  var actionH = demoButtonH(env);
+  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - actionH - FONT.small - GAP * 4) / rows));
   var gw = cols * cell;
   var gh = rows * cell;
   var gx = ox + Math.floor((aw - gw) / 2);
@@ -291,7 +328,7 @@ function renderLife(ctx, env, s, ox, oy, aw, ah) {
   if (s.lifeRunning && _lifeGrid) {
     _lifeGrid = stepLife(_lifeGrid, cols, rows);
     s.lifeGen++;
-    env.timer(600);
+    env.timer(EINK_ANIM_MS);
   }
 
   ctx.setColor('#000000');
@@ -304,18 +341,20 @@ function renderLife(ctx, env, s, ox, oy, aw, ah) {
       }
     }
   }
+  ctx.setLineWidth(uiControlStroke(env));
   ctx.strokeRect(gx, gy, gw, gh);
+  ctx.setLineWidth(1);
 
   ctx.setFont(FONT.small);
   var preset = LIFE_PRESET_NAMES[s.lifePreset];
   ctx.fillText('Gen:' + s.lifeGen + '  [' + preset + ']  Tap to draw', ox, gy + gh + GAP);
 
   ctx.setFont(FONT.body);
-  var btnY = gy + gh + GAP + 12;
+  var btnY = gy + gh + GAP + FONT.small + GAP;
   var btnW = Math.floor((aw - GAP * 2) / 3);
-  drawButton(ctx, env, s.lifeRunning ? 'Pause' : 'Play', ox, btnY, btnW, 44, 'playpause');
-  drawButton(ctx, env, 'Preset', ox + btnW + GAP, btnY, btnW, 44, 'preset_life');
-  drawButton(ctx, env, 'Reset', ox + (btnW + GAP) * 2, btnY, btnW, 44, 'reset_life');
+  drawButton(ctx, env, s.lifeRunning ? 'Pause' : 'Play', ox, btnY, btnW, actionH, 'playpause');
+  drawButton(ctx, env, 'Preset', ox + btnW + GAP, btnY, btnW, actionH, 'preset_life');
+  drawButton(ctx, env, 'Reset', ox + (btnW + GAP) * 2, btnY, btnW, actionH, 'reset_life');
 }
 
 function makeLifeGrid(cols, rows, seed, preset) {
@@ -373,8 +412,11 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   if (s.spirAngle == null) s.spirAngle = 0;
   if (s.spiroAnimating == null) s.spiroAnimating = false;
 
+  var actionH = demoButtonH(env);
+  var footerH = actionH + FONT.small + GAP * 3;
+  var artH = ah - footerH;
   var cx = ox + Math.floor(aw / 2);
-  var cy = oy + Math.floor((ah - 60) / 2);
+  var cy = oy + Math.floor(artH * 0.47);
 
   if (env.input.key === ' ' || env.input.hit === 'regen_spiro') {
     s.spirR1 = 80 + Math.floor(mkRng(s.seed + s.spirAngle)() * 80);
@@ -384,8 +426,10 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
     _spiroProgress = 0;
   }
 
-  var R = s.spirR1;
-  var r = s.spirR2;
+  var maxR = Math.floor(Math.min(aw - GAP * 2, artH - GAP * 2) * 0.49);
+  var R = maxR;
+  var rawR = Math.floor(s.spirR2 * R / Math.max(1, s.spirR1));
+  var r = clamp(rawR, Math.floor(R * 0.18), Math.floor(R * 0.42));
   var d = r * 0.8;
   var totalSteps = 2000;
   var maxT = Math.PI * 2 * r / gcd(R, r);
@@ -397,12 +441,12 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   // Animate or draw full
   var drawSteps;
   if (s.spiroAnimating) {
-    _spiroProgress += 80;
+    _spiroProgress += 260;
     if (_spiroProgress >= totalSteps) {
       _spiroProgress = totalSteps;
       s.spiroAnimating = false;
     } else {
-      env.timer(50);
+      env.timer(EINK_ANIM_MS);
     }
     drawSteps = _spiroProgress;
   } else {
@@ -428,10 +472,10 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   ctx.setFont(FONT.small);
   var info = 'R=' + R + ' r=' + r;
   var im = ctx.measureText(info);
-  ctx.fillText(info, ox + Math.floor((aw - im.width) / 2), oy + ah - 70);
+  ctx.fillText(info, ox + Math.floor((aw - im.width) / 2), oy + ah - actionH - GAP - FONT.small);
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Randomize [Space]', ox + Math.floor((aw - 200) / 2), oy + ah - 54, 200, 44, 'regen_spiro');
+  demoAction(ctx, env, 'Draw', ox + Math.floor((aw - 220) / 2), oy + ah - actionH, 220, 'regen_spiro');
 }
 
 function gcd(a, b) {
@@ -444,7 +488,8 @@ function gcd(a, b) {
 function renderSketch(ctx, env, s, ox, oy, aw, ah) {
   var cols = SKETCH_COLS;
   var rows = SKETCH_ROWS;
-  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - 60) / rows));
+  var actionH = demoButtonH(env);
+  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - actionH - FONT.small - GAP * 5) / rows));
   var gw = cols * cell;
   var gh = rows * cell;
   var gx = ox + Math.floor((aw - gw) / 2);
@@ -508,7 +553,9 @@ function renderSketch(ctx, env, s, ox, oy, aw, ah) {
 
   // Draw grid
   ctx.setColor('#000000');
+  ctx.setLineWidth(uiControlStroke(env));
   ctx.strokeRect(gx, gy, gw, gh);
+  ctx.setLineWidth(1);
 
   for (var r = 0; r < rows; r++) {
     for (var c = 0; c < cols; c++) {
@@ -530,10 +577,11 @@ function renderSketch(ctx, env, s, ox, oy, aw, ah) {
   }
 
   ctx.setFont(FONT.small);
-  ctx.fillText('WASD draw, QEZC diagonal, drag to paint', ox, gy + gh + GAP);
+  var sketchHintY = gy + gh + GAP;
+  ctx.fillText('WASD draw, drag to paint', ox, sketchHintY);
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Clear [Space]', ox + Math.floor((aw - 160) / 2), gy + gh + GAP * 2 + 8, 160, 44, 'clear_sketch');
+  demoAction(ctx, env, 'Clear', ox + Math.floor((aw - 190) / 2), sketchHintY + FONT.small + GAP, 190, 'clear_sketch');
 }
 
 // === FRACTAL TREE ===
@@ -558,13 +606,18 @@ function renderTree(ctx, env, s, ox, oy, aw, ah) {
 
   ctx.setColor('#000000');
 
-  var startX = ox + Math.floor(aw / 2);
-  var startY = oy + ah - 70;
+  var actionH = demoButtonH(env);
+  var fieldH = ah - actionH - FONT.small - GAP * 4;
+  var targetX = ox + Math.floor(aw * 0.04);
+  var targetY = oy + GAP;
+  var targetW = Math.floor(aw * 0.92);
+  var targetH = fieldH - GAP * 2;
 
-  var cacheKey = s.treeAngle + ',' + s.treeDepth + ',' + s.treeBranch;
+  var cacheKey = s.treeAngle + ',' + s.treeDepth + ',' + targetW + ',' + targetH;
   if (_treeCacheKey !== cacheKey) {
-    _treeCache = [];
-    drawBranch(_treeCache, startX, startY, -90, s.treeBranch, s.treeDepth, s.treeAngle);
+    var raw = [];
+    drawBranch(raw, 0, 0, -90, 100, s.treeDepth, s.treeAngle);
+    _treeCache = fitLines(raw, targetX, targetY, targetW, targetH);
     _treeCacheKey = cacheKey;
   }
 
@@ -574,11 +627,10 @@ function renderTree(ctx, env, s, ox, oy, aw, ah) {
   }
 
   ctx.setFont(FONT.small);
-  ctx.fillText('Angle:' + s.treeAngle + '  Depth:' + s.treeDepth + '  Len:' + s.treeBranch, ox, oy + ah - 54);
-  ctx.fillText('A/D angle  W/S depth  Q/E length', ox, oy + ah - 38);
+  ctx.fillText('Angle:' + s.treeAngle + '  Depth:' + s.treeDepth + '  Len:' + s.treeBranch, ox, oy + ah - actionH - GAP * 2);
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Random [Space]', ox + aw - 180, oy + ah - 58, 180, 44, 'rand_tree');
+  demoAction(ctx, env, 'Random', ox + aw - 190, oy + ah - actionH, 190, 'rand_tree');
 }
 
 function drawBranch(lines, x, y, angle, len, depth, spread) {
@@ -592,16 +644,44 @@ function drawBranch(lines, x, y, angle, len, depth, spread) {
   drawBranch(lines, ex, ey, angle + spread, newLen, depth - 1, spread);
 }
 
+function fitLines(lines, x, y, w, h) {
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (var i = 0; i < lines.length; i++) {
+    var ln = lines[i];
+    minX = Math.min(minX, ln[0], ln[2]);
+    minY = Math.min(minY, ln[1], ln[3]);
+    maxX = Math.max(maxX, ln[0], ln[2]);
+    maxY = Math.max(maxY, ln[1], ln[3]);
+  }
+  var srcW = Math.max(1, maxX - minX);
+  var srcH = Math.max(1, maxY - minY);
+  var scale = Math.min(w / srcW, h / srcH);
+  var dx = x + Math.floor((w - srcW * scale) / 2);
+  var dy = y + Math.floor((h - srcH * scale) / 2);
+  var out = [];
+  for (var j = 0; j < lines.length; j++) {
+    var l = lines[j];
+    out.push([
+      Math.round(dx + (l[0] - minX) * scale),
+      Math.round(dy + (l[1] - minY) * scale),
+      Math.round(dx + (l[2] - minX) * scale),
+      Math.round(dy + (l[3] - minY) * scale)
+    ]);
+  }
+  return out;
+}
+
 // === HALFTONE ===
 function renderHalftone(ctx, env, s, ox, oy, aw, ah) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  ctx.fillText('Halftone gradient -- dot size encodes value', ox, oy);
-  oy += 24;
+  ctx.fillText('Halftone gradient', ox, oy);
+  oy += FONT.small + GAP;
 
-  var dotSpacing = 14;
+  var actionH = demoButtonH(env);
+  var dotSpacing = uiSize(16, env, { min: 14, max: 22 });
   var cols = Math.floor(aw / dotSpacing);
-  var rows = Math.floor((ah - 80) / dotSpacing);
+  var rows = Math.floor((ah - actionH - FONT.small - GAP * 4) / dotSpacing);
   var gridW = cols * dotSpacing;
   var gridH = rows * dotSpacing;
   var startX = ox + Math.floor((aw - gridW) / 2);
@@ -642,5 +722,98 @@ function renderHalftone(ctx, env, s, ox, oy, aw, ah) {
   ctx.fillText('Pattern: ' + modes[mode], ox, startY + gridH + GAP * 2);
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Change [Space]', ox + Math.floor((aw - 170) / 2), startY + gridH + GAP * 2 - 4, 170, 44, 'regen_half');
+  demoAction(ctx, env, 'Change', ox + Math.floor((aw - 190) / 2), startY + gridH + GAP * 2 - 4, 190, 'regen_half');
+}
+
+// === TOUCH RIPPLES ===
+function renderRipples(ctx, env, s, ox, oy, aw, ah) {
+  var actionH = demoButtonH(env);
+  var fieldH = ah - actionH - FONT.small - GAP * 5;
+  var fieldY = oy;
+  var fieldW = aw;
+
+  if ((env.input.touch && env.input.touch.active &&
+      env.input.touch.x >= ox && env.input.touch.x < ox + aw &&
+      env.input.touch.y >= fieldY && env.input.touch.y < fieldY + fieldH) ||
+      env.input.hit === 'burst_ripples' || env.input.key === ' ') {
+    var tx = env.input.touch && env.input.touch.active ? env.input.touch.x : ox + Math.floor(aw / 2);
+    var ty = env.input.touch && env.input.touch.active ? env.input.touch.y : fieldY + Math.floor(fieldH / 2);
+    _ripples.push({ x: tx, y: ty, t: 0 });
+    if (_ripples.length > 8) _ripples.shift();
+  }
+
+  ctx.setColor('#000000');
+  ctx.setLineWidth(uiControlStroke(env));
+  ctx.strokeRect(ox, fieldY, fieldW, fieldH);
+  ctx.setLineWidth(1);
+
+  ctx.clip(ox, fieldY, fieldW, fieldH);
+  if (!_ripples.length) {
+    drawRipplePreview(ctx, ox + Math.floor(aw * 0.32), fieldY + Math.floor(fieldH * 0.36), Math.floor(Math.min(fieldW, fieldH) * 0.16));
+    drawRipplePreview(ctx, ox + Math.floor(aw * 0.66), fieldY + Math.floor(fieldH * 0.58), Math.floor(Math.min(fieldW, fieldH) * 0.20));
+  }
+  for (var i = 0; i < _ripples.length; i++) {
+    var rp = _ripples[i];
+    var age = rp.t;
+    var maxR = Math.floor(Math.min(fieldW, fieldH) * 0.45);
+    for (var ring = 0; ring < 4; ring++) {
+      var rr = Math.floor((age * 9 + ring * 26) % maxR);
+      if (rr > 4) ctx.drawCircle(rp.x, rp.y, rr);
+    }
+    rp.t += 4;
+  }
+  ctx.unclip();
+  while (_ripples.length && _ripples[0].t > 44) _ripples.shift();
+
+  ctx.setFont(FONT.small);
+  var hintY = fieldY + fieldH + GAP;
+  ctx.fillText('Tap the field to make waves', ox, hintY);
+  demoAction(ctx, env, 'Burst', ox + Math.floor((aw - 180) / 2), hintY + FONT.small + GAP, 180, 'burst_ripples');
+  if (_ripples.length) env.timer(EINK_ANIM_MS);
+}
+
+function drawRipplePreview(ctx, x, y, baseR) {
+  for (var i = 1; i <= 4; i++) {
+    ctx.drawCircle(x, y, Math.floor(baseR * i / 4));
+  }
+}
+
+// === OSCILLOSCOPE / LISSAJOUS ===
+function renderScope(ctx, env, s, ox, oy, aw, ah) {
+  var actionH = demoButtonH(env);
+  var fieldH = ah - actionH - FONT.small - GAP * 5;
+  var cx = ox + Math.floor(aw / 2);
+  var cy = oy + Math.floor(fieldH / 2);
+  var rx = Math.floor(aw * 0.42);
+  var ry = Math.floor(fieldH * 0.42);
+
+  if (s.scopePhase == null) s.scopePhase = 0;
+  if (s.scopeA == null) s.scopeA = 3;
+  if (s.scopeB == null) s.scopeB = 4;
+  if (env.input.hit === 'shift_scope' || env.input.key === ' ') {
+    s.scopeA = s.scopeA % 5 + 2;
+    s.scopeB = s.scopeB % 6 + 3;
+    s.scopePhase += 0.7;
+  }
+
+  ctx.setColor('#000000');
+  ctx.setLineWidth(uiControlStroke(env));
+  ctx.strokeRect(ox, oy, aw, fieldH);
+  ctx.drawLine(ox, cy, ox + aw, cy);
+  ctx.drawLine(cx, oy, cx, oy + fieldH);
+  ctx.setLineWidth(1);
+
+  var prevX = null, prevY = null;
+  var phase = s.scopePhase;
+  for (var i = 0; i <= 360; i++) {
+    var t = i / 360 * Math.PI * 2;
+    var x = cx + Math.floor(Math.sin(s.scopeA * t + phase) * rx);
+    var y = cy + Math.floor(Math.sin(s.scopeB * t) * ry);
+    if (prevX != null) ctx.drawLine(prevX, prevY, x, y);
+    prevX = x; prevY = y;
+  }
+  ctx.setFont(FONT.small);
+  var hintY = oy + fieldH + GAP;
+  ctx.fillText('A:' + s.scopeA + '  B:' + s.scopeB, ox, hintY);
+  demoAction(ctx, env, 'Shift', ox + Math.floor((aw - 180) / 2), hintY + FONT.small + GAP, 180, 'shift_scope');
 }
