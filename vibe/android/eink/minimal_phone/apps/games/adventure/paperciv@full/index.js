@@ -417,7 +417,7 @@ function combat(s, ai, di) {
     s.units.splice(ai, 1);
     if (s.curUnit >= s.units.length) s.curUnit = 0;
   } else {
-    s.msg = UNITS[atk.type].name + '(' + atk.hp + ') vs ' + UNITS[def.type].name + '(' + def.hp + ')';
+    s.msg = UNITS[atk.type].name + ' health ' + atk.hp + ' vs ' + UNITS[def.type].name + ' health ' + def.hp;
   }
   if (s.units[0] && s.units[0].owner === 0) updateFog(s);
 }
@@ -441,7 +441,7 @@ function rangedAttack(s, ai, tr, tc) {
     if (s.curUnit >= s.units.length) s.curUnit = 0;
     checkVictory(s);
   } else {
-    s.msg = UNITS[atk.type].name + ' hits ' + UNITS[def.type].name + ' (' + def.hp + 'hp)';
+    s.msg = UNITS[atk.type].name + ' hits ' + UNITS[def.type].name + ' (health ' + def.hp + ')';
   }
   return true;
 }
@@ -1219,7 +1219,7 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
 
   // City name stays inside the tile so it cannot spill into the next map row.
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
+  ctx.setFont(Math.max(12, FONT.small - 2));
   var label = truncateText(ctx, city.name, CELL - 4);
   var nm = ctx.measureText(label);
   var labelY = sy + CELL - nm.height - 2;
@@ -1269,7 +1269,7 @@ function drawTechScreen(ctx, env, s, W, H) {
     ctx.fillText('Select a tech to research:', PAD, y);
   }
   y += 24;
-  ctx.setFont(FONT.small);
+  ctx.setFont(Math.max(12, FONT.small - 2));
   ctx.fillText('Science/turn: ' + s.science[0], PAD, y);
   y += 24;
 
@@ -1301,7 +1301,7 @@ function drawTechScreen(ctx, env, s, W, H) {
       ctx.setFont(FONT.body);
       ctx.fillText('[' + ERA_NAMES[tech.era] + '] ' + tech.name, x + 8, iy + 18);
       ctx.setFont(FONT.small);
-      var status = owned ? 'DONE' : (available ? 'Cost: ' + tech.cost : 'Needs: ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?'));
+      var status = owned ? 'Done' : (available ? 'Cost: ' + tech.cost : 'Needs: ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?'));
       ctx.fillText(status + '  Unlocks: ' + tech.unlocks, x + 8, iy + 40);
 
       if (isRes || owned) ctx.setColor('#000000');
@@ -1357,7 +1357,7 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   // Population & yields
   ctx.setFont(FONT.body);
-  ctx.fillText('Pop: ' + city.pop, PAD, y);
+  ctx.fillText('Population: ' + city.pop, PAD, y);
   y += 24;
 
   var food = 0, prod = 0, gold = 0;
@@ -1367,9 +1367,9 @@ function drawCityScreen(ctx, env, s, W, H) {
     var t = s.map[nr * MCOLS + nc];
     food += TERR_FOOD[t]; prod += TERR_PROD[t]; gold += TERR_GOLD[t];
   }
-  ctx.fillText('Food: ' + food + '  Prod: ' + prod + '  Gold: ' + gold, PAD, y);
+  ctx.fillText('Food: ' + food + '  Production: ' + prod + '  Gold: ' + gold, PAD, y);
   y += 22;
-  ctx.setFont(FONT.small);
+  ctx.setFont(Math.max(12, FONT.small - 2));
   var growReq = CITY_GROW_FOOD * city.pop;
   ctx.fillText('Growth: ' + city.food + '/' + growReq + '  Treasury: ' + s.gold[0], PAD, y);
   y += 24;
@@ -1405,7 +1405,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   for (var ut = 0; ut < UNITS.length; ut++) {
     if (!canBuild(s, 0, ut)) continue;
     if (UNITS[ut].sea) continue;
-    var label = UNITS[ut].name.slice(0, 3) + ' ' + UNITS[ut].cost;
+    var label = UNITS[ut].name + ' ' + UNITS[ut].cost;
     var isSel = city.prodType === 'unit' && city.prodIdx === ut;
     var bw = buttonWidth(ctx, label);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
@@ -1422,7 +1422,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   for (var im = 0; im < IMPR.length; im++) {
     if (!hasTech(s, 0, IMPR[im].tech)) continue;
     if (city.improvements.indexOf(im) >= 0) continue;
-    var label = IMPR[im].name.slice(0, 5) + ' ' + IMPR[im].cost;
+    var label = IMPR[im].name + ' ' + IMPR[im].cost;
     var isSel = city.prodType === 'impr' && city.prodIdx === im;
     var bw = buttonWidth(ctx, label);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
@@ -1579,6 +1579,38 @@ function drawPaperCivMenu(ctx, env, s, W, selectedUnit) {
   }
 }
 
+function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
+  var y = drawHeader(ctx, env, '', {
+    action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
+  });
+
+  var W = env.w;
+  var rowY = PAD - 4;
+  var rowH = FONT.back + 14;
+  ctx.setFont(FONT.back);
+  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  var backRight = PAD + iconSz + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+  var menuLabel = s.menu ? 'Close' : 'Menu';
+  var menuLeft = W - PAD - (ctx.measureText(menuLabel).width + 24);
+  var statX = backRight + GAP;
+  var statW = Math.max(40, menuLeft - GAP - statX);
+
+  ctx.setFont(Math.max(12, FONT.small - 2));
+  ctx.setColor('#000000');
+  var line1 = 'Turn ' + s.turn + '  Gold ' + s.gold[0];
+  var line2 = 'Cities ' + cityCount + '  Units ' + unitCount;
+  if (s.researching[0] >= 0) line2 += '  Research ' + TECHS[s.researching[0]].name;
+  else line2 += '  Research None';
+  line1 = truncateText(ctx, line1, statW);
+  line2 = truncateText(ctx, line2, statW);
+  var m1 = ctx.measureText(line1);
+  var totalH = m1.height * 2 + 3;
+  var sy = rowY + Math.floor((rowH - totalH) / 2);
+  ctx.fillText(line1, statX, sy);
+  ctx.fillText(line2, statX, sy + m1.height + 3);
+  return y;
+}
+
 // ── Main ──
 module.exports = {
   name: 'app.paperciv',
@@ -1604,14 +1636,8 @@ module.exports = {
     for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
-    var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
-    if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,6);
-    else stLine += ' R:None';
-
-    // Header is the stats/control strip: Back + compact stats + Menu.
-    var hdrY = drawHeader(ctx, env, stLine, {
-      action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
-    });
+    // Header is the stats/control strip: Back + full-word stats + Menu.
+    var hdrY = drawPaperCivHeader(ctx, env, s, p0c, p0u);
     if (s.menu && backPressed(env)) { s.menu = null; return; }
     if (handleBack(env)) return;
     setMapTop(hdrY);
@@ -1708,43 +1734,48 @@ module.exports = {
       return;
     }
 
-    // unit info
+    // Bottom info strip: selected unit and terrain share one row, message below.
+    var infoCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
+    var unitLine = '';
+    var terrainLine = '';
     if (selUnit && selUnit.owner===0) {
-      ctx.setFont(FONT.body);
-      ctx.setColor('#000000');
-      var mvLabel = selUnit.done ? 'DONE' : (selUnit.moves>0 ? 'Mv:'+selUnit.moves+' (WASD)' : 'Mv:0');
-      ctx.fillText(UNITS[selUnit.type].name+'  HP:'+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel, PAD, by+14);
+      var mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' (WASD)' : 'Moves 0');
+      unitLine = UNITS[selUnit.type].name+'  Health '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
-      ctx.setFont(FONT.small);
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        ctx.fillText(TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+'def':''), PAD, by+32);
+        terrainLine = TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+' defense':'');
       }
     } else {
-      ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
+      unitLine = 'No unit selected';
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
         var ti = s.map[s.cursorR*MCOLS+s.cursorC];
-        ctx.fillText(TERR_NAME[ti], PAD, by+14);
+        terrainLine = TERR_NAME[ti];
       }
     }
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    unitLine = truncateText(ctx, unitLine, infoCols[0].w);
+    terrainLine = truncateText(ctx, terrainLine, infoCols[1].w);
+    ctx.fillText(unitLine, infoCols[0].x, by+8);
+    ctx.fillText(terrainLine, infoCols[1].x, by+8);
 
     // message
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    centerText(ctx, s.msg, by+52, W);
+    centerText(ctx, truncateText(ctx, s.msg, W - PAD * 2), by+28, W);
 
     // action buttons — properly sized for touch (48px min)
-    var btnY = by+70, btnH=48, btnGap=GAP;
+    var btnY = by+48, btnH=48, btnGap=GAP;
     var actions = [];
 
     if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
-      actions.push({ label: 'Bld(B)', id: 'build' });
+      actions.push({ label: 'Build', id: 'build' });
     }
     if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
-      actions.push({ label: 'Shot(R)', id: 'shoot' });
+      actions.push({ label: 'Ranged', id: 'shoot' });
     }
-    actions.push({ label: 'Nxt(N)', id: 'next' });
-    actions.push({ label: 'End(E)', id: 'endturn' });
+    actions.push({ label: 'Next', id: 'next' });
+    actions.push({ label: 'End Turn', id: 'endturn' });
     var actionWidths = [];
     for (var ai = 0; ai < actions.length; ai++) actionWidths.push(buttonWidth(ctx, actions[ai].label));
     var actionCols = layoutX(PAD, W - PAD * 2).split(actionWidths, btnGap);
