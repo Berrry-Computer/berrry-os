@@ -1760,7 +1760,7 @@ module.exports = {
       actions.push({ label: 'Ranged', id: 'shoot' });
     }
     actions.push({ label: 'Next', id: 'next' });
-    actions.push({ label: 'End Turn', id: 'endturn' });
+    actions.push({ label: 'End', id: 'endturn' });
 
     var maxActionW = 0;
     for (var ai = 0; ai < actions.length; ai++) {
