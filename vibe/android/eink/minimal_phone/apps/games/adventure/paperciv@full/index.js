@@ -1345,9 +1345,9 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   // City navigation (prev/next)
   if (myCities.length > 1) {
-    var navW = Math.floor((W - PAD * 2 - GAP) / 2);
-    drawButton(ctx, env, '< Prev', PAD, y, navW, 48, 'cprev');
-    drawButton(ctx, env, 'Next >', PAD + navW + GAP, y, navW, 48, 'cnext');
+    var navCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
+    drawButton(ctx, env, '< Prev', navCols[0].x, y, navCols[0].w, 48, 'cprev');
+    drawButton(ctx, env, 'Next >', navCols[1].x, y, navCols[1].w, 48, 'cnext');
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     centerText(ctx, (s.cityIdx + 1) + ' / ' + myCities.length, y + 52, W);
@@ -1406,7 +1406,7 @@ function drawCityScreen(ctx, env, s, W, H) {
     if (UNITS[ut].sea) continue;
     var label = UNITS[ut].name.slice(0, 3) + ' ' + UNITS[ut].cost;
     var isSel = city.prodType === 'unit' && city.prodIdx === ut;
-    var bw = Math.max(72, ctx.measureText(label).width + 20);
+    var bw = buttonWidth(ctx, label);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
     drawButton(ctx, env, label, bx, y, bw, btnH, 'pu:' + ut, {filled: isSel});
     bx += bw + btnGap;
@@ -1423,7 +1423,7 @@ function drawCityScreen(ctx, env, s, W, H) {
     if (city.improvements.indexOf(im) >= 0) continue;
     var label = IMPR[im].name.slice(0, 5) + ' ' + IMPR[im].cost;
     var isSel = city.prodType === 'impr' && city.prodIdx === im;
-    var bw = Math.max(72, ctx.measureText(label).width + 20);
+    var bw = buttonWidth(ctx, label);
     if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
     drawButton(ctx, env, label, bx, y, bw, btnH, 'pi:' + im, {filled: isSel});
     bx += bw + btnGap;
@@ -1574,15 +1574,18 @@ module.exports = {
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
     // command buttons, then status on its own line to avoid horizontal overlap
-    var tbx = PAD;
     var topBtnH = Math.max(48, FONT.body + PAD);
-    drawButton(ctx, env, 'Tech(T)', tbx, hdrY, 80, topBtnH, 'btn_tech');
-    tbx += 86;
-    drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, topBtnH, 'btn_city');
-    tbx += 86;
-    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 72, topBtnH, 'btn_new', {filled: s.confirmNew});
-    tbx += 78;
-    drawButton(ctx, env, '?(I)', tbx, hdrY, 56, topBtnH, 'btn_help');
+    var newLabel = s.confirmNew ? 'Sure?' : 'New(G)';
+    var topRow = layoutX(PAD, W - PAD * 2).split([
+      buttonWidth(ctx, 'Tech(T)'),
+      buttonWidth(ctx, 'City(C)'),
+      buttonWidth(ctx, newLabel),
+      buttonWidth(ctx, '?(I)')
+    ], GAP);
+    drawButton(ctx, env, 'Tech(T)', topRow[0].x, hdrY, topRow[0].w, topBtnH, 'btn_tech');
+    drawButton(ctx, env, 'City(C)', topRow[1].x, hdrY, topRow[1].w, topBtnH, 'btn_city');
+    drawButton(ctx, env, newLabel, topRow[2].x, hdrY, topRow[2].w, topBtnH, 'btn_new', {filled: s.confirmNew});
+    drawButton(ctx, env, '?(I)', topRow[3].x, hdrY, topRow[3].w, topBtnH, 'btn_help');
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
@@ -1679,7 +1682,8 @@ module.exports = {
       centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', by+20, W);
       ctx.setFont(FONT.body);
       centerText(ctx, 'Turn '+s.turn, by+48, W);
-      drawButton(ctx, env, 'New Game', W/2-60, by+72, 120, 48, 'newgame');
+      var ngW = buttonWidth(ctx, 'New Game');
+      drawButton(ctx, env, 'New Game', Math.floor((W - ngW) / 2), by+72, ngW, 48, 'newgame');
       if (env.input.hit==='newgame'||env.input.key==='n') newGame(env);
       return;
     }
@@ -1710,18 +1714,24 @@ module.exports = {
     centerText(ctx, s.msg, by+52, W);
 
     // action buttons — properly sized for touch (48px min)
-    var btnY = by+70, btnH=48, btnGap=6;
-    var bx = PAD;
+    var btnY = by+70, btnH=48, btnGap=GAP;
+    var actions = [];
 
     if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
-      drawButton(ctx,env,'Bld(B)',bx,btnY,86,btnH,'build'); bx+=86+btnGap;
+      actions.push({ label: 'Bld(B)', id: 'build' });
     }
     if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
-      drawButton(ctx,env,'Shot(R)',bx,btnY,90,btnH,'shoot'); bx+=90+btnGap;
+      actions.push({ label: 'Shot(R)', id: 'shoot' });
     }
-    drawButton(ctx,env,'Nxt(N)',bx,btnY,84,btnH,'next'); bx+=84+btnGap;
-    drawButton(ctx,env,'Wait(F)',bx,btnY,86,btnH,'wait'); bx+=86+btnGap;
-    drawButton(ctx,env,'End(E)',bx,btnY,84,btnH,'endturn');
+    actions.push({ label: 'Nxt(N)', id: 'next' });
+    actions.push({ label: 'Wait(F)', id: 'wait' });
+    actions.push({ label: 'End(E)', id: 'endturn' });
+    var actionWidths = [];
+    for (var ai = 0; ai < actions.length; ai++) actionWidths.push(buttonWidth(ctx, actions[ai].label));
+    var actionCols = layoutX(PAD, W - PAD * 2).split(actionWidths, btnGap);
+    for (var ai = 0; ai < actions.length; ai++) {
+      drawButton(ctx, env, actions[ai].label, actionCols[ai].x, btnY, actionCols[ai].w, btnH, actions[ai].id);
+    }
 
     // city quick-panel if cursor on own city
     var cci = cityAt(s, s.cursorR, s.cursorC);
