@@ -8,6 +8,11 @@ var MAP_X = 4, MAP_Y = 114;
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
 
+function setMapTop(y) {
+  MAP_Y = y;
+  BTM_Y = MAP_Y + MAP_PX_H + 2;
+}
+
 // ── Terrain ──
 var T_OCEAN=0, T_COAST=1, T_PLAINS=2, T_GRASS=3, T_FOREST=4,
     T_HILLS=5, T_MOUNTAIN=6, T_DESERT=7, T_SWAMP=8;
@@ -1211,11 +1216,16 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   var pm = ctx.measureText(popStr);
   ctx.fillText(popStr, sx+CELL-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
 
-  // City name below cell
+  // City name stays inside the tile so it cannot spill into the next map row.
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  var nm = ctx.measureText(city.name);
-  ctx.fillText(city.name, sx+Math.floor((CELL-nm.width)/2), sy+CELL+2);
+  var label = truncateText(ctx, city.name, CELL - 4);
+  var nm = ctx.measureText(label);
+  var labelY = sy + CELL - nm.height - 2;
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(sx + 2, labelY - 1, CELL - 4, nm.height + 2);
+  ctx.setColor('#000000');
+  ctx.fillText(label, sx+Math.floor((CELL-nm.width)/2), labelY);
 
   // Dim overlay if explored but not visible
   if (dim) {
@@ -1563,20 +1573,25 @@ module.exports = {
     for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
-    // status + buttons row
+    // command buttons, then status on its own line to avoid horizontal overlap
     var tbx = PAD;
-    drawButton(ctx, env, 'Tech(T)', tbx, hdrY, 80, 48, 'btn_tech');
+    var topBtnH = Math.max(48, FONT.body + PAD);
+    drawButton(ctx, env, 'Tech(T)', tbx, hdrY, 80, topBtnH, 'btn_tech');
     tbx += 86;
-    drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, 48, 'btn_city');
+    drawButton(ctx, env, 'City(C)', tbx, hdrY, 80, topBtnH, 'btn_city');
     tbx += 86;
-    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 72, 48, 'btn_new', {filled: s.confirmNew});
+    drawButton(ctx, env, s.confirmNew ? 'Sure?' : 'New(G)', tbx, hdrY, 72, topBtnH, 'btn_new', {filled: s.confirmNew});
     tbx += 78;
-    drawButton(ctx, env, '?(I)', tbx, hdrY, 56, 48, 'btn_help');
+    drawButton(ctx, env, '?(I)', tbx, hdrY, 56, topBtnH, 'btn_help');
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
     if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,8);
-    rightText(ctx, stLine, hdrY+20, W);
+    stLine = truncateText(ctx, stLine, W - PAD * 2);
+    var stm = ctx.measureText(stLine);
+    var statusY = hdrY + topBtnH + 6;
+    ctx.fillText(stLine, PAD, statusY);
+    setMapTop(statusY + stm.height + GAP);
 
     ctx.setColor('#000000');
     ctx.fillRect(0, MAP_Y-2, W, 2);
@@ -1828,4 +1843,3 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
-
