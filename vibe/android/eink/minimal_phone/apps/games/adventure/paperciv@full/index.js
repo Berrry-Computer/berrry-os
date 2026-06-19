@@ -235,6 +235,7 @@ function newGame(env) {
 
   s.techScroll = 0;
   s.cityIdx = 0; // for city screen
+  s.menu = null;
 
   updateFog(s);
 }
@@ -1544,6 +1545,40 @@ function drawHelpScreen(ctx, env, s, W, H) {
   centerText(ctx, 'Swipe or arrows to change page', dotY + 12, W);
 }
 
+function drawPaperCivMenu(ctx, env, s, W, selectedUnit) {
+  var items = [
+    { label: 'Tech', id: 'menu_tech' },
+    { label: 'City', id: 'menu_city' },
+    { label: 'Help', id: 'menu_help' },
+    { label: s.confirmNew ? 'Sure New' : 'New', id: 'menu_new', filled: s.confirmNew },
+    { label: 'Wait', id: 'menu_wait', filled: selectedUnit && selectedUnit.done },
+    { label: 'Close', id: 'menu_close' }
+  ];
+  var cols = 3;
+  var rowH = 54;
+  var rows = 2;
+  var pX = PAD;
+  var pW = W - PAD * 2;
+  var pH = rows * rowH + GAP;
+  var pY = BTM_Y - pH - 8;
+  if (pY < MAP_Y + GAP) pY = MAP_Y + GAP;
+
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(pX - 4, pY - 4, pW + 8, pH + 8);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(3);
+  ctx.strokeRect(pX - 4, pY - 4, pW + 8, pH + 8);
+  ctx.setLineWidth(1);
+
+  var colLayout = layoutX(pX, pW).cols(cols, GAP);
+  for (var i = 0; i < items.length; i++) {
+    var row = Math.floor(i / cols);
+    var col = i % cols;
+    drawButton(ctx, env, items[i].label, colLayout[col].x, pY + row * (rowH + GAP),
+      colLayout[col].w, rowH, items[i].id, { filled: items[i].filled });
+  }
+}
+
 // ── Main ──
 module.exports = {
   name: 'app.paperciv',
@@ -1566,6 +1601,7 @@ module.exports = {
 
     // ── Header with back button ──
     var hdrY = drawHeader(ctx, env, 'PaperCiv');
+    if (s.menu && backPressed(env)) { s.menu = null; return; }
     if (handleBack(env)) return;
 
     ctx.setFont(FONT.small);
@@ -1573,28 +1609,21 @@ module.exports = {
     for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
-    // command buttons, then status on its own line to avoid horizontal overlap
+    // Compact stats row plus one menu button. Secondary actions live in the menu.
     var topBtnH = Math.max(48, FONT.body + PAD);
-    var newLabel = s.confirmNew ? 'Sure?' : 'New(G)';
-    var topRow = layoutX(PAD, W - PAD * 2).split([
-      buttonWidth(ctx, 'Tech(T)'),
-      buttonWidth(ctx, 'City(C)'),
-      buttonWidth(ctx, newLabel),
-      buttonWidth(ctx, '?(I)')
-    ], GAP);
-    drawButton(ctx, env, 'Tech(T)', topRow[0].x, hdrY, topRow[0].w, topBtnH, 'btn_tech');
-    drawButton(ctx, env, 'City(C)', topRow[1].x, hdrY, topRow[1].w, topBtnH, 'btn_city');
-    drawButton(ctx, env, newLabel, topRow[2].x, hdrY, topRow[2].w, topBtnH, 'btn_new', {filled: s.confirmNew});
-    drawButton(ctx, env, '?(I)', topRow[3].x, hdrY, topRow[3].w, topBtnH, 'btn_help');
+    var menuW = buttonWidth(ctx, s.menu ? 'Close' : 'Menu');
+    var topRow = layoutX(PAD, W - PAD * 2).split([-1, menuW], GAP);
+    drawButton(ctx, env, s.menu ? 'Close' : 'Menu', topRow[1].x, hdrY, topRow[1].w, topBtnH, 'btn_menu', {filled: !!s.menu});
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
-    if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,8);
-    stLine = truncateText(ctx, stLine, W - PAD * 2);
+    stLine = truncateText(ctx, stLine, topRow[0].w);
     var stm = ctx.measureText(stLine);
-    var statusY = hdrY + topBtnH + 6;
-    ctx.fillText(stLine, PAD, statusY);
-    setMapTop(statusY + stm.height + GAP);
+    ctx.fillText(stLine, topRow[0].x, hdrY + 4);
+    var resLine = s.researching[0]>=0 ? 'Research: '+TECHS[s.researching[0]].name : 'Choose research';
+    resLine = truncateText(ctx, resLine, topRow[0].w);
+    ctx.fillText(resLine, topRow[0].x, hdrY + 4 + stm.height + 3);
+    setMapTop(hdrY + topBtnH + GAP);
 
     ctx.setColor('#000000');
     ctx.fillRect(0, MAP_Y-2, W, 2);
@@ -1724,7 +1753,6 @@ module.exports = {
       actions.push({ label: 'Shot(R)', id: 'shoot' });
     }
     actions.push({ label: 'Nxt(N)', id: 'next' });
-    actions.push({ label: 'Wait(F)', id: 'wait' });
     actions.push({ label: 'End(E)', id: 'endturn' });
     var actionWidths = [];
     for (var ai = 0; ai < actions.length; ai++) actionWidths.push(buttonWidth(ctx, actions[ai].label));
@@ -1745,7 +1773,8 @@ module.exports = {
     }
 
     // map hit zone
-    env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
+    if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
+    if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, selUnit);
 
     // ── Input ──
     var key = env.input.key;
@@ -1787,7 +1816,7 @@ module.exports = {
     }
 
     // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
-    if (env.input.hit==='map') {
+    if (!s.menu && env.input.hit==='map') {
       var tc=Math.floor((env.input.touch.x-MAP_X)/CELL)+s.viewC;
       var tr=Math.floor((env.input.touch.y-MAP_Y)/CELL)+s.viewR;
       if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
@@ -1817,7 +1846,7 @@ module.exports = {
     }
 
     // swipe to scroll
-    if (env.input.swipe && env.input.swipe.active) {
+    if (!s.menu && env.input.swipe && env.input.swipe.active) {
       if (env.input.swipe.dir==='up') s.viewR=Math.min(MROWS-VIEW_ROWS,s.viewR+3);
       if (env.input.swipe.dir==='down') s.viewR=Math.max(0,s.viewR-3);
       if (env.input.swipe.dir==='left') s.viewC=Math.min(MCOLS-VIEW_COLS,s.viewC+3);
@@ -1834,17 +1863,20 @@ module.exports = {
     if (env.input.hit==='next'||key==='n') {
       if (!nextUnit(s)) s.msg='All units done. End turn (E).';
     }
-    if (env.input.hit==='wait'||key==='f') {
+    if (env.input.hit==='wait'||env.input.hit==='menu_wait'||key==='f') {
       if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. End turn (E).'; }
+      s.menu = null;
     }
     if (env.input.hit==='endturn'||key==='e') endTurn(s);
-    if (env.input.hit==='btn_tech'||key==='t') { s.screen='tech'; s.confirmNew=false; }
-    if (env.input.hit==='btn_city'||key==='c') { s.screen='city'; s.confirmNew=false; }
-    if (env.input.hit==='btn_help'||key==='i') { s.screen='help'; s.helpScroll=0; s.confirmNew=false; }
+    if (env.input.hit==='btn_menu') { s.menu = s.menu === 'game' ? null : 'game'; s.confirmNew=false; }
+    if (env.input.hit==='menu_close') { s.menu=null; s.confirmNew=false; }
+    if (env.input.hit==='menu_tech'||key==='t') { s.screen='tech'; s.menu=null; s.confirmNew=false; }
+    if (env.input.hit==='menu_city'||key==='c') { s.screen='city'; s.menu=null; s.confirmNew=false; }
+    if (env.input.hit==='menu_help'||key==='i') { s.screen='help'; s.menu=null; s.helpScroll=0; s.confirmNew=false; }
     // New game with confirmation
-    if (env.input.hit==='btn_new'||key==='g') {
+    if (env.input.hit==='menu_new'||key==='g') {
       if (s.confirmNew) { newGame(env); }
-      else { s.confirmNew=true; s.msg='Press New(G) again to start a new game.'; }
+      else { s.confirmNew=true; s.menu='game'; s.msg='Tap New again to start a new game.'; }
     } else if (env.input.hit||key) {
       s.confirmNew=false;
     }
