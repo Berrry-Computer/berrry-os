@@ -1801,22 +1801,24 @@ module.exports = {
 
     // action buttons — properly sized for touch (48px min)
     var btnH=48, btnGap=GAP;
-    var actionRows = Math.ceil(actions.length / 2);
+    var actionRows = Math.ceil((actions.length - 1) / 2) + 1;
     var actionH = actionRows * btnH + (actionRows - 1) * btnGap;
     var btnY = Math.max(by + 4, H - PAD - actionH);
     var actionCols = layoutX(actionX, actionW).cols(2, btnGap);
-    for (var ai = 0; ai < actions.length; ai++) {
+    for (var ai = 0; ai < actions.length - 1; ai++) {
       var acol = ai % 2;
       var arow = Math.floor(ai / 2);
       drawButton(ctx, env, actions[ai].label, actionCols[acol].x, btnY + arow * (btnH + btnGap),
         actionCols[acol].w, btnH, actions[ai].id);
     }
+    var endAction = actions[actions.length - 1];
+    drawButton(ctx, env, endAction.label, actionX, btnY + (actionRows - 1) * (btnH + btnGap),
+      actionW, btnH, endAction.id);
 
     // city quick-panel if cursor on own city
     var cci = cityAt(s, s.cursorR, s.cursorC);
     if (cci >= 0 && s.cities[cci].owner === 0) {
       var city = s.cities[cci];
-      var cpY = btnY + btnH + 8;
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
