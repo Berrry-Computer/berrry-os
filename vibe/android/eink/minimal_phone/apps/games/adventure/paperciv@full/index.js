@@ -1734,8 +1734,26 @@ module.exports = {
       return;
     }
 
-    // Bottom info strip: selected unit and terrain share one row, message below.
-    var infoCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
+    // Bottom bar: status on the left, compact action cluster on the right.
+    var actions = [];
+    if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
+      actions.push({ label: 'Build', id: 'build' });
+    }
+    if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
+      actions.push({ label: 'Ranged', id: 'shoot' });
+    }
+    actions.push({ label: 'Next', id: 'next' });
+    actions.push({ label: 'End Turn', id: 'endturn' });
+
+    var maxActionW = 0;
+    for (var ai = 0; ai < actions.length; ai++) {
+      maxActionW = Math.max(maxActionW, buttonWidth(ctx, actions[ai].label));
+    }
+    var actionW = Math.min(260, Math.max(210, maxActionW * 2 + GAP));
+    var actionX = W - PAD - actionW;
+    var statusX = PAD;
+    var statusW = actionX - GAP - statusX;
+    var infoCols = layoutX(statusX, statusW).cols(2, GAP);
     var unitLine = '';
     var terrainLine = '';
     if (selUnit && selUnit.owner===0) {
@@ -1762,25 +1780,19 @@ module.exports = {
     // message
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    centerText(ctx, truncateText(ctx, s.msg, W - PAD * 2), by+28, W);
+    ctx.fillText(truncateText(ctx, s.msg, statusW), statusX, by+30);
 
     // action buttons — properly sized for touch (48px min)
-    var btnY = by+48, btnH=48, btnGap=GAP;
-    var actions = [];
-
-    if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
-      actions.push({ label: 'Build', id: 'build' });
-    }
-    if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
-      actions.push({ label: 'Ranged', id: 'shoot' });
-    }
-    actions.push({ label: 'Next', id: 'next' });
-    actions.push({ label: 'End Turn', id: 'endturn' });
-    var actionWidths = [];
-    for (var ai = 0; ai < actions.length; ai++) actionWidths.push(buttonWidth(ctx, actions[ai].label));
-    var actionCols = layoutX(PAD, W - PAD * 2).split(actionWidths, btnGap);
+    var btnH=48, btnGap=GAP;
+    var actionRows = Math.ceil(actions.length / 2);
+    var actionH = actionRows * btnH + (actionRows - 1) * btnGap;
+    var btnY = Math.max(by + 4, H - PAD - actionH);
+    var actionCols = layoutX(actionX, actionW).cols(2, btnGap);
     for (var ai = 0; ai < actions.length; ai++) {
-      drawButton(ctx, env, actions[ai].label, actionCols[ai].x, btnY, actionCols[ai].w, btnH, actions[ai].id);
+      var acol = ai % 2;
+      var arow = Math.floor(ai / 2);
+      drawButton(ctx, env, actions[ai].label, actionCols[acol].x, btnY + arow * (btnH + btnGap),
+        actionCols[acol].w, btnH, actions[ai].id);
     }
 
     // city quick-panel if cursor on own city
@@ -1791,7 +1803,7 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-      ctx.fillText(city.name+' building: '+pn, PAD, cpY+12);
+      ctx.fillText(truncateText(ctx, city.name+' building: '+pn, statusW), statusX, by+52);
     }
 
     // map hit zone
