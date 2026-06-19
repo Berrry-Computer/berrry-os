@@ -10,6 +10,8 @@ var FP = 'DroidSans';       // prose (proportional)
 var FB = 'DroidSans-Bold';  // headings (proportional bold)
 // code/API tokens use the default font (Droid Sans Mono) via setFont(size)
 
+function lineH(size) { return Math.ceil(size * 1.16); }
+
 // Page-local layout cursor. Keeps every page on the same baseline grid.
 function Doc(ctx, env, y) {
   this.c = ctx; this.x = MARGIN; this.y = y; this.w = env.w - MARGIN * 2;
@@ -20,56 +22,42 @@ Doc.prototype.rule = function () {
   this.c.fillRect(this.x, this.y, this.w, RULE); this.y += RULE + 12; return this;
 };
 Doc.prototype.section = function (t) {
-  this.y += 18; this.c.setColor('#000000'); this.c.setFont(26, FB);
-  this.c.fillText(t, this.x, this.y); this.y += 38; return this;
+  this.y += GAP; this.c.setColor('#000000'); this.c.setFont(FONT.section, FB);
+  this.c.fillText(t, this.x, this.y); this.y += lineH(FONT.section); return this;
 };
 Doc.prototype.code = function (t) {
   this.c.setColor('#000000');
-  this.c.fillRect(this.x, this.y, 3, 22);          // blockquote rule
-  // Auto-fit: signatures are single lines that must not clip on the right,
-  // whatever the real drawable width turns out to be. Shrink the mono face
-  // until the token fits the available column, with a legible floor.
   var avail = this.w - 12;
-  var size = FONT.body;
+  var size = FONT.small;
   this.c.setFont(size);
-  while (size > 13 && this.c.measureText(t).width > avail) {
-    size -= 1; this.c.setFont(size);
+  var lines = wrapText(this.c, t, avail);
+  var lh = lineH(size);
+  this.c.fillRect(this.x, this.y, 3, Math.max(22, lines.length * lh - GAP)); // blockquote rule
+  for (var i = 0; i < lines.length; i++) {
+    this.c.fillText(lines[i], this.x + 12, this.y + i * lh);
   }
-  this.c.fillText(t, this.x + 12, this.y + 2); this.y += 30; return this;
+  this.y += lines.length * lh + GAP;
+  return this;
 };
 Doc.prototype.prose = function (t) {
   this.c.setColor('#000000'); this.c.setFont(FONT.body);   // mono body, like every app
   var L = wrapText(this.c, t, this.w);
-  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 26; }
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += lineH(FONT.body); }
   return this;
 };
 Doc.prototype.note = function (t) {
-  this.c.setColor('#000000'); this.c.setFont(FONT.small);  // mono 16
+  this.c.setColor('#000000'); this.c.setFont(FONT.small);
   var L = wrapText(this.c, t, this.w);
-  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += 23; }
+  for (var i = 0; i < L.length; i++) { this.c.fillText(L[i], this.x, this.y); this.y += lineH(FONT.small); }
   return this;
 };
 
 // Chapter-opener header: Back + proportional title + rule. handleBack() (called
 // in render) owns the actual tap/Escape; this only draws.
 function bookHeader(ctx, env, title) {
-  var W = env.w;
+  var y = drawHeader(ctx, env, title);
   setAppTask(env, 'Manual');
-  ctx.setColor('#000000');
-  var pressed = pressing(env, 0, 0, Math.max(120, PAD * 2 + FONT.back * 4), Math.max(48, PAD + FONT.back + GAP));
-  if (pressed) { ctx.fillRect(PAD - 6, PAD - 6, 92, 34); ctx.setColor('#FFFFFF'); }
-  ctx.setFont(FONT.back);
-  drawIcon(ctx, 'back', PAD, PAD + 1, 16, 16);
-  ctx.fillText('Back', PAD + 20, PAD);
-  if (pressed) ctx.setColor('#000000');
-
-  var ty = PAD + 34;
-  ctx.setFont(32, FB);
-  ctx.fillText(title, MARGIN, ty);
-  var ry = ty + 34;
-  ctx.setColor('#000000');
-  ctx.fillRect(MARGIN, ry, W - MARGIN * 2, RULE);
-  return ry + RULE + 14;
+  return y;
 }
 
 module.exports = {
@@ -118,17 +106,25 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
 
-    var indH = 44 + GAP;
-    var contentH = H - indH;
+    var NAV_BOTTOM_PAD = uiFooterBottomPad(env);
+    var STRIP_H = RULE + uiCompactPagerHeight(env);
+    var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
+    var contentH = navTop;
 
-    pageList(ctx, env, {
+    var pg = pageList(ctx, env, {
       items: pages.length, y: 0, h: contentH, rowH: contentH,
-      stateKey: 'page', wrap: true,
+      stateKey: 'page', wrap: true, indicator: false,
       renderItem: function (i, ix, iy, iw) {
         var py = bookHeader(ctx, env, pages[i]);
         renderers[i](ctx, env, s, py);
       }
     });
+
+    ctx.setColor('#000000');
+    var pagerX = uiFooterHorizontalInset(env);
+    var pagerW = env.w - pagerX * 2;
+    ctx.fillRect(pagerX, navTop, pagerW, RULE);
+    drawPageIndicator(ctx, env, pg.page, pg.totalPages, pagerX, navTop + RULE, pagerW, STRIP_H - RULE);
   },
 
   destroy(env) {
@@ -154,10 +150,10 @@ function pgTypography(ctx, env, s, y) {
     ctx.setColor('#000000');
     ctx.setFont(f.size);
     ctx.fillText('FONT.' + f.name, MARGIN, d.y);
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     var cap = f.size + 'px';
     var cm = ctx.measureText(cap);
-    ctx.fillText(cap, env.w - MARGIN - cm.width, d.y + Math.floor((rowH - 13) / 2));
+    ctx.fillText(cap, env.w - MARGIN - cm.width, d.y + Math.floor((rowH - FONT.label) / 2));
     d.y += rowH + GAP;
   }
 }
@@ -173,12 +169,14 @@ function pgSpacing(ctx, env, s, y) {
   ];
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
-    ctx.setColor('#000000'); ctx.setFont(16);
+    ctx.setColor('#000000'); ctx.setFont(FONT.small);
     ctx.fillText(it.name + ' = ' + it.val, MARGIN, d.y);
-    ctx.setFont(15);
-    ctx.fillText(it.desc, MARGIN + 130, d.y + 1);
-    ctx.fillRect(MARGIN + 300, d.y - 2, it.val * 4, 14);
-    d.y += 30;
+    ctx.setFont(FONT.label);
+    var barW = Math.max(24, it.val * 4);
+    var barX = env.w - MARGIN - barW;
+    ctx.fillText(truncateText(ctx, it.desc, barX - MARGIN - GAP), MARGIN, d.y + lineH(FONT.small));
+    ctx.fillRect(barX, d.y + lineH(FONT.small) - Math.floor(FONT.label / 2), barW, Math.max(8, Math.floor(FONT.label / 3)));
+    d.y += lineH(FONT.small) + lineH(FONT.label) + GAP;
   }
 
   d.section('Color — ctx.setColor(hex)');
@@ -193,7 +191,7 @@ function pgSpacing(ctx, env, s, y) {
   }
   ctx.setColor('#000000');
   d.y += 36;
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   ctx.fillText('#000000', MARGIN, d.y);
   var wm = ctx.measureText('#FFFFFF');
   ctx.fillText('#FFFFFF', MARGIN + 8 * swatchW - 2 - wm.width, d.y);
@@ -202,34 +200,38 @@ function pgSpacing(ctx, env, s, y) {
 // === 3. COMPONENTS ===
 function pgComponents(ctx, env, s, y) {
   var d = new Doc(ctx, env, y);
+  var controlH = Math.max(72, FONT.body + PAD);
+  var buttonGap = GAP;
+  var buttonW = Math.floor((d.w - buttonGap * 2) / 3);
+  var iconSize = Math.max(58, FONT.body + Math.floor(GAP / 2));
 
   d.code('drawButton(ctx,env,label,x,y,w,h,id,opts)');
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, 'Default', MARGIN, d.y, 120, 48, 'demo_btn1');
-  drawButton(ctx, env, 'Filled', MARGIN + 132, d.y, 120, 48, 'demo_btn2', { filled: true });
-  drawButton(ctx, env, 'Ghost', MARGIN + 264, d.y, 120, 48, 'demo_btn3', { ghost: true });
-  d.y += 60;
+  drawButton(ctx, env, 'Default', MARGIN, d.y, buttonW, controlH, 'demo_btn1');
+  drawButton(ctx, env, 'Filled', MARGIN + buttonW + buttonGap, d.y, buttonW, controlH, 'demo_btn2', { filled: true });
+  drawButton(ctx, env, 'Ghost', MARGIN + (buttonW + buttonGap) * 2, d.y, buttonW, controlH, 'demo_btn3', { ghost: true });
+  d.y += controlH + GAP;
 
   d.code('drawIconButton(ctx,env,icon,x,y,w,h,id,opts)');
   var bx = MARGIN;
   var icons = [['play', null], ['stop', null], ['search', null], ['plus', { filled: true }], ['close', { ghost: true }]];
-  for (var i = 0; i < icons.length; i++) { drawIconButton(ctx, env, icons[i][0], bx, d.y, 48, 48, 'ib_' + i, icons[i][1]); bx += 56; }
-  d.y += 60;
+  for (var i = 0; i < icons.length; i++) { drawIconButton(ctx, env, icons[i][0], bx, d.y, iconSize, iconSize, 'ib_' + i, icons[i][1]); bx += iconSize + GAP; }
+  d.y += iconSize + GAP;
 
   d.code('drawTextField(ctx,env,text,x,y,w,h,id,opts)');
   ctx.setFont(FONT.body);
-  drawTextField(ctx, env, '', MARGIN, d.y, d.w, 48, 'demo_field', { placeholder: 'Placeholder text...' });
-  d.y += 58;
+  drawTextField(ctx, env, '', MARGIN, d.y, d.w, controlH, 'demo_field', { placeholder: 'Placeholder text...' });
+  d.y += controlH + GAP;
   d.code('inputField(ctx,env,state,key,opts)');
   inputField(ctx, env, env.state, 'demoInput', {
     id: 'demo_input',
     x: MARGIN,
     y: d.y,
     w: d.w,
-    h: 48,
+    h: controlH,
     placeholder: 'Tap to type...'
   });
-  d.y += 58;
+  d.y += controlH + GAP;
 
   d.section('Formatters');
   d.code('pad2(7) = "' + pad2(7) + '"');
@@ -262,7 +264,7 @@ function pgShapes(ctx, env, s, y) {
     ctx.setLineWidth(widths[i]);
     var lx = MARGIN + i * 100;
     ctx.drawLine(lx, d.y, lx + 76, d.y + 30);
-    ctx.setFont(15);
+    ctx.setFont(FONT.label);
     ctx.fillText('w=' + widths[i], lx, d.y + 36);
   }
   ctx.setLineWidth(1);
@@ -298,7 +300,7 @@ function pgText(ctx, env, s, y) {
   var m = ctx.measureText(sample);
   ctx.fillText(sample, MARGIN, d.y);
   ctx.strokeRect(MARGIN, d.y, m.width, m.height);
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   ctx.fillText('w=' + m.width + ' h=' + m.height, MARGIN + m.width + GAP, d.y + 4);
   d.y += m.height + 18;
 
@@ -436,9 +438,9 @@ function pgHttpFs(ctx, env, s, y) {
       else { s.httpResult = (resp && resp.error) || 'no response'; s.httpStatus = 'failed'; }
     });
   }
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   ctx.fillText((s.httpStatus || 'idle') + '  ' + (s.httpResult || ''), MARGIN + 162, d.y + 16);
-  d.y += 58;
+  d.y += Math.max(58, lineH(FONT.label) + GAP);
 
   d.code('env.fs.write(path,data)  env.fs.read(path)');
   ctx.setFont(FONT.body);
@@ -446,10 +448,10 @@ function pgHttpFs(ctx, env, s, y) {
   drawButton(ctx, env, 'Read', MARGIN + 130, d.y, 120, 48, 'do_read');
   if (env.input.hit === 'do_write') s.fsWriteStatus = env.fs.write('manual_test.txt', 'Hello from the manual!') ? 'wrote ok' : 'failed';
   if (env.input.hit === 'do_read') { var data = env.fs.read('manual_test.txt'); s.fsReadResult = data !== null ? ('"' + data + '"') : '(not found)'; }
-  ctx.setFont(15);
+  ctx.setFont(FONT.label);
   ctx.fillText(s.fsWriteStatus || '', MARGIN + 262, d.y + 8);
-  ctx.fillText(s.fsReadResult || '', MARGIN + 262, d.y + 28);
-  d.y += 58;
+  ctx.fillText(s.fsReadResult || '', MARGIN + 262, d.y + 8 + lineH(FONT.label));
+  d.y += Math.max(58, lineH(FONT.label) * 2 + GAP);
 
   var st = env.fs.stat('manual_test.txt');
   var dir = env.fs.readDir(VIBE_DATA) || [];
@@ -467,21 +469,22 @@ function pgCompose(ctx, env, s, y) {
 
   d.code('env.render(spec, {x,y,w,h,params,embedded})');
   env.render('display.battery@small()', { x: MARGIN, y: d.y, w: 250, h: 50 });
-  ctx.setColor('#000000'); ctx.setFont(15);
+  ctx.setColor('#000000'); ctx.setFont(FONT.label);
   ctx.fillText('display.battery@small,', MARGIN + 262, d.y + 16);
-  ctx.fillText('rendered inline', MARGIN + 262, d.y + 32);
-  d.y += 62;
+  ctx.fillText('rendered inline', MARGIN + 262, d.y + 16 + lineH(FONT.label));
+  d.y += Math.max(62, lineH(FONT.label) * 2 + GAP);
 
   d.code('env.renderIcon(spec, {x,y,w,h})');
-  var iconSize = 50;
+  var iconSize = Math.max(50, FONT.body);
+  var iconCell = iconSize + lineH(FONT.label) + GAP;
   var iconSpecs = ['app.techdemo@full()', 'app.weather@full()', 'app.notes@full()'];
   for (var i = 0; i < iconSpecs.length; i++) {
-    var ix = MARGIN + i * (iconSize + 24);
+    var ix = MARGIN + i * (iconSize + 28);
     env.renderIcon(iconSpecs[i], { x: ix, y: d.y, w: iconSize, h: iconSize });
-    ctx.setColor('#000000'); ctx.setFont(15);
+    ctx.setColor('#000000'); ctx.setFont(FONT.label);
     ctx.fillText(iconSpecs[i].split('.')[1].split('@')[0], ix, d.y + iconSize + 4);
   }
-  d.y += iconSize + 28;
+  d.y += iconCell;
 
   d.section('Navigation');
   d.code('env.navigate(spec)   push (depth 8)');
@@ -499,14 +502,15 @@ function pgLists(ctx, env, s, y) {
   ctx.setFont(FONT.body);
   var para = 'wrapText breaks a paragraph into lines that fit a pixel width, splitting over-long words.';
   var lines = wrapText(ctx, para, d.w - 8);
+  var lh = lineH(FONT.body);
   ctx.setColor('#000000');
-  ctx.strokeRect(MARGIN, d.y, d.w, lines.length * 24 + 10);
-  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], MARGIN + 5, d.y + 7 + i * 24);
-  d.y += lines.length * 24 + 22;
+  ctx.strokeRect(MARGIN, d.y, d.w, lines.length * lh + GAP);
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], MARGIN + 5, d.y + 7 + i * lh);
+  d.y += lines.length * lh + GAP * 2;
 
   d.code('flowRow(ctx, env, {items,x,y,w}) — wrapping pills');
   ctx.setFont(FONT.body);
-  var used = flowRow(ctx, env, { items: ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], x: MARGIN, y: d.y, w: d.w, rowH: 40 });
+  var used = flowRow(ctx, env, { items: ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], x: MARGIN, y: d.y, w: d.w, rowH: Math.max(48, lineH(FONT.body)) });
   d.y += used + 14;
 
   d.rule();
@@ -525,15 +529,16 @@ function pgIcons(ctx, env, s, y) {
   d.code('drawIcon(ctx, name, x, y, w, h)');
   var names = ['back', 'chevron_right', 'close', 'plus', 'minus', 'up',
                'down', 'play', 'stop', 'pause', 'prev', 'next', 'search', 'menu'];
-  var cols = 7, cellW = Math.floor(d.w / cols), icoS = 40;
+  var cols = 4, cellW = Math.floor(d.w / cols), icoS = Math.max(44, FONT.body);
+  var iconRowH = icoS + lineH(FONT.label) + GAP;
   for (var i = 0; i < names.length; i++) {
     var cx = MARGIN + (i % cols) * cellW;
-    var cy = d.y + Math.floor(i / cols) * (icoS + 24);
+    var cy = d.y + Math.floor(i / cols) * iconRowH;
     drawIcon(ctx, names[i], cx, cy, icoS, icoS);
-    ctx.setColor('#000000'); ctx.setFont(14);
+    ctx.setColor('#000000'); ctx.setFont(FONT.label);
     ctx.fillText(truncateText(ctx, names[i], cellW - 2), cx, cy + icoS + 3);
   }
-  d.y += Math.ceil(names.length / cols) * (icoS + 24) + 8;
+  d.y += Math.ceil(names.length / cols) * iconRowH + GAP;
 
   d.code('fillStipple / fillHatch(ctx, x, y, w, h)');
   fillStipple(ctx, MARGIN, d.y, 120, 46); ctx.strokeRect(MARGIN, d.y, 120, 46);

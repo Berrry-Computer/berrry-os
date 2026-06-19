@@ -116,7 +116,7 @@ module.exports = {
 
     var SECTION = 24;
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
-    var NAV_BOTTOM_PAD = 8;    // keep pager clear of gesture nav bars
+    var NAV_BOTTOM_PAD = uiFooterBottomPad(env);  // keep pager clear of rounded corners / gesture area
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
     // ── Handle launch hits ──
@@ -377,13 +377,14 @@ module.exports = {
     var W = env.w;
     var totalPages = maxPage - minPage + 1;
     var pagerH = Math.max(1, h - RULE);
+    var inset = uiFooterHorizontalInset(env);
 
     // Separator rule above nav strip so the recents bar doesn't visually bleed into the pager
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    ctx.fillRect(inset, y, W - inset * 2, RULE);
 
     // Shared pager (small chevrons + dots, matches weather). page is 0-based here.
-    drawPageIndicator(ctx, env, page - minPage, totalPages, PAD, y + RULE, W - PAD * 2, pagerH);
+    drawPageIndicator(ctx, env, page - minPage, totalPages, inset, y + RULE, W - inset * 2, pagerH);
   },
 
   destroy(env) {

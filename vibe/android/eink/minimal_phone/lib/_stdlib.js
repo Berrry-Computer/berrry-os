@@ -115,6 +115,23 @@ function uiCompactPagerHeight(env) {
   return uiPagerHeight(env, { base: 48, min: 48, max: 64 });
 }
 
+function uiRoundedCornerSafeInset(env) {
+  var w = env && env.w ? env.w : 0;
+  var h = env && env.h ? env.h : 0;
+  var basis = Math.min(w || 0, h || 0);
+  // Nothing Phone reports 132px rounded corners on a 1084px-wide display.
+  // Keep footer chrome out of that unusable corner arc.
+  return Math.max(PAD * 2, Math.round(basis * 0.12));
+}
+
+function uiFooterBottomPad(env) {
+  return Math.max(GAP * 2, uiRoundedCornerSafeInset(env));
+}
+
+function uiFooterHorizontalInset(env) {
+  return Math.max(PAD, uiRoundedCornerSafeInset(env));
+}
+
 // ── Stipple / hatch fills ──
 // fillStipple: fine 50% pixel grid — looks like a uniform gray on e-ink, distinct from solid black or white
 function fillStipple(ctx, x, y, w, h) {
@@ -1190,7 +1207,7 @@ function pageList(ctx, env, opts) {
   if (env.input.hit === '_page_next') s[key] = Math.min(totalPages - 1, page + 1);
 
   // Page indicator
-  if (totalPages > 1) {
+  if (opts.indicator !== false && totalPages > 1) {
     drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH, env.w - margin * 2, uiPagerHeight(env));
   }
 
@@ -1201,6 +1218,13 @@ function pageList(ctx, env, opts) {
 // env is optional — if provided, registers hitZones for prev/next
 function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   if (total <= 1) return;
+
+  if (env && env.h && env.w && y + h > env.h - uiFooterBottomPad(env)) {
+    var safeX = uiFooterHorizontalInset(env);
+    x = safeX;
+    w = env.w - safeX * 2;
+    y = env.h - uiFooterBottomPad(env) - h;
+  }
 
   var halfW = Math.floor(w / 2);
   var prevPressed = env && env.input.pressed === '_page_prev';
