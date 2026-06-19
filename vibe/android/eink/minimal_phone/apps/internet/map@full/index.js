@@ -6,6 +6,17 @@ var MIN_ZOOM = 13;
 var MAX_ZOOM = 18;
 var PAN_PX = 80;
 var BAR_H = 74; // bottom bar height: RULE + 72px touch-target buttons
+var DETAIL_ZOOM = 18; // e-ink: dense buildings/paths only at the closest zoom
+var MAP_PAD = 50;
+
+var ZOOM_STYLE = {
+  13: { buildings: false, paths: false, roadLabels: false, poiLabels: false, maxRoadLabels: 0, roadScale: 0.7 },
+  14: { buildings: false, paths: false, roadLabels: false, poiLabels: false, maxRoadLabels: 0, roadScale: 0.75 },
+  15: { buildings: false, paths: false, roadLabels: false, poiLabels: false, maxRoadLabels: 0, roadScale: 0.8 },
+  16: { buildings: false, paths: false, roadLabels: false, poiLabels: false, maxRoadLabels: 0, roadScale: 0.85 },
+  17: { buildings: true, paths: true, roadLabels: 'major', poiLabels: false, maxRoadLabels: 9, roadScale: 0.9 },
+  18: { buildings: true, paths: true, roadLabels: true, poiLabels: 'symbol', maxRoadLabels: 16, roadScale: 1.0 }
+};
 
 // Transient data — kept out of env.state to avoid JSON serialization
 var _mapData = null;       // raw Overpass elements
@@ -111,6 +122,43 @@ function roadWidth(highway) {
   return 2;
 }
 
+function roadRank(highway) {
+  if (highway === 'motorway' || highway === 'trunk') return 6;
+  if (highway === 'primary') return 5;
+  if (highway === 'secondary') return 4;
+  if (highway === 'tertiary' || highway === 'residential') return 3;
+  if (highway === 'unclassified') return 2;
+  if (highway === 'service') return 1;
+  return 0;
+}
+
+function getStyle(zoom, visiblePins) {
+  var style = ZOOM_STYLE[zoom] || ZOOM_STYLE[DETAIL_ZOOM];
+  if (!visiblePins) return style;
+  return {
+    buildings: zoom >= 17,
+    paths: zoom >= 17,
+    roadLabels: false,
+    poiLabels: false,
+    maxRoadLabels: 0,
+    roadScale: style.roadScale
+  };
+}
+
+function roadDrawWidth(highway, style) {
+  var rank = roadRank(highway);
+  var scaled = Math.round(roadWidth(highway) * (style.roadScale || 1));
+  if (rank >= 4) return Math.max(3, scaled);
+  if (rank >= 3) return Math.max(2, scaled);
+  if (rank >= 1) return 1;
+  return 1;
+}
+
+function isDetailRoad(highway) {
+  return highway === 'footway' || highway === 'path' ||
+         highway === 'cycleway' || highway === 'pedestrian';
+}
+
 // POI symbol by amenity
 function poiSymbol(tags) {
   if (tags.amenity === 'cafe' || tags.amenity === 'coffee') return 'C';
@@ -152,11 +200,13 @@ function buildOverpassQuery(bbox, zoom) {
   var q = '[out:json][timeout:25];(';
   // Roads
   q += 'way["highway"~"motorway|trunk|primary|secondary|tertiary|residential|service|unclassified"](' + b + ');';
-  // Footways + buildings only at the highest zoom — at the default zoom these
-  // dominate the payload and make the server-side query time out (blank map).
+  // Buildings are useful context at close street zooms. Paths wait until the
+  // highest zoom because they clutter the e-ink basemap quickly.
+  if (zoom >= 17) {
+    q += 'way["building"](' + b + ');';
+  }
   if (zoom >= 17) {
     q += 'way["highway"~"footway|path|cycleway|pedestrian"](' + b + ');';
-    q += 'way["building"](' + b + ');';
   }
   // Water
   q += 'way["natural"="water"](' + b + ');';
@@ -186,10 +236,17 @@ function fetchMapData(env) {
   var s = env.state;
   var bbox = getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env));
   var q = buildOverpassQuery(bbox, s.zoom);
-  var url = 'https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q);
+  var url = 'https://overpass-api.de/api/interpreter';
   _fetching = true;
   _fetchError = null;
-  env.http(url, {}, function(res) {
+  env.http(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'VibeOS-Map/1.0'
+    },
+    body: 'data=' + encodeURIComponent(q)
+  }, function(res) {
     _fetching = false;
     if (res.error || !res.json) {
       _fetchError = res.error || 'API error';
@@ -243,6 +300,16 @@ function centerOnLocation(s, loc) {
   s.lon = loc.lon;
   s.cx = lon2x(s.lon, s.zoom);
   s.cy = lat2y(s.lat, s.zoom);
+}
+
+function hasVisiblePins(cx, cy, zoom, W, H) {
+  if (!_pins || !_pins.length) return false;
+  for (var i = 0; i < _pins.length; i++) {
+    var pin = _pins[i];
+    var p = toScreen(pin.lat, pin.lon, cx, cy, zoom, W, H);
+    if (p.x >= -30 && p.x <= W + 30 && p.y >= -20 && p.y <= H + 20) return true;
+  }
+  return false;
 }
 
 module.exports = {
@@ -435,8 +502,10 @@ module.exports = {
     ctx.clip(0, mapTop, W, mapH);
 
     // Draw map data
+    var visiblePins = hasVisiblePins(s.cx, s.cy, s.zoom, W, mapH);
+
     if (_classified) {
-      drawClassifiedMap(ctx, _classified, s.cx, s.cy, s.zoom, W, mapH, mapTop);
+      drawClassifiedMap(ctx, _classified, s.cx, s.cy, s.zoom, W, mapH, mapTop, visiblePins);
     }
 
     // Draw GPS position marker
@@ -490,11 +559,15 @@ module.exports = {
 
     // Draw curated food pins (labeled, on top of map data)
     if (_pins && _pins.length) {
-      for (var pi = 0; pi < _pins.length; pi++) {
-        var pin = _pins[pi];
+      var labelBoxes = [];
+      var orderedPins = _pins.slice().sort(function(a, b) {
+        return (b.star ? 1 : 0) - (a.star ? 1 : 0);
+      });
+      for (var pi = 0; pi < orderedPins.length; pi++) {
+        var pin = orderedPins[pi];
         var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, W, mapH);
         if (pp.x < -30 || pp.x > W + 30 || pp.y < -20 || pp.y > mapH + 20) continue;
-        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W);
+        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, mapTop + mapH - FONT.small - 12);
       }
     }
 
@@ -511,7 +584,7 @@ module.exports = {
     if (_fetching) {
       ctx.fillText('Loading...', PAD, overlayY);
     } else if (_fetchError) {
-      ctx.fillText('Error: ' + _fetchError, PAD, overlayY);
+      ctx.fillText(_classified ? 'Offline: cached map' : 'Error: ' + _fetchError, PAD, overlayY);
     }
 
     // === BOTTOM BAR ===
@@ -545,9 +618,49 @@ module.exports = {
   }
 };
 
+function rectsOverlap(a, b) {
+  return !(a.x + a.w <= b.x || b.x + b.w <= a.x ||
+           a.y + a.h <= b.y || b.y + b.h <= a.y);
+}
+
+function rectFits(rect, W, bottom) {
+  return rect.x >= 2 && rect.x + rect.w <= W - 2 && rect.y >= 50 && rect.y + rect.h <= bottom;
+}
+
+function rectIsFree(rect, boxes) {
+  for (var i = 0; i < boxes.length; i++) {
+    if (rectsOverlap(rect, boxes[i])) return false;
+  }
+  return true;
+}
+
+function mapLabelFits(rect, W, H, offsetY) {
+  return rect.x >= 2 && rect.x + rect.w <= W - 2 &&
+         rect.y >= offsetY + 4 && rect.y + rect.h <= offsetY + H - 4;
+}
+
+function normalizeLabelName(name) {
+  return (name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
+  var w = tm.width + 8;
+  var h = FONT.small + 8;
+  var candidates = [
+    { x: x + r + 4, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
+    { x: x - r - 4 - w, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
+    { x: x - Math.floor(w / 2), y: cy - r - h - 2, w: w, h: h },
+    { x: x - Math.floor(w / 2), y: cy + r + 2, w: w, h: h }
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    if (rectFits(candidates[i], W, bottom) && rectIsFree(candidates[i], boxes)) return candidates[i];
+  }
+  return null;
+}
+
 // Teardrop pin with a white-haloed label. Tip sits exactly on (x, y).
-// Starred pins get a faux-bold label so the two late-night picks stand out.
-function drawFoodPin(ctx, x, y, pin, W) {
+// Starred pins get first claim on label space; nearby non-star labels can drop.
+function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var r = 7, cy = y - 12;
   ctx.setColor('#000000');
   ctx.fillCircle(x, cy, r);
@@ -558,61 +671,60 @@ function drawFoodPin(ctx, x, y, pin, W) {
   ctx.setFont(FONT.small);
   var name = pin.name || '';
   var tm = ctx.measureText(name);
-  var lx = x + r + 4;
-  if (lx + tm.width + 6 > W - 4) lx = x - r - 4 - tm.width - 4; // flip near right edge
-  var ly = cy - Math.floor(FONT.small / 2);
+  var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
+  if (!rect && !pin.star) return;
+  if (!rect) {
+    rect = {
+      x: Math.max(2, Math.min(W - tm.width - 10, x + r + 4)),
+      y: Math.min(labelBottom - FONT.small - 8, cy - Math.floor(FONT.small / 2) - 2),
+      w: tm.width + 8,
+      h: FONT.small + 8
+    };
+  }
+  if (labelBoxes) labelBoxes.push(rect);
+
+  var lx = rect.x + 3;
+  var ly = rect.y + 2;
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(lx - 2, ly - 2, tm.width + 6, FONT.small + 6);
+  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
   ctx.setColor('#000000');
-  ctx.fillText(name, lx + 1, ly);
-  if (pin.star) ctx.fillText(name, lx + 2, ly); // faux-bold
+  ctx.fillText(name, lx, ly);
+  if (pin.star) ctx.fillText(name, lx + 1, ly); // faux-bold
 }
 
-function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
-  ctx.setColor('#000000');
+function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY, visiblePins) {
+  var style = getStyle(zoom, visiblePins);
 
-  // Draw water as dashed outline
+  // Area layers first: light grayscale fills plus outlines survive e-ink better
+  // than dense black hatching, and keep the road/label layers readable.
   for (var i = 0; i < cl.water.length; i++) {
-    drawWayDashed(ctx, cl.water[i], cx, cy, zoom, W, H, offsetY, 6);
+    drawArea(ctx, cl.water[i], cx, cy, zoom, W, H, offsetY, '#F3F3F3', 'water');
   }
-
-  // Draw parks as dotted outline
   for (var i = 0; i < cl.parks.length; i++) {
-    drawWayDashed(ctx, cl.parks[i], cx, cy, zoom, W, H, offsetY, 3);
+    drawArea(ctx, cl.parks[i], cx, cy, zoom, W, H, offsetY, '#E8E8E8', 'park');
   }
-
-  // Draw buildings as solid outline
-  for (var i = 0; i < cl.buildings.length; i++) {
-    drawWayOutline(ctx, cl.buildings[i], cx, cy, zoom, W, H, offsetY);
-  }
-
-  // Draw roads — all solid black, weight encodes class
-  for (var i = 0; i < cl.roads.length; i++) {
-    var rd = cl.roads[i];
-    var w = roadWidth(rd.tags.highway);
-    drawWayLine(ctx, rd, cx, cy, zoom, W, H, offsetY, w);
-  }
-
-  // Draw road labels at high zoom
-  if (zoom >= 17) {
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    for (var i = 0; i < cl.roads.length; i++) {
-      var rd = cl.roads[i];
-      if (!rd.tags.name) continue;
-      var geom = rd.geometry;
-      if (!geom || geom.length < 2) continue;
-      var mid = Math.floor(geom.length / 2);
-      var p = toScreen(geom[mid].lat, geom[mid].lon, cx, cy, zoom, W, H);
-      if (p.x > 10 && p.x < W - 50 && p.y > 10 && p.y < H - 10) {
-        ctx.fillText(rd.tags.name, p.x + 2, p.y + offsetY - 3);
-      }
+  if (style.buildings) {
+    for (var i = 0; i < cl.buildings.length; i++) {
+      drawArea(ctx, cl.buildings[i], cx, cy, zoom, W, H, offsetY, '#FFFFFF', 'building', zoom);
     }
   }
 
-  // Draw generic OSM POIs (only at zoom >= 17) — but suppress them entirely
-  // when curated pins are overlaid, so they don't clutter / compete with them.
-  if (zoom >= 17 && !(_pins && _pins.length)) {
+  var roads = cl.roads.slice().sort(function(a, b) {
+    return roadRank(a.tags.highway) - roadRank(b.tags.highway);
+  });
+
+  // Roads use casing: black edge + white center. On e-ink this preserves the
+  // street network without turning major roads into solid black bands.
+  for (var i = 0; i < roads.length; i++) {
+    var rd = roads[i];
+    if (!style.paths && isDetailRoad(rd.tags.highway)) continue;
+    drawRoad(ctx, rd, cx, cy, zoom, W, H, offsetY, style);
+  }
+
+  drawRoadLabels(ctx, roads, cx, cy, zoom, W, H, offsetY, style);
+
+  // Draw generic OSM POIs only when there is no curated overlay competing.
+  if (style.poiLabels && !(_pins && _pins.length)) {
     ctx.setFont(FONT.small, 'mono');
     for (var i = 0; i < cl.pois.length; i++) {
       var poi = cl.pois[i];
@@ -624,13 +736,241 @@ function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY) {
       ctx.fillCircle(p.x, p.y + offsetY, 6);
       ctx.setColor('#FFFFFF');
       ctx.fillText(sym, p.x - 3, p.y + offsetY - 5);
+    }
+  }
+}
 
-      if (zoom >= 18 && poi.tags.name) {
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.small);
-        ctx.fillText(poi.tags.name, p.x + 8, p.y + offsetY - 4);
-        ctx.setFont(FONT.small, 'mono');
-      }
+function drawRoadLabels(ctx, roads, cx, cy, zoom, W, H, offsetY, style) {
+  if (!style.roadLabels) return;
+
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var labelBoxes = [];
+  var seenNames = {};
+  var candidates = [];
+
+  for (var i = 0; i < roads.length; i++) {
+    var rd = roads[i];
+    var name = rd.tags.name;
+    if (!name) continue;
+    var key = normalizeLabelName(name);
+    if (seenNames[key]) continue;
+    if (style.roadLabels === 'major' && roadRank(rd.tags.highway) < 3) continue;
+    var tm = ctx.measureText(name);
+    var cand = roadLabelCandidate(rd, name, tm, cx, cy, zoom, W, H, offsetY);
+    if (!cand) continue;
+    cand.rank = roadRank(rd.tags.highway);
+    cand.key = key;
+    candidates.push(cand);
+  }
+
+  candidates.sort(function(a, b) {
+    if (b.rank !== a.rank) return b.rank - a.rank;
+    return b.score - a.score;
+  });
+
+  var placed = 0;
+  for (var i = 0; i < candidates.length && placed < style.maxRoadLabels; i++) {
+    var c = candidates[i];
+    if (seenNames[c.key]) continue;
+    if (!mapLabelFits(c.rect, W, H, offsetY) || !rectIsFree(c.rect, labelBoxes)) continue;
+    labelBoxes.push(c.rect);
+    seenNames[c.key] = true;
+    placed++;
+    if (ctx.fillTextRotated) {
+      ctx.fillTextRotated(c.name, c.origin.x, c.origin.y, c.angle);
+    } else {
+      ctx.fillText(c.name, c.rect.x + 2, c.rect.y + 1);
+    }
+  }
+}
+
+function roadLabelCandidate(road, name, tm, cx, cy, zoom, W, H, offsetY) {
+  var pts = projectWay(road, cx, cy, zoom, W, H, offsetY, 2);
+  if (pts.length < 2) return null;
+
+  var best = null;
+  for (var i = 0; i < pts.length - 1; i++) {
+    var a = pts[i], b = pts[i + 1];
+    if ((a.x < -10 && b.x < -10) || (a.x > W + 10 && b.x > W + 10)) continue;
+    if ((a.y < offsetY - 10 && b.y < offsetY - 10) || (a.y > offsetY + H + 10 && b.y > offsetY + H + 10)) continue;
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len < Math.min(70, tm.width * 0.7)) continue;
+    var horizontalPenalty = Math.abs(dy) * 0.75;
+    var angle = Math.atan2(dy, dx);
+    if (angle > Math.PI / 2) angle -= Math.PI;
+    if (angle < -Math.PI / 2) angle += Math.PI;
+    if (Math.abs(angle) > 0.75) continue;
+    var score = len - horizontalPenalty;
+    if (!best || score > best.score) {
+      best = { a: a, b: b, score: score, angle: angle };
+    }
+  }
+  if (!best) return null;
+
+  var mx = (best.a.x + best.b.x) / 2;
+  var my = (best.a.y + best.b.y) / 2;
+  var localCx = tm.width / 2;
+  var localCy = FONT.small / 2;
+  var c = Math.cos(best.angle);
+  var s = Math.sin(best.angle);
+  var ox = mx - localCx * c + localCy * s;
+  var oy = my - localCx * s - localCy * c;
+  var padX = Math.abs(localCx * c) + Math.abs(localCy * s) + 4;
+  var padY = Math.abs(localCx * s) + Math.abs(localCy * c) + 4;
+  return {
+    name: name,
+    score: best.score,
+    angle: best.angle,
+    origin: { x: ox, y: oy },
+    rect: {
+      x: mx - padX,
+      y: my - padY,
+      w: padX * 2,
+      h: padY * 2
+    }
+  };
+}
+
+function drawRoad(ctx, road, cx, cy, zoom, W, H, offsetY, style) {
+  var highway = road.tags.highway;
+  var rank = roadRank(highway);
+  var width = roadDrawWidth(highway, style);
+  var pts = projectWay(road, cx, cy, zoom, W, H, offsetY, rank >= 3 ? 1.5 : 2.5);
+  if (pts.length < 2) return;
+  if (isDetailRoad(highway) && pathScreenLength(pts) < 18) return;
+
+  if (rank >= 3) {
+    drawPointPath(ctx, pts, '#000000', width + (rank >= 4 ? 2 : 1));
+    drawPointPath(ctx, pts, '#FFFFFF', Math.max(1, width));
+    if (rank >= 4) drawPointPath(ctx, pts, '#000000', 1);
+  } else if (rank >= 1) {
+    drawPointPath(ctx, pts, '#000000', 1);
+  } else {
+    drawPointPathDashed(ctx, pts, 4);
+  }
+}
+
+function pathScreenLength(pts) {
+  var total = 0;
+  for (var i = 0; i < pts.length - 1; i++) {
+    var dx = pts[i + 1].x - pts[i].x;
+    var dy = pts[i + 1].y - pts[i].y;
+    total += Math.sqrt(dx * dx + dy * dy);
+  }
+  return total;
+}
+
+function drawArea(ctx, way, cx, cy, zoom, W, H, offsetY, fill, kind, mapZoom) {
+  var pts = projectWay(way, cx, cy, zoom, W, H, offsetY, kind === 'building' ? 1.5 : 2);
+  if (pts.length < 3) return;
+  var bounds = pointBounds(pts);
+  if (bounds.maxX < -MAP_PAD || bounds.minX > W + MAP_PAD ||
+      bounds.maxY < offsetY - MAP_PAD || bounds.minY > offsetY + H + MAP_PAD) return;
+
+  var flat = [];
+  for (var i = 0; i < pts.length; i++) {
+    flat.push(pts[i].x, pts[i].y);
+  }
+  ctx.setColor(fill);
+  ctx.fillPolygon(flat);
+
+  if (kind === 'park') drawParkDots(ctx, pts, bounds, W, H, offsetY);
+  else if (kind === 'building') drawBuildingPattern(ctx, pts, bounds, W, H, offsetY, mapZoom);
+  if (kind === 'water') drawPointPathDashed(ctx, pts, 7);
+  else drawPointPath(ctx, pts, '#000000', 1);
+}
+
+function drawBuildingPattern(ctx, pts, bounds, W, H, offsetY, mapZoom) {
+  ctx.setColor('#000000');
+  var clip = { x: -4, y: offsetY, w: W + 8, h: H };
+  if (mapZoom >= DETAIL_ZOOM) {
+    fillPolygonHatch(ctx, pts, { clip: clip, spacing: 4, sample: 2, lineWidth: 1 });
+  } else {
+    fillPolygonStipple(ctx, pts, { clip: clip });
+  }
+}
+
+function drawParkDots(ctx, pts, bounds, W, H, offsetY) {
+  ctx.setColor('#D8D8D8');
+  var step = 18;
+  var minX = Math.max(bounds.minX, -4);
+  var maxX = Math.min(bounds.maxX, W + 4);
+  var minY = Math.max(bounds.minY, offsetY);
+  var maxY = Math.min(bounds.maxY, offsetY + H);
+  for (var y = minY; y <= maxY; y += step) {
+    for (var x = minX + ((Math.floor(y / step) % 2) * 9); x <= maxX; x += step) {
+      if (pointInPolygon(x, y, pts)) ctx.fillRect(x, y, 2, 2);
+    }
+  }
+}
+
+function pointInPolygon(x, y, pts) {
+  var inside = false;
+  for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    var xi = pts[i].x, yi = pts[i].y;
+    var xj = pts[j].x, yj = pts[j].y;
+    var intersect = ((yi > y) !== (yj > y)) &&
+      (x < (xj - xi) * (y - yi) / ((yj - yi) || 1) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function pointBounds(pts) {
+  var b = { minX: pts[0].x, maxX: pts[0].x, minY: pts[0].y, maxY: pts[0].y };
+  for (var i = 1; i < pts.length; i++) {
+    if (pts[i].x < b.minX) b.minX = pts[i].x;
+    if (pts[i].x > b.maxX) b.maxX = pts[i].x;
+    if (pts[i].y < b.minY) b.minY = pts[i].y;
+    if (pts[i].y > b.maxY) b.maxY = pts[i].y;
+  }
+  return b;
+}
+
+function projectWay(way, cx, cy, zoom, W, H, offsetY, minDist) {
+  var geom = way.geometry;
+  if (!geom || geom.length < 2) return [];
+  var pts = [];
+  var last = null;
+  var min2 = minDist * minDist;
+  for (var i = 0; i < geom.length; i++) {
+    var p = toScreen(geom[i].lat, geom[i].lon, cx, cy, zoom, W, H);
+    p.y += offsetY;
+    if (last) {
+      var dx = p.x - last.x, dy = p.y - last.y;
+      if (dx * dx + dy * dy < min2 && i < geom.length - 1) continue;
+    }
+    pts.push(p);
+    last = p;
+  }
+  return pts;
+}
+
+function drawPointPath(ctx, pts, color, width) {
+  if (pts.length < 2) return;
+  ctx.setColor(color);
+  ctx.setLineWidth(width);
+  for (var i = 0; i < pts.length - 1; i++) {
+    ctx.drawLine(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y);
+  }
+  ctx.setLineWidth(1);
+}
+
+function drawPointPathDashed(ctx, pts, dashLen) {
+  if (pts.length < 2) return;
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var i = 0; i < pts.length - 1; i++) {
+    var a = pts[i], b = pts[i + 1];
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 1) continue;
+    var ux = dx / len, uy = dy / len;
+    for (var d = 0; d < len; d += dashLen * 2) {
+      var end = Math.min(d + dashLen, len);
+      ctx.drawLine(a.x + ux * d, a.y + uy * d, a.x + ux * end, a.y + uy * end);
     }
   }
 }

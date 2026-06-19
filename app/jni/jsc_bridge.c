@@ -686,6 +686,20 @@ static JSValueRef js_ctx_fillText(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_ctx_fillTextRotated(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 4) return JSValueMakeUndefined(ctx);
+    char* text = jsvalue_to_cstring(ctx, args[0]);
+    int x = (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_x;
+    int y = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
+    float angle = (float)JSValueToNumber(ctx, args[3], NULL);
+    FontRenderer* f = b->active_font ? b->active_font : b->font;
+    font_render_text_rotated(f, b->fb, text, x, y, angle, b->current_color, b->current_alpha);
+    free(text);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_ctx_measureText(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -2307,6 +2321,7 @@ static JSObjectRef build_ctx_object(JSCBridge* bridge) {
     register_func(ctx, obj, "setLineWidth", js_ctx_setLineWidth);
     register_func(ctx, obj, "setFont", js_ctx_setFont);
     register_func(ctx, obj, "fillText", js_ctx_fillText);
+    register_func(ctx, obj, "fillTextRotated", js_ctx_fillTextRotated);
     register_func(ctx, obj, "measureText", js_ctx_measureText);
     register_func(ctx, obj, "clip", js_ctx_clip);
     register_func(ctx, obj, "unclip", js_ctx_unclip);

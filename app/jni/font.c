@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <android/log.h>
 
 #define TAG "VibeFont"
@@ -44,6 +45,40 @@ static unsigned char* load_file(const char* path, long* out_size) {
     fclose(f);
     if (out_size) *out_size = size;
     return data;
+}
+
+static void draw_glyph_rotated(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
+        float x, float y, float c, float s, uint32_t color, float alpha_scale) {
+    uint8_t cr = color & 0xFF;
+    uint8_t cg = (color >> 8) & 0xFF;
+    uint8_t cb = (color >> 16) & 0xFF;
+
+    for (int row = 0; row < bh; row++) {
+        for (int col = 0; col < bw; col++) {
+            unsigned char alpha_byte = bitmap[row * bw + col];
+            if (alpha_byte == 0) continue;
+
+            int px = (int)roundf(x + col * c - row * s);
+            int py = (int)roundf(y + col * s + row * c);
+            if (px < 0 || px >= fb->w || py < 0 || py >= fb->h) continue;
+            if (fb->clip_active) {
+                if (px < fb->clip_x || px >= fb->clip_x + fb->clip_w ||
+                    py < fb->clip_y || py >= fb->clip_y + fb->clip_h) continue;
+            }
+
+            float a = (alpha_byte / 255.0f) * alpha_scale;
+            uint32_t dst = fb->pixels[py * fb->w + px];
+            uint8_t dr = dst & 0xFF;
+            uint8_t dg = (dst >> 8) & 0xFF;
+            uint8_t db = (dst >> 16) & 0xFF;
+
+            uint8_t or_ = (uint8_t)(cr * a + dr * (1.0f - a));
+            uint8_t og = (uint8_t)(cg * a + dg * (1.0f - a));
+            uint8_t ob = (uint8_t)(cb * a + db * (1.0f - a));
+            fb->pixels[py * fb->w + px] = 0xFF000000 | (ob << 16) | (og << 8) | or_;
+        }
+    }
+    fb->dirty = 1;
 }
 
 int font_init(FontRenderer* fr, const char* font_path) {
@@ -176,6 +211,54 @@ void font_render_text(FontRenderer* fr, FrameBuffer* fb, const char* text, int x
             stbtt_GetFontVMetrics(INFO(use), &use_ascent, &use_descent, &use_lg);
             int use_baseline = y + (int)(use_ascent * use_scale);
             fb_draw_glyph(fb, bitmap, w, h, (int)cx + xoff, use_baseline + yoff, color, alpha);
+            stbtt_FreeBitmap(bitmap, NULL);
+        }
+
+        int advance, lsb;
+        stbtt_GetCodepointHMetrics(INFO(use), cp, &advance, &lsb);
+        cx += advance * use_scale;
+        prev_cp = cp;
+    }
+}
+
+void font_render_text_rotated(FontRenderer* fr, FrameBuffer* fb, const char* text, int x, int y, float angle, uint32_t color, float alpha) {
+    if (!fr->info || !fr->font_data || !text) return;
+
+    float c = cosf(angle);
+    float s = sinf(angle);
+    int ascent, descent, lineGap;
+    stbtt_GetFontVMetrics(INFO(fr), &ascent, &descent, &lineGap);
+    float scale = fr->current_scale;
+
+    float cx = 0.0f;
+    const char* p = text;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = utf8_decode(&p);
+        if (cp < 32) continue;
+
+        FontRenderer* use = fr;
+        if (stbtt_FindGlyphIndex(INFO(fr), cp) == 0) {
+            for (FontRenderer* fb_fr = fr->fallback; fb_fr && fb_fr->info; fb_fr = fb_fr->fallback) {
+                if (stbtt_FindGlyphIndex(INFO(fb_fr), cp) != 0) { use = fb_fr; break; }
+            }
+        }
+        float use_scale = (use == fr) ? scale : stbtt_ScaleForPixelHeight(INFO(use), fr->current_size);
+
+        if (prev_cp) {
+            int kern = stbtt_GetCodepointKernAdvance(INFO(use), prev_cp, cp);
+            cx += kern * use_scale;
+        }
+
+        int w, h, xoff, yoff;
+        unsigned char* bitmap = stbtt_GetCodepointBitmap(INFO(use), use_scale, use_scale, cp, &w, &h, &xoff, &yoff);
+        if (bitmap) {
+            int use_ascent, use_descent, use_lg;
+            stbtt_GetFontVMetrics(INFO(use), &use_ascent, &use_descent, &use_lg);
+            float use_baseline = use_ascent * use_scale;
+            float gx = (float)x + (cx + xoff) * c - (use_baseline + yoff) * s;
+            float gy = (float)y + (cx + xoff) * s + (use_baseline + yoff) * c;
+            draw_glyph_rotated(fb, bitmap, w, h, gx, gy, c, s, color, alpha);
             stbtt_FreeBitmap(bitmap, NULL);
         }
 

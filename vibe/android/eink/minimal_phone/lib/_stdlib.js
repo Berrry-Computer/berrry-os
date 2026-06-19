@@ -136,6 +136,100 @@ function fillHatch(ctx, x, y, w, h) {
   }
 }
 
+function _polyPointArray(poly) {
+  if (!poly || poly.length < 6) return [];
+  if (typeof poly[0] === 'number') {
+    var out = [];
+    for (var i = 0; i < poly.length - 1; i += 2) out.push({ x: poly[i], y: poly[i + 1] });
+    return out;
+  }
+  return poly;
+}
+
+function _polyBounds(pts) {
+  var b = { minX: pts[0].x, maxX: pts[0].x, minY: pts[0].y, maxY: pts[0].y };
+  for (var i = 1; i < pts.length; i++) {
+    if (pts[i].x < b.minX) b.minX = pts[i].x;
+    if (pts[i].x > b.maxX) b.maxX = pts[i].x;
+    if (pts[i].y < b.minY) b.minY = pts[i].y;
+    if (pts[i].y > b.maxY) b.maxY = pts[i].y;
+  }
+  return b;
+}
+
+function _polyContainsPoint(x, y, pts) {
+  var inside = false;
+  for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    var xi = pts[i].x, yi = pts[i].y;
+    var xj = pts[j].x, yj = pts[j].y;
+    var hit = ((yi > y) !== (yj > y)) &&
+      (x < (xj - xi) * (y - yi) / ((yj - yi) || 1) + xi);
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+// fillPolygonStipple/fillPolygonHatch: polygon-clipped variants of the e-ink
+// stipple/hatch fills above. `poly` may be flat [x1,y1,...] or {x,y} points.
+// Optional opts.clip = {x,y,w,h} limits work to the visible viewport.
+function fillPolygonStipple(ctx, poly, opts) {
+  var pts = _polyPointArray(poly);
+  if (pts.length < 3) return;
+  opts = opts || {};
+  var b = _polyBounds(pts);
+  var clip = opts.clip;
+  var minX = Math.floor(clip ? Math.max(b.minX, clip.x) : b.minX);
+  var maxX = Math.ceil(clip ? Math.min(b.maxX, clip.x + clip.w) : b.maxX);
+  var minY = Math.floor(clip ? Math.max(b.minY, clip.y) : b.minY);
+  var maxY = Math.ceil(clip ? Math.min(b.maxY, clip.y + clip.h) : b.maxY);
+  for (var y = minY; y <= maxY; y += 2) {
+    var off = (Math.floor(y) % 4 === 0) ? 0 : 1;
+    for (var x = minX + off; x <= maxX; x += 2) {
+      if (_polyContainsPoint(x, y, pts)) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function fillPolygonHatch(ctx, poly, opts) {
+  var pts = _polyPointArray(poly);
+  if (pts.length < 3) return;
+  opts = opts || {};
+  var b = _polyBounds(pts);
+  var clip = opts.clip;
+  var minX = Math.floor(clip ? Math.max(b.minX, clip.x) : b.minX);
+  var maxX = Math.ceil(clip ? Math.min(b.maxX, clip.x + clip.w) : b.maxX);
+  var minY = Math.floor(clip ? Math.max(b.minY, clip.y) : b.minY);
+  var maxY = Math.ceil(clip ? Math.min(b.maxY, clip.y + clip.h) : b.maxY);
+  var w = maxX - minX;
+  var h = maxY - minY;
+  var spacing = opts.spacing != null ? opts.spacing : 4;
+  var sample = opts.sample != null ? opts.sample : 3;
+  var lineWidth = opts.lineWidth != null ? opts.lineWidth : 1;
+  ctx.setLineWidth(lineWidth);
+  for (var d = -h; d < w; d += spacing) {
+    var sx = minX + Math.max(0, d);
+    var sy = minY + Math.max(0, -d);
+    var len = Math.min(w - Math.max(0, d), h - Math.max(0, -d));
+    if (len <= 0) continue;
+    var runStart = null;
+    var lastInside = null;
+    for (var t = 0; t <= len; t += sample) {
+      var x = sx + t;
+      var y = sy + t;
+      if (_polyContainsPoint(x, y, pts)) {
+        if (!runStart) runStart = { x: x, y: y };
+        lastInside = { x: x, y: y };
+      } else if (runStart && lastInside) {
+        ctx.drawLine(runStart.x, runStart.y, lastInside.x, lastInside.y);
+        runStart = null;
+        lastInside = null;
+      }
+    }
+    if (runStart && lastInside) ctx.drawLine(runStart.x, runStart.y, lastInside.x, lastInside.y);
+  }
+  ctx.setLineWidth(1);
+}
+
 // ── Vector icon library ──
 // drawIcon(ctx, name, x, y, w, h) — draws a geometric icon centered in the given rect
 // Icons: back, close, plus, minus, prev, next, up, down, play, stop, pause, delete, search, skip_prev, skip_next

@@ -334,6 +334,9 @@ function pgAlphaClip(ctx, env, s, y) {
   fillHatch(ctx, MARGIN + 110, d.y, 90, 54); ctx.strokeRect(MARGIN + 110, d.y, 90, 54);
   ctx.setColor('#000000'); ctx.fillRect(MARGIN + 220, d.y, 90, 54);
   d.y += 74;
+  d.code('fillPolygonStipple(ctx, poly, {clip})');
+  d.code('fillPolygonHatch(ctx, poly, {spacing, sample, lineWidth, clip})');
+  d.note('poly accepts [x1,y1,...] or {x,y} points; curves must be flattened first.');
 
   d.section('ctx.clip(x,y,w,h) / ctx.unclip()');
   var clipX = MARGIN, clipY = d.y, clipW = 220, clipH = 130;
