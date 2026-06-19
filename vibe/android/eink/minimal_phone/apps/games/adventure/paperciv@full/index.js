@@ -3,7 +3,7 @@
 
 // ── Map constants ──
 var MCOLS = 40, MROWS = 30, CELL = 56;
-var VIEW_COLS = 10, VIEW_ROWS = 8;
+var VIEW_COLS = 10, VIEW_ROWS = 10;
 var MAP_X = 4, MAP_Y = 114;
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
