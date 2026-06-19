@@ -247,6 +247,32 @@ public class VibeNativeActivity extends NativeActivity {
         });
     }
 
+    /**
+     * Called from JS via env.jni.call(getActivity(), "setScreenBrightnessLevel",
+     * "(F)V", [level], ...). level is 0.0..1.0, or <0 to restore the system
+     * default. Window attributes must be changed on Android's UI thread.
+     */
+    public void setScreenBrightnessLevel(final float level) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                                    : Math.max(0.0f, Math.min(1.0f, level));
+                    getWindow().setAttributes(lp);
+                    if (level >= 0) {
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                    Log.i(TAG, "setScreenBrightnessLevel=" + lp.screenBrightness);
+                } catch (Throwable t) {
+                    Log.w(TAG, "setScreenBrightnessLevel failed", t);
+                }
+            }
+        });
+    }
+
     /** Called from native via JNI on the main thread. */
     public void showSoftInput() {
         showSoftInput("text");
