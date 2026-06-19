@@ -1599,31 +1599,22 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // ── Header with back button ──
-    var hdrY = drawHeader(ctx, env, 'PaperCiv');
-    if (s.menu && backPressed(env)) { s.menu = null; return; }
-    if (handleBack(env)) return;
-
     ctx.setFont(FONT.small);
     var p0c=0,p0u=0;
     for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
     for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
 
-    // Compact stats row plus one menu button. Secondary actions live in the menu.
-    var topBtnH = Math.max(48, FONT.body + PAD);
-    var menuW = buttonWidth(ctx, s.menu ? 'Close' : 'Menu');
-    var topRow = layoutX(PAD, W - PAD * 2).split([-1, menuW], GAP);
-    drawButton(ctx, env, s.menu ? 'Close' : 'Menu', topRow[1].x, hdrY, topRow[1].w, topBtnH, 'btn_menu', {filled: !!s.menu});
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
     var stLine = 'T'+s.turn+' G:'+s.gold[0]+' C:'+p0c+' U:'+p0u;
-    stLine = truncateText(ctx, stLine, topRow[0].w);
-    var stm = ctx.measureText(stLine);
-    ctx.fillText(stLine, topRow[0].x, hdrY + 4);
-    var resLine = s.researching[0]>=0 ? 'Research: '+TECHS[s.researching[0]].name : 'Choose research';
-    resLine = truncateText(ctx, resLine, topRow[0].w);
-    ctx.fillText(resLine, topRow[0].x, hdrY + 4 + stm.height + 3);
-    setMapTop(hdrY + topBtnH + GAP);
+    if (s.researching[0]>=0) stLine += ' R:'+TECHS[s.researching[0]].name.slice(0,6);
+    else stLine += ' R:None';
+
+    // Header is the stats/control strip: Back + compact stats + Menu.
+    var hdrY = drawHeader(ctx, env, stLine, {
+      action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
+    });
+    if (s.menu && backPressed(env)) { s.menu = null; return; }
+    if (handleBack(env)) return;
+    setMapTop(hdrY);
 
     ctx.setColor('#000000');
     ctx.fillRect(0, MAP_Y-2, W, 2);
