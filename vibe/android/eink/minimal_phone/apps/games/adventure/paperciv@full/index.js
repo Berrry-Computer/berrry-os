@@ -13,6 +13,23 @@ function setMapTop(y) {
   BTM_Y = MAP_Y + MAP_PX_H + 2;
 }
 
+function fitText(ctx, text, maxW) {
+  var str = String(text == null ? '' : text);
+  if (ctx.measureText(str).width <= maxW) return str;
+  var words = str.split(' ');
+  var out = '';
+  for (var i = 0; i < words.length; i++) {
+    var next = out ? out + ' ' + words[i] : words[i];
+    if (ctx.measureText(next).width > maxW) break;
+    out = next;
+  }
+  if (out) return out;
+  while (str.length > 0 && ctx.measureText(str).width > maxW) {
+    str = str.slice(0, -1);
+  }
+  return str;
+}
+
 // ── Terrain ──
 var T_OCEAN=0, T_COAST=1, T_PLAINS=2, T_GRASS=3, T_FOREST=4,
     T_HILLS=5, T_MOUNTAIN=6, T_DESERT=7, T_SWAMP=8;
@@ -1220,7 +1237,7 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   // City name stays inside the tile so it cannot spill into the next map row.
   ctx.setColor('#000000');
   ctx.setFont(Math.max(12, FONT.small - 2));
-  var label = truncateText(ctx, city.name, CELL - 4);
+  var label = fitText(ctx, city.name, CELL - 4);
   var nm = ctx.measureText(label);
   var labelY = sy + CELL - nm.height - 2;
   ctx.setColor('#FFFFFF');
@@ -1601,8 +1618,8 @@ function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
   var line2 = 'Cities ' + cityCount + '  Units ' + unitCount;
   if (s.researching[0] >= 0) line2 += '  Research ' + TECHS[s.researching[0]].name;
   else line2 += '  Research None';
-  line1 = truncateText(ctx, line1, statW);
-  line2 = truncateText(ctx, line2, statW);
+  line1 = fitText(ctx, line1, statW);
+  line2 = fitText(ctx, line2, statW);
   var m1 = ctx.measureText(line1);
   var totalH = m1.height * 2 + 3;
   var sy = rowY + Math.floor((rowH - totalH) / 2);
@@ -1772,15 +1789,15 @@ module.exports = {
     }
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    unitLine = truncateText(ctx, unitLine, infoCols[0].w);
-    terrainLine = truncateText(ctx, terrainLine, infoCols[1].w);
+    unitLine = fitText(ctx, unitLine, infoCols[0].w);
+    terrainLine = fitText(ctx, terrainLine, infoCols[1].w);
     ctx.fillText(unitLine, infoCols[0].x, by+8);
     ctx.fillText(terrainLine, infoCols[1].x, by+8);
 
     // message
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    ctx.fillText(truncateText(ctx, s.msg, statusW), statusX, by+30);
+    ctx.fillText(fitText(ctx, s.msg, statusW), statusX, by+30);
 
     // action buttons — properly sized for touch (48px min)
     var btnH=48, btnGap=GAP;
@@ -1803,7 +1820,7 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-      ctx.fillText(truncateText(ctx, city.name+' building: '+pn, statusW), statusX, by+52);
+      ctx.fillText(fitText(ctx, city.name+' building: '+pn, statusW), statusX, by+52);
     }
 
     // map hit zone
