@@ -1254,7 +1254,7 @@ function drawTechScreen(ctx, env, s, W, H) {
   var y = drawHeader(ctx, env, 'Technology');
 
   // Back to map (don't use handleBack — it calls env.back())
-  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'q') {
+  if (backPressed(env) || env.input.key === 'q') {
     s.screen = 'map';
     return;
   }
@@ -1338,7 +1338,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   var y = drawHeader(ctx, env, city.name);
 
   // Back to map
-  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'q') {
+  if (backPressed(env) || env.input.key === 'q') {
     s.screen = 'map';
     return;
   }
@@ -1450,7 +1450,7 @@ function drawHelpScreen(ctx, env, s, W, H) {
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'How to Play');
 
-  if (env.input.hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'i' || env.input.key === 'q') {
+  if (backPressed(env) || env.input.key === 'i' || env.input.key === 'q') {
     s.screen = 'map';
     return;
   }
