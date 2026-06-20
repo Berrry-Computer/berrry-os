@@ -125,7 +125,9 @@ function uiRoundedCornerSafeInset(env) {
 }
 
 function uiFooterBottomPad(env) {
-  return Math.max(GAP * 2, uiRoundedCornerSafeInset(env));
+  var h = env && env.h ? env.h : UI_REF_H;
+  var pad = Math.round(h * 0.02);
+  return clamp(pad, GAP, GAP * 3);
 }
 
 function uiFooterHorizontalInset(env) {

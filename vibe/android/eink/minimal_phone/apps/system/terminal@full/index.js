@@ -1070,8 +1070,10 @@ module.exports = {
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var pagerIndicatorH = uiCompactPagerHeight(env);
-        var pagerH = s.tabCount > 1 ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip
-        var termH = env.h - headerY - pagerH;
+        var pagerBottomPad = uiFooterBottomPad(env);
+        var pagerY = env.h - pagerBottomPad - pagerIndicatorH;
+        var termH = (s.tabCount > 1 ? pagerY : env.h) - headerY;
+        if (termH < 1) termH = 1;
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
@@ -1105,7 +1107,7 @@ module.exports = {
         }
 
         // Tab pager (shared widget; only shows when multiple tabs)
-        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, pagerY, env.w - PAD * 2, pagerIndicatorH);
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);

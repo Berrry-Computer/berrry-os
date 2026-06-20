@@ -38,6 +38,12 @@ function _fitText(ctx, text, maxW) {
   return truncateText(ctx, text, maxW);
 }
 
+function _launcherIconSize(env, cols) {
+  cols = cols || 4;
+  var colW = Math.floor((env.w - PAD * 2) / cols);
+  return clamp(Math.floor(colW * 0.42), 72, 104);
+}
+
 module.exports = {
   name: 'app.home.launcher',
   params: { columns: 4 },
@@ -145,8 +151,7 @@ module.exports = {
 
     // ── Compute layout + apps for grid pages ──
     var cols = (env.params && env.params.columns) || 4;
-    var colW = Math.floor((env.w - PAD * 2) / cols);
-    var iconSize = clamp(Math.floor(colW * 0.42), 72, 104);
+    var iconSize = _launcherIconSize(env, cols);
 
     // Vertical budget: replicate the status-strip + nav-strip reservations here so
     // we can auto-fit as many grid rows as the screen allows (was a hardcoded 3).
@@ -280,7 +285,8 @@ module.exports = {
 
   _recentMetrics: function(ctx, env) {
     ctx.setFont(FONT.small);
-    var iconSize = uiIconSize(env, 76, { min: 68, max: 96 });
+    var cols = (env.params && env.params.columns) || 4;
+    var iconSize = _launcherIconSize(env, cols);
     var labelM = ctx.measureText('Mg');
     return {
       iconSize: iconSize,
@@ -377,7 +383,7 @@ module.exports = {
     var W = env.w;
     var totalPages = maxPage - minPage + 1;
     var pagerH = Math.max(1, h - RULE);
-    var inset = uiFooterHorizontalInset(env);
+    var inset = PAD;
 
     // Separator rule above nav strip so the recents bar doesn't visually bleed into the pager
     ctx.setColor('#000000');
