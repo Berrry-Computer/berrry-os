@@ -8,7 +8,35 @@ var MAP_X = 4, MAP_Y = 114;
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
 
-function setMapTop(y) {
+function pcLineH(size) { return Math.ceil(size * 1.16); }
+
+function pcButtonH(env) {
+  return uiTouchSize(env, 48, { min: 56, max: 76 });
+}
+
+function pcCellTarget(env, availW, availH) {
+  var touch = uiTouchSize(env, 72, { min: 64, max: 96 });
+  var fit = Math.floor(Math.min(availW / 11, availH / 12));
+  return clamp(Math.max(touch, fit), 56, 96);
+}
+
+function setMapLayout(env, y) {
+  var W = env.w;
+  var H = env.h;
+  var bottomPad = uiFooterBottomPad(env);
+  var bottomLimit = H - bottomPad;
+  var btnH = pcButtonH(env);
+  var smallLH = pcLineH(FONT.small);
+  var bottomPanelH = Math.max(smallLH * 3 + GAP * 2, btnH * 2 + GAP) + GAP * 2;
+  var availW = Math.max(240, W - PAD * 2);
+  var availH = Math.max(200, bottomLimit - y - bottomPanelH);
+
+  CELL = pcCellTarget(env, availW, availH);
+  VIEW_COLS = clamp(Math.floor(availW / CELL), 6, MCOLS);
+  VIEW_ROWS = clamp(Math.floor(availH / CELL), 4, MROWS);
+  MAP_PX_W = VIEW_COLS * CELL;
+  MAP_PX_H = VIEW_ROWS * CELL;
+  MAP_X = Math.floor((W - MAP_PX_W) / 2);
   MAP_Y = y;
   BTM_Y = MAP_Y + MAP_PX_H + 2;
 }
@@ -238,7 +266,7 @@ function newGame(env) {
   s.viewC = Math.max(0, p0.c - Math.floor(VIEW_COLS/2));
   clampView(s);
 
-  s.msg = 'WASD moves units. B=build city. N=next unit.';
+  s.msg = 'Tap highlighted tile.';
   s.gold = [10, 10];
   s.science = [0, 0];
 
@@ -260,6 +288,29 @@ function newGame(env) {
 function clampView(s) {
   s.viewR = Math.max(0, Math.min(MROWS - VIEW_ROWS, s.viewR));
   s.viewC = Math.max(0, Math.min(MCOLS - VIEW_COLS, s.viewC));
+}
+
+function centerViewOnCursor(s) {
+  s.viewR = s.cursorR - Math.floor(VIEW_ROWS / 2);
+  s.viewC = s.cursorC - Math.floor(VIEW_COLS / 2);
+  clampView(s);
+}
+
+function centerViewOnFocus(s) {
+  var u = s.units && s.units[s.curUnit];
+  if (u && u.owner === 0) {
+    s.cursorR = u.r;
+    s.cursorC = u.c;
+  }
+  centerViewOnCursor(s);
+}
+
+function normalizeTouchHints(s) {
+  if (s.msg === 'WASD moves units. B=build city. N=next unit.' ||
+      s.msg === 'WASD moves units....' ||
+      s.msg === 'Tap unit, then tap adjacent highlighted tile.') {
+    s.msg = 'Tap highlighted tile.';
+  }
 }
 
 function scrollToCursor(s) {
@@ -1257,7 +1308,8 @@ function drawCursor(ctx, s) {
   var sy = MAP_Y + (s.cursorR - s.viewR)*CELL;
   if (sx<MAP_X||sy<MAP_Y||sx>=MAP_X+MAP_PX_W||sy>=MAP_Y+MAP_PX_H) return;
   ctx.setColor('#000000');
-  var L=16, T=4;
+  var L = Math.max(16, Math.floor(CELL * 0.28));
+  var T = Math.max(4, Math.floor(CELL * 0.06));
   // Corner brackets — thick for e-ink
   ctx.fillRect(sx,sy,L,T); ctx.fillRect(sx,sy,T,L);
   ctx.fillRect(sx+CELL-L,sy,L,T); ctx.fillRect(sx+CELL-T,sy,T,L);
@@ -1467,6 +1519,7 @@ function drawHelpScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'How to Play');
+  y += GAP;
 
   if (backPressed(env) || env.input.key === 'i' || env.input.key === 'q') {
     s.screen = 'map';
@@ -1475,20 +1528,18 @@ function drawHelpScreen(ctx, env, s, W, H) {
 
   var pages = [
     { title: 'CONTROLS', lines: [
-      'W/A/S/D or Arrows — move unit',
-      'Tap adjacent cell — move there',
-      'Enter/Space — select unit',
-      'N — cycle to next unit',
-      'F — skip unit (wait)',
-      'E — end turn',
-      'B — build city (Settler only)',
-      'R — ranged attack (Archer/Catapult)',
-      'T — tech tree    C — city screen',
-      'G — new game     I — this help',
-      'Swipe — scroll map',
+      'Tap your unit to select it.',
+      'Tap an adjacent highlighted tile to move.',
+      'Tap an enemy tile to attack.',
+      'Tap Build with a Settler to found a city.',
+      'Tap Next to cycle units.',
+      'Tap End to finish the turn.',
+      'Open Menu for Tech, City, Help, New.',
+      'Swipe the map to scroll.',
+      'Keyboard shortcuts still work.',
     ]},
     { title: 'GAMEPLAY', lines: [
-      'Found cities with Settlers (B key).',
+      'Found cities with Settlers using Build.',
       'Cities produce units and buildings.',
       'Research techs to unlock new units.',
       'Move units into enemies to attack.',
@@ -1535,18 +1586,20 @@ function drawHelpScreen(ctx, env, s, W, H) {
   // Page title
   ctx.setFont(FONT.body);
   ctx.fillText(pg.title, PAD, y);
-  ctx.fillRect(PAD, y + 24, W - PAD * 2, RULE);
-  y += 32;
+  y += pcLineH(FONT.body) + GAP;
+  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+  y += GAP;
 
   // Page content
   ctx.setFont(FONT.small);
+  var lineH = pcLineH(FONT.small) + 2;
   for (var i = 0; i < pg.lines.length; i++) {
     ctx.fillText(pg.lines[i], PAD + 8, y);
-    y += 24;
+    y += lineH;
   }
 
   // Page indicator at bottom
-  var dotY = H - 40;
+  var dotY = H - uiFooterBottomPad(env) - 28;
   var dotR = 5, dotGap = 16;
   var dotsW = pages.length * dotGap;
   var dotX = Math.floor((W - dotsW) / 2);
@@ -1559,40 +1612,55 @@ function drawHelpScreen(ctx, env, s, W, H) {
     }
   }
   ctx.setFont(FONT.small);
-  centerText(ctx, 'Swipe or arrows to change page', dotY + 12, W);
+  centerText(ctx, 'Swipe to change page', dotY + 12, W);
 }
 
-function drawPaperCivMenu(ctx, env, s, W, selectedUnit) {
-  var items = [
+function paperCivMenuItems(s, selectedUnit) {
+  return [
     { label: 'Tech', id: 'menu_tech' },
     { label: 'City', id: 'menu_city' },
     { label: 'Help', id: 'menu_help' },
-    { label: s.confirmNew ? 'Sure New' : 'New', id: 'menu_new', filled: s.confirmNew },
-    { label: 'Wait', id: 'menu_wait', filled: selectedUnit && selectedUnit.done },
-    { label: 'Close', id: 'menu_close' }
+    { label: s.confirmNew ? 'Sure New' : 'New', id: 'menu_new', filled: s.confirmNew }
   ];
-  var cols = 3;
-  var rowH = 54;
-  var rows = 2;
-  var pX = PAD;
-  var pW = W - PAD * 2;
-  var pH = rows * rowH + GAP;
-  var pY = BTM_Y - pH - 8;
-  if (pY < MAP_Y + GAP) pY = MAP_Y + GAP;
+}
+
+function drawPaperCivMenu(ctx, env, s, W, headerY, selectedUnit) {
+  var items = paperCivMenuItems(s, selectedUnit);
+  env.hitZone(0, headerY, W, env.h - headerY, 'menu_scrim');
+
+  var rowH = uiTouchSize(env, 64, { min: 68, max: 84 });
+  var pad = GAP;
+  ctx.setFont(FONT.body);
+  var menuW = uiTouchSize(env, 220, { min: 240, max: 340 });
+  for (var i = 0; i < items.length; i++) {
+    menuW = Math.max(menuW, buttonWidth(ctx, items[i].label) + PAD * 2);
+  }
+  menuW = Math.min(W - PAD * 2, menuW);
+  var menuH = items.length * rowH + pad * 2;
+  var mx = W - PAD - menuW;
+  var my = headerY;
 
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(pX - 4, pY - 4, pW + 8, pH + 8);
+  ctx.fillRect(mx, my, menuW, menuH);
   ctx.setColor('#000000');
-  ctx.setLineWidth(3);
-  ctx.strokeRect(pX - 4, pY - 4, pW + 8, pH + 8);
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(mx, my, menuW, menuH);
   ctx.setLineWidth(1);
 
-  var colLayout = layoutX(pX, pW).cols(cols, GAP);
   for (var i = 0; i < items.length; i++) {
-    var row = Math.floor(i / cols);
-    var col = i % cols;
-    drawButton(ctx, env, items[i].label, colLayout[col].x, pY + row * (rowH + GAP),
-      colLayout[col].w, rowH, items[i].id, { filled: items[i].filled });
+    var item = items[i];
+    var ry = my + pad + i * rowH;
+    var pressed = pressing(env, mx, ry, menuW, rowH);
+    var filled = item.filled ? !pressed : pressed;
+    if (filled) {
+      ctx.fillRect(mx, ry, menuW, rowH);
+      ctx.setColor('#FFFFFF');
+    }
+    ctx.setFont(FONT.body);
+    ctx.fillText(item.label, mx + PAD, ry + Math.floor((rowH - FONT.body) / 2));
+    if (filled) ctx.setColor('#000000');
+    if (i < items.length - 1) ctx.fillRect(mx, ry + rowH, menuW, RULE);
+    env.hitZone(mx, ry, menuW, rowH, item.id);
   }
 }
 
@@ -1640,6 +1708,7 @@ module.exports = {
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
+    normalizeTouchHints(s);
 
     if (s.screen === 'tech') { drawTechScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'city') { drawCityScreen(ctx, env, s, W, H); return; }
@@ -1657,7 +1726,19 @@ module.exports = {
     var hdrY = drawPaperCivHeader(ctx, env, s, p0c, p0u);
     if (s.menu && backPressed(env)) { s.menu = null; return; }
     if (handleBack(env)) return;
-    setMapTop(hdrY);
+    setMapLayout(env, hdrY);
+    if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
+      centerViewOnFocus(s);
+      s._layoutCols = VIEW_COLS;
+      s._layoutRows = VIEW_ROWS;
+      s._layoutCell = CELL;
+    } else {
+      clampView(s);
+    }
+    var focusUnit = s.units && s.units[s.curUnit];
+    if (focusUnit && focusUnit.owner === 0 && s.fog[s.cursorR * MCOLS + s.cursorC] === 0) {
+      centerViewOnFocus(s);
+    }
 
     ctx.setColor('#000000');
     ctx.fillRect(0, MAP_Y-2, W, 2);
@@ -1716,8 +1797,9 @@ module.exports = {
           // Attack indicator — X marks
           ctx.setColor('#000000');
           var acx=mx+CELL/2, acy=my+CELL/2;
-          thickLine(ctx, acx-6, acy-6, acx+6, acy+6);
-          thickLine(ctx, acx-6, acy+6, acx+6, acy-6);
+          var mark = Math.max(7, Math.floor(CELL * 0.12));
+          thickLine(ctx, acx-mark, acy-mark, acx+mark, acy+mark);
+          thickLine(ctx, acx-mark, acy+mark, acx+mark, acy-mark);
           // Outline the cell
           ctx.fillRect(mx, my, CELL, 3);
           ctx.fillRect(mx, my+CELL-3, CELL, 3);
@@ -1725,10 +1807,11 @@ module.exports = {
           ctx.fillRect(mx+CELL-3, my, 3, CELL);
         } else {
           // Move indicator — dot in center
+          var dotR = Math.max(5, Math.floor(CELL * 0.08));
           ctx.setColor('#000000');
-          ctx.fillCircle(mx+CELL/2, my+CELL/2, 5);
+          ctx.fillCircle(mx+CELL/2, my+CELL/2, dotR);
           ctx.setColor('#FFFFFF');
-          ctx.fillCircle(mx+CELL/2, my+CELL/2, 3);
+          ctx.fillCircle(mx+CELL/2, my+CELL/2, Math.max(3, dotR - 3));
         }
       }
     }
@@ -1737,8 +1820,9 @@ module.exports = {
     ctx.unclip();
 
     // ── Bottom Panel ──
-    ctx.fillRect(0, BTM_Y, W, 2);
-    var by = BTM_Y + 6;
+    var footerInset = uiFooterHorizontalInset(env);
+    ctx.fillRect(footerInset, BTM_Y, W - footerInset * 2, 2);
+    var by = BTM_Y + GAP;
 
     if (s.phase==='won'||s.phase==='lost') {
       ctx.setFont(FONT.heading);
@@ -1766,15 +1850,16 @@ module.exports = {
     for (var ai = 0; ai < actions.length; ai++) {
       maxActionW = Math.max(maxActionW, buttonWidth(ctx, actions[ai].label));
     }
-    var actionW = Math.min(260, Math.max(210, maxActionW * 2 + GAP));
-    var actionX = W - PAD - actionW;
+    var btnH = pcButtonH(env), btnGap = GAP;
+    var actionW = Math.min(Math.floor(W * 0.48), Math.max(360, maxActionW * 2 + GAP));
+    var actionX = W - footerInset - actionW;
     var statusX = PAD;
     var statusW = actionX - GAP - statusX;
     var infoCols = layoutX(statusX, statusW).cols(2, GAP);
     var unitLine = '';
     var terrainLine = '';
     if (selUnit && selUnit.owner===0) {
-      var mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' (WASD)' : 'Moves 0');
+      var mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
       unitLine = UNITS[selUnit.type].name+'  Health '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
@@ -1791,19 +1876,19 @@ module.exports = {
     ctx.setColor('#000000');
     unitLine = fitText(ctx, unitLine, infoCols[0].w);
     terrainLine = fitText(ctx, terrainLine, infoCols[1].w);
-    ctx.fillText(unitLine, infoCols[0].x, by+8);
-    ctx.fillText(terrainLine, infoCols[1].x, by+8);
+    var smallLH = pcLineH(FONT.small);
+    ctx.fillText(unitLine, infoCols[0].x, by);
+    ctx.fillText(terrainLine, infoCols[1].x, by);
 
     // message
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    ctx.fillText(fitText(ctx, s.msg, statusW), statusX, by+30);
+    ctx.fillText(fitText(ctx, s.msg, statusW), statusX, by + smallLH);
 
-    // action buttons — properly sized for touch (48px min)
-    var btnH=48, btnGap=GAP;
+    // action buttons — scaled for touch and kept out of rounded corners
     var actionRows = Math.ceil(actions.length / 2);
     var actionH = actionRows * btnH + (actionRows - 1) * btnGap;
-    var btnY = Math.max(by + 4, H - PAD - actionH);
+    var btnY = by;
     var actionCols = layoutX(actionX, actionW).cols(2, btnGap);
     for (var ai = 0; ai < actions.length; ai++) {
       var acol = ai % 2;
@@ -1819,12 +1904,12 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-      ctx.fillText(fitText(ctx, city.name+' building: '+pn, statusW), statusX, by+52);
+      ctx.fillText(fitText(ctx, city.name+' building: '+pn, statusW), statusX, by + smallLH * 2);
     }
 
     // map hit zone
     if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
-    if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, selUnit);
+    if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY, selUnit);
 
     // ── Input ──
     var key = env.input.key;
@@ -1861,7 +1946,7 @@ module.exports = {
       var ui=unitAt(s,s.cursorR,s.cursorC,-1);
       if (ui>=0&&s.units[ui].owner===0) {
         s.curUnit=ui;
-        s.msg=UNITS[s.units[ui].type].name+' selected. Use WASD to move.';
+        s.msg='Tap highlighted tile.';
       }
     }
 
@@ -1889,7 +1974,7 @@ module.exports = {
           var ui=unitAt(s,tr,tc,-1);
           if (ui>=0&&s.units[ui].owner===0) {
             s.curUnit=ui;
-            s.msg=UNITS[s.units[ui].type].name+' selected. Use WASD to move.';
+            s.msg='Tap highlighted tile.';
           }
         }
       }
@@ -1911,15 +1996,15 @@ module.exports = {
       if (selUnit&&UNITS[selUnit.type].range>0&&!selUnit.done) rangedAttack(s,s.curUnit,s.cursorR,s.cursorC);
     }
     if (env.input.hit==='next'||key==='n') {
-      if (!nextUnit(s)) s.msg='All units done. End turn (E).';
+      if (!nextUnit(s)) s.msg='All units done. Tap End.';
     }
-    if (env.input.hit==='wait'||env.input.hit==='menu_wait'||key==='f') {
-      if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. End turn (E).'; }
+    if (env.input.hit==='wait'||key==='f') {
+      if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. Tap End.'; }
       s.menu = null;
     }
     if (env.input.hit==='endturn'||key==='e') endTurn(s);
     if (env.input.hit==='btn_menu') { s.menu = s.menu === 'game' ? null : 'game'; s.confirmNew=false; }
-    if (env.input.hit==='menu_close') { s.menu=null; s.confirmNew=false; }
+    if (env.input.hit==='menu_scrim') { s.menu=null; s.confirmNew=false; }
     if (env.input.hit==='menu_tech'||key==='t') { s.screen='tech'; s.menu=null; s.confirmNew=false; }
     if (env.input.hit==='menu_city'||key==='c') { s.screen='city'; s.menu=null; s.confirmNew=false; }
     if (env.input.hit==='menu_help'||key==='i') { s.screen='help'; s.menu=null; s.helpScroll=0; s.confirmNew=false; }

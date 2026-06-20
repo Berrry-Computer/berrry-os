@@ -5,7 +5,6 @@ var TILE_SIZE = 256;
 var MIN_ZOOM = 13;
 var MAX_ZOOM = 18;
 var PAN_PX = 80;
-var BAR_H = 74; // bottom bar height: RULE + 72px touch-target buttons
 var DETAIL_ZOOM = 18; // e-ink: dense buildings/paths only at the closest zoom
 var MAP_PAD = 50;
 
@@ -38,6 +37,31 @@ var _gpsFetching = false;
 
 // Curated pins overlaid on the map (data/latefood.json: items[] w/ lat/lon).
 var _pins = null;
+
+function mapLineH(size) {
+  return Math.ceil(size * 1.16);
+}
+
+function mapButtonSize(env) {
+  return uiTouchSize(env, 64, { min: 72, max: 92 });
+}
+
+function mapFloatingPlate(ctx, env, x, y, w, h) {
+  var radius = uiSize(8, env, { min: 8, max: 14 });
+  ctx.setColor('#FFFFFF');
+  ctx.fillRoundRect(x, y, w, h, radius);
+  ctx.setColor('#000000');
+}
+
+function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
+  mapFloatingPlate(ctx, env, x, y, w, h);
+  drawButton(ctx, env, label, x, y, w, h, id);
+}
+
+function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
+  mapFloatingPlate(ctx, env, x, y, w, h);
+  drawIconButton(ctx, env, icon, x, y, w, h, id);
+}
 
 function loadPins(env) {
   _pins = [];
@@ -223,8 +247,9 @@ function buildOverpassQuery(bbox, zoom) {
 }
 
 function getMapH(env) {
-  // Consistent map area height: header ~48px, bottom bar BAR_H
-  return env.h - 48 - BAR_H;
+  // Keep fetch bounds aligned with the full-bleed map area. Controls float on
+  // top of the map instead of consuming map height.
+  return Math.max(200, env.h - 48);
 }
 
 function fetchMapData(env) {
@@ -409,9 +434,6 @@ module.exports = {
       fetchMapData(env);
     }
 
-    // === MAP MODE ===
-    var barY = H - BAR_H;
-
     // Handle input
     var moved = false;
     if (inp.key === 'w' || inp.key === 'W') { s.cy -= PAN_PX; moved = true; }
@@ -496,7 +518,16 @@ module.exports = {
     if (handleBack(env)) return;
 
     var mapTop = hdrY;
-    var mapH = H - hdrY - BAR_H;
+    var mapH = Math.max(120, H - hdrY);
+    var btnSz = mapButtonSize(env);
+    var locateW = Math.ceil(btnSz * 1.35);
+    var inset = uiFooterHorizontalInset(env);
+    var bottomPad = uiFooterBottomPad(env);
+    var controlGap = GAP;
+    var controlY = Math.max(mapTop + GAP, H - bottomPad - btnSz);
+    var leftControlX = inset;
+    var rightControlX = W - inset - locateW - btnSz - controlGap;
+    var labelBottom = Math.max(mapTop + FONT.small + GAP, controlY - GAP);
 
     // === MAP AREA ===
     ctx.clip(0, mapTop, W, mapH);
@@ -567,16 +598,16 @@ module.exports = {
         var pin = orderedPins[pi];
         var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, W, mapH);
         if (pp.x < -30 || pp.x > W + 30 || pp.y < -20 || pp.y > mapH + 20) continue;
-        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, mapTop + mapH - FONT.small - 12);
+        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, labelBottom);
       }
     }
 
     ctx.unclip();
 
-    // Coordinates + loading overlay (above bottom bar, with clearance from divider)
+    // Coordinates + loading overlay (above the floating controls)
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    var overlayY = barY - FONT.small - 6;
+    var overlayY = Math.max(mapTop + GAP, controlY - mapLineH(FONT.small) - GAP);
     var cLat = y2lat(s.cy, s.zoom).toFixed(4);
     var cLon = x2lon(s.cx, s.zoom).toFixed(4);
     rightText(ctx, cLat + ', ' + cLon, overlayY, W);
@@ -587,25 +618,20 @@ module.exports = {
       ctx.fillText(_classified ? 'Offline: cached map' : 'Error: ' + _fetchError, PAD, overlayY);
     }
 
-    // === BOTTOM BAR ===
-    ctx.setColor('#000000');
-    ctx.fillRect(0, barY, W, RULE);
-
-    var btnY = barY + RULE;
-    var btnSz = Math.max(72, H - btnY);
+    // === FLOATING CONTROLS ===
     ctx.setFont(FONT.body);
 
     // Zoom out
-    drawButton(ctx, env, '-', PAD, btnY, btnSz, btnSz, 'zoom_out');
+    drawMapFloatingIconButton(ctx, env, 'minus', leftControlX, controlY, btnSz, btnSz, 'zoom_out');
 
     // Zoom in
-    drawButton(ctx, env, '+', PAD + btnSz + GAP, btnY, btnSz, btnSz, 'zoom_in');
+    drawMapFloatingIconButton(ctx, env, 'plus', leftControlX + btnSz + controlGap, controlY, btnSz, btnSz, 'zoom_in');
 
     // Locate me
-    drawButton(ctx, env, 'LOC', W - PAD - btnSz * 2 - GAP, btnY, btnSz, btnSz, 'locate_btn');
+    drawMapFloatingButton(ctx, env, 'LOC', rightControlX, controlY, locateW, btnSz, 'locate_btn');
 
     // Search
-    drawIconButton(ctx, env, 'search', W - PAD - btnSz, btnY, btnSz, btnSz, 'search_btn');
+    drawMapFloatingIconButton(ctx, env, 'search', rightControlX + locateW + controlGap, controlY, btnSz, btnSz, 'search_btn');
   },
 
   destroy(env) {
