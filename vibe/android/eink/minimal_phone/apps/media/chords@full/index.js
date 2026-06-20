@@ -44,12 +44,13 @@ function cellH() {
 }
 
 // Draw one chord: name, guitar fret diagram, keys notes. Box top-left (x,y).
-function drawChordCell(ctx, name, x, y) {
+// dw = fret-grid width, gridH = fret-grid height (both scale to fit).
+function drawChordCell(ctx, name, x, y, dw, gridH) {
   var shape = SHAPES[name];
   var markH = cellMarkH();
   var gridY = y + markH;
-  var gridH = DIAG_GRID_H;
-  var dw = DIAG_W;
+  if (dw == null) dw = DIAG_W;
+  if (gridH == null) gridH = DIAG_GRID_H;
   var strings = 6, frets = 4;
   var colW = dw / (strings - 1);
   var rowH = gridH / frets;
@@ -57,15 +58,15 @@ function drawChordCell(ctx, name, x, y) {
   ctx.setColor('#000000');
 
   // Strings (vertical)
-  ctx.setLineWidth(1);
+  ctx.setLineWidth(RULE);
   for (var s = 0; s < strings; s++) {
     var sx = x + s * colW;
     ctx.drawLine(sx, gridY, sx, gridY + gridH);
   }
   // Nut (thick) + frets
-  ctx.setLineWidth(RULE + 1);
+  ctx.setLineWidth(RULE + 2);
   ctx.drawLine(x, gridY, x + dw, gridY);
-  ctx.setLineWidth(1);
+  ctx.setLineWidth(RULE);
   for (var f = 1; f <= frets; f++) {
     var fy = gridY + f * rowH;
     ctx.drawLine(x, fy, x + dw, fy);
@@ -96,7 +97,7 @@ function drawChordCell(ctx, name, x, y) {
 
   var keys = KEYS[name] || '';
   if (keys) {
-    var maxW = dw + CELL_GAP - 2;
+    var maxW = dw;
     var kt = truncateText(ctx, keys, maxW);
     var kw = ctx.measureText(kt).width;
     ctx.fillText(kt, x + (dw - kw) / 2, ny + cellNameH());
@@ -162,31 +163,57 @@ function measureFont(ctx, size, sample) {
   return Math.max(size, m.height || 0);
 }
 
-function layoutRows(ctx, env) {
+// Draw one full progression page into the box at (x, y, w) with availH height.
+function drawProgPage(ctx, env, p, x, y, w, availH) {
   var bodyH = measureFont(ctx, FONT.body, 'Easy Starter');
   var smallH = measureFont(ctx, FONT.small, 'G - D - Em - C');
   var titleH = measureFont(ctx, FONT.title, 'Am');
-  var insetY = Math.max(12, Math.round(GAP * 2));
   var lineGap = Math.max(8, Math.round(GAP * 1.25));
-  var expandedGap = Math.max(12, Math.round(GAP * 1.5));
-  var badgeH = Math.max(uiTouchSize(env, 48, { min: 48, max: 72 }), titleH + 16);
-  var badgeW = Math.max(uiTouchSize(env, 60, { min: 60, max: 88 }), ctx.measureText('Am').width + 24);
-  var collapsedH = Math.max(badgeH + insetY * 2, bodyH + smallH + lineGap + insetY * 2);
-  // expanded: notes line + a row of chord diagrams
-  var expandedExtra = expandedGap + smallH + lineGap + cellH() + insetY;
+  var bottom = y + availH;
 
-  return {
-    bodyH: bodyH,
-    smallH: smallH,
-    titleH: titleH,
-    insetY: insetY,
-    lineGap: lineGap,
-    expandedGap: expandedGap,
-    badgeW: badgeW,
-    badgeH: badgeH,
-    collapsedH: collapsedH,
-    expandedExtra: expandedExtra
-  };
+  ctx.setColor('#000000');
+
+  // Key badge box on left
+  var badgeH = Math.max(uiTouchSize(env, 56, { min: 56, max: 80 }), titleH + 18);
+  var badgeW = Math.max(uiTouchSize(env, 68, { min: 68, max: 96 }),
+                        (ctx.setFont(FONT.title), ctx.measureText('Am').width + 28));
+  var bx = x, by = y;
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(bx, by, badgeW, badgeH);
+  ctx.setFont(FONT.title);
+  var km = ctx.measureText(p.key);
+  ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - titleH) / 2);
+
+  // Name + chord sequence to the right of the badge
+  var tx = bx + badgeW + GAP + 4;
+  ctx.setFont(FONT.body);
+  ctx.fillText(p.name, tx, by);
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, p.chords.join('  -  '), x + w - tx),
+               tx, by + bodyH + lineGap);
+
+  // Notes line below the badge
+  var detailY = by + badgeH + Math.max(12, Math.round(GAP * 1.5));
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, p.notes, w), x, detailY);
+
+  // Row of guitar/keys fingerings, scaled to fill the remaining space.
+  var uniq = uniqueChords(p.chords);
+  var n = uniq.length;
+  var gap = Math.max(CELL_GAP, GAP);
+  // Width: fit n grids across, capped so a 2-chord vamp isn't grotesque.
+  var dw = Math.min(150, (w - (n - 1) * gap) / n);
+  // Height: fill from cellTop to the bottom, minus the text rows around the grid.
+  var cellTop = detailY + smallH + lineGap * 2;
+  var chrome = cellMarkH() + cellNameH() + cellKeysH();
+  var gridH = Math.max(80, (bottom - cellTop) - chrome);
+  gridH = Math.min(gridH, dw * 1.9);   // keep a sane fret aspect ratio
+  var cellW = dw + gap;
+  var totalW = n * dw + (n - 1) * gap;
+  var startX = x + Math.max(0, (w - totalW) / 2);
+  for (var c = 0; c < n; c++) {
+    drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop, dw, gridH);
+  }
 }
 
 module.exports = {
@@ -194,18 +221,12 @@ module.exports = {
   params: {},
 
   init: function(env) {
-    initState(env, { expanded: -1, scrollY: 0 });
+    initState(env, { page: 0 });
   },
 
   render: function(ctx, env) {
     if (handleBack(env)) return;
-    var w = env.w, h = env.h, s = env.state;
-
-    // Handle taps on rows
-    if (env.input.hit && env.input.hit.indexOf('row_') === 0) {
-      var idx = parseInt(env.input.hit.slice(4));
-      s.expanded = (s.expanded === idx) ? -1 : idx;
-    }
+    var w = env.w, h = env.h;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -214,83 +235,27 @@ module.exports = {
 
     // Subtitle
     ctx.setFont(FONT.small);
-    centerText(ctx, 'guitar + keys  -  tap to expand', y, w);
+    centerText(ctx, 'guitar + keys  -  swipe to browse', y, w);
     var subtitleM = ctx.measureText('guitar + keys');
     y += Math.max(FONT.small, subtitleM.height || 0) + GAP * 2;
 
-    // Scrollable list region
-    var listY = y;
-    var listH = h - listY - PAD;
-    var rows = layoutRows(ctx, env);
+    // One progression per page; page control handles navigation.
+    var pagerH = uiPagerHeight(env);
+    var areaY = y;
+    var areaH = h - areaY - pagerH - PAD;
 
-    ctx.clip(0, listY, w, listH);
-
-    // Compute layout with expanded rows taller
-    var cursorY = listY - (s.scrollY || 0);
-    for (var i = 0; i < PROGS.length; i++) {
-      var p = PROGS[i];
-      var expanded = (s.expanded === i);
-      var rowH = rows.collapsedH + (expanded ? rows.expandedExtra : 0);
-
-      // Row separator
-      ctx.setColor('#000000');
-      ctx.setLineWidth(RULE);
-      ctx.drawLine(PAD, cursorY + rowH - 1, w - PAD, cursorY + rowH - 1);
-
-      // Key badge box on left
-      var badgeW = rows.badgeW, badgeH = rows.badgeH;
-      var bx = PAD, by = cursorY + rows.insetY;
-      ctx.setLineWidth(RULE);
-      ctx.strokeRect(bx, by, badgeW, badgeH);
-      ctx.setFont(FONT.title);
-      var km = ctx.measureText(p.key);
-      ctx.fillText(p.key, bx + (badgeW - km.width) / 2,
-                   by + (badgeH - rows.titleH) / 2);
-
-      // Name + chords
-      var tx = bx + badgeW + GAP + 4;
-      var textY = cursorY + rows.insetY;
-      ctx.setFont(FONT.body);
-      ctx.fillText(p.name, tx, textY);
-
-      ctx.setFont(FONT.small);
-      var chordStr = p.chords.join('  -  ');
-      ctx.fillText(truncateText(ctx, chordStr, w - tx - PAD),
-                   tx, textY + rows.bodyH + rows.lineGap);
-
-      // Expanded: notes line + guitar/keys fingerings
-      if (expanded) {
-        var detailY = cursorY + rows.collapsedH + rows.expandedGap;
-        ctx.setFont(FONT.small);
-        ctx.setColor('#000000');
-        ctx.fillText(truncateText(ctx, p.notes, w - PAD * 2), PAD + 4, detailY);
-
-        var uniq = uniqueChords(p.chords);
-        var cellW = DIAG_W + CELL_GAP;
-        var totalW = uniq.length * DIAG_W + (uniq.length - 1) * CELL_GAP;
-        var startX = PAD + Math.max(0, (w - PAD * 2 - totalW) / 2);
-        var cellTop = detailY + rows.smallH + rows.lineGap;
-        for (var c = 0; c < uniq.length; c++) {
-          drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop);
-        }
+    pageList(ctx, env, {
+      items: PROGS.length,
+      y: areaY,
+      h: areaH,
+      rowH: areaH,           // one progression fills the page
+      cols: 1,
+      stateKey: 'page',
+      wrap: false,
+      renderItem: function(i, ix, iy, cw) {
+        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2);
       }
-
-      env.hitZone(0, cursorY, w, rowH, 'row_' + i);
-      cursorY += rowH;
-    }
-
-    ctx.unclip();
-
-    // Scroll via swipe / arrow keys
-    var totalH = cursorY - (listY - (s.scrollY || 0));
-    var maxScroll = Math.max(0, totalH - listH);
-    if ((s.scrollY || 0) > maxScroll) s.scrollY = maxScroll;
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'up')   s.scrollY = Math.min(maxScroll, (s.scrollY || 0) + 80);
-      if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, (s.scrollY || 0) - 80);
-    }
-    if (env.input.key === 'ArrowDown') s.scrollY = Math.min(maxScroll, (s.scrollY || 0) + 40);
-    if (env.input.key === 'ArrowUp')   s.scrollY = Math.max(0, (s.scrollY || 0) - 40);
+    });
   },
 
   destroy: function(env) {
