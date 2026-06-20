@@ -250,13 +250,15 @@ module.exports = {
     var subtitleM = ctx.measureText('guitar + keys');
     y += Math.max(FONT.small, subtitleM.height || 0) + GAP * 2;
 
-    // One progression per page; the page control is pinned in the footer so
-    // the whole body above it is free for big diagrams.
-    var pagerH = uiPagerHeight(env, { base: 84, min: 76, max: 100 });
+    // One progression per page; the page control is the same compact footer
+    // pager the home screen and terminal use, so the body above is free for
+    // big diagrams.
+    var pagerIndicatorH = uiCompactPagerHeight(env);
+    var pagerH = pagerIndicatorH + GAP;
     var areaY = y;
-    var areaH = h - areaY - GAP - pagerH;
+    var areaH = h - areaY - pagerH;
 
-    pageList(ctx, env, {
+    var res = pageList(ctx, env, {
       items: PROGS.length,
       y: areaY,
       h: areaH,
@@ -264,10 +266,14 @@ module.exports = {
       cols: 1,
       stateKey: 'page',
       wrap: false,
+      indicator: false,      // draw the matching compact pager ourselves
       renderItem: function(i, ix, iy, cw) {
         drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2);
       }
     });
+
+    drawPageIndicator(ctx, env, res.page, res.totalPages, PAD,
+                      h - GAP - pagerIndicatorH, w - PAD * 2, pagerIndicatorH);
   },
 
   destroy: function(env) {
