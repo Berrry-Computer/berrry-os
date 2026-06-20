@@ -7,7 +7,7 @@
 
 var PAR = { key: 'par', name: 'PARAGUAY', ab: 'PAR' };
 var TUR = { key: 'tur', name: 'TURKIYE', ab: 'TUR' };
-var FEED = 'https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/scoreboard?dates=20260619';
+var FEED = 'https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/summary?event=760443';
 var POLL_MS = 30000;
 
 module.exports = {
@@ -78,7 +78,15 @@ module.exports = {
     ctx.fillText(PAR.ab, PAD, y + 18);
     var trm = ctx.measureText(TUR.ab);
     ctx.fillText(TUR.ab, W - PAD - trm.width, y + 18);
-    y += 66;
+    y += 60;
+
+    // ── goal ticker (latest scoring play) ──
+    if (liveOk && ld.lastGoal && ld.lastGoal.name) {
+      var g = ld.lastGoal;
+      ctx.setFont(FONT.small);
+      centerW(ctx, 'GOAL  ' + g.clk + '  ' + g.name + (g.ab ? '  (' + g.ab + ')' : ''), y + 10, W);
+    }
+    y += 24;
 
     // ── control row: clock readout | LIVE toggle ──
     var rowW = W - PAD * 2, half = Math.floor((rowW - GAP) / 2);
@@ -155,24 +163,34 @@ function fetchLive(env) {
   env.http(FEED, function (r) {
     var t = env.system.time;
     if (!r || r.error || !r.json) { env.cache('live', { ok: false, err: 'net', ts: t }); return; }
-    var evs = r.json.events || [], found = null;
-    for (var i = 0; i < evs.length; i++) {
-      var comps = ((evs[i].competitions || [])[0] || {}).competitors || [], by = {};
-      for (var j = 0; j < comps.length; j++) {
-        var ab = comps[j].team && comps[j].team.abbreviation;
-        if (ab) by[ab] = comps[j];
-      }
-      if (by.PAR && by.TUR) { found = { ev: evs[i], par: by.PAR, tur: by.TUR }; break; }
+    var comp = (((r.json.header || {}).competitions) || [])[0];
+    if (!comp) { env.cache('live', { ok: false, err: 'nohdr', ts: t }); return; }
+    var by = {}, comps = comp.competitors || [];
+    for (var j = 0; j < comps.length; j++) {
+      var ab = comps[j].team && comps[j].team.abbreviation;
+      if (ab) by[ab] = comps[j];
     }
-    if (!found) { env.cache('live', { ok: false, err: 'nomatch', ts: t }); return; }
-    var st = found.ev.status || {}, ty = st.type || {}, state = ty.state || 'pre';
+    if (!by.PAR || !by.TUR) { env.cache('live', { ok: false, err: 'nomatch', ts: t }); return; }
+    var st = comp.status || {}, ty = st.type || {}, state = ty.state || 'pre';
     var label = state === 'in' ? (st.displayClock || ty.detail || 'LIVE')
               : state === 'post' ? 'FT' : 'pre-match';
+    // latest goal for the ticker
+    var lastGoal = null, ke = r.json.keyEvents || [];
+    for (var k = 0; k < ke.length; k++) {
+      var e = ke[k];
+      if (!e.scoringPlay) continue;
+      var nm = (e.participants && e.participants[0] && e.participants[0].athlete
+                && (e.participants[0].athlete.shortName || e.participants[0].athlete.displayName)) || '';
+      var m = /\(([^)]+)\)/.exec(e.text || '');
+      var who = m ? m[1] : '';
+      var gab = /para/i.test(who) ? 'PAR' : /t.?rk|turk/i.test(who) ? 'TUR' : '';
+      lastGoal = { clk: (e.clock && e.clock.displayValue) || '', name: nm, ab: gab };
+    }
     env.cache('live', {
       ok: true,
-      par: parseInt(found.par.score || '0', 10),
-      tur: parseInt(found.tur.score || '0', 10),
-      state: state, label: label, ts: t,
+      par: parseInt(by.PAR.score || '0', 10),
+      tur: parseInt(by.TUR.score || '0', 10),
+      state: state, label: label, lastGoal: lastGoal, ts: t,
     });
   });
 }
