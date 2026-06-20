@@ -69,24 +69,28 @@ module.exports = {
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Match Vibe');
 
-    // ── scoreboard ──
+    // ── scoreboard (team labels vertically centered against the big score) ──
+    var scoreTop = y + 6;
     ctx.setFont(48);
     var score = parScore + ' - ' + turScore;
     var scm = ctx.measureText(score);
-    ctx.fillText(score, Math.floor((W - scm.width) / 2), y + 6);
+    ctx.fillText(score, Math.floor((W - scm.width) / 2), scoreTop);
     ctx.setFont(FONT.body);
-    ctx.fillText(PAR.ab, PAD, y + 18);
+    var labelY = scoreTop + Math.floor((scm.height - FONT.body) / 2);
+    ctx.fillText(PAR.ab, PAD, labelY);
     var trm = ctx.measureText(TUR.ab);
-    ctx.fillText(TUR.ab, W - PAD - trm.width, y + 18);
-    y += 60;
+    ctx.fillText(TUR.ab, W - PAD - trm.width, labelY);
+    y = scoreTop + scm.height + 6;
 
-    // ── goal ticker (latest scoring play) ──
+    // ── goal ticker (latest scoring play) — only reserves space when present ──
     if (liveOk && ld.lastGoal && ld.lastGoal.name) {
       var g = ld.lastGoal;
       ctx.setFont(FONT.small);
-      centerW(ctx, 'GOAL  ' + g.clk + '  ' + g.name + (g.ab ? '  (' + g.ab + ')' : ''), y + 10, W);
+      centerW(ctx, 'GOAL  ' + g.clk + '  ' + g.name + (g.ab ? '  (' + g.ab + ')' : ''), y + 4, W);
+      y += FONT.small + 12;
+    } else {
+      y += 6;
     }
-    y += 24;
 
     // ── control row: clock readout | LIVE toggle ──
     var rowW = W - PAD * 2, half = Math.floor((rowW - GAP) / 2);
@@ -113,10 +117,13 @@ module.exports = {
     // ── tug-of-war bar ──
     var barX = PAD, barW = rowW, barH = 48;
     ctx.setLineWidth(RULE); ctx.strokeRect(barX, y, barW, barH);
-    var cx = barX + barW / 2, knotX = barX + barW * (s.rope / 100);
+    var cx = barX + barW / 2, knotX = barX + barW * (s.rope / 100), midY = y + barH / 2;
     ctx.fillRect(Math.floor(Math.min(cx, knotX)), y, Math.floor(Math.abs(knotX - cx)), barH);
     ctx.setLineWidth(RULE); ctx.drawLine(Math.floor(cx), y - 6, Math.floor(cx), y + barH + 6);
-    ctx.fillCircle(Math.floor(knotX), y + barH / 2, 10); ctx.setLineWidth(1);
+    // hollow knot: white disc + black ring, reads on top of the fill blob
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(Math.floor(knotX), Math.floor(midY), 11);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(Math.floor(knotX), Math.floor(midY), 11);
+    ctx.setLineWidth(1);
     y += barH + 8;
     ctx.setFont(FONT.small);
     centerW(ctx, s.rope < 45 ? PAR.name + ' pulling!' : s.rope > 55 ? TUR.name + ' pulling!' : 'dead even — PULL!', y, W);
