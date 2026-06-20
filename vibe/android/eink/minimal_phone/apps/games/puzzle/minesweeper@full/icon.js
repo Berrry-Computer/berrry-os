@@ -15,7 +15,7 @@ module.exports = function(ctx, env) {
     var mcx = gx + 1.5 * cw, mcy = gy + 1.5 * ch;
     ctx.fillCircle(mcx, mcy, Math.min(cw, ch) * 0.25);
     // Number "1" in top-left cell
-    ctx.setFont(FONT.small);
+    ctx.setFont(Math.floor(Math.min(cw, ch) * 0.62));
     var tm = ctx.measureText('1');
     ctx.fillText('1', gx + (cw - tm.width) / 2, gy + (ch - tm.height) / 2);
     // Flag in top-right cell

@@ -15,7 +15,8 @@ module.exports = function(ctx, env) {
     ctx.setColor('#000000');
     ctx.strokeRect(W*0.35, H*0.2, W*0.5, H*0.7);
     // Spade symbol on front card
-    ctx.setFont(FONT.body);
+    var sf = Math.floor(s * 0.28);
+    ctx.setFont(sf);
     var tm = ctx.measureText('\u2660');
-    ctx.fillText('\u2660', W*0.35 + (W*0.5 - tm.width)/2, H*0.2 + (H*0.7 - FONT.body)/2);
+    ctx.fillText('\u2660', W*0.35 + (W*0.5 - tm.width)/2, H*0.2 + (H*0.7 - tm.height)/2);
 }
