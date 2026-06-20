@@ -326,17 +326,35 @@ module.exports = {
     ctx.unclip();
 
     // Control cluster (always shown, embedded or not): [-] [+] [Fit].
-    var bh2 = 40, zw = 44, fw = 60, gap = 8;
+    // Big touch targets on an OPAQUE panel — drawButton only strokes an outline,
+    // so without a solid backing the graph lines bleed through and the glyphs
+    // vanish on e-ink.
+    var bh2 = 64, zw = 72, fw = 104, gap = 12, ipad = 14;
+    var clusterW = zw + gap + zw + gap + fw;
+    var ox = w - PAD - clusterW;
+    var ix = ox + zw + gap;
+    var fx = ix + zw + gap;
     var cy0 = h - PAD - bh2;
-    var fx = w - PAD - fw;
-    var ix = fx - gap - zw;
-    var ox = ix - gap - zw;
+
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(2);
+    ctx.strokeRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
+
+    ctx.setFont(FONT.title, '');
     drawButton(ctx, env, '-', ox, cy0, zw, bh2, 'zoom_out', {});
     drawButton(ctx, env, '+', ix, cy0, zw, bh2, 'zoom_in', {});
+    ctx.setFont(FONT.body, '');
     drawButton(ctx, env, 'Fit', fx, cy0, fw, bh2, 'fit_btn', {});
-    // zoom % readout
-    ctx.setColor('#000000'); ctx.setFont(FONT.small, '');
-    ctx.fillText(Math.round(s.zoom * 100) + '%', PAD, h - PAD - bh2 + (bh2 - FONT.small) / 2);
+
+    // zoom % readout on its own opaque chip
+    ctx.setFont(FONT.small, '');
+    var zt = Math.round(s.zoom * 100) + '%';
+    var zm = ctx.measureText(zt);
+    var zry = cy0 + (bh2 - FONT.small) / 2;
+    ctx.setColor('#FFFFFF'); ctx.fillRect(PAD - 4, zry - 4, zm.width + 8, FONT.small + 8);
+    ctx.setColor('#000000'); ctx.fillText(zt, PAD, zry);
   },
 
   destroy: function () {}
