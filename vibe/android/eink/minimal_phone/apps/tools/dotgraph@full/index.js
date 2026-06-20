@@ -196,7 +196,7 @@ function drawArrow(ctx, x1, y1, x2, y2) {
 
 module.exports = {
   init: function (env) {
-    initState(env, { panX: null, panY: null, basePanX: 0, basePanY: 0, _dot: null });
+    initState(env, { panX: null, panY: null, zoom: null, _dot: null });
   },
 
   render: function (ctx, env) {
@@ -211,29 +211,51 @@ module.exports = {
     }
 
     var g = parseDot(s._dot);
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'DOT Graph', action: 'Fit' });
+    if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'DOT Graph' });
 
     var fontSize = 14;
     var lay = layout(g, ctx, fontSize);
 
     var avail = w - 2 * PAD, availH = h - top - 2 * PAD;
-    var scale = Math.min(1, avail / Math.max(1, lay.w));
-    scale = Math.max(scale, 0.4);
+    // "Fit" = whole graph visible (width AND height), never upscaled past 1:1.
+    var fitScale = Math.min(avail / Math.max(1, lay.w), availH / Math.max(1, lay.h));
+    if (!isFinite(fitScale) || fitScale <= 0) fitScale = 1;
+    fitScale = Math.min(fitScale, 1);
+    if (s.zoom == null) s.zoom = 1;
+    var scale = fitScale * s.zoom;
 
-    // Fit action (modal header) or local reset
+    // --- Controls: zoom +/-, Fit ---
+    var vcx = w / 2, vcy = top + (h - top) / 2;
+    function worldAt(sx, sy) { return { x: (sx - s.panX) / scale, y: (sy - s.panY) / scale }; }
+    var zin = env.input.hit === 'zoom_in', zout = env.input.hit === 'zoom_out';
+    if ((zin || zout) && s.panX != null) {
+      var wpt = worldAt(vcx, vcy);                 // keep viewport center fixed
+      s.zoom *= zin ? 1.3 : (1 / 1.3);
+      s.zoom = Math.max(0.3, Math.min(5, s.zoom));
+      scale = fitScale * s.zoom;
+      s.panX = vcx - wpt.x * scale; s.panY = vcy - wpt.y * scale;
+    }
     var fit = (env.cacheShared && env.cacheShared('_modalActionFired')) || env.input.hit === 'fit_btn';
-    if (fit) { s.panX = null; s.panY = null; s.basePanX = 0; s.basePanY = 0; if (env.cacheShared) env.cacheShared('_modalActionFired', null); }
-
-    // initial centering
-    if (s.panX == null) {
-      s.panX = PAD + Math.max(0, (avail - lay.w * scale) / 2);
-      s.panY = top + PAD;
-      s.basePanX = s.panX; s.basePanY = s.panY;
+    if (fit) {
+      s.zoom = 1; scale = fitScale; s.panX = null; s.panY = null;
+      if (env.cacheShared) env.cacheShared('_modalActionFired', null);
     }
 
-    var d = env.input.drag;
-    if (d && d.active) { s.panX = s.basePanX + (d.x - d.startX); s.panY = s.basePanY + (d.y - d.startY); }
-    if (d && d.ended) { s.basePanX = s.panX; s.basePanY = s.panY; }
+    // initial centering (also after Fit)
+    if (s.panX == null) {
+      s.panX = (w - lay.w * scale) / 2;
+      s.panY = top + Math.max(PAD, (availH - lay.h * scale) / 2);
+    }
+
+    // --- Swipe to pan by ~1/3 viewport (e-ink: discrete beats continuous) ---
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      var stepV = (h - top) * 0.34, stepH = w * 0.34;
+      if (sw.dir === 'up') s.panY -= stepV;
+      else if (sw.dir === 'down') s.panY += stepV;
+      else if (sw.dir === 'left') s.panX -= stepH;
+      else if (sw.dir === 'right') s.panX += stepH;
+    }
 
     function TX(x) { return x * scale + s.panX; }
     function TY(y) { return y * scale + s.panY; }
@@ -303,11 +325,18 @@ module.exports = {
 
     ctx.unclip();
 
-    // local Fit button (non-modal use)
-    if (!env.embedded) {
-      var bw2 = 70, bh2 = 36, bx = w - PAD - bw2, by = h - PAD - bh2;
-      drawButton(ctx, env, 'Fit', bx, by, bw2, bh2, 'fit_btn', {});
-    }
+    // Control cluster (always shown, embedded or not): [-] [+] [Fit].
+    var bh2 = 40, zw = 44, fw = 60, gap = 8;
+    var cy0 = h - PAD - bh2;
+    var fx = w - PAD - fw;
+    var ix = fx - gap - zw;
+    var ox = ix - gap - zw;
+    drawButton(ctx, env, '-', ox, cy0, zw, bh2, 'zoom_out', {});
+    drawButton(ctx, env, '+', ix, cy0, zw, bh2, 'zoom_in', {});
+    drawButton(ctx, env, 'Fit', fx, cy0, fw, bh2, 'fit_btn', {});
+    // zoom % readout
+    ctx.setColor('#000000'); ctx.setFont(FONT.small, '');
+    ctx.fillText(Math.round(s.zoom * 100) + '%', PAD, h - PAD - bh2 + (bh2 - FONT.small) / 2);
   },
 
   destroy: function () {}
