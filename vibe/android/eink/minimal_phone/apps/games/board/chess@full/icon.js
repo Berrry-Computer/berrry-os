@@ -1,23 +1,40 @@
+// Chess — king piece silhouette (solid), reads clearly vs a checkerboard.
 module.exports = function(ctx, env) {
-    var w = env.w, h = env.h;
-    var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 25));
-    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    // 2x2 board outline
-    var bs = Math.floor(s * 0.6);
-    var bx = cx - Math.floor(bs / 2), by = cy - Math.floor(bs / 2);
-    ctx.setLineWidth(t);
-    ctx.strokeRect(bx, by, bs, bs);
-    // Cross divider
-    ctx.fillRect(bx, cy - Math.floor(t / 2), bs, t);
-    ctx.fillRect(cx - Math.floor(t / 2), by, t, bs);
-    // Fill two diagonal cells
-    var half = Math.floor(bs / 2);
-    ctx.fillRect(bx + t, by + t, half - t, half - t);
-    ctx.fillRect(cx + Math.floor(t / 2), cy + Math.floor(t / 2), half - t, half - t);
-    // King symbol on white cell
-    ctx.setColor('#FFFFFF');
-    ctx.setFont(Math.floor(s * 0.22));
-    var m = ctx.measureText('K');
-    ctx.fillText('K', cx + Math.floor((half - m.width) / 2), by + Math.floor((half - s * 0.22) / 2) + t);
-}
+  var w = env.w, h = env.h;
+  var s = Math.min(w, h);
+  var cx = Math.floor(w / 2);
+  var t = Math.max(2, Math.floor(s / 16));
+
+  ctx.setColor('#000000');
+
+  var topY = Math.floor((h - s) / 2) + Math.floor(s * 0.06);
+  var botY = Math.floor((h + s) / 2) - Math.floor(s * 0.08);
+
+  // Cross at the crown.
+  var crossH = Math.floor(s * 0.16);
+  var crossW = Math.floor(s * 0.20);
+  ctx.fillRect(cx - Math.floor(t / 2), topY, t, crossH);                 // vertical
+  ctx.fillRect(cx - Math.floor(crossW / 2), topY + Math.floor(crossH * 0.32), crossW, t); // horizontal
+
+  // Head / orb below the cross.
+  var headR = Math.floor(s * 0.11);
+  var headY = topY + crossH + headR - Math.floor(t * 0.3);
+  ctx.fillCircle(cx, headY, headR);
+
+  // Body: trapezoid flaring from neck down to the collar.
+  var neckY = headY + headR - Math.floor(t * 0.2);
+  var collarY = botY - Math.floor(s * 0.16);
+  var neckHalf = Math.floor(s * 0.09);
+  var collarHalf = Math.floor(s * 0.21);
+  ctx.fillPolygon([
+    cx - neckHalf, neckY,
+    cx + neckHalf, neckY,
+    cx + collarHalf, collarY,
+    cx - collarHalf, collarY
+  ]);
+
+  // Collar + base.
+  var baseHalf = Math.floor(s * 0.26);
+  ctx.fillRect(cx - collarHalf, collarY, collarHalf * 2, Math.floor(t * 0.9));
+  ctx.fillRect(cx - baseHalf, botY - Math.floor(s * 0.07), baseHalf * 2, Math.floor(s * 0.07));
+};
