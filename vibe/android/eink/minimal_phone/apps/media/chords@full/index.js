@@ -181,9 +181,6 @@ function measureFont(ctx, size, sample) {
 
 // Draw one full progression page into the box at (x, y, w) with availH height.
 function drawProgPage(ctx, env, p, x, y, w, availH) {
-  var bodyH = measureFont(ctx, FONT.body, 'Easy Starter');
-  var smallH = measureFont(ctx, FONT.small, 'G - D - Em - C');
-  var lineGap = Math.max(8, Math.round(GAP * 1.25));
   var bottom = y + availH;
 
   ctx.setColor('#000000');
@@ -201,28 +198,38 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var km = ctx.measureText(p.key);
   ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
 
-  // Name + chord sequence to the right of the badge
-  var tx = bx + badgeW + GAP + 4;
-  ctx.setFont(FONT.body);
-  ctx.fillText(p.name, tx, by);
-  ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, p.chords.join('  -  '), x + w - tx),
-               tx, by + bodyH + lineGap);
+  // Right of the badge: name / chord sequence / notes as one block,
+  // vertically centered against the badge so the tall key letter is balanced.
+  var tx = bx + badgeW + PAD;
+  var tw = x + w - tx;
+  var nameFS = FONT.heading;            // 28 — bigger title
+  var nH = measureFont(ctx, nameFS, p.name);
+  var cH = measureFont(ctx, FONT.body, 'X');
+  var noH = measureFont(ctx, FONT.small, 'X');
+  var g = Math.max(6, Math.round(GAP * 0.9));
+  var blockH = nH + g + cH + g + noH;
+  var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
-  // Notes line below the badge
-  var detailY = by + badgeH + Math.max(12, Math.round(GAP * 1.5));
+  ctx.setFont(nameFS);
+  ctx.fillText(truncateText(ctx, p.name, tw), tx, ty);
+  ty += nH + g;
+  ctx.setFont(FONT.body);
+  ctx.fillText(truncateText(ctx, p.chords.join('  -  '), tw), tx, ty);
+  ty += cH + g;
   ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, p.notes, w), x, detailY);
+  ctx.fillText(truncateText(ctx, p.notes, tw), tx, ty);
+
+  // Everything below the badge is the fingerings area.
+  var detailY = by + badgeH + Math.max(12, Math.round(GAP * 1.5));
 
   // Row of guitar/keys fingerings, scaled to fill the remaining space.
-  // The pager lives in the footer, so everything below the notes is ours.
   var uniq = uniqueChords(p.chords);
   var n = uniq.length;
   var gap = Math.max(CELL_GAP, GAP);
   // Width: fit n grids across, capped so a 2-chord vamp isn't grotesque.
   var dw = Math.min(170, (w - (n - 1) * gap) / n);
   // Height: fill from cellTop to the bottom, minus the text rows around the grid.
-  var cellTop = detailY + smallH + lineGap * 2;
+  var cellTop = detailY;
   var chrome = cellMarkH() + cellNameH() + cellKeysH();
   var gridH = Math.max(80, (bottom - cellTop) - chrome);
   var maxGridH = dw * 2.6;             // keep a sane fret aspect ratio
