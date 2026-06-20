@@ -8,6 +8,7 @@ var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
     L: 40, N: 42, O: 43, P: 44, R: 46, T: 48,
     U: 49, V: 50, W: 51, Z: 54,
+    PERIOD: 56,
     SPACE: 62, ENTER: 66, BACKSPACE: 67,
     DIGIT_1: 8, DIGIT_2: 9, DIGIT_3: 10, DIGIT_4: 11
 };
@@ -19,6 +20,7 @@ var CTRL_MAP = {
     c: 'c', d: 'd', z: 'z', l: 'l',
     a: 'a', e: 'e', r: 'r', u: 'u',
     w: 'w', k: 'k', p: 'p', n: 'n',
+    t: 't', o: 'o', g: 'g',
 };
 
 // Arrows for letters with no Ctrl shortcut. l/u are intentionally absent —
@@ -50,6 +52,20 @@ function normalizeClipboardPaste(text) {
         .replace(/\u2028|\u2029/g, '\n');
 }
 
+function pasteClipboard(env, tab, detail) {
+    pasteSeq++;
+    env.log('paste trigger #' + pasteSeq + ' ' + detail);
+    var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+    if (clip) {
+        env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+        clip = normalizeClipboardPaste(clip);
+        if (env.termPaste) env.termPaste(clip, tab);
+        else env.termWrite(clip, tab);
+    } else {
+        env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
+    }
+}
+
 function resolveShortcutKey(key) {
     if (!key) return '';
     return key.toLowerCase();
@@ -73,6 +89,56 @@ function ctrlCharForKeyCode(keyCode) {
         case KEYCODE.Z: return 'z';
         default: return '';
     }
+}
+
+function switchToShortcutTab(env, s, idx) {
+    if (idx < s.tabCount) {
+        setActiveTab(s, idx);
+        return true;
+    }
+    if (idx === s.tabCount && s.tabCount < MAX_TABS) {
+        env.termStart(getShell(s, env), idx);
+        setActiveTab(s, idx);
+        s.tabCount = idx + 1;
+        return true;
+    }
+    return false;
+}
+
+function handleRsLetterShortcut(env, tab, lower) {
+    if (!lower) return false;
+    if (lower === 'v') {
+        pasteClipboard(env, tab, 'shift-fallback lower=' + lower);
+        return true;
+    }
+    if (CHAR_MAP[lower]) {
+        env.termWrite(CHAR_MAP[lower], tab);
+        return true;
+    }
+    if (NAV_MAP[lower]) {
+        env.termKey(NAV_MAP[lower], tab);
+        return true;
+    }
+    if (CTRL_MAP[lower]) {
+        env.termCtrl(CTRL_MAP[lower], tab);
+        return true;
+    }
+    return false;
+}
+
+function handleRsShiftFallback(env, s, tab, keyCode, text) {
+    if (text && text.length === 1 && text >= 'A' && text <= 'Z') {
+        return handleRsLetterShortcut(env, tab, text.toLowerCase());
+    }
+    if (keyCode === KEYCODE.PERIOD && text === '>') {
+        env.termWrite('/', tab);
+        return true;
+    }
+    if (text === '!') return switchToShortcutTab(env, s, 0);
+    if (text === '@') return switchToShortcutTab(env, s, 1);
+    if (text === '#') return switchToShortcutTab(env, s, 2);
+    if (text === '$') return switchToShortcutTab(env, s, 3);
+    return false;
 }
 
 function findUrls(screen) {
@@ -956,28 +1022,10 @@ module.exports = {
         } else if (mod && keyCode) {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
                 var newTab = keyCode - KEYCODE.DIGIT_1;
-                if (newTab < s.tabCount) {
-                    setActiveTab(s, newTab);
-                    tab = s.activeTab;
-                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    env.termStart(getShell(s, env), newTab);
-                    setActiveTab(s, newTab);
-                    tab = s.activeTab;
-                    s.tabCount = newTab + 1;
-                }
+                if (switchToShortcutTab(env, s, newTab)) tab = s.activeTab;
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
-                pasteSeq++;
-                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command);
-                var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
-                if (clip) {
-                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
-                    clip = normalizeClipboardPaste(clip);
-                    if (env.termPaste) env.termPaste(clip, tab);
-                    else env.termWrite(clip, tab);
-                } else {
-                    env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
-                }
+                pasteClipboard(env, tab, 'key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command);
             } else if (keyCode === KEYCODE.SPACE) {
                 env.termKey('tab', tab);
             } else {
@@ -998,8 +1046,8 @@ module.exports = {
             env.termWrite('\r', tab);
         } else if (key === 'Backspace') {
             env.termWrite('\x7f', tab);
-        } else if (keyCode === KEYCODE.N && text === 'N') {
-            env.termWrite('/', tab);
+        } else if (handleRsShiftFallback(env, s, tab, keyCode, text)) {
+            // Right-shift sometimes reaches JS as shifted text instead of ctrl=true.
         } else if (text && !mod) {
             env.termWrite(text, tab);
         }
