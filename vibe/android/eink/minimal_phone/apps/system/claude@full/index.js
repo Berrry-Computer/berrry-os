@@ -294,7 +294,7 @@ module.exports = {
     // auto-expands as a long prompt wraps; the button stays anchored top-right.
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
-    // Field flexes; new sessions currently default to Codex.
+    // Field flexes; new sessions currently default to Claude.
     var newLabel = 'New';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     var fieldX = row[0].x, fieldW = row[0].w;
@@ -319,14 +319,14 @@ module.exports = {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt, 'codex');
+      this._launchSession(env, '', prompt, 'claude');
       return;
     }
     if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt, 'codex');
+      this._launchSession(env, '', prompt, 'claude');
       return;
     }
     ly.gap(GAP * 2);
