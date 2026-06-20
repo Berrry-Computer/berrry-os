@@ -38,8 +38,9 @@ var CELL_GAP = 10;
 
 // Glanceable-from-a-distance text sizes for the diagrams.
 var MARK_FS = FONT.body;    // x / o markers above the nut
-var NAME_FS = FONT.title;   // chord name under the grid
+var NAME_FS = 30;           // chord name under the grid (bigger than title)
 var KEYS_FS = FONT.body;    // keys notes line
+var KEY_FS  = 38;           // key badge letter
 
 function cellMarkH() { return MARK_FS + 4; }
 function cellNameH() { return NAME_FS + 6; }
@@ -173,22 +174,22 @@ function measureFont(ctx, size, sample) {
 function drawProgPage(ctx, env, p, x, y, w, availH) {
   var bodyH = measureFont(ctx, FONT.body, 'Easy Starter');
   var smallH = measureFont(ctx, FONT.small, 'G - D - Em - C');
-  var titleH = measureFont(ctx, FONT.title, 'Am');
+  var keyH = measureFont(ctx, KEY_FS, 'Am');
   var lineGap = Math.max(8, Math.round(GAP * 1.25));
   var bottom = y + availH;
 
   ctx.setColor('#000000');
 
   // Key badge box on left
-  var badgeH = Math.max(uiTouchSize(env, 56, { min: 56, max: 80 }), titleH + 18);
-  var badgeW = Math.max(uiTouchSize(env, 68, { min: 68, max: 96 }),
-                        (ctx.setFont(FONT.title), ctx.measureText('Am').width + 28));
+  var badgeH = Math.max(uiTouchSize(env, 72, { min: 72, max: 96 }), keyH + 20);
+  var badgeW = Math.max(uiTouchSize(env, 84, { min: 84, max: 112 }),
+                        (ctx.setFont(KEY_FS), ctx.measureText('Am').width + 30));
   var bx = x, by = y;
   ctx.setLineWidth(RULE);
   ctx.strokeRect(bx, by, badgeW, badgeH);
-  ctx.setFont(FONT.title);
+  ctx.setFont(KEY_FS);
   var km = ctx.measureText(p.key);
-  ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - titleH) / 2);
+  ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
 
   // Name + chord sequence to the right of the badge
   var tx = bx + badgeW + GAP + 4;
