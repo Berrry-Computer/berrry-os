@@ -1,37 +1,44 @@
-// Tuner — tuning fork over a small needle gauge.
+// Tuner — needle gauge / VU meter dial (the classic guitar-tuner display):
+// a half-circle dial with tick marks and a needle pointing up to "in tune".
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
-  var t = Math.max(2, Math.floor(s / 20));
+  var t = Math.max(2, Math.floor(s / 25));
   var cx = Math.floor(w / 2);
+
   ctx.setColor('#000000');
 
-  // Fork: two long tines, a narrow gap, a yoke and a short stem.
-  var tineLen = Math.floor(s * 0.46);
-  var tineGap = Math.floor(s * 0.16);
-  var tineTop = Math.floor((h - s) / 2) + Math.floor(s * 0.06);
-  var yokeY = tineTop + tineLen;
-  var stemLen = Math.floor(s * 0.16);
+  var R = s * 0.40;
+  var oy = h / 2 + s * 0.24;            // needle pivot, low-center
+  var a0 = 35, a1 = 145;                // arc span (degrees, CCW from +x)
+  var rad = Math.PI / 180;
+  function px(a, r) { return cx + r * Math.cos(a * rad); }
+  function py(a, r) { return oy - r * Math.sin(a * rad); }
 
-  ctx.fillRect(cx - tineGap - t, tineTop, t, tineLen);          // left tine
-  ctx.fillRect(cx + tineGap, tineTop, t, tineLen);             // right tine
-  ctx.fillRect(cx - tineGap - t, yokeY - t, tineGap * 2 + t * 2, t); // yoke
-  ctx.fillRect(cx - Math.floor(t / 2), yokeY, t, stemLen);     // stem
-
-  // Needle gauge below: a flat dial with a tick row and a leaning needle.
-  var gy = yokeY + stemLen + Math.floor(s * 0.04);
-  var gw = Math.floor(s * 0.60);
-  var gx = cx - Math.floor(gw / 2);
-  ctx.setLineWidth(Math.max(2, Math.floor(t * 0.7)));
-  ctx.drawLine(gx, gy, gx + gw, gy);                            // baseline
-  // ticks
-  ctx.setLineWidth(Math.max(1, Math.floor(t * 0.5)));
-  for (var i = 0; i <= 4; i++) {
-    var tx = Math.round(gx + (gw * i) / 4);
-    var tl = (i === 2) ? Math.floor(s * 0.07) : Math.floor(s * 0.04);
-    ctx.drawLine(tx, gy, tx, gy - tl);
+  // Dial arc.
+  ctx.setLineWidth(t);
+  var N = 28, prevX = px(a0, R), prevY = py(a0, R);
+  for (var i = 1; i <= N; i++) {
+    var a = a0 + (a1 - a0) * (i / N);
+    var nx = px(a, R), ny = py(a, R);
+    ctx.drawLine(prevX, prevY, nx, ny);
+    prevX = nx; prevY = ny;
   }
-  // needle leaning slightly off-center (sharp/flat hint)
-  ctx.setLineWidth(Math.max(2, Math.floor(t * 0.8)));
-  ctx.drawLine(cx, gy, cx + Math.floor(s * 0.10), gy - Math.floor(s * 0.14));
+
+  // Tick marks; the center one (in-tune) is longer.
+  var ticks = [45, 70, 90, 110, 135];
+  for (var k = 0; k < ticks.length; k++) {
+    var ta = ticks[k];
+    var center = (ta === 90);
+    var inner = R - (center ? s * 0.16 : s * 0.10);
+    ctx.setLineWidth(center ? t : Math.max(1, Math.floor(t * 0.7)));
+    ctx.drawLine(px(ta, inner), py(ta, inner), px(ta, R), py(ta, R));
+  }
+
+  // Needle, tilted off-center so it reads as a live meter needle (not the
+  // center tick) + pivot hub.
+  var na = 78;
+  ctx.setLineWidth(t);
+  ctx.drawLine(cx, oy, px(na, R - s * 0.06), py(na, R - s * 0.06));
+  ctx.fillCircle(cx, Math.round(oy), Math.max(2, Math.floor(t * 1.4)));
 };

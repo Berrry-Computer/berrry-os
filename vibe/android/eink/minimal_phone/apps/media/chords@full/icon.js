@@ -2,7 +2,7 @@
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
-  var t = Math.max(2, Math.floor(s / 26));
+  var t = Math.max(2, Math.floor(s / 25));
 
   ctx.setColor('#000000');
 

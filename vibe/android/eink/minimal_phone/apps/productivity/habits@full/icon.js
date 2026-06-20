@@ -1,7 +1,7 @@
 module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
   var s = Math.min(W, H);
-  var t = Math.max(2, Math.floor(s / 28));
+  var t = Math.max(2, Math.floor(s / 25));
 
   // 4 cols × 3 rows — bigger cells than 5×3, so the filled/empty contrast
   // reads at icon size. Pattern shows a habit-tracker streak: most days

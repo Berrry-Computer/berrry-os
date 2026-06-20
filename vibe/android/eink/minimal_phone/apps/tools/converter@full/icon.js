@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
   var cx = W / 2, cy = H / 2;
   var s = Math.min(W, H);
-  var t = Math.max(2, Math.floor(s / 22));
+  var t = Math.max(2, Math.floor(s / 25));
   var halfW = s * 0.32;
   var gap = s * 0.10;
   var head = s * 0.10;

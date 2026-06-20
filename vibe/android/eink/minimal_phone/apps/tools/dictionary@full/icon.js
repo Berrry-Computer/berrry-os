@@ -1,46 +1,43 @@
-// Dictionary — open book (text lines on two fanned pages).
-// "Aa" was dropped to avoid colliding with the FontTest icon.
+// Dictionary — open book (two fanned pages). Light, clean strokes;
+// no "Aa" (that would collide with the FontTest icon).
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
-  var t = Math.max(2, Math.floor(s / 22));
+  var t = Math.max(2, Math.floor(s / 25));      // standard outline weight
+  var thin = Math.max(1, Math.floor(s / 55));   // light interior lines
   var cx = Math.floor(w / 2);
-  var pad = Math.floor(s * 0.12);
+  var pad = Math.floor(s * 0.13);
 
   ctx.setColor('#000000');
-  ctx.setLineWidth(t);
 
-  // Page geometry: spine in the middle, outer edges droop, giving the
-  // classic open-book fan. Inner (spine) y's peak high; outer y's sit lower.
-  var ox = pad;                       // outer x (left page)
-  var spineTop = pad + Math.floor(s * 0.04);
+  var spineTop = pad + Math.floor(s * 0.05);
   var spineBot = h - pad - Math.floor(s * 0.10);
-  var outTop = pad + Math.floor(s * 0.14);
+  var outTop = pad + Math.floor(s * 0.15);
   var outBot = h - pad;
+  var ox = pad;
 
-  // Left page outline
-  ctx.drawLine(ox, outTop, cx, spineTop);   // top edge
-  ctx.drawLine(ox, outBot, cx, spineBot);   // bottom edge
-  ctx.drawLine(ox, outTop, ox, outBot);     // outer edge
-  // Right page outline (mirror)
+  // Page outlines (one continuous path per page, standard weight).
+  ctx.setLineWidth(t);
+  // left page
+  ctx.drawLine(ox, outTop, ox, outBot);
+  ctx.drawLine(ox, outTop, cx, spineTop);
+  ctx.drawLine(ox, outBot, cx, spineBot);
+  // right page
+  ctx.drawLine(w - ox, outTop, w - ox, outBot);
   ctx.drawLine(w - ox, outTop, cx, spineTop);
   ctx.drawLine(w - ox, outBot, cx, spineBot);
-  ctx.drawLine(w - ox, outTop, w - ox, outBot);
-  // Spine
+  // spine
   ctx.drawLine(cx, spineTop, cx, spineBot);
 
-  // Text lines on each page (thin), following the page slope.
-  ctx.setLineWidth(Math.max(1, Math.floor(t * 0.45)));
-  var lines = 3;
-  for (var i = 1; i <= lines; i++) {
-    var f = i / (lines + 1);
-    // Left page: from near spine to near outer edge at vertical fraction f.
-    var lyIn = spineTop + (spineBot - spineTop) * f;
-    var lyOut = outTop + (outBot - outTop) * f;
-    var x0 = ox + Math.floor(s * 0.05);
-    var x1 = cx - Math.floor(s * 0.05);
-    ctx.drawLine(x0, lyOut + Math.floor(t * 0.6), x1, lyIn + Math.floor(t * 0.6));
-    // Right page (mirror)
-    ctx.drawLine(w - x0, lyOut + Math.floor(t * 0.6), w - x1, lyIn + Math.floor(t * 0.6));
+  // Two light text lines per page, following the page slope.
+  ctx.setLineWidth(thin);
+  for (var i = 1; i <= 2; i++) {
+    var f = i / 3;
+    var yIn = spineTop + (spineBot - spineTop) * f;
+    var yOut = outTop + (outBot - outTop) * f;
+    var x0 = ox + Math.floor(s * 0.06);
+    var x1 = cx - Math.floor(s * 0.06);
+    ctx.drawLine(x0, yOut, x1, yIn);
+    ctx.drawLine(w - x0, yOut, w - x1, yIn);
   }
 };
