@@ -1,0 +1,118 @@
+// app.matchgroup@full — live Group D table (Paraguay's group at WC 2026).
+// Pulls standings from ESPN's keyless summary feed for the PAR-TUR fixture.
+// Top 2 advance: a heavy rule splits the qualify zone from the rest.
+// E-ink: black/white only, fat rows.
+
+var FEED = 'https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/summary?event=760443';
+var POLL_MS = 60000;
+var AB = { 'United States': 'USA', 'Australia': 'AUS', 'Paraguay': 'PAR', 'Türkiye': 'TUR', 'Turkiye': 'TUR' };
+
+module.exports = {
+  init: function (env) { env.cache('groupDue', 0); },
+
+  render: function (ctx, env) {
+    var W = env.w, H = env.h, now = env.system.time;
+    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Group D');
+
+    // ── poll ──
+    var due = env.cache('groupDue') || 0;
+    if (now >= due) { env.cache('groupDue', now + POLL_MS); fetchGroup(env); }
+    env.timer(2000);
+    var gd = env.cache('group');
+    var rows = (gd && gd.ok) ? gd.rows : null;
+
+    // column right-edges (numeric cols), team flexes on the left
+    var rPad = W - PAD, colW = 44;
+    var cols = [
+      { k: 'pts', x: rPad,            h: 'Pts' },
+      { k: 'gd',  x: rPad - colW,     h: 'GD' },
+      { k: 'l',   x: rPad - colW * 2, h: 'L' },
+      { k: 'd',   x: rPad - colW * 3, h: 'D' },
+      { k: 'w',   x: rPad - colW * 4, h: 'W' },
+      { k: 'gp',  x: rPad - colW * 5, h: 'P' },
+    ];
+    var xRank = PAD, xTeam = PAD + 30;
+
+    // ── column header ──
+    ctx.setFont(FONT.small);
+    ctx.fillText('TEAM', xTeam, y + 2);
+    for (var c = 0; c < cols.length; c++) rightAt(ctx, cols[c].h, cols[c].x, y + 2);
+    y += FONT.small + 8;
+    ctx.setLineWidth(RULE); ctx.drawLine(PAD, y, W - PAD, y); ctx.setLineWidth(1);
+    y += 8;
+
+    if (!rows) {
+      ctx.setFont(FONT.body);
+      centerW(ctx, gd ? 'no data' : 'loading group…', y + 40, W);
+      if (handleBack(env)) return;
+      return;
+    }
+
+    // ── rows ──
+    var n = rows.length;
+    var rowH = Math.max(64, Math.floor((H - y - 56) / n));
+    for (var i = 0; i < n; i++) {
+      var r = rows[i], ry = y + i * rowH, mid = ry + rowH / 2;
+      // qualify-zone marker: solid left bar on the top 2
+      if (i < 2) ctx.fillRect(PAD - 4, ry + 6, 6, rowH - 12);
+      ctx.setFont(FONT.body);
+      textMid(ctx, String(i + 1), xRank, mid);
+      var nm = AB[r.name] ? (AB[r.name] + '  ' + r.name) : r.name;
+      textMid(ctx, truncateText(ctx, nm, cols[5].x - colW - xTeam), xTeam, mid);
+      for (var c2 = 0; c2 < cols.length; c2++) {
+        if (cols[c2].k === 'pts') ctx.setFont(FONT.body); else ctx.setFont(FONT.small);
+        rightMid(ctx, String(r[cols[c2].k]), cols[c2].x, mid);
+      }
+      // separator: heavy after row 2 (qualify line), thin elsewhere
+      if (i < n - 1) {
+        var ly = ry + rowH;
+        ctx.setLineWidth(i === 1 ? RULE + 1 : 1);
+        ctx.drawLine(PAD, ly, W - PAD, ly);
+        ctx.setLineWidth(1);
+      }
+    }
+
+    // ── legend ──
+    ctx.setFont(FONT.small);
+    var ly2 = y + n * rowH + 18;
+    ctx.fillRect(PAD, ly2 - 10, 14, 14);
+    ctx.fillText('Top 2 advance to Round of 32', PAD + 22, ly2 - 10);
+    if (gd.md) rightText(ctx, 'after MD' + gd.md, ly2 - 10, W - PAD * 2 + PAD);
+
+    if (handleBack(env)) return;
+  },
+
+  destroy: function (env) { env.cancelTimers(); },
+};
+
+function fetchGroup(env) {
+  env.http(FEED, function (resp) {
+    var t = env.system.time;
+    if (!resp || resp.error || !resp.json) { env.cache('group', { ok: false }); return; }
+    var grp = (((resp.json.standings || {}).groups) || [])[0];
+    var entries = grp && grp.standings && grp.standings.entries;
+    if (!entries || !entries.length) { env.cache('group', { ok: false }); return; }
+    function stat(e, name) {
+      for (var i = 0; i < e.stats.length; i++) if (e.stats[i].name === name) return e.stats[i].displayValue;
+      return '0';
+    }
+    var rows = entries.map(function (e) {
+      return {
+        name: e.team,
+        gp: stat(e, 'gamesPlayed'),
+        w: stat(e, 'wins'),
+        d: stat(e, 'ties'),
+        l: stat(e, 'losses'),
+        gd: stat(e, 'pointDifferential'),
+        pts: stat(e, 'points'),
+      };
+    });
+    env.cache('group', { ok: true, rows: rows, md: rows[0] ? rows[0].gp : '', ts: t });
+  });
+}
+
+function centerW(ctx, txt, y, w) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor((w - m.width) / 2), Math.floor(y)); }
+function rightAt(ctx, txt, xRight, y) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor(xRight - m.width), Math.floor(y)); }
+function textMid(ctx, txt, x, midY) { ctx.fillText(txt, x, Math.floor(midY - 9)); }
+function rightMid(ctx, txt, xRight, midY) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor(xRight - m.width), Math.floor(midY - 9)); }
