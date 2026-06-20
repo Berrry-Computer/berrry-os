@@ -90,6 +90,10 @@ struct JSCBridge {
 
     /* currently rendering widget index */
     int active_widget;
+    int call_depth;
+    int processing_pending_closes;
+    int pending_close[MAX_WIDGETS];
+    int destroying_slot[MAX_WIDGETS];
 
     /* navigation stack */
     struct {
@@ -331,12 +335,15 @@ static JSValueRef state_load(JSCBridge* bridge, const char* spec, const char* pa
 
 /* forward declarations */
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
+static void process_pending_closes(JSCBridge* bridge);
 
 /* ---- slot management ---- */
 
 static void destroy_widget_slot(JSCBridge* bridge, int idx) {
     WidgetData* wd = &bridge->widgets[idx];
     if (!wd->alive) return;
+    bridge->pending_close[idx] = 0;
+    bridge->destroying_slot[idx] = 1;
     if (wd->inited) call_widget_func(bridge, idx, "destroy");
     if (wd->state_dirty) state_save(bridge, wd, wd->state);
     if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
@@ -344,6 +351,8 @@ static void destroy_widget_slot(JSCBridge* bridge, int idx) {
     if (wd->scratch) JSValueUnprotect(bridge->ctx, wd->scratch);
     if (wd->override_params) JSValueUnprotect(bridge->ctx, wd->override_params);
     memset(wd, 0, sizeof(WidgetData));
+    bridge->destroying_slot[idx] = 0;
+    bridge->pending_close[idx] = 0;
     /* alive is now 0 from memset */
 }
 
@@ -2542,9 +2551,14 @@ static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectR
         char path[512];
         state_path(path, wd->spec, wd->params_hash);
         unlink(path);
-        /* Destroy the slot */
-        destroy_widget_slot(b, idx);
-        LOGI("Closed widget instance: %s", wid);
+        if (b->call_depth > 0) {
+            b->pending_close[idx] = 1;
+            LOGI("Deferred close for widget instance: %s", wid);
+        } else {
+            destroy_widget_slot(b, idx);
+            process_pending_closes(b);
+            LOGI("Closed widget instance: %s", wid);
+        }
     }
     free(spec);
     return JSValueMakeUndefined(ctx);
@@ -3184,6 +3198,7 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) 
 
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) {
     WidgetData* wd = &bridge->widgets[idx];
+    if (!wd->alive) return;
     JSValueRef func_val = get_prop(bridge->ctx, wd->widget_obj, func_name);
     if (!func_val || !JSValueIsObject(bridge->ctx, func_val)) return;
 
@@ -3196,6 +3211,7 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     int prev_active = bridge->active_widget;
     int prev_off_x = bridge->draw_offset_x;
     int prev_off_y = bridge->draw_offset_y;
+    bridge->call_depth++;
 
     bridge->active_widget = idx;
     bridge->draw_offset_x = wd->rect_x;
@@ -3227,7 +3243,8 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     }
 
     /* Capture state back into memory after init and render */
-    if (strcmp(func_name, "render") == 0 || strcmp(func_name, "init") == 0) {
+    if (!bridge->pending_close[idx] &&
+        (strcmp(func_name, "render") == 0 || strcmp(func_name, "init") == 0)) {
         JSValueRef new_state = get_prop(bridge->ctx, env, "state");
         if (new_state && !JSValueIsUndefined(bridge->ctx, new_state) &&
             !JSValueIsNull(bridge->ctx, new_state)) {
@@ -3246,6 +3263,23 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     bridge->active_widget = prev_active;
     bridge->draw_offset_x = prev_off_x;
     bridge->draw_offset_y = prev_off_y;
+    if (bridge->call_depth > 0) bridge->call_depth--;
+    if (bridge->call_depth == 0) process_pending_closes(bridge);
+}
+
+static void process_pending_closes(JSCBridge* bridge) {
+    if (!bridge || bridge->call_depth > 0 || bridge->processing_pending_closes) return;
+    bridge->processing_pending_closes = 1;
+    for (int i = 0; i < bridge->widget_count; i++) {
+        if (!bridge->pending_close[i]) continue;
+        if (bridge->destroying_slot[i]) continue;
+        bridge->pending_close[i] = 0;
+        if (bridge->widgets[i].alive) {
+            LOGI("Closed deferred widget instance: %s", bridge->widgets[i].id);
+            destroy_widget_slot(bridge, i);
+        }
+    }
+    bridge->processing_pending_closes = 0;
 }
 
 void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
