@@ -1,5 +1,115 @@
 // Chord progressions for jamming with friends (guitar + keys).
-// Tap a progression to expand notes; tap again to collapse.
+// Tap a progression to expand into real fingerings: guitar fret
+// diagrams + the notes to press on keys.
+
+// Guitar shapes, low-E -> high-e. -1 = muted (x), 0 = open, n = fret.
+var SHAPES = {
+  'G':     [3, 2, 0, 0, 0, 3],
+  'D':     [-1, -1, 0, 2, 3, 2],
+  'Em':    [0, 2, 2, 0, 0, 0],
+  'C':     [-1, 3, 2, 0, 1, 0],
+  'E':     [0, 2, 2, 1, 0, 0],
+  'A':     [-1, 0, 2, 2, 2, 0],
+  'B':     [-1, 2, 4, 4, 4, 2],
+  'Em7':   [0, 2, 2, 0, 3, 0],
+  'A7':    [-1, 0, 2, 0, 2, 0],
+  'D7':    [-1, -1, 0, 2, 1, 2],
+  'E7':    [0, 2, 0, 1, 0, 0],
+  'Bm':    [-1, 2, 4, 4, 3, 2],
+  'Cmaj7': [-1, 3, 2, 0, 0, 0],
+  'Dm7':   [-1, -1, 0, 2, 1, 1],
+  'G7':    [3, 2, 0, 0, 0, 1],
+  'Am':    [-1, 0, 2, 2, 1, 0],
+  'F':     [1, 3, 3, 2, 1, 1]
+};
+
+// Keys: notes to press, root first.
+var KEYS = {
+  'G': 'G B D',     'D': 'D F# A',    'Em': 'E G B',     'C': 'C E G',
+  'E': 'E G# B',    'A': 'A C# E',    'B': 'B D# F#',    'Em7': 'E G B D',
+  'A7': 'A C# E G', 'D7': 'D F# A C', 'E7': 'E G# B D',  'Bm': 'B D F#',
+  'Cmaj7': 'C E G B', 'Dm7': 'D F A C', 'G7': 'G B D F', 'Am': 'A C E',
+  'F': 'F A C'
+};
+
+var DIAG_W = 66;     // fret-grid width
+var DIAG_GRID_H = 92;
+var CELL_GAP = 10;
+
+function cellMarkH() { return FONT.small + 2; }
+function cellNameH() { return FONT.small + 4; }
+function cellKeysH() { return FONT.small + 4; }
+function cellH() {
+  return cellMarkH() + DIAG_GRID_H + cellNameH() + cellKeysH();
+}
+
+// Draw one chord: name, guitar fret diagram, keys notes. Box top-left (x,y).
+function drawChordCell(ctx, name, x, y) {
+  var shape = SHAPES[name];
+  var markH = cellMarkH();
+  var gridY = y + markH;
+  var gridH = DIAG_GRID_H;
+  var dw = DIAG_W;
+  var strings = 6, frets = 4;
+  var colW = dw / (strings - 1);
+  var rowH = gridH / frets;
+
+  ctx.setColor('#000000');
+
+  // Strings (vertical)
+  ctx.setLineWidth(1);
+  for (var s = 0; s < strings; s++) {
+    var sx = x + s * colW;
+    ctx.drawLine(sx, gridY, sx, gridY + gridH);
+  }
+  // Nut (thick) + frets
+  ctx.setLineWidth(RULE + 1);
+  ctx.drawLine(x, gridY, x + dw, gridY);
+  ctx.setLineWidth(1);
+  for (var f = 1; f <= frets; f++) {
+    var fy = gridY + f * rowH;
+    ctx.drawLine(x, fy, x + dw, fy);
+  }
+
+  // x / o markers above nut + finger dots
+  ctx.setFont(FONT.small);
+  var dotR = Math.min(colW, rowH) * 0.32;
+  for (var i = 0; i < strings; i++) {
+    var fret = shape ? shape[i] : 0;
+    var cx = x + i * colW;
+    if (fret < 0) {
+      var xm = ctx.measureText('x');
+      ctx.fillText('x', cx - xm.width / 2, y);
+    } else if (fret === 0) {
+      var om = ctx.measureText('o');
+      ctx.fillText('o', cx - om.width / 2, y);
+    } else if (fret <= frets) {
+      ctx.fillCircle(cx, gridY + (fret - 0.5) * rowH, dotR);
+    }
+  }
+
+  // Chord name (centered) + keys notes line below
+  var ny = gridY + gridH + 2;
+  ctx.setFont(FONT.small);
+  var lm = ctx.measureText(name);
+  ctx.fillText(name, x + (dw - lm.width) / 2, ny);
+
+  var keys = KEYS[name] || '';
+  if (keys) {
+    var maxW = dw + CELL_GAP - 2;
+    var kt = truncateText(ctx, keys, maxW);
+    var kw = ctx.measureText(kt).width;
+    ctx.fillText(kt, x + (dw - kw) / 2, ny + cellNameH());
+  }
+}
+
+function uniqueChords(chords) {
+  var seen = {}, out = [];
+  for (var i = 0; i < chords.length; i++) {
+    if (!seen[chords[i]]) { seen[chords[i]] = 1; out.push(chords[i]); }
+  }
+  return out;
+}
 
 var PROGS = [
   {
@@ -62,7 +172,8 @@ function layoutRows(ctx, env) {
   var badgeH = Math.max(uiTouchSize(env, 48, { min: 48, max: 72 }), titleH + 16);
   var badgeW = Math.max(uiTouchSize(env, 60, { min: 60, max: 88 }), ctx.measureText('Am').width + 24);
   var collapsedH = Math.max(badgeH + insetY * 2, bodyH + smallH + lineGap + insetY * 2);
-  var expandedExtra = expandedGap + smallH + lineGap + bodyH + insetY;
+  // expanded: notes line + a row of chord diagrams
+  var expandedExtra = expandedGap + smallH + lineGap + cellH() + insetY;
 
   return {
     bodyH: bodyH,
@@ -121,7 +232,8 @@ module.exports = {
       var expanded = (s.expanded === i);
       var rowH = rows.collapsedH + (expanded ? rows.expandedExtra : 0);
 
-      // Row background (subtle outline)
+      // Row separator
+      ctx.setColor('#000000');
       ctx.setLineWidth(RULE);
       ctx.drawLine(PAD, cursorY + rowH - 1, w - PAD, cursorY + rowH - 1);
 
@@ -146,15 +258,21 @@ module.exports = {
       ctx.fillText(truncateText(ctx, chordStr, w - tx - PAD),
                    tx, textY + rows.bodyH + rows.lineGap);
 
-      // Expanded notes
+      // Expanded: notes line + guitar/keys fingerings
       if (expanded) {
         var detailY = cursorY + rows.collapsedH + rows.expandedGap;
         ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
         ctx.fillText(truncateText(ctx, p.notes, w - PAD * 2), PAD + 4, detailY);
-        // Full chord line if it was truncated
-        ctx.setFont(FONT.body);
-        ctx.fillText(truncateText(ctx, chordStr, w - PAD * 2),
-                     PAD + 4, detailY + rows.smallH + rows.lineGap);
+
+        var uniq = uniqueChords(p.chords);
+        var cellW = DIAG_W + CELL_GAP;
+        var totalW = uniq.length * DIAG_W + (uniq.length - 1) * CELL_GAP;
+        var startX = PAD + Math.max(0, (w - PAD * 2 - totalW) / 2);
+        var cellTop = detailY + rows.smallH + rows.lineGap;
+        for (var c = 0; c < uniq.length; c++) {
+          drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop);
+        }
       }
 
       env.hitZone(0, cursorY, w, rowH, 'row_' + i);
