@@ -26,6 +26,8 @@
 #                        against INSTALL_FAILED_VERSION_DOWNGRADE)
 #   VERSION_NAME       — default git describe
 #   SOURCE_REF         — git ref to build. default HEAD
+#   INCLUDE_WORKTREE_DIFF — set to 1 to apply local tracked changes on top
+#                        of SOURCE_REF before rsyncing to the box
 
 set -euo pipefail
 
@@ -45,6 +47,7 @@ REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
 WPE_LIB_DIR="${WPE_LIB_DIR:-$REPO_DIR/third_party/wpe/lib/arm64-v8a}"
 PUSH_WPE="${PUSH_WPE:-0}"
 SOURCE_REF="${SOURCE_REF:-HEAD}"
+INCLUDE_WORKTREE_DIFF="${INCLUDE_WORKTREE_DIFF:-0}"
 
 DEFAULT_KEYSTORE="$REPO_DIR/.box-state/release.keystore"
 KEYSTORE="${KEYSTORE:-}"
@@ -100,6 +103,10 @@ rm -rf "$SRC_TMP"
 mkdir -p "$SRC_TMP"
 trap 'rm -rf "$SRC_TMP"' EXIT
 git archive --format=tar "$SOURCE_REF" | tar -C "$SRC_TMP" -xf -
+if [ "$INCLUDE_WORKTREE_DIFF" = "1" ]; then
+  log "applying local tracked diff on top of $SOURCE_REF"
+  git diff --binary "$SOURCE_REF" | (cd "$SRC_TMP" && git apply --whitespace=nowarn --unsafe-paths -)
+fi
 "${RSYNC[@]}" --delete "$SRC_TMP"/ "user@$IP:work/berry-os/"
 
 # Ensure JSC prebuilts exist. They are intentionally not tracked in git archive
