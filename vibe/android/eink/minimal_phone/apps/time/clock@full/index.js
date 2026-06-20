@@ -212,34 +212,22 @@ function drawTabBar(ctx, env, tab, running) {
   return chrome.contentY;
 }
 
-// A section header row drawn at y: bold title at the left, a generous tactile
-// add-key at the right, rule under it. Returns height consumed.
+// A section header row drawn at y: bold title at the left, compact add icon at
+// the right, rule under it. Returns height consumed.
 function drawSectionHeader(ctx, env, title, hitId, y) {
   var W = env.w;
-  var chrome = standardHeaderMetrics(env);
-  var hdrH = uiTouchSize(env, 108, { min: 96, max: 128 });
-  var addSize = Math.min(uiTouchSize(env, 92, { min: 84, max: 112 }), hdrH - GAP * 2);
-  var addSlotW = Math.max(addSize + GAP * 2, chrome.backW - PAD);
+  var hdrH = uiTouchSize(env, 64, { min: 60, max: 76 });
+  var addSlotW = uiTouchSize(env, 64, { min: 60, max: 76 });
+  var addSize = Math.min(uiIconSize(env, 42, { min: 36, max: 48 }), hdrH - GAP * 2);
   var cols = layoutX(PAD, W - PAD * 2).split([-1, addSlotW], GAP);
   ctx.setColor('#000000');
   fitFont(ctx, title, FONT.title, FONT.section, cols[0].w);
   var tm = ctx.measureText(title);
   ctx.fillText(title, PAD, y + Math.floor((hdrH - tm.height) / 2));
 
-  // Add: a solid rounded key (like a hardware button) — big, obvious, easy to
-  // hit. Plus drawn as two white bars so it renders regardless of icon color.
-  var sz = addSize;
-  var bx = cols[1].x + cols[1].w - sz;
-  var by = y + Math.floor((hdrH - sz) / 2);
-  ctx.fillRoundRect(bx, by, sz, sz, uiSize(12, env, { min: 10, max: 18 }));
-  ctx.setColor('#FFFFFF');
-  var cx = bx + sz / 2, cy = by + sz / 2;
-  var arm = Math.floor(sz * 0.23);
-  var th = Math.max(5, Math.floor(sz * 0.055));
-  ctx.fillRect(cx - arm, cy - th, arm * 2, th * 2);
-  ctx.fillRect(cx - th, cy - arm, th * 2, arm * 2);
-  ctx.setColor('#000000');
-  // Comfortable tap target around the whole key.
+  var bx = cols[1].x + cols[1].w - addSize;
+  var by = y + Math.floor((hdrH - addSize) / 2);
+  drawIconButton(ctx, env, 'plus', bx, by, addSize, addSize, null, {});
   env.hitZone(cols[1].x, y, cols[1].w, hdrH, hitId);
 
   ctx.fillRect(PAD, y + hdrH, W - PAD * 2, RULE);
