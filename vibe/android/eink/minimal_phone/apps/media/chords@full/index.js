@@ -36,9 +36,14 @@ var DIAG_W = 66;     // fret-grid width
 var DIAG_GRID_H = 92;
 var CELL_GAP = 10;
 
-function cellMarkH() { return FONT.small + 2; }
-function cellNameH() { return FONT.small + 4; }
-function cellKeysH() { return FONT.small + 4; }
+// Glanceable-from-a-distance text sizes for the diagrams.
+var MARK_FS = FONT.body;    // x / o markers above the nut
+var NAME_FS = FONT.title;   // chord name under the grid
+var KEYS_FS = FONT.body;    // keys notes line
+
+function cellMarkH() { return MARK_FS + 4; }
+function cellNameH() { return NAME_FS + 6; }
+function cellKeysH() { return KEYS_FS + 4; }
 function cellH() {
   return cellMarkH() + DIAG_GRID_H + cellNameH() + cellKeysH();
 }
@@ -73,8 +78,8 @@ function drawChordCell(ctx, name, x, y, dw, gridH) {
   }
 
   // x / o markers above nut + finger dots
-  ctx.setFont(FONT.small);
-  var dotR = Math.min(colW, rowH) * 0.32;
+  ctx.setFont(MARK_FS);
+  var dotR = Math.min(colW, rowH) * 0.40;
   for (var i = 0; i < strings; i++) {
     var fret = shape ? shape[i] : 0;
     var cx = x + i * colW;
@@ -90,13 +95,14 @@ function drawChordCell(ctx, name, x, y, dw, gridH) {
   }
 
   // Chord name (centered) + keys notes line below
-  var ny = gridY + gridH + 2;
-  ctx.setFont(FONT.small);
+  var ny = gridY + gridH + 4;
+  ctx.setFont(NAME_FS);
   var lm = ctx.measureText(name);
   ctx.fillText(name, x + (dw - lm.width) / 2, ny);
 
   var keys = KEYS[name] || '';
   if (keys) {
+    ctx.setFont(KEYS_FS);
     var maxW = dw;
     var kt = truncateText(ctx, keys, maxW);
     var kw = ctx.measureText(kt).width;
@@ -240,7 +246,7 @@ module.exports = {
     y += Math.max(FONT.small, subtitleM.height || 0) + GAP * 2;
 
     // One progression per page; page control handles navigation.
-    var pagerH = uiPagerHeight(env);
+    var pagerH = uiPagerHeight(env, { base: 84, min: 76, max: 100 });
     var areaY = y;
     var areaH = h - areaY - pagerH - PAD;
 
