@@ -146,10 +146,13 @@ module.exports = {
     }
 
     // ══ Faceplate chrome ══
-    var frameInset = uiSize(8, env, { min: 8, max: 16 });
-    var screwInset = uiSize(22, env, { min: 22, max: 34 });
-    var smallGap = uiSize(6, env, { min: 6, max: 10 });
-    var chromeGap = uiSize(10, env, { min: 10, max: 18 });
+    var compactH = H < 760;
+    var tightH = H < 700;
+    var vGap = tightH ? 4 : (compactH ? 5 : GAP);
+    var frameInset = compactH ? uiSize(6, env, { min: 6, max: 12 }) : uiSize(8, env, { min: 8, max: 16 });
+    var screwInset = compactH ? uiSize(18, env, { min: 18, max: 28 }) : uiSize(22, env, { min: 22, max: 34 });
+    var smallGap = tightH ? 4 : (compactH ? 5 : uiSize(6, env, { min: 6, max: 10 }));
+    var chromeGap = tightH ? 5 : (compactH ? 6 : uiSize(10, env, { min: 10, max: 18 }));
     ctx.setLineWidth(RULE);
     ctx.strokeRect(frameInset, frameInset, W - frameInset * 2, H - frameInset * 2);
     ctx.setLineWidth(1);
@@ -161,7 +164,7 @@ module.exports = {
     // ── Header: back, model plate, band badge ──
     var headerY = PAD;
     var backW = uiTouchSize(env, 120, { min: 120, max: 184 });
-    var backH = uiTouchSize(env, 48, { min: 48, max: 68 });
+    var backH = compactH ? uiTouchSize(env, 42, { min: 42, max: 58 }) : uiTouchSize(env, 48, { min: 48, max: 68 });
     var backIcon = uiIconSize(env, 18, { min: 18, max: 28 });
     var backIsPressed = pressing(env, 0, 0, backW, backH);
     if (backIsPressed) {
@@ -181,7 +184,10 @@ module.exports = {
     var model = 'RADIO RX-86';
     var mm = ctx.measureText(model);
     var platePadX = uiSize(14, env, { min: 14, max: 24 });
-    var plateH = Math.max(uiTouchSize(env, 36, { min: 36, max: 56 }), mm.height + smallGap * 2);
+    var plateH = Math.max(
+      compactH ? uiTouchSize(env, 30, { min: 30, max: 44 }) : uiTouchSize(env, 36, { min: 36, max: 56 }),
+      mm.height + smallGap * 2
+    );
     var plateW = mm.width + platePadX * 2;
     var plateX = Math.floor((W - plateW) / 2);
     ctx.setLineWidth(RULE);
@@ -195,14 +201,15 @@ module.exports = {
     ctx.fillText(badge, W - PAD - bm.width, headerY + Math.floor((plateH - bm.height) / 2));
 
     // Double pinstripe under header
-    var y = headerY + plateH + GAP;
+    var y = headerY + plateH + vGap;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     ctx.fillRect(PAD, y + RULE + Math.max(3, Math.floor(GAP / 3)), W - PAD * 2, 1);
     y += RULE + chromeGap;
 
     // ── Tuning dial window ──
     var dialX = PAD, dialW = W - PAD * 2;
-    var dialH = uiSize(58, env, { min: 58, max: 88 });
+    var dialH = tightH ? uiSize(42, env, { min: 42, max: 58 }) :
+      (compactH ? uiSize(48, env, { min: 48, max: 68 }) : uiSize(58, env, { min: 58, max: 88 }));
     ctx.setLineWidth(RULE);
     ctx.strokeRect(dialX, y, dialW, dialH);
     ctx.setLineWidth(1);
@@ -215,15 +222,15 @@ module.exports = {
     var scaleX = dialX + Math.max(scalePad, Math.ceil(fmM.width) + scalePad);
     var scaleR = dialX + dialW - Math.max(scalePad, Math.ceil(mhzm.width) + scalePad);
     var scaleW = scaleR - scaleX;
-    var tickTop = y + Math.floor(dialH * 0.45);
-    var majorH = uiSize(14, env, { min: 14, max: 22 });
-    var minorH = uiSize(8, env, { min: 8, max: 14 });
+    var tickTop = y + Math.floor(dialH * (tightH ? 0.32 : 0.45));
+    var majorH = tightH ? uiSize(20, env, { min: 20, max: 28 }) : uiSize(14, env, { min: 14, max: 22 });
+    var minorH = tightH ? uiSize(12, env, { min: 12, max: 18 }) : uiSize(8, env, { min: 8, max: 14 });
     var nLabels = 11; // 88..108 MHz every 2
     for (var li = 0; li < nLabels; li++) {
       var fx = scaleX + Math.floor(scaleW * li / (nLabels - 1));
       var lbl = String(88 + li * 2);
       var lm = ctx.measureText(lbl);
-      ctx.fillText(lbl, fx - Math.floor(lm.width / 2), y + smallGap);
+      if (!tightH) ctx.fillText(lbl, fx - Math.floor(lm.width / 2), y + smallGap);
       ctx.fillRect(fx - 1, tickTop, 2, majorH); // major tick
       if (li < nLabels - 1) {
         for (var ti = 1; ti < 4; ti++) {
@@ -232,8 +239,10 @@ module.exports = {
         }
       }
     }
-    ctx.fillText('FM', dialX + Math.floor(scalePad / 2), y + dialH - FONT.label - smallGap);
-    ctx.fillText(mhz, dialX + dialW - Math.floor(scalePad / 2) - mhzm.width, y + dialH - FONT.label - smallGap);
+    if (!tightH) {
+      ctx.fillText('FM', dialX + Math.floor(scalePad / 2), y + dialH - FONT.label - smallGap);
+      ctx.fillText(mhz, dialX + dialW - Math.floor(scalePad / 2) - mhzm.width, y + dialH - FONT.label - smallGap);
+    }
 
     // Needle tracks position in the station list
     var nlen = s.stations.length;
@@ -251,10 +260,10 @@ module.exports = {
       s.current = idx;
       playStation(env, s, s.stations[idx].url);
     }
-    y += dialH + GAP;
+    y += dialH + vGap;
 
     // ── Search row ──
-    var fieldH = uiTouchSize(env, 48, { min: 48, max: 72 });
+    var fieldH = compactH ? uiTouchSize(env, 42, { min: 42, max: 58 }) : uiTouchSize(env, 48, { min: 48, max: 72 });
     ctx.setFont(FONT.label, 'mono');
     var goW = Math.max(
       uiSize(110, env, { min: 110, max: 220 }),
@@ -291,10 +300,13 @@ module.exports = {
     y += fieldH + chromeGap;
 
     // ── VFD display (black panel, white mono text) ──
-    var dpX = PAD, dpW = W - PAD * 2, dpH = uiSize(112, env, { min: 112, max: 156 });
+    var dpX = PAD, dpW = W - PAD * 2;
+    var dpH = tightH ? uiSize(62, env, { min: 62, max: 82 }) :
+      (compactH ? uiSize(72, env, { min: 72, max: 96 }) : uiSize(92, env, { min: 92, max: 128 }));
     ctx.fillRect(dpX, y, dpW, dpH);
     ctx.setColor('#FFFFFF');
-    var displayPad = uiSize(14, env, { min: 14, max: 24 });
+    var displayPad = tightH ? uiSize(6, env, { min: 6, max: 10 }) :
+      (compactH ? uiSize(8, env, { min: 8, max: 14 }) : uiSize(11, env, { min: 11, max: 18 }));
     var dlx = dpX + displayPad;
     var dlw = dpW - displayPad * 2;
 
@@ -333,11 +345,13 @@ module.exports = {
     y += dpH + chromeGap;
 
     // ── Transport keys (cassette-deck style) ──
-    var keyH = uiTouchSize(env, 64, { min: 64, max: 96 });
-    var skipW = uiTouchSize(env, 84, { min: 84, max: 128 });
-    var playW = uiSize(150, env, { min: 150, max: 232 });
-    var keyGap = uiSize(14, env, { min: 14, max: 24 });
-    var capH = uiSize(22, env, { min: 22, max: 34 });
+    var keyH = tightH ? uiTouchSize(env, 46, { min: 46, max: 62 }) :
+      (compactH ? uiTouchSize(env, 54, { min: 54, max: 72 }) : uiTouchSize(env, 64, { min: 64, max: 96 }));
+    var skipW = compactH ? uiTouchSize(env, 72, { min: 72, max: 108 }) : uiTouchSize(env, 84, { min: 84, max: 128 });
+    var playW = compactH ? uiSize(132, env, { min: 132, max: 200 }) : uiSize(150, env, { min: 150, max: 232 });
+    var keyGap = compactH ? uiSize(10, env, { min: 10, max: 18 }) : uiSize(14, env, { min: 14, max: 24 });
+    var capH = tightH ? uiSize(12, env, { min: 12, max: 20 }) :
+      (compactH ? uiSize(16, env, { min: 16, max: 26 }) : uiSize(22, env, { min: 22, max: 34 }));
     var totalW = skipW * 2 + playW + keyGap * 2;
     var tbx = Math.floor((W - totalW) / 2);
     var captY = y + keyH + Math.floor(GAP / 2);
@@ -351,18 +365,22 @@ module.exports = {
     tbx += playW + keyGap;
     drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next', { capH: capH });
     keyCaption(ctx, 'UP', tbx, captY, skipW);
-    y += keyH + capH;
+    var afterKeysGap = tightH ? 3 : (compactH ? 4 : Math.floor(GAP / 2));
+    y = Math.max(y + keyH + capH, captY + FONT.label + afterKeysGap);
 
     // ── Volume fader ──
-    var volH = uiTouchSize(env, 48, { min: 48, max: 72 });
+    var volH = tightH ? uiTouchSize(env, 36, { min: 36, max: 50 }) :
+      (compactH ? uiTouchSize(env, 42, { min: 42, max: 58 }) : uiTouchSize(env, 48, { min: 48, max: 72 }));
+    var volPadY = tightH ? 2 : (compactH ? 3 : 4);
+    var volY = y + volPadY;
     var volKeyW = volH;
-    drawKey(ctx, env, 'minus', PAD, y, volKeyW, volH, 'btn_vol_down');
-    drawKey(ctx, env, 'plus', W - PAD - volKeyW, y, volKeyW, volH, 'btn_vol_up');
+    drawKey(ctx, env, 'minus', PAD, volY, volKeyW, volH, 'btn_vol_down');
+    drawKey(ctx, env, 'plus', W - PAD - volKeyW, volY, volKeyW, volH, 'btn_vol_up');
 
-    var faderGap = uiSize(16, env, { min: 16, max: 28 });
+    var faderGap = compactH ? uiSize(10, env, { min: 10, max: 18 }) : uiSize(16, env, { min: 16, max: 28 });
     var trkX = PAD + volKeyW + faderGap;
     var trkW = W - (PAD + volKeyW + faderGap) * 2;
-    var trkCY = y + Math.floor(volH * 0.3);
+    var trkCY = volY + Math.floor(volH * 0.3);
     // tick ruler
     for (var vi = 0; vi <= 10; vi++) {
       var vx = trkX + Math.floor(trkW * vi / 10);
@@ -379,20 +397,20 @@ module.exports = {
     ctx.setColor('#000000');
 
     ctx.setFont(FONT.label, 'mono');
-    var labelY = y + volH - FONT.label;
+    var labelY = volY + volH - FONT.label;
     ctx.fillText('MIN', trkX, labelY);
     keyCaption(ctx, 'VOLUME', trkX, labelY, trkW);
     var maxm = ctx.measureText('MAX');
     ctx.fillText('MAX', trkX + trkW - maxm.width, labelY);
 
     // Tap the fader to set volume directly
-    env.hitZone(trkX - Math.floor(faderGap / 2), y, trkW + faderGap, volH, 'vol_bar');
+    env.hitZone(trkX - Math.floor(faderGap / 2), volY, trkW + faderGap, volH, 'vol_bar');
     if (env.input.hit === 'vol_bar') {
       var vfrac = (env.input.touch.x - trkX) / trkW;
       s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
       android.radioSetVolume(env, s, s.volume / 100);
     }
-    y += volH + GAP;
+    y += volH + volPadY * 2 + vGap;
 
     // ── Preset memory list ──
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
@@ -404,24 +422,30 @@ module.exports = {
     ctx.fillText(cnt, W - PAD - cm.width, y);
     y += ctx.measureText('Mg').height + smallGap;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + Math.floor(GAP / 2);
+    y += RULE + Math.floor(vGap / 2);
 
     ctx.setFont(FONT.body, 'mono');
     var bodyM = ctx.measureText('Mg');
     ctx.setFont(FONT.small);
     var metaM = ctx.measureText('Mg');
-    var rowPadY = uiSize(8, env, { min: 8, max: 14 });
-    var rowH = Math.max(
-      uiTouchSize(env, 56, { min: 56, max: 84 }),
-      rowPadY * 2 + bodyM.height + Math.floor(GAP / 2) + metaM.height
-    );
+    var showStationMeta = !tightH;
+    var rowPadY = tightH ? 4 : (compactH ? 5 : uiSize(8, env, { min: 8, max: 14 }));
+    var rowH = showStationMeta
+      ? Math.max(
+          compactH ? uiTouchSize(env, 44, { min: 44, max: 62 }) : uiTouchSize(env, 56, { min: 56, max: 84 }),
+          rowPadY * 2 + bodyM.height + Math.floor(vGap / 2) + metaM.height
+        )
+      : Math.max(
+          uiTouchSize(env, 34, { min: 34, max: 46 }),
+          rowPadY * 2 + bodyM.height
+        );
     var listH = Math.max(0, H - y - PAD - frameInset);
     ctx.setFont(FONT.body, 'mono');
     var presetNumW = Math.max(
       uiSize(38, env, { min: 38, max: 72 }),
       Math.ceil(ctx.measureText('00').width) + GAP * 2
     );
-    var metaY = rowPadY + bodyM.height + Math.floor(GAP / 2);
+    var metaY = rowPadY + bodyM.height + Math.floor(vGap / 2);
 
     scrollList(ctx, env, {
       items: s.stations,
@@ -455,14 +479,14 @@ module.exports = {
         var meta = '';
         if (st.cc || st.country) meta += st.cc || st.country;
         if (st.tags) meta += (meta ? ' - ' : '') + st.tags;
-        if (meta) {
+        if (showStationMeta && meta) {
           ctx.fillText(truncateText(ctx, meta, w - GAP - (nameX - x)), nameX, iy + metaY);
         }
 
         if (isCurrent) ctx.setColor('#000000');
 
         if (!isCurrent) {
-          ctx.fillRect(x + GAP, iy + rowH - RULE, w - GAP * 2, RULE);
+          ctx.fillRect(x, iy + rowH - RULE, w, RULE);
         }
 
         env.hitZone(x, iy, w, rowH, id);
