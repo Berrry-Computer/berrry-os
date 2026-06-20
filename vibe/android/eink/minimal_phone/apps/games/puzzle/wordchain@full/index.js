@@ -207,6 +207,7 @@ module.exports = {
     var tab3x = PAD;
     var tab4x = PAD + tabW + GAP;
 
+    ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Easy (3)', tab3x, tabY, tabW, tabH, 'diff3', {filled: s.difficulty === 3});
     drawButton(ctx, env, 'Hard (4)', tab4x, tabY, tabW, tabH, 'diff4', {filled: s.difficulty === 4});
 
@@ -339,6 +340,7 @@ module.exports = {
     var btnH = 48;
     var btnY = H - PAD - btnH;
 
+    ctx.setFont(FONT.body);
     drawButton(ctx, env, 'New Puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});
     drawButton(ctx, env, s.won ? 'Next' : 'Reset', PAD + btnW + GAP, btnY, btnW, btnH, 'next_puzzle', {});
 
