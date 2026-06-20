@@ -200,6 +200,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
 
   // Right of the badge: name / chord sequence / notes as one block,
   // vertically centered against the badge so the tall key letter is balanced.
+  // The notes wrap to as many lines as needed (no truncation).
   var tx = bx + badgeW + PAD;
   var tw = x + w - tx;
   var nameFS = FONT.heading;            // 28 — bigger title
@@ -207,7 +208,10 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var cH = measureFont(ctx, FONT.body, 'X');
   var noH = measureFont(ctx, FONT.small, 'X');
   var g = Math.max(6, Math.round(GAP * 0.9));
-  var blockH = nH + g + cH + g + noH;
+  ctx.setFont(FONT.small);
+  var noteLines = wrapText(ctx, p.notes, tw);
+  var notesH = noteLines.length * noH + (noteLines.length - 1) * 2;
+  var blockH = nH + g + cH + g + notesH;
   var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
   ctx.setFont(nameFS);
@@ -217,10 +221,13 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   ctx.fillText(truncateText(ctx, p.chords.join('  -  '), tw), tx, ty);
   ty += cH + g;
   ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, p.notes, tw), tx, ty);
+  for (var nl = 0; nl < noteLines.length; nl++) {
+    ctx.fillText(noteLines[nl], tx, ty);
+    ty += noH + 2;
+  }
 
-  // Everything below the badge is the fingerings area.
-  var detailY = by + badgeH + Math.max(12, Math.round(GAP * 1.5));
+  // The fingerings start below the badge, or below the text if it runs longer.
+  var detailY = Math.max(by + badgeH, ty) + Math.max(12, Math.round(GAP * 1.5));
 
   // Row of guitar/keys fingerings, scaled to fill the remaining space.
   var uniq = uniqueChords(p.chords);
@@ -260,13 +267,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Chords for Jamming');
-    y += GAP;
-
-    // Subtitle
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'guitar + keys  -  swipe to browse', y, w);
-    var subtitleM = ctx.measureText('guitar + keys');
-    y += Math.max(FONT.small, subtitleM.height || 0) + GAP * 2;
+    y += GAP * 2;
 
     // One progression per page; the page control is the same compact footer
     // pager the home screen and terminal use, so the body above is free for
