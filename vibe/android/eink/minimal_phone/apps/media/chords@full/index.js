@@ -36,11 +36,22 @@ var DIAG_W = 66;     // fret-grid width
 var DIAG_GRID_H = 92;
 var CELL_GAP = 10;
 
-// Glanceable-from-a-distance text sizes for the diagrams.
-var MARK_FS = FONT.body;    // x / o markers above the nut
-var NAME_FS = 30;           // chord name under the grid (bigger than title)
-var KEYS_FS = FONT.body;    // keys notes line
-var KEY_FS  = 38;           // key badge letter
+// Glanceable-from-a-distance text sizes for the diagrams. These are the
+// upper caps (FONT scale tokens, already DPI-scaled natively); fitFont()
+// shrinks toward the min only when a label would overflow its box.
+var MARK_FS = FONT.body;     // x / o markers above the nut
+var NAME_FS = FONT.hero;     // chord name under the grid (42)
+var KEYS_FS = FONT.section;  // keys notes line (20)
+var KEY_FS  = FONT.jumbo;    // key badge letter (64)
+
+// Largest font in [minFS, maxFS] whose rendered width fits maxW.
+function fitFont(ctx, text, maxW, maxFS, minFS) {
+  for (var fs = maxFS; fs > minFS; fs -= 2) {
+    ctx.setFont(fs);
+    if (ctx.measureText(text).width <= maxW) return fs;
+  }
+  return minFS;
+}
 
 function cellMarkH() { return MARK_FS + 4; }
 function cellNameH() { return NAME_FS + 6; }
@@ -95,19 +106,17 @@ function drawChordCell(ctx, name, x, y, dw, gridH) {
     }
   }
 
-  // Chord name (centered) + keys notes line below
+  // Chord name (centered) + keys notes line below, each scaled to fill dw.
   var ny = gridY + gridH + 4;
-  ctx.setFont(NAME_FS);
+  var nameFS = fitFont(ctx, name, dw, NAME_FS, FONT.title);
   var lm = ctx.measureText(name);
   ctx.fillText(name, x + (dw - lm.width) / 2, ny);
 
   var keys = KEYS[name] || '';
   if (keys) {
-    ctx.setFont(KEYS_FS);
-    var maxW = dw;
-    var kt = truncateText(ctx, keys, maxW);
-    var kw = ctx.measureText(kt).width;
-    ctx.fillText(kt, x + (dw - kw) / 2, ny + cellNameH());
+    var keysFS = fitFont(ctx, keys, dw, KEYS_FS, FONT.small);
+    var kw = ctx.measureText(keys).width;
+    ctx.fillText(keys, x + (dw - kw) / 2, ny + cellNameH());
   }
 }
 
@@ -174,20 +183,21 @@ function measureFont(ctx, size, sample) {
 function drawProgPage(ctx, env, p, x, y, w, availH) {
   var bodyH = measureFont(ctx, FONT.body, 'Easy Starter');
   var smallH = measureFont(ctx, FONT.small, 'G - D - Em - C');
-  var keyH = measureFont(ctx, KEY_FS, 'Am');
   var lineGap = Math.max(8, Math.round(GAP * 1.25));
   var bottom = y + availH;
 
   ctx.setColor('#000000');
 
-  // Key badge box on left
-  var badgeH = Math.max(uiTouchSize(env, 72, { min: 72, max: 96 }), keyH + 20);
-  var badgeW = Math.max(uiTouchSize(env, 84, { min: 84, max: 112 }),
-                        (ctx.setFont(KEY_FS), ctx.measureText('Am').width + 30));
+  // Key badge: responsive box with the key letter scaled to fill it.
+  var badgeW = uiTouchSize(env, 116, { min: 100, max: 148 });
+  var badgeH = uiTouchSize(env, 100, { min: 88, max: 128 });
   var bx = x, by = y;
   ctx.setLineWidth(RULE);
   ctx.strokeRect(bx, by, badgeW, badgeH);
-  ctx.setFont(KEY_FS);
+  var keyFS = Math.min(fitFont(ctx, p.key, badgeW - 20, KEY_FS, FONT.title),
+                       badgeH - 18);
+  ctx.setFont(keyFS);
+  var keyH = measureFont(ctx, keyFS, p.key);
   var km = ctx.measureText(p.key);
   ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
 
