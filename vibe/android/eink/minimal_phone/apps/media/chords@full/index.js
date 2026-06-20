@@ -204,16 +204,21 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   ctx.fillText(truncateText(ctx, p.notes, w), x, detailY);
 
   // Row of guitar/keys fingerings, scaled to fill the remaining space.
+  // The pager lives in the footer, so everything below the notes is ours.
   var uniq = uniqueChords(p.chords);
   var n = uniq.length;
   var gap = Math.max(CELL_GAP, GAP);
   // Width: fit n grids across, capped so a 2-chord vamp isn't grotesque.
-  var dw = Math.min(150, (w - (n - 1) * gap) / n);
+  var dw = Math.min(170, (w - (n - 1) * gap) / n);
   // Height: fill from cellTop to the bottom, minus the text rows around the grid.
   var cellTop = detailY + smallH + lineGap * 2;
   var chrome = cellMarkH() + cellNameH() + cellKeysH();
   var gridH = Math.max(80, (bottom - cellTop) - chrome);
-  gridH = Math.min(gridH, dw * 1.9);   // keep a sane fret aspect ratio
+  var maxGridH = dw * 2.6;             // keep a sane fret aspect ratio
+  if (gridH > maxGridH) {
+    cellTop += (gridH - maxGridH) / 2; // center the block in the leftover space
+    gridH = maxGridH;
+  }
   var cellW = dw + gap;
   var totalW = n * dw + (n - 1) * gap;
   var startX = x + Math.max(0, (w - totalW) / 2);
@@ -245,10 +250,11 @@ module.exports = {
     var subtitleM = ctx.measureText('guitar + keys');
     y += Math.max(FONT.small, subtitleM.height || 0) + GAP * 2;
 
-    // One progression per page; page control handles navigation.
+    // One progression per page; the page control is pinned in the footer so
+    // the whole body above it is free for big diagrams.
     var pagerH = uiPagerHeight(env, { base: 84, min: 76, max: 100 });
     var areaY = y;
-    var areaH = h - areaY - pagerH - PAD;
+    var areaH = h - areaY - GAP - pagerH;
 
     pageList(ctx, env, {
       items: PROGS.length,
