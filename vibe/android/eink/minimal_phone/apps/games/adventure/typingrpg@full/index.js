@@ -580,6 +580,11 @@ module.exports = {
     var key = env.input.key;
     var now = Date.now();
 
+    if (key === 'Back') {
+      env.back();
+      return;
+    }
+
     if (env.state.screen === 'title') {
       if (env.input.hit === 'start') {
         // Fresh start
