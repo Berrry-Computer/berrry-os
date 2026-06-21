@@ -141,33 +141,53 @@ function audioStop(env) {
   } catch (e) { env.log('audioStop ' + e); }
 }
 
+// Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
+function withAudioTrackClass(env, cb) {
+  var ch = env.cache('atClass');
+  if (ch != null) { cb(ch); return; }
+  env.jni.findClass('android/media/AudioTrack', function(e, clsH) {
+    if (e || clsH == null) { env.log('audio findClass: ' + e); return; }
+    env.cache('atClass', clsH);
+    cb(clsH);
+  });
+}
+
 // Play a PCM buffer once (loop=false) or as an infinite loop (metronome).
 function audioPlay(env, u8, loop) {
   audioStop(env);
   var n = u8.length;
-  env.jni.newArray('byte', n, function(e, ba) {
-    if (e || ba == null) { env.log('audio newArray: ' + e); return; }
-    var wrote = env.jni.writeBuffer(ba, u8);
-    if (wrote !== n) env.log('audio writeBuffer ' + wrote + '/' + n);
-    env.jni.newObject('android/media/AudioTrack', '(IIIIII)V',
-      [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, track) {
-        if (e2 || track == null) { env.log('audio AudioTrack: ' + e2); env.jni.release(ba); return; }
-        env.cache('track', track);
-        env.jni.call(track, 'write', '([BII)I', [ba, 0, n], function(e3) {
-          if (e3) env.log('audio write: ' + e3);
-          var play = function() {
-            env.jni.call(track, 'play', '()V', [], function(e5) {
-              if (e5) env.log('audio play: ' + e5);
-              env.jni.release(ba);
-            });
-          };
-          if (loop) {
-            env.jni.call(track, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1],
-              function(e4) { if (e4) env.log('audio loop: ' + e4); play(); });
-          } else play();
+  withAudioTrackClass(env, function(clsH) {
+    env.jni.newArray('byte', n, function(e, ba) {
+      if (e || ba == null) { env.log('audio newArray: ' + e); return; }
+      var wrote = env.jni.writeBuffer(ba, u8);
+      if (wrote !== n) env.log('audio writeBuffer ' + wrote + '/' + n);
+      // new AudioTrack(STREAM_MUSIC, sr, CHANNEL_OUT_MONO, PCM_16BIT, n, MODE_STATIC)
+      env.jni.newObject(clsH, '(IIIIII)V',
+        [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, track) {
+          if (e2 || track == null) { env.log('audio AudioTrack: ' + e2); env.jni.release(ba); return; }
+          env.cache('track', track);
+          env.jni.call(track, 'write', '([BII)I', [ba, 0, n], function(e3, w2) {
+            if (e3) env.log('audio write: ' + e3);
+            else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
+            var play = function() {
+              env.jni.call(track, 'play', '()V', [], function(e5) {
+                if (e5) env.log('audio play: ' + e5);
+                env.jni.release(ba);
+              });
+            };
+            if (loop) {
+              env.jni.call(track, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1],
+                function(e4) { if (e4) env.log('audio loop: ' + e4); play(); });
+            } else play();
+          });
         });
-      });
+    });
   });
+}
+
+// Strum a single chord (touch-to-play on a diagram).
+function renderChord(name, capo) {
+  return renderProgression([name], capo);
 }
 
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
@@ -387,60 +407,61 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var cellW = dw + gap;
   var totalW = n * dw + (n - 1) * gap;
   var startX = x + Math.max(0, (w - totalW) / 2);
+  var cellFullH = cellMarkH() + gridH + cellNameH() + cellKeysH();
   for (var c = 0; c < n; c++) {
-    drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop, dw, gridH, capo);
+    var cellX = startX + c * cellW;
+    drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo);
+    // Touch a diagram to strum that chord.
+    env.hitZone(cellX, cellTop, dw, cellFullH, 'play:' + uniq[c]);
   }
 }
 
-// Controls sheet (opened from the header menu): capo, metronome, chord player.
-function drawControls(ctx, env, s) {
+// Controls dropdown anchored under the header menu icon. A full-screen scrim
+// (registered first, so the dropdown's own zones win) closes it on outside tap.
+function drawControls(ctx, env, s, topY) {
   var w = env.w, h = env.h;
   var capo = s.capo || 0, bpm = s.bpm || 90;
 
-  var cw = Math.min(w - PAD * 2, 540);
-  var rowH = uiTouchSize(env, 64, { min: 56, max: 76 });
-  var titleH = FONT.title + 18;
-  var ch = titleH + rowH * 4 + GAP * 5 + PAD;
-  var cx = Math.round((w - cw) / 2), cy = Math.round((h - ch) / 2);
+  // Tap-anywhere-outside (and the menu icon) closes — last zone registered
+  // wins, and the dropdown buttons below are registered after this.
+  env.hitZone(0, 0, w, h, 'menu_scrim');
 
-  // Opaque card over the page (no meaning-bearing gray; just a bordered sheet).
+  var rowH = uiTouchSize(env, 60, { min: 52, max: 72 });
+  var pad = GAP;
+  var cw = Math.min(360, w - PAD * 2);
+  var ch = pad * 2 + rowH * 4 + GAP * 3;
+  var cx = w - PAD - cw, cy = topY;
+
   ctx.setColor('#FFFFFF'); ctx.fillRect(cx, cy, cw, ch);
   ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, cy, cw, ch);
 
-  var ix = cx + PAD, iw = cw - PAD * 2;
-  var ry = cy + PAD;
+  var ix = cx + pad, iw = cw - pad * 2;
+  var ry = cy + pad;
 
-  // Title + close
-  ctx.setFont(FONT.title);
-  ctx.fillText('Controls', ix, ry + (FONT.title) / 2 - FONT.title / 2);
-  var xb = uiTouchSize(env, 44, { min: 40, max: 52 });
-  drawButton(ctx, env, 'X', cx + cw - PAD - xb, ry - 4, xb, xb, 'ctrl_close');
-  ry += titleH + GAP;
-
-  // Stepper row helper: label on the left, [-] value [+] on the right.
+  // Stepper row: label left, [-] value [+] right.
   function stepperRow(label, value, downId, upId) {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
     ctx.fillText(label, ix, ry + (rowH - FONT.body) / 2);
-    var bw = uiTouchSize(env, 60, { min: 52, max: 72 });
-    var vw = 120;
+    var bw = uiTouchSize(env, 56, { min: 48, max: 66 });
+    var vw = 92;
     var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
     ctx.setFont(FONT.heading);
     drawButton(ctx, env, '-', mx, ry, bw, rowH, downId);
     drawButton(ctx, env, '+', px, ry, bw, rowH, upId);
     ctx.setColor('#000000');
-    var vFS = fitFont(ctx, value, vw - GAP, FONT.heading, FONT.small);
+    var vFS = fitFont(ctx, value, vw - 4, FONT.heading, FONT.small);
     var vm = ctx.measureText(value);
     ctx.fillText(value, vx + (vw - vm.width) / 2, ry + (rowH - vFS) / 2);
     ry += rowH + GAP;
   }
 
   stepperRow('Capo', capo ? ('' + capo) : 'off', 'capo_down', 'capo_up');
-  stepperRow('Tempo', bpm + ' BPM', 'bpm_down', 'bpm_up');
+  stepperRow('Tempo', bpm + ' bpm', 'bpm_down', 'bpm_up');
 
   drawButton(ctx, env, s.metroOn ? 'Stop metronome' : 'Start metronome',
              ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn });
   ry += rowH + GAP;
-  drawButton(ctx, env, 'Play chords', ix, ry, iw, rowH, 'strum');
+  drawButton(ctx, env, 'Play progression', ix, ry, iw, rowH, 'strum');
 }
 
 module.exports = {
@@ -456,9 +477,9 @@ module.exports = {
     var w = env.w, h = env.h, s = env.state;
     var hit = env.input.hit, t = env.input.text;
 
-    // ── Controls input (menu sheet + quick capo keys) ──
+    // ── Controls input (menu dropdown + quick capo keys + touch-to-play) ──
     if (hit === 'menu') s.menuOpen = !s.menuOpen;
-    if (hit === 'ctrl_close') s.menuOpen = false;
+    else if (hit === 'menu_scrim') s.menuOpen = false;
     if (hit === 'capo_up' || t === '+') s.capo = Math.min(7, (s.capo || 0) + 1);
     if (hit === 'capo_down' || t === '-') s.capo = Math.max(0, (s.capo || 0) - 1);
 
@@ -476,6 +497,10 @@ module.exports = {
     if (hit === 'strum') {
       var pp = PROGS[s.page || 0];
       audioPlay(env, renderProgression(pp.chords, s.capo || 0), false);
+    }
+    // Touch a chord diagram to strum just that chord.
+    if (hit && hit.indexOf('play:') === 0) {
+      audioPlay(env, renderChord(hit.slice(5), s.capo || 0), false);
     }
 
     ctx.clear('#FFFFFF');
@@ -510,8 +535,8 @@ module.exports = {
     drawPageIndicator(ctx, env, res.page, res.totalPages, PAD,
                       h - GAP - pagerIndicatorH, w - PAD * 2, pagerIndicatorH);
 
-    // Controls sheet on top of everything.
-    if (s.menuOpen) drawControls(ctx, env, s);
+    // Controls dropdown on top of everything, anchored under the header.
+    if (s.menuOpen) drawControls(ctx, env, s, y - GAP);
   },
 
   destroy: function(env) {
