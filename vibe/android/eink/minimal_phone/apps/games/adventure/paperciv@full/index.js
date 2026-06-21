@@ -1557,6 +1557,103 @@ function drawTechScreen(ctx, env, s, W, H) {
 
 // ── City screen art helpers ──
 
+// Classify the land around a city (radius 2) into a backdrop biome.
+function cityBiome(s, city) {
+  var water = 0, mountain = 0, hills = 0, forest = 0, desert = 0, swamp = 0;
+  for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++) {
+    if (dr === 0 && dc === 0) continue;
+    var nr = city.r + dr, nc = city.c + dc;
+    if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) continue;
+    var t = s.map[nr * MCOLS + nc];
+    if (isWater(t)) water++;
+    else if (t === T_MOUNTAIN) mountain++;
+    else if (t === T_HILLS) hills++;
+    else if (t === T_FOREST) forest++;
+    else if (t === T_DESERT) desert++;
+    else if (t === T_SWAMP) swamp++;
+  }
+  if (water >= 2) return 'coast';
+  if (mountain >= 1 || hills >= 3) return 'mountain';
+  if (forest >= 3) return 'forest';
+  if (desert >= 3) return 'desert';
+  if (swamp >= 3) return 'swamp';
+  return 'plains';
+}
+
+// A distant, thin-line landscape behind the skyline, chosen by biome. Drawn
+// before the buildings so the solid-black silhouette overlays it; only the
+// scenery rising into open sky (and peeking through gaps) shows.
+function drawCityLandscape(ctx, x, y, w, h, biome, seed) {
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  var groundY = y + h - 5;
+  var sd = (seed ^ 0x5bd1e995) & 0x7fffffff;
+
+  function sun(sxp, syp, r) {
+    ctx.drawCircle(sxp, syp, r);
+    for (var a = 0; a < 8; a++) {
+      var ang = a * Math.PI / 4;
+      ctx.drawLine(sxp + Math.cos(ang) * (r + 2), syp + Math.sin(ang) * (r + 2),
+                   sxp + Math.cos(ang) * (r + 6), syp + Math.sin(ang) * (r + 6));
+    }
+  }
+  function bird(bxp, byp) {
+    ctx.drawLine(bxp - 5, byp + 3, bxp, byp);
+    ctx.drawLine(bxp, byp, bxp + 5, byp + 3);
+  }
+
+  if (biome === 'mountain') {
+    var peaks = 4, pw = w / peaks;
+    for (var p = 0; p < peaks; p++) {
+      var px = x + p * pw;
+      sd = rng(sd);
+      var top = y + 6 + (sd % Math.max(1, Math.floor(h * 0.45)));
+      ctx.drawLine(px, groundY, px + pw / 2, top);
+      ctx.drawLine(px + pw / 2, top, px + pw, groundY);
+      ctx.drawLine(px + pw / 2 - 4, top + 7, px + pw / 2 + 4, top + 7); // snow line
+    }
+  } else if (biome === 'forest') {
+    sun(x + Math.floor(w * 0.78), y + 15, 8);
+    var tn = 9, tw = w / tn, ty = y + Math.floor(h * 0.42);
+    for (var i = 0; i < tn; i++) {
+      var tx = x + i * tw + tw * 0.5;
+      ctx.drawLine(tx, ty, tx - 5, ty + 13);
+      ctx.drawLine(tx, ty, tx + 5, ty + 13);
+      ctx.drawLine(tx - 5, ty + 13, tx + 5, ty + 13);
+    }
+  } else if (biome === 'desert') {
+    sun(x + Math.floor(w * 0.5), y + 16, 10);
+    var dy = y + Math.floor(h * 0.55);
+    ctx.drawLine(x, dy + 8, x + w * 0.4, dy);
+    ctx.drawLine(x + w * 0.4, dy, x + w * 0.72, dy + 10);
+    ctx.drawLine(x + w * 0.28, dy + 18, x + w * 0.85, dy + 6);
+  } else if (biome === 'coast') {
+    sun(x + Math.floor(w * 0.5), y + 16, 9);
+    bird(x + Math.floor(w * 0.30), y + 12);
+    bird(x + Math.floor(w * 0.40), y + 18);
+    bird(x + Math.floor(w * 0.66), y + 14);
+    for (var r2 = 0; r2 < 2; r2++) {
+      var wy = groundY - 14 + r2 * 6;
+      for (var wx = x + 4; wx < x + w - 4; wx += 18) ctx.drawLine(wx, wy, wx + 8, wy);
+    }
+  } else { // plains / grass / swamp — rolling hills + sun
+    sun(x + Math.floor(w * 0.5), y + 15, 8);
+    var hy = y + Math.floor(h * 0.5), segs = 3, sw = w / segs;
+    for (var k = 0; k < segs; k++) {
+      var hx = x + k * sw;
+      ctx.drawLine(hx, hy + 11, hx + sw * 0.5, hy);
+      ctx.drawLine(hx + sw * 0.5, hy, hx + sw, hy + 11);
+    }
+    if (biome === 'swamp') {
+      for (var rq = 0; rq < 3; rq++) ctx.drawLine(x + 8 + rq * 30, groundY - 10, x + 20 + rq * 30, groundY - 10);
+    }
+  }
+
+  // Full-width horizon so the ground spans corner to corner behind the badges.
+  ctx.setColor('#000000');
+  ctx.fillRect(x, groundY, w, 3);
+}
+
 // One skyline building. roof selects a distinctive rooftop so a structure reads
 // as a specific landmark (battlement = walls/castle, dome = library/university,
 // silo = granary, awning = marketplace, arch = aqueduct, flat = plain house).
@@ -1803,9 +1900,11 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setLineWidth(RULE);
   ctx.strokeRect(innerX, y, innerW, bannerH);
   ctx.setLineWidth(1);
-  // Skyline is inset from both ends so it never runs under the corner badges.
+  // Backdrop landscape fills the whole frame (corners covered later by badges);
+  // the skyline is inset so buildings never run under those badges.
   var skyInset = 50;
-  ctx.clip(innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4);
+  ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
+  drawCityLandscape(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityBiome(s, city), city.r * 131 + city.c * 17);
   var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
   ctx.unclip();
 
