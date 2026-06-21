@@ -10,8 +10,55 @@ var PC_ART = 56;
 var MCOLS = 40, MROWS = 30, CELL = 56;
 var VIEW_COLS = 10, VIEW_ROWS = 10;
 var MAP_X = 4, MAP_Y = 114;
+// Hex layout: pointy-top hexes inscribed in a CELL x CELL box, "odd-r" offset
+// (odd map rows shoved right by half a cell). Rows pitch at 3/4 of the box so
+// the slanted edges interlock. HROW is set in setMapLayout alongside CELL.
+var HROW = Math.round(CELL * 0.75);
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
+
+// Vertices of a pointy-top hexagon inscribed in the [sx,sx+sz] x [sy,sy+sz] box.
+function hexPts(sx, sy, sz) {
+  var hw = sz * 0.5, q = sz * 0.25;
+  return [ sx + hw, sy,
+           sx + sz, sy + q,
+           sx + sz, sy + sz - q,
+           sx + hw, sy + sz,
+           sx,      sy + sz - q,
+           sx,      sy + q ];
+}
+
+// Is local point (lx,ly) inside the inscribed hexagon of a size-sz box?
+function inHex(lx, ly, sz) {
+  var hw = sz * 0.5, q = sz * 0.25, sl = q / hw;
+  if (lx < 0 || lx > sz || ly < 0 || ly > sz) return false;
+  if (lx < hw) {
+    if (ly < q - sl * lx) return false;
+    if (ly > sz - q + sl * lx) return false;
+  } else {
+    if (ly < sl * (lx - hw)) return false;
+    if (ly > sz - sl * (lx - hw)) return false;
+  }
+  return true;
+}
+
+// Screen top-left of a tile's box. vc/vr are view-relative; mr is the absolute
+// map row (its parity drives the odd-row half-cell shift).
+function tileScreenX(vc, mr) { return MAP_X + vc * CELL + ((mr & 1) ? (CELL >> 1) : 0); }
+function tileScreenY(vr) { return MAP_Y + vr * HROW; }
+
+// Six hex neighbors of (r,c) in odd-r offset coordinates.
+function hexNeighbors(r, c) {
+  var odd = (r & 1) === 1;
+  return odd
+    ? [[r, c - 1], [r, c + 1], [r - 1, c], [r - 1, c + 1], [r + 1, c], [r + 1, c + 1]]
+    : [[r, c - 1], [r, c + 1], [r - 1, c - 1], [r - 1, c], [r + 1, c - 1], [r + 1, c]];
+}
+function isHexNeighbor(r1, c1, r2, c2) {
+  var n = hexNeighbors(r1, c1);
+  for (var i = 0; i < n.length; i++) if (n[i][0] === r2 && n[i][1] === c2) return true;
+  return false;
+}
 
 function pcLineH(size) { return Math.ceil(size * 1.16); }
 
@@ -43,10 +90,14 @@ function setMapLayout(env, y) {
   // Rows follow from that cell size; keep at least 4 rows visible.
   var minCell = pcMinCell(env);
   VIEW_COLS = clamp(Math.floor(availW / minCell), 6, MCOLS);
-  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 4)), 40, 96);
-  VIEW_ROWS = clamp(Math.floor(availH / CELL), 4, MROWS);
-  MAP_PX_W = VIEW_COLS * CELL;
-  MAP_PX_H = VIEW_ROWS * CELL;
+  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3)), 40, 96);
+  // Hex rows pitch at 3/4 CELL, so more rows fit than a square grid would allow.
+  HROW = Math.round(CELL * 0.75);
+  VIEW_ROWS = clamp(Math.floor((availH - CELL * 0.25) / HROW), 4, MROWS);
+  // Odd rows shove right by half a cell — widen the band by that half so their
+  // right column isn't clipped away.
+  MAP_PX_W = VIEW_COLS * CELL + (CELL >> 1);
+  MAP_PX_H = (VIEW_ROWS - 1) * HROW + CELL;
   MAP_X = Math.floor((W - MAP_PX_W) / 2);
   MAP_Y = y;
   BTM_Y = MAP_Y + MAP_PX_H + 2;
@@ -907,17 +958,24 @@ function drawCell(ctx, r, c, s, sx, sy) {
   // Draw all cell art in PC_ART space, scaled to fill the live CELL.
   ctx = scaleCtx(ctx, sx, sy, CELL / PC_ART);
 
-  // Background fill — white, with stipple texture for water
+  // Background fill — white hexagon. Filling the hex (not the box) also wipes any
+  // art that bled in from the row above, since their hexes never overlap.
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(sx, sy, PC_ART, PC_ART);
+  ctx.fillPolygon(hexPts(sx, sy, PC_ART));
   ctx.setColor('#000000');
   if (terr === T_OCEAN) {
-    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
+    // Full stipple, masked to the hexagon so the texture doesn't square off.
+    for (var oy = 0; oy < PC_ART; oy += 2) {
+      var ooff = (oy % 4 === 0) ? 0 : 1;
+      for (var ox = ooff; ox < PC_ART; ox += 2) {
+        if (inHex(ox, oy, PC_ART)) ctx.fillRect(sx + ox, sy + oy, 1, 1);
+      }
+    }
   } else if (terr === T_COAST) {
-    // Sparser stipple — every 4th pixel
+    // Sparser stipple — every 4th pixel, masked to the hexagon
     for (var py = 0; py < PC_ART; py += 4) {
       for (var px = (py % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
-        ctx.fillRect(sx + px, sy + py, 1, 1);
+        if (inHex(px, py, PC_ART)) ctx.fillRect(sx + px, sy + py, 1, 1);
       }
     }
   }
@@ -1057,12 +1115,22 @@ function drawCell(ctx, r, c, s, sx, sy) {
   // Dim cells (explored but out of sight): overlay a stipple to fade them
   if (dim) {
     ctx.setColor('#FFFFFF');
-    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
+    for (var dy = 0; dy < PC_ART; dy += 2) {
+      var doff = (dy % 4 === 0) ? 0 : 1;
+      for (var dx = doff; dx < PC_ART; dx += 2) {
+        if (inHex(dx, dy, PC_ART)) ctx.fillRect(sx + dx, sy + dy, 1, 1);
+      }
+    }
   }
 
-  // Grid lines
+  // Hex outline
   ctx.setColor('#000000');
-  ctx.strokeRect(sx, sy, PC_ART, PC_ART);
+  ctx.setLineWidth(1);
+  var hp = hexPts(sx, sy, PC_ART);
+  for (var e = 0; e < 6; e++) {
+    var a = e * 2, b = ((e + 1) % 6) * 2;
+    ctx.drawLine(hp[a], hp[a + 1], hp[b], hp[b + 1]);
+  }
 }
 
 // Draw unit as a detailed warrior figure inside badge
@@ -1466,17 +1534,18 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
 }
 
 function drawCursor(ctx, s) {
-  var sx = MAP_X + (s.cursorC - s.viewC)*CELL;
-  var sy = MAP_Y + (s.cursorR - s.viewR)*CELL;
-  if (sx<MAP_X||sy<MAP_Y||sx>=MAP_X+MAP_PX_W||sy>=MAP_Y+MAP_PX_H) return;
+  var sx = tileScreenX(s.cursorC - s.viewC, s.cursorR);
+  var sy = tileScreenY(s.cursorR - s.viewR);
+  if (sx < MAP_X - CELL || sy < MAP_Y - CELL || sx >= MAP_X + MAP_PX_W || sy >= MAP_Y + MAP_PX_H) return;
   ctx.setColor('#000000');
-  var L = Math.max(16, Math.floor(CELL * 0.28));
-  var T = Math.max(4, Math.floor(CELL * 0.06));
-  // Corner brackets — thick for e-ink
-  ctx.fillRect(sx,sy,L,T); ctx.fillRect(sx,sy,T,L);
-  ctx.fillRect(sx+CELL-L,sy,L,T); ctx.fillRect(sx+CELL-T,sy,T,L);
-  ctx.fillRect(sx,sy+CELL-T,L,T); ctx.fillRect(sx,sy+CELL-L,T,L);
-  ctx.fillRect(sx+CELL-L,sy+CELL-T,L,T); ctx.fillRect(sx+CELL-T,sy+CELL-L,T,L);
+  // Bold hexagon outline, drawn twice (inset) for an e-ink-readable double ring.
+  ctx.setLineWidth(Math.max(3, Math.floor(CELL * 0.06)));
+  var hp = hexPts(sx, sy, CELL);
+  for (var e = 0; e < 6; e++) {
+    var a = e * 2, b = ((e + 1) % 6) * 2;
+    ctx.drawLine(hp[a], hp[a + 1], hp[b], hp[b + 1]);
+  }
+  ctx.setLineWidth(1);
 }
 
 // ── Tech screen ──
@@ -2352,11 +2421,13 @@ module.exports = {
     // ── Map with clipping ──
     ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);
 
+    // Render top-to-bottom so each hex's white fill cleans bleed from the row above.
+    // One extra column covers the half-cell offset of odd rows.
     for (var vr = 0; vr < VIEW_ROWS; vr++) {
-      for (var vc = 0; vc < VIEW_COLS; vc++) {
+      for (var vc = 0; vc <= VIEW_COLS; vc++) {
         var mr = s.viewR + vr, mc = s.viewC + vc;
         if (mr<0||mr>=MROWS||mc<0||mc>=MCOLS) continue;
-        drawCell(ctx, mr, mc, s, MAP_X+vc*CELL, MAP_Y+vr*CELL);
+        drawCell(ctx, mr, mc, s, tileScreenX(vc, mr), tileScreenY(vr));
       }
     }
 
@@ -2364,8 +2435,8 @@ module.exports = {
     for (var i=0;i<s.cities.length;i++) {
       var c=s.cities[i];
       var vr=c.r-s.viewR, vc=c.c-s.viewC;
-      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>=VIEW_COLS) continue;
-      drawCityOnMap(ctx, c, s, MAP_X+vc*CELL, MAP_Y+vr*CELL);
+      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>VIEW_COLS) continue;
+      drawCityOnMap(ctx, c, s, tileScreenX(vc, c.r), tileScreenY(vr));
     }
 
     // units in view
@@ -2373,18 +2444,18 @@ module.exports = {
     for (var i=0;i<s.units.length;i++) {
       var u=s.units[i];
       var vr=u.r-s.viewR, vc=u.c-s.viewC;
-      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>=VIEW_COLS) continue;
-      drawUnitOnMap(ctx, u, s, i===s.curUnit&&u.owner===0, MAP_X+vc*CELL, MAP_Y+vr*CELL);
+      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>VIEW_COLS) continue;
+      drawUnitOnMap(ctx, u, s, i===s.curUnit&&u.owner===0, tileScreenX(vc, u.r), tileScreenY(vr));
     }
 
     // Movement indicators — show valid moves around selected unit
     if (selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0) {
-      var dirs8 = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
-      for (var di=0; di<dirs8.length; di++) {
-        var mr = selUnit.r+dirs8[di][0], mc = selUnit.c+dirs8[di][1];
+      var hexDirs = hexNeighbors(selUnit.r, selUnit.c);
+      for (var di=0; di<hexDirs.length; di++) {
+        var mr = hexDirs[di][0], mc = hexDirs[di][1];
         if (mr<0||mr>=MROWS||mc<0||mc>=MCOLS) continue;
         var vr2 = mr-s.viewR, vc2 = mc-s.viewC;
-        if (vr2<0||vr2>=VIEW_ROWS||vc2<0||vc2>=VIEW_COLS) continue;
+        if (vr2<0||vr2>=VIEW_ROWS||vc2<0||vc2>VIEW_COLS) continue;
         var mterr = s.map[mr*MCOLS+mc];
         var udata2 = UNITS[selUnit.type];
         var occ = unitAt(s, mr, mc, s.curUnit);
@@ -2403,7 +2474,7 @@ module.exports = {
           }
         }
         if (!canMove) continue;
-        var mx = MAP_X+vc2*CELL, my = MAP_Y+vr2*CELL;
+        var mx = tileScreenX(vc2, mr), my = tileScreenY(vr2);
         // Draw move dot indicator
         var isEnemy = occ>=0 && s.units[occ].owner!==selUnit.owner;
         if (isEnemy) {
@@ -2413,11 +2484,14 @@ module.exports = {
           var mark = Math.max(7, Math.floor(CELL * 0.12));
           thickLine(ctx, acx-mark, acy-mark, acx+mark, acy+mark);
           thickLine(ctx, acx-mark, acy+mark, acx+mark, acy-mark);
-          // Outline the cell
-          ctx.fillRect(mx, my, CELL, 3);
-          ctx.fillRect(mx, my+CELL-3, CELL, 3);
-          ctx.fillRect(mx, my, 3, CELL);
-          ctx.fillRect(mx+CELL-3, my, 3, CELL);
+          // Outline the hex
+          ctx.setLineWidth(Math.max(3, Math.floor(CELL * 0.05)));
+          var ehp = hexPts(mx, my, CELL);
+          for (var ee = 0; ee < 6; ee++) {
+            var ea = ee*2, eb = ((ee+1)%6)*2;
+            ctx.drawLine(ehp[ea], ehp[ea+1], ehp[eb], ehp[eb+1]);
+          }
+          ctx.setLineWidth(1);
         } else {
           // Move indicator — dot in center
           var dotR = Math.max(5, Math.floor(CELL * 0.08));
@@ -2567,13 +2641,22 @@ module.exports = {
 
     // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
     if (!s.menu && env.input.hit==='map') {
-      var tc=Math.floor((env.input.touch.x-MAP_X)/CELL)+s.viewC;
-      var tr=Math.floor((env.input.touch.y-MAP_Y)/CELL)+s.viewR;
+      // Nearest hex center to the touch point (Voronoi of centers == the hex grid).
+      var tpx = env.input.touch.x, tpy = env.input.touch.y, tr = -1, tc = -1, bestD = 1e9;
+      for (var pvr = 0; pvr < VIEW_ROWS; pvr++) {
+        for (var pvc = 0; pvc <= VIEW_COLS; pvc++) {
+          var pmr = s.viewR + pvr, pmc = s.viewC + pvc;
+          if (pmr<0||pmr>=MROWS||pmc<0||pmc>=MCOLS) continue;
+          var ccx = tileScreenX(pvc, pmr) + CELL/2, ccy = tileScreenY(pvr) + CELL/2;
+          var ddx = tpx-ccx, ddy = tpy-ccy, dd = ddx*ddx+ddy*ddy;
+          if (dd < bestD) { bestD = dd; tr = pmr; tc = pmc; }
+        }
+      }
       if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
         if (canMoveUnit) {
           var dr=tr-selUnit.r, dc=tc-selUnit.c;
-          // Adjacent cell — move directly there
-          if (Math.abs(dr)<=1 && Math.abs(dc)<=1 && (dr!==0||dc!==0)) {
+          // Adjacent hex — move directly there
+          if (isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
             moveUnit(s,s.curUnit,dr,dc);
             s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c;
           } else if (dr===0&&dc===0) {
