@@ -229,15 +229,38 @@ function metroStart(env, bpm) {
   });
 }
 
+// pause() + release() issued as INDEPENDENT tasks (not nested) so neither can
+// block the other, and release() destroys the native track => guaranteed silence.
+function releaseHandle(env, h) {
+  if (h == null) return;
+  env.jni.call(h, 'pause', '()V', [], function() {});
+  env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+}
+
+// Free any tracks left under the OLD per-play cache key ('tracks'). Earlier
+// code versions created looping tracks stored there; they survive hot reload
+// in env.cache and would loop forever otherwise. Safe to drain on any stop.
+function drainLegacy(env) {
+  var list = env.cache('tracks');
+  if (!list || !list.length) return;
+  env.cache('tracks', []);
+  for (var i = 0; i < list.length; i++) releaseHandle(env, list[i]);
+}
+
 function metroStop(env) {
+  drainLegacy(env);
   var h = env.cache('metroTrack');
   if (h == null) return;
   env.cache('metroTrack', null);
-  env.jni.call(h, 'pause', '()V', [], function() {
-    env.jni.call(h, 'flush', '()V', [], function() {
-      env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
-    });
-  });
+  releaseHandle(env, h);
+}
+
+// Silence the shared streaming track but keep it for reuse (pause + flush).
+function stopStream(env) {
+  var s = env.cache('streamTrack');
+  if (s == null) return;
+  env.jni.call(s, 'pause', '()V', [], function() {});
+  env.jni.call(s, 'flush', '()V', [], function() {});
 }
 
 // Tear everything down (widget destroy).
@@ -246,9 +269,7 @@ function audioStop(env) {
   var s = env.cache('streamTrack');
   if (s != null) {
     env.cache('streamTrack', null);
-    env.jni.call(s, 'pause', '()V', [], function() {
-      env.jni.call(s, 'release', '()V', [], function() { env.jni.release(s); });
-    });
+    releaseHandle(env, s);
   }
 }
 
@@ -532,7 +553,8 @@ function drawControls(ctx, env, s, topY) {
   drawButton(ctx, env, s.metroOn ? 'Stop metronome' : 'Start metronome',
              ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn });
   ry += rowH + GAP;
-  drawButton(ctx, env, 'Play progression', ix, ry, iw, rowH, 'strum');
+  drawButton(ctx, env, s.progOn ? 'Stop progression' : 'Play progression',
+             ix, ry, iw, rowH, 'strum', { filled: !!s.progOn });
 }
 
 module.exports = {
@@ -540,7 +562,7 @@ module.exports = {
   params: {},
 
   init: function(env) {
-    initState(env, { page: 0, capo: 0, bpm: 90, metroOn: false, menuOpen: false });
+    initState(env, { page: 0, capo: 0, bpm: 90, metroOn: false, menuOpen: false, progOn: false });
   },
 
   render: function(ctx, env) {
@@ -565,13 +587,27 @@ module.exports = {
     } else if (bpmChanged && s.metroOn) {
       metroStart(env, s.bpm || 90);   // restart at new tempo
     }
-    if (hit === 'strum') {
-      var pp = PROGS[s.page || 0];
-      audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90));
+    // Auto-clear the progression flag once it has run its length.
+    if (s.progOn && s.progEndsAt && Number(env.system.time) >= s.progEndsAt) {
+      s.progOn = false;
     }
-    // Touch a chord diagram to strum just that chord.
+    // Play progression toggles to Stop while it's running.
+    if (hit === 'strum') {
+      if (s.progOn) { stopStream(env); s.progOn = false; }
+      else {
+        var pp = PROGS[s.page || 0];
+        audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90));
+        var durMs = Math.round(pp.chords.length * (60 / (s.bpm || 90)) * 4 * 1000) + 500;
+        s.progOn = true;
+        s.progEndsAt = Number(env.system.time) + durMs;
+        env.timeout(durMs);            // wake to reset the button when it ends
+      }
+    }
+    // Touch a chord diagram to strum just that chord — auto-stops a progression
+    // (audioPlay pause/flushes the shared track first).
     if (hit && hit.indexOf('play:') === 0) {
       audioPlay(env, renderChord(hit.slice(5), s.capo || 0));
+      s.progOn = false;
     }
 
     ctx.clear('#FFFFFF');
