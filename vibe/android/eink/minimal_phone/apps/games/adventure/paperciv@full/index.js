@@ -1722,21 +1722,28 @@ function drawCityScreen(ctx, env, s, W, H) {
   // Pop + defence badges (white-backed so they read over the skyline)
   var defBonus = cityDefBonus(s, ci);
   function badge(bx, by, big, small) {
+    var R = 22;
     ctx.setColor('#FFFFFF');
-    ctx.fillCircle(bx, by, 18);
+    ctx.fillCircle(bx, by, R);
     ctx.setColor('#000000');
     ctx.setLineWidth(RULE);
-    ctx.drawCircle(bx, by, 18);
+    ctx.drawCircle(bx, by, R);
     ctx.setLineWidth(1);
-    ctx.setFont(FONT.title, 'mono');
+    // Stack the number above the label, both centred, with no vertical overlap.
+    var bigFont = FONT.body, smallFont = Math.max(10, FONT.small - 4);
+    ctx.setFont(bigFont, 'mono');
     var bm = ctx.measureText(big);
-    ctx.fillText(big, bx - bm.width / 2, by - bm.height / 2 - 2);
-    ctx.setFont(Math.max(11, FONT.small - 3));
+    ctx.setFont(smallFont);
     var sm = ctx.measureText(small);
-    ctx.fillText(small, bx - sm.width / 2, by + 6);
+    var totalH = bm.height + 1 + sm.height;
+    var topY = by - Math.floor(totalH / 2);
+    ctx.setFont(bigFont, 'mono');
+    ctx.fillText(big, bx - bm.width / 2, topY);
+    ctx.setFont(smallFont);
+    ctx.fillText(small, bx - sm.width / 2, topY + bm.height + 1);
   }
-  badge(innerX + innerW - 26, y + 24, '' + city.pop, 'POP');
-  badge(innerX + 26, y + 24, '' + defBonus, 'DEF');
+  badge(innerX + 26, y + 26, '' + city.pop, 'POP');
+  badge(innerX + innerW - 26, y + 26, '' + defBonus, 'DEF');
 
   y += bannerH + GAP;
 
