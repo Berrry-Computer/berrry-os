@@ -98,14 +98,32 @@ var TECHS = [
   {name:'Engineering',   cost:50, era:2, prereq:9,   unlocks:'Castle'},
   {name:'Gunpowder',     cost:60, era:3, prereq:10,  unlocks:'Musketeer'},
   {name:'Metallurgy',    cost:60, era:3, prereq:11,  unlocks:'Cannon'},
-  {name:'Navigation',    cost:55, era:3, prereq:7,   unlocks:'Frigate'},
+  {name:'Navigation',    cost:55, era:3, prereq:16,  unlocks:'Frigate'},
+  // Appended (indices 16+) so existing unit/impr/prereq indices stay valid.
+  // The tech screen sorts by era for display, so position here is cosmetic.
+  {name:'Sailing',       cost:14, era:0, prereq:3,   unlocks:'Galley'},
+  {name:'Currency',      cost:22, era:1, prereq:3,   unlocks:'Marketplace'},
+  {name:'Education',     cost:40, era:2, prereq:4,   unlocks:'University'},
 ];
 var ERA_NAMES = ['Ancient','Classical','Medieval','Renaissance'];
+
+// Display order for the tech screen: group by era then cost (techs are appended
+// to TECHS out of era order to keep indices stable, so sort for presentation).
+var TECH_ORDER = (function () {
+  var idx = [];
+  for (var i = 0; i < TECHS.length; i++) idx.push(i);
+  idx.sort(function (a, b) {
+    if (TECHS[a].era !== TECHS[b].era) return TECHS[a].era - TECHS[b].era;
+    if (TECHS[a].cost !== TECHS[b].cost) return TECHS[a].cost - TECHS[b].cost;
+    return a - b;
+  });
+  return idx;
+})();
 
 // ── Unit types ──
 var U_WARRIOR=0, U_SETTLER=1, U_ARCHER=2, U_SPEARMAN=3, U_SWORDSMAN=4,
     U_HORSEMAN=5, U_CATAPULT=6, U_KNIGHT=7, U_CROSSBOW=8, U_MUSKETEER=9,
-    U_CANNON=10, U_FRIGATE=11;
+    U_CANNON=10, U_FRIGATE=11, U_GALLEY=12;
 var UNITS = [
   {name:'Warrior',   ch:'W', str:2, hp:3, mov:1, cost:2, range:0, tech:-1,  sea:false},
   {name:'Settler',   ch:'S', str:0, hp:1, mov:2, cost:4, range:0, tech:0,   sea:false},
@@ -119,6 +137,7 @@ var UNITS = [
   {name:'Musketeer', ch:'M', str:6, hp:5, mov:1, cost:6, range:0, tech:13,  sea:false},
   {name:'Cannon',    ch:'O', str:8, hp:3, mov:1, cost:7, range:4, tech:14,  sea:false},
   {name:'Frigate',   ch:'F', str:4, hp:4, mov:4, cost:6, range:2, tech:15,  sea:true},
+  {name:'Galley',    ch:'G', str:2, hp:3, mov:3, cost:4, range:0, tech:16,  sea:true},
 ];
 
 // ── City improvements ──
@@ -128,6 +147,8 @@ var IMPR = [
   {name:'Walls',     cost:12, tech:5,  effect:'def',   val:3},
   {name:'Aqueduct',  cost:15, tech:9,  effect:'grow',  val:1},
   {name:'Castle',    cost:20, tech:12, effect:'def',   val:5},
+  {name:'Marketplace', cost:12, tech:17, effect:'gold', val:3},
+  {name:'University',  cost:16, tech:18, effect:'sci',  val:4},
 ];
 
 var CITY_GROW_FOOD = 10;
@@ -373,6 +394,16 @@ function cityAt(s, r, c) {
   return -1;
 }
 
+function cityIsCoastal(s, city) {
+  for (var dr=-1;dr<=1;dr++) for (var dc=-1;dc<=1;dc++) {
+    if (dr===0 && dc===0) continue;
+    var nr=city.r+dr, nc=city.c+dc;
+    if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
+    if (isWater(s.map[nr*MCOLS+nc])) return true;
+  }
+  return false;
+}
+
 function hasTech(s, owner, techIdx) {
   return techIdx < 0 || s.techs[owner][techIdx];
 }
@@ -604,10 +635,12 @@ function endTurn(s) {
         var t=s.map[nr*MCOLS+nc];
         food+=TERR_FOOD[t]; prod+=TERR_PROD[t]; gold+=TERR_GOLD[t];
       }
-      // granary bonus
+      // building yield bonuses — granary (food), marketplace (gold)
       if (city.improvements) {
         for (var j=0;j<city.improvements.length;j++) {
-          if (IMPR[city.improvements[j]].effect==='food') food += IMPR[city.improvements[j]].val;
+          var eff = IMPR[city.improvements[j]].effect;
+          if (eff==='food') food += IMPR[city.improvements[j]].val;
+          else if (eff==='gold') gold += IMPR[city.improvements[j]].val;
         }
       }
       city.food += food;
@@ -742,7 +775,7 @@ function doAI(s) {
     // build best available unit
     var best = U_WARRIOR;
     for (var ut=0; ut<UNITS.length; ut++) {
-      if (ut===U_SETTLER || ut===U_FRIGATE) continue;
+      if (ut===U_SETTLER || ut===U_FRIGATE || ut===U_GALLEY) continue;
       if (canBuild(s,1,ut)) best = ut;
     }
     // occasionally build settlers if few cities
@@ -1231,6 +1264,23 @@ function drawUnitIcon(ctx, type, cx, cy, r, light) {
       thickLine(ctx, cx-10, cy+6, cx-4, cy+4);
       thickLine(ctx, cx-4, cy+4, cx+4, cy+6);
       break;
+    case U_GALLEY: // Small oared boat with a single square sail
+      ctx.setColor(col);
+      // Hull
+      fillTri(ctx, cx-11, cy+3, cx+11, cy+3, cx, cy+9);
+      ctx.fillRect(cx-11, cy+1, 22, 3);
+      // Short mast + square sail
+      ctx.fillRect(cx-1, cy-9, 2, 11);
+      ctx.fillRect(cx-6, cy-9, 12, 7);
+      ctx.setColor(alt);
+      ctx.fillRect(cx-4, cy-7, 8, 3);
+      ctx.setColor(col);
+      // Oars dipping into the water
+      thickLine(ctx, cx-9, cy+3, cx-12, cy+8);
+      thickLine(ctx, cx-3, cy+3, cx-6, cy+8);
+      thickLine(ctx, cx+3, cy+3, cx+6, cy+8);
+      thickLine(ctx, cx+9, cy+3, cx+12, cy+8);
+      break;
   }
 }
 
@@ -1405,10 +1455,11 @@ function drawTechScreen(ctx, env, s, W, H) {
     rowH: rowH,
     stateKey: 'techScroll',
     renderItem: function(i, x, iy, w) {
-      var tech = TECHS[i];
-      var owned = s.techs[0][i];
+      var ti = TECH_ORDER[i];
+      var tech = TECHS[ti];
+      var owned = s.techs[0][ti];
       var available = !owned && hasTech(s, 0, tech.prereq);
-      var isRes = s.researching[0] === i;
+      var isRes = s.researching[0] === ti;
 
       if (isRes) {
         ctx.setColor('#000000');
@@ -1431,7 +1482,7 @@ function drawTechScreen(ctx, env, s, W, H) {
       ctx.fillRect(x, iy + rowH - RULE, w, RULE);
 
       if (available && !isRes) {
-        env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + i);
+        env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + ti);
       }
     }
   });
@@ -1525,9 +1576,10 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.fillText('Train unit:', PAD, y);
   y += 20;
   var bx = PAD, btnH = 48, btnGap = 6;
+  var coastal = cityIsCoastal(s, city);
   for (var ut = 0; ut < UNITS.length; ut++) {
     if (!canBuild(s, 0, ut)) continue;
-    if (UNITS[ut].sea) continue;
+    if (UNITS[ut].sea && !coastal) continue; // ships need a coastal city
     var label = UNITS[ut].name + ' ' + UNITS[ut].cost;
     var isSel = city.prodType === 'unit' && city.prodIdx === ut;
     var bw = buttonWidth(ctx, label);
@@ -1611,6 +1663,8 @@ function drawHelpScreen(ctx, env, s, W, H) {
       'Crossbow — improved ranged',
       'Musketeer — powerful infantry',
       'Cannon — heavy siege (range 4)',
+      'Galley — early ship (needs Sailing)',
+      'Frigate — warship (needs Navigation)',
     ]},
     { title: 'TERRAIN', lines: [
       'Plains/Grass — easy to cross',
