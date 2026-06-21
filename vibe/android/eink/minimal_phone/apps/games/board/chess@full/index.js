@@ -645,11 +645,12 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Header
-    var y = drawHeader(ctx, env, 'Chess');
+    // Header — New Game lives as a header action (top-right)
+    var y = drawHeader(ctx, env, 'Chess', { action: { label: 'New Game', id: 'newgame' } });
 
-    // Board layout
-    var footerReserve = 190;
+    // Board layout — footer holds status + captures + keyboard input field
+    // (the New Game button moved to the header, freeing vertical room).
+    var footerReserve = 150;
     var rankGutter = 56;
     var maxBoardByWidth = W - PAD * 2 - rankGutter; // rank labels + edge padding
     var maxBoardByHeight = H - y - footerReserve; // status + controls above nav area
@@ -819,15 +820,6 @@ module.exports = {
       centerText(ctx, s.message, inputY, W);
       inputY += FONT.small + GAP;
     }
-
-    // New Game button
-    ctx.setFont(FONT.body);
-    var btnW = Math.max(220, buttonWidth(ctx, 'New Game') + 24), btnH = 56;
-    var btnX = (W - btnW) / 2;
-    var btnY = inputY + GAP;
-    var maxBtnY = H - footerReserve + GAP;
-    if (btnY > maxBtnY) btnY = maxBtnY;
-    drawButton(ctx, env, 'New Game', btnX, btnY, btnW, btnH, 'newgame', {});
 
     // Handle input
     this._handleInput(env, boardX, boardY, cellSize);
