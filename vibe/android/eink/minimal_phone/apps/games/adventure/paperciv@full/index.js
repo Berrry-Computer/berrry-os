@@ -32,7 +32,9 @@ function setMapLayout(env, y) {
   var bottomLimit = H - bottomPad;
   var btnH = pcButtonH(env);
   var smallLH = pcLineH(FONT.small);
-  var bottomPanelH = Math.max(smallLH * 3 + GAP * 2, btnH * 2 + GAP) + GAP * 2;
+  // Bottom bar is a single button row beside up to 3 status lines (action
+  // buttons share the row; Build/Ranged are mutually exclusive so 3 fit).
+  var bottomPanelH = Math.max(btnH, smallLH * 3) + GAP * 2;
   var availW = Math.max(240, W - PAD * 2);
   var availH = Math.max(200, bottomLimit - y - bottomPanelH);
 
@@ -1877,17 +1879,27 @@ module.exports = {
     var by = BTM_Y + GAP;
 
     if (s.phase==='won'||s.phase==='lost') {
+      // Centered modal box — independent of the (now compact) bottom panel.
+      var vbH = 188, vbY = Math.floor((H - vbH) / 2), vbX = PAD, vbW = W - PAD * 2;
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(vbX, vbY, vbW, vbH);
+      ctx.setColor('#000000');
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(vbX, vbY, vbW, vbH);
+      ctx.setLineWidth(1);
       ctx.setFont(FONT.heading);
-      centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', by+20, W);
+      centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', vbY+34, W);
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Turn '+s.turn, by+48, W);
+      centerText(ctx, 'Turn '+s.turn, vbY+82, W);
       var ngW = buttonWidth(ctx, 'New Game');
-      drawButton(ctx, env, 'New Game', Math.floor((W - ngW) / 2), by+72, ngW, 48, 'newgame');
+      drawButton(ctx, env, 'New Game', Math.floor((W - ngW) / 2), vbY+112, ngW, 52, 'newgame');
       if (env.input.hit==='newgame'||env.input.key==='n') newGame(env);
       return;
     }
 
-    // Bottom bar: status on the left, compact action cluster on the right.
+    // Bottom bar: a single row of content-sized action buttons packed against
+    // the right edge, with status text filling the space to their left.
+    // Build/Ranged are mutually exclusive, so there are at most 3 buttons.
     var actions = [];
     if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
       actions.push({ label: 'Build', id: 'build' });
@@ -1898,24 +1910,31 @@ module.exports = {
     actions.push({ label: 'Next', id: 'next' });
     actions.push({ label: 'End', id: 'endturn' });
 
-    var maxActionW = 0;
-    for (var ai = 0; ai < actions.length; ai++) {
-      maxActionW = Math.max(maxActionW, buttonWidth(ctx, actions[ai].label));
-    }
     var btnH = pcButtonH(env), btnGap = GAP;
-    var actionW = Math.min(Math.floor(W * 0.48), Math.max(360, maxActionW * 2 + GAP));
-    var actionX = W - footerInset - actionW;
+    var minBtnW = uiTouchSize(env, 72, { min: 64, max: 110 });
+    ctx.setFont(FONT.body);
+    var bx = W - footerInset;
+    var actionLeft = bx;
+    for (var ai = actions.length - 1; ai >= 0; ai--) {
+      var bw = Math.max(minBtnW, buttonWidth(ctx, actions[ai].label));
+      bx -= bw;
+      drawButton(ctx, env, actions[ai].label, bx, by, bw, btnH, actions[ai].id);
+      actionLeft = bx;
+      bx -= btnGap;
+    }
+
+    // Status text — one descriptive line, one message line, optional city line.
     var statusX = PAD;
-    var statusW = actionX - GAP - statusX;
-    var infoCols = layoutX(statusX, statusW).cols(2, GAP);
+    var statusW = Math.max(120, actionLeft - GAP - statusX);
+    var smallLH = pcLineH(FONT.small);
     var unitLine = '';
     var terrainLine = '';
     if (selUnit && selUnit.owner===0) {
       var mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
-      unitLine = UNITS[selUnit.type].name+'  Health '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
+      unitLine = UNITS[selUnit.type].name+'  HP '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        terrainLine = TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+' defense':'');
+        terrainLine = TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+' def':'');
       }
     } else {
       unitLine = 'No unit selected';
@@ -1924,37 +1943,16 @@ module.exports = {
         terrainLine = TERR_NAME[ti];
       }
     }
+    var line1 = terrainLine ? unitLine + '   ' + terrainLine : unitLine;
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    unitLine = fitText(ctx, unitLine, infoCols[0].w);
-    terrainLine = fitText(ctx, terrainLine, infoCols[1].w);
-    var smallLH = pcLineH(FONT.small);
-    ctx.fillText(unitLine, infoCols[0].x, by);
-    ctx.fillText(terrainLine, infoCols[1].x, by);
-
-    // message
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
+    ctx.fillText(fitText(ctx, line1, statusW), statusX, by);
     ctx.fillText(fitText(ctx, s.msg, statusW), statusX, by + smallLH);
-
-    // action buttons — scaled for touch and kept out of rounded corners
-    var actionRows = Math.ceil(actions.length / 2);
-    var actionH = actionRows * btnH + (actionRows - 1) * btnGap;
-    var btnY = by;
-    var actionCols = layoutX(actionX, actionW).cols(2, btnGap);
-    for (var ai = 0; ai < actions.length; ai++) {
-      var acol = ai % 2;
-      var arow = Math.floor(ai / 2);
-      drawButton(ctx, env, actions[ai].label, actionCols[acol].x, btnY + arow * (btnH + btnGap),
-        actionCols[acol].w, btnH, actions[ai].id);
-    }
 
     // city quick-panel if cursor on own city
     var cci = cityAt(s, s.cursorR, s.cursorC);
     if (cci >= 0 && s.cities[cci].owner === 0) {
       var city = s.cities[cci];
-      ctx.setFont(FONT.small);
-      ctx.setColor('#000000');
       var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
       ctx.fillText(fitText(ctx, city.name+' building: '+pn, statusW), statusX, by + smallLH * 2);
     }
