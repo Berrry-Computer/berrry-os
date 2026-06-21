@@ -580,6 +580,9 @@ var _validMoves = null;
 var _validMovesFor = -1;
 var _boardKey = '';
 var _aiThinking = false;
+// Incremental AI search — spread root-move evaluation across timer ticks so the
+// render thread never blocks long enough for the OS to flag the app "not responding".
+var _aiSearch = null;
 
 function getBoardKey(s) {
   return s.board.join(',') + '|' + s.whiteTurn + '|' + s.epSq + '|' + s.castleRights.join('');
@@ -631,6 +634,7 @@ module.exports = {
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';
+    _aiSearch = null;
   },
 
   render: function(ctx, env) {
@@ -855,24 +859,15 @@ module.exports = {
       s.message = '';
       _validMoves = null;
       _validMovesFor = -1;
+      _aiSearch = null;
       return;
     }
 
     if (s.gameOver) return;
 
-    // AI turn (black) — defer so "thinking" message renders first
+    // AI turn (black) — searched incrementally across timer ticks (see _stepAI)
     if (!s.whiteTurn && !s.gameOver) {
-      if (!s.thinking) {
-        s.thinking = true;
-        env.timer(50);
-        return;
-      }
-      var aiMv = bestMove(s.board, false, s.epSq, s.castleRights);
-      s.thinking = false;
-      env.cancelTimers();
-      if (aiMv) {
-        this._applyPlayerMove(s, aiMv);
-      }
+      this._stepAI(env, s);
       return;
     }
 
@@ -915,6 +910,59 @@ module.exports = {
         }
       }
     }
+  },
+
+  // Incremental AI search. A depth-3 minimax over a full root move list takes
+  // several seconds in JSC on e-ink — running it in one synchronous call blocks
+  // the render thread and trips the OS ANR watchdog. Instead we evaluate root
+  // moves a few at a time, yielding back to the main loop between batches via a
+  // timer. Root moves are independent (no alpha-beta sharing at the root, same
+  // as the old bestMove), so the chosen move is identical — just spread out.
+  _stepAI: function(env, s) {
+    // Kick off: stand up the search, paint "AI thinking..." this frame, then
+    // start stepping on the next timer tick (no compute yet, so the message shows).
+    if (!_aiSearch) {
+      s.thinking = true;
+      _aiSearch = {
+        board: s.board,
+        epSq: s.epSq,
+        cr: s.castleRights,
+        moves: legalMoves(s.board, false, s.epSq, s.castleRights),
+        idx: 0,
+        best: null,
+        bestVal: 999999, // AI is black → minimizes white-positive eval
+        depth: 3
+      };
+      env.timer(30);
+      return;
+    }
+
+    var srch = _aiSearch;
+
+    // Finished evaluating every root move → commit the best one.
+    if (srch.idx >= srch.moves.length) {
+      var mv = srch.best;
+      _aiSearch = null;
+      s.thinking = false;
+      env.cancelTimers();
+      if (mv) this._applyPlayerMove(s, mv);
+      return;
+    }
+
+    // Evaluate root moves until we blow a small wall-clock budget, then yield.
+    // The budget (not a fixed count) keeps each tick short regardless of how
+    // many replies a given position has or how fast the device is.
+    var deadline = Date.now() + 120;
+    do {
+      var rmv = srch.moves[srch.idx];
+      var nepSq = newEpSq(srch.board, rmv, false);
+      var ncr = newCastleRights(srch.board, rmv, srch.cr, false);
+      var nb = applyMove(srch.board, rmv, false, srch.epSq, srch.cr);
+      var val = minimax(nb, srch.depth - 1, -999999, 999999, true, nepSq, ncr);
+      if (val < srch.bestVal) { srch.bestVal = val; srch.best = rmv; }
+      srch.idx++;
+    } while (srch.idx < srch.moves.length && Date.now() < deadline);
+    // timer is still armed; next tick continues from srch.idx
   },
 
   _handleSquareTap: function(s, sq) {
@@ -1023,5 +1071,6 @@ module.exports = {
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';
+    _aiSearch = null;
   }
 };
