@@ -60,6 +60,24 @@ function isHexNeighbor(r1, c1, r2, c2) {
   return false;
 }
 
+// Offset (odd-r) -> cube coords, for true hex distance.
+function offToCube(r, c) {
+  var q = c - ((r - (r & 1)) >> 1);
+  return [q, r, -q - r];
+}
+function hexDistance(r1, c1, r2, c2) {
+  var a = offToCube(r1, c1), b = offToCube(r2, c2);
+  return (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 2;
+}
+
+// The tiles a city works: its own hex + the 6 ring neighbors (7 total),
+// replacing the old 3x3 (9-tile) square footprint.
+function cityWorkTiles(r, c) {
+  var t = [[r, c]], n = hexNeighbors(r, c);
+  for (var i = 0; i < n.length; i++) t.push(n[i]);
+  return t;
+}
+
 function pcLineH(size) { return Math.ceil(size * 1.16); }
 
 function pcButtonH(env) {
@@ -298,11 +316,6 @@ function findLand(map, startR, startC, seed) {
   return {r: startR, c: startC};
 }
 
-function dist(r1,c1,r2,c2) {
-  var dr=r1-r2, dc=c1-c2;
-  return Math.sqrt(dr*dr+dc*dc);
-}
-
 // ── Game state ──
 function newGame(env) {
   var s = env.state;
@@ -446,9 +459,9 @@ function cityAt(s, r, c) {
 }
 
 function cityIsCoastal(s, city) {
-  for (var dr=-1;dr<=1;dr++) for (var dc=-1;dc<=1;dc++) {
-    if (dr===0 && dc===0) continue;
-    var nr=city.r+dr, nc=city.c+dc;
+  var nb = hexNeighbors(city.r, city.c);
+  for (var i=0;i<nb.length;i++) {
+    var nr=nb[i][0], nc=nb[i][1];
     if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
     if (isWater(s.map[nr*MCOLS+nc])) return true;
   }
@@ -633,7 +646,7 @@ function rangedAttack(s, ai, tr, tc) {
   var atk = s.units[ai];
   var range = UNITS[atk.type].range;
   if (range <= 0) return false;
-  if (dist(atk.r, atk.c, tr, tc) > range) return false;
+  if (hexDistance(atk.r, atk.c, tr, tc) > range) return false;
   var ei = unitAt(s, tr, tc, ai);
   if (ei < 0 || s.units[ei].owner === atk.owner) return false;
 
@@ -694,9 +707,10 @@ function endTurn(s) {
           if (IMPR[city.improvements[j]].effect==='sci') sci += IMPR[city.improvements[j]].val;
         }
       }
-      // surrounding tiles
-      for (var dr=-1;dr<=1;dr++) for (var dc=-1;dc<=1;dc++) {
-        var nr=city.r+dr, nc=city.c+dc;
+      // worked tiles (city hex + 6 neighbors)
+      var wtSci = cityWorkTiles(city.r, city.c);
+      for (var wi=0;wi<wtSci.length;wi++) {
+        var nr=wtSci[wi][0], nc=wtSci[wi][1];
         if (nr>=0&&nr<MROWS&&nc>=0&&nc<MCOLS) sci += TERR_SCI[s.map[nr*MCOLS+nc]];
       }
     }
@@ -726,8 +740,9 @@ function endTurn(s) {
       var city = s.cities[i];
       if (city.owner !== owner) continue;
       var food=0, prod=0, gold=0;
-      for (var dr=-1;dr<=1;dr++) for (var dc=-1;dc<=1;dc++) {
-        var nr=city.r+dr,nc=city.c+dc;
+      var wt=cityWorkTiles(city.r,city.c);
+      for (var wi=0;wi<wt.length;wi++) {
+        var nr=wt[wi][0],nc=wt[wi][1];
         if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
         var t=s.map[nr*MCOLS+nc];
         food+=TERR_FOOD[t]; prod+=TERR_PROD[t]; gold+=TERR_GOLD[t];
@@ -824,7 +839,7 @@ function doAI(s) {
         // count nearby cities
         var nearCity = false;
         for (var j=0;j<s.cities.length;j++) {
-          if (dist(u.r,u.c,s.cities[j].r,s.cities[j].c)<5) { nearCity=true; break; }
+          if (hexDistance(u.r,u.c,s.cities[j].r,s.cities[j].c)<5) { nearCity=true; break; }
         }
         if (!nearCity && t>=T_PLAINS && t<T_MOUNTAIN) {
           foundCity(s,i); i--; continue;
@@ -842,13 +857,13 @@ function doAI(s) {
     var bestR=-1,bestC=-1,bestD=999;
     for (var j=0;j<s.units.length;j++) {
       if (s.units[j].owner===0) {
-        var d=dist(u.r,u.c,s.units[j].r,s.units[j].c);
+        var d=hexDistance(u.r,u.c,s.units[j].r,s.units[j].c);
         if (d<bestD) { bestD=d; bestR=s.units[j].r; bestC=s.units[j].c; }
       }
     }
     for (var j=0;j<s.cities.length;j++) {
       if (s.cities[j].owner===0) {
-        var d=dist(u.r,u.c,s.cities[j].r,s.cities[j].c);
+        var d=hexDistance(u.r,u.c,s.cities[j].r,s.cities[j].c);
         if (d<bestD) { bestD=d; bestR=s.cities[j].r; bestC=s.cities[j].c; }
       }
     }
@@ -1626,13 +1641,15 @@ function drawTechScreen(ctx, env, s, W, H) {
 
 // ── City screen art helpers ──
 
-// Collect the city's 8 adjacent tiles in a left-to-right panoramic sweep
-// (W, NW, N, NE, E, SE, S, SW). Off-map neighbours fall back to plains.
+// Collect the city's 6 hex neighbours in a left-to-right panoramic sweep
+// (NW, W, SW, NE, E, SE). hexNeighbors returns [W,E,NW,NE,SW,SE]; reorder to
+// left-column then right-column for the horizon. Off-map tiles fall back to plains.
 function cityAdjTerrain(s, city) {
-  var order = [[0,-1],[-1,-1],[-1,0],[-1,1],[0,1],[1,1],[1,0],[1,-1]];
+  var nb = hexNeighbors(city.r, city.c);   // [W,E,NW,NE,SW,SE]
+  var order = [nb[2], nb[0], nb[4], nb[3], nb[1], nb[5]];
   var out = [];
   for (var i = 0; i < order.length; i++) {
-    var nr = city.r + order[i][0], nc = city.c + order[i][1];
+    var nr = order[i][0], nc = order[i][1];
     if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) { out.push(T_PLAINS); continue; }
     out.push(s.map[nr * MCOLS + nc]);
   }
@@ -2027,8 +2044,9 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   // ── Yield stat cards ──
   var food = 0, prod = 0, gold = 0;
-  for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++) {
-    var nr = city.r + dr, nc = city.c + dc;
+  var wt = cityWorkTiles(city.r, city.c);
+  for (var wi = 0; wi < wt.length; wi++) {
+    var nr = wt[wi][0], nc = wt[wi][1];
     if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) continue;
     var t = s.map[nr * MCOLS + nc];
     food += TERR_FOOD[t]; prod += TERR_PROD[t]; gold += TERR_GOLD[t];
