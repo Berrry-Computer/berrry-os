@@ -2,6 +2,11 @@
 // Large scrolling map, tech tree, 10 unit types, city improvements
 
 // ── Map constants ──
+// PC_ART is the native size every per-cell drawing was authored at. CELL is the
+// live on-screen cell size (responsive, see setMapLayout). All terrain/unit/city
+// art is drawn in PC_ART space and scaled to CELL via scaleCtx() so it fills the
+// cell instead of clinging to the top-left corner on larger e-ink layouts.
+var PC_ART = 56;
 var MCOLS = 40, MROWS = 30, CELL = 56;
 var VIEW_COLS = 10, VIEW_ROWS = 10;
 var MAP_X = 4, MAP_Y = 114;
@@ -775,6 +780,38 @@ function fillTri(ctx, x1, y1, x2, y2, x3, y3) {
   }
 }
 
+// Wrap a real ctx so callers can draw in PC_ART (base 56) space; every coordinate
+// is scaled by k about the origin (ox,oy) and lengths/radii/fonts scale with it.
+// measureText reports in base units (real width / k) so text positioned in base
+// coordinates centers correctly once scaled. Lets the detailed art (authored for
+// a 56px cell) fill any CELL size unchanged.
+function scaleCtx(ctx, ox, oy, k) {
+  function tx(x) { return ox + (x - ox) * k; }
+  function ty(y) { return oy + (y - oy) * k; }
+  return {
+    setColor: function(c) { ctx.setColor(c); },
+    setAlpha: function(a) { ctx.setAlpha(a); },
+    setLineWidth: function(w) { ctx.setLineWidth(Math.max(1, w * k)); },
+    setFont: function(sz, f) { ctx.setFont(sz * k, f); },
+    measureText: function(t) {
+      var m = ctx.measureText(t);
+      return { width: m.width / k, height: m.height / k };
+    },
+    fillRect: function(x, y, w, h) { ctx.fillRect(tx(x), ty(y), w * k, h * k); },
+    strokeRect: function(x, y, w, h) { ctx.strokeRect(tx(x), ty(y), w * k, h * k); },
+    fillRoundRect: function(x, y, w, h, r) { ctx.fillRoundRect(tx(x), ty(y), w * k, h * k, r * k); },
+    fillCircle: function(x, y, r) { ctx.fillCircle(tx(x), ty(y), r * k); },
+    drawCircle: function(x, y, r) { ctx.drawCircle(tx(x), ty(y), r * k); },
+    drawLine: function(x1, y1, x2, y2) { ctx.drawLine(tx(x1), ty(y1), tx(x2), ty(y2)); },
+    fillText: function(t, x, y) { ctx.fillText(t, tx(x), ty(y)); },
+    fillPolygon: function(p) {
+      var q = [];
+      for (var i = 0; i < p.length; i += 2) { q.push(tx(p[i])); q.push(ty(p[i + 1])); }
+      ctx.fillPolygon(q);
+    }
+  };
+}
+
 function drawCell(ctx, r, c, s, sx, sy) {
   var idx = r*MCOLS+c;
   var fog = s.fog[idx];
@@ -782,16 +819,19 @@ function drawCell(ctx, r, c, s, sx, sy) {
   var terr = s.map[idx];
   var dim = fog===1;
 
+  // Draw all cell art in PC_ART space, scaled to fill the live CELL.
+  ctx = scaleCtx(ctx, sx, sy, CELL / PC_ART);
+
   // Background fill — white, with stipple texture for water
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(sx, sy, CELL, CELL);
+  ctx.fillRect(sx, sy, PC_ART, PC_ART);
   ctx.setColor('#000000');
   if (terr === T_OCEAN) {
-    fillStipple(ctx, sx, sy, CELL, CELL);
+    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
   } else if (terr === T_COAST) {
     // Sparser stipple — every 4th pixel
-    for (var py = 0; py < CELL; py += 4) {
-      for (var px = (py % 8 === 0) ? 0 : 2; px < CELL; px += 4) {
+    for (var py = 0; py < PC_ART; py += 4) {
+      for (var px = (py % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
         ctx.fillRect(sx + px, sy + py, 1, 1);
       }
     }
@@ -807,7 +847,7 @@ function drawCell(ctx, r, c, s, sx, sy) {
       thickLine(ctx, sx+wo, wy+5, sx+wo+10, wy);
       thickLine(ctx, sx+wo+10, wy, sx+wo+20, wy+5);
       thickLine(ctx, sx+wo+20, wy+5, sx+wo+30, wy);
-      if (wo+30 < CELL) thickLine(ctx, sx+wo+30, wy, sx+wo+40, wy+5);
+      if (wo+30 < PC_ART) thickLine(ctx, sx+wo+30, wy, sx+wo+40, wy+5);
     }
   } else if (terr===T_COAST) {
     // Gentle waves in upper half
@@ -932,12 +972,12 @@ function drawCell(ctx, r, c, s, sx, sy) {
   // Dim cells (explored but out of sight): overlay a stipple to fade them
   if (dim) {
     ctx.setColor('#FFFFFF');
-    fillStipple(ctx, sx, sy, CELL, CELL);
+    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
   }
 
   // Grid lines
   ctx.setColor('#000000');
-  ctx.strokeRect(sx, sy, CELL, CELL);
+  ctx.strokeRect(sx, sy, PC_ART, PC_ART);
 }
 
 // Draw unit as a detailed warrior figure inside badge
@@ -1191,32 +1231,38 @@ function drawUnitIcon(ctx, type, cx, cy, r, light) {
 function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   if (s.fog[u.r*MCOLS+u.c]<2 && u.owner!==0) return;
   var isEnemy = u.owner===1;
+  var k = CELL / PC_ART;
   var cx = sx + Math.floor(CELL/2);
   var cy = sy + Math.floor(CELL/2);
+  // Icon is drawn about the cell center in PC_ART space, scaled to CELL.
+  var g = scaleCtx(ctx, cx, cy, k);
 
   if (selected) {
-    // Selected: large black circle with white border
+    // Selected: large black circle with white border (3px ring stays crisp)
+    var R = Math.round(22 * k);
     ctx.setColor('#000000');
-    ctx.fillCircle(cx, cy, 22);
+    ctx.fillCircle(cx, cy, R);
     ctx.setColor('#FFFFFF');
-    ctx.drawCircle(cx, cy, 22);
-    ctx.drawCircle(cx, cy, 23);
-    ctx.drawCircle(cx, cy, 24);
-    drawUnitIcon(ctx, u.type, cx, cy, 16, true);
+    ctx.drawCircle(cx, cy, R);
+    ctx.drawCircle(cx, cy, R+1);
+    ctx.drawCircle(cx, cy, R+2);
+    drawUnitIcon(g, u.type, cx, cy, 16, true);
   } else if (isEnemy) {
     // Enemy: white circle with thick black border
+    var R = Math.round(18 * k);
     ctx.setColor('#FFFFFF');
-    ctx.fillCircle(cx, cy, 18);
+    ctx.fillCircle(cx, cy, R);
     ctx.setColor('#000000');
-    ctx.drawCircle(cx, cy, 18);
-    ctx.drawCircle(cx, cy, 19);
-    ctx.drawCircle(cx, cy, 20);
-    drawUnitIcon(ctx, u.type, cx, cy, 14, false);
+    ctx.drawCircle(cx, cy, R);
+    ctx.drawCircle(cx, cy, R+1);
+    ctx.drawCircle(cx, cy, R+2);
+    drawUnitIcon(g, u.type, cx, cy, 14, false);
   } else {
     // Friendly: black circle badge
+    var R = Math.round(18 * k);
     ctx.setColor('#000000');
-    ctx.fillCircle(cx, cy, 18);
-    drawUnitIcon(ctx, u.type, cx, cy, 14, true);
+    ctx.fillCircle(cx, cy, R);
+    drawUnitIcon(g, u.type, cx, cy, 14, true);
   }
 
   // HP bar — bottom of cell
@@ -1240,13 +1286,15 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   if (s.fog[city.r*MCOLS+city.c]<1) return;
   var dim = s.fog[city.r*MCOLS+city.c]===1;
   var own = city.owner===0;
+  // Draw the city in PC_ART space, scaled to fill the live CELL.
+  ctx = scaleCtx(ctx, sx, sy, CELL / PC_ART);
   // Owner distinction: own = solid black, enemy = stippled (texture)
   ctx.setColor('#000000');
   // Outer wall
-  ctx.fillRect(sx+4, sy+10, CELL-8, 3);
+  ctx.fillRect(sx+4, sy+10, PC_ART-8, 3);
   ctx.fillRect(sx+4, sy+10, 3, 32);
-  ctx.fillRect(sx+CELL-7, sy+10, 3, 32);
-  ctx.fillRect(sx+4, sy+40, CELL-8, 3);
+  ctx.fillRect(sx+PC_ART-7, sy+10, 3, 32);
+  ctx.fillRect(sx+4, sy+40, PC_ART-8, 3);
   // Battlements — 6 merlons
   for (var b=0; b<6; b++) {
     ctx.fillRect(sx+6+b*8, sy+5, 4, 7);
@@ -1265,41 +1313,41 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   ctx.fillRect(sx+12, sy+32, 4, 4);
   ctx.setColor('#000000');
   // Gate
-  ctx.fillRect(sx+Math.floor(CELL/2)-4, sy+34, 8, 9);
+  ctx.fillRect(sx+Math.floor(PC_ART/2)-4, sy+34, 8, 9);
 
   // Enemy cities: stipple over wall body to distinguish ownership
   if (!own) {
     ctx.setColor('#FFFFFF');
-    fillStipple(ctx, sx+5, sy+13, CELL-10, 27);
+    fillStipple(ctx, sx+5, sy+13, PC_ART-10, 27);
     ctx.setColor('#000000');
   }
 
   // Population badge — circle in top-right
   ctx.setColor('#FFFFFF');
-  ctx.fillCircle(sx+CELL-10, sy+10, 9);
+  ctx.fillCircle(sx+PC_ART-10, sy+10, 9);
   ctx.setColor('#000000');
-  ctx.drawCircle(sx+CELL-10, sy+10, 9);
-  ctx.drawCircle(sx+CELL-10, sy+10, 10);
+  ctx.drawCircle(sx+PC_ART-10, sy+10, 9);
+  ctx.drawCircle(sx+PC_ART-10, sy+10, 10);
   ctx.setFont(FONT.small,'mono');
   var popStr = ''+city.pop;
   var pm = ctx.measureText(popStr);
-  ctx.fillText(popStr, sx+CELL-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
+  ctx.fillText(popStr, sx+PC_ART-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
 
   // City name stays inside the tile so it cannot spill into the next map row.
   ctx.setColor('#000000');
   ctx.setFont(Math.max(12, FONT.small - 2));
-  var label = fitText(ctx, city.name, CELL - 4);
+  var label = fitText(ctx, city.name, PC_ART - 4);
   var nm = ctx.measureText(label);
-  var labelY = sy + CELL - nm.height - 2;
+  var labelY = sy + PC_ART - nm.height - 2;
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(sx + 2, labelY - 1, CELL - 4, nm.height + 2);
+  ctx.fillRect(sx + 2, labelY - 1, PC_ART - 4, nm.height + 2);
   ctx.setColor('#000000');
-  ctx.fillText(label, sx+Math.floor((CELL-nm.width)/2), labelY);
+  ctx.fillText(label, sx+Math.floor((PC_ART-nm.width)/2), labelY);
 
   // Dim overlay if explored but not visible
   if (dim) {
     ctx.setColor('#FFFFFF');
-    fillStipple(ctx, sx, sy, CELL, CELL);
+    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
   }
 }
 
