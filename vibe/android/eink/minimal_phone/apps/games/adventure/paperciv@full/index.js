@@ -149,6 +149,20 @@ var TERR_PROD = [0, 0, 1, 1, 2, 2, 0, 0, 0];
 var TERR_GOLD = [0, 1, 1, 0, 0, 0, 0, 2, 0];
 var TERR_SCI  = [0, 0, 0, 0, 1, 0, 0, 0, 0];
 
+// Compact one-line stats for terrain index `t`: name + nonzero yields + defense.
+// e.g. "Forest  F1 P2 S1  +1def" or "Ocean" (no yields). Used in the status bar.
+function tileStatsLine(t) {
+  var parts = [];
+  if (TERR_FOOD[t]) parts.push('F' + TERR_FOOD[t]);
+  if (TERR_PROD[t]) parts.push('P' + TERR_PROD[t]);
+  if (TERR_GOLD[t]) parts.push('G' + TERR_GOLD[t]);
+  if (TERR_SCI[t])  parts.push('S' + TERR_SCI[t]);
+  var line = TERR_NAME[t];
+  if (parts.length) line += '  ' + parts.join(' ');
+  if (TERR_DEF[t]) line += '  ' + (TERR_DEF[t] > 0 ? '+' : '') + TERR_DEF[t] + 'def';
+  return line;
+}
+
 // ── Tech tree ──
 // Each tech: {name, cost, era, prereq (index or -1), unlocks}
 var TECHS = [
@@ -2616,18 +2630,23 @@ module.exports = {
         mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
       }
       unitLine = UNITS[selUnit.type].name+'  HP '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
-      var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        terrainLine = TERR_NAME[ti]+(TERR_DEF[ti]?' +'+TERR_DEF[ti]+' def':'');
+        terrainLine = tileStatsLine(s.map[s.cursorR*MCOLS+s.cursorC]);
       }
     } else {
       unitLine = 'No unit selected';
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        var ti = s.map[s.cursorR*MCOLS+s.cursorC];
-        terrainLine = TERR_NAME[ti];
+        terrainLine = tileStatsLine(s.map[s.cursorR*MCOLS+s.cursorC]);
       }
     }
-    var line1 = terrainLine ? unitLine + '   ' + terrainLine : unitLine;
+    // With a unit selected, lead with the unit; otherwise lead with the tile
+    // stats so they're never the part fitText() truncates away.
+    var line1;
+    if (selUnit && selUnit.owner===0) {
+      line1 = terrainLine ? unitLine + '   ' + terrainLine : unitLine;
+    } else {
+      line1 = terrainLine ? terrainLine + '   ' + unitLine : unitLine;
+    }
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     ctx.fillText(fitText(ctx, line1, statusW), statusX, by);
