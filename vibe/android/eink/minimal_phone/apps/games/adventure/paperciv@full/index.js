@@ -1497,6 +1497,148 @@ function drawTechScreen(ctx, env, s, W, H) {
   }
 }
 
+// ── City screen art helpers ──
+
+// City panorama: a black silhouette skyline filling the banner. Deterministic
+// (seeded by city pop) so a given city looks consistent frame to frame.
+function drawCitySkyline(ctx, x, y, w, h, seed) {
+  ctx.setColor('#000000');
+  var groundY = y + h - 5;
+  ctx.fillRect(x, groundY, w, 3);
+  var heights = [0.50, 0.78, 0.58, 0.92, 0.46, 0.70, 0.62, 0.54];
+  var sd = (seed * 2654435761) & 0x7fffffff;
+  var bx = x + 6, i = 0;
+  while (i < heights.length) {
+    var bw = 22 + (sd % 12); sd = rng(sd);
+    if (bx + bw > x + w - 4) break;
+    var hf = heights[(i + (seed & 7)) % heights.length];
+    var bh = Math.max(14, Math.floor((h - 16) * hf));
+    var by = groundY - bh;
+    ctx.setColor('#000000');
+    ctx.fillRect(bx, by, bw, bh);
+    // white windows grid
+    ctx.setColor('#FFFFFF');
+    for (var wy = by + 6; wy < groundY - 7; wy += 11) {
+      for (var wx = bx + 4; wx < bx + bw - 4; wx += 9) {
+        ctx.fillRect(wx, wy, 4, 5);
+      }
+    }
+    ctx.setColor('#000000');
+    // tallest towers get a peaked roof + flag
+    if (hf > 0.85) {
+      fillTri(ctx, bx + bw / 2, by - 13, bx - 1, by + 1, bx + bw + 1, by + 1);
+      ctx.fillRect(bx + bw / 2 - 1, by - 26, 2, 14);
+      fillTri(ctx, bx + bw / 2 + 1, by - 26, bx + bw / 2 + 1, by - 18, bx + bw / 2 + 11, by - 22);
+    } else if (hf > 0.7) {
+      // battlements
+      for (var m = bx + 2; m < bx + bw - 2; m += 7) ctx.fillRect(m, by - 4, 4, 5);
+    }
+    bx += bw + 7; i++;
+  }
+}
+
+// Small monochrome glyph for a yield kind. (x,y) is the box top-left, sz the box.
+function drawYieldGlyph(ctx, kind, x, y, sz) {
+  ctx.setColor('#000000');
+  var cx = x + sz / 2, cy = y + sz / 2;
+  if (kind === 'food') {
+    // wheat sheaf — three fanning stalks with grain ticks
+    var stalks = [[-6, 8], [0, -2], [6, 8]];
+    for (var i = 0; i < 3; i++) {
+      var ang = stalks[i][0];
+      thickLine(ctx, cx, cy + 9, cx + ang, cy - 9);
+      for (var g = 0; g < 3; g++) {
+        var t = g / 3;
+        var gx = cx + ang * (0.2 + t * 0.7);
+        var gy = cy + 9 - (18 * (0.2 + t * 0.7));
+        ctx.fillRect(gx - 3, gy, 3, 2);
+        ctx.fillRect(gx + 1, gy, 3, 2);
+      }
+    }
+  } else if (kind === 'prod') {
+    // hammer
+    ctx.fillRect(cx - 8, cy - 8, 16, 6);          // head
+    ctx.fillRect(cx - 2, cy - 2, 4, 12);          // handle
+  } else if (kind === 'gold') {
+    // coin
+    ctx.fillCircle(cx, cy, 9);
+    ctx.setColor('#FFFFFF');
+    ctx.drawCircle(cx, cy, 5);
+    ctx.fillRect(cx - 1, cy - 5, 2, 10);          // dollar bar
+  } else if (kind === 'def') {
+    // shield
+    ctx.fillPolygon([cx, cy - 9, cx + 8, cy - 5, cx + 8, cy + 2, cx, cy + 10, cx - 8, cy + 2, cx - 8, cy - 5]);
+    ctx.setColor('#FFFFFF');
+    thickLine(ctx, cx, cy - 5, cx, cy + 5);
+    thickLine(ctx, cx - 4, cy - 1, cx + 4, cy - 1);
+  }
+}
+
+// Glyph for a city improvement, switched on its effect. 40px-ish box.
+// fg/bg let it invert when drawn on a filled (selected) row.
+function drawImprGlyph(ctx, im, cx, cy, fg, bg) {
+  fg = fg || '#000000'; bg = bg || '#FFFFFF';
+  ctx.setColor(fg);
+  var eff = IMPR[im].effect;
+  if (eff === 'def') {
+    // castle tower with battlements
+    ctx.fillRect(cx - 9, cy - 6, 18, 16);
+    for (var m = 0; m < 3; m++) ctx.fillRect(cx - 9 + m * 7, cy - 11, 5, 6);
+    ctx.setColor(bg);
+    ctx.fillRect(cx - 2, cy + 2, 4, 8);           // door
+  } else if (eff === 'sci') {
+    // open book
+    ctx.fillPolygon([cx - 11, cy - 6, cx - 1, cy - 8, cx - 1, cy + 8, cx - 11, cy + 6]);
+    ctx.fillPolygon([cx + 1, cy - 8, cx + 11, cy - 6, cx + 11, cy + 6, cx + 1, cy + 8]);
+    ctx.setColor(bg);
+    for (var ln = 0; ln < 3; ln++) {
+      ctx.fillRect(cx - 9, cy - 3 + ln * 4, 7, 1);
+      ctx.fillRect(cx + 3, cy - 3 + ln * 4, 7, 1);
+    }
+  } else if (eff === 'food') {
+    // granary silo — domed
+    ctx.fillCircle(cx, cy - 4, 9);
+    ctx.fillRect(cx - 9, cy - 4, 18, 13);
+    ctx.setColor(bg);
+    ctx.fillRect(cx - 6, cy + 1, 12, 2);
+  } else if (eff === 'gold') {
+    // coin stack
+    for (var k = 0; k < 3; k++) {
+      ctx.setColor(fg);
+      ctx.fillCircle(cx, cy + 6 - k * 6, 8);
+      ctx.setColor(bg);
+      ctx.drawCircle(cx, cy + 6 - k * 6, 8);
+    }
+  } else { // grow — aqueduct arches
+    ctx.fillRect(cx - 11, cy - 8, 22, 4);
+    ctx.fillRect(cx - 11, cy + 6, 22, 4);
+    for (var a = -8; a <= 8; a += 8) ctx.fillRect(cx + a - 1, cy - 4, 3, 10);
+  }
+}
+
+// Labelled progress meter: [label]  [====   ]  value.  Solid-black fill, text outside.
+function drawMeter(ctx, x, y, w, label, valStr, frac) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var lh = pcLineH(FONT.small);
+  var lw = ctx.measureText(label).width;
+  ctx.fillText(label, x, y);
+  var vw = ctx.measureText(valStr).width;
+  rightText(ctx, valStr, y, x + w);  // right-aligned within [0..x+w] — see note
+  var barX = x + lw + GAP;
+  var barW = w - lw - GAP - vw - GAP;
+  var barH = lh - 2;
+  var barY = y + 1;
+  if (barW < 24) { barW = 24; }
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(barX, barY, barW, barH);
+  ctx.setLineWidth(1);
+  var f = Math.max(0, Math.min(1, frac));
+  var fw = Math.floor((barW - 4) * f);
+  if (fw > 0) ctx.fillRect(barX + 2, barY + 2, fw, barH - 4);
+  return y + lh + 4;
+}
+
 // ── City screen ──
 function drawCityScreen(ctx, env, s, W, H) {
   var myCities = [];
@@ -1518,22 +1660,63 @@ function drawCityScreen(ctx, env, s, W, H) {
     return;
   }
 
-  // City navigation (prev/next)
-  if (myCities.length > 1) {
-    var navCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
-    drawButton(ctx, env, '< Prev', navCols[0].x, y, navCols[0].w, 48, 'cprev');
-    drawButton(ctx, env, 'Next >', navCols[1].x, y, navCols[1].w, 48, 'cnext');
-    ctx.setFont(FONT.small);
+  var innerX = PAD, innerW = W - PAD * 2;
+
+  // ── City panorama banner ──
+  var bannerH = 92;
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(innerX, y, innerW, bannerH);
+  ctx.setLineWidth(1);
+  // clip skyline to inside the frame
+  ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
+  drawCitySkyline(ctx, innerX + 4, y + 2, innerW - 8, bannerH - 4, city.pop + s.cityIdx);
+  ctx.unclip();
+
+  // Pop + defence badges (white-backed so they read over the skyline)
+  var defBonus = cityDefBonus(s, ci);
+  function badge(bx, by, big, small) {
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(bx, by, 18);
     ctx.setColor('#000000');
-    centerText(ctx, (s.cityIdx + 1) + ' / ' + myCities.length, y + 52, W);
-    y += 68;
+    ctx.setLineWidth(RULE);
+    ctx.drawCircle(bx, by, 18);
+    ctx.setLineWidth(1);
+    ctx.setFont(FONT.title, 'mono');
+    var bm = ctx.measureText(big);
+    ctx.fillText(big, bx - bm.width / 2, by - bm.height / 2 - 2);
+    ctx.setFont(Math.max(11, FONT.small - 3));
+    var sm = ctx.measureText(small);
+    ctx.fillText(small, bx - sm.width / 2, by + 6);
   }
+  badge(innerX + innerW - 26, y + 24, '' + city.pop, 'POP');
+  badge(innerX + 26, y + 24, '' + defBonus, 'DEF');
 
-  // Population & yields
-  ctx.setFont(FONT.body);
-  ctx.fillText('Population: ' + city.pop, PAD, y);
-  y += 24;
+  // Prev / next city as tappable arrow chips centred on the banner side edges
+  if (myCities.length > 1) {
+    var arrY = y + bannerH / 2;
+    var chipR = 16;
+    function navChip(ccx, dir, id) {
+      var pressed = pressing(env, ccx - chipR, arrY - chipR, chipR * 2, chipR * 2);
+      ctx.setColor(pressed ? '#000000' : '#FFFFFF');
+      ctx.fillCircle(ccx, arrY, chipR);
+      ctx.setColor(pressed ? '#FFFFFF' : '#000000');
+      ctx.setLineWidth(RULE);
+      ctx.drawCircle(ccx, arrY, chipR);
+      ctx.setLineWidth(1);
+      if (dir < 0) fillTri(ctx, ccx - 5, arrY, ccx + 4, arrY - 7, ccx + 4, arrY + 7);
+      else fillTri(ctx, ccx + 5, arrY, ccx - 4, arrY - 7, ccx - 4, arrY + 7);
+      env.hitZone(ccx - chipR, arrY - chipR, chipR * 2, chipR * 2, id);
+    }
+    navChip(innerX + 4, -1, 'cprev');
+    navChip(innerX + innerW - 4, 1, 'cnext');
+    ctx.setColor('#000000');
+    ctx.setFont(Math.max(11, FONT.small - 2));
+    centerText(ctx, (s.cityIdx + 1) + ' / ' + myCities.length, y + bannerH - 16, W);
+  }
+  y += bannerH + GAP;
 
+  // ── Yield stat cards ──
   var food = 0, prod = 0, gold = 0;
   for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++) {
     var nr = city.r + dr, nc = city.c + dc;
@@ -1541,81 +1724,154 @@ function drawCityScreen(ctx, env, s, W, H) {
     var t = s.map[nr * MCOLS + nc];
     food += TERR_FOOD[t]; prod += TERR_PROD[t]; gold += TERR_GOLD[t];
   }
-  ctx.fillText('Food: ' + food + '  Production: ' + prod + '  Gold: ' + gold, PAD, y);
-  y += 22;
-  ctx.setFont(Math.max(12, FONT.small - 2));
-  var growReq = CITY_GROW_FOOD * city.pop;
-  ctx.fillText('Growth: ' + city.food + '/' + growReq + '  Treasury: ' + s.gold[0], PAD, y);
-  y += 24;
-
-  // Improvements
-  ctx.setFont(FONT.body);
-  ctx.fillText('Improvements:', PAD, y);
-  y += 22;
-  ctx.setFont(FONT.small);
-  if (city.improvements.length === 0) {
-    ctx.fillText('None', PAD + 8, y);
-    y += 20;
-  } else {
-    for (var i = 0; i < city.improvements.length; i++) {
-      ctx.fillText(IMPR[city.improvements[i]].name, PAD + 8, y);
-      y += 20;
-    }
+  // building yield bonuses (mirror endTurn)
+  for (var bi = 0; bi < city.improvements.length; bi++) {
+    var be = IMPR[city.improvements[bi]].effect, bv = IMPR[city.improvements[bi]].val;
+    if (be === 'food') food += bv; else if (be === 'gold') gold += bv;
   }
+  var cards = [
+    { kind: 'food', val: food },
+    { kind: 'prod', val: prod },
+    { kind: 'gold', val: gold }
+  ];
+  var cardW = Math.floor((innerW - GAP * 2) / 3);
+  var cardH = 56;
+  ctx.setLineWidth(RULE);
+  for (var c2 = 0; c2 < cards.length; c2++) {
+    var cxp = innerX + c2 * (cardW + GAP);
+    ctx.setColor('#000000');
+    ctx.strokeRect(cxp, y, cardW, cardH);
+    drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - 28) / 2, 28);
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.title, 'mono');
+    var vs = '+' + cards[c2].val;
+    var vm = ctx.measureText(vs);
+    ctx.fillText(vs, cxp + cardW - vm.width - 10, y + (cardH - vm.height) / 2);
+  }
+  ctx.setLineWidth(1);
+  y += cardH + GAP;
 
-  // Current production
-  y += 8;
-  ctx.setFont(FONT.body);
+  // ── Growth + production meters ──
+  var growReq = CITY_GROW_FOOD * city.pop;
+  for (var gi = 0; gi < city.improvements.length; gi++) {
+    if (IMPR[city.improvements[gi]].effect === 'grow') growReq = Math.floor(growReq * 0.7);
+  }
+  y = drawMeter(ctx, innerX, y, innerW, 'Growth', city.food + '/' + growReq, city.food / growReq);
+
   var prodName = city.prodType === 'unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
   var prodCost = city.prodType === 'unit' ? UNITS[city.prodIdx].cost * 3 : IMPR[city.prodIdx].cost;
-  ctx.fillText('Building: ' + prodName + ' (' + city.prodProgress + '/' + prodCost + ')', PAD, y);
-  y += 28;
-
-  // Production options — units (48px tall for touch)
+  y = drawMeter(ctx, innerX, y, innerW, 'Build', city.prodProgress + '/' + prodCost, city.prodProgress / prodCost);
   ctx.setFont(FONT.small);
-  ctx.fillText('Train unit:', PAD, y);
-  y += 20;
-  var bx = PAD, btnH = 48, btnGap = 6;
+  ctx.setColor('#000000');
+  ctx.fillText('Now building: ' + prodName, innerX, y);
+  y += pcLineH(FONT.small) + 2;
+
+  // ── Improvements chips ──
+  if (city.improvements.length > 0) {
+    ctx.setFont(Math.max(11, FONT.small - 2));
+    var chx = innerX, chH = 22;
+    for (var ii = 0; ii < city.improvements.length; ii++) {
+      var nm = IMPR[city.improvements[ii]].name;
+      var cw = ctx.measureText(nm).width + 16;
+      if (chx + cw > innerX + innerW) { chx = innerX; y += chH + 4; }
+      ctx.setColor('#000000');
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(chx, y, cw, chH);
+      ctx.setLineWidth(1);
+      ctx.fillText(nm, chx + 8, y + (chH - (FONT.small - 2)) / 2);
+      chx += cw + 6;
+    }
+    y += chH + GAP;
+  }
+
+  // ── Buildable list (scrollable) ──
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  ctx.fillText('CHOOSE PRODUCTION', innerX, y);
+  y += pcLineH(FONT.small) + 4;
+
   var coastal = cityIsCoastal(s, city);
+  var builds = [];
   for (var ut = 0; ut < UNITS.length; ut++) {
     if (!canBuild(s, 0, ut)) continue;
-    if (UNITS[ut].sea && !coastal) continue; // ships need a coastal city
-    var label = UNITS[ut].name + ' ' + UNITS[ut].cost;
-    var isSel = city.prodType === 'unit' && city.prodIdx === ut;
-    var bw = buttonWidth(ctx, label);
-    if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
-    drawButton(ctx, env, label, bx, y, bw, btnH, 'pu:' + ut, {filled: isSel});
-    bx += bw + btnGap;
+    if (UNITS[ut].sea && !coastal) continue;
+    builds.push({ kind: 'unit', idx: ut });
   }
-  y += btnH + 12;
-
-  // Improvements to build
-  ctx.setFont(FONT.small);
-  ctx.fillText('Build:', PAD, y);
-  y += 20;
-  bx = PAD;
   for (var im = 0; im < IMPR.length; im++) {
     if (!hasTech(s, 0, IMPR[im].tech)) continue;
     if (city.improvements.indexOf(im) >= 0) continue;
-    var label = IMPR[im].name + ' ' + IMPR[im].cost;
-    var isSel = city.prodType === 'impr' && city.prodIdx === im;
-    var bw = buttonWidth(ctx, label);
-    if (bx + bw > W - PAD) { bx = PAD; y += btnH + btnGap; }
-    drawButton(ctx, env, label, bx, y, bw, btnH, 'pi:' + im, {filled: isSel});
-    bx += bw + btnGap;
+    builds.push({ kind: 'impr', idx: im });
   }
 
-  // Handle production changes
-  if (env.input.hit && env.input.hit.startsWith('pu:')) {
-    city.prodType = 'unit'; city.prodIdx = parseInt(env.input.hit.slice(3));
-    city.prodProgress = 0;
-  }
-  if (env.input.hit && env.input.hit.startsWith('pi:')) {
-    city.prodType = 'impr'; city.prodIdx = parseInt(env.input.hit.slice(3));
+  var rowH = uiTouchSize(env, 60, { min: 60, max: 76 });
+  var listH = H - uiFooterBottomPad(env) - y;
+  scrollList(ctx, env, {
+    items: builds.length,
+    y: y,
+    h: listH,
+    rowH: rowH,
+    stateKey: 'cityBuildScroll',
+    renderItem: function(i, x, iy, w) {
+      var b = builds[i];
+      var isUnit = b.kind === 'unit';
+      var sel = (city.prodType === b.kind) && (city.prodIdx === b.idx);
+      var name = isUnit ? UNITS[b.idx].name : IMPR[b.idx].name;
+      var cost = isUnit ? UNITS[b.idx].cost * 3 : IMPR[b.idx].cost;
+      var sub = isUnit
+        ? ('STR ' + UNITS[b.idx].str + '  HP ' + UNITS[b.idx].hp + '  MOV ' + UNITS[b.idx].mov)
+        : (IMPR[b.idx].effect.toUpperCase() + ' +' + IMPR[b.idx].val);
+
+      // selected row: filled black card, white content
+      if (sel) { ctx.setColor('#000000'); ctx.fillRect(x, iy + 2, w, rowH - 4); }
+      var fg = sel ? '#FFFFFF' : '#000000';
+
+      // icon tile on the left
+      var iconBox = rowH - 12;
+      var icx = x + 8, icy = iy + 6;
+      ctx.setColor(fg);
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(icx, icy, iconBox, iconBox);
+      ctx.setLineWidth(1);
+      var gcx = icx + iconBox / 2, gcy = icy + iconBox / 2;
+      if (isUnit) {
+        var g = scaleCtx(ctx, gcx, gcy, 1.25);
+        drawUnitIcon(g, b.idx, gcx, gcy, 14, sel);
+      } else {
+        drawImprGlyph(ctx, b.idx, gcx, gcy, fg, sel ? '#000000' : '#FFFFFF');
+      }
+
+      // text block
+      var tx = icx + iconBox + 12;
+      ctx.setColor(fg);
+      ctx.setFont(FONT.body);
+      ctx.fillText(name, tx, iy + 10);
+      ctx.setFont(Math.max(11, FONT.small - 2));
+      ctx.fillText(sub, tx, iy + 10 + pcLineH(FONT.body));
+
+      // cost / hammer on the right
+      ctx.setColor(fg);
+      ctx.setFont(FONT.body);
+      var cs = isUnit ? (cost + 'p') : (cost + 'p');
+      var cm = ctx.measureText(cs);
+      ctx.fillText(cs, x + w - cm.width - 12, iy + (rowH - cm.height) / 2);
+
+      // separator
+      ctx.setColor('#000000');
+      ctx.fillRect(x, iy + rowH - RULE, w, RULE);
+
+      env.hitZone(x, iy + 2, w, rowH - 4, 'pb:' + b.kind + ':' + b.idx);
+    }
+  });
+
+  // Handle production selection
+  if (env.input.hit && env.input.hit.indexOf('pb:') === 0) {
+    var parts = env.input.hit.split(':');
+    city.prodType = parts[1];
+    city.prodIdx = parseInt(parts[2]);
     city.prodProgress = 0;
   }
 
-  // City nav input
+  // City nav input (keys + arrow chips)
   if (env.input.hit === 'cprev' || env.input.key === 'ArrowLeft') s.cityIdx = (s.cityIdx - 1 + myCities.length) % myCities.length;
   if (env.input.hit === 'cnext' || env.input.key === 'ArrowRight') s.cityIdx = (s.cityIdx + 1) % myCities.length;
 }
