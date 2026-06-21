@@ -141,6 +141,20 @@ function handleRsShiftFallback(env, s, tab, keyCode, text) {
     return false;
 }
 
+function maybeRepairShellEcho(env, s, tab) {
+    s.echoRepair = s.echoRepair || {};
+    if (s.echoRepair[tab]) return;
+
+    var screen = env.termGetLines(tab);
+    var lines = screen && screen.lines ? screen.lines.join('\n') : '';
+    if (!lines) return;
+    if (lines.indexOf('Claude') >= 0 || lines.indexOf('Codex') >= 0) return;
+
+    s.echoRepair[tab] = Date.now();
+    env.termWrite('stty sane echo\r', tab);
+    env.timer(100);
+}
+
 function findUrls(screen) {
     if (!screen) return [];
     var full = '';
@@ -967,6 +981,7 @@ module.exports = {
             s.pendingResumeAt = null;
         }
         resolvePendingAgentSession(env, s);
+        maybeRepairShellEcho(env, s, tab);
 
         // --- Inline-widget keyboard focus ---
         // Inline widgets (e.g. app.ask) can carry a text field. By default the
