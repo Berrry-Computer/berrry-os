@@ -1499,41 +1499,87 @@ function drawTechScreen(ctx, env, s, W, H) {
 
 // ── City screen art helpers ──
 
-// City panorama: a black silhouette skyline filling the banner. Deterministic
-// (seeded by city pop) so a given city looks consistent frame to frame.
-function drawCitySkyline(ctx, x, y, w, h, seed) {
+// One skyline building. roof selects a distinctive rooftop so a structure reads
+// as a specific landmark (battlement = walls/castle, dome = library/university,
+// silo = granary, awning = marketplace, arch = aqueduct, flat = plain house).
+function drawSkylineBldg(ctx, bx, groundY, bw, bh, roof) {
+  ctx.setColor('#000000');
+  if (roof === 'arch') {
+    // aqueduct — low arched structure, no windows
+    var ah = Math.max(14, Math.floor(bh * 0.62));
+    var ay = groundY - ah;
+    ctx.fillRect(bx, ay, bw, ah);
+    ctx.setColor('#FFFFFF');
+    for (var a = bx + 3; a < bx + bw - 4; a += 7) ctx.fillRect(a, ay + 4, 3, ah - 8);
+    ctx.setColor('#000000');
+    ctx.fillRect(bx, ay, bw, 3);
+    return;
+  }
+  var by = groundY - bh;
+  if (roof === 'silo') {
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillCircle(bx + bw / 2, by, Math.floor(bw / 2)); // domed top
+  } else {
+    ctx.fillRect(bx, by, bw, bh);
+  }
+  // rooftop toppers
+  if (roof === 'battlement') {
+    for (var m = bx; m < bx + bw - 2; m += 6) ctx.fillRect(m, by - 5, 4, 6);
+  } else if (roof === 'dome') {
+    ctx.fillCircle(bx + bw / 2, by, Math.min(Math.floor(bw / 2), 8));
+    ctx.fillRect(bx + bw / 2 - 1, by - 12, 2, 8);       // spire
+  } else if (roof === 'awning') {
+    fillTri(ctx, bx + bw / 2, by - 11, bx - 1, by, bx + bw + 1, by); // peaked roof
+    ctx.fillRect(bx + bw / 2 - 1, by - 19, 2, 9);       // flag pole
+    fillTri(ctx, bx + bw / 2 + 1, by - 19, bx + bw / 2 + 1, by - 13, bx + bw / 2 + 9, by - 16);
+  }
+  // white window grid
+  ctx.setColor('#FFFFFF');
+  for (var wy = by + 6; wy < groundY - 6; wy += 10) {
+    for (var wx = bx + 4; wx < bx + bw - 4; wx += 8) ctx.fillRect(wx, wy, 3, 4);
+  }
+  ctx.setColor('#000000');
+}
+
+// City panorama: a silhouette built from the city's ACTUAL contents — one house
+// per population point, then one landmark per built improvement. Deterministic
+// per city so it stays stable frame to frame.
+function drawCitySkyline(ctx, x, y, w, h, city) {
   ctx.setColor('#000000');
   var groundY = y + h - 5;
   ctx.fillRect(x, groundY, w, 3);
-  var heights = [0.50, 0.78, 0.58, 0.92, 0.46, 0.70, 0.62, 0.54];
-  var sd = (seed * 2654435761) & 0x7fffffff;
-  var bx = x + 6, i = 0;
-  while (i < heights.length) {
-    var bw = 22 + (sd % 12); sd = rng(sd);
-    if (bx + bw > x + w - 4) break;
-    var hf = heights[(i + (seed & 7)) % heights.length];
-    var bh = Math.max(14, Math.floor((h - 16) * hf));
-    var by = groundY - bh;
-    ctx.setColor('#000000');
-    ctx.fillRect(bx, by, bw, bh);
-    // white windows grid
-    ctx.setColor('#FFFFFF');
-    for (var wy = by + 6; wy < groundY - 7; wy += 11) {
-      for (var wx = bx + 4; wx < bx + bw - 4; wx += 9) {
-        ctx.fillRect(wx, wy, 4, 5);
-      }
+
+  var struct = [];
+  var popHouses = Math.max(1, Math.min(7, city.pop));
+  for (var i = 0; i < popHouses; i++) struct.push('flat');
+  for (var j = 0; j < city.improvements.length; j++) {
+    var eff = IMPR[city.improvements[j]].effect;
+    struct.push(eff === 'def' ? 'battlement'
+              : eff === 'sci' ? 'dome'
+              : eff === 'food' ? 'silo'
+              : eff === 'gold' ? 'awning'
+              : 'arch');
+  }
+
+  var n = struct.length;
+  var gap = 6;
+  var bw = Math.floor((w - 8 - (n - 1) * gap) / n);
+  bw = Math.max(14, Math.min(34, bw));
+  var totalW = n * bw + (n - 1) * gap;
+  var bx = x + Math.max(4, Math.floor((w - totalW) / 2));
+  var sd = ((city.pop + 1) * 2654435761) & 0x7fffffff;
+
+  for (var k = 0; k < n; k++) {
+    var roof = struct[k];
+    var bh;
+    if (roof === 'flat') {
+      sd = rng(sd);
+      bh = Math.floor((h - 18) * (0.42 + ((sd >> 6) % 100) / 100 * 0.45));
+    } else {
+      bh = Math.floor((h - 18) * 0.82); // landmarks stand tall
     }
-    ctx.setColor('#000000');
-    // tallest towers get a peaked roof + flag
-    if (hf > 0.85) {
-      fillTri(ctx, bx + bw / 2, by - 13, bx - 1, by + 1, bx + bw + 1, by + 1);
-      ctx.fillRect(bx + bw / 2 - 1, by - 26, 2, 14);
-      fillTri(ctx, bx + bw / 2 + 1, by - 26, bx + bw / 2 + 1, by - 18, bx + bw / 2 + 11, by - 22);
-    } else if (hf > 0.7) {
-      // battlements
-      for (var m = bx + 2; m < bx + bw - 2; m += 7) ctx.fillRect(m, by - 4, 4, 5);
-    }
-    bx += bw + 7; i++;
+    drawSkylineBldg(ctx, bx, groundY, bw, bh, roof);
+    bx += bw + gap;
   }
 }
 
@@ -1624,7 +1670,7 @@ function drawMeter(ctx, x, y, w, label, valStr, frac) {
   var lw = ctx.measureText(label).width;
   ctx.fillText(label, x, y);
   var vw = ctx.measureText(valStr).width;
-  rightText(ctx, valStr, y, x + w);  // right-aligned within [0..x+w] — see note
+  ctx.fillText(valStr, x + w - vw, y);   // flush to the right edge
   var barX = x + lw + GAP;
   var barW = w - lw - GAP - vw - GAP;
   var barH = lh - 2;
@@ -1670,7 +1716,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setLineWidth(1);
   // clip skyline to inside the frame
   ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
-  drawCitySkyline(ctx, innerX + 4, y + 2, innerW - 8, bannerH - 4, city.pop + s.cityIdx);
+  drawCitySkyline(ctx, innerX + 4, y + 2, innerW - 8, bannerH - 4, city);
   ctx.unclip();
 
   // Pop + defence badges (white-backed so they read over the skyline)
@@ -1692,28 +1738,6 @@ function drawCityScreen(ctx, env, s, W, H) {
   badge(innerX + innerW - 26, y + 24, '' + city.pop, 'POP');
   badge(innerX + 26, y + 24, '' + defBonus, 'DEF');
 
-  // Prev / next city as tappable arrow chips centred on the banner side edges
-  if (myCities.length > 1) {
-    var arrY = y + bannerH / 2;
-    var chipR = 16;
-    function navChip(ccx, dir, id) {
-      var pressed = pressing(env, ccx - chipR, arrY - chipR, chipR * 2, chipR * 2);
-      ctx.setColor(pressed ? '#000000' : '#FFFFFF');
-      ctx.fillCircle(ccx, arrY, chipR);
-      ctx.setColor(pressed ? '#FFFFFF' : '#000000');
-      ctx.setLineWidth(RULE);
-      ctx.drawCircle(ccx, arrY, chipR);
-      ctx.setLineWidth(1);
-      if (dir < 0) fillTri(ctx, ccx - 5, arrY, ccx + 4, arrY - 7, ccx + 4, arrY + 7);
-      else fillTri(ctx, ccx + 5, arrY, ccx - 4, arrY - 7, ccx - 4, arrY + 7);
-      env.hitZone(ccx - chipR, arrY - chipR, chipR * 2, chipR * 2, id);
-    }
-    navChip(innerX + 4, -1, 'cprev');
-    navChip(innerX + innerW - 4, 1, 'cnext');
-    ctx.setColor('#000000');
-    ctx.setFont(Math.max(11, FONT.small - 2));
-    centerText(ctx, (s.cityIdx + 1) + ' / ' + myCities.length, y + bannerH - 16, W);
-  }
   y += bannerH + GAP;
 
   // ── Yield stat cards ──
@@ -1803,8 +1827,13 @@ function drawCityScreen(ctx, env, s, W, H) {
     builds.push({ kind: 'impr', idx: im });
   }
 
+  // Bottom pager strip (standard control, like home/terminal) when >1 city.
+  var pagerH = uiCompactPagerHeight(env);
+  var stripH = (myCities.length > 1) ? (RULE + pagerH) : 0;
+  var listBottom = H - uiFooterBottomPad(env) - stripH;
+
   var rowH = uiTouchSize(env, 60, { min: 60, max: 76 });
-  var listH = H - uiFooterBottomPad(env) - y;
+  var listH = listBottom - y;
   scrollList(ctx, env, {
     items: builds.length,
     y: y,
@@ -1871,9 +1900,17 @@ function drawCityScreen(ctx, env, s, W, H) {
     city.prodProgress = 0;
   }
 
-  // City nav input (keys + arrow chips)
-  if (env.input.hit === 'cprev' || env.input.key === 'ArrowLeft') s.cityIdx = (s.cityIdx - 1 + myCities.length) % myCities.length;
-  if (env.input.hit === 'cnext' || env.input.key === 'ArrowRight') s.cityIdx = (s.cityIdx + 1) % myCities.length;
+  // Bottom pager strip — shared control (chevrons + dots), like home/terminal.
+  if (myCities.length > 1) {
+    var stripY = listBottom;
+    ctx.setColor('#000000');
+    ctx.fillRect(PAD, stripY, W - PAD * 2, RULE);
+    drawPageIndicator(ctx, env, s.cityIdx, myCities.length, PAD, stripY + RULE, W - PAD * 2, pagerH);
+  }
+
+  // City nav input (pager halves + arrow keys), clamped like the home pager.
+  if ((env.input.hit === '_page_prev' || env.input.key === 'ArrowLeft') && s.cityIdx > 0) s.cityIdx--;
+  if ((env.input.hit === '_page_next' || env.input.key === 'ArrowRight') && s.cityIdx < myCities.length - 1) s.cityIdx++;
 }
 
 // ── Help screen ──
