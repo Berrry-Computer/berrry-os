@@ -148,27 +148,6 @@ function renderProgression(chords, capo, bpm) {
   return floatToPcm16(buf);
 }
 
-// Stop + release EVERY AudioTrack we've started. The live handle list is kept
-// in env.cache (survives hot reload), so a leaked/looping track can never be
-// orphaned. pause() halts immediately — stop() on an infinitely-looping
-// MODE_STATIC track waits for a final buffer that never comes, so it'd run on.
-function audioStop(env) {
-  var list = env.cache('tracks') || [];
-  env.cache('tracks', []);
-  for (var i = 0; i < list.length; i++) {
-    (function(h) {
-      if (h == null) return;
-      try {
-        env.jni.call(h, 'pause', '()V', [], function() {
-          env.jni.call(h, 'flush', '()V', [], function() {
-            env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
-          });
-        });
-      } catch (e) { env.log('audioStop ' + e); }
-    })(list[i]);
-  }
-}
-
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
 function withAudioTrackClass(env, cb) {
   var ch = env.cache('atClass');
@@ -180,39 +159,97 @@ function withAudioTrackClass(env, cb) {
   });
 }
 
-// Play a PCM buffer once (loop=false) or as an infinite loop (metronome).
-function audioPlay(env, u8, loop) {
-  audioStop(env);
+// ── One persistent streaming track for chords/progression ──────────────────
+// Creating a fresh AudioTrack per tap leaks them — AudioFlinger caps live
+// tracks (~32) and then every new track is born uninitialized + silent
+// (status -12). So we keep ONE MODE_STREAM track, reuse it, and just feed it
+// new PCM: pause -> flush (drop the old sound) -> play -> write.
+function withStreamTrack(env, cb) {
+  var h = env.cache('streamTrack');
+  if (h != null) { cb(h); return; }
+  withAudioTrackClass(env, function(clsH) {
+    env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
+      [SR, CH_MONO, PCM16], function(eM, minBuf) {
+        var buf = Math.max((minBuf | 0) || 8192, 8192);
+        env.jni.newObject(clsH, '(IIIIII)V',
+          [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, /*MODE_STREAM*/1], function(e, tr) {
+            if (e || tr == null) { env.log('audio stream track: ' + e); return; }
+            env.cache('streamTrack', tr);
+            cb(tr);
+          });
+      });
+  });
+}
+
+// Play a one-shot PCM buffer through the shared streaming track.
+function audioPlay(env, u8) {
   var n = u8.length;
+  withStreamTrack(env, function(tr) {
+    env.jni.call(tr, 'pause', '()V', [], function() {
+      env.jni.call(tr, 'flush', '()V', [], function() {
+        env.jni.call(tr, 'play', '()V', [], function() {
+          env.jni.newArray('byte', n, function(e, ba) {
+            if (e || ba == null) { env.log('audio newArray: ' + e); return; }
+            env.jni.writeBuffer(ba, u8);
+            // Blocking stream write feeds the track; returns as audio drains.
+            env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e3, w2) {
+              if (e3) env.log('audio write: ' + e3);
+              else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
+              env.jni.release(ba);
+            });
+          });
+        });
+      });
+    });
+  });
+}
+
+// ── Metronome: a single looping MODE_STATIC track (also reused, no leak) ──
+function metroStart(env, bpm) {
+  metroStop(env);
+  var u8 = renderBeat(bpm), n = u8.length;
   withAudioTrackClass(env, function(clsH) {
     env.jni.newArray('byte', n, function(e, ba) {
-      if (e || ba == null) { env.log('audio newArray: ' + e); return; }
-      var wrote = env.jni.writeBuffer(ba, u8);
-      if (wrote !== n) env.log('audio writeBuffer ' + wrote + '/' + n);
-      // new AudioTrack(STREAM_MUSIC, sr, CHANNEL_OUT_MONO, PCM_16BIT, n, MODE_STATIC)
+      if (e || ba == null) { env.log('metro newArray: ' + e); return; }
+      env.jni.writeBuffer(ba, u8);
       env.jni.newObject(clsH, '(IIIIII)V',
-        [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, track) {
-          if (e2 || track == null) { env.log('audio AudioTrack: ' + e2); env.jni.release(ba); return; }
-          var live = env.cache('tracks') || [];
-          live.push(track);
-          env.cache('tracks', live);
-          env.jni.call(track, 'write', '([BII)I', [ba, 0, n], function(e3, w2) {
-            if (e3) env.log('audio write: ' + e3);
-            else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
-            var play = function() {
-              env.jni.call(track, 'play', '()V', [], function(e5) {
-                if (e5) env.log('audio play: ' + e5);
+        [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, tr) {
+          if (e2 || tr == null) { env.log('metro track: ' + e2); env.jni.release(ba); return; }
+          env.cache('metroTrack', tr);
+          env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function() {
+            env.jni.call(tr, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1], function() {
+              env.jni.call(tr, 'play', '()V', [], function(e5) {
+                if (e5) env.log('metro play: ' + e5);
                 env.jni.release(ba);
               });
-            };
-            if (loop) {
-              env.jni.call(track, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1],
-                function(e4) { if (e4) env.log('audio loop: ' + e4); play(); });
-            } else play();
+            });
           });
         });
     });
   });
+}
+
+function metroStop(env) {
+  var h = env.cache('metroTrack');
+  if (h == null) return;
+  env.cache('metroTrack', null);
+  env.jni.call(h, 'pause', '()V', [], function() {
+    env.jni.call(h, 'flush', '()V', [], function() {
+      env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+    });
+  });
+}
+
+// Tear everything down (widget destroy).
+function audioStop(env) {
+  metroStop(env);
+  var s = env.cache('streamTrack');
+  if (s != null) {
+    env.cache('streamTrack', null);
+    env.jni.call(s, 'pause', '()V', [], function() {
+      env.jni.call(s, 'release', '()V', [], function() { env.jni.release(s); });
+    });
+  }
 }
 
 // Strum a single chord (touch-to-play on a diagram) — fixed ring, tempo-free.
@@ -523,18 +560,18 @@ module.exports = {
 
     if (hit === 'metro') {
       s.metroOn = !s.metroOn;
-      if (s.metroOn) audioPlay(env, renderBeat(s.bpm || 90), true);
-      else audioStop(env);
+      if (s.metroOn) metroStart(env, s.bpm || 90);
+      else metroStop(env);
     } else if (bpmChanged && s.metroOn) {
-      audioPlay(env, renderBeat(s.bpm || 90), true);   // restart at new tempo
+      metroStart(env, s.bpm || 90);   // restart at new tempo
     }
     if (hit === 'strum') {
       var pp = PROGS[s.page || 0];
-      audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90), false);
+      audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90));
     }
     // Touch a chord diagram to strum just that chord.
     if (hit && hit.indexOf('play:') === 0) {
-      audioPlay(env, renderChord(hit.slice(5), s.capo || 0), false);
+      audioPlay(env, renderChord(hit.slice(5), s.capo || 0));
     }
 
     ctx.clear('#FFFFFF');
