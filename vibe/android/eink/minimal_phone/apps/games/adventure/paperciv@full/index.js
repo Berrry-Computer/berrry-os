@@ -136,8 +136,8 @@ var UNITS = [
   {name:'Crossbow',  ch:'X', str:3, hp:3, mov:1, cost:4, range:3, tech:11,  sea:false},
   {name:'Musketeer', ch:'M', str:6, hp:5, mov:1, cost:6, range:0, tech:13,  sea:false},
   {name:'Cannon',    ch:'O', str:8, hp:3, mov:1, cost:7, range:4, tech:14,  sea:false},
-  {name:'Frigate',   ch:'F', str:4, hp:4, mov:4, cost:6, range:2, tech:15,  sea:true},
-  {name:'Galley',    ch:'G', str:2, hp:3, mov:3, cost:4, range:0, tech:16,  sea:true},
+  {name:'Frigate',   ch:'F', str:4, hp:4, mov:4, cost:6, range:2, tech:15,  sea:true, cap:2},
+  {name:'Galley',    ch:'G', str:2, hp:3, mov:3, cost:4, range:0, tech:16,  sea:true, cap:3},
 ];
 
 // ── City improvements ──
@@ -449,6 +449,41 @@ function foundCity(s, unitIdx) {
 }
 
 function isWater(t) { return t === T_OCEAN || t === T_COAST; }
+function isLandPassable(t) { return t >= T_PLAINS && t < T_MOUNTAIN; }
+function shipFreeCap(u) { return (UNITS[u.type].cap || 0) - (u.cargo ? u.cargo.length : 0); }
+
+// Land unit boards an adjacent friendly ship with free capacity. The unit
+// leaves the map (stored in ship.cargo) and the ship becomes the selection.
+function embark(s, landIdx, shipIdx) {
+  var ship = s.units[shipIdx];
+  if (shipFreeCap(ship) <= 0) { s.msg = UNITS[ship.type].name + ' is full.'; return false; }
+  var u = s.units[landIdx];
+  if (!ship.cargo) ship.cargo = [];
+  u.r = ship.r; u.c = ship.c; u.moves = 0; u.done = true;
+  ship.cargo.push(u);
+  s.units.splice(landIdx, 1);
+  s.msg = UNITS[u.type].name + ' boards ' + UNITS[ship.type].name;
+  if (u.owner === 0) {
+    s.curUnit = s.units.indexOf(ship);
+    if (s.curUnit < 0 || s.curUnit >= s.units.length) s.curUnit = 0;
+    s.cursorR = ship.r; s.cursorC = ship.c;
+    updateFog(s);
+  }
+  return true;
+}
+
+// Loaded ship drops one carried unit onto an adjacent empty land tile. The
+// ship keeps its move so it can unload its whole cargo in one turn.
+function disembark(s, shipIdx, nr, nc) {
+  var ship = s.units[shipIdx];
+  if (!ship.cargo || ship.cargo.length === 0) return false;
+  var u = ship.cargo.shift();
+  u.r = nr; u.c = nc; u.moves = 0; u.done = true;
+  s.units.push(u);
+  s.msg = UNITS[u.type].name + ' lands ashore.';
+  if (ship.owner === 0) updateFog(s);
+  return true;
+}
 
 function moveUnit(s, unitIdx, dr, dc) {
   var u = s.units[unitIdx];
@@ -456,20 +491,31 @@ function moveUnit(s, unitIdx, dr, dc) {
   if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) return false;
   var terr = s.map[nr*MCOLS+nc];
   var udata = UNITS[u.type];
+  var ei = unitAt(s, nr, nc, unitIdx);
 
-  // water/land check
+  // water/land check + amphibious embark/disembark
   if (udata.sea) {
-    if (!isWater(terr)) return false;
+    if (!isWater(terr)) {
+      // Ship nudged toward shore: unload a carried unit there if it's clear land.
+      if (u.cargo && u.cargo.length > 0 && isLandPassable(terr) && ei < 0 && cityAt(s,nr,nc) < 0) {
+        return disembark(s, unitIdx, nr, nc);
+      }
+      return false;
+    }
   } else {
-    if (terr === T_OCEAN) return false;
-    if (terr === T_COAST) return false;
+    if (isWater(terr)) {
+      // Land unit steps onto an adjacent friendly transport.
+      if (ei >= 0 && s.units[ei].owner === u.owner && UNITS[s.units[ei].type].sea) {
+        return embark(s, unitIdx, ei);
+      }
+      return false;
+    }
     if (terr === T_MOUNTAIN) return false;
   }
 
   var cost = TERR_MOVE[terr];
   if (cost > u.moves && u.moves < udata.mov) return false;
 
-  var ei = unitAt(s, nr, nc, unitIdx);
   if (ei >= 0) {
     var enemy = s.units[ei];
     if (enemy.owner === u.owner) return false;
@@ -1336,6 +1382,18 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
     ctx.setColor('#000000');
     ctx.drawCircle(sx+CELL-8, sy+7, 4);
   }
+
+  // Cargo badge — number of carried units, top-left
+  if (u.cargo && u.cargo.length > 0) {
+    var cb = Math.max(15, Math.floor(CELL * 0.28));
+    ctx.setColor('#000000');
+    ctx.fillRect(sx+3, sy+3, cb, cb);
+    ctx.setColor('#FFFFFF');
+    ctx.setFont(Math.max(11, Math.floor(cb * 0.7)), 'mono');
+    var cs = '' + u.cargo.length;
+    var cm = ctx.measureText(cs);
+    ctx.fillText(cs, sx+3+Math.floor((cb-cm.width)/2), sy+3+Math.floor((cb-cm.height)/2));
+  }
 }
 
 function drawCityOnMap(ctx, city, s, sx, sy) {
@@ -1571,25 +1629,44 @@ function drawCitySkyline(ctx, x, y, w, h, city) {
 
   var n = slots.length;
   var gap = 6;
-  var bw = Math.floor((w - 8 - (n - 1) * gap) / n);
-  bw = Math.max(14, Math.min(34, bw));
-  var totalW = n * bw + (n - 1) * gap;
-  var bx = x + Math.max(4, Math.floor((w - totalW) / 2));
-  var sd = ((city.pop + 1) * 2654435761) & 0x7fffffff;
+  var baseBw = Math.max(14, Math.min(34, Math.floor((w - 8 - (n - 1) * gap) / n)));
 
-  var landmarks = [];
+  // Per-city seed from map position + name, so two same-size cities still get
+  // distinct silhouettes (varied building widths, heights and alignment).
+  var sd = (((city.r + 1) * 73856093) ^ ((city.c + 1) * 19349663)) & 0x7fffffff;
+  for (var ni = 0; ni < city.name.length; ni++) {
+    sd = (sd ^ (city.name.charCodeAt(ni) * (ni + 7))) & 0x7fffffff;
+  }
+  sd = rng(sd);
+
+  // Pass 1: pick each building's width + height, then centre the whole row.
+  var widths = [], heights = [], totalW = 0;
   for (var k = 0; k < n; k++) {
-    var sl = slots[k];
-    var bh;
-    if (sl.roof === 'flat') {
-      sd = rng(sd);
-      bh = Math.floor((h - 18) * (0.42 + ((sd >> 6) % 100) / 100 * 0.45));
+    sd = rng(sd);
+    var ww, hf;
+    if (slots[k].roof === 'flat') {
+      ww = baseBw - 5 + ((sd >> 5) % 11);                  // width ±5
+      hf = 0.40 + ((sd >> 11) % 100) / 100 * 0.48;         // height 0.40..0.88
     } else {
-      bh = Math.floor((h - 18) * 0.82); // landmarks stand tall
-      landmarks.push({ cx: bx + Math.floor(bw / 2), name: sl.name });
+      ww = baseBw + 2 + ((sd >> 5) % 5);                   // landmarks a touch wider
+      hf = 0.74 + ((sd >> 11) % 100) / 100 * 0.16;         // 0.74..0.90 (stay tall)
     }
-    drawSkylineBldg(ctx, bx, groundY, bw, bh, sl.roof);
-    bx += bw + gap;
+    ww = Math.max(12, Math.min(36, ww));
+    widths.push(ww);
+    heights.push(Math.floor((h - 18) * hf));
+    totalW += ww;
+  }
+  totalW += (n - 1) * gap;
+  var bx = x + Math.max(2, Math.floor((w - totalW) / 2));
+
+  // Pass 2: draw left-to-right, recording landmark centres for the tag row.
+  var landmarks = [];
+  for (var k2 = 0; k2 < n; k2++) {
+    if (slots[k2].roof !== 'flat') {
+      landmarks.push({ cx: bx + Math.floor(widths[k2] / 2), name: slots[k2].name });
+    }
+    drawSkylineBldg(ctx, bx, groundY, widths[k2], heights[k2], slots[k2].roof);
+    bx += widths[k2] + gap;
   }
   return { landmarks: landmarks };
 }
@@ -1970,6 +2047,9 @@ function drawHelpScreen(ctx, env, s, W, H) {
       'Cities produce units and buildings.',
       'Research techs to unlock new units.',
       'Move units into enemies to attack.',
+      'Build ships in a coastal city.',
+      'Move a unit onto a ship to board it.',
+      'Move a loaded ship onto shore to unload.',
       'Capture all enemy cities to win!',
     ]},
     { title: 'UNITS', lines: [
@@ -2210,14 +2290,21 @@ module.exports = {
         if (vr2<0||vr2>=VIEW_ROWS||vc2<0||vc2>=VIEW_COLS) continue;
         var mterr = s.map[mr*MCOLS+mc];
         var udata2 = UNITS[selUnit.type];
-        // Check if this tile is walkable
-        var canMove = true;
-        if (udata2.sea) { if (!isWater(mterr)) canMove=false; }
-        else { if (mterr===T_OCEAN||mterr===T_COAST||mterr===T_MOUNTAIN) canMove=false; }
-        if (TERR_MOVE[mterr]>selUnit.moves && selUnit.moves<udata2.mov) canMove=false;
-        // Check for friendly unit blocking
         var occ = unitAt(s, mr, mc, s.curUnit);
-        if (occ>=0 && s.units[occ].owner===selUnit.owner) canMove=false;
+        var friendlyHere = occ>=0 && s.units[occ].owner===selUnit.owner;
+        // Decide whether the tile is a valid destination, including amphibious
+        // embark (land->friendly ship) and disembark (loaded ship->empty land).
+        var canMove = false;
+        if (udata2.sea) {
+          if (isWater(mterr)) canMove = !friendlyHere;
+          else if (selUnit.cargo && selUnit.cargo.length>0 && isLandPassable(mterr) && occ<0 && cityAt(s,mr,mc)<0) canMove = true;
+        } else {
+          if (isWater(mterr)) {
+            canMove = friendlyHere && UNITS[s.units[occ].type].sea && shipFreeCap(s.units[occ])>0;
+          } else if (mterr!==T_MOUNTAIN && !(TERR_MOVE[mterr]>selUnit.moves && selUnit.moves<udata2.mov)) {
+            canMove = !friendlyHere;
+          }
+        }
         if (!canMove) continue;
         var mx = MAP_X+vc2*CELL, my = MAP_Y+vr2*CELL;
         // Draw move dot indicator
@@ -2305,7 +2392,13 @@ module.exports = {
     var unitLine = '';
     var terrainLine = '';
     if (selUnit && selUnit.owner===0) {
-      var mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
+      var cap = UNITS[selUnit.type].cap || 0;
+      var mvLabel;
+      if (cap > 0 && selUnit.cargo && selUnit.cargo.length > 0) {
+        mvLabel = 'Carrying ' + selUnit.cargo.length + '/' + cap + ' - tap shore';
+      } else {
+        mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
+      }
       unitLine = UNITS[selUnit.type].name+'  HP '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
       var ti = s.map[s.cursorR*MCOLS+s.cursorC];
       if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
