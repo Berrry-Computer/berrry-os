@@ -141,14 +141,27 @@ function strumInto(buf, base, notes, durFrames) {
   }
 }
 
-// Play the whole progression in time: one bar (4 beats) per chord at `bpm`,
-// so a 4-chord progression is 4 bars, a 6-chord blues is 6 bars, etc.
-function renderProgression(chords, capo, bpm) {
-  var barDur = Math.round(SR * (60 / (bpm || 90)) * 4);
-  var buf = new Float32Array(barDur * chords.length);
+// Frames each chord is held: beats[i] beats (default 4 = one bar) at `bpm`.
+function chordDurFrames(chords, bpm, beats) {
+  var beatFrames = SR * (60 / (bpm || 90));
+  var out = [];
+  for (var i = 0; i < chords.length; i++) {
+    out.push(Math.round(beatFrames * ((beats && beats[i]) || 4)));
+  }
+  return out;
+}
+
+// Play the whole progression in time, each chord held for its own bar count.
+function renderProgression(chords, capo, bpm, beats) {
+  var durs = chordDurFrames(chords, bpm, beats);
+  var total = 0;
+  for (var d = 0; d < durs.length; d++) total += durs[d];
+  var buf = new Float32Array(total);
+  var pos = 0;
   for (var ci = 0; ci < chords.length; ci++) {
     var notes = transposeNotes(KEYS[chords[ci]] || '', capo).split(' ');
-    strumInto(buf, ci * barDur, notes, barDur);
+    strumInto(buf, pos, notes, durs[ci]);
+    pos += durs[ci];
   }
   normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
@@ -370,46 +383,48 @@ function uniqueChords(chords) {
   return out;
 }
 
+// bpm = the progression's natural tempo (becomes the default when selected).
+// beats = beats held per chord (4 = one bar); omitted means one bar each.
 var PROGS = [
   {
     name: 'Easy Starter',
-    key: 'G',
+    key: 'G', bpm: 120,
     chords: ['G', 'D', 'Em', 'C'],
     notes: 'I-V-vi-IV. Open chords, anthemic.'
   },
   {
     name: 'Classic Rock',
-    key: 'E',
+    key: 'E', bpm: 132,
     chords: ['E', 'A', 'B', 'A'],
     notes: 'I-IV-V-IV. Endless loop, big chorus.'
   },
   {
     name: 'Funk Vamp',
-    key: 'Em',
-    chords: ['Em7', 'A7'],
+    key: 'Em', bpm: 104,
+    chords: ['Em7', 'A7'], beats: [8, 8],
     notes: 'Dorian. 2 bars each. Great for solos.'
   },
   {
     name: 'Bluesy Jam',
-    key: 'A',
-    chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'],
-    notes: '12-bar. Keys comp, guitar leads.'
+    key: 'A', bpm: 84,
+    chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
+    notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
     name: 'Singer-Songwriter',
-    key: 'D',
+    key: 'D', bpm: 112,
     chords: ['D', 'A', 'Bm', 'G'],
     notes: 'Everyone knows it. Capo 0.'
   },
   {
     name: 'Jazzy Turnaround',
-    key: 'C',
-    chords: ['Cmaj7', 'A7', 'Dm7', 'G7'],
-    notes: 'Rhythm changes feel.'
+    key: 'C', bpm: 120,
+    chords: ['Cmaj7', 'A7', 'Dm7', 'G7'], beats: [2, 2, 2, 2],
+    notes: 'ii-V-I, two beats each.'
   },
   {
     name: 'Moody Anthem',
-    key: 'Am',
+    key: 'Am', bpm: 76,
     chords: ['Am', 'F', 'C', 'G'],
     notes: 'vi-IV-I-V. Cinematic.'
   }
@@ -595,12 +610,19 @@ module.exports = {
       if (s.progOn) { stopStream(env); s.progOn = false; s.playUntil = 0; }
       else {
         var pp = PROGS[s.page || 0];
-        audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90));
-        var barMs = Math.round((60 / (s.bpm || 90)) * 4 * 1000);
+        var bpm = s.bpm || pp.bpm || 90;
+        audioPlay(env, renderProgression(pp.chords, s.capo || 0, bpm, pp.beats));
+        // Cumulative chord-end times (ms) for the highlight stepping.
+        var bounds = [], acc = 0, beatMs = (60 / bpm) * 1000;
+        for (var bi = 0; bi < pp.chords.length; bi++) {
+          acc += ((pp.beats && pp.beats[bi]) || 4) * beatMs;
+          bounds.push(acc);
+        }
         s.progOn = true;
         s.playSeq = pp.chords.slice();
-        s.playStart = nowMs; s.barMs = barMs;
-        s.playUntil = nowMs + barMs * pp.chords.length + 400;
+        s.playBounds = bounds;
+        s.playStart = nowMs;
+        s.playUntil = nowMs + acc + 400;
         s.playingPage = s.page || 0;
       }
     }
@@ -610,17 +632,18 @@ module.exports = {
       var cn = hit.slice(5);
       audioPlay(env, renderChord(cn, s.capo || 0));
       s.progOn = false;
-      s.playSeq = [cn]; s.playStart = nowMs; s.barMs = 1800;
+      s.playSeq = [cn]; s.playBounds = [1800]; s.playStart = nowMs;
       s.playUntil = nowMs + 1800; s.playingPage = s.page || 0;
     }
 
     // Which chord is sounding right now? Drives the playing highlight; wake at
-    // the next bar boundary so the highlight steps in time.
+    // the next chord boundary so the highlight steps in time.
     var activeChord = null;
-    if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playSeq.length) {
-      var idx = Math.floor((nowMs - s.playStart) / s.barMs);
-      if (idx >= 0 && idx < s.playSeq.length) activeChord = s.playSeq[idx];
-      var nextB = s.playStart + (idx + 1) * s.barMs;
+    if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
+      var el = nowMs - s.playStart, idx = 0;
+      while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
+      if (idx < s.playSeq.length) activeChord = s.playSeq[idx];
+      var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
       env.timeout(Math.max(30, Math.min(nextB, s.playUntil) - nowMs + 20));
     } else if (s.playUntil) {
       s.playUntil = 0; s.playSeq = null; s.progOn = false;
@@ -658,6 +681,16 @@ module.exports = {
 
     drawPageIndicator(ctx, env, res.page, res.totalPages, PAD,
                       h - GAP - pagerIndicatorH, w - PAD * 2, pagerIndicatorH);
+
+    // Selecting a progression adopts its natural tempo (until manually changed).
+    if (s.lastPage !== res.page) {
+      s.lastPage = res.page;
+      var nb = PROGS[res.page].bpm;
+      if (nb && nb !== s.bpm) {
+        s.bpm = nb;
+        if (s.metroOn) metroStart(env, nb);   // keep the click in step
+      }
+    }
 
     // Controls dropdown on top of everything, anchored under the header.
     if (s.menuOpen) drawControls(ctx, env, s, y - GAP);
