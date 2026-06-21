@@ -62,6 +62,114 @@ function transposeNotes(str, semi) {
   return str.split(' ').map(function(n) { return transposeNote(n, semi); }).join(' ');
 }
 
+// ── Audio: pure-JS PCM synth -> Android AudioTrack via the JNI bridge ──────
+// No native code: we build a 16-bit mono PCM buffer in JS, bulk-copy it into a
+// Java byte[] (env.jni.writeBuffer), then drive a MODE_STATIC AudioTrack.
+var SR = 44100;
+var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STATIC = 0;
+
+function noteFreq(note, octave) {
+  var idx = NOTE_IDX[note];
+  if (idx == null) return 0;
+  var midi = 12 * (octave + 1) + idx;   // C4 = 60
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+// Add a plucked-ish decaying tone (fundamental + a couple harmonics) into buf.
+function addTone(buf, startFrame, durFrames, freq, amp) {
+  if (!freq) return;
+  var end = Math.min(buf.length, startFrame + durFrames);
+  for (var f = startFrame; f < end; f++) {
+    var t = (f - startFrame) / SR;
+    var e = Math.exp(-3.5 * t);
+    var s = Math.sin(2 * Math.PI * freq * t) * 0.6 +
+            Math.sin(2 * Math.PI * freq * 2 * t) * 0.25 +
+            Math.sin(2 * Math.PI * freq * 3 * t) * 0.15;
+    buf[f] += s * e * amp;
+  }
+}
+
+function floatToPcm16(buf) {
+  var u8 = new Uint8Array(buf.length * 2);
+  for (var i = 0; i < buf.length; i++) {
+    var v = buf[i];
+    if (v > 1) v = 1; else if (v < -1) v = -1;
+    var s = (v * 32767) | 0;
+    u8[i * 2] = s & 0xff;
+    u8[i * 2 + 1] = (s >> 8) & 0xff;
+  }
+  return u8;
+}
+
+// One metronome beat: short tick then silence to fill 60/bpm seconds (loops).
+function renderBeat(bpm) {
+  var frames = Math.round(SR * 60 / bpm);
+  var buf = new Float32Array(frames);
+  var click = Math.round(SR * 0.02);
+  for (var i = 0; i < click; i++) {
+    var t = i / SR;
+    buf[i] = Math.sin(2 * Math.PI * 2000 * t) * Math.exp(-60 * t) * 0.7;
+  }
+  return floatToPcm16(buf);
+}
+
+// Strum every chord of the progression back-to-back (one-shot chord player).
+function renderProgression(chords, capo) {
+  var chordDur = Math.round(SR * 1.1);
+  var stag = Math.round(SR * 0.028);
+  var buf = new Float32Array(chordDur * chords.length);
+  for (var ci = 0; ci < chords.length; ci++) {
+    var notes = transposeNotes(KEYS[chords[ci]] || '', capo).split(' ');
+    var amp = 0.55 / Math.sqrt(Math.max(1, notes.length));
+    for (var ni = 0; ni < notes.length; ni++) {
+      addTone(buf, ci * chordDur + ni * stag, chordDur - ni * stag,
+              noteFreq(notes[ni], 3), amp);
+    }
+  }
+  return floatToPcm16(buf);
+}
+
+// Stop + release any AudioTrack we left running (handle cached on VibeApp).
+function audioStop(env) {
+  var h = env.cache('track');
+  if (h == null) return;
+  env.cache('track', null);
+  try {
+    env.jni.call(h, 'stop', '()V', [], function() {
+      env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+    });
+  } catch (e) { env.log('audioStop ' + e); }
+}
+
+// Play a PCM buffer once (loop=false) or as an infinite loop (metronome).
+function audioPlay(env, u8, loop) {
+  audioStop(env);
+  var n = u8.length;
+  env.jni.newArray('byte', n, function(e, ba) {
+    if (e || ba == null) { env.log('audio newArray: ' + e); return; }
+    var wrote = env.jni.writeBuffer(ba, u8);
+    if (wrote !== n) env.log('audio writeBuffer ' + wrote + '/' + n);
+    env.jni.newObject('android/media/AudioTrack', '(IIIIII)V',
+      [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, track) {
+        if (e2 || track == null) { env.log('audio AudioTrack: ' + e2); env.jni.release(ba); return; }
+        env.cache('track', track);
+        env.jni.call(track, 'write', '([BII)I', [ba, 0, n], function(e3) {
+          if (e3) env.log('audio write: ' + e3);
+          var play = function() {
+            env.jni.call(track, 'play', '()V', [], function(e5) {
+              if (e5) env.log('audio play: ' + e5);
+              env.jni.release(ba);
+            });
+          };
+          if (loop) {
+            env.jni.call(track, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1],
+              function(e4) { if (e4) env.log('audio loop: ' + e4); play(); });
+          } else play();
+        });
+      });
+  });
+}
+
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
 // upper caps (FONT scale tokens, already DPI-scaled natively); fitFont()
 // shrinks toward the min only when a label would overflow its box.
@@ -284,33 +392,97 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   }
 }
 
+// Controls sheet (opened from the header menu): capo, metronome, chord player.
+function drawControls(ctx, env, s) {
+  var w = env.w, h = env.h;
+  var capo = s.capo || 0, bpm = s.bpm || 90;
+
+  var cw = Math.min(w - PAD * 2, 540);
+  var rowH = uiTouchSize(env, 64, { min: 56, max: 76 });
+  var titleH = FONT.title + 18;
+  var ch = titleH + rowH * 4 + GAP * 5 + PAD;
+  var cx = Math.round((w - cw) / 2), cy = Math.round((h - ch) / 2);
+
+  // Opaque card over the page (no meaning-bearing gray; just a bordered sheet).
+  ctx.setColor('#FFFFFF'); ctx.fillRect(cx, cy, cw, ch);
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, cy, cw, ch);
+
+  var ix = cx + PAD, iw = cw - PAD * 2;
+  var ry = cy + PAD;
+
+  // Title + close
+  ctx.setFont(FONT.title);
+  ctx.fillText('Controls', ix, ry + (FONT.title) / 2 - FONT.title / 2);
+  var xb = uiTouchSize(env, 44, { min: 40, max: 52 });
+  drawButton(ctx, env, 'X', cx + cw - PAD - xb, ry - 4, xb, xb, 'ctrl_close');
+  ry += titleH + GAP;
+
+  // Stepper row helper: label on the left, [-] value [+] on the right.
+  function stepperRow(label, value, downId, upId) {
+    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.fillText(label, ix, ry + (rowH - FONT.body) / 2);
+    var bw = uiTouchSize(env, 60, { min: 52, max: 72 });
+    var vw = 120;
+    var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
+    ctx.setFont(FONT.heading);
+    drawButton(ctx, env, '-', mx, ry, bw, rowH, downId);
+    drawButton(ctx, env, '+', px, ry, bw, rowH, upId);
+    ctx.setColor('#000000');
+    var vFS = fitFont(ctx, value, vw - GAP, FONT.heading, FONT.small);
+    var vm = ctx.measureText(value);
+    ctx.fillText(value, vx + (vw - vm.width) / 2, ry + (rowH - vFS) / 2);
+    ry += rowH + GAP;
+  }
+
+  stepperRow('Capo', capo ? ('' + capo) : 'off', 'capo_down', 'capo_up');
+  stepperRow('Tempo', bpm + ' BPM', 'bpm_down', 'bpm_up');
+
+  drawButton(ctx, env, s.metroOn ? 'Stop metronome' : 'Start metronome',
+             ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn });
+  ry += rowH + GAP;
+  drawButton(ctx, env, 'Play chords', ix, ry, iw, rowH, 'strum');
+}
+
 module.exports = {
   name: 'app.chords',
   params: {},
 
   init: function(env) {
-    initState(env, { page: 0, capo: 0 });
+    initState(env, { page: 0, capo: 0, bpm: 90, metroOn: false, menuOpen: false });
   },
 
   render: function(ctx, env) {
     if (handleBack(env)) return;
     var w = env.w, h = env.h, s = env.state;
-
-    // Capo / transpose: stepper buttons + '+'/'-' keys, clamped to 0..7.
     var hit = env.input.hit, t = env.input.text;
+
+    // ── Controls input (menu sheet + quick capo keys) ──
+    if (hit === 'menu') s.menuOpen = !s.menuOpen;
+    if (hit === 'ctrl_close') s.menuOpen = false;
     if (hit === 'capo_up' || t === '+') s.capo = Math.min(7, (s.capo || 0) + 1);
     if (hit === 'capo_down' || t === '-') s.capo = Math.max(0, (s.capo || 0) - 1);
 
+    var bpmChanged = false;
+    if (hit === 'bpm_up') { s.bpm = Math.min(240, (s.bpm || 90) + 5); bpmChanged = true; }
+    if (hit === 'bpm_down') { s.bpm = Math.max(40, (s.bpm || 90) - 5); bpmChanged = true; }
+
+    if (hit === 'metro') {
+      s.metroOn = !s.metroOn;
+      if (s.metroOn) audioPlay(env, renderBeat(s.bpm || 90), true);
+      else audioStop(env);
+    } else if (bpmChanged && s.metroOn) {
+      audioPlay(env, renderBeat(s.bpm || 90), true);   // restart at new tempo
+    }
+    if (hit === 'strum') {
+      var pp = PROGS[s.page || 0];
+      audioPlay(env, renderProgression(pp.chords, s.capo || 0), false);
+    }
+
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    // Capo control lives in the header action bar: [-] Capo n [+]
-    // (actions lay out right-to-left, so the array is +, label, -).
-    var capo = s.capo || 0;
-    var y = drawHeader(ctx, env, 'Chords', { actions: [
-      { id: 'capo_up', label: '+' },
-      { label: 'Capo ' + (capo ? capo : 'off') },
-      { id: 'capo_down', label: '-' }
-    ] });
+    // All settings live behind the header menu (filled while metronome runs).
+    var y = drawHeader(ctx, env, 'Chords',
+      { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }] });
     y += GAP * 2;
 
     // One progression per page; the page control is the same compact footer
@@ -337,9 +509,13 @@ module.exports = {
 
     drawPageIndicator(ctx, env, res.page, res.totalPages, PAD,
                       h - GAP - pagerIndicatorH, w - PAD * 2, pagerIndicatorH);
+
+    // Controls sheet on top of everything.
+    if (s.menuOpen) drawControls(ctx, env, s);
   },
 
   destroy: function(env) {
+    audioStop(env);
     env.cancelTimers();
   }
 };
