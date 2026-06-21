@@ -1541,27 +1541,35 @@ function drawSkylineBldg(ctx, bx, groundY, bw, bh, roof) {
   ctx.setColor('#000000');
 }
 
+function imprRoof(eff) {
+  return eff === 'def' ? 'battlement'
+       : eff === 'sci' ? 'dome'
+       : eff === 'food' ? 'silo'
+       : eff === 'gold' ? 'awning'
+       : 'arch';
+}
+
 // City panorama: a silhouette built from the city's ACTUAL contents — one house
-// per population point, then one landmark per built improvement. Deterministic
-// per city so it stays stable frame to frame.
+// per population point, with the built-improvement landmarks spread across the
+// row (so they read as distinct buildings, not all clumped on the end).
+// Returns { landmarks: [{cx, name}] } so the caller can tag each one below.
 function drawCitySkyline(ctx, x, y, w, h, city) {
   ctx.setColor('#000000');
   var groundY = y + h - 5;
   ctx.fillRect(x, groundY, w, 3);
 
-  var struct = [];
   var popHouses = Math.max(1, Math.min(7, city.pop));
-  for (var i = 0; i < popHouses; i++) struct.push('flat');
-  for (var j = 0; j < city.improvements.length; j++) {
-    var eff = IMPR[city.improvements[j]].effect;
-    struct.push(eff === 'def' ? 'battlement'
-              : eff === 'sci' ? 'dome'
-              : eff === 'food' ? 'silo'
-              : eff === 'gold' ? 'awning'
-              : 'arch');
+  var slots = [];
+  for (var i = 0; i < popHouses; i++) slots.push({ roof: 'flat' });
+  var nL = city.improvements.length;
+  for (var j = 0; j < nL; j++) {
+    var im = city.improvements[j];
+    var pos = Math.round((j + 1) * (slots.length + 1) / (nL + 1));
+    pos = Math.max(0, Math.min(slots.length, pos));
+    slots.splice(pos, 0, { roof: imprRoof(IMPR[im].effect), name: IMPR[im].name });
   }
 
-  var n = struct.length;
+  var n = slots.length;
   var gap = 6;
   var bw = Math.floor((w - 8 - (n - 1) * gap) / n);
   bw = Math.max(14, Math.min(34, bw));
@@ -1569,18 +1577,21 @@ function drawCitySkyline(ctx, x, y, w, h, city) {
   var bx = x + Math.max(4, Math.floor((w - totalW) / 2));
   var sd = ((city.pop + 1) * 2654435761) & 0x7fffffff;
 
+  var landmarks = [];
   for (var k = 0; k < n; k++) {
-    var roof = struct[k];
+    var sl = slots[k];
     var bh;
-    if (roof === 'flat') {
+    if (sl.roof === 'flat') {
       sd = rng(sd);
       bh = Math.floor((h - 18) * (0.42 + ((sd >> 6) % 100) / 100 * 0.45));
     } else {
       bh = Math.floor((h - 18) * 0.82); // landmarks stand tall
+      landmarks.push({ cx: bx + Math.floor(bw / 2), name: sl.name });
     }
-    drawSkylineBldg(ctx, bx, groundY, bw, bh, roof);
+    drawSkylineBldg(ctx, bx, groundY, bw, bh, sl.roof);
     bx += bw + gap;
   }
+  return { landmarks: landmarks };
 }
 
 // Small monochrome glyph for a yield kind. (x,y) is the box top-left, sz the box.
@@ -1709,43 +1720,67 @@ function drawCityScreen(ctx, env, s, W, H) {
   var innerX = PAD, innerW = W - PAD * 2;
 
   // ── City panorama banner ──
-  var bannerH = 92;
+  var bannerH = 84;
+  var bannerTop = y;
   ctx.setColor('#000000');
   ctx.setLineWidth(RULE);
   ctx.strokeRect(innerX, y, innerW, bannerH);
   ctx.setLineWidth(1);
-  // clip skyline to inside the frame
-  ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
-  drawCitySkyline(ctx, innerX + 4, y + 2, innerW - 8, bannerH - 4, city);
+  // Skyline is inset from both ends so it never runs under the corner badges.
+  var skyInset = 50;
+  ctx.clip(innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4);
+  var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
   ctx.unclip();
 
-  // Pop + defence badges (white-backed so they read over the skyline)
+  // Pop + defence badges in the reserved corners (white-backed, number over label).
   var defBonus = cityDefBonus(s, ci);
   function badge(bx, by, big, small) {
-    var R = 22;
+    var R = 20, bigF = 16, smallF = 10, gp = 2;
     ctx.setColor('#FFFFFF');
     ctx.fillCircle(bx, by, R);
     ctx.setColor('#000000');
     ctx.setLineWidth(RULE);
     ctx.drawCircle(bx, by, R);
     ctx.setLineWidth(1);
-    // Stack the number above the label, both centred, with no vertical overlap.
-    var bigFont = FONT.body, smallFont = Math.max(10, FONT.small - 4);
-    ctx.setFont(bigFont, 'mono');
+    var topY = by - Math.floor((bigF + gp + smallF) / 2);
+    ctx.setFont(bigF, 'mono');
     var bm = ctx.measureText(big);
-    ctx.setFont(smallFont);
-    var sm = ctx.measureText(small);
-    var totalH = bm.height + 1 + sm.height;
-    var topY = by - Math.floor(totalH / 2);
-    ctx.setFont(bigFont, 'mono');
     ctx.fillText(big, bx - bm.width / 2, topY);
-    ctx.setFont(smallFont);
-    ctx.fillText(small, bx - sm.width / 2, topY + bm.height + 1);
+    ctx.setFont(smallF);
+    var sm = ctx.measureText(small);
+    ctx.fillText(small, bx - sm.width / 2, topY + bigF + gp);
   }
-  badge(innerX + 26, y + 26, '' + city.pop, 'POP');
-  badge(innerX + innerW - 26, y + 26, '' + defBonus, 'DEF');
+  var badgeCy = y + Math.floor(bannerH / 2);
+  badge(innerX + 24, badgeCy, '' + city.pop, 'POP');
+  badge(innerX + innerW - 24, badgeCy, '' + defBonus, 'DEF');
 
-  y += bannerH + GAP;
+  y += bannerH;
+
+  // ── Building tags under the skyline ──
+  // One small caption per landmark, centred under its building (clamped to the
+  // banner), with a short connector tick up to the silhouette.
+  var lm = sky.landmarks;
+  if (lm.length > 0) {
+    var tagFont = Math.max(11, FONT.small - 2);
+    var tagH = pcLineH(tagFont) + 6;
+    ctx.setFont(tagFont);
+    ctx.setColor('#000000');
+    var prevR = innerX;
+    for (var ti = 0; ti < lm.length; ti++) {
+      var nm = lm[ti].name;
+      var tw = ctx.measureText(nm).width;
+      var tcx = lm[ti].cx;
+      var tx = Math.round(tcx - tw / 2);
+      if (tx < prevR + 4) tx = prevR + 4;                 // avoid overlap with previous
+      if (tx + tw > innerX + innerW) tx = innerX + innerW - tw;
+      // connector tick from building down into the tag strip
+      ctx.fillRect(tcx - 1, y + 1, 2, 5);
+      ctx.fillText(nm, tx, y + 7);
+      prevR = tx + tw;
+    }
+    y += tagH;
+  }
+  y += GAP;
 
   // ── Yield stat cards ──
   var food = 0, prod = 0, gold = 0;
@@ -1796,24 +1831,6 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setColor('#000000');
   ctx.fillText('Now building: ' + prodName, innerX, y);
   y += pcLineH(FONT.small) + 2;
-
-  // ── Improvements chips ──
-  if (city.improvements.length > 0) {
-    ctx.setFont(Math.max(11, FONT.small - 2));
-    var chx = innerX, chH = 22;
-    for (var ii = 0; ii < city.improvements.length; ii++) {
-      var nm = IMPR[city.improvements[ii]].name;
-      var cw = ctx.measureText(nm).width + 16;
-      if (chx + cw > innerX + innerW) { chx = innerX; y += chH + 4; }
-      ctx.setColor('#000000');
-      ctx.setLineWidth(RULE);
-      ctx.strokeRect(chx, y, cw, chH);
-      ctx.setLineWidth(1);
-      ctx.fillText(nm, chx + 8, y + (chH - (FONT.small - 2)) / 2);
-      chx += cw + 6;
-    }
-    y += chH + GAP;
-  }
 
   // ── Buildable list (scrollable) ──
   ctx.setColor('#000000');
