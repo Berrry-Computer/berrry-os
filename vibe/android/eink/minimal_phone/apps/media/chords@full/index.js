@@ -66,7 +66,13 @@ function transposeNotes(str, semi) {
 // No native code: we build a 16-bit mono PCM buffer in JS, bulk-copy it into a
 // Java byte[] (env.jni.writeBuffer), then drive a MODE_STATIC AudioTrack.
 var SR = 44100;
-var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STATIC = 0;
+var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STATIC = 0, MODE_STREAM = 1;
+
+// Live JNI handles. These MUST be module-level vars, not env.cache: env.cache
+// keys off the *active widget*, which is null inside async JNI callbacks, so a
+// cache write from a callback silently no-ops. Module vars persist across
+// renders and are writable from callbacks (and destroy() cleans them on reload).
+var _atClass = null, _metroTrack = null, _streamTrack = null;
 
 function noteFreq(note, octave) {
   var idx = NOTE_IDX[note];
@@ -150,13 +156,20 @@ function renderProgression(chords, capo, bpm) {
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
 function withAudioTrackClass(env, cb) {
-  var ch = env.cache('atClass');
-  if (ch != null) { cb(ch); return; }
+  if (_atClass != null) { cb(_atClass); return; }
   env.jni.findClass('android/media/AudioTrack', function(e, clsH) {
     if (e || clsH == null) { env.log('audio findClass: ' + e); return; }
-    env.cache('atClass', clsH);
+    _atClass = clsH;
     cb(clsH);
   });
+}
+
+// pause() + release() issued as INDEPENDENT tasks (not nested) so neither can
+// block the other, and release() destroys the native track => guaranteed silence.
+function releaseHandle(env, h) {
+  if (h == null) return;
+  env.jni.call(h, 'pause', '()V', [], function() {});
+  env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
 }
 
 // ── One persistent streaming track for chords/progression ──────────────────
@@ -165,16 +178,15 @@ function withAudioTrackClass(env, cb) {
 // (status -12). So we keep ONE MODE_STREAM track, reuse it, and just feed it
 // new PCM: pause -> flush (drop the old sound) -> play -> write.
 function withStreamTrack(env, cb) {
-  var h = env.cache('streamTrack');
-  if (h != null) { cb(h); return; }
+  if (_streamTrack != null) { cb(_streamTrack); return; }
   withAudioTrackClass(env, function(clsH) {
     env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
       [SR, CH_MONO, PCM16], function(eM, minBuf) {
         var buf = Math.max((minBuf | 0) || 8192, 8192);
         env.jni.newObject(clsH, '(IIIIII)V',
-          [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, /*MODE_STREAM*/1], function(e, tr) {
+          [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, MODE_STREAM], function(e, tr) {
             if (e || tr == null) { env.log('audio stream track: ' + e); return; }
-            env.cache('streamTrack', tr);
+            _streamTrack = tr;
             cb(tr);
           });
       });
@@ -204,6 +216,13 @@ function audioPlay(env, u8) {
   });
 }
 
+// Silence the shared streaming track but keep it for reuse (pause + flush).
+function stopStream(env) {
+  if (_streamTrack == null) return;
+  env.jni.call(_streamTrack, 'pause', '()V', [], function() {});
+  env.jni.call(_streamTrack, 'flush', '()V', [], function() {});
+}
+
 // ── Metronome: a single looping MODE_STATIC track (also reused, no leak) ──
 function metroStart(env, bpm) {
   metroStop(env);
@@ -215,7 +234,8 @@ function metroStart(env, bpm) {
       env.jni.newObject(clsH, '(IIIIII)V',
         [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, tr) {
           if (e2 || tr == null) { env.log('metro track: ' + e2); env.jni.release(ba); return; }
-          env.cache('metroTrack', tr);
+          if (_metroTrack != null) releaseHandle(env, _metroTrack); // safety vs races
+          _metroTrack = tr;
           env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function() {
             env.jni.call(tr, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1], function() {
               env.jni.call(tr, 'play', '()V', [], function(e5) {
@@ -229,46 +249,19 @@ function metroStart(env, bpm) {
   });
 }
 
-// pause() + release() issued as INDEPENDENT tasks (not nested) so neither can
-// block the other, and release() destroys the native track => guaranteed silence.
-function releaseHandle(env, h) {
-  if (h == null) return;
-  env.jni.call(h, 'pause', '()V', [], function() {});
-  env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
-}
-
-// Free any tracks left under the OLD per-play cache key ('tracks'). Earlier
-// code versions created looping tracks stored there; they survive hot reload
-// in env.cache and would loop forever otherwise. Safe to drain on any stop.
-function drainLegacy(env) {
-  var list = env.cache('tracks');
-  if (!list || !list.length) return;
-  env.cache('tracks', []);
-  for (var i = 0; i < list.length; i++) releaseHandle(env, list[i]);
-}
-
 function metroStop(env) {
-  drainLegacy(env);
-  var h = env.cache('metroTrack');
-  if (h == null) return;
-  env.cache('metroTrack', null);
+  if (_metroTrack == null) return;
+  var h = _metroTrack;
+  _metroTrack = null;
   releaseHandle(env, h);
-}
-
-// Silence the shared streaming track but keep it for reuse (pause + flush).
-function stopStream(env) {
-  var s = env.cache('streamTrack');
-  if (s == null) return;
-  env.jni.call(s, 'pause', '()V', [], function() {});
-  env.jni.call(s, 'flush', '()V', [], function() {});
 }
 
 // Tear everything down (widget destroy).
 function audioStop(env) {
   metroStop(env);
-  var s = env.cache('streamTrack');
-  if (s != null) {
-    env.cache('streamTrack', null);
+  if (_streamTrack != null) {
+    var s = _streamTrack;
+    _streamTrack = null;
     releaseHandle(env, s);
   }
 }
@@ -429,7 +422,8 @@ function measureFont(ctx, size, sample) {
 }
 
 // Draw one full progression page into the box at (x, y, w) with availH height.
-function drawProgPage(ctx, env, p, x, y, w, availH) {
+// hlChord (optional) is the chord currently sounding — its diagram gets a frame.
+function drawProgPage(ctx, env, p, x, y, w, availH, hlChord) {
   var bottom = y + availH;
   var capo = env.state.capo || 0;
 
@@ -502,6 +496,13 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var cellFullH = cellMarkH() + gridH + cellNameH() + cellKeysH();
   for (var c = 0; c < n; c++) {
     var cellX = startX + c * cellW;
+    // Highlight the sounding chord with a bold frame (drawn behind the cell).
+    if (hlChord && uniq[c] === hlChord) {
+      ctx.setColor('#000000');
+      ctx.setLineWidth(RULE + 3);
+      ctx.strokeRect(cellX - GAP, cellTop - 6, dw + GAP * 2, cellFullH + 12);
+      ctx.setLineWidth(1);
+    }
     drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo);
     // Touch a diagram to strum that chord.
     env.hitZone(cellX, cellTop, dw, cellFullH, 'play:' + uniq[c]);
@@ -587,27 +588,42 @@ module.exports = {
     } else if (bpmChanged && s.metroOn) {
       metroStart(env, s.bpm || 90);   // restart at new tempo
     }
-    // Auto-clear the progression flag once it has run its length.
-    if (s.progOn && s.progEndsAt && Number(env.system.time) >= s.progEndsAt) {
-      s.progOn = false;
-    }
+
+    var nowMs = Number(env.system.time);
     // Play progression toggles to Stop while it's running.
     if (hit === 'strum') {
-      if (s.progOn) { stopStream(env); s.progOn = false; }
+      if (s.progOn) { stopStream(env); s.progOn = false; s.playUntil = 0; }
       else {
         var pp = PROGS[s.page || 0];
         audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90));
-        var durMs = Math.round(pp.chords.length * (60 / (s.bpm || 90)) * 4 * 1000) + 500;
+        var barMs = Math.round((60 / (s.bpm || 90)) * 4 * 1000);
         s.progOn = true;
-        s.progEndsAt = Number(env.system.time) + durMs;
-        env.timeout(durMs);            // wake to reset the button when it ends
+        s.playSeq = pp.chords.slice();
+        s.playStart = nowMs; s.barMs = barMs;
+        s.playUntil = nowMs + barMs * pp.chords.length + 400;
+        s.playingPage = s.page || 0;
       }
     }
     // Touch a chord diagram to strum just that chord — auto-stops a progression
     // (audioPlay pause/flushes the shared track first).
     if (hit && hit.indexOf('play:') === 0) {
-      audioPlay(env, renderChord(hit.slice(5), s.capo || 0));
+      var cn = hit.slice(5);
+      audioPlay(env, renderChord(cn, s.capo || 0));
       s.progOn = false;
+      s.playSeq = [cn]; s.playStart = nowMs; s.barMs = 1800;
+      s.playUntil = nowMs + 1800; s.playingPage = s.page || 0;
+    }
+
+    // Which chord is sounding right now? Drives the playing highlight; wake at
+    // the next bar boundary so the highlight steps in time.
+    var activeChord = null;
+    if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playSeq.length) {
+      var idx = Math.floor((nowMs - s.playStart) / s.barMs);
+      if (idx >= 0 && idx < s.playSeq.length) activeChord = s.playSeq[idx];
+      var nextB = s.playStart + (idx + 1) * s.barMs;
+      env.timeout(Math.max(30, Math.min(nextB, s.playUntil) - nowMs + 20));
+    } else if (s.playUntil) {
+      s.playUntil = 0; s.playSeq = null; s.progOn = false;
     }
 
     ctx.clear('#FFFFFF');
@@ -635,7 +651,8 @@ module.exports = {
       wrap: false,
       indicator: false,      // draw the matching compact pager ourselves
       renderItem: function(i, ix, iy, cw) {
-        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2);
+        var hl = (i === s.playingPage) ? activeChord : null;
+        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl);
       }
     });
 
