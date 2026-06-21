@@ -82,12 +82,13 @@ function noteFreq(note, octave) {
 }
 
 // Add a plucked-ish decaying tone (fundamental + a couple harmonics) into buf.
-function addTone(buf, startFrame, durFrames, freq, amp) {
+function addTone(buf, startFrame, durFrames, freq, amp, decay) {
   if (!freq) return;
+  if (decay == null) decay = 3.5;          // higher = faster (muted) decay
   var end = Math.min(buf.length, startFrame + durFrames);
   for (var f = startFrame; f < end; f++) {
     var t = (f - startFrame) / SR;
-    var e = Math.exp(-3.5 * t);
+    var e = Math.exp(-decay * t);
     var s = Math.sin(2 * Math.PI * freq * t) * 0.6 +
             Math.sin(2 * Math.PI * freq * 2 * t) * 0.25 +
             Math.sin(2 * Math.PI * freq * 3 * t) * 0.15;
@@ -132,37 +133,60 @@ function renderBeat(bpm) {
   return floatToPcm16(buf);
 }
 
-// Strum one chord's notes into buf starting at frame `base`, ringing for dur.
-function strumInto(buf, base, notes, durFrames) {
-  var stag = Math.round(SR * 0.028);
-  var amp = 0.55 / Math.sqrt(Math.max(1, notes.length));
-  for (var ni = 0; ni < notes.length; ni++) {
-    addTone(buf, base + ni * stag, durFrames - ni * stag, noteFreq(notes[ni], 3), amp);
+// Voice a chord as ascending frequencies (root in baseOct, each next note kept
+// above the previous), so a down-strum really runs low string -> high string.
+function voiceChord(notes, baseOct) {
+  var freqs = [], prevMidi = -999;
+  for (var i = 0; i < notes.length; i++) {
+    var idx = NOTE_IDX[notes[i]];
+    if (idx == null) continue;
+    var midi = 12 * (baseOct + 1) + idx;
+    while (midi <= prevMidi) midi += 12;
+    prevMidi = midi;
+    freqs.push(440 * Math.pow(2, (midi - 69) / 12));
+  }
+  return freqs;
+}
+
+// One strum at frame `at`. dir 'D' runs low->high, 'U' high->low. Muted strums
+// are quieter, shorter and decay fast (the chunky off-beat chuck).
+function strumChord(buf, at, freqs, dir, muted) {
+  var order = dir === 'U' ? freqs.slice().reverse() : freqs.slice();
+  var stag = Math.round(SR * (muted ? 0.010 : 0.020));
+  var amp = (muted ? 0.34 : 0.6) / Math.sqrt(Math.max(1, order.length));
+  var ring = muted ? Math.round(SR * 0.18) : Math.round(SR * 1.6);
+  var decay = muted ? 14 : 3.5;
+  for (var i = 0; i < order.length; i++) {
+    addTone(buf, at + i * stag, ring, order[i], amp, decay);
   }
 }
 
-// Play the whole progression in time. Each chord is held for beats[i] beats
-// (default 4 = one bar) and RE-STRUMMED every bar it's held — so a chord that
-// spans several bars is struck once per bar, not left ringing the whole time.
-function renderProgression(chords, capo, bpm, beats) {
+// Play the whole progression with a per-song strum pattern. The pattern is one
+// bar of eighth-note slots ('D' down, 'U' up, 'd'/'u' muted, '-' rest); it
+// repeats every bar a chord is held.
+function renderProgression(chords, capo, bpm, beats, pattern) {
   var beatFrames = SR * (60 / (bpm || 90));
-  var barFrames = Math.round(beatFrames * 4);
-  // Lay out strum events bar-by-bar across the whole progression.
+  var eighth = beatFrames / 2;
+  var pat = pattern || 'D-------';
   var events = [], pos = 0;
   for (var ci = 0; ci < chords.length; ci++) {
     var held = Math.round(beatFrames * ((beats && beats[ci]) || 4));
     var end = pos + held;
-    var notes = transposeNotes(KEYS[chords[ci]] || '', capo).split(' ');
-    for (var t = pos; t < end - 1; t += barFrames) {
-      events.push({ at: t, dur: Math.min(barFrames, end - t), notes: notes });
+    var freqs = voiceChord(transposeNotes(KEYS[chords[ci]] || '', capo).split(' '), 3);
+    var slot = 0;
+    for (var t = pos; t < end - 1; t += eighth) {
+      var ch = pat.charAt(slot % pat.length);
+      slot++;
+      if (ch === '-' || ch === ' ') continue;
+      var up = (ch === 'U' || ch === 'u');
+      var muted = (ch === 'd' || ch === 'u');
+      events.push({ at: Math.round(t), freqs: freqs, dir: up ? 'U' : 'D', muted: muted });
     }
     pos = end;
   }
   var buf = new Float32Array(pos + Math.round(beatFrames * 2)); // ring-out tail
   for (var e = 0; e < events.length; e++) {
-    // Ring a touch past the bar so strums overlap naturally, not hard-cut.
-    strumInto(buf, events[e].at, events[e].notes,
-              events[e].dur + Math.round(beatFrames));
+    strumChord(buf, events[e].at, events[e].freqs, events[e].dir, events[e].muted);
   }
   normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
@@ -284,7 +308,7 @@ function audioStop(env) {
 function renderChord(name, capo) {
   var dur = Math.round(SR * 1.8);
   var buf = new Float32Array(dur);
-  strumInto(buf, 0, transposeNotes(KEYS[name] || '', capo).split(' '), dur);
+  strumChord(buf, 0, voiceChord(transposeNotes(KEYS[name] || '', capo).split(' '), 3), 'D', false);
   normalize(buf, 0.92);
   return floatToPcm16(buf);
 }
@@ -386,46 +410,47 @@ function uniqueChords(chords) {
 
 // bpm = the progression's natural tempo (becomes the default when selected).
 // beats = beats held per chord (4 = one bar); omitted means one bar each.
+// pattern = one bar of eighth slots: D/U strum, d/u muted, '-' rest.
 var PROGS = [
   {
     name: 'Easy Starter',
-    key: 'G', bpm: 120,
+    key: 'G', bpm: 120, pattern: 'D-DU-UDU',   // classic folk D DU UDU
     chords: ['G', 'D', 'Em', 'C'],
     notes: 'I-V-vi-IV. Open chords, anthemic.'
   },
   {
     name: 'Classic Rock',
-    key: 'E', bpm: 132,
+    key: 'E', bpm: 132, pattern: 'DUDUDUDU',    // driving down-up eighths
     chords: ['E', 'A', 'B', 'A'],
     notes: 'I-IV-V-IV. Endless loop, big chorus.'
   },
   {
     name: 'Funk Vamp',
-    key: 'Em', bpm: 104,
+    key: 'Em', bpm: 104, pattern: 'DuDuDuDu',   // accented chunk, muted offbeats
     chords: ['Em7', 'A7'], beats: [8, 8],
     notes: 'Dorian. 2 bars each. Great for solos.'
   },
   {
     name: 'Bluesy Jam',
-    key: 'A', bpm: 84,
+    key: 'A', bpm: 84, pattern: 'D-D-D-D-',     // quarter-note shuffle downs
     chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
     notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
     name: 'Singer-Songwriter',
-    key: 'D', bpm: 112,
+    key: 'D', bpm: 112, pattern: 'D-DU-UDU',
     chords: ['D', 'A', 'Bm', 'G'],
     notes: 'Everyone knows it. Capo 0.'
   },
   {
     name: 'Jazzy Turnaround',
-    key: 'C', bpm: 120,
+    key: 'C', bpm: 120, pattern: 'D---',        // comped stab per chord
     chords: ['Cmaj7', 'A7', 'Dm7', 'G7'], beats: [2, 2, 2, 2],
     notes: 'ii-V-I, two beats each.'
   },
   {
     name: 'Moody Anthem',
-    key: 'Am', bpm: 76,
+    key: 'Am', bpm: 76, pattern: 'D---D---',    // one slow strum each half-bar
     chords: ['Am', 'F', 'C', 'G'],
     notes: 'vi-IV-I-V. Cinematic.'
   }
@@ -438,8 +463,9 @@ function measureFont(ctx, size, sample) {
 }
 
 // Draw one full progression page into the box at (x, y, w) with availH height.
-// hlChord (optional) is the chord currently sounding — its diagram gets a frame.
-function drawProgPage(ctx, env, p, x, y, w, availH, hlChord) {
+// hlChord (optional) is the sounding chord — its diagram gets a frame; hlIdx
+// (optional, -1 = none) is the index in the sequence to invert while playing.
+function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx) {
   var bottom = y + availH;
   var capo = env.state.capo || 0;
 
@@ -475,12 +501,27 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord) {
   var blockH = nH + g + cH + g + notesH;
   var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
-  var seq = p.chords.map(function(c) { return transposeChord(c, capo); }).join('  -  ');
   ctx.setFont(nameFS);
   ctx.fillText(truncateText(ctx, p.name, tw), tx, ty);
   ty += nH + g;
+  // Chord sequence drawn token-by-token so the sounding chord can invert.
   ctx.setFont(FONT.body);
-  ctx.fillText(truncateText(ctx, seq, tw), tx, ty);
+  ctx.clip(tx, ty - 2, tw, cH + 4);
+  var sx = tx, sep = '  -  ', sepW = ctx.measureText(sep).width;
+  for (var si = 0; si < p.chords.length; si++) {
+    var tok = transposeChord(p.chords[si], capo);
+    var tokW = ctx.measureText(tok).width;
+    if (si === hlIdx) {
+      ctx.setColor('#000000');
+      ctx.fillRect(sx - 3, ty - 2, tokW + 6, cH + 2);
+      ctx.setColor('#FFFFFF'); ctx.fillText(tok, sx, ty); ctx.setColor('#000000');
+    } else {
+      ctx.fillText(tok, sx, ty);
+    }
+    sx += tokW;
+    if (si < p.chords.length - 1) { ctx.fillText(sep, sx, ty); sx += sepW; }
+  }
+  ctx.unclip();
   ty += cH + g;
   ctx.setFont(FONT.small);
   for (var nl = 0; nl < noteLines.length; nl++) {
@@ -612,7 +653,7 @@ module.exports = {
       else {
         var pp = PROGS[s.page || 0];
         var bpm = s.bpm || pp.bpm || 90;
-        audioPlay(env, renderProgression(pp.chords, s.capo || 0, bpm, pp.beats));
+        audioPlay(env, renderProgression(pp.chords, s.capo || 0, bpm, pp.beats, pp.pattern));
         // Cumulative chord-end times (ms) for the highlight stepping.
         var bounds = [], acc = 0, beatMs = (60 / bpm) * 1000;
         for (var bi = 0; bi < pp.chords.length; bi++) {
@@ -639,11 +680,11 @@ module.exports = {
 
     // Which chord is sounding right now? Drives the playing highlight; wake at
     // the next chord boundary so the highlight steps in time.
-    var activeChord = null;
+    var activeChord = null, activeIdx = -1;
     if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
       var el = nowMs - s.playStart, idx = 0;
       while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
-      if (idx < s.playSeq.length) activeChord = s.playSeq[idx];
+      if (idx < s.playSeq.length) { activeChord = s.playSeq[idx]; activeIdx = idx; }
       var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
       env.timeout(Math.max(30, Math.min(nextB, s.playUntil) - nowMs + 20));
     } else if (s.playUntil) {
@@ -675,8 +716,10 @@ module.exports = {
       wrap: false,
       indicator: false,      // draw the matching compact pager ourselves
       renderItem: function(i, ix, iy, cw) {
-        var hl = (i === s.playingPage) ? activeChord : null;
-        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl);
+        var onPage = (i === s.playingPage);
+        var hl = onPage ? activeChord : null;
+        var hlIdx = (onPage && s.progOn) ? activeIdx : -1;  // sequence highlight
+        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl, hlIdx);
       }
     });
 
