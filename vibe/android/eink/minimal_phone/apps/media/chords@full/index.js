@@ -89,6 +89,19 @@ function addTone(buf, startFrame, durFrames, freq, amp) {
   }
 }
 
+// Scale a float buffer so its peak hits `target` (keeps chords loud + safe).
+function normalize(buf, target) {
+  var peak = 0;
+  for (var i = 0; i < buf.length; i++) {
+    var a = buf[i] < 0 ? -buf[i] : buf[i];
+    if (a > peak) peak = a;
+  }
+  if (peak > 0) {
+    var g = target / peak;
+    for (var j = 0; j < buf.length; j++) buf[j] *= g;
+  }
+}
+
 function floatToPcm16(buf) {
   var u8 = new Uint8Array(buf.length * 2);
   for (var i = 0; i < buf.length; i++) {
@@ -108,7 +121,7 @@ function renderBeat(bpm) {
   var click = Math.round(SR * 0.02);
   for (var i = 0; i < click; i++) {
     var t = i / SR;
-    buf[i] = Math.sin(2 * Math.PI * 2000 * t) * Math.exp(-60 * t) * 0.7;
+    buf[i] = Math.sin(2 * Math.PI * 2000 * t) * Math.exp(-60 * t) * 0.3;
   }
   return floatToPcm16(buf);
 }
@@ -126,17 +139,22 @@ function renderProgression(chords, capo) {
               noteFreq(notes[ni], 3), amp);
     }
   }
+  normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
 }
 
 // Stop + release any AudioTrack we left running (handle cached on VibeApp).
+// pause() halts immediately — stop() on an infinitely-looping MODE_STATIC
+// track waits for a final buffer that never comes, so the loop never ends.
 function audioStop(env) {
   var h = env.cache('track');
   if (h == null) return;
   env.cache('track', null);
   try {
-    env.jni.call(h, 'stop', '()V', [], function() {
-      env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+    env.jni.call(h, 'pause', '()V', [], function() {
+      env.jni.call(h, 'flush', '()V', [], function() {
+        env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+      });
     });
   } catch (e) { env.log('audioStop ' + e); }
 }
