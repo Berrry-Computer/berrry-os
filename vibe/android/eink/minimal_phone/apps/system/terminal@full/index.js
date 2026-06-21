@@ -909,6 +909,12 @@ module.exports = {
             tab = syncTabs(env, s);
             env.timer(100);
         }
+        if (!env.termAlive(tab)) {
+            env.termStart(getShell(s, env), tab);
+            s.started = true;
+            if (tab + 1 > s.tabCount) s.tabCount = tab + 1;
+            env.timer(100);
+        }
 
         // --- Agent session hand-off ---
         // app.claude writes JSON. Terminal maps provider:id to a live tab.
@@ -1052,6 +1058,7 @@ module.exports = {
             env.termWrite(text, tab);
         }
         }  // end if (!inlineFocused)
+        if (key || text) env.timer(50);
 
         // --- Render ---
         ctx.clear('#FFFFFF');
