@@ -141,27 +141,28 @@ function strumInto(buf, base, notes, durFrames) {
   }
 }
 
-// Frames each chord is held: beats[i] beats (default 4 = one bar) at `bpm`.
-function chordDurFrames(chords, bpm, beats) {
-  var beatFrames = SR * (60 / (bpm || 90));
-  var out = [];
-  for (var i = 0; i < chords.length; i++) {
-    out.push(Math.round(beatFrames * ((beats && beats[i]) || 4)));
-  }
-  return out;
-}
-
-// Play the whole progression in time, each chord held for its own bar count.
+// Play the whole progression in time. Each chord is held for beats[i] beats
+// (default 4 = one bar) and RE-STRUMMED every bar it's held — so a chord that
+// spans several bars is struck once per bar, not left ringing the whole time.
 function renderProgression(chords, capo, bpm, beats) {
-  var durs = chordDurFrames(chords, bpm, beats);
-  var total = 0;
-  for (var d = 0; d < durs.length; d++) total += durs[d];
-  var buf = new Float32Array(total);
-  var pos = 0;
+  var beatFrames = SR * (60 / (bpm || 90));
+  var barFrames = Math.round(beatFrames * 4);
+  // Lay out strum events bar-by-bar across the whole progression.
+  var events = [], pos = 0;
   for (var ci = 0; ci < chords.length; ci++) {
+    var held = Math.round(beatFrames * ((beats && beats[ci]) || 4));
+    var end = pos + held;
     var notes = transposeNotes(KEYS[chords[ci]] || '', capo).split(' ');
-    strumInto(buf, pos, notes, durs[ci]);
-    pos += durs[ci];
+    for (var t = pos; t < end - 1; t += barFrames) {
+      events.push({ at: t, dur: Math.min(barFrames, end - t), notes: notes });
+    }
+    pos = end;
+  }
+  var buf = new Float32Array(pos + Math.round(beatFrames * 2)); // ring-out tail
+  for (var e = 0; e < events.length; e++) {
+    // Ring a touch past the bar so strums overlap naturally, not hard-cut.
+    strumInto(buf, events[e].at, events[e].notes,
+              events[e].dur + Math.round(beatFrames));
   }
   normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
