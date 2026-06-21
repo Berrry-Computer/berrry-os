@@ -285,15 +285,16 @@ function generateMap(seed) {
     }
   }
 
-  // add coast tiles adjacent to ocean next to land
+  // add coast tiles: ocean hexes that touch land on any of their 6 sides
   for (var r = 1; r < MROWS-1; r++) {
     for (var c = 1; c < MCOLS-1; c++) {
       if (map[r*MCOLS+c] !== T_OCEAN) continue;
-      var adj = false;
-      if (map[(r-1)*MCOLS+c] > T_COAST) adj = true;
-      if (map[(r+1)*MCOLS+c] > T_COAST) adj = true;
-      if (map[r*MCOLS+c-1] > T_COAST) adj = true;
-      if (map[r*MCOLS+c+1] > T_COAST) adj = true;
+      var nb = hexNeighbors(r, c), adj = false;
+      for (var ni = 0; ni < nb.length; ni++) {
+        var nr = nb[ni][0], nc = nb[ni][1];
+        if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
+        if (map[nr*MCOLS+nc] > T_COAST) { adj = true; break; }
+      }
       if (adj) map[r*MCOLS+c] = T_COAST;
     }
   }
@@ -2521,6 +2522,32 @@ module.exports = {
       }
     }
 
+    // Ranged target rings — enemy units a selected ranged unit can shoot.
+    if (selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0) {
+      var rng = UNITS[selUnit.type].range;
+      for (var ui2=0; ui2<s.units.length; ui2++) {
+        var en = s.units[ui2];
+        if (en.owner===selUnit.owner) continue;
+        if (s.fog[en.r*MCOLS+en.c]===0) continue;
+        var hd = hexDistance(selUnit.r, selUnit.c, en.r, en.c);
+        if (hd<1 || hd>rng) continue;
+        var evr = en.r-s.viewR, evc = en.c-s.viewC;
+        if (evr<0||evr>=VIEW_ROWS||evc<0||evc>VIEW_COLS) continue;
+        var ecx = tileScreenX(evc, en.r)+CELL/2, ecy = tileScreenY(evr)+CELL/2;
+        var rr = Math.floor(CELL*0.34);
+        ctx.setColor('#000000');
+        ctx.setLineWidth(Math.max(2, Math.floor(CELL*0.045)));
+        ctx.drawCircle(ecx, ecy, rr);
+        ctx.drawCircle(ecx, ecy, Math.floor(rr*0.5));
+        // crosshair ticks
+        thickLine(ctx, ecx-rr-3, ecy, ecx-rr+5, ecy);
+        thickLine(ctx, ecx+rr-5, ecy, ecx+rr+3, ecy);
+        thickLine(ctx, ecx, ecy-rr-3, ecx, ecy-rr+5);
+        thickLine(ctx, ecx, ecy+rr-5, ecx, ecy+rr+3);
+        ctx.setLineWidth(1);
+      }
+    }
+
     drawCursor(ctx, s);
     ctx.unclip();
 
@@ -2671,7 +2698,15 @@ module.exports = {
         }
       }
       if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
-        if (canMoveUnit) {
+        // Ranged units fire first: tap an in-range enemy to shoot it (no melee).
+        var rangedReady = selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0;
+        var tgtUnit = unitAt(s, tr, tc, -1);
+        var enemyInRange = rangedReady && tgtUnit>=0 && s.units[tgtUnit].owner!==0
+          && hexDistance(selUnit.r, selUnit.c, tr, tc) <= UNITS[selUnit.type].range;
+        if (enemyInRange) {
+          rangedAttack(s, s.curUnit, tr, tc);
+          s.cursorR=tr; s.cursorC=tc;
+        } else if (canMoveUnit) {
           var dr=tr-selUnit.r, dc=tc-selUnit.c;
           // Adjacent hex — move directly there
           if (isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
