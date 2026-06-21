@@ -208,26 +208,6 @@ function measureFont(ctx, size, sample) {
   return Math.max(size, m.height || 0);
 }
 
-// Compact capo stepper: [-] CAPO n [+]. Registers capo_down / capo_up zones.
-function drawCapoStepper(ctx, env, capo, sx, sy, sw, sh) {
-  var btn = clamp(Math.round(sh * 0.62), 48, 66);
-  var btnY = sy + Math.round((sh - btn) / 2);
-  ctx.setFont(FONT.heading);
-  drawButton(ctx, env, '-', sx, btnY, btn, btn, 'capo_down');
-  drawButton(ctx, env, '+', sx + sw - btn, btnY, btn, btn, 'capo_up');
-
-  var midX = sx + btn, midW = sw - btn * 2;
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  var lbl = 'CAPO';
-  var lm = ctx.measureText(lbl);
-  ctx.fillText(lbl, midX + (midW - lm.width) / 2, sy + sh / 2 - FONT.small - 4);
-  var val = capo === 0 ? 'off' : ('' + capo);
-  ctx.setFont(FONT.heading);
-  var vm = ctx.measureText(val);
-  ctx.fillText(val, midX + (midW - vm.width) / 2, sy + sh / 2 + 2);
-}
-
 // Draw one full progression page into the box at (x, y, w) with availH height.
 function drawProgPage(ctx, env, p, x, y, w, availH) {
   var bottom = y + availH;
@@ -249,17 +229,11 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var km = ctx.measureText(keyDisp);
   ctx.fillText(keyDisp, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
 
-  // Capo stepper pinned top-right, same height as the badge.
-  var stepBtn = clamp(Math.round(badgeH * 0.6), 48, 66);
-  var stepperW = stepBtn * 2 + 70;
-  var stepX = x + w - stepperW;
-  drawCapoStepper(ctx, env, capo, stepX, by, stepperW, badgeH);
-
-  // Between badge and stepper: name / chord sequence / notes as one block,
+  // Right of the badge: name / chord sequence / notes as one block,
   // vertically centered against the badge so the tall key letter is balanced.
   // The notes wrap to as many lines as needed (no truncation).
   var tx = bx + badgeW + PAD;
-  var tw = stepX - GAP - tx;
+  var tw = x + w - tx;
   var nameFS = FONT.heading;            // 28 — bigger title
   var nH = measureFont(ctx, nameFS, p.name);
   var cH = measureFont(ctx, FONT.body, 'X');
@@ -329,7 +303,14 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Chords for Jamming');
+    // Capo control lives in the header action bar: [-] Capo n [+]
+    // (actions lay out right-to-left, so the array is +, label, -).
+    var capo = s.capo || 0;
+    var y = drawHeader(ctx, env, 'Chords', { actions: [
+      { id: 'capo_up', label: '+' },
+      { label: 'Capo ' + (capo ? capo : 'off') },
+      { id: 'capo_down', label: '-' }
+    ] });
     y += GAP * 2;
 
     // One progression per page; the page control is the same compact footer
