@@ -1932,9 +1932,13 @@ function drawCityScreen(ctx, env, s, W, H) {
     drawPageIndicator(ctx, env, s.cityIdx, myCities.length, PAD, stripY + RULE, W - PAD * 2, pagerH);
   }
 
-  // City nav input (pager halves + arrow keys), clamped like the home pager.
-  if ((env.input.hit === '_page_prev' || env.input.key === 'ArrowLeft') && s.cityIdx > 0) s.cityIdx--;
-  if ((env.input.hit === '_page_next' || env.input.key === 'ArrowRight') && s.cityIdx < myCities.length - 1) s.cityIdx++;
+  // City nav input — pager halves, arrow keys, and horizontal swipes, clamped
+  // like the home pager. (Vertical swipes scroll the build list above.)
+  var sw = env.input.swipe;
+  var goPrev = env.input.hit === '_page_prev' || env.input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right');
+  var goNext = env.input.hit === '_page_next' || env.input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left');
+  if (goPrev && s.cityIdx > 0) s.cityIdx--;
+  else if (goNext && s.cityIdx < myCities.length - 1) s.cityIdx++;
 }
 
 // ── Help screen ──
