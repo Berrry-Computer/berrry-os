@@ -126,37 +126,47 @@ function renderBeat(bpm) {
   return floatToPcm16(buf);
 }
 
-// Strum every chord of the progression back-to-back (one-shot chord player).
-function renderProgression(chords, capo) {
-  var chordDur = Math.round(SR * 1.1);
+// Strum one chord's notes into buf starting at frame `base`, ringing for dur.
+function strumInto(buf, base, notes, durFrames) {
   var stag = Math.round(SR * 0.028);
-  var buf = new Float32Array(chordDur * chords.length);
+  var amp = 0.55 / Math.sqrt(Math.max(1, notes.length));
+  for (var ni = 0; ni < notes.length; ni++) {
+    addTone(buf, base + ni * stag, durFrames - ni * stag, noteFreq(notes[ni], 3), amp);
+  }
+}
+
+// Play the whole progression in time: one bar (4 beats) per chord at `bpm`,
+// so a 4-chord progression is 4 bars, a 6-chord blues is 6 bars, etc.
+function renderProgression(chords, capo, bpm) {
+  var barDur = Math.round(SR * (60 / (bpm || 90)) * 4);
+  var buf = new Float32Array(barDur * chords.length);
   for (var ci = 0; ci < chords.length; ci++) {
     var notes = transposeNotes(KEYS[chords[ci]] || '', capo).split(' ');
-    var amp = 0.55 / Math.sqrt(Math.max(1, notes.length));
-    for (var ni = 0; ni < notes.length; ni++) {
-      addTone(buf, ci * chordDur + ni * stag, chordDur - ni * stag,
-              noteFreq(notes[ni], 3), amp);
-    }
+    strumInto(buf, ci * barDur, notes, barDur);
   }
   normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
 }
 
-// Stop + release any AudioTrack we left running (handle cached on VibeApp).
-// pause() halts immediately — stop() on an infinitely-looping MODE_STATIC
-// track waits for a final buffer that never comes, so the loop never ends.
+// Stop + release EVERY AudioTrack we've started. The live handle list is kept
+// in env.cache (survives hot reload), so a leaked/looping track can never be
+// orphaned. pause() halts immediately — stop() on an infinitely-looping
+// MODE_STATIC track waits for a final buffer that never comes, so it'd run on.
 function audioStop(env) {
-  var h = env.cache('track');
-  if (h == null) return;
-  env.cache('track', null);
-  try {
-    env.jni.call(h, 'pause', '()V', [], function() {
-      env.jni.call(h, 'flush', '()V', [], function() {
-        env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
-      });
-    });
-  } catch (e) { env.log('audioStop ' + e); }
+  var list = env.cache('tracks') || [];
+  env.cache('tracks', []);
+  for (var i = 0; i < list.length; i++) {
+    (function(h) {
+      if (h == null) return;
+      try {
+        env.jni.call(h, 'pause', '()V', [], function() {
+          env.jni.call(h, 'flush', '()V', [], function() {
+            env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+          });
+        });
+      } catch (e) { env.log('audioStop ' + e); }
+    })(list[i]);
+  }
 }
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
@@ -183,7 +193,9 @@ function audioPlay(env, u8, loop) {
       env.jni.newObject(clsH, '(IIIIII)V',
         [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, track) {
           if (e2 || track == null) { env.log('audio AudioTrack: ' + e2); env.jni.release(ba); return; }
-          env.cache('track', track);
+          var live = env.cache('tracks') || [];
+          live.push(track);
+          env.cache('tracks', live);
           env.jni.call(track, 'write', '([BII)I', [ba, 0, n], function(e3, w2) {
             if (e3) env.log('audio write: ' + e3);
             else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
@@ -203,9 +215,13 @@ function audioPlay(env, u8, loop) {
   });
 }
 
-// Strum a single chord (touch-to-play on a diagram).
+// Strum a single chord (touch-to-play on a diagram) — fixed ring, tempo-free.
 function renderChord(name, capo) {
-  return renderProgression([name], capo);
+  var dur = Math.round(SR * 1.8);
+  var buf = new Float32Array(dur);
+  strumInto(buf, 0, transposeNotes(KEYS[name] || '', capo).split(' '), dur);
+  normalize(buf, 0.92);
+  return floatToPcm16(buf);
 }
 
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
@@ -514,7 +530,7 @@ module.exports = {
     }
     if (hit === 'strum') {
       var pp = PROGS[s.page || 0];
-      audioPlay(env, renderProgression(pp.chords, s.capo || 0), false);
+      audioPlay(env, renderProgression(pp.chords, s.capo || 0, s.bpm || 90), false);
     }
     // Touch a chord diagram to strum just that chord.
     if (hit && hit.indexOf('play:') === 0) {
