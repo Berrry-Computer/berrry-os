@@ -19,10 +19,10 @@ function pcButtonH(env) {
   return uiTouchSize(env, 48, { min: 56, max: 76 });
 }
 
-function pcCellTarget(env, availW, availH) {
-  var touch = uiTouchSize(env, 72, { min: 64, max: 96 });
-  var fit = Math.floor(Math.min(availW / 11, availH / 12));
-  return clamp(Math.max(touch, fit), 56, 96);
+// Smallest cell we allow. ~52px is still a comfortable tap target on the e-ink
+// touchscreen while letting far more of the map show than the old 72px cells.
+function pcMinCell(env) {
+  return uiTouchSize(env, 52, { min: 44, max: 64 });
 }
 
 function setMapLayout(env, y) {
@@ -36,8 +36,12 @@ function setMapLayout(env, y) {
   var availW = Math.max(240, W - PAD * 2);
   var availH = Math.max(200, bottomLimit - y - bottomPanelH);
 
-  CELL = pcCellTarget(env, availW, availH);
-  VIEW_COLS = clamp(Math.floor(availW / CELL), 6, MCOLS);
+  // Pack as many columns as fit at the min cell, then size the (square) cell to
+  // fill the width exactly so the map spans edge-to-edge with no dead gutters.
+  // Rows follow from that cell size; keep at least 4 rows visible.
+  var minCell = pcMinCell(env);
+  VIEW_COLS = clamp(Math.floor(availW / minCell), 6, MCOLS);
+  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 4)), 40, 96);
   VIEW_ROWS = clamp(Math.floor(availH / CELL), 4, MROWS);
   MAP_PX_W = VIEW_COLS * CELL;
   MAP_PX_H = VIEW_ROWS * CELL;
