@@ -1557,96 +1557,94 @@ function drawTechScreen(ctx, env, s, W, H) {
 
 // ── City screen art helpers ──
 
-// Classify the land around a city (radius 2) into a backdrop biome.
-function cityBiome(s, city) {
-  var water = 0, mountain = 0, hills = 0, forest = 0, desert = 0, swamp = 0;
-  for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++) {
-    if (dr === 0 && dc === 0) continue;
-    var nr = city.r + dr, nc = city.c + dc;
-    if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) continue;
-    var t = s.map[nr * MCOLS + nc];
-    if (isWater(t)) water++;
-    else if (t === T_MOUNTAIN) mountain++;
-    else if (t === T_HILLS) hills++;
-    else if (t === T_FOREST) forest++;
-    else if (t === T_DESERT) desert++;
-    else if (t === T_SWAMP) swamp++;
+// Collect the city's 8 adjacent tiles in a left-to-right panoramic sweep
+// (W, NW, N, NE, E, SE, S, SW). Off-map neighbours fall back to plains.
+function cityAdjTerrain(s, city) {
+  var order = [[0,-1],[-1,-1],[-1,0],[-1,1],[0,1],[1,1],[1,0],[1,-1]];
+  var out = [];
+  for (var i = 0; i < order.length; i++) {
+    var nr = city.r + order[i][0], nc = city.c + order[i][1];
+    if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) { out.push(T_PLAINS); continue; }
+    out.push(s.map[nr * MCOLS + nc]);
   }
-  if (water >= 2) return 'coast';
-  if (mountain >= 1 || hills >= 3) return 'mountain';
-  if (forest >= 3) return 'forest';
-  if (desert >= 3) return 'desert';
-  if (swamp >= 3) return 'swamp';
-  return 'plains';
+  return out;
 }
 
-// A distant, thin-line landscape behind the skyline, chosen by biome. Drawn
-// before the buildings so the solid-black silhouette overlays it; only the
-// scenery rising into open sky (and peeking through gaps) shows.
-function drawCityLandscape(ctx, x, y, w, h, biome, seed) {
+// Thin-line motif for one terrain type, drawn within a horizontal slice
+// [sx, sx+sw] above the horizon. Used to paint the panorama backdrop.
+function drawTerrainSlice(ctx, t, sx, sw, top, groundY, sd) {
+  ctx.setColor('#000000');
+  var cx = sx + sw / 2;
+  if (t === T_OCEAN || t === T_COAST) {
+    for (var r = 0; r < 2; r++) {
+      var wy = groundY - 13 + r * 6;
+      for (var wx = sx + 3; wx < sx + sw - 3; wx += 13) ctx.drawLine(wx, wy, wx + 7, wy);
+    }
+  } else if (t === T_MOUNTAIN) {
+    var range = Math.max(1, Math.floor((groundY - top) * 0.32));
+    var ptop = top + 4 + (sd % range);
+    ctx.drawLine(sx + 1, groundY, cx, ptop);
+    ctx.drawLine(cx, ptop, sx + sw - 1, groundY);
+    ctx.drawLine(cx - 4, ptop + 7, cx + 4, ptop + 7); // snow line
+  } else if (t === T_HILLS) {
+    var hy = groundY - 16 - (sd % 8);
+    ctx.drawLine(sx + 1, groundY, cx, hy);
+    ctx.drawLine(cx, hy, sx + sw - 1, groundY);
+  } else if (t === T_FOREST) {
+    var ty = groundY - 16 - (sd % 6);
+    for (var k = 0; k < 2; k++) {
+      var fx = sx + sw * (0.32 + 0.36 * k);
+      ctx.drawLine(fx, ty, fx - 5, ty + 13);
+      ctx.drawLine(fx, ty, fx + 5, ty + 13);
+      ctx.drawLine(fx - 5, ty + 13, fx + 5, ty + 13);
+    }
+  } else if (t === T_DESERT) {
+    var dy = groundY - 8;
+    ctx.drawLine(sx + 1, dy + 6, cx, dy);
+    ctx.drawLine(cx, dy, sx + sw - 1, dy + 6);
+  } else if (t === T_SWAMP) {
+    for (var k2 = 0; k2 < 3; k2++) {
+      var rx = sx + 6 + k2 * (sw / 3);
+      ctx.drawLine(rx, groundY - 13, rx, groundY - 2);
+      ctx.drawCircle(rx, groundY - 14, 1);
+    }
+  } else if (t === T_GRASS) {
+    for (var k3 = 0; k3 < 3; k3++) {
+      var gx = sx + sw * (0.28 + 0.22 * k3);
+      ctx.drawLine(gx, groundY - 2, gx - 2, groundY - 10);
+      ctx.drawLine(gx, groundY - 2, gx + 2, groundY - 10);
+    }
+  } else { // plains — a faint furrow
+    ctx.drawLine(sx + sw * 0.3, groundY - 5, sx + sw * 0.62, groundY - 5);
+  }
+}
+
+// Panorama backdrop assembled from the city's ACTUAL adjacent tiles: each
+// neighbour terrain paints one slice across the banner. Drawn before the
+// buildings so only the sky/gaps show it. A sun sits in an open slot.
+function drawCityPanorama(ctx, x, y, w, h, tiles, seed) {
   ctx.setColor('#000000');
   ctx.setLineWidth(1);
   var groundY = y + h - 5;
+  var n = tiles.length;
+  var segW = w / n;
   var sd = (seed ^ 0x5bd1e995) & 0x7fffffff;
 
-  function sun(sxp, syp, r) {
-    ctx.drawCircle(sxp, syp, r);
-    for (var a = 0; a < 8; a++) {
-      var ang = a * Math.PI / 4;
-      ctx.drawLine(sxp + Math.cos(ang) * (r + 2), syp + Math.sin(ang) * (r + 2),
-                   sxp + Math.cos(ang) * (r + 6), syp + Math.sin(ang) * (r + 6));
-    }
-  }
-  function bird(bxp, byp) {
-    ctx.drawLine(bxp - 5, byp + 3, bxp, byp);
-    ctx.drawLine(bxp, byp, bxp + 5, byp + 3);
+  // Sun in the first non-mountain slice so it isn't buried behind a peak.
+  var sunSeg = 0;
+  for (var q = 0; q < n; q++) { if (tiles[q] !== T_MOUNTAIN) { sunSeg = q; break; } }
+  var sunX = x + Math.floor((sunSeg + 0.5) * segW);
+  var sunR = 8;
+  ctx.drawCircle(sunX, y + 15, sunR);
+  for (var a = 0; a < 8; a++) {
+    var ang = a * Math.PI / 4;
+    ctx.drawLine(sunX + Math.cos(ang) * (sunR + 2), y + 15 + Math.sin(ang) * (sunR + 2),
+                 sunX + Math.cos(ang) * (sunR + 6), y + 15 + Math.sin(ang) * (sunR + 6));
   }
 
-  if (biome === 'mountain') {
-    var peaks = 4, pw = w / peaks;
-    for (var p = 0; p < peaks; p++) {
-      var px = x + p * pw;
-      sd = rng(sd);
-      var top = y + 6 + (sd % Math.max(1, Math.floor(h * 0.45)));
-      ctx.drawLine(px, groundY, px + pw / 2, top);
-      ctx.drawLine(px + pw / 2, top, px + pw, groundY);
-      ctx.drawLine(px + pw / 2 - 4, top + 7, px + pw / 2 + 4, top + 7); // snow line
-    }
-  } else if (biome === 'forest') {
-    sun(x + Math.floor(w * 0.78), y + 15, 8);
-    var tn = 9, tw = w / tn, ty = y + Math.floor(h * 0.42);
-    for (var i = 0; i < tn; i++) {
-      var tx = x + i * tw + tw * 0.5;
-      ctx.drawLine(tx, ty, tx - 5, ty + 13);
-      ctx.drawLine(tx, ty, tx + 5, ty + 13);
-      ctx.drawLine(tx - 5, ty + 13, tx + 5, ty + 13);
-    }
-  } else if (biome === 'desert') {
-    sun(x + Math.floor(w * 0.5), y + 16, 10);
-    var dy = y + Math.floor(h * 0.55);
-    ctx.drawLine(x, dy + 8, x + w * 0.4, dy);
-    ctx.drawLine(x + w * 0.4, dy, x + w * 0.72, dy + 10);
-    ctx.drawLine(x + w * 0.28, dy + 18, x + w * 0.85, dy + 6);
-  } else if (biome === 'coast') {
-    sun(x + Math.floor(w * 0.5), y + 16, 9);
-    bird(x + Math.floor(w * 0.30), y + 12);
-    bird(x + Math.floor(w * 0.40), y + 18);
-    bird(x + Math.floor(w * 0.66), y + 14);
-    for (var r2 = 0; r2 < 2; r2++) {
-      var wy = groundY - 14 + r2 * 6;
-      for (var wx = x + 4; wx < x + w - 4; wx += 18) ctx.drawLine(wx, wy, wx + 8, wy);
-    }
-  } else { // plains / grass / swamp — rolling hills + sun
-    sun(x + Math.floor(w * 0.5), y + 15, 8);
-    var hy = y + Math.floor(h * 0.5), segs = 3, sw = w / segs;
-    for (var k = 0; k < segs; k++) {
-      var hx = x + k * sw;
-      ctx.drawLine(hx, hy + 11, hx + sw * 0.5, hy);
-      ctx.drawLine(hx + sw * 0.5, hy, hx + sw, hy + 11);
-    }
-    if (biome === 'swamp') {
-      for (var rq = 0; rq < 3; rq++) ctx.drawLine(x + 8 + rq * 30, groundY - 10, x + 20 + rq * 30, groundY - 10);
-    }
+  for (var i = 0; i < n; i++) {
+    sd = rng(sd);
+    drawTerrainSlice(ctx, tiles[i], x + i * segW, segW, y, groundY, sd);
   }
 
   // Full-width horizon so the ground spans corner to corner behind the badges.
@@ -1904,7 +1902,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   // the skyline is inset so buildings never run under those badges.
   var skyInset = 50;
   ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
-  drawCityLandscape(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityBiome(s, city), city.r * 131 + city.c * 17);
+  drawCityPanorama(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityAdjTerrain(s, city), city.r * 131 + city.c * 17);
   var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
   ctx.unclip();
 
