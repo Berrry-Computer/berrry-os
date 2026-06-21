@@ -36,6 +36,32 @@ var DIAG_W = 66;     // fret-grid width
 var DIAG_GRID_H = 92;
 var CELL_GAP = 10;
 
+// ── Transpose / capo ──────────────────────────────────────────────────
+// A capo at fret N (or transposing up N semitones) keeps the same fingered
+// shapes but raises every sounding chord by N. We draw the original shapes
+// and relabel the chord names + keys notes to concert pitch.
+var NOTE_NAME = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+var NOTE_IDX = {
+  'C': 0, 'C#': 1, 'Db': 1, 'D': 2, 'D#': 3, 'Eb': 3, 'E': 4, 'F': 5,
+  'F#': 6, 'Gb': 6, 'G': 7, 'G#': 8, 'Ab': 8, 'A': 9, 'A#': 10, 'Bb': 10, 'B': 11
+};
+
+function transposeNote(note, semi) {
+  var i = NOTE_IDX[note];
+  if (i == null) return note;
+  return NOTE_NAME[((i + semi) % 12 + 12) % 12];
+}
+function transposeChord(name, semi) {
+  if (!semi) return name;
+  var m = /^([A-G][#b]?)(.*)$/.exec(name);
+  if (!m) return name;
+  return transposeNote(m[1], semi) + m[2];
+}
+function transposeNotes(str, semi) {
+  if (!semi || !str) return str;
+  return str.split(' ').map(function(n) { return transposeNote(n, semi); }).join(' ');
+}
+
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
 // upper caps (FONT scale tokens, already DPI-scaled natively); fitFont()
 // shrinks toward the min only when a label would overflow its box.
@@ -62,8 +88,11 @@ function cellH() {
 
 // Draw one chord: name, guitar fret diagram, keys notes. Box top-left (x,y).
 // dw = fret-grid width, gridH = fret-grid height (both scale to fit).
-function drawChordCell(ctx, name, x, y, dw, gridH) {
+// `name` keys the fingered shape; `semi` shifts the printed name + notes to
+// concert pitch (capo), leaving the shape untouched.
+function drawChordCell(ctx, name, x, y, dw, gridH, semi) {
   var shape = SHAPES[name];
+  var label = transposeChord(name, semi || 0);
   var markH = cellMarkH();
   var gridY = y + markH;
   if (dw == null) dw = DIAG_W;
@@ -108,11 +137,11 @@ function drawChordCell(ctx, name, x, y, dw, gridH) {
 
   // Chord name (centered) + keys notes line below, each scaled to fill dw.
   var ny = gridY + gridH + 4;
-  var nameFS = fitFont(ctx, name, dw, NAME_FS, FONT.title);
-  var lm = ctx.measureText(name);
-  ctx.fillText(name, x + (dw - lm.width) / 2, ny);
+  var nameFS = fitFont(ctx, label, dw, NAME_FS, FONT.title);
+  var lm = ctx.measureText(label);
+  ctx.fillText(label, x + (dw - lm.width) / 2, ny);
 
-  var keys = KEYS[name] || '';
+  var keys = transposeNotes(KEYS[name] || '', semi || 0);
   if (keys) {
     var keysFS = fitFont(ctx, keys, dw, KEYS_FS, FONT.small);
     var kw = ctx.measureText(keys).width;
@@ -179,30 +208,58 @@ function measureFont(ctx, size, sample) {
   return Math.max(size, m.height || 0);
 }
 
+// Compact capo stepper: [-] CAPO n [+]. Registers capo_down / capo_up zones.
+function drawCapoStepper(ctx, env, capo, sx, sy, sw, sh) {
+  var btn = clamp(Math.round(sh * 0.62), 48, 66);
+  var btnY = sy + Math.round((sh - btn) / 2);
+  ctx.setFont(FONT.heading);
+  drawButton(ctx, env, '-', sx, btnY, btn, btn, 'capo_down');
+  drawButton(ctx, env, '+', sx + sw - btn, btnY, btn, btn, 'capo_up');
+
+  var midX = sx + btn, midW = sw - btn * 2;
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var lbl = 'CAPO';
+  var lm = ctx.measureText(lbl);
+  ctx.fillText(lbl, midX + (midW - lm.width) / 2, sy + sh / 2 - FONT.small - 4);
+  var val = capo === 0 ? 'off' : ('' + capo);
+  ctx.setFont(FONT.heading);
+  var vm = ctx.measureText(val);
+  ctx.fillText(val, midX + (midW - vm.width) / 2, sy + sh / 2 + 2);
+}
+
 // Draw one full progression page into the box at (x, y, w) with availH height.
 function drawProgPage(ctx, env, p, x, y, w, availH) {
   var bottom = y + availH;
+  var capo = env.state.capo || 0;
 
   ctx.setColor('#000000');
 
-  // Key badge: responsive box with the key letter scaled to fill it.
+  // Key badge: responsive box with the (transposed) key letter scaled to fill.
   var badgeW = uiTouchSize(env, 116, { min: 100, max: 148 });
   var badgeH = uiTouchSize(env, 100, { min: 88, max: 128 });
   var bx = x, by = y;
   ctx.setLineWidth(RULE);
   ctx.strokeRect(bx, by, badgeW, badgeH);
-  var keyFS = Math.min(fitFont(ctx, p.key, badgeW - 20, KEY_FS, FONT.title),
+  var keyDisp = transposeChord(p.key, capo);
+  var keyFS = Math.min(fitFont(ctx, keyDisp, badgeW - 20, KEY_FS, FONT.title),
                        badgeH - 18);
   ctx.setFont(keyFS);
-  var keyH = measureFont(ctx, keyFS, p.key);
-  var km = ctx.measureText(p.key);
-  ctx.fillText(p.key, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
+  var keyH = measureFont(ctx, keyFS, keyDisp);
+  var km = ctx.measureText(keyDisp);
+  ctx.fillText(keyDisp, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
 
-  // Right of the badge: name / chord sequence / notes as one block,
+  // Capo stepper pinned top-right, same height as the badge.
+  var stepBtn = clamp(Math.round(badgeH * 0.6), 48, 66);
+  var stepperW = stepBtn * 2 + 70;
+  var stepX = x + w - stepperW;
+  drawCapoStepper(ctx, env, capo, stepX, by, stepperW, badgeH);
+
+  // Between badge and stepper: name / chord sequence / notes as one block,
   // vertically centered against the badge so the tall key letter is balanced.
   // The notes wrap to as many lines as needed (no truncation).
   var tx = bx + badgeW + PAD;
-  var tw = x + w - tx;
+  var tw = stepX - GAP - tx;
   var nameFS = FONT.heading;            // 28 — bigger title
   var nH = measureFont(ctx, nameFS, p.name);
   var cH = measureFont(ctx, FONT.body, 'X');
@@ -214,11 +271,12 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var blockH = nH + g + cH + g + notesH;
   var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
+  var seq = p.chords.map(function(c) { return transposeChord(c, capo); }).join('  -  ');
   ctx.setFont(nameFS);
   ctx.fillText(truncateText(ctx, p.name, tw), tx, ty);
   ty += nH + g;
   ctx.setFont(FONT.body);
-  ctx.fillText(truncateText(ctx, p.chords.join('  -  '), tw), tx, ty);
+  ctx.fillText(truncateText(ctx, seq, tw), tx, ty);
   ty += cH + g;
   ctx.setFont(FONT.small);
   for (var nl = 0; nl < noteLines.length; nl++) {
@@ -248,7 +306,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH) {
   var totalW = n * dw + (n - 1) * gap;
   var startX = x + Math.max(0, (w - totalW) / 2);
   for (var c = 0; c < n; c++) {
-    drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop, dw, gridH);
+    drawChordCell(ctx, uniq[c], startX + c * cellW, cellTop, dw, gridH, capo);
   }
 }
 
@@ -257,12 +315,17 @@ module.exports = {
   params: {},
 
   init: function(env) {
-    initState(env, { page: 0 });
+    initState(env, { page: 0, capo: 0 });
   },
 
   render: function(ctx, env) {
     if (handleBack(env)) return;
-    var w = env.w, h = env.h;
+    var w = env.w, h = env.h, s = env.state;
+
+    // Capo / transpose: stepper buttons + '+'/'-' keys, clamped to 0..7.
+    var hit = env.input.hit, t = env.input.text;
+    if (hit === 'capo_up' || t === '+') s.capo = Math.min(7, (s.capo || 0) + 1);
+    if (hit === 'capo_down' || t === '-') s.capo = Math.max(0, (s.capo || 0) - 1);
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
