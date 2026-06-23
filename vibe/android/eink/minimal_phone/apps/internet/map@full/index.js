@@ -332,6 +332,35 @@ function centerOnLocation(s, loc) {
   s.cy = lat2y(s.lat, s.zoom);
 }
 
+// Frame every overlay pin: center on their midpoint and pick the closest zoom
+// at which the whole cluster fits inside the map viewport (with a px margin).
+function fitPins(env) {
+  if (!_pins || !_pins.length) return false;
+  var s = env.state;
+  var minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (var i = 0; i < _pins.length; i++) {
+    var p = _pins[i];
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lon < minLon) minLon = p.lon;
+    if (p.lon > maxLon) maxLon = p.lon;
+  }
+  var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
+  var W = env.w, H = getMapH(env), pad = 48;
+  var z = MAX_ZOOM;
+  for (; z > MIN_ZOOM; z--) {
+    var spanX = lon2x(maxLon, z) - lon2x(minLon, z);
+    var spanY = lat2y(minLat, z) - lat2y(maxLat, z); // lat2y inverts: south=larger y
+    if (spanX <= W - 2 * pad && spanY <= H - 2 * pad) break;
+  }
+  s.zoom = z;
+  s.lat = cLat; s.lon = cLon;
+  s.cx = lon2x(cLon, z);
+  s.cy = lat2y(cLat, z);
+  fetchMapData(env);
+  return true;
+}
+
 function hasVisiblePins(cx, cy, zoom, W, H) {
   if (!_pins || !_pins.length) return false;
   for (var i = 0; i < _pins.length; i++) {
@@ -403,7 +432,16 @@ module.exports = {
     requestLocation(env);
 
     loadPins(env);
-    fetchMapData(env);
+    // With a curated overlay present, frame all its pins instead of the GPS
+    // dot — the user opened the map to see the places. Lock out the late-GPS
+    // auto-recenter so the fix arriving a beat later can't yank the view away
+    // (LOC button still recenters on demand).
+    if (_pins && _pins.length) {
+      s._gpsLocked = true;
+      fitPins(env);
+    } else {
+      fetchMapData(env);
+    }
     env.timer(5000); // periodic refresh + location updates
   },
 
@@ -474,6 +512,11 @@ module.exports = {
     if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
       navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
       return;
+    }
+
+    // Fit all overlay pins in view (G = fit-to-pins, or the FIT button)
+    if (inp.key === 'g' || inp.key === 'G' || inp.hit === 'fit_btn') {
+      if (fitPins(env)) moved = false; // fitPins already refetched
     }
 
     // Bookmark current location
@@ -631,6 +674,11 @@ module.exports = {
 
     // Zoom in
     drawMapFloatingIconButton(ctx, env, 'plus', leftControlX + btnSz + controlGap, controlY, btnSz, btnSz, 'zoom_in');
+
+    // Fit-to-pins (only meaningful with a curated overlay)
+    if (_pins && _pins.length) {
+      drawMapFloatingButton(ctx, env, 'FIT', leftControlX + 2 * (btnSz + controlGap), controlY, locateW, btnSz, 'fit_btn');
+    }
 
     // Locate me
     drawMapFloatingButton(ctx, env, 'LOC', rightControlX, controlY, locateW, btnSz, 'locate_btn');
