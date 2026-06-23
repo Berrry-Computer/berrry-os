@@ -57,10 +57,18 @@ function get(env, opts) {
   opts = opts || {};
   var sources = opts.src ? [opts.src] : DEFAULT_TRY;
   return getService(env, 'location').then(function(lm) {
+    // Collect every source's last-known fix and return the FRESHEST one (newest
+    // `time`), not just the first non-null. getLastKnownLocation is cache-only,
+    // so GPS often hands back a fix that's hours/days stale (last outdoor lock)
+    // while the network/fused provider has a recent indoor fix. Picking the
+    // newest timestamp avoids centering the map on a stale city.
+    var found = [];
     function tryNext(i) {
       if (i >= sources.length) {
         env.jni.release(lm);
-        return Promise.reject('no fix from ' + sources.join(','));
+        if (!found.length) return Promise.reject('no fix from ' + sources.join(','));
+        found.sort(function(a, b) { return (b.time || 0) - (a.time || 0); });
+        return found[0];
       }
       var src = sources[i];
       return new Promise(function(resolve, reject) {
@@ -78,10 +86,7 @@ function get(env, opts) {
             }, reject);
           });
       }).then(function(loc) {
-        if (loc) {
-          env.jni.release(lm);
-          return loc;
-        }
+        if (loc) found.push(loc);
         return tryNext(i + 1);
       });
     }
