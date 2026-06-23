@@ -35,7 +35,10 @@ var _lastZoom = -1;
 var _gps = { valid: false, lat: 0, lon: 0 };
 var _gpsFetching = false;
 
-// Curated pins overlaid on the map (data/latefood.json: items[] w/ lat/lon).
+// Curated pins overlaid on the map. Source file is configurable via the `pins`
+// param (default data/map-pins.json), so callers can theme the overlay without
+// the app hardcoding a single dataset. Legacy data/latefood.json is read as a
+// fallback when no map-pins.json exists. Shape: { items: [{name, lat, lon, star}] }.
 var _pins = null;
 
 function mapLineH(size) {
@@ -66,7 +69,9 @@ function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
 function loadPins(env) {
   _pins = [];
   try {
-    var raw = env.fs && env.fs.read('latefood.json');
+    var file = (env.params && env.params.pins) || 'map-pins.json';
+    var raw = env.fs && env.fs.read(file);
+    if (!raw && file !== 'latefood.json') raw = env.fs && env.fs.read('latefood.json');
     if (!raw) return;
     var data = JSON.parse(raw);
     var items = (data && data.items) || [];
