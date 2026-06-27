@@ -80,23 +80,56 @@ function fetchForCity(env, idx) {
   });
 }
 
+function applyLocalFix(env, lat, lon, name) {
+  var c = env.state.cities[0];
+  if (!c || !c.isLocal) return;
+  c.lat = lat;
+  c.lon = lon;
+  if (name) c.name = name;
+  c.lastFetch = 0;
+  c.current = null;
+  c.daily = null;
+  fetchForCity(env, 0);
+}
+
+// Prefer the device's real GPS fix (shared location provider — the same path the
+// map app uses, backed by env.jni) and fall back to IP geolocation only when no
+// fix is available. GPS coords are accurate; the city label is best-effort from
+// ip-api (Open-Meteo geocoding has no reverse lookup).
 function detectLocation(env) {
   var s = env.state;
   if (s._locDetected) return;
   s._locDetected = true;
-  env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {
-    if (res.json && res.json.lat && res.json.lon) {
-      var c = s.cities[0];
-      c.lat = res.json.lat;
-      c.lon = res.json.lon;
-      c.name = res.json.city || 'My Location';
-      c.isLocal = true;
-      c.lastFetch = 0;
-      c.current = null;
-      c.daily = null;
-      fetchForCity(env, 0);
-    }
-  });
+
+  function ipFallback() {
+    env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {
+      if (res.json && res.json.lat && res.json.lon) {
+        applyLocalFix(env, res.json.lat, res.json.lon, res.json.city || 'My Location');
+      }
+    });
+  }
+
+  function labelFromIp() {
+    env.http('http://ip-api.com/json/?fields=city', {}, function(res) {
+      var c = env.state.cities[0];
+      if (res.json && res.json.city && c && c.isLocal) c.name = res.json.city;
+    });
+  }
+
+  var prov;
+  try { prov = require('location'); } catch (e) { prov = null; }
+  if (prov && prov.get) {
+    Promise.resolve(prov.get(env)).then(function(r) {
+      if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+        applyLocalFix(env, r.lat, r.lng, null);
+        labelFromIp();
+      } else {
+        ipFallback();
+      }
+    }, function() { ipFallback(); });
+  } else {
+    ipFallback();
+  }
 }
 
 function searchCity(env, query) {

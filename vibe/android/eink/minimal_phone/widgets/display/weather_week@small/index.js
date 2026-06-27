@@ -38,21 +38,45 @@ function fetchWeather(env) {
   });
 }
 
+function applyFix(env, lat, lon, name) {
+  var s = env.state;
+  s.lat = lat;
+  s.lon = lon;
+  if (name) s.name = name;
+  s.lastFetch = 0;
+  fetchWeather(env);
+}
+
 function detectLocation(env) {
   var s = env.state;
   if (s._locDetected) return;
   s._locDetected = true;
+
   // Best-effort IP geo refinement (defaults are already seeded at init).
   // HTTP is blocked on Android by default; use HTTPS-capable providers.
-  env.http('https://ipapi.co/json/', {}, function(res) {
-    if (res.json && res.json.latitude != null && res.json.longitude != null) {
-      s.lat = res.json.latitude;
-      s.lon = res.json.longitude;
-      s.name = res.json.city || 'My Location';
-      s.lastFetch = 0;
-      fetchWeather(env);
-    }
-  });
+  function ipFallback() {
+    env.http('https://ipapi.co/json/', {}, function(res) {
+      if (res.json && res.json.latitude != null && res.json.longitude != null) {
+        applyFix(env, res.json.latitude, res.json.longitude, res.json.city || 'My Location');
+      }
+    });
+  }
+
+  // Prefer the device's real GPS fix (shared location provider, same path the
+  // map app uses) and fall back to IP geolocation only when no fix is available.
+  var prov;
+  try { prov = require('location'); } catch (e) { prov = null; }
+  if (prov && prov.get) {
+    Promise.resolve(prov.get(env)).then(function(r) {
+      if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+        applyFix(env, r.lat, r.lng, null);
+      } else {
+        ipFallback();
+      }
+    }, function() { ipFallback(); });
+  } else {
+    ipFallback();
+  }
 }
 
 // Compact glyph for a weather code, drawn in a (sz x sz) box at (x, y).
