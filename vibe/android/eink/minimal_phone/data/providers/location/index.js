@@ -94,6 +94,96 @@ function get(env, opts) {
   });
 }
 
+// getFresh(env, {src|sources}) → Promise<{lat, lng, acc, time, age, src, provider, fresh}>
+//
+// Actively requests a *live* fix via requestLocationUpdates instead of replaying
+// the cache. getLastKnownLocation can hand back a fix that's hours/days old; this
+// forces the OS to produce a current one. Resolves with the first fix to arrive
+// from any requested provider, then removes the listener.
+//
+// One shared LocationListener proxy is registered against every source, so first
+// fix wins and a single removeUpdates() tears everything down (no cross-proxy
+// release race). There is no setTimeout in the JSC bridge, so this has NO internal
+// timeout — callers should take get() (last-known) as the immediate value and
+// treat a getFresh result as an upgrade when it lands.
+var FRESH_TRY = ['gps', 'network'];
+
+function getFresh(env, opts) {
+  opts = opts || {};
+  var sources = opts.src ? [opts.src] : (opts.sources || FRESH_TRY);
+  return getService(env, 'location').then(function(lm) {
+    return new Promise(function(resolve, reject) {
+      var done = false, cb = -1;
+
+      function cleanup() {
+        if (cb >= 0) {
+          env.jni.call(lm, 'removeUpdates',
+            '(Landroid/location/LocationListener;)V', [cb], function() {});
+          env.jni.release(cb);
+          cb = -1;
+        }
+        env.jni.release(lm);
+      }
+
+      env.jni.callStatic('android/os/Looper', 'getMainLooper',
+        '()Landroid/os/Looper;', [], function(le, looper) {
+          if (le || !looper || looper < 0) {
+            env.jni.release(lm);
+            reject(le || 'no main looper');
+            return;
+          }
+          function deliver(loc) {
+            loc.src = loc.provider || sources.join('+');
+            loc.fresh = true;
+            cleanup();
+            resolve(loc);
+          }
+
+          cb = env.jni.createProxy('android/location/LocationListener',
+            function(method, args) {
+              // Release every object arg we won't keep; the Location handle from
+              // onLocationChanged is consumed by readLocation below.
+              if (method === 'onLocationChanged' && args && args[0] > 0) {
+                if (done) { env.jni.release(args[0]); return; }
+                done = true;
+                var h = args[0];
+                // Newer Android delivers the batch overload onLocationChanged(
+                // List<Location>); older delivers a single Location. A List has
+                // size(); a Location doesn't — probe to tell them apart.
+                env.jni.call(h, 'size', '()I', [], function(serr, n) {
+                  if (!serr && typeof n === 'number') {
+                    var idx = n > 0 ? n - 1 : 0; // freshest is last
+                    env.jni.call(h, 'get', '(I)Ljava/lang/Object;', [idx], function(gerr, locH) {
+                      env.jni.release(h);
+                      if (gerr || !locH || locH < 0) { cleanup(); reject(gerr || 'empty list'); return; }
+                      readLocation(env, locH).then(deliver, function(e) { cleanup(); reject(e); });
+                    });
+                  } else {
+                    readLocation(env, h).then(deliver, function(e) { cleanup(); reject(e); });
+                  }
+                });
+              } else if (args) {
+                for (var k = 0; k < args.length; k++)
+                  if (typeof args[k] === 'number' && args[k] > 0) env.jni.release(args[k]);
+              }
+            });
+          if (cb < 0) { env.jni.release(lm); reject('listener proxy failed'); return; }
+
+          var asked = 0;
+          for (var i = 0; i < sources.length; i++) {
+            env.jni.call(lm, 'requestLocationUpdates',
+              '(Ljava/lang/String;JFLandroid/location/LocationListener;Landroid/os/Looper;)V',
+              [sources[i], 0, 0, cb, looper], function(re) {
+                // Unknown/disabled provider throws; ignore and rely on the others.
+              });
+            asked++;
+          }
+          if (asked === 0) { cleanup(); reject('no providers asked'); }
+        });
+    });
+  });
+}
+
 function providers(env) {
   return getService(env, 'location').then(function(lm) {
     return call(env, lm, 'getAllProviders', '()Ljava/util/List;', [])
@@ -126,5 +216,6 @@ function providers(env) {
 
 module.exports = {
   get: get,
+  getFresh: getFresh,
   providers: providers
 };

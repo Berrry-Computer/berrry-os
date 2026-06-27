@@ -84,6 +84,8 @@ function loadPins(env) {
   } catch (e) { _pins = []; }
 }
 
+var _gpsFreshAsked = false;
+
 function requestLocation(env) {
   if (_gpsFetching) return;
   var prov;
@@ -96,6 +98,17 @@ function requestLocation(env) {
       _gps = { valid: true, lat: r.lat, lon: r.lng };
     }
   }, function() { _gpsFetching = false; });
+
+  // Polling get() only ever replays the OS cache; fire a one-shot live request so
+  // the cache actually refreshes (and upgrade to it when it lands).
+  if (!_gpsFreshAsked && prov.getFresh) {
+    _gpsFreshAsked = true;
+    Promise.resolve(prov.getFresh(env)).then(function(r) {
+      if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+        _gps = { valid: true, lat: r.lat, lon: r.lng };
+      }
+    }, function() {});
+  }
 }
 
 function updateZoomCache(zoom) {

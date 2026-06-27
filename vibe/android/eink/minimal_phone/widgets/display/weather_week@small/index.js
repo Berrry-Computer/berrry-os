@@ -66,16 +66,26 @@ function detectLocation(env) {
   // map app uses) and fall back to IP geolocation only when no fix is available.
   var prov;
   try { prov = require('location'); } catch (e) { prov = null; }
-  if (prov && prov.get) {
-    Promise.resolve(prov.get(env)).then(function(r) {
+  if (!prov || !prov.get) { ipFallback(); return; }
+
+  // Last-known first for an instant value, then actively request a live fix and
+  // upgrade to it when it lands (getLastKnownLocation can be hours stale).
+  var gotLastKnown = false;
+  Promise.resolve(prov.get(env)).then(function(r) {
+    if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+      gotLastKnown = true;
+      applyFix(env, r.lat, r.lng, null);
+    }
+  }, function() {});
+
+  if (prov.getFresh) {
+    Promise.resolve(prov.getFresh(env)).then(function(r) {
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         applyFix(env, r.lat, r.lng, null);
-      } else {
+      } else if (!gotLastKnown) {
         ipFallback();
       }
-    }, function() { ipFallback(); });
-  } else {
-    ipFallback();
+    }, function() { if (!gotLastKnown) ipFallback(); });
   }
 }
 
