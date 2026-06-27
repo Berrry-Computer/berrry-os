@@ -2,6 +2,11 @@
 // Cities: My Location + San Francisco + Oakland by default.
 var _inflight = {};
 
+// Process-scoped (NOT persisted): re-detect the current location on every app
+// launch / hot reload. Persisting this in env.state froze "My Location" on the
+// first-ever (often IP) fix and never refreshed when the device moved.
+var _locDetected = false;
+
 function fetchForCity(env, idx) {
   var s = env.state;
   var c = s.cities[idx];
@@ -97,9 +102,8 @@ function applyLocalFix(env, lat, lon, name) {
 // fix is available. GPS coords are accurate; the city label is best-effort from
 // ip-api (Open-Meteo geocoding has no reverse lookup).
 function detectLocation(env) {
-  var s = env.state;
-  if (s._locDetected) return;
-  s._locDetected = true;
+  if (_locDetected) return;
+  _locDetected = true;
 
   function ipFallback() {
     env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {

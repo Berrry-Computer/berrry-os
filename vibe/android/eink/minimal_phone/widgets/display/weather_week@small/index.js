@@ -4,6 +4,9 @@
 
 var _inflight = false;
 
+// Process-scoped (NOT persisted) so location re-detects each launch / hot reload.
+var _locDetected = false;
+
 function fetchWeather(env) {
   var s = env.state;
   if (_inflight) return;
@@ -48,9 +51,8 @@ function applyFix(env, lat, lon, name) {
 }
 
 function detectLocation(env) {
-  var s = env.state;
-  if (s._locDetected) return;
-  s._locDetected = true;
+  if (_locDetected) return;
+  _locDetected = true;
 
   // Best-effort IP geo refinement (defaults are already seeded at init).
   // HTTP is blocked on Android by default; use HTTPS-capable providers.
