@@ -64,6 +64,20 @@ function detectLocation(env) {
     });
   }
 
+  // Name the GPS fix by reverse-geocoding the real coordinates (ip-api's city is
+  // the ISP egress, e.g. "Chelsea" while you're in Cambridge).
+  function labelFromCoords(lat, lon) {
+    var url = 'https://nominatim.openstreetmap.org/reverse?lat=' + lat + '&lon=' + lon
+      + '&format=json&zoom=12&addressdetails=1';
+    env.http(url, { headers: { 'User-Agent': 'vibe-os-weather/1.0' } }, function(res) {
+      if (!res.json) return;
+      var a = res.json.address || {};
+      var name = a.city || a.town || a.village || a.municipality || a.suburb
+        || a.county || res.json.name;
+      if (name) env.state.name = name;
+    });
+  }
+
   // Prefer the device's real GPS fix (shared location provider, same path the
   // map app uses) and fall back to IP geolocation only when no fix is available.
   var prov;
@@ -77,6 +91,7 @@ function detectLocation(env) {
     if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
       gotLastKnown = true;
       applyFix(env, r.lat, r.lng, null);
+      labelFromCoords(r.lat, r.lng);
     }
   }, function() {});
 
@@ -84,6 +99,7 @@ function detectLocation(env) {
     Promise.resolve(prov.getFresh(env)).then(function(r) {
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         applyFix(env, r.lat, r.lng, null);
+        labelFromCoords(r.lat, r.lng);
       } else if (!gotLastKnown) {
         ipFallback();
       }

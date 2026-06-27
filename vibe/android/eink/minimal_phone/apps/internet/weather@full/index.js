@@ -113,10 +113,19 @@ function detectLocation(env) {
     });
   }
 
-  function labelFromIp() {
-    env.http('http://ip-api.com/json/?fields=city', {}, function(res) {
+  // Name the GPS fix by reverse-geocoding the actual coordinates. ip-api's city
+  // reflects the ISP egress (e.g. "Chelsea" while you're in Cambridge), so use
+  // the real lat/lon via Nominatim (OSM) instead.
+  function labelFromCoords(lat, lon) {
+    var url = 'https://nominatim.openstreetmap.org/reverse?lat=' + lat + '&lon=' + lon
+      + '&format=json&zoom=12&addressdetails=1';
+    env.http(url, { headers: { 'User-Agent': 'vibe-os-weather/1.0' } }, function(res) {
       var c = env.state.cities[0];
-      if (res.json && res.json.city && c && c.isLocal) c.name = res.json.city;
+      if (!res.json || !c || !c.isLocal) return;
+      var a = res.json.address || {};
+      var name = a.city || a.town || a.village || a.municipality || a.suburb
+        || a.county || res.json.name;
+      if (name) c.name = name;
     });
   }
 
@@ -131,7 +140,7 @@ function detectLocation(env) {
     if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
       gotLastKnown = true;
       applyLocalFix(env, r.lat, r.lng, null);
-      labelFromIp();
+      labelFromCoords(r.lat, r.lng);
     }
   }, function() {});
 
@@ -139,7 +148,7 @@ function detectLocation(env) {
     Promise.resolve(prov.getFresh(env)).then(function(r) {
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         applyLocalFix(env, r.lat, r.lng, null);
-        labelFromIp();
+        labelFromCoords(r.lat, r.lng);
       } else if (!gotLastKnown) {
         ipFallback();
       }
