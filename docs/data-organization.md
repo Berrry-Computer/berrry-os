@@ -1,0 +1,117 @@
+# Data Organization: queries, sources, summaries
+
+How research/plan data for the map and schedule widgets is laid out under
+`vibe/data/`. Two tiers with different keys: rigid `sources/` (raw captures,
+fanned out so nothing collides) and query-shaped `summary/` (the human-facing
+answer for a day/topic).
+
+The widgets themselves take a `path` param to the JSON file — see the resolution
+contract in the widget source, don't re-document it here:
+
+- `vibe/android/eink/minimal_phone/apps/internet/schedule@full/index.js`
+- `vibe/android/eink/minimal_phone/apps/internet/map@full/index.js`
+
+## Tiers
+
+```
+vibe/data/
+  sources/   date / city / hood / <full-domain> / <query>.json
+  summary/   <query-shaped slug> / { meta, schedule, map, ... }.json
+```
+
+### sources/ — raw captures (intermediate)
+
+Rigid hierarchy so the same provider hit for different places/dates never
+overwrites, and provenance is traceable back to the host it came from.
+
+```
+sources/
+  2026-06-30/                       date (local)
+    brooklyn/                       city
+      brighton-beach/               hood
+        overpass-api.de/
+          amenity-restaurant.json
+        www.yelp.com/
+          skovorodka-hours.json
+        api.weather.gov/
+          gridpoints-OKX.json
+        www.timeout.com/
+          brooklyn-events.json
+      coney-island/
+        overpass-api.de/
+          amenity-all.json
+  2026-06-29/
+    san-francisco/
+      fidi/
+        www.yelp.com/
+          late-food.json
+```
+
+Rule: the source directory is the **full host name** — `www.yelp.com`,
+`overpass-api.de`, `api.weather.gov`, `nominatim.openstreetmap.org`. Never the
+lossy short label (`yelp`, `overpass`, `nws`).
+
+### summary/ — curated widget data (query-shaped)
+
+What goes here depends on the **query and how it's formulated**. The slug is
+derived from whichever dimensions the query actually fixes; `meta.json` is the
+source of truth and records the real query.
+
+```
+query -> summary slug
+
+"what to do in Brooklyn Tue/Wed"        date + place
+  2026-06-30/brighton-beach+coney-island/
+
+"family day, adult night, Brooklyn"     date + place + audience
+  2026-06-30/brooklyn__day-family_night-adult/
+
+"Ukrainian food near Brighton Beach"    place + topic (evergreen)
+  brighton-beach__ukrainian-food/
+
+"best jazz Mon night"                   date + topic
+  2026-06-29/__jazz-night/
+```
+
+Slug rules (a convention, not a fixed schema):
+
+- Lead with the **date** when the query is day-bound; omit it when evergreen.
+- Join multiple **places** with `+` (`brighton-beach+coney-island`).
+- Append **topic/audience** dims with `__k-v` (`__jazz-night`,
+  `__day-family_night-adult`).
+- The slug is just a human-readable key; `meta.json` is authoritative.
+
+Folder contents:
+
+```
+summary/<slug>/
+  meta.json      { query, formulated, dims:{date, city, hoods[],
+                   topic, audience}, sources:[...], ts }
+  schedule.json  schedule@full data
+  map.json       map@full pins
+  food.json      only if the query asks for it
+```
+
+`meta.dims.date` lets a widget find "today's" query; `meta.sources[]` lists the
+`sources/` files (or `<domain>/<query>` refs) the summary was built from.
+
+## Provenance
+
+Every summary item carries a `src` tag pointing back to where it came from, so a
+pin or event can be re-verified:
+
+```json
+{ "name": "Skovorodka", "lat": 40.577, "lon": -73.961,
+  "star": true, "verified": true,
+  "src": "www.yelp.com/skovorodka-hours" }
+```
+
+## Widget resolution (summary)
+
+```
+path = summary/2026-06-30/brighton-beach+coney-island/schedule.json
+  - no param: default to today's date (device clock); use the single
+    place-combo folder if there's exactly one, else require an explicit path
+  - schedule derives its sibling map.json from its own path's directory
+  - legacy flat files (schedule.json, map-pins.json) remain a fallback
+```
