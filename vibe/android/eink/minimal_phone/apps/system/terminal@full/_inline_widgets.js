@@ -3,14 +3,15 @@
 // Two shapes, both detected by scanning the terminal screen buffer (the same
 // trick as https:// URL detection) and rendered as real Vibe widgets inline:
 //
-// 1) Single line (legacy, overlay — caller must reserve rows itself):
-//      berrry://<spec>?<k>=<v>&...&_rows=N      (N rows tall; omit -> 8)
-//      berrry://<spec>?...&_rows=auto           (measure the child's height)
-//      berrry://<spec>?...&_rows=full           (flagged for the modal path)
+// 1) Single line: the widget self-reserves from the blank rows printed below
+//    it — its height is exactly the run of blank lines the caller left, so it
+//    can only ever cover rows that were actually set aside (never live text
+//    below, like Claude's input box). There is no row-count argument.
+//      berrry://<spec>?<k>=<v>&...             (fills the blank rows below it)
+//      berrry://<spec>?...&_rows=full          (modal flag -> launch chip)
 //    `vibe://` is still accepted as an alias.
 //
-// 2) Box DSL (self-reserving — the drawn lines ARE the reserved space, so the
-//    height can never desync from the input the way a bare _rows= promise can):
+// 2) Box DSL (self-reserving — the drawn lines ARE the reserved space):
 //      +- berrry ---------+
 //      | @ app.ask@full   |     spec
 //      | ? q=Hi           |     one param per line (url-encoded, never wraps)
@@ -20,8 +21,8 @@
 //    Height = (bottom row - top row + 1). Fall back gracefully: if the host
 //    isn't there or the spec is bad, the user just sees a labeled box.
 //
-// Underscore keys (_rows) are presentation-only; everything else becomes the
-// child widget's params. params._replyTab carries the PTY tab so the widget
+// Underscore keys (_rows=full) are presentation-only; everything else becomes
+// the child widget's params. params._replyTab carries the PTY tab so the widget
 // can write the user's choice back to Claude (env.termWrite) — the reply stream.
 //
 // Kept separate from the terminal so the testbed harness can drive the exact
@@ -29,7 +30,6 @@
 
 var URL_RE = /^(?:berrry|vibe):\/\/(\S+)$/;
 var SPEC_SAFE_RE = /^[a-z0-9.@+_-]+$/i;
-var DEFAULT_WIDGET_ROWS = 8;
 
 // Box markers. Top carries the keyword; bottom is a plain rule. Content lines
 // tag the spec with "@" and each param with "?", one per line so nothing on a
@@ -66,7 +66,6 @@ function parseWidgetUrl(line) {
     var query = q < 0 ? '' : rest.substring(q + 1);
     if (!specSafe(spec)) return null;
     var params = {};
-    var rows = DEFAULT_WIDGET_ROWS;
     var full = false;
     if (query) {
         var pairs = query.split('&');
@@ -76,16 +75,14 @@ function parseWidgetUrl(line) {
             var k = eq < 0 ? pairs[i] : pairs[i].substring(0, eq);
             var v = eq < 0 ? '' : pairs[i].substring(eq + 1);
             try { k = decodeURIComponent(k); v = decodeURIComponent(v); } catch (e) {}
-            if (k === '_rows') {
-                if (v === 'auto') rows = 'auto';
-                else if (v === 'full') full = true;
-                else { var n = parseInt(v, 10); if (n > 0 && n < 100) rows = n; }
-            } else if (k.charAt(0) !== '_') {
-                params[k] = v;
-            }
+            // Height is no longer a parameter — the widget fills the blank rows
+            // reserved below it. The only surviving _rows token is `full`, the
+            // modal-mode flag (the box DSL `modal` keyword is the preferred form).
+            if (k === '_rows') { if (v === 'full') full = true; }
+            else if (k.charAt(0) !== '_') { params[k] = v; }
         }
     }
-    return { spec: spec, params: params, rows: rows, full: full };
+    return { spec: spec, params: params, full: full };
 }
 
 // --- Box form: starts at line i if it's a top marker; returns the span. ---
@@ -149,7 +146,7 @@ function scanWidgets(lines) {
             continue;
         }
         var url = parseWidgetUrl(lines[r]);
-        if (url) out.push({ kind: 'url', row: r, rows: url.rows, spec: url.spec, params: url.params, modal: url.full });
+        if (url) out.push({ kind: 'url', row: r, spec: url.spec, params: url.params, modal: url.full });
     }
     return out;
 }
@@ -173,18 +170,21 @@ function renderInlineWidgets(ctx, env, lines, geom) {
 
         var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';
 
-        // Box height is intrinsic (line count). Single-line _rows=auto still
-        // measures: set a shared flag, render once (the child publishes its
-        // natural pixel height and returns), then size to it.
-        var rows = p.rows;
-        if (rows === 'auto') {
-            var mkey = '_im:' + (geom.tab == null ? 'x' : geom.tab) + ':' + p.row;
-            env.cacheShared('_inlineMeasuring', mkey);
-            env.render(renderSpec, { x: geom.x, y: wy, w: geom.w, h: geom.cellH, embedded: true, params: params });
-            env.cacheShared('_inlineMeasuring', null);
-            var mh = env.cacheShared(mkey);
-            env.cacheShared(mkey, null);
-            rows = (mh && mh > 0) ? Math.ceil(mh / geom.cellH) + 1 : DEFAULT_WIDGET_ROWS;
+        // Height is always the *reserved* space, never a number the caller asked
+        // for — that's the whole point: a widget can only cover rows that were
+        // actually set aside for it, so it can never paint over live terminal
+        // text below (e.g. Claude's input box). A box reserves intrinsically (its
+        // drawn line count); the single-line url form reserves by the run of
+        // contiguous blank rows the caller printed below it.
+        var rows;
+        if (p.kind === 'box') {
+            rows = p.rows;
+        } else {
+            rows = 1;  // the url row itself
+            for (var br = p.row + 1; br < lines.length; br++) {
+                if (lines[br] && trim(lines[br]) !== '') break;
+                rows++;
+            }
         }
 
         var wh = rows * geom.cellH;
@@ -224,7 +224,7 @@ function renderModalChips(ctx, env, lines, geom) {
         if (!p.modal) continue;
         var wy = geom.y + p.row * geom.cellH;
         if (wy >= geom.y + geom.h) continue;
-        var rows = (p.rows === 'auto' || !p.rows) ? 3 : p.rows;
+        var rows = p.rows ? p.rows : 3;  // box footprint, or 3 for the url modal flag
         var wh = rows * geom.cellH;
         if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
         if (wh < geom.cellH) continue;

@@ -189,7 +189,8 @@ function findUrls(screen) {
 }
 
 // Inline widgets (widget-in-Claude): scan the screen for a lone
-//   vibe://<spec>?<params>&_rows=N  line and render the real widget inline.
+//   vibe://<spec>?<params>  line (the widget fills the blank rows below it)
+//   and render the real widget inline.
 // Detection + render live in _inline_widgets.js so the testbed harness can
 // exercise the same code with a synthetic screen.
 // Renders inline widgets and modal launch-chips. Returns the modal placement

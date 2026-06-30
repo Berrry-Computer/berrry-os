@@ -1,6 +1,6 @@
 // Demo widget for the widget-in-Claude loop.
 // The terminal renders this inline when Claude prints a line like:
-//   vibe://app.citypick@full?_rows=10
+//   vibe://app.citypick@full     (then blank rows below to give it height)
 // On tap, the chosen city is written into the PTY that Claude is reading
 // (env.params._replyTab), so Claude receives it as the next user turn —
 // proving the widget -> Claude reply stream.

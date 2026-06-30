@@ -6,8 +6,11 @@
 //     > /sdcard/berry-os/vibe/testbed.json
 var inlineW = require('./_inline_widgets.js');
 
-// A fake terminal screen: prose + a self-reserving berrry box (its line count
-// IS the height), then a `modal` box that renders as a launch chip.
+// A fake terminal screen exercising all three forms:
+//  - a self-reserving berrry box (its line count IS the height),
+//  - a `modal` box that renders as a launch chip,
+//  - the single-line url form, which fills the blank rows printed below it
+//    (and must stop at the next non-blank line — never covering '$ done').
 var FAKE_LINES = [
   '$ weather paris',
   'Pick a city:',
@@ -22,7 +25,12 @@ var FAKE_LINES = [
   '+- berrry modal ------+',
   '| @ app.buttonsheet@full |',
   '+---------------------+',
-  '$ '
+  '$ pick again',
+  'vibe://app.citypick@full',
+  '',
+  '',
+  '',
+  '$ done'
 ];
 
 module.exports = {

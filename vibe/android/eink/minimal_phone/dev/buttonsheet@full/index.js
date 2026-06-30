@@ -1,8 +1,7 @@
 // Renders every named drawIcon glyph in outlined buttons so stroke-vs-fill
 // visual weight and left/right symmetry can be compared.
 //   - full screen: two size groups (64px + 40px)
-//   - embedded (inline terminal widget): one compact responsive grid; supports
-//     _rows=auto by publishing its natural height during the measure pass.
+//   - embedded (inline terminal widget): one compact responsive grid.
 var NAMES = ['back','chevron_left','chevron_right','up','down','close','delete',
   'plus','minus','play','stop','pause','prev','next','skip_prev','skip_next',
   'search','menu'];
@@ -34,8 +33,6 @@ module.exports = {
 
     if (embedded) {
       var bs = 44, gap = 14, top = 10;
-      var measuring = env.cacheShared('_inlineMeasuring');
-      if (measuring) { env.cacheShared(measuring, grid(ctx, env, W, bs, gap, top, false)); return; }
       ctx.clear('#FFFFFF');
       grid(ctx, env, W, bs, gap, top, true);
       return;
