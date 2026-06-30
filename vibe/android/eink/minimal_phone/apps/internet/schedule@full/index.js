@@ -2,14 +2,60 @@
 // Reads JSON from the data dir: { title, subtitle, start, end,
 //   tracks: [ { name, events: [ { label, start, end, star } ] } ] }
 // Hours are 24h; past-midnight = 24..28 (e.g. 26 = 2am). Label lines split on '|'.
-// Param `plan` overrides the file name (default 'schedule.json').
+//
+// Data file resolution (see docs/data-organization.md):
+//   param `path`  -> explicit, e.g. summary/2026-06-30/brighton-beach/schedule.json
+//   param `plan`  -> legacy bare filename
+//   no param      -> summary/<today>/<sole place-combo>/schedule.json
+//   fallback      -> flat schedule.json
+// [Open map] derives its sibling map.json from this file's own directory.
 
 var _plan = null;
 var _planFile = null;
 var _planMtime = 0;
 
+// Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
+function dateKey(env) {
+  var t = env.system && env.system.time;
+  var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
+  var m = ('0' + (d.getMonth() + 1)).slice(-2);
+  var day = ('0' + d.getDate()).slice(-2);
+  return d.getFullYear() + '-' + m + '-' + day;
+}
+
+// The single sub-directory of `dir`, or null if there are zero or many (then the
+// caller can't disambiguate without an explicit path).
+function soleSubdir(env, dir) {
+  var list = env.fs && env.fs.readDirStat && env.fs.readDirStat(dir);
+  if (!list || !list.length) return null;
+  var found = null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].isDir) {
+      if (found) return null;
+      found = list[i].name;
+    }
+  }
+  return found;
+}
+
+// Sibling file in the same query folder (map.json next to schedule.json).
+function siblingPath(file, name) {
+  var i = file.lastIndexOf('/');
+  return i < 0 ? name : file.substring(0, i + 1) + name;
+}
+
+function planFile(env) {
+  var p = env.params || {};
+  if (p.path) return p.path;
+  if (p.plan) return p.plan;
+  var dir = 'summary/' + dateKey(env);
+  var combo = soleSubdir(env, dir);
+  if (combo) return dir + '/' + combo + '/schedule.json';
+  return 'schedule.json';
+}
+
 function loadPlan(env) {
-  var file = (env.params && env.params.plan) || 'schedule.json';
+  var file = planFile(env);
   var raw = env.fs && env.fs.read(file);
   _planFile = file;
   if (!raw) { _plan = null; _planMtime = 0; return null; }
@@ -22,7 +68,7 @@ function loadPlan(env) {
 // Re-read the file when it changes on disk (mtime) so live edits to the
 // plan show up without a widget hot-reload. Cheap: render is event-driven.
 function freshPlan(env) {
-  var file = (env.params && env.params.plan) || 'schedule.json';
+  var file = planFile(env);
   if (_plan == null || file !== _planFile) return loadPlan(env);
   var st = env.fs && env.fs.stat && env.fs.stat(file);
   var mt = (st && st.mtime) || 0;
@@ -176,7 +222,8 @@ module.exports = {
       var bx2 = (W - bw) / 2, by2 = H - footerH + 4;
       drawButton(ctx, env, 'Open map', bx2, by2, bw, bh2, 'open_map', { filled: true });
       if (env.input.hit === 'open_map') {
-        env.navigate('app.map@full()', { pins: 'map-pins.json' });
+        var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
+        env.navigate('app.map@full()', { path: mapPath });
       }
     }
   }

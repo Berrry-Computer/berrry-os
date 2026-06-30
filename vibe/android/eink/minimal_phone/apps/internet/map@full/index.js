@@ -35,11 +35,48 @@ var _lastZoom = -1;
 var _gps = { valid: false, lat: 0, lon: 0 };
 var _gpsFetching = false;
 
-// Curated pins overlaid on the map. Source file is configurable via the `pins`
-// param (default data/map-pins.json), so callers can theme the overlay without
-// the app hardcoding a single dataset. Legacy data/latefood.json is read as a
-// fallback when no map-pins.json exists. Shape: { items: [{name, lat, lon, star}] }.
+// Curated pins overlaid on the map. File resolution (see
+// docs/data-organization.md):
+//   param `path` -> explicit, e.g. summary/2026-06-30/brighton-beach/map.json
+//   param `pins` -> legacy bare filename
+//   no param     -> summary/<today>/<sole place-combo>/map.json
+//   fallback     -> flat map-pins.json, then latefood.json
+// Shape: { items: [{name, lat, lon, star, src, verified}] }.
 var _pins = null;
+
+// Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
+function pinsDateKey(env) {
+  var t = env.system && env.system.time;
+  var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
+  var m = ('0' + (d.getMonth() + 1)).slice(-2);
+  var day = ('0' + d.getDate()).slice(-2);
+  return d.getFullYear() + '-' + m + '-' + day;
+}
+
+// The single sub-directory of `dir`, or null if zero/many (ambiguous).
+function pinsSoleSubdir(env, dir) {
+  var list = env.fs && env.fs.readDirStat && env.fs.readDirStat(dir);
+  if (!list || !list.length) return null;
+  var found = null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].isDir) {
+      if (found) return null;
+      found = list[i].name;
+    }
+  }
+  return found;
+}
+
+// Resolve the pins file, or null to let loadPins fall back to legacy flat files.
+function pinsFile(env) {
+  var p = env.params || {};
+  if (p.path) return p.path;
+  if (p.pins) return p.pins;
+  var dir = 'summary/' + pinsDateKey(env);
+  var combo = pinsSoleSubdir(env, dir);
+  if (combo) return dir + '/' + combo + '/map.json';
+  return null;
+}
 
 function mapLineH(size) {
   return Math.ceil(size * 1.16);
@@ -69,9 +106,11 @@ function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
 function loadPins(env) {
   _pins = [];
   try {
-    var file = (env.params && env.params.pins) || 'map-pins.json';
-    var raw = env.fs && env.fs.read(file);
-    if (!raw && file !== 'latefood.json') raw = env.fs && env.fs.read('latefood.json');
+    var file = pinsFile(env);
+    var raw = file && env.fs && env.fs.read(file);
+    // Legacy fallback when no query folder resolved (or it was empty).
+    if (!raw) raw = env.fs && env.fs.read('map-pins.json');
+    if (!raw) raw = env.fs && env.fs.read('latefood.json');
     if (!raw) return;
     var data = JSON.parse(raw);
     var items = (data && data.items) || [];
