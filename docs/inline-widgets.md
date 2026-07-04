@@ -83,27 +83,32 @@ The scanner needs the marker as **raw characters at the start of a screen row**
 (leading whitespace is trimmed; a non-space prefix is not). How the text reaches
 the screen matters:
 
+The scanner only matches a marker at **true column 0**, unmangled. From a Claude
+Code turn that is the hard part — verified by trial on-device:
+
 | Path | Result |
 | --- | --- |
-| Claude Code **prose**, **unfenced** box (raw `+`/`\|` lines) | ✅ renders — verified across many turns. Emit the box straight into the message, no fence. |
-| A program / shell `echo`'ing the raw marker into the PTY | ✅ raw PTY write also works |
-| Claude Code **prose**, box inside a ```` ``` ```` **code fence** | ❌ the code-block gutter/border prefixes each row, so the scanner's `^\+`/`^\|` match fails |
+| Prose, box rows with a **blank line between each row** | ✅ **renders** (verified). Each spaced line is its own paragraph → col 0, no reflow. The parser skips the blank rows as filler. |
+| Prose, box rows on **consecutive** lines | ❌ markdown reflows/joins them → "broken ascii art" |
+| Box inside a ```` ``` ```` **code fence** | ❌ the code-block gutter prefixes each row → `^\+`/`^\|` fails |
+| Shell `echo`/`printf` (tool-result output) | ❌ Claude Code prefixes tool-result rows with a gutter (`⎿ `) → not col 0 |
 
-**The one rule: do NOT put the box in a code fence.** Type the raw box lines
-directly in the message. Markdown does *not* turn them into a table — a GFM table
-needs a `|---|` delimiter row, which a widget box doesn't have, so the `| … |`
-lines render literally and the scanner sees them. (My earlier "it becomes a
-table" theory was wrong; fencing was the actual culprit.) Example, exactly as it
-should appear in a turn:
+**The rule: emit the box in prose with a blank line between every row.** Like
+this (each line a standalone paragraph):
 
-    +- berrry modal -+
+    +- berrry modal ------+
+
     | @ app.schedule@full |
-    | |
-    +----------------+
 
-Ragged border widths and a `| |` filler row are fine — the parser is tolerant.
-The pipe-free single-line `berrry://spec?…&_rows=full` form works too and dodges
-the fence question entirely.
+    +---------------------+
+
+Why it parses despite the gaps: `parseWidgetBox` treats an empty inner line as
+filler and `continue`s, so blank rows between the real rows are skipped — top
+marker, `@`-spec, any `?`-params, and the bottom rule just need to appear in
+order. Keep the borders aligned (equal width) so it doesn't look broken.
+Markdown does NOT make it a table (a GFM table needs a `|---|` delimiter row,
+which a box lacks). The pipe-free single-line `berrry://spec?…&_rows=full`, on
+its own paragraph line, is the other reliable form.
 
 **CAUTION:** because the scanner reads the *live* screen, never emit a bare
 `berrry://…` / `vibe://…` line or a `+- berrry -+` box in text you only mean to
