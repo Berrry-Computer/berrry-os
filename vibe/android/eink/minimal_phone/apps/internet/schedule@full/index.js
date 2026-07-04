@@ -145,20 +145,16 @@ module.exports = {
     if (perPage > total) perPage = total;
     var pageCount = Math.ceil(total / perPage);
 
-    // Page changes: swipe left/right or chevron taps (hit ids from last frame).
+    // Page changes: swipe left/right or standard page-indicator taps.
     var sw = env.input.swipe;
     if (sw && sw.active) {
       if (sw.dir === 'left') _page++;
       else if (sw.dir === 'right') _page--;
     }
-    if (env.input.hit === 'sched_prev') _page--;
-    if (env.input.hit === 'sched_next') _page++;
+    if (env.input.hit === '_page_next') _page++;
+    if (env.input.hit === '_page_prev') _page--;
     if (_page < 0) _page = 0;
     if (_page > pageCount - 1) _page = pageCount - 1;
-
-    // Reserve a row for the pager control (drawn later at pgY).
-    var pgY = 0, pagerH = 0;
-    if (pageCount > 1) { pgY = y + 2; pagerH = FONT.small + 12; y += pagerH; }
 
     var startIdx = _page * perPage;
     var tracks = allTracks.slice(startIdx, startIdx + perPage);
@@ -179,10 +175,14 @@ module.exports = {
       ctx.fillText(nm, tx + (trackW - m.width) / 2, hdrY + (hdrH - FONT.small) / 2);
     }
 
-    // footer button (non-embedded only)
-    var footerH = embedded ? 8 : 48;
+    // Footer: standard bottom page indicator + optional Open map button above it.
+    var fpad = uiFooterBottomPad(env);
+    var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
+    var mapH = embedded ? 0 : 38;
+    var pagerTop = H - fpad - pagerH;
+    var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
     var topY = hdrY + hdrH + 8;
-    var bottomY = H - footerH - 4;
+    var bottomY = (mapH ? mapY : pagerTop) - GAP;
     var span = end - start;
     var pxH = (bottomY - topY) / span;
 
@@ -262,33 +262,18 @@ module.exports = {
       }
     }
 
-    // --- pager control: < N / total > (chevrons tappable, or swipe) ---
-    if (pageCount > 1) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      var lbl = (_page + 1) + ' / ' + pageCount;
-      var lw = ctx.measureText(lbl).width;
-      var lblX = (W - lw) / 2;
-      var chGap = 22;
-      var zoneW = 34, zoneH = FONT.small + 12, zy = pgY - 5;
-      var lcx = lblX - chGap;
-      ctx.fillText('<', lcx, pgY);
-      env.hitZone(lcx - 12, zy, zoneW, zoneH, 'sched_prev');
-      ctx.fillText(lbl, lblX, pgY);
-      var rcx = lblX + lw + chGap - 6;
-      ctx.fillText('>', rcx, pgY);
-      env.hitZone(rcx - 12, zy, zoneW, zoneH, 'sched_next');
-    }
-
-    // --- footer: open map ---
+    // --- footer: Open map button (above) + standard page indicator (bottom) ---
+    // Reset to black — the NOW-line block leaves the draw color white, and
+    // drawButton/drawPageIndicator fill with the ambient color.
+    ctx.setColor('#000000');
     if (!embedded) {
-      var bw = 160, bh2 = 38;
-      var bx2 = (W - bw) / 2, by2 = H - footerH + 4;
-      drawButton(ctx, env, 'Open map', bx2, by2, bw, bh2, 'open_map', { filled: true });
+      var bw = 160, bx2 = (W - bw) / 2;
+      drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true });
       if (env.input.hit === 'open_map') {
         var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
         env.navigate('app.map@full()', { path: mapPath });
       }
     }
+    drawPageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
   }
 };
