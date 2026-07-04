@@ -13,6 +13,7 @@
 var _plan = null;
 var _planFile = null;
 var _planMtime = 0;
+var _page = 0;   // current track page (paginate wide track sets so captions fit)
 
 // Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
 function dateKey(env) {
@@ -88,6 +89,7 @@ function fmtHour(h) {
 
 module.exports = {
   init: function (env) {
+    _page = 0;
     loadPlan(env);
   },
 
@@ -130,13 +132,37 @@ module.exports = {
 
     var start = plan.start != null ? plan.start : 19;
     var end = plan.end != null ? plan.end : 28;
-    var tracks = plan.tracks;
-    var n = tracks.length;
-
     var gutterW = 42;
     var trackGap = 6;
     var areaX = PAD + gutterW;
     var areaW = W - PAD - areaX;
+
+    // --- paginate tracks so each column stays wide enough for full captions ---
+    var allTracks = plan.tracks;
+    var total = allTracks.length;
+    var MIN_TRACK_W = 200;
+    var perPage = Math.max(1, Math.floor((areaW + trackGap) / (MIN_TRACK_W + trackGap)));
+    if (perPage > total) perPage = total;
+    var pageCount = Math.ceil(total / perPage);
+
+    // Page changes: swipe left/right or chevron taps (hit ids from last frame).
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') _page++;
+      else if (sw.dir === 'right') _page--;
+    }
+    if (env.input.hit === 'sched_prev') _page--;
+    if (env.input.hit === 'sched_next') _page++;
+    if (_page < 0) _page = 0;
+    if (_page > pageCount - 1) _page = pageCount - 1;
+
+    // Reserve a row for the pager control (drawn later at pgY).
+    var pgY = 0, pagerH = 0;
+    if (pageCount > 1) { pgY = y + 2; pagerH = FONT.small + 12; y += pagerH; }
+
+    var startIdx = _page * perPage;
+    var tracks = allTracks.slice(startIdx, startIdx + perPage);
+    var n = tracks.length;
     var trackW = (areaW - trackGap * (n - 1)) / n;
 
     // --- track headers (black bar, white text) ---
@@ -214,6 +240,44 @@ module.exports = {
             innerX, y1 - FONT.small - 6);
         }
       }
+    }
+
+    // --- NOW line (live marker at device time) ---
+    var nt = env.system && env.system.time;
+    var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
+    if (nd) {
+      var nowH = nd.getHours() + nd.getMinutes() / 60;
+      if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
+      if (nowH >= start && nowH <= end) {
+        var ny = topY + (nowH - start) * pxH;
+        ctx.setColor('#000000');
+        ctx.setLineWidth(RULE);
+        ctx.drawLine(areaX, ny, areaX + areaW, ny);
+        ctx.setFont(FONT.small);
+        var tag = 'NOW ' + fmtHour(nowH);
+        var tw = ctx.measureText(tag).width;
+        ctx.fillRect(areaX + areaW - tw - 10, ny - FONT.small - 5, tw + 10, FONT.small + 5);
+        ctx.setColor('#ffffff');
+        ctx.fillText(tag, areaX + areaW - tw - 5, ny - FONT.small - 2);
+      }
+    }
+
+    // --- pager control: < N / total > (chevrons tappable, or swipe) ---
+    if (pageCount > 1) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      var lbl = (_page + 1) + ' / ' + pageCount;
+      var lw = ctx.measureText(lbl).width;
+      var lblX = (W - lw) / 2;
+      var chGap = 22;
+      var zoneW = 34, zoneH = FONT.small + 12, zy = pgY - 5;
+      var lcx = lblX - chGap;
+      ctx.fillText('<', lcx, pgY);
+      env.hitZone(lcx - 12, zy, zoneW, zoneH, 'sched_prev');
+      ctx.fillText(lbl, lblX, pgY);
+      var rcx = lblX + lw + chGap - 6;
+      ctx.fillText('>', rcx, pgY);
+      env.hitZone(rcx - 12, zy, zoneW, zoneH, 'sched_next');
     }
 
     // --- footer: open map ---
