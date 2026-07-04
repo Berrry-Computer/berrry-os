@@ -88,7 +88,11 @@ module.exports = {
     ctx.clear('#ffffff');
     if (handleBack(env)) return;
 
-    var d = _d || load(env);
+    // Always re-read the handoff: this widget is a singleton, so navigating
+    // here again (a different tapped block) reuses the instance without a fresh
+    // init(). load() reads the latest cacheShared('_eventDetail') each render,
+    // so the view tracks the most recently tapped event instead of the first.
+    var d = load(env);
     var W = env.w, H = env.h;
     var act = (d && d.act) || 'Event';
     var y = drawHeader(ctx, env, truncateText(ctx, act, W - 2 * PAD - 60));
