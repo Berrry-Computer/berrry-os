@@ -1,0 +1,17 @@
+{
+  "host": "cafedunord.com",
+  "type": "venue",
+  "name": "Cafe du Nord",
+  "city": "san-francisco",
+  "hood": "castro",
+  "address": "2174 Market St",
+  "url": "https://cafedunord.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "recipe": "Server-rendered (Live Nation-presented); tickets ticketweb.",
+  "genre": "indie/singer-songwriter",
+  "active": true,
+  "notes": ""
+}

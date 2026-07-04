@@ -1,0 +1,15 @@
+{
+  "host": "biscuitsandblues.com",
+  "type": "venue",
+  "name": "Biscuits & Blues",
+  "city": "san-francisco",
+  "hood": "union-square",
+  "address": "401 Mason St",
+  "url": "https://www.biscuitsandblues.com/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Squarespace; shows in plain HTML -> /find-a-show/<date><slug> with acts/times/price.",
+  "genre": "blues",
+  "active": true,
+  "notes": "Seated dinner+show; two sets nightly."
+}

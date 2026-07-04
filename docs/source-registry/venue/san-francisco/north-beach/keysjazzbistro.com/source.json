@@ -1,0 +1,15 @@
+{
+  "host": "keysjazzbistro.com",
+  "type": "venue",
+  "name": "Keys Jazz Bistro",
+  "city": "san-francisco",
+  "hood": "north-beach",
+  "address": "498 Broadway",
+  "url": "https://keysjazzbistro.com/event-calendar/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "WordPress; /event-calendar server-rendered w/ /event/<slug> pages.",
+  "genre": "jazz",
+  "active": true,
+  "notes": "Wed-Sat, two seatings."
+}

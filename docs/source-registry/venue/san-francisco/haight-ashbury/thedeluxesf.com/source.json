@@ -1,0 +1,15 @@
+{
+  "host": "thedeluxesf.com",
+  "type": "venue",
+  "name": "The Deluxe",
+  "city": "san-francisco",
+  "hood": "haight-ashbury",
+  "address": "1511 Haight St",
+  "url": "https://thedeluxesf.com/calendar/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Plain GET /calendar - WordPress, act/time/price in HTML. (Old clubdeluxe.co is stale.)",
+  "genre": "jazz/cocktail lounge",
+  "active": true,
+  "notes": "Reopened as 'The Deluxe' 2025; closed Sat."
+}

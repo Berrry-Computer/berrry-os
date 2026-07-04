@@ -1,0 +1,15 @@
+{
+  "host": "dnalounge.com",
+  "type": "venue",
+  "name": "DNA Lounge",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "375 11th St",
+  "url": "https://dnalounge.com/calendar/2026/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Famously plain static HTML: /calendar/2026/MM-DD.html per-day acts/times/ages/tiered price.",
+  "genre": "electronic/goth/varied",
+  "active": true,
+  "notes": "Cleanest fetch of the set."
+}

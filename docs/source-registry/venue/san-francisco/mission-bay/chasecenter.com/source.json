@@ -1,0 +1,19 @@
+{
+  "host": "chasecenter.com",
+  "type": "venue",
+  "name": "Chase Center",
+  "city": "san-francisco",
+  "hood": "mission-bay",
+  "address": "1 Warriors Way",
+  "url": "https://www.chasecenter.com/events/",
+  "access": "js-api",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "230012",
+    "api": "LN venue KovZ917Ah1H"
+  },
+  "recipe": "SPA; pull feed from TM Discovery venueId 230012.",
+  "genre": "arena",
+  "active": true,
+  "notes": "Also NBA/sports."
+}

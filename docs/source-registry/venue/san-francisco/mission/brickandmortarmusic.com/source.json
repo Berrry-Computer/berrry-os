@@ -1,0 +1,17 @@
+{
+  "host": "brickandmortarmusic.com",
+  "type": "venue",
+  "name": "Brick & Mortar Music Hall",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "1710 Mission St",
+  "url": "https://www.brickandmortarmusic.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "recipe": "Plain WordPress homepage; events + TicketWeb links in HTML.",
+  "genre": "indie/pop",
+  "active": true,
+  "notes": ""
+}

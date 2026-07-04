@@ -1,0 +1,17 @@
+{
+  "host": "rickshawstop.com",
+  "type": "venue",
+  "name": "Rickshaw Stop",
+  "city": "san-francisco",
+  "hood": "hayes-valley",
+  "address": "155 Fell St",
+  "url": "https://rickshawstop.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "seetickets"
+  },
+  "recipe": "Server-rendered calendar; tickets wl.seetickets.us/event.",
+  "genre": "indie/dance",
+  "active": true,
+  "notes": "."
+}

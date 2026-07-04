@@ -1,0 +1,19 @@
+{
+  "host": "amadossf.com",
+  "type": "venue",
+  "name": "Amado's",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "998 Valencia St",
+  "url": "https://www.amadossf.com/shows",
+  "access": "js-api",
+  "backend": {
+    "kind": "wordpress-rest",
+    "id": "api.amadossf.com",
+    "api": "GET api.amadossf.com/wp-json/wp/v2/event (acf.event_details)"
+  },
+  "recipe": "Next.js SPA over headless WP; read acf.event_details, filter client-side.",
+  "genre": "eclectic",
+  "active": false,
+  "notes": "Appears CLOSED as of Apr 2026."
+}

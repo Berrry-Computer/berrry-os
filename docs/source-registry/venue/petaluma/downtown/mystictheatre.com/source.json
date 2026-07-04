@@ -1,0 +1,17 @@
+{
+  "host": "mystictheatre.com",
+  "type": "venue",
+  "name": "Mystic Theatre & Music Hall",
+  "city": "petaluma",
+  "hood": "downtown",
+  "address": "23 Petaluma Blvd N",
+  "url": "https://mystictheatre.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "seetickets"
+  },
+  "recipe": "Fetch /calendar server-rendered w/ dates/doors; buy via See Tickets.",
+  "genre": "rock/tribute",
+  "active": true,
+  "notes": ""
+}

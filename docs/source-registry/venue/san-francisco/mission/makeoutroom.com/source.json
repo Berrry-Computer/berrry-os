@@ -1,0 +1,18 @@
+{
+  "host": "makeoutroom.com",
+  "type": "venue",
+  "name": "Make-Out Room",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "3225 22nd St",
+  "url": "http://www.makeoutroom.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "40279596193"
+  },
+  "recipe": "Own site fails TLS to bots; ticketed shows via Eventbrite org 40279596193. Free DJ nights not listed there.",
+  "genre": "indie/garage/soul+DJ",
+  "active": true,
+  "notes": "Call 415-647-2888 for bar nights."
+}

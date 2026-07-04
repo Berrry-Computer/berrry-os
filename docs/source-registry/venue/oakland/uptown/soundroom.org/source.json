@@ -1,0 +1,17 @@
+{
+  "host": "soundroom.org",
+  "type": "venue",
+  "name": "The Sound Room",
+  "city": "oakland",
+  "hood": "uptown",
+  "address": "2147 Broadway",
+  "url": "https://www.soundroom.org/events",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "recipe": "Squarespace; fetch /events plain-HTML listings; tickets Eventbrite.",
+  "genre": "jazz",
+  "active": true,
+  "notes": "Listening room."
+}

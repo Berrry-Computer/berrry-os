@@ -1,0 +1,18 @@
+{
+  "host": "paramountoakland.org",
+  "type": "venue",
+  "name": "Paramount Theatre",
+  "city": "oakland",
+  "hood": "uptown",
+  "address": "2025 Broadway",
+  "url": "https://www.paramountoakland.org/events",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229485"
+  },
+  "recipe": "Fetch /events server-rendered; events link TM.",
+  "genre": "classic film + organ / touring",
+  "active": true,
+  "notes": "Movie Classics = film + live Wurlitzer."
+}

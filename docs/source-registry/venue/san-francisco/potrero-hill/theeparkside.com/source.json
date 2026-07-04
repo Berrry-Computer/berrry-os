@@ -1,0 +1,15 @@
+{
+  "host": "theeparkside.com",
+  "type": "venue",
+  "name": "Thee Parkside",
+  "city": "san-francisco",
+  "hood": "potrero-hill",
+  "address": "1600 17th St",
+  "url": "https://theeparkside.com/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Plain HTML homepage; thin calendar - cross-check DoTheBay/Songkick/ma.to.",
+  "genre": "punk/garage dive",
+  "active": false,
+  "notes": "PERMANENTLY CLOSING Jul 5 2026."
+}

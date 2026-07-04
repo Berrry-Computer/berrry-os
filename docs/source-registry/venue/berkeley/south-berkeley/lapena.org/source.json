@@ -1,0 +1,18 @@
+{
+  "host": "lapena.org",
+  "type": "venue",
+  "name": "La Pena Cultural Center",
+  "city": "berkeley",
+  "hood": "south-berkeley",
+  "address": "3105 Shattuck Ave",
+  "url": "https://lapena.org",
+  "access": "auth",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "4465002755"
+  },
+  "recipe": "Own WP 403s bots (Cloudflare). Pull Eventbrite org 4465002755.",
+  "genre": "Latin American/world",
+  "active": true,
+  "notes": ""
+}

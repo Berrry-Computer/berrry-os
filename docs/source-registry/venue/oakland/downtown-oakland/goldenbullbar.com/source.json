@@ -1,0 +1,18 @@
+{
+  "host": "goldenbullbar.com",
+  "type": "venue",
+  "name": "The Golden Bull",
+  "city": "oakland",
+  "hood": "downtown-oakland",
+  "address": "412 14th St",
+  "url": "https://goldenbullbar.com/",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "18676288241"
+  },
+  "recipe": "Own domain parked/unclaimed. Shows historically via Eventbrite org 18676288241 (often empty).",
+  "genre": "dive/local band",
+  "active": true,
+  "notes": "Co-owned Billie Joe Armstrong; unposted walk-up gigs."
+}

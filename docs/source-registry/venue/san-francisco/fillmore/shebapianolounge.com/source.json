@@ -1,0 +1,17 @@
+{
+  "host": "shebapianolounge.com",
+  "type": "venue",
+  "name": "Sheba Piano Lounge",
+  "city": "san-francisco",
+  "hood": "fillmore",
+  "address": "1419 Fillmore St",
+  "url": "https://www.shebapianolounge.com/calendar",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "recipe": "Squarespace /calendar renders event blocks but often empty; verify Fri lineup via IG/FB or phone.",
+  "genre": "jazz/Ethiopian lounge",
+  "active": true,
+  "notes": "No-cover house jazz 5 nights."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "instagram.com",
+  "type": "venue",
+  "name": "Room 389",
+  "city": "oakland",
+  "hood": "lake-merritt",
+  "address": "389 Grand Ave",
+  "url": "https://www.instagram.com/room389/",
+  "access": "social-only",
+  "backend": {
+    "kind": "instagram"
+  },
+  "recipe": "No site w/ listings; schedule on IG @room389. Confirm via IG or 510-936-6389.",
+  "genre": "soul/funk/groove DJ",
+  "active": true,
+  "notes": "Cafe by day, lounge by night."
+}

@@ -1,0 +1,18 @@
+{
+  "host": "oaklandcontinentalclub.com",
+  "type": "venue",
+  "name": "Continental Club",
+  "city": "oakland",
+  "hood": "west-oakland",
+  "address": "1658 12th St",
+  "url": "https://oaklandcontinentalclub.com/event-calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "dice.fm",
+    "id": "continental-club-nv3g8"
+  },
+  "recipe": "GET /event-calendar renders HTML; ticket links Dice; Dice venue page for act/time/price.",
+  "genre": "blues/jazz/soul->DJ",
+  "active": true,
+  "notes": "Est. 1961; now mostly DJ nights."
+}

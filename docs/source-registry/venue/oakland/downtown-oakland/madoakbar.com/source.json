@@ -1,0 +1,15 @@
+{
+  "host": "madoakbar.com",
+  "type": "venue",
+  "name": "Mad Oak Bar 'n' Yard",
+  "city": "oakland",
+  "hood": "downtown-oakland",
+  "address": "135 12th St",
+  "url": "https://madoakbar.com/oakland-mad-oak-bar-n-yard-happenings",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Happenings page static HTML, weekly events hardcoded by day.",
+  "genre": "DJ/open format",
+  "active": true,
+  "notes": "Beer bar + yard."
+}

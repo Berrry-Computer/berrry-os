@@ -1,0 +1,18 @@
+{
+  "host": "sweetwatermusichall.com",
+  "type": "venue",
+  "name": "Sweetwater Music Hall",
+  "city": "mill-valley",
+  "hood": "downtown",
+  "address": "19 Corte Madera Ave",
+  "url": "https://sweetwatermusichall.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress+etix",
+    "id": "etix venueId 21316"
+  },
+  "recipe": "GET /calendar server-rendered Elementor HTML (date/act/doors/show); paid shows link etix, free = 'no tickets required'.",
+  "genre": "roots/Americana",
+  "active": true,
+  "notes": "Only truly direct Marin venue."
+}

@@ -1,0 +1,19 @@
+{
+  "host": "sfmasonic.com",
+  "type": "venue",
+  "name": "The Masonic",
+  "city": "san-francisco",
+  "hood": "nob-hill",
+  "address": "1111 California St",
+  "url": "https://www.sfmasonic.com/shows",
+  "access": "js-api",
+  "backend": {
+    "kind": "livenation",
+    "id": "KovZpZAJ6nlA",
+    "api": "TM Discovery venueId 229776"
+  },
+  "recipe": "SPA renders Loading... then fetches client-side. Use Live Nation venue KovZpZAJ6nlA / TM 229776.",
+  "genre": "indie/alt/pop (~3300)",
+  "active": true,
+  "notes": ""
+}

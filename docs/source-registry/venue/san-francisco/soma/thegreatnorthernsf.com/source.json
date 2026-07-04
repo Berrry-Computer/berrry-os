@@ -1,0 +1,19 @@
+{
+  "host": "thegreatnorthernsf.com",
+  "type": "venue",
+  "name": "The Great Northern",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "119 Utah St",
+  "url": "https://www.thegreatnorthernsf.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "17594122740",
+    "api": "AXS venue 128662"
+  },
+  "recipe": "Own site UPCOMING empty in raw HTML (Eventbrite-injected); fetch Eventbrite org 17594122740.",
+  "genre": "nightclub/electronic",
+  "active": true,
+  "notes": ""
+}

@@ -1,0 +1,19 @@
+{
+  "host": "backroommusic.com",
+  "type": "venue",
+  "name": "The Back Room",
+  "city": "berkeley",
+  "hood": "downtown",
+  "address": "1984 Bonita Ave",
+  "url": "https://backroommusic.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "humanitix",
+    "id": "the-back-room-calendar",
+    "api": "https://collections.humanitix.com/the-back-room-calendar"
+  },
+  "recipe": "Own site only links to a Humanitix collection; fetch that for dated list, then events.humanitix.com per-event.",
+  "genre": "jazz/blues/folk/roots",
+  "active": true,
+  "notes": "Intimate all-ages BYOB."
+}

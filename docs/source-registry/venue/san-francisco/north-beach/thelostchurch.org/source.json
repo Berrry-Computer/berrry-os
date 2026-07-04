@@ -1,0 +1,17 @@
+{
+  "host": "thelostchurch.org",
+  "type": "venue",
+  "name": "The Lost Church",
+  "city": "san-francisco",
+  "hood": "north-beach",
+  "address": "988 Columbus Ave",
+  "url": "https://thelostchurch.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "salesforce-sites"
+  },
+  "recipe": ".com 301s to .org; hardcoded HTML event list; ticketing Salesforce Sites.",
+  "genre": "folk/singer-songwriter/comedy",
+  "active": true,
+  "notes": ""
+}

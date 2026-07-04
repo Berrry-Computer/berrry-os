@@ -1,0 +1,15 @@
+{
+  "host": "uptownnightclub.com",
+  "type": "venue",
+  "name": "The Uptown Nightclub",
+  "city": "oakland",
+  "hood": "uptown",
+  "address": "1928 Telegraph Ave",
+  "url": "https://uptownnightclub.com/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Site frozen on 2020 closure notice. Space is now Crybaby (see entry).",
+  "genre": "defunct",
+  "active": false,
+  "notes": "CLOSED 2020 -> Crybaby."
+}

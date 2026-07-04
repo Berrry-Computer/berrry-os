@@ -1,0 +1,17 @@
+{
+  "host": "peristavern.com",
+  "type": "venue",
+  "name": "Peri's Tavern",
+  "city": "fairfax",
+  "hood": "_",
+  "address": "29 Broadway Blvd",
+  "url": "https://peristavern.com/music-calendar/",
+  "access": "js-api",
+  "backend": {
+    "kind": "wordpress-elementor"
+  },
+  "recipe": "/music-calendar loads events via Elementor widget (empty in plain HTML; no tribe REST). Scrape /category/music-events/ archive or JS-render.",
+  "genre": "rock/blues/roots bar",
+  "active": true,
+  "notes": "Fri/Sat shows."
+}

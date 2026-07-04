@@ -1,0 +1,19 @@
+{
+  "host": "hopmonk.com",
+  "type": "venue",
+  "name": "HopMonk Tavern Sebastopol",
+  "city": "sebastopol",
+  "hood": "_",
+  "address": "230 Petaluma Ave",
+  "url": "https://www.hopmonk.com/sebastopol",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventim-whitelabel",
+    "id": "HopMonkSebastopol",
+    "api": "https://wl.eventim.us/HopMonkSebastopol"
+  },
+  "recipe": "Same pattern as Novato; Eventim white-label wl.eventim.us/HopMonkSebastopol.",
+  "genre": "rock/tribute",
+  "active": true,
+  "notes": ""
+}

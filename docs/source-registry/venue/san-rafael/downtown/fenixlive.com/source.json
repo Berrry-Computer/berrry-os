@@ -1,0 +1,18 @@
+{
+  "host": "fenixlive.com",
+  "type": "venue",
+  "name": "Fenix",
+  "city": "san-rafael",
+  "hood": "downtown",
+  "address": "919 Fourth St",
+  "url": "https://fenixlive.com/music/calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "joomla-com_ohanah",
+    "api": "index.php?option=com_ohanah&view=events&format=json (needs Itemid/same-origin)"
+  },
+  "recipe": "Joomla; /music/calendar FullCalendar fetches com_ohanah JSON same-origin (external curl 404s). Do NOT use /music/upcoming-shows (stale 2013). TicketWeb venue 286744 mirror.",
+  "genre": "blues/jazz/soul supper club",
+  "active": true,
+  "notes": ""
+}

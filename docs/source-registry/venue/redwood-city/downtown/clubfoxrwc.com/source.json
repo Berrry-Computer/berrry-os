@@ -1,0 +1,18 @@
+{
+  "host": "clubfoxrwc.com",
+  "type": "venue",
+  "name": "Club Fox",
+  "city": "redwood-city",
+  "hood": "downtown",
+  "address": "2209 Broadway",
+  "url": "https://www.clubfoxrwc.com",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress+eventbrite",
+    "id": "import-eventbrite-events plugin"
+  },
+  "recipe": "WordPress + import-eventbrite-events renders titles/dates/doors w/ Eventbrite URLs.",
+  "genre": "blues/tribute/live",
+  "active": true,
+  "notes": ""
+}

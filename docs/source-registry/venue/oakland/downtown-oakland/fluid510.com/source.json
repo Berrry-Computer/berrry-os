@@ -1,0 +1,15 @@
+{
+  "host": "fluid510.com",
+  "type": "venue",
+  "name": "Fluid510",
+  "city": "oakland",
+  "hood": "downtown-oakland",
+  "address": "1544 Broadway",
+  "url": "https://fluid510.com/oakland-fluid510-events",
+  "access": "direct",
+  "backend": null,
+  "recipe": "GET events page - static HTML; some shows link Eventbrite.",
+  "genre": "nightclub/LGBTQ",
+  "active": true,
+  "notes": "Comedy/karaoke + club."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "bigeasypetaluma.com",
+  "type": "venue",
+  "name": "The Big Easy",
+  "city": "petaluma",
+  "hood": "downtown",
+  "address": "128 American Alley",
+  "url": "https://bigeasypetaluma.com/calendar/",
+  "access": "auth",
+  "backend": {
+    "kind": "cloudflare"
+  },
+  "recipe": "Cloudflare 429 to bots. Use headless render or mirrors (Bandsintown v/10007728, DoTheBay, Noise Pop).",
+  "genre": "jazz/blues/rock/Americana",
+  "active": true,
+  "notes": "Live music 7 nights."
+}

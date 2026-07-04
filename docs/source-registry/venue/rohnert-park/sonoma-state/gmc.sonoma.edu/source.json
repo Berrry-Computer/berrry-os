@@ -1,0 +1,17 @@
+{
+  "host": "gmc.sonoma.edu",
+  "type": "venue",
+  "name": "Green Music Center (Weill Hall)",
+  "city": "rohnert-park",
+  "hood": "sonoma-state",
+  "address": "1801 E Cotati Ave",
+  "url": "https://gmc.sonoma.edu/all-events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "recipe": "Fetch /all-events server-rendered w/ dates/times/prices.",
+  "genre": "classical/symphony",
+  "active": true,
+  "notes": "Sonoma State."
+}

@@ -1,0 +1,18 @@
+{
+  "host": "thewarfieldtheatre.com",
+  "type": "venue",
+  "name": "The Warfield",
+  "city": "san-francisco",
+  "hood": "mid-market",
+  "address": "982 Market St",
+  "url": "https://www.thewarfieldtheatre.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "axs",
+    "id": "101734"
+  },
+  "recipe": "Plain GET /events server-renders list + AXS links. AXS venue 101734 for feed.",
+  "genre": "rock/hip-hop touring",
+  "active": true,
+  "notes": "Goldenvoice/Live Nation."
+}

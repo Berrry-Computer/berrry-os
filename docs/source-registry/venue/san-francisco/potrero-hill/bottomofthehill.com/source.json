@@ -1,0 +1,15 @@
+{
+  "host": "bottomofthehill.com",
+  "type": "venue",
+  "name": "Bottom of the Hill",
+  "city": "san-francisco",
+  "hood": "potrero-hill",
+  "address": "1233 17th St",
+  "url": "https://www.bottomofthehill.com/calendar.html",
+  "access": "direct",
+  "backend": null,
+  "recipe": "Fetch calendar.html; server-rendered HTML lists date/acts/times/price inline.",
+  "genre": "soul/reggae/funk/garage",
+  "active": true,
+  "notes": "Fully server-rendered."
+}

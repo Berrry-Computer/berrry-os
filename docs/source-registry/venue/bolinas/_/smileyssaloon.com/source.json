@@ -1,0 +1,17 @@
+{
+  "host": "smileyssaloon.com",
+  "type": "venue",
+  "name": "Smiley's Schooner Saloon",
+  "city": "bolinas",
+  "hood": "_",
+  "address": "41 Wharf Rd",
+  "url": "https://smileyssaloon.com/music/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress+eventbrite"
+  },
+  "recipe": "Fetch /music/ (not home) - shows in HTML w/ Eventbrite links.",
+  "genre": "dancehall/ska/roots",
+  "active": true,
+  "notes": "Historic Bolinas bar."
+}

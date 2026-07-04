@@ -1,0 +1,17 @@
+{
+  "host": "theestorkclub.com",
+  "type": "venue",
+  "name": "Thee Stork Club",
+  "city": "oakland",
+  "hood": "kono",
+  "address": "2330 Telegraph Ave",
+  "url": "https://theestorkclub.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "seetickets"
+  },
+  "recipe": "Homepage renders weekly calendar inline w/ SeeTickets links.",
+  "genre": "punk/indie/goth/DJ dive",
+  "active": true,
+  "notes": "Same group as Eli's."
+}

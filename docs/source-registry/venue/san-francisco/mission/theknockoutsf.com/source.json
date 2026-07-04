@@ -1,0 +1,18 @@
+{
+  "host": "theknockoutsf.com",
+  "type": "venue",
+  "name": "The Knockout",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "3223 Mission St",
+  "url": "https://theknockoutsf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "dice.fm",
+    "id": "the-knockout-3neg"
+  },
+  "recipe": "Squarespace event pages server-side (/events-2-1/<slug>); calendar is a Dice embed; ticketing Dice.",
+  "genre": "indie/garage/punk/DJ",
+  "active": true,
+  "notes": ""
+}

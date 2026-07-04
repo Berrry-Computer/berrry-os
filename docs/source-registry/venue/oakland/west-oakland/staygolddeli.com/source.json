@@ -1,0 +1,15 @@
+{
+  "host": "staygolddeli.com",
+  "type": "venue",
+  "name": "Stay Gold Deli",
+  "city": "oakland",
+  "hood": "west-oakland",
+  "address": "2635 San Pablo Ave",
+  "url": "https://staygolddeli.com",
+  "access": "auth",
+  "backend": null,
+  "recipe": "Own site 403s bots. Cross-check Songkick venues/4454860 / Bandsintown v/10260413 / FB.",
+  "genre": "punk/metal/hardcore",
+  "active": true,
+  "notes": "BBQ deli + beer garden."
+}

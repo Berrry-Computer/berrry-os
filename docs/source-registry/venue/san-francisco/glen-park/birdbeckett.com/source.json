@@ -1,0 +1,15 @@
+{
+  "host": "birdbeckett.com",
+  "type": "venue",
+  "name": "Bird & Beckett Books & Records",
+  "city": "san-francisco",
+  "hood": "glen-park",
+  "address": "653 Chenery St",
+  "url": "https://birdbeckett.com/events/",
+  "access": "direct",
+  "backend": null,
+  "recipe": "WordPress; events hand-posted. Fetch /events/ (wp-json REST also available).",
+  "genre": "jazz",
+  "active": true,
+  "notes": "Every-Fri 5:30-8pm jazz series."
+}

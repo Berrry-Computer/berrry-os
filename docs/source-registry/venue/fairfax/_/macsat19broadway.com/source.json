@@ -1,0 +1,17 @@
+{
+  "host": "macsat19broadway.com",
+  "type": "venue",
+  "name": "Mac's at 19 Broadway",
+  "city": "fairfax",
+  "hood": "_",
+  "address": "19 Broadway Blvd",
+  "url": "https://macsat19broadway.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress+eventbrite"
+  },
+  "recipe": "Old 19broadway.com is a dead parked lander. Real site macsat19broadway.com; GET /events server-rendered (bot-blocked curl -> use real UA). Tickets Eventbrite.",
+  "genre": "DJ/Latin dance/live",
+  "active": true,
+  "notes": "Rebranded from 19 Broadway."
+}

@@ -1,0 +1,19 @@
+{
+  "host": "hopmonk.com",
+  "type": "venue",
+  "name": "HopMonk Tavern Novato",
+  "city": "novato",
+  "hood": "_",
+  "address": "224 Vintage Way",
+  "url": "https://www.hopmonk.com/novato",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventim-whitelabel",
+    "id": "HopMonkNovato",
+    "api": "https://wl.eventim.us/HopMonkNovato"
+  },
+  "recipe": "hopmonk.com is Squarespace shell (flyers). Real listings on Eventim white-label wl.eventim.us/HopMonkNovato (Eventim.Light JSON). Fallback jambase.",
+  "genre": "rock/tribute",
+  "active": true,
+  "notes": ""
+}

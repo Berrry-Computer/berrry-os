@@ -1,0 +1,15 @@
+{
+  "host": "kingmansluckylounge.com",
+  "type": "venue",
+  "name": "Kingman's Lucky Lounge",
+  "city": "oakland",
+  "hood": "grand-lake",
+  "address": "3332 Grand Ave",
+  "url": "https://kingmansluckylounge.com",
+  "access": "auth",
+  "backend": null,
+  "recipe": "Own domain DNS-dead; fall back to Songkick/Yelp/social.",
+  "genre": "bar/lounge DJs",
+  "active": false,
+  "notes": "Aggregators flag CLOSED; likely defunct."
+}

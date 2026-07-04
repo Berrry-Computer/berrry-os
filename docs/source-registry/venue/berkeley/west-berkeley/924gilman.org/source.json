@@ -1,0 +1,19 @@
+{
+  "host": "924gilman.org",
+  "type": "venue",
+  "name": "924 Gilman",
+  "city": "berkeley",
+  "hood": "west-berkeley",
+  "address": "924 Gilman St",
+  "url": "https://924gilman.org",
+  "access": "js-api",
+  "backend": {
+    "kind": "showslinger",
+    "id": "460",
+    "api": "https://app.showslinger.com/e1/460/924-gilman/8c96699fd6"
+  },
+  "recipe": "Main site Wix (no listings). Real calendar is Showslinger (app.showslinger.com/e1/460 or tickets.924gilman.org/event) - plain server-side table.",
+  "genre": "punk/emo/DIY all-ages",
+  "active": true,
+  "notes": "All-ages, volunteer-run."
+}

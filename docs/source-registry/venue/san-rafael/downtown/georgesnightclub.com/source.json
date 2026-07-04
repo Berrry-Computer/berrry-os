@@ -1,0 +1,17 @@
+{
+  "host": "georgesnightclub.com",
+  "type": "venue",
+  "name": "George's Nightclub",
+  "city": "san-rafael",
+  "hood": "downtown",
+  "address": "842 Fourth St",
+  "url": "https://georgesnightclub.com",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "resale-redirect"
+  },
+  "recipe": "Domain 301s to seatsforeveryone resale aggregator; no first-party data.",
+  "genre": "defunct",
+  "active": false,
+  "notes": "PERMANENTLY CLOSED (Feb 2026)."
+}

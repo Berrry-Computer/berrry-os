@@ -1,0 +1,17 @@
+{
+  "host": "ranchonicasio.com",
+  "type": "venue",
+  "name": "Rancho Nicasio",
+  "city": "nicasio",
+  "hood": "_",
+  "address": "1 Old Rancheria Rd",
+  "url": "https://ranchonicasio.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "ovationtix"
+  },
+  "recipe": "Fetch homepage; 'BBQ on the Lawn' listings inline w/ times + OvationTix links; monthly PDF too.",
+  "genre": "Americana/roots/blues",
+  "active": true,
+  "notes": "Outdoor lawn shows."
+}

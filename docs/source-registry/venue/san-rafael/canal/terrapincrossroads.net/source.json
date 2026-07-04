@@ -1,0 +1,17 @@
+{
+  "host": "terrapincrossroads.net",
+  "type": "venue",
+  "name": "Terrapin Crossroads",
+  "city": "san-rafael",
+  "hood": "canal",
+  "address": "100 Yacht Club Dr",
+  "url": "https://terrapincrossroads.net",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace+etix"
+  },
+  "recipe": "Static Squarespace; promotes traveling 'Terrapin Roadshow' (etix), not the physical venue.",
+  "genre": "Grateful Dead/jam/roots",
+  "active": false,
+  "notes": "Venue CLOSED 2021; roadshow only."
+}

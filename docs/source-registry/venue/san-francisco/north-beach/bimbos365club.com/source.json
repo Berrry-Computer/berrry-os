@@ -1,0 +1,17 @@
+{
+  "host": "bimbos365club.com",
+  "type": "venue",
+  "name": "Bimbo's 365 Club",
+  "city": "san-francisco",
+  "hood": "north-beach",
+  "address": "1025 Columbus Ave",
+  "url": "https://bimbos365club.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "recipe": "WordPress calendar server-rendered; Buy links to ticketweb.",
+  "genre": "varied/touring",
+  "active": true,
+  "notes": ""
+}

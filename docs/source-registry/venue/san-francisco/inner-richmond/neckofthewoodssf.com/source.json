@@ -1,0 +1,17 @@
+{
+  "host": "neckofthewoodssf.com",
+  "type": "venue",
+  "name": "Neck of the Woods",
+  "city": "san-francisco",
+  "hood": "inner-richmond",
+  "address": "406 Clement St",
+  "url": "https://www.neckofthewoodssf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "recipe": "Plain GET returns full WordPress calendar (acts/doors/price/TicketWeb links).",
+  "genre": "rock/metal (2 stages)",
+  "active": true,
+  "notes": ""
+}

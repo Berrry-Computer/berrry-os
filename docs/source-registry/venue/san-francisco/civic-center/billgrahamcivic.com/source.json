@@ -1,0 +1,18 @@
+{
+  "host": "billgrahamcivic.com",
+  "type": "venue",
+  "name": "Bill Graham Civic Auditorium",
+  "city": "san-francisco",
+  "hood": "civic-center",
+  "address": "99 Grove St",
+  "url": "https://billgrahamcivic.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229433"
+  },
+  "recipe": "WordPress /calendar server-rendered; Buy links to TM. TM venue 229433.",
+  "genre": "arena pop/rock/EDM",
+  "active": true,
+  "notes": "Live Nation/Another Planet."
+}

@@ -1,0 +1,18 @@
+{
+  "host": "elriosf.com",
+  "type": "venue",
+  "name": "El Rio",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "3158 Mission St",
+  "url": "https://www.elriosf.com/calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "tockify",
+    "id": "elriosf2"
+  },
+  "recipe": "Squarespace w/ embedded Tockify SPA (calname elriosf2), empty to plain fetch. Tockify pinboard JSON often 404s; confirm via funcheap/DoTheBay.",
+  "genre": "queer DJ dance",
+  "active": true,
+  "notes": "Mostly DJ nights."
+}

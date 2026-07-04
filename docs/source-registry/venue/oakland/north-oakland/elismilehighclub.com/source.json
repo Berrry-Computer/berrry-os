@@ -1,0 +1,17 @@
+{
+  "host": "elismilehighclub.com",
+  "type": "venue",
+  "name": "Eli's Mile High Club",
+  "city": "oakland",
+  "hood": "north-oakland",
+  "address": "3629 Martin Luther King Jr Way",
+  "url": "https://www.elismilehighclub.com/shows",
+  "access": "js-api",
+  "backend": {
+    "kind": "wix"
+  },
+  "recipe": "elismilehigh.com frameset -> Wix elismilehighclub.com/shows; Wix calendar renders enough server-side for act/date; prices not in markup.",
+  "genre": "punk/garage/rock dive",
+  "active": true,
+  "notes": ""
+}

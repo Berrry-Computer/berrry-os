@@ -1,0 +1,19 @@
+{
+  "host": "themidwaysf.com",
+  "type": "venue",
+  "name": "The Midway",
+  "city": "san-francisco",
+  "hood": "dogpatch",
+  "address": "900 Marin St",
+  "url": "https://themidwaysf.com/events/",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "tixr",
+    "id": "midwaysf",
+    "api": "https://www.tixr.com/groups/midwaysf"
+  },
+  "recipe": "Own site Cloudflare-403s bots. Ticketing = Tixr group midwaysf (mirrored on ma.to). Confirm via Songkick/Tixr.",
+  "genre": "bass/electronic",
+  "active": true,
+  "notes": "Multi-room warehouse."
+}

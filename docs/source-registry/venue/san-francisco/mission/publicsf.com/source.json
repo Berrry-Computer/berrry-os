@@ -1,0 +1,18 @@
+{
+  "host": "publicsf.com",
+  "type": "venue",
+  "name": "Public Works",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "161 Erie St",
+  "url": "https://publicsf.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "tixr",
+    "id": "publicsf"
+  },
+  "recipe": "/calendar renders titles + Tixr links inline; follow Tixr group publicsf for times/prices.",
+  "genre": "nightclub/electronic",
+  "active": true,
+  "notes": "Funktion-One club."
+}

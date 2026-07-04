@@ -1,0 +1,17 @@
+{
+  "host": "theoaklandarena.com",
+  "type": "venue",
+  "name": "Oakland Arena",
+  "city": "oakland",
+  "hood": "coliseum",
+  "address": "7000 Coliseum Way",
+  "url": "https://www.theoaklandarena.com/upcoming-events",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster"
+  },
+  "recipe": "Fetch /upcoming-events; cards render; tickets TM/AXS.",
+  "genre": "arena",
+  "active": true,
+  "notes": ""
+}
