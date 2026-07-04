@@ -85,22 +85,25 @@ the screen matters:
 
 | Path | Result |
 | --- | --- |
-| Shell `echo 'berrry://…'` / `printf` in the PTY | ✅ raw text lands on screen — the intended path |
-| A program (script, agent) printing the marker | ✅ same — raw PTY write |
-| Claude Code **prose**, unfenced `\| … \|` box | ❌ markdown parses it as a **table**, strips pipes |
-| Claude Code **prose**, fenced ```` ``` ```` box | ❌ code-block gutter/border prefixes the row |
+| Claude Code **prose**, **unfenced** box (raw `+`/`\|` lines) | ✅ renders — verified across many turns. Emit the box straight into the message, no fence. |
+| A program / shell `echo`'ing the raw marker into the PTY | ✅ raw PTY write also works |
+| Claude Code **prose**, box inside a ```` ``` ```` **code fence** | ❌ the code-block gutter/border prefixes each row, so the scanner's `^\+`/`^\|` match fails |
 
-So **do not hand-type a box into chat prose.** To show a widget from an agent
-turn, either:
+**The one rule: do NOT put the box in a code fence.** Type the raw box lines
+directly in the message. Markdown does *not* turn them into a table — a GFM table
+needs a `|---|` delimiter row, which a widget box doesn't have, so the `| … |`
+lines render literally and the scanner sees them. (My earlier "it becomes a
+table" theory was wrong; fencing was the actual culprit.) Example, exactly as it
+should appear in a turn:
 
-1. **`echo` it via a shell command** so the raw line enters the PTY screen:
-   ```bash
-   echo 'berrry://app.schedule@full?_rows=full'   # modal chip
-   ```
-   (For an inline ask, follow with `printf '\n\n\n\n'` to reserve height, then
-   `read -r REPLY` to receive the tap.)
-2. Or emit the **pipe-free single-line** `berrry://spec?…` form (no table risk).
-   Encode values, keep ≤79 cols.
+    +- berrry modal -+
+    | @ app.schedule@full |
+    | |
+    +----------------+
+
+Ragged border widths and a `| |` filler row are fine — the parser is tolerant.
+The pipe-free single-line `berrry://spec?…&_rows=full` form works too and dodges
+the fence question entirely.
 
 **CAUTION:** because the scanner reads the *live* screen, never emit a bare
 `berrry://…` / `vibe://…` line or a `+- berrry -+` box in text you only mean to

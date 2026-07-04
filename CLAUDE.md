@@ -343,7 +343,7 @@ Add a new provider by dropping `data/providers/<name>/index.js` (exporting metho
 
 The terminal app renders real Vibe widgets **inline over its own screen rows**, so a program running in the PTY (a shell script, or Claude Code itself) can pop up an interactive widget and read the user's answer back. This is plain-text, not an escape sequence, so it survives Claude Code's TUI renderer.
 
-**Full how-to (forms, encoding, reply stream, and how to render from an agent turn without markdown mangling the box): `docs/inline-widgets.md`.** Key gotcha: don't hand-type a box into chat prose (markdown turns `| … |` into a table) — `echo` the marker via a shell command so the raw line lands on the PTY screen, or use the pipe-free single-line `berrry://spec?…` form.
+**Full how-to (forms, encoding, reply stream, and how to render from an agent turn): `docs/inline-widgets.md`.** Key gotcha: emit the box as **raw unfenced lines directly in the message** — do NOT wrap it in a ``` code fence (the code-block gutter breaks the scanner's `^\+`/`^\|` match). Unfenced `| … |` lines render literally (no `|---|` delimiter row = not a markdown table), so the scanner sees them. The pipe-free single-line `berrry://spec?…&_rows=full` form also works.
 
 **Box DSL (preferred — self-reserving):** print a fenced ASCII box; the lines you draw **are** the reserved rows, so the height can't desync from the input (unlike a single-line `_rows=N`, which only *promises* a height and overlays whatever's beneath it — typically Claude's input box). Shape, ~25 cols wide so nothing wraps:
 
