@@ -162,17 +162,22 @@ module.exports = {
     var trackW = (areaW - trackGap * (n - 1)) / n;
 
     // --- track headers (black bar, white text) ---
+    // Packed plans lane-pack multiple venues per column, so a header can't name
+    // one venue — the venue leads each block's label instead. Hide the bar then.
+    var packed = !!plan.packed;
     var hdrY = y + 4;
-    var hdrH = 26;
-    ctx.setFont(FONT.small);
-    for (var t = 0; t < n; t++) {
-      var tx = areaX + t * (trackW + trackGap);
-      ctx.setColor('#000000');
-      ctx.fillRect(tx, hdrY, trackW, hdrH);
-      ctx.setColor('#ffffff');
-      var nm = truncateText(ctx, tracks[t].name, trackW - 8);
-      var m = ctx.measureText(nm);
-      ctx.fillText(nm, tx + (trackW - m.width) / 2, hdrY + (hdrH - FONT.small) / 2);
+    var hdrH = packed ? 0 : 26;
+    if (!packed) {
+      ctx.setFont(FONT.small);
+      for (var t = 0; t < n; t++) {
+        var tx = areaX + t * (trackW + trackGap);
+        ctx.setColor('#000000');
+        ctx.fillRect(tx, hdrY, trackW, hdrH);
+        ctx.setColor('#ffffff');
+        var nm = truncateText(ctx, tracks[t].name, trackW - 8);
+        var m = ctx.measureText(nm);
+        ctx.fillText(nm, tx + (trackW - m.width) / 2, hdrY + (hdrH - FONT.small) / 2);
+      }
     }
 
     // Footer: standard bottom page indicator + optional Open map button above it.
