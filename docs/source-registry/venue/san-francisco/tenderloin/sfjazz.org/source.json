@@ -1,0 +1,8 @@
+{
+  "host": "sfjazz.org", "type": "venue", "name": "SFJAZZ Center",
+  "city": "san-francisco", "hood": "tenderloin", "address": "201 Franklin St",
+  "url": "https://www.sfjazz.org/calendar/",
+  "access": "direct",
+  "recipe": "Fetch calendar (supports ?month=M.YYYY). Also streams 'Fridays Live'.",
+  "genre": "jazz", "notes": "Distinguish in-person shows from stream-only listings."
+}

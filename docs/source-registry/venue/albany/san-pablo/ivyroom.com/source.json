@@ -1,0 +1,9 @@
+{
+  "host": "ivyroom.com", "type": "venue", "name": "Ivy Room",
+  "city": "albany", "hood": "san-pablo", "address": "860 San Pablo Ave",
+  "url": "https://www.ivyroom.com/shows",
+  "access": "js-api",
+  "backend": { "kind": "venuepilot", "accountId": 992, "graphql": "https://www.venuepilot.co/graphql" },
+  "recipe": "Squarespace SPA (no events in static HTML). Hit VenuePilot GraphQL directly: POST paginatedEvents(arguments:{accountIds:[992],startDate,endDate}){collection{date name doorTime startTime minimumAge artists{name}}}. accountId from window.venuepilotSettings.general.accountIds. Introspection disabled - learn fields from error messages.",
+  "genre": "ska / punk / roots", "notes": "Divey, low cover, 21+."
+}

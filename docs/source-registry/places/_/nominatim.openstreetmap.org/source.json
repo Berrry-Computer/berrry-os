@@ -1,0 +1,8 @@
+{
+  "host": "nominatim.openstreetmap.org", "type": "places", "name": "Nominatim (OSM)",
+  "city": "_", "hood": "_",
+  "url": "https://nominatim.openstreetmap.org/search",
+  "access": "direct",
+  "recipe": "Keyless geocode / place search (?q=...&format=json). Set a UA. Rate-limit 1 req/s.",
+  "genre": "geo / geocode", "notes": "Pair with Overpass for nearby discovery."
+}

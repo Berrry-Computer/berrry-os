@@ -1,0 +1,8 @@
+{
+  "host": "thenewparish.com", "type": "venue", "name": "The New Parish",
+  "city": "oakland", "hood": "uptown", "address": "1743 San Pablo Ave",
+  "url": "https://thenewparish.com/calendar/",
+  "access": "direct",
+  "recipe": "Fetch calendar.",
+  "genre": "hip-hop / soul / global", "notes": "Often dark; check for gaps."
+}

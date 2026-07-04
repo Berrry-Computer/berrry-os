@@ -1,0 +1,8 @@
+{
+  "host": "berkeleyside.org", "type": "editorial", "name": "Berkeleyside",
+  "city": "berkeley", "hood": "_",
+  "url": "https://www.berkeleyside.org/",
+  "access": "direct",
+  "recipe": "East Bay local news; 'Around Berkeley' what's-on posts carry small-room lineups (e.g. Starry Plough) that venue sites omit. Search date-adjacent posts.",
+  "genre": "editorial / listings", "notes": "Best source for door-only / no-online-ticket lineups."
+}

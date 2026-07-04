@@ -1,0 +1,8 @@
+{
+  "host": "starlinesocialclub.com", "type": "venue", "name": "Starline Social Club",
+  "city": "oakland", "hood": "uptown", "address": "2236 MLK Jr Way",
+  "url": "https://starlinesocialclub.com/calendar/",
+  "access": "direct",
+  "recipe": "Fetch calendar.",
+  "genre": "eclectic / dance / indie", "notes": "Historic Victorian; frequently dark."
+}

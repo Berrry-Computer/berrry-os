@@ -1,0 +1,9 @@
+{
+  "host": "gamh.com", "type": "venue", "name": "Great American Music Hall",
+  "city": "san-francisco", "hood": "tenderloin", "address": "859 O'Farrell St",
+  "url": "https://gamh.com/calendar/",
+  "access": "js-api",
+  "backend": { "kind": "wordpress+seetickets+eventbrite" },
+  "recipe": "WordPress (/wp-json/) with See Tickets + Eventbrite ticketing - prefer the See Tickets / Eventbrite feed for event data.",
+  "genre": "historic hall / mixed", "notes": "Ornate balconied hall."
+}

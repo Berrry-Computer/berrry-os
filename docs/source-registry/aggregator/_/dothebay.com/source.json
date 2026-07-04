@@ -1,0 +1,8 @@
+{
+  "host": "dothebay.com", "type": "aggregator", "name": "DoTheBay",
+  "city": "_", "hood": "_",
+  "url": "https://dothebay.com/venues/<slug>",
+  "access": "js-aggregator",
+  "recipe": "Bay-Area-specific event aggregator; per-venue pages. May 403 to plain fetch - set a browser User-Agent.",
+  "notes": "Secondary. Good East Bay coverage."
+}

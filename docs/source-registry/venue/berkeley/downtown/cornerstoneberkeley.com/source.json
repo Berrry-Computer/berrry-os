@@ -1,0 +1,8 @@
+{
+  "host": "cornerstoneberkeley.com", "type": "venue", "name": "Cornerstone",
+  "city": "berkeley", "hood": "downtown", "address": "2367 Shattuck Ave",
+  "url": "https://cornerstoneberkeley.com/events",
+  "access": "direct",
+  "recipe": "Fetch the events page; per-date headliner/support/doors/show render inline.",
+  "genre": "rock / touring acts", "notes": "Beer hall + kitchen; walk-up tickets."
+}

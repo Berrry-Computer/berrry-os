@@ -1,0 +1,8 @@
+{
+  "host": "theuctheatre.org", "type": "venue", "name": "UC Theatre",
+  "city": "berkeley", "hood": "downtown", "address": "2036 University Ave",
+  "url": "https://www.theuctheatre.org/events/",
+  "access": "direct",
+  "recipe": "Fetch events page.",
+  "genre": "touring / mixed", "notes": "Bigger room; frequently dark mid-week."
+}

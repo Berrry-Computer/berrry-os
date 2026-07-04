@@ -1,0 +1,8 @@
+{
+  "host": "songkick.com", "type": "aggregator", "name": "Songkick",
+  "city": "_", "hood": "_",
+  "url": "https://www.songkick.com/venues/<id>/calendar",
+  "access": "js-aggregator",
+  "recipe": "Confirmation for js venue pages (e.g. The Independent).",
+  "notes": "Secondary source; record method:secondary + confirmed_via."
+}

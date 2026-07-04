@@ -1,0 +1,9 @@
+{
+  "host": "theindependentsf.com", "type": "venue", "name": "The Independent",
+  "city": "san-francisco", "hood": "nopa", "address": "628 Divisadero St",
+  "url": "https://www.theindependentsf.com/calendar/",
+  "access": "js-api",
+  "backend": { "kind": "wordpress", "note": "has /wp-json/ but not Tribe Events; JSON-LD is page-meta only" },
+  "recipe": "SPA over WordPress. Inspect the calendar XHR for the events plugin/feed and hit it; fall back to songkick.com / livenation.com.",
+  "genre": "indie / rock", "notes": "Backend endpoint still TODO - confirm the XHR."
+}

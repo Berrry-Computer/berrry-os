@@ -1,0 +1,9 @@
+{
+  "host": "tupelosf.com", "type": "venue", "name": "Tupelo",
+  "city": "san-francisco", "hood": "north-beach", "address": "1337 Grant Ave",
+  "url": "https://tupelosf.com/",
+  "access": "direct",
+  "recipe": "Fetch homepage; nightly act listed.",
+  "genre": "blues / jazz / funk / zydeco",
+  "notes": "Nightly live music BUT frequently a DJ set, not a band. Southern food."
+}

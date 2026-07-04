@@ -1,0 +1,9 @@
+{
+  "host": "overpass-api.de", "type": "places", "name": "Overpass (OSM)",
+  "city": "_", "hood": "_",
+  "url": "https://overpass-api.de/api/interpreter",
+  "access": "direct",
+  "recipe": "Keyless. POST an Overpass QL query for amenities near device lat/lon (e.g. node[amenity=bar](around:R,lat,lon)). Good for discovering nearby venues/restaurants.",
+  "genre": "geo / discovery",
+  "notes": "OSM opening_hours are STALE - always web-verify hours before quoting."
+}

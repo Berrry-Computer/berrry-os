@@ -1,0 +1,8 @@
+{
+  "host": "bandsintown.com", "type": "aggregator", "name": "Bandsintown",
+  "city": "_", "hood": "_",
+  "url": "https://www.bandsintown.com/v/<venue-id>",
+  "access": "js-aggregator",
+  "recipe": "Confirmation only when a venue's own site is js and no API found. Per-venue pages list upcoming shows.",
+  "notes": "Lags/mislabels small + no-cover shows. Never the primary source."
+}

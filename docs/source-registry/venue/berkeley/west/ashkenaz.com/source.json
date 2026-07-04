@@ -1,0 +1,9 @@
+{
+  "host": "ashkenaz.com", "type": "venue", "name": "Ashkenaz Music & Dance",
+  "city": "berkeley", "hood": "west", "address": "1317 San Pablo Ave",
+  "url": "https://www.ashkenaz.com/full-calendar",
+  "access": "js-api",
+  "backend": { "kind": "squarespace", "api": "…/api/open/GetItemsByMonth or events collection JSON" },
+  "recipe": "Squarespace calendar - fetch the collection JSON (append ?format=json to the calendar URL, or the /api/open/GetItemsByMonth endpoint).",
+  "genre": "world / dance / roots", "notes": "Community center; dance lessons + shows."
+}

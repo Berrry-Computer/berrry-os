@@ -1,0 +1,8 @@
+{
+  "host": "thechapelsf.com", "type": "venue", "name": "The Chapel",
+  "city": "san-francisco", "hood": "mission", "address": "777 Valencia St",
+  "url": "https://thechapelsf.com/calendar/",
+  "access": "direct",
+  "recipe": "Fetch calendar.",
+  "genre": "indie / folk", "notes": "Former mortuary chapel; seated-ish."
+}
