@@ -8,8 +8,8 @@
 //   Add to calendar   -> Google Calendar TEMPLATE prefilled with the show
 //   Tickets           -> the event's source/ticket URL (only if present)
 //
-// Detail shape: { act, venue, genre, loc, date:"YYYY-MM-DD",
-//                 start, end (24h decimal), lat, lon, url, doors, priceAge }
+// Detail shape: { act, venue, genre, loc, date:"YYYY-MM-DD", start, end (24h
+//                 decimal), lat, lon, url, doors, priceAge, desc }
 
 var android = require('./_android.js');
 
@@ -147,6 +147,16 @@ module.exports = {
     var fpad = uiFooterBottomPad(env);
     var by = H - fpad - (bh * nBtn + gap * (nBtn - 1));
 
+    // Description blurb — fills the gap between the meta and the buttons,
+    // wrapped to width and clipped so it never collides with the buttons.
+    if (d.desc) {
+      y += 6;
+      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+      ctx.drawLine(x, y, x + w, y); y += 12;
+      ctx.setFont(FONT.small);
+      wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
+    }
+
     ctx.setColor('#000000');
     drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true });
     var cy = by + bh + gap;
@@ -173,4 +183,21 @@ function wrap(ctx, text, x, y, w, fs, maxLines) {
   }
   if (line) { ctx.fillText(truncateText(ctx, line, w), x, y); y += fs + 2; }
   return y;
+}
+
+// Word-wrap that stops at maxY, ellipsizing the last visible line if it overflows.
+function wrapClip(ctx, text, x, y, w, lineH, maxY) {
+  var words = (text || '').split(/\s+/);
+  var line = '';
+  for (var i = 0; i < words.length; i++) {
+    var t = line ? line + ' ' + words[i] : words[i];
+    if (ctx.measureText(t).width > w && line) {
+      if (y + lineH > maxY) {                        // next line won't fit
+        ctx.fillText(truncateText(ctx, line + '…', w), x, y);
+        return;
+      }
+      ctx.fillText(line, x, y); y += lineH; line = words[i];
+    } else { line = t; }
+  }
+  if (line && y + lineH <= maxY + lineH) ctx.fillText(truncateText(ctx, line, w), x, y);
 }

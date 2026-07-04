@@ -65,7 +65,8 @@ function eventDetail(env, ev) {
     lat: ev.lat, lon: ev.lon,
     url: ev.url || '',
     doors: ev.doors || '',
-    priceAge: ev.priceAge || ''
+    priceAge: ev.priceAge || '',
+    desc: ev.desc || ''
   };
 }
 
