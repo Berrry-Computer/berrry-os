@@ -9,7 +9,7 @@
 //   Tickets           -> the event's source/ticket URL (only if present)
 //
 // Detail shape: { act, venue, genre, loc, date:"YYYY-MM-DD",
-//                 start, end (24h decimal), lat, lon, url, priceAge }
+//                 start, end (24h decimal), lat, lon, url, doors, priceAge }
 
 var android = require('./_android.js');
 
@@ -120,14 +120,19 @@ module.exports = {
     // Rule
     ctx.setLineWidth(RULE); ctx.drawLine(x, y, x + w, y); y += 12;
 
-    // When
+    // When (this block's set window) + doors
     ctx.setFont(FONT.body);
     var when = dayLabel(d.date) + ' · ' + fmtHour(d.start) +
       (d.end != null ? '–' + fmtHour(d.end) : '');
     ctx.fillText(when, x, y); y += FONT.body + 6;
 
-    // Genre + price/age
     ctx.setFont(FONT.small);
+    if (d.doors) {
+      ctx.fillText(truncateText(ctx, 'Doors ' + d.doors, w), x, y);
+      y += FONT.small + 4;
+    }
+
+    // Genre + price/age
     if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
     if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
 
