@@ -45,6 +45,29 @@ function siblingPath(file, name) {
   return i < 0 ? name : file.substring(0, i + 1) + name;
 }
 
+// The plan's own date (from its summary/<date>/ path), falling back to today.
+function planDate(env) {
+  var m = /(\d{4}-\d{2}-\d{2})/.exec(planFile(env) || '');
+  return m ? m[1] : dateKey(env);
+}
+
+// Build the event-detail handoff from a track event's pipe label + fields.
+// Label convention: venue | act | genre/time | location.
+function eventDetail(env, ev) {
+  var parts = (ev.label || '').split('|');
+  return {
+    venue: (parts[0] || '').trim(),
+    act: (parts[1] || parts[0] || '').trim(),
+    genre: (parts[2] || '').trim(),
+    loc: (parts[3] || '').trim(),
+    start: ev.start, end: ev.end,
+    date: planDate(env),
+    lat: ev.lat, lon: ev.lon,
+    url: ev.url || '',
+    priceAge: ev.priceAge || ''
+  };
+}
+
 function planFile(env) {
   var p = env.params || {};
   if (p.path) return p.path;
@@ -213,6 +236,15 @@ module.exports = {
         var y1 = topY + (ev.end - start) * pxH;
         var bh = y1 - y0;
         if (bh < 4) continue;
+
+        // Tappable: push the event detail view (directions / add to calendar).
+        var evId = 'ev_' + ti + '_' + ei;
+        env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, evId);
+        if (env.input.hit === evId) {
+          env.cacheShared('_eventDetail', eventDetail(env, ev));
+          env.navigate('app.event@full()');
+          return;
+        }
 
         // block: white fill, black border
         ctx.setColor('#ffffff');
