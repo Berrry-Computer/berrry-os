@@ -172,6 +172,8 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 
 **Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
 
+**Research / plan data (map & schedule widgets):** Data-driven widgets like `app.schedule@full` and `app.map@full` read curated JSON from `vibe/data/`, laid out in two tiers — rigid `sources/` (raw captures, keyed `date/city/hood/<full-host>/<query>.json`, never overwritten) and query-shaped `summary/<slug>/{meta,schedule,map,...}.json` (the human-facing answer, `meta.json` authoritative). Slugs lead with the date when day-bound, join places with `+`, append topic/audience as `__k-v`. When gathering intermediate research (venue lists, hours, event data), persist it under these paths — don't leave it only in chat. Full spec: `docs/data-organization.md`. The widget path-resolution contract lives in the widget sources (`apps/internet/{schedule,map}@full/index.js`).
+
 **State management:** Four tiers, pick by lifetime + scope:
 
 | API | Scope | Survives | Use for |
