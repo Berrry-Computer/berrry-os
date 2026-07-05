@@ -1,0 +1,300 @@
+// Grilling helper: meat doneness target temperatures (°F + °C) for beef & pork,
+// plus a countdown grill timer with an audible tick every minute (double tick
+// every two minutes). Ticks play on STREAM_MUSIC so they mix over / on top of
+// whatever the Radio app is playing — you hear them while listening to radio.
+// E-ink: black-on-white, big readable rows.
+
+// ── Audio: pure-JS PCM tick synth -> Android AudioTrack via the JNI bridge ──
+// Same approach as apps/media/chords: build 16-bit mono PCM in JS, copy into a
+// Java byte[] (env.jni.writeBuffer), feed one reused MODE_STREAM track. Using
+// STREAM_MUSIC means the tick mixes with the FM radio audio instead of ducking
+// or replacing it, so it's audible "over the radio".
+var SR = 44100;
+var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;
+
+// Module-level handles (NOT env.cache — the active widget is null inside async
+// JNI callbacks, so a cache write there silently no-ops). Cleaned in destroy().
+var _atClass = null, _tickTrack = null;
+
+function floatToPcm16(buf) {
+  var u8 = new Uint8Array(buf.length * 2);
+  for (var i = 0; i < buf.length; i++) {
+    var v = buf[i];
+    if (v > 1) v = 1; else if (v < -1) v = -1;
+    var s = (v * 32767) | 0;
+    u8[i * 2] = s & 0xff;
+    u8[i * 2 + 1] = (s >> 8) & 0xff;
+  }
+  return u8;
+}
+
+// A short bright click at 2kHz, exponentially decayed.
+function addClick(buf, startFrame, freq, amp) {
+  var dur = Math.round(SR * 0.045);
+  var end = Math.min(buf.length, startFrame + dur);
+  for (var f = startFrame; f < end; f++) {
+    var t = (f - startFrame) / SR;
+    buf[f] += Math.sin(2 * Math.PI * freq * t) * Math.exp(-45 * t) * amp;
+  }
+}
+
+// Build a buffer of `count` clicks spaced ~150ms apart. 1 = minute tick,
+// 2 = two-minute double tick, 3 = the finished chime.
+function renderTicks(count) {
+  var gap = Math.round(SR * 0.15);
+  var frames = gap * count + Math.round(SR * 0.1);
+  var buf = new Float32Array(frames);
+  for (var i = 0; i < count; i++) {
+    // Slightly higher pitch + louder for the "done" (3-click) chime.
+    var freq = count >= 3 ? 2600 : 2000;
+    addClick(buf, i * gap, freq, 0.9);
+  }
+  return floatToPcm16(buf);
+}
+
+function withAudioTrackClass(env, cb) {
+  if (_atClass != null) { cb(_atClass); return; }
+  if (!env.jni) return;
+  env.jni.findClass('android/media/AudioTrack', function(e, clsH) {
+    if (e || clsH == null) { env.log('grill audio findClass: ' + e); return; }
+    _atClass = clsH;
+    cb(clsH);
+  });
+}
+
+function withTickTrack(env, cb) {
+  if (_tickTrack != null) { cb(_tickTrack); return; }
+  withAudioTrackClass(env, function(clsH) {
+    env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
+      [SR, CH_MONO, PCM16], function(eM, minBuf) {
+        var buf = Math.max((minBuf | 0) || 8192, 8192);
+        env.jni.newObject(clsH, '(IIIIII)V',
+          [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, MODE_STREAM], function(e, tr) {
+            if (e || tr == null) { env.log('grill tick track: ' + e); return; }
+            _tickTrack = tr;
+            cb(tr);
+          });
+      });
+  });
+}
+
+// Play a one-shot PCM buffer through the reused streaming track.
+function playPcm(env, u8) {
+  var n = u8.length;
+  withTickTrack(env, function(tr) {
+    env.jni.call(tr, 'pause', '()V', [], function() {
+      env.jni.call(tr, 'flush', '()V', [], function() {
+        env.jni.call(tr, 'play', '()V', [], function() {
+          env.jni.newArray('byte', n, function(e, ba) {
+            if (e || ba == null) { env.log('grill newArray: ' + e); return; }
+            env.jni.writeBuffer(ba, u8);
+            env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e3) {
+              if (e3) env.log('grill write: ' + e3);
+              env.jni.release(ba);
+            });
+          });
+        });
+      });
+    });
+  });
+}
+
+function playTicks(env, count) { playPcm(env, renderTicks(count)); }
+
+function audioStop(env) {
+  if (_tickTrack == null) return;
+  var h = _tickTrack;
+  _tickTrack = null;
+  env.jni.call(h, 'pause', '()V', [], function() {});
+  env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+}
+
+// ── Doneness data. °F is authoritative; °C is rounded. ──────────────────────
+var MEATS = {
+  beef: {
+    label: 'Beef (steak)',
+    rows: [
+      { name: 'Rare',        f: 125 },
+      { name: 'Medium-rare', f: 130 },
+      { name: 'Medium',      f: 140 },
+      { name: 'Medium-well', f: 150 },
+      { name: 'Well done',   f: 160 }
+    ],
+    note: 'USDA safe min 145°F, rest 3 min. Ground beef 160°F.'
+  },
+  pork: {
+    label: 'Pork (chops/roast)',
+    rows: [
+      { name: 'Medium-rare', f: 145 },
+      { name: 'Medium',      f: 150 },
+      { name: 'Well done',   f: 160 },
+      { name: 'Ground pork', f: 160 }
+    ],
+    note: 'USDA safe min 145°F, rest 3 min. Ground pork 160°F.'
+  }
+};
+
+function cFromF(f) { return Math.round((f - 32) * 5 / 9); }
+
+function fmtTimer(ms) {
+  if (ms < 0) ms = 0;
+  var s = Math.round(ms / 1000);
+  var m = Math.floor(s / 60);
+  s = s % 60;
+  return pad2(m) + ':' + pad2(s);
+}
+
+module.exports = {
+  name: 'app.grill',
+  params: {},
+
+  init(env) {
+    initState(env, {
+      meat: 'beef', remain: 5 * 60000, running: false, endAt: null,
+      startTotal: 5 * 60000, lastMark: 0, sound: true
+    });
+  },
+
+  render(ctx, env) {
+    var W = env.w, H = env.h, s = env.state;
+
+    if (handleBack(env)) return;
+
+    var meat = MEATS[s.meat] ? s.meat : 'beef';
+
+    // --- controls ---
+    if (env.input.hit === 'sound') s.sound = !s.sound;
+    if (env.input.hit === 'tab:beef') { s.meat = 'beef'; meat = 'beef'; }
+    else if (env.input.hit === 'tab:pork') { s.meat = 'pork'; meat = 'pork'; }
+
+    if (!s.running) {
+      if (env.input.hit === 'm-1') s.remain = Math.max(0, s.remain - 60000);
+      else if (env.input.hit === 'm+1') s.remain += 60000;
+      else if (env.input.hit === 'm+5') s.remain += 5 * 60000;
+    }
+    if (env.input.hit === 'startstop' || env.input.key === 'Enter') {
+      if (s.running) {
+        s.remain = Math.max(0, s.endAt - Date.now());
+        s.running = false; s.endAt = null;
+        env.cancelTimers();
+      } else if (s.remain > 0) {
+        s.running = true;
+        s.startTotal = s.remain;
+        s.lastMark = 0;
+        s.endAt = Date.now() + s.remain;
+        env.timer(1000);
+      }
+    } else if (env.input.hit === 'reset') {
+      s.running = false; s.endAt = null;
+      s.remain = 5 * 60000; s.startTotal = s.remain; s.lastMark = 0;
+      env.cancelTimers();
+    }
+
+    // --- live remaining + tick scheduling ---
+    var remain = s.remain, done = false;
+    if (s.running) {
+      remain = s.endAt - Date.now();
+      if (remain <= 0) {
+        remain = 0; s.running = false; s.endAt = null; s.remain = 0;
+        done = true;
+        env.cancelTimers();
+        if (s.sound) playTicks(env, 3);   // finished chime
+      } else {
+        // A tick each completed minute; double tick on every even minute.
+        var elapsed = s.startTotal - remain;
+        var mark = Math.floor(elapsed / 60000);
+        if (mark > s.lastMark) {
+          s.lastMark = mark;
+          if (s.sound) playTicks(env, (mark % 2 === 0) ? 2 : 1);
+        }
+        env.timer(1000);
+      }
+    }
+
+    // ---------------- draw ----------------
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Grill', {
+      action: { label: s.sound ? 'Sound On' : 'Muted', id: 'sound', filled: s.sound }
+    });
+    y += GAP;
+
+    // meat tabs
+    var tabH = 50;
+    var tabW = Math.floor((W - PAD * 2 - GAP) / 2);
+    ctx.setFont(FONT.section);
+    drawButton(ctx, env, 'Beef', PAD, y, tabW, tabH, 'tab:beef', { filled: meat === 'beef' });
+    drawButton(ctx, env, 'Pork', PAD + tabW + GAP, y, tabW, tabH, 'tab:pork', { filled: meat === 'pork' });
+    y += tabH + GAP;
+
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    ctx.fillText(MEATS[meat].label + ' — target internal temp', PAD, y);
+    y += FONT.small + GAP;
+
+    // Lay the timer block out from the BOTTOM up (device usable height is ~755,
+    // not 800, so a fixed top-anchored block overflows). These y's anchor to H.
+    var bh = 46;
+    var srTop = H - PAD - bh;               // Start/Reset row
+    var adjTop = srTop - GAP - bh;          // -1m/+1m/+5m row
+    var heroTop = adjTop - GAP - FONT.hero; // countdown
+    var timerRuleY = heroTop - GAP;         // separator above the block
+
+    var noteH = FONT.label + GAP;
+    var tableBottom = timerRuleY - noteH - GAP;
+
+    var fCol = W - PAD - 150;
+    var cCol = W - PAD - 70;
+    ctx.setFont(FONT.small);
+    ctx.fillText('°F', fCol, y);
+    ctx.fillText('°C', cCol, y);
+    y += FONT.small + 4;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
+
+    var rows = MEATS[meat].rows;
+    var rowH = Math.max(48, Math.floor((tableBottom - y - GAP) / rows.length));
+    for (var i = 0; i < rows.length; i++) {
+      var ry = y + i * rowH;
+      var mid = ry + Math.floor((rowH - FONT.section) / 2);
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      ctx.fillText(rows[i].name, PAD, mid + (FONT.section - FONT.body) / 2);
+      ctx.setFont(FONT.section);
+      ctx.fillText('' + rows[i].f, fCol, mid);
+      ctx.fillText('' + cFromF(rows[i].f), cCol, mid);
+      ctx.setColor('#CCCCCC');
+      ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
+    }
+
+    // note
+    var ny = tableBottom + GAP;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.label);
+    var noteLines = wrapText(ctx, MEATS[meat].note, W - PAD * 2);
+    ctx.fillText(noteLines[0], PAD, ny);
+
+    // timer block (anchored bottom-up above)
+    ctx.setColor('#000000');
+    ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
+
+    ctx.setFont(FONT.hero);
+    centerText(ctx, done ? 'DONE' : fmtTimer(remain), heroTop, W);
+
+    var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, '-1m', PAD, adjTop, bw, bh, 'm-1', {});
+    drawButton(ctx, env, '+1m', PAD + bw + GAP, adjTop, bw, bh, 'm+1', {});
+    drawButton(ctx, env, '+5m', PAD + (bw + GAP) * 2, adjTop, bw, bh, 'm+5', {});
+
+    var bw2 = Math.floor((W - PAD * 2 - GAP) / 2);
+    ctx.setFont(FONT.section);
+    drawButton(ctx, env, s.running ? 'Stop' : 'Start', PAD, srTop, bw2, bh, 'startstop', { filled: !s.running });
+    drawButton(ctx, env, 'Reset', PAD + bw2 + GAP, srTop, bw2, bh, 'reset', {});
+  },
+
+  destroy(env) {
+    env.cancelTimers();
+    audioStop(env);
+  }
+};

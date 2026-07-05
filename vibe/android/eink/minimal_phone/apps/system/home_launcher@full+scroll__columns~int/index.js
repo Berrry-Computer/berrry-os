@@ -83,6 +83,7 @@ module.exports = {
       { spec: 'app.flashlight@full()', label: 'Light' },
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.converter@full()', label: 'Convert' },
+      { spec: 'app.grill@full()', label: 'Grill' },
       // System
       { spec: 'app.sound@full()', label: 'Sound' },
       { spec: 'app.wifi@full()', label: 'WiFi/BT' },
