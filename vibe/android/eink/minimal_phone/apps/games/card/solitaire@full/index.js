@@ -92,6 +92,26 @@ var COL_GAP = 4;
 var TOP_AREA_Y = 0;
 var TOP_AREA_H = 0;
 
+// Draw a suit glyph. Black suits: solid black. Red suits: gray fill with a
+// black outline (halo of offset black glyphs) so red reads distinct from black
+// on the monochrome e-ink panel while the silhouette stays legible.
+function drawSuitGlyph(ctx, ch, x, y, red) {
+  if (!red) {
+    ctx.setColor('#000000');
+    ctx.fillText(ch, x, y);
+    return;
+  }
+  ctx.setColor('#000000');
+  for (var dx = -1; dx <= 1; dx++) {
+    for (var dy = -1; dy <= 1; dy++) {
+      if (dx || dy) ctx.fillText(ch, x + dx, y + dy);
+    }
+  }
+  ctx.setColor('#808080');
+  ctx.fillText(ch, x, y);
+  ctx.setColor('#000000');
+}
+
 function drawCard(ctx, env, card, x, y, w, h, id) {
   if (!card.up) {
     // Face-down card: filled rect with pattern
@@ -116,18 +136,13 @@ function drawCard(ctx, env, card, x, y, w, h, id) {
     // Top-left corner: rank + suit stacked tightly
     ctx.setFont(FONT.small);
     ctx.fillText(label, x + 4, y + 2);
-    ctx.fillText(suitChar, x + 4, y + 18);
+    drawSuitGlyph(ctx, suitChar, x + 4, y + 18, red);
 
     // Large center suit — only when card has room (last card in pile or top-row slot)
     if (h >= 48) {
       ctx.setFont(FONT.heading);
       var tm = ctx.measureText(suitChar);
-      ctx.fillText(suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
-    }
-
-    // Red indicator (small filled diamond in top-right)
-    if (red) {
-      ctx.fillCircle(x + w - 9, y + 8, 4);
+      drawSuitGlyph(ctx, suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2), red);
     }
   }
   // Hit zone covers the visible portion (h) plus a small bottom padding for the next
