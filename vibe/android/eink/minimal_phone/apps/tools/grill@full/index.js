@@ -30,26 +30,32 @@ function floatToPcm16(buf) {
   return u8;
 }
 
-// A bright click, exponentially decayed. Lower `decay` + longer `durSec` = a
-// fuller, longer-ringing beep; higher `amp` = louder.
+// A beep with a fundamental + octave harmonic (fatter/louder), exponentially
+// decayed with a short tail fade so the note-off doesn't pop. Lower `decay` +
+// longer `durSec` = a longer-sustaining, louder-sounding tone.
 function addClick(buf, startFrame, freq, amp, decay, durSec) {
   var dur = Math.round(SR * durSec);
   var end = Math.min(buf.length, startFrame + dur);
+  var fade = Math.round(SR * 0.012);             // 12ms release fade
   for (var f = startFrame; f < end; f++) {
     var t = (f - startFrame) / SR;
-    buf[f] += Math.sin(2 * Math.PI * freq * t) * Math.exp(-decay * t) * amp;
+    var envd = Math.exp(-decay * t);
+    var rel = (end - f) < fade ? (end - f) / fade : 1;
+    var w = Math.sin(2 * Math.PI * freq * t) + 0.35 * Math.sin(2 * Math.PI * freq * 2 * t);
+    buf[f] += w * envd * rel * amp;
   }
 }
 
-// Build a buffer of `count` clicks. 1 = minute progress tick (short, crisp);
-// 2 = flip cue (louder + longer double beep); 3 = finished chime.
+// Build a buffer of `count` beeps. 1 = minute progress tick (short, crisp);
+// 2 = flip cue (loud + long double beep); 3 = finished chime. Peaks near full
+// scale are intentional — a touch of clip makes the flip cue cut through radio.
 function renderTicks(count) {
-  var loud = count >= 2;                         // flip / done are the emphatic cues
-  var amp    = loud ? 0.95 : 0.72;
-  var decay  = loud ? 8    : 45;                 // slower decay -> longer ring
-  var durSec = loud ? 0.35 : 0.05;               // flip beep sustains ~1/3 sec
-  var gap    = Math.round(SR * (loud ? 0.42 : 0.15));
-  var freq   = count >= 3 ? 2600 : (loud ? 2100 : 2000);
+  var loud = count >= 2;                          // flip / done are the emphatic cues
+  var amp    = loud ? 0.92 : 0.6;
+  var decay  = loud ? 3    : 45;                  // slow decay -> long sustain
+  var durSec = loud ? 0.6  : 0.05;               // flip beep sustains ~0.6s
+  var gap    = Math.round(SR * (loud ? 0.72 : 0.15));
+  var freq   = count >= 3 ? 2500 : (loud ? 2000 : 2000);
   var frames = gap * count + Math.round(SR * (durSec + 0.06));
   var buf = new Float32Array(frames);
   for (var i = 0; i < count; i++) addClick(buf, i * gap, freq, amp, decay, durSec);
