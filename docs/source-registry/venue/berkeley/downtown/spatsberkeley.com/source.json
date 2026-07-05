@@ -1,0 +1,10 @@
+{
+  "host": "spatsberkeley.com", "type": "venue", "name": "Spats",
+  "city": "berkeley", "hood": "downtown", "address": "1974 Shattuck Ave",
+  "url": "https://www.spatsberkeley.com/",
+  "access": "js-aggregator",
+  "recipe": "Squarespace site (cert serves *.squarespace.com, so a plain fetch to the apex host trips altname checks) with no exposed events API found -> confirm dates via the act's Songkick/Bandsintown tour calendar (band-owned tour dates are reliable) and the Spats calendar/Instagram. Booking livemusiceastbay@gmail.com.",
+  "genre": "punk / rock / roots / comedy",
+  "active": true,
+  "notes": "Downtown Berkeley dive; reopened live music May 2026 (see editorial berkeleyside.org) with a refreshed 'Spatz Room' stage. Cash door, 21+, open daily 4pm-2am."
+}
