@@ -106,7 +106,8 @@ function transmit(env, to, body) {
 //   every provider method as method(env, args) — can call it.
 function send(env, to, body) {
   if (to && typeof to === 'object') { body = to.body; to = to.to; }
-  if (!to || !body) return Promise.reject('send needs to + body');
+  if (to == null || body == null) return Promise.reject('send needs to + body');
+  to = String(to); body = String(body);  // a shortcode like 48757 arrives as a number
   return transmit(env, to, body).then(function() {
     isDefault(env).then(function(def) {
       if (!def) return;
