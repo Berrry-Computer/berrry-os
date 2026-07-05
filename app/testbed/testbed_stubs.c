@@ -28,7 +28,7 @@ void jni_bridge_destroy(void) {}
 void jni_bridge_set_input(InputState* input, int* needs_render) {
     (void)input; (void)needs_render;
 }
-void jni_bridge_show_keyboard(void) {}
+void jni_bridge_show_keyboard(const char* mode) { (void)mode; }
 void jni_bridge_hide_keyboard(void) {}
 int  jni_bridge_pump(void) { return 0; }
 /* Headless: there's no JavaVM. But if the testbed installed a JS fake
