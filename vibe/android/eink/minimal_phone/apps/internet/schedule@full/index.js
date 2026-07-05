@@ -131,14 +131,22 @@ module.exports = {
     var embedded = isEmbedded(env);
     var title = (plan && plan.title) || 'Schedule';
 
+    var subtitle = plan && plan.subtitle;
     var y;
     if (embedded) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.title);
       centerText(ctx, title, PAD, W);
-      y = PAD + FONT.title + 6;
+      y = PAD + FONT.title + 4;
+      if (subtitle) {
+        ctx.setFont(FONT.small);
+        centerText(ctx, subtitle, y, W);
+        y += FONT.small + 4;
+      }
     } else {
-      y = drawHeader(ctx, env, title);
+      // Title + subtitle live in one compact header band (no separate row below
+      // the rule), so the timeline reclaims that vertical space.
+      y = drawHeader(ctx, env, title, subtitle ? { subtitle: subtitle } : null);
     }
 
     if (!plan || !plan.tracks || !plan.tracks.length) {
@@ -146,13 +154,6 @@ module.exports = {
       ctx.setFont(FONT.body);
       centerText(ctx, 'No schedule data', y + 40, W);
       return;
-    }
-
-    if (plan.subtitle) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      centerText(ctx, plan.subtitle, y + 2, W);
-      y += FONT.small + 8;
     }
 
     var start = plan.start != null ? plan.start : 19;
@@ -190,7 +191,7 @@ module.exports = {
     // Packed plans lane-pack multiple venues per column, so a header can't name
     // one venue — the venue leads each block's label instead. Hide the bar then.
     var packed = !!plan.packed;
-    var hdrY = y + 4;
+    var hdrY = y;
     var hdrH = packed ? 0 : 26;
     if (!packed) {
       ctx.setFont(FONT.small);

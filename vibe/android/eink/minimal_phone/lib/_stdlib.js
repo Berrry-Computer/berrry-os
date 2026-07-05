@@ -473,7 +473,9 @@ function takeResult(env, token) {
 }
 
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
-// title + rule. Returns the content-top y. opts.actions = [{label, id, filled,
+// title + rule. Returns the content-top y. opts.subtitle draws a small centered
+// line under the title, inside the header band (above the rule) so it adds no
+// extra row below. opts.actions = [{label, id, filled,
 // ghost}, ...] renders compact right-side buttons inside the header band; pass
 // {icon, id} instead of {label} for a square vector-icon button (e.g. a 'menu'
 // hamburger for overflow). Buttons are laid
@@ -561,7 +563,18 @@ function drawHeader(ctx, env, title, opts) {
   } else {
     ctx.fillText(title, fullTx, titleY);
   }
-  var y = rowY + rowH + GAP;
+  var y = rowY + rowH;
+
+  // Optional subtitle: a small centered line under the title, kept inside the
+  // header band (above the rule) so it costs no extra row below it.
+  if (opts && opts.subtitle) {
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    var subm = ctx.measureText(opts.subtitle);
+    ctx.fillText(opts.subtitle, Math.floor((W - subm.width) / 2), y);
+    y += FONT.small + 2;
+  }
+  y += GAP;
 
   // Rule
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
