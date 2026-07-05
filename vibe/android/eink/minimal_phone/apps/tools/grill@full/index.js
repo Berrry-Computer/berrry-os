@@ -1,6 +1,7 @@
 // Grilling helper: meat doneness target temperatures (°F + °C) for beef & pork,
-// plus a countdown grill timer with an audible tick every minute (double tick
-// every two minutes). Ticks play on STREAM_MUSIC so they mix over / on top of
+// plus a continuous flip metronome — it counts up and ticks once each minute,
+// double-ticking every `flipMin` minutes as the cue to flip the meat. It never
+// stops on its own. Ticks play on STREAM_MUSIC so they mix over / on top of
 // whatever the Radio app is playing — you hear them while listening to radio.
 // E-ink: black-on-white, big readable rows.
 
@@ -150,8 +151,8 @@ module.exports = {
 
   init(env) {
     initState(env, {
-      meat: 'beef', remain: 5 * 60000, running: false, endAt: null,
-      startTotal: 5 * 60000, lastMark: 0, sound: true
+      meat: 'beef', running: false, startedAt: null, accum: 0,
+      lastMark: 0, flipMin: 2, sound: true
     });
   },
 
@@ -167,48 +168,37 @@ module.exports = {
     if (env.input.hit === 'tab:beef') { s.meat = 'beef'; meat = 'beef'; }
     else if (env.input.hit === 'tab:pork') { s.meat = 'pork'; meat = 'pork'; }
 
-    if (!s.running) {
-      if (env.input.hit === 'm-1') s.remain = Math.max(0, s.remain - 60000);
-      else if (env.input.hit === 'm+1') s.remain += 60000;
-      else if (env.input.hit === 'm+5') s.remain += 5 * 60000;
-    }
+    // Flip interval (how often to double-tick "flip now") — adjustable anytime.
+    if (env.input.hit === 'flip-') s.flipMin = Math.max(1, s.flipMin - 1);
+    else if (env.input.hit === 'flip+') s.flipMin = Math.min(30, s.flipMin + 1);
+
     if (env.input.hit === 'startstop' || env.input.key === 'Enter') {
       if (s.running) {
-        s.remain = Math.max(0, s.endAt - Date.now());
-        s.running = false; s.endAt = null;
+        s.accum += Date.now() - s.startedAt;   // bank elapsed, pause
+        s.running = false; s.startedAt = null;
         env.cancelTimers();
-      } else if (s.remain > 0) {
+      } else {
         s.running = true;
-        s.startTotal = s.remain;
-        s.lastMark = 0;
-        s.endAt = Date.now() + s.remain;
+        s.startedAt = Date.now();
         env.timer(1000);
       }
     } else if (env.input.hit === 'reset') {
-      s.running = false; s.endAt = null;
-      s.remain = 5 * 60000; s.startTotal = s.remain; s.lastMark = 0;
+      s.running = false; s.startedAt = null;
+      s.accum = 0; s.lastMark = 0;
       env.cancelTimers();
     }
 
-    // --- live remaining + tick scheduling ---
-    var remain = s.remain, done = false;
+    // --- continuous count-up + metronome ticks ---
+    // Single tick each completed minute; double tick every `flipMin` minutes
+    // (the cue to flip). Never stops on its own — it's a metronome, not a timer.
+    var elapsed = s.accum + (s.running ? Date.now() - s.startedAt : 0);
     if (s.running) {
-      remain = s.endAt - Date.now();
-      if (remain <= 0) {
-        remain = 0; s.running = false; s.endAt = null; s.remain = 0;
-        done = true;
-        env.cancelTimers();
-        if (s.sound) playTicks(env, 3);   // finished chime
-      } else {
-        // A tick each completed minute; double tick on every even minute.
-        var elapsed = s.startTotal - remain;
-        var mark = Math.floor(elapsed / 60000);
-        if (mark > s.lastMark) {
-          s.lastMark = mark;
-          if (s.sound) playTicks(env, (mark % 2 === 0) ? 2 : 1);
-        }
-        env.timer(1000);
+      var mark = Math.floor(elapsed / 60000);
+      if (mark > s.lastMark) {
+        s.lastMark = mark;
+        if (s.sound) playTicks(env, (mark % s.flipMin === 0) ? 2 : 1);
       }
+      env.timer(1000);
     }
 
     // ---------------- draw ----------------
@@ -235,10 +225,11 @@ module.exports = {
     // Lay the timer block out from the BOTTOM up (device usable height is ~755,
     // not 800, so a fixed top-anchored block overflows). These y's anchor to H.
     var bh = 46;
-    var srTop = H - PAD - bh;               // Start/Reset row
-    var adjTop = srTop - GAP - bh;          // -1m/+1m/+5m row
-    var heroTop = adjTop - GAP - FONT.hero; // countdown
-    var timerRuleY = heroTop - GAP;         // separator above the block
+    var srTop = H - PAD - bh;                // Start/Stop + Reset row
+    var adjTop = srTop - GAP - bh;           // Flip -/+ row
+    var infoTop = adjTop - GAP - FONT.small; // "flip every / next flip" line
+    var heroTop = infoTop - 4 - FONT.hero;   // elapsed count-up
+    var timerRuleY = heroTop - GAP;          // separator above the block
 
     var noteH = FONT.label + GAP;
     var tableBottom = timerRuleY - noteH - GAP;
@@ -274,18 +265,32 @@ module.exports = {
     var noteLines = wrapText(ctx, MEATS[meat].note, W - PAD * 2);
     ctx.fillText(noteLines[0], PAD, ny);
 
-    // timer block (anchored bottom-up above)
+    // timer block (anchored bottom-up above) — continuous flip metronome
     ctx.setColor('#000000');
     ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
 
+    // elapsed count-up
     ctx.setFont(FONT.hero);
-    centerText(ctx, done ? 'DONE' : fmtTimer(remain), heroTop, W);
+    centerText(ctx, fmtTimer(elapsed), heroTop, W);
 
+    // flip status: interval + time until the next flip cue
+    var nextFlipMs = (Math.floor(elapsed / (s.flipMin * 60000)) + 1) * s.flipMin * 60000 - elapsed;
+    ctx.setFont(FONT.small);
+    var info = 'Flip every ' + s.flipMin + ' min' +
+      (s.running ? '  ·  next flip in ' + fmtTimer(nextFlipMs) : '');
+    centerText(ctx, info, infoTop, W);
+
+    // flip-interval adjust
     var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
+    ctx.setFont(FONT.section);
+    drawButton(ctx, env, '-', PAD, adjTop, bw, bh, 'flip-', {});
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, '-1m', PAD, adjTop, bw, bh, 'm-1', {});
-    drawButton(ctx, env, '+1m', PAD + bw + GAP, adjTop, bw, bh, 'm+1', {});
-    drawButton(ctx, env, '+5m', PAD + (bw + GAP) * 2, adjTop, bw, bh, 'm+5', {});
+    var lbl = 'Flip ' + s.flipMin + 'm';
+    var lm = ctx.measureText(lbl);
+    ctx.setColor('#000000');
+    ctx.fillText(lbl, PAD + bw + GAP + Math.floor((bw - lm.width) / 2), adjTop + Math.floor((bh - lm.height) / 2));
+    ctx.setFont(FONT.section);
+    drawButton(ctx, env, '+', PAD + (bw + GAP) * 2, adjTop, bw, bh, 'flip+', {});
 
     var bw2 = Math.floor((W - PAD * 2 - GAP) / 2);
     ctx.setFont(FONT.section);
