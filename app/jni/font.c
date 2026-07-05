@@ -135,6 +135,9 @@ int font_init(FontRenderer* fr, const char* font_path) {
      * Chain (each entry's fallback points to the next):
      *   NotoSansSymbols-Regular-Subsetted.ttf   — basic symbols (arrows, stars, math, …)
      *   NotoSansSymbols-Regular-Subsetted2.ttf  — misc symbols (card suits, weather, dingbats, …)
+     *   NotoEmoji.ttf                           — monochrome (glyf outline) emoji, incl. U+1F300+
+     * The emoji font is monochrome on purpose: it renders as a single-color alpha mask (stb_truetype
+     * can't read the CBDT color bitmaps in /system/fonts/NotoColorEmoji.ttf), which is what e-ink wants.
      * The chain is owned by the first primary font that loads it; subsequent fonts share the
      * same pointer (do not free in font_destroy). */
     static FontRenderer* shared_fallback_head = NULL;
@@ -142,6 +145,7 @@ int font_init(FontRenderer* fr, const char* font_path) {
         const char* paths[] = {
             "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
             "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            FONTS_DIR "NotoEmoji.ttf",
             NULL,
         };
         FontRenderer** tail = &shared_fallback_head;
