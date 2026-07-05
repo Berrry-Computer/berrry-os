@@ -1,0 +1,73 @@
+#!/bin/bash
+# fetch-fonts.sh — download the fonts Vibe OS renders with into vibe/fonts/.
+#
+# vibe/fonts/ is gitignored (binaries deploy out-of-band), so this script is the
+# tracked source-of-truth for WHERE each font came from and how to reproduce the
+# deployed set. Run it on a fresh device/checkout to populate vibe/fonts/.
+#
+# Fonts are loaded by app/jni/font.c:
+#   - default.ttf        primary UI/text font
+#   - Hack-*.ttf         monospace (terminal / mono contexts)
+#   - NotoSansSymbols    symbol fallback (arrows, stars, math, dingbats, …)
+#   - NotoEmoji.ttf      monochrome (glyf-outline) emoji fallback — U+1F300+
+#
+# Emoji note: we deliberately use the MONOCHROME Noto Emoji (glyf outlines), not
+# the system NotoColorEmoji.ttf. stb_truetype can't read CBDT color bitmaps, and
+# the framebuffer text path is single-color — a black outline mask is what e-ink
+# wants. See app/jni/font.c fallback chain.
+#
+# Usage: bash scripts/fetch-fonts.sh
+#
+# License: all fonts below are OFL 1.1 / MIT — redistributable. Sources:
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+FONTS_DIR="$(dirname "$SCRIPT_DIR")/vibe/fonts"
+mkdir -p "$FONTS_DIR"
+
+# name<TAB>url  — verified byte-exact against the deployed copies unless noted.
+fetch() {
+    local name="$1" url="$2"
+    local out="$FONTS_DIR/$name"
+    echo "-> $name"
+    curl -fsSL -o "$out" "$url"
+    # sanity: reject anything that isn't an sfnt (00 01 00 00 / 'true' / 'OTTO')
+    local magic; magic=$(od -An -tx1 -N4 "$out" | tr -d ' ')
+    case "$magic" in
+        00010000|74727565|4f54544f) ;;
+        *) echo "   ERROR: $name is not a valid font (magic=$magic)"; rm -f "$out"; exit 1 ;;
+    esac
+}
+
+# Noto Emoji — monochrome, glyf outlines. Google Fonts (OFL 1.1).
+# Verified byte-exact with the deployed NotoEmoji.ttf.
+fetch NotoEmoji.ttf \
+  "https://github.com/google/fonts/raw/main/ofl/notoemoji/NotoEmoji%5Bwght%5D.ttf"
+
+# Hack — monospace. source-foundry/Hack (MIT + Bitstream Vera).
+# Verified byte-exact with the deployed Hack-*.ttf.
+fetch Hack-Regular.ttf \
+  "https://github.com/source-foundry/Hack/raw/master/build/ttf/Hack-Regular.ttf"
+fetch Hack-Bold.ttf \
+  "https://github.com/source-foundry/Hack/raw/master/build/ttf/Hack-Bold.ttf"
+
+# Noto Sans Symbols — symbol fallback. Google Fonts (OFL 1.1).
+# NOTE: the deployed NotoSansSymbols.ttf (708968 B) predates the current variable
+# font (372684 B) at this URL — glyph coverage is a superset, so we keep the
+# deployed copy if present rather than overwriting it.
+if [ ! -f "$FONTS_DIR/NotoSansSymbols.ttf" ]; then
+  fetch NotoSansSymbols.ttf \
+    "https://github.com/google/fonts/raw/main/ofl/notosanssymbols/NotoSansSymbols%5Bwght%5D.ttf"
+else
+  echo "-> NotoSansSymbols.ttf (keeping deployed copy; see note above)"
+fi
+
+# default.ttf — primary UI font. PROVENANCE UNKNOWN: this file predates the
+# tracked history and its exact upstream isn't recorded. If you need to
+# reprovision it, copy it from an existing device's vibe/fonts/default.ttf.
+if [ ! -f "$FONTS_DIR/default.ttf" ]; then
+  echo "-> default.ttf MISSING — copy from an existing device (upstream unknown)"
+fi
+
+echo "Done. Fonts in $FONTS_DIR"
