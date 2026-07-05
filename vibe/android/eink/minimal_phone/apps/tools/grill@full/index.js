@@ -30,27 +30,29 @@ function floatToPcm16(buf) {
   return u8;
 }
 
-// A short bright click at 2kHz, exponentially decayed.
-function addClick(buf, startFrame, freq, amp) {
-  var dur = Math.round(SR * 0.045);
+// A bright click, exponentially decayed. Lower `decay` + longer `durSec` = a
+// fuller, longer-ringing beep; higher `amp` = louder.
+function addClick(buf, startFrame, freq, amp, decay, durSec) {
+  var dur = Math.round(SR * durSec);
   var end = Math.min(buf.length, startFrame + dur);
   for (var f = startFrame; f < end; f++) {
     var t = (f - startFrame) / SR;
-    buf[f] += Math.sin(2 * Math.PI * freq * t) * Math.exp(-45 * t) * amp;
+    buf[f] += Math.sin(2 * Math.PI * freq * t) * Math.exp(-decay * t) * amp;
   }
 }
 
-// Build a buffer of `count` clicks spaced ~150ms apart. 1 = minute tick,
-// 2 = two-minute double tick, 3 = the finished chime.
+// Build a buffer of `count` clicks. 1 = minute progress tick (short, crisp);
+// 2 = flip cue (louder + longer double beep); 3 = finished chime.
 function renderTicks(count) {
-  var gap = Math.round(SR * 0.15);
-  var frames = gap * count + Math.round(SR * 0.1);
+  var loud = count >= 2;                         // flip / done are the emphatic cues
+  var amp    = loud ? 0.95 : 0.72;
+  var decay  = loud ? 8    : 45;                 // slower decay -> longer ring
+  var durSec = loud ? 0.35 : 0.05;               // flip beep sustains ~1/3 sec
+  var gap    = Math.round(SR * (loud ? 0.42 : 0.15));
+  var freq   = count >= 3 ? 2600 : (loud ? 2100 : 2000);
+  var frames = gap * count + Math.round(SR * (durSec + 0.06));
   var buf = new Float32Array(frames);
-  for (var i = 0; i < count; i++) {
-    // Slightly higher pitch + louder for the "done" (3-click) chime.
-    var freq = count >= 3 ? 2600 : 2000;
-    addClick(buf, i * gap, freq, 0.9);
-  }
+  for (var i = 0; i < count; i++) addClick(buf, i * gap, freq, amp, decay, durSec);
   return floatToPcm16(buf);
 }
 
