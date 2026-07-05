@@ -179,24 +179,26 @@ module.exports = {
           var pressed = env.input.pressed === hitId;
           if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
-          if (t.unread > 0) ctx.fillCircle(ix + 10, iy + 18, 4);
+          // Unread dot sits in the left gutter (edge..PAD), so row text stays
+          // aligned with the header/buttons instead of being pushed inward.
+          if (t.unread > 0) ctx.fillCircle(ix - 10, iy + 18, 4);
 
           var nameFont = t.unread > 0 ? FONT.title : FONT.body;
           var name = resolveName(t.address) || t.address;
           ctx.setFont(nameFont);
-          ctx.fillText(truncateText(ctx, name, iw - 100), ix + 24, iy + GAP);
+          ctx.fillText(truncateText(ctx, name, iw - 80), ix, iy + GAP);
 
           // Baseline-align the timestamp with the name line.
           ctx.setFont(FONT.small);
           rightText(ctx, formatTime(t.lastDate), iy + GAP + (nameFont - FONT.small) / 2, ix + iw);
 
           ctx.setFont(FONT.small);
-          ctx.fillText(truncateText(ctx, t.lastBody, iw - 24), ix + 24, iy + GAP + nameFont + 6);
+          ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, iy + GAP + nameFont + 6);
 
           if (pressed) {
             ctx.setColor('#000000');
           } else {
-            ctx.fillRect(ix + 24, iy + rowH - RULE, iw - 24, RULE);
+            ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
           }
           env.hitZone(ix, iy, iw, rowH, hitId);
         }
