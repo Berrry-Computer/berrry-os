@@ -1,7 +1,8 @@
 // Grilling helper: meat doneness target temperatures (°F + °C) for beef & pork,
 // plus a continuous flip metronome — it counts up and ticks once each minute,
-// double-ticking every `flipMin` minutes as the cue to flip the meat. It never
-// stops on its own. Ticks play on STREAM_MUSIC so they mix over / on top of
+// double-ticking every `flipSec` seconds (adjustable in 30s steps) as the cue
+// to flip the meat. It never stops on its own. Ticks play on STREAM_MUSIC so
+// they mix over / on top of
 // whatever the Radio app is playing — you hear them while listening to radio.
 // E-ink: black-on-white, big readable rows.
 
@@ -152,7 +153,7 @@ module.exports = {
   init(env) {
     initState(env, {
       meat: 'beef', running: false, startedAt: null, accum: 0,
-      lastMark: 0, flipMin: 2, sound: true
+      lastMin: 0, lastFlip: 0, flipSec: 120, sound: true
     });
   },
 
@@ -168,9 +169,9 @@ module.exports = {
     if (env.input.hit === 'tab:beef') { s.meat = 'beef'; meat = 'beef'; }
     else if (env.input.hit === 'tab:pork') { s.meat = 'pork'; meat = 'pork'; }
 
-    // Flip interval (how often to double-tick "flip now") — adjustable anytime.
-    if (env.input.hit === 'flip-') s.flipMin = Math.max(1, s.flipMin - 1);
-    else if (env.input.hit === 'flip+') s.flipMin = Math.min(30, s.flipMin + 1);
+    // Flip interval (how often to double-tick "flip now") — 30-second steps.
+    if (env.input.hit === 'flip-') s.flipSec = Math.max(30, s.flipSec - 30);
+    else if (env.input.hit === 'flip+') s.flipSec = Math.min(1800, s.flipSec + 30);
 
     if (env.input.hit === 'startstop' || env.input.key === 'Enter') {
       if (s.running) {
@@ -184,20 +185,22 @@ module.exports = {
       }
     } else if (env.input.hit === 'reset') {
       s.running = false; s.startedAt = null;
-      s.accum = 0; s.lastMark = 0;
+      s.accum = 0; s.lastMin = 0; s.lastFlip = 0;
       env.cancelTimers();
     }
 
     // --- continuous count-up + metronome ticks ---
-    // Single tick each completed minute; double tick every `flipMin` minutes
-    // (the cue to flip). Never stops on its own — it's a metronome, not a timer.
+    // Double tick every `flipSec` seconds (the cue to flip); single tick each
+    // minute in between as a progress beat. When a flip lands on a minute the
+    // double wins. Never stops on its own — it's a metronome, not a timer.
     var elapsed = s.accum + (s.running ? Date.now() - s.startedAt : 0);
     if (s.running) {
-      var mark = Math.floor(elapsed / 60000);
-      if (mark > s.lastMark) {
-        s.lastMark = mark;
-        if (s.sound) playTicks(env, (mark % s.flipMin === 0) ? 2 : 1);
-      }
+      var flips = Math.floor(elapsed / (s.flipSec * 1000));
+      var mins = Math.floor(elapsed / 60000);
+      if (flips > s.lastFlip) { if (s.sound) playTicks(env, 2); }
+      else if (mins > s.lastMin) { if (s.sound) playTicks(env, 1); }
+      s.lastFlip = flips;
+      s.lastMin = mins;
       env.timer(1000);
     }
 
@@ -274,18 +277,19 @@ module.exports = {
     centerText(ctx, fmtTimer(elapsed), heroTop, W);
 
     // flip status: interval + time until the next flip cue
-    var nextFlipMs = (Math.floor(elapsed / (s.flipMin * 60000)) + 1) * s.flipMin * 60000 - elapsed;
+    var flipMs = s.flipSec * 1000;
+    var nextFlipMs = (Math.floor(elapsed / flipMs) + 1) * flipMs - elapsed;
     ctx.setFont(FONT.small);
-    var info = 'Flip every ' + s.flipMin + ' min' +
+    var info = 'Flip every ' + fmtTimer(flipMs) +
       (s.running ? '  ·  next flip in ' + fmtTimer(nextFlipMs) : '');
     centerText(ctx, info, infoTop, W);
 
-    // flip-interval adjust
+    // flip-interval adjust (30-second steps)
     var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
     ctx.setFont(FONT.section);
     drawButton(ctx, env, '-', PAD, adjTop, bw, bh, 'flip-', {});
     ctx.setFont(FONT.body);
-    var lbl = 'Flip ' + s.flipMin + 'm';
+    var lbl = 'Flip ' + fmtTimer(flipMs);
     var lm = ctx.measureText(lbl);
     ctx.setColor('#000000');
     ctx.fillText(lbl, PAD + bw + GAP + Math.floor((bw - lm.width) / 2), adjTop + Math.floor((bh - lm.height) / 2));
