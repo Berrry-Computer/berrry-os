@@ -102,7 +102,11 @@ function transmit(env, to, body) {
 //   messages, so we persist the sent row ourselves. When NOT default the OEM
 //   stack writes it — inserting then would duplicate — so the insert is gated
 //   on isDefault. Best-effort: a failed insert never rejects the send.
+//   Also accepts (env, {to, body}) so the CLI/claude bridge — which dispatches
+//   every provider method as method(env, args) — can call it.
 function send(env, to, body) {
+  if (to && typeof to === 'object') { body = to.body; to = to.to; }
+  if (!to || !body) return Promise.reject('send needs to + body');
   return transmit(env, to, body).then(function() {
     isDefault(env).then(function(def) {
       if (!def) return;
