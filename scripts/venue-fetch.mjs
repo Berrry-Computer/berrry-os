@@ -433,9 +433,18 @@ const TODO = {
   instagram: "IG-only booking; manual/graph API",
   wix: "GET <site>/_api/wix-events-web/v1/events (needs instance)", "wix-events": "same as wix",
 };
+const GENERIC = /^(wordpress|wp-json|the-events-calendar|tribe-events)$/;
 function handlerFor(entry) {
   const kind = (entry.backend || {}).kind;
   if (kind && HANDLERS[kind]) return [kind, HANDLERS[kind]];
+  // Compound kind ("wordpress+etix", "wordpress+seetickets+eventbrite"): dispatch to
+  // the most specific vendor handler present, preferring a real ticketing vendor over
+  // the generic WordPress feed (which usually 404s for these).
+  if (kind && /[+]/.test(kind)) {
+    const toks = kind.split("+").map((s) => s.trim());
+    const pick = toks.find((t) => HANDLERS[t] && !GENERIC.test(t)) || toks.find((t) => HANDLERS[t]);
+    if (pick) return [pick, HANDLERS[pick]];
+  }
   if (kind && kind in TODO) return [kind, null];
   if (entry.access === "direct") return ["_direct", HANDLERS._direct];
   if (["image", "pdf", "auth"].includes(entry.access)) return [entry.access, null];
