@@ -92,23 +92,28 @@ var COL_GAP = 4;
 var TOP_AREA_Y = 0;
 var TOP_AREA_H = 0;
 
-// Draw a suit glyph. Black suits: solid black. Red suits: gray fill with a
-// black outline (halo of offset black glyphs) so red reads distinct from black
-// on the monochrome e-ink panel while the silhouette stays legible.
+// Draw a suit glyph. Black suits: solid black. Red suits: a black-outlined
+// glyph whose interior is a horizontal-hatch pattern (white stripes punched out
+// of black), which reads as a crisp "gray" on the monochrome e-ink panel where
+// a solid mid-gray would just dither to mud.
 function drawSuitGlyph(ctx, ch, x, y, red) {
   if (!red) {
     ctx.setColor('#000000');
     ctx.fillText(ch, x, y);
     return;
   }
+  var tm = ctx.measureText(ch);
+  // Solid black body (also serves as the outline once the interior is hatched).
   ctx.setColor('#000000');
-  for (var dx = -1; dx <= 1; dx++) {
-    for (var dy = -1; dy <= 1; dy++) {
-      if (dx || dy) ctx.fillText(ch, x + dx, y + dy);
-    }
-  }
-  ctx.setColor('#808080');
   ctx.fillText(ch, x, y);
+  // Hatch: diagonal white lines every 3px, clipped to the glyph cell so they
+  // only touch the black glyph and stay invisible over the white card.
+  ctx.clip(x, y, tm.width, tm.height);
+  ctx.setColor('#FFFFFF');
+  for (var d = -tm.height; d < tm.width; d += 3) {
+    ctx.drawLine(x + d, y, x + d + tm.height, y + tm.height);
+  }
+  ctx.unclip();
   ctx.setColor('#000000');
 }
 
