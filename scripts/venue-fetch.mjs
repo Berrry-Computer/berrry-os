@@ -85,7 +85,33 @@ async function hDirectHtml(entry, month) {
   return dates.map((d) => ({ date: d, act: "(needs title pass)", genre: "", start: 20, end: null, url: entry.url }));
 }
 
+async function hEventbrite(entry, month) {
+  // Keyless: the org "showmore" endpoint returns clean JSON (no OAuth). Paginate
+  // future events; each has name.text + start.local (ISO local) + end.local.
+  const id = (entry.backend || {}).id;
+  if (!id) return null;
+  const localHour = (iso) => (iso && iso.length >= 16 ? Number(iso.slice(11, 13)) + Number(iso.slice(14, 16)) / 60 : null);
+  const out = [];
+  for (let page = 1; page <= 8; page++) {
+    const url = `https://www.eventbrite.com/org/${id}/showmore/?type=future&page=${page}`;
+    const r = await get(url, { Accept: "application/json" });
+    let j; try { j = JSON.parse(r.text); } catch { return page === 1 ? null : out; }
+    const evs = (j.data || {}).events || [];
+    for (const e of evs) {
+      const local = e.start && e.start.local;
+      if (!local || local.slice(0, 7) !== month) continue;
+      if (e.status && e.status !== "live" && e.status !== "started") continue;
+      out.push({ date: local.slice(0, 10), act: (e.name && e.name.text) || "", genre: "",
+        start: localHour(local), end: localHour(e.end && e.end.local),
+        price: e.is_free ? "free" : (e.price_range || ""), url: e.url || entry.url });
+    }
+    if (!(j.data || {}).has_next_page) break;
+  }
+  return out;
+}
+
 const HANDLERS = {
+  eventbrite: hEventbrite,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   _direct: hDirectHtml,
