@@ -6,9 +6,11 @@
   "hood": "_",
   "address": "19 Broadway Blvd",
   "url": "https://macsat19broadway.com/events/",
-  "access": "direct",
+  "access": "js-api",
   "backend": {
-    "kind": "wordpress+eventbrite"
+    "kind": "eventbrite",
+    "id": "68173536473",
+    "detected": true
   },
   "recipe": "Old 19broadway.com is a dead parked lander. Real site macsat19broadway.com; GET /events server-rendered (bot-blocked curl -> use real UA). Tickets Eventbrite.",
   "genre": "DJ/Latin dance/live",

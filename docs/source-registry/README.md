@@ -49,6 +49,78 @@ access values:
 - `image` / `pdf` — schedule is a picture / PDF (vision read)
 - `auth` — behind login (e.g. Facebook) → cannot fetch headless
 
+## Parser architecture — every data source needs a proper parser
+
+The whole point of `backend.kind` is that **each data-source type maps to a
+deterministic (non-LLM) parser**. An agent reading a page is the slow fallback, not
+the design. The pipeline is: classify the source once → parse with the matching
+handler → cache the month. The LLM/vision path is reserved for sources that are
+*genuinely visual* and cannot be parsed:
+
+```
+data type                     -> parser
+--------------------------------------------------------------
+venuepilot/eventbrite/tm/dice/  non-LLM: vendor JSON API handler
+ seetickets/tixr/axs/etix/…      in scripts/venue-fetch.mjs (hXxx)
+squarespace / wp-tribe          non-LLM: documented JSON endpoint
+direct (schema.org ld+json)     non-LLM: parseLdEvents()
+image / pdf calendar            LLM / VISION (Gemini) — no parser exists
+auth (facebook/insta only)      manual / phone — unfetchable headless
+unknown (JS SPA, bot-walled)    escalate: WPE headless browser, then parse
+```
+
+Rule: **do not fake a parser with an agent when a deterministic one is possible.**
+If a `kind` has no handler yet, that's a TODO in `venue-fetch.mjs`, not a reason to
+loop an LLM over the page every day. Only `image`/`pdf` legitimately need vision.
+
+### Semi-universal parsers (selector-parametrized)
+
+Most `direct`/HTML and generic-JSON sources don't need a bespoke handler — they need
+one **configurable** parser driven by per-venue selectors in the descriptor. Two
+generic handlers cover the long tail:
+
+- **`html-list`** — CSS selectors over server-rendered HTML:
+  ```json
+  "backend": { "kind": "html-list",
+    "parser": { "item": ".eventlist-event", "act": ".eventlist-title",
+                "date": ".event-date@datetime", "start": ".event-time-localized-start",
+                "url": "a@href" } }
+  ```
+- **`json-map`** — a JSON path + field map over any JSON endpoint:
+  ```json
+  "backend": { "kind": "json-map", "api": "https://…/events.json",
+    "parser": { "root": "data.events", "act": "name.text", "date": "start.local",
+                "end": "end.local" } }
+  ```
+
+Selector syntax: `sel` = text of first match; `sel@attr` = an attribute; dotted path
+for JSON. A field can be a `[sel, /regex/]` pair to post-extract (e.g. pull a time
+out of a label). This turns "write a parser per venue" into "add a selector block per
+venue" — the code is written once, the config is per-source. Bespoke `hXxx` handlers
+stay only for vendors with quirky pagination/auth (venuepilot GraphQL, TM
+`__NEXT_DATA__`).
+
+### Classifier (`scripts/detect-backend.mjs`)
+
+One-time (per-venue) data-type classification so the registry's `backend.kind` is
+accurate — a wrong kind puts a fast venue on the slow agent path (this is how
+Ashkenaz sat mislabeled `squarespace` when it was `venuepilot`). Fetches each
+venue's event page once (parallel pool, fail-fast), matches ticketing/CMS
+signatures, extracts an account/venue id when exposed:
+
+```
+detect-backend.mjs                # classify all, print table + type summary
+detect-backend.mjs --changed      # only rows whose kind would change
+detect-backend.mjs --write        # apply HIGH-confidence (id-extracted) changes only
+detect-backend.mjs --write --force-med   # also apply medium (domain/keyword) guesses
+```
+
+Confidence matters: **high** = an id was extracted (venuepilot 1228, eventbrite org,
+dice slug) → safe to write. **medium** = a domain/keyword matched with no id → a
+guess (a footer link to a vendor doesn't prove events flow through it); review
+`--changed` before `--force-med`. Generic WordPress/`.jpg`/footer-Facebook are
+*hosting hints, not feeds* and are deliberately NOT auto-classified as parseable.
+
 ## Global fetch recipes
 
 - **js site → find the API FIRST.** `curl` the page, grep for the backend
