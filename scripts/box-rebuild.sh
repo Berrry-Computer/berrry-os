@@ -92,7 +92,14 @@ mkdir -p "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || KNOWN_HOSTS="$HOME/.ssh/know
 
 SSH="ssh -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
      -o UserKnownHostsFile=$KNOWN_HOSTS"
+# --append-verify is for resuming huge binary transfers (WPE/JSC libs) over a
+# flaky phone link. It must NOT be used for the source tree: it skips any file
+# whose destination is >= the source size, so a file that SHRANK (e.g. dc0e619
+# cut Android.mk from ~60 to 32 lines) is silently left stale on the box and you
+# build old sources. Use a plain delta rsync for source, --append-verify only
+# for the big prebuilt libs.
 RSYNC=(rsync -az --partial --append-verify --info=progress2 -e "$SSH")
+RSYNC_SRC=(rsync -az --partial --checksum --info=progress2 -e "$SSH")
 
 # 2. push a clean export of SOURCE_REF. The export directory keeps transfers
 # resumable via rsync without allowing unrelated working-tree edits into APKs.
@@ -107,7 +114,7 @@ if [ "$INCLUDE_WORKTREE_DIFF" = "1" ]; then
   log "applying local tracked diff on top of $SOURCE_REF"
   git diff --binary "$SOURCE_REF" | (cd "$SRC_TMP" && git apply --whitespace=nowarn --unsafe-paths -)
 fi
-"${RSYNC[@]}" --delete "$SRC_TMP"/ "user@$IP:work/berry-os/"
+"${RSYNC_SRC[@]}" --delete "$SRC_TMP"/ "user@$IP:work/berry-os/"
 
 # Ensure JSC prebuilts exist. They are intentionally not tracked in git archive
 # builds, so recover them from the box sysroot or the local runtime copy.
