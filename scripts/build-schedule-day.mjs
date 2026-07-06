@@ -48,12 +48,22 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|yoga)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|private event|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+// A text blocklist can't catch name-only comedy (a bare comedian name) or touring
+// musicals at multi-purpose theaters — those need a feed-supplied category, which not
+// all handlers capture. Known limitation; keyword-identifiable noise is dropped here.
 function isMusic(act) {
   if (!act) return false;
   const a = String(act).trim();
   if (!a || a[0] === "(") return false;   // empty / "(needs title pass)" stubs
   return !NONMUSIC.test(a);
+}
+// Decode HTML entities so cached acts (e.g. "Vito &amp; Friends") render clean.
+function decodeEntities(s) {
+  return String(s == null ? "" : s)
+    .replace(/&amp;/g, "&").replace(/&#0?39;|&rsquo;|&#8217;|&apos;/g, "'").replace(/&quot;|&#0?34;/g, '"')
+    .replace(/&#8211;|&ndash;/g, "–").replace(/&#8212;|&mdash;/g, "—").replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n));
 }
 
 function expand(cache, date, dow) {
@@ -111,7 +121,7 @@ if (doWrite && combo) {
   fs.mkdirSync(outdir, { recursive: true });
   const tracks = playing.map((e) => ({
     name: e.host,
-    events: [{ label: `${e.name}|${e.act || ""}|${e.genre || ""}|`, start: e.start ?? 20, end: e.end ?? 22 }],
+    events: [{ label: `${decodeEntities(e.name)}|${decodeEntities(e.act)}|${e.genre || ""}|`, start: e.start ?? 20, end: e.end ?? 22 }],
   }));
   const sched = { title: `Live music · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: date, start: 16, end: 25, packed: true, tracks };
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
