@@ -35,6 +35,7 @@ VERSION_CODE  ?= 1
 VERSION_NAME  ?= 1.0
 RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
 MANIFEST_URL_BASE ?= https://example.invalid
+BUNDLE_WPE ?= 0
 
 LOADER_APK := vibe-os-loader.apk
 
@@ -77,14 +78,14 @@ apk: ndk dex
 	rm -rf $(OUT)/apk_contents
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	cp $(OUT)/libs/arm64-v8a/libvibe_egltrace.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
+	@if [ "$(BUNDLE_WPE)" = "1" ] && [ -d third_party/wpe/lib/arm64-v8a ]; then \
+		cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
+		cp $(OUT)/libs/arm64-v8a/libvibe_egltrace.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
 		cp third_party/wpe/lib/arm64-v8a/*.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
 		if [ -f $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so ]; then \
 			cp $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so $(OUT)/apk_contents/lib/arm64-v8a/; \
@@ -175,7 +176,7 @@ loader-apk: ndk
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
-	@if [ -d third_party/wpe/lib/arm64-v8a ]; then \
+	@if [ "$(BUNDLE_WPE)" = "1" ] && [ -d third_party/wpe/lib/arm64-v8a ]; then \
 		cp third_party/wpe/lib/arm64-v8a/*.so* $(OUT)/loader_contents/lib/arm64-v8a/ 2>/dev/null || true; \
 		echo "  WPE libs bundled in APK"; \
 	fi

@@ -830,6 +830,8 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     char* spec = jsvalue_to_cstring(ctx, args[0]);
     if (b->nav_depth < 7) {
+        jni_bridge_hide_keyboard();
+        webview_hide();
         strncpy(b->nav_stack[b->nav_depth].spec, spec, 255);
         b->nav_stack[b->nav_depth].spec[255] = '\0';
         b->nav_stack[b->nav_depth].params_hash[0] = '\0';
@@ -875,6 +877,8 @@ static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRe
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeUndefined(ctx);
     if (b->nav_depth > 0) {
+        jni_bridge_hide_keyboard();
+        webview_hide();
         /* Destroy parameterized instance being popped */
         int top = b->nav_depth - 1;
         if (b->nav_stack[top].params_hash[0]) {
@@ -2350,6 +2354,29 @@ static JSValueRef js_env_web_set_view_height(JSContextRef ctx, JSObjectRef funct
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_web_set_rect(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 4) return JSValueMakeUndefined(ctx);
+    int x = (int)JSValueToNumber(ctx, args[0], exc);
+    int y = (int)JSValueToNumber(ctx, args[1], exc);
+    int w = (int)JSValueToNumber(ctx, args[2], exc);
+    int h = (int)JSValueToNumber(ctx, args[3], exc);
+    webview_set_rect(x, y, w, h);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_show(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    webview_show();
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_hide(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    webview_hide();
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_web_load(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeUndefined(ctx);
@@ -2374,49 +2401,8 @@ static JSValueRef js_env_web_loading(JSContextRef ctx, JSObjectRef function, JSO
 
 static JSValueRef js_env_web_draw(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
                                    size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    if (argc < 4) return JSValueMakeUndefined(ctx);
-    int x = (int)JSValueToNumber(ctx, args[0], exc);
-    int y = (int)JSValueToNumber(ctx, args[1], exc);
-    int w = (int)JSValueToNumber(ctx, args[2], exc);
-    int h = (int)JSValueToNumber(ctx, args[3], exc);
-
-    const uint32_t* pixels = webview_get_pixels();
-    if (!pixels) return JSValueMakeBoolean(ctx, 0);
-
-    JSCBridge* b = g_bridge;
-    int dx = b->draw_offset_x + x;
-    int dy = b->draw_offset_y + y;
-
-    if (x < 0) {
-        w += x;
-        dx -= x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        dy -= y;
-        y = 0;
-    }
-    if (w <= 0 || h <= 0) {
-        webview_pixels_clear_dirty();
-        return JSValueMakeBoolean(ctx, 0);
-    }
-    if (w > WEBVIEW_PX_W) w = WEBVIEW_PX_W;
-    if (h > WEBVIEW_PX_H) h = WEBVIEW_PX_H;
-
-    /* Blit the webview origin to the destination rect on screen. */
-    for (int row = 0; row < h; row++) {
-        int fb_y = dy + row;
-        if (fb_y < 0 || fb_y >= b->fb->h) continue;
-        for (int col = 0; col < w; col++) {
-            int fb_x = dx + col;
-            if (fb_x < 0 || fb_x >= b->fb->w) continue;
-            b->fb->pixels[fb_y * b->fb->w + fb_x] =
-                pixels[row * WEBVIEW_PX_W + col];
-        }
-    }
-    webview_pixels_clear_dirty();
-    return JSValueMakeBoolean(ctx, 1);
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    return JSValueMakeBoolean(ctx, 0);
 }
 
 static JSValueRef js_env_web_scroll(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -2424,6 +2410,14 @@ static JSValueRef js_env_web_scroll(JSContextRef ctx, JSObjectRef function, JSOb
     if (argc < 1) return JSValueMakeUndefined(ctx);
     int page = (int)JSValueToNumber(ctx, args[0], exc);
     webview_scroll_to_page(page);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_scroll_by(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                     size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int dy = (int)JSValueToNumber(ctx, args[0], exc);
+    webview_scroll_by(dy);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -2528,6 +2522,77 @@ static JSValueRef js_env_web_capture(JSContextRef ctx, JSObjectRef function, JSO
                                       size_t argc, const JSValueRef args[], JSValueRef* exc) {
     webview_capture();
     return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_tabs_create(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    char* url = NULL;
+    if (argc >= 1 && !JSValueIsUndefined(ctx, args[0]) && !JSValueIsNull(ctx, args[0])) {
+        url = jsvalue_to_cstring(ctx, args[0]);
+    }
+    int id = webview_tab_create(url ? url : "");
+    if (url) free(url);
+    return JSValueMakeNumber(ctx, id);
+}
+
+static JSValueRef js_env_web_tabs_switch(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int id = (int)JSValueToNumber(ctx, args[0], exc);
+    webview_tab_switch(id);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_tabs_close(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                         size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeUndefined(ctx);
+    int id = (int)JSValueToNumber(ctx, args[0], exc);
+    webview_tab_close(id);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_tabs_active(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                          size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeNumber(ctx, webview_tab_active());
+}
+
+static JSValueRef js_env_web_tabs_list(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    int count = webview_tab_count();
+    if (count < 0) count = 0;
+    if (count > 32) count = 32;
+    JSValueRef* vals = NULL;
+    if (count > 0) vals = (JSValueRef*)calloc((size_t)count, sizeof(JSValueRef));
+    int active = webview_tab_active();
+    for (int i = 0; i < count; i++) {
+        JSObjectRef tab = JSObjectMake(ctx, NULL, NULL);
+        int id = webview_tab_id_at(i);
+        set_prop_number(ctx, tab, "id", id);
+        set_prop_string(ctx, tab, "title", webview_tab_title_at(i));
+        set_prop_string(ctx, tab, "url", webview_tab_url_at(i));
+        set_prop_bool(ctx, tab, "loading", webview_tab_loading_at(i));
+        set_prop_bool(ctx, tab, "active", id == active);
+        vals[i] = tab;
+    }
+    JSObjectRef arr = JSObjectMakeArray(ctx, count, vals, NULL);
+    if (vals) free(vals);
+    return arr;
+}
+
+static JSValueRef js_env_web_set_chrome_rects(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                              size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 12) return JSValueMakeUndefined(ctx);
+    int v[12];
+    for (int i = 0; i < 12; i++) v[i] = (int)JSValueToNumber(ctx, args[i], exc);
+    webview_set_chrome_rects(v[0], v[1], v[2], v[3],
+                             v[4], v[5], v[6], v[7],
+                             v[8], v[9], v[10], v[11]);
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_env_web_consume_chrome_action(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+                                                   size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    return JSValueMakeNumber(ctx, webview_consume_chrome_action());
 }
 
 /* ---- env.close(spec, params) — destroy instance and delete state ---- */
@@ -3006,14 +3071,18 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "image", js_env_image);
     register_func(ctx, env, "imageInfo", js_env_imageInfo);
 
-    /* web (headless WebView) */
+    /* web (Android WebView overlay) */
     JSObjectRef web = JSObjectMake(ctx, NULL, NULL);
     register_func(ctx, web, "setViewHeight", js_env_web_set_view_height);
+    register_func(ctx, web, "setRect", js_env_web_set_rect);
+    register_func(ctx, web, "show", js_env_web_show);
+    register_func(ctx, web, "hide", js_env_web_hide);
     register_func(ctx, web, "load", js_env_web_load);
     register_func(ctx, web, "ready", js_env_web_ready);
     register_func(ctx, web, "loading", js_env_web_loading);
     register_func(ctx, web, "draw", js_env_web_draw);
     register_func(ctx, web, "scroll", js_env_web_scroll);
+    register_func(ctx, web, "scrollBy", js_env_web_scroll_by);
     register_func(ctx, web, "page", js_env_web_page);
     register_func(ctx, web, "title", js_env_web_title);
     register_func(ctx, web, "url", js_env_web_url);
@@ -3026,6 +3095,17 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, web, "deleteSurrounding", js_env_web_deletesurrounding);
     register_func(ctx, web, "dirty", js_env_web_dirty);
     register_func(ctx, web, "capture", js_env_web_capture);
+    register_func(ctx, web, "setChromeRects", js_env_web_set_chrome_rects);
+    register_func(ctx, web, "consumeChromeAction", js_env_web_consume_chrome_action);
+
+    JSObjectRef tabs = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, tabs, "create", js_env_web_tabs_create);
+    register_func(ctx, tabs, "switch", js_env_web_tabs_switch);
+    register_func(ctx, tabs, "close", js_env_web_tabs_close);
+    register_func(ctx, tabs, "active", js_env_web_tabs_active);
+    register_func(ctx, tabs, "list", js_env_web_tabs_list);
+    set_prop_value(ctx, web, "tabs", tabs);
+
     set_prop_value(ctx, env, "web", web);
 
     /* universal JNI bridge */
@@ -3394,6 +3474,8 @@ void jsc_nav_clear(JSCBridge* bridge) {
 
 void jsc_nav_push(JSCBridge* bridge, const char* spec) {
     if (!bridge || !spec || bridge->nav_depth >= 7) return;
+    jni_bridge_hide_keyboard();
+    webview_hide();
     strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
     bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
     bridge->nav_stack[bridge->nav_depth].params_hash[0] = '\0';
@@ -3416,8 +3498,10 @@ int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out) {
 }
 
 void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
-                               const char* params_hash, const char* params_json) {
+                              const char* params_hash, const char* params_json) {
     if (!bridge || !spec || bridge->nav_depth >= 7) return;
+    jni_bridge_hide_keyboard();
+    webview_hide();
     strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
     bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
     if (params_hash) {

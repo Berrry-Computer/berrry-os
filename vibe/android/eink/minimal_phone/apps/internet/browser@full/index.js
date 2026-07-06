@@ -1,23 +1,290 @@
-// Browser — headless WebView rendered page-by-page for e-ink
-// Uses env.web.* API (offscreen WebView → pixel buffer → framebuffer)
+// Browser - canvas chrome around a real Android WebView overlay.
+// The WebView is positioned in the content rect; Java constrains touch scrolls
+// to half a viewport per swipe for e-ink-friendly navigation.
 
-const HEADER_H = 72;
-const FOOTER_H = 72;
-const CONTENT_Y = HEADER_H;
-function contentH(env) { return env.h - HEADER_H - FOOTER_H; }
-
-// WPE keysym map for navigation/edit commands that should still go through raw key events.
-const WPE_KEYS = {
+const WEB_KEYS = {
     Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
     Delete: 0xffff, ArrowLeft: 0xff51, ArrowUp: 0xff52,
     ArrowRight: 0xff53, ArrowDown: 0xff54, ' ': 0x0020,
 };
+
+function browserChrome(env) {
+    var bottomPad = uiFooterBottomPad(env);
+    var footerInset = uiFooterHorizontalInset(env);
+    var headerH = uiPagerHeight(env, { base: 108, min: 82, max: 132 });
+    var footerH = uiPagerHeight(env, { base: 96, min: 76, max: 120 }) + bottomPad;
+    if (headerH + footerH > env.h - 120) {
+        headerH = Math.max(72, Math.floor(env.h * 0.13));
+        footerH = Math.max(68, Math.floor(env.h * 0.12));
+    }
+    return {
+        headerH: headerH,
+        footerH: footerH,
+        bottomPad: bottomPad,
+        footerInset: footerInset,
+        contentY: headerH,
+        contentH: Math.max(1, env.h - headerH - footerH),
+        footerY: env.h - footerH,
+        backW: uiTouchSize(env, 104, { min: 84, max: 132 }),
+        barPad: Math.max(GAP, Math.floor(PAD * 0.7)),
+    };
+}
+
+function iconZone(ctx, env, icon, x, y, w, h, id) {
+    env.hitZone(x, y, w, h, id);
+    var sz = Math.min(uiIconSize(env, 44, { min: 34, max: 58 }), w - GAP, h - GAP);
+    drawIcon(ctx, icon, x + Math.floor((w - sz) / 2), y + Math.floor((h - sz) / 2), sz, sz);
+}
+
+function normalizeUrl(text) {
+    var url = (text || '').trim();
+    if (!url) return '';
+    if (/^https?:\/\//.test(url)) return url;
+    if (url.indexOf('.') >= 0 && url.indexOf(' ') < 0) return 'https://' + url;
+    return 'https://www.google.com/search?q=' + encodeURIComponent(url);
+}
+
+function tabsApi(env) {
+    return env.web && env.web.tabs ? env.web.tabs : null;
+}
+
+function tabList(env) {
+    var tabs = tabsApi(env);
+    return tabs ? tabs.list() : [];
+}
+
+function activeTabId(env) {
+    var tabs = tabsApi(env);
+    return tabs ? tabs.active() : 0;
+}
+
+function switchToTab(env, s, id) {
+    var tabs = tabsApi(env);
+    if (!tabs || !id) return;
+    tabs.switch(id);
+    s.activeTabId = id;
+    s.mode = 'browser';
+    s.typing = false;
+    s.input_text = '';
+    env.hideKeyboard();
+    env.timeout(80);
+}
+
+function startUrl(env, s, url) {
+    s.url = normalizeUrl(url);
+    s.input_text = '';
+    s.cursor = 0;
+    s.typing = false;
+    s._loaded_url = '';
+    var tabs = tabsApi(env);
+    if (tabs && tabs.active() <= 0) {
+        var id = tabs.create('');
+        tabs.switch(id);
+        s.activeTabId = id;
+    }
+    env.hideKeyboard();
+}
+
+function syncOverlay(env, s, chrome) {
+    env.web.setViewHeight(chrome.contentH);
+    env.web.setRect(0, chrome.contentY, env.w, chrome.contentH);
+    if (!s.url) {
+        env.web.hide();
+        return;
+    }
+    env.web.show();
+    if (s._loaded_url !== s.url) {
+        env.web.load(s.url);
+        s._loaded_url = s.url;
+    }
+}
+
+function drawHeader(ctx, env, s, chrome) {
+    ctx.setColor('#000000');
+    env.hitZone(0, 0, chrome.backW, chrome.headerH, 'back_btn');
+    var iconSz = uiIconSize(env, 58, { min: 46, max: 78 });
+    drawIcon(ctx, 'back', Math.floor((chrome.backW - iconSz) / 2),
+        Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
+
+    var urlX = chrome.backW;
+    var tabW = chrome.backW;
+    var tabX = env.w - tabW;
+    var urlW = Math.max(1, tabX - urlX - chrome.barPad);
+    ctx.setFont(FONT.small);
+    var textM = ctx.measureText('https://');
+    var barH = clamp(chrome.headerH - chrome.barPad * 2, textM.height + GAP * 3, 88);
+    var barY = Math.floor((chrome.headerH - barH) / 2);
+
+    ctx.setLineWidth(uiControlStroke(env));
+    ctx.strokeRect(urlX, barY, urlW, barH);
+    ctx.setLineWidth(1);
+    env.hitZone(urlX, 0, urlW, chrome.headerH, 'url_bar');
+
+    var textY = barY + Math.floor((barH - textM.height) / 2);
+    var text = s.typing ? s.input_text : (s.url || 'Enter URL or search');
+    ctx.clip(urlX + GAP, barY + 2, Math.max(1, urlW - GAP * 2), barH - 4);
+    ctx.fillText(text, urlX + GAP, textY);
+    if (s.typing) {
+        var before = text.slice(0, s.cursor);
+        var cx = urlX + GAP + ctx.measureText(before).width;
+        ctx.fillRect(cx, barY + 5, 2, barH - 10);
+    }
+    ctx.unclip();
+
+    drawTabButton(ctx, env, tabX, 0, tabW, chrome.headerH, Math.max(1, tabList(env).length || 1));
+
+    ctx.fillRect(0, chrome.headerH - RULE * 2, env.w, RULE * 2);
+}
+
+function drawStartPage(ctx, env, s, chrome) {
+    ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.title);
+    centerText(ctx, 'Browser', chrome.contentY + Math.max(PAD, Math.floor(chrome.contentH * 0.12)), env.w);
+
+    var rowH = Math.max(48, FONT.body + PAD);
+    var y = chrome.contentY + Math.max(70, Math.floor(chrome.contentH * 0.22));
+    var x = PAD;
+    var w = env.w - PAD * 2;
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < s.bookmarks.length && y + rowH <= chrome.footerY - GAP; i++) {
+        drawButton(ctx, env, s.bookmarks[i].label, x, y, w, rowH, 'bm_' + i);
+        y += rowH + GAP;
+    }
+    ctx.unclip();
+}
+
+function drawLoadingHint(ctx, env, chrome) {
+    ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'Loading...', chrome.contentY + Math.floor(chrome.contentH / 2), env.w);
+    ctx.unclip();
+}
+
+function drawTabButton(ctx, env, x, y, w, h, count) {
+    env.hitZone(x, y, w, h, 'tabs_btn');
+    ctx.setLineWidth(uiControlStroke(env));
+    ctx.strokeRect(x + GAP, y + GAP, w - GAP * 2, h - GAP * 2);
+    ctx.setLineWidth(1);
+    ctx.setFont(FONT.small);
+    var label = String(count);
+    var m = ctx.measureText(label);
+    ctx.fillText(label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+}
+
+function chromeTouchRects(env, chrome) {
+    var tabW = chrome.backW;
+    var tabX = env.w - tabW;
+    var y = chrome.footerY + RULE;
+    var h = Math.max(1, chrome.footerH - RULE - chrome.bottomPad);
+    var btn = Math.min(uiTouchSize(env, 96, { min: 76, max: 112 }), h);
+    var btnY = y + Math.floor((h - btn) / 2);
+    var leftX = chrome.footerInset;
+    return {
+        tab: { x: tabX, y: 0, w: tabW, h: chrome.headerH },
+        back: { x: leftX, y: btnY, w: btn, h: btn },
+        fwd: { x: leftX + btn + GAP, y: btnY, w: btn, h: btn },
+    };
+}
+
+function syncChromeTouchRects(env, chrome, enabled) {
+    if (!env.web.setChromeRects) return;
+    if (!enabled) {
+        env.web.setChromeRects(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
+    var r = chromeTouchRects(env, chrome);
+    env.web.setChromeRects(r.tab.x, r.tab.y, r.tab.w, r.tab.h,
+        r.back.x, r.back.y, r.back.w, r.back.h,
+        r.fwd.x, r.fwd.y, r.fwd.w, r.fwd.h);
+}
+
+function drawFooter(ctx, env, s, chrome, loading) {
+    ctx.setColor('#000000');
+    ctx.fillRect(0, chrome.footerY, env.w, RULE);
+    if (!s.url) return;
+
+    var y = chrome.footerY + RULE;
+    var h = Math.max(1, chrome.footerH - RULE - chrome.bottomPad);
+    var btn = Math.min(uiTouchSize(env, 96, { min: 76, max: 112 }), h);
+    var btnY = y + Math.floor((h - btn) / 2);
+    ctx.setFont(FONT.small);
+
+    var leftX = chrome.footerInset;
+    var rightLimit = env.w - chrome.footerInset;
+
+    iconZone(ctx, env, 'back', leftX, btnY, btn, btn, 'web_back');
+    iconZone(ctx, env, 'chevron_right', leftX + btn + GAP, btnY, btn, btn, 'web_fwd');
+
+    var title = loading ? 'Loading...' : (env.web.title() || env.web.url());
+    if (title) {
+        var titleX = leftX + btn * 2 + GAP * 3;
+        var maxTitleW = rightLimit - titleX;
+        if (maxTitleW > 90) {
+            var tm = ctx.measureText(title);
+            var textY = y + Math.floor((h - tm.height) / 2);
+            var tt = truncateText(ctx, title, maxTitleW);
+            ctx.clip(titleX, y, maxTitleW, h);
+            ctx.fillText(tt, titleX, textY);
+            ctx.unclip();
+        }
+    }
+}
+
+function drawTabsOverview(ctx, env, s, chrome, tabs) {
+    env.web.hide();
+    ctx.clear('#ffffff');
+    ctx.setColor('#000000');
+
+    var iconSz = uiIconSize(env, 58, { min: 46, max: 78 });
+    env.hitZone(0, 0, chrome.backW, chrome.headerH, 'tabs_back');
+    drawIcon(ctx, 'back', Math.floor((chrome.backW - iconSz) / 2),
+        Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
+
+    var plusW = chrome.backW;
+    env.hitZone(env.w - plusW, 0, plusW, chrome.headerH, 'new_tab');
+    drawIcon(ctx, 'plus', env.w - plusW + Math.floor((plusW - iconSz) / 2),
+        Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
+
+    ctx.setFont(FONT.title);
+    var title = 'Tabs';
+    var tm = ctx.measureText(title);
+    ctx.fillText(title, Math.floor((env.w - tm.width) / 2), Math.floor((chrome.headerH - tm.height) / 2));
+    ctx.fillRect(0, chrome.headerH - RULE * 2, env.w, RULE * 2);
+
+    var rowH = Math.max(86, FONT.body + FONT.small + GAP * 5);
+    var closeW = uiTouchSize(env, 72, { min: 60, max: 92 });
+    var y = chrome.headerH;
+    var activeId = activeTabId(env);
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < tabs.length && y + rowH <= env.h; i++) {
+        var tab = tabs[i];
+        var id = tab.id;
+        var rowId = 'tab_' + id;
+        var closeId = 'tab_close_' + id;
+        env.hitZone(0, y, env.w - closeW, rowH, rowId);
+        env.hitZone(env.w - closeW, y, closeW, rowH, closeId);
+        if (id === activeId) ctx.fillRect(0, y, RULE * 2, rowH);
+        ctx.setFont(FONT.body);
+        var name = tab.title || tab.url || 'New tab';
+        ctx.fillText(truncateText(ctx, name, env.w - closeW - PAD * 2), PAD, y + GAP * 2);
+        ctx.setFont(FONT.small);
+        var u = tab.url || 'about:blank';
+        ctx.fillText(truncateText(ctx, u, env.w - closeW - PAD * 2), PAD, y + GAP * 3 + FONT.body);
+        drawIcon(ctx, 'close', env.w - closeW + Math.floor((closeW - FONT.back) / 2),
+            y + Math.floor((rowH - FONT.back) / 2), FONT.back, FONT.back);
+        ctx.fillRect(PAD, y + rowH - RULE, env.w - PAD * 2, RULE);
+        y += rowH;
+    }
+}
 
 module.exports = {
 
 init(env) {
     initState(env, {
         url: '',
+        mode: 'browser',
         typing: false,
         input_text: '',
         cursor: 0,
@@ -27,247 +294,171 @@ init(env) {
             { label: 'Lite CNN', url: 'https://lite.cnn.com' },
         ],
     });
-    // Reset transient state that shouldn't persist
     env.state.typing = false;
     env.state.input_text = '';
-    // WebView view height is set in render() once env.h is known
-    // Re-load URL if state was restored (WebView is fresh after restart)
-    if (env.state.url) {
-        env.web.load(env.state.url);
-    }
+    env.state.cursor = 0;
+    env.state._loaded_url = '';
+    env.state.mode = 'browser';
 },
 
 render(ctx, env) {
-    const s = env.state;
-    const w = env.w;
-    const CONTENT_H = contentH(env);
-    const footerY = env.h - FOOTER_H;
-
-    // Push view height to WebView whenever it changes (covers cold start and
-    // future resizes). Cheap no-op when unchanged.
-    if (s._lastViewH !== CONTENT_H) {
-        env.web.setViewHeight(CONTENT_H);
-        s._lastViewH = CONTENT_H;
-    }
+    var s = env.state;
+    var chrome = browserChrome(env);
+    var tabs = tabList(env);
+    var chromeAction = env.web.consumeChromeAction ? env.web.consumeChromeAction() : 0;
 
     ctx.clear('#ffffff');
 
-    // Handle back navigation
-    if (handleBack(env)) return;
-
-    const ready = env.web.ready();
-    const loading = env.web.loading();
-    const pageInfo = env.web.page();
-
-    // ---- Input handling ----
-
-    // Swipes always work, even in typing mode
-    if (env.input.swipe && env.input.swipe.active) {
-        if (env.input.swipe.dir === 'left') {
-            if (pageInfo.current < pageInfo.total - 1) {
-                env.web.scroll(pageInfo.current + 1);
-                s.typing = false;
+    if (s.mode === 'tabs') {
+        syncChromeTouchRects(env, chrome, false);
+        if (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'tabs_back') {
+            s.mode = 'browser';
+            env.timeout(40);
+            return;
+        } else if (env.input.hit === 'new_tab') {
+            var nid = env.web.tabs.create('');
+            switchToTab(env, s, nid);
+            s.url = '';
+            s._loaded_url = '';
+            return;
+        } else {
+            for (var ti = 0; ti < tabs.length; ti++) {
+                var id = tabs[ti].id;
+                if (env.input.hit === 'tab_' + id) {
+                    switchToTab(env, s, id);
+                    s.url = tabs[ti].url || '';
+                    s._loaded_url = s.url;
+                    return;
+                } else if (env.input.hit === 'tab_close_' + id) {
+                    env.web.tabs.close(id);
+                    if (tabs.length <= 1) {
+                        var blank = env.web.tabs.create('');
+                        switchToTab(env, s, blank);
+                        s.url = '';
+                        s._loaded_url = '';
+                    }
+                    env.timeout(80);
+                }
             }
-        } else if (env.input.swipe.dir === 'right') {
-            if (pageInfo.current > 0) {
-                env.web.scroll(pageInfo.current - 1);
-                s.typing = false;
-            }
+        }
+        drawTabsOverview(ctx, env, s, chrome, tabList(env));
+        return;
+    }
+
+    if (chromeAction === 1) {
+        s.mode = 'tabs';
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.hide();
+        syncChromeTouchRects(env, chrome, false);
+        drawTabsOverview(ctx, env, s, chrome, tabList(env));
+        return;
+    } else if (chromeAction === 2) {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.back();
+    } else if (chromeAction === 3) {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.forward();
+    }
+
+    if (s.typing && (env.input.key === 'Escape' || env.input.key === 'Back')) {
+        s.typing = false;
+        env.hideKeyboard();
+    } else if (backPressed(env) || env.input.hit === 'back_btn') {
+        env.web.hide();
+        env.hideKeyboard();
+        env.back();
+        return;
+    }
+
+    var ready = env.web.ready();
+    var loading = env.web.loading();
+    var liveUrl = env.web.url();
+    if (!s.typing && liveUrl && s._loaded_url && liveUrl !== s.url) {
+        s.url = liveUrl;
+        s._loaded_url = liveUrl;
+    }
+
+    if (env.input.hit === 'url_bar') {
+        s.typing = true;
+        s.input_text = s.url || liveUrl || '';
+        s.cursor = s.input_text.length;
+        env.showKeyboard('text');
+    } else if (env.input.hit === 'tabs_btn') {
+        s.mode = 'tabs';
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.hide();
+        syncChromeTouchRects(env, chrome, false);
+        drawTabsOverview(ctx, env, s, chrome, tabList(env));
+        return;
+    } else if (env.input.hit === 'web_back') {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.back();
+    } else if (env.input.hit === 'web_fwd') {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.forward();
+    } else if (!s.url && !loading) {
+        for (var i = 0; i < s.bookmarks.length; i++) {
+            if (env.input.hit === 'bm_' + i) startUrl(env, s, s.bookmarks[i].url);
         }
     }
 
     if (s.typing) {
-        // URL bar editing mode
         if (env.input.key === 'Enter') {
-            let url = s.input_text.trim();
-            if (url && !url.match(/^https?:\/\//)) {
-                if (url.includes('.')) {
-                    url = 'https://' + url;
-                } else {
-                    url = 'https://www.google.com/search?q=' + encodeURIComponent(url);
-                }
-            }
-            if (url) {
-                s.url = url;
-                env.web.load(url);
-            }
-            s.typing = false;
-            s.input_text = '';
-        } else if (env.input.key === 'Escape') {
-            s.typing = false;
+            startUrl(env, s, s.input_text);
         } else if (env.input.key === 'Backspace') {
             if (s.cursor > 0) {
                 s.input_text = s.input_text.slice(0, s.cursor - 1) + s.input_text.slice(s.cursor);
                 s.cursor--;
             }
+        } else if (env.input.key === 'ArrowLeft') {
+            s.cursor = Math.max(0, s.cursor - 1);
+        } else if (env.input.key === 'ArrowRight') {
+            s.cursor = Math.min(s.input_text.length, s.cursor + 1);
         } else if (env.input.text && env.input.text.length === 1) {
             s.input_text = s.input_text.slice(0, s.cursor) + env.input.text + s.input_text.slice(s.cursor);
             s.cursor++;
         }
-    } else if (env.input.key) {
-        // Navigation mode — use the WebKit IME path for text and backspace.
-        if (env.input.key === 'Backspace') {
+    } else if (s.url && env.input.key) {
+        if (env.input.key === 'PageDown') {
+            env.web.scrollBy(Math.floor(chrome.contentH / 2));
+        } else if (env.input.key === 'PageUp') {
+            env.web.scrollBy(-Math.floor(chrome.contentH / 2));
+        } else if (env.input.key === 'Backspace') {
             env.web.deleteSurrounding(-1, 1);
         } else if (env.input.text && env.input.text.length === 1) {
             env.web.commitText(env.input.text);
         }
-        var keysym = WPE_KEYS[env.input.key];
+        var keysym = WEB_KEYS[env.input.key];
         if (keysym && env.input.key !== 'Backspace' && !(env.input.text && env.input.text.length === 1)) {
-            env.web.sendKey(keysym, 1, 0); // key down
-            env.web.sendKey(keysym, 0, 0); // key up
+            env.web.sendKey(keysym, 1, 0);
+            env.web.sendKey(keysym, 0, 0);
         }
     }
 
-    // ---- Hit zone handling ----
-    if (env.input.hit === 'url_bar') {
-        s.typing = true;
-        s.input_text = s.url || '';
-        s.cursor = s.input_text.length;
-    } else if (env.input.hit === 'prev_page') {
-        if (pageInfo.current > 0) env.web.scroll(pageInfo.current - 1);
-    } else if (env.input.hit === 'next_page') {
-        if (pageInfo.current < pageInfo.total - 1) env.web.scroll(pageInfo.current + 1);
-    } else if (env.input.hit === 'web_back') {
-        s.typing = false;
-        env.web.back();
-    } else if (env.input.hit === 'web_fwd') {
-        s.typing = false;
-        env.web.forward();
-    } else if (env.input.hit === 'web_content' && ready) {
-        // Forward tap to WebView (convert from widget coords to content coords)
-        s.typing = false;
-        var tx = env.input.touch.x;
-        var ty = env.input.touch.y - CONTENT_Y;
-        if (tx >= 0 && ty >= 0 && tx < w && ty < CONTENT_H) {
-            env.web.tap(tx, ty);
-        }
+    syncOverlay(env, s, chrome);
+    syncChromeTouchRects(env, chrome, !!s.url);
+
+    drawHeader(ctx, env, s, chrome);
+    if (!s.url) {
+        drawStartPage(ctx, env, s, chrome);
+    } else if (!ready && loading) {
+        drawLoadingHint(ctx, env, chrome);
     }
+    drawFooter(ctx, env, s, chrome, loading);
 
-    // Check bookmark taps
-    if (!s.url && !loading) {
-        for (let i = 0; i < s.bookmarks.length; i++) {
-            if (env.input.hit === 'bm_' + i) {
-                s.url = s.bookmarks[i].url;
-                env.web.load(s.url);
-            }
-        }
-    }
-
-    // ---- Draw header ----
-    ctx.setColor('#000000');
-
-    // Back button (72px touch target). Use the shared back icon so the glyph
-    // matches drawHeader/clock/simcity (was a bare U+2190 arrow).
-    env.hitZone(0, 0, 72, HEADER_H, 'back_btn');
-    drawIcon(ctx, 'back', PAD, Math.floor((HEADER_H - FONT.back) / 2), FONT.back, FONT.back);
-
-    // URL bar — vertically centered in header
-    const urlX = 56;
-    const urlW = w - urlX - PAD;
-    const barY = 12;
-    const barH = HEADER_H - 24;
-    ctx.setLineWidth(uiControlStroke(env));
-    ctx.strokeRect(urlX, barY, urlW, barH);
-    ctx.setLineWidth(1);
-    env.hitZone(urlX, 0, urlW, HEADER_H, 'url_bar');
-
-    ctx.setFont(FONT.small);
-    // y = top of text cell (stb_truetype renders downward from y)
-    var textY = barY + Math.floor((barH - FONT.small) / 2);
-    if (s.typing) {
-        var display = s.input_text || '';
-        ctx.clip(urlX + 4, barY + 2, urlW - 8, barH - 4);
-        ctx.fillText(display, urlX + 8, textY);
-        var before = display.slice(0, s.cursor);
-        var cursorX = urlX + 8 + ctx.measureText(before).width;
-        ctx.fillRect(cursorX, barY + 4, 2, barH - 8);
-        ctx.unclip();
-    } else {
-        var displayUrl = s.url || 'Enter URL or search...';
-        ctx.clip(urlX + 4, barY + 2, urlW - 8, barH - 4);
-        ctx.fillText(displayUrl, urlX + 8, textY);
-        ctx.unclip();
-    }
-
-    // Header rule
-    ctx.setColor('#000000');
-    ctx.fillRect(0, HEADER_H - RULE, w, RULE);
-
-    // ---- Draw content ----
-    env.hitZone(0, CONTENT_Y, w, CONTENT_H, 'web_content');
-    ctx.clip(0, CONTENT_Y, w, CONTENT_H);
-    if (ready || env.web.dirty()) {
-        // Blit WebView pixels — show partial content while still loading
-        env.web.draw(0, CONTENT_Y, w, CONTENT_H);
-        if (loading) env.timer(200);
-    } else if (loading || s.url) {
-        ctx.setFont(FONT.body);
-        centerText(ctx, 'Loading...', CONTENT_Y + CONTENT_H / 2, w);
-        env.timer(200);
-    } else if (!s.url) {
-        // Show bookmarks / start page
-        ctx.setFont(FONT.title);
-        centerText(ctx, 'Browser', CONTENT_Y + 60, w);
-
-        ctx.setFont(FONT.body);
-        let by = CONTENT_Y + 100;
-        for (let i = 0; i < s.bookmarks.length; i++) {
-            const bm = s.bookmarks[i];
-            drawButton(ctx, env, bm.label, PAD, by, w - PAD * 2, 44, 'bm_' + i);
-            by += 52;
-        }
-    }
-
-    ctx.unclip();
-
-    // ---- Draw footer ----
-    // footerY computed at top of render()
-    ctx.setColor('#000000');
-    ctx.fillRect(0, footerY, w, RULE);
-
-    if (ready || loading) {
-        ctx.setFont(FONT.small);
-        var ftY = footerY + Math.floor((FOOTER_H - FONT.small) / 2);
-
-        // Web back/forward (left side, 72px touch targets)
-        env.hitZone(0, footerY, 72, FOOTER_H, 'web_back');
-        ctx.fillText('\u25C0', 24, ftY);
-
-        env.hitZone(72, footerY, 72, FOOTER_H, 'web_fwd');
-        ctx.fillText('\u25B6', 96, ftY);
-
-        // Page counter (centered) with prev/next (72px touch targets)
-        var pageStr = (pageInfo.current + 1) + ' / ' + pageInfo.total;
-        var pm = ctx.measureText(pageStr);
-        var pcX = (w - pm.width) / 2;
-
-        env.hitZone(pcX - 72, footerY, 72, FOOTER_H, 'prev_page');
-        ctx.fillText('\u2039', pcX - 28, ftY);
-
-        ctx.fillText(pageStr, pcX, ftY);
-
-        env.hitZone(pcX + pm.width, footerY, 72, FOOTER_H, 'next_page');
-        ctx.fillText('\u203A', pcX + pm.width + 14, ftY);
-
-        // Title (right side, with padding)
-        var title = env.web.title();
-        if (title) {
-            var maxTitleW = w - (pcX + pm.width + 50) - PAD;
-            if (maxTitleW > 40) {
-                var tt = truncateText(ctx, title, maxTitleW);
-                rightText(ctx, tt, ftY, w);
-            }
-        }
-    }
-
-    // Re-render if pixels become dirty (async capture completed)
-    if (env.web.dirty()) {
-        env.timer(100);
-    }
+    if (s.url) env.timer(700);
 },
 
 destroy(env) {
+    env.web.hide();
+    env.hideKeyboard();
     env.cancelTimers();
 }
 
-}; // export default
+};

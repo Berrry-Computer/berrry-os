@@ -128,6 +128,13 @@ public class VibeNativeActivity extends NativeActivity {
             + getResources().getConfiguration().keyboard);
     }
 
+    @Override
+    protected void onPause() {
+        hideSoftInput();
+        WebViewBridge.hide();
+        super.onPause();
+    }
+
     private PowerManager.WakeLock alarmWake;
 
     /**

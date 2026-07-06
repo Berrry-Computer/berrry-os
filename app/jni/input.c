@@ -97,6 +97,8 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_DPAD_DOWN: return "ArrowDown";
         case AKEYCODE_DPAD_LEFT: return "ArrowLeft";
         case AKEYCODE_DPAD_RIGHT: return "ArrowRight";
+        case AKEYCODE_PAGE_UP: return "PageUp";
+        case AKEYCODE_PAGE_DOWN: return "PageDown";
         case AKEYCODE_BACK: return "Back";
         case AKEYCODE_VOLUME_UP: return "VolumeUp";
         case AKEYCODE_VOLUME_DOWN: return "VolumeDown";
