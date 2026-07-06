@@ -108,11 +108,30 @@ weekday and merging `dated` on that date — zero network once cached.
 ## Tools (Node, `scripts/`)
 
 - `venue-fetch.mjs --coverage` — matrix of which `backend.kind`/`access` types have
-  a working processor vs still need one (frequency-ranked worklist).
-- `venue-fetch.mjs --host <host> <YYYY-MM>` — dispatch to the type's handler
-  (squarespace `?format=json`, WP/tribe `wp-json/tribe/events`, direct-HTML scrape;
-  eventbrite/ticketmaster/wix/image/pdf/… documented in the `TODO` table) and write
-  the month cache. Preserves an existing `weekly`.
+  a working processor vs still need one (frequency-ranked worklist). Currently
+  **198 / 313** active venues processable.
+- `venue-fetch.mjs --host <host> <YYYY-MM>` — dispatch to the type's handler and
+  write the month cache (preserves an existing `weekly`).
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).
+
+### Implemented processors (all keyless)
+
+| kind / access | how |
+| --- | --- |
+| `eventbrite` | `eventbrite.com/org/<id>/showmore/?type=future` JSON, paginated |
+| `ticketmaster` | scrape venue page `__NEXT_DATA__` → `pageProps.eventsJsonLD` (schema.org MusicEvent, **local** startDate). Needs **browser-shaped headers** — a plain UA hits the PerimeterX header wall; the JS "challenge" is a red herring, the data still ships. No Discovery API key. |
+| `venuepilot` | POST `venuepilot.co/graphql` with `accountIds:[<id>]` (see recipe above) |
+| `squarespace` | `<events-url>?format=json` |
+| `wordpress` / `the-events-calendar` / `tribe-events` | `<origin>/wp-json/tribe/events/v1/events` |
+| `direct` (`access`) | extract schema.org `ld+json` Event objects (name + startDate); date-only stubs if no markup |
+
+### Not keyless (need another path — see the `TODO` table in `venue-fetch.mjs`)
+
+- **Cloudflare-walled** (`tock`, `seetickets`, `tixr`): 403 to `fetch`; need the
+  on-device WPE headless browser.
+- **`ticketweb`** (TM-owned): venue page `ld+json` is org metadata only; events
+  come from a keyed angular API.
+- **Per-tenant token / keyed** (`wix`, `showare`, `ovationtix`, `axs`, `tessitura`).
+- **Not a feed** (`auth`, `image`, `pdf`, `instagram`): vision-OCR or manual.
