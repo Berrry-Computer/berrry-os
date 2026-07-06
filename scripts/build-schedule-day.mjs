@@ -44,13 +44,25 @@ function priority(entry, dow) {
   if ((entry.music_days || []).includes(dow)) return 0;
   return 1;
 }
+// Raw ticketing/ld+json feeds carry non-music noise (fitness classes, dining
+// specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
+// them here so the schedule stays live-music. Blocklist (music genres are too
+// varied to allowlist); default = keep.
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|yoga)\b/i;
+function isMusic(act) {
+  if (!act) return false;
+  const a = String(act).trim();
+  if (!a || a[0] === "(") return false;   // empty / "(needs title pass)" stubs
+  return !NONMUSIC.test(a);
+}
+
 function expand(cache, date, dow) {
   const out = [];
   for (const w of cache.weekly || [])
-    if ((w.days || []).includes(dow))
+    if ((w.days || []).includes(dow) && isMusic(w.act))
       out.push(Object.fromEntries(["act", "genre", "start", "end", "note"].filter((k) => k in w).map((k) => [k, w[k]])));
   for (const d of cache.dated || [])
-    if (d.date === date) { const { date: _, ...rest } = d; out.push(rest); }
+    if (d.date === date && isMusic(d.act)) { const { date: _, ...rest } = d; out.push(rest); }
   return out;
 }
 function daysBetween(a, b) { return Math.round((a - b) / 86400000); }
