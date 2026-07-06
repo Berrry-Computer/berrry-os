@@ -13,11 +13,21 @@
 // Event: {date, act, genre, start, end, doors?, price?, age?, url?}
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const ROOT = "/storage/emulated/0/berry-os";
 const CACHE = path.join(ROOT, "vibe/data/sources/venue");
 const REG = path.join(ROOT, "docs/source-registry/venue");
+// Stale-while-revalidate progress marker: a running --fill publishes {total,done,…}
+// here so a widget can show "updating N/M" and know when to stop re-polling.
+const REFRESH = path.join(ROOT, "vibe/data/sources/_refresh");
+const SELF = fileURLToPath(import.meta.url);
 const UA = "Mozilla/5.0 (Android) VibeOS-venue-fetch";
+function writeProgress(month, p) {
+  fs.mkdirSync(REFRESH, { recursive: true });
+  fs.writeFileSync(path.join(REFRESH, month + ".json"), JSON.stringify(p) + "\n");
+}
 
 function walk(dir, hit) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -247,6 +257,11 @@ function coverage(reg) {
   for (const [k, n] of rows(need)) console.log(`  ${String(n).padStart(4)}  ${k.padEnd(22)} ${(TODO[k] || "(add handler)").slice(0, 44)}`);
 }
 
+function existingDated(host, month) {
+  const fp = path.join(CACHE, host, month + ".json");
+  if (!fs.existsSync(fp)) return 0;
+  try { return (JSON.parse(fs.readFileSync(fp, "utf8")).dated || []).length; } catch { return 0; }
+}
 function cacheFresh(host, month, staleDays) {
   const fp = path.join(CACHE, host, month + ".json");
   if (!fs.existsSync(fp)) return false;
@@ -258,7 +273,15 @@ function cacheFresh(host, month, staleDays) {
 // Sweep every covered venue that lacks a fresh month cache, fetch with a small
 // concurrency pool. `--force` refetches even fresh ones; `--stale-days N` sets the
 // freshness window (default 31). Zero-network day builds want this run once/month.
-async function fill(reg, month, { conc = 6, staleDays = 31, force = false } = {}) {
+// Rebuild the L4 summary for a viewed date/combo from the current L3 caches, so a
+// widget reading the summary sees the sweep fill in progressively. Reuses the
+// sibling build-schedule-day script (single source of assembly + music-filter logic).
+function rebuildSummary(date, combo) {
+  const build = path.join(path.dirname(SELF), "build-schedule-day.mjs");
+  const r = spawnSync("node", [build, date, "--combo", combo, "--write"], { encoding: "utf8" });
+  return r.status === 0;
+}
+async function fill(reg, month, { conc = 6, staleDays = 31, force = false, rebuildDate = null, combo = null, publishMs = 4000 } = {}) {
   const jobs = [];
   for (const e of Object.values(reg)) {
     if (e.active === false) continue;
@@ -267,19 +290,37 @@ async function fill(reg, month, { conc = 6, staleDays = 31, force = false } = {}
     if (!force && cacheFresh(e.host, month, staleDays)) continue;
     jobs.push([e, kind, fn]);
   }
-  console.log(`fill ${month}: ${jobs.length} venues to fetch (conc ${conc})\n`);
-  let ok = 0, empty = 0, err = 0, events = 0, i = 0;
+  const total = jobs.length;
+  console.log(`fill ${month}: ${total} venues to fetch (conc ${conc})` + (rebuildDate && combo ? ` -> live-rebuild ${rebuildDate}/${combo}` : "") + `\n`);
+  let ok = 0, empty = 0, err = 0, events = 0, i = 0, done = 0, dirty = false;
+  const started = new Date().toISOString();
+  const mark = (running) => writeProgress(month, { month, combo, date: rebuildDate, total, done, ok, empty, err, running, started, updated: new Date().toISOString() });
+  mark(true);
+  // Debounced publish: coalesce many per-venue L3 writes into a handful of L4
+  // rebuilds so e-ink repaints a dozen times over the sweep, not once per venue.
+  const timer = setInterval(() => {
+    mark(true);
+    if (dirty && rebuildDate && combo) { dirty = false; rebuildSummary(rebuildDate, combo); }
+  }, publishMs);
   async function worker() {
     while (i < jobs.length) {
       const [e, kind, fn] = jobs[i++];
       try {
         const dated = await fn(e, month);
         if (dated == null) { empty++; console.log(`  ~ ${e.host.padEnd(30)} ${kind} -> nothing`); }
-        else { writeCache(e.host, month, dated); ok++; events += dated.length; console.log(`  + ${e.host.padEnd(30)} ${kind} -> ${dated.length}`); }
+        // An empty result must NOT wipe an existing non-empty cache — curated/agent
+        // data would be lost when a handler simply can't read this venue's feed. Only
+        // write empty as dark-provenance when there's nothing to protect.
+        else if (dated.length === 0 && existingDated(e.host, month) > 0) { empty++; console.log(`  = ${e.host.padEnd(30)} ${kind} -> 0 (kept existing)`); }
+        else { writeCache(e.host, month, dated); ok++; events += dated.length; dirty = true; console.log(`  + ${e.host.padEnd(30)} ${kind} -> ${dated.length}`); }
       } catch (err2) { err++; console.log(`  ! ${e.host.padEnd(30)} ${kind} -> ERR ${String(err2.message || err2).slice(0, 40)}`); }
+      done++;
     }
   }
   await Promise.all(Array.from({ length: conc }, worker));
+  clearInterval(timer);
+  if (rebuildDate && combo) rebuildSummary(rebuildDate, combo);   // final catch-up
+  mark(false);
   console.log(`\ndone: ${ok} cached (${events} events), ${empty} empty, ${err} errored`);
 }
 
@@ -290,8 +331,13 @@ const reg = loadRegistry();
 if (args.includes("--coverage")) {
   coverage(reg);
 } else if (args.includes("--fill")) {
-  const month = args.find((a) => /^\d{4}-\d{2}$/.test(a)) || new Date().toISOString().slice(0, 7);
-  await fill(reg, month, { conc: Number(opt("--conc", 6)), staleDays: Number(opt("--stale-days", 31)), force: args.includes("--force") });
+  // --rebuild <YYYY-MM-DD> --combo <c> turns the sweep into a live progressive fill:
+  // it republishes that summary every --publish ms and writes a progress marker
+  // (vibe/data/sources/_refresh/<month>.json) the widget polls for "updating N/M".
+  const rebuildDate = opt("--rebuild", null);
+  const month = args.find((a) => /^\d{4}-\d{2}$/.test(a)) || (rebuildDate ? rebuildDate.slice(0, 7) : new Date().toISOString().slice(0, 7));
+  await fill(reg, month, { conc: Number(opt("--conc", 6)), staleDays: Number(opt("--stale-days", 31)), force: args.includes("--force"),
+    rebuildDate: rebuildDate === true ? null : rebuildDate, combo: opt("--combo", null), publishMs: Number(opt("--publish", 4000)) });
 } else if (opt("--host", null)) {
   const host = opt("--host", null);
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));

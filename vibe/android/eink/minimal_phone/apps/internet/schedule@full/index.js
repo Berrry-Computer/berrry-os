@@ -54,6 +54,22 @@ function planDate(env) {
   return m ? m[1] : dateKey(env);
 }
 
+// Live background-refresh progress for this plan's month, written by
+// `venue-fetch --fill --rebuild`. Returns {done,total} while a sweep runs (so the
+// header can show "updating N/M" and the widget re-polls as the summary refills),
+// else null. Stale-while-revalidate: the summary already shows cached venues; this
+// just signals more are landing.
+function refreshStatus(env) {
+  try {
+    var mo = planDate(env).slice(0, 7);
+    var s = env.fs && env.fs.read && env.fs.read('sources/_refresh/' + mo + '.json');
+    if (!s) return null;
+    var j = JSON.parse(s);
+    if (!j || !j.running) return null;
+    return { done: j.done || 0, total: j.total || 0 };
+  } catch (e) { return null; }
+}
+
 // Build the event-detail handoff from a track event's pipe label + fields.
 // Label convention: venue | act | genre/time | location.
 function eventDetail(env, ev) {
@@ -140,6 +156,16 @@ module.exports = {
     var title = (plan && plan.title) || 'Schedule';
 
     var subtitle = plan && plan.subtitle;
+    // Progressive fill: while a background sweep runs, show "updating N/M" and
+    // re-poll (freshPlan reloads the summary each time --fill republishes it).
+    var rs = refreshStatus(env);
+    if (rs) {
+      var prog = 'updating ' + rs.done + '/' + rs.total;
+      subtitle = subtitle ? (subtitle + ' · ' + prog) : prog;
+      if (env.timer) env.timer(2500);
+    } else if (env.cancelTimers) {
+      env.cancelTimers();
+    }
     var y;
     if (embedded) {
       // The host owns the header bar (modal_host draws Back + title). Hand it our
