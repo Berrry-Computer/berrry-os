@@ -115,7 +115,8 @@ async function hDirectHtml(entry, month) {
 async function hVenuepilot(entry, month) {
   // Keyless GraphQL. accountId in backend.id; introspection off so field names
   // are fixed (see source-registry/README). Fetch a month window.
-  const id = (entry.backend || {}).id;
+  const b = entry.backend || {};
+  const id = b.accountId ?? b.id;   // schema uses accountId; tolerate legacy id
   if (!id || !/^\d+$/.test(String(id))) return null;
   const end = month + "-01";
   const y = Number(month.slice(0, 4)), mo = Number(month.slice(5, 7));

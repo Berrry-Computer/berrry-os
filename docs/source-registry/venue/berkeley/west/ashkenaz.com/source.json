@@ -8,10 +8,11 @@
   "url": "https://www.ashkenaz.com/full-calendar",
   "access": "js-api",
   "backend": {
-    "kind": "squarespace",
-    "api": "…/api/open/GetItemsByMonth or events collection JSON"
+    "kind": "venuepilot",
+    "accountId": 1228,
+    "graphql": "https://www.venuepilot.co/graphql"
   },
-  "recipe": "Squarespace calendar - fetch the collection JSON (append ?format=json to the calendar URL, or the /api/open/GetItemsByMonth endpoint).",
+  "recipe": "Site is Squarespace-hosted but events/ticketing run through VenuePilot (accountId 1228). POST venuepilot.co/graphql paginatedEvents with accountIds:[1228] for the date range (authoritative, whole month in one pull).",
   "genre": "world / dance / roots",
   "notes": "Community center; dance lessons + shows.",
   "dark_days": [
