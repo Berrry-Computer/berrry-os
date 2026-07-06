@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// Multi-format venue processor: turn ANY venue's source into a month cache.
+// The registry records how to read each venue (`access` + `backend.kind`); this
+// dispatches to a handler per data type instead of blindly fetching HTML that
+// JS-renders to nothing. Output is the month cache build-schedule-day.mjs reads:
+//   vibe/data/sources/venue/<host>/<YYYY-MM>.json
+//
+//   venue-fetch.mjs --coverage                  # which data types are processable
+//   venue-fetch.mjs --host yoshis.com 2026-07   # fetch one venue's month
+//   venue-fetch.mjs --queue 2026-07-06 --limit 20
+//
+// A handler is async (entry, month) -> [events] | null  (null = not implemented).
+// Event: {date, act, genre, start, end, doors?, price?, age?, url?}
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = "/storage/emulated/0/berry-os";
+const CACHE = path.join(ROOT, "vibe/data/sources/venue");
+const REG = path.join(ROOT, "docs/source-registry/venue");
+const UA = "Mozilla/5.0 (Android) VibeOS-venue-fetch";
+
+function walk(dir, hit) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, hit);
+    else hit(p);
+  }
+}
+function loadRegistry() {
+  const reg = {};
+  walk(REG, (p) => {
+    if (path.basename(p) === "source.json") {
+      const o = JSON.parse(fs.readFileSync(p, "utf8"));
+      reg[o.host] = o;
+    }
+  });
+  return reg;
+}
+async function get(url, headers = {}) {
+  try {
+    const ctl = AbortSignal.timeout(25000);
+    const r = await fetch(url, { headers: { "User-Agent": UA, ...headers }, signal: ctl, redirect: "follow" });
+    return { ok: r.ok, status: r.status, text: await r.text() };
+  } catch (e) {
+    return { ok: false, status: 0, text: "", err: String(e) };
+  }
+}
+const hourOf = (d) => d.getUTCHours() + d.getUTCMinutes() / 60;
+
+// ---- handlers ----
+async function hSquarespace(entry, month) {
+  const url = entry.url.split("?")[0].replace(/\/$/, "") + "?format=json";
+  const r = await get(url);
+  let data; try { data = JSON.parse(r.text); } catch { return null; }
+  const out = [];
+  for (const it of data.items || []) {
+    if (!it.startDate) continue;
+    const d = new Date(it.startDate);
+    if (d.toISOString().slice(0, 7) !== month) continue;
+    out.push({ date: d.toISOString().slice(0, 10), act: it.title || "", genre: "",
+      start: hourOf(d), end: null,
+      url: entry.url.split("?")[0].replace(/\/$/, "") + "/" + (it.urlId || "") });
+  }
+  return out;
+}
+async function hWpTribe(entry, month) {
+  const base = (entry.url.match(/^https?:\/\/[^/]+/) || [""])[0];
+  const url = `${base}/wp-json/tribe/events/v1/events?start_date=${month}-01&per_page=50`;
+  const r = await get(url);
+  let data; try { data = JSON.parse(r.text); } catch { return null; }
+  const out = [];
+  for (const ev of data.events || []) {
+    const st = ev.start_date || "";
+    if (!st.startsWith(month)) continue;
+    const hh = st.length >= 16 ? Number(st.slice(11, 13)) + Number(st.slice(14, 16)) / 60 : 20;
+    out.push({ date: st.slice(0, 10), act: ev.title || "", genre: "", start: hh, end: null, url: ev.url || entry.url });
+  }
+  return out;
+}
+async function hDirectHtml(entry, month) {
+  const r = await get(entry.url);
+  if (!r.text || !/<html/i.test(r.text)) return null;
+  const dates = [...new Set([...r.text.matchAll(new RegExp(`${month}-\\d\\d`, "g"))].map((m) => m[0]))].sort();
+  if (!dates.length) return null;
+  return dates.map((d) => ({ date: d, act: "(needs title pass)", genre: "", start: 20, end: null, url: entry.url }));
+}
+
+const HANDLERS = {
+  squarespace: hSquarespace, "squarespace-events": hSquarespace,
+  "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
+  _direct: hDirectHtml,
+};
+const TODO = {
+  eventbrite: "GET eventbriteapi.com/v3/organizations/<id>/events?token= (OAuth)",
+  ticketmaster: "GET app.ticketmaster.com/discovery/v2/events?venueId=<id>&apikey=",
+  axs: "no open API; scrape AXS embed window.__data JSON",
+  showare: "GET <sub>.showare.com; parse EventList JSON", "accesso-showare": "same as showare",
+  tessitura: "TN Express Web API (site creds) or scrape calendar JSON",
+  audienceview: "AV Ovation public REST /api/v1 per tenant",
+  ovationtix: "GET web.ovationtix.com/trs/api/rest/Production?clientId=<id>",
+  dice: "GET api.dice.fm/v1/events?venue= (public app key)",
+  tixr: "GET tixr.com/api groups events JSON",
+  seetickets: "scrape seetickets embed / wp-json feed",
+  ticketweb: "no open API; scrape ticketweb org page JSON-LD",
+  tock: "exploretock.com experience JSON",
+  image: "download flyer; vision OCR (Gemini) -> events",
+  pdf: "download; pdftotext -layout then parse rows",
+  auth: "login-gated; manual capture only",
+  instagram: "IG-only booking; manual/graph API",
+  wix: "GET <site>/_api/wix-events-web/v1/events (needs instance)", "wix-events": "same as wix",
+};
+function handlerFor(entry) {
+  const kind = (entry.backend || {}).kind;
+  if (kind && HANDLERS[kind]) return [kind, HANDLERS[kind]];
+  if (kind && kind in TODO) return [kind, null];
+  if (entry.access === "direct") return ["_direct", HANDLERS._direct];
+  if (["image", "pdf", "auth"].includes(entry.access)) return [entry.access, null];
+  return [kind || entry.access || "unknown", null];
+}
+function writeCache(host, month, dated, weekly) {
+  const dir = path.join(CACHE, host);
+  fs.mkdirSync(dir, { recursive: true });
+  const fp = path.join(dir, month + ".json");
+  const prev = fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, "utf8")) : {};
+  const out = { host, month, fetched: new Date().toISOString().slice(0, 10),
+    tz: "America/Los_Angeles", weekly: weekly ?? prev.weekly ?? [], dated };
+  fs.writeFileSync(fp, JSON.stringify(out, null, 2) + "\n");
+}
+function coverage(reg) {
+  const have = {}, need = {};
+  for (const e of Object.values(reg)) {
+    if (e.active === false) continue;
+    const [kind, fn] = handlerFor(e);
+    const t = fn ? have : need;
+    t[kind] = (t[kind] || 0) + 1;
+  }
+  const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+  const rows = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]);
+  console.log(`# processor coverage — ${sum(have) + sum(need)} active venues\n`);
+  console.log(`COVERED (${sum(have)}):`);
+  for (const [k, n] of rows(have)) console.log(`  ${String(n).padStart(4)}  ${k}`);
+  console.log(`\nNEEDS PROCESSOR (${sum(need)}):`);
+  for (const [k, n] of rows(need)) console.log(`  ${String(n).padStart(4)}  ${k.padEnd(22)} ${(TODO[k] || "(add handler)").slice(0, 44)}`);
+}
+
+const args = process.argv.slice(2);
+const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? (args[i + 1] ?? true) : d; };
+const reg = loadRegistry();
+
+if (args.includes("--coverage")) {
+  coverage(reg);
+} else if (opt("--host", null)) {
+  const host = opt("--host", null);
+  const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));
+  const entry = reg[host] || { host, url: "https://" + host, access: "direct" };
+  const [kind, fn] = handlerFor(entry);
+  if (!fn) console.log(`${host}: no processor for '${kind}'. ${TODO[kind] || ""}`);
+  else {
+    const dated = await fn(entry, month);
+    if (dated == null) console.log(`${host}: ${kind} handler returned nothing (JS/blocked?). ${TODO[kind] || ""}`);
+    else { writeCache(host, month, dated); console.log(`${host}: ${kind} -> ${dated.length} dated events cached for ${month}`); }
+  }
+} else {
+  console.log("usage: venue-fetch.mjs --coverage | --host <host> <YYYY-MM>");
+}

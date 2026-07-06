@@ -1,10 +1,25 @@
 {
-  "host": "tupperandreed.com", "type": "venue", "name": "Tupper & Reed",
-  "city": "berkeley", "hood": "downtown", "address": "2271 Shattuck Ave",
+  "host": "tupperandreed.com",
+  "type": "venue",
+  "name": "Tupper & Reed",
+  "city": "berkeley",
+  "hood": "downtown",
+  "address": "2271 Shattuck Ave",
   "url": "https://www.tupperandreed.com/music-calendar",
   "access": "direct",
   "recipe": "The /music-calendar page renders act + date to a plain fetch. Read the day cell.",
   "genre": "jazz / DJ",
   "active": true,
-  "notes": "Cocktail bar in a former music-store building. Live bands Thursday, rotating DJs and bands Friday-Saturday; DARK for music Sun-Wed. No cover typical."
+  "notes": "Cocktail bar in a former music-store building. Live bands Thursday, rotating DJs and bands Friday-Saturday; DARK for music Sun-Wed. No cover typical.",
+  "dark_days": [
+    "sun",
+    "mon",
+    "tue",
+    "wed"
+  ],
+  "music_days": [
+    "thu",
+    "fri",
+    "sat"
+  ]
 }

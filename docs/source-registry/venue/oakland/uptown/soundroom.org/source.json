@@ -13,5 +13,16 @@
   "recipe": "Squarespace; fetch /events plain-HTML listings; tickets Eventbrite.",
   "genre": "jazz",
   "active": true,
-  "notes": "Listening room."
+  "notes": "Listening room.",
+  "dark_days": [
+    "sun",
+    "mon",
+    "tue",
+    "wed"
+  ],
+  "music_days": [
+    "thu",
+    "fri",
+    "sat"
+  ]
 }

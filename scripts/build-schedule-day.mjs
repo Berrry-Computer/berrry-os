@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+// Assemble a day's live-music schedule from per-venue MONTH CACHES. Zero network.
+// Reads vibe/data/sources/venue/<host>/<YYYY-MM>.json, expands `weekly`
+// residencies for the target weekday and merges `dated` one-offs on that date.
+// Venues are ordered by the registry's dark_days so the caller fetches
+// probable-active rooms first (dark_days is a PRIORITY hint, never a hard skip).
+//
+//   build-schedule-day.mjs 2026-07-06
+//   build-schedule-day.mjs 2026-07-06 --combo bay-area__live-music --write
+//   build-schedule-day.mjs 2026-07-06 --stale-days 31
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = "/storage/emulated/0/berry-os";
+const CACHE = path.join(ROOT, "vibe/data/sources/venue");
+const REG = path.join(ROOT, "docs/source-registry/venue");
+const DOW = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+function walk(dir, hit) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, hit);
+    else hit(p);
+  }
+}
+function loadRegistry() {
+  const reg = {};
+  walk(REG, (p) => {
+    if (path.basename(p) === "source.json") {
+      const o = JSON.parse(fs.readFileSync(p, "utf8"));
+      reg[o.host] = o;
+    }
+  });
+  return reg;
+}
+function monthCache(host, month) {
+  const p = path.join(CACHE, host, month + ".json");
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
+}
+function priority(entry, dow) {
+  if (!entry) return 1;
+  if (entry.active === false) return 9;
+  if ((entry.dark_days || []).includes(dow)) return 5;
+  if ((entry.music_days || []).includes(dow)) return 0;
+  return 1;
+}
+function expand(cache, date, dow) {
+  const out = [];
+  for (const w of cache.weekly || [])
+    if ((w.days || []).includes(dow))
+      out.push(Object.fromEntries(["act", "genre", "start", "end", "note"].filter((k) => k in w).map((k) => [k, w[k]])));
+  for (const d of cache.dated || [])
+    if (d.date === date) { const { date: _, ...rest } = d; out.push(rest); }
+  return out;
+}
+function daysBetween(a, b) { return Math.round((a - b) / 86400000); }
+
+const args = process.argv.slice(2);
+const date = args[0];
+const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? (args[i + 1] ?? true) : d; };
+if (!date) { console.error("usage: build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write] [--stale-days N]"); process.exit(1); }
+
+const staleDays = Number(opt("--stale-days", 31));
+const combo = opt("--combo", null);
+const doWrite = args.includes("--write");
+const dt = new Date(date + "T00:00:00Z");
+const dow = DOW[(dt.getUTCDay() + 6) % 7];
+const month = date.slice(0, 7);
+const reg = loadRegistry();
+const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+
+const hosts = new Set([...Object.keys(reg), ...(fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : [])]);
+const playing = [], fetchQueue = [];
+for (const host of hosts) {
+  const entry = reg[host];
+  const prio = priority(entry, dow);
+  const c = monthCache(host, month);
+  let stale = true;
+  if (c) {
+    const age = c.fetched ? daysBetween(today, new Date(c.fetched + "T00:00:00Z")) : 9999;
+    stale = c.month !== month || age > staleDays;
+  }
+  const name = (entry || {}).name || host;
+  if (c && !stale) for (const ev of expand(c, date, dow)) playing.push({ host, name, ...ev });
+  else if (prio < 9) fetchQueue.push([prio, host, name, c ? "stale" : "missing"]);
+}
+playing.sort((a, b) => (a.start ?? 99) - (b.start ?? 99));
+fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
+
+console.log(`# ${date} (${dow}) — ${playing.length} events from cache`);
+for (const e of playing)
+  console.log(`  ${String(e.start ?? "?").padStart(5)} ${e.name.slice(0, 24).padEnd(24)} ${(e.act || "").slice(0, 30)}`);
+console.log(`\n# FETCH QUEUE (${fetchQueue.length}) — probable-active first`);
+for (const [prio, host, name, why] of fetchQueue.slice(0, 40))
+  console.log(`  p${prio} ${host.padEnd(32)} ${why}  (${name.slice(0, 28)})`);
+
+if (doWrite && combo) {
+  const outdir = path.join(ROOT, "vibe/data/summary", date, combo);
+  fs.mkdirSync(outdir, { recursive: true });
+  const tracks = playing.map((e) => ({
+    name: e.host,
+    events: [{ label: `${e.name}|${e.act || ""}|${e.genre || ""}|`, start: e.start ?? 20, end: e.end ?? 22 }],
+  }));
+  const sched = { title: `Live music · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: date, start: 16, end: 25, packed: true, tracks };
+  fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
+  console.log(`\nwrote ${outdir}/schedule.json (${tracks.length} tracks)`);
+}

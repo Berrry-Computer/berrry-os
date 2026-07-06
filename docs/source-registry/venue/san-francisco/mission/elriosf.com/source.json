@@ -14,5 +14,8 @@
   "recipe": "Squarespace w/ embedded Tockify SPA (calname elriosf2), empty to plain fetch. Tockify pinboard JSON often 404s; confirm via funcheap/DoTheBay.",
   "genre": "queer DJ dance",
   "active": true,
-  "notes": "Mostly DJ nights."
+  "notes": "Mostly DJ nights.",
+  "dark_days": [
+    "mon"
+  ]
 }

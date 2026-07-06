@@ -11,5 +11,9 @@
   "recipe": "WordPress; /event-calendar server-rendered w/ /event/<slug> pages.",
   "genre": "jazz",
   "active": true,
-  "notes": "Wed-Sat, two seatings."
+  "notes": "Wed-Sat, two seatings.",
+  "dark_days": [
+    "mon",
+    "tue"
+  ]
 }

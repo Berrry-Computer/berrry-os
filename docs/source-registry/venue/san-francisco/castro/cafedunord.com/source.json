@@ -13,5 +13,8 @@
   "recipe": "Server-rendered (Live Nation-presented); tickets ticketweb.",
   "genre": "indie/singer-songwriter",
   "active": true,
-  "notes": ""
+  "notes": "",
+  "dark_days": [
+    "mon"
+  ]
 }

@@ -11,5 +11,8 @@
   "recipe": "Squarespace; shows in plain HTML -> /find-a-show/<date><slug> with acts/times/price.",
   "genre": "blues",
   "active": true,
-  "notes": "Seated dinner+show; two sets nightly."
+  "notes": "Seated dinner+show; two sets nightly.",
+  "dark_days": [
+    "mon"
+  ]
 }

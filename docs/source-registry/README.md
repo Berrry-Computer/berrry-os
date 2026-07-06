@@ -78,3 +78,41 @@ access values:
 2. For each source, fetch per its `access`/`recipe`.
 3. Write captures to `vibe/data/sources/<date>/<city>/<hood>/<host>/…json`, then the
    curated answer to `vibe/data/summary/<slug>/`.
+
+## Scheduling fields (prioritize fetches, don't skip)
+
+Optional per-venue fields that make a daily build cheap:
+
+- `dark_days`: `["sun","mon"]` — weekdays the venue has no music. A **priority
+  hint only** — the builder de-prioritizes these, never hard-skips (special shows
+  land on dark days). Lowercase 3-letter weekdays.
+- `music_days`: `["thu","fri","sat"]` — known-active weekdays; boosts fetch priority.
+- `active: false` — permanently closed; dropped from candidates.
+
+## Month cache (fetch once per month)
+
+Per-venue fetched schedules live at
+`vibe/data/sources/venue/<host>/<YYYY-MM>.json` (gitignored, on-device):
+
+```json
+{ "host":"thesaloonsf.com", "month":"2026-07", "fetched":"2026-07-05",
+  "tz":"America/Los_Angeles",
+  "weekly":[ {"days":["mon"],"act":"Peter Lindman","genre":"blues","start":16,"end":20,"note":"matinee"} ],
+  "dated": [ {"date":"2026-07-06","act":"Mitch Polzak","genre":"blues","start":21.5,"end":25.5} ] }
+```
+
+`weekly` = residencies (expand per weekday, no per-date fetch); `dated` = one
+monthly calendar pull. A day is assembled by expanding `weekly` for the target
+weekday and merging `dated` on that date — zero network once cached.
+
+## Tools (Node, `scripts/`)
+
+- `venue-fetch.mjs --coverage` — matrix of which `backend.kind`/`access` types have
+  a working processor vs still need one (frequency-ranked worklist).
+- `venue-fetch.mjs --host <host> <YYYY-MM>` — dispatch to the type's handler
+  (squarespace `?format=json`, WP/tribe `wp-json/tribe/events`, direct-HTML scrape;
+  eventbrite/ticketmaster/wix/image/pdf/… documented in the `TODO` table) and write
+  the month cache. Preserves an existing `weekly`.
+- `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
+  month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
+  cache is missing/stale (probable-active first).
