@@ -158,10 +158,12 @@ module.exports = {
     var subtitle = plan && plan.subtitle;
     // Progressive fill: while a background sweep runs, show "updating N/M" and
     // re-poll (freshPlan reloads the summary each time --fill republishes it).
+    // Pure read/display surface: show live progress when a sweep is running (the AGENT
+    // kicks refresh in the background — the widget never triggers a fetch itself), and
+    // re-poll while it runs so freshPlan reloads the summary as it republishes.
     var rs = refreshStatus(env);
     if (rs) {
-      var prog = 'updating ' + rs.done + '/' + rs.total;
-      subtitle = subtitle ? (subtitle + ' · ' + prog) : prog;
+      subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
       if (env.timer) env.timer(2500);
     } else if (env.cancelTimers) {
       env.cancelTimers();
