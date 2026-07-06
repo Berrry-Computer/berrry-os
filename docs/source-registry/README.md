@@ -105,6 +105,13 @@ Per-venue fetched schedules live at
 monthly calendar pull. A day is assembled by expanding `weekly` for the target
 weekday and merging `dated` on that date — zero network once cached.
 
+**Dark = empty month cache.** A cache that was fetched (has `fetched`) but has no
+`weekly` and no `dated` means "checked the venue's July calendar, no events all
+month" → the venue is dark for every day that month and stays out of the FETCH
+QUEUE. Dark is tracked per-month, not per-date: if we checked July and July is
+empty, it's dark. (A venue with a stale/absent cache is *unknown*, not dark, and
+is still queued.)
+
 ## Tools (Node, `scripts/`)
 
 - `venue-fetch.mjs --coverage` — matrix of which `backend.kind`/`access` types have
