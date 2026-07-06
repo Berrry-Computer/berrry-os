@@ -281,6 +281,41 @@ async function fetchCalendarImage(entry) {
   fs.writeFileSync(out, buf);
   return out;
 }
+// etix venues embed etix.com/ticket/p/<id>/<slug> links whose slug carries the act
+// AND the date, e.g. `mark-curry-wed7826-oakland-yoshis` = Wed 7/8/26. Parse both from
+// the page's links — no API key, whole month in one fetch.
+function etixDate(s) {
+  let year, rest;
+  if (s.length >= 6 && /^(19|20)\d\d$/.test(s.slice(-4))) { year = s.slice(-4); rest = s.slice(0, -4); }
+  else { year = "20" + s.slice(-2); rest = s.slice(0, -2); }
+  let M, D;
+  if (rest.length === 2) { M = rest[0]; D = rest[1]; }
+  else if (rest.length === 3) { if (+rest.slice(1) >= 1 && +rest.slice(1) <= 31) { M = rest[0]; D = rest.slice(1); } else { M = rest.slice(0, 2); D = rest[2]; } }
+  else if (rest.length === 4) { M = rest.slice(0, 2); D = rest.slice(2); }
+  else return null;
+  M = +M; D = +D;
+  if (!(M >= 1 && M <= 12 && D >= 1 && D <= 31)) return null;
+  return `${year}-${("0" + M).slice(-2)}-${("0" + D).slice(-2)}`;
+}
+async function hEtix(entry, month) {
+  const r = await getPage(entry.host, entry.url || ("https://www." + entry.host), BROWSER);
+  if (!r.text) return null;
+  const slugs = [...new Set([...r.text.matchAll(/etix\.com\/ticket\/p\/\d+\/([a-z0-9-]+)/gi)].map((m) => m[1]))];
+  const out = [], seen = new Set();
+  for (const slug of slugs) {
+    const dm = slug.match(/-(?:mon|tue|wed|thu|fri|sat|sun)(\d{4,7})(?:-|$)/i);
+    if (!dm) continue;
+    const date = etixDate(dm[1]);
+    if (!date || !date.startsWith(month)) continue;
+    let act = slug.slice(0, dm.index).replace(/-/g, " ").replace(/\s+/g, " ").trim();
+    act = act.replace(/\bfeat\b/gi, "feat.").replace(/\b\w/g, (c) => c.toUpperCase());
+    const key = date + "|" + act;
+    if (!act || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ date, act, genre: "", start: null, end: null, url: entry.url || ("https://www." + entry.host) });
+  }
+  return out;
+}
 async function hTicketmaster(entry, month) {
   // Keyless: scrape the venue page's __NEXT_DATA__. pageProps.eventsJsonLD is an
   // array of schema.org MusicEvent arrays with LOCAL startDate (no API key).
@@ -333,6 +368,7 @@ const HANDLERS = {
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
+  etix: hEtix,
   _direct: hDirectHtml,
 };
 const TODO = {

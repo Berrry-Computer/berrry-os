@@ -1,8 +1,18 @@
 {
-  "host": "yoshis.com", "type": "venue", "name": "Yoshi's",
-  "city": "oakland", "hood": "jack-london", "address": "510 Embarcadero West",
+  "host": "yoshis.com",
+  "type": "venue",
+  "name": "Yoshi's",
+  "city": "oakland",
+  "hood": "jack-london",
+  "address": "510 Embarcadero West",
   "url": "https://yoshis.com/events/calendar",
-  "access": "direct",
-  "recipe": "Fetch events calendar; per-date artist/time/price render.",
-  "genre": "jazz / latin", "notes": "Seated club + Japanese restaurant."
+  "access": "js-api",
+  "recipe": "etix venue: event slugs on the page (etix.com/ticket/p/<id>/<act>-<dow><mdyy>-oakland-yoshis) carry act + date; parse both, whole month one fetch.",
+  "genre": "jazz / latin",
+  "notes": "Seated club + Japanese restaurant.",
+  "backend": {
+    "kind": "etix",
+    "id": "oakland-yoshis",
+    "detected": true
+  }
 }
