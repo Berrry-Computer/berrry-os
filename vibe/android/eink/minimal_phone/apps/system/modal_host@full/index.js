@@ -52,9 +52,13 @@ module.exports = {
     var hdr = env.cacheShared && env.cacheShared('_modalHdr');
     var title = (hdr && hdr.title) || (data && data.params && data.params.q)
       || (data && shortSpec(data.spec)) || 'Modal';
-    var acts = (hdr && hdr.action)
-      ? { actions: [{ label: hdr.action, id: 'modal_action', filled: true }] } : undefined;
-    var y = drawHeader(ctx, env, title, acts);
+    var opts = null;
+    if (hdr && hdr.action) {
+      opts = opts || {};
+      opts.actions = [{ label: hdr.action, id: 'modal_action', filled: true }];
+    }
+    if (hdr && hdr.subtitle) { opts = opts || {}; opts.subtitle = hdr.subtitle; }
+    var y = drawHeader(ctx, env, title, opts);
     if (env.input.hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
 
     // No payload? Show a state (NOT env.back — that could loop with the chip
@@ -78,5 +82,12 @@ module.exports = {
     cp._focused = true;
     var spec = data.spec.indexOf('(') >= 0 ? data.spec : data.spec + '()';
     env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, params: cp });
+
+    // The child publishes its real title into _modalHdr during that render, one
+    // frame after we drew the header above. If it differs from what we drew,
+    // nudge a single redraw so the bar shows the child's title (not the spec
+    // name). Converges next frame (then title === drawn title, no re-nudge).
+    var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
+    if (hdr2 && hdr2.title && hdr2.title !== title) env.timeout(1);
   }
 };

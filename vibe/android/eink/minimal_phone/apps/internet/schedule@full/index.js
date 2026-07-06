@@ -140,15 +140,13 @@ module.exports = {
     var subtitle = plan && plan.subtitle;
     var y;
     if (embedded) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.title);
-      centerText(ctx, title, PAD, W);
-      y = PAD + FONT.title + 4;
-      if (subtitle) {
-        ctx.setFont(FONT.small);
-        centerText(ctx, subtitle, y, W);
-        y += FONT.small + 4;
+      // The host owns the header bar (modal_host draws Back + title). Hand it our
+      // real data title/subtitle so it doesn't fall back to the spec name
+      // ("schedule"), and don't redraw the title here — the timeline starts at top.
+      if (env.cacheShared) {
+        env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined });
       }
+      y = PAD;
     } else {
       // Title + subtitle live in one compact header band (no separate row below
       // the rule), so the timeline reclaims that vertical space.
