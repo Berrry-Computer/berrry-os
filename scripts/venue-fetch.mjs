@@ -173,6 +173,16 @@ async function hHtmlList(entry, month) {
   return out;
 }
 const hourOf = (d) => d.getUTCHours() + d.getUTCMinutes() / 60;
+// schema.org event @type -> a coarse category the schedule filter can act on. Generic
+// "Event" and "MusicEvent" carry no useful category (undefined -> fall to text filter);
+// specific non-music types (ComedyEvent, ScreeningEvent, …) are tagged so the build can
+// drop them cleanly. DanceEvent stays music-adjacent (Ashkenaz world/folk dance).
+function catFromType(type) {
+  const t = String(type);
+  if (t === "Event" || t === "MusicEvent" || t === "DanceEvent") return null;
+  const c = t.replace(/Event$/, "").toLowerCase();
+  return c || null;
+}
 
 // ---- handlers ----
 async function hSquarespace(entry, month) {
@@ -209,12 +219,16 @@ async function hWpTribe(entry, month) {
 function parseLdEvents(html, month) {
   const out = [];
   const push = (o) => {
-    if (!o || (o["@type"] !== "Event" && o["@type"] !== "MusicEvent" && o["@type"] !== "TheaterEvent")) return;
+    const type = o && o["@type"];
+    if (!type || !/Event$/.test(String(type))) return;
     const s = o.startDate || "";
     if (!s.startsWith(month)) return;
     const hh = s.length >= 16 ? Number(s.slice(11, 13)) + Number(s.slice(14, 16)) / 60 : null;
-    out.push({ date: s.slice(0, 10), act: typeof o.name === "string" ? o.name : "", genre: "",
-      start: hh, end: null, url: (typeof o.url === "string" && o.url) || "" });
+    const ev = { date: s.slice(0, 10), act: typeof o.name === "string" ? o.name : "", genre: "",
+      start: hh, end: null, url: (typeof o.url === "string" && o.url) || "" };
+    const cat = catFromType(type);   // ComedyEvent/TheaterEvent/... -> a category the build filter can drop
+    if (cat) ev.cat = cat;
+    out.push(ev);
   };
   for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/g)) {
     let j; try { j = JSON.parse(m[1].trim()); } catch { continue; }

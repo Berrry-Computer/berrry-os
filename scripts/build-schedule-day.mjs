@@ -49,10 +49,13 @@ function priority(entry, dow) {
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
 const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|private event|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
-// A text blocklist can't catch name-only comedy (a bare comedian name) or touring
-// musicals at multi-purpose theaters — those need a feed-supplied category, which not
-// all handlers capture. Known limitation; keyword-identifiable noise is dropped here.
-function isMusic(act) {
+// Feed category (schema.org @type via venue-fetch) is authoritative when present: a
+// ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
+// noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
+// dance / generic events carry no cat and fall through to the text filter.
+const DROP_CATS = new Set(["comedy", "theater", "theatre", "screening", "sports", "childrens", "education", "business", "social", "food", "literary", "visualarts", "course"]);
+function isMusic(act, cat) {
+  if (cat && DROP_CATS.has(String(cat).toLowerCase())) return false;
   if (!act) return false;
   const a = String(act).trim();
   if (!a || a[0] === "(") return false;   // empty / "(needs title pass)" stubs
@@ -69,10 +72,10 @@ function decodeEntities(s) {
 function expand(cache, date, dow) {
   const out = [];
   for (const w of cache.weekly || [])
-    if ((w.days || []).includes(dow) && isMusic(w.act))
+    if ((w.days || []).includes(dow) && isMusic(w.act, w.cat))
       out.push(Object.fromEntries(["act", "genre", "start", "end", "note"].filter((k) => k in w).map((k) => [k, w[k]])));
   for (const d of cache.dated || [])
-    if (d.date === date && isMusic(d.act)) { const { date: _, ...rest } = d; out.push(rest); }
+    if (d.date === date && isMusic(d.act, d.cat)) { const { date: _, ...rest } = d; out.push(rest); }
   return out;
 }
 function daysBetween(a, b) { return Math.round((a - b) / 86400000); }
