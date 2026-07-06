@@ -1,8 +1,25 @@
 {
-  "host": "thefoxoakland.com", "type": "venue", "name": "Fox Theater",
-  "city": "oakland", "hood": "uptown", "address": "1807 Telegraph Ave",
+  "host": "thefoxoakland.com",
+  "type": "venue",
+  "name": "Fox Theater",
+  "city": "oakland",
+  "hood": "uptown",
+  "address": "1807 Telegraph Ave",
   "url": "https://thefoxoakland.com/calendar/",
-  "access": "direct",
-  "recipe": "Fetch calendar; Another Planet / Live Nation listings.",
-  "genre": "big touring", "notes": "Large historic theater."
+  "access": "js-api",
+  "recipe": "Server-rendered calendar: .event-wrapper cards, .attraction_title, .event__start-date@content (ISO), .event__start-time. Generic html-list config, no bespoke handler.",
+  "genre": "big touring",
+  "notes": "Large historic theater.",
+  "backend": {
+    "kind": "html-list",
+    "parser": {
+      "item": ".event-wrapper",
+      "act": ".attraction_title",
+      "date": [
+        ".event__start-date@content",
+        ""
+      ],
+      "start": ".event__start-time"
+    }
+  }
 }
