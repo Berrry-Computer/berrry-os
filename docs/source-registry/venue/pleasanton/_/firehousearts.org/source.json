@@ -8,7 +8,8 @@
   "url": "https://www.firehousearts.org/",
   "access": "direct",
   "backend": {
-    "kind": "vbotickets"
+    "kind": "the-events-calendar",
+    "detected": true
   },
   "genre": "varied / jazz / tribute / folk / theater",
   "active": true,
