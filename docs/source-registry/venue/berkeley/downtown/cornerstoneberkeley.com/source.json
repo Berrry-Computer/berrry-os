@@ -11,8 +11,11 @@
   "genre": "rock / touring acts",
   "notes": "Beer hall + kitchen; walk-up tickets.",
   "backend": {
-    "kind": "tixr",
-    "id": "cornerstoneberkeley",
-    "detected": true
+    "kind": "html-list",
+    "parser": {
+      "item": ".show-descrip-rte",
+      "act": ".event-name",
+      "date": ".day-block"
+    }
   }
 }

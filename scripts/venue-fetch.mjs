@@ -563,6 +563,44 @@ if (args.includes("--coverage")) {
   const entry = reg[host] || { host, url: "https://" + host };
   const p = await fetchCalendarImage(entry);
   console.log(p ? `${host}: calendar image -> ${p}\n  (Read this path, transcribe events, write the month cache)` : `${host}: no calendar image found on ${entry.url}`);
+} else if (opt("--suggest", null)) {
+  // Heuristic: detect an html-list backend.parser (item/act/date/start selectors) for a
+  // server-rendered venue, so the config sweep is review-and-apply, not manual digging.
+  const host = opt("--suggest", null);
+  const entry = reg[host] || { host, url: "https://" + host };
+  const r = await getPage(host, entry.url, BROWSER);
+  const t = r.text || "";
+  const DATE = /\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}/i;
+  const count = {};
+  for (const m of t.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(/\s+/)) if (/event|show|listing|card|calendar|gig|concert/i.test(c) && !/image|btn|button|social|share|nav|filter|footer|header|pagination/i.test(c)) count[c] = (count[c] || 0) + 1;
+  const cands = Object.entries(count).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  const findFieldSel = (block, wantDate) => {
+    // prefer a content="ISO" attr for dates
+    if (wantDate) { const cm = block.match(/class="([^"]*)"[^>]*\bcontent="20\d\d-\d\d-\d\d/i) || block.match(/\bcontent="20\d\d-\d\d-\d\d[^>]*class="([^"]*)"/i); if (cm) return "." + cm[1].split(/\s+/)[0] + "@content"; }
+    // scan child elements for the right text
+    for (const m of block.matchAll(/<([a-z0-9]+)[^>]*class="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/gi)) {
+      const cls = m[2].split(/\s+/)[0], txt = stripTags(m[3]);
+      if (!cls || !txt) continue;
+      if (wantDate && DATE.test(txt) && txt.length < 40) return "." + cls;
+      if (!wantDate && /^(h[1-4]|a|span|div|p)$/i.test(m[1]) && /title|name|headliner|attraction|artist|event/i.test(cls) && txt.length > 2 && txt.length < 90) return "." + cls;
+    }
+    return null;
+  };
+  let best = null;
+  for (const c of cands) {
+    const blocks = selectBlocks(t, "." + c);
+    const dated = blocks.filter((b) => DATE.test(stripTags(b)) || /content="20\d\d-\d\d-\d\d/.test(b));
+    if (dated.length < 2) continue;
+    const b = dated[0];
+    const dateSel = findFieldSel(b, true), actSel = findFieldSel(b, false);
+    if (dateSel && actSel) { best = { item: "." + c, act: actSel, date: dateSel, start: dateSel.includes("@") ? undefined : ".time,.showtime", _n: dated.length }; break; }
+  }
+  if (!best) console.log(`${host}: no server-rendered event list detected (JS-rendered? try --host after setting a vendor kind)`);
+  else {
+    const parser = { item: best.item, act: best.act, date: best.date };
+    console.log(`${host}: suggested html-list config (${best._n} event blocks):`);
+    console.log(JSON.stringify({ url: entry.url, access: "js-api", backend: { kind: "html-list", parser } }, null, 2));
+  }
 } else if (opt("--host", null)) {
   const host = opt("--host", null);
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));
