@@ -765,7 +765,7 @@ module.exports = {
             if (backPressed(env)) {
                 s.showInfo = false;
                 infoJustClosed = true;
-                env.hideKeyboard();
+                env.hideKeyboard && env.hideKeyboard();
                 // fall through and render the terminal this same frame
             } else {
                 drawInfoScreen(ctx, env);
@@ -793,7 +793,7 @@ module.exports = {
         if (hit === 'keyboard_btn') {
             s.menuOpen = false;
             s.inlineFocusRow = null;
-            env.showKeyboard('text');
+            env.showKeyboard && env.showKeyboard('text');
             env.timer(250);
             return;
         }
@@ -845,7 +845,7 @@ module.exports = {
         // --- Back handling: tap "< Back" or hardware Back key ---
         // Skip if we just consumed the back tap to close the info screen.
         if (!infoJustClosed && backPressed(env)) {
-            env.hideKeyboard();
+            env.hideKeyboard && env.hideKeyboard();
             env.back();
             return;
         }
@@ -944,7 +944,7 @@ module.exports = {
                 if (s.inlineFocusRow != null && key === 'Escape') s.inlineFocusRow = null;
                 inlineFocused = (s.inlineFocusRow != null);
                 if (fIsTap && s.inlineFocusRow == null && ft.y >= s._headerY) {
-                    env.showKeyboard('text');
+                    env.showKeyboard && env.showKeyboard('text');
                 }
             }
         }
@@ -1060,7 +1060,7 @@ module.exports = {
             // host renders it full-screen on the next frame and only IT runs
             // while it's up, so terminal gestures can't double-land.
             if (opened) {
-                env.hideKeyboard();
+                env.hideKeyboard && env.hideKeyboard();
                 env.cacheShared('_modalData', { spec: opened.spec, params: opened.params, tab: tab });
                 env.cacheShared('_modalHdr', null);
                 env.cacheShared('_modalActionFired', null);
