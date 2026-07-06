@@ -5,6 +5,8 @@
 //
 // Data file resolution (see docs/data-organization.md):
 //   param `path`  -> explicit, e.g. summary/2026-06-30/brighton-beach/schedule.json
+//   param `combo` -> summary/<today>/<combo>/schedule.json (short, wrap-safe;
+//                    use when >1 combo shares today's date so sole-resolve fails)
 //   param `plan`  -> legacy bare filename
 //   no param      -> summary/<today>/<sole place-combo>/schedule.json
 //   fallback      -> flat schedule.json
@@ -74,6 +76,10 @@ function planFile(env) {
   var p = env.params || {};
   if (p.path) return p.path;
   if (p.plan) return p.plan;
+  // Short, wrap-safe alias for the two-combos-per-date case: `combo=east-bay`
+  // -> summary/<today>/east-bay/schedule.json. Keeps inline-widget box lines
+  // short enough that the terminal can't truncate/soft-wrap a long path.
+  if (p.combo) return 'summary/' + dateKey(env) + '/' + p.combo + '/schedule.json';
   var dir = 'summary/' + dateKey(env);
   var combo = soleSubdir(env, dir);
   if (combo) return dir + '/' + combo + '/schedule.json';
