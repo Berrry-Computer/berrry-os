@@ -570,8 +570,11 @@ function drawHeader(ctx, env, title, opts) {
   if (opts && opts.subtitle) {
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    var subm = ctx.measureText(opts.subtitle);
-    ctx.fillText(opts.subtitle, Math.floor((W - subm.width) / 2), y);
+    // Keep it inside the header band: truncate to the usable width so a long
+    // subtitle can't overflow the screen edges.
+    var subt = truncateText(ctx, opts.subtitle, W - PAD * 2);
+    var subm = ctx.measureText(subt);
+    ctx.fillText(subt, Math.floor((W - subm.width) / 2), y);
     y += FONT.small + 2;
   }
   y += GAP;
