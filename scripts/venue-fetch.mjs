@@ -91,8 +91,8 @@ const HANDLERS = {
   _direct: hDirectHtml,
 };
 const TODO = {
-  eventbrite: "GET eventbriteapi.com/v3/organizations/<id>/events?token= (OAuth)",
-  ticketmaster: "GET app.ticketmaster.com/discovery/v2/events?venueId=<id>&apikey=",
+  eventbrite: "KEYLESS: scrape org page __SERVER_DATA__ or GET /api/v3/destination/events/?organizer.id=<id> (public web has JSON-LD, no OAuth needed)",
+  ticketmaster: "bot-walled web (PerimeterX) -> use free Discovery API key: app.ticketmaster.com/discovery/v2/events?venueId=<id>&apikey=",
   axs: "no open API; scrape AXS embed window.__data JSON",
   showare: "GET <sub>.showare.com; parse EventList JSON", "accesso-showare": "same as showare",
   tessitura: "TN Express Web API (site creds) or scrape calendar JSON",
