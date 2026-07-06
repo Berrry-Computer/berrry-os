@@ -1,0 +1,13 @@
+{
+  "host": "foothill.edu",
+  "type": "venue",
+  "name": "Smithwick Theatre, Foothill College",
+  "city": "los-altos-hills",
+  "hood": "_",
+  "address": "12345 El Monte Rd",
+  "url": "https://foothill.edu/theatre/rental/smithwick.html",
+  "access": "direct",
+  "genre": "classical / symphony / musical theatre / dance",
+  "active": true,
+  "notes": "964-seat proscenium hall on Foothill College campus. Rental house, no single ticketing backend. Recurring users: Nova Vista Symphony, Golden State Youth Orchestra, Foothill Music Theatre."
+}

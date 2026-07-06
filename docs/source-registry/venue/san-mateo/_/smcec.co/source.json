@@ -1,0 +1,17 @@
+{
+  "host": "smcec.co",
+  "type": "venue",
+  "name": "San Mateo County Event Center",
+  "city": "san-mateo",
+  "hood": "_",
+  "address": "1346 Saratoga Dr",
+  "url": "https://smcec.co/event-directory/",
+  "access": "js-api",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229944"
+  },
+  "genre": "various",
+  "active": true,
+  "notes": "48-acre expo/event complex; concerts, county fair, expos. WordPress event-directory (JS month view); concert tickets route to Ticketmaster (venue 229944; Expo Center 229409). Large capacity."
+}

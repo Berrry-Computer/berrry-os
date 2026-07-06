@@ -1,0 +1,13 @@
+{
+  "host": "fibbars.com",
+  "type": "venue",
+  "name": "Fibbar MaGees",
+  "city": "sunnyvale",
+  "hood": "downtown",
+  "address": "156 S Murphy Ave",
+  "url": "https://www.fibbars.com/",
+  "access": "auth",
+  "genre": "irish / rock / cover / dj",
+  "active": true,
+  "notes": "Downtown Murphy Ave Irish pub (est. 1994). Live music a couple times/month + DJ dance nights Fri/Sat. Wix site with no calendar; announcements on Facebook (/fibbars)."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "sfoasis.com",
+  "type": "venue",
+  "name": "Oasis",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "298 11th St",
+  "url": "https://www.sfoasis.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "27068567835"
+  },
+  "genre": "drag cabaret / live performance",
+  "active": true,
+  "notes": "8,000 sq ft LGBTQ drag/cabaret nightclub in a converted bathhouse (D'Arcy Drollinger). Weekly 'Mother' plus cabaret, live musical acts, DJs. Squarespace; Get-Tickets go to Eventbrite (org 27068567835)."
+}

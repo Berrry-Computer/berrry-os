@@ -1,0 +1,17 @@
+{
+  "host": "charleskrug.com",
+  "type": "venue",
+  "name": "Charles Krug Winery (Blue Note Napa concert series)",
+  "city": "st-helena",
+  "hood": "_",
+  "address": "2800 Main St",
+  "url": "https://charleskrug.com/upcoming-events",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb",
+    "id": "221595"
+  },
+  "genre": "jazz / soul / rock / R&B",
+  "active": true,
+  "notes": "Historic winery whose Great Lawn hosts the seasonal Blue Note Napa outdoor concert series (~May-Sept) plus Festival Napa Valley classical dates. Blue Note tickets route to TicketWeb (221595). Seasonal, outdoor lawn."
+}

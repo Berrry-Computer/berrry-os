@@ -1,0 +1,17 @@
+{
+  "host": "calperformances.org",
+  "type": "venue",
+  "name": "Cal Performances (Zellerbach Hall)",
+  "city": "berkeley",
+  "hood": "campus",
+  "address": "101 Zellerbach Hall, Bancroft Way & Dana St, UC Berkeley",
+  "url": "https://calperformances.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "tessitura",
+    "id": "secure.calperformances.org"
+  },
+  "genre": "classical / jazz / world / dance / chamber",
+  "active": true,
+  "notes": "UC Berkeley's presenting arm; Zellerbach Hall (~2,000) plus Hertz Hall and Wheeler Aud. Season Sept-May. Own ticketing at secure.calperformances.org (Tessitura). Season calendar is a SPA."
+}

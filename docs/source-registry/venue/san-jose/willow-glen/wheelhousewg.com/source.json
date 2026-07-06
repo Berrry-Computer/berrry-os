@@ -1,0 +1,13 @@
+{
+  "host": "wheelhousewg.com",
+  "type": "venue",
+  "name": "Wheelhouse of Willow Glen",
+  "city": "san-jose",
+  "hood": "willow-glen",
+  "address": "1173 Lincoln Ave",
+  "url": "https://wheelhousewg.com/",
+  "access": "auth",
+  "genre": "rock / acoustic / variety",
+  "active": true,
+  "notes": "Willow Glen taproom (opened 2020). Regular live music, open mic, trivia. Builder site with no on-site schedule - calendar only on IG @wheelhousewg."
+}

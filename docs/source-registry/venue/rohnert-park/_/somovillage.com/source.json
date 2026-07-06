@@ -1,0 +1,13 @@
+{
+  "host": "somovillage.com",
+  "type": "venue",
+  "name": "SOMO Village Event Center",
+  "city": "rohnert-park",
+  "hood": "_",
+  "address": "1100 Valley House Dr",
+  "url": "https://somovillage.com/events/",
+  "access": "direct",
+  "genre": "Latin (banda / norteno / regional Mexican) / festivals / varied concerts",
+  "active": true,
+  "notes": "Outdoor stage event center; WordPress, server-rendered grid. Shows link OUT per event - mostly Ticketon for regional-Mexican, plus Eventbrite/Tapestry. Programs in bursts (festivals + touring Latin acts), not a nightly bar."
+}

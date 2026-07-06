@@ -1,0 +1,17 @@
+{
+  "host": "vezer.com",
+  "type": "venue",
+  "name": "Vezer Family Vineyard (VEZERSTOCK)",
+  "city": "fairfield",
+  "hood": "_",
+  "address": "2522 Mankas Corner Rd",
+  "url": "https://vezer.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "cellarpass",
+    "id": "vezer-family-vineyard"
+  },
+  "genre": "tribute / rock / classic covers (winery series)",
+  "active": true,
+  "notes": "Suisun Valley winery. Recurring 'VEZERSTOCK' wine + live-music series w/ tribute bands, ~$25 GA. Server-rendered site; ticketing via CellarPass. Also on Eventbrite."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "caymus-suisun.com",
+  "type": "venue",
+  "name": "Caymus-Suisun Winery (Music Under the Palms)",
+  "city": "fairfield",
+  "hood": "_",
+  "address": "4991 Suisun Valley Rd",
+  "url": "https://www.caymus-suisun.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "tock",
+    "id": "caymussuisun"
+  },
+  "genre": "jazz / soul / americana (winery series)",
+  "active": true,
+  "notes": "Suisun Valley tasting room. Seasonal 'Music Under the Palms', weekly Wednesdays 5-7:30pm (~9 weeks, July-early Sept). 21+, $15/ticket. WordPress; tickets via Tock. Dark outside summer."
+}

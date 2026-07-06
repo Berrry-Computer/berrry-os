@@ -1,0 +1,16 @@
+{
+  "host": "cascalmv.com",
+  "type": "venue",
+  "name": "Cascal",
+  "city": "mountain-view",
+  "hood": "downtown",
+  "address": "400 Castro St",
+  "url": "https://cascalmv.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "latin / salsa / world",
+  "active": true,
+  "notes": "Pan-Latin tapas restaurant with live music & dancing Fri-Sat from 7:30pm. 'Upcoming Events' on WordPress; typically no cover. Not a hard-ticket concert hall."
+}

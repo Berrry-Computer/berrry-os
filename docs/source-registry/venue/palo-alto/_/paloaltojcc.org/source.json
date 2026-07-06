@@ -1,0 +1,16 @@
+{
+  "host": "paloaltojcc.org",
+  "type": "venue",
+  "name": "Oshman Family JCC - Schultz Cultural Arts Hall",
+  "city": "palo-alto",
+  "hood": "_",
+  "address": "3921 Fabian Way",
+  "url": "https://paloaltojcc.org/arts-culture/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / classical / world / folk / comedy / lectures",
+  "active": true,
+  "notes": "381-seat retractable theater. Season of music/theater/dance/cinema + free summer series. Ticketing outsourced per-event (Ticket Tailor, EventCartel, Tix.com) - no single backend."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "lincolntheater.com",
+  "type": "venue",
+  "name": "Napa Valley Performing Arts Center at Lincoln Theater",
+  "city": "yountville",
+  "hood": "_",
+  "address": "100 California Dr",
+  "url": "https://lincolntheater.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "vbotickets",
+    "id": "lincoln"
+  },
+  "genre": "varied / classical / pop / comedy / dance",
+  "active": true,
+  "notes": "~1200-seat performing arts center on the Veterans Home grounds; main year-round ticketed venue in Yountville. WordPress server-rendered; ticketing on lincoln.vbotickets.com. All ages, reserved seating."
+}

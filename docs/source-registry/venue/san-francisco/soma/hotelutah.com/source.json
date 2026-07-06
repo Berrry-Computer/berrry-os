@@ -1,0 +1,17 @@
+{
+  "host": "hotelutah.com",
+  "type": "venue",
+  "name": "The Hotel Utah Saloon",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "500 4th St",
+  "url": "https://hotelutah.com",
+  "access": "direct",
+  "backend": {
+    "kind": "seetickets",
+    "id": "HotelUtahSaloon"
+  },
+  "genre": "singer-songwriter / americana / roots / punk",
+  "active": true,
+  "notes": "Historic 1908 ~130-cap saloon, 21+. WordPress renders full calendar to a plain fetch; tickets via See Tickets white-label (wl.seetickets.us, afflky=HotelUtahSaloon), $0-18. Recurring FREE: Mon singer-songwriter open mic, Tue open bluegrass jam. Shows nightly."
+}

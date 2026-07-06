@@ -1,0 +1,16 @@
+{
+  "host": "savannahchanelle.com",
+  "type": "venue",
+  "name": "Savannah-Chanelle Vineyards",
+  "city": "saratoga",
+  "hood": "_",
+  "address": "23600 Congress Springs Rd",
+  "url": "https://www.savannahchanelle.com/events",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "cover bands / jazz / acoustic",
+  "active": true,
+  "notes": "Hillside winery with recurring free patio live-music residencies (cover bands Sat, jazz Sun) spring/summer. Wix SPA. Tastings via Tock; no ticketing for the music."
+}

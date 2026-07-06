@@ -1,0 +1,16 @@
+{
+  "host": "sfsymphony.org",
+  "type": "venue",
+  "name": "San Francisco Symphony - Davies Symphony Hall",
+  "city": "san-francisco",
+  "hood": "civic-center",
+  "address": "201 Van Ness Ave",
+  "url": "https://www.sfsymphony.org/Calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "tessitura"
+  },
+  "genre": "classical / orchestral",
+  "active": true,
+  "notes": "~2,743-seat Davies Symphony Hall; box office 249 Grove St. Full Tessitura. High-traffic on-sales route through a Queue-it waiting room. Also books touring classical/pops."
+}

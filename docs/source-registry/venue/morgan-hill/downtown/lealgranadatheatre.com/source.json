@@ -1,0 +1,16 @@
+{
+  "host": "lealgranadatheatre.com",
+  "type": "venue",
+  "name": "The Granada Theatre (Leal)",
+  "city": "morgan-hill",
+  "hood": "downtown",
+  "address": "17440 Monterey Rd",
+  "url": "https://www.lealgranadatheatre.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "country / tribute / dueling-pianos / themed live music",
+  "active": true,
+  "notes": "Historic ~300-cap event theatre run by Leal Vineyards. Recurring themed nights: Dueling Pianos, SaddleRack country + line dancing, Nashville Night. Tickets via Eventbrite. Also private-event rental."
+}

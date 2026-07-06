@@ -1,0 +1,17 @@
+{
+  "host": "sanjosetheaters.org",
+  "type": "venue",
+  "name": "San Jose Center for the Performing Arts",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "255 S Almaden Blvd",
+  "url": "https://sanjosetheaters.org/theaters/center-for-performing-arts/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "broadway-san-jose"
+  },
+  "genre": "broadway / musicals / touring concerts",
+  "active": true,
+  "notes": "2,677-seat theater (1972). Primary tenant Broadway San Jose (Ticketmaster); also ballet and concerts."
+}

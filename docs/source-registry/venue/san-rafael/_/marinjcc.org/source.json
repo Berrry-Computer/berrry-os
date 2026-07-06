@@ -1,0 +1,13 @@
+{
+  "host": "marinjcc.org",
+  "type": "venue",
+  "name": "Osher Marin JCC",
+  "city": "san-rafael",
+  "hood": "_",
+  "address": "200 N San Pedro Rd",
+  "url": "https://www.marinjcc.org/events/category/performance/",
+  "access": "direct",
+  "genre": "chamber / jazz / world / multicultural / comedy",
+  "active": true,
+  "notes": "WordPress + The Events Calendar; server-rendered, iCal/GCal subscribe. Hoytt Theater hosts New Century Chamber Orchestra, jazz, comedy. Summer Nights outdoor series (5 Sats, Jul-Aug). In-house ticketing."
+}

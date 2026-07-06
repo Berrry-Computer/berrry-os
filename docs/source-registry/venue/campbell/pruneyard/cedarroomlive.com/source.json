@@ -1,0 +1,16 @@
+{
+  "host": "cedarroomlive.com",
+  "type": "venue",
+  "name": "Cedar Room",
+  "city": "campbell",
+  "hood": "pruneyard",
+  "address": "1875 S Bascom Ave",
+  "url": "https://cedarroomlive.com/our-events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "rock / soul / jazz / cover bands",
+  "active": true,
+  "notes": "Bar & grill in the Pruneyard with weekly live music plus Queen Bingo Wed. WordPress events page renders to plain fetch. Open Tue-Sun."
+}

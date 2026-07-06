@@ -1,0 +1,16 @@
+{
+  "host": "piedmontpiano.com",
+  "type": "venue",
+  "name": "Piedmont Piano Company",
+  "city": "oakland",
+  "hood": "downtown",
+  "address": "1728 San Pablo Ave",
+  "url": "https://www.piedmontpiano.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "jazz",
+  "active": true,
+  "notes": "Family piano showroom running an in-store concert series since 2005, ~100 jazz shows/year (local + national/international). Intimate seated room. Squarespace with a server-rendered 'Upcoming Concerts' calendar."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "vinogodfather.com",
+  "type": "venue",
+  "name": "Vino Godfather Winery",
+  "city": "vallejo",
+  "hood": "_",
+  "address": "1005 Walnut Ave",
+  "url": "https://www.vinogodfather.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "vinogodfather-events",
+    "id": "events.vinogodfather.com"
+  },
+  "genre": "varied / reggae / soul / funk / jazz / latin rock",
+  "active": true,
+  "notes": "Historic mansion on Mare Island. Live bands most weekends; backyard concert series seasonal (spring-fall), Saturday afternoons. Tasting room Thu-Sun. Ticketed events on events.vinogodfather.com."
+}

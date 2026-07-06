@@ -1,0 +1,13 @@
+{
+  "host": "ci.millbrae.ca.us",
+  "type": "venue",
+  "name": "Beats, Brews & Vines (Millbrae Summer Concert Series)",
+  "city": "millbrae",
+  "hood": "_",
+  "address": "Broadway & Hillcrest, Downtown Millbrae",
+  "url": "https://www.ci.millbrae.ca.us/354/Beats-Brews-Vines",
+  "access": "direct",
+  "genre": "various",
+  "active": true,
+  "notes": "Free city summer series, once monthly Jun-Oct on Broadway. Live bands, food, brews/wine. Municipal .gov page, no ticketing, all-ages. Seasonal only."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "thelab.org",
+  "type": "venue",
+  "name": "The Lab",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "2948 16th St",
+  "url": "https://www.thelab.org/projects",
+  "access": "js-api",
+  "backend": {
+    "kind": "dice"
+  },
+  "genre": "experimental / new-music / sound",
+  "active": true,
+  "notes": "Nonprofit experimental art/performance space (est. 1984) in the Redstone Building. Active 2026 experimental-music calendar. Squarespace; events ticket via DICE, sometimes Eventbrite."
+}

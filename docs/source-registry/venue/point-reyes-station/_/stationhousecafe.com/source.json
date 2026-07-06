@@ -1,0 +1,13 @@
+{
+  "host": "stationhousecafe.com",
+  "type": "venue",
+  "name": "Station House Cafe",
+  "city": "point-reyes-station",
+  "hood": "_",
+  "address": "11180 CA-1",
+  "url": "https://stationhousecafe.com/music",
+  "access": "direct",
+  "genre": "americana / folk / jazz / local acoustic",
+  "active": true,
+  "notes": "Restaurant/bar since 1964. WordPress server-side HTML. Live music Sundays 5pm (no cover) plus First Thursday music and pop-ups; local + touring-through acts. Free bar shows."
+}

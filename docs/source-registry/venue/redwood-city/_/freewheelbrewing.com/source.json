@@ -1,0 +1,16 @@
+{
+  "host": "freewheelbrewing.com",
+  "type": "venue",
+  "name": "Freewheel Brewing Company",
+  "city": "redwood-city",
+  "hood": "_",
+  "address": "3736 Florence St",
+  "url": "https://www.freewheelbrewing.com/redwood-city-1",
+  "access": "js-api",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "rock / blues / folk / jazz",
+  "active": true,
+  "notes": "English cask-ale brewery/taproom. Live music Fri & Sat; open mic 3rd Thursday; weekly pub quiz. Wix SPA (events on site/Facebook), free entry, no ticketing."
+}

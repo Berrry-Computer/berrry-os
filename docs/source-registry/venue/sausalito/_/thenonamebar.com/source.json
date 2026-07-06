@@ -1,0 +1,13 @@
+{
+  "host": "thenonamebar.com",
+  "type": "venue",
+  "name": "No Name Bar",
+  "city": "sausalito",
+  "hood": "_",
+  "address": "757 Bridgeway",
+  "url": "https://thenonamebar.com/calendar/",
+  "access": "direct",
+  "genre": "jazz / blues / rock / eclectic",
+  "active": true,
+  "notes": "WordPress calendar (site 403s to bots; mirror at thenonamebar.wordpress.com). Historic dive since 1959 w/ garden patio. Live music every night, 1-2 acts nightly; Michael Aragon Jazz every Fri 9pm. No cover."
+}

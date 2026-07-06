@@ -1,0 +1,13 @@
+{
+  "host": "vinniesbar.com",
+  "type": "venue",
+  "name": "Vinnie's Bar & Grill",
+  "city": "concord",
+  "hood": "_",
+  "address": "2045 Mt Diablo St",
+  "url": "https://vinniesbar.com/",
+  "access": "js-aggregator",
+  "genre": "rock / punk / metal / blues / salsa / tribute",
+  "active": true,
+  "notes": "Casual bar/grill one block from Todos Santos with live music most nights: Mon jam, Tue country, Thu salsa/bachata, Fri/Sat bands. 21+ evenings, to 2am. Own site 403s bots; listings on Bandsintown/Songkick."
+}

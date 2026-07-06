@@ -1,0 +1,13 @@
+{
+  "host": "blueheronrestaurant.com",
+  "type": "venue",
+  "name": "Blue Heron Restaurant & Tavern",
+  "city": "duncans-mills",
+  "hood": "_",
+  "address": "25300 Steelhead Blvd",
+  "url": "https://blueheronrestaurant.com/music",
+  "access": "direct",
+  "genre": "americana / blues / folk / local",
+  "active": true,
+  "notes": "Historic 1800s tavern; regular local acts (typ. Tue/Wed/Fri/Sat, plus summer Sun afternoon patio series ~2:30-6:30pm). /music page plain HTML but no live calendar - current schedule on Facebook (@blueheronlive)."
+}

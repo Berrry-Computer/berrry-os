@@ -1,0 +1,16 @@
+{
+  "host": "augusthallsf.com",
+  "type": "venue",
+  "name": "August Hall",
+  "city": "san-francisco",
+  "hood": "union-square",
+  "address": "420 Mason St",
+  "url": "https://augusthallsf.com",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "genre": "indie / rock / pop / varied",
+  "active": true,
+  "notes": "~700-cap mid-Market/Union Square club, shares lobby with Fifth Arrow speakeasy/bowling. WordPress lists events directly; ticketing via TicketWeb/Ticketmaster (some on Eventim). Heavy touring calendar."
+}

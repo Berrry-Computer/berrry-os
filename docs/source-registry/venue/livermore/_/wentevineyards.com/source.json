@@ -1,0 +1,17 @@
+{
+  "host": "wentevineyards.com",
+  "type": "venue",
+  "name": "Wente Vineyards Concert Lawn",
+  "city": "livermore",
+  "hood": "_",
+  "address": "5050 Arroyo Road",
+  "url": "https://wentevineyards.com/events/2026-live-music-series/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229578"
+  },
+  "genre": "varied / tribute rock / pop",
+  "active": true,
+  "notes": "Outdoor concert lawn, ~2000 cap, at the Estate Winery. Summer Live Music Series Jun-Oct (mostly tribute acts). Gates 5pm, band 8pm. GA ~$50-55. Cross-listed on Ticketmaster (venue 229578)."
+}

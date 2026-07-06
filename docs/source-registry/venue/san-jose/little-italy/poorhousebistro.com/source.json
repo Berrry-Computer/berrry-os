@@ -1,0 +1,17 @@
+{
+  "host": "poorhousebistro.com",
+  "type": "venue",
+  "name": "Poor House Bistro",
+  "city": "san-jose",
+  "hood": "little-italy",
+  "address": "317 W St John St",
+  "url": "https://poorhousebistro.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress",
+    "id": "wp-json"
+  },
+  "genre": "blues / New Orleans / Cajun / jazz",
+  "active": true,
+  "notes": "Did NOT close - relocated Jan 2022 from 91 S Autumn St to Little Italy. Free live blues/jazz Wed-Sun, all-ages. Lineup behind a 'Music Calendar - Printable' link (likely PDF/image)."
+}

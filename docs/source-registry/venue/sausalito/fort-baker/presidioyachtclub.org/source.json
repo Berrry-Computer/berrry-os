@@ -1,0 +1,17 @@
+{
+  "host": "presidioyachtclub.org",
+  "type": "venue",
+  "name": "Presidio Yacht Club / Travis Marina Bar",
+  "city": "sausalito",
+  "hood": "fort-baker",
+  "address": "1679 Sommerville Rd, Fort Baker",
+  "url": "https://www.presidioyachtclub.org/events",
+  "access": "js-api",
+  "backend": {
+    "kind": "clubspot",
+    "id": "presidioyachtclub"
+  },
+  "genre": "swing / retro / roots / acoustic covers",
+  "active": true,
+  "notes": "Waterfront bar in Horseshoe Cove at Fort Baker, open to public. Local musicians weekends (Fri 4-8, Sat 12-8, Sun 12-6) plus 2nd-Sat member dinner w/ music. Events page powered by Clubspot (SPA)."
+}

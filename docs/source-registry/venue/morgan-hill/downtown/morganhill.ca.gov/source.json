@@ -1,0 +1,17 @@
+{
+  "host": "morganhill.ca.gov",
+  "type": "venue",
+  "name": "Morgan Hill Community & Cultural Center / Downtown Amphitheater",
+  "city": "morgan-hill",
+  "hood": "downtown",
+  "address": "17000 Monterey Rd",
+  "url": "https://www.morganhillchamber.org/friday-night-music-series",
+  "access": "direct",
+  "backend": {
+    "kind": "civicplus",
+    "id": "morganhill-calendar"
+  },
+  "genre": "variety / cover bands / community",
+  "active": true,
+  "notes": "City complex: outdoor amphitheater + Community Playhouse. Free Friday Night Music Series every Fri mid-Jun to late-Aug (Chamber-organized). Amphitheater seasonal; playhouse year-round."
+}

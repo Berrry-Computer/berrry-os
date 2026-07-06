@@ -1,0 +1,17 @@
+{
+  "host": "downtowntheatre.com",
+  "type": "venue",
+  "name": "Downtown Theatre",
+  "city": "fairfield",
+  "hood": "_",
+  "address": "1035 Texas St",
+  "url": "https://www.downtowntheatre.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "ovationtix",
+    "id": "downtowntheatre"
+  },
+  "genre": "tribute / concerts / mixed performing arts",
+  "active": true,
+  "notes": "Solano County's main downtown performing-arts theater, 501(c)(3). Regular mixed program of tribute concerts, music and theater. Homepage server-rendered w/ event posters; tickets via OvationTix, some via 'FT Presents'."
+}

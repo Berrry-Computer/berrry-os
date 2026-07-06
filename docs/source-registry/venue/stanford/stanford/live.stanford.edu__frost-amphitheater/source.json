@@ -1,0 +1,17 @@
+{
+  "host": "live.stanford.edu",
+  "type": "venue",
+  "name": "Frost Amphitheater",
+  "city": "stanford",
+  "hood": "stanford",
+  "address": "351 Lasuen St",
+  "url": "https://live.stanford.edu/your-visit/venues/frost-amphitheater/",
+  "access": "js-api",
+  "backend": {
+    "kind": "audienceview",
+    "id": "stanfordlivetickets.org"
+  },
+  "genre": "rock / pop / indie / electronic / americana",
+  "active": true,
+  "notes": "~8,000-cap outdoor amphitheater (renovated 2019). Stanford Live via stanfordlivetickets.org; many promoter shows also on AXS (venue 125345). 2026: Paul Simon, Goose, Brandi Carlile, Muna. Seasonal."
+}

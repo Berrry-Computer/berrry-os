@@ -1,0 +1,13 @@
+{
+  "host": "prwinery.com",
+  "type": "venue",
+  "name": "Paradise Ridge Winery",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "4555 Thomas Lake Harris Dr",
+  "url": "https://www.prwinery.com/events-calendar/",
+  "access": "direct",
+  "genre": "covers / variety / acoustic",
+  "active": true,
+  "notes": "Wines & Sunsets Wednesdays - weekly evening series (Jun-late Oct) w/ live music, food trucks ($10 club/$15 GA/$20 door); plus 'Summer Sessions' band nights. Server-rendered WordPress/Elementor. Outdoor hilltop terrace, sells out."
+}

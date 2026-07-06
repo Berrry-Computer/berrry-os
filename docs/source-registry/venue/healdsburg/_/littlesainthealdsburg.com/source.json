@@ -1,0 +1,16 @@
+{
+  "host": "littlesainthealdsburg.com",
+  "type": "venue",
+  "name": "Little Saint",
+  "city": "healdsburg",
+  "hood": "_",
+  "address": "25 North St",
+  "url": "https://www.littlesainthealdsburg.com/happenings",
+  "access": "direct",
+  "backend": {
+    "kind": "dice"
+  },
+  "genre": "singer-songwriter / indie / folk / americana",
+  "active": true,
+  "notes": "Squarespace; happenings feed server-rendered. Free live music Thursdays upstairs (7pm, first-come); larger ticketed shows via DICE. Music Director Jonny Fritz. Plant-based restaurant + bar + events venue."
+}

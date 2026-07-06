@@ -1,0 +1,17 @@
+{
+  "host": "caravanloungesj.com",
+  "type": "venue",
+  "name": "The Caravan Lounge",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "98 S Almaden Ave",
+  "url": "https://www.instagram.com/caravanloungesj/",
+  "access": "auth",
+  "backend": {
+    "kind": "instagram",
+    "id": "caravanloungesj"
+  },
+  "genre": "punk / rock / garage / DJ / burlesque",
+  "active": true,
+  "notes": "Owner-run dive/punk bar since 1964, ~88 cap. All shows FREE. Legacy static site has broken TLS; real schedule on IG/FB. 21+."
+}

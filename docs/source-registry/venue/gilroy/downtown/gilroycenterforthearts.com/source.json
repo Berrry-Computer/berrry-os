@@ -1,0 +1,13 @@
+{
+  "host": "gilroycenterforthearts.com",
+  "type": "venue",
+  "name": "Gilroy Center for the Arts",
+  "city": "gilroy",
+  "hood": "downtown",
+  "address": "7341 Monterey Rd",
+  "url": "https://www.gilroycenterforthearts.com/events.html",
+  "access": "auth",
+  "genre": "multicultural / variety / open-mic",
+  "active": true,
+  "notes": "Downtown arts nonprofit programming open-mic nights, concerts, and dances with live music. Builder site; events page thin/undated - current schedule on socials or by phone (408-842-6999)."
+}

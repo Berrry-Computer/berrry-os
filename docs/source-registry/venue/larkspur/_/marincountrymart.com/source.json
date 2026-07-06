@@ -1,0 +1,13 @@
+{
+  "host": "marincountrymart.com",
+  "type": "venue",
+  "name": "Marin Country Mart",
+  "city": "larkspur",
+  "hood": "_",
+  "address": "2257 Larkspur Landing Circle",
+  "url": "https://marincountrymart.com/events",
+  "access": "direct",
+  "genre": "jazz / varied (local acts)",
+  "active": true,
+  "notes": "Outdoor shopping center by Larkspur Ferry Terminal. Year-round FREE live music: Friday Night Jazz in courtyard (~6-9pm), Music in the Courtyard Sundays, plus Sat farmers market music. Squarespace, ICS/GCal export."
+}

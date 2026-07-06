@@ -1,0 +1,13 @@
+{
+  "host": "sanjosetheaters.org",
+  "type": "venue",
+  "name": "Montgomery Theater",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "271 S Market St",
+  "url": "https://sanjosetheaters.org/theaters/montgomery-theater/",
+  "access": "direct",
+  "genre": "theater / tribute concerts / musical theater",
+  "active": true,
+  "notes": "468-seat 1936 theater. Mostly resident-company programming (CMTsj, Lyric Theatre) plus tribute concerts; tenants handle own ticketing."
+}

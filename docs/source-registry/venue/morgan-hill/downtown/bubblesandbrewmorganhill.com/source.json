@@ -1,0 +1,13 @@
+{
+  "host": "bubblesandbrewmorganhill.com",
+  "type": "venue",
+  "name": "Bubbles and Brew",
+  "city": "morgan-hill",
+  "hood": "downtown",
+  "address": "17105 Monterey Rd",
+  "url": "https://www.bubblesandbrewmorganhill.com/live-music",
+  "access": "image",
+  "genre": "country / rock / acoustic",
+  "active": true,
+  "notes": "Wine/beer bar with live music most weekends in 'Grant's Garden'. Wix site; schedule is a graphic (no structured event data). Open 7 days."
+}

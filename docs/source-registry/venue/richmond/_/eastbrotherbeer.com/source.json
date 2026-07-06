@@ -1,0 +1,16 @@
+{
+  "host": "eastbrotherbeer.com",
+  "type": "venue",
+  "name": "East Brother Beer Company",
+  "city": "richmond",
+  "hood": "_",
+  "address": "1001 Canal Blvd",
+  "url": "https://www.eastbrotherbeer.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "brewery live music / roots / rock",
+  "active": true,
+  "notes": "Taproom with recurring live music plus weekly trivia. Squarespace site renders events as static HTML; some events RSVP via Eventbrite. Open daily, music mostly weekends/afternoons. All-ages."
+}

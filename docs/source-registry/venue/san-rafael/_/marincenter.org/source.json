@@ -1,0 +1,16 @@
+{
+  "host": "marincenter.org",
+  "type": "venue",
+  "name": "Marin Center / Marin Veterans' Memorial Auditorium",
+  "city": "san-rafael",
+  "hood": "_",
+  "address": "10 Avenue of the Flags",
+  "url": "https://tickets.marincenter.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "accesso-showare"
+  },
+  "genre": "symphony / classical / rock / comedy / touring acts",
+  "active": true,
+  "notes": "County-run complex; 2000-seat auditorium, home of Marin Symphony. Ticketing on accesso ShoWare; calendar loads dynamically. GOTCHA: auditorium closed for safety upgrades through Fall 2026 - events relocated to Exhibit Hall temporary theater. Box office (415) 499-6800."
+}

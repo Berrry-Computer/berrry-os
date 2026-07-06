@@ -1,0 +1,17 @@
+{
+  "host": "jamcellarsballroom.com",
+  "type": "venue",
+  "name": "JaM Cellars Ballroom (Napa Valley Opera House)",
+  "city": "napa",
+  "hood": "_",
+  "address": "1030 Main St",
+  "url": "https://www.jamcellarsballroom.com/calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb",
+    "id": "426645"
+  },
+  "genre": "rock / pop / country / jazz",
+  "active": true,
+  "notes": "Upstairs ballroom of historic 1879 Napa Valley Opera House (nvoh.org is the building nonprofit). ~650-700 concert cap / 400 seated. Ticketing via TicketWeb (426645). Site on WP Engine (curl blocked). Downstairs Blue Note jazz club CLOSED."
+}

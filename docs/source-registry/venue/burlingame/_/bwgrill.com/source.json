@@ -1,0 +1,13 @@
+{
+  "host": "bwgrill.com",
+  "type": "venue",
+  "name": "Broadway Grill",
+  "city": "burlingame",
+  "hood": "_",
+  "address": "1400 Broadway",
+  "url": "https://www.bwgrill.com/music",
+  "access": "direct",
+  "genre": "various",
+  "active": true,
+  "notes": "American restaurant with a dedicated /music page programming regular live music, solo piano to full bands. Free, no ticketing. Gotcha: server returns HTTP 403 to plain bot fetches (needs a real UA)."
+}

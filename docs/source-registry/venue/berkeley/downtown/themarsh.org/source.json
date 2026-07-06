@@ -1,0 +1,17 @@
+{
+  "host": "themarsh.org",
+  "type": "venue",
+  "name": "The Marsh Berkeley (Cabaret Bar)",
+  "city": "berkeley",
+  "hood": "downtown",
+  "address": "2120 Allston Way",
+  "url": "https://themarsh.org/berkeley-cabaret-bar/",
+  "access": "js-api",
+  "backend": {
+    "kind": "ludus",
+    "id": "themarsh"
+  },
+  "genre": "jazz / cabaret",
+  "active": true,
+  "notes": "Primarily a solo-performance theater, but the Cabaret Bar runs weekly live jazz: Mon 7:15pm Jazz Jam, Wed 7:30pm Not Just Jazz w/ Randy Craig, plus select weekend music. Ticketing via Ludus. Near downtown Berkeley BART."
+}

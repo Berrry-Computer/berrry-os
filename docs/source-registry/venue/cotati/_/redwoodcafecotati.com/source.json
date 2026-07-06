@@ -1,0 +1,16 @@
+{
+  "host": "redwoodcafecotati.com",
+  "type": "venue",
+  "name": "Redwood Cafe",
+  "city": "cotati",
+  "hood": "_",
+  "address": "8240 Old Redwood Hwy",
+  "url": "https://redwoodcafecotati.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "the-events-calendar"
+  },
+  "genre": "jazz / blues / bluegrass / folk / Irish / world",
+  "active": true,
+  "notes": "Cafe + live-music room, open 7 days. WordPress w/ server-rendered The Events Calendar, plain fetch returns full listings. Music Thu/Fri/Sat mostly 6-8pm; 4th-Sun bluegrass jam; Irish sessions; open mic. Free/tip."
+}

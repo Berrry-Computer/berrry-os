@@ -1,0 +1,13 @@
+{
+  "host": "sfcm.edu",
+  "type": "venue",
+  "name": "San Francisco Conservatory of Music",
+  "city": "san-francisco",
+  "hood": "civic-center",
+  "address": "50 Oak St",
+  "url": "https://sfcm.edu/performance-calendar",
+  "access": "js-api",
+  "genre": "classical",
+  "active": true,
+  "notes": "2025-26 season has 500+ performances, ~95% FREE & open to the public. Calendar at /experience/performance-calendar with an RSVP portal. Halls: Caroline H. Hume Concert Hall, Barbro Osher Recital Hall."
+}

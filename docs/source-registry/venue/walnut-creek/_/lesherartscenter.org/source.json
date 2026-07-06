@@ -1,0 +1,17 @@
+{
+  "host": "lesherartscenter.org",
+  "type": "venue",
+  "name": "Lesher Center for the Arts",
+  "city": "walnut-creek",
+  "hood": "_",
+  "address": "1601 Civic Drive",
+  "url": "https://www.lesherartscenter.org/events",
+  "access": "js-api",
+  "backend": {
+    "kind": "showare",
+    "id": "lesherartscenter"
+  },
+  "genre": "varied / classical / theatre / jazz / world",
+  "active": true,
+  "notes": "3-theatre PAC (Hofmann 785, Margaret Lesher 300, Knight Stage 133). Resident co CenterREP plus touring music/dance. Tickets via ShoWare (lesherartscenter.showare.com). Box office Wed-Sun. Main site 403s bots."
+}

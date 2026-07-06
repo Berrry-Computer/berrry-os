@@ -1,0 +1,13 @@
+{
+  "host": "performingarts.oakland.northeastern.edu",
+  "type": "venue",
+  "name": "Littlefield Concert Hall (Mills Performing Arts)",
+  "city": "oakland",
+  "hood": "millsmont",
+  "address": "5000 MacArthur Blvd",
+  "url": "https://performingarts.oakland.northeastern.edu/events",
+  "access": "direct",
+  "genre": "experimental / new music / world / improv / classical",
+  "active": true,
+  "notes": "Historic 1928 hall on the former Mills College campus (now Northeastern-Oakland). Mills Music Now series presents experimental, improv, world and contemporary classical. ~350-400 seats. University CMS /events calendar."
+}

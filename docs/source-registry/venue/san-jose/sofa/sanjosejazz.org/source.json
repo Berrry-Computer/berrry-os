@@ -1,0 +1,16 @@
+{
+  "host": "sanjosejazz.org",
+  "type": "venue",
+  "name": "SJZ Break Room",
+  "city": "san-jose",
+  "hood": "sofa",
+  "address": "310 S First St",
+  "url": "https://sanjosejazz.org/initiatives/sjz-break-room/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / latin jazz",
+  "active": true,
+  "notes": "All-ages intimate jazz room (~100 cap) run by San Jose Jazz; most weekends, many shows free, ticketed via on-site 'Buy Tickets'. Also runs Summer Fest (Aug)."
+}

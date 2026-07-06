@@ -1,0 +1,16 @@
+{
+  "host": "sunnyvale.ca.gov",
+  "type": "venue",
+  "name": "Sunnyvale Theatre (Performing Arts Center)",
+  "city": "sunnyvale",
+  "hood": "_",
+  "address": "550 E Remington Dr",
+  "url": "https://www.eventbrite.com/d/ca--sunnyvale/sunnyvale-theatre/",
+  "access": "auth",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "tribute concerts / jazz / motown / multicultural",
+  "active": true,
+  "notes": "Intimate 200-seat city-run theatre; home of Sunnyvale Community Players plus a multicultural/tribute concert series. .gov site blocks plain fetch; ticketing via Eventbrite."
+}

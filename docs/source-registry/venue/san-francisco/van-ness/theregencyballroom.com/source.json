@@ -1,0 +1,17 @@
+{
+  "host": "theregencyballroom.com",
+  "type": "venue",
+  "name": "The Regency Ballroom",
+  "city": "san-francisco",
+  "hood": "van-ness",
+  "address": "1300 Van Ness Ave",
+  "url": "https://www.theregencyballroom.com/shows/",
+  "access": "js-api",
+  "backend": {
+    "kind": "axs",
+    "id": "102180"
+  },
+  "genre": "concerts / rock / varied",
+  "active": true,
+  "notes": "~1,400-cap Beaux-Arts ballroom in the 1909 Regency Center (also Social Hall SF and The Lodge). SPA on AEG infra; ticketing via AXS, mirrored on Ticketmaster. AEG/Goldenvoice-operated."
+}

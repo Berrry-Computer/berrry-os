@@ -1,0 +1,16 @@
+{
+  "host": "winterstavern.com",
+  "type": "venue",
+  "name": "Winters Tavern",
+  "city": "pacifica",
+  "hood": "sharp-park",
+  "address": "1522 Francisco Blvd",
+  "url": "https://winterstavern.com/events/category/live-music/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "blues / roots / rock / eclectic",
+  "active": true,
+  "notes": "Small blues/roots dive; national/touring plus local acts. Multiple sets/day - matinee 3-4pm plus evening. WordPress + The Events Calendar; /events/category/live-music/ renders HTML but /live-music-calendar/ is JS. Low/no cover."
+}

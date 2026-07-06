@@ -1,0 +1,17 @@
+{
+  "host": "thecranewaypavilion.com",
+  "type": "venue",
+  "name": "Craneway Pavilion",
+  "city": "richmond",
+  "hood": "_",
+  "address": "1414 Harbour Way South",
+  "url": "https://www.thecranewaypavilion.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229936"
+  },
+  "genre": "large-hall concerts / touring acts",
+  "active": true,
+  "notes": "Big waterfront event hall (~3,900 seated / 5,000 standing). Own site 403s to plain fetch (SPA); ticketing via Ticketmaster venue 229936. Books touring concerts intermittently. Paid parking $15."
+}

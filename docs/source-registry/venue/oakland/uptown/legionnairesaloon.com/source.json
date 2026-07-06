@@ -1,0 +1,17 @@
+{
+  "host": "legionnairesaloon.com",
+  "type": "venue",
+  "name": "The Legionnaire Saloon",
+  "city": "oakland",
+  "hood": "uptown",
+  "address": "2272 Telegraph Ave",
+  "url": "https://legionnairesaloon.com/calendar",
+  "access": "direct",
+  "backend": {
+    "kind": "square",
+    "id": "legionnaire-nye"
+  },
+  "genre": "indie / punk / hip-hop / DJ / burlesque / comedy",
+  "active": true,
+  "notes": "Two-story bar in KONO/Uptown; 2nd-floor loft stage for live bands, comedy, burlesque, DJs. Open 7 days 5pm-1am, karaoke nightly. Small cover. Calendar server-side (Zoogletools CMS); Square for table/ticket sales. 21+."
+}

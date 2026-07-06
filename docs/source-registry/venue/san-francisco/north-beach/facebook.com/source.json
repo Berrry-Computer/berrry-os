@@ -1,0 +1,13 @@
+{
+  "host": "facebook.com",
+  "type": "venue",
+  "name": "The Emerald Tablet",
+  "city": "san-francisco",
+  "hood": "north-beach",
+  "address": "80 Fresno St",
+  "url": "https://www.facebook.com/emtabSF",
+  "access": "auth",
+  "genre": "jazz / poetry / spoken-word / arts salon",
+  "active": true,
+  "notes": "North Beach creativity salon (since 2011) with regular live jazz (Jazz in the Neighborhood / Bay Improviser), poetry & performance. NO own domain - primary is Facebook @emtabSF; confirm via Songkick/bayimproviser."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "finnegansmarin.com",
+  "type": "venue",
+  "name": "Finnegans Marin",
+  "city": "novato",
+  "hood": "_",
+  "address": "877 Grant Ave",
+  "url": "https://www.finnegansmarin.com/events-calendar/",
+  "access": "js-api",
+  "backend": {
+    "kind": "bentobox"
+  },
+  "genre": "rock / cover / local / DJ",
+  "active": true,
+  "notes": "Irish pub + grill downtown Novato. Live music every weekend plus DJ nights, rotating local acts. BentoBox site - events load via module, cross-confirmed via visitnovato/northbaylivemusic. Free bar shows."
+}

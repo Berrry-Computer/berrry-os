@@ -1,0 +1,13 @@
+{
+  "host": "sanjosetheaters.org",
+  "type": "venue",
+  "name": "California Theatre",
+  "city": "san-jose",
+  "hood": "sofa",
+  "address": "345 S First St",
+  "url": "https://sanjosetheaters.org/california/",
+  "access": "direct",
+  "genre": "classical / opera / symphony",
+  "active": true,
+  "notes": "1,122-seat 1927 movie palace (restored 2004). Resident Opera San Jose (operasj.org) and Symphony Silicon Valley (symphonysiliconvalley.org) sell via their own sites, so no single house ticketing backend."
+}

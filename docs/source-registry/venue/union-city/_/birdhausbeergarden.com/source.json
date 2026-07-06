@@ -1,0 +1,16 @@
+{
+  "host": "birdhausbeergarden.com",
+  "type": "venue",
+  "name": "Birdhaus Beer Garden",
+  "city": "union-city",
+  "hood": "_",
+  "address": "3821 Smith St",
+  "url": "https://www.birdhausbeergarden.com/",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "local bands / Polynesian / variety",
+  "active": true,
+  "notes": "Outdoor beer garden; occasional weekend live-music sets plus trivia/themed nights - not nightly. Closed Mon-Wed. Events via Eventbrite and DoTheBay; own site is a JS storefront. Only verified live-music venue in Union City."
+}

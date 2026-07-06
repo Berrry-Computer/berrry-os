@@ -1,0 +1,16 @@
+{
+  "host": "number1broadway.com",
+  "type": "venue",
+  "name": "Number 1 Broadway",
+  "city": "los-gatos",
+  "hood": "downtown",
+  "address": "102 S Santa Cruz Ave",
+  "url": "https://www.number1broadway.com/lineup",
+  "access": "direct",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "rock / cover bands / country line dancing",
+  "active": true,
+  "notes": "21+ live-music bar, ~25+ yrs. Live bands + DJ Wed-Sat; country/line-dancing Wed & Thu. Wix lineup page renders to plain fetch. No external ticketing."
+}

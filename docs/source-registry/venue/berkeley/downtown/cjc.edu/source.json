@@ -1,0 +1,17 @@
+{
+  "host": "cjc.edu",
+  "type": "venue",
+  "name": "California Jazz Conservatory (Jazzschool)",
+  "city": "berkeley",
+  "hood": "downtown",
+  "address": "2087 Addison St",
+  "url": "https://concerts.jazzschool.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace",
+    "id": "concerts.jazzschool.org"
+  },
+  "genre": "jazz",
+  "active": true,
+  "notes": "Year-round jazz in two rooms: Hardymon Hall (2087 Addison) and 100-seat Rendon Hall (2040 Addison). Concerts at concerts.jazzschool.org (cjc.edu/concerts 301s there). Weekly jams, faculty/student shows (some free), touring artists."
+}

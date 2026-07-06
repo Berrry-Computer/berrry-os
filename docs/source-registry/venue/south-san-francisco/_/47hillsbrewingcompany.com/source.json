@@ -1,0 +1,16 @@
+{
+  "host": "47hillsbrewingcompany.com",
+  "type": "venue",
+  "name": "47 Hills Brewing Company",
+  "city": "south-san-francisco",
+  "hood": "_",
+  "address": "137 S Linden Ave",
+  "url": "http://47hillsbrewingcompany.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "bluegrass / rock / punk",
+  "active": true,
+  "notes": "Taproom near Caltrain. Recurring live bluegrass every 2nd Wednesday, family-friendly, plus local bands. WordPress events calendar, free. Limited hours (Tue/Fri 3-8, Sat/Sun 12-8)."
+}

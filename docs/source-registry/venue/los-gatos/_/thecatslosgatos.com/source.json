@@ -1,0 +1,16 @@
+{
+  "host": "thecatslosgatos.com",
+  "type": "venue",
+  "name": "The Cats Restaurant",
+  "city": "los-gatos",
+  "hood": "_",
+  "address": "17533 Santa Cruz Hwy",
+  "url": "https://www.thecatslosgatos.com/events-calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "rock / blues / cover bands / acoustic",
+  "active": true,
+  "notes": "Roadhouse BBQ in the Santa Cruz Mtns on Hwy 17. Live music every Thu-Sun eve. WordPress. Free shows w/ dining, reservations via Shift4."
+}

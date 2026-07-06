@@ -1,0 +1,17 @@
+{
+  "host": "sanjosetheaters.org",
+  "type": "venue",
+  "name": "San Jose Civic",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "135 W San Carlos St",
+  "url": "https://sanjosetheaters.org/theaters/san-jose-civic/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229461"
+  },
+  "genre": "rock / pop / touring concerts",
+  "active": true,
+  "notes": "2,850-seat 1936 auditorium; concerts booked by Nederlander. 'City National Civic' was this building's 2013-2019 name (NOT a separate venue). Tickets via Ticketmaster (229461) + AXS (101209)."
+}

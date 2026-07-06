@@ -1,0 +1,17 @@
+{
+  "host": "clubfugazisf.com",
+  "type": "venue",
+  "name": "Club Fugazi",
+  "city": "san-francisco",
+  "hood": "north-beach",
+  "address": "678 Green St",
+  "url": "https://www.clubfugazisf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "custom-boxoffice",
+    "id": "boxoffice.clubfugazisf.com"
+  },
+  "genre": "cirque / variety / live music",
+  "active": true,
+  "notes": "Historic 1914 hall (ex-Beach Blanket Babylon). Resident 'Dear San Francisco' plus 'Music Mondays' live-music series + comedy. Dates/tickets on boxoffice.clubfugazisf.com (Cloudflare-gated) - confirm via Fever/DoTheBay."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "raventheater.org",
+  "type": "venue",
+  "name": "Raven Performing Arts Theater",
+  "city": "healdsburg",
+  "hood": "_",
+  "address": "115 North St",
+  "url": "https://raventheater.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "thundertix",
+    "id": "ravenperformingartstheater"
+  },
+  "genre": "concerts / jazz / comedy / film / theater",
+  "active": true,
+  "notes": "WordPress; featured events server-rendered, full calendar at /all-events/calendar/. Ticketing via ThunderTix. ~130 productions/yr. Also a Healdsburg Jazz Festival venue."
+}

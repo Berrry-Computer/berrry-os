@@ -1,0 +1,13 @@
+{
+  "host": "henhousebrewing.com",
+  "type": "venue",
+  "name": "HenHouse Brewing (Santa Rosa Tasting Room)",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "322 Bellevue Ave",
+  "url": "https://henhousebrewing.com/events/",
+  "access": "direct",
+  "genre": "indie / local eclectic / punk / bluegrass",
+  "active": true,
+  "notes": "Brewery tasting room with recurring but sparse music (~monthly): monthly local-artist showcase + one-off live nights and 'Soulful Saturday'. Server-rendered WordPress. Free/RSVP, all-ages."
+}

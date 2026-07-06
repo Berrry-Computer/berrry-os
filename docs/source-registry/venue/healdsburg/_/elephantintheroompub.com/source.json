@@ -1,0 +1,17 @@
+{
+  "host": "elephantintheroompub.com",
+  "type": "venue",
+  "name": "The Elephant in the Room",
+  "city": "healdsburg",
+  "hood": "_",
+  "address": "177A Healdsburg Ave",
+  "url": "https://www.elephantintheroompub.com/music-calendar.html",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "bandsintown",
+    "id": "10058954"
+  },
+  "genre": "rock / blues / americana / varied",
+  "active": true,
+  "notes": "Craft beer & wine pub w/ outdoor stage; live music most weekends (Fri/Sat, often Sun). Calendar JS-loaded; also on Bandsintown (v/10058954) & JamBase. Healdsburg Jazz Festival club venue."
+}

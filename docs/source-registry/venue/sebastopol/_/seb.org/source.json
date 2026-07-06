@@ -1,0 +1,16 @@
+{
+  "host": "seb.org",
+  "type": "venue",
+  "name": "Sebastopol Community Cultural Center",
+  "city": "sebastopol",
+  "hood": "_",
+  "address": "390 Morris St",
+  "url": "https://seb.org/concerts-events/",
+  "access": "direct",
+  "backend": {
+    "kind": "zeffy"
+  },
+  "genre": "folk / americana / jam / community",
+  "active": true,
+  "notes": "WordPress; event list server-side, tickets link out to Zeffy. 4600 sqft Main Hall w/ stage, ~550 cap. Separate nonprofit from Sebastopol Center for the Arts."
+}

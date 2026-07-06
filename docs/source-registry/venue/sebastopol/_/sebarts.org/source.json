@@ -1,0 +1,13 @@
+{
+  "host": "sebarts.org",
+  "type": "venue",
+  "name": "Sebastopol Center for the Arts",
+  "city": "sebastopol",
+  "hood": "_",
+  "address": "282 S High St",
+  "url": "https://www.sebarts.org/upcoming-events",
+  "access": "direct",
+  "genre": "jazz / folk / world / classical",
+  "active": true,
+  "notes": "Squarespace. Nonprofit arts center; regular concert programming plus classes/exhibits. Event pages server-rendered; /monthly-calendar is a JS block, so scrape /upcoming-events. Distinct org from the Community Cultural Center (seb.org)."
+}

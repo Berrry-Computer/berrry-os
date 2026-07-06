@@ -1,0 +1,16 @@
+{
+  "host": "bixrestaurant.com",
+  "type": "venue",
+  "name": "Bix",
+  "city": "san-francisco",
+  "hood": "jackson-square",
+  "address": "56 Gold St",
+  "url": "https://bixrestaurant.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "opentable"
+  },
+  "genre": "jazz / supper club",
+  "active": true,
+  "notes": "Art-deco two-story supper club (est. 1988, SF Legacy Business) with live jazz nightly, no cover. WordPress site; OpenTable reservations."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "spanckysbar.com",
+  "type": "venue",
+  "name": "Spancky's Bar",
+  "city": "cotati",
+  "hood": "_",
+  "address": "8201 Old Redwood Hwy",
+  "url": "https://spanckysbar.com",
+  "access": "js-aggregator",
+  "genre": "blues / rock / metal",
+  "active": true,
+  "notes": "Self-styled 'live band epicenter of Cotati' on site of historic Inn of the Beginning. Anchor: Tree's Tuesday Night Blues Jam plus weekend rock/metal + Wed karaoke. 21+. Own site Cloudflare-flaky; confirm via DoTheBay/Songkick/FB."
+}

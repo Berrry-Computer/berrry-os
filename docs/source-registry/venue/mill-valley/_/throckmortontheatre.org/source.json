@@ -1,0 +1,17 @@
+{
+  "host": "throckmortontheatre.org",
+  "type": "venue",
+  "name": "142 Throckmorton Theatre",
+  "city": "mill-valley",
+  "hood": "_",
+  "address": "142 Throckmorton Ave",
+  "url": "https://www.throckmortontheatre.org/calendar",
+  "access": "direct",
+  "backend": {
+    "kind": "ovationtix",
+    "id": "35161"
+  },
+  "genre": "jazz / singer-songwriter / classical / comedy",
+  "active": true,
+  "notes": "Squarespace, events server-rendered; ticketing via OvationTix (ci.ovationtix.com/35161). ~300 cap. Regular: Noon Concerts, Tuesday Night Comedy, tribute/singer-songwriter, DjangoFest. Nonprofit."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "retrojunkiebar.com",
+  "type": "venue",
+  "name": "Retro Junkie",
+  "city": "walnut-creek",
+  "hood": "_",
+  "address": "2112 N Main St",
+  "url": "https://retrojunkiebar.com/upcoming/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "6735167443"
+  },
+  "genre": "tribute / rock / 80s / dance",
+  "active": true,
+  "notes": "Self-billed premiere tribute-band venue; WordPress (server-rendered /upcoming/). Cocktail bar, 21+. Regular Fri/Sat tribute shows plus themed dance nights."
+}

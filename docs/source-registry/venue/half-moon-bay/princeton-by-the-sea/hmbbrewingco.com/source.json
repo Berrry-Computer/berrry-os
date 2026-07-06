@@ -1,0 +1,16 @@
+{
+  "host": "hmbbrewingco.com",
+  "type": "venue",
+  "name": "Half Moon Bay Brewing Company",
+  "city": "half-moon-bay",
+  "hood": "princeton-by-the-sea",
+  "address": "390 Capistrano Rd",
+  "url": "https://www.hmbbrewingco.com/events-calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "blues / rock / jazz / folk",
+  "active": true,
+  "notes": "Waterfront brewery at Pillar Point Harbor. Bar music Fri/Sat 7-10pm + Sun 5-9pm, plus Memorial-Labor Day Beer Garden series (Sat/Sun 1-4pm, no cover). Squarespace collection with per-event pages."
+}

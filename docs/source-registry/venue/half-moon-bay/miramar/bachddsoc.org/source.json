@@ -1,0 +1,16 @@
+{
+  "host": "bachddsoc.org",
+  "type": "venue",
+  "name": "Bach Dancing & Dynamite Society (Douglas Beach House)",
+  "city": "half-moon-bay",
+  "hood": "miramar",
+  "address": "311 Mirada Rd",
+  "url": "https://bachddsoc.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / classical / world",
+  "active": true,
+  "notes": "Nonprofit oceanfront jazz club since 1964; Sunday-afternoon headliner concerts. Intimate ~200-seat beach house. Advance online tickets through Sat; door-only higher Sun. Old *.html calendar pages stale - use the WordPress calendar. Dark most weekdays."
+}

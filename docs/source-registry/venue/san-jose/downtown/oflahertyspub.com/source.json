@@ -1,0 +1,16 @@
+{
+  "host": "oflahertyspub.com",
+  "type": "venue",
+  "name": "O'Flaherty's Irish Pub",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "25 N San Pedro St",
+  "url": "https://www.oflahertyspub.com/calendar-1",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "irish trad / folk",
+  "active": true,
+  "notes": "San Pedro Square pub. Live trad seisiun every Tue ~6:30pm, live music Thu ~9pm. Squarespace calendar lists recurring weekly events. Free/walk-in."
+}

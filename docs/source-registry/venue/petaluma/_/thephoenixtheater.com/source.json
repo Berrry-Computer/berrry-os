@@ -1,0 +1,16 @@
+{
+  "host": "thephoenixtheater.com",
+  "type": "venue",
+  "name": "The Phoenix Theater",
+  "city": "petaluma",
+  "hood": "_",
+  "address": "201 Washington St",
+  "url": "https://www.thephoenixtheater.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "wix-events"
+  },
+  "genre": "punk / hardcore / metal / indie rock",
+  "active": true,
+  "notes": "Historic all-ages DIY punk venue (1904 Hill Opera House) + non-profit teen center, cap ~725. Wix site; 'Upcoming Events' loads client-side via Wix Events widget. Many shows cash-at-door; some via Eventbrite."
+}

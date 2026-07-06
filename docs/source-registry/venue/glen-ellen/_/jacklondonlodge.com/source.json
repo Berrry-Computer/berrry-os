@@ -1,0 +1,13 @@
+{
+  "host": "jacklondonlodge.com",
+  "type": "venue",
+  "name": "The Saloon at the Jack London Lodge",
+  "city": "glen-ellen",
+  "hood": "_",
+  "address": "13740 Arnold Dr",
+  "url": "https://www.jacklondonlodge.com/events",
+  "access": "direct",
+  "genre": "folk / rock / country / open-mic",
+  "active": true,
+  "notes": "Roadhouse saloon + lodge. Jack's Open Mic on patio ~2 Weds/month plus Thursday live music. Per-event pages server-rendered but domain bot-blocks scrapers (403) - needs browser UA. Patio shows weather-dependent."
+}

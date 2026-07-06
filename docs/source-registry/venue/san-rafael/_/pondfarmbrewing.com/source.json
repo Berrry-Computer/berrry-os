@@ -1,0 +1,16 @@
+{
+  "host": "pondfarmbrewing.com",
+  "type": "venue",
+  "name": "Pond Farm Brewing Co.",
+  "city": "san-rafael",
+  "hood": "_",
+  "address": "1848 4th St",
+  "url": "https://pondfarmbrewing.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "rock / cover bands / acoustic",
+  "active": true,
+  "notes": "Brewpub/taproom in West End. Live music every Saturday (~4-5pm). Wix site renders 'music & events' list in plain HTML; free, all-ages, no ticketing. Also on Downtown San Rafael Tockify calendar."
+}

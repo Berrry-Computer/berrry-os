@@ -1,0 +1,17 @@
+{
+  "host": "cordevallewinery.com",
+  "type": "venue",
+  "name": "Clos LaChance / CordeValle Winery",
+  "city": "san-martin",
+  "hood": "_",
+  "address": "1 Hummingbird Lane",
+  "url": "https://www.tixr.com/groups/closlachance",
+  "access": "js-api",
+  "backend": {
+    "kind": "tixr",
+    "id": "closlachance"
+  },
+  "genre": "country / rock / cover bands",
+  "active": true,
+  "notes": "Rebranded CordeValle Winery (clos.com 301s here), between Morgan Hill and Gilroy. KRTY Country concert series, Song & Wine nights, free Sunday shows. Paid concerts via TIXR."
+}

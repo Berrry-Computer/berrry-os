@@ -1,0 +1,16 @@
+{
+  "host": "rionidoroadhouse.com",
+  "type": "venue",
+  "name": "Rio Nido Roadhouse",
+  "city": "rio-nido",
+  "hood": "_",
+  "address": "14540 Canyon 2 Road",
+  "url": "https://www.rionidoroadhouse.com/calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "wix-events"
+  },
+  "genre": "rock / blues / jazz / Dead / reggae / swing",
+  "active": true,
+  "notes": "Wix Events widget (plain fetch returns only chrome). Live music nearly every weekend, most bands 6-10pm, cash door $5-15. Strongest regular live-music room in the Guerneville/Russian River area."
+}

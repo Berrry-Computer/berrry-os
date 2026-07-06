@@ -1,0 +1,17 @@
+{
+  "host": "journeydowntown.com",
+  "type": "venue",
+  "name": "Journey Downtown (Clark Theatre)",
+  "city": "vacaville",
+  "hood": "_",
+  "address": "308 Main St",
+  "url": "https://journeydowntown.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "journey-downtown"
+  },
+  "genre": "rock / tribute / live bands",
+  "active": true,
+  "notes": "Journey Coffee Co.'s venue in the revitalized Clark Theatre, downtown Vacaville; up to ~600 cap, adjacent bar 'The Library'. Regular live music, tribute shows. Squarespace site; tickets via Eventbrite."
+}

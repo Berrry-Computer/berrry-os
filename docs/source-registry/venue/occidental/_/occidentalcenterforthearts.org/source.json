@@ -1,0 +1,13 @@
+{
+  "host": "occidentalcenterforthearts.org",
+  "type": "venue",
+  "name": "Occidental Center for the Arts",
+  "city": "occidental",
+  "hood": "_",
+  "address": "3850 Doris Murphy Court",
+  "url": "https://www.occidentalcenterforthearts.org/upcoming-events",
+  "access": "direct",
+  "genre": "folk / funk / jazz / world",
+  "active": true,
+  "notes": "Squarespace; events server-rendered w/ embedded GCal + per-event ICS. Indoor hall + outdoor amphitheater. Regular concerts; hosts Occidental World Music & Dance Festival."
+}

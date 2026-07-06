@@ -1,0 +1,17 @@
+{
+  "host": "live.stanford.edu",
+  "type": "venue",
+  "name": "Bing Concert Hall",
+  "city": "stanford",
+  "hood": "stanford",
+  "address": "327 Lasuen St",
+  "url": "https://live.stanford.edu/your-visit/venues/bing-concert-hall/",
+  "access": "js-api",
+  "backend": {
+    "kind": "audienceview",
+    "id": "stanfordlivetickets.org"
+  },
+  "genre": "classical / jazz",
+  "active": true,
+  "notes": "842 seats in the round (+112-seat Bing Studio). Programmed by Stanford Live; ticketing via stanfordlivetickets.org (AudienceView). /events loads via Angular. 2026: Kronos Quartet, Samara Joy, Angelique Kidjo."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "testarossa.com",
+  "type": "venue",
+  "name": "Testarossa Winery (Bistro 107 Wine Bar)",
+  "city": "los-gatos",
+  "hood": "downtown",
+  "address": "300 College Ave",
+  "url": "https://www.testarossa.com/bistro107/livemusic/",
+  "access": "direct",
+  "backend": {
+    "kind": "tock",
+    "id": "testarossawinery"
+  },
+  "genre": "jazz / acoustic / swing / bossa nova",
+  "active": true,
+  "notes": "Winery in the historic Novitiate. Recurring live music at Bistro 107: Thu eves + Sun afternoons. Reservations via Tock; music free-with-purchase."
+}

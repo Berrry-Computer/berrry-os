@@ -1,0 +1,17 @@
+{
+  "host": "twinoaksroadhouse.com",
+  "type": "venue",
+  "name": "Twin Oaks Roadhouse",
+  "city": "penngrove",
+  "hood": "_",
+  "address": "5745 Old Redwood Hwy",
+  "url": "https://twinoaksroadhouse.com",
+  "access": "js-api",
+  "backend": {
+    "kind": "seetickets",
+    "id": "TwinOaks"
+  },
+  "genre": "country / honky-tonk / blues / rock / soul / americana",
+  "active": true,
+  "notes": "Historic 1924 roadhouse; new owner ~early 2026, renovated w/ covered patio stage. Live bands most nights + free weekend patio shows. Ticketing via See Tickets (wl.seetickets.us/TwinOaks). Own site 403s bots; old hopmonk.com/twin-oaks path now 404."
+}

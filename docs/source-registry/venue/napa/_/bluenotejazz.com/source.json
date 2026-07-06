@@ -1,0 +1,17 @@
+{
+  "host": "bluenotejazz.com",
+  "type": "venue",
+  "name": "Blue Note Napa Summer Sessions",
+  "city": "napa",
+  "hood": "_",
+  "address": "875 Bordeaux Way (The Meritage Resort)",
+  "url": "https://www.bluenotejazz.com/napa/shows/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "230136"
+  },
+  "genre": "jazz / soul / R&B / pop",
+  "active": true,
+  "notes": "The original downtown Blue Note club at 1030 Main St is permanently closed. Active piece is the seasonal OUTDOOR 'Summer Sessions' at The Meritage Resort, ~May-Oct, up to ~3000 cap. Buy links route through Ticketmaster/Live Nation (venue 230136)."
+}

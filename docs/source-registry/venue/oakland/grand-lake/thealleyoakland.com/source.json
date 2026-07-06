@@ -1,0 +1,13 @@
+{
+  "host": "thealleyoakland.com",
+  "type": "venue",
+  "name": "The Alley Piano Bar & Restaurant",
+  "city": "oakland",
+  "hood": "grand-lake",
+  "address": "3325 Grand Ave",
+  "url": "https://www.thealleyoakland.com/events",
+  "access": "js-api",
+  "genre": "piano bar / standards / sing-along",
+  "active": true,
+  "notes": "Historic dive piano bar on Grand Ave. Live piano Thu 8-12, Fri/Sat 9-1, Mon 7-12; live guitar Tue/Wed 8-12; karaoke Sun. No cover. Wix. 21+. Low-key lounge piano rather than concert billing."
+}

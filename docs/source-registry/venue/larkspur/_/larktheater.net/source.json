@@ -1,0 +1,16 @@
+{
+  "host": "larktheater.net",
+  "type": "venue",
+  "name": "Lark Theater",
+  "city": "larkspur",
+  "hood": "_",
+  "address": "549 Magnolia Ave",
+  "url": "https://larktheater.net/showtimes/",
+  "access": "direct",
+  "backend": {
+    "kind": "agileticketing"
+  },
+  "genre": "jazz / singer-songwriter / varied (also film)",
+  "active": true,
+  "notes": "Nonprofit restored 1951 Art Deco single-screen cinema; primarily a movie house but regularly books on-stage live music (Marin Jazz, Maria Muldaur). Ticketed via Agile Ticketing. Live music periodic."
+}

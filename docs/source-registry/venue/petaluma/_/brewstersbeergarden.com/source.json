@@ -1,0 +1,16 @@
+{
+  "host": "brewstersbeergarden.com",
+  "type": "venue",
+  "name": "Brewsters Beer Garden",
+  "city": "petaluma",
+  "hood": "_",
+  "address": "229 Water St N",
+  "url": "https://brewstersbeergarden.com/calendar1",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace-events"
+  },
+  "genre": "bluegrass / americana / rock",
+  "active": true,
+  "notes": "Outdoor-stage beer garden w/ regular free live music Thu-Sun (Thu = bluegrass), seasonal ~Apr-Oct. Squarespace; events static HTML w/ per-event pages + GCal/ICS links. Free, dog-friendly."
+}

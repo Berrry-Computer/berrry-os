@@ -1,0 +1,17 @@
+{
+  "host": "sapcenter.com",
+  "type": "venue",
+  "name": "SAP Center at San Jose",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "525 W Santa Clara St",
+  "url": "https://www.sapcenter.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229393"
+  },
+  "genre": "rock / pop / arena concerts",
+  "active": true,
+  "notes": "~17,500-cap arena, home of NHL Sharks. Site server-renders event list; tickets route to Ticketmaster (venue 229393) and AXS (venue 100993). Concerts slot around Sharks home games."
+}

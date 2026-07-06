@@ -1,0 +1,16 @@
+{
+  "host": "thepagebar.com",
+  "type": "venue",
+  "name": "The Page",
+  "city": "san-francisco",
+  "hood": "lower-haight",
+  "address": "298 Divisadero St",
+  "url": "https://www.thepagebar.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / soft-rock (happy-hour sets)",
+  "active": true,
+  "notes": "Cash-only dive that got a live-music permit in 2024. FREE afternoon happy-hour sets Tue-Fri 5-7pm, Sat-Sun 3-5pm. Recurring residencies, no online calendar - confirm via Instagram @thepagebar_sf."
+}

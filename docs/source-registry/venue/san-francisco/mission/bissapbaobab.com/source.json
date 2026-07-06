@@ -1,0 +1,17 @@
+{
+  "host": "bissapbaobab.com",
+  "type": "venue",
+  "name": "Bissap Baobab Village",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "2243 Mission St",
+  "url": "https://www.bissapbaobab.com/events",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "64763260483"
+  },
+  "genre": "afro / world (afrobeat / zouk / salsa / flamenco / forro / balkan)",
+  "active": true,
+  "notes": "Senegalese restaurant + world-music dance hall (Little Baobab is the sibling room). Live bands, dancers & DJs. Ticketed events via the venue's Eventbrite org (64763260483)."
+}

@@ -1,0 +1,17 @@
+{
+  "host": "oplhmb.com",
+  "type": "venue",
+  "name": "Old Princeton Landing Public House & Grill",
+  "city": "half-moon-bay",
+  "hood": "princeton-by-the-sea",
+  "address": "460 Capistrano Rd",
+  "url": "https://oplhmb.com/live-music-events-calendar/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "59509540083"
+  },
+  "genre": "rock / funk / reggae / jazz / indie",
+  "active": true,
+  "notes": "'Coastside's biggest little music house,' Pillar Point Harbor. Live music most Fri/Sat/Sun, many no-cover. Indoor ~200 + outdoor ~550 all-ages. Ticketing mixed per-show (Eventbrite org 59509540083, Wholly Ticket, folkYEAH)."
+}

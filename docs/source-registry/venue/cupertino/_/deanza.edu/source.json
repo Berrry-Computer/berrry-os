@@ -1,0 +1,17 @@
+{
+  "host": "deanza.edu",
+  "type": "venue",
+  "name": "De Anza College Visual & Performing Arts Center (VPAC)",
+  "city": "cupertino",
+  "hood": "_",
+  "address": "21250 Stevens Creek Blvd",
+  "url": "https://www.deanza.edu/music/music_events.html",
+  "access": "direct",
+  "backend": {
+    "kind": "etix",
+    "id": "35374"
+  },
+  "genre": "jazz / classical / choir / dance",
+  "active": true,
+  "notes": "400-seat theater (2009); Music Dept concert program plus rentals (Bayer Ballet). Ticketing via etix (venue 35374); music_events.html is plain HTML. Academic-year, dark in summer."
+}

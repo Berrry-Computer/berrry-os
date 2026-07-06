@@ -1,0 +1,16 @@
+{
+  "host": "goldengatebistronovato.com",
+  "type": "venue",
+  "name": "Golden Gate Bistro",
+  "city": "novato",
+  "hood": "_",
+  "address": "7380 Redwood Blvd",
+  "url": "https://www.goldengatebistronovato.com/live-music-schedule",
+  "access": "js-api",
+  "backend": {
+    "kind": "bentobox"
+  },
+  "genre": "rock / blues-rock / cover / dance",
+  "active": true,
+  "notes": "BBQ restaurant w/ dedicated live-music-schedule page; ~weekly shows, often dancing after. BentoBox site - calendar via module; dates cross-confirmed on northbaylivemusic. Free dinner-show, no ticketing."
+}

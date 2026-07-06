@@ -1,0 +1,17 @@
+{
+  "host": "gunbun.com",
+  "type": "venue",
+  "name": "Gundlach Bundschu Winery (GunBun Amphitheater)",
+  "city": "sonoma",
+  "hood": "_",
+  "address": "2000 Denmark St",
+  "url": "https://www.gunbun.com/events/category/concert/",
+  "access": "js-api",
+  "backend": {
+    "kind": "the-events-calendar",
+    "id": "tribe_events"
+  },
+  "genre": "indie / rock / americana / DJ-vinyl",
+  "active": true,
+  "notes": "Winery outdoor amphitheater; summer series co-produced w/ folkYeah! plus monthly Rhinefarm Afterhours & members-only Bacchus shows. WordPress + The Events Calendar (JS render). Tickets via Explore Tock. Seasonal."
+}

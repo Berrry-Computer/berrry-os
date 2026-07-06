@@ -1,0 +1,13 @@
+{
+  "host": "greatstartheater.org",
+  "type": "venue",
+  "name": "Great Star Theater",
+  "city": "san-francisco",
+  "hood": "chinatown",
+  "address": "636 Jackson St",
+  "url": "https://www.greatstartheater.org/whats-playing",
+  "access": "direct",
+  "genre": "variety / cabaret / burlesque / cantonese opera",
+  "active": true,
+  "notes": "~500-seat 1925 Chinatown house (active 2026). Burlesque/cabaret (mostly 18+), comedy, magic, circus, Cantonese opera. Per-event ticketing across vendors plus own tickets.greatstartheater.org (Cloudflare-gated)."
+}

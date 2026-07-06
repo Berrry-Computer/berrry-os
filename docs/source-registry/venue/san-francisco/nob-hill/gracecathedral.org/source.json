@@ -1,0 +1,17 @@
+{
+  "host": "gracecathedral.org",
+  "type": "venue",
+  "name": "Grace Cathedral",
+  "city": "san-francisco",
+  "hood": "nob-hill",
+  "address": "1100 California St",
+  "url": "https://gracecathedral.org/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "15246701012"
+  },
+  "genre": "classical / choral / organ",
+  "active": true,
+  "notes": "WordPress + The Events Calendar (/calendar-events/category/music/). Sunday organ recital series, choral evensong, benefit/touring concerts. Ticketed via Eventbrite (org 15246701012); larger via City Box Office. WebFetch 403s."
+}

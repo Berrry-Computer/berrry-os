@@ -1,0 +1,16 @@
+{
+  "host": "pier23cafe.com",
+  "type": "venue",
+  "name": "Pier 23 Cafe",
+  "city": "san-francisco",
+  "hood": "embarcadero",
+  "address": "Pier 23, The Embarcadero",
+  "url": "https://www.pier23cafe.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "blues / jazz / afro-cuban / salsa / reggae",
+  "active": true,
+  "notes": "Waterfront restaurant-bar, live music ~6 nights/wk, mostly FREE. Recurring: Sun blues jam 4-7pm, Thu/Sat jazz, Latin & DJ nights. Squarespace, server-rendered calendar (ICS export), no ticketing platform."
+}

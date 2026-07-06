@@ -1,0 +1,13 @@
+{
+  "host": "sgvcc.org",
+  "type": "venue",
+  "name": "San Geronimo Valley Community Center",
+  "city": "san-geronimo",
+  "hood": "_",
+  "address": "6350 Sir Francis Drake Blvd",
+  "url": "https://www.sgvcc.org/arts-events/arts-and-events",
+  "access": "direct",
+  "genre": "folk / community / performing arts / varied",
+  "active": true,
+  "notes": "Nonprofit community/arts center (est. 1969). Webflow, server-side. Performing-arts concerts + recurring McQuilkin Family Music Hour; periodic not weekly. Tickets via MyRec.com."
+}

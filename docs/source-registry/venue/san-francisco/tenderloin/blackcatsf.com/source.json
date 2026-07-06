@@ -1,0 +1,16 @@
+{
+  "host": "blackcatsf.com",
+  "type": "venue",
+  "name": "Black Cat",
+  "city": "san-francisco",
+  "hood": "tenderloin",
+  "address": "400 Eddy St",
+  "url": "https://blackcatsf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "turntabletickets"
+  },
+  "genre": "jazz / supper club",
+  "active": true,
+  "notes": "WordPress; ticketed shows on blackcatsf.turntabletickets.com (server-rendered, $20-60). Open Wed-Sun, dark Mon-Tue; street-level bar no cover from 6pm; nightly residencies with early + late sets."
+}

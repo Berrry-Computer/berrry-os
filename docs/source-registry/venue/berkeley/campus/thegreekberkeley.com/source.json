@@ -1,0 +1,17 @@
+{
+  "host": "thegreekberkeley.com",
+  "type": "venue",
+  "name": "Greek Theatre (William Randolph Hearst Greek Theatre)",
+  "city": "berkeley",
+  "hood": "campus",
+  "address": "2001 Gayley Rd",
+  "url": "https://thegreekberkeley.com/event-listing/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "ape/greek-theatre-u-c-berkeley"
+  },
+  "genre": "rock / pop / hip-hop / indie",
+  "active": true,
+  "notes": "~8,500-cap open-air amphitheater on the UC Berkeley hill, presented by Another Planet (apeconcerts.com). All ages. Seasonal (~Apr-Nov). Tickets via Ticketmaster / apeconcerts. Event list renders to a plain fetch."
+}

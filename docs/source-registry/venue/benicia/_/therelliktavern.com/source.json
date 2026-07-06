@@ -1,0 +1,17 @@
+{
+  "host": "therelliktavern.com",
+  "type": "venue",
+  "name": "The Rellik Tavern",
+  "city": "benicia",
+  "hood": "_",
+  "address": "726 First St",
+  "url": "https://therelliktavern.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "custom-php",
+    "id": "events.therelliktavern.com"
+  },
+  "genre": "rock / americana / goth / open mic",
+  "active": true,
+  "notes": "Family-owned bar/tapas lounge. Very regular: live music Thu-Sat (often 4:30pm + 8:30pm slots), open mic Tue 7:30pm, Goth Night last Fri, plus karaoke/trivia. Own events subdomain is server-rendered PHP calendar; free/low-cover."
+}

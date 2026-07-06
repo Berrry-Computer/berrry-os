@@ -1,0 +1,17 @@
+{
+  "host": "baltheatre.com",
+  "type": "venue",
+  "name": "Historic BAL Theatre",
+  "city": "san-leandro",
+  "hood": "_",
+  "address": "14808 E 14th St",
+  "url": "https://www.baltheatre.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "229977"
+  },
+  "genre": "tribute bands / Latin / soul / Motown",
+  "active": true,
+  "notes": "Restored 1945 ~800-seat Art Deco theatre with a full concert calendar (tribute plus Latin/soul). Events render as plain HTML 'powered by Ticketmaster' (venue 229977); also on AXS/Live Nation. Tickets ~$70-140."
+}

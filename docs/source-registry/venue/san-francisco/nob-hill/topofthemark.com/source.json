@@ -1,0 +1,16 @@
+{
+  "host": "topofthemark.com",
+  "type": "venue",
+  "name": "Top of the Mark",
+  "city": "san-francisco",
+  "hood": "nob-hill",
+  "address": "999 California St",
+  "url": "https://www.topofthemark.com/top-of-the-mark-events",
+  "access": "direct",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "jazz / swing / dance bands",
+  "active": true,
+  "notes": "19th-floor sky lounge atop InterContinental Mark Hopkins. Wix site with rendered events list; live bands Sat nights ($15 cover), entertainment Tue-Sat. Cover at door; OpenTable for dining."
+}

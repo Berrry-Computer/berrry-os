@@ -1,0 +1,16 @@
+{
+  "host": "verdiclub.net",
+  "type": "venue",
+  "name": "Verdi Club",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "2424 Mariposa St",
+  "url": "https://www.verdiclub.net/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "swing / latin / social dance / live bands",
+  "active": true,
+  "notes": "Historic 1916 Italian social club with a 2,500 sq ft ballroom. Recurring live music tied to social dance: weekly Woodchopper's Ball (Tue swing), tango milongas, salsa. Ticketing varies per promoter."
+}

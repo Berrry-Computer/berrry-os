@@ -1,0 +1,17 @@
+{
+  "host": "dmtarts.org",
+  "type": "venue",
+  "name": "Douglas Morrisson Theatre",
+  "city": "hayward",
+  "hood": "_",
+  "address": "22311 N 3rd St",
+  "url": "https://www.dmtarts.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "thundertix",
+    "id": "douglasmorrissontheatre"
+  },
+  "genre": "folk / world / Hawaiian slack-key / roots concerts",
+  "active": true,
+  "notes": "217-seat performing-arts theater run by Hayward Area Rec & Park District. Music concert series (George Kahumoku Jr., Led Kaapana) plus plays. Squarespace; tickets via ThunderTix. Box office by appointment."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "jccsf.org",
+  "type": "venue",
+  "name": "JCCSF - Kanbar Hall",
+  "city": "san-francisco",
+  "hood": "presidio-heights",
+  "address": "3200 California St",
+  "url": "https://www.jccsf.org/arts-ideas/",
+  "access": "js-api",
+  "genre": "varied / music / talks",
+  "active": true,
+  "notes": "~470-seat Kanbar Hall inside the JCC of SF. Arts & Ideas books touring bands, performance art and marquee speakers. Ticketing through the JCCSF events system (/program/performances/)."
+}

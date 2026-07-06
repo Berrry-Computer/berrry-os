@@ -1,0 +1,16 @@
+{
+  "host": "firehousearts.org",
+  "type": "venue",
+  "name": "Firehouse Arts Center",
+  "city": "pleasanton",
+  "hood": "_",
+  "address": "4444 Railroad Ave",
+  "url": "https://www.firehousearts.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "vbotickets"
+  },
+  "genre": "varied / jazz / tribute / folk / theater",
+  "active": true,
+  "notes": "City of Pleasanton ~230-seat theater downtown, plus Harrington Gallery. Regular seasonal music/theater. Tickets via VBO Tickets."
+}

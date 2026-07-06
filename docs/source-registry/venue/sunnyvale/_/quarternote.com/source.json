@@ -1,0 +1,16 @@
+{
+  "host": "quarternote.com",
+  "type": "venue",
+  "name": "Quarter Note Bar & Grill",
+  "city": "sunnyvale",
+  "hood": "_",
+  "address": "1214 Apollo Way Ste 403",
+  "url": "https://quarternote.com/?page_id=26",
+  "access": "image",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "rock / blues / cover / open jam",
+  "active": true,
+  "notes": "Strongest dedicated live-music bar in the area. Live bands Thu-Sun; open jams Sun/Mon/Thu; karaoke Tue/Wed. Monthly calendar posted as a flat IMAGE. 21+, daily 6pm-2am."
+}

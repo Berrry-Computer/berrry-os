@@ -1,0 +1,17 @@
+{
+  "host": "vpat.net",
+  "type": "venue",
+  "name": "Vacaville Performing Arts Theatre",
+  "city": "vacaville",
+  "hood": "_",
+  "address": "1010 Ulatis Dr",
+  "url": "https://vpat.net/",
+  "access": "direct",
+  "backend": {
+    "kind": "showare",
+    "id": "vpat"
+  },
+  "genre": "concerts / symphony / comedy / theater",
+  "active": true,
+  "notes": "City-owned 504-seat theater in the Vacaville Cultural Center (opened 1993). Regular headlining music, symphony/chamber, dance, comedy, theater. Ticketing on accesso ShoWare (vpat.showare.com)."
+}

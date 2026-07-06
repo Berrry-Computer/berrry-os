@@ -1,0 +1,17 @@
+{
+  "host": "hammertheatre.com",
+  "type": "venue",
+  "name": "Hammer Theatre Center",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "101 Paseo de San Antonio",
+  "url": "https://hammertheatre.com/events-list/",
+  "access": "direct",
+  "backend": {
+    "kind": "vbotickets",
+    "id": "hammertheatre"
+  },
+  "genre": "theater / world music / classical / candlelight",
+  "active": true,
+  "notes": "SJSU-operated. 516-seat Sobrato Auditorium + 120-seat Hammer4 black box. Ticketing VBOTickets (hammertheatre.vbotickets.com); some Candlelight shows via Fever."
+}

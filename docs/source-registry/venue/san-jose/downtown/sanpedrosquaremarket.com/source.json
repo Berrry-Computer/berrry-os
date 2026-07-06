@@ -1,0 +1,16 @@
+{
+  "host": "sanpedrosquaremarket.com",
+  "type": "venue",
+  "name": "San Pedro Square Market",
+  "city": "san-jose",
+  "hood": "downtown",
+  "address": "87 N San Pedro St",
+  "url": "https://sanpedrosquaremarket.com/calendar",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "cover bands / funk / rock / latin",
+  "active": true,
+  "notes": "Squarespace-native calendar renders to plain fetch (no external ticketing - free market-stage music). All-ages, no cover."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "thebarlow.net",
+  "type": "venue",
+  "name": "The Barlow (Summer Concert Series)",
+  "city": "sebastopol",
+  "hood": "the-barlow",
+  "address": "6770 McKinley St",
+  "url": "https://thebarlow.net/pages/calendar",
+  "access": "js-api",
+  "genre": "rock / americana / varied",
+  "active": true,
+  "notes": "Shopify; calendar at /pages/calendar. Outdoor stage at Pink Lady Court. NOT year-round - SEASONAL 10-week Summer Concert Series (Weds, Jun-Aug) plus Peacetown; dark otherwise. Year-round district music is Fern Bar."
+}

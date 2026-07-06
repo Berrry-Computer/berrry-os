@@ -1,0 +1,16 @@
+{
+  "host": "ybca.org",
+  "type": "venue",
+  "name": "Yerba Buena Center for the Arts",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "701 Mission St",
+  "url": "https://ybca.org/whats-on/",
+  "access": "js-api",
+  "backend": {
+    "kind": "veevart"
+  },
+  "genre": "multidisciplinary / performance",
+  "active": true,
+  "notes": "Active 2026. Ticketing on Veevart. Mostly exhibitions/dance/theater/film; live music occasional/curated - filter the 'Music' category. YBCA Theater + Forum spaces."
+}

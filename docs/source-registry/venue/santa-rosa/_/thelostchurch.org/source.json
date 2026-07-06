@@ -1,0 +1,17 @@
+{
+  "host": "thelostchurch.org",
+  "type": "venue",
+  "name": "The Lost Church Santa Rosa",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "545 Mendocino Ave",
+  "url": "https://thelostchurch.org/santa-rosa/",
+  "access": "direct",
+  "backend": {
+    "kind": "salesforce",
+    "id": "thelostchurch.my.salesforce-sites.com"
+  },
+  "genre": "folk / singer-songwriter / acoustic / eclectic listening room",
+  "active": true,
+  "notes": "75-cap seated intimate listening theater (SF sibling too). Own site server-renders upcoming shows; ticket links go to Salesforce Sites, $15-25. Entrance in pedestrian path between parking garage and Mendocino."
+}

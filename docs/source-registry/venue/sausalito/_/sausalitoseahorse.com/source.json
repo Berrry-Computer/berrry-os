@@ -1,0 +1,13 @@
+{
+  "host": "sausalitoseahorse.com",
+  "type": "venue",
+  "name": "Sausalito Seahorse",
+  "city": "sausalito",
+  "hood": "_",
+  "address": "305 Harbor Dr",
+  "url": "https://www.sausalitoseahorse.com/calendar/",
+  "access": "direct",
+  "genre": "salsa / latin / brazilian / jazz",
+  "active": true,
+  "notes": "WordPress, server-rendered /calendar/; in-house reservations, no 3rd-party ticketing. Italian seafood restaurant billing 'Live Music Nightly'; core music Fri/Sat (occ. Thu), Sunday salsa night w/ 4-5pm class + band. Dance-centric."
+}

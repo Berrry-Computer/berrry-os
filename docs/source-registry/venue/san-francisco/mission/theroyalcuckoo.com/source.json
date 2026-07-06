@@ -1,0 +1,16 @@
+{
+  "host": "theroyalcuckoo.com",
+  "type": "venue",
+  "name": "The Royal Cuckoo",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "3202 Mission St",
+  "url": "https://www.theroyalcuckoo.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / soul / blues (Hammond organ)",
+  "active": true,
+  "notes": "Bay Area's only Hammond B3 organ lounge; live organ jazz/soul/blues Wed-Sun, no cover, resident Chris Siebert. Site occasionally throws a transient WP/MySQL error; fall back to IG/FB."
+}

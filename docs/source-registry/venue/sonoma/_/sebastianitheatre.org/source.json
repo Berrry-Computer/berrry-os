@@ -1,0 +1,17 @@
+{
+  "host": "sebastianitheatre.org",
+  "type": "venue",
+  "name": "Sebastiani Theatre",
+  "city": "sonoma",
+  "hood": "_",
+  "address": "476 First St E",
+  "url": "https://www.sebastianitheatre.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventive",
+    "id": "events.sebastianitheatre.com"
+  },
+  "genre": "concerts / film / singer-songwriter / orchestra",
+  "active": true,
+  "notes": "Historic 1933 movie palace (~800 seats) that also books live concerts. Squarespace marketing site is static; live-events/calendar link to the Eventive ticketing SPA at events.sebastianitheatre.com."
+}

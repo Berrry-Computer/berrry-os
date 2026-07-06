@@ -1,0 +1,17 @@
+{
+  "host": "ther3hotel.com",
+  "type": "venue",
+  "name": "R3 Hotel",
+  "city": "guerneville",
+  "hood": "_",
+  "address": "16390 4th St",
+  "url": "https://www.eventbrite.com/o/r3-hotel-66781691283",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "66781691283"
+  },
+  "genre": "DJ / dance / drag / occasional live",
+  "active": true,
+  "notes": "LGBTQIA+ resort venue; own site pushes programming to an Eventbrite org page. Seasonal (summer), skews DJ sets / tea dances / drag / pool parties, some live music outdoors. Not a traditional live-band room."
+}

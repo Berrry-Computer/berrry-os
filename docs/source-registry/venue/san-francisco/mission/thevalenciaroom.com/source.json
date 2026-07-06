@@ -1,0 +1,17 @@
+{
+  "host": "thevalenciaroom.com",
+  "type": "venue",
+  "name": "The Valencia Room",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "647 Valencia St",
+  "url": "https://thevalenciaroom.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "wp-json",
+    "id": "https://thevalenciaroom.com/wp-json/"
+  },
+  "genre": "dj / live bands / latin",
+  "active": true,
+  "notes": "2-story Mission club, the revived ex-Elbo Room. Open ~5pm-2am daily. Skews DJ/dance but the upstairs room books live bands. WordPress with wp-json REST; event pages at /event/{slug}/."
+}

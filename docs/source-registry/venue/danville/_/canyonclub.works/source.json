@@ -1,0 +1,13 @@
+{
+  "host": "canyonclub.works",
+  "type": "venue",
+  "name": "Canyon Club Brewery",
+  "city": "danville",
+  "hood": "_",
+  "address": "204 Sycamore Valley Rd W",
+  "url": "https://canyonclub.works/location/danville/",
+  "access": "js-api",
+  "genre": "varied / jazz / brazilian",
+  "active": true,
+  "notes": "Brewpub at the Danville Livery with on-site brewery; live entertainment Fri/Sat/Sun (jazz/Brazilian/varied). Closed Mondays. Calendar SPA/embedded; events also on Eventbrite and ContraCostaLive."
+}

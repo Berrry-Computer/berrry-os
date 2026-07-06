@@ -1,0 +1,17 @@
+{
+  "host": "foxrwc.com",
+  "type": "venue",
+  "name": "Fox Theatre Redwood City",
+  "city": "redwood-city",
+  "hood": "_",
+  "address": "2215 Broadway St",
+  "url": "https://foxrwc.com/event-schedule/",
+  "access": "js-api",
+  "backend": {
+    "kind": "showare",
+    "id": "foxrwc"
+  },
+  "genre": "rock / tribute / theater / varied",
+  "active": true,
+  "notes": "Historic ~1400-seat theater; distinct from adjacent Club Fox (clubfoxrwc.com, already covered). WordPress main site; calendar + ticketing via accesso ShoWare at foxrwc.showare.com (JS). Also home to Broadway By The Bay."
+}

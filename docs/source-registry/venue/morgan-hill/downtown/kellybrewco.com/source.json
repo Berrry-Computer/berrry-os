@@ -1,0 +1,13 @@
+{
+  "host": "kellybrewco.com",
+  "type": "venue",
+  "name": "Kelly Brewing Company",
+  "city": "morgan-hill",
+  "hood": "downtown",
+  "address": "70 E 4th St",
+  "url": "https://www.kellybrewco.com/events",
+  "access": "direct",
+  "genre": "rock / jam / eclectic cover bands",
+  "active": true,
+  "notes": "Craft brewery with live music select Saturdays (~5-8pm patio) + Wednesday Open Jam Night. 2026 acts listed inline (Squarespace). Food trucks, all-ages leaning."
+}

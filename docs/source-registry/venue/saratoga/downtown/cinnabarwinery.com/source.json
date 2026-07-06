@@ -1,0 +1,13 @@
+{
+  "host": "cinnabarwinery.com",
+  "type": "venue",
+  "name": "Cinnabar Winery Tasting Room",
+  "city": "saratoga",
+  "hood": "downtown",
+  "address": "14612 Big Basin Way",
+  "url": "https://www.cinnabarwinery.com/Events",
+  "access": "js-aggregator",
+  "genre": "acoustic / cover / jazz",
+  "active": true,
+  "notes": "Saratoga Village tasting room; live music on the patio Fri + weekends spring/summer. Use cinnabarwinery.com (not the parked cinnabarwine.com). Event subpaths shift/404."
+}

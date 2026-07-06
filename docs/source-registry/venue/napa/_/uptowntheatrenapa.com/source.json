@@ -1,0 +1,16 @@
+{
+  "host": "uptowntheatrenapa.com",
+  "type": "venue",
+  "name": "Uptown Theatre Napa",
+  "city": "napa",
+  "hood": "_",
+  "address": "1350 Third St",
+  "url": "https://www.uptowntheatrenapa.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster"
+  },
+  "genre": "rock / pop / country / comedy / tribute",
+  "active": true,
+  "notes": "Restored 1937 theatre, ~863 cap, ages 12+. Own WordPress site (The Events Calendar) server-rendered; 'Purchase Tickets' deep-link to ticketmaster.com. Also on AXS/SeatGeek resale. Busiest venue in town; near-nightly touring acts."
+}

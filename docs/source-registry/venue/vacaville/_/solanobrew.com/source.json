@@ -1,0 +1,13 @@
+{
+  "host": "solanobrew.com",
+  "type": "venue",
+  "name": "Solano Brewing Company",
+  "city": "vacaville",
+  "hood": "_",
+  "address": "5500 Weber Rd",
+  "url": "https://solanobrew.com/",
+  "access": "direct",
+  "genre": "rock / cover bands",
+  "active": true,
+  "notes": "Family-friendly brewery/taproom w/ food trucks and regular weekend live music (bands typ. Sat). Open Thu-Sun only. WordPress site w/ a calendar; free shows, no ticketing. Line-up is social-media driven."
+}

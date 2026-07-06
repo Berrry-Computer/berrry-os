@@ -1,0 +1,13 @@
+{
+  "host": "epidemicales.com",
+  "type": "venue",
+  "name": "Epidemic Ales",
+  "city": "concord",
+  "hood": "_",
+  "address": "150 Mason Cir Ste N",
+  "url": "https://www.epidemicales.com/",
+  "access": "js-api",
+  "genre": "varied / rock / acoustic",
+  "active": true,
+  "notes": "Craft brewery/taproom with recurring 'Epidemic Ales Presents Live Music' weekend shows. Squarespace-style SPA. Free, all-ages taproom."
+}

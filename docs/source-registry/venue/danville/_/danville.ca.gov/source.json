@@ -1,0 +1,17 @@
+{
+  "host": "danville.ca.gov",
+  "type": "venue",
+  "name": "Village Theatre & Art Gallery",
+  "city": "danville",
+  "hood": "_",
+  "address": "233 Front St",
+  "url": "https://www.danville.ca.gov/226/Village-Theatre",
+  "access": "js-api",
+  "backend": {
+    "kind": "ovationtix",
+    "id": "35625"
+  },
+  "genre": "varied",
+  "active": true,
+  "notes": "Historic 1873 ~290-seat theatre run by the Town of Danville. Regular music/entertainment plus art gallery. Tickets ONLY via OvationTix/AudienceView (ci.ovationtix.com/35625); town page links out to the SPA."
+}

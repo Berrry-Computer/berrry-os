@@ -1,0 +1,17 @@
+{
+  "host": "guglielmowinery.com",
+  "type": "venue",
+  "name": "Guglielmo Winery",
+  "city": "morgan-hill",
+  "hood": "_",
+  "address": "1480 East Main Ave",
+  "url": "https://guglielmowinery.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "orderport",
+    "id": "guglielmowinery"
+  },
+  "genre": "classic rock / soul / country / funk / tribute",
+  "active": true,
+  "notes": "Vines & Vibes summer concert series, every Wednesday 6-9pm Jun-Aug (free, 21+). WordPress lists lineup inline; $100 private tables via OrderPort. Seasonal."
+}

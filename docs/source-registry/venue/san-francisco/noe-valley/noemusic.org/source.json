@@ -1,0 +1,16 @@
+{
+  "host": "noemusic.org",
+  "type": "venue",
+  "name": "Noe Music (at Noe Valley Ministry)",
+  "city": "san-francisco",
+  "hood": "noe-valley",
+  "address": "1021 Sanchez St",
+  "url": "https://www.noemusic.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "classical / chamber",
+  "active": true,
+  "notes": "~200-seat hall at Noe Valley Ministry. Squarespace; 26-27 season active. Hall also hosts SF Civic Music Association free Saturday series, SF Chamber Orchestra family concerts."
+}

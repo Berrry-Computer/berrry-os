@@ -1,0 +1,13 @@
+{
+  "host": "mainstreetbistro.net",
+  "type": "venue",
+  "name": "Main Street Bistro & Piano Bar-Cabaret",
+  "city": "guerneville",
+  "hood": "_",
+  "address": "16280 Main St",
+  "url": "https://www.mainstreetbistro.net/",
+  "access": "direct",
+  "genre": "jazz / blues / folk / cabaret / piano",
+  "active": true,
+  "notes": "Small-room venue: live acoustic/jazz/blues/folk nearly nightly except Mon (karaoke), weekend cabaret dinner shows, usually no cover. Domain resolves but blocks automated fetch (403); verify on-site/social."
+}

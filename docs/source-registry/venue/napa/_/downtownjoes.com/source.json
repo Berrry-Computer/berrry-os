@@ -1,0 +1,13 @@
+{
+  "host": "downtownjoes.com",
+  "type": "venue",
+  "name": "Downtown Joe's Brewery & Restaurant",
+  "city": "napa",
+  "hood": "_",
+  "address": "902 Main St",
+  "url": "https://downtownjoes.com/napa-downtown-joe-s-events",
+  "access": "direct",
+  "genre": "rock / cover bands / blues / variety",
+  "active": true,
+  "notes": "Riverfront brewpub that regularly programs FREE (no-cover) live music Thu/Fri/Sat evenings, plus karaoke Tue/Thu. Server-rendered events page; walk-in, no cover, no ticketing backend."
+}

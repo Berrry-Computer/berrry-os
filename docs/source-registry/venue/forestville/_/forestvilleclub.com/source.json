@@ -1,0 +1,13 @@
+{
+  "host": "forestvilleclub.com",
+  "type": "venue",
+  "name": "The Forestville Club",
+  "city": "forestville",
+  "hood": "_",
+  "address": "6300 Front St",
+  "url": "https://forestvilleclub.com/tour",
+  "access": "direct",
+  "genre": "rock / jam / blues / local",
+  "active": true,
+  "notes": "Squarespace; schedule at /tour is plain server-rendered HTML (no ticketing API). 21+ full-bar nightclub w/ dance floor + pool room; weekend-heavy bookings. 707-887-2594."
+}

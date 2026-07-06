@@ -1,0 +1,13 @@
+{
+  "host": "ritespotcafe.net",
+  "type": "venue",
+  "name": "The Rite Spot Cafe",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "2099 Folsom St",
+  "url": "https://ritespotcafe.net",
+  "access": "direct",
+  "genre": "jazz / piano / singer-songwriter",
+  "active": true,
+  "notes": "Old dinner/drinks dive with nightly FREE live music (~9pm, $8/person min during shows). Old PHP site with per-month calendar pages (e.g. /April2026); 403s bots on WebFetch but is live."
+}

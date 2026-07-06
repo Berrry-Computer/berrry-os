@@ -1,0 +1,16 @@
+{
+  "host": "dancepalace.org",
+  "type": "venue",
+  "name": "The Dance Palace Community & Cultural Center",
+  "city": "point-reyes-station",
+  "hood": "_",
+  "address": "503 B St",
+  "url": "https://dancepalace.org/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "tribe-events"
+  },
+  "genre": "folk / singer-songwriter / world / roots / varied",
+  "active": true,
+  "notes": "Community center, ~180 cap; ~120 cultural events/yr. The Events Calendar/WordPress, server-side HTML, iCal/GCal subscribe. Music nights interleaved w/ classes, sparse per month. Door/donation, all-ages."
+}

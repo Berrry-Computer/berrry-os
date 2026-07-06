@@ -1,0 +1,13 @@
+{
+  "host": "cityofpaloalto.org",
+  "type": "venue",
+  "name": "Cubberley Theatre",
+  "city": "palo-alto",
+  "hood": "_",
+  "address": "4000 Middlefield Rd",
+  "url": "https://www.cityofpaloalto.org/Departments/Community-Services/Arts-Sciences",
+  "access": "direct",
+  "genre": "orchestral / community theater / chamber",
+  "active": true,
+  "notes": "City-owned community theater; home of Palo Alto Philharmonic and Palo Alto Players. No in-house ticketing - each presenting group sells separately. Municipal rental venue."
+}

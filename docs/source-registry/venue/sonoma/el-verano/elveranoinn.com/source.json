@@ -1,0 +1,13 @@
+{
+  "host": "elveranoinn.com",
+  "type": "venue",
+  "name": "El Verano Inn",
+  "city": "sonoma",
+  "hood": "el-verano",
+  "address": "705 Laurel Ave, El Verano",
+  "url": "https://www.elveranoinn.com/",
+  "access": "js-aggregator",
+  "genre": "blues / rock / jam / americana",
+  "active": true,
+  "notes": "Historic dive bar in El Verano, west of Sonoma town. Weekly Sunday Night Jam 7-10pm, warm-months-heavy; weekend live music. Own domain has EXPIRED TLS cert - schedule via Facebook + aggregators."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "alamedacountyfair.com",
+  "type": "venue",
+  "name": "Alameda County Fairgrounds Amphitheater",
+  "city": "pleasanton",
+  "hood": "_",
+  "address": "4501 Pleasanton Ave",
+  "url": "https://alamedacountyfair.com/amphitheater/",
+  "access": "direct",
+  "backend": {
+    "kind": "axs"
+  },
+  "genre": "varied / rock / country / latin / classic rock",
+  "active": true,
+  "notes": "Open-air amphitheater, ~3000 cap. Big O Tires Concert Series during the county fair (free w/ admission) plus year-round ticketed concerts. Ticketing via AXS; some via Ticketmaster."
+}

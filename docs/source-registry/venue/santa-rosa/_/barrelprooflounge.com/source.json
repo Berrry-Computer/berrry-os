@@ -1,0 +1,16 @@
+{
+  "host": "barrelprooflounge.com",
+  "type": "venue",
+  "name": "Barrel Proof Lounge",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "501 Mendocino Ave",
+  "url": "https://barrelprooflounge.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "local bands / acoustic happy-hour / comedy",
+  "active": true,
+  "notes": "WordPress; homepage server-renders event cards whose ticket links go to Eventbrite. 16-tap craft-beer bar; recurring 'Golden Hour' live music 5-7p Tue-Sat plus comedy/trivia/karaoke. Live cards on homepage."
+}

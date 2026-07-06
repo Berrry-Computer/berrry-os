@@ -1,0 +1,16 @@
+{
+  "host": "kilowattbar.com",
+  "type": "venue",
+  "name": "Kilowatt",
+  "city": "san-francisco",
+  "hood": "mission",
+  "address": "3160 16th St",
+  "url": "https://kilowattbar.com/events",
+  "access": "js-api",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "punk / garage / rock / indie",
+  "active": true,
+  "notes": "Mission dive (since 1993, new ownership) with a dense weekly live-music calendar. Squarespace events collection; touring shows ticketed via dice.fm, many free. Hit the Squarespace events API (plain fetch newsletter-gated)."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "caltheatre.com",
+  "type": "venue",
+  "name": "The California",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "528 7th St",
+  "url": "https://www.caltheatre.com/calendar",
+  "access": "js-api",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "eclectic / tribute / goth / comedy / cabaret",
+  "active": true,
+  "notes": "Downtown 99-229 seat venue+bar+kitchen (opened 2022); home to Left Edge Theatre, Monday Pro Jam, Creature Comedy, Salsa Sundays. Wix site - calendar tiles render client-side; event pages link to Eventbrite."
+}

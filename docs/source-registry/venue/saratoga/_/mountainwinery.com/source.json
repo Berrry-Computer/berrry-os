@@ -1,0 +1,17 @@
+{
+  "host": "mountainwinery.com",
+  "type": "venue",
+  "name": "The Mountain Winery",
+  "city": "saratoga",
+  "hood": "_",
+  "address": "14831 Pierce Rd",
+  "url": "https://www.mountainwinery.com/concert-series/",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "axs",
+    "id": "102562"
+  },
+  "genre": "rock / pop / country / jazz / comedy",
+  "active": true,
+  "notes": "Outdoor amphitheater (~2,500 cap) above Saratoga. Summer-only (2026 ~May-Oct). Lineup loads via JS; all buy links go to AXS (venue 102562). $20/car parking."
+}

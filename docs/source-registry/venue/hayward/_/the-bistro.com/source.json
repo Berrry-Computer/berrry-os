@@ -1,0 +1,13 @@
+{
+  "host": "the-bistro.com",
+  "type": "venue",
+  "name": "The Bistro",
+  "city": "hayward",
+  "hood": "_",
+  "address": "1001 B St",
+  "url": "https://the-bistro.com/",
+  "access": "direct",
+  "genre": "blues / jazz / jam / roots",
+  "active": true,
+  "notes": "Downtown craft-beer pub open since 1994; live music every day, no cover; blues on weekend afternoons. Cash only. Small stage + patio. Site has no calendar/ticketing (free shows)."
+}

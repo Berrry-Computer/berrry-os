@@ -1,0 +1,16 @@
+{
+  "host": "levisstadium.com",
+  "type": "venue",
+  "name": "Levi's Stadium",
+  "city": "santa-clara",
+  "hood": "_",
+  "address": "4900 Marie P. DeBartolo Way",
+  "url": "https://levisstadium.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketmaster"
+  },
+  "genre": "stadium concerts / pop / rock / latin / r&b",
+  "active": true,
+  "notes": "~68k-seat NFL stadium (49ers), major touring concerts summer/fall. 2026: Ed Sheeran, AC/DC, Karol G, Bruno Mars. WordPress + The Events Calendar; tickets route to Ticketmaster. Handful of dates/yr."
+}

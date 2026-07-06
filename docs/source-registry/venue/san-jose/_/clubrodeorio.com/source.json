@@ -1,0 +1,13 @@
+{
+  "host": "clubrodeorio.com",
+  "type": "venue",
+  "name": "Club Rodeo Rio",
+  "city": "san-jose",
+  "hood": "_",
+  "address": "610 Coleman Ave",
+  "url": "https://www.facebook.com/sanjoseentertainment/",
+  "access": "auth",
+  "genre": "regional mexican / banda / latin / country",
+  "active": true,
+  "notes": "Large (~1000 cap) Latin nightclub near the airport; live touring banda/regional-Mexican acts plus dance nights. Own site is a JS placeholder; schedule/tickets via FB + Latin resellers. 21+, Wed-Sun."
+}

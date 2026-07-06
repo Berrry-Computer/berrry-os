@@ -1,0 +1,17 @@
+{
+  "host": "thebelrose.com",
+  "type": "venue",
+  "name": "The Belrose Theatre",
+  "city": "san-rafael",
+  "hood": "_",
+  "address": "1415 Fifth Ave",
+  "url": "https://www.thebelrose.com/shows.html",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb",
+    "id": "728783"
+  },
+  "genre": "open mic / cabaret / theater / eclectic",
+  "active": true,
+  "notes": "Historic intimate all-ages performing-arts theater. Weekly Thursday Open Mic plus periodic concerts and stage productions. Weebly site, sparse HTML. Ticketed shows via TicketWeb (id 728783). Leans theater."
+}

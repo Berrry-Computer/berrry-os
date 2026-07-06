@@ -1,0 +1,17 @@
+{
+  "host": "sfpeacock.org",
+  "type": "venue",
+  "name": "Peacock Lounge",
+  "city": "san-francisco",
+  "hood": "lower-haight",
+  "address": "552 Haight St",
+  "url": "https://sfpeacock.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "wp-json",
+    "id": "https://sfpeacock.org/wp-json/wp/v2/"
+  },
+  "genre": "eclectic / jazz / live bands",
+  "active": true,
+  "notes": "Intimate Lower Haight live-music room (est. 1960) + private-event space; closed Sundays. Mostly free/low-cover local shows. WordPress with exposed wp-json REST."
+}

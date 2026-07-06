@@ -1,0 +1,13 @@
+{
+  "host": "campbelltheater.com",
+  "type": "venue",
+  "name": "Martinez Campbell Theater",
+  "city": "martinez",
+  "hood": "_",
+  "address": "636 Ward St",
+  "url": "https://www.campbelltheater.com/",
+  "access": "direct",
+  "genre": "varied / theater + live bands / blues / classical / open mic",
+  "active": true,
+  "notes": "99-seat community theater, full bar, downtown Martinez. Theater plus recurring music nights (monthly Open Mic, Dirty Cello, holiday concerts). Plain-HTML event pages, internal ticketing."
+}

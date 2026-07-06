@@ -1,0 +1,17 @@
+{
+  "host": "shorelineamphitheatre.com",
+  "type": "venue",
+  "name": "Shoreline Amphitheatre",
+  "city": "mountain-view",
+  "hood": "_",
+  "address": "1 Amphitheatre Parkway",
+  "url": "https://www.shorelineamphitheatre.com/shows",
+  "access": "js-api",
+  "backend": {
+    "kind": "axs",
+    "id": "127554"
+  },
+  "genre": "rock / pop / hip-hop / touring amphitheatre",
+  "active": true,
+  "notes": "Live Nation-operated, ~22,500 cap. Ticketing via AXS (venue 127554), cross-listed on Ticketmaster/Live Nation. /shows renders via JS. Seasonal ~May-Oct. All ages."
+}

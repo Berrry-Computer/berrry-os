@@ -1,0 +1,17 @@
+{
+  "host": "adoberoadwines.com",
+  "type": "venue",
+  "name": "Adobe Road Winery",
+  "city": "petaluma",
+  "hood": "_",
+  "address": "6 Petaluma Blvd N, Suite A1",
+  "url": "https://adoberoadwines.com/events/thursday-live-music/",
+  "access": "direct",
+  "backend": {
+    "kind": "tock",
+    "id": "adoberoadwines"
+  },
+  "genre": "acoustic / local",
+  "active": true,
+  "notes": "Thursday Live Music - weekly indoor tasting-room series (~4:30-7pm) at Great Petaluma Mill. Server-rendered WordPress (Modern Events Calendar); reservations via Tock. Small indoor room."
+}

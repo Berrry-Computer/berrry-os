@@ -1,0 +1,16 @@
+{
+  "host": "theseastarsf.com",
+  "type": "venue",
+  "name": "The Sea Star",
+  "city": "san-francisco",
+  "hood": "dogpatch",
+  "address": "2289 3rd St",
+  "url": "https://www.theseastarsf.com/",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "eclectic / rock (dive bar)",
+  "active": true,
+  "notes": "Dogpatch cocktail dive (near Chase Center) with a 'Music & Events' page; frequency intermittent - verify dates via Instagram @seastarbarsf / DoTheBay. Wix SPA. Borderline."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "oldfirstconcerts.org",
+  "type": "venue",
+  "name": "Old First Concerts (Old First Church)",
+  "city": "san-francisco",
+  "hood": "nob-hill",
+  "address": "1751 Sacramento St",
+  "url": "https://www.oldfirstconcerts.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "woocommerce"
+  },
+  "genre": "classical / chamber",
+  "active": true,
+  "notes": "Long-running weekly chamber series at Old First Presbyterian Church. WordPress + WooCommerce (/shop/, /performance/). 2026 includes SF International Piano Festival (Aug)."
+}

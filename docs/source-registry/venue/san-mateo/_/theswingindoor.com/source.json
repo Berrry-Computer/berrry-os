@@ -1,0 +1,16 @@
+{
+  "host": "theswingindoor.com",
+  "type": "venue",
+  "name": "The Swingin' Door",
+  "city": "san-mateo",
+  "hood": "_",
+  "address": "106 E 25th Ave",
+  "url": "https://www.theswingindoor.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz / various",
+  "active": true,
+  "notes": "1940s English pub. Silicon Gulch Jazz Band residency Tue 7-10pm; Dueling Pianos Fri/Sat 9pm-1am; also heavy karaoke. WordPress, schedule on-page, no ticketing. Open daily to 2am."
+}

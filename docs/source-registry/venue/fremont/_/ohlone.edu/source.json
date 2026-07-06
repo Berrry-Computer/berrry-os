@@ -1,0 +1,13 @@
+{
+  "host": "ohlone.edu",
+  "type": "venue",
+  "name": "Smith Center at Ohlone College",
+  "city": "fremont",
+  "hood": "_",
+  "address": "43600 Mission Blvd",
+  "url": "https://www.ohlone.edu/smithcenter",
+  "access": "direct",
+  "genre": "classical / jazz / world / choral concerts",
+  "active": true,
+  "notes": "Gary Soren Smith Center (opened 1995): main-stage theatre, NUMMI studio, outdoor amphitheatre. Ohlone Music Dept concerts plus presented touring acts. Own box office; $4 parking. Site 403s bots but renders server-side."
+}

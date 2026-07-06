@@ -1,0 +1,16 @@
+{
+  "host": "lgcca.org",
+  "type": "venue",
+  "name": "Los Gatos Concert Association",
+  "city": "los-gatos",
+  "hood": "downtown",
+  "address": "20 High School Court",
+  "url": "https://lgcca.org/2026-2027-season-concerts/",
+  "access": "direct",
+  "backend": {
+    "kind": "patronbase"
+  },
+  "genre": "classical / chamber / brass / piano",
+  "active": true,
+  "notes": "501c3 presenting a classical season at Los Gatos High School theatre. Tickets via Patronbase. WordPress."
+}

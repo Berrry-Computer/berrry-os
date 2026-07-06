@@ -1,0 +1,17 @@
+{
+  "host": "sfwarmemorial.org",
+  "type": "venue",
+  "name": "Herbst Theatre - War Memorial & Performing Arts Center",
+  "city": "san-francisco",
+  "hood": "civic-center",
+  "address": "401 Van Ness Ave (Veterans Building)",
+  "url": "https://sfwarmemorial.org/herbst-theatre-performances/",
+  "access": "direct",
+  "backend": {
+    "kind": "cityboxoffice",
+    "id": "299"
+  },
+  "genre": "classical / chamber / spoken-word",
+  "active": true,
+  "notes": "892-seat Herbst Theatre; 200+ shows/yr from independent presenters (SF Performances, City Arts & Lectures). Ticketing via City Box Office (venue 299). Real domain is sfwarmemorial.org."
+}

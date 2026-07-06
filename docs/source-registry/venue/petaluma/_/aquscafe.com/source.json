@@ -1,0 +1,13 @@
+{
+  "host": "aquscafe.com",
+  "type": "venue",
+  "name": "Aqus Cafe",
+  "city": "petaluma",
+  "hood": "_",
+  "address": "189 H St",
+  "url": "https://www.aquscafe.com/calendar",
+  "access": "js-api",
+  "genre": "acoustic / americana / folk / bluegrass / jazz / singer-songwriter",
+  "active": true,
+  "notes": "Community cafe at Foundry Wharf; free live music Fri nights 6-8pm. /calendar 301s to aqus.com/aquscafe (WordPress); event list loads via AJAX, member-submitted, no cover. Also on northbaylivemusic."
+}

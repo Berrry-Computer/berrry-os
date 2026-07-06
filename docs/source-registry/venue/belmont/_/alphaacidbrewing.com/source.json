@@ -1,0 +1,16 @@
+{
+  "host": "alphaacidbrewing.com",
+  "type": "venue",
+  "name": "Alpha Acid Brewing Company",
+  "city": "belmont",
+  "hood": "_",
+  "address": "121 Industrial Rd, Unit 11",
+  "url": "https://www.alphaacidbrewing.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "wix"
+  },
+  "genre": "acoustic / rock / varied",
+  "active": true,
+  "notes": "Industrial-park brewery/taproom. Regular live music (Thu evenings / select weekends) plus Sunday 5pm Music Bingo. Wix SPA, free entry, no ticketing."
+}

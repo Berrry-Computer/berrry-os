@@ -1,0 +1,13 @@
+{
+  "host": "oliversmarket.com",
+  "type": "venue",
+  "name": "Tavern off the Green",
+  "city": "windsor",
+  "hood": "_",
+  "address": "9230 Old Redwood Hwy",
+  "url": "https://www.oliversmarket.com/department/tavern-off-the-green/",
+  "access": "direct",
+  "genre": "acoustic / varied",
+  "active": true,
+  "notes": "Wine/beer bar inside Oliver's Market Windsor near the Town Green. Free live music Fri & Sat 4-6pm plus Sun. Schedule is a server-rendered subpage of the grocery site - no dedicated venue domain."
+}

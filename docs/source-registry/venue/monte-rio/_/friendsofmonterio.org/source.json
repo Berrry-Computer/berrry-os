@@ -1,0 +1,13 @@
+{
+  "host": "friendsofmonterio.org",
+  "type": "venue",
+  "name": "Monte Rio Amphitheater",
+  "city": "monte-rio",
+  "hood": "_",
+  "address": "9925 Main St",
+  "url": "https://friendsofmonterio.org/events",
+  "access": "direct",
+  "genre": "rock / americana / community festival",
+  "active": true,
+  "notes": "Outdoor redwood amphitheater; programming by Friends of Monte Rio (Squarespace, server-rendered list w/ .ics export). Seasonal - summer series + free RioFest (mid-June). Also managed by Monte Rio Rec & Park District."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "fivesunsbrewing.com",
+  "type": "venue",
+  "name": "Five Suns Brewing",
+  "city": "martinez",
+  "hood": "_",
+  "address": "626 Main St",
+  "url": "https://www.fivesunsbrewing.com/music-events",
+  "access": "direct",
+  "genre": "varied / rock / indie / blues / folk / country",
+  "active": true,
+  "notes": "Brewery taproom, indoor-outdoor patio; free live music most weekends (Fri ~6-8:30pm, Sun ~2-4:30pm), summer series. Squarespace lists shows as plain HTML with ICS export. No ticketing. All-ages."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "feinsteinssf.com",
+  "type": "venue",
+  "name": "Feinstein's at the Nikko",
+  "city": "san-francisco",
+  "hood": "union-square",
+  "address": "222 Mason St",
+  "url": "https://www.feinsteinssf.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "ticketweb"
+  },
+  "genre": "cabaret / jazz / vocal",
+  "active": true,
+  "notes": "Cabaret supper club inside Hotel Nikko (Michael Feinstein brand). WordPress, events server-rendered; tickets via TicketWeb. Seated dinner-show format."
+}

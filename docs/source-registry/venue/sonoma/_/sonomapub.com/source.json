@@ -1,0 +1,13 @@
+{
+  "host": "sonomapub.com",
+  "type": "venue",
+  "name": "Murphy's Irish Pub & Restaurant",
+  "city": "sonoma",
+  "hood": "_",
+  "address": "464 First St E, Ste C",
+  "url": "https://www.sonomapub.com/events",
+  "access": "direct",
+  "genre": "jazz / rock / folk / celtic / blues",
+  "active": true,
+  "notes": "Pub off Sonoma Plaza; one of the most regular music schedules in town. Events hardcoded in HTML (Webflow), plain fetch of /events works. Typ. Thu 5:30, Fri 7:30, Sat 2:30+7:30, Sun 5:30, Mon open mic. No cover, all-ages."
+}

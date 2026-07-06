@@ -1,0 +1,13 @@
+{
+  "host": "mikesplacebar.com",
+  "type": "venue",
+  "name": "Mike's Place",
+  "city": "san-jose",
+  "hood": "cambrian",
+  "address": "5837 Camden Ave",
+  "url": "https://www.facebook.com/MikePlaceBar/",
+  "access": "auth",
+  "genre": "rock / open mic / variety",
+  "active": true,
+  "notes": "Family-run Cambrian neighborhood/sports bar (40+ yrs). Live bands, karaoke, recurring Hootenanny open mic. Own domain flaky; schedule via FB/IG. Active per Yelp Jul 2026."
+}

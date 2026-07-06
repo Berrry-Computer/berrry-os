@@ -1,0 +1,13 @@
+{
+  "host": "leftbank.com",
+  "type": "venue",
+  "name": "Left Bank Brasserie",
+  "city": "larkspur",
+  "hood": "_",
+  "address": "507 Magnolia Ave",
+  "url": "https://leftbank.com/events/",
+  "access": "direct",
+  "genre": "jazz / standards (Vintage Jukebox Orchestra)",
+  "active": true,
+  "notes": "French brasserie in historic Blue Rock Inn w/ 'Live Music Saturdays' on patio (~5-8pm). Music is a dining amenity, no cover. The Events Calendar/WordPress, server-rendered."
+}

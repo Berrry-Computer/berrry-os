@@ -1,0 +1,16 @@
+{
+  "host": "rampsf.com",
+  "type": "venue",
+  "name": "The Ramp",
+  "city": "san-francisco",
+  "hood": "mission-bay",
+  "address": "855 Terry Francois Blvd",
+  "url": "https://www.rampsf.com/weekly-events",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "salsa / latin",
+  "active": true,
+  "notes": "Waterfront patio restaurant; live music Thu-Sun. Marquee is Salsa Saturdays 6-10pm ($20 cover, 21+); other days free with dining. Seasonal patio programming."
+}

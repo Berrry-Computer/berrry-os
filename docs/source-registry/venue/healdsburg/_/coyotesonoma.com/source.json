@@ -1,0 +1,13 @@
+{
+  "host": "coyotesonoma.com",
+  "type": "venue",
+  "name": "Coyote Sonoma",
+  "city": "healdsburg",
+  "hood": "_",
+  "address": "44F Mill St",
+  "url": "https://www.coyotesonoma.com/upcoming-events",
+  "access": "js-api",
+  "genre": "roots / rock / varied",
+  "active": true,
+  "notes": "Squarespace tasting room in the Mill District. Live music Fri & Sat (times vary), tasting hours Thu-Sat 11-5. /upcoming-events empty in static HTML - loads via JS. Band inquiries via Google Form."
+}

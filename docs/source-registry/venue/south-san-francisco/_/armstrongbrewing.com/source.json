@@ -1,0 +1,13 @@
+{
+  "host": "armstrongbrewing.com",
+  "type": "venue",
+  "name": "Armstrong Brewing Company",
+  "city": "south-san-francisco",
+  "hood": "_",
+  "address": "415 Grand Ave",
+  "url": "https://www.armstrongbrewing.com/",
+  "access": "direct",
+  "genre": "acoustic / various",
+  "active": true,
+  "notes": "SSF's first post-prohibition brewery (est. 2012) on Grand Ave, 16 taps + rotating food. Live music evenings (casual/acoustic). Verify cadence on their calendar; no public ticketing."
+}

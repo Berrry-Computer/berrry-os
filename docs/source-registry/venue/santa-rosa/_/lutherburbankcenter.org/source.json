@@ -1,0 +1,13 @@
+{
+  "host": "lutherburbankcenter.org",
+  "type": "venue",
+  "name": "Luther Burbank Center for the Arts",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "50 Mark West Springs Rd",
+  "url": "https://lutherburbankcenter.org/events/",
+  "access": "direct",
+  "genre": "multi-genre / rock / pop / comedy / theater / classical",
+  "active": true,
+  "notes": "WordPress; /events/ server-renders cards. Ticketing offloaded to JS tickets.lutherburbankcenter.org (AudienceView/Tessitura-class). Rooms: Ruth Finley Person Theater 1,633; Carston Cabaret 220; Grand Lobby 500; Pavilion 550. Nonprofit."
+}

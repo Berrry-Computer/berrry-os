@@ -1,0 +1,17 @@
+{
+  "host": "livermorearts.org",
+  "type": "venue",
+  "name": "Bankhead Theater (Livermore Valley Performing Arts Center)",
+  "city": "livermore",
+  "hood": "_",
+  "address": "2400 First Street",
+  "url": "https://livermorearts.org/event-list/",
+  "access": "direct",
+  "backend": {
+    "kind": "patronmanager",
+    "id": "bankhead"
+  },
+  "genre": "varied / classical / jazz / folk / tribute / theater",
+  "active": true,
+  "notes": "~500-seat performing arts center, downtown Livermore. Heavy year-round music. Ticketing on Salesforce/PatronManager. livermorearts.org is the live domain; lvpac.org and bankheadtheater.org alias to it."
+}

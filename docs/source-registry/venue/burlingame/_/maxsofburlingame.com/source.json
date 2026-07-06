@@ -1,0 +1,16 @@
+{
+  "host": "maxsofburlingame.com",
+  "type": "venue",
+  "name": "Max's of Burlingame",
+  "city": "burlingame",
+  "hood": "_",
+  "address": "1250 Old Bayshore Blvd",
+  "url": "https://maxsofburlingame.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "jazz",
+  "active": true,
+  "notes": "Restaurant that functions as a nightly jazz/piano room: live music 6-9pm nearly every night (Mon Denny Berthiaume, Tue Local Yokels, Wed Four Corners Jazz, Thu Syncopation Jazz, Fri/Sat piano). Free with dining."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "theritzsanjose.com",
+  "type": "venue",
+  "name": "The Ritz",
+  "city": "san-jose",
+  "hood": "sofa",
+  "address": "400 S First St",
+  "url": "https://theritzsanjose.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "rock / metal / punk / alternative / hardcore",
+  "active": true,
+  "notes": "WordPress site with server-rendered calendar. Per-show tickets route to See Tickets / Ticketmaster-Live Nation / AXS by promoter. Cap ~375 seated / 500 standing. SoFA. Active into 2026-27."
+}

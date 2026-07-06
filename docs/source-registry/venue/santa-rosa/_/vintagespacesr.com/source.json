@@ -1,0 +1,13 @@
+{
+  "host": "vintagespacesr.com",
+  "type": "venue",
+  "name": "Vintage Space",
+  "city": "santa-rosa",
+  "hood": "_",
+  "address": "2777 Fourth St",
+  "url": "https://vintagespacesr.com/events/",
+  "access": "direct",
+  "genre": "live bands / DJ / tribute / dance / comedy",
+  "active": true,
+  "notes": "Retro-futuristic music lounge inside Flamingo Resort. Own site server-renders full calendar w/ internal /event/<slug>/ pages; no external ticketing (door/internal). Open Thu-Sat evenings."
+}

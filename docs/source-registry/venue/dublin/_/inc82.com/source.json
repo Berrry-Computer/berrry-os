@@ -1,0 +1,13 @@
+{
+  "host": "inc82.com",
+  "type": "venue",
+  "name": "INC 82 Brewing",
+  "city": "dublin",
+  "hood": "_",
+  "address": "7370 San Ramon Rd",
+  "url": "https://inc82.com/",
+  "access": "js-api",
+  "genre": "rock",
+  "active": true,
+  "notes": "Brewpub/restaurant with on-site brewery; live rock on weekends plus trivia. Closed Mondays. Site 403s bots; verify events via Instagram (@inc_82)/Facebook."
+}

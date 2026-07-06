@@ -1,0 +1,17 @@
+{
+  "host": "lagunitas.com",
+  "type": "venue",
+  "name": "Lagunitas Amphitheatre (Live at Lagunitas)",
+  "city": "petaluma",
+  "hood": "_",
+  "address": "1280 N McDowell Blvd",
+  "url": "https://lagunitas.com/live-at-lagunitas/",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "5931595541"
+  },
+  "genre": "indie / funk / rock / pop",
+  "active": true,
+  "notes": "Outdoor amphitheater at Lagunitas Brewing. Free/low-cost summer series (seasonal ~May-Sept). 21+, doors 4:20pm. Per-show Eventbrite links (organizer 5931595541); free tickets drop ~3 wks out."
+}

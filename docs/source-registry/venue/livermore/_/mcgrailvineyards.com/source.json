@@ -1,0 +1,16 @@
+{
+  "host": "mcgrailvineyards.com",
+  "type": "venue",
+  "name": "McGrail Vineyards & Winery",
+  "city": "livermore",
+  "hood": "_",
+  "address": "5600 Greenville Road",
+  "url": "https://mcgrailvineyards.com/events-current/",
+  "access": "direct",
+  "backend": {
+    "kind": "tock"
+  },
+  "genre": "varied / rock / country / cover bands",
+  "active": true,
+  "notes": "Winery hosting 'Friday Night Live' every-other-Friday summer series (Jun-Sep) plus Sunset/tribute concerts. Front-lawn stage. ~$10-15 GA. Tickets via Tock."
+}

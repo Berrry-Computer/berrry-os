@@ -1,0 +1,17 @@
+{
+  "host": "elcampaniltheatre.com",
+  "type": "venue",
+  "name": "El Campanil Theatre",
+  "city": "antioch",
+  "hood": "_",
+  "address": "602 W 2nd St",
+  "url": "https://www.elcampaniltheatre.com/",
+  "access": "js-api",
+  "backend": {
+    "kind": "patronbase",
+    "id": "_ElCampanilTheatre"
+  },
+  "genre": "varied / tribute / jazz / singer-songwriter / classical",
+  "active": true,
+  "notes": "Historic 1928 theatre (~600 seats), all-ages. Own site does NOT render events - links out to PatronBase (us.patronbase.com/_ElCampanilTheatre/Productions). Programming intermittent (weekend shows)."
+}

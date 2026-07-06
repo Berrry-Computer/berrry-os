@@ -1,0 +1,17 @@
+{
+  "host": "luccabar.com",
+  "type": "venue",
+  "name": "Lucca Bar & Grill",
+  "city": "benicia",
+  "hood": "_",
+  "address": "439 First St",
+  "url": "https://www.luccabar.com/custom/page/events",
+  "access": "js-api",
+  "backend": {
+    "kind": "town",
+    "id": "yourfoodonline"
+  },
+  "genre": "acoustic / jazz / pop covers",
+  "active": true,
+  "notes": "Gastropub w/ regular free beer-garden live music: Sat & Sun 2:30-5:30pm and Thu 6:30-9pm. Site is a JS SPA on the Town/YourFoodOnline platform w/ no ticketing (free); schedule mirrored to Bandsintown. Seasonal/weather-dependent."
+}

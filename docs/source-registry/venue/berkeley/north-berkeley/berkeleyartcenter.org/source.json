@@ -1,0 +1,17 @@
+{
+  "host": "berkeleyartcenter.org",
+  "type": "venue",
+  "name": "Berkeley Art Center",
+  "city": "berkeley",
+  "hood": "north-berkeley",
+  "address": "1275 Walnut St",
+  "url": "https://www.berkeleyartcenter.org/events",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "berkeleyartcenter"
+  },
+  "genre": "classical / chamber",
+  "active": true,
+  "notes": "Nonprofit art center in Live Oak Park; hosts the year-round Live Oak Concerts classical series. Ticketed via Eventbrite, some RSVPs via Google Forms. Events page renders directly. Recurring series, not nightly."
+}

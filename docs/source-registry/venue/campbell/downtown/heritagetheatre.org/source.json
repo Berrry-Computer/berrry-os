@@ -1,0 +1,17 @@
+{
+  "host": "heritagetheatre.org",
+  "type": "venue",
+  "name": "Campbell Heritage Theatre",
+  "city": "campbell",
+  "hood": "downtown",
+  "address": "1 W Campbell Ave",
+  "url": "https://www.heritagetheatre.org/events-1",
+  "access": "direct",
+  "backend": {
+    "kind": "showare",
+    "id": "heritagetheatre"
+  },
+  "genre": "variety / tribute bands / pop-rock / ballet",
+  "active": true,
+  "notes": "~800-seat restored 1938 theatre. Wix site; ticket links go to heritagetheatre.showare.com (Showare). Some free RSVP events on Eventbrite."
+}

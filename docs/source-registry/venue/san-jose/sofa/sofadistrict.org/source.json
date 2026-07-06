@@ -1,0 +1,17 @@
+{
+  "host": "sofadistrict.org",
+  "type": "venue",
+  "name": "Back Bar SoFA",
+  "city": "san-jose",
+  "hood": "sofa",
+  "address": "418 S Market St",
+  "url": "https://www.facebook.com/BackBarSoFa408/",
+  "access": "auth",
+  "backend": {
+    "kind": "instagram",
+    "id": "backbarsofa408"
+  },
+  "genre": "punk / metal / hip-hop / rap / latin / alternative",
+  "active": true,
+  "notes": "Active (Yelp Apr 2026; DoTheBay current). No first-party site (backbarsj.com dead); schedule on IG/FB, DoTheBay fallback. Multi-room club (incl. adjacent Miami Beach Club). 21+."
+}

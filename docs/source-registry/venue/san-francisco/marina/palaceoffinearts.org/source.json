@@ -1,0 +1,13 @@
+{
+  "host": "palaceoffinearts.org",
+  "type": "venue",
+  "name": "Palace of Fine Arts Theatre",
+  "city": "san-francisco",
+  "hood": "marina",
+  "address": "3301 Lyon St",
+  "url": "https://www.palaceoffinearts.org/all-events",
+  "access": "direct",
+  "genre": "pop / world / comedy / varied concerts",
+  "active": true,
+  "notes": "~950-seat theatre; touring music, tribute acts, world artists, comedy. Webflow site; tickets sold directly on POFA site. Night-of box office cash-only. Distinct from the palaceoffinearts.com expo/rental venue."
+}

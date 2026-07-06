@@ -1,0 +1,16 @@
+{
+  "host": "laspositasvineyards.com",
+  "type": "venue",
+  "name": "Las Positas Vineyards",
+  "city": "livermore",
+  "hood": "_",
+  "address": "1828 Wetmore Road",
+  "url": "https://www.laspositasvineyards.com/live-music",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite"
+  },
+  "genre": "varied / local Bay Area bands",
+  "active": true,
+  "notes": "Winery with regular outdoor summer concert series ('Evening in the Vineyards'). Music 6-8:30pm, ~$5-15. 21+, outdoors. Each show ticketed via its own Eventbrite page."
+}

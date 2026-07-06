@@ -1,0 +1,16 @@
+{
+  "host": "redrockcoffee.com",
+  "type": "venue",
+  "name": "Red Rock Coffee",
+  "city": "mountain-view",
+  "hood": "downtown",
+  "address": "201 Castro St",
+  "url": "https://redrockcoffee.com/openmicandlivemusic",
+  "access": "direct",
+  "backend": {
+    "kind": "squarespace"
+  },
+  "genre": "acoustic / singer-songwriter / open-mic / folk",
+  "active": true,
+  "notes": "All-ages upstairs listening room. Squarespace (plain fetch works). Open Mic Monday 6-9pm + monthly Matchbox Teen Open Mic. Free/donation."
+}

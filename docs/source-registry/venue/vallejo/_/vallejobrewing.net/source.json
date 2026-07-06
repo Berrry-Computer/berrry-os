@@ -1,0 +1,13 @@
+{
+  "host": "vallejobrewing.net",
+  "type": "venue",
+  "name": "Vallejo Brewing Company",
+  "city": "vallejo",
+  "hood": "_",
+  "address": "430 Virginia St",
+  "url": "https://www.vallejobrewing.net/events",
+  "access": "direct",
+  "genre": "varied / acoustic / blues / rock covers",
+  "active": true,
+  "notes": "Taproom. Events render on /events. Recurring 'Vallejo Art Walk Music Series' every 2nd Friday, plus occasional weekend acts. Mostly monthly/second-Friday cadence. All-ages."
+}

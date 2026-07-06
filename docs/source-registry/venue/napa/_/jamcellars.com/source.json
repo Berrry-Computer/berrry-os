@@ -1,0 +1,16 @@
+{
+  "host": "jamcellars.com",
+  "type": "venue",
+  "name": "JaM Cellars Wine & Music Studio",
+  "city": "napa",
+  "hood": "_",
+  "address": "1460 First St",
+  "url": "https://jamcellars.com/music/",
+  "access": "direct",
+  "backend": {
+    "kind": "tock"
+  },
+  "genre": "acoustic / singer-songwriter / pop / soul",
+  "active": true,
+  "notes": "Downtown tasting room ('Wine & Music Studio') running regular 'JaMSession' live music Thu-Sat nights since 2016. Server-rendered listing; free entry via Exploretock RSVP. Distinct from the JaM Cellars Ballroom at 1030 Main."
+}

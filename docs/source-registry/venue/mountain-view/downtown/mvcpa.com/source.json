@@ -1,0 +1,17 @@
+{
+  "host": "mvcpa.com",
+  "type": "venue",
+  "name": "Mountain View Center for the Performing Arts",
+  "city": "mountain-view",
+  "hood": "downtown",
+  "address": "500 Castro St",
+  "url": "https://www.mvcpa.com/events/calendar",
+  "access": "direct",
+  "backend": {
+    "kind": "accesso-showare",
+    "id": "tickets.mvcpa.com"
+  },
+  "genre": "theater / classical / opera / community music / dance",
+  "active": true,
+  "notes": "City-owned PAC, home of TheatreWorks Silicon Valley. Ticketing on accesso ShoWare (tickets.mvcpa.com). Per-event .asp pages fetchable; main calendar 403s generic UA. Also free summer ParkStage."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "nicksrestaurant.net",
+  "type": "venue",
+  "name": "Nick's Rockaway",
+  "city": "pacifica",
+  "hood": "rockaway-beach",
+  "address": "100 Rockaway Beach Ave",
+  "url": "https://www.nicksrestaurant.net/",
+  "access": "image",
+  "genre": "classic rock / dance / covers",
+  "active": true,
+  "notes": "Oceanfront roadhouse with a stage + large dance floor; live music & dancing Fri/Sat. Schedule published only as a PDF/image flyer (nicksrestaurant.net/pdfs/calendar.pdf)."
+}

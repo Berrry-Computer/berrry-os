@@ -1,0 +1,17 @@
+{
+  "host": "empresstheatre.org",
+  "type": "venue",
+  "name": "Empress Theatre",
+  "city": "vallejo",
+  "hood": "_",
+  "address": "330 Virginia St",
+  "url": "https://empresstheatre.org/on-the-stage/",
+  "access": "direct",
+  "backend": {
+    "kind": "tix",
+    "id": "7268"
+  },
+  "genre": "varied / jazz / blues / R&B / rock tributes / comedy",
+  "active": true,
+  "notes": "~400 cap. Event list renders on /on-the-stage/ as a plain schedule. Tickets via Tix.com (tix.com/ticket-sales/empresstheatre/7268). Very active - recurring Jazz Jam. Box office Tue-Sat."
+}

@@ -1,0 +1,16 @@
+{
+  "host": "centerfornewmusic.com",
+  "type": "venue",
+  "name": "Center for New Music (C4NM)",
+  "city": "san-francisco",
+  "hood": "tenderloin",
+  "address": "55 Taylor St",
+  "url": "https://centerfornewmusic.com/events/",
+  "access": "direct",
+  "backend": {
+    "kind": "wordpress"
+  },
+  "genre": "experimental / new-music",
+  "active": true,
+  "notes": "Active 2026. WordPress event listings (/event/ endpoints, wp-json REST). Small storefront-style new-music venue; frequent concerts. The /calendar/ path 404s - use /events/."
+}

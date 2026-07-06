@@ -1,0 +1,13 @@
+{
+  "host": "elboroomjacklondon.com",
+  "type": "venue",
+  "name": "Elbo Room Jack London",
+  "city": "oakland",
+  "hood": "jack-london",
+  "address": "311 Broadway",
+  "url": "https://elboroomjacklondon.com/",
+  "access": "js-api",
+  "genre": "punk / rock / hip-hop / soul / cumbia / metal / darkwave / funk",
+  "active": true,
+  "notes": "Reopened 2023, revival of the old SF Mission club. Two-story: main bar down, stage + dance floor up. Bands and DJs Thu-Sat, occasional Wed open mic. 21+. Wix site; events on a separate page, booking via email."
+}

@@ -1,0 +1,13 @@
+{
+  "host": "fernbar.com",
+  "type": "venue",
+  "name": "Fern Bar",
+  "city": "sebastopol",
+  "hood": "the-barlow",
+  "address": "6780 Depot St, Suite 120",
+  "url": "https://www.fernbar.com/",
+  "access": "direct",
+  "genre": "jazz / mixed",
+  "active": true,
+  "notes": "Squarespace. Cocktail bar + restaurant inside The Barlow; regular live music incl. live jazz Thursdays. The Barlow district's year-round music room. Booking music@fernbar.com; details on /specialevents."
+}

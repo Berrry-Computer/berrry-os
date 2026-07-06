@@ -1,0 +1,17 @@
+{
+  "host": "trekwines.com",
+  "type": "venue",
+  "name": "Trek Winery",
+  "city": "novato",
+  "hood": "_",
+  "address": "1026 Machin Ave",
+  "url": "https://trekwines.com/events",
+  "access": "direct",
+  "backend": {
+    "kind": "eventbrite",
+    "id": "marincomedyshow"
+  },
+  "genre": "acoustic / singer-songwriter / open-mic / comedy",
+  "active": true,
+  "notes": "Urban winery + tasting room. Weekly/bi-weekly live music ('Music with Jay' 5-7PM $5 cover), bi-weekly open mic, monthly stand-up. Events page plain HTML; only comedy uses Eventbrite. 415-899-9883."
+}
