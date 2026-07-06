@@ -47,6 +47,93 @@ static unsigned char* load_file(const char* path, long* out_size) {
     return data;
 }
 
+/* Load one fallback font (absolute path, or bare filename resolved under FONTS_DIR)
+ * and append it to the chain at *tailp. Returns 1 on success. */
+static int append_fallback_font(FontRenderer*** tailp, const char* path) {
+    FontRenderer* fb = (FontRenderer*)calloc(1, sizeof(FontRenderer));
+    if (!fb) return 0;
+    fb->info = calloc(1, sizeof(stbtt_fontinfo));
+    if (!fb->info) { free(fb); return 0; }
+    fb->font_data = load_file(path, NULL);
+    if (!fb->font_data ||
+        !stbtt_InitFont(INFO(fb), fb->font_data, stbtt_GetFontOffsetForIndex(fb->font_data, 0))) {
+        free(fb->font_data);
+        free(fb->info);
+        free(fb);
+        return 0;
+    }
+    font_set_size(fb, 16.0f);
+    **tailp = fb;
+    *tailp = &fb->fallback;
+    LOGI("Fallback chain += %s", path);
+    return 1;
+}
+
+/* Build the shared symbol-fallback chain. An editable config at
+ * FONTS_DIR/fallback.conf (one font path per line; '#' comments and blank lines
+ * ignored; bare filename => FONTS_DIR, leading '/' => absolute) overrides the
+ * built-in list — so fonts can be added/reordered on device without an APK
+ * rebuild. Takes effect on the next app start / JSC reload. Falls back to the
+ * built-in defaults if the file is absent or lists no loadable font. */
+static FontRenderer* build_fallback_chain(void) {
+    FontRenderer* head = NULL;
+    FontRenderer** tail = &head;
+    int n = 0;
+
+    long sz = 0;
+    unsigned char* conf = load_file(FONTS_DIR "fallback.conf", &sz);
+    if (conf && sz > 0) {
+        char* p = (char*)conf;
+        char* end = p + sz;
+        while (p < end) {
+            char* nl = memchr(p, '\n', (size_t)(end - p));
+            char* line_end = nl ? nl : end;
+            while (p < line_end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+            char* e = line_end;
+            while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+            if (e > p && *p != '#') {
+                char path[512];
+                int len = (int)(e - p);
+                if (*p == '/') {
+                    if (len < (int)sizeof(path)) { memcpy(path, p, len); path[len] = '\0'; }
+                    else path[0] = '\0';
+                } else {
+                    snprintf(path, sizeof(path), "%s%.*s", FONTS_DIR, len, p);
+                }
+                if (path[0]) n += append_fallback_font(&tail, path);
+            }
+            p = nl ? nl + 1 : end;
+        }
+        free(conf);
+        if (n > 0) {
+            LOGI("Fallback chain: %d font(s) from %sfallback.conf", n, FONTS_DIR);
+            return head;
+        }
+        LOGI("%sfallback.conf had no loadable fonts; using built-in defaults", FONTS_DIR);
+    }
+
+    /* Built-in defaults (see chain doc in font_init):
+     *   subsetted + subsetted2 (system) — basic/misc symbols
+     *   NotoSansSymbols2-Regular (bundled) — full Symbols 2, incl. Misc Technical
+     *     media controls U+23E9..U+23FA (⏵ auto-accept, ⏸ plan, ⏺ record) that
+     *     Android's subsetted system fonts map to .notdef
+     *   NotoEmoji (bundled) — monochrome (glyf) emoji, incl. U+1F300+
+     *   NotoCJK-MiscTech (bundled) — 2.6KB subset of Noto Sans CJK covering the
+     *     dentistry block U+23BE..U+23CC (incl. U+23BF, which Claude Code uses as
+     *     the tool-result tree corner ⎿); that block lives only in the 20MB CJK
+     *     fonts, so we carry just those glyphs as clean outlines. */
+    const char* defaults[] = {
+        "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+        "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+        FONTS_DIR "NotoSansSymbols2-Regular.ttf",
+        FONTS_DIR "NotoEmoji.ttf",
+        FONTS_DIR "NotoCJK-MiscTech.otf",
+        NULL,
+    };
+    for (int i = 0; defaults[i]; i++) append_fallback_font(&tail, defaults[i]);
+    return head;
+}
+
 static void draw_glyph_rotated(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
         float x, float y, float c, float s, uint32_t color, float alpha_scale) {
     uint8_t cr = color & 0xFF;
@@ -131,42 +218,15 @@ int font_init(FontRenderer* fr, const char* font_path) {
 
     font_set_size(fr, 16.0f);
 
-    /* Build the shared symbol-fallback chain on first use, then attach to every font.
-     * Chain (each entry's fallback points to the next):
-     *   NotoSansSymbols-Regular-Subsetted.ttf   — basic symbols (arrows, stars, math, …)
-     *   NotoSansSymbols-Regular-Subsetted2.ttf  — misc symbols (card suits, weather, dingbats, …)
-     *   NotoEmoji.ttf                           — monochrome (glyf outline) emoji, incl. U+1F300+
-     * The emoji font is monochrome on purpose: it renders as a single-color alpha mask (stb_truetype
-     * can't read the CBDT color bitmaps in /system/fonts/NotoColorEmoji.ttf), which is what e-ink wants.
-     * The chain is owned by the first primary font that loads it; subsequent fonts share the
+    /* Attach the shared symbol-fallback chain (built once, from an editable config
+     * with a bundled-font default — see build_fallback_chain). The emoji/symbol
+     * fonts are monochrome (glyf) on purpose: stb_truetype renders them as a
+     * single-color alpha mask (it can't read the CBDT color bitmaps in
+     * /system/fonts/NotoColorEmoji.ttf), which is what e-ink wants. The chain is
+     * owned by the first primary font that builds it; subsequent fonts share the
      * same pointer (do not free in font_destroy). */
     static FontRenderer* shared_fallback_head = NULL;
-    if (!shared_fallback_head) {
-        const char* paths[] = {
-            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
-            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
-            FONTS_DIR "NotoEmoji.ttf",
-            NULL,
-        };
-        FontRenderer** tail = &shared_fallback_head;
-        for (int i = 0; paths[i]; i++) {
-            FontRenderer* fb = (FontRenderer*)calloc(1, sizeof(FontRenderer));
-            if (!fb) continue;
-            fb->info = calloc(1, sizeof(stbtt_fontinfo));
-            if (!fb->info) { free(fb); continue; }
-            fb->font_data = load_file(paths[i], NULL);
-            if (!fb->font_data || !stbtt_InitFont(INFO(fb), fb->font_data, stbtt_GetFontOffsetForIndex(fb->font_data, 0))) {
-                free(fb->font_data);
-                free(fb->info);
-                free(fb);
-                continue;
-            }
-            font_set_size(fb, 16.0f);
-            *tail = fb;
-            tail = &fb->fallback;
-            LOGI("Fallback chain += %s", paths[i]);
-        }
-    }
+    if (!shared_fallback_head) shared_fallback_head = build_fallback_chain();
     if (!fr->fallback) fr->fallback = shared_fallback_head;
 
     return 0;
