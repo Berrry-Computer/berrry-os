@@ -263,6 +263,24 @@ const BROWSER = {
   Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   "Accept-Language": "en-US,en;q=0.9", "Sec-Fetch-Mode": "navigate",
 };
+// Image-calendar venues have no parseable feed — the schedule is a picture. The
+// "parser" is an agent with vision: this does the deterministic half (find + download
+// the calendar image at a legible size), prints the path, and the agent Reads it and
+// writes the month cache by transcription. No OCR API key — the agent IS the OCR.
+async function fetchCalendarImage(entry) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  const imgs = [...(r.text || "").matchAll(/https?:\/\/[^"' )]*isteam[^"' )]*/g)].map((m) => m[0]);
+  const pick = imgs.find((u) => /cal|calendar|schedule|month/i.test(u)) || imgs[0];
+  if (!pick) return null;
+  const url = pick.split("/:/")[0] + "/:/rs=w:1400,h:1400,cg:true";   // <2000px legible copy
+  let buf;
+  try { const raw = await fetch(url, { headers: BROWSER, signal: AbortSignal.timeout(20000) }); if (!raw.ok) return null; buf = Buffer.from(await raw.arrayBuffer()); }
+  catch { return null; }
+  fs.mkdirSync(PAGES, { recursive: true });
+  const out = path.join(PAGES, String(entry.host).replace(/[^a-z0-9.-]/gi, "_") + ".calendar.jpg");
+  fs.writeFileSync(out, buf);
+  return out;
+}
 async function hTicketmaster(entry, month) {
   // Keyless: scrape the venue page's __NEXT_DATA__. pageProps.eventsJsonLD is an
   // array of schema.org MusicEvent arrays with LOCAL startDate (no API key).
@@ -330,8 +348,8 @@ const TODO = {
   seetickets: "scrape seetickets embed / wp-json feed",
   ticketweb: "no open API; scrape ticketweb org page JSON-LD",
   tock: "exploretock.com experience JSON",
-  image: "download flyer; vision OCR (Gemini) -> events",
-  pdf: "download; pdftotext -layout then parse rows",
+  image: "AGENT VISION: `--image <host>` downloads the flyer; an agent Reads it and transcribes the month cache (no OCR API key — the agent is the OCR)",
+  pdf: "download; sibling .jpg + agent vision, or pdftotext -layout then parse rows",
   auth: "login-gated; manual capture only",
   instagram: "IG-only booking; manual/graph API",
   wix: "GET <site>/_api/wix-events-web/v1/events (needs instance)", "wix-events": "same as wix",
@@ -451,6 +469,12 @@ if (args.includes("--coverage")) {
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a)) || (rebuildDate ? rebuildDate.slice(0, 7) : new Date().toISOString().slice(0, 7));
   await fill(reg, month, { conc: Number(opt("--conc", 6)), staleDays: Number(opt("--stale-days", 31)), force: args.includes("--force"),
     rebuildDate: rebuildDate === true ? null : rebuildDate, combo: opt("--combo", null), publishMs: Number(opt("--publish", 4000)) });
+} else if (opt("--image", null)) {
+  // Download an image-calendar venue's flyer for an agent to read (vision path).
+  const host = opt("--image", null);
+  const entry = reg[host] || { host, url: "https://" + host };
+  const p = await fetchCalendarImage(entry);
+  console.log(p ? `${host}: calendar image -> ${p}\n  (Read this path, transcribe events, write the month cache)` : `${host}: no calendar image found on ${entry.url}`);
 } else if (opt("--host", null)) {
   const host = opt("--host", null);
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));

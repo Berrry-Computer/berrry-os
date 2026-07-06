@@ -64,7 +64,9 @@ venuepilot/eventbrite/tm/dice/  non-LLM: vendor JSON API handler
  seetickets/tixr/axs/etix/…      in scripts/venue-fetch.mjs (hXxx)
 squarespace / wp-tribe          non-LLM: documented JSON endpoint
 direct (schema.org ld+json)     non-LLM: parseLdEvents()
-image / pdf calendar            LLM / VISION (Gemini) — no parser exists
+image / pdf calendar            AGENT VISION: `--image <host>` downloads the
+                                flyer; the agent Reads it + transcribes the
+                                month cache (no OCR key — the agent is the OCR)
 auth (facebook/insta only)      manual / phone — unfetchable headless
 unknown (JS SPA, bot-walled)    escalate: WPE headless browser, then parse
 ```
@@ -250,4 +252,8 @@ while `--fill --rebuild` runs it repaints "updating N/M" off the progress marker
 - **`ticketweb`** (TM-owned): venue page `ld+json` is org metadata only; events
   come from a keyed angular API.
 - **Per-tenant token / keyed** (`wix`, `showare`, `ovationtix`, `axs`, `tessitura`).
-- **Not a feed** (`auth`, `image`, `pdf`, `instagram`): vision-OCR or manual.
+- **Image/PDF calendar** (`image`, `pdf`): agent vision. `venue-fetch --image <host>`
+  finds + downloads the flyer at a legible size (isteam `rs=w:1400`); the agent Reads
+  it and transcribes the whole month (matinee + night) into the cache. Proven on The
+  Saloon SF — one hand-drawn calendar image → 62 dated events, no API key.
+- **Not a feed** (`auth`, `instagram`): login/social-gated → manual or phone.
