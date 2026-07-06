@@ -183,7 +183,7 @@ $SSH "user@$IP" "
 # 5. pull APK to phone
 log "rsync APK -> $APK_DEST"
 mkdir -p "$(dirname "$APK_DEST")"
-"${RSYNC[@]}" "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
+"${RSYNC_SRC[@]}" "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
 
