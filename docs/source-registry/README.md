@@ -212,6 +212,8 @@ is still queued.)
 | `squarespace` | `<events-url>?format=json` |
 | `wordpress` / `the-events-calendar` / `tribe-events` | `<origin>/wp-json/tribe/events/v1/events` |
 | `direct` (`access`) | extract schema.org `ld+json` Event objects (name + startDate); date-only stubs if no markup |
+| `json-map` | **semi-universal**: any JSON endpoint, `backend.parser` = `{root, act, date, start?, end?, genre?, url?}` where each is a dotted path (`data.events`, `name.text`) or `[path, "regex"]`. No bespoke code per venue. |
+| `html-list` | **semi-universal**: server-rendered HTML, `backend.parser` = `{item, act, date, start?, …}` CSS-ish selectors (`.class`, `tag`, `.class@attr`, `[sel,"regex"]`) over cached L1 page. DOM-free; author picks cleanly-isolating selectors. |
 
 ### Not keyless (need another path — see the `TODO` table in `venue-fetch.mjs`)
 

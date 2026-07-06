@@ -22,6 +22,7 @@ const REG = path.join(ROOT, "docs/source-registry/venue");
 // Stale-while-revalidate progress marker: a running --fill publishes {total,done,…}
 // here so a widget can show "updating N/M" and know when to stop re-polling.
 const REFRESH = path.join(ROOT, "vibe/data/sources/_refresh");
+const PAGES = path.join(ROOT, "vibe/data/sources/_pages");   // shared L1 raw-page cache
 const SELF = fileURLToPath(import.meta.url);
 const UA = "Mozilla/5.0 (Android) VibeOS-venue-fetch";
 function writeProgress(month, p) {
@@ -55,6 +56,117 @@ async function get(url, headers = {}, opts = {}) {
   } catch (e) {
     return { ok: false, status: 0, text: "", err: String(e) };
   }
+}
+// Read-through page cache (same L1 store detect-backend writes): reparse without
+// refetch. Selector parsers read from here so a config tweak costs no network.
+async function getPage(host, url, headers, maxAgeMs = 86400000) {
+  fs.mkdirSync(PAGES, { recursive: true });
+  const safe = String(host).replace(/[^a-z0-9.-]/gi, "_");
+  const hp = path.join(PAGES, safe + ".html"), mp = path.join(PAGES, safe + ".json");
+  if (fs.existsSync(hp) && fs.existsSync(mp)) {
+    try { const m = JSON.parse(fs.readFileSync(mp, "utf8")); if (Date.now() - Date.parse(m.fetched) < maxAgeMs) return { text: fs.readFileSync(hp, "utf8"), status: m.status, cached: true }; } catch {}
+  }
+  const r = await get(url, headers || {});
+  if (r.text || r.status) { fs.writeFileSync(hp, r.text || ""); fs.writeFileSync(mp, JSON.stringify({ url, status: r.status, fetched: new Date().toISOString() }) + "\n"); }
+  return { text: r.text, status: r.status };
+}
+
+// ---- shared date/time + field extraction for the selector parsers ----
+const MONTHS = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
+function normDate(s) {
+  if (s == null) return null;
+  s = String(s);
+  let m = s.match(/(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0];
+  m = s.match(/([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})/);
+  if (m) { const mo = MONTHS[m[1].slice(0, 3).toLowerCase()]; if (mo) return `${m[3]}-${mo}-${("0" + m[2]).slice(-2)}`; }
+  m = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) return `${m[3]}-${("0" + m[1]).slice(-2)}-${("0" + m[2]).slice(-2)}`;
+  return null;
+}
+function parseTime(s) {
+  if (s == null) return null;
+  s = String(s);
+  let m = s.match(/T(\d{2}):(\d{2})/); if (m) return Number(m[1]) + Number(m[2]) / 60;
+  m = s.match(/(\d{1,2}):(\d{2})\s*([ap])\.?m/i); if (m) { let h = Number(m[1]) % 12; if (/p/i.test(m[3])) h += 12; return h + Number(m[2]) / 60; }
+  m = s.match(/(\d{1,2})\s*([ap])\.?m/i); if (m) { let h = Number(m[1]) % 12; if (/p/i.test(m[2])) h += 12; return h; }
+  m = s.match(/^\s*(\d{1,2}):(\d{2})\s*$/); if (m) return Number(m[1]) + Number(m[2]) / 60;
+  return null;
+}
+const applyRe = (v, re) => { if (v == null) return v; const m = String(v).match(new RegExp(re)); return m ? (m[1] ?? m[0]) : null; };
+
+// json-map: field spec = dotted path (a.b[0].c), or [path, "regex"] to post-extract.
+function jsonPath(obj, p) {
+  return String(p).split(".").reduce((o, k) => {
+    if (o == null) return null;
+    const m = k.match(/^(.*)\[(\d+)\]$/);
+    if (m) { const base = m[1] ? o[m[1]] : o; return Array.isArray(base) ? base[+m[2]] : null; }
+    return o[k];
+  }, obj);
+}
+const jsonField = (item, spec) => spec == null ? null : Array.isArray(spec) ? applyRe(jsonPath(item, spec[0]), spec[1]) : jsonPath(item, spec);
+async function hJsonMap(entry, month) {
+  const b = entry.backend || {}, pr = b.parser || {};
+  if (!pr.act || !pr.date) return null;
+  const r = await getPage(entry.host, b.api || entry.url, b.headers);
+  let j; try { j = JSON.parse(r.text); } catch { return null; }
+  const root = pr.root ? jsonPath(j, pr.root) : j;
+  if (!Array.isArray(root)) return null;
+  const out = [];
+  for (const it of root) {
+    const dRaw = jsonField(it, pr.date), date = normDate(dRaw);
+    if (!date || !date.startsWith(month)) continue;
+    const act = jsonField(it, pr.act); if (!act) continue;
+    out.push({ date, act: String(act).trim(), genre: pr.genre ? (jsonField(it, pr.genre) || "") : "",
+      start: parseTime(jsonField(it, pr.start) ?? dRaw), end: pr.end ? parseTime(jsonField(it, pr.end)) : null,
+      url: pr.url ? jsonField(it, pr.url) : (b.api || entry.url) });
+  }
+  return out;
+}
+
+// html-list: DOM-free selector extraction. Select repeated item blocks by class/tag,
+// pull fields per block by class/tag, optional @attr, optional [sel, "regex"]. Enough
+// for server-rendered event lists; the config author picks cleanly-isolating selectors.
+function stripTags(s) {
+  return s.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0?38;/g, "&")
+    .replace(/&[a-z0-9#]+;/gi, " ").replace(/\s+/g, " ").trim();
+}
+function parseSel(sel) { const at = String(sel).split("@"); const s = at[0]; const cm = s.match(/\.([\w-]+)/); const tm = s.match(/^([a-z0-9]+)/i); return { cls: cm ? cm[1] : null, tag: tm ? tm[1] : null, attr: at[1] || null }; }
+function selectBlocks(html, sel) {
+  const { cls, tag } = parseSel(sel), blocks = [];
+  if (cls) {
+    const re = new RegExp('<([a-z0-9]+)[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "gi");
+    const idx = []; let m; while ((m = re.exec(html))) idx.push(m.index);
+    for (let i = 0; i < idx.length; i++) blocks.push(html.slice(idx[i], idx[i + 1] ?? html.length));
+  } else if (tag) { const re = new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "gi"); let m; while ((m = re.exec(html))) blocks.push(m[0]); }
+  return blocks;
+}
+function fieldFromBlock(block, sel) {
+  if (!sel) return null;
+  let spec = sel, re = null; if (Array.isArray(sel)) { spec = sel[0]; re = sel[1]; }
+  const { cls, tag, attr } = parseSel(spec);
+  let frag = block;
+  if (cls) { const m = block.match(new RegExp('<([a-z0-9]+)[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>([\\s\\S]*?)</\\1>', "i")) || block.match(new RegExp('<[a-z0-9]+[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "i")); frag = m ? m[0] : ""; }
+  else if (tag) { const m = block.match(new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "i")); frag = m ? m[0] : ""; }
+  let val;
+  if (attr) { const am = frag.match(new RegExp(attr + '="([^"]*)"', "i")); val = am ? am[1] : null; }
+  else val = stripTags(frag);
+  return re ? applyRe(val, re) : val;
+}
+async function hHtmlList(entry, month) {
+  const b = entry.backend || {}, pr = b.parser || {};
+  if (!pr.item || !pr.act || !pr.date) return null;
+  const r = await getPage(entry.host, entry.url, b.headers);
+  if (!r.text) return null;
+  const out = [];
+  for (const blk of selectBlocks(r.text, pr.item)) {
+    const dRaw = fieldFromBlock(blk, pr.date), date = normDate(dRaw);
+    if (!date || !date.startsWith(month)) continue;
+    const act = fieldFromBlock(blk, pr.act); if (!act) continue;
+    out.push({ date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
+      start: parseTime(fieldFromBlock(blk, pr.start) ?? dRaw), end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
+      url: pr.url ? fieldFromBlock(blk, pr.url) : entry.url });
+  }
+  return out;
 }
 const hourOf = (d) => d.getUTCHours() + d.getUTCMinutes() / 60;
 
@@ -202,6 +314,7 @@ const HANDLERS = {
   eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
+  "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   _direct: hDirectHtml,
 };
 const TODO = {
