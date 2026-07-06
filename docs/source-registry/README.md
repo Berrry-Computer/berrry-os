@@ -232,6 +232,28 @@ req=vibe/data/sources/_refresh/_request.json
 The schedule widget already consumes this loop: it renders the cached summary, and
 while `--fill --rebuild` runs it repaints "updating N/M" off the progress marker.
 
+### Puppeteer (JS-rendered tail)
+
+The ~20-30 venues whose event list is client-rendered and beats a plain `fetch`
+(tock, wix, ovationtix's Cloudflare-walled API, salesforce, some js-api). The trick:
+Puppeteer is **not a parser** — it just renders the page to HTML and drops it into the
+same L1 page cache (`sources/_pages/<host>.html`) the pipeline already reads. Then the
+normal `venue-fetch` selectors parse it — no new parsing code.
+
+```
+# on the Ascii Box (has real Chrome; NOT on-device):
+npm i puppeteer            # or puppeteer-core + PUPPETEER_EXECUTABLE_PATH=/path/to/chrome
+node scripts/puppeteer-render.mjs --kinds tock,wix,ovationtix   # or --hosts a.com,b.com
+# sync rendered HTML back to the device page cache (sources/ is gitignored):
+adb push …/_pages/<host>.html /sdcard/berry-os/vibe/data/sources/_pages/
+# then on-device, parse the rendered page like any other:
+venue-fetch.mjs --suggest <host>          # detect selectors
+venue-fetch.mjs --host <host> 2026-07      # cache the month
+```
+
+So a JS venue becomes a config venue once rendered — same `backend.parser` block,
+same cache, same build. Puppeteer only supplies the HTML the plain fetch couldn't.
+
 ### Implemented processors (all keyless)
 
 | kind / access | how |
