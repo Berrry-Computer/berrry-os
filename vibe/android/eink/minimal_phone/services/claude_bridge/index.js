@@ -27,7 +27,8 @@ var providers = {
   system:   'system',
   updater:  'updater',
   vibrate:  'vibrate',
-  audio:    'audio'
+  audio:    'audio',
+  venues:   'venues'
 };
 
 // No local cache — require() at the bridge level already memoizes, and

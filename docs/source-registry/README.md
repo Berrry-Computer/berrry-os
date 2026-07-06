@@ -202,6 +202,34 @@ is still queued.)
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).
 
+### Read provider (stale-while-revalidate)
+
+`data/providers/venues/` is the unified READ surface over this pipeline (via the
+`vibe-data` bridge or any widget). Read returns cache immediately + freshness meta;
+refresh enqueues a background sweep:
+
+```
+vibe-data venues list   --date 2026-07-08                 # combos for a day
+vibe-data venues day    --date 2026-07-08 --combo <c>      # {data, meta:{stale,refreshing,progress}}
+vibe-data venues status --date 2026-07-08                  # live sweep marker or null
+vibe-data venues refresh --date 2026-07-08 --combo <c>     # enqueue -> sources/_refresh/_request.json
+```
+
+`day` never blocks on the network — it reads the built summary and reports whether a
+sweep is running (so a caller can show "updating N/M"). `refresh` only *enqueues*: JSC
+can't spawn processes, so it writes `sources/_refresh/_request.json`; an external
+runner (cron/loop, or a shell one-liner) picks it up and runs the actual fill:
+
+```
+# minimal runner: service one queued refresh request
+req=vibe/data/sources/_refresh/_request.json
+[ -f "$req" ] && node scripts/venue-fetch.mjs --fill "$(jq -r .month $req)" \
+  --rebuild "$(jq -r .date $req)" --combo "$(jq -r .combo $req)" && rm -f "$req"
+```
+
+The schedule widget already consumes this loop: it renders the cached summary, and
+while `--fill --rebuild` runs it repaints "updating N/M" off the progress marker.
+
 ### Implemented processors (all keyless)
 
 | kind / access | how |
