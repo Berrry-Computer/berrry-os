@@ -154,6 +154,20 @@ function fmtTimer(ms) {
   return pad2(m) + ':' + pad2(s);
 }
 
+function grillButtonH(env) {
+  return Math.max(FONT.body + PAD, uiTouchSize(env, 52, { min: 48, max: 68 }));
+}
+
+function grillBottomPad(env) {
+  return Math.max(uiFooterBottomPad(env), Math.floor(uiRoundedCornerSafeInset(env) * 0.45));
+}
+
+function centerInSpan(ctx, text, span, y) {
+  var t = truncateText(ctx, text, span.w);
+  var m = ctx.measureText(t);
+  ctx.fillText(t, span.x + Math.floor((span.w - m.width) / 2), y);
+}
+
 module.exports = {
   name: 'app.grill',
   params: {},
@@ -221,35 +235,42 @@ module.exports = {
     y += GAP;
 
     // meat tabs
-    var tabH = 50;
-    var tabW = Math.floor((W - PAD * 2 - GAP) / 2);
+    var tabH = grillButtonH(env);
+    var tabCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, 'Beef', PAD, y, tabW, tabH, 'tab:beef', { filled: meat === 'beef' });
-    drawButton(ctx, env, 'Pork', PAD + tabW + GAP, y, tabW, tabH, 'tab:pork', { filled: meat === 'pork' });
+    drawButton(ctx, env, 'Beef', tabCols[0].x, y, tabCols[0].w, tabH, 'tab:beef', { filled: meat === 'beef' });
+    drawButton(ctx, env, 'Pork', tabCols[1].x, y, tabCols[1].w, tabH, 'tab:pork', { filled: meat === 'pork' });
     y += tabH + GAP;
 
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    ctx.fillText(MEATS[meat].label + ' — target internal temp', PAD, y);
+    ctx.fillText(truncateText(ctx, MEATS[meat].label + ' - target internal temp', W - PAD * 2), PAD, y);
     y += FONT.small + GAP;
 
-    // Lay the timer block out from the BOTTOM up (device usable height is ~755,
-    // not 800, so a fixed top-anchored block overflows). These y's anchor to H.
-    var bh = 46;
-    var srTop = H - PAD - bh;                // Start/Stop + Reset row
-    var adjTop = srTop - GAP - bh;           // Flip -/+ row
+    // Lay the timer block out from the bottom up using the shared safe-area
+    // helpers. The current rounded display needs a larger bottom inset, while
+    // 600x800 e-ink still gets compact rows.
+    var footerInset = uiFooterHorizontalInset(env);
+    var footerW = Math.max(1, W - footerInset * 2);
+    var bh = grillButtonH(env);
+    var srTop = H - grillBottomPad(env) - bh; // Start/Stop + Reset row
+    var adjTop = srTop - GAP - bh;            // Flip -/+ row
     var infoTop = adjTop - GAP - FONT.small; // "flip every / next flip" line
     var heroTop = infoTop - 4 - FONT.hero;   // elapsed count-up
     var timerRuleY = heroTop - GAP;          // separator above the block
 
-    var noteH = FONT.label + GAP;
-    var tableBottom = timerRuleY - noteH - GAP;
+    var noteMaxW = W - PAD * 2;
+    ctx.setFont(FONT.label);
+    var noteLines = wrapText(ctx, MEATS[meat].note, noteMaxW);
+    if (noteLines.length > 2) noteLines = [noteLines[0], truncateText(ctx, noteLines.slice(1).join(' '), noteMaxW)];
+    var noteH = noteLines.length * (FONT.label + 2);
+    var tableBottom = timerRuleY - noteH - GAP * 2;
 
-    var fCol = W - PAD - 150;
-    var cCol = W - PAD - 70;
+    var tempW = uiTouchSize(env, 90, { min: 72, max: 116 });
+    var tableCols = layoutX(PAD, W - PAD * 2).split([-1, tempW, tempW], GAP);
     ctx.setFont(FONT.small);
-    ctx.fillText('°F', fCol, y);
-    ctx.fillText('°C', cCol, y);
+    centerInSpan(ctx, '°F', tableCols[1], y);
+    centerInSpan(ctx, '°C', tableCols[2], y);
     y += FONT.small + 4;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
@@ -261,10 +282,10 @@ module.exports = {
       var mid = ry + Math.floor((rowH - FONT.section) / 2);
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      ctx.fillText(rows[i].name, PAD, mid + (FONT.section - FONT.body) / 2);
+      ctx.fillText(truncateText(ctx, rows[i].name, tableCols[0].w), tableCols[0].x, mid + (FONT.section - FONT.body) / 2);
       ctx.setFont(FONT.section);
-      ctx.fillText('' + rows[i].f, fCol, mid);
-      ctx.fillText('' + cFromF(rows[i].f), cCol, mid);
+      centerInSpan(ctx, '' + rows[i].f, tableCols[1], mid);
+      centerInSpan(ctx, '' + cFromF(rows[i].f), tableCols[2], mid);
       ctx.setColor('#CCCCCC');
       ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
     }
@@ -273,8 +294,9 @@ module.exports = {
     var ny = tableBottom + GAP;
     ctx.setColor('#000000');
     ctx.setFont(FONT.label);
-    var noteLines = wrapText(ctx, MEATS[meat].note, W - PAD * 2);
-    ctx.fillText(noteLines[0], PAD, ny);
+    for (var ni = 0; ni < noteLines.length; ni++) {
+      ctx.fillText(noteLines[ni], PAD, ny + ni * (FONT.label + 2));
+    }
 
     // timer block (anchored bottom-up above) — continuous flip metronome
     ctx.setColor('#000000');
@@ -293,21 +315,21 @@ module.exports = {
     centerText(ctx, info, infoTop, W);
 
     // flip-interval adjust (30-second steps)
-    var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
+    var sideW = Math.min(uiTouchSize(env, 132, { min: 96, max: 172 }), Math.floor((footerW - GAP * 2) * 0.3));
+    var adjustCols = layoutX(footerInset, footerW).split([sideW, -1, sideW], GAP);
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, '-', PAD, adjTop, bw, bh, 'flip-', {});
+    drawButton(ctx, env, '-', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', {});
     ctx.setFont(FONT.body);
     var lbl = 'Flip ' + fmtTimer(flipMs);
-    var lm = ctx.measureText(lbl);
     ctx.setColor('#000000');
-    ctx.fillText(lbl, PAD + bw + GAP + Math.floor((bw - lm.width) / 2), adjTop + Math.floor((bh - lm.height) / 2));
+    centerInSpan(ctx, lbl, adjustCols[1], adjTop + Math.floor((bh - FONT.body) / 2));
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, '+', PAD + (bw + GAP) * 2, adjTop, bw, bh, 'flip+', {});
+    drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', {});
 
-    var bw2 = Math.floor((W - PAD * 2 - GAP) / 2);
+    var actionCols = layoutX(footerInset, footerW).cols(2, GAP);
     ctx.setFont(FONT.section);
-    drawButton(ctx, env, s.running ? 'Stop' : 'Start', PAD, srTop, bw2, bh, 'startstop', { filled: !s.running });
-    drawButton(ctx, env, 'Reset', PAD + bw2 + GAP, srTop, bw2, bh, 'reset', {});
+    drawButton(ctx, env, s.running ? 'Stop' : 'Start', actionCols[0].x, srTop, actionCols[0].w, bh, 'startstop', { filled: !s.running });
+    drawButton(ctx, env, 'Reset', actionCols[1].x, srTop, actionCols[1].w, bh, 'reset', {});
   },
 
   destroy(env) {

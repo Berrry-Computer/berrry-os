@@ -74,6 +74,43 @@ function countFlags(board, rows, cols) {
   return f;
 }
 
+function minesLayout(ctx, env, s, topY) {
+  var W = env.w, H = env.h;
+  var bottomPad = Math.max(uiFooterBottomPad(env), Math.floor(uiRoundedCornerSafeInset(env) * 0.45));
+  var footerInset = uiFooterHorizontalInset(env);
+  var footerH = uiTouchSize(env, 52, { min: 48, max: 68 });
+  var footerY = H - bottomPad - footerH;
+  var statusH = (s.gameOver || s.won) ? FONT.title + GAP : 0;
+  var statsH = Math.max(FONT.body + GAP, uiTouchSize(env, 34, { min: 32, max: 46 }));
+  var gridTop = topY + statsH + GAP;
+  var gridBottom = footerY - GAP - statusH;
+  var maxGridW = Math.max(1, W - PAD * 2);
+  var maxGridH = Math.max(1, gridBottom - gridTop);
+  var cellSz = Math.max(8, Math.min(
+    Math.floor(maxGridW / s.cols),
+    Math.floor(maxGridH / s.rows)
+  ));
+  var totalW = cellSz * s.cols;
+  var totalH = cellSz * s.rows;
+  var ox = Math.floor((W - totalW) / 2);
+  var oy = gridTop + Math.floor(Math.max(0, maxGridH - totalH) * 0.35);
+  return {
+    statsY: topY,
+    statsH: statsH,
+    gridTop: gridTop,
+    gridBottom: gridBottom,
+    ox: ox,
+    oy: oy,
+    cellSz: cellSz,
+    totalW: totalW,
+    totalH: totalH,
+    footerY: footerY,
+    footerH: footerH,
+    footerInset: footerInset,
+    statusY: footerY - GAP - statusH
+  };
+}
+
 module.exports = {
   name: 'app.minesweeper',
   params: {},
@@ -115,33 +152,22 @@ module.exports = {
       env.timer(1000);
     }
 
+    var layout = minesLayout(ctx, env, s, y);
+
     // Info bar
     ctx.setFont(FONT.body);
     var flags = countFlags(s.board, s.rows, s.cols);
     var infoLeft = '\u2691 ' + flags + '/' + s.mines;
     var infoRight = '\u23F1 ' + formatSec(s.time);
-    ctx.fillText(infoLeft, PAD, y + 2);
-    rightText(ctx, infoRight, y + 2, W);
+    var infoY = layout.statsY + Math.floor((layout.statsH - FONT.body) / 2);
+    ctx.fillText(infoLeft, PAD, infoY);
+    rightText(ctx, infoRight, infoY, W);
 
-    // Flag mode toggle
-    var flagBtnW = 100, flagBtnH = 48;
-    var flagBtnX = Math.floor((W - flagBtnW) / 2);
-    var flagBtnY = y - 2;
-    drawButton(ctx, env, s.flagMode ? '[FLAG]' : 'Flag', flagBtnX, flagBtnY, flagBtnW, flagBtnH, 'flag_toggle', s.flagMode ? {filled: true} : {});
-    y += flagBtnH + GAP;
-
-    // Draw grid — reserve 100px at bottom for status + buttons
-    var bottomReserve = 100;
-    var gridW = W - PAD * 2;
-    var gridH = H - y - bottomReserve;
-    var cellW = Math.floor(gridW / s.cols);
-    var cellH = Math.floor(gridH / s.rows);
-    var cellSz = Math.min(cellW, cellH);
-
-    var totalW = cellSz * s.cols;
-    var totalH = cellSz * s.rows;
-    var ox = Math.floor((W - totalW) / 2);
-    var oy = y;
+    var cellSz = layout.cellSz;
+    var ox = layout.ox;
+    var oy = layout.oy;
+    var totalW = layout.totalW;
+    var totalH = layout.totalH;
 
     // Store grid geometry for input handling
     s._ox = ox; s._oy = oy; s._cellSz = cellSz;
@@ -163,9 +189,9 @@ module.exports = {
           ctx.setColor('#000000');
           ctx.strokeRect(cx, cy, cellSz, cellSz);
           if (cell.mine) {
-            ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.floor(cellSz / 4));
+            ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
           } else if (cell.adj > 0) {
-            ctx.setFont(Math.max(FONT.small, cellSz - 10));
+            ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
             var numStr = '' + cell.adj;
             var tm = ctx.measureText(numStr);
             ctx.fillText(numStr, cx + Math.floor((cellSz - tm.width) / 2), cy + Math.floor((cellSz - tm.height) / 2));
@@ -174,7 +200,7 @@ module.exports = {
           ctx.setColor('#000000');
           ctx.fillRect(cx, cy, cellSz, cellSz);
           ctx.setColor('#FFFFFF');
-          ctx.setFont(Math.max(FONT.small, cellSz - 10));
+          ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
           var ftm = ctx.measureText('\u2691');
           ctx.fillText('\u2691', cx + Math.floor((cellSz - ftm.width) / 2), cy + Math.floor((cellSz - ftm.height) / 2));
           ctx.setColor('#000000');
@@ -189,27 +215,34 @@ module.exports = {
 
         if (s.gameOver && cell.mine && cell.state !== CELL_REVEALED) {
           ctx.setColor('#000000');
-          ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.floor(cellSz / 4));
+          ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
         }
       }
     }
 
     // Bottom area
-    var bottomY = H - PAD - 50;
     if (s.gameOver) {
       ctx.setFont(FONT.title);
-      centerText(ctx, 'GAME OVER', bottomY - 10, W);
+      centerText(ctx, 'GAME OVER', layout.statusY, W);
     } else if (s.won) {
       ctx.setFont(FONT.title);
-      centerText(ctx, 'YOU WIN!', bottomY - 10, W);
+      centerText(ctx, 'YOU WIN!', layout.statusY, W);
     }
 
     ctx.setFont(FONT.body);
-    var btnH = 44;
-    var newW = ctx.measureText('New Game').width + PAD * 2;
-    var menuW = ctx.measureText('Menu').width + PAD * 2;
-    drawButton(ctx, env, 'Menu', PAD, bottomY, menuW, btnH, 'menu', {});
-    drawButton(ctx, env, 'New Game', W - PAD - newW, bottomY, newW, btnH, 'newgame', {});
+    var btnH = layout.footerH;
+    var footerW = Math.max(1, W - layout.footerInset * 2);
+    var colGap = GAP;
+    var modeW = Math.min(uiTouchSize(env, 170, { min: 132, max: 220 }), Math.floor(footerW * 0.34));
+    var sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
+    if (sideW < 84) {
+      colGap = Math.max(2, Math.floor(GAP / 2));
+      sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
+    }
+    var fx = layout.footerInset;
+    drawButton(ctx, env, 'Menu', fx, layout.footerY, sideW, btnH, 'menu', {});
+    drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true} : {});
+    drawButton(ctx, env, 'New', fx + sideW + colGap + modeW + colGap, layout.footerY, sideW, btnH, 'newgame', {});
 
     // Handle input
     this._handleInput(env);
@@ -218,15 +251,19 @@ module.exports = {
   _drawMenu: function(ctx, env, y) {
     var W = env.w;
     ctx.setFont(FONT.title);
-    centerText(ctx, 'Choose Difficulty', y + 40, W);
+    var btnW = Math.min(W - PAD * 2, uiTouchSize(env, 560, { min: Math.min(560, W - PAD * 2), max: 760 }));
+    var btnH = uiTouchSize(env, 62, { min: 56, max: 84 });
+    var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4 });
+    var blockH = FONT.title + gap * 2 + btnH * 3 + gap * 2;
+    var by = y + Math.max(GAP * 3, Math.floor((env.h - y - blockH) * 0.24));
+    centerText(ctx, 'Choose Difficulty', by, W);
 
-    var btnW = W - PAD * 2, btnH = 60;
-    var bx = PAD;
-    var by = y + 100;
+    var bx = Math.floor((W - btnW) / 2);
+    by += FONT.title + gap * 2;
 
     drawButton(ctx, env, 'Easy (8x10, 10 mines)', bx, by, btnW, btnH, 'diff_easy', {});
-    drawButton(ctx, env, 'Medium (10x14, 25)', bx, by + 80, btnW, btnH, 'diff_medium', {});
-    drawButton(ctx, env, 'Hard (12x16, 45)', bx, by + 160, btnW, btnH, 'diff_hard', {});
+    drawButton(ctx, env, 'Medium (10x14, 25)', bx, by + btnH + gap, btnW, btnH, 'diff_medium', {});
+    drawButton(ctx, env, 'Hard (12x16, 45)', bx, by + (btnH + gap) * 2, btnW, btnH, 'diff_hard', {});
 
     var hit = env.input.hit;
     if (hit === 'diff_easy') this._startGame(env, 'easy');
