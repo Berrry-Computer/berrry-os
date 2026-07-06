@@ -12,15 +12,15 @@
   },
   "genre": "jazz / various",
   "active": true,
-  "notes": "1940s English pub. Silicon Gulch Jazz Band residency Tue 7-10pm; Dueling Pianos Fri/Sat 9pm-1am; also heavy karaoke. WordPress, schedule on-page, no ticketing. Open daily to 2am.",
+  "notes": "1940s English pub.  WordPress, schedule on-page, no ticketing. Open daily to 2am. Tue jazz residency discontinued (2026); now karaoke/dueling-pianos Wed-Sat.",
   "dark_days": [
     "sun",
     "mon",
+    "tue",
     "wed",
     "thu"
   ],
   "music_days": [
-    "tue",
     "fri",
     "sat"
   ]
