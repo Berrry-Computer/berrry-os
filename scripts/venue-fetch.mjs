@@ -92,6 +92,10 @@ function parseTime(s) {
   return null;
 }
 const applyRe = (v, re) => { if (v == null) return v; const m = String(v).match(new RegExp(re)); return m ? (m[1] ?? m[0]) : null; };
+const decodeEntities = (s) => String(s == null ? "" : s)
+  .replace(/&amp;/g, "&").replace(/&#0?39;|&rsquo;|&#8217;|&apos;/g, "'").replace(/&quot;|&#0?34;/g, '"')
+  .replace(/&#8211;|&ndash;/g, "–").replace(/&#8212;|&mdash;/g, "—").replace(/&#8230;|&hellip;/g, "…")
+  .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n)).trim();
 
 // json-map: field spec = dotted path (a.b[0].c), or [path, "regex"] to post-extract.
 function jsonPath(obj, p) {
@@ -316,6 +320,45 @@ async function hEtix(entry, month) {
   }
   return out;
 }
+// seetickets WordPress plugin renders event cards server-side: .seetickets-list-event
+// -container with .date ("Tue Jul 7", yearless), .title, .see-showtime. Year inferred
+// from the target month. Whole month in one fetch, no key.
+async function hSeetickets(entry, month) {
+  const r = await getPage(entry.host, entry.url || ("https://" + entry.host), BROWSER);
+  if (!r.text) return null;
+  const year = month.slice(0, 4);
+  const out = [], seen = new Set();
+  for (const blk of selectBlocks(r.text, ".seetickets-list-event-container")) {
+    const dtxt = fieldFromBlock(blk, ".date"), title = fieldFromBlock(blk, ".title");
+    if (!dtxt || !title) continue;
+    const dm = dtxt.match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+    if (!dm) continue;
+    const mo = MONTHS[dm[1].slice(0, 3).toLowerCase()]; if (!mo) continue;
+    const date = `${year}-${mo}-${("0" + dm[2]).slice(-2)}`;
+    if (!date.startsWith(month)) continue;
+    const key = date + "|" + title.trim(); if (seen.has(key)) continue; seen.add(key);
+    out.push({ date, act: decodeEntities(title), genre: "", start: parseTime(fieldFromBlock(blk, ".see-showtime")), end: null, url: entry.url });
+  }
+  return out;
+}
+// ticketweb WordPress plugin ("tw-more-info-btn") renders a More-Info button whose
+// title attr is "More Info Button - <act> - <DD Month>" — act + date in one string.
+// Year inferred from the target month. Whole month, one fetch, no key.
+async function hTicketweb(entry, month) {
+  const r = await getPage(entry.host, entry.url || ("https://" + entry.host), BROWSER);
+  if (!r.text) return null;
+  const year = month.slice(0, 4);
+  const out = [], seen = new Set();
+  for (const m of r.text.matchAll(/title="More Info Button - (.+?) - (\d{1,2}) ([A-Za-z]{3,9})"/g)) {
+    const act = decodeEntities(m[1]);
+    const mo = MONTHS[m[3].slice(0, 3).toLowerCase()]; if (!mo) continue;
+    const date = `${year}-${mo}-${("0" + m[2]).slice(-2)}`;
+    if (!date.startsWith(month)) continue;
+    const key = date + "|" + act; if (seen.has(key)) continue; seen.add(key);
+    out.push({ date, act, genre: "", start: null, end: null, url: entry.url });
+  }
+  return out;
+}
 async function hTicketmaster(entry, month) {
   // Keyless: scrape the venue page's __NEXT_DATA__. pageProps.eventsJsonLD is an
   // array of schema.org MusicEvent arrays with LOCAL startDate (no API key).
@@ -368,7 +411,7 @@ const HANDLERS = {
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
-  etix: hEtix,
+  etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   _direct: hDirectHtml,
 };
 const TODO = {
