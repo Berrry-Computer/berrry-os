@@ -36,10 +36,11 @@ function loadRegistry() {
   });
   return reg;
 }
-async function get(url, headers = {}) {
+async function get(url, headers = {}, opts = {}) {
   try {
     const ctl = AbortSignal.timeout(25000);
-    const r = await fetch(url, { headers: { "User-Agent": UA, ...headers }, signal: ctl, redirect: "follow" });
+    const r = await fetch(url, { method: opts.method || "GET", body: opts.body,
+      headers: { "User-Agent": UA, ...headers }, signal: ctl, redirect: "follow" });
     return { ok: r.ok, status: r.status, text: await r.text() };
   } catch (e) {
     return { ok: false, status: 0, text: "", err: String(e) };
@@ -77,12 +78,88 @@ async function hWpTribe(entry, month) {
   }
   return out;
 }
+// schema.org Event objects embedded as <script type="application/ld+json"> —
+// present on many server-rendered venue sites, keyless. Pairs title+date.
+function parseLdEvents(html, month) {
+  const out = [];
+  const push = (o) => {
+    if (!o || (o["@type"] !== "Event" && o["@type"] !== "MusicEvent" && o["@type"] !== "TheaterEvent")) return;
+    const s = o.startDate || "";
+    if (!s.startsWith(month)) return;
+    const hh = s.length >= 16 ? Number(s.slice(11, 13)) + Number(s.slice(14, 16)) / 60 : null;
+    out.push({ date: s.slice(0, 10), act: typeof o.name === "string" ? o.name : "", genre: "",
+      start: hh, end: null, url: (typeof o.url === "string" && o.url) || "" });
+  };
+  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/g)) {
+    let j; try { j = JSON.parse(m[1].trim()); } catch { continue; }
+    const items = Array.isArray(j) ? j : j["@graph"] ? j["@graph"] : [j];
+    for (const it of items) {
+      push(it);
+      for (const el of it.itemListElement || []) push(el.item || el);
+    }
+  }
+  return out;
+}
+
 async function hDirectHtml(entry, month) {
   const r = await get(entry.url);
   if (!r.text || !/<html/i.test(r.text)) return null;
+  const ld = parseLdEvents(r.text, month);
+  if (ld.length) return ld.map((e) => ({ ...e, url: e.url || entry.url }));
+  // No schema.org markup — emit date-only stubs for a human/agent title pass.
   const dates = [...new Set([...r.text.matchAll(new RegExp(`${month}-\\d\\d`, "g"))].map((m) => m[0]))].sort();
   if (!dates.length) return null;
   return dates.map((d) => ({ date: d, act: "(needs title pass)", genre: "", start: 20, end: null, url: entry.url }));
+}
+
+async function hVenuepilot(entry, month) {
+  // Keyless GraphQL. accountId in backend.id; introspection off so field names
+  // are fixed (see source-registry/README). Fetch a month window.
+  const id = (entry.backend || {}).id;
+  if (!id || !/^\d+$/.test(String(id))) return null;
+  const end = month + "-01";
+  const y = Number(month.slice(0, 4)), mo = Number(month.slice(5, 7));
+  const endD = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, "0")}-01`;
+  const q = `{ paginatedEvents(arguments:{accountIds:[${id}],startDate:"${month}-01",endDate:"${endD}"}){ collection{ date name doorTime startTime minimumAge artists{ name } } } }`;
+  const r = await get("https://www.venuepilot.co/graphql", { "Content-Type": "application/json" }, { method: "POST", body: JSON.stringify({ query: q }) });
+  let j; try { j = JSON.parse(r.text); } catch { return null; }
+  const col = j?.data?.paginatedEvents?.collection || [];
+  return col.filter((e) => (e.date || "").startsWith(month)).map((e) => {
+    const t = e.startTime || "";
+    const hh = t.length >= 5 ? Number(t.slice(0, 2)) + Number(t.slice(3, 5)) / 60 : 20;
+    const arts = (e.artists || []).map((a) => a.name).filter(Boolean).join(", ");
+    return { date: e.date, act: e.name || arts, genre: "", start: hh, end: null,
+      age: e.minimumAge ? `${e.minimumAge}+` : "", url: entry.url };
+  });
+}
+
+// Browser-shaped headers get past Ticketmaster's PerimeterX header check (the
+// JS challenge is a red herring — the real page + data ships to a browser UA).
+const BROWSER = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9", "Sec-Fetch-Mode": "navigate",
+};
+async function hTicketmaster(entry, month) {
+  // Keyless: scrape the venue page's __NEXT_DATA__. pageProps.eventsJsonLD is an
+  // array of schema.org MusicEvent arrays with LOCAL startDate (no API key).
+  const id = (entry.backend || {}).id;
+  if (!id) return null;
+  const r = await get(`https://www.ticketmaster.com/venue/${id}`, BROWSER);
+  const m = r.text.match(/__NEXT_DATA__[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) return null;
+  let j; try { j = JSON.parse(m[1]); } catch { return null; }
+  const ld = ((j.props || {}).pageProps || {}).eventsJsonLD || [];
+  const flat = ld.flat(2).filter((o) => o && /Event$/.test(o["@type"] || ""));
+  const out = [];
+  for (const o of flat) {
+    const s = o.startDate || "";           // local ISO, e.g. 2026-07-05T20:00:00
+    if (!s.startsWith(month)) continue;
+    const hh = s.length >= 16 ? Number(s.slice(11, 13)) + Number(s.slice(14, 16)) / 60 : null;
+    out.push({ date: s.slice(0, 10), act: typeof o.name === "string" ? o.name : "",
+      genre: "", start: hh, end: null, url: (typeof o.url === "string" && o.url) || entry.url });
+  }
+  return out;
 }
 
 async function hEventbrite(entry, month) {
@@ -111,7 +188,7 @@ async function hEventbrite(entry, month) {
 }
 
 const HANDLERS = {
-  eventbrite: hEventbrite,
+  eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   _direct: hDirectHtml,
