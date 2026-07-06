@@ -112,6 +112,13 @@ weekday and merging `dated` on that date — zero network once cached.
   **198 / 313** active venues processable.
 - `venue-fetch.mjs --host <host> <YYYY-MM>` — dispatch to the type's handler and
   write the month cache (preserves an existing `weekly`).
+- `venue-fetch.mjs --fill <YYYY-MM> [--conc N --force --stale-days N]` — sweep
+  **every** covered venue lacking a fresh cache and fetch it (concurrency pool).
+  Real-API backends (venuepilot/eventbrite/ticketmaster/squarespace/wp-tribe) fill
+  cleanly; bare `direct`/ld+json venues are mostly JS SPAs and return nothing — the
+  "COVERED 198/313" count means "a handler runs", NOT "data comes back". A batch
+  `--fill` cached ~2 of 105 `direct` venues; those still need the WPE browser or
+  per-venue agent research (own-site-first) to confirm dark/playing.
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).

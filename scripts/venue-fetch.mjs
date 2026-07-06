@@ -246,12 +246,51 @@ function coverage(reg) {
   for (const [k, n] of rows(need)) console.log(`  ${String(n).padStart(4)}  ${k.padEnd(22)} ${(TODO[k] || "(add handler)").slice(0, 44)}`);
 }
 
+function cacheFresh(host, month, staleDays) {
+  const fp = path.join(CACHE, host, month + ".json");
+  if (!fs.existsSync(fp)) return false;
+  const c = JSON.parse(fs.readFileSync(fp, "utf8"));
+  if (c.month !== month) return false;
+  const age = c.fetched ? Math.round((Date.now() - Date.parse(c.fetched + "T00:00:00Z")) / 86400000) : 9999;
+  return age <= staleDays;
+}
+// Sweep every covered venue that lacks a fresh month cache, fetch with a small
+// concurrency pool. `--force` refetches even fresh ones; `--stale-days N` sets the
+// freshness window (default 31). Zero-network day builds want this run once/month.
+async function fill(reg, month, { conc = 6, staleDays = 31, force = false } = {}) {
+  const jobs = [];
+  for (const e of Object.values(reg)) {
+    if (e.active === false) continue;
+    const [kind, fn] = handlerFor(e);
+    if (!fn) continue;
+    if (!force && cacheFresh(e.host, month, staleDays)) continue;
+    jobs.push([e, kind, fn]);
+  }
+  console.log(`fill ${month}: ${jobs.length} venues to fetch (conc ${conc})\n`);
+  let ok = 0, empty = 0, err = 0, events = 0, i = 0;
+  async function worker() {
+    while (i < jobs.length) {
+      const [e, kind, fn] = jobs[i++];
+      try {
+        const dated = await fn(e, month);
+        if (dated == null) { empty++; console.log(`  ~ ${e.host.padEnd(30)} ${kind} -> nothing`); }
+        else { writeCache(e.host, month, dated); ok++; events += dated.length; console.log(`  + ${e.host.padEnd(30)} ${kind} -> ${dated.length}`); }
+      } catch (err2) { err++; console.log(`  ! ${e.host.padEnd(30)} ${kind} -> ERR ${String(err2.message || err2).slice(0, 40)}`); }
+    }
+  }
+  await Promise.all(Array.from({ length: conc }, worker));
+  console.log(`\ndone: ${ok} cached (${events} events), ${empty} empty, ${err} errored`);
+}
+
 const args = process.argv.slice(2);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? (args[i + 1] ?? true) : d; };
 const reg = loadRegistry();
 
 if (args.includes("--coverage")) {
   coverage(reg);
+} else if (args.includes("--fill")) {
+  const month = args.find((a) => /^\d{4}-\d{2}$/.test(a)) || new Date().toISOString().slice(0, 7);
+  await fill(reg, month, { conc: Number(opt("--conc", 6)), staleDays: Number(opt("--stale-days", 31)), force: args.includes("--force") });
 } else if (opt("--host", null)) {
   const host = opt("--host", null);
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));
