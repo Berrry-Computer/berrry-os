@@ -9,7 +9,6 @@
   "access": "js-api",
   "backend": {
     "kind": "html-list",
-    "render": true,
     "parser": {
       "item": ".show-title",
       "act": ".show-title",
@@ -23,5 +22,5 @@
   "genre": "rock / pop / hip-hop / indie",
   "active": true,
   "notes": "~8,500-cap open-air amphitheater on the UC Berkeley hill, presented by Another Planet (apeconcerts.com). All ages. Seasonal (~Apr-Nov). Tickets via Ticketmaster / apeconcerts. Event list renders to a plain fetch.",
-  "recipe": "Another Planet venue, JS-rendered -> puppeteer-render into page cache, then html-list: .show-title (itemprop name) + .single-date-show@content (date) + .event__start-time. render:true flags it for the Box renderer."
+  "recipe": "Another Planet venue, server-rendered on the homepage: .show-title (itemprop name) + .single-date-show@content + .event__start-time. Plain fetch, no browser."
 }
