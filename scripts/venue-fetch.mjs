@@ -166,7 +166,10 @@ async function hHtmlList(entry, month) {
   if (!r.text) return null;
   const out = [];
   for (const blk of selectBlocks(r.text, pr.item)) {
-    const dRaw = fieldFromBlock(blk, pr.date), date = normDate(dRaw);
+    const dRaw = fieldFromBlock(blk, pr.date);
+    let date = normDate(dRaw);
+    // Yearless date ("Wed, Jul 8") — infer the year from the target month.
+    if (!date && dRaw) { const m2 = String(dRaw).match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (m2) { const mo = MONTHS[m2[1].slice(0, 3).toLowerCase()]; if (mo) date = `${month.slice(0, 4)}-${mo}-${("0" + m2[2]).slice(-2)}`; } }
     if (!date || !date.startsWith(month)) continue;
     const act = fieldFromBlock(blk, pr.act); if (!act) continue;
     out.push({ date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",

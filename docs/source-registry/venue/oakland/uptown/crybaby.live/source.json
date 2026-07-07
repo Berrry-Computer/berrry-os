@@ -5,12 +5,17 @@
   "city": "oakland",
   "hood": "uptown",
   "address": "1928 Telegraph Ave",
-  "url": "https://crybaby.live/calendar/",
+  "url": "https://crybaby.live/",
   "access": "js-api",
   "backend": {
-    "kind": "wordpress+ticketweb"
+    "kind": "html-list",
+    "parser": {
+      "item": ".tw-event-date-complete",
+      "act": ".tw-name",
+      "date": ".tw-event-date"
+    }
   },
-  "recipe": "WP page hydrates via JS; pull wp-json events or read TicketWeb links. LN mirrors schedule.",
+  "recipe": "ticketweb WP plugin (tw-* theme): .tw-event-date-complete cards, .tw-name, .tw-event-date (yearless -> year from month).",
   "genre": "DJ/dance/live",
   "active": true,
   "notes": "Successor to Uptown Nightclub."

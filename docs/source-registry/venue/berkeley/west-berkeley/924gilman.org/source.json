@@ -9,8 +9,8 @@
   "access": "js-api",
   "backend": {
     "kind": "showslinger",
-    "id": "460",
-    "api": "https://app.showslinger.com/e1/460/924-gilman/8c96699fd6"
+    "render": true,
+    "note": "showslinger SPA (venue id 460, embed showslinger.com/e1/460/924-gilman/...). Events JS-rendered, no findable JSON API (all /api/ guesses return the HTML shell). Render-once to read events, or extract the widget API from the rendered bundle."
   },
   "recipe": "Main site Wix (no listings). Real calendar is Showslinger (app.showslinger.com/e1/460 or tickets.924gilman.org/event) - plain server-side table.",
   "genre": "punk/emo/DIY all-ages",
