@@ -5,11 +5,8 @@
   "city": "san-francisco",
   "hood": "hayes-valley",
   "address": "39 Fell St",
-  "url": "https://mrtipplessf.com/",
+  "url": "https://mrtipplessf.com/calendar/",
   "access": "direct",
-  "backend": {
-    "kind": "opentable"
-  },
   "genre": "jazz",
   "active": true,
   "notes": "WordPress; nightly jazz calendar rendered to HTML, multiple sets/night 7 days. No cover, $20 table minimum. Reservations via OpenTable. 39 Fell between Van Ness and Polk."

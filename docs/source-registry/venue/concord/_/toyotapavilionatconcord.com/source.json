@@ -5,12 +5,8 @@
   "city": "concord",
   "hood": "_",
   "address": "2000 Kirker Pass Rd",
-  "url": "https://www.toyotapavilionatconcord.com/shows",
-  "access": "js-api",
-  "backend": {
-    "kind": "livenation",
-    "id": "229503"
-  },
+  "url": "https://www.toyotapavilionatconcord.com",
+  "access": "direct",
   "genre": "varied / rock / pop / hip-hop / amphitheater",
   "active": true,
   "notes": "Formerly Concord Pavilion (opened 1975); renamed 2023. City-owned, Live Nation-operated, ~12,500 cap outdoor amphitheatre. Ticketmaster venue 229503. Seasonal (summer/fall). All ages. Alias: concordamp.com."

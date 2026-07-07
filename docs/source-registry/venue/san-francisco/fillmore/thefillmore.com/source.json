@@ -1,9 +1,13 @@
 {
-  "host": "thefillmore.com", "type": "venue", "name": "The Fillmore",
-  "city": "san-francisco", "hood": "fillmore", "address": "1805 Geary Blvd",
-  "url": "https://www.thefillmore.com/shows",
-  "access": "js-api",
-  "backend": { "kind": "livenation", "api": "Ticketmaster Discovery API (venue id)" },
+  "host": "thefillmore.com",
+  "type": "venue",
+  "name": "The Fillmore",
+  "city": "san-francisco",
+  "hood": "fillmore",
+  "address": "1805 Geary Blvd",
+  "url": "https://www.thefillmore.com",
+  "access": "direct",
   "recipe": "Own site SPA ('Loading...'). Live Nation venue - query the Ticketmaster/Live Nation Discovery API by venue id, else ticketsmarter.com.",
-  "genre": "GA ballroom / touring", "notes": "Standing room, limited seats."
+  "genre": "GA ballroom / touring",
+  "notes": "Standing room, limited seats."
 }
