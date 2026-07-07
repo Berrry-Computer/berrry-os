@@ -5,13 +5,23 @@
   "city": "berkeley",
   "hood": "campus",
   "address": "2001 Gayley Rd",
-  "url": "https://thegreekberkeley.com/event-listing/",
-  "access": "direct",
+  "url": "https://thegreekberkeley.com/",
+  "access": "js-api",
   "backend": {
-    "kind": "ticketmaster",
-    "id": "ape/greek-theatre-u-c-berkeley"
+    "kind": "html-list",
+    "render": true,
+    "parser": {
+      "item": ".show-title",
+      "act": ".show-title",
+      "date": [
+        ".single-date-show@content",
+        ""
+      ],
+      "start": ".event__start-time"
+    }
   },
   "genre": "rock / pop / hip-hop / indie",
   "active": true,
-  "notes": "~8,500-cap open-air amphitheater on the UC Berkeley hill, presented by Another Planet (apeconcerts.com). All ages. Seasonal (~Apr-Nov). Tickets via Ticketmaster / apeconcerts. Event list renders to a plain fetch."
+  "notes": "~8,500-cap open-air amphitheater on the UC Berkeley hill, presented by Another Planet (apeconcerts.com). All ages. Seasonal (~Apr-Nov). Tickets via Ticketmaster / apeconcerts. Event list renders to a plain fetch.",
+  "recipe": "Another Planet venue, JS-rendered -> puppeteer-render into page cache, then html-list: .show-title (itemprop name) + .single-date-show@content (date) + .event__start-time. render:true flags it for the Box renderer."
 }

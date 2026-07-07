@@ -18,9 +18,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ROOT = "/storage/emulated/0/berry-os";
+const ROOT = process.env.VIBE_ROOT || "/storage/emulated/0/berry-os";
 const REG = path.join(ROOT, "docs/source-registry/venue");
-const PAGES = path.join(ROOT, "vibe/data/sources/_pages");
+// Output dir is overridable (VIBE_PAGES) so this can run on the Box, which has no
+// device paths — render there, then sync the HTML back to the device page cache.
+const PAGES = process.env.VIBE_PAGES || path.join(ROOT, "vibe/data/sources/_pages");
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 function walk(dir, hit) { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); e.isDirectory() ? walk(p, hit) : hit(p); } }
@@ -39,7 +41,12 @@ else if (opt("--kinds", null)) {
   const kinds = new Set(String(opt("--kinds", null)).split(","));
   targets = loadRegistry().filter((e) => e.active !== false && kinds.has((e.backend || {}).kind)).map((e) => ({ host: e.host, url: e.url || "https://" + e.host }));
 }
-if (!targets.length) { console.error("no targets — use --hosts a.com,b.com | --kinds tock,wix | --list f.json"); process.exit(1); }
+else {
+  // Default: every venue flagged `backend.render:true` — the curated set that needs a
+  // browser (JS-rendered event list). Grows as venues are confirmed render-only.
+  targets = loadRegistry().filter((e) => e.active !== false && (e.backend || {}).render).map((e) => ({ host: e.host, url: e.url || "https://" + e.host }));
+}
+if (!targets.length) { console.error("no targets — set backend.render:true on venues, or use --hosts a.com,b.com | --kinds tock,wix | --list f.json"); process.exit(1); }
 
 // puppeteer (bundled Chromium) or puppeteer-core + a system Chrome via
 // PUPPETEER_EXECUTABLE_PATH — whichever the Box has.
