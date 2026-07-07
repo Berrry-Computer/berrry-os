@@ -8,9 +8,10 @@
   "url": "https://www.theregencyballroom.com/",
   "access": "js-api",
   "backend": {
-    "kind": "axs",
+    "kind": "aeg-accord",
     "render": true,
-    "note": "AEG/Goldenvoice via AXS widget; events client-side, no keyless API in server HTML. Queue for puppeteer-render; AXS widget may be iframe/shadow-DOM (verify rendered content has events before configuring html-list)."
+    "api": "https://accord.aegworldwide.com/api/?sitekey={SITE_KEY}&app_header_id={APP_HEADER_ID}",
+    "note": "AEG/Goldenvoice template12. Events via accord.aegworldwide.com/api (endpoint /events/search). site_key + api_header_id are JS-injected onto .js-accord-api and ABSENT from all server HTML (hunted: not in page, not derivable). PATH: puppeteer-render ONCE, read data-site_key/data-api_header_id from the rendered DOM, store them here, then json-map the AEG API directly (no more rendering). Confirmed browser-needed by hunting, not assumption."
   },
   "genre": "concerts / rock / varied",
   "active": true,
