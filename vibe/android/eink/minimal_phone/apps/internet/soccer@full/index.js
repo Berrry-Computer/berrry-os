@@ -1,0 +1,190 @@
+// app.soccer@full — live soccer scores via ESPN's keyless scoreboard API.
+// Data: https://site.api.espn.com/apis/site/v2/sports/soccer/<league>/scoreboard
+// Live matches refresh on a 30s timer; scheduled/finished on 5min.
+
+var LEAGUES = [
+  { id: 'fifa.world',   label: 'World Cup' },
+  { id: 'eng.1',        label: 'EPL' },
+  { id: 'uefa.champions', label: 'UCL' },
+  { id: 'esp.1',        label: 'La Liga' },
+  { id: 'usa.1',        label: 'MLS' }
+];
+
+var _inflight = {};
+
+function fetchLeague(env, force) {
+  var s = env.state;
+  var lg = LEAGUES[s.tab].id;
+  var now = Date.now();
+  var d = s.data[lg];
+  if (!force && _inflight[lg]) return;
+  // Freshness: 30s if anything live, else 5min.
+  if (!force && d && d.fetchedAt) {
+    var maxAge = d.hasLive ? 30000 : 300000;
+    if (now - d.fetchedAt < maxAge) return;
+  }
+  _inflight[lg] = true;
+  var url = 'https://site.api.espn.com/apis/site/v2/sports/soccer/' + lg + '/scoreboard';
+  env.http(url, {}, function(res) {
+    _inflight[lg] = false;
+    if (res.error || !res.json) {
+      s.data[lg] = { error: res.error || 'API error', fetchedAt: now };
+      return;
+    }
+    var events = res.json.events || [];
+    var matches = [];
+    var hasLive = false;
+    for (var i = 0; i < events.length; i++) {
+      var e = events[i];
+      var comp = (e.competitions && e.competitions[0]) || {};
+      var cs = comp.competitors || [];
+      var home = null, away = null;
+      for (var j = 0; j < cs.length; j++) {
+        var t = { abbr: cs[j].team.abbreviation || '', name: cs[j].team.shortDisplayName || cs[j].team.displayName || '', score: cs[j].score != null ? cs[j].score : '' };
+        if (cs[j].homeAway === 'home') home = t; else away = t;
+      }
+      var st = (e.status && e.status.type) || {};
+      var state = st.state; // pre | in | post
+      if (state === 'in') hasLive = true;
+      matches.push({
+        home: home, away: away,
+        state: state,
+        detail: st.shortDetail || st.detail || '',
+        date: e.date
+      });
+    }
+    // Order: live first, then scheduled, then finished.
+    var rank = { in: 0, pre: 1, post: 2 };
+    matches.sort(function(a, b) {
+      var r = (rank[a.state] || 3) - (rank[b.state] || 3);
+      if (r !== 0) return r;
+      return (a.date || '').localeCompare(b.date || '');
+    });
+    s.data[lg] = { matches: matches, hasLive: hasLive, fetchedAt: Date.now(), error: null };
+  });
+}
+
+function kickoff(iso) {
+  if (!iso) return '';
+  var dt = new Date(iso);
+  var h = dt.getHours(), m = dt.getMinutes();
+  var ap = h >= 12 ? 'pm' : 'am';
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  return h12 + ':' + pad2(m) + ap;
+}
+
+module.exports = {
+  init: function(env) {
+    initState(env, { tab: 0, data: {} });
+    if (!env.state.data) env.state.data = {};
+    fetchLeague(env, true);
+    env.timer(15000); // re-check freshness; fetch throttles itself
+  },
+
+  render: function(ctx, env) {
+    var s = env.state;
+    var w = env.w, h = env.h;
+    ctx.clear('#ffffff');
+
+    if (handleBack(env)) return;
+    var y = drawHeader(ctx, env, 'Soccer');
+
+    // League tabs
+    var tabsY = y + 6;
+    var tabH = 34;
+    var n = LEAGUES.length;
+    var tw = (w - PAD * 2) / n;
+    for (var i = 0; i < n; i++) {
+      var tx = PAD + i * tw;
+      var active = i === s.tab;
+      if (active) { ctx.setColor('#000000'); ctx.fillRect(tx, tabsY, tw - 4, tabH); }
+      else { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(tx, tabsY, tw - 4, tabH); }
+      ctx.setFont(FONT.small);
+      ctx.setColor(active ? '#ffffff' : '#000000');
+      var lbl = LEAGUES[i].label;
+      var mw = ctx.measureText(lbl).width;
+      ctx.fillText(lbl, tx + (tw - 4 - mw) / 2, tabsY + (tabH - FONT.small) / 2);
+      env.hitZone(tx, tabsY, tw - 4, tabH, 'tab' + i);
+      if (env.input.hit === 'tab' + i && s.tab !== i) {
+        s.tab = i; fetchLeague(env, false);
+      }
+    }
+
+    var lg = LEAGUES[s.tab].id;
+    var d = s.data[lg];
+    var listY = tabsY + tabH + GAP;
+
+    if (!d) {
+      ctx.setColor('#000000'); ctx.setFont(FONT.body);
+      ctx.fillText('Loading...', PAD, listY + 10);
+      fetchLeague(env, false);
+      return;
+    }
+    if (d.error) {
+      ctx.setColor('#000000'); ctx.setFont(FONT.body);
+      ctx.fillText('Error: ' + d.error, PAD, listY + 10);
+      return;
+    }
+    var matches = d.matches || [];
+    if (matches.length === 0) {
+      ctx.setColor('#000000'); ctx.setFont(FONT.body);
+      ctx.fillText('No matches scheduled.', PAD, listY + 10);
+      return;
+    }
+
+    // trigger refresh check each render tick
+    fetchLeague(env, false);
+
+    var rowH = 74;
+    scrollList(ctx, env, {
+      items: matches,
+      y: listY,
+      h: h - listY - GAP,
+      rowH: rowH,
+      stateKey: 'scroll_' + lg,
+      renderItem: function(idx, x, ry, iw) {
+        var m = matches[idx];
+        // status badge column (left)
+        var live = m.state === 'in';
+        ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
+        var badge;
+        if (m.state === 'pre') badge = kickoff(m.date);
+        else if (m.state === 'in') badge = m.detail || 'LIVE';
+        else badge = 'FT';
+        // live marker
+        if (live) {
+          ctx.fillCircle(x + 6, ry + rowH / 2, 4);
+        }
+        var badgeX = x + (live ? 16 : 4);
+        ctx.fillText(badge, badgeX, ry + rowH / 2 - FONT.small / 2);
+
+        var colX = x + 92;
+        var scoreX = x + iw - 8;
+        // home row
+        ctx.setFont(FONT.body);
+        var homeName = m.home ? m.home.name : '?';
+        var awayName = m.away ? m.away.name : '?';
+        var hs = m.home ? String(m.home.score) : '';
+        var as = m.away ? String(m.away.score) : '';
+        var nameMaxW = scoreX - colX - 34;
+        ctx.setColor('#000000');
+        ctx.fillText(truncateText(ctx, homeName, nameMaxW), colX, ry + 12);
+        ctx.fillText(truncateText(ctx, awayName, nameMaxW), colX, ry + 40);
+        // scores (only for in/post)
+        if (m.state !== 'pre') {
+          ctx.setFont(FONT.title);
+          var hw = ctx.measureText(hs).width;
+          var aw = ctx.measureText(as).width;
+          ctx.fillText(hs, scoreX - hw, ry + 8);
+          ctx.fillText(as, scoreX - aw, ry + 36);
+        }
+        // separator
+        ctx.setColor('#cccccc'); ctx.setLineWidth(1);
+        ctx.drawLine(x, ry + rowH - 2, x + iw, ry + rowH - 2);
+      }
+    });
+  },
+
+  destroy: function(env) { env.cancelTimers(); }
+};

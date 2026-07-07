@@ -1312,3 +1312,5 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }
+
+// rescan 1783388597
