@@ -203,6 +203,13 @@ var CACHE_DIR = 'cache/map';
 var CACHE_TTL_MS = 30 * 24 * 3600 * 1000;   // beyond this, cache is unusable
 var CACHE_REVALIDATE_MS = 24 * 3600 * 1000; // paint instantly, refetch if older
 var PREFETCH = 1.4;                          // fetch a margin so short pans hit
+// Cap cache payloads: low zooms (13-15) return tens of thousands of elements
+// (a z13 tile is ~27MB of geometry). Parsing that synchronously in init on
+// device chokes JSC and blanks the map, so only cache tiles small enough that
+// the parse+classify is cheap. Bigger areas just refetch (the common reopen
+// case is street-level, which is well under the cap).
+var CACHE_MAX_BYTES = 1200000;              // ~1.2MB serialized (skip write/read)
+var CACHE_MAX_FILES = 16;                   // LRU-evict beyond this
 
 function mapNow(env) {
   var t = env.system && env.system.time;
@@ -231,12 +238,30 @@ function cacheKey(s) {
   return CACHE_DIR + '/z' + s.zoom + '_' + gx + '_' + gy + '.json';
 }
 
+// Keep the cache dir bounded: drop all but the most-recently-written tiles.
+function evictCache(env) {
+  try {
+    var list = env.fs && env.fs.readDirStat && env.fs.readDirStat(CACHE_DIR);
+    if (!list) return;
+    var files = list.filter(function (e) { return !e.isDir; })
+                    .sort(function (a, b) { return b.mtime - a.mtime; });
+    for (var i = CACHE_MAX_FILES; i < files.length; i++) {
+      if (env.fs.unlink) env.fs.unlink(CACHE_DIR + '/' + files[i].name);
+    }
+  } catch (e) {}
+}
+
 function writeCache(env, key, bbox, zoom, elements) {
   try {
     if (!env.fs || !env.fs.write) return;
-    env.fs.write(key, JSON.stringify({
+    var payload = JSON.stringify({
       z: zoom, bbox: bbox, ts: mapNow(env), elements: elements
-    }));
+    });
+    // Too big to be worth caching — the parse on the next open would cost more
+    // than the refetch it saves. Leave it uncached.
+    if (payload.length > CACHE_MAX_BYTES) return;
+    env.fs.write(key, payload);
+    evictCache(env);
   } catch (e) {}
 }
 
@@ -245,7 +270,15 @@ function writeCache(env, key, bbox, zoom, elements) {
 function loadCache(env) {
   try {
     var s = env.state;
-    var raw = env.fs && env.fs.read && env.fs.read(cacheKey(s));
+    var key = cacheKey(s);
+    // Never parse an oversized tile (e.g. one left by an older build) on the
+    // init path — that's exactly what blanks the map. Drop it and refetch.
+    var st = env.fs && env.fs.stat && env.fs.stat(key);
+    if (st && st.size > CACHE_MAX_BYTES) {
+      if (env.fs.unlink) env.fs.unlink(key);
+      return null;
+    }
+    var raw = env.fs && env.fs.read && env.fs.read(key);
     if (!raw) return null;
     var d = JSON.parse(raw);
     if (!d || d.z !== s.zoom || !d.bbox || !d.elements) return null;
