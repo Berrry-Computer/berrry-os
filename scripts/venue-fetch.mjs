@@ -585,36 +585,41 @@ if (args.includes("--coverage")) {
   const r = await getPage(host, entry.url, BROWSER);
   const t = r.text || "";
   const DATE = /\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}/i;
+  const hasDate = (b) => /(?:content|datetime)="20\d\d-\d\d-\d\d/i.test(b) || /itemprop=["']startDate["']/i.test(b) || DATE.test(stripTags(b));
+  // Consider ANY repeated class as a candidate item container (plugins name them
+  // mec-event / tribe / eventlist / elementor-post / entry / …, not just "event") —
+  // rank by how many of its blocks carry a date, favoring granular (non-page) blocks.
   const count = {};
-  for (const m of t.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(/\s+/)) if (/event|show|listing|card|calendar|gig|concert/i.test(c) && !/image|btn|button|social|share|nav|filter|footer|header|pagination/i.test(c)) count[c] = (count[c] || 0) + 1;
-  const cands = Object.entries(count).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).map(([c]) => c);
-  const findFieldSel = (block, wantDate) => {
-    // prefer a content="ISO" attr for dates
-    if (wantDate) { const cm = block.match(/class="([^"]*)"[^>]*\bcontent="20\d\d-\d\d-\d\d/i) || block.match(/\bcontent="20\d\d-\d\d-\d\d[^>]*class="([^"]*)"/i); if (cm) return "." + cm[1].split(/\s+/)[0] + "@content"; }
-    // scan child elements for the right text
-    for (const m of block.matchAll(/<([a-z0-9]+)[^>]*class="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/gi)) {
-      const cls = m[2].split(/\s+/)[0], txt = stripTags(m[3]);
-      if (!cls || !txt) continue;
-      if (wantDate && DATE.test(txt) && txt.length < 40) return "." + cls;
-      if (!wantDate && /^(h[1-4]|a|span|div|p)$/i.test(m[1]) && /title|name|headliner|attraction|artist|event/i.test(cls) && txt.length > 2 && txt.length < 90) return "." + cls;
+  for (const m of t.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(/\s+/)) if (c && !/^(container|row|col|wrapper|grid|flex|clearfix|hidden|sr-only|visually|icon|btn|button|social|share|nav|menu|footer|header|sidebar|pagination|search|filter|modal|cookie|widget|block-)/i.test(c)) count[c] = (count[c] || 0) + 1;
+  const cands = Object.entries(count).filter(([, n]) => n >= 3 && n <= 80).sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  const fieldSel = (block, wantDate) => {
+    if (wantDate) {
+      const cm = block.match(/class="([^"]*)"[^>]*\b(content|datetime)="20\d\d-\d\d-\d\d/i) || block.match(/\b(content|datetime)="20\d\d-\d\d-\d\d[^>]*class="([^"]*)"/i);
+      if (cm) { const attr = /datetime/i.test(cm[0]) ? "@datetime" : "@content"; const cls = (cm[1] && !/^(content|datetime)$/i.test(cm[1]) ? cm[1] : cm[2] || "").split(/\s+/)[0]; if (cls) return "." + cls + attr; }
+      const tm = block.match(/<time[^>]*class="([^"]+)"[^>]*datetime="20\d\d/i); if (tm) return "." + tm[1].split(/\s+/)[0] + "@datetime";
+      for (const m of block.matchAll(/<([a-z0-9]+)[^>]*class="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/gi)) { const cls = m[2].split(/\s+/)[0], txt = stripTags(m[3]); if (cls && txt && DATE.test(txt) && txt.length < 44) return "." + cls; }
+      return null;
     }
+    const im = block.match(/<[a-z0-9]+[^>]*itemprop="name"[^>]*class="([^"]+)"|<[a-z0-9]+[^>]*class="([^"]+)"[^>]*itemprop="name"/i);
+    if (im) return "." + (im[1] || im[2]).split(/\s+/)[0];
+    for (const m of block.matchAll(/<([a-z0-9]+)[^>]*class="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/gi)) { const cls = m[2].split(/\s+/)[0], txt = stripTags(m[3]); if (cls && /title|name|headliner|attraction|artist|event-?title|summary|heading|performer/i.test(cls) && !DATE.test(txt) && txt.length > 2 && txt.length < 90) return "." + cls; }
+    const hm = block.match(/<(h[1-4])[^>]*class="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/i); if (hm && stripTags(hm[3]).length > 2) return "." + hm[2].split(/\s+/)[0];
     return null;
   };
   let best = null;
   for (const c of cands) {
     const blocks = selectBlocks(t, "." + c);
-    const dated = blocks.filter((b) => DATE.test(stripTags(b)) || /content="20\d\d-\d\d-\d\d/.test(b));
-    if (dated.length < 2) continue;
-    const b = dated[0];
-    const dateSel = findFieldSel(b, true), actSel = findFieldSel(b, false);
-    if (dateSel && actSel) { best = { item: "." + c, act: actSel, date: dateSel, start: dateSel.includes("@") ? undefined : ".time,.showtime", _n: dated.length }; break; }
+    if (blocks.length < 2) continue;
+    const dated = blocks.filter(hasDate);
+    if (dated.length < 2 || dated.length / blocks.length < 0.4) continue;
+    const med = dated.map((b) => b.length).sort((a, b) => a - b)[dated.length >> 1];
+    if (med > 12000) continue;   // whole-page wrapper, not a per-event item
+    const dateSel = fieldSel(dated[0], true), actSel = fieldSel(dated[0], false);
+    if (!dateSel || !actSel) continue;
+    if (!best || dated.length > best._n) best = { item: "." + c, act: actSel, date: dateSel.includes("@") ? [dateSel, ""] : dateSel, _n: dated.length };
   }
-  if (!best) console.log(`${host}: no server-rendered event list detected (JS-rendered? try --host after setting a vendor kind)`);
-  else {
-    const parser = { item: best.item, act: best.act, date: best.date };
-    console.log(`${host}: suggested html-list config (${best._n} event blocks):`);
-    console.log(JSON.stringify({ url: entry.url, access: "js-api", backend: { kind: "html-list", parser } }, null, 2));
-  }
+  if (!best) console.log(`${host}: no server-rendered event list detected`);
+  else console.log(`${host}: suggested html-list config (${best._n} event blocks):\n` + JSON.stringify({ url: entry.url, access: "js-api", backend: { kind: "html-list", parser: { item: best.item, act: best.act, date: best.date } } }, null, 2));
 } else if (opt("--host", null)) {
   const host = opt("--host", null);
   const month = args.find((a) => /^\d{4}-\d{2}$/.test(a));

@@ -5,11 +5,15 @@
   "city": "mill-valley",
   "hood": "downtown",
   "address": "19 Corte Madera Ave",
-  "url": "https://sweetwatermusichall.com/calendar/",
-  "access": "direct",
+  "url": "https://sweetwatermusichall.com/",
+  "access": "js-api",
   "backend": {
-    "kind": "wordpress+etix",
-    "id": "etix venueId 21316"
+    "kind": "html-list",
+    "parser": {
+      "item": ".rhp-event-thumb",
+      "act": ".font1by25",
+      "date": ".eventDateList"
+    }
   },
   "recipe": "GET /calendar server-rendered Elementor HTML (date/act/doors/show); paid shows link etix, free = 'no tickets required'.",
   "genre": "roots/Americana",
