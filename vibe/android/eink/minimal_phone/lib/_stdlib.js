@@ -494,6 +494,7 @@ function drawHeader(ctx, env, title, opts) {
   _updateBackZone(env);
   var bz = _backZone;
   // Back button
+  ctx.setColor('#000000');
   ctx.setFont(FONT.back);
   var backTm = ctx.measureText('Back');
   var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
@@ -1355,5 +1356,3 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }
-
-// rescan 1783388597

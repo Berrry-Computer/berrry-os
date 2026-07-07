@@ -91,7 +91,7 @@ module.exports = {
 
     // League tabs
     var tabsY = y + 6;
-    var tabH = 34;
+    var tabH = 48;
     var n = LEAGUES.length;
     var tw = (w - PAD * 2) / n;
     for (var i = 0; i < n; i++) {
@@ -101,7 +101,7 @@ module.exports = {
       else { ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(tx, tabsY, tw - 4, tabH); }
       ctx.setFont(FONT.small);
       ctx.setColor(active ? '#ffffff' : '#000000');
-      var lbl = LEAGUES[i].label;
+      var lbl = truncateText(ctx, LEAGUES[i].label, tw - 12);
       var mw = ctx.measureText(lbl).width;
       ctx.fillText(lbl, tx + (tw - 4 - mw) / 2, tabsY + (tabH - FONT.small) / 2);
       env.hitZone(tx, tabsY, tw - 4, tabH, 'tab' + i);
