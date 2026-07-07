@@ -115,8 +115,7 @@ module.exports = {
     infoY += RULE + GAP * 2;
 
     ctx.setFont(FONT.body);
-    var batLvl = batteryLevel(env);
-    if (batLvl == null) batLvl = (env.system && env.system.battery != null) ? env.system.battery : null;
+    var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',

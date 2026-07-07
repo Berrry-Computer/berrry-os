@@ -655,11 +655,11 @@ function setAppTask(env, label) {
 // The service handle + last reading are cached cross-widget so home/sysinfo/
 // settings share one poll; the actual JNI read is throttled to once a minute
 // since battery moves slowly and callSync crosses the bridge each time. Returns
-// the last known value between polls, falling back to the sysfs value then null.
+// null until the first real read lands (callers should render blank, not the
+// bogus sysfs 100) — the async getService handle is ready within a frame or two.
 function batteryLevel(env) {
   var last = env.cacheShared('_batLast');
-  var sysfs = (env.system && env.system.battery != null) ? env.system.battery : null;
-  if (!env.jni) return last != null ? last : sysfs;
+  if (!env.jni) return last != null ? last : null;
 
   var h = env.cacheShared('_bmHandle');
   if (h == null || h < 0) {
@@ -670,7 +670,7 @@ function batteryLevel(env) {
         if (!err && bm != null && bm >= 0) env.cacheShared('_bmHandle', bm);
       });
     }
-    return last != null ? last : sysfs;   // null until the async handle lands
+    return last != null ? last : null;   // blank until the async handle lands
   }
 
   var now = (env.system && env.system.time)
@@ -689,7 +689,7 @@ function batteryLevel(env) {
       env.cacheShared('_bmHandle', null);
     }
   }
-  return last != null ? last : sysfs;
+  return last != null ? last : null;
 }
 
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {

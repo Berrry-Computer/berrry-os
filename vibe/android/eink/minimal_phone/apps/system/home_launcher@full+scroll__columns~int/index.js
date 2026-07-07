@@ -207,8 +207,7 @@ module.exports = {
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
     ctx.setFont(FONT.body);
     var timeM = ctx.measureText(timeStr);
-    var batSrc = batteryLevel(env);
-    if (batSrc == null) batSrc = (env.system && env.system.battery != null) ? env.system.battery : env.battery;
+    var batSrc = batteryLevel(env);  // null until the JNI read lands -> render blank
     var batStr = null;
     var batm = null;
     var batX = W - PAD;
