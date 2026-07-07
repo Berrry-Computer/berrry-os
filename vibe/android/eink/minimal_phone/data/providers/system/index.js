@@ -11,10 +11,14 @@ function info(env) {
     ? (typeof sys.time === 'object' && sys.time.getTime
         ? sys.time.getTime() : Number(sys.time))
     : Date.now();
+  // Prefer the JNI BatteryManager read (env.system.battery is a constant 100
+  // when the sysfs node is SELinux-blocked); fall back to env.system.battery.
+  var bat = (typeof batteryLevel === 'function') ? batteryLevel(env) : null;
+  if (bat == null) bat = sys.battery == null ? null : Number(sys.battery);
   return Promise.resolve({
     time: time,
     iso: new Date(time).toISOString(),
-    battery: sys.battery == null ? null : Number(sys.battery),
+    battery: bat,
     screen: env.screen || null,
     scale: env.scale || 1
   });

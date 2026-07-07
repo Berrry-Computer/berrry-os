@@ -57,7 +57,8 @@ module.exports = {
     // Battery section
     drawSection('Battery');
 
-    var bat = env.system && env.system.battery != null ? env.system.battery : null;
+    var bat = batteryLevel(env);
+    if (bat == null) bat = env.system && env.system.battery != null ? env.system.battery : null;
     var batText = bat == null ? 'N/A' : bat + '%';
     var batY = ly.reserve(rowH);
     ctx.setFont(FONT.body);

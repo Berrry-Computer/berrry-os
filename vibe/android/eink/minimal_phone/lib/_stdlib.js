@@ -649,6 +649,49 @@ function setAppTask(env, label) {
   });
 }
 
+// batteryLevel(env) -> 0-100 or null. Reads Android BatteryManager over the JS
+// JNI bridge because untrusted apps can't read /sys/class/power_supply/battery/
+// capacity under SELinux (env.system.battery falls back to a constant 100 there).
+// The service handle + last reading are cached cross-widget so home/sysinfo/
+// settings share one poll; the actual JNI read is throttled to once a minute
+// since battery moves slowly and callSync crosses the bridge each time. Returns
+// the last known value between polls, falling back to the sysfs value then null.
+function batteryLevel(env) {
+  var last = env.cacheShared('_batLast');
+  var sysfs = (env.system && env.system.battery != null) ? env.system.battery : null;
+  if (!env.jni) return last != null ? last : sysfs;
+
+  var h = env.cacheShared('_bmHandle');
+  if (h == null || h < 0) {
+    if (!env.cacheShared('_bmPending')) {
+      env.cacheShared('_bmPending', true);
+      env.jni.getService('batterymanager', function(err, bm) {
+        env.cacheShared('_bmPending', null);
+        if (!err && bm != null && bm >= 0) env.cacheShared('_bmHandle', bm);
+      });
+    }
+    return last != null ? last : sysfs;   // null until the async handle lands
+  }
+
+  var now = (env.system && env.system.time)
+    ? (env.system.time.getTime ? env.system.time.getTime() : +env.system.time) : 0;
+  var lastPoll = env.cacheShared('_batPollTs') || 0;
+  if (last == null || now - lastPoll >= 60000) {
+    env.cacheShared('_batPollTs', now);
+    try {
+      // BatteryManager.BATTERY_PROPERTY_CAPACITY == 4
+      var v = env.jni.callSync(h, 'getIntProperty', '(I)I', [4]);
+      if (typeof v === 'number' && v >= 0 && v <= 100) {
+        env.cacheShared('_batLast', v);
+        return v;
+      }
+    } catch (e) { /* stale handle after process restart -> refetch */
+      env.cacheShared('_bmHandle', null);
+    }
+  }
+  return last != null ? last : sysfs;
+}
+
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   h = Math.max(48, FONT.body + PAD, h);
   var isPressed = pressing(env, x, y, w, h);

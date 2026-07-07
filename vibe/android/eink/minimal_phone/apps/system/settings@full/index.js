@@ -115,10 +115,12 @@ module.exports = {
     infoY += RULE + GAP * 2;
 
     ctx.setFont(FONT.body);
+    var batLvl = batteryLevel(env);
+    if (batLvl == null) batLvl = (env.system && env.system.battery != null) ? env.system.battery : null;
     var infoLines = [
       'Vibe OS v0.1',
       'Display: 600 x 800 e-ink',
-      'Battery: ' + (env.system && env.system.battery != null ? env.system.battery + '%' : 'N/A'),
+      'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
     ];
     var infoLineM = ctx.measureText(infoLines[0]);
     for (var i = 0; i < infoLines.length; i++) {
