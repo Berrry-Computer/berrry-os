@@ -119,9 +119,12 @@ async function hJsonMap(entry, month) {
     const dRaw = jsonField(it, pr.date), date = normDate(dRaw);
     if (!date || !date.startsWith(month)) continue;
     const act = jsonField(it, pr.act); if (!act) continue;
-    out.push({ date, act: String(act).trim(), genre: pr.genre ? (jsonField(it, pr.genre) || "") : "",
+    const ev = { date, act: String(act).trim(), genre: pr.genre ? (jsonField(it, pr.genre) || "") : "",
       start: parseTime(jsonField(it, pr.start) ?? dRaw), end: pr.end ? parseTime(jsonField(it, pr.end)) : null,
-      url: pr.url ? jsonField(it, pr.url) : (b.api || entry.url) });
+      url: pr.url ? jsonField(it, pr.url) : (b.api || entry.url) };
+    // a feed-supplied schema.org @type (e.g. "MusicEvent"/"ComedyEvent") -> cat filter
+    if (pr.cat) { const c = catFromType(jsonField(it, pr.cat)); if (c) ev.cat = c; }
+    out.push(ev);
   }
   return out;
 }

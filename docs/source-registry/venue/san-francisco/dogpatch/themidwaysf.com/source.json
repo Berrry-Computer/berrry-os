@@ -6,13 +6,20 @@
   "hood": "dogpatch",
   "address": "900 Marin St",
   "url": "https://themidwaysf.com/events/",
-  "access": "js-aggregator",
+  "access": "js-api",
   "backend": {
-    "kind": "tixr",
-    "id": "midwaysf",
-    "api": "https://www.tixr.com/groups/midwaysf"
+    "kind": "json-map",
+    "api": "https://themidwaysf.com/wp-json/showfeed/v1/events?limit=100",
+    "parser": {
+      "act": "name",
+      "date": "start_time",
+      "start": "start_time",
+      "end": "end_time",
+      "cat": "category",
+      "url": "url"
+    }
   },
-  "recipe": "Own site Cloudflare-403s bots. Ticketing = Tixr group midwaysf (mirrored on ma.to). Confirm via Songkick/Tixr.",
+  "recipe": "WP REST showfeed the JS calls: /wp-json/showfeed/v1/events?limit=N -> json-map on name/start_date/start_time/category.",
   "genre": "bass/electronic",
   "active": true,
   "notes": "Multi-room warehouse."
