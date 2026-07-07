@@ -5,11 +5,12 @@
   "city": "san-francisco",
   "hood": "mid-market",
   "address": "982 Market St",
-  "url": "https://www.thewarfieldtheatre.com/events",
-  "access": "direct",
+  "url": "https://www.thewarfieldtheatre.com/",
+  "access": "js-api",
   "backend": {
     "kind": "axs",
-    "id": "101734"
+    "render": true,
+    "note": "AEG/Goldenvoice via AXS widget; events client-side, no keyless API in server HTML. Queue for puppeteer-render; AXS widget may be iframe/shadow-DOM (verify rendered content has events before configuring html-list)."
   },
   "recipe": "Plain GET /events server-renders list + AXS links. AXS venue 101734 for feed.",
   "genre": "rock/hip-hop touring",
