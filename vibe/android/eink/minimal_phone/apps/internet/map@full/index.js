@@ -193,6 +193,81 @@ function getBBox(cx, cy, zoom, W, H) {
   return { s: minLat, w: minLon, n: maxLat, e: maxLon };
 }
 
+// --- Basemap disk cache + prefetch --------------------------------------
+// Overpass is a slow shared public API and the fetched geometry only lived in
+// process memory (cleared on every open / hot reload), so each open was a cold
+// multi-second fetch against a blank screen. Persist each successful fetch to
+// disk keyed by zoom + snapped center, and on open paint the covering tile
+// instantly, only re-hitting the network when there's no cache or it's aging.
+var CACHE_DIR = 'cache/map';
+var CACHE_TTL_MS = 30 * 24 * 3600 * 1000;   // beyond this, cache is unusable
+var CACHE_REVALIDATE_MS = 24 * 3600 * 1000; // paint instantly, refetch if older
+var PREFETCH = 1.4;                          // fetch a margin so short pans hit
+
+function mapNow(env) {
+  var t = env.system && env.system.time;
+  if (t instanceof Date) return t.getTime();
+  if (typeof t === 'number') return t;
+  return 0;
+}
+
+// Grow a lat/lon bbox about its center by a linear factor.
+function expandBBox(bbox, f) {
+  var cLon = (bbox.w + bbox.e) / 2, cLat = (bbox.s + bbox.n) / 2;
+  var hw = (bbox.e - bbox.w) / 2 * f, hh = (bbox.n - bbox.s) / 2 * f;
+  return { w: cLon - hw, e: cLon + hw, s: cLat - hh, n: cLat + hh };
+}
+
+function bboxCovers(outer, inner) {
+  return outer.w <= inner.w && outer.e >= inner.e &&
+         outer.s <= inner.s && outer.n >= inner.n;
+}
+
+// Snap the center (world pixels at this zoom) to a tile grid so reopening the
+// same place lands on the same file. Grid resolution scales with zoom.
+function cacheKey(s) {
+  var gx = Math.floor(s.cx / TILE_SIZE);
+  var gy = Math.floor(s.cy / TILE_SIZE);
+  return CACHE_DIR + '/z' + s.zoom + '_' + gx + '_' + gy + '.json';
+}
+
+function writeCache(env, key, bbox, zoom, elements) {
+  try {
+    if (!env.fs || !env.fs.write) return;
+    env.fs.write(key, JSON.stringify({
+      z: zoom, bbox: bbox, ts: mapNow(env), elements: elements
+    }));
+  } catch (e) {}
+}
+
+// Load geometry from disk if a cached tile at this zoom covers the current
+// viewport and isn't past its usable window. Returns {elements, bbox, age}.
+function loadCache(env) {
+  try {
+    var s = env.state;
+    var raw = env.fs && env.fs.read && env.fs.read(cacheKey(s));
+    if (!raw) return null;
+    var d = JSON.parse(raw);
+    if (!d || d.z !== s.zoom || !d.bbox || !d.elements) return null;
+    var view = getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env));
+    if (!bboxCovers(d.bbox, view)) return null;
+    var age = mapNow(env) - (d.ts || 0);
+    if (age < 0 || age > CACHE_TTL_MS) return null;
+    return { elements: d.elements, bbox: d.bbox, age: age };
+  } catch (e) { return null; }
+}
+
+// Paint the current view from disk cache if possible; returns the cache age in
+// ms (so the caller can decide whether to revalidate), or null on a miss.
+function primeFromCache(env) {
+  var c = loadCache(env);
+  if (!c) return null;
+  _mapData = c.elements;
+  _classified = classifyElements(_mapData);
+  _lastBBox = c.bbox;
+  return c.age;
+}
+
 // Road width by type
 function roadWidth(highway) {
   if (highway === 'motorway' || highway === 'trunk') return 5;
@@ -316,8 +391,13 @@ function fetchMapData(env) {
   // for a different area (blank map at the new center).
   if (_fetching) { _refetchPending = true; return; }
   var s = env.state;
-  var bbox = getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env));
-  var q = buildOverpassQuery(bbox, s.zoom);
+  // Fetch a margin larger than the viewport so short pans stay inside the
+  // cached bbox (needsRefetch keys off _lastBBox), and snapshot the cache key
+  // now — the center may drift before the async reply lands.
+  var bbox = expandBBox(getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env)), PREFETCH);
+  var zoom = s.zoom;
+  var key = cacheKey(s);
+  var q = buildOverpassQuery(bbox, zoom);
   var url = 'https://overpass-api.de/api/interpreter';
   _fetching = true;
   _fetchError = null;
@@ -336,6 +416,7 @@ function fetchMapData(env) {
       _mapData = res.json.elements || [];
       _classified = classifyElements(_mapData);
       _lastBBox = bbox;
+      writeCache(env, key, bbox, zoom, _mapData);
     }
     if (_refetchPending) { _refetchPending = false; fetchMapData(env); }
   });
@@ -386,7 +467,9 @@ function centerOnLocation(s, loc) {
 
 // Frame every overlay pin: center on their midpoint and pick the closest zoom
 // at which the whole cluster fits inside the map viewport (with a px margin).
-function fitPins(env) {
+// Center/zoom to frame all overlay pins WITHOUT issuing a fetch, so init can
+// try the disk cache first. Returns true if it moved the view.
+function fitPinsView(env) {
   if (!_pins || !_pins.length) return false;
   var s = env.state;
   var minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
@@ -409,6 +492,11 @@ function fitPins(env) {
   s.lat = cLat; s.lon = cLon;
   s.cx = lon2x(cLon, z);
   s.cy = lat2y(cLat, z);
+  return true;
+}
+
+function fitPins(env) {
+  if (!fitPinsView(env)) return false;
   fetchMapData(env);
   return true;
 }
@@ -490,8 +578,12 @@ module.exports = {
     // (LOC button still recenters on demand).
     if (_pins && _pins.length) {
       s._gpsLocked = true;
-      fitPins(env);
-    } else {
+      fitPinsView(env); // set the view; cache/fetch decided just below
+    }
+    // Instant paint from disk cache when a tile covers this view; only hit the
+    // slow Overpass API on a miss or when the cache is aging (paint-then-refresh).
+    var cacheAge = primeFromCache(env);
+    if (cacheAge === null || cacheAge > CACHE_REVALIDATE_MS) {
       fetchMapData(env);
     }
     env.timer(5000); // periodic refresh + location updates
