@@ -5,11 +5,15 @@
   "city": "menlo-park",
   "hood": "_",
   "address": "949 El Camino Real",
-  "url": "https://guildtheatre.com",
-  "access": "direct",
+  "url": "https://guildtheatre.com/",
+  "access": "js-api",
   "backend": {
-    "kind": "tixr",
-    "id": "guildtheatre"
+    "kind": "html-list",
+    "parser": {
+      "item": ".event-card",
+      "act": ".event-card",
+      "date": ".day-date"
+    }
   },
   "recipe": "Fetch homepage; parse inline JSON-LD MusicEvent blocks (name/startDate/door/show/price). Ticketing Tixr group guildtheatre.",
   "genre": "blues/rock/americana/tribute",
