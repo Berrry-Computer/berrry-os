@@ -3,6 +3,7 @@
 var SESSIONS_DIR = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var AGENT_HANDOFF = '.agent-handoff.json';
+var DEFAULT_PROVIDER = 'codex';
 
 var META_PREFIXES = [
   '<command-name>', '<command-message>', '<command-args>',
@@ -254,7 +255,7 @@ module.exports = {
   },
 
   _launchSession: function(env, sessionId, prompt, provider) {
-    provider = provider || 'claude';
+    provider = provider || DEFAULT_PROVIDER;
     var action = sessionId ? 'resume' : 'new';
     var id = sessionId || (provider === 'claude' ? _uuid() : '');
     env.fs.write(AGENT_HANDOFF, JSON.stringify({
@@ -294,7 +295,8 @@ module.exports = {
     // auto-expands as a long prompt wraps; the button stays anchored top-right.
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
-    // Field flexes; new sessions currently default to Claude.
+    // Field flexes; new sessions default to Codex. Existing session rows keep
+    // their own provider, so Claude resumes still go through Claude.
     var newLabel = 'New';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     var fieldX = row[0].x, fieldW = row[0].w;
@@ -319,14 +321,14 @@ module.exports = {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt, 'claude');
+      this._launchSession(env, '', prompt, DEFAULT_PROVIDER);
       return;
     }
     if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true })) {
       var prompt = s.query;
       s.query = '';
       s.scroll = 0;
-      this._launchSession(env, '', prompt, 'claude');
+      this._launchSession(env, '', prompt, DEFAULT_PROVIDER);
       return;
     }
     ly.gap(GAP * 2);
