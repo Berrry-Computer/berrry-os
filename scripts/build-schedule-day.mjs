@@ -48,7 +48,7 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|private event|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
 // Feed category (schema.org @type via venue-fetch) is authoritative when present: a
 // ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
 // noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
@@ -122,9 +122,27 @@ for (const [prio, host, name, why] of fetchQueue.slice(0, 40))
 if (doWrite && combo) {
   const outdir = path.join(ROOT, "vibe/data/summary", date, combo);
   fs.mkdirSync(outdir, { recursive: true });
-  const tracks = playing.map((e) => ({
-    name: e.host,
-    events: [{ label: `${decodeEntities(e.name)}|${decodeEntities(e.act)}|${e.genre || ""}|`, start: e.start ?? 20, end: e.end ?? 22 }],
+  // Lane-pack so the timeline uses fewer, wider columns. Two steps:
+  //  1. coalesce each VENUE's non-overlapping events into one block (Saloon matinee +
+  //     night share a column) — same-venue events are never split.
+  //  2. interval-partition the venue-blocks into lanes: two blocks share a column only
+  //     if their time spans don't intersect (a late/early outlier fills an evening gap).
+  const evStart = (e) => e.start ?? 20, evEnd = (e) => e.end ?? (e.start ?? 20) + 2;
+  const byHost = {};
+  for (const e of playing) (byHost[e.host] = byHost[e.host] || []).push(e);
+  const blocks = Object.values(byHost).map((evs) => {
+    evs.sort((a, b) => evStart(a) - evStart(b));
+    return { events: evs, start: Math.min(...evs.map(evStart)), end: Math.max(...evs.map(evEnd)) };
+  }).sort((a, b) => a.start - b.start);
+  const lanes = [];
+  for (const b of blocks) {
+    const lane = lanes.find((l) => l.end <= b.start);   // first column this block fits under
+    if (lane) { lane.events.push(...b.events); lane.end = b.end; }
+    else lanes.push({ events: [...b.events], end: b.end });
+  }
+  const tracks = lanes.map((l) => ({
+    name: l.events[0].host,
+    events: l.events.map((e) => ({ label: `${decodeEntities(e.name)}|${decodeEntities(e.act)}|${e.genre || ""}|`, start: evStart(e), end: evEnd(e), star: e.star || undefined })),
   }));
   const sched = { title: `Live music · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: date, start: 16, end: 25, packed: true, tracks };
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
