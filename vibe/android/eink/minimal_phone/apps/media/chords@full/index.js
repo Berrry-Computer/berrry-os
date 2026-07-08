@@ -67,12 +67,14 @@ function transposeNotes(str, semi) {
 // Java byte[] (env.jni.writeBuffer), then drive a MODE_STATIC AudioTrack.
 var SR = 44100;
 var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STATIC = 0, MODE_STREAM = 1;
+var AUDIO_VISUAL_OFFSET_MS = 120;
 
 // Live JNI handles. These MUST be module-level vars, not env.cache: env.cache
 // keys off the *active widget*, which is null inside async JNI callbacks, so a
 // cache write from a callback silently no-ops. Module vars persist across
 // renders and are writable from callbacks (and destroy() cleans them on reload).
-var _atClass = null, _metroTrack = null, _streamTrack = null;
+var _atClass = null, _metroTrack = null, _streamTrack = null, _playToken = 0, _synth = null;
+var SYNTH_CHUNK_FRAMES = Math.round(SR * 0.12);
 
 function noteFreq(note, octave) {
   var idx = NOTE_IDX[note];
@@ -180,37 +182,14 @@ function slotAccent(style, slot) {
   return accents ? (accents[slot % accents.length] || 1) : 1;
 }
 
-// Play the whole progression with a per-song strum pattern. The pattern is one
-// bar of eighth-note slots ('D' down, 'U' up, 'd'/'u' muted, '-' rest); it
-// repeats every bar a chord is held.
-function renderProgression(chords, capo, bpm, beats, pattern, style) {
-  var beatFrames = SR * (60 / (bpm || 90));
-  var pat = pattern || 'D-------';
-  var events = [], pos = 0;
-  for (var ci = 0; ci < chords.length; ci++) {
-    var held = Math.round(beatFrames * ((beats && beats[ci]) || 4));
-    var end = pos + held;
-    var freqs = voiceChord(transposeNotes(KEYS[chords[ci]] || '', capo).split(' '), 3);
-    var slot = 0;
-    for (var t = pos; t < end - 1;) {
-      var ch = pat.charAt(slot % pat.length);
-      if (ch !== '-' && ch !== ' ') {
-        var up = (ch === 'U' || ch === 'u');
-        var muted = (ch === 'd' || ch === 'u');
-        events.push({ at: Math.round(t), freqs: freqs, dir: up ? 'U' : 'D',
-                      muted: muted, accent: slotAccent(style, slot) });
-      }
-      t += patternSlotFrames(beatFrames, style, slot);
-      slot++;
-    }
-    pos = end;
+function smoothEdges(buf, fadeMs) {
+  var n = Math.min(buf.length >> 1, Math.max(1, Math.round(SR * (fadeMs || 0.008))));
+  for (var i = 0; i < n; i++) {
+    var gIn = i / n;
+    var gOut = (n - i) / n;
+    buf[i] *= gIn;
+    buf[buf.length - 1 - i] *= gOut;
   }
-  var buf = new Float32Array(pos + Math.round(beatFrames * 2)); // ring-out tail
-  for (var e = 0; e < events.length; e++) {
-    strumChord(buf, events[e].at, events[e].freqs, events[e].dir, events[e].muted, style, events[e].accent);
-  }
-  normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
-  return floatToPcm16(buf);
 }
 
 function genreChordMs(bpm, beats) {
@@ -221,25 +200,206 @@ function touchChordBeats(prog) {
   return Math.min((prog.beats && prog.beats[0]) || 4, 4);
 }
 
-function progressionBounds(prog, bpm) {
-  var bounds = [], acc = 0, beatMs = (60 / (bpm || 90)) * 1000;
-  for (var i = 0; i < prog.chords.length; i++) {
-    acc += ((prog.beats && prog.beats[i]) || 4) * beatMs;
-    bounds.push(acc);
-  }
-  return { bounds: bounds, total: acc };
+function playBeats(prog) {
+  return prog.playBeats || prog.beats;
 }
 
-function startProgression(env, s, prog, page, nowMs) {
-  var bpm = s.bpm || prog.bpm || 90;
-  audioPlay(env, renderProgression(prog.chords, s.capo || 0, bpm, prog.beats, prog.pattern, prog.style));
-  var timing = progressionBounds(prog, bpm);
+function clockMs(env) {
+  if (typeof Date !== 'undefined' && Date.now) return Date.now();
+  return Number(env.system.time);
+}
+
+function segmentMs(bpm, beats) {
+  return Math.round(((beats || 4) * 60 / (bpm || 90)) * 1000);
+}
+
+function synthHeldFrames(syn, idx) {
+  var beats = syn.beats;
+  return Math.round(syn.beatFrames * ((beats && beats[idx]) || 4));
+}
+
+function synthSetChordWindow(syn) {
+  syn.chordEnd = syn.chordStart + synthHeldFrames(syn, syn.chordIdx);
+}
+
+function synthMake(prog, capo, bpm, page) {
+  var syn = {
+    prog: prog,
+    page: page,
+    capo: capo || 0,
+    bpm: bpm || prog.bpm || 90,
+    beatFrames: SR * (60 / (bpm || prog.bpm || 90)),
+    beats: playBeats(prog),
+    metroOn: false,
+    nextBeat: 0,
+    frame: 0,
+    chordIdx: 0,
+    chordStart: 0,
+    chordEnd: 0,
+    nextSlot: 0,
+    slot: 0,
+    voices: []
+  };
+  synthSetChordWindow(syn);
+  return syn;
+}
+
+function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
+  var style = syn.prog.style;
+  var freqs = voiceChord(transposeNotes(KEYS[chord] || '', syn.capo).split(' '), 3);
+  var order = dir === 'U' ? freqs.slice().reverse() : freqs.slice();
+  var stag = Math.round(SR * (muted ? styleValue(style, 'mutedStagger', 0.010)
+                                      : styleValue(style, 'stagger', 0.020)));
+  var ampBase = muted ? styleValue(style, 'mutedAmp', 0.34) : styleValue(style, 'amp', 0.6);
+  var amp = (ampBase * slotAccent(style, slot)) / Math.sqrt(Math.max(1, order.length));
+  var ring = muted ? Math.round(SR * styleValue(style, 'mutedRing', 0.18))
+                   : Math.round(SR * styleValue(style, 'ring', 1.6));
+  var decay = muted ? styleValue(style, 'mutedDecay', 14) : styleValue(style, 'decay', 3.5);
+  for (var i = 0; i < order.length; i++) {
+    syn.voices.push({ start: atFrame + i * stag, end: atFrame + i * stag + ring,
+                      freq: order[i], amp: amp, decay: decay });
+  }
+}
+
+function synthScheduleTo(syn, endFrame) {
+  var pat = syn.prog.pattern || 'D-------';
+  while (syn.nextSlot < endFrame) {
+    while (syn.nextSlot >= syn.chordEnd) {
+      syn.chordIdx = (syn.chordIdx + 1) % syn.prog.chords.length;
+      syn.chordStart = syn.chordEnd;
+      synthSetChordWindow(syn);
+      syn.nextSlot = syn.chordStart;
+      syn.slot = 0;
+    }
+    var ch = pat.charAt(syn.slot % pat.length);
+    if (ch !== '-' && ch !== ' ') {
+      var up = (ch === 'U' || ch === 'u');
+      var muted = (ch === 'd' || ch === 'u');
+      synthAddStrum(syn, Math.round(syn.nextSlot), syn.prog.chords[syn.chordIdx], syn.slot, up ? 'U' : 'D', muted);
+    }
+    syn.nextSlot += patternSlotFrames(syn.beatFrames, syn.prog.style, syn.slot);
+    syn.slot++;
+  }
+}
+
+function synthRenderChunk(syn) {
+  var start = syn.frame, end = start + SYNTH_CHUNK_FRAMES;
+  synthScheduleTo(syn, end + Math.round(SR * 0.05));
+  var buf = new Float32Array(SYNTH_CHUNK_FRAMES);
+  if (syn.metroOn) {
+    while (syn.nextBeat < end) {
+      if (syn.nextBeat >= start) {
+        var click = Math.round(SR * 0.018);
+        for (var ci = 0; ci < click && syn.nextBeat + ci < end; ci++) {
+          var ct = ci / SR;
+          buf[syn.nextBeat + ci - start] += Math.sin(2 * Math.PI * 2000 * ct) * Math.exp(-70 * ct) * 0.22;
+        }
+      }
+      syn.nextBeat += syn.beatFrames;
+    }
+  }
+  var keep = [];
+  for (var vi = 0; vi < syn.voices.length; vi++) {
+    var v = syn.voices[vi];
+    if (v.end <= start) continue;
+    if (v.start < end) {
+      var from = Math.max(start, v.start);
+      var to = Math.min(end, v.end);
+      for (var f = from; f < to; f++) {
+        var age = (f - v.start) / SR;
+        var e = Math.exp(-v.decay * age);
+        var s = Math.sin(2 * Math.PI * v.freq * age) * 0.6 +
+                Math.sin(2 * Math.PI * v.freq * 2 * age) * 0.25 +
+                Math.sin(2 * Math.PI * v.freq * 3 * age) * 0.15;
+        buf[f - start] += s * e * v.amp;
+      }
+    }
+    if (v.end > end) keep.push(v);
+  }
+  syn.voices = keep;
+  syn.frame = end;
+  for (var i = 0; i < buf.length; i++) {
+    buf[i] *= 0.72;
+    if (buf[i] > 0.98) buf[i] = 0.98;
+    else if (buf[i] < -0.98) buf[i] = -0.98;
+  }
+  return floatToPcm16(buf);
+}
+
+function writeStreamBytes(env, tr, u8, cb) {
+  var n = u8.length;
+  env.jni.newArray('byte', n, function(e, ba) {
+    if (e || ba == null) { env.log('audio seg newArray: ' + e); if (cb) cb(); return; }
+    env.jni.writeBuffer(ba, u8);
+    env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e2, w2) {
+      if (e2) env.log('audio seg write: ' + e2);
+      else if (w2 != null && w2 < 0) env.log('audio seg write rc ' + w2);
+      env.jni.release(ba);
+      if (cb) cb();
+    });
+  });
+}
+
+function setProgressionVisual(s, prog, page, idx, bpm, beats, startMs) {
   s.progOn = true;
   s.playSeq = prog.chords.slice();
-  s.playBounds = timing.bounds;
-  s.playStart = nowMs;
-  s.playUntil = nowMs + timing.total;
+  s.streamIdx = idx;
+  s.playBounds = [segmentMs(bpm, beats)];
+  s.playStart = startMs + AUDIO_VISUAL_OFFSET_MS;
+  s.playUntil = s.playStart + s.playBounds[0];
   s.playingPage = page;
+}
+
+function queueSynthChunk(env, s, token, first) {
+  if (token !== _playToken) return;
+  var syn = _synth;
+  if (!syn) return;
+  var idx = syn.chordIdx;
+  var heldBeats = (syn.beats && syn.beats[idx]) || 4;
+  var u8 = synthRenderChunk(syn);
+
+  withStreamTrack(env, function(tr) {
+    if (token !== _playToken) return;
+    function beginWrite() {
+      var startMs = clockMs(env);
+      setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
+      env.timeout(20);
+      writeStreamBytes(env, tr, u8, function() {
+        if (token !== _playToken || !s.progOn) return;
+        queueSynthChunk(env, s, token, false);
+      });
+    }
+    if (first) {
+      env.jni.call(tr, 'pause', '()V', [], function() {
+        env.jni.call(tr, 'flush', '()V', [], function() {
+          env.jni.call(tr, 'play', '()V', [], beginWrite);
+        });
+      });
+    } else {
+      beginWrite();
+    }
+  });
+}
+
+function startProgression(env, s, prog, page) {
+  _playToken++;
+  _synth = synthMake(prog, s.capo || 0, s.bpm || prog.bpm || 90, page);
+  _synth.metroOn = !!s.metroOn;
+  if (s.metroOn) metroStop(env);
+  s.progOn = true;
+  s.streamIdx = null;
+  s.playingPage = page;
+  queueSynthChunk(env, s, _playToken, true);
+}
+
+function stopProgression(env, s) {
+  _playToken++;
+  _synth = null;
+  stopStream(env);
+  s.progOn = false;
+  s.streamIdx = null;
+  s.playUntil = 0;
+  if (s.metroOn) metroStart(env, s.bpm || 90);
 }
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
@@ -346,6 +506,8 @@ function metroStop(env) {
 
 // Tear everything down (widget destroy).
 function audioStop(env) {
+  _synth = null;
+  _playToken++;
   metroStop(env);
   if (_streamTrack != null) {
     var s = _streamTrack;
@@ -370,6 +532,7 @@ function renderChord(name, capo, bpm, pattern, style, beats) {
     }
     t += patternSlotFrames(beatFrames, style, slot);
   }
+  smoothEdges(buf, 0.010);
   normalize(buf, 0.92);
   return floatToPcm16(buf);
 }
@@ -499,6 +662,7 @@ var PROGS = [
     key: 'A', bpm: 84, pattern: 'D-D-D-D-',     // quarter-note shuffle downs
     style: { swing: 1.32, stagger: 0.018, ring: 1.35, decay: 4.2, amp: 0.64, accents: [1.28, 0.78, 1.0, 0.72, 1.18, 0.78, 1.0, 0.72] },
     chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
+    playBeats: [4, 4, 4, 4, 4, 4],
     notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
@@ -715,8 +879,16 @@ module.exports = {
 
     if (hit === 'metro') {
       s.metroOn = !s.metroOn;
-      if (s.metroOn) metroStart(env, s.bpm || 90);
+      if (s.progOn && _synth) {
+        _synth.metroOn = !!s.metroOn;
+        if (_synth.metroOn) {
+          _synth.nextBeat = Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames;
+        }
+        metroStop(env);
+      } else if (s.metroOn) metroStart(env, s.bpm || 90);
       else metroStop(env);
+    } else if (bpmChanged && s.progOn) {
+      startProgression(env, s, PROGS[s.page || 0], s.page || 0);
     } else if (bpmChanged && s.metroOn) {
       metroStart(env, s.bpm || 90);   // restart at new tempo
     }
@@ -724,43 +896,49 @@ module.exports = {
     var nowMs = Number(env.system.time);
     // Play progression toggles to Stop while it's running.
     if (hit === 'strum') {
-      if (s.progOn) { stopStream(env); s.progOn = false; s.playUntil = 0; }
+      if (s.progOn) { stopProgression(env, s); }
       else {
         var pp = PROGS[s.page || 0];
-        startProgression(env, s, pp, s.page || 0, nowMs);
+        if (s.metroOn) metroStop(env);
+        startProgression(env, s, pp, s.page || 0);
       }
     }
     // Touch a chord diagram to strum just that chord — auto-stops a progression
     // (audioPlay pause/flushes the shared track first).
     if (hit && hit.indexOf('play:') === 0) {
+      _playToken++;
+      _synth = null;
       var cn = hit.slice(5);
       var cp = PROGS[s.page || 0];
       var cbpm = s.bpm || cp.bpm || 90;
       var touchBeats = touchChordBeats(cp);
-      audioPlay(env, renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats));
+      var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
+      var chordStart = clockMs(env);
+      audioPlay(env, chordU8);
       s.progOn = false;
+      s.streamIdx = null;
       var playMs = genreChordMs(cbpm, touchBeats);
-      s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = nowMs;
-      s.playUntil = nowMs + playMs; s.playingPage = s.page || 0;
+      s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = chordStart + AUDIO_VISUAL_OFFSET_MS;
+      s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
     }
 
     // Which chord is sounding right now? Drives the playing highlight; wake at
     // the next chord boundary so the highlight steps in time.
     var activeChord = null, activeIdx = -1;
-    if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
-      var el = nowMs - s.playStart, idx = 0;
+    if (s.progOn && s.streamIdx != null && s.playSeq) {
+      activeIdx = s.streamIdx;
+      activeChord = s.playSeq[activeIdx];
+      if (s.playUntil && nowMs < s.playUntil) {
+        env.timeout(Math.max(20, s.playUntil - nowMs + 5));
+      }
+    } else if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
+      var el = Math.max(0, nowMs - s.playStart), idx = 0;
       while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
       if (idx < s.playSeq.length) { activeChord = s.playSeq[idx]; activeIdx = idx; }
       var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
-      env.timeout(Math.max(30, Math.min(nextB, s.playUntil) - nowMs + 20));
+      env.timeout(Math.max(20, Math.min(nextB, s.playUntil) - nowMs + 5));
     } else if (s.playUntil) {
-      if (s.progOn) {
-        var loopPage = s.playingPage || 0;
-        startProgression(env, s, PROGS[loopPage], loopPage, nowMs);
-        env.timeout(30);
-      } else {
-        s.playUntil = 0; s.playSeq = null;
-      }
+      s.playUntil = 0; s.playSeq = null;
     }
 
     ctx.clear('#FFFFFF');
@@ -801,11 +979,13 @@ module.exports = {
     // Selecting a progression adopts its natural tempo (until manually changed).
     if (s.lastPage !== res.page) {
       s.lastPage = res.page;
-      var nb = PROGS[res.page].bpm;
+      var np = PROGS[res.page];
+      var nb = np.bpm;
       if (nb && nb !== s.bpm) {
         s.bpm = nb;
-        if (s.metroOn) metroStart(env, nb);   // keep the click in step
       }
+      if (s.progOn) startProgression(env, s, np, res.page);
+      else if (s.metroOn) metroStart(env, s.bpm || nb || 90);   // keep the click in step
     }
 
     // Controls dropdown on top of everything, anchored under the header.
