@@ -8,7 +8,6 @@
 //    can only ever cover rows that were actually set aside (never live text
 //    below, like Claude's input box). There is no row-count argument.
 //      berrry://<spec>?<k>=<v>&...             (fills the blank rows below it)
-//      berrry://<spec>?...&_rows=full          (modal flag -> launch chip)
 //    `vibe://` is still accepted as an alias.
 //
 // 2) Box DSL (self-reserving — the drawn lines ARE the reserved space):
@@ -21,9 +20,9 @@
 //    Height = (bottom row - top row + 1). Fall back gracefully: if the host
 //    isn't there or the spec is bad, the user just sees a labeled box.
 //
-// Underscore keys (_rows=full) are presentation-only; everything else becomes
-// the child widget's params. params._replyTab carries the PTY tab so the widget
-// can write the user's choice back to Claude (env.termWrite) — the reply stream.
+// Underscore keys are presentation-only and ignored; everything else becomes the
+// child widget's params. params._replyTab carries the PTY tab so the widget can
+// write the user's choice back to Claude (env.termWrite) — the reply stream.
 //
 // Kept separate from the terminal so the testbed harness can drive the exact
 // same parse + render code with a synthetic screen (no live PTY needed).
@@ -66,7 +65,6 @@ function parseWidgetUrl(line) {
     var query = q < 0 ? '' : rest.substring(q + 1);
     if (!specSafe(spec)) return null;
     var params = {};
-    var full = false;
     if (query) {
         var pairs = query.split('&');
         for (var i = 0; i < pairs.length; i++) {
@@ -75,14 +73,10 @@ function parseWidgetUrl(line) {
             var k = eq < 0 ? pairs[i] : pairs[i].substring(0, eq);
             var v = eq < 0 ? '' : pairs[i].substring(eq + 1);
             try { k = decodeURIComponent(k); v = decodeURIComponent(v); } catch (e) {}
-            // Height is no longer a parameter — the widget fills the blank rows
-            // reserved below it. The only surviving _rows token is `full`, the
-            // modal-mode flag (the box DSL `modal` keyword is the preferred form).
-            if (k === '_rows') { if (v === 'full') full = true; }
-            else if (k.charAt(0) !== '_') { params[k] = v; }
+            if (k.charAt(0) !== '_') { params[k] = v; }
         }
     }
-    return { spec: spec, params: params, full: full };
+    return { spec: spec, params: params, full: false };
 }
 
 // --- Box form: starts at line i if it's a top marker; returns the span. ---

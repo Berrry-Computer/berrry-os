@@ -11,6 +11,88 @@ var LEAGUES = [
 ];
 
 var _inflight = {};
+var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function dateKey(d) {
+  return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
+}
+
+function addDays(d, n) {
+  var x = new Date(d.getTime());
+  x.setDate(x.getDate() + n);
+  return x;
+}
+
+function recentDates() {
+  var today = new Date();
+  return dateKey(addDays(today, -21)) + '-' + dateKey(today);
+}
+
+function shortDate(iso) {
+  if (!iso) return 'FT';
+  var dt = new Date(iso);
+  return MONTHS[dt.getMonth()] + ' ' + dt.getDate();
+}
+
+function parseMatches(json) {
+  var events = (json && json.events) || [];
+  var matches = [];
+  var hasLive = false;
+  for (var i = 0; i < events.length; i++) {
+    var e = events[i];
+    var comp = (e.competitions && e.competitions[0]) || {};
+    var cs = comp.competitors || [];
+    var home = null, away = null;
+    for (var j = 0; j < cs.length; j++) {
+      var t = { abbr: cs[j].team.abbreviation || '', name: cs[j].team.shortDisplayName || cs[j].team.displayName || '', score: cs[j].score != null ? cs[j].score : '' };
+      if (cs[j].homeAway === 'home') home = t; else away = t;
+    }
+    var st = (e.status && e.status.type) || {};
+    var state = st.state; // pre | in | post
+    if (state === 'in') hasLive = true;
+    matches.push({
+      id: e.id || e.uid || e.date + ':' + (e.shortName || e.name || ''),
+      home: home, away: away,
+      state: state,
+      detail: st.shortDetail || st.detail || '',
+      date: e.date
+    });
+  }
+  return { matches: matches, hasLive: hasLive };
+}
+
+function sortMatches(matches) {
+  var rank = { in: 0, pre: 1, post: 2 };
+  matches.sort(function(a, b) {
+    var r = (rank[a.state] || 3) - (rank[b.state] || 3);
+    if (r !== 0) return r;
+    if (a.state === 'post' && b.state === 'post') return (b.date || '').localeCompare(a.date || '');
+    return (a.date || '').localeCompare(b.date || '');
+  });
+  return matches;
+}
+
+function fillWithPast(d, maxRows) {
+  var matches = d.matches || [];
+  var current = [];
+  var past = [];
+  var seen = {};
+  for (var i = 0; i < matches.length; i++) {
+    if (matches[i].id) seen[matches[i].id] = true;
+    if (matches[i].state === 'post') past.push(matches[i]);
+    else current.push(matches[i]);
+  }
+  var prev = d.pastMatches || [];
+  for (var j = 0; j < prev.length; j++) {
+    if (prev[j].id && seen[prev[j].id]) continue;
+    past.push(prev[j]);
+  }
+  past.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
+  var out = current.slice();
+  var room = Math.max(0, maxRows - out.length);
+  for (var k = 0; k < past.length && k < room; k++) out.push(past[k]);
+  return out.length ? out : past.slice(0, maxRows);
+}
 
 function fetchLeague(env, force) {
   var s = env.state;
@@ -31,36 +113,22 @@ function fetchLeague(env, force) {
       s.data[lg] = { error: res.error || 'API error', fetchedAt: now };
       return;
     }
-    var events = res.json.events || [];
-    var matches = [];
-    var hasLive = false;
-    for (var i = 0; i < events.length; i++) {
-      var e = events[i];
-      var comp = (e.competitions && e.competitions[0]) || {};
-      var cs = comp.competitors || [];
-      var home = null, away = null;
-      for (var j = 0; j < cs.length; j++) {
-        var t = { abbr: cs[j].team.abbreviation || '', name: cs[j].team.shortDisplayName || cs[j].team.displayName || '', score: cs[j].score != null ? cs[j].score : '' };
-        if (cs[j].homeAway === 'home') home = t; else away = t;
-      }
-      var st = (e.status && e.status.type) || {};
-      var state = st.state; // pre | in | post
-      if (state === 'in') hasLive = true;
-      matches.push({
-        home: home, away: away,
-        state: state,
-        detail: st.shortDetail || st.detail || '',
-        date: e.date
-      });
+    var parsed = parseMatches(res.json);
+    var cur = s.data[lg] || {};
+    s.data[lg] = { matches: sortMatches(parsed.matches), pastMatches: cur.pastMatches || [], hasLive: parsed.hasLive, fetchedAt: Date.now(), error: null };
+  });
+
+  env.http(url + '?dates=' + recentDates(), {}, function(res) {
+    if (res.error || !res.json) return;
+    var parsed = parseMatches(res.json);
+    var past = [];
+    for (var i = 0; i < parsed.matches.length; i++) {
+      if (parsed.matches[i].state === 'post') past.push(parsed.matches[i]);
     }
-    // Order: live first, then scheduled, then finished.
-    var rank = { in: 0, pre: 1, post: 2 };
-    matches.sort(function(a, b) {
-      var r = (rank[a.state] || 3) - (rank[b.state] || 3);
-      if (r !== 0) return r;
-      return (a.date || '').localeCompare(b.date || '');
-    });
-    s.data[lg] = { matches: matches, hasLive: hasLive, fetchedAt: Date.now(), error: null };
+    past.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
+    var cur = s.data[lg] || {};
+    cur.pastMatches = past;
+    s.data[lg] = cur;
   });
 }
 
@@ -125,7 +193,10 @@ module.exports = {
       ctx.fillText('Error: ' + d.error, PAD, listY + 10);
       return;
     }
-    var matches = d.matches || [];
+    var rowH = 74;
+    var listH = h - listY - GAP;
+    var visibleRows = Math.max(1, Math.floor(listH / rowH));
+    var matches = fillWithPast(d, visibleRows);
     if (matches.length === 0) {
       ctx.setColor('#000000'); ctx.setFont(FONT.body);
       ctx.fillText('No matches scheduled.', PAD, listY + 10);
@@ -135,11 +206,10 @@ module.exports = {
     // trigger refresh check each render tick
     fetchLeague(env, false);
 
-    var rowH = 74;
     scrollList(ctx, env, {
       items: matches,
       y: listY,
-      h: h - listY - GAP,
+      h: listH,
       rowH: rowH,
       stateKey: 'scroll_' + lg,
       renderItem: function(idx, x, ry, iw) {
@@ -151,7 +221,7 @@ module.exports = {
         var badge;
         if (m.state === 'pre') badge = kickoff(m.date);
         else if (m.state === 'in') badge = m.detail || 'LIVE';
-        else badge = 'FT';
+        else badge = shortDate(m.date);
         // live marker
         if (live) {
           ctx.fillCircle(x + 6, ry + rowH / 2, 4);
