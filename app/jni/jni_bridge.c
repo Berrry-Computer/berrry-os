@@ -2399,11 +2399,21 @@ static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
 static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
     (void)env; (void)cls;
     if (!g_ime_input || count <= 0) return;
-    /* Surface as a single Backspace key per frame. Widgets that consume
-     * env.input.key === "Backspace" will see it; the count is ignored for v1
-     * since per-frame input is one-key-at-a-time. */
-    g_ime_input->key = "Backspace";
-    g_ime_input->key_code = 67;  /* AKEYCODE_DEL */
+    /* IME composition can emit several backspaces and commits before the next
+     * render frame. Keep their order by appending terminal DEL bytes into the
+     * same text stream as committed characters instead of collapsing them into
+     * one frame-level Backspace key. */
+    char del[64];
+    int chunk = (int)sizeof(del) - 1;
+    memset(del, 0x7f, sizeof(del));
+    del[sizeof(del) - 1] = '\0';
+    while (count > 0) {
+        int n = count > chunk ? chunk : count;
+        del[n] = '\0';
+        ime_append_text(del);
+        del[n] = 0x7f;
+        count -= n;
+    }
     if (g_ime_needs_render) *g_ime_needs_render = 1;
 }
 

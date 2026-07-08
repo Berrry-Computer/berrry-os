@@ -14,6 +14,7 @@ import android.os.PowerManager;
 import android.provider.Telephony;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.graphics.Color;
@@ -28,7 +29,10 @@ import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
@@ -684,11 +688,13 @@ public class VibeNativeActivity extends NativeActivity {
                     | InputType.TYPE_NUMBER_FLAG_SIGNED;
             } else {
                 outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
             }
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 | EditorInfo.IME_ACTION_DONE;
             return new VibeInputConnection(this, true);
         }
@@ -697,8 +703,9 @@ public class VibeNativeActivity extends NativeActivity {
     /**
      * BaseInputConnection that forwards IME events to native.
      *
-     * commitText → nativeOnImeCommit (text is delivered as-is; native treats it
-     * like typed characters and appends to env.input.text).
+     * The hidden Editable mirrors the current terminal input line so IMEs can
+     * compose and autocorrect normally. Replacements are translated into PTY
+     * operations: backspace the changed suffix, then commit the new suffix.
      *
      * deleteSurroundingText → nativeOnImeBackspace (count of chars to delete).
      *
@@ -708,6 +715,9 @@ public class VibeNativeActivity extends NativeActivity {
     private static class VibeInputConnection extends BaseInputConnection {
         private final SpannableStringBuilder editable = new SpannableStringBuilder();
         private final InputView inputView;
+        private String composingText = "";
+        private String sentText = "";
+        private int composingStart = -1;
 
         VibeInputConnection(View targetView, boolean fullEditor) {
             super(targetView, fullEditor);
@@ -719,32 +729,43 @@ public class VibeNativeActivity extends NativeActivity {
 
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
-            editable.clear();
-            if (text != null && text.length() > 0) {
-                nativeOnImeCommit(inputView.applyCtrlLatch(text.toString()));
-            }
+            String s = text == null ? "" : text.toString();
+            if (isCompositionTerminatorCommit(s)) appendCommittedText(s);
+            else replaceComposition(s);
+            composingText = "";
+            composingStart = -1;
+            resetLineMirrorAfterNewline(s);
             return true;
         }
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            editable.clear();
-            if (text != null) editable.append(text);
+            String s = text == null ? "" : text.toString();
+            if (composingStart < 0) composingStart = sentText.length();
+            replaceComposition(s);
             return true;
         }
 
         @Override
         public boolean finishComposingText() {
-            editable.clear();
+            composingText = "";
+            composingStart = -1;
+            syncEditable();
             return true;
         }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
             if (beforeLength > 0) {
-                nativeOnImeBackspace(beforeLength);
+                emitBackspaces(beforeLength);
             }
-            editable.clear();
+            if (afterLength > 0) {
+                /* The hidden editor is always end-cursor; forward deletes are not
+                 * meaningful for terminal input, so keep the IME mirror stable. */
+            }
+            composingText = "";
+            composingStart = -1;
+            syncEditable();
             return true;
         }
 
@@ -754,8 +775,72 @@ public class VibeNativeActivity extends NativeActivity {
         }
 
         @Override
+        public CharSequence getTextBeforeCursor(int length, int flags) {
+            int start = Math.max(0, sentText.length() - Math.max(0, length));
+            return sentText.substring(start);
+        }
+
+        @Override
+        public CharSequence getTextAfterCursor(int length, int flags) {
+            return "";
+        }
+
+        @Override
+        public CharSequence getSelectedText(int flags) {
+            return null;
+        }
+
+        @Override
+        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            ExtractedText out = new ExtractedText();
+            out.text = sentText;
+            out.startOffset = 0;
+            out.partialStartOffset = -1;
+            out.partialEndOffset = -1;
+            out.selectionStart = sentText.length();
+            out.selectionEnd = sentText.length();
+            out.flags = 0;
+            return out;
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            syncEditable();
+            return true;
+        }
+
+        @Override
+        public boolean setComposingRegion(int start, int end) {
+            int safeStart = clamp(start, 0, sentText.length());
+            int safeEnd = clamp(end, safeStart, sentText.length());
+            composingStart = safeStart;
+            composingText = sentText.substring(safeStart, safeEnd);
+            syncEditable();
+            return true;
+        }
+
+        @Override
+        public boolean commitCorrection(CorrectionInfo correctionInfo) {
+            if (correctionInfo == null || correctionInfo.getNewText() == null) return false;
+            CharSequence oldSeq = correctionInfo.getOldText();
+            String oldText = oldSeq == null ? "" : oldSeq.toString();
+            String newText = correctionInfo.getNewText().toString();
+            if (oldText.length() == 0) return false;
+            int at = sentText.lastIndexOf(oldText);
+            if (at < 0) return false;
+            String next = sentText.substring(0, at) + newText + sentText.substring(at + oldText.length());
+            emitLineTransform(sentText, next);
+            sentText = next;
+            composingText = "";
+            composingStart = -1;
+            syncEditable();
+            return true;
+        }
+
+        @Override
         public boolean performEditorAction(int editorAction) {
             nativeOnImeKey(KeyEvent.KEYCODE_ENTER);
+            resetLineMirror();
             return true;
         }
 
@@ -764,17 +849,93 @@ public class VibeNativeActivity extends NativeActivity {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 int kc = event.getKeyCode();
                 if (kc == KeyEvent.KEYCODE_DEL) {
-                    nativeOnImeBackspace(1);
+                    emitBackspaces(1);
                 } else {
                     int unicode = event.getUnicodeChar();
                     if (unicode > 0 && !Character.isISOControl(unicode)) {
-                        nativeOnImeCommit(new String(Character.toChars(unicode)));
+                        composingText = "";
+                        composingStart = -1;
+                        String s = new String(Character.toChars(unicode));
+                        appendCommittedText(s);
                     } else {
                         nativeOnImeKey(kc);
+                        if (kc == KeyEvent.KEYCODE_ENTER) resetLineMirror();
                     }
                 }
             }
             return true;
+        }
+
+        private void appendCommittedText(String text) {
+            if (text.length() > 0) {
+                nativeOnImeCommit(inputView.applyCtrlLatch(text));
+                sentText += text;
+            }
+            syncEditable();
+        }
+
+        private void replaceComposition(String replacement) {
+            int start = composingStart >= 0 ? Math.min(composingStart, sentText.length()) : sentText.length();
+            String next = sentText.substring(0, start) + replacement;
+            emitLineTransform(sentText, next);
+            sentText = next;
+            composingText = replacement;
+            syncEditable();
+        }
+
+        private void emitLineTransform(String oldText, String newText) {
+            int common = commonPrefix(oldText, newText);
+            int backspaces = oldText.length() - common;
+            for (int i = 0; i < backspaces; i++) nativeOnImeBackspace(1);
+            if (newText.length() > common) {
+                nativeOnImeCommit(inputView.applyCtrlLatch(newText.substring(common)));
+            }
+        }
+
+        private void emitBackspaces(int count) {
+            for (int i = 0; i < count; i++) nativeOnImeBackspace(1);
+            int remove = Math.min(Math.max(0, count), sentText.length());
+            if (remove > 0) sentText = sentText.substring(0, sentText.length() - remove);
+            syncEditable();
+        }
+
+        private boolean isCompositionTerminatorCommit(String text) {
+            if (composingStart < 0 || composingText.length() == 0 || text.length() == 0 || text.length() > 2) {
+                return false;
+            }
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (!Character.isWhitespace(c) && ".,!?;:)]}\"'".indexOf(c) < 0) return false;
+            }
+            return true;
+        }
+
+        private static int clamp(int value, int min, int max) {
+            return Math.max(min, Math.min(max, value));
+        }
+
+        private static int commonPrefix(String a, String b) {
+            int n = Math.min(a.length(), b.length());
+            int i = 0;
+            while (i < n && a.charAt(i) == b.charAt(i)) i++;
+            return i;
+        }
+
+        private void syncEditable() {
+            editable.clear();
+            editable.append(sentText);
+            Selection.setSelection(editable, editable.length());
+        }
+
+        private void resetLineMirrorAfterNewline(String text) {
+            if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) resetLineMirror();
+        }
+
+        private void resetLineMirror() {
+            sentText = "";
+            composingText = "";
+            composingStart = -1;
+            editable.clear();
         }
     }
 }
