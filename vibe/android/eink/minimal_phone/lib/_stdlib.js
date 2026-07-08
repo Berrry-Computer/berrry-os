@@ -126,8 +126,12 @@ function uiRoundedCornerSafeInset(env) {
 
 function uiFooterBottomPad(env) {
   var h = env && env.h ? env.h : UI_REF_H;
-  var pad = Math.round(h * 0.02);
-  return clamp(pad, GAP, GAP * 3);
+  var edgePad = clamp(Math.round(h * 0.02), GAP, GAP * 3);
+  // Main footer controls need vertical clearance from the rounded bottom
+  // corners too. Full-bleed art and scrollable content should extend to the
+  // edge and only use this helper for fixed controls or paging chrome.
+  var cornerPad = Math.floor(uiRoundedCornerSafeInset(env) * 0.45);
+  return Math.max(edgePad, cornerPad);
 }
 
 function uiFooterHorizontalInset(env) {

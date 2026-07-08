@@ -159,7 +159,7 @@ function grillButtonH(env) {
 }
 
 function grillBottomPad(env) {
-  return Math.max(uiFooterBottomPad(env), Math.floor(uiRoundedCornerSafeInset(env) * 0.45));
+  return uiFooterBottomPad(env);
 }
 
 function centerInSpan(ctx, text, span, y) {

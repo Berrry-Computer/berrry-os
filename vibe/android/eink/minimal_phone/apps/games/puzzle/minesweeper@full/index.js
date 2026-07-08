@@ -76,7 +76,7 @@ function countFlags(board, rows, cols) {
 
 function minesLayout(ctx, env, s, topY) {
   var W = env.w, H = env.h;
-  var bottomPad = Math.max(uiFooterBottomPad(env), Math.floor(uiRoundedCornerSafeInset(env) * 0.45));
+  var bottomPad = uiFooterBottomPad(env);
   var footerInset = uiFooterHorizontalInset(env);
   var footerH = uiTouchSize(env, 52, { min: 48, max: 68 });
   var footerY = H - bottomPad - footerH;
