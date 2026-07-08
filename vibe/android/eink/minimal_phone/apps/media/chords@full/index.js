@@ -63,18 +63,19 @@ function transposeNotes(str, semi) {
 }
 
 // ── Audio: pure-JS PCM synth -> Android AudioTrack via the JNI bridge ──────
-// No native code: we build a 16-bit mono PCM buffer in JS, bulk-copy it into a
-// Java byte[] (env.jni.writeBuffer), then drive a MODE_STATIC AudioTrack.
+// No native code: we build 16-bit mono PCM chunks in JS, bulk-copy them into a
+// Java byte[] (env.jni.writeBuffer), then feed a shared MODE_STREAM AudioTrack.
 var SR = 44100;
-var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STATIC = 0, MODE_STREAM = 1;
+var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;
 var AUDIO_VISUAL_OFFSET_MS = 120;
 
 // Live JNI handles. These MUST be module-level vars, not env.cache: env.cache
 // keys off the *active widget*, which is null inside async JNI callbacks, so a
 // cache write from a callback silently no-ops. Module vars persist across
 // renders and are writable from callbacks (and destroy() cleans them on reload).
-var _atClass = null, _metroTrack = null, _streamTrack = null, _playToken = 0, _synth = null;
+var _atClass = null, _streamTrack = null, _playToken = 0, _synth = null;
 var _audioBuffers = [], _audioBufNext = 0, _audioBufSize = 0;
+var _mixBuf = null, _pcmBuf = null;
 var SYNTH_CHUNK_FRAMES = Math.round(SR * 0.06);
 var SYNTH_PREBUFFER_CHUNKS = 4;
 var AUDIO_BUFFER_POOL = 6;
@@ -222,8 +223,10 @@ function normalize(buf, target) {
   }
 }
 
-function floatToPcm16(buf) {
-  var u8 = new Uint8Array(buf.length * 2);
+function floatToPcm16(buf, reuse) {
+  var need = buf.length * 2;
+  var u8 = reuse && _pcmBuf && _pcmBuf.length === need ? _pcmBuf :
+           reuse ? (_pcmBuf = new Uint8Array(need)) : new Uint8Array(need);
   for (var i = 0; i < buf.length; i++) {
     var v = buf[i];
     if (v > 1) v = 1; else if (v < -1) v = -1;
@@ -232,18 +235,6 @@ function floatToPcm16(buf) {
     u8[i * 2 + 1] = (s >> 8) & 0xff;
   }
   return u8;
-}
-
-// One metronome beat: short tick then silence to fill 60/bpm seconds (loops).
-function renderBeat(bpm) {
-  var frames = Math.round(SR * 60 / bpm);
-  var buf = new Float32Array(frames);
-  var click = Math.round(SR * 0.02);
-  for (var i = 0; i < click; i++) {
-    var t = i / SR;
-    buf[i] = Math.sin(2 * Math.PI * 2000 * t) * Math.exp(-60 * t) * 0.3;
-  }
-  return floatToPcm16(buf);
 }
 
 // Voice a chord as ascending frequencies (root in baseOct, each next note kept
@@ -403,18 +394,30 @@ function synthScheduleTo(syn, endFrame) {
   }
 }
 
-function synthRenderChunk(syn) {
-  var start = syn.frame, end = start + SYNTH_CHUNK_FRAMES;
-  synthScheduleTo(syn, end + Math.round(SR * 0.05));
-  var buf = new Float32Array(SYNTH_CHUNK_FRAMES);
+function mixMetroClick(buf, offset) {
+  var click = Math.round(SR * 0.026);
+  for (var ci = 0; ci < click && offset + ci < buf.length; ci++) {
+    var ct = ci / SR;
+    var env = Math.exp(-85 * ct);
+    var v = (Math.sin(2 * Math.PI * 2400 * ct) * 0.18 +
+             Math.sin(2 * Math.PI * 5200 * ct) * 0.05) * env;
+    if (ci < 4) v += 0.10 * (1 - ci / 4);
+    buf[offset + ci] += v;
+  }
+}
+
+function synthRenderFrames(syn, frames, reuse) {
+  var start = syn.frame, end = start + frames;
+  if (!syn.clickOnly) synthScheduleTo(syn, end + Math.round(SR * 0.05));
+  var buf = reuse && _mixBuf && _mixBuf.length === frames ? _mixBuf :
+            reuse ? (_mixBuf = new Float32Array(frames)) : new Float32Array(frames);
+  buf.fill(0);
+  var clickOffsets = null;
   if (syn.metroOn) {
     while (syn.nextBeat < end) {
       if (syn.nextBeat >= start) {
-        var click = Math.round(SR * 0.018);
-        for (var ci = 0; ci < click && syn.nextBeat + ci < end; ci++) {
-          var ct = ci / SR;
-          buf[syn.nextBeat + ci - start] += Math.sin(2 * Math.PI * 2000 * ct) * Math.exp(-70 * ct) * 0.22;
-        }
+        if (!clickOffsets) clickOffsets = [];
+        clickOffsets.push(Math.round(syn.nextBeat - start));
       }
       syn.nextBeat += syn.beatFrames;
     }
@@ -440,10 +443,19 @@ function synthRenderChunk(syn) {
   syn.frame = end;
   for (var i = 0; i < buf.length; i++) {
     buf[i] *= 0.72;
-    if (buf[i] > 0.98) buf[i] = 0.98;
-    else if (buf[i] < -0.98) buf[i] = -0.98;
   }
-  return floatToPcm16(buf);
+  if (clickOffsets) {
+    for (var co = 0; co < clickOffsets.length; co++) mixMetroClick(buf, clickOffsets[co]);
+  }
+  for (var ci2 = 0; ci2 < buf.length; ci2++) {
+    if (buf[ci2] > 0.98) buf[ci2] = 0.98;
+    else if (buf[ci2] < -0.98) buf[ci2] = -0.98;
+  }
+  return floatToPcm16(buf, reuse);
+}
+
+function synthRenderChunk(syn) {
+  return synthRenderFrames(syn, SYNTH_CHUNK_FRAMES, true);
 }
 
 function writeStreamBytes(env, tr, u8, cb, perf) {
@@ -474,31 +486,38 @@ function setProgressionVisual(s, prog, page, idx, bpm, beats, startMs) {
   s.playingPage = page;
 }
 
-function queueSynthChunk(env, s, token, first) {
+function queueSynthChunk(env, s, token, first, mode) {
   if (token !== _playToken) return;
   var syn = _synth;
   if (!syn) return;
+  mode = mode || 'progression';
 
   withStreamTrack(env, function(tr) {
     if (token !== _playToken) return;
+    function active() {
+      return token === _playToken && _synth &&
+        (mode === 'metro' ? (s.metroOn && !s.progOn) : s.progOn);
+    }
     function writeNext() {
-      if (token !== _playToken || !s.progOn || !_synth) return;
+      if (!active()) return;
       var idx = syn.chordIdx;
       var heldBeats = (syn.beats && syn.beats[idx]) || 4;
       var totalStart = clockMs(env);
       var synthStart = totalStart;
       var u8 = synthRenderChunk(syn);
       perfAdd('synth', clockMs(env) - synthStart);
-      var startMs = clockMs(env);
-      setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
-      env.timeout(20);
+      if (mode === 'progression') {
+        var startMs = clockMs(env);
+        setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
+        env.timeout(20);
+      }
       writeStreamBytes(env, tr, u8, function() {
-        if (token !== _playToken || !s.progOn) return;
+        if (!active()) return;
         writeNext();
       }, { totalStart: totalStart });
     }
     function prebuffer(n, cb) {
-      if (token !== _playToken || !s.progOn || !_synth) return;
+      if (!active()) return;
       if (n <= 0) { cb(); return; }
       var totalStart = clockMs(env);
       var synthStart = totalStart;
@@ -510,10 +529,12 @@ function queueSynthChunk(env, s, token, first) {
       env.jni.call(tr, 'pause', '()V', [], function() {
         env.jni.call(tr, 'flush', '()V', [], function() {
           prebuffer(SYNTH_PREBUFFER_CHUNKS, function() {
-            var idx = syn.chordIdx;
-            var heldBeats = (syn.beats && syn.beats[idx]) || 4;
-            var startMs = clockMs(env);
-            setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
+            if (mode === 'progression') {
+              var idx = syn.chordIdx;
+              var heldBeats = (syn.beats && syn.beats[idx]) || 4;
+              var startMs = clockMs(env);
+              setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
+            }
             env.jni.call(tr, 'play', '()V', [], function() { writeNext(); });
           });
         });
@@ -529,11 +550,10 @@ function startProgression(env, s, prog, page) {
   perfReset();
   _synth = synthMake(prog, s.capo || 0, s.bpm || prog.bpm || 90, page);
   _synth.metroOn = !!s.metroOn;
-  if (s.metroOn) metroStop(env);
   s.progOn = true;
   s.streamIdx = null;
   s.playingPage = page;
-  queueSynthChunk(env, s, _playToken, true);
+  queueSynthChunk(env, s, _playToken, true, 'progression');
 }
 
 function stopProgression(env, s) {
@@ -543,7 +563,7 @@ function stopProgression(env, s) {
   s.progOn = false;
   s.streamIdx = null;
   s.playUntil = 0;
-  if (s.metroOn) metroStart(env, s.bpm || 90);
+  if (s.metroOn) metroStart(env, s, s.bpm || 90);
 }
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
@@ -586,7 +606,7 @@ function withStreamTrack(env, cb) {
 }
 
 // Play a one-shot PCM buffer through the shared streaming track.
-function audioPlay(env, u8) {
+function audioPlay(env, u8, cb) {
   var n = u8.length;
   withStreamTrack(env, function(tr) {
     env.jni.call(tr, 'pause', '()V', [], function() {
@@ -600,6 +620,7 @@ function audioPlay(env, u8) {
               if (e3) env.log('audio write: ' + e3);
               else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
               env.jni.release(ba);
+              if (cb) cb();
             });
           });
         });
@@ -615,37 +636,37 @@ function stopStream(env) {
   env.jni.call(_streamTrack, 'flush', '()V', [], function() {});
 }
 
-// ── Metronome: a single looping MODE_STATIC track (also reused, no leak) ──
-function metroStart(env, bpm) {
-  metroStop(env);
-  var u8 = renderBeat(bpm), n = u8.length;
-  withAudioTrackClass(env, function(clsH) {
-    env.jni.newArray('byte', n, function(e, ba) {
-      if (e || ba == null) { env.log('metro newArray: ' + e); return; }
-      env.jni.writeBuffer(ba, u8);
-      env.jni.newObject(clsH, '(IIIIII)V',
-        [STREAM_MUSIC, SR, CH_MONO, PCM16, n, MODE_STATIC], function(e2, tr) {
-          if (e2 || tr == null) { env.log('metro track: ' + e2); env.jni.release(ba); return; }
-          if (_metroTrack != null) releaseHandle(env, _metroTrack); // safety vs races
-          _metroTrack = tr;
-          env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function() {
-            env.jni.call(tr, 'setLoopPoints', '(III)I', [0, (n / 2) | 0, -1], function() {
-              env.jni.call(tr, 'play', '()V', [], function(e5) {
-                if (e5) env.log('metro play: ' + e5);
-                env.jni.release(ba);
-              });
-            });
-          });
-        });
-    });
-  });
+// ── Metronome: same streaming synth path, with no chord voices ─────────────
+function metroStart(env, s, bpm) {
+  _playToken++;
+  perfReset();
+  var prog = { chords: [], pattern: '--------', style: {}, beats: [4], bpm: bpm || 90 };
+  _synth = synthMake(prog, s.capo || 0, bpm || 90, s.page || 0);
+  _synth.metroOn = true;
+  _synth.clickOnly = true;
+  s.metroOn = true;
+  s.progOn = false;
+  s.streamIdx = null;
+  s.playUntil = 0;
+  queueSynthChunk(env, s, _playToken, true, 'metro');
+}
+
+function metroSetTempo(env, s, bpm) {
+  if (_synth && _synth.clickOnly && s.metroOn && !s.progOn) {
+    var nbpm = bpm || 90;
+    _synth.bpm = nbpm;
+    _synth.beatFrames = SR * (60 / nbpm);
+    _synth.page = s.page || 0;
+    _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
+    return;
+  }
+  metroStart(env, s, bpm);
 }
 
 function metroStop(env) {
-  if (_metroTrack == null) return;
-  var h = _metroTrack;
-  _metroTrack = null;
-  releaseHandle(env, h);
+  _playToken++;
+  _synth = null;
+  stopStream(env);
 }
 
 // Tear everything down (widget destroy).
@@ -653,7 +674,6 @@ function audioStop(env) {
   _synth = null;
   _playToken++;
   releaseAudioBuffers(env);
-  metroStop(env);
   if (_streamTrack != null) {
     var s = _streamTrack;
     _streamTrack = null;
@@ -665,21 +685,9 @@ function audioStop(env) {
 function renderChord(name, capo, bpm, pattern, style, beats) {
   var beatFrames = SR * (60 / (bpm || 90));
   var dur = Math.max(Math.round(SR * 1.8), Math.round(beatFrames * (beats || 4)) + Math.round(beatFrames * 1.5));
-  var buf = new Float32Array(dur);
-  var freqs = voiceChord(transposeNotes(KEYS[name] || '', capo).split(' '), 3);
-  var pat = pattern || 'D-------';
-  for (var t = 0, slot = 0; t < dur - Math.round(beatFrames * 1.5); slot++) {
-    var ch = pat.charAt(slot % pat.length);
-    if (ch !== '-' && ch !== ' ') {
-      var up = (ch === 'U' || ch === 'u');
-      var muted = (ch === 'd' || ch === 'u');
-      strumChord(buf, Math.round(t), freqs, up ? 'U' : 'D', muted, style, slotAccent(style, slot));
-    }
-    t += patternSlotFrames(beatFrames, style, slot);
-  }
-  smoothEdges(buf, 0.010);
-  normalize(buf, 0.92);
-  return floatToPcm16(buf);
+  var prog = { chords: [name], pattern: pattern || 'D-------', style: style || {}, beats: [beats || 4], bpm: bpm || 90 };
+  var syn = synthMake(prog, capo || 0, bpm || 90, 0);
+  return synthRenderFrames(syn, dur, false);
 }
 
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
@@ -1027,15 +1035,14 @@ module.exports = {
       if (s.progOn && _synth) {
         _synth.metroOn = !!s.metroOn;
         if (_synth.metroOn) {
-          _synth.nextBeat = Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames;
+          _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
         }
-        metroStop(env);
-      } else if (s.metroOn) metroStart(env, s.bpm || 90);
+      } else if (s.metroOn) metroStart(env, s, s.bpm || 90);
       else metroStop(env);
     } else if (bpmChanged && s.progOn) {
       startProgression(env, s, PROGS[s.page || 0], s.page || 0);
     } else if (bpmChanged && s.metroOn) {
-      metroStart(env, s.bpm || 90);   // restart at new tempo
+      metroSetTempo(env, s, s.bpm || 90);
     }
 
     var nowMs = Number(env.system.time);
@@ -1044,7 +1051,6 @@ module.exports = {
       if (s.progOn) { stopProgression(env, s); }
       else {
         var pp = PROGS[s.page || 0];
-        if (s.metroOn) metroStop(env);
         startProgression(env, s, pp, s.page || 0);
       }
     }
@@ -1059,7 +1065,9 @@ module.exports = {
       var touchBeats = touchChordBeats(cp);
       var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
       var chordStart = clockMs(env);
-      audioPlay(env, chordU8);
+      audioPlay(env, chordU8, function() {
+        if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
+      });
       s.progOn = false;
       s.streamIdx = null;
       var playMs = genreChordMs(cbpm, touchBeats);
@@ -1130,7 +1138,7 @@ module.exports = {
         s.bpm = nb;
       }
       if (s.progOn) startProgression(env, s, np, res.page);
-      else if (s.metroOn) metroStart(env, s.bpm || nb || 90);   // keep the click in step
+      else if (s.metroOn) metroSetTempo(env, s, s.bpm || nb || 90);   // keep the click in step
     }
 
     // Controls dropdown on top of everything, anchored under the header.
