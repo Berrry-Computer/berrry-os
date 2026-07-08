@@ -81,6 +81,8 @@ var AUDIO_BUFFER_POOL = 6;
 var STREAM_BUFFER_BYTES = SR;
 var AUDIO_PERF_EVERY = 32;
 var _audioPerf = null;
+var WT_SIZE = 2048;
+var _waveTables = null;
 
 function perfReset() {
   _audioPerf = { chunks: 0, synthMs: 0, newArrayMs: 0, copyMs: 0, writeMs: 0, totalMs: 0,
@@ -150,6 +152,46 @@ function noteFreq(note, octave) {
   if (idx == null) return 0;
   var midi = 12 * (octave + 1) + idx;   // C4 = 60
   return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function makeWaveTable(h2, h3) {
+  var t = new Float32Array(WT_SIZE + 1);
+  var peak = 0;
+  for (var i = 0; i < WT_SIZE; i++) {
+    var p = 2 * Math.PI * i / WT_SIZE;
+    var v = Math.sin(p) + Math.sin(p * 2) * h2 + Math.sin(p * 3) * h3;
+    t[i] = v;
+    var a = v < 0 ? -v : v;
+    if (a > peak) peak = a;
+  }
+  if (peak > 0) {
+    for (var j = 0; j < WT_SIZE; j++) t[j] /= peak;
+  }
+  t[WT_SIZE] = t[0];
+  return t;
+}
+
+function waveTables() {
+  if (_waveTables) return _waveTables;
+  _waveTables = {
+    warm: makeWaveTable(0.18, 0.08),
+    bright: makeWaveTable(0.32, 0.18),
+    muted: makeWaveTable(0.24, 0.10)
+  };
+  return _waveTables;
+}
+
+function styleWave(style, muted) {
+  if (muted) return waveTables().muted;
+  var ring = styleValue(style, 'ring', 1.6);
+  var decay = styleValue(style, 'decay', 3.5);
+  return (ring < 1.0 || decay > 5.5) ? waveTables().bright : waveTables().warm;
+}
+
+function tableSample(table, phase) {
+  var idx = phase | 0;
+  var frac = phase - idx;
+  return table[idx] + (table[idx + 1] - table[idx]) * frac;
 }
 
 // Add a plucked-ish decaying tone (fundamental + a couple harmonics) into buf.
@@ -324,9 +366,19 @@ function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
   var ring = muted ? Math.round(SR * styleValue(style, 'mutedRing', 0.18))
                    : Math.round(SR * styleValue(style, 'ring', 1.6));
   var decay = muted ? styleValue(style, 'mutedDecay', 14) : styleValue(style, 'decay', 3.5);
+  var table = styleWave(style, muted);
+  var envMul = Math.exp(-decay / SR);
   for (var i = 0; i < order.length; i++) {
-    syn.voices.push({ start: atFrame + i * stag, end: atFrame + i * stag + ring,
-                      freq: order[i], amp: amp, decay: decay });
+    syn.voices.push({
+      start: atFrame + i * stag,
+      end: atFrame + i * stag + ring,
+      phase: 0,
+      step: order[i] * WT_SIZE / SR,
+      env: 1,
+      envMul: envMul,
+      table: table,
+      amp: amp
+    });
   }
 }
 
@@ -375,12 +427,11 @@ function synthRenderChunk(syn) {
       var from = Math.max(start, v.start);
       var to = Math.min(end, v.end);
       for (var f = from; f < to; f++) {
-        var age = (f - v.start) / SR;
-        var e = Math.exp(-v.decay * age);
-        var s = Math.sin(2 * Math.PI * v.freq * age) * 0.6 +
-                Math.sin(2 * Math.PI * v.freq * 2 * age) * 0.25 +
-                Math.sin(2 * Math.PI * v.freq * 3 * age) * 0.15;
-        buf[f - start] += s * e * v.amp;
+        var s = tableSample(v.table, v.phase);
+        buf[f - start] += s * v.env * v.amp;
+        v.phase += v.step;
+        if (v.phase >= WT_SIZE) v.phase -= WT_SIZE * ((v.phase / WT_SIZE) | 0);
+        v.env *= v.envMul;
       }
     }
     if (v.end > end) keep.push(v);
