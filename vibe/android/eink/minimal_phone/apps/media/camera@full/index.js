@@ -1052,6 +1052,42 @@ function chipWidth(ctx, env, label, minW) {
   return Math.max(uiTouchSize(env, minW || 64, { min: minW || 64, max: 180 }), m.width + pad * 2);
 }
 
+function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
+  ctx.setFont(FONT.small);
+  var textPad = uiSize(12, env, { min: 12, max: 20 }) * 2;
+  var minTouch = uiSize(48, env, { min: 44, max: 56 });
+  var minWidths = [];
+  var total = gap * Math.max(0, labels.length - 1);
+  var minTotal = gap * Math.max(0, labels.length - 1);
+  for (var i = 0; i < labels.length; i++) {
+    minWidths[i] = Math.max(minTouch, ctx.measureText(labels[i]).width + textPad);
+    total += preferred[i];
+    minTotal += minWidths[i];
+  }
+  if (total <= available) return preferred;
+  if (minTotal >= available) {
+    var tight = [], used = 0;
+    for (var ti = 0; ti < minWidths.length; ti++) {
+      tight[ti] = Math.max(1, Math.floor((available * minWidths[ti]) / minTotal));
+      used += tight[ti];
+    }
+    if (tight.length) tight[tight.length - 1] += Math.max(0, available - used);
+    return tight;
+  }
+
+  var overflow = total - available;
+  var shrinkable = total - minTotal;
+  var fitted = [];
+  var fittedTotal = 0;
+  for (var j = 0; j < preferred.length; j++) {
+    var shrink = Math.round(overflow * (preferred[j] - minWidths[j]) / shrinkable);
+    fitted[j] = Math.max(minWidths[j], preferred[j] - shrink);
+    fittedTotal += fitted[j];
+  }
+  if (fitted.length && fittedTotal > available) fitted[fitted.length - 1] -= fittedTotal - available;
+  return fitted;
+}
+
 function render(ctx, env) {
   // Re-open after a Back teardown: the singleton slot survives navigation,
   // so init() won't run again — render is the only re-entry point.
@@ -1092,12 +1128,12 @@ function render(ctx, env) {
 
   // Control geometry (chips float over the image).
   var edge = PAD;
-  var chipH = uiTouchSize(env, 64, { min: 64, max: 88 });
+  var chipH = Math.min(uiTouchSize(env, 64, { min: 64, max: 88 }), Math.max(54, Math.floor(LH * 0.085)));
   var topY = uiSize(20, env, { min: 20, max: 34 });
-  var controlGap = uiSize(14, env, { min: 14, max: 24 });
-  var sr = Math.floor(uiTouchSize(env, 112, { min: 112, max: 148 }) / 2);
+  var controlGap = Math.min(uiSize(14, env, { min: 14, max: 24 }), Math.max(8, Math.floor(LW * 0.025)));
+  var sr = Math.floor(Math.min(uiTouchSize(env, 112, { min: 112, max: 148 }), Math.max(90, Math.floor(Math.min(LW, LH) * 0.22))) / 2);
   var shutterPad = uiSize(20, env, { min: 20, max: 30 });
-  var bottomPad = uiSize(72, env, { min: 72, max: 104 });
+  var bottomPad = Math.max(uiFooterBottomPad(env), uiSize(40, env, { min: 36, max: 64 }));
   var scx = Math.floor(LW / 2);
   var scy = LH - bottomPad - sr;                  // shutter
   var setY = scy - sr - shutterPad - chipH;       // settings row sits above it
@@ -1111,17 +1147,26 @@ function render(ctx, env) {
 
   // ---- top floating chips: Back (left); Flip + Torch (right) ----
   var backW = chipWidth(ctx, env, 'Back', 104);
+  var topRight = [];
   chip(ctx, env, 'Back', edge, topY, backW, chipH, 'back_chip');
-  var rEdge = LW - edge;
   if (_camCount > 1) {
     var flipLabel = s.lens ? 'Front' : 'Rear';
-    var flipW = chipWidth(ctx, env, flipLabel, 104);
-    rEdge -= flipW; chip(ctx, env, flipLabel, rEdge, topY, flipW, chipH, 'flip');
-    rEdge -= controlGap;
+    topRight.push({ label: flipLabel, id: 'flip', w: chipWidth(ctx, env, flipLabel, 104), active: false });
   }
   if (!s.lens) {
-    var flashW = chipWidth(ctx, env, 'Flash', 112);
-    rEdge -= flashW; chip(ctx, env, 'Flash', rEdge, topY, flashW, chipH, 'torch', _flashOn);
+    topRight.push({ label: 'Flash', id: 'torch', w: chipWidth(ctx, env, 'Flash', 112), active: _flashOn });
+  }
+  if (topRight.length) {
+    var topLabels = [], topPref = [];
+    for (var tri = 0; tri < topRight.length; tri++) { topLabels.push(topRight[tri].label); topPref.push(topRight[tri].w); }
+    var topAvail = Math.max(1, LW - edge * 3 - backW);
+    var topFit = fittedChipWidths(ctx, env, topLabels, topPref, topAvail, controlGap);
+    var rEdge = LW - edge;
+    for (var tr = topRight.length - 1; tr >= 0; tr--) {
+      rEdge -= topFit[tr];
+      chip(ctx, env, topRight[tr].label, rEdge, topY, topFit[tr], chipH, topRight[tr].id, topRight[tr].active);
+      rEdge -= controlGap;
+    }
   }
 
   // ---- settings row: EV stepper (left) + Timer / B&W (right) ----
@@ -1130,13 +1175,19 @@ function render(ctx, env) {
   var evDnW = chipWidth(ctx, env, 'EV-', 88);
   var evValW = chipWidth(ctx, env, evVal, 72);
   var evUpW = chipWidth(ctx, env, 'EV+', 88);
+  var timerLabel = s.timerSec ? s.timerSec + 's' : 'Timer';
+  var timerW = chipWidth(ctx, env, timerLabel, 112);
+  var bwW = chipWidth(ctx, env, 'B&W', 96);
+  var settingLabels = ['EV-', evVal, 'EV+', timerLabel, 'B&W'];
+  var settingPref = [evDnW, evValW, evUpW, timerW, bwW];
+  var settingGapTotal = controlGap * 4 + edge * 2;
+  var settingFit = fittedChipWidths(ctx, env, settingLabels, settingPref, LW - settingGapTotal, controlGap);
+  evDnW = settingFit[0]; evValW = settingFit[1]; evUpW = settingFit[2];
+  timerW = settingFit[3]; bwW = settingFit[4];
   var evCols = layoutX(edge, evDnW + evValW + evUpW + controlGap * 2).split([evDnW, evValW, evUpW], controlGap);
   chip(ctx, env, 'EV-', evCols[0].x, setY, evCols[0].w, chipH, 'evdn');
   chip(ctx, env, evVal, evCols[1].x, setY, evCols[1].w, chipH, null);    // readout, non-interactive
   chip(ctx, env, 'EV+', evCols[2].x, setY, evCols[2].w, chipH, 'evup');
-  var timerLabel = s.timerSec ? s.timerSec + 's' : 'Timer';
-  var timerW = chipWidth(ctx, env, timerLabel, 112);
-  var bwW = chipWidth(ctx, env, 'B&W', 96);
   var rightCols = layoutX(LW - edge - timerW - bwW - controlGap, timerW + bwW + controlGap).split([timerW, bwW], controlGap);
   chip(ctx, env, timerLabel, rightCols[0].x, setY, rightCols[0].w, chipH, 'timer', !!s.timerSec);
   chip(ctx, env, 'B&W', rightCols[1].x, setY, rightCols[1].w, chipH, 'bw', !!s.bw);
