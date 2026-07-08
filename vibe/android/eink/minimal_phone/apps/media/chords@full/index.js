@@ -74,7 +74,76 @@ var AUDIO_VISUAL_OFFSET_MS = 120;
 // cache write from a callback silently no-ops. Module vars persist across
 // renders and are writable from callbacks (and destroy() cleans them on reload).
 var _atClass = null, _metroTrack = null, _streamTrack = null, _playToken = 0, _synth = null;
-var SYNTH_CHUNK_FRAMES = Math.round(SR * 0.12);
+var _audioBuffers = [], _audioBufNext = 0, _audioBufSize = 0;
+var SYNTH_CHUNK_FRAMES = Math.round(SR * 0.06);
+var SYNTH_PREBUFFER_CHUNKS = 4;
+var AUDIO_BUFFER_POOL = 6;
+var STREAM_BUFFER_BYTES = SR;
+var AUDIO_PERF_EVERY = 32;
+var _audioPerf = null;
+
+function perfReset() {
+  _audioPerf = { chunks: 0, synthMs: 0, newArrayMs: 0, copyMs: 0, writeMs: 0, totalMs: 0,
+                 maxSynth: 0, maxNewArray: 0, maxCopy: 0, maxWrite: 0, maxTotal: 0 };
+}
+
+function perfAdd(key, ms) {
+  if (!_audioPerf) perfReset();
+  _audioPerf[key + 'Ms'] += ms;
+  var maxKey = 'max' + key.charAt(0).toUpperCase() + key.slice(1);
+  if (ms > _audioPerf[maxKey]) _audioPerf[maxKey] = ms;
+}
+
+function perfChunk(env, totalMs) {
+  if (!_audioPerf) perfReset();
+  _audioPerf.chunks++;
+  perfAdd('total', totalMs);
+  if ((_audioPerf.chunks % AUDIO_PERF_EVERY) !== 0) return;
+  var p = _audioPerf, n = p.chunks;
+  env.log('audio perf chunks=' + n +
+    ' avg synth/new/copy/write/total=' +
+    (p.synthMs / n).toFixed(1) + '/' +
+    (p.newArrayMs / n).toFixed(1) + '/' +
+    (p.copyMs / n).toFixed(1) + '/' +
+    (p.writeMs / n).toFixed(1) + '/' +
+    (p.totalMs / n).toFixed(1) + 'ms max=' +
+    p.maxSynth.toFixed(1) + '/' + p.maxNewArray.toFixed(1) + '/' +
+    p.maxCopy.toFixed(1) + '/' + p.maxWrite.toFixed(1) + '/' +
+    p.maxTotal.toFixed(1) + 'ms');
+}
+
+function releaseAudioBuffers(env) {
+  for (var i = 0; i < _audioBuffers.length; i++) env.jni.release(_audioBuffers[i]);
+  _audioBuffers = [];
+  _audioBufNext = 0;
+  _audioBufSize = 0;
+}
+
+function withAudioBuffer(env, n, perf, cb) {
+  if (_audioBufSize !== n) {
+    releaseAudioBuffers(env);
+    _audioBufSize = n;
+  }
+  if (_audioBuffers.length > 0) {
+    var h = _audioBuffers[_audioBufNext % _audioBuffers.length];
+    _audioBufNext = (_audioBufNext + 1) % _audioBuffers.length;
+    cb(h);
+    return;
+  }
+  var newStart = clockMs(env);
+  function makeOne() {
+    env.jni.newArray('byte', n, function(e, ba) {
+      if (e || ba == null) { env.log('audio pool newArray: ' + e); cb(null); return; }
+      _audioBuffers.push(ba);
+      if (_audioBuffers.length < AUDIO_BUFFER_POOL) makeOne();
+      else {
+        if (perf) perfAdd('newArray', clockMs(env) - newStart);
+        withAudioBuffer(env, n, perf, cb);
+      }
+    });
+  }
+  makeOne();
+}
 
 function noteFreq(note, octave) {
   var idx = NOTE_IDX[note];
@@ -326,15 +395,19 @@ function synthRenderChunk(syn) {
   return floatToPcm16(buf);
 }
 
-function writeStreamBytes(env, tr, u8, cb) {
+function writeStreamBytes(env, tr, u8, cb, perf) {
   var n = u8.length;
-  env.jni.newArray('byte', n, function(e, ba) {
-    if (e || ba == null) { env.log('audio seg newArray: ' + e); if (cb) cb(); return; }
+  withAudioBuffer(env, n, perf, function(ba) {
+    if (ba == null) { if (cb) cb(); return; }
+    var copyStart = clockMs(env);
     env.jni.writeBuffer(ba, u8);
+    if (perf) perfAdd('copy', clockMs(env) - copyStart);
+    var writeStart = clockMs(env);
     env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e2, w2) {
+      if (perf) perfAdd('write', clockMs(env) - writeStart);
       if (e2) env.log('audio seg write: ' + e2);
       else if (w2 != null && w2 < 0) env.log('audio seg write rc ' + w2);
-      env.jni.release(ba);
+      if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
       if (cb) cb();
     });
   });
@@ -354,35 +427,55 @@ function queueSynthChunk(env, s, token, first) {
   if (token !== _playToken) return;
   var syn = _synth;
   if (!syn) return;
-  var idx = syn.chordIdx;
-  var heldBeats = (syn.beats && syn.beats[idx]) || 4;
-  var u8 = synthRenderChunk(syn);
 
   withStreamTrack(env, function(tr) {
     if (token !== _playToken) return;
-    function beginWrite() {
+    function writeNext() {
+      if (token !== _playToken || !s.progOn || !_synth) return;
+      var idx = syn.chordIdx;
+      var heldBeats = (syn.beats && syn.beats[idx]) || 4;
+      var totalStart = clockMs(env);
+      var synthStart = totalStart;
+      var u8 = synthRenderChunk(syn);
+      perfAdd('synth', clockMs(env) - synthStart);
       var startMs = clockMs(env);
       setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
       env.timeout(20);
       writeStreamBytes(env, tr, u8, function() {
         if (token !== _playToken || !s.progOn) return;
-        queueSynthChunk(env, s, token, false);
-      });
+        writeNext();
+      }, { totalStart: totalStart });
+    }
+    function prebuffer(n, cb) {
+      if (token !== _playToken || !s.progOn || !_synth) return;
+      if (n <= 0) { cb(); return; }
+      var totalStart = clockMs(env);
+      var synthStart = totalStart;
+      var u8 = synthRenderChunk(syn);
+      perfAdd('synth', clockMs(env) - synthStart);
+      writeStreamBytes(env, tr, u8, function() { prebuffer(n - 1, cb); }, { totalStart: totalStart });
     }
     if (first) {
       env.jni.call(tr, 'pause', '()V', [], function() {
         env.jni.call(tr, 'flush', '()V', [], function() {
-          env.jni.call(tr, 'play', '()V', [], beginWrite);
+          prebuffer(SYNTH_PREBUFFER_CHUNKS, function() {
+            var idx = syn.chordIdx;
+            var heldBeats = (syn.beats && syn.beats[idx]) || 4;
+            var startMs = clockMs(env);
+            setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
+            env.jni.call(tr, 'play', '()V', [], function() { writeNext(); });
+          });
         });
       });
     } else {
-      beginWrite();
+      writeNext();
     }
   });
 }
 
 function startProgression(env, s, prog, page) {
   _playToken++;
+  perfReset();
   _synth = synthMake(prog, s.capo || 0, s.bpm || prog.bpm || 90, page);
   _synth.metroOn = !!s.metroOn;
   if (s.metroOn) metroStop(env);
@@ -430,7 +523,7 @@ function withStreamTrack(env, cb) {
   withAudioTrackClass(env, function(clsH) {
     env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
       [SR, CH_MONO, PCM16], function(eM, minBuf) {
-        var buf = Math.max((minBuf | 0) || 8192, 8192);
+        var buf = Math.max((minBuf | 0) || 8192, STREAM_BUFFER_BYTES);
         env.jni.newObject(clsH, '(IIIIII)V',
           [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, MODE_STREAM], function(e, tr) {
             if (e || tr == null) { env.log('audio stream track: ' + e); return; }
@@ -508,6 +601,7 @@ function metroStop(env) {
 function audioStop(env) {
   _synth = null;
   _playToken++;
+  releaseAudioBuffers(env);
   metroStop(env);
   if (_streamTrack != null) {
     var s = _streamTrack;

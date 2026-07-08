@@ -402,6 +402,21 @@ typedef struct {
     JSObjectRef callback; /* GC-protected */
 } WorkTask;
 
+typedef struct WorkNode {
+    WorkTask* task;
+    struct WorkNode* next;
+} WorkNode;
+
+#define JNI_WORKER_COUNT 4
+
+static pthread_mutex_t g_work_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_work_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t g_workers[JNI_WORKER_COUNT];
+static int g_workers_started = 0;
+static int g_work_stop = 0;
+static WorkNode* g_work_head = NULL;
+static WorkNode* g_work_tail = NULL;
+
 static void free_task(WorkTask* t) {
     free(t->class_name);
     free(t->method_name);
@@ -719,13 +734,9 @@ static PendingResult do_static_call(JNIEnv* env, jclass cls, jmethodID mid,
 
 /* ---- Worker thread ---- */
 
-static void* worker_thread(void* arg) {
-    WorkTask* task = (WorkTask*)arg;
+static void run_work_task(WorkTask* task, JNIEnv* env) {
     PendingResult r = {0};
     r.callback = task->callback;
-
-    JNIEnv* env;
-    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
 
     switch (task->task) {
         case TASK_FIND_CLASS: {
@@ -934,21 +945,99 @@ static void* worker_thread(void* arg) {
         }
     }
 
-    (*g_vm)->DetachCurrentThread(g_vm);
     push_result(r);
     free_task(task);
-    return NULL;
 }
 
 /* ---- Launch async task ---- */
 
+static void* worker_thread(void* arg) {
+    (void)arg;
+    JNIEnv* env = NULL;
+    (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
+
+    for (;;) {
+        pthread_mutex_lock(&g_work_mutex);
+        while (!g_work_stop && !g_work_head) {
+            pthread_cond_wait(&g_work_cond, &g_work_mutex);
+        }
+        if (g_work_stop && !g_work_head) {
+            pthread_mutex_unlock(&g_work_mutex);
+            break;
+        }
+        WorkNode* n = g_work_head;
+        g_work_head = n->next;
+        if (!g_work_head) g_work_tail = NULL;
+        pthread_mutex_unlock(&g_work_mutex);
+
+        WorkTask* task = n->task;
+        free(n);
+        run_work_task(task, env);
+    }
+
+    (*g_vm)->DetachCurrentThread(g_vm);
+    return NULL;
+}
+
+static void ensure_workers_started(void) {
+    pthread_mutex_lock(&g_work_mutex);
+    if (!g_workers_started) {
+        g_work_stop = 0;
+        for (int i = 0; i < JNI_WORKER_COUNT; i++) {
+            pthread_create(&g_workers[i], NULL, worker_thread, NULL);
+        }
+        g_workers_started = 1;
+        LOGI("JNI worker pool started (%d threads)", JNI_WORKER_COUNT);
+    }
+    pthread_mutex_unlock(&g_work_mutex);
+}
+
 static void launch_task(WorkTask* task) {
-    pthread_t thread;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&thread, &attr, worker_thread, task);
-    pthread_attr_destroy(&attr);
+    ensure_workers_started();
+    WorkNode* n = calloc(1, sizeof(WorkNode));
+    if (!n) {
+        PendingResult r = {0};
+        r.type = RESULT_ERROR;
+        r.error = strdup("JNI work queue OOM");
+        r.callback = task->callback;
+        free_task(task);
+        push_result(r);
+        return;
+    }
+    n->task = task;
+    pthread_mutex_lock(&g_work_mutex);
+    if (g_work_tail) g_work_tail->next = n;
+    else g_work_head = n;
+    g_work_tail = n;
+    pthread_cond_signal(&g_work_cond);
+    pthread_mutex_unlock(&g_work_mutex);
+}
+
+static void stop_workers(void) {
+    pthread_mutex_lock(&g_work_mutex);
+    if (!g_workers_started) {
+        pthread_mutex_unlock(&g_work_mutex);
+        return;
+    }
+    g_work_stop = 1;
+    pthread_cond_broadcast(&g_work_cond);
+    pthread_mutex_unlock(&g_work_mutex);
+
+    for (int i = 0; i < JNI_WORKER_COUNT; i++) pthread_join(g_workers[i], NULL);
+
+    pthread_mutex_lock(&g_work_mutex);
+    WorkNode* n = g_work_head;
+    while (n) {
+        WorkNode* next = n->next;
+        free_task(n->task);
+        free(n);
+        n = next;
+    }
+    g_work_head = NULL;
+    g_work_tail = NULL;
+    g_workers_started = 0;
+    g_work_stop = 0;
+    pthread_mutex_unlock(&g_work_mutex);
 }
 
 /* ---- JS helpers ---- */
@@ -2566,6 +2655,8 @@ void jni_bridge_init(struct android_app* app) {
 
 void jni_bridge_destroy(void) {
     if (!g_vm) return;
+
+    stop_workers();
 
     JNIEnv* env;
     (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
