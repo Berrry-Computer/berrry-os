@@ -214,6 +214,12 @@ module.exports = {
       stateKey: 'scroll_' + lg,
       renderItem: function(idx, x, ry, iw) {
         var m = matches[idx];
+        var rowId = 'match_' + idx;
+        env.hitZone(x, ry, iw, rowH, rowId);
+        if (env.input.hit === rowId && m.id) {
+          var title = (m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : '');
+          env.navigate('app.matchdetail@full()', { league: lg, event: m.id, title: title });
+        }
         // status badge column (left)
         var live = m.state === 'in';
         ctx.setFont(FONT.small);
