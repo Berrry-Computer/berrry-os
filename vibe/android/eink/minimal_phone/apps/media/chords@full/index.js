@@ -148,25 +148,43 @@ function voiceChord(notes, baseOct) {
   return freqs;
 }
 
+function styleValue(style, key, fallback) {
+  return style && style[key] != null ? style[key] : fallback;
+}
+
 // One strum at frame `at`. dir 'D' runs low->high, 'U' high->low. Muted strums
-// are quieter, shorter and decay fast (the chunky off-beat chuck).
-function strumChord(buf, at, freqs, dir, muted) {
+// are quieter, shorter and decay fast (the chunky off-beat chuck). `style`
+// lets each genre feel different without needing recorded samples.
+function strumChord(buf, at, freqs, dir, muted, style, accent) {
   var order = dir === 'U' ? freqs.slice().reverse() : freqs.slice();
-  var stag = Math.round(SR * (muted ? 0.010 : 0.020));
-  var amp = (muted ? 0.34 : 0.6) / Math.sqrt(Math.max(1, order.length));
-  var ring = muted ? Math.round(SR * 0.18) : Math.round(SR * 1.6);
-  var decay = muted ? 14 : 3.5;
+  var stag = Math.round(SR * (muted ? styleValue(style, 'mutedStagger', 0.010)
+                                      : styleValue(style, 'stagger', 0.020)));
+  var ampBase = muted ? styleValue(style, 'mutedAmp', 0.34) : styleValue(style, 'amp', 0.6);
+  var amp = (ampBase * (accent || 1)) / Math.sqrt(Math.max(1, order.length));
+  var ring = muted ? Math.round(SR * styleValue(style, 'mutedRing', 0.18))
+                   : Math.round(SR * styleValue(style, 'ring', 1.6));
+  var decay = muted ? styleValue(style, 'mutedDecay', 14) : styleValue(style, 'decay', 3.5);
   for (var i = 0; i < order.length; i++) {
     addTone(buf, at + i * stag, ring, order[i], amp, decay);
   }
 }
 
+function patternSlotFrames(beatFrames, style, slot) {
+  var eighth = beatFrames / 2;
+  if (!style || !style.swing) return eighth;
+  return eighth * ((slot % 2) === 0 ? style.swing : (2 - style.swing));
+}
+
+function slotAccent(style, slot) {
+  var accents = style && style.accents;
+  return accents ? (accents[slot % accents.length] || 1) : 1;
+}
+
 // Play the whole progression with a per-song strum pattern. The pattern is one
 // bar of eighth-note slots ('D' down, 'U' up, 'd'/'u' muted, '-' rest); it
 // repeats every bar a chord is held.
-function renderProgression(chords, capo, bpm, beats, pattern) {
+function renderProgression(chords, capo, bpm, beats, pattern, style) {
   var beatFrames = SR * (60 / (bpm || 90));
-  var eighth = beatFrames / 2;
   var pat = pattern || 'D-------';
   var events = [], pos = 0;
   for (var ci = 0; ci < chords.length; ci++) {
@@ -174,22 +192,54 @@ function renderProgression(chords, capo, bpm, beats, pattern) {
     var end = pos + held;
     var freqs = voiceChord(transposeNotes(KEYS[chords[ci]] || '', capo).split(' '), 3);
     var slot = 0;
-    for (var t = pos; t < end - 1; t += eighth) {
+    for (var t = pos; t < end - 1;) {
       var ch = pat.charAt(slot % pat.length);
+      if (ch !== '-' && ch !== ' ') {
+        var up = (ch === 'U' || ch === 'u');
+        var muted = (ch === 'd' || ch === 'u');
+        events.push({ at: Math.round(t), freqs: freqs, dir: up ? 'U' : 'D',
+                      muted: muted, accent: slotAccent(style, slot) });
+      }
+      t += patternSlotFrames(beatFrames, style, slot);
       slot++;
-      if (ch === '-' || ch === ' ') continue;
-      var up = (ch === 'U' || ch === 'u');
-      var muted = (ch === 'd' || ch === 'u');
-      events.push({ at: Math.round(t), freqs: freqs, dir: up ? 'U' : 'D', muted: muted });
     }
     pos = end;
   }
   var buf = new Float32Array(pos + Math.round(beatFrames * 2)); // ring-out tail
   for (var e = 0; e < events.length; e++) {
-    strumChord(buf, events[e].at, events[e].freqs, events[e].dir, events[e].muted);
+    strumChord(buf, events[e].at, events[e].freqs, events[e].dir, events[e].muted, style, events[e].accent);
   }
   normalize(buf, 0.92);   // chords ride loud, clearly above the metronome
   return floatToPcm16(buf);
+}
+
+function genreChordMs(bpm, beats) {
+  return Math.round(((beats || 4) * 60 / (bpm || 90)) * 1000);
+}
+
+function touchChordBeats(prog) {
+  return Math.min((prog.beats && prog.beats[0]) || 4, 4);
+}
+
+function progressionBounds(prog, bpm) {
+  var bounds = [], acc = 0, beatMs = (60 / (bpm || 90)) * 1000;
+  for (var i = 0; i < prog.chords.length; i++) {
+    acc += ((prog.beats && prog.beats[i]) || 4) * beatMs;
+    bounds.push(acc);
+  }
+  return { bounds: bounds, total: acc };
+}
+
+function startProgression(env, s, prog, page, nowMs) {
+  var bpm = s.bpm || prog.bpm || 90;
+  audioPlay(env, renderProgression(prog.chords, s.capo || 0, bpm, prog.beats, prog.pattern, prog.style));
+  var timing = progressionBounds(prog, bpm);
+  s.progOn = true;
+  s.playSeq = prog.chords.slice();
+  s.playBounds = timing.bounds;
+  s.playStart = nowMs;
+  s.playUntil = nowMs + timing.total;
+  s.playingPage = page;
 }
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
@@ -304,11 +354,22 @@ function audioStop(env) {
   }
 }
 
-// Strum a single chord (touch-to-play on a diagram) — fixed ring, tempo-free.
-function renderChord(name, capo) {
-  var dur = Math.round(SR * 1.8);
+// Strum a single chord using the selected progression's genre feel.
+function renderChord(name, capo, bpm, pattern, style, beats) {
+  var beatFrames = SR * (60 / (bpm || 90));
+  var dur = Math.max(Math.round(SR * 1.8), Math.round(beatFrames * (beats || 4)) + Math.round(beatFrames * 1.5));
   var buf = new Float32Array(dur);
-  strumChord(buf, 0, voiceChord(transposeNotes(KEYS[name] || '', capo).split(' '), 3), 'D', false);
+  var freqs = voiceChord(transposeNotes(KEYS[name] || '', capo).split(' '), 3);
+  var pat = pattern || 'D-------';
+  for (var t = 0, slot = 0; t < dur - Math.round(beatFrames * 1.5); slot++) {
+    var ch = pat.charAt(slot % pat.length);
+    if (ch !== '-' && ch !== ' ') {
+      var up = (ch === 'U' || ch === 'u');
+      var muted = (ch === 'd' || ch === 'u');
+      strumChord(buf, Math.round(t), freqs, up ? 'U' : 'D', muted, style, slotAccent(style, slot));
+    }
+    t += patternSlotFrames(beatFrames, style, slot);
+  }
   normalize(buf, 0.92);
   return floatToPcm16(buf);
 }
@@ -415,42 +476,49 @@ var PROGS = [
   {
     name: 'Easy Starter',
     key: 'G', bpm: 120, pattern: 'D-DU-UDU',   // classic folk D DU UDU
+    style: { stagger: 0.022, ring: 1.9, decay: 3.0, amp: 0.62, accents: [1.18, 0.86, 1.0, 0.92, 0.78, 1.05, 0.86, 1.0] },
     chords: ['G', 'D', 'Em', 'C'],
     notes: 'I-V-vi-IV. Open chords, anthemic.'
   },
   {
     name: 'Classic Rock',
     key: 'E', bpm: 132, pattern: 'DUDUDUDU',    // driving down-up eighths
+    style: { stagger: 0.014, ring: 1.15, decay: 5.0, amp: 0.7, mutedAmp: 0.4, accents: [1.28, 0.82, 1.05, 0.88, 1.18, 0.82, 1.0, 0.88] },
     chords: ['E', 'A', 'B', 'A'],
     notes: 'I-IV-V-IV. Endless loop, big chorus.'
   },
   {
     name: 'Funk Vamp',
     key: 'Em', bpm: 104, pattern: 'DuDuDuDu',   // accented chunk, muted offbeats
+    style: { stagger: 0.008, mutedStagger: 0.005, ring: 0.42, mutedRing: 0.11, decay: 9, mutedDecay: 24, amp: 0.56, mutedAmp: 0.46, accents: [1.22, 0.62, 1.08, 0.64, 1.18, 0.62, 0.98, 0.64] },
     chords: ['Em7', 'A7'], beats: [8, 8],
     notes: 'Dorian. 2 bars each. Great for solos.'
   },
   {
     name: 'Bluesy Jam',
     key: 'A', bpm: 84, pattern: 'D-D-D-D-',     // quarter-note shuffle downs
+    style: { swing: 1.32, stagger: 0.018, ring: 1.35, decay: 4.2, amp: 0.64, accents: [1.28, 0.78, 1.0, 0.72, 1.18, 0.78, 1.0, 0.72] },
     chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
     notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
     name: 'Singer-Songwriter',
     key: 'D', bpm: 112, pattern: 'D-DU-UDU',
+    style: { stagger: 0.024, ring: 2.1, decay: 2.8, amp: 0.6, accents: [1.12, 0.84, 0.96, 0.9, 0.78, 1.08, 0.86, 0.98] },
     chords: ['D', 'A', 'Bm', 'G'],
     notes: 'Everyone knows it. Capo 0.'
   },
   {
     name: 'Jazzy Turnaround',
     key: 'C', bpm: 120, pattern: 'D---',        // comped stab per chord
+    style: { stagger: 0.006, ring: 0.72, decay: 7.5, amp: 0.58, accents: [1.18, 0.7, 0.86, 0.72] },
     chords: ['Cmaj7', 'A7', 'Dm7', 'G7'], beats: [2, 2, 2, 2],
     notes: 'ii-V-I, two beats each.'
   },
   {
     name: 'Moody Anthem',
     key: 'Am', bpm: 76, pattern: 'D---D---',    // one slow strum each half-bar
+    style: { stagger: 0.030, ring: 2.6, decay: 2.2, amp: 0.64, accents: [1.18, 0.82, 0.8, 0.82, 1.02, 0.78, 0.8, 0.78] },
     chords: ['Am', 'F', 'C', 'G'],
     notes: 'vi-IV-I-V. Cinematic.'
   }
@@ -465,7 +533,7 @@ function measureFont(ctx, size, sample) {
 // Draw one full progression page into the box at (x, y, w) with availH height.
 // hlChord (optional) is the sounding chord — its diagram gets a frame; hlIdx
 // (optional, -1 = none) is the index in the sequence to invert while playing.
-function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx) {
+function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing) {
   var bottom = y + availH;
   var capo = env.state.capo || 0;
 
@@ -475,8 +543,14 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx) {
   var badgeW = uiTouchSize(env, 116, { min: 100, max: 148 });
   var badgeH = uiTouchSize(env, 100, { min: 88, max: 128 });
   var bx = x, by = y;
-  ctx.setLineWidth(RULE);
-  ctx.strokeRect(bx, by, badgeW, badgeH);
+  if (playing) {
+    ctx.fillRect(bx, by, badgeW, badgeH);
+    ctx.setColor('#FFFFFF');
+  } else {
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(bx, by, badgeW, badgeH);
+  }
+  env.hitZone(bx, by, badgeW, badgeH, 'strum');
   var keyDisp = transposeChord(p.key, capo);
   var keyFS = Math.min(fitFont(ctx, keyDisp, badgeW - 20, KEY_FS, FONT.title),
                        badgeH - 18);
@@ -484,6 +558,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx) {
   var keyH = measureFont(ctx, keyFS, keyDisp);
   var km = ctx.measureText(keyDisp);
   ctx.fillText(keyDisp, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
+  ctx.setColor('#000000');
 
   // Right of the badge: name / chord sequence / notes as one block,
   // vertically centered against the badge so the tall key letter is balanced.
@@ -652,30 +727,21 @@ module.exports = {
       if (s.progOn) { stopStream(env); s.progOn = false; s.playUntil = 0; }
       else {
         var pp = PROGS[s.page || 0];
-        var bpm = s.bpm || pp.bpm || 90;
-        audioPlay(env, renderProgression(pp.chords, s.capo || 0, bpm, pp.beats, pp.pattern));
-        // Cumulative chord-end times (ms) for the highlight stepping.
-        var bounds = [], acc = 0, beatMs = (60 / bpm) * 1000;
-        for (var bi = 0; bi < pp.chords.length; bi++) {
-          acc += ((pp.beats && pp.beats[bi]) || 4) * beatMs;
-          bounds.push(acc);
-        }
-        s.progOn = true;
-        s.playSeq = pp.chords.slice();
-        s.playBounds = bounds;
-        s.playStart = nowMs;
-        s.playUntil = nowMs + acc + 400;
-        s.playingPage = s.page || 0;
+        startProgression(env, s, pp, s.page || 0, nowMs);
       }
     }
     // Touch a chord diagram to strum just that chord — auto-stops a progression
     // (audioPlay pause/flushes the shared track first).
     if (hit && hit.indexOf('play:') === 0) {
       var cn = hit.slice(5);
-      audioPlay(env, renderChord(cn, s.capo || 0));
+      var cp = PROGS[s.page || 0];
+      var cbpm = s.bpm || cp.bpm || 90;
+      var touchBeats = touchChordBeats(cp);
+      audioPlay(env, renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats));
       s.progOn = false;
-      s.playSeq = [cn]; s.playBounds = [1800]; s.playStart = nowMs;
-      s.playUntil = nowMs + 1800; s.playingPage = s.page || 0;
+      var playMs = genreChordMs(cbpm, touchBeats);
+      s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = nowMs;
+      s.playUntil = nowMs + playMs; s.playingPage = s.page || 0;
     }
 
     // Which chord is sounding right now? Drives the playing highlight; wake at
@@ -688,7 +754,13 @@ module.exports = {
       var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
       env.timeout(Math.max(30, Math.min(nextB, s.playUntil) - nowMs + 20));
     } else if (s.playUntil) {
-      s.playUntil = 0; s.playSeq = null; s.progOn = false;
+      if (s.progOn) {
+        var loopPage = s.playingPage || 0;
+        startProgression(env, s, PROGS[loopPage], loopPage, nowMs);
+        env.timeout(30);
+      } else {
+        s.playUntil = 0; s.playSeq = null;
+      }
     }
 
     ctx.clear('#FFFFFF');
@@ -719,7 +791,7 @@ module.exports = {
         var onPage = (i === s.playingPage);
         var hl = onPage ? activeChord : null;
         var hlIdx = (onPage && s.progOn) ? activeIdx : -1;  // sequence highlight
-        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl, hlIdx);
+        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl, hlIdx, onPage && s.progOn);
       }
     });
 
