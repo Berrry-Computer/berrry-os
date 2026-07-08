@@ -351,15 +351,15 @@ public class VibeNativeActivity extends NativeActivity {
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_ACTION_DONE;
-            return new VibeInputConnection(this, false);
+            return new VibeInputConnection(this, true);
         }
     }
 
     /**
      * BaseInputConnection that forwards IME events to native.
      *
-     * commitText/setComposingText → nativeOnImeCommit (text is delivered as-is;
-     * native treats it like typed characters and appends to env.input.text).
+     * commitText → nativeOnImeCommit (text is delivered as-is; native treats it
+     * like typed characters and appends to env.input.text).
      *
      * deleteSurroundingText → nativeOnImeBackspace (count of chars to delete).
      *
@@ -378,6 +378,7 @@ public class VibeNativeActivity extends NativeActivity {
 
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
+            editable.clear();
             if (text != null && text.length() > 0) {
                 nativeOnImeCommit(text.toString());
             }
@@ -386,23 +387,34 @@ public class VibeNativeActivity extends NativeActivity {
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            /* For now, treat composing text as committed. Means autocorrect
-             * may double-fire chars. Acceptable for v1; revisit if widgets
-             * need a real composing-text concept. */
-            if (text != null && text.length() > 0) {
-                nativeOnImeCommit(text.toString());
-            }
+            editable.clear();
+            if (text != null) editable.append(text);
             return true;
         }
 
         @Override
-        public boolean finishComposingText() { return true; }
+        public boolean finishComposingText() {
+            editable.clear();
+            return true;
+        }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
             if (beforeLength > 0) {
                 nativeOnImeBackspace(beforeLength);
             }
+            editable.clear();
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            return deleteSurroundingText(beforeLength, afterLength);
+        }
+
+        @Override
+        public boolean performEditorAction(int editorAction) {
+            nativeOnImeKey(KeyEvent.KEYCODE_ENTER);
             return true;
         }
 
