@@ -2365,6 +2365,7 @@ static int drain_proxy_queue(void) {
 
 static InputState* g_ime_input = NULL;
 static int* g_ime_needs_render = NULL;
+static int g_keyboard_inset = 0;
 
 void jni_bridge_set_input(InputState* input, int* needs_render) {
     g_ime_input = input;
@@ -2417,6 +2418,14 @@ static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
     }
 }
 
+static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
+    (void)env; (void)cls;
+    if (inset < 0) inset = 0;
+    if (g_keyboard_inset == inset) return;
+    g_keyboard_inset = inset;
+    if (g_ime_needs_render) *g_ime_needs_render = 1;
+}
+
 static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
         jint scancode, jint action, jint meta_state) {
     (void)env; (void)cls;
@@ -2445,6 +2454,7 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnImeCommit",    "(Ljava/lang/String;)V", (void*)ime_on_commit    },
         { "nativeOnImeBackspace", "(I)V",                  (void*)ime_on_backspace },
         { "nativeOnImeKey",       "(I)V",                  (void*)ime_on_key       },
+        { "nativeOnKeyboardInset", "(I)V",                  (void*)on_keyboard_inset },
         { "nativeOnHardwareKey",  "(IIII)V",               (void*)on_hardware_key  },
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
     };
@@ -2505,6 +2515,7 @@ static void call_activity_string(const char* method_name, const char* arg) {
 
 void jni_bridge_show_keyboard(const char* mode) { call_activity_string("showSoftInput", mode ? mode : "text"); }
 void jni_bridge_hide_keyboard(void) { call_activity_void("hideSoftInput"); }
+int jni_bridge_keyboard_inset(void) { return g_keyboard_inset; }
 
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;

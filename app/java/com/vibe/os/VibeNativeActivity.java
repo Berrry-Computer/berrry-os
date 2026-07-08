@@ -3,8 +3,11 @@ package com.vibe.os;
 import android.app.KeyguardManager;
 import android.app.NativeActivity;
 import android.app.role.RoleManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -13,15 +16,25 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.Rect;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.TextView;
 
 /**
  * NativeActivity subclass that provides soft keyboard / IME support.
@@ -39,6 +52,12 @@ public class VibeNativeActivity extends NativeActivity {
     private static final String TAG = "VibeIME";
 
     private InputView imeView;
+    private View keyboardAccessory;
+    private PopupWindow keyboardAccessoryPopup;
+    private TextView ctrlAccessoryButton;
+    private TextView joystickAccessoryButton;
+    private int joystickDirection = 0;
+    private Runnable joystickRepeat;
     private boolean hardwareBridgeEnabled = true;
     private boolean consumeHardwareKeys = true;
 
@@ -46,6 +65,7 @@ public class VibeNativeActivity extends NativeActivity {
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeBackspace(int count);
     public static native void nativeOnImeKey(int keycode);
+    public static native void nativeOnKeyboardInset(int inset);
     public static native void nativeOnHardwareKey(int keycode, int scancode, int action, int metaState);
     public static native void nativeOnNewIntent();
 
@@ -107,6 +127,7 @@ public class VibeNativeActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
         /* A cold-start launch from an alarm PendingIntent must show over the
          * keyguard and wake the screen, or the ring only appears once the user
@@ -123,6 +144,31 @@ public class VibeNativeActivity extends NativeActivity {
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         root.addView(imeView, lp);
+        keyboardAccessory = createKeyboardAccessory();
+        keyboardAccessoryPopup = new PopupWindow(
+            keyboardAccessory,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            keyboardAccessoryHeight(),
+            false);
+        keyboardAccessoryPopup.setTouchable(true);
+        keyboardAccessoryPopup.setOutsideTouchable(false);
+        keyboardAccessoryPopup.setFocusable(false);
+        keyboardAccessoryPopup.setClippingEnabled(false);
+        keyboardAccessoryPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        keyboardAccessoryPopup.setTouchModal(false);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    updateAccessoryInset();
+                    return insets;
+                }
+            });
+        }
+        root.getViewTreeObserver().addOnGlobalLayoutListener(
+            new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override public void onGlobalLayout() { updateAccessoryInset(); }
+            });
 
         Log.i(TAG, "VibeNativeActivity ready, IME view attached; keyboard="
             + getResources().getConfiguration().keyboard);
@@ -299,6 +345,10 @@ public class VibeNativeActivity extends NativeActivity {
                 if (imm != null) {
                     imm.restartInput(imeView);
                     imm.showSoftInput(imeView, InputMethodManager.SHOW_IMPLICIT);
+                    showKeyboardAccessory();
+                    imeView.postDelayed(new Runnable() {
+                        @Override public void run() { updateAccessoryInset(); }
+                    }, 250);
                     Log.i(TAG, "showSoftInput mode=" + imeView.getInputMode());
                 }
             }
@@ -316,15 +366,265 @@ public class VibeNativeActivity extends NativeActivity {
                     imeView.clearFocus();
                     imeView.setFocusable(false);
                     imeView.setFocusableInTouchMode(false);
+                    hideKeyboardAccessory();
                     Log.i(TAG, "hideSoftInput");
                 }
             }
         });
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private int keyboardAccessoryHeight() {
+        return dp(58);
+    }
+
+    private View createKeyboardAccessory() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(6), dp(6), dp(6), dp(6));
+        row.setFocusable(false);
+        row.setBackgroundColor(Color.rgb(214, 218, 226));
+
+        addAccessoryText(row, "\u21e5", "\t");
+        ctrlAccessoryButton = addAccessoryButton(row, "^", new Runnable() {
+            @Override public void run() {
+                if (imeView != null) {
+                    imeView.toggleCtrlLatch();
+                    updateCtrlAccessoryButton();
+                }
+            }
+        });
+        addAccessoryText(row, "\u238b", "\u001b");
+        joystickAccessoryButton = addAccessoryButton(row, "\u2725", new Runnable() {
+            @Override public void run() { }
+        });
+        configureJoystickButton(joystickAccessoryButton);
+        addAccessoryWeightSpacer(row);
+        addAccessoryButton(row, "\u2398", new Runnable() {
+            @Override public void run() { pasteFromClipboard(); }
+        });
+        addAccessoryButton(row, "\u2328\u2304", new Runnable() {
+            @Override public void run() { hideSoftInput(); }
+        });
+        if (imeView != null) {
+            imeView.setCtrlLatchListener(new Runnable() {
+                @Override public void run() { updateCtrlAccessoryButton(); }
+            });
+        }
+        return row;
+    }
+
+    private void addAccessoryText(LinearLayout row, String label, final String text) {
+        addAccessoryButton(row, label, new Runnable() {
+            @Override public void run() {
+                commitAccessoryText(text);
+                if (imeView != null) imeView.requestFocus();
+            }
+        });
+    }
+
+    private TextView addAccessoryButton(LinearLayout row, String label, final Runnable action) {
+        TextView button = new TextView(this);
+        button.setText(label);
+        button.setTextSize(18);
+        button.setGravity(Gravity.CENTER);
+        button.setMinWidth(dp(44));
+        button.setMinHeight(dp(46));
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setFocusable(false);
+        styleAccessoryButton(button, false);
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { action.run(); }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.leftMargin = dp(3);
+        lp.rightMargin = dp(3);
+        row.addView(button, lp);
+        return button;
+    }
+
+    private void addAccessoryWeightSpacer(LinearLayout row) {
+        View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f));
+    }
+
+    private void configureJoystickButton(final TextView button) {
+        if (button == null) return;
+        joystickRepeat = new Runnable() {
+            @Override public void run() {
+                if (joystickDirection != 0) {
+                    sendJoystickDirection(joystickDirection);
+                    button.postDelayed(this, 120);
+                }
+            }
+        };
+        button.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        joystickDirection = 0;
+                        styleAccessoryButton(button, true);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        updateJoystickDirection(button, event);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        updateJoystickDirection(button, event);
+                        if (joystickDirection != 0) sendJoystickDirection(joystickDirection);
+                        stopJoystick(button);
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        stopJoystick(button);
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+    }
+
+    private void updateJoystickDirection(TextView button, MotionEvent event) {
+        float dx = event.getX() - button.getWidth() / 2.0f;
+        float dy = event.getY() - button.getHeight() / 2.0f;
+        int direction = 0;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) > dp(8)) {
+            if (Math.abs(dx) > Math.abs(dy)) {
+                direction = dx < 0 ? 1 : 2;
+            } else {
+                direction = dy < 0 ? 3 : 4;
+            }
+        }
+        if (direction != joystickDirection) {
+            joystickDirection = direction;
+            if (direction != 0) {
+                sendJoystickDirection(direction);
+                button.removeCallbacks(joystickRepeat);
+                button.postDelayed(joystickRepeat, 300);
+            }
+        }
+    }
+
+    private void stopJoystick(TextView button) {
+        joystickDirection = 0;
+        button.removeCallbacks(joystickRepeat);
+        styleAccessoryButton(button, false);
+        if (imeView != null) imeView.requestFocus();
+    }
+
+    private void sendJoystickDirection(int direction) {
+        switch (direction) {
+            case 1:
+                nativeOnImeCommit("\u001b[D");
+                break;
+            case 2:
+                nativeOnImeCommit("\u001b[C");
+                break;
+            case 3:
+                nativeOnImeCommit("\u001b[A");
+                break;
+            case 4:
+                nativeOnImeCommit("\u001b[B");
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void styleAccessoryButton(TextView button, boolean active) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? Color.BLACK : Color.WHITE);
+        bg.setCornerRadius(dp(6));
+        bg.setStroke(dp(1), Color.rgb(190, 194, 202));
+        button.setBackground(bg);
+        button.setTextColor(active ? Color.WHITE : Color.BLACK);
+    }
+
+    private void updateCtrlAccessoryButton() {
+        if (ctrlAccessoryButton == null || imeView == null) return;
+        boolean latched = imeView.isCtrlLatched();
+        ctrlAccessoryButton.setText(latched ? "^*" : "^");
+        styleAccessoryButton(ctrlAccessoryButton, latched);
+    }
+
+    private void commitAccessoryText(String text) {
+        if (text == null || text.length() == 0) return;
+        if (imeView != null && text.length() == 1) {
+            text = imeView.applyCtrlLatch(text);
+            updateCtrlAccessoryButton();
+        }
+        nativeOnImeCommit(text);
+    }
+
+    private void pasteFromClipboard() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) return;
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            if (text != null && text.length() > 0) {
+                nativeOnImeCommit(text.toString());
+            }
+            if (imeView != null) imeView.requestFocus();
+        } catch (Throwable t) {
+            Log.w(TAG, "pasteFromClipboard failed", t);
+        }
+    }
+
+    private void showKeyboardAccessory() {
+        if (keyboardAccessory == null || keyboardAccessoryPopup == null) return;
+        updateAccessoryInset();
+        keyboardAccessory.setVisibility(View.VISIBLE);
+    }
+
+    private void hideKeyboardAccessory() {
+        if (keyboardAccessory != null) keyboardAccessory.setVisibility(View.GONE);
+        if (keyboardAccessoryPopup != null && keyboardAccessoryPopup.isShowing()) {
+            keyboardAccessoryPopup.dismiss();
+        }
+        nativeOnKeyboardInset(0);
+    }
+
+    private void updateAccessoryInset() {
+        if (keyboardAccessory == null || keyboardAccessoryPopup == null) return;
+        if (keyboardAccessory.getVisibility() != View.VISIBLE) return;
+        int bottom = 0;
+        View root = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets insets = root.getRootWindowInsets();
+            if (insets != null) bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        }
+        if (bottom <= 0) {
+            Rect visible = new Rect();
+            root.getWindowVisibleDisplayFrame(visible);
+            bottom = Math.max(0, root.getRootView().getHeight() - visible.bottom);
+        }
+        int h = keyboardAccessoryHeight();
+        int rootH = Math.max(root.getHeight(), root.getRootView().getHeight());
+        int w = Math.max(1, root.getWidth());
+        int y = Math.max(0, rootH - bottom - h);
+        nativeOnKeyboardInset(bottom > 0 ? bottom + h : 0);
+        keyboardAccessoryPopup.setWidth(w);
+        keyboardAccessoryPopup.setHeight(h);
+        if (keyboardAccessoryPopup.isShowing()) {
+            keyboardAccessoryPopup.update(0, y, w, h);
+        } else {
+            keyboardAccessoryPopup.showAtLocation(root, Gravity.TOP | Gravity.LEFT, 0, y);
+        }
+    }
+
     /** Invisible focusable view that owns the IME InputConnection. */
     private static class InputView extends View {
         private String inputMode = "text";
+        private boolean ctrlLatched = false;
+        private Runnable ctrlLatchListener;
 
         InputView(Context ctx) { super(ctx); }
 
@@ -333,6 +633,45 @@ public class VibeNativeActivity extends NativeActivity {
         }
 
         String getInputMode() { return inputMode; }
+
+        void setCtrlLatchListener(Runnable listener) {
+            ctrlLatchListener = listener;
+        }
+
+        boolean isCtrlLatched() { return ctrlLatched; }
+
+        void toggleCtrlLatch() {
+            ctrlLatched = !ctrlLatched;
+            notifyCtrlLatchChanged();
+        }
+
+        String applyCtrlLatch(String text) {
+            if (!ctrlLatched || text == null || text.length() == 0) return text;
+            ctrlLatched = false;
+            notifyCtrlLatchChanged();
+            int control = controlCode(text.charAt(0));
+            if (control <= 0) return text;
+            if (text.length() == 1) return String.valueOf((char) control);
+            return String.valueOf((char) control) + text.substring(1);
+        }
+
+        private void notifyCtrlLatchChanged() {
+            if (ctrlLatchListener != null) ctrlLatchListener.run();
+        }
+
+        private static int controlCode(char c) {
+            if (c >= 'a' && c <= 'z') return c - 'a' + 1;
+            if (c >= 'A' && c <= 'Z') return c - 'A' + 1;
+            switch (c) {
+                case '[': return 27;
+                case '\\': return 28;
+                case ']': return 29;
+                case '^': return 30;
+                case '_': return 31;
+                case '?': return 127;
+                default: return 0;
+            }
+        }
 
         @Override
         public boolean onCheckIsTextEditor() { return true; }
@@ -368,9 +707,11 @@ public class VibeNativeActivity extends NativeActivity {
      */
     private static class VibeInputConnection extends BaseInputConnection {
         private final SpannableStringBuilder editable = new SpannableStringBuilder();
+        private final InputView inputView;
 
         VibeInputConnection(View targetView, boolean fullEditor) {
             super(targetView, fullEditor);
+            inputView = (InputView) targetView;
         }
 
         @Override
@@ -380,7 +721,7 @@ public class VibeNativeActivity extends NativeActivity {
         public boolean commitText(CharSequence text, int newCursorPosition) {
             editable.clear();
             if (text != null && text.length() > 0) {
-                nativeOnImeCommit(text.toString());
+                nativeOnImeCommit(inputView.applyCtrlLatch(text.toString()));
             }
             return true;
         }

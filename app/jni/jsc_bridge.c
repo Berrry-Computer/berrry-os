@@ -2995,6 +2995,9 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
         fclose(bf);
     }
     set_prop_number(ctx, sys, "battery", battery);
+    int keyboard_inset = jni_bridge_keyboard_inset();
+    set_prop_number(ctx, sys, "keyboardInset", keyboard_inset);
+    set_prop_bool(ctx, sys, "keyboardVisible", keyboard_inset > 0);
     set_prop_value(ctx, env, "system", sys);
 
     /* screen + scale (responsive layout) */
