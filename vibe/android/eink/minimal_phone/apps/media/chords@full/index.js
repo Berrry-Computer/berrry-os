@@ -284,6 +284,16 @@ function slotAccent(style, slot) {
   return accents ? (accents[slot % accents.length] || 1) : 1;
 }
 
+function chordNotes(chord, capo) {
+  var raw = KEYS[chord] || '';
+  return transposeNotes(raw, capo || 0).split(' ');
+}
+
+function chordRootFreq(chord, capo, octave) {
+  var m = /^([A-G][#b]?)/.exec(transposeChord(chord, capo || 0));
+  return m ? noteFreq(m[1], octave || 2) : 0;
+}
+
 function smoothEdges(buf, fadeMs) {
   var n = Math.min(buf.length >> 1, Math.max(1, Math.round(SR * (fadeMs || 0.008))));
   for (var i = 0; i < n; i++) {
@@ -348,7 +358,7 @@ function synthMake(prog, capo, bpm, page) {
 
 function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
   var style = syn.prog.style;
-  var freqs = voiceChord(transposeNotes(KEYS[chord] || '', syn.capo).split(' '), 3);
+  var freqs = voiceChord(chordNotes(chord, syn.capo), 3);
   var order = dir === 'U' ? freqs.slice().reverse() : freqs.slice();
   var stag = Math.round(SR * (muted ? styleValue(style, 'mutedStagger', 0.010)
                                       : styleValue(style, 'stagger', 0.020)));
@@ -373,6 +383,56 @@ function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
   }
 }
 
+function synthAddVoice(syn, atFrame, freq, amp, ringSec, decay, muted) {
+  if (!freq) return;
+  var style = syn.prog.style;
+  var ring = Math.round(SR * ringSec);
+  syn.voices.push({
+    start: atFrame,
+    end: atFrame + ring,
+    phase: 0,
+    step: freq * WT_SIZE / SR,
+    env: 1,
+    envMul: Math.exp(-decay / SR),
+    table: styleWave(style, muted),
+    amp: amp
+  });
+}
+
+function synthAddBass(syn, atFrame, chord, slot, fifth) {
+  var style = syn.prog.style;
+  var root = chordRootFreq(chord, syn.capo, 2);
+  var freq = fifth ? root * 1.5 : root;
+  var amp = styleValue(style, 'bassAmp', 0.42) * slotAccent(style, slot);
+  synthAddVoice(syn, atFrame, freq, amp, styleValue(style, 'bassRing', 0.55),
+                styleValue(style, 'bassDecay', 5.2), false);
+}
+
+function synthAddArp(syn, atFrame, chord, slot) {
+  var style = syn.prog.style;
+  var notes = chordNotes(chord, syn.capo);
+  if (!notes.length) return;
+  var seq = style.arpSeq || [0, 2, 1, 2, 0, 2, 1, 2];
+  var idx = seq[slot % seq.length] % notes.length;
+  var freq = noteFreq(notes[idx], styleValue(style, 'arpOct', 4));
+  synthAddVoice(syn, atFrame, freq, styleValue(style, 'arpAmp', 0.34) * slotAccent(style, slot),
+                styleValue(style, 'arpRing', 0.9), styleValue(style, 'arpDecay', 3.2), false);
+}
+
+function synthAddRiff(syn, atFrame, chord, slot) {
+  var style = syn.prog.style;
+  var riff = style.riff || [0, 3, 4, 7];
+  var root = chordRootFreq(chord, syn.capo, styleValue(style, 'riffOct', 3));
+  if (!root) return;
+  var stepFrames = Math.round(syn.beatFrames * styleValue(style, 'riffStep', 0.18));
+  for (var i = 0; i < riff.length; i++) {
+    var freq = root * Math.pow(2, riff[i] / 12);
+    synthAddVoice(syn, atFrame + i * stepFrames, freq,
+                  styleValue(style, 'riffAmp', 0.24) * slotAccent(style, slot),
+                  styleValue(style, 'riffRing', 0.24), styleValue(style, 'riffDecay', 8.5), false);
+  }
+}
+
 function synthScheduleTo(syn, endFrame) {
   var pat = syn.prog.pattern || 'D-------';
   while (syn.nextSlot < endFrame) {
@@ -385,9 +445,17 @@ function synthScheduleTo(syn, endFrame) {
     }
     var ch = pat.charAt(syn.slot % pat.length);
     if (ch !== '-' && ch !== ' ') {
-      var up = (ch === 'U' || ch === 'u');
-      var muted = (ch === 'd' || ch === 'u');
-      synthAddStrum(syn, Math.round(syn.nextSlot), syn.prog.chords[syn.chordIdx], syn.slot, up ? 'U' : 'D', muted);
+      var chord = syn.prog.chords[syn.chordIdx];
+      var at = Math.round(syn.nextSlot);
+      if (ch === 'B') synthAddBass(syn, at, chord, syn.slot, false);
+      else if (ch === 'F') synthAddBass(syn, at, chord, syn.slot, true);
+      else if (ch === 'A') synthAddArp(syn, at, chord, syn.slot);
+      else if (ch === 'R') synthAddRiff(syn, at, chord, syn.slot);
+      else {
+        var up = (ch === 'U' || ch === 'u');
+        var muted = (ch === 'd' || ch === 'u' || ch === 'x');
+        synthAddStrum(syn, at, chord, syn.slot, up ? 'U' : 'D', muted);
+      }
     }
     syn.nextSlot += patternSlotFrames(syn.beatFrames, syn.prog.style, syn.slot);
     syn.slot++;
@@ -787,55 +855,56 @@ function uniqueChords(chords) {
 
 // bpm = the progression's natural tempo (becomes the default when selected).
 // beats = beats held per chord (4 = one bar); omitted means one bar each.
-// pattern = one bar of eighth slots: D/U strum, d/u muted, '-' rest.
+// pattern = one bar of eighth slots:
+// D/U strum, d/u/x muted, B root bass, F fifth bass, A arp note, R riff.
 var PROGS = [
   {
     name: 'Easy Starter',
-    key: 'G', bpm: 120, pattern: 'D-DU-UDU',   // classic folk D DU UDU
-    style: { stagger: 0.022, ring: 1.9, decay: 3.0, amp: 0.62, accents: [1.18, 0.86, 1.0, 0.92, 0.78, 1.05, 0.86, 1.0] },
+    key: 'G', bpm: 120, pattern: 'B-DU-AU-',   // folk strum with a picked color note
+    style: { stagger: 0.022, ring: 1.9, decay: 3.0, amp: 0.58, bassAmp: 0.34, arpAmp: 0.24, arpRing: 0.8, accents: [1.18, 0.86, 1.0, 0.92, 0.78, 1.05, 0.86, 1.0] },
     chords: ['G', 'D', 'Em', 'C'],
     notes: 'I-V-vi-IV. Open chords, anthemic.'
   },
   {
     name: 'Classic Rock',
-    key: 'E', bpm: 132, pattern: 'DUDUDUDU',    // driving down-up eighths
-    style: { stagger: 0.014, ring: 1.15, decay: 5.0, amp: 0.7, mutedAmp: 0.4, accents: [1.28, 0.82, 1.05, 0.88, 1.18, 0.82, 1.0, 0.88] },
+    key: 'E', bpm: 132, pattern: 'BDDUFDDU',    // bass/fifth anchors under driving eighths
+    style: { stagger: 0.014, ring: 1.05, decay: 5.4, amp: 0.62, bassAmp: 0.4, bassRing: 0.34, mutedAmp: 0.4, accents: [1.28, 0.82, 1.05, 0.88, 1.18, 0.82, 1.0, 0.88] },
     chords: ['E', 'A', 'B', 'A'],
     notes: 'I-IV-V-IV. Endless loop, big chorus.'
   },
   {
     name: 'Funk Vamp',
-    key: 'Em', bpm: 104, pattern: 'DuDuDuDu',   // accented chunk, muted offbeats
-    style: { stagger: 0.008, mutedStagger: 0.005, ring: 0.42, mutedRing: 0.11, decay: 9, mutedDecay: 24, amp: 0.56, mutedAmp: 0.46, accents: [1.22, 0.62, 1.08, 0.64, 1.18, 0.62, 0.98, 0.64] },
+    key: 'Em', bpm: 104, pattern: 'xdxUxdRu',   // scratches, stabs, tiny fill
+    style: { stagger: 0.008, mutedStagger: 0.005, ring: 0.36, mutedRing: 0.10, decay: 10, mutedDecay: 26, amp: 0.5, mutedAmp: 0.42, riff: [0, 2, 3], riffStep: 0.13, riffAmp: 0.16, riffRing: 0.13, accents: [1.22, 0.62, 1.08, 0.64, 1.18, 0.62, 0.98, 0.64] },
     chords: ['Em7', 'A7'], beats: [8, 8],
     notes: 'Dorian. 2 bars each. Great for solos.'
   },
   {
     name: 'Bluesy Jam',
-    key: 'A', bpm: 84, pattern: 'D-D-D-D-',     // quarter-note shuffle downs
-    style: { swing: 1.32, stagger: 0.018, ring: 1.35, decay: 4.2, amp: 0.64, accents: [1.28, 0.78, 1.0, 0.72, 1.18, 0.78, 1.0, 0.72] },
+    key: 'A', bpm: 84, pattern: 'B-DRF-D-',     // shuffle comp with blues third riff
+    style: { swing: 1.32, stagger: 0.018, ring: 1.15, decay: 4.8, amp: 0.56, bassAmp: 0.38, bassRing: 0.42, riff: [0, 3, 4, 7], riffStep: 0.16, riffAmp: 0.2, riffRing: 0.18, riffDecay: 9.5, accents: [1.28, 0.78, 1.0, 0.72, 1.18, 0.78, 1.0, 0.72] },
     chords: ['A7', 'D7', 'A7', 'E7', 'D7', 'A7'], beats: [16, 8, 8, 4, 4, 8],
     playBeats: [4, 4, 4, 4, 4, 4],
     notes: '12-bar shuffle. Keys comp, guitar leads.'
   },
   {
     name: 'Singer-Songwriter',
-    key: 'D', bpm: 112, pattern: 'D-DU-UDU',
-    style: { stagger: 0.024, ring: 2.1, decay: 2.8, amp: 0.6, accents: [1.12, 0.84, 0.96, 0.9, 0.78, 1.08, 0.86, 0.98] },
+    key: 'D', bpm: 112, pattern: 'B-DU-UDU',
+    style: { stagger: 0.024, ring: 2.1, decay: 2.8, amp: 0.56, bassAmp: 0.32, accents: [1.12, 0.84, 0.96, 0.9, 0.78, 1.08, 0.86, 0.98] },
     chords: ['D', 'A', 'Bm', 'G'],
     notes: 'Everyone knows it. Capo 0.'
   },
   {
     name: 'Jazzy Turnaround',
-    key: 'C', bpm: 120, pattern: 'D---',        // comped stab per chord
-    style: { stagger: 0.006, ring: 0.72, decay: 7.5, amp: 0.58, accents: [1.18, 0.7, 0.86, 0.72] },
+    key: 'C', bpm: 120, pattern: 'B-D-',        // bass then compact comped stab
+    style: { stagger: 0.006, ring: 0.58, decay: 8.5, amp: 0.5, bassAmp: 0.34, bassRing: 0.28, accents: [1.18, 0.7, 0.86, 0.72] },
     chords: ['Cmaj7', 'A7', 'Dm7', 'G7'], beats: [2, 2, 2, 2],
     notes: 'ii-V-I, two beats each.'
   },
   {
     name: 'Moody Anthem',
-    key: 'Am', bpm: 76, pattern: 'D---D---',    // one slow strum each half-bar
-    style: { stagger: 0.030, ring: 2.6, decay: 2.2, amp: 0.64, accents: [1.18, 0.82, 0.8, 0.82, 1.02, 0.78, 0.8, 0.78] },
+    key: 'Am', bpm: 76, pattern: 'A-A-A-A-',    // slow broken chord pulse
+    style: { stagger: 0.030, ring: 2.2, decay: 2.5, amp: 0.5, arpSeq: [0, 2, 1, 2, 0, 2, 1, 2], arpOct: 4, arpAmp: 0.36, arpRing: 1.15, arpDecay: 2.4, accents: [1.18, 0.82, 0.8, 0.82, 1.02, 0.78, 0.8, 0.78] },
     chords: ['Am', 'F', 'C', 'G'],
     notes: 'vi-IV-I-V. Cinematic.'
   }
