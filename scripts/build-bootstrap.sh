@@ -117,7 +117,6 @@ mkdir -p "$ACTUAL_USR/home"
 # Create .bashrc
 cat > "$ACTUAL_USR/home/.bashrc" << 'BASHRC'
 export PREFIX=/data/data/com.vibe.os/files/usr
-export HOME=$PREFIX/home
 export PATH=$PREFIX/bin:$PREFIX/sbin:$PATH
 export TERM=xterm-256color
 export LANG=en_US.UTF-8
@@ -126,42 +125,49 @@ export CLAUDE_CODE_TMPDIR=$PREFIX/tmp
 export LD_LIBRARY_PATH=$PREFIX/lib
 export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
 
-# Claude Code (no-proot path)
-# Runs the real Linux/arm64 Bun-compiled `claude` ELF binary directly under
-# our bundled glibc 2.36 dynamic linker + bun-shim (path translator). The
-# binary must live on a real filesystem (not /sdcard, which is fuse-mounted
-# and refuses mmap of executable segments). Install it once with:
-#   curl -fsSL https://downloads.claude.ai/claude-code-releases/latest > /tmp/v
-#   curl -fsSL "https://downloads.claude.ai/claude-code-releases/$(cat /tmp/v)/linux-arm64/claude" > $PREFIX/opt/claude
-#   chmod +x $PREFIX/opt/claude
-# export ANTHROPIC_API_KEY=sk-ant-...
-claude() {
-  LD_PRELOAD="$PREFIX/lib/bun-shim.so" \
-    "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" \
-    --library-path "$PREFIX/glibc/lib" \
-    "$PREFIX/opt/claude" "$@"
-  status=$?
-  [ -t 1 ] && printf '\r\n'
-  return "$status"
-}
+if [[ $- == *i* ]]; then
+  # Safety net: if a previous TUI left the tty without echo, restore it so a
+  # fresh interactive shell always has working keypress echo.
+  [ -t 0 ] && stty sane echo 2>/dev/null
+  _vibe_prompt() {
+    local d="${PWD/#$HOME/~}"
+    printf '\033[0;32m%s\033[0m \033[0;97m%s\033[0m ' "$d" "$"
+  }
+  PROMPT_COMMAND=_vibe_prompt
+  PS1=
+fi
 
-# SSH key shared with proot-distro Debian rootfs. The key actually lives in
-# the Debian rootfs at /root/.ssh/id_ed25519 (created by gen-key.sh inside
-# proot). We mirror it to $PREFIX/home/.ssh on real ext4 so ssh — which
-# refuses key files on the FUSE-mounted /sdcard — can find it with the
-# correct 0600 perms. Outside-proot shells set GIT_SSH_COMMAND explicitly
-# because $HOME for on-device claude is /sdcard/berry-os/ (FUSE), so
-# ssh's default ~/.ssh lookup is unusable.
+alias ll='ls -la'
+alias cls='clear'
+
+# SSH key shared from app-private ext4 so ssh does not reject FUSE /sdcard perms.
 if [ -f "$PREFIX/home/.ssh/id_ed25519" ]; then
   export GIT_SSH_COMMAND="ssh -i $PREFIX/home/.ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=$PREFIX/home/.ssh/known_hosts"
 fi
 
-# Aliases
-alias ll='ls -la'
-alias cls='clear'
+# Claude Code via bionic node + JS Bun-API polyfill. The generated upstream
+# cli.js bundle is staged on-device under vibe/claude-node and intentionally
+# ignored by git.
+CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node
+claude() {
+  node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
+  status=$?
+  [ -t 0 ] && stty sane echo 2>/dev/null
+  [ -t 1 ] && printf '\r\n'
+  return "$status"
+}
 
-# Prompt
-PS1='\[\e[1m\]\w\[\e[0m\] \$ '
+# Codex CLI loopback proxy warm start. Probe in a subshell so a successful
+# /dev/tcp connect never leaves readline with a borrowed fd.
+CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}
+if [ -f /sdcard/berry-os/vibe/codex/codex-proxy.js ] && \
+   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then
+  mkdir -p /data/data/com.vibe.os/files/home/.codex
+  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid "$PREFIX/bin/node" \
+    /sdcard/berry-os/vibe/codex/codex-proxy.js \
+    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &
+  disown 2>/dev/null || true
+fi
 
 # Create tmp if missing
 mkdir -p $PREFIX/tmp
@@ -169,6 +175,7 @@ BASHRC
 
 # Create .profile that sources .bashrc
 cat > "$ACTUAL_USR/home/.profile" << 'PROFILE'
+[ -f /sdcard/berry-os/.bashrc ] && . /sdcard/berry-os/.bashrc
 [ -f ~/.bashrc ] && . ~/.bashrc
 PROFILE
 

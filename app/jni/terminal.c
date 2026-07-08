@@ -1174,26 +1174,27 @@ int terminal_start(Terminal* term, const char* shell) {
             chdir("/sdcard");
         }
 
-        /* Restore a shell wrapper for Claude Code.
-           npm's global bin/claude may be a symlink into the package tree, so
-           overwrite it with a standalone launcher rather than writing through
-           the symlink target. Using `node cli.js` is more robust than the
-           previous `node -e 'import(...)'` shim, which could hang before
-           entering the CLI main path. */
+        /* Restore shell wrappers for on-device agents. Keep these in native
+           startup so a stale bootstrap cannot strand Terminal without Claude
+           or Codex after an APK update. */
         {
             char claude_bin[256];
+            char codex_bin[256];
             char open_bin[256];
             char xdg_open_bin[256];
             char termux_open_bin[256];
-            char cli_js[512];
+            char profile_file[512];
+            char bashrc_file[512];
             snprintf(claude_bin, sizeof(claude_bin), "%s/bin/claude", prefix);
+            snprintf(codex_bin, sizeof(codex_bin), "%s/bin/codex", prefix);
             snprintf(open_bin, sizeof(open_bin), "%s/bin/open", prefix);
             snprintf(xdg_open_bin, sizeof(xdg_open_bin), "%s/bin/xdg-open", prefix);
             snprintf(termux_open_bin, sizeof(termux_open_bin), "%s/bin/termux-open-url", prefix);
-            snprintf(cli_js, sizeof(cli_js),
-                     "%s/lib/node_modules/@anthropic-ai/claude-code/cli.js", prefix);
+            snprintf(profile_file, sizeof(profile_file), "%s/.profile", home_buf);
+            snprintf(bashrc_file, sizeof(bashrc_file), "%s/.bashrc", home_buf);
 
             unlink(claude_bin);
+            unlink(codex_bin);
             unlink(open_bin);
             unlink(xdg_open_bin);
             unlink(termux_open_bin);
@@ -1201,12 +1202,87 @@ int terminal_start(Terminal* term, const char* shell) {
             FILE* dst = fopen(claude_bin, "w");
             if (dst) {
                 fprintf(dst, "#!%s/bin/bash\n", prefix);
-                fprintf(dst, "%s/bin/node %s \"$@\"\n", prefix, cli_js);
+                fprintf(dst, "CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node\n");
+                fprintf(dst, "%s/bin/node -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n",
+                        prefix);
                 fprintf(dst, "status=$?\n");
                 fprintf(dst, "[ -t 1 ] && printf '\\r\\n'\n");
                 fprintf(dst, "exit \"$status\"\n");
                 fclose(dst);
                 chmod(claude_bin, 0755);
+            }
+
+            dst = fopen(codex_bin, "w");
+            if (dst) {
+                fprintf(dst, "#!%s/bin/bash\n", prefix);
+                fprintf(dst, "exec %s/bin/bash /sdcard/berry-os/vibe/codex/codex \"$@\"\n",
+                        prefix);
+                fclose(dst);
+                chmod(codex_bin, 0755);
+            }
+
+            if (access(profile_file, F_OK) != 0) {
+                dst = fopen(profile_file, "w");
+                if (dst) {
+                    fputs("[ -f ~/.bashrc ] && . ~/.bashrc\n", dst);
+                    fclose(dst);
+                    chmod(profile_file, 0644);
+                }
+            }
+
+            if (access(bashrc_file, F_OK) != 0) {
+                dst = fopen(bashrc_file, "w");
+                if (dst) {
+                    fprintf(dst, "export PREFIX=%s\n", prefix);
+                    fprintf(dst, "export PATH=%s/bin:%s/sbin:/system/bin:$PATH\n", prefix, prefix);
+                    fputs("export TERM=xterm-256color\n", dst);
+                    fputs("export LANG=en_US.UTF-8\n", dst);
+                    fprintf(dst, "export TMPDIR=%s/tmp\n", prefix);
+                    fprintf(dst, "export CLAUDE_CODE_TMPDIR=%s/tmp\n", prefix);
+                    fprintf(dst, "export LD_LIBRARY_PATH=%s/lib\n", prefix);
+                    fprintf(dst, "export OPENSSL_CONF=%s/etc/tls/openssl.cnf\n", prefix);
+                    fputs("\n", dst);
+                    fputs("if [[ $- == *i* ]]; then\n", dst);
+                    fputs("  [ -t 0 ] && stty sane echo 2>/dev/null\n", dst);
+                    fputs("  _vibe_prompt() {\n", dst);
+                    fputs("    local d=\"${PWD/#$HOME/~}\"\n", dst);
+                    fputs("    printf '\\033[0;32m%s\\033[0m \\033[0;97m%s\\033[0m ' \"$d\" \"$\"\n", dst);
+                    fputs("  }\n", dst);
+                    fputs("  PROMPT_COMMAND=_vibe_prompt\n", dst);
+                    fputs("  PS1=\n", dst);
+                    fputs("fi\n", dst);
+                    fputs("\n", dst);
+                    fprintf(dst, "alias ll='ls -la'\n");
+                    fprintf(dst, "alias cls='clear'\n");
+                    fputs("\n", dst);
+                    fprintf(dst, "if [ -f %s/home/.ssh/id_ed25519 ]; then\n", prefix);
+                    fprintf(dst, "  export GIT_SSH_COMMAND=\"ssh -i %s/home/.ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=%s/home/.ssh/known_hosts\"\n",
+                            prefix, prefix);
+                    fputs("fi\n", dst);
+                    fputs("\n", dst);
+                    fprintf(dst, "CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node\n");
+                    fprintf(dst, "claude() {\n");
+                    fprintf(dst, "  %s/bin/claude \"$@\"\n", prefix);
+                    fprintf(dst, "  status=$?\n");
+                    fprintf(dst, "  [ -t 0 ] && stty sane echo 2>/dev/null\n");
+                    fprintf(dst, "  [ -t 1 ] && printf '\\r\\n'\n");
+                    fprintf(dst, "  return \"$status\"\n");
+                    fprintf(dst, "}\n");
+                    fputs("\n", dst);
+                    fputs("CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}\n", dst);
+                    fputs("if [ -f /sdcard/berry-os/vibe/codex/codex-proxy.js ] && \\\n", dst);
+                    fputs("   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then\n", dst);
+                    fputs("  mkdir -p /data/data/com.vibe.os/files/home/.codex\n", dst);
+                    fprintf(dst, "  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid \"%s/bin/node\" \\\n", prefix);
+                    fputs("    /sdcard/berry-os/vibe/codex/codex-proxy.js \\\n", dst);
+                    fputs("    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &\n", dst);
+                    fputs("  disown 2>/dev/null || true\n", dst);
+                    fputs("fi\n", dst);
+                    fputs("\n", dst);
+                    fputs("mkdir -p $PREFIX/tmp\n", dst);
+                    fclose(dst);
+                    chmod(bashrc_file, 0644);
+                }
             }
 
             const char* browser_launcher =

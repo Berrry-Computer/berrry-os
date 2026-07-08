@@ -91,7 +91,6 @@ mkdir -p "$ACTUAL_USR/home"
 # Create .bashrc
 cat > "$ACTUAL_USR/home/.bashrc" << 'BASHRC'
 export PREFIX=/data/data/com.vibe.os/files/usr
-export HOME=$PREFIX/home
 export PATH=$PREFIX/bin:$PREFIX/sbin:$PATH
 export TERM=xterm-256color
 export LANG=en_US.UTF-8
@@ -100,22 +99,41 @@ export CLAUDE_CODE_TMPDIR=$PREFIX/tmp
 export LD_LIBRARY_PATH=$PREFIX/lib
 export OPENSSL_CONF=$PREFIX/etc/tls/openssl.cnf
 
-# Claude Code
-# export ANTHROPIC_API_KEY=sk-ant-...
+if [[ $- == *i* ]]; then
+  [ -t 0 ] && stty sane echo 2>/dev/null
+  _vibe_prompt() {
+    local d="${PWD/#$HOME/~}"
+    printf '\033[0;32m%s\033[0m \033[0;97m%s\033[0m ' "$d" "$"
+  }
+  PROMPT_COMMAND=_vibe_prompt
+  PS1=
+fi
+
+alias ll='ls -la'
+alias cls='clear'
+
+if [ -f "$PREFIX/home/.ssh/id_ed25519" ]; then
+  export GIT_SSH_COMMAND="ssh -i $PREFIX/home/.ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=$PREFIX/home/.ssh/known_hosts"
+fi
+
+CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node
 claude() {
-  "$PREFIX/bin/node" \
-    "$PREFIX/lib/node_modules/@anthropic-ai/claude-code/cli.js" "$@"
+  node -r "$CLAUDE_NODE_DIR/bun-shim.js" "$CLAUDE_NODE_DIR/launch.cjs" "$@"
   status=$?
+  [ -t 0 ] && stty sane echo 2>/dev/null
   [ -t 1 ] && printf '\r\n'
   return "$status"
 }
 
-# Aliases
-alias ll='ls -la'
-alias cls='clear'
-
-# Prompt
-PS1='\[\e[1m\]\w\[\e[0m\] \$ '
+CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}
+if [ -f /sdcard/berry-os/vibe/codex/codex-proxy.js ] && \
+   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then
+  mkdir -p /data/data/com.vibe.os/files/home/.codex
+  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid "$PREFIX/bin/node" \
+    /sdcard/berry-os/vibe/codex/codex-proxy.js \
+    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &
+  disown 2>/dev/null || true
+fi
 
 # Create tmp if missing
 mkdir -p $PREFIX/tmp
@@ -123,6 +141,7 @@ BASHRC
 
 # Create .profile that sources .bashrc
 cat > "$ACTUAL_USR/home/.profile" << 'PROFILE'
+[ -f /sdcard/berry-os/.bashrc ] && . /sdcard/berry-os/.bashrc
 [ -f ~/.bashrc ] && . ~/.bashrc
 PROFILE
 
