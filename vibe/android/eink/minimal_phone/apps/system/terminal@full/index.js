@@ -908,7 +908,7 @@ module.exports = {
 
     render(ctx, env) {
         var key = env.input.key;
-        var text = env.input.text;
+        var text = env.input.rawText || env.input.text;
         var s = env.state;
 
         // --- Bootstrap detection ---
@@ -1178,7 +1178,7 @@ module.exports = {
             }
         } else if (key === 'Enter') {
             env.termWrite('\r', tab);
-        } else if (key === 'Backspace') {
+        } else if (key === 'Backspace' && !text) {
             env.termWrite('\x7f', tab);
         } else if (keyCode === KEYCODE.N && text === 'N') {
             env.termWrite('/', tab);

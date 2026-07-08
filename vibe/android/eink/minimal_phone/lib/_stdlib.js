@@ -897,6 +897,11 @@ function _fieldFilterValue(prev, raw, filter, opts) {
   var next = prev;
   for (var i = 0; i < raw.length; i++) {
     var ch = raw[i];
+    if (ch === '\x7f' || ch === '\b') {
+      next = next.slice(0, -1);
+      continue;
+    }
+    if (ch < ' ' && !(opts && opts.multiline && ch === '\n')) continue;
     var candidate = next + ch;
     if (typeof filter === 'function') {
       candidate = filter(candidate, next, ch, opts || {});
@@ -959,7 +964,8 @@ function inputField(ctx, env, state, key, opts) {
 
   if (focused) {
     var keyName = env.input.key;
-    if (keyName === 'Backspace') {
+    var rawInput = env.input.rawText || env.input.text || '';
+    if (keyName === 'Backspace' && !rawInput) {
       state[key] = before.slice(0, -1);
     } else if (keyName === 'Enter') {
       submitted = true;
@@ -973,7 +979,7 @@ function inputField(ctx, env, state, key, opts) {
       focused = false;
       env.hideKeyboard();
     } else {
-      var raw = env.input.text;
+      var raw = rawInput;
       if (!raw && keyName && keyName.length === 1) raw = keyName;
       if (raw) state[key] = _fieldFilterValue(before, raw, opts.filter || 'text', opts);
     }

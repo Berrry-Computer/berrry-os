@@ -47,6 +47,22 @@ function normalizeUrl(text) {
     return 'https://www.google.com/search?q=' + encodeURIComponent(url);
 }
 
+function applyTypedTextAtCursor(s, text) {
+    text = String(text || '');
+    for (var i = 0; i < text.length; i++) {
+        var ch = text[i];
+        if (ch === '\x7f' || ch === '\b') {
+            if (s.cursor > 0) {
+                s.input_text = s.input_text.slice(0, s.cursor - 1) + s.input_text.slice(s.cursor);
+                s.cursor--;
+            }
+        } else if (ch >= ' ') {
+            s.input_text = s.input_text.slice(0, s.cursor) + ch + s.input_text.slice(s.cursor);
+            s.cursor++;
+        }
+    }
+}
+
 function tabsApi(env) {
     return env.web && env.web.tabs ? env.web.tabs : null;
 }
@@ -412,9 +428,10 @@ render(ctx, env) {
     }
 
     if (s.typing) {
+        var typedText = env.input.rawText || env.input.text || '';
         if (env.input.key === 'Enter') {
             startUrl(env, s, s.input_text);
-        } else if (env.input.key === 'Backspace') {
+        } else if (env.input.key === 'Backspace' && !typedText) {
             if (s.cursor > 0) {
                 s.input_text = s.input_text.slice(0, s.cursor - 1) + s.input_text.slice(s.cursor);
                 s.cursor--;
@@ -423,22 +440,26 @@ render(ctx, env) {
             s.cursor = Math.max(0, s.cursor - 1);
         } else if (env.input.key === 'ArrowRight') {
             s.cursor = Math.min(s.input_text.length, s.cursor + 1);
-        } else if (env.input.text && env.input.text.length === 1) {
-            s.input_text = s.input_text.slice(0, s.cursor) + env.input.text + s.input_text.slice(s.cursor);
-            s.cursor++;
+        } else if (typedText) {
+            applyTypedTextAtCursor(s, typedText);
         }
     } else if (s.url && env.input.key) {
+        var webText = env.input.rawText || env.input.text || '';
         if (env.input.key === 'PageDown') {
             env.web.scrollBy(Math.floor(chrome.contentH / 2));
         } else if (env.input.key === 'PageUp') {
             env.web.scrollBy(-Math.floor(chrome.contentH / 2));
-        } else if (env.input.key === 'Backspace') {
+        } else if (env.input.key === 'Backspace' && !webText) {
             env.web.deleteSurrounding(-1, 1);
-        } else if (env.input.text && env.input.text.length === 1) {
-            env.web.commitText(env.input.text);
+        } else if (webText) {
+            var text = webText;
+            for (var ti = 0; ti < text.length; ti++) {
+                if (text[ti] === '\x7f' || text[ti] === '\b') env.web.deleteSurrounding(-1, 1);
+                else if (text[ti] >= ' ') env.web.commitText(text[ti]);
+            }
         }
         var keysym = WEB_KEYS[env.input.key];
-        if (keysym && env.input.key !== 'Backspace' && !(env.input.text && env.input.text.length === 1)) {
+        if (keysym && env.input.key !== 'Backspace' && !(webText && webText.length === 1)) {
             env.web.sendKey(keysym, 1, 0);
             env.web.sendKey(keysym, 0, 0);
         }

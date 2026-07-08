@@ -38,6 +38,8 @@ typedef struct {
 
     char text[1024];
     int text_len;
+    char raw_text[1024];
+    int raw_text_len;
 
     const char* hit;
     const char* pressed;       // hit zone under finger on DOWN

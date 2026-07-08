@@ -31,6 +31,8 @@ void input_reset_event(InputState* state) {
     state->ctrl = 0;
     state->text[0] = '\0';
     state->text_len = 0;
+    state->raw_text[0] = '\0';
+    state->raw_text_len = 0;
     state->touch.active = 0;
     state->touch.type = NULL;
     state->swipe.active = 0;
@@ -323,6 +325,10 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
         if (left_shift && c >= 'a' && c <= 'z') c = c - 'a' + 'A';
         state->text[state->text_len++] = c;
         state->text[state->text_len] = '\0';
+        if (state->raw_text_len < 1023) {
+            state->raw_text[state->raw_text_len++] = c;
+            state->raw_text[state->raw_text_len] = '\0';
+        }
     }
 }
 

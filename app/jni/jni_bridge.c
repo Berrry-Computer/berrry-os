@@ -2612,6 +2612,20 @@ static void ime_append_text(const char* s) {
     if (g_ime_needs_render) *g_ime_needs_render = 1;
 }
 
+static void ime_append_raw_text(const char* s) {
+    if (!g_ime_input || !s) return;
+    size_t add = strlen(s);
+    if (g_ime_input->raw_text_len + add >= sizeof(g_ime_input->raw_text)) {
+        add = sizeof(g_ime_input->raw_text) - 1 - g_ime_input->raw_text_len;
+    }
+    if (add > 0) {
+        memcpy(g_ime_input->raw_text + g_ime_input->raw_text_len, s, add);
+        g_ime_input->raw_text_len += add;
+        g_ime_input->raw_text[g_ime_input->raw_text_len] = '\0';
+    }
+    if (g_ime_needs_render) *g_ime_needs_render = 1;
+}
+
 static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
     (void)cls;
     if (!text) return;
@@ -2619,6 +2633,7 @@ static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
     if (utf) {
         pthread_mutex_lock(&g_input_mutex);
         ime_append_text(utf);
+        ime_append_raw_text(utf);
         pthread_mutex_unlock(&g_input_mutex);
         (*env)->ReleaseStringUTFChars(env, text, utf);
     }
@@ -2642,10 +2657,12 @@ static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
     while (count > 0) {
         int n = count > chunk ? chunk : count;
         del[n] = '\0';
-        ime_append_text(del);
+        ime_append_raw_text(del);
         del[n] = 0x7f;
         count -= n;
     }
+    g_ime_input->key = "Backspace";
+    g_ime_input->key_code = 67;  /* AKEYCODE_DEL */
     if (g_ime_needs_render) *g_ime_needs_render = 1;
     pthread_mutex_unlock(&g_input_mutex);
 }
