@@ -262,6 +262,11 @@ static const char* find_path_for_spec(const char* spec) {
     return NULL;
 }
 
+const char* widget_find_js_path(const char* spec) {
+    if (!g_widget_map_ready) widget_scan_init();
+    return find_path_for_spec(spec);
+}
+
 const char* widget_find_icon_path(const char* spec) {
     for (int i = 0; i < g_widget_count; i++) {
         if (strcmp(g_widget_map[i].spec, spec) == 0)

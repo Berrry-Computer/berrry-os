@@ -7,6 +7,9 @@ void widget_scan_init(void);
 /* Load a widget's JS source by spec. Caller frees. */
 char* widget_load_js(const char* spec);
 
+/* Find the index.js/helper path for a spec-like module id, or NULL if none */
+const char* widget_find_js_path(const char* spec);
+
 /* Find the icon.js path for a spec, or NULL if none */
 const char* widget_find_icon_path(const char* spec);
 

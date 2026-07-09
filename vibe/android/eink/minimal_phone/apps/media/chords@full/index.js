@@ -758,6 +758,16 @@ function renderChord(name, capo, bpm, pattern, style, beats) {
   return synthRenderFrames(syn, dur, false);
 }
 
+function openAudioFlowModal(env) {
+  if (!env.cacheShared) return;
+  env.cacheShared('_chordsFlowModal', {
+    spec: 'app.mermaid@full()',
+    params: { kind: 'chords_audio' }
+  });
+  env.cacheShared('_modalHdr', null);
+  env.navigate('app.modal_host@full()', { k: '_chordsFlowModal' });
+}
+
 // Glanceable-from-a-distance text sizes for the diagrams. These are the
 // upper caps (FONT scale tokens, already DPI-scaled natively); fitFont()
 // shrinks toward the min only when a label would overflow its box.
@@ -1089,8 +1099,21 @@ module.exports = {
     var w = env.w, h = env.h, s = env.state;
     var hit = env.input.hit, t = env.input.text;
 
+    // Hot reload keeps env.state but resets module audio vars. If playback was
+    // persisted as "on", the UI can otherwise stop a nonexistent synth instead
+    // of starting a fresh one.
+    if (s.progOn && !_synth) {
+      s.progOn = false;
+      s.streamIdx = null;
+      s.playUntil = 0;
+    }
+    if (s.metroOn && !_synth && !s.progOn) {
+      s.metroOn = false;
+    }
+
     // ── Controls input (menu dropdown + quick capo keys + touch-to-play) ──
     if (hit === 'menu') s.menuOpen = !s.menuOpen;
+    else if (hit === 'flow') { openAudioFlowModal(env); return; }
     else if (hit === 'menu_scrim') s.menuOpen = false;
     if (hit === 'capo_up' || t === '+') s.capo = Math.min(7, (s.capo || 0) + 1);
     if (hit === 'capo_down' || t === '-') s.capo = Math.max(0, (s.capo || 0) - 1);
@@ -1117,7 +1140,7 @@ module.exports = {
     var nowMs = Number(env.system.time);
     // Play progression toggles to Stop while it's running.
     if (hit === 'strum') {
-      if (s.progOn) { stopProgression(env, s); }
+      if (s.progOn && _synth) { stopProgression(env, s); }
       else {
         var pp = PROGS[s.page || 0];
         startProgression(env, s, pp, s.page || 0);
@@ -1167,7 +1190,7 @@ module.exports = {
     ctx.setColor('#000000');
     // All settings live behind the header menu (filled while metronome runs).
     var y = drawHeader(ctx, env, 'Chords',
-      { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }] });
+      { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }, { id: 'flow', label: 'Flow' }] });
     y += GAP * 2;
 
     // One progression per page; the page control is the same compact footer

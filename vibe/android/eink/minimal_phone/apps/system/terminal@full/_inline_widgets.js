@@ -41,7 +41,11 @@ var SPEC_SAFE_RE = /^[a-z0-9.@+_-]+$/i;
 var BOX_TOP_RE = /^\+[-\s]*berrry(\s+modal)?[-\s]*\+?$/;  // group1 set -> modal
 var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trailing + optional)
 
-function trim(s) { return (s || '').replace(/^\s+|\s+$/g, ''); }
+function trim(s) {
+    return (s || '')
+        .replace(/^\s*\u2022\s+/, '')  // assistant prose bullet before widget boxes
+        .replace(/^\s+|\s+$/g, '');
+}
 
 function decode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
 

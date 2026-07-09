@@ -122,6 +122,7 @@ struct JSCBridge {
         JSValueRef exports;  /* GC-protected */
     } modules[MAX_MODULES];
     int module_count;
+    char current_module_id[512];
 };
 
 /* ---- helpers ---- */
@@ -186,6 +187,7 @@ static JSValueRef get_prop(JSContextRef ctx, JSObjectRef obj, const char* name) 
 }
 
 /* Forward declarations */
+static const char* platform_rel_path(const char* path);
 static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* module_id, JSValueRef* exception);
 
 /* Global bridge pointer - only one bridge at a time */
@@ -402,7 +404,9 @@ static int create_widget_instance(JSCBridge* bridge, const char* spec,
 
     /* Evaluate JS (each instance gets own widget_obj for closure isolation) */
     JSValueRef exception = NULL;
-    JSValueRef result = eval_as_module(bridge, js_source, spec, &exception);
+    const char* widget_path = widget_find_js_path(spec);
+    const char* module_id = widget_path ? platform_rel_path(widget_path) : spec;
+    JSValueRef result = eval_as_module(bridge, js_source, module_id, &exception);
 
     if (exception) {
         char* err = jsvalue_to_cstring(bridge->ctx, exception);
@@ -1992,6 +1996,119 @@ static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSOb
 
 /* ---- CommonJS module system ---- */
 
+static const char* platform_rel_path(const char* path) {
+    size_t root_len = strlen(PLATFORM_DIR);
+    if (strncmp(path, PLATFORM_DIR, root_len) == 0 && path[root_len] == '/')
+        return path + root_len + 1;
+    return path;
+}
+
+static int file_exists(const char* path) {
+    return access(path, F_OK) == 0;
+}
+
+static char* read_js_file(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char* data = (char*)malloc(size + 1);
+    if (!data) { fclose(f); return NULL; }
+    fread(data, 1, size, f);
+    data[size] = '\0';
+    fclose(f);
+    LOGI("Loaded module JS: %s (%ld bytes)", path, size);
+    return data;
+}
+
+static void normalize_module_id(char* s) {
+    char out[512];
+    int oi = 0;
+    for (int i = 0; s[i] && oi < (int)sizeof(out) - 1; ) {
+        if (s[i] == '/' && s[i + 1] == '.' && s[i + 2] == '/') {
+            out[oi++] = '/';
+            i += 3;
+        } else if (s[i] == '.' && s[i + 1] == '/') {
+            i += 2;
+        } else {
+            out[oi++] = s[i++];
+        }
+    }
+    out[oi] = '\0';
+    strncpy(s, out, 511);
+    s[511] = '\0';
+}
+
+static void module_spec_from_id(const char* id, char* out, size_t out_sz) {
+    const char* base = strrchr(id, '/');
+    base = base ? base + 1 : id;
+    snprintf(out, out_sz, "%s", base);
+    size_t len = strlen(out);
+    if (len > 3 && strcmp(out + len - 3, ".js") == 0) out[len - 3] = '\0';
+}
+
+static void resolve_require_id(JSCBridge* b, const char* raw_id, char* resolved, size_t resolved_sz) {
+    const char* id = raw_id;
+    if (id[0] == '.' && id[1] == '/') id += 2;
+
+    char with_ext[512];
+    snprintf(with_ext, sizeof(with_ext), "%s%s", id, strstr(id, ".js") ? "" : ".js");
+
+    if (raw_id[0] == '.' && raw_id[1] == '/' && b->current_module_id[0]) {
+        char dir[512];
+        strncpy(dir, b->current_module_id, sizeof(dir) - 1);
+        dir[sizeof(dir) - 1] = '\0';
+        char* slash = strrchr(dir, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(resolved, resolved_sz, "%s/%s", dir, with_ext);
+            normalize_module_id(resolved);
+            char full[768];
+            snprintf(full, sizeof(full), "%s/%s", PLATFORM_DIR, resolved);
+            if (file_exists(full)) return;
+        }
+    }
+
+    char spec[256];
+    module_spec_from_id(with_ext, spec, sizeof(spec));
+    const char* mapped = widget_find_js_path(spec);
+    if (mapped) {
+        snprintf(resolved, resolved_sz, "%s", platform_rel_path(mapped));
+        return;
+    }
+
+    snprintf(resolved, resolved_sz, "%s", with_ext);
+}
+
+static char* load_module_source(const char* resolved) {
+    if (strchr(resolved, '/')) {
+        char full[768];
+        snprintf(full, sizeof(full), "%s/%s", PLATFORM_DIR, resolved);
+        return read_js_file(full);
+    }
+
+    char spec[512];
+    snprintf(spec, sizeof(spec), "%s", resolved);
+    size_t slen = strlen(spec);
+    if (slen > 3 && strcmp(spec + slen - 3, ".js") == 0) spec[slen - 3] = '\0';
+    return widget_load_js(spec);
+}
+
+static int invalidate_module(JSCBridge* bridge, const char* id) {
+    for (int i = 0; i < bridge->module_count; i++) {
+        if (strcmp(bridge->modules[i].id, id) != 0) continue;
+        JSValueRef stale = bridge->modules[i].exports;
+        if (stale && !JSValueIsUndefined(bridge->ctx, stale))
+            JSValueUnprotect(bridge->ctx, stale);
+        bridge->modules[i] = bridge->modules[bridge->module_count - 1];
+        bridge->module_count--;
+        LOGI("Reload: dropped stale module cache entry %s", id);
+        return 1;
+    }
+    return 0;
+}
+
 /* Evaluate JS source as a CommonJS module, return module.exports */
 static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* module_id, JSValueRef* exception) {
     /* Wrap: (function(module, exports, require) { <source> \n;return module.exports;}) */
@@ -2030,9 +2147,17 @@ static JSValueRef eval_as_module(JSCBridge* b, const char* source, const char* m
     JSObjectRef global = JSContextGetGlobalObject(b->ctx);
     JSValueRef require_fn = get_prop(b->ctx, global, "require");
 
+    char prev_module_id[512];
+    strncpy(prev_module_id, b->current_module_id, sizeof(prev_module_id) - 1);
+    prev_module_id[sizeof(prev_module_id) - 1] = '\0';
+    strncpy(b->current_module_id, module_id, sizeof(b->current_module_id) - 1);
+    b->current_module_id[sizeof(b->current_module_id) - 1] = '\0';
+
     JSValueRef args[3] = { mod_obj, exports_obj, require_fn };
     exc = NULL;
     JSValueRef result = JSObjectCallAsFunction(b->ctx, fn, NULL, 3, args, &exc);
+    strncpy(b->current_module_id, prev_module_id, sizeof(b->current_module_id) - 1);
+    b->current_module_id[sizeof(b->current_module_id) - 1] = '\0';
 
     if (exc) {
         if (exception) *exception = exc;
@@ -2054,16 +2179,8 @@ static JSValueRef js_require(JSContextRef ctx, JSObjectRef function,
     char* raw_id = jsvalue_to_cstring(ctx, arguments[0]);
     if (!raw_id) return JSValueMakeUndefined(ctx);
 
-    /* Resolve path: strip leading ./ and ensure .js extension */
-    const char* id = raw_id;
-    if (id[0] == '.' && id[1] == '/') id += 2;
-
     char resolved[512];
-    if (strstr(id, ".js")) {
-        snprintf(resolved, sizeof(resolved), "%s", id);
-    } else {
-        snprintf(resolved, sizeof(resolved), "%s.js", id);
-    }
+    resolve_require_id(b, raw_id, resolved, sizeof(resolved));
 
     /* Check cache */
     for (int i = 0; i < b->module_count; i++) {
@@ -2079,15 +2196,7 @@ static JSValueRef js_require(JSContextRef ctx, JSObjectRef function,
         return JSValueMakeUndefined(ctx);
     }
 
-    /* Load the file — strip .js for widget_load_js which adds it back */
-    char spec[512];
-    strncpy(spec, resolved, sizeof(spec));
-    size_t slen = strlen(spec);
-    if (slen > 3 && strcmp(spec + slen - 3, ".js") == 0) {
-        spec[slen - 3] = '\0';
-    }
-
-    char* source = widget_load_js(spec);
+    char* source = load_module_source(resolved);
     if (!source) {
         LOGE("require: cannot find module '%s'", resolved);
         free(raw_id);
@@ -3666,21 +3775,11 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
         memset(wd, 0, sizeof(WidgetData));
     }
 
-    /* Invalidate require() cache for the reloaded file. Without this, any
-     * widget that did require('<spec>') still sees the OLD exports, and the
-     * old protected ref keeps a dead compiled function alive — which the GC
-     * eventually trips over. Key is the resolved path, which for spec files
-     * equals "<spec>.js" — i.e. the filename we were handed. */
-    for (int i = 0; i < bridge->module_count; i++) {
-        if (strcmp(bridge->modules[i].id, filename) != 0) continue;
-        JSValueRef stale = bridge->modules[i].exports;
-        if (stale && !JSValueIsUndefined(bridge->ctx, stale))
-            JSValueUnprotect(bridge->ctx, stale);
-        bridge->modules[i] = bridge->modules[bridge->module_count - 1];
-        bridge->module_count--;
-        LOGI("Reload: dropped stale module cache entry %s", filename);
-        break;
-    }
+    /* Invalidate require() cache for both legacy basename ids and the newer
+     * platform-relative path ids used by scoped relative require(). */
+    invalidate_module(bridge, filename);
+    const char* js_path = widget_find_js_path(spec);
+    if (js_path) invalidate_module(bridge, platform_rel_path(js_path));
 
     /* If this is an .icon.js file, clear its icon cache entry and re-render */
     char* icon_suffix = strstr(spec, ".icon");
