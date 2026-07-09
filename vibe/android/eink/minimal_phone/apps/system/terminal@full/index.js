@@ -195,6 +195,7 @@ var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var AGENT_HANDOFF = '.agent-handoff.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 var AGENT_DETECT_MS = 60000;
+var TERMINAL_PAGER_MIN_H = 900;
 
 function shellQuote(s) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -475,6 +476,10 @@ function headerActionsFit(ctx, env, title, acts) {
     }
     var avail = (W - PAD) - (backW + GAP + titleW + GAP);
     return total <= avail;
+}
+
+function showTerminalPager(env, s) {
+    return s.tabCount > 1 && env.h >= TERMINAL_PAGER_MIN_H;
 }
 
 // Overflow dropdown: a right-anchored panel listing the actions as rows. Drawn
@@ -832,8 +837,10 @@ module.exports = {
         }
 
         // --- Pager chevrons switch tabs ---
-        if (env.input.hit === '_page_next' && tab < s.tabCount - 1) setActiveTab(s, tab + 1);
-        if (env.input.hit === '_page_prev' && tab > 0) setActiveTab(s, tab - 1);
+        if (showTerminalPager(env, s)) {
+            if (env.input.hit === '_page_next' && tab < s.tabCount - 1) setActiveTab(s, tab + 1);
+            if (env.input.hit === '_page_prev' && tab > 0) setActiveTab(s, tab - 1);
+        }
         tab = syncTabs(env, s);
 
         // --- Back handling: tap "< Back" or hardware Back key ---
@@ -1037,7 +1044,8 @@ module.exports = {
         keyboardInset = Math.max(0, Math.min(env.h - headerY, keyboardInset));
         var usableH = env.h - keyboardInset;
         var pagerIndicatorH = uiCompactPagerHeight(env);
-        var pagerH = s.tabCount > 1 ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip
+        var showPager = showTerminalPager(env, s);
+        var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip only on tall screens
         var termH = Math.max(0, usableH - headerY - pagerH);
 
         if (env.termAlive(tab)) {
@@ -1072,8 +1080,11 @@ module.exports = {
             }
         }
 
-        // Tab pager (shared widget; only shows when multiple tabs)
-        drawPageIndicator(ctx, env, tab, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+        // Tab pager: short screens keep the rows for terminal output; swipe and
+        // RS+1..4 still switch tabs.
+        if (showPager) {
+            drawPageIndicator(ctx, env, tab, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+        }
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
