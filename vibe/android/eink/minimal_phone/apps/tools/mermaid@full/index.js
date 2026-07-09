@@ -227,7 +227,7 @@ module.exports = {
   render: function(ctx, env) {
     var pages = pagesFor(env), s = env.state;
     if (s.page >= pages.length) s.page = 0;
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Mermaid', subtitle: (s.page + 1) + '/' + pages.length });
+    if (env.cacheShared) env.cacheShared('_modalHdr', { title: pages[s.page].title });
     ctx.clear('#FFFFFF');
 
     var pagerH = uiCompactPagerHeight(env);
@@ -243,12 +243,8 @@ module.exports = {
       indicator: false,
       renderItem: function(i, x, y, w) {
         var p = pages[i];
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.heading);
-        ctx.fillText(p.title, x + PAD, y + PAD);
-
         var textH = Math.min(130, Math.round(areaH * 0.22));
-        var graphY = y + PAD + FONT.heading + GAP;
+        var graphY = y + PAD;
         var graphH = areaH - (graphY - y) - textH - GAP * 3;
         drawGraph(ctx, parseMermaid(p.mermaid), x, graphY, w, graphH);
 
@@ -259,7 +255,7 @@ module.exports = {
     });
 
     if (res.page !== s.page && env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: 'Mermaid', subtitle: (res.page + 1) + '/' + pages.length });
+      env.cacheShared('_modalHdr', { title: pages[res.page].title });
     }
     drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
   }
