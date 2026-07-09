@@ -11,10 +11,10 @@ var CHORD_AUDIO_PAGES = [
       '  participant Chords\n' +
       '  participant Synth\n' +
       '  participant AudioTrack\n' +
-      '  User->>Chords: tap play / chord\n' +
-      '  Chords->>Synth: start or refresh\n' +
-      '  Synth->>AudioTrack: PCM chunks\n' +
-      '  AudioTrack->>User: sound\n'
+      '  User->>Chords: tap play / chord (input cost)\n' +
+      '  Chords->>Synth: start/refresh (state + alloc)\n' +
+      '  Synth->>AudioTrack: PCM chunks (CPU + copy)\n' +
+      '  AudioTrack->>User: sound (hardware drain)\n'
   },
   {
     title: 'Chunk Loop',
@@ -25,10 +25,10 @@ var CHORD_AUDIO_PAGES = [
       '  participant Synth\n' +
       '  participant JNI\n' +
       '  participant AudioTrack\n' +
-      '  Timer->>Synth: frames\n' +
-      '  Synth->>JNI: PCM16\n' +
-      '  JNI->>AudioTrack: queue\n' +
-      '  AudioTrack-->>Timer: refill before empty\n'
+      '  Timer->>Synth: frames (schedule jitter)\n' +
+      '  Synth->>JNI: PCM16 (CPU + buffer reuse)\n' +
+      '  JNI->>AudioTrack: queue (copy + write)\n' +
+      '  AudioTrack-->>Timer: refill before empty (deadline)\n'
   },
   {
     title: 'Reload Split',
@@ -40,11 +40,11 @@ var CHORD_AUDIO_PAGES = [
       '  participant Module\n' +
       '  participant UI\n' +
       '  participant Audio\n' +
-      '  Reload->>State: state\n' +
-      '  Reload->>Module: globals reset\n' +
-      '  State->>UI: may show on\n' +
-      '  Module->>Audio: handles null\n' +
-      '  Audio-->>UI: stop\n'
+      '  Reload->>State: state kept (disk truth)\n' +
+      '  Reload->>Module: globals reset (live cost)\n' +
+      '  State->>UI: may show on (stale flag)\n' +
+      '  Module->>Audio: handles null (no stream)\n' +
+      '  Audio-->>UI: stop (repair state)\n'
   },
   {
     title: 'Desired Rule',
@@ -55,16 +55,19 @@ var CHORD_AUDIO_PAGES = [
       '  participant UI\n' +
       '  participant Audio\n' +
       '  participant User\n' +
-      '  State->>UI: settings only\n' +
-      '  UI->>Audio: ask live truth\n' +
-      '  Audio-->>UI: playing if handles exist\n' +
-      '  Audio-->>UI: stopped if missing\n' +
-      '  User->>Audio: next tap starts fresh\n'
+      '  State->>UI: settings only (cheap)\n' +
+      '  UI->>Audio: ask live truth (sync check)\n' +
+      '  Audio-->>UI: playing if handles exist (valid)\n' +
+      '  Audio-->>UI: stopped if missing (repair)\n' +
+      '  User->>Audio: next tap starts fresh (startup)\n'
   }
 ];
 
 var GRAPH_X_PAD = 4;
 var GRAPH_Y_PAD = 2;
+var MSG_LABEL_GAP = 8;
+var MSG_LABEL_PAD_X = 3;
+var MSG_LABEL_PAD_Y = 2;
 
 function pagesFor(env) {
   var p = env.params || {};
@@ -335,11 +338,17 @@ function drawSequence(ctx, seq, x, y, w, h) {
     var maxW = w - PAD * 2;
     var lines = wrapText(ctx, label, maxW);
     if (lines.length > 2) lines = lines.slice(0, 2);
-    var tx = (x1 + x2) / 2, ty = yy - (lines.length * (fs + 2)) - 3;
+    var labelH = lines.length * (fs + 2);
+    var tx = (x1 + x2) / 2, ty = yy - labelH - MSG_LABEL_GAP - MSG_LABEL_PAD_Y;
     var bgW = 0;
     for (var bw = 0; bw < lines.length; bw++) bgW = Math.max(bgW, ctx.measureText(lines[bw]).width);
+    var minTx = x + PAD + bgW / 2 + MSG_LABEL_PAD_X;
+    var maxTx = x + w - PAD - bgW / 2 - MSG_LABEL_PAD_X;
+    if (tx < minTx) tx = minTx;
+    if (tx > maxTx) tx = maxTx;
     ctx.setColor('#FFFFFF');
-    ctx.fillRect(tx - bgW / 2 - 3, ty - 1, bgW + 6, lines.length * (fs + 2) + 2);
+    ctx.fillRect(tx - bgW / 2 - MSG_LABEL_PAD_X, ty - MSG_LABEL_PAD_Y,
+                 bgW + MSG_LABEL_PAD_X * 2, labelH + MSG_LABEL_PAD_Y * 2);
     ctx.setColor('#000000');
     for (var l = 0; l < lines.length; l++) {
       var tw = ctx.measureText(lines[l]).width;
