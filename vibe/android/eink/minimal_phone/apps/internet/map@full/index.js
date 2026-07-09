@@ -901,7 +901,7 @@ function normalizeLabelName(name) {
 
 function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
   var w = tm.width + 8;
-  var h = FONT.small + 8;
+  var h = (tm.height || FONT.small) + 8;
   var candidates = [
     { x: x + r + 4, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
     { x: x - r - 4 - w, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
@@ -926,15 +926,25 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
 
   ctx.setFont(FONT.small);
   var name = pin.name || '';
-  var tm = ctx.measureText(name);
+  var detail = pin.label || '';
+  var maxLabelW = Math.min(210, Math.max(96, W - 24));
+  var nameLine = truncateText(ctx, name, maxLabelW);
+  var detailLine = detail ? truncateText(ctx, detail, maxLabelW) : '';
+  var nameM = ctx.measureText(nameLine);
+  var detailM = detailLine ? ctx.measureText(detailLine) : { width: 0 };
+  var lineH = mapLineH(FONT.small);
+  var tm = {
+    width: Math.max(nameM.width, detailM.width),
+    height: detailLine ? lineH * 2 : lineH
+  };
   var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
   if (!rect && !pin.star) return;
   if (!rect) {
     rect = {
       x: Math.max(2, Math.min(W - tm.width - 10, x + r + 4)),
-      y: Math.min(labelBottom - FONT.small - 8, cy - Math.floor(FONT.small / 2) - 2),
+      y: Math.min(labelBottom - tm.height - 8, cy - Math.floor(tm.height / 2) - 2),
       w: tm.width + 8,
-      h: FONT.small + 8
+      h: tm.height + 8
     };
   }
   if (labelBoxes) labelBoxes.push(rect);
@@ -944,8 +954,9 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   ctx.setColor('#FFFFFF');
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
   ctx.setColor('#000000');
-  ctx.fillText(name, lx, ly);
-  if (pin.star) ctx.fillText(name, lx + 1, ly); // faux-bold
+  ctx.fillText(nameLine, lx, ly);
+  if (pin.star) ctx.fillText(nameLine, lx + 1, ly); // faux-bold
+  if (detailLine) ctx.fillText(detailLine, lx, ly + lineH);
 }
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY, visiblePins) {
