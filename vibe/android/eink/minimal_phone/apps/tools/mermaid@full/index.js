@@ -8,22 +8,23 @@ var CHORD_AUDIO_PAGES = [
     mermaid:
       'flowchart TD\n' +
       '  tap["tap play / chord"] --> js["chords render() input"]\n' +
-      '  js --> synth["startProgression / renderChord"]\n' +
-      '  synth --> stream["MODE_STREAM AudioTrack"]\n' +
-      '  stream --> write["AudioTrack.write PCM16"]\n' +
+      '  js --> synth["synth start"]\n' +
+      '  synth --> stream["AudioTrack stream"]\n' +
+      '  stream --> write["write PCM16"]\n' +
       '  write --> speaker["speaker"]\n'
   },
   {
     title: 'Chunk Loop',
-    text: 'Progression playback is a repeating producer loop: synth a chunk, copy to JNI, write to AudioTrack, then queue the next chunk.',
+    text: 'Progression playback is a producer ahead of the speaker: JS keeps chunks queued while AudioTrack drains them at hardware pace.',
     mermaid:
       'flowchart TD\n' +
-      '  tick["queueSynthChunk"] --> gen["synthRenderChunk"]\n' +
-      '  gen --> float["Float32 mix buffer"]\n' +
-      '  float --> pcm["PCM16 Uint8Array"]\n' +
-      '  pcm --> jni["JNI byte[] buffer"]\n' +
-      '  jni --> track["AudioTrack.write"]\n' +
-      '  track --> tick\n'
+      '  timer["JS timer"] --> plan["next frames"]\n' +
+      '  plan --> synth["synth float"]\n' +
+      '  synth --> pcm["PCM16 bytes"]\n' +
+      '  pcm --> jni["JNI copy"]\n' +
+      '  jni --> track["AudioTrack queue"]\n' +
+      '  track --> speaker["speaker drain"]\n' +
+      '  track --> refill["refill before empty"]\n'
   },
   {
     title: 'Reload Split',
@@ -32,8 +33,8 @@ var CHORD_AUDIO_PAGES = [
       'flowchart TD\n' +
       '  reload["hot reload"] --> state["env.state persists"]\n' +
       '  reload --> vars["module vars reset"]\n' +
-      '  state --> ui["progOn / metroOn may say on"]\n' +
-      '  vars --> dead["_synth / _streamTrack null"]\n' +
+      '  state --> ui["UI says on"]\n' +
+      '  vars --> dead["audio handles null"]\n' +
       '  ui --> mismatch["UI can disagree with audio"]\n' +
       '  dead --> mismatch\n'
   },
@@ -49,6 +50,9 @@ var CHORD_AUDIO_PAGES = [
       '  stopped --> fresh["next tap starts fresh stream"]\n'
   }
 ];
+
+var GRAPH_X_PAD = 4;
+var GRAPH_Y_PAD = 2;
 
 function pagesFor(env) {
   var p = env.params || {};
@@ -66,7 +70,7 @@ function parseMermaid(src) {
   var nodes = {}, order = [], edges = [], rankdir = 'TD';
   function ensure(id, label) {
     if (!nodes[id]) { nodes[id] = { id: id, label: label || id }; order.push(id); }
-    else if (label) nodes[id].label = label;
+    else if (label && label !== id) nodes[id].label = label;
     return nodes[id];
   }
   function nodeRef(raw) {
@@ -135,11 +139,11 @@ function layoutGraph(g, ctx, w, h) {
                 : maxLayer * boxW + (maxLayer - 1) * colGap;
   var rawH = lr ? maxLayer * boxH + (maxLayer - 1) * rowGap
                 : (maxRank + 1) * boxH + maxRank * rowGap;
-  var scale = Math.min((w - PAD * 2) / Math.max(1, rawW), (h - PAD * 2) / Math.max(1, rawH));
+  var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, rawW), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
-  scale = Math.min(1, scale);
-  var ox = Math.max(PAD, (w - rawW * scale) / 2);
-  var oy = Math.max(PAD, (h - rawH * scale) / 2);
+  scale = Math.min(1.65, scale);
+  var ox = Math.max(GRAPH_X_PAD, (w - rawW * scale) / 2);
+  var oy = Math.max(GRAPH_Y_PAD, (h - rawH * scale) / 2);
   for (var li = 0; li <= maxRank; li++) {
     var layer = layers[li] || [];
     var layerW = lr ? boxW : layer.length * boxW + Math.max(0, layer.length - 1) * colGap;
@@ -177,6 +181,27 @@ function arrow(ctx, x1, y1, x2, y2) {
   ctx.fillPolygon([x2, y2, bx + px * sz * 0.55, by + py * sz * 0.55, bx - px * sz * 0.55, by - py * sz * 0.55]);
 }
 
+function fitNodeLabel(ctx, text, w, h, baseFs) {
+  var pad = 8;
+  for (var fs = baseFs; fs >= 9; fs--) {
+    ctx.setFont(fs);
+    var lines = wrapText(ctx, text, w - pad * 2);
+    var lh = fs + 2;
+    if (lines.length * lh <= h - pad) return { fs: fs, lines: lines, lh: lh };
+  }
+  ctx.setFont(9);
+  var maxLines = Math.max(1, Math.floor((h - pad) / 11));
+  var out = wrapText(ctx, text, w - pad * 2).slice(0, maxLines);
+  if (out.length) {
+    var last = out.length - 1;
+    while (out[last].length > 1 && ctx.measureText(out[last] + '..').width > w - pad * 2) {
+      out[last] = out[last].slice(0, -1);
+    }
+    if (out[last] !== text) out[last] += '..';
+  }
+  return { fs: 9, lines: out, lh: 11 };
+}
+
 function drawGraph(ctx, g, x, y, w, h) {
   var lay = layoutGraph(g, ctx, w, h);
   var pos = lay.pos;
@@ -194,8 +219,8 @@ function drawGraph(ctx, g, x, y, w, h) {
     if (!p) continue;
     ctx.setColor('#FFFFFF'); ctx.fillRect(x + p.x, y + p.y, p.w, p.h);
     ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x + p.x, y + p.y, p.w, p.h);
-    var lines = wrapText(ctx, n.label, p.w - 8);
-    var lh = fs + 2, ty = y + p.y + Math.max(3, (p.h - lines.length * lh) / 2);
+    var fit = fitNodeLabel(ctx, n.label, p.w, p.h, fs);
+    var lines = fit.lines, lh = fit.lh, ty = y + p.y + Math.max(3, (p.h - lines.length * lh) / 2);
     for (var l = 0; l < lines.length; l++) {
       var m = ctx.measureText(lines[l]);
       ctx.fillText(lines[l], x + p.x + (p.w - m.width) / 2, ty + l * lh);
@@ -243,8 +268,8 @@ module.exports = {
       indicator: false,
       renderItem: function(i, x, y, w) {
         var p = pages[i];
-        var textH = Math.min(130, Math.round(areaH * 0.22));
-        var graphY = y + PAD;
+        var textH = Math.min(96, Math.round(areaH * 0.16));
+        var graphY = y + GRAPH_Y_PAD;
         var graphH = areaH - (graphY - y) - textH - GAP * 3;
         drawGraph(ctx, parseMermaid(p.mermaid), x, graphY, w, graphH);
 

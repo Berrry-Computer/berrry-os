@@ -65,10 +65,16 @@ void webview_destroy(void) {}
 void webview_set_app(struct android_app* app) { (void)app; }
 void webview_ensure_started(void) {}
 void webview_set_view_height(int h) { (void)h; }
+void webview_set_rect(int x, int y, int w, int h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
+void webview_show(void) {}
+void webview_hide(void) {}
 void webview_load(const char* url) { (void)url; }
 int  webview_is_ready(void) { return 0; }
 int  webview_is_loading(void) { return 0; }
 void webview_scroll_to_page(int page) { (void)page; }
+void webview_scroll_by(int dy) { (void)dy; }
 int  webview_capture(void) { return 0; }
 int  webview_get_page(void) { return 0; }
 int  webview_get_total_pages(void) { return 0; }
@@ -86,6 +92,23 @@ void webview_commit_text(const char* text) { (void)text; }
 void webview_delete_surrounding(int offset, uint32_t n_chars) {
     (void)offset; (void)n_chars;
 }
+int  webview_tab_create(const char* url) { (void)url; return 0; }
+void webview_tab_switch(int id) { (void)id; }
+void webview_tab_close(int id) { (void)id; }
+int  webview_tab_active(void) { return 0; }
+int  webview_tab_count(void) { return 0; }
+int  webview_tab_id_at(int index) { (void)index; return 0; }
+const char* webview_tab_title_at(int index) { (void)index; return ""; }
+const char* webview_tab_url_at(int index) { (void)index; return ""; }
+int  webview_tab_loading_at(int index) { (void)index; return 0; }
+void webview_set_chrome_rects(int tab_x, int tab_y, int tab_w, int tab_h,
+                              int back_x, int back_y, int back_w, int back_h,
+                              int fwd_x, int fwd_y, int fwd_w, int fwd_h) {
+    (void)tab_x; (void)tab_y; (void)tab_w; (void)tab_h;
+    (void)back_x; (void)back_y; (void)back_w; (void)back_h;
+    (void)fwd_x; (void)fwd_y; (void)fwd_w; (void)fwd_h;
+}
+int  webview_consume_chrome_action(void) { return 0; }
 int  webview_pump(void) { return 0; }
 const uint32_t* webview_get_pixels(void) { return NULL; }
 int  webview_pixels_dirty(void) { return 0; }
