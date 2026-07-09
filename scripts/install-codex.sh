@@ -38,6 +38,23 @@ rm -rf "$OPT"; mkdir -p "$PREFIX/opt"
 mv "$SRC" "$OPT"
 chmod +x "$OPT/bin/codex" "$OPT/codex-path/rg" "$OPT/codex-resources/bwrap" 2>/dev/null || true
 
+# The npm vendor tree includes a GNU/Linux aarch64 `rg` with interpreter
+# /lib/ld-linux-aarch64.so.1. Android cannot exec it, and Codex prepends
+# codex-path ahead of $PREFIX/bin for child shell commands. Keep the original
+# for inspection, but make the PATH alias dispatch to the Android build.
+if [ -x "$PREFIX/bin/rg" ] && [ -e "$OPT/codex-path/rg" ]; then
+  if [ ! -e "$OPT/codex-path/rg.linux" ]; then
+    mv "$OPT/codex-path/rg" "$OPT/codex-path/rg.linux"
+  else
+    rm -f "$OPT/codex-path/rg"
+  fi
+  cat >"$OPT/codex-path/rg" <<EOF
+#!/data/data/com.vibe.os/files/usr/bin/bash
+exec /data/data/com.vibe.os/files/usr/bin/rg "\$@"
+EOF
+  chmod +x "$OPT/codex-path/rg"
+fi
+
 echo "  installing wrapper + proxy"
 install -m 0755 "$REPO/vibe/codex/codex" "$PREFIX/bin/codex"
 cp "$REPO/vibe/codex/codex-proxy.js" "$OPT/codex-proxy.js"   # fallback copy

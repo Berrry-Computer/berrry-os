@@ -76,8 +76,11 @@ routing, TLS, and the app-server are all healthy and only auth is missing.
 
 ## Known rough edges
 - `WARNING: proceeding, even though we could not create PATH aliases: Function
-  not implemented` prints on every run — codex tries to hardlink/symlink its
-  bundled tools into a PATH dir; harmless (it falls back to the bundled `rg`).
+  not implemented` can print when codex tries to hardlink/symlink bundled tools
+  into a PATH dir. On Android the bundled GNU/Linux `rg` is not usable
+  (`/lib/ld-linux-aarch64.so.1` is absent), while `$PREFIX/bin/rg` is the working
+  Android build. `scripts/install-codex.sh` replaces `codex-path/rg` with a
+  wrapper to `$PREFIX/bin/rg` so Codex child shells do not shadow the good binary.
 - Editing files under `/sdcard` may hit the same `flock` ENOSYS if codex locks
   in the working tree; prefer running codex against repos on `/data`, or expect
   occasional lock warnings on `/sdcard`.
