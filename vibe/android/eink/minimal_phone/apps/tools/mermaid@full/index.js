@@ -1,53 +1,65 @@
-// app.mermaid@full - tiny Mermaid flowchart viewer for modal explanations.
-// Supports a focused subset: flowchart TD/LR, A["label"], and A --> B.
+// app.mermaid@full - tiny Mermaid viewer for modal explanations.
+// Supports focused subsets: flowchart TD/LR and sequenceDiagram messages.
 
 var CHORD_AUDIO_PAGES = [
   {
     title: 'Tap To Sound',
     text: 'A tap creates or refreshes the live synth, then feeds PCM chunks into one Android AudioTrack.',
     mermaid:
-      'flowchart TD\n' +
-      '  tap["tap play / chord"] --> js["chords render() input"]\n' +
-      '  js --> synth["synth start"]\n' +
-      '  synth --> stream["AudioTrack stream"]\n' +
-      '  stream --> write["write PCM16"]\n' +
-      '  write --> speaker["speaker"]\n'
+      'sequenceDiagram\n' +
+      '  participant User\n' +
+      '  participant Chords\n' +
+      '  participant Synth\n' +
+      '  participant AudioTrack\n' +
+      '  User->>Chords: tap play / chord\n' +
+      '  Chords->>Synth: start or refresh\n' +
+      '  Synth->>AudioTrack: PCM chunks\n' +
+      '  AudioTrack->>User: sound\n'
   },
   {
     title: 'Chunk Loop',
     text: 'Progression playback is a producer ahead of the speaker: JS keeps chunks queued while AudioTrack drains them at hardware pace.',
     mermaid:
-      'flowchart TD\n' +
-      '  timer["JS timer"] --> plan["next frames"]\n' +
-      '  plan --> synth["synth float"]\n' +
-      '  synth --> pcm["PCM16 bytes"]\n' +
-      '  pcm --> jni["JNI copy"]\n' +
-      '  jni --> track["AudioTrack queue"]\n' +
-      '  track --> speaker["speaker drain"]\n' +
-      '  track --> refill["refill before empty"]\n'
+      'sequenceDiagram\n' +
+      '  participant Timer\n' +
+      '  participant Synth\n' +
+      '  participant JNI\n' +
+      '  participant AudioTrack\n' +
+      '  Timer->>Synth: frames\n' +
+      '  Synth->>JNI: PCM16\n' +
+      '  JNI->>AudioTrack: queue\n' +
+      '  AudioTrack-->>Timer: refill before empty\n'
   },
   {
     title: 'Reload Split',
     text: 'Hot reload preserves widget state, but live audio handles are module globals and are reset.',
     mermaid:
-      'flowchart TD\n' +
-      '  reload["hot reload"] --> state["env.state persists"]\n' +
-      '  reload --> vars["module vars reset"]\n' +
-      '  state --> ui["UI says on"]\n' +
-      '  vars --> dead["audio handles null"]\n' +
-      '  ui --> mismatch["UI can disagree with audio"]\n' +
-      '  dead --> mismatch\n'
+      'sequenceDiagram\n' +
+      '  participant Reload\n' +
+      '  participant State\n' +
+      '  participant Module\n' +
+      '  participant UI\n' +
+      '  participant Audio\n' +
+      '  Reload->>State: state\n' +
+      '  Reload->>Module: globals reset\n' +
+      '  State->>UI: may show on\n' +
+      '  Module->>Audio: handles null\n' +
+      '  Audio-->>UI: stop\n'
   },
   {
     title: 'Desired Rule',
     text: 'Persistent state should store settings. Playback truth should come from live audio resources.',
     mermaid:
-      'flowchart TD\n' +
-      '  settings["persistent settings"] --> page["page / bpm / capo"]\n' +
-      '  live["live audio truth"] --> synth["_synth exists"]\n' +
-      '  synth --> playing["playing"]\n' +
-      '  miss["_synth missing"] --> stopped["force stopped"]\n' +
-      '  stopped --> fresh["next tap starts fresh stream"]\n'
+      'sequenceDiagram\n' +
+      '  participant State\n' +
+      '  participant UI\n' +
+      '  participant Audio\n' +
+      '  participant User\n' +
+      '  State->>UI: settings only\n' +
+      '  UI->>Audio: ask live truth\n' +
+      '  Audio-->>UI: playing if handles exist\n' +
+      '  Audio-->>UI: stopped if missing\n' +
+      '  User->>Audio: next tap starts fresh\n'
   }
 ];
 
@@ -95,6 +107,34 @@ function parseMermaid(src) {
     }
   }
   return { nodes: nodes, order: order, edges: edges, rankdir: rankdir };
+}
+
+function isSequence(src) {
+  return /^\s*sequenceDiagram\b/i.test(src || '');
+}
+
+function parseSequence(src) {
+  var lines = (src || '').split('\n');
+  var parts = [], seen = {}, messages = [];
+  function add(name) {
+    name = (name || '').trim();
+    if (!name || seen[name]) return;
+    seen[name] = true;
+    parts.push(name);
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (!line || line.indexOf('%%') === 0 || /^sequenceDiagram\b/i.test(line)) continue;
+    var pm = /^participant\s+(.+)$/i.exec(line);
+    if (pm) { add(pm[1]); continue; }
+    var mm = /^(.+?)\s*(-{1,2}>>?)\s*(.+?)\s*:\s*(.+)$/.exec(line);
+    if (mm) {
+      var from = mm[1].trim(), to = mm[3].trim();
+      add(from); add(to);
+      messages.push({ from: from, to: to, dashed: mm[2].indexOf('--') === 0, text: mm[4].trim() });
+    }
+  }
+  return { parts: parts, messages: messages };
 }
 
 function nodeRanks(g) {
@@ -194,10 +234,10 @@ function fitNodeLabel(ctx, text, w, h, baseFs) {
   var out = wrapText(ctx, text, w - pad * 2).slice(0, maxLines);
   if (out.length) {
     var last = out.length - 1;
-    while (out[last].length > 1 && ctx.measureText(out[last] + '..').width > w - pad * 2) {
+    while (out[last].length > 1 && ctx.measureText(out[last] + '...').width > w - pad * 2) {
       out[last] = out[last].slice(0, -1);
     }
-    if (out[last] !== text) out[last] += '..';
+    if (out[last] !== text) out[last] += '...';
   }
   return { fs: 9, lines: out, lh: 11 };
 }
@@ -205,6 +245,7 @@ function fitNodeLabel(ctx, text, w, h, baseFs) {
 function drawGraph(ctx, g, x, y, w, h) {
   var lay = layoutGraph(g, ctx, w, h);
   var pos = lay.pos;
+  var used = 0;
   ctx.clip(x, y, w, h);
   ctx.setColor('#000000');
   for (var e = 0; e < g.edges.length; e++) {
@@ -217,6 +258,7 @@ function drawGraph(ctx, g, x, y, w, h) {
   for (var i = 0; i < g.order.length; i++) {
     var n = g.nodes[g.order[i]], p = pos[n.id];
     if (!p) continue;
+    used = Math.max(used, p.y + p.h);
     ctx.setColor('#FFFFFF'); ctx.fillRect(x + p.x, y + p.y, p.w, p.h);
     ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x + p.x, y + p.y, p.w, p.h);
     var fit = fitNodeLabel(ctx, n.label, p.w, p.h, fs);
@@ -227,6 +269,85 @@ function drawGraph(ctx, g, x, y, w, h) {
     }
   }
   ctx.unclip();
+  return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function drawSeqArrow(ctx, x1, y, x2, dashed) {
+  ctx.setLineWidth(2);
+  if (dashed) {
+    var dir = x2 >= x1 ? 1 : -1, step = 12 * dir, gap = 5 * dir, cur = x1;
+    while ((dir > 0 && cur < x2) || (dir < 0 && cur > x2)) {
+      var nx = cur + step;
+      if ((dir > 0 && nx > x2) || (dir < 0 && nx < x2)) nx = x2;
+      ctx.drawLine(cur, y, nx, y);
+      cur = nx + gap;
+    }
+  } else {
+    ctx.drawLine(x1, y, x2, y);
+  }
+  var dir2 = x2 >= x1 ? 1 : -1, sz = 8;
+  ctx.fillPolygon([x2, y, x2 - dir2 * sz, y - sz * 0.55, x2 - dir2 * sz, y + sz * 0.55]);
+}
+
+function drawParticipant(ctx, name, cx, y, w, h, fs) {
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(cx - w / 2, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(cx - w / 2, y, w, h);
+  var fit = fitNodeLabel(ctx, name, w, h, fs);
+  var ty = y + Math.max(3, (h - fit.lines.length * fit.lh) / 2);
+  for (var i = 0; i < fit.lines.length; i++) {
+    var m = ctx.measureText(fit.lines[i]);
+    ctx.fillText(fit.lines[i], cx - m.width / 2, ty + i * fit.lh);
+  }
+}
+
+function drawSequence(ctx, seq, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  ctx.setColor('#000000');
+  var n = Math.max(1, seq.parts.length);
+  var headerH = 44, msgTop = 38, rowH = 54;
+  var boxW = Math.min(118, Math.max(76, (w - GRAPH_X_PAD * 2) / n - 10));
+  var rawH = headerH + msgTop + Math.max(1, seq.messages.length) * rowH + 8;
+  var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24),
+                       (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
+  if (!isFinite(scale) || scale <= 0) scale = 1;
+  scale = Math.min(1.35, scale);
+  var fs = Math.max(9, Math.round(FONT.small * scale));
+  var top = y + Math.max(GRAPH_Y_PAD, (h - rawH * scale) / 2);
+  var gap = n > 1 ? (w - GRAPH_X_PAD * 2 - boxW * scale) / (n - 1) : 0;
+  var xs = {};
+  for (var i = 0; i < n; i++) {
+    var px = n > 1 ? x + GRAPH_X_PAD + boxW * scale / 2 + gap * i : x + w / 2;
+    xs[seq.parts[i]] = px;
+    drawParticipant(ctx, seq.parts[i], px, top, boxW * scale, headerH * scale, fs);
+    ctx.setLineWidth(1);
+    ctx.drawLine(px, top + headerH * scale, px, top + rawH * scale);
+  }
+  ctx.setFont(fs);
+  for (var m = 0; m < seq.messages.length; m++) {
+    var msg = seq.messages[m], yy = top + (headerH + msgTop + m * rowH) * scale;
+    var x1 = xs[msg.from], x2 = xs[msg.to];
+    if (x1 == null || x2 == null) continue;
+    drawSeqArrow(ctx, x1, yy, x2, msg.dashed);
+    var label = msg.text;
+    var maxW = w - PAD * 2;
+    var lines = wrapText(ctx, label, maxW);
+    if (lines.length > 2) lines = lines.slice(0, 2);
+    var tx = (x1 + x2) / 2, ty = yy - (lines.length * (fs + 2)) - 3;
+    var bgW = 0;
+    for (var bw = 0; bw < lines.length; bw++) bgW = Math.max(bgW, ctx.measureText(lines[bw]).width);
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(tx - bgW / 2 - 3, ty - 1, bgW + 6, lines.length * (fs + 2) + 2);
+    ctx.setColor('#000000');
+    for (var l = 0; l < lines.length; l++) {
+      var tw = ctx.measureText(lines[l]).width;
+      ctx.fillText(lines[l], tx - tw / 2, ty + l * (fs + 2));
+    }
+  }
+  ctx.unclip();
+  return Math.min(h, top - y + rawH * scale);
 }
 
 function drawExplanation(ctx, text, x, y, w, h) {
@@ -235,7 +356,16 @@ function drawExplanation(ctx, text, x, y, w, h) {
   ctx.setColor('#000000');
   var lines = wrapText(ctx, text || '', w);
   var lh = FONT.body + 4;
-  for (var i = 0; i < lines.length && y + i * lh < y + h; i++) {
+  var maxLines = Math.max(1, Math.floor(h / lh));
+  if (lines.length > maxLines) {
+    lines = lines.slice(0, maxLines);
+    var last = lines.length - 1;
+    while (lines[last].length > 1 && ctx.measureText(lines[last] + '...').width > w) {
+      lines[last] = lines[last].slice(0, -1);
+    }
+    lines[last] += '...';
+  }
+  for (var i = 0; i < lines.length && i < maxLines; i++) {
     ctx.fillText(lines[i], x, y + i * lh);
   }
   ctx.unclip();
@@ -268,14 +398,19 @@ module.exports = {
       indicator: false,
       renderItem: function(i, x, y, w) {
         var p = pages[i];
-        var textH = Math.min(96, Math.round(areaH * 0.16));
+        var minTextH = Math.min(70, Math.round(areaH * 0.12));
         var graphY = y + GRAPH_Y_PAD;
-        var graphH = areaH - (graphY - y) - textH - GAP * 3;
-        drawGraph(ctx, parseMermaid(p.mermaid), x, graphY, w, graphH);
+        var graphH = areaH - (graphY - y) - minTextH - GAP * 3;
+        var usedH = isSequence(p.mermaid)
+          ? drawSequence(ctx, parseSequence(p.mermaid), x, graphY, w, graphH)
+          : drawGraph(ctx, parseMermaid(p.mermaid), x, graphY, w, graphH);
+        usedH = Math.max(1, Math.min(graphH, Math.ceil(usedH || graphH)));
 
         ctx.setLineWidth(RULE);
-        ctx.drawLine(x + PAD, graphY + graphH + GAP, x + w - PAD, graphY + graphH + GAP);
-        drawExplanation(ctx, p.text, x + PAD, graphY + graphH + GAP * 2, w - PAD * 2, textH);
+        var lineY = graphY + usedH + GAP;
+        var textY = lineY + GAP;
+        ctx.drawLine(x + PAD, lineY, x + w - PAD, lineY);
+        drawExplanation(ctx, p.text, x + PAD, textY, w - PAD * 2, Math.max(0, areaH - textY));
       }
     });
 
