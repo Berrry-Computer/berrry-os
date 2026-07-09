@@ -1,0 +1,11 @@
+sequenceDiagram
+  participant Reload
+  participant State
+  participant Module
+  participant UI
+  participant Audio
+  Reload->>State: state kept (disk truth)
+  Reload->>Module: globals reset (live cost)
+  State->>UI: may show on (stale flag)
+  Module->>Audio: handles null (no stream)
+  Audio-->>UI: stop (repair state)

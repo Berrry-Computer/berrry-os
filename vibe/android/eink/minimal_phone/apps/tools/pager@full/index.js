@@ -1,0 +1,97 @@
+// app.pager@full - generic paged shell for page widgets.
+// Pages are JSON entries with {title, spec, params}. Shorthands like
+// {type:'mermaid', mermaid, text} are normalized into widget pages.
+
+function loadPagesFile(env, path) {
+  if (!path || !env.fs || !env.fs.read) return null;
+  var raw = env.fs.read(path);
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    if (parsed && parsed.pages && parsed.pages.length) return parsed.pages;
+    if (parsed && parsed.length) return parsed;
+  } catch (e) {}
+  return null;
+}
+
+function pagesFor(env) {
+  var p = env.params || {};
+  var fromFile = loadPagesFile(env, p.path || p.pagesPath || 'ui/chords-audio/pages.json');
+  if (fromFile) return fromFile;
+  if (p.pages && p.pages.length) return p.pages;
+  return [{
+    title: 'Pager',
+    spec: 'view.mermaid@full()',
+    params: {
+      mermaid: 'flowchart TD\n  empty["No pages"]\n',
+      text: 'Pass pages: [{title, spec, params}]'
+    }
+  }];
+}
+
+function widgetForPage(page) {
+  if (page.spec) {
+    return { spec: page.spec, params: page.params || page.props || {} };
+  }
+  if (page.type === 'mermaid' || page.mermaid || /^sequenceDiagram\b|^flowchart\b/i.test(page.body || '')) {
+    return { spec: 'view.mermaid@full()', params: { page: page } };
+  }
+  return {
+    spec: 'view.mermaid@full()',
+    params: {
+      page: {
+        mermaid: 'flowchart TD\n  page["Unsupported page"]\n',
+        text: 'Page needs a widget spec.'
+      }
+    }
+  };
+}
+
+module.exports = {
+  name: 'app.pager',
+  params: {},
+
+  init: function(env) {
+    initState(env, { page: 0 });
+  },
+
+  render: function(ctx, env) {
+    var pages = pagesFor(env), s = env.state;
+    if (s.page >= pages.length) s.page = 0;
+    if (s.page < 0) s.page = 0;
+    if (env.cacheShared) env.cacheShared('_modalHdr', { title: pages[s.page].title || 'Page' });
+    ctx.clear('#FFFFFF');
+
+    var pagerH = uiCompactPagerHeight(env);
+    var contentH = env.h - pagerH - GAP * 3;
+    var areaH = contentH;
+    var res = pageList(ctx, env, {
+      items: pages.length,
+      y: 0,
+      h: contentH,
+      rowH: contentH,
+      cols: 1,
+      stateKey: 'page',
+      wrap: false,
+      indicator: false,
+      renderItem: function(i, x, y, w) {
+        var child = widgetForPage(pages[i]);
+        child.params = child.params || {};
+        child.params._pageKey = pages[i].id || pages[i].title || String(i);
+        env.render(child.spec, {
+          x: x,
+          y: y,
+          w: w,
+          h: contentH,
+          embedded: true,
+          params: child.params
+        });
+      }
+    });
+
+    if (res.page !== s.page && env.cacheShared) {
+      env.cacheShared('_modalHdr', { title: pages[res.page].title || 'Page' });
+    }
+    drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+  }
+};

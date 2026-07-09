@@ -1,0 +1,57 @@
+{
+  "pages": [
+    {
+      "title": "Audio Review",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/chords-audio/overview.md"
+      }
+    },
+    {
+      "title": "Tap To Sound",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/chords-audio/tap-to-sound.mmd",
+        "text": "A tap creates or refreshes the live synth, then feeds PCM chunks into one Android AudioTrack."
+      }
+    },
+    {
+      "title": "Chunk Loop",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/chords-audio/chunk-loop.mmd",
+        "text": "Progression playback is a producer ahead of the speaker: JS keeps chunks queued while AudioTrack drains them at hardware pace."
+      }
+    },
+    {
+      "title": "Reload Split",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/chords-audio/reload-split.mmd",
+        "text": "Hot reload preserves widget state, but live audio handles are module globals and are reset."
+      }
+    },
+    {
+      "title": "Desired Rule",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/chords-audio/desired-rule.mmd",
+        "text": "Persistent state should store settings. Playback truth should come from live audio resources."
+      }
+    },
+    {
+      "title": "Compared",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/chords-audio/compare.md"
+      }
+    },
+    {
+      "title": "Decisions",
+      "spec": "view.questions@full()",
+      "params": {
+        "path": "ui/chords-audio/questions.json"
+      }
+    }
+  ]
+}

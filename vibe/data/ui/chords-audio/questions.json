@@ -1,0 +1,24 @@
+{
+  "title": "Audio Decisions",
+  "answersKey": "chords_audio",
+  "questions": [
+    {
+      "id": "queue_depth",
+      "label": "Preferred queue depth?",
+      "options": [
+        { "label": "Low latency", "value": "low_latency" },
+        { "label": "Balanced", "value": "balanced" },
+        { "label": "Glitch safety", "value": "glitch_safety" }
+      ]
+    },
+    {
+      "id": "synth_path",
+      "label": "Where should expensive synth work live?",
+      "options": [
+        { "label": "Keep JS optimized", "value": "js" },
+        { "label": "Move hot loop native", "value": "native_hot_loop" },
+        { "label": "Prerender patterns", "value": "prerender" }
+      ]
+    }
+  ]
+}

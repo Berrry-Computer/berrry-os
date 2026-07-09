@@ -1,0 +1,9 @@
+sequenceDiagram
+  participant Timer
+  participant Synth
+  participant JNI
+  participant AudioTrack
+  Timer->>Synth: frames (schedule jitter)
+  Synth->>JNI: PCM16 (CPU + buffer reuse)
+  JNI->>AudioTrack: queue (copy + write)
+  AudioTrack-->>Timer: refill before empty (deadline)

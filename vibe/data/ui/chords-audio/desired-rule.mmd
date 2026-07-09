@@ -1,0 +1,10 @@
+sequenceDiagram
+  participant State
+  participant UI
+  participant Audio
+  participant User
+  State->>UI: settings only (cheap)
+  UI->>Audio: ask live truth (sync check)
+  Audio-->>UI: playing if handles exist (valid)
+  Audio-->>UI: stopped if missing (repair)
+  User->>Audio: next tap starts fresh (startup)

@@ -1,0 +1,9 @@
+sequenceDiagram
+  participant User
+  participant Chords
+  participant Synth
+  participant AudioTrack
+  User->>Chords: tap play / chord (input cost)
+  Chords->>Synth: start/refresh (state + alloc)
+  Synth->>AudioTrack: PCM chunks (CPU + copy)
+  AudioTrack->>User: sound (hardware drain)
