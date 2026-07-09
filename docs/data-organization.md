@@ -99,6 +99,27 @@ summary/<slug>/
 `meta.dims.date` lets a widget find "today's" query; `meta.sources[]` lists the
 `sources/` files (or `<domain>/<query>` refs) the summary was built from.
 
+For location-aware answers, record the origin explicitly:
+
+```json
+{
+  "origin": {
+    "lat": 37.7749,
+    "lon": -122.4194,
+    "src": "location-provider",
+    "time": "2026-07-08T20:05:52-07:00",
+    "accuracy": 38,
+    "note": "fresh network fix"
+  }
+}
+```
+
+From shell, use `python3 scripts/vibe-data location get` to ask the running app's
+provider bridge for the same location data. Inside a widget, prefer
+`require('location').get(env)` for the best last-known fix and `getFresh(env)` for
+a live upgrade. If a shell run falls back to an older cached coordinate,
+`meta.origin.src` must say so.
+
 ## Provenance
 
 Every summary item carries a `src` tag pointing back to where it came from, so a

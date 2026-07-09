@@ -186,6 +186,20 @@ QUEUE. Dark is tracked per-month, not per-date: if we checked July and July is
 empty, it's dark. (A venue with a stale/absent cache is *unknown*, not dark, and
 is still queued.)
 
+**But own-site/cache can miss events.** When a live check or secondary aggregator
+(for example a venue page, LocalGroove, Eventbrite, TicketWeb, JamBase) finds a
+date-specific event that the month cache missed, do both:
+
+1. Put the curated event in the `summary/<date>/<combo>/` answer with `src` /
+   `meta.sources` provenance.
+2. Backfill the same event into `vibe/data/sources/venue/<host>/<YYYY-MM>.json`
+   (`dated[]`, with `url`, `src`, and a note) so the next
+   `build-schedule-day.mjs` rebuild does not silently drop it.
+
+If an aggregator's "tonight" page is stale or internally inconsistent, do not treat
+it as authoritative; use it only to discover candidate venues/events, then verify
+against the venue/event page where possible.
+
 ## Tools (Node, `scripts/`)
 
 - `venue-fetch.mjs --coverage` — matrix of which `backend.kind`/`access` types have

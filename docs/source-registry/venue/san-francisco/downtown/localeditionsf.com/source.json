@@ -1,0 +1,13 @@
+{
+  "host": "localeditionsf.com",
+  "type": "venue",
+  "name": "Local Edition",
+  "city": "san-francisco",
+  "hood": "downtown",
+  "address": "691 Market St",
+  "url": "https://www.localeditionsf.com/music-calendar",
+  "access": "direct",
+  "genre": "jazz / swing / funk / dance bands",
+  "active": true,
+  "notes": "Subterranean bar with recurring live jazz/dance-band calendar. Squarespace-style calendar page is fetchable as HTML and exposes event title, date, time, and venue address. Use own site first; LocalGroove can discover but may have stale generated 'tonight' pages."
+}

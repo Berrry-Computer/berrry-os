@@ -136,6 +136,28 @@ function fmtHour(h) {
   return d + mm + ap;
 }
 
+function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
+  var min = null, max = null;
+  for (var i = 0; i < tracks.length; i++) {
+    var evs = tracks[i].events || [];
+    for (var j = 0; j < evs.length; j++) {
+      var ev = evs[j];
+      if (typeof ev.start !== 'number' || typeof ev.end !== 'number') continue;
+      if (min == null || ev.start < min) min = ev.start;
+      if (max == null || ev.end > max) max = ev.end;
+    }
+  }
+
+  if (!pageScale || min == null || max == null) {
+    return { start: fallbackStart, end: fallbackEnd };
+  }
+
+  var start = Math.floor(min);
+  var end = Math.ceil(max);
+  if (end - start < 3) end = start + 3;
+  return { start: start, end: end };
+}
+
 module.exports = {
   init: function (env) {
     _page = 0;
@@ -190,8 +212,8 @@ module.exports = {
       return;
     }
 
-    var start = plan.start != null ? plan.start : 19;
-    var end = plan.end != null ? plan.end : 28;
+    var planStart = plan.start != null ? plan.start : 19;
+    var planEnd = plan.end != null ? plan.end : 28;
     var gutterW = 42;
     var trackGap = 6;
     var areaX = PAD + gutterW;
@@ -220,11 +242,14 @@ module.exports = {
     var tracks = allTracks.slice(startIdx, startIdx + perPage);
     var n = tracks.length;
     var trackW = (areaW - trackGap * (n - 1)) / n;
+    var packed = !!plan.packed;
+    var range = pageTimeRange(tracks, planStart, planEnd, packed || plan.pageScale);
+    var start = range.start;
+    var end = range.end;
 
     // --- track headers (black bar, white text) ---
     // Packed plans lane-pack multiple venues per column, so a header can't name
     // one venue — the venue leads each block's label instead. Hide the bar then.
-    var packed = !!plan.packed;
     var hdrY = y;
     var hdrH = packed ? 0 : 26;
     if (!packed) {
