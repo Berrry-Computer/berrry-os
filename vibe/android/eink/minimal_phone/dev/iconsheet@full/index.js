@@ -16,6 +16,7 @@ var SPECS = [
   ['app.simcity@full()', 'SimCity'],
   ['app.browser@full()', 'Browser'],
   ['app.map@full()', 'Map'],
+  ['app.sfevents@full()', 'Bay Events'],
   ['app.weather@full()', 'Weather'],
   ['app.camera@full()', 'Camera'],
   ['app.chords@full()', 'Chords'],

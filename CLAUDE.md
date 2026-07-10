@@ -303,6 +303,13 @@ Images and canvas elements inside iframes render as black. Root cause: the WebPr
 
 ## Testbed (On-Device Widget Rendering to PNG)
 
+For widget visual QA on-device, prefer the **standalone offscreen native
+testbed** (`vibe-testbed`) below. It uses the real C renderer/JSC bridge, writes
+PNG files without Android screenshot permission, and avoids the Node
+`testbed/cli` dependency chain (`canvas`, cairo/pixman), which is often not
+installed on the phone. Use the file-trigger or runner paths only when you
+specifically need the live app process or a multi-frame/input script.
+
 File-trigger based: write a JSON request to `/sdcard/berry-os/vibe/testbed.json`, the app renders the widget and saves a PNG.
 
 ```bash
@@ -321,6 +328,13 @@ vibe-testbed 'app.clock@full()' --out out.png        # render to PNG
 vibe-testbed 'app.weather@full()' --state s.json     # seed state; env.http also works live
 vibe-testbed 'app.calendar@full()' --fakes fx.json   # fixture-backed provider/permission
 # flags: --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800
+```
+
+Typical on-device visual loop:
+
+```bash
+bash scripts/build-testbed.sh
+vibe-testbed 'app.somewidget@full()' --out /sdcard/berry-os/vibe/testbed-somewidget.png
 ```
 
 `--fakes fx.json` makes provider/permission-gated widgets (calendar, contacts, sms — anything going through `env.jni.content` / `checkSelfPermission`) render hermetically: `testbed_stubs.c:jni_bridge_register` installs a JS fake of `env.jni` (the `TB_FAKE_JNI_PRELUDE` in `testbed_main.c`) backed by the fixture. Fixture shape: `{ perm:{"*":"granted"}, content:{ <table>:[ {col:val,...}, ... ] } }` — rows are column-keyed objects, and `content.query` reassembles them in whatever column order the provider asked for, so it's provider-agnostic (table picked from the URI: `calendars`/`instances`/`events`/…). Sample: `app/testbed/fixtures/calendar.json`. Caveat: a widget whose `init()` unconditionally overwrites a state field (e.g. calendar forces `selectedDay=today`) will clobber that injected `--state` field on the first render — fixtures fix *data*, not init-forced state.
@@ -344,6 +358,12 @@ Add a new provider by dropping `data/providers/<name>/index.js` (exporting metho
 ## Inline Widgets in the Terminal (ask-the-user loop)
 
 The terminal app renders real Vibe widgets **inline over its own screen rows**, so a program running in the PTY (a shell script, or Claude Code itself) can pop up an interactive widget and read the user's answer back. This is plain-text, not an escape sequence, so it survives Claude Code's TUI renderer.
+
+Default rule: **large/full-screen widgets (`@full`, long lists, maps, schedules,
+browsers, calendars, anything needing gestures or many rows) should be shown as
+modal widgets**, not inline. Inline boxes are for compact controls and simple
+ask/pick flows where the reserved rows naturally fit in the terminal without
+crowding the input area.
 
 **Full how-to (forms, encoding, reply stream, and how to render from an agent turn): `docs/inline-widgets.md`.** Verified key gotcha for rendering from a Claude turn: emit the box in prose with a **blank line between every row** (each row becomes its own paragraph at column 0; the parser skips the blanks as filler). Consecutive prose lines get reflowed ("broken ascii"), a ``` fence adds a gutter, and `echo`/`printf` tool output is gutter-prefixed (`⎿ `) — all three fail the `^\+`/`^\|` match. Keep borders equal-width. Pipe-free single-line `berrry://spec?…&_rows=full` on its own paragraph also works.
 

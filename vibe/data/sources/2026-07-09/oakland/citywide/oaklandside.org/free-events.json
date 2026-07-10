@@ -1,0 +1,14 @@
+{
+  "host": "oaklandside.org",
+  "captured": "2026-07-09",
+  "query": "Oaklandside Oakland free events July 2026",
+  "source_urls": [
+    "https://www.oaklandside.org/"
+  ],
+  "items_used": [],
+  "checked_not_used": [
+    {
+      "reason": "Search/browser access did not expose current, specific free-event listings from Oaklandside for this pass. No widget events were added from this source."
+    }
+  ]
+}

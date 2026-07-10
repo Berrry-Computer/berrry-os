@@ -78,6 +78,7 @@ module.exports = {
       { spec: 'app.browser@full()', label: 'Browser' },
       { spec: 'app.weather@full()', label: 'Weather' },
       { spec: 'app.map@full()', label: 'Map' },
+      { spec: 'app.sfevents@full()', label: 'Bay Events' },
       { spec: 'app.soccer@full()', label: 'Soccer' },
       { spec: 'app.dictionary@full()', label: 'Dict' },
       // Tools

@@ -1,0 +1,248 @@
+{
+  "title": "Bay free events",
+  "subtitle": "Jul 9-Aug 29",
+  "items": [
+    {
+      "name": "Valencia LIVE!",
+      "lat": 37.7637,
+      "lon": -122.4218,
+      "label": "Jul 9 + Aug 13, 5-10p",
+      "star": true,
+      "src": "visitvalenciastreet.com/live",
+      "verified": true
+    },
+    {
+      "name": "Downtown First Thursdays",
+      "lat": 37.7866,
+      "lon": -122.3977,
+      "label": "Aug 6, 5-10p",
+      "star": true,
+      "src": "dftsf.com",
+      "verified": true
+    },
+    {
+      "name": "Thrive City",
+      "lat": 37.7681,
+      "lon": -122.3877,
+      "label": "Jul 9 country line dancing",
+      "star": false,
+      "src": "sf.funcheap.com/events",
+      "verified": true
+    },
+    {
+      "name": "Chinatown Night Market",
+      "lat": 37.7941,
+      "lon": -122.4078,
+      "label": "Jul 10 night market",
+      "star": false,
+      "src": "sf.funcheap.com/weekend",
+      "verified": true
+    },
+    {
+      "name": "Ferry Building",
+      "lat": 37.7955,
+      "lon": -122.3937,
+      "label": "Jul 12 Ferry Fest",
+      "star": true,
+      "src": "sf.funcheap.com/weekend",
+      "verified": true
+    },
+    {
+      "name": "Golden Gate Bandshell",
+      "lat": 37.7699,
+      "lon": -122.4687,
+      "label": "Free outdoor concerts",
+      "star": true,
+      "src": "illuminate.org/events",
+      "verified": true
+    },
+    {
+      "name": "Stern Grove",
+      "lat": 37.7367,
+      "lon": -122.4772,
+      "label": "Free Sundays through Aug 16",
+      "star": true,
+      "src": "sterngrove.org",
+      "verified": true
+    },
+    {
+      "name": "Yerba Buena Gardens",
+      "lat": 37.7854,
+      "lon": -122.4026,
+      "label": "Free Thu lunch concerts",
+      "star": false,
+      "src": "ybgfestival.org",
+      "verified": true
+    },
+    {
+      "name": "Union Square Plaza",
+      "lat": 37.788,
+      "lon": -122.4075,
+      "label": "Free Friday dances",
+      "star": false,
+      "src": "visitunionsquaresf.com",
+      "verified": true
+    },
+    {
+      "name": "Fulton Street Plaza",
+      "lat": 37.7794,
+      "lon": -122.4169,
+      "label": "Free Tue/Thu lunch music",
+      "star": false,
+      "src": "illuminate.org/venues/fulton-street-plaza",
+      "verified": true
+    },
+    {
+      "name": "The Whale's Tail",
+      "lat": 37.7716,
+      "lon": -122.4585,
+      "label": "Jul 18-19 free music",
+      "star": false,
+      "src": "illuminate.org/events",
+      "verified": true
+    },
+    {
+      "name": "San Pablo Park",
+      "lat": 37.8557,
+      "lon": -122.2859,
+      "label": "Jul 10 Movies in the Park",
+      "star": false,
+      "src": "berkeleyca.gov/community-recreation/events",
+      "verified": true
+    },
+    {
+      "name": "Oakland City Center Plaza",
+      "lat": 37.8052,
+      "lon": -122.2723,
+      "label": "Wed free Summer Sounds",
+      "star": true,
+      "src": "oaklandcitycenter.com/events",
+      "verified": true
+    },
+    {
+      "name": "Oakland First Fridays",
+      "lat": 37.8172,
+      "lon": -122.2695,
+      "label": "Aug 7, 5-9:30p",
+      "star": true,
+      "src": "oaklandfirstfridays.org",
+      "verified": true
+    },
+    {
+      "name": "Downtown Berkeley BART Plaza",
+      "lat": 37.8701,
+      "lon": -122.2681,
+      "label": "Aug 29 Freight on Plaza",
+      "star": false,
+      "src": "downtownberkeley.com/freight-on-the-plaza",
+      "verified": true
+    }
+  ],
+  "pins": [
+    {
+      "name": "Valencia LIVE!",
+      "lat": 37.7637,
+      "lon": -122.4218,
+      "label": "Jul 9 / Aug 13",
+      "star": true
+    },
+    {
+      "name": "Downtown First Thursdays",
+      "lat": 37.7866,
+      "lon": -122.3977,
+      "label": "Aug 6",
+      "star": true
+    },
+    {
+      "name": "Thrive City",
+      "lat": 37.7681,
+      "lon": -122.3877,
+      "label": "Jul 9",
+      "star": false
+    },
+    {
+      "name": "Chinatown Night Market",
+      "lat": 37.7941,
+      "lon": -122.4078,
+      "label": "Jul 10",
+      "star": false
+    },
+    {
+      "name": "Ferry Building",
+      "lat": 37.7955,
+      "lon": -122.3937,
+      "label": "Jul 12 Ferry Fest",
+      "star": true
+    },
+    {
+      "name": "Golden Gate Bandshell",
+      "lat": 37.7699,
+      "lon": -122.4687,
+      "label": "Free concerts",
+      "star": true
+    },
+    {
+      "name": "Stern Grove",
+      "lat": 37.7367,
+      "lon": -122.4772,
+      "label": "Free Sundays",
+      "star": true
+    },
+    {
+      "name": "Yerba Buena Gardens",
+      "lat": 37.7854,
+      "lon": -122.4026,
+      "label": "Thu lunch",
+      "star": false
+    },
+    {
+      "name": "Union Square Plaza",
+      "lat": 37.788,
+      "lon": -122.4075,
+      "label": "Fri dances",
+      "star": false
+    },
+    {
+      "name": "Fulton Street Plaza",
+      "lat": 37.7794,
+      "lon": -122.4169,
+      "label": "Tue/Thu lunch",
+      "star": false
+    },
+    {
+      "name": "The Whale's Tail",
+      "lat": 37.7716,
+      "lon": -122.4585,
+      "label": "Jul 18-19",
+      "star": false
+    },
+    {
+      "name": "San Pablo Park",
+      "lat": 37.8557,
+      "lon": -122.2859,
+      "label": "Jul 10 Movies in the Park",
+      "star": false
+    },
+    {
+      "name": "Oakland City Center Plaza",
+      "lat": 37.8052,
+      "lon": -122.2723,
+      "label": "Wed free Summer Sounds",
+      "star": true
+    },
+    {
+      "name": "Oakland First Fridays",
+      "lat": 37.8172,
+      "lon": -122.2695,
+      "label": "Aug 7, 5-9:30p",
+      "star": true
+    },
+    {
+      "name": "Downtown Berkeley BART Plaza",
+      "lat": 37.8701,
+      "lon": -122.2681,
+      "label": "Aug 29 Freight on Plaza",
+      "star": false
+    }
+  ]
+}
