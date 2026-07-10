@@ -375,6 +375,12 @@ function drawIcon(ctx, name, x, y, w, h) {
 
 // ── Touch helpers (widget-local coordinates) ──
 
+function registerHitZone(env, x, y, w, h, id) {
+  if (!env || !id) return;
+  var p = env.params || {};
+  env.hitZone(x + (p._hitOffsetX || 0), y + (p._hitOffsetY || 0), w, h, id);
+}
+
 // tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame
 function tapped(env, x, y, w, h) {
   var t = env.input.touch;
@@ -405,8 +411,8 @@ function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
   }
   drawIcon(ctx, icon, x, y, w, h);
   if (show) ctx.setColor('#000000');
-  if (id) env.hitZone(x, y, w, h, id);
-  return tapped(env, x, y, w, h);
+  registerHitZone(env, x, y, w, h, id);
+  return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
 
 function centerText(ctx, text, y, w) {
@@ -744,8 +750,8 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var m = ctx.measureText(fitted);
   ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   if (show) ctx.setColor('#000000');
-  if (id) env.hitZone(x, y, w, h, id);
-  return tapped(env, x, y, w, h);
+  registerHitZone(env, x, y, w, h, id);
+  return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
 
 // Intrinsic width for a drawButton holding `label` at the current font. Matches
@@ -837,8 +843,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
       env.timer(500 - (Date.now() % 500) + 10);
     }
     if (isPressed) ctx.setColor('#000000');
-    if (id) env.hitZone(x, y, w, h, id);
-    return tapped(env, x, y, w, h);
+    registerHitZone(env, x, y, w, h, id);
+    return (id && env.input.hit === id) || tapped(env, x, y, w, h);
   }
 
   var tm = ctx.measureText(display || placeholder || 'M');
@@ -864,8 +870,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   ctx.unclip();
 
   if (isPressed) ctx.setColor('#000000');
-  if (id) env.hitZone(x, y, w, h, id);
-  return tapped(env, x, y, w, h);
+  registerHitZone(env, x, y, w, h, id);
+  return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
 
 function _fieldFilterValue(prev, raw, filter, opts) {
@@ -1382,7 +1388,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
 
   // Hit zones: left half = prev, right half = next
   if (env) {
-    env.hitZone(x, y, halfW, h, '_page_prev');
-    env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
+    registerHitZone(env, x, y, halfW, h, '_page_prev');
+    registerHitZone(env, x + halfW, y, w - halfW, h, '_page_next');
   }
 }

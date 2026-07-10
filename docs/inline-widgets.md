@@ -77,9 +77,8 @@ marker, the answer arrives as its next user turn; a shell script reads it with
 
 Modal children publish header state via `cacheShared('_modalHdr', {title,
 action})`, reply via `emitEmbedResult`, and let `app.modal_host@full()` adapt
-the result to PTY input and close the modal. `_replyTab` and `_inlineReplied`
-remain compatibility fallbacks for older widgets. `app.pick@full` is the
-canonical modal child.
+the result to PTY input and close the modal. `app.pick@full` is the canonical
+modal child.
 
 ## Rendering it — the part that trips agents up
 

@@ -8,8 +8,7 @@
 // navigates here with that key (navigate's own params are size-limited, so the
 // payload rides in cacheShared). We draw the chrome (Back + title + optional
 // child action), render the child embedded below it, and pop ourselves when the
-// child emits an embed result or Back is pressed. `_inlineReplied` remains a
-// compatibility close signal for older widgets.
+// child emits an embed result or Back is pressed.
 //
 // A child drives the header by publishing cacheShared('_modalHdr', {title,
 // action}); a tap on the action is reported back via '_modalActionFired'.
@@ -27,7 +26,6 @@ module.exports = {
       if (k) env.cacheShared(k, null);
       env.cacheShared('_modalHdr', null);
       env.cacheShared('_modalActionFired', null);
-      env.cacheShared('_inlineReplied', null);
       env.cacheShared('_modalSubview', null);
       env.cacheShared('_modalBackToChild', null);
     }
@@ -42,10 +40,6 @@ module.exports = {
       if (childSubview) { env.cacheShared('_modalBackToChild', 1); }
       else { cleanup(); env.back(); return; }
     }
-    // Legacy child replied (tapped a choice / the action) -- pop back to the
-    // terminal, where its answer has already landed in the PTY via _replyTab.
-    if (env.cacheShared && env.cacheShared('_inlineReplied')) { cleanup(); env.back(); return; }
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -81,7 +75,8 @@ module.exports = {
     for (var pk in (data.params || {})) cp[pk] = data.params[pk];
     var embedId = 'modal:' + (k || 'data') + ':' + data.spec;
     cp._embedId = embedId;
-    cp._replyTab = data.tab;
+    cp._hitOffsetX = 0;
+    cp._hitOffsetY = y;
     cp._focused = true;
     var spec = data.spec.indexOf('(') >= 0 ? data.spec : data.spec + '()';
     env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, params: cp });
@@ -89,6 +84,10 @@ module.exports = {
     if (result) {
       var value = result && result.value != null ? result.value : result;
       if (data.tab != null && env.termWrite) env.termWrite(String(value) + '\r', data.tab);
+      else {
+        var token = cp._resultToken || cp.resultToken || data.resultToken;
+        if (token) env.cacheShared('_result:' + token, { v: value });
+      }
       cleanup();
       env.back();
       return;

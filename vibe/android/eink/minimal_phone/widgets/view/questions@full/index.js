@@ -67,6 +67,12 @@ module.exports = {
           if (data && data.answersKey && env.cacheShared) {
             env.cacheShared('pager.answers.' + data.answersKey, s.answers);
           }
+          emitEmbedResult(env, {
+            type: 'submit',
+            value: val,
+            questionId: id,
+            answers: s.answers
+          });
         }
         y += btnH + btnGap;
       }

@@ -21,9 +21,8 @@
 //    isn't there or the spec is bad, the user just sees a labeled box.
 //
 // Underscore keys are presentation-only and ignored; everything else becomes the
-// child widget's params. params._embedId is the preferred reply stream: the
-// child emits a generic result and the terminal converts it to PTY input.
-// params._replyTab is still passed as a compatibility fallback for old widgets.
+// child widget's params. params._embedId is the reply stream: the child emits a
+// generic result and the terminal converts it to PTY input.
 //
 // Kept separate from the terminal so the testbed harness can drive the exact
 // same parse + render code with a synthetic screen (no live PTY needed).
@@ -166,7 +165,8 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         for (var k in p.params) params[k] = p.params[k];
         var embedId = 'terminal:inline:' + geom.tab + ':' + p.row + ':' + p.spec;
         params._embedId = embedId;
-        if (geom.tab != null) params._replyTab = geom.tab;
+        params._hitOffsetX = geom.x;
+        params._hitOffsetY = wy;
         params._focused = (geom.focusRow === p.row);
 
         var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';

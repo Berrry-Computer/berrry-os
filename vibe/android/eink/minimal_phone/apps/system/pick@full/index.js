@@ -20,11 +20,9 @@
 // Params: q (header title), o1..o8 (option specs), l1..l8 (labels; the reply).
 
 function reply(env, text) {
-  if (emitEmbedResult(env, { type: 'submit', value: text })) return;
-  var tab = env.params && env.params._replyTab;
-  if (tab == null) { env.log('pick: no _replyTab (' + text + ')'); return; }
-  env.termWrite(text + '\r', tab);          // \r submits the line to the reader
-  if (env.cacheShared) env.cacheShared('_inlineReplied', 1);  // legacy auto-close signal
+  if (!emitEmbedResult(env, { type: 'submit', value: text })) {
+    env.log('pick: no _embedId (' + text + ')');
+  }
 }
 
 module.exports = {

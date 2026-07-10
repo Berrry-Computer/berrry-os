@@ -1069,7 +1069,6 @@ module.exports = {
                 env.cacheShared('_modalData', { spec: opened.spec, params: opened.params, tab: tab });
                 env.cacheShared('_modalHdr', null);
                 env.cacheShared('_modalActionFired', null);
-                env.cacheShared('_inlineReplied', null);
                 env.navigate('app.modal_host@full()', { k: '_modalData' });
             }
         } else {

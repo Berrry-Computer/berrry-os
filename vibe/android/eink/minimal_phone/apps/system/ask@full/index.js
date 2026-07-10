@@ -25,14 +25,11 @@ function choices(p) {
 }
 
 function reply(env, text) {
-  var tab = env.params && env.params._replyTab;
   env.state.draft = '';
   env.state.sel = {};
-  if (emitEmbedResult(env, { type: 'submit', value: text })) return;
-  if (tab == null) { env.log('ask: no _replyTab (got: ' + text + ')'); return; }
-  env.termWrite(text + '\r', tab);   // \r submits the line to the reader
-  // Legacy modal close signal for hosts that do not consume embed results.
-  if (env.cacheShared) env.cacheShared('_inlineReplied', 1);
+  if (!emitEmbedResult(env, { type: 'submit', value: text })) {
+    env.log('ask: no _embedId (got: ' + text + ')');
+  }
 }
 
 module.exports = {
@@ -50,7 +47,7 @@ module.exports = {
     // Inline instances own the keyboard only when the embedder has handed us
     // focus; otherwise typed keys belong to the parent surface. Taps on choice
     // buttons still work regardless of focus.
-    var inline = p._replyTab != null || p._embedId != null;
+    var inline = p._embedId != null;
     var focused = !inline || p._focused === true;
 
     var W = env.w, H = env.h, pad = GAP;

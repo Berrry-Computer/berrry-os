@@ -7,10 +7,8 @@ var CITIES = ['Paris', 'Tokyo', 'New York', 'London'];
 
 function reply(env, text) {
   if (emitEmbedResult(env, { type: 'submit', value: text })) return true;
-  var tab = env.params && env.params._replyTab;
-  if (tab == null) return false;
-  env.termWrite(text + '\r', tab);  // \r submits the line to Claude
-  return true;
+  env.log('citypick: no _embedId (got: ' + text + ')');
+  return false;
 }
 
 module.exports = {

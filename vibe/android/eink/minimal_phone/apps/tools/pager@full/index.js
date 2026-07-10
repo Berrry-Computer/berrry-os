@@ -78,6 +78,14 @@ module.exports = {
         var child = widgetForPage(pages[i]);
         child.params = child.params || {};
         child.params._pageKey = pages[i].id || pages[i].title || String(i);
+        var embedId = null;
+        if (env.params && env.params._embedId) {
+          embedId = env.params._embedId + ':page:' + i;
+          child.params._embedId = embedId;
+        }
+        child.params._hitOffsetX = ((env.params && env.params._hitOffsetX) || 0) + x;
+        child.params._hitOffsetY = ((env.params && env.params._hitOffsetY) || 0) + y;
+        if (env.params && env.params._focused != null) child.params._focused = env.params._focused;
         env.render(child.spec, {
           x: x,
           y: y,
@@ -86,6 +94,10 @@ module.exports = {
           embedded: true,
           params: child.params
         });
+        if (embedId) {
+          var result = takeEmbedResult(env, embedId);
+          if (result) emitEmbedResult(env, result);
+        }
       }
     });
 
