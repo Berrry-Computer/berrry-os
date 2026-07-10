@@ -1,0 +1,10 @@
+flowchart TD
+  term["Terminal inline: embed result to termWrite. Best for agents and shell prompts."]
+  modal["Terminal modal: embed result to termWrite then close. Best for fullscreen pickers."]
+  token["App modal/nav: embed result to returnResult. Best for app to app return."]
+  shared["Embedded child: emit and take result. Best for parent polling child output."]
+  state["Child state: env.state. Best for durable local settings, not parent return."]
+  term-->modal
+  modal-->token
+  token-->shared
+  shared-->state

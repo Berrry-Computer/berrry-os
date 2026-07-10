@@ -2,8 +2,8 @@
 // Claude (or any program in the PTY) prints a lone line:
 //   vibe://app.ask@full?q=<question>&a=<c1>&b=<c2>...
 // (then reserves height by printing blank rows below it — the widget fills them)
-// and reads one line back. On tap/Enter the answer is written into the PTY
-// that printed it (env.params._replyTab) so it lands as the next input turn.
+// and reads one line back. On tap/Enter the widget emits an embed result; the
+// terminal adapter writes that value into the PTY as the next input turn.
 //
 // Params (all URL-encoded):
 //   q           question text (wraps)
@@ -28,9 +28,10 @@ function reply(env, text) {
   var tab = env.params && env.params._replyTab;
   env.state.draft = '';
   env.state.sel = {};
+  if (emitEmbedResult(env, { type: 'submit', value: text })) return;
   if (tab == null) { env.log('ask: no _replyTab (got: ' + text + ')'); return; }
   env.termWrite(text + '\r', tab);   // \r submits the line to the reader
-  // Signal a host modal to auto-close — the widget can't dismiss itself.
+  // Legacy modal close signal for hosts that do not consume embed results.
   if (env.cacheShared) env.cacheShared('_inlineReplied', 1);
 }
 
@@ -46,11 +47,10 @@ module.exports = {
     if (env.state.draft == null) env.state.draft = '';
     if (env.state.sel == null) env.state.sel = {};
 
-    // Inline (in-terminal) instances own the keyboard only when the terminal has
-    // handed us focus (user tapped this widget); otherwise typed keys belong to
-    // the PTY. Full-screen instances (no _replyTab) always take keys. Taps on
-    // choice buttons still work regardless of focus (handled below).
-    var inline = p._replyTab != null;
+    // Inline instances own the keyboard only when the embedder has handed us
+    // focus; otherwise typed keys belong to the parent surface. Taps on choice
+    // buttons still work regardless of focus.
+    var inline = p._replyTab != null || p._embedId != null;
     var focused = !inline || p._focused === true;
 
     var W = env.w, H = env.h, pad = GAP;

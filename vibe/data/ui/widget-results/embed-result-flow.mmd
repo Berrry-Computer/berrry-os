@@ -1,0 +1,10 @@
+sequenceDiagram
+  participant Embedder
+  participant Child
+  participant Shared
+  participant Adapter
+  Embedder->>Child: render with _embedId
+  Child->>Shared: emitEmbedResult value
+  Child-->>Embedder: render returns no value
+  Embedder->>Shared: takeEmbedResult
+  Embedder->>Adapter: deliver by context

@@ -1,0 +1,36 @@
+{
+  "title": "Return Variants",
+  "text": "Which result channel fits which caller.",
+  "columns": [
+    { "key": "path", "label": "Path", "weight": 1.2 },
+    { "key": "mechanism", "label": "Mechanism", "weight": 1.5 },
+    { "key": "best", "label": "Best For", "weight": 1.5 }
+  ],
+  "rows": [
+    {
+      "path": "Terminal inline",
+      "mechanism": "embed result -> termWrite",
+      "best": "Agents, shells, readline prompts"
+    },
+    {
+      "path": "Terminal modal",
+      "mechanism": "embed result -> termWrite + close",
+      "best": "Fullscreen pickers launched from terminal"
+    },
+    {
+      "path": "App modal/nav",
+      "mechanism": "embed result -> returnResult",
+      "best": "App-to-app results"
+    },
+    {
+      "path": "Embedded child",
+      "mechanism": "emit/take embed result",
+      "best": "Parent reads child output"
+    },
+    {
+      "path": "Child state",
+      "mechanism": "env.state",
+      "best": "Durable local settings"
+    }
+  ]
+}

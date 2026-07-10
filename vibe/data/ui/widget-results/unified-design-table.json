@@ -1,0 +1,36 @@
+{
+  "title": "Unified Embed Result",
+  "text": "Child widgets emit intent; embedders choose delivery.",
+  "columns": [
+    { "key": "piece", "label": "Piece", "weight": 1.1 },
+    { "key": "role", "label": "Role", "weight": 1.8 },
+    { "key": "notes", "label": "Notes", "weight": 1.4 }
+  ],
+  "rows": [
+    {
+      "piece": "Child widget",
+      "role": "emitEmbedResult({type,value})",
+      "notes": "No terminal knowledge"
+    },
+    {
+      "piece": "Embedder",
+      "role": "takeEmbedResult(embedId)",
+      "notes": "Owns policy"
+    },
+    {
+      "piece": "Terminal",
+      "role": "value -> termWrite(value + Enter)",
+      "notes": "Shell adapter"
+    },
+    {
+      "piece": "App parent",
+      "role": "value -> state/cache",
+      "notes": "UI adapter"
+    },
+    {
+      "piece": "Modal parent",
+      "role": "value -> returnResult(token)",
+      "notes": "Nav adapter"
+    }
+  ]
+}

@@ -1,12 +1,12 @@
 // Demo widget for the widget-in-Claude loop.
 // The terminal renders this inline when Claude prints a line like:
 //   vibe://app.citypick@full     (then blank rows below to give it height)
-// On tap, the chosen city is written into the PTY that Claude is reading
-// (env.params._replyTab), so Claude receives it as the next user turn —
-// proving the widget -> Claude reply stream.
+// On tap, the widget emits a generic embed result. A terminal embedder adapts
+// that to PTY input so Claude receives it as the next user turn.
 var CITIES = ['Paris', 'Tokyo', 'New York', 'London'];
 
-function replyToClaude(env, text) {
+function reply(env, text) {
+  if (emitEmbedResult(env, { type: 'submit', value: text })) return true;
   var tab = env.params && env.params._replyTab;
   if (tab == null) return false;
   env.termWrite(text + '\r', tab);  // \r submits the line to Claude
@@ -38,7 +38,7 @@ module.exports = {
       var bx = pad + c * (bw + GAP);
       var by = top + r * (bh + GAP);
       if (drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i)) {
-        replyToClaude(env, CITIES[i]);
+        reply(env, CITIES[i]);
       }
     }
   }

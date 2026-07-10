@@ -1,7 +1,7 @@
 // Design-choice picker for the widget-in-Claude loop. Renders several option
 // widgets one per page; the user swipes (or taps the pager arrows) between them
-// and taps "Pick" to choose. The chosen label is written back to the PTY that
-// launched it (env.params._replyTab), so it arrives as the next input turn.
+// and taps "Pick" to choose. The chosen label is emitted as a generic embed
+// result; a terminal host adapts it into PTY input when needed.
 //
 // Opened as a modal, it drives the terminal's modal HEADER: it publishes a
 // title + a "Pick" right-action via cacheShared('_modalHdr'); the terminal
@@ -20,10 +20,11 @@
 // Params: q (header title), o1..o8 (option specs), l1..l8 (labels; the reply).
 
 function reply(env, text) {
+  if (emitEmbedResult(env, { type: 'submit', value: text })) return;
   var tab = env.params && env.params._replyTab;
   if (tab == null) { env.log('pick: no _replyTab (' + text + ')'); return; }
   env.termWrite(text + '\r', tab);          // \r submits the line to the reader
-  if (env.cacheShared) env.cacheShared('_inlineReplied', 1);  // auto-close the modal
+  if (env.cacheShared) env.cacheShared('_inlineReplied', 1);  // legacy auto-close signal
 }
 
 module.exports = {

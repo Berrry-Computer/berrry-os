@@ -21,8 +21,9 @@
 //    isn't there or the spec is bad, the user just sees a labeled box.
 //
 // Underscore keys are presentation-only and ignored; everything else becomes the
-// child widget's params. params._replyTab carries the PTY tab so the widget can
-// write the user's choice back to Claude (env.termWrite) — the reply stream.
+// child widget's params. params._embedId is the preferred reply stream: the
+// child emits a generic result and the terminal converts it to PTY input.
+// params._replyTab is still passed as a compatibility fallback for old widgets.
 //
 // Kept separate from the terminal so the testbed harness can drive the exact
 // same parse + render code with a synthetic screen (no live PTY needed).
@@ -163,6 +164,8 @@ function renderInlineWidgets(ctx, env, lines, geom) {
 
         var params = {};
         for (var k in p.params) params[k] = p.params[k];
+        var embedId = 'terminal:inline:' + geom.tab + ':' + p.row + ':' + p.spec;
+        params._embedId = embedId;
         if (geom.tab != null) params._replyTab = geom.tab;
         params._focused = (geom.focusRow === p.row);
 
@@ -194,6 +197,11 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         ctx.unclip();
 
         env.render(renderSpec, { x: geom.x, y: wy, w: geom.w, h: wh, embedded: true, params: params });
+        var result = takeEmbedResult(env, embedId);
+        if (result && geom.tab != null && env.termWrite) {
+            var value = result && result.value != null ? result.value : result;
+            env.termWrite(String(value) + '\r', geom.tab);
+        }
 
         // Card border on top, so it survives the child clearing its background.
         ctx.setColor('#000000');

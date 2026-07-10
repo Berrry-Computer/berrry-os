@@ -1,0 +1,12 @@
+sequenceDiagram
+  participant Terminal
+  participant Host
+  participant Picker
+  participant Shared
+  participant PTY
+  Terminal->>Host: open modal payload
+  Host->>Picker: render child with _embedId
+  Picker->>Shared: emitEmbedResult(choice)
+  Host->>Shared: takeEmbedResult
+  Host->>PTY: termWrite(choice)
+  Host-->>Terminal: close modal

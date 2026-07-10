@@ -1,0 +1,64 @@
+{
+  "pages": [
+    {
+      "title": "Return Variants",
+      "spec": "view.table@full()",
+      "params": {
+        "path": "ui/widget-results/variants-table.json"
+      }
+    },
+    {
+      "title": "Unified Design",
+      "spec": "view.table@full()",
+      "params": {
+        "path": "ui/widget-results/unified-design-table.json"
+      }
+    },
+    {
+      "title": "Embed Result",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/widget-results/embed-result-flow.mmd",
+        "text": "Child emits one generic result event. The embedder adapts it to terminal input, app state, modal return, or pager answers."
+      }
+    },
+    {
+      "title": "Result Channels",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/widget-results/overview.md"
+      }
+    },
+    {
+      "title": "Inline Widget",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/widget-results/inline-result.mmd",
+        "text": "Embedded widgets do not return a value from env.render. They emit a result event; the embedder reads it after render and adapts delivery."
+      }
+    },
+    {
+      "title": "Modal Result",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/widget-results/modal-result.mmd",
+        "text": "For modal or pushed screens, the child still emits an embed result. The caller can adapt it to returnResult and close."
+      }
+    },
+    {
+      "title": "Terminal Reply",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/widget-results/terminal-reply.mmd",
+        "text": "Terminal-launched picker widgets should emit a result. The terminal host converts it to PTY input and closes the modal."
+      }
+    },
+    {
+      "title": "TLDR",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/widget-results/tldr.md"
+      }
+    }
+  ]
+}

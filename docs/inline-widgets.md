@@ -66,16 +66,20 @@ vibe://app.citypick@full
   else becomes the child's `params`. `_rows=full` is a *mode flag*, not a height.
 - Spec charset `[a-z0-9.@+_-]`, no `/` or `..`.
 
-## Reply stream (widget → program)
+## Reply stream (widget -> program)
 
-The child receives `env.params._replyTab` (the PTY id) and calls
-`env.termWrite(answer + '\r', tab)` — the `\r` submits the line into that PTY's
-stdin. If Claude printed the marker, the answer arrives as its next user turn; a
-shell script reads it with `read -r REPLY` right after the `echo`.
+The child receives `env.params._embedId` and calls
+`emitEmbedResult(env, {type:'submit', value: answer})`. The terminal embedder
+then calls `takeEmbedResult(env, embedId)` after rendering the child and adapts
+the result into `env.termWrite(answer + '\r', tab)`. If Claude printed the
+marker, the answer arrives as its next user turn; a shell script reads it with
+`read -r REPLY` right after the `echo`.
 
 Modal children publish header state via `cacheShared('_modalHdr', {title,
-action})`, reply via `_replyTab` + `cacheShared('_inlineReplied')` (makes the
-host pop back to the terminal). `app.pick@full` is the canonical modal child.
+action})`, reply via `emitEmbedResult`, and let `app.modal_host@full()` adapt
+the result to PTY input and close the modal. `_replyTab` and `_inlineReplied`
+remain compatibility fallbacks for older widgets. `app.pick@full` is the
+canonical modal child.
 
 ## Rendering it — the part that trips agents up
 

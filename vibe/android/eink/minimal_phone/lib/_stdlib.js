@@ -476,6 +476,32 @@ function takeResult(env, token) {
   return box.v;
 }
 
+// ── Embedded widget result: child emits intent, embedder chooses delivery ──
+// This is the inline-widget equivalent of navigate-for-result. The child does
+// not need to know whether it is embedded in a terminal, app, pager, or modal.
+//
+//   embedder: params._embedId = 'terminal:3:12'
+//   child:    emitEmbedResult(env, {type:'submit', value:'Tokyo'})
+//   embedder: var r = takeEmbedResult(env, embedId)
+//
+// Transport is cacheShared because env.render() has no synchronous return path.
+function emitEmbedResult(env, result) {
+  var id = env.params && env.params._embedId;
+  if (!id || !env.cacheShared) return false;
+  if (!result || typeof result !== 'object') result = { type: 'submit', value: result };
+  else if (!result.type) result.type = 'submit';
+  env.cacheShared('_embedResult:' + id, { v: result });
+  return true;
+}
+
+function takeEmbedResult(env, id) {
+  if (!id || !env.cacheShared) return null;
+  var box = env.cacheShared('_embedResult:' + id);
+  if (!box) return null;
+  env.cacheShared('_embedResult:' + id, null);
+  return box.v;
+}
+
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
 // title + rule. Returns the content-top y. opts.subtitle draws a small centered
 // line under the title, inside the header band (above the rule) so it adds no

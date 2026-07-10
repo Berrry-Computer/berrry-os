@@ -1,0 +1,10 @@
+sequenceDiagram
+  participant Caller
+  participant Modal
+  participant Shared
+  participant Adapter
+  Caller->>Modal: navigate with _embedId
+  Modal->>Shared: emitEmbedResult(value)
+  Modal-->>Caller: env.back
+  Caller->>Shared: takeEmbedResult
+  Caller->>Adapter: returnResult(token)

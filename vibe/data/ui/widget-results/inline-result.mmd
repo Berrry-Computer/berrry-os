@@ -1,0 +1,10 @@
+sequenceDiagram
+  participant Embedder
+  participant Child
+  participant Shared
+  participant Adapter
+  Embedder->>Child: env.render with _embedId
+  Child->>Shared: emitEmbedResult(value)
+  Child-->>Embedder: render finishes, no value
+  Embedder->>Shared: takeEmbedResult
+  Embedder->>Adapter: state/cache/termWrite

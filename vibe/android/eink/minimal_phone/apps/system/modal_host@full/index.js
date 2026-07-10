@@ -8,7 +8,8 @@
 // navigates here with that key (navigate's own params are size-limited, so the
 // payload rides in cacheShared). We draw the chrome (Back + title + optional
 // child action), render the child embedded below it, and pop ourselves when the
-// child replies (cacheShared('_inlineReplied')) or Back is pressed.
+// child emits an embed result or Back is pressed. `_inlineReplied` remains a
+// compatibility close signal for older widgets.
 //
 // A child drives the header by publishing cacheShared('_modalHdr', {title,
 // action}); a tap on the action is reported back via '_modalActionFired'.
@@ -41,8 +42,8 @@ module.exports = {
       if (childSubview) { env.cacheShared('_modalBackToChild', 1); }
       else { cleanup(); env.back(); return; }
     }
-    // Child replied (tapped a choice / the action) — pop back to the terminal,
-    // where its answer has already landed in the PTY via _replyTab.
+    // Legacy child replied (tapped a choice / the action) -- pop back to the
+    // terminal, where its answer has already landed in the PTY via _replyTab.
     if (env.cacheShared && env.cacheShared('_inlineReplied')) { cleanup(); env.back(); return; }
 
     ctx.clear('#FFFFFF');
@@ -78,10 +79,20 @@ module.exports = {
 
     var cp = {};
     for (var pk in (data.params || {})) cp[pk] = data.params[pk];
+    var embedId = 'modal:' + (k || 'data') + ':' + data.spec;
+    cp._embedId = embedId;
     cp._replyTab = data.tab;
     cp._focused = true;
     var spec = data.spec.indexOf('(') >= 0 ? data.spec : data.spec + '()';
     env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, params: cp });
+    var result = takeEmbedResult(env, embedId);
+    if (result) {
+      var value = result && result.value != null ? result.value : result;
+      if (data.tab != null && env.termWrite) env.termWrite(String(value) + '\r', data.tab);
+      cleanup();
+      env.back();
+      return;
+    }
 
     // The child publishes its real title into _modalHdr during that render, one
     // frame after we drew the header above. If it differs from what we drew,
