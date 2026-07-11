@@ -1,0 +1,46 @@
+{
+  "pages": [
+    {
+      "title": "Decision Deck",
+      "spec": "view.table@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/options-table.json"
+      }
+    },
+    {
+      "title": "Live Check",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/live-check.md"
+      }
+    },
+    {
+      "title": "Migration",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/migration.md"
+      }
+    },
+    {
+      "title": "Regression",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/regression.md"
+      }
+    },
+    {
+      "title": "Modal Return",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/modal-return.md"
+      }
+    },
+    {
+      "title": "Choose",
+      "spec": "view.questions@full()",
+      "params": {
+        "path": "ui/examples/embed-decision/questions.json"
+      }
+    }
+  ]
+}

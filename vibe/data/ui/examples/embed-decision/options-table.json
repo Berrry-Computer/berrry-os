@@ -1,0 +1,31 @@
+{
+  "title": "Decision Deck",
+  "text": "Reusable pager pattern: overview, detail pages, final choice.",
+  "columns": [
+    { "key": "page", "label": "Page", "weight": 0.9 },
+    { "key": "role", "label": "Role", "weight": 1.5 },
+    { "key": "widget", "label": "Widget", "weight": 1.3 }
+  ],
+  "rows": [
+    {
+      "page": "Overview",
+      "role": "Compare options at a glance",
+      "widget": "view.table"
+    },
+    {
+      "page": "Detail",
+      "role": "Explain one option per page",
+      "widget": "view.markdown"
+    },
+    {
+      "page": "Choose",
+      "role": "Emit selected value to embedder",
+      "widget": "view.questions"
+    },
+    {
+      "page": "Host",
+      "role": "Adapts result to PTY or return token",
+      "widget": "app.pager"
+    }
+  ]
+}

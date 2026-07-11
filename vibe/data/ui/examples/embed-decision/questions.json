@@ -1,0 +1,16 @@
+{
+  "title": "Choose Pattern",
+  "answersKey": "embed_decision_example",
+  "questions": [
+    {
+      "id": "pattern",
+      "label": "Which pattern should this deck demonstrate?",
+      "options": [
+        { "label": "Live check", "value": "live_check" },
+        { "label": "Migration", "value": "migration" },
+        { "label": "Regression", "value": "regression" },
+        { "label": "Modal return", "value": "modal_return" }
+      ]
+    }
+  ]
+}
