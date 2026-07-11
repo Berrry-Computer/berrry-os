@@ -20,7 +20,8 @@
 //     { "t": 200, "swipe": "left" },
 //     { "t": 250, "key": "ArrowRight" }
 //   ],
-//   "output": "/sdcard/.../shot-{n}.png"   // {n}=frame index, {t}=virtual ms
+//   "output": "/sdcard/.../shot-{n}.png",  // {n}=frame index, {t}=virtual ms
+//   "resultKeys": ["_result:pick"]          // optional cacheShared keys to copy
 // }
 //
 // Always captures an initial frame (n=0) before the first event. Writes a
@@ -82,7 +83,10 @@ function run(env, req) {
   }
 
   env._tbTime(0);           // restore the wall clock
-  return shots;
+  var results = {};
+  var keys = req.resultKeys || [];
+  for (var rk = 0; rk < keys.length; rk++) results[keys[rk]] = env.cacheShared(keys[rk]);
+  return { shots: shots, results: results };
 }
 
 module.exports = {
@@ -100,18 +104,18 @@ module.exports = {
     }
     env.fs.unlink(REQ);   // consume the request
 
-    var shots = [], err = null;
+    var out = { shots: [], results: {} }, err = null;
     try {
       var req = JSON.parse(reqStr);
-      shots = run(env, req);
+      out = run(env, req);
     } catch (ex) {
       err = String(ex && ex.message ? ex.message : ex);
       env.log('testbed runner error: ' + err);
     }
 
     env.fs.write(RESULT,
-      JSON.stringify({ ok: !err, error: err, shots: shots }, null, 2));
-    env.log('testbed runner: ' + shots.length + ' frame(s)' + (err ? ' ERROR ' + err : ''));
+      JSON.stringify({ ok: !err, error: err, shots: out.shots, results: out.results }, null, 2));
+    env.log('testbed runner: ' + out.shots.length + ' frame(s)' + (err ? ' ERROR ' + err : ''));
     // Leave the last captured frame on screen.
   }
 };
