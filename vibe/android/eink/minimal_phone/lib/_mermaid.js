@@ -668,19 +668,32 @@ function parseArchitecture(src) {
 }
 
 function parseC4(src) {
-  var lines = stripDirectives(src), g = graphNew('LR');
+  var lines = stripDirectives(src), out = { title: '', nodes: [], byId: {}, rels: [] };
+  function ensure(id, label, kind) {
+    if (!out.byId[id]) {
+      out.byId[id] = { id: id, label: cleanLabel(label || id), kind: cleanLabel(kind || 'System') };
+      out.nodes.push(out.byId[id]);
+    } else {
+      if (label && cleanLabel(label) !== id) out.byId[id].label = cleanLabel(label);
+      if (kind) out.byId[id].kind = cleanLabel(kind);
+    }
+    return out.byId[id];
+  }
   for (var i = 0; i < lines.length; i++) {
     var line = trim(lines[i]);
-    if (!line || /^c4\w*/i.test(line) || /^title\b/i.test(line)) continue;
+    if (!line || /^c4\w*/i.test(line)) continue;
+    var tm = /^title\s+(.+)/i.exec(line);
+    if (tm) { out.title = cleanLabel(tm[1]); continue; }
     var nm = /^(Person|System|Container|Component|Boundary)\s*\(\s*([A-Za-z0-9_.:-]+)\s*,\s*"([^"]+)"/i.exec(line);
-    if (nm) { graphEnsure(g, nm[2], nm[3], nm[1] === 'Person' ? 'round' : 'rect'); continue; }
+    if (nm) { ensure(nm[2], nm[3], nm[1]); continue; }
     var rm = /^Rel\s*\(\s*([A-Za-z0-9_.:-]+)\s*,\s*([A-Za-z0-9_.:-]+)\s*,\s*"([^"]+)"/i.exec(line);
     if (rm) {
-      graphEnsure(g, rm[1], rm[1], 'rect'); graphEnsure(g, rm[2], rm[2], 'rect');
-      g.edges.push({ from: rm[1], to: rm[2], label: cleanLabel(rm[3]) });
+      ensure(rm[1], rm[1], '');
+      ensure(rm[2], rm[2], '');
+      out.rels.push({ from: rm[1], to: rm[2], label: cleanLabel(rm[3]) });
     }
   }
-  return g;
+  return out;
 }
 
 function nodeRanks(g) {
@@ -1671,6 +1684,84 @@ function drawArchitectureService(ctx, svc, x, y, w, h) {
   }
 }
 
+function c4LayoutModel(c4) {
+  var g = graphNew('LR');
+  for (var i = 0; i < c4.nodes.length; i++) {
+    var n = c4.nodes[i];
+    graphEnsure(g, n.id, n.label, n.kind === 'Person' ? 'round' : 'rect');
+  }
+  for (var r = 0; r < c4.rels.length; r++) {
+    g.edges.push({ from: c4.rels[r].from, to: c4.rels[r].to, label: c4.rels[r].label });
+  }
+  return g;
+}
+
+function drawC4(ctx, c4, x, y, w, h) {
+  if (!c4.nodes.length) return drawStructured(ctx, ['No C4 elements found'], x, y, w, h);
+  ctx.clip(x, y, w, h);
+  var titleH = 0;
+  if (c4.title) {
+    titleH = drawInlineText(ctx, c4.title, x + PAD, y + GRAPH_Y_PAD, w - PAD * 2, FONT.small, 1) + 8;
+  }
+  var graphY = y + GRAPH_Y_PAD + titleH;
+  var graphH = h - titleH - GRAPH_Y_PAD * 2;
+  var lay = layoutGraph(c4LayoutModel(c4), ctx, w, graphH);
+  var pos = lay.pos;
+  ctx.setColor('#000000');
+  for (var r = 0; r < c4.rels.length; r++) {
+    var rel = c4.rels[r], a = pos[rel.from], b = pos[rel.to];
+    if (!a || !b) continue;
+    var x1 = x + a.x + (lay.lr ? a.w : a.w / 2);
+    var y1 = graphY + a.y + (lay.lr ? a.h / 2 : a.h);
+    var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
+    var y2 = graphY + b.y + (lay.lr ? b.h / 2 : 0);
+    arrow(ctx, x1, y1, x2, y2, false);
+    if (rel.label) drawC4RelLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.min(FONT.small, Math.round(FONT.small * lay.scale))));
+  }
+  var fs = Math.max(9, Math.min(FONT.small, Math.round(FONT.small * lay.scale)));
+  var used = titleH;
+  for (var i = 0; i < c4.nodes.length; i++) {
+    var node = c4.nodes[i], p = pos[node.id];
+    if (!p) continue;
+    used = Math.max(used, titleH + p.y + p.h);
+    drawC4Node(ctx, node, x + p.x, graphY + p.y, p.w, p.h, fs);
+  }
+  ctx.unclip();
+  return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function drawC4RelLabel(ctx, label, x1, y1, x2, y2, fs) {
+  ctx.setFont(fs);
+  var text = cleanLabel(label);
+  while (text.length > 1 && ctx.measureText(text + '...').width > 120) text = text.slice(0, -1);
+  if (text !== cleanLabel(label)) text += '...';
+  var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - fs - 3;
+  var m = ctx.measureText(text);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(lx - m.width / 2 - 4, ly - 3, m.width + 8, fs + 5);
+  ctx.setColor('#000000');
+  ctx.fillText(text, lx - m.width / 2, ly);
+}
+
+function drawC4Node(ctx, node, x, y, w, h, fs) {
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(x, y, w, h);
+  var kindH = Math.min(20, Math.max(16, fs + 6));
+  ctx.setFont(Math.max(8, fs - 2));
+  drawInlineText(ctx, node.kind, x + 5, y + 4, w - 10, Math.max(8, fs - 2), 1);
+  ctx.drawLine(x, y + kindH, x + w, y + kindH);
+  var fit = fitNodeLabel(ctx, node.label, w, h - kindH, fs);
+  ctx.setFont(fit.fs);
+  var ty = y + kindH + Math.max(3, (h - kindH - fit.lines.length * fit.lh) / 2);
+  for (var i = 0; i < fit.lines.length; i++) {
+    var m = ctx.measureText(fit.lines[i]);
+    ctx.fillText(fit.lines[i], x + (w - m.width) / 2, ty + i * fit.lh);
+  }
+}
+
 function drawTimeline(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
   var fs = FONT.small, cx = x + PAD + 22, yy = y + GRAPH_Y_PAD + 18;
@@ -1793,7 +1884,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   if (type === 'packet') return drawPacket(ctx, parsePacket(body), x, y, w, h);
   if (type === 'block') return drawBlockDiagram(ctx, parseBlock(body), x, y, w, h);
   if (type === 'architecture') return drawArchitecture(ctx, parseArchitecture(body), x, y, w, h);
-  if (type === 'c4') return drawGraph(ctx, parseC4(body), x, y, w, h);
+  if (type === 'c4') return drawC4(ctx, parseC4(body), x, y, w, h);
   return drawGraph(ctx, parseGraph(body), x, y, w, h);
 }
 

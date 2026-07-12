@@ -272,7 +272,7 @@ var DEMO_PAGES = [
       '  System(renderer, "Native Renderer")\n' +
       '  Rel(user, widget, "opens")\n' +
       '  Rel(widget, renderer, "draws")\n',
-    text: 'C4 diagrams currently render through the structured fallback.'
+    text: 'C4: people, systems, and relationships render natively.'
   }
 ];
 
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-architecture-8',
+        demoVersion: 'native-c4-9',
         pages: p.pages || DEMO_PAGES
       }
     });
