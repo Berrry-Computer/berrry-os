@@ -143,7 +143,7 @@ var DEMO_PAGES = [
       '  title Render coverage\n' +
       '  "Graph-like" : 45\n' +
       '  "Timeline/list" : 25\n' +
-      '  "Chart fallback" : 20\n' +
+      '  "Chart views" : 20\n' +
       '  "Raw structure" : 10\n',
     text: 'Pie: native circle plus percentage legend.'
   },
@@ -202,7 +202,7 @@ var DEMO_PAGES = [
       '    type: software\n' +
       '  }\n' +
       '  widget - satisfies -> render_anything\n',
-    text: 'Requirement: structured syntax is displayed as readable rows.'
+    text: 'Requirement: requirement and element blocks render as cards.'
   },
   {
     title: 'Sankey',
@@ -211,9 +211,9 @@ var DEMO_PAGES = [
       'sankey-beta\n' +
       '  Source,Parser,8\n' +
       '  Parser,Graph renderer,5\n' +
-      '  Parser,Structured fallback,3\n' +
+      '  Parser,Requirement cards,3\n' +
       '  Graph renderer,Screen,5\n' +
-      '  Structured fallback,Screen,3\n',
+      '  Requirement cards,Screen,3\n',
     text: 'Sankey-beta: source, target, and value rows.'
   },
   {
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-c4-9',
+        demoVersion: 'native-audit-10',
         pages: p.pages || DEMO_PAGES
       }
     });
