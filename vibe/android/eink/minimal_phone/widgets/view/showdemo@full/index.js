@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'legibility-12',
+        demoVersion: 'scale-stable-13',
         pages: p.pages || DEMO_PAGES
       }
     });

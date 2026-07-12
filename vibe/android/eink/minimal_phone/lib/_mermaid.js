@@ -859,14 +859,14 @@ function drawGraph(ctx, g, x, y, w, h) {
     var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
     arrow(ctx, x1, y1, x2, y2, edge.dashed);
     if (edge.label) {
-      ctx.setFont(Math.max(9, Math.round(FONT.small * lay.scale)));
+      ctx.setFont(FONT.small);
       var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 16;
       var m = ctx.measureText(edge.label);
       ctx.setColor('#FFFFFF'); ctx.fillRect(lx - m.width / 2 - 6, ly - 4, m.width + 12, 18);
       ctx.setColor('#000000'); ctx.fillText(edge.label, lx - m.width / 2, ly);
     }
   }
-  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var fs = FONT.small;
   for (var i = 0; i < g.order.length; i++) {
     var n = g.nodes[g.order[i]], p = pos[n.id];
     if (!p) continue;
@@ -916,10 +916,10 @@ function drawStateDiagram(ctx, st, x, y, w, h) {
     var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
     ctx.setLineWidth(1);
     arrow(ctx, x1, y1, x2, y2, false);
-    if (tr.label) drawStateEdgeLabel(ctx, tr.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+    if (tr.label) drawStateEdgeLabel(ctx, tr.label, x1, y1, x2, y2, FONT.small);
   }
 
-  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var fs = FONT.small;
   var occupied = [];
   for (var i = 0; i < st.order.length; i++) {
     var state = st.states[st.order[i]], p = pos[state.id];
@@ -1053,10 +1053,10 @@ function drawClassDiagram(ctx, cls, x, y, w, h) {
     var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
     var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
     drawClassRelation(ctx, x1, y1, x2, y2, rel);
-    if (rel.label) drawEdgeLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+    if (rel.label) drawEdgeLabel(ctx, rel.label, x1, y1, x2, y2, FONT.small);
   }
 
-  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var fs = FONT.small;
   var used = 0;
   for (var i = 0; i < cls.order.length; i++) {
     var c = cls.classes[cls.order[i]], p = pos[c.id];
@@ -1160,10 +1160,10 @@ function drawERDiagram(ctx, er, x, y, w, h) {
     var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
     ctx.setLineWidth(1);
     ctx.drawLine(x1, y1, x2, y2);
-    drawERMarkers(ctx, rel.op, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
-    if (rel.label) drawERLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+    drawERMarkers(ctx, rel.op, x1, y1, x2, y2, FONT.small);
+    if (rel.label) drawERLabel(ctx, rel.label, x1, y1, x2, y2, FONT.small);
   }
-  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var fs = FONT.small;
   for (var i = 0; i < er.order.length; i++) {
     var ent = er.entities[er.order[i]], p = pos[ent.id];
     if (!p) continue;
@@ -1276,7 +1276,7 @@ function drawSequence(ctx, seq, x, y, w, h) {
   var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
   scale = Math.min(1.35, scale);
-  var fs = Math.max(9, Math.round(FONT.small * scale));
+  var fs = rowH * scale < FONT.small + 8 ? Math.max(9, Math.floor(rowH * scale - 6)) : FONT.small;
   var top = y + Math.max(GRAPH_Y_PAD, (h - rawH * scale) / 2);
   var gap = n > 1 ? (w - GRAPH_X_PAD * 2 - boxW * scale) / (n - 1) : 0;
   var xs = {};
@@ -1742,9 +1742,9 @@ function drawC4(ctx, c4, x, y, w, h) {
     var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
     var y2 = graphY + b.y + (lay.lr ? b.h / 2 : 0);
     arrow(ctx, x1, y1, x2, y2, false);
-    if (rel.label) drawC4RelLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.min(FONT.small, Math.round(FONT.small * lay.scale))));
+    if (rel.label) drawC4RelLabel(ctx, rel.label, x1, y1, x2, y2, FONT.small);
   }
-  var fs = Math.max(9, Math.min(FONT.small, Math.round(FONT.small * lay.scale)));
+  var fs = FONT.small;
   var used = titleH;
   for (var i = 0; i < c4.nodes.length; i++) {
     var node = c4.nodes[i], p = pos[node.id];
