@@ -155,6 +155,36 @@ static JSValueRef make_jsstring(JSContextRef ctx, const char* s) {
     return val;
 }
 
+static int append_utf8_codepoint(char* out, int pos, size_t cap, uint32_t cp) {
+    if (cp < 32) cp = ' ';
+    /*
+     * PTY output is untrusted: malformed UTF-8 can decode to surrogates or
+     * impossible scalar values. JavaScriptCore has crashed in JSValueMakeString
+     * on bad terminal strings, so replace anything non-scalar before encoding.
+     */
+    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
+
+    int need = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (pos < 0 || (size_t)pos + (size_t)need >= cap) return pos;
+
+    if (cp < 0x80) {
+        out[pos++] = (char)cp;
+    } else if (cp < 0x800) {
+        out[pos++] = (char)(0xC0 | (cp >> 6));
+        out[pos++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out[pos++] = (char)(0xE0 | (cp >> 12));
+        out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[pos++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        out[pos++] = (char)(0xF0 | (cp >> 18));
+        out[pos++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[pos++] = (char)(0x80 | (cp & 0x3F));
+    }
+    return pos;
+}
+
 static void set_prop_string(JSContextRef ctx, JSObjectRef obj, const char* name, const char* val) {
     JSStringRef key = JSStringCreateWithUTF8CString(name);
     JSObjectSetProperty(ctx, obj, key, make_jsstring(ctx, val), kJSPropertyAttributeNone, NULL);
@@ -1874,21 +1904,9 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             for (int c = 0; c < tcols; c++) {
                 uint32_t cp = row[c].ch;
                 if (cp < 32) cp = ' ';
-                if (cp < 0x80) {
-                    linebuf[pos++] = (char)cp;
-                } else if (cp < 0x800) {
-                    linebuf[pos++] = 0xC0 | (cp >> 6);
-                    linebuf[pos++] = 0x80 | (cp & 0x3F);
-                } else if (cp < 0x10000) {
-                    linebuf[pos++] = 0xE0 | (cp >> 12);
-                    linebuf[pos++] = 0x80 | ((cp >> 6) & 0x3F);
-                    linebuf[pos++] = 0x80 | (cp & 0x3F);
-                } else {
-                    linebuf[pos++] = 0xF0 | (cp >> 18);
-                    linebuf[pos++] = 0x80 | ((cp >> 12) & 0x3F);
-                    linebuf[pos++] = 0x80 | ((cp >> 6) & 0x3F);
-                    linebuf[pos++] = 0x80 | (cp & 0x3F);
-                }
+                int next_pos = append_utf8_codepoint(linebuf, pos, sizeof(linebuf), cp);
+                if (next_pos == pos) break;
+                pos = next_pos;
                 if (cp != ' ') last_non_space = pos;
                 uint8_t a = row[c].attr;
                 colAttrs[c] = JSValueMakeNumber(ctx, a);
