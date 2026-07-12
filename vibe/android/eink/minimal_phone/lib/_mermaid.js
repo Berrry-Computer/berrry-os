@@ -453,20 +453,29 @@ function parseERDiagram(src) {
 }
 
 function parseMindmap(src) {
-  var lines = stripDirectives(src), g = graphNew('LR'), stack = [];
+  var lines = stripDirectives(src), out = { nodes: [], byId: {}, root: '', maxDepth: 0 }, stack = [];
+  var baseLevel = null;
   for (var i = 0; i < lines.length; i++) {
     var raw = lines[i];
     var line = trim(raw);
     if (!line || /^mindmap/i.test(line)) continue;
     var indent = raw.match(/^\s*/)[0].length;
     var level = Math.floor(indent / 2);
+    if (baseLevel == null) baseLevel = level;
+    var depth = Math.max(0, level - baseLevel);
     var ref = parseNodeRef(line.replace(/^[-*]\s*/, ''));
     var id = 'm' + i;
-    graphEnsure(g, id, ref.label, level ? 'round' : 'circle');
-    stack[level] = id;
-    if (level > 0 && stack[level - 1]) g.edges.push({ from: stack[level - 1], to: id });
+    var parent = depth > 0 ? stack[depth - 1] : '';
+    var node = { id: id, label: ref.label, depth: depth, parent: parent, children: [], shape: depth ? 'rect' : 'circle' };
+    out.nodes.push(node);
+    out.byId[id] = node;
+    if (!out.root) out.root = id;
+    if (parent && out.byId[parent]) out.byId[parent].children.push(id);
+    stack[depth] = id;
+    stack.length = depth + 1;
+    out.maxDepth = Math.max(out.maxDepth, depth);
   }
-  return g;
+  return out;
 }
 
 function parseListDiagram(src, headingRe) {
@@ -1501,6 +1510,83 @@ function drawTimeline(ctx, items, x, y, w, h) {
   return Math.min(h, yy - y + rowH * items.length);
 }
 
+function mindmapLeafCount(mm, id) {
+  var node = mm.byId[id];
+  if (!node || !node.children.length) return 1;
+  var total = 0;
+  for (var i = 0; i < node.children.length; i++) total += mindmapLeafCount(mm, node.children[i]);
+  return Math.max(1, total);
+}
+
+function mindmapAssignRows(mm, id, rows, next) {
+  var node = mm.byId[id];
+  if (!node) return next;
+  if (!node.children.length) {
+    rows[id] = next.value++;
+    return next;
+  }
+  var first = next.value;
+  for (var i = 0; i < node.children.length; i++) mindmapAssignRows(mm, node.children[i], rows, next);
+  rows[id] = (first + next.value - 1) / 2;
+  return next;
+}
+
+function drawMindmap(ctx, mm, x, y, w, h) {
+  if (!mm.nodes.length || !mm.root) return drawStructured(ctx, ['No mindmap nodes found'], x, y, w, h);
+  ctx.clip(x, y, w, h);
+  var leaves = mindmapLeafCount(mm, mm.root);
+  var rows = {};
+  mindmapAssignRows(mm, mm.root, rows, { value: 0 });
+  var boxW = Math.max(74, Math.min(124, (w - PAD * 2) / Math.max(1, mm.maxDepth + 1) - 14));
+  var boxH = 42, top = y + GRAPH_Y_PAD + 12, usableH = h - GRAPH_Y_PAD * 2 - 24;
+  var rowStep = leaves > 1 ? usableH / (leaves - 1) : 0;
+  var colStep = mm.maxDepth > 0 ? (w - PAD * 2 - boxW) / mm.maxDepth : 0;
+  var pos = {};
+  for (var i = 0; i < mm.nodes.length; i++) {
+    var n = mm.nodes[i], cy = top + rows[n.id] * rowStep;
+    pos[n.id] = {
+      x: x + PAD + n.depth * colStep,
+      y: cy - boxH / 2,
+      w: boxW,
+      h: boxH
+    };
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var e = 0; e < mm.nodes.length; e++) {
+    var child = mm.nodes[e];
+    if (!child.parent) continue;
+    var a = pos[child.parent], b = pos[child.id];
+    if (!a || !b) continue;
+    var ax = a.x + a.w, ay = a.y + a.h / 2, bx = b.x, by = b.y + b.h / 2;
+    ctx.drawLine(ax, ay, ax + Math.max(8, (bx - ax) / 2), ay);
+    ctx.drawLine(ax + Math.max(8, (bx - ax) / 2), ay, bx - 6, by);
+    ctx.drawLine(bx - 6, by, bx, by);
+  }
+  var fs = Math.max(9, Math.min(FONT.small, Math.floor(boxH * 0.42)));
+  for (var j = 0; j < mm.nodes.length; j++) {
+    drawMindmapNode(ctx, mm.nodes[j], pos[mm.nodes[j].id], fs);
+  }
+  ctx.unclip();
+  return h;
+}
+
+function drawMindmapNode(ctx, node, p, fs) {
+  if (!p) return;
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(p.x, p.y, p.w, p.h);
+  var fit = fitNodeLabel(ctx, node.label, p.w, p.h, fs);
+  ctx.setFont(fit.fs);
+  var ty = p.y + Math.max(3, (p.h - fit.lines.length * fit.lh) / 2);
+  for (var i = 0; i < fit.lines.length; i++) {
+    var m = ctx.measureText(fit.lines[i]);
+    ctx.fillText(fit.lines[i], p.x + (p.w - m.width) / 2, ty + i * fit.lh);
+  }
+}
+
 function drawExplanation(ctx, text, x, y, w, h) {
   ctx.clip(x, y, w, h);
   drawInlineText(ctx, text || '', x, y, w, FONT.body, Math.max(1, Math.floor(h / (FONT.body + 4))));
@@ -1515,7 +1601,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   if (type === 'class') return drawClassDiagram(ctx, parseClassDiagram(body), x, y, w, h);
   if (type === 'state') return drawStateDiagram(ctx, parseStateDiagram(body), x, y, w, h);
   if (type === 'er') return drawERDiagram(ctx, parseERDiagram(body), x, y, w, h);
-  if (type === 'mindmap') return drawGraph(ctx, parseMindmap(body), x, y, w, h);
+  if (type === 'mindmap') return drawMindmap(ctx, parseMindmap(body), x, y, w, h);
   if (type === 'gantt') return drawBars(ctx, parseListDiagram(body, /^gantt\b/i), x, y, w, h);
   if (type === 'journey') return drawBars(ctx, parseListDiagram(body, /^journey\b/i), x, y, w, h);
   if (type === 'timeline') return drawTimeline(ctx, parseListDiagram(body, /^timeline\b/i), x, y, w, h);

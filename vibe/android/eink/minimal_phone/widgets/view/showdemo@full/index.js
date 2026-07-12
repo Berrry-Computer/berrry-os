@@ -103,7 +103,7 @@ var DEMO_PAGES = [
       '    Structured\n' +
       '      C4\n' +
       '      Sankey\n',
-    text: 'Mindmap: indented source becomes a rooted graph.'
+    text: 'Mindmap: indented source renders as a native tree.'
   },
   {
     title: 'Gantt',
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-state-5',
+        demoVersion: 'native-mindmap-6',
         pages: p.pages || DEMO_PAGES
       }
     });
