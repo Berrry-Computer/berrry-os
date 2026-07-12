@@ -217,6 +217,59 @@ against the venue/event page where possible.
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).
+- `food-nearby.mjs [--lat N --lon N] [--radius M] [--write]` — discover nearby
+  food/drink candidates with keyless Overpass, write the raw capture to
+  `sources/<date>/<city>/<hood>/overpass-api.de/amenity-food-nearby.json`, and
+  publish `summary/<date>/<hood>__food-now/{meta,food,map}.json`.
+
+### Food Nearby
+
+Food is location/radius/time sensitive, so it does **not** use the venue month-cache
+model. Use the places registry (`places/_/overpass-api.de` and, when needed,
+`places/_/nominatim.openstreetmap.org`) for discovery, then write the same
+source/summary tiers as every other local plan:
+
+```
+node scripts/food-nearby.mjs --write
+node scripts/food-nearby.mjs --lat 37.7879 --lon -122.4054 --hood union-square --write
+node scripts/food-nearby.mjs --radius 1200 --city san-francisco --hood soma --slug soma__late-food --write
+```
+
+Default location comes from:
+
+```
+python3 scripts/vibe-data location get
+```
+
+Output contract:
+
+```
+vibe/data/sources/<date>/<city>/<hood>/overpass-api.de/amenity-food-nearby.json
+vibe/data/summary/<date>/<slug>/meta.json
+vibe/data/summary/<date>/<slug>/food.json
+vibe/data/summary/<date>/<slug>/map.json
+```
+
+`food.json` is the recommendation list; `map.json` is immediately consumable by
+`app.map@full`; `meta.json` records the origin fix and raw source path. Items are
+marked `verified:false` because OSM `opening_hours` can be stale. Treat Overpass as
+candidate discovery, not final hours proof. Before telling a user a place is open
+until a specific time, verify the shortlist against the restaurant's own site,
+Google/Apple listing, or a phone call, then update `verified`, `hours`, `website`,
+and `meta.sources`.
+
+`data/providers/food/` mirrors the venues provider as a cached read surface:
+
+```
+vibe-data food list    --date 2026-07-10
+vibe-data food day     --date 2026-07-10 --slug union-square__food-now
+vibe-data food map     --date 2026-07-10 --slug union-square__food-now
+vibe-data food refresh --date 2026-07-10 --city san-francisco --hood union-square --radius 900
+```
+
+`refresh` only enqueues `sources/_refresh/_food-request.json`; an external runner
+should call `node scripts/food-nearby.mjs ... --write`, same as the venues refresh
+loop delegates actual network work outside JSC.
 
 ### Read provider (stale-while-revalidate)
 

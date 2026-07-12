@@ -28,7 +28,8 @@ var providers = {
   updater:  'updater',
   vibrate:  'vibrate',
   audio:    'audio',
-  venues:   'venues'
+  venues:   'venues',
+  food:     'food'
 };
 
 // No local cache — require() at the bridge level already memoizes, and
@@ -124,4 +125,3 @@ module.exports = {
     ctx.fillText('providers: ' + Object.keys(providers).join(', '), 20, 140);
   }
 };
-
