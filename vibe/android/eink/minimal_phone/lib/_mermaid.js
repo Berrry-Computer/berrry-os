@@ -627,19 +627,44 @@ function parseBlock(src) {
 }
 
 function parseArchitecture(src) {
-  var lines = stripDirectives(src), g = graphNew('LR');
+  var lines = stripDirectives(src), out = { groups: [], groupById: {}, services: [], byId: {}, links: [] };
+  function ensureGroup(id, label, kind) {
+    if (!out.groupById[id]) {
+      out.groupById[id] = { id: id, label: cleanLabel(label || id), kind: cleanLabel(kind || ''), services: [] };
+      out.groups.push(out.groupById[id]);
+    }
+    return out.groupById[id];
+  }
+  function ensureService(id, label, kind, group) {
+    if (!out.byId[id]) {
+      out.byId[id] = { id: id, label: cleanLabel(label || id), kind: cleanLabel(kind || ''), group: group || '' };
+      out.services.push(out.byId[id]);
+    } else {
+      if (label && cleanLabel(label) !== id) out.byId[id].label = cleanLabel(label);
+      if (kind) out.byId[id].kind = cleanLabel(kind);
+      if (group) out.byId[id].group = group;
+    }
+    if (group) {
+      var g = ensureGroup(group, group, '');
+      if (g.services.indexOf(id) < 0) g.services.push(id);
+    }
+    return out.byId[id];
+  }
   for (var i = 0; i < lines.length; i++) {
     var line = trim(lines[i]);
-    if (!line || /^architecture-beta\b/i.test(line) || /^group\b/i.test(line)) continue;
-    var sm = /^service\s+([A-Za-z0-9_.:-]+)(?:\([^)]*\))?\[([^\]]+)\]/i.exec(line);
-    if (sm) { graphEnsure(g, sm[1], sm[2], 'rect'); continue; }
-    var lm = /^([A-Za-z0-9_.-]+)(?::[A-Z])?\s*--\s*(?:[A-Z]:)?([A-Za-z0-9_.-]+)/i.exec(line);
+    if (!line || /^architecture-beta\b/i.test(line)) continue;
+    var gm = /^group\s+([A-Za-z0-9_.:-]+)(?:\(([^)]*)\))?\[([^\]]+)\]/i.exec(line);
+    if (gm) { ensureGroup(gm[1], gm[3], gm[2] || ''); continue; }
+    var sm = /^service\s+([A-Za-z0-9_.:-]+)(?:\(([^)]*)\))?\[([^\]]+)\](?:\s+in\s+([A-Za-z0-9_.:-]+))?/i.exec(line);
+    if (sm) { ensureService(sm[1], sm[3], sm[2] || '', sm[4] || ''); continue; }
+    var lm = /^([A-Za-z0-9_.-]+)(?::([A-Z]))?\s*--\s*(?:([A-Z]):)?([A-Za-z0-9_.-]+)/i.exec(line);
     if (lm) {
-      graphEnsure(g, lm[1], lm[1], 'rect'); graphEnsure(g, lm[2], lm[2], 'rect');
-      g.edges.push({ from: lm[1], to: lm[2] });
+      ensureService(lm[1], lm[1], '', '');
+      ensureService(lm[4], lm[4], '', '');
+      out.links.push({ from: lm[1], to: lm[4], fromSide: lm[2] || '', toSide: lm[3] || '' });
     }
   }
-  return g;
+  return out;
 }
 
 function parseC4(src) {
@@ -1561,6 +1586,91 @@ function drawBlockDiagram(ctx, blk, x, y, w, h) {
   return Math.min(h, oy - y + totalH + GRAPH_Y_PAD);
 }
 
+function drawArchitecture(ctx, arch, x, y, w, h) {
+  if (!arch.services.length) return drawStructured(ctx, ['No architecture services found'], x, y, w, h);
+  ctx.clip(x, y, w, h);
+  var groups = arch.groups.length ? arch.groups : [{ id: '', label: 'Services', kind: '', services: arch.services.map(function(s) { return s.id; }) }];
+  var groupGap = 18;
+  var groupH = Math.max(112, Math.min(180, (h - GRAPH_Y_PAD * 2 - groupGap * Math.max(0, groups.length - 1)) / groups.length));
+  var groupW = w - PAD * 2;
+  var oy = y + Math.max(GRAPH_Y_PAD, (h - (groups.length * groupH + (groups.length - 1) * groupGap)) / 2);
+  var pos = {};
+  ctx.setColor('#FFFFFF');
+  for (var g = 0; g < groups.length; g++) {
+    var group = groups[g], gx = x + PAD, gy = oy + g * (groupH + groupGap);
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(gx, gy, groupW, groupH);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(1);
+    ctx.strokeRect(gx, gy, groupW, groupH);
+    ctx.setFont(FONT.small);
+    var title = group.kind ? group.label + ' (' + group.kind + ')' : group.label;
+    drawInlineText(ctx, title, gx + 8, gy + 6, groupW - 16, FONT.small, 1);
+    var ids = group.services.length ? group.services : [];
+    var cols = Math.max(1, ids.length);
+    var serviceGap = 14;
+    var svcW = Math.max(86, Math.min(150, (groupW - 24 - serviceGap * Math.max(0, cols - 1)) / cols));
+    var svcH = Math.min(72, groupH - 42);
+    var totalW = cols * svcW + (cols - 1) * serviceGap;
+    var sx = gx + Math.max(12, (groupW - totalW) / 2), sy = gy + groupH - svcH - 12;
+    for (var i = 0; i < ids.length; i++) {
+      pos[ids[i]] = { x: sx + i * (svcW + serviceGap), y: sy, w: svcW, h: svcH };
+    }
+  }
+  for (var u = 0; u < arch.services.length; u++) {
+    var svc = arch.services[u];
+    if (pos[svc.id]) continue;
+    pos[svc.id] = { x: x + PAD + u * 96, y: oy, w: 88, h: 56 };
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var l = 0; l < arch.links.length; l++) {
+    var link = arch.links[l], a = pos[link.from], b = pos[link.to];
+    if (!a || !b) continue;
+    var pa = architecturePort(a, link.fromSide, true);
+    var pb = architecturePort(b, link.toSide, false);
+    arrow(ctx, pa.x, pa.y, pb.x, pb.y, false);
+  }
+  for (var n = 0; n < arch.services.length; n++) {
+    var item = arch.services[n], p = pos[item.id];
+    if (!p) continue;
+    drawArchitectureService(ctx, item, p.x, p.y, p.w, p.h);
+  }
+  ctx.unclip();
+  return Math.min(h, oy - y + groups.length * groupH + (groups.length - 1) * groupGap + GRAPH_Y_PAD);
+}
+
+function architecturePort(p, side, outgoing) {
+  side = String(side || '').toUpperCase();
+  if (side === 'L') return { x: p.x, y: p.y + p.h / 2 };
+  if (side === 'R') return { x: p.x + p.w, y: p.y + p.h / 2 };
+  if (side === 'T') return { x: p.x + p.w / 2, y: p.y };
+  if (side === 'B') return { x: p.x + p.w / 2, y: p.y + p.h };
+  return outgoing ? { x: p.x + p.w, y: p.y + p.h / 2 } : { x: p.x, y: p.y + p.h / 2 };
+}
+
+function drawArchitectureService(ctx, svc, x, y, w, h) {
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(x, y, w, h);
+  if (svc.kind) {
+    ctx.setFont(10);
+    drawInlineText(ctx, svc.kind, x + 6, y + 5, w - 12, 10, 1);
+    ctx.drawLine(x, y + 22, x + w, y + 22);
+  }
+  var fs = FONT.small;
+  var top = y + (svc.kind ? 27 : 7);
+  var fit = fitNodeLabel(ctx, svc.label, w, h - (top - y), fs);
+  ctx.setFont(fit.fs);
+  var ty = top + Math.max(0, (h - (top - y) - fit.lines.length * fit.lh) / 2);
+  for (var i = 0; i < fit.lines.length; i++) {
+    var m = ctx.measureText(fit.lines[i]);
+    ctx.fillText(fit.lines[i], x + (w - m.width) / 2, ty + i * fit.lh);
+  }
+}
+
 function drawTimeline(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
   var fs = FONT.small, cx = x + PAD + 22, yy = y + GRAPH_Y_PAD + 18;
@@ -1682,7 +1792,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   if (type === 'xychart') return drawXYChart(ctx, parseXYChart(body), x, y, w, h);
   if (type === 'packet') return drawPacket(ctx, parsePacket(body), x, y, w, h);
   if (type === 'block') return drawBlockDiagram(ctx, parseBlock(body), x, y, w, h);
-  if (type === 'architecture') return drawGraph(ctx, parseArchitecture(body), x, y, w, h);
+  if (type === 'architecture') return drawArchitecture(ctx, parseArchitecture(body), x, y, w, h);
   if (type === 'c4') return drawGraph(ctx, parseC4(body), x, y, w, h);
   return drawGraph(ctx, parseGraph(body), x, y, w, h);
 }

@@ -248,7 +248,7 @@ var DEMO_PAGES = [
       '  service pager(server)[Pager] in app\n' +
       '  service mermaid(database)[Mermaid] in app\n' +
       '  pager:R -- L:mermaid\n',
-    text: 'Architecture beta: services and links are kept readable.'
+    text: 'Architecture beta: groups, services, and links render natively.'
   },
   {
     title: 'Packet',
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-block-7',
+        demoVersion: 'native-architecture-8',
         pages: p.pages || DEMO_PAGES
       }
     });
