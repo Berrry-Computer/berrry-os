@@ -1,5 +1,7 @@
-// Tiny Mermaid renderer shared by pager/page widgets.
-// Supports focused subsets: flowchart TD/LR and sequenceDiagram messages.
+// Compact Mermaid renderer shared by pager/page widgets.
+// It handles the Mermaid diagram families with native e-ink primitives:
+// exact SVG parity is out of scope, but valid Mermaid source should render as
+// an intelligible diagram or structured syntax view instead of going blank.
 
 var GRAPH_X_PAD = 4;
 var GRAPH_Y_PAD = 2;
@@ -7,68 +9,347 @@ var MSG_LABEL_GAP = 8;
 var MSG_LABEL_PAD_X = 3;
 var MSG_LABEL_PAD_Y = 2;
 
+function trim(s) { return (s == null ? '' : String(s)).replace(/^\s+|\s+$/g, ''); }
+function clamp01(n) { return Math.max(0, Math.min(1, n)); }
 function cleanLabel(s) {
-  return (s || '').replace(/^["']|["']$/g, '');
+  return trim(s).replace(/^["'`]|["'`]$/g, '').replace(/<br\s*\/?>/ig, ' ');
 }
 
-function parseMermaid(src) {
-  var lines = (src || '').split('\n');
-  var nodes = {}, order = [], edges = [], rankdir = 'TD';
-  function ensure(id, label) {
-    if (!nodes[id]) { nodes[id] = { id: id, label: label || id }; order.push(id); }
-    else if (label && label !== id) nodes[id].label = label;
-    return nodes[id];
-  }
-  function nodeRef(raw) {
-    raw = raw.replace(/;$/, '').trim();
-    var m = /^([A-Za-z0-9_]+)\s*(?:\[(.*)\]|\((.*)\))?$/.exec(raw);
-    if (!m) return { id: raw, label: raw };
-    return { id: m[1], label: cleanLabel(m[2] || m[3] || m[1]) };
-  }
+function stripDirectives(src) {
+  var lines = (src || '').split('\n'), out = [], inFront = false;
   for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].trim();
-    if (!line || line.indexOf('%%') === 0) continue;
-    var fm = /^flowchart\s+(TD|TB|LR|RL)/i.exec(line);
-    if (fm) { rankdir = fm[1].toUpperCase(); continue; }
-    var parts = line.split(/\s*-->\s*/);
-    if (parts.length >= 2) {
-      var a = nodeRef(parts[0]), b = nodeRef(parts[1]);
-      ensure(a.id, a.label); ensure(b.id, b.label);
-      edges.push({ from: a.id, to: b.id });
-    } else {
-      var n = nodeRef(line);
-      if (n.id) ensure(n.id, n.label);
+    var line = lines[i];
+    var t = trim(line);
+    if (i === 0 && t === '---') { inFront = true; continue; }
+    if (inFront) {
+      if (t === '---') inFront = false;
+      continue;
     }
+    if (!t || t.indexOf('%%') === 0) continue;
+    if (/^%%\{/.test(t)) continue;
+    out.push(line);
   }
-  return { nodes: nodes, order: order, edges: edges, rankdir: rankdir };
+  return out;
 }
 
-function isSequence(src) {
-  return /^\s*sequenceDiagram\b/i.test(src || '');
+function diagramType(src) {
+  var lines = stripDirectives(src);
+  for (var i = 0; i < lines.length; i++) {
+    var t = trim(lines[i]);
+    if (!t) continue;
+    if (/^(graph|flowchart)\b/i.test(t)) return 'flowchart';
+    if (/^sequenceDiagram\b/i.test(t)) return 'sequence';
+    if (/^classDiagram(?:-v2)?\b/i.test(t)) return 'class';
+    if (/^stateDiagram(?:-v2)?\b/i.test(t)) return 'state';
+    if (/^erDiagram\b/i.test(t)) return 'er';
+    if (/^journey\b/i.test(t)) return 'journey';
+    if (/^gantt\b/i.test(t)) return 'gantt';
+    if (/^pie\b/i.test(t)) return 'pie';
+    if (/^gitGraph\b/i.test(t)) return 'git';
+    if (/^mindmap\b/i.test(t)) return 'mindmap';
+    if (/^timeline\b/i.test(t)) return 'timeline';
+    if (/^quadrantChart\b/i.test(t)) return 'quadrant';
+    if (/^requirementDiagram\b/i.test(t)) return 'requirement';
+    if (/^sankey-beta\b/i.test(t)) return 'sankey';
+    if (/^xyChart-beta\b/i.test(t)) return 'xychart';
+    if (/^(block-beta|packet-beta|architecture-beta|c4\w*)\b/i.test(t)) return 'structured';
+    break;
+  }
+  return 'flowchart';
+}
+
+function graphNew(rankdir) {
+  return { nodes: {}, order: [], edges: [], rankdir: rankdir || 'TD' };
+}
+function graphEnsure(g, id, label, shape) {
+  id = trim(id);
+  if (!id) return null;
+  if (!g.nodes[id]) {
+    g.nodes[id] = { id: id, label: cleanLabel(label || id), shape: shape || 'rect' };
+    g.order.push(id);
+  } else {
+    if (label && cleanLabel(label) !== id) g.nodes[id].label = cleanLabel(label);
+    if (shape) g.nodes[id].shape = shape;
+  }
+  return g.nodes[id];
+}
+
+function addNodeLine(g, id, text) {
+  var n = graphEnsure(g, id, id, 'record');
+  if (!n.lines) n.lines = [];
+  if (text) n.lines.push(cleanLabel(text));
+}
+
+function parseNodeRef(raw) {
+  raw = trim(raw).replace(/;$/, '');
+  raw = raw.replace(/^&/, '');
+  raw = raw.replace(/^:::\w+/, '');
+  var m;
+  m = /^([A-Za-z0-9_.:-]+)\s*\[\((.*)\)\]$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'cylinder' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\(\((.*)\)\)$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'circle' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\{\{(.*)\}\}$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'hex' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\{(.*)\}$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'diamond' };
+  m = /^([A-Za-z0-9_.:-]+)\s*>\s*(.*)\]$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'flag' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\[\[(.*)\]\]$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'double' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\[(.*)\]$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'rect' };
+  m = /^([A-Za-z0-9_.:-]+)\s*\((.*)\)$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'round' };
+  m = /^([A-Za-z0-9_.:-]+)\s*"([^"]+)"$/.exec(raw);
+  if (m) return { id: m[1], label: cleanLabel(m[2]), shape: 'rect' };
+  m = /^([A-Za-z0-9_.:-]+)$/.exec(raw);
+  if (m) return { id: m[1], label: m[1], shape: 'rect' };
+  return { id: raw, label: raw, shape: 'rect' };
+}
+
+function splitEdge(line) {
+  var spaced = /^(.+?)\s+([<>=ox.-]+)\s+(.+?)\s+([<>=ox.-]*>)\s+(.+)$/.exec(line);
+  if (spaced) {
+    return {
+      left: trim(spaced[1]),
+      right: trim(spaced[5]),
+      op: spaced[2] + spaced[4],
+      label: cleanLabel(spaced[3])
+    };
+  }
+  var re = /(<?[-.=ox]+(?:\|[^|]*\|)?[-.=ox]*>?|<?[-.=ox]+[>ox]?)\s*/g;
+  var m, best = null;
+  while ((m = re.exec(line))) {
+    var op = m[1];
+    if (op.length < 2) continue;
+    if (/[<>=ox.-]/.test(op)) { best = { index: m.index, op: op, end: re.lastIndex }; break; }
+  }
+  if (!best) return null;
+  var left = trim(line.slice(0, best.index));
+  var right = trim(line.slice(best.end));
+  var label = '';
+  var lm = /\|([^|]+)\|/.exec(best.op);
+  if (lm) label = cleanLabel(lm[1]);
+  var leadLabel = /^\|([^|]+)\|\s*(.+)$/.exec(right);
+  if (leadLabel) {
+    label = cleanLabel(leadLabel[1]);
+    right = trim(leadLabel[2]);
+  }
+  var colon = right.indexOf(':');
+  if (!label && colon >= 0 && colon < 40) {
+    label = cleanLabel(right.slice(0, colon));
+    right = trim(right.slice(colon + 1));
+  }
+  return { left: left, right: right, op: best.op, label: label };
+}
+
+function parseGraph(src) {
+  var lines = stripDirectives(src), g = graphNew('TD'), stack = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line) continue;
+    var fm = /^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)/i.exec(line);
+    if (fm) { g.rankdir = fm[1].toUpperCase(); continue; }
+    var sm = /^subgraph\s+(.+)$/i.exec(line);
+    if (sm) {
+      var sg = parseNodeRef(sm[1]);
+      graphEnsure(g, 'subgraph_' + stack.length + '_' + sg.id, sg.label, 'round');
+      stack.push(sg.id);
+      continue;
+    }
+    if (/^end$/i.test(line)) { stack.pop(); continue; }
+    if (/^(classDef|class|style|linkStyle|click|direction)\b/i.test(line)) continue;
+    var edge = splitEdge(line);
+    if (edge) {
+      var a = parseNodeRef(edge.left), b = parseNodeRef(edge.right);
+      graphEnsure(g, a.id, a.label, a.shape);
+      graphEnsure(g, b.id, b.label, b.shape);
+      g.edges.push({
+        from: a.id,
+        to: b.id,
+        label: edge.label,
+        dashed: edge.op.indexOf('.') >= 0,
+        thick: edge.op.indexOf('=') >= 0,
+        open: edge.op.indexOf('o') >= 0,
+        cross: edge.op.indexOf('x') >= 0
+      });
+      continue;
+    }
+    var n = parseNodeRef(line);
+    if (n.id && !/^[{};]+$/.test(n.id)) graphEnsure(g, n.id, n.label, n.shape);
+  }
+  return g;
 }
 
 function parseSequence(src) {
-  var lines = (src || '').split('\n');
-  var parts = [], seen = {}, messages = [];
-  function add(name) {
-    name = (name || '').trim();
+  var lines = stripDirectives(src);
+  var parts = [], seen = {}, messages = [], boxes = [];
+  function add(name, label) {
+    name = trim(name);
     if (!name || seen[name]) return;
     seen[name] = true;
-    parts.push(name);
+    parts.push({ id: name, label: cleanLabel(label || name) });
   }
   for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].trim();
-    if (!line || line.indexOf('%%') === 0 || /^sequenceDiagram\b/i.test(line)) continue;
-    var pm = /^participant\s+(.+)$/i.exec(line);
-    if (pm) { add(pm[1]); continue; }
-    var mm = /^(.+?)\s*(-{1,2}>>?)\s*(.+?)\s*:\s*(.+)$/.exec(line);
+    var line = trim(lines[i]);
+    if (!line || /^sequenceDiagram\b/i.test(line)) continue;
+    var pm = /^(participant|actor)\s+([A-Za-z0-9_.:-]+)(?:\s+as\s+(.+))?$/i.exec(line);
+    if (pm) { add(pm[2], pm[3] || pm[2]); continue; }
+    var bm = /^box(?:\s+(.+))?$/i.exec(line);
+    if (bm) { boxes.push(cleanLabel(bm[1] || 'box')); continue; }
+    if (/^end$/i.test(line)) continue;
+    if (/^(activate|deactivate|destroy|create|autonumber|rect|opt|alt|else|loop|par|and|critical|break|option|note)\b/i.test(line)) {
+      messages.push({ note: line.replace(/^(note\s+(?:over|left of|right of)\s+[^:]+:)/i, ''), text: line, kind: 'note' });
+      continue;
+    }
+    var mm = /^(.+?)\s*(-{1,2}|={1,2})[)>x]*>{1,2}\+?-?\s*(.+?)\s*:\s*(.+)$/.exec(line);
     if (mm) {
-      var from = mm[1].trim(), to = mm[3].trim();
+      var from = trim(mm[1]), to = trim(mm[3]);
       add(from); add(to);
-      messages.push({ from: from, to: to, dashed: mm[2].indexOf('--') === 0, text: mm[4].trim() });
+      messages.push({ from: from, to: to, dashed: mm[2].indexOf('--') === 0, text: cleanLabel(mm[4]) });
     }
   }
-  return { parts: parts, messages: messages };
+  return { parts: parts, messages: messages, boxes: boxes };
+}
+
+function parseClass(src) {
+  var g = graphNew('TD'), lines = stripDirectives(src);
+  var current = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^classDiagram/i.test(line) || /^(direction|namespace|classDef|style)\b/i.test(line)) continue;
+    if (/^}$/.test(line)) { current = null; continue; }
+    var cm = /^class\s+([A-Za-z0-9_.:-]+)(?:\s*\{)?/i.exec(line);
+    if (cm) {
+      graphEnsure(g, cm[1], cm[1], 'record');
+      current = line.indexOf('{') >= 0 ? cm[1] : null;
+      continue;
+    }
+    if (current && !/^[{}]$/.test(line)) { addNodeLine(g, current, line); continue; }
+    var rm = /^([A-Za-z0-9_.:-]+)\s+([<|>*o.{}-]+|--|<\|--|--\|>|<\|..\s*)\s+([A-Za-z0-9_.:-]+)(?:\s*:\s*(.*))?/.exec(line);
+    if (rm) {
+      graphEnsure(g, rm[1], rm[1], 'record');
+      graphEnsure(g, rm[3], rm[3], 'record');
+      g.edges.push({ from: rm[1], to: rm[3], label: cleanLabel(rm[4] || rm[2]), dashed: rm[2].indexOf('..') >= 0 });
+      continue;
+    }
+    var mm = /^([A-Za-z0-9_.:-]+)\s*:\s*(.+)$/.exec(line);
+    if (mm) addNodeLine(g, mm[1], mm[2]);
+  }
+  return g;
+}
+
+function parseState(src) {
+  var g = graphNew('TD'), lines = stripDirectives(src);
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^stateDiagram/i.test(line) || /^(direction|state\s+\w+\s*\{)$/i.test(line) || /^end$/i.test(line)) continue;
+    var sm = /^state\s+"?([^"]+)"?\s+as\s+([A-Za-z0-9_.:-]+)/i.exec(line);
+    if (sm) { graphEnsure(g, sm[2], sm[1], 'round'); continue; }
+    var edge = /(.+?)\s*-->\s*(.+?)(?:\s*:\s*(.+))?$/.exec(line);
+    if (edge) {
+      var a = parseNodeRef(edge[1]), b = parseNodeRef(edge[2]);
+      graphEnsure(g, a.id, a.id === '[*]' ? 'start/end' : a.label, a.id === '[*]' ? 'circle' : 'round');
+      graphEnsure(g, b.id, b.id === '[*]' ? 'start/end' : b.label, b.id === '[*]' ? 'circle' : 'round');
+      g.edges.push({ from: a.id, to: b.id, label: cleanLabel(edge[3] || '') });
+      continue;
+    }
+    graphEnsure(g, line, line, 'round');
+  }
+  return g;
+}
+
+function parseER(src) {
+  var g = graphNew('TD'), lines = stripDirectives(src);
+  var current = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (current && line === '}') { current = null; continue; }
+    if (!line || /^erDiagram/i.test(line) || line === '}') continue;
+    if (current && !/^[{}]$/.test(line)) {
+      var field = /^([A-Za-z0-9_.:-]+)\s+([A-Za-z0-9_.:-]+)(?:\s+(.+))?$/.exec(line);
+      addNodeLine(g, current, field ? (field[1] + ' ' + field[2]) : line);
+      continue;
+    }
+    var rm = /^([A-Za-z0-9_.:-]+)\s+([|o}{.-]+)\s+([A-Za-z0-9_.:-]+)\s*:\s*(.*)$/.exec(line);
+    if (rm) {
+      graphEnsure(g, rm[1], rm[1], 'record');
+      graphEnsure(g, rm[3], rm[3], 'record');
+      g.edges.push({ from: rm[1], to: rm[3], label: cleanLabel(rm[4] || rm[2]) });
+      continue;
+    }
+    var em = /^([A-Za-z0-9_.:-]+)\s*\{/.exec(line);
+    if (em) {
+      graphEnsure(g, em[1], em[1], 'record');
+      current = em[1];
+    }
+  }
+  return g;
+}
+
+function parseMindmap(src) {
+  var lines = stripDirectives(src), g = graphNew('LR'), stack = [];
+  for (var i = 0; i < lines.length; i++) {
+    var raw = lines[i];
+    var line = trim(raw);
+    if (!line || /^mindmap/i.test(line)) continue;
+    var indent = raw.match(/^\s*/)[0].length;
+    var level = Math.floor(indent / 2);
+    var ref = parseNodeRef(line.replace(/^[-*]\s*/, ''));
+    var id = 'm' + i;
+    graphEnsure(g, id, ref.label, level ? 'round' : 'circle');
+    stack[level] = id;
+    if (level > 0 && stack[level - 1]) g.edges.push({ from: stack[level - 1], to: id });
+  }
+  return g;
+}
+
+function parseListDiagram(src, headingRe) {
+  var lines = stripDirectives(src), items = [], section = '';
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || headingRe.test(line)) continue;
+    if (/^(title|dateFormat|axisFormat|excludes|todayMarker|accTitle|accDescr)\b/i.test(line)) continue;
+    if (/^section\s+(.+)/i.test(line)) { section = cleanLabel(line.replace(/^section\s+/i, '')); continue; }
+    items.push({ section: section, text: cleanLabel(line) });
+  }
+  return items;
+}
+
+function parsePie(src) {
+  var lines = stripDirectives(src), items = [], title = '';
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^pie\b/i.test(line)) continue;
+    var tm = /^title\s+(.+)/i.exec(line);
+    if (tm) { title = cleanLabel(tm[1]); continue; }
+    var m = /^"?([^":]+)"?\s*:\s*([0-9.]+)/.exec(line);
+    if (m) items.push({ label: cleanLabel(m[1]), value: parseFloat(m[2]) || 0 });
+  }
+  return { title: title, items: items };
+}
+
+function parseGit(src) {
+  var lines = stripDirectives(src), items = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^gitGraph\b/i.test(line)) continue;
+    items.push(cleanLabel(line));
+  }
+  return items;
+}
+
+function parseQuadrant(src) {
+  var lines = stripDirectives(src), items = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^quadrantChart\b/i.test(line)) continue;
+    if (/^(title|x-axis|y-axis|quadrant-[1-4])\b/i.test(line)) continue;
+    var m = /^([^:]+):\s*\[\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\]/.exec(line);
+    if (m) items.push({ label: cleanLabel(m[1]), x: parseFloat(m[2]) || 0, y: parseFloat(m[3]) || 0 });
+  }
+  return items;
 }
 
 function nodeRanks(g) {
@@ -79,12 +360,16 @@ function nodeRanks(g) {
     out[g.order[i]] = [];
   }
   for (var e = 0; e < g.edges.length; e++) {
-    incoming[g.edges[e].to] = (incoming[g.edges[e].to] || 0) + 1;
+    if (!out[g.edges[e].from]) out[g.edges[e].from] = [];
+    if (incoming[g.edges[e].to] == null) incoming[g.edges[e].to] = 0;
+    incoming[g.edges[e].to]++;
     out[g.edges[e].from].push(g.edges[e].to);
   }
   var q = [];
   for (var id in incoming) if (!incoming[id]) q.push(id);
-  while (q.length) {
+  if (!q.length && g.order.length) q.push(g.order[0]);
+  var guard = 0;
+  while (q.length && guard++ < 1000) {
     var cur = q.shift(), next = out[cur] || [];
     for (var j = 0; j < next.length; j++) {
       if (rank[next[j]] < rank[cur] + 1) rank[next[j]] = rank[cur] + 1;
@@ -97,27 +382,30 @@ function nodeRanks(g) {
 
 function layoutGraph(g, ctx, w, h) {
   ctx.setFont(FONT.small);
-  var rank = nodeRanks(g), layers = [], maxRank = 0;
-  var maxLayer = 1;
+  var rank = nodeRanks(g), layers = [], maxRank = 0, maxLayer = 1;
+  var maxLines = 1;
   for (var i = 0; i < g.order.length; i++) {
     var id = g.order[i], r = rank[id] || 0;
     if (!layers[r]) layers[r] = [];
     layers[r].push(id);
+    var n = g.nodes[id];
+    maxLines = Math.max(maxLines, 1 + ((n && n.lines && n.lines.length) || 0));
     if (layers[r].length > maxLayer) maxLayer = layers[r].length;
     if (r > maxRank) maxRank = r;
   }
   var lr = g.rankdir === 'LR' || g.rankdir === 'RL';
-  var pos = {}, boxW = 132, boxH = 50;
+  var boxW = g.order.length > 8 ? 118 : 146, boxH = Math.max(54, 34 + maxLines * 17);
   var colGap = 42, rowGap = 28;
   var rawW = lr ? (maxRank + 1) * boxW + maxRank * colGap
-                : maxLayer * boxW + (maxLayer - 1) * colGap;
-  var rawH = lr ? maxLayer * boxH + (maxLayer - 1) * rowGap
+                : maxLayer * boxW + Math.max(0, maxLayer - 1) * colGap;
+  var rawH = lr ? maxLayer * boxH + Math.max(0, maxLayer - 1) * rowGap
                 : (maxRank + 1) * boxH + maxRank * rowGap;
   var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, rawW), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
   scale = Math.min(1.65, scale);
   var ox = Math.max(GRAPH_X_PAD, (w - rawW * scale) / 2);
   var oy = Math.max(GRAPH_Y_PAD, (h - rawH * scale) / 2);
+  var pos = {};
   for (var li = 0; li <= maxRank; li++) {
     var layer = layers[li] || [];
     var layerW = lr ? boxW : layer.length * boxW + Math.max(0, layer.length - 1) * colGap;
@@ -126,29 +414,28 @@ function layoutGraph(g, ctx, w, h) {
     var centerY = lr ? (rawH - layerH) / 2 : li * (boxH + rowGap);
     for (var ni = 0; ni < layer.length; ni++) {
       var id2 = layer[ni];
-      if (lr) {
-        pos[id2] = {
-          x: ox + centerX * scale,
-          y: oy + (centerY + ni * (boxH + rowGap)) * scale,
-          w: boxW * scale,
-          h: boxH * scale
-        };
-      } else {
-        pos[id2] = {
-          x: ox + (centerX + ni * (boxW + colGap)) * scale,
-          y: oy + centerY * scale,
-          w: boxW * scale,
-          h: boxH * scale
-        };
-      }
+      pos[id2] = lr
+        ? { x: ox + centerX * scale, y: oy + (centerY + ni * (boxH + rowGap)) * scale, w: boxW * scale, h: boxH * scale }
+        : { x: ox + (centerX + ni * (boxW + colGap)) * scale, y: oy + centerY * scale, w: boxW * scale, h: boxH * scale };
     }
   }
-  return { pos: pos, scale: scale };
+  return { pos: pos, scale: scale, lr: lr };
 }
 
-function arrow(ctx, x1, y1, x2, y2) {
+function drawDashed(ctx, x1, y1, x2, y2) {
+  var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
+  var ux = dx / len, uy = dy / len, cur = 0;
+  while (cur < len) {
+    var end = Math.min(len, cur + 10);
+    ctx.drawLine(x1 + ux * cur, y1 + uy * cur, x1 + ux * end, y1 + uy * end);
+    cur += 16;
+  }
+}
+
+function arrow(ctx, x1, y1, x2, y2, dashed) {
   ctx.setLineWidth(2);
-  ctx.drawLine(x1, y1, x2, y2);
+  if (dashed) drawDashed(ctx, x1, y1, x2, y2);
+  else ctx.drawLine(x1, y1, x2, y2);
   var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
   var ux = dx / len, uy = dy / len, px = -uy, py = ux, sz = 8;
   var bx = x2 - ux * sz, by = y2 - uy * sz;
@@ -157,6 +444,7 @@ function arrow(ctx, x1, y1, x2, y2) {
 
 function fitNodeLabel(ctx, text, w, h, baseFs) {
   var pad = 8;
+  text = String(text || '').replace(/\n/g, ' ');
   for (var fs = baseFs; fs >= 9; fs--) {
     ctx.setFont(fs);
     var lines = wrapText(ctx, text, w - pad * 2);
@@ -168,68 +456,126 @@ function fitNodeLabel(ctx, text, w, h, baseFs) {
   var out = wrapText(ctx, text, w - pad * 2).slice(0, maxLines);
   if (out.length) {
     var last = out.length - 1;
-    while (out[last].length > 1 && ctx.measureText(out[last] + '...').width > w - pad * 2) {
-      out[last] = out[last].slice(0, -1);
-    }
+    while (out[last].length > 1 && ctx.measureText(out[last] + '...').width > w - pad * 2) out[last] = out[last].slice(0, -1);
     if (out[last] !== text) out[last] += '...';
   }
   return { fs: 9, lines: out, lh: 11 };
 }
 
+function drawNodeBox(ctx, n, x, y, w, h) {
+  ctx.setColor('#FFFFFF');
+  if (n.shape === 'circle') ctx.fillCircle(x + w / 2, y + h / 2, Math.min(w, h) / 2);
+  else if (n.shape === 'diamond') ctx.fillPolygon([x + w / 2, y, x + w, y + h / 2, x + w / 2, y + h, x, y + h / 2]);
+  else if (n.shape === 'hex') ctx.fillPolygon([x + w * 0.18, y, x + w * 0.82, y, x + w, y + h / 2, x + w * 0.82, y + h, x + w * 0.18, y + h, x, y + h / 2]);
+  else ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE);
+  if (n.shape === 'circle') ctx.drawCircle(x + w / 2, y + h / 2, Math.min(w, h) / 2);
+  else if (n.shape === 'diamond') drawPolyOutline(ctx, [x + w / 2, y, x + w, y + h / 2, x + w / 2, y + h, x, y + h / 2]);
+  else if (n.shape === 'hex') drawPolyOutline(ctx, [x + w * 0.18, y, x + w * 0.82, y, x + w, y + h / 2, x + w * 0.82, y + h, x + w * 0.18, y + h, x, y + h / 2]);
+  else {
+    if (n.shape === 'record') ctx.setLineWidth(1);
+    ctx.strokeRect(x, y, w, h);
+    if (n.shape === 'double') ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
+    if (n.shape === 'record' && n.lines && n.lines.length) {
+      ctx.setLineWidth(1);
+      ctx.drawLine(x, y + Math.min(h - 16, 28), x + w, y + Math.min(h - 16, 28));
+    }
+    if (n.shape === 'cylinder') {
+      ctx.drawLine(x, y + 10, x + w, y + 10);
+      ctx.drawLine(x, y + h - 10, x + w, y + h - 10);
+    }
+  }
+}
+
+function drawPolyOutline(ctx, pts) {
+  for (var i = 0; i < pts.length; i += 2) {
+    var ni = (i + 2) % pts.length;
+    ctx.drawLine(pts[i], pts[i + 1], pts[ni], pts[ni + 1]);
+  }
+}
+
 function drawGraph(ctx, g, x, y, w, h) {
-  var lay = layoutGraph(g, ctx, w, h);
-  var pos = lay.pos;
-  var used = 0;
+  if (!g.order.length) return drawStructured(ctx, ['No diagram nodes found'], x, y, w, h);
+  var lay = layoutGraph(g, ctx, w, h), pos = lay.pos, used = 0;
   ctx.clip(x, y, w, h);
   ctx.setColor('#000000');
   for (var e = 0; e < g.edges.length; e++) {
-    var a = pos[g.edges[e].from], b = pos[g.edges[e].to];
+    var edge = g.edges[e], a = pos[edge.from], b = pos[edge.to];
     if (!a || !b) continue;
-    arrow(ctx, x + a.x + a.w / 2, y + a.y + a.h, x + b.x + b.w / 2, y + b.y);
+    var x1 = x + a.x + (lay.lr ? a.w : a.w / 2);
+    var y1 = y + a.y + (lay.lr ? a.h / 2 : a.h);
+    var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
+    var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
+    arrow(ctx, x1, y1, x2, y2, edge.dashed);
+    if (edge.label) {
+      ctx.setFont(Math.max(9, Math.round(FONT.small * lay.scale)));
+      var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 16;
+      var m = ctx.measureText(edge.label);
+      ctx.setColor('#FFFFFF'); ctx.fillRect(lx - m.width / 2 - 6, ly - 4, m.width + 12, 18);
+      ctx.setColor('#000000'); ctx.fillText(edge.label, lx - m.width / 2, ly);
+    }
   }
   var fs = Math.max(9, Math.round(FONT.small * lay.scale));
-  ctx.setFont(fs);
   for (var i = 0; i < g.order.length; i++) {
     var n = g.nodes[g.order[i]], p = pos[n.id];
     if (!p) continue;
     used = Math.max(used, p.y + p.h);
-    ctx.setColor('#FFFFFF'); ctx.fillRect(x + p.x, y + p.y, p.w, p.h);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x + p.x, y + p.y, p.w, p.h);
-    var fit = fitNodeLabel(ctx, n.label, p.w, p.h, fs);
-    var lines = fit.lines, lh = fit.lh, ty = y + p.y + Math.max(3, (p.h - lines.length * lh) / 2);
-    for (var l = 0; l < lines.length; l++) {
-      var m = ctx.measureText(lines[l]);
-      ctx.fillText(lines[l], x + p.x + (p.w - m.width) / 2, ty + l * lh);
+    drawNodeBox(ctx, n, x + p.x, y + p.y, p.w, p.h);
+    if (n.shape === 'record' && n.lines && n.lines.length) {
+      drawRecordLabel(ctx, n, x + p.x, y + p.y, p.w, p.h, fs);
+    } else {
+      var fit = fitNodeLabel(ctx, n.label, p.w, p.h, fs);
+      var lines = fit.lines, lh = fit.lh, ty = y + p.y + Math.max(3, (p.h - lines.length * lh) / 2);
+      for (var l = 0; l < lines.length; l++) {
+        var tm = ctx.measureText(lines[l]);
+        ctx.fillText(lines[l], x + p.x + (p.w - tm.width) / 2, ty + l * lh);
+      }
     }
   }
   ctx.unclip();
   return Math.min(h, used + GRAPH_Y_PAD);
 }
 
-function drawSeqArrow(ctx, x1, y, x2, dashed) {
-  ctx.setLineWidth(2);
-  if (dashed) {
-    var dir = x2 >= x1 ? 1 : -1, step = 12 * dir, gap = 5 * dir, cur = x1;
-    while ((dir > 0 && cur < x2) || (dir < 0 && cur > x2)) {
-      var nx = cur + step;
-      if ((dir > 0 && nx > x2) || (dir < 0 && nx < x2)) nx = x2;
-      ctx.drawLine(cur, y, nx, y);
-      cur = nx + gap;
-    }
-  } else {
-    ctx.drawLine(x1, y, x2, y);
+function drawRecordLabel(ctx, n, x, y, w, h, fs) {
+  var titleFs = Math.max(9, fs);
+  var bodyFs = Math.max(8, fs - 2);
+  var headerH = Math.min(h - 16, 28);
+  ctx.setFont(titleFs);
+  ctx.setColor('#000000');
+  var label = cleanLabel(n.label || n.id);
+  var mt = ctx.measureText(label);
+  if (mt.width > w - 8) {
+    while (label.length > 1 && ctx.measureText(label + '...').width > w - 8) label = label.slice(0, -1);
+    label += '...';
+    mt = ctx.measureText(label);
   }
-  var dir2 = x2 >= x1 ? 1 : -1, sz = 8;
-  ctx.fillPolygon([x2, y, x2 - dir2 * sz, y - sz * 0.55, x2 - dir2 * sz, y + sz * 0.55]);
+  ctx.fillText(label, x + (w - mt.width) / 2, y + Math.max(3, (headerH - titleFs) / 2));
+
+  ctx.setFont(bodyFs);
+  var yy = y + headerH + 4;
+  var maxY = y + h - bodyFs - 3;
+  for (var i = 0; i < n.lines.length && yy <= maxY; i++) {
+    var line = cleanLabel(n.lines[i]);
+    while (line.length > 1 && ctx.measureText(line + '...').width > w - 10) line = line.slice(0, -1);
+    if (line !== cleanLabel(n.lines[i])) line += '...';
+    ctx.fillText(line, x + 5, yy);
+    yy += bodyFs + 2;
+  }
 }
 
-function drawParticipant(ctx, name, cx, y, w, h, fs) {
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(cx - w / 2, y, w, h);
-  ctx.setColor('#000000');
-  ctx.setLineWidth(RULE);
-  ctx.strokeRect(cx - w / 2, y, w, h);
-  var fit = fitNodeLabel(ctx, name, w, h, fs);
+function drawSeqArrow(ctx, x1, y, x2, dashed) {
+  ctx.setLineWidth(2);
+  if (dashed) drawDashed(ctx, x1, y, x2, y);
+  else ctx.drawLine(x1, y, x2, y);
+  var dir = x2 >= x1 ? 1 : -1, sz = 8;
+  ctx.fillPolygon([x2, y, x2 - dir * sz, y - sz * 0.55, x2 - dir * sz, y + sz * 0.55]);
+}
+
+function drawParticipant(ctx, label, cx, y, w, h, fs) {
+  ctx.setColor('#FFFFFF'); ctx.fillRect(cx - w / 2, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx - w / 2, y, w, h);
+  var fit = fitNodeLabel(ctx, label, w, h, fs);
   var ty = y + Math.max(3, (h - fit.lines.length * fit.lh) / 2);
   for (var i = 0; i < fit.lines.length; i++) {
     var m = ctx.measureText(fit.lines[i]);
@@ -241,11 +587,11 @@ function drawSequence(ctx, seq, x, y, w, h) {
   ctx.clip(x, y, w, h);
   ctx.setColor('#000000');
   var n = Math.max(1, seq.parts.length);
+  if (!seq.parts.length) seq.parts.push({ id: 'A', label: 'Participant' });
   var headerH = 44, msgTop = 38, rowH = 54;
   var boxW = Math.min(118, Math.max(76, (w - GRAPH_X_PAD * 2) / n - 10));
   var rawH = headerH + msgTop + Math.max(1, seq.messages.length) * rowH + 8;
-  var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24),
-                       (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
+  var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
   scale = Math.min(1.35, scale);
   var fs = Math.max(9, Math.round(FONT.small * scale));
@@ -254,32 +600,27 @@ function drawSequence(ctx, seq, x, y, w, h) {
   var xs = {};
   for (var i = 0; i < n; i++) {
     var px = n > 1 ? x + GRAPH_X_PAD + boxW * scale / 2 + gap * i : x + w / 2;
-    xs[seq.parts[i]] = px;
-    drawParticipant(ctx, seq.parts[i], px, top, boxW * scale, headerH * scale, fs);
-    ctx.setLineWidth(1);
-    ctx.drawLine(px, top + headerH * scale, px, top + rawH * scale);
+    xs[seq.parts[i].id] = px;
+    drawParticipant(ctx, seq.parts[i].label, px, top, boxW * scale, headerH * scale, fs);
+    ctx.setLineWidth(1); ctx.drawLine(px, top + headerH * scale, px, top + rawH * scale);
   }
   ctx.setFont(fs);
   for (var m = 0; m < seq.messages.length; m++) {
     var msg = seq.messages[m], yy = top + (headerH + msgTop + m * rowH) * scale;
+    if (msg.kind === 'note') {
+      drawInlineText(ctx, msg.text, x + PAD, yy - fs, w - PAD * 2, fs, 2);
+      continue;
+    }
     var x1 = xs[msg.from], x2 = xs[msg.to];
     if (x1 == null || x2 == null) continue;
     drawSeqArrow(ctx, x1, yy, x2, msg.dashed);
-    var label = msg.text;
-    var maxW = w - PAD * 2;
-    var lines = wrapText(ctx, label, maxW);
+    var lines = wrapText(ctx, msg.text, w - PAD * 2);
     if (lines.length > 2) lines = lines.slice(0, 2);
-    var labelH = lines.length * (fs + 2);
-    var tx = (x1 + x2) / 2, ty = yy - labelH - MSG_LABEL_GAP - MSG_LABEL_PAD_Y;
+    var labelH = lines.length * (fs + 2), tx = (x1 + x2) / 2, ty = yy - labelH - MSG_LABEL_GAP - MSG_LABEL_PAD_Y;
     var bgW = 0;
     for (var bw = 0; bw < lines.length; bw++) bgW = Math.max(bgW, ctx.measureText(lines[bw]).width);
-    var minTx = x + PAD + bgW / 2 + MSG_LABEL_PAD_X;
-    var maxTx = x + w - PAD - bgW / 2 - MSG_LABEL_PAD_X;
-    if (tx < minTx) tx = minTx;
-    if (tx > maxTx) tx = maxTx;
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(tx - bgW / 2 - MSG_LABEL_PAD_X, ty - MSG_LABEL_PAD_Y,
-                 bgW + MSG_LABEL_PAD_X * 2, labelH + MSG_LABEL_PAD_Y * 2);
+    tx = Math.max(x + PAD + bgW / 2, Math.min(x + w - PAD - bgW / 2, tx));
+    ctx.setColor('#FFFFFF'); ctx.fillRect(tx - bgW / 2 - MSG_LABEL_PAD_X, ty - MSG_LABEL_PAD_Y, bgW + MSG_LABEL_PAD_X * 2, labelH + MSG_LABEL_PAD_Y * 2);
     ctx.setColor('#000000');
     for (var l = 0; l < lines.length; l++) {
       var tw = ctx.measureText(lines[l]).width;
@@ -290,29 +631,127 @@ function drawSequence(ctx, seq, x, y, w, h) {
   return Math.min(h, top - y + rawH * scale);
 }
 
-function drawExplanation(ctx, text, x, y, w, h) {
-  ctx.clip(x, y, w, h);
-  ctx.setFont(FONT.body);
+function drawInlineText(ctx, text, x, y, w, fs, maxLines) {
+  ctx.setFont(fs);
   ctx.setColor('#000000');
   var lines = wrapText(ctx, text || '', w);
-  var lh = FONT.body + 4;
-  var maxLines = Math.max(1, Math.floor(h / lh));
-  if (lines.length > maxLines) {
-    lines = lines.slice(0, maxLines);
-    var last = lines.length - 1;
-    while (lines[last].length > 1 && ctx.measureText(lines[last] + '...').width > w) {
-      lines[last] = lines[last].slice(0, -1);
+  if (maxLines && lines.length > maxLines) lines = lines.slice(0, maxLines);
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x, y + i * (fs + 3));
+  return lines.length * (fs + 3);
+}
+
+function drawStructured(ctx, items, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var fs = FONT.small, lh = fs + 6, yy = y + GRAPH_Y_PAD;
+  ctx.setFont(fs); ctx.setColor('#000000');
+  for (var i = 0; i < items.length && yy < y + h - lh; i++) {
+    var text = typeof items[i] === 'string' ? items[i] : ((items[i].section ? items[i].section + ': ' : '') + items[i].text);
+    var lines = wrapText(ctx, text, w - PAD * 2);
+    for (var l = 0; l < lines.length && yy < y + h - lh; l++) {
+      ctx.fillText((l ? '  ' : '- ') + lines[l], x + PAD, yy);
+      yy += lh;
     }
-    lines[last] += '...';
   }
-  for (var i = 0; i < lines.length && i < maxLines; i++) {
-    ctx.fillText(lines[i], x, y + i * lh);
+  ctx.unclip();
+  return Math.min(h, yy - y);
+}
+
+function drawBars(ctx, items, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var yy = y + 8, fs = FONT.small, lh = fs + 8;
+  ctx.setFont(fs);
+  for (var i = 0; i < items.length && yy < y + h - lh; i++) {
+    var text = (items[i].section ? items[i].section + ': ' : '') + items[i].text;
+    var barW = Math.max(32, Math.min(w - PAD * 2, (w - PAD * 2) * (0.35 + (i % 5) * 0.12)));
+    ctx.setColor('#000000'); ctx.strokeRect(x + PAD, yy + fs + 1, w - PAD * 2, 8);
+    ctx.fillRect(x + PAD, yy + fs + 1, barW, 8);
+    drawInlineText(ctx, text, x + PAD, yy, w - PAD * 2, fs, 1);
+    yy += lh + 8;
   }
+  ctx.unclip();
+  return Math.min(h, yy - y);
+}
+
+function drawPie(ctx, pie, x, y, w, h) {
+  var items = pie.items || [], total = 0;
+  for (var i = 0; i < items.length; i++) total += items[i].value;
+  ctx.clip(x, y, w, h);
+  var fs = FONT.small, r = Math.min(88, h * 0.25, w * 0.22), cx = x + PAD + r, cy = y + GRAPH_Y_PAD + r + 8;
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r);
+  ctx.setColor('#000000'); ctx.drawCircle(cx, cy, r);
+  if (items.length) {
+    for (var s = 0; s < 12; s++) {
+      var ang = Math.PI * 2 * s / 12;
+      ctx.drawLine(cx, cy, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+    }
+  }
+  var yy = y + GRAPH_Y_PAD;
+  if (pie.title) yy += drawInlineText(ctx, pie.title, x + PAD + r * 2 + GAP, yy, w - PAD * 2 - r * 2 - GAP, fs, 2);
+  for (var j = 0; j < items.length && yy < y + h - fs; j++) {
+    var pct = total ? Math.round(items[j].value * 100 / total) : 0;
+    yy += drawInlineText(ctx, items[j].label + ' ' + pct + '%', x + PAD + r * 2 + GAP, yy + 4, w - PAD * 2 - r * 2 - GAP, fs, 1);
+  }
+  ctx.unclip();
+  return Math.min(h, Math.max(cy + r - y, yy - y));
+}
+
+function drawGit(ctx, items, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var fs = FONT.small, yy = y + 20, cx = x + PAD + 24;
+  ctx.setFont(fs); ctx.setColor('#000000');
+  for (var i = 0; i < items.length && yy < y + h - 20; i++) {
+    if (i > 0) ctx.drawLine(cx, yy - 28, cx, yy);
+    ctx.fillCircle(cx, yy, 6);
+    drawInlineText(ctx, items[i], cx + 18, yy - fs / 2, w - cx - PAD, fs, 1);
+    yy += 44;
+  }
+  ctx.unclip();
+  return Math.min(h, yy - y);
+}
+
+function drawQuadrant(ctx, items, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var gx = x + PAD, gy = y + GRAPH_Y_PAD + 20, gw = w - PAD * 2, gh = h - 38;
+  ctx.setColor('#000000'); ctx.strokeRect(gx, gy, gw, gh);
+  ctx.drawLine(gx + gw / 2, gy, gx + gw / 2, gy + gh);
+  ctx.drawLine(gx, gy + gh / 2, gx + gw, gy + gh / 2);
+  var fs = 12;
+  ctx.setFont(fs);
+  for (var i = 0; i < items.length; i++) {
+    var px = gx + clamp01(items[i].x) * gw;
+    var py = gy + (1 - clamp01(items[i].y)) * gh;
+    ctx.fillCircle(px, py, 4);
+    drawInlineText(ctx, items[i].label || items[i].text || items[i], px + 6, py - 6, 110, fs, 1);
+  }
+  ctx.unclip();
+  return h;
+}
+
+function drawExplanation(ctx, text, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  drawInlineText(ctx, text || '', x, y, w, FONT.body, Math.max(1, Math.floor(h / (FONT.body + 4))));
   ctx.unclip();
 }
 
-function bodyFor(page) {
-  return page.mermaid || page.body || page.text || '';
+function bodyFor(page) { return page.mermaid || page.body || page.text || ''; }
+
+function renderDiagram(ctx, body, x, y, w, h) {
+  var type = diagramType(body);
+  if (type === 'sequence') return drawSequence(ctx, parseSequence(body), x, y, w, h);
+  if (type === 'class') return drawGraph(ctx, parseClass(body), x, y, w, h);
+  if (type === 'state') return drawGraph(ctx, parseState(body), x, y, w, h);
+  if (type === 'er') return drawGraph(ctx, parseER(body), x, y, w, h);
+  if (type === 'mindmap') return drawGraph(ctx, parseMindmap(body), x, y, w, h);
+  if (type === 'gantt') return drawBars(ctx, parseListDiagram(body, /^gantt\b/i), x, y, w, h);
+  if (type === 'journey') return drawBars(ctx, parseListDiagram(body, /^journey\b/i), x, y, w, h);
+  if (type === 'timeline') return drawStructured(ctx, parseListDiagram(body, /^timeline\b/i), x, y, w, h);
+  if (type === 'pie') return drawPie(ctx, parsePie(body), x, y, w, h);
+  if (type === 'git') return drawGit(ctx, parseGit(body), x, y, w, h);
+  if (type === 'quadrant') return drawQuadrant(ctx, parseQuadrant(body), x, y, w, h);
+  if (type === 'requirement' || type === 'sankey' || type === 'xychart' || type === 'structured') {
+    return drawStructured(ctx, parseListDiagram(body, /^(requirementDiagram|sankey-beta|xyChart-beta|block-beta|packet-beta|architecture-beta|c4\w*)\b/i), x, y, w, h);
+  }
+  return drawGraph(ctx, parseGraph(body), x, y, w, h);
 }
 
 function renderPage(ctx, page, x, y, w, h) {
@@ -322,10 +761,7 @@ function renderPage(ctx, page, x, y, w, h) {
   var graphY = y + GRAPH_Y_PAD;
   var graphH = h - (graphY - y) - minTextH - (desc ? GAP * 3 : GRAPH_Y_PAD);
   if (graphH < 1) graphH = Math.max(1, h - GRAPH_Y_PAD * 2);
-  var body = bodyFor(page);
-  var usedH = isSequence(body)
-    ? drawSequence(ctx, parseSequence(body), x, graphY, w, graphH)
-    : drawGraph(ctx, parseMermaid(body), x, graphY, w, graphH);
+  var usedH = renderDiagram(ctx, bodyFor(page), x, graphY, w, graphH);
   usedH = Math.max(1, Math.min(graphH, Math.ceil(usedH || graphH)));
   if (desc) {
     ctx.setLineWidth(RULE);
@@ -337,6 +773,7 @@ function renderPage(ctx, page, x, y, w, h) {
 }
 
 module.exports = {
-  isSequence: isSequence,
+  diagramType: diagramType,
+  isSequence: function(src) { return diagramType(src) === 'sequence'; },
   renderPage: renderPage
 };

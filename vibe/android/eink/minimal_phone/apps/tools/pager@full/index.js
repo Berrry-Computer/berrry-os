@@ -16,9 +16,9 @@ function loadPagesFile(env, path) {
 
 function pagesFor(env) {
   var p = env.params || {};
+  if (p.pages && p.pages.length) return p.pages;
   var fromFile = loadPagesFile(env, p.path || p.pagesPath || 'ui/chords-audio/pages.json');
   if (fromFile) return fromFile;
-  if (p.pages && p.pages.length) return p.pages;
   return [{
     title: 'Pager',
     spec: 'view.mermaid@full()',
