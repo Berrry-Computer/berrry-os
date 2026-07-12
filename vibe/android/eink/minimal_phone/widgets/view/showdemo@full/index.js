@@ -62,12 +62,13 @@ var DEMO_PAGES = [
     mermaid:
       'stateDiagram-v2\n' +
       '  [*] --> Loading\n' +
-      '  Loading --> Parsed: source ok\n' +
-      '  Loading --> Structured: fallback\n' +
+      '  Loading --> Parsed: ok\n' +
+      '  Loading --> Checked: branch\n' +
       '  Parsed --> Drawn\n' +
-      '  Structured --> Drawn\n' +
+      '  Checked --> Drawn\n' +
+      '  note right of Drawn: native state nodes\n' +
       '  Drawn --> [*]\n',
-    text: 'State: rounded nodes and transition labels.'
+    text: 'State: terminals, notes, branches, and transition labels.'
   },
   {
     title: 'ER',
@@ -288,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-sequence-4',
+        demoVersion: 'native-state-5',
         pages: p.pages || DEMO_PAGES
       }
     });

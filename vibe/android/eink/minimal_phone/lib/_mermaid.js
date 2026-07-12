@@ -333,6 +333,51 @@ function parseState(src) {
   return g;
 }
 
+function parseStateDiagram(src) {
+  var lines = stripDirectives(src);
+  var out = { states: {}, order: [], transitions: [], notes: [], rankdir: 'TD' };
+  var endCount = 0;
+  function ensure(id, label, terminalKind) {
+    id = trim(id);
+    if (!id) return null;
+    if (!out.states[id]) {
+      out.states[id] = { id: id, label: cleanLabel(label || id), terminal: !!terminalKind, terminalKind: terminalKind || '' };
+      out.order.push(id);
+    } else if (label) {
+      out.states[id].label = cleanLabel(label);
+    }
+    return out.states[id];
+  }
+  function terminalId(raw, isTo) {
+    raw = trim(raw);
+    if (raw !== '[*]') return raw;
+    if (isTo) return '__state_end_' + (++endCount);
+    return '__state_start';
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^stateDiagram/i.test(line) || /^end$/i.test(line)) continue;
+    var dm = /^direction\s+(TB|TD|BT|LR|RL)$/i.exec(line);
+    if (dm) { out.rankdir = dm[1].toUpperCase(); continue; }
+    if (/^state\s+[A-Za-z0-9_.:-]+\s*\{$/i.test(line)) continue;
+    var sm = /^state\s+"?([^"]+)"?\s+as\s+([A-Za-z0-9_.:-]+)/i.exec(line);
+    if (sm) { ensure(sm[2], sm[1]); continue; }
+    var note = /^note\s+(?:right of|left of|over)\s+([A-Za-z0-9_.:-]+)\s*:\s*(.+)$/i.exec(line);
+    if (note) { ensure(note[1]); out.notes.push({ state: note[1], text: cleanLabel(note[2]) }); continue; }
+    var edge = /^(.+?)\s*-->\s*(.+?)(?:\s*:\s*(.+))?$/.exec(line);
+    if (edge) {
+      var rawFrom = trim(edge[1]), rawTo = trim(edge[2]);
+      var from = terminalId(rawFrom, false), to = terminalId(rawTo, true);
+      ensure(from, rawFrom === '[*]' ? '' : rawFrom, rawFrom === '[*]' ? 'start' : '');
+      ensure(to, rawTo === '[*]' ? '' : rawTo, rawTo === '[*]' ? 'end' : '');
+      out.transitions.push({ from: from, to: to, label: cleanLabel(edge[3] || '') });
+      continue;
+    }
+    ensure(line);
+  }
+  return out;
+}
+
 function parseER(src) {
   var g = graphNew('TD'), lines = stripDirectives(src);
   var current = null;
@@ -771,6 +816,139 @@ function drawGraph(ctx, g, x, y, w, h) {
   }
   ctx.unclip();
   return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function stateLayoutModel(st) {
+  var g = graphNew(st.rankdir || 'TD');
+  for (var i = 0; i < st.order.length; i++) {
+    var s = st.states[st.order[i]];
+    var n = graphEnsure(g, s.id, s.label, s.terminal ? 'circle' : 'round');
+    n.stateKind = s.terminalKind || '';
+  }
+  for (var t = 0; t < st.transitions.length; t++) {
+    g.edges.push({ from: st.transitions[t].from, to: st.transitions[t].to, label: st.transitions[t].label });
+  }
+  return g;
+}
+
+function drawStateDiagram(ctx, st, x, y, w, h) {
+  if (!st.order.length) return drawStructured(ctx, ['No states found'], x, y, w, h);
+  var lay = layoutGraph(stateLayoutModel(st), ctx, w, h);
+  var pos = lay.pos, used = 0;
+  ctx.clip(x, y, w, h);
+  ctx.setColor('#000000');
+
+  for (var t = 0; t < st.transitions.length; t++) {
+    var tr = st.transitions[t], a = pos[tr.from], b = pos[tr.to];
+    if (!a || !b) continue;
+    var x1 = x + a.x + (lay.lr ? a.w : a.w / 2);
+    var y1 = y + a.y + (lay.lr ? a.h / 2 : a.h);
+    var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
+    var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
+    ctx.setLineWidth(1);
+    arrow(ctx, x1, y1, x2, y2, false);
+    if (tr.label) drawStateEdgeLabel(ctx, tr.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+  }
+
+  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var occupied = [];
+  for (var i = 0; i < st.order.length; i++) {
+    var state = st.states[st.order[i]], p = pos[state.id];
+    if (!p) continue;
+    used = Math.max(used, p.y + p.h);
+    drawStateNode(ctx, state, x + p.x, y + p.y, p.w, p.h, fs);
+    occupied.push({ x: x + p.x, y: y + p.y, w: p.w, h: p.h });
+  }
+
+  for (var n = 0; n < st.notes.length; n++) {
+    var note = st.notes[n], np = pos[note.state];
+    if (!np) continue;
+    drawStateNote(ctx, note.text, x + np.x, y + np.y, np.w, np.h, x, y, w, h, occupied, fs);
+  }
+  ctx.unclip();
+  return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function drawStateEdgeLabel(ctx, label, x1, y1, x2, y2, fs) {
+  fs = Math.min(12, fs);
+  ctx.setFont(fs);
+  var lx = x1 + (x2 - x1) * 0.72, ly = y1 + (y2 - y1) * 0.55 - fs - 2;
+  var text = cleanLabel(label);
+  while (text.length > 1 && ctx.measureText(text + '...').width > 150) text = text.slice(0, -1);
+  if (text !== cleanLabel(label)) text += '...';
+  var m = ctx.measureText(text);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(lx - m.width / 2 - 4, ly - 3, m.width + 8, fs + 5);
+  ctx.setColor('#000000');
+  ctx.fillText(text, lx - m.width / 2, ly);
+}
+
+function drawStateNode(ctx, state, x, y, w, h, fs) {
+  if (state.terminal) {
+    var cx = x + w / 2, cy = y + h / 2, r = Math.min(13, Math.max(7, Math.min(w, h) / 2 - 3));
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(cx, cy, r + 1);
+    ctx.setColor('#000000');
+    if (state.terminalKind === 'end') {
+      ctx.drawCircle(cx, cy, r);
+      ctx.fillCircle(cx, cy, Math.max(3, r - 5));
+    } else {
+      ctx.fillCircle(cx, cy, r);
+    }
+    return;
+  }
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(x, y, w, h);
+  var fit = fitNodeLabel(ctx, state.label, w, h, fs);
+  var ty = y + Math.max(3, (h - fit.lines.length * fit.lh) / 2);
+  ctx.setFont(fit.fs);
+  for (var i = 0; i < fit.lines.length; i++) {
+    var m = ctx.measureText(fit.lines[i]);
+    ctx.fillText(fit.lines[i], x + (w - m.width) / 2, ty + i * fit.lh);
+  }
+}
+
+function rectsOverlap(a, b, pad) {
+  pad = pad || 0;
+  return a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
+}
+
+function drawStateNote(ctx, text, sx, sy, sw, sh, fullX, fullY, fullW, fullH, occupied, fs) {
+  var noteW = Math.min(150, Math.max(80, fullW * 0.28));
+  var lines = wrapText(ctx, text, noteW - 10).slice(0, 3);
+  var noteH = Math.max(24, lines.length * (fs + 1) + 8);
+  var candidates = [
+    { x: sx + sw + 8, y: sy + Math.max(0, (sh - noteH) / 2) },
+    { x: sx - noteW - 8, y: sy + Math.max(0, (sh - noteH) / 2) },
+    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy + sh + 8 },
+    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy - noteH - 8 }
+  ];
+  var chosen = candidates[0];
+  for (var c = 0; c < candidates.length; c++) {
+    var cand = {
+      x: Math.max(fullX + PAD, Math.min(fullX + fullW - PAD - noteW, candidates[c].x)),
+      y: Math.max(fullY + GRAPH_Y_PAD, Math.min(fullY + fullH - GRAPH_Y_PAD - noteH, candidates[c].y)),
+      w: noteW,
+      h: noteH
+    };
+    var overlaps = false;
+    for (var o = 0; o < occupied.length; o++) {
+      if (rectsOverlap(cand, occupied[o], 6)) { overlaps = true; break; }
+    }
+    if (!overlaps) { chosen = cand; break; }
+    chosen = cand;
+  }
+  var nx = chosen.x, ny = chosen.y;
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(nx, ny, noteW, noteH);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(nx, ny, noteW, noteH);
+  ctx.setFont(fs);
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], nx + 5, ny + 4 + i * (fs + 1));
 }
 
 function classLayoutModel(cls) {
@@ -1335,7 +1513,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   var type = diagramType(body);
   if (type === 'sequence') return drawSequence(ctx, parseSequence(body), x, y, w, h);
   if (type === 'class') return drawClassDiagram(ctx, parseClassDiagram(body), x, y, w, h);
-  if (type === 'state') return drawGraph(ctx, parseState(body), x, y, w, h);
+  if (type === 'state') return drawStateDiagram(ctx, parseStateDiagram(body), x, y, w, h);
   if (type === 'er') return drawERDiagram(ctx, parseERDiagram(body), x, y, w, h);
   if (type === 'mindmap') return drawGraph(ctx, parseMindmap(body), x, y, w, h);
   if (type === 'gantt') return drawBars(ctx, parseListDiagram(body, /^gantt\b/i), x, y, w, h);
