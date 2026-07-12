@@ -1,8 +1,10 @@
 {
   "host": "thestarryplough.com", "type": "venue", "name": "The Starry Plough",
   "city": "berkeley", "hood": "south", "address": "3101 Shattuck Ave",
+  "lat": 37.8515, "lon": -122.2662, "geo_verified": true,
   "url": "https://thestarryplough.com/",
-  "access": "direct",
-  "recipe": "Own site has date/time/age but often NOT the lineup - get bands from berkeleyside.org (editorial). Tickets door-only (not sold online).",
+  "access": "js-api",
+  "backend": { "kind": "rhp-events" },
+  "recipe": "Own site uses the RHP Events WordPress plugin and renders event cards in HTML. Parse .eventWrapper cards: date, title, tagline, doors/show time, cost, More Info/Etix URL. Tickets are sometimes door-only/not available online.",
   "genre": "punk / surf / roots / trad", "notes": "21+. See editorial/berkeley/_/berkeleyside.org."
 }

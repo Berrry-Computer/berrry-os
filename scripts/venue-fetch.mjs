@@ -141,7 +141,7 @@ function parseSel(sel) { const at = String(sel).split("@"); const s = at[0]; con
 function selectBlocks(html, sel) {
   const { cls, tag } = parseSel(sel), blocks = [];
   if (cls) {
-    const re = new RegExp('<([a-z0-9]+)[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "gi");
+    const re = new RegExp('<([a-z0-9]+)[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "gi");
     const idx = []; let m; while ((m = re.exec(html))) idx.push(m.index);
     for (let i = 0; i < idx.length; i++) blocks.push(html.slice(idx[i], idx[i + 1] ?? html.length));
   } else if (tag) { const re = new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "gi"); let m; while ((m = re.exec(html))) blocks.push(m[0]); }
@@ -152,7 +152,7 @@ function fieldFromBlock(block, sel) {
   let spec = sel, re = null; if (Array.isArray(sel)) { spec = sel[0]; re = sel[1]; }
   const { cls, tag, attr } = parseSel(spec);
   let frag = block;
-  if (cls) { const m = block.match(new RegExp('<([a-z0-9]+)[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>([\\s\\S]*?)</\\1>', "i")) || block.match(new RegExp('<[a-z0-9]+[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "i")); frag = m ? m[0] : ""; }
+  if (cls) { const m = block.match(new RegExp('<([a-z0-9]+)[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>([\\s\\S]*?)</\\1>', "i")) || block.match(new RegExp('<[a-z0-9]+[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "i")); frag = m ? m[0] : ""; }
   else if (tag) { const m = block.match(new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "i")); frag = m ? m[0] : ""; }
   let val;
   if (attr) { const am = frag.match(new RegExp(attr + '="([^"]*)"', "i")); val = am ? am[1] : null; }
@@ -426,10 +426,59 @@ async function hEventbrite(entry, month) {
   return out;
 }
 
+async function hRhpEvents(entry, month) {
+  const year = month.slice(0, 4);
+  const out = [];
+  for (const url of [entry.url, entry.url.replace(/\/$/, "") + "/upcoming-events/"]) {
+    const r = await getPage(entry.host, url, BROWSER);
+    if (!r.text) continue;
+    for (const blk of selectBlocks(r.text, ".eventWrapper")) {
+      const dRaw = fieldFromBlock(blk, ".eventDateListTop");
+      let date = normDate(dRaw);
+      if (!date && dRaw) {
+        const m = String(dRaw).match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+        const mo = m && MONTHS[m[1].slice(0, 3).toLowerCase()];
+        if (mo) date = `${year}-${mo}-${("0" + m[2]).slice(-2)}`;
+      }
+      if (!date || !date.startsWith(month)) continue;
+      const act = fieldFromBlock(blk, ".rhp-event__title--list") ||
+                  fieldFromBlock(blk, ".rhp-event__title--grid");
+      if (!act) continue;
+      const tag = fieldFromBlock(blk, ".rhp-event__tagline--list") ||
+                  fieldFromBlock(blk, ".rhp-event__tagline--grid") || "";
+      const timeText = fieldFromBlock(blk, ".eventDoorStartDate") || "";
+      const show = String(timeText).match(/Show:\s*([0-9:]+\s*[ap]\.?m?)/i);
+      const doors = String(timeText).match(/Doors:\s*([0-9:]+\s*[ap]\.?m?)/i);
+      const more = fieldFromBlock(blk, ".eventMoreInfo a@href");
+      const buy = fieldFromBlock(blk, ".rhp-event-cta a@href");
+      const price = fieldFromBlock(blk, ".rhp-event__cost-text--list") ||
+                    fieldFromBlock(blk, ".rhp-event__cost-text--grid") || "";
+      out.push({
+        date,
+        act: decodeEntities(act),
+        genre: decodeEntities(tag),
+        start: parseTime(show ? show[1] : timeText),
+        doors: doors ? parseTime(doors[1]) : undefined,
+        end: null,
+        price: decodeEntities(price),
+        url: (buy && !/^javascript:/i.test(buy)) ? buy : (more || url)
+      });
+    }
+  }
+  const seen = new Set();
+  return out.filter((e) => {
+    const k = [e.date, e.act, e.start ?? "", e.url].join("\u0001");
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 const HANDLERS = {
   eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
+  "rhp-events": hRhpEvents,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   _direct: hDirectHtml,

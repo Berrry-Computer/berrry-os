@@ -7,6 +7,8 @@
 //
 //   build-schedule-day.mjs 2026-07-06
 //   build-schedule-day.mjs 2026-07-06 --combo bay-area__live-music --write
+//   build-schedule-day.mjs 2026-07-09 --preset sf-east-bay --combo sf-east-bay__live-music --write
+//   build-schedule-day.mjs 2026-07-09 --cities san-francisco,oakland,berkeley,albany --combo sf-east-bay__live-music --write
 //   build-schedule-day.mjs 2026-07-06 --stale-days 31
 import fs from "node:fs";
 import path from "node:path";
@@ -68,6 +70,13 @@ function decodeEntities(s) {
     .replace(/&#8211;|&ndash;/g, "–").replace(/&#8212;|&mdash;/g, "—").replace(/&nbsp;/g, " ")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n));
 }
+function fmtHour(h) {
+  if (h == null) return "";
+  const hh = Math.floor(h);
+  const mm = Math.round((h - hh) * 60);
+  const h12 = ((hh % 12) || 12);
+  return `${h12}${mm ? ":" + String(mm).padStart(2, "0") : ""}${hh < 12 || hh >= 24 ? "a" : "p"}`;
+}
 
 function expand(cache, date, dow) {
   const out = [];
@@ -83,11 +92,21 @@ function daysBetween(a, b) { return Math.round((a - b) / 86400000); }
 const args = process.argv.slice(2);
 const date = args[0];
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? (args[i + 1] ?? true) : d; };
-if (!date) { console.error("usage: build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write] [--stale-days N]"); process.exit(1); }
+if (!date) { console.error("usage: build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write] [--stale-days N] [--cities a,b | --preset sf-east-bay]"); process.exit(1); }
 
 const staleDays = Number(opt("--stale-days", 31));
 const combo = opt("--combo", null);
 const doWrite = args.includes("--write");
+const cityPresets = {
+  "sf-east-bay": ["san-francisco", "oakland", "berkeley", "albany"],
+};
+const preset = opt("--preset", null);
+const cityOpt = opt("--cities", null);
+const targetCities = new Set(
+  (cityOpt ? String(cityOpt).split(",") : (preset && cityPresets[preset]) || [])
+    .map((s) => String(s).trim().toLowerCase())
+    .filter(Boolean)
+);
 const dt = new Date(date + "T00:00:00Z");
 const dow = DOW[(dt.getUTCDay() + 6) % 7];
 const month = date.slice(0, 7);
@@ -98,6 +117,7 @@ const hosts = new Set([...Object.keys(reg), ...(fs.existsSync(CACHE) ? fs.readdi
 const playing = [], fetchQueue = [];
 for (const host of hosts) {
   const entry = reg[host];
+  if (targetCities.size && (!entry || !targetCities.has(String(entry.city || "").toLowerCase()))) continue;
   const prio = priority(entry, dow);
   const c = monthCache(host, month);
   let stale = true;
@@ -106,9 +126,32 @@ for (const host of hosts) {
     stale = c.month !== month || age > staleDays;
   }
   const name = (entry || {}).name || host;
-  if (c && !stale) for (const ev of expand(c, date, dow)) playing.push({ host, name, ...ev });
+  if (c && !stale) {
+    for (const ev of expand(c, date, dow)) {
+      playing.push({
+        host,
+        name,
+        city: entry && entry.city,
+        hood: entry && entry.hood,
+        lat: entry && entry.geo_verified === true ? entry.lat : undefined,
+        lon: entry && entry.geo_verified === true ? entry.lon : undefined,
+        geo_verified: entry && entry.geo_verified === true,
+        ...ev
+      });
+    }
+  }
   else if (prio < 9) fetchQueue.push([prio, host, name, c ? "stale" : "missing"]);
 }
+const seenPlaying = new Set();
+const deduped = [];
+for (const e of playing) {
+  const key = [e.host, e.act, e.genre || "", e.start ?? "", e.end ?? ""].join("\u0001");
+  if (seenPlaying.has(key)) continue;
+  seenPlaying.add(key);
+  deduped.push(e);
+}
+playing.length = 0;
+playing.push(...deduped);
 playing.sort((a, b) => (a.start ?? 99) - (b.start ?? 99));
 fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 
@@ -123,17 +166,31 @@ if (doWrite && combo) {
   const outdir = path.join(ROOT, "vibe/data/summary", date, combo);
   fs.mkdirSync(outdir, { recursive: true });
   // Lane-pack so the timeline uses fewer, wider columns. Two steps:
-  //  1. coalesce each VENUE's non-overlapping events into one block (Saloon matinee +
-  //     night share a column) — same-venue events are never split.
+  //  1. coalesce each venue's non-overlapping events into blocks (Saloon matinee +
+  //     night share a block), but split a venue if its cached sets overlap.
   //  2. interval-partition the venue-blocks into lanes: two blocks share a column only
   //     if their time spans don't intersect (a late/early outlier fills an evening gap).
-  const evStart = (e) => e.start ?? 20, evEnd = (e) => e.end ?? (e.start ?? 20) + 2;
+  const evStart = (e) => e.start ?? 20;
+  const evEnd = (e) => {
+    const s = evStart(e);
+    let end = e.end ?? s + 2;
+    if (end < s) end += 24;
+    return end;
+  };
   const byHost = {};
   for (const e of playing) (byHost[e.host] = byHost[e.host] || []).push(e);
-  const blocks = Object.values(byHost).map((evs) => {
+  const blocks = [];
+  for (const evs of Object.values(byHost)) {
     evs.sort((a, b) => evStart(a) - evStart(b));
-    return { events: evs, start: Math.min(...evs.map(evStart)), end: Math.max(...evs.map(evEnd)) };
-  }).sort((a, b) => a.start - b.start);
+    const hostBlocks = [];
+    for (const e of evs) {
+      const b = hostBlocks.find((candidate) => candidate.end <= evStart(e));
+      if (b) { b.events.push(e); b.end = Math.max(b.end, evEnd(e)); }
+      else hostBlocks.push({ events: [e], start: evStart(e), end: evEnd(e) });
+    }
+    blocks.push(...hostBlocks);
+  }
+  blocks.sort((a, b) => a.start - b.start);
   const lanes = [];
   for (const b of blocks) {
     const lane = lanes.find((l) => l.end <= b.start);   // first column this block fits under
@@ -142,9 +199,33 @@ if (doWrite && combo) {
   }
   const tracks = lanes.map((l) => ({
     name: l.events[0].host,
-    events: l.events.map((e) => ({ label: `${decodeEntities(e.name)}|${decodeEntities(e.act)}|${e.genre || ""}|`, start: evStart(e), end: evEnd(e), star: e.star || undefined })),
+    events: l.events.map((e) => ({ label: `${decodeEntities(e.name)}|${decodeEntities(e.act)}|${e.genre || ""}|${[e.city, e.hood].filter(Boolean).join("/")}`, start: evStart(e), end: evEnd(e), star: e.star || undefined })),
   }));
-  const sched = { title: `Live music · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: date, start: 16, end: 25, packed: true, tracks };
+  const placeSubtitle = targetCities.size ? `${date} · ${[...targetCities].join("+")}` : date;
+  const sched = { title: `Live music · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: placeSubtitle, start: 16, end: 25, packed: true, tracks };
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
+  const pinByHost = new Map();
+  for (const e of playing) {
+    if (!e.geo_verified || typeof e.lat !== "number" || typeof e.lon !== "number" || pinByHost.has(e.host)) continue;
+    pinByHost.set(e.host, {
+      name: decodeEntities(e.name),
+      lat: e.lat,
+      lon: e.lon,
+      label: `${fmtHour(e.start)} ${decodeEntities(e.act || "")}`.trim(),
+      star: !!e.star,
+      src: e.host,
+      verified: true
+    });
+  }
+  if (pinByHost.size) {
+    const items = [...pinByHost.values()];
+    fs.writeFileSync(path.join(outdir, "map.json"), JSON.stringify({
+      title: sched.title,
+      subtitle: sched.subtitle,
+      items,
+      pins: items.map(({ name, lat, lon, label, star }) => ({ name, lat, lon, label, star }))
+    }, null, 2) + "\n");
+  }
   console.log(`\nwrote ${outdir}/schedule.json (${tracks.length} tracks)`);
+  if (pinByHost.size) console.log(`wrote ${outdir}/map.json (${pinByHost.size} pins)`);
 }

@@ -246,6 +246,16 @@ module.exports = {
     var range = pageTimeRange(tracks, planStart, planEnd, packed || plan.pageScale);
     var start = range.start;
     var end = range.end;
+    var nt = env.system && env.system.time;
+    var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
+    var nowH = null;
+    if (nd && planDate(env) === dateKey(env)) {
+      nowH = nd.getHours() + nd.getMinutes() / 60;
+      if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
+      if (nowH < start) start = Math.floor(nowH);
+      if (nowH > end) end = Math.ceil(nowH);
+      if (end - start < 3) end = start + 3;
+    }
 
     // --- track headers (black bar, white text) ---
     // Packed plans lane-pack multiple venues per column, so a header can't name
@@ -344,11 +354,7 @@ module.exports = {
     // --- NOW line (live marker at device time) ---
     // Only meaningful on TODAY's schedule — a future/past day has no "now" on its
     // timeline, so don't draw the marker when viewing another date.
-    var nt = env.system && env.system.time;
-    var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
-    if (nd && planDate(env) === dateKey(env)) {
-      var nowH = nd.getHours() + nd.getMinutes() / 60;
-      if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
+    if (nowH != null) {
       if (nowH >= start && nowH <= end) {
         var ny = topY + (nowH - start) * pxH;
         ctx.setColor('#000000');
