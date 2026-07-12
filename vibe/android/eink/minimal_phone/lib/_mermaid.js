@@ -589,25 +589,41 @@ function parsePacket(src) {
 }
 
 function parseBlock(src) {
-  var lines = stripDirectives(src), g = graphNew('LR');
+  var lines = stripDirectives(src), out = { columns: 1, nodes: [], byId: {}, edges: [] };
+  function ensure(id, label) {
+    id = trim(id);
+    if (!id || /^(-->|---|<--)$/.test(id) || /^-+$/.test(id)) return null;
+    if (!out.byId[id]) {
+      out.byId[id] = { id: id, label: cleanLabel(label || id) };
+      out.nodes.push(out.byId[id]);
+    } else if (label && cleanLabel(label) !== id) {
+      out.byId[id].label = cleanLabel(label);
+    }
+    return out.byId[id];
+  }
   for (var i = 0; i < lines.length; i++) {
     var line = trim(lines[i]);
-    if (!line || /^block-beta\b/i.test(line) || /^columns\b/i.test(line)) continue;
-    var re = /([A-Za-z0-9_.:-]+)\s*(?:\["([^"]+)"\])?/g, m;
-    while ((m = re.exec(line))) {
-      if (/^(-->|---|<--)$/.test(m[1]) || /^-+$/.test(m[1])) continue;
-      graphEnsure(g, m[1], m[2] || m[1], 'rect');
-    }
+    if (!line || /^block-beta\b/i.test(line)) continue;
+    var cm = /^columns\s+([0-9]+)/i.exec(line);
+    if (cm) { out.columns = Math.max(1, parseInt(cm[1], 10) || 1); continue; }
     var parts = line.split(/\s*-->\s*/);
     if (parts.length > 1) {
-      for (var p = 0; p < parts.length - 1; p++) {
-        var a = parseNodeRef(parts[p]), b = parseNodeRef(parts[p + 1]);
-        graphEnsure(g, a.id, a.label, 'rect'); graphEnsure(g, b.id, b.label, 'rect');
-        g.edges.push({ from: a.id, to: b.id });
+      for (var p = 0; p < parts.length; p++) {
+        var ref = parseNodeRef(parts[p]);
+        ensure(ref.id, ref.label);
+        if (p > 0) {
+          var prev = parseNodeRef(parts[p - 1]);
+          out.edges.push({ from: prev.id, to: ref.id });
+        }
       }
+      continue;
+    }
+    var re = /([A-Za-z0-9_.:-]+)\s*(?:\["([^"]+)"\])?/g, m;
+    while ((m = re.exec(line))) {
+      ensure(m[1], m[2] || m[1]);
     }
   }
-  return g;
+  return out;
 }
 
 function parseArchitecture(src) {
@@ -1492,6 +1508,59 @@ function drawPacket(ctx, pkt, x, y, w, h) {
   return Math.min(h, top - y + pkt.fields.length * rowH);
 }
 
+function drawBlockDiagram(ctx, blk, x, y, w, h) {
+  if (!blk.nodes.length) return drawStructured(ctx, ['No blocks found'], x, y, w, h);
+  ctx.clip(x, y, w, h);
+  var cols = Math.max(1, Math.min(blk.columns || 1, blk.nodes.length));
+  var rows = Math.ceil(blk.nodes.length / cols);
+  var gapX = 18, gapY = 34;
+  var boxW = Math.max(62, (w - PAD * 2 - gapX * (cols - 1)) / cols);
+  var boxH = Math.max(42, Math.min(64, (h - GRAPH_Y_PAD * 2 - gapY * Math.max(0, rows - 1)) / Math.max(1, rows)));
+  var totalW = cols * boxW + (cols - 1) * gapX;
+  var totalH = rows * boxH + (rows - 1) * gapY;
+  var ox = x + Math.max(PAD, (w - totalW) / 2);
+  var oy = y + Math.max(GRAPH_Y_PAD, (h - totalH) / 2);
+  var pos = {};
+  for (var i = 0; i < blk.nodes.length; i++) {
+    var col = i % cols, row = Math.floor(i / cols);
+    pos[blk.nodes[i].id] = { x: ox + col * (boxW + gapX), y: oy + row * (boxH + gapY), w: boxW, h: boxH };
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var e = 0; e < blk.edges.length; e++) {
+    var a = pos[blk.edges[e].from], b = pos[blk.edges[e].to];
+    if (!a || !b) continue;
+    var x1 = a.x + a.w, y1 = a.y + a.h / 2;
+    var x2 = b.x, y2 = b.y + b.h / 2;
+    if (Math.abs(y2 - y1) > Math.max(8, boxH * 0.35) && b.x < a.x) {
+      x1 = a.x + a.w / 2; y1 = a.y + a.h;
+      x2 = b.x + b.w / 2; y2 = b.y;
+    } else if (Math.abs(y2 - y1) > Math.max(8, boxH * 0.35)) {
+      x1 = a.x + a.w / 2; y1 = a.y + a.h;
+      x2 = b.x + b.w / 2; y2 = b.y;
+    }
+    arrow(ctx, x1, y1, x2, y2, false);
+  }
+  var fs = Math.max(9, Math.min(FONT.small, Math.floor(boxH * 0.35)));
+  for (var n = 0; n < blk.nodes.length; n++) {
+    var node = blk.nodes[n], p = pos[node.id];
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(1);
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+    var fit = fitNodeLabel(ctx, node.label, p.w, p.h, fs);
+    ctx.setFont(fit.fs);
+    var ty = p.y + Math.max(3, (p.h - fit.lines.length * fit.lh) / 2);
+    for (var l = 0; l < fit.lines.length; l++) {
+      var m = ctx.measureText(fit.lines[l]);
+      ctx.fillText(fit.lines[l], p.x + (p.w - m.width) / 2, ty + l * fit.lh);
+    }
+  }
+  ctx.unclip();
+  return Math.min(h, oy - y + totalH + GRAPH_Y_PAD);
+}
+
 function drawTimeline(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
   var fs = FONT.small, cx = x + PAD + 22, yy = y + GRAPH_Y_PAD + 18;
@@ -1612,7 +1681,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   if (type === 'sankey') return drawSankey(ctx, parseSankey(body), x, y, w, h);
   if (type === 'xychart') return drawXYChart(ctx, parseXYChart(body), x, y, w, h);
   if (type === 'packet') return drawPacket(ctx, parsePacket(body), x, y, w, h);
-  if (type === 'block') return drawGraph(ctx, parseBlock(body), x, y, w, h);
+  if (type === 'block') return drawBlockDiagram(ctx, parseBlock(body), x, y, w, h);
   if (type === 'architecture') return drawGraph(ctx, parseArchitecture(body), x, y, w, h);
   if (type === 'c4') return drawGraph(ctx, parseC4(body), x, y, w, h);
   return drawGraph(ctx, parseGraph(body), x, y, w, h);

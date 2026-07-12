@@ -237,7 +237,7 @@ var DEMO_PAGES = [
       '  source["Source"] parser["Parser"] model["Model"]\n' +
       '  renderer["Renderer"] screen["Screen"]\n' +
       '  source --> parser --> model --> renderer --> screen\n',
-    text: 'Block beta: block layout source uses structured fallback.'
+    text: 'Block beta: columns and chains render as a native grid.'
   },
   {
     title: 'Architecture',
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-mindmap-6',
+        demoVersion: 'native-block-7',
         pages: p.pages || DEMO_PAGES
       }
     });
