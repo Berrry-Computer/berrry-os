@@ -983,13 +983,16 @@ function drawStateNote(ctx, text, sx, sy, sw, sh, fullX, fullY, fullW, fullH, oc
   var noteW = Math.min(150, Math.max(80, fullW * 0.28));
   var lines = wrapText(ctx, text, noteW - 10).slice(0, 3);
   var noteH = Math.max(24, lines.length * (fs + 1) + 8);
+  var sideY = Math.max(fullY + GRAPH_Y_PAD, Math.min(fullY + fullH - GRAPH_Y_PAD - noteH, sy + Math.max(0, (sh - noteH) / 2)));
   var candidates = [
-    { x: sx + sw + 8, y: sy + Math.max(0, (sh - noteH) / 2) },
-    { x: sx - noteW - 8, y: sy + Math.max(0, (sh - noteH) / 2) },
-    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy + sh + 8 },
-    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy - noteH - 8 }
+    { x: fullX + fullW - PAD - noteW, y: sideY },
+    { x: fullX + PAD, y: sideY },
+    { x: sx + sw + 8, y: sideY },
+    { x: sx - noteW - 8, y: sideY },
+    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy + sh + 18 },
+    { x: sx + Math.max(0, (sw - noteW) / 2), y: sy - noteH - 18 }
   ];
-  var chosen = candidates[0];
+  var chosen = null, bestScore = -1;
   for (var c = 0; c < candidates.length; c++) {
     var cand = {
       x: Math.max(fullX + PAD, Math.min(fullX + fullW - PAD - noteW, candidates[c].x)),
@@ -997,12 +1000,14 @@ function drawStateNote(ctx, text, sx, sy, sw, sh, fullX, fullY, fullW, fullH, oc
       w: noteW,
       h: noteH
     };
-    var overlaps = false;
+    var overlaps = false, score = Math.abs((cand.x + cand.w / 2) - (sx + sw / 2));
     for (var o = 0; o < occupied.length; o++) {
-      if (rectsOverlap(cand, occupied[o], 6)) { overlaps = true; break; }
+      if (rectsOverlap(cand, occupied[o], 8)) { overlaps = true; score -= 10000; break; }
     }
-    if (!overlaps) { chosen = cand; break; }
-    chosen = cand;
+    var graphCenter = { x: fullX + fullW * 0.25, y: fullY + fullH * 0.33, w: fullW * 0.5, h: fullH * 0.44 };
+    if (rectsOverlap(cand, graphCenter, 0)) score -= 300;
+    if (!chosen || score > bestScore) { chosen = cand; bestScore = score; }
+    if (!overlaps && score > 0) break;
   }
   var nx = chosen.x, ny = chosen.y;
   ctx.setColor('#FFFFFF');
@@ -1392,10 +1397,12 @@ function drawPie(ctx, pie, x, y, w, h) {
   var fs = FONT.small, r = Math.min(88, h * 0.25, w * 0.22), cx = x + PAD + r, cy = y + GRAPH_Y_PAD + r + 8;
   ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r);
   ctx.setColor('#000000'); ctx.drawCircle(cx, cy, r);
-  if (items.length) {
-    for (var s = 0; s < 12; s++) {
-      var ang = Math.PI * 2 * s / 12;
+  if (items.length && total > 0) {
+    var acc = -Math.PI / 2;
+    for (var s = 0; s < items.length; s++) {
+      var ang = acc + Math.PI * 2 * items[s].value / total;
       ctx.drawLine(cx, cy, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+      acc = ang;
     }
   }
   var yy = y + GRAPH_Y_PAD;
@@ -1808,7 +1815,7 @@ function drawMindmap(ctx, mm, x, y, w, h) {
   var rows = {};
   mindmapAssignRows(mm, mm.root, rows, { value: 0 });
   var boxW = Math.max(74, Math.min(124, (w - PAD * 2) / Math.max(1, mm.maxDepth + 1) - 14));
-  var boxH = 42, top = y + GRAPH_Y_PAD + 12, usableH = h - GRAPH_Y_PAD * 2 - 24;
+  var boxH = 42, top = y + GRAPH_Y_PAD + boxH / 2 + 8, usableH = h - GRAPH_Y_PAD * 2 - boxH - 16;
   var rowStep = leaves > 1 ? usableH / (leaves - 1) : 0;
   var colStep = mm.maxDepth > 0 ? (w - PAD * 2 - boxW) / mm.maxDepth : 0;
   var pos = {};

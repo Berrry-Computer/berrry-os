@@ -170,8 +170,8 @@ var DEMO_PAGES = [
       '  title Mermaid widget\n' +
       '  Original : flowchart and sequence\n' +
       '  Extend : class, state, ER, mindmap\n' +
-      '  Fallback : requirement, C4, block, packet, architecture\n',
-    text: 'Timeline and less visual families use rows.'
+      '  Complete : requirement, C4, block, packet, architecture\n',
+    text: 'Timeline: milestones render as a vertical event rail.'
   },
   {
     title: 'Quadrant',
@@ -180,7 +180,7 @@ var DEMO_PAGES = [
       'quadrantChart\n' +
       '  title Native support map\n' +
       '  x-axis Simple --> Complex\n' +
-      '  y-axis Fallback --> Native\n' +
+      '  y-axis Basic --> Native\n' +
       '  Flowchart: [0.18, 0.92]\n' +
       '  Sequence: [0.35, 0.86]\n' +
       '  Gantt: [0.50, 0.70]\n' +
@@ -289,7 +289,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-audit-10',
+        demoVersion: 'legibility-11',
         pages: p.pages || DEMO_PAGES
       }
     });
