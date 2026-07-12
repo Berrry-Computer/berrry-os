@@ -474,11 +474,42 @@ async function hRhpEvents(entry, month) {
   });
 }
 
+async function hSpotappsCalendar(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const out = [], seen = new Set();
+  for (const day of selectBlocks(r.text, ".day-card")) {
+    const dm = day.match(/\bdata-date="(20\d\d-\d\d-\d\d)"/);
+    const cls = day.match(/\bclass="([^"]*)"/);
+    const date = dm && dm[1];
+    if (!date || !date.startsWith(month) || !/\bhas-events\b/.test(cls ? cls[1] : "")) continue;
+    for (const ev of selectBlocks(day, ".calendar-day-event")) {
+      const act = fieldFromBlock(ev, ".ev-title");
+      if (!act) continue;
+      const timeText = fieldFromBlock(ev, ".ev-time") || "";
+      const [startText, endText] = String(timeText).split(/\s*[-–]\s*/, 2);
+      const key = [date, act, startText].join("\u0001");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        date,
+        act: decodeEntities(act),
+        genre: "",
+        start: parseTime(startText),
+        end: endText ? parseTime(endText) : null,
+        url: entry.url
+      });
+    }
+  }
+  return out;
+}
+
 const HANDLERS = {
   eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   "rhp-events": hRhpEvents,
+  "spotapps-calendar": hSpotappsCalendar,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   _direct: hDirectHtml,

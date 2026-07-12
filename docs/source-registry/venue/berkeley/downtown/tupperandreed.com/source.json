@@ -6,8 +6,18 @@
   "hood": "downtown",
   "address": "2271 Shattuck Ave",
   "url": "https://www.tupperandreed.com/music-calendar",
-  "access": "direct",
-  "recipe": "The /music-calendar page renders act + date to a plain fetch. Read the day cell.",
+  "access": "js-api",
+  "backend": {
+    "kind": "html-list",
+    "parser": {
+      "item": ".eventlist-event",
+      "act": ".eventlist-title",
+      "date": ".event-date@datetime",
+      "start": ".event-time-24hr",
+      "url": ".eventlist-title-link@href"
+    }
+  },
+  "recipe": "Squarespace event list renders server-side on /music-calendar. Parse each eventlist-event block for title, first start date, time, and event link.",
   "genre": "jazz / DJ",
   "active": true,
   "notes": "Cocktail bar in a former music-store building. Live bands Thursday, rotating DJs and bands Friday-Saturday; DARK for music Sun-Wed. No cover typical.",

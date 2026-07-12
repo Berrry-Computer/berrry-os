@@ -6,9 +6,11 @@
   "hood": "downtown-oakland",
   "address": "135 12th St",
   "url": "https://madoakbar.com/oakland-mad-oak-bar-n-yard-happenings",
-  "access": "direct",
-  "backend": null,
-  "recipe": "Happenings page static HTML, weekly events hardcoded by day.",
+  "access": "js-api",
+  "backend": {
+    "kind": "spotapps-calendar"
+  },
+  "recipe": "SpotApps happenings page renders calendar day cards in static HTML. Parse .day-card.has-events rows instead of raw dates, because no-events day cards also include dates.",
   "genre": "DJ/open format",
   "active": true,
   "notes": "Beer bar + yard."
