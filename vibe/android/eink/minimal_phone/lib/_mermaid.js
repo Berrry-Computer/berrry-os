@@ -514,15 +514,21 @@ function parseGit(src) {
 }
 
 function parseQuadrant(src) {
-  var lines = stripDirectives(src), items = [];
+  var lines = stripDirectives(src), out = { title: '', x0: '', x1: '', y0: '', y1: '', items: [] };
   for (var i = 0; i < lines.length; i++) {
     var line = trim(lines[i]);
     if (!line || /^quadrantChart\b/i.test(line)) continue;
-    if (/^(title|x-axis|y-axis|quadrant-[1-4])\b/i.test(line)) continue;
+    var tm = /^title\s+(.+)/i.exec(line);
+    if (tm) { out.title = cleanLabel(tm[1]); continue; }
+    var xm = /^x-axis\s+(.+?)\s*-->\s*(.+)$/i.exec(line);
+    if (xm) { out.x0 = cleanLabel(xm[1]); out.x1 = cleanLabel(xm[2]); continue; }
+    var ym = /^y-axis\s+(.+?)\s*-->\s*(.+)$/i.exec(line);
+    if (ym) { out.y0 = cleanLabel(ym[1]); out.y1 = cleanLabel(ym[2]); continue; }
+    if (/^quadrant-[1-4]\b/i.test(line)) continue;
     var m = /^([^:]+):\s*\[\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\]/.exec(line);
-    if (m) items.push({ label: cleanLabel(m[1]), x: parseFloat(m[2]) || 0, y: parseFloat(m[3]) || 0 });
+    if (m) out.items.push({ label: cleanLabel(m[1]), x: parseFloat(m[2]) || 0, y: parseFloat(m[3]) || 0 });
   }
-  return items;
+  return out;
 }
 
 function parseRequirement(src) {
@@ -1376,7 +1382,9 @@ function drawStructured(ctx, items, x, y, w, h) {
 
 function drawBars(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
-  var yy = y + 8, fs = FONT.small, lh = fs + 8;
+  var fs = FONT.small, lh = fs + 8;
+  var rowStep = lh + 8, totalH = Math.max(0, items.length * rowStep - 8);
+  var yy = y + Math.max(8, (h - totalH) / 2);
   ctx.setFont(fs);
   for (var i = 0; i < items.length && yy < y + h - lh; i++) {
     var text = (items[i].section ? items[i].section + ': ' : '') + items[i].text;
@@ -1384,7 +1392,7 @@ function drawBars(ctx, items, x, y, w, h) {
     ctx.setColor('#000000'); ctx.strokeRect(x + PAD, yy + fs + 1, w - PAD * 2, 8);
     ctx.fillRect(x + PAD, yy + fs + 1, barW, 8);
     drawInlineText(ctx, text, x + PAD, yy, w - PAD * 2, fs, 1);
-    yy += lh + 8;
+    yy += rowStep;
   }
   ctx.unclip();
   return Math.min(h, yy - y);
@@ -1417,7 +1425,8 @@ function drawPie(ctx, pie, x, y, w, h) {
 
 function drawGit(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
-  var fs = FONT.small, yy = y + 20, cx = x + PAD + 24;
+  var fs = FONT.small, railH = Math.max(0, (items.length - 1) * 44 + 12);
+  var yy = y + Math.max(20, (h - railH) / 2), cx = x + PAD + 24;
   ctx.setFont(fs); ctx.setColor('#000000');
   for (var i = 0; i < items.length && yy < y + h - 20; i++) {
     if (i > 0) ctx.drawLine(cx, yy - 28, cx, yy);
@@ -1429,14 +1438,20 @@ function drawGit(ctx, items, x, y, w, h) {
   return Math.min(h, yy - y);
 }
 
-function drawQuadrant(ctx, items, x, y, w, h) {
+function drawQuadrant(ctx, quad, x, y, w, h) {
+  var items = quad.items || quad || [];
   ctx.clip(x, y, w, h);
-  var gx = x + PAD, gy = y + GRAPH_Y_PAD + 20, gw = w - PAD * 2, gh = h - 38;
+  var fs = 12, titleH = quad.title ? 18 : 0;
+  if (quad.title) drawInlineText(ctx, quad.title, x + PAD, y + GRAPH_Y_PAD, w - PAD * 2, fs, 1);
+  var gx = x + PAD + 18, gy = y + GRAPH_Y_PAD + titleH + 22, gw = w - PAD * 2 - 28, gh = h - titleH - 76;
   ctx.setColor('#000000'); ctx.strokeRect(gx, gy, gw, gh);
   ctx.drawLine(gx + gw / 2, gy, gx + gw / 2, gy + gh);
   ctx.drawLine(gx, gy + gh / 2, gx + gw, gy + gh / 2);
-  var fs = 12;
   ctx.setFont(fs);
+  if (quad.x0) drawInlineText(ctx, quad.x0, gx, gy + gh + 10, gw / 2 - 4, 10, 1);
+  if (quad.x1) drawInlineText(ctx, quad.x1, gx + gw / 2 + 4, gy + gh + 10, gw / 2 - 4, 10, 1);
+  if (quad.y0) drawInlineText(ctx, quad.y0, gx - 18, gy + gh - 12, 70, 10, 1);
+  if (quad.y1) drawInlineText(ctx, quad.y1, gx - 18, gy - 14, 70, 10, 1);
   for (var i = 0; i < items.length; i++) {
     var px = gx + clamp01(items[i].x) * gw;
     var py = gy + (1 - clamp01(items[i].y)) * gh;
@@ -1453,7 +1468,9 @@ function drawRequirement(ctx, req, x, y, w, h) {
   var cols = 1;
   var gapX = 28, gapY = 46;
   var totalW = cols * cardW + (cols - 1) * gapX;
-  var ox = x + Math.max(PAD, (w - totalW) / 2), oy = y + GRAPH_Y_PAD + 10;
+  var rows = Math.ceil(req.nodes.length / cols);
+  var totalH = rows * cardH + Math.max(0, rows - 1) * gapY;
+  var ox = x + Math.max(PAD, (w - totalW) / 2), oy = y + Math.max(GRAPH_Y_PAD + 10, (h - totalH) / 2);
   var boxes = {};
   for (var i = 0; i < req.nodes.length; i++) {
     var col = i % cols, row = Math.floor(i / cols);
@@ -1482,7 +1499,7 @@ function drawRequirement(ctx, req, x, y, w, h) {
     drawInlineText(ctx, node.props.text || node.props.type || '', bx + 6, by + 48, cardW - 12, 12, 2);
   }
   ctx.unclip();
-  return Math.min(h, oy - y + Math.ceil(req.nodes.length / cols) * (cardH + gapY));
+  return Math.min(h, oy - y + totalH);
 }
 
 function drawSankey(ctx, rows, x, y, w, h) {
@@ -1491,9 +1508,10 @@ function drawSankey(ctx, rows, x, y, w, h) {
   for (var i = 0; i < rows.length; i++) if (rows[i].value > max) max = rows[i].value;
   var fs = FONT.small, rowH = Math.max(44, Math.min(70, (h - 12) / Math.max(1, rows.length)));
   var leftX = x + PAD, rightX = x + w - PAD - 130, barX = x + PAD + 138, barWMax = Math.max(40, rightX - barX - 14);
+  var startY = y + Math.max(GRAPH_Y_PAD, (h - rows.length * rowH) / 2);
   ctx.setFont(fs);
   for (var r = 0; r < rows.length; r++) {
-    var yy = y + GRAPH_Y_PAD + r * rowH + 8;
+    var yy = startY + r * rowH + 8;
     var bw = Math.max(8, barWMax * rows[r].value / max);
     ctx.setColor('#000000');
     drawInlineText(ctx, rows[r].from, leftX, yy, 128, fs, 1);
@@ -1502,7 +1520,7 @@ function drawSankey(ctx, rows, x, y, w, h) {
     drawInlineText(ctx, rows[r].to + ' ' + rows[r].value, rightX, yy, 130, fs, 1);
   }
   ctx.unclip();
-  return Math.min(h, rows.length * rowH + 12);
+  return Math.min(h, startY - y + rows.length * rowH);
 }
 
 function drawXYChart(ctx, chart, x, y, w, h) {
@@ -1541,6 +1559,7 @@ function drawPacket(ctx, pkt, x, y, w, h) {
   var total = 1;
   for (var i = 0; i < pkt.fields.length; i++) total = Math.max(total, pkt.fields[i].b + 1);
   var boxX = x + PAD, boxW = w - PAD * 2, rowH = Math.min(62, Math.max(34, (h - (top - y) - 10) / Math.max(1, pkt.fields.length)));
+  top += Math.max(0, (h - (top - y) - pkt.fields.length * rowH) / 2);
   ctx.setFont(FONT.small);
   for (var f = 0; f < pkt.fields.length; f++) {
     var fld = pkt.fields[f], yy = top + f * rowH;
@@ -1771,8 +1790,10 @@ function drawC4Node(ctx, node, x, y, w, h, fs) {
 
 function drawTimeline(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
-  var fs = FONT.small, cx = x + PAD + 22, yy = y + GRAPH_Y_PAD + 18;
+  var fs = FONT.small, cx = x + PAD + 22;
   var rowH = Math.max(52, Math.min(76, (h - 18) / Math.max(1, items.length)));
+  var totalH = Math.max(14, (items.length - 1) * rowH + 14);
+  var yy = y + Math.max(GRAPH_Y_PAD + 18, (h - totalH) / 2);
   ctx.setColor('#000000');
   ctx.setLineWidth(1);
   if (items.length > 1) ctx.drawLine(cx, yy, cx, yy + rowH * (items.length - 1));
