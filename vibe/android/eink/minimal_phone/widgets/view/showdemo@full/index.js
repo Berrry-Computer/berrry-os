@@ -281,7 +281,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'thin-record-borders-2',
+        demoVersion: 'native-families-3',
         pages: p.pages || DEMO_PAGES
       }
     });

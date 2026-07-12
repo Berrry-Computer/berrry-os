@@ -52,7 +52,10 @@ function diagramType(src) {
     if (/^requirementDiagram\b/i.test(t)) return 'requirement';
     if (/^sankey-beta\b/i.test(t)) return 'sankey';
     if (/^xyChart-beta\b/i.test(t)) return 'xychart';
-    if (/^(block-beta|packet-beta|architecture-beta|c4\w*)\b/i.test(t)) return 'structured';
+    if (/^block-beta\b/i.test(t)) return 'block';
+    if (/^packet-beta\b/i.test(t)) return 'packet';
+    if (/^architecture-beta\b/i.test(t)) return 'architecture';
+    if (/^c4\w*\b/i.test(t)) return 'c4';
     break;
   }
   return 'flowchart';
@@ -240,6 +243,63 @@ function parseClass(src) {
   return g;
 }
 
+function parseClassDiagram(src) {
+  var lines = stripDirectives(src);
+  var out = { classes: {}, order: [], rels: [], rankdir: 'TD' };
+  var current = null;
+
+  function ensure(name) {
+    name = trim(name);
+    if (!name) return null;
+    if (!out.classes[name]) {
+      out.classes[name] = { id: name, name: name, attrs: [], methods: [] };
+      out.order.push(name);
+    }
+    return out.classes[name];
+  }
+
+  function addMember(cls, raw) {
+    raw = cleanLabel(raw);
+    if (!raw) return;
+    var target = raw.indexOf('(') >= 0 || /^[+\-#~]?\w+\s*\(/.test(raw) ? cls.methods : cls.attrs;
+    target.push(raw);
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^classDiagram/i.test(line)) continue;
+    var dm = /^direction\s+(TB|TD|BT|LR|RL)$/i.exec(line);
+    if (dm) { out.rankdir = dm[1].toUpperCase(); continue; }
+    if (/^(namespace|classDef|style|cssClass|click|link)\b/i.test(line)) continue;
+    if (/^}$/.test(line)) { current = null; continue; }
+
+    var cm = /^class\s+([A-Za-z0-9_.:-]+)(?:\s*\{)?/i.exec(line);
+    if (cm) {
+      current = line.indexOf('{') >= 0 ? cm[1] : null;
+      ensure(cm[1]);
+      continue;
+    }
+    if (current && !/^[{}]$/.test(line)) {
+      addMember(ensure(current), line);
+      continue;
+    }
+
+    var rel = /^([A-Za-z0-9_.:-]+)\s+([<|>*o.{}.-]+)\s+([A-Za-z0-9_.:-]+)(?:\s*:\s*(.*))?$/.exec(line);
+    if (rel) {
+      ensure(rel[1]); ensure(rel[3]);
+      out.rels.push({ from: rel[1], to: rel[3], op: rel[2], label: cleanLabel(rel[4] || '') });
+      continue;
+    }
+
+    var mm = /^([A-Za-z0-9_.:-]+)\s*:\s*(.+)$/.exec(line);
+    if (mm) {
+      addMember(ensure(mm[1]), mm[2]);
+      continue;
+    }
+  }
+  return out;
+}
+
 function parseState(src) {
   var g = graphNew('TD'), lines = stripDirectives(src);
   for (var i = 0; i < lines.length; i++) {
@@ -286,6 +346,52 @@ function parseER(src) {
     }
   }
   return g;
+}
+
+function parseERDiagram(src) {
+  var lines = stripDirectives(src);
+  var out = { entities: {}, order: [], rels: [], rankdir: 'TD' };
+  var current = null;
+
+  function ensure(name) {
+    name = trim(name);
+    if (!name) return null;
+    if (!out.entities[name]) {
+      out.entities[name] = { id: name, name: name, attrs: [] };
+      out.order.push(name);
+    }
+    return out.entities[name];
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (current && line === '}') { current = null; continue; }
+    if (!line || /^erDiagram/i.test(line) || line === '}') continue;
+    var dm = /^direction\s+(TB|TD|BT|LR|RL)$/i.exec(line);
+    if (dm) { out.rankdir = dm[1].toUpperCase(); continue; }
+    if (current && !/^[{}]$/.test(line)) {
+      var field = /^([A-Za-z0-9_.:-]+)\s+([A-Za-z0-9_.:-]+)(?:\s+(.+))?$/.exec(line);
+      ensure(current).attrs.push(cleanLabel(field ? (field[1] + ' ' + field[2]) : line));
+      continue;
+    }
+    var rel = /^([A-Za-z0-9_.:-]+)\s+([|o}{.-]+)\s+([A-Za-z0-9_.:-]+)\s*:\s*(.*)$/.exec(line);
+    if (rel) {
+      ensure(rel[1]); ensure(rel[3]);
+      out.rels.push({
+        from: rel[1],
+        to: rel[3],
+        op: rel[2],
+        label: cleanLabel(rel[4] || '')
+      });
+      continue;
+    }
+    var em = /^([A-Za-z0-9_.:-]+)\s*\{/.exec(line);
+    if (em) {
+      ensure(em[1]);
+      current = em[1];
+    }
+  }
+  return out;
 }
 
 function parseMindmap(src) {
@@ -350,6 +456,123 @@ function parseQuadrant(src) {
     if (m) items.push({ label: cleanLabel(m[1]), x: parseFloat(m[2]) || 0, y: parseFloat(m[3]) || 0 });
   }
   return items;
+}
+
+function parseRequirement(src) {
+  var lines = stripDirectives(src), out = { nodes: [], rels: [] }, cur = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^requirementDiagram\b/i.test(line)) continue;
+    if (cur && line === '}') { out.nodes.push(cur); cur = null; continue; }
+    var bm = /^(requirement|functionalRequirement|interfaceRequirement|performanceRequirement|physicalRequirement|designConstraint|element)\s+([A-Za-z0-9_.:-]+)\s*\{?/i.exec(line);
+    if (bm) { cur = { kind: bm[1], id: bm[2], props: {} }; if (line.indexOf('{') < 0) { out.nodes.push(cur); cur = null; } continue; }
+    if (cur) {
+      var pm = /^([A-Za-z0-9_.:-]+)\s*:\s*(.+)$/.exec(line);
+      if (pm) cur.props[pm[1].toLowerCase()] = cleanLabel(pm[2]);
+      continue;
+    }
+    var rm = /^([A-Za-z0-9_.:-]+)\s*-\s*([A-Za-z0-9_.:-]+)\s*->\s*([A-Za-z0-9_.:-]+)$/.exec(line);
+    if (rm) out.rels.push({ from: rm[1], kind: rm[2], to: rm[3] });
+  }
+  if (cur) out.nodes.push(cur);
+  return out;
+}
+
+function parseSankey(src) {
+  var lines = stripDirectives(src), rows = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^sankey-beta\b/i.test(line)) continue;
+    var p = line.split(',');
+    if (p.length >= 3) rows.push({ from: cleanLabel(p[0]), to: cleanLabel(p[1]), value: parseFloat(p[2]) || 0 });
+  }
+  return rows;
+}
+
+function parseXYChart(src) {
+  var lines = stripDirectives(src), out = { title: '', labels: [], bars: [], line: [], y0: 0, y1: 100 };
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^xyChart-beta\b/i.test(line)) continue;
+    var tm = /^title\s+"?([^"]+)"?/i.exec(line);
+    if (tm) { out.title = cleanLabel(tm[1]); continue; }
+    var xm = /^x-axis\s*\[(.*)\]/i.exec(line);
+    if (xm) { out.labels = xm[1].split(',').map(function(s) { return cleanLabel(s); }); continue; }
+    var ym = /^y-axis\s+"?[^"]*"?\s*([0-9.-]+)\s*-->\s*([0-9.-]+)/i.exec(line);
+    if (ym) { out.y0 = parseFloat(ym[1]) || 0; out.y1 = parseFloat(ym[2]) || 100; continue; }
+    var bm = /^bar\s*\[(.*)\]/i.exec(line);
+    if (bm) { out.bars = bm[1].split(',').map(function(s) { return parseFloat(s) || 0; }); continue; }
+    var lm = /^line\s*\[(.*)\]/i.exec(line);
+    if (lm) { out.line = lm[1].split(',').map(function(s) { return parseFloat(s) || 0; }); continue; }
+  }
+  return out;
+}
+
+function parsePacket(src) {
+  var lines = stripDirectives(src), out = { title: '', fields: [] };
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^packet-beta\b/i.test(line)) continue;
+    var tm = /^title\s+(.+)/i.exec(line);
+    if (tm) { out.title = cleanLabel(tm[1]); continue; }
+    var fm = /^([0-9]+)\s*-\s*([0-9]+)\s*:\s*"?([^"]+)"?/i.exec(line);
+    if (fm) out.fields.push({ a: parseInt(fm[1], 10), b: parseInt(fm[2], 10), label: cleanLabel(fm[3]) });
+  }
+  return out;
+}
+
+function parseBlock(src) {
+  var lines = stripDirectives(src), g = graphNew('LR');
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^block-beta\b/i.test(line) || /^columns\b/i.test(line)) continue;
+    var re = /([A-Za-z0-9_.:-]+)\s*(?:\["([^"]+)"\])?/g, m;
+    while ((m = re.exec(line))) {
+      if (/^(-->|---|<--)$/.test(m[1]) || /^-+$/.test(m[1])) continue;
+      graphEnsure(g, m[1], m[2] || m[1], 'rect');
+    }
+    var parts = line.split(/\s*-->\s*/);
+    if (parts.length > 1) {
+      for (var p = 0; p < parts.length - 1; p++) {
+        var a = parseNodeRef(parts[p]), b = parseNodeRef(parts[p + 1]);
+        graphEnsure(g, a.id, a.label, 'rect'); graphEnsure(g, b.id, b.label, 'rect');
+        g.edges.push({ from: a.id, to: b.id });
+      }
+    }
+  }
+  return g;
+}
+
+function parseArchitecture(src) {
+  var lines = stripDirectives(src), g = graphNew('LR');
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^architecture-beta\b/i.test(line) || /^group\b/i.test(line)) continue;
+    var sm = /^service\s+([A-Za-z0-9_.:-]+)(?:\([^)]*\))?\[([^\]]+)\]/i.exec(line);
+    if (sm) { graphEnsure(g, sm[1], sm[2], 'rect'); continue; }
+    var lm = /^([A-Za-z0-9_.-]+)(?::[A-Z])?\s*--\s*(?:[A-Z]:)?([A-Za-z0-9_.-]+)/i.exec(line);
+    if (lm) {
+      graphEnsure(g, lm[1], lm[1], 'rect'); graphEnsure(g, lm[2], lm[2], 'rect');
+      g.edges.push({ from: lm[1], to: lm[2] });
+    }
+  }
+  return g;
+}
+
+function parseC4(src) {
+  var lines = stripDirectives(src), g = graphNew('LR');
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^c4\w*/i.test(line) || /^title\b/i.test(line)) continue;
+    var nm = /^(Person|System|Container|Component|Boundary)\s*\(\s*([A-Za-z0-9_.:-]+)\s*,\s*"([^"]+)"/i.exec(line);
+    if (nm) { graphEnsure(g, nm[2], nm[3], nm[1] === 'Person' ? 'round' : 'rect'); continue; }
+    var rm = /^Rel\s*\(\s*([A-Za-z0-9_.:-]+)\s*,\s*([A-Za-z0-9_.:-]+)\s*,\s*"([^"]+)"/i.exec(line);
+    if (rm) {
+      graphEnsure(g, rm[1], rm[1], 'rect'); graphEnsure(g, rm[2], rm[2], 'rect');
+      g.edges.push({ from: rm[1], to: rm[2], label: cleanLabel(rm[3]) });
+    }
+  }
+  return g;
 }
 
 function nodeRanks(g) {
@@ -535,6 +758,200 @@ function drawGraph(ctx, g, x, y, w, h) {
   }
   ctx.unclip();
   return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function classLayoutModel(cls) {
+  var g = graphNew(cls.rankdir || 'TD');
+  for (var i = 0; i < cls.order.length; i++) {
+    var c = cls.classes[cls.order[i]];
+    var n = graphEnsure(g, c.id, c.name, 'record');
+    n.lines = (c.attrs || []).concat(c.methods || []);
+  }
+  for (var r = 0; r < cls.rels.length; r++) {
+    g.edges.push({ from: cls.rels[r].from, to: cls.rels[r].to, label: cls.rels[r].label, dashed: cls.rels[r].op.indexOf('..') >= 0 });
+  }
+  return g;
+}
+
+function drawClassDiagram(ctx, cls, x, y, w, h) {
+  if (!cls.order.length) return drawStructured(ctx, ['No classes found'], x, y, w, h);
+  var lay = layoutGraph(classLayoutModel(cls), ctx, w, h);
+  var pos = lay.pos;
+  ctx.clip(x, y, w, h);
+  ctx.setColor('#000000');
+
+  for (var r = 0; r < cls.rels.length; r++) {
+    var rel = cls.rels[r], a = pos[rel.from], b = pos[rel.to];
+    if (!a || !b) continue;
+    var x1 = x + a.x + (lay.lr ? a.w : a.w / 2);
+    var y1 = y + a.y + (lay.lr ? a.h / 2 : a.h);
+    var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
+    var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
+    drawClassRelation(ctx, x1, y1, x2, y2, rel);
+    if (rel.label) drawEdgeLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+  }
+
+  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  var used = 0;
+  for (var i = 0; i < cls.order.length; i++) {
+    var c = cls.classes[cls.order[i]], p = pos[c.id];
+    if (!p) continue;
+    used = Math.max(used, p.y + p.h);
+    drawClassBox(ctx, c, x + p.x, y + p.y, p.w, p.h, fs);
+  }
+  ctx.unclip();
+  return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function drawClassRelation(ctx, x1, y1, x2, y2, rel) {
+  var dashed = rel.op.indexOf('..') >= 0;
+  ctx.setLineWidth(1);
+  if (dashed) drawDashed(ctx, x1, y1, x2, y2);
+  else ctx.drawLine(x1, y1, x2, y2);
+  var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
+  var ux = dx / len, uy = dy / len, px = -uy, py = ux, sz = 9;
+  if (rel.op.indexOf('|>') >= 0 || rel.op.indexOf('<|') >= 0) {
+    ctx.setColor('#FFFFFF');
+    ctx.fillPolygon([x2, y2, x2 - ux * sz + px * sz * 0.55, y2 - uy * sz + py * sz * 0.55, x2 - ux * sz - px * sz * 0.55, y2 - uy * sz - py * sz * 0.55]);
+    ctx.setColor('#000000');
+    drawPolyOutline(ctx, [x2, y2, x2 - ux * sz + px * sz * 0.55, y2 - uy * sz + py * sz * 0.55, x2 - ux * sz - px * sz * 0.55, y2 - uy * sz - py * sz * 0.55]);
+  } else if (rel.op.indexOf('*') >= 0 || rel.op.indexOf('o') >= 0) {
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(x2, y2, 5);
+    ctx.setColor('#000000');
+    ctx.drawCircle(x2, y2, 5);
+  } else {
+    ctx.fillPolygon([x2, y2, x2 - ux * sz + px * sz * 0.45, y2 - uy * sz + py * sz * 0.45, x2 - ux * sz - px * sz * 0.45, y2 - uy * sz - py * sz * 0.45]);
+  }
+}
+
+function drawEdgeLabel(ctx, label, x1, y1, x2, y2, fs) {
+  ctx.setFont(fs);
+  var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 16;
+  var m = ctx.measureText(label);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(lx - m.width / 2 - 6, ly - 4, m.width + 12, fs + 4);
+  ctx.setColor('#000000'); ctx.fillText(label, lx - m.width / 2, ly);
+}
+
+function drawClassBox(ctx, c, x, y, w, h, fs) {
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(x, y, w, h);
+  var titleH = Math.min(h - 18, Math.max(22, fs + 10));
+  var attrH = c.attrs.length ? Math.min(Math.max(16, c.attrs.length * (fs + 1) + 8), Math.max(16, (h - titleH) * 0.48)) : 0;
+  ctx.drawLine(x, y + titleH, x + w, y + titleH);
+  if (c.methods.length) ctx.drawLine(x, y + titleH + attrH, x + w, y + titleH + attrH);
+
+  ctx.setFont(fs);
+  var title = cleanLabel(c.name);
+  while (title.length > 1 && ctx.measureText(title + '...').width > w - 10) title = title.slice(0, -1);
+  if (title !== cleanLabel(c.name)) title += '...';
+  var tm = ctx.measureText(title);
+  ctx.fillText(title, x + (w - tm.width) / 2, y + Math.max(4, (titleH - fs) / 2));
+  drawClassMembers(ctx, c.attrs, x + 5, y + titleH + 4, w - 10, attrH - 6, Math.max(8, fs - 2));
+  drawClassMembers(ctx, c.methods, x + 5, y + titleH + attrH + 4, w - 10, h - titleH - attrH - 6, Math.max(8, fs - 2));
+}
+
+function drawClassMembers(ctx, lines, x, y, w, h, fs) {
+  if (!lines || !lines.length || h <= 0) return;
+  ctx.setFont(fs);
+  var yy = y, maxY = y + h - fs;
+  for (var i = 0; i < lines.length && yy <= maxY; i++) {
+    var line = cleanLabel(lines[i]);
+    while (line.length > 1 && ctx.measureText(line + '...').width > w) line = line.slice(0, -1);
+    if (line !== cleanLabel(lines[i])) line += '...';
+    ctx.fillText(line, x, yy);
+    yy += fs + 2;
+  }
+}
+
+function erLayoutModel(er) {
+  var g = graphNew(er.rankdir || 'TD');
+  for (var i = 0; i < er.order.length; i++) {
+    var ent = er.entities[er.order[i]];
+    var n = graphEnsure(g, ent.id, ent.name, 'record');
+    n.lines = ent.attrs || [];
+  }
+  for (var r = 0; r < er.rels.length; r++) {
+    g.edges.push({ from: er.rels[r].from, to: er.rels[r].to, label: er.rels[r].label });
+  }
+  return g;
+}
+
+function drawERDiagram(ctx, er, x, y, w, h) {
+  if (!er.order.length) return drawStructured(ctx, ['No entities found'], x, y, w, h);
+  var lay = layoutGraph(erLayoutModel(er), ctx, w, h);
+  var pos = lay.pos, used = 0;
+  ctx.clip(x, y, w, h);
+  ctx.setColor('#000000');
+  for (var r = 0; r < er.rels.length; r++) {
+    var rel = er.rels[r], a = pos[rel.from], b = pos[rel.to];
+    if (!a || !b) continue;
+    var x1 = x + a.x + (lay.lr ? a.w : a.w / 2);
+    var y1 = y + a.y + (lay.lr ? a.h / 2 : a.h);
+    var x2 = x + b.x + (lay.lr ? 0 : b.w / 2);
+    var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
+    ctx.setLineWidth(1);
+    ctx.drawLine(x1, y1, x2, y2);
+    drawERMarkers(ctx, rel.op, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+    if (rel.label) drawERLabel(ctx, rel.label, x1, y1, x2, y2, Math.max(9, Math.round(FONT.small * lay.scale)));
+  }
+  var fs = Math.max(9, Math.round(FONT.small * lay.scale));
+  for (var i = 0; i < er.order.length; i++) {
+    var ent = er.entities[er.order[i]], p = pos[ent.id];
+    if (!p) continue;
+    used = Math.max(used, p.y + p.h);
+    drawEntityBox(ctx, ent, x + p.x, y + p.y, p.w, p.h, fs);
+  }
+  ctx.unclip();
+  return Math.min(h, used + GRAPH_Y_PAD);
+}
+
+function drawERMarkers(ctx, op, x1, y1, x2, y2, fs) {
+  var left = op.slice(0, 2), right = op.slice(-2);
+  var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
+  var ux = dx / len, uy = dy / len;
+  ctx.setFont(fs);
+  ctx.setColor('#FFFFFF');
+  var lm = ctx.measureText(left), rm = ctx.measureText(right);
+  var lx = x1 + ux * 14, ly = y1 + uy * 14 - fs / 2;
+  var rx = x2 - ux * 14, ry = y2 - uy * 14 - fs / 2;
+  ctx.fillRect(lx - lm.width / 2 - 2, ly - 2, lm.width + 4, fs + 4);
+  ctx.fillRect(rx - rm.width / 2 - 2, ry - 2, rm.width + 4, fs + 4);
+  ctx.setColor('#000000');
+  ctx.fillText(left, lx - lm.width / 2, ly);
+  ctx.fillText(right, rx - rm.width / 2, ry);
+}
+
+function drawERLabel(ctx, label, x1, y1, x2, y2, fs) {
+  ctx.setFont(fs);
+  var vertical = Math.abs(y2 - y1) >= Math.abs(x2 - x1);
+  var ly = (y1 + y2) / 2 + (vertical ? -fs / 2 : -18);
+  var m = ctx.measureText(label);
+  var tx = vertical ? (Math.max(x1, x2) + 18) : ((x1 + x2) / 2 - m.width / 2);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(tx - 4, ly - 3, m.width + 8, fs + 5);
+  ctx.setColor('#000000');
+  ctx.fillText(label, tx, ly);
+}
+
+function drawEntityBox(ctx, ent, x, y, w, h, fs) {
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(x, y, w, h);
+  var titleH = Math.min(h - 16, Math.max(24, fs + 10));
+  if (ent.attrs && ent.attrs.length) ctx.drawLine(x, y + titleH, x + w, y + titleH);
+  ctx.setFont(fs);
+  var title = cleanLabel(ent.name);
+  while (title.length > 1 && ctx.measureText(title + '...').width > w - 10) title = title.slice(0, -1);
+  if (title !== cleanLabel(ent.name)) title += '...';
+  var tm = ctx.measureText(title);
+  ctx.fillText(title, x + (w - tm.width) / 2, y + Math.max(4, (titleH - fs) / 2));
+  drawClassMembers(ctx, ent.attrs, x + 5, y + titleH + 5, w - 10, h - titleH - 8, Math.max(8, fs - 2));
 }
 
 function drawRecordLabel(ctx, n, x, y, w, h, fs) {
@@ -727,6 +1144,130 @@ function drawQuadrant(ctx, items, x, y, w, h) {
   return h;
 }
 
+function drawRequirement(ctx, req, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var fs = FONT.small, cardW = Math.min(330, w - PAD * 2), cardH = 86;
+  var cols = 1;
+  var gapX = 28, gapY = 46;
+  var totalW = cols * cardW + (cols - 1) * gapX;
+  var ox = x + Math.max(PAD, (w - totalW) / 2), oy = y + GRAPH_Y_PAD + 10;
+  var boxes = {};
+  for (var i = 0; i < req.nodes.length; i++) {
+    var col = i % cols, row = Math.floor(i / cols);
+    var cx = ox + col * (cardW + gapX), cy = oy + row * (cardH + gapY);
+    boxes[req.nodes[i].id] = { x: cx, y: cy, w: cardW, h: cardH };
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var r = 0; r < req.rels.length; r++) {
+    var a = boxes[req.rels[r].from], b = boxes[req.rels[r].to];
+    if (a && b) {
+      var x1 = a.x + a.w / 2, y1 = a.y + a.h;
+      var x2 = b.x + b.w / 2, y2 = b.y;
+      ctx.drawLine(x1, y1, x2, y2);
+      drawEdgeLabel(ctx, req.rels[r].kind, x1, y1, x2, y2, 11);
+    }
+  }
+  for (var n = 0; n < req.nodes.length; n++) {
+    var node = req.nodes[n], col2 = n % cols, row2 = Math.floor(n / cols);
+    var bx = ox + col2 * (cardW + gapX), by = oy + row2 * (cardH + gapY);
+    ctx.setColor('#FFFFFF'); ctx.fillRect(bx, by, cardW, cardH);
+    ctx.setColor('#000000'); ctx.setLineWidth(1); ctx.strokeRect(bx, by, cardW, cardH); ctx.drawLine(bx, by + 22, bx + cardW, by + 22);
+    ctx.setFont(12); ctx.fillText(node.kind, bx + 6, by + 4);
+    ctx.setFont(fs);
+    drawInlineText(ctx, node.id, bx + 6, by + 28, cardW - 12, fs, 1);
+    drawInlineText(ctx, node.props.text || node.props.type || '', bx + 6, by + 48, cardW - 12, 12, 2);
+  }
+  ctx.unclip();
+  return Math.min(h, oy - y + Math.ceil(req.nodes.length / cols) * (cardH + gapY));
+}
+
+function drawSankey(ctx, rows, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var max = 1;
+  for (var i = 0; i < rows.length; i++) if (rows[i].value > max) max = rows[i].value;
+  var fs = FONT.small, rowH = Math.max(44, Math.min(70, (h - 12) / Math.max(1, rows.length)));
+  var leftX = x + PAD, rightX = x + w - PAD - 130, barX = x + PAD + 138, barWMax = Math.max(40, rightX - barX - 14);
+  ctx.setFont(fs);
+  for (var r = 0; r < rows.length; r++) {
+    var yy = y + GRAPH_Y_PAD + r * rowH + 8;
+    var bw = Math.max(8, barWMax * rows[r].value / max);
+    ctx.setColor('#000000');
+    drawInlineText(ctx, rows[r].from, leftX, yy, 128, fs, 1);
+    ctx.fillRect(barX, yy + fs + 1, bw, 8);
+    ctx.drawLine(barX + bw, yy + fs + 5, rightX - 8, yy + fs + 5);
+    drawInlineText(ctx, rows[r].to + ' ' + rows[r].value, rightX, yy, 130, fs, 1);
+  }
+  ctx.unclip();
+  return Math.min(h, rows.length * rowH + 12);
+}
+
+function drawXYChart(ctx, chart, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var gx = x + PAD + 10, gy = y + GRAPH_Y_PAD + 34, gw = w - PAD * 2 - 20, gh = h - 76;
+  if (chart.title) drawInlineText(ctx, chart.title, x + PAD, y + GRAPH_Y_PAD, w - PAD * 2, FONT.small, 1);
+  ctx.setColor('#000000'); ctx.setLineWidth(1);
+  ctx.drawLine(gx, gy, gx, gy + gh); ctx.drawLine(gx, gy + gh, gx + gw, gy + gh);
+  var n = Math.max(chart.labels.length, chart.bars.length, chart.line.length, 1);
+  var step = gw / n, range = (chart.y1 - chart.y0) || 1;
+  ctx.setFont(11);
+  for (var i = 0; i < n; i++) {
+    var cx = gx + step * i + step / 2;
+    if (chart.bars[i] != null) {
+      var bh = gh * (chart.bars[i] - chart.y0) / range;
+      ctx.fillRect(cx - step * 0.23, gy + gh - bh, step * 0.46, bh);
+    }
+    if (chart.labels[i]) drawInlineText(ctx, chart.labels[i], cx - step / 2, gy + gh + 8, step, 10, 1);
+  }
+  for (var j = 0; j < chart.line.length - 1; j++) {
+    var x1 = gx + step * j + step / 2, x2 = gx + step * (j + 1) + step / 2;
+    var y1 = gy + gh - gh * (chart.line[j] - chart.y0) / range;
+    var y2 = gy + gh - gh * (chart.line[j + 1] - chart.y0) / range;
+    ctx.drawLine(x1, y1, x2, y2);
+    ctx.fillCircle(x1, y1, 3);
+    if (j === chart.line.length - 2) ctx.fillCircle(x2, y2, 3);
+  }
+  ctx.unclip();
+  return h;
+}
+
+function drawPacket(ctx, pkt, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var top = y + GRAPH_Y_PAD + 18;
+  if (pkt.title) top += drawInlineText(ctx, pkt.title, x + PAD, y + GRAPH_Y_PAD, w - PAD * 2, FONT.small, 1) + 8;
+  var total = 1;
+  for (var i = 0; i < pkt.fields.length; i++) total = Math.max(total, pkt.fields[i].b + 1);
+  var boxX = x + PAD, boxW = w - PAD * 2, rowH = Math.min(62, Math.max(34, (h - (top - y) - 10) / Math.max(1, pkt.fields.length)));
+  ctx.setFont(FONT.small);
+  for (var f = 0; f < pkt.fields.length; f++) {
+    var fld = pkt.fields[f], yy = top + f * rowH;
+    ctx.setColor('#FFFFFF'); ctx.fillRect(boxX, yy, boxW, rowH - 4);
+    ctx.setColor('#000000'); ctx.setLineWidth(1); ctx.strokeRect(boxX, yy, boxW, rowH - 4);
+    drawInlineText(ctx, fld.a + '-' + fld.b, boxX + 6, yy + 5, 72, 12, 1);
+    drawInlineText(ctx, fld.label, boxX + 84, yy + 7, boxW - 92, FONT.small, 1);
+  }
+  ctx.unclip();
+  return Math.min(h, top - y + pkt.fields.length * rowH);
+}
+
+function drawTimeline(ctx, items, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var fs = FONT.small, cx = x + PAD + 22, yy = y + GRAPH_Y_PAD + 18;
+  var rowH = Math.max(52, Math.min(76, (h - 18) / Math.max(1, items.length)));
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  if (items.length > 1) ctx.drawLine(cx, yy, cx, yy + rowH * (items.length - 1));
+  for (var i = 0; i < items.length; i++) {
+    var cy = yy + i * rowH;
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, 7);
+    ctx.setColor('#000000'); ctx.drawCircle(cx, cy, 7);
+    var text = (items[i].section ? items[i].section + ': ' : '') + items[i].text;
+    drawInlineText(ctx, text, cx + 18, cy - fs / 2, w - (cx - x) - PAD - 18, fs, 2);
+  }
+  ctx.unclip();
+  return Math.min(h, yy - y + rowH * items.length);
+}
+
 function drawExplanation(ctx, text, x, y, w, h) {
   ctx.clip(x, y, w, h);
   drawInlineText(ctx, text || '', x, y, w, FONT.body, Math.max(1, Math.floor(h / (FONT.body + 4))));
@@ -738,19 +1279,23 @@ function bodyFor(page) { return page.mermaid || page.body || page.text || ''; }
 function renderDiagram(ctx, body, x, y, w, h) {
   var type = diagramType(body);
   if (type === 'sequence') return drawSequence(ctx, parseSequence(body), x, y, w, h);
-  if (type === 'class') return drawGraph(ctx, parseClass(body), x, y, w, h);
+  if (type === 'class') return drawClassDiagram(ctx, parseClassDiagram(body), x, y, w, h);
   if (type === 'state') return drawGraph(ctx, parseState(body), x, y, w, h);
-  if (type === 'er') return drawGraph(ctx, parseER(body), x, y, w, h);
+  if (type === 'er') return drawERDiagram(ctx, parseERDiagram(body), x, y, w, h);
   if (type === 'mindmap') return drawGraph(ctx, parseMindmap(body), x, y, w, h);
   if (type === 'gantt') return drawBars(ctx, parseListDiagram(body, /^gantt\b/i), x, y, w, h);
   if (type === 'journey') return drawBars(ctx, parseListDiagram(body, /^journey\b/i), x, y, w, h);
-  if (type === 'timeline') return drawStructured(ctx, parseListDiagram(body, /^timeline\b/i), x, y, w, h);
+  if (type === 'timeline') return drawTimeline(ctx, parseListDiagram(body, /^timeline\b/i), x, y, w, h);
   if (type === 'pie') return drawPie(ctx, parsePie(body), x, y, w, h);
   if (type === 'git') return drawGit(ctx, parseGit(body), x, y, w, h);
   if (type === 'quadrant') return drawQuadrant(ctx, parseQuadrant(body), x, y, w, h);
-  if (type === 'requirement' || type === 'sankey' || type === 'xychart' || type === 'structured') {
-    return drawStructured(ctx, parseListDiagram(body, /^(requirementDiagram|sankey-beta|xyChart-beta|block-beta|packet-beta|architecture-beta|c4\w*)\b/i), x, y, w, h);
-  }
+  if (type === 'requirement') return drawRequirement(ctx, parseRequirement(body), x, y, w, h);
+  if (type === 'sankey') return drawSankey(ctx, parseSankey(body), x, y, w, h);
+  if (type === 'xychart') return drawXYChart(ctx, parseXYChart(body), x, y, w, h);
+  if (type === 'packet') return drawPacket(ctx, parsePacket(body), x, y, w, h);
+  if (type === 'block') return drawGraph(ctx, parseBlock(body), x, y, w, h);
+  if (type === 'architecture') return drawGraph(ctx, parseArchitecture(body), x, y, w, h);
+  if (type === 'c4') return drawGraph(ctx, parseC4(body), x, y, w, h);
   return drawGraph(ctx, parseGraph(body), x, y, w, h);
 }
 
