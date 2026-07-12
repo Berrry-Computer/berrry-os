@@ -25,9 +25,16 @@ var DEMO_PAGES = [
       '  participant R as Renderer\n' +
       '  U->>A: open page\n' +
       '  activate A\n' +
+      '  loop each page\n' +
       '  A->>R: parse source\n' +
       '  R-->>A: layout result\n' +
+      '  end\n' +
+      '  alt has note\n' +
       '  Note over A,R: notes and blocks become readable rows\n' +
+      '  else no note\n' +
+      '  A-->>R: skip annotation\n' +
+      '  end\n' +
+      '  deactivate A\n' +
       '  A-->>U: paint frame\n',
     text: 'Sequence: actors, participants, messages, replies, and notes.'
   },
@@ -281,7 +288,7 @@ module.exports = {
       h: env.h,
       embedded: true,
       params: {
-        demoVersion: 'native-families-3',
+        demoVersion: 'native-sequence-4',
         pages: p.pages || DEMO_PAGES
       }
     });

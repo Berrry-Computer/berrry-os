@@ -201,9 +201,22 @@ function parseSequence(src) {
     if (pm) { add(pm[2], pm[3] || pm[2]); continue; }
     var bm = /^box(?:\s+(.+))?$/i.exec(line);
     if (bm) { boxes.push(cleanLabel(bm[1] || 'box')); continue; }
-    if (/^end$/i.test(line)) continue;
-    if (/^(activate|deactivate|destroy|create|autonumber|rect|opt|alt|else|loop|par|and|critical|break|option|note)\b/i.test(line)) {
-      messages.push({ note: line.replace(/^(note\s+(?:over|left of|right of)\s+[^:]+:)/i, ''), text: line, kind: 'note' });
+    var am = /^(activate|deactivate|destroy)\s+([A-Za-z0-9_.:-]+)/i.exec(line);
+    if (am) { add(am[2]); messages.push({ kind: am[1].toLowerCase(), who: am[2], text: am[1] + ' ' + am[2] }); continue; }
+    var nm = /^note\s+(over|left of|right of)\s+([^:]+):\s*(.+)$/i.exec(line);
+    if (nm) {
+      var targets = nm[2].split(/\s*,\s*/);
+      for (var nt = 0; nt < targets.length; nt++) add(targets[nt]);
+      messages.push({ kind: 'note', where: nm[1].toLowerCase(), targets: targets, text: cleanLabel(nm[3]) });
+      continue;
+    }
+    var bs = /^(opt|loop|alt|par|critical|break)\s*(.*)$/i.exec(line);
+    if (bs) { messages.push({ kind: 'blockStart', block: bs[1], text: cleanLabel(bs[2] || bs[1]) }); continue; }
+    var bm2 = /^(else|and|option)\s*(.*)$/i.exec(line);
+    if (bm2) { messages.push({ kind: 'blockMid', block: bm2[1], text: cleanLabel(bm2[2] || bm2[1]) }); continue; }
+    if (/^end$/i.test(line)) { messages.push({ kind: 'blockEnd', text: 'end' }); continue; }
+    if (/^(create|autonumber|rect)\b/i.test(line)) {
+      messages.push({ kind: 'note', text: line });
       continue;
     }
     var mm = /^(.+?)\s*(-{1,2}|={1,2})[)>x]*>{1,2}\+?-?\s*(.+?)\s*:\s*(.+)$/.exec(line);
@@ -1005,7 +1018,7 @@ function drawSequence(ctx, seq, x, y, w, h) {
   ctx.setColor('#000000');
   var n = Math.max(1, seq.parts.length);
   if (!seq.parts.length) seq.parts.push({ id: 'A', label: 'Participant' });
-  var headerH = 44, msgTop = 38, rowH = 54;
+  var headerH = 44, msgTop = 38, rowH = 60;
   var boxW = Math.min(118, Math.max(76, (w - GRAPH_X_PAD * 2) / n - 10));
   var rawH = headerH + msgTop + Math.max(1, seq.messages.length) * rowH + 8;
   var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
@@ -1025,7 +1038,15 @@ function drawSequence(ctx, seq, x, y, w, h) {
   for (var m = 0; m < seq.messages.length; m++) {
     var msg = seq.messages[m], yy = top + (headerH + msgTop + m * rowH) * scale;
     if (msg.kind === 'note') {
-      drawInlineText(ctx, msg.text, x + PAD, yy - fs, w - PAD * 2, fs, 2);
+      drawSequenceNote(ctx, msg, xs, x, yy - rowH * scale * 0.36, w, rowH * scale * 0.80, fs);
+      continue;
+    }
+    if (msg.kind === 'blockStart' || msg.kind === 'blockMid' || msg.kind === 'blockEnd') {
+      drawSequenceBlock(ctx, msg, x + PAD, yy - rowH * scale * 0.38, w - PAD * 2, rowH * scale * 0.72, fs);
+      continue;
+    }
+    if (msg.kind === 'activate' || msg.kind === 'deactivate' || msg.kind === 'destroy') {
+      drawActivationEvent(ctx, msg, xs, yy, fs);
       continue;
     }
     var x1 = xs[msg.from], x2 = xs[msg.to];
@@ -1046,6 +1067,40 @@ function drawSequence(ctx, seq, x, y, w, h) {
   }
   ctx.unclip();
   return Math.min(h, top - y + rawH * scale);
+}
+
+function drawSequenceNote(ctx, msg, xs, x, y, w, h, fs) {
+  var boxW = Math.min(w - PAD * 2, 260);
+  var tx = x + w / 2;
+  if (msg.targets && msg.targets.length) {
+    var sum = 0, count = 0;
+    for (var i = 0; i < msg.targets.length; i++) {
+      if (xs[msg.targets[i]] != null) { sum += xs[msg.targets[i]]; count++; }
+    }
+    if (count) tx = sum / count;
+  }
+  var bx = Math.max(x + PAD, Math.min(x + w - PAD - boxW, tx - boxW / 2));
+  ctx.setColor('#FFFFFF'); ctx.fillRect(bx, y, boxW, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(1); ctx.strokeRect(bx, y, boxW, h);
+  drawInlineText(ctx, msg.text, bx + 6, y + 5, boxW - 12, fs, 2);
+}
+
+function drawSequenceBlock(ctx, msg, x, y, w, h, fs) {
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(1); ctx.strokeRect(x, y, w, h);
+  var label = msg.kind === 'blockEnd' ? 'end' : (msg.block + (msg.text && msg.text !== msg.block ? ': ' + msg.text : ''));
+  drawInlineText(ctx, label, x + 6, y + 5, w - 12, fs, 1);
+}
+
+function drawActivationEvent(ctx, msg, xs, y, fs) {
+  var px = xs[msg.who];
+  if (px == null) return;
+  ctx.setColor(msg.kind === 'deactivate' ? '#FFFFFF' : '#000000');
+  ctx.fillRect(px - 5, y - 12, 10, 24);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.strokeRect(px - 5, y - 12, 10, 24);
+  drawInlineText(ctx, msg.kind, px + 10, y - fs / 2, 110, Math.max(9, fs - 2), 1);
 }
 
 function drawInlineText(ctx, text, x, y, w, fs, maxLines) {
