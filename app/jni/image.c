@@ -6,6 +6,7 @@
 #include "stb_image.h"
 #include "image.h"
 #include <android/log.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -88,6 +89,103 @@ static CachedImage* find_slot(void) {
     return &cache[oldest_idx];
 }
 
+static uint16_t read16be(const unsigned char* p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint16_t tiff16(const unsigned char* p, int le) {
+    return le ? (uint16_t)(p[0] | ((uint16_t)p[1] << 8)) : read16be(p);
+}
+
+static uint32_t tiff32(const unsigned char* p, int le) {
+    if (le) return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static int jpeg_exif_orientation(const unsigned char* data, long size) {
+    if (!data || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return 1;
+    long pos = 2;
+    while (pos + 4 <= size) {
+        while (pos < size && data[pos] == 0xFF) pos++;
+        if (pos >= size) break;
+        unsigned char marker = data[pos++];
+        if (marker == 0xD9 || marker == 0xDA) break; /* EOI / SOS */
+        if (pos + 2 > size) break;
+        int seg_len = read16be(data + pos);
+        pos += 2;
+        if (seg_len < 2 || pos + seg_len - 2 > size) break;
+        long payload_len = seg_len - 2;
+        const unsigned char* payload = data + pos;
+        if (marker == 0xE1 && payload_len >= 14 &&
+            memcmp(payload, "Exif\0\0", 6) == 0) {
+            const unsigned char* tiff = payload + 6;
+            long tiff_len = payload_len - 6;
+            int le;
+            if (tiff_len < 8) return 1;
+            if (tiff[0] == 'I' && tiff[1] == 'I') le = 1;
+            else if (tiff[0] == 'M' && tiff[1] == 'M') le = 0;
+            else return 1;
+            if (tiff16(tiff + 2, le) != 42) return 1;
+            uint32_t ifd0 = tiff32(tiff + 4, le);
+            if (ifd0 > (uint32_t)tiff_len || ifd0 + 2 > (uint32_t)tiff_len) return 1;
+            const unsigned char* ifd = tiff + ifd0;
+            uint16_t count = tiff16(ifd, le);
+            ifd += 2;
+            for (uint16_t i = 0; i < count; i++) {
+                long off = ifd0 + 2 + (long)i * 12;
+                if (off + 12 > tiff_len) break;
+                const unsigned char* ent = ifd + (long)i * 12;
+                uint16_t tag = tiff16(ent, le);
+                if (tag != 0x0112) continue;
+                uint16_t type = tiff16(ent + 2, le);
+                uint32_t n = tiff32(ent + 4, le);
+                if (type == 3 && n >= 1) {
+                    int o = tiff16(ent + 8, le);
+                    return (o >= 1 && o <= 8) ? o : 1;
+                }
+            }
+        }
+        pos += payload_len;
+    }
+    return 1;
+}
+
+static int orient_swaps_axes(int orientation) {
+    return orientation >= 5 && orientation <= 8;
+}
+
+static unsigned char* apply_orientation(unsigned char* rgba, int* w, int* h, int orientation, int* is_malloc) {
+    if (!rgba || !w || !h || orientation <= 1 || orientation > 8) return rgba;
+    int sw = *w, sh = *h;
+    int dw = orient_swaps_axes(orientation) ? sh : sw;
+    int dh = orient_swaps_axes(orientation) ? sw : sh;
+    unsigned char* out = (unsigned char*)malloc((size_t)dw * dh * 4);
+    if (!out) return rgba;
+
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            int sx = x, sy = y;
+            switch (orientation) {
+                case 2: sx = sw - 1 - x; sy = y; break;             /* mirror horizontal */
+                case 3: sx = sw - 1 - x; sy = sh - 1 - y; break;    /* rotate 180 */
+                case 4: sx = x; sy = sh - 1 - y; break;             /* mirror vertical */
+                case 5: sx = y; sy = x; break;                      /* transpose */
+                case 6: sx = y; sy = sh - 1 - x; break;             /* rotate 90 CW */
+                case 7: sx = sw - 1 - y; sy = sh - 1 - x; break;    /* transverse */
+                case 8: sx = sw - 1 - y; sy = x; break;             /* rotate 270 CW */
+            }
+            memcpy(out + ((size_t)y * dw + x) * 4,
+                   rgba + ((size_t)sy * sw + sx) * 4, 4);
+        }
+    }
+
+    if (*is_malloc) free(rgba); else stbi_image_free(rgba);
+    *is_malloc = 1;
+    *w = dw;
+    *h = dh;
+    return out;
+}
+
 static CachedImage* load_image(const char* path) {
     CachedImage* cached = find_cached(path);
     if (cached) return cached;
@@ -105,13 +203,15 @@ static CachedImage* load_image(const char* path) {
     fread(data, 1, size, f);
     fclose(f);
 
+    int orientation = jpeg_exif_orientation(data, size);
     int w, h, channels;
     unsigned char* rgba = stbi_load_from_memory(data, (int)size, &w, &h, &channels, 4);
     free(data);
     if (!rgba) { LOGE("Decode failed: %s", path); return NULL; }
     if ((long)w * h > MAX_IMAGE_PIXELS) { stbi_image_free(rgba); return NULL; }
 
-    int ow = w, oh = h;       /* remember original size for image_info */
+    int ow = orient_swaps_axes(orientation) ? h : w;
+    int oh = orient_swaps_axes(orientation) ? w : h;
 
     /* Downscale (nearest) to the cache cap so big photos don't pin huge
      * buffers. Aspect is preserved, so callers' fit/cover math is unaffected. */
@@ -136,6 +236,8 @@ static CachedImage* load_image(const char* path) {
         }
     }
 
+    rgba = apply_orientation(rgba, &w, &h, orientation, &rgba_is_malloc);
+
     /* Convert RGBA to ABGR (framebuffer format) */
     uint32_t* pixels = (uint32_t*)malloc((size_t)w * h * 4);
     if (!pixels) { if (rgba_is_malloc) free(rgba); else stbi_image_free(rgba); return NULL; }
@@ -158,7 +260,7 @@ static CachedImage* load_image(const char* path) {
     slot->oh = oh;
     slot->lru = ++lru_counter;
 
-    LOGI("Loaded %s (%dx%d, orig %dx%d)", path, w, h, ow, oh);
+    LOGI("Loaded %s (%dx%d, orig %dx%d, orientation %d)", path, w, h, ow, oh, orientation);
     return slot;
 }
 
