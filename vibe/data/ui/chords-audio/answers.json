@@ -1,0 +1,7 @@
+{
+  "synth_path": "js",
+  "queue_depth": "low_latency",
+  "pattern_model": "riff_patterns",
+  "metronome_model": "scheduled_voice",
+  "mix_balance": null
+}

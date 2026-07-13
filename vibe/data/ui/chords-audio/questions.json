@@ -19,6 +19,33 @@
         { "label": "Move hot loop native", "value": "native_hot_loop" },
         { "label": "Prerender patterns", "value": "prerender" }
       ]
+    },
+    {
+      "id": "pattern_model",
+      "label": "How should genre feel choose strum or arpeggio?",
+      "options": [
+        { "label": "Simple strum map", "value": "strum_map" },
+        { "label": "Arp per genre", "value": "genre_arp" },
+        { "label": "Riff patterns", "value": "riff_patterns" }
+      ]
+    },
+    {
+      "id": "metronome_model",
+      "label": "How should metronome sync with progression?",
+      "options": [
+        { "label": "Scheduled voice", "value": "scheduled_voice" },
+        { "label": "Separate track", "value": "separate_track" },
+        { "label": "Off by default", "value": "off_default" }
+      ]
+    },
+    {
+      "id": "mix_balance",
+      "label": "What mix should we target first?",
+      "options": [
+        { "label": "Softer click", "value": "softer_click" },
+        { "label": "Louder chords", "value": "louder_chords" },
+        { "label": "Less attack", "value": "less_attack" }
+      ]
     }
   ]
 }

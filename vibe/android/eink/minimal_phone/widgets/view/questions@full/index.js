@@ -27,6 +27,14 @@ module.exports = {
     var qs = questionsOf(data);
     var s = env.state;
     if (!s.answers) s.answers = {};
+    if (data && data.answers) {
+      for (var dk in data.answers) if (s.answers[dk] == null && data.answers[dk] != null) s.answers[dk] = data.answers[dk];
+    }
+    if (data && data.answersKey && env.cacheShared && !s._loadedSharedAnswers) {
+      var shared = env.cacheShared('pager.answers.' + data.answersKey) || {};
+      for (var sk in shared) if (s.answers[sk] == null) s.answers[sk] = shared[sk];
+      s._loadedSharedAnswers = true;
+    }
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -65,7 +73,9 @@ module.exports = {
         if (drawButton(ctx, env, label, PAD, y, env.w - PAD * 2, btnH, hit, { filled: picked })) {
           s.answers[id] = val;
           if (data && data.answersKey && env.cacheShared) {
-            env.cacheShared('pager.answers.' + data.answersKey, s.answers);
+            var merged = env.cacheShared('pager.answers.' + data.answersKey) || {};
+            for (var ak in s.answers) merged[ak] = s.answers[ak];
+            env.cacheShared('pager.answers.' + data.answersKey, merged);
           }
           emitEmbedResult(env, {
             type: 'submit',

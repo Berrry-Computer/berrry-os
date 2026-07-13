@@ -1,0 +1,36 @@
+{
+  "title": "Selected Decisions",
+  "text": "Current direction from the sound questions.",
+  "columns": [
+    { "key": "area", "label": "Area", "weight": 1.0 },
+    { "key": "choice", "label": "Choice", "weight": 1.5 },
+    { "key": "value", "label": "Value", "weight": 1.1 }
+  ],
+  "rows": [
+    {
+      "area": "Engine",
+      "choice": "Keep JS optimized",
+      "value": "js"
+    },
+    {
+      "area": "Timing",
+      "choice": "Low latency",
+      "value": "low_latency"
+    },
+    {
+      "area": "Pattern",
+      "choice": "Riff patterns",
+      "value": "riff_patterns"
+    },
+    {
+      "area": "Metronome",
+      "choice": "Scheduled voice",
+      "value": "scheduled_voice"
+    },
+    {
+      "area": "Mix",
+      "choice": "Pending",
+      "value": "pending"
+    }
+  ]
+}

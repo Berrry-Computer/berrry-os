@@ -47,10 +47,38 @@
       }
     },
     {
-      "title": "Decisions",
+      "title": "Sound Questions",
+      "spec": "view.table@full()",
+      "params": {
+        "path": "ui/chords-audio/sound-questions-table.json"
+      }
+    },
+    {
+      "title": "Selected",
+      "spec": "view.table@full()",
+      "params": {
+        "path": "ui/chords-audio/selected-decisions-table.json"
+      }
+    },
+    {
+      "title": "Engine Decisions",
       "spec": "view.questions@full()",
       "params": {
-        "path": "ui/chords-audio/questions.json"
+        "path": "ui/chords-audio/questions-engine.json"
+      }
+    },
+    {
+      "title": "Pattern Decisions",
+      "spec": "view.questions@full()",
+      "params": {
+        "path": "ui/chords-audio/questions-pattern.json"
+      }
+    },
+    {
+      "title": "Rhythm And Mix",
+      "spec": "view.questions@full()",
+      "params": {
+        "path": "ui/chords-audio/questions-mix.json"
       }
     }
   ]

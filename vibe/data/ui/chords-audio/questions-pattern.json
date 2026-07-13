@@ -1,0 +1,18 @@
+{
+  "title": "Pattern Decisions",
+  "answersKey": "chords_audio",
+  "answers": {
+    "pattern_model": "riff_patterns"
+  },
+  "questions": [
+    {
+      "id": "pattern_model",
+      "label": "How should genre choose strum or arpeggio?",
+      "options": [
+        { "label": "Simple strum map", "value": "strum_map" },
+        { "label": "Arp per genre", "value": "genre_arp" },
+        { "label": "Riff patterns", "value": "riff_patterns" }
+      ]
+    }
+  ]
+}
