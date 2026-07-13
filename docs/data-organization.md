@@ -23,6 +23,94 @@ vibe/data/
   summary/   <query-shaped slug> / { meta, schedule, map, ... }.json
 ```
 
+## Local Query Workflow
+
+For local, location-aware requests such as "live music today", nearby food,
+weather, maps, transit, or venue plans, use the same provider and data path the
+widgets use. Do not answer only from chat memory when the result is likely to be
+reused by `app.schedule@full` or `app.map@full`.
+
+1. Get the device location first:
+
+   ```bash
+   python3 scripts/vibe-data location get
+   python3 scripts/vibe-data location get --src gps
+   python3 scripts/vibe-data location get --src network
+   ```
+
+   The script calls the running app's `claude_bridge` service, which dispatches
+   to `vibe/android/eink/minimal_phone/data/providers/location/index.js`. The
+   provider returns `{lat,lng,acc,time,age,provider,src}` from Android
+   LocationManager. In widgets, use `require('location').get(env)` for the best
+   last-known fix and `getFresh(env)` when the UI can accept a live upgrade.
+
+2. Resolve the query dimensions:
+
+   - local date in the location's timezone, city, hood or radius inferred from
+     the location
+   - topic (`live-music`, `food-now`, `weather`, etc.)
+   - audience or constraints if the user gave any
+   - source registry entries under `docs/source-registry/` when applicable
+
+   For "today", "tonight", or "tomorrow", convert from the device/location
+   timezone before choosing the `summary/<date>/` folder. Do not use UTC as the
+   local event date. Example: `2026-07-13T02:43Z` in San Francisco is still
+   Sunday `2026-07-12` local time.
+
+   For venue/event queries, check the per-venue descriptor first:
+
+   ```text
+   docs/source-registry/venue/<city>/<hood>/<host>/source.json
+   ```
+
+   That file is the reusable parsing config (`access`, `backend.kind`,
+   selectors/API IDs, recipes, dark days). Prefer the configured deterministic
+   parser or month cache over ad-hoc web reading. Aggregators are confirmation or
+   discovery unless the venue source is unavailable.
+
+3. Capture source evidence under `vibe/data/sources/`:
+
+   ```text
+   vibe/data/sources/<date>/<city>/<hood>/<full-domain>/<query>.json
+   ```
+
+   Use the full host name (`www.ticketmaster.com`, `gamh.com`,
+   `overpass-api.de`), not a shorthand label. Raw captures can be scraped page
+   facts, API responses, search-result snippets, or a small normalized record of
+   the verified event. Never overwrite unrelated captures.
+
+   For venue/event queries, also check or update the month cache:
+
+   ```text
+   vibe/data/sources/venue/<host>/<YYYY-MM>.json
+   ```
+
+   If a verified date-specific event is missing from an existing month cache,
+   backfill it in `dated[]` with `url`, `src`, and a note. Otherwise a later
+   `build-schedule-day.mjs` run can rebuild the day and silently drop the event.
+
+4. Publish the curated answer under `vibe/data/summary/`:
+
+   ```text
+   vibe/data/summary/<date>/<place>__<topic>/meta.json
+   vibe/data/summary/<date>/<place>__<topic>/schedule.json
+   vibe/data/summary/<date>/<place>__<topic>/map.json
+   ```
+
+   For day-bound local questions, lead the slug with the date directory. Use
+   `schedule.json` for time-based answers and `map.json` for pins. Add other
+   files only when the query needs them.
+
+5. Record provenance:
+
+   - `meta.origin` with lat/lon, source/provider, accuracy, timestamp, and age
+   - `meta.sources[]` pointing to source capture files or source URLs
+   - each schedule/map item has `src`, `url` when available, and `verified`
+
+6. Answer from the curated summary. If you cannot write the data files, say why
+   and include enough source provenance in the response for the next agent to
+   persist it.
+
 ### sources/ — raw captures (intermediate)
 
 Rigid hierarchy so the same provider hit for different places/dates never
