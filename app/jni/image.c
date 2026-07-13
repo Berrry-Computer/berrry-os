@@ -23,6 +23,9 @@
  * ~CAP*CAP*4 (≈6.5MB at 1280) and keeps a full gallery's worth in memory.
  * image_info still reports the ORIGINAL dimensions (stored as ow/oh). */
 #define IMAGE_CACHE_CAP 1280
+/* Full-res Vibe camera photos before this point were always saved as landscape
+ * pixels with EXIF=1. Keep gallery upright for those legacy captures only. */
+#define VIBE_CAMERA_ORIENTATION_FIX_MS 1783981175309LL
 
 typedef struct {
     char path[512];
@@ -154,6 +157,24 @@ static int orient_swaps_axes(int orientation) {
     return orientation >= 5 && orientation <= 8;
 }
 
+static int is_legacy_vibe_camera_landscape_jpeg(const char* path) {
+    if (!path) return 0;
+    const char* name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    if (strncmp(name, "IMG_", 4) != 0) return 0;
+    int i = 4;
+    int digits = 0;
+    long long ts = 0;
+    while (name[i] >= '0' && name[i] <= '9') {
+        ts = ts * 10 + (name[i] - '0');
+        i++;
+        digits++;
+    }
+    if (digits != 13) return 0;
+    if (ts >= VIBE_CAMERA_ORIENTATION_FIX_MS) return 0;
+    return strcmp(name + i, ".jpg") == 0 || strcmp(name + i, ".jpeg") == 0;
+}
+
 static unsigned char* apply_orientation(unsigned char* rgba, int* w, int* h, int orientation, int* is_malloc) {
     if (!rgba || !w || !h || orientation <= 1 || orientation > 8) return rgba;
     int sw = *w, sh = *h;
@@ -209,6 +230,13 @@ static CachedImage* load_image(const char* path) {
     free(data);
     if (!rgba) { LOGE("Decode failed: %s", path); return NULL; }
     if ((long)w * h > MAX_IMAGE_PIXELS) { stbi_image_free(rgba); return NULL; }
+
+    /* Early full-res camera captures were saved as landscape pixels with EXIF
+     * orientation=1. The in-app camera is portrait-only and names its files
+     * IMG_<epoch-ms>.jpg, so rotate that narrow legacy case like the preview
+     * save path. New captures are tagged by camera@full at shutter time. */
+    if (orientation == 1 && w > h && is_legacy_vibe_camera_landscape_jpeg(path))
+        orientation = 6;
 
     int ow = orient_swaps_axes(orientation) ? h : w;
     int oh = orient_swaps_axes(orientation) ? w : h;

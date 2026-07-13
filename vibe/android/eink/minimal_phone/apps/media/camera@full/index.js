@@ -62,10 +62,11 @@ var _jpegSurface = null;
 var _jpegCb = null;
 var _jpegDisabled = false;   // set true if preview+JPEG session config fails
 var _capturing = false;
+var _pendingJpegOrientation = 90;
 
 // UI / UX state (prefs live in env.state: lens, timerSec, bw, ev).
 var _camCount = 1;       // how many lenses (from getCameraIdList); >1 => show Flip
-var _sensorOrientation = 90;  // SENSOR_ORIENTATION of the open lens; drives JPEG_ORIENTATION
+var _sensorOrientation = 90;  // logged for diagnostics; preview/full-res output is display-oriented below
 var _flashOn = false;    // flash fires on still capture (back lens); HW has no preview torch
 var _countdownEnd = 0;   // epoch ms the self-timer fires at (0 = idle)
 var _flashUntil = 0;     // epoch ms to keep the shutter blink visible until
@@ -447,6 +448,27 @@ function setRequestKey(env, builder, fieldName, valueInt, done) {
     });
 }
 
+function readDeviceOrientation(env) {
+  var act = env.jni.getActivity ? env.jni.getActivity() : -1;
+  if (!act || act < 0) return 0;
+  var d = 0;
+  try {
+    d = env.jni.callSync(act, 'getDeviceOrientationDegrees', '()I', []);
+  } catch (e) {
+    d = 0;
+  }
+  env.jni.release(act);
+  d = Math.round((d || 0) / 90) * 90;
+  return ((d % 360) + 360) % 360;
+}
+
+function captureJpegOrientation(env) {
+  var d = readDeviceOrientation(env);
+  return (env.state && env.state.lens)
+    ? (90 - d + 360) % 360
+    : (90 + d) % 360;
+}
+
 // Apply EV compensation to the builder, then restart the repeating request.
 function applyControls(env, done) {
   var ev = (env.state && env.state.ev) || 0;
@@ -764,6 +786,8 @@ function saveSnapshot(env) {
 function saveFullRes(env) {
   _capturing = true;
   setStatus(env, 'capturing…');
+  var jpegOrientation = captureJpegOrientation(env);
+  _pendingJpegOrientation = jpegOrientation;
   env.jni.call(_device, 'createCaptureRequest',
     '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
     [TEMPLATE_STILL_CAPTURE], function(e1, builder) {
@@ -772,9 +796,9 @@ function saveFullRes(env) {
       // ON_ALWAYS_FLASH (3) on the still makes the HAL fire the main flash for it.
       var flashShot = _flashSeq === 'capturing';
       maybeSetAeFlash(env, builder, flashShot, function() {
-      // Tag the JPEG upright. Device is locked portrait, so the desired angle is
-      // the sensor orientation (same formula for front: deviceOrientation 0).
-      setRequestKey(env, builder, 'JPEG_ORIENTATION', _sensorOrientation, function() {
+      // Capture orientation follows how the user is holding the phone, even
+      // though the app UI itself is locked portrait.
+      setRequestKey(env, builder, 'JPEG_ORIENTATION', jpegOrientation, function() {
       env.jni.call(builder, 'addTarget', '(Landroid/view/Surface;)V', [_jpegSurface], function() {
         env.jni.call(builder, 'build', '()Landroid/hardware/camera2/CaptureRequest;', [],
           function(e2, req) {
@@ -799,6 +823,34 @@ function maybeSetAeFlash(env, builder, on, done) {
   setRequestKey(env, builder, 'CONTROL_AE_MODE', 3, done);
 }
 
+function exifOrientationValue(degrees) {
+  degrees = ((degrees % 360) + 360) % 360;
+  if (degrees === 90) return '6';
+  if (degrees === 180) return '3';
+  if (degrees === 270) return '8';
+  return '1';
+}
+
+function tagJpegOrientation(env, path, degrees) {
+  var value = exifOrientationValue(degrees);
+  env.jni.findClass('android/media/ExifInterface', function(e1, cls) {
+    if (e1 || !cls || cls < 0) { env.log('camera: exif class err ' + e1); return; }
+    env.jni.newObject(cls, '(Ljava/lang/String;)V', [path], function(e2, exif) {
+      env.jni.release(cls);
+      if (e2 || !exif || exif < 0) { env.log('camera: exif ctor err ' + e2); return; }
+      env.jni.call(exif, 'setAttribute',
+        '(Ljava/lang/String;Ljava/lang/String;)V',
+        ['Orientation', value], function(e3) {
+          if (e3) { env.log('camera: exif set err ' + e3); env.jni.release(exif); return; }
+          env.jni.call(exif, 'saveAttributes', '()V', [], function(e4) {
+            if (e4) env.log('camera: exif save err ' + e4);
+            env.jni.release(exif);
+          });
+        });
+    });
+  });
+}
+
 // JPEG reader listener: read the encoded bytes (single plane) and write them.
 function onJpegAvailable(env) {
   var img = env.jni.callSync(_jpegReader, 'acquireLatestImage',
@@ -818,8 +870,10 @@ function onJpegAvailable(env) {
     var jpeg = new Uint8Array(len);
     env.jni.readBuffer(buf, jpeg);
     name = 'IMG_' + Date.now() + '.jpg';
-    var wrote = env.fs.writeBytes('/sdcard/DCIM/Camera/' + name, jpeg);
+    var outPath = '/sdcard/DCIM/Camera/' + name;
+    var wrote = env.fs.writeBytes(outPath, jpeg);
     ok = wrote > 0;
+    if (ok) tagJpegOrientation(env, outPath, _pendingJpegOrientation);
   }
   env.jni.release(buf);
   env.jni.release(plane);
@@ -1005,7 +1059,7 @@ function teardown(env) {
   _aeStateKey = releaseHandle(env, _aeStateKey);
   _camW = _camH = _rowStride = _rotW = _rotH = 0;
   _stridebuf = null; _rotated = null;
-  _jpegDisabled = false; _capturing = false;
+  _jpegDisabled = false; _capturing = false; _pendingJpegOrientation = 90;
   _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
   _permCheckAt = 0; _permChecking = false;
   _retryOpenAt = 0;

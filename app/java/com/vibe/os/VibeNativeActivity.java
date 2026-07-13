@@ -23,6 +23,7 @@ import android.graphics.Rect;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -64,6 +65,8 @@ public class VibeNativeActivity extends NativeActivity {
     private Runnable joystickRepeat;
     private boolean hardwareBridgeEnabled = true;
     private boolean consumeHardwareKeys = true;
+    private OrientationEventListener orientationListener;
+    private int deviceOrientationDegrees = 0;
 
     /* Native callbacks implemented in jni_bridge.c via RegisterNatives. */
     public static native void nativeOnImeCommit(String text);
@@ -160,6 +163,13 @@ public class VibeNativeActivity extends NativeActivity {
         keyboardAccessoryPopup.setClippingEnabled(false);
         keyboardAccessoryPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         keyboardAccessoryPopup.setTouchModal(false);
+        orientationListener = new OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int orientation) {
+                if (orientation == ORIENTATION_UNKNOWN) return;
+                deviceOrientationDegrees = ((orientation + 45) / 90 * 90) % 360;
+            }
+        };
+        if (orientationListener.canDetectOrientation()) orientationListener.enable();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -182,7 +192,20 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onPause() {
         hideSoftInput();
         WebViewBridge.hide();
+        if (orientationListener != null) orientationListener.disable();
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (orientationListener != null && orientationListener.canDetectOrientation()) {
+            orientationListener.enable();
+        }
+    }
+
+    public int getDeviceOrientationDegrees() {
+        return deviceOrientationDegrees;
     }
 
     private PowerManager.WakeLock alarmWake;
