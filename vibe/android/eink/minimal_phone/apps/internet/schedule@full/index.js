@@ -154,18 +154,56 @@ function compactLoc(loc) {
   return hoodLabel || cityLabel || titlePart(loc);
 }
 
-function eventLines(ev) {
+function eventInfo(ev) {
   var parts = (ev.label || '').split('|');
-  var venue = (parts[0] || '').trim();
-  var act = (parts[1] || '').trim();
-  var genre = (parts[2] || '').trim();
-  var loc = compactLoc(parts[3]);
-  var out = [];
-  if (venue) out.push(venue);
-  if (loc) out.push(loc);
-  if (act) out.push(act);
-  if (genre) out.push(genre);
-  return out;
+  return {
+    venue: (parts[0] || '').trim(),
+    act: (parts[1] || '').trim(),
+    genre: (parts[2] || '').trim(),
+    loc: compactLoc(parts[3])
+  };
+}
+
+function drawEventLabel(ctx, ev, x, y0, y1, w) {
+  var info = eventInfo(ev);
+  var bh = y1 - y0;
+  var bottomReserve = bh > 50 ? FONT.small + 12 : 4;
+  var maxY = y1 - bottomReserve;
+  var ty = y0 + 7;
+
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  if (info.venue) {
+    ctx.fillText(truncateText(ctx, info.venue, w), x, ty);
+    ty += FONT.small + 2;
+  }
+
+  if (info.loc && ty + FONT.small <= maxY) {
+    ctx.setColor('#000000');
+    ctx.fillText(truncateText(ctx, info.loc, w), x, ty);
+    ty += FONT.small + 4;
+  }
+
+  if (info.act && ty + FONT.small <= maxY) {
+    var actFont = bh > 82 ? FONT.body : FONT.small;
+    ctx.setColor('#000000');
+    ctx.setFont(actFont);
+    ctx.fillText(truncateText(ctx, info.act, w), x, ty);
+    ty += actFont + 2;
+  }
+
+  if (info.genre && bh > 86 && ty + FONT.small <= maxY) {
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    ctx.fillText(truncateText(ctx, info.genre, w), x, ty);
+  }
+
+  if (bh > 50) {
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    ctx.fillText(fmtHour(ev.start) + '-' + fmtHour(ev.end),
+      x, y1 - FONT.small - 6);
+  }
 }
 
 function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
@@ -366,20 +404,7 @@ module.exports = {
 
         var innerX = bx + inset;
         var innerW = trackW - inset - 6;
-        var parts = eventLines(ev);
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.small);
-        var ty = y0 + 7;
-        for (var p = 0; p < parts.length; p++) {
-          if (ty + FONT.small > y1 - 20 && p > 0) break;
-          ctx.fillText(truncateText(ctx, parts[p], innerW), innerX, ty);
-          ty += FONT.small + 2;
-        }
-        // time range pinned to block bottom
-        if (bh > 50) {
-          ctx.fillText(fmtHour(ev.start) + '-' + fmtHour(ev.end),
-            innerX, y1 - FONT.small - 6);
-        }
+        drawEventLabel(ctx, ev, innerX, y0, y1, innerW);
       }
     }
 
