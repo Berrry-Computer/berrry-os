@@ -136,6 +136,38 @@ function fmtHour(h) {
   return d + mm + ap;
 }
 
+function titlePart(s) {
+  return String(s || '').replace(/-/g, ' ').replace(/\b\w/g, function (m) {
+    return m.toUpperCase();
+  });
+}
+
+function compactLoc(loc) {
+  loc = String(loc || '').trim();
+  if (!loc) return '';
+  var p = loc.split('/');
+  var city = (p[0] || '').trim();
+  var hood = (p[1] || '').trim();
+  var cityLabel = city === 'san-francisco' ? 'SF' : titlePart(city);
+  var hoodLabel = hood && hood !== '_' ? titlePart(hood) : '';
+  if (cityLabel && hoodLabel) return cityLabel + ' / ' + hoodLabel;
+  return hoodLabel || cityLabel || titlePart(loc);
+}
+
+function eventLines(ev) {
+  var parts = (ev.label || '').split('|');
+  var venue = (parts[0] || '').trim();
+  var act = (parts[1] || '').trim();
+  var genre = (parts[2] || '').trim();
+  var loc = compactLoc(parts[3]);
+  var out = [];
+  if (venue) out.push(venue);
+  if (loc) out.push(loc);
+  if (act) out.push(act);
+  if (genre) out.push(genre);
+  return out;
+}
+
 function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
   var min = null, max = null;
   for (var i = 0; i < tracks.length; i++) {
@@ -334,7 +366,7 @@ module.exports = {
 
         var innerX = bx + inset;
         var innerW = trackW - inset - 6;
-        var parts = (ev.label || '').split('|');
+        var parts = eventLines(ev);
         ctx.setColor('#000000');
         ctx.setFont(FONT.small);
         var ty = y0 + 7;

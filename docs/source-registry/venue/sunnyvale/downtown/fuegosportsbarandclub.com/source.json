@@ -1,0 +1,16 @@
+{
+  "host": "fuegosportsbarandclub.com",
+  "type": "venue",
+  "name": "Fuego Sports Bar and Club",
+  "city": "sunnyvale",
+  "hood": "downtown",
+  "address": "140 S Murphy Ave",
+  "url": "https://fuegosportsbarandclub.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual"
+  },
+  "genre": "sports bar / blues jam / DJs",
+  "music_days": ["mon", "fri", "sat"],
+  "notes": "Downtown Sunnyvale venue. July cache currently has Monday Blues Jam residency entered manually."
+}
