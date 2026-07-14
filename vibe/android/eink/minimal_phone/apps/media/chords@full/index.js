@@ -68,6 +68,7 @@ function transposeNotes(str, semi) {
 var SR = 44100;
 var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;
 var AUDIO_VISUAL_OFFSET_MS = 120;
+var DISPLAY_HIGHLIGHT_LEAD_MS = 180;
 
 // Live JNI handles. These MUST be module-level vars, not env.cache: env.cache
 // keys off the *active widget*, which is null inside async JNI callbacks, so a
@@ -77,17 +78,24 @@ var _atClass = null, _streamTrack = null, _playToken = 0, _synth = null;
 var _audioBuffers = [], _audioBufNext = 0, _audioBufSize = 0;
 var _mixBuf = null, _pcmBuf = null;
 var SYNTH_CHUNK_FRAMES = Math.round(SR * 0.06);
-var SYNTH_PREBUFFER_CHUNKS = 4;
+var SYNTH_PREBUFFER_CHUNKS = 2;
+var LATE_WRITE_POLICY = 'urgent_refill';
+var URGENT_LEAD_CHUNKS = 1.25;
 var AUDIO_BUFFER_POOL = 6;
 var STREAM_BUFFER_BYTES = SR;
 var AUDIO_PERF_EVERY = 32;
 var _audioPerf = null;
 var WT_SIZE = 2048;
 var _waveTables = null;
+var _playHeadFrame = 0, _playHeadAtMs = 0;
 
-function perfReset() {
+function perfReset(mode) {
   _audioPerf = { chunks: 0, synthMs: 0, newArrayMs: 0, copyMs: 0, writeMs: 0, totalMs: 0,
-                 maxSynth: 0, maxNewArray: 0, maxCopy: 0, maxWrite: 0, maxTotal: 0 };
+                 maxSynth: 0, maxNewArray: 0, maxCopy: 0, maxWrite: 0, maxTotal: 0,
+                 mode: mode || 'audio', startMs: 0, trackMs: 0, pauseMs: 0, flushMs: 0,
+                 prebufferMs: 0, playMs: 0, firstWriteMs: 0, chunkMs: SYNTH_CHUNK_FRAMES * 1000 / SR,
+                 playStartedMs: 0, lastWriteDoneMs: 0, maxWriteGap: 0, lateWrites: 0,
+                 lowLeadWrites: 0, shortWrites: 0, shortWriteBytes: 0 };
 }
 
 function perfAdd(key, ms) {
@@ -101,9 +109,18 @@ function perfChunk(env, totalMs) {
   if (!_audioPerf) perfReset();
   _audioPerf.chunks++;
   perfAdd('total', totalMs);
+  var now = clockMs(env);
+  if (!_audioPerf.firstWriteMs && _audioPerf.playStartedMs) _audioPerf.firstWriteMs = now - _audioPerf.playStartedMs;
+  if (_audioPerf.lastWriteDoneMs) {
+    var gap = now - _audioPerf.lastWriteDoneMs;
+    if (gap > _audioPerf.maxWriteGap) _audioPerf.maxWriteGap = gap;
+    if (gap > _audioPerf.chunkMs * 1.4) _audioPerf.lateWrites++;
+  }
+  _audioPerf.lastWriteDoneMs = now;
   if ((_audioPerf.chunks % AUDIO_PERF_EVERY) !== 0) return;
   var p = _audioPerf, n = p.chunks;
-  env.log('audio perf chunks=' + n +
+  var prefix = 'audio perf mode=' + p.mode + ' chunks=' + n;
+  env.log(prefix +
     ' avg synth/new/copy/write/total=' +
     (p.synthMs / n).toFixed(1) + '/' +
     (p.newArrayMs / n).toFixed(1) + '/' +
@@ -112,7 +129,59 @@ function perfChunk(env, totalMs) {
     (p.totalMs / n).toFixed(1) + 'ms max=' +
     p.maxSynth.toFixed(1) + '/' + p.maxNewArray.toFixed(1) + '/' +
     p.maxCopy.toFixed(1) + '/' + p.maxWrite.toFixed(1) + '/' +
-    p.maxTotal.toFixed(1) + 'ms');
+    p.maxTotal.toFixed(1) + 'ms writeGap max/late=' +
+    p.maxWriteGap.toFixed(1) + '/' + p.lateWrites +
+    ' lowLead=' + p.lowLeadWrites +
+    ' short=' + p.shortWrites + '/' + p.shortWriteBytes);
+  logPlaybackLead(env, prefix);
+}
+
+function perfStartup(env, label) {
+  if (!_audioPerf) return;
+  var p = _audioPerf;
+  env.log('audio startup ' + label + ' mode=' + p.mode +
+    ' track=' + p.trackMs.toFixed(1) +
+    ' pause=' + p.pauseMs.toFixed(1) +
+    ' flush=' + p.flushMs.toFixed(1) +
+    ' prebuf=' + p.prebufferMs.toFixed(1) +
+    ' play=' + p.playMs.toFixed(1) +
+    ' firstWrite=' + p.firstWriteMs.toFixed(1) +
+    'ms chunks=' + p.chunks);
+}
+
+function logPlaybackLead(env, prefix) {
+  if (!_streamTrack || !_synth || !env.jni) return;
+  var frame = _synth.frame;
+  env.jni.call(_streamTrack, 'getPlaybackHeadPosition', '()I', [], function(e, head) {
+    if (e || head == null) { env.log(prefix + ' playbackHead error=' + e); return; }
+    _playHeadFrame = head | 0;
+    _playHeadAtMs = clockMs(env);
+    var leadMs = (frame - (head | 0)) * 1000 / SR;
+    env.log(prefix + ' playbackHead=' + head + ' synthFrame=' + frame + ' lead=' + leadMs.toFixed(1) + 'ms voices=' + (_synth && _synth.voices ? _synth.voices.length : 0));
+  });
+}
+
+function updatePlaybackHead(env) {
+  if (!_streamTrack || !env.jni) return;
+  env.jni.call(_streamTrack, 'getPlaybackHeadPosition', '()I', [], function(e, head) {
+    if (!e && head != null) {
+      _playHeadFrame = head | 0;
+      _playHeadAtMs = clockMs(env);
+    }
+  });
+}
+
+function predictedAudibleFrame(nowMs) {
+  if (!_playHeadAtMs) return null;
+  var aheadMs = Math.max(0, nowMs - _playHeadAtMs) + DISPLAY_HIGHLIGHT_LEAD_MS;
+  return _playHeadFrame + Math.round(SR * aheadMs / 1000);
+}
+
+function queueLeadChunks(nowMs) {
+  if (!_synth || !_playHeadAtMs) return null;
+  var audible = predictedAudibleFrame(nowMs);
+  if (audible == null) return null;
+  return (_synth.frame - audible) / SYNTH_CHUNK_FRAMES;
 }
 
 function releaseAudioBuffers(env) {
@@ -256,6 +325,11 @@ function styleValue(style, key, fallback) {
   return style && style[key] != null ? style[key] : fallback;
 }
 
+function attackFrames(style, muted) {
+  var ms = muted ? styleValue(style, 'mutedAttackMs', 2.0) : styleValue(style, 'attackMs', 4.0);
+  return Math.max(1, Math.round(SR * ms / 1000));
+}
+
 // One strum at frame `at`. dir 'D' runs low->high, 'U' high->low. Muted strums
 // are quieter, shorter and decay fast (the chunky off-beat chuck). `style`
 // lets each genre feel different without needing recorded samples.
@@ -330,6 +404,24 @@ function synthHeldFrames(syn, idx) {
   return Math.round(syn.beatFrames * ((beats && beats[idx]) || 4));
 }
 
+function synthCycleFrames(syn) {
+  var total = 0;
+  for (var i = 0; i < syn.prog.chords.length; i++) total += synthHeldFrames(syn, i);
+  return total || synthHeldFrames(syn, 0);
+}
+
+function synthChordIdxAtFrame(syn, frame) {
+  if (!syn || !syn.prog || !syn.prog.chords.length) return -1;
+  var cycle = synthCycleFrames(syn);
+  var pos = ((frame % cycle) + cycle) % cycle;
+  var acc = 0;
+  for (var i = 0; i < syn.prog.chords.length; i++) {
+    acc += synthHeldFrames(syn, i);
+    if (pos < acc) return i;
+  }
+  return 0;
+}
+
 function synthSetChordWindow(syn) {
   syn.chordEnd = syn.chordStart + synthHeldFrames(syn, syn.chordIdx);
 }
@@ -350,10 +442,30 @@ function synthMake(prog, capo, bpm, page) {
     chordEnd: 0,
     nextSlot: 0,
     slot: 0,
-    voices: []
+    voices: [],
+    visualEvents: []
   };
   synthSetChordWindow(syn);
   return syn;
+}
+
+function visualStringIndex(i, n, dir) {
+  if (n <= 1) return dir === 'U' ? 5 : 0;
+  var pos = Math.round(i * 5 / (n - 1));
+  return dir === 'U' ? 5 - pos : pos;
+}
+
+function addVisualEvent(syn, atFrame, durFrames, chord, slot, stringIdx, kind) {
+  if (!syn.visualEvents) syn.visualEvents = [];
+  syn.visualEvents.push({
+    start: atFrame,
+    end: atFrame + Math.max(1, durFrames),
+    chordIdx: syn.chordIdx,
+    chord: chord,
+    slot: slot,
+    string: stringIdx,
+    kind: kind || 'strum'
+  });
 }
 
 function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
@@ -369,17 +481,22 @@ function synthAddStrum(syn, atFrame, chord, slot, dir, muted) {
   var decay = muted ? styleValue(style, 'mutedDecay', 14) : styleValue(style, 'decay', 3.5);
   var table = styleWave(style, muted);
   var envMul = Math.exp(-decay / SR);
+  var attack = attackFrames(style, muted);
   for (var i = 0; i < order.length; i++) {
+    var st = atFrame + i * stag;
     syn.voices.push({
-      start: atFrame + i * stag,
-      end: atFrame + i * stag + ring,
+      start: st,
+      end: st + ring,
       phase: 0,
       step: order[i] * WT_SIZE / SR,
       env: 1,
       envMul: envMul,
+      attack: attack,
       table: table,
       amp: amp
     });
+    addVisualEvent(syn, st, Math.max(Math.round(SR * 0.12), stag * 2), chord, slot,
+                   visualStringIndex(i, order.length, dir), muted ? 'muted' : 'strum');
   }
 }
 
@@ -387,6 +504,7 @@ function synthAddVoice(syn, atFrame, freq, amp, ringSec, decay, muted) {
   if (!freq) return;
   var style = syn.prog.style;
   var ring = Math.round(SR * ringSec);
+  var attack = attackFrames(style, muted);
   syn.voices.push({
     start: atFrame,
     end: atFrame + ring,
@@ -394,6 +512,7 @@ function synthAddVoice(syn, atFrame, freq, amp, ringSec, decay, muted) {
     step: freq * WT_SIZE / SR,
     env: 1,
     envMul: Math.exp(-decay / SR),
+    attack: attack,
     table: styleWave(style, muted),
     amp: amp
   });
@@ -406,6 +525,7 @@ function synthAddBass(syn, atFrame, chord, slot, fifth) {
   var amp = styleValue(style, 'bassAmp', 0.42) * slotAccent(style, slot);
   synthAddVoice(syn, atFrame, freq, amp, styleValue(style, 'bassRing', 0.55),
                 styleValue(style, 'bassDecay', 5.2), false);
+  addVisualEvent(syn, atFrame, Math.round(SR * 0.16), chord, slot, fifth ? 1 : 0, 'bass');
 }
 
 function synthAddArp(syn, atFrame, chord, slot) {
@@ -417,6 +537,8 @@ function synthAddArp(syn, atFrame, chord, slot) {
   var freq = noteFreq(notes[idx], styleValue(style, 'arpOct', 4));
   synthAddVoice(syn, atFrame, freq, styleValue(style, 'arpAmp', 0.34) * slotAccent(style, slot),
                 styleValue(style, 'arpRing', 0.9), styleValue(style, 'arpDecay', 3.2), false);
+  addVisualEvent(syn, atFrame, Math.round(SR * 0.14), chord, slot,
+                 visualStringIndex(idx, Math.max(2, notes.length), 'D'), 'arp');
 }
 
 function synthAddRiff(syn, atFrame, chord, slot) {
@@ -427,9 +549,11 @@ function synthAddRiff(syn, atFrame, chord, slot) {
   var stepFrames = Math.round(syn.beatFrames * styleValue(style, 'riffStep', 0.18));
   for (var i = 0; i < riff.length; i++) {
     var freq = root * Math.pow(2, riff[i] / 12);
-    synthAddVoice(syn, atFrame + i * stepFrames, freq,
+    var st = atFrame + i * stepFrames;
+    synthAddVoice(syn, st, freq,
                   styleValue(style, 'riffAmp', 0.24) * slotAccent(style, slot),
                   styleValue(style, 'riffRing', 0.24), styleValue(style, 'riffDecay', 8.5), false);
+    addVisualEvent(syn, st, Math.round(SR * 0.11), chord, slot, visualStringIndex(i, riff.length, 'D'), 'riff');
   }
 }
 
@@ -499,7 +623,9 @@ function synthRenderFrames(syn, frames, reuse) {
       var to = Math.min(end, v.end);
       for (var f = from; f < to; f++) {
         var s = tableSample(v.table, v.phase);
-        buf[f - start] += s * v.env * v.amp;
+        var age = f - v.start;
+        var atk = v.attack && age < v.attack ? age / v.attack : 1;
+        buf[f - start] += s * v.env * v.amp * atk;
         v.phase += v.step;
         if (v.phase >= WT_SIZE) v.phase -= WT_SIZE * ((v.phase / WT_SIZE) | 0);
         v.env *= v.envMul;
@@ -508,6 +634,14 @@ function synthRenderFrames(syn, frames, reuse) {
     if (v.end > end) keep.push(v);
   }
   syn.voices = keep;
+  if (syn.visualEvents && syn.visualEvents.length > 256) {
+    var minFrame = end - Math.round(SR * 2);
+    var evKeep = [];
+    for (var ev = 0; ev < syn.visualEvents.length; ev++) {
+      if (syn.visualEvents[ev].end >= minFrame) evKeep.push(syn.visualEvents[ev]);
+    }
+    syn.visualEvents = evKeep;
+  }
   syn.frame = end;
   for (var i = 0; i < buf.length; i++) {
     buf[i] *= 0.72;
@@ -533,14 +667,47 @@ function writeStreamBytes(env, tr, u8, cb, perf) {
     var copyStart = clockMs(env);
     env.jni.writeBuffer(ba, u8);
     if (perf) perfAdd('copy', clockMs(env) - copyStart);
-    var writeStart = clockMs(env);
-    env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e2, w2) {
-      if (perf) perfAdd('write', clockMs(env) - writeStart);
-      if (e2) env.log('audio seg write: ' + e2);
-      else if (w2 != null && w2 < 0) env.log('audio seg write rc ' + w2);
-      if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
-      if (cb) cb();
-    });
+    function writeTail(off, guard) {
+      if (off >= n) {
+        if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
+        if (cb) cb();
+        return;
+      }
+      if (guard > 64) {
+        env.log('audio seg write short-loop off=' + off + ' n=' + n);
+        if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
+        if (cb) cb();
+        return;
+      }
+      var writeStart = clockMs(env);
+      env.jni.call(tr, 'write', '([BII)I', [ba, off, n - off], function(e2, w2) {
+        if (perf) perfAdd('write', clockMs(env) - writeStart);
+        if (e2) {
+          env.log('audio seg write: ' + e2);
+          if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
+          if (cb) cb();
+          return;
+        }
+        if (w2 == null) w2 = 0;
+        if (w2 < 0) {
+          env.log('audio seg write rc ' + w2);
+          if (perf) perfChunk(env, clockMs(env) - perf.totalStart);
+          if (cb) cb();
+          return;
+        }
+        if (w2 < n - off && _audioPerf) {
+          _audioPerf.shortWrites++;
+          _audioPerf.shortWriteBytes += (n - off - w2);
+        }
+        if (w2 <= 0) {
+          env.log('audio seg write zero off=' + off + ' n=' + n);
+          writeTail(off, guard + 1);
+          return;
+        }
+        writeTail(off + w2, guard + 1);
+      });
+    }
+    writeTail(0, 0);
   });
 }
 
@@ -554,14 +721,43 @@ function setProgressionVisual(s, prog, page, idx, bpm, beats, startMs) {
   s.playingPage = page;
 }
 
+function progressionVisualState(s, nowMs) {
+  if (!s.progOn || !_synth) return null;
+  var frame = predictedAudibleFrame(nowMs);
+  if (frame == null) return null;
+  var syn = _synth;
+  var idx = synthChordIdxAtFrame(syn, frame);
+  if (idx < 0) return null;
+  var chord = syn.prog.chords[idx];
+  var strings = {};
+  var events = syn.visualEvents || [];
+  var window = Math.round(SR * 0.035);
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i];
+    if (ev.chordIdx !== idx) continue;
+    if (frame + window < ev.start || frame - window > ev.end) continue;
+    if (!strings[ev.chord]) strings[ev.chord] = {};
+    strings[ev.chord][ev.string] = true;
+  }
+  return {
+    chord: chord,
+    idx: idx,
+    strings: strings,
+    frame: frame
+  };
+}
+
 function queueSynthChunk(env, s, token, first, mode) {
   if (token !== _playToken) return;
   var syn = _synth;
   if (!syn) return;
   mode = mode || 'progression';
+  if (_audioPerf && !_audioPerf.startMs) _audioPerf.startMs = clockMs(env);
 
+  var trackStart = clockMs(env);
   withStreamTrack(env, function(tr) {
     if (token !== _playToken) return;
+    if (_audioPerf && !_audioPerf.trackMs) _audioPerf.trackMs = clockMs(env) - trackStart;
     function active() {
       return token === _playToken && _synth &&
         (mode === 'metro' ? (s.metroOn && !s.progOn) : s.progOn);
@@ -581,6 +777,13 @@ function queueSynthChunk(env, s, token, first, mode) {
       }
       writeStreamBytes(env, tr, u8, function() {
         if (!active()) return;
+        updatePlaybackHead(env);
+        if (LATE_WRITE_POLICY === 'urgent_refill') {
+          var lead = queueLeadChunks(clockMs(env));
+          if (_audioPerf && lead != null && lead < URGENT_LEAD_CHUNKS) _audioPerf.lowLeadWrites++;
+        }
+        // Urgent refill policy: never wait/back off here. Keep synthesizing the
+        // next chunk immediately so AudioTrack lead recovers as soon as writes unblock.
         writeNext();
       }, { totalStart: totalStart });
     }
@@ -594,16 +797,32 @@ function queueSynthChunk(env, s, token, first, mode) {
       writeStreamBytes(env, tr, u8, function() { prebuffer(n - 1, cb); }, { totalStart: totalStart });
     }
     if (first) {
+      var pauseStart = clockMs(env);
       env.jni.call(tr, 'pause', '()V', [], function() {
+        if (_audioPerf) _audioPerf.pauseMs = clockMs(env) - pauseStart;
+        var flushStart = clockMs(env);
         env.jni.call(tr, 'flush', '()V', [], function() {
+          if (_audioPerf) _audioPerf.flushMs = clockMs(env) - flushStart;
+          var prebufferStart = clockMs(env);
           prebuffer(SYNTH_PREBUFFER_CHUNKS, function() {
+            if (_audioPerf) _audioPerf.prebufferMs = clockMs(env) - prebufferStart;
             if (mode === 'progression') {
               var idx = syn.chordIdx;
               var heldBeats = (syn.beats && syn.beats[idx]) || 4;
               var startMs = clockMs(env);
               setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, heldBeats, startMs);
             }
-            env.jni.call(tr, 'play', '()V', [], function() { writeNext(); });
+            var playStart = clockMs(env);
+            env.jni.call(tr, 'play', '()V', [], function() {
+              if (_audioPerf) {
+                _audioPerf.playMs = clockMs(env) - playStart;
+                _audioPerf.playStartedMs = clockMs(env);
+                _audioPerf.lastWriteDoneMs = 0;
+                perfStartup(env, 'afterPlay');
+              }
+              updatePlaybackHead(env);
+              writeNext();
+            });
           });
         });
       });
@@ -615,7 +834,9 @@ function queueSynthChunk(env, s, token, first, mode) {
 
 function startProgression(env, s, prog, page) {
   _playToken++;
-  perfReset();
+  perfReset('progression');
+  _playHeadFrame = 0;
+  _playHeadAtMs = 0;
   _synth = synthMake(prog, s.capo || 0, s.bpm || prog.bpm || 90, page);
   _synth.metroOn = !!s.metroOn;
   s.progOn = true;
@@ -627,6 +848,8 @@ function startProgression(env, s, prog, page) {
 function stopProgression(env, s) {
   _playToken++;
   _synth = null;
+  _playHeadFrame = 0;
+  _playHeadAtMs = 0;
   stopStream(env);
   s.progOn = false;
   s.streamIdx = null;
@@ -676,17 +899,38 @@ function withStreamTrack(env, cb) {
 // Play a one-shot PCM buffer through the shared streaming track.
 function audioPlay(env, u8, cb) {
   var n = u8.length;
+  var start = clockMs(env), trackMs = 0, pauseMs = 0, flushMs = 0, playMs = 0, newArrayMs = 0, copyMs = 0, writeMs = 0;
+  var trackStart = clockMs(env);
   withStreamTrack(env, function(tr) {
+    trackMs = clockMs(env) - trackStart;
+    var pauseStart = clockMs(env);
     env.jni.call(tr, 'pause', '()V', [], function() {
+      pauseMs = clockMs(env) - pauseStart;
+      var flushStart = clockMs(env);
       env.jni.call(tr, 'flush', '()V', [], function() {
+        flushMs = clockMs(env) - flushStart;
+        var playStart = clockMs(env);
         env.jni.call(tr, 'play', '()V', [], function() {
+          playMs = clockMs(env) - playStart;
+          var newArrayStart = clockMs(env);
           env.jni.newArray('byte', n, function(e, ba) {
             if (e || ba == null) { env.log('audio newArray: ' + e); return; }
+            newArrayMs = clockMs(env) - newArrayStart;
+            var copyStart = clockMs(env);
             env.jni.writeBuffer(ba, u8);
+            copyMs = clockMs(env) - copyStart;
             // Blocking stream write feeds the track; returns as audio drains.
+            var writeStart = clockMs(env);
             env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e3, w2) {
+              writeMs = clockMs(env) - writeStart;
               if (e3) env.log('audio write: ' + e3);
               else if (w2 != null && w2 < 0) env.log('audio write rc ' + w2);
+              env.log('audio one-shot bytes=' + n +
+                ' track/pause/flush/play/new/copy/write/total=' +
+                trackMs.toFixed(1) + '/' + pauseMs.toFixed(1) + '/' +
+                flushMs.toFixed(1) + '/' + playMs.toFixed(1) + '/' +
+                newArrayMs.toFixed(1) + '/' + copyMs.toFixed(1) + '/' +
+                writeMs.toFixed(1) + '/' + (clockMs(env) - start).toFixed(1) + 'ms');
               env.jni.release(ba);
               if (cb) cb();
             });
@@ -707,7 +951,7 @@ function stopStream(env) {
 // ── Metronome: same streaming synth path, with no chord voices ─────────────
 function metroStart(env, s, bpm) {
   _playToken++;
-  perfReset();
+  perfReset('metro');
   var prog = { chords: [], pattern: '--------', style: {}, beats: [4], bpm: bpm || 90 };
   _synth = synthMake(prog, s.capo || 0, bpm || 90, s.page || 0);
   _synth.metroOn = true;
@@ -796,7 +1040,7 @@ function cellH() {
 // dw = fret-grid width, gridH = fret-grid height (both scale to fit).
 // `name` keys the fingered shape; `semi` shifts the printed name + notes to
 // concert pitch (capo), leaving the shape untouched.
-function drawChordCell(ctx, name, x, y, dw, gridH, semi) {
+function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
   var shape = SHAPES[name];
   var label = transposeChord(name, semi || 0);
   var markH = cellMarkH();
@@ -822,6 +1066,17 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi) {
   for (var f = 1; f <= frets; f++) {
     var fy = gridY + f * rowH;
     ctx.drawLine(x, fy, x + dw, fy);
+  }
+
+  if (activeStrings) {
+    ctx.setLineWidth(RULE + 4);
+    for (var hs = 0; hs < strings; hs++) {
+      if (!activeStrings[hs]) continue;
+      var hx = x + hs * colW;
+      ctx.drawLine(hx, gridY, hx, gridY + gridH);
+      ctx.fillCircle(hx, gridY - Math.max(5, colW * 0.15), Math.max(3, colW * 0.10));
+    }
+    ctx.setLineWidth(RULE);
   }
 
   // x / o markers above nut + finger dots
@@ -929,7 +1184,7 @@ function measureFont(ctx, size, sample) {
 // Draw one full progression page into the box at (x, y, w) with availH height.
 // hlChord (optional) is the sounding chord — its diagram gets a frame; hlIdx
 // (optional, -1 = none) is the index in the sequence to invert while playing.
-function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing) {
+function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, activeStringsByChord) {
   var bottom = y + availH;
   var capo = env.state.capo || 0;
 
@@ -1031,7 +1286,8 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing) {
       ctx.strokeRect(cellX - GAP, cellTop - 6, dw + GAP * 2, cellFullH + 12);
       ctx.setLineWidth(1);
     }
-    drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo);
+    drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo,
+                  activeStringsByChord && activeStringsByChord[uniq[c]]);
     // Touch a diagram to strum that chord.
     env.hitZone(cellX, cellTop, dw, cellFullH, 'play:' + uniq[c]);
   }
@@ -1155,7 +1411,10 @@ module.exports = {
       var cp = PROGS[s.page || 0];
       var cbpm = s.bpm || cp.bpm || 90;
       var touchBeats = touchChordBeats(cp);
+      var renderStart = clockMs(env);
       var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
+      env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
+              ' ms=' + (clockMs(env) - renderStart).toFixed(1));
       var chordStart = clockMs(env);
       audioPlay(env, chordU8, function() {
         if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
@@ -1167,15 +1426,17 @@ module.exports = {
       s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
     }
 
-    // Which chord is sounding right now? Drives the playing highlight; wake at
-    // the next chord boundary so the highlight steps in time.
-    var activeChord = null, activeIdx = -1;
-    if (s.progOn && s.streamIdx != null && s.playSeq) {
-      activeIdx = s.streamIdx;
-      activeChord = s.playSeq[activeIdx];
-      if (s.playUntil && nowMs < s.playUntil) {
-        env.timeout(Math.max(20, s.playUntil - nowMs + 5));
-      }
+    // Which chord/string should be visible when the e-ink refresh lands?
+    // Progressions use AudioTrack playback-head prediction; one-shots fall back
+    // to the older wall-clock segment estimate because they are pre-rendered.
+    var activeChord = null, activeIdx = -1, activeStringsByChord = null;
+    var vis = progressionVisualState(s, nowMs);
+    if (vis) {
+      activeIdx = vis.idx;
+      activeChord = vis.chord;
+      activeStringsByChord = vis.strings;
+      s.streamIdx = activeIdx;
+      env.timeout(45);
     } else if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
       var el = Math.max(0, nowMs - s.playStart), idx = 0;
       while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
@@ -1214,7 +1475,8 @@ module.exports = {
         var onPage = (i === s.playingPage);
         var hl = onPage ? activeChord : null;
         var hlIdx = (onPage && s.progOn) ? activeIdx : -1;  // sequence highlight
-        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2, hl, hlIdx, onPage && s.progOn);
+        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2,
+                     hl, hlIdx, onPage && s.progOn, onPage ? activeStringsByChord : null);
       }
     });
 

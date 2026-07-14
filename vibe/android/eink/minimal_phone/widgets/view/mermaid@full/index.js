@@ -1,4 +1,4 @@
-// Reload marker: keeps module-scope require('_mermaid') fresh after renderer edits.
+// Reload marker 3: keeps module-scope require('_mermaid') fresh after renderer edits.
 var Mermaid = require('_mermaid');
 
 module.exports = {

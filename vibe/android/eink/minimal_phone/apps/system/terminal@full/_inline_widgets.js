@@ -8,10 +8,12 @@
 //    can only ever cover rows that were actually set aside (never live text
 //    below, like Claude's input box). There is no row-count argument.
 //      berrry://<spec>?<k>=<v>&...             (fills the blank rows below it)
+//      berry://... is accepted too.
 //    `vibe://` is still accepted as an alias.
 //
 // 2) Box DSL (self-reserving — the drawn lines ARE the reserved space):
 //      +- berrry ---------+
+//      +- berry ----------+ is accepted too.
 //      | @ app.ask@full   |     spec
 //      | ? q=Hi           |     one param per line (url-encoded, never wraps)
 //      | ? a=Yes          |
@@ -27,7 +29,7 @@
 // Kept separate from the terminal so the testbed harness can drive the exact
 // same parse + render code with a synthetic screen (no live PTY needed).
 
-var URL_RE = /^(?:berrry|vibe):\/\/(\S+)$/;
+var URL_RE = /^(?:berr?ry|vibe):\/\/(\S+)$/;
 var SPEC_SAFE_RE = /^[a-z0-9.@+_-]+$/i;
 
 // Box markers. Top carries the keyword; bottom is a plain rule. Content lines
@@ -36,9 +38,9 @@ var SPEC_SAFE_RE = /^[a-z0-9.@+_-]+$/i;
 // Markers, deliberately tolerant so an occasionally-mangled render (a wrapped
 // line that dropped its trailing border, stray spacing) still parses instead of
 // falling back to raw text. They stay scoped: a box only exists between a
-// `berrry` top marker and a `+--+` bottom rule, and the spec must pass
+// `berrry`/`berry` top marker and a `+--+` bottom rule, and the spec must pass
 // specSafe(), so the loose tag matches can't run away on ordinary terminal text.
-var BOX_TOP_RE = /^\+[-\s]*berrry(\s+modal)?[-\s]*\+?$/;  // group1 set -> modal
+var BOX_TOP_RE = /^\+[-\s]*berr?ry(\s+modal)?[-\s]*\+?$/;  // group1 set -> modal
 var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trailing + optional)
 
 function trim(s) {

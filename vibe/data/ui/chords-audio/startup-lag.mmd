@@ -1,0 +1,9 @@
+gantt
+  title Startup cost
+  section Setup
+  pause JNI 30 ms : pause, 0ms, 30ms
+  flush JNI 54 ms : flush, after pause, 54ms
+  section Queue
+  prebuffer chunks 220 ms : prebuffer, after flush, 220ms
+  section Start
+  AudioTrack play 44 ms : play, after prebuffer, 44ms

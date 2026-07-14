@@ -1,0 +1,10 @@
+gantt
+  title Steady chunk cost
+  section Normal
+  synth avg 12 ms : synth_avg, 0ms, 12ms
+  copy avg 1 ms : copy_avg, after synth_avg, 1ms
+  write avg 53 ms : write_avg, after copy_avg, 53ms
+  section Spikes
+  synth max 39 ms : synth_max, 0ms, 39ms
+  write max 198 ms : write_max, after synth_max, 198ms
+  late window 42 ms : late, after write_max, 42ms

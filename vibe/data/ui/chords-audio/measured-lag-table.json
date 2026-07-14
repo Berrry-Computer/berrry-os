@@ -1,0 +1,36 @@
+{
+  "title": "Measured Lag",
+  "text": "Latest Chords progression log. Numbers are from real playback.",
+  "columns": [
+    { "key": "stage", "label": "Stage", "weight": 1.1 },
+    { "key": "value", "label": "Observed", "weight": 1.1 },
+    { "key": "meaning", "label": "Meaning", "weight": 1.8 }
+  ],
+  "rows": [
+    {
+      "stage": "Startup",
+      "value": "348 ms",
+      "meaning": "pause 30 + flush 54 + prebuffer 220 + play 44"
+    },
+    {
+      "stage": "Chunk",
+      "value": "60 ms",
+      "meaning": "Each JS PCM chunk is 60 ms of audio"
+    },
+    {
+      "stage": "Synth",
+      "value": "7-12 ms avg, 39 max",
+      "meaning": "Usually OK, but spikes matter"
+    },
+    {
+      "stage": "Write",
+      "value": "47-53 ms avg, 198 max",
+      "meaning": "AudioTrack write blocks and sometimes stalls"
+    },
+    {
+      "stage": "Lead",
+      "value": "300-470 ms",
+      "meaning": "Enough queued sound, but visual timing can drift"
+    }
+  ]
+}

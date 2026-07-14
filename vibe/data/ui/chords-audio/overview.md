@@ -12,11 +12,11 @@
 - one audio path for one-shot, progression, and metronome
 - reusable buffers on JS and native sides
 - JS produces ahead of AudioTrack drain
-- UI asks live audio resources for playback truth
-- diagrams list cost on each message
+- smooth note attacks to reduce start clicks
+- UI should follow playback head, not write callback timing
 
 ## Open Decisions
-- how much queue depth is enough
-- which synth work should move native
-- whether to prerender more harmonic data
-- what UX should show when audio repairs state
+- prebuffer 1 chunk or 2 chunks before play
+- drive chord highlight from AudioTrack playback head
+- recover when write callbacks run late
+- tune envelope/click shape if clicks remain

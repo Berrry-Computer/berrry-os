@@ -490,6 +490,66 @@ function parseListDiagram(src, headingRe) {
   return items;
 }
 
+function parseTimeMs(raw) {
+  raw = trim(raw).replace(/,/g, '');
+  var m = /^([0-9.]+)\s*(ms|s|sec|secs)?$/i.exec(raw);
+  if (!m) return 0;
+  var n = parseFloat(m[1]) || 0;
+  return /^s|^sec/i.test(m[2] || '') ? n * 1000 : n;
+}
+
+function taskId(label, explicit) {
+  explicit = trim(explicit || '');
+  if (explicit && !/^(active|done|crit|milestone)$/i.test(explicit)) return explicit;
+  return trim(label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'task';
+}
+
+function parseGantt(src) {
+  var lines = stripDirectives(src), out = { title: '', tasks: [], byId: {}, max: 0 }, section = '';
+  for (var i = 0; i < lines.length; i++) {
+    var line = trim(lines[i]);
+    if (!line || /^gantt\b/i.test(line)) continue;
+    var tm = /^title\s+(.+)/i.exec(line);
+    if (tm) { out.title = cleanLabel(tm[1]); continue; }
+    if (/^(dateFormat|axisFormat|excludes|todayMarker|accTitle|accDescr)\b/i.test(line)) continue;
+    var sm = /^section\s+(.+)/i.exec(line);
+    if (sm) { section = cleanLabel(sm[1]); continue; }
+    var p = line.split(':');
+    if (p.length < 2) continue;
+    var label = cleanLabel(p.shift());
+    var bits = p.join(':').split(',').map(function(bit) { return trim(bit); }).filter(Boolean);
+    if (bits.length < 2) {
+      var lone = { section: section, id: taskId(label), label: label, start: 0, dur: 1, deps: [] };
+      out.tasks.push(lone);
+      out.byId[lone.id] = lone;
+      out.max = Math.max(out.max, 1);
+      continue;
+    }
+    while (bits.length && /^(active|done|crit|milestone)$/i.test(bits[0])) bits.shift();
+    var id = bits.length >= 3 ? taskId(label, bits.shift()) : taskId(label);
+    var startToken = bits[0] || '0ms';
+    var deps = [];
+    var start = parseTimeMs(startToken);
+    var after = /^after\s+(.+)$/i.exec(startToken);
+    if (after) {
+      deps = after[1].split(/\s+/).map(function(s) { return trim(s); }).filter(Boolean);
+      start = 0;
+      for (var d = 0; d < deps.length; d++) {
+        var prev = out.byId[deps[d]];
+        if (prev) start = Math.max(start, prev.start + prev.dur);
+      }
+    }
+    var dur = parseTimeMs(bits[1]);
+    if (dur <= 0) dur = 1;
+    var task = { section: section, id: id, label: label, start: start, dur: dur, deps: deps };
+    out.tasks.push(task);
+    out.byId[id] = task;
+    out.max = Math.max(out.max, start + dur);
+  }
+  if (out.max <= 0) out.max = 1;
+  return out;
+}
+
 function parsePie(src) {
   var lines = stripDirectives(src), items = [], title = '';
   for (var i = 0; i < lines.length; i++) {
@@ -1265,14 +1325,31 @@ function drawParticipant(ctx, label, cx, y, w, h, fs) {
   }
 }
 
+function sequenceRowUnits(messages) {
+  var out = [], total = 0;
+  for (var i = 0; i < messages.length; i++) {
+    var msg = messages[i] || {}, u = 1.0;
+    if (msg.kind === 'note') u = 1.22;
+    else if (msg.kind === 'blockStart' || msg.kind === 'blockMid' || msg.kind === 'blockEnd') u = 1.12;
+    else if (msg.kind === 'activate' || msg.kind === 'deactivate' || msg.kind === 'destroy') u = 0.82;
+    var text = msg.text || '';
+    if (text.length > 28) u += 0.18;
+    if (text.length > 46) u += 0.16;
+    out.push(u);
+    total += u;
+  }
+  return { units: out, total: total || 1 };
+}
+
 function drawSequence(ctx, seq, x, y, w, h) {
   ctx.clip(x, y, w, h);
   ctx.setColor('#000000');
   var n = Math.max(1, seq.parts.length);
   if (!seq.parts.length) seq.parts.push({ id: 'A', label: 'Participant' });
-  var headerH = 44, msgTop = 38, rowH = 60;
+  var headerH = 44, msgTop = 42, rowH = 66;
+  var rows = sequenceRowUnits(seq.messages);
   var boxW = Math.min(118, Math.max(76, (w - GRAPH_X_PAD * 2) / n - 10));
-  var rawH = headerH + msgTop + Math.max(1, seq.messages.length) * rowH + 8;
+  var rawH = headerH + msgTop + Math.max(1, rows.total) * rowH + 8;
   var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, n * boxW + (n - 1) * 24), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
   scale = Math.min(1.35, scale);
@@ -1287,14 +1364,19 @@ function drawSequence(ctx, seq, x, y, w, h) {
     ctx.setLineWidth(1); ctx.drawLine(px, top + headerH * scale, px, top + rawH * scale);
   }
   ctx.setFont(fs);
+  var rowOffset = 0;
   for (var m = 0; m < seq.messages.length; m++) {
-    var msg = seq.messages[m], yy = top + (headerH + msgTop + m * rowH) * scale;
+    var msg = seq.messages[m];
+    var rowUnit = rows.units[m] || 1;
+    var yy = top + (headerH + msgTop + rowOffset * rowH) * scale;
+    var bandH = rowH * rowUnit * scale;
+    rowOffset += rowUnit;
     if (msg.kind === 'note') {
-      drawSequenceNote(ctx, msg, xs, x, yy - rowH * scale * 0.36, w, rowH * scale * 0.80, fs);
+      drawSequenceNote(ctx, msg, xs, x, yy - bandH * 0.38, w, bandH * 0.76, fs);
       continue;
     }
     if (msg.kind === 'blockStart' || msg.kind === 'blockMid' || msg.kind === 'blockEnd') {
-      drawSequenceBlock(ctx, msg, x + PAD, yy - rowH * scale * 0.38, w - PAD * 2, rowH * scale * 0.72, fs);
+      drawSequenceBlock(ctx, msg, x + PAD, yy - bandH * 0.36, w - PAD * 2, bandH * 0.72, fs);
       continue;
     }
     if (msg.kind === 'activate' || msg.kind === 'deactivate' || msg.kind === 'destroy') {
@@ -1384,7 +1466,7 @@ function drawBars(ctx, items, x, y, w, h) {
   ctx.clip(x, y, w, h);
   var fs = FONT.small, lh = fs + 8;
   var rowStep = lh + 8, totalH = Math.max(0, items.length * rowStep - 8);
-  var yy = y + Math.max(8, (h - totalH) / 2);
+  var yy = y + GRAPH_Y_PAD + 8;
   ctx.setFont(fs);
   for (var i = 0; i < items.length && yy < y + h - lh; i++) {
     var text = (items[i].section ? items[i].section + ': ' : '') + items[i].text;
@@ -1396,6 +1478,110 @@ function drawBars(ctx, items, x, y, w, h) {
   }
   ctx.unclip();
   return Math.min(h, yy - y);
+}
+
+function drawGantt(ctx, gantt, x, y, w, h) {
+  ctx.clip(x, y, w, h);
+  var tasks = gantt.tasks || [];
+  var fs = FONT.small, axisFs = Math.max(9, fs - 2);
+  var rowH = Math.max(22, fs + 10), sectionH = Math.max(18, fs + 6);
+  var labelW = Math.min(188, Math.max(118, Math.floor(w * 0.34)));
+  var gx = x + PAD + labelW + GAP;
+  var gw = Math.max(1, w - PAD * 2 - labelW - GAP);
+  var yy = y + GRAPH_Y_PAD + 8;
+  if (gantt.title) yy += drawInlineText(ctx, gantt.title, x + PAD, yy, w - PAD * 2, fs, 1) + 4;
+  ctx.setFont(fs);
+  var max = Math.max(1, gantt.max || 1);
+  var sections = 0, lastSection = null;
+  for (var si = 0; si < tasks.length; si++) {
+    if ((tasks[si].section || '') !== lastSection) {
+      sections++;
+      lastSection = tasks[si].section || '';
+    }
+  }
+  var chartTop = yy;
+  var chartBottom = Math.min(y + h - GRAPH_Y_PAD - axisFs - 12, chartTop + sections * sectionH + tasks.length * rowH);
+  if (chartBottom <= chartTop + 8) {
+    ctx.unclip();
+    return Math.min(h, yy - y);
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  for (var gi = 0; gi <= 4; gi++) {
+    var tx = gx + Math.floor(gw * gi / 4);
+    ctx.drawLine(tx, chartTop, tx, chartBottom);
+  }
+  ctx.setLineWidth(2);
+  ctx.drawLine(gx, chartTop, gx + gw, chartTop);
+  ctx.drawLine(gx, chartBottom, gx + gw, chartBottom);
+  ctx.setLineWidth(1);
+  lastSection = null;
+  var pos = {};
+  for (var i = 0; i < tasks.length && yy < chartBottom - 4; i++) {
+    var t = tasks[i];
+    var section = t.section || '';
+    if (section !== lastSection) {
+      if (section) drawInlineText(ctx, section, x + PAD, yy, labelW, fs, 1);
+      ctx.drawLine(gx, yy + Math.floor(sectionH / 2), gx + gw, yy + Math.floor(sectionH / 2));
+      yy += sectionH;
+      lastSection = section;
+      if (yy >= chartBottom - 4) break;
+    }
+    drawInlineText(ctx, t.label, x + PAD, yy + 2, labelW, fs, 1);
+    var bx = gx + Math.floor(gw * t.start / max);
+    var bw = Math.max(3, Math.floor(gw * t.dur / max));
+    var by = yy + Math.floor((rowH - 12) / 2);
+    var barW = Math.min(bw, gx + gw - bx);
+    if (barW <= 5) {
+      var cy = by + 6;
+      ctx.fillPolygon([bx + 3, cy - 5, bx + 8, cy, bx + 3, cy + 5, bx - 2, cy]);
+      pos[t.id] = { x: bx - 2, y: cy - 5, w: 10, h: 10 };
+    } else {
+      ctx.setLineWidth(2);
+      ctx.strokeRect(bx, by, barW, 12);
+      ctx.setLineWidth(1);
+      ctx.drawLine(bx + 3, by + 6, bx + barW - 3, by + 6);
+      ctx.fillRect(bx, by, 3, 12);
+      ctx.fillRect(bx + barW - 3, by, 3, 12);
+      pos[t.id] = { x: bx, y: by, w: barW, h: 12 };
+    }
+    yy += rowH;
+  }
+  ctx.setColor('#000000');
+  for (var ai = 0; ai < tasks.length; ai++) {
+    var task = tasks[ai], here = pos[task.id], deps = task.deps || [];
+    if (!here || !deps.length) continue;
+    for (var di = 0; di < deps.length; di++) {
+      var from = pos[deps[di]];
+      if (!from) continue;
+      var sx = from.x + from.w + 3, sy = from.y + Math.floor(from.h / 2);
+      var ex = here.x - 4, ey = here.y + Math.floor(here.h / 2);
+      var midX = Math.min(ex - 6, Math.max(sx + 6, sx + Math.floor((ex - sx) / 2)));
+      if (ex <= sx + 12) {
+        midX = Math.min(gx + gw - 4, sx + 12);
+        ctx.drawLine(sx, sy, midX, sy);
+        ctx.drawLine(midX, sy, midX, ey);
+        arrow(ctx, midX, ey, ex, ey, false);
+      } else {
+        ctx.drawLine(sx, sy, midX, sy);
+        ctx.drawLine(midX, sy, midX, ey);
+        arrow(ctx, midX, ey, ex, ey, false);
+      }
+      ctx.setLineWidth(1);
+    }
+  }
+  ctx.setColor('#000000');
+  yy = chartBottom + 4;
+  ctx.setFont(axisFs);
+  drawInlineText(ctx, '0 ms', gx, yy, 70, axisFs, 1);
+  var mid = Math.round(max / 2) + ' ms';
+  var midM = ctx.measureText(mid);
+  ctx.fillText(mid, gx + Math.floor((gw - midM.width) / 2), yy);
+  var end = Math.round(max) + ' ms';
+  var m = ctx.measureText(end);
+  ctx.fillText(end, gx + gw - m.width, yy);
+  ctx.unclip();
+  return Math.min(h, yy - y + axisFs + 4);
 }
 
 function drawPie(ctx, pie, x, y, w, h) {
@@ -1900,7 +2086,7 @@ function renderDiagram(ctx, body, x, y, w, h) {
   if (type === 'state') return drawStateDiagram(ctx, parseStateDiagram(body), x, y, w, h);
   if (type === 'er') return drawERDiagram(ctx, parseERDiagram(body), x, y, w, h);
   if (type === 'mindmap') return drawMindmap(ctx, parseMindmap(body), x, y, w, h);
-  if (type === 'gantt') return drawBars(ctx, parseListDiagram(body, /^gantt\b/i), x, y, w, h);
+  if (type === 'gantt') return drawGantt(ctx, parseGantt(body), x, y, w, h);
   if (type === 'journey') return drawBars(ctx, parseListDiagram(body, /^journey\b/i), x, y, w, h);
   if (type === 'timeline') return drawTimeline(ctx, parseListDiagram(body, /^timeline\b/i), x, y, w, h);
   if (type === 'pie') return drawPie(ctx, parsePie(body), x, y, w, h);

@@ -1,0 +1,26 @@
+{
+  "title": "Late Write Options",
+  "text": "Decision: use urgent refill when write blocks.",
+  "columns": [
+    { "key": "option", "label": "Option", "weight": 1.0 },
+    { "key": "meaning", "label": "Meaning", "weight": 1.3 },
+    { "key": "tradeoff", "label": "Tradeoff", "weight": 1.3 }
+  ],
+  "rows": [
+    {
+      "option": "Refill urgently",
+      "meaning": "Write next chunk now.",
+      "tradeoff": "Chosen: fast recovery."
+    },
+    {
+      "option": "More queue",
+      "meaning": "Buffer more ahead.",
+      "tradeoff": "More latency."
+    },
+    {
+      "option": "Simpler synth",
+      "meaning": "Reduce voices.",
+      "tradeoff": "Only helps CPU."
+    }
+  ]
+}

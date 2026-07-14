@@ -1,36 +1,16 @@
 {
-  "title": "Sound Questions",
-  "text": "Core choices for making chord progression playback stable and musical.",
+  "title": "Sound Decisions",
+  "text": "No open playback questions.",
   "columns": [
     { "key": "area", "label": "Area", "weight": 1.0 },
-    { "key": "question", "label": "Question", "weight": 1.7 },
-    { "key": "default", "label": "Default", "weight": 1.0 }
+    { "key": "decision", "label": "Decision", "weight": 1.6 },
+    { "key": "why", "label": "Why", "weight": 1.5 }
   ],
   "rows": [
     {
-      "area": "Engine",
-      "question": "JS synth, native hot loop, or prerender?",
-      "default": "native hot loop"
-    },
-    {
-      "area": "Timing",
-      "question": "How far ahead should chunks queue?",
-      "default": "balanced"
-    },
-    {
-      "area": "Pattern",
-      "question": "Strum, arp, or riff per genre?",
-      "default": "pattern map"
-    },
-    {
-      "area": "Metronome",
-      "question": "Separate flag or scheduled voice?",
-      "default": "voice"
-    },
-    {
-      "area": "Mix",
-      "question": "Chord, click, and attack balance?",
-      "default": "softer click"
+      "area": "Jitter",
+      "decision": "Urgent refill",
+      "why": "Recover queue lead quickly."
     }
   ]
 }

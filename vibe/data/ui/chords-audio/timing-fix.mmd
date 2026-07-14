@@ -1,0 +1,11 @@
+gantt
+  title Proposed timing
+  section Startup
+  prebuffer 1-2 chunks : prebuffer, 0ms, 120ms
+  play sooner : play, after prebuffer, 44ms
+  section Playback
+  write ahead 60 ms : write, 0ms, 60ms
+  read playback head 2 ms : read, after write, 2ms
+  update highlight 8 ms : highlight, after read, 8ms
+  section Recovery
+  urgent refill 40 ms : refill, after read, 40ms

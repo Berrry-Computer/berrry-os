@@ -1,3 +1,4 @@
+// Reload marker: data-backed question pages should refresh after data edits.
 function loadQuestions(env, p) {
   if (p.path && env.fs && env.fs.read) {
     var raw = env.fs.read(p.path);
@@ -38,14 +39,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = PAD;
+    var ly = layoutY(PAD);
     ctx.setFont(FONT.section);
-    ctx.fillText((data && data.title) || 'Questions', PAD, y);
-    y += FONT.section + GAP * 2;
+    ly.text(ctx, (data && data.title) || 'Questions', { x: PAD, gap: GAP * 2 });
 
     if (!qs.length) {
       ctx.setFont(FONT.body);
-      ctx.fillText('No questions.', PAD, y);
+      ly.text(ctx, 'No questions.', { x: PAD });
       return;
     }
 
@@ -53,24 +53,25 @@ module.exports = {
     for (var qi = 0; qi < qs.length; qi++) totalOptions += (qs[qi].options || []).length;
     var minLabelH = qs.length * (FONT.body + 5 + 4);
     var gaps = Math.max(0, totalOptions - 1) * 4 + qs.length * GAP;
-    var availForButtons = Math.max(1, env.h - y - PAD - minLabelH - gaps);
-    var btnH = Math.max(28, Math.min(44, Math.floor(availForButtons / Math.max(1, totalOptions))));
-    var btnGap = btnH < 36 ? 4 : GAP;
+    var availForButtons = Math.max(1, env.h - ly.y - PAD - minLabelH - gaps);
+    var btnH = Math.max(30, Math.min(40, Math.floor(availForButtons / Math.max(1, totalOptions))));
+    var btnGap = btnH < 36 ? 4 : 6;
 
-    for (var i = 0; i < qs.length && y < env.h - PAD; i++) {
+    for (var i = 0; i < qs.length && ly.y < env.h - PAD; i++) {
       var q = qs[i], id = q.id || ('q' + i);
       ctx.setFont(FONT.body);
       var qLines = wrapText(ctx, q.label || q.question || id, env.w - PAD * 2);
-      for (var l = 0; l < qLines.length; l++) ctx.fillText(qLines[l], PAD, y + l * (FONT.body + 5));
-      y += qLines.length * (FONT.body + 5) + Math.max(4, Math.floor(btnGap / 2));
+      for (var l = 0; l < qLines.length; l++) ly.text(ctx, qLines[l], { x: PAD, gap: l === qLines.length - 1 ? Math.max(4, Math.floor(btnGap / 2)) : 3 });
 
       var opts = q.options || [];
-      for (var o = 0; o < opts.length && y < env.h - PAD; o++) {
+      for (var o = 0; o < opts.length && ly.y < env.h - PAD; o++) {
         var opt = opts[o], val = opt.value || opt.label || String(opt);
         var label = opt.label || String(opt);
         var hit = 'q:' + id + ':' + o;
         var picked = s.answers[id] === val;
-        if (drawButton(ctx, env, label, PAD, y, env.w - PAD * 2, btnH, hit, { filled: picked })) {
+        ctx.setFont(FONT.small);
+        var by = ly.reserve(btnH);
+        if (drawButton(ctx, env, label, PAD, by, env.w - PAD * 2, btnH, hit, { filled: picked, compact: true })) {
           s.answers[id] = val;
           if (data && data.answersKey && env.cacheShared) {
             var merged = env.cacheShared('pager.answers.' + data.answersKey) || {};
@@ -84,9 +85,9 @@ module.exports = {
             answers: s.answers
           });
         }
-        y += btnH + btnGap;
+        ly.gap(btnGap);
       }
-      y += Math.max(4, Math.floor(btnGap / 2));
+      ly.gap(Math.max(4, Math.floor(btnGap / 2)));
     }
   }
 };
