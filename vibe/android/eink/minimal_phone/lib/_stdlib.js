@@ -116,6 +116,11 @@ function uiCompactPagerHeight(env) {
 }
 
 function uiRoundedCornerSafeInset(env) {
+  var hasRoundedCorners =
+    !!(env && env.screen && (env.screen.roundedCorners || env.screen.cornerRadius > 0)) ||
+    !!(env && env.system && (env.system.roundedCorners || env.system.cornerRadius > 0));
+  if (!hasRoundedCorners) return PAD;
+
   var w = env && env.w ? env.w : 0;
   var h = env && env.h ? env.h : 0;
   var basis = Math.min(w || 0, h || 0);
@@ -125,12 +130,10 @@ function uiRoundedCornerSafeInset(env) {
 }
 
 function uiFooterBottomPad(env) {
-  var h = env && env.h ? env.h : UI_REF_H;
-  var edgePad = clamp(Math.round(h * 0.02), GAP, GAP * 3);
-  // Main footer controls need vertical clearance from the rounded bottom
-  // corners too. Full-bleed art and scrollable content should extend to the
-  // edge and only use this helper for fixed controls or paging chrome.
-  var cornerPad = Math.floor(uiRoundedCornerSafeInset(env) * 0.45);
+  var edgePad = GAP;
+  // Square screens should keep the pager's own top/bottom padding balanced.
+  // Rounded-corner screens get extra clearance for fixed footer chrome.
+  var cornerPad = Math.floor(uiRoundedCornerSafeInset(env) * 0.25);
   return Math.max(edgePad, cornerPad);
 }
 
