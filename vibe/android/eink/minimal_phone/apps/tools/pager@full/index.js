@@ -83,6 +83,7 @@ module.exports = {
       h: contentH,
       rowH: contentH,
       cols: 1,
+      margin: p.margin != null ? p.margin : PAD,
       stateKey: 'page',
       wrap: false,
       indicator: false,

@@ -11,12 +11,13 @@ const WEB_KEYS = {
 function browserChrome(env) {
     var bottomPad = uiFooterBottomPad(env);
     var footerInset = uiFooterHorizontalInset(env);
-    var headerH = uiPagerHeight(env, { base: 108, min: 82, max: 132 });
-    var footerH = uiPagerHeight(env, { base: 96, min: 76, max: 120 }) + bottomPad;
+    var headerH = uiPagerHeight(env, { base: 76, min: 64, max: 96 });
+    var footerH = uiPagerHeight(env, { base: 78, min: 64, max: 96 }) + bottomPad;
     if (headerH + footerH > env.h - 120) {
-        headerH = Math.max(72, Math.floor(env.h * 0.13));
-        footerH = Math.max(68, Math.floor(env.h * 0.12));
+        headerH = Math.max(58, Math.floor(env.h * 0.1));
+        footerH = Math.max(62, Math.floor(env.h * 0.1));
     }
+    var navW = uiTouchSize(env, 72, { min: 60, max: 92 });
     return {
         headerH: headerH,
         footerH: footerH,
@@ -25,8 +26,10 @@ function browserChrome(env) {
         contentY: headerH,
         contentH: Math.max(1, env.h - headerH - footerH),
         footerY: env.h - footerH,
-        backW: uiTouchSize(env, 104, { min: 84, max: 132 }),
-        barPad: Math.max(GAP, Math.floor(PAD * 0.7)),
+        backW: navW,
+        tabW: navW,
+        footerBtn: uiTouchSize(env, 68, { min: 56, max: 82 }),
+        barPad: GAP,
     };
 }
 
@@ -102,17 +105,17 @@ function syncOverlay(env, s, chrome) {
 function drawHeader(ctx, env, s, chrome) {
     ctx.setColor('#000000');
     env.hitZone(0, 0, chrome.backW, chrome.headerH, 'back_btn');
-    var iconSz = uiIconSize(env, 58, { min: 46, max: 78 });
+    var iconSz = uiIconSize(env, 44, { min: 34, max: 58 });
     drawIcon(ctx, 'back', Math.floor((chrome.backW - iconSz) / 2),
         Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
 
     var urlX = chrome.backW;
-    var tabW = chrome.backW;
+    var tabW = chrome.tabW;
     var tabX = env.w - tabW;
     var urlW = Math.max(1, tabX - urlX - chrome.barPad);
     ctx.setFont(FONT.small);
     var textM = ctx.measureText('https://');
-    var barH = clamp(chrome.headerH - chrome.barPad * 2, textM.height + GAP * 3, 88);
+    var barH = clamp(chrome.headerH - chrome.barPad * 2, textM.height + GAP * 2, 62);
     var barY = Math.floor((chrome.headerH - barH) / 2);
 
     ctx.setLineWidth(uiControlStroke(env));
@@ -139,11 +142,11 @@ function drawHeader(ctx, env, s, chrome) {
 function drawStartPage(ctx, env, s, chrome) {
     ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
     ctx.setColor('#000000');
-    ctx.setFont(FONT.title);
-    centerText(ctx, 'Browser', chrome.contentY + Math.max(PAD, Math.floor(chrome.contentH * 0.12)), env.w);
+    ctx.setFont(FONT.section);
+    centerText(ctx, 'Browser', chrome.contentY + Math.max(GAP * 2, Math.floor(chrome.contentH * 0.08)), env.w);
 
-    var rowH = Math.max(48, FONT.body + PAD);
-    var y = chrome.contentY + Math.max(70, Math.floor(chrome.contentH * 0.22));
+    var rowH = Math.max(44, FONT.body + GAP * 3);
+    var y = chrome.contentY + Math.max(54, Math.floor(chrome.contentH * 0.16));
     var x = PAD;
     var w = env.w - PAD * 2;
     ctx.setFont(FONT.body);
@@ -174,11 +177,11 @@ function drawTabButton(ctx, env, x, y, w, h, count) {
 }
 
 function chromeTouchRects(env, chrome) {
-    var tabW = chrome.backW;
+    var tabW = chrome.tabW;
     var tabX = env.w - tabW;
     var y = chrome.footerY + RULE;
     var h = Math.max(1, chrome.footerH - RULE - chrome.bottomPad);
-    var btn = Math.min(uiTouchSize(env, 96, { min: 76, max: 112 }), h);
+    var btn = Math.min(chrome.footerBtn, h);
     var btnY = y + Math.floor((h - btn) / 2);
     var leftX = chrome.footerInset;
     return {
@@ -207,7 +210,7 @@ function drawFooter(ctx, env, s, chrome, loading) {
 
     var y = chrome.footerY + RULE;
     var h = Math.max(1, chrome.footerH - RULE - chrome.bottomPad);
-    var btn = Math.min(uiTouchSize(env, 96, { min: 76, max: 112 }), h);
+    var btn = Math.min(chrome.footerBtn, h);
     var btnY = y + Math.floor((h - btn) / 2);
     ctx.setFont(FONT.small);
 
@@ -237,12 +240,12 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
     ctx.clear('#ffffff');
     ctx.setColor('#000000');
 
-    var iconSz = uiIconSize(env, 58, { min: 46, max: 78 });
+    var iconSz = uiIconSize(env, 44, { min: 34, max: 58 });
     env.hitZone(0, 0, chrome.backW, chrome.headerH, 'tabs_back');
     drawIcon(ctx, 'back', Math.floor((chrome.backW - iconSz) / 2),
         Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
 
-    var plusW = chrome.backW;
+    var plusW = chrome.tabW;
     env.hitZone(env.w - plusW, 0, plusW, chrome.headerH, 'new_tab');
     drawIcon(ctx, 'plus', env.w - plusW + Math.floor((plusW - iconSz) / 2),
         Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
