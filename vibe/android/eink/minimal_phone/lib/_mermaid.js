@@ -1484,12 +1484,13 @@ function drawGantt(ctx, gantt, x, y, w, h) {
   ctx.clip(x, y, w, h);
   var tasks = gantt.tasks || [];
   var fs = FONT.small, axisFs = Math.max(9, fs - 2);
-  var rowH = Math.max(22, fs + 10), sectionH = Math.max(18, fs + 6);
-  var labelW = Math.min(188, Math.max(118, Math.floor(w * 0.34)));
-  var gx = x + PAD + labelW + GAP;
-  var gw = Math.max(1, w - PAD * 2 - labelW - GAP);
+  var rowH = Math.max(24, fs + 12), sectionH = Math.max(22, fs + 9);
+  var hp = Math.max(4, Math.floor(PAD / 2));
+  var labelW = Math.min(210, Math.max(132, Math.floor(w * 0.38)));
+  var gx = x + hp + labelW + GAP;
+  var gw = Math.max(1, w - hp * 2 - labelW - GAP);
   var yy = y + GRAPH_Y_PAD + 8;
-  if (gantt.title) yy += drawInlineText(ctx, gantt.title, x + PAD, yy, w - PAD * 2, fs, 1) + 4;
+  if (gantt.title) yy += drawInlineText(ctx, gantt.title, x + hp, yy, w - hp * 2, fs, 1) + 4;
   ctx.setFont(fs);
   var max = Math.max(1, gantt.max || 1);
   var sections = 0, lastSection = null;
@@ -1521,29 +1522,45 @@ function drawGantt(ctx, gantt, x, y, w, h) {
     var t = tasks[i];
     var section = t.section || '';
     if (section !== lastSection) {
-      if (section) drawInlineText(ctx, section, x + PAD, yy, labelW, fs, 1);
+      if (section) {
+        ctx.setColor('#000000');
+        ctx.fillRect(x + hp, yy, labelW - 2, sectionH - 3);
+        ctx.setColor('#FFFFFF');
+        ctx.setFont(fs);
+        var st = truncateText(ctx, section, labelW - 12);
+        ctx.fillText(st, x + hp + 6, yy + Math.floor((sectionH - fs) / 2));
+        ctx.setColor('#000000');
+      }
+      ctx.setLineWidth(2);
       ctx.drawLine(gx, yy + Math.floor(sectionH / 2), gx + gw, yy + Math.floor(sectionH / 2));
+      ctx.setLineWidth(1);
       yy += sectionH;
       lastSection = section;
       if (yy >= chartBottom - 4) break;
     }
-    drawInlineText(ctx, t.label, x + PAD, yy + 2, labelW, fs, 1);
+    ctx.setColor('#000000');
+    ctx.fillRect(x + hp + 3, yy + Math.floor(rowH / 2) - 2, 4, 4);
+    ctx.setFont(fs);
+    var taskLabel = truncateText(ctx, t.label, labelW - 18);
+    ctx.fillText(taskLabel, x + hp + 12, yy + Math.floor((rowH - fs) / 2));
+    ctx.setLineWidth(1);
+    ctx.drawLine(x + hp, yy + rowH - 1, gx + gw, yy + rowH - 1);
     var bx = gx + Math.floor(gw * t.start / max);
     var bw = Math.max(3, Math.floor(gw * t.dur / max));
-    var by = yy + Math.floor((rowH - 12) / 2);
+    var by = yy + Math.floor((rowH - 14) / 2);
     var barW = Math.min(bw, gx + gw - bx);
     if (barW <= 5) {
-      var cy = by + 6;
+      var cy = by + 7;
       ctx.fillPolygon([bx + 3, cy - 5, bx + 8, cy, bx + 3, cy + 5, bx - 2, cy]);
       pos[t.id] = { x: bx - 2, y: cy - 5, w: 10, h: 10 };
     } else {
-      ctx.setLineWidth(2);
-      ctx.strokeRect(bx, by, barW, 12);
-      ctx.setLineWidth(1);
-      ctx.drawLine(bx + 3, by + 6, bx + barW - 3, by + 6);
-      ctx.fillRect(bx, by, 3, 12);
-      ctx.fillRect(bx + barW - 3, by, 3, 12);
-      pos[t.id] = { x: bx, y: by, w: barW, h: 12 };
+      ctx.fillRect(bx, by, barW, 14);
+      if (barW > 12) {
+        ctx.setColor('#FFFFFF');
+        ctx.drawLine(bx + 4, by + 7, bx + barW - 4, by + 7);
+        ctx.setColor('#000000');
+      }
+      pos[t.id] = { x: bx, y: by, w: barW, h: 14 };
     }
     yy += rowH;
   }

@@ -113,7 +113,7 @@ module.exports = {
       }
     });
 
-    if (res.page !== s.page && env.cacheShared) {
+    if (env.cacheShared) {
       env.cacheShared('_modalHdr', { title: pageTitle(pages[res.page], res.page, pages.length) });
     }
     if (showControls) {
