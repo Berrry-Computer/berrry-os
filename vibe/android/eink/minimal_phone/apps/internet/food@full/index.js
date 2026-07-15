@@ -9,6 +9,7 @@
 var _food = null;
 var _foodFile = null;
 var _foodMtime = 0;
+var _menu = null;
 
 function dateKey(env) {
   var t = env.system && env.system.time;
@@ -55,15 +56,24 @@ function newestFoodFile(env) {
     }
   }
 
+  var best = null;
+  var bestMtime = -1;
   for (var d = 0; d < dates.length; d++) {
     var base = joinPath('summary', dates[d]);
     var slugs = readDir(env, base).sort();
     for (var s = 0; s < slugs.length; s++) {
       var rel = base + '/' + slugs[s] + '/food.json';
-      if (hasFile(env, rel)) return rel;
+      if (!hasFile(env, rel)) continue;
+      var st = env.fs && env.fs.stat && env.fs.stat(rel);
+      var mt = (st && st.mtime) || 0;
+      if (!best || mt > bestMtime) {
+        best = rel;
+        bestMtime = mt;
+      }
     }
+    if (best && dates[d] === today) return best;
   }
-  return null;
+  return best;
 }
 
 function foodFile(env) {
@@ -77,13 +87,39 @@ function foodFile(env) {
 function loadFood(env) {
   var file = foodFile(env);
   _foodFile = file;
+  _menu = null;
   if (!file) { _food = null; _foodMtime = 0; return null; }
   var raw = env.fs && env.fs.read && env.fs.read(file);
   if (!raw) { _food = null; _foodMtime = 0; return null; }
   try { _food = JSON.parse(raw); } catch (e) { _food = null; }
+  loadMenu(env, file);
   var st = env.fs && env.fs.stat && env.fs.stat(file);
   _foodMtime = (st && st.mtime) || 0;
   return _food;
+}
+
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^\s+|\s+$/g, '');
+}
+
+function loadMenu(env, foodPath) {
+  _menu = {};
+  if (!foodPath) return;
+  try {
+    var raw = env.fs && env.fs.read && env.fs.read(siblingPath(foodPath, 'menu.json'));
+    if (!raw) return;
+    var data = JSON.parse(raw);
+    var items = (data && data.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var key = normName(it.name);
+      if (key && it.try && it.try.length) _menu[key] = it.try;
+    }
+  } catch (e) { _menu = {}; }
 }
 
 function freshFood(env) {
@@ -111,11 +147,45 @@ function statusText(it) {
   return it.open_hint ? 'hours?' : 'check';
 }
 
+function menuPicks(it) {
+  if (!_menu || !it) return null;
+  var name = normName(it.name);
+  if (_menu[name]) return _menu[name];
+  for (var k in _menu) {
+    if (!Object.prototype.hasOwnProperty.call(_menu, k)) continue;
+    if ((name && k.indexOf(name) >= 0) || (k && name.indexOf(k) >= 0)) return _menu[k];
+  }
+  return null;
+}
+
+function mapParams() {
+  var p = siblingPath(_foodFile || '', 'map.json');
+  return { path: p, pins: p };
+}
+
+function openMap(env) {
+  if (!_foodFile) return;
+  env.navigate('app.map@full()', mapParams());
+}
+
+function isFillerChain(it) {
+  var n = normName(it && it.name);
+  return n === 'starbucks' || n === 'mcdonald s' || n === 'chipotle' || n === 'jamba';
+}
+
+function visibleItems(items) {
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    if (!isFillerChain(items[i])) out.push(items[i]);
+  }
+  return out;
+}
+
 function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var id = 'food_' + idx;
-  env.hitZone(x, y, w, h, id);
+  registerHitZone(env, x, y, w, h, id);
   if (env.input.hit === id && _foodFile) {
-    env.navigate('app.map@full()', { path: siblingPath(_foodFile, 'map.json') });
+    openMap(env);
     return true;
   }
 
@@ -153,7 +223,9 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var line2 = [it.kind, it.walk, it.addr].filter(Boolean).join(' · ');
   ctx.fillText(truncateText(ctx, line2, rw), tx, y + 38);
 
-  var line3 = it.open_hint || it.hours || (it.verified ? 'verified' : 'unverified hours');
+  var picks = menuPicks(it);
+  var line3 = picks ? ('Meal ideas: ' + picks.slice(0, 3).join(', ')) :
+    ('Hours: ' + (it.open_hint || it.hours || (it.verified ? 'verified' : 'unverified')));
   ctx.fillText(truncateText(ctx, line3, rw), tx, y + 60);
   return false;
 }
@@ -168,6 +240,7 @@ module.exports = {
   destroy: function() {
     _food = null;
     _foodFile = null;
+    _menu = null;
   },
 
   render: function(ctx, env) {
@@ -181,10 +254,18 @@ module.exports = {
 
     var subtitle = food && food.subtitle;
     if (rs) subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
+    if (env.embedded && env.cacheShared) {
+      env.cacheShared('_modalHdr', { title: (food && food.title) || 'Food', subtitle: subtitle || '', action: 'Map' });
+      if (env.cacheShared('_modalActionFired')) {
+        env.cacheShared('_modalActionFired', null);
+        openMap(env);
+        return;
+      }
+    }
     var y = drawHeader(ctx, env, (food && food.title) || 'Food', subtitle ? { subtitle: subtitle } : null);
 
     var W = env.w, H = env.h;
-    var items = (food && food.items) || [];
+    var items = visibleItems((food && food.items) || []);
     if (!items.length) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
@@ -211,7 +292,7 @@ module.exports = {
     ctx.setColor('#000000');
     drawButton(ctx, env, 'Open map', (W - btnW) / 2, mapY, btnW, btnH, 'open_map', { filled: true });
     if (env.input.hit === 'open_map' && _foodFile) {
-      env.navigate('app.map@full()', { path: siblingPath(_foodFile, 'map.json') });
+      openMap(env);
     }
   }
 };
