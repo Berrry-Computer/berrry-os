@@ -777,11 +777,37 @@ static JSValueRef js_ctx_unclip(JSContextRef ctx, JSObjectRef function, JSObject
     return JSValueMakeUndefined(ctx);
 }
 
+static int option_int(JSContextRef ctx, JSObjectRef obj, const char* name, int fallback) {
+    JSValueRef v = get_prop(ctx, obj, name);
+    if (JSValueIsUndefined(ctx, v) || JSValueIsNull(ctx, v)) return fallback;
+    double n = JSValueToNumber(ctx, v, NULL);
+    if (n != n) return fallback;
+    return (int)n;
+}
+
+static void parse_dither_options(JSContextRef ctx, JSObjectRef opts, int* dither, int* levels) {
+    if (!opts) return;
+    JSValueRef dv = get_prop(ctx, opts, "dither");
+    if (JSValueIsString(ctx, dv)) {
+        char* s = jsvalue_to_cstring(ctx, dv);
+        if (s) {
+            if (strcmp(s, "atkinson") == 0) *dither = 1;
+            else if (strcmp(s, "bayer") == 0 || strcmp(s, "ordered") == 0) *dither = 2;
+            else if (strcmp(s, "none") == 0) *dither = 0;
+            free(s);
+        }
+    }
+    *levels = option_int(ctx, opts, "levels", *levels);
+    *levels = option_int(ctx, opts, "ditherLevels", *levels);
+    *levels = option_int(ctx, opts, "grayLevels", *levels);
+}
+
 /* ctx.blitLuma(uint8array, srcW, srcH, dstX, dstY, dstW, dstH, opts)
  * Fast push of an 8-bit grayscale buffer to the widget's slot of the fb.
  * Honors draw_offset/clip like fillRect. opts.dither: 'none' (default),
  * 'atkinson' (error-diffusion, prettier but temporally chaotic on live
- * input), or 'bayer' (8x8 ordered, stable frame-to-frame). */
+ * input), or 'bayer' (8x8 ordered, stable frame-to-frame).
+ * opts.levels sets Bayer gray levels; native normalizes to a power of two. */
 static JSValueRef js_ctx_blitLuma(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -803,18 +829,11 @@ static JSValueRef js_ctx_blitLuma(JSContextRef ctx, JSObjectRef function, JSObje
         return JSValueMakeUndefined(ctx);
 
     int dither = 0;
+    int dither_levels = 2;
     if (argc >= 8 && JSValueIsObject(ctx, args[7])) {
-        JSValueRef dv = get_prop(ctx, JSValueToObject(ctx, args[7], NULL), "dither");
-        if (JSValueIsString(ctx, dv)) {
-            char* s = jsvalue_to_cstring(ctx, dv);
-            if (s) {
-                if (strcmp(s, "atkinson") == 0) dither = 1;
-                else if (strcmp(s, "bayer") == 0 || strcmp(s, "ordered") == 0) dither = 2;
-            }
-            free(s);
-        }
+        parse_dither_options(ctx, JSValueToObject(ctx, args[7], NULL), &dither, &dither_levels);
     }
-    fb_blit_luma(b->fb, data, sw, sh, dx, dy, dw, dh, dither);
+    fb_blit_luma(b->fb, data, sw, sh, dx, dy, dw, dh, dither, dither_levels);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1979,7 +1998,12 @@ static JSValueRef js_env_image(JSContextRef ctx, JSObjectRef function, JSObjectR
     int y = (int)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
     int w = (int)JSValueToNumber(ctx, args[3], NULL);
     int h = (int)JSValueToNumber(ctx, args[4], NULL);
-    int ok = image_draw(b->fb, path, x, y, w, h);
+    int dither = 0;
+    int dither_levels = 2;
+    if (argc >= 6 && JSValueIsObject(ctx, args[5])) {
+        parse_dither_options(ctx, JSValueToObject(ctx, args[5], NULL), &dither, &dither_levels);
+    }
+    int ok = image_draw_dither_levels(b->fb, path, x, y, w, h, dither, dither_levels);
     return JSValueMakeBoolean(ctx, ok);
 }
 
@@ -2000,6 +2024,81 @@ static JSValueRef js_env_imageInfo(JSContextRef ctx, JSObjectRef function, JSObj
     JSStringRelease(wKey);
     JSStringRelease(hKey);
     return obj;
+}
+
+static void typed_array_free(void* bytes, void* deallocatorContext) {
+    (void)deallocatorContext;
+    free(bytes);
+}
+
+static JSValueRef make_image_pixels(JSContextRef ctx, const char* path, const char* format) {
+    int w = 0, h = 0;
+    uint8_t* data = NULL;
+    size_t len = 0;
+    if (!image_pixels(path, format, &w, &h, &data, &len)) return JSValueMakeNull(ctx);
+
+    JSObjectRef arr = JSObjectMakeTypedArrayWithBytesNoCopy(
+        ctx, kJSTypedArrayTypeUint8Array, data, len, typed_array_free, NULL, NULL);
+    if (!arr) {
+        free(data);
+        return JSValueMakeNull(ctx);
+    }
+
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    JSStringRef widthKey = JSStringCreateWithUTF8CString("width");
+    JSStringRef heightKey = JSStringCreateWithUTF8CString("height");
+    JSStringRef formatKey = JSStringCreateWithUTF8CString("format");
+    JSStringRef dataKey = JSStringCreateWithUTF8CString("data");
+    JSStringRef formatStr = JSStringCreateWithUTF8CString(format && *format ? format : "luma");
+
+    JSObjectSetProperty(ctx, obj, widthKey, JSValueMakeNumber(ctx, w), 0, NULL);
+    JSObjectSetProperty(ctx, obj, heightKey, JSValueMakeNumber(ctx, h), 0, NULL);
+    JSObjectSetProperty(ctx, obj, formatKey, JSValueMakeString(ctx, formatStr), 0, NULL);
+    JSObjectSetProperty(ctx, obj, dataKey, arr, 0, NULL);
+
+    JSStringRelease(widthKey);
+    JSStringRelease(heightKey);
+    JSStringRelease(formatKey);
+    JSStringRelease(dataKey);
+    JSStringRelease(formatStr);
+    return obj;
+}
+
+static JSValueRef js_env_imagePixels(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char path[512];
+    JSStringRef sref = JSValueToStringCopy(ctx, args[0], NULL);
+    JSStringGetUTF8CString(sref, path, sizeof(path));
+    JSStringRelease(sref);
+
+    const char* format = "luma";
+    char fmt[16] = "luma";
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSValueRef fv = get_prop(ctx, JSValueToObject(ctx, args[1], NULL), "format");
+        if (JSValueIsString(ctx, fv)) {
+            char* fs = jsvalue_to_cstring(ctx, fv);
+            if (fs) {
+                if (strcmp(fs, "rgb") == 0 || strcmp(fs, "rgba") == 0 || strcmp(fs, "luma") == 0) {
+                    strncpy(fmt, fs, sizeof(fmt) - 1);
+                    fmt[sizeof(fmt) - 1] = '\0';
+                    format = fmt;
+                }
+                free(fs);
+            }
+        }
+    }
+    return make_image_pixels(ctx, path, format);
+}
+
+static JSValueRef js_env_imageLuma(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    if (argc < 1) return JSValueMakeNull(ctx);
+    char path[512];
+    JSStringRef sref = JSValueToStringCopy(ctx, args[0], NULL);
+    JSStringGetUTF8CString(sref, path, sizeof(path));
+    JSStringRelease(sref);
+    return make_image_pixels(ctx, path, "luma");
 }
 
 static JSValueRef js_env_fileExists(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -3200,6 +3299,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "fileExists", js_env_fileExists);
     register_func(ctx, env, "image", js_env_image);
     register_func(ctx, env, "imageInfo", js_env_imageInfo);
+    register_func(ctx, env, "imagePixels", js_env_imagePixels);
+    register_func(ctx, env, "imageLuma", js_env_imageLuma);
 
     /* web (Android WebView overlay) */
     JSObjectRef web = JSObjectMake(ctx, NULL, NULL);

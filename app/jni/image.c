@@ -273,8 +273,49 @@ int image_info(const char* path, int* out_w, int* out_h) {
     return 1;
 }
 
+int image_pixels(const char* path, const char* format, int* out_w, int* out_h, uint8_t** out_data, size_t* out_len) {
+    CachedImage* img = load_image(path);
+    if (!img || !out_w || !out_h || !out_data || !out_len) return 0;
+
+    int channels = 1;
+    if (format && strcmp(format, "rgb") == 0) channels = 3;
+    else if (format && strcmp(format, "rgba") == 0) channels = 4;
+    else channels = 1;
+
+    size_t n = (size_t)img->w * img->h;
+    size_t len = n * channels;
+    uint8_t* out = (uint8_t*)malloc(len);
+    if (!out) return 0;
+
+    for (size_t i = 0; i < n; i++) {
+        uint32_t p = img->pixels[i];
+        uint8_t r = p & 0xFF;
+        uint8_t g = (p >> 8) & 0xFF;
+        uint8_t b = (p >> 16) & 0xFF;
+        uint8_t a = (p >> 24) & 0xFF;
+        if (channels == 1) {
+            out[i] = (uint8_t)((r * 30 + g * 59 + b * 11) / 100);
+        } else if (channels == 3) {
+            out[i * 3 + 0] = r;
+            out[i * 3 + 1] = g;
+            out[i * 3 + 2] = b;
+        } else {
+            out[i * 4 + 0] = r;
+            out[i * 4 + 1] = g;
+            out[i * 4 + 2] = b;
+            out[i * 4 + 3] = a;
+        }
+    }
+
+    *out_w = img->w;
+    *out_h = img->h;
+    *out_data = out;
+    *out_len = len;
+    return 1;
+}
+
 /* Nearest-neighbor scale blit with clipping */
-int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_w, int dst_h) {
+int image_draw_dither_levels(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_w, int dst_h, int dither, int dither_levels) {
     CachedImage* img = load_image(path);
     if (!img) return 0;
 
@@ -291,6 +332,21 @@ int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_
     /* Center within destination rect */
     int off_x = dst_x + (dst_w - draw_w) / 2;
     int off_y = dst_y + (dst_h - draw_h) / 2;
+
+    if (dither) {
+        uint8_t* luma = (uint8_t*)malloc((size_t)src_w * src_h);
+        if (!luma) return 0;
+        for (int i = 0; i < src_w * src_h; i++) {
+            uint32_t p = src[i];
+            int r = p & 0xFF;
+            int g = (p >> 8) & 0xFF;
+            int b = (p >> 16) & 0xFF;
+            luma[i] = (uint8_t)((r * 30 + g * 59 + b * 11) / 100);
+        }
+        fb_blit_luma(fb, luma, src_w, src_h, off_x, off_y, draw_w, draw_h, dither, dither_levels);
+        free(luma);
+        return 1;
+    }
 
     /* Clip bounds */
     int clip_x0 = 0, clip_y0 = 0, clip_x1 = fb->w, clip_y1 = fb->h;
@@ -337,4 +393,12 @@ int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_
     }
 
     return 1;
+}
+
+int image_draw_dither(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_w, int dst_h, int dither) {
+    return image_draw_dither_levels(fb, path, dst_x, dst_y, dst_w, dst_h, dither, 2);
+}
+
+int image_draw(FrameBuffer* fb, const char* path, int dst_x, int dst_y, int dst_w, int dst_h) {
+    return image_draw_dither(fb, path, dst_x, dst_y, dst_w, dst_h, 0);
 }

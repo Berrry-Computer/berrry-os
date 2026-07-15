@@ -280,8 +280,16 @@ void fb_draw_glyph(FrameBuffer* fb, unsigned char* bitmap, int bw, int bh,
     fb->dirty = 1;
 }
 
+static int normalize_bayer_levels(int levels) {
+    if (levels < 2) return 2;
+    if (levels > 256) return 256;
+    int p = 1;
+    while ((p << 1) <= levels) p <<= 1;
+    return p < 2 ? 2 : p;
+}
+
 void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
-                  int dx, int dy, int dw, int dh, int dither) {
+                  int dx, int dy, int dw, int dh, int dither, int dither_levels) {
     if (!fb || !luma || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
 
     int cx0 = 0, cy0 = 0, cx1 = fb->w, cy1 = fb->h;
@@ -306,6 +314,8 @@ void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
             15,47, 7,39,13,45, 5,37,
             63,31,55,23,61,29,53,21
         };
+        int levels = normalize_bayer_levels(dither_levels);
+        int max_q = levels - 1;
         for (int y = 0; y < dh; y++) {
             int py = dy + y;
             if (py < cy0 || py >= cy1) continue;
@@ -318,10 +328,12 @@ void fb_blit_luma(FrameBuffer* fb, const uint8_t* luma, int sw, int sh,
                 if (px < cx0 || px >= cx1) continue;
                 int sx = (int)((long)x * sw / dw);
                 if (sx >= sw) sx = sw - 1;
-                /* Bayer threshold maps [0..63] → [2..254] in 4-unit steps,
-                 * centered so 50% gray sits at the middle of the matrix. */
+                int scaled = (int)srow[sx] * max_q;
+                int q = scaled / 255;
+                int rem = scaled - q * 255;
                 int t = BAYER8[(py & 7) * 8 + (px & 7)] * 4 + 2;
-                uint8_t v = srow[sx] > t ? 255 : 0;
+                if (q < max_q && rem > t) q++;
+                uint8_t v = (uint8_t)((q * 255 + max_q / 2) / max_q);
                 drow[px] = 0xFF000000u | ((uint32_t)v << 16) | ((uint32_t)v << 8) | v;
             }
         }

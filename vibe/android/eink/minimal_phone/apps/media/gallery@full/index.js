@@ -116,9 +116,9 @@ function drawThumb(ctx, env, path, x, y, w, h) {
   if (info && info.width > 0 && info.height > 0) {
     var cover = Math.max(w / info.width, h / info.height);
     var dw = Math.round(info.width * cover), dh = Math.round(info.height * cover);
-    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh);
+    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh, { dither: 'bayer', levels: 8 });
   } else {
-    env.image(path, x, y, w, h);
+    env.image(path, x, y, w, h, { dither: 'bayer', levels: 8 });
   }
   ctx.unclip();
 }
@@ -175,17 +175,14 @@ module.exports = {
     }
 
     // ---- grid geometry ----
-    // No count line — the vertical space goes to the grid. Cap cell height so
-    // at least MIN_ROWS date-captioned rows (header + thumbnails) always fit a
-    // page, even in the worst case of one date per row. Cells stay square until
-    // that cap bites, then become slightly letterboxed.
-    var cols = 3, margin = 4, MIN_ROWS = 3;
+    // No count line — the vertical space goes to the grid. Thumbnails stay
+    // square; pagination handles however many rows fit on a page.
+    var cols = 3, margin = 4;
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var gridY = y;
     var gridH = H - gridY - GAP - 48;          // reserve bottom pager strip
     var headerH = FONT.body + 12;
-    var maxCellH = Math.floor(gridH / MIN_ROWS) - headerH - margin;
-    var cellH = Math.min(cellW, maxCellH);
+    var cellH = cellW;
     var rowH = cellH + margin;
 
     var pages = buildPages({ cols: cols, gridH: gridH, headerH: headerH, rowH: rowH, now: Date.now() });

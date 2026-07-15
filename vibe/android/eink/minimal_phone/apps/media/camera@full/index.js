@@ -1174,7 +1174,7 @@ function render(ctx, env) {
   grabFrame(env);
   var live = _state === 'live' && _rotated;
   if (live) {
-    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer' });
+    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer', levels: 8 });
   } else {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
     centerText(ctx, _statusMsg || _state, LH / 2, LW);

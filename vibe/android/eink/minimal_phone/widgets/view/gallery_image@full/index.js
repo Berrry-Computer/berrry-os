@@ -3,11 +3,6 @@
 // in-place delete with a confirm overlay. Falls back to a single-photo view
 // from {path,name} params if opened without a roll.
 
-function rightText2(ctx, text, xRight, y) {
-  var m = ctx.measureText(text);
-  ctx.fillText(text, xRight - m.width, y);
-}
-
 module.exports = {
   name: 'view.gallery.image',
 
@@ -71,18 +66,34 @@ module.exports = {
     var imgY = drawHeader(ctx, env, (s.index + 1) + ' / ' + roll.length,
                           confirm ? null : { action: { label: 'Delete', id: 'del' } });
 
-    // The bottom strip grows into a confirm bar when deleting; the photo
-    // resizes to sit fully above it (no full-screen dim — the photo stays
-    // visible the whole time).
-    var botH = confirm ? 140 : 70;
+    // Normal viewing has no bottom strip; cover the available image area while
+    // preserving aspect ratio, cropping overflow instead of letterboxing.
+    // Delete confirmation still reserves a temporary control bar.
+    var botH = confirm ? 140 : 0;
+    var imgX = 0;
     var imgH = H - imgY - botH;
-    env.image(cur.path, 0, imgY, W, imgH);
+    var info = env.imageInfo(cur.path);
+    ctx.clip(imgX, imgY, W, imgH);
+    if (info && info.width > 0 && info.height > 0) {
+      var cover = Math.max(W / info.width, imgH / info.height);
+      var drawW = Math.round(info.width * cover);
+      var drawH = Math.round(info.height * cover);
+      env.image(cur.path,
+        imgX + Math.floor((W - drawW) / 2),
+        imgY + Math.floor((imgH - drawH) / 2),
+        drawW,
+        drawH,
+        { dither: 'bayer', levels: 8 });
+    } else {
+      env.image(cur.path, imgX, imgY, W, imgH, { dither: 'bayer', levels: 8 });
+    }
+    ctx.unclip();
 
     var stripY = H - botH;
-    ctx.setColor('#000000');
-    ctx.fillRect(0, stripY, W, RULE);
 
     if (confirm) {
+      ctx.setColor('#000000');
+      ctx.fillRect(0, stripY, W, RULE);
       var qy = stripY + 16;
       ctx.setFont(FONT.body);
       centerText(ctx, 'Delete this photo?', qy, W);
@@ -92,21 +103,12 @@ module.exports = {
       drawButton(ctx, env, 'Cancel', PAD, bby, bbw, bbh, 'cancel');
       drawButton(ctx, env, 'Delete', W - PAD - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
     } else {
-      // Nav strip: < Prev | name | Next >, then dimensions.
-      var line1 = stripY + 10, line2 = line1 + FONT.body + 6;
-      ctx.setFont(FONT.body);
-      if (s.index > 0) ctx.fillText('< Prev', PAD, line1);
-      centerText(ctx, truncateText(ctx, cur.name || '', W * 0.5), line1, W);
-      if (s.index < roll.length - 1) rightText2(ctx, 'Next >', W - PAD, line1);
-      var info = env.imageInfo(cur.path);
-      if (info) { ctx.setFont(FONT.small); centerText(ctx, info.width + ' x ' + info.height, line2, W); }
-
-      // Side tap-bands over the image double as prev/next (Back + Delete are
-      // registered by drawHeader). Start below the header so they don't steal
-      // Back taps.
+      // Side tap-bands over the image area double as prev/next (Back +
+      // Delete are registered by drawHeader). Start below the header so they
+      // don't steal Back taps.
       var bandW = Math.floor(W * 0.30);
-      if (s.index > 0) env.hitZone(0, imgY, bandW, imgH + botH, 'nav_prev');
-      if (s.index < roll.length - 1) env.hitZone(W - bandW, imgY, bandW, imgH + botH, 'nav_next');
+      if (s.index > 0) env.hitZone(imgX, imgY, bandW, imgH, 'nav_prev');
+      if (s.index < roll.length - 1) env.hitZone(W - bandW, imgY, bandW, imgH, 'nav_next');
     }
   },
 

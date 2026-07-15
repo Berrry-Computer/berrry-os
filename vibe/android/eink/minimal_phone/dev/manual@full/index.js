@@ -558,10 +558,10 @@ function pgIcons(ctx, env, s, y) {
   d.y += 60;
 
   d.rule();
-  d.code('env.image(absPath, x, y, w, h) -> bool');
+  d.code('env.image(absPath, x, y, w, h, {dither, levels}) -> bool');
   d.code('env.imageInfo(absPath) -> {width,height}|null');
-  d.code('ctx.blitLuma(u8, sw, sh, dx, dy, dw, dh, {dither})');
-  d.note('blitLuma dither: "atkinson" | "bayer" — 8-bit gray buffer.');
+  d.code('ctx.blitLuma(u8, sw, sh, dx, dy, dw, dh, {dither, levels})');
+  d.note('dither: "atkinson" | "bayer"; Bayer levels normalize to power-of-two gray levels.');
 }
 
 // === 13. CLIPBOARD & KEYS ===
