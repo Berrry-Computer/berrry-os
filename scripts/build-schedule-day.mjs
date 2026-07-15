@@ -77,6 +77,20 @@ function fmtHour(h) {
   const h12 = ((hh % 12) || 12);
   return `${h12}${mm ? ":" + String(mm).padStart(2, "0") : ""}${hh < 12 || hh >= 24 ? "a" : "p"}`;
 }
+function regionRank(e) {
+  const city = String(e.city || "").toLowerCase();
+  if (city === "san-francisco") return 0;
+  if (["oakland", "berkeley", "albany", "emeryville", "richmond", "el-cerrito"].includes(city)) return 1;
+  return 2;
+}
+function placeKey(e) {
+  return [
+    regionRank(e),
+    String(e.city || "").toLowerCase(),
+    String(e.hood || "").toLowerCase(),
+    String(e.name || e.host || "").toLowerCase()
+  ].join("\u0001");
+}
 
 function expand(cache, date, dow) {
   const out = [];
@@ -152,7 +166,7 @@ for (const e of playing) {
 }
 playing.length = 0;
 playing.push(...deduped);
-playing.sort((a, b) => (a.start ?? 99) - (b.start ?? 99));
+playing.sort((a, b) => regionRank(a) - regionRank(b) || (a.start ?? 99) - (b.start ?? 99) || placeKey(a).localeCompare(placeKey(b)));
 fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 
 console.log(`# ${date} (${dow}) — ${playing.length} events from cache`);
@@ -177,10 +191,11 @@ if (doWrite && combo) {
     if (end < s) end += 24;
     return end;
   };
-  const byHost = {};
-  for (const e of playing) (byHost[e.host] = byHost[e.host] || []).push(e);
-  const blocks = [];
-  for (const evs of Object.values(byHost)) {
+  const packGroup = (groupEvents) => {
+    const byHost = {};
+    for (const e of groupEvents) (byHost[e.host] = byHost[e.host] || []).push(e);
+    const blocks = [];
+    for (const evs of Object.values(byHost)) {
     evs.sort((a, b) => evStart(a) - evStart(b));
     const hostBlocks = [];
     for (const e of evs) {
@@ -189,13 +204,20 @@ if (doWrite && combo) {
       else hostBlocks.push({ events: [e], start: evStart(e), end: evEnd(e) });
     }
     blocks.push(...hostBlocks);
-  }
-  blocks.sort((a, b) => a.start - b.start);
+    }
+    blocks.sort((a, b) => placeKey(a.events[0]).localeCompare(placeKey(b.events[0])) || a.start - b.start);
+    const lanes = [];
+    for (const b of blocks) {
+      const lane = lanes.find((l) => l.end <= b.start);   // first column this block fits under
+      if (lane) { lane.events.push(...b.events); lane.end = b.end; }
+      else lanes.push({ events: [...b.events], end: b.end });
+    }
+    return lanes;
+  };
   const lanes = [];
-  for (const b of blocks) {
-    const lane = lanes.find((l) => l.end <= b.start);   // first column this block fits under
-    if (lane) { lane.events.push(...b.events); lane.end = b.end; }
-    else lanes.push({ events: [...b.events], end: b.end });
+  for (const rank of [0, 1, 2]) {
+    const group = playing.filter((e) => regionRank(e) === rank);
+    lanes.push(...packGroup(group));
   }
   const tracks = lanes.map((l) => ({
     name: l.events[0].host,

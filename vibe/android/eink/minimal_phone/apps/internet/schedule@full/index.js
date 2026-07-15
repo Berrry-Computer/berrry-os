@@ -170,30 +170,29 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
   var bottomReserve = bh > 50 ? FONT.small + 12 : 4;
   var maxY = y1 - bottomReserve;
   var ty = y0 + 7;
+  var primary = info.act || info.venue;
 
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  if (info.venue) {
+  if (primary) {
+    var actFont = bh > 82 ? FONT.body : FONT.small;
+    ctx.setFont(actFont);
+    ctx.fillText(truncateText(ctx, primary, w), x, ty);
+    ty += actFont + 3;
+  }
+
+  if (info.venue && info.venue !== primary && ty + FONT.small <= maxY) {
+    ctx.setFont(FONT.small);
     ctx.fillText(truncateText(ctx, info.venue, w), x, ty);
     ty += FONT.small + 2;
   }
 
-  if (info.loc && ty + FONT.small <= maxY) {
-    ctx.setColor('#000000');
+  if (info.loc && bh > 70 && ty + FONT.small <= maxY) {
+    ctx.setFont(FONT.small);
     ctx.fillText(truncateText(ctx, info.loc, w), x, ty);
-    ty += FONT.small + 4;
+    ty += FONT.small + 2;
   }
 
-  if (info.act && ty + FONT.small <= maxY) {
-    var actFont = bh > 82 ? FONT.body : FONT.small;
-    ctx.setColor('#000000');
-    ctx.setFont(actFont);
-    ctx.fillText(truncateText(ctx, info.act, w), x, ty);
-    ty += actFont + 2;
-  }
-
-  if (info.genre && bh > 86 && ty + FONT.small <= maxY) {
-    ctx.setColor('#000000');
+  if (info.genre && bh > 104 && ty + FONT.small <= maxY) {
     ctx.setFont(FONT.small);
     ctx.fillText(truncateText(ctx, info.genre, w), x, ty);
   }
