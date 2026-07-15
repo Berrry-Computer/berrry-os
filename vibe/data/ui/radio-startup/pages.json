@@ -1,0 +1,35 @@
+{
+  "pages": [
+    {
+      "title": "Radio Startup",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/radio-startup/overview.md"
+      }
+    },
+    {
+      "title": "Tune Sequence",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/radio-startup/tune-sequence.mmd",
+        "text": "The visible wait is the MediaPlayer prepare step. It opens the remote HTTPS stream and buffers before start() is called."
+      }
+    },
+    {
+      "title": "Wait Budget",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/radio-startup/wait-budget.mmd",
+        "text": "Most local app work is tiny; network stream preparation dominates the few-second delay."
+      }
+    },
+    {
+      "title": "Drop Restart",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/radio-startup/drop-restart.mmd",
+        "text": "The radio widget polls MediaPlayer every 3 seconds. If isPlaying() becomes false while the UI thinks it should be playing, it re-tunes the same station."
+      }
+    }
+  ]
+}

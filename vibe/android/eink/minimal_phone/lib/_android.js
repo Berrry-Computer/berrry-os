@@ -235,6 +235,7 @@ function radioPlay(env, state, url, cb) {
   var seq = state._playSeq = (state._playSeq || 0) + 1;
   state.playing = true;
   state.buffering = true;
+  if (env.log) env.log('radio: play seq=' + seq + ' url=' + String(url || '').slice(0, 96));
 
   function stale() { return state._playSeq !== seq; }
 
@@ -248,6 +249,7 @@ function radioPlay(env, state, url, cb) {
     if (stale()) return; // a newer play/stop owns state now
     state.playing = false;
     state.buffering = false;
+    if (env.log) env.log('radio: play failed seq=' + seq + ' err=' + String(err || 'playback failed').slice(0, 120));
     if (cb) cb(String(err || 'playback failed'));
   }
 
@@ -263,6 +265,7 @@ function radioPlay(env, state, url, cb) {
       env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [url], function(err) {
         if (err) { fail(err, mp); return; }
         env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
+          if (env.log) env.log('radio: prepare start seq=' + seq);
           env.jni.call(mp, 'prepare', '()V', [], function(err) {
             if (err) { fail(err, mp); return; }
             if (stale()) { discard(mp); return; }
@@ -279,6 +282,7 @@ function radioPlay(env, state, url, cb) {
               state.buffering = false;
               var vol = (state.volume || 100) / 100;
               env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
+              if (env.log) env.log('radio: start ok seq=' + seq + ' handle=' + mp);
               if (cb) cb(null);
             });
           });
@@ -291,6 +295,7 @@ function radioPlay(env, state, url, cb) {
 // android.radioStop(env, state)
 function radioStop(env, state) {
   state._playSeq = (state._playSeq || 0) + 1; // cancel any in-flight radioPlay
+  if (env.log) env.log('radio: stop seq=' + state._playSeq + ' handle=' + state._playerHandle);
   state.playing = false;
   state.buffering = false;
   if (state._playerHandle > 0) {

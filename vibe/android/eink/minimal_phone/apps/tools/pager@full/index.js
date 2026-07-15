@@ -47,6 +47,17 @@ function widgetForPage(page) {
   };
 }
 
+function pageTitle(page, idx, total) {
+  var title = (page && page.title) || 'Page';
+  if (total > 1) return title + ' ' + (idx + 1) + '/' + total;
+  return title;
+}
+
+function controlsEnabled(p) {
+  var v = p && (p.controls != null ? p.controls : p.pageControls);
+  return !(v === false || v === 0 || v === '0' || v === 'false' || v === 'swipe');
+}
+
 module.exports = {
   name: 'app.pager',
   params: {},
@@ -56,14 +67,15 @@ module.exports = {
   },
 
   render: function(ctx, env) {
-    var pages = pagesFor(env), s = env.state;
+    var pages = pagesFor(env), s = env.state, p = env.params || {};
     if (s.page >= pages.length) s.page = 0;
     if (s.page < 0) s.page = 0;
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: pages[s.page].title || 'Page' });
+    if (env.cacheShared) env.cacheShared('_modalHdr', { title: pageTitle(pages[s.page], s.page, pages.length) });
     ctx.clear('#FFFFFF');
 
-    var pagerH = uiCompactPagerHeight(env);
-    var contentH = env.h - pagerH - GAP * 3;
+    var showControls = controlsEnabled(p);
+    var pagerH = showControls ? uiCompactPagerHeight(env) : 0;
+    var contentH = showControls ? (env.h - pagerH - GAP * 3) : env.h;
     var areaH = contentH;
     var res = pageList(ctx, env, {
       items: pages.length,
@@ -102,8 +114,10 @@ module.exports = {
     });
 
     if (res.page !== s.page && env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: pages[res.page].title || 'Page' });
+      env.cacheShared('_modalHdr', { title: pageTitle(pages[res.page], res.page, pages.length) });
     }
-    drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+    if (showControls) {
+      drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+    }
   }
 };

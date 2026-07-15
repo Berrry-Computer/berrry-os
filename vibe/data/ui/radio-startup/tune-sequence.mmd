@@ -1,0 +1,20 @@
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant R as Radio widget
+  participant A as _android.radioPlay
+  participant M as Android MediaPlayer
+  participant S as Station server
+  U->>R: tap station / play
+  R->>A: radioPlay(url)
+  A-->>R: playing=true, buffering=true
+  A->>M: new MediaPlayer()
+  A->>M: setDataSource(https URL)
+  A->>M: setAudioStreamType(MUSIC)
+  A->>M: prepare()
+  M->>S: connect + request stream
+  S-->>M: headers + first audio bytes
+  Note over M,S: This network and decoder buffer step is the few-second wait.
+  A->>M: start()
+  A-->>R: buffering=false
+  R-->>U: display >PLAY

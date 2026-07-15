@@ -1,0 +1,12 @@
+gantt
+  title Radio station startup wait
+  section App work
+  Tap handling and UI state :done, tap, 0s, 0.1s
+  Create player and set URL :done, setup, after tap, 0.2s
+  section MediaPlayer.prepare
+  Open HTTPS stream :active, connect, after setup, 1.5s
+  Read headers and metadata :headers, after connect, 0.5s
+  Decoder selection :decoder, after headers, 0.4s
+  Initial audio buffer :buffer, after decoder, 1.2s
+  section Playback
+  start() and set volume :start, after buffer, 0.1s

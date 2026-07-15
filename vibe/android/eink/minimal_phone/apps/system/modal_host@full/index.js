@@ -15,6 +15,21 @@
 
 function shortSpec(spec) { return (spec || '').replace(/^app\./, '').replace(/@.*$/, ''); }
 
+function titleFor(hdr, data) {
+  return (hdr && hdr.title) || (data && data.params && data.params.q)
+    || (data && shortSpec(data.spec)) || 'Modal';
+}
+
+function optsFor(hdr) {
+  var opts = null;
+  if (hdr && hdr.action) {
+    opts = opts || {};
+    opts.actions = [{ label: hdr.action, id: 'modal_action', filled: true }];
+  }
+  if (hdr && hdr.subtitle) { opts = opts || {}; opts.subtitle = hdr.subtitle; }
+  return opts;
+}
+
 module.exports = {
   name: 'app.modal_host',
 
@@ -45,14 +60,8 @@ module.exports = {
 
     // Header: title + optional child-published right-action.
     var hdr = env.cacheShared && env.cacheShared('_modalHdr');
-    var title = (hdr && hdr.title) || (data && data.params && data.params.q)
-      || (data && shortSpec(data.spec)) || 'Modal';
-    var opts = null;
-    if (hdr && hdr.action) {
-      opts = opts || {};
-      opts.actions = [{ label: hdr.action, id: 'modal_action', filled: true }];
-    }
-    if (hdr && hdr.subtitle) { opts = opts || {}; opts.subtitle = hdr.subtitle; }
+    var title = titleFor(hdr, data);
+    var opts = optsFor(hdr);
     var y = drawHeader(ctx, env, title, opts);
     if (env.input.hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
 
@@ -93,11 +102,17 @@ module.exports = {
       return;
     }
 
-    // The child publishes its real title into _modalHdr during that render, one
-    // frame after we drew the header above. If it differs from what we drew,
-    // nudge a single redraw so the bar shows the child's title (not the spec
-    // name). Converges next frame (then title === drawn title, no re-nudge).
+    // The child publishes its real title into _modalHdr during that render. If
+    // it changed because of a swipe/page turn, repaint just the header band in
+    // this same frame so the title and page content stay in sync.
     var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
-    if (hdr2 && hdr2.title && hdr2.title !== title) env.timeout(1);
+    var title2 = titleFor(hdr2, data);
+    if (hdr2 && title2 !== title) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, 0, env.w, y);
+      ctx.setColor('#000000');
+      var y2 = drawHeader(ctx, env, title2, optsFor(hdr2));
+      if (y2 !== y) env.timeout(1);
+    }
   }
 };

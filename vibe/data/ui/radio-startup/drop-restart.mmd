@@ -1,0 +1,16 @@
+sequenceDiagram
+  autonumber
+  participant R as Radio widget
+  participant M as MediaPlayer
+  participant S as Station server
+  R->>M: isPlaying() every 3s
+  M-->>R: true
+  S--xM: stream stalls / network flips / server closes
+  R->>M: isPlaying()
+  M-->>R: false
+  Note over R,M: UI still says playing, so this is treated as a silent drop.
+  R->>M: stop + release old player
+  R->>M: new player, same URL
+  M->>S: connect again
+  S-->>M: audio stream resumes
+  R-->>R: reconnect count reset

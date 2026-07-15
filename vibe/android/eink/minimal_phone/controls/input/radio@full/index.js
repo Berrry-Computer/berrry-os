@@ -130,9 +130,11 @@ module.exports = {
           if (!s.playing || s.buffering) return; // state moved on
           if (alive) { env.scratch('reconnects', 0); return; }
           var n = env.scratch('reconnects') || 0;
+          if (env.log) env.log('radio: heartbeat drop station=' + stationName(s) + ' reconnect=' + (n + 1) + '/' + MAX_RECONNECT);
           if (n >= MAX_RECONNECT) {
             android.radioStop(env, s);
             s.error = 'stream dropped';
+            if (env.log) env.log('radio: stream dropped; reconnect budget exhausted station=' + stationName(s));
             env.scratch('reconnects', 0);
             return;
           }
@@ -513,10 +515,14 @@ module.exports = {
 function playStation(env, s, url) {
   s.error = null;
   env.scratch('reconnects', 0); // fresh user-initiated tune resets the budget
+  if (env.log) env.log('radio: tune station=' + stationName(s));
   android.radioPlay(env, s, url, function(err) {
     if (err) {
       // Strip java exception prefix for a readable one-liner
       s.error = err.replace(/^.*Exception:?\s*/, '').slice(0, 80) || 'stream failed';
+      if (env.log) env.log('radio: tune failed station=' + stationName(s) + ' err=' + s.error);
+    } else if (env.log) {
+      env.log('radio: tune ok station=' + stationName(s));
     }
   });
 }
@@ -527,12 +533,22 @@ function playStation(env, s, url) {
 function reconnect(env, s) {
   if (s.current == null || !s.stations[s.current]) return;
   s.error = 'reconnecting';
+  if (env.log) env.log('radio: reconnect start station=' + stationName(s));
   android.radioPlay(env, s, s.stations[s.current].url, function(err) {
     if (err) {
       s.playing = true;    // radioPlay cleared these on failure; re-arm so
       s.buffering = false; // the heartbeat polls + retries on the next tick
+      if (env.log) env.log('radio: reconnect failed station=' + stationName(s) + ' err=' + String(err).slice(0, 80));
+    } else if (env.log) {
+      s.error = null;
+      env.log('radio: reconnect ok station=' + stationName(s));
     }
   });
+}
+
+function stationName(s) {
+  if (s.current == null || !s.stations || !s.stations[s.current]) return '-';
+  return String(s.stations[s.current].name || 'Unknown').slice(0, 48);
 }
 
 function togglePlay(env, s) {
