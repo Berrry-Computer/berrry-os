@@ -738,12 +738,14 @@ static void vibe_render(struct android_app* app) {
     VibeApp* v = (VibeApp*)app->userData;
     if (!v || !v->jsc) return;
 
+    jni_bridge_lock_input();
     render_all_widgets(v);
-    if (v->window_ready && app->window) {
+    if (v->fb.dirty && v->window_ready && app->window) {
         fb_present(&v->fb, app->window);
     }
     input_reset_event(&v->input);
     v->needs_render = 0;
+    jni_bridge_unlock_input();
 }
 
 static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {

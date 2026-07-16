@@ -2455,10 +2455,21 @@ static int drain_proxy_queue(void) {
 static InputState* g_ime_input = NULL;
 static int* g_ime_needs_render = NULL;
 static int g_keyboard_inset = 0;
+static pthread_mutex_t g_input_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void jni_bridge_set_input(InputState* input, int* needs_render) {
+    pthread_mutex_lock(&g_input_mutex);
     g_ime_input = input;
     g_ime_needs_render = needs_render;
+    pthread_mutex_unlock(&g_input_mutex);
+}
+
+void jni_bridge_lock_input(void) {
+    pthread_mutex_lock(&g_input_mutex);
+}
+
+void jni_bridge_unlock_input(void) {
+    pthread_mutex_unlock(&g_input_mutex);
 }
 
 static void ime_append_text(const char* s) {
@@ -2480,14 +2491,20 @@ static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
     if (!text) return;
     const char* utf = (*env)->GetStringUTFChars(env, text, NULL);
     if (utf) {
+        pthread_mutex_lock(&g_input_mutex);
         ime_append_text(utf);
+        pthread_mutex_unlock(&g_input_mutex);
         (*env)->ReleaseStringUTFChars(env, text, utf);
     }
 }
 
 static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
     (void)env; (void)cls;
-    if (!g_ime_input || count <= 0) return;
+    pthread_mutex_lock(&g_input_mutex);
+    if (!g_ime_input || count <= 0) {
+        pthread_mutex_unlock(&g_input_mutex);
+        return;
+    }
     /* IME composition can emit several backspaces and commits before the next
      * render frame. Keep their order by appending terminal DEL bytes into the
      * same text stream as committed characters instead of collapsing them into
@@ -2504,33 +2521,49 @@ static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
         count -= n;
     }
     if (g_ime_needs_render) *g_ime_needs_render = 1;
+    pthread_mutex_unlock(&g_input_mutex);
 }
 
 static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
     (void)env; (void)cls;
-    if (!g_ime_input) return;
+    pthread_mutex_lock(&g_input_mutex);
+    if (!g_ime_input) {
+        pthread_mutex_unlock(&g_input_mutex);
+        return;
+    }
     const char* name = keycode_to_string(keycode);
     if (name) {
         g_ime_input->key = name;
         g_ime_input->key_code = keycode;
         if (g_ime_needs_render) *g_ime_needs_render = 1;
     }
+    pthread_mutex_unlock(&g_input_mutex);
 }
 
 static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
     (void)env; (void)cls;
     if (inset < 0) inset = 0;
-    if (g_keyboard_inset == inset) return;
+    pthread_mutex_lock(&g_input_mutex);
+    if (g_keyboard_inset == inset) {
+        pthread_mutex_unlock(&g_input_mutex);
+        return;
+    }
     g_keyboard_inset = inset;
     if (g_ime_needs_render) *g_ime_needs_render = 1;
+    pthread_mutex_unlock(&g_input_mutex);
 }
 
 static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
         jint scancode, jint action, jint meta_state) {
     (void)env; (void)cls;
-    if (!g_ime_input) return;
+    pthread_mutex_lock(&g_input_mutex);
+    if (!g_ime_input) {
+        pthread_mutex_unlock(&g_input_mutex);
+        return;
+    }
     input_handle_key(g_ime_input, keycode, scancode, action, meta_state);
     if (g_ime_needs_render) *g_ime_needs_render = 1;
+    pthread_mutex_unlock(&g_input_mutex);
 }
 
 /* Implemented in main.c — re-reads the (new) launch intent and requests a render. */

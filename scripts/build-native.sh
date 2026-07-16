@@ -42,9 +42,13 @@ $JNI/input.c
 $JNI/widget.c
 $JNI/hotreload.c
 $JNI/jsc_bridge.c
+$JNI/jni_bridge.c
 $JNI/haptics.c
 $JNI/net.c
 $JNI/terminal.c
+$JNI/webview.c
+$JNI/image.c
+$JNI/kvcache.c
 $JNI/radio.c
 $JNI/intent.c
 $JNI/location.c

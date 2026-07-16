@@ -14,6 +14,8 @@ void jni_bridge_destroy(void);
 /* Wire input state + render flag so IME callbacks can deliver text and
  * request a frame. Safe to call repeatedly (e.g. after hot reload). */
 void jni_bridge_set_input(InputState* input, int* needs_render);
+void jni_bridge_lock_input(void);
+void jni_bridge_unlock_input(void);
 
 /* Show/hide soft keyboard. Calls VibeNativeActivity.showSoftInput / hideSoftInput
  * on the UI thread. No-op if running under stock NativeActivity. */
