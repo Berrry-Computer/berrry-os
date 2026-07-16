@@ -196,6 +196,13 @@ date-specific event that the month cache missed, do both:
    (`dated[]`, with `url`, `src`, and a note) so the next
    `build-schedule-day.mjs` rebuild does not silently drop it.
 
+Preserve rich fields from the original venue/event page when available:
+`doors`, `price`, `age`, `desc`, and `url`. The schedule builder carries these
+from the month cache into `summary/<date>/<combo>/schedule.json`, where
+`app.schedule@full` can show them in the event detail widget. If an event only
+appears in an aggregator, use the aggregator as a lead and verify details against
+the venue page before backfilling.
+
 If an aggregator's "tonight" page is stale or internally inconsistent, do not treat
 it as authoritative; use it only to discover candidate venues/events, then verify
 against the venue/event page where possible.
@@ -331,8 +338,8 @@ same cache, same build. Puppeteer only supplies the HTML the plain fetch couldn'
 | `squarespace` | `<events-url>?format=json` |
 | `wordpress` / `the-events-calendar` / `tribe-events` | `<origin>/wp-json/tribe/events/v1/events` |
 | `direct` (`access`) | extract schema.org `ld+json` Event objects (name + startDate); date-only stubs if no markup |
-| `json-map` | **semi-universal**: any JSON endpoint, `backend.parser` = `{root, act, date, start?, end?, genre?, url?}` where each is a dotted path (`data.events`, `name.text`) or `[path, "regex"]`. No bespoke code per venue. |
-| `html-list` | **semi-universal**: server-rendered HTML, `backend.parser` = `{item, act, date, start?, …}` CSS-ish selectors (`.class`, `tag`, `.class@attr`, `[sel,"regex"]`) over cached L1 page. DOM-free; author picks cleanly-isolating selectors. |
+| `json-map` | **semi-universal**: any JSON endpoint, `backend.parser` = `{root, act, date, start?, end?, genre?, doors?, price?, age?, desc?, note?, url?}` where each is a dotted path (`data.events`, `name.text`) or `[path, "regex"]`. No bespoke code per venue. |
+| `html-list` | **semi-universal**: server-rendered HTML, `backend.parser` = `{item, act, date, start?, doors?, price?, age?, desc?, …}` CSS-ish selectors (`.class`, `tag`, `.class@attr`, `[sel,"regex"]`) over cached L1 page. DOM-free; author picks cleanly-isolating selectors. |
 
 ### Not keyless (need another path — see the `TODO` table in `venue-fetch.mjs`)
 

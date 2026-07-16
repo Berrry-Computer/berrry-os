@@ -3,7 +3,10 @@
   "city": "san-francisco", "hood": "north-beach", "address": "1337 Grant Ave",
   "url": "https://tupelosf.com/",
   "access": "direct",
-  "recipe": "Fetch homepage; nightly act listed.",
+  "backend": {
+    "kind": "tupelo-calendar"
+  },
+  "recipe": "Fetch homepage with full browser-shaped headers; plain UA gets Apache/ModSecurity 406. Parse .event-container cards under Live Music Calendar.",
   "genre": "blues / jazz / funk / zydeco",
   "notes": "Nightly live music BUT frequently a DJ set, not a band. Southern food."
 }

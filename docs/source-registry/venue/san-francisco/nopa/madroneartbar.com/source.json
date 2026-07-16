@@ -3,7 +3,7 @@
   "city": "san-francisco", "hood": "nopa", "address": "500 Divisadero St",
   "url": "https://www.eventbrite.com/o/madrone-art-bar-33448786911",
   "access": "js-api",
-  "backend": { "kind": "eventbrite", "api": "Eventbrite organizer events feed" },
-  "recipe": "Events run through Eventbrite - pull the organizer's events feed.",
+  "backend": { "kind": "eventbrite", "id": "33448786911", "api": "Eventbrite organizer events feed" },
+  "recipe": "Events run through Eventbrite organizer 33448786911. If Eventbrite misses venue-site posts, verify against LocalGroove / venue social before backfilling.",
   "genre": "DJ / dance parties", "notes": "Mostly DJ nights, not live bands."
 }

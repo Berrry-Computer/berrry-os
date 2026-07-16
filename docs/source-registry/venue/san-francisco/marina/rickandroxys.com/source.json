@@ -1,0 +1,46 @@
+{
+  "host": "rickandroxys.com",
+  "type": "venue",
+  "name": "Rick & Roxy's",
+  "city": "san-francisco",
+  "hood": "marina",
+  "address": "2131 Lombard St",
+  "lat": 37.7999,
+  "lon": -122.4381,
+  "geo_verified": true,
+  "url": "https://www.rickandroxys.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": ["wed"],
+        "act": "Game Night at Rick's",
+        "genre": "games / nightlife",
+        "start": 18,
+        "end": 20,
+        "url": "https://www.ticketfairy.com/events-in-san-francisco/rick-and-roxy-s"
+      },
+      {
+        "days": ["thu"],
+        "act": "Rewind Thursdays with DJ Audio1",
+        "genre": "dj / throwbacks / dance",
+        "start": 20,
+        "end": 24,
+        "url": "https://www.ticketfairy.com/events-in-san-francisco/rick-and-roxy-s"
+      },
+      {
+        "days": ["fri", "sat"],
+        "act": "Roxy's DJ Dance Floor",
+        "genre": "dj / disco / dance",
+        "start": 21,
+        "end": 26,
+        "url": "https://www.rickandroxys.com/"
+      }
+    ]
+  },
+  "genre": "70s disco / DJs / dance",
+  "music_days": ["thu", "fri", "sat"],
+  "active": true,
+  "notes": "Dual-concept Marina bar/nightclub. Official site describes live DJs and a light-up disco dance floor. Ticket Fairy venue page lists Wednesday Game Night and Thursday Rewind Thursdays with DJ Audio1; Time Out launch coverage says Roxy's opens for dancing Fri/Sat 9pm-2am. Eventbrite organizer exists for one-off parties; add Eventbrite id if recurring ticketed events become reliable."
+}

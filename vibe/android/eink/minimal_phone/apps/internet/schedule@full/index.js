@@ -224,6 +224,12 @@ function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
   var start = Math.floor(min);
   var end = Math.ceil(max);
   if (end - start < 3) end = start + 3;
+  if (end - start < 5) {
+    var mid = (min + max) / 2;
+    start = Math.floor(mid - 2.5);
+    end = start + 5;
+    if (start < 0) { start = 0; end = 5; }
+  }
   return { start: start, end: end };
 }
 
@@ -321,9 +327,6 @@ module.exports = {
     if (nd && planDate(env) === dateKey(env)) {
       nowH = nd.getHours() + nd.getMinutes() / 60;
       if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
-      if (nowH < start) start = Math.floor(nowH);
-      if (nowH > end) end = Math.ceil(nowH);
-      if (end - start < 3) end = start + 3;
     }
 
     // --- track headers (black bar, white text) ---

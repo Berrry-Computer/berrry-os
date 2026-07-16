@@ -1,0 +1,20 @@
+{
+  "host": "bardarlingsf.com",
+  "type": "venue",
+  "name": "Bar Darling",
+  "city": "san-francisco",
+  "hood": "marina",
+  "address": "2263 Chestnut St",
+  "lat": 37.8001,
+  "lon": -122.4396,
+  "geo_verified": true,
+  "url": "https://www.bardarlingsf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": []
+  },
+  "genre": "cocktail bar",
+  "active": true,
+  "notes": "Late-night cocktail bar on Chestnut. No public recurring event schedule found during July 2026 Marina nightlife pass; manual empty weekly cache means checked/place-only, not missing."
+}

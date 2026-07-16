@@ -1,0 +1,20 @@
+{
+  "host": "thegrovesf.com",
+  "type": "venue",
+  "name": "The Grove SF",
+  "city": "san-francisco",
+  "hood": "soma",
+  "address": "690 Mission Street",
+  "lat": 37.7861,
+  "lon": -122.4024,
+  "geo_verified": true,
+  "url": "https://www.thegrovesf.com/live-music",
+  "access": "direct",
+  "backend": {
+    "kind": "html-list"
+  },
+  "recipe": "Official site lists a recurring Grove Bar live-music series Tue-Sat 5:00 PM-8:00 PM; no per-artist feed found yet.",
+  "genre": "restaurant/bar live music",
+  "music_days": ["tue", "wed", "thu", "fri", "sat"],
+  "notes": "At 3rd & Mission near SFMOMA/Moscone. Treat as recurring live music unless the official page changes."
+}

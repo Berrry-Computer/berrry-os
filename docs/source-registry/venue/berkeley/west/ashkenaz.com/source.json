@@ -5,6 +5,9 @@
   "city": "berkeley",
   "hood": "west",
   "address": "1317 San Pablo Ave",
+  "lat": 37.8802,
+  "lon": -122.2951,
+  "geo_verified": true,
   "url": "https://www.ashkenaz.com/full-calendar",
   "access": "js-api",
   "backend": {

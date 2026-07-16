@@ -5,6 +5,9 @@
   "city": "albany",
   "hood": "san-pablo",
   "address": "860 San Pablo Ave",
+  "lat": 37.8861,
+  "lon": -122.2974,
+  "geo_verified": true,
   "url": "https://www.ivyroom.com/shows",
   "access": "js-api",
   "backend": {

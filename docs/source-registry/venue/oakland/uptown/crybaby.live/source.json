@@ -5,6 +5,9 @@
   "city": "oakland",
   "hood": "uptown",
   "address": "1928 Telegraph Ave",
+  "lat": 37.8122,
+  "lon": -122.2667,
+  "geo_verified": true,
   "url": "https://crybaby.live/",
   "access": "js-api",
   "backend": {

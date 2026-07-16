@@ -193,6 +193,8 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 
 **Location for local plans:** From shell, use the running app's provider bridge: `python3 scripts/vibe-data location get` (or `--src gps|network|passive`). Do this before claiming only broad estimated location is available for requests like "live music today", nearby places, maps, weather, transit, or other local recommendations. Resolve "today", "tonight", and "tomorrow" in the location's local timezone, not UTC. Inside widgets, use `require('location')` from `vibe/android/eink/minimal_phone/data/providers/location/`. `get(env)` returns the freshest last-known GPS/network/passive fix; `getFresh(env)` actively requests a live GPS/network fix and upgrades when it lands. For any location-aware summary, record the origin in `meta.origin` with `lat/lon`, source/provider, accuracy, and timestamp. Follow the full capture/summary/provenance workflow in `docs/data-organization.md`.
 
+**Nightlife date rule:** For bar/nightlife requests made after midnight but before local bar close (roughly 2am, with a practical buffer to 3am), treat "today", "tonight", and "now" as the still-active previous bar night. Example: 12:30am Thursday local time is operationally Wednesday night for Marina bar schedules, unless the user explicitly asks for Thursday.
+
 **State management:** Four tiers, pick by lifetime + scope:
 
 | API | Scope | Survives | Use for |

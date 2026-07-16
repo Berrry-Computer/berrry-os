@@ -5,6 +5,9 @@
   "city": "berkeley",
   "hood": "south-berkeley",
   "address": "3105 Shattuck Ave",
+  "lat": 37.8526,
+  "lon": -122.2667,
+  "geo_verified": true,
   "url": "https://lapena.org",
   "access": "auth",
   "backend": {

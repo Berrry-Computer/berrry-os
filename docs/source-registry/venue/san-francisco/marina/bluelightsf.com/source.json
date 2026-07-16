@@ -1,0 +1,54 @@
+{
+  "host": "bluelightsf.com",
+  "type": "venue",
+  "name": "The Blue Light",
+  "city": "san-francisco",
+  "hood": "marina",
+  "address": "1979 Union St",
+  "lat": 37.7976,
+  "lon": -122.4316,
+  "geo_verified": true,
+  "url": "https://bluelightsf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": ["mon"],
+        "act": "Karaoke Night",
+        "genre": "karaoke",
+        "start": 20,
+        "end": 24,
+        "url": "https://bluelightsf.com/"
+      },
+      {
+        "days": ["thu"],
+        "act": "Trivia Thursday",
+        "genre": "trivia",
+        "start": 20,
+        "end": 22,
+        "url": "https://bluelightsf.com/thursdays-at-blue-light"
+      },
+      {
+        "days": ["fri"],
+        "act": "Bar Bingo",
+        "genre": "bingo / nightlife",
+        "start": 20,
+        "end": 22,
+        "url": "https://bluelightsf.com/"
+      },
+      {
+        "days": ["fri", "sat"],
+        "act": "Weekend DJ Dance Party",
+        "genre": "dj / dance",
+        "start": 22,
+        "end": 26,
+        "url": "https://bluelightsf.com/"
+      }
+    ]
+  },
+  "genre": "karaoke / trivia / bingo / DJs",
+  "music_days": ["fri", "sat"],
+  "active": true,
+  "notes": "Marina sports/party bar. Site lists recurring Monday karaoke, Thursday trivia, Friday bar bingo, and weekend DJs. Use manual weekly cache because the events are published as venue page copy, not a structured calendar."
+}

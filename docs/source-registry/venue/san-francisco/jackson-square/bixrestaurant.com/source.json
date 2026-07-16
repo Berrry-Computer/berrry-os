@@ -5,6 +5,9 @@
   "city": "san-francisco",
   "hood": "jackson-square",
   "address": "56 Gold St",
+  "lat": 37.7965,
+  "lon": -122.4035,
+  "geo_verified": true,
   "url": "https://bixrestaurant.com/",
   "access": "direct",
   "backend": {

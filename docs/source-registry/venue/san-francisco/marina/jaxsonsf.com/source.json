@@ -1,0 +1,38 @@
+{
+  "host": "jaxsonsf.com",
+  "type": "venue",
+  "name": "Jaxson",
+  "city": "san-francisco",
+  "hood": "marina",
+  "address": "3231 Fillmore St",
+  "lat": 37.8001,
+  "lon": -122.4362,
+  "geo_verified": true,
+  "url": "https://www.instagram.com/jaxsonsf/",
+  "access": "instagram",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": ["wed"],
+        "act": "Line Dancing + DJ Requests",
+        "genre": "country dance / DJ",
+        "start": 20,
+        "end": 24,
+        "url": "https://www.instagram.com/jaxsonsf/"
+      },
+      {
+        "days": ["thu", "sun"],
+        "act": "Line Dance Lessons",
+        "genre": "country dance / DJ",
+        "start": 20,
+        "end": 24,
+        "url": "https://www.instagram.com/jaxsonsf/"
+      }
+    ]
+  },
+  "genre": "country / line dancing / DJs",
+  "music_days": ["wed", "thu", "sun"],
+  "active": true,
+  "notes": "Country bar at Fillmore/Lombard. Primary current schedule is Instagram; profile/search snippets list Thu+Sun line dance lessons at 8pm, and posts mention Wednesday social dancing with DJ requests. Treat as manual weekly until an official site/API is found."
+}

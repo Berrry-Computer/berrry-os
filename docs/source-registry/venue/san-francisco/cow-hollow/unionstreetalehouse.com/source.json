@@ -1,0 +1,20 @@
+{
+  "host": "unionstreetalehouse.com",
+  "type": "venue",
+  "name": "Union Street Ale House",
+  "city": "san-francisco",
+  "hood": "cow-hollow",
+  "address": "1980 Union St",
+  "lat": 37.7977,
+  "lon": -122.4317,
+  "geo_verified": true,
+  "url": "https://unionstreetalehouse.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": []
+  },
+  "genre": "sports / dive bar games",
+  "active": true,
+  "notes": "Union St bar with pool/arcade/game-night vibe. No public recurring event schedule found during July 2026 Marina nightlife pass; manual empty weekly cache means checked/place-only, not missing."
+}

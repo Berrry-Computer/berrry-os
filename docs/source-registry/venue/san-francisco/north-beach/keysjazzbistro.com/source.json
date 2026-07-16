@@ -7,8 +7,10 @@
   "address": "498 Broadway",
   "url": "https://keysjazzbistro.com/event-calendar/",
   "access": "direct",
-  "backend": null,
-  "recipe": "WordPress; /event-calendar server-rendered w/ /event/<slug> pages.",
+  "backend": {
+    "kind": "simple-events-calendar"
+  },
+  "recipe": "WordPress Simple Events Calendar; /event-calendar server-rendered with mobile day containers containing per-event title/time/link cards.",
   "genre": "jazz",
   "active": true,
   "notes": "Wed-Sat, two seatings.",

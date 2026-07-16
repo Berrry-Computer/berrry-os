@@ -5,6 +5,9 @@
   "city": "san-francisco",
   "hood": "mission",
   "address": "2424 Mariposa St",
+  "lat": 37.7518,
+  "lon": -122.4212,
+  "geo_verified": true,
   "url": "https://www.verdiclub.net/",
   "access": "direct",
   "backend": {

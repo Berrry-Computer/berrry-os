@@ -5,6 +5,9 @@
   "city": "san-francisco",
   "hood": "dogpatch",
   "address": "900 Marin St",
+  "lat": 37.7492,
+  "lon": -122.3866,
+  "geo_verified": true,
   "url": "https://themidwaysf.com/events/",
   "access": "js-api",
   "backend": {

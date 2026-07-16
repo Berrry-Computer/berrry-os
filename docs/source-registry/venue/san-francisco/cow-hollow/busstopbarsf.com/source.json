@@ -1,0 +1,20 @@
+{
+  "host": "busstopbarsf.com",
+  "type": "venue",
+  "name": "Bus Stop Saloon",
+  "city": "san-francisco",
+  "hood": "cow-hollow",
+  "address": "1901 Union St",
+  "lat": 37.7975,
+  "lon": -122.4294,
+  "geo_verified": true,
+  "url": "https://busstopbarsf.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": []
+  },
+  "genre": "sports bar",
+  "active": true,
+  "notes": "Classic Union St sports bar. No public recurring event schedule found during July 2026 Marina nightlife pass; manual empty weekly cache means checked/place-only, not missing."
+}

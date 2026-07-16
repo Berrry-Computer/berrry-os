@@ -10,7 +10,7 @@
 //   venue-fetch.mjs --queue 2026-07-06 --limit 20
 //
 // A handler is async (entry, month) -> [events] | null  (null = not implemented).
-// Event: {date, act, genre, start, end, doors?, price?, age?, url?}
+// Event: {date, act, genre, start, end, doors?, price?, age?, desc?, note?, url?}
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +88,7 @@ function parseTime(s) {
   let m = s.match(/T(\d{2}):(\d{2})/); if (m) return Number(m[1]) + Number(m[2]) / 60;
   m = s.match(/(\d{1,2}):(\d{2})\s*([ap])\.?m/i); if (m) { let h = Number(m[1]) % 12; if (/p/i.test(m[3])) h += 12; return h + Number(m[2]) / 60; }
   m = s.match(/(\d{1,2})\s*([ap])\.?m/i); if (m) { let h = Number(m[1]) % 12; if (/p/i.test(m[2])) h += 12; return h; }
-  m = s.match(/^\s*(\d{1,2}):(\d{2})\s*$/); if (m) return Number(m[1]) + Number(m[2]) / 60;
+  m = s.match(/^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/); if (m) return Number(m[1]) + Number(m[2]) / 60;
   return null;
 }
 const applyRe = (v, re) => { if (v == null) return v; const m = String(v).match(new RegExp(re)); return m ? (m[1] ?? m[0]) : null; };
@@ -122,6 +122,12 @@ async function hJsonMap(entry, month) {
     const ev = { date, act: String(act).trim(), genre: pr.genre ? (jsonField(it, pr.genre) || "") : "",
       start: parseTime(jsonField(it, pr.start) ?? dRaw), end: pr.end ? parseTime(jsonField(it, pr.end)) : null,
       url: pr.url ? jsonField(it, pr.url) : (b.api || entry.url) };
+    for (const k of ["doors", "price", "age", "desc", "note"]) {
+      if (pr[k]) {
+        const v = jsonField(it, pr[k]);
+        if (v != null && v !== "") ev[k] = k === "doors" ? parseTime(v) : decodeEntities(v);
+      }
+    }
     // a feed-supplied schema.org @type (e.g. "MusicEvent"/"ComedyEvent") -> cat filter
     if (pr.cat) { const c = catFromType(jsonField(it, pr.cat)); if (c) ev.cat = c; }
     out.push(ev);
@@ -141,7 +147,7 @@ function parseSel(sel) { const at = String(sel).split("@"); const s = at[0]; con
 function selectBlocks(html, sel) {
   const { cls, tag } = parseSel(sel), blocks = [];
   if (cls) {
-    const re = new RegExp('<([a-z0-9]+)[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "gi");
+    const re = new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>", "gi");
     const idx = []; let m; while ((m = re.exec(html))) idx.push(m.index);
     for (let i = 0; i < idx.length; i++) blocks.push(html.slice(idx[i], idx[i + 1] ?? html.length));
   } else if (tag) { const re = new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "gi"); let m; while ((m = re.exec(html))) blocks.push(m[0]); }
@@ -152,10 +158,10 @@ function fieldFromBlock(block, sel) {
   let spec = sel, re = null; if (Array.isArray(sel)) { spec = sel[0]; re = sel[1]; }
   const { cls, tag, attr } = parseSel(spec);
   let frag = block;
-  if (cls) { const m = block.match(new RegExp('<([a-z0-9]+)[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>([\\s\\S]*?)</\\1>', "i")) || block.match(new RegExp('<[a-z0-9]+[^>]*class\\s*=\\s*"[^"]*\\b' + cls + '\\b[^"]*"[^>]*>', "i")); frag = m ? m[0] : ""; }
+  if (cls) { const m = block.match(new RegExp("<([a-z0-9]+)[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>([\\s\\S]*?)</\\1>", "i")) || block.match(new RegExp("<[a-z0-9]+[^>]*class\\s*=\\s*['\"][^'\"]*\\b" + cls + "\\b[^'\"]*['\"][^>]*>", "i")); frag = m ? m[0] : ""; }
   else if (tag) { const m = block.match(new RegExp("<" + tag + "\\b[\\s\\S]*?</" + tag + ">", "i")); frag = m ? m[0] : ""; }
   let val;
-  if (attr) { const am = frag.match(new RegExp(attr + '="([^"]*)"', "i")); val = am ? am[1] : null; }
+  if (attr) { const am = frag.match(new RegExp(attr + "\\s*=\\s*['\"]([^'\"]*)['\"]", "i")); val = am ? am[1] : null; }
   else val = stripTags(frag);
   return re ? applyRe(val, re) : val;
 }
@@ -172,9 +178,45 @@ async function hHtmlList(entry, month) {
     if (!date && dRaw) { const m2 = String(dRaw).match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (m2) { const mo = MONTHS[m2[1].slice(0, 3).toLowerCase()]; if (mo) date = `${month.slice(0, 4)}-${mo}-${("0" + m2[2]).slice(-2)}`; } }
     if (!date || !date.startsWith(month)) continue;
     const act = fieldFromBlock(blk, pr.act); if (!act) continue;
-    out.push({ date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
+    const ev = { date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
       start: parseTime(fieldFromBlock(blk, pr.start) ?? dRaw), end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
-      url: pr.url ? fieldFromBlock(blk, pr.url) : entry.url });
+      url: pr.url ? fieldFromBlock(blk, pr.url) : entry.url };
+    for (const k of ["doors", "price", "age", "desc", "note"]) {
+      if (pr[k]) {
+        const v = fieldFromBlock(blk, pr[k]);
+        if (v != null && v !== "") ev[k] = k === "doors" ? parseTime(v) : decodeEntities(v);
+      }
+    }
+    out.push(ev);
+  }
+  return out;
+}
+async function hSimpleEventsCalendar(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  const dayBlocks = selectBlocks(r.text, ".simple-events-calendar-month-mobile-events__mobile-day");
+  for (const day of dayBlocks) {
+    const dm = day.match(/datetime="(\d{4}-\d{2}-\d{2})"/);
+    const date = dm && dm[1];
+    if (!date || !date.startsWith(month)) continue;
+    const events = [...day.matchAll(/<article\b[^>]*class\s*=\s*"[^"]*\bsimple-events-calendar-month__calendar-event\b[^"]*"[^>]*>([\s\S]*?)<\/article>/gi)]
+      .map((m) => m[0]);
+    for (const ev of events) {
+      const act = fieldFromBlock(ev, ".simple-events-calendar-month__calendar-event-title-link@title") ||
+                  fieldFromBlock(ev, ".simple-events-calendar-month__calendar-event-title-link");
+      if (!act) continue;
+      const start = fieldFromBlock(ev, "time@datetime") || fieldFromBlock(ev, "time");
+      const href = fieldFromBlock(ev, ".simple-events-calendar-month__calendar-event-title-link@href");
+      out.push({
+        date,
+        act: decodeEntities(act),
+        genre: "",
+        start: parseTime(start),
+        end: null,
+        url: href ? new URL(href, entry.url).toString() : entry.url
+      });
+    }
   }
   return out;
 }
@@ -248,7 +290,7 @@ function parseLdEvents(html, month) {
 }
 
 async function hDirectHtml(entry, month) {
-  const r = await get(entry.url);
+  const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text || !/<html/i.test(r.text)) return null;
   const ld = parseLdEvents(r.text, month);
   if (ld.length) return ld.map((e) => ({ ...e, url: e.url || entry.url }));
@@ -256,6 +298,37 @@ async function hDirectHtml(entry, month) {
   const dates = [...new Set([...r.text.matchAll(new RegExp(`${month}-\\d\\d`, "g"))].map((m) => m[0]))].sort();
   if (!dates.length) return null;
   return dates.map((d) => ({ date: d, act: "(needs title pass)", genre: "", start: 20, end: null, url: entry.url }));
+}
+async function hTupeloCalendar(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const year = month.slice(0, 4);
+  const out = [];
+  const blocks = String(r.text).split(/<div class=['"]event-container['"]>/i).slice(1)
+    .map((part) => part.split(/<div class=['"]event-container['"]>/i)[0]);
+  for (const blk of blocks) {
+    const dateText = fieldFromBlock(blk, ".event-date");
+    const dm = String(dateText || "").match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+    const mo = dm && MONTHS[dm[1].slice(0, 3).toLowerCase()];
+    const date = mo ? `${year}-${mo}-${String(dm[2]).padStart(2, "0")}` : null;
+    if (!date || !date.startsWith(month)) continue;
+    const act = fieldFromBlock(blk, ".event-name");
+    if (!act) continue;
+    const timeText = fieldFromBlock(blk, ".event-time") || "";
+    const [startText, endText] = String(timeText).split(/\s*-\s*/);
+    const desc = fieldFromBlock(blk, ".event-description") || "";
+    out.push({
+      date,
+      act: decodeEntities(act),
+      genre: "",
+      start: parseTime(startText),
+      end: endText ? parseTime(endText) : null,
+      price: /\bno cover\b/i.test(desc) ? "No Cover" : "",
+      desc: decodeEntities(desc),
+      url: entry.url
+    });
+  }
+  return out;
 }
 
 async function hVenuepilot(entry, month) {
@@ -267,16 +340,20 @@ async function hVenuepilot(entry, month) {
   const end = month + "-01";
   const y = Number(month.slice(0, 4)), mo = Number(month.slice(5, 7));
   const endD = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, "0")}-01`;
-  const q = `{ paginatedEvents(arguments:{accountIds:[${id}],startDate:"${month}-01",endDate:"${endD}"}){ collection{ date name doorTime startTime minimumAge artists{ name } } } }`;
+  const q = `{ paginatedEvents(arguments:{accountIds:[${id}],startDate:"${month}-01",endDate:"${endD}"}){ collection{ date name doorTime startTime minimumAge description slug artists{ name } } } }`;
   const r = await get("https://www.venuepilot.co/graphql", { "Content-Type": "application/json" }, { method: "POST", body: JSON.stringify({ query: q }) });
   let j; try { j = JSON.parse(r.text); } catch { return null; }
   const col = j?.data?.paginatedEvents?.collection || [];
   return col.filter((e) => (e.date || "").startsWith(month)).map((e) => {
     const t = e.startTime || "";
-    const hh = t.length >= 5 ? Number(t.slice(0, 2)) + Number(t.slice(3, 5)) / 60 : 20;
+    const hh = parseTime(t) ?? 20;
+    const doors = e.doorTime ? parseTime(e.doorTime) : undefined;
     const arts = (e.artists || []).map((a) => a.name).filter(Boolean).join(", ");
+    const desc = decodeEntities(stripTags(e.description || ""));
+    const prices = [...new Set([...desc.matchAll(/\$\d+(?:\.\d{2})?/g)].map((m) => m[0]))];
     return { date: e.date, act: e.name || arts, genre: "", start: hh, end: null,
-      age: e.minimumAge ? `${e.minimumAge}+` : "", url: entry.url };
+      doors, age: e.minimumAge ? `${e.minimumAge}+` : "", price: prices.slice(0, 3).join(" / "),
+      desc, url: e.slug ? `https://tickets.venuepilot.com/e/${e.slug}` : entry.url };
   });
 }
 
@@ -504,12 +581,21 @@ async function hSpotappsCalendar(entry, month) {
   return out;
 }
 
+async function hManual(entry, month) {
+  const b = entry.backend || {};
+  const weekly = Array.isArray(b.weekly) ? b.weekly : [];
+  return { dated: [], weekly };
+}
+
 const HANDLERS = {
+  manual: hManual,
   eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   "rhp-events": hRhpEvents,
   "spotapps-calendar": hSpotappsCalendar,
+  "simple-events-calendar": hSimpleEventsCalendar,
+  "tupelo-calendar": hTupeloCalendar,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   _direct: hDirectHtml,
@@ -631,7 +717,12 @@ async function fill(reg, month, { conc = 6, staleDays = 31, force = false, rebui
         // data would be lost when a handler simply can't read this venue's feed. Only
         // write empty as dark-provenance when there's nothing to protect.
         else if (dated.length === 0 && existingDated(e.host, month) > 0) { empty++; console.log(`  = ${e.host.padEnd(30)} ${kind} -> 0 (kept existing)`); }
-        else { writeCache(e.host, month, dated); ok++; events += dated.length; dirty = true; console.log(`  + ${e.host.padEnd(30)} ${kind} -> ${dated.length}`); }
+        else {
+          const normalized = Array.isArray(dated) ? { dated } : (dated || { dated: [] });
+          writeCache(e.host, month, normalized.dated || [], normalized.weekly);
+          ok++; events += (normalized.dated || []).length + (normalized.weekly || []).length;
+          dirty = true; console.log(`  + ${e.host.padEnd(30)} ${kind} -> ${(normalized.dated || []).length} dated, ${(normalized.weekly || []).length} weekly`);
+        }
       } catch (err2) { err++; console.log(`  ! ${e.host.padEnd(30)} ${kind} -> ERR ${String(err2.message || err2).slice(0, 40)}`); }
       done++;
     }
@@ -715,7 +806,11 @@ if (args.includes("--coverage")) {
   else {
     const dated = await fn(entry, month);
     if (dated == null) console.log(`${host}: ${kind} handler returned nothing (JS/blocked?). ${TODO[kind] || ""}`);
-    else { writeCache(host, month, dated); console.log(`${host}: ${kind} -> ${dated.length} dated events cached for ${month}`); }
+    else {
+      const normalized = Array.isArray(dated) ? { dated } : (dated || { dated: [] });
+      writeCache(host, month, normalized.dated || [], normalized.weekly);
+      console.log(`${host}: ${kind} -> ${(normalized.dated || []).length} dated, ${(normalized.weekly || []).length} weekly events cached for ${month}`);
+    }
   }
 } else {
   console.log("usage: venue-fetch.mjs --coverage | --host <host> <YYYY-MM>");

@@ -1,6 +1,7 @@
 {
   "host": "thesaloonsf.com", "type": "venue", "name": "The Saloon",
   "city": "san-francisco", "hood": "north-beach", "address": "1232 Grant Ave",
+  "lat": 37.7981, "lon": -122.4072, "geo_verified": true,
   "url": "https://thesaloonsf.com/calendar",
   "access": "image",
   "recipe": "Monthly schedule is a hand-drawn JPG on the wsimg CDN. Grab the isteam asset and downscale: <img-url>/:/rs=w:1400,h:1400,cg:true (full-res 2560px > 2000px reader cap), then vision-read the day cell. Two acts/day: matinee 4-8pm + evening 9:30pm-1:30am.",

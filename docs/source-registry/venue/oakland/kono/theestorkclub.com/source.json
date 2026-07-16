@@ -5,6 +5,9 @@
   "city": "oakland",
   "hood": "kono",
   "address": "2330 Telegraph Ave",
+  "lat": 37.8135,
+  "lon": -122.2686,
+  "geo_verified": true,
   "url": "https://theestorkclub.com/",
   "access": "direct",
   "backend": {

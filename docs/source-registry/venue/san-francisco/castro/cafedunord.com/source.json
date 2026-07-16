@@ -5,6 +5,9 @@
   "city": "san-francisco",
   "hood": "castro",
   "address": "2174 Market St",
+  "lat": 37.7667,
+  "lon": -122.4296,
+  "geo_verified": true,
   "url": "https://cafedunord.com/calendar/",
   "access": "js-api",
   "backend": {
