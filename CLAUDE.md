@@ -44,10 +44,27 @@ The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from th
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
 - `./scripts/screenshot.sh [output_path]` — pull screenshot from device
-- `./scripts/logs.sh [count]` — show recent app logs (greps for Vibe/JSC)
+- `bash scripts/logs.sh [count]` — show recent app/crash logs (Vibe/JSC/native crash filters)
+- `bash scripts/crash-report.sh` — save a timestamped crash report under `vibe/data/debug/`
 - `./scripts/push-widget.sh [filename]` — push one or all widget JS files
 - `./scripts/setup-jsc.sh` — download JavaScriptCore from npm
 - `./scripts/build-native.sh` — compile C on-device (needs clang in bootstrap)
+
+**Crash/debug workflow:**
+```bash
+bash scripts/crash-report.sh --clear # clear main/crash/system buffers
+# reproduce the crash
+bash scripts/crash-report.sh         # save filtered report to vibe/data/debug/
+bash scripts/logs.sh 120             # quick recent view
+bash scripts/crash-report.sh --live  # stream matching logs while reproducing
+```
+
+`crash-report.sh` auto-detects on-device vs desktop adb. On-device it calls
+`logcat` directly; from a dev machine it uses `adb logcat`. It reads `main`,
+`crash`, and `system` buffers so native `SIGSEGV`/abort/tombstone context is not
+missed. For JS/widget failures, start with `scripts/build-testbed.sh --run
+<spec>` when possible: the testbed renders a widget offscreen with sandboxed
+state, which is faster and safer than crashing the live app.
 
 ### On-Device (Claude Code in terminal)
 
