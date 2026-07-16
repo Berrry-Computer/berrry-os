@@ -957,7 +957,7 @@ module.exports = {
         var keyCode = env.input.keyCode;
         var rawKeyCode = env.input.rawKeyCode;
         var command = env.input.command;
-        var mod = ctrl;
+        var mod = sym || command || ctrl;
 
         // When an inline widget owns the keyboard, swallow all keys here so they
         // reach the widget (it reads env.input during render) instead of the PTY.
@@ -987,7 +987,7 @@ module.exports = {
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
                 pasteSeq++;
-                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command);
+                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
                 var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
                 if (clip) {
                     env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));

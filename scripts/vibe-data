@@ -33,6 +33,7 @@ import uuid
 VIBE_ROOT = '/sdcard/berry-os/vibe'
 QUERY_PATH = os.path.join(VIBE_ROOT, 'claude-query.json')
 REPLY_PATH = os.path.join(VIBE_ROOT, 'claude-reply.json')
+LOCK_DIR = os.path.join(VIBE_ROOT, '.claude-query.lock')
 
 
 def coerce(v):
@@ -83,8 +84,56 @@ def parse_kv_args(extra):
     return out
 
 
+def lock_owner():
+    return {
+        'pid': os.getpid(),
+        'time': time.time(),
+    }
+
+
+def acquire_lock(timeout):
+    """Serialize access to the bridge's single query/reply files."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.mkdir(LOCK_DIR)
+            try:
+                with open(os.path.join(LOCK_DIR, 'owner.json'), 'w') as f:
+                    json.dump(lock_owner(), f)
+            except OSError:
+                pass
+            return True
+        except FileExistsError:
+            # If a previous CLI was killed mid-request, clear an old lock.
+            try:
+                st = os.stat(LOCK_DIR)
+                if time.time() - st.st_mtime > max(30, timeout * 2):
+                    try:
+                        os.unlink(os.path.join(LOCK_DIR, 'owner.json'))
+                    except OSError:
+                        pass
+                    os.rmdir(LOCK_DIR)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.05)
+    return False
+
+
+def release_lock():
+    try:
+        os.unlink(os.path.join(LOCK_DIR, 'owner.json'))
+    except OSError:
+        pass
+    try:
+        os.rmdir(LOCK_DIR)
+    except OSError:
+        pass
+
+
 def write_query(payload):
-    tmp = QUERY_PATH + '.tmp'
+    req_id = payload.get('reqId') or str(uuid.uuid4())
+    tmp = f'{QUERY_PATH}.{req_id}.{os.getpid()}.tmp'
     with open(tmp, 'w') as f:
         json.dump(payload, f)
     os.rename(tmp, QUERY_PATH)
@@ -151,11 +200,18 @@ def one_shot(args):
             'args': parse_kv_args(args.extra),
         }
 
-    write_query(query_body)
-    reply = wait_reply(query_body['reqId'], args.timeout, args.quiet)
-    if reply is None:
-        print(f'timeout after {args.timeout}s', file=sys.stderr)
+    if not acquire_lock(args.timeout):
+        print(f'timeout waiting for bridge lock after {args.timeout}s',
+              file=sys.stderr)
         return 1
+    try:
+        write_query(query_body)
+        reply = wait_reply(query_body['reqId'], args.timeout, args.quiet)
+        if reply is None:
+            print(f'timeout after {args.timeout}s', file=sys.stderr)
+            return 1
+    finally:
+        release_lock()
 
     if args.json:
         print(json.dumps(reply, indent=2))
