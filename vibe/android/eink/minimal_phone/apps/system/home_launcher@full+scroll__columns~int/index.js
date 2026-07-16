@@ -85,6 +85,7 @@ module.exports = {
       // Tools
       { spec: 'app.flashlight@full()', label: 'Light' },
       { spec: 'app.files@full()', label: 'Files' },
+      { spec: 'app.structure@full()', label: 'Structure' },
       { spec: 'app.converter@full()', label: 'Convert' },
       { spec: 'app.grill@full()', label: 'Grill' },
       // System

@@ -325,9 +325,11 @@ Fields: `spec` (required widget spec), `state` (optional path to JSON state file
 ```bash
 bash scripts/build-testbed.sh                       # builds $PREFIX/bin/vibe-testbed
 vibe-testbed 'app.clock@full()' --out out.png        # render to PNG
-vibe-testbed 'app.weather@full()' --state s.json     # seed state; env.http also works live
+vibe-testbed 'view.foo@full()' --params '{"mode":"x"}' # render with env.params
+vibe-testbed 'app.weather@full()' --state s.json     # seed singleton state
+vibe-testbed 'view.foo@full()' --params '{"mode":"x"}' --state s.json # seed matching param instance
 vibe-testbed 'app.calendar@full()' --fakes fx.json   # fixture-backed provider/permission
-# flags: --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800
+# flags: --params json  --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800
 ```
 
 Typical on-device visual loop:

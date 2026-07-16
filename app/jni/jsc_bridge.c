@@ -3772,6 +3772,15 @@ int jsc_load_widget_with_params(JSCBridge* bridge, const char* spec,
                                  const char* js_source, const char* params_json) {
     if (!bridge || !spec || !js_source) return -1;
 
+    char wid[256];
+    return jsc_load_widget_with_params_id(bridge, spec, js_source, params_json, wid, sizeof(wid));
+}
+
+int jsc_load_widget_with_params_id(JSCBridge* bridge, const char* spec,
+                                   const char* js_source, const char* params_json,
+                                   char* out_widget_id, int out_size) {
+    if (!bridge || !spec || !js_source) return -1;
+
     char ph[12] = "";
     if (params_json && params_json[0]) {
         JSStringRef str = JSStringCreateWithUTF8CString(params_json);
@@ -3780,14 +3789,43 @@ int jsc_load_widget_with_params(JSCBridge* bridge, const char* spec,
         if (val && JSValueIsObject(bridge->ctx, val)) {
             hash_params(bridge->ctx, val, ph);
             int idx = create_widget_instance(bridge, spec, js_source, ph, val);
+            if (idx >= 0 && out_widget_id && out_size > 0) {
+                strncpy(out_widget_id, bridge->widgets[idx].id, out_size - 1);
+                out_widget_id[out_size - 1] = '\0';
+            }
             return (idx >= 0) ? 0 : -1;
         }
     }
 
     /* No params or invalid JSON — load as singleton */
-    if (find_widget(bridge, spec) >= 0) return 1;
+    if (find_widget(bridge, spec) >= 0) {
+        if (out_widget_id && out_size > 0) {
+            strncpy(out_widget_id, spec, out_size - 1);
+            out_widget_id[out_size - 1] = '\0';
+        }
+        return 1;
+    }
     int idx = create_widget_instance(bridge, spec, js_source, "", NULL);
+    if (idx >= 0 && out_widget_id && out_size > 0) {
+        strncpy(out_widget_id, bridge->widgets[idx].id, out_size - 1);
+        out_widget_id[out_size - 1] = '\0';
+    }
     return (idx >= 0) ? 0 : -1;
+}
+
+int jsc_params_hash_json(JSCBridge* bridge, const char* params_json,
+                         char out_hash[12]) {
+    if (!out_hash) return -1;
+    out_hash[0] = '\0';
+    if (!bridge || !params_json || !params_json[0]) return 0;
+
+    JSStringRef str = JSStringCreateWithUTF8CString(params_json);
+    JSValueRef val = JSValueMakeFromJSONString(bridge->ctx, str);
+    JSStringRelease(str);
+    if (!val || !JSValueIsObject(bridge->ctx, val)) return -1;
+
+    hash_params(bridge->ctx, val, out_hash);
+    return 0;
 }
 
 Terminal* jsc_terminal_get(JSCBridge* bridge) {

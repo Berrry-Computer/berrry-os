@@ -17,7 +17,7 @@
  * --state instead.
  *
  * Built by scripts/build-testbed.sh. Run:
- *   vibe-testbed <spec> [--state f.json] [--out out.png] [--w 600] [--h 800]
+ *   vibe-testbed <spec> [--params json] [--state f.json] [--out out.png] [--w 600] [--h 800]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,10 +49,11 @@ static char* read_file(const char* path, long* out_len) {
     return buf;
 }
 
-/* Seed the sandbox STATE_DIR with the injected state as the widget's singleton
- * state file, so jsc_init/create_widget_instance reads it on first render.
- * Mirrors jsc_bridge.c state_path(): STATE_DIR/<spec>.json for a singleton. */
-static void inject_state(const char* spec, const char* state_path) {
+/* Seed sandbox STATE_DIR with injected state before create_widget_instance()
+ * loads it. Mirrors jsc_bridge.c state_path():
+ *   singleton:     STATE_DIR/<spec>.json
+ *   parameterized: STATE_DIR/<spec>/<params_hash>.json */
+static void inject_state(const char* spec, const char* params_hash, const char* state_path) {
     long n = 0;
     char* data = read_file(state_path, &n);
     if (!data) {
@@ -61,7 +62,14 @@ static void inject_state(const char* spec, const char* state_path) {
     }
     mkdir(STATE_DIR, 0775);
     char dst[640];
-    snprintf(dst, sizeof(dst), "%s%s.json", STATE_DIR, spec);
+    if (params_hash && params_hash[0]) {
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s%s", STATE_DIR, spec);
+        mkdir(dir, 0775);
+        snprintf(dst, sizeof(dst), "%s/%s.json", dir, params_hash);
+    } else {
+        snprintf(dst, sizeof(dst), "%s%s.json", STATE_DIR, spec);
+    }
     FILE* o = fopen(dst, "w");
     if (o) {
         fwrite(data, 1, (size_t)n, o);
@@ -134,6 +142,7 @@ static const char* TB_FAKE_JNI_PRELUDE =
 
 int main(int argc, char** argv) {
     const char* spec = NULL;
+    const char* params_json = NULL;
     const char* state_path = NULL;
     const char* fakes_path = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
@@ -141,6 +150,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
+        else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
@@ -149,14 +159,10 @@ int main(int argc, char** argv) {
     }
     if (!spec || w <= 0 || h <= 0) {
         fprintf(stderr,
-            "usage: vibe-testbed <spec> [--state f.json] [--fakes fx.json] "
+            "usage: vibe-testbed <spec> [--params json] [--state f.json] [--fakes fx.json] "
             "[--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
-
-    /* Seed sandbox state before the bridge reads it. STATE_DIR is the
-     * compile-time-overridden sandbox path (see scripts/build-testbed.sh). */
-    if (state_path) inject_state(spec, state_path);
 
     FrameBuffer fb;
     if (fb_init(&fb, w, h) != 0) {
@@ -186,6 +192,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    /* Seed sandbox state before the widget instance is created. For
+     * --params, compute the same hash the bridge uses for instance identity. */
+    if (state_path) {
+        char params_hash[12] = "";
+        if (params_json && jsc_params_hash_json(jsc, params_json, params_hash) != 0) {
+            fprintf(stderr, "warn: invalid --params JSON; seeding singleton state\n");
+            params_hash[0] = '\0';
+        }
+        inject_state(spec, params_hash, state_path);
+    }
+
     /* Install fixture-backed fakes (env.jni provider/permission) before the
      * first render. The fixture file is valid JSON, so it embeds directly as a
      * JS expression. testbed_stubs jni_bridge_register() wires env.jni to the
@@ -213,7 +230,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "error: widget not found: %s\n", spec);
         return 1;
     }
-    int loaded = jsc_load_widget(jsc, spec, js);
+    char widget_id[256];
+    strncpy(widget_id, spec, sizeof(widget_id) - 1);
+    widget_id[sizeof(widget_id) - 1] = '\0';
+    int loaded = params_json
+        ? jsc_load_widget_with_params_id(jsc, spec, js, params_json, widget_id, sizeof(widget_id))
+        : jsc_load_widget(jsc, spec, js);
     free(js);
     if (loaded != 0) {
         fprintf(stderr, "error: widget load/eval failed: %s\n", spec);
@@ -221,8 +243,8 @@ int main(int argc, char** argv) {
     }
 
     input_clear_hit_zones(&input_mgr);
-    jsc_set_rect(jsc, spec, 0, 0, w, h);
-    jsc_call_render(jsc, spec); /* auto-calls init() on first render */
+    jsc_set_rect(jsc, widget_id, 0, 0, w, h);
+    jsc_call_render(jsc, widget_id); /* auto-calls init() on first render */
 
     /* HTTP settle loop: env.http requests issued during init/render run
      * synchronously in net_request and queue their results; net_pump fires the
@@ -239,8 +261,8 @@ int main(int argc, char** argv) {
         int pumped = net_pump();
         if (pumped <= 0 && i >= min_iters) break;
         input_clear_hit_zones(&input_mgr);
-        jsc_set_rect(jsc, spec, 0, 0, w, h);
-        jsc_call_render(jsc, spec);
+        jsc_set_rect(jsc, widget_id, 0, 0, w, h);
+        jsc_call_render(jsc, widget_id);
     }
 
     if (fb_save_png(&fb, out_path) != 0) {
