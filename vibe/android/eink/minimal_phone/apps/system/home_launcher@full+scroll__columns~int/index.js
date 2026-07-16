@@ -1,12 +1,20 @@
 // Home — horizontally paginated launcher.
 //   page -1: Claude (search/launch sessions)
-//   page  0: dashboard (status + todos + calendar + recent apps)
+//   page  0: dashboard (status + agent track + recent apps)
 //   page 1..N: 4-col app grid (all apps; recents strip is in addition)
 // Swipe/arrow/chevron-tap navigates between pages.
 
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var _claudeSessionsDir = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
+var _codexSessionsDir = '/data/data/com.vibe.os/files/home/.codex/sessions';
+var _boxTmuxPath = 'agent-track/box-tmux.json';
+var _metaPrefixes = [
+  '<command-name>', '<command-message>', '<command-args>',
+  '<local-command-caveat>', '<system-reminder>', '<no-input>',
+  '<environment_context>', '<permissions instructions>', 'Caveat:'
+];
 
 function _pushRecent(s, spec) {
   if (!s.recent) s.recent = [];
@@ -42,6 +50,87 @@ function _launcherIconSize(env, cols) {
   cols = cols || 4;
   var colW = Math.floor((env.w - PAD * 2) / cols);
   return clamp(Math.floor(colW * 0.42), 72, 104);
+}
+
+function _isAgentMeta(s) {
+  if (!s) return true;
+  for (var i = 0; i < _metaPrefixes.length; i++) {
+    if (s.indexOf(_metaPrefixes[i]) === 0) return true;
+  }
+  return false;
+}
+
+function _firstAgentText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    for (var i = 0; i < content.length; i++) {
+      var b = content[i];
+      if (b && (b.type === 'text' || b.type === 'input_text') && typeof b.text === 'string') return b.text;
+    }
+  }
+  return null;
+}
+
+function _clipAgentTitle(text) {
+  text = (text || '').split('\n')[0].replace(/^\s+|\s+$/g, '');
+  if (!text) return null;
+  return text.length > 90 ? text.substring(0, 87) + '...' : text;
+}
+
+function _extractAgentTitle(data, provider) {
+  var i = 0, n = data ? data.length : 0;
+  while (i < n) {
+    var nl = data.indexOf('\n', i);
+    var end = nl < 0 ? n : nl;
+    var line = data.substring(i, end);
+    i = end + 1;
+    if (!line || line.charAt(0) !== '{') continue;
+    try {
+      var rec = JSON.parse(line);
+      var text = null;
+      if (provider === 'claude') {
+        if (rec.type !== 'user' || rec.isMeta) continue;
+        text = _firstAgentText(rec.message && rec.message.content);
+      } else if (rec.type === 'event_msg' && rec.payload && rec.payload.type === 'user_message') {
+        text = rec.payload.message;
+      } else if (rec.type === 'response_item' && rec.payload && rec.payload.type === 'message' && rec.payload.role === 'user') {
+        text = _firstAgentText(rec.payload.content);
+      }
+      if (!text || _isAgentMeta(text)) continue;
+      var title = _clipAgentTitle(text);
+      if (title) return title;
+    } catch (e) {}
+  }
+  return provider === 'codex' ? '(codex session)' : '(no prompt)';
+}
+
+function _agentAge(ms, nowMs) {
+  if (!ms) return '';
+  var diffMin = Math.floor((nowMs - ms) / 60000);
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return diffMin + 'm';
+  var diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return diffH + 'h';
+  return Math.floor(diffH / 24) + 'd';
+}
+
+function _boxTmuxAge(ms, nowMs) {
+  if (!ms) return '';
+  var diffSec = Math.floor((nowMs - ms) / 1000);
+  if (diffSec < 10) return 'now';
+  if (diffSec < 60) return diffSec + 's';
+  return _agentAge(ms, nowMs);
+}
+
+function _boxTrackSignature(st) {
+  if (!st || !st.ok || !st.windows) return '';
+  var parts = [];
+  for (var i = 0; i < st.windows.length; i++) {
+    var w = st.windows[i];
+    parts.push((w.session || '') + ':' + (w.index == null ? '' : w.index) + '=' +
+      (w.state || '') + '|' + (w.status || '') + '|' + (w.detail || ''));
+  }
+  return parts.join('\n');
 }
 
 module.exports = {
@@ -121,6 +210,14 @@ module.exports = {
     var H = env.h;
     var s = env.state;
 
+    if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Box Track Status' });
+      ctx.clear('#FFFFFF');
+      this._drawAgentTrack(ctx, env, 0, H, true);
+      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+      return;
+    }
+
     // The launcher is the nav root, so it owns the default recents-card label.
     setAppTask(env, 'Vibe OS');
     _pruneRecent(s, s.apps);
@@ -142,6 +239,17 @@ module.exports = {
       if (rspec) {
         _pushRecent(s, rspec);
         env.navigate(rspec);
+      }
+      return;
+    }
+    if (env.input.hit === 'box_tracks_open') {
+      if (env.cacheShared) {
+        env.cacheShared('_boxTracksModal', {
+          spec: 'app.home.launcher@full+scroll(columns~int)',
+          params: { columns: (env.params && env.params.columns) || 4, modal: 'box_tracks' }
+        });
+        env.cacheShared('_modalHdr', { title: 'Box Track Status' });
+        env.navigate('app.modal_host@full()', { k: '_boxTracksModal' });
       }
       return;
     }
@@ -249,9 +357,13 @@ module.exports = {
     // ── Bottom navigation strip (chevrons + dots) ──
     this._drawNav(ctx, env, s.page, minPage, maxPage, navTop, STRIP_H);
 
-    // Re-arm timer synced to next minute (status)
-    var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    env.timer(Math.max(1000, msToNextMin));
+    // Dashboard agent status needs a live-ish pulse; other pages can tick at minute boundaries.
+    if (s.page === 0) {
+      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+    } else {
+      var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+      env.timer(Math.max(1000, msToNextMin));
+    }
   },
 
   _renderClaude: function(ctx, env, y, h) {
@@ -264,28 +376,253 @@ module.exports = {
 
     var recent = this._recentMetrics(ctx, env);
     var bottomPad = GAP * 2;
-    var upperH = Math.max(0, h - RULE * 2 - GAP - recent.contentH - bottomPad);
-    var todoH = Math.floor(upperH / 2);
-    var calH = upperH - todoH;
+    var upperH = Math.max(0, h - RULE - GAP - recent.contentH - bottomPad);
 
-    // Embedded todo
-    env.render('app.todo@full()', { x: 0, y: y, w: W, h: todoH, embedded: true });
+    this._drawAgentTrack(ctx, env, y, upperH);
+    env.hitZone(0, y, W, upperH, 'box_tracks_open');
 
-    // Thin rule
-    var ry = y + todoH;
+    var ry2 = y + upperH;
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
-
-    // Embedded calendar
-    env.render('app.calendar@full()', { x: 0, y: ry + RULE, w: W, h: calH, embedded: true });
-
-    // Thin rule before recents
-    var ry2 = y + todoH + RULE + calH;
     ctx.fillRect(PAD, ry2, W - PAD * 2, RULE);
 
     // Recent apps strip, with measured label height reserved above the pager.
     var stripTop = ry2 + RULE + GAP;
     this._drawRecentStrip(ctx, env, stripTop, recent);
+  },
+
+  _agentLive: function(env) {
+    var map = env.cacheShared('sessionTabs');
+    var live = {};
+    var count = 0;
+    if (!map || typeof map !== 'object') return { map: live, count: 0 };
+    for (var key in map) {
+      var tab = map[key];
+      if (typeof tab === 'number' && env.termAlive(tab)) {
+        live[key] = tab;
+        count++;
+      }
+    }
+    return { map: live, count: count };
+  },
+
+  _addClaudeSessions: function(env, sessions, titles) {
+    var dir = env.fs.stat(_claudeSessionsDir);
+    if (!dir || !dir.isDir) return;
+    var files = env.fs.readDirStat(_claudeSessionsDir) || [];
+    for (var i = 0; i < files.length; i++) {
+      var e = files[i], fn = e.name || '';
+      if (e.isDir || fn.substring(fn.length - 6) !== '.jsonl') continue;
+      var id = fn.substring(0, fn.length - 6);
+      var key = 'claude:' + id;
+      var c = titles[key];
+      if (!c || c.mtime !== e.mtime) {
+        var head = env.fs.readHead(_claudeSessionsDir + '/' + fn, 65536);
+        c = { title: _extractAgentTitle(head, 'claude'), mtime: e.mtime };
+        titles[key] = c;
+      }
+      sessions.push({ provider: 'claude', key: key, title: c.title, mtime: e.mtime || 0 });
+    }
+  },
+
+  _addCodexSessions: function(env, sessions, titles) {
+    var base = env.fs.stat(_codexSessionsDir);
+    if (!base || !base.isDir) return;
+    var years = env.fs.readDirStat(_codexSessionsDir) || [];
+    for (var yi = 0; yi < years.length; yi++) {
+      if (!years[yi].isDir) continue;
+      var ydir = _codexSessionsDir + '/' + years[yi].name;
+      var months = env.fs.readDirStat(ydir) || [];
+      for (var mi = 0; mi < months.length; mi++) {
+        if (!months[mi].isDir) continue;
+        var mdir = ydir + '/' + months[mi].name;
+        var days = env.fs.readDirStat(mdir) || [];
+        for (var di = 0; di < days.length; di++) {
+          if (!days[di].isDir) continue;
+          var ddir = mdir + '/' + days[di].name;
+          var files = env.fs.readDirStat(ddir) || [];
+          for (var fi = 0; fi < files.length; fi++) {
+            var e = files[fi], fn = e.name || '';
+            if (e.isDir || fn.indexOf('rollout-') !== 0 || fn.substring(fn.length - 6) !== '.jsonl') continue;
+            var m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
+            if (!m) continue;
+            var id = m[1];
+            var key = 'codex:' + id;
+            var c = titles[key];
+            if (!c || c.mtime !== e.mtime) {
+              var head = env.fs.readHead(ddir + '/' + fn, 65536);
+              c = { title: _extractAgentTitle(head, 'codex'), mtime: e.mtime };
+              titles[key] = c;
+            }
+            sessions.push({ provider: 'codex', key: key, title: c.title, mtime: e.mtime || 0 });
+          }
+        }
+      }
+    }
+  },
+
+  _agentSessions: function(env) {
+    var now = Date.now();
+    var cached = env.cache('homeAgentTrack');
+    if (cached && now - cached.ts < 5000) return cached.sessions || [];
+    var titles = env.cache('homeAgentTitles') || {};
+    var sessions = [];
+    this._addClaudeSessions(env, sessions, titles);
+    this._addCodexSessions(env, sessions, titles);
+    sessions.sort(function(a, b) { return b.mtime - a.mtime; });
+    if (sessions.length > 8) sessions.length = 8;
+    env.cache('homeAgentTitles', titles);
+    env.cache('homeAgentTrack', { ts: now, sessions: sessions });
+    return sessions;
+  },
+
+  _boxTmux: function(env) {
+    var raw = env.fs.read(_boxTmuxPath);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      return { ok: false, error: 'bad box tmux json', ts: 0 };
+    }
+  },
+
+  _drawBoxTmux: function(ctx, env, st, y, h, nowMs, detailed) {
+    var W = env.w;
+    var lineH = FONT.small + 10;
+    ctx.setFont(FONT.small);
+
+    if (!st) {
+      ctx.fillText('Box tmux: no probe yet', PAD, y);
+      ctx.fillText('run scripts/box-tmux-status.sh', PAD, y + lineH);
+      return y + lineH * 2;
+    }
+
+    var stale = !st.ts || nowMs - st.ts > 120000;
+    var right = stale ? 'stale' : '';
+    var rightW = right ? ctx.measureText(right).width : 0;
+    var label = 'Box tracks: ';
+    if (st.ok) {
+      var sessions = st.sessions || [];
+      if (sessions.length) {
+        var parts = [];
+        for (var i = 0; i < sessions.length && i < 2; i++) {
+          parts.push(sessions[i].name + ' ' + sessions[i].windows + 'w');
+        }
+        label += parts.join(', ');
+      } else {
+        label += 'none';
+      }
+    } else {
+      label += st.error || 'probe error';
+    }
+    ctx.fillText(truncateText(ctx, label, W - PAD * 2 - rightW - (right ? GAP : 0)), PAD, y);
+    if (right) ctx.fillText(right, W - PAD - rightW, y);
+    y += lineH;
+
+    if (st.ok && st.windows && st.windows.length) {
+      var prev = env.cache('boxTrackStatusValues') || {};
+      var boldUntil = env.cache('boxTrackStatusBoldUntil') || {};
+      var next = {};
+      var boldMs = 120000;
+      var order = { ORCH: 0, A: 1, O: 2, B: 3, RES: 4, RT: 5, COMP: 6, TG: 7, TGWORK: 8, WD: 9, TGPING: 10, ORCHPING: 11 };
+      var tracks = st.windows.slice(0);
+      tracks.sort(function(a, b) {
+        var av = order[a.name] == null ? 99 + a.index : order[a.name];
+        var bv = order[b.name] == null ? 99 + b.index : order[b.name];
+        return av - bv;
+      });
+      var compactRowH = FONT.small + 8;
+      var twoLineRowH = FONT.small * 2 + 12;
+      var rowH = detailed ? twoLineRowH : compactRowH;
+      var statusW = detailed ? 0 : ctx.measureText('auth expired').width + GAP;
+      for (var ai = 0; ai < tracks.length && y + rowH <= h; ai++) {
+        var w = tracks[ai];
+        var name = w.name || (w.session + ':' + w.index);
+        var status = w.status || w.command || '';
+        var state = w.state || '';
+        var mark = state === 'working' ? '*' : (state === 'blocked' || state === 'auth' ? '!' : (state === 'done' ? '+' : '-'));
+        var left = mark + ' ' + name;
+        var right = status;
+        var key = (w.session || '') + ':' + (w.index == null ? name : w.index);
+        var value = state + '|' + status;
+        next[key] = value;
+        if (prev[key] && prev[key] !== value) boldUntil[key] = nowMs + boldMs;
+        var bold = boldUntil[key] && boldUntil[key] > nowMs;
+        var nameW = detailed ? 132 : 124;
+        var statusX = PAD + nameW + GAP;
+        var detailX = statusX + statusW + GAP;
+        var leftText = truncateText(ctx, left, nameW);
+        var rightText = detailed ? truncateText(ctx, right, W - statusX - PAD) : right;
+        var detailText = truncateText(ctx, w.detail || '', W - detailX - PAD);
+        ctx.fillText(leftText, PAD, y);
+        ctx.fillText(rightText, statusX, y);
+        if (!detailed && detailText) ctx.fillText(detailText, detailX, y);
+        if (bold) {
+          ctx.fillText(leftText, PAD + 1, y);
+          ctx.fillText(rightText, statusX + 1, y);
+          if (!detailed && detailText) ctx.fillText(detailText, detailX + 1, y);
+        }
+        if (detailed) {
+          ctx.setFont(Math.max(9, FONT.small - 2));
+          ctx.fillText(truncateText(ctx, w.detail || w.status || '', W - PAD * 2 - 18), PAD + 18, y + FONT.small + 4);
+          ctx.setFont(FONT.small);
+        }
+        y += rowH;
+      }
+      for (var fk in boldUntil) {
+        if (!next[fk] || boldUntil[fk] <= nowMs) delete boldUntil[fk];
+      }
+      env.cache('boxTrackStatusValues', next);
+      env.cache('boxTrackStatusBoldUntil', boldUntil);
+      env.cache('boxTrackValues', null);
+      env.cache('boxTrackBoldUntil', null);
+    }
+    return y;
+  },
+
+  _drawAgentTrack: function(ctx, env, y, h, detailed) {
+    var W = env.w;
+    var now = env.system && env.system.time ? env.system.time : new Date();
+    var nowMs = now.getTime ? now.getTime() : Date.now();
+    var st = this._boxTmux(env);
+    var sig = _boxTrackSignature(st);
+    var lastSig = env.cache('boxTrackSignature') || '';
+    var flashUntil = env.cache('boxTrackFlashUntil') || 0;
+
+    if (sig && lastSig && sig !== lastSig) {
+      flashUntil = nowMs + 1400;
+      env.cache('boxTrackFlashUntil', flashUntil);
+    }
+    if (sig && sig !== lastSig) env.cache('boxTrackSignature', sig);
+    env.cache('boxTrackLastTs', null);
+
+    var inverted = flashUntil > nowMs;
+    if (inverted) {
+      ctx.setColor('#000000');
+      ctx.fillRect(0, y, W, h);
+      ctx.setColor('#FFFFFF');
+      env.scratch('boxTrackFlashActive', true);
+    } else {
+      ctx.setColor('#000000');
+    }
+
+    var ry;
+    if (detailed) {
+      ry = y + GAP;
+    } else {
+      ctx.setFont(FONT.section);
+      ctx.fillText('BOX TRACKS', PAD, y + GAP);
+
+      ctx.setFont(FONT.small);
+      var sub = 'remote tmux';
+      var sm = ctx.measureText(sub);
+      ctx.fillText(sub, W - PAD - sm.width, y + GAP + 2);
+
+      ry = y + FONT.section + GAP * 3;
+      ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
+      ry += RULE + GAP;
+    }
+    ry = this._drawBoxTmux(ctx, env, st, ry, y + h - GAP, nowMs, detailed);
+    if (inverted) ctx.setColor('#000000');
   },
 
   _recentMetrics: function(ctx, env) {
