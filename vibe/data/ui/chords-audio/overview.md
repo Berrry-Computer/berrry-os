@@ -13,10 +13,10 @@
 - reusable buffers on JS and native sides
 - JS produces ahead of AudioTrack drain
 - smooth note attacks to reduce start clicks
-- UI should follow playback head, not write callback timing
+- two chunk startup prebuffer
+- UI follows playback head with display refresh lead
+- late writes use urgent refill after finishing any short-write tail
 
-## Open Decisions
-- prebuffer 1 chunk or 2 chunks before play
-- drive chord highlight from AudioTrack playback head
-- recover when write callbacks run late
+## Still Watch
 - tune envelope/click shape if clicks remain
+- measure whether short writes or blocked writes still appear in logs

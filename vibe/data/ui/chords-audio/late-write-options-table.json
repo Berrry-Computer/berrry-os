@@ -1,6 +1,6 @@
 {
-  "title": "Late Write Options",
-  "text": "Decision: use urgent refill when write blocks.",
+  "title": "Late Write Policy",
+  "text": "Chosen policy for write stalls and short writes.",
   "columns": [
     { "key": "option", "label": "Option", "weight": 1.0 },
     { "key": "meaning", "label": "Meaning", "weight": 1.3 },
@@ -9,18 +9,18 @@
   "rows": [
     {
       "option": "Refill urgently",
-      "meaning": "Write next chunk now.",
+      "meaning": "Finish tail, then next chunk.",
       "tradeoff": "Chosen: fast recovery."
     },
     {
       "option": "More queue",
       "meaning": "Buffer more ahead.",
-      "tradeoff": "More latency."
+      "tradeoff": "Rejected: more latency."
     },
     {
       "option": "Simpler synth",
       "meaning": "Reduce voices.",
-      "tradeoff": "Only helps CPU."
+      "tradeoff": "Fallback only."
     }
   ]
 }

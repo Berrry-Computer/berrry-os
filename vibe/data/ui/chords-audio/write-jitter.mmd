@@ -7,4 +7,4 @@ gantt
   section Spikes
   synth max 39 ms : synth_max, 0ms, 39ms
   write max 198 ms : write_max, after synth_max, 198ms
-  late window 42 ms : late, after write_max, 42ms
+  short-write tail : tail, after write_max, 42ms

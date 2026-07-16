@@ -23,14 +23,6 @@
       }
     },
     {
-      "title": "Startup Lag",
-      "spec": "view.mermaid@full()",
-      "params": {
-        "path": "ui/chords-audio/startup-lag.mmd",
-        "text": "The slow start is mostly prebuffer plus pause/flush/play JNI calls."
-      }
-    },
-    {
       "title": "Write Jitter",
       "spec": "view.mermaid@full()",
       "params": {
@@ -39,11 +31,11 @@
       }
     },
     {
-      "title": "Timing Fix",
+      "title": "Current Timing",
       "spec": "view.mermaid@full()",
       "params": {
         "path": "ui/chords-audio/timing-fix.mmd",
-        "text": "Next fix: lower startup prebuffer, then drive visuals from playback head instead of callback time."
+        "text": "Current policy: two chunk prebuffer, playback-head visuals with display lead, urgent refill on low lead."
       }
     },
     {
@@ -58,13 +50,6 @@
       "spec": "view.table@full()",
       "params": {
         "path": "ui/chords-audio/synth-options-table.json"
-      }
-    },
-    {
-      "title": "Sound Questions",
-      "spec": "view.table@full()",
-      "params": {
-        "path": "ui/chords-audio/sound-questions-table.json"
       }
     },
     {
