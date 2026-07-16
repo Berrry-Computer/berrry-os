@@ -31,6 +31,14 @@ var JPEG_W = 1920, JPEG_H = 1080;
 
 var _stridebuf = null;   // raw strided buffer read straight from the Y plane
 var _rotated = null;     // rotated luma in display orientation
+var _previewLuma = null; // tone-mapped luma for e-ink preview
+var _displayLuma = null; // last accepted luma frame shown on screen
+var _hist = null;        // reused 256-bin histogram for preview tone mapping
+var _lastPreviewAt = 0;
+var _lastFrameGrabAt = 0;
+var _lastSharpness = 0;
+var _focusScanUntil = 0;
+var _stableFrames = 0;
 var _camW = 0, _camH = 0;
 var _rowStride = 0;
 var _rotW = 0, _rotH = 0;
@@ -79,12 +87,26 @@ var _permChecking = false;
 var _retryOpenAt = 0;
 
 var STEP_EV = 4, MAX_EV = 12;
+var PREVIEW_TIMER_MS = 700;
+var FOCUS_TIMER_MS = 180;
+var STABLE_TIMER_MS = 3500;
+var FRAME_DIFF_THRESHOLD = 7.0;
+var PIXEL_DEADBAND = 14;
+var PIXEL_FAST_CHANGE = 48;
 
 function setStatus(env, msg) {
   _statusMsg = msg;
   env.log('camera: ' + msg);
 }
 function fail(env, msg) { _state = 'error'; setStatus(env, msg); }
+
+function activeFrameInterval(now) {
+  return (_focusScanUntil && now < _focusScanUntil) ? FOCUS_TIMER_MS : PREVIEW_TIMER_MS;
+}
+
+function schedulePreviewTimer(env) {
+  env.timer(_stableFrames >= 2 ? STABLE_TIMER_MS : PREVIEW_TIMER_MS);
+}
 
 // ---- handle housekeeping ----------------------------------------------------
 
@@ -389,7 +411,7 @@ function onSessionStateEvent(env, method, args) {
       applyControls(env, function() {
         _state = 'live';
         setStatus(env, 'live');
-        env.timer(100);  // ~10 Hz pull — e-ink can't refresh faster usefully
+        schedulePreviewTimer(env);
       });
     });
   } else if (method === 'onConfigureFailed') {
@@ -587,7 +609,7 @@ function beginFlashCapture(env) {
   setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 3 /*ON_ALWAYS_FLASH*/, function() {
     applyRepeating(env, function() { sendPrecaptureTrigger(env); });
   });
-  env.timer(60);  // poll faster while metering
+  env.timer(FOCUS_TIMER_MS);  // poll faster while metering
 }
 
 // Called from render each frame: if metering is done (AE ready or timed out),
@@ -608,7 +630,7 @@ function endFlashCapture(env) {
   setRequestKey(env, _reqBuilder, 'CONTROL_AE_MODE', 1 /*ON*/, function() {
     applyRepeating(env);
   });
-  env.timer(100);
+  schedulePreviewTimer(env);
 }
 
 // ---- lens flip --------------------------------------------------------------
@@ -682,9 +704,13 @@ function scanThumb(env) {
 
 function grabFrame(env) {
   if (_state !== 'live' || !_reader) return false;
+  var now = Date.now();
+  var interval = activeFrameInterval(now);
+  if (_lastFrameGrabAt && now - _lastFrameGrabAt < interval) return false;
   var img = env.jni.callSync(_reader, 'acquireLatestImage',
     '()Landroid/media/Image;', []);
   if (!img || img < 0) return false;
+  _lastFrameGrabAt = now;
 
   var planes = env.jni.callSync(img, 'getPlanes',
     '()[Landroid/media/Image$Plane;', []);
@@ -740,6 +766,9 @@ function grabFrame(env) {
   // which also gives the conventional mirrored selfie preview.
   var rn = _rotW * _rotH;
   if (!_rotated || _rotated.length < rn) _rotated = new Uint8Array(rn);
+  if (!_previewLuma || _previewLuma.length < rn) _previewLuma = new Uint8Array(rn);
+  if (!_hist) _hist = new Uint32Array(256);
+  for (var hi = 0; hi < 256; hi++) _hist[hi] = 0;
   var rstride = _rowStride;
   var sw = _camW, sh = _camH;
   var rotW = _rotW;
@@ -749,9 +778,12 @@ function grabFrame(env) {
     var dstCol = sh - 1 - y;
     for (var x = 0; x < sw; x++) {
       var outRow = front ? (sw - 1 - x) : x;
-      _rotated[outRow * rotW + dstCol] = _stridebuf[srcRow + x];
+      var v = _stridebuf[srcRow + x];
+      _rotated[outRow * rotW + dstCol] = v;
+      _hist[v]++;
     }
   }
+  toneMapPreview(_rotated, _previewLuma, rn, _hist);
 
   env.jni.release(buf);
   env.jni.release(yPlane);
@@ -759,6 +791,127 @@ function grabFrame(env) {
   env.jni.callSync(img, 'close', '()V', []);
   env.jni.release(img);
   return true;
+}
+
+function toneMapPreview(src, dst, len, hist) {
+  var lowMark = Math.floor(len * 0.015);
+  var highMark = Math.floor(len * 0.985);
+  var acc = 0, lo = 0, hi = 255;
+  for (var i = 0; i < 256; i++) {
+    acc += hist[i];
+    if (acc >= lowMark) { lo = i; break; }
+  }
+  acc = 0;
+  for (var j = 0; j < 256; j++) {
+    acc += hist[j];
+    if (acc >= highMark) { hi = j; break; }
+  }
+
+  if (hi - lo < 64) {
+    var mid = Math.floor((hi + lo) / 2);
+    lo = Math.max(0, mid - 48);
+    hi = Math.min(255, mid + 48);
+  }
+  var span = Math.max(1, hi - lo);
+  for (var p = 0; p < len; p++) {
+    var v = ((src[p] - lo) * 255) / span;
+    if (v < 0) v = 0;
+    else if (v > 255) v = 255;
+    dst[p] = v;
+  }
+}
+
+function previewSharpness(buf, w, h) {
+  if (!buf || w < 3 || h < 3) return 0;
+  var stepX = Math.max(2, Math.floor(w / 80));
+  var stepY = Math.max(2, Math.floor(h / 100));
+  var sum = 0, count = 0;
+  for (var y = stepY; y < h - stepY; y += stepY) {
+    var row = y * w;
+    for (var x = stepX; x < w - stepX; x += stepX) {
+      var c = buf[row + x];
+      var gx = Math.abs(buf[row + x + stepX] - buf[row + x - stepX]);
+      var gy = Math.abs(buf[row + x + stepY * w] - buf[row + x - stepY * w]);
+      sum += gx + gy + Math.abs(c - ((buf[row + x - stepX] + buf[row + x + stepX] + buf[row + x - stepY * w] + buf[row + x + stepY * w]) >> 2));
+      count++;
+    }
+  }
+  return count ? sum / count : 0;
+}
+
+function acceptPreviewFrame(force) {
+  if (!_previewLuma || !_rotW || !_rotH) return false;
+  var len = _rotW * _rotH;
+  if (!_displayLuma || _displayLuma.length < len) {
+    _displayLuma = new Uint8Array(len);
+    force = true;
+  }
+  var sharp = previewSharpness(_previewLuma, _rotW, _rotH);
+  var diff = force ? 999 : previewDiff(_previewLuma, _displayLuma, _rotW, _rotH);
+  var now = Date.now();
+  var focusing = now < _focusScanUntil;
+  var changed = diff >= FRAME_DIFF_THRESHOLD;
+
+  if (force) {
+    _displayLuma.set(_previewLuma.subarray(0, len));
+    _lastSharpness = sharp;
+    _lastPreviewAt = now;
+    _stableFrames = 0;
+    return true;
+  }
+
+  var changedPixels = temporalUpdateLuma(_previewLuma, _displayLuma, len, focusing, false);
+  var accepted = changedPixels > Math.max(24, len * 0.002);
+  if (accepted || changed || (focusing && sharp >= _lastSharpness * 1.05) || now - _lastPreviewAt > STABLE_TIMER_MS * 2) {
+    if (changedPixels > 0) temporalUpdateLuma(_previewLuma, _displayLuma, len, focusing, true);
+    _lastSharpness = sharp;
+    _lastPreviewAt = now;
+    _stableFrames = accepted || changed ? 0 : _stableFrames + 1;
+    return accepted || changedPixels > 0;
+  }
+  _stableFrames++;
+  return false;
+}
+
+function temporalUpdateLuma(src, dst, len, focusing, apply) {
+  var deadband = focusing ? Math.floor(PIXEL_DEADBAND * 0.65) : PIXEL_DEADBAND;
+  var changed = 0;
+  for (var i = 0; i < len; i++) {
+    var cur = dst[i];
+    var target = src[i];
+    var delta = target - cur;
+    var ad = delta < 0 ? -delta : delta;
+    if (ad < deadband) continue;
+
+    var next;
+    if (ad >= PIXEL_FAST_CHANGE || focusing) {
+      next = target;
+    } else {
+      next = cur + (delta > 0 ? Math.max(deadband, delta >> 1) : Math.min(-deadband, delta >> 1));
+    }
+    if (next < 0) next = 0;
+    else if (next > 255) next = 255;
+    if (next !== cur) {
+      if (apply) dst[i] = next;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+function previewDiff(a, b, w, h) {
+  if (!a || !b || w < 1 || h < 1) return 999;
+  var stepX = Math.max(3, Math.floor(w / 80));
+  var stepY = Math.max(3, Math.floor(h / 100));
+  var sum = 0, count = 0;
+  for (var y = 0; y < h; y += stepY) {
+    var row = y * w;
+    for (var x = 0; x < w; x += stepX) {
+      sum += Math.abs(a[row + x] - b[row + x]);
+      count++;
+    }
+  }
+  return count ? sum / count : 999;
 }
 
 // Capture entry point. Prefer a full-res still via the JPEG ImageReader; fall
@@ -1058,7 +1211,8 @@ function teardown(env) {
   _captureCb  = releaseHandle(env, _captureCb);
   _aeStateKey = releaseHandle(env, _aeStateKey);
   _camW = _camH = _rowStride = _rotW = _rotH = 0;
-  _stridebuf = null; _rotated = null;
+  _stridebuf = null; _rotated = null; _previewLuma = null; _displayLuma = null; _hist = null;
+  _lastPreviewAt = 0; _lastFrameGrabAt = 0; _lastSharpness = 0; _focusScanUntil = 0; _stableFrames = 0;
   _jpegDisabled = false; _capturing = false; _pendingJpegOrientation = 90;
   _flashSeq = 'idle'; _lastAeState = -1; _flashDeadline = 0;
   _permCheckAt = 0; _permChecking = false;
@@ -1149,6 +1303,10 @@ function render(ctx, env) {
 
   var s = env.state;
   var now = Date.now();
+  if (_focusScanUntil && now >= _focusScanUntil) {
+    _focusScanUntil = 0;
+    schedulePreviewTimer(env);
+  }
   pollPermissionRetry(env, now);
   pollOpenRetry(env, now);
   // Advance an in-flight flash shot (AE metering -> still capture).
@@ -1171,10 +1329,15 @@ function render(ctx, env) {
   // grabFrame refreshes _rotated in place; it returns false on ticks where no
   // NEW image is ready yet (2-buffer reader pulled at ~10Hz). Keep the last
   // good frame so the preview doesn't flicker to status text between pulls.
-  grabFrame(env);
-  var live = _state === 'live' && _rotated;
+  var gotFrame = grabFrame(env);
+  if (gotFrame) {
+    acceptPreviewFrame(!_displayLuma);
+    if (!_focusScanUntil) schedulePreviewTimer(env);
+  }
+  var preview = _displayLuma || _previewLuma || _rotated;
+  var live = _state === 'live' && preview;
   if (live) {
-    ctx.blitLuma(_rotated, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer', levels: 8 });
+    ctx.blitLuma(preview, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer', levels: 16 });
   } else {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
     centerText(ctx, _statusMsg || _state, LH / 2, LW);
@@ -1323,6 +1486,9 @@ function render(ctx, env) {
   if (hit === 'focus_preview' && _state === 'live') {
     var tfx = (env.input.touch && env.input.touch.x) || (draw_x + draw_w / 2);
     var tfy = (env.input.touch && env.input.touch.y) || (draw_y + draw_h / 2);
+    _focusScanUntil = Date.now() + 1200;
+    _lastSharpness = 0;
+    env.timer(FOCUS_TIMER_MS);
     triggerFocus(env, tfx, tfy);
   }
   if (hit === 'shutter' && _state === 'live') triggerShutter(env);
