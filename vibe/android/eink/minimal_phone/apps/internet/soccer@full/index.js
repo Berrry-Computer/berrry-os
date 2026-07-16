@@ -28,6 +28,11 @@ function recentDates() {
   return dateKey(addDays(today, -21)) + '-' + dateKey(today);
 }
 
+function upcomingDates() {
+  var today = new Date();
+  return dateKey(addDays(today, -1)) + '-' + dateKey(addDays(today, 45));
+}
+
 function shortDate(iso) {
   if (!iso) return 'FT';
   var dt = new Date(iso);
@@ -107,7 +112,8 @@ function fetchLeague(env, force) {
   }
   _inflight[lg] = true;
   var url = 'https://site.api.espn.com/apis/site/v2/sports/soccer/' + lg + '/scoreboard';
-  env.http(url, {}, function(res) {
+  var boardUrl = url + '?dates=' + upcomingDates();
+  env.http(boardUrl, {}, function(res) {
     _inflight[lg] = false;
     if (res.error || !res.json) {
       s.data[lg] = { error: res.error || 'API error', fetchedAt: now };
@@ -224,18 +230,17 @@ module.exports = {
         var live = m.state === 'in';
         ctx.setFont(FONT.small);
         ctx.setColor('#000000');
-        var badge;
-        if (m.state === 'pre') badge = kickoff(m.date);
-        else if (m.state === 'in') badge = m.detail || 'LIVE';
-        else badge = shortDate(m.date);
-        // live marker
-        if (live) {
-          ctx.fillCircle(x + 6, ry + rowH / 2, 4);
+        if (m.state === 'pre') {
+          ctx.fillText(shortDate(m.date), x + 4, ry + 17);
+          ctx.fillText(kickoff(m.date), x + 4, ry + 39);
+        } else {
+          var badge = live ? (m.detail || 'LIVE') : shortDate(m.date);
+          if (live) ctx.fillCircle(x + 6, ry + rowH / 2, 4);
+          var badgeX = x + (live ? 16 : 4);
+          ctx.fillText(badge, badgeX, ry + rowH / 2 - FONT.small / 2);
         }
-        var badgeX = x + (live ? 16 : 4);
-        ctx.fillText(badge, badgeX, ry + rowH / 2 - FONT.small / 2);
 
-        var colX = x + 92;
+        var colX = x + 104;
         var scoreX = x + iw - 8;
         // home row
         ctx.setFont(FONT.body);

@@ -112,21 +112,31 @@ function parseNodeRef(raw) {
 }
 
 function splitEdge(line) {
-  var spaced = /^(.+?)\s+([<>=ox.-]+)\s+(.+?)\s+([<>=ox.-]*>)\s+(.+)$/.exec(line);
-  if (spaced) {
-    return {
-      left: trim(spaced[1]),
-      right: trim(spaced[5]),
-      op: spaced[2] + spaced[4],
-      label: cleanLabel(spaced[3])
-    };
+  var best = null, quote = null, bracket = 0, paren = 0, brace = 0;
+  function inNodeLabel() { return quote || bracket > 0 || paren > 0 || brace > 0; }
+  function edgeAt(i) {
+    var s = line.slice(i);
+    var m = /^(?:<)?[-.=ox]+(?:\|[^|]*\|)?[-.=ox]*(?:>|x|o)?/.exec(s);
+    if (!m || m[0].length < 2) return null;
+    if (m[0].indexOf('-') < 0 && m[0].indexOf('=') < 0 && m[0].indexOf('.') < 0) return null;
+    return m[0];
   }
-  var re = /(<?[-.=ox]+(?:\|[^|]*\|)?[-.=ox]*>?|<?[-.=ox]+[>ox]?)\s*/g;
-  var m, best = null;
-  while ((m = re.exec(line))) {
-    var op = m[1];
-    if (op.length < 2) continue;
-    if (/[<>=ox.-]/.test(op)) { best = { index: m.index, op: op, end: re.lastIndex }; break; }
+  for (var i = 0; i < line.length; i++) {
+    var c = line[i], prev = i > 0 ? line[i - 1] : '';
+    if (quote) {
+      if (c === quote && prev !== '\\') quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+    if (c === '[') { bracket++; continue; }
+    if (c === ']') { if (bracket > 0) bracket--; continue; }
+    if (c === '(') { paren++; continue; }
+    if (c === ')') { if (paren > 0) paren--; continue; }
+    if (c === '{') { brace++; continue; }
+    if (c === '}') { if (brace > 0) brace--; continue; }
+    if (inNodeLabel()) continue;
+    var op = edgeAt(i);
+    if (op) { best = { index: i, op: op, end: i + op.length }; break; }
   }
   if (!best) return null;
   var left = trim(line.slice(0, best.index));

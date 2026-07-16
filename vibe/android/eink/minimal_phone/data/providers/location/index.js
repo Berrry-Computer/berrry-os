@@ -13,7 +13,8 @@ var DEFAULT_TRY = ['gps', 'network', 'passive'];
 function call(env, handle, method, sig, args) {
   return new Promise(function(resolve, reject) {
     env.jni.call(handle, method, sig, args || [], function(err, res) {
-      if (err) reject(err); else resolve(res);
+      if (err) reject(method + '(' + sig + ') on handle ' + handle + ': ' + err);
+      else resolve(res);
     });
   });
 }
@@ -21,30 +22,46 @@ function call(env, handle, method, sig, args) {
 function getService(env, name) {
   return new Promise(function(resolve, reject) {
     env.jni.getService(name, function(err, h) {
-      if (err) reject(err); else resolve(h);
+      if (err) reject('getService(' + name + '): ' + err);
+      else if (!h || h < 1) reject('getService(' + name + '): invalid handle ' + h);
+      else resolve(h);
     });
   });
 }
 
+function javaString(env, value) {
+  if (typeof value === 'string') return Promise.resolve(value);
+  if (!value || value < 1) return Promise.resolve('');
+  return call(env, value, 'toString', '()Ljava/lang/String;', [])
+    .then(function(s) {
+      env.jni.release(value);
+      return s || '';
+    }, function(e) {
+      try { env.jni.release(value); } catch(_) {}
+      throw e;
+    });
+}
+
 // readLocation(env, locHandle) → {lat, lng, acc, time, provider}
 function readLocation(env, h) {
-  return Promise.all([
-    call(env, h, 'getLatitude',  '()D', []),
-    call(env, h, 'getLongitude', '()D', []),
-    call(env, h, 'getAccuracy',  '()F', []),
-    call(env, h, 'getTime',      '()J', []),
-    call(env, h, 'getProvider',  '()Ljava/lang/String;', [])
-  ]).then(function(vals) {
-    var time = Number(vals[3]) || 0;
-    return {
-      lat: Number(vals[0]),
-      lng: Number(vals[1]),
-      acc: Number(vals[2]),
-      time: time,
-      age: time > 0 ? Date.now() - time : null,
-      provider: vals[4] || ''
-    };
-  }).then(function(loc) {
+  var lat, lng, acc, time, provider;
+  return call(env, h, 'getLatitude', '()D', [])
+    .then(function(v) { lat = v; return call(env, h, 'getLongitude', '()D', []); })
+    .then(function(v) { lng = v; return call(env, h, 'getAccuracy', '()F', []); })
+    .then(function(v) { acc = v; return call(env, h, 'getTime', '()J', []); })
+    .then(function(v) { time = Number(v) || 0; return call(env, h, 'getProvider', '()Ljava/lang/String;', []); })
+    .then(function(v) { return javaString(env, v); })
+    .then(function(v) {
+      provider = v || '';
+      return {
+        lat: Number(lat),
+        lng: Number(lng),
+        acc: Number(acc),
+        time: time,
+        age: time > 0 ? Date.now() - time : null,
+        provider: provider
+      };
+    }).then(function(loc) {
     env.jni.release(h);
     return loc;
   }, function(e) {
@@ -167,7 +184,12 @@ function getFresh(env, opts) {
                   if (typeof args[k] === 'number' && args[k] > 0) env.jni.release(args[k]);
               }
             });
-          if (cb < 0) { env.jni.release(lm); reject('listener proxy failed'); return; }
+          if (cb < 0) {
+            env.jni.release(looper);
+            env.jni.release(lm);
+            reject('listener proxy failed');
+            return;
+          }
 
           var asked = 0;
           for (var i = 0; i < sources.length; i++) {
@@ -178,6 +200,7 @@ function getFresh(env, opts) {
               });
             asked++;
           }
+          env.jni.release(looper);
           if (asked === 0) { cleanup(); reject('no providers asked'); }
         });
     });
@@ -199,13 +222,10 @@ function providers(env) {
             }
             return call(env, listH, 'get', '(I)Ljava/lang/Object;', [i])
               .then(function(strH) {
-                // Object handle is a String; pull via toString
-                return call(env, strH, 'toString', '()Ljava/lang/String;', [])
-                  .then(function(s) {
-                    env.jni.release(strH);
-                    if (s) out.push(s);
-                    return next(i + 1);
-                  });
+                return javaString(env, strH).then(function(s) {
+                  if (s) out.push(s);
+                  return next(i + 1);
+                });
               });
           }
           return next(0);

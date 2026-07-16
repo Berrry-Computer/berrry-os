@@ -21,9 +21,23 @@ var PAGES = [
   },
   {
     title: 'Runtime Owners',
-    spec: 'view.structure@full()',
+    spec: 'view.mermaid@full()',
     params: {
-      kind: 'runtime',
+      mermaid:
+        'sequenceDiagram\n' +
+        '  participant N as Native C\n' +
+        '  participant M as Widget map\n' +
+        '  participant J as JSC bridge\n' +
+        '  participant W as JS widget\n' +
+        '  N->>M: scan tree\n' +
+        '  M-->>N: spec to file\n' +
+        '  N->>J: load module\n' +
+        '  J->>W: init(env)\n' +
+        '  N->>J: input tick\n' +
+        '  J->>W: render(ctx)\n' +
+        '  W-->>J: ctx calls\n' +
+        '  J-->>N: pixels\n' +
+        '  N->>N: present\n',
       text: 'Native C owns input and pixels. JSC loads modules and exposes ctx/env. JS owns widget behavior.'
     }
   },
@@ -67,6 +81,7 @@ module.exports = {
       embedded: true,
       params: {
         demoVersion: 'project-structure-v2',
+        controls: false,
         margin: 0,
         pages: PAGES
       }

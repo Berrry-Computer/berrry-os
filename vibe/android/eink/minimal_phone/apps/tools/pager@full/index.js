@@ -31,7 +31,10 @@ function pagesFor(env) {
 
 function widgetForPage(page) {
   if (page.spec) {
-    return { spec: page.spec, params: page.params || page.props || {} };
+    var src = page.params || page.props || {};
+    var params = {};
+    for (var k in src) params[k] = src[k];
+    return { spec: page.spec, params: params };
   }
   if (page.type === 'mermaid' || page.mermaid || /^sequenceDiagram\b|^flowchart\b/i.test(page.body || '')) {
     return { spec: 'view.mermaid@full()', params: { page: page } };
