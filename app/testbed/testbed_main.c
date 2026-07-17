@@ -12,7 +12,7 @@
  *
  * HTTP works: env.http is backed by the `curl` binary (testbed_net.c), so
  * data-driven widgets fetch live over the network. WebView (env.web.*), the
- * JNI clipboard/keyboard, and terminals have no JavaVM/WPE headless and stay
+ * JNI clipboard/keyboard, and terminals have no JavaVM headless and stay
  * stubbed no-ops (see testbed_stubs.c). Seed those-dependent widgets with
  * --state instead.
  *

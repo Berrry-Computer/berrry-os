@@ -6,8 +6,6 @@ local.properties
 *.iml
 .idea/
 third_party/
-!third_party/wpe/BUILD.md
-app/jni/wpe-ref/wpe-source/
 .claude/*
 !.claude/skills/
 gradle/

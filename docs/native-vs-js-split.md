@@ -104,7 +104,7 @@ reacts.
   │ jsc_bridge.c   2455  (the bridge)  │
   │ jni_bridge.c   1616  (JNI thunks)  │
   │ terminal.c     1379  (PTY/forkpty) │
-  │ webview_wpe.c   991  (WebKit C++)  │
+  │ webview.c       545  (WebView JNI) │
   │ main.c          734  (ALooper/ANW) │
   │ loader.c        447  (dlopen)      │
   │ net.c           353  (Java MP/HTTP)│
@@ -253,7 +253,7 @@ splitting them across an FFI boundary is architectural damage with no upside.
 - **`jsc_bridge.c` (2455)** — by definition, the bridge itself is C.
 - **`jni_bridge.c` (1616)** — JNI thunks for HTTP, GPS, haptics, radio, clipboard, intents. JS *uses* these; the JNI calls themselves must be C.
 - **`terminal.c` (1379)** — PTY (`forkpty`, termios, signal handling, vt100 parser).
-- **`webview_wpe.c` (991)** — WPE WebKit C++ API binding. Untouchable.
+- **`webview.c` (545)** — Android WebView JNI bridge.
 - **`main.c` (734)** — NativeActivity lifecycle, ALooper, ANativeWindow buffer locking.
 - **`net.c` (353)** — JNI thunks to Java MediaPlayer / OkHttp.
 - **`loader.c` (447)** — dlopen of `libvibe_real.so`.

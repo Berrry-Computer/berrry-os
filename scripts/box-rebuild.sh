@@ -13,8 +13,6 @@
 #   BOX_SSH_KEY        — defaults to git's id_ed25519 on bionic home
 #   APK_DEST           — defaults to /sdcard/Download/vibe-os.apk
 #   REPO_DIR           — defaults to /sdcard/berry-os
-#   WPE_LIB_DIR        — defaults to $REPO_DIR/third_party/wpe/lib/arm64-v8a
-#   PUSH_WPE           — set to 1 to (re)push WPE libs this run; default 0
 #   JSC_LIB            — defaults to $REPO_DIR/vibe/lib/libjsc.so fallback
 #   KEYSTORE           — local path to a *.keystore. If set, gets pushed +
 #                        used to sign. Defaults to .box-state/release.keystore
@@ -44,8 +42,6 @@ done
 BOX_SSH_KEY="${BOX_SSH_KEY:-/data/data/com.vibe.os/files/home/.ssh/id_ed25519}"
 APK_DEST="${APK_DEST:-/sdcard/Download/vibe-os.apk}"
 REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
-WPE_LIB_DIR="${WPE_LIB_DIR:-$REPO_DIR/third_party/wpe/lib/arm64-v8a}"
-PUSH_WPE="${PUSH_WPE:-0}"
 SOURCE_REF="${SOURCE_REF:-HEAD}"
 INCLUDE_WORKTREE_DIFF="${INCLUDE_WORKTREE_DIFF:-0}"
 
@@ -92,12 +88,12 @@ mkdir -p "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || KNOWN_HOSTS="$HOME/.ssh/know
 
 SSH="ssh -i $BOX_SSH_KEY -o StrictHostKeyChecking=accept-new \
      -o UserKnownHostsFile=$KNOWN_HOSTS"
-# --append-verify is for resuming huge binary transfers (WPE/JSC libs) over a
+# --append-verify is for resuming huge binary transfers over a
 # flaky phone link. It must NOT be used for the source tree: it skips any file
 # whose destination is >= the source size, so a file that SHRANK (e.g. dc0e619
 # cut Android.mk from ~60 to 32 lines) is silently left stale on the box and you
 # build old sources. Use a plain delta rsync for source, --append-verify only
-# for the big prebuilt libs.
+# for big prebuilt libs.
 RSYNC=(rsync -az --partial --append-verify --info=progress2 -e "$SSH")
 RSYNC_SRC=(rsync -az --partial --checksum --info=progress2 -e "$SSH")
 
@@ -140,18 +136,7 @@ if ! $SSH "user@$IP" 'test -f ~/work/berry-os/third_party/jsc/lib/arm64-v8a/libj
   "${RSYNC[@]}" "$JSC_LIB" "user@$IP:work/berry-os/third_party/jsc/lib/arm64-v8a/libjsc.so"
 fi
 
-# 3. optionally re-push WPE libs (only if PUSH_WPE=1)
-if [ "$PUSH_WPE" = "1" ] ||
-   ! $SSH "user@$IP" 'test -f ~/work/berry-os/third_party/wpe/lib/arm64-v8a/libglib-2.0.so'; then
-  log "rsync WPE libs"
-  if [ ! -d "$WPE_LIB_DIR" ]; then
-    echo "WPE dir not found at $WPE_LIB_DIR"; exit 2
-  fi
-  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/third_party/wpe/lib/arm64-v8a'
-  "${RSYNC[@]}" "$WPE_LIB_DIR"/ "user@$IP:work/berry-os/third_party/wpe/lib/arm64-v8a/"
-fi
-
-# 4. push keystore if we have one (so the APK signature matches the
+# 3. push keystore if we have one (so the APK signature matches the
 #    currently-installed Vibe and updates don't trigger an uninstall)
 if [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ]; then
   log "rsync keystore"
@@ -165,7 +150,7 @@ else
   SIGN_VARS=""
 fi
 
-# 5. build
+# 4. build
 log "make apk on box (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)"
 $SSH "user@$IP" "
   set -e

@@ -260,7 +260,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains URLs detected by OSC 8 / xdg-open passthrough.
 
-**Web (WPE):** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool, `env.web.draw(x,y,w,h)` — composite latest frame into widget. `env.web.scroll(dx,dy)`, `env.web.tap(x,y)`, `env.web.sendKey(name)`, `env.web.commitText(s)`, `env.web.deleteSurrounding(before,after)` — input. `env.web.back()`, `env.web.forward()`, `env.web.url()`, `env.web.title()`, `env.web.page()`, `env.web.inject(js)`, `env.web.dirty()`, `env.web.capture(path)`, `env.web.setViewHeight(h)`. Backed by `webview_wpe.c`.
+**Web:** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool. Browser rendering is handled by the Android `WebView` overlay in `app/java/com/vibe/os/WebViewBridge.java`, with `app/jni/webview.c` as the JNI bridge. Pixel-composited browser rendering was removed.
 
 **Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
@@ -300,25 +300,6 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 - `drawTextField(ctx, env, text, x, y, w, h, id, opts)` — text input field with cursor. Options: `{focused, placeholder}`
 
 **Note:** `_stdlib.js` is evaluated during `jsc_init`. Saving it does NOT require an app restart — inotify detects the change and triggers a full JSC tear-down + recreate automatically (`main.c` returns `-2` → `jsc_destroy`/`jsc_init`), re-evaluating stdlib and all boot widgets. Nav stack and terminals are preserved across the swap, and `env.cache` survives (it lives on `VibeApp`); `env.scratch` is lost. Other `lib/*.js` files are not individually watched — touch `_stdlib.js` to force the full reload that picks them up.
-
-## WPE Remote Inspector
-
-The WPE browser has a remote inspector server on `127.0.0.1:9222` (raw GVariant socket protocol). Connect from a dev machine:
-
-```bash
-adb forward tcp:9223 tcp:9222
-node tools/inspector-client.js
-```
-
-The client provides a REPL: `setup <connId> <targetId>`, `eval <c> <t> <js>`, `dom <c> <t>`, `net <c> <t>`. Messages to page targets must be tunneled via `Target.sendMessageToTarget` / `Target.dispatchMessageFromTarget`.
-
-**On-demand frame dump:** `adb shell touch /sdcard/scratch/dump_wpe` — the next 10 composited frames are saved as PNG to `/sdcard/scratch/wpe_frame_N.png` (raw RGBA from AHardwareBuffer, before dithering).
-
-**Required on device:** `/sdcard/berry-os/vibe/inspector/inspector.gresource` (copy from WPE build: `cerbero/build/dist/android_arm64/share/wpe-webkit-2.0/inspector.gresource`). Without it, `webkitInitialize()` crashes with a fatal `g_error`.
-
-## Known WPE Issue: Black Images in Iframes
-
-Images and canvas elements inside iframes render as black. Root cause: the WebProcess (separate forked subprocess) fails to create an EGL context (`EGL_BAD_ATTRIBUTE` on Mali GPU), likely due to debug context attributes (`EGL_CONTEXT_OPENGL_DEBUG`) added when `LOG_DISABLED=false`. The CPU image decode works (confirmed via `getImageData()`), but GPU texture upload fails, so composited output shows black. Fix requires rebuilding `libWPEWebKit-2.0.so` with `LOG_DISABLED=1` or patching `GLContext.cpp` to skip debug EGL attributes on Android.
 
 ## Testbed (On-Device Widget Rendering to PNG)
 

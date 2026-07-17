@@ -68,7 +68,7 @@ image / pdf calendar            AGENT VISION: `--image <host>` downloads the
                                 flyer; the agent Reads it + transcribes the
                                 month cache (no OCR key — the agent is the OCR)
 auth (facebook/insta only)      manual / phone — unfetchable headless
-unknown (JS SPA, bot-walled)    escalate: WPE headless browser, then parse
+unknown (JS SPA, bot-walled)    escalate: browser/manual research, then parse
 ```
 
 Rule: **do not fake a parser with an agent when a deterministic one is possible.**
@@ -219,7 +219,7 @@ against the venue/event page where possible.
   Real-API backends (venuepilot/eventbrite/ticketmaster/squarespace/wp-tribe) fill
   cleanly; bare `direct`/ld+json venues are mostly JS SPAs and return nothing — the
   "COVERED 198/313" count means "a handler runs", NOT "data comes back". A batch
-  `--fill` cached ~2 of 105 `direct` venues; those still need the WPE browser or
+  `--fill` cached ~2 of 105 `direct` venues; those still need browser/manual
   per-venue agent research (own-site-first) to confirm dark/playing.
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
@@ -344,7 +344,7 @@ same cache, same build. Puppeteer only supplies the HTML the plain fetch couldn'
 ### Not keyless (need another path — see the `TODO` table in `venue-fetch.mjs`)
 
 - **Cloudflare-walled** (`tock`, `seetickets`, `tixr`): 403 to `fetch`; need the
-  on-device WPE headless browser.
+  browser/manual workflow.
 - **`ticketweb`** (TM-owned): venue page `ld+json` is org metadata only; events
   come from a keyed angular API.
 - **Per-tenant token / keyed** (`wix`, `showare`, `ovationtix`, `axs`, `tessitura`).

@@ -101,7 +101,7 @@ HOME:   no role; ship a category.HOME intent-filter and let the user pick Vibe
 ```
 
 Roles Vibe wants: `ROLE_HOME` (launcher), `ROLE_SMS`, `ROLE_DIALER`. Explicitly
-**not** `ROLE_BROWSER` (WPE handles web) and not `ROLE_ASSISTANT` for now. The
+**not** `ROLE_BROWSER` and not `ROLE_ASSISTANT` for now. The
 role contracts (the Java components Android requires before it will even offer
 the role) live in `default-apps.md`.
 

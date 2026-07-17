@@ -50,16 +50,6 @@
             android:process=":egltest"
             android:exported="false" />
 
-        <service
-            android:name="com.vibe.os.WPEProcessService"
-            android:process=":wpe0"
-            android:exported="false" />
-
-        <service
-            android:name="com.vibe.os.WPENetworkService"
-            android:process=":wpe1"
-            android:exported="false" />
-
         <!-- Default-SMS-app components. All four (deliver receiver, MMS WAP-push
              receiver, RESPOND_VIA_MESSAGE service, SENDTO activity filter) must
              be present for Android to list Vibe as a default-SMS candidate.

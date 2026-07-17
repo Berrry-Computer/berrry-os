@@ -232,24 +232,12 @@ adds `third_party/jsc/include` to the search path, so the subdirectory
 matters. If you ever see `fatal error: 'JavaScriptCore/JavaScript.h'
 file not found`, the headers are flat and need to be moved one dir down.
 
-**WPE libs are a separate prereq.** `app/jni/Android.mk` references
-`third_party/wpe/lib/arm64-v8a/lib{glib,gobject,gio,wpe,...}.so` for
-link-time symbol resolution. These are not in git and not in the npm JSC
-package — they come from a Cerbero build of WPE (see
-`docs/wpe-source-overrides.md`). Until they're staged on the box, `make ndk`
-fails with a missing-prebuilt-library error. Three options:
-
-1. Copy `third_party/wpe/` from your Mac/desktop to the box once (cheapest).
-2. Build WPE on the box via Cerbero (hours, gigs).
-3. Patch `Android.mk` to make WPE optional and ship a no-browser APK
-   (medium effort).
-
 ### 5. Persistence — keep the box alive
 
 `/stop` *should* snapshot the disk and `/resume` *should* restore it (per
 [long-running-tasks](https://docs.ascii.dev/box/long-running-tasks.md)),
 but verified 2026-06-01 the resumed box came back with only directory
-skeletons — large files (2.7 GB SDK/NDK, 68 WPE .so) silently zeroed.
+skeletons — large files (2.7 GB SDK/NDK) silently zeroed.
 The fork endpoint behaves the same way if you don't wait for snapshot
 completion. The fork-box reference confirms it returns
 `provisioning, snapshotAvailable: false` — copy is async, you can't

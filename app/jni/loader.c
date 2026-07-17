@@ -102,8 +102,7 @@ static LoadedSO load_real_so(void) {
     LOGI("Loading %s", SO_DEST);
 
     /* Use android_dlopen_ext with USE_LIBRARY_FD to load from the private dir
-     * while keeping the caller's (loader's) linker namespace. This lets the
-     * linker find WPE .so deps in the APK's lib dir transitively. */
+     * while keeping the caller's (loader's) linker namespace. */
     int fd = open(SO_DEST, O_RDONLY);
     if (fd < 0) {
         LOGE("open(%s) failed: %s", SO_DEST, strerror(errno));
@@ -249,73 +248,6 @@ static void so_watcher_destroy(SOWatcher* w) {
     }
 }
 
-/* --- WPE library loading --- */
-
-/* Load order matters: dependencies before dependents */
-static const char* wpe_lib_order[] = {
-    /* Low-level */
-    "libffi.so", "libz.so", "libintl.so", "libbz2.so",
-    "libpcre2-8.so", "libexpat.so",
-    /* ICU */
-    "libicudata.so", "libicuuc.so", "libicui18n.so",
-    /* Crypto */
-    "libgpg-error.so", "libgcrypt.so", "libtasn1.so",
-    /* GLib stack */
-    "libglib-2.0.so", "libgthread-2.0.so", "libgobject-2.0.so", "libgmodule-2.0.so", "libgio-2.0.so",
-    /* Media foundations */
-    "liborc-0.4.so",
-    /* Graphics/fonts */
-    "libpng16.so", "libjpeg.so", "libpixman-1.so",
-    "libfreetype.so", "libharfbuzz.so", "libharfbuzz-icu.so",
-    "libfontconfig.so", "libfribidi.so",
-    "libcairo.so", "libcairo-gobject.so",
-    "libpango-1.0.so", "libpangoft2-1.0.so", "libpangocairo-1.0.so",
-    "libwebp.so", "libwebpmux.so", "libwebpdemux.so",
-    "libepoxy.so", "libxkbcommon.so",
-    /* XML/DB */
-    "libxml2.so", "libxslt.so", "libsqlite3.so",
-    /* Network */
-    "libpsl.so", "libnghttp2.so", "libsoup-3.0.so",
-    /* GStreamer (needed by WebKit) — order matters */
-    "libgstreamer-1.0.so", "libgstbase-1.0.so", "libgstallocators-1.0.so",
-    "libgsttag-1.0.so", "libgstapp-1.0.so", "libgstaudio-1.0.so",
-    "libgstfft-1.0.so", "libgstvideo-1.0.so", "libgstgl-1.0.so",
-    "libgstpbutils-1.0.so",
-    /* WPE platform */
-    "libwpe-1.0.so", "libWPEBackend-android.so",
-    /* WebKit */
-    "libWPEWebKit-2.0.so",
-    NULL
-};
-
-static int wpe_libs_loaded = 0;
-
-static void preload_wpe_libs(void) {
-    /* Try loading one WPE lib to detect if they're bundled in the APK */
-    void* test = dlopen("libwpe-1.0.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!test) {
-        LOGI("WPE libs not available, skipping preload");
-        return;
-    }
-    dlclose(test);
-
-    LOGI("Pre-loading WPE libraries...");
-    int loaded = 0, failed = 0;
-
-    for (int i = 0; wpe_lib_order[i] != NULL; i++) {
-        void* h = dlopen(wpe_lib_order[i], RTLD_NOW | RTLD_GLOBAL);
-        if (h) {
-            loaded++;
-        } else {
-            LOGE("WPE dlopen failed: %s: %s", wpe_lib_order[i], dlerror());
-            failed++;
-        }
-    }
-
-    LOGI("WPE pre-load: %d loaded, %d failed", loaded, failed);
-    wpe_libs_loaded = (failed == 0 && loaded > 0);
-}
-
 /* --- Main loop (owned by loader, never reloaded) --- */
 
 void android_main(struct android_app* app) {
@@ -325,14 +257,6 @@ void android_main(struct android_app* app) {
     void* jsc = dlopen("libjsc.so", RTLD_NOW | RTLD_GLOBAL);
     if (!jsc) {
         LOGE("libjsc.so pre-load: %s", dlerror());
-    }
-
-    /* Pre-load WPE backend with RTLD_GLOBAL from the loader's namespace (APK).
-     * This is needed because wpe_loader_init() calls dlopen("libWPEBackend-android.so")
-     * from inside libvibe_real.so, which is in a different namespace (data dir). */
-    void* wpe_backend = dlopen("libWPEBackend-android.so", RTLD_NOW | RTLD_GLOBAL);
-    if (wpe_backend) {
-        LOGI("WPE backend pre-loaded from APK");
     }
 
     /* Load the real .so */

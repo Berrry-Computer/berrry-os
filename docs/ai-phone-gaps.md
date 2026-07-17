@@ -60,7 +60,7 @@ The substrate is mostly there; nothing fronts it with the AI:
 ## Part 3 — App Audit (real vs. partial vs. stub)
 
 Method: scanned all 45 app dirs for live data signals — `env.http`,
-`env.jni` / permissions, device providers, PTY, WPE, `env.fs`, plus a read of
+`env.jni` / permissions, device providers, PTY, WebView, `env.fs`, plus a read of
 every ambiguous one. "Real" = backed by genuine device data or network, not a
 hardcoded mockup.
 
@@ -74,7 +74,7 @@ hardcoded mockup.
 | internet/weather | http (open-meteo) + IP geolocation |
 | internet/map | http tiles + jni + fs cache |
 | internet/mapsearch | http (Nominatim) |
-| internet/browser | WPE webview |
+| internet/browser | Android WebView overlay |
 | media/camera | Camera2 via jni |
 | media/gallery | scans real photo dirs via `env.fs.readDirStat` |
 | media/music | `MusicScanner` jni + AudioTrack playback |

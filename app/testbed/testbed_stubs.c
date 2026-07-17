@@ -4,7 +4,7 @@
  *
  * The standalone testbed is an EXECUTABLE, so every symbol jsc_bridge.c calls
  * must resolve at link time. In the real app these come from net.c / jni_bridge.c
- * / webview_wpe.c, all of which need a JavaVM, JNI, or the WPE/glib stack — none
+ * / webview.c, all of which need a JavaVM or JNI — none
  * of which exist in a headless render. Stubbing them here keeps the link clean
  * and makes env.http / env.web.* / clipboard / keyboard silently inert.
  *
@@ -20,7 +20,7 @@
 #include "webview.h"
 
 /* net.h is implemented for real in testbed_net.c (curl-backed), so env.http
- * works headless. Everything below stays a no-op (needs JVM/WPE). */
+ * works headless. Everything below stays a no-op (needs JVM). */
 
 /* ---- jni_bridge.h (no JVM headless) ---- */
 void jni_bridge_init(struct android_app* app) { (void)app; }
@@ -60,7 +60,7 @@ JNIEnv* jni_bridge_get_env(int* was_attached) {
 void jni_bridge_release_env(int was_attached) { (void)was_attached; }
 jobject jni_bridge_get_activity(void) { return NULL; }
 
-/* ---- webview.h (WPE/glib not linked) ---- */
+/* ---- webview.h (Android WebView not available headless) ---- */
 void webview_init(struct android_app* app) { (void)app; }
 void webview_destroy(void) {}
 void webview_set_app(struct android_app* app) { (void)app; }

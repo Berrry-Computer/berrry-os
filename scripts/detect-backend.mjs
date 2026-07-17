@@ -11,7 +11,7 @@
 //   - `direct`  (schema.org ld+json Event in the page)                -> non-LLM parser
 //   - `image` / `pdf`                                                 -> LLM/vision read
 //   - `auth`    (facebook/instagram-only)                             -> manual/phone
-//   - `unknown` (nothing matched; likely JS SPA -> WPE browser)       -> escalate
+//   - `unknown` (nothing matched; likely JS SPA)                      -> escalate
 //
 //   detect-backend.mjs                       # classify all, print table + summary
 //   detect-backend.mjs --write               # also rewrite registry backend.kind/id/access
@@ -167,7 +167,7 @@ for (const r of results) tally[r.det.kind] = (tally[r.det.kind] || 0) + 1;
 const nCached = results.filter((r) => r.cached).length;
 console.log(`\n# detected data types (${results.length} venues, ${nCached} from page cache)`);
 for (const [k, n] of Object.entries(tally).sort((a, b) => b[1] - a[1])) {
-  const lane = ["image", "pdf"].includes(k) ? "LLM/vision" : k === "auth" ? "manual" : k === "unknown" ? "WPE browser / escalate" : "non-LLM parser";
+  const lane = ["image", "pdf"].includes(k) ? "LLM/vision" : k === "auth" ? "manual" : k === "unknown" ? "browser / escalate" : "non-LLM parser";
   console.log(`  ${String(n).padStart(3)}  ${k.padEnd(20)} ${lane}`);
 }
 console.log(`\n${changed.length} venues would change kind` + (doWrite ? " (writing)" : " (run --write to apply)"));

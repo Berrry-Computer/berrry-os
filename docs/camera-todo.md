@@ -46,7 +46,7 @@ stays held (blocks other camera apps, drains battery).
   "active widget loses foreground" notification JS can subscribe to).
 - On resume, the existing `ensureOpen()` in render re-opens.
 - Open question: do we want a generic `onPause`/`onResume` widget hook, or a
-  camera-specific path? Generic is more reusable (audio recorder, WPE, etc.
+  camera-specific path? Generic is more reusable (audio recorder, browser, etc.
   have the same need).
 
 ### 2. Full-res still capture  (enhancement — basic capture DONE, see Done)

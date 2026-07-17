@@ -35,7 +35,6 @@ VERSION_CODE  ?= 1
 VERSION_NAME  ?= 1.0
 RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
 MANIFEST_URL_BASE ?= https://example.invalid
-BUNDLE_WPE ?= 0
 
 LOADER_APK := vibe-os-loader.apk
 
@@ -83,21 +82,6 @@ apk: ndk dex
 	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	@if [ "$(BUNDLE_WPE)" = "1" ] && [ -d third_party/wpe/lib/arm64-v8a ]; then \
-		cp $(OUT)/libs/arm64-v8a/libvibe_subprocess.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
-		cp $(OUT)/libs/arm64-v8a/libvibe_egltrace.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
-		cp third_party/wpe/lib/arm64-v8a/*.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true; \
-		if [ -f $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so ]; then \
-			cp $(OUT)/libs/arm64-v8a/libWPEWebKit-2.0.so $(OUT)/apk_contents/lib/arm64-v8a/; \
-		fi; \
-		if [ -f $(OUT)/libs/arm64-v8a/libWPEWebProcess.so ]; then \
-			cp $(OUT)/libs/arm64-v8a/libWPEWebProcess.so $(OUT)/apk_contents/lib/arm64-v8a/; \
-		fi; \
-		if [ -f $(OUT)/libs/arm64-v8a/libWPENetworkProcess.so ]; then \
-			cp $(OUT)/libs/arm64-v8a/libWPENetworkProcess.so $(OUT)/apk_contents/lib/arm64-v8a/; \
-		fi; \
-		echo "  WPE libs bundled in APK"; \
-	fi
 	cp $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so.1 2>/dev/null || true
 	cp $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so.70 2>/dev/null || true
 	cp $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so.70 2>/dev/null || true
@@ -176,10 +160,6 @@ loader-apk: ndk
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
-	@if [ "$(BUNDLE_WPE)" = "1" ] && [ -d third_party/wpe/lib/arm64-v8a ]; then \
-		cp third_party/wpe/lib/arm64-v8a/*.so* $(OUT)/loader_contents/lib/arm64-v8a/ 2>/dev/null || true; \
-		echo "  WPE libs bundled in APK"; \
-	fi
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	@if [ ! -f $(KEYSTORE) ]; then \

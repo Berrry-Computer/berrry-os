@@ -11,7 +11,7 @@ Forcing function is a generic "automate a flow in app X" tool. The same plumbing
 also gives us a screen reader, a notification reader, and a scriptable macro
 runner — all from JS widgets.
 
-Out of scope: the browser role (handled separately by WPE), IME replacement, and
+Out of scope: the browser role, IME replacement, and
 DevicePolicy/lockscreen ownership.
 
 ## What this builds on
@@ -305,8 +305,8 @@ manifest could replace the hard-coded prefix. Flagged for the review pass (Q1).
 ```
 - FLAG_SECURE / SurfaceView content is invisible to a11y. Banking, DRM, and
   some keyboards return empty nodes. No workaround from this surface.
-- WebView a11y is opt-in by the host app; many report nothing. Use WPE for the
-  web, not a11y over someone else's WebView.
+- WebView a11y is opt-in by the host app; many report nothing. Do not rely on
+  a11y over someone else's WebView for web content.
 - Non-editable custom views have no SET_TEXT node. Fall back to gesture taps
   by coordinate + key events. Coordinate gestures are fixed to 600x800 here,
   so they are stable on this device but not portable.

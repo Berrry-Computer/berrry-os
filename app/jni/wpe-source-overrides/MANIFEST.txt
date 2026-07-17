@@ -1,5 +1,0 @@
-WebCore/platform/graphics/texmap/BitmapTexture.cpp
-WebCore/platform/graphics/texmap/BitmapTexture.h
-WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
-WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreTile.cpp
-WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
