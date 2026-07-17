@@ -629,7 +629,6 @@ static void handle_csi(Terminal* term, char final_ch) {
         return;
     }
 
-    LOGI("CSI: %.*s%c", term->csi_len, term->csi_buf, final_ch);
     esc_log_write("CSI %.*s%c\n", term->csi_len, term->csi_buf, final_ch);
 
     switch (final_ch) {
@@ -830,13 +829,11 @@ static void handle_csi(Terminal* term, char final_ch) {
             }
             break;
         case 's': /* SCP — save cursor position */
-            LOGI("CSI s: save cursor (%d,%d)", term->cursor_row, term->cursor_col);
             term->csi_saved_row = term->cursor_row;
             term->csi_saved_col = term->cursor_col;
             term->csi_saved_wrap_pending = term->wrap_pending;
             break;
         case 'u': /* RCP — restore cursor position */
-            LOGI("CSI u: restore cursor (%d,%d) -> (%d,%d)", term->cursor_row, term->cursor_col, term->csi_saved_row, term->csi_saved_col);
             term->cursor_row = term->csi_saved_row;
             term->cursor_col = term->csi_saved_col;
             if (term->cursor_row >= term->rows) term->cursor_row = term->rows - 1;
@@ -855,13 +852,6 @@ static void handle_csi(Terminal* term, char final_ch) {
         default:
             LOGI("CSI unhandled final: '%c' (0x%02x) buf=%.*s", final_ch, final_ch, term->csi_len, term->csi_buf);
             break;
-    }
-    /* Log cursor position after cursor-moving commands */
-    if (final_ch == 'A' || final_ch == 'B' || final_ch == 'C' || final_ch == 'D' ||
-        final_ch == 'E' || final_ch == 'F' || final_ch == 'G' || final_ch == 'H' ||
-        final_ch == 'I' || final_ch == 'Z' || final_ch == '`' || final_ch == 'a' ||
-        final_ch == 'e' || final_ch == 'f' || final_ch == 'd') {
-        LOGI("CSI %.*s%c -> cursor=(%d,%d)", term->csi_len, term->csi_buf, final_ch, term->cursor_row, term->cursor_col);
     }
 }
 

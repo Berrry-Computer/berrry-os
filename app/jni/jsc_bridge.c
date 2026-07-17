@@ -1955,7 +1955,6 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     int cursor_row = term->cursor_row;
     int cursor_col = term->cursor_col;
     int cursor_visible = term->cursor_visible;
-    LOGI("termGetLines: cursor=(%d,%d) visible=%d scroll=%d sync=%d", cursor_row, cursor_col, cursor_visible, scroll, sync_mode);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_value(ctx, result, "lines", lines);
     set_prop_value(ctx, result, "attrs", attrs);
