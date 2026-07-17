@@ -28,7 +28,10 @@ vibe/data/
 For local, location-aware requests such as "live music today", nearby food,
 weather, maps, transit, or venue plans, use the same provider and data path the
 widgets use. Do not answer only from chat memory when the result is likely to be
-reused by `app.schedule@full` or `app.map@full`.
+reused by `app.food@full`, `app.schedule@full`, or `app.map@full`. The normal
+end state is: refreshed summary files, provider verification, an optional
+testbed render, a concise prose answer, and a modal widget launcher for the
+updated data.
 
 1. Get the device location first:
 
@@ -93,23 +96,56 @@ reused by `app.schedule@full` or `app.map@full`.
 
    ```text
    vibe/data/summary/<date>/<place>__<topic>/meta.json
+   vibe/data/summary/<date>/<place>__<topic>/food.json
    vibe/data/summary/<date>/<place>__<topic>/schedule.json
    vibe/data/summary/<date>/<place>__<topic>/map.json
    ```
 
    For day-bound local questions, lead the slug with the date directory. Use
-   `schedule.json` for time-based answers and `map.json` for pins. Add other
-   files only when the query needs them.
+   `food.json` for food recommendations, `schedule.json` for time-based
+   answers, and `map.json` for pins. Add other files only when the query needs
+   them.
+
+   For recommendation widgets, curate the summary before showing it. Discovery
+   sources such as OSM/Overpass can find candidates and rough open hints, but
+   they are not final ranking. Promote the actually recommended places to the
+   top, set only those `star: true`, remove filler chains when they are not
+   useful, and keep raw discovery provenance in `src`/`meta.sources`.
 
 5. Record provenance:
 
    - `meta.origin` with lat/lon, source/provider, accuracy, timestamp, and age
    - `meta.sources[]` pointing to source capture files or source URLs
-   - each schedule/map item has `src`, `url` when available, and `verified`
+   - each food/schedule/map item has `src`, `url` when available, and `verified`
 
-6. Answer from the curated summary. If you cannot write the data files, say why
-   and include enough source provenance in the response for the next agent to
-   persist it.
+6. Verify through the widget provider or file contract:
+
+   ```bash
+   python3 scripts/vibe-data food list --date YYYY-MM-DD
+   python3 scripts/vibe-data food day --date YYYY-MM-DD --slug place__food-now
+   python3 scripts/vibe-data food map --date YYYY-MM-DD --slug place__food-now
+   ```
+
+   Use the equivalent provider methods for other widget types when available.
+   If there is no provider, read the summary file the widget will load. When
+   practical, render the target widget with `bash scripts/build-testbed.sh --run
+   'app.food@full()'` or the relevant spec.
+
+7. Answer from the curated summary and show the updated widget. Full-screen
+   widgets must be shown through the terminal modal box DSL, not a bare
+   `berrry://...&_rows=full` URL. In a live agent response, put a blank line
+   between every row so the terminal scanner sees raw column-0 rows:
+
+   ```text
+   +- berrry modal ----------------+
+   | @ app.food@full               |
+   | ? date=2026-07-17             |
+   | ? slug=union-square__food-now |
+   +-------------------------------+
+   ```
+
+   If you cannot write the data files or show the widget, say why and include
+   enough source provenance in the response for the next agent to persist it.
 
 ### sources/ — raw captures (intermediate)
 

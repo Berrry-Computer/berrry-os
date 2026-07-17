@@ -41,6 +41,12 @@ inline.
 +---------------------+
 ```
 
+Use this form for local recommendation results (`app.food@full`,
+`app.schedule@full`, `app.map@full`) after refreshing their `vibe/data/summary`
+files. The single-line `_rows=full` URL works mechanically, but agents should
+prefer the modal box because it is visible as a fallback, carries params
+readably, and avoids losing long query strings to terminal wrapping.
+
 **3. Single-line URL.** No pipes. For the inline form, print blank rows below
 it — the widget fills exactly that run of contiguous blank rows and stops at the
 first non-blank line. Add `_rows=full` to route to the fullscreen modal chip

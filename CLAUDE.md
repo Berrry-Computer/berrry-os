@@ -189,9 +189,21 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 
 **Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
 
-**Research / plan data (map & schedule widgets):** Data-driven widgets like `app.schedule@full` and `app.map@full` read curated JSON from `vibe/data/`, laid out in two tiers — rigid `sources/` (raw captures, keyed `date/city/hood/<full-host>/<query>.json`, never overwritten) and query-shaped `summary/<slug>/{meta,schedule,map,...}.json` (the human-facing answer, `meta.json` authoritative). Slugs lead with the date when day-bound, join places with `+`, append topic/audience as `__k-v`. When gathering intermediate research (venue lists, hours, event data), persist it under these paths — don't leave it only in chat. Full spec: `docs/data-organization.md`. The widget path-resolution contract lives in the widget sources (`apps/internet/{schedule,map}@full/index.js`).
+**Research / plan data (food, map & schedule widgets):** Data-driven widgets like `app.food@full`, `app.schedule@full`, and `app.map@full` read curated JSON from `vibe/data/`, laid out in two tiers — rigid `sources/` (raw captures, keyed `date/city/hood/<full-host>/<query>.json`, never overwritten) and query-shaped `summary/<slug>/{meta,food,schedule,map,...}.json` (the human-facing answer, `meta.json` authoritative). Slugs lead with the date when day-bound, join places with `+`, append topic/audience as `__k-v`. When gathering intermediate research (venue lists, hours, event data), persist it under these paths — don't leave it only in chat. After updating local recommendation data, verify it through `scripts/vibe-data <provider> ...` when a provider exists, test-render the widget when practical, then show the user the updated full-screen widget using the terminal modal box DSL. Do not answer local food/map/schedule requests with only a prose list unless the widget/data pipeline is unavailable and you say why. Full spec: `docs/data-organization.md`. The widget path-resolution contract lives in the widget sources (`apps/internet/{food,schedule,map}@full/index.js`).
 
 **Location for local plans:** From shell, use the running app's provider bridge: `python3 scripts/vibe-data location get` (or `--src gps|network|passive`). Do this before claiming only broad estimated location is available for requests like "live music today", nearby places, maps, weather, transit, or other local recommendations. Resolve "today", "tonight", and "tomorrow" in the location's local timezone, not UTC. Inside widgets, use `require('location')` from `vibe/android/eink/minimal_phone/data/providers/location/`. `get(env)` returns the freshest last-known GPS/network/passive fix; `getFresh(env)` actively requests a live GPS/network fix and upgrades when it lands. For any location-aware summary, record the origin in `meta.origin` with `lat/lon`, source/provider, accuracy, and timestamp. Follow the full capture/summary/provenance workflow in `docs/data-organization.md`.
+
+**Showing local recommendation widgets:** For a completed local recommendation, emit a `+- berrry modal -+` box in the final answer with blank lines between every row, not a bare URL. Large/full widgets belong in the modal host. Example for a refreshed food summary:
+
+```text
++- berrry modal ----------------+
+| @ app.food@full               |
+| ? date=2026-07-17             |
+| ? slug=union-square__food-now |
++-------------------------------+
+```
+
+When sending this in a live agent response, omit the code fence and put a blank line between each box row so the terminal scanner sees raw column-0 rows.
 
 **Nightlife date rule:** For bar/nightlife requests made after midnight but before local bar close (roughly 2am, with a practical buffer to 3am), treat "today", "tonight", and "now" as the still-active previous bar night. Example: 12:30am Thursday local time is operationally Wednesday night for Marina bar schedules, unless the user explicitly asks for Thursday.
 
