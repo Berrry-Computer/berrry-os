@@ -133,6 +133,19 @@ function _boxTrackSignature(st) {
   return parts.join('\n');
 }
 
+function _boxTrackSort(a, b) {
+  var order = { ORCH: 0, A: 1, O: 2, B: 3, RES: 4, RT: 5, COMP: 6, TG: 7, TGWORK: 8, WD: 9, TGPING: 10, ORCHPING: 11 };
+  var av = order[a.name] == null ? 99 + a.index : order[a.name];
+  var bv = order[b.name] == null ? 99 + b.index : order[b.name];
+  return av - bv;
+}
+
+function _boxPathTail(path) {
+  path = String(path || '');
+  if (!path) return '';
+  return path.replace(/^\/home\/user\/work\//, '~/work/').replace(/^\/storage\/emulated\/0\//, '/sdcard/');
+}
+
 module.exports = {
   name: 'app.home.launcher',
   params: { columns: 4 },
@@ -485,6 +498,54 @@ module.exports = {
     }
   },
 
+  _drawBoxTrackDetailedRow: function(ctx, env, w, y, rowH, nowMs, bold, maxY) {
+    var W = env.w;
+    var name = w.name || (w.session + ':' + w.index);
+    var status = w.status || w.command || '';
+    var state = w.state || '';
+    var mark = state === 'working' ? '*' : (state === 'blocked' || state === 'auth' ? '!' : (state === 'done' ? '+' : '-'));
+    var title = mark + ' ' + name;
+    var meta = (state || 'idle') + ' | cmd ' + (w.command || '-') + ' | ' +
+      (w.session || '-') + ':' + (w.index == null ? '-' : w.index) + (w.active ? ' active' : '');
+    var path = _boxPathTail(w.path || '');
+    var detail = w.detail || w.status || '';
+    var last = w.last || '';
+    if (last === detail) last = '';
+
+    ctx.setFont(FONT.small);
+    var statusW = Math.min(W - PAD * 2 - 160, Math.max(0, ctx.measureText(status).width));
+    var statusX = W - PAD - statusW;
+    ctx.fillText(truncateText(ctx, title, Math.max(120, statusX - PAD - GAP)), PAD, y);
+    if (status) ctx.fillText(truncateText(ctx, status, statusW), statusX, y);
+    if (bold) {
+      ctx.fillText(truncateText(ctx, title, Math.max(120, statusX - PAD - GAP)), PAD + 1, y);
+      if (status) ctx.fillText(truncateText(ctx, status, statusW), statusX + 1, y);
+    }
+
+    ctx.setFont(Math.max(9, FONT.small - 2));
+    var sy = y + FONT.small + 4;
+    var lh = FONT.small + 1;
+    ctx.fillText(truncateText(ctx, meta, W - PAD * 2 - 18), PAD + 18, sy);
+    sy += lh;
+    if (path && sy < maxY) {
+      ctx.fillText(truncateText(ctx, 'dir ' + path, W - PAD * 2 - 18), PAD + 18, sy);
+      sy += lh;
+    }
+    if (detail && sy < maxY) {
+      ctx.fillText(truncateText(ctx, detail, W - PAD * 2 - 18), PAD + 18, sy);
+      sy += lh;
+    }
+    if (last && sy < maxY) {
+      ctx.fillText(truncateText(ctx, 'last ' + last, W - PAD * 2 - 18), PAD + 18, sy);
+    }
+    ctx.setFont(FONT.small);
+
+    var ruleY = y + rowH - RULE;
+    if (ruleY < maxY) {
+      ctx.fillRect(PAD + 18, ruleY, W - PAD * 2 - 18, RULE);
+    }
+  },
+
   _drawBoxTmux: function(ctx, env, st, y, h, nowMs, detailed) {
     var W = env.w;
     var lineH = FONT.small + 10;
@@ -497,7 +558,7 @@ module.exports = {
     }
 
     var stale = !st.ts || nowMs - st.ts > 120000;
-    var right = stale ? 'stale' : '';
+    var right = stale ? 'stale' : (detailed ? _boxTmuxAge(st.ts, nowMs) : '');
     var rightW = right ? ctx.measureText(right).width : 0;
     var label = 'Box tracks: ';
     if (st.ok) {
@@ -517,24 +578,50 @@ module.exports = {
     ctx.fillText(truncateText(ctx, label, W - PAD * 2 - rightW - (right ? GAP : 0)), PAD, y);
     if (right) ctx.fillText(right, W - PAD - rightW, y);
     y += lineH;
+    if (detailed && st.ok && st.box) {
+      var boxLine = (st.box.name || st.box.id || 'box') + ' | ' + (st.box.state || 'state?') +
+        (st.box.ip ? ' | ' + st.box.ip : '');
+      ctx.fillText(truncateText(ctx, boxLine, W - PAD * 2), PAD, y);
+      y += lineH;
+    }
 
     if (st.ok && st.windows && st.windows.length) {
       var prev = env.cache('boxTrackStatusValues') || {};
       var boldUntil = env.cache('boxTrackStatusBoldUntil') || {};
       var next = {};
       var boldMs = 120000;
-      var order = { ORCH: 0, A: 1, O: 2, B: 3, RES: 4, RT: 5, COMP: 6, TG: 7, TGWORK: 8, WD: 9, TGPING: 10, ORCHPING: 11 };
       var tracks = st.windows.slice(0);
-      tracks.sort(function(a, b) {
-        var av = order[a.name] == null ? 99 + a.index : order[a.name];
-        var bv = order[b.name] == null ? 99 + b.index : order[b.name];
-        return av - bv;
-      });
+      tracks.sort(_boxTrackSort);
       var compactRowH = FONT.small + 8;
-      var twoLineRowH = FONT.small * 2 + 12;
-      var rowH = detailed ? twoLineRowH : compactRowH;
+      var detailedRowH = FONT.small * 5 + 22;
+      var pagerH = detailed ? uiCompactPagerHeight(env) : 0;
+      var listBottom = detailed ? Math.max(y, h - pagerH - GAP) : h;
+      var rowH = detailed ? detailedRowH : compactRowH;
       var statusW = detailed ? 0 : ctx.measureText('auth expired').width + GAP;
-      for (var ai = 0; ai < tracks.length && y + rowH <= h; ai++) {
+      var first = 0;
+      var totalPages = 1;
+      var rowsPerPage = tracks.length;
+      if (detailed) {
+        rowsPerPage = Math.max(1, Math.floor((listBottom - y) / rowH));
+        totalPages = Math.max(1, Math.ceil(tracks.length / rowsPerPage));
+        var page = env.state.boxTrackPage || 0;
+        if (env.input.hit === '_page_prev' && page > 0) page--;
+        if (env.input.hit === '_page_next' && page < totalPages - 1) page++;
+        var sw = env.input.swipe;
+        if (sw && sw.active) {
+          if (sw.dir === 'left' && page < totalPages - 1) page++;
+          if (sw.dir === 'right' && page > 0) page--;
+        }
+        if (page < 0) page = 0;
+        if (page >= totalPages) page = totalPages - 1;
+        env.state.boxTrackPage = page;
+        first = page * rowsPerPage;
+        if (env.cacheShared) env.cacheShared('_modalHdr', {
+          title: 'Box Track Status',
+          subtitle: 'Page ' + (page + 1) + '/' + totalPages
+        });
+      }
+      for (var ai = first; ai < tracks.length && ai < first + rowsPerPage && y + rowH <= listBottom; ai++) {
         var w = tracks[ai];
         var name = w.name || (w.session + ':' + w.index);
         var status = w.status || w.command || '';
@@ -547,11 +634,16 @@ module.exports = {
         next[key] = value;
         if (prev[key] && prev[key] !== value) boldUntil[key] = nowMs + boldMs;
         var bold = boldUntil[key] && boldUntil[key] > nowMs;
+        if (detailed) {
+          this._drawBoxTrackDetailedRow(ctx, env, w, y, rowH, nowMs, bold, listBottom);
+          y += rowH;
+          continue;
+        }
         var nameW = detailed ? 132 : 124;
         var statusX = PAD + nameW + GAP;
         var detailX = statusX + statusW + GAP;
         var leftText = truncateText(ctx, left, nameW);
-        var rightText = detailed ? truncateText(ctx, right, W - statusX - PAD) : right;
+        var rightText = right;
         var detailText = truncateText(ctx, w.detail || '', W - detailX - PAD);
         ctx.fillText(leftText, PAD, y);
         ctx.fillText(rightText, statusX, y);
@@ -561,12 +653,10 @@ module.exports = {
           ctx.fillText(rightText, statusX + 1, y);
           if (!detailed && detailText) ctx.fillText(detailText, detailX + 1, y);
         }
-        if (detailed) {
-          ctx.setFont(Math.max(9, FONT.small - 2));
-          ctx.fillText(truncateText(ctx, w.detail || w.status || '', W - PAD * 2 - 18), PAD + 18, y + FONT.small + 4);
-          ctx.setFont(FONT.small);
-        }
         y += rowH;
+      }
+      if (detailed && totalPages > 1) {
+        drawPageIndicator(ctx, env, env.state.boxTrackPage || 0, totalPages, PAD, h - pagerH, W - PAD * 2, pagerH);
       }
       for (var fk in boldUntil) {
         if (!next[fk] || boldUntil[fk] <= nowMs) delete boldUntil[fk];
@@ -585,14 +675,21 @@ module.exports = {
     var nowMs = now.getTime ? now.getTime() : Date.now();
     var st = this._boxTmux(env);
     var sig = _boxTrackSignature(st);
-    var lastSig = env.cache('boxTrackSignature') || '';
-    var flashUntil = env.cache('boxTrackFlashUntil') || 0;
+    var surface = detailed ? 'Modal' : 'Home';
+    var sigKey = 'boxTrackSignature' + surface;
+    var seenKey = 'boxTrackSeenAt' + surface;
+    var flashKey = 'boxTrackFlashUntil' + surface;
+    var lastSig = env.cache(sigKey) || '';
+    var lastSeenAt = env.cache(seenKey) || 0;
+    var flashUntil = env.cache(flashKey) || 0;
+    var wasAlreadyVisible = lastSeenAt && nowMs - lastSeenAt < 12000;
 
-    if (sig && lastSig && sig !== lastSig) {
+    if (sig && lastSig && sig !== lastSig && wasAlreadyVisible) {
       flashUntil = nowMs + 1400;
-      env.cache('boxTrackFlashUntil', flashUntil);
+      env.cache(flashKey, flashUntil);
     }
-    if (sig && sig !== lastSig) env.cache('boxTrackSignature', sig);
+    if (sig && sig !== lastSig) env.cache(sigKey, sig);
+    env.cache(seenKey, nowMs);
     env.cache('boxTrackLastTs', null);
 
     var inverted = flashUntil > nowMs;
