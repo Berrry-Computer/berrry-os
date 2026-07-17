@@ -4,7 +4,7 @@
   "lat": 37.8515, "lon": -122.2662, "geo_verified": true,
   "url": "https://thestarryplough.com/",
   "access": "js-api",
-  "backend": { "kind": "rhp-events" },
-  "recipe": "Own site uses the RHP Events WordPress plugin and renders event cards in HTML. Parse .eventWrapper cards: date, title, tagline, doors/show time, cost, More Info/Etix URL. Tickets are sometimes door-only/not available online.",
+  "backend": { "kind": "starry-plough" },
+  "recipe": "Split official source: ticketed/local touring shows are RHP Events cards on /calendar/; free recurring events live on the linked Weekly & Monthly pages. Use the starry-plough handler so Thu Funk Glory Jams, Sun Irish sessions, and Sunday daytime jams/matinees are cached with the dated RHP cards.",
   "genre": "punk / surf / roots / trad", "notes": "21+. See editorial/berkeley/_/berkeleyside.org."
 }

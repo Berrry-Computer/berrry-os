@@ -191,6 +191,44 @@ async function hHtmlList(entry, month) {
   }
   return out;
 }
+
+async function hCornerstoneWebflow(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  for (const blk of selectBlocks(r.text, ".w-dyn-item")) {
+    const date = normDate(fieldFromBlock(blk, ".date-2"));
+    if (!date || !date.startsWith(month)) continue;
+    const act = fieldFromBlock(blk, ".show-name") || fieldFromBlock(blk, ".event-name");
+    if (!act) continue;
+    const doors = blk.match(/<div class="doors">Doors:<\/div>\s*<div class="time-2">([^<]+)/i);
+    const starts = blk.match(/<div class="doors">Starts:<\/div>\s*<div class="time-2">([^<]+)/i) ||
+      blk.match(/<div class="doors-time">starts<\/div>\s*<div class="doors-time">([^<]+)/i);
+    const ticket = fieldFromBlock(blk, ".tixr-link@href") || fieldFromBlock(blk, ".tickets@href") || entry.url;
+    const price = blk.match(/"price"\s*:\s*"([^"]+)"/i);
+    const desc = blk.match(/<div id="event-desc"[^>]*>([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>\s*<\/div>\s*<\/div>/i);
+    out.push({
+      date,
+      act: decodeEntities(act),
+      genre: "",
+      start: parseTime(starts && starts[1]),
+      doors: parseTime(doors && doors[1]),
+      end: null,
+      price: price && price[1] && price[1] !== "0" ? `$${price[1]}` : "",
+      age: /\ball-ages-set\b/i.test(blk) ? "All ages" : "",
+      desc: desc ? decodeEntities(stripTags(desc[1])) : "",
+      url: ticket
+    });
+  }
+  const seen = new Set();
+  return out.filter((e) => {
+    const key = [e.date, e.act, e.start ?? "", e.url || ""].join("\u0001");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 async function hSimpleEventsCalendar(entry, month) {
   const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text) return null;
@@ -551,6 +589,130 @@ async function hRhpEvents(entry, month) {
   });
 }
 
+function nthWeekdayDates(month, dow) {
+  const [year, mon] = month.split("-").map(Number);
+  const out = [];
+  const d = new Date(Date.UTC(year, mon - 1, 1));
+  while (d.getUTCMonth() === mon - 1) {
+    if (d.getUTCDay() === dow) out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+function pushUniqueEvent(out, ev) {
+  const key = [ev.date, ev.act, ev.start ?? "", ev.url || ""].join("\u0001");
+  if (out.some((e) => [e.date, e.act, e.start ?? "", e.url || ""].join("\u0001") === key)) return;
+  out.push(ev);
+}
+async function hStarryPlough(entry, month) {
+  const parsed = await hRhpEvents(entry, month);
+  const dated = Array.isArray(parsed) ? [...parsed] : [...((parsed || {}).dated || [])];
+  const weekly = [
+    {
+      days: ["sun"],
+      act: "Early Traditional Irish Session",
+      genre: "trad Irish session",
+      start: 17.5,
+      end: 19,
+      price: "No cover",
+      url: "https://thestarryplough.com/sunday-irish-music-session/",
+      note: "Official weekly page; every Sunday 5:30-7pm."
+    },
+    {
+      days: ["mon"],
+      act: "Monday Ceili",
+      genre: "trad Irish",
+      start: 20.75,
+      end: 23,
+      price: "$10 suggested donation",
+      url: "https://thestarryplough.com/monday-ceili-irish-dance/",
+      note: "Official weekly page; live music starts about 8:45pm."
+    },
+    {
+      days: ["tue"],
+      act: "Open Mic Night",
+      genre: "open mic",
+      start: 20,
+      end: 23,
+      price: "No cover",
+      url: "https://thestarryplough.com/tuesday-open-mic-night/"
+    },
+    {
+      days: ["thu"],
+      act: "Free Funk Glory Jams",
+      genre: "funk / soul / community jam",
+      start: 21,
+      end: 25,
+      price: "No cover",
+      url: "https://thestarryplough.com/free-funk-glory-jams-every-thursday/",
+      note: "Official Thursday page; live funk house band 9-11pm, jam 11pm-1am. Trivia is not included."
+    }
+  ];
+  const sundays = nthWeekdayDates(month, 0);
+  const addNthSunday = (idx, ev) => {
+    if (sundays[idx]) pushUniqueEvent(dated, { date: sundays[idx], ...ev });
+  };
+  const addLastSunday = (ev) => {
+    if (sundays.length) pushUniqueEvent(dated, { date: sundays[sundays.length - 1], ...ev });
+  };
+  const daytimeUrl = "https://thestarryplough.com/free-daytime-shows-jams/";
+  addNthSunday(1, {
+    act: "Bluegrass Jam",
+    genre: "bluegrass / folk jam",
+    start: 14,
+    end: 16,
+    price: "Free",
+    url: daytimeUrl,
+    note: "2nd Sunday daytime jam from official Free Daytime Shows & Jams page."
+  });
+  for (const idx of [1, 3]) addNthSunday(idx, {
+    act: "Kids & Beginners Irish Session",
+    genre: "trad Irish session",
+    start: 14,
+    end: 16,
+    price: "No cover",
+    url: daytimeUrl,
+    note: "2nd and 4th Sunday daytime session from official Free Daytime Shows & Jams page."
+  });
+  addNthSunday(2, {
+    act: "Old Time Shred Sesh",
+    genre: "old-time string band jam",
+    start: 14,
+    end: 16,
+    price: "Free",
+    url: daytimeUrl,
+    note: "3rd Sunday daytime jam from official Free Daytime Shows & Jams page."
+  });
+  addNthSunday(3, {
+    act: "The Squeeze Variety with Rocksteady Berletti Show & Jam",
+    genre: "accordion / Zydeco / open circle jam",
+    start: 14,
+    end: 16,
+    price: "Free",
+    url: daytimeUrl,
+    note: "4th Sunday daytime show and jam from official Free Daytime Shows & Jams page."
+  });
+  addLastSunday({
+    act: "Music with Sara Jayne & Friends",
+    genre: "family music",
+    start: 12.5,
+    end: 13,
+    price: "Donation",
+    url: daytimeUrl,
+    note: "Last Sunday family music from official Free Daytime Shows & Jams page."
+  });
+  for (const idx of [1, 2, 3, 4]) addNthSunday(idx, {
+    act: "Starry Plough Irish Session",
+    genre: "trad Irish session",
+    start: 19.5,
+    end: 22.5,
+    price: "No cover",
+    url: "https://thestarryplough.com/sunday-irish-music-session/",
+    note: "2nd, 3rd, 4th, and 5th Sunday Irish session from official Sunday page."
+  });
+  return { dated, weekly };
+}
+
 async function hSpotappsCalendar(entry, month) {
   const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text) return null;
@@ -593,9 +755,11 @@ const HANDLERS = {
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
   "rhp-events": hRhpEvents,
+  "starry-plough": hStarryPlough,
   "spotapps-calendar": hSpotappsCalendar,
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
+  "cornerstone-webflow": hCornerstoneWebflow,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   _direct: hDirectHtml,

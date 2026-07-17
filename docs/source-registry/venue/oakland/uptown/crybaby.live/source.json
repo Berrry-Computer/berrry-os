@@ -15,10 +15,12 @@
     "parser": {
       "item": ".tw-event-date-complete",
       "act": ".tw-name",
-      "date": ".tw-event-date"
+      "date": ".tw-event-date",
+      "start": ".tw-event-door-time",
+      "url": ".tw-buy-tix-btn@href"
     }
   },
-  "recipe": "ticketweb WP plugin (tw-* theme): .tw-event-date-complete cards, .tw-name, .tw-event-date (yearless -> year from month).",
+  "recipe": "ticketweb WP plugin (tw-* theme): .tw-event-date-complete cards, .tw-name, .tw-event-date (yearless -> year from month), .tw-event-door-time, .tw-buy-tix-btn@href.",
   "genre": "DJ/dance/live",
   "active": true,
   "notes": "Successor to Uptown Nightclub."

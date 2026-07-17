@@ -10,15 +10,10 @@
   "geo_verified": true,
   "url": "https://cornerstoneberkeley.com/events",
   "access": "js-api",
-  "recipe": "Fetch the events page; per-date headliner/support/doors/show render inline.",
+  "recipe": "Fetch the Webflow events page. Use cornerstone-webflow to merge each .w-dyn-item card's rendered date/title/doors/start/ticket URL with its embedded schema.org price.",
   "genre": "rock / touring acts",
   "notes": "Beer hall + kitchen; walk-up tickets.",
   "backend": {
-    "kind": "html-list",
-    "parser": {
-      "item": ".show-descrip-rte",
-      "act": ".event-name",
-      "date": ".day-block"
-    }
+    "kind": "cornerstone-webflow"
   }
 }

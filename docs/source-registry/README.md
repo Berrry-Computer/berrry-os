@@ -145,6 +145,17 @@ guess (a footer link to a vendor doesn't prove events flow through it); review
 - **auth (Facebook-only)** — cannot fetch headless; note unverified or use the phone.
 - **dark-day** — "checked, nothing on" is still provenance; record it so the next run
   doesn't re-verify.
+- **split official calendars** — if one venue publishes different authoritative
+  sections for ticketed cards and recurring free programs, add a deterministic
+  wrapper handler instead of relying on stale manual backfill. Example:
+  Starry Plough uses RHP Events for ticketed shows, while Thu Funk Glory Jams,
+  Sunday Irish sessions, and Sunday daytime jams/matinees live on separate
+  official weekly/monthly pages; `backend.kind:"starry-plough"` merges both.
+- **Webflow event lists** — Webflow cards often mix rendered fields with embedded
+  schema.org JSON-LD in each CMS item. If generic `html-list` selectors cannot
+  separate starts/doors/price/ticket URLs cleanly, add a venue-specific Webflow
+  handler. Example: `backend.kind:"cornerstone-webflow"` reads Cornerstone's
+  `.w-dyn-item` cards plus per-card JSON-LD price.
 
 ## Using it in a run
 
