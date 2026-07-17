@@ -1,0 +1,13 @@
+{
+  "host": "sfmt.org",
+  "type": "venue",
+  "name": "SF Mime Troupe in the Parks",
+  "city": "oakland",
+  "hood": "lake-merritt",
+  "address": "Lakeside Park Garden Center",
+  "url": "https://www.sfmt.org/",
+  "access": "direct",
+  "genre": "free musical theater / live music",
+  "active": true,
+  "notes": "Free/donation political theater with live music in parks around the Bay Area. Include only date-specific park performances; use Funcheap/SFMT pages as cross-check."
+}
