@@ -1,0 +1,11 @@
+{
+  "host": "www.thesanfranciscopeninsula.com",
+  "type": "aggregator",
+  "name": "The San Francisco Peninsula Events",
+  "city": "_",
+  "hood": "_",
+  "url": "https://www.thesanfranciscopeninsula.com/events/live-music-entertainment/",
+  "access": "direct",
+  "recipe": "San Mateo County visitor calendar for live music, entertainment, festivals, and civic events. Use for Peninsula cities and Coastside.",
+  "notes": "Good regional supplement for San Mateo County."
+}

@@ -1,0 +1,11 @@
+{
+  "host": "trivalleymusicscene.com",
+  "type": "aggregator",
+  "name": "Tri-Valley Music Scene",
+  "city": "_",
+  "hood": "_",
+  "url": "https://trivalleymusicscene.com/calendar/",
+  "access": "direct",
+  "recipe": "Focused live-music calendar for Livermore, Pleasanton, Dublin, San Ramon, and Danville. Use as main discovery source for Tri-Valley live music.",
+  "notes": "Strong for Tri-Valley; includes free/local gigs."
+}

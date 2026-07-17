@@ -1,0 +1,11 @@
+{
+  "host": "downtownsf.org",
+  "type": "aggregator",
+  "name": "Downtown SF Events",
+  "city": "san-francisco",
+  "hood": "downtown",
+  "url": "https://downtownsf.org/things-to-do/events",
+  "access": "direct",
+  "recipe": "Downtown SF Partnership event calendar. Use for free/civic downtown music, markets, festivals, arts, and culture.",
+  "notes": "Downtown-only supplement."
+}

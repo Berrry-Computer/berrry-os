@@ -1,0 +1,11 @@
+{
+  "host": "offbeatsf.com",
+  "type": "aggregator",
+  "name": "OffbeatSF",
+  "city": "san-francisco",
+  "hood": "_",
+  "url": "https://offbeatsf.com/events/",
+  "access": "direct",
+  "recipe": "San Francisco local events listings. Use as a secondary source for small no-cover/live-music misses; verify against venue site when possible.",
+  "notes": "Useful fallback for Tupelo-style late-night listings."
+}

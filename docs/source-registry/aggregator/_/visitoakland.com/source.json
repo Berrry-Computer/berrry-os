@@ -1,0 +1,11 @@
+{
+  "host": "www.visitoakland.com",
+  "type": "aggregator",
+  "name": "Visit Oakland Events",
+  "city": "oakland",
+  "hood": "_",
+  "url": "https://www.visitoakland.com/events/",
+  "access": "direct",
+  "recipe": "Official Oakland visitor calendar. Use for Oakland live music, nightlife, festivals, and civic events; verify with venue pages.",
+  "notes": "Oakland-specific supplement."
+}

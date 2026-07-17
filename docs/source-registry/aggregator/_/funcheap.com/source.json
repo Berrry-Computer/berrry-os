@@ -1,0 +1,14 @@
+{
+  "host": "sf.funcheap.com",
+  "type": "aggregator",
+  "name": "Funcheap",
+  "city": "_",
+  "hood": "_",
+  "url": "https://sf.funcheap.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "html-list"
+  },
+  "recipe": "Bay Area free/cheap events with region pages such as /events/east-bay/ and /region/south-bay/. Use as discovery for free music, festivals, outdoor concerts, comedy, and civic events; verify music details against venue/city pages before backfilling.",
+  "notes": "Strong for free events; can include non-music and sponsored discounts. Secondary source."
+}

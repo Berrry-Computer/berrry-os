@@ -1,0 +1,11 @@
+{
+  "host": "www.sanjose.org",
+  "type": "aggregator",
+  "name": "San Jose Events",
+  "city": "san-jose",
+  "hood": "_",
+  "url": "https://www.sanjose.org/events",
+  "access": "direct",
+  "recipe": "Official San Jose visitor calendar. Use for San Jose citywide music, performing arts, festivals, and public events.",
+  "notes": "San Jose-specific supplement."
+}

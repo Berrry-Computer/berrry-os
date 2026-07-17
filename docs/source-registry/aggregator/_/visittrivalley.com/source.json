@@ -1,0 +1,11 @@
+{
+  "host": "visittrivalley.com",
+  "type": "aggregator",
+  "name": "Visit Tri-Valley",
+  "city": "_",
+  "hood": "_",
+  "url": "https://visittrivalley.com/blog/summer-events-tri-valley/",
+  "access": "direct",
+  "recipe": "Tourism/editorial guide for Tri-Valley seasonal concerts, festivals, and family events. Use as discovery/cross-check.",
+  "notes": "Seasonal roundup, not a full parser source."
+}

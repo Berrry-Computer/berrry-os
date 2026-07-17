@@ -1,0 +1,11 @@
+{
+  "host": "happeningsonomacounty.com",
+  "type": "aggregator",
+  "name": "Happenings Sonoma County",
+  "city": "_",
+  "hood": "_",
+  "url": "https://happeningsonomacounty.com/music-in-sonoma-county/",
+  "access": "direct",
+  "recipe": "Sonoma County music/event calendar. Use for Santa Rosa, Sebastopol, Petaluma, Sonoma, Healdsburg, Windsor, Guerneville, and nearby small-town free music.",
+  "notes": "Secondary source; good for free/outdoor/civic listings."
+}

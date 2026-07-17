@@ -1,0 +1,11 @@
+{
+  "host": "sjdowntown.com",
+  "type": "aggregator",
+  "name": "San Jose Downtown Association Events",
+  "city": "san-jose",
+  "hood": "downtown",
+  "url": "https://sjdowntown.com/whats-going-on/",
+  "access": "direct",
+  "recipe": "Downtown San Jose event calendar. Use for SoFA/downtown public events and small downtown listings; verify venue/event pages.",
+  "notes": "Downtown San Jose supplement."
+}

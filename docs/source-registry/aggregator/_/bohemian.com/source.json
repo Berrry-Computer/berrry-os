@@ -1,0 +1,11 @@
+{
+  "host": "bohemian.com",
+  "type": "aggregator",
+  "name": "North Bay Bohemian Events",
+  "city": "_",
+  "hood": "_",
+  "url": "https://bohemian.com/events-calendar/",
+  "access": "direct",
+  "recipe": "North Bay editorial events calendar for Sonoma/Napa/Marin-adjacent music and arts. Use as discovery and cross-check.",
+  "notes": "Secondary source."
+}

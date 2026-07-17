@@ -1,0 +1,11 @@
+{
+  "host": "www.sonomacounty.com",
+  "type": "aggregator",
+  "name": "Sonoma County Tourism Events",
+  "city": "_",
+  "hood": "_",
+  "url": "https://www.sonomacounty.com/events/",
+  "access": "direct",
+  "recipe": "Official Sonoma County visitor event calendar. Use for wine-country concerts, festivals, and arts events.",
+  "notes": "Tourism-oriented; verify venue details."
+}

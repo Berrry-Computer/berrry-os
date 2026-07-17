@@ -1,0 +1,11 @@
+{
+  "host": "eastbayexpress.com",
+  "type": "aggregator",
+  "name": "East Bay Express Events",
+  "city": "_",
+  "hood": "_",
+  "url": "https://eastbayexpress.com/events-calendar/",
+  "access": "direct",
+  "recipe": "Editorial/event calendar for Oakland, Berkeley, Alameda, and wider East Bay. Use for discovery of music, arts, comedy, and community events.",
+  "notes": "Secondary source; verify venue pages for exact set times."
+}

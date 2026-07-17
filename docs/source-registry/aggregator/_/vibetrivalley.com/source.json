@@ -1,0 +1,11 @@
+{
+  "host": "vibetrivalley.com",
+  "type": "aggregator",
+  "name": "The Vibe Tri-Valley",
+  "city": "_",
+  "hood": "_",
+  "url": "https://vibetrivalley.com/",
+  "access": "direct",
+  "recipe": "Visit Tri-Valley events platform. Use for Tri-Valley festivals, concerts, wineries, civic series, and non-music events.",
+  "notes": "Broader than music; filter categories."
+}

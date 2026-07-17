@@ -1,0 +1,11 @@
+{
+  "host": "www.localgroove.live",
+  "type": "aggregator",
+  "name": "LocalGroove",
+  "city": "_",
+  "hood": "_",
+  "url": "https://www.localgroove.live/",
+  "access": "direct",
+  "recipe": "Bay Area nightlife/live-music listings, including small rooms and no-cover DJ/live listings that ticket feeds can miss. Use event URLs as discovery/backfill leads, then verify against venue site/social when possible.",
+  "notes": "Useful for Madrone-style misses. Secondary; do not overwrite own-site data unless venue source is unavailable."
+}

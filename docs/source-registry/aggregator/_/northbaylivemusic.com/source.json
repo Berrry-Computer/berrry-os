@@ -1,0 +1,11 @@
+{
+  "host": "northbaylivemusic.com",
+  "type": "aggregator",
+  "name": "North Bay Live Music",
+  "city": "_",
+  "hood": "_",
+  "url": "https://northbaylivemusic.com/gigs/",
+  "access": "direct",
+  "recipe": "Focused Marin/Sonoma live-music calendar with gig, venue, and band listings. Use as primary discovery for Marin and Sonoma small rooms, then verify own venue source when available.",
+  "notes": "Strong for Marin/Sonoma; may include private/non-public entries, so filter carefully."
+}
