@@ -143,6 +143,12 @@ const combo = opt("--combo", null);
 const doWrite = args.includes("--write");
 const cityPresets = {
   "sf-east-bay": ["san-francisco", "oakland", "berkeley", "albany"],
+  "east-bay": [
+    "alameda", "albany", "antioch", "berkeley", "concord", "danville",
+    "dublin", "el-cerrito", "emeryville", "fremont", "hayward",
+    "livermore", "martinez", "oakland", "pleasant-hill", "pleasanton",
+    "richmond", "san-leandro", "union-city", "walnut-creek"
+  ],
 };
 const preset = opt("--preset", null);
 const cityOpt = opt("--cities", null);

@@ -3,6 +3,7 @@
   "city": "oakland", "hood": "uptown", "address": "2236 MLK Jr Way",
   "url": "https://starlinesocialclub.com/calendar/",
   "access": "direct",
-  "recipe": "Fetch calendar.",
+  "backend": { "kind": "rhp-events" },
+  "recipe": "Fetch calendar with the shared rhp-events parser.",
   "genre": "eclectic / dance / indie", "notes": "Historic Victorian; frequently dark."
 }
