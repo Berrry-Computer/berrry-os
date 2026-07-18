@@ -68,7 +68,8 @@ function summaryData(json) {
     broadcasts: comp.broadcasts || [],
     notes: comp.notes || [],
     keyEvents: json && json.keyEvents || [],
-    leaders: json && json.leaders || []
+    leaders: json && json.leaders || [],
+    boxscore: json && json.boxscore
   };
 }
 
@@ -91,6 +92,28 @@ function drawLineText(ctx, label, value, x, y, w) {
   return y + FONT.body + 8;
 }
 
+function matchupName(home, away, league) {
+  if (league === 'fifa.world') return teamName(home) + ' vs ' + teamName(away);
+  return teamName(away) + ' at ' + teamName(home);
+}
+
+function drawCompactInfo(ctx, d, x, y, w) {
+  var venue = '';
+  if (d.venue) {
+    venue = d.venue.shortName || d.venue.fullName || '';
+  }
+  var tv = d.broadcasts && d.broadcasts[0] && d.broadcasts[0].media && d.broadcasts[0].media.shortName || '';
+  var info = d.status || kickoff(d.date);
+  if (venue) info += '  |  ' + venue;
+  if (tv) info += '  |  ' + tv;
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, info, w), x, y);
+  ctx.setLineWidth(RULE);
+  ctx.drawLine(x, y + FONT.small + 8, x + w, y + FONT.small + 8);
+  ctx.setLineWidth(1);
+  return y + FONT.small + 18;
+}
+
 function eventText(e) {
   var clk = e.clock && e.clock.displayValue;
   var typ = e.type && e.type.text;
@@ -101,7 +124,321 @@ function eventText(e) {
   return (clk ? clk + '  ' : '') + txt;
 }
 
+function eventMinute(e) {
+  var clk = e && e.clock;
+  var v = clk && (clk.displayValue || clk.value);
+  if (v == null && e && e.displayTime) v = e.displayTime;
+  if (v == null) return '';
+  v = String(v);
+  var m = v.match(/(\d+)/);
+  return m ? m[1] + "'" : v;
+}
+
+function eventRank(e) {
+  var m = eventMinute(e).match(/(\d+)/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function teamId(c) {
+  return c && c.team && (c.team.id || c.team.uid || c.team.abbreviation || c.team.displayName) || '';
+}
+
+function eventSide(e, home, away) {
+  var t = e && e.team;
+  if (!t) return 'mid';
+  var id = t.id || t.uid || t.abbreviation || t.displayName || '';
+  if (id && id === teamId(home)) return 'home';
+  if (id && id === teamId(away)) return 'away';
+  if (t.abbreviation && home && home.team && t.abbreviation === home.team.abbreviation) return 'home';
+  if (t.abbreviation && away && away.team && t.abbreviation === away.team.abbreviation) return 'away';
+  if (t.displayName && home && home.team && t.displayName === home.team.displayName) return 'home';
+  if (t.displayName && away && away.team && t.displayName === away.team.displayName) return 'away';
+  return 'mid';
+}
+
+function shortEventLabel(e) {
+  var typ = e && e.type && (e.type.text || e.type.description || e.type.name) || '';
+  var txt = e && e.text || '';
+  var raw = (typ + ' ' + txt).toLowerCase();
+  if (/red card/.test(raw)) return 'RC';
+  if (/yellow card/.test(raw)) return 'YC';
+  if (/own goal/.test(raw)) return 'OG';
+  if (/penalty/.test(raw) && /goal|scored|made/.test(raw)) return 'PEN';
+  if (/goal/.test(raw) || (e && e.scoringPlay)) return 'GOAL';
+  if (/halftime|half time/.test(raw)) return 'HT';
+  if (/full.?time|end of match/.test(raw)) return 'FT';
+  if (/var/.test(raw)) return 'VAR';
+  return typ ? typ.replace(/ Soccer$/i, '').slice(0, 8).toUpperCase() : 'EVENT';
+}
+
+function eventPlayer(e) {
+  var ath = e && (e.athlete || e.participants && e.participants[0] && e.participants[0].athlete);
+  if (ath && (ath.shortName || ath.displayName || ath.fullName)) return ath.shortName || ath.displayName || ath.fullName;
+  var label = shortEventLabel(e);
+  if (label === 'HT' || label === 'FT' || label === 'VAR') return '';
+  var txt = e && e.text || '';
+  var parts = txt.split(' - ');
+  if (parts.length > 1) return parts[0];
+  parts = txt.split(' (');
+  return parts[0] || label;
+}
+
+function timelineEvents(events, home, away) {
+  var out = [];
+  for (var i = 0; i < events.length; i++) {
+    var e = events[i];
+    var typ = e.type && e.type.text || '';
+    var raw = ((e.text || '') + ' ' + typ).toLowerCase();
+    if (!(e.scoringPlay || /goal|card|penalty|halftime|half time|full.?time|var/.test(raw))) continue;
+    out.push({
+      minute: eventMinute(e),
+      rank: eventRank(e),
+      side: eventSide(e, home, away),
+      label: shortEventLabel(e),
+      player: eventPlayer(e),
+      text: eventText(e)
+    });
+  }
+  out.sort(function(a, b) { return a.rank - b.rank; });
+  return out;
+}
+
+function drawTimelineEvent(ctx, ev, x, y, w, rowH) {
+  var midX = x + Math.floor(w / 2);
+  var cy = y + Math.floor(rowH / 2);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(1);
+  ctx.drawLine(midX, y, midX, y + rowH);
+
+  var badgeW = 44;
+  ctx.setFont(FONT.small);
+  ctx.fillRect(midX - badgeW / 2, cy - 13, badgeW, 26);
+  ctx.setColor('#FFFFFF');
+  var min = ev.minute || '--';
+  var mm = ctx.measureText(min);
+  ctx.fillText(min, midX - Math.floor(mm.width / 2), cy - Math.floor(mm.height / 2));
+
+  ctx.setColor('#000000');
+  var leftX = x;
+  var rightX = midX + badgeW / 2 + 8;
+  var colW = Math.floor((w - badgeW - 16) / 2);
+  var text = ev.player ? (ev.label + '  ' + ev.player) : ev.label;
+  var tx = ev.side === 'home' ? leftX : rightX;
+  if (ev.side === 'mid') tx = rightX;
+  ctx.setFont(ev.label === 'GOAL' || ev.label === 'PEN' ? FONT.body : FONT.small);
+  ctx.fillText(truncateText(ctx, text, colW), tx, cy - Math.floor(ctx.measureText(text).height / 2));
+  ctx.setFont(FONT.small);
+  ctx.setLineWidth(1);
+  ctx.drawLine(x, y + rowH - 1, x + w, y + rowH - 1);
+}
+
+function drawTimeline(ctx, env, events, home, away, x, y, w, h, live) {
+  var topY = y;
+  ctx.setFont(FONT.body);
+  ctx.fillText(live ? 'Live timeline' : 'Match timeline', x, y);
+  y += FONT.body + 6;
+
+  var homeLabel = teamAbbr(home) || teamName(home);
+  var awayLabel = teamAbbr(away) || teamName(away);
+  var midX = x + Math.floor(w / 2);
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, homeLabel, w / 2 - 36), x, y);
+  var aw = ctx.measureText(awayLabel).width;
+  ctx.fillText(truncateText(ctx, awayLabel, w / 2 - 36), x + w - Math.min(aw, w / 2 - 36), y);
+  ctx.setLineWidth(RULE);
+  ctx.drawLine(x, y + FONT.small + 5, x + w, y + FONT.small + 5);
+  ctx.setLineWidth(1);
+  y += FONT.small + 14;
+
+  if (!events.length) {
+    ctx.setFont(FONT.small);
+    ctx.fillText('No major events yet.', x, y + 8);
+    return;
+  }
+
+  if (live) {
+    var latest = events[events.length - 1];
+    ctx.setFont(FONT.small);
+    ctx.fillText('Latest', x, y);
+    drawTimelineEvent(ctx, latest, x, y + FONT.small + 4, w, 48);
+    y += FONT.small + 58;
+  }
+
+  var listEvents = live && events.length > 1 ? events.slice(0, events.length - 1) : events;
+  if (!listEvents.length) return;
+
+  var rowH = 46;
+  var listH = Math.max(rowH, h - (y - topY));
+  ctx.drawLine(midX, y, midX, y + listH);
+  scrollList(ctx, env, {
+    items: listEvents,
+    y: y,
+    h: listH,
+    rowH: rowH,
+    stateKey: 'timelineScroll',
+    reverse: live,
+    renderItem: function(idx, rx, ry, rw) {
+      drawTimelineEvent(ctx, listEvents[idx], x, ry, w, rowH);
+    }
+  });
+}
+
+function boxTeams(box) {
+  if (!box) return [];
+  if (box.teams) return box.teams;
+  if (box[0] && box[0].statistics) return box;
+  return [];
+}
+
+function statValue(team, names) {
+  var stats = team && team.statistics || [];
+  for (var n = 0; n < names.length; n++) {
+    for (var i = 0; i < stats.length; i++) {
+      if (stats[i].name === names[n]) return stats[i].displayValue;
+    }
+  }
+  return '';
+}
+
+function statNumber(v) {
+  if (v == null || v === '') return null;
+  var n = parseFloat(String(v).replace('%', ''));
+  return isNaN(n) ? null : n;
+}
+
+function pctText(v) {
+  if (v == null || v === '') return '';
+  var n = statNumber(v);
+  if (n == null) return String(v);
+  if (n > 0 && n <= 1) n = n * 100;
+  return Math.round(n) + '%';
+}
+
+function teamBox(box, side, compTeam) {
+  var teams = boxTeams(box);
+  for (var i = 0; i < teams.length; i++) {
+    if (teams[i].homeAway === side) return teams[i];
+  }
+  var want = teamId(compTeam);
+  for (var j = 0; j < teams.length; j++) {
+    if (teamId(teams[j]) === want) return teams[j];
+  }
+  return null;
+}
+
+function statRows(box, home, away) {
+  var hb = teamBox(box, 'home', home);
+  var ab = teamBox(box, 'away', away);
+  if (!hb || !ab) return [];
+  if (!(hb.statistics && hb.statistics.length) && !(ab.statistics && ab.statistics.length)) return [];
+  var rows = [
+    { label: 'Shots', names: ['totalShots'] },
+    { label: 'On target', names: ['shotsOnTarget'] },
+    { label: 'Possession', names: ['possessionPct'], pct: true },
+    { label: 'Passes', names: ['totalPasses'] },
+    { label: 'Pass acc', names: ['passPct'], pct: true },
+    { label: 'Corners', names: ['wonCorners'] }
+  ];
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var l = statValue(hb, rows[i].names);
+    var r = statValue(ab, rows[i].names);
+    if (l === '' && r === '') continue;
+    out.push({
+      label: rows[i].label,
+      left: rows[i].pct ? pctText(l) : l,
+      right: rows[i].pct ? pctText(r) : r,
+      ln: statNumber(l),
+      rn: statNumber(r)
+    });
+  }
+  return out;
+}
+
+function drawStats(ctx, box, home, away, x, y, w) {
+  var rows = statRows(box, home, away);
+  if (!rows.length) return y;
+
+  ctx.setFont(FONT.body);
+  ctx.fillText('Match stats', x, y);
+  y += FONT.body + 8;
+
+  var valueW = 54;
+  var labelW = 120;
+  var rowH = 26;
+  var barX = x + valueW + 8;
+  var barW = w - valueW * 2 - 16;
+  var midX = barX + Math.floor(barW / 2);
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    ctx.setFont(FONT.small);
+    ctx.fillText(String(r.left), x, y);
+    var rw = ctx.measureText(String(r.right)).width;
+    ctx.fillText(String(r.right), x + w - rw, y);
+
+    var lm = ctx.measureText(r.label);
+    ctx.fillText(r.label, midX - Math.floor(lm.width / 2), y);
+
+    var ln = r.ln == null ? 0 : r.ln;
+    var rn = r.rn == null ? 0 : r.rn;
+    var total = Math.max(1, ln + rn);
+    var leftW = Math.floor((barW - labelW) * (ln / total));
+    var rightW = Math.floor((barW - labelW) * (rn / total));
+    var by = y + FONT.small + 3;
+    var leftBarX = midX - Math.floor(labelW / 2) - leftW;
+    var rightBarX = midX + Math.floor(labelW / 2);
+    ctx.fillRect(leftBarX, by, leftW, 4);
+    ctx.strokeRect(rightBarX, by, rightW, 4);
+    y += rowH;
+  }
+
+  ctx.setLineWidth(RULE);
+  ctx.drawLine(x, y + 2, x + w, y + 2);
+  ctx.setLineWidth(1);
+  return y + 14;
+}
+
+function rowByLabel(rows, label) {
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].label === label) return rows[i];
+  }
+  return null;
+}
+
+function statPair(row) {
+  if (!row) return '--';
+  return row.left + '-' + row.right;
+}
+
+function drawCompactStats(ctx, box, home, away, x, y, w) {
+  var rows = statRows(box, home, away);
+  if (!rows.length) return y;
+  var shots = rowByLabel(rows, 'Shots');
+  var onTarget = rowByLabel(rows, 'On target');
+  var poss = rowByLabel(rows, 'Possession');
+  var passes = rowByLabel(rows, 'Passes');
+  var passAcc = rowByLabel(rows, 'Pass acc');
+  var corners = rowByLabel(rows, 'Corners');
+  var lines = [
+    'SH ' + statPair(shots) + '   SOG ' + statPair(onTarget) + '   POSS ' + statPair(poss),
+    'PASS ' + statPair(passes) + '   ACC ' + statPair(passAcc) + '   COR ' + statPair(corners)
+  ];
+  ctx.setFont(FONT.small);
+  for (var i = 0; i < lines.length; i++) {
+    centerText(ctx, truncateText(ctx, lines[i], w), y, x + w);
+    y += FONT.small + 6;
+  }
+  ctx.setLineWidth(RULE);
+  ctx.drawLine(x, y + 2, x + w, y + 2);
+  ctx.setLineWidth(1);
+  return y + 12;
+}
+
 module.exports = {
+  init: function(env) {
+    initState(env, { timelineScroll: 0 });
+  },
+
   render: function(ctx, env) {
     var p = env.params || {};
     var league = p.league || 'fifa.world';
@@ -156,54 +493,51 @@ module.exports = {
     y += scoreH + 8;
 
     ctx.setFont(FONT.title);
-    var names = teamName(away) + ' at ' + teamName(home);
+    var names = matchupName(home, away, league);
     centerText(ctx, truncateText(ctx, names, w), y, W);
     y += FONT.title + 10;
 
     ctx.setLineWidth(RULE);
     ctx.drawLine(x, y, x + w, y);
     ctx.setLineWidth(1);
-    y += 14;
+    var events = timelineEvents(d.keyEvents, home, away);
+    var compactMatch = d.state === 'in' || (league === 'fifa.world' && events.length);
+    y += compactMatch ? 10 : 14;
 
-    y = drawLineText(ctx, 'Status', status, x, y, w);
-    y = drawLineText(ctx, 'Kickoff', kickoff(d.date), x, y, w);
-    if (d.venue) {
-      var loc = d.venue.fullName || d.venue.shortName || '';
-      var city = d.venue.address && d.venue.address.city;
-      if (city) loc += '  ' + city;
-      y = drawLineText(ctx, 'Venue', loc, x, y, w);
-    }
-    y = drawLineText(ctx, 'TV', broadcastText(d.broadcasts), x, y, w);
-    if (d.note) y = drawLineText(ctx, 'Note', d.note, x, y, w);
-    for (var ni = 0; ni < d.notes.length && ni < 2; ni++) {
-      y = drawLineText(ctx, 'Note', d.notes[ni].headline || d.notes[ni].text, x, y, w);
-    }
-
-    y += 4;
-    ctx.setLineWidth(RULE);
-    ctx.drawLine(x, y, x + w, y);
-    ctx.setLineWidth(1);
-    y += 12;
-
-    var events = [];
-    for (var i = 0; i < d.keyEvents.length; i++) {
-      var e = d.keyEvents[i];
-      if (e.scoringPlay || (e.type && /goal|card|penalty|halftime|full/i.test(e.type.text || ''))) {
-        events.push(e);
-      }
-    }
-    ctx.setFont(FONT.body);
-    ctx.fillText(events.length ? 'Key events' : 'Top players', x, y);
-    y += FONT.body + 8;
-
-    ctx.setFont(FONT.small);
-    if (events.length) {
-      var start = Math.max(0, events.length - 7);
-      for (var ei = start; ei < events.length && y < H - PAD; ei++) {
-        ctx.fillText(truncateText(ctx, eventText(events[ei]), w), x, y);
-        y += FONT.small + 7;
-      }
+    if (compactMatch) {
+      y = drawCompactInfo(ctx, d, x, y, w);
+      y = drawCompactStats(ctx, d.boxscore, home, away, x, y, w);
     } else {
+      y = drawLineText(ctx, 'Status', status, x, y, w);
+      y = drawLineText(ctx, 'Kickoff', kickoff(d.date), x, y, w);
+      if (d.venue) {
+        var loc = d.venue.fullName || d.venue.shortName || '';
+        var city = d.venue.address && d.venue.address.city;
+        if (city) loc += '  ' + city;
+        y = drawLineText(ctx, 'Venue', loc, x, y, w);
+      }
+      y = drawLineText(ctx, 'TV', broadcastText(d.broadcasts), x, y, w);
+      if (d.note) y = drawLineText(ctx, 'Note', d.note, x, y, w);
+      for (var ni = 0; ni < d.notes.length && ni < 2; ni++) {
+        y = drawLineText(ctx, 'Note', d.notes[ni].headline || d.notes[ni].text, x, y, w);
+      }
+
+      y += 4;
+      ctx.setLineWidth(RULE);
+      ctx.drawLine(x, y, x + w, y);
+      ctx.setLineWidth(1);
+      y += 12;
+
+      y = drawStats(ctx, d.boxscore, home, away, x, y, w);
+    }
+
+    if (events.length || d.state === 'in') {
+      drawTimeline(ctx, env, events, home, away, x, y, w, H - y - PAD, d.state === 'in');
+    } else {
+      ctx.setFont(FONT.body);
+      ctx.fillText('Top players', x, y);
+      y += FONT.body + 8;
+      ctx.setFont(FONT.small);
       for (var li = 0; li < d.leaders.length && y < H - PAD; li++) {
         var t = d.leaders[li].team && d.leaders[li].team.abbreviation || '';
         var leaders = d.leaders[li].leaders || [];

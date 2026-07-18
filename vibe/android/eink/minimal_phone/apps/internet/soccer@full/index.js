@@ -223,7 +223,9 @@ module.exports = {
         var rowId = 'match_' + idx;
         env.hitZone(x, ry, iw, rowH, rowId);
         if (env.input.hit === rowId && m.id) {
-          var title = (m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : '');
+          var title = lg === 'fifa.world'
+            ? ((m.home ? m.home.abbr : '') + ' vs ' + (m.away ? m.away.abbr : ''))
+            : ((m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : ''));
           env.navigate('app.matchdetail@full()', { league: lg, event: m.id, title: title });
         }
         // status badge column (left)
