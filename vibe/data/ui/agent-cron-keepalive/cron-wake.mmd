@@ -1,0 +1,17 @@
+sequenceDiagram
+  participant S as service.cron
+  participant D as jobs.json
+  participant A as AlarmManager
+  participant N as Native intent
+  participant J as JS bridge
+
+  S->>D: load jobs
+  S->>S: compute due jobs
+  S->>S: run due handlers
+  S->>A: arm next dispatcher wake
+  A-->>N: launch Vibe OS later
+  N->>J: set pending cron token
+  J->>S: env.consumeCronWake()
+  S->>S: run due jobs
+  S->>A: re-arm next wake
+

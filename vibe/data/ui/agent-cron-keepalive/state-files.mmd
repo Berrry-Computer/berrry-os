@@ -1,0 +1,14 @@
+flowchart TD
+  A["vibe/data/cron/jobs.json"] --> C["service.cron"]
+  B["vibe/data/cron/state.json"] <--> C
+  C --> D["next Android wake"]
+
+  E["Claude/Codex hook"] --> F["events.jsonl"]
+  G["tmux status probe"] --> H["box-tmux.json"]
+  F --> I["runner.json"]
+  H --> I
+
+  I --> J["Home Box widget"]
+  I --> K["Agent Runner UI"]
+  B --> L["Cron UI"]
+

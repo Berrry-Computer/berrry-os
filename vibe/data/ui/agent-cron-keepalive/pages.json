@@ -1,0 +1,51 @@
+{
+  "pages": [
+    {
+      "title": "Design",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/overview.md"
+      }
+    },
+    {
+      "title": "System",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/system.mmd",
+        "text": "Cron wakes the process; Agent Runner keeps long sessions alive."
+      }
+    },
+    {
+      "title": "Cron Wake",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/cron-wake.mmd",
+        "text": "One dispatcher wake runs all due jobs and arms the next wake."
+      }
+    },
+    {
+      "title": "Agent Hooks",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/agent-hooks.mmd",
+        "text": "Claude/Codex hooks publish events; native service owns Android lifetime."
+      }
+    },
+    {
+      "title": "State Files",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/state-files.mmd",
+        "text": "Widgets read data files; services and hooks update them."
+      }
+    },
+    {
+      "title": "V1 Plan",
+      "spec": "view.markdown@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/v1-plan.md"
+      }
+    }
+  ]
+}
+

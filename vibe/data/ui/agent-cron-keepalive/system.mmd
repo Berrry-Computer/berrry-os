@@ -1,0 +1,21 @@
+flowchart TD
+  C["service.cron"] --> J["jobs.json"]
+  C --> S["cron state"]
+  C --> A["Android AlarmManager"]
+  A --> W["cold wake / resume"]
+  W --> C
+
+  H["Claude/Codex hooks"] --> E["berry-agent-event"]
+  T["tmux probe"] --> E
+  E --> R["agent-track JSON"]
+  E --> F["AgentRunnerService"]
+  F --> N["foreground notification"]
+  F --> L["optional wake lock"]
+
+  R --> U["home widget"]
+  R --> M["expanded modal"]
+  S --> P["cron app"]
+
+  C -. "wake later" .-> F
+  F -. "keep alive now" .-> H
+
