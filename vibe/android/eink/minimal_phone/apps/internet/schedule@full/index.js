@@ -1,6 +1,8 @@
 // Schedule — parallel "tracks" timeline, data-driven.
 // Reads JSON from the data dir: { title, subtitle, start, end,
-//   tracks: [ { name, events: [ { label, start, end, star } ] } ] }
+//   weather: { hourly: { "YYYY-MM-DD": [ { hour, temp, precip } ] } }, // optional
+//   tracksPerPage: 2, // optional
+//   tracks: [ { name, date, events: [ { label, start, end, star } ] } ] }
 // Hours are 24h; past-midnight = 24..28 (e.g. 26 = 2am). Label lines split on '|'.
 //
 // Data file resolution (see docs/data-organization.md):
@@ -72,7 +74,7 @@ function refreshStatus(env) {
 
 // Build the event-detail handoff from a track event's pipe label + fields.
 // Label convention: venue | act | genre/time | location.
-function eventDetail(env, ev) {
+function eventDetail(env, ev, trk) {
   var parts = (ev.label || '').split('|');
   return {
     venue: (parts[0] || '').trim(),
@@ -80,7 +82,7 @@ function eventDetail(env, ev) {
     genre: (parts[2] || '').trim(),
     loc: (parts[3] || '').trim(),
     start: ev.start, end: ev.end,
-    date: planDate(env),
+    date: ev.date || (trk && trk.date) || planDate(env),
     lat: ev.lat, lon: ev.lon,
     url: ev.url || '',
     doors: ev.doors || '',
@@ -164,6 +166,47 @@ function eventInfo(ev) {
   };
 }
 
+function hourlyForTrack(plan, trk) {
+  var hourly = plan && plan.weather && plan.weather.hourly;
+  var date = trk && trk.date;
+  if (!hourly || !date) return null;
+  return hourly[date] || null;
+}
+
+function drawTrackHeader(ctx, trk, tx, y, w, h) {
+  ctx.setColor('#000000');
+  ctx.fillRect(tx, y, w, h);
+  ctx.setColor('#ffffff');
+
+  ctx.setFont(FONT.small);
+  var nm = truncateText(ctx, trk.name, w - 8);
+  var m = ctx.measureText(nm);
+  ctx.fillText(nm, tx + (w - m.width) / 2, y + (h - FONT.small) / 2);
+}
+
+function drawHourlyWeather(ctx, plan, tracks, gutterX, gutterW, topY, start, end, pxH) {
+  if (!plan || !plan.weather || !plan.weather.hourly) return;
+  var slots = null;
+  for (var ti = 0; ti < tracks.length && !slots; ti++) {
+    slots = hourlyForTrack(plan, tracks[ti]);
+  }
+  if (!slots || !slots.length) return;
+  ctx.setFont(FONT.small);
+  for (var i = 0; i < slots.length; i++) {
+    var s = slots[i];
+    if (typeof s.hour !== 'number' || typeof s.temp !== 'number') continue;
+    if (s.hour < start || s.hour > end) continue;
+    var y = topY + (s.hour - start) * pxH;
+    var label = Math.round(s.temp) + 'C';
+    if (s.precip != null && s.precip >= 20) label += ' ' + Math.round(s.precip) + '%';
+    var tw = ctx.measureText(label).width;
+    ctx.setColor('#ffffff');
+    ctx.fillRect(gutterX + gutterW - tw - 2, y + 5, tw + 3, FONT.small + 2);
+    ctx.setColor('#000000');
+    ctx.fillText(label, gutterX + gutterW - tw, y + 6);
+  }
+}
+
 function drawEventLabel(ctx, ev, x, y0, y1, w) {
   var info = eventInfo(ev);
   var bh = y1 - y0;
@@ -233,9 +276,30 @@ function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
   return { start: start, end: end };
 }
 
+function drawSchedulePageIndicator(ctx, env, page, total, x, y, w, h) {
+  drawPageIndicator(ctx, env, page, total, x, y, w, h);
+  if (!env || total <= 1 || total > 6) return;
+
+  if (env.h && env.w && y + h > env.h - uiFooterBottomPad(env)) {
+    var safeX = uiFooterHorizontalInset(env);
+    x = safeX;
+    w = env.w - safeX * 2;
+    y = env.h - uiFooterBottomPad(env) - h;
+  }
+
+  var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
+  var centerW = w - arrowW * 2;
+  var centerX = x + arrowW;
+  var dotW = Math.max(34, Math.floor(centerW / total));
+  var dotsX = centerX + Math.floor((centerW - dotW * total) / 2);
+  for (var p = 0; p < total; p++) {
+    env.hitZone(dotsX + p * dotW, y, dotW, h, '_page_dot_' + p);
+  }
+}
+
 module.exports = {
   init: function (env) {
-    _page = 0;
+    _page = env.params && env.params.page != null ? Number(env.params.page) || 0 : 0;
     loadPlan(env);
   },
 
@@ -289,7 +353,7 @@ module.exports = {
 
     var planStart = plan.start != null ? plan.start : 19;
     var planEnd = plan.end != null ? plan.end : 28;
-    var gutterW = 42;
+    var gutterW = (plan.weather && plan.weather.hourly) ? 64 : 42;
     var trackGap = 6;
     var areaX = PAD + gutterW;
     var areaW = W - PAD - areaX;
@@ -298,7 +362,7 @@ module.exports = {
     var allTracks = plan.tracks;
     var total = allTracks.length;
     var MIN_TRACK_W = 200;
-    var perPage = Math.max(1, Math.floor((areaW + trackGap) / (MIN_TRACK_W + trackGap)));
+    var perPage = plan.tracksPerPage || Math.max(1, Math.floor((areaW + trackGap) / (MIN_TRACK_W + trackGap)));
     if (perPage > total) perPage = total;
     var pageCount = Math.ceil(total / perPage);
 
@@ -310,6 +374,8 @@ module.exports = {
     }
     if (env.input.hit === '_page_next') _page++;
     if (env.input.hit === '_page_prev') _page--;
+    var dotHit = /^_page_dot_(\d+)$/.exec(env.input.hit || '');
+    if (dotHit) _page = Number(dotHit[1]) || 0;
     if (_page < 0) _page = 0;
     if (_page > pageCount - 1) _page = pageCount - 1;
 
@@ -324,7 +390,8 @@ module.exports = {
     var nt = env.system && env.system.time;
     var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
     var nowH = null;
-    if (nd && planDate(env) === dateKey(env)) {
+    var currentPageDate = tracks[0] && tracks[0].date ? tracks[0].date : planDate(env);
+    if (nd && currentPageDate === dateKey(env)) {
       nowH = nd.getHours() + nd.getMinutes() / 60;
       if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
     }
@@ -335,22 +402,16 @@ module.exports = {
     var hdrY = y;
     var hdrH = packed ? 0 : 26;
     if (!packed) {
-      ctx.setFont(FONT.small);
       for (var t = 0; t < n; t++) {
         var tx = areaX + t * (trackW + trackGap);
-        ctx.setColor('#000000');
-        ctx.fillRect(tx, hdrY, trackW, hdrH);
-        ctx.setColor('#ffffff');
-        var nm = truncateText(ctx, tracks[t].name, trackW - 8);
-        var m = ctx.measureText(nm);
-        ctx.fillText(nm, tx + (trackW - m.width) / 2, hdrY + (hdrH - FONT.small) / 2);
+        drawTrackHeader(ctx, tracks[t], tx, hdrY, trackW, hdrH);
       }
     }
 
     // Footer: standard bottom page indicator + optional Open map button above it.
     var fpad = uiFooterBottomPad(env);
     var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
-    var mapH = embedded ? 0 : 38;
+    var mapH = (embedded || plan.hideMapButton) ? 0 : 38;
     var pagerTop = H - fpad - pagerH;
     var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
     var topY = hdrY + hdrH + 8;
@@ -369,6 +430,8 @@ module.exports = {
       ctx.fillText(fmtHour(h), PAD, gy - FONT.small / 2);
     }
 
+    drawHourlyWeather(ctx, plan, tracks, PAD, gutterW, topY, start, end, pxH);
+
     // --- event blocks ---
     for (var ti = 0; ti < n; ti++) {
       var trk = tracks[ti];
@@ -385,7 +448,7 @@ module.exports = {
         var evId = 'ev_' + ti + '_' + ei;
         env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, evId);
         if (env.input.hit === evId) {
-          env.cacheShared('_eventDetail', eventDetail(env, ev));
+          env.cacheShared('_eventDetail', eventDetail(env, ev, trk));
           env.navigate('app.event@full()');
           return;
         }
@@ -432,7 +495,7 @@ module.exports = {
     // Reset to black — the NOW-line block leaves the draw color white, and
     // drawButton/drawPageIndicator fill with the ambient color.
     ctx.setColor('#000000');
-    if (!embedded) {
+    if (mapH) {
       var bw = 160, bx2 = (W - bw) / 2;
       drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true });
       if (env.input.hit === 'open_map') {
@@ -440,6 +503,6 @@ module.exports = {
         env.navigate('app.map@full()', { path: mapPath });
       }
     }
-    drawPageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
+    drawSchedulePageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
   }
 };
