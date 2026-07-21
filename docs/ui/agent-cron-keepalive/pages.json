@@ -8,19 +8,19 @@
       }
     },
     {
-      "title": "System",
+      "title": "Keepalive",
       "spec": "view.mermaid@full()",
       "params": {
-        "path": "ui/agent-cron-keepalive/system.mmd",
-        "text": "Cron wakes the process; Agent Runner keeps long sessions alive."
+        "path": "ui/agent-cron-keepalive/terminal-keepalive.mmd",
+        "text": "Terminal heartbeats drive foreground service and wake lock state."
       }
     },
     {
-      "title": "Cron Wake",
+      "title": "Runner State",
       "spec": "view.mermaid@full()",
       "params": {
-        "path": "ui/agent-cron-keepalive/cron-wake.mmd",
-        "text": "One dispatcher wake runs all due jobs and arms the next wake."
+        "path": "ui/agent-cron-keepalive/runner-state.mmd",
+        "text": "Off releases everything; working acquires wake lock; waiting releases it."
       }
     },
     {
@@ -36,7 +36,15 @@
       "spec": "view.mermaid@full()",
       "params": {
         "path": "ui/agent-cron-keepalive/state-files.mmd",
-        "text": "Widgets read data files; services and hooks update them."
+        "text": "Widgets merge local and Box track files; flash only when visible values change."
+      }
+    },
+    {
+      "title": "Cron Later",
+      "spec": "view.mermaid@full()",
+      "params": {
+        "path": "ui/agent-cron-keepalive/cron-wake.mmd",
+        "text": "Cron is postponed; later it can wake Berry OS for scheduled jobs."
       }
     },
     {
@@ -48,4 +56,3 @@
     }
   ]
 }
-

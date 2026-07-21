@@ -1,0 +1,14 @@
+sequenceDiagram
+  participant A as Agent
+  participant H as Hook
+  participant E as Event
+  participant J as JSON
+  participant U as UI
+
+  A->>H: session start
+  H->>E: berry-agent-event
+  E->>J: append event
+  E->>J: update track
+  U->>J: refresh view
+  A->>H: stop
+  H->>E: session end

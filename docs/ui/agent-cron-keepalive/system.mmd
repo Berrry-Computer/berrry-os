@@ -1,0 +1,16 @@
+architecture-beta
+  group cron(server)[Cron]
+  service jobs(database)[Jobs] in cron
+  service wake(cloud)[Android wake] in cron
+
+  group agent(server)[Agent Runner]
+  service hooks(internet)[Hooks] in agent
+  service alive(server)[Keepalive] in agent
+
+  group ui(server)[Status UI]
+  service files(database)[Status files] in ui
+  service widget(server)[Home modal] in ui
+
+  jobs:R -- L:wake
+  hooks:R -- L:alive
+  files:R -- L:widget

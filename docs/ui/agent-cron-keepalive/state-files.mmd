@@ -1,0 +1,13 @@
+sequenceDiagram
+  participant T as Terminal
+  participant B as Box probe
+  participant R as runner JSON
+  participant X as box JSON
+  participant U as Widget
+
+  T->>R: local tracks
+  B->>X: remote tracks
+  U->>R: read local
+  U->>X: read remote
+  U->>U: merge by track id
+  U->>U: flash only on change

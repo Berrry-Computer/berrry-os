@@ -1,0 +1,14 @@
+sequenceDiagram
+  participant T as Terminal
+  participant R as Runner
+  participant W as WakeLock
+  participant J as JSON
+  participant U as UI
+
+  T->>T: scan agent tabs
+  T->>R: start(active)
+  R->>J: write foreground
+  T->>R: heartbeat(working)
+  R->>W: acquire
+  R->>J: write working
+  U->>J: read tracks

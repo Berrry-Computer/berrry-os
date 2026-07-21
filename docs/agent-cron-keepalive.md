@@ -1,132 +1,104 @@
-# Agent Cron and Keepalive Design
+# Agent Terminal Keepalive Design
 
-Berry OS needs two related systems:
+Berry OS needs two related systems, but the first useful piece is agent keepalive for terminal sessions.
 
-1. A cron scheduler that can wake the app at specific times and run small jobs.
-2. An agent keepalive path that keeps Claude/Codex work alive while long-running sessions are active.
-
-These should share status files and UI, but they should not be the same mechanism.
+V1 keeps Claude and Codex sessions alive while they are running in the terminal. Cron is future work: it can wake Berry OS later for scheduled jobs, but it is not the right primitive for keeping an already-running agent alive.
 
 ## Current Ground Truth
 
 - JS widget timers (`env.timer`, `env.timeout`) only work while the Vibe process is alive.
-- Headless JS services already auto-load from `services/` and their timers fire outside the nav stack.
-- Clock alarms already use Android `AlarmManager.setAlarmClock` through `_android.scheduleAlarm`.
-- `setAlarmClock` is strong enough to wake through Doze and app sleep, but it is user-visible and should be reserved for user-visible or high-priority wakes.
-- Agent CLIs expose lifecycle signals:
-  - Claude has first-class hook events such as `SessionStart`, `PostToolUse`, `Notification`, `Stop`, and `SessionEnd`.
-  - Codex has hook loading/trust plumbing and can also be supervised through tmux pane state, session logs, and wrapper scripts.
+- Headless JS services already auto-load from `services/` and their timers fire outside the nav stack, but they still depend on the process staying alive.
+- Terminal keeps live tab state in `env.cacheShared('sessionTabs')`.
+- Terminal already has native PTY controls such as `env.termAlive()` and `env.termKill()`.
+- Claude and Codex are launched through terminal wrappers and can also be observed through tmux/session state.
+- Android wake locks require native code. `WAKE_LOCK` is already declared in `app/src/main/AndroidManifest.xml`.
+- Clock alarms already use Android `AlarmManager.setAlarmClock` through `_android.scheduleAlarm`; that path is useful for future cron wakes, not V1 keepalive.
 
 ## Non-Goals
 
+- Do not build cron first.
 - Do not make every widget poll in the background.
-- Do not keep the app awake just because cron exists.
-- Do not run long work inside hook scripts.
-- Do not use `setAlarmClock` for every low-value refresh.
-- Do not rely on Claude/Codex hooks to hold Android wake locks directly.
+- Do not keep the app awake just because a historical agent track exists.
+- Do not run long work inside Claude/Codex hook scripts.
+- Do not use `setAlarmClock` as an agent keepalive mechanism.
+- Do not rely on hooks to hold Android wake locks directly.
 
-## Cron Architecture
+## V1: Terminal Agent Keepalive
 
-Add `service.cron` as a headless JS service.
+Add a native `AgentRunnerService` that is started by the terminal when active agent tabs exist.
 
 Responsibilities:
 
-- Read job definitions from `vibe/data/cron/jobs.json`.
-- Read and write run state in `vibe/data/cron/state.json`.
-- Compute due jobs and next wake time.
-- Run small in-process handlers.
-- Queue larger jobs for a native runner or terminal/tmux runner.
-- Arm one Android wake for the next due job.
+- Start a foreground notification while any local terminal agent is alive.
+- Optionally hold a partial wake lock while at least one agent is actively working.
+- Release the wake lock when agents are waiting for input, blocked on auth, or idle past a timeout.
+- Stop the service when no agent tabs are alive.
+- Publish runner state into `vibe/data/agent-track/terminal-runner.json`.
 
-The cron service should use a single dispatcher wake rather than one Android alarm per job. On startup, resume, boot, or cron wake, it runs all due jobs and then arms the next wake.
+The terminal owns detection. The native service owns Android lifetime.
 
-### Job Definition
+## Agent Detection
+
+Terminal can derive V1 state from existing local process state:
+
+1. Read `env.cacheShared('sessionTabs')`.
+2. Filter tabs whose provider or launch command is `claude` or `codex`.
+3. Check each tab with `env.termAlive(tab.termId)`.
+4. Sample screen text for coarse state:
+   - `working`: command is running and output changed recently.
+   - `waiting`: prompt/input marker visible.
+   - `auth`: device-auth/login text visible.
+   - `blocked`: repeated error or same status for a long interval.
+   - `done`: terminal process exited.
+
+This is enough for keepalive. Hooks can improve precision later, but they are not required to start.
+
+## Native Bridge
+
+Expose a small bridge from JS to native:
+
+```text
+env.agentRunnerStart(payload)
+env.agentRunnerHeartbeat(payload)
+env.agentRunnerStop(reason)
+```
+
+`payload` should contain only aggregate state and track ids. Native should not parse terminal screens or know Claude/Codex details.
+
+Example payload:
 
 ```json
 {
-  "id": "box-track-status",
-  "schedule": "*/1 * * * *",
-  "handler": "cron.boxTrackStatus",
-  "wake": "process",
-  "catchUp": "skip",
-  "enabled": true
+  "active": 2,
+  "working": 1,
+  "waiting": 1,
+  "tracks": ["local:codex:repo-a", "local:claude:repo-b"],
+  "idleTimeoutMs": 600000,
+  "wakeLock": "working-only"
 }
 ```
 
-Fields:
+## Wake Policy
 
-- `id`: stable job key.
-- `schedule`: cron expression or interval alias.
-- `handler`: JS handler name.
-- `wake`: `none`, `process`, `exact`, or `alarmClock`.
-- `catchUp`: `skip`, `once`, or `all`.
-- `enabled`: boolean.
-- `constraints`: optional network, charging, battery, or idle constraints.
-- `timeoutMs`: maximum handler runtime.
+Default policy:
 
-### Wake Modes
+- No agent tabs: service stopped, no wake lock.
+- Agent alive and working: foreground service on, partial wake lock held.
+- Agent alive but waiting/auth/blocked: foreground service on, wake lock released after a short grace period.
+- No visible state change for idle timeout: wake lock released, status stays visible.
+- Manual stop: release wake lock and optionally stop all tracked terminal tabs.
 
-- `none`: opportunistic only; run when app is already alive.
-- `process`: use `env.timer` while alive; do not cold-wake Android.
-- `exact`: use `AlarmManager.setExactAndAllowWhileIdle` if we add native support and permission handling.
-- `alarmClock`: use `setAlarmClock`; reserved for user-visible or must-fire events.
+Keepalive must be user-controlled. Add settings before enabling broadly:
 
-Clock alarms remain `alarmClock`. Agent status refresh can usually be `process`. Morning brief can be `alarmClock` if the user expects a visible wake.
-
-## Native Wake Handoff
-
-Today alarms pass `alarm=HH:MM` into native code and JS consumes it through `env.consumeAlarmFire()`.
-
-Cron should mirror that:
-
-- Native stores pending cron id or wake token.
-- JS gets `env.consumeCronWake()`.
-- `_android.scheduleCronWake(env, id, triggerMs, mode)` creates the PendingIntent.
-- `service.cron` handles the wake and re-arms the next one.
-
-The native side should not know cron semantics. It only wakes the process and delivers the token.
-
-## Agent Keepalive Architecture
-
-Cron can wake Berry OS later, but it cannot keep a long agent session alive. Long-running agents need an Android foreground service.
-
-Add a native `AgentRunnerService`.
-
-Responsibilities:
-
-- Start foreground notification while any agent is active.
-- Optionally hold a partial wake lock while an agent is actively working.
-- Drop wake lock when all agents are idle or after an idle timeout.
-- Publish runner state into `vibe/data/agent-track/runner.json`.
-- Stop itself when no sessions need keepalive.
-
-### Agent State Flow
-
-Agent lifecycle signals should go through a tiny bridge script:
-
-```text
-Claude/Codex hook or tmux probe
-  -> berry-agent-event
-  -> vibe/data/agent-track/events.jsonl
-  -> AgentRunnerService start/extend/stop
-  -> widgets read agent-track JSON
-```
-
-Hook scripts should be short and deterministic. They should never run the agent, sleep, poll, or hold locks. They only publish events.
-
-### Useful Events
-
-- `session_start`: start foreground service.
-- `heartbeat`: extend keepalive TTL.
-- `waiting`: keep service, release wake lock if safe.
-- `blocked`: keep status visible, maybe release wake lock.
-- `session_stop`: mark done and release when no active sessions remain.
-
-Claude can publish these through hooks. Codex can publish them through hooks when configured, plus tmux/session-log supervision as a fallback.
+- Keep agents alive: on/off.
+- Wake lock mode: `off`, `working-only`, `always-while-active`.
+- Charging only: on/off.
+- Idle timeout.
+- Stop all active agents.
 
 ## Status Data
 
-Keep status file oriented around what UI needs:
+Keep status files oriented around what UI needs:
 
 ```json
 {
@@ -134,46 +106,95 @@ Keep status file oriented around what UI needs:
   "runner": {
     "foreground": true,
     "wakeLock": true,
-    "active": 3,
-    "idle": 1
+    "active": 2,
+    "working": 1,
+    "waiting": 1,
+    "idleTimeoutMs": 600000
   },
   "tracks": [
     {
-      "id": "box:emu:B",
+      "id": "local:codex:berry-os",
       "provider": "codex",
       "state": "working",
+      "name": "berry-os",
       "status": "running tests",
-      "lastHeartbeat": 1784250000000,
-      "keepAliveUntil": 1784250300000
+      "cwd": "/storage/emulated/0/berry-os",
+      "termId": 17,
+      "lastVisibleChange": 1784250000000,
+      "keepAliveUntil": 1784250600000
     }
   ]
 }
 ```
 
-The home widget should read this file. It should not own process lifetime.
+The home widget and expanded modal should read this file. They should not own process lifetime.
 
-## UI Surfaces
+## Hooks Later
 
-- Home compact widget: one-line fleet state and changed-track bolding.
-- Expanded modal: paged per-track diagnostics.
-- Cron app: jobs, last run, next run, error, enable toggle, run now.
-- Agent runner app: active sessions, keepalive mode, wake lock status, stop all.
+Claude/Codex hooks should publish lifecycle events through a short script:
+
+```text
+Claude/Codex hook or tmux probe
+  -> berry-agent-event
+  -> vibe/data/agent-track/events.jsonl
+  -> terminal-runner.json
+  -> widgets read status JSON
+```
+
+Hook scripts should never run the agent, sleep, poll, or hold locks. They only publish events. Terminal supervision remains the source of truth for V1 because the sessions are running inside terminal/tmux.
+
+## Future: Cron
+
+Cron is postponed until terminal keepalive works.
+
+The future cron design is still useful:
+
+- Add `service.cron` as a headless JS service.
+- Read job definitions from `vibe/data/cron/jobs.json`.
+- Read and write run state in `vibe/data/cron/state.json`.
+- Use a single dispatcher wake rather than one Android alarm per job.
+- Mirror the alarm handoff with `env.consumeCronWake()`.
+- Add `_android.scheduleCronWake(env, id, triggerMs, mode)`.
+
+Wake modes should remain explicit:
+
+- `none`: opportunistic only.
+- `process`: use `env.timer` while alive.
+- `exact`: future native `setExactAndAllowWhileIdle`.
+- `alarmClock`: user-visible or must-fire jobs only.
+
+## Review Deck
+
+The committed pager deck source lives in `docs/ui/agent-cron-keepalive/`.
+
+The on-device pager currently reads from `vibe/data`, so use an ignored runtime mirror at `vibe/data/ui/agent-cron-keepalive/` when opening the deck:
+
+```text
+app.pager@full(path=ui/agent-cron-keepalive/pages.json)
+```
+
+## Implementation Files
+
+- `app/src/main/AndroidManifest.xml`: declare `AgentRunnerService`.
+- `app/java/com/vibe/os/AgentRunnerService.java`: foreground service, notification, wake lock.
+- `vibe/android/eink/minimal_phone/lib/_android.js`: JS wrapper for native bridge calls.
+- `vibe/android/eink/minimal_phone/apps/system/terminal@full/index.js`: detect agent tabs and send runner heartbeats.
+- `vibe/android/eink/minimal_phone/services/agent_runner/`: optional headless publisher if terminal logic needs to be shared.
 
 ## Failure Handling
 
-- If app cold-starts after missing multiple cron runs, use `catchUp`.
-- If a job throws, record error and compute next run normally.
-- If a hook script fails, agent process must continue.
-- If AgentRunnerService dies, cron and tmux probe should reconstruct state on next tick.
-- If Android kills the app despite foreground service, tmux-backed agents on-device will die; remote Box agents survive and are rediscovered by probe.
+- If `AgentRunnerService` dies, terminal should reconstruct service state on the next heartbeat.
+- If the app process dies despite the foreground service, local terminal agents die too; remote Box/tmux agents survive and are rediscovered by the Box probe.
+- If auth is required, release the wake lock and keep the state visible as `auth`.
+- If hooks fail, agent processes must continue.
+- If cron misses future scheduled runs, use explicit catch-up policy per job.
 
 ## V1 Plan
 
-1. Add `service.cron` with process-only jobs and state files.
-2. Add `_android.scheduleCronWake` using the existing alarm style for `alarmClock` wake mode.
-3. Add native pending cron handoff mirroring `consumeAlarmFire`.
-4. Add `AgentRunnerService` foreground notification without wake lock.
-5. Add `berry-agent-event` script and Claude hook examples.
-6. Add wake-lock option behind a setting.
-7. Add Cron/Agent Runner UI after the state model stabilizes.
-
+1. Add native `AgentRunnerService` foreground notification without wake lock.
+2. Add JS/native runner bridge.
+3. Teach terminal to publish agent tab aggregate status.
+4. Write `terminal-runner.json`.
+5. Add wake-lock support behind settings.
+6. Add stop-all and per-track diagnostics to the expanded modal.
+7. Return to cron after terminal keepalive is stable.

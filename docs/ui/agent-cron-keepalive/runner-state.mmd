@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant T as Terminal
+  participant R as Runner
+  participant W as WakeLock
+  participant J as JSON
+
+  T->>R: no tabs
+  R->>W: release
+  R->>J: off
+  T->>R: agent alive
+  R->>J: foreground
+  T->>R: working
+  R->>W: acquire
+  T->>R: waiting
+  R->>W: release
