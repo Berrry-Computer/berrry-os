@@ -214,19 +214,25 @@ module.exports = {
     var rolloutCount = 0;
     for (var yi = 0; yi < years.length; yi++) {
       if (!years[yi].isDir) continue;
-      var ydir = CODEX_SESSIONS_DIR + '/' + years[yi].name;
+      var yname = years[yi].name || '';
+      if (!yname) continue;
+      var ydir = CODEX_SESSIONS_DIR + '/' + yname;
       var months = env.fs.readDirStat(ydir) || [];
       for (var mi = 0; mi < months.length; mi++) {
         if (!months[mi].isDir) continue;
-        var mdir = ydir + '/' + months[mi].name;
+        var mname = months[mi].name || '';
+        if (!mname) continue;
+        var mdir = ydir + '/' + mname;
         var days = env.fs.readDirStat(mdir) || [];
         for (var di = 0; di < days.length; di++) {
           if (!days[di].isDir) continue;
-          var ddir = mdir + '/' + days[di].name;
+          var dname = days[di].name || '';
+          if (!dname) continue;
+          var ddir = mdir + '/' + dname;
           var files = env.fs.readDirStat(ddir) || [];
           for (var fi = 0; fi < files.length; fi++) {
             var e = files[fi];
-            var fn = e.name;
+            var fn = e.name || '';
             if (e.isDir || fn.indexOf('rollout-') !== 0 || fn.substring(fn.length - 6) !== '.jsonl') continue;
             rolloutCount++;
             var m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
