@@ -625,19 +625,38 @@ module.exports = {
 
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
     var inp = env.input;
 
-    // Pin detail card: consume its close/dismiss taps (and Escape) before the
-    // generic map input + Back handling below, so closing the card never also
-    // pans the map or pops the modal.
-    if (s._selPin && (inp.hit === 'pin_close' || inp.hit === 'pin_dismiss' || inp.key === 'Escape')) {
-      s._selPin = null;
-      inp.hit = '';
-      inp.key = '';
+    // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
+    // fullscreen venue detail page instead of the map.
+    if (inp.hit && inp.hit.indexOf('pin#') === 0) s._selPin = inp.hit.slice(4);
+
+    // Fullscreen venue detail (modal-style). Its own Back / Escape returns to
+    // the map; only when there's no detail open does map Back close the modal.
+    if (s._selPin) {
+      if (inp.hit === 'back_btn' || inp.key === 'Escape') {
+        s._selPin = null;
+      } else {
+        var dPin = null;
+        for (var dp = 0; _pins && dp < _pins.length; dp++) {
+          if (_pins[dp].name === s._selPin) { dPin = _pins[dp]; break; }
+        }
+        if (dPin) {
+          renderPinDetail(ctx, env, dPin);
+          if (inp.hit === 'detail_center') {
+            s.lat = dPin.lat; s.lon = dPin.lon;
+            s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
+            s._selPin = null;
+            fetchMapData(env);
+          }
+          return;
+        }
+        s._selPin = null;
+      }
     }
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
 
     // A search screen (app.mapsearch) we pushed may have returned a place to
     // recenter on. Search/results are now their own nav-stack widgets, not an
@@ -825,9 +844,6 @@ module.exports = {
 
     // Draw curated food pins (labeled, on top of map data)
     if (_pins && _pins.length) {
-      // Full-map dismiss zone, registered BEFORE the pins so a pin tap (later
-      // zone) wins and a tap on empty map closes an open detail card.
-      if (s._selPin) env.hitZone(0, mapTop, W, mapH, 'pin_dismiss');
       var labelBoxes = [];
       var orderedPins = _pins.slice().sort(function(a, b) {
         return (b.star ? 1 : 0) - (a.star ? 1 : 0);
@@ -836,11 +852,11 @@ module.exports = {
         var pin = orderedPins[pi];
         var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, W, mapH);
         if (pp.x < -30 || pp.x > W + 30 || pp.y < -20 || pp.y > mapH + 20) continue;
-        drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, labelBottom);
-        // Tappable zone around the marker -> select this pin (opens detail card)
-        var pinId = 'pin:' + pi;
+        var lblRect = drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, labelBottom);
+        // Whole marker AND label are tappable -> open the venue detail page.
+        var pinId = 'pin#' + pin.name;
         env.hitZone(pp.x - 22, pp.y + mapTop - 34, 44, 48, pinId);
-        if (inp.hit === pinId) s._selPin = pin.name;
+        if (lblRect) env.hitZone(lblRect.x - 2, lblRect.y - 2, lblRect.w + 4, lblRect.h + 4, pinId);
       }
     }
 
@@ -858,16 +874,6 @@ module.exports = {
       ctx.fillText('Loading...', PAD, overlayY);
     } else if (_fetchError) {
       ctx.fillText(_classified ? 'Offline: cached map' : 'Error: ' + _fetchError, PAD, overlayY);
-    }
-
-    // === PIN DETAIL CARD === (drawn above the map, below the controls)
-    if (s._selPin) {
-      var selPin = null;
-      for (var si = 0; _pins && si < _pins.length; si++) {
-        if (_pins[si].name === s._selPin) { selPin = _pins[si]; break; }
-      }
-      if (selPin) drawPinDetail(ctx, env, selPin, W, mapTop, mapH);
-      else s._selPin = null;
     }
 
     // === FLOATING CONTROLS ===
@@ -965,7 +971,7 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
     height: detailLine ? lineH * 2 : lineH
   };
   var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
-  if (!rect && !pin.star) return;
+  if (!rect && !pin.star) return null;
   if (!rect) {
     rect = {
       x: Math.max(2, Math.min(W - tm.width - 10, x + r + 4)),
@@ -984,65 +990,73 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   ctx.fillText(nameLine, lx, ly);
   if (pin.star) ctx.fillText(nameLine, lx + 1, ly); // faux-bold
   if (detailLine) ctx.fillText(detailLine, lx, ly + lineH);
+  return rect; // label box, for a whole-label tap zone
 }
 
-// Floating detail card for a tapped pin: name, act/time, distance, source.
-// A close 'X' and the surrounding map both dismiss it (see render input).
-function drawPinDetail(ctx, env, pin, W, mapTop, mapH) {
-  var pad = 14;
-  var cardW = Math.min(W - 2 * PAD, 380);
-  var lineH = mapLineH(FONT.body);
-  var titleH = mapLineH(FONT.title) + 6;
-  var name = pin.name || 'Pin';
-  var detail = pin.label || '';
-  var distLine = (typeof pin.dist_km === 'number')
-    ? (pin.dist_km * 0.621).toFixed(1) + ' mi from you' : '';
-  var src = pin.src || '';
-  var cardH = pad * 2 + titleH + (detail ? lineH : 0) +
-    (distLine ? lineH : 0) + (src ? mapLineH(FONT.small) : 0);
-  var x0 = Math.floor((W - cardW) / 2);
-  var y0 = mapTop + Math.max(GAP, Math.floor((mapH - cardH) / 2) - 30);
+// Word-wrap a string to a max width at the current font; returns lines.
+function wrapLines(ctx, text, maxW) {
+  var words = (text || '').split(/\s+/);
+  var lines = [], cur = '';
+  for (var i = 0; i < words.length; i++) {
+    var trial = cur ? cur + ' ' + words[i] : words[i];
+    if (ctx.measureText(trial).width > maxW && cur) {
+      lines.push(cur); cur = words[i];
+    } else {
+      cur = trial;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
 
-  // Plate: black border + white fill
+// Fullscreen venue detail page (modal-style, like the schedule widget). The
+// standard header Back and Escape return to the map (handled in render()).
+function renderPinDetail(ctx, env, pin) {
+  var W = env.w, H = env.h;
+  ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  ctx.fillRoundRect(x0 - 2, y0 - 2, cardW + 4, cardH + 4, 12);
-  ctx.setColor('#FFFFFF');
-  ctx.fillRoundRect(x0, y0, cardW, cardH, 10);
 
-  var tx = x0 + pad, ty = y0 + pad;
+  var y = drawHeader(ctx, env, 'Venue') + GAP;
+  var x = PAD, maxW = W - 2 * PAD;
 
-  // Close (X) button, top-right
-  var bs = 30;
-  var bx = x0 + cardW - bs - 8, by = y0 + 8;
-  ctx.setColor('#000000');
-  ctx.setLineWidth(2);
-  ctx.drawLine(bx + 8, by + 8, bx + bs - 8, by + bs - 8);
-  ctx.drawLine(bx + bs - 8, by + 8, bx + 8, by + bs - 8);
-  ctx.setLineWidth(1);
-  env.hitZone(bx - 4, by - 4, bs + 8, bs + 8, 'pin_close');
-
-  // Title (faux-bold)
-  ctx.setColor('#000000');
+  // Name (title, wrapped, faux-bold)
   ctx.setFont(FONT.title);
-  var titleLine = truncateText(ctx, name, cardW - pad * 2 - bs);
-  ctx.fillText(titleLine, tx, ty);
-  ctx.fillText(titleLine, tx + 1, ty);
-  ty += titleH;
+  var titleH = mapLineH(FONT.title);
+  var nameLines = wrapLines(ctx, pin.name || 'Venue', maxW);
+  for (var i = 0; i < nameLines.length; i++) {
+    ctx.fillText(nameLines[i], x, y);
+    ctx.fillText(nameLines[i], x + 1, y);
+    y += titleH;
+  }
+  y += GAP;
 
-  if (detail) {
+  // Act / time (body, wrapped)
+  if (pin.label) {
     ctx.setFont(FONT.body);
-    ctx.fillText(truncateText(ctx, detail, cardW - pad * 2), tx, ty);
-    ty += lineH;
+    var bodyH = mapLineH(FONT.body);
+    var lines = wrapLines(ctx, pin.label, maxW);
+    for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
+    y += GAP;
   }
-  if (distLine) {
+
+  // Distance from the user's fix
+  if (typeof pin.dist_km === 'number') {
     ctx.setFont(FONT.body);
-    ctx.fillText(distLine, tx, ty);
-    ty += lineH;
+    ctx.fillText((pin.dist_km * 0.621).toFixed(1) + ' mi from you', x, y);
+    y += mapLineH(FONT.body) + 2;
   }
-  if (src) {
-    ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, src, cardW - pad * 2), tx, ty);
-  }
+
+  // Coordinates + source (small)
+  ctx.setFont(FONT.small);
+  var smH = mapLineH(FONT.small);
+  ctx.fillText(pin.lat.toFixed(4) + ', ' + pin.lon.toFixed(4), x, y);
+  y += smH;
+  if (pin.src) { ctx.fillText(truncateText(ctx, pin.src, maxW), x, y); y += smH; }
+
+  // "Show on map" action -> recenter the map on this pin and close the detail.
+  var bw = Math.min(maxW, 260), bh = 56;
+  var by = Math.min(H - PAD - bh, y + GAP * 2);
+  drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'detail_center', { filled: true });
 }
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY, visiblePins) {
