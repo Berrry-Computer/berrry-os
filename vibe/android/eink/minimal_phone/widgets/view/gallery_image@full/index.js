@@ -7,8 +7,12 @@ module.exports = {
   name: 'view.gallery.image',
 
   init(env) {
+    // The tapped index is authoritative on every open. Don't use initState /
+    // persisted state here: the instance is param-keyed by index, so reopening
+    // the same tapped photo would otherwise restore the *last swiped-to*
+    // position saved from a previous session (opening the wrong photo).
     var p = env.params || {};
-    initState(env, { index: (typeof p.index === 'number' ? p.index : 0) });
+    env.state.index = (typeof p.index === 'number' ? p.index : 0);
   },
 
   render(ctx, env) {
