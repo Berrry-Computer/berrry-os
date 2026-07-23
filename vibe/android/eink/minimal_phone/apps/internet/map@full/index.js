@@ -579,6 +579,7 @@ module.exports = {
     delete s._searchResults;
     delete s._searchError;
     delete s._selectedPoi;
+    delete s._selPin;
 
     // Use GPS location if already cached this process, otherwise keep default
     if (_gps.valid) {
@@ -628,6 +629,15 @@ module.exports = {
     ctx.setColor('#000000');
 
     var inp = env.input;
+
+    // Pin detail card: consume its close/dismiss taps (and Escape) before the
+    // generic map input + Back handling below, so closing the card never also
+    // pans the map or pops the modal.
+    if (s._selPin && (inp.hit === 'pin_close' || inp.hit === 'pin_dismiss' || inp.key === 'Escape')) {
+      s._selPin = null;
+      inp.hit = '';
+      inp.key = '';
+    }
 
     // A search screen (app.mapsearch) we pushed may have returned a place to
     // recenter on. Search/results are now their own nav-stack widgets, not an
@@ -815,6 +825,9 @@ module.exports = {
 
     // Draw curated food pins (labeled, on top of map data)
     if (_pins && _pins.length) {
+      // Full-map dismiss zone, registered BEFORE the pins so a pin tap (later
+      // zone) wins and a tap on empty map closes an open detail card.
+      if (s._selPin) env.hitZone(0, mapTop, W, mapH, 'pin_dismiss');
       var labelBoxes = [];
       var orderedPins = _pins.slice().sort(function(a, b) {
         return (b.star ? 1 : 0) - (a.star ? 1 : 0);
@@ -824,6 +837,10 @@ module.exports = {
         var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, W, mapH);
         if (pp.x < -30 || pp.x > W + 30 || pp.y < -20 || pp.y > mapH + 20) continue;
         drawFoodPin(ctx, pp.x, pp.y + mapTop, pin, W, labelBoxes, labelBottom);
+        // Tappable zone around the marker -> select this pin (opens detail card)
+        var pinId = 'pin:' + pi;
+        env.hitZone(pp.x - 22, pp.y + mapTop - 34, 44, 48, pinId);
+        if (inp.hit === pinId) s._selPin = pin.name;
       }
     }
 
@@ -841,6 +858,16 @@ module.exports = {
       ctx.fillText('Loading...', PAD, overlayY);
     } else if (_fetchError) {
       ctx.fillText(_classified ? 'Offline: cached map' : 'Error: ' + _fetchError, PAD, overlayY);
+    }
+
+    // === PIN DETAIL CARD === (drawn above the map, below the controls)
+    if (s._selPin) {
+      var selPin = null;
+      for (var si = 0; _pins && si < _pins.length; si++) {
+        if (_pins[si].name === s._selPin) { selPin = _pins[si]; break; }
+      }
+      if (selPin) drawPinDetail(ctx, env, selPin, W, mapTop, mapH);
+      else s._selPin = null;
     }
 
     // === FLOATING CONTROLS ===
@@ -957,6 +984,65 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   ctx.fillText(nameLine, lx, ly);
   if (pin.star) ctx.fillText(nameLine, lx + 1, ly); // faux-bold
   if (detailLine) ctx.fillText(detailLine, lx, ly + lineH);
+}
+
+// Floating detail card for a tapped pin: name, act/time, distance, source.
+// A close 'X' and the surrounding map both dismiss it (see render input).
+function drawPinDetail(ctx, env, pin, W, mapTop, mapH) {
+  var pad = 14;
+  var cardW = Math.min(W - 2 * PAD, 380);
+  var lineH = mapLineH(FONT.body);
+  var titleH = mapLineH(FONT.title) + 6;
+  var name = pin.name || 'Pin';
+  var detail = pin.label || '';
+  var distLine = (typeof pin.dist_km === 'number')
+    ? (pin.dist_km * 0.621).toFixed(1) + ' mi from you' : '';
+  var src = pin.src || '';
+  var cardH = pad * 2 + titleH + (detail ? lineH : 0) +
+    (distLine ? lineH : 0) + (src ? mapLineH(FONT.small) : 0);
+  var x0 = Math.floor((W - cardW) / 2);
+  var y0 = mapTop + Math.max(GAP, Math.floor((mapH - cardH) / 2) - 30);
+
+  // Plate: black border + white fill
+  ctx.setColor('#000000');
+  ctx.fillRoundRect(x0 - 2, y0 - 2, cardW + 4, cardH + 4, 12);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRoundRect(x0, y0, cardW, cardH, 10);
+
+  var tx = x0 + pad, ty = y0 + pad;
+
+  // Close (X) button, top-right
+  var bs = 30;
+  var bx = x0 + cardW - bs - 8, by = y0 + 8;
+  ctx.setColor('#000000');
+  ctx.setLineWidth(2);
+  ctx.drawLine(bx + 8, by + 8, bx + bs - 8, by + bs - 8);
+  ctx.drawLine(bx + bs - 8, by + 8, bx + 8, by + bs - 8);
+  ctx.setLineWidth(1);
+  env.hitZone(bx - 4, by - 4, bs + 8, bs + 8, 'pin_close');
+
+  // Title (faux-bold)
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.title);
+  var titleLine = truncateText(ctx, name, cardW - pad * 2 - bs);
+  ctx.fillText(titleLine, tx, ty);
+  ctx.fillText(titleLine, tx + 1, ty);
+  ty += titleH;
+
+  if (detail) {
+    ctx.setFont(FONT.body);
+    ctx.fillText(truncateText(ctx, detail, cardW - pad * 2), tx, ty);
+    ty += lineH;
+  }
+  if (distLine) {
+    ctx.setFont(FONT.body);
+    ctx.fillText(distLine, tx, ty);
+    ty += lineH;
+  }
+  if (src) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(truncateText(ctx, src, cardW - pad * 2), tx, ty);
+  }
 }
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY, visiblePins) {
