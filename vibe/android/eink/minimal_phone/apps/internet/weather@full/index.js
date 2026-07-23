@@ -14,6 +14,11 @@ function fetchForCity(env, idx) {
   var now = Date.now();
   if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly && c.sun) return;
   _inflight[idx] = true;
+  // Remember the coords this request is for. "My Location" can be re-homed by an
+  // async GPS fix while a fetch (started with the previous/default coords) is
+  // still in flight; without this guard that stale response lands on the new
+  // coords and its lastFetch satisfies the cache check, freezing wrong data.
+  var fetchLat = c.lat, fetchLon = c.lon;
   var url = 'https://api.open-meteo.com/v1/forecast'
     + '?latitude=' + c.lat + '&longitude=' + c.lon
     + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,apparent_temperature'
@@ -23,6 +28,9 @@ function fetchForCity(env, idx) {
     + '&timezone=auto&forecast_days=7';
   env.http(url, {}, function(res) {
     _inflight[idx] = false;
+    // Coords changed under us (re-homed mid-flight): discard, leave state clean
+    // (current/lastFetch untouched from the reset) so the next render refetches.
+    if (c.lat !== fetchLat || c.lon !== fetchLon) return;
     if (res.error || !res.json || !res.json.current) {
       c.error = res.error || 'API error';
       return;
