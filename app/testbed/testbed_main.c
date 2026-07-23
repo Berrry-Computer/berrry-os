@@ -145,6 +145,7 @@ int main(int argc, char** argv) {
     const char* params_json = NULL;
     const char* state_path = NULL;
     const char* fakes_path = NULL;
+    const char* hit_id = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
     int w = DEFAULT_SCREEN_W, h = DEFAULT_SCREEN_H;
 
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
         else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
+        else if (!strcmp(argv[i], "--hit") && i + 1 < argc) hit_id = argv[++i];
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--h") && i + 1 < argc) h = atoi(argv[++i]);
@@ -160,7 +162,7 @@ int main(int argc, char** argv) {
     if (!spec || w <= 0 || h <= 0) {
         fprintf(stderr,
             "usage: vibe-testbed <spec> [--params json] [--state f.json] [--fakes fx.json] "
-            "[--out out.png] [--w 600] [--h 800]\n");
+            "[--hit zoneId] [--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
 
@@ -241,6 +243,11 @@ int main(int argc, char** argv) {
         fprintf(stderr, "error: widget load/eval failed: %s\n", spec);
         return 1;
     }
+
+    /* --hit <id> simulates a tap on a hit zone so tap-driven states (e.g. a
+     * detail page opened by tapping a pin) can be rendered offscreen. Held for
+     * every render below so the target state is reached once its zones exist. */
+    input.hit = hit_id;
 
     input_clear_hit_zones(&input_mgr);
     jsc_set_rect(jsc, widget_id, 0, 0, w, h);
