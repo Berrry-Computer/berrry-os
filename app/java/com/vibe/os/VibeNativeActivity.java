@@ -789,6 +789,30 @@ public class VibeNativeActivity extends NativeActivity {
         @Override
         public boolean onCheckIsTextEditor() { return true; }
 
+        /*
+         * When the soft keyboard is up this view holds focus and owns an
+         * InputConnection, so hardware key events reach the IME input stage
+         * BEFORE Activity.dispatchKeyEvent. A soft IME consumes modifier keys
+         * and combos (right-shift, Alt+Space) there, so the dispatchKeyEvent
+         * hardware bridge never sees them. onKeyPreIme runs ahead of the IME
+         * stage: forward hardware keys to native here and consume them so the
+         * physical keyboard is owned identically whether or not the soft
+         * keyboard is visible. Soft-keyboard text still arrives via commitText.
+         */
+        @Override
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            Context c = getContext();
+            if (c instanceof VibeNativeActivity) {
+                VibeNativeActivity act = (VibeNativeActivity) c;
+                if (act.hardwareBridgeEnabled && shouldNativeOwnKey(event)) {
+                    nativeOnHardwareKey(event.getKeyCode(), event.getScanCode(),
+                        event.getAction(), event.getMetaState());
+                    if (act.consumeHardwareKeys) return true;
+                }
+            }
+            return super.onKeyPreIme(keyCode, event);
+        }
+
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             if ("number".equals(inputMode)) {
