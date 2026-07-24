@@ -1,0 +1,84 @@
+// Venue detail page, shown as a real modal on the nav stack via app.modal_host
+// (same plumbing the schedule/terminal use). The map stashes the tapped pin in
+// cacheShared('_venueModal') and navigates to modal_host, which draws the Back +
+// title chrome and renders this widget embedded below it.
+//
+//   params: name, label, lat, lon, src, dist_km  (all passed as strings)
+//
+// "Show on map" publishes cacheShared('_venueGoto', {lat, lon}) and emits an
+// embed result so modal_host pops back to the map, which then recenters.
+
+function wrapLines(ctx, text, maxW) {
+  var words = (text || '').split(/\s+/);
+  var lines = [], cur = '';
+  for (var i = 0; i < words.length; i++) {
+    var trial = cur ? cur + ' ' + words[i] : words[i];
+    if (ctx.measureText(trial).width > maxW && cur) { lines.push(cur); cur = words[i]; }
+    else cur = trial;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+module.exports = {
+  name: 'app.venue_detail',
+
+  render: function (ctx, env) {
+    var p = env.params || {};
+    var W = env.w;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    // Drive the modal header title (falls back to the spec name otherwise).
+    if (env.cacheShared) env.cacheShared('_modalHdr', { title: p.name || 'Venue' });
+
+    var lat = parseFloat(p.lat), lon = parseFloat(p.lon);
+    var dist = (p.dist_km != null && p.dist_km !== '') ? parseFloat(p.dist_km) : null;
+
+    var x = PAD, maxW = W - 2 * PAD, y = GAP;
+
+    // Name (title, wrapped, faux-bold)
+    ctx.setFont(FONT.title);
+    var titleH = Math.ceil(FONT.title * 1.16);
+    var nameLines = wrapLines(ctx, p.name || 'Venue', maxW);
+    for (var i = 0; i < nameLines.length; i++) {
+      ctx.fillText(nameLines[i], x, y);
+      ctx.fillText(nameLines[i], x + 1, y);
+      y += titleH;
+    }
+    y += GAP;
+
+    // Act / time (body, wrapped)
+    if (p.label) {
+      ctx.setFont(FONT.body);
+      var bodyH = Math.ceil(FONT.body * 1.16);
+      var lines = wrapLines(ctx, p.label, maxW);
+      for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
+      y += GAP;
+    }
+
+    // Distance from the user's fix
+    if (dist != null && !isNaN(dist)) {
+      ctx.setFont(FONT.body);
+      ctx.fillText((dist * 0.621).toFixed(1) + ' mi from you', x, y);
+      y += Math.ceil(FONT.body * 1.16) + 2;
+    }
+
+    // Coordinates + source (small)
+    ctx.setFont(FONT.small);
+    var smH = Math.ceil(FONT.small * 1.16);
+    if (!isNaN(lat) && !isNaN(lon)) { ctx.fillText(lat.toFixed(4) + ', ' + lon.toFixed(4), x, y); y += smH; }
+    if (p.src) { ctx.fillText(truncateText(ctx, p.src, maxW), x, y); y += smH; }
+
+    // "Show on map" -> recenter the map + pop the modal.
+    if (!isNaN(lat) && !isNaN(lon)) {
+      var bw = Math.min(maxW, 260), bh = 56;
+      var by = y + GAP * 2;
+      drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true });
+      if (env.input.hit === 'vd_center') {
+        if (env.cacheShared) env.cacheShared('_venueGoto', { lat: lat, lon: lon });
+        emitEmbedResult(env, { type: 'goto', value: p.name || '' });
+      }
+    }
+  }
+};

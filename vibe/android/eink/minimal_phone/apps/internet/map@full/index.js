@@ -579,7 +579,6 @@ module.exports = {
     delete s._searchResults;
     delete s._searchError;
     delete s._selectedPoi;
-    delete s._selPin;
 
     // Use GPS location if already cached this process, otherwise keep default
     if (_gps.valid) {
@@ -628,30 +627,23 @@ module.exports = {
     var inp = env.input;
 
     // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
-    // fullscreen venue detail page instead of the map.
-    if (inp.hit && inp.hit.indexOf('pin#') === 0) s._selPin = inp.hit.slice(4);
+    // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
+    // matching how the schedule/terminal show modals.
+    if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
+      var tapName = inp.hit.slice(4);
+      for (var tp = 0; tp < _pins.length; tp++) {
+        if (_pins[tp].name === tapName) { openVenueModal(env, _pins[tp]); return; }
+      }
+    }
 
-    // Fullscreen venue detail (modal-style). Its own Back / Escape returns to
-    // the map; only when there's no detail open does map Back close the modal.
-    if (s._selPin) {
-      if (inp.hit === 'back_btn' || inp.key === 'Escape') {
-        s._selPin = null;
-      } else {
-        var dPin = null;
-        for (var dp = 0; _pins && dp < _pins.length; dp++) {
-          if (_pins[dp].name === s._selPin) { dPin = _pins[dp]; break; }
-        }
-        if (dPin) {
-          renderPinDetail(ctx, env, dPin);
-          if (inp.hit === 'detail_center') {
-            s.lat = dPin.lat; s.lon = dPin.lon;
-            s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
-            s._selPin = null;
-            fetchMapData(env);
-          }
-          return;
-        }
-        s._selPin = null;
+    // Returning from that modal via "Show on map": recenter on the chosen venue.
+    if (env.cacheShared) {
+      var vgoto = env.cacheShared('_venueGoto');
+      if (vgoto && typeof vgoto.lat === 'number') {
+        s.lat = vgoto.lat; s.lon = vgoto.lon;
+        s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
+        env.cacheShared('_venueGoto', null);
+        fetchMapData(env);
       }
     }
 
@@ -993,70 +985,21 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   return rect; // label box, for a whole-label tap zone
 }
 
-// Word-wrap a string to a max width at the current font; returns lines.
-function wrapLines(ctx, text, maxW) {
-  var words = (text || '').split(/\s+/);
-  var lines = [], cur = '';
-  for (var i = 0; i < words.length; i++) {
-    var trial = cur ? cur + ' ' + words[i] : words[i];
-    if (ctx.measureText(trial).width > maxW && cur) {
-      lines.push(cur); cur = words[i];
-    } else {
-      cur = trial;
-    }
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
-// Fullscreen venue detail page (modal-style, like the schedule widget). The
-// standard header Back and Escape return to the map (handled in render()).
-function renderPinDetail(ctx, env, pin) {
-  var W = env.w, H = env.h;
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-
-  var y = drawHeader(ctx, env, 'Venue') + GAP;
-  var x = PAD, maxW = W - 2 * PAD;
-
-  // Name (title, wrapped, faux-bold)
-  ctx.setFont(FONT.title);
-  var titleH = mapLineH(FONT.title);
-  var nameLines = wrapLines(ctx, pin.name || 'Venue', maxW);
-  for (var i = 0; i < nameLines.length; i++) {
-    ctx.fillText(nameLines[i], x, y);
-    ctx.fillText(nameLines[i], x + 1, y);
-    y += titleH;
-  }
-  y += GAP;
-
-  // Act / time (body, wrapped)
-  if (pin.label) {
-    ctx.setFont(FONT.body);
-    var bodyH = mapLineH(FONT.body);
-    var lines = wrapLines(ctx, pin.label, maxW);
-    for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
-    y += GAP;
-  }
-
-  // Distance from the user's fix
-  if (typeof pin.dist_km === 'number') {
-    ctx.setFont(FONT.body);
-    ctx.fillText((pin.dist_km * 0.621).toFixed(1) + ' mi from you', x, y);
-    y += mapLineH(FONT.body) + 2;
-  }
-
-  // Coordinates + source (small)
-  ctx.setFont(FONT.small);
-  var smH = mapLineH(FONT.small);
-  ctx.fillText(pin.lat.toFixed(4) + ', ' + pin.lon.toFixed(4), x, y);
-  y += smH;
-  if (pin.src) { ctx.fillText(truncateText(ctx, pin.src, maxW), x, y); y += smH; }
-
-  // "Show on map" action -> recenter the map on this pin and close the detail.
-  var bw = Math.min(maxW, 260), bh = 56;
-  var by = Math.min(H - PAD - bh, y + GAP * 2);
-  drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'detail_center', { filled: true });
+// Open the venue-detail modal for a tapped pin: stash the pin in cacheShared
+// and navigate to app.modal_host, which draws Back+title chrome and renders
+// app.venue_detail embedded (same modal plumbing as the schedule/terminal).
+function openVenueModal(env, pin) {
+  if (!env.cacheShared || !env.navigate) return;
+  var params = {
+    name: String(pin.name || ''),
+    label: String(pin.label || ''),
+    lat: String(pin.lat),
+    lon: String(pin.lon),
+    src: String(pin.src || '')
+  };
+  if (typeof pin.dist_km === 'number') params.dist_km = String(pin.dist_km);
+  env.cacheShared('_venueModal', { spec: 'app.venue_detail@full', params: params });
+  env.navigate('app.modal_host@full()', { k: '_venueModal' });
 }
 
 function drawClassifiedMap(ctx, cl, cx, cy, zoom, W, H, offsetY, visiblePins) {
