@@ -148,12 +148,14 @@ int main(int argc, char** argv) {
     const char* hit_id = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
     int w = DEFAULT_SCREEN_W, h = DEFAULT_SCREEN_H;
+    int tap_x = -1, tap_y = -1;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
         else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--hit") && i + 1 < argc) hit_id = argv[++i];
+        else if (!strcmp(argv[i], "--tap") && i + 2 < argc) { tap_x = atoi(argv[++i]); tap_y = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--h") && i + 1 < argc) h = atoi(argv[++i]);
@@ -268,6 +270,20 @@ int main(int argc, char** argv) {
         int pumped = net_pump();
         if (pumped <= 0 && i >= min_iters) break;
         input_clear_hit_zones(&input_mgr);
+        jsc_set_rect(jsc, widget_id, 0, 0, w, h);
+        jsc_call_render(jsc, widget_id);
+    }
+
+    /* --tap X Y does a REAL geometric hit test against the zones registered by
+     * the last render (unlike --hit, which injects a zone id and bypasses
+     * coordinates). Resolves the tapped id the same way the device input layer
+     * does (topmost/last zone wins), reports it, then feeds it as input.hit and
+     * re-renders so the tapped state is captured. Catches offset bugs where a
+     * control is drawn in one place but its hit zone is registered in another. */
+    if (tap_x >= 0 && tap_y >= 0) {
+        const char* tapped = input_test_hit(&input_mgr, tap_x, tap_y);
+        printf("tap (%d,%d) -> %s\n", tap_x, tap_y, tapped ? tapped : "(no zone)");
+        input.hit = tapped;
         jsc_set_rect(jsc, widget_id, 0, 0, w, h);
         jsc_call_render(jsc, widget_id);
     }
