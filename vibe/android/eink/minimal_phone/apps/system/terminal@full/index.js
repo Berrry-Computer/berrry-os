@@ -193,8 +193,13 @@ var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 
 // Agent hand-off: app.claude writes JSON to .agent-handoff.json.
 var AGENT_HANDOFF = '.agent-handoff.json';
+var AGENT_RUNNER_STATUS = 'agent-track/terminal-runner.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 var AGENT_DETECT_MS = 60000;
+var AGENT_STATUS_WRITE_MS = 2500;
+// Re-heartbeat the native keepalive service at least this often while an agent
+// is alive, so its 90s watchdog never trips while the terminal is still ticking.
+var AGENT_RUNNER_HEARTBEAT_MS = 30000;
 var TERMINAL_PAGER_MIN_H = 900;
 
 function shellQuote(s) {
@@ -370,6 +375,163 @@ function termScreenHasText(env, tabId) {
         if (line.replace(/\s+/g, '').length > 0) return true;
     }
     return false;
+}
+
+function compactScreenText(env, tabId) {
+    var screen = env.termGetLines(tabId);
+    if (!screen || !screen.lines) return '';
+    var out = [];
+    for (var i = 0; i < screen.lines.length; i++) {
+        var line = String(screen.lines[i] || '').replace(/\s+$/g, '');
+        if (line.replace(/\s+/g, '').length > 0) out.push(line);
+    }
+    return out.join('\n');
+}
+
+function isAgentFooterLine(line) {
+    line = String(line || '').replace(/^\s+|\s+$/g, '');
+    if (!line) return true;
+    if (/^gpt-[^ ]+\s+.*[·]\s+\//.test(line)) return true;
+    if (/^[a-z0-9._-]+\s+default\s+[·]\s+\//i.test(line)) return true;
+    if (/^\d+% context/i.test(line)) return true;
+    if (/^cwd\s+/i.test(line)) return true;
+    return false;
+}
+
+function lastVisibleLine(text) {
+    var lines = String(text || '').split('\n');
+    var fallback = '';
+    for (var i = lines.length - 1; i >= 0; i--) {
+        var line = lines[i].replace(/^\s+|\s+$/g, '');
+        if (!line) continue;
+        if (!fallback) fallback = line;
+        if (isAgentFooterLine(line)) continue;
+        return line.length > 120 ? line.substring(0, 117) + '...' : line;
+    }
+    return fallback.length > 120 ? fallback.substring(0, 117) + '...' : fallback;
+}
+
+function classifyAgentScreen(text, changed) {
+    var lower = String(text || '').toLowerCase();
+    if (/device auth|device-auth|login|log in|sign in|authenticate|api key|oauth|browser/.test(lower)) return 'auth';
+    if (/approval|allow|deny|continue\?|y\/n|yes\/no|press enter|waiting for input/.test(lower)) return 'waiting';
+    if (/error|failed|exception|denied|blocked/.test(lower)) return 'blocked';
+    if (changed || /esc to interrupt|interrupt|thinking|running|executing|applying|editing|writing|reading/.test(lower)) return 'working';
+    return 'waiting';
+}
+
+function agentTrackName(provider, id, tab) {
+    provider = provider || 'agent';
+    id = id || '';
+    var shortId = id;
+    var parts = id.split(':');
+    if (parts.length > 1) shortId = parts[parts.length - 1];
+    if (shortId.length > 10) shortId = shortId.substring(0, 4) + '..' + shortId.substring(shortId.length - 4);
+    return provider.toUpperCase() + (shortId ? ' ' + shortId : ' tab ' + tab);
+}
+
+// Drive the native AgentRunnerService (foreground notification + partial wake
+// lock) off the same detection. `foreground` = any local agent tab is alive;
+// `wake` = at least one is actively working. Debounced: only re-hits native on
+// a state change or every AGENT_RUNNER_HEARTBEAT_MS to feed the service
+// watchdog. No-op when env.jni is unavailable (testbed / older native).
+function syncAgentRunner(env, foreground, wake, statusStr) {
+    if (!env.jni || !env.jni.getActivity || !env.jni.call) return;
+    var now = Date.now();
+    var key = foreground ? (wake ? 'wake' : 'fg') : 'off';
+    var lastKey = env.cache('agentRunnerLastKey');
+    var lastAt = env.cache('agentRunnerLastAt') || 0;
+    var changed = key !== lastKey;
+    if (!changed && (key === 'off' || now - lastAt < AGENT_RUNNER_HEARTBEAT_MS)) return;
+
+    var activity = env.jni.getActivity();
+    if (foreground) {
+        env.jni.call(activity, 'agentRunnerSync', '(ZLjava/lang/String;)V',
+            [!!wake, statusStr || 'Agent running'], function () {});
+    } else if (lastKey && lastKey !== 'off') {
+        env.jni.call(activity, 'agentRunnerStop', '()V', [], function () {});
+    }
+    env.cache('agentRunnerLastKey', key);
+    env.cache('agentRunnerLastAt', now);
+}
+
+function publishTerminalAgentStatus(env, s, activeTab) {
+    if (!env.fs || !env.fs.write || !env.cacheShared) return;
+    var now = Date.now();
+    var sessionTabs = env.cacheShared('sessionTabs') || {};
+    var prev = env.cache('terminalAgentStatusPrev') || {};
+    var tracks = [];
+    var nextPrev = {};
+    var working = 0, waiting = 0, auth = 0, blocked = 0;
+
+    for (var key in sessionTabs) {
+        var tab = sessionTabs[key];
+        if (tab == null || !env.termAlive(tab)) continue;
+        var parts = String(key).split(':');
+        var provider = parts.shift() || 'agent';
+        var id = parts.join(':');
+        var text = compactScreenText(env, tab);
+        var sig = text.substring(Math.max(0, text.length - 800));
+        var old = prev[key] || {};
+        var changed = old.sig && old.sig !== sig;
+        var lastChanged = changed || !old.lastChanged ? now : old.lastChanged;
+        var state = classifyAgentScreen(text, changed);
+        var detail = lastVisibleLine(text);
+        if (state === 'working') working++;
+        else if (state === 'auth') auth++;
+        else if (state === 'blocked') blocked++;
+        else waiting++;
+
+        nextPrev[key] = { sig: sig, lastChanged: lastChanged };
+        tracks.push({
+            id: 'local:' + key,
+            source: 'local',
+            provider: provider,
+            session: provider,
+            index: tab,
+            name: agentTrackName(provider, id, tab),
+            state: state,
+            status: state,
+            detail: detail,
+            command: provider,
+            path: '/storage/emulated/0/berry-os',
+            active: tab === activeTab,
+            lastVisibleChange: lastChanged,
+            keepAliveUntil: state === 'working' ? now + 600000 : 0
+        });
+    }
+
+    var payload = {
+        ok: true,
+        ts: now,
+        runner: {
+            foreground: tracks.length > 0,
+            wakeLock: working > 0,
+            active: tracks.length,
+            working: working,
+            waiting: waiting,
+            auth: auth,
+            blocked: blocked
+        },
+        windows: tracks,
+        tracks: tracks
+    };
+    var json = JSON.stringify(payload);
+    var lastJson = env.cache('terminalAgentStatusJson') || '';
+    var lastWrite = env.cache('terminalAgentStatusWriteAt') || 0;
+    if (json !== lastJson || now - lastWrite > AGENT_STATUS_WRITE_MS) {
+        env.fs.write(AGENT_RUNNER_STATUS, json);
+        env.cache('terminalAgentStatusJson', json);
+        env.cache('terminalAgentStatusWriteAt', now);
+    }
+    env.cache('terminalAgentStatusPrev', nextPrev);
+
+    // Keep the process + CPU alive while a local agent is working (screen-off
+    // stall / LMK-kill fix). status text mirrors the notification body.
+    var statusStr = working > 0
+        ? (working + ' agent' + (working === 1 ? '' : 's') + ' working')
+        : (tracks.length + ' agent' + (tracks.length === 1 ? '' : 's') + ' waiting');
+    syncAgentRunner(env, tracks.length > 0, working > 0, statusStr);
 }
 
 function termLooksNewborn(env, tabId) {
@@ -911,6 +1073,7 @@ module.exports = {
             s.pendingResumeAt = null;
         }
         resolvePendingAgentSession(env, s);
+        publishTerminalAgentStatus(env, s, tab);
 
         // --- Inline-widget keyboard focus ---
         // Inline widgets (e.g. app.ask) can carry a text field. By default the

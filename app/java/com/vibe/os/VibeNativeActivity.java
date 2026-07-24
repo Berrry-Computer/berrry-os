@@ -330,6 +330,42 @@ public class VibeNativeActivity extends NativeActivity {
         });
     }
 
+    /**
+     * Called from JS via env.jni.call(getActivity(), "agentRunnerSync",
+     * "(ZLjava/lang/String;)V", [wake, status], ...). Starts (or heartbeats)
+     * the AgentRunnerService foreground service that keeps a working local
+     * Claude/Codex agent alive with the screen off. `wake` = hold a partial
+     * wake lock (agent actively working) vs foreground-only (agent waiting/
+     * idle). The terminal calls this on its render cadence; the service's own
+     * watchdog releases everything if the heartbeats stop.
+     */
+    public void agentRunnerSync(boolean wake, String status) {
+        try {
+            Intent i = new Intent(this, AgentRunnerService.class);
+            i.setAction(AgentRunnerService.ACTION_SYNC);
+            i.putExtra(AgentRunnerService.EXTRA_WAKE, wake);
+            if (status != null) i.putExtra(AgentRunnerService.EXTRA_STATUS, status);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "agentRunnerSync failed", t);
+        }
+    }
+
+    /**
+     * Called from JS via env.jni.call(getActivity(), "agentRunnerStop", "()V",
+     * ...). Tears down the keepalive service (no agents alive).
+     */
+    public void agentRunnerStop() {
+        try {
+            Intent i = new Intent(this, AgentRunnerService.class);
+            i.setAction(AgentRunnerService.ACTION_STOP);
+            startService(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "agentRunnerStop failed", t);
+        }
+    }
+
     private static final int REQ_DEFAULT_SMS = 4242;
 
     /**

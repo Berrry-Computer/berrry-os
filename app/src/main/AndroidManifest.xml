@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -48,6 +49,16 @@
         <service
             android:name="com.vibe.os.EGLTestService"
             android:process=":egltest"
+            android:exported="false" />
+
+        <!-- Keeps a local Claude/Codex agent alive while it is working: runs a
+             foreground notification (so the process is not LMK-killed) and holds
+             a PARTIAL_WAKE_LOCK (so the CPU keeps scheduling the PTY subprocess
+             with the screen off). Driven from the terminal via
+             VibeNativeActivity.agentRunnerSync/agentRunnerStop. targetSdk 28, so
+             no foregroundServiceType is required. See docs/agent-cron-keepalive.md. -->
+        <service
+            android:name="com.vibe.os.AgentRunnerService"
             android:exported="false" />
 
         <!-- Default-SMS-app components. All four (deliver receiver, MMS WAP-push
@@ -119,16 +130,17 @@
             </intent-filter>
 
             <!-- HOME intent — claims default-launcher role. Only meaningful on
-                 the Minimal Phone (no other launcher). On a regular Android phone
-                 this would prompt the user to set Vibe as their home screen.
-                 Re-enable in a Minimal-Phone-specific manifest overlay. -->
-            <!--
+                 the Minimal Phone (no other launcher). Registering as HOME gives
+                 the process launcher-tier oom priority, so Android's low-memory
+                 killer does not reap Vibe when it is backgrounded (screen off /
+                 another app foregrounded). This is the primary fix for the
+                 "app restarts on its own" reports. On a regular Android phone
+                 this would prompt the user to pick a default home screen. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            -->
 
         </activity>
     </application>
