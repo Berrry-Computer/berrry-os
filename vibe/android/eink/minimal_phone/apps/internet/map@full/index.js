@@ -93,14 +93,28 @@ function mapFloatingPlate(ctx, env, x, y, w, h) {
   ctx.setColor('#000000');
 }
 
+// drawButton/drawIconButton register their hit zone via the stdlib
+// registerHitZone(), which adds env.params._hitOffsetX/Y on top of the bridge's
+// own draw_offset. When this map is embedded in modal_host (which passes
+// _hitOffsetY = header height) that offset is applied TWICE, so the control
+// lands a header-height too low and real taps miss it (pins work because they
+// call env.hitZone directly = single offset). Re-register each control with a
+// direct, single-offset zone; it's added last, so the hit test (topmost-wins)
+// picks it over the double-offset one — correct standalone and embedded.
+function mapControlZone(env, x, y, w, h, id) {
+  env.hitZone(x, y, w, h, id);
+}
+
 function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
   drawButton(ctx, env, label, x, y, w, h, id);
+  mapControlZone(env, x, y, w, h, id);
 }
 
 function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
   drawIconButton(ctx, env, icon, x, y, w, h, id);
+  mapControlZone(env, x, y, w, h, id);
 }
 
 function loadPins(env) {
