@@ -148,8 +148,82 @@ static char* jsvalue_to_cstring(JSContextRef ctx, JSValueRef val) {
     return result;
 }
 
+static int utf8_cont(unsigned char c) {
+    return (c & 0xC0) == 0x80;
+}
+
+static char* sanitize_utf8_cstring(const char* s) {
+    if (!s) return strdup("");
+    size_t len = strlen(s);
+    char* out = (char*)malloc(len + 1);
+    if (!out) return strdup("");
+
+    size_t i = 0;
+    size_t o = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            out[o++] = (char)c;
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF && i + 1 < len && utf8_cont((unsigned char)s[i + 1])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c == 0xE0 && i + 2 < len &&
+                   (unsigned char)s[i + 1] >= 0xA0 && (unsigned char)s[i + 1] <= 0xBF &&
+                   utf8_cont((unsigned char)s[i + 2])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c >= 0xE1 && c <= 0xEC && i + 2 < len &&
+                   utf8_cont((unsigned char)s[i + 1]) && utf8_cont((unsigned char)s[i + 2])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c == 0xED && i + 2 < len &&
+                   (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9F &&
+                   utf8_cont((unsigned char)s[i + 2])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c >= 0xEE && c <= 0xEF && i + 2 < len &&
+                   utf8_cont((unsigned char)s[i + 1]) && utf8_cont((unsigned char)s[i + 2])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c == 0xF0 && i + 3 < len &&
+                   (unsigned char)s[i + 1] >= 0x90 && (unsigned char)s[i + 1] <= 0xBF &&
+                   utf8_cont((unsigned char)s[i + 2]) && utf8_cont((unsigned char)s[i + 3])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c >= 0xF1 && c <= 0xF3 && i + 3 < len &&
+                   utf8_cont((unsigned char)s[i + 1]) && utf8_cont((unsigned char)s[i + 2]) &&
+                   utf8_cont((unsigned char)s[i + 3])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else if (c == 0xF4 && i + 3 < len &&
+                   (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x8F &&
+                   utf8_cont((unsigned char)s[i + 2]) && utf8_cont((unsigned char)s[i + 3])) {
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+            out[o++] = s[i++];
+        } else {
+            out[o++] = '?';
+            i++;
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
 static JSValueRef make_jsstring(JSContextRef ctx, const char* s) {
-    JSStringRef str = JSStringCreateWithUTF8CString(s ? s : "");
+    char* safe = sanitize_utf8_cstring(s);
+    JSStringRef str = JSStringCreateWithUTF8CString(safe);
+    free(safe);
     JSValueRef val = JSValueMakeString(ctx, str);
     JSStringRelease(str);
     return val;
@@ -1885,6 +1959,10 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
 
     int tcols = term->cols;
     int trows = term->rows;
+    if (tcols < 1) tcols = 1;
+    if (tcols > TERM_MAX_COLS) tcols = TERM_MAX_COLS;
+    if (trows < 1) trows = 1;
+    if (trows > TERM_MAX_ROWS) trows = TERM_MAX_ROWS;
 
     /* Build array of line strings and per-row attribute arrays */
     JSValueRef lineVals[TERM_MAX_ROWS];
@@ -1921,6 +1999,9 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             int pos = 0;
             int last_non_space = -1; /* byte position after last non-space char */
             for (int c = 0; c < tcols; c++) {
+                colAttrs[c] = JSValueMakeNumber(ctx, 0);
+            }
+            for (int c = 0; c < tcols; c++) {
                 uint32_t cp = row[c].ch;
                 if (cp < 32) cp = ' ';
                 int next_pos = append_utf8_codepoint(linebuf, pos, sizeof(linebuf), cp);
@@ -1936,9 +2017,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
             linebuf[0] = '\0';
         }
 
-        JSStringRef s = JSStringCreateWithUTF8CString(linebuf);
-        lineVals[r] = JSValueMakeString(ctx, s);
-        JSStringRelease(s);
+        lineVals[r] = make_jsstring(ctx, linebuf);
 
         /* Only create attrs array for rows that have non-zero attributes */
         if (has_attrs) {

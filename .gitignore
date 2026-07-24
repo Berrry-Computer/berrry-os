@@ -28,6 +28,8 @@ vibe/fonts/
 vibe/lib/
 tmp/
 .box-state/
+__pycache__/
+*.pyc
 
 # Standalone testbed sandbox state (runtime output)
 vibe/state-testbed/
@@ -50,6 +52,7 @@ vibe/claude-unpacked/
 
 # Scratch output from on-device debugging/testbeds
 *.log
+sf-events-widget.png
 vibe/*.png
 vibe/*-state.json
 vibe/*_state.json

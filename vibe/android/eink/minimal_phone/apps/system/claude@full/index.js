@@ -3,7 +3,7 @@
 var SESSIONS_DIR = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var AGENT_HANDOFF = '.agent-handoff.json';
-var DEFAULT_PROVIDER = 'codex';
+var DEFAULT_PROVIDER = 'claude';
 
 var META_PREFIXES = [
   '<command-name>', '<command-message>', '<command-args>',
@@ -301,7 +301,7 @@ module.exports = {
     // auto-expands as a long prompt wraps; the button stays anchored top-right.
     ctx.setFont(FONT.body);
     var maxLines = compact ? 3 : 5;
-    // Field flexes; new sessions default to Codex. Existing session rows keep
+    // Field flexes; new sessions default to Claude. Existing session rows keep
     // their own provider, so Claude resumes still go through Claude.
     var newLabel = 'New';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);

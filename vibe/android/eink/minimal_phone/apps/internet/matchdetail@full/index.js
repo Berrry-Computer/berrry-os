@@ -163,7 +163,7 @@ function shortEventLabel(e) {
   if (/red card/.test(raw)) return 'RC';
   if (/yellow card/.test(raw)) return 'YC';
   if (/own goal/.test(raw)) return 'OG';
-  if (/penalty/.test(raw) && /goal|scored|made/.test(raw)) return 'PEN';
+  if (/penalty/.test(raw) && /goal|scored|made|converted/.test(raw)) return 'PEN';
   if (/goal/.test(raw) || (e && e.scoringPlay)) return 'GOAL';
   if (/halftime|half time/.test(raw)) return 'HT';
   if (/full.?time|end of match/.test(raw)) return 'FT';
@@ -171,33 +171,106 @@ function shortEventLabel(e) {
   return typ ? typ.replace(/ Soccer$/i, '').slice(0, 8).toUpperCase() : 'EVENT';
 }
 
+function athleteName(ath) {
+  return ath && (ath.shortName || ath.displayName || ath.fullName) || '';
+}
+
+function eventAthlete(e) {
+  var name = athleteName(e && e.athlete);
+  if (name) return name;
+  var ps = e && e.participants || [];
+  for (var i = 0; i < ps.length; i++) {
+    name = athleteName(ps[i] && ps[i].athlete);
+    if (name) return name;
+  }
+  return '';
+}
+
+function cleanEventFallback(txt, label) {
+  txt = String(txt || '').replace(/\s+/g, ' ').trim();
+  if (!txt) return '';
+  txt = txt
+    .replace(/^(yellow card|red card|goal|own goal|penalty|var|substitution)[\s:,-]*/i, '')
+    .replace(/^(argentina|spain|france|england|paraguay|turkiye|türkiye|united states|australia)[\s.:-]*/i, '');
+
+  if (label === 'YC' || label === 'RC') {
+    txt = txt.replace(/\s+is shown the\s+(yellow|red)\s+card.*$/i, '');
+  } else if (label === 'GOAL' || label === 'PEN' || label === 'OG') {
+    txt = txt.replace(/^goal!\s*/i, '').replace(/^[^.]*\.\s*/, '');
+    txt = txt.replace(/\s+(scores|converts|right footed shot|left footed shot|header).*$/i, '');
+  } else if (label === 'VAR') {
+    txt = txt.replace(/^var decision[:\s-]*/i, '');
+  }
+
+  txt = txt.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return txt;
+}
+
 function eventPlayer(e) {
-  var ath = e && (e.athlete || e.participants && e.participants[0] && e.participants[0].athlete);
-  if (ath && (ath.shortName || ath.displayName || ath.fullName)) return ath.shortName || ath.displayName || ath.fullName;
   var label = shortEventLabel(e);
   if (label === 'HT' || label === 'FT' || label === 'VAR') return '';
-  var txt = e && e.text || '';
+  var structured = eventAthlete(e);
+  if (structured) return structured;
+  var txt = cleanEventFallback(e && e.text, label);
   var parts = txt.split(' - ');
-  if (parts.length > 1) return parts[0];
-  parts = txt.split(' (');
-  return parts[0] || label;
+  if (parts.length > 1) txt = parts[0];
+  return txt || '';
+}
+
+function eventSideFromText(e, home, away) {
+  var txt = String(e && e.text || '').toLowerCase();
+  if (!txt) return 'mid';
+  var hn = String(teamName(home)).toLowerCase();
+  var an = String(teamName(away)).toLowerCase();
+  var ha = String(teamAbbr(home)).toLowerCase();
+  var aa = String(teamAbbr(away)).toLowerCase();
+  if ((hn && txt.indexOf(hn) >= 0) || (ha && txt.indexOf('(' + ha + ')') >= 0)) return 'home';
+  if ((an && txt.indexOf(an) >= 0) || (aa && txt.indexOf('(' + aa + ')') >= 0)) return 'away';
+  return 'mid';
+}
+
+function eventIsMajor(e) {
+  var typ = e.type && e.type.text || '';
+  var raw = ((e.text || '') + ' ' + typ).toLowerCase();
+  return !!(e.scoringPlay || /goal|card|penalty|halftime|half time|full.?time|var/.test(raw));
+}
+
+function eventIsFallback(e) {
+  var typ = e.type && e.type.text || '';
+  var raw = ((e.text || '') + ' ' + typ).toLowerCase();
+  return /substitution|delay/.test(raw);
 }
 
 function timelineEvents(events, home, away) {
   var out = [];
-  for (var i = 0; i < events.length; i++) {
-    var e = events[i];
-    var typ = e.type && e.type.text || '';
-    var raw = ((e.text || '') + ' ' + typ).toLowerCase();
-    if (!(e.scoringPlay || /goal|card|penalty|halftime|half time|full.?time|var/.test(raw))) continue;
-    out.push({
+  var fallback = [];
+  var seen = {};
+  function add(e, target) {
+    var label = shortEventLabel(e);
+    var player = eventPlayer(e);
+    var side = eventSide(e, home, away);
+    if (side === 'mid' && label !== 'HT' && label !== 'FT' && label !== 'VAR') {
+      side = eventSideFromText(e, home, away);
+    }
+    var key = eventMinute(e) + '|' + label + '|' + side + '|' + player;
+    if (seen[key]) return;
+    seen[key] = true;
+    target.push({
       minute: eventMinute(e),
       rank: eventRank(e),
-      side: eventSide(e, home, away),
-      label: shortEventLabel(e),
-      player: eventPlayer(e),
+      side: side,
+      label: label,
+      player: player,
       text: eventText(e)
     });
+  }
+  for (var i = 0; i < events.length; i++) {
+    var e = events[i];
+    if (eventIsMajor(e)) add(e, out);
+    else if (eventIsFallback(e)) add(e, fallback);
+  }
+  if (!out.length) {
+    for (var f = 0; f < fallback.length; f++) out.push(fallback[f]);
   }
   out.sort(function(a, b) { return a.rank - b.rank; });
   return out;

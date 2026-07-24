@@ -10,6 +10,7 @@ var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'O
 var _claudeSessionsDir = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
 var _codexSessionsDir = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var _boxTmuxPath = 'agent-track/box-tmux.json';
+var _terminalRunnerPath = 'agent-track/terminal-runner.json';
 var _metaPrefixes = [
   '<command-name>', '<command-message>', '<command-args>',
   '<local-command-caveat>', '<system-reminder>', '<no-input>',
@@ -127,13 +128,16 @@ function _boxTrackSignature(st) {
   var parts = [];
   for (var i = 0; i < st.windows.length; i++) {
     var w = st.windows[i];
-    parts.push((w.session || '') + ':' + (w.index == null ? '' : w.index) + '=' +
+    parts.push((w.source || 'box') + ':' + (w.session || '') + ':' + (w.index == null ? '' : w.index) + '=' +
       (w.state || '') + '|' + (w.status || '') + '|' + (w.detail || ''));
   }
   return parts.join('\n');
 }
 
 function _boxTrackSort(a, b) {
+  var as = a.source === 'local' ? 0 : 1;
+  var bs = b.source === 'local' ? 0 : 1;
+  if (as !== bs) return as - bs;
   var order = { ORCH: 0, A: 1, O: 2, B: 3, RES: 4, RT: 5, COMP: 6, TG: 7, TGWORK: 8, WD: 9, TGPING: 10, ORCHPING: 11 };
   var av = order[a.name] == null ? 99 + a.index : order[a.name];
   var bv = order[b.name] == null ? 99 + b.index : order[b.name];
@@ -144,6 +148,42 @@ function _boxPathTail(path) {
   path = String(path || '');
   if (!path) return '';
   return path.replace(/^\/home\/user\/work\//, '~/work/').replace(/^\/storage\/emulated\/0\//, '/sdcard/');
+}
+
+function _readJsonFile(env, path, label) {
+  var raw = env.fs.read(path);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return { ok: false, error: 'bad ' + label + ' json', ts: 0 };
+  }
+}
+
+function _mergeAgentTrackState(boxSt, localSt) {
+  var hasBox = boxSt && boxSt.ok && boxSt.windows && boxSt.windows.length;
+  var hasLocal = localSt && localSt.ok && localSt.windows && localSt.windows.length;
+  if (!hasBox && !hasLocal) return boxSt || localSt;
+
+  var windows = [];
+  var sessions = [];
+  if (hasLocal) {
+    for (var li = 0; li < localSt.windows.length; li++) windows.push(localSt.windows[li]);
+    sessions.push({ name: 'local', windows: localSt.windows.length });
+  }
+  if (hasBox) {
+    for (var bi = 0; bi < boxSt.windows.length; bi++) windows.push(boxSt.windows[bi]);
+    var bs = boxSt.sessions || [];
+    for (var si = 0; si < bs.length; si++) sessions.push(bs[si]);
+  }
+  return {
+    ok: true,
+    ts: Math.max(boxSt && boxSt.ts || 0, localSt && localSt.ts || 0),
+    box: boxSt && boxSt.box,
+    sessions: sessions,
+    windows: windows,
+    runner: localSt && localSt.runner
+  };
 }
 
 module.exports = {
@@ -224,7 +264,7 @@ module.exports = {
     var s = env.state;
 
     if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
-      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Box Track Status' });
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
       ctx.clear('#FFFFFF');
       this._drawAgentTrack(ctx, env, 0, H, true);
       env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
@@ -261,7 +301,7 @@ module.exports = {
           spec: 'app.home.launcher@full+scroll(columns~int)',
           params: { columns: (env.params && env.params.columns) || 4, modal: 'box_tracks' }
         });
-        env.cacheShared('_modalHdr', { title: 'Box Track Status' });
+        env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
         env.navigate('app.modal_host@full()', { k: '_boxTracksModal' });
       }
       return;
@@ -489,13 +529,11 @@ module.exports = {
   },
 
   _boxTmux: function(env) {
-    var raw = env.fs.read(_boxTmuxPath);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw);
-    } catch (e) {
-      return { ok: false, error: 'bad box tmux json', ts: 0 };
-    }
+    return _readJsonFile(env, _boxTmuxPath, 'box tmux');
+  },
+
+  _terminalRunner: function(env) {
+    return _readJsonFile(env, _terminalRunnerPath, 'terminal runner');
   },
 
   _drawBoxTrackDetailedRow: function(ctx, env, w, y, rowH, nowMs, bold, maxY) {
@@ -552,15 +590,15 @@ module.exports = {
     ctx.setFont(FONT.small);
 
     if (!st) {
-      ctx.fillText('Box tmux: no probe yet', PAD, y);
-      ctx.fillText('run scripts/box-tmux-status.sh', PAD, y + lineH);
+      ctx.fillText('Agent tracks: no status yet', PAD, y);
+      ctx.fillText('open Terminal or run box probe', PAD, y + lineH);
       return y + lineH * 2;
     }
 
     var stale = !st.ts || nowMs - st.ts > 120000;
     var right = stale ? 'stale' : (detailed ? _boxTmuxAge(st.ts, nowMs) : '');
     var rightW = right ? ctx.measureText(right).width : 0;
-    var label = 'Box tracks: ';
+    var label = 'Agent tracks: ';
     if (st.ok) {
       var sessions = st.sessions || [];
       if (sessions.length) {
@@ -617,7 +655,7 @@ module.exports = {
         env.state.boxTrackPage = page;
         first = page * rowsPerPage;
         if (env.cacheShared) env.cacheShared('_modalHdr', {
-          title: 'Box Track Status',
+          title: 'Agent Track Status',
           subtitle: 'Page ' + (page + 1) + '/' + totalPages
         });
       }
@@ -629,7 +667,7 @@ module.exports = {
         var mark = state === 'working' ? '*' : (state === 'blocked' || state === 'auth' ? '!' : (state === 'done' ? '+' : '-'));
         var left = mark + ' ' + name;
         var right = status;
-        var key = (w.session || '') + ':' + (w.index == null ? name : w.index);
+        var key = (w.source || 'box') + ':' + (w.session || '') + ':' + (w.index == null ? name : w.index);
         var value = state + '|' + status;
         next[key] = value;
         if (prev[key] && prev[key] !== value) boldUntil[key] = nowMs + boldMs;
@@ -673,7 +711,7 @@ module.exports = {
     var W = env.w;
     var now = env.system && env.system.time ? env.system.time : new Date();
     var nowMs = now.getTime ? now.getTime() : Date.now();
-    var st = this._boxTmux(env);
+    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
     var sig = _boxTrackSignature(st);
     var surface = detailed ? 'Modal' : 'Home';
     var sigKey = 'boxTrackSignature' + surface;
@@ -707,10 +745,10 @@ module.exports = {
       ry = y + GAP;
     } else {
       ctx.setFont(FONT.section);
-      ctx.fillText('BOX TRACKS', PAD, y + GAP);
+      ctx.fillText('AGENT TRACKS', PAD, y + GAP);
 
       ctx.setFont(FONT.small);
-      var sub = 'remote tmux';
+      var sub = 'local + box';
       var sm = ctx.measureText(sub);
       ctx.fillText(sub, W - PAD - sm.width, y + GAP + 2);
 

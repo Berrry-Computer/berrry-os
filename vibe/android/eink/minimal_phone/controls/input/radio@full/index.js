@@ -148,7 +148,11 @@ module.exports = {
     }
 
     // ══ Faceplate chrome ══
-    var compactH = H < 760;
+    // Minimal Phone full-screen mode reports enough height to miss the old
+    // height-only compact breakpoint, but 600px width still needs dense chrome
+    // so the preset memory list is useful.
+    var narrowW = W <= 640;
+    var compactH = H < 760 || narrowW;
     var tightH = H < 700;
     var vGap = tightH ? 4 : (compactH ? 5 : GAP);
     var frameInset = compactH ? uiSize(6, env, { min: 6, max: 12 }) : uiSize(8, env, { min: 8, max: 16 });
