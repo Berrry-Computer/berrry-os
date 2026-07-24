@@ -745,7 +745,12 @@ module.exports = {
     }
 
     if (moved && needsRefetch(env)) {
-      fetchMapData(env);
+      // Paint instantly from a cached tile at the new view/zoom — so zoom stays
+      // responsive even while an earlier fetch is still in flight (which would
+      // otherwise only queue a refetch and leave the new zoom un-updated). Only
+      // hit the slow Overpass API on a cache miss or when the tile is aging.
+      var moveAge = primeFromCache(env);
+      if (moveAge === null || moveAge > CACHE_REVALIDATE_MS) fetchMapData(env);
     }
 
     // === TOP BAR (standard header) ===
