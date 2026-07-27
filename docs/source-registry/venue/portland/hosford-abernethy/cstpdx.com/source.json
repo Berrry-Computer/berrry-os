@@ -1,5 +1,5 @@
 {
-  "host": "clintonsttheater.com",
+  "host": "cstpdx.com",
   "type": "venue",
   "name": "Clinton Street Theater",
   "city": "portland",
@@ -8,9 +8,9 @@
   "lat": 45.5031646,
   "lon": -122.6398963,
   "geo_verified": true,
-  "url": "https://clintonsttheater.com/",
+  "url": "https://cstpdx.com/",
   "access": "unknown",
   "genre": "film / occasional live music",
   "active": true,
-  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+  "notes": "Historic cinema (2522 SE Clinton); occasional live music/variety. Mostly film."
 }
