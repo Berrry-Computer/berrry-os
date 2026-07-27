@@ -1,0 +1,19 @@
+{
+  "host": "revolutionhall.com",
+  "type": "venue",
+  "name": "Revolution Hall",
+  "city": "portland",
+  "hood": "buckman",
+  "address": "1300 SE Stark St, Portland, OR",
+  "lat": 45.5191349,
+  "lon": -122.6521123,
+  "geo_verified": true,
+  "url": "https://www.revolutionhall.com/",
+  "access": "js-api",
+  "genre": "indie / rock / touring",
+  "notes": "Former Washington High auditorium; ~850-cap booked room + rooftop bar. Inner SE, ~0.8mi N of Ladd's Addition. Booked most nights, not daily.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

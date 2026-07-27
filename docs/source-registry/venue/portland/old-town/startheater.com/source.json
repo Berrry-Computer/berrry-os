@@ -1,0 +1,19 @@
+{
+  "host": "startheater.com",
+  "type": "venue",
+  "name": "Star Theater",
+  "city": "portland",
+  "hood": "old-town",
+  "address": "13 NW 6th Ave, Portland, OR",
+  "lat": 45.5233803,
+  "lon": -122.6767601,
+  "geo_verified": true,
+  "url": "https://www.startheaterportland.com/",
+  "access": "js-api",
+  "genre": "rock / metal / hip-hop / touring",
+  "notes": "~400-cap Old Town room. ~2mi NW of Ladd's (across the river) - 'anywhere' second-priority for a walkable-SE query.",
+  "backend": {
+    "kind": "ticketweb",
+    "detected": true
+  }
+}
