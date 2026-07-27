@@ -1,0 +1,20 @@
+{
+  "host": "danteslive.com",
+  "type": "venue",
+  "name": "Dante's",
+  "city": "portland",
+  "hood": "old-town",
+  "address": "350 W Burnside St, Portland, OR",
+  "lat": 45.5229433,
+  "lon": -122.6736893,
+  "geo_verified": true,
+  "url": "https://www.danteslive.com/",
+  "access": "js-api",
+  "genre": "rock / punk / dj dance",
+  "active": true,
+  "notes": "Old Town live-music room; weekly Sinferno Cabaret on Sundays, late DJ/dance nights. ~2mi NW of Ladd's, across the river.",
+  "backend": {
+    "kind": "ticketweb",
+    "detected": true
+  }
+}
