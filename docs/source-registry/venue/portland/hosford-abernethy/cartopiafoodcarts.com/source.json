@@ -1,0 +1,19 @@
+{
+  "host": "cartopiafoodcarts.com",
+  "type": "venue",
+  "name": "Cartopia Food Carts",
+  "city": "portland",
+  "hood": "hosford-abernethy",
+  "address": "1207 SE Hawthorne Blvd, Portland, OR",
+  "lat": 45.5124403,
+  "lon": -122.6532451,
+  "geo_verified": true,
+  "url": "https://cartopiafoodcarts.com/",
+  "access": "manual",
+  "genre": "food pod / dj",
+  "notes": "Late-night food-cart pod (SE 12th & Hawthorne) with covered seating, fire pit, bar. Hosts DJs; Sun-night DJ confirmed on-site by user 2026-07-26. Open late (~2-3am weekends).",
+  "backend": {
+    "kind": "manual",
+    "detected": true
+  }
+}
