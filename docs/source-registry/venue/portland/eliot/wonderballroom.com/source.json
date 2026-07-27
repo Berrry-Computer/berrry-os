@@ -9,8 +9,13 @@
   "lon": -122.6637616,
   "geo_verified": true,
   "url": "https://wonderballroom.com/",
-  "access": "unknown",
+  "access": "js-api",
   "genre": "indie / rock / touring",
   "active": true,
-  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+  "notes": "Sold via Ticketmaster/Live Nation; auto-populated from the keyless TM __NEXT_DATA__ scrape (venueId 123590). Own site is JS-rendered.",
+  "backend": {
+    "kind": "ticketmaster",
+    "id": "123590",
+    "detected": true
+  }
 }

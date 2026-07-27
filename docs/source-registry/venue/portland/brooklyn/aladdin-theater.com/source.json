@@ -12,9 +12,10 @@
   "access": "js-api",
   "genre": "folk / roots / seated / touring",
   "active": true,
-  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "notes": "Sold via Ticketmaster (also etix); auto-populated from keyless TM __NEXT_DATA__ scrape (venueId 123047).",
   "backend": {
-    "kind": "etix",
+    "kind": "ticketmaster",
+    "id": "123047",
     "detected": true
   }
 }

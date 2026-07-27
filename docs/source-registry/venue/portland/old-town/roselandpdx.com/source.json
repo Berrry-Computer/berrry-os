@@ -12,9 +12,10 @@
   "access": "js-api",
   "genre": "rock / hip-hop / touring",
   "active": true,
-  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "notes": "Roseland Presents room; auto-populated from keyless TM scrape (venueId 123723).",
   "backend": {
-    "kind": "etix",
+    "kind": "ticketmaster",
+    "id": "123723",
     "detected": true
   }
 }
