@@ -1,0 +1,16 @@
+{
+  "host": "ccslaughters.com",
+  "type": "venue",
+  "name": "CC Slaughters",
+  "city": "portland",
+  "hood": "old-town",
+  "address": "219 NW Davis St, Portland, OR",
+  "lat": 45.5246801,
+  "lon": -122.6729454,
+  "geo_verified": true,
+  "url": "https://www.ccslaughters.com/",
+  "access": "unknown",
+  "genre": "dj / dance / lgbtq",
+  "active": true,
+  "notes": "Old Town gay dance club, DJ 7 nights, open til 2am. ~0.7mi from origin."
+}

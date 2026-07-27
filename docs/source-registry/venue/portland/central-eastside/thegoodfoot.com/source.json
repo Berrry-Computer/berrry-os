@@ -1,0 +1,16 @@
+{
+  "host": "thegoodfoot.com",
+  "type": "venue",
+  "name": "The Goodfoot Pub & Lounge",
+  "city": "portland",
+  "hood": "central-eastside",
+  "address": "2845 SE Stark St, Portland, OR",
+  "lat": 45.5194092,
+  "lon": -122.6363354,
+  "geo_verified": true,
+  "url": "https://thegoodfoot.com/music/",
+  "access": "unknown",
+  "genre": "dj / dance / funk / soul",
+  "active": true,
+  "notes": "Downstairs DJ dance lounge (Soul Stew etc). SE, a bit further out."
+}

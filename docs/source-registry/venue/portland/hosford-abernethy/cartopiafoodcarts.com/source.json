@@ -11,7 +11,7 @@
   "url": "https://cartopiafoodcarts.com/",
   "access": "manual",
   "genre": "food pod / dj",
-  "notes": "Late-night food-cart pod (SE 12th & Hawthorne) with covered seating, fire pit, bar. Hosts DJs; Sun-night DJ confirmed on-site by user 2026-07-26. Open late (~2-3am weekends).",
+  "notes": "Late-night food-cart pod (SE 12th & Hawthorne) with covered seating, fire pit, bar. Hosts DJs; Sun-night DJ confirmed on-site by user 2026-07-26. Open late (~2-3am weekends). Site is Squarespace but has no event feed - DJ entries hand-maintained (manual).",
   "backend": {
     "kind": "manual",
     "detected": true

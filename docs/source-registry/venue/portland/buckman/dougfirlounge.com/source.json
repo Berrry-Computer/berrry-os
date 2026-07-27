@@ -1,0 +1,16 @@
+{
+  "host": "dougfirlounge.com",
+  "type": "venue",
+  "name": "Doug Fir Lounge",
+  "city": "portland",
+  "hood": "buckman",
+  "address": "830 E Burnside St, Portland, OR",
+  "lat": 45.522793,
+  "lon": -122.6568779,
+  "geo_verified": true,
+  "url": "https://dougfirlounge.com/",
+  "access": "unknown",
+  "genre": "indie / rock / touring",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

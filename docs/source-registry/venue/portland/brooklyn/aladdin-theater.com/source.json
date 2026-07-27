@@ -1,0 +1,20 @@
+{
+  "host": "aladdin-theater.com",
+  "type": "venue",
+  "name": "Aladdin Theater",
+  "city": "portland",
+  "hood": "brooklyn",
+  "address": "3017 SE Milwaukie Ave, Portland, OR",
+  "lat": 45.5006889,
+  "lon": -122.6545916,
+  "geo_verified": true,
+  "url": "https://aladdin-theater.com/",
+  "access": "js-api",
+  "genre": "folk / roots / seated / touring",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

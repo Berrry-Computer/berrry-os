@@ -1,0 +1,21 @@
+{
+  "host": "thegetdownpdx.com",
+  "type": "venue",
+  "name": "The Get Down",
+  "city": "portland",
+  "hood": "montavilla",
+  "address": "615 SE Alder St, Portland, OR",
+  "lat": 45.5181747,
+  "lon": -122.6593393,
+  "geo_verified": true,
+  "url": "https://thegetdownpdx.com/",
+  "access": "js-api",
+  "genre": "hip-hop / dj / all-ages",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "tixr",
+    "id": "thegetdownpdx",
+    "detected": true
+  }
+}

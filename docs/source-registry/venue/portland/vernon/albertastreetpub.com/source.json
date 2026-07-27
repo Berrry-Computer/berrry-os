@@ -1,0 +1,20 @@
+{
+  "host": "albertastreetpub.com",
+  "type": "venue",
+  "name": "Alberta Street Pub",
+  "city": "portland",
+  "hood": "vernon",
+  "address": "1036 NE Alberta St, Portland, OR",
+  "lat": 45.5589554,
+  "lon": -122.6548343,
+  "geo_verified": true,
+  "url": "https://albertastreetpub.com/",
+  "access": "js-api",
+  "genre": "folk / acoustic / local",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "squarespace",
+    "detected": true
+  }
+}

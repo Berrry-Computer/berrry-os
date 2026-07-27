@@ -11,7 +11,15 @@
   "url": "https://www.laurelthirst.com/",
   "access": "manual",
   "genre": "roots / americana / country / jazz",
-  "music_days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+  "music_days": [
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat",
+    "sun"
+  ],
   "notes": "Cozy free/low-cover roots room, live music 7 nights + weekly residencies (Freak Mountain Ramblers Sun eve, Sleepy Lagoon Sun matinee). ~1.5mi NE of Ladd's. No online ticketing; weekly cache hand-authored from the venue calendar.",
   "backend": {
     "kind": "manual",

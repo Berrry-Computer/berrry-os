@@ -1,0 +1,20 @@
+{
+  "host": "jacklondonrevue.com",
+  "type": "venue",
+  "name": "Jack London Revue",
+  "city": "portland",
+  "hood": "downtown",
+  "address": "529 SW 4th Ave, Portland, OR",
+  "lat": 45.5194403,
+  "lon": -122.6763238,
+  "geo_verified": true,
+  "url": "https://jacklondonrevue.com/",
+  "access": "js-api",
+  "genre": "jazz / soul / funk",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "ticketweb",
+    "detected": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "host": "bunksandwiches.com",
+  "type": "venue",
+  "name": "Bunk Bar",
+  "city": "portland",
+  "hood": "central-eastside",
+  "address": "1028 SE Water Ave, Portland, OR",
+  "lat": 45.5153287,
+  "lon": -122.66553,
+  "geo_verified": true,
+  "url": "https://bunksandwiches.com/",
+  "access": "unknown",
+  "genre": "indie / punk / local",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

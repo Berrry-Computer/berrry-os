@@ -1,0 +1,20 @@
+{
+  "host": "thefixinto.com",
+  "type": "venue",
+  "name": "The Fixin' To",
+  "city": "portland",
+  "hood": "st-johns",
+  "address": "8218 N Lombard St, Portland, OR",
+  "lat": 45.5889763,
+  "lon": -122.751384,
+  "geo_verified": true,
+  "url": "https://thefixinto.com/",
+  "access": "js-api",
+  "genre": "punk / rock / local",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "wix",
+    "detected": true
+  }
+}

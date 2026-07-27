@@ -1,0 +1,16 @@
+{
+  "host": "secretsociety.net",
+  "type": "venue",
+  "name": "The Secret Society",
+  "city": "portland",
+  "hood": "eliot",
+  "address": "116 NE Russell St, Portland, OR",
+  "lat": 45.540809,
+  "lon": -122.6637053,
+  "geo_verified": true,
+  "url": "https://secretsociety.net/",
+  "access": "unknown",
+  "genre": "jazz / swing / soul",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

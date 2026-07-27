@@ -1,0 +1,16 @@
+{
+  "host": "duffsgarage.com",
+  "type": "venue",
+  "name": "Duff's Garage",
+  "city": "portland",
+  "hood": "montavilla",
+  "address": "2530 NE 82nd Ave, Portland, OR",
+  "lat": 45.5406382,
+  "lon": -122.5784783,
+  "geo_verified": true,
+  "url": "https://duffsgarage.com/",
+  "access": "unknown",
+  "genre": "blues / roots / rockabilly",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

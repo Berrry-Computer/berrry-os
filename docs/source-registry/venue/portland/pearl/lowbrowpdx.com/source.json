@@ -1,0 +1,16 @@
+{
+  "host": "lowbrowpdx.com",
+  "type": "venue",
+  "name": "Low Brow Lounge",
+  "city": "portland",
+  "hood": "pearl",
+  "address": "1036 NW Hoyt St, Portland, OR",
+  "lat": 45.5271317,
+  "lon": -122.6818681,
+  "geo_verified": true,
+  "url": "http://www.lowbrowpdx.com/",
+  "access": "unknown",
+  "genre": "dive bar",
+  "active": true,
+  "notes": "Classic Pearl dive since 1998. Fri 3pm-2:30am. ~0.1mi from origin. Local hang, not a music room."
+}

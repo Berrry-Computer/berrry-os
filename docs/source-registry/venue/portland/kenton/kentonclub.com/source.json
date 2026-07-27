@@ -1,0 +1,20 @@
+{
+  "host": "kentonclub.com",
+  "type": "venue",
+  "name": "Kenton Club",
+  "city": "portland",
+  "hood": "kenton",
+  "address": "2025 N Kilpatrick St, Portland, OR",
+  "lat": 45.5825751,
+  "lon": -122.6875594,
+  "geo_verified": true,
+  "url": "https://kentonclub.com/",
+  "access": "js-api",
+  "genre": "rock / dive / local",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "squarespace",
+    "detected": true
+  }
+}

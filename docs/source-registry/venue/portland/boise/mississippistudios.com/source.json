@@ -1,0 +1,20 @@
+{
+  "host": "mississippistudios.com",
+  "type": "venue",
+  "name": "Mississippi Studios",
+  "city": "portland",
+  "hood": "boise",
+  "address": "3939 N Mississippi Ave, Portland, OR",
+  "lat": 45.5514466,
+  "lon": -122.6758508,
+  "geo_verified": true,
+  "url": "https://mississippistudios.com/",
+  "access": "js-api",
+  "genre": "indie / singer-songwriter",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

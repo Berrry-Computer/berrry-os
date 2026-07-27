@@ -1,0 +1,20 @@
+{
+  "host": "whiteowlsocialclub.com",
+  "type": "venue",
+  "name": "White Owl Social Club",
+  "city": "portland",
+  "hood": "central-eastside",
+  "address": "1305 SE 8th Ave, Portland, OR",
+  "lat": 45.5134484,
+  "lon": -122.6579941,
+  "geo_verified": true,
+  "url": "https://whiteowlsocialclub.com/",
+  "access": "js-api",
+  "genre": "rock / metal / dj / patio",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "squarespace",
+    "detected": true
+  }
+}

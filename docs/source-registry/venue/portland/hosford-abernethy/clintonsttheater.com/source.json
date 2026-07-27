@@ -1,0 +1,16 @@
+{
+  "host": "clintonsttheater.com",
+  "type": "venue",
+  "name": "Clinton Street Theater",
+  "city": "portland",
+  "hood": "hosford-abernethy",
+  "address": "2522 SE Clinton St, Portland, OR",
+  "lat": 45.5031646,
+  "lon": -122.6398963,
+  "geo_verified": true,
+  "url": "https://clintonsttheater.com/",
+  "access": "unknown",
+  "genre": "film / occasional live music",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

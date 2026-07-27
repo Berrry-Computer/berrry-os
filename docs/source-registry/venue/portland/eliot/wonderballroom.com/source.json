@@ -1,0 +1,16 @@
+{
+  "host": "wonderballroom.com",
+  "type": "venue",
+  "name": "Wonder Ballroom",
+  "city": "portland",
+  "hood": "eliot",
+  "address": "128 NE Russell St, Portland, OR",
+  "lat": 45.5408405,
+  "lon": -122.6637616,
+  "geo_verified": true,
+  "url": "https://wonderballroom.com/",
+  "access": "unknown",
+  "genre": "indie / rock / touring",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

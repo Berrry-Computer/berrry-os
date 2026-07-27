@@ -1,0 +1,16 @@
+{
+  "host": "thelovecraftbar.com",
+  "type": "venue",
+  "name": "The Lovecraft Bar",
+  "city": "portland",
+  "hood": "buckman",
+  "address": "421 SE Grand Ave, Portland, OR",
+  "lat": 45.5199652,
+  "lon": -122.6609603,
+  "geo_verified": true,
+  "url": "https://thelovecraftbar.com/",
+  "access": "unknown",
+  "genre": "goth / darkwave / dj",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

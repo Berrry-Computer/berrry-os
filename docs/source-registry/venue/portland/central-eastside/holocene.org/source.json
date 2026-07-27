@@ -1,0 +1,20 @@
+{
+  "host": "holocene.org",
+  "type": "venue",
+  "name": "Holocene",
+  "city": "portland",
+  "hood": "central-eastside",
+  "address": "1001 SE Morrison St, Portland, OR",
+  "lat": 45.5174488,
+  "lon": -122.6553793,
+  "geo_verified": true,
+  "url": "https://www.holocene.org/",
+  "access": "js-api",
+  "genre": "dj / dance / indie",
+  "active": true,
+  "notes": "SE dance club + music venue. POP OFF LGBTQ+ pop/EDM party tonight. ~1.3mi from origin.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "host": "twilightcafebar.com",
+  "type": "venue",
+  "name": "Twilight Cafe & Bar",
+  "city": "portland",
+  "hood": "south-tabor",
+  "address": "1420 SE Powell Blvd, Portland, OR",
+  "lat": 45.5004918,
+  "lon": -122.6518151,
+  "geo_verified": true,
+  "url": "https://twilightcafebar.com/",
+  "access": "unknown",
+  "genre": "punk / metal / local",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

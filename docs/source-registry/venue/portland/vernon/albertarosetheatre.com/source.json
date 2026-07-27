@@ -1,0 +1,20 @@
+{
+  "host": "albertarosetheatre.com",
+  "type": "venue",
+  "name": "Alberta Rose Theatre",
+  "city": "portland",
+  "hood": "vernon",
+  "address": "3000 NE Alberta St, Portland, OR",
+  "lat": 45.5587947,
+  "lon": -122.6345254,
+  "geo_verified": true,
+  "url": "https://albertarosetheatre.com/",
+  "access": "js-api",
+  "genre": "roots / acoustic / variety / seated",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

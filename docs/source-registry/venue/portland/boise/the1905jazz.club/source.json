@@ -1,0 +1,20 @@
+{
+  "host": "the1905jazz.club",
+  "type": "venue",
+  "name": "The 1905",
+  "city": "portland",
+  "hood": "boise",
+  "address": "830 N Shaver St, Portland, OR",
+  "lat": 45.5518184,
+  "lon": -122.6751687,
+  "geo_verified": true,
+  "url": "https://the1905jazz.club/",
+  "access": "js-api",
+  "genre": "jazz",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "wix",
+    "detected": true
+  }
+}

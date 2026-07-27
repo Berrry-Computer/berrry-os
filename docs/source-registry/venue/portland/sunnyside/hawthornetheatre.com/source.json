@@ -1,0 +1,20 @@
+{
+  "host": "hawthornetheatre.com",
+  "type": "venue",
+  "name": "Hawthorne Theatre",
+  "city": "portland",
+  "hood": "sunnyside",
+  "address": "1507 SE Cesar E Chavez Blvd, Portland, OR",
+  "lat": 45.5117651,
+  "lon": -122.6231463,
+  "geo_verified": true,
+  "url": "https://hawthornetheatre.com/",
+  "access": "js-api",
+  "genre": "metal / punk / rock",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend.",
+  "backend": {
+    "kind": "etix",
+    "detected": true
+  }
+}

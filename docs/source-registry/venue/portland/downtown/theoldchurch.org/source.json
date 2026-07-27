@@ -1,0 +1,16 @@
+{
+  "host": "theoldchurch.org",
+  "type": "venue",
+  "name": "The Old Church Concert Hall",
+  "city": "portland",
+  "hood": "downtown",
+  "address": "1422 SW 11th Ave, Portland, OR",
+  "lat": 45.5151431,
+  "lon": -122.6856087,
+  "geo_verified": true,
+  "url": "https://theoldchurch.org/",
+  "access": "unknown",
+  "genre": "acoustic / classical / folk / seated",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}

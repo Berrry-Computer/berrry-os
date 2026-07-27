@@ -1,0 +1,16 @@
+{
+  "host": "turnturnturnpdx.com",
+  "type": "venue",
+  "name": "Turn! Turn! Turn!",
+  "city": "portland",
+  "hood": "king",
+  "address": "8 NE Killingsworth St, Portland, OR",
+  "lat": 45.562598,
+  "lon": -122.6667445,
+  "geo_verified": true,
+  "url": "https://turnturnturnpdx.com/",
+  "access": "unknown",
+  "genre": "indie / eclectic / all-ages",
+  "active": true,
+  "notes": "Seeded into Portland registry; backend classified from own page by detect-backend."
+}
