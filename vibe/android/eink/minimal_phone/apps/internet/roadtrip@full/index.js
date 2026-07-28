@@ -6,10 +6,6 @@
 //           none          -> flat trip.json
 // Variable-height rows are packed into pages; swipe/arrows/pager flip pages.
 
-var _trip = null;
-var _tripFile = null;
-var _mtime = 0;
-
 function dateKey(env) {
   var t = env.system && env.system.time;
   var d = (t instanceof Date) ? t : (typeof t === 'number' ? new Date(t) : new Date());
@@ -25,16 +21,12 @@ function tripFile(env) {
   return 'trip.json';
 }
 
+// Read fresh every call — the JSON is tiny and data files change out-of-band
+// (they don't trigger hot reload), so caching by mtime risks going stale.
 function loadTrip(env) {
-  var file = tripFile(env);
-  var st = env.fs && env.fs.stat && env.fs.stat(file);
-  var mt = st ? st.mtime : 0;
-  if (_trip && file === _tripFile && mt === _mtime) return _trip;
-  var raw = env.fs && env.fs.read && env.fs.read(file);
-  if (!raw) { _trip = null; _tripFile = file; _mtime = mt; return null; }
-  try { _trip = JSON.parse(raw); } catch (e) { _trip = null; }
-  _tripFile = file; _mtime = mt;
-  return _trip;
+  var raw = env.fs && env.fs.read && env.fs.read(tripFile(env));
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch (e) { return null; }
 }
 
 // Greedy word-wrap to pixel width; returns array of lines.
