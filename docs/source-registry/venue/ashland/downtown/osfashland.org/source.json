@@ -1,0 +1,39 @@
+{
+  "host": "osfashland.org",
+  "type": "venue",
+  "name": "Oregon Shakespeare Festival",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "15 S Pioneer St, Ashland, OR",
+  "url": "https://www.osfashland.org/",
+  "access": "js-api",
+  "backend": {
+    "kind": "tessitura",
+    "id": "tickets.osfashland.org",
+    "detected": true,
+    "parser": {
+      "calendar": {
+        "method": "GET",
+        "url": "https://www.osfashland.org/tessituraapi.aspx?action=GetCalendar&StartDate=M/D/YYYY&EndDate=M/D/YYYY",
+        "fields": "events[].{EventDateTime, Name, Venue, PrimaryActionLink, PrimaryActionPrompt}",
+        "notes": "Keyless daily lineup (top-level keys, NOT customData). One row per performance incl. Green Show (free), Preface talks, matinees. Endpoint discovered in /media/APIjs/APICalendar.js."
+      },
+      "availability": {
+        "base": "https://tickets.osfashland.org/api/syos/",
+        "auth": "GET the event page (https://tickets.osfashland.org/<prod_no>/<perf_no>/) first with a cookie jar to mint the TNEW session; reuse the cookie or GetSeatList returns HTTP 000.",
+        "methods": {
+          "GetPerformanceDetails": "?performanceId=<perf_no>  -> facility, zone pricing[] (available flag per zone), sibling PerformanceList (whole run of dates), MaxSeats per order",
+          "GetScreens": "?performanceId=<perf_no>  -> seating areas (screen_no, screen_desc e.g. Balcony/Main Floor, MinPrice/MaxPrice, Available)",
+          "GetSeatList": "?performanceId=<perf_no>&facilityId=<facility_no>&screenId=<screen_no>  -> seats[] with seat_status, seat_type_desc, zone_no, row/num; also SeatTypes + ZoneColorList legend"
+        },
+        "seatStatus": "0=Available, 4/8/13=Unavailable(sold/held), 9=NonSeat(map label)",
+        "zones": "3253 A+ / 3254 A / 3255 B / 3256 C / 3257 accessible. Map color = price zone ONLY (A+ purple #B530D1, A gold #FFBA1F, B cyan #00F5F5, C coral #FF754D).",
+        "seatTypes": "seat_type_desc in {Regular, Special(restricted/companion), Wheelchair, NonSeat}. Wheelchair seats share their zone color; flagged by a wheelchair icon + row label ending '/WC', NOT a distinct color."
+      }
+    }
+  },
+  "recipe": "Daily lineup: hit tessituraapi.aspx GetCalendar for the target day. Seat availability for a show: take its PrimaryActionLink perf_no, session-cookie the event page, then SYOS GetPerformanceDetails + GetScreens + GetSeatList. All endpoints require a desktop browser User-Agent (default UA gets a 'does not recognize your browser' wall).",
+  "genre": "theatre / Shakespeare / new plays (Bowmer, Elizabethan open-air, Thomas)",
+  "active": true,
+  "notes": "3 stages: Angus Bowmer (indoor), Allen Elizabethan (open-air, facility_no 885), Thomas. Season ~March-Oct, dark most Mondays. Free Green Show most performance evenings on The Bricks; Preface pre-show talks. Don't fill 'what's on tonight' from the season announcement page (that lists the whole rep) — use the GetCalendar day feed."
+}
