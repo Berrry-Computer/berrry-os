@@ -42,14 +42,14 @@ function wrap(ctx, text, maxW) {
   return lines;
 }
 
-var NOTE_LINE = 16, TITLE_H = 22, HEADER_H = 36;
+var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42;
 
 // Measure a row's height (also caches wrapped note lines on the item).
 function measureRow(ctx, it, cw) {
   if (it.header) return HEADER_H;
   ctx.setFont(FONT.small);
   it._nl = it.note ? wrap(ctx, it.note, cw) : [];
-  return TITLE_H + it._nl.length * NOTE_LINE + 16;
+  return TITLE_H + it._nl.length * NOTE_LINE + 20;
 }
 
 // Pack rows into pages that fit viewH. Avoids leaving a header orphaned at
@@ -93,7 +93,7 @@ module.exports = {
     }
 
     // left band holds the time column (arrival times + drive legs), line at its edge
-    var timeW = 96, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
+    var timeW = 80, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
 
     // --- subtitle band ---
     var top = 0;
@@ -158,9 +158,12 @@ module.exports = {
       if (dq.header || !dq.time) continue;
       if (prevD >= 0 && dq.drive) {
         var my = (laid[prevD] + laid[q]) / 2 + 12;
-        var lbl = '↓ ' + dq.drive;
-        var lw = ctx.measureText(lbl).width;
-        ctx.fillText(lbl, lineX - 10 - lw, my - 7);
+        var seg = String(dq.drive).split('·');
+        var t1 = '↓ ' + seg[0].trim();               // drive time
+        var t2 = seg[1] ? seg[1].trim() : '';         // distance
+        var w1 = ctx.measureText(t1).width;
+        ctx.fillText(t1, lineX - 10 - w1, my - (t2 ? 16 : 7));
+        if (t2) { var w2 = ctx.measureText(t2).width; ctx.fillText(t2, lineX - 10 - w2, my + 2); }
       }
       prevD = q;
     }
