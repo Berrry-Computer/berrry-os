@@ -52,6 +52,26 @@ static Handle g_handles[JNI_BRIDGE_MAX_HANDLES];
  * jni_bridge_register, cleared in jni_bridge_destroy. */
 static JSContextRef g_ctx = NULL;
 
+/* ---- JS-GC-driven handle reclamation ----
+ *
+ * Transient JNI object handles (results of call/callStatic/newObject/findClass)
+ * are handed to JS wrapped in a JniHandle object instead of a bare int. Its
+ * convertToType returns the int, so every existing `h < 0` / JSValueToNumber
+ * read still works transparently. When JS drops the wrapper, JSC's GC runs the
+ * finalizer, which can't touch JNI (arbitrary GC thread) so it just parks the
+ * slot index on a lock-guarded ring; jni_bridge_pump() drains it on the JS
+ * thread with a real JNIEnv. Net: a forgotten env.jni.release() no longer leaks
+ * the 256-slot table — release() stays as an eager fast-path. Long-lived
+ * handles JS caches by value (getService, getActivity) are delivered pinned as
+ * plain ints and never wrapped, so nothing GC-collects them out from under a
+ * cached number. */
+static JSClassRef g_handle_class = NULL;
+
+#define MAX_GC_FREE 512
+static int g_gc_free[MAX_GC_FREE];
+static int g_gc_free_count = 0;
+static pthread_mutex_t g_gc_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 /* ---- Proxy support (JS-implemented Java interfaces) ----
  *
  * createProxy registers a JS callback under an integer id and returns a
@@ -143,6 +163,9 @@ typedef struct {
     } value;
     char* error;        /* malloc'd or NULL */
     JSObjectRef callback;  /* GC-protected */
+    int pin;            /* 1 = deliver handle as a plain int, not a GC wrapper
+                         * (long-lived handles JS caches by value, e.g. a system
+                         * service); 0 = wrap so JS GC reclaims the slot. */
 } PendingResult;
 
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -229,6 +252,47 @@ static void handle_free(JNIEnv* env, int h) {
     g_handles[h].ref = NULL;
     g_handles[h].type = HANDLE_NONE;
     g_handles[h].proxy_id = -1;
+}
+
+/* Finalizer — runs on a JSC GC thread, so it must NOT call into JNI. Park the
+ * slot index; jni_bridge_pump drains it on the JS thread. */
+static void handle_js_finalize(JSObjectRef obj) {
+    intptr_t h = (intptr_t)JSObjectGetPrivate(obj);
+    if (h <= 0) return;                    /* disarmed by an eager release() */
+    pthread_mutex_lock(&g_gc_mutex);
+    if (g_gc_free_count < MAX_GC_FREE) g_gc_free[g_gc_free_count++] = (int)h;
+    pthread_mutex_unlock(&g_gc_mutex);
+}
+
+/* Make a JniHandle read as its int under any numeric coercion (h < 0,
+ * JSValueToNumber, arithmetic), so existing handle consumers need no change. */
+static JSValueRef handle_js_convert(JSContextRef ctx, JSObjectRef obj,
+                                    JSType type, JSValueRef* exc) {
+    (void)exc;
+    if (type == kJSTypeNumber) {
+        intptr_t h = (intptr_t)JSObjectGetPrivate(obj);
+        return JSValueMakeNumber(ctx, (double)h);
+    }
+    return NULL;   /* default handling for string/boolean */
+}
+
+/* Wrap a freshly allocated slot so JS GC can reclaim it. Error sentinels
+ * (h < 1) and the pre-class-init window stay bare numbers. */
+static JSValueRef handle_to_js(JSContextRef ctx, int h) {
+    if (h < 1 || !g_handle_class) return JSValueMakeNumber(ctx, h);
+    return JSObjectMake(ctx, g_handle_class, (void*)(intptr_t)h);
+}
+
+/* Drain finalizer-parked slots on the JS thread (called from jni_bridge_pump). */
+static void handle_gc_drain(JNIEnv* env) {
+    for (;;) {
+        int h = 0;
+        pthread_mutex_lock(&g_gc_mutex);
+        if (g_gc_free_count > 0) h = g_gc_free[--g_gc_free_count];
+        pthread_mutex_unlock(&g_gc_mutex);
+        if (!h) break;
+        handle_free(env, h);
+    }
 }
 
 /* ---- FindClass via app ClassLoader (works from any thread) ---- */
@@ -940,6 +1004,7 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
                 if (h < 0) (*env)->DeleteGlobalRef(env, gref);
                 r.type = RESULT_HANDLE;
                 r.value.handle = h;
+                r.pin = 1;   /* JS caches service handles by value — don't wrap */
             }
             break;
         }
@@ -1339,6 +1404,13 @@ static JSValueRef js_jni_release(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeUndefined(ctx);
     int h = (int)JSValueToNumber(ctx, args[0], NULL);
+
+    /* If a GC wrapper was passed, disarm its finalizer so it can't later free a
+     * slot index that release() is freeing now (and may get reallocated). */
+    if (g_handle_class && JSValueIsObjectOfClass(ctx, args[0], g_handle_class)) {
+        JSObjectRef o = JSValueToObject(ctx, args[0], NULL);
+        if (o) JSObjectSetPrivate(o, NULL);
+    }
 
     JNIEnv* env;
     int attached = 0;
@@ -1767,7 +1839,8 @@ static JSValueRef pending_to_jsvalue(JSContextRef ctx, PendingResult* r,
         return JSValueMakeUndefined(ctx);
     }
     switch (r->type) {
-        case RESULT_HANDLE: return JSValueMakeNumber(ctx, r->value.handle);
+        case RESULT_HANDLE: return r->pin ? JSValueMakeNumber(ctx, r->value.handle)
+                                          : handle_to_js(ctx, r->value.handle);
         case RESULT_INT:    return JSValueMakeNumber(ctx, r->value.ival);
         case RESULT_DOUBLE: return JSValueMakeNumber(ctx, r->value.dval);
         case RESULT_BOOL:   return JSValueMakeBoolean(ctx, r->value.bval);
@@ -2741,6 +2814,25 @@ void jni_bridge_destroy(void) {
 int jni_bridge_pump(void) {
     if (!g_ctx) return 0;
 
+    /* Reclaim JS-GC'd handle slots. Finalizers (on a GC thread) only park slot
+     * indices; free them here on the JS thread with a real JNIEnv. When the
+     * table runs low, force a collection first so a burst of forgotten handles
+     * gets swept before the next alloc fails. */
+    if (g_vm) {
+        JNIEnv* genv;
+        int gattached = 0;
+        if ((*g_vm)->GetEnv(g_vm, (void**)&genv, JNI_VERSION_1_6) != JNI_OK) {
+            (*g_vm)->AttachCurrentThread(g_vm, &genv, NULL);
+            gattached = 1;
+        }
+        int used = 0;
+        for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++)
+            if (g_handles[i].type != HANDLE_NONE) used++;
+        if (used > (JNI_BRIDGE_MAX_HANDLES * 3) / 4) JSGarbageCollect(g_ctx);
+        handle_gc_drain(genv);
+        if (gattached) (*g_vm)->DetachCurrentThread(g_vm);
+    }
+
     int proxy_dispatched = drain_proxy_queue();
 
     /* Swap the whole queue out under the lock so workers can keep enqueueing
@@ -2778,7 +2870,8 @@ int jni_bridge_pump(void) {
         } else {
             switch (r->type) {
                 case RESULT_HANDLE:
-                    result_val = JSValueMakeNumber(ctx, r->value.handle);
+                    result_val = r->pin ? JSValueMakeNumber(ctx, r->value.handle)
+                                        : handle_to_js(ctx, r->value.handle);
                     break;
                 case RESULT_INT:
                     result_val = JSValueMakeNumber(ctx, r->value.ival);
@@ -3835,6 +3928,14 @@ static JSValueRef js_jni_content_unobserve(JSContextRef ctx, JSObjectRef functio
 
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     g_ctx = ctx;
+
+    if (!g_handle_class) {
+        JSClassDefinition def = kJSClassDefinitionEmpty;
+        def.className = "JniHandle";
+        def.finalize = handle_js_finalize;
+        def.convertToType = handle_js_convert;
+        g_handle_class = JSClassCreate(&def);
+    }
 
     JSObjectRef jni = JSObjectMake(ctx, NULL, NULL);
 
