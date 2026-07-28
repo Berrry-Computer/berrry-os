@@ -42,14 +42,16 @@ function wrap(ctx, text, maxW) {
   return lines;
 }
 
-var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42;
+var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42, LEG_H = 38;
 
 // Measure a row's height (also caches wrapped note lines on the item).
+// A stop with an incoming drive leg reserves LEG_H at its top so the leg
+// always travels with its destination stop (never orphaned by a page break).
 function measureRow(ctx, it, cw) {
   if (it.header) return HEADER_H;
   ctx.setFont(FONT.small);
   it._nl = it.note ? wrap(ctx, it.note, cw) : [];
-  return TITLE_H + it._nl.length * NOTE_LINE + 20;
+  return (it.drive ? LEG_H : 0) + TITLE_H + it._nl.length * NOTE_LINE + 20;
 }
 
 // Pack rows into pages that fit viewH. Avoids leaving a header orphaned at
@@ -141,31 +143,16 @@ module.exports = {
     var y = top, laid = [];
     for (var j = 0; j < pageRows.length; j++) { laid.push(y); y += pageRows[j].h; }
 
-    // route line across timed rows on this page
+    // dot y for each row (the stop marker sits below its incoming-leg area)
+    function dotY(m) { return laid[m] + (pageRows[m].it.drive ? LEG_H : 0) + 12; }
+
+    // route line spanning the dots of the timed stops on this page
     var first = -1, last = -1;
     for (var r = 0; r < pageRows.length; r++)
       if (!pageRows[r].it.header && pageRows[r].it.time) { if (first < 0) first = r; last = r; }
     if (first >= 0) {
       ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      ctx.drawLine(lineX, laid[first] + 12, lineX, laid[last] + 12);
-    }
-
-    // drive-time legs, centered in the gap between consecutive stops
-    ctx.setFont(FONT.small); ctx.setColor('#000000');
-    var prevD = -1;
-    for (var q = 0; q < pageRows.length; q++) {
-      var dq = pageRows[q].it;
-      if (dq.header || !dq.time) continue;
-      if (prevD >= 0 && dq.drive) {
-        var my = (laid[prevD] + laid[q]) / 2 + 12;
-        var seg = String(dq.drive).split('·');
-        var t1 = '↓ ' + seg[0].trim();               // drive time
-        var t2 = seg[1] ? seg[1].trim() : '';         // distance
-        var w1 = ctx.measureText(t1).width;
-        ctx.fillText(t1, lineX - 10 - w1, my - (t2 ? 16 : 7));
-        if (t2) { var w2 = ctx.measureText(t2).width; ctx.fillText(t2, lineX - 10 - w2, my + 2); }
-      }
-      prevD = q;
+      ctx.drawLine(lineX, dotY(first), lineX, dotY(last));
     }
 
     for (var m = 0; m < pageRows.length; m++) {
@@ -176,21 +163,34 @@ module.exports = {
         ctx.fillRect(PAD, ry + HEADER_H - 10, W - PAD * 2, RULE);
         continue;
       }
+
+      // incoming drive leg, reserved at the top of this stop's row
+      if (d.drive) {
+        ctx.setFont(FONT.small); ctx.setColor('#000000');
+        var seg = String(d.drive).split('·');
+        var t1 = '↓ ' + seg[0].trim();               // drive time
+        var t2 = seg[1] ? seg[1].trim() : '';         // distance
+        var w1 = ctx.measureText(t1).width;
+        ctx.fillText(t1, lineX - 10 - w1, ry + 2);
+        if (t2) { var w2 = ctx.measureText(t2).width; ctx.fillText(t2, lineX - 10 - w2, ry + 20); }
+      }
+
+      var cTop = ry + (d.drive ? LEG_H : 0);
       if (d.time) {
         ctx.setFont(FONT.small); ctx.setColor('#000000');
         var tw = ctx.measureText(d.time).width;
-        ctx.fillText(d.time, lineX - 10 - tw, ry + 6);
-        ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, ry + 12, 6);
+        ctx.fillText(d.time, lineX - 10 - tw, cTop + 6);
+        ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, cTop + 12, 6);
         ctx.setColor('#000000');
-        if (d.star) ctx.fillCircle(lineX, ry + 12, 5);
-        else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, ry + 12, 5); }
+        if (d.star) ctx.fillCircle(lineX, cTop + 12, 5);
+        else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
       }
       ctx.setFont(FONT.body); ctx.setColor('#000000');
-      ctx.fillText((d.star ? '★ ' : '') + d.title, cx, ry + 3);
+      ctx.fillText((d.star ? '★ ' : '') + d.title, cx, cTop + 3);
       if (d._nl && d._nl.length) {
         ctx.setFont(FONT.small);
         for (var n = 0; n < d._nl.length; n++)
-          ctx.fillText(d._nl[n], cx, ry + TITLE_H + n * NOTE_LINE);
+          ctx.fillText(d._nl[n], cx, cTop + TITLE_H + n * NOTE_LINE);
       }
     }
 
