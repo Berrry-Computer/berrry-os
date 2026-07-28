@@ -40,6 +40,7 @@ typedef struct {
     jobject ref;
     HandleType type;
     int proxy_id;       /* -1 unless this handle is a JS-implemented Proxy */
+    char origin[40];    /* provenance (class/method) for leak reports */
 } Handle;
 
 static JavaVM* g_vm = NULL;
@@ -252,6 +253,19 @@ static void handle_free(JNIEnv* env, int h) {
     g_handles[h].ref = NULL;
     g_handles[h].type = HANDLE_NONE;
     g_handles[h].proxy_id = -1;
+    g_handles[h].origin[0] = '\0';
+}
+
+/* Record who allocated a slot (target class + method) so a later leak report
+ * can name the culprit. Either arg may be NULL. */
+static void handle_set_origin(int h, const char* cls, const char* method) {
+    if (h < 1 || h >= JNI_BRIDGE_MAX_HANDLES) return;
+    if (cls && method)
+        snprintf(g_handles[h].origin, sizeof g_handles[h].origin, "%s.%s", cls, method);
+    else if (cls)
+        snprintf(g_handles[h].origin, sizeof g_handles[h].origin, "%s", cls);
+    else if (method)
+        snprintf(g_handles[h].origin, sizeof g_handles[h].origin, "%s", method);
 }
 
 /* Finalizer — runs on a JSC GC thread, so it must NOT call into JNI. Park the
@@ -283,7 +297,10 @@ static JSValueRef handle_to_js(JSContextRef ctx, int h) {
     return JSObjectMake(ctx, g_handle_class, (void*)(intptr_t)h);
 }
 
-/* Drain finalizer-parked slots on the JS thread (called from jni_bridge_pump). */
+/* Drain finalizer-parked slots on the JS thread (called from jni_bridge_pump).
+ * A slot only reaches the park ring if JS dropped its wrapper WITHOUT calling
+ * release() (release disarms the finalizer), so every one is a genuine leak —
+ * log its origin so the offending call site can be fixed at the source. */
 static void handle_gc_drain(JNIEnv* env) {
     for (;;) {
         int h = 0;
@@ -291,6 +308,9 @@ static void handle_gc_drain(JNIEnv* env) {
         if (g_gc_free_count > 0) h = g_gc_free[--g_gc_free_count];
         pthread_mutex_unlock(&g_gc_mutex);
         if (!h) break;
+        const char* o = (h >= 1 && h < JNI_BRIDGE_MAX_HANDLES
+                         && g_handles[h].origin[0]) ? g_handles[h].origin : "?";
+        LOGI("gc reclaimed leaked handle #%d from %s (missing release())", h, o);
         handle_free(env, h);
     }
 }
@@ -1009,6 +1029,9 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
             break;
         }
     }
+
+    if (r.type == RESULT_HANDLE && r.value.handle > 0)
+        handle_set_origin(r.value.handle, task->class_name, task->method_name);
 
     push_result(r);
     free_task(task);
