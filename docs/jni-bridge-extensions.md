@@ -17,7 +17,69 @@ exposes `findClass`, `newObject`, `call`, `callStatic`, `getField`,
 `getArrayLength` is async: pass a callback, work happens on a detached pthread
 that attaches a JNIEnv, the result is queued and drained from `jni_bridge_pump`
 on the main loop. Object returns are tracked via integer handles
-(`HANDLE_OBJECT`) backed by `NewGlobalRef`; JS must call `release` or leak.
+(`HANDLE_OBJECT`) backed by `NewGlobalRef`; JS should call `release`, but a
+missed release no longer permanently leaks — see Handle lifecycle below.
+
+## Handle lifecycle: release(), JS-GC net, and `using`
+
+The handle table is 256 fixed slots (`jni_bridge.h`). Historically every
+`findClass`/`callStatic`/`call`/`newObject` object result took a slot that JS
+had to `env.jni.release()` by hand, and the deep async callback pyramids in
+`lib/_android.js`, the `location` provider, and the media apps leak a slot on
+any error branch that skips its release. Once the table filled,
+`handle_alloc_global` returned -1 (`LOGE("Handle table full!")`) and *every*
+subsequent alloc failed — which is how a routine SMS send broke: `sms
+transmit()` (`findClass SmsManager` → `getDefault` → `sendTextMessage`) couldn't
+allocate and the send rejected before the radio saw it.
+
+Three layers now keep the table healthy (commits 297d5a7e, 3dc9a2c6):
+
+```
+1. explicit env.jni.release(h)   PRIMARY, eager, deterministic.
+                                 Stays the norm — we are NOT dropping these.
+2. JS-GC reclamation             SAFETY NET for missed releases.
+3. origin canary log             names each leak the net caught.
+```
+
+**JS-GC net.** Transient handles are handed to JS wrapped in a `JniHandle`
+JSClass instead of a bare int. Its `convertToType` returns the int, so every
+existing `h < 0` / `JSValueToNumber` consumer is unchanged. When JS drops the
+wrapper, JSC's GC finalizer (on a GC thread — must not call JNI) parks the slot
+index on a lock-guarded ring; `jni_bridge_pump` drains it on the JS thread with a
+real `JNIEnv`. When the table passes 3/4 full the pump forces a
+`JSGarbageCollect` first. `release()` stays an eager fast-path and disarms the
+wrapper (`JSObjectSetPrivate(o, NULL)`) so a later finalizer can't double-free a
+reused slot. Handles JS caches by value — `getService`, `getActivity` (e.g. the
+battery `_bmHandle`) — are delivered **pinned as plain ints**, never wrapped, so
+nothing collects them out from under a cached number.
+
+**Origin canary.** Because `release()` disarms the finalizer, any slot that
+reaches the drain is a *genuine* missing-release leak. Each async alloc is
+stamped (at the single `run_task` chokepoint) with `class.method`, and the drain
+logs it:
+
+```
+VibeJNI: gc reclaimed leaked handle #42 from android/net/Uri.parse (missing release())
+```
+
+That line is the fix-list: the named call site skipped its release and should be
+corrected at the source. (Handles allocated outside `run_task` — sync
+`getActivity`, array ops — never leak via GC and harmlessly log `from ?`.) This
+reads as a leak *only because* we keep calling `release()` everywhere; if the JS
+were ever refactored to lean fully on GC, the log flips to noise — so don't.
+
+**`using` (deferred, needs a JS engine update).** The ergonomic endgame is
+TC39 Explicit Resource Management: give `JniHandle` a `[Symbol.dispose]` that
+calls `release`, then `using h = env.jni.call(...)` frees deterministically at
+scope exit — strictly better than GC timing, with the GC net still catching
+anything unwrapped. **Blocked today by the engine:** the bundled `libjsc.so` is
+`jsc-android` (WebKit ~2019, ICU 64) and ships none of the ERM identifiers
+(`Symbol.dispose`, `asyncDispose`, `SuppressedError`) — `using` won't even parse.
+A second blocker is API shape: `using`'s lexical disposal only fits
+`async`/`await` code, so the callback pyramids would need promisifying first
+(some helpers like `_content.js` already return Promises). Plan: revisit after
+the JS engine is upgraded to a modern JSC — the `JniHandle` wrapper is already
+the hook for `Symbol.dispose`.
 
 ## What the current bridge cannot do
 
