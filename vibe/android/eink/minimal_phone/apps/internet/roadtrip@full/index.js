@@ -92,7 +92,8 @@ module.exports = {
       return;
     }
 
-    var timeW = 52, lineX = PAD + timeW + 12, cx = lineX + 16, cw = W - cx - PAD;
+    // left band holds the time column (arrival times + drive legs), line at its edge
+    var timeW = 96, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
 
     // --- subtitle band ---
     var top = 0;
@@ -149,6 +150,21 @@ module.exports = {
       ctx.drawLine(lineX, laid[first] + 12, lineX, laid[last] + 12);
     }
 
+    // drive-time legs, centered in the gap between consecutive stops
+    ctx.setFont(FONT.small); ctx.setColor('#000000');
+    var prevD = -1;
+    for (var q = 0; q < pageRows.length; q++) {
+      var dq = pageRows[q].it;
+      if (dq.header || !dq.time) continue;
+      if (prevD >= 0 && dq.drive) {
+        var my = (laid[prevD] + laid[q]) / 2 + 12;
+        var lbl = '↓ ' + dq.drive;
+        var lw = ctx.measureText(lbl).width;
+        ctx.fillText(lbl, lineX - 10 - lw, my - 7);
+      }
+      prevD = q;
+    }
+
     for (var m = 0; m < pageRows.length; m++) {
       var d = pageRows[m].it, ry = laid[m];
       if (d.header) {
@@ -159,7 +175,8 @@ module.exports = {
       }
       if (d.time) {
         ctx.setFont(FONT.small); ctx.setColor('#000000');
-        ctx.fillText(d.time, PAD, ry + 6);
+        var tw = ctx.measureText(d.time).width;
+        ctx.fillText(d.time, lineX - 10 - tw, ry + 6);
         ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, ry + 12, 6);
         ctx.setColor('#000000');
         if (d.star) ctx.fillCircle(lineX, ry + 12, 5);
