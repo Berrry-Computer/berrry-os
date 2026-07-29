@@ -221,6 +221,7 @@ module.exports = {
       { spec: 'app.weather@full()', label: 'Weather' },
       { spec: 'app.map@full()', label: 'Map' },
       { spec: 'app.food@full()', label: 'Food' },
+      { spec: 'app.recipes@full()', label: 'Recipes' },
       { spec: 'app.sfevents@full()', label: 'Bay Events' },
       { spec: 'app.soccer@full()', label: 'Soccer' },
       { spec: 'app.dictionary@full()', label: 'Dict' },
