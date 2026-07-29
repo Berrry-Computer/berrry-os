@@ -680,6 +680,7 @@ function setAppTask(env, label) {
   env.jni.findClass('android/app/ActivityManager$TaskDescription', function(err, cls) {
     if (err || cls == null || cls < 0) return;
     env.jni.newObject(cls, '(Ljava/lang/String;)V', [label], function(e2, td) {
+      env.jni.release(cls);                 // done with the class ref (was leaking every label change)
       if (e2 || td == null || td < 0) return;
       env.jni.call(a, 'setTaskDescription',
         '(Landroid/app/ActivityManager$TaskDescription;)V', [td], function() {
