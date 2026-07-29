@@ -45,19 +45,33 @@ function wrap(ctx, text, maxW) {
 var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42, LEG_H = 38;
 
 // ---- location awareness -------------------------------------------------
-// Kick off a fix once per process, stash it on env.cache. get() gives the
-// immediate last-known fix; getFresh() upgrades to a live GPS fix when it
-// lands. Each jni callback makes jni_bridge_pump() flag needs_render, so the
-// re-render picks up the cached fix with no timer.
+// Kick off a fix and stash it on env.cache. get() gives the immediate
+// last-known fix; getFresh() upgrades to a live GPS fix when it lands. Each jni
+// callback makes jni_bridge_pump() flag needs_render, so the re-render picks up
+// the cached fix with no timer. The in-flight flag is CLEARED when get()
+// settles (success or failure) and a timestamp gates retries, so a failed
+// attempt (e.g. earlier handle-table exhaustion) never latches — it just backs
+// off and retries. env.cache survives hot reload, hence the backoff, not a
+// once-per-process guard.
 function ensureFix(env) {
   if (!env.cache) return;
-  if (env.cache('_fix') || env.cache('_locBusy')) return;
+  if (env.cache('_fix')) return;               // already have a fix
+  if (env.cache('_locPending')) return;        // attempt in flight
+  var now = Date.now();
+  if (now - (env.cache('_locTs') || 0) < 8000) return;   // backoff between tries
   var loc;
   try { loc = require('location'); } catch (e) { return; }
-  env.cache('_locBusy', 1);
+  env.cache('_locPending', 1);
+  env.cache('_locTs', now);
+  // get() resolves/rejects quickly (last-known cache), so clear the in-flight
+  // flag here — that's what lets a later render retry if this attempt found
+  // nothing.
   loc.get(env).then(function (f) {
     if (f && !env.cache('_fix')) env.cache('_fix', f);
-  }).catch(function () {});
+    env.cache('_locPending', null);
+  }).catch(function () { env.cache('_locPending', null); });
+  // getFresh() may never settle (no internal timeout); treat it as a pure
+  // upgrade and don't gate the pending flag on it.
   loc.getFresh(env).then(function (f) {
     if (f) { f.fresh = true; env.cache('_fix', f); }
   }).catch(function (e) { env.log && env.log('roadtrip loc: ' + e); });
