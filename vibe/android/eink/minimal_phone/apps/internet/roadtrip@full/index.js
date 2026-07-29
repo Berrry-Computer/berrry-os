@@ -51,29 +51,39 @@ var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42, LEG_H = 38;
 // the cached fix with no timer. The in-flight flag is CLEARED when get()
 // settles (success or failure) and a timestamp gates retries, so a failed
 // attempt (e.g. earlier handle-table exhaustion) never latches — it just backs
-// off and retries. env.cache survives hot reload, hence the backoff, not a
-// once-per-process guard.
+// off and retries.
+//
+// IMPORTANT: the fix is stored via cacheShared, NOT cache. The location
+// provider resolves through env.jni.call callbacks, which run during
+// jni_bridge_pump with NO active widget — and env.cache (per-widget) no-ops
+// when there's no active widget, so the write would silently vanish.
+// cacheShared uses a fixed namespace and works from any async context. Keys are
+// prefixed to stay clear of other widgets; the fix is global anyway.
+var LC_FIX = 'roadtrip_fix', LC_PEND = 'roadtrip_locPending', LC_TS = 'roadtrip_locTs';
+
+function getFix(env) { return env.cacheShared && env.cacheShared(LC_FIX); }
+
 function ensureFix(env) {
-  if (!env.cache) return;
-  if (env.cache('_fix')) return;               // already have a fix
-  if (env.cache('_locPending')) return;        // attempt in flight
+  if (!env.cacheShared) return;
+  if (env.cacheShared(LC_FIX)) return;               // already have a fix
+  if (env.cacheShared(LC_PEND)) return;              // attempt in flight
   var now = Date.now();
-  if (now - (env.cache('_locTs') || 0) < 8000) return;   // backoff between tries
+  if (now - (env.cacheShared(LC_TS) || 0) < 8000) return;   // backoff between tries
   var loc;
   try { loc = require('location'); } catch (e) { return; }
-  env.cache('_locPending', 1);
-  env.cache('_locTs', now);
+  env.cacheShared(LC_PEND, 1);
+  env.cacheShared(LC_TS, now);
   // get() resolves/rejects quickly (last-known cache), so clear the in-flight
   // flag here — that's what lets a later render retry if this attempt found
   // nothing.
   loc.get(env).then(function (f) {
-    if (f && !env.cache('_fix')) env.cache('_fix', f);
-    env.cache('_locPending', null);
-  }).catch(function () { env.cache('_locPending', null); });
+    if (f && !env.cacheShared(LC_FIX)) env.cacheShared(LC_FIX, f);
+    env.cacheShared(LC_PEND, null);
+  }).catch(function () { env.cacheShared(LC_PEND, null); });
   // getFresh() may never settle (no internal timeout); treat it as a pure
   // upgrade and don't gate the pending flag on it.
   loc.getFresh(env).then(function (f) {
-    if (f) { f.fresh = true; env.cache('_fix', f); }
+    if (f) { f.fresh = true; env.cacheShared(LC_FIX, f); }
   }).catch(function (e) { env.log && env.log('roadtrip loc: ' + e); });
 }
 
@@ -182,7 +192,7 @@ module.exports = {
     var timeW = 80, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
 
     // --- location: mark where you are + build a live status line ---
-    var fix = env.cache && env.cache('_fix');
+    var fix = getFix(env);
     var near = fix ? nearestStop(trip.items, fix) : null;
     var locLine = null;
     for (var t0 = 0; t0 < trip.items.length; t0++) {
