@@ -1,0 +1,36 @@
+{
+  "host": "barjuillet.com",
+  "type": "venue",
+  "name": "Bar Juillet",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "47 N Main St, Ashland, OR",
+  "lat": 42.1975938,
+  "lon": -122.715739,
+  "geo_verified": true,
+  "url": "https://www.barjuillet.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu"
+        ],
+        "act": "Bar Juillet natural wine bar",
+        "genre": "wine bar",
+        "start": 16,
+        "end": 21,
+        "cat": "nightlife",
+        "note": "Wine bar; closes 9pm Tue",
+        "url": "https://www.barjuillet.com/"
+      }
+    ]
+  },
+  "genre": "natural wine bar",
+  "active": true,
+  "notes": "Mon-Thu 4-9pm, Fri-Sat 4-10pm. Wine bar; closes 9pm Tue."
+}

@@ -1,0 +1,39 @@
+{
+  "host": "oberonsashland.com",
+  "type": "venue",
+  "name": "Oberon's Cocktail Bar & Restaurant",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "45 N Main St, Ashland, OR",
+  "lat": 42.1983814,
+  "lon": -122.7161058,
+  "geo_verified": true,
+  "url": "https://www.oberonsashland.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat",
+          "sun"
+        ],
+        "act": "Oberon's cocktails + live music (most nights)",
+        "genre": "cocktail bar",
+        "start": 20,
+        "end": 24,
+        "cat": "nightlife",
+        "note": "Open till 12am",
+        "url": "https://www.oberonsashland.com/events-1"
+      }
+    ]
+  },
+  "genre": "cocktail bar / live music",
+  "active": true,
+  "notes": "Open Mon-Sun 4pm-12am. Live music almost nightly; no specific act confirmed for this Tue."
+}

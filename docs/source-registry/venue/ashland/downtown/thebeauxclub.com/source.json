@@ -1,0 +1,39 @@
+{
+  "host": "thebeauxclub.com",
+  "type": "venue",
+  "name": "The Beaux Club",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "347 E Main St, Ashland, OR",
+  "lat": 42.1950156,
+  "lon": -122.7105945,
+  "geo_verified": true,
+  "url": "https://www.facebook.com/p/The-Beaux-Club-100089689848538/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat",
+          "sun"
+        ],
+        "act": "The Beaux Club (late-night)",
+        "genre": "dive bar",
+        "start": 20,
+        "end": 2,
+        "cat": "nightlife",
+        "note": "Latest bar in town - open till 2am",
+        "url": "https://www.facebook.com/p/The-Beaux-Club-100089689848538/"
+      }
+    ]
+  },
+  "genre": "dive / cocktail bar",
+  "active": true,
+  "notes": "Open 7 days 1pm-2am; latest last-call in Ashland. Happy hour 3-7pm. FB/IG only, no ticketing."
+}

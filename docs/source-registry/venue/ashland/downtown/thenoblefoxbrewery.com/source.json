@@ -1,0 +1,39 @@
+{
+  "host": "thenoblefoxbrewery.com",
+  "type": "venue",
+  "name": "The Noble Fox Restaurant & Brewery",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "101 Oak St, Ashland, OR",
+  "lat": 42.1976099,
+  "lon": -122.7144611,
+  "geo_verified": true,
+  "url": "https://thenoblefoxbrewery.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat",
+          "sun"
+        ],
+        "act": "The Noble Fox brewery + arcade",
+        "genre": "brewery",
+        "start": 16,
+        "end": 22,
+        "cat": "nightlife",
+        "note": "Brewery/arcade/patio; closes 10pm",
+        "url": "https://thenoblefoxbrewery.com/"
+      }
+    ]
+  },
+  "genre": "brewery / pub",
+  "active": true,
+  "notes": "Tue 11am-10pm. 10-bbl brewery, arcade, patio. Taproom closes 10pm - shut by late night."
+}

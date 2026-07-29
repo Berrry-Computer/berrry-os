@@ -1,0 +1,35 @@
+{
+  "host": "local31pub.ai",
+  "type": "venue",
+  "name": "Local 31 Pub",
+  "city": "ashland",
+  "hood": "downtown",
+  "address": "31 Water St, Ashland, OR",
+  "lat": 42.1985182,
+  "lon": -122.7154993,
+  "geo_verified": true,
+  "url": "https://local31pub.ai/",
+  "access": "direct",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "tue",
+          "wed"
+        ],
+        "act": "Tuesday Karaoke",
+        "genre": "karaoke",
+        "start": 21,
+        "end": 24,
+        "price": "No cover",
+        "cat": "nightlife",
+        "note": "Krank It Up Karaoke; bar open till 1am",
+        "url": "https://local31pub.ai/ashland-live-music/"
+      }
+    ]
+  },
+  "genre": "pub / karaoke / live music",
+  "active": true,
+  "notes": "Open Tue-Sat 4:30pm-1am. Krank It Up Karaoke Tue & Wed 9pm. Regional/touring bands, Ashland Rock Night, Irish sessions on other nights."
+}
