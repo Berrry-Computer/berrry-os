@@ -44,6 +44,74 @@ function wrap(ctx, text, maxW) {
 
 var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42, LEG_H = 38;
 
+// ---- location awareness -------------------------------------------------
+// Kick off a fix once per process, stash it on env.cache. get() gives the
+// immediate last-known fix; getFresh() upgrades to a live GPS fix when it
+// lands. Each jni callback makes jni_bridge_pump() flag needs_render, so the
+// re-render picks up the cached fix with no timer.
+function ensureFix(env) {
+  if (!env.cache) return;
+  if (env.cache('_fix') || env.cache('_locBusy')) return;
+  var loc;
+  try { loc = require('location'); } catch (e) { return; }
+  env.cache('_locBusy', 1);
+  loc.get(env).then(function (f) {
+    if (f && !env.cache('_fix')) env.cache('_fix', f);
+  }).catch(function () {});
+  loc.getFresh(env).then(function (f) {
+    if (f) { f.fresh = true; env.cache('_fix', f); }
+  }).catch(function (e) { env.log && env.log('roadtrip loc: ' + e); });
+}
+
+function haversineMi(a, b, lat, lng) {
+  var R = 3958.8, toR = Math.PI / 180;
+  var dLat = (lat - a) * toR, dLng = (lng - b) * toR;
+  var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(a * toR) * Math.cos(lat * toR) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+}
+
+function parseMins(drive) {
+  if (!drive) return 0;
+  var t = String(drive).split('·')[0].trim();     // "1h05" | "50m" | "20m"
+  var h = /(\d+)\s*h/.exec(t), m = /(\d+)\s*h?\s*0*(\d+)?\s*m?/.exec(t);
+  if (h) { var mm = /h\s*0*(\d+)/.exec(t); return (+h[1]) * 60 + (mm ? +mm[1] : 0); }
+  var mo = /(\d+)\s*m/.exec(t);
+  return mo ? +mo[1] : 0;
+}
+
+// Match the fix to the nearest timed stop with coords. Returns {idx, mi}
+// into the trip.items array, or null.
+function nearestStop(items, fix) {
+  var best = null;
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (it.lat == null || it.lng == null) continue;
+    var mi = haversineMi(fix.lat, fix.lng, it.lat, it.lng);
+    if (!best || mi < best.mi) best = { idx: i, mi: mi };
+  }
+  return best;
+}
+
+// Sum drive minutes of the legs still ahead of the nearest stop, to Ashland.
+function etaMins(items, nearIdx) {
+  var mins = 0;
+  for (var i = nearIdx + 1; i < items.length; i++) {
+    if (items[i].header) break;
+    if (items[i].drive) mins += parseMins(items[i].drive);
+  }
+  return mins;
+}
+
+function agoStr(ms) {
+  if (ms == null) return '';
+  var s = Math.round(ms / 1000);
+  if (s < 90) return s + 's ago';
+  var m = Math.round(s / 60);
+  if (m < 90) return m + 'm ago';
+  return Math.round(m / 60) + 'h ago';
+}
+
 // Measure a row's height (also caches wrapped note lines on the item).
 // A stop with an incoming drive leg reserves LEG_H at its top so the leg
 // always travels with its destination stop (never orphaned by a page break).
@@ -87,6 +155,8 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
+    ensureFix(env);
+
     var trip = loadTrip(env);
     if (!trip || !trip.items) {
       ctx.setFont(FONT.body);
@@ -97,13 +167,46 @@ module.exports = {
     // left band holds the time column (arrival times + drive legs), line at its edge
     var timeW = 80, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
 
+    // --- location: mark where you are + build a live status line ---
+    var fix = env.cache && env.cache('_fix');
+    var near = fix ? nearestStop(trip.items, fix) : null;
+    var locLine = null;
+    for (var t0 = 0; t0 < trip.items.length; t0++) {
+      trip.items[t0]._here = false; trip.items[t0]._passed = false;
+    }
+    if (near) {
+      trip.items[near.idx]._here = true;
+      for (var p = 0; p < near.idx; p++)
+        if (trip.items[p].lat != null) trip.items[p]._passed = true;
+      var here = trip.items[near.idx];
+      var eta = etaMins(trip.items, near.idx);
+      var whenFix = fix.age != null ? ' · ' + agoStr(fix.age) : '';
+      if (eta > 0) {
+        var eh = Math.floor(eta / 60), em = eta % 60;
+        var etaS = eh ? (eh + 'h' + (em ? ('0' + em).slice(-2) : '')) : (em + 'm');
+        locLine = '▶ Near ' + here.title.split('—')[0].trim() +
+          ' · ~' + etaS + ' driving to Ashland' + whenFix;
+      } else {
+        locLine = '▶ You’re in Ashland' + whenFix;
+      }
+    }
+
     // --- subtitle band ---
     var top = 0;
-    if (trip.subtitle) {
+    if (trip.subtitle || locLine) {
       ctx.setFont(FONT.small);
-      var sub = wrap(ctx, trip.subtitle, W - PAD * 2);
-      for (var s = 0; s < sub.length; s++) ctx.fillText(sub[s], PAD, 4 + s * NOTE_LINE);
-      top = 4 + sub.length * NOTE_LINE + 6;
+      var top0 = 4;
+      if (trip.subtitle) {
+        var sub = wrap(ctx, trip.subtitle, W - PAD * 2);
+        for (var s = 0; s < sub.length; s++) ctx.fillText(sub[s], PAD, top0 + s * NOTE_LINE);
+        top0 += sub.length * NOTE_LINE;
+      }
+      if (locLine) {
+        var ll = wrap(ctx, locLine, W - PAD * 2);
+        for (var l = 0; l < ll.length; l++) ctx.fillText(ll[l], PAD, top0 + l * NOTE_LINE);
+        top0 += ll.length * NOTE_LINE;
+      }
+      top = top0 + 6;
       ctx.setColor('#000000');
       ctx.fillRect(PAD, top, W - PAD * 2, RULE);
       top += 10;
@@ -180,13 +283,17 @@ module.exports = {
         ctx.setFont(FONT.small); ctx.setColor('#000000');
         var tw = ctx.measureText(d.time).width;
         ctx.fillText(d.time, lineX - 10 - tw, cTop + 6);
-        ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, cTop + 12, 6);
+        ctx.setColor('#FFFFFF'); ctx.fillCircle(lineX, cTop + 12, d._here ? 8 : 6);
         ctx.setColor('#000000');
-        if (d.star) ctx.fillCircle(lineX, cTop + 12, 5);
+        if (d._here) {                                  // bullseye = you are here
+          ctx.fillCircle(lineX, cTop + 12, 4);
+          ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 8);
+        } else if (d.star) ctx.fillCircle(lineX, cTop + 12, 5);
         else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
       }
       ctx.setFont(FONT.body); ctx.setColor('#000000');
-      ctx.fillText((d.star ? '★ ' : '') + d.title, cx, cTop + 3);
+      var pre = d._here ? '▶ ' : (d._passed ? '✓ ' : (d.star ? '★ ' : ''));
+      ctx.fillText(pre + d.title, cx, cTop + 3);
       if (d._nl && d._nl.length) {
         ctx.setFont(FONT.small);
         for (var n = 0; n < d._nl.length; n++)
