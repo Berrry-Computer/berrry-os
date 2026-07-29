@@ -224,7 +224,28 @@ static int handle_alloc_global(jobject global_ref, HandleType type) {
             return i;
         }
     }
-    LOGE("Handle table full!");
+    /* Table exhausted. Dump a histogram of slot origins (rate-limited) so a
+     * PINNED or live-referenced leak — which the GC-drain canary never sees —
+     * can be named. Aggregate by origin string; O(n^2) over 256 slots is fine
+     * at this failure rate. */
+    static int full_count = 0;
+    if ((full_count++ % 128) == 0) {
+        LOGE("Handle table full! origin histogram:");
+        char seen[JNI_BRIDGE_MAX_HANDLES] = {0};
+        for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
+            if (g_handles[i].type == HANDLE_NONE || seen[i]) continue;
+            const char* oi = g_handles[i].origin[0] ? g_handles[i].origin : "?";
+            int n = 0;
+            for (int j = i; j < JNI_BRIDGE_MAX_HANDLES; j++) {
+                if (g_handles[j].type == HANDLE_NONE) continue;
+                const char* oj = g_handles[j].origin[0] ? g_handles[j].origin : "?";
+                if (strcmp(oi, oj) == 0) { seen[j] = 1; n++; }
+            }
+            LOGE("  %4d x %s", n, oi);
+        }
+    } else {
+        LOGE("Handle table full!");
+    }
     return -1;
 }
 
@@ -1446,17 +1467,25 @@ static JSValueRef js_jni_release(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeUndefined(ctx);
 }
 
-/* env.jni.getActivity() — sync, returns cached handle */
+/* env.jni.getActivity() — sync, returns a single cached handle.
+ *
+ * The activity handle stores a NewGlobalRef(g_activity), whose pointer never
+ * equals g_activity, so the old "find existing" scan (g_handles[i].ref ==
+ * g_activity) never matched and every call leaked a fresh slot. Since the
+ * handle is returned as a bare int (no GC wrapper) and callers treat it as
+ * cached (never release), that leak was permanent and invisible to the GC
+ * canary — the terminal watchdog alone exhausted the 256-slot table in minutes.
+ * Cache the slot index and reuse it. */
+static int g_activity_handle = 0;
 static JSValueRef js_jni_getActivity(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (!g_activity) return JSValueMakeNumber(ctx, -1);
 
-    /* Find existing handle */
-    for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
-        if (g_handles[i].ref == g_activity) return JSValueMakeNumber(ctx, i);
-    }
+    /* Reuse the cached slot if still live (survives if a caller released it). */
+    if (g_activity_handle > 0 && handle_get(g_activity_handle) != NULL)
+        return JSValueMakeNumber(ctx, g_activity_handle);
 
-    /* Allocate new handle */
+    /* Allocate once, then remember it. */
     JNIEnv* env;
     int attached = 0;
     if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
@@ -1467,6 +1496,7 @@ static JSValueRef js_jni_getActivity(JSContextRef ctx, JSObjectRef function,
     int h = handle_alloc_global(gref, HANDLE_OBJECT);
     if (h < 0) (*env)->DeleteGlobalRef(env, gref);
     if (attached) (*g_vm)->DetachCurrentThread(g_vm);
+    if (h > 0) { g_activity_handle = h; handle_set_origin(h, "getActivity", NULL); }
     return JSValueMakeNumber(ctx, h);
 }
 
@@ -2827,6 +2857,7 @@ void jni_bridge_destroy(void) {
     if (g_activity) {
         (*env)->DeleteGlobalRef(env, g_activity);
         g_activity = NULL;
+        g_activity_handle = 0;   /* stale slot; getActivity() re-allocates + re-caches */
     }
 
     g_ctx = NULL;
