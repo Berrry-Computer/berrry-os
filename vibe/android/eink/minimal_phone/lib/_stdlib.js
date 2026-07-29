@@ -674,6 +674,15 @@ function minimizeApp(env) {
 function setAppTask(env, label) {
   if (!env.jni || !label) return;
   if (env.cacheShared('taskLabel') === label) return;
+  // Rate-limit the JNI chain: a dynamic title (live ETA, tab count) would
+  // otherwise fire findClass->newObject->setTaskDescription every render, and
+  // any in-flight chain orphaned by the next render leaks handles faster than
+  // GC reclaims. The recents card doesn't need sub-2s updates; the final label
+  // still lands within the window. Don't stamp taskLabel until we actually
+  // fire, so a throttled change isn't wrongly marked applied.
+  var now = Date.now();
+  if (now - (env.cacheShared('_taskTs') || 0) < 2000) return;
+  env.cacheShared('_taskTs', now);
   env.cacheShared('taskLabel', label);  // optimistic: avoid re-entrancy storms
   var a = env.jni.getActivity();
   if (a == null || a < 0) return;
@@ -681,7 +690,10 @@ function setAppTask(env, label) {
     if (err || cls == null || cls < 0) return;
     env.jni.newObject(cls, '(Ljava/lang/String;)V', [label], function(e2, td) {
       env.jni.release(cls);                 // done with the class ref (was leaking every label change)
-      if (e2 || td == null || td < 0) return;
+      if (e2 || td == null || td < 0) {
+        if (td != null && td >= 0) env.jni.release(td);   // release on error path too
+        return;
+      }
       env.jni.call(a, 'setTaskDescription',
         '(Landroid/app/ActivityManager$TaskDescription;)V', [td], function() {
           env.jni.release(td);
