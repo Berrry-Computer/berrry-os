@@ -113,6 +113,99 @@ function renderList(ctx, env, recipes) {
   }
 }
 
+// ── process matrix (the layout from the source photo) ───────────────────────
+// Ingredients down the left; merged action/process cells flow across the grid.
+// Model in recipe.matrix: { colw:[..per column incl. ingredient col..],
+//   banner:[full-width rows], cells:[{c:gridColIdx, r:[r0,r1], t:text}] }.
+function buildMatrix(ctx, r, w) {
+  var m = r.matrix, R = r.ingredients.length, cols = m.colw.length;
+  var Fi = 13, LHi = 15, Fc = 12, LHc = 14, Fb = 14, bH = 22, pad = 4;
+
+  // scale column weights to available width
+  var sum = 0, i;
+  for (i = 0; i < cols; i++) sum += m.colw[i];
+  var colX = [0], colW = [];
+  for (i = 0; i < cols; i++) colW[i] = Math.round(m.colw[i] * w / sum);
+  var acc = 0;
+  for (i = 0; i < cols; i++) { colX[i] = acc; acc += colW[i]; }
+  colX[cols] = w; colW[cols - 1] = w - colX[cols - 1];
+
+  // ingredient wrap + per-row heights
+  ctx.setFont(Fi);
+  var ingLines = [], rowH = [], totalRows = 0;
+  for (i = 0; i < R; i++) {
+    var it = r.ingredients[i];
+    var lines = wrapText(ctx, (it.amt ? it.amt + ' ' : '') + it.item, colW[0] - 8);
+    ingLines.push(lines);
+    var h = Math.max(30, lines.length * LHi + 2 * pad);
+    rowH.push(h); totalRows += h;
+  }
+  var bannerN = (m.banner || []).length;
+  var height = bannerN * bH + totalRows;
+
+  function cellsFor(c) {
+    if (c === 0) {
+      var a = [];
+      for (var j = 0; j < R; j++) a.push({ r0: j, r1: j, ing: j });
+      return a;
+    }
+    var list = (m.cells || []).filter(function (x) { return x.c === c; })
+      .map(function (x) { return { r0: x.r[0], r1: x.r[1], t: x.t }; });
+    list.sort(function (a, b) { return a.r0 - b.r0; });
+    var full = [], next = 0;
+    for (var k = 0; k < list.length; k++) {
+      if (list[k].r0 > next) full.push({ r0: next, r1: list[k].r0 - 1, t: '' });
+      full.push(list[k]); next = list[k].r1 + 1;
+    }
+    if (next < R) full.push({ r0: next, r1: R - 1, t: '' });
+    return full;
+  }
+
+  function draw(x, y) {
+    ctx.setColor('#000000'); ctx.setLineWidth(1);
+    var by = y;
+    for (var b = 0; b < bannerN; b++) {
+      ctx.setFont(Fb);
+      var t = m.banner[b], tw = ctx.measureText(t).width;
+      ctx.fillText(t, x + (w - tw) / 2, by + (bH - Fb) / 2);
+      ctx.fillRect(x, by + bH, w, 1);
+      by += bH;
+    }
+    var gridTop = by, rowY = [gridTop];
+    for (var i2 = 0; i2 < R; i2++) rowY.push(rowY[i2] + rowH[i2]);
+    var gridBottom = rowY[R];
+    // outer border
+    ctx.fillRect(x, y, w, 1);
+    ctx.fillRect(x, gridBottom, w, 1);
+    ctx.fillRect(x, y, 1, gridBottom - y);
+    ctx.fillRect(x + w - 1, y, 1, gridBottom - y);
+    // vertical separators (grid area only — banner rows are full width)
+    for (var c = 1; c < cols; c++) ctx.fillRect(x + colX[c], gridTop, 1, gridBottom - gridTop);
+    // cells per column
+    for (var cc = 0; cc < cols; cc++) {
+      var cellList = cellsFor(cc), cx = x + colX[cc], cw = colW[cc];
+      for (var k = 0; k < cellList.length; k++) {
+        var cell = cellList[k];
+        var ct = rowY[cell.r0], cb = rowY[cell.r1 + 1], chh = cb - ct;
+        if (cell.r1 < R - 1) ctx.fillRect(cx, cb, cw, 1);   // cell bottom border
+        if (cc === 0) {
+          ctx.setFont(Fi);
+          var ln = ingLines[cell.ing], ty = ct + (chh - ln.length * LHi) / 2;
+          for (var li = 0; li < ln.length; li++) ctx.fillText(ln[li], cx + 5, ty + li * LHi);
+        } else if (cell.t) {
+          ctx.setFont(Fc);
+          var ln2 = wrapText(ctx, cell.t, cw - 6), ty2 = ct + (chh - ln2.length * LHc) / 2;
+          for (var lj = 0; lj < ln2.length; lj++) {
+            var lw = ctx.measureText(ln2[lj]).width;
+            ctx.fillText(ln2[lj], cx + (cw - lw) / 2, ty2 + lj * LHc);
+          }
+        }
+      }
+    }
+  }
+  return { height: height, draw: draw };
+}
+
 // ── detail card (scrollable) ────────────────────────────────────────────────
 function detailBlocks(ctx, env, r, W) {
   // Build a flat list of {kind, ...} render blocks with measured heights.
@@ -134,27 +227,32 @@ function detailBlocks(ctx, env, r, W) {
   }});
 
   blocks.push(ruleBlock(innerW));
-  blocks.push(headingBlock('Ingredients'));
 
-  var ings = r.ingredients || [];
-  for (var k = 0; k < ings.length; k++) {
-    (function (it) {
-      ctx.setFont(FONT.body);
-      var label = (it.amt ? it.amt + '  ' : '') + it.item;
-      var lines = wrapText(ctx, label, innerW - 14);
-      var tag = it.action;
-      blocks.push({ h: lines.length * (FONT.body + 4) + 4, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(FONT.body);
-        // bullet
-        ctx.fillCircle(x + 3, y + FONT.body / 2, 2);
-        for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 14, y + i * (FONT.body + 4));
-        if (tag) {
-          ctx.setFont(FONT.small);
-          var tw = ctx.measureText(tag).width;
-          ctx.fillText(tag, x + innerW - tw, y + 2);
-        }
-      }});
-    })(ings[k]);
+  if (r.matrix && r.ingredients) {
+    // The process-matrix layout from the source photo.
+    var mx = buildMatrix(ctx, r, innerW);
+    blocks.push({ h: mx.height + GAP, draw: function (x, y) { mx.draw(x, y); } });
+  } else {
+    blocks.push(headingBlock('Ingredients'));
+    var ings = r.ingredients || [];
+    for (var k = 0; k < ings.length; k++) {
+      (function (it) {
+        ctx.setFont(FONT.body);
+        var label = (it.amt ? it.amt + '  ' : '') + it.item;
+        var lines = wrapText(ctx, label, innerW - 14);
+        var tag = it.action;
+        blocks.push({ h: lines.length * (FONT.body + 4) + 4, draw: function (x, y) {
+          ctx.setColor('#000000'); ctx.setFont(FONT.body);
+          ctx.fillCircle(x + 3, y + FONT.body / 2, 2);
+          for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 14, y + i * (FONT.body + 4));
+          if (tag) {
+            ctx.setFont(FONT.small);
+            var tw = ctx.measureText(tag).width;
+            ctx.fillText(tag, x + innerW - tw, y + 2);
+          }
+        }});
+      })(ings[k]);
+    }
   }
 
   blocks.push(ruleBlock(innerW));
