@@ -296,10 +296,12 @@ function detailBlocks(ctx, env, r, W) {
   }
 }
 
-function renderDetail(ctx, env, recipes) {
+function renderDetail(ctx, env, recipes, slug) {
+  slug = slug || env.state.slug;
   var r = null;
-  for (var i = 0; i < recipes.length; i++) if (recipes[i].slug === env.state.slug) { r = recipes[i]; break; }
-  if (!r) { env.state.view = 'list'; renderList(ctx, env, recipes); return; }
+  for (var i = 0; i < recipes.length; i++) if (recipes[i].slug === slug) { r = recipes[i]; break; }
+  if (!r && recipes.length) r = recipes[0];
+  if (!r) { if (!isEmbedded(env)) { env.state.view = 'list'; renderList(ctx, env, recipes); } return; }
 
   var top = drawHeader(ctx, env, r.title || 'Recipe');
   var W = env.w, H = env.h;
@@ -341,8 +343,22 @@ function renderDetail(ctx, env, recipes) {
 
 function render(ctx, env) {
   var recipes = loadRecipes(env);
-  if (isEmbedded(env)) { renderEmbedded(ctx, env, recipes); return; }
+  var pslug = env.params && env.params.slug;
+
+  // Embedded (modal_host / inline): a slug shows the full matrix detail;
+  // otherwise a compact preview of the most recent recipe.
+  if (isEmbedded(env)) {
+    ctx.clear('#FFFFFF');
+    if (pslug) renderDetail(ctx, env, recipes, pslug);
+    else renderEmbedded(ctx, env, recipes);
+    return;
+  }
+
   ctx.clear('#FFFFFF');
+  // Opened full-screen with a slug param (e.g. navigate) -> jump to detail once.
+  if (pslug && !env.scratch('paramApplied')) {
+    env.state.view = 'detail'; env.state.slug = pslug; env.scratch('paramApplied', 1);
+  }
 
   // Back from detail -> list (before header consumes it in list view)
   if (env.state.view === 'detail') {
