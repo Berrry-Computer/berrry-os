@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
     const char* spec = NULL;
     const char* params_json = NULL;
     const char* state_path = NULL;
+    const char* cache_path = NULL;
     const char* fakes_path = NULL;
     const char* hit_id = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
+        else if (!strcmp(argv[i], "--cache") && i + 1 < argc) cache_path = argv[++i];
         else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--hit") && i + 1 < argc) hit_id = argv[++i];
@@ -163,8 +165,8 @@ int main(int argc, char** argv) {
     }
     if (!spec || w <= 0 || h <= 0) {
         fprintf(stderr,
-            "usage: vibe-testbed <spec> [--params json] [--state f.json] [--fakes fx.json] "
-            "[--hit zoneId] [--out out.png] [--w 600] [--h 800]\n");
+            "usage: vibe-testbed <spec> [--params json] [--state f.json] [--cache f.json] "
+            "[--fakes fx.json] [--hit zoneId] [--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
 
@@ -244,6 +246,22 @@ int main(int argc, char** argv) {
     if (loaded != 0) {
         fprintf(stderr, "error: widget load/eval failed: %s\n", spec);
         return 1;
+    }
+
+    /* Seed env.cache (process-lifetime k/v) under the loaded widget's namespace
+     * — which is widget_id (== spec for a singleton, == instance id for params),
+     * the same ns cache_impl uses. Do this after load so the widget exists, and
+     * before the first render so init()/render() see the injected values (e.g. a
+     * location fix a widget would otherwise fetch async via env.jni). */
+    if (cache_path) {
+        long cn = 0;
+        char* cjson = read_file(cache_path, &cn);
+        if (!cjson) fprintf(stderr, "warn: cannot read --cache %s\n", cache_path);
+        else {
+            if (jsc_seed_cache(jsc, widget_id, cjson) != 0)
+                fprintf(stderr, "warn: --cache JSON must be an object\n");
+            free(cjson);
+        }
     }
 
     /* --hit <id> simulates a tap on a hit zone so tap-driven states (e.g. a

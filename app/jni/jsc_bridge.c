@@ -3906,6 +3906,49 @@ int jsc_params_hash_json(JSCBridge* bridge, const char* params_json,
     return 0;
 }
 
+/* Seed the env.cache namespace `ns` from a JSON object string. Each top-level
+ * key becomes a cache entry whose value is that property's JSON serialization —
+ * exactly what cache_impl would store on env.cache(key, value). Used by the
+ * testbed's --cache flag to inject process-lifetime state (e.g. a location fix)
+ * that a widget would normally obtain from an async source. Returns 0 on
+ * success, -1 on bad args / non-object JSON. */
+int jsc_seed_cache(JSCBridge* bridge, const char* ns, const char* json_obj) {
+    if (!bridge || !bridge->kv || !ns || !json_obj || !json_obj[0]) return -1;
+    JSContextRef ctx = bridge->ctx;
+    JSStringRef str = JSStringCreateWithUTF8CString(json_obj);
+    JSValueRef val = JSValueMakeFromJSONString(ctx, str);
+    JSStringRelease(str);
+    if (!val || !JSValueIsObject(ctx, val)) return -1;
+    JSObjectRef obj = JSValueToObject(ctx, val, NULL);
+    if (!obj) return -1;
+
+    JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, obj);
+    size_t n = JSPropertyNameArrayGetCount(names);
+    for (size_t i = 0; i < n; i++) {
+        JSStringRef nameRef = JSPropertyNameArrayGetNameAtIndex(names, i);
+        size_t kneed = JSStringGetMaximumUTF8CStringSize(nameRef);
+        char* key = (char*)malloc(kneed);
+        if (!key) continue;
+        JSStringGetUTF8CString(nameRef, key, kneed);
+
+        JSValueRef pv = JSObjectGetProperty(ctx, obj, nameRef, NULL);
+        JSStringRef json = JSValueCreateJSONString(ctx, pv, 0, NULL);
+        if (json) {
+            size_t vneed = JSStringGetMaximumUTF8CStringSize(json);
+            char* buf = (char*)malloc(vneed);
+            if (buf) {
+                JSStringGetUTF8CString(json, buf, vneed);
+                kvcache_set(bridge->kv, ns, key, buf);
+                free(buf);
+            }
+            JSStringRelease(json);
+        }
+        free(key);
+    }
+    JSPropertyNameArrayRelease(names);
+    return 0;
+}
+
 Terminal* jsc_terminal_get(JSCBridge* bridge) {
     if (!bridge) return NULL;
     for (int i = 0; i < MAX_TERMINALS; i++)

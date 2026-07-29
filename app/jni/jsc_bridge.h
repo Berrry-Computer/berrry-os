@@ -48,6 +48,7 @@ int jsc_load_widget_with_params_id(JSCBridge* bridge, const char* spec,
                                    char* out_widget_id, int out_size);
 int jsc_params_hash_json(JSCBridge* bridge, const char* params_json,
                          char out_hash[12]);
+int jsc_seed_cache(JSCBridge* bridge, const char* ns, const char* json_obj);
 int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
 #define MAX_TERMINALS 16
 
