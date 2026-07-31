@@ -108,8 +108,7 @@ function renderList(ctx, env, recipes) {
   if (hit && hit.indexOf('open:') === 0) {
     env.state.slug = hit.slice(5);
     env.state.view = 'detail';
-    env.state.scrollY = 0;
-    env.scratch('detScroll', 0);
+    env.scratch('detPage', 0);
   }
 }
 
@@ -119,7 +118,7 @@ function renderList(ctx, env, recipes) {
 //   banner:[full-width rows], cells:[{c:gridColIdx, r:[r0,r1], t:text}] }.
 function buildMatrix(ctx, r, w) {
   var m = r.matrix, R = r.ingredients.length, cols = m.colw.length;
-  var Fi = 13, LHi = 15, Fc = 12, LHc = 14, Fb = 14, bH = 22, pad = 4;
+  var Fi = 15, LHi = 18, Fc = 13, LHc = 15, Fb = 16, bH = 26, pad = 5;
 
   // scale column weights to available width
   var sum = 0, i;
@@ -137,7 +136,7 @@ function buildMatrix(ctx, r, w) {
     var it = r.ingredients[i];
     var lines = wrapText(ctx, (it.amt ? it.amt + ' ' : '') + it.item, colW[0] - 8);
     ingLines.push(lines);
-    var h = Math.max(30, lines.length * LHi + 2 * pad);
+    var h = Math.max(38, lines.length * LHi + 2 * pad);
     rowH.push(h); totalRows += h;
   }
   var bannerN = (m.banner || []).length;
@@ -206,94 +205,88 @@ function buildMatrix(ctx, r, w) {
   return { height: height, draw: draw };
 }
 
-// ── detail card (scrollable) ────────────────────────────────────────────────
-function detailBlocks(ctx, env, r, W) {
-  // Build a flat list of {kind, ...} render blocks with measured heights.
-  var innerW = W - PAD * 2;
-  var blocks = [];
-  ctx.setFont(FONT.title);
-  var tl = wrapText(ctx, r.title || 'Recipe', innerW);
-  blocks.push({ h: tl.length * (FONT.title + 3) + 4, draw: function (x, y) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.title);
-    for (var i = 0; i < tl.length; i++) { ctx.fillText(tl[i], x, y + i * (FONT.title + 3)); }
-  }});
+// ── detail: paged (page 1 = process matrix, following pages = method) ────────
+// Bigger fonts than a scroll view allows, since each page holds less.
+var MFONT = 20, MLH = 26, MGUT = 34;   // method step font / line height / number gutter
 
+function metaBlock(ctx, r, innerW) {
   var meta = [];
   if (r.servings) meta.push(r.servings);
   if (r.oven) meta.push('Oven ' + r.oven);
-  if (meta.length) blocks.push({ h: FONT.small + GAP, draw: function (x, y) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, meta.join('  •  '), innerW), x, y);
-  }});
+  if (!meta.length) return null;
+  var txt = meta.join('  •  ');
+  return { h: FONT.body + GAP, draw: function (x, y) {
+    ctx.setColor('#000000'); ctx.setFont(FONT.body);
+    ctx.fillText(truncateText(ctx, txt, innerW), x, y);
+  }};
+}
 
-  blocks.push(ruleBlock(innerW));
-
+function matrixPageBlocks(ctx, r, innerW) {
+  var blocks = [];
+  var mb = metaBlock(ctx, r, innerW);
+  if (mb) blocks.push(mb);
   if (r.matrix && r.ingredients) {
-    // The process-matrix layout from the source photo.
     var mx = buildMatrix(ctx, r, innerW);
-    blocks.push({ h: mx.height + GAP, draw: function (x, y) { mx.draw(x, y); } });
+    blocks.push({ h: mx.height, draw: function (x, y) { mx.draw(x, y); } });
   } else {
-    blocks.push(headingBlock('Ingredients'));
+    // Fallback ingredient list at body font.
     var ings = r.ingredients || [];
     for (var k = 0; k < ings.length; k++) {
       (function (it) {
         ctx.setFont(FONT.body);
-        var label = (it.amt ? it.amt + '  ' : '') + it.item;
-        var lines = wrapText(ctx, label, innerW - 14);
-        var tag = it.action;
-        blocks.push({ h: lines.length * (FONT.body + 4) + 4, draw: function (x, y) {
+        var label = (it.amt ? it.amt + '  ' : '') + it.item + (it.action ? '  — ' + it.action : '');
+        var lines = wrapText(ctx, label, innerW - 16);
+        blocks.push({ h: lines.length * (FONT.body + 6) + 4, draw: function (x, y) {
           ctx.setColor('#000000'); ctx.setFont(FONT.body);
           ctx.fillCircle(x + 3, y + FONT.body / 2, 2);
-          for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 14, y + i * (FONT.body + 4));
-          if (tag) {
-            ctx.setFont(FONT.small);
-            var tw = ctx.measureText(tag).width;
-            ctx.fillText(tag, x + innerW - tw, y + 2);
-          }
+          for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 16, y + i * (FONT.body + 6));
         }});
       })(ings[k]);
     }
   }
+  return blocks;
+}
 
-  blocks.push(ruleBlock(innerW));
-  blocks.push(headingBlock('Method'));
-
+function methodBlocks(ctx, r, innerW) {
+  var blocks = [];
+  blocks.push({ h: FONT.title + GAP, draw: function (x, y) {
+    ctx.setColor('#000000'); ctx.setFont(FONT.title);
+    ctx.fillText('Method', x, y);
+    ctx.setLineWidth(RULE); ctx.fillRect(x, y + FONT.title + 4, innerW, RULE);
+  }});
   var steps = r.steps || [];
   for (var s = 0; s < steps.length; s++) {
     (function (n, txt) {
-      ctx.setFont(FONT.body);
-      var lines = wrapText(ctx, txt, innerW - 30);
-      blocks.push({ h: lines.length * (FONT.body + 5) + 8, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(FONT.body);
+      ctx.setFont(MFONT);
+      var lines = wrapText(ctx, txt, innerW - MGUT);
+      blocks.push({ h: lines.length * MLH + GAP + 4, draw: function (x, y) {
+        ctx.setColor('#000000'); ctx.setFont(MFONT);
         ctx.fillText(n + '.', x, y);
-        for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 30, y + i * (FONT.body + 5));
+        for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + MGUT, y + i * MLH);
       }});
     })(s + 1, steps[s]);
   }
-
   if (r.source) {
-    blocks.push({ h: GAP, draw: function () {} });
     ctx.setFont(FONT.small);
     var sl = wrapText(ctx, 'Source: ' + r.source, innerW);
-    blocks.push({ h: sl.length * (FONT.small + 3) + 4, draw: function (x, y) {
+    blocks.push({ h: sl.length * (FONT.small + 3) + GAP, draw: function (x, y) {
       ctx.setColor('#000000'); ctx.setFont(FONT.small);
-      for (var i = 0; i < sl.length; i++) ctx.fillText(sl[i], x, y + i * (FONT.small + 3));
+      for (var i = 0; i < sl.length; i++) ctx.fillText(sl[i], x, y + GAP + i * (FONT.small + 3));
     }});
   }
   return blocks;
+}
 
-  function ruleBlock(w) {
-    return { h: RULE + GAP * 2, draw: function (x, y) {
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      ctx.fillRect(x, y + GAP, w, RULE);
-    }};
+// Greedy pack blocks into pages that each fit within maxH.
+function packPages(blocks, maxH) {
+  var pages = [], cur = [], h = 0;
+  for (var i = 0; i < blocks.length; i++) {
+    var bh = blocks[i].h;
+    if (cur.length && h + bh > maxH) { pages.push(cur); cur = []; h = 0; }
+    cur.push(blocks[i]); h += bh;
   }
-  function headingBlock(t) {
-    return { h: FONT.body + GAP, draw: function (x, y) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      ctx.fillText(t.toUpperCase(), x, y);
-    }};
-  }
+  if (cur.length) pages.push(cur);
+  return pages.length ? pages : [[]];
 }
 
 function renderDetail(ctx, env, recipes, slug) {
@@ -304,41 +297,35 @@ function renderDetail(ctx, env, recipes, slug) {
   if (!r) { if (!isEmbedded(env)) { env.state.view = 'list'; renderList(ctx, env, recipes); } return; }
 
   var top = drawHeader(ctx, env, r.title || 'Recipe');
-  var W = env.w, H = env.h;
-  var viewH = H - top - PAD;
-  var blocks = detailBlocks(ctx, env, r, W);
-  var total = 0;
-  for (var b = 0; b < blocks.length; b++) total += blocks[b].h;
+  var W = env.w, H = env.h, innerW = W - PAD * 2;
+  var pagerH = uiCompactPagerHeight(env);
+  var contentTop = top;
+  var contentH = H - contentTop - pagerH - GAP;
 
-  // scroll input
-  var sc = env.scratch('detScroll') || 0;
+  // Build pages: matrix (its own page) then paginated method.
+  var pages = [ matrixPageBlocks(ctx, r, innerW) ];
+  var mPages = packPages(methodBlocks(ctx, r, innerW), contentH);
+  for (var p = 0; p < mPages.length; p++) pages.push(mPages[p]);
+  var total = pages.length;
+
+  // Page navigation: swipe L/R, arrow L/R, pager taps.
+  var page = env.scratch('detPage') || 0;
   var sw = env.input.swipe;
-  if (sw && sw.active) { if (sw.dir === 'up') sc += 120; else if (sw.dir === 'down') sc -= 120; }
-  var dr = env.input.drag;
-  if (dr && dr.active) { sc -= (dr.y - (env.scratch('dragPrev') || dr.y)); }
-  env.scratch('dragPrev', dr && dr.active ? dr.y : 0);
-  if (env.input.key === 'ArrowDown') sc += 60;
-  if (env.input.key === 'ArrowUp') sc -= 60;
-  var maxSc = Math.max(0, total - viewH);
-  if (sc < 0) sc = 0; if (sc > maxSc) sc = maxSc;
-  env.scratch('detScroll', sc);
+  if (sw && sw.active) { if (sw.dir === 'left') page++; else if (sw.dir === 'right') page--; }
+  if (env.input.key === 'ArrowRight') page++;
+  if (env.input.key === 'ArrowLeft') page--;
+  var hit = env.input.hit;
+  if (hit === '_page_next') page++;
+  if (hit === '_page_prev') page--;
+  if (page < 0) page = 0; if (page > total - 1) page = total - 1;
+  env.scratch('detPage', page);
 
-  ctx.clip(0, top, W, viewH);
-  var y = top - sc;
-  for (var j = 0; j < blocks.length; j++) {
-    var blk = blocks[j];
-    if (y + blk.h >= top && y <= top + viewH) blk.draw(PAD, y);
-    y += blk.h;
-  }
+  ctx.clip(0, contentTop, W, contentH);
+  var y = contentTop, blks = pages[page];
+  for (var j = 0; j < blks.length; j++) { blks[j].draw(PAD, y); y += blks[j].h; }
   ctx.unclip();
 
-  // scrollbar
-  if (maxSc > 0) {
-    var trackH = viewH, thumbH = Math.max(24, trackH * viewH / total);
-    var thumbY = top + (trackH - thumbH) * (sc / maxSc);
-    ctx.setColor('#000000');
-    ctx.fillRect(W - 4, thumbY, 3, thumbH);
-  }
+  drawPageIndicator(ctx, env, page, total, PAD, H - GAP - pagerH, innerW, pagerH);
 }
 
 function render(ctx, env) {
