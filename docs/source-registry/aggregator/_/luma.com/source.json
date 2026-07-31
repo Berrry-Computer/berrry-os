@@ -1,0 +1,17 @@
+{
+  "host": "luma.com",
+  "type": "aggregator",
+  "topic": "tech",
+  "name": "Luma",
+  "city": "_",
+  "hood": "_",
+  "url": "https://luma.com/sf",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "json-map",
+    "note": "Luma calendars expose a JSON API: GET https://api.lu.ma/discover/get-page?slug=<slug> and https://api.lu.ma/discover/category/get-events. City/topic slugs: sf, sf/tech, sf/ai, genai-sf, ai-sf. Events carry name, start_at (ISO, local tz), geo_address_info, url."
+  },
+  "recipe": "PRIMARY tech/AI event source for SF. Hit the lu.ma discover API per topic slug (sf, sf/tech, sf/ai). Filter start_at to the target local date. Most SF tech events live here; ~91% are on unlisted organizer calendars, so pair with hiddenevents.online which crawls the hidden ones.",
+  "genre": "tech/ai/startup/dev meetups, talks, hackathons",
+  "notes": "JS SPA; use the api.lu.ma JSON endpoints, not the HTML. Free RSVP events dominate. Verify venue + time on the individual event page."
+}

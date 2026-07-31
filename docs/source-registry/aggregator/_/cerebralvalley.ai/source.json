@@ -1,0 +1,16 @@
+{
+  "host": "cerebralvalley.ai",
+  "type": "aggregator",
+  "topic": "tech",
+  "name": "Cerebral Valley",
+  "city": "_",
+  "hood": "_",
+  "url": "https://cerebralvalley.ai/events",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "html-list"
+  },
+  "recipe": "AI-scene events (hackathons, launches, mixers) in SF. Discovery + confirmation for higher-profile AI events. Verify date/venue against the event's own RSVP page.",
+  "genre": "ai launches, hackathons, mixers",
+  "notes": "Skews to notable/curated AI events, not exhaustive. Secondary."
+}

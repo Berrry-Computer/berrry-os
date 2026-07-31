@@ -1,0 +1,16 @@
+{
+  "host": "hiddenevents.online",
+  "type": "aggregator",
+  "topic": "tech",
+  "name": "Hidden Events",
+  "city": "_",
+  "hood": "_",
+  "url": "https://hiddenevents.online/sf/tech-events/",
+  "access": "direct",
+  "backend": {
+    "kind": "html-list"
+  },
+  "recipe": "Crawls organizer lu.ma calendars to surface the ~91% of SF tech events hidden from Luma's featured page. Best single net for developer meetups, hackathons, engineering talks, AI gatherings on a given date. Use as the wide-coverage list, then verify time/venue on each linked event.",
+  "genre": "dev meetups, hackathons, eng talks, ai",
+  "notes": "Widest coverage of the hidden Luma tail. Cross-check Luma featured for the big-name events it may de-dupe."
+}

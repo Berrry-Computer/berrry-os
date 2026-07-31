@@ -1,0 +1,16 @@
+{
+  "host": "sf.aitinkerers.org",
+  "type": "aggregator",
+  "topic": "tech",
+  "name": "AI Tinkerers SF",
+  "city": "_",
+  "hood": "_",
+  "url": "https://sf.aitinkerers.org/",
+  "access": "direct",
+  "backend": {
+    "kind": "html-list"
+  },
+  "recipe": "AI builder community (agents, RAG, voice, evals, infra). Lists upcoming SF meetups + demo nights on its own page. Discovery source; confirm each event's date/venue on its linked RSVP (usually lu.ma).",
+  "genre": "ai engineering meetups, demo nights",
+  "notes": "Curated, low-noise, but sparse (a few events/month). Secondary to Luma."
+}
