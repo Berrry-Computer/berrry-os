@@ -46,8 +46,13 @@ module.exports = { render: function (ctx, env) {
     var ingW = Math.round(W2 * 0.36);
     var flow = asm.flow, fcount = flow.length;
     var fw = Math.floor((W2 - ingW) / fcount);
-    var rows = mixes.length, rowH = 116;
-    var gridTop = y, gb = gridTop + rows * rowH;
+    var rows = mixes.length;
+    // fill the page: size rows to the available height, then center the block.
+    var availB = H - GAP - 48 - GAP;
+    var yieldsH = 16 + 16 + GAP + 34 + GAP;
+    var rowH = Math.min(190, Math.max(120, Math.floor((availB - y - yieldsH) / rows)));
+    var blockH = rows * rowH + yieldsH;
+    var gridTop = y + Math.max(0, Math.floor((availB - y - blockH) / 2)), gb = gridTop + rows * rowH;
     ctx.setLineWidth(1);
     ctx.fillRect(x, gridTop, W2, 1); ctx.fillRect(x, gb, W2, 1);
     ctx.fillRect(x, gridTop, 1, gb - gridTop); ctx.fillRect(x + W2, gridTop, 1, gb - gridTop);
@@ -57,34 +62,39 @@ module.exports = { render: function (ctx, env) {
     for (var mr = 0; mr < rows; mr++) {
       var mrow = mixes[mr], ry = gridTop + mr * rowH;
       if (mr < rows - 1) ctx.fillRect(x, ry + rowH, ingW, 1);
-      ctx.setColor('#000000'); ctx.setFont(22); ctx.fillText(mrow.name, x + 10, ry + rowH / 2 - 22);
-      ctx.setFont(15); ctx.fillText('(' + mrow.combine + ')', x + 10, ry + rowH / 2 + 6);
+      ctx.setColor('#000000'); ctx.setFont(28); ctx.fillText(mrow.name, x + 12, ry + rowH / 2 - 26);
+      ctx.setFont(17); ctx.fillText('(' + mrow.combine + ')', x + 12, ry + rowH / 2 + 8);
     }
     // flow columns spanning both rows
     for (var f = 0; f < fcount; f++) {
       var cx = x + ingW + f * fw;
-      ctx.setFont(16);
-      var l2 = wrapText(ctx, flow[f], fw - 8), ty2 = gridTop + ((gb - gridTop) - l2.length * 19) / 2;
-      for (var q = 0; q < l2.length; q++) { var lw = ctx.measureText(l2[q]).width; ctx.fillText(l2[q], cx + (fw - lw) / 2, ty2 + q * 19); }
+      ctx.setFont(19);
+      var l2 = wrapText(ctx, flow[f], fw - 8), ty2 = gridTop + ((gb - gridTop) - l2.length * 23) / 2;
+      for (var q = 0; q < l2.length; q++) { var lw = ctx.measureText(l2[q]).width; ctx.fillText(l2[q], cx + (fw - lw) / 2, ty2 + q * 23); }
     }
     // yields
-    var yy = gb + GAP + 6;
-    downArrow(ctx, x + 28, yy, 16); yy += 16 + GAP;
-    ctx.setFont(16); ctx.fillText('yields', x, yy + 6);
-    chip(ctx, asm.yields || r.title, x + 60, yy - 2, 22);
+    var yy = gb + GAP + 8;
+    downArrow(ctx, x + 30, yy, 18); yy += 18 + GAP;
+    ctx.setFont(19); ctx.fillText('yields', x, yy + 8);
+    chip(ctx, asm.yields || r.title, x + 74, yy - 2, 24);
   } else {
     // ── sub-mix matrix: ingredients [x action] -> combine = name ──
     var mix = mixes[pg - 1], ings = mix.ingredients, R = ings.length;
     var hasAct = false; for (var ha = 0; ha < R; ha++) if (ings[ha].action) hasAct = true;
     var iW = Math.round(W2 * (hasAct ? 0.50 : 0.62)), aW = hasAct ? Math.round(W2 * 0.22) : 0, kW = W2 - iW - aW;
-    var Fi = 17, LHi = 21, Fc = 16, pad = 6;
+    var Fi = 20, LHi = 24, Fc = 18, pad = 8;
     ctx.setFont(Fi);
     var ingLines = [], rowH2 = [];
+    // size rows to help fill the page (min from content, grow toward available)
+    var availB2 = H - GAP - 48 - GAP;
+    var fillMin = Math.floor((availB2 - y) / R);
     for (var i = 0; i < R; i++) {
       var it = ings[i], ls = wrapText(ctx, (it.amt ? it.amt + ' ' : '') + it.item, iW - 10);
-      ingLines.push(ls); rowH2.push(Math.max(46, ls.length * LHi + 2 * pad));
+      ingLines.push(ls);
+      rowH2.push(Math.min(112, Math.max(ls.length * LHi + 2 * pad, Math.min(fillMin, 96))));
     }
-    var gT = y, rowY = [gT];
+    var gridH2 = 0; for (i = 0; i < R; i++) gridH2 += rowH2[i];
+    var gT = y + Math.max(0, Math.floor((availB2 - y - gridH2) / 2)), rowY = [gT];
     for (i = 0; i < R; i++) rowY.push(rowY[i] + rowH2[i]);
     var gB = rowY[R];
     ctx.setLineWidth(1);
@@ -100,17 +110,17 @@ module.exports = { render: function (ctx, env) {
       for (var lj = 0; lj < ln.length; lj++) ctx.fillText(ln[lj], x + 6, ty + lj * LHi);
       if (i < R - 1) { ctx.fillRect(x, rowY[i + 1], iW, 1); if (hasAct) ctx.fillRect(x + iW, rowY[i + 1], aW, 1); }
       var act = ings[i].action;
-      if (hasAct && act) { ctx.setFont(Fc); var al = wrapText(ctx, act, aW - 8), aty = cy + (ch - al.length * 19) / 2;
-        for (var a = 0; a < al.length; a++) { var aw = ctx.measureText(al[a]).width; ctx.fillText(al[a], x + iW + (aW - aw) / 2, aty + a * 19); } }
+      if (hasAct && act) { ctx.setFont(Fc); var al = wrapText(ctx, act, aW - 8), aty = cy + (ch - al.length * 21) / 2;
+        for (var a = 0; a < al.length; a++) { var aw = ctx.measureText(al[a]).width; ctx.fillText(al[a], x + iW + (aW - aw) / 2, aty + a * 21); } }
     }
     // combine cell (merged) -> name
     var kx = x + iW + aW, kh = gB - gT;
-    ctx.setFont(18);
-    var cl = wrapText(ctx, mix.combine, kW - 10), cty = gT + kh / 2 - (cl.length * 21 + 46) / 2;
-    for (var c = 0; c < cl.length; c++) { var cw = ctx.measureText(cl[c]).width; ctx.fillText(cl[c], kx + (kW - cw) / 2, cty + c * 21); }
-    var ay = cty + cl.length * 21 + 6;
-    downArrow(ctx, kx + kW / 2, ay, 14);
-    chip(ctx, '= ' + mix.name, kx + 8, ay + 20, 17);
+    ctx.setFont(20);
+    var cl = wrapText(ctx, mix.combine, kW - 10), cty = gT + kh / 2 - (cl.length * 24 + 52) / 2;
+    for (var c = 0; c < cl.length; c++) { var cw = ctx.measureText(cl[c]).width; ctx.fillText(cl[c], kx + (kW - cw) / 2, cty + c * 24); }
+    var ay = cty + cl.length * 24 + 8;
+    downArrow(ctx, kx + kW / 2, ay, 16);
+    chip(ctx, '= ' + mix.name, kx + 8, ay + 22, 20);
   }
 
   var pagerH = 48;
