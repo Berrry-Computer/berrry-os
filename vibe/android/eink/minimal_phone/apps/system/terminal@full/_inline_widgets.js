@@ -71,6 +71,7 @@ function parseWidgetUrl(line) {
     var query = q < 0 ? '' : rest.substring(q + 1);
     if (!specSafe(spec)) return null;
     var params = {};
+    var full = false;
     if (query) {
         var pairs = query.split('&');
         for (var i = 0; i < pairs.length; i++) {
@@ -79,10 +80,15 @@ function parseWidgetUrl(line) {
             var k = eq < 0 ? pairs[i] : pairs[i].substring(0, eq);
             var v = eq < 0 ? '' : pairs[i].substring(eq + 1);
             try { k = decodeURIComponent(k); v = decodeURIComponent(v); } catch (e) {}
+            // Underscore keys are presentation-only (not child params). _rows=full
+            // is the mode flag that routes to the fullscreen modal launch chip —
+            // which reserves NO rows, so a one-line url can render with zero blank
+            // lines below it (unlike the inline form, which fills reserved blanks).
+            if (k === '_rows' && v === 'full') { full = true; continue; }
             if (k.charAt(0) !== '_') { params[k] = v; }
         }
     }
-    return { spec: spec, params: params, full: false };
+    return { spec: spec, params: params, full: full };
 }
 
 // --- Box form: starts at line i if it's a top marker; returns the span. ---
