@@ -19,7 +19,7 @@ module.exports = { render: function (ctx, env) {
   for (i = 0; i < cols; i++) colW[i] = Math.round(m.colw[i] * W / sum);
   for (i = 0; i < cols; i++) { colX[i] = acc; acc += colW[i]; }
   colX[cols] = W; colW[cols - 1] = W - colX[cols - 1];
-  var Fi = 10, LHi = 12, Fc = 9, LHc = 10, pad = 2;
+  var Fi = 12, LHi = 14, Fc = 11, LHc = 12, pad = 3;
   ctx.setFont(Fi);
   var ingLines = [], rowH = [];
   for (i = 0; i < R; i++) {

@@ -4,10 +4,12 @@
 // Swipe / arrows / pager arrows to flip; tap "Pick" (modal header) to choose.
 
 var OPTS = [
-  { spec: 'app.recipe_lanes@full',  label: 'Swimlanes' },
-  { spec: 'app.recipe_matrix@full', label: 'Matrix' },
-  { spec: 'app.recipe_card@full',   label: 'Card' },
-  { spec: 'app.recipe_cook@full',   label: 'Cook mode' }
+  { spec: 'app.recipe_lanes@full',    label: 'Swimlanes' },
+  { spec: 'app.recipe_split@full',    label: 'Split' },
+  { spec: 'app.recipe_timeline@full', label: 'Timeline' },
+  { spec: 'app.recipe_card@full',     label: 'Card' },
+  { spec: 'app.recipe_matrix@full',   label: 'Matrix' },
+  { spec: 'app.recipe_cook@full',     label: 'Cook mode' }
 ];
 
 module.exports = {
