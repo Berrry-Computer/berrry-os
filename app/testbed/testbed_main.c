@@ -145,6 +145,7 @@ int main(int argc, char** argv) {
     const char* params_json = NULL;
     const char* state_path = NULL;
     const char* cache_path = NULL;
+    const char* cacheshared_path = NULL;
     const char* fakes_path = NULL;
     const char* hit_id = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
@@ -154,6 +155,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--state") && i + 1 < argc) state_path = argv[++i];
         else if (!strcmp(argv[i], "--cache") && i + 1 < argc) cache_path = argv[++i];
+        else if (!strcmp(argv[i], "--cacheshared") && i + 1 < argc) cacheshared_path = argv[++i];
         else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--hit") && i + 1 < argc) hit_id = argv[++i];
@@ -166,7 +168,8 @@ int main(int argc, char** argv) {
     if (!spec || w <= 0 || h <= 0) {
         fprintf(stderr,
             "usage: vibe-testbed <spec> [--params json] [--state f.json] [--cache f.json] "
-            "[--fakes fx.json] [--hit zoneId] [--out out.png] [--w 600] [--h 800]\n");
+            "[--cacheshared f.json] [--fakes fx.json] [--hit zoneId] [--tap x y] "
+            "[--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
 
@@ -260,6 +263,22 @@ int main(int argc, char** argv) {
         else {
             if (jsc_seed_cache(jsc, widget_id, cjson) != 0)
                 fprintf(stderr, "warn: --cache JSON must be an object\n");
+            free(cjson);
+        }
+    }
+
+    /* Seed env.cacheShared (the cross-widget "__shared__" ns). Needed to test a
+     * widget that consumes another widget's published state — e.g. app.modal_host
+     * reads cacheShared('_modalData') to know which child to render, so this is
+     * how you exercise the real modal path (terminal -> modal_host -> child)
+     * offscreen instead of guessing the child's draw offset. */
+    if (cacheshared_path) {
+        long cn = 0;
+        char* cjson = read_file(cacheshared_path, &cn);
+        if (!cjson) fprintf(stderr, "warn: cannot read --cacheshared %s\n", cacheshared_path);
+        else {
+            if (jsc_seed_cache(jsc, "__shared__", cjson) != 0)
+                fprintf(stderr, "warn: --cacheshared JSON must be an object\n");
             free(cjson);
         }
     }
