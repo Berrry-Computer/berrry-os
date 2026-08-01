@@ -11,7 +11,6 @@ module.exports = { render: function (ctx, env) {
   var r = load(); var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r || !r.matrix) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(11); ctx.fillText('Spreadsheet grid — exactly the photo', 0, 0);
   var top = 18;
   var m = r.matrix, ings = r.ingredients, R = ings.length, cols = m.colw.length;
   var sum = 0, i; for (i = 0; i < cols; i++) sum += m.colw[i];

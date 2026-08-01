@@ -5,7 +5,6 @@ module.exports = { render: function (ctx, env) {
   var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(11); ctx.fillText('Classic card — no grid, clean type', 0, 0);
 
   var y = 20;
   ctx.setFont(18); ctx.fillText('INGREDIENTS', 0, y); y += 24;

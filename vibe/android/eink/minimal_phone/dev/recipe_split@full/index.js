@@ -5,7 +5,6 @@ module.exports = { render: function (ctx, env) {
   var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(12); ctx.fillText('Two panes — ingredients | steps', 0, 0);
 
   var top = 20, colGap = 16;
   var lw = Math.round(W * 0.42), rx = lw + colGap, rw = W - rx;

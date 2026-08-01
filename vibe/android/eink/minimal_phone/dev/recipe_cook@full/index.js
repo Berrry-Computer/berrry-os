@@ -5,7 +5,6 @@ module.exports = { render: function (ctx, env) {
   var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(11); ctx.fillText('Cook mode — one big step, hands-free', 0, 0);
 
   var steps = r.steps || [];
   var idx = 1;                         // show step 2 as the sample

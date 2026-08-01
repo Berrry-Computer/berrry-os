@@ -5,7 +5,6 @@ module.exports = { render: function (ctx, env) {
   var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(12); ctx.fillText('Timeline — follow the rail top to bottom', 0, 0);
 
   var steps = r.steps || [];
   var railX = 20, nodeR = 13, tx = railX + nodeR + 16;

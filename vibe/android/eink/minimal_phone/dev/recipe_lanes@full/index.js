@@ -5,7 +5,6 @@ module.exports = { render: function (ctx, env) {
   var W = env.w, H = env.h;
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   if (!r) { ctx.setFont(FONT.body); ctx.fillText('no data', 0, 0); return; }
-  ctx.setFont(11); ctx.fillText('Process bands — most legible', 0, 0);
 
   var ings = r.ingredients || [], cells = (r.matrix && r.matrix.cells) || [];
   function actOf(row) { for (var i = 0; i < cells.length; i++) if (cells[i].c === 1 && cells[i].r[0] === row && cells[i].r[1] === row) return cells[i].t; return ''; }
