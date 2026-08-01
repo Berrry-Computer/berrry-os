@@ -29,13 +29,13 @@ module.exports = { render: function (ctx, env) {
   PAGES.push('Assemble');
   var n = PAGES.length;
   var pg = env.params && env.params.pg != null ? (env.params.pg | 0)
-         : (env.state.pg != null ? env.state.pg : 0);
+         : (env.scratch('pg') != null ? env.scratch('pg') : 0);
   var sw = env.input.swipe;
   if (sw && sw.active) { if (sw.dir === 'left' && pg < n - 1) pg++; else if (sw.dir === 'right' && pg > 0) pg--; }
   if (env.input.hit === '_page_next' && pg < n - 1) pg++;
   if (env.input.hit === '_page_prev' && pg > 0) pg--;
   pg = Math.max(0, Math.min(pg, n - 1));
-  env.state.pg = pg;
+  env.scratch('pg', pg);
 
   var x = PAD, W2 = W - PAD * 2, y = PAD;
   ctx.setFont(FONT.title); ctx.fillText(r.title || 'Recipe', x, y); y += FONT.title + 2;
