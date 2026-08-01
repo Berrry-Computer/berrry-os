@@ -24,7 +24,9 @@ module.exports = { render: function (ctx, env) {
   if (!r || !r.mixes) { ctx.setFont(FONT.body); ctx.fillText('no nested data', 0, 0); return; }
 
   var mixes = r.mixes, asm = r.assembly || { flow: [], inputs: [] };
-  var PAGES = ['Overview']; for (var mi = 0; mi < mixes.length; mi++) PAGES.push(mixes[mi].name);
+  // order: make each sub-mix first, then the final assembly page last.
+  var PAGES = []; for (var mi = 0; mi < mixes.length; mi++) PAGES.push(mixes[mi].name);
+  PAGES.push('Assemble');
   var n = PAGES.length;
   var pg = env.params && env.params.pg != null ? (env.params.pg | 0)
          : (env.state.pg != null ? env.state.pg : 0);
@@ -41,8 +43,8 @@ module.exports = { render: function (ctx, env) {
   y += 15 + GAP;
   ctx.setLineWidth(RULE); ctx.fillRect(x, y, W2, RULE); y += RULE + GAP;
 
-  if (pg === 0) {
-    // ── OVERVIEW: final matrix over the named mixes ──
+  if (pg === n - 1) {
+    // ── ASSEMBLE: final matrix over the named mixes ──
     var ingW = Math.round(W2 * 0.36);
     var flow = asm.flow, fcount = flow.length;
     var fw = Math.floor((W2 - ingW) / fcount);
@@ -79,7 +81,7 @@ module.exports = { render: function (ctx, env) {
     chip(ctx, asm.yields || r.title, x + 74, yy - 2, 24);
   } else {
     // ── sub-mix matrix: ingredients [x action] -> combine = name ──
-    var mix = mixes[pg - 1], ings = mix.ingredients, R = ings.length;
+    var mix = mixes[pg], ings = mix.ingredients, R = ings.length;
     var hasAct = false; for (var ha = 0; ha < R; ha++) if (ings[ha].action) hasAct = true;
     var iW = Math.round(W2 * (hasAct ? 0.50 : 0.62)), aW = hasAct ? Math.round(W2 * 0.22) : 0, kW = W2 - iW - aW;
     var Fi = 20, LHi = 24, Fc = 18, pad = 8;
