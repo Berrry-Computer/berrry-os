@@ -1403,9 +1403,14 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   // Restore color
   if (prevPressed || nextPressed) ctx.setColor('#000000');
 
-  // Hit zones: left half = prev, right half = next
+  // Hit zones: left half = prev, right half = next. Use env.hitZone directly
+  // (NOT registerHitZone): the bridge already applies the widget's draw_offset,
+  // and registerHitZone would add env.params._hitOffsetY on top — which
+  // modal_host sets to the header height, double-offsetting the arrows so taps
+  // miss and only swipe works inside a modal. Direct env.hitZone is single-offset
+  // and correct in both modal and normal contexts (_hitOffset is 0 otherwise).
   if (env) {
-    registerHitZone(env, x, y, halfW, h, '_page_prev');
-    registerHitZone(env, x + halfW, y, w - halfW, h, '_page_next');
+    env.hitZone(x, y, halfW, h, '_page_prev');
+    env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
 }
