@@ -118,7 +118,7 @@ function renderList(ctx, env, recipes) {
 //   banner:[full-width rows], cells:[{c:gridColIdx, r:[r0,r1], t:text}] }.
 function buildMatrix(ctx, r, w) {
   var m = r.matrix, R = r.ingredients.length, cols = m.colw.length;
-  var Fi = 15, LHi = 18, Fc = 13, LHc = 15, Fb = 16, bH = 26, pad = 5;
+  var Fi = 16, LHi = 20, Fc = 14, LHc = 16, Fb = 17, bH = 30, pad = 6;
 
   // scale column weights to available width
   var sum = 0, i;
@@ -136,7 +136,7 @@ function buildMatrix(ctx, r, w) {
     var it = r.ingredients[i];
     var lines = wrapText(ctx, (it.amt ? it.amt + ' ' : '') + it.item, colW[0] - 8);
     ingLines.push(lines);
-    var h = Math.max(38, lines.length * LHi + 2 * pad);
+    var h = Math.max(46, lines.length * LHi + 2 * pad);
     rowH.push(h); totalRows += h;
   }
   var bannerN = (m.banner || []).length;
