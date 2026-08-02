@@ -23,6 +23,15 @@
           "internal": "status Launching Berrry Clock"
         },
         {
+          "name": "Notes app",
+          "action": "./bin/berrry-os.sh",
+          "params": "notes",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Notes"
+        },
+        {
           "name": "Stopwatch app",
           "action": "./bin/berrry-os.sh",
           "params": "stopwatch",
@@ -30,6 +39,15 @@
           "refresh": false,
           "status": false,
           "internal": "status Launching Berrry Stopwatch"
+        },
+        {
+          "name": "Files app",
+          "action": "./bin/berrry-os.sh",
+          "params": "files",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Files"
         },
         {
           "name": "Clock widget",

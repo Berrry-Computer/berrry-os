@@ -36,6 +36,10 @@ case "$TARGET" in
     STATE_KEY="home"
     WIDGET="$ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
     ;;
+  notes|app.notes)
+    STATE_KEY="notes"
+    WIDGET="$ROOT/apps/productivity/notes@full/index.js"
+    ;;
   clock-app|app.clock)
     STATE_KEY="clock-app"
     WIDGET="$ROOT/apps/time/clock@full/index.js"
@@ -43,6 +47,10 @@ case "$TARGET" in
   stopwatch|app.stopwatch)
     STATE_KEY="stopwatch"
     WIDGET="$ROOT/apps/time/stopwatch@full/index.js"
+    ;;
+  files|app.files)
+    STATE_KEY="files"
+    WIDGET="$ROOT/apps/tools/files@full/index.js"
     ;;
   clock|display.clock)
     STATE_KEY="clock"
@@ -60,7 +68,7 @@ case "$TARGET" in
       echo "Berrry OS persistent runner"
       date
       echo "unknown target: $TARGET"
-      echo "usage: $0 [home|clock-app|stopwatch|clock|date]"
+      echo "usage: $0 [home|notes|clock-app|stopwatch|files|clock|date]"
     } > "$REPORT" 2>&1
     if [ -n "$EIPS" ]; then
       "$EIPS" -c

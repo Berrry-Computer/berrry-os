@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <dirent.h>
@@ -130,6 +131,7 @@ typedef struct {
     char *spec;
     char *widget_path;
     char *state_path;
+    char *params_json;
 } RouteFrame;
 
 typedef struct {
@@ -288,6 +290,7 @@ static const char *fixup_name(const char *dir_name) {
         {"timer_pomodoro",  "timer.pomodoro"},
         {"egl_service",     "egl-service"},
         {"gl_iframe",       "gl-iframe"},
+        {"kindle_unsupported", "kindle.unsupported"},
         {"sms_convo",       "sms.convo"},
         {"sms_compose",     "sms.compose"},
         {"gallery_image",   "gallery.image"},
@@ -720,6 +723,12 @@ static void init_ttf_font(Runner *r, const Options *opts) {
 }
 
 static double clamp_double(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int clamp_int(int v, int lo, int hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
@@ -1643,6 +1652,23 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
     return JS_UNDEFINED;
 }
 
+static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *mode = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardMode", JS_NewString(ctx, mode && *mode ? mode : "text"));
+    if (mode) {
+        JS_FreeCString(ctx, mode);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 0));
+    return JS_UNDEFINED;
+}
+
 static void reset_hit_zones(Runner *r) {
     r->hit_zone_count = 0;
     r->hit_zone_dropped = 0;
@@ -1679,8 +1705,8 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     }
 
     HitZone *z = &r->hit_zones[r->hit_zone_count++];
-    z->x = js_int_arg(ctx, argv, 0, 0);
-    z->y = js_int_arg(ctx, argv, 1, 0);
+    z->x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0);
+    z->y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
     z->w = js_int_arg(ctx, argv, 2, 0);
     z->h = js_int_arg(ctx, argv, 3, 0);
     snprintf(z->id, sizeof(z->id), "%s", id);
@@ -1705,11 +1731,33 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
 
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, "tap") : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+
+    const char *key = NULL;
+    const char *text = NULL;
+    char text_buf[8];
+    text_buf[0] = '\0';
+    if (hit && strncmp(hit, "kbd:", 4) == 0) {
+        const char *k = hit + 4;
+        if (strcmp(k, "space") == 0) {
+            text = " ";
+        } else if (strcmp(k, "backspace") == 0) {
+            key = "Backspace";
+        } else if (strcmp(k, "enter") == 0) {
+            key = "Enter";
+        } else if (strcmp(k, "escape") == 0) {
+            key = "Escape";
+        } else if (*k && strlen(k) < sizeof(text_buf)) {
+            snprintf(text_buf, sizeof(text_buf), "%s", k);
+            text = text_buf;
+        }
+    }
+    JS_SetPropertyStr(ctx, input, "key", key ? JS_NewString(ctx, key) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "text", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawText", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
 
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, input);
@@ -1776,6 +1824,71 @@ static char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing
     candidate = join_path(data_root, arg);
     free(data_root);
     return candidate;
+}
+
+static int path_has_parent_ref(const char *path) {
+    if (!path) {
+        return 1;
+    }
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') {
+            p++;
+        }
+        const char *start = p;
+        while (*p && *p != '/') {
+            p++;
+        }
+        if ((size_t)(p - start) == 2 && start[0] == '.' && start[1] == '.') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
+    if (!arg || !*arg || path_has_parent_ref(arg)) {
+        return NULL;
+    }
+
+    const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
+    const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
+    char *data_root = join_path(root, "data");
+    char *out = NULL;
+
+    if (strcmp(arg, android_vibe_data) == 0) {
+        out = xstrdup(data_root);
+    } else if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
+        out = join_path(data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
+    } else if (str_starts_with(arg, "/mnt/us/extensions/berrry-os/data/")) {
+        out = join_path(data_root, arg + strlen("/mnt/us/extensions/berrry-os/data/"));
+    } else if (arg[0] != '/') {
+        out = join_path(data_root, arg);
+    }
+
+    free(data_root);
+    return out;
+}
+
+static void ensure_parent_dir(const char *path) {
+    if (!path || !*path) {
+        return;
+    }
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) {
+        return;
+    }
+    *slash = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
 }
 
 static size_t utf8_trim_end(const unsigned char *buf, size_t len) {
@@ -2059,6 +2172,110 @@ static JSValue js_env_fs_read_dir_stat(JSContext *ctx, JSValueConst this_val, in
     return arr;
 }
 
+static JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NewBool(ctx, 0);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewBool(ctx, 0);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewBool(ctx, 0);
+    }
+
+    size_t len = 0;
+    const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
+    if (!data) {
+        free(path);
+        return JS_NewBool(ctx, 0);
+    }
+    ensure_parent_dir(path);
+    FILE *f = fopen(path, "wb");
+    int ok = 0;
+    if (f) {
+        ok = fwrite(data, 1, len, f) == len;
+        ok = fclose(f) == 0 && ok;
+    }
+    JS_FreeCString(ctx, data);
+    free(path);
+    return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NewInt32(ctx, -1);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewInt32(ctx, -1);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewInt32(ctx, -1);
+    }
+
+    size_t offset = 0;
+    size_t len = 0;
+    size_t bpe = 0;
+    size_t buffer_size = 0;
+    JSValue array_buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &len, &bpe);
+    if (JS_IsException(array_buffer)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        free(path);
+        return JS_NewInt32(ctx, -1);
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &buffer_size, array_buffer);
+    if (!base || offset > buffer_size || len > buffer_size - offset) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        JS_FreeValue(ctx, array_buffer);
+        free(path);
+        return JS_NewInt32(ctx, -1);
+    }
+
+    ensure_parent_dir(path);
+    FILE *f = fopen(path, "wb");
+    int wrote = -1;
+    if (f) {
+        size_t n = fwrite(base + offset, 1, len, f);
+        if (fclose(f) == 0 && n == len && n <= (size_t)INT32_MAX) {
+            wrote = (int)n;
+        }
+    }
+    JS_FreeValue(ctx, array_buffer);
+    free(path);
+    return JS_NewInt32(ctx, wrote);
+}
+
+static JSValue js_env_fs_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NewBool(ctx, 0);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewBool(ctx, 0);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewBool(ctx, 0);
+    }
+    int ok = unlink(path) == 0;
+    free(path);
+    return JS_NewBool(ctx, ok);
+}
+
 static JSValue js_env_store(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     const char *props[] = { "_cache", "_cacheShared", "_scratch" };
     const char *prop = props[magic >= 0 && magic < 3 ? magic : 0];
@@ -2173,6 +2390,10 @@ static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const c
 
 static void dump_exception(JSContext *ctx);
 static JSValue load_commonjs(JSContext *ctx, const char *path);
+static int call_optional(JSContext *ctx, JSValueConst target, const char *name, JSValueConst arg);
+static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj);
+static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                        JSValueConst env_obj);
 
 static JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
@@ -2264,7 +2485,6 @@ static JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int arg
 }
 
 static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
     if (argc < 1) {
         return JS_UNDEFINED;
     }
@@ -2274,27 +2494,193 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
     int y = 0;
     int w = r->width;
     int h = r->height;
+    int embedded = 0;
     if (argc >= 2 && JS_IsObject(argv[1])) {
         x = js_object_int_prop(ctx, argv[1], "x", x);
         y = js_object_int_prop(ctx, argv[1], "y", y);
         w = js_object_int_prop(ctx, argv[1], "w", w);
         h = js_object_int_prop(ctx, argv[1], "h", h);
+        JSValue e = JS_GetPropertyStr(ctx, argv[1], "embedded");
+        embedded = JS_ToBool(ctx, e);
+        JS_FreeValue(ctx, e);
     }
-    if (w > 0 && h > 0) {
-        int old_font_size = r->font_size;
-        int old_line_width = r->line_width;
-        double old_alpha = r->alpha;
-        r->alpha = 1.0;
-        r->line_width = 2;
-        stroke_rect(r, x, y, w, h, 0x00);
-        r->font_size = 18;
-        draw_text(r, x + 12, y + 12, spec ? spec : "embedded widget", 0x00);
-        r->font_size = old_font_size;
-        r->line_width = old_line_width;
-        r->alpha = old_alpha;
+    if (w <= 0 || h <= 0) {
+        if (spec) JS_FreeCString(ctx, spec);
+        return JS_UNDEFINED;
     }
-    if (spec) {
-        JS_FreeCString(ctx, spec);
+
+    char *child_path = find_index_path_for_spec(r, spec ? spec : "");
+    if (!child_path) {
+        draw_placeholder_icon(r, r->draw_offset_x + x, r->draw_offset_y + y, w, h,
+                              spec ? spec : "embedded widget");
+        if (spec) JS_FreeCString(ctx, spec);
+        return JS_UNDEFINED;
+    }
+
+    JSValue child = load_commonjs(ctx, child_path);
+    free(child_path);
+    if (JS_IsException(child)) {
+        printf("render_child_load_exception=%s\n", spec ? spec : "");
+        dump_exception(ctx);
+        if (spec) JS_FreeCString(ctx, spec);
+        return JS_ThrowInternalError(ctx, "embedded render load failed");
+    }
+
+    JSValue ctx_obj = JS_GetPropertyStr(ctx, this_val, "_ctx");
+    if (JS_IsUndefined(ctx_obj)) {
+        JS_FreeValue(ctx, child);
+        if (spec) JS_FreeCString(ctx, spec);
+        return JS_UNDEFINED;
+    }
+
+    JSValue params = JS_NewObject(ctx);
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        JSValue p = JS_GetPropertyStr(ctx, argv[1], "params");
+        if (JS_IsObject(p)) {
+            JS_FreeValue(ctx, params);
+            params = JS_DupValue(ctx, p);
+        }
+        JS_FreeValue(ctx, p);
+    }
+
+    JSValue params_json = JS_JSONStringify(ctx, params, JS_UNDEFINED, JS_UNDEFINED);
+    const char *params_s = NULL;
+    if (!JS_IsException(params_json)) {
+        params_s = JS_ToCString(ctx, params_json);
+    } else {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+    }
+    char state_key[512];
+    snprintf(state_key, sizeof(state_key), "%s|%s", spec ? spec : "widget", params_s ? params_s : "{}");
+    if (params_s) JS_FreeCString(ctx, params_s);
+    JS_FreeValue(ctx, params_json);
+
+    JSValue state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedState");
+    if (!JS_IsObject(state_store)) {
+        JS_FreeValue(ctx, state_store);
+        state_store = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, (JSValue)this_val, "_embeddedState", JS_DupValue(ctx, state_store));
+    }
+    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedInited");
+    if (!JS_IsObject(inited_store)) {
+        JS_FreeValue(ctx, inited_store);
+        inited_store = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, (JSValue)this_val, "_embeddedInited", JS_DupValue(ctx, inited_store));
+    }
+
+    JSValue child_state = JS_GetPropertyStr(ctx, state_store, state_key);
+    if (!JS_IsObject(child_state)) {
+        JS_FreeValue(ctx, child_state);
+        child_state = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, state_store, state_key, JS_DupValue(ctx, child_state));
+    }
+
+    JSValue old_w = JS_GetPropertyStr(ctx, this_val, "w");
+    JSValue old_h = JS_GetPropertyStr(ctx, this_val, "h");
+    JSValue old_params = JS_GetPropertyStr(ctx, this_val, "params");
+    JSValue old_state = JS_GetPropertyStr(ctx, this_val, "state");
+    JSValue old_embedded = JS_GetPropertyStr(ctx, this_val, "embedded");
+
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "w", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "h", JS_NewInt32(ctx, h));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "params", JS_DupValue(ctx, params));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "state", JS_DupValue(ctx, child_state));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", JS_NewBool(ctx, embedded));
+
+    int old_clip_enabled = r->clip_enabled;
+    int old_clip_x = r->clip_x;
+    int old_clip_y = r->clip_y;
+    int old_clip_w = r->clip_w;
+    int old_clip_h = r->clip_h;
+    int old_draw_offset_x = r->draw_offset_x;
+    int old_draw_offset_y = r->draw_offset_y;
+
+    int clip_x = old_draw_offset_x + x;
+    int clip_y = old_draw_offset_y + y;
+    int clip_w = w;
+    int clip_h = h;
+    if (old_clip_enabled) {
+        int x0 = clip_x > old_clip_x ? clip_x : old_clip_x;
+        int y0 = clip_y > old_clip_y ? clip_y : old_clip_y;
+        int x1 = clip_x + clip_w < old_clip_x + old_clip_w ? clip_x + clip_w : old_clip_x + old_clip_w;
+        int y1 = clip_y + clip_h < old_clip_y + old_clip_h ? clip_y + clip_h : old_clip_y + old_clip_h;
+        clip_x = x0;
+        clip_y = y0;
+        clip_w = x1 > x0 ? x1 - x0 : 0;
+        clip_h = y1 > y0 ? y1 - y0 : 0;
+    }
+
+    r->clip_enabled = 1;
+    r->clip_x = clip_x;
+    r->clip_y = clip_y;
+    r->clip_w = clip_w;
+    r->clip_h = clip_h;
+    r->draw_offset_x = old_draw_offset_x + x;
+    r->draw_offset_y = old_draw_offset_y + y;
+
+    JSValue input_obj = JS_GetPropertyStr(ctx, this_val, "input");
+    JSValue touch_obj = JS_IsObject(input_obj) ? JS_GetPropertyStr(ctx, input_obj, "touch") : JS_UNDEFINED;
+    JSValue old_touch_x = JS_UNDEFINED;
+    JSValue old_touch_y = JS_UNDEFINED;
+    if (JS_IsObject(touch_obj)) {
+        old_touch_x = JS_GetPropertyStr(ctx, touch_obj, "x");
+        old_touch_y = JS_GetPropertyStr(ctx, touch_obj, "y");
+        double tx = 0.0;
+        double ty = 0.0;
+        JS_ToFloat64(ctx, &tx, old_touch_x);
+        JS_ToFloat64(ctx, &ty, old_touch_y);
+        JS_SetPropertyStr(ctx, touch_obj, "x", JS_NewInt32(ctx, round_double(tx - r->draw_offset_x)));
+        JS_SetPropertyStr(ctx, touch_obj, "y", JS_NewInt32(ctx, round_double(ty - r->draw_offset_y)));
+    }
+
+    int rc = 0;
+    JSValue did_init = JS_GetPropertyStr(ctx, inited_store, state_key);
+    if (!JS_ToBool(ctx, did_init)) {
+        if (call_optional(ctx, child, "init", this_val) != 0) {
+            rc = -1;
+        } else {
+            JS_SetPropertyStr(ctx, inited_store, state_key, JS_NewBool(ctx, 1));
+        }
+    }
+    JS_FreeValue(ctx, did_init);
+    if (rc == 0 && call_render(ctx, child, ctx_obj, this_val) != 0) {
+        rc = -1;
+    }
+
+    if (JS_IsObject(touch_obj)) {
+        JS_SetPropertyStr(ctx, touch_obj, "x", old_touch_x);
+        JS_SetPropertyStr(ctx, touch_obj, "y", old_touch_y);
+    } else {
+        JS_FreeValue(ctx, old_touch_x);
+        JS_FreeValue(ctx, old_touch_y);
+    }
+    JS_FreeValue(ctx, touch_obj);
+    JS_FreeValue(ctx, input_obj);
+
+    r->clip_enabled = old_clip_enabled;
+    r->clip_x = old_clip_x;
+    r->clip_y = old_clip_y;
+    r->clip_w = old_clip_w;
+    r->clip_h = old_clip_h;
+    r->draw_offset_x = old_draw_offset_x;
+    r->draw_offset_y = old_draw_offset_y;
+
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "w", old_w);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "h", old_h);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "params", old_params);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "state", old_state);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", old_embedded);
+
+    JS_FreeValue(ctx, child_state);
+    JS_FreeValue(ctx, state_store);
+    JS_FreeValue(ctx, inited_store);
+    JS_FreeValue(ctx, params);
+    JS_FreeValue(ctx, ctx_obj);
+    JS_FreeValue(ctx, child);
+    if (spec) JS_FreeCString(ctx, spec);
+    if (rc != 0) {
+        return JS_ThrowInternalError(ctx, "embedded render failed");
     }
     return JS_UNDEFINED;
 }
@@ -2319,6 +2705,54 @@ static JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     (void)argv;
     printf("back=1\n");
     JS_SetPropertyStr(ctx, (JSValue)this_val, "lastBack", JS_NewBool(ctx, 1));
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1) {
+        return JS_UNDEFINED;
+    }
+    const char *spec = JS_ToCString(ctx, argv[0]);
+    if (!spec) {
+        return JS_UNDEFINED;
+    }
+
+    JSValue params = JS_NewObject(ctx);
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        JS_FreeValue(ctx, params);
+        params = JS_DupValue(ctx, argv[1]);
+    }
+
+    JSValue params_json = JS_JSONStringify(ctx, params, JS_UNDEFINED, JS_UNDEFINED);
+    const char *params_s = NULL;
+    if (!JS_IsException(params_json)) {
+        params_s = JS_ToCString(ctx, params_json);
+    } else {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+    }
+
+    char state_key[512];
+    snprintf(state_key, sizeof(state_key), "%s|%s", spec, params_s ? params_s : "{}");
+    JSAtom atom = JS_NewAtom(ctx, state_key);
+
+    JSValue state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedState");
+    if (JS_IsObject(state_store)) {
+        JS_DeleteProperty(ctx, state_store, atom, 0);
+    }
+    JS_FreeValue(ctx, state_store);
+
+    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedInited");
+    if (JS_IsObject(inited_store)) {
+        JS_DeleteProperty(ctx, inited_store, atom, 0);
+    }
+    JS_FreeValue(ctx, inited_store);
+
+    JS_FreeAtom(ctx, atom);
+    if (params_s) JS_FreeCString(ctx, params_s);
+    JS_FreeValue(ctx, params_json);
+    JS_FreeValue(ctx, params);
+    JS_FreeCString(ctx, spec);
     return JS_UNDEFINED;
 }
 
@@ -2543,11 +2977,16 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
     JS_SetPropertyStr(ctx, system, "time", now);
     JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, 100));
+    JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, "kindle"));
     JS_SetPropertyStr(ctx, env, "system", system);
 
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_cacheShared", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedState", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
     JS_SetPropertyStr(ctx, env, "cache",
                       JS_NewCFunctionMagic(ctx, js_env_store, "cache", 2, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(ctx, env, "cacheShared",
@@ -2563,13 +3002,19 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, fs, "stat", JS_NewCFunction(ctx, js_env_fs_stat, "stat", 1));
     JS_SetPropertyStr(ctx, fs, "readDir", JS_NewCFunction(ctx, js_env_fs_read_dir, "readDir", 1));
     JS_SetPropertyStr(ctx, fs, "readDirStat", JS_NewCFunction(ctx, js_env_fs_read_dir_stat, "readDirStat", 1));
+    JS_SetPropertyStr(ctx, fs, "write", JS_NewCFunction(ctx, js_env_fs_write, "write", 2));
+    JS_SetPropertyStr(ctx, fs, "writeBytes", JS_NewCFunction(ctx, js_env_fs_write_bytes, "writeBytes", 2));
+    JS_SetPropertyStr(ctx, fs, "unlink", JS_NewCFunction(ctx, js_env_fs_unlink, "unlink", 1));
     JS_SetPropertyStr(ctx, env, "fs", fs);
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
     JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_cancel_timers, "cancelTimers", 0));
+    JS_SetPropertyStr(ctx, env, "showKeyboard", JS_NewCFunction(ctx, js_env_show_keyboard, "showKeyboard", 1));
+    JS_SetPropertyStr(ctx, env, "hideKeyboard", JS_NewCFunction(ctx, js_env_hide_keyboard, "hideKeyboard", 0));
     JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_hit_zone, "hitZone", 5));
     JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_back, "back", 0));
     JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_navigate, "navigate", 2));
+    JS_SetPropertyStr(ctx, env, "close", JS_NewCFunction(ctx, js_env_close, "close", 2));
     JS_SetPropertyStr(ctx, env, "render", JS_NewCFunction(ctx, js_env_render, "render", 2));
     JS_SetPropertyStr(ctx, env, "renderIcon", JS_NewCFunction(ctx, js_env_render_icon, "renderIcon", 2));
     JS_SetPropertyStr(ctx, env, "termAlive", JS_NewCFunction(ctx, js_env_false, "termAlive", 1));
@@ -2796,6 +3241,53 @@ static char *state_path_for_spec(const char *base_state_path, const char *spec) 
     return out;
 }
 
+static char *json_stringify_or_empty(JSContext *ctx, JSValueConst value) {
+    JSValue json = JS_JSONStringify(ctx, value, JS_UNDEFINED, JS_UNDEFINED);
+    if (JS_IsException(json)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return xstrdup("{}");
+    }
+    const char *s = JS_ToCString(ctx, json);
+    char *out = xstrdup(s && *s ? s : "{}");
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, json);
+    return out;
+}
+
+static JSValue parse_json_object_or_empty(JSContext *ctx, const char *json) {
+    if (!json || !*json) {
+        return JS_NewObject(ctx);
+    }
+    JSValue value = JS_ParseJSON(ctx, json, strlen(json), "<route-params>");
+    if (JS_IsException(value)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return JS_NewObject(ctx);
+    }
+    if (!JS_IsObject(value)) {
+        JS_FreeValue(ctx, value);
+        return JS_NewObject(ctx);
+    }
+    return value;
+}
+
+static char *env_params_json(JSContext *ctx, JSValueConst env_obj) {
+    JSValue params = JS_GetPropertyStr(ctx, env_obj, "params");
+    char *out = JS_IsUndefined(params) || JS_IsNull(params) ? xstrdup("{}") : json_stringify_or_empty(ctx, params);
+    JS_FreeValue(ctx, params);
+    return out;
+}
+
+static char *fallback_params_json(JSContext *ctx, const char *spec, const char *reason) {
+    JSValue params = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, params, "spec", JS_NewString(ctx, spec && *spec ? spec : "unknown"));
+    JS_SetPropertyStr(ctx, params, "reason", JS_NewString(ctx, reason && *reason ? reason : "not available"));
+    char *out = json_stringify_or_empty(ctx, params);
+    JS_FreeValue(ctx, params);
+    return out;
+}
+
 static void route_frame_clear(RouteFrame *frame) {
     if (!frame) {
         return;
@@ -2803,6 +3295,7 @@ static void route_frame_clear(RouteFrame *frame) {
     free(frame->spec);
     free(frame->widget_path);
     free(frame->state_path);
+    free(frame->params_json);
     memset(frame, 0, sizeof(*frame));
 }
 
@@ -2816,7 +3309,8 @@ static void route_stack_free(RouteStack *stack) {
     stack->count = 0;
 }
 
-static void route_stack_push(RouteStack *stack, const char *spec, const char *widget_path, const char *state_path) {
+static void route_stack_push(RouteStack *stack, const char *spec, const char *widget_path, const char *state_path,
+                             const char *params_json) {
     if (!stack || !spec || !widget_path || !state_path) {
         return;
     }
@@ -2830,6 +3324,7 @@ static void route_stack_push(RouteStack *stack, const char *spec, const char *wi
     frame->spec = xstrdup(spec);
     frame->widget_path = xstrdup(widget_path);
     frame->state_path = xstrdup(state_path);
+    frame->params_json = xstrdup(params_json && *params_json ? params_json : "{}");
 }
 
 static int route_stack_pop(RouteStack *stack, RouteFrame *out) {
@@ -2842,7 +3337,10 @@ static int route_stack_pop(RouteStack *stack, RouteFrame *out) {
     return 1;
 }
 
-static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj) {
+static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj, char **params_json_out) {
+    if (params_json_out) {
+        *params_json_out = xstrdup("{}");
+    }
     JSValue nav = JS_GetPropertyStr(ctx, env_obj, "lastNavigation");
     if (JS_IsUndefined(nav) || JS_IsNull(nav)) {
         JS_FreeValue(ctx, nav);
@@ -2854,6 +3352,14 @@ static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj) {
         JS_FreeCString(ctx, s);
     }
     JS_FreeValue(ctx, nav);
+    if (params_json_out) {
+        JSValue params = JS_GetPropertyStr(ctx, env_obj, "lastNavigationParams");
+        if (!JS_IsUndefined(params) && !JS_IsNull(params)) {
+            free(*params_json_out);
+            *params_json_out = json_stringify_or_empty(ctx, params);
+        }
+        JS_FreeValue(ctx, params);
+    }
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastNavigation", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastNavigationParams", JS_UNDEFINED);
     return out;
@@ -2869,24 +3375,18 @@ static int take_pending_back(JSContext *ctx, JSValueConst env_obj) {
     return pending;
 }
 
-static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path) {
+static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path,
+                              const char *params_json) {
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", load_state(ctx, state_path));
-    JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", parse_json_object_or_empty(ctx, params_json));
 }
 
 static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
                         const char *label, const char *next_spec, const char *next_widget_path,
-                        const char *next_state_path, char **active_specp,
+                        const char *next_state_path, const char *next_params_json, char **active_specp,
                         char **active_widget_pathp, char **state_pathp) {
     (void)r;
     printf("%s_path=%s state=%s\n", label, next_widget_path, next_state_path);
-
-    if (save_state(ctx, env_obj, *state_pathp) != 0) {
-        return -1;
-    }
-    if (call_optional(ctx, *modp, "destroy", env_obj) != 0) {
-        return -1;
-    }
 
     JSValue next_mod = load_commonjs(ctx, next_widget_path);
     if (JS_IsException(next_mod)) {
@@ -2894,6 +3394,26 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
         return -1;
     }
 
+    if (save_state(ctx, env_obj, *state_pathp) != 0) {
+        JS_FreeValue(ctx, next_mod);
+        return -1;
+    }
+    if (call_optional(ctx, *modp, "destroy", env_obj) != 0) {
+        printf("%s_destroy_failed=%s\n", label, *active_specp ? *active_specp : "");
+    }
+
+    JSValue old_state = JS_GetPropertyStr(ctx, env_obj, "state");
+    JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
+    replace_env_state(ctx, env_obj, next_state_path, next_params_json);
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
+        JS_FreeValue(ctx, next_mod);
+        return -1;
+    }
+    JS_FreeValue(ctx, old_state);
+    JS_FreeValue(ctx, old_params);
     JS_FreeValue(ctx, *modp);
     *modp = next_mod;
 
@@ -2903,21 +3423,54 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
     *active_specp = xstrdup(next_spec);
     *active_widget_pathp = xstrdup(next_widget_path);
     *state_pathp = xstrdup(next_state_path);
+    return 1;
+}
 
-    replace_env_state(ctx, env_obj, *state_pathp);
-    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-
-    if (call_optional(ctx, *modp, "init", env_obj) != 0) {
+static int switch_to_fallback(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
+                              const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, const char *requested_spec,
+                              const char *reason, int push_current) {
+    const char *fallback_spec_name = "app.kindle.unsupported@full()";
+    if (requested_spec && strcmp(requested_spec, fallback_spec_name) == 0) {
         return -1;
     }
-    return 1;
+
+    char *fallback_path = find_index_path_for_spec(r, fallback_spec_name);
+    if (!fallback_path) {
+        printf("fallback_missing=%s requested=%s reason=%s\n",
+               fallback_spec_name, requested_spec ? requested_spec : "", reason ? reason : "");
+        return -1;
+    }
+
+    char *fallback_state = state_path_for_spec(opts->state_path, fallback_spec_name);
+    char *fallback_params = fallback_params_json(ctx, requested_spec, reason);
+    char *prev_spec = xstrdup(*active_specp);
+    char *prev_widget_path = xstrdup(*active_widget_pathp);
+    char *prev_state_path = xstrdup(*state_pathp);
+    char *prev_params = env_params_json(ctx, env_obj);
+
+    int rc = switch_route(ctx, r, modp, env_obj, "fallback", fallback_spec_name,
+                          fallback_path, fallback_state, fallback_params,
+                          active_specp, active_widget_pathp, state_pathp);
+    if (rc > 0 && push_current) {
+        route_stack_push(route_stack, prev_spec, prev_widget_path, prev_state_path, prev_params);
+    }
+
+    free(prev_spec);
+    free(prev_widget_path);
+    free(prev_state_path);
+    free(prev_params);
+    free(fallback_path);
+    free(fallback_state);
+    free(fallback_params);
+    return rc;
 }
 
 static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                      JSValueConst env_obj, const Options *opts, char **state_pathp,
                                      char **active_specp, char **active_widget_pathp,
                                      RouteStack *route_stack) {
-    (void)ctx_obj;
     if (take_pending_back(ctx, env_obj)) {
         RouteFrame prev;
         memset(&prev, 0, sizeof(prev));
@@ -2926,30 +3479,62 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
             return 0;
         }
         int rc = switch_route(ctx, r, modp, env_obj, "back", prev.spec, prev.widget_path,
-                              prev.state_path, active_specp, active_widget_pathp, state_pathp);
+                              prev.state_path, prev.params_json,
+                              active_specp, active_widget_pathp, state_pathp);
         route_frame_clear(&prev);
         return rc;
     }
 
-    char *spec = take_pending_navigation(ctx, env_obj);
+    char *params_json = NULL;
+    char *spec = take_pending_navigation(ctx, env_obj, &params_json);
     if (!spec) {
+        free(params_json);
         return 0;
     }
 
     char *widget_path = find_index_path_for_spec(r, spec);
     if (!widget_path) {
         printf("navigate_missing=%s\n", spec);
+        int rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
+                                    active_specp, active_widget_pathp, route_stack,
+                                    spec, "route is not staged in the Kindle extension", 1);
         free(spec);
-        return 0;
+        free(params_json);
+        return rc;
     }
 
     char *next_state_path = state_path_for_spec(opts->state_path, spec);
-    route_stack_push(route_stack, *active_specp, *active_widget_pathp, *state_pathp);
+    char *prev_spec = xstrdup(*active_specp);
+    char *prev_widget_path = xstrdup(*active_widget_pathp);
+    char *prev_state_path = xstrdup(*state_pathp);
+    char *prev_params = env_params_json(ctx, env_obj);
+
     int rc = switch_route(ctx, r, modp, env_obj, "navigate", spec, widget_path,
-                          next_state_path, active_specp, active_widget_pathp, state_pathp);
+                          next_state_path, params_json,
+                          active_specp, active_widget_pathp, state_pathp);
+    if (rc > 0) {
+        route_stack_push(route_stack, prev_spec, prev_widget_path, prev_state_path, prev_params);
+        if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+            printf("navigate_render_failed=%s\n", spec);
+            rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
+                                    active_specp, active_widget_pathp, route_stack,
+                                    spec, "route failed to render on Kindle", 0);
+        }
+    } else {
+        printf("navigate_failed=%s\n", spec);
+        rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
+                                active_specp, active_widget_pathp, route_stack,
+                                spec, "route failed to initialize on Kindle", 1);
+    }
+
+    free(prev_spec);
+    free(prev_widget_path);
+    free(prev_state_path);
+    free(prev_params);
     free(widget_path);
     free(next_state_path);
     free(spec);
+    free(params_json);
     return rc;
 }
 
@@ -2979,11 +3564,78 @@ static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
     JS_FreeValue(ctx, system);
 }
 
+static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
+    JSValue visible = JS_GetPropertyStr(ctx, env_obj, "keyboardVisible");
+    int should_show = JS_ToBool(ctx, visible);
+    JS_FreeValue(ctx, visible);
+    if (!should_show) {
+        return 0;
+    }
+
+    JSValue render_fn = JS_GetPropertyStr(ctx, env_obj, "render");
+    if (!JS_IsFunction(ctx, render_fn)) {
+        JS_FreeValue(ctx, render_fn);
+        return 0;
+    }
+
+    double scale = r->ui_scale > 0.0 ? r->ui_scale : 1.0;
+    int pad = clamp_int(round_double(14.0 * scale), 10, 48);
+    int keyboard_h = round_double((double)r->height * 0.32);
+    int min_h = round_double(132.0 * scale);
+    int max_h = round_double((double)r->height * 0.42);
+    keyboard_h = clamp_int(keyboard_h, min_h, max_h);
+    if (keyboard_h > r->height - pad * 2) {
+        keyboard_h = r->height - pad * 2;
+    }
+    int keyboard_w = r->width - pad * 2;
+    if (keyboard_w <= 0 || keyboard_h <= 0) {
+        JS_FreeValue(ctx, render_fn);
+        return 0;
+    }
+
+    JSValue mode_v = JS_GetPropertyStr(ctx, env_obj, "keyboardMode");
+    const char *mode = NULL;
+    if (!JS_IsUndefined(mode_v) && !JS_IsNull(mode_v)) {
+        mode = JS_ToCString(ctx, mode_v);
+    }
+
+    JSValue params = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, params, "mode", JS_NewString(ctx, mode && *mode ? mode : "text"));
+    JSValue opts = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, opts, "x", JS_NewInt32(ctx, pad));
+    JS_SetPropertyStr(ctx, opts, "y", JS_NewInt32(ctx, r->height - keyboard_h - pad));
+    JS_SetPropertyStr(ctx, opts, "w", JS_NewInt32(ctx, keyboard_w));
+    JS_SetPropertyStr(ctx, opts, "h", JS_NewInt32(ctx, keyboard_h));
+    JS_SetPropertyStr(ctx, opts, "embedded", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, opts, "params", params);
+
+    JSValue spec = JS_NewString(ctx, "input.keyboard@medium()");
+    JSValue args[2] = { spec, opts };
+    JSValue ret = JS_Call(ctx, render_fn, env_obj, 2, args);
+    JS_FreeValue(ctx, spec);
+    JS_FreeValue(ctx, opts);
+    JS_FreeValue(ctx, render_fn);
+    if (mode) JS_FreeCString(ctx, mode);
+    JS_FreeValue(ctx, mode_v);
+
+    if (JS_IsException(ret)) {
+        dump_exception(ctx);
+        JS_FreeValue(ctx, ret);
+        return -1;
+    }
+    JS_FreeValue(ctx, ret);
+    return 0;
+}
+
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj) {
     update_env_time(ctx, env_obj);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     reset_hit_zones(r);
-    return call_render(ctx, mod, ctx_obj, env_obj);
+    if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    return render_keyboard_overlay(ctx, r, env_obj);
 }
 
 static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,

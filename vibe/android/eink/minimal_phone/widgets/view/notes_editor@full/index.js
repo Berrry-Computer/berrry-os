@@ -27,6 +27,9 @@ module.exports = {
     var s = env.state
     var noteId = env.params && env.params.noteId
     if (!s.lines) s.lines = ['']
+    if (env.system && env.system.platform === 'kindle' && env.showKeyboard) {
+      env.showKeyboard('text')
+    }
 
     var lines = s.lines
     var curLine = s.cursorLine

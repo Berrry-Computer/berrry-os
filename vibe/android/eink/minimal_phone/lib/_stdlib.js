@@ -947,22 +947,24 @@ function inputField(ctx, env, state, key, opts) {
   var before = String(state[key]);
   var forcedFocus = opts.focused === true;
   var focused = forcedFocus || state[focusKey] === focusValue;
+  var keyboardHit = !!(env.input.hit && env.input.hit.indexOf('kbd:') === 0);
   var touch = env.input.touch || {};
   var outsideTap = touch.active && (touch.type === 'tap' || touch.type === 'hold') &&
-    !(touch.x >= x && touch.x < x + w && touch.y >= y && touch.y < y + h);
+    !keyboardHit && !(touch.x >= x && touch.x < x + w && touch.y >= y && touch.y < y + h);
   var submitted = false;
 
   if (env.input.hit === id) {
     state[focusKey] = focusValue;
     focused = true;
-    env.showKeyboard(opts.keyboard || opts.mode || 'text');
-  } else if (!forcedFocus && focused && (env.input.hit || outsideTap)) {
+    if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
+  } else if (!forcedFocus && focused && ((env.input.hit && !keyboardHit) || outsideTap)) {
     state[focusKey] = null;
     focused = false;
-    env.hideKeyboard();
+    if (env.hideKeyboard) env.hideKeyboard();
   }
 
   if (focused) {
+    if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
     var keyName = env.input.key;
     var rawInput = env.input.rawText || env.input.text || '';
     if (keyName === 'Backspace' && !rawInput) {
@@ -972,12 +974,12 @@ function inputField(ctx, env, state, key, opts) {
       if (opts.hideOnSubmit) {
         state[focusKey] = null;
         focused = false;
-        env.hideKeyboard();
+        if (env.hideKeyboard) env.hideKeyboard();
       }
     } else if (keyName === 'Escape') {
       state[focusKey] = null;
       focused = false;
-      env.hideKeyboard();
+      if (env.hideKeyboard) env.hideKeyboard();
     } else {
       var raw = rawInput;
       if (!raw && keyName && keyName.length === 1) raw = keyName;

@@ -19,11 +19,17 @@ case "$TARGET" in
   home|app.home|app.home.launcher)
     STATE_KEY="home"
     ;;
+  notes|app.notes)
+    STATE_KEY="notes"
+    ;;
   clock-app|app.clock)
     STATE_KEY="clock-app"
     ;;
   stopwatch|app.stopwatch)
     STATE_KEY="stopwatch"
+    ;;
+  files|app.files)
+    STATE_KEY="files"
     ;;
   clock|display.clock)
     STATE_KEY="clock"
@@ -32,7 +38,7 @@ case "$TARGET" in
     STATE_KEY="date"
     ;;
   *)
-    echo "Usage: $0 [--install-only|home|clock-app|stopwatch|clock|date]"
+    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|clock|date]"
     exit 2
     ;;
 esac

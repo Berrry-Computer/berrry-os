@@ -1,0 +1,45 @@
+module.exports = {
+  name: 'app.kindle.unsupported',
+  params: {},
+
+  init(env) {
+    initState(env, {})
+  },
+
+  render(ctx, env) {
+    if (handleBack(env)) return
+
+    var W = env.w
+    var H = env.h
+    var p = env.params || {}
+    var spec = p.spec || 'app'
+    var reason = p.reason || 'missing Kindle runtime support'
+
+    ctx.clear('#FFFFFF')
+    ctx.setColor('#000000')
+
+    var y = drawHeader(ctx, env, 'Kindle port')
+    y += GAP * 2
+
+    ctx.setFont(FONT.section)
+    ctx.fillText('Not available here yet', PAD, y)
+    y += FONT.section + GAP * 2
+
+    ctx.setFont(FONT.body)
+    var lines = wrapText(ctx, spec, W - PAD * 2)
+    for (var i = 0; i < lines.length && y < H - PAD; i++) {
+      ctx.fillText(lines[i], PAD, y)
+      y += FONT.body + GAP
+    }
+
+    y += GAP
+    ctx.setFont(FONT.small)
+    var reasonLines = wrapText(ctx, reason, W - PAD * 2)
+    for (var j = 0; j < reasonLines.length && y < H - PAD; j++) {
+      ctx.fillText(reasonLines[j], PAD, y)
+      y += FONT.small + GAP
+    }
+  },
+
+  destroy(env) {}
+}

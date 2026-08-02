@@ -61,8 +61,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
   draws through a minimal grayscale framebuffer ctx implementation. It has a
   small CommonJS resolver/cache for relative files, module-root/lib files, and
-  `data/providers/<name>/index.js`, plus JSON-backed `env.state` persistence
-  via `--state`.
+  `data/providers/<name>/index.js`, JSON-backed top-level `env.state`
+  persistence via `--state`, staged child `env.render()`, bounded `env.fs`
+  writes under extension `data/`, route params/back stack, unsupported-route
+  fallback, and a Berrry-owned JS keyboard overlay.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -188,10 +190,12 @@ Install it over USBNet and run the Clock app from the persistent path:
 tools/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
-Run the Home launcher:
+Run Home, Notes, or Files:
 
 ```sh
 tools/kindle/install-berrry-os-usbnet.sh home
+tools/kindle/install-berrry-os-usbnet.sh notes
+tools/kindle/install-berrry-os-usbnet.sh files
 ```
 
 Run the same app as a timed interactive foreground session:
@@ -219,6 +223,17 @@ Verified Home -> Clock -> Back smoke:
 ```sh
 BERRRY_OS_HIT_SEQ=app:7,back_btn tools/kindle/install-berrry-os-usbnet.sh home
 ```
+
+Verified Notes + OS keyboard smoke:
+
+```sh
+BERRRY_OS_HIT_SEQ=kbd:h,kbd:i,kbd:enter tools/kindle/install-berrry-os-usbnet.sh notes
+```
+
+The extension builder stages all JS under `apps`, `controls`, `dev`, `widgets`,
+`lib`, and `data/providers`, plus curated `vibe/data`. Unsupported Android-only
+routes opened from Home land on the Kindle fallback app instead of killing the
+runner.
 
 Interactive runs wake the Kindle, temporarily block the screen saver, force eips
 day mode, grab the touch device while active, log render/state/refresh timing,

@@ -1294,10 +1294,10 @@ render ok
 hit_zones=30 dropped=0
 ```
 
-The Home launcher now runs from the persistent extension, stages real `icon.js`
-files for apps/controls/dev entries, and resolves app specs to staged
-`index.js` files for the currently packaged subset. Missing app routes are
-logged as `navigate_missing=<spec>` instead of crashing.
+The Home launcher now runs from the persistent extension, stages real JS assets
+for apps/controls/dev/widgets/lib/data providers, and resolves Home app specs
+to staged `index.js` files. Missing or Android-only app routes are sent to
+`app.kindle.unsupported@full()` instead of crashing the Kindle runner.
 
 ## Full Port Plan
 
@@ -1315,15 +1315,13 @@ Easy work, low risk:
 
 - Keep the jailbreak, KUAL, KTerm, USBNetLite, and SSH workflow documented and
   scripted.
-- Package more pure-JS apps into `extensions/berrry-os` when their dependencies
-  are only `ctx`, `env.state`, `env.input`, `env.timer`, `env.navigate`, and
-  read-only `env.fs`.
-- Mirror the Android read-only filesystem API shape:
-  `env.fs.read`, `readAbs`, `readHead`, `readTail`, `stat`, `readDir`, and
-  `readDirStat`.
+- Graduate more staged apps from fallback to real Kindle support when their
+  dependencies are only `ctx`, `env.state`, `env.input`, `env.timer`,
+  `env.navigate`, and bounded `env.fs`.
+- Keep adding host and Kindle smokes for staged apps. Current examples cover
+  Home, all Home launch entries, Clock, Stopwatch, Files, and Notes text entry.
 - Schedule `env.timer()` in live interactive runs so Clock, Stopwatch, Home
   status, and polling views can redraw without synthetic taps.
-- Add host smoke tests for each newly staged app with `--hit-seq` where useful.
 - Keep performance logs around `frame_timing` and avoid per-frame PGM writes
   unless debugging.
 
@@ -1334,20 +1332,20 @@ Medium work:
   missing path primitives.
 - Implement a Kindle gesture model above raw taps: back zones, horizontal page
   swipes, long-press, drag/scroll, and repeat-safe controls.
-- Build a Berrry-owned on-screen keyboard/control panel that sends
-  `env.input.text`, `env.input.key`, and editing commands directly to widgets.
-  Do not depend on Amazon's private keyboard framework.
-- Add bounded writable `env.fs` support for Berrry data paths only, then expand
-  apps like Notes, Files, Recipes, and Agent session lists.
+- Expand the Berrry-owned on-screen keyboard/control panel: shift/caps
+  behavior, numbers/symbols, cursor movement, selection commands, and layout
+  variants. Do not depend on Amazon's private keyboard framework.
+- Expand bounded writable `env.fs` use cases for apps like Recipes, Agent
+  session lists, imports/exports, and settings.
+- Move embedded widget lifecycle closer to Android: destroy hooks, persisted
+  child state, and complete spec-plus-params identity.
 - Add a PTY/terminal backend using Kindle Linux primitives. KTerm proves an
   on-device terminal is possible, but Berrry still needs its own bridge from
   PTY output to canvas widgets.
 - Turn the KUAL runner into a more durable foreground process with watchdog,
   stop/restart commands, log rotation, and route/state recovery.
-- Expand the packager so it stages JS apps, shared libs, icons, fonts, and data
-  from the repo automatically instead of maintaining a tiny handpicked subset.
-- Add route parameter and widget-instance state keys closer to Android's
-  spec-plus-params model.
+- Add route persistence/recovery and widget-instance state keys closer to
+  Android's spec-plus-params model.
 
 Hard work:
 
@@ -1377,15 +1375,24 @@ Not viable or not worth targeting:
 Current intentional limits:
 
 - `require()` resolves relative files, bare files under the module root/lib,
-  and `data/providers/<name>/index.js`. The runner has a small widget-spec
-  resolver for staged `index.js` and `icon.js` files, but it is still a subset
-  of Android `widget.c`.
-- `env.fs` now implements a read-only subset: `read`, `readAbs`, `readHead`,
-  `readTail`, `stat`, `readDir`, and `readDirStat`. Relative paths resolve
-  under the staged extension `data/` directory first, then the staged extension
-  root. Android-style `/sdcard/berry-os/vibe/...` paths are mapped back into
-  the staged Kindle root when possible. `env.fs.write`, `writeBytes`, and
-  `unlink` are still absent.
+  and `data/providers/<name>/index.js`. The extension now stages all JS under
+  `apps`, `controls`, `dev`, `widgets`, `lib`, and `data/providers`, plus
+  curated `vibe/data`. The runner has a small widget-spec resolver for staged
+  `index.js` and `icon.js` files, but it is still a subset of Android
+  `widget.c`.
+- `env.fs` now implements the staged Kindle subset: `read`, `readAbs`,
+  `readHead`, `readTail`, `stat`, `readDir`, `readDirStat`, `write`,
+  `writeBytes`, and `unlink`. Relative writes are bounded to the staged
+  extension `data/` directory. Android-style `/sdcard/berry-os/vibe/...` paths
+  are mapped back into the staged Kindle root when possible.
+- `env.render(spec, opts)` loads staged child widgets, clips them to their
+  slot, applies local draw/touch coordinates, passes `env.embedded`, and keeps
+  in-memory child state keyed by `spec + params`. Child state is not yet
+  persisted independently.
+- Text entry is Berrry-owned. Apps request it with `env.showKeyboard(mode)`;
+  the Kindle runner clears the request at frame start, lets the foreground app
+  render, then overlays `input.keyboard@medium()` as system chrome. Keyboard
+  hits route back as `env.input.text`, `env.input.rawText`, or `env.input.key`.
 - `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
   services are absent.
 - Timers are scheduled during Linux interactive runs for the active foreground
@@ -1393,20 +1400,20 @@ Current intentional limits:
   `timer_ms`.
 - Touch is wired through Linux evdev for one foreground app and grabs the touch
   fd during interactive runs, but there is no launcher-wide long-running daemon,
-  gesture model, keyboard/text entry bridge, or app lifecycle integration with
-  the Amazon framework yet.
+  full gesture model, or app lifecycle integration with the Amazon framework
+  yet.
 - The runner implements the drawing APIs needed by the current Clock path,
   including `ctx.setAlpha()` and `ctx.fillRoundRect()`, but the full Android
   canvas bridge surface has not been audited.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
-- `env.navigate()` and `env.back()` support an in-process route stack for the
-  staged subset. They do not yet persist/restore a cross-process navigation
-  stack.
-- `env.state` is persisted as one JSON file per persistent launcher target or
-  staged app route under `/mnt/us/extensions/berrry-os/state`. It is not yet
-  keyed by the full Android widget spec/params hash.
+- `env.navigate(spec, params)` and `env.back()` support an in-process route
+  stack with params for staged routes. They do not yet persist/restore a
+  cross-process navigation stack.
+- Top-level `env.state` is persisted as one JSON file per persistent launcher
+  target or staged app route under `/mnt/us/extensions/berrry-os/state`.
+  Embedded child state is currently in-process only.
 
 ## Port Design
 
@@ -1546,6 +1553,40 @@ M9: read-only filesystem and live timers.
   a later `BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=2600` run logged two
   no-touch `interactive_timer interval_ms=1000` redraws and exited cleanly with
   `interactive_done events=0 taps=0`.
+
+M10: bounded writes, child composition, and OS keyboard.
+
+- Add bounded `env.fs.write`, `writeBytes`, and `unlink` for Berrry data paths.
+  Relative writes land under `/mnt/us/extensions/berrry-os/data`; parent path
+  references and unrelated absolute paths are rejected.
+- Replace the Kindle `env.render()` placeholder with staged child widget
+  loading, clipping, local draw offsets, local touch coordinates,
+  `env.embedded`, and in-memory child state keyed by spec plus params.
+- Add `controls/input/keyboard@medium/index.js` as a reusable JS keyboard
+  control, but mount it at the Kindle OS layer. Apps request text entry with
+  `env.showKeyboard('text')`; the runner overlays `input.keyboard@medium()`
+  after the foreground app frame and maps `kbd:*` hits into `env.input`.
+- Stage the full JS app/control/dev/widget/lib/data-provider tree in the
+  persistent extension, plus curated `vibe/data`. Expose Notes/Files through
+  USBNet/KUAL targets in addition to Home and the earlier Clock/Stopwatch
+  smoke targets.
+- Add `app.kindle.unsupported@full()` as the route fallback for missing or
+  Android-only app surfaces. Route cleanup is best-effort, so an unsupported
+  app's `destroy()` cannot prevent fallback recovery.
+- Status: passed host smokes for Files and Notes on 2026-08-02 UTC. The Notes
+  smoke ran `--hit-seq kbd:h,kbd:i,kbd:enter`, wrote
+  `data/notes/1.txt` with `hi`, and persisted `activeId: 1`.
+- Status: passed a host sweep for every sorted Home app index `0..50`. Every
+  launch exited 0; unsupported routes such as Browser, Camera, Contacts,
+  Terminal, and Wi-Fi were routed to `app.kindle.unsupported@full()`.
+- Status: passed Kindle USBNet smoke on PW5 firmware 5.19.2. The report showed
+  `surface=1236x1648`, `screen_dpi=300 scale=1.875`, `hit_zones=31`, and
+  frame render times of roughly 38-73ms; PGM debug writes still cost about
+  700ms and remain disabled during live interactive frames.
+- Status: the full extension bundle was deployed to Kindle at about 9.3M with
+  67 staged app `index.js` files. Home -> Clock -> Back passed on Kindle, then
+  the live Home runner was relaunched from the new build with
+  `interactive_grab=1` on `/dev/input/event1`.
 
 ## Stop Conditions
 
