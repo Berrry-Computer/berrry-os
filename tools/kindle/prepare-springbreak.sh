@@ -19,6 +19,8 @@ chmod +x "$ARTIFACT_DIR/springbreak/springbreak-linux"
 cp "$ROOT/tools/kindle/berrry-hello.sh" "$ARTIFACT_DIR/berrry-hello.sh"
 chmod +x "$ARTIFACT_DIR/berrry-hello.sh"
 
+"$ROOT/tools/kindle/build-berrry-native-hello.sh"
+
 printf '%s\n' \
   '#!/bin/sh' \
   'set -eu' \

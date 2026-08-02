@@ -9,20 +9,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         append("""
         Berrry Kindle Helper
 
-        This app copies the post-jailbreak hello-world script to the mounted Kindle
-        and imports the resulting smoke-test reports back into artifacts.
+        This app copies the post-jailbreak hello-world scripts and native test
+        binary to the mounted Kindle, then imports resulting reports back into
+        artifacts.
 
         Install locations on Kindle:
         - /Volumes/Kindle/documents/berrry-hello.sh
+        - /Volumes/Kindle/documents/berrry-native-run.sh
+        - /Volumes/Kindle/berrry-native-hello
         - /Volumes/Kindle/runme.sh
 
         Imported report locations:
         - tools/kindle/artifacts/berrry-hello.txt
         - tools/kindle/artifacts/berrry-device-report.txt
+        - tools/kindle/artifacts/berrry-native-hello.txt
+        - tools/kindle/artifacts/berrry-native-report.txt
 
         After copying, eject and unplug the Kindle. Run either:
-        - tap Berrry Hello in the library, or
-        - search ;log runme
+        - tap Berrry Hello / Berrry Native Hello in the library, or
+        - search ;log runme for the latest installed runme target
 
         """)
 
@@ -63,14 +68,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func run() {
         let artifactURL = Bundle.main.bundleURL.deletingLastPathComponent()
         let scriptURL = artifactURL.appendingPathComponent("berrry-hello.sh")
+        let nativeScriptURL = artifactURL.appendingPathComponent("berrry-native-run.sh")
+        let nativeBinaryURL = artifactURL.appendingPathComponent("berrry-native-hello")
         let kindleURL = URL(fileURLWithPath: "/Volumes/Kindle")
         importReports(artifactURL: artifactURL, kindleURL: kindleURL)
-        installHello(artifactURL: artifactURL, scriptURL: scriptURL, kindleURL: kindleURL)
+        installHello(
+            artifactURL: artifactURL,
+            scriptURL: scriptURL,
+            nativeScriptURL: nativeScriptURL,
+            nativeBinaryURL: nativeBinaryURL,
+            kindleURL: kindleURL
+        )
     }
 
-    private func installHello(artifactURL: URL, scriptURL: URL, kindleURL: URL) {
+    private func installHello(artifactURL: URL, scriptURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
         let documentsURL = kindleURL.appendingPathComponent("documents", isDirectory: true)
         let scriptletURL = documentsURL.appendingPathComponent("berrry-hello.sh")
+        let nativeScriptletURL = documentsURL.appendingPathComponent("berrry-native-run.sh")
+        let nativeBinaryKindleURL = kindleURL.appendingPathComponent("berrry-native-hello")
         let runmeURL = kindleURL.appendingPathComponent("runme.sh")
 
         guard FileManager.default.fileExists(atPath: kindleURL.path) else {
@@ -86,9 +101,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try FileManager.default.createDirectory(at: documentsURL, withIntermediateDirectories: true)
             try replaceFile(from: scriptURL, to: scriptletURL)
-            try replaceFile(from: scriptURL, to: runmeURL)
             append("[helper] Installed \(scriptletURL.path)\n")
-            append("[helper] Installed \(runmeURL.path)\n")
+
+            let hasNativeScript = FileManager.default.fileExists(atPath: nativeScriptURL.path)
+            let hasNativeBinary = FileManager.default.fileExists(atPath: nativeBinaryURL.path)
+            if hasNativeScript && hasNativeBinary {
+                try replaceFile(from: nativeScriptURL, to: nativeScriptletURL)
+                try replaceFile(from: nativeBinaryURL, to: nativeBinaryKindleURL)
+                try replaceFile(from: nativeScriptURL, to: runmeURL)
+                append("[helper] Installed \(nativeScriptletURL.path)\n")
+                append("[helper] Installed \(nativeBinaryKindleURL.path)\n")
+                append("[helper] Installed \(runmeURL.path) -> native runner\n")
+            } else {
+                try replaceFile(from: scriptURL, to: runmeURL)
+                append("[helper] Installed \(runmeURL.path) -> scriptlet smoke test\n")
+            }
+
             append("[helper] Done. Eject Kindle before unplugging.\n")
         } catch {
             append("[helper] Install failed: \(error)\n")
@@ -97,7 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func importReports(artifactURL: URL, kindleURL: URL) {
-        let reports = ["berrry-hello.txt", "berrry-device-report.txt"]
+        let reports = [
+            "berrry-hello.txt",
+            "berrry-device-report.txt",
+            "berrry-native-hello.txt",
+            "berrry-native-report.txt"
+        ]
         for name in reports {
             let src = kindleURL.appendingPathComponent(name)
             let dst = artifactURL.appendingPathComponent(name)

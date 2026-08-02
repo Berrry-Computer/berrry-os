@@ -11,6 +11,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `tools/kindle/artifacts/SpringBreakWrapper.app`.
 - `build-berrry-kindle-helper.sh`: rebuilds only
   `tools/kindle/artifacts/BerrryKindleHelper.app`.
+- `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
+  hello-world binary with Zig and copies its runner into artifacts.
 - `SpringBreakWrapper.swift`: small AppKit wrapper that runs
   `springbreak-darwin`, displays output, and auto-selects `/Volumes/Kindle`.
 - `SpringBreakWrapper.Info.plist`: bundle metadata and removable-volume usage
@@ -21,6 +23,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   description for the helper app.
 - `berrry-hello.sh`: post-jailbreak scriptlet used for first shell execution
   and device report capture.
+- `berrry-native-hello.c`: native ARM Linux hello-world probe.
+- `berrry-native-run.sh`: scriptlet/runme wrapper that copies the native binary
+  from `/mnt/us` to `/tmp` before execution because `/mnt/us` is `noexec`.
 
 ## Usage
 
@@ -36,11 +41,14 @@ reopen the app.
 After jailbreak cleanup, install the Berrry smoke-test script:
 
 ```sh
+tools/kindle/build-berrry-native-hello.sh
+tools/kindle/build-berrry-kindle-helper.sh
 open tools/kindle/artifacts/BerrryKindleHelper.app
 ```
 
-Then eject and unplug the Kindle. Run the smoke test by tapping `Berrry Hello`
-in the library, or by searching `;log runme`.
+Then eject and unplug the Kindle. Run the script smoke test by tapping
+`Berrry Hello`, or run the native smoke test by tapping `Berrry Native Hello`
+or searching `;log runme`.
 
 Do not commit files under `tools/kindle/artifacts`; those are downloaded or
 generated artifacts.

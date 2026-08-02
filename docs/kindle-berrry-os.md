@@ -71,11 +71,14 @@ tools/kindle/README.md
 tools/kindle/prepare-springbreak.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
+tools/kindle/build-berrry-native-hello.sh
 tools/kindle/SpringBreakWrapper.swift
 tools/kindle/SpringBreakWrapper.Info.plist
 tools/kindle/BerrryKindleHelper.swift
 tools/kindle/BerrryKindleHelper.Info.plist
 tools/kindle/berrry-hello.sh
+tools/kindle/berrry-native-hello.c
+tools/kindle/berrry-native-run.sh
 tools/kindle/artifacts/springbreak.zip
 tools/kindle/artifacts/springbreak/springbreak-darwin
 tools/kindle/artifacts/springbreak/springbreak-linux
@@ -84,6 +87,8 @@ tools/kindle/artifacts/run-springbreak-macos.sh
 tools/kindle/artifacts/SpringBreakWrapper.app
 tools/kindle/artifacts/BerrryKindleHelper.app
 tools/kindle/artifacts/berrry-hello.sh
+tools/kindle/artifacts/berrry-native-run.sh
+tools/kindle/artifacts/berrry-native-hello
 ```
 
 To regenerate artifacts from the repo-owned tooling:
@@ -104,9 +109,16 @@ To rebuild only the post-jailbreak helper app:
 tools/kindle/build-berrry-kindle-helper.sh
 ```
 
+To rebuild only the native ARM Linux hello-world probe:
+
+```sh
+tools/kindle/build-berrry-native-hello.sh
+```
+
 Host details:
 
 - Host CPU: Apple Silicon `arm64`.
+- Native hello cross-compiler: Zig targeting static `arm-linux-musleabi`.
 - `springbreak-darwin` is a universal macOS binary containing `x86_64` and
   `arm64` slices.
 - `springbreak-darwin` is executable and ad-hoc signed.
@@ -398,6 +410,88 @@ The report should answer:
 - Which built-in tools exist before installing anything else.
 
 Do not choose a toolchain or JS engine until this report is in the repo.
+
+## Native Linux Hello World
+
+The next milestone after script execution is a static 32-bit ARM Linux binary.
+This proves that Kindle OS will execute our own compiled code before we touch
+the framebuffer or port the Berrry runtime.
+
+Build on macOS:
+
+```sh
+tools/kindle/build-berrry-native-hello.sh
+tools/kindle/build-berrry-kindle-helper.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+Expected local artifact type:
+
+```text
+ELF 32-bit LSB executable, ARM, EABI5, statically linked, stripped
+```
+
+The helper installs:
+
+```text
+/Volumes/Kindle/berrry-native-hello
+/Volumes/Kindle/documents/berrry-native-run.sh
+/Volumes/Kindle/runme.sh
+```
+
+`/mnt/us` is mounted `noexec`, so `berrry-native-run.sh` must copy the binary
+to `/tmp/berrry-native-hello`, `chmod 755` it, then execute it from there.
+
+Run on Kindle:
+
+1. Wait until the helper says it is done.
+2. Eject the Kindle USB volume cleanly.
+3. Unplug USB so the Kindle leaves USB storage mode.
+4. Search `;log runme`, or tap `Berrry Native Hello` in the library.
+5. Confirm the screen says `native hello ok`.
+6. Reconnect USB.
+7. Reopen `BerrryKindleHelper.app` to import:
+
+```text
+tools/kindle/artifacts/berrry-native-hello.txt
+tools/kindle/artifacts/berrry-native-report.txt
+```
+
+Pass criteria:
+
+- Native report says `native exit=0`.
+- Native output starts with `hello from berrry native arm linux`.
+- Native output reports `sizeof(void*)=4`.
+- Native output reports `uname.machine=armv7l`.
+
+Observed native result:
+
+```text
+Berrry native runner
+Sun Aug  2 02:46:02 UTC 2026
+runner uid=0 gid=0
+source: /mnt/us/berrry-native-hello
+work: /tmp/berrry-native-hello
+native exit=0
+```
+
+Observed native output:
+
+```text
+hello from berrry native arm linux
+argv0=/tmp/berrry-native-hello
+uid=0 gid=0 euid=0 egid=0
+sizeof(void*)=4 sizeof(long)=4
+macro: __arm__=1
+macro: __ARM_ARCH=8
+macro: __ARM_EABI__=1
+uname.release=4.9.77-lab126
+uname.machine=armv7l
+```
+
+This confirms that a static musl ARM EABI binary can run on the jailbroken PW5
+when staged onto executable tmpfs. Use the same runner pattern until there is a
+real install location outside `/mnt/us`.
 
 ## Observed Device Report
 
