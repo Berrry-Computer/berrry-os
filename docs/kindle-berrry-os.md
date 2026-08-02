@@ -81,6 +81,21 @@ Post-MRPI confirmation from `BerrryKindleHelper.app` on 2026-08-02 UTC:
 - The staged USBNetLite MRPI `.bin` was removed from `mrpackages/` after those
   installed markers were found.
 
+USBNetLite runtime confirmation from macOS on 2026-08-02 UTC:
+
+- USB device: `RNDIS/Ethernet Gadget`.
+- macOS interface: `en12`.
+- Host address configured: `192.168.15.201/24`.
+- Kindle address: `192.168.15.244`.
+- Port 22: reachable.
+- SSH login: `root@192.168.15.244`, default password `kindle`.
+- Verified remote command:
+
+  ```text
+  Linux kindle 4.9.77-lab126 ... armv7l GNU/Linux
+  uid=0(root) gid=0(root) groups=0(root)
+  ```
+
 ## Prepared Local Software
 
 Canonical reusable tooling lives in:
@@ -110,6 +125,8 @@ Prepared files:
 tools/kindle/README.md
 tools/kindle/prepare-springbreak.sh
 tools/kindle/prepare-community-tools.sh
+tools/kindle/configure-usbnet-macos.sh
+tools/kindle/ssh-kindle-usbnet.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh

@@ -13,6 +13,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `tools/kindle/artifacts/BerrryKindleHelper.app`.
 - `prepare-community-tools.sh`: downloads and stages KUAL/PEKI, MRPI, KTerm,
   and USBNetLite for copying through `BerrryKindleHelper.app`.
+- `configure-usbnet-macos.sh`: configures the macOS `RNDIS/Ethernet Gadget`
+  service for USBNetLite without taking over the default route.
+- `ssh-kindle-usbnet.sh`: SSH wrapper for the USBNetLite endpoint using a
+  repo-local ignored known-hosts file under `tools/kindle/artifacts`.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -100,3 +104,27 @@ USB storage mode to SSH/network mode.
 On later helper runs, if KUAL, MRPI, KTerm, and USBNetLite install markers are
 already present, the helper skips the community copy and removes the staged
 USBNetLite MRPI `.bin` if MRPI left or a previous helper run restored it.
+
+## USBNetLite
+
+After enabling USBNetLite from KUAL, the Kindle appears on macOS as
+`RNDIS/Ethernet Gadget` instead of `/Volumes/Kindle`. Configure the host side:
+
+```sh
+tools/kindle/configure-usbnet-macos.sh
+```
+
+Expected endpoint:
+
+```text
+Mac:    192.168.15.201/24 on RNDIS/Ethernet Gadget
+Kindle: 192.168.15.244
+SSH:    root@192.168.15.244
+Pass:   kindle
+```
+
+Connect:
+
+```sh
+tools/kindle/ssh-kindle-usbnet.sh
+```
