@@ -9,7 +9,9 @@
   "access": "js-api",
   "backend": {
     "kind": "ludus",
-    "id": "themarsh"
+    "id": "themarsh",
+    "blocked": "cloudflare",
+    "note": "Static-fetch dead end (verified 2026-08-02). Ludus ticketing at themarsh.ludus.com/index.php?sections=events is Cloudflare-walled (403); the modern app.ludus.com API 403s too. Needs a headless browser. Note the Cabaret Bar's music is mostly FIXED weeklies (Mon 7:15p Jazz Jam, Wed 7:30p Not Just Jazz w/ Randy Craig) - could be seeded as a weekly recurrence via html-list defaultStart-style config rather than the Ludus feed."
   },
   "genre": "jazz / cabaret",
   "active": true,
