@@ -75,6 +75,7 @@ tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh
 tools/kindle/build-berrry-fb-hello.sh
+tools/kindle/build-berrry-input-hello.sh
 tools/kindle/SpringBreakWrapper.swift
 tools/kindle/SpringBreakWrapper.Info.plist
 tools/kindle/BerrryKindleHelper.swift
@@ -84,6 +85,8 @@ tools/kindle/berrry-native-hello.c
 tools/kindle/berrry-native-run.sh
 tools/kindle/berrry-fb-hello.c
 tools/kindle/berrry-fb-run.sh
+tools/kindle/berrry-input-hello.c
+tools/kindle/berrry-input-run.sh
 tools/kindle/artifacts/springbreak.zip
 tools/kindle/artifacts/springbreak/springbreak-darwin
 tools/kindle/artifacts/springbreak/springbreak-linux
@@ -96,6 +99,8 @@ tools/kindle/artifacts/berrry-native-run.sh
 tools/kindle/artifacts/berrry-native-hello
 tools/kindle/artifacts/berrry-fb-run.sh
 tools/kindle/artifacts/berrry-fb-hello
+tools/kindle/artifacts/berrry-input-run.sh
+tools/kindle/artifacts/berrry-input-hello
 ```
 
 To regenerate artifacts from the repo-owned tooling:
@@ -126,6 +131,12 @@ To rebuild only the framebuffer hello-world probe:
 
 ```sh
 tools/kindle/build-berrry-fb-hello.sh
+```
+
+To rebuild only the input hello-world probe:
+
+```sh
+tools/kindle/build-berrry-input-hello.sh
 ```
 
 Host details:
@@ -597,6 +608,57 @@ The direct framebuffer mmap/write path is usable. `msync(MS_SYNC)` returned
 Treat framebuffer synchronization as best-effort and use Kindle-specific
 refresh (`eips`, FBInk, or hwtcon ioctl) for presentation.
 
+## Input Hello World
+
+The input milestone proves direct evdev reads from the touch device.
+
+Build on macOS:
+
+```sh
+tools/kindle/build-berrry-input-hello.sh
+tools/kindle/build-berrry-kindle-helper.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+The helper installs:
+
+```text
+/Volumes/Kindle/berrry-input-hello
+/Volumes/Kindle/documents/berrry-input-run.sh
+/Volumes/Kindle/runme.sh
+```
+
+`berrry-input-hello` opens `/dev/input/event1`, queries `EVIOCGABS` ranges for
+single-touch and multitouch axes, captures events for 20 seconds, logs raw
+`input_event` records, maps touch coordinates to the current framebuffer size,
+and draws a mark for each reported touch sample.
+
+Run on Kindle:
+
+1. Wait until the helper says it installed `runme.sh -> input runner`.
+2. Eject the Kindle USB volume cleanly.
+3. Unplug USB so the Kindle leaves USB storage mode.
+4. Search `;log runme`, or tap `Berrry Input Hello` in the library.
+5. Tap and drag on the screen during the 20 second capture window.
+6. Reconnect USB after the screen says `input hello ok` or `input hello failed`.
+7. Reopen `BerrryKindleHelper.app` to import:
+
+```text
+tools/kindle/artifacts/berrry-input-hello.txt
+tools/kindle/artifacts/berrry-input-report.txt
+```
+
+Pass criteria:
+
+- Input report says `input exit=0`.
+- Input output reports `input name=pt_mt`.
+- Input output includes `ABS_MT_POSITION_X` and `ABS_MT_POSITION_Y` ranges.
+- Input output ends with `input hello ok events=<n> samples=<n>`.
+
+If it exits 2, the binary ran but saw no events. Rerun and tap/drag during the
+20 second window. If it cannot open `/dev/input/event1`, re-check the event
+device mapping in `/proc/bus/input/devices`.
+
 ## Observed Device Report
 
 Captured by `;log runme` on 2026-08-02 UTC after SpringBreak jailbreak and
@@ -747,6 +809,7 @@ M4: input probe.
 
 - Read evdev key/touch events.
 - Produce a stable key and tap event log.
+- Status: tooling prepared; on-device run/import pending.
 
 M5: minimal widget runtime.
 

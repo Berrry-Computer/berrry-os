@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Install locations on Kindle:
         - /Volumes/Kindle/documents/berrry-hello.sh
+        - /Volumes/Kindle/documents/berrry-input-run.sh
+        - /Volumes/Kindle/berrry-input-hello
         - /Volumes/Kindle/documents/berrry-fb-run.sh
         - /Volumes/Kindle/berrry-fb-hello
         - /Volumes/Kindle/documents/berrry-native-run.sh
@@ -25,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Imported report locations:
         - tools/kindle/artifacts/berrry-hello.txt
         - tools/kindle/artifacts/berrry-device-report.txt
+        - tools/kindle/artifacts/berrry-input-hello.txt
+        - tools/kindle/artifacts/berrry-input-report.txt
         - tools/kindle/artifacts/berrry-fb-hello.txt
         - tools/kindle/artifacts/berrry-fb-report.txt
         - tools/kindle/artifacts/berrry-native-hello.txt
@@ -32,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         - tools/kindle/artifacts/berrry-helper-last.log
 
         After copying, eject and unplug the Kindle. Run either:
-        - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello, or
+        - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello / Berrry Input Hello, or
         - search ;log runme for the latest installed runme target
 
         """)
@@ -74,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func run() {
         let artifactURL = Bundle.main.bundleURL.deletingLastPathComponent()
         let scriptURL = artifactURL.appendingPathComponent("berrry-hello.sh")
+        let inputScriptURL = artifactURL.appendingPathComponent("berrry-input-run.sh")
+        let inputBinaryURL = artifactURL.appendingPathComponent("berrry-input-hello")
         let fbScriptURL = artifactURL.appendingPathComponent("berrry-fb-run.sh")
         let fbBinaryURL = artifactURL.appendingPathComponent("berrry-fb-hello")
         let nativeScriptURL = artifactURL.appendingPathComponent("berrry-native-run.sh")
@@ -83,6 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHello(
             artifactURL: artifactURL,
             scriptURL: scriptURL,
+            inputScriptURL: inputScriptURL,
+            inputBinaryURL: inputBinaryURL,
             fbScriptURL: fbScriptURL,
             fbBinaryURL: fbBinaryURL,
             nativeScriptURL: nativeScriptURL,
@@ -92,9 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         writeHelperLog(artifactURL: artifactURL)
     }
 
-    private func installHello(artifactURL: URL, scriptURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
+    private func installHello(artifactURL: URL, scriptURL: URL, inputScriptURL: URL, inputBinaryURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
         let documentsURL = kindleURL.appendingPathComponent("documents", isDirectory: true)
         let scriptletURL = documentsURL.appendingPathComponent("berrry-hello.sh")
+        let inputScriptletURL = documentsURL.appendingPathComponent("berrry-input-run.sh")
+        let inputBinaryKindleURL = kindleURL.appendingPathComponent("berrry-input-hello")
         let fbScriptletURL = documentsURL.appendingPathComponent("berrry-fb-run.sh")
         let fbBinaryKindleURL = kindleURL.appendingPathComponent("berrry-fb-hello")
         let nativeScriptletURL = documentsURL.appendingPathComponent("berrry-native-run.sh")
@@ -116,11 +126,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try replaceFile(from: scriptURL, to: scriptletURL)
             append("[helper] Installed \(scriptletURL.path)\n")
 
+            let hasInputScript = FileManager.default.fileExists(atPath: inputScriptURL.path)
+            let hasInputBinary = FileManager.default.fileExists(atPath: inputBinaryURL.path)
             let hasFbScript = FileManager.default.fileExists(atPath: fbScriptURL.path)
             let hasFbBinary = FileManager.default.fileExists(atPath: fbBinaryURL.path)
             let hasNativeScript = FileManager.default.fileExists(atPath: nativeScriptURL.path)
             let hasNativeBinary = FileManager.default.fileExists(atPath: nativeBinaryURL.path)
-            if hasFbScript && hasFbBinary {
+            if hasInputScript && hasInputBinary {
+                try replaceFile(from: inputScriptURL, to: inputScriptletURL)
+                try replaceFile(from: inputBinaryURL, to: inputBinaryKindleURL)
+                try replaceFile(from: inputScriptURL, to: runmeURL)
+                append("[helper] Installed \(inputScriptletURL.path)\n")
+                append("[helper] Installed \(inputBinaryKindleURL.path)\n")
+                append("[helper] Installed \(runmeURL.path) -> input runner\n")
+            } else if hasFbScript && hasFbBinary {
                 try replaceFile(from: fbScriptURL, to: fbScriptletURL)
                 try replaceFile(from: fbBinaryURL, to: fbBinaryKindleURL)
                 try replaceFile(from: fbScriptURL, to: runmeURL)
@@ -150,6 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let reports = [
             "berrry-hello.txt",
             "berrry-device-report.txt",
+            "berrry-input-hello.txt",
+            "berrry-input-report.txt",
             "berrry-fb-hello.txt",
             "berrry-fb-report.txt",
             "berrry-native-hello.txt",

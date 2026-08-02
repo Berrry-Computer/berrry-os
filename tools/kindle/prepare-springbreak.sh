@@ -21,6 +21,7 @@ chmod +x "$ARTIFACT_DIR/berrry-hello.sh"
 
 "$ROOT/tools/kindle/build-berrry-native-hello.sh"
 "$ROOT/tools/kindle/build-berrry-fb-hello.sh"
+"$ROOT/tools/kindle/build-berrry-input-hello.sh"
 
 printf '%s\n' \
   '#!/bin/sh' \
