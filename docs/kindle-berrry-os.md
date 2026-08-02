@@ -1,6 +1,6 @@
 # Kindle Berrry OS Bring-Up
 
-Status: 2026-08-01.
+Status: 2026-08-01 local / 2026-08-02 UTC.
 
 Goal: start with a jailbreak-backed "hello world" on a real Kindle, then use
 the hardware report from that run to design the Berrry OS port. Do not start
@@ -151,9 +151,20 @@ What happened on the first PW5 bring-up:
 
    That means the jailbreak hook is installed. The next required step is
    SpringBreak cleanup.
-8. Post-jailbreak cleanup again runs through `SpringBreakWrapper.app`; observed
-   speed was around `2 it/s` early in the cleanup, with an estimate around
-   30-45 minutes.
+8. Post-jailbreak cleanup again ran through `SpringBreakWrapper.app`; observed
+   speed was around `2 it/s` early in the cleanup and around `30-40 it/s` near
+   the end. It completed successfully with:
+
+   ```text
+   Done! :) Have Fun With Your Jailbreak!
+   ```
+
+9. `BerrryKindleHelper.app` installed `berrry-hello.sh` as both a document
+   scriptlet and `/mnt/us/runme.sh`.
+10. Searching `;log runme` executed the smoke test as root and wrote both
+    report files to `/mnt/us`.
+11. Reconnecting USB and reopening `BerrryKindleHelper.app` imported the reports
+    into `tools/kindle/artifacts/`.
 
 Operational notes:
 
@@ -397,9 +408,10 @@ Smoke-test result:
 
 ```text
 hello from berrry os
-uid=0 gid=21
+Sun Aug  2 02:37:06 UTC 2026
+uid=0 gid=0
 pwd=/
-PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin
+PATH=/usr/local/bin:/bin:/usr/bin:/usr/sbin:/sbin:/app/bin:/app/tools:/app/tools/bin
 ```
 
 Platform:
@@ -410,7 +422,7 @@ Platform:
 - Hardware: `MT8110 Bellatrix device`.
 - CPU: 2 reported processors, ARMv7 rev 4, CPU part `0xd03`, NEON/VFPv4/AES/SHA
   features present.
-- RAM: about 485 MB total, about 200 MB available at capture time.
+- RAM: about 485 MB total, about 195 MB available at latest capture time.
 
 Display/framebuffer:
 
@@ -446,6 +458,7 @@ Useful built-ins:
   `gzip`.
 - Kindle/system tools: `eips`, `lipc-get-prop`, `lipc-set-prop`.
 - Network tools present: `curl`, `wget`, `nc`.
+- `ssh`/`dropbear` were not found in the stock post-jailbreak environment.
 
 Port consequences:
 
