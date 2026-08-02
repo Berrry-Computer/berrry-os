@@ -27,6 +27,7 @@ vibe/data/
 vibe/fonts/
 vibe/lib/
 tmp/
+tools/kindle/artifacts/
 .box-state/
 __pycache__/
 *.pyc

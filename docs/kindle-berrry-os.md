@@ -1,0 +1,487 @@
+# Kindle Berrry OS Bring-Up
+
+Status: 2026-08-01.
+
+Goal: start with a jailbreak-backed "hello world" on a real Kindle, then use
+the hardware report from that run to design the Berrry OS port. Do not start
+with the Android APK. Kindle OS is Lab126 Linux, not Android, so the first
+working surface is a shell scriptlet and the second is a small native Linux
+program.
+
+Sources:
+- SpringBreak guide: https://kindlemodding.org/jailbreaking/SpringBreak/
+- SpringBreak source notes: https://github.com/KindleModding/SpringBreak
+- Scriptlets: https://kindlemodding.org/kindle-dev/scriptlets.html
+- Jailbreak FAQ: https://kindlemodding.org/jailbreaking/jailbreak-faq.html
+- `eips` display command: https://wiki.mobileread.com/wiki/Eips
+- Kindle serial prefixes: https://wiki.mobileread.com/wiki/Kindle_Serial_Numbers
+
+## Current Test Device
+
+Observed from macOS USB on 2026-08-01:
+
+- USB vendor: Lab126 / Amazon.
+- Mount point: `/Volumes/Kindle`.
+- Disk: `/dev/disk8`.
+- Capacity: 6.7 GB FAT32, mostly empty.
+- Serial prefix: `G001PX`.
+- Model inferred from serial prefix: Kindle Paperwhite 5, 2021 (`PW5`).
+- Firmware: `5.19.2` reported from device UI.
+- ADB: no Android device attached; this is expected for Kindle.
+
+The full serial is intentionally not recorded here. The `G001PX` prefix is
+enough to identify the model class.
+
+This is inside the SpringBreak-supported target set as long as the device is
+registered. The official SpringBreak guide lists registered `KT5`, `PW5(SE)`,
+`KT4`, and `PW4` devices on `5.19.2(.0.1)` or `5.18.1.1.1`.
+
+macOS note: this host could see the Kindle volume and disk, but directory
+reads on `/Volumes/Kindle` returned `Operation not permitted`. If copy commands
+fail, grant the terminal/Codex host Removable Volumes or Full Disk Access, or
+copy files with Finder.
+
+## Prepared Local Software
+
+Canonical reusable tooling lives in:
+
+```text
+tools/kindle/
+```
+
+Generated/downloaded artifacts live in:
+
+```text
+tools/kindle/artifacts/
+```
+
+SpringBreak was downloaded from the official latest GitHub release URL used by
+the KindleModding guide:
+
+```sh
+curl -L \
+  https://github.com/KindleModding/SpringBreak/releases/latest/download/springbreak.zip \
+  -o tools/kindle/artifacts/springbreak.zip
+```
+
+Prepared files:
+
+```text
+tools/kindle/README.md
+tools/kindle/prepare-springbreak.sh
+tools/kindle/build-springbreak-wrapper.sh
+tools/kindle/build-berrry-kindle-helper.sh
+tools/kindle/SpringBreakWrapper.swift
+tools/kindle/SpringBreakWrapper.Info.plist
+tools/kindle/BerrryKindleHelper.swift
+tools/kindle/BerrryKindleHelper.Info.plist
+tools/kindle/berrry-hello.sh
+tools/kindle/artifacts/springbreak.zip
+tools/kindle/artifacts/springbreak/springbreak-darwin
+tools/kindle/artifacts/springbreak/springbreak-linux
+tools/kindle/artifacts/springbreak/springbreak.exe
+tools/kindle/artifacts/run-springbreak-macos.sh
+tools/kindle/artifacts/SpringBreakWrapper.app
+tools/kindle/artifacts/BerrryKindleHelper.app
+tools/kindle/artifacts/berrry-hello.sh
+```
+
+To regenerate artifacts from the repo-owned tooling:
+
+```sh
+tools/kindle/prepare-springbreak.sh
+```
+
+To rebuild only the wrapper app:
+
+```sh
+tools/kindle/build-springbreak-wrapper.sh
+```
+
+To rebuild only the post-jailbreak helper app:
+
+```sh
+tools/kindle/build-berrry-kindle-helper.sh
+```
+
+Host details:
+
+- Host CPU: Apple Silicon `arm64`.
+- `springbreak-darwin` is a universal macOS binary containing `x86_64` and
+  `arm64` slices.
+- `springbreak-darwin` is executable and ad-hoc signed.
+- No quarantine xattr was present when checked.
+
+Checksums at preparation time:
+
+```text
+2880cbf765c57c3142f44d2339c4a3c70e3322a0e910f0ed2f698077078315f2  springbreak.zip
+1dcbe8759d84872501b2cf1f3692ca63b0d3ff33bd385c4edc08af1741619648  springbreak-darwin
+4bcddca13c43c8ebac34a12488d1b5d758b42a4cff98c27b988cdfc274ac745a  berrry-hello.sh
+```
+
+Do not commit the SpringBreak release binaries to this repo. They are local
+operator artifacts under `tools/kindle/artifacts/`, which is git-ignored.
+
+## 2026-08-01 Session Log
+
+What happened on the first PW5 bring-up:
+
+1. Detected a `G001PX` Kindle Paperwhite 5 on `/Volumes/Kindle`.
+2. Confirmed firmware `5.19.2` from the Kindle UI.
+3. Direct SpringBreak CLI from Codex/Terminal failed with:
+
+   ```text
+   Filler Error: mkdir /Volumes/Kindle/.active_content_sandbox: operation not permitted
+   ```
+
+4. Built `SpringBreakWrapper.app` so macOS grants removable-volume access to a
+   GUI app identity. The wrapper write-probe succeeded and SpringBreak could
+   write the filler tree.
+5. First prep was run before realizing the device was not in the right
+   registered/start state. Cleanup was required and took about 36 minutes on
+   this Mac/Kindle pair.
+6. Fresh prep was run after returning to the proper registered, Airplane Mode,
+   rebooted, USB-mounted state.
+7. Store step succeeded: searching `;log` on Kindle printed:
+
+   ```text
+   No args passed. elect from mrpi or runme
+   ```
+
+   That means the jailbreak hook is installed. The next required step is
+   SpringBreak cleanup.
+8. Post-jailbreak cleanup again runs through `SpringBreakWrapper.app`; observed
+   speed was around `2 it/s` early in the cleanup, with an estimate around
+   30-45 minutes.
+
+Operational notes:
+
+- If SpringBreak prints `Preparation Complete`, stop only after it is waiting at
+  `Press Enter to Continue...`, then eject before unplugging.
+- If `;log` prints the `mrpi`/`runme` message, do not rerun prep. Plug USB back
+  in and run cleanup.
+- Keep the helper apps source-controlled; keep downloaded SpringBreak binaries
+  under ignored `tools/kindle/artifacts/`.
+
+## Device Gate
+
+Before running anything, record:
+
+- Model name and generation from Kindle Settings -> Device Info.
+- Firmware version.
+- First 8 serial characters, then use the KindleModding model finder if the
+  marketing name is ambiguous.
+- Whether the device is registered to an Amazon account.
+- Free space on USB storage.
+
+SpringBreak is the current path for the target class we care about. The
+official guide lists registered KT5, PW5/PW5SE, KT4, and PW4 devices on
+firmware 5.19.2(.0.1) or 5.18.1.1.1. Treat Scribe, Colorsoft, Oasis, and
+unknown 5.19.x builds as out of scope until the official guide says otherwise.
+
+Risk controls:
+
+- Do not update firmware while evaluating jailbreakability.
+- Do not attempt a downgrade as part of this bring-up.
+- Use the official SpringBreak guide as the source of truth for steps.
+- Do the SpringBreak cleanup step. Skipping it can make later boots take 15+
+  minutes.
+
+## Jailbreak Procedure
+
+Use SpringBreak. The official guide is the source of truth; this is the local
+runbook for the connected PW5 on `5.19.2`.
+
+Before running:
+
+1. Confirm the Kindle is registered.
+2. Confirm firmware is exactly `5.19.2` or `5.19.2.0.1`.
+3. Turn on Airplane Mode.
+4. Reboot the Kindle.
+5. Plug the Kindle into the Mac over USB.
+6. Confirm it appears as `/Volumes/Kindle`.
+
+Run:
+
+```sh
+tools/kindle/artifacts/run-springbreak-macos.sh
+```
+
+If macOS blocks Terminal from writing to `/Volumes/Kindle`, use the wrapper
+app instead:
+
+```sh
+open tools/kindle/artifacts/SpringBreakWrapper.app
+```
+
+The wrapper runs `springbreak-darwin`, shows output in a log window, and
+auto-selects the `/Volumes/Kindle` entry. If macOS prompts for removable-volume
+access, allow it. If it still reports a write-probe failure, grant
+`SpringBreak Wrapper.app` Removable Volumes or Full Disk Access under
+Privacy & Security, then quit and reopen the app.
+
+Then follow the SpringBreak prompts:
+
+1. Select the mounted Kindle when prompted, or let the wrapper select it.
+2. Wait for SpringBreak to prepare the device.
+3. Unplug the Kindle.
+4. On the Kindle home screen, open the Store.
+5. When prompted, turn Wi-Fi on.
+6. Wait for the SpringBreak screen and success state.
+7. Return to the home screen after the system UI restarts.
+8. Plug USB back in.
+9. Run `tools/kindle/artifacts/run-springbreak-macos.sh` again.
+10. Select the Kindle and let SpringBreak clean up.
+11. Eject USB and reboot once.
+
+After reboot, type `;log` in the search bar. If a log popup appears, the
+jailbreak is alive.
+
+The cleanup run is not optional. The SpringBreak guide says skipping cleanup
+can make later boots take 15+ minutes.
+
+Do not install KOReader or start the full app-port work yet. The next milestone
+is script execution.
+
+## Hello World Scriptlet
+
+Scriptlets are `.sh` files placed in the Kindle documents directory. The
+jailbreak stack indexes them like books, so they can be launched from the
+Kindle library.
+
+The prepared local script is:
+
+```text
+tools/kindle/berrry-hello.sh
+```
+
+After the jailbreak is verified with `;log`, copy it to the Kindle documents
+folder. Prefer the helper app because macOS may deny direct removable-volume
+writes from non-GUI shells:
+
+```sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+The helper installs both:
+
+```text
+/Volumes/Kindle/documents/berrry-hello.sh
+/Volumes/Kindle/runme.sh
+```
+
+Manual fallback:
+
+```sh
+cp tools/kindle/berrry-hello.sh /Volumes/Kindle/documents/
+cp tools/kindle/berrry-hello.sh /Volumes/Kindle/runme.sh
+sync
+```
+
+If macOS volume permissions block the copy, use Finder to copy
+`tools/kindle/berrry-hello.sh` into the Kindle `documents` folder.
+
+The script content is:
+
+```sh
+#!/bin/sh
+# Name: Berrry Hello
+# Author: Berrry OS
+
+MSG="hello from berrry os"
+OUT="/mnt/us/berrry-hello.txt"
+REPORT="/mnt/us/berrry-device-report.txt"
+
+EIPS="$(command -v eips 2>/dev/null || true)"
+if [ -z "$EIPS" ] && [ -x /usr/sbin/eips ]; then
+  EIPS="/usr/sbin/eips"
+fi
+
+{
+  echo "$MSG"
+  date
+  echo "uid=$(id -u) gid=$(id -g)"
+  echo "pwd=$(pwd)"
+  echo "PATH=$PATH"
+} > "$OUT" 2>&1
+
+{
+  echo "Berrry OS Kindle bring-up report"
+  date
+  echo
+  echo "== kernel =="
+  uname -a
+  echo
+  echo "== firmware =="
+  [ -r /etc/prettyversion.txt ] && cat /etc/prettyversion.txt
+  [ -r /etc/version.txt ] && cat /etc/version.txt
+  echo
+  echo "== cpu =="
+  [ -r /proc/cpuinfo ] && cat /proc/cpuinfo
+  echo
+  echo "== memory =="
+  [ -r /proc/meminfo ] && sed -n '1,12p' /proc/meminfo
+  echo
+  echo "== framebuffer =="
+  ls -l /dev/fb* 2>/dev/null || true
+  [ -n "$EIPS" ] && "$EIPS" -i 2>&1 || true
+  command -v fbset >/dev/null 2>&1 && fbset -i 2>&1 || true
+  echo
+  echo "== input =="
+  ls -l /dev/input/event* 2>/dev/null || true
+  [ -r /proc/bus/input/devices ] && cat /proc/bus/input/devices
+  echo
+  echo "== storage =="
+  df -h /mnt/us /tmp 2>&1 || true
+  mount
+  echo
+  echo "== tools =="
+  for t in sh ash bash busybox eips lipc-get-prop lipc-set-prop awk sed grep tar gzip curl wget nc ssh dropbear; do
+    printf "%s: " "$t"
+    command -v "$t" 2>/dev/null || true
+  done
+} > "$REPORT" 2>&1
+
+if [ -n "$EIPS" ]; then
+  "$EIPS" -c
+  "$EIPS" 2 2 "$MSG"
+  "$EIPS" 2 4 "wrote /mnt/us/berrry-hello.txt"
+  "$EIPS" 2 5 "wrote /mnt/us/berrry-device-report.txt"
+fi
+
+exit 0
+```
+
+Then:
+
+1. Eject the Kindle USB volume cleanly.
+2. Open the Kindle library.
+3. Tap `Berrry Hello`, or search `;log runme`.
+4. Confirm the screen says `hello from berrry os`.
+5. Plug USB back in.
+6. Copy back `berrry-hello.txt` and `berrry-device-report.txt`.
+
+Pass criteria:
+
+- `;log` confirms the jailbreak.
+- `Berrry Hello` appears in the library.
+- Tapping it writes `berrry-hello.txt`.
+- Tapping it writes `berrry-device-report.txt`.
+- If `eips` is present, the message appears on the E-Ink display.
+
+If the library item appears but no display text appears, still check the two
+files over USB. `eips` may differ by model, but shell execution may still be
+working.
+
+## What The Report Decides
+
+The report should answer:
+
+- CPU architecture and ABI.
+- Kernel version.
+- C library and dynamic linker constraints, inferred from available binaries.
+- Framebuffer device path, reported geometry, bpp, and whether `eips -i` works.
+- Input device names for keys and touch.
+- Whether scripts can write to `/mnt/us` reliably.
+- Which built-in tools exist before installing anything else.
+
+Do not choose a toolchain or JS engine until this report is in the repo.
+
+## Port Design
+
+Current Vibe OS facts:
+
+- The app is a C Android NativeActivity.
+- `app/jni/main.c` owns the Android `ALooper`, activity lifecycle, JNI setup,
+  `ANativeWindow`, hot reload, and render loop.
+- `app/jni/renderer.c` owns the software framebuffer and drawing primitives.
+- `app/jni/renderer.h` currently includes Android window types because
+  `fb_present()` presents to `ANativeWindow`.
+- `app/jni/jsc_bridge.c` runs widget JS through JavaScriptCore and exposes
+  `ctx` and `env`.
+- `app/jni/jni_bridge.c`, `net.c`, `webview.c`, Android paths, clipboard,
+  content providers, and intent handling are Android-only.
+- Widget assets live under `vibe/android/eink/minimal_phone/`.
+- Runtime storage currently assumes `/sdcard/berry-os/vibe`.
+
+Kindle port direction:
+
+1. Keep the renderer and basic widget model.
+2. Split Android presentation out of `renderer.h`:
+   - `renderer_core`: framebuffer, shapes, text rasterization, PNG save.
+   - `platform_android`: `ANativeWindow` presentation.
+   - `platform_kindle`: `/dev/fb0` or `eips -g` presentation.
+3. Add a Kindle main loop:
+   - POSIX `poll()`/`select()`.
+   - Linux `inotify` if available, otherwise explicit reload command.
+   - Linux evdev input from `/dev/input/event*`.
+   - Render only on dirty state, matching the current E-Ink model.
+4. Move Kindle paths to `/mnt/us/berry-os/vibe` or `/mnt/us/berrry-os/vibe`.
+5. Stub Android-only `env` APIs at first:
+   - no clipboard
+   - no content providers
+   - no Android intents
+   - no WPE/WebView
+   - terminal only after PTY support is confirmed
+6. Decide JS runtime after device report:
+   - Current Android `libjsc.so` will not run on Kindle.
+   - QuickJS is the likely first bring-up engine for simple CommonJS widgets.
+   - JavaScriptCore can be revisited later if the toolchain and memory budget
+     justify it.
+7. Package the first native binary as a scriptlet launcher:
+   - scriptlet calls `/mnt/us/berrry-os/bin/berrry-kindled`.
+   - binary renders one full-screen page.
+   - app registration through SH_Integration/appreg comes later, only if a
+     long-running app needs tighter framework integration.
+
+## Milestones
+
+M0: jailbreak and scriptlet hello world.
+
+- Output: `berrry-hello.txt`, `berrry-device-report.txt`, visible `eips` text.
+
+M1: native Linux hello world.
+
+- Cross-compile one binary for the reported CPU.
+- Launch it from a scriptlet.
+- Have it write a file and call `eips`.
+
+M2: framebuffer hello world.
+
+- Render a 1-bit or grayscale test image from our own code.
+- Present through `/dev/fb0` if permissions and format are usable.
+- Fall back to generating a PNG and calling `eips -g`.
+
+M3: renderer extraction.
+
+- Build `renderer.c` without Android headers.
+- Render `hello from berrry os` into a framebuffer buffer.
+- Save a PNG on macOS/Linux testbed and on Kindle.
+
+M4: input probe.
+
+- Read evdev key/touch events.
+- Produce a stable key and tap event log.
+
+M5: minimal widget runtime.
+
+- Load one static widget spec.
+- Expose only `ctx.clear`, `ctx.setColor`, `ctx.fillText`, and `env.system`.
+- Render the widget to the Kindle display.
+
+M6: launcher subset.
+
+- Run the home launcher with a reduced app list.
+- Add state persistence under `/mnt/us`.
+
+## Stop Conditions
+
+Stop and reassess if:
+
+- The model or firmware is outside the supported SpringBreak path.
+- The jailbreak succeeds but scriptlets do not run.
+- The device report shows no practical framebuffer or `eips` path.
+- Native binaries cannot execute from `/mnt/us` and there is no acceptable
+  install location.
+- The only viable JS engine exceeds memory or toolchain constraints.
