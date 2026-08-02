@@ -100,6 +100,21 @@ if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
       ;;
   esac
 fi
+if [ -n "${BERRRY_OS_DRAG:-}" ]; then
+  case "$BERRRY_OS_DRAG" in
+    *[!0123456789,:]*|*:*:*|:*|*:|,*|*,)
+      echo "invalid BERRRY_OS_DRAG=$BERRRY_OS_DRAG" >&2
+      exit 2
+      ;;
+    *:*)
+      REMOTE_CMD="BERRRY_OS_DRAG=$BERRRY_OS_DRAG $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_DRAG=$BERRRY_OS_DRAG" >&2
+      exit 2
+      ;;
+  esac
+fi
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
   REMOTE_CMD="BERRRY_OS_INTERACTIVE=1 $REMOTE_CMD"
 fi

@@ -93,6 +93,8 @@ mkdir -p \
   "$LOG_DIR" \
   "$SMOKE_ROOT/apps/smoke/parent@full" \
   "$SMOKE_ROOT/apps/smoke/keymap@full" \
+  "$SMOKE_ROOT/apps/smoke/dragparent@full" \
+  "$SMOKE_ROOT/widgets/smoke/dragchild@small" \
   "$SMOKE_ROOT/widgets/smoke/child@small"
 
 cat > "$SMOKE_ROOT/apps/smoke/parent@full/index.js" <<'JS'
@@ -138,10 +140,51 @@ module.exports = {
 };
 JS
 
+cat > "$SMOKE_ROOT/apps/smoke/dragparent@full/index.js" <<'JS'
+module.exports = {
+  render: function(ctx, env) {
+    env.render('smoke.dragchild@small()', { x: 50, y: 60, w: 200, h: 200 });
+    ctx.setColor(0);
+    ctx.setFont(24);
+    ctx.fillText('drag parent', 20, 40);
+  }
+};
+JS
+
+cat > "$SMOKE_ROOT/widgets/smoke/dragchild@small/index.js" <<'JS'
+module.exports = {
+  init: function(env) {
+    if (env.state.activeCount == null) env.state.activeCount = 0;
+    if (env.state.endedCount == null) env.state.endedCount = 0;
+  },
+  render: function(ctx, env) {
+    var d = env.input && env.input.drag;
+    if (d && d.active) {
+      env.state.activeCount += 1;
+      env.state.activeStartX = d.startX;
+      env.state.activeStartY = d.startY;
+      env.state.activeX = d.x;
+      env.state.activeY = d.y;
+    }
+    if (d && d.ended) {
+      env.state.endedCount += 1;
+      env.state.endedStartX = d.startX;
+      env.state.endedStartY = d.startY;
+      env.state.endedX = d.x;
+      env.state.endedY = d.y;
+    }
+    ctx.setColor(0);
+    ctx.setFont(18);
+    ctx.fillText('drag=' + env.state.activeCount + '/' + env.state.endedCount, 10, 25);
+  }
+};
+JS
+
 HOME="$JS_ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
 NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
+DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 
 log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
 expect_log "$log" "navigate=app.clock@full()"
@@ -189,6 +232,20 @@ if grep -F '"shift"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
   fail "keyboard control hits leaked as text"
 fi
 
+log="$(run_smoke_runner drag-child drag "$DRAGPARENT" --drag 70,90:140,160)"
+expect_log "$log" "input_drag=70,90:140,160"
+expect_log "$log" "interactive_drag_end"
+expect_file "$STATE_DIR/drag.children.json" "\"activeCount\": 1"
+expect_file "$STATE_DIR/drag.children.json" "\"endedCount\": 1"
+expect_file "$STATE_DIR/drag.children.json" "\"activeStartX\": 20"
+expect_file "$STATE_DIR/drag.children.json" "\"activeStartY\": 30"
+expect_file "$STATE_DIR/drag.children.json" "\"activeX\": 90"
+expect_file "$STATE_DIR/drag.children.json" "\"activeY\": 100"
+expect_file "$STATE_DIR/drag.children.json" "\"endedStartX\": 20"
+expect_file "$STATE_DIR/drag.children.json" "\"endedStartY\": 30"
+expect_file "$STATE_DIR/drag.children.json" "\"endedX\": 90"
+expect_file "$STATE_DIR/drag.children.json" "\"endedY\": 100"
+
 log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
 expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
@@ -205,4 +262,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, notes keyboard, swipe, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, swipe, renderer audit"

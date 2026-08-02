@@ -141,6 +141,22 @@ if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
   esac
 fi
 
+if [ -n "${BERRRY_OS_DRAG:-}" ]; then
+  case "$BERRRY_OS_DRAG" in
+    *[!0123456789,:]*|*:*:*|:*|*:|,*|*,)
+      echo "invalid BERRRY_OS_DRAG=$BERRRY_OS_DRAG" >&2
+      exit 2
+      ;;
+    *:*)
+      INPUT_ARGS="$INPUT_ARGS --drag $BERRRY_OS_DRAG"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_DRAG=$BERRRY_OS_DRAG" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
   INPUT_ARGS="$INPUT_ARGS --interactive"
 fi
@@ -247,6 +263,7 @@ status=1
   [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
   [ -n "${BERRRY_OS_HOLD:-}" ] && echo "hold=$BERRRY_OS_HOLD"
   [ -n "${BERRRY_OS_HOLD_MS:-}" ] && echo "hold_ms=$BERRRY_OS_HOLD_MS"
+  [ -n "${BERRRY_OS_DRAG:-}" ] && echo "drag=$BERRRY_OS_DRAG"
   [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && echo "interactive=$BERRRY_OS_INTERACTIVE"
   [ -n "${BERRRY_OS_REPORT_EVERY_FRAME:-}" ] && echo "report_every_frame=$BERRRY_OS_REPORT_EVERY_FRAME"
   [ -n "${BERRRY_OS_INPUT:-}" ] && echo "input=$BERRRY_OS_INPUT"

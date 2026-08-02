@@ -1449,9 +1449,11 @@ Current intentional limits:
   `timer_ms`.
 - Touch is wired through Linux evdev for one foreground app and grabs the touch
   fd during interactive runs. The runner classifies touch release as tap, hold,
-  or directional swipe and exposes `env.input.swipe.{active,dir}` plus
-  start/end/delta coordinates. There is still no launcher-wide app lifecycle
-  integration with the Amazon framework.
+  drag, or fast directional swipe. It exposes Android-style
+  `env.input.touch.{active,down,downX,downY,type,x,y}`,
+  `env.input.swipe.{active,dir}` plus start/end/delta coordinates, and
+  `env.input.drag.{startX,startY,x,y,active,ended}`. There is still no
+  launcher-wide app lifecycle integration with the Amazon framework.
 - The runner implements every `ctx.*` method currently referenced by staged
   `apps`, `controls`, `widgets`, and `dev` JS. `tools/kindle/audit-renderer-api.sh`
   is the regression check for this surface.
@@ -1786,6 +1788,23 @@ M14: route/child persistence and smoke matrices.
   `route_restore=app.clock@full() stack=1`; live Home was restarted after the
   matrix.
 
+M15: Android-style drag input parity.
+
+- Add `env.input.drag.{startX,startY,x,y,active,ended}` to the Kindle runner,
+  matching the Android bridge shape used by Notes editor, KeyDebug, SimCity,
+  TechDemo, and drag-based widgets.
+- Add `env.input.touch.downX/downY` and `env.input.pressed` on the Kindle
+  input object so touch consumers can reason about down/release geometry.
+- Change interactive release classification to match Android's intent: fast
+  movement is a swipe, slow deliberate movement is a drag, small displacement
+  remains tap/hold.
+- Add synthetic `--drag x1,y1:x2,y2` plus `BERRRY_OS_DRAG=x1,y1:x2,y2` for
+  host and Kindle smokes.
+- Expand child-render coordinate translation so embedded widgets receive
+  touch down coordinates and drag coordinates in child-local space.
+- Host smoke now verifies child-local drag active/end frames; Kindle USBNet
+  smoke verifies the persistent extension accepts and reports synthetic drag.
+
 Remaining plan, excluding explicit postponements:
 
 ```text
@@ -1801,8 +1820,8 @@ Remaining plan, excluding explicit postponements:
 |    |                      | fix Kindle-only UI/runtime     | launch/back/state/input smoke  |
 |    |                      | gaps, hide the rest by caps.   | coverage or is hidden.         |
 +----+----------------------+--------------------------------+--------------------------------+
-| P3 | Input polish         | Add drag/scroll semantics,     | Lists, games, sliders, and     |
-|    |                      | repeat behavior, edge cases,   | multi-step controls work by    |
+| P3 | Input polish         | Add scroll semantics, repeat   | Lists, games, sliders, and     |
+|    |                      | behavior, edge cases,          | multi-step controls work by    |
 |    |                      | and per-app gesture smokes.    | touch without accidental hits. |
 +----+----------------------+--------------------------------+--------------------------------+
 | P4 | OS keyboard          | Finish symbols, shift modes,   | Text fields share one OS-level |

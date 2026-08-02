@@ -40,6 +40,9 @@ typedef struct PathCacheEntry {
 
 #define MAX_HIT_ZONES 512
 #define HIT_ID_LEN 128
+#define DRAG_THRESHOLD_PX 10
+#define TAP_DISPLACEMENT_PX 25
+#define FLING_MS 300
 
 #define REFRESH_NONE 0
 #define REFRESH_BARE 1
@@ -122,6 +125,7 @@ typedef struct {
     const char *input_hit;
     const char *input_hit_seq;
     const char *input_swipe;
+    const char *input_drag;
     const char *input_path;
     double scale_override;
     int dpi_override;
@@ -132,6 +136,11 @@ typedef struct {
     int hold_x;
     int hold_y;
     int hold_ms;
+    int drag_enabled;
+    int drag_start_x;
+    int drag_start_y;
+    int drag_end_x;
+    int drag_end_y;
     int interactive;
     int duration_ms;
     int report_each_frame;
@@ -1852,15 +1861,30 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
         swipe = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, input, "swipe", JS_DupValue(ctx, swipe));
     }
+    JSValue drag = JS_GetPropertyStr(ctx, input, "drag");
+    if (!JS_IsObject(drag)) {
+        JS_FreeValue(ctx, drag);
+        drag = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "drag", JS_DupValue(ctx, drag));
+    }
 
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, touch_type && *touch_type ? touch_type : "tap") : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
+    JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, touch_x));
+    JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "startY", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "x", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "y", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "ended", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "pressed", touch_active && hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
 
     int keyboard_hit = hit && strncmp(hit, "kbd:", 4) == 0;
     if (keyboard_hit && strcmp(hit, "kbd:escape") == 0) {
@@ -1920,6 +1944,7 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
 
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, swipe);
+    JS_FreeValue(ctx, drag);
     JS_FreeValue(ctx, input);
 }
 
@@ -1965,6 +1990,62 @@ static void set_env_swipe_input(JSContext *ctx, JSValueConst env_obj, const char
         }
         JS_FreeValue(ctx, rendered);
     }
+    JS_FreeValue(ctx, swipe);
+    JS_FreeValue(ctx, touch);
+    JS_FreeValue(ctx, input);
+}
+
+static void set_env_drag_input(JSContext *ctx, JSValueConst env_obj,
+                               int start_x, int start_y, int x, int y,
+                               int active, int ended, const char *pressed) {
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) {
+        JS_FreeValue(ctx, input);
+        return;
+    }
+
+    JSValue touch = JS_GetPropertyStr(ctx, input, "touch");
+    if (!JS_IsObject(touch)) {
+        JS_FreeValue(ctx, touch);
+        touch = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "touch", JS_DupValue(ctx, touch));
+    }
+    JSValue swipe = JS_GetPropertyStr(ctx, input, "swipe");
+    if (!JS_IsObject(swipe)) {
+        JS_FreeValue(ctx, swipe);
+        swipe = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "swipe", JS_DupValue(ctx, swipe));
+    }
+    JSValue drag = JS_GetPropertyStr(ctx, input, "drag");
+    if (!JS_IsObject(drag)) {
+        JS_FreeValue(ctx, drag);
+        drag = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "drag", JS_DupValue(ctx, drag));
+    }
+
+    JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, active));
+    JS_SetPropertyStr(ctx, touch, "type", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, x));
+    JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, y));
+    JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, start_x));
+    JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, start_y));
+    JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, start_x));
+    JS_SetPropertyStr(ctx, drag, "startY", JS_NewInt32(ctx, start_y));
+    JS_SetPropertyStr(ctx, drag, "x", JS_NewInt32(ctx, x));
+    JS_SetPropertyStr(ctx, drag, "y", JS_NewInt32(ctx, y));
+    JS_SetPropertyStr(ctx, drag, "active", JS_NewBool(ctx, active));
+    JS_SetPropertyStr(ctx, drag, "ended", JS_NewBool(ctx, ended));
+    JS_SetPropertyStr(ctx, input, "hit", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "pressed", pressed && *pressed ? JS_NewString(ctx, pressed) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawText", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardSuppressed", JS_NewBool(ctx, 0));
+
+    JS_FreeValue(ctx, drag);
     JS_FreeValue(ctx, swipe);
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, input);
@@ -2941,17 +3022,50 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
 
     JSValue input_obj = JS_GetPropertyStr(ctx, this_val, "input");
     JSValue touch_obj = JS_IsObject(input_obj) ? JS_GetPropertyStr(ctx, input_obj, "touch") : JS_UNDEFINED;
+    JSValue drag_obj = JS_IsObject(input_obj) ? JS_GetPropertyStr(ctx, input_obj, "drag") : JS_UNDEFINED;
     JSValue old_touch_x = JS_UNDEFINED;
     JSValue old_touch_y = JS_UNDEFINED;
+    JSValue old_touch_down_x = JS_UNDEFINED;
+    JSValue old_touch_down_y = JS_UNDEFINED;
     if (JS_IsObject(touch_obj)) {
         old_touch_x = JS_GetPropertyStr(ctx, touch_obj, "x");
         old_touch_y = JS_GetPropertyStr(ctx, touch_obj, "y");
+        old_touch_down_x = JS_GetPropertyStr(ctx, touch_obj, "downX");
+        old_touch_down_y = JS_GetPropertyStr(ctx, touch_obj, "downY");
         double tx = 0.0;
         double ty = 0.0;
+        double tdx = 0.0;
+        double tdy = 0.0;
         JS_ToFloat64(ctx, &tx, old_touch_x);
         JS_ToFloat64(ctx, &ty, old_touch_y);
+        JS_ToFloat64(ctx, &tdx, old_touch_down_x);
+        JS_ToFloat64(ctx, &tdy, old_touch_down_y);
         JS_SetPropertyStr(ctx, touch_obj, "x", JS_NewInt32(ctx, round_double(tx - r->draw_offset_x)));
         JS_SetPropertyStr(ctx, touch_obj, "y", JS_NewInt32(ctx, round_double(ty - r->draw_offset_y)));
+        JS_SetPropertyStr(ctx, touch_obj, "downX", JS_NewInt32(ctx, round_double(tdx - r->draw_offset_x)));
+        JS_SetPropertyStr(ctx, touch_obj, "downY", JS_NewInt32(ctx, round_double(tdy - r->draw_offset_y)));
+    }
+    JSValue old_drag_start_x = JS_UNDEFINED;
+    JSValue old_drag_start_y = JS_UNDEFINED;
+    JSValue old_drag_x = JS_UNDEFINED;
+    JSValue old_drag_y = JS_UNDEFINED;
+    if (JS_IsObject(drag_obj)) {
+        old_drag_start_x = JS_GetPropertyStr(ctx, drag_obj, "startX");
+        old_drag_start_y = JS_GetPropertyStr(ctx, drag_obj, "startY");
+        old_drag_x = JS_GetPropertyStr(ctx, drag_obj, "x");
+        old_drag_y = JS_GetPropertyStr(ctx, drag_obj, "y");
+        double dsx = 0.0;
+        double dsy = 0.0;
+        double dx = 0.0;
+        double dy = 0.0;
+        JS_ToFloat64(ctx, &dsx, old_drag_start_x);
+        JS_ToFloat64(ctx, &dsy, old_drag_start_y);
+        JS_ToFloat64(ctx, &dx, old_drag_x);
+        JS_ToFloat64(ctx, &dy, old_drag_y);
+        JS_SetPropertyStr(ctx, drag_obj, "startX", JS_NewInt32(ctx, round_double(dsx - r->draw_offset_x)));
+        JS_SetPropertyStr(ctx, drag_obj, "startY", JS_NewInt32(ctx, round_double(dsy - r->draw_offset_y)));
+        JS_SetPropertyStr(ctx, drag_obj, "x", JS_NewInt32(ctx, round_double(dx - r->draw_offset_x)));
+        JS_SetPropertyStr(ctx, drag_obj, "y", JS_NewInt32(ctx, round_double(dy - r->draw_offset_y)));
     }
 
     int rc = 0;
@@ -2971,10 +3085,26 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
     if (JS_IsObject(touch_obj)) {
         JS_SetPropertyStr(ctx, touch_obj, "x", old_touch_x);
         JS_SetPropertyStr(ctx, touch_obj, "y", old_touch_y);
+        JS_SetPropertyStr(ctx, touch_obj, "downX", old_touch_down_x);
+        JS_SetPropertyStr(ctx, touch_obj, "downY", old_touch_down_y);
     } else {
         JS_FreeValue(ctx, old_touch_x);
         JS_FreeValue(ctx, old_touch_y);
+        JS_FreeValue(ctx, old_touch_down_x);
+        JS_FreeValue(ctx, old_touch_down_y);
     }
+    if (JS_IsObject(drag_obj)) {
+        JS_SetPropertyStr(ctx, drag_obj, "startX", old_drag_start_x);
+        JS_SetPropertyStr(ctx, drag_obj, "startY", old_drag_start_y);
+        JS_SetPropertyStr(ctx, drag_obj, "x", old_drag_x);
+        JS_SetPropertyStr(ctx, drag_obj, "y", old_drag_y);
+    } else {
+        JS_FreeValue(ctx, old_drag_start_x);
+        JS_FreeValue(ctx, old_drag_start_y);
+        JS_FreeValue(ctx, old_drag_x);
+        JS_FreeValue(ctx, old_drag_y);
+    }
+    JS_FreeValue(ctx, drag_obj);
     JS_FreeValue(ctx, touch_obj);
     JS_FreeValue(ctx, input_obj);
 
@@ -3328,15 +3458,27 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, 0));
     JSValue input = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, input, "touch", touch);
     JS_SetPropertyStr(ctx, input, "hit", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "pressed", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawText", JS_UNDEFINED);
     JSValue swipe = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "swipe", swipe);
+    JSValue drag = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "startY", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "x", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "y", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "ended", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "drag", drag);
     JS_SetPropertyStr(ctx, env, "input", input);
 
     JSValue system = JS_NewObject(ctx);
@@ -4367,6 +4509,58 @@ static int dispatch_hit_sequence(JSContext *ctx, Runner *r, JSValue *modp, JSVal
     return 0;
 }
 
+static int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                               JSValueConst env_obj, const Options *opts, char **state_pathp,
+                               char **active_specp, char **active_widget_pathp,
+                               RouteStack *route_stack, int start_x, int start_y,
+                               int x, int y, int ended, int *drag_count) {
+    const char *pressed = hit_zone_at(r, start_x, start_y);
+    if (ended && drag_count) {
+        (*drag_count)++;
+    }
+    printf("interactive_drag_%s start=%d,%d end=%d,%d dx=%d dy=%d pressed=%s\n",
+           ended ? "end" : "active",
+           start_x, start_y, x, y, x - start_x, y - start_y,
+           pressed ? pressed : "(none)");
+    fflush(stdout);
+
+    set_env_drag_input(ctx, env_obj, start_x, start_y, x, y, !ended, ended, pressed);
+    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                  active_specp, active_widget_pathp, route_stack) < 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int dispatch_synthetic_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                   char **active_specp, char **active_widget_pathp,
+                                   RouteStack *route_stack, int start_x, int start_y,
+                                   int end_x, int end_y) {
+    int count = 0;
+    if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                            active_specp, active_widget_pathp, route_stack,
+                            start_x, start_y, end_x, end_y, 0, NULL) != 0) {
+        return -1;
+    }
+    if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                            active_specp, active_widget_pathp, route_stack,
+                            start_x, start_y, end_x, end_y, 1, &count) != 0) {
+        return -1;
+    }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
+                                             opts->report_each_frame,
+                                             active_specp ? *active_specp : NULL, route_stack) != 0) {
+        return -1;
+    }
+    printf("input_drag=%d,%d:%d,%d\n", start_x, start_y, end_x, end_y);
+    return 0;
+}
+
 #ifdef __linux__
 static AbsRange query_abs_range(int fd, int code, const char *name) {
     struct input_absinfo info;
@@ -4549,11 +4743,15 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     int taps = 0;
     int holds = 0;
     int swipes = 0;
+    int drags = 0;
     int touch_start_x = 0;
     int touch_start_y = 0;
     int touch_last_x = 0;
     int touch_last_y = 0;
     int touch_started = 0;
+    int drag_started = 0;
+    int drag_report_x = 0;
+    int drag_report_y = 0;
     long long touch_start_ms = 0;
     long long start = monotonic_ms();
     long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
@@ -4649,10 +4847,34 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     touch_last_x = sx;
                     touch_last_y = sy;
                     touch_started = 1;
+                    drag_started = 0;
+                    drag_report_x = sx;
+                    drag_report_y = sy;
                     touch_start_ms = monotonic_ms();
                 } else if (touching && touch_was_down && touch_started) {
                     touch_last_x = sx;
                     touch_last_y = sy;
+                    int dx = sx - touch_start_x;
+                    int dy = sy - touch_start_y;
+                    int adx = abs(dx);
+                    int ady = abs(dy);
+                    if (!drag_started && (adx > DRAG_THRESHOLD_PX || ady > DRAG_THRESHOLD_PX)) {
+                        drag_started = 1;
+                        drag_report_x = touch_start_x;
+                        drag_report_y = touch_start_y;
+                    }
+                    if (drag_started &&
+                        (abs(sx - drag_report_x) > DRAG_THRESHOLD_PX ||
+                         abs(sy - drag_report_y) > DRAG_THRESHOLD_PX)) {
+                        if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                                active_specp, active_widget_pathp, route_stack,
+                                                touch_start_x, touch_start_y, sx, sy, 0, NULL) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
+                        drag_report_x = sx;
+                        drag_report_y = sy;
+                    }
                 } else if (!touching && touch_was_down && touch_started) {
                     touch_last_x = sx;
                     touch_last_y = sy;
@@ -4662,11 +4884,30 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     if (threshold < 70) threshold = 70;
                     long long touch_ms = touch_start_ms > 0 ? monotonic_ms() - touch_start_ms : 0;
                     const char *dir = swipe_dir_for_delta(dx, dy, threshold);
-                    if (dir) {
+                    int is_fling = dir && touch_ms < FLING_MS;
+                    int small_displacement = abs(dx) < TAP_DISPLACEMENT_PX && abs(dy) < TAP_DISPLACEMENT_PX;
+                    if (is_fling) {
                         if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                  active_specp, active_widget_pathp, route_stack, dir,
                                                  touch_start_x, touch_start_y, touch_last_x, touch_last_y,
                                                  &swipes) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
+                    } else if (drag_started || !small_displacement) {
+                        if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                                active_specp, active_widget_pathp, route_stack,
+                                                touch_start_x, touch_start_y, touch_last_x, touch_last_y,
+                                                1, &drags) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
+                        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+                        if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                                 opts, *state_pathp,
+                                                                 opts->report_each_frame,
+                                                                 active_specp ? *active_specp : NULL,
+                                                                 route_stack) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
@@ -4681,20 +4922,22 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                         }
                     }
                     touch_started = 0;
+                    drag_started = 0;
                     next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
                 }
                 touch_was_down = touching;
                 if (!touching && tracking < 0) {
                     touch_was_down = 0;
                     touch_started = 0;
+                    drag_started = 0;
                 }
             }
         }
     }
 
     close_input_fd(fd, grabbed);
-    printf("interactive_done events=%d taps=%d holds=%d swipes=%d duration_ms=%lld\n",
-           events, taps, holds, swipes, monotonic_ms() - start);
+    printf("interactive_done events=%d taps=%d holds=%d swipes=%d drags=%d duration_ms=%lld\n",
+           events, taps, holds, swipes, drags, monotonic_ms() - start);
     return 0;
 }
 #else
@@ -4788,7 +5031,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--hold x,y|--swipe dir|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -4807,6 +5050,29 @@ static int parse_tap_arg(const char *s, int *x, int *y) {
     }
     *x = tx;
     *y = ty;
+    return 0;
+}
+
+static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y) {
+    if (!s || !*s) {
+        return -1;
+    }
+    int sx = 0;
+    int sy = 0;
+    int ex = 0;
+    int ey = 0;
+    char tail = 0;
+    if (sscanf(s, "%d,%d:%d,%d%c", &sx, &sy, &ex, &ey, &tail) != 4 &&
+        sscanf(s, "%d,%d,%d,%d%c", &sx, &sy, &ex, &ey, &tail) != 4) {
+        return -1;
+    }
+    if (sx < 0 || sy < 0 || ex < 0 || ey < 0) {
+        return -1;
+    }
+    *start_x = sx;
+    *start_y = sy;
+    *end_x = ex;
+    *end_y = ey;
     return 0;
 }
 
@@ -4842,6 +5108,14 @@ static Options parse_options(int argc, char **argv) {
             opts.input_hit_seq = argv[++i];
         } else if (strcmp(argv[i], "--swipe") == 0 && i + 1 < argc) {
             opts.input_swipe = argv[++i];
+        } else if (strcmp(argv[i], "--drag") == 0 && i + 1 < argc) {
+            opts.input_drag = argv[++i];
+            if (parse_drag_arg(opts.input_drag, &opts.drag_start_x, &opts.drag_start_y,
+                               &opts.drag_end_x, &opts.drag_end_y) != 0) {
+                usage(argv[0]);
+                exit(2);
+            }
+            opts.drag_enabled = 1;
         } else if (strcmp(argv[i], "--tap") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.tap_x, &opts.tap_y) != 0) {
                 usage(argv[0]);
@@ -5028,6 +5302,13 @@ int main(int argc, char **argv) {
                                      opts.input_swipe) != 0) {
             goto done;
         }
+    } else if (opts.drag_enabled) {
+        if (dispatch_synthetic_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                                    &active_spec, &active_widget_path, &route_stack,
+                                    opts.drag_start_x, opts.drag_start_y,
+                                    opts.drag_end_x, opts.drag_end_y) != 0) {
+            goto done;
+        }
     } else {
         if (opts.tap_enabled && !opts.input_hit) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
@@ -5082,6 +5363,10 @@ int main(int argc, char **argv) {
     }
     if (opts.input_swipe) {
         printf("input_swipe=%s\n", opts.input_swipe);
+    }
+    if (opts.drag_enabled) {
+        printf("drag=%d,%d:%d,%d\n",
+               opts.drag_start_x, opts.drag_start_y, opts.drag_end_x, opts.drag_end_y);
     }
     if (opts.tap_enabled) {
         printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y, tap_hit[0] ? tap_hit : "(none)");

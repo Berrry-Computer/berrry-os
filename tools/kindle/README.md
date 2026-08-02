@@ -250,6 +250,8 @@ Useful input environment variables:
 - `BERRRY_OS_HOLD=x,y`: inject one long-press/hold.
 - `BERRRY_OS_HOLD_MS=n`: set the physical long-press threshold.
 - `BERRRY_OS_SWIPE=left|right|up|down`: inject a swipe.
+- `BERRRY_OS_DRAG=x1,y1:x2,y2`: inject a drag with Android-style active/end
+  frames.
 - `BERRRY_OS_HIT=id`: inject a known hit-zone ID directly.
 - `BERRRY_OS_HIT_SEQ=id,id`: inject a comma-separated hit sequence in one
   runner process, useful for route/back smoke tests.
