@@ -1049,11 +1049,36 @@ tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date
 ```
 
-Current status: host render passed for the full `app.clock@full` target with a
-real `require('./_android.js')` resolution, and the static ARM hard-float binary
-builds. Kindle execution is pending because the device was not mounted and
-macOS reported the USBNet interface `en12` as `status: inactive` during the
-latest check.
+Current status: passed on Kindle over USBNet on 2026-08-02 UTC. The runner
+rendered the full `app.clock@full` target directly to `/dev/fb0` and imported a
+`1236x1648` framebuffer PGM for inspection.
+
+Observed Kindle result:
+
+```text
+Berrry USBNet JS runner
+Sun Aug  2 06:33:33 UTC 2026
+runner uid=0 gid=0
+target=clock-app
+remote_widget=/tmp/berrry-js-clock-app.js
+
+== js output ==
+berrry-js-runner
+widget=/tmp/berrry-js-clock-app.js
+stdlib=/tmp/berrry-js-stdlib.js
+module_root=/tmp
+surface=1236x1648 stride=1248 bpp=8 fb=yes
+required ./_android.js -> /var/tmp/_android.js
+render ok
+timer_ms=26412
+pgm=/mnt/us/berrry-js-last.pgm
+
+js exit=0
+```
+
+The imported `tools/kindle/artifacts/berrry-js-last.pgm` was converted to PNG
+and visually inspected. It showed the Clock app tabs, live time, date, 24h
+label, Cities section, and Add button at the Kindle's native framebuffer size.
 
 Current intentional limits:
 
@@ -1152,9 +1177,9 @@ M5: minimal widget runtime.
 - Expose minimal `ctx` drawing plus `env.system`, `env.input`, `env.state`,
   no-op timers, no-op navigation/back/hit zones.
 - Render the module to a grayscale surface.
-- Status: host render passed with the real `app.clock@full` JS file and
-  `require('./_android.js')`; static ARM hard-float runner builds; Kindle
-  execution is pending device mount or active USBNet carrier.
+- Status: passed on Kindle over USBNet with the real `app.clock@full` JS file,
+  `require('./_android.js')`, direct `/dev/fb0` rendering, `js exit=0`, and an
+  imported `1236x1648` PGM.
 
 M6: launcher subset.
 
