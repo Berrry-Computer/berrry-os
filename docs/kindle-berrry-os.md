@@ -388,6 +388,77 @@ The report should answer:
 
 Do not choose a toolchain or JS engine until this report is in the repo.
 
+## Observed Device Report
+
+Captured by `;log runme` on 2026-08-02 UTC after SpringBreak jailbreak and
+cleanup.
+
+Smoke-test result:
+
+```text
+hello from berrry os
+uid=0 gid=21
+pwd=/
+PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin
+```
+
+Platform:
+
+- Kernel: `Linux kindle 4.9.77-lab126`, `armv7l`.
+- Firmware: `Kindle 5.19.2`, `040-juno_1902_malbec_bellatrix-467076`.
+- OS id: `com.lab126.eink.malbec.os`.
+- Hardware: `MT8110 Bellatrix device`.
+- CPU: 2 reported processors, ARMv7 rev 4, CPU part `0xd03`, NEON/VFPv4/AES/SHA
+  features present.
+- RAM: about 485 MB total, about 200 MB available at capture time.
+
+Display/framebuffer:
+
+- Framebuffer: `/dev/fb0`, owned `root:video`, mode `crw-rw----`.
+- Fixed info: id `hwtcon_v2`, `PACKED_PIXELS`, visual `MONO10`.
+- Active resolution: `1236x1648`.
+- Virtual resolution: `1248x3296`.
+- Line length: `1248`.
+- Bits per pixel: `8`.
+- Grayscale: `1`.
+- Rotation: `3`.
+- Physical size: `105x140` mm.
+- Reported DPI: about `299`.
+- `eips` exists at `/usr/sbin/eips` and `eips -i` reports waveform/material and
+  temperature.
+
+Input:
+
+- `/dev/input/event0`: `bd71828-pwrkey`.
+- `/dev/input/event1`: `pt_mt` touch input.
+
+Storage/mounts:
+
+- Userstore: `/mnt/us`, `fsp`, about 6.2 GB.
+- `/mnt/us` is `fuse.fsp` and mounted `noexec`.
+- Root filesystem is ext3.
+- `/var` is tmpfs.
+- Multiple Lab126 squashfs loop mounts are present.
+
+Useful built-ins:
+
+- Shells/tools: `sh`, `ash`, `bash`, `busybox`, `awk`, `sed`, `grep`, `tar`,
+  `gzip`.
+- Kindle/system tools: `eips`, `lipc-get-prop`, `lipc-set-prop`.
+- Network tools present: `curl`, `wget`, `nc`.
+
+Port consequences:
+
+- First native binaries should not assume execution directly from `/mnt/us`
+  because it is mounted `noexec`.
+- Framebuffer bring-up should target 8-bit grayscale with stride `1248`, not
+  the Android RGBA path.
+- Display code needs Kindle-specific refresh/presentation, likely via `eips`
+  first and direct `/dev/fb0`/hwtcon later.
+- Input is touch-only plus power key on this PW5; no hardware keyboard.
+- A small C binary should be built for 32-bit ARM Linux userland, not Android
+  bionic and not arm64.
+
 ## Port Design
 
 Current Vibe OS facts:
