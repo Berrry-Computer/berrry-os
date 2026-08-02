@@ -8,8 +8,16 @@
   "url": "https://concerts.jazzschool.org/",
   "access": "direct",
   "backend": {
-    "kind": "wordpress",
-    "id": "concerts.jazzschool.org"
+    "kind": "html-list",
+    "id": "concerts.jazzschool.org",
+    "parser": {
+      "item": ".tiles__item",
+      "act": ".tiles__name",
+      "date": ".base-date",
+      "url": "@href",
+      "defaultStart": 20,
+      "defaultDoors": 19
+    }
   },
   "genre": "jazz",
   "active": true,

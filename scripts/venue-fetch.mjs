@@ -178,9 +178,14 @@ async function hHtmlList(entry, month) {
     if (!date && dRaw) { const m2 = String(dRaw).match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (m2) { const mo = MONTHS[m2[1].slice(0, 3).toLowerCase()]; if (mo) date = `${month.slice(0, 4)}-${mo}-${("0" + m2[2]).slice(-2)}`; } }
     if (!date || !date.startsWith(month)) continue;
     const act = fieldFromBlock(blk, pr.act); if (!act) continue;
+    // Listings that show only a date (no per-card time) can declare the venue's
+    // fixed showtime via parser.defaultStart / .defaultDoors (e.g. CJC: 8pm show).
+    let start = parseTime(fieldFromBlock(blk, pr.start) ?? dRaw);
+    if (start == null && pr.defaultStart != null) start = pr.defaultStart;
     const ev = { date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
-      start: parseTime(fieldFromBlock(blk, pr.start) ?? dRaw), end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
+      start, end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
       url: pr.url ? fieldFromBlock(blk, pr.url) : entry.url };
+    if (ev.doors == null && pr.defaultDoors != null) ev.doors = pr.defaultDoors;
     for (const k of ["doors", "price", "age", "desc", "note"]) {
       if (pr[k]) {
         const v = fieldFromBlock(blk, pr[k]);
