@@ -40,6 +40,66 @@ function _pruneRecent(s, apps) {
   s.recent = keep;
 }
 
+var _capLabels = {
+  audio: 'audio output',
+  audioCapture: 'microphone input',
+  browser: 'browser runtime',
+  calendarProvider: 'calendar storage',
+  camera: 'camera hardware',
+  contactsProvider: 'contacts storage',
+  emailAccount: 'mail account support',
+  gps: 'location support',
+  hardwareKeyboard: 'hardware keyboard input',
+  maps: 'map backend',
+  network: 'network fetch support',
+  opengl: 'OpenGL',
+  pty: 'terminal PTY',
+  sms: 'SMS modem',
+  telephony: 'phone modem',
+  webview: 'web view',
+  wifiControl: 'Wi-Fi/Bluetooth controls'
+};
+
+function _isKindle(env) {
+  return !!(env && env.system && env.system.platform === 'kindle');
+}
+
+function _cap(env, name) {
+  if (!_isKindle(env)) return true;
+  var caps = env.capabilities || {};
+  return !!caps[name];
+}
+
+function _missingCaps(env, app) {
+  if (!_isKindle(env) || !app || !app.requires || !app.requires.length) return [];
+  var missing = [];
+  for (var i = 0; i < app.requires.length; i++) {
+    if (!_cap(env, app.requires[i])) missing.push(app.requires[i]);
+  }
+  return missing;
+}
+
+function _capReason(missing) {
+  var labels = [];
+  for (var i = 0; i < missing.length; i++) {
+    labels.push(_capLabels[missing[i]] || missing[i]);
+  }
+  return labels.length ? 'Needs ' + labels.join(', ') + '.' : '';
+}
+
+function _appsForEnv(env, apps) {
+  if (!_isKindle(env)) return apps;
+  var visible = [];
+  var hidden = [];
+  for (var i = 0; i < apps.length; i++) {
+    var missing = _missingCaps(env, apps[i]);
+    if (missing.length) hidden.push({ spec: apps[i].spec, label: apps[i].label, missing: missing });
+    else visible.push(apps[i]);
+  }
+  if (env.cache) env.cache('homeHiddenApps', hidden);
+  return visible.length ? visible : apps;
+}
+
 function _fitText(ctx, text, maxW) {
   if (maxW <= 0) return '';
   if (ctx.measureText(text).width <= maxW) return text;
@@ -196,34 +256,34 @@ module.exports = {
     if (!s.recent) s.recent = [];
     s.apps = [
       // Communication
-      { spec: 'app.phone@full()', label: 'Phone' },
-      { spec: 'app.sms@full()', label: 'SMS' },
-      { spec: 'app.contacts@full()', label: 'Contacts' },
-      { spec: 'app.email@full()', label: 'Email' },
+      { spec: 'app.phone@full()', label: 'Phone', requires: ['telephony'] },
+      { spec: 'app.sms@full()', label: 'SMS', requires: ['sms'] },
+      { spec: 'app.contacts@full()', label: 'Contacts', requires: ['contactsProvider'] },
+      { spec: 'app.email@full()', label: 'Email', requires: ['emailAccount'] },
       // Productivity
       { spec: 'app.todo@full()', label: 'Todo' },
       { spec: 'app.notes@full()', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
-      { spec: 'app.calendar@full()', label: 'Calendar' },
+      { spec: 'app.calendar@full()', label: 'Calendar', requires: ['calendarProvider'] },
       { spec: 'app.clock@full()', label: 'Clock' },
       { spec: 'app.habits@full()', label: 'Habits' },
       // Media
-      { spec: 'app.camera@full()', label: 'Camera' },
+      { spec: 'app.camera@full()', label: 'Camera', requires: ['camera'] },
       { spec: 'app.gallery@full()', label: 'Gallery' },
-      { spec: 'app.music@full()', label: 'Music' },
-      { spec: 'input.radio@full()', label: 'Radio' },
-      { spec: 'app.recorder@full()', label: 'Record' },
-      { spec: 'app.tuner@full()', label: 'Tuner' },
+      { spec: 'app.music@full()', label: 'Music', requires: ['audio'] },
+      { spec: 'input.radio@full()', label: 'Radio', requires: ['audio', 'network'] },
+      { spec: 'app.recorder@full()', label: 'Record', requires: ['audioCapture'] },
+      { spec: 'app.tuner@full()', label: 'Tuner', requires: ['audioCapture'] },
       { spec: 'app.chords@full()', label: 'Chords' },
       { spec: 'app.reader@full()', label: 'Reader' },
       // Internet
-      { spec: 'app.browser@full()', label: 'Browser' },
-      { spec: 'app.weather@full()', label: 'Weather' },
-      { spec: 'app.map@full()', label: 'Map' },
+      { spec: 'app.browser@full()', label: 'Browser', requires: ['browser'] },
+      { spec: 'app.weather@full()', label: 'Weather', requires: ['network'] },
+      { spec: 'app.map@full()', label: 'Map', requires: ['network', 'maps'] },
       { spec: 'app.food@full()', label: 'Food' },
       { spec: 'app.recipes@full()', label: 'Recipes' },
       { spec: 'app.sfevents@full()', label: 'Bay Events' },
-      { spec: 'app.soccer@full()', label: 'Soccer' },
+      { spec: 'app.soccer@full()', label: 'Soccer', requires: ['network'] },
       { spec: 'app.dictionary@full()', label: 'Dict' },
       // Tools
       { spec: 'app.flashlight@full()', label: 'Light' },
@@ -232,11 +292,11 @@ module.exports = {
       { spec: 'app.converter@full()', label: 'Convert' },
       { spec: 'app.grill@full()', label: 'Grill' },
       // System
-      { spec: 'app.sound@full()', label: 'Sound' },
-      { spec: 'app.wifi@full()', label: 'WiFi/BT' },
+      { spec: 'app.sound@full()', label: 'Sound', requires: ['audio'] },
+      { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['wifiControl'] },
       { spec: 'app.settings@full()', label: 'Settings' },
       { spec: 'app.sysinfo@full()', label: 'System' },
-      { spec: 'app.terminal@full()', label: 'Terminal' },
+      { spec: 'app.terminal@full()', label: 'Terminal', requires: ['pty'] },
       // Games
       { spec: 'app.roguelike@full()', label: 'Rogue' },
       { spec: 'app.wordchain@full()', label: 'Words' },
@@ -251,9 +311,9 @@ module.exports = {
       { spec: 'app.manual@full()', label: 'Manual' },
       { spec: 'app.techdemo@full()', label: 'Demos' },
       { spec: 'app.einkfx@full()', label: 'E-Ink FX' },
-      { spec: 'app.keydebug@full()', label: 'KeyDbg' },
+      { spec: 'app.keydebug@full()', label: 'KeyDbg', requires: ['hardwareKeyboard'] },
       { spec: 'tool.fonttest@full()', label: 'FontTest' },
-      { spec: 'test.egl-service@full()', label: 'EGL Test' }
+      { spec: 'test.egl-service@full()', label: 'EGL Test', requires: ['opengl'] }
     ];
     s.apps.sort(function(a, b) { return a.label.toLowerCase().localeCompare(b.label.toLowerCase()); });
     _pruneRecent(s, s.apps);
@@ -274,7 +334,8 @@ module.exports = {
 
     // The launcher is the nav root, so it owns the default recents-card label.
     setAppTask(env, 'Vibe OS');
-    _pruneRecent(s, s.apps);
+    var visibleApps = _appsForEnv(env, s.apps);
+    _pruneRecent(s, visibleApps);
 
     var SECTION = 24;
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
@@ -283,7 +344,17 @@ module.exports = {
 
     // ── Handle launch hits ──
     if (env.input.hit && env.input.hit.startsWith('app:')) {
-      var launchSpec = s.apps[parseInt(env.input.hit.slice(4))].spec;
+      var launchApp = s.apps[parseInt(env.input.hit.slice(4))];
+      if (!launchApp) return;
+      var missing = _missingCaps(env, launchApp);
+      if (missing.length) {
+        env.navigate('app.kindle.unsupported@full()', {
+          spec: launchApp.spec,
+          reason: _capReason(missing)
+        });
+        return;
+      }
+      var launchSpec = launchApp.spec;
       _pushRecent(s, launchSpec);
       env.navigate(launchSpec);
       return;
@@ -335,7 +406,7 @@ module.exports = {
     var gridBodyH = contentH - (FONT.section + GAP * 2);  // minus "APPS / Page N" header
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var perGridPage = cols * rowsPerGridPage;
-    var gridApps = s.apps;
+    var gridApps = visibleApps;
     var gridPages = Math.max(1, Math.ceil(gridApps.length / perGridPage));
 
     // Page range: -1 .. (gridPages)
@@ -403,7 +474,7 @@ module.exports = {
     if (s.page === -1) {
       this._renderClaude(ctx, env, contentY, contentH);
     } else if (s.page === 0) {
-      this._renderDashboard(ctx, env, contentY, contentH);
+      this._renderDashboard(ctx, env, contentY, contentH, visibleApps);
     } else {
       this._renderGrid(ctx, env, gridApps, s.page - 1, perGridPage, cols, iconSize, contentY, contentH);
     }
@@ -424,7 +495,7 @@ module.exports = {
     env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true });
   },
 
-  _renderDashboard: function(ctx, env, y, h) {
+  _renderDashboard: function(ctx, env, y, h, apps) {
     var W = env.w;
     var s = env.state;
 
@@ -441,7 +512,7 @@ module.exports = {
 
     // Recent apps strip, with measured label height reserved above the pager.
     var stripTop = ry2 + RULE + GAP;
-    this._drawRecentStrip(ctx, env, stripTop, recent);
+    this._drawRecentStrip(ctx, env, stripTop, recent, apps || s.apps);
   },
 
   _agentLive: function(env) {
@@ -773,7 +844,7 @@ module.exports = {
     };
   },
 
-  _drawRecentStrip: function(ctx, env, topY, metrics) {
+  _drawRecentStrip: function(ctx, env, topY, metrics, apps) {
     var W = env.w;
     var s = env.state;
     var iconSize = metrics.iconSize;
@@ -796,7 +867,7 @@ module.exports = {
         env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
         ctx.setColor('#000000');
         ctx.setFont(FONT.small);
-        var rlbl = _fitText(ctx, _labelForSpec(s.apps, rspec), slotW - GAP * 2);
+        var rlbl = _fitText(ctx, _labelForSpec(apps || s.apps, rspec), slotW - GAP * 2);
         var rlm = ctx.measureText(rlbl);
         ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
         env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, 'recent:' + ri);

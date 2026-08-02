@@ -1337,6 +1337,11 @@ Medium work:
   variants. Do not depend on Amazon's private keyboard framework.
 - Expand bounded writable `env.fs` use cases for apps like Recipes, Agent
   session lists, imports/exports, and settings.
+- Add a portable local content store for Contacts, Calendar, and similar apps.
+  Do not clone Android `ContentResolver` as the app API. Keep apps talking to
+  domain providers (`contacts.list/save`, `calendar.events/save`) and back
+  those providers with Android content providers on Android, then JSON/SQLite
+  under the Kindle extension on Kindle.
 - Move embedded widget lifecycle closer to Android: destroy hooks, persisted
   child state, and complete spec-plus-params identity.
 - Add a PTY/terminal backend using Kindle Linux primitives. KTerm proves an
@@ -1393,6 +1398,9 @@ Current intentional limits:
   the Kindle runner clears the request at frame start, lets the foreground app
   render, then overlays `input.keyboard@medium()` as system chrome. Keyboard
   hits route back as `env.input.text`, `env.input.rawText`, or `env.input.key`.
+  The keyboard now has an `esc` key. Standard `inputField()` users dismiss on
+  Escape, and Notes treats Escape as "stop editing" until the document is
+  tapped again.
 - `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
   services are absent.
 - Timers are scheduled during Linux interactive runs for the active foreground
@@ -1414,6 +1422,52 @@ Current intentional limits:
 - Top-level `env.state` is persisted as one JSON file per persistent launcher
   target or staged app route under `/mnt/us/extensions/berrry-os/state`.
   Embedded child state is currently in-process only.
+
+## Kindle Capability Matrix
+
+The Kindle runner now exposes `env.capabilities` so Home and apps can make
+runtime decisions without guessing from route names. Android remains unchanged:
+when `env.capabilities` is missing, apps assume the Android reference runtime.
+
+Current PW5 Kindle runner capabilities:
+
+| Capability | Value | Notes |
+| --- | --- | --- |
+| `kindle`, `eink`, `framebuffer` | yes | Linux framebuffer plus `eips` refresh. |
+| `touch`, `overlayKeyboard` | yes | evdev touch and Berrry-owned JS keyboard. |
+| `fsRead`, `fsWrite` | yes | Staged reads plus bounded writes under extension data. |
+| `timers`, `timeout` | yes | `env.timeout(ms)` aliases the Kindle timer primitive. |
+| `childRender`, `routeStack` | yes | Staged child widgets and in-process route/back. |
+| `audio`, `audioCapture` | no | This PW5 reports no usable PCM soundcard. |
+| `androidJni`, `contentProvider` | no | No Android runtime on Kindle OS. |
+| `contactsProvider`, `calendarProvider` | no | Re-enable after the portable local content store exists. |
+| `browser`, `webview`, `network`, `maps` | no | Browser is postponed; no generic fetch/WebView API yet. |
+| `camera`, `gps`, `telephony`, `sms` | no | Hardware/services absent for this target. |
+| `wifiControl`, `bluetoothControl` | no | USBNet exists outside Berrry; no in-app control API yet. |
+| `pty`, `terminal` | no | KTerm exists separately; Berrry PTY bridge is not built yet. |
+| `opengl`, `haptics`, `hardwareKeyboard` | no | Not present in this Kindle runner. |
+
+Home filtering on Kindle:
+
+| State | Apps |
+| --- | --- |
+| Enabled now | Bay Events, Calc, Chess, Chords, Clock, Convert, Demos, Dict, E-Ink FX, Files, FontTest, Food, Gallery, Grill, Habits, Light, Manual, Mines, Notes, PaperCiv, Reader, Recipes, Rogue, Sea Battle, Settings, SimCity, Solitaire, Structure, System, Todo, TypeRPG, Words. |
+| Enabled with degradation | Chords stays visible and works as a visual chord diagram/progression aid. Audio controls show a short visual-only notice on Kindle instead of starting Android AudioTrack. |
+| Hidden by capability | Browser, Calendar, Camera, Contacts, Email, EGL Test, KeyDbg, Map, Music, Phone, Radio, Record, SMS, Soccer, Sound, Terminal, Tuner, Weather, WiFi/BT. |
+
+Direct hidden app launches still route to `app.kindle.unsupported@full()` for
+debugging, but the visible Home grid is capability-filtered.
+
+Provider fallback design:
+
+- Android-facing provider helpers like `_content.js` remain Android-only.
+- Portable apps should depend on domain providers, not raw Android URI,
+  projection, selection, and permission shapes.
+- The Kindle backend should start with small JSON stores under
+  `/mnt/us/extensions/berrry-os/data`, then move to SQLite only when query
+  shape, volume, or atomic writes justify it.
+- Flipping `contactsProvider`, `calendarProvider`, or `localContentDb` to true
+  should be the only launcher change required to re-enable those apps.
 
 ## Port Design
 
@@ -1587,6 +1641,33 @@ M10: bounded writes, child composition, and OS keyboard.
   67 staged app `index.js` files. Home -> Clock -> Back passed on Kindle, then
   the live Home runner was relaunched from the new build with
   `interactive_grab=1` on `/dev/input/event1`.
+
+M11: runtime capabilities and launcher gating.
+
+- Add `env.capabilities` to the Kindle runner. This exposes the current PW5
+  runtime truth: framebuffer/touch/fs/timers/child-render/route-stack are
+  present; Android JNI, content providers, audio, camera, WebView, network
+  fetch, PTY, phone/SMS, and control APIs are absent.
+- Add capability metadata to Home entries. On Kindle, the visible grid hides
+  routes whose required capabilities are false; direct hidden launches still
+  route to `app.kindle.unsupported@full()` for debugging. Android launcher
+  behavior is unchanged because Android currently has no `env.capabilities`
+  object and therefore assumes the reference runtime.
+- Keep Chords visible. On Kindle it degrades to visual-only: chord taps animate
+  the diagram and audio controls show a short "Visual only on Kindle" notice
+  instead of trying Android AudioTrack.
+- Add `env.timeout(ms)` as a Kindle runner alias for the existing timer
+  primitive, matching the Android widget API used by Chords and other apps.
+- Add an `esc` key to `input.keyboard@medium()` and make Notes stop forcing the
+  keyboard open after Escape until the document is tapped again.
+- Status: host smokes passed on 2026-08-02 UTC:
+
+  ```text
+  Home default: render ok, hit_zones=3
+  Home app:1 Browser: navigate=app.kindle.unsupported@full(), render ok
+  Chords play:G: render ok, hit_zones=9, timer_ms=800
+  Notes kbd:escape: render ok
+  ```
 
 ## Stop Conditions
 

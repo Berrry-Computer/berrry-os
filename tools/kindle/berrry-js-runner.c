@@ -2980,6 +2980,45 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, "kindle"));
     JS_SetPropertyStr(ctx, env, "system", system);
 
+    JSValue caps = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, caps, "kindle", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "android", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "androidJni", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "contentProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "contactsProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "calendarProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "localContentDb", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "fsRead", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "fsWrite", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "timers", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "childRender", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "routeStack", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "touch", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "hardwareKeyboard", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "overlayKeyboard", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, r->has_fb ? 1 : 0));
+    JS_SetPropertyStr(ctx, caps, "eink", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "audio", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "audioCapture", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bluetoothAudio", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "camera", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "flashlight", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "gps", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "telephony", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "sms", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "emailAccount", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "webview", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "browser", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "maps", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "wifiControl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bluetoothControl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "pty", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "opengl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "capabilities", caps);
+
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_cacheShared", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
@@ -3008,6 +3047,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "fs", fs);
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
+    JS_SetPropertyStr(ctx, env, "timeout", JS_NewCFunction(ctx, js_env_timer, "timeout", 1));
     JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_cancel_timers, "cancelTimers", 0));
     JS_SetPropertyStr(ctx, env, "showKeyboard", JS_NewCFunction(ctx, js_env_show_keyboard, "showKeyboard", 1));
     JS_SetPropertyStr(ctx, env, "hideKeyboard", JS_NewCFunction(ctx, js_env_hide_keyboard, "hideKeyboard", 0));

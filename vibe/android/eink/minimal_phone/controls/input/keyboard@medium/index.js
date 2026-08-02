@@ -55,8 +55,10 @@ module.exports = {
     drawButton(ctx, env, '<', x, y, edgeW + gap, rowH, 'kbd:backspace', { compact: true })
     y += rowH + gap
 
+    var escW = Math.max(edgeW + gap, Math.floor(W * 0.14))
     var enterW = Math.max(edgeW * 2, Math.floor(W * 0.18))
-    drawButton(ctx, env, 'space', gap, y, W - enterW - gap * 3, rowH, 'kbd:space', { compact: true })
+    drawButton(ctx, env, 'esc', gap, y, escW, rowH, 'kbd:escape', { compact: true })
+    drawButton(ctx, env, 'space', gap * 2 + escW, y, W - escW - enterW - gap * 4, rowH, 'kbd:space', { compact: true })
     drawButton(ctx, env, 'enter', W - enterW - gap, y, enterW, rowH, 'kbd:enter', { compact: true })
 
     if (env.input.hit === 'kbd:shift') {

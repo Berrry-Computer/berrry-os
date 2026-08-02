@@ -89,6 +89,17 @@ var WT_SIZE = 2048;
 var _waveTables = null;
 var _playHeadFrame = 0, _playHeadAtMs = 0;
 
+function audioAvailable(env) {
+  if (!env || !env.jni) return false;
+  if (env.capabilities && env.capabilities.audio === false) return false;
+  return true;
+}
+
+function markAudioUnavailable(env, s) {
+  if (!s) return;
+  s.audioNoticeUntil = clockMs(env) + 2200;
+}
+
 function perfReset(mode) {
   _audioPerf = { chunks: 0, synthMs: 0, newArrayMs: 0, copyMs: 0, writeMs: 0, totalMs: 0,
                  maxSynth: 0, maxNewArray: 0, maxCopy: 0, maxWrite: 0, maxTotal: 0,
@@ -185,6 +196,12 @@ function queueLeadChunks(nowMs) {
 }
 
 function releaseAudioBuffers(env) {
+  if (!env || !env.jni) {
+    _audioBuffers = [];
+    _audioBufNext = 0;
+    _audioBufSize = 0;
+    return;
+  }
   for (var i = 0; i < _audioBuffers.length; i++) env.jni.release(_audioBuffers[i]);
   _audioBuffers = [];
   _audioBufNext = 0;
@@ -748,6 +765,7 @@ function progressionVisualState(s, nowMs) {
 }
 
 function queueSynthChunk(env, s, token, first, mode) {
+  if (!audioAvailable(env)) return;
   if (token !== _playToken) return;
   var syn = _synth;
   if (!syn) return;
@@ -833,6 +851,12 @@ function queueSynthChunk(env, s, token, first, mode) {
 }
 
 function startProgression(env, s, prog, page) {
+  if (!audioAvailable(env)) {
+    s.progOn = false;
+    s.streamIdx = null;
+    markAudioUnavailable(env, s);
+    return;
+  }
   _playToken++;
   perfReset('progression');
   _playHeadFrame = 0;
@@ -854,11 +878,12 @@ function stopProgression(env, s) {
   s.progOn = false;
   s.streamIdx = null;
   s.playUntil = 0;
-  if (s.metroOn) metroStart(env, s, s.bpm || 90);
+  if (s.metroOn && audioAvailable(env)) metroStart(env, s, s.bpm || 90);
 }
 
 // Resolve (and cache) the AudioTrack class handle, then call cb(classHandle).
 function withAudioTrackClass(env, cb) {
+  if (!audioAvailable(env)) return;
   if (_atClass != null) { cb(_atClass); return; }
   env.jni.findClass('android/media/AudioTrack', function(e, clsH) {
     if (e || clsH == null) { env.log('audio findClass: ' + e); return; }
@@ -871,6 +896,7 @@ function withAudioTrackClass(env, cb) {
 // block the other, and release() destroys the native track => guaranteed silence.
 function releaseHandle(env, h) {
   if (h == null) return;
+  if (!env || !env.jni) return;
   env.jni.call(h, 'pause', '()V', [], function() {});
   env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
 }
@@ -881,6 +907,7 @@ function releaseHandle(env, h) {
 // (status -12). So we keep ONE MODE_STREAM track, reuse it, and just feed it
 // new PCM: pause -> flush (drop the old sound) -> play -> write.
 function withStreamTrack(env, cb) {
+  if (!audioAvailable(env)) return;
   if (_streamTrack != null) { cb(_streamTrack); return; }
   withAudioTrackClass(env, function(clsH) {
     env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
@@ -898,6 +925,10 @@ function withStreamTrack(env, cb) {
 
 // Play a one-shot PCM buffer through the shared streaming track.
 function audioPlay(env, u8, cb) {
+  if (!audioAvailable(env)) {
+    if (cb) cb();
+    return;
+  }
   var n = u8.length;
   var start = clockMs(env), trackMs = 0, pauseMs = 0, flushMs = 0, playMs = 0, newArrayMs = 0, copyMs = 0, writeMs = 0;
   var trackStart = clockMs(env);
@@ -944,12 +975,23 @@ function audioPlay(env, u8, cb) {
 // Silence the shared streaming track but keep it for reuse (pause + flush).
 function stopStream(env) {
   if (_streamTrack == null) return;
+  if (!env || !env.jni) {
+    _streamTrack = null;
+    return;
+  }
   env.jni.call(_streamTrack, 'pause', '()V', [], function() {});
   env.jni.call(_streamTrack, 'flush', '()V', [], function() {});
 }
 
 // ── Metronome: same streaming synth path, with no chord voices ─────────────
 function metroStart(env, s, bpm) {
+  if (!audioAvailable(env)) {
+    s.metroOn = false;
+    s.progOn = false;
+    s.streamIdx = null;
+    markAudioUnavailable(env, s);
+    return;
+  }
   _playToken++;
   perfReset('metro');
   var prog = { chords: [], pattern: '--------', style: {}, beats: [4], bpm: bpm || 90 };
@@ -1000,6 +1042,22 @@ function renderChord(name, capo, bpm, pattern, style, beats) {
   var prog = { chords: [name], pattern: pattern || 'D-------', style: style || {}, beats: [beats || 4], bpm: bpm || 90 };
   var syn = synthMake(prog, capo || 0, bpm || 90, 0);
   return synthRenderFrames(syn, dur, false);
+}
+
+function startVisualChord(env, s, chord, bpm, beats) {
+  _playToken++;
+  _synth = null;
+  s.progOn = false;
+  s.streamIdx = null;
+  var playMs = genreChordMs(bpm, beats);
+  var start = clockMs(env);
+  s.playSeq = [chord];
+  s.playBounds = [playMs];
+  s.playStart = start;
+  s.playUntil = start + playMs;
+  s.playingPage = s.page || 0;
+  if (env.timeout) env.timeout(Math.min(playMs, 900));
+  else if (env.timer) env.timer(Math.min(playMs, 900));
 }
 
 function openAudioFlowModal(env) {
@@ -1354,6 +1412,7 @@ module.exports = {
     if (handleBack(env)) return;
     var w = env.w, h = env.h, s = env.state;
     var hit = env.input.hit, t = env.input.text;
+    var canAudio = audioAvailable(env);
 
     // Hot reload keeps env.state but resets module audio vars. If playback was
     // persisted as "on", the UI can otherwise stop a nonexistent synth instead
@@ -1379,31 +1438,41 @@ module.exports = {
     if (hit === 'bpm_down') { s.bpm = Math.max(40, (s.bpm || 90) - 5); bpmChanged = true; }
 
     if (hit === 'metro') {
-      s.metroOn = !s.metroOn;
-      if (s.progOn && _synth) {
-        _synth.metroOn = !!s.metroOn;
-        if (_synth.metroOn) {
-          _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
-        }
-      } else if (s.metroOn) metroStart(env, s, s.bpm || 90);
-      else metroStop(env);
+      if (!canAudio) {
+        s.metroOn = false;
+        s.progOn = false;
+        markAudioUnavailable(env, s);
+      } else {
+        s.metroOn = !s.metroOn;
+        if (s.progOn && _synth) {
+          _synth.metroOn = !!s.metroOn;
+          if (_synth.metroOn) {
+            _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
+          }
+        } else if (s.metroOn) metroStart(env, s, s.bpm || 90);
+        else metroStop(env);
+      }
     } else if (bpmChanged && s.progOn) {
-      startProgression(env, s, PROGS[s.page || 0], s.page || 0);
+      if (canAudio) startProgression(env, s, PROGS[s.page || 0], s.page || 0);
+      else { s.progOn = false; markAudioUnavailable(env, s); }
     } else if (bpmChanged && s.metroOn) {
-      metroSetTempo(env, s, s.bpm || 90);
+      if (canAudio) metroSetTempo(env, s, s.bpm || 90);
+      else { s.metroOn = false; markAudioUnavailable(env, s); }
     }
 
-    var nowMs = Number(env.system.time);
+    var nowMs = clockMs(env);
     // Play progression toggles to Stop while it's running.
     if (hit === 'strum') {
       if (s.progOn && _synth) { stopProgression(env, s); }
-      else {
+      else if (!canAudio) {
+        markAudioUnavailable(env, s);
+      } else {
         var pp = PROGS[s.page || 0];
         startProgression(env, s, pp, s.page || 0);
       }
     }
-    // Touch a chord diagram to strum just that chord — auto-stops a progression
-    // (audioPlay pause/flushes the shared track first).
+    // Touch a chord diagram to strum just that chord. Kindle no-audio mode keeps
+    // the diagram highlight as a visual-only strum.
     if (hit && hit.indexOf('play:') === 0) {
       _playToken++;
       _synth = null;
@@ -1411,19 +1480,24 @@ module.exports = {
       var cp = PROGS[s.page || 0];
       var cbpm = s.bpm || cp.bpm || 90;
       var touchBeats = touchChordBeats(cp);
-      var renderStart = clockMs(env);
-      var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
-      env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
-              ' ms=' + (clockMs(env) - renderStart).toFixed(1));
-      var chordStart = clockMs(env);
-      audioPlay(env, chordU8, function() {
-        if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
-      });
-      s.progOn = false;
-      s.streamIdx = null;
-      var playMs = genreChordMs(cbpm, touchBeats);
-      s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = chordStart + AUDIO_VISUAL_OFFSET_MS;
-      s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
+      if (!canAudio) {
+        startVisualChord(env, s, cn, cbpm, touchBeats);
+        markAudioUnavailable(env, s);
+      } else {
+        var renderStart = clockMs(env);
+        var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
+        env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
+                ' ms=' + (clockMs(env) - renderStart).toFixed(1));
+        var chordStart = clockMs(env);
+        audioPlay(env, chordU8, function() {
+          if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
+        });
+        s.progOn = false;
+        s.streamIdx = null;
+        var playMs = genreChordMs(cbpm, touchBeats);
+        s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = chordStart + AUDIO_VISUAL_OFFSET_MS;
+        s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
+      }
     }
 
     // Which chord/string should be visible when the e-ink refresh lands?
@@ -1453,6 +1527,12 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Chords',
       { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }, { id: 'flow', label: 'Flow' }] });
     y += GAP * 2;
+    if (s.audioNoticeUntil && nowMs < s.audioNoticeUntil) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Visual only on Kindle', y, w);
+      y += FONT.small + GAP * 2;
+      if (env.timeout) env.timeout(Math.min(800, s.audioNoticeUntil - nowMs + 20));
+    }
 
     // One progression per page; the page control is the same compact footer
     // pager the home screen and terminal use, so the body above is free for

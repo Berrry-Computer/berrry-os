@@ -12,6 +12,7 @@ module.exports = {
       selStartLine: 0, selStartCol: 0,
       selEndLine: 0, selEndCol: 0,
       selAnchorLine: 0, selAnchorCol: 0, selAnchorEndCol: 0,
+      editing: true,
       _lastTapTime: 0, _lastTapLine: 0, _lastTapCol: 0
     })
     // Load content from file
@@ -27,8 +28,12 @@ module.exports = {
     var s = env.state
     var noteId = env.params && env.params.noteId
     if (!s.lines) s.lines = ['']
+    if (env.input.key === 'Escape') {
+      s.editing = false
+      if (env.hideKeyboard) env.hideKeyboard()
+    }
     if (env.system && env.system.platform === 'kindle' && env.showKeyboard) {
-      env.showKeyboard('text')
+      if (s.editing !== false) env.showKeyboard('text')
     }
 
     var lines = s.lines
@@ -59,55 +64,57 @@ module.exports = {
     }
 
     // Handle input
-    if (env.input.key === 'Enter') {
-      _deleteSelection()
-      var before = lines[curLine].slice(0, curCol)
-      var after = lines[curLine].slice(curCol)
-      lines[curLine] = before
-      lines.splice(curLine + 1, 0, after)
-      curLine++
-      curCol = 0
-    } else if (env.input.key === 'Backspace') {
-      if (_deleteSelection()) { /* done */ }
-      else if (curCol > 0) {
-        lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol)
-        curCol--
-      } else if (curLine > 0) {
-        curCol = lines[curLine - 1].length
-        lines[curLine - 1] += lines[curLine]
-        lines.splice(curLine, 1)
-        curLine--
+    if (s.editing !== false) {
+      if (env.input.key === 'Enter') {
+        _deleteSelection()
+        var before = lines[curLine].slice(0, curCol)
+        var after = lines[curLine].slice(curCol)
+        lines[curLine] = before
+        lines.splice(curLine + 1, 0, after)
+        curLine++
+        curCol = 0
+      } else if (env.input.key === 'Backspace') {
+        if (_deleteSelection()) { /* done */ }
+        else if (curCol > 0) {
+          lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol)
+          curCol--
+        } else if (curLine > 0) {
+          curCol = lines[curLine - 1].length
+          lines[curLine - 1] += lines[curLine]
+          lines.splice(curLine, 1)
+          curLine--
+        }
+      } else if (env.input.key === 'ArrowUp') {
+        var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
+        var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
+        if (_cvi > 0) {
+          var prevVl = _vmap.vlines[_cvi - 1]
+          curLine = prevVl.lineIdx
+          var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length)
+          curCol = prevVl.startCol + Math.max(0, offsetInVl)
+          curCol = Math.min(curCol, lines[curLine].length)
+        }
+      } else if (env.input.key === 'ArrowDown') {
+        var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
+        var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
+        if (_cvi < _vmap.vlines.length - 1) {
+          var nextVl = _vmap.vlines[_cvi + 1]
+          curLine = nextVl.lineIdx
+          var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length)
+          curCol = nextVl.startCol + Math.max(0, offsetInVl)
+          curCol = Math.min(curCol, lines[curLine].length)
+        }
+      } else if (env.input.key === 'ArrowLeft') {
+        if (curCol > 0) curCol--
+        else if (curLine > 0) { curLine--; curCol = lines[curLine].length }
+      } else if (env.input.key === 'ArrowRight') {
+        if (curCol < lines[curLine].length) curCol++
+        else if (curLine < lines.length - 1) { curLine++; curCol = 0 }
+      } else if (env.input.text) {
+        _deleteSelection()
+        lines[curLine] = lines[curLine].slice(0, curCol) + env.input.text + lines[curLine].slice(curCol)
+        curCol += env.input.text.length
       }
-    } else if (env.input.key === 'ArrowUp') {
-      var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
-      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
-      if (_cvi > 0) {
-        var prevVl = _vmap.vlines[_cvi - 1]
-        curLine = prevVl.lineIdx
-        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length)
-        curCol = prevVl.startCol + Math.max(0, offsetInVl)
-        curCol = Math.min(curCol, lines[curLine].length)
-      }
-    } else if (env.input.key === 'ArrowDown') {
-      var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
-      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
-      if (_cvi < _vmap.vlines.length - 1) {
-        var nextVl = _vmap.vlines[_cvi + 1]
-        curLine = nextVl.lineIdx
-        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length)
-        curCol = nextVl.startCol + Math.max(0, offsetInVl)
-        curCol = Math.min(curCol, lines[curLine].length)
-      }
-    } else if (env.input.key === 'ArrowLeft') {
-      if (curCol > 0) curCol--
-      else if (curLine > 0) { curLine--; curCol = lines[curLine].length }
-    } else if (env.input.key === 'ArrowRight') {
-      if (curCol < lines[curLine].length) curCol++
-      else if (curLine < lines.length - 1) { curLine++; curCol = 0 }
-    } else if (env.input.text && env.input.key !== 'Escape') {
-      _deleteSelection()
-      lines[curLine] = lines[curLine].slice(0, curCol) + env.input.text + lines[curLine].slice(curCol)
-      curCol += env.input.text.length
     }
 
     // Build visual line map for touch handling and rendering
@@ -152,6 +159,7 @@ module.exports = {
     if (env.input.touch.active && env.input.touch.type === 'tap') {
       var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
       if (pos) {
+        s.editing = true
         var now = Date.now()
         var dblTap = s._lastTapTime && (now - s._lastTapTime) < 400 &&
           s._lastTapLine === pos.line && Math.abs(s._lastTapCol - pos.col) < 3
@@ -177,6 +185,7 @@ module.exports = {
     if (env.input.touch.active && env.input.touch.type === 'hold' && !(env.input.drag && env.input.drag.active)) {
       var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
       if (pos) {
+        s.editing = true
         var wb = _wordAt(pos.line, pos.col)
         s.selActive = true
         s.selStartLine = pos.line; s.selStartCol = wb.start
@@ -190,6 +199,7 @@ module.exports = {
     if (env.input.drag && env.input.drag.active && s.selActive) {
       var pos = _posFromXY(env.input.drag.x, env.input.drag.y)
       if (pos) {
+        s.editing = true
         var wb = _wordAt(pos.line, pos.col)
         var afterAnchor = pos.line > s.selAnchorLine ||
           (pos.line === s.selAnchorLine && pos.col >= s.selAnchorCol)
@@ -208,7 +218,7 @@ module.exports = {
     // Drag without selection: move cursor
     if (env.input.drag && env.input.drag.active && !s.selActive) {
       var pos = _posFromXY(env.input.drag.x, env.input.drag.y)
-      if (pos) { curLine = pos.line; curCol = pos.col }
+      if (pos) { s.editing = true; curLine = pos.line; curCol = pos.col }
     }
 
     s.cursorLine = curLine
@@ -293,7 +303,7 @@ module.exports = {
       }
 
       // Blinking cursor
-      if (!s.selActive && vi === curVisLine && Math.floor(Date.now() / 500) % 2 === 0) {
+      if (s.editing !== false && !s.selActive && vi === curVisLine && Math.floor(Date.now() / 500) % 2 === 0) {
         ctx.setFont(dispFont)
         var cursorOffset = Math.max(0, Math.min(curCol - startCol, dispText.length))
         var cxPos = textX + ctx.measureText(dispText.slice(0, cursorOffset)).width
