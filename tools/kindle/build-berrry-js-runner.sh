@@ -40,6 +40,7 @@ $QJS_DIR/dtoa.c
 COMMON_CFLAGS="
 -D_GNU_SOURCE
 -I$QJS_DIR
+-I$ROOT/app/jni
 -Os
 -fwrapv
 "
@@ -82,6 +83,7 @@ if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
     --stdlib "$ARTIFACT_DIR/berrry-js-stdlib.js" \
     --module-root "$ARTIFACT_DIR" \
     --out-pgm "$ARTIFACT_DIR/berrry-js-clock-app-host.pgm" \
+    --font "$ROOT/vibe/testbed/fonts/default.ttf" \
     --w 600 \
     --h 800 \
     "$ARTIFACT_DIR/berrry-js-clock-app.js"

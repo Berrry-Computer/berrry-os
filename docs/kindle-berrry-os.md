@@ -990,6 +990,8 @@ widget=tools/kindle/artifacts/berrry-js-clock-app.js
 stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
 module_root=tools/kindle/artifacts
 surface=600x800 stride=600 bpp=8 fb=no
+screen_dpi=160 scale=1.000 ref=600x800
+font=vibe/testbed/fonts/default.ttf
 required ./_android.js -> tools/kindle/artifacts/_android.js
 render ok
 timer_ms=57332
@@ -999,8 +1001,9 @@ pgm=tools/kindle/artifacts/berrry-js-clock-app-host.pgm
 The rendered PGM was visually inspected after conversion to PNG. It showed the
 real `app.clock@full` UI: Clock/Alarm/Timer tabs, live time, date, 24h label,
 Cities section, and Add button. This proves the runner can evaluate `_stdlib.js`,
-load a Berrry CommonJS app, and resolve a relative module import. Text currently
-uses the runner's built-in bitmap font, not the Android `stb_truetype` path.
+load a Berrry CommonJS app, resolve a relative module import, and render text
+through the repo's `stb_truetype` backend. If no TTF is found, the runner still
+falls back to the built-in bitmap font.
 
 Install through USB storage when `/Volumes/Kindle` is mounted:
 
@@ -1050,14 +1053,15 @@ tools/kindle/run-js-usbnet.sh date
 ```
 
 Current status: passed on Kindle over USBNet on 2026-08-02 UTC. The runner
-rendered the full `app.clock@full` target directly to `/dev/fb0` and imported a
-`1236x1648` framebuffer PGM for inspection.
+rendered the full `app.clock@full` target directly to `/dev/fb0`, derived screen
+metrics from the Kindle framebuffer, loaded Kindle's native Amazon Ember TTF,
+and imported a `1236x1648` framebuffer PGM for inspection.
 
 Observed Kindle result:
 
 ```text
 Berrry USBNet JS runner
-Sun Aug  2 06:33:33 UTC 2026
+Sun Aug  2 06:54:15 UTC 2026
 runner uid=0 gid=0
 target=clock-app
 remote_widget=/tmp/berrry-js-clock-app.js
@@ -1068,9 +1072,11 @@ widget=/tmp/berrry-js-clock-app.js
 stdlib=/tmp/berrry-js-stdlib.js
 module_root=/tmp
 surface=1236x1648 stride=1248 bpp=8 fb=yes
+screen_dpi=330 scale=2.060 ref=600x800
+font=/usr/java/lib/fonts/Amazon-Ember-Regular.ttf
 required ./_android.js -> /var/tmp/_android.js
 render ok
-timer_ms=26412
+timer_ms=44367
 pgm=/mnt/us/berrry-js-last.pgm
 
 js exit=0
@@ -1078,7 +1084,20 @@ js exit=0
 
 The imported `tools/kindle/artifacts/berrry-js-last.pgm` was converted to PNG
 and visually inspected. It showed the Clock app tabs, live time, date, 24h
-label, Cities section, and Add button at the Kindle's native framebuffer size.
+label, Cities section, and Add button scaled for the Kindle's native framebuffer
+size.
+
+Screen metric contract:
+
+- `env.w` and `env.h` remain native framebuffer pixels, matching Android's
+  widget slot contract.
+- `env.screen.w`, `env.screen.h`, `env.screen.dpi`, and `env.screen.scale` are
+  reported.
+- `env.scale` is derived from `min(width / 600, height / 800)` unless overridden
+  by `--scale` or `--dpi`.
+- After `_stdlib.js` loads, the runner applies the same idempotent scaling that
+  Android applies: `PAD`, `GAP`, `RULE`, and every `FONT` token are multiplied by
+  `env.scale`.
 
 Current intentional limits:
 
@@ -1088,8 +1107,9 @@ Current intentional limits:
 - `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
   PTY services are absent.
 - Timers are recorded but not scheduled in a loop.
-- Text uses a built-in ASCII bitmap font; porting `stb_truetype` comes after
-  the JS runner is proven on Kindle.
+- Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
+  `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
+  `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
 
 ## Port Design
 
@@ -1179,7 +1199,8 @@ M5: minimal widget runtime.
 - Render the module to a grayscale surface.
 - Status: passed on Kindle over USBNet with the real `app.clock@full` JS file,
   `require('./_android.js')`, direct `/dev/fb0` rendering, `js exit=0`, and an
-  imported `1236x1648` PGM.
+  imported `1236x1648` PGM. Follow-up passed with Kindle-native TTF text and
+  derived metrics `screen_dpi=330 scale=2.060`.
 
 M6: launcher subset.
 

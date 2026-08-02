@@ -17,6 +17,8 @@
 #endif
 
 #include "quickjs.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
 
 typedef struct ModuleEntry {
     char *path;
@@ -25,9 +27,18 @@ typedef struct ModuleEntry {
 } ModuleEntry;
 
 typedef struct {
+    stbtt_fontinfo info;
+    unsigned char *data;
+    size_t len;
+    int loaded;
+    char path[512];
+} TtfFont;
+
+typedef struct {
     unsigned char *base;
     unsigned char *owned;
     ModuleEntry *modules;
+    TtfFont font;
     char *module_root;
     size_t map_len;
     int width;
@@ -47,6 +58,8 @@ typedef struct {
     int clip_w;
     int clip_h;
     int timer_ms;
+    double ui_scale;
+    int screen_dpi;
 } Runner;
 
 typedef struct {
@@ -54,7 +67,10 @@ typedef struct {
     const char *stdlib_path;
     const char *module_root_path;
     const char *out_pgm_path;
+    const char *font_path;
     const char *param_format;
+    double scale_override;
+    int dpi_override;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -275,6 +291,103 @@ static char *infer_module_root(const Options *opts) {
     return dirname_dup(opts->widget_path);
 }
 
+static void close_ttf_font(Runner *r) {
+    free(r->font.data);
+    memset(&r->font, 0, sizeof(r->font));
+}
+
+static int load_ttf_font(Runner *r, const char *path) {
+    if (!path || !*path || !file_exists(path)) {
+        return 0;
+    }
+    size_t len = 0;
+    unsigned char *data = (unsigned char *)read_file(path, &len);
+    if (!data) {
+        return 0;
+    }
+    TtfFont next;
+    memset(&next, 0, sizeof(next));
+    int offset = stbtt_GetFontOffsetForIndex(data, 0);
+    if (offset < 0 || !stbtt_InitFont(&next.info, data, offset)) {
+        fprintf(stderr, "font init failed: %s\n", path);
+        free(data);
+        return 0;
+    }
+    close_ttf_font(r);
+    next.data = data;
+    next.len = len;
+    next.loaded = 1;
+    snprintf(next.path, sizeof(next.path), "%s", path);
+    r->font = next;
+    return 1;
+}
+
+static int load_joined_ttf_font(Runner *r, const char *dir, const char *name) {
+    if (!dir || !name) {
+        return 0;
+    }
+    char *path = join_path(dir, name);
+    int ok = load_ttf_font(r, path);
+    free(path);
+    return ok;
+}
+
+static void init_ttf_font(Runner *r, const Options *opts) {
+    const char *env_font = getenv("BERRRY_KINDLE_FONT");
+    if (load_ttf_font(r, opts->font_path) || load_ttf_font(r, env_font)) {
+        return;
+    }
+
+    if (r->module_root) {
+        if (load_joined_ttf_font(r, r->module_root, "fonts/default.ttf") ||
+            load_joined_ttf_font(r, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
+            load_joined_ttf_font(r, r->module_root, "default.ttf")) {
+            return;
+        }
+    }
+
+    const char *defaults[] = {
+        "/mnt/us/extensions/berrry-os/fonts/default.ttf",
+        "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
+        "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
+        "/usr/java/lib/fonts/Bookerly-Regular.ttf",
+        "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
+        "vibe/testbed/fonts/default.ttf",
+        "testbed/fonts/default.ttf",
+        NULL,
+    };
+    for (int i = 0; defaults[i]; i++) {
+        if (load_ttf_font(r, defaults[i])) {
+            return;
+        }
+    }
+}
+
+static double clamp_double(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void init_screen_metrics(Runner *r, const Options *opts) {
+    const double ref_w = 600.0;
+    const double ref_h = 800.0;
+    double scale = 1.0;
+
+    if (opts->dpi_override > 0) {
+        scale = (double)opts->dpi_override / 160.0;
+    } else if (opts->scale_override > 0.0) {
+        scale = opts->scale_override;
+    } else if (r->width > 0 && r->height > 0) {
+        double sx = (double)r->width / ref_w;
+        double sy = (double)r->height / ref_h;
+        scale = sx < sy ? sx : sy;
+    }
+
+    r->ui_scale = clamp_double(scale, 0.5, 4.0);
+    r->screen_dpi = opts->dpi_override > 0 ? opts->dpi_override : (int)(r->ui_scale * 160.0 + 0.5);
+}
+
 static int write_pgm(Runner *r, const char *path) {
     if (!path || !*path) {
         return 0;
@@ -363,6 +476,7 @@ static void close_framebuffer(Runner *r) {
         close(r->fd);
     }
     free(r->owned);
+    close_ttf_font(r);
 }
 
 static int color_to_gray(const char *s) {
@@ -550,6 +664,142 @@ static void fill_polygon(Runner *r, int *pts, int n, int gray) {
     free(nodes);
 }
 
+static int utf8_decode(const char **pp) {
+    const unsigned char *p = (const unsigned char *)*pp;
+    int cp = 0xfffd;
+    int len = 1;
+    if (p[0] < 0x80) {
+        cp = p[0];
+    } else if (p[0] >= 0xc2 && p[0] < 0xe0) {
+        cp = p[0] & 0x1f;
+        len = 2;
+    } else if (p[0] >= 0xe0 && p[0] < 0xf0) {
+        cp = p[0] & 0x0f;
+        len = 3;
+    } else if (p[0] >= 0xf0 && p[0] < 0xf5) {
+        cp = p[0] & 0x07;
+        len = 4;
+    }
+    for (int i = 1; i < len; i++) {
+        if ((p[i] & 0xc0) != 0x80) {
+            cp = 0xfffd;
+            len = i;
+            break;
+        }
+        cp = (cp << 6) | (p[i] & 0x3f);
+    }
+    *pp += len;
+    return cp;
+}
+
+static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
+    if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
+        return;
+    }
+    if (alpha >= 255) {
+        put_pixel(r, x, y, gray);
+        return;
+    }
+    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
+    if (off < r->map_len) {
+        int dst = r->base[off];
+        r->base[off] = (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
+    }
+}
+
+static float ttf_scale(Runner *r) {
+    if (!r->font.loaded) {
+        return 0.0f;
+    }
+    return stbtt_ScaleForPixelHeight(&r->font.info, (float)r->font_size);
+}
+
+static int ttf_codepoint(Runner *r, int cp) {
+    if (cp < 32) {
+        return 0;
+    }
+    if (stbtt_FindGlyphIndex(&r->font.info, cp) != 0) {
+        return cp;
+    }
+    return stbtt_FindGlyphIndex(&r->font.info, '?') != 0 ? '?' : cp;
+}
+
+static int ttf_text_width(Runner *r, const char *s) {
+    float scale = ttf_scale(r);
+    if (!scale || !s) {
+        return 0;
+    }
+    float cx = 0.0f;
+    const char *p = s;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = ttf_codepoint(r, utf8_decode(&p));
+        if (!cp) {
+            continue;
+        }
+        if (prev_cp) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&r->font.info, prev_cp, cp) * scale;
+        }
+        int advance = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&r->font.info, cp, &advance, &lsb);
+        cx += (float)advance * scale;
+        prev_cp = cp;
+    }
+    return (int)(cx + 0.5f);
+}
+
+static int ttf_text_height(Runner *r) {
+    float scale = ttf_scale(r);
+    if (!scale) {
+        return 0;
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&r->font.info, &ascent, &descent, &line_gap);
+    int h = (int)(((float)(ascent - descent) * scale) + 0.5f);
+    return h > 0 ? h : r->font_size;
+}
+
+static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
+    float scale = ttf_scale(r);
+    if (!scale || !s) {
+        return;
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&r->font.info, &ascent, &descent, &line_gap);
+    int baseline = y + (int)((float)ascent * scale);
+
+    float cx = (float)x;
+    const char *p = s;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = ttf_codepoint(r, utf8_decode(&p));
+        if (!cp) {
+            continue;
+        }
+        if (prev_cp) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&r->font.info, prev_cp, cp) * scale;
+        }
+
+        int w = 0, h = 0, xoff = 0, yoff = 0;
+        unsigned char *bitmap = stbtt_GetCodepointBitmap(&r->font.info, scale, scale, cp, &w, &h, &xoff, &yoff);
+        if (bitmap) {
+            int gx = (int)cx + xoff;
+            int gy = baseline + yoff;
+            for (int yy = 0; yy < h; yy++) {
+                for (int xx = 0; xx < w; xx++) {
+                    blend_pixel(r, gx + xx, gy + yy, gray, bitmap[yy * w + xx]);
+                }
+            }
+            stbtt_FreeBitmap(bitmap, NULL);
+        }
+
+        int advance = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&r->font.info, cp, &advance, &lsb);
+        cx += (float)advance * scale;
+        prev_cp = cp;
+    }
+}
+
 static const char *glyph_for(char ch) {
     if (ch >= 'a' && ch <= 'z') {
         ch = (char)(ch - 32);
@@ -615,6 +865,9 @@ static int glyph_scale(Runner *r) {
 }
 
 static int text_width(Runner *r, const char *s) {
+    if (r->font.loaded) {
+        return ttf_text_width(r, s);
+    }
     int scale = glyph_scale(r);
     int w = 0;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -628,10 +881,17 @@ static int text_width(Runner *r, const char *s) {
 }
 
 static int text_height(Runner *r) {
+    if (r->font.loaded) {
+        return ttf_text_height(r);
+    }
     return 7 * glyph_scale(r);
 }
 
 static void draw_text(Runner *r, int x, int y, const char *s, int gray) {
+    if (r->font.loaded) {
+        ttf_draw_text(r, x, y, s, gray);
+        return;
+    }
     int scale = glyph_scale(r);
     int cx = x;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -990,7 +1250,14 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue env = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
     JS_SetPropertyStr(ctx, env, "h", JS_NewInt32(ctx, r->height));
-    JS_SetPropertyStr(ctx, env, "scale", JS_NewFloat64(ctx, 1.0));
+    JS_SetPropertyStr(ctx, env, "scale", JS_NewFloat64(ctx, r->ui_scale));
+
+    JSValue screen = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, screen, "w", JS_NewInt32(ctx, r->width));
+    JS_SetPropertyStr(ctx, screen, "h", JS_NewInt32(ctx, r->height));
+    JS_SetPropertyStr(ctx, screen, "dpi", JS_NewInt32(ctx, r->screen_dpi));
+    JS_SetPropertyStr(ctx, screen, "scale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, env, "screen", screen);
 
     JSValue params = JS_NewObject(ctx);
     if (opts->param_format) {
@@ -1041,6 +1308,31 @@ static void dump_exception(JSContext *ctx) {
     }
     JS_FreeValue(ctx, stack);
     JS_FreeValue(ctx, ex);
+}
+
+static int apply_stdlib_scale(JSContext *ctx, Runner *r) {
+    double scale = r->ui_scale > 0.0 ? r->ui_scale : 1.0;
+    if (scale > 0.999 && scale < 1.001) {
+        return 0;
+    }
+    char buf[768];
+    snprintf(buf, sizeof(buf),
+             "(function(s){"
+             "if(typeof _scaleApplied!=='undefined')return;"
+             "_scaleApplied=true;"
+             "if(typeof PAD!=='undefined')PAD=Math.round(PAD*s);"
+             "if(typeof GAP!=='undefined')GAP=Math.round(GAP*s);"
+             "if(typeof RULE!=='undefined')RULE=Math.max(2,Math.round(RULE*s));"
+             "if(typeof FONT==='object')for(var k in FONT)FONT[k]=Math.round(FONT[k]*s);"
+             "})(%.12g);", scale);
+    JSValue v = JS_Eval(ctx, buf, strlen(buf), "<scale>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) {
+        dump_exception(ctx);
+        JS_FreeValue(ctx, v);
+        return -1;
+    }
+    JS_FreeValue(ctx, v);
+    return 0;
 }
 
 static int eval_file(JSContext *ctx, const char *path, int required) {
@@ -1176,7 +1468,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--scale n|--dpi n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1193,6 +1485,12 @@ static Options parse_options(int argc, char **argv) {
             opts.module_root_path = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
+        } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
+            opts.font_path = argv[++i];
+        } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
+            opts.scale_override = strtod(argv[++i], NULL);
+        } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
+            opts.dpi_override = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--w") == 0 && i + 1 < argc) {
             opts.fallback_w = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--h") == 0 && i + 1 < argc) {
@@ -1221,6 +1519,8 @@ int main(int argc, char **argv) {
         die("could not open framebuffer or fallback buffer");
     }
     r.module_root = infer_module_root(&opts);
+    init_screen_metrics(&r, &opts);
+    init_ttf_font(&r, &opts);
 
     printf("berrry-js-runner\n");
     printf("widget=%s\n", opts.widget_path);
@@ -1228,6 +1528,8 @@ int main(int argc, char **argv) {
     printf("module_root=%s\n", r.module_root ? r.module_root : "(none)");
     printf("surface=%dx%d stride=%d bpp=%d fb=%s\n",
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
+    printf("screen_dpi=%d scale=%.3f ref=600x800\n", r.screen_dpi, r.ui_scale);
+    printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
 
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) {
@@ -1251,6 +1553,9 @@ int main(int argc, char **argv) {
     JSValue mod = JS_UNDEFINED;
 
     if (eval_file(ctx, opts.stdlib_path, opts.stdlib_path != NULL) != 0) {
+        goto done;
+    }
+    if (apply_stdlib_scale(ctx, &r) != 0) {
         goto done;
     }
 
