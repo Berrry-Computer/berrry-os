@@ -1301,81 +1301,112 @@ to staged `index.js` files. Missing or Android-only app routes are sent to
 
 ## Full Port Plan
 
-Full implementation target:
+Completion target:
 
-- A Kindle-native Berrry runtime launched from KUAL/USBNet during development
-  and from a persistent extension entry for daily use.
-- Full-screen Berrry Home as the foreground app surface, with native Kindle
-  framebuffer output, evdev touch input, persistent state, staged JS assets,
-  and a Berrry-owned on-screen keyboard for text-entry demos.
-- Android remains the reference implementation for widget semantics, but the
-  Kindle port is not an APK port. It is a Linux/QuickJS/framebuffer target.
+```text
+Goal
+----
+Run Berrry OS as a Kindle-native foreground runtime:
+  - KUAL/USBNet launch during development.
+  - Persistent extension install for daily use.
+  - Full-screen Home, route stack, framebuffer output, evdev input.
+  - Timers, state, child widgets, bounded fs, and Berrry-owned keyboard.
+  - A useful offline app set enabled from Home.
 
-Easy work, low risk:
+Non-goals for this completion pass
+----------------------------------
+  - WebKit/WPE/WebView/browser.
+  - Android ContentResolver/content-provider parity.
+  - Running the Android APK on Kindle OS.
+  - Amazon private keyboard/framework dependency.
+  - Camera, phone, SMS, GPS, haptics, OpenGL, or Android media parity.
+```
 
-- Keep the jailbreak, KUAL, KTerm, USBNetLite, and SSH workflow documented and
-  scripted.
-- Graduate more staged apps from fallback to real Kindle support when their
-  dependencies are only `ctx`, `env.state`, `env.input`, `env.timer`,
-  `env.navigate`, and bounded `env.fs`.
-- Keep adding host and Kindle smokes for staged apps. Current examples cover
-  Home, all Home launch entries, Clock, Stopwatch, Files, and Notes text entry.
-- Schedule `env.timer()` in live interactive runs so Clock, Stopwatch, Home
-  status, and polling views can redraw without synthetic taps.
-- Keep performance logs around `frame_timing` and avoid per-frame PGM writes
-  unless debugging.
+ASCII plan to finish everything else:
 
-Medium work:
+```text
++----+----------------------+--------------------------------+--------------------------------+
+| ID | Area                 | Work                           | Exit                           |
++----+----------------------+--------------------------------+--------------------------------+
+| A  | Launch/update         | KUAL run/stop/restart, USBNet  | User can start Berrry Home,    |
+|    |                       | install-only, log import,      | stop it back to Amazon, update |
+|    |                       | rollback, watchdog, logrotate  | binaries, and read last logs.  |
++----+----------------------+--------------------------------+--------------------------------+
+| B  | Screen/e-ink          | Stable fb/eips refresh policy, | No inverted white-screen trap; |
+|    |                       | full/partial refresh choices,  | Home, apps, and recovery draw  |
+|    |                       | inversion recovery, no debug   | predictably without PGM writes |
+|    |                       | PGM cost in live frames        | in the live path.              |
++----+----------------------+--------------------------------+--------------------------------+
+| C  | Metrics/layout        | Physical DPI/mm metrics,       | Apps keep 1236x1648 pixels but |
+|    |                       | minimum touch target helpers,  | use Kindle-appropriate fonts,  |
+|    |                       | font sizing, safe insets       | spacing, and tap sizes.        |
++----+----------------------+--------------------------------+--------------------------------+
+| D  | Input/gestures        | Release-time taps, swipes,     | Home paging, Back, lists,      |
+|    |                       | long-press, drag/scroll,       | buttons, keyboard dismissal,   |
+|    |                       | repeat-safe hit dispatch       | and games work by touch.       |
++----+----------------------+--------------------------------+--------------------------------+
+| E  | OS keyboard           | JS keyboard as system overlay, | Text fields use one OS-level   |
+|    |                       | focus manager, hide/show, Esc, | keyboard with text/symbol      |
+|    |                       | shift/symbols, cursor keys     | modes and reliable dismissal.  |
++----+----------------------+--------------------------------+--------------------------------+
+| F  | Renderer parity       | Audit ctx APIs used by enabled | Enabled apps render icons,     |
+|    |                       | apps: text, alpha, clips,      | text, images, rounded shapes,  |
+|    |                       | images/icons, transforms       | and clipped children correctly.|
++----+----------------------+--------------------------------+--------------------------------+
+| G  | Runtime/env core      | require/spec resolver parity,  | Widgets can be launched from   |
+|    |                       | child lifecycle, cache/scratch,| Home or direct KUAL target and |
+|    |                       | timer/cancel, route persistence| keep Android-like semantics.   |
++----+----------------------+--------------------------------+--------------------------------+
+| H  | State/fs              | Bounded writes, per-route and  | Notes, Files, Settings, games, |
+|    |                       | child state, atomic saves,     | Recipes, Reader-style data     |
+|    |                       | imports/exports under data/    | survive restart safely.        |
++----+----------------------+--------------------------------+--------------------------------+
+| I  | PTY/terminal          | Kindle Linux PTY bridge,       | Terminal can run shell commands|
+|    |                       | output parser, input bridge,   | inside Berrry canvas without   |
+|    |                       | scrollback, resize             | relying on KTerm UI.           |
++----+----------------------+--------------------------------+--------------------------------+
+| J  | App enablement        | Promote offline apps by caps;  | Home shows only working apps;  |
+|    |                       | fix each app's missing Kindle  | unsupported apps route to      |
+|    |                       | dependency or keep hidden      | fallback by design.            |
++----+----------------------+--------------------------------+--------------------------------+
+| K  | Test harness          | Host synthetic taps/swipes,    | One command runs host smokes;  |
+|    |                       | Kindle USBNet smokes, app      | Kindle smoke matrix verifies   |
+|    |                       | matrix, perf thresholds        | launch/back/input/perf.        |
++----+----------------------+--------------------------------+--------------------------------+
+```
 
-- Audit and fill the canvas bridge surface used by common widgets:
-  transforms, clipping edge cases, image/luma helpers, text alignment, and any
-  missing path primitives.
-- Implement a Kindle gesture model above raw taps: back zones, horizontal page
-  swipes, long-press, drag/scroll, and repeat-safe controls.
-- Expand the Berrry-owned on-screen keyboard/control panel: shift/caps
-  behavior, numbers/symbols, cursor movement, selection commands, and layout
-  variants. Do not depend on Amazon's private keyboard framework.
-- Expand bounded writable `env.fs` use cases for apps like Recipes, Agent
-  session lists, imports/exports, and settings.
-- Add a portable local content store for Contacts, Calendar, and similar apps.
-  Do not clone Android `ContentResolver` as the app API. Keep apps talking to
-  domain providers (`contacts.list/save`, `calendar.events/save`) and back
-  those providers with Android content providers on Android, then JSON/SQLite
-  under the Kindle extension on Kindle.
-- Move embedded widget lifecycle closer to Android: destroy hooks, persisted
-  child state, and complete spec-plus-params identity.
-- Add a PTY/terminal backend using Kindle Linux primitives. KTerm proves an
-  on-device terminal is possible, but Berrry still needs its own bridge from
-  PTY output to canvas widgets.
-- Turn the KUAL runner into a more durable foreground process with watchdog,
-  stop/restart commands, log rotation, and route/state recovery.
-- Add route persistence/recovery and widget-instance state keys closer to
-  Android's spec-plus-params model.
+Implementation order:
 
-Hard work:
+```text
+1. Finish D for core touch: swipe deployment, logs, physical verification.
+2. Finish A+B recovery: stop/restart scripts, no-timeout Home, inversion fix.
+3. Finish E: keyboard focus manager and complete text/symbol/cursor modes.
+4. Finish G+H: child state persistence, route restore, atomic data writes.
+5. Finish F: renderer API audit against the enabled app set.
+6. Finish J: enable app batches and keep impossible apps hidden by capability.
+7. Finish I: PTY bridge and Terminal app after the UI/runtime base is stable.
+8. Finish K continuously: every stage gets host and Kindle smoke coverage.
+```
 
-- Replace Android-only `env` APIs with Kindle equivalents or explicit stubs:
-  clipboard, contacts, SMS, phone, notifications, content providers, intents,
-  alarms, media capture, location, Wi-Fi control, and permission prompts.
-- Web/browser support. Android uses WPE/WebKit/WebView-facing pieces; Kindle
-  has tight RAM and no Android WebView. A separate WPE/GTK/FBInk path would be
-  its own project.
-- Production E-Ink presentation. `eips` is good for bring-up, but a polished
-  runtime needs waveform/update-region control, ghosting policy, partial/full
-  refresh scheduling, and recovery from inverted/night modes.
-- Deep Amazon framework integration. Running as a normal Kindle app with focus,
-  lifecycle, app registration, and framework-owned chrome requires private
-  Lab126 behavior and is less stable than the KUAL foreground approach.
-- Multi-app isolation/hot reload parity with Android. The current Kindle runner
-  is one QuickJS context with a route stack; full parity needs lifecycle,
-  per-widget instances, cache scoping, and reload behavior that matches Android.
+App policy:
 
-Not viable or not worth targeting:
+```text
+Enable now/soon
+---------------
+Home, Settings, Clock, Stopwatch, Files, Notes, Reader, Recipes, Todo,
+Habits, Manual, Calculator, Converter, Dictionary, Food from local data,
+Gallery from staged/local files, Chords visual-only, and offline games.
 
-- Running the Android APK directly on Kindle OS.
-- Relying on Amazon's private on-screen keyboard as a supported public API.
-- Exact Android content-provider, intent, or WebView parity.
-- Matching Android browser/media/camera performance on this PW5 hardware.
+Keep hidden until a real Kindle backend exists
+----------------------------------------------
+Terminal until PTY bridge, Weather/Map/Radio/Email until network/provider
+design, Calendar/Contacts until a portable domain-store design is chosen.
+
+Postponed explicitly
+--------------------
+Browser/WebKit/WebView and Android content providers. Apps must not depend on
+those to be considered complete for this Kindle pass.
+```
 
 Current intentional limits:
 
@@ -1409,9 +1440,11 @@ Current intentional limits:
   route. Non-interactive smoke renders still only report the requested
   `timer_ms`.
 - Touch is wired through Linux evdev for one foreground app and grabs the touch
-  fd during interactive runs, but there is no launcher-wide long-running daemon,
-  full gesture model, or app lifecycle integration with the Amazon framework
-  yet.
+  fd during interactive runs. The runner now classifies touch release as either
+  a tap or a directional swipe and exposes `env.input.swipe.{active,dir}` plus
+  start/end/delta coordinates. There is still no launcher-wide long-running
+  daemon, richer gesture model, or app lifecycle integration with the Amazon
+  framework yet.
 - The runner implements the drawing APIs needed by the current Clock path,
   including `ctx.setAlpha()` and `ctx.fillRoundRect()`, but the full Android
   canvas bridge surface has not been audited.
@@ -1670,6 +1703,23 @@ M11: runtime capabilities and launcher gating.
   Chords play:G: render ok, hit_zones=9, timer_ms=800
   Notes kbd:escape: render ok
   ```
+
+M12: Kindle swipe input.
+
+- Change interactive evdev handling from "tap on touch-down" to "classify on
+  touch-up". Movement below threshold dispatches a tap at the original touch
+  point; larger movement dispatches `env.input.swipe` with `left`, `right`,
+  `up`, or `down`.
+- Add host runner `--swipe <dir>` for regression testing the same JS input
+  shape without a physical Kindle gesture. Add `BERRRY_OS_SWIPE=<dir>` to the
+  KUAL/USBNet wrappers so the same path can be smoke-tested on Kindle.
+- Status: host Home smoke passed on 2026-08-02 UTC. `--swipe left` changed
+  `home.json` from page `0` to page `1`; `--swipe right` changed it back to
+  page `0`.
+- Status: Kindle USBNet smoke passed on PW5 firmware 5.19.2. Wrapper-driven
+  `BERRRY_OS_SWIPE=left` logged `interactive_swipe=left` and persisted
+  `"page": 1`; `BERRRY_OS_SWIPE=right` logged `interactive_swipe=right` and
+  persisted `"page": 0`.
 
 ## Stop Conditions
 

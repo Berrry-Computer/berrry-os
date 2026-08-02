@@ -71,6 +71,17 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   esac
   REMOTE_CMD="BERRRY_OS_TAP=$BERRRY_OS_TAP $REMOTE_CMD"
 fi
+if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
+  case "$BERRRY_OS_SWIPE" in
+    left|right|up|down)
+      REMOTE_CMD="BERRRY_OS_SWIPE=$BERRRY_OS_SWIPE $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_SWIPE=$BERRRY_OS_SWIPE" >&2
+      exit 2
+      ;;
+  esac
+fi
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
   REMOTE_CMD="BERRRY_OS_INTERACTIVE=1 $REMOTE_CMD"
 fi

@@ -109,6 +109,18 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   INPUT_ARGS="$INPUT_ARGS --tap $BERRRY_OS_TAP"
 fi
 
+if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
+  case "$BERRRY_OS_SWIPE" in
+    left|right|up|down)
+      INPUT_ARGS="$INPUT_ARGS --swipe $BERRRY_OS_SWIPE"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_SWIPE=$BERRRY_OS_SWIPE" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
   INPUT_ARGS="$INPUT_ARGS --interactive"
 fi

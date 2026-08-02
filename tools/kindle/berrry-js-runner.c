@@ -112,6 +112,7 @@ typedef struct {
     const char *param_format;
     const char *input_hit;
     const char *input_hit_seq;
+    const char *input_swipe;
     const char *input_path;
     double scale_override;
     int dpi_override;
@@ -1734,12 +1735,20 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
         touch = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, input, "touch", JS_DupValue(ctx, touch));
     }
+    JSValue swipe = JS_GetPropertyStr(ctx, input, "swipe");
+    if (!JS_IsObject(swipe)) {
+        JS_FreeValue(ctx, swipe);
+        swipe = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "swipe", JS_DupValue(ctx, swipe));
+    }
 
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, "tap") : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
+    JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
 
     int keyboard_hit = hit && strncmp(hit, "kbd:", 4) == 0;
@@ -1772,6 +1781,41 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_SetPropertyStr(ctx, input, "text", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "rawText", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
 
+    JS_FreeValue(ctx, touch);
+    JS_FreeValue(ctx, swipe);
+    JS_FreeValue(ctx, input);
+}
+
+static void set_env_swipe_input(JSContext *ctx, JSValueConst env_obj, const char *dir,
+                                int start_x, int start_y, int end_x, int end_y) {
+    set_env_input(ctx, env_obj, NULL, 1, end_x, end_y);
+
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) {
+        JS_FreeValue(ctx, input);
+        return;
+    }
+    JSValue touch = JS_GetPropertyStr(ctx, input, "touch");
+    if (JS_IsObject(touch)) {
+        JS_SetPropertyStr(ctx, touch, "type", JS_NewString(ctx, "swipe"));
+        JS_SetPropertyStr(ctx, touch, "startX", JS_NewInt32(ctx, start_x));
+        JS_SetPropertyStr(ctx, touch, "startY", JS_NewInt32(ctx, start_y));
+    }
+    JSValue swipe = JS_GetPropertyStr(ctx, input, "swipe");
+    if (!JS_IsObject(swipe)) {
+        JS_FreeValue(ctx, swipe);
+        swipe = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "swipe", JS_DupValue(ctx, swipe));
+    }
+    JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, swipe, "dir", JS_NewString(ctx, dir ? dir : ""));
+    JS_SetPropertyStr(ctx, swipe, "startX", JS_NewInt32(ctx, start_x));
+    JS_SetPropertyStr(ctx, swipe, "startY", JS_NewInt32(ctx, start_y));
+    JS_SetPropertyStr(ctx, swipe, "x", JS_NewInt32(ctx, end_x));
+    JS_SetPropertyStr(ctx, swipe, "y", JS_NewInt32(ctx, end_y));
+    JS_SetPropertyStr(ctx, swipe, "dx", JS_NewInt32(ctx, end_x - start_x));
+    JS_SetPropertyStr(ctx, swipe, "dy", JS_NewInt32(ctx, end_y - start_y));
+    JS_FreeValue(ctx, swipe);
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, input);
 }
@@ -2984,6 +3028,10 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, input, "hit", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+    JSValue swipe = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "swipe", swipe);
     JS_SetPropertyStr(ctx, env, "input", input);
 
     JSValue system = JS_NewObject(ctx);
@@ -3835,6 +3883,79 @@ static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                               hit[0] ? hit : NULL, 1, x, y);
 }
 
+static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                char **active_specp, char **active_widget_pathp,
+                                RouteStack *route_stack, const char *dir,
+                                int start_x, int start_y, int end_x, int end_y,
+                                int *swipe_count) {
+    (*swipe_count)++;
+    printf("interactive_swipe=%s start=%d,%d end=%d,%d dx=%d dy=%d\n",
+           dir, start_x, start_y, end_x, end_y, end_x - start_x, end_y - start_y);
+    fflush(stdout);
+
+    set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
+    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                  active_specp, active_widget_pathp, route_stack) < 0) {
+        return -1;
+    }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
+                                             opts->report_each_frame) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static const char *swipe_dir_for_delta(int dx, int dy, int threshold) {
+    int adx = abs(dx);
+    int ady = abs(dy);
+    if (adx < threshold && ady < threshold) {
+        return NULL;
+    }
+    if (adx >= ady && adx >= threshold) {
+        return dx < 0 ? "left" : "right";
+    }
+    if (ady >= threshold) {
+        return dy < 0 ? "up" : "down";
+    }
+    return NULL;
+}
+
+static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                    JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                    char **active_specp, char **active_widget_pathp,
+                                    RouteStack *route_stack, const char *dir) {
+    int margin_x = r->width / 4;
+    int margin_y = r->height / 4;
+    int cx = r->width / 2;
+    int cy = r->height / 2;
+    int sx = cx, sy = cy, ex = cx, ey = cy;
+    if (strcmp(dir, "left") == 0) {
+        sx = r->width - margin_x;
+        ex = margin_x;
+    } else if (strcmp(dir, "right") == 0) {
+        sx = margin_x;
+        ex = r->width - margin_x;
+    } else if (strcmp(dir, "up") == 0) {
+        sy = r->height - margin_y;
+        ey = margin_y;
+    } else if (strcmp(dir, "down") == 0) {
+        sy = margin_y;
+        ey = r->height - margin_y;
+    } else {
+        fprintf(stderr, "invalid swipe dir: %s\n", dir);
+        return -1;
+    }
+    int count = 0;
+    return dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                active_specp, active_widget_pathp, route_stack,
+                                dir, sx, sy, ex, ey, &count);
+}
+
 static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                             JSValueConst env_obj, const Options *opts, char **state_pathp,
                             char **active_specp, char **active_widget_pathp,
@@ -3879,6 +4000,12 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     int tracking = -1;
     int events = 0;
     int taps = 0;
+    int swipes = 0;
+    int touch_start_x = 0;
+    int touch_start_y = 0;
+    int touch_last_x = 0;
+    int touch_last_y = 0;
+    int touch_started = 0;
     long long start = monotonic_ms();
     long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
     long long next_timer = r->timer_ms > 0 ? start + r->timer_ms : 0;
@@ -3966,27 +4093,114 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                 int sx = map_abs_value(raw_x, x_range, r->width);
                 int sy = map_abs_value(raw_y, y_range, r->height);
                 if (touching && !touch_was_down) {
-                    if (dispatch_touch_tap(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                           active_specp, active_widget_pathp, route_stack, sx, sy, &taps) != 0) {
-                        close_input_fd(fd, grabbed);
-                        return -1;
+                    touch_start_x = sx;
+                    touch_start_y = sy;
+                    touch_last_x = sx;
+                    touch_last_y = sy;
+                    touch_started = 1;
+                } else if (touching && touch_was_down && touch_started) {
+                    touch_last_x = sx;
+                    touch_last_y = sy;
+                } else if (!touching && touch_was_down && touch_started) {
+                    touch_last_x = sx;
+                    touch_last_y = sy;
+                    int dx = touch_last_x - touch_start_x;
+                    int dy = touch_last_y - touch_start_y;
+                    int threshold = r->width < r->height ? r->width / 8 : r->height / 8;
+                    if (threshold < 70) threshold = 70;
+                    const char *dir = swipe_dir_for_delta(dx, dy, threshold);
+                    if (dir) {
+                        if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                                 active_specp, active_widget_pathp, route_stack, dir,
+                                                 touch_start_x, touch_start_y, touch_last_x, touch_last_y,
+                                                 &swipes) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
+                    } else {
+                        if (dispatch_touch_tap(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                               active_specp, active_widget_pathp, route_stack,
+                                               touch_start_x, touch_start_y, &taps) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
                     }
+                    touch_started = 0;
                     next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
                 }
                 touch_was_down = touching;
                 if (!touching && tracking < 0) {
                     touch_was_down = 0;
+                    touch_started = 0;
                 }
             }
         }
     }
 
     close_input_fd(fd, grabbed);
-    printf("interactive_done events=%d taps=%d duration_ms=%lld\n",
-           events, taps, monotonic_ms() - start);
+    printf("interactive_done events=%d taps=%d swipes=%d duration_ms=%lld\n",
+           events, taps, swipes, monotonic_ms() - start);
     return 0;
 }
 #else
+static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                char **active_specp, char **active_widget_pathp,
+                                RouteStack *route_stack, const char *dir,
+                                int start_x, int start_y, int end_x, int end_y,
+                                int *swipe_count) {
+    (*swipe_count)++;
+    printf("interactive_swipe=%s start=%d,%d end=%d,%d dx=%d dy=%d\n",
+           dir, start_x, start_y, end_x, end_y, end_x - start_x, end_y - start_y);
+    fflush(stdout);
+
+    set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
+    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                  active_specp, active_widget_pathp, route_stack) < 0) {
+        return -1;
+    }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
+                                             opts->report_each_frame) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                    JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                    char **active_specp, char **active_widget_pathp,
+                                    RouteStack *route_stack, const char *dir) {
+    int margin_x = r->width / 4;
+    int margin_y = r->height / 4;
+    int cx = r->width / 2;
+    int cy = r->height / 2;
+    int sx = cx, sy = cy, ex = cx, ey = cy;
+    if (strcmp(dir, "left") == 0) {
+        sx = r->width - margin_x;
+        ex = margin_x;
+    } else if (strcmp(dir, "right") == 0) {
+        sx = margin_x;
+        ex = r->width - margin_x;
+    } else if (strcmp(dir, "up") == 0) {
+        sy = r->height - margin_y;
+        ey = margin_y;
+    } else if (strcmp(dir, "down") == 0) {
+        sy = margin_y;
+        ey = r->height - margin_y;
+    } else {
+        fprintf(stderr, "invalid swipe dir: %s\n", dir);
+        return -1;
+    }
+    int count = 0;
+    return dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                active_specp, active_widget_pathp, route_stack,
+                                dir, sx, sy, ex, ey, &count);
+}
+
 static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                             JSValueConst env_obj, const Options *opts, char **state_pathp,
                             char **active_specp, char **active_widget_pathp,
@@ -4018,7 +4232,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--swipe dir|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -4063,6 +4277,8 @@ static Options parse_options(int argc, char **argv) {
             opts.input_hit = argv[++i];
         } else if (strcmp(argv[i], "--hit-seq") == 0 && i + 1 < argc) {
             opts.input_hit_seq = argv[++i];
+        } else if (strcmp(argv[i], "--swipe") == 0 && i + 1 < argc) {
+            opts.input_swipe = argv[++i];
         } else if (strcmp(argv[i], "--tap") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.tap_x, &opts.tap_y) != 0) {
                 usage(argv[0]);
@@ -4205,6 +4421,12 @@ int main(int argc, char **argv) {
                                   opts.input_hit_seq) != 0) {
             goto done;
         }
+    } else if (opts.input_swipe) {
+        if (dispatch_synthetic_swipe(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                                     &active_spec, &active_widget_path, &route_stack,
+                                     opts.input_swipe) != 0) {
+            goto done;
+        }
     } else {
         if (opts.tap_enabled && !opts.input_hit) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
@@ -4238,6 +4460,9 @@ int main(int argc, char **argv) {
     }
     if (opts.input_hit_seq) {
         printf("input_hit_seq=%s\n", opts.input_hit_seq);
+    }
+    if (opts.input_swipe) {
+        printf("input_swipe=%s\n", opts.input_swipe);
     }
     if (opts.tap_enabled) {
         printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y, tap_hit[0] ? tap_hit : "(none)");
