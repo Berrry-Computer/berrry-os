@@ -21,12 +21,17 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   Dropbear `authorized_keys` file.
 - `run-usbnet-probe.sh`: builds, deploys, runs, and imports the native,
   framebuffer, or input probe over SSH/USBNet.
+- `run-js-usbnet.sh`: builds, deploys, runs, and imports the Kindle-native
+  QuickJS Berrry app runner over SSH/USBNet.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
   probe with Zig and copies its runner into artifacts.
 - `build-berrry-input-hello.sh`: cross-compiles the static ARM Linux input
   probe with Zig and copies its runner into artifacts.
+- `build-berrry-js-runner.sh`: downloads pinned QuickJS source into ignored
+  artifacts, cross-compiles the static ARM hard-float Berrry JS runner, and
+  stages real Berrry JS files for Kindle execution.
 - `SpringBreakWrapper.swift`: small AppKit wrapper that runs
   `springbreak-darwin`, displays output, and auto-selects `/Volumes/Kindle`.
 - `SpringBreakWrapper.Info.plist`: bundle metadata and removable-volume usage
@@ -48,6 +53,11 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   evdev events and draws touch marks on `/dev/fb0`.
 - `berrry-input-run.sh`: scriptlet/runme wrapper that copies the input binary
   from `/mnt/us` to `/tmp` before execution.
+- `berrry-js-runner.c`: first Kindle-native Berrry JS runtime shim. It embeds
+  QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
+  draws through a minimal grayscale framebuffer ctx implementation.
+- `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
+  `/mnt/us` to `/tmp`, then renders the staged `app.stopwatch@full` JS file.
 
 ## Usage
 
@@ -66,14 +76,16 @@ After jailbreak cleanup, install the Berrry smoke-test script:
 tools/kindle/build-berrry-native-hello.sh
 tools/kindle/build-berrry-fb-hello.sh
 tools/kindle/build-berrry-input-hello.sh
+tools/kindle/build-berrry-js-runner.sh
 tools/kindle/build-berrry-kindle-helper.sh
 open tools/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 Then eject and unplug the Kindle. Run the script smoke test by tapping
 `Berrry Hello`, or run the native smoke test by tapping `Berrry Native Hello`
-or searching `;log runme`. If the input artifacts exist, `runme.sh` points to
-`Berrry Input Hello`.
+or searching `;log runme`. If JS runner artifacts exist, `runme.sh` points to
+`Berrry JS Runner`; otherwise it falls back through input, framebuffer, native,
+then scriptlet smoke tests.
 
 The helper writes its last import/install/tool-scan log to:
 
@@ -145,4 +157,7 @@ Run existing probes without remounting USB storage:
 tools/kindle/run-usbnet-probe.sh native
 tools/kindle/run-usbnet-probe.sh fb
 tools/kindle/run-usbnet-probe.sh input 12000
+tools/kindle/run-js-usbnet.sh stopwatch
+tools/kindle/run-js-usbnet.sh clock
+tools/kindle/run-js-usbnet.sh date
 ```

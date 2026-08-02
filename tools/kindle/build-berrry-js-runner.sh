@@ -1,0 +1,91 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
+QJS_VERSION="2026-06-04"
+QJS_TARBALL="$ARTIFACT_DIR/quickjs-$QJS_VERSION.tar.xz"
+QJS_DIR="$ARTIFACT_DIR/quickjs-$QJS_VERSION"
+QJS_URL="https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz"
+SRC="$ROOT/tools/kindle/berrry-js-runner.c"
+RUNNER_SRC="$ROOT/tools/kindle/berrry-js-run.sh"
+USB_RUNNER_OUT="$ARTIFACT_DIR/berrry-js-run.sh"
+OUT="$ARTIFACT_DIR/berrry-js-runner"
+HOST_OUT="$ARTIFACT_DIR/berrry-js-runner-host"
+STDLIB_SRC="$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js"
+STOPWATCH_SRC="$ROOT/vibe/android/eink/minimal_phone/apps/time/stopwatch@full/index.js"
+CLOCK_SRC="$ROOT/vibe/android/eink/minimal_phone/widgets/display/clock@small__format~str/index.js"
+DATE_SRC="$ROOT/vibe/android/eink/minimal_phone/widgets/display/date@small__format~str/index.js"
+
+mkdir -p "$ARTIFACT_DIR"
+
+if [ ! -f "$QJS_TARBALL" ]; then
+  curl -L "$QJS_URL" -o "$QJS_TARBALL"
+fi
+
+if [ ! -d "$QJS_DIR" ]; then
+  tar -xf "$QJS_TARBALL" -C "$ARTIFACT_DIR"
+fi
+
+QJS_SRCS="
+$QJS_DIR/quickjs.c
+$QJS_DIR/libregexp.c
+$QJS_DIR/libunicode.c
+$QJS_DIR/cutils.c
+$QJS_DIR/dtoa.c
+"
+
+COMMON_CFLAGS="
+-D_GNU_SOURCE
+-I$QJS_DIR
+-Os
+-fwrapv
+"
+CONFIG_VERSION_FLAG="-DCONFIG_VERSION=\"$QJS_VERSION\""
+
+build_kind="${1:-kindle}"
+
+if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
+  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" "$SRC" $QJS_SRCS -lm -o "$HOST_OUT"
+  chmod +x "$HOST_OUT"
+fi
+
+if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
+  zig cc \
+    -target arm-linux-musleabihf \
+    -mcpu=cortex_a53 \
+    -mfloat-abi=hard \
+    -static \
+    -s \
+    $COMMON_CFLAGS \
+    "$CONFIG_VERSION_FLAG" \
+    "$SRC" \
+    $QJS_SRCS \
+    -lm \
+    -o "$OUT"
+  chmod +x "$OUT"
+fi
+
+cp "$RUNNER_SRC" "$USB_RUNNER_OUT"
+chmod +x "$USB_RUNNER_OUT"
+cp "$STDLIB_SRC" "$ARTIFACT_DIR/berrry-js-stdlib.js"
+cp "$STOPWATCH_SRC" "$ARTIFACT_DIR/berrry-js-stopwatch.js"
+cp "$CLOCK_SRC" "$ARTIFACT_DIR/berrry-js-clock.js"
+cp "$DATE_SRC" "$ARTIFACT_DIR/berrry-js-date.js"
+
+if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
+  "$HOST_OUT" \
+    --stdlib "$ARTIFACT_DIR/berrry-js-stdlib.js" \
+    --out-pgm "$ARTIFACT_DIR/berrry-js-stopwatch-host.pgm" \
+    --w 600 \
+    --h 800 \
+    "$ARTIFACT_DIR/berrry-js-stopwatch.js"
+fi
+
+if command -v file >/dev/null 2>&1; then
+  [ -f "$OUT" ] && file "$OUT"
+  [ -f "$HOST_OUT" ] && file "$HOST_OUT"
+else
+  [ -f "$OUT" ] && echo "$OUT"
+  [ -f "$HOST_OUT" ] && echo "$HOST_OUT"
+fi

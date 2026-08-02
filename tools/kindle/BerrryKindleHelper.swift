@@ -16,6 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installs KUAL/PEKI, MRPI, KTerm, and the USBNetLite MRPI package.
 
         Install locations on Kindle:
+        - /Volumes/Kindle/documents/berrry-js-run.sh
+        - /Volumes/Kindle/berrry-js-runner
+        - /Volumes/Kindle/berrry-js-stdlib.js
+        - /Volumes/Kindle/berrry-js-stopwatch.js
+        - /Volumes/Kindle/berrry-js-clock.js
+        - /Volumes/Kindle/berrry-js-date.js
         - /Volumes/Kindle/documents/berrry-hello.sh
         - /Volumes/Kindle/documents/berrry-input-run.sh
         - /Volumes/Kindle/berrry-input-hello
@@ -37,13 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         - tools/kindle/artifacts/berrry-fb-report.txt
         - tools/kindle/artifacts/berrry-native-hello.txt
         - tools/kindle/artifacts/berrry-native-report.txt
+        - tools/kindle/artifacts/berrry-js-hello.txt
+        - tools/kindle/artifacts/berrry-js-report.txt
+        - tools/kindle/artifacts/berrry-js-last.pgm
         - tools/kindle/artifacts/berrry-helper-last.log
 
         Tool scan:
         - KUAL / KTerm / USBNetwork paths and matching root entries
 
         After copying, eject and unplug the Kindle. Run either:
-        - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello / Berrry Input Hello, or
+        - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello / Berrry Input Hello / Berrry JS Runner, or
         - search ;log runme for the latest installed runme target
 
         If community helpers were copied:
@@ -89,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func run() {
         let artifactURL = Bundle.main.bundleURL.deletingLastPathComponent()
         let scriptURL = artifactURL.appendingPathComponent("berrry-hello.sh")
+        let jsScriptURL = artifactURL.appendingPathComponent("berrry-js-run.sh")
+        let jsBinaryURL = artifactURL.appendingPathComponent("berrry-js-runner")
+        let jsStdlibURL = artifactURL.appendingPathComponent("berrry-js-stdlib.js")
+        let jsStopwatchURL = artifactURL.appendingPathComponent("berrry-js-stopwatch.js")
+        let jsClockURL = artifactURL.appendingPathComponent("berrry-js-clock.js")
+        let jsDateURL = artifactURL.appendingPathComponent("berrry-js-date.js")
         let inputScriptURL = artifactURL.appendingPathComponent("berrry-input-run.sh")
         let inputBinaryURL = artifactURL.appendingPathComponent("berrry-input-hello")
         let fbScriptURL = artifactURL.appendingPathComponent("berrry-fb-run.sh")
@@ -106,6 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHello(
             artifactURL: artifactURL,
             scriptURL: scriptURL,
+            jsScriptURL: jsScriptURL,
+            jsBinaryURL: jsBinaryURL,
+            jsStdlibURL: jsStdlibURL,
+            jsStopwatchURL: jsStopwatchURL,
+            jsClockURL: jsClockURL,
+            jsDateURL: jsDateURL,
             inputScriptURL: inputScriptURL,
             inputBinaryURL: inputBinaryURL,
             fbScriptURL: fbScriptURL,
@@ -119,9 +140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         writeHelperLog(artifactURL: artifactURL)
     }
 
-    private func installHello(artifactURL: URL, scriptURL: URL, inputScriptURL: URL, inputBinaryURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
+    private func installHello(artifactURL: URL, scriptURL: URL, jsScriptURL: URL, jsBinaryURL: URL, jsStdlibURL: URL, jsStopwatchURL: URL, jsClockURL: URL, jsDateURL: URL, inputScriptURL: URL, inputBinaryURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
         let documentsURL = kindleURL.appendingPathComponent("documents", isDirectory: true)
         let scriptletURL = documentsURL.appendingPathComponent("berrry-hello.sh")
+        let jsScriptletURL = documentsURL.appendingPathComponent("berrry-js-run.sh")
+        let jsBinaryKindleURL = kindleURL.appendingPathComponent("berrry-js-runner")
+        let jsStdlibKindleURL = kindleURL.appendingPathComponent("berrry-js-stdlib.js")
+        let jsStopwatchKindleURL = kindleURL.appendingPathComponent("berrry-js-stopwatch.js")
+        let jsClockKindleURL = kindleURL.appendingPathComponent("berrry-js-clock.js")
+        let jsDateKindleURL = kindleURL.appendingPathComponent("berrry-js-date.js")
         let inputScriptletURL = documentsURL.appendingPathComponent("berrry-input-run.sh")
         let inputBinaryKindleURL = kindleURL.appendingPathComponent("berrry-input-hello")
         let fbScriptletURL = documentsURL.appendingPathComponent("berrry-fb-run.sh")
@@ -145,13 +172,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try replaceFile(from: scriptURL, to: scriptletURL)
             append("[helper] Installed \(scriptletURL.path)\n")
 
+            let hasJs =
+                FileManager.default.fileExists(atPath: jsScriptURL.path) &&
+                FileManager.default.fileExists(atPath: jsBinaryURL.path) &&
+                FileManager.default.fileExists(atPath: jsStdlibURL.path) &&
+                FileManager.default.fileExists(atPath: jsStopwatchURL.path)
             let hasInputScript = FileManager.default.fileExists(atPath: inputScriptURL.path)
             let hasInputBinary = FileManager.default.fileExists(atPath: inputBinaryURL.path)
             let hasFbScript = FileManager.default.fileExists(atPath: fbScriptURL.path)
             let hasFbBinary = FileManager.default.fileExists(atPath: fbBinaryURL.path)
             let hasNativeScript = FileManager.default.fileExists(atPath: nativeScriptURL.path)
             let hasNativeBinary = FileManager.default.fileExists(atPath: nativeBinaryURL.path)
-            if hasInputScript && hasInputBinary {
+            if hasJs {
+                try replaceFile(from: jsScriptURL, to: jsScriptletURL)
+                try replaceFile(from: jsBinaryURL, to: jsBinaryKindleURL)
+                try replaceFile(from: jsStdlibURL, to: jsStdlibKindleURL)
+                try replaceFile(from: jsStopwatchURL, to: jsStopwatchKindleURL)
+                if FileManager.default.fileExists(atPath: jsClockURL.path) {
+                    try replaceFile(from: jsClockURL, to: jsClockKindleURL)
+                }
+                if FileManager.default.fileExists(atPath: jsDateURL.path) {
+                    try replaceFile(from: jsDateURL, to: jsDateKindleURL)
+                }
+                try replaceFile(from: jsScriptURL, to: runmeURL)
+                append("[helper] Installed \(jsScriptletURL.path)\n")
+                append("[helper] Installed \(jsBinaryKindleURL.path)\n")
+                append("[helper] Installed \(jsStdlibKindleURL.path)\n")
+                append("[helper] Installed \(jsStopwatchKindleURL.path)\n")
+                if FileManager.default.fileExists(atPath: jsClockURL.path) {
+                    append("[helper] Installed \(jsClockKindleURL.path)\n")
+                }
+                if FileManager.default.fileExists(atPath: jsDateURL.path) {
+                    append("[helper] Installed \(jsDateKindleURL.path)\n")
+                }
+                append("[helper] Installed \(runmeURL.path) -> JS runner\n")
+            } else if hasInputScript && hasInputBinary {
                 try replaceFile(from: inputScriptURL, to: inputScriptletURL)
                 try replaceFile(from: inputBinaryURL, to: inputBinaryKindleURL)
                 try replaceFile(from: inputScriptURL, to: runmeURL)
@@ -254,7 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "berrry-fb-hello.txt",
             "berrry-fb-report.txt",
             "berrry-native-hello.txt",
-            "berrry-native-report.txt"
+            "berrry-native-report.txt",
+            "berrry-js-hello.txt",
+            "berrry-js-report.txt",
+            "berrry-js-last.pgm"
         ]
         for name in reports {
             let src = kindleURL.appendingPathComponent(name)

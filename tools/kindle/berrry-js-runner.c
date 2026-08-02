@@ -1,0 +1,1009 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __linux__
+#include <linux/fb.h>
+#endif
+
+#include "quickjs.h"
+
+typedef struct {
+    unsigned char *base;
+    unsigned char *owned;
+    size_t map_len;
+    int width;
+    int height;
+    int stride;
+    int bpp;
+    int xoffset;
+    int yoffset;
+    int fd;
+    int has_fb;
+    int gray;
+    int line_width;
+    int font_size;
+    int clip_enabled;
+    int clip_x;
+    int clip_y;
+    int clip_w;
+    int clip_h;
+    int timer_ms;
+} Runner;
+
+typedef struct {
+    const char *widget_path;
+    const char *stdlib_path;
+    const char *out_pgm_path;
+    const char *param_format;
+    int fallback_w;
+    int fallback_h;
+} Options;
+
+static void die(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    exit(1);
+}
+
+static char *read_file(const char *path, size_t *len_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "read %s failed: %s\n", path, strerror(errno));
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long n = ftell(f);
+    if (n < 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    char *buf = (char *)malloc((size_t)n + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    if (got != (size_t)n) {
+        free(buf);
+        return NULL;
+    }
+    buf[got] = '\0';
+    if (len_out) {
+        *len_out = got;
+    }
+    return buf;
+}
+
+static int write_pgm(Runner *r, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "write %s failed: %s\n", path, strerror(errno));
+        return -1;
+    }
+    fprintf(f, "P5\n%d %d\n255\n", r->width, r->height);
+    for (int y = 0; y < r->height; y++) {
+        const unsigned char *row = r->base + (size_t)(y + r->yoffset) * (size_t)r->stride + r->xoffset;
+        fwrite(row, 1, (size_t)r->width, f);
+    }
+    fclose(f);
+    return 0;
+}
+
+static int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
+    memset(r, 0, sizeof(*r));
+    r->fd = -1;
+    r->gray = 0x00;
+    r->line_width = 1;
+    r->font_size = 18;
+    r->timer_ms = 0;
+
+#ifdef __linux__
+    int fd = open("/dev/fb0", O_RDWR);
+    if (fd < 0) {
+#endif
+        r->width = fallback_w;
+        r->height = fallback_h;
+        r->stride = fallback_w;
+        r->bpp = 8;
+        r->map_len = (size_t)fallback_w * (size_t)fallback_h;
+        r->owned = (unsigned char *)malloc(r->map_len);
+        if (!r->owned) {
+            return -1;
+        }
+        r->base = r->owned;
+        memset(r->base, 0xff, r->map_len);
+        return 0;
+#ifdef __linux__
+    }
+
+    struct fb_fix_screeninfo fix;
+    struct fb_var_screeninfo var;
+    memset(&fix, 0, sizeof(fix));
+    memset(&var, 0, sizeof(var));
+    if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) != 0 ||
+        ioctl(fd, FBIOGET_VSCREENINFO, &var) != 0 ||
+        var.bits_per_pixel != 8) {
+        close(fd);
+        return -1;
+    }
+
+    size_t map_len = fix.smem_len;
+    if (map_len == 0) {
+        map_len = (size_t)fix.line_length * (size_t)var.yres_virtual;
+    }
+    unsigned char *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (base == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+
+    r->base = base;
+    r->map_len = map_len;
+    r->width = (int)var.xres;
+    r->height = (int)var.yres;
+    r->stride = (int)fix.line_length;
+    r->bpp = (int)var.bits_per_pixel;
+    r->xoffset = (int)var.xoffset;
+    r->yoffset = (int)var.yoffset;
+    r->fd = fd;
+    r->has_fb = 1;
+    return 0;
+#endif
+}
+
+static void close_framebuffer(Runner *r) {
+    if (r->has_fb && r->base) {
+        msync(r->base, r->map_len, MS_ASYNC);
+        fsync(r->fd);
+        munmap(r->base, r->map_len);
+        close(r->fd);
+    }
+    free(r->owned);
+}
+
+static int color_to_gray(const char *s) {
+    if (!s) {
+        return 0x00;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (s[0] == '#') {
+        unsigned int r = 0, g = 0, b = 0;
+        if (strlen(s) >= 7 && sscanf(s + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+            return (int)((r * 299 + g * 587 + b * 114) / 1000);
+        }
+        if (strlen(s) >= 4) {
+            int rr = s[1], gg = s[2], bb = s[3];
+            r = (unsigned int)((rr >= '0' && rr <= '9') ? rr - '0' : 10 + (rr | 32) - 'a');
+            g = (unsigned int)((gg >= '0' && gg <= '9') ? gg - '0' : 10 + (gg | 32) - 'a');
+            b = (unsigned int)((bb >= '0' && bb <= '9') ? bb - '0' : 10 + (bb | 32) - 'a');
+            r = r * 17;
+            g = g * 17;
+            b = b * 17;
+            return (int)((r * 299 + g * 587 + b * 114) / 1000);
+        }
+    }
+    if (strcasecmp(s, "white") == 0) {
+        return 0xff;
+    }
+    if (strcasecmp(s, "black") == 0) {
+        return 0x00;
+    }
+    return 0x00;
+}
+
+static int in_clip(Runner *r, int x, int y) {
+    if (!r->clip_enabled) {
+        return 1;
+    }
+    return x >= r->clip_x && y >= r->clip_y &&
+           x < r->clip_x + r->clip_w && y < r->clip_y + r->clip_h;
+}
+
+static void put_pixel(Runner *r, int x, int y, int gray) {
+    if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
+        return;
+    }
+    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
+    if (off < r->map_len) {
+        r->base[off] = (unsigned char)gray;
+    }
+}
+
+static void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > r->width ? r->width : x + w;
+    int y1 = y + h > r->height ? r->height : y + h;
+    if (r->clip_enabled) {
+        if (x0 < r->clip_x) x0 = r->clip_x;
+        if (y0 < r->clip_y) y0 = r->clip_y;
+        if (x1 > r->clip_x + r->clip_w) x1 = r->clip_x + r->clip_w;
+        if (y1 > r->clip_y + r->clip_h) y1 = r->clip_y + r->clip_h;
+    }
+    for (int yy = y0; yy < y1; yy++) {
+        unsigned char *row = r->base + (size_t)(yy + r->yoffset) * (size_t)r->stride;
+        for (int xx = x0; xx < x1; xx++) {
+            size_t off = (size_t)(xx + r->xoffset);
+            if (off < (size_t)r->stride) {
+                row[off] = (unsigned char)gray;
+            }
+        }
+    }
+}
+
+static void stroke_rect(Runner *r, int x, int y, int w, int h, int gray) {
+    int t = r->line_width > 0 ? r->line_width : 1;
+    fill_rect(r, x, y, w, t, gray);
+    fill_rect(r, x, y + h - t, w, t, gray);
+    fill_rect(r, x, y, t, h, gray);
+    fill_rect(r, x + w - t, y, t, h, gray);
+}
+
+static void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray) {
+    int dx = abs(x1 - x0);
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    int t = r->line_width > 0 ? r->line_width : 1;
+    int half = t / 2;
+    for (;;) {
+        fill_rect(r, x0 - half, y0 - half, t, t, gray);
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+static void fill_circle(Runner *r, int cx, int cy, int radius, int gray) {
+    if (radius <= 0) {
+        return;
+    }
+    int rr = radius * radius;
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            if (x * x + y * y <= rr) {
+                put_pixel(r, cx + x, cy + y, gray);
+            }
+        }
+    }
+}
+
+static void draw_circle(Runner *r, int cx, int cy, int radius, int gray) {
+    if (radius <= 0) {
+        return;
+    }
+    int t = r->line_width > 0 ? r->line_width : 1;
+    int outer = radius * radius;
+    int inner_r = radius - t;
+    int inner = inner_r > 0 ? inner_r * inner_r : 0;
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            int d = x * x + y * y;
+            if (d <= outer && d >= inner) {
+                put_pixel(r, cx + x, cy + y, gray);
+            }
+        }
+    }
+}
+
+static void fill_polygon(Runner *r, int *pts, int n, int gray) {
+    if (n < 3) {
+        return;
+    }
+    int min_y = pts[1], max_y = pts[1];
+    for (int i = 1; i < n; i++) {
+        int y = pts[i * 2 + 1];
+        if (y < min_y) min_y = y;
+        if (y > max_y) max_y = y;
+    }
+    if (min_y < 0) min_y = 0;
+    if (max_y >= r->height) max_y = r->height - 1;
+    int *nodes = (int *)malloc((size_t)n * sizeof(int));
+    if (!nodes) {
+        return;
+    }
+    for (int y = min_y; y <= max_y; y++) {
+        int count = 0;
+        int j = n - 1;
+        for (int i = 0; i < n; i++) {
+            int yi = pts[i * 2 + 1];
+            int yj = pts[j * 2 + 1];
+            int xi = pts[i * 2];
+            int xj = pts[j * 2];
+            if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+                nodes[count++] = xi + (y - yi) * (xj - xi) / ((yj - yi) ? (yj - yi) : 1);
+            }
+            j = i;
+        }
+        for (int i = 1; i < count; i++) {
+            int v = nodes[i];
+            int k = i - 1;
+            while (k >= 0 && nodes[k] > v) {
+                nodes[k + 1] = nodes[k];
+                k--;
+            }
+            nodes[k + 1] = v;
+        }
+        for (int i = 0; i + 1 < count; i += 2) {
+            fill_rect(r, nodes[i], y, nodes[i + 1] - nodes[i] + 1, 1, gray);
+        }
+    }
+    free(nodes);
+}
+
+static const char *glyph_for(char ch) {
+    if (ch >= 'a' && ch <= 'z') {
+        ch = (char)(ch - 32);
+    }
+    switch (ch) {
+    case '0': return "01110100011001110101110011000101110";
+    case '1': return "00100011000010000100001000010001110";
+    case '2': return "01110100010000100010001000100011111";
+    case '3': return "11110000010000101110000010000111110";
+    case '4': return "00010001100101010010111110001000010";
+    case '5': return "11111100001111000001000011000101110";
+    case '6': return "00110010001000011110100011000101110";
+    case '7': return "11111000010001000100010001000010000";
+    case '8': return "01110100011000101110100011000101110";
+    case '9': return "01110100011000101111000010001001100";
+    case 'A': return "01110100011000111111100011000110001";
+    case 'B': return "11110100011000111110100011000111110";
+    case 'C': return "01110100011000010000100001000101110";
+    case 'D': return "11110100011000110001100011000111110";
+    case 'E': return "11111100001000011110100001000011111";
+    case 'F': return "11111100001000011110100001000010000";
+    case 'G': return "01110100011000010111100011000101111";
+    case 'H': return "10001100011000111111100011000110001";
+    case 'I': return "01110001000010000100001000010001110";
+    case 'J': return "00111000010000100001000011000101110";
+    case 'K': return "10001100101010011000101001001010001";
+    case 'L': return "10000100001000010000100001000011111";
+    case 'M': return "10001110111010110101100011000110001";
+    case 'N': return "10001110011010110011100011000110001";
+    case 'O': return "01110100011000110001100011000101110";
+    case 'P': return "11110100011000111110100001000010000";
+    case 'Q': return "01110100011000110001101011001001101";
+    case 'R': return "11110100011000111110101001001010001";
+    case 'S': return "01111100001000001110000010000111110";
+    case 'T': return "11111001000010000100001000010000100";
+    case 'U': return "10001100011000110001100011000101110";
+    case 'V': return "10001100011000110001100010101000100";
+    case 'W': return "10001100011000110101101011010101010";
+    case 'X': return "10001100010101000100010101000110001";
+    case 'Y': return "10001100010101000100001000010000100";
+    case 'Z': return "11111000010001000100010001000011111";
+    case ':': return "00000001000010000000001000010000000";
+    case ',': return "00000000000000000000001100001000100";
+    case '.': return "00000000000000000000000000011000110";
+    case '-': return "00000000000000011111000000000000000";
+    case '_': return "00000000000000000000000000000011111";
+    case '/': return "00001000010001000100010001000010000";
+    case '+': return "00000001000010011111001000010000000";
+    case '[': return "01110010000100001000010000100001110";
+    case ']': return "01110000100001000010000100001001110";
+    case '(': return "00010001000100001000010000010000010";
+    case ')': return "01000001000001000010000100010001000";
+    case '%': return "11001010010001000100010001001010011";
+    case '!': return "00100001000010000100001000000000100";
+    case '?': return "01110100010000100010001000000000100";
+    default: return NULL;
+    }
+}
+
+static int glyph_scale(Runner *r) {
+    int scale = r->font_size / 7;
+    return scale > 0 ? scale : 1;
+}
+
+static int text_width(Runner *r, const char *s) {
+    int scale = glyph_scale(r);
+    int w = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == ' ') {
+            w += 3 * scale;
+        } else {
+            w += 6 * scale;
+        }
+    }
+    return w > 0 ? w - scale : 0;
+}
+
+static int text_height(Runner *r) {
+    return 7 * glyph_scale(r);
+}
+
+static void draw_text(Runner *r, int x, int y, const char *s, int gray) {
+    int scale = glyph_scale(r);
+    int cx = x;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == ' ') {
+            cx += 3 * scale;
+            continue;
+        }
+        const char *g = glyph_for((char)*p);
+        if (g) {
+            for (int row = 0; row < 7; row++) {
+                for (int col = 0; col < 5; col++) {
+                    if (g[row * 5 + col] == '1') {
+                        fill_rect(r, cx + col * scale, y + row * scale, scale, scale, gray);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+
+static Runner *runner(JSContext *ctx) {
+    return (Runner *)JS_GetContextOpaque(ctx);
+}
+
+static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    for (int i = 0; i < argc; i++) {
+        const char *s = JS_ToCString(ctx, argv[i]);
+        if (s) {
+            fputs(s, stdout);
+            JS_FreeCString(ctx, s);
+        }
+        if (i + 1 < argc) {
+            fputc(' ', stdout);
+        }
+    }
+    fputc('\n', stdout);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    int gray = 0xff;
+    if (argc > 0) {
+        const char *s = JS_ToCString(ctx, argv[0]);
+        gray = color_to_gray(s);
+        JS_FreeCString(ctx, s);
+    }
+    fill_rect(r, 0, 0, r->width, r->height, gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        const char *s = JS_ToCString(ctx, argv[0]);
+        r->gray = color_to_gray(s);
+        JS_FreeCString(ctx, s);
+    }
+    return JS_UNDEFINED;
+}
+
+static int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def) {
+    int32_t v = def;
+    JS_ToInt32(ctx, &v, argv[idx]);
+    return (int)v;
+}
+
+static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    fill_rect(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    stroke_rect(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        r->line_width = js_int_arg(ctx, argv, 0, 1);
+        if (r->line_width < 1) {
+            r->line_width = 1;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    draw_line(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    fill_circle(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    draw_circle(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1 || !JS_IsArray(ctx, argv[0])) {
+        return JS_UNDEFINED;
+    }
+    uint32_t len = 0;
+    JSValue len_val = JS_GetPropertyStr(ctx, argv[0], "length");
+    int32_t signed_len = 0;
+    JS_ToInt32(ctx, &signed_len, len_val);
+    JS_FreeValue(ctx, len_val);
+    if (signed_len > 0) {
+        len = (uint32_t)signed_len;
+    }
+    if (len < 6) {
+        return JS_UNDEFINED;
+    }
+    int n = (int)(len / 2);
+    int *pts = (int *)malloc((size_t)n * 2 * sizeof(int));
+    if (!pts) {
+        return JS_EXCEPTION;
+    }
+    for (uint32_t i = 0; i < (uint32_t)n * 2; i++) {
+        JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
+        JS_ToInt32(ctx, &pts[i], v);
+        JS_FreeValue(ctx, v);
+    }
+    fill_polygon(runner(ctx), pts, n, runner(ctx)->gray);
+    free(pts);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        r->font_size = js_int_arg(ctx, argv, 0, 18);
+        if (r->font_size < 7) {
+            r->font_size = 7;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    const char *s = "";
+    if (argc > 0) {
+        s = JS_ToCString(ctx, argv[0]);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, text_width(r, s ? s : "")));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, text_height(r)));
+    if (argc > 0 && s) {
+        JS_FreeCString(ctx, s);
+    }
+    return obj;
+}
+
+static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    const char *s = JS_ToCString(ctx, argv[0]);
+    if (s) {
+        draw_text(r, js_int_arg(ctx, argv, 1, 0), js_int_arg(ctx, argv, 2, 0), s, r->gray);
+        JS_FreeCString(ctx, s);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    r->clip_enabled = 1;
+    r->clip_x = js_int_arg(ctx, argv, 0, 0);
+    r->clip_y = js_int_arg(ctx, argv, 1, 0);
+    r->clip_w = js_int_arg(ctx, argv, 2, 0);
+    r->clip_h = js_int_arg(ctx, argv, 3, 0);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_unclip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    runner(ctx)->clip_enabled = 0;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        r->timer_ms = js_int_arg(ctx, argv, 0, 0);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_noop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx;
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_require(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    const char *name = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    JSValue obj = JS_NewObject(ctx);
+    printf("require stub: %s\n", name ? name : "(missing)");
+    if (name) {
+        JS_FreeCString(ctx, name);
+    }
+    return obj;
+}
+
+static JSValue make_ctx(JSContext *ctx) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "clear", JS_NewCFunction(ctx, js_ctx_clear, "clear", 1));
+    JS_SetPropertyStr(ctx, obj, "setColor", JS_NewCFunction(ctx, js_ctx_set_color, "setColor", 1));
+    JS_SetPropertyStr(ctx, obj, "fillRect", JS_NewCFunction(ctx, js_ctx_fill_rect, "fillRect", 4));
+    JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
+    JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));
+    JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
+    JS_SetPropertyStr(ctx, obj, "fillCircle", JS_NewCFunction(ctx, js_ctx_fill_circle, "fillCircle", 3));
+    JS_SetPropertyStr(ctx, obj, "drawCircle", JS_NewCFunction(ctx, js_ctx_draw_circle, "drawCircle", 3));
+    JS_SetPropertyStr(ctx, obj, "fillPolygon", JS_NewCFunction(ctx, js_ctx_fill_polygon, "fillPolygon", 1));
+    JS_SetPropertyStr(ctx, obj, "setFont", JS_NewCFunction(ctx, js_ctx_set_font, "setFont", 1));
+    JS_SetPropertyStr(ctx, obj, "measureText", JS_NewCFunction(ctx, js_ctx_measure_text, "measureText", 1));
+    JS_SetPropertyStr(ctx, obj, "fillText", JS_NewCFunction(ctx, js_ctx_fill_text, "fillText", 3));
+    JS_SetPropertyStr(ctx, obj, "clip", JS_NewCFunction(ctx, js_ctx_clip, "clip", 4));
+    JS_SetPropertyStr(ctx, obj, "unclip", JS_NewCFunction(ctx, js_ctx_unclip, "unclip", 0));
+    return obj;
+}
+
+static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
+    JSValue env = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
+    JS_SetPropertyStr(ctx, env, "h", JS_NewInt32(ctx, r->height));
+    JS_SetPropertyStr(ctx, env, "scale", JS_NewFloat64(ctx, 1.0));
+
+    JSValue params = JS_NewObject(ctx);
+    if (opts->param_format) {
+        JS_SetPropertyStr(ctx, params, "format", JS_NewString(ctx, opts->param_format));
+    }
+    JS_SetPropertyStr(ctx, env, "params", params);
+    JS_SetPropertyStr(ctx, env, "state", JS_NewObject(ctx));
+
+    JSValue touch = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, 0));
+    JSValue input = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, input, "touch", touch);
+    JS_SetPropertyStr(ctx, input, "hit", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, env, "input", input);
+
+    JSValue system = JS_NewObject(ctx);
+    JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
+    JS_SetPropertyStr(ctx, system, "time", now);
+    JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, 100));
+    JS_SetPropertyStr(ctx, env, "system", system);
+
+    JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
+    JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_noop, "cancelTimers", 0));
+    JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_noop, "hitZone", 5));
+    JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_noop, "back", 0));
+    JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_noop, "navigate", 2));
+    JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
+    return env;
+}
+
+static void dump_exception(JSContext *ctx) {
+    JSValue ex = JS_GetException(ctx);
+    const char *s = JS_ToCString(ctx, ex);
+    fprintf(stderr, "JS exception: %s\n", s ? s : "(unprintable)");
+    JS_FreeCString(ctx, s);
+    JSValue stack = JS_GetPropertyStr(ctx, ex, "stack");
+    if (!JS_IsUndefined(stack)) {
+        const char *st = JS_ToCString(ctx, stack);
+        if (st) {
+            fprintf(stderr, "%s\n", st);
+            JS_FreeCString(ctx, st);
+        }
+    }
+    JS_FreeValue(ctx, stack);
+    JS_FreeValue(ctx, ex);
+}
+
+static int eval_file(JSContext *ctx, const char *path, int required) {
+    if (!path || !*path) {
+        return 0;
+    }
+    size_t len = 0;
+    char *src = read_file(path, &len);
+    if (!src) {
+        return required ? -1 : 0;
+    }
+    JSValue v = JS_Eval(ctx, src, len, path, JS_EVAL_TYPE_GLOBAL);
+    free(src);
+    if (JS_IsException(v)) {
+        dump_exception(ctx);
+        JS_FreeValue(ctx, v);
+        return -1;
+    }
+    JS_FreeValue(ctx, v);
+    return 0;
+}
+
+static JSValue load_commonjs(JSContext *ctx, const char *path) {
+    size_t len = 0;
+    char *src = read_file(path, &len);
+    if (!src) {
+        return JS_EXCEPTION;
+    }
+    const char *pre = "(function(module, exports, require) {\n";
+    const char *post = "\n})";
+    size_t wrapped_len = strlen(pre) + len + strlen(post);
+    char *wrapped = (char *)malloc(wrapped_len + 1);
+    if (!wrapped) {
+        free(src);
+        return JS_EXCEPTION;
+    }
+    memcpy(wrapped, pre, strlen(pre));
+    memcpy(wrapped + strlen(pre), src, len);
+    memcpy(wrapped + strlen(pre) + len, post, strlen(post) + 1);
+    free(src);
+
+    JSValue fun = JS_Eval(ctx, wrapped, wrapped_len, path, JS_EVAL_TYPE_GLOBAL);
+    free(wrapped);
+    if (JS_IsException(fun)) {
+        return fun;
+    }
+
+    JSValue module = JS_NewObject(ctx);
+    JSValue exports = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, module, "exports", JS_DupValue(ctx, exports));
+    JSValue require = JS_NewCFunction(ctx, js_require, "require", 1);
+    JSValue args[3] = { module, exports, require };
+    JSValue ret = JS_Call(ctx, fun, JS_UNDEFINED, 3, args);
+    JS_FreeValue(ctx, fun);
+    JS_FreeValue(ctx, exports);
+    JS_FreeValue(ctx, require);
+    if (JS_IsException(ret)) {
+        JS_FreeValue(ctx, module);
+        return ret;
+    }
+    JS_FreeValue(ctx, ret);
+    JSValue module_exports = JS_GetPropertyStr(ctx, module, "exports");
+    JS_FreeValue(ctx, module);
+    return module_exports;
+}
+
+static int call_optional(JSContext *ctx, JSValueConst target, const char *name, JSValueConst arg) {
+    JSValue fn = JS_GetPropertyStr(ctx, target, name);
+    if (JS_IsUndefined(fn) || !JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return 0;
+    }
+    JSValue ret = JS_Call(ctx, fn, target, 1, &arg);
+    JS_FreeValue(ctx, fn);
+    if (JS_IsException(ret)) {
+        dump_exception(ctx);
+        JS_FreeValue(ctx, ret);
+        return -1;
+    }
+    JS_FreeValue(ctx, ret);
+    return 0;
+}
+
+static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj) {
+    JSValue fn = JS_GetPropertyStr(ctx, target, "render");
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        fprintf(stderr, "module exports.render is not a function\n");
+        return -1;
+    }
+    JSValue args[2] = { (JSValue)ctx_obj, (JSValue)env_obj };
+    JSValue ret = JS_Call(ctx, fn, target, 2, args);
+    JS_FreeValue(ctx, fn);
+    if (JS_IsException(ret)) {
+        dump_exception(ctx);
+        JS_FreeValue(ctx, ret);
+        return -1;
+    }
+    JS_FreeValue(ctx, ret);
+    return 0;
+}
+
+static void set_global_console(JSContext *ctx) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_print, "print", 1));
+    JSValue console = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_print, "log", 1));
+    JS_SetPropertyStr(ctx, console, "error", JS_NewCFunction(ctx, js_print, "error", 1));
+    JS_SetPropertyStr(ctx, global, "console", console);
+    JS_FreeValue(ctx, global);
+}
+
+static void usage(const char *argv0) {
+    fprintf(stderr,
+            "Usage: %s [--stdlib path] [--out-pgm path] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            argv0);
+}
+
+static Options parse_options(int argc, char **argv) {
+    Options opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.fallback_w = 600;
+    opts.fallback_h = 800;
+    opts.param_format = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
+            opts.stdlib_path = argv[++i];
+        } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
+            opts.out_pgm_path = argv[++i];
+        } else if (strcmp(argv[i], "--w") == 0 && i + 1 < argc) {
+            opts.fallback_w = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--h") == 0 && i + 1 < argc) {
+            opts.fallback_h = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            opts.param_format = argv[++i];
+        } else if (argv[i][0] == '-') {
+            usage(argv[0]);
+            exit(2);
+        } else {
+            opts.widget_path = argv[i];
+        }
+    }
+    if (!opts.widget_path) {
+        usage(argv[0]);
+        exit(2);
+    }
+    return opts;
+}
+
+int main(int argc, char **argv) {
+    Options opts = parse_options(argc, argv);
+
+    Runner r;
+    if (open_framebuffer(&r, opts.fallback_w, opts.fallback_h) != 0) {
+        die("could not open framebuffer or fallback buffer");
+    }
+
+    printf("berrry-js-runner\n");
+    printf("widget=%s\n", opts.widget_path);
+    printf("stdlib=%s\n", opts.stdlib_path ? opts.stdlib_path : "(none)");
+    printf("surface=%dx%d stride=%d bpp=%d fb=%s\n",
+           r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
+
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt) {
+        close_framebuffer(&r);
+        die("JS_NewRuntime failed");
+    }
+    JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
+    JS_SetMaxStackSize(rt, 1024 * 1024);
+    JSContext *ctx = JS_NewContext(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
+        close_framebuffer(&r);
+        die("JS_NewContext failed");
+    }
+    JS_SetContextOpaque(ctx, &r);
+    set_global_console(ctx);
+
+    int status = 1;
+    JSValue ctx_obj = JS_UNDEFINED;
+    JSValue env_obj = JS_UNDEFINED;
+    JSValue mod = JS_UNDEFINED;
+
+    if (eval_file(ctx, opts.stdlib_path, opts.stdlib_path != NULL) != 0) {
+        goto done;
+    }
+
+    mod = load_commonjs(ctx, opts.widget_path);
+    if (JS_IsException(mod)) {
+        dump_exception(ctx);
+        goto done;
+    }
+    ctx_obj = make_ctx(ctx);
+    env_obj = make_env(ctx, &r, &opts);
+
+    if (call_optional(ctx, mod, "init", env_obj) != 0) {
+        goto done;
+    }
+    if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+        goto done;
+    }
+    if (write_pgm(&r, opts.out_pgm_path) != 0) {
+        goto done;
+    }
+
+    printf("render ok\n");
+    printf("timer_ms=%d\n", r.timer_ms);
+    if (opts.out_pgm_path) {
+        printf("pgm=%s\n", opts.out_pgm_path);
+    }
+    status = 0;
+
+done:
+    JS_FreeValue(ctx, mod);
+    JS_FreeValue(ctx, ctx_obj);
+    JS_FreeValue(ctx, env_obj);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    close_framebuffer(&r);
+    return status;
+}

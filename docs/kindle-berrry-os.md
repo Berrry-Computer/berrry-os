@@ -24,6 +24,7 @@ Sources:
 - `eips` display command: https://wiki.mobileread.com/wiki/Eips
 - `eips` framebuffer-refresh behavior: https://www.mobileread.com/forums/showthread.php?t=162743
 - Linux framebuffer ioctl model: https://docs.kernel.org/fb/internals.html
+- QuickJS official site/source releases: https://bellard.org/quickjs/
 - Kindle serial prefixes: https://wiki.mobileread.com/wiki/Kindle_Serial_Numbers
 
 ## Current Test Device
@@ -129,11 +130,13 @@ tools/kindle/configure-usbnet-macos.sh
 tools/kindle/ssh-kindle-usbnet.sh
 tools/kindle/install-usbnet-ssh-key.sh
 tools/kindle/run-usbnet-probe.sh
+tools/kindle/run-js-usbnet.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh
 tools/kindle/build-berrry-fb-hello.sh
 tools/kindle/build-berrry-input-hello.sh
+tools/kindle/build-berrry-js-runner.sh
 tools/kindle/SpringBreakWrapper.swift
 tools/kindle/SpringBreakWrapper.Info.plist
 tools/kindle/BerrryKindleHelper.swift
@@ -145,6 +148,8 @@ tools/kindle/berrry-fb-hello.c
 tools/kindle/berrry-fb-run.sh
 tools/kindle/berrry-input-hello.c
 tools/kindle/berrry-input-run.sh
+tools/kindle/berrry-js-runner.c
+tools/kindle/berrry-js-run.sh
 tools/kindle/artifacts/springbreak.zip
 tools/kindle/artifacts/springbreak/springbreak-darwin
 tools/kindle/artifacts/springbreak/springbreak-linux
@@ -165,6 +170,16 @@ tools/kindle/artifacts/berrry-fb-run.sh
 tools/kindle/artifacts/berrry-fb-hello
 tools/kindle/artifacts/berrry-input-run.sh
 tools/kindle/artifacts/berrry-input-hello
+tools/kindle/artifacts/quickjs-2026-06-04.tar.xz
+tools/kindle/artifacts/quickjs-2026-06-04/
+tools/kindle/artifacts/berrry-js-run.sh
+tools/kindle/artifacts/berrry-js-runner
+tools/kindle/artifacts/berrry-js-runner-host
+tools/kindle/artifacts/berrry-js-stdlib.js
+tools/kindle/artifacts/berrry-js-stopwatch.js
+tools/kindle/artifacts/berrry-js-clock.js
+tools/kindle/artifacts/berrry-js-date.js
+tools/kindle/artifacts/berrry-js-stopwatch-host.pgm
 ```
 
 To regenerate artifacts from the repo-owned tooling:
@@ -211,10 +226,25 @@ To rebuild only the input hello-world probe:
 tools/kindle/build-berrry-input-hello.sh
 ```
 
+To rebuild only the first Kindle-native Berrry JS runner:
+
+```sh
+tools/kindle/build-berrry-js-runner.sh
+```
+
+To run the host-side QuickJS smoke render into a PGM:
+
+```sh
+tools/kindle/build-berrry-js-runner.sh host
+```
+
 Host details:
 
 - Host CPU: Apple Silicon `arm64`.
 - Native hello cross-compiler: Zig targeting static `arm-linux-musleabi`.
+- JS runner cross-compiler: Zig targeting static `arm-linux-musleabihf`
+  because QuickJS uses floating point heavily and this PW5 helper stack is
+  hard-float (`armhf`).
 - `springbreak-darwin` is a universal macOS binary containing `x86_64` and
   `arm64` slices.
 - `springbreak-darwin` is executable and ad-hoc signed.
@@ -226,6 +256,7 @@ Checksums at preparation time:
 2880cbf765c57c3142f44d2339c4a3c70e3322a0e910f0ed2f698077078315f2  springbreak.zip
 1dcbe8759d84872501b2cf1f3692ca63b0d3ff33bd385c4edc08af1741619648  springbreak-darwin
 4bcddca13c43c8ebac34a12488d1b5d758b42a4cff98c27b988cdfc274ac745a  berrry-hello.sh
+b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a  quickjs-2026-06-04.tar.xz
 ```
 
 Do not commit the SpringBreak release binaries to this repo. They are local
@@ -909,6 +940,116 @@ Port consequences:
 - A small C binary should be built for 32-bit ARM Linux userland, not Android
   bionic and not arm64.
 
+## Berrry JS Runner
+
+The first JS milestone is a Kindle-native runner for real Berrry JS files. It
+does not reuse the Android APK or JavaScriptCore. It embeds QuickJS
+`2026-06-04`, evaluates `vibe/android/eink/minimal_phone/lib/_stdlib.js`, loads
+a CommonJS Berrry module, builds minimal `ctx`/`env` objects, and draws to an
+8-bit grayscale buffer. On Kindle it writes directly to `/dev/fb0`; on macOS it
+falls back to an in-memory buffer and writes a PGM for smoke tests.
+
+First supported real app target:
+
+```text
+vibe/android/eink/minimal_phone/apps/time/stopwatch@full/index.js
+```
+
+Also staged as simple widget targets:
+
+```text
+vibe/android/eink/minimal_phone/widgets/display/clock@small__format~str/index.js
+vibe/android/eink/minimal_phone/widgets/display/date@small__format~str/index.js
+```
+
+Build:
+
+```sh
+tools/kindle/build-berrry-js-runner.sh
+```
+
+Host smoke render:
+
+```sh
+tools/kindle/build-berrry-js-runner.sh host
+```
+
+Observed host result on 2026-08-02 UTC:
+
+```text
+berrry-js-runner
+widget=tools/kindle/artifacts/berrry-js-stopwatch.js
+stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
+surface=600x800 stride=600 bpp=8 fb=no
+render ok
+timer_ms=0
+pgm=tools/kindle/artifacts/berrry-js-stopwatch-host.pgm
+```
+
+The rendered PGM was visually inspected after conversion to PNG. It showed the
+real `app.stopwatch@full` UI: Back header, `STOPWATCH` title, `00:00`, and
+Reset/Start buttons. Text currently uses the runner's built-in bitmap font,
+not the Android `stb_truetype` path.
+
+Install through USB storage when `/Volumes/Kindle` is mounted:
+
+```sh
+tools/kindle/build-berrry-js-runner.sh
+tools/kindle/build-berrry-kindle-helper.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+The helper installs:
+
+```text
+/Volumes/Kindle/berrry-js-runner
+/Volumes/Kindle/berrry-js-stdlib.js
+/Volumes/Kindle/berrry-js-stopwatch.js
+/Volumes/Kindle/berrry-js-clock.js
+/Volumes/Kindle/berrry-js-date.js
+/Volumes/Kindle/documents/berrry-js-run.sh
+/Volumes/Kindle/runme.sh
+```
+
+Run on Kindle:
+
+1. Wait until the helper says it installed `runme.sh -> JS runner`.
+2. Eject the Kindle USB volume cleanly.
+3. Unplug USB so the Kindle leaves USB storage mode.
+4. Search `;log runme`, or tap `Berrry JS Runner` in the library.
+5. Confirm the screen shows the stopwatch UI or the `berrry js ok` overlay.
+6. Reconnect USB.
+7. Reopen `BerrryKindleHelper.app` to import:
+
+```text
+tools/kindle/artifacts/berrry-js-hello.txt
+tools/kindle/artifacts/berrry-js-report.txt
+tools/kindle/artifacts/berrry-js-last.pgm
+```
+
+Run over USBNet when USBNetLite is active:
+
+```sh
+tools/kindle/run-js-usbnet.sh stopwatch
+tools/kindle/run-js-usbnet.sh clock
+tools/kindle/run-js-usbnet.sh date
+```
+
+Current status: host render passed and the static ARM hard-float binary builds.
+Kindle execution is pending because the device was not mounted and macOS
+reported the USBNet interface `en12` as `status: inactive` during the latest
+check.
+
+Current intentional limits:
+
+- `require()` is a stub that returns an empty object, so Android-provider apps
+  and multi-file modules are not yet supported.
+- `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
+  PTY services are absent.
+- Timers are recorded but not scheduled in a loop.
+- Text uses a built-in ASCII bitmap font; porting `stb_truetype` comes after
+  the JS runner is proven on Kindle.
+
 ## Port Design
 
 Current Vibe OS facts:
@@ -947,7 +1088,7 @@ Kindle port direction:
    - terminal only after PTY support is confirmed
 6. Decide JS runtime after device report:
    - Current Android `libjsc.so` will not run on Kindle.
-   - QuickJS is the likely first bring-up engine for simple CommonJS widgets.
+   - QuickJS is the first bring-up engine for simple CommonJS widgets/apps.
    - JavaScriptCore can be revisited later if the toolchain and memory budget
      justify it.
 7. Package the first native binary as a scriptlet launcher:
@@ -990,9 +1131,14 @@ M4: input probe.
 
 M5: minimal widget runtime.
 
-- Load one static widget spec.
-- Expose only `ctx.clear`, `ctx.setColor`, `ctx.fillText`, and `env.system`.
-- Render the widget to the Kindle display.
+- Load one static Berrry CommonJS module.
+- Evaluate `_stdlib.js`.
+- Expose minimal `ctx` drawing plus `env.system`, `env.input`, `env.state`,
+  no-op timers, no-op navigation/back/hit zones.
+- Render the module to a grayscale surface.
+- Status: host render passed with the real `app.stopwatch@full` JS file; static
+  ARM hard-float runner builds; Kindle execution is pending device mount or
+  active USBNet carrier.
 
 M6: launcher subset.
 
