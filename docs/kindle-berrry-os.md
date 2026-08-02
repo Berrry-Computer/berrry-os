@@ -13,6 +13,8 @@ Sources:
 - SpringBreak source notes: https://github.com/KindleModding/SpringBreak
 - Scriptlets: https://kindlemodding.org/kindle-dev/scriptlets.html
 - Jailbreak FAQ: https://kindlemodding.org/jailbreaking/jailbreak-faq.html
+- KTerm: https://github.com/bfabiszewski/kterm
+- KTerm project page: https://www.fabiszewski.net/kindle-terminal/
 - `eips` display command: https://wiki.mobileread.com/wiki/Eips
 - `eips` framebuffer-refresh behavior: https://www.mobileread.com/forums/showthread.php?t=162743
 - Linux framebuffer ioctl model: https://docs.kernel.org/fb/internals.html
@@ -42,6 +44,15 @@ macOS note: this host could see the Kindle volume and disk, but directory
 reads on `/Volumes/Kindle` returned `Operation not permitted`. If copy commands
 fail, grant the terminal/Codex host Removable Volumes or Full Disk Access, or
 copy files with Finder.
+
+Community tool scan from `BerrryKindleHelper.app` on 2026-08-02 UTC:
+
+- KUAL: not installed.
+- KTerm: not installed.
+- USBNetwork/USBNetLite: not installed.
+- MRPI packages directory: not present.
+- KOReader: not installed.
+- `extensions/`: not present on USB storage.
 
 ## Prepared Local Software
 

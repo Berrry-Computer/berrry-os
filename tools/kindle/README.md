@@ -22,7 +22,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `SpringBreakWrapper.Info.plist`: bundle metadata and removable-volume usage
   description for the wrapper app.
 - `BerrryKindleHelper.swift`: small AppKit helper that copies the
-  hello-world scriptlet to `documents/` and `runme.sh` on the mounted Kindle.
+  hello-world scriptlet/probe binaries to `documents/` and `runme.sh` on the
+  mounted Kindle, imports reports, and scans for common jailbreak tools.
 - `BerrryKindleHelper.Info.plist`: bundle metadata and removable-volume usage
   description for the helper app.
 - `berrry-hello.sh`: post-jailbreak scriptlet used for first shell execution
@@ -63,6 +64,12 @@ Then eject and unplug the Kindle. Run the script smoke test by tapping
 `Berrry Hello`, or run the native smoke test by tapping `Berrry Native Hello`
 or searching `;log runme`. If the input artifacts exist, `runme.sh` points to
 `Berrry Input Hello`.
+
+The helper writes its last import/install/tool-scan log to:
+
+```text
+tools/kindle/artifacts/berrry-helper-last.log
+```
 
 Do not commit files under `tools/kindle/artifacts`; those are downloaded or
 generated artifacts.

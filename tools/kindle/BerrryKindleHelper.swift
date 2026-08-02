@@ -35,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         - tools/kindle/artifacts/berrry-native-report.txt
         - tools/kindle/artifacts/berrry-helper-last.log
 
+        Tool scan:
+        - KUAL / KTerm / USBNetwork paths and matching root entries
+
         After copying, eject and unplug the Kindle. Run either:
         - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello / Berrry Input Hello, or
         - search ;log runme for the latest installed runme target
@@ -86,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let nativeBinaryURL = artifactURL.appendingPathComponent("berrry-native-hello")
         let kindleURL = URL(fileURLWithPath: "/Volumes/Kindle")
         importReports(artifactURL: artifactURL, kindleURL: kindleURL)
+        scanInstalledTools(kindleURL: kindleURL)
         installHello(
             artifactURL: artifactURL,
             scriptURL: scriptURL,
@@ -187,6 +191,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 append("[helper] Imported \(dst.path)\n")
             } catch {
                 append("[helper] Import failed for \(src.path): \(error)\n")
+            }
+        }
+    }
+
+    private func scanInstalledTools(kindleURL: URL) {
+        append("\n[helper] Tool scan\n")
+
+        guard FileManager.default.fileExists(atPath: kindleURL.path) else {
+            append("[helper] Tool scan skipped: Kindle is not mounted.\n")
+            return
+        }
+
+        let candidatePaths: [(String, String)] = [
+            ("KUAL document", "documents/KUAL-KDK-2.0.azw2"),
+            ("KUAL extension dir", "extensions/KUAL"),
+            ("KTerm extension dir", "extensions/kterm"),
+            ("KTerm extension dir", "extensions/KTerm"),
+            ("USBNetwork userstore dir", "usbnet"),
+            ("USBNetwork extension dir", "extensions/usbnetwork"),
+            ("USBNetwork extension dir", "extensions/usbnet"),
+            ("MRPI packages dir", "mrpackages"),
+            ("KOReader extension dir", "extensions/koreader"),
+            ("FBInk binary hint", "extensions/fbink")
+        ]
+
+        for (label, relativePath) in candidatePaths {
+            let path = kindleURL.appendingPathComponent(relativePath).path
+            append("[helper] \(label): \(FileManager.default.fileExists(atPath: path) ? "present" : "missing") (\(relativePath))\n")
+        }
+
+        let keywords = ["kual", "kterm", "usb", "mrpi", "mrpackages", "koreader", "fbink"]
+        for relativeDir in ["", "documents", "extensions", "mrpackages"] {
+            let dirURL = relativeDir.isEmpty ? kindleURL : kindleURL.appendingPathComponent(relativeDir, isDirectory: true)
+            let label = relativeDir.isEmpty ? "/" : relativeDir
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(atPath: dirURL.path).sorted()
+                let matches = entries.filter { entry in
+                    let lower = entry.lowercased()
+                    return keywords.contains { lower.contains($0) }
+                }
+                if matches.isEmpty {
+                    append("[helper] \(label) matches: none\n")
+                } else {
+                    append("[helper] \(label) matches: \(matches.joined(separator: ", "))\n")
+                }
+            } catch {
+                append("[helper] \(label) scan failed: \(error)\n")
             }
         }
     }
