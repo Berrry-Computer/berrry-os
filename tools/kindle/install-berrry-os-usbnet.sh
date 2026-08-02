@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
+KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
+USER="${KINDLE_USBNET_USER:-root}"
+HOST="${KINDLE_USBNET_KINDLE_IP:-192.168.15.244}"
+TARGET="${1:-clock-app}"
+
+if [ "$TARGET" = "--install-only" ]; then
+  RUN_AFTER_INSTALL=0
+  TARGET="clock-app"
+else
+  RUN_AFTER_INSTALL=1
+fi
+
+case "$TARGET" in
+  clock-app|app.clock|stopwatch|app.stopwatch|clock|display.clock|date|display.date)
+    ;;
+  *)
+    echo "Usage: $0 [--install-only|clock-app|stopwatch|clock|date]"
+    exit 2
+    ;;
+esac
+
+EXT="$("$ROOT/tools/kindle/build-berrry-os-extension.sh")"
+"$ROOT/tools/kindle/configure-usbnet-macos.sh" >/dev/null
+
+ssh \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST" \
+  "mkdir -p /mnt/us/extensions"
+
+scp \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -r "$EXT" "$USER@$HOST:/mnt/us/extensions/"
+
+if [ "$RUN_AFTER_INSTALL" -eq 0 ]; then
+  echo "Installed /mnt/us/extensions/berrry-os"
+  exit 0
+fi
+
+ssh \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST" \
+  "/mnt/us/extensions/berrry-os/bin/berrry-os.sh '$TARGET'"
+
+scp \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-last.txt" \
+  "$ARTIFACT_DIR/" 2>/dev/null || true
+scp \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-report.txt" \
+  "$ARTIFACT_DIR/" 2>/dev/null || true
+scp \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm" \
+  "$ARTIFACT_DIR/" 2>/dev/null || true
+
+echo "Installed and ran /mnt/us/extensions/berrry-os target=$TARGET"
+echo "Imported berrry-os-last.txt, berrry-os-report.txt, and berrry-os-last.pgm when present"

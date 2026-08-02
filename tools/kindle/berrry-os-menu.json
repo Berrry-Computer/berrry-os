@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "name": "Berrry OS",
+      "priority": 10,
+      "items": [
+        {
+          "name": "Clock app",
+          "action": "./bin/berrry-os.sh",
+          "params": "clock-app",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Clock"
+        },
+        {
+          "name": "Stopwatch app",
+          "action": "./bin/berrry-os.sh",
+          "params": "stopwatch",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Stopwatch"
+        },
+        {
+          "name": "Clock widget",
+          "action": "./bin/berrry-os.sh",
+          "params": "clock",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Rendering Berrry Clock widget"
+        },
+        {
+          "name": "Date widget",
+          "action": "./bin/berrry-os.sh",
+          "params": "date",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Rendering Berrry Date widget"
+        }
+      ]
+    }
+  ]
+}

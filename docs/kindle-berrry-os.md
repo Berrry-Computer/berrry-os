@@ -1052,6 +1052,34 @@ tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date
 ```
 
+Build and install the persistent KUAL extension:
+
+```sh
+tools/kindle/build-berrry-os-extension.sh
+tools/kindle/install-berrry-os-usbnet.sh clock-app
+```
+
+Persistent Kindle layout:
+
+```text
+/mnt/us/extensions/berrry-os/menu.json
+/mnt/us/extensions/berrry-os/bin/berrry-os.sh
+/mnt/us/extensions/berrry-os/bin/berrry-js-runner
+/mnt/us/extensions/berrry-os/lib/_stdlib.js
+/mnt/us/extensions/berrry-os/lib/_android.js
+/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+/mnt/us/extensions/berrry-os/apps/time/stopwatch@full/index.js
+/mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
+/mnt/us/extensions/berrry-os/widgets/display/date@small__format~str/index.js
+/mnt/us/extensions/berrry-os/reports/
+```
+
+KUAL-compatible metadata is installed as an `extensions/berrry-os/menu.json`
+submenu named `Berrry OS` with Clock app, Stopwatch app, Clock widget, and Date
+widget entries. The launcher copies only the executable to `/var/tmp/berrry-os`
+because `/mnt/us` is mounted noexec; JS, stdlib, app files, reports, and menu
+metadata stay under the persistent extension directory.
+
 Current status: passed on Kindle over USBNet on 2026-08-02 UTC. The runner
 rendered the full `app.clock@full` target directly to `/dev/fb0`, derived screen
 metrics from the Kindle framebuffer, loaded Kindle's native Amazon Ember TTF,
@@ -1098,6 +1126,33 @@ Screen metric contract:
 - After `_stdlib.js` loads, the runner applies the same idempotent scaling that
   Android applies: `PAD`, `GAP`, `RULE`, and every `FONT` token are multiplied by
   `env.scale`.
+
+Persistent install check on 2026-08-02 UTC:
+
+```text
+Berrry OS persistent runner
+Sun Aug  2 07:05:22 UTC 2026
+runner uid=0 gid=0
+root=/mnt/us/extensions/berrry-os
+rundir=/var/tmp/berrry-os
+target=clock-app
+widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+
+== js output ==
+berrry-js-runner
+widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+stdlib=/mnt/us/extensions/berrry-os/lib/_stdlib.js
+module_root=/mnt/us/extensions/berrry-os
+surface=1236x1648 stride=1248 bpp=8 fb=yes
+screen_dpi=330 scale=2.060 ref=600x800
+font=/usr/java/lib/fonts/Amazon-Ember-Regular.ttf
+required ./_android.js -> /mnt/us/extensions/berrry-os/lib/_android.js
+render ok
+timer_ms=37348
+pgm=/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm
+
+js exit=0
+```
 
 Current intentional limits:
 
@@ -1206,6 +1261,10 @@ M6: launcher subset.
 
 - Run the home launcher with a reduced app list.
 - Add state persistence under `/mnt/us`.
+- Status: persistent KUAL extension layout passed for the Clock app. The
+  extension installs under `/mnt/us/extensions/berrry-os`, KUAL menu metadata is
+  present, and the app renders from persistent JS/lib paths with only the native
+  executable copied to `/var/tmp/berrry-os`.
 
 ## Stop Conditions
 

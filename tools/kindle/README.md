@@ -23,6 +23,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   framebuffer, or input probe over SSH/USBNet.
 - `run-js-usbnet.sh`: builds, deploys, runs, and imports the Kindle-native
   QuickJS Berrry app runner over SSH/USBNet.
+- `build-berrry-os-extension.sh`: stages a persistent KUAL extension under
+  `tools/kindle/artifacts/berrry-os-extension/extensions/berrry-os`.
+- `install-berrry-os-usbnet.sh`: builds, installs, runs, and imports reports
+  from the persistent `/mnt/us/extensions/berrry-os` install over SSH/USBNet.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -60,6 +64,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `data/providers/<name>/index.js`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
+- `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
+  stores apps/libs under `/mnt/us/extensions/berrry-os` and only copies the
+  executable to `/var/tmp/berrry-os` because `/mnt/us` is mounted noexec.
+- `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets.
 
 ## Usage
 
@@ -163,4 +171,42 @@ tools/kindle/run-js-usbnet.sh clock-app
 tools/kindle/run-js-usbnet.sh stopwatch
 tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date
+```
+
+## Persistent Berrry OS Extension
+
+Build a KUAL-friendly extension tree locally:
+
+```sh
+tools/kindle/build-berrry-os-extension.sh
+```
+
+Install it over USBNet and run the Clock app from the persistent path:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh clock-app
+```
+
+Installed Kindle layout:
+
+```text
+/mnt/us/extensions/berrry-os/menu.json
+/mnt/us/extensions/berrry-os/bin/berrry-os.sh
+/mnt/us/extensions/berrry-os/bin/berrry-js-runner
+/mnt/us/extensions/berrry-os/lib/_stdlib.js
+/mnt/us/extensions/berrry-os/lib/_android.js
+/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+/mnt/us/extensions/berrry-os/apps/time/stopwatch@full/index.js
+/mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
+/mnt/us/extensions/berrry-os/widgets/display/date@small__format~str/index.js
+/mnt/us/extensions/berrry-os/reports/
+```
+
+KUAL should show a `Berrry OS` submenu with Clock app, Stopwatch app, Clock
+widget, and Date widget entries. Reports import to:
+
+```text
+tools/kindle/artifacts/berrry-os-last.txt
+tools/kindle/artifacts/berrry-os-report.txt
+tools/kindle/artifacts/berrry-os-last.pgm
 ```
