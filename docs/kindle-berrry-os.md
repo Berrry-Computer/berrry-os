@@ -990,7 +990,7 @@ widget=tools/kindle/artifacts/berrry-js-clock-app.js
 stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
 module_root=tools/kindle/artifacts
 surface=600x800 stride=600 bpp=8 fb=no
-screen_dpi=160 scale=1.000 ref=600x800
+screen_dpi=167 scale=1.044 source=kindle-167 physical=91x122mm
 font=vibe/testbed/fonts/default.ttf
 required ./_android.js -> tools/kindle/artifacts/_android.js
 render ok
@@ -1082,51 +1082,56 @@ because `/mnt/us` is mounted noexec; JS, stdlib, app files, reports, and menu
 metadata stay under the persistent extension directory.
 
 Current status: passed on Kindle over USBNet on 2026-08-02 UTC. The runner
-rendered the full `app.clock@full` target directly to `/dev/fb0`, derived screen
-metrics from the Kindle framebuffer, loaded Kindle's native Amazon Ember TTF,
-and imported a `1236x1648` framebuffer PGM for inspection.
+rendered the full `app.clock@full` target directly to `/dev/fb0`, inferred
+physical screen metrics from the Kindle framebuffer, loaded Kindle's native
+Amazon Ember TTF, and imported a `1236x1648` framebuffer PGM for inspection.
 
 Observed Kindle result:
 
 ```text
 Berrry USBNet JS runner
-Sun Aug  2 06:54:15 UTC 2026
+Sun Aug  2 07:38:30 UTC 2026
 runner uid=0 gid=0
 target=clock-app
-remote_widget=/tmp/berrry-js-clock-app.js
+widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
 
 == js output ==
 berrry-js-runner
-widget=/tmp/berrry-js-clock-app.js
-stdlib=/tmp/berrry-js-stdlib.js
-module_root=/tmp
+widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+stdlib=/mnt/us/extensions/berrry-os/lib/_stdlib.js
+module_root=/mnt/us/extensions/berrry-os
 surface=1236x1648 stride=1248 bpp=8 fb=yes
-screen_dpi=330 scale=2.060 ref=600x800
+screen_dpi=300 scale=1.875 source=kindle-300 physical=105x140mm
 font=/usr/java/lib/fonts/Amazon-Ember-Regular.ttf
-required ./_android.js -> /var/tmp/_android.js
+state=/mnt/us/extensions/berrry-os/state/clock-app.json
+required ./_android.js -> /mnt/us/extensions/berrry-os/lib/_android.js
 render ok
-timer_ms=44367
-pgm=/mnt/us/berrry-js-last.pgm
+timer_ms=29719
+pgm=/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm
 
 js exit=0
 ```
 
-The imported `tools/kindle/artifacts/berrry-js-last.pgm` was converted to PNG
+The imported `tools/kindle/artifacts/berrry-os-last.pgm` was converted to PNG
 and visually inspected. It showed the Clock app tabs, live time, date, 24h
-label, Cities section, and Add button scaled for the Kindle's native framebuffer
-size.
+label, Cities section, and Add button sized for the Kindle's native framebuffer
+and physical DPI.
 
 Screen metric contract:
 
 - `env.w` and `env.h` remain native framebuffer pixels, matching Android's
   widget slot contract.
-- `env.screen.w`, `env.screen.h`, `env.screen.dpi`, and `env.screen.scale` are
-  reported.
-- `env.scale` is derived from `min(width / 600, height / 800)` unless overridden
-  by `--scale` or `--dpi`.
+- `env.screen.w`, `env.screen.h`, `env.screen.dpi`, `env.screen.scale`,
+  `env.screen.physicalWidthMm`, `env.screen.physicalHeightMm`, and
+  `env.screen.dpiSource` are reported.
+- `env.scale` is derived from physical display DPI, not from the overall
+  framebuffer size. The Paperwhite-class `1236x1648` framebuffer reports
+  `300dpi`, `scale=1.875`, and about `105x140mm`.
+- `BERRRY_KINDLE_DPI` or `--dpi` override the inferred physical DPI. `--scale`
+  remains a manual tuning override.
 - After `_stdlib.js` loads, the runner applies the same idempotent scaling that
   Android applies: `PAD`, `GAP`, `RULE`, and every `FONT` token are multiplied by
-  `env.scale`.
+  `env.scale`. The canvas itself is not logically rescaled.
 
 Persistent install check on 2026-08-02 UTC:
 
@@ -1146,7 +1151,7 @@ widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
 stdlib=/mnt/us/extensions/berrry-os/lib/_stdlib.js
 module_root=/mnt/us/extensions/berrry-os
 surface=1236x1648 stride=1248 bpp=8 fb=yes
-screen_dpi=330 scale=2.060 ref=600x800
+screen_dpi=300 scale=1.875 source=kindle-300 physical=105x140mm
 font=/usr/java/lib/fonts/Amazon-Ember-Regular.ttf
 state=/mnt/us/extensions/berrry-os/state/clock-app.json
 required ./_android.js -> /mnt/us/extensions/berrry-os/lib/_android.js
@@ -1271,7 +1276,7 @@ M5: minimal widget runtime.
 - Status: passed on Kindle over USBNet with the real `app.clock@full` JS file,
   `require('./_android.js')`, direct `/dev/fb0` rendering, `js exit=0`, and an
   imported `1236x1648` PGM. Follow-up passed with Kindle-native TTF text and
-  derived metrics `screen_dpi=330 scale=2.060`.
+  physical metrics `screen_dpi=300 scale=1.875`.
 
 M6: launcher subset.
 

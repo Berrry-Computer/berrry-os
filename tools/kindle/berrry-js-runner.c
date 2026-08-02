@@ -60,6 +60,9 @@ typedef struct {
     int timer_ms;
     double ui_scale;
     int screen_dpi;
+    int screen_w_mm;
+    int screen_h_mm;
+    char dpi_source[32];
 } Runner;
 
 typedef struct {
@@ -370,23 +373,67 @@ static double clamp_double(double v, double lo, double hi) {
     return v;
 }
 
-static void init_screen_metrics(Runner *r, const Options *opts) {
-    const double ref_w = 600.0;
-    const double ref_h = 800.0;
-    double scale = 1.0;
+static int round_double(double v) {
+    return (int)(v >= 0.0 ? v + 0.5 : v - 0.5);
+}
 
+static int parse_positive_int(const char *s) {
+    if (!s || !*s) {
+        return 0;
+    }
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || v <= 0 || v > 1000) {
+        return 0;
+    }
+    return (int)v;
+}
+
+static int infer_screen_dpi(Runner *r, const Options *opts, char *source, size_t source_len) {
     if (opts->dpi_override > 0) {
-        scale = (double)opts->dpi_override / 160.0;
-    } else if (opts->scale_override > 0.0) {
+        snprintf(source, source_len, "cli");
+        return opts->dpi_override;
+    }
+
+    int env_dpi = parse_positive_int(getenv("BERRRY_KINDLE_DPI"));
+    if (env_dpi > 0) {
+        snprintf(source, source_len, "env");
+        return env_dpi;
+    }
+
+    int min_px = r->width < r->height ? r->width : r->height;
+    int max_px = r->width > r->height ? r->width : r->height;
+    if ((min_px == 1236 && max_px == 1648) ||
+        (min_px == 1072 && max_px == 1448) ||
+        (min_px >= 1000 && max_px >= 1400)) {
+        snprintf(source, source_len, "kindle-300");
+        return 300;
+    }
+    if (min_px == 600 && max_px == 800) {
+        snprintf(source, source_len, "kindle-167");
+        return 167;
+    }
+
+    snprintf(source, source_len, "fallback");
+    return 160;
+}
+
+static void init_screen_metrics(Runner *r, const Options *opts) {
+    int dpi = infer_screen_dpi(r, opts, r->dpi_source, sizeof(r->dpi_source));
+    double scale = (double)dpi / 160.0;
+
+    if (opts->scale_override > 0.0) {
         scale = opts->scale_override;
-    } else if (r->width > 0 && r->height > 0) {
-        double sx = (double)r->width / ref_w;
-        double sy = (double)r->height / ref_h;
-        scale = sx < sy ? sx : sy;
+        snprintf(r->dpi_source, sizeof(r->dpi_source), "scale");
     }
 
     r->ui_scale = clamp_double(scale, 0.5, 4.0);
-    r->screen_dpi = opts->dpi_override > 0 ? opts->dpi_override : (int)(r->ui_scale * 160.0 + 0.5);
+    if (opts->scale_override > 0.0) {
+        dpi = (int)(r->ui_scale * 160.0 + 0.5);
+    }
+    r->screen_dpi = dpi > 0 ? dpi : 160;
+    r->screen_w_mm = r->screen_dpi > 0 ? round_double((double)r->width * 25.4 / (double)r->screen_dpi) : 0;
+    r->screen_h_mm = r->screen_dpi > 0 ? round_double((double)r->height * 25.4 / (double)r->screen_dpi) : 0;
 }
 
 static int write_pgm(Runner *r, const char *path) {
@@ -1325,6 +1372,9 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, screen, "h", JS_NewInt32(ctx, r->height));
     JS_SetPropertyStr(ctx, screen, "dpi", JS_NewInt32(ctx, r->screen_dpi));
     JS_SetPropertyStr(ctx, screen, "scale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, screen, "physicalWidthMm", JS_NewInt32(ctx, r->screen_w_mm));
+    JS_SetPropertyStr(ctx, screen, "physicalHeightMm", JS_NewInt32(ctx, r->screen_h_mm));
+    JS_SetPropertyStr(ctx, screen, "dpiSource", JS_NewString(ctx, r->dpi_source));
     JS_SetPropertyStr(ctx, env, "screen", screen);
 
     JSValue params = JS_NewObject(ctx);
@@ -1598,7 +1648,8 @@ int main(int argc, char **argv) {
     printf("module_root=%s\n", r.module_root ? r.module_root : "(none)");
     printf("surface=%dx%d stride=%d bpp=%d fb=%s\n",
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
-    printf("screen_dpi=%d scale=%.3f ref=600x800\n", r.screen_dpi, r.ui_scale);
+    printf("screen_dpi=%d scale=%.3f source=%s physical=%dx%dmm\n",
+           r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
 
