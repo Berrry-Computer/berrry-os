@@ -159,6 +159,7 @@ function calcInput(s, id) {
     if (!s.display.includes('.')) { s.display += '.'; s.fresh = false; }
   } else if (id === 'C') {
     s.display = '0'; s.pendingOp = null; s.pendingVal = null; s.fresh = true;
+    s.history = []; s.scrollY = 0;
   } else if (id === 'CE') {
     s.display = '0'; s.fresh = true;
   } else if (id === '+/-') {
