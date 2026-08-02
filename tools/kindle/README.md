@@ -188,6 +188,12 @@ Install it over USBNet and run the Clock app from the persistent path:
 tools/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
+Run the Home launcher:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh home
+```
+
 Run the same app as a timed interactive foreground session:
 
 ```sh
@@ -199,12 +205,21 @@ Useful input environment variables:
 
 - `BERRRY_OS_TAP=x,y`: inject one native-framebuffer tap.
 - `BERRRY_OS_HIT=id`: inject a known hit-zone ID directly.
+- `BERRRY_OS_HIT_SEQ=id,id`: inject a comma-separated hit sequence in one
+  runner process, useful for route/back smoke tests.
 - `BERRRY_OS_INTERACTIVE=1`: read real touches from the Kindle evdev device.
 - `BERRRY_OS_INPUT=/dev/input/eventN`: override the default `/dev/input/event1`.
 - `BERRRY_OS_DURATION_MS=n`: stop interactive mode after `n` milliseconds.
 
+Verified Home -> Clock -> Back smoke:
+
+```sh
+BERRRY_OS_HIT_SEQ=app:7,back_btn tools/kindle/install-berrry-os-usbnet.sh home
+```
+
 Interactive runs wake the Kindle, temporarily block the screen saver, force eips
-day mode, and restore the previous screen-saver block value on exit.
+day mode, grab the touch device while active, and restore the previous
+screen-saver block value on exit.
 
 Installed Kindle layout:
 
@@ -214,6 +229,10 @@ Installed Kindle layout:
 /mnt/us/extensions/berrry-os/bin/berrry-js-runner
 /mnt/us/extensions/berrry-os/lib/_stdlib.js
 /mnt/us/extensions/berrry-os/lib/_android.js
+/mnt/us/extensions/berrry-os/apps/system/home_launcher@full+scroll__columns~int/index.js
+/mnt/us/extensions/berrry-os/apps/**/icon.js
+/mnt/us/extensions/berrry-os/controls/**/icon.js
+/mnt/us/extensions/berrry-os/dev/**/icon.js
 /mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
 /mnt/us/extensions/berrry-os/apps/time/stopwatch@full/index.js
 /mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
@@ -222,8 +241,8 @@ Installed Kindle layout:
 /mnt/us/extensions/berrry-os/state/
 ```
 
-KUAL should show a `Berrry OS` submenu with Clock app, Stopwatch app, Clock
-widget, and Date widget entries. Reports import to:
+KUAL should show a `Berrry OS` submenu with Home, Clock app, Stopwatch app,
+Clock widget, and Date widget entries. Reports import to:
 
 ```text
 tools/kindle/artifacts/berrry-os-last.txt

@@ -1057,6 +1057,7 @@ Build and install the persistent KUAL extension:
 ```sh
 tools/kindle/build-berrry-os-extension.sh
 tools/kindle/install-berrry-os-usbnet.sh clock-app
+tools/kindle/install-berrry-os-usbnet.sh home
 ```
 
 Persistent Kindle layout:
@@ -1067,6 +1068,10 @@ Persistent Kindle layout:
 /mnt/us/extensions/berrry-os/bin/berrry-js-runner
 /mnt/us/extensions/berrry-os/lib/_stdlib.js
 /mnt/us/extensions/berrry-os/lib/_android.js
+/mnt/us/extensions/berrry-os/apps/system/home_launcher@full+scroll__columns~int/index.js
+/mnt/us/extensions/berrry-os/apps/**/icon.js
+/mnt/us/extensions/berrry-os/controls/**/icon.js
+/mnt/us/extensions/berrry-os/dev/**/icon.js
 /mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
 /mnt/us/extensions/berrry-os/apps/time/stopwatch@full/index.js
 /mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
@@ -1076,10 +1081,10 @@ Persistent Kindle layout:
 ```
 
 KUAL-compatible metadata is installed as an `extensions/berrry-os/menu.json`
-submenu named `Berrry OS` with Clock app, Stopwatch app, Clock widget, and Date
-widget entries. The launcher copies only the executable to `/var/tmp/berrry-os`
-because `/mnt/us` is mounted noexec; JS, stdlib, app files, reports, and menu
-metadata stay under the persistent extension directory.
+submenu named `Berrry OS` with Home, Clock app, Stopwatch app, Clock widget,
+and Date widget entries. The launcher copies only the executable to
+`/var/tmp/berrry-os` because `/mnt/us` is mounted noexec; JS, stdlib, app files,
+reports, and menu metadata stay under the persistent extension directory.
 
 Current status: passed on Kindle over USBNet on 2026-08-02 UTC. The runner
 rendered the full `app.clock@full` target directly to `/dev/fb0`, inferred
@@ -1201,6 +1206,8 @@ KUAL/USBNet input knobs:
 
 - `BERRRY_OS_TAP=x,y` injects a native-coordinate tap.
 - `BERRRY_OS_HIT=id` injects a known hit ID directly.
+- `BERRRY_OS_HIT_SEQ=id,id` injects a comma-separated hit sequence in one
+  runner process, preserving the in-process route stack.
 - `BERRRY_OS_INTERACTIVE=1` opens the Linux evdev touch device and dispatches
   real taps into `env.input`.
 - `BERRRY_OS_INPUT=/dev/input/eventN` overrides the default touch device.
@@ -1235,31 +1242,64 @@ js exit=0
 The imported state changed to `"tab": 2`, proving real touchscreen input can
 drive the unmodified Clock app through `env.hitZone()` and `env.input.hit`.
 Before interactive runs the KUAL wrapper now wakes `powerd`, temporarily sets
-`preventScreenSaver=1`, forces eips day mode with `eips -N 0`, and restores the
-previous screen-saver block value on exit. This avoids the two practical failure
-modes seen during bring-up: the device sitting in `screenSaver` state, which
-suppressed touch events, and a globally inverted display mode.
+`preventScreenSaver=1`, forces eips day mode with `eips -N 0`, grabs the touch
+device with `EVIOCGRAB` while active, and restores the previous screen-saver
+block value on exit. This avoids the practical failure modes seen during
+bring-up: the device sitting in `screenSaver` state, which suppressed touch
+events, a globally inverted display mode, and touches leaking into the Amazon
+framework while the Berrry runner is foregrounded.
+
+Home launcher route/back check on 2026-08-02 UTC:
+
+```sh
+BERRRY_OS_HIT_SEQ=app:7,back_btn tools/kindle/install-berrry-os-usbnet.sh home
+```
+
+Successful Kindle output:
+
+```text
+route=app.home.launcher@full+scroll(columns~int)
+input_hit_seq_step=1 hit=app:7
+navigate=app.clock@full()
+navigate_path=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js state=/mnt/us/extensions/berrry-os/state/clock-app.json
+input_hit_seq_step=2 hit=back_btn
+back=1
+back_path=/mnt/us/extensions/berrry-os/apps/system/home_launcher@full+scroll__columns~int/index.js state=/mnt/us/extensions/berrry-os/state/home.json
+input_hit_seq_count=2
+render ok
+hit_zones=30 dropped=0
+```
+
+The Home launcher now runs from the persistent extension, stages real `icon.js`
+files for apps/controls/dev entries, and resolves app specs to staged
+`index.js` files for the currently packaged subset. Missing app routes are
+logged as `navigate_missing=<spec>` instead of crashing.
 
 Current intentional limits:
 
 - `require()` resolves relative files, bare files under the module root/lib,
-  and `data/providers/<name>/index.js`. It does not yet implement the full
-  Android widget spec lookup/fixup table.
+  and `data/providers/<name>/index.js`. The runner has a small widget-spec
+  resolver for staged `index.js` and `icon.js` files, but it is still a subset
+  of Android `widget.c`.
 - `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
   PTY services are absent.
 - Timers are recorded but not scheduled in a loop.
-- Touch is wired through Linux evdev for one foreground app, but there is no
-  launcher-wide long-running daemon, gesture model, keyboard/text entry bridge,
-  or event arbitration with the Amazon framework yet.
+- Touch is wired through Linux evdev for one foreground app and grabs the touch
+  fd during interactive runs, but there is no launcher-wide long-running daemon,
+  gesture model, keyboard/text entry bridge, or app lifecycle integration with
+  the Amazon framework yet.
 - The runner implements the drawing APIs needed by the current Clock path,
   including `ctx.setAlpha()` and `ctx.fillRoundRect()`, but the full Android
   canvas bridge surface has not been audited.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
-- `env.state` is persisted as one JSON file per persistent launcher target
-  under `/mnt/us/extensions/berrry-os/state`. It is not yet keyed by the full
-  Android widget spec/params hash.
+- `env.navigate()` and `env.back()` support an in-process route stack for the
+  staged subset. They do not yet persist/restore a cross-process navigation
+  stack.
+- `env.state` is persisted as one JSON file per persistent launcher target or
+  staged app route under `/mnt/us/extensions/berrry-os/state`. It is not yet
+  keyed by the full Android widget spec/params hash.
 
 ## Port Design
 
@@ -1376,11 +1416,14 @@ M8: persistent launcher subset.
 
 - Run the home launcher with a reduced app list.
 - Add state persistence under `/mnt/us`.
-- Status: persistent KUAL extension layout passed for the Clock app. The
-  extension installs under `/mnt/us/extensions/berrry-os`, KUAL menu metadata is
-  present, and the app renders from persistent JS/lib paths with only the native
-  executable copied to `/var/tmp/berrry-os`. State persistence is also proven
-  for `clock-app.json`.
+- Stage app/control/dev `icon.js` files and resolve known app specs to staged
+  `index.js` files.
+- Status: persistent KUAL extension layout passed for Home and the Clock app.
+  The extension installs under `/mnt/us/extensions/berrry-os`, KUAL menu
+  metadata is present, and the app renders from persistent JS/lib paths with
+  only the native executable copied to `/var/tmp/berrry-os`. State persistence
+  is proven for `home.json` and `clock-app.json`. A scripted Kindle run passed
+  `Home -> Clock -> Back` with `navigate_path`, `back=1`, and `back_path`.
 
 ## Stop Conditions
 

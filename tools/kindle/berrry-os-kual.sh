@@ -32,6 +32,10 @@ trap restore_powerd EXIT
 FORMAT_ARG=""
 INPUT_ARGS=""
 case "$TARGET" in
+  home|app.home|app.home.launcher)
+    STATE_KEY="home"
+    WIDGET="$ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
+    ;;
   clock-app|app.clock)
     STATE_KEY="clock-app"
     WIDGET="$ROOT/apps/time/clock@full/index.js"
@@ -56,7 +60,7 @@ case "$TARGET" in
       echo "Berrry OS persistent runner"
       date
       echo "unknown target: $TARGET"
-      echo "usage: $0 [clock-app|stopwatch|clock|date]"
+      echo "usage: $0 [home|clock-app|stopwatch|clock|date]"
     } > "$REPORT" 2>&1
     if [ -n "$EIPS" ]; then
       "$EIPS" -c
@@ -75,6 +79,16 @@ if [ -n "${BERRRY_OS_HIT:-}" ]; then
       ;;
   esac
   INPUT_ARGS="$INPUT_ARGS --hit $BERRRY_OS_HIT"
+fi
+
+if [ -n "${BERRRY_OS_HIT_SEQ:-}" ]; then
+  case "$BERRRY_OS_HIT_SEQ" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:,.-]*)
+      echo "invalid BERRRY_OS_HIT_SEQ=$BERRRY_OS_HIT_SEQ" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --hit-seq $BERRRY_OS_HIT_SEQ"
 fi
 
 if [ -n "${BERRRY_OS_TAP:-}" ]; then
@@ -143,6 +157,7 @@ status=1
   echo "widget=$WIDGET"
   echo "state=$STATE"
   [ -n "${BERRRY_OS_HIT:-}" ] && echo "input_hit=$BERRRY_OS_HIT"
+  [ -n "${BERRRY_OS_HIT_SEQ:-}" ] && echo "input_hit_seq=$BERRRY_OS_HIT_SEQ"
   [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
   [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && echo "interactive=$BERRRY_OS_INTERACTIVE"
   [ -n "${BERRRY_OS_INPUT:-}" ] && echo "input=$BERRRY_OS_INPUT"

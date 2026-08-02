@@ -5,6 +5,15 @@
       "priority": 10,
       "items": [
         {
+          "name": "Home",
+          "action": "./bin/berrry-os.sh",
+          "params": "home",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Home"
+        },
+        {
           "name": "Clock app",
           "action": "./bin/berrry-os.sh",
           "params": "clock-app",

@@ -16,6 +16,9 @@ else
 fi
 
 case "$TARGET" in
+  home|app.home|app.home.launcher)
+    STATE_KEY="home"
+    ;;
   clock-app|app.clock)
     STATE_KEY="clock-app"
     ;;
@@ -29,7 +32,7 @@ case "$TARGET" in
     STATE_KEY="date"
     ;;
   *)
-    echo "Usage: $0 [--install-only|clock-app|stopwatch|clock|date]"
+    echo "Usage: $0 [--install-only|home|clock-app|stopwatch|clock|date]"
     exit 2
     ;;
 esac
@@ -43,6 +46,15 @@ if [ -n "${BERRRY_OS_HIT:-}" ]; then
       ;;
   esac
   REMOTE_CMD="BERRRY_OS_HIT=$BERRRY_OS_HIT $REMOTE_CMD"
+fi
+if [ -n "${BERRRY_OS_HIT_SEQ:-}" ]; then
+  case "$BERRRY_OS_HIT_SEQ" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:,.-]*)
+      echo "invalid BERRRY_OS_HIT_SEQ=$BERRRY_OS_HIT_SEQ" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_HIT_SEQ=$BERRRY_OS_HIT_SEQ $REMOTE_CMD"
 fi
 if [ -n "${BERRRY_OS_TAP:-}" ]; then
   case "$BERRRY_OS_TAP" in
@@ -96,11 +108,12 @@ if [ "$RUN_AFTER_INSTALL" -eq 0 ]; then
   exit 0
 fi
 
+run_status=0
 ssh \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
   "$USER@$HOST" \
-  "$REMOTE_CMD"
+  "$REMOTE_CMD" || run_status=$?
 
 scp \
   -o StrictHostKeyChecking=accept-new \
@@ -125,3 +138,4 @@ scp \
 
 echo "Installed and ran /mnt/us/extensions/berrry-os target=$TARGET"
 echo "Imported berrry-os-last.txt, berrry-os-report.txt, berrry-os-last.pgm, and berrry-os-state-$STATE_KEY.json when present"
+exit "$run_status"
