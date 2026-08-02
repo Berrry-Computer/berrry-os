@@ -5,6 +5,42 @@
       "priority": 10,
       "items": [
         {
+          "name": "Start Home Live",
+          "action": "./bin/berrry-os-control.sh",
+          "params": "start home",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Starting Berrry Home"
+        },
+        {
+          "name": "Stop Live",
+          "action": "./bin/berrry-os-control.sh",
+          "params": "stop",
+          "exitmenu": false,
+          "refresh": true,
+          "status": false,
+          "internal": "status Stopping Berrry OS"
+        },
+        {
+          "name": "Restart Home Live",
+          "action": "./bin/berrry-os-control.sh",
+          "params": "restart home",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Restarting Berrry Home"
+        },
+        {
+          "name": "Live Status",
+          "action": "./bin/berrry-os-control.sh",
+          "params": "status",
+          "exitmenu": false,
+          "refresh": false,
+          "status": false,
+          "internal": "status Checking Berrry OS"
+        },
+        {
           "name": "Home",
           "action": "./bin/berrry-os.sh",
           "params": "home",

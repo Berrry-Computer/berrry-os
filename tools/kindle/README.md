@@ -27,6 +27,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `tools/kindle/artifacts/berrry-os-extension/extensions/berrry-os`.
 - `install-berrry-os-usbnet.sh`: builds, installs, runs, and imports reports
   from the persistent `/mnt/us/extensions/berrry-os` install over SSH/USBNet.
+- `control-berrry-os-usbnet.sh`: starts, stops, restarts, checks status, tails
+  logs, recovers the screen, and imports reports from the persistent Berrry OS
+  extension over SSH/USBNet.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -70,6 +73,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
   stores apps/libs under `/mnt/us/extensions/berrry-os` and only copies the
   executable to `/var/tmp/berrry-os` because `/mnt/us` is mounted noexec.
+- `berrry-os-control.sh`: Kindle-side live-session control helper used by KUAL
+  and USBNet. It backgrounds interactive Home, records `berrry-os-live.log`,
+  stops the runner, and paints a simple stopped/recovered screen.
 - `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets.
 
 ## Usage
@@ -205,9 +211,31 @@ BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=60000 \
   tools/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
+Install/update the extension without launching a target:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh --install-only
+```
+
+Control a persistent live Home session over USBNet:
+
+```sh
+tools/kindle/control-berrry-os-usbnet.sh start home
+tools/kindle/control-berrry-os-usbnet.sh status
+tools/kindle/control-berrry-os-usbnet.sh logs 80
+tools/kindle/control-berrry-os-usbnet.sh stop
+tools/kindle/control-berrry-os-usbnet.sh recover
+```
+
+The matching KUAL menu entries are `Start Home Live`, `Stop Live`,
+`Restart Home Live`, and `Live Status`.
+
 Useful input environment variables:
 
 - `BERRRY_OS_TAP=x,y`: inject one native-framebuffer tap.
+- `BERRRY_OS_HOLD=x,y`: inject one long-press/hold.
+- `BERRRY_OS_HOLD_MS=n`: set the physical long-press threshold.
+- `BERRRY_OS_SWIPE=left|right|up|down`: inject a swipe.
 - `BERRRY_OS_HIT=id`: inject a known hit-zone ID directly.
 - `BERRRY_OS_HIT_SEQ=id,id`: inject a comma-separated hit sequence in one
   runner process, useful for route/back smoke tests.
@@ -217,6 +245,12 @@ Useful input environment variables:
 - `BERRRY_OS_REPORT_EVERY_FRAME=1`: in interactive mode, write the PGM report
   after every touch frame. By default, live interactive frames skip that slow
   debug write and only log `frame_timing`.
+- `BERRRY_OS_REFRESH=bare|partial|full|none`: choose the Kindle display
+  refresh request. Live sessions default to `partial`.
+- `BERRRY_OS_FULL_REFRESH_FIRST=0|1`: do a full refresh on the first live
+  frame. Live sessions default to `1`.
+- `BERRRY_OS_FULL_REFRESH_EVERY=n`: request a full refresh every `n` frames.
+  Live sessions default to `20`.
 
 Verified Home -> Clock -> Back smoke:
 

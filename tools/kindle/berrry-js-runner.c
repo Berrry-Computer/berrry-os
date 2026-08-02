@@ -41,6 +41,11 @@ typedef struct PathCacheEntry {
 #define MAX_HIT_ZONES 512
 #define HIT_ID_LEN 128
 
+#define REFRESH_NONE 0
+#define REFRESH_BARE 1
+#define REFRESH_PARTIAL 2
+#define REFRESH_FULL 3
+
 typedef struct {
     int x;
     int y;
@@ -91,6 +96,10 @@ typedef struct {
     int draw_offset_x;
     int draw_offset_y;
     int timer_ms;
+    int refresh_mode;
+    int full_refresh_every;
+    int full_refresh_first;
+    int refresh_count;
     double ui_scale;
     int screen_dpi;
     int screen_w_mm;
@@ -119,9 +128,16 @@ typedef struct {
     int tap_enabled;
     int tap_x;
     int tap_y;
+    int hold_enabled;
+    int hold_x;
+    int hold_y;
+    int hold_ms;
     int interactive;
     int duration_ms;
     int report_each_frame;
+    int refresh_mode;
+    int full_refresh_every;
+    int full_refresh_first;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -755,6 +771,35 @@ static int parse_positive_int(const char *s) {
         return 0;
     }
     return (int)v;
+}
+
+static int parse_refresh_mode(const char *s, int fallback) {
+    if (!s || !*s) {
+        return fallback;
+    }
+    if (strcmp(s, "none") == 0 || strcmp(s, "off") == 0 || strcmp(s, "0") == 0) {
+        return REFRESH_NONE;
+    }
+    if (strcmp(s, "bare") == 0 || strcmp(s, "fast") == 0 || strcmp(s, "eips") == 0) {
+        return REFRESH_BARE;
+    }
+    if (strcmp(s, "partial") == 0 || strcmp(s, "auto") == 0) {
+        return REFRESH_PARTIAL;
+    }
+    if (strcmp(s, "full") == 0 || strcmp(s, "gc16") == 0) {
+        return REFRESH_FULL;
+    }
+    return -1;
+}
+
+static const char *refresh_mode_name(int mode) {
+    switch (mode) {
+        case REFRESH_NONE: return "none";
+        case REFRESH_BARE: return "bare";
+        case REFRESH_PARTIAL: return "partial";
+        case REFRESH_FULL: return "full";
+        default: return "unknown";
+    }
 }
 
 static int infer_screen_dpi(Runner *r, const Options *opts, char *source, size_t source_len) {
@@ -1611,6 +1656,71 @@ static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    const char *s = JS_ToCString(ctx, argv[0]);
+    if (s) {
+        draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
+                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
+        JS_FreeCString(ctx, s);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 7) {
+        return JS_UNDEFINED;
+    }
+
+    size_t offset = 0;
+    size_t len = 0;
+    size_t bpe = 0;
+    size_t buffer_size = 0;
+    JSValue array_buffer = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &len, &bpe);
+    if (JS_IsException(array_buffer)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return JS_UNDEFINED;
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &buffer_size, array_buffer);
+    if (!base || offset > buffer_size || len > buffer_size - offset) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        JS_FreeValue(ctx, array_buffer);
+        return JS_UNDEFINED;
+    }
+
+    int sw = js_int_arg(ctx, argv, 1, 0);
+    int sh = js_int_arg(ctx, argv, 2, 0);
+    int dx = js_int_arg(ctx, argv, 3, 0);
+    int dy = js_int_arg(ctx, argv, 4, 0);
+    int dw = js_int_arg(ctx, argv, 5, 0);
+    int dh = js_int_arg(ctx, argv, 6, 0);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || (size_t)sw * (size_t)sh > len) {
+        JS_FreeValue(ctx, array_buffer);
+        return JS_UNDEFINED;
+    }
+
+    Runner *r = runner(ctx);
+    const uint8_t *src = base + offset;
+    int out_x = r->draw_offset_x + dx;
+    int out_y = r->draw_offset_y + dy;
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * sh / dh);
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * sw / dw);
+            put_pixel(r, out_x + x, out_y + y, src[(size_t)sy * (size_t)sw + (size_t)sx]);
+        }
+    }
+    JS_FreeValue(ctx, array_buffer);
+    return JS_UNDEFINED;
+}
+
 static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 4) {
@@ -1721,8 +1831,9 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
-static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
-                          int touch_active, int touch_x, int touch_y) {
+static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
+                               int touch_active, int touch_x, int touch_y,
+                               const char *touch_type) {
     JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
     if (!JS_IsObject(input)) {
         JS_FreeValue(ctx, input);
@@ -1744,7 +1855,7 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
 
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, "tap") : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, touch_type && *touch_type ? touch_type : "tap") : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
@@ -1786,6 +1897,11 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_FreeValue(ctx, input);
 }
 
+static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
+                          int touch_active, int touch_x, int touch_y) {
+    set_env_input_kind(ctx, env_obj, hit, touch_active, touch_x, touch_y, "tap");
+}
+
 static void set_env_swipe_input(JSContext *ctx, JSValueConst env_obj, const char *dir,
                                 int start_x, int start_y, int end_x, int end_y) {
     set_env_input(ctx, env_obj, NULL, 1, end_x, end_y);
@@ -1815,6 +1931,14 @@ static void set_env_swipe_input(JSContext *ctx, JSValueConst env_obj, const char
     JS_SetPropertyStr(ctx, swipe, "y", JS_NewInt32(ctx, end_y));
     JS_SetPropertyStr(ctx, swipe, "dx", JS_NewInt32(ctx, end_x - start_x));
     JS_SetPropertyStr(ctx, swipe, "dy", JS_NewInt32(ctx, end_y - start_y));
+    if (dir && strcmp(dir, "down") == 0) {
+        JSValue rendered = JS_GetPropertyStr(ctx, env_obj, "_keyboardRendered");
+        if (JS_ToBool(ctx, rendered)) {
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardSuppressed", JS_NewBool(ctx, 1));
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
+        }
+        JS_FreeValue(ctx, rendered);
+    }
     JS_FreeValue(ctx, swipe);
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, input);
@@ -2990,6 +3114,8 @@ static JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "setFont", JS_NewCFunction(ctx, js_ctx_set_font, "setFont", 1));
     JS_SetPropertyStr(ctx, obj, "measureText", JS_NewCFunction(ctx, js_ctx_measure_text, "measureText", 1));
     JS_SetPropertyStr(ctx, obj, "fillText", JS_NewCFunction(ctx, js_ctx_fill_text, "fillText", 3));
+    JS_SetPropertyStr(ctx, obj, "fillTextRotated", JS_NewCFunction(ctx, js_ctx_fill_text_rotated, "fillTextRotated", 4));
+    JS_SetPropertyStr(ctx, obj, "blitLuma", JS_NewCFunction(ctx, js_ctx_blit_luma, "blitLuma", 8));
     JS_SetPropertyStr(ctx, obj, "clip", JS_NewCFunction(ctx, js_ctx_clip, "clip", 4));
     JS_SetPropertyStr(ctx, obj, "unclip", JS_NewCFunction(ctx, js_ctx_unclip, "unclip", 0));
     return obj;
@@ -3010,6 +3136,20 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, screen, "physicalHeightMm", JS_NewInt32(ctx, r->screen_h_mm));
     JS_SetPropertyStr(ctx, screen, "dpiSource", JS_NewString(ctx, r->dpi_source));
     JS_SetPropertyStr(ctx, env, "screen", screen);
+
+    JSValue metrics = JS_NewObject(ctx);
+    double px_per_mm_x = r->screen_w_mm > 0 ? (double)r->width / (double)r->screen_w_mm : (double)r->screen_dpi / 25.4;
+    double px_per_mm_y = r->screen_h_mm > 0 ? (double)r->height / (double)r->screen_h_mm : (double)r->screen_dpi / 25.4;
+    double px_per_mm = (px_per_mm_x + px_per_mm_y) * 0.5;
+    JS_SetPropertyStr(ctx, metrics, "pxPerMm", JS_NewFloat64(ctx, px_per_mm));
+    JS_SetPropertyStr(ctx, metrics, "pxPerMmX", JS_NewFloat64(ctx, px_per_mm_x));
+    JS_SetPropertyStr(ctx, metrics, "pxPerMmY", JS_NewFloat64(ctx, px_per_mm_y));
+    JS_SetPropertyStr(ctx, metrics, "minTouchPx", JS_NewInt32(ctx, round_double(px_per_mm * 7.0)));
+    JS_SetPropertyStr(ctx, metrics, "comfortableTouchPx", JS_NewInt32(ctx, round_double(px_per_mm * 9.0)));
+    JS_SetPropertyStr(ctx, metrics, "hairlinePx", JS_NewInt32(ctx, r->screen_dpi >= 250 ? 2 : 1));
+    JS_SetPropertyStr(ctx, metrics, "densityScale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, metrics, "fontScale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, env, "metrics", metrics);
 
     JSValue params = JS_NewObject(ctx);
     if (opts->param_format) {
@@ -3088,6 +3228,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
     JS_SetPropertyStr(ctx, env, "_keyboardSuppressed", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "_keyboardRendered", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "cache",
                       JS_NewCFunctionMagic(ctx, js_env_store, "cache", 2, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(ctx, env, "cacheShared",
@@ -3641,10 +3782,33 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
 }
 
 static void refresh_display(Runner *r) {
-    if (!r->has_fb) {
+    if (!r->has_fb || r->refresh_mode == REFRESH_NONE) {
         return;
     }
+
     msync(r->base, r->map_len, MS_ASYNC);
+
+    r->refresh_count++;
+    int mode = r->refresh_mode;
+    if (r->full_refresh_first && r->refresh_count == 1) {
+        mode = REFRESH_FULL;
+    } else if (r->full_refresh_every > 0 && r->refresh_count % r->full_refresh_every == 0) {
+        mode = REFRESH_FULL;
+    }
+
+    if (mode == REFRESH_PARTIAL || mode == REFRESH_FULL) {
+        char cmd[256];
+        snprintf(cmd, sizeof(cmd), "/usr/sbin/eips -s w=%d,h=%d%s >/dev/null 2>&1",
+                 r->width, r->height, mode == REFRESH_FULL ? " -f" : "");
+        int rc = system(cmd);
+        if (rc != 0) {
+            snprintf(cmd, sizeof(cmd), "eips -s w=%d,h=%d%s >/dev/null 2>&1",
+                     r->width, r->height, mode == REFRESH_FULL ? " -f" : "");
+            (void)system(cmd);
+        }
+        return;
+    }
+
     int rc = system("/usr/sbin/eips \"\" >/dev/null 2>&1");
     if (rc != 0) {
         (void)system("eips \"\" >/dev/null 2>&1");
@@ -3671,12 +3835,14 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     int should_show = JS_ToBool(ctx, visible);
     JS_FreeValue(ctx, visible);
     if (!should_show) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
 
     JSValue render_fn = JS_GetPropertyStr(ctx, env_obj, "render");
     if (!JS_IsFunction(ctx, render_fn)) {
         JS_FreeValue(ctx, render_fn);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
 
@@ -3692,6 +3858,7 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     int keyboard_w = r->width - pad * 2;
     if (keyboard_w <= 0 || keyboard_h <= 0) {
         JS_FreeValue(ctx, render_fn);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
 
@@ -3723,9 +3890,11 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     if (JS_IsException(ret)) {
         dump_exception(ctx);
         JS_FreeValue(ctx, ret);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return -1;
     }
     JS_FreeValue(ctx, ret);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 1));
     return 0;
 }
 
@@ -3775,12 +3944,13 @@ static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSV
     return render_persist_frame_to_state(ctx, r, mod, ctx_obj, env_obj, opts, opts->state_path);
 }
 
-static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
-                              JSValueConst env_obj, const Options *opts, char **state_pathp,
-                              char **active_specp, char **active_widget_pathp,
-                              RouteStack *route_stack, const char *hit, int touch_active,
-                              int touch_x, int touch_y) {
-    set_env_input(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y);
+static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                   char **active_specp, char **active_widget_pathp,
+                                   RouteStack *route_stack, const char *hit, int touch_active,
+                                   int touch_x, int touch_y, const char *touch_type) {
+    set_env_input_kind(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y,
+                       touch_type);
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
         return -1;
     }
@@ -3794,6 +3964,16 @@ static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
         return -1;
     }
     return 0;
+}
+
+static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                              JSValueConst env_obj, const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, const char *hit, int touch_active,
+                              int touch_x, int touch_y) {
+    return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                   active_specp, active_widget_pathp, route_stack, hit,
+                                   touch_active, touch_x, touch_y, "tap");
 }
 
 static int dispatch_hit_sequence(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
@@ -3866,7 +4046,8 @@ static int map_abs_value(int value, AbsRange range, int out_max) {
 static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                               JSValueConst env_obj, const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
-                              RouteStack *route_stack, int x, int y, int *tap_count) {
+                              RouteStack *route_stack, int x, int y, int *tap_count,
+                              const char *touch_type) {
     const char *mapped = hit_zone_at(r, x, y);
     char hit[HIT_ID_LEN];
     hit[0] = '\0';
@@ -3875,12 +4056,15 @@ static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     }
 
     (*tap_count)++;
-    printf("interactive_tap=%d,%d hit=%s\n", x, y, hit[0] ? hit : "(none)");
+    printf("interactive_%s=%d,%d hit=%s\n",
+           touch_type && strcmp(touch_type, "hold") == 0 ? "hold" : "tap",
+           x, y, hit[0] ? hit : "(none)");
     fflush(stdout);
 
-    return dispatch_hit_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                              active_specp, active_widget_pathp, route_stack,
-                              hit[0] ? hit : NULL, 1, x, y);
+    return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                   active_specp, active_widget_pathp, route_stack,
+                                   hit[0] ? hit : NULL, 1, x, y,
+                                   touch_type && *touch_type ? touch_type : "tap");
 }
 
 static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
@@ -4000,12 +4184,14 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     int tracking = -1;
     int events = 0;
     int taps = 0;
+    int holds = 0;
     int swipes = 0;
     int touch_start_x = 0;
     int touch_start_y = 0;
     int touch_last_x = 0;
     int touch_last_y = 0;
     int touch_started = 0;
+    long long touch_start_ms = 0;
     long long start = monotonic_ms();
     long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
     long long next_timer = r->timer_ms > 0 ? start + r->timer_ms : 0;
@@ -4098,6 +4284,7 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     touch_last_x = sx;
                     touch_last_y = sy;
                     touch_started = 1;
+                    touch_start_ms = monotonic_ms();
                 } else if (touching && touch_was_down && touch_started) {
                     touch_last_x = sx;
                     touch_last_y = sy;
@@ -4108,6 +4295,7 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     int dy = touch_last_y - touch_start_y;
                     int threshold = r->width < r->height ? r->width / 8 : r->height / 8;
                     if (threshold < 70) threshold = 70;
+                    long long touch_ms = touch_start_ms > 0 ? monotonic_ms() - touch_start_ms : 0;
                     const char *dir = swipe_dir_for_delta(dx, dy, threshold);
                     if (dir) {
                         if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
@@ -4118,9 +4306,11 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                             return -1;
                         }
                     } else {
+                        const char *kind = touch_ms >= opts->hold_ms ? "hold" : "tap";
+                        int *countp = strcmp(kind, "hold") == 0 ? &holds : &taps;
                         if (dispatch_touch_tap(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                active_specp, active_widget_pathp, route_stack,
-                                               touch_start_x, touch_start_y, &taps) != 0) {
+                                               touch_start_x, touch_start_y, countp, kind) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
@@ -4138,8 +4328,8 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     }
 
     close_input_fd(fd, grabbed);
-    printf("interactive_done events=%d taps=%d swipes=%d duration_ms=%lld\n",
-           events, taps, swipes, monotonic_ms() - start);
+    printf("interactive_done events=%d taps=%d holds=%d swipes=%d duration_ms=%lld\n",
+           events, taps, holds, swipes, monotonic_ms() - start);
     return 0;
 }
 #else
@@ -4232,7 +4422,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--swipe dir|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--hold x,y|--swipe dir|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -4262,6 +4452,13 @@ static Options parse_options(int argc, char **argv) {
     opts.param_format = NULL;
     opts.input_path = "/dev/input/event1";
     opts.report_each_frame = 1;
+    opts.hold_ms = 650;
+    opts.refresh_mode = parse_refresh_mode(getenv("BERRRY_KINDLE_REFRESH"), REFRESH_BARE);
+    if (opts.refresh_mode < 0) {
+        opts.refresh_mode = REFRESH_BARE;
+    }
+    opts.full_refresh_every = parse_positive_int(getenv("BERRRY_KINDLE_FULL_REFRESH_EVERY"));
+    opts.full_refresh_first = parse_positive_int(getenv("BERRRY_KINDLE_FULL_REFRESH_FIRST")) > 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
             opts.stdlib_path = argv[++i];
@@ -4285,8 +4482,19 @@ static Options parse_options(int argc, char **argv) {
                 exit(2);
             }
             opts.tap_enabled = 1;
+        } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
+            if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
+                usage(argv[0]);
+                exit(2);
+            }
+            opts.hold_enabled = 1;
         } else if (strcmp(argv[i], "--interactive") == 0) {
             opts.interactive = 1;
+        } else if (strcmp(argv[i], "--hold-ms") == 0 && i + 1 < argc) {
+            opts.hold_ms = atoi(argv[++i]);
+            if (opts.hold_ms < 0) {
+                opts.hold_ms = 0;
+            }
         } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
             opts.input_path = argv[++i];
         } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
@@ -4296,6 +4504,21 @@ static Options parse_options(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--no-frame-report") == 0) {
             opts.report_each_frame = 0;
+        } else if (strcmp(argv[i], "--refresh") == 0 && i + 1 < argc) {
+            opts.refresh_mode = parse_refresh_mode(argv[++i], -1);
+            if (opts.refresh_mode < 0) {
+                usage(argv[0]);
+                exit(2);
+            }
+        } else if (strcmp(argv[i], "--no-refresh") == 0) {
+            opts.refresh_mode = REFRESH_NONE;
+        } else if (strcmp(argv[i], "--full-refresh-first") == 0) {
+            opts.full_refresh_first = 1;
+        } else if (strcmp(argv[i], "--full-refresh-every") == 0 && i + 1 < argc) {
+            opts.full_refresh_every = atoi(argv[++i]);
+            if (opts.full_refresh_every < 0) {
+                opts.full_refresh_every = 0;
+            }
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             opts.scale_override = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
@@ -4329,6 +4552,9 @@ int main(int argc, char **argv) {
         die("could not open framebuffer or fallback buffer");
     }
     r.module_root = infer_module_root(&opts);
+    r.refresh_mode = opts.refresh_mode;
+    r.full_refresh_every = opts.full_refresh_every;
+    r.full_refresh_first = opts.full_refresh_first;
     init_screen_metrics(&r, &opts);
     init_ttf_font(&r, &opts);
 
@@ -4340,6 +4566,8 @@ int main(int argc, char **argv) {
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
     printf("screen_dpi=%d scale=%.3f source=%s physical=%dx%dmm\n",
            r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
+    printf("refresh=%s full_first=%d full_every=%d\n",
+           refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
 
@@ -4365,6 +4593,8 @@ int main(int argc, char **argv) {
     JSValue mod = JS_UNDEFINED;
     char tap_hit[HIT_ID_LEN];
     tap_hit[0] = '\0';
+    char hold_hit[HIT_ID_LEN];
+    hold_hit[0] = '\0';
     char *active_state_path = NULL;
     char *active_spec = NULL;
     char *active_widget_path = NULL;
@@ -4397,7 +4627,8 @@ int main(int argc, char **argv) {
 
     if (opts.interactive) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-        if (render_persist_frame_to_state(ctx, &r, mod, ctx_obj, env_obj, &opts, active_state_path) != 0) {
+        if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
+                                                 active_state_path, opts.report_each_frame) != 0) {
             goto done;
         }
         printf("render ok\n");
@@ -4438,13 +4669,30 @@ int main(int argc, char **argv) {
                 snprintf(tap_hit, sizeof(tap_hit), "%s", mapped);
             }
         }
+        if (opts.hold_enabled && !opts.input_hit) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+                goto done;
+            }
+            const char *mapped = hit_zone_at(&r, opts.hold_x, opts.hold_y);
+            if (mapped) {
+                snprintf(hold_hit, sizeof(hold_hit), "%s", mapped);
+            }
+        }
 
-        int has_input = opts.input_hit || opts.tap_enabled;
+        int has_input = opts.input_hit || opts.tap_enabled || opts.hold_enabled;
         if (has_input) {
             const char *hit = opts.input_hit ? opts.input_hit : (tap_hit[0] ? tap_hit : NULL);
-            if (dispatch_hit_input(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
-                                   &active_spec, &active_widget_path, &route_stack,
-                                   hit, opts.tap_enabled, opts.tap_x, opts.tap_y) != 0) {
+            int touch_active = opts.tap_enabled || opts.hold_enabled;
+            int tx = opts.tap_enabled ? opts.tap_x : opts.hold_x;
+            int ty = opts.tap_enabled ? opts.tap_y : opts.hold_y;
+            const char *touch_type = opts.hold_enabled && !opts.tap_enabled ? "hold" : "tap";
+            if (opts.hold_enabled && !opts.tap_enabled && !opts.input_hit) {
+                hit = hold_hit[0] ? hold_hit : NULL;
+            }
+            if (dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                                        &active_spec, &active_widget_path, &route_stack,
+                                        hit, touch_active, tx, ty, touch_type) != 0) {
                 goto done;
             }
         }
@@ -4466,6 +4714,9 @@ int main(int argc, char **argv) {
     }
     if (opts.tap_enabled) {
         printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y, tap_hit[0] ? tap_hit : "(none)");
+    }
+    if (opts.hold_enabled) {
+        printf("hold=%d,%d hit=%s\n", opts.hold_x, opts.hold_y, hold_hit[0] ? hold_hit : "(none)");
     }
     printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
     printf("timer_ms=%d\n", r.timer_ms);

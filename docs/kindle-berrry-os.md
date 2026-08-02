@@ -1375,17 +1375,18 @@ ASCII plan to finish everything else:
 +----+----------------------+--------------------------------+--------------------------------+
 ```
 
-Implementation order:
+Requested implementation order under `/goal`:
 
 ```text
-1. Finish D for core touch: swipe deployment, logs, physical verification.
-2. Finish A+B recovery: stop/restart scripts, no-timeout Home, inversion fix.
-3. Finish E: keyboard focus manager and complete text/symbol/cursor modes.
-4. Finish G+H: child state persistence, route restore, atomic data writes.
-5. Finish F: renderer API audit against the enabled app set.
-6. Finish J: enable app batches and keep impossible apps hidden by capability.
-7. Finish I: PTY bridge and Terminal app after the UI/runtime base is stable.
-8. Finish K continuously: every stage gets host and Kindle smoke coverage.
+2. B: display/live refresh behavior.
+3. C: physical metrics/layout helpers.
+4. D: input gestures beyond tap/swipe.
+5. E: OS keyboard focus/dismissal.
+6. F/J: renderer API parity for enabled apps.
+1. A: launch/recovery/update/logging workflow after 2-6.
+7. G+H: child state persistence, route restore, atomic data writes.
+8. I: PTY bridge and Terminal app after the UI/runtime base is stable.
+9. K continuously: every stage gets host and Kindle smoke coverage.
 ```
 
 App policy:
@@ -1432,22 +1433,22 @@ Current intentional limits:
   The keyboard now has an `esc` key. Standard `inputField()` users dismiss on
   Escape, and Notes treats Escape as "stop editing" until the document is
   tapped again. The Kindle runner also suppresses keyboard re-open after a
-  `kbd:escape` hit until the user taps back into non-keyboard content, so an
-  app with stale focus cannot immediately force the overlay open again.
+  `kbd:escape` hit or a swipe-down dismissal until the user taps back into
+  non-keyboard content, so an app with stale focus cannot immediately force the
+  overlay open again.
 - `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
   services are absent.
 - Timers are scheduled during Linux interactive runs for the active foreground
   route. Non-interactive smoke renders still only report the requested
   `timer_ms`.
 - Touch is wired through Linux evdev for one foreground app and grabs the touch
-  fd during interactive runs. The runner now classifies touch release as either
-  a tap or a directional swipe and exposes `env.input.swipe.{active,dir}` plus
-  start/end/delta coordinates. There is still no launcher-wide long-running
-  daemon, richer gesture model, or app lifecycle integration with the Amazon
-  framework yet.
-- The runner implements the drawing APIs needed by the current Clock path,
-  including `ctx.setAlpha()` and `ctx.fillRoundRect()`, but the full Android
-  canvas bridge surface has not been audited.
+  fd during interactive runs. The runner classifies touch release as tap, hold,
+  or directional swipe and exposes `env.input.swipe.{active,dir}` plus
+  start/end/delta coordinates. There is still no launcher-wide app lifecycle
+  integration with the Amazon framework.
+- The runner implements every `ctx.*` method currently referenced by staged
+  `apps`, `controls`, `widgets`, and `dev` JS. `tools/kindle/audit-renderer-api.sh`
+  is the regression check for this surface.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
@@ -1720,6 +1721,37 @@ M12: Kindle swipe input.
   `BERRRY_OS_SWIPE=left` logged `interactive_swipe=left` and persisted
   `"page": 1`; `BERRRY_OS_SWIPE=right` logged `interactive_swipe=right` and
   persisted `"page": 0`.
+
+M13: 2-6 pass plus launch/recovery helper.
+
+- Step 2 display: add explicit Kindle refresh modes
+  `bare|partial|full|none`, live defaults of partial updates with a full first
+  frame and every twentieth frame, and stale debug-PGM cleanup before importing
+  reports. Interactive initial frames now honor `--no-frame-report`, so live
+  sessions avoid the 2 MB PGM write unless explicitly requested. USBNet smoke
+  on PW5 5.19.2 showed `refresh=partial full_first=1 full_every=20`,
+  `pgm_ms=0`, and a bounded no-touch interactive exit.
+- Step 3 metrics: add `env.metrics` with px/mm, physical minimum and
+  comfortable touch sizes, hairline width, density scale, and font scale.
+  `_stdlib.js` now exposes `uiPxPerMm`, `uiMm`, `uiMinTouchPx`, and
+  `uiComfortTouchPx`; `registerHitZone()` expands hit targets to the physical
+  minimum by default while leaving visual control sizes alone.
+- Step 4 input: add long-press/hold classification to the evdev loop and host
+  runner. Synthetic `--hold x,y` and wrapper `BERRRY_OS_HOLD=x,y` feed
+  `env.input.touch.type="hold"`; interactive reports now count taps, holds, and
+  swipes separately.
+- Step 5 keyboard: track whether the OS-level JS keyboard actually rendered and
+  let swipe-down suppress it at the runner level until the next non-keyboard
+  tap, matching the existing Escape suppression path.
+- Step 6 renderer/apps: add `ctx.blitLuma()` for grayscale image blits and a
+  compatibility `ctx.fillTextRotated()` fallback. Add
+  `tools/kindle/audit-renderer-api.sh`; current audit reports no missing
+  `ctx.*` methods across staged app/control/widget/dev JS.
+- Step 1 launch/recovery: add `berrry-os-control.sh` to the persistent
+  extension and `control-berrry-os-usbnet.sh` on the host. The new path supports
+  `start`, `restart`, `stop`, `status`, `logs`, `recover`, and report import.
+  KUAL now exposes `Start Home Live`, `Stop Live`, `Restart Home Live`, and
+  `Live Status` in addition to the one-shot smoke targets.
 
 ## Stop Conditions
 

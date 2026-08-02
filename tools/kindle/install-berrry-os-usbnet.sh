@@ -71,6 +71,24 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   esac
   REMOTE_CMD="BERRRY_OS_TAP=$BERRRY_OS_TAP $REMOTE_CMD"
 fi
+if [ -n "${BERRRY_OS_HOLD:-}" ]; then
+  case "$BERRRY_OS_HOLD" in
+    *[!0123456789,]*|*,*,*|,*|*,)
+      echo "invalid BERRRY_OS_HOLD=$BERRRY_OS_HOLD" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_HOLD=$BERRRY_OS_HOLD $REMOTE_CMD"
+fi
+if [ -n "${BERRRY_OS_HOLD_MS:-}" ]; then
+  case "$BERRRY_OS_HOLD_MS" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_HOLD_MS=$BERRRY_OS_HOLD_MS" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_HOLD_MS=$BERRRY_OS_HOLD_MS $REMOTE_CMD"
+fi
 if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
   case "$BERRRY_OS_SWIPE" in
     left|right|up|down)
@@ -105,6 +123,48 @@ if [ -n "${BERRRY_OS_DURATION_MS:-}" ]; then
   esac
   REMOTE_CMD="BERRRY_OS_DURATION_MS=$BERRRY_OS_DURATION_MS $REMOTE_CMD"
 fi
+if [ -n "${BERRRY_OS_REPORT_EVERY_FRAME:-}" ]; then
+  case "$BERRRY_OS_REPORT_EVERY_FRAME" in
+    0|1)
+      REMOTE_CMD="BERRRY_OS_REPORT_EVERY_FRAME=$BERRRY_OS_REPORT_EVERY_FRAME $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_REPORT_EVERY_FRAME=$BERRRY_OS_REPORT_EVERY_FRAME" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ -n "${BERRRY_OS_REFRESH:-}" ]; then
+  case "$BERRRY_OS_REFRESH" in
+    none|off|0|bare|fast|eips|partial|auto|full|gc16)
+      REMOTE_CMD="BERRRY_OS_REFRESH=$BERRRY_OS_REFRESH $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_REFRESH=$BERRRY_OS_REFRESH" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ -n "${BERRRY_OS_FULL_REFRESH_FIRST:-}" ]; then
+  case "$BERRRY_OS_FULL_REFRESH_FIRST" in
+    0|1)
+      REMOTE_CMD="BERRRY_OS_FULL_REFRESH_FIRST=$BERRRY_OS_FULL_REFRESH_FIRST $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_FULL_REFRESH_FIRST=$BERRRY_OS_FULL_REFRESH_FIRST" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ -n "${BERRRY_OS_FULL_REFRESH_EVERY:-}" ]; then
+  case "$BERRRY_OS_FULL_REFRESH_EVERY" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_FULL_REFRESH_EVERY=$BERRRY_OS_FULL_REFRESH_EVERY" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_FULL_REFRESH_EVERY=$BERRRY_OS_FULL_REFRESH_EVERY $REMOTE_CMD"
+fi
 
 EXT="$("$ROOT/tools/kindle/build-berrry-os-extension.sh")"
 "$ROOT/tools/kindle/configure-usbnet-macos.sh" >/dev/null
@@ -131,6 +191,12 @@ ssh \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
   "$USER@$HOST" \
   "$REMOTE_CMD" || run_status=$?
+
+rm -f \
+  "$ARTIFACT_DIR/berrry-os-last.txt" \
+  "$ARTIFACT_DIR/berrry-os-report.txt" \
+  "$ARTIFACT_DIR/berrry-os-last.pgm" \
+  "$ARTIFACT_DIR/berrry-os-state-$STATE_KEY.json"
 
 scp \
   -o StrictHostKeyChecking=accept-new \

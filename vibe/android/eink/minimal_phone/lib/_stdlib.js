@@ -68,6 +68,29 @@ function uiTallScale(env) {
   return clamp(h / UI_REF_H, 0.9, 1.2);
 }
 
+function uiPxPerMm(env) {
+  if (env && env.metrics && env.metrics.pxPerMm > 0) return env.metrics.pxPerMm;
+  if (env && env.screen) {
+    if (env.screen.physicalWidthMm > 0 && env.screen.w > 0) return env.screen.w / env.screen.physicalWidthMm;
+    if (env.screen.dpi > 0) return env.screen.dpi / 25.4;
+  }
+  return 160 / 25.4;
+}
+
+function uiMm(env, mm) {
+  return Math.max(1, Math.round(uiPxPerMm(env) * mm));
+}
+
+function uiMinTouchPx(env) {
+  if (env && env.metrics && env.metrics.minTouchPx > 0) return env.metrics.minTouchPx;
+  return uiMm(env, 7);
+}
+
+function uiComfortTouchPx(env) {
+  if (env && env.metrics && env.metrics.comfortableTouchPx > 0) return env.metrics.comfortableTouchPx;
+  return uiMm(env, 9);
+}
+
 function uiSize(base, env, opts) {
   opts = opts || {};
   var room = uiRoomScale(env);
@@ -89,10 +112,11 @@ function uiIconSize(env, base, opts) {
 
 function uiTouchSize(env, base, opts) {
   opts = opts || {};
+  var physicalMin = opts.physical === false ? base : Math.max(base, uiMinTouchPx(env));
   return uiSize(base, env, {
     gain: opts.gain != null ? opts.gain : 1.0,
-    min: opts.min != null ? opts.min : base,
-    max: opts.max != null ? opts.max : Math.round(base * 1.5)
+    min: opts.min != null ? opts.min : physicalMin,
+    max: opts.max != null ? opts.max : Math.max(physicalMin, Math.round(base * 1.5))
   });
 }
 
@@ -378,10 +402,36 @@ function drawIcon(ctx, name, x, y, w, h) {
 
 // ── Touch helpers (widget-local coordinates) ──
 
-function registerHitZone(env, x, y, w, h, id) {
+function _touchRect(env, x, y, w, h, opts) {
+  opts = opts || {};
+  if (opts.exact) return { x: x, y: y, w: w, h: h };
+  var min = opts.minTouch != null ? opts.minTouch : uiMinTouchPx(env);
+  if (w < min) {
+    var dx = Math.floor((min - w) / 2);
+    x -= dx;
+    w = min;
+  }
+  if (h < min) {
+    var dy = Math.floor((min - h) / 2);
+    y -= dy;
+    h = min;
+  }
+  if (env && env.w > 0) {
+    if (x < 0) x = 0;
+    if (x + w > env.w) x = Math.max(0, env.w - w);
+  }
+  if (env && env.h > 0) {
+    if (y < 0) y = 0;
+    if (y + h > env.h) y = Math.max(0, env.h - h);
+  }
+  return { x: x, y: y, w: w, h: h };
+}
+
+function registerHitZone(env, x, y, w, h, id, opts) {
   if (!env || !id) return;
   var p = env.params || {};
-  env.hitZone(x + (p._hitOffsetX || 0), y + (p._hitOffsetY || 0), w, h, id);
+  var r = _touchRect(env, x, y, w, h, opts);
+  env.hitZone(r.x + (p._hitOffsetX || 0), r.y + (p._hitOffsetY || 0), r.w, r.h, id);
 }
 
 // tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame

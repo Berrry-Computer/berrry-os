@@ -27,6 +27,7 @@ mkdir -p \
 
 cp "$ROOT/tools/kindle/berrry-os-menu.json" "$EXT/menu.json"
 cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
+cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
 
 SRC_ROOT="$ROOT/vibe/android/eink/minimal_phone"
@@ -39,7 +40,7 @@ if [ -d "$ROOT/vibe/data" ]; then
   cp -R "$ROOT/vibe/data/." "$EXT/data/"
 fi
 
-chmod 0755 "$EXT/bin/berrry-os.sh" "$EXT/bin/berrry-js-runner"
+chmod 0755 "$EXT/bin/berrry-os.sh" "$EXT/bin/berrry-os-control.sh" "$EXT/bin/berrry-js-runner"
 rm -f \
   "$EXT/reports/berrry-os-last.txt" \
   "$EXT/reports/berrry-os-report.txt" \

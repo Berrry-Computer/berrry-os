@@ -109,6 +109,26 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   INPUT_ARGS="$INPUT_ARGS --tap $BERRRY_OS_TAP"
 fi
 
+if [ -n "${BERRRY_OS_HOLD:-}" ]; then
+  case "$BERRRY_OS_HOLD" in
+    *[!0123456789,]*|*,*,*|,*|*,)
+      echo "invalid BERRRY_OS_HOLD=$BERRRY_OS_HOLD" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --hold $BERRRY_OS_HOLD"
+fi
+
+if [ -n "${BERRRY_OS_HOLD_MS:-}" ]; then
+  case "$BERRRY_OS_HOLD_MS" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_HOLD_MS=$BERRRY_OS_HOLD_MS" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --hold-ms $BERRRY_OS_HOLD_MS"
+fi
+
 if [ -n "${BERRRY_OS_SWIPE:-}" ]; then
   case "$BERRRY_OS_SWIPE" in
     left|right|up|down)
@@ -148,6 +168,45 @@ if [ -n "${BERRRY_OS_DURATION_MS:-}" ]; then
 fi
 
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
+  BERRRY_OS_REFRESH="${BERRRY_OS_REFRESH:-partial}"
+  BERRRY_OS_FULL_REFRESH_FIRST="${BERRRY_OS_FULL_REFRESH_FIRST:-1}"
+  BERRRY_OS_FULL_REFRESH_EVERY="${BERRRY_OS_FULL_REFRESH_EVERY:-20}"
+fi
+
+if [ -n "${BERRRY_OS_REFRESH:-}" ]; then
+  case "$BERRRY_OS_REFRESH" in
+    none|off|0|bare|fast|eips|partial|auto|full|gc16)
+      INPUT_ARGS="$INPUT_ARGS --refresh $BERRRY_OS_REFRESH"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_REFRESH=$BERRRY_OS_REFRESH" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+if [ -n "${BERRRY_OS_FULL_REFRESH_FIRST:-}" ]; then
+  case "$BERRRY_OS_FULL_REFRESH_FIRST" in
+    0) ;;
+    1) INPUT_ARGS="$INPUT_ARGS --full-refresh-first" ;;
+    *)
+      echo "invalid BERRRY_OS_FULL_REFRESH_FIRST=$BERRRY_OS_FULL_REFRESH_FIRST" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+if [ -n "${BERRRY_OS_FULL_REFRESH_EVERY:-}" ]; then
+  case "$BERRRY_OS_FULL_REFRESH_EVERY" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_FULL_REFRESH_EVERY=$BERRRY_OS_FULL_REFRESH_EVERY" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --full-refresh-every $BERRRY_OS_FULL_REFRESH_EVERY"
+fi
+
+if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
   if [ "${BERRRY_OS_REPORT_EVERY_FRAME:-0}" != "1" ]; then
     INPUT_ARGS="$INPUT_ARGS --no-frame-report"
   fi
@@ -171,6 +230,7 @@ fi
 
 STATE="$STATE_DIR/$STATE_KEY.json"
 mkdir -p "$RUNDIR" "$REPORT_DIR" "$STATE_DIR"
+rm -f "$OUT" "$PGM"
 status=1
 
 {
@@ -185,10 +245,15 @@ status=1
   [ -n "${BERRRY_OS_HIT:-}" ] && echo "input_hit=$BERRRY_OS_HIT"
   [ -n "${BERRRY_OS_HIT_SEQ:-}" ] && echo "input_hit_seq=$BERRRY_OS_HIT_SEQ"
   [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
+  [ -n "${BERRRY_OS_HOLD:-}" ] && echo "hold=$BERRRY_OS_HOLD"
+  [ -n "${BERRRY_OS_HOLD_MS:-}" ] && echo "hold_ms=$BERRRY_OS_HOLD_MS"
   [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && echo "interactive=$BERRRY_OS_INTERACTIVE"
   [ -n "${BERRRY_OS_REPORT_EVERY_FRAME:-}" ] && echo "report_every_frame=$BERRRY_OS_REPORT_EVERY_FRAME"
   [ -n "${BERRRY_OS_INPUT:-}" ] && echo "input=$BERRRY_OS_INPUT"
   [ -n "${BERRRY_OS_DURATION_MS:-}" ] && echo "duration_ms=$BERRRY_OS_DURATION_MS"
+  [ -n "${BERRRY_OS_REFRESH:-}" ] && echo "refresh=$BERRRY_OS_REFRESH"
+  [ -n "${BERRRY_OS_FULL_REFRESH_FIRST:-}" ] && echo "full_refresh_first=$BERRRY_OS_FULL_REFRESH_FIRST"
+  [ -n "${BERRRY_OS_FULL_REFRESH_EVERY:-}" ] && echo "full_refresh_every=$BERRRY_OS_FULL_REFRESH_EVERY"
   [ "$PREVENT_SCREENSAVER_CHANGED" -eq 1 ] && echo "preventScreenSaver_old=$PREVENT_SCREENSAVER_OLD"
   echo
   echo "== source =="
