@@ -1299,15 +1299,98 @@ files for apps/controls/dev entries, and resolves app specs to staged
 `index.js` files for the currently packaged subset. Missing app routes are
 logged as `navigate_missing=<spec>` instead of crashing.
 
+## Full Port Plan
+
+Full implementation target:
+
+- A Kindle-native Berrry runtime launched from KUAL/USBNet during development
+  and from a persistent extension entry for daily use.
+- Full-screen Berrry Home as the foreground app surface, with native Kindle
+  framebuffer output, evdev touch input, persistent state, staged JS assets,
+  and a Berrry-owned on-screen keyboard for text-entry demos.
+- Android remains the reference implementation for widget semantics, but the
+  Kindle port is not an APK port. It is a Linux/QuickJS/framebuffer target.
+
+Easy work, low risk:
+
+- Keep the jailbreak, KUAL, KTerm, USBNetLite, and SSH workflow documented and
+  scripted.
+- Package more pure-JS apps into `extensions/berrry-os` when their dependencies
+  are only `ctx`, `env.state`, `env.input`, `env.timer`, `env.navigate`, and
+  read-only `env.fs`.
+- Mirror the Android read-only filesystem API shape:
+  `env.fs.read`, `readAbs`, `readHead`, `readTail`, `stat`, `readDir`, and
+  `readDirStat`.
+- Schedule `env.timer()` in live interactive runs so Clock, Stopwatch, Home
+  status, and polling views can redraw without synthetic taps.
+- Add host smoke tests for each newly staged app with `--hit-seq` where useful.
+- Keep performance logs around `frame_timing` and avoid per-frame PGM writes
+  unless debugging.
+
+Medium work:
+
+- Audit and fill the canvas bridge surface used by common widgets:
+  transforms, clipping edge cases, image/luma helpers, text alignment, and any
+  missing path primitives.
+- Implement a Kindle gesture model above raw taps: back zones, horizontal page
+  swipes, long-press, drag/scroll, and repeat-safe controls.
+- Build a Berrry-owned on-screen keyboard/control panel that sends
+  `env.input.text`, `env.input.key`, and editing commands directly to widgets.
+  Do not depend on Amazon's private keyboard framework.
+- Add bounded writable `env.fs` support for Berrry data paths only, then expand
+  apps like Notes, Files, Recipes, and Agent session lists.
+- Add a PTY/terminal backend using Kindle Linux primitives. KTerm proves an
+  on-device terminal is possible, but Berrry still needs its own bridge from
+  PTY output to canvas widgets.
+- Turn the KUAL runner into a more durable foreground process with watchdog,
+  stop/restart commands, log rotation, and route/state recovery.
+- Expand the packager so it stages JS apps, shared libs, icons, fonts, and data
+  from the repo automatically instead of maintaining a tiny handpicked subset.
+- Add route parameter and widget-instance state keys closer to Android's
+  spec-plus-params model.
+
+Hard work:
+
+- Replace Android-only `env` APIs with Kindle equivalents or explicit stubs:
+  clipboard, contacts, SMS, phone, notifications, content providers, intents,
+  alarms, media capture, location, Wi-Fi control, and permission prompts.
+- Web/browser support. Android uses WPE/WebKit/WebView-facing pieces; Kindle
+  has tight RAM and no Android WebView. A separate WPE/GTK/FBInk path would be
+  its own project.
+- Production E-Ink presentation. `eips` is good for bring-up, but a polished
+  runtime needs waveform/update-region control, ghosting policy, partial/full
+  refresh scheduling, and recovery from inverted/night modes.
+- Deep Amazon framework integration. Running as a normal Kindle app with focus,
+  lifecycle, app registration, and framework-owned chrome requires private
+  Lab126 behavior and is less stable than the KUAL foreground approach.
+- Multi-app isolation/hot reload parity with Android. The current Kindle runner
+  is one QuickJS context with a route stack; full parity needs lifecycle,
+  per-widget instances, cache scoping, and reload behavior that matches Android.
+
+Not viable or not worth targeting:
+
+- Running the Android APK directly on Kindle OS.
+- Relying on Amazon's private on-screen keyboard as a supported public API.
+- Exact Android content-provider, intent, or WebView parity.
+- Matching Android browser/media/camera performance on this PW5 hardware.
+
 Current intentional limits:
 
 - `require()` resolves relative files, bare files under the module root/lib,
   and `data/providers/<name>/index.js`. The runner has a small widget-spec
   resolver for staged `index.js` and `icon.js` files, but it is still a subset
   of Android `widget.c`.
-- `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
-  PTY services are absent.
-- Timers are recorded but not scheduled in a loop.
+- `env.fs` now implements a read-only subset: `read`, `readAbs`, `readHead`,
+  `readTail`, `stat`, `readDir`, and `readDirStat`. Relative paths resolve
+  under the staged extension `data/` directory first, then the staged extension
+  root. Android-style `/sdcard/berry-os/vibe/...` paths are mapped back into
+  the staged Kindle root when possible. `env.fs.write`, `writeBytes`, and
+  `unlink` are still absent.
+- `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
+  services are absent.
+- Timers are scheduled during Linux interactive runs for the active foreground
+  route. Non-interactive smoke renders still only report the requested
+  `timer_ms`.
 - Touch is wired through Linux evdev for one foreground app and grabs the touch
   fd during interactive runs, but there is no launcher-wide long-running daemon,
   gesture model, keyboard/text entry bridge, or app lifecycle integration with
@@ -1448,6 +1531,21 @@ M8: persistent launcher subset.
   only the native executable copied to `/var/tmp/berrry-os`. State persistence
   is proven for `home.json` and `clock-app.json`. A scripted Kindle run passed
   `Home -> Clock -> Back` with `navigate_path`, `back=1`, and `back_path`.
+
+M9: read-only filesystem and live timers.
+
+- Mirror the Android read-only `env.fs` shape for staged Kindle paths:
+  `read`, `readAbs`, `readHead`, `readTail`, `stat`, `readDir`, and
+  `readDirStat`.
+- Map Android-style `/sdcard/berry-os/vibe/...` paths into the staged Kindle
+  extension root when possible.
+- Schedule recurring `env.timer(ms)` redraws in Linux interactive sessions and
+  make `env.cancelTimers()` clear the active foreground timer.
+- Status: passed host build/render smoke and Kindle USBNet smoke on
+  2026-08-02 UTC. A synthetic Stopwatch `startstop` run saved `timer_ms=1000`;
+  a later `BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=2600` run logged two
+  no-touch `interactive_timer interval_ms=1000` redraws and exited cleanly with
+  `interactive_done events=0 taps=0`.
 
 ## Stop Conditions
 
