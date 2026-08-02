@@ -29,6 +29,13 @@ typedef struct ModuleEntry {
     struct ModuleEntry *next;
 } ModuleEntry;
 
+typedef struct PathCacheEntry {
+    char *spec;
+    char *filename;
+    char *path;
+    struct PathCacheEntry *next;
+} PathCacheEntry;
+
 #define MAX_HIT_ZONES 512
 #define HIT_ID_LEN 128
 
@@ -58,6 +65,7 @@ typedef struct {
     unsigned char *base;
     unsigned char *owned;
     ModuleEntry *modules;
+    PathCacheEntry *path_cache;
     TtfFont font;
     char *module_root;
     size_t map_len;
@@ -89,6 +97,7 @@ typedef struct {
     HitZone hit_zones[MAX_HIT_ZONES];
     int hit_zone_count;
     int hit_zone_dropped;
+    int widget_index_built;
 } Runner;
 
 typedef struct {
@@ -422,11 +431,104 @@ static char *find_widget_file_rec(const char *base_dir, const char *rel_prefix,
     return NULL;
 }
 
+static PathCacheEntry *path_cache_find(Runner *r, const char *spec, const char *filename) {
+    for (PathCacheEntry *e = r->path_cache; e; e = e->next) {
+        if (strcmp(e->spec, spec) == 0 && strcmp(e->filename, filename) == 0) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+static void path_cache_add(Runner *r, const char *spec, const char *filename, const char *path) {
+    if (!spec || !*spec || !filename || !*filename || !path || !*path) {
+        return;
+    }
+    if (path_cache_find(r, spec, filename)) {
+        return;
+    }
+    PathCacheEntry *e = (PathCacheEntry *)calloc(1, sizeof(*e));
+    if (!e) {
+        die("out of memory");
+    }
+    e->spec = xstrdup(spec);
+    e->filename = xstrdup(filename);
+    e->path = xstrdup(path);
+    e->next = r->path_cache;
+    r->path_cache = e;
+}
+
+static void build_widget_file_index_rec(Runner *r, const char *rel_prefix) {
+    const char *base_dir = r->module_root;
+    char *dir_path = rel_prefix && *rel_prefix ? join_path(base_dir, rel_prefix) : xstrdup(base_dir);
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        free(dir_path);
+        return;
+    }
+
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') {
+            continue;
+        }
+
+        char child_rel[512];
+        if (rel_prefix && *rel_prefix) {
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, ent->d_name);
+        } else {
+            snprintf(child_rel, sizeof(child_rel), "%s", ent->d_name);
+        }
+
+        char *child_full = join_path(base_dir, child_rel);
+        struct stat st;
+        if (stat(child_full, &st) != 0) {
+            free(child_full);
+            continue;
+        }
+
+        if (S_ISDIR(st.st_mode)) {
+            build_widget_file_index_rec(r, child_rel);
+            free(child_full);
+            continue;
+        }
+
+        if (S_ISREG(st.st_mode) &&
+            (strcmp(ent->d_name, "icon.js") == 0 || strcmp(ent->d_name, "index.js") == 0)) {
+            char parent_rel[512];
+            snprintf(parent_rel, sizeof(parent_rel), "%s", child_rel);
+            char *slash = strrchr(parent_rel, '/');
+            if (slash) {
+                *slash = '\0';
+                char spec[256] = "";
+                derive_spec(parent_rel, spec, sizeof(spec));
+                char *path = realpath_or_dup(child_full);
+                path_cache_add(r, spec, ent->d_name, path);
+                free(path);
+            }
+        }
+        free(child_full);
+    }
+
+    closedir(d);
+    free(dir_path);
+}
+
+static void ensure_widget_file_index(Runner *r) {
+    if (!r || r->widget_index_built || !r->module_root) {
+        return;
+    }
+    build_widget_file_index_rec(r, "");
+    r->widget_index_built = 1;
+}
+
 static char *find_widget_file_for_spec(Runner *r, const char *spec, const char *filename) {
     if (!r->module_root || !spec || !*spec) {
         return NULL;
     }
-    return find_widget_file_rec(r->module_root, "", spec, filename);
+    ensure_widget_file_index(r);
+    PathCacheEntry *e = path_cache_find(r, spec, filename);
+    return e ? xstrdup(e->path) : NULL;
 }
 
 static char *find_icon_path_for_spec(Runner *r, const char *spec) {
@@ -1991,6 +2093,19 @@ static void free_modules(JSContext *ctx, Runner *r) {
     r->modules = NULL;
 }
 
+static void free_path_cache(Runner *r) {
+    PathCacheEntry *e = r->path_cache;
+    while (e) {
+        PathCacheEntry *next = e->next;
+        free(e->spec);
+        free(e->filename);
+        free(e->path);
+        free(e);
+        e = next;
+    }
+    r->path_cache = NULL;
+}
+
 static JSValue js_require_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data) {
     (void)this_val;
     (void)magic;
@@ -3076,6 +3191,7 @@ done:
     JS_FreeValue(ctx, ctx_obj);
     JS_FreeValue(ctx, env_obj);
     free_modules(ctx, &r);
+    free_path_cache(&r);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     free(active_state_path);

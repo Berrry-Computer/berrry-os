@@ -1258,11 +1258,20 @@ Live Home performance check on 2026-08-02 UTC:
 frame_timing render_ms=164 pgm_ms=669 state_ms=2 refresh_ms=13 total_ms=848 report=1
 interactive_tap=1043,1496 hit=recent:4
 frame_timing render_ms=144 pgm_ms=0 state_ms=4 refresh_ms=12 total_ms=160 report=0
+input_hit_seq_step=1 hit=_page_next
+frame_timing render_ms=52 pgm_ms=0 state_ms=5 refresh_ms=13 total_ms=70 report=0
+input_hit_seq_step=2 hit=_page_next
+frame_timing render_ms=48 pgm_ms=0 state_ms=6 refresh_ms=14 total_ms=68 report=0
+input_hit_seq_step=5 hit=_page_prev
+frame_timing render_ms=30 pgm_ms=0 state_ms=6 refresh_ms=13 total_ms=49 report=0
 ```
 
 The startup inspection frame still writes `berrry-os-last.pgm`; live touch
 frames now skip that 2 MB write by default. Use `BERRRY_OS_REPORT_EVERY_FRAME=1`
-only when a fresh PGM after every tap is needed for debugging.
+only when a fresh PGM after every tap is needed for debugging. Home icon/index
+paths are also indexed once per runner process; before that cache, page-switch
+render time ranged from about `662ms` to `1048ms` because each visible icon
+could trigger a recursive filesystem scan.
 
 Home launcher route/back check on 2026-08-02 UTC:
 
