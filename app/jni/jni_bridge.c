@@ -1197,7 +1197,15 @@ static int serialize_args(JSContextRef ctx, JSObjectRef js_array, ParsedSig* sig
                 } else if (JSValueIsString(ctx, arg)) {
                     out[i].type = SARG_STRING;
                     out[i].s = js_to_cstring(ctx, arg);
-                } else if (JSValueIsNumber(ctx, arg)) {
+                } else if (JSValueIsNumber(ctx, arg) ||
+                           (g_handle_class && JSValueIsObjectOfClass(ctx, arg, g_handle_class))) {
+                    /* Bare int handle, or a GC JniHandle wrapper (returned by
+                     * callSync and async callbacks). The wrapper coerces to its
+                     * slot int via handle_js_convert, but JSValueIsNumber is
+                     * false for an object, so it must be matched explicitly —
+                     * otherwise it falls to SARG_NULL and a real object arg
+                     * (e.g. the Looper for new Handler(Looper)) is passed as
+                     * null, throwing NPE inside the constructor. */
                     out[i].type = SARG_HANDLE;
                     out[i].handle = (int)JSValueToNumber(ctx, arg, NULL);
                 } else {
@@ -1205,7 +1213,8 @@ static int serialize_args(JSContextRef ctx, JSObjectRef js_array, ParsedSig* sig
                 }
                 break;
             case '[':
-                if (JSValueIsNumber(ctx, arg)) {
+                if (JSValueIsNumber(ctx, arg) ||
+                    (g_handle_class && JSValueIsObjectOfClass(ctx, arg, g_handle_class))) {
                     out[i].type = SARG_HANDLE;
                     out[i].handle = (int)JSValueToNumber(ctx, arg, NULL);
                 } else {
