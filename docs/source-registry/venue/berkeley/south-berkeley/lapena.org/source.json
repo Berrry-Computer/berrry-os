@@ -9,10 +9,12 @@
   "lon": -122.2667,
   "geo_verified": true,
   "url": "https://lapena.org",
-  "access": "auth",
+  "access": "direct",
   "backend": {
     "kind": "eventbrite",
-    "id": "4465002755"
+    "id": "4465002755",
+    "detected": false,
+    "note": "Own site (lapena.org) is a cultural-center CMS but programming ticketed via Eventbrite org 4465002755; the eventbrite handler parses it (access was mis-set to 'auth', which short-circuited the dispatch). La Pena runs Latin/world/folk music + community events."
   },
   "recipe": "Own WP 403s bots (Cloudflare). Pull Eventbrite org 4465002755.",
   "genre": "Latin American/world",

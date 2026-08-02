@@ -8,7 +8,9 @@
   "url": "https://bigeasypetaluma.com/calendar/",
   "access": "auth",
   "backend": {
-    "kind": "cloudflare"
+    "kind": "cloudflare",
+    "blocked": "throttle",
+    "note": "bigeasypetaluma.com/calendar/ serves a persistent HTTP 429 (Cloudflare rate-limit/WAF) to static clients even with full browser headers - not a transient probe artifact. Needs a real browser session or a slow polite fetch. Petaluma (out of the East Bay core), lower priority."
   },
   "recipe": "Cloudflare 429 to bots. Use headless render or mirrors (Bandsintown v/10007728, DoTheBay, Noise Pop).",
   "genre": "jazz/blues/rock/Americana",
