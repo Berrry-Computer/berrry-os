@@ -234,6 +234,47 @@ async function hCornerstoneWebflow(entry, month) {
   });
 }
 
+// Wix Events. Keyless: the site's per-app `instance` token (a short-lived JWT) is
+// served by /_api/v2/dynamicmodel keyed by the Wix Events appDefinitionId; pass it as
+// the Authorization header to /_api/wix-events-web/v1/events. The response carries
+// pre-localized startDateFormatted / startTimeFormatted (already in the venue's tz), so
+// no UTC->local math. Only venues that actually keep their Wix Events app current return
+// upcoming events (many abandoned Wix sites list only years-old ENDED shows).
+const WIX_EVENTS_APPDEFS = [
+  "140603ad-af8d-84a5-2c80-a0f60cb47351",   // Wix Events (current)
+  "1380b703-ce81-ff05-f115-39571d94dfcd",   // Wix Events (legacy id, still mapped on some sites)
+];
+async function hWix(entry, month) {
+  const base = "https://" + entry.host;
+  // instance token is short-lived — fetch fresh (uncached), don't reuse a stale page cache.
+  const dm = await get(base + "/_api/v2/dynamicmodel", BROWSER);
+  if (!dm.text) return null;
+  let apps; try { apps = (JSON.parse(dm.text) || {}).apps || {}; } catch { return null; }
+  let inst = null;
+  for (const id of WIX_EVENTS_APPDEFS) { const a = apps[id]; if (a && a.instance) { inst = a.instance; break; } }
+  if (!inst) return null;
+  const r = await get(base + "/_api/wix-events-web/v1/events?limit=100", { Authorization: inst });
+  let j; try { j = JSON.parse(r.text); } catch { return null; }
+  const out = [];
+  for (const e of j.events || []) {
+    const sc = e.scheduling || {}, cfg = sc.config || {};
+    if (cfg.scheduleTbd) continue;
+    const date = normDate(sc.startDateFormatted || cfg.startDate);
+    if (!date || !date.startsWith(month)) continue;
+    const act = String(e.title || "").trim();
+    if (!act) continue;
+    out.push({
+      date,
+      act: decodeEntities(act),
+      genre: "",
+      start: parseTime(sc.startTimeFormatted || cfg.startDate),
+      end: parseTime(sc.endTimeFormatted) ?? null,
+      url: e.slug ? `${base}/event-details/${e.slug}` : entry.url,
+    });
+  }
+  return out;
+}
+
 async function hSimpleEventsCalendar(entry, month) {
   const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text) return null;
@@ -789,6 +830,7 @@ const HANDLERS = {
   "cornerstone-webflow": hCornerstoneWebflow,
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
+  wix: hWix, "wix-events": hWix,
   _direct: hDirectHtml,
 };
 const TODO = {
@@ -808,7 +850,6 @@ const TODO = {
   pdf: "download; sibling .jpg + agent vision, or pdftotext -layout then parse rows",
   auth: "login-gated; manual capture only",
   instagram: "IG-only booking; manual/graph API",
-  wix: "GET <site>/_api/wix-events-web/v1/events (needs instance)", "wix-events": "same as wix",
 };
 const GENERIC = /^(wordpress|wp-json|the-events-calendar|tribe-events)$/;
 function handlerFor(entry) {
