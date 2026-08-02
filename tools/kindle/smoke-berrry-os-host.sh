@@ -1,0 +1,165 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
+RUNNER="$ARTIFACT_DIR/berrry-js-runner-host"
+JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
+STDLIB="$JS_ROOT/lib/_stdlib.js"
+FONT="$ROOT/vibe/testbed/fonts/default.ttf"
+SMOKE_DIR="$ARTIFACT_DIR/berrry-os-host-smoke"
+STATE_DIR="$SMOKE_DIR/state"
+LOG_DIR="$SMOKE_DIR/logs"
+SMOKE_ROOT="$SMOKE_DIR/root"
+
+fail() {
+  echo "[host-smoke] FAIL: $*" >&2
+  exit 1
+}
+
+expect_log() {
+  log="$1"
+  needle="$2"
+  if ! grep -F "$needle" "$log" >/dev/null 2>&1; then
+    echo "[host-smoke] missing '$needle' in $log" >&2
+    tail -n 80 "$log" >&2 || true
+    exit 1
+  fi
+}
+
+expect_file() {
+  file="$1"
+  needle="$2"
+  if ! grep -F "$needle" "$file" >/dev/null 2>&1; then
+    echo "[host-smoke] missing '$needle' in $file" >&2
+    cat "$file" >&2 || true
+    exit 1
+  fi
+}
+
+run_runner() {
+  name="$1"
+  state_key="$2"
+  widget="$3"
+  shift 3
+  log="$LOG_DIR/$name.log"
+  "$RUNNER" \
+    --stdlib "$STDLIB" \
+    --module-root "$JS_ROOT" \
+    --font "$FONT" \
+    --w 600 \
+    --h 800 \
+    --out-pgm "$LOG_DIR/$name.pgm" \
+    --state "$STATE_DIR/$state_key.json" \
+    "$@" \
+    "$widget" > "$log" 2>&1
+  expect_log "$log" "render ok"
+  echo "$log"
+}
+
+run_smoke_runner() {
+  name="$1"
+  state_key="$2"
+  widget="$3"
+  shift 3
+  log="$LOG_DIR/$name.log"
+  "$RUNNER" \
+    --stdlib "$STDLIB" \
+    --module-root "$SMOKE_ROOT" \
+    --font "$FONT" \
+    --w 600 \
+    --h 800 \
+    --out-pgm "$LOG_DIR/$name.pgm" \
+    --state "$STATE_DIR/$state_key.json" \
+    "$@" \
+    "$widget" > "$log" 2>&1
+  expect_log "$log" "render ok"
+  echo "$log"
+}
+
+"$ROOT/tools/kindle/build-berrry-js-runner.sh" host >/dev/null
+
+case "$SMOKE_DIR" in
+  "$ARTIFACT_DIR"/berrry-os-host-smoke)
+    rm -rf "$SMOKE_DIR"
+    ;;
+  *)
+    fail "refusing to clean unexpected smoke dir: $SMOKE_DIR"
+    ;;
+esac
+
+mkdir -p \
+  "$STATE_DIR" \
+  "$LOG_DIR" \
+  "$SMOKE_ROOT/apps/smoke/parent@full" \
+  "$SMOKE_ROOT/widgets/smoke/child@small"
+
+cat > "$SMOKE_ROOT/apps/smoke/parent@full/index.js" <<'JS'
+module.exports = {
+  render: function(ctx, env) {
+    env.render('smoke.child@small()', { x: 0, y: 0, w: env.w, h: env.h });
+    env.hitZone(0, 0, env.w, env.h, 'inc');
+  }
+};
+JS
+
+cat > "$SMOKE_ROOT/widgets/smoke/child@small/index.js" <<'JS'
+module.exports = {
+  init: function(env) {
+    if (env.state.n == null) env.state.n = 0;
+  },
+  render: function(ctx, env) {
+    if (env.input && env.input.hit === 'inc') env.state.n = (env.state.n || 0) + 1;
+    ctx.setColor(0);
+    ctx.setFont(24);
+    ctx.fillText('child=' + (env.state.n || 0), 20, 40);
+  }
+};
+JS
+
+HOME="$JS_ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
+NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
+PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
+
+log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
+expect_log "$log" "navigate=app.clock@full()"
+expect_file "$STATE_DIR/home.routes.json" "\"active\""
+expect_file "$STATE_DIR/home.routes.json" "app.clock@full()"
+
+log="$(run_runner route-restore home "$HOME")"
+expect_log "$log" "route_restore=app.clock@full() stack=1"
+
+log="$(run_runner route-back home "$HOME" --hit back_btn)"
+expect_log "$log" "back_path="
+expect_log "$log" "home_launcher"
+expect_file "$STATE_DIR/home.routes.json" "app.home.launcher@full+scroll"
+
+run_smoke_runner child-initial parent "$PARENT" >/dev/null
+expect_file "$STATE_DIR/parent.children.json" "\"n\": 0"
+cat > "$STATE_DIR/parent.children.json" <<'JSON'
+{
+  "smoke.child@small()|{}": {
+    "n": 7
+  }
+}
+JSON
+run_smoke_runner child-restore parent "$PARENT" >/dev/null
+expect_file "$STATE_DIR/parent.children.json" "\"n\": 7"
+
+log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
+expect_log "$log" "back_empty=1"
+expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
+
+printf '{"page":0}\n' > "$STATE_DIR/home.json"
+log="$(run_runner home-swipe home "$HOME" --swipe left)"
+expect_log "$log" "interactive_swipe=left"
+expect_file "$STATE_DIR/home.json" "\"page\": 1"
+
+if ls "$STATE_DIR"/*.tmp.* >/dev/null 2>&1; then
+  ls -l "$STATE_DIR"/*.tmp.* >&2
+  fail "atomic temp files left behind"
+fi
+
+"$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
+
+echo "[host-smoke] PASS route restore/back, child state, notes keyboard, swipe, renderer audit"

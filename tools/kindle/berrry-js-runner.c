@@ -2072,6 +2072,119 @@ static void ensure_parent_dir(const char *path) {
     (void)mkdir(tmp, 0755);
 }
 
+static int fsync_parent_dir(const char *path) {
+    char *dir = dirname_dup(path);
+    int fd = open(dir, O_RDONLY);
+    free(dir);
+    if (fd < 0) {
+        return 0;
+    }
+    (void)fsync(fd);
+    close(fd);
+    return 0;
+}
+
+static int write_file_atomic(const char *path, const char *data, size_t len, int trailing_newline) {
+    if (!path || !*path || !data) {
+        return -1;
+    }
+    ensure_parent_dir(path);
+
+    char tmp[1200];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -1;
+    }
+
+    int ok = 1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = 0;
+            break;
+        }
+        if (n == 0) {
+            ok = 0;
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (ok && trailing_newline) {
+        const char nl = '\n';
+        int wrote_newline = 0;
+        while (!wrote_newline) {
+            ssize_t n = write(fd, &nl, 1);
+            if (n == 1) {
+                wrote_newline = 1;
+                break;
+            }
+            if (n == 0) {
+                ok = 0;
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = 0;
+            break;
+        }
+    }
+    if (ok && fsync(fd) != 0) {
+        ok = 0;
+    }
+    if (close(fd) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        int saved = errno;
+        unlink(tmp);
+        errno = saved;
+        return -1;
+    }
+    (void)fsync_parent_dir(path);
+    return 0;
+}
+
+static char *state_sidecar_path(const char *state_path, const char *suffix) {
+    if (!state_path || !*state_path || !suffix || !*suffix) {
+        return NULL;
+    }
+    size_t path_len = strlen(state_path);
+    size_t suffix_len = strlen(suffix);
+    size_t base_len = path_len;
+    if (path_len > 5 && strcmp(state_path + path_len - 5, ".json") == 0) {
+        base_len = path_len - 5;
+    }
+    char *out = (char *)malloc(base_len + suffix_len + 1);
+    if (!out) {
+        die("out of memory");
+    }
+    memcpy(out, state_path, base_len);
+    memcpy(out + base_len, suffix, suffix_len + 1);
+    return out;
+}
+
+static char *child_state_path_for_state(const char *state_path) {
+    return state_sidecar_path(state_path, ".children.json");
+}
+
+static char *route_session_path_for_state(const char *state_path) {
+    return state_sidecar_path(state_path, ".routes.json");
+}
+
 static size_t utf8_trim_end(const unsigned char *buf, size_t len) {
     if (len == 0) {
         return 0;
@@ -2965,17 +3078,22 @@ static JSValue load_state(JSContext *ctx, const char *path) {
     return state;
 }
 
-static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
+static JSValue load_child_state(JSContext *ctx, const char *state_path) {
+    char *path = child_state_path_for_state(state_path);
+    JSValue out = load_state(ctx, path);
+    free(path);
+    return out;
+}
+
+static int save_json_value(JSContext *ctx, JSValueConst value, const char *path, const char *label) {
     if (!path || !*path) {
         return 0;
     }
-    JSValue state = JS_GetPropertyStr(ctx, env_obj, "state");
     JSValue space = JS_NewInt32(ctx, 2);
-    JSValue json = JS_JSONStringify(ctx, state, JS_UNDEFINED, space);
+    JSValue json = JS_JSONStringify(ctx, value, JS_UNDEFINED, space);
     JS_FreeValue(ctx, space);
-    JS_FreeValue(ctx, state);
     if (JS_IsException(json)) {
-        fprintf(stderr, "state stringify failed: %s\n", path);
+        fprintf(stderr, "%s stringify failed: %s\n", label ? label : "json", path);
         dump_exception(ctx);
         JS_FreeValue(ctx, json);
         return -1;
@@ -2987,19 +3105,40 @@ static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
         JS_FreeValue(ctx, json);
         return -1;
     }
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        fprintf(stderr, "state write failed: %s: %s\n", path, strerror(errno));
+    if (write_file_atomic(path, s, len, 1) != 0) {
+        fprintf(stderr, "%s write failed: %s: %s\n", label ? label : "json", path, strerror(errno));
         JS_FreeCString(ctx, s);
         JS_FreeValue(ctx, json);
         return -1;
     }
-    fwrite(s, 1, len, f);
-    fputc('\n', f);
-    fclose(f);
     JS_FreeCString(ctx, s);
     JS_FreeValue(ctx, json);
     return 0;
+}
+
+static int save_child_state(JSContext *ctx, JSValueConst env_obj, const char *state_path) {
+    char *path = child_state_path_for_state(state_path);
+    if (!path) {
+        return 0;
+    }
+    JSValue child_state = JS_GetPropertyStr(ctx, env_obj, "_embeddedState");
+    int rc = save_json_value(ctx, child_state, path, "child state");
+    JS_FreeValue(ctx, child_state);
+    free(path);
+    return rc;
+}
+
+static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    JSValue state = JS_GetPropertyStr(ctx, env_obj, "state");
+    int rc = save_json_value(ctx, state, path, "state");
+    JS_FreeValue(ctx, state);
+    if (rc != 0) {
+        return rc;
+    }
+    return save_child_state(ctx, env_obj, path);
 }
 
 static ModuleEntry *find_module(Runner *r, const char *path) {
@@ -3223,7 +3362,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_cacheShared", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
-    JS_SetPropertyStr(ctx, env, "_embeddedState", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedState", load_child_state(ctx, opts->state_path));
     JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
@@ -3621,7 +3760,190 @@ static int take_pending_back(JSContext *ctx, JSValueConst env_obj) {
 static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path,
                               const char *params_json) {
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", load_state(ctx, state_path));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", load_child_state(ctx, state_path));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", parse_json_object_or_empty(ctx, params_json));
+}
+
+static JSValue route_frame_to_js(JSContext *ctx, const char *spec, const char *params_json) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "spec", JS_NewString(ctx, spec && *spec ? spec : ""));
+    JS_SetPropertyStr(ctx, obj, "params", parse_json_object_or_empty(ctx, params_json));
+    return obj;
+}
+
+static char *js_object_string_prop(JSContext *ctx, JSValueConst obj, const char *name) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    const char *s = JS_ToCString(ctx, v);
+    char *out = s && *s ? xstrdup(s) : NULL;
+    if (s) {
+        JS_FreeCString(ctx, s);
+    }
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+static char *js_object_params_json(JSContext *ctx, JSValueConst obj) {
+    JSValue params = JS_GetPropertyStr(ctx, obj, "params");
+    char *out = JS_IsObject(params) ? json_stringify_or_empty(ctx, params) : xstrdup("{}");
+    JS_FreeValue(ctx, params);
+    return out;
+}
+
+static int save_route_session(JSContext *ctx, JSValueConst env_obj, const Options *opts,
+                              const char *active_spec, const RouteStack *route_stack) {
+    if (!opts || !opts->state_path || !*opts->state_path || !active_spec || !*active_spec) {
+        return 0;
+    }
+
+    char *path = route_session_path_for_state(opts->state_path);
+    if (!path) {
+        return 0;
+    }
+
+    char *active_params = env_params_json(ctx, env_obj);
+    JSValue root = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, root, "version", JS_NewInt32(ctx, 1));
+    JS_SetPropertyStr(ctx, root, "active", route_frame_to_js(ctx, active_spec, active_params));
+    free(active_params);
+
+    JSValue stack = JS_NewArray(ctx);
+    uint32_t count = 0;
+    if (route_stack) {
+        for (int i = 0; i < route_stack->count; i++) {
+            const RouteFrame *frame = &route_stack->frames[i];
+            if (!frame->spec || !*frame->spec) {
+                continue;
+            }
+            JS_SetPropertyUint32(ctx, stack, count++,
+                                 route_frame_to_js(ctx, frame->spec, frame->params_json));
+        }
+    }
+    JS_SetPropertyStr(ctx, root, "stack", stack);
+
+    int rc = save_json_value(ctx, root, path, "route session");
+    JS_FreeValue(ctx, root);
+    free(path);
+    return rc;
+}
+
+static void restore_route_stack_from_js(JSContext *ctx, Runner *r, const Options *opts,
+                                        JSValueConst stack_obj, RouteStack *route_stack) {
+    if (!route_stack || !JS_IsObject(stack_obj)) {
+        return;
+    }
+    JSValue len_v = JS_GetPropertyStr(ctx, stack_obj, "length");
+    int32_t len = 0;
+    JS_ToInt32(ctx, &len, len_v);
+    JS_FreeValue(ctx, len_v);
+    if (len < 0) {
+        len = 0;
+    }
+    if (len > MAX_ROUTE_STACK) {
+        len = MAX_ROUTE_STACK;
+    }
+
+    route_stack_free(route_stack);
+    for (int32_t i = 0; i < len; i++) {
+        JSValue item = JS_GetPropertyUint32(ctx, stack_obj, (uint32_t)i);
+        if (!JS_IsObject(item)) {
+            JS_FreeValue(ctx, item);
+            continue;
+        }
+        char *spec = js_object_string_prop(ctx, item, "spec");
+        char *params = js_object_params_json(ctx, item);
+        char *widget_path = spec ? find_index_path_for_spec(r, spec) : NULL;
+        char *state_path = spec ? state_path_for_spec(opts->state_path, spec) : NULL;
+        if (spec && widget_path && state_path) {
+            route_stack_push(route_stack, spec, widget_path, state_path, params);
+        } else if (spec) {
+            printf("route_restore_stack_missing=%s\n", spec);
+        }
+        free(spec);
+        free(params);
+        free(widget_path);
+        free(state_path);
+        JS_FreeValue(ctx, item);
+    }
+}
+
+static int restore_route_session(JSContext *ctx, Runner *r, const Options *opts, JSValue *modp,
+                                 JSValueConst env_obj, char **active_specp,
+                                 char **active_widget_pathp, char **state_pathp,
+                                 RouteStack *route_stack) {
+    if (!opts || !opts->state_path || !*opts->state_path) {
+        return 0;
+    }
+    char *path = route_session_path_for_state(opts->state_path);
+    if (!path || !file_exists(path)) {
+        free(path);
+        return 0;
+    }
+
+    JSValue root = load_state(ctx, path);
+    JSValue active = JS_GetPropertyStr(ctx, root, "active");
+    if (!JS_IsObject(active)) {
+        JS_FreeValue(ctx, active);
+        JS_FreeValue(ctx, root);
+        free(path);
+        return 0;
+    }
+
+    char *spec = js_object_string_prop(ctx, active, "spec");
+    char *params = js_object_params_json(ctx, active);
+    char *widget_path = spec ? find_index_path_for_spec(r, spec) : NULL;
+    char *state_path = spec ? state_path_for_spec(opts->state_path, spec) : NULL;
+    if (!spec || !widget_path || !state_path) {
+        if (spec) {
+            printf("route_restore_missing=%s\n", spec);
+        }
+        free(spec);
+        free(params);
+        free(widget_path);
+        free(state_path);
+        JS_FreeValue(ctx, active);
+        JS_FreeValue(ctx, root);
+        free(path);
+        return 0;
+    }
+
+    JSValue next_mod = load_commonjs(ctx, widget_path);
+    if (JS_IsException(next_mod)) {
+        printf("route_restore_load_failed=%s\n", spec);
+        dump_exception(ctx);
+        free(spec);
+        free(params);
+        free(widget_path);
+        free(state_path);
+        JS_FreeValue(ctx, active);
+        JS_FreeValue(ctx, root);
+        free(path);
+        return 0;
+    }
+
+    JSValue stack_obj = JS_GetPropertyStr(ctx, root, "stack");
+    restore_route_stack_from_js(ctx, r, opts, stack_obj, route_stack);
+    JS_FreeValue(ctx, stack_obj);
+
+    JS_FreeValue(ctx, *modp);
+    *modp = next_mod;
+    replace_env_state(ctx, env_obj, state_path, params);
+    free(*active_specp);
+    free(*active_widget_pathp);
+    free(*state_pathp);
+    *active_specp = xstrdup(spec);
+    *active_widget_pathp = xstrdup(widget_path);
+    *state_pathp = xstrdup(state_path);
+    printf("route_restore=%s stack=%d\n", spec, route_stack ? route_stack->count : 0);
+
+    free(spec);
+    free(params);
+    free(widget_path);
+    free(state_path);
+    JS_FreeValue(ctx, active);
+    JS_FreeValue(ctx, root);
+    free(path);
+    return 1;
 }
 
 static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
@@ -3647,16 +3969,22 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
 
     JSValue old_state = JS_GetPropertyStr(ctx, env_obj, "state");
     JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
+    JSValue old_embedded_state = JS_GetPropertyStr(ctx, env_obj, "_embeddedState");
+    JSValue old_embedded_inited = JS_GetPropertyStr(ctx, env_obj, "_embeddedInited");
     replace_env_state(ctx, env_obj, next_state_path, next_params_json);
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", old_embedded_state);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedInited", old_embedded_inited);
         JS_FreeValue(ctx, next_mod);
         return -1;
     }
     JS_FreeValue(ctx, old_state);
     JS_FreeValue(ctx, old_params);
+    JS_FreeValue(ctx, old_embedded_state);
+    JS_FreeValue(ctx, old_embedded_inited);
     JS_FreeValue(ctx, *modp);
     *modp = next_mod;
 
@@ -3911,7 +4239,8 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
 
 static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                                                 JSValueConst env_obj, const Options *opts, const char *state_path,
-                                                int write_report) {
+                                                int write_report, const char *active_spec,
+                                                const RouteStack *route_stack) {
     long long t0 = monotonic_ms();
     if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
         return -1;
@@ -3922,6 +4251,9 @@ static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSVal
     }
     long long t_pgm = monotonic_ms();
     if (save_state(ctx, env_obj, state_path) != 0) {
+        return -1;
+    }
+    if (save_route_session(ctx, env_obj, opts, active_spec, route_stack) != 0) {
         return -1;
     }
     long long t_state = monotonic_ms();
@@ -3935,13 +4267,16 @@ static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSVal
 }
 
 static int render_persist_frame_to_state(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
-                                         JSValueConst env_obj, const Options *opts, const char *state_path) {
-    return render_persist_frame_to_state_report(ctx, r, mod, ctx_obj, env_obj, opts, state_path, 1);
+                                         JSValueConst env_obj, const Options *opts, const char *state_path,
+                                         const char *active_spec, const RouteStack *route_stack) {
+    return render_persist_frame_to_state_report(ctx, r, mod, ctx_obj, env_obj, opts, state_path, 1,
+                                                active_spec, route_stack);
 }
 
 static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                                 JSValueConst env_obj, const Options *opts) {
-    return render_persist_frame_to_state(ctx, r, mod, ctx_obj, env_obj, opts, opts->state_path);
+    return render_persist_frame_to_state(ctx, r, mod, ctx_obj, env_obj, opts, opts->state_path,
+                                         NULL, NULL);
 }
 
 static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
@@ -3960,7 +4295,8 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
-                                             opts->report_each_frame) != 0) {
+                                             opts->report_each_frame,
+                                             active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
     }
     return 0;
@@ -4088,7 +4424,8 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
-                                             opts->report_each_frame) != 0) {
+                                             opts->report_each_frame,
+                                             active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
     }
     return 0;
@@ -4230,7 +4567,9 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                 set_env_input(ctx, env_obj, NULL, 0, 0, 0);
                 if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
                                                          opts, *state_pathp,
-                                                         opts->report_each_frame) != 0) {
+                                                         opts->report_each_frame,
+                                                         active_specp ? *active_specp : NULL,
+                                                         route_stack) != 0) {
                     close_input_fd(fd, grabbed);
                     return -1;
                 }
@@ -4354,7 +4693,8 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
-                                             opts->report_each_frame) != 0) {
+                                             opts->report_each_frame,
+                                             active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
     }
     return 0;
@@ -4621,6 +4961,9 @@ int main(int argc, char **argv) {
     active_spec = spec_for_widget_path(&r, opts.widget_path);
     printf("route=%s\n", active_spec);
 
+    restore_route_session(ctx, &r, &opts, &mod, env_obj, &active_spec,
+                          &active_widget_path, &active_state_path, &route_stack);
+
     if (call_optional(ctx, mod, "init", env_obj) != 0) {
         goto done;
     }
@@ -4628,7 +4971,8 @@ int main(int argc, char **argv) {
     if (opts.interactive) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
-                                                 active_state_path, opts.report_each_frame) != 0) {
+                                                 active_state_path, opts.report_each_frame,
+                                                 active_spec, &route_stack) != 0) {
             goto done;
         }
         printf("render ok\n");
@@ -4698,7 +5042,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (render_persist_frame_to_state(ctx, &r, mod, ctx_obj, env_obj, &opts, active_state_path) != 0) {
+    if (render_persist_frame_to_state(ctx, &r, mod, ctx_obj, env_obj, &opts, active_state_path,
+                                      active_spec, &route_stack) != 0) {
         goto done;
     }
 

@@ -30,6 +30,12 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `control-berrry-os-usbnet.sh`: starts, stops, restarts, checks status, tails
   logs, recovers the screen, and imports reports from the persistent Berrry OS
   extension over SSH/USBNet.
+- `smoke-berrry-os-host.sh`: host QuickJS smoke matrix for route persistence,
+  child state persistence, keyboard dismissal, swipe input, and renderer API
+  coverage.
+- `smoke-berrry-os-usbnet.sh`: Kindle USBNet smoke matrix for persistent
+  extension route restore/back, keyboard dismissal, swipe input, and atomic
+  temp cleanup.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -65,9 +71,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   draws through a minimal grayscale framebuffer ctx implementation. It has a
   small CommonJS resolver/cache for relative files, module-root/lib files, and
   `data/providers/<name>/index.js`, JSON-backed top-level `env.state`
-  persistence via `--state`, staged child `env.render()`, bounded `env.fs`
-  writes under extension `data/`, route params/back stack, unsupported-route
-  fallback, and a Berrry-owned JS keyboard overlay.
+  persistence via `--state`, child-state and route-session sidecars, staged
+  child `env.render()`, bounded `env.fs` writes under extension `data`, route
+  params/back stack, unsupported-route fallback, and a Berrry-owned JS keyboard
+  overlay.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -229,6 +236,13 @@ tools/kindle/control-berrry-os-usbnet.sh recover
 
 The matching KUAL menu entries are `Start Home Live`, `Stop Live`,
 `Restart Home Live`, and `Live Status`.
+
+Run the current host and Kindle smoke matrices:
+
+```sh
+tools/kindle/smoke-berrry-os-host.sh
+tools/kindle/smoke-berrry-os-usbnet.sh
+```
 
 Useful input environment variables:
 

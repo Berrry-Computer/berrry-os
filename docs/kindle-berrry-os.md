@@ -1424,8 +1424,8 @@ Current intentional limits:
   are mapped back into the staged Kindle root when possible.
 - `env.render(spec, opts)` loads staged child widgets, clips them to their
   slot, applies local draw/touch coordinates, passes `env.embedded`, and keeps
-  in-memory child state keyed by `spec + params`. Child state is not yet
-  persisted independently.
+  child state keyed by `spec + params`. Child state is persisted per route in
+  sidecar files like `clock-app.children.json`.
 - Text entry is Berrry-owned. Apps request it with `env.showKeyboard(mode)`;
   the Kindle runner clears the request at frame start, lets the foreground app
   render, then overlays `input.keyboard@medium()` as system chrome. Keyboard
@@ -1453,11 +1453,13 @@ Current intentional limits:
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
 - `env.navigate(spec, params)` and `env.back()` support an in-process route
-  stack with params for staged routes. They do not yet persist/restore a
-  cross-process navigation stack.
+  stack with params for staged routes. The active route and back stack persist
+  per launcher target in sidecar files like `home.routes.json`, so
+  Home -> app -> Back survives runner restart.
 - Top-level `env.state` is persisted as one JSON file per persistent launcher
   target or staged app route under `/mnt/us/extensions/berrry-os/state`.
-  Embedded child state is currently in-process only.
+  Top-level route state, child state, and route-session sidecars are written
+  through a temp-file-plus-rename path.
 
 ## Kindle Capability Matrix
 
@@ -1752,6 +1754,81 @@ M13: 2-6 pass plus launch/recovery helper.
   `start`, `restart`, `stop`, `status`, `logs`, `recover`, and report import.
   KUAL now exposes `Start Home Live`, `Stop Live`, `Restart Home Live`, and
   `Live Status` in addition to the one-shot smoke targets.
+
+M14: route/child persistence and smoke matrices.
+
+- Persist route sessions beside the base launcher state. For example, Home now
+  writes `home.routes.json` with the active route and route-stack specs/params;
+  restart from the Home target restores the active app before `init()` and
+  keeps Back wired to the previous Home frame.
+- Persist embedded child widget state beside each route state. For example,
+  `parent.json` gets `parent.children.json`, keyed by `spec + params`, and the
+  child state is loaded whenever that route becomes active.
+- Replace direct JSON state writes with atomic temp-file writes followed by
+  `rename()`. This covers top-level `env.state`, child state sidecars, and
+  route-session sidecars.
+- Add `tools/kindle/smoke-berrry-os-host.sh`. It builds the host runner and
+  checks Home -> Clock route persistence, restored Back, child sidecar
+  persistence, Notes keyboard dismissal, Home swipe paging, and renderer API
+  coverage.
+- Add `tools/kindle/smoke-berrry-os-usbnet.sh`. It stops the live runner,
+  installs the current extension, checks the same route restore/back class on
+  the PW5 over USBNet, checks Notes Escape state, checks swipe input, verifies
+  no `*.tmp.*` state files remain, then restarts live Home.
+- Status: host smoke and Kindle USBNet smoke both passed on PW5 firmware
+  5.19.2 on 2026-08-02. The Kindle route restore case logged
+  `route_restore=app.clock@full() stack=1`; live Home was restarted after the
+  matrix.
+
+Remaining plan, excluding explicit postponements:
+
+```text
++----+----------------------+--------------------------------+--------------------------------+
+| ID | Area                 | Work                           | Exit                           |
++----+----------------------+--------------------------------+--------------------------------+
+| P1 | App data stores      | Define portable named stores,  | Notes/Todo/Settings/Games use  |
+|    |                      | migrations, quotas, backup,    | app-owned stores instead of    |
+|    |                      | export/import, and fs rules.   | ad hoc path conventions.       |
++----+----------------------+--------------------------------+--------------------------------+
+| P2 | App enablement       | Sweep visible offline apps,    | Every visible Home app has     |
+|    |                      | fix Kindle-only UI/runtime     | launch/back/state/input smoke  |
+|    |                      | gaps, hide the rest by caps.   | coverage or is hidden.         |
++----+----------------------+--------------------------------+--------------------------------+
+| P3 | Input polish         | Add drag/scroll semantics,     | Lists, games, sliders, and     |
+|    |                      | repeat behavior, edge cases,   | multi-step controls work by    |
+|    |                      | and per-app gesture smokes.    | touch without accidental hits. |
++----+----------------------+--------------------------------+--------------------------------+
+| P4 | OS keyboard          | Finish symbols, shift modes,   | Text fields share one OS-level |
+|    |                      | cursor movement, selection,    | keyboard with reliable focus   |
+|    |                      | and field navigation.          | and dismissal.                 |
++----+----------------------+--------------------------------+--------------------------------+
+| P5 | PTY/Terminal         | Add Kindle Linux PTY bridge,   | Terminal runs shell commands   |
+|    |                      | scrollback, resize, keyboard   | inside Berrry canvas, separate |
+|    |                      | input, and process cleanup.    | from KTerm.                    |
++----+----------------------+--------------------------------+--------------------------------+
+| P6 | Lifecycle/recovery   | Harden start/stop/restart,     | Berrry can be killed, updated, |
+|    |                      | watchdog, screen recovery,     | relaunched, and returned to    |
+|    |                      | powerd, logs, and failures.    | Amazon without SSH surgery.    |
++----+----------------------+--------------------------------+--------------------------------+
+| P7 | Packaging/update     | Version extension bundles,     | KUAL/USBNet installs are       |
+|    |                      | rollback, changelog, state     | repeatable, reversible, and    |
+|    |                      | preservation, and cleanup.     | preserve user state.           |
++----+----------------------+--------------------------------+--------------------------------+
+| P8 | Test matrix          | Grow host + Kindle smokes for  | One host command plus one      |
+|    |                      | each promoted app and runtime  | USBNet command guard the whole |
+|    |                      | feature with perf thresholds.  | non-postponed port.            |
++----+----------------------+--------------------------------+--------------------------------+
+```
+
+Explicitly postponed and excluded from this plan:
+
+```text
+- Browser/WebKit/WebView/WPE.
+- Android ContentResolver/content-provider parity.
+- Android JNI/framework integration as a requirement for app completion.
+- Hardware/services absent on this PW5: camera, phone, SMS, GPS, haptics,
+  OpenGL, and Android media parity.
+```
 
 ## Stop Conditions
 
