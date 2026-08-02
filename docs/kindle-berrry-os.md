@@ -686,6 +686,30 @@ the final `input hello ok` or wrapper `input exit=` lines, so the probe was
 tightened to a 12 second capture and now prints its final summary before any
 final display refresh.
 
+Observed input result, second run:
+
+```text
+Berrry input runner
+Sun Aug  2 03:13:24 UTC 2026
+runner uid=0 gid=0
+source: /mnt/us/berrry-input-hello
+work: /tmp/berrry-input-hello
+input exit=0
+```
+
+Observed final input summary:
+
+```text
+input name=pt_mt
+abs ABS_MT_POSITION_X min=0 max=1235
+abs ABS_MT_POSITION_Y min=0 max=1647
+sample 0137 raw=(539,240) screen=(539,240) touching=0 tracking=-1
+input hello ok events=514 samples=137 duration_ms=12037
+```
+
+The input path is usable. Raw multitouch coordinates are already in screen
+pixel coordinates for this PW5 orientation: X `0..1235`, Y `0..1647`.
+
 ## Observed Device Report
 
 Captured by `;log runme` on 2026-08-02 UTC after SpringBreak jailbreak and
@@ -836,7 +860,7 @@ M4: input probe.
 
 - Read evdev key/touch events.
 - Produce a stable key and tap event log.
-- Status: tooling prepared; on-device run/import pending.
+- Status: passed with `input exit=0`.
 
 M5: minimal widget runtime.
 
