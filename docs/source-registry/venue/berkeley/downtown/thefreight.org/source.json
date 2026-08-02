@@ -3,7 +3,13 @@
   "city": "berkeley", "hood": "downtown", "address": "2020 Addison St",
   "url": "https://thefreight.org/shows/",
   "access": "direct",
-  "recipe": "Fetch shows page. Non-profit folk/acoustic.",
+  "backend": {
+    "kind": "freight",
+    "id": "thefreight.org",
+    "detected": false,
+    "note": "Elementor WordPress; no tribe/ld+json feed, but /shows/ server-renders one `list-view-item card` per show (event-name / dates / times 'Doors:.../Show:...' / genre pill / secure.thefreight.org ticket url / price). Reachable only with the FULL browser header set - a bare UA gets a Cloudflare 403 (fixed in venue-fetch BROWSER const). Handler hFreight."
+  },
+  "recipe": "Fetch shows page with full browser headers. Non-profit folk/acoustic.",
   "genre": "folk / acoustic / roots",
   "notes": "Dark-day: closed July 3-4 (holidays). Often dark early week."
 }

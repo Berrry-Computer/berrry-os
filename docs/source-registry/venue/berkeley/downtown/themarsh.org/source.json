@@ -10,8 +10,8 @@
   "backend": {
     "kind": "ludus",
     "id": "themarsh",
-    "blocked": "cloudflare",
-    "note": "Static-fetch dead end (verified 2026-08-02). Ludus ticketing at themarsh.ludus.com/index.php?sections=events is Cloudflare-walled (403); the modern app.ludus.com API 403s too. Needs a headless browser. Note the Cabaret Bar's music is mostly FIXED weeklies (Mon 7:15p Jazz Jam, Wed 7:30p Not Just Jazz w/ Randy Craig) - could be seeded as a weekly recurrence via html-list defaultStart-style config rather than the Ludus feed."
+    "detected": false,
+    "note": "NOT blocked - the earlier Cloudflare 403 was a header-completeness gate, not a real wall. themarsh.ludus.com/index.php?sections=events server-renders every show as a `show_item` block (title + dated showtimes) once the FULL browser header set is sent (Sec-Ch-Ua / Sec-Fetch-* / Upgrade-Insecure-Requests), which venue-fetch's BROWSER const now includes. Handler hLudus parses it. Note: The Marsh is mostly solo-performance THEATER; the music is the Cabaret Bar weeklies (Mon 7:15p Jazz Jam, Wed 7:30p Not Just Jazz w/ Randy Craig) - the NONMUSIC filter should drop the plays."
   },
   "genre": "jazz / cabaret",
   "active": true,
