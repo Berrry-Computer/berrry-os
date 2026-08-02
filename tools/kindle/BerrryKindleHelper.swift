@@ -198,11 +198,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         append("\n[helper] Installing staged community helpers\n")
         do {
+            try cleanupInstalledCommunityPackages(kindleURL: kindleURL)
+            if communityToolsAlreadyInstalled(kindleURL: kindleURL) {
+                append("[helper] Community helpers already installed; skipping staged community copy.\n")
+                return
+            }
             try copyTree(from: communityRootURL, to: kindleURL)
             append("[helper] Community helpers copied. Eject, unplug, tap KUAL, then run ;log mrpi.\n")
         } catch {
             append("[helper] Community helper install failed: \(error)\n")
             append("[helper] Grant Removable Volumes or Full Disk Access to this app, then reopen it.\n")
+        }
+    }
+
+    private func communityToolsAlreadyInstalled(kindleURL: URL) -> Bool {
+        let kualReady =
+            pathExists(kindleURL: kindleURL, relativePath: "documents/KUAL.sh") &&
+            (
+                pathExists(kindleURL: kindleURL, relativePath: "documents/KUAL.jar") ||
+                pathExists(kindleURL: kindleURL, relativePath: "documents/KUAL.sh.sdr") ||
+                pathExists(kindleURL: kindleURL, relativePath: "extensions/KUAL.cfg")
+            )
+        let mrpiReady =
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/MRInstaller") &&
+            pathExists(kindleURL: kindleURL, relativePath: "mrpackages")
+        let ktermReady =
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/kterm") ||
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/KTerm")
+        let usbnetReady =
+            pathExists(kindleURL: kindleURL, relativePath: "usbnetlite") ||
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/usbnetlite") ||
+            pathExists(kindleURL: kindleURL, relativePath: "usbnet") ||
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/usbnet") ||
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/usbnetwork")
+        return kualReady && mrpiReady && ktermReady && usbnetReady
+    }
+
+    private func cleanupInstalledCommunityPackages(kindleURL: URL) throws {
+        let usbnetReady =
+            pathExists(kindleURL: kindleURL, relativePath: "usbnetlite") ||
+            pathExists(kindleURL: kindleURL, relativePath: "extensions/usbnetlite")
+        let packageURL = kindleURL.appendingPathComponent("mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin")
+        if usbnetReady && FileManager.default.fileExists(atPath: packageURL.path) {
+            try FileManager.default.removeItem(at: packageURL)
+            append("[helper] Removed staged USBNetLite MRPI package after installed marker was found.\n")
         }
     }
 
@@ -242,13 +281,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("KUAL document", "documents/KUAL-KDK-2.0.azw2"),
             ("KUAL PEKI jar", "documents/KUAL.jar"),
             ("KUAL PEKI scriptlet", "documents/KUAL.sh"),
+            ("KUAL PEKI sidecar", "documents/KUAL.sh.sdr"),
             ("KUAL extension dir", "extensions/KUAL"),
+            ("KUAL config", "extensions/KUAL.cfg"),
             ("MRPI extension dir", "extensions/MRInstaller"),
             ("KTerm extension dir", "extensions/kterm"),
             ("KTerm extension dir", "extensions/KTerm"),
             ("USBNetwork userstore dir", "usbnet"),
+            ("USBNetLite userstore dir", "usbnetlite"),
             ("USBNetwork extension dir", "extensions/usbnetwork"),
             ("USBNetwork extension dir", "extensions/usbnet"),
+            ("USBNetLite extension dir", "extensions/usbnetlite"),
             ("MRPI packages dir", "mrpackages"),
             ("USBNetLite MRPI package", "mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin"),
             ("KOReader extension dir", "extensions/koreader"),
@@ -291,6 +334,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             append("[helper] Could not write helper log: \(error)\n")
         }
+    }
+
+    private func pathExists(kindleURL: URL, relativePath: String) -> Bool {
+        return FileManager.default.fileExists(atPath: kindleURL.appendingPathComponent(relativePath).path)
     }
 
     private func copyTree(from src: URL, to dst: URL) throws {

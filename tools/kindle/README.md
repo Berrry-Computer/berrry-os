@@ -96,3 +96,7 @@ After the helper copies files, eject and unplug the Kindle. Tap `KUAL` in the
 Kindle library once. Then search `;log mrpi` to install the staged MR package
 for USBNetLite. Do not enable USB networking until you are ready to switch from
 USB storage mode to SSH/network mode.
+
+On later helper runs, if KUAL, MRPI, KTerm, and USBNetLite install markers are
+already present, the helper skips the community copy and removes the staged
+USBNetLite MRPI `.bin` if MRPI left or a previous helper run restored it.

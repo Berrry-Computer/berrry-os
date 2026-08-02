@@ -71,6 +71,16 @@ Community helper install confirmation from `BerrryKindleHelper.app` on
   `mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin`.
 - KOReader: still not installed.
 
+Post-MRPI confirmation from `BerrryKindleHelper.app` on 2026-08-02 UTC:
+
+- KUAL markers: `documents/KUAL.sh`, `documents/KUAL.sh.sdr`, and
+  `extensions/KUAL.cfg` present.
+- MRPI marker: `extensions/MRInstaller` present.
+- KTerm marker: `extensions/kterm` present.
+- USBNetLite markers: root `usbnetlite` and `extensions/usbnetlite` present.
+- The staged USBNetLite MRPI `.bin` was removed from `mrpackages/` after those
+  installed markers were found.
+
 ## Prepared Local Software
 
 Canonical reusable tooling lives in:
@@ -249,6 +259,12 @@ After copying community helpers to the Kindle:
 4. Reboot if KUAL does not list `KTerm` or `Helper` immediately.
 5. Leave USBNetLite disabled until SSH/network access is needed; enabling it
    can change the device away from normal USB storage behavior.
+
+Helper behavior after MRPI: once `documents/KUAL.sh`, `extensions/MRInstaller`,
+`extensions/kterm`, and `usbnetlite`/`extensions/usbnetlite` are present,
+`BerrryKindleHelper.app` treats the community stack as installed. It skips
+re-copying the staged community tree and removes the staged USBNetLite MRPI
+`.bin` if it is still in `mrpackages/`.
 
 ## 2026-08-01 Session Log
 
