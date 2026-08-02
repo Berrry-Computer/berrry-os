@@ -1213,6 +1213,9 @@ KUAL/USBNet input knobs:
 - `BERRRY_OS_INPUT=/dev/input/eventN` overrides the default touch device.
 - `BERRRY_OS_DURATION_MS=n` caps an interactive run; `0` means no runner-side
   timeout.
+- `BERRRY_OS_REPORT_EVERY_FRAME=1` keeps writing the PGM report after every
+  interactive touch frame. The default live path skips per-frame PGM writes and
+  logs `frame_timing` instead.
 
 Interactive touch check on 2026-08-02 UTC:
 
@@ -1248,6 +1251,18 @@ block value on exit. This avoids the practical failure modes seen during
 bring-up: the device sitting in `screenSaver` state, which suppressed touch
 events, a globally inverted display mode, and touches leaking into the Amazon
 framework while the Berrry runner is foregrounded.
+
+Live Home performance check on 2026-08-02 UTC:
+
+```text
+frame_timing render_ms=164 pgm_ms=669 state_ms=2 refresh_ms=13 total_ms=848 report=1
+interactive_tap=1043,1496 hit=recent:4
+frame_timing render_ms=144 pgm_ms=0 state_ms=4 refresh_ms=12 total_ms=160 report=0
+```
+
+The startup inspection frame still writes `berrry-os-last.pgm`; live touch
+frames now skip that 2 MB write by default. Use `BERRRY_OS_REPORT_EVERY_FRAME=1`
+only when a fresh PGM after every tap is needed for debugging.
 
 Home launcher route/back check on 2026-08-02 UTC:
 

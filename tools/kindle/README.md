@@ -210,6 +210,9 @@ Useful input environment variables:
 - `BERRRY_OS_INTERACTIVE=1`: read real touches from the Kindle evdev device.
 - `BERRRY_OS_INPUT=/dev/input/eventN`: override the default `/dev/input/event1`.
 - `BERRRY_OS_DURATION_MS=n`: stop interactive mode after `n` milliseconds.
+- `BERRRY_OS_REPORT_EVERY_FRAME=1`: in interactive mode, write the PGM report
+  after every touch frame. By default, live interactive frames skip that slow
+  debug write and only log `frame_timing`.
 
 Verified Home -> Clock -> Back smoke:
 
@@ -218,8 +221,8 @@ BERRRY_OS_HIT_SEQ=app:7,back_btn tools/kindle/install-berrry-os-usbnet.sh home
 ```
 
 Interactive runs wake the Kindle, temporarily block the screen saver, force eips
-day mode, grab the touch device while active, and restore the previous
-screen-saver block value on exit.
+day mode, grab the touch device while active, log render/state/refresh timing,
+and restore the previous screen-saver block value on exit.
 
 Installed Kindle layout:
 

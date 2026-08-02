@@ -127,6 +127,12 @@ if [ -n "${BERRRY_OS_DURATION_MS:-}" ]; then
   INPUT_ARGS="$INPUT_ARGS --duration-ms $BERRRY_OS_DURATION_MS"
 fi
 
+if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
+  if [ "${BERRRY_OS_REPORT_EVERY_FRAME:-0}" != "1" ]; then
+    INPUT_ARGS="$INPUT_ARGS --no-frame-report"
+  fi
+fi
+
 if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ] && [ -n "$LIPC_SET" ]; then
   if [ -n "$LIPC_GET" ]; then
     PREVENT_SCREENSAVER_OLD="$("$LIPC_GET" com.lab126.powerd preventScreenSaver 2>/dev/null || echo 0)"
@@ -160,6 +166,7 @@ status=1
   [ -n "${BERRRY_OS_HIT_SEQ:-}" ] && echo "input_hit_seq=$BERRRY_OS_HIT_SEQ"
   [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
   [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && echo "interactive=$BERRRY_OS_INTERACTIVE"
+  [ -n "${BERRRY_OS_REPORT_EVERY_FRAME:-}" ] && echo "report_every_frame=$BERRRY_OS_REPORT_EVERY_FRAME"
   [ -n "${BERRRY_OS_INPUT:-}" ] && echo "input=$BERRRY_OS_INPUT"
   [ -n "${BERRRY_OS_DURATION_MS:-}" ] && echo "duration_ms=$BERRRY_OS_DURATION_MS"
   [ "$PREVENT_SCREENSAVER_CHANGED" -eq 1 ] && echo "preventScreenSaver_old=$PREVENT_SCREENSAVER_OLD"

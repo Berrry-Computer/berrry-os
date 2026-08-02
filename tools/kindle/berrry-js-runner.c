@@ -109,6 +109,7 @@ typedef struct {
     int tap_y;
     int interactive;
     int duration_ms;
+    int report_each_frame;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -2535,19 +2536,34 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
     return call_render(ctx, mod, ctx_obj, env_obj);
 }
 
-static int render_persist_frame_to_state(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
-                                         JSValueConst env_obj, const Options *opts, const char *state_path) {
+static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                                JSValueConst env_obj, const Options *opts, const char *state_path,
+                                                int write_report) {
+    long long t0 = monotonic_ms();
     if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
         return -1;
     }
-    if (write_pgm(r, opts->out_pgm_path) != 0) {
+    long long t_render = monotonic_ms();
+    if (write_report && write_pgm(r, opts->out_pgm_path) != 0) {
         return -1;
     }
+    long long t_pgm = monotonic_ms();
     if (save_state(ctx, env_obj, state_path) != 0) {
         return -1;
     }
+    long long t_state = monotonic_ms();
     refresh_display(r);
+    long long t_refresh = monotonic_ms();
+    printf("frame_timing render_ms=%lld pgm_ms=%lld state_ms=%lld refresh_ms=%lld total_ms=%lld report=%d\n",
+           t_render - t0, t_pgm - t_render, t_state - t_pgm, t_refresh - t_state,
+           t_refresh - t0, write_report ? 1 : 0);
+    fflush(stdout);
     return 0;
+}
+
+static int render_persist_frame_to_state(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                         JSValueConst env_obj, const Options *opts, const char *state_path) {
+    return render_persist_frame_to_state_report(ctx, r, mod, ctx_obj, env_obj, opts, state_path, 1);
 }
 
 static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
@@ -2569,7 +2585,8 @@ static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
         return -1;
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-    if (render_persist_frame_to_state(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp) != 0) {
+    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
+                                             opts->report_each_frame) != 0) {
         return -1;
     }
     return 0;
@@ -2823,7 +2840,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--tap x,y|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -2852,6 +2869,7 @@ static Options parse_options(int argc, char **argv) {
     opts.fallback_h = 800;
     opts.param_format = NULL;
     opts.input_path = "/dev/input/event1";
+    opts.report_each_frame = 1;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
             opts.stdlib_path = argv[++i];
@@ -2882,6 +2900,8 @@ static Options parse_options(int argc, char **argv) {
             if (opts.duration_ms < 0) {
                 opts.duration_ms = 0;
             }
+        } else if (strcmp(argv[i], "--no-frame-report") == 0) {
+            opts.report_each_frame = 0;
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             opts.scale_override = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
