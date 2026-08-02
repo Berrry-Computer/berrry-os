@@ -233,8 +233,10 @@ int main(void) {
 
     draw_probe(&fb);
 
-    if (msync(base, map_len, MS_SYNC) != 0) {
-        printf("msync failed: %s\n", strerror(errno));
+    if (msync(base, map_len, MS_ASYNC) != 0) {
+        printf("msync best-effort skipped: %s\n", strerror(errno));
+    } else {
+        puts("msync queued");
     }
     fsync(fd);
     munmap(base, map_len);

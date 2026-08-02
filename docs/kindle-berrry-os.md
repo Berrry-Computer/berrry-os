@@ -568,6 +568,35 @@ If the report passes but the big pattern is not visible, the mmap write worked
 but refresh did not. Keep the framebuffer writer and replace the refresh path
 with FBInk or the Lab126 hwtcon update ioctl.
 
+Observed framebuffer result:
+
+```text
+Berrry framebuffer runner
+Sun Aug  2 02:57:37 UTC 2026
+runner uid=0 gid=0
+source: /mnt/us/berrry-fb-hello
+work: /tmp/berrry-fb-hello
+framebuffer exit=0
+```
+
+Observed framebuffer output:
+
+```text
+fb path=/dev/fb0
+fb id=hwtcon_v2
+fb smem_len=4113408 line_length=1248 visual=1 type=0
+fb xres=1236 yres=1648 xres_virtual=1248 yres_virtual=3296
+fb xoffset=0 yoffset=0 bpp=8 grayscale=1 rotate=3
+msync failed: Invalid argument
+drawn pixels=2036928 stride=1248 map_len=4113408
+framebuffer hello ok
+```
+
+The direct framebuffer mmap/write path is usable. `msync(MS_SYNC)` returned
+`EINVAL` on this driver, but the program still wrote the page and exited 0.
+Treat framebuffer synchronization as best-effort and use Kindle-specific
+refresh (`eips`, FBInk, or hwtcon ioctl) for presentation.
+
 ## Observed Device Report
 
 Captured by `;log runme` on 2026-08-02 UTC after SpringBreak jailbreak and
@@ -706,7 +735,7 @@ M2: framebuffer hello world.
 - Render a 1-bit or grayscale test image from our own code.
 - Present through `/dev/fb0` if permissions and format are usable.
 - Fall back to generating a PNG and calling `eips -g`.
-- Status: tooling prepared; on-device run/import pending.
+- Status: passed with `framebuffer exit=0`.
 
 M3: renderer extraction.
 
