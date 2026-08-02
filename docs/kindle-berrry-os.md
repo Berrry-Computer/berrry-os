@@ -13,8 +13,14 @@ Sources:
 - SpringBreak source notes: https://github.com/KindleModding/SpringBreak
 - Scriptlets: https://kindlemodding.org/kindle-dev/scriptlets.html
 - Jailbreak FAQ: https://kindlemodding.org/jailbreaking/jailbreak-faq.html
+- KUAL/MRPI install guide: https://kindlemodding.org/jailbreaking/post-jailbreak/installing-kual-mrpi/
+- PEKI KUAL installer: https://github.com/KindleTweaks/PEKI
+- PEKI install note: https://mip-wiki.pages.dev/database/peki/
 - KTerm: https://github.com/bfabiszewski/kterm
 - KTerm project page: https://www.fabiszewski.net/kindle-terminal/
+- USBNetLite install note: https://mip-wiki.pages.dev/database/usbnet/
+- USBNetLite: https://github.com/notmarek/kindle-usbnetlite
+- Marek KHF helper builds: https://fw.notmarek.com/khf/
 - `eips` display command: https://wiki.mobileread.com/wiki/Eips
 - `eips` framebuffer-refresh behavior: https://www.mobileread.com/forums/showthread.php?t=162743
 - Linux framebuffer ioctl model: https://docs.kernel.org/fb/internals.html
@@ -45,7 +51,8 @@ reads on `/Volumes/Kindle` returned `Operation not permitted`. If copy commands
 fail, grant the terminal/Codex host Removable Volumes or Full Disk Access, or
 copy files with Finder.
 
-Community tool scan from `BerrryKindleHelper.app` on 2026-08-02 UTC:
+Community tool scan before helper install, from `BerrryKindleHelper.app` on
+2026-08-02 UTC:
 
 - KUAL: not installed.
 - KTerm: not installed.
@@ -53,6 +60,16 @@ Community tool scan from `BerrryKindleHelper.app` on 2026-08-02 UTC:
 - MRPI packages directory: not present.
 - KOReader: not installed.
 - `extensions/`: not present on USB storage.
+
+Community helper install confirmation from `BerrryKindleHelper.app` on
+2026-08-02 UTC:
+
+- PEKI KUAL files: present at `documents/KUAL.jar` and `documents/KUAL.sh`.
+- MRPI: present at `extensions/MRInstaller` with root-level `mrpackages`.
+- KTerm: present at `extensions/kterm`.
+- USBNetLite install package: present at
+  `mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin`.
+- KOReader: still not installed.
 
 ## Prepared Local Software
 
@@ -82,6 +99,7 @@ Prepared files:
 ```text
 tools/kindle/README.md
 tools/kindle/prepare-springbreak.sh
+tools/kindle/prepare-community-tools.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh
@@ -105,6 +123,12 @@ tools/kindle/artifacts/springbreak/springbreak.exe
 tools/kindle/artifacts/run-springbreak-macos.sh
 tools/kindle/artifacts/SpringBreakWrapper.app
 tools/kindle/artifacts/BerrryKindleHelper.app
+tools/kindle/artifacts/community-tools/community-tools-manifest.txt
+tools/kindle/artifacts/community-tools/kindle-root/documents/KUAL.jar
+tools/kindle/artifacts/community-tools/kindle-root/documents/KUAL.sh
+tools/kindle/artifacts/community-tools/kindle-root/extensions/MRInstaller/
+tools/kindle/artifacts/community-tools/kindle-root/extensions/kterm/
+tools/kindle/artifacts/community-tools/kindle-root/mrpackages/
 tools/kindle/artifacts/berrry-hello.sh
 tools/kindle/artifacts/berrry-native-run.sh
 tools/kindle/artifacts/berrry-native-hello
@@ -130,6 +154,14 @@ To rebuild only the post-jailbreak helper app:
 
 ```sh
 tools/kindle/build-berrry-kindle-helper.sh
+```
+
+To download and stage KUAL/PEKI, MRPI, KTerm, and USBNetLite for this mounted
+PW5:
+
+```sh
+tools/kindle/prepare-community-tools.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 To rebuild only the native ARM Linux hello-world probe:
@@ -169,6 +201,54 @@ Checksums at preparation time:
 
 Do not commit the SpringBreak release binaries to this repo. They are local
 operator artifacts under `tools/kindle/artifacts/`, which is git-ignored.
+
+Community helper artifacts are also local operator artifacts under
+`tools/kindle/artifacts/`. Source-controlled files only record the installer
+script, the helper copy logic, and this runbook.
+
+## Community Helpers
+
+Community helper package choices for this PW5 on `5.19.2`:
+
+- KUAL launcher path: PEKI `PEKI.zip`, copied as `documents/KUAL.jar` and
+  `documents/KUAL.sh`. KindleModding recommends PEKI for K5 and newer, and
+  PEKI's own README says to copy those two files into `documents/`.
+- MRPI path: Marek's KHF MRPI archive, copied as root-level `extensions/` and
+  `mrpackages/`. The KindleModding KUAL/MRPI guide says to copy those two
+  folders from the MRPI tar archive to the Kindle.
+- KTerm path: `kterm-kindle-2.6-armhf.zip`, copied as `extensions/kterm/`.
+  The release notes say firmware newer than `5.16.3` should use the hard-float
+  `-armhf` package.
+- USB networking path: USBNetLite `Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin`,
+  copied to `mrpackages/` because the device is an 11th-gen-plus PW5. The MIP
+  USBNetLite guide says to use the 11th-gen-plus build for 11th gen or newer
+  Kindles and install it through KUAL Helper or `;log mrpi`.
+
+Prepare and copy:
+
+```sh
+tools/kindle/prepare-community-tools.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+Checksums from the 2026-08-02 staging run:
+
+```text
+f653045909ed230496c3d8176c9901d3a6a1f693c52b488569be6a60e0852499  PEKI.zip
+fd2ba33ed0d8fb69b32802e302f222e56edd65124f494bce32aa1a92a1398584  kual-mrinstaller-khf.tar.xz
+d1ee896a919950bb12def6b68fd4e6d0ab7b6fc50c1e390bea3f316ff70be4ba  kterm-kindle-2.6-armhf.zip
+233f976018c6fbdd4094f43097b1ce013b5d1343c9b3bba858b9da62d8ff52c6  Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin
+```
+
+After copying community helpers to the Kindle:
+
+1. Eject and unplug.
+2. Tap `KUAL` in the Kindle library. This runs PEKI and starts KUAL.
+3. Search `;log mrpi` to install staged MR packages. At this point that means
+   USBNetLite.
+4. Reboot if KUAL does not list `KTerm` or `Helper` immediately.
+5. Leave USBNetLite disabled until SSH/network access is needed; enabling it
+   can change the device away from normal USB storage behavior.
 
 ## 2026-08-01 Session Log
 

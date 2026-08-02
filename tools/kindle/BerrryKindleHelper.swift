@@ -12,7 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         This app copies the post-jailbreak hello-world scripts and test
         binaries to the mounted Kindle, then imports resulting reports back
-        into artifacts.
+        into artifacts. If community helper files are staged locally, it also
+        installs KUAL/PEKI, MRPI, KTerm, and the USBNetLite MRPI package.
 
         Install locations on Kindle:
         - /Volumes/Kindle/documents/berrry-hello.sh
@@ -23,6 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         - /Volumes/Kindle/documents/berrry-native-run.sh
         - /Volumes/Kindle/berrry-native-hello
         - /Volumes/Kindle/runme.sh
+
+        Optional community helper install tree:
+        - tools/kindle/artifacts/community-tools/kindle-root/
 
         Imported report locations:
         - tools/kindle/artifacts/berrry-hello.txt
@@ -41,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         After copying, eject and unplug the Kindle. Run either:
         - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello / Berrry Input Hello, or
         - search ;log runme for the latest installed runme target
+
+        If community helpers were copied:
+        - tap KUAL in the Kindle library once
+        - search ;log mrpi to install staged MR packages, including USBNetLite
 
         """)
 
@@ -87,9 +95,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fbBinaryURL = artifactURL.appendingPathComponent("berrry-fb-hello")
         let nativeScriptURL = artifactURL.appendingPathComponent("berrry-native-run.sh")
         let nativeBinaryURL = artifactURL.appendingPathComponent("berrry-native-hello")
+        let communityRootURL = artifactURL
+            .appendingPathComponent("community-tools", isDirectory: true)
+            .appendingPathComponent("kindle-root", isDirectory: true)
         let kindleURL = URL(fileURLWithPath: "/Volumes/Kindle")
         importReports(artifactURL: artifactURL, kindleURL: kindleURL)
+        append("\n[helper] Pre-install tool scan\n")
         scanInstalledTools(kindleURL: kindleURL)
+        installCommunityTools(communityRootURL: communityRootURL, kindleURL: kindleURL)
         installHello(
             artifactURL: artifactURL,
             scriptURL: scriptURL,
@@ -101,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             nativeBinaryURL: nativeBinaryURL,
             kindleURL: kindleURL
         )
+        append("\n[helper] Post-install tool scan\n")
+        scanInstalledTools(kindleURL: kindleURL)
         writeHelperLog(artifactURL: artifactURL)
     }
 
@@ -169,6 +184,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func installCommunityTools(communityRootURL: URL, kindleURL: URL) {
+        guard FileManager.default.fileExists(atPath: communityRootURL.path) else {
+            append("[helper] Community helper staging not found: \(communityRootURL.path)\n")
+            append("[helper] Run tools/kindle/prepare-community-tools.sh to stage KUAL, MRPI, KTerm, and USBNetLite.\n")
+            return
+        }
+
+        guard FileManager.default.fileExists(atPath: kindleURL.path) else {
+            append("[helper] Community helper install skipped: Kindle is not mounted.\n")
+            return
+        }
+
+        append("\n[helper] Installing staged community helpers\n")
+        do {
+            try copyTree(from: communityRootURL, to: kindleURL)
+            append("[helper] Community helpers copied. Eject, unplug, tap KUAL, then run ;log mrpi.\n")
+        } catch {
+            append("[helper] Community helper install failed: \(error)\n")
+            append("[helper] Grant Removable Volumes or Full Disk Access to this app, then reopen it.\n")
+        }
+    }
+
     private func importReports(artifactURL: URL, kindleURL: URL) {
         let reports = [
             "berrry-hello.txt",
@@ -196,8 +233,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scanInstalledTools(kindleURL: URL) {
-        append("\n[helper] Tool scan\n")
-
         guard FileManager.default.fileExists(atPath: kindleURL.path) else {
             append("[helper] Tool scan skipped: Kindle is not mounted.\n")
             return
@@ -205,13 +240,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let candidatePaths: [(String, String)] = [
             ("KUAL document", "documents/KUAL-KDK-2.0.azw2"),
+            ("KUAL PEKI jar", "documents/KUAL.jar"),
+            ("KUAL PEKI scriptlet", "documents/KUAL.sh"),
             ("KUAL extension dir", "extensions/KUAL"),
+            ("MRPI extension dir", "extensions/MRInstaller"),
             ("KTerm extension dir", "extensions/kterm"),
             ("KTerm extension dir", "extensions/KTerm"),
             ("USBNetwork userstore dir", "usbnet"),
             ("USBNetwork extension dir", "extensions/usbnetwork"),
             ("USBNetwork extension dir", "extensions/usbnet"),
             ("MRPI packages dir", "mrpackages"),
+            ("USBNetLite MRPI package", "mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin"),
             ("KOReader extension dir", "extensions/koreader"),
             ("FBInk binary hint", "extensions/fbink")
         ]
@@ -251,6 +290,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             append("[helper] Wrote \(dst.path)\n")
         } catch {
             append("[helper] Could not write helper log: \(error)\n")
+        }
+    }
+
+    private func copyTree(from src: URL, to dst: URL) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: src.path, isDirectory: &isDirectory) else {
+            throw NSError(domain: "BerrryKindleHelper", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Missing source path \(src.path)"
+            ])
+        }
+
+        if !isDirectory.boolValue {
+            try replaceFile(from: src, to: dst)
+            append("[helper] Installed \(dst.path)\n")
+            return
+        }
+
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        let entries = try FileManager.default.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey])
+        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let childDst = dst.appendingPathComponent(entry.lastPathComponent)
+            var childIsDirectory: ObjCBool = false
+            FileManager.default.fileExists(atPath: entry.path, isDirectory: &childIsDirectory)
+            if childIsDirectory.boolValue {
+                try copyTree(from: entry, to: childDst)
+            } else {
+                try replaceFile(from: entry, to: childDst)
+                append("[helper] Installed \(childDst.path)\n")
+            }
         }
     }
 

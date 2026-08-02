@@ -11,6 +11,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `tools/kindle/artifacts/SpringBreakWrapper.app`.
 - `build-berrry-kindle-helper.sh`: rebuilds only
   `tools/kindle/artifacts/BerrryKindleHelper.app`.
+- `prepare-community-tools.sh`: downloads and stages KUAL/PEKI, MRPI, KTerm,
+  and USBNetLite for copying through `BerrryKindleHelper.app`.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -21,9 +23,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `springbreak-darwin`, displays output, and auto-selects `/Volumes/Kindle`.
 - `SpringBreakWrapper.Info.plist`: bundle metadata and removable-volume usage
   description for the wrapper app.
-- `BerrryKindleHelper.swift`: small AppKit helper that copies the
-  hello-world scriptlet/probe binaries to `documents/` and `runme.sh` on the
-  mounted Kindle, imports reports, and scans for common jailbreak tools.
+- `BerrryKindleHelper.swift`: small AppKit helper that copies staged community
+  tools plus the hello-world scriptlet/probe binaries to the mounted Kindle,
+  imports reports, and scans for common jailbreak tools.
 - `BerrryKindleHelper.Info.plist`: bundle metadata and removable-volume usage
   description for the helper app.
 - `berrry-hello.sh`: post-jailbreak scriptlet used for first shell execution
@@ -73,3 +75,24 @@ tools/kindle/artifacts/berrry-helper-last.log
 
 Do not commit files under `tools/kindle/artifacts`; those are downloaded or
 generated artifacts.
+
+## Community Helpers
+
+Prepare the current PW5/firmware-5.19.2 helper stack:
+
+```sh
+tools/kindle/prepare-community-tools.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+This stages and installs:
+
+- `documents/KUAL.jar` and `documents/KUAL.sh` from PEKI.
+- `extensions/MRInstaller` and `mrpackages` from the KHF MRPI package.
+- `extensions/kterm` from the KTerm `armhf` release.
+- `mrpackages/Update_usbnetlite_1.0.P_install_khf_11thgenplus.bin`.
+
+After the helper copies files, eject and unplug the Kindle. Tap `KUAL` in the
+Kindle library once. Then search `;log mrpi` to install the staged MR package
+for USBNetLite. Do not enable USB networking until you are ready to switch from
+USB storage mode to SSH/network mode.
