@@ -1201,6 +1201,44 @@ KUAL/USBNet input knobs:
 
 - `BERRRY_OS_TAP=x,y` injects a native-coordinate tap.
 - `BERRRY_OS_HIT=id` injects a known hit ID directly.
+- `BERRRY_OS_INTERACTIVE=1` opens the Linux evdev touch device and dispatches
+  real taps into `env.input`.
+- `BERRRY_OS_INPUT=/dev/input/eventN` overrides the default touch device.
+- `BERRRY_OS_DURATION_MS=n` caps an interactive run; `0` means no runner-side
+  timeout.
+
+Interactive touch check on 2026-08-02 UTC:
+
+```sh
+BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=60000 \
+  tools/kindle/install-berrry-os-usbnet.sh clock-app
+```
+
+Successful Kindle output:
+
+```text
+interactive=1
+hit_zones=5 dropped=0
+interactive_input=/dev/input/event1
+interactive_duration_ms=60000
+abs ABS_MT_POSITION_X min=0 max=1235
+abs ABS_MT_POSITION_Y min=0 max=1647
+interactive_tap=1087,24 hit=tab_2
+interactive_tap=626,1245 hit=(none)
+interactive_tap=925,1071 hit=(none)
+interactive_tap=1127,380 hit=(none)
+interactive_tap=1199,558 hit=(none)
+interactive_done events=210 taps=5 duration_ms=60034
+js exit=0
+```
+
+The imported state changed to `"tab": 2`, proving real touchscreen input can
+drive the unmodified Clock app through `env.hitZone()` and `env.input.hit`.
+Before interactive runs the KUAL wrapper now wakes `powerd`, temporarily sets
+`preventScreenSaver=1`, forces eips day mode with `eips -N 0`, and restores the
+previous screen-saver block value on exit. This avoids the two practical failure
+modes seen during bring-up: the device sitting in `screenSaver` state, which
+suppressed touch events, and a globally inverted display mode.
 
 Current intentional limits:
 
@@ -1210,8 +1248,12 @@ Current intentional limits:
 - `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
   PTY services are absent.
 - Timers are recorded but not scheduled in a loop.
-- Touch is proven through synthetic native-coordinate taps; the long-running
-  evdev event loop is not wired to the renderer yet.
+- Touch is wired through Linux evdev for one foreground app, but there is no
+  launcher-wide long-running daemon, gesture model, keyboard/text entry bridge,
+  or event arbitration with the Amazon framework yet.
+- The runner implements the drawing APIs needed by the current Clock path,
+  including `ctx.setAlpha()` and `ctx.fillRoundRect()`, but the full Android
+  canvas bridge surface has not been audited.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
@@ -1320,7 +1362,17 @@ M6: synthetic widget input.
   `fmt_toggle`, changed Clock `hour24` from `true` to `false`, and rendered the
   final Kindle frame in `12h` mode.
 
-M7: launcher subset.
+M7: real widget touch.
+
+- Open `/dev/input/event1` in the persistent runner.
+- Convert evdev multitouch coordinates to framebuffer coordinates.
+- Map each touch-down to the current topmost `env.hitZone()` ID.
+- Wake/block screen saver during timed interactive runs.
+- Status: passed on Kindle. A 60-second Clock app session captured 210 evdev
+  events, dispatched 5 taps, mapped one top-tab tap to `tab_2`, and persisted
+  `clock-app.json` with `"tab": 2`.
+
+M8: persistent launcher subset.
 
 - Run the home launcher with a reduced app list.
 - Add state persistence under `/mnt/us`.

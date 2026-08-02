@@ -188,6 +188,24 @@ Install it over USBNet and run the Clock app from the persistent path:
 tools/kindle/install-berrry-os-usbnet.sh clock-app
 ```
 
+Run the same app as a timed interactive foreground session:
+
+```sh
+BERRRY_OS_INTERACTIVE=1 BERRRY_OS_DURATION_MS=60000 \
+  tools/kindle/install-berrry-os-usbnet.sh clock-app
+```
+
+Useful input environment variables:
+
+- `BERRRY_OS_TAP=x,y`: inject one native-framebuffer tap.
+- `BERRRY_OS_HIT=id`: inject a known hit-zone ID directly.
+- `BERRRY_OS_INTERACTIVE=1`: read real touches from the Kindle evdev device.
+- `BERRRY_OS_INPUT=/dev/input/eventN`: override the default `/dev/input/event1`.
+- `BERRRY_OS_DURATION_MS=n`: stop interactive mode after `n` milliseconds.
+
+Interactive runs wake the Kindle, temporarily block the screen saver, force eips
+day mode, and restore the previous screen-saver block value on exit.
+
 Installed Kindle layout:
 
 ```text

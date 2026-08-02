@@ -17,6 +17,17 @@ EIPS="$(command -v eips 2>/dev/null || true)"
 if [ -z "$EIPS" ] && [ -x /usr/sbin/eips ]; then
   EIPS="/usr/sbin/eips"
 fi
+LIPC_GET="$(command -v lipc-get-prop 2>/dev/null || true)"
+LIPC_SET="$(command -v lipc-set-prop 2>/dev/null || true)"
+PREVENT_SCREENSAVER_OLD=""
+PREVENT_SCREENSAVER_CHANGED=0
+
+restore_powerd() {
+  if [ "$PREVENT_SCREENSAVER_CHANGED" -eq 1 ] && [ -n "$LIPC_SET" ]; then
+    "$LIPC_SET" com.lab126.powerd preventScreenSaver "${PREVENT_SCREENSAVER_OLD:-0}" >/dev/null 2>&1 || true
+  fi
+}
+trap restore_powerd EXIT
 
 FORMAT_ARG=""
 INPUT_ARGS=""
@@ -76,6 +87,48 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   INPUT_ARGS="$INPUT_ARGS --tap $BERRRY_OS_TAP"
 fi
 
+if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
+  INPUT_ARGS="$INPUT_ARGS --interactive"
+fi
+
+if [ -n "${BERRRY_OS_INPUT:-}" ]; then
+  case "$BERRRY_OS_INPUT" in
+    /dev/input/event[0123456789]*)
+      INPUT_ARGS="$INPUT_ARGS --input $BERRRY_OS_INPUT"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_INPUT=$BERRRY_OS_INPUT" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+if [ -n "${BERRRY_OS_DURATION_MS:-}" ]; then
+  case "$BERRRY_OS_DURATION_MS" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_DURATION_MS=$BERRRY_OS_DURATION_MS" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --duration-ms $BERRRY_OS_DURATION_MS"
+fi
+
+if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ] && [ -n "$LIPC_SET" ]; then
+  if [ -n "$LIPC_GET" ]; then
+    PREVENT_SCREENSAVER_OLD="$("$LIPC_GET" com.lab126.powerd preventScreenSaver 2>/dev/null || echo 0)"
+  fi
+  case "$PREVENT_SCREENSAVER_OLD" in
+    ""|*[!0123456789]*) PREVENT_SCREENSAVER_OLD=0 ;;
+  esac
+  PREVENT_SCREENSAVER_CHANGED=1
+  "$LIPC_SET" com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+  "$LIPC_SET" com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+fi
+
+if [ -n "$EIPS" ]; then
+  "$EIPS" -N 0 >/dev/null 2>&1 || true
+fi
+
 STATE="$STATE_DIR/$STATE_KEY.json"
 mkdir -p "$RUNDIR" "$REPORT_DIR" "$STATE_DIR"
 status=1
@@ -91,6 +144,10 @@ status=1
   echo "state=$STATE"
   [ -n "${BERRRY_OS_HIT:-}" ] && echo "input_hit=$BERRRY_OS_HIT"
   [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
+  [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && echo "interactive=$BERRRY_OS_INTERACTIVE"
+  [ -n "${BERRRY_OS_INPUT:-}" ] && echo "input=$BERRRY_OS_INPUT"
+  [ -n "${BERRRY_OS_DURATION_MS:-}" ] && echo "duration_ms=$BERRRY_OS_DURATION_MS"
+  [ "$PREVENT_SCREENSAVER_CHANGED" -eq 1 ] && echo "preventScreenSaver_old=$PREVENT_SCREENSAVER_OLD"
   echo
   echo "== source =="
   ls -l "$BIN_SRC" "$STDLIB" "$WIDGET" 2>&1 || true

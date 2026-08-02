@@ -53,6 +53,29 @@ if [ -n "${BERRRY_OS_TAP:-}" ]; then
   esac
   REMOTE_CMD="BERRRY_OS_TAP=$BERRRY_OS_TAP $REMOTE_CMD"
 fi
+if [ -n "${BERRRY_OS_INTERACTIVE:-}" ] && [ "$BERRRY_OS_INTERACTIVE" != "0" ]; then
+  REMOTE_CMD="BERRRY_OS_INTERACTIVE=1 $REMOTE_CMD"
+fi
+if [ -n "${BERRRY_OS_INPUT:-}" ]; then
+  case "$BERRRY_OS_INPUT" in
+    /dev/input/event[0123456789]*)
+      REMOTE_CMD="BERRRY_OS_INPUT=$BERRRY_OS_INPUT $REMOTE_CMD"
+      ;;
+    *)
+      echo "invalid BERRRY_OS_INPUT=$BERRRY_OS_INPUT" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ -n "${BERRRY_OS_DURATION_MS:-}" ]; then
+  case "$BERRRY_OS_DURATION_MS" in
+    *[!0123456789]*)
+      echo "invalid BERRRY_OS_DURATION_MS=$BERRRY_OS_DURATION_MS" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_DURATION_MS=$BERRRY_OS_DURATION_MS $REMOTE_CMD"
+fi
 
 EXT="$("$ROOT/tools/kindle/build-berrry-os-extension.sh")"
 "$ROOT/tools/kindle/configure-usbnet-macos.sh" >/dev/null

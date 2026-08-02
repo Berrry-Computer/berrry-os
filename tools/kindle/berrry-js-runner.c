@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 
 #ifdef __linux__
 #include <linux/fb.h>
+#include <linux/input.h>
 #endif
 
 #include "quickjs.h"
@@ -36,6 +38,12 @@ typedef struct {
     int h;
     char id[HIT_ID_LEN];
 } HitZone;
+
+typedef struct {
+    int valid;
+    int minimum;
+    int maximum;
+} AbsRange;
 
 typedef struct {
     stbtt_fontinfo info;
@@ -63,6 +71,7 @@ typedef struct {
     int gray;
     int line_width;
     int font_size;
+    double alpha;
     int clip_enabled;
     int clip_x;
     int clip_y;
@@ -88,11 +97,14 @@ typedef struct {
     const char *state_path;
     const char *param_format;
     const char *input_hit;
+    const char *input_path;
     double scale_override;
     int dpi_override;
     int tap_enabled;
     int tap_x;
     int tap_y;
+    int interactive;
+    int duration_ms;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -395,6 +407,12 @@ static int round_double(double v) {
     return (int)(v >= 0.0 ? v + 0.5 : v - 0.5);
 }
 
+static long long monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
 static int parse_positive_int(const char *s) {
     if (!s || !*s) {
         return 0;
@@ -478,6 +496,7 @@ static int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
     r->gray = 0x00;
     r->line_width = 1;
     r->font_size = 18;
+    r->alpha = 1.0;
     r->timer_ms = 0;
 
 #ifdef __linux__
@@ -585,13 +604,38 @@ static int in_clip(Runner *r, int x, int y) {
            x < r->clip_x + r->clip_w && y < r->clip_y + r->clip_h;
 }
 
+static int current_alpha_byte(Runner *r, int alpha) {
+    if (alpha <= 0 || r->alpha <= 0.0) {
+        return 0;
+    }
+    if (alpha > 255) {
+        alpha = 255;
+    }
+    if (r->alpha >= 1.0) {
+        return alpha;
+    }
+    int out = (int)((double)alpha * r->alpha + 0.5);
+    if (out < 0) {
+        return 0;
+    }
+    return out > 255 ? 255 : out;
+}
+
+static unsigned char alpha_blend_gray(int dst, int gray, int alpha) {
+    return (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
+}
+
 static void put_pixel(Runner *r, int x, int y, int gray) {
     if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
         return;
     }
+    int alpha = current_alpha_byte(r, 255);
+    if (alpha <= 0) {
+        return;
+    }
     size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
     if (off < r->map_len) {
-        r->base[off] = (unsigned char)gray;
+        r->base[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(r->base[off], gray, alpha);
     }
 }
 
@@ -609,14 +653,52 @@ static void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
         if (x1 > r->clip_x + r->clip_w) x1 = r->clip_x + r->clip_w;
         if (y1 > r->clip_y + r->clip_h) y1 = r->clip_y + r->clip_h;
     }
+    int alpha = current_alpha_byte(r, 255);
+    if (alpha <= 0) {
+        return;
+    }
     for (int yy = y0; yy < y1; yy++) {
         unsigned char *row = r->base + (size_t)(yy + r->yoffset) * (size_t)r->stride;
         for (int xx = x0; xx < x1; xx++) {
             size_t off = (size_t)(xx + r->xoffset);
             if (off < (size_t)r->stride) {
-                row[off] = (unsigned char)gray;
+                row[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(row[off], gray, alpha);
             }
         }
+    }
+}
+
+static void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (radius <= 0) {
+        fill_rect(r, x, y, w, h, gray);
+        return;
+    }
+    int max_radius = w < h ? w / 2 : h / 2;
+    if (radius > max_radius) {
+        radius = max_radius;
+    }
+    if (radius <= 0) {
+        fill_rect(r, x, y, w, h, gray);
+        return;
+    }
+
+    int rr = radius * radius;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < radius) {
+            int dy = radius - yy - 1;
+            inset = radius - (int)(sqrt((double)(rr - dy * dy)) + 0.5);
+        } else if (yy >= h - radius) {
+            int dy = yy - (h - radius);
+            inset = radius - (int)(sqrt((double)(rr - dy * dy)) + 0.5);
+        }
+        if (inset < 0) {
+            inset = 0;
+        }
+        fill_rect(r, x + inset, y + yy, w - inset * 2, 1, gray);
     }
 }
 
@@ -759,17 +841,13 @@ static int utf8_decode(const char **pp) {
 }
 
 static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
+    alpha = current_alpha_byte(r, alpha);
     if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
-        return;
-    }
-    if (alpha >= 255) {
-        put_pixel(r, x, y, gray);
         return;
     }
     size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
     if (off < r->map_len) {
-        int dst = r->base[off];
-        r->base[off] = (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
+        r->base[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(r->base[off], gray, alpha);
     }
 }
 
@@ -1023,6 +1101,17 @@ static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+static JSValue js_ctx_set_alpha(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        double alpha = 1.0;
+        JS_ToFloat64(ctx, &alpha, argv[0]);
+        r->alpha = clamp_double(alpha, 0.0, 1.0);
+    }
+    return JS_UNDEFINED;
+}
+
 static int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def) {
     int32_t v = def;
     JS_ToInt32(ctx, &v, argv[idx]);
@@ -1037,6 +1126,18 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
     Runner *r = runner(ctx);
     fill_rect(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
               js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 5) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    fill_round_rect(r, js_int_arg(ctx, argv, 0, 0), js_int_arg(ctx, argv, 1, 0),
+                    js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0),
+                    js_int_arg(ctx, argv, 4, 0), r->gray);
     return JS_UNDEFINED;
 }
 
@@ -1436,7 +1537,9 @@ static JSValue make_ctx(JSContext *ctx) {
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "clear", JS_NewCFunction(ctx, js_ctx_clear, "clear", 1));
     JS_SetPropertyStr(ctx, obj, "setColor", JS_NewCFunction(ctx, js_ctx_set_color, "setColor", 1));
+    JS_SetPropertyStr(ctx, obj, "setAlpha", JS_NewCFunction(ctx, js_ctx_set_alpha, "setAlpha", 1));
     JS_SetPropertyStr(ctx, obj, "fillRect", JS_NewCFunction(ctx, js_ctx_fill_rect, "fillRect", 4));
+    JS_SetPropertyStr(ctx, obj, "fillRoundRect", JS_NewCFunction(ctx, js_ctx_fill_round_rect, "fillRoundRect", 5));
     JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
     JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));
     JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
@@ -1664,6 +1767,242 @@ static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj
     return 0;
 }
 
+static void refresh_display(Runner *r) {
+    if (!r->has_fb) {
+        return;
+    }
+    msync(r->base, r->map_len, MS_ASYNC);
+    int rc = system("/usr/sbin/eips \"\" >/dev/null 2>&1");
+    if (rc != 0) {
+        (void)system("eips \"\" >/dev/null 2>&1");
+    }
+}
+
+static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
+    JSValue system = JS_GetPropertyStr(ctx, env_obj, "system");
+    if (!JS_IsObject(system)) {
+        JS_FreeValue(ctx, system);
+        return;
+    }
+    JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
+    if (!JS_IsException(now)) {
+        JS_SetPropertyStr(ctx, system, "time", now);
+    } else {
+        JS_FreeValue(ctx, now);
+    }
+    JS_FreeValue(ctx, system);
+}
+
+static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                        JSValueConst env_obj) {
+    update_env_time(ctx, env_obj);
+    reset_hit_zones(r);
+    return call_render(ctx, mod, ctx_obj, env_obj);
+}
+
+static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                JSValueConst env_obj, const Options *opts) {
+    if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    if (write_pgm(r, opts->out_pgm_path) != 0) {
+        return -1;
+    }
+    if (save_state(ctx, env_obj, opts->state_path) != 0) {
+        return -1;
+    }
+    refresh_display(r);
+    return 0;
+}
+
+#ifdef __linux__
+static AbsRange query_abs_range(int fd, int code, const char *name) {
+    struct input_absinfo info;
+    memset(&info, 0, sizeof(info));
+    AbsRange range = {0, 0, 0};
+    if (ioctl(fd, EVIOCGABS(code), &info) == 0) {
+        range.valid = 1;
+        range.minimum = info.minimum;
+        range.maximum = info.maximum;
+        printf("abs %s min=%d max=%d\n", name, info.minimum, info.maximum);
+    }
+    return range;
+}
+
+static int map_abs_value(int value, AbsRange range, int out_max) {
+    if (out_max <= 1) {
+        return 0;
+    }
+    if (!range.valid || range.maximum <= range.minimum) {
+        if (value < 0) return 0;
+        if (value >= out_max) return out_max - 1;
+        return value;
+    }
+    if (value < range.minimum) value = range.minimum;
+    if (value > range.maximum) value = range.maximum;
+
+    long long numerator = (long long)(value - range.minimum) * (long long)(out_max - 1);
+    long long denominator = range.maximum - range.minimum;
+    return (int)(numerator / denominator);
+}
+
+static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                              JSValueConst env_obj, const Options *opts, int x, int y, int *tap_count) {
+    const char *mapped = hit_zone_at(r, x, y);
+    char hit[HIT_ID_LEN];
+    hit[0] = '\0';
+    if (mapped) {
+        snprintf(hit, sizeof(hit), "%s", mapped);
+    }
+
+    (*tap_count)++;
+    printf("interactive_tap=%d,%d hit=%s\n", x, y, hit[0] ? hit : "(none)");
+    fflush(stdout);
+
+    set_env_input(ctx, env_obj, hit[0] ? hit : NULL, 1, x, y);
+    if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (render_persist_frame(ctx, r, mod, ctx_obj, env_obj, opts) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int interactive_loop(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                            JSValueConst env_obj, const Options *opts) {
+    const char *path = opts->input_path ? opts->input_path : "/dev/input/event1";
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "input open failed: %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+
+    printf("interactive_input=%s\n", path);
+    printf("interactive_duration_ms=%d\n", opts->duration_ms);
+    char name[256] = {0};
+    if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) == 0) {
+        printf("input_name=%s\n", name);
+    }
+
+    AbsRange abs_x = query_abs_range(fd, ABS_X, "ABS_X");
+    AbsRange abs_y = query_abs_range(fd, ABS_Y, "ABS_Y");
+    AbsRange mt_x = query_abs_range(fd, ABS_MT_POSITION_X, "ABS_MT_POSITION_X");
+    AbsRange mt_y = query_abs_range(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y");
+    fflush(stdout);
+
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+
+    int raw_x = 0;
+    int raw_y = 0;
+    int have_x = 0;
+    int have_y = 0;
+    int touching = 0;
+    int touch_was_down = 0;
+    int tracking = -1;
+    int events = 0;
+    int taps = 0;
+    long long start = monotonic_ms();
+    long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
+
+    for (;;) {
+        if (deadline > 0 && monotonic_ms() >= deadline) {
+            break;
+        }
+        int timeout = 250;
+        if (deadline > 0) {
+            long long remain = deadline - monotonic_ms();
+            if (remain < timeout) {
+                timeout = remain > 0 ? (int)remain : 0;
+            }
+        }
+
+        int pr = poll(&pfd, 1, timeout);
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fprintf(stderr, "poll failed: %s\n", strerror(errno));
+            close(fd);
+            return -1;
+        }
+        if (pr == 0) {
+            continue;
+        }
+
+        for (;;) {
+            struct input_event ev;
+            ssize_t n = read(fd, &ev, sizeof(ev));
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                }
+                fprintf(stderr, "input read failed: %s\n", strerror(errno));
+                close(fd);
+                return -1;
+            }
+            if (n == 0) {
+                break;
+            }
+            if (n != (ssize_t)sizeof(ev)) {
+                continue;
+            }
+
+            events++;
+            if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
+                touching = ev.value;
+            } else if (ev.type == EV_ABS) {
+                if (ev.code == ABS_X || ev.code == ABS_MT_POSITION_X) {
+                    raw_x = ev.value;
+                    have_x = 1;
+                } else if (ev.code == ABS_Y || ev.code == ABS_MT_POSITION_Y) {
+                    raw_y = ev.value;
+                    have_y = 1;
+                } else if (ev.code == ABS_MT_TRACKING_ID) {
+                    tracking = ev.value;
+                    touching = ev.value >= 0;
+                }
+            } else if (ev.type == EV_SYN && ev.code == SYN_REPORT && have_x && have_y) {
+                AbsRange x_range = mt_x.valid ? mt_x : abs_x;
+                AbsRange y_range = mt_y.valid ? mt_y : abs_y;
+                int sx = map_abs_value(raw_x, x_range, r->width);
+                int sy = map_abs_value(raw_y, y_range, r->height);
+                if (touching && !touch_was_down) {
+                    if (dispatch_touch_tap(ctx, r, mod, ctx_obj, env_obj, opts, sx, sy, &taps) != 0) {
+                        close(fd);
+                        return -1;
+                    }
+                }
+                touch_was_down = touching;
+                if (!touching && tracking < 0) {
+                    touch_was_down = 0;
+                }
+            }
+        }
+    }
+
+    close(fd);
+    printf("interactive_done events=%d taps=%d duration_ms=%lld\n",
+           events, taps, monotonic_ms() - start);
+    return 0;
+}
+#else
+static int interactive_loop(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                            JSValueConst env_obj, const Options *opts) {
+    (void)ctx;
+    (void)r;
+    (void)mod;
+    (void)ctx_obj;
+    (void)env_obj;
+    (void)opts;
+    fprintf(stderr, "interactive input requires Linux evdev\n");
+    return -1;
+}
+#endif
+
 static void set_global_console(JSContext *ctx) {
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_print, "print", 1));
@@ -1676,7 +2015,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--tap x,y] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--tap x,y|--interactive] [--input /dev/input/eventN] [--duration-ms n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1704,6 +2043,7 @@ static Options parse_options(int argc, char **argv) {
     opts.fallback_w = 600;
     opts.fallback_h = 800;
     opts.param_format = NULL;
+    opts.input_path = "/dev/input/event1";
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
             opts.stdlib_path = argv[++i];
@@ -1723,6 +2063,15 @@ static Options parse_options(int argc, char **argv) {
                 exit(2);
             }
             opts.tap_enabled = 1;
+        } else if (strcmp(argv[i], "--interactive") == 0) {
+            opts.interactive = 1;
+        } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
+            opts.input_path = argv[++i];
+        } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
+            opts.duration_ms = atoi(argv[++i]);
+            if (opts.duration_ms < 0) {
+                opts.duration_ms = 0;
+            }
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             opts.scale_override = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
@@ -1748,6 +2097,7 @@ static Options parse_options(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     Options opts = parse_options(argc, argv);
 
     Runner r;
@@ -1811,10 +2161,28 @@ int main(int argc, char **argv) {
         goto done;
     }
 
+    if (opts.interactive) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_persist_frame(ctx, &r, mod, ctx_obj, env_obj, &opts) != 0) {
+            goto done;
+        }
+        printf("render ok\n");
+        printf("interactive=1\n");
+        printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
+        if (interactive_loop(ctx, &r, mod, ctx_obj, env_obj, &opts) != 0) {
+            goto done;
+        }
+        printf("timer_ms=%d\n", r.timer_ms);
+        if (opts.out_pgm_path) {
+            printf("pgm=%s\n", opts.out_pgm_path);
+        }
+        status = 0;
+        goto done;
+    }
+
     if (opts.tap_enabled && !opts.input_hit) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-        reset_hit_zones(&r);
-        if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
             goto done;
         }
         const char *mapped = hit_zone_at(&r, opts.tap_x, opts.tap_y);
@@ -1827,21 +2195,13 @@ int main(int argc, char **argv) {
     if (has_input) {
         const char *hit = opts.input_hit ? opts.input_hit : (tap_hit[0] ? tap_hit : NULL);
         set_env_input(ctx, env_obj, hit, opts.tap_enabled, opts.tap_x, opts.tap_y);
-        reset_hit_zones(&r);
-        if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
             goto done;
         }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     }
 
-    reset_hit_zones(&r);
-    if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
-        goto done;
-    }
-    if (write_pgm(&r, opts.out_pgm_path) != 0) {
-        goto done;
-    }
-    if (save_state(ctx, env_obj, opts.state_path) != 0) {
+    if (render_persist_frame(ctx, &r, mod, ctx_obj, env_obj, &opts) != 0) {
         goto done;
     }
 
