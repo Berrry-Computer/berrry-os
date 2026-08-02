@@ -13,6 +13,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `tools/kindle/artifacts/BerrryKindleHelper.app`.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
+- `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
+  probe with Zig and copies its runner into artifacts.
 - `SpringBreakWrapper.swift`: small AppKit wrapper that runs
   `springbreak-darwin`, displays output, and auto-selects `/Volumes/Kindle`.
 - `SpringBreakWrapper.Info.plist`: bundle metadata and removable-volume usage
@@ -26,6 +28,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `berrry-native-hello.c`: native ARM Linux hello-world probe.
 - `berrry-native-run.sh`: scriptlet/runme wrapper that copies the native binary
   from `/mnt/us` to `/tmp` before execution because `/mnt/us` is `noexec`.
+- `berrry-fb-hello.c`: direct `/dev/fb0` grayscale framebuffer probe.
+- `berrry-fb-run.sh`: scriptlet/runme wrapper that copies the framebuffer
+  binary from `/mnt/us` to `/tmp`, executes it, then asks `eips` to refresh.
 
 ## Usage
 
@@ -42,13 +47,15 @@ After jailbreak cleanup, install the Berrry smoke-test script:
 
 ```sh
 tools/kindle/build-berrry-native-hello.sh
+tools/kindle/build-berrry-fb-hello.sh
 tools/kindle/build-berrry-kindle-helper.sh
 open tools/kindle/artifacts/BerrryKindleHelper.app
 ```
 
 Then eject and unplug the Kindle. Run the script smoke test by tapping
 `Berrry Hello`, or run the native smoke test by tapping `Berrry Native Hello`
-or searching `;log runme`.
+or searching `;log runme`. If the framebuffer artifacts exist, `runme.sh`
+points to `Berrry FB Hello`.
 
 Do not commit files under `tools/kindle/artifacts`; those are downloaded or
 generated artifacts.

@@ -14,6 +14,8 @@ Sources:
 - Scriptlets: https://kindlemodding.org/kindle-dev/scriptlets.html
 - Jailbreak FAQ: https://kindlemodding.org/jailbreaking/jailbreak-faq.html
 - `eips` display command: https://wiki.mobileread.com/wiki/Eips
+- `eips` framebuffer-refresh behavior: https://www.mobileread.com/forums/showthread.php?t=162743
+- Linux framebuffer ioctl model: https://docs.kernel.org/fb/internals.html
 - Kindle serial prefixes: https://wiki.mobileread.com/wiki/Kindle_Serial_Numbers
 
 ## Current Test Device
@@ -72,6 +74,7 @@ tools/kindle/prepare-springbreak.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh
+tools/kindle/build-berrry-fb-hello.sh
 tools/kindle/SpringBreakWrapper.swift
 tools/kindle/SpringBreakWrapper.Info.plist
 tools/kindle/BerrryKindleHelper.swift
@@ -79,6 +82,8 @@ tools/kindle/BerrryKindleHelper.Info.plist
 tools/kindle/berrry-hello.sh
 tools/kindle/berrry-native-hello.c
 tools/kindle/berrry-native-run.sh
+tools/kindle/berrry-fb-hello.c
+tools/kindle/berrry-fb-run.sh
 tools/kindle/artifacts/springbreak.zip
 tools/kindle/artifacts/springbreak/springbreak-darwin
 tools/kindle/artifacts/springbreak/springbreak-linux
@@ -89,6 +94,8 @@ tools/kindle/artifacts/BerrryKindleHelper.app
 tools/kindle/artifacts/berrry-hello.sh
 tools/kindle/artifacts/berrry-native-run.sh
 tools/kindle/artifacts/berrry-native-hello
+tools/kindle/artifacts/berrry-fb-run.sh
+tools/kindle/artifacts/berrry-fb-hello
 ```
 
 To regenerate artifacts from the repo-owned tooling:
@@ -113,6 +120,12 @@ To rebuild only the native ARM Linux hello-world probe:
 
 ```sh
 tools/kindle/build-berrry-native-hello.sh
+```
+
+To rebuild only the framebuffer hello-world probe:
+
+```sh
+tools/kindle/build-berrry-fb-hello.sh
 ```
 
 Host details:
@@ -493,6 +506,68 @@ This confirms that a static musl ARM EABI binary can run on the jailbroken PW5
 when staged onto executable tmpfs. Use the same runner pattern until there is a
 real install location outside `/mnt/us`.
 
+## Framebuffer Hello World
+
+The framebuffer milestone proves direct writes to Kindle `/dev/fb0`.
+
+Build on macOS:
+
+```sh
+tools/kindle/build-berrry-fb-hello.sh
+tools/kindle/build-berrry-kindle-helper.sh
+open tools/kindle/artifacts/BerrryKindleHelper.app
+```
+
+Expected local artifact type:
+
+```text
+ELF 32-bit LSB executable, ARM, EABI5, statically linked, stripped
+```
+
+The helper installs:
+
+```text
+/Volumes/Kindle/berrry-fb-hello
+/Volumes/Kindle/documents/berrry-fb-run.sh
+/Volumes/Kindle/runme.sh
+```
+
+`berrry-fb-hello` opens `/dev/fb0`, reads `FBIOGET_FSCREENINFO` and
+`FBIOGET_VSCREENINFO`, mmaps the framebuffer, fills the visible page with an
+8-bit grayscale test pattern, draws `BERRRY FB OK`, calls `msync`, then exits.
+
+`berrry-fb-run.sh` uses the same `/mnt/us` noexec workaround as native hello:
+copy to `/tmp`, `chmod 755`, execute, sync reports, then call `eips ""` to ask
+the Kindle display stack to refresh the current framebuffer.
+
+Run on Kindle:
+
+1. Wait until the helper says it installed `runme.sh -> framebuffer runner`.
+2. Eject the Kindle USB volume cleanly.
+3. Unplug USB so the Kindle leaves USB storage mode.
+4. Search `;log runme`, or tap `Berrry FB Hello` in the library.
+5. Confirm the screen shows a large `BERRRY FB OK` pattern, or at least the
+   `fb hello ok` overlay from `eips`.
+6. Reconnect USB.
+7. Reopen `BerrryKindleHelper.app` to import:
+
+```text
+tools/kindle/artifacts/berrry-fb-hello.txt
+tools/kindle/artifacts/berrry-fb-report.txt
+```
+
+Pass criteria:
+
+- Framebuffer report says `framebuffer exit=0`.
+- Framebuffer output reports `fb id=hwtcon_v2`.
+- Framebuffer output reports `fb xres=1236 yres=1648`.
+- Framebuffer output reports `fb xoffset=0 yoffset=0 bpp=8 grayscale=1 rotate=3`.
+- Framebuffer output ends with `framebuffer hello ok`.
+
+If the report passes but the big pattern is not visible, the mmap write worked
+but refresh did not. Keep the framebuffer writer and replace the refresh path
+with FBInk or the Lab126 hwtcon update ioctl.
+
 ## Observed Device Report
 
 Captured by `;log runme` on 2026-08-02 UTC after SpringBreak jailbreak and
@@ -624,12 +699,14 @@ M1: native Linux hello world.
 - Cross-compile one binary for the reported CPU.
 - Launch it from a scriptlet.
 - Have it write a file and call `eips`.
+- Status: passed with `native exit=0`.
 
 M2: framebuffer hello world.
 
 - Render a 1-bit or grayscale test image from our own code.
 - Present through `/dev/fb0` if permissions and format are usable.
 - Fall back to generating a PNG and calling `eips -g`.
+- Status: tooling prepared; on-device run/import pending.
 
 M3: renderer extraction.
 

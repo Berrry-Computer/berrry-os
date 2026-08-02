@@ -3,18 +3,21 @@ import Cocoa
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private var textView: NSTextView!
+    private var logBuffer = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildWindow()
         append("""
         Berrry Kindle Helper
 
-        This app copies the post-jailbreak hello-world scripts and native test
-        binary to the mounted Kindle, then imports resulting reports back into
-        artifacts.
+        This app copies the post-jailbreak hello-world scripts and test
+        binaries to the mounted Kindle, then imports resulting reports back
+        into artifacts.
 
         Install locations on Kindle:
         - /Volumes/Kindle/documents/berrry-hello.sh
+        - /Volumes/Kindle/documents/berrry-fb-run.sh
+        - /Volumes/Kindle/berrry-fb-hello
         - /Volumes/Kindle/documents/berrry-native-run.sh
         - /Volumes/Kindle/berrry-native-hello
         - /Volumes/Kindle/runme.sh
@@ -22,11 +25,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Imported report locations:
         - tools/kindle/artifacts/berrry-hello.txt
         - tools/kindle/artifacts/berrry-device-report.txt
+        - tools/kindle/artifacts/berrry-fb-hello.txt
+        - tools/kindle/artifacts/berrry-fb-report.txt
         - tools/kindle/artifacts/berrry-native-hello.txt
         - tools/kindle/artifacts/berrry-native-report.txt
+        - tools/kindle/artifacts/berrry-helper-last.log
 
         After copying, eject and unplug the Kindle. Run either:
-        - tap Berrry Hello / Berrry Native Hello in the library, or
+        - tap Berrry Hello / Berrry Native Hello / Berrry FB Hello, or
         - search ;log runme for the latest installed runme target
 
         """)
@@ -68,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func run() {
         let artifactURL = Bundle.main.bundleURL.deletingLastPathComponent()
         let scriptURL = artifactURL.appendingPathComponent("berrry-hello.sh")
+        let fbScriptURL = artifactURL.appendingPathComponent("berrry-fb-run.sh")
+        let fbBinaryURL = artifactURL.appendingPathComponent("berrry-fb-hello")
         let nativeScriptURL = artifactURL.appendingPathComponent("berrry-native-run.sh")
         let nativeBinaryURL = artifactURL.appendingPathComponent("berrry-native-hello")
         let kindleURL = URL(fileURLWithPath: "/Volumes/Kindle")
@@ -75,15 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHello(
             artifactURL: artifactURL,
             scriptURL: scriptURL,
+            fbScriptURL: fbScriptURL,
+            fbBinaryURL: fbBinaryURL,
             nativeScriptURL: nativeScriptURL,
             nativeBinaryURL: nativeBinaryURL,
             kindleURL: kindleURL
         )
+        writeHelperLog(artifactURL: artifactURL)
     }
 
-    private func installHello(artifactURL: URL, scriptURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
+    private func installHello(artifactURL: URL, scriptURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
         let documentsURL = kindleURL.appendingPathComponent("documents", isDirectory: true)
         let scriptletURL = documentsURL.appendingPathComponent("berrry-hello.sh")
+        let fbScriptletURL = documentsURL.appendingPathComponent("berrry-fb-run.sh")
+        let fbBinaryKindleURL = kindleURL.appendingPathComponent("berrry-fb-hello")
         let nativeScriptletURL = documentsURL.appendingPathComponent("berrry-native-run.sh")
         let nativeBinaryKindleURL = kindleURL.appendingPathComponent("berrry-native-hello")
         let runmeURL = kindleURL.appendingPathComponent("runme.sh")
@@ -103,9 +116,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try replaceFile(from: scriptURL, to: scriptletURL)
             append("[helper] Installed \(scriptletURL.path)\n")
 
+            let hasFbScript = FileManager.default.fileExists(atPath: fbScriptURL.path)
+            let hasFbBinary = FileManager.default.fileExists(atPath: fbBinaryURL.path)
             let hasNativeScript = FileManager.default.fileExists(atPath: nativeScriptURL.path)
             let hasNativeBinary = FileManager.default.fileExists(atPath: nativeBinaryURL.path)
-            if hasNativeScript && hasNativeBinary {
+            if hasFbScript && hasFbBinary {
+                try replaceFile(from: fbScriptURL, to: fbScriptletURL)
+                try replaceFile(from: fbBinaryURL, to: fbBinaryKindleURL)
+                try replaceFile(from: fbScriptURL, to: runmeURL)
+                append("[helper] Installed \(fbScriptletURL.path)\n")
+                append("[helper] Installed \(fbBinaryKindleURL.path)\n")
+                append("[helper] Installed \(runmeURL.path) -> framebuffer runner\n")
+            } else if hasNativeScript && hasNativeBinary {
                 try replaceFile(from: nativeScriptURL, to: nativeScriptletURL)
                 try replaceFile(from: nativeBinaryURL, to: nativeBinaryKindleURL)
                 try replaceFile(from: nativeScriptURL, to: runmeURL)
@@ -128,6 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let reports = [
             "berrry-hello.txt",
             "berrry-device-report.txt",
+            "berrry-fb-hello.txt",
+            "berrry-fb-report.txt",
             "berrry-native-hello.txt",
             "berrry-native-report.txt"
         ]
@@ -146,6 +170,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func writeHelperLog(artifactURL: URL) {
+        let dst = artifactURL.appendingPathComponent("berrry-helper-last.log")
+        do {
+            let data = Data(logBuffer.utf8)
+            try data.write(to: dst, options: [.atomic])
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dst.path)
+            append("[helper] Wrote \(dst.path)\n")
+        } catch {
+            append("[helper] Could not write helper log: \(error)\n")
+        }
+    }
+
     private func replaceFile(from src: URL, to dst: URL) throws {
         if FileManager.default.fileExists(atPath: dst.path) {
             try FileManager.default.removeItem(at: dst)
@@ -156,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func append(_ text: String) {
+        logBuffer += text
         guard textView != nil else { return }
         textView.textStorage?.append(NSAttributedString(string: text))
         textView.scrollToEndOfDocument(nil)
