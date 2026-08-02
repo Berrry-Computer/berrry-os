@@ -10,7 +10,8 @@
   "backend": {
     "kind": "showslinger",
     "render": true,
-    "note": "showslinger SPA (venue id 460, embed showslinger.com/e1/460/924-gilman/...). Events JS-rendered, no findable JSON API (all /api/ guesses return the HTML shell). Render-once to read events, or extract the widget API from the rendered bundle."
+    "blocked": "auth",
+    "note": "BLOCKED for static fetch (verified 2026-08-02). showslinger venue id 460. The embed showslinger.com/e1/460/924-gilman 302-redirects to app.showslinger.com/users/sign_in; the JSON path /e1/460/924-gilman.json returns 401 {\"error\":\"You need to sign in...\"} even with XHR+Referer headers - no public/anonymous events feed. Alt seller tickets.924gilman.org/event is a custom JS shell (semantic-ui/pickadate/braintree, 'Loading...', ajax event list via ?e=vNN) with no findable JSON endpoint. Both require a headless render + session. Needs render:true (browser) to read events; do not count as a fillable-parser gap."
   },
   "recipe": "Main site Wix (no listings). Real calendar is Showslinger (app.showslinger.com/e1/460 or tickets.924gilman.org/event) - plain server-side table.",
   "genre": "punk/emo/DIY all-ages",

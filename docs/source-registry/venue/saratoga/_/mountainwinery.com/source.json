@@ -6,10 +6,12 @@
   "hood": "_",
   "address": "14831 Pierce Rd",
   "url": "https://www.mountainwinery.com/concert-series/",
-  "access": "js-aggregator",
+  "access": "direct",
   "backend": {
     "kind": "axs",
-    "id": "102562"
+    "id": "35",
+    "detected": false,
+    "notes": "AEG-templated site. Keyless events feed: aegwebprod.blob.core.windows.net/json/events/35/events.json (site id 35, embedded in the homepage; NOT the AXS venue.venueId 102562). Handler hAxs parses eventDateTimeISO/doorDateTime/headlinersText/ticketing.url. Prices are $0 placeholders in the feed (AXS hides them)."
   },
   "genre": "rock / pop / country / jazz / comedy",
   "active": true,

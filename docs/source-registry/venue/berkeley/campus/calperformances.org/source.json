@@ -9,7 +9,9 @@
   "access": "js-api",
   "backend": {
     "kind": "tessitura",
-    "id": "secure.calperformances.org"
+    "id": "secure.calperformances.org",
+    "blocked": "session",
+    "note": "Static-fetch dead end (verified 2026-08-02). Unlike OSF, calperformances.org does NOT expose a tessituraapi.aspx?action=GetCalendar proxy (404). Main site is WordPress/Avada with wp-json disabled (all REST paths return the homepage HTML) and no The-Events-Calendar feed. Real listings are TNEW at secure.calperformances.org/calendar/ - a session-gated SPA: /api/products/calendar and admin-ajax calendar actions 302-redirect / 400 without a TNEW session cookie. Would need a headless browser + session. Also SEASON = Sept-May, so August is dark regardless; low value. Do not count as a fillable-parser gap."
   },
   "genre": "classical / jazz / world / dance / chamber",
   "active": true,
