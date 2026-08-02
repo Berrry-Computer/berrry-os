@@ -16,7 +16,17 @@ else
 fi
 
 case "$TARGET" in
-  clock-app|app.clock|stopwatch|app.stopwatch|clock|display.clock|date|display.date)
+  clock-app|app.clock)
+    STATE_KEY="clock-app"
+    ;;
+  stopwatch|app.stopwatch)
+    STATE_KEY="stopwatch"
+    ;;
+  clock|display.clock)
+    STATE_KEY="clock"
+    ;;
+  date|display.date)
+    STATE_KEY="date"
     ;;
   *)
     echo "Usage: $0 [--install-only|clock-app|stopwatch|clock|date]"
@@ -64,6 +74,11 @@ scp \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
   "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm" \
   "$ARTIFACT_DIR/" 2>/dev/null || true
+scp \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST:/mnt/us/extensions/berrry-os/state/$STATE_KEY.json" \
+  "$ARTIFACT_DIR/berrry-os-state-$STATE_KEY.json" 2>/dev/null || true
 
 echo "Installed and ran /mnt/us/extensions/berrry-os target=$TARGET"
-echo "Imported berrry-os-last.txt, berrry-os-report.txt, and berrry-os-last.pgm when present"
+echo "Imported berrry-os-last.txt, berrry-os-report.txt, berrry-os-last.pgm, and berrry-os-state-$STATE_KEY.json when present"

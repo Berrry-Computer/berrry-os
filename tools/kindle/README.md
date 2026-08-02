@@ -61,7 +61,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
   draws through a minimal grayscale framebuffer ctx implementation. It has a
   small CommonJS resolver/cache for relative files, module-root/lib files, and
-  `data/providers/<name>/index.js`.
+  `data/providers/<name>/index.js`, plus JSON-backed `env.state` persistence
+  via `--state`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -200,6 +201,7 @@ Installed Kindle layout:
 /mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
 /mnt/us/extensions/berrry-os/widgets/display/date@small__format~str/index.js
 /mnt/us/extensions/berrry-os/reports/
+/mnt/us/extensions/berrry-os/state/
 ```
 
 KUAL should show a `Berrry OS` submenu with Clock app, Stopwatch app, Clock
@@ -209,4 +211,5 @@ widget, and Date widget entries. Reports import to:
 tools/kindle/artifacts/berrry-os-last.txt
 tools/kindle/artifacts/berrry-os-report.txt
 tools/kindle/artifacts/berrry-os-last.pgm
+tools/kindle/artifacts/berrry-os-state-clock-app.json
 ```

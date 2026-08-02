@@ -1072,6 +1072,7 @@ Persistent Kindle layout:
 /mnt/us/extensions/berrry-os/widgets/display/clock@small__format~str/index.js
 /mnt/us/extensions/berrry-os/widgets/display/date@small__format~str/index.js
 /mnt/us/extensions/berrry-os/reports/
+/mnt/us/extensions/berrry-os/state/
 ```
 
 KUAL-compatible metadata is installed as an `extensions/berrry-os/menu.json`
@@ -1131,12 +1132,13 @@ Persistent install check on 2026-08-02 UTC:
 
 ```text
 Berrry OS persistent runner
-Sun Aug  2 07:05:22 UTC 2026
+Sun Aug  2 07:20:54 UTC 2026
 runner uid=0 gid=0
 root=/mnt/us/extensions/berrry-os
 rundir=/var/tmp/berrry-os
 target=clock-app
 widget=/mnt/us/extensions/berrry-os/apps/time/clock@full/index.js
+state=/mnt/us/extensions/berrry-os/state/clock-app.json
 
 == js output ==
 berrry-js-runner
@@ -1146,13 +1148,24 @@ module_root=/mnt/us/extensions/berrry-os
 surface=1236x1648 stride=1248 bpp=8 fb=yes
 screen_dpi=330 scale=2.060 ref=600x800
 font=/usr/java/lib/fonts/Amazon-Ember-Regular.ttf
+state=/mnt/us/extensions/berrry-os/state/clock-app.json
 required ./_android.js -> /mnt/us/extensions/berrry-os/lib/_android.js
 render ok
-timer_ms=37348
+timer_ms=5098
 pgm=/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm
 
 js exit=0
 ```
+
+State persistence check on 2026-08-02 UTC:
+
+- Runner option: `--state /mnt/us/extensions/berrry-os/state/clock-app.json`.
+- Imported state artifact:
+  `tools/kindle/artifacts/berrry-os-state-clock-app.json`.
+- The imported JSON contained initialized Clock app state (`tab`, `hour24`,
+  `zones`, `alarms`, timer fields, and alarm edit fields), proving `env.state`
+  is saved under the persistent extension directory and survives extension
+  updates.
 
 Current intentional limits:
 
@@ -1165,6 +1178,9 @@ Current intentional limits:
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
+- `env.state` is persisted as one JSON file per persistent launcher target
+  under `/mnt/us/extensions/berrry-os/state`. It is not yet keyed by the full
+  Android widget spec/params hash.
 
 ## Port Design
 
@@ -1264,7 +1280,8 @@ M6: launcher subset.
 - Status: persistent KUAL extension layout passed for the Clock app. The
   extension installs under `/mnt/us/extensions/berrry-os`, KUAL menu metadata is
   present, and the app renders from persistent JS/lib paths with only the native
-  executable copied to `/var/tmp/berrry-os`.
+  executable copied to `/var/tmp/berrry-os`. State persistence is also proven
+  for `clock-app.json`.
 
 ## Stop Conditions
 

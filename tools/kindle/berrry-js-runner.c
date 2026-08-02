@@ -68,6 +68,7 @@ typedef struct {
     const char *module_root_path;
     const char *out_pgm_path;
     const char *font_path;
+    const char *state_path;
     const char *param_format;
     double scale_override;
     int dpi_override;
@@ -1142,6 +1143,73 @@ static JSValue js_env_noop(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+static void dump_exception(JSContext *ctx);
+
+static JSValue load_state(JSContext *ctx, const char *path) {
+    if (!path || !*path) {
+        return JS_NewObject(ctx);
+    }
+    if (!file_exists(path)) {
+        return JS_NewObject(ctx);
+    }
+
+    size_t len = 0;
+    char *src = read_file(path, &len);
+    if (!src) {
+        return JS_NewObject(ctx);
+    }
+
+    JSValue state = JS_ParseJSON(ctx, src, len, path);
+    free(src);
+    if (JS_IsException(state)) {
+        fprintf(stderr, "state parse failed: %s\n", path);
+        dump_exception(ctx);
+        return JS_NewObject(ctx);
+    }
+    if (!JS_IsObject(state)) {
+        JS_FreeValue(ctx, state);
+        return JS_NewObject(ctx);
+    }
+    return state;
+}
+
+static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    JSValue state = JS_GetPropertyStr(ctx, env_obj, "state");
+    JSValue space = JS_NewInt32(ctx, 2);
+    JSValue json = JS_JSONStringify(ctx, state, JS_UNDEFINED, space);
+    JS_FreeValue(ctx, space);
+    JS_FreeValue(ctx, state);
+    if (JS_IsException(json)) {
+        fprintf(stderr, "state stringify failed: %s\n", path);
+        dump_exception(ctx);
+        JS_FreeValue(ctx, json);
+        return -1;
+    }
+
+    size_t len = 0;
+    const char *s = JS_ToCStringLen(ctx, &len, json);
+    if (!s) {
+        JS_FreeValue(ctx, json);
+        return -1;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "state write failed: %s: %s\n", path, strerror(errno));
+        JS_FreeCString(ctx, s);
+        JS_FreeValue(ctx, json);
+        return -1;
+    }
+    fwrite(s, 1, len, f);
+    fputc('\n', f);
+    fclose(f);
+    JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, json);
+    return 0;
+}
+
 static JSValue load_commonjs(JSContext *ctx, const char *path);
 
 static ModuleEntry *find_module(Runner *r, const char *path) {
@@ -1264,7 +1332,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
         JS_SetPropertyStr(ctx, params, "format", JS_NewString(ctx, opts->param_format));
     }
     JS_SetPropertyStr(ctx, env, "params", params);
-    JS_SetPropertyStr(ctx, env, "state", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "state", load_state(ctx, opts->state_path));
 
     JSValue touch = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, 0));
@@ -1468,7 +1536,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--scale n|--dpi n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1487,6 +1555,8 @@ static Options parse_options(int argc, char **argv) {
             opts.out_pgm_path = argv[++i];
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
             opts.font_path = argv[++i];
+        } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
+            opts.state_path = argv[++i];
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             opts.scale_override = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
@@ -1530,6 +1600,7 @@ int main(int argc, char **argv) {
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
     printf("screen_dpi=%d scale=%.3f ref=600x800\n", r.screen_dpi, r.ui_scale);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
+    printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
 
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) {
@@ -1574,6 +1645,9 @@ int main(int argc, char **argv) {
         goto done;
     }
     if (write_pgm(&r, opts.out_pgm_path) != 0) {
+        goto done;
+    }
+    if (save_state(ctx, env_obj, opts.state_path) != 0) {
         goto done;
     }
 

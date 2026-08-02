@@ -15,7 +15,8 @@ mkdir -p \
   "$EXT/apps/time/stopwatch@full" \
   "$EXT/widgets/display/clock@small__format~str" \
   "$EXT/widgets/display/date@small__format~str" \
-  "$EXT/reports"
+  "$EXT/reports" \
+  "$EXT/state"
 
 cp "$ROOT/tools/kindle/berrry-os-menu.json" "$EXT/menu.json"
 cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
@@ -31,7 +32,11 @@ chmod 0755 "$EXT/bin/berrry-os.sh" "$EXT/bin/berrry-js-runner"
 rm -f \
   "$EXT/reports/berrry-os-last.txt" \
   "$EXT/reports/berrry-os-report.txt" \
-  "$EXT/reports/berrry-os-last.pgm"
+  "$EXT/reports/berrry-os-last.pgm" \
+  "$EXT/state/clock-app.json" \
+  "$EXT/state/stopwatch.json" \
+  "$EXT/state/clock.json" \
+  "$EXT/state/date.json"
 
 {
   echo "Berrry OS Kindle extension"

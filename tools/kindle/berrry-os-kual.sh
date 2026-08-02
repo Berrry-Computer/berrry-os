@@ -7,6 +7,7 @@ BIN_SRC="${BERRRY_OS_BIN_SRC:-$ROOT/bin/berrry-js-runner}"
 BIN="$RUNDIR/berrry-js-runner"
 STDLIB="$ROOT/lib/_stdlib.js"
 REPORT_DIR="$ROOT/reports"
+STATE_DIR="$ROOT/state"
 OUT="$REPORT_DIR/berrry-os-last.txt"
 REPORT="$REPORT_DIR/berrry-os-report.txt"
 PGM="$REPORT_DIR/berrry-os-last.pgm"
@@ -20,16 +21,20 @@ fi
 FORMAT_ARG=""
 case "$TARGET" in
   clock-app|app.clock)
+    STATE_KEY="clock-app"
     WIDGET="$ROOT/apps/time/clock@full/index.js"
     ;;
   stopwatch|app.stopwatch)
+    STATE_KEY="stopwatch"
     WIDGET="$ROOT/apps/time/stopwatch@full/index.js"
     ;;
   clock|display.clock)
+    STATE_KEY="clock"
     WIDGET="$ROOT/widgets/display/clock@small__format~str/index.js"
     FORMAT_ARG="--format 24h"
     ;;
   date|display.date)
+    STATE_KEY="date"
     WIDGET="$ROOT/widgets/display/date@small__format~str/index.js"
     FORMAT_ARG="--format long"
     ;;
@@ -50,7 +55,8 @@ case "$TARGET" in
     ;;
 esac
 
-mkdir -p "$RUNDIR" "$REPORT_DIR"
+STATE="$STATE_DIR/$STATE_KEY.json"
+mkdir -p "$RUNDIR" "$REPORT_DIR" "$STATE_DIR"
 status=1
 
 {
@@ -61,6 +67,7 @@ status=1
   echo "rundir=$RUNDIR"
   echo "target=$TARGET"
   echo "widget=$WIDGET"
+  echo "state=$STATE"
   echo
   echo "== source =="
   ls -l "$BIN_SRC" "$STDLIB" "$WIDGET" 2>&1 || true
@@ -80,6 +87,7 @@ status=1
       --stdlib "$STDLIB" \
       --module-root "$ROOT" \
       --out-pgm "$PGM" \
+      --state "$STATE" \
       $FORMAT_ARG \
       "$WIDGET" > "$OUT" 2>&1
     status=$?
