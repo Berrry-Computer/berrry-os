@@ -8,7 +8,8 @@
   "url": "https://www.soundroom.org/events",
   "access": "direct",
   "backend": {
-    "kind": "eventbrite"
+    "kind": "eventbrite",
+    "id": "33356565851"
   },
   "recipe": "Squarespace; fetch /events plain-HTML listings; tickets Eventbrite.",
   "genre": "jazz",
