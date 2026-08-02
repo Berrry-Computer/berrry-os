@@ -127,6 +127,8 @@ tools/kindle/prepare-springbreak.sh
 tools/kindle/prepare-community-tools.sh
 tools/kindle/configure-usbnet-macos.sh
 tools/kindle/ssh-kindle-usbnet.sh
+tools/kindle/install-usbnet-ssh-key.sh
+tools/kindle/run-usbnet-probe.sh
 tools/kindle/build-springbreak-wrapper.sh
 tools/kindle/build-berrry-kindle-helper.sh
 tools/kindle/build-berrry-native-hello.sh

@@ -17,6 +17,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   service for USBNetLite without taking over the default route.
 - `ssh-kindle-usbnet.sh`: SSH wrapper for the USBNetLite endpoint using a
   repo-local ignored known-hosts file under `tools/kindle/artifacts`.
+- `install-usbnet-ssh-key.sh`: appends a host public key to USBNetLite's
+  Dropbear `authorized_keys` file.
+- `run-usbnet-probe.sh`: builds, deploys, runs, and imports the native,
+  framebuffer, or input probe over SSH/USBNet.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -127,4 +131,18 @@ Connect:
 
 ```sh
 tools/kindle/ssh-kindle-usbnet.sh
+```
+
+Install a public key after password login is working:
+
+```sh
+tools/kindle/install-usbnet-ssh-key.sh
+```
+
+Run existing probes without remounting USB storage:
+
+```sh
+tools/kindle/run-usbnet-probe.sh native
+tools/kindle/run-usbnet-probe.sh fb
+tools/kindle/run-usbnet-probe.sh input 12000
 ```
