@@ -749,8 +749,30 @@ async function hManual(entry, month) {
   return { dated: [], weekly };
 }
 
+// Humanitix: collections.humanitix.com/<id> is an SSR page linking each show to
+// events.humanitix.com/<slug>; every event page carries a keyless schema.org
+// Event (name + startDate). backend.id = the collection slug (or a full URL).
+async function hHumanitix(entry, month) {
+  const id = (entry.backend || {}).id || "";
+  const colUrl = /^https?:/.test(id) ? id : `https://collections.humanitix.com/${id}`;
+  const col = await getPage(entry.host, colUrl, BROWSER);
+  if (!col.text) return null;
+  const slugs = [...new Set([...col.text.matchAll(/events\.humanitix\.com\/([a-z0-9-]+)/g)].map((m) => m[1]))]
+    .filter((s) => s && s !== "host");
+  if (!slugs.length) return null;
+  const out = [];
+  for (const s of slugs.slice(0, 60)) {
+    const ev = await getPage(entry.host + "__" + s, `https://events.humanitix.com/${s}`, BROWSER);
+    if (!ev.text) continue;
+    for (const e of parseLdEvents(ev.text, month))
+      out.push({ ...e, url: e.url || `https://events.humanitix.com/${s}` });
+  }
+  return out;
+}
+
 const HANDLERS = {
   manual: hManual,
+  humanitix: hHumanitix,
   eventbrite: hEventbrite, venuepilot: hVenuepilot, ticketmaster: hTicketmaster,
   squarespace: hSquarespace, "squarespace-events": hSquarespace,
   "the-events-calendar": hWpTribe, "tribe-events": hWpTribe, wordpress: hWpTribe, "wp-json": hWpTribe,
