@@ -19,6 +19,7 @@ if [ -z "$EIPS" ] && [ -x /usr/sbin/eips ]; then
 fi
 
 FORMAT_ARG=""
+INPUT_ARGS=""
 case "$TARGET" in
   clock-app|app.clock)
     STATE_KEY="clock-app"
@@ -55,6 +56,26 @@ case "$TARGET" in
     ;;
 esac
 
+if [ -n "${BERRRY_OS_HIT:-}" ]; then
+  case "$BERRRY_OS_HIT" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:-]*)
+      echo "invalid BERRRY_OS_HIT=$BERRRY_OS_HIT" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --hit $BERRRY_OS_HIT"
+fi
+
+if [ -n "${BERRRY_OS_TAP:-}" ]; then
+  case "$BERRRY_OS_TAP" in
+    *[!0123456789,]*|*,*,*|,*|*,)
+      echo "invalid BERRRY_OS_TAP=$BERRRY_OS_TAP" >&2
+      exit 2
+      ;;
+  esac
+  INPUT_ARGS="$INPUT_ARGS --tap $BERRRY_OS_TAP"
+fi
+
 STATE="$STATE_DIR/$STATE_KEY.json"
 mkdir -p "$RUNDIR" "$REPORT_DIR" "$STATE_DIR"
 status=1
@@ -68,6 +89,8 @@ status=1
   echo "target=$TARGET"
   echo "widget=$WIDGET"
   echo "state=$STATE"
+  [ -n "${BERRRY_OS_HIT:-}" ] && echo "input_hit=$BERRRY_OS_HIT"
+  [ -n "${BERRRY_OS_TAP:-}" ] && echo "tap=$BERRRY_OS_TAP"
   echo
   echo "== source =="
   ls -l "$BIN_SRC" "$STDLIB" "$WIDGET" 2>&1 || true
@@ -89,6 +112,7 @@ status=1
       --out-pgm "$PGM" \
       --state "$STATE" \
       $FORMAT_ARG \
+      $INPUT_ARGS \
       "$WIDGET" > "$OUT" 2>&1
     status=$?
     cat "$OUT" 2>&1 || true

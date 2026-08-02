@@ -34,6 +34,26 @@ case "$TARGET" in
     ;;
 esac
 
+REMOTE_CMD="/mnt/us/extensions/berrry-os/bin/berrry-os.sh '$TARGET'"
+if [ -n "${BERRRY_OS_HIT:-}" ]; then
+  case "$BERRRY_OS_HIT" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:-]*)
+      echo "invalid BERRRY_OS_HIT=$BERRRY_OS_HIT" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_HIT=$BERRRY_OS_HIT $REMOTE_CMD"
+fi
+if [ -n "${BERRRY_OS_TAP:-}" ]; then
+  case "$BERRRY_OS_TAP" in
+    *[!0123456789,]*|*,*,*|,*|*,)
+      echo "invalid BERRRY_OS_TAP=$BERRRY_OS_TAP" >&2
+      exit 2
+      ;;
+  esac
+  REMOTE_CMD="BERRRY_OS_TAP=$BERRRY_OS_TAP $REMOTE_CMD"
+fi
+
 EXT="$("$ROOT/tools/kindle/build-berrry-os-extension.sh")"
 "$ROOT/tools/kindle/configure-usbnet-macos.sh" >/dev/null
 
@@ -57,7 +77,7 @@ ssh \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
   "$USER@$HOST" \
-  "/mnt/us/extensions/berrry-os/bin/berrry-os.sh '$TARGET'"
+  "$REMOTE_CMD"
 
 scp \
   -o StrictHostKeyChecking=accept-new \

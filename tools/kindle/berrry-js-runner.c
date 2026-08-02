@@ -26,6 +26,17 @@ typedef struct ModuleEntry {
     struct ModuleEntry *next;
 } ModuleEntry;
 
+#define MAX_HIT_ZONES 512
+#define HIT_ID_LEN 128
+
+typedef struct {
+    int x;
+    int y;
+    int w;
+    int h;
+    char id[HIT_ID_LEN];
+} HitZone;
+
 typedef struct {
     stbtt_fontinfo info;
     unsigned char *data;
@@ -63,6 +74,9 @@ typedef struct {
     int screen_w_mm;
     int screen_h_mm;
     char dpi_source[32];
+    HitZone hit_zones[MAX_HIT_ZONES];
+    int hit_zone_count;
+    int hit_zone_dropped;
 } Runner;
 
 typedef struct {
@@ -73,8 +87,12 @@ typedef struct {
     const char *font_path;
     const char *state_path;
     const char *param_format;
+    const char *input_hit;
     double scale_override;
     int dpi_override;
+    int tap_enabled;
+    int tap_x;
+    int tap_y;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -1182,6 +1200,78 @@ static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
+static void reset_hit_zones(Runner *r) {
+    r->hit_zone_count = 0;
+    r->hit_zone_dropped = 0;
+}
+
+static const char *hit_zone_at(Runner *r, int x, int y) {
+    for (int i = r->hit_zone_count - 1; i >= 0; i--) {
+        HitZone *z = &r->hit_zones[i];
+        if (z->w <= 0 || z->h <= 0 || !z->id[0]) {
+            continue;
+        }
+        if (x >= z->x && y >= z->y && x < z->x + z->w && y < z->y + z->h) {
+            return z->id;
+        }
+    }
+    return NULL;
+}
+
+static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 5) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    const char *id = JS_ToCString(ctx, argv[4]);
+    if (!id || !*id) {
+        if (id) JS_FreeCString(ctx, id);
+        return JS_UNDEFINED;
+    }
+    if (r->hit_zone_count >= MAX_HIT_ZONES) {
+        r->hit_zone_dropped++;
+        JS_FreeCString(ctx, id);
+        return JS_UNDEFINED;
+    }
+
+    HitZone *z = &r->hit_zones[r->hit_zone_count++];
+    z->x = js_int_arg(ctx, argv, 0, 0);
+    z->y = js_int_arg(ctx, argv, 1, 0);
+    z->w = js_int_arg(ctx, argv, 2, 0);
+    z->h = js_int_arg(ctx, argv, 3, 0);
+    snprintf(z->id, sizeof(z->id), "%s", id);
+    JS_FreeCString(ctx, id);
+    return JS_UNDEFINED;
+}
+
+static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
+                          int touch_active, int touch_x, int touch_y) {
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) {
+        JS_FreeValue(ctx, input);
+        return;
+    }
+
+    JSValue touch = JS_GetPropertyStr(ctx, input, "touch");
+    if (!JS_IsObject(touch)) {
+        JS_FreeValue(ctx, touch);
+        touch = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, input, "touch", JS_DupValue(ctx, touch));
+    }
+
+    JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
+    JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
+    JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
+    JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+
+    JS_FreeValue(ctx, touch);
+    JS_FreeValue(ctx, input);
+}
+
 static JSValue js_env_noop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)ctx;
     (void)this_val;
@@ -1404,7 +1494,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
     JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_noop, "cancelTimers", 0));
-    JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_noop, "hitZone", 5));
+    JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_hit_zone, "hitZone", 5));
     JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_noop, "back", 0));
     JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_noop, "navigate", 2));
     JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
@@ -1586,8 +1676,26 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--tap x,y] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
+}
+
+static int parse_tap_arg(const char *s, int *x, int *y) {
+    if (!s || !*s) {
+        return -1;
+    }
+    int tx = 0;
+    int ty = 0;
+    char tail = 0;
+    if (sscanf(s, "%d,%d%c", &tx, &ty, &tail) != 2) {
+        return -1;
+    }
+    if (tx < 0 || ty < 0) {
+        return -1;
+    }
+    *x = tx;
+    *y = ty;
+    return 0;
 }
 
 static Options parse_options(int argc, char **argv) {
@@ -1607,6 +1715,14 @@ static Options parse_options(int argc, char **argv) {
             opts.font_path = argv[++i];
         } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
             opts.state_path = argv[++i];
+        } else if (strcmp(argv[i], "--hit") == 0 && i + 1 < argc) {
+            opts.input_hit = argv[++i];
+        } else if (strcmp(argv[i], "--tap") == 0 && i + 1 < argc) {
+            if (parse_tap_arg(argv[++i], &opts.tap_x, &opts.tap_y) != 0) {
+                usage(argv[0]);
+                exit(2);
+            }
+            opts.tap_enabled = 1;
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             opts.scale_override = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
@@ -1673,6 +1789,8 @@ int main(int argc, char **argv) {
     JSValue ctx_obj = JS_UNDEFINED;
     JSValue env_obj = JS_UNDEFINED;
     JSValue mod = JS_UNDEFINED;
+    char tap_hit[HIT_ID_LEN];
+    tap_hit[0] = '\0';
 
     if (eval_file(ctx, opts.stdlib_path, opts.stdlib_path != NULL) != 0) {
         goto done;
@@ -1692,6 +1810,31 @@ int main(int argc, char **argv) {
     if (call_optional(ctx, mod, "init", env_obj) != 0) {
         goto done;
     }
+
+    if (opts.tap_enabled && !opts.input_hit) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        reset_hit_zones(&r);
+        if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
+        const char *mapped = hit_zone_at(&r, opts.tap_x, opts.tap_y);
+        if (mapped) {
+            snprintf(tap_hit, sizeof(tap_hit), "%s", mapped);
+        }
+    }
+
+    int has_input = opts.input_hit || opts.tap_enabled;
+    if (has_input) {
+        const char *hit = opts.input_hit ? opts.input_hit : (tap_hit[0] ? tap_hit : NULL);
+        set_env_input(ctx, env_obj, hit, opts.tap_enabled, opts.tap_x, opts.tap_y);
+        reset_hit_zones(&r);
+        if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    }
+
+    reset_hit_zones(&r);
     if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
         goto done;
     }
@@ -1703,6 +1846,13 @@ int main(int argc, char **argv) {
     }
 
     printf("render ok\n");
+    if (opts.input_hit) {
+        printf("input_hit=%s\n", opts.input_hit);
+    }
+    if (opts.tap_enabled) {
+        printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y, tap_hit[0] ? tap_hit : "(none)");
+    }
+    printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
     printf("timer_ms=%d\n", r.timer_ms);
     if (opts.out_pgm_path) {
         printf("pgm=%s\n", opts.out_pgm_path);

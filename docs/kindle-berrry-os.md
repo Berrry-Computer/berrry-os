@@ -1172,6 +1172,36 @@ State persistence check on 2026-08-02 UTC:
   is saved under the persistent extension directory and survives extension
   updates.
 
+Synthetic tap check on 2026-08-02 UTC:
+
+```sh
+BERRRY_OS_TAP=724,335 tools/kindle/install-berrry-os-usbnet.sh clock-app
+```
+
+Fresh Kindle output:
+
+```text
+surface=1236x1648 stride=1248 bpp=8 fb=yes
+screen_dpi=300 scale=1.875 source=kindle-300 physical=105x140mm
+render ok
+tap=724,335 hit=fmt_toggle
+hit_zones=6 dropped=0
+js exit=0
+```
+
+The runner now records `env.hitZone(x, y, w, h, id)` calls during render. For
+`--tap x,y`, it first renders once with no input to collect hit zones, maps the
+native framebuffer coordinate to the topmost hit zone, renders once with
+`env.input.touch` and `env.input.hit`, then renders a final input-cleared frame
+so state changes that happen after a control is drawn are visible. The imported
+state changed `hour24` from `true` to `false`, and the imported PNG showed the
+Clock app in `12h` mode.
+
+KUAL/USBNet input knobs:
+
+- `BERRRY_OS_TAP=x,y` injects a native-coordinate tap.
+- `BERRRY_OS_HIT=id` injects a known hit ID directly.
+
 Current intentional limits:
 
 - `require()` resolves relative files, bare files under the module root/lib,
@@ -1180,6 +1210,8 @@ Current intentional limits:
 - `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
   PTY services are absent.
 - Timers are recorded but not scheduled in a loop.
+- Touch is proven through synthetic native-coordinate taps; the long-running
+  evdev event loop is not wired to the renderer yet.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
   `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
@@ -1271,14 +1303,24 @@ M5: minimal widget runtime.
 - Load one static Berrry CommonJS module.
 - Evaluate `_stdlib.js`.
 - Expose minimal `ctx` drawing plus `env.system`, `env.input`, `env.state`,
-  no-op timers, no-op navigation/back/hit zones.
+  no-op timers and no-op navigation/back.
 - Render the module to a grayscale surface.
 - Status: passed on Kindle over USBNet with the real `app.clock@full` JS file,
   `require('./_android.js')`, direct `/dev/fb0` rendering, `js exit=0`, and an
   imported `1236x1648` PGM. Follow-up passed with Kindle-native TTF text and
   physical metrics `screen_dpi=300 scale=1.875`.
 
-M6: launcher subset.
+M6: synthetic widget input.
+
+- Record `env.hitZone()` rectangles during render.
+- Inject `--hit id` or map `--tap x,y` to a hit zone.
+- Render once with input, then render a final input-cleared frame and persist
+  resulting state.
+- Status: passed on host and Kindle. `BERRRY_OS_TAP=724,335` mapped to
+  `fmt_toggle`, changed Clock `hour24` from `true` to `false`, and rendered the
+  final Kindle frame in `12h` mode.
+
+M7: launcher subset.
 
 - Run the home launcher with a reduced app list.
 - Add state persistence under `/mnt/us`.
