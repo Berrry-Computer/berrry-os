@@ -6,8 +6,14 @@
   "hood": "mission",
   "address": "2698 Folsom St",
   "url": "https://www.redpoppyarthouse.org/events/",
-  "access": "js-aggregator",
+  "access": "direct",
+  "backend": {
+    "kind": "the-events-calendar",
+    "id": "redpoppyarthouse.org",
+    "detected": false,
+    "notes": "WordPress + The Events Calendar; keyless REST works: /wp-json/tribe/events/v1/events?start_date=&end_date= returns the month (verified 2026-08). Earlier 'js-aggregator/bot-wall' note was wrong for the API path - only the HTML /events/ page is Incapsula-gated, the wp-json feed isn't."
+  },
   "genre": "world / jazz / folk / acoustic",
   "active": true,
-  "notes": "Tiny (~50-cap) intimate arts micro-venue, ~150 events/yr, Thu-Sun. Own site behind Imperva/Incapsula bot-wall - confirm dates via DoTheBay/Songkick. Advance tickets per-event."
+  "notes": "Tiny (~50-cap) intimate arts micro-venue, ~150 events/yr, Thu-Sun. Advance tickets per-event."
 }

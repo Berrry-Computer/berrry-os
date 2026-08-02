@@ -14,6 +14,9 @@
   "genre": "rock / touring acts",
   "notes": "Beer hall + kitchen; walk-up tickets.",
   "backend": {
-    "kind": "cornerstone-webflow"
+    "kind": "cornerstone-webflow",
+    "id": "cornerstoneberkeley",
+    "detected": false,
+    "notes": "Own Webflow /events page server-renders every show as a .w-dyn-item card AND a schema.org Event ld+json (title/date/price). Parse that, not Tixr — Tixr's api is DataDome-walled (403 captcha) for static fetch. detect-backend flags tixr from the ticket links; pin cornerstone-webflow (detected:false) so a re-detect won't clobber it."
   }
 }
