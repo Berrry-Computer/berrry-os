@@ -35,7 +35,7 @@ status=1
     ls -l "$WORK" 2>&1 || true
     echo
     echo "== input output =="
-    "$WORK" /dev/input/event1 > "$OUT" 2>&1
+    "$WORK" /dev/input/event1 12000 > "$OUT" 2>&1
     status=$?
     cat "$OUT" 2>&1 || true
   else
@@ -56,7 +56,7 @@ if [ -n "$EIPS" ]; then
     "$EIPS" 2 5 "wrote /mnt/us/berrry-input-report.txt"
   else
     "$EIPS" 2 2 "input hello failed"
-    "$EIPS" 2 4 "tap during the 20s capture"
+    "$EIPS" 2 4 "tap during the 12s capture"
     "$EIPS" 2 5 "see /mnt/us/berrry-input-report.txt"
   fi
 fi

@@ -629,7 +629,7 @@ The helper installs:
 ```
 
 `berrry-input-hello` opens `/dev/input/event1`, queries `EVIOCGABS` ranges for
-single-touch and multitouch axes, captures events for 20 seconds, logs raw
+single-touch and multitouch axes, captures events for 12 seconds, logs raw
 `input_event` records, maps touch coordinates to the current framebuffer size,
 and draws a mark for each reported touch sample.
 
@@ -639,7 +639,7 @@ Run on Kindle:
 2. Eject the Kindle USB volume cleanly.
 3. Unplug USB so the Kindle leaves USB storage mode.
 4. Search `;log runme`, or tap `Berrry Input Hello` in the library.
-5. Tap and drag on the screen during the 20 second capture window.
+5. Tap and drag on the screen during the 12 second capture window.
 6. Reconnect USB after the screen says `input hello ok` or `input hello failed`.
 7. Reopen `BerrryKindleHelper.app` to import:
 
@@ -656,8 +656,35 @@ Pass criteria:
 - Input output ends with `input hello ok events=<n> samples=<n>`.
 
 If it exits 2, the binary ran but saw no events. Rerun and tap/drag during the
-20 second window. If it cannot open `/dev/input/event1`, re-check the event
+12 second window. If it cannot open `/dev/input/event1`, re-check the event
 device mapping in `/proc/bus/input/devices`.
+
+Observed input capture, first run:
+
+```text
+Berrry input runner
+Sun Aug  2 03:08:49 UTC 2026
+runner uid=0 gid=0
+source: /mnt/us/berrry-input-hello
+work: /tmp/berrry-input-hello
+```
+
+Observed input output:
+
+```text
+input path=/dev/input/event1
+input name=pt_mt
+abs ABS_MT_POSITION_X min=0 max=1235
+abs ABS_MT_POSITION_Y min=0 max=1647
+abs ABS_MT_SLOT min=0 max=31
+sample 0001 raw=(517,1075) screen=(517,1075) touching=1 tracking=0
+sample 0101 raw=(594,252) screen=(594,252) touching=0 tracking=-1
+```
+
+The first run captured 395 raw events and 101 touch samples. It did not include
+the final `input hello ok` or wrapper `input exit=` lines, so the probe was
+tightened to a 12 second capture and now prints its final summary before any
+final display refresh.
 
 ## Observed Device Report
 

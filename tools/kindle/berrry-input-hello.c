@@ -191,9 +191,9 @@ static void draw_touch(Fb *fb, int x, int y, int sample) {
 }
 
 static void refresh_display(void) {
-    int rc = system("/usr/sbin/eips \"\" >/dev/null 2>&1");
+    int rc = system("/usr/sbin/eips \"\" >/dev/null 2>&1 &");
     if (rc != 0) {
-        (void)system("eips \"\" >/dev/null 2>&1");
+        (void)system("eips \"\" >/dev/null 2>&1 &");
     }
 }
 
@@ -292,9 +292,14 @@ static int map_abs(int value, AbsRange range, int out_max) {
 
 int main(int argc, char **argv) {
     const char *path = argc > 1 ? argv[1] : "/dev/input/event1";
+    int duration_ms = argc > 2 ? atoi(argv[2]) : 12000;
+    if (duration_ms < 1000) {
+        duration_ms = 1000;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     printf("input path=%s\n", path);
+    printf("capture duration_ms=%d\n", duration_ms);
     printf("uid=%ld gid=%ld euid=%ld egid=%ld\n",
            (long)getuid(), (long)getgid(), (long)geteuid(), (long)getegid());
 
@@ -338,10 +343,10 @@ int main(int argc, char **argv) {
     int events = 0;
     int samples = 0;
     long long start = now_ms();
-    long long deadline = start + 20000LL;
+    long long deadline = start + duration_ms;
     long long last_refresh = start;
 
-    puts("capture begin duration_ms=20000");
+    printf("capture begin duration_ms=%d\n", duration_ms);
     while (now_ms() < deadline) {
         int timeout = (int)(deadline - now_ms());
         if (timeout > 250) {
@@ -430,12 +435,14 @@ int main(int argc, char **argv) {
 
 done:
     close(fd);
+    printf("input hello ok events=%d samples=%d duration_ms=%lld\n",
+           events, samples, now_ms() - start);
+    fflush(stdout);
+
     if (fb_ok) {
         refresh_display();
         fb_close(&fb);
     }
 
-    printf("input hello ok events=%d samples=%d duration_ms=%lld\n",
-           events, samples, now_ms() - start);
     return events > 0 ? 0 : 2;
 }
