@@ -1322,6 +1322,11 @@ Non-goals for this completion pass
   - Camera, phone, SMS, GPS, haptics, OpenGL, or Android media parity.
 ```
 
+Design-required work is tracked separately in
+[`docs/kindle-design-needed.md`](kindle-design-needed.md). Keep direct Android
+ports in code; put provider, PTY, store, advanced keyboard, and lifecycle policy
+choices in that doc until the contract is chosen.
+
 ASCII plan to finish everything else:
 
 ```text
@@ -1430,12 +1435,13 @@ Current intentional limits:
   the Kindle runner clears the request at frame start, lets the foreground app
   render, then overlays `input.keyboard@medium()` as system chrome. Keyboard
   hits route back as `env.input.text`, `env.input.rawText`, or `env.input.key`.
-  The keyboard now has an `esc` key. Standard `inputField()` users dismiss on
-  Escape, and Notes treats Escape as "stop editing" until the document is
-  tapped again. The Kindle runner also suppresses keyboard re-open after a
-  `kbd:escape` hit or a swipe-down dismissal until the user taps back into
-  non-keyboard content, so an app with stale focus cannot immediately force the
-  overlay open again.
+  The keyboard now has text and number/symbol modes, Shift, Backspace, Enter,
+  Escape, Tab, cursor keys, and PageUp/PageDown. Standard `inputField()` users
+  dismiss on Escape, and Notes treats Escape as "stop editing" until the
+  document is tapped again. The Kindle runner also suppresses keyboard re-open
+  after a `kbd:escape` hit or a swipe-down dismissal until the user taps back
+  into non-keyboard content, so an app with stale focus cannot immediately
+  force the overlay open again.
 - `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
   services are absent.
 - Timers are scheduled during Linux interactive runs for the active foreground
@@ -1789,6 +1795,7 @@ Remaining plan, excluding explicit postponements:
 | P1 | App data stores      | Define portable named stores,  | Notes/Todo/Settings/Games use  |
 |    |                      | migrations, quotas, backup,    | app-owned stores instead of    |
 |    |                      | export/import, and fs rules.   | ad hoc path conventions.       |
+|    |                      | See kindle-design-needed.md.   |                                |
 +----+----------------------+--------------------------------+--------------------------------+
 | P2 | App enablement       | Sweep visible offline apps,    | Every visible Home app has     |
 |    |                      | fix Kindle-only UI/runtime     | launch/back/state/input smoke  |
@@ -1801,6 +1808,7 @@ Remaining plan, excluding explicit postponements:
 | P4 | OS keyboard          | Finish symbols, shift modes,   | Text fields share one OS-level |
 |    |                      | cursor movement, selection,    | keyboard with reliable focus   |
 |    |                      | and field navigation.          | and dismissal.                 |
+|    |                      | Advanced policy is design work.|                                |
 +----+----------------------+--------------------------------+--------------------------------+
 | P5 | PTY/Terminal         | Add Kindle Linux PTY bridge,   | Terminal runs shell commands   |
 |    |                      | scrollback, resize, keyboard   | inside Berrry canvas, separate |

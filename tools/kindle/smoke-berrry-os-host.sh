@@ -92,6 +92,7 @@ mkdir -p \
   "$STATE_DIR" \
   "$LOG_DIR" \
   "$SMOKE_ROOT/apps/smoke/parent@full" \
+  "$SMOKE_ROOT/apps/smoke/keymap@full" \
   "$SMOKE_ROOT/widgets/smoke/child@small"
 
 cat > "$SMOKE_ROOT/apps/smoke/parent@full/index.js" <<'JS'
@@ -117,9 +118,30 @@ module.exports = {
 };
 JS
 
+cat > "$SMOKE_ROOT/apps/smoke/keymap@full/index.js" <<'JS'
+module.exports = {
+  init: function(env) {
+    if (!env.state.keys) env.state.keys = [];
+    if (!env.state.texts) env.state.texts = [];
+  },
+  render: function(ctx, env) {
+    if (env.input && env.input.hit) {
+      if (env.input.key) env.state.keys.push(env.input.key);
+      if (env.input.text) env.state.texts.push(env.input.text);
+      if (env.input.rawText) env.state.rawText = env.input.rawText;
+    }
+    ctx.setColor(0);
+    ctx.setFont(24);
+    ctx.fillText('keys=' + env.state.keys.length, 20, 40);
+    ctx.fillText('texts=' + env.state.texts.length, 20, 70);
+  }
+};
+JS
+
 HOME="$JS_ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
 NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
+KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
 
 log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
 expect_log "$log" "navigate=app.clock@full()"
@@ -146,6 +168,27 @@ JSON
 run_smoke_runner child-restore parent "$PARENT" >/dev/null
 expect_file "$STATE_DIR/parent.children.json" "\"n\": 7"
 
+run_smoke_runner keymap keymap "$KEYMAP" \
+  --hit-seq kbd:left,kbd:right,kbd:up,kbd:down,kbd:tab,kbd:pageup,kbd:pagedown,kbd:shift,kbd:symbols,kbd:abc,kbd:A,kbd:!,kbd:space,kbd:backspace,kbd:enter,kbd:escape >/dev/null
+expect_file "$STATE_DIR/keymap.json" "\"ArrowLeft\""
+expect_file "$STATE_DIR/keymap.json" "\"ArrowRight\""
+expect_file "$STATE_DIR/keymap.json" "\"ArrowUp\""
+expect_file "$STATE_DIR/keymap.json" "\"ArrowDown\""
+expect_file "$STATE_DIR/keymap.json" "\"Tab\""
+expect_file "$STATE_DIR/keymap.json" "\"PageUp\""
+expect_file "$STATE_DIR/keymap.json" "\"PageDown\""
+expect_file "$STATE_DIR/keymap.json" "\"Backspace\""
+expect_file "$STATE_DIR/keymap.json" "\"Enter\""
+expect_file "$STATE_DIR/keymap.json" "\"Escape\""
+expect_file "$STATE_DIR/keymap.json" "\"A\""
+expect_file "$STATE_DIR/keymap.json" "\"!\""
+if grep -F '"shift"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
+   grep -F '"symbols"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
+   grep -F '"abc"' "$STATE_DIR/keymap.json" >/dev/null 2>&1; then
+  cat "$STATE_DIR/keymap.json" >&2 || true
+  fail "keyboard control hits leaked as text"
+fi
+
 log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
 expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
@@ -162,4 +205,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, notes keyboard, swipe, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, notes keyboard, swipe, renderer audit"

@@ -1883,6 +1883,32 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
             key = "Enter";
         } else if (strcmp(k, "escape") == 0) {
             key = "Escape";
+        } else if (strcmp(k, "left") == 0) {
+            key = "ArrowLeft";
+        } else if (strcmp(k, "right") == 0) {
+            key = "ArrowRight";
+        } else if (strcmp(k, "up") == 0) {
+            key = "ArrowUp";
+        } else if (strcmp(k, "down") == 0) {
+            key = "ArrowDown";
+        } else if (strcmp(k, "tab") == 0) {
+            key = "Tab";
+        } else if (strcmp(k, "pageup") == 0 || strcmp(k, "pgup") == 0) {
+            key = "PageUp";
+        } else if (strcmp(k, "pagedown") == 0 || strcmp(k, "pgdown") == 0 || strcmp(k, "pgdn") == 0) {
+            key = "PageDown";
+        } else if (strcmp(k, "back") == 0) {
+            key = "Back";
+        } else if (strcmp(k, "delete") == 0 || strcmp(k, "del") == 0) {
+            key = "Delete";
+        } else if (strcmp(k, "home") == 0) {
+            key = "Home";
+        } else if (strcmp(k, "end") == 0) {
+            key = "End";
+        } else if (strcmp(k, "shift") == 0 || strcmp(k, "symbols") == 0 ||
+                   strcmp(k, "abc") == 0) {
+            key = NULL;
+            text = NULL;
         } else if (*k && strlen(k) < sizeof(text_buf)) {
             snprintf(text_buf, sizeof(text_buf), "%s", k);
             text = text_buf;
