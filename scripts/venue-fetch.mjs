@@ -47,13 +47,36 @@ function loadRegistry() {
   });
   return reg;
 }
+// Some Cloudflare "managed challenge" sites (e.g. thefreight.org) fingerprint Node's
+// undici TLS/HTTP2 stack and serve a "Just a moment" JS challenge even with a full
+// browser header set — but curl's OpenSSL fingerprint passes. Detect the challenge and
+// retry the GET through curl (present on-device + desktop). GET only.
+const cfChallenged = (status, text) => (status === 403 || status === 503) &&
+  /Just a moment|challenge-platform|cf-mitigated|_cf_chl_/i.test(text || "");
+function curlGet(url, headers = {}) {
+  const args = ["-s", "--compressed", "-L", "--max-time", "30", "-A", UA];
+  for (const [k, v] of Object.entries({ ...headers })) { if (k.toLowerCase() !== "user-agent") args.push("-H", `${k}: ${v}`); }
+  args.push("-w", "\n%{http_code}", url);
+  const r = spawnSync("curl", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0 || !r.stdout) return { ok: false, status: 0, text: "", err: r.error ? String(r.error) : "curl failed" };
+  const nl = r.stdout.lastIndexOf("\n");
+  const code = Number(r.stdout.slice(nl + 1).trim()) || 0;
+  return { ok: code >= 200 && code < 400, status: code, text: r.stdout.slice(0, nl), viaCurl: true };
+}
 async function get(url, headers = {}, opts = {}) {
+  const isGet = !(opts.method && opts.method !== "GET");
   try {
     const ctl = AbortSignal.timeout(25000);
     const r = await fetch(url, { method: opts.method || "GET", body: opts.body,
       headers: { "User-Agent": UA, ...headers }, signal: ctl, redirect: "follow" });
-    return { ok: r.ok, status: r.status, text: await r.text() };
+    const text = await r.text();
+    if (isGet && cfChallenged(r.status, text)) {
+      const c = curlGet(url, { "User-Agent": UA, ...headers });
+      if (c.ok && !cfChallenged(c.status, c.text)) return c;
+    }
+    return { ok: r.ok, status: r.status, text };
   } catch (e) {
+    if (isGet) { const c = curlGet(url, { "User-Agent": UA, ...headers }); if (c.ok) return c; }
     return { ok: false, status: 0, text: "", err: String(e) };
   }
 }
@@ -75,7 +98,7 @@ async function getPage(host, url, headers, maxAgeMs = 86400000) {
 const MONTHS = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
 function normDate(s) {
   if (s == null) return null;
-  s = String(s);
+  s = String(s).replace(/(\d)(st|nd|rd|th)\b/gi, "$1"); // strip ordinal suffixes: "Aug 2nd" -> "Aug 2"
   let m = s.match(/(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0];
   m = s.match(/([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})/);
   if (m) { const mo = MONTHS[m[1].slice(0, 3).toLowerCase()]; if (mo) return `${m[3]}-${mo}-${("0" + m[2]).slice(-2)}`; }
@@ -315,6 +338,64 @@ async function hAxs(entry, month) {
   return out;
 }
 
+// Freight & Salvage (thefreight.org/shows/). Elementor WordPress, no tribe/ld+json feed,
+// but the shows page server-renders one `list-view-item card` per show with all fields.
+// Reachable only with the full BROWSER header set (Cloudflare 403s a bare UA).
+async function hFreight(entry, month) {
+  const r = await getPage(entry.host, entry.url || "https://thefreight.org/shows/", BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  for (const b of selectBlocks(r.text, ".list-view-item")) {
+    const dText = fieldFromBlock(b, ".dates"); const date = normDate(dText);
+    if (!date || !date.startsWith(month)) continue;
+    const act = fieldFromBlock(b, ".event-name"); if (!act) continue;
+    const times = fieldFromBlock(b, ".times") || stripTags(b);
+    const doorM = times.match(/doors?:?\s*([0-9:apm. ]+?)(?:\/|show|$)/i);
+    const showM = times.match(/show:?\s*([0-9:apm. ]+)/i);
+    const genre = fieldFromBlock(b, ".genre");
+    const priceM = stripTags(b).match(/\$\d[\d/$.,]*(?:\s*\$\d[\d/$.,]*)*/);
+    const urlM = b.match(/href=["'](https?:\/\/secure\.thefreight\.org\/[^"']+)["']/i);
+    out.push({
+      date, act: decodeEntities(act), genre: genre ? decodeEntities(genre) : "",
+      start: parseTime(showM ? showM[1] : dText), end: null,
+      ...(doorM ? { doors: parseTime(doorM[1]) } : {}),
+      ...(priceM ? { price: priceM[0].trim() } : {}),
+      url: urlM ? urlM[1] : entry.url,
+    });
+  }
+  return out;
+}
+
+// Ludus ticketing (<org>.ludus.com/index.php?sections=events). Cloudflare-gated (needs
+// the full BROWSER header set), then server-renders each event as a `show_item` block
+// with a `show_item_title` and one or more dated showtimes. One venue event can run many
+// dates, so we emit one row per showtime.
+async function hLudus(entry, month) {
+  const id = (entry.backend || {}).id;
+  const base = id ? `https://${id}.ludus.com` : ("https://" + entry.host);
+  const r = await getPage(entry.host, base + "/index.php?sections=events", BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  const url = base + "/index.php?sections=events";
+  for (const b of selectBlocks(r.text, ".show_item")) {
+    const tm = b.match(/show_item_title[^>]*>([\s\S]*?)<\/div>/i);
+    const act = tm ? stripTags(decodeEntities(tm[1])) : ""; if (!act) continue;
+    // desktop_copy + mobile_copy render each date twice (once with, once without the
+    // time span). Collect the best start per date, then emit one row per date.
+    const byDate = new Map();
+    const re = /([A-Z][a-z]+day,\s*[A-Z][a-z]+\s+\d{1,2},?\s*\d{4})(?:[\s\S]{0,120}?(\d{1,2}:\d{2}\s*[AP]M))?/g;
+    let m;
+    while ((m = re.exec(b))) {
+      const date = normDate(m[1]);
+      if (!date || !date.startsWith(month)) continue;
+      const start = m[2] ? parseTime(m[2]) : null;
+      if (!byDate.has(date) || (byDate.get(date) == null && start != null)) byDate.set(date, start);
+    }
+    for (const [date, start] of byDate) out.push({ date, act, genre: "", start, end: null, url });
+  }
+  return out;
+}
+
 async function hSimpleEventsCalendar(entry, month) {
   const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text) return null;
@@ -483,10 +564,20 @@ async function hVenuepilot(entry, month) {
 
 // Browser-shaped headers get past Ticketmaster's PerimeterX header check (the
 // JS challenge is a red herring — the real page + data ships to a browser UA).
+// Full Chrome header set. Cloudflare's managed challenge gates on header COMPLETENESS
+// (Sec-Ch-Ua / Sec-Fetch-* / Upgrade-Insecure-Requests), not just the UA string — a
+// bare-UA request 403s where this passes. Verified 2026-08: this reaches Ludus
+// (themarsh.ludus.com) and Freight & Salvage (thefreight.org), both of which 403'd on
+// UA-only. Does NOT beat DataDome captcha (tixr) or an actual login wall (showslinger).
 const BROWSER = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "Accept-Language": "en-US,en;q=0.9", "Sec-Fetch-Mode": "navigate",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+  "Sec-Ch-Ua": '"Chromium";v="126", "Google Chrome";v="126", "Not-A.Brand";v="99"',
+  "Sec-Ch-Ua-Mobile": "?0", "Sec-Ch-Ua-Platform": '"Windows"',
+  "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Site": "none", "Sec-Fetch-User": "?1",
+  "Upgrade-Insecure-Requests": "1",
 };
 // Image-calendar venues have no parseable feed — the schedule is a picture. The
 // "parser" is an agent with vision: this does the deterministic half (find + download
@@ -872,6 +963,7 @@ const HANDLERS = {
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
+  freight: hFreight, ludus: hLudus,
   _direct: hDirectHtml,
 };
 const TODO = {
