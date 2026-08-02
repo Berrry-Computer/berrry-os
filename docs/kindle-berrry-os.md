@@ -1400,7 +1400,9 @@ Current intentional limits:
   hits route back as `env.input.text`, `env.input.rawText`, or `env.input.key`.
   The keyboard now has an `esc` key. Standard `inputField()` users dismiss on
   Escape, and Notes treats Escape as "stop editing" until the document is
-  tapped again.
+  tapped again. The Kindle runner also suppresses keyboard re-open after a
+  `kbd:escape` hit until the user taps back into non-keyboard content, so an
+  app with stale focus cannot immediately force the overlay open again.
 - `env.jni`, clipboard, Android intents, content providers, WPE, and PTY
   services are absent.
 - Timers are scheduled during Linux interactive runs for the active foreground

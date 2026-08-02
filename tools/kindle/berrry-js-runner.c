@@ -1653,6 +1653,12 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
 }
 
 static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSValue suppressed = JS_GetPropertyStr(ctx, this_val, "_keyboardSuppressed");
+    int is_suppressed = JS_ToBool(ctx, suppressed);
+    JS_FreeValue(ctx, suppressed);
+    if (is_suppressed) {
+        return JS_UNDEFINED;
+    }
     const char *mode = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
     JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardMode", JS_NewString(ctx, mode && *mode ? mode : "text"));
@@ -1735,6 +1741,13 @@ static void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
+
+    int keyboard_hit = hit && strncmp(hit, "kbd:", 4) == 0;
+    if (keyboard_hit && strcmp(hit, "kbd:escape") == 0) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardSuppressed", JS_NewBool(ctx, 1));
+    } else if (touch_active && !keyboard_hit) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardSuppressed", JS_NewBool(ctx, 0));
+    }
 
     const char *key = NULL;
     const char *text = NULL;
@@ -3026,6 +3039,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
+    JS_SetPropertyStr(ctx, env, "_keyboardSuppressed", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "cache",
                       JS_NewCFunctionMagic(ctx, js_env_store, "cache", 2, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(ctx, env, "cacheShared",
