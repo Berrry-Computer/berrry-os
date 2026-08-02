@@ -6,11 +6,15 @@ ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
 USER="${KINDLE_USBNET_USER:-root}"
 HOST="${KINDLE_USBNET_KINDLE_IP:-192.168.15.244}"
-TARGET="${1:-stopwatch}"
+TARGET="${1:-clock-app}"
 
 case "$TARGET" in
   stopwatch|app.stopwatch)
     WIDGET="$ARTIFACT_DIR/berrry-js-stopwatch.js"
+    FORMAT_ARG=""
+    ;;
+  clock-app|app.clock)
+    WIDGET="$ARTIFACT_DIR/berrry-js-clock-app.js"
     FORMAT_ARG=""
     ;;
   clock|display.clock)
@@ -26,7 +30,7 @@ case "$TARGET" in
     FORMAT_ARG="${BERRRY_JS_FORMAT:+--format $BERRRY_JS_FORMAT}"
     ;;
   *)
-    echo "Usage: $0 [stopwatch|clock|date|path/to/index.js]"
+    echo "Usage: $0 [clock-app|stopwatch|clock|date|path/to/index.js]"
     exit 2
     ;;
 esac
@@ -40,6 +44,7 @@ scp \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
   "$ARTIFACT_DIR/berrry-js-runner" \
   "$ARTIFACT_DIR/berrry-js-stdlib.js" \
+  "$ARTIFACT_DIR/_android.js" \
   "$WIDGET" \
   "$USER@$HOST:/tmp/"
 

@@ -55,9 +55,11 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   from `/mnt/us` to `/tmp` before execution.
 - `berrry-js-runner.c`: first Kindle-native Berrry JS runtime shim. It embeds
   QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
-  draws through a minimal grayscale framebuffer ctx implementation.
+  draws through a minimal grayscale framebuffer ctx implementation. It has a
+  small CommonJS resolver/cache for relative files, module-root/lib files, and
+  `data/providers/<name>/index.js`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
-  `/mnt/us` to `/tmp`, then renders the staged `app.stopwatch@full` JS file.
+  `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 
 ## Usage
 
@@ -157,6 +159,7 @@ Run existing probes without remounting USB storage:
 tools/kindle/run-usbnet-probe.sh native
 tools/kindle/run-usbnet-probe.sh fb
 tools/kindle/run-usbnet-probe.sh input 12000
+tools/kindle/run-js-usbnet.sh clock-app
 tools/kindle/run-js-usbnet.sh stopwatch
 tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date

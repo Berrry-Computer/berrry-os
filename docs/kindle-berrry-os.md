@@ -176,10 +176,12 @@ tools/kindle/artifacts/berrry-js-run.sh
 tools/kindle/artifacts/berrry-js-runner
 tools/kindle/artifacts/berrry-js-runner-host
 tools/kindle/artifacts/berrry-js-stdlib.js
+tools/kindle/artifacts/_android.js
 tools/kindle/artifacts/berrry-js-stopwatch.js
+tools/kindle/artifacts/berrry-js-clock-app.js
 tools/kindle/artifacts/berrry-js-clock.js
 tools/kindle/artifacts/berrry-js-date.js
-tools/kindle/artifacts/berrry-js-stopwatch-host.pgm
+tools/kindle/artifacts/berrry-js-clock-app-host.pgm
 ```
 
 To regenerate artifacts from the repo-owned tooling:
@@ -952,6 +954,12 @@ falls back to an in-memory buffer and writes a PGM for smoke tests.
 First supported real app target:
 
 ```text
+vibe/android/eink/minimal_phone/apps/time/clock@full/index.js
+```
+
+Also staged as an additional single-file app target:
+
+```text
 vibe/android/eink/minimal_phone/apps/time/stopwatch@full/index.js
 ```
 
@@ -978,18 +986,21 @@ Observed host result on 2026-08-02 UTC:
 
 ```text
 berrry-js-runner
-widget=tools/kindle/artifacts/berrry-js-stopwatch.js
+widget=tools/kindle/artifacts/berrry-js-clock-app.js
 stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
+module_root=tools/kindle/artifacts
 surface=600x800 stride=600 bpp=8 fb=no
+required ./_android.js -> tools/kindle/artifacts/_android.js
 render ok
-timer_ms=0
-pgm=tools/kindle/artifacts/berrry-js-stopwatch-host.pgm
+timer_ms=57332
+pgm=tools/kindle/artifacts/berrry-js-clock-app-host.pgm
 ```
 
 The rendered PGM was visually inspected after conversion to PNG. It showed the
-real `app.stopwatch@full` UI: Back header, `STOPWATCH` title, `00:00`, and
-Reset/Start buttons. Text currently uses the runner's built-in bitmap font,
-not the Android `stb_truetype` path.
+real `app.clock@full` UI: Clock/Alarm/Timer tabs, live time, date, 24h label,
+Cities section, and Add button. This proves the runner can evaluate `_stdlib.js`,
+load a Berrry CommonJS app, and resolve a relative module import. Text currently
+uses the runner's built-in bitmap font, not the Android `stb_truetype` path.
 
 Install through USB storage when `/Volumes/Kindle` is mounted:
 
@@ -1004,7 +1015,9 @@ The helper installs:
 ```text
 /Volumes/Kindle/berrry-js-runner
 /Volumes/Kindle/berrry-js-stdlib.js
+/Volumes/Kindle/_android.js
 /Volumes/Kindle/berrry-js-stopwatch.js
+/Volumes/Kindle/berrry-js-clock-app.js
 /Volumes/Kindle/berrry-js-clock.js
 /Volumes/Kindle/berrry-js-date.js
 /Volumes/Kindle/documents/berrry-js-run.sh
@@ -1017,7 +1030,7 @@ Run on Kindle:
 2. Eject the Kindle USB volume cleanly.
 3. Unplug USB so the Kindle leaves USB storage mode.
 4. Search `;log runme`, or tap `Berrry JS Runner` in the library.
-5. Confirm the screen shows the stopwatch UI or the `berrry js ok` overlay.
+5. Confirm the screen shows the full Clock app UI or the `berrry js ok` overlay.
 6. Reconnect USB.
 7. Reopen `BerrryKindleHelper.app` to import:
 
@@ -1030,20 +1043,23 @@ tools/kindle/artifacts/berrry-js-last.pgm
 Run over USBNet when USBNetLite is active:
 
 ```sh
+tools/kindle/run-js-usbnet.sh clock-app
 tools/kindle/run-js-usbnet.sh stopwatch
 tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date
 ```
 
-Current status: host render passed and the static ARM hard-float binary builds.
-Kindle execution is pending because the device was not mounted and macOS
-reported the USBNet interface `en12` as `status: inactive` during the latest
-check.
+Current status: host render passed for the full `app.clock@full` target with a
+real `require('./_android.js')` resolution, and the static ARM hard-float binary
+builds. Kindle execution is pending because the device was not mounted and
+macOS reported the USBNet interface `en12` as `status: inactive` during the
+latest check.
 
 Current intentional limits:
 
-- `require()` is a stub that returns an empty object, so Android-provider apps
-  and multi-file modules are not yet supported.
+- `require()` resolves relative files, bare files under the module root/lib,
+  and `data/providers/<name>/index.js`. It does not yet implement the full
+  Android widget spec lookup/fixup table.
 - `env.fs`, `env.jni`, clipboard, Android intents, content providers, WPE, and
   PTY services are absent.
 - Timers are recorded but not scheduled in a loop.
@@ -1136,9 +1152,9 @@ M5: minimal widget runtime.
 - Expose minimal `ctx` drawing plus `env.system`, `env.input`, `env.state`,
   no-op timers, no-op navigation/back/hit zones.
 - Render the module to a grayscale surface.
-- Status: host render passed with the real `app.stopwatch@full` JS file; static
-  ARM hard-float runner builds; Kindle execution is pending device mount or
-  active USBNet carrier.
+- Status: host render passed with the real `app.clock@full` JS file and
+  `require('./_android.js')`; static ARM hard-float runner builds; Kindle
+  execution is pending device mount or active USBNet carrier.
 
 M6: launcher subset.
 

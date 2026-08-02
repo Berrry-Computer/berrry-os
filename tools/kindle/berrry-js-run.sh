@@ -5,7 +5,7 @@
 SRC="/mnt/us/berrry-js-runner"
 WORK="/tmp/berrry-js-runner"
 STDLIB="/mnt/us/berrry-js-stdlib.js"
-WIDGET="${BERRRY_JS_WIDGET:-/mnt/us/berrry-js-stopwatch.js}"
+WIDGET="${BERRRY_JS_WIDGET:-/mnt/us/berrry-js-clock-app.js}"
 OUT="/mnt/us/berrry-js-hello.txt"
 REPORT="/mnt/us/berrry-js-report.txt"
 PGM="/mnt/us/berrry-js-last.pgm"

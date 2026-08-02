@@ -19,7 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         - /Volumes/Kindle/documents/berrry-js-run.sh
         - /Volumes/Kindle/berrry-js-runner
         - /Volumes/Kindle/berrry-js-stdlib.js
+        - /Volumes/Kindle/_android.js
         - /Volumes/Kindle/berrry-js-stopwatch.js
+        - /Volumes/Kindle/berrry-js-clock-app.js
         - /Volumes/Kindle/berrry-js-clock.js
         - /Volumes/Kindle/berrry-js-date.js
         - /Volumes/Kindle/documents/berrry-hello.sh
@@ -101,7 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let jsScriptURL = artifactURL.appendingPathComponent("berrry-js-run.sh")
         let jsBinaryURL = artifactURL.appendingPathComponent("berrry-js-runner")
         let jsStdlibURL = artifactURL.appendingPathComponent("berrry-js-stdlib.js")
+        let jsAndroidURL = artifactURL.appendingPathComponent("_android.js")
         let jsStopwatchURL = artifactURL.appendingPathComponent("berrry-js-stopwatch.js")
+        let jsClockAppURL = artifactURL.appendingPathComponent("berrry-js-clock-app.js")
         let jsClockURL = artifactURL.appendingPathComponent("berrry-js-clock.js")
         let jsDateURL = artifactURL.appendingPathComponent("berrry-js-date.js")
         let inputScriptURL = artifactURL.appendingPathComponent("berrry-input-run.sh")
@@ -124,7 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             jsScriptURL: jsScriptURL,
             jsBinaryURL: jsBinaryURL,
             jsStdlibURL: jsStdlibURL,
+            jsAndroidURL: jsAndroidURL,
             jsStopwatchURL: jsStopwatchURL,
+            jsClockAppURL: jsClockAppURL,
             jsClockURL: jsClockURL,
             jsDateURL: jsDateURL,
             inputScriptURL: inputScriptURL,
@@ -140,13 +146,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         writeHelperLog(artifactURL: artifactURL)
     }
 
-    private func installHello(artifactURL: URL, scriptURL: URL, jsScriptURL: URL, jsBinaryURL: URL, jsStdlibURL: URL, jsStopwatchURL: URL, jsClockURL: URL, jsDateURL: URL, inputScriptURL: URL, inputBinaryURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
+    private func installHello(artifactURL: URL, scriptURL: URL, jsScriptURL: URL, jsBinaryURL: URL, jsStdlibURL: URL, jsAndroidURL: URL, jsStopwatchURL: URL, jsClockAppURL: URL, jsClockURL: URL, jsDateURL: URL, inputScriptURL: URL, inputBinaryURL: URL, fbScriptURL: URL, fbBinaryURL: URL, nativeScriptURL: URL, nativeBinaryURL: URL, kindleURL: URL) {
         let documentsURL = kindleURL.appendingPathComponent("documents", isDirectory: true)
         let scriptletURL = documentsURL.appendingPathComponent("berrry-hello.sh")
         let jsScriptletURL = documentsURL.appendingPathComponent("berrry-js-run.sh")
         let jsBinaryKindleURL = kindleURL.appendingPathComponent("berrry-js-runner")
         let jsStdlibKindleURL = kindleURL.appendingPathComponent("berrry-js-stdlib.js")
+        let jsAndroidKindleURL = kindleURL.appendingPathComponent("_android.js")
         let jsStopwatchKindleURL = kindleURL.appendingPathComponent("berrry-js-stopwatch.js")
+        let jsClockAppKindleURL = kindleURL.appendingPathComponent("berrry-js-clock-app.js")
         let jsClockKindleURL = kindleURL.appendingPathComponent("berrry-js-clock.js")
         let jsDateKindleURL = kindleURL.appendingPathComponent("berrry-js-date.js")
         let inputScriptletURL = documentsURL.appendingPathComponent("berrry-input-run.sh")
@@ -176,7 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 FileManager.default.fileExists(atPath: jsScriptURL.path) &&
                 FileManager.default.fileExists(atPath: jsBinaryURL.path) &&
                 FileManager.default.fileExists(atPath: jsStdlibURL.path) &&
-                FileManager.default.fileExists(atPath: jsStopwatchURL.path)
+                FileManager.default.fileExists(atPath: jsStopwatchURL.path) &&
+                FileManager.default.fileExists(atPath: jsClockAppURL.path)
             let hasInputScript = FileManager.default.fileExists(atPath: inputScriptURL.path)
             let hasInputBinary = FileManager.default.fileExists(atPath: inputBinaryURL.path)
             let hasFbScript = FileManager.default.fileExists(atPath: fbScriptURL.path)
@@ -187,7 +196,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try replaceFile(from: jsScriptURL, to: jsScriptletURL)
                 try replaceFile(from: jsBinaryURL, to: jsBinaryKindleURL)
                 try replaceFile(from: jsStdlibURL, to: jsStdlibKindleURL)
+                if FileManager.default.fileExists(atPath: jsAndroidURL.path) {
+                    try replaceFile(from: jsAndroidURL, to: jsAndroidKindleURL)
+                }
                 try replaceFile(from: jsStopwatchURL, to: jsStopwatchKindleURL)
+                if FileManager.default.fileExists(atPath: jsClockAppURL.path) {
+                    try replaceFile(from: jsClockAppURL, to: jsClockAppKindleURL)
+                }
                 if FileManager.default.fileExists(atPath: jsClockURL.path) {
                     try replaceFile(from: jsClockURL, to: jsClockKindleURL)
                 }
@@ -198,7 +213,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 append("[helper] Installed \(jsScriptletURL.path)\n")
                 append("[helper] Installed \(jsBinaryKindleURL.path)\n")
                 append("[helper] Installed \(jsStdlibKindleURL.path)\n")
+                if FileManager.default.fileExists(atPath: jsAndroidURL.path) {
+                    append("[helper] Installed \(jsAndroidKindleURL.path)\n")
+                }
                 append("[helper] Installed \(jsStopwatchKindleURL.path)\n")
+                if FileManager.default.fileExists(atPath: jsClockAppURL.path) {
+                    append("[helper] Installed \(jsClockAppKindleURL.path)\n")
+                }
                 if FileManager.default.fileExists(atPath: jsClockURL.path) {
                     append("[helper] Installed \(jsClockKindleURL.path)\n")
                 }

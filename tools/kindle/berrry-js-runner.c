@@ -18,9 +18,17 @@
 
 #include "quickjs.h"
 
+typedef struct ModuleEntry {
+    char *path;
+    JSValue exports;
+    struct ModuleEntry *next;
+} ModuleEntry;
+
 typedef struct {
     unsigned char *base;
     unsigned char *owned;
+    ModuleEntry *modules;
+    char *module_root;
     size_t map_len;
     int width;
     int height;
@@ -44,6 +52,7 @@ typedef struct {
 typedef struct {
     const char *widget_path;
     const char *stdlib_path;
+    const char *module_root_path;
     const char *out_pgm_path;
     const char *param_format;
     int fallback_w;
@@ -91,6 +100,179 @@ static char *read_file(const char *path, size_t *len_out) {
         *len_out = got;
     }
     return buf;
+}
+
+static int file_exists(const char *path) {
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int ends_with(const char *s, const char *suffix) {
+    size_t sl = strlen(s);
+    size_t tl = strlen(suffix);
+    return sl >= tl && strcmp(s + sl - tl, suffix) == 0;
+}
+
+static char *xstrdup(const char *s) {
+    char *out = strdup(s ? s : "");
+    if (!out) {
+        die("out of memory");
+    }
+    return out;
+}
+
+static char *dirname_dup(const char *path) {
+    const char *slash = path ? strrchr(path, '/') : NULL;
+    if (!slash) {
+        return xstrdup(".");
+    }
+    if (slash == path) {
+        return xstrdup("/");
+    }
+    size_t n = (size_t)(slash - path);
+    char *out = (char *)malloc(n + 1);
+    if (!out) {
+        die("out of memory");
+    }
+    memcpy(out, path, n);
+    out[n] = '\0';
+    return out;
+}
+
+static char *join_path(const char *a, const char *b) {
+    if (!b || !*b) {
+        return xstrdup(a);
+    }
+    if (b[0] == '/') {
+        return xstrdup(b);
+    }
+    size_t al = strlen(a);
+    size_t bl = strlen(b);
+    int need_slash = al > 0 && a[al - 1] != '/';
+    char *out = (char *)malloc(al + (size_t)need_slash + bl + 1);
+    if (!out) {
+        die("out of memory");
+    }
+    memcpy(out, a, al);
+    if (need_slash) {
+        out[al++] = '/';
+    }
+    memcpy(out + al, b, bl + 1);
+    return out;
+}
+
+static char *realpath_or_dup(const char *path) {
+    char *resolved = realpath(path, NULL);
+    return resolved ? resolved : xstrdup(path);
+}
+
+static char *try_module_file(const char *base) {
+    if (file_exists(base)) {
+        return realpath_or_dup(base);
+    }
+    if (!ends_with(base, ".js")) {
+        size_t n = strlen(base);
+        char *with_js = (char *)malloc(n + 4);
+        if (!with_js) {
+            die("out of memory");
+        }
+        memcpy(with_js, base, n);
+        memcpy(with_js + n, ".js", 4);
+        if (file_exists(with_js)) {
+            char *out = realpath_or_dup(with_js);
+            free(with_js);
+            return out;
+        }
+        free(with_js);
+    }
+
+    char *index_path = join_path(base, "index.js");
+    if (file_exists(index_path)) {
+        char *out = realpath_or_dup(index_path);
+        free(index_path);
+        return out;
+    }
+    free(index_path);
+    return NULL;
+}
+
+static char *resolve_module_path(Runner *r, const char *base_dir, const char *raw_id) {
+    if (!raw_id || !*raw_id) {
+        return NULL;
+    }
+
+    char *candidate = NULL;
+    char *resolved = NULL;
+    int is_relative = raw_id[0] == '.' && (raw_id[1] == '/' || raw_id[1] == '.');
+    int is_absolute = raw_id[0] == '/';
+
+    if (is_absolute || is_relative) {
+        candidate = is_absolute ? xstrdup(raw_id) : join_path(base_dir, raw_id);
+        resolved = try_module_file(candidate);
+        free(candidate);
+        if (resolved) {
+            return resolved;
+        }
+    }
+
+    if (r->module_root) {
+        if (strcmp(raw_id, "_android") == 0 || strcmp(raw_id, "_android.js") == 0 ||
+            strcmp(raw_id, "./_android.js") == 0) {
+            candidate = join_path(r->module_root, "lib/_android.js");
+            resolved = try_module_file(candidate);
+            free(candidate);
+            if (resolved) return resolved;
+
+            candidate = join_path(r->module_root, "_android.js");
+            resolved = try_module_file(candidate);
+            free(candidate);
+            if (resolved) return resolved;
+        }
+
+        candidate = join_path(r->module_root, raw_id);
+        resolved = try_module_file(candidate);
+        free(candidate);
+        if (resolved) return resolved;
+
+        candidate = join_path(r->module_root, "lib");
+        char *lib_candidate = join_path(candidate, raw_id);
+        free(candidate);
+        resolved = try_module_file(lib_candidate);
+        free(lib_candidate);
+        if (resolved) return resolved;
+
+        candidate = join_path(r->module_root, "data/providers");
+        char *provider_candidate = join_path(candidate, raw_id);
+        free(candidate);
+        resolved = try_module_file(provider_candidate);
+        free(provider_candidate);
+        if (resolved) return resolved;
+    }
+
+    if (!is_relative && base_dir) {
+        candidate = join_path(base_dir, raw_id);
+        resolved = try_module_file(candidate);
+        free(candidate);
+        if (resolved) return resolved;
+    }
+    return NULL;
+}
+
+static char *infer_module_root(const Options *opts) {
+    if (opts->module_root_path) {
+        return xstrdup(opts->module_root_path);
+    }
+    if (opts->stdlib_path) {
+        char *dir = dirname_dup(opts->stdlib_path);
+        const char *slash = strrchr(dir, '/');
+        if (slash && strcmp(slash + 1, "lib") == 0) {
+            char *root = dirname_dup(dir);
+            free(dir);
+            return root;
+        }
+        return dir;
+    }
+    return dirname_dup(opts->widget_path);
 }
 
 static int write_pgm(Runner *r, const char *path) {
@@ -700,15 +882,89 @@ static JSValue js_env_noop(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
-static JSValue js_require(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    const char *name = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
-    JSValue obj = JS_NewObject(ctx);
-    printf("require stub: %s\n", name ? name : "(missing)");
-    if (name) {
-        JS_FreeCString(ctx, name);
+static JSValue load_commonjs(JSContext *ctx, const char *path);
+
+static ModuleEntry *find_module(Runner *r, const char *path) {
+    for (ModuleEntry *m = r->modules; m; m = m->next) {
+        if (strcmp(m->path, path) == 0) {
+            return m;
+        }
     }
-    return obj;
+    return NULL;
+}
+
+static ModuleEntry *cache_module(Runner *r, const char *path, JSContext *ctx, JSValueConst exports) {
+    ModuleEntry *m = find_module(r, path);
+    if (m) {
+        JS_FreeValue(ctx, m->exports);
+    } else {
+        m = (ModuleEntry *)calloc(1, sizeof(*m));
+        if (!m) {
+            die("out of memory");
+        }
+        m->path = xstrdup(path);
+        m->next = r->modules;
+        r->modules = m;
+    }
+    m->exports = JS_DupValue(ctx, exports);
+    return m;
+}
+
+static void free_modules(JSContext *ctx, Runner *r) {
+    ModuleEntry *m = r->modules;
+    while (m) {
+        ModuleEntry *next = m->next;
+        JS_FreeValue(ctx, m->exports);
+        free(m->path);
+        free(m);
+        m = next;
+    }
+    r->modules = NULL;
+}
+
+static JSValue js_require_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data) {
+    (void)this_val;
+    (void)magic;
+    if (argc < 1) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    const char *raw_id = JS_ToCString(ctx, argv[0]);
+    const char *base_dir = JS_ToCString(ctx, func_data[0]);
+    if (!raw_id || !base_dir) {
+        if (raw_id) JS_FreeCString(ctx, raw_id);
+        if (base_dir) JS_FreeCString(ctx, base_dir);
+        return JS_UNDEFINED;
+    }
+    char *path = resolve_module_path(r, base_dir, raw_id);
+    if (!path) {
+        printf("require missing: %s from %s\n", raw_id, base_dir);
+        JS_FreeCString(ctx, raw_id);
+        JS_FreeCString(ctx, base_dir);
+        return JS_UNDEFINED;
+    }
+
+    ModuleEntry *cached = find_module(r, path);
+    if (cached) {
+        JSValue out = JS_DupValue(ctx, cached->exports);
+        free(path);
+        JS_FreeCString(ctx, raw_id);
+        JS_FreeCString(ctx, base_dir);
+        return out;
+    }
+
+    JSValue out = load_commonjs(ctx, path);
+    if (JS_IsException(out)) {
+        free(path);
+        JS_FreeCString(ctx, raw_id);
+        JS_FreeCString(ctx, base_dir);
+        return out;
+    }
+    printf("required %s -> %s\n", raw_id, path);
+    free(path);
+    JS_FreeCString(ctx, raw_id);
+    JS_FreeCString(ctx, base_dir);
+    return out;
 }
 
 static JSValue make_ctx(JSContext *ctx) {
@@ -808,9 +1064,19 @@ static int eval_file(JSContext *ctx, const char *path, int required) {
 }
 
 static JSValue load_commonjs(JSContext *ctx, const char *path) {
+    Runner *r = runner(ctx);
+    char *resolved_path = realpath_or_dup(path);
+    ModuleEntry *cached = find_module(r, resolved_path);
+    if (cached) {
+        JSValue out = JS_DupValue(ctx, cached->exports);
+        free(resolved_path);
+        return out;
+    }
+
     size_t len = 0;
-    char *src = read_file(path, &len);
+    char *src = read_file(resolved_path, &len);
     if (!src) {
+        free(resolved_path);
         return JS_EXCEPTION;
     }
     const char *pre = "(function(module, exports, require) {\n";
@@ -826,16 +1092,24 @@ static JSValue load_commonjs(JSContext *ctx, const char *path) {
     memcpy(wrapped + strlen(pre) + len, post, strlen(post) + 1);
     free(src);
 
-    JSValue fun = JS_Eval(ctx, wrapped, wrapped_len, path, JS_EVAL_TYPE_GLOBAL);
+    JSValue fun = JS_Eval(ctx, wrapped, wrapped_len, resolved_path, JS_EVAL_TYPE_GLOBAL);
     free(wrapped);
     if (JS_IsException(fun)) {
+        free(resolved_path);
         return fun;
     }
 
     JSValue module = JS_NewObject(ctx);
     JSValue exports = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, module, "exports", JS_DupValue(ctx, exports));
-    JSValue require = JS_NewCFunction(ctx, js_require, "require", 1);
+    cache_module(r, resolved_path, ctx, exports);
+
+    char *base_dir = dirname_dup(resolved_path);
+    JSValue require_data[1] = { JS_NewString(ctx, base_dir) };
+    JSValue require = JS_NewCFunctionData(ctx, js_require_data, 1, 0, 1, require_data);
+    JS_FreeValue(ctx, require_data[0]);
+    free(base_dir);
+
     JSValue args[3] = { module, exports, require };
     JSValue ret = JS_Call(ctx, fun, JS_UNDEFINED, 3, args);
     JS_FreeValue(ctx, fun);
@@ -843,11 +1117,14 @@ static JSValue load_commonjs(JSContext *ctx, const char *path) {
     JS_FreeValue(ctx, require);
     if (JS_IsException(ret)) {
         JS_FreeValue(ctx, module);
+        free(resolved_path);
         return ret;
     }
     JS_FreeValue(ctx, ret);
     JSValue module_exports = JS_GetPropertyStr(ctx, module, "exports");
+    cache_module(r, resolved_path, ctx, module_exports);
     JS_FreeValue(ctx, module);
+    free(resolved_path);
     return module_exports;
 }
 
@@ -899,7 +1176,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--out-pgm path] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -912,6 +1189,8 @@ static Options parse_options(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
             opts.stdlib_path = argv[++i];
+        } else if (strcmp(argv[i], "--module-root") == 0 && i + 1 < argc) {
+            opts.module_root_path = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
         } else if (strcmp(argv[i], "--w") == 0 && i + 1 < argc) {
@@ -941,10 +1220,12 @@ int main(int argc, char **argv) {
     if (open_framebuffer(&r, opts.fallback_w, opts.fallback_h) != 0) {
         die("could not open framebuffer or fallback buffer");
     }
+    r.module_root = infer_module_root(&opts);
 
     printf("berrry-js-runner\n");
     printf("widget=%s\n", opts.widget_path);
     printf("stdlib=%s\n", opts.stdlib_path ? opts.stdlib_path : "(none)");
+    printf("module_root=%s\n", r.module_root ? r.module_root : "(none)");
     printf("surface=%dx%d stride=%d bpp=%d fb=%s\n",
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
 
@@ -1002,8 +1283,10 @@ done:
     JS_FreeValue(ctx, mod);
     JS_FreeValue(ctx, ctx_obj);
     JS_FreeValue(ctx, env_obj);
+    free_modules(ctx, &r);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
+    free(r.module_root);
     close_framebuffer(&r);
     return status;
 }

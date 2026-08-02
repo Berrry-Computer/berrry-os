@@ -13,7 +13,9 @@ USB_RUNNER_OUT="$ARTIFACT_DIR/berrry-js-run.sh"
 OUT="$ARTIFACT_DIR/berrry-js-runner"
 HOST_OUT="$ARTIFACT_DIR/berrry-js-runner-host"
 STDLIB_SRC="$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js"
+ANDROID_SRC="$ROOT/vibe/android/eink/minimal_phone/lib/_android.js"
 STOPWATCH_SRC="$ROOT/vibe/android/eink/minimal_phone/apps/time/stopwatch@full/index.js"
+CLOCK_APP_SRC="$ROOT/vibe/android/eink/minimal_phone/apps/time/clock@full/index.js"
 CLOCK_SRC="$ROOT/vibe/android/eink/minimal_phone/widgets/display/clock@small__format~str/index.js"
 DATE_SRC="$ROOT/vibe/android/eink/minimal_phone/widgets/display/date@small__format~str/index.js"
 
@@ -69,17 +71,20 @@ fi
 cp "$RUNNER_SRC" "$USB_RUNNER_OUT"
 chmod +x "$USB_RUNNER_OUT"
 cp "$STDLIB_SRC" "$ARTIFACT_DIR/berrry-js-stdlib.js"
+cp "$ANDROID_SRC" "$ARTIFACT_DIR/_android.js"
 cp "$STOPWATCH_SRC" "$ARTIFACT_DIR/berrry-js-stopwatch.js"
+cp "$CLOCK_APP_SRC" "$ARTIFACT_DIR/berrry-js-clock-app.js"
 cp "$CLOCK_SRC" "$ARTIFACT_DIR/berrry-js-clock.js"
 cp "$DATE_SRC" "$ARTIFACT_DIR/berrry-js-date.js"
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
   "$HOST_OUT" \
     --stdlib "$ARTIFACT_DIR/berrry-js-stdlib.js" \
-    --out-pgm "$ARTIFACT_DIR/berrry-js-stopwatch-host.pgm" \
+    --module-root "$ARTIFACT_DIR" \
+    --out-pgm "$ARTIFACT_DIR/berrry-js-clock-app-host.pgm" \
     --w 600 \
     --h 800 \
-    "$ARTIFACT_DIR/berrry-js-stopwatch.js"
+    "$ARTIFACT_DIR/berrry-js-clock-app.js"
 fi
 
 if command -v file >/dev/null 2>&1; then
