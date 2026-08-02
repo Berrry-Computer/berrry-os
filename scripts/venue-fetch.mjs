@@ -275,6 +275,46 @@ async function hWix(entry, month) {
   return out;
 }
 
+// AXS / AEG. Keyless: AEG-templated venue sites (Mountain Winery, etc.) load a static
+// JSON events feed from blob storage at
+//   aegwebprod.blob.core.windows.net/json/events/<siteId>/events.json
+// The <siteId> is the AEG site number embedded in the page (NOT venue.venueId, which is
+// the AXS internal id). Set backend.id to that site number. Fields are venue-local ISO
+// (eventDateTimeISO with offset) + doorDateTime; ticketPriceLow/High are usually "$0"
+// placeholders (AXS hides price), so we skip price. Titles come clean in headlinersText.
+async function hAxs(entry, month) {
+  const id = (entry.backend || {}).id;
+  if (!id) return null;
+  // distinct cross-host blob resource — fetch directly, don't reuse the host page cache.
+  const url = `https://aegwebprod.blob.core.windows.net/json/events/${id}/events.json`;
+  const r = await get(url, BROWSER);
+  let j; try { j = JSON.parse(r.text); } catch { return null; }
+  const out = [];
+  const push = (iso, ev) => {
+    const date = normDate(iso);
+    if (!date || !date.startsWith(month)) return;
+    const t = ev.title || {};
+    const act = decodeEntities(stripTags(t.headlinersText || t.eventTitleText || ""));
+    if (!act) return;
+    const price = String((ev.ticketPriceLow || "").replace(/[^0-9.]/g, ""));
+    out.push({
+      date,
+      act,
+      genre: "",
+      start: parseTime(iso),
+      end: null,
+      doors: parseTime(ev.doorDateTime),
+      ...(price && price !== "0" ? { price: "$" + price } : {}),
+      url: (ev.ticketing && ev.ticketing.url) || entry.url,
+    });
+  };
+  for (const ev of j.events || []) {
+    push(ev.eventDateTimeISO || ev.eventDateTime, ev);
+    for (const ad of ev.additionalDates || []) push(ad.eventDateTimeISO || ad.eventDateTime || ad, ev);
+  }
+  return out;
+}
+
 async function hSimpleEventsCalendar(entry, month) {
   const r = await getPage(entry.host, entry.url, BROWSER);
   if (!r.text) return null;
@@ -831,12 +871,12 @@ const HANDLERS = {
   "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
+  axs: hAxs, aeg: hAxs,
   _direct: hDirectHtml,
 };
 const TODO = {
   eventbrite: "KEYLESS: scrape org page __SERVER_DATA__ or GET /api/v3/destination/events/?organizer.id=<id> (public web has JSON-LD, no OAuth needed)",
   ticketmaster: "bot-walled web (PerimeterX) -> use free Discovery API key: app.ticketmaster.com/discovery/v2/events?venueId=<id>&apikey=",
-  axs: "no open API; scrape AXS embed window.__data JSON",
   showare: "GET <sub>.showare.com; parse EventList JSON", "accesso-showare": "same as showare",
   tessitura: "TN Express Web API (site creds) or scrape calendar JSON",
   audienceview: "AV Ovation public REST /api/v1 per tenant",
