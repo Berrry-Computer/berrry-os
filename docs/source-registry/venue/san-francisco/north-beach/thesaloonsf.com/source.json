@@ -4,7 +4,18 @@
   "lat": 37.7981, "lon": -122.4072, "geo_verified": true,
   "url": "https://thesaloonsf.com/calendar",
   "access": "image",
+  "backend": {
+    "kind": "manual",
+    "note": "Monthly schedule is a hand-drawn JPG on the wsimg CDN (og:image / PDF overlay href, filename cal-<uploaddate>.jpg - not a constructible month key, scrape it). Each day cell is split diagonally: TL triangle = matinee 4-8pm, BR = night 9:30pm-1:30am. Vision/OCR needed for the exact dated lineup (no text layer); until then the verified recurring RESIDENCY backbone is seeded below. Upgrade to a full vision pass when OPENROUTER_API_KEY is available.",
+    "weekly": [
+      { "days": ["sun"], "act": "Blues Power (Sunday blues matinee)", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
+      { "days": ["mon"], "act": "Peter Lindman", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
+      { "days": ["tue"], "act": "CC Amos", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
+      { "days": ["wed"], "act": "Jose Simioni", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
+      { "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "act": "Live Blues (nightly, act varies - see calendar)", "genre": "blues", "start": 21.5, "end": null, "url": "https://thesaloonsf.com/calendar" }
+    ]
+  },
   "recipe": "Monthly schedule is a hand-drawn JPG on the wsimg CDN. Grab the isteam asset and downscale: <img-url>/:/rs=w:1400,h:1400,cg:true (full-res 2560px > 2000px reader cap), then vision-read the day cell. Two acts/day: matinee 4-8pm + evening 9:30pm-1:30am.",
   "asset_pattern": "https://img1.wsimg.com/isteam/ip/<id>/cal-<month>.jpg",
-  "genre": "blues", "notes": "Blues 7 nights/wk. PDF sibling has no text layer."
+  "genre": "blues", "active": true, "notes": "Blues 7 nights/wk (no dark day) + daily 4pm matinee. Weekly residents: Sun Blues Power, Mon Peter Lindman, Tue CC Amos, Wed Jose Simioni; nightly 9:30 blues varies. PDF sibling has no text layer; dated night lineup needs vision OCR."
 }
