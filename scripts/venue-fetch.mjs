@@ -1342,6 +1342,36 @@ async function hTockify(entry, month) {
   return out.length ? out : null;
 }
 
+// Another Planet Entertainment (APE) template — shared by billgrahamcivic.com,
+// thegreekberkeley.com, thefoxoakland.com, castrotheatre.com, apeconcerts.com. The
+// venue's own calendar page server-renders each show as <article class="event">:
+// h2.attraction_title (act), p.event__start-date ("Thu Aug 13", yearless),
+// .event__start-time ("Show: 7:00 pm"), .event__doors-open ("6:00 pm"), and a ticket
+// <a> (usually Ticketmaster/AXS). KEYLESS — the listing is on the venue's own page, so
+// APE venues don't need the TM Discovery key. entry.url must point at the listing page
+// (most use /calendar/; castrotheatre.com lists on the site root).
+async function hApe(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const year = month.slice(0, 4);
+  const out = [];
+  for (const a of r.text.split(/<article class="event\b/).slice(1)) {
+    const tm = a.match(/attraction_title[^"]*"[^>]*>([\s\S]*?)<\/h2>/i);
+    const act = tm ? decodeEntities(stripTags(tm[1])) : ""; if (!act) continue;
+    const dm = a.match(/event__start-date[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+    let date = dm ? normDate(stripTags(dm[1])) : null;
+    if (!date && dm) { const m2 = stripTags(dm[1]).match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (m2) { const mo = MONTHS[m2[1].slice(0, 3).toLowerCase()]; if (mo) date = `${year}-${mo}-${("0" + m2[2]).slice(-2)}`; } }
+    if (!date || !date.startsWith(month)) continue;
+    const st = a.match(/event__start-time[^"]*"[^>]*>([\s\S]*?)<\//i);
+    const dr = a.match(/event__doors-open[^"]*"[^>]*>([\s\S]*?)<\//i);
+    const href = a.match(/href="(https?:\/\/[^"]*(?:ticketmaster|axs)[^"]*)"/i);
+    const ev = { date, act, genre: "", start: parseTime(st ? stripTags(st[1]).replace(/show:?/i, "") : ""), end: null, url: href ? href[1] : entry.url };
+    if (dr) { const d = parseTime(stripTags(dr[1])); if (d != null) ev.doors = d; }
+    out.push(ev);
+  }
+  return out;
+}
+
 const HANDLERS = {
   manual: hManual,
   humanitix: hHumanitix,
@@ -1359,6 +1389,7 @@ const HANDLERS = {
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
   freight: hFreight, ludus: hLudus,
+  ape: hApe, "another-planet": hApe,
   dice: hDice, "dice.fm": hDice,
   "eventim-whitelabel": hEventim, eventim: hEventim, "eventim-us": hEventim, "see-tickets-us": hEventim,
   "aeg-accord": hAegAccord,
