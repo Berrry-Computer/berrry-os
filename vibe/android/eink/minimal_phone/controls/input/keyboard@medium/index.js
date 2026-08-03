@@ -70,7 +70,8 @@ module.exports = {
         if (j === items.length - 1) w = W - x - gap
         drawButton(ctx, env, item.label, x, y, w, rowH, item.hit, {
           compact: true,
-          filled: !!item.filled
+          filled: !!item.filled,
+          pressed: env.input.pressed === item.hit
         })
         x += w + gap
       }

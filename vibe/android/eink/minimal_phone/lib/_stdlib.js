@@ -798,7 +798,7 @@ function batteryLevel(env) {
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var minH = opts && opts.compact ? Math.max(30, FONT.small + GAP) : 48;
   h = Math.max(minH, opts && opts.compact ? FONT.small + GAP : FONT.body + PAD, h);
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = opts && opts.pressed != null ? !!opts.pressed : pressing(env, x, y, w, h);
   var filled = opts && opts.filled;
   // Invert on press: filled becomes stroked, stroked becomes filled
   var show = filled ? !isPressed : isPressed;

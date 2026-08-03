@@ -93,6 +93,7 @@ mkdir -p \
   "$LOG_DIR" \
   "$SMOKE_ROOT/apps/smoke/parent@full" \
   "$SMOKE_ROOT/apps/smoke/keymap@full" \
+  "$SMOKE_ROOT/apps/smoke/press@full" \
   "$SMOKE_ROOT/apps/smoke/dragparent@full" \
   "$SMOKE_ROOT/widgets/smoke/dragchild@small" \
   "$SMOKE_ROOT/widgets/smoke/child@small"
@@ -136,6 +137,25 @@ module.exports = {
     ctx.setFont(24);
     ctx.fillText('keys=' + env.state.keys.length, 20, 40);
     ctx.fillText('texts=' + env.state.texts.length, 20, 70);
+  }
+};
+JS
+
+cat > "$SMOKE_ROOT/apps/smoke/press@full/index.js" <<'JS'
+module.exports = {
+  init: function(env) {
+    if (env.state.hitCount == null) env.state.hitCount = 0;
+    if (env.state.pressedSeen == null) env.state.pressedSeen = false;
+  },
+  render: function(ctx, env) {
+    if (env.input && env.input.hit === 'press_btn') env.state.hitCount += 1;
+    if (env.input && env.input.pressed === 'press_btn') env.state.pressedSeen = true;
+    ctx.setColor(0);
+    ctx.setFont(24);
+    drawButton(ctx, env, 'Press', 100, 100, 200, 96, 'press_btn', {
+      pressed: env.input && env.input.pressed === 'press_btn'
+    });
+    ctx.fillText('hits=' + env.state.hitCount, 100, 240);
   }
 };
 JS
@@ -185,6 +205,7 @@ NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
 TERMINAL="$JS_ROOT/apps/system/terminal@full/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
+PRESS="$SMOKE_ROOT/apps/smoke/press@full/index.js"
 DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 
 log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
@@ -246,6 +267,11 @@ expect_file "$STATE_DIR/drag.children.json" "\"endedStartX\": 20"
 expect_file "$STATE_DIR/drag.children.json" "\"endedStartY\": 30"
 expect_file "$STATE_DIR/drag.children.json" "\"endedX\": 90"
 expect_file "$STATE_DIR/drag.children.json" "\"endedY\": 100"
+
+log="$(run_smoke_runner press-feedback press "$PRESS" --press 120,120)"
+expect_log "$log" "input_press=120,120 hit=press_btn"
+expect_file "$STATE_DIR/press.json" "\"hitCount\": 0"
+expect_file "$STATE_DIR/press.json" "\"pressedSeen\": true"
 
 log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
