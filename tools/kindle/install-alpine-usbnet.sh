@@ -22,7 +22,7 @@ SKIP_APK=0
 
 usage() {
   cat <<EOF
-Usage: $0 [options] [install|status|mount|unmount|shell]
+Usage: $0 [options] [install|status|mount|unmount|grow|shell]
 
 Installs Alpine $ALPINE_BRANCH $ALPINE_ARCH into:
   /mnt/us/extensions/berrry-os/alpine/alpine.img
@@ -30,7 +30,8 @@ Installs Alpine $ALPINE_BRANCH $ALPINE_ARCH into:
 Options:
   -n, --dry-run          Print host-side actions without SSH/SCP.
       --skip-apk         Create/extract/configure the rootfs but skip apk add.
-      --image-size-mb N  Image size for first install. Default: $IMAGE_SIZE_MB.
+      --image-size-mb N  Image size for first install or grow target.
+                         Default: $IMAGE_SIZE_MB.
   -h, --help             Show this help.
 
 Environment:
@@ -255,6 +256,15 @@ unmount_all() {
   fi
 }
 
+image_size_mb() {
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  bytes="$(ls -ln "$IMG" | awk '{ print $5; exit }')"
+  case "$bytes" in
+    ""|*[!0123456789]*) die "could not read image size for $IMG" ;;
+  esac
+  awk -v b="$bytes" 'BEGIN { printf "%d", int((b + 1048575) / 1048576) }'
+}
+
 cleanup() {
   if [ "$CLEANUP_MOUNT" -eq 1 ]; then
     unmount_all >/dev/null 2>&1 || true
@@ -353,6 +363,55 @@ create_image_if_missing() {
   else
     mke2fs -t ext4 -F "$IMG"
   fi
+}
+
+grow_image() {
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  is_uint "$IMAGE_SIZE_MB" || die "invalid grow target: $IMAGE_SIZE_MB"
+
+  if is_mounted "$MNT"; then
+    die "Alpine is mounted at $MNT; stop Berrry Terminal and unmount before growing"
+  fi
+
+  loop="$(loop_for_image)"
+  if [ -n "$loop" ]; then
+    if source_is_mounted "$loop"; then
+      die "Alpine loop device is still mounted: $loop"
+    fi
+    losetup -d "$loop" >/dev/null 2>&1 || die "failed to detach stale loop device $loop"
+  fi
+
+  current_mb="$(image_size_mb)"
+  if [ "$IMAGE_SIZE_MB" -le "$current_mb" ]; then
+    echo "image already ${current_mb} MB; grow target ${IMAGE_SIZE_MB} MB needs no change"
+    status_report
+    return 0
+  fi
+
+  need_tool resize2fs
+  if ! command -v e2fsck >/dev/null 2>&1; then
+    die "missing required tool: e2fsck"
+  fi
+
+  avail_kb="$(df -k /mnt/us | awk 'NR == 2 { print $4 }')"
+  case "$avail_kb" in
+    ""|*[!0123456789]*) die "could not read free space on /mnt/us" ;;
+  esac
+  delta_mb=$(( IMAGE_SIZE_MB - current_mb ))
+  required_kb=$(( (delta_mb + 64) * 1024 ))
+  if [ "$avail_kb" -lt "$required_kb" ]; then
+    die "need about $(( delta_mb + 64 )) MB free on /mnt/us; df reports $(( avail_kb / 1024 )) MB"
+  fi
+
+  echo "growing $IMG from ${current_mb} MB to ${IMAGE_SIZE_MB} MB"
+  if command -v truncate >/dev/null 2>&1; then
+    truncate -s "${IMAGE_SIZE_MB}M" "$IMG"
+  else
+    dd if=/dev/zero of="$IMG" bs=1048576 seek="$IMAGE_SIZE_MB" count=0
+  fi
+  e2fsck -fy "$IMG"
+  resize2fs "$IMG"
+  status_report
 }
 
 extract_rootfs_if_needed() {
@@ -465,6 +524,10 @@ case "$ACTION" in
     unmount_all
     status_report
     ;;
+  grow)
+    check_remote_basics
+    grow_image
+    ;;
   *)
     die "unknown remote action: $ACTION"
     ;;
@@ -495,7 +558,7 @@ run_shell() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    install|status|mount|unmount|shell)
+    install|status|mount|unmount|grow|shell)
       ACTION="$1"
       ;;
     -n|--dry-run)
@@ -552,7 +615,7 @@ case "$ACTION" in
     show_remote_install_log
     exit "$remote_status"
     ;;
-  status|mount|unmount)
+  status|mount|unmount|grow)
     configure_usbnet
     run_remote_script "$ACTION"
     ;;

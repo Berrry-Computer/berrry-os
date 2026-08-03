@@ -132,6 +132,7 @@ The shell wrapper is idempotent and supports:
 berrry-alpine-shell status
 berrry-alpine-shell mount
 berrry-alpine-shell unmount
+berrry-alpine-shell grow 2048
 berrry-alpine-shell shell
 ```
 
@@ -149,6 +150,9 @@ Implemented hardening:
 - The runner accepts the wrapper when it is readable, not executable, because
   `access(X_OK)` can reject scripts stored on `/mnt/us` even when
   `/bin/sh wrapper` is valid.
+- The image can be grown later while unmounted:
+  `tools/kindle/install-alpine-usbnet.sh --image-size-mb 2048 grow` extends the
+  image, runs `e2fsck -fy`, then `resize2fs`.
 ```
 
 ## Operational Caveats
@@ -252,6 +256,8 @@ Done:
 6. Add USBNet smoke for installed tools and live Terminal Alpine launch.
 7. Stop idle Terminal repainting by polling PTY fds natively and rendering only
    when shell output, touch input, or an explicit JS timer needs it.
+8. Add a non-destructive Alpine image grow action for future package/toolchain
+   expansion without rebuilding the rootfs.
 
 Next:
 1. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.

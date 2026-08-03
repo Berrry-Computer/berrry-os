@@ -237,6 +237,7 @@ Useful follow-up commands:
 tools/kindle/install-alpine-usbnet.sh status
 tools/kindle/install-alpine-usbnet.sh mount
 tools/kindle/install-alpine-usbnet.sh unmount
+tools/kindle/install-alpine-usbnet.sh --image-size-mb 2048 grow
 tools/kindle/install-alpine-usbnet.sh shell
 tools/kindle/smoke-alpine-usbnet.sh
 ```
@@ -245,6 +246,15 @@ Set `ALPINE_IMAGE_SIZE_MB=2048` before the first install for a larger image, or
 `--skip-apk` to stop after rootfs extraction and repository setup. The installer
 does not overwrite or remove an existing `alpine.img`; move that file aside
 manually if you intentionally want a fresh image.
+
+To grow an existing image later, stop the Berrry Terminal first so Alpine is not
+mounted, then run:
+
+```sh
+tools/kindle/install-alpine-usbnet.sh --image-size-mb 2048 grow
+```
+
+The grow path extends the image file, runs `e2fsck -fy`, then `resize2fs`.
 
 Operational caveats:
 
@@ -335,7 +345,7 @@ Useful input environment variables:
 - `BERRRY_OS_FULL_REFRESH_FIRST=0|1`: do a full refresh on the first live
   frame. Live sessions default to `1`.
 - `BERRRY_OS_FULL_REFRESH_EVERY=n`: request a full refresh every `n` frames.
-  Live sessions default to `20`.
+  Live sessions default to `0`; the first frame still gets a full refresh.
 
 Verified Home -> Clock -> Back smoke:
 
