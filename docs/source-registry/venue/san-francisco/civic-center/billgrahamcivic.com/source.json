@@ -8,8 +8,9 @@
   "url": "https://billgrahamcivic.com/calendar/",
   "access": "direct",
   "backend": {
-    "kind": "ticketmaster",
-    "id": "229433"
+    "kind": "ape",
+    "detected": false,
+    "note": "Another Planet (APE) venue - own calendar page uses the APE template (article.event/attraction_title/event__start-date). Keyless via hApe; no Ticketmaster Discovery key needed (tickets still link out to TM but the listing is on-site)."
   },
   "recipe": "WordPress /calendar server-rendered; Buy links to TM. TM venue 229433.",
   "genre": "arena pop/rock/EDM",

@@ -1,0 +1,22 @@
+{
+  "host": "castrotheatre.com",
+  "type": "venue",
+  "name": "Castro Theatre",
+  "city": "san-francisco",
+  "hood": "castro",
+  "address": "429 Castro St, San Francisco, CA 94114",
+  "lat": 37.7621,
+  "lon": -122.4348,
+  "geo_verified": false,
+  "url": "https://www.castrotheatre.com/",
+  "access": "direct",
+  "backend": {
+    "kind": "tradablebits",
+    "id": "532762",
+    "detected": false,
+    "note": "Castro reopened under Another Planet (APE) but its site does NOT use the APE server-rendered template - the calendar is an embedded Tradable Bits JS widget (iframe anotherplanet.tbits.me/tb_app/532762, app id 532762). Events load via a tradablebits API (tbits-1.2.js) that needs the widget api_key extracted - not yet reversed. Needs a tradablebits handler or a render pass. Verified 2026-08."
+  },
+  "genre": "live music / film / comedy / variety",
+  "active": true,
+  "notes": "Added 2026-08. APE-managed. Events server-rendered on castrotheatre.com root."
+}
