@@ -88,10 +88,15 @@ run_remote swipe-left \
   "BERRRY_OS_SWIPE=left /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
 expect_report "interactive_swipe=left"
 
+ssh_kindle "printf '{\"page\":0}\n' > /mnt/us/extensions/berrry-os/state/home.json"
 run_remote drag-home \
-  "BERRRY_OS_DRAG=100,100:220,220 /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
+  "BERRRY_OS_DRAG=1000,800:200,820 /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
 expect_report "interactive_drag_end"
-expect_report "input_drag=100,100:220,220"
+expect_report "input_drag=1000,800:200,820"
+scp_from_kindle /mnt/us/extensions/berrry-os/state/home.json \
+  "$ARTIFACT_DIR/berrry-os-state-home.json"
+grep -F '"page": 1' "$ARTIFACT_DIR/berrry-os-state-home.json" >/dev/null 2>&1 \
+  || fail "home drag did not page Home"
 
 ssh_kindle "ls /mnt/us/extensions/berrry-os/state/*.tmp.* >/dev/null 2>&1 && exit 1 || exit 0" \
   || fail "atomic temp files left behind on Kindle"
@@ -100,4 +105,4 @@ if [ "${BERRRY_OS_SMOKE_RESTART_LIVE:-1}" = "1" ]; then
   "$ROOT/tools/kindle/control-berrry-os-usbnet.sh" restart home >/dev/null
 fi
 
-echo "[kindle-smoke] PASS route restore/back, keyboard arrow, notes keyboard, swipe, drag, atomic temp cleanup"
+echo "[kindle-smoke] PASS route restore/back, keyboard arrow, notes keyboard, swipe, home drag, atomic temp cleanup"

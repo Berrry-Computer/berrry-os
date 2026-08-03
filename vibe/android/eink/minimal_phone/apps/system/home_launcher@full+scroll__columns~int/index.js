@@ -113,6 +113,19 @@ function _launcherIconSize(env, cols) {
   return clamp(Math.floor(colW * 0.42), 72, 104);
 }
 
+function _horizontalDragDir(env) {
+  var d = env.input && env.input.drag;
+  if (!d || !d.ended) return null;
+  var dx = (d.x || 0) - (d.startX || 0);
+  var dy = (d.y || 0) - (d.startY || 0);
+  var adx = Math.abs(dx);
+  var ady = Math.abs(dy);
+  var minPx = env.metrics && env.metrics.comfortableTouchPx ? env.metrics.comfortableTouchPx : 70;
+  var threshold = Math.max(70, Math.min(180, minPx));
+  if (adx < threshold || adx < ady * 1.5) return null;
+  return dx < 0 ? 'left' : 'right';
+}
+
 function _isAgentMeta(s) {
   if (!s) return true;
   for (var i = 0; i < _metaPrefixes.length; i++) {
@@ -419,6 +432,9 @@ module.exports = {
       if (sw.dir === 'left' && s.page < maxPage) s.page++;
       else if (sw.dir === 'right' && s.page > minPage) s.page--;
     }
+    var dragDir = _horizontalDragDir(env);
+    if (dragDir === 'left' && s.page < maxPage) s.page++;
+    else if (dragDir === 'right' && s.page > minPage) s.page--;
     if (env.input.key === 'ArrowRight' && s.page < maxPage) s.page++;
     if (env.input.key === 'ArrowLeft' && s.page > minPage) s.page--;
     if (env.input.hit === '_page_prev' && s.page > minPage) s.page--;
@@ -722,6 +738,9 @@ module.exports = {
           if (sw.dir === 'left' && page < totalPages - 1) page++;
           if (sw.dir === 'right' && page > 0) page--;
         }
+        var dragDir = _horizontalDragDir(env);
+        if (dragDir === 'left' && page < totalPages - 1) page++;
+        if (dragDir === 'right' && page > 0) page--;
         if (page < 0) page = 0;
         if (page >= totalPages) page = totalPages - 1;
         env.state.boxTrackPage = page;

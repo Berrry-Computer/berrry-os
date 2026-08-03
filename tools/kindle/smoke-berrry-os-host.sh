@@ -255,6 +255,11 @@ log="$(run_runner home-swipe home "$HOME" --swipe left)"
 expect_log "$log" "interactive_swipe=left"
 expect_file "$STATE_DIR/home.json" "\"page\": 1"
 
+printf '{"page":0}\n' > "$STATE_DIR/home.json"
+log="$(run_runner home-drag-page home "$HOME" --drag 450,400:150,410)"
+expect_log "$log" "input_drag=450,400:150,410"
+expect_file "$STATE_DIR/home.json" "\"page\": 1"
+
 if ls "$STATE_DIR"/*.tmp.* >/dev/null 2>&1; then
   ls -l "$STATE_DIR"/*.tmp.* >&2
   fail "atomic temp files left behind"
@@ -262,4 +267,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, swipe, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, swipe, home drag, renderer audit"
