@@ -60,7 +60,7 @@ repositories      v3.24/main and v3.24/community only
 Initial package plan:
 
 ```text
-nodejs npm ripgrep bash git openssh-client ca-certificates curl jq fd tmux
+nodejs npm ripgrep bash zsh git openssh-client ca-certificates curl jq fd tmux bubblewrap
 optional later    build-base rust cargo sqlite sqlite-libs python3
 ```
 
@@ -123,7 +123,7 @@ mount -t proc proc "$MNT/proc"
 mount -t sysfs sysfs "$MNT/sys"
 mount --bind /dev "$MNT/dev"
 mount --bind /dev/pts "$MNT/dev/pts"
-chroot "$MNT" /bin/sh -lc 'apk update && apk add nodejs npm ripgrep bash git openssh-client ca-certificates curl jq fd tmux'
+chroot "$MNT" /bin/sh -lc 'apk update && apk add nodejs npm ripgrep bash zsh git openssh-client ca-certificates curl jq fd tmux bubblewrap'
 ```
 
 The shell wrapper is idempotent and supports:
@@ -340,11 +340,12 @@ Remaining blockers:
 - Build and install `codex-code-mode-host` only if Kindle-native Code Mode is
   still worth pursuing. It depends on the V8-backed code mode runtime, so this
   is a separate ARMv7 port, not just another small helper binary.
-- The helper deliberately sets `CODEX_SKIP_BWRAP_BUILD=1`; Codex child-tool
-  aliases still need ARMv7 versions of rg/zsh/bwrap, or wrappers to Alpine
-  packages.
-- Bubblewrap/sandbox support may be limited by Kindle kernel config; expect
-  to run with a conservative/no-sandbox config first.
+- The helper deliberately sets `CODEX_SKIP_BWRAP_BUILD=1`; use Alpine
+  `bubblewrap`/`zsh`/`ripgrep` packages instead of bundled Codex helper
+  binaries. Existing images created before this package list changed need:
+  `apk add bubblewrap zsh`.
+- Bubblewrap/sandbox support may still be limited by Kindle kernel config;
+  validate it after the package is installed.
 - The TUI is visible, but it is still constrained by E-Ink refresh and the
   reduced Kindle terminal parser; validate real prompt/edit flows after auth.
 ```

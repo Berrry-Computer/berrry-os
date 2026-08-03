@@ -14,7 +14,7 @@ ALPINE_ARCH="${ALPINE_ARCH:-armv7}"
 TARBALL_NAME="alpine-minirootfs-$ALPINE_VERSION-$ALPINE_ARCH.tar.gz"
 MINIROOTFS="${ALPINE_ROOTFS_TARBALL:-$ARTIFACT_DIR/$TARBALL_NAME}"
 IMAGE_SIZE_MB="${ALPINE_IMAGE_SIZE_MB:-1536}"
-PACKAGES="${ALPINE_PACKAGES:-nodejs npm ripgrep bash git openssh-client ca-certificates curl jq fd tmux}"
+PACKAGES="${ALPINE_PACKAGES:-nodejs npm ripgrep bash zsh git openssh-client ca-certificates curl jq fd tmux bubblewrap}"
 
 ACTION="install"
 DRY_RUN=0
@@ -479,7 +479,7 @@ status_report() {
   if is_mounted "$MNT"; then
     echo "rootfs=mounted source=$(mount_source "$MNT")"
     if [ -x "$MNT/bin/sh" ]; then
-      chroot "$MNT" /bin/sh -lc 'printf "alpine_release="; cat /etc/alpine-release 2>/dev/null || true; command -v node npm rg bash git ssh curl jq fd tmux 2>/dev/null || true'
+      chroot "$MNT" /bin/sh -lc 'printf "alpine_release="; cat /etc/alpine-release 2>/dev/null || true; command -v node npm rg bash zsh git ssh curl jq fd tmux bwrap 2>/dev/null || true'
     fi
   else
     echo "rootfs=not-mounted"
