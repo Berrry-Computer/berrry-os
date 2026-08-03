@@ -14,25 +14,25 @@
     "kind": "manual",
     "weekly": [
       {
-        "days": ["wed"],
-        "act": "Line Dancing + DJ Requests",
-        "genre": "country dance / DJ",
-        "start": 20,
-        "end": 24,
-        "url": "https://www.instagram.com/jaxsonsf/"
-      },
-      {
-        "days": ["thu", "sun"],
+        "days": [
+          "thu",
+          "sun"
+        ],
         "act": "Line Dance Lessons",
         "genre": "country dance / DJ",
         "start": 20,
         "end": 24,
         "url": "https://www.instagram.com/jaxsonsf/"
       }
-    ]
+    ],
+    "audit": "weekly seed checked 2026-08 (IG login-walled; verified via web search). Dropped Wed \"Line Dancing + DJ Requests\" - no source supports a Wednesday event, sources place lessons only Thu/Sun. Thu&Sun 8pm line-dance lessons confirmed. Note: regular Fri/Sat country-DJ nights exist but times unpublished."
   },
   "genre": "country / line dancing / DJs",
-  "music_days": ["wed", "thu", "sun"],
+  "music_days": [
+    "wed",
+    "thu",
+    "sun"
+  ],
   "active": true,
   "notes": "Country bar at Fillmore/Lombard. Primary current schedule is Instagram; profile/search snippets list Thu+Sun line dance lessons at 8pm, and posts mention Wednesday social dancing with DJ requests. Treat as manual weekly until an official site/API is found."
 }

@@ -14,15 +14,20 @@
     "kind": "manual",
     "weekly": [
       {
-        "days": ["mon"],
+        "days": [
+          "sun"
+        ],
         "act": "Karaoke Night",
         "genre": "karaoke",
         "start": 20,
         "end": 24,
-        "url": "https://bluelightsf.com/"
+        "url": "https://bluelightsf.com/",
+        "note": " (day corrected Mon->Sun: site schedule block + tagline both say 'Sunday Karaoke'; verified 2026-08)"
       },
       {
-        "days": ["thu"],
+        "days": [
+          "thu"
+        ],
         "act": "Trivia Thursday",
         "genre": "trivia",
         "start": 20,
@@ -30,7 +35,9 @@
         "url": "https://bluelightsf.com/thursdays-at-blue-light"
       },
       {
-        "days": ["fri"],
+        "days": [
+          "fri"
+        ],
         "act": "Bar Bingo",
         "genre": "bingo / nightlife",
         "start": 20,
@@ -38,17 +45,24 @@
         "url": "https://bluelightsf.com/"
       },
       {
-        "days": ["fri", "sat"],
+        "days": [
+          "fri",
+          "sat"
+        ],
         "act": "Weekend DJ Dance Party",
         "genre": "dj / dance",
         "start": 22,
         "end": 26,
         "url": "https://bluelightsf.com/"
       }
-    ]
+    ],
+    "audit": "weekly seed verified against bluelightsf.com 2026-08; times unpublished by venue (approximate)."
   },
   "genre": "karaoke / trivia / bingo / DJs",
-  "music_days": ["fri", "sat"],
+  "music_days": [
+    "fri",
+    "sat"
+  ],
   "active": true,
   "notes": "Marina sports/party bar. Site lists recurring Monday karaoke, Thursday trivia, Friday bar bingo, and weekend DJs. Use manual weekly cache because the events are published as venue page copy, not a structured calendar."
 }

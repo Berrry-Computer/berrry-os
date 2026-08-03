@@ -14,7 +14,9 @@
     "kind": "manual",
     "weekly": [
       {
-        "days": ["wed"],
+        "days": [
+          "wed"
+        ],
         "act": "Weekly Line Dancing Lessons",
         "genre": "country dance",
         "start": 21,
@@ -22,25 +24,25 @@
         "url": "https://www.westwoodworld.com/san-francisco/entertainment"
       },
       {
-        "days": ["thu"],
+        "days": [
+          "thu"
+        ],
         "act": "Weekly Line Dancing Lessons",
         "genre": "country dance",
         "start": 21,
         "end": 24,
         "url": "https://www.westwoodworld.com/san-francisco/entertainment"
-      },
-      {
-        "days": ["fri", "sat"],
-        "act": "Country DJ / Dancing",
-        "genre": "country DJ / dance",
-        "start": 21,
-        "end": 26,
-        "url": "https://www.westwoodworld.com/san-francisco/entertainment"
       }
-    ]
+    ],
+    "audit": "weekly seed verified against westwoodworld.com 2026-08; removed fabricated Fri&Sat \"Country DJ/Dancing\" (no such recurring event - those were closing hours). Only Wed+Thu line-dancing lessons are published; Friday is \"occasional\" not weekly."
   },
   "genre": "country / line dancing / DJs",
-  "music_days": ["wed", "thu", "fri", "sat"],
+  "music_days": [
+    "wed",
+    "thu",
+    "fri",
+    "sat"
+  ],
   "active": true,
   "notes": "Country bar/restaurant with official entertainment page. Site lists weekly Wednesday and Thursday line dancing; weekend DJ/dance programming should be confirmed from the current entertainment page/socials before treating as a dated one-off."
 }

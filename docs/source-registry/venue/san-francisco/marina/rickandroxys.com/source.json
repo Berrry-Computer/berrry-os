@@ -14,33 +14,58 @@
     "kind": "manual",
     "weekly": [
       {
-        "days": ["wed"],
-        "act": "Game Night at Rick's",
+        "days": [
+          "wed"
+        ],
+        "act": "Game Night Wednesdays at Rick's",
         "genre": "games / nightlife",
         "start": 18,
-        "end": 20,
-        "url": "https://www.ticketfairy.com/events-in-san-francisco/rick-and-roxy-s"
+        "end": null,
+        "url": "https://www.rickandroxys.com/eventcalendar",
+        "note": "Rick's side; 6pm-late. Verified 2026-08."
       },
       {
-        "days": ["thu"],
-        "act": "Rewind Thursdays with DJ Audio1",
-        "genre": "dj / throwbacks / dance",
-        "start": 20,
-        "end": 24,
-        "url": "https://www.ticketfairy.com/events-in-san-francisco/rick-and-roxy-s"
+        "days": [
+          "thu"
+        ],
+        "act": "Rick Game Night Thursdays",
+        "genre": "games / nightlife",
+        "start": 18,
+        "end": null,
+        "url": "https://www.rickandroxys.com/eventcalendar",
+        "note": "Rick's side; every Thursday 6pm-late (homepage notes a Thursday live DJ). Verified 2026-08. Replaces mislabeled 'Rewind Thursdays w/ DJ Audio1' - that was a one-off Aug 9 Outside Lands afterparty, not weekly."
       },
       {
-        "days": ["fri", "sat"],
-        "act": "Roxy's DJ Dance Floor",
+        "days": [
+          "fri"
+        ],
+        "act": "Flashback Fridays",
         "genre": "dj / disco / dance",
         "start": 21,
         "end": 26,
-        "url": "https://www.rickandroxys.com/"
+        "url": "https://www.rickandroxys.com/eventcalendar",
+        "note": "Roxy's side; 9pm-2am live DJ. Verified 2026-08."
+      },
+      {
+        "days": [
+          "sat"
+        ],
+        "act": "Saturday Night Fever",
+        "genre": "dj / disco / dance",
+        "start": 21,
+        "end": 26,
+        "url": "https://www.rickandroxys.com/eventcalendar",
+        "note": "Roxy's side; 9pm-2am live DJ. Verified 2026-08."
       }
-    ]
+    ],
+    "audit": "weekly seed rebuilt from rickandroxys.com/eventcalendar 2026-08; prior seed had wrong Wed end time, a fabricated Thu DJ night, and collapsed Fri+Sat into one - now split into the two named nights."
   },
   "genre": "70s disco / DJs / dance",
-  "music_days": ["thu", "fri", "sat"],
+  "music_days": [
+    "thu",
+    "fri",
+    "sat"
+  ],
   "active": true,
   "notes": "Dual-concept Marina bar/nightclub. Official site describes live DJs and a light-up disco dance floor. Ticket Fairy venue page lists Wednesday Game Night and Thursday Rewind Thursdays with DJ Audio1; Time Out launch coverage says Roxy's opens for dancing Fri/Sat 9pm-2am. Eventbrite organizer exists for one-off parties; add Eventbrite id if recurring ticketed events become reliable."
 }
