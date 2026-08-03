@@ -1,0 +1,23 @@
+{
+  "host": "thericoakland.com",
+  "type": "venue",
+  "name": "Rockridge Improvement Club (RIC)",
+  "city": "oakland",
+  "hood": "rockridge",
+  "address": "5515 College Ave, Oakland, CA 94618",
+  "lat": 37.8437,
+  "lon": -122.2525,
+  "geo_verified": false,
+  "url": "https://www.thericoakland.com/upcoming-events",
+  "access": "js-aggregator",
+  "backend": {
+    "kind": "squarespace",
+    "id": "/upcoming-events",
+    "detected": false,
+    "dormant": true,
+    "note": "Real College Ave music/cabaret bar (live music, karaoke, DJs, Minsky's cabaret). Own Squarespace events collection is currently EMPTY - ?format=json returns 0 upcoming items; only 2019-2020 event pages remain in the sitemap. The venue stopped posting to its own site; current listings (verified Aug 2026) appear on DoTheBay (dothebay.com/venues/rockridge-improvement-club) and Instagram. squarespace backend is kept best-effort in case they repopulate /upcoming-events; until then this is feed-less (aggregator/IG only)."
+  },
+  "genre": "live music / cabaret / karaoke / DJ",
+  "active": true,
+  "notes": "Added 2026-08 after being missing from the registry. 5515 College Ave, Rockridge. Own-site calendar dormant; source current shows from DoTheBay or IG. George & Walt's (5445 College, sports pub) checked same pass - no live-music programming, not added."
+}
