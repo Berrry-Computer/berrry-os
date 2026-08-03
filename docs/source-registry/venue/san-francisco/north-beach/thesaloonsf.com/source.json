@@ -6,7 +6,7 @@
   "access": "image",
   "backend": {
     "kind": "manual",
-    "note": "Monthly schedule is a hand-drawn JPG on the wsimg CDN (og:image / PDF overlay href, filename cal-<uploaddate>.jpg - not a constructible month key, scrape it). Each day cell is split diagonally: TL triangle = matinee 4-8pm, BR = night 9:30pm-1:30am. Vision/OCR needed for the exact dated lineup (no text layer); until then the verified recurring RESIDENCY backbone is seeded below. Upgrade to a full vision pass when OPENROUTER_API_KEY is available.",
+    "note": "Monthly schedule is a hand-drawn JPG on the wsimg CDN (og:image / PDF overlay href, filename cal-<uploaddate>.jpg - not a constructible month key, scrape it). Each day cell is split diagonally: TL triangle = matinee 4-8pm, BR = night 9:30pm-1:30am. TRANSCRIPTION: the agent reads the JPG directly (Read tool on the downloaded image - no OCR API key needed) and writes the dated month cache; e.g. Aug 2026 = 57 dated events from cal-2026-07-31. The weekly[] below is the evergreen fallback for months not yet transcribed.",
     "weekly": [
       { "days": ["sun"], "act": "Blues Power (Sunday blues matinee)", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
       { "days": ["mon"], "act": "Peter Lindman", "genre": "blues", "start": 16, "end": 20, "url": "https://thesaloonsf.com/calendar" },
