@@ -23,6 +23,16 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   minirootfs under ignored artifacts for the planned chroot image.
 - `probe-alpine-userland-usbnet.sh`: captures Kindle loop/ext4/chroot/tooling
   prerequisites for the Alpine userland plan into ignored artifacts.
+- `build-codex-armv7.sh`: fetches upstream `openai/codex` under ignored
+  artifacts and builds a static Rust ARMv7 musl Codex CLI binary.
+- `codex-armv7-build.patch`: local build patch applied to the ignored upstream
+  checkout for Kindle ARMv7 musl vendored OpenSSL settings.
+- `codex-armv7-linux-sandbox.patch`: local build patch for Codex linux-sandbox
+  ARMv7 syscall typing and unsupported network seccomp handling.
+- `pagable-armv7-size.patch`: local build patch for the `pagable` 0.4.1 ARMv7
+  layout assertion.
+- `zigcc-armv7-musleabihf.sh`, `zigar.sh`, and `zigranlib.sh`: Zig tool
+  wrappers used by the Codex ARMv7 cross-build.
 - `install-alpine-usbnet.sh`: host-driven USBNet installer for the Alpine
   armv7 rootfs image at `/mnt/us/extensions/berrry-os/alpine/alpine.img`.
 - `smoke-alpine-usbnet.sh`: verifies the installed Alpine image, baseline
@@ -267,6 +277,49 @@ Operational caveats:
   data must stay in the ext4 image.
 - The PW5 is ARMv7 with limited RAM. Node/npm and shell tools are plausible;
   local Rust builds and Codex native builds should be cross-built elsewhere.
+
+## Codex ARMv7 Cross-Build
+
+Fetch the current upstream OpenAI Codex source into ignored artifacts:
+
+```sh
+tools/kindle/build-codex-armv7.sh fetch
+```
+
+Build and export the ARMv7 musl CLI:
+
+```sh
+tools/kindle/build-codex-armv7.sh build
+```
+
+Current exported path:
+
+```text
+tools/kindle/artifacts/codex-armv7/codex
+```
+
+The exported binary is static ARMv7 EABI5 musl and stripped by default. The
+first successful host build produced a roughly 220 MB `codex` artifact from
+upstream `openai/codex` commit `bb5054f`.
+
+The helper applies repo-local patches inside the ignored upstream checkout for
+ARMv7 vendored OpenSSL, `pagable` layout, and Codex linux-sandbox syscall
+typing. It also creates an ignored support `libatomic.a` archive and strips
+Rust self-contained CRT startup objects in the Zig cc wrapper so Zig can supply
+its musl startup objects.
+
+Default build knobs are tuned for iteration:
+
+```text
+CODEX_SKIP_BWRAP_BUILD=1
+CODEX_RELEASE_LTO=false
+CODEX_RELEASE_CODEGEN_UNITS=16
+CODEX_STRIP=1
+```
+
+The bundled sandbox helper is still skipped. Next step is copying the exported
+binary into the Alpine image and smoke-testing `codex --version`,
+`codex exec --help`, TLS/auth, and a tiny no-sandbox prompt on the Kindle.
 
 ## Persistent Berrry OS Extension
 

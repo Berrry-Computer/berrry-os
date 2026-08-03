@@ -215,21 +215,66 @@ crate is `codex-cli` with a `codex` binary.
 Native Kindle path:
 
 ```sh
-git clone https://github.com/openai/codex.git
-cd codex/codex-rs
-rustup target add armv7-unknown-linux-musleabihf
-cargo build --release --target armv7-unknown-linux-musleabihf -p codex-cli
+tools/kindle/build-codex-armv7.sh fetch
+tools/kindle/build-codex-armv7.sh build
 ```
 
-Expected blockers:
+Current host build status:
+
+```text
+source            upstream openai/codex at bb5054f
+target            armv7-unknown-linux-musleabihf
+output            tools/kindle/artifacts/codex-armv7/codex
+binary            ELF 32-bit ARM EABI5, statically linked, stripped
+exported size     about 220 MB
+host build time   cached final export is seconds; clean build is large
+kindle smoke      not run yet
+```
+
+The helper keeps upstream source, Cargo target directories, support libraries,
+and the exported binary under ignored `tools/kindle/artifacts`. Do not commit
+those generated files.
+
+Build helper fixes now handled:
 
 ```text
 - Official release archives currently list Linux x86_64 and arm64, not armv7.
 - OpenAI's documented build requirements are macOS/Ubuntu/Debian/WSL with
   4 GB minimum RAM; this Kindle has about 486 MB total RAM, so build on host.
-- Cross-linking may need an ARMv7 musl toolchain or Zig cc configuration.
-- Codex child-tool aliases need ARMv7 versions of rg/zsh/bwrap, or wrappers
-  to Alpine packages.
+- The Zig wrapper must translate Rust target strings such as
+  `armv7-unknown-linux-musleabihf` into Zig target strings such as
+  `arm-linux-musleabihf`; `cc-rs` forwards Rust triples to C build scripts.
+- Upstream only enables vendored OpenSSL for x86_64/aarch64 musl today, so the
+  Kindle build helper applies `tools/kindle/codex-armv7-build.patch` to enable
+  vendored OpenSSL for `armv7-unknown-linux-musleabihf`.
+- `pagable` 0.4.1 has a 32-bit size assertion that rejects ARMv7's valid
+  layout; the helper vendors and patches that crate under the ignored upstream
+  checkout.
+- Codex linux-sandbox syscall typing assumes 64-bit syscall constants; the
+  helper patches the sandbox crate so ARMv7 compiles and reports unsupported
+  network seccomp instead of compiling invalid seccomp rules.
+- Vendored OpenSSL needs GNU-format archives and ranlib output, so the helper
+  uses repo-local Zig `ar`/`ranlib` wrappers.
+- Rust wants `-latomic` for this static ARMv7 target. The helper creates a
+  repo-local ignored support archive so the final link can satisfy that search.
+- Zig's cc driver adds musl startup objects even when Rust passes self-contained
+  CRT objects; the wrapper strips Rust CRT startup objects and lets Zig supply
+  the musl CRT.
+- Release LTO made late Codex crates and final linking take tens of minutes.
+  The helper defaults to `CODEX_RELEASE_LTO=false`,
+  `CODEX_RELEASE_CODEGEN_UNITS=16`, and strips the exported binary. Set
+  `CODEX_RELEASE_LTO=thin CODEX_RELEASE_CODEGEN_UNITS=4 CODEX_STRIP=0` only
+  for a slower production/debug build.
+```
+
+Remaining blockers:
+
+```text
+- Copy the exported binary into the Alpine image and smoke-test on the Kindle:
+  `codex --version`, `codex exec --help`, TLS, auth, and a tiny prompt.
+- The helper deliberately sets `CODEX_SKIP_BWRAP_BUILD=1`; Codex child-tool
+  aliases still need ARMv7 versions of rg/zsh/bwrap, or wrappers to Alpine
+  packages.
 - Bubblewrap/sandbox support may be limited by Kindle kernel config; expect
   to run with a conservative/no-sandbox config first.
 - The TUI will be constrained by E-Ink refresh and the current Berrry terminal
@@ -258,10 +303,16 @@ Done:
    when shell output, touch input, or an explicit JS timer needs it.
 8. Add a non-destructive Alpine image grow action for future package/toolchain
    expansion without rebuilding the rootfs.
+9. Cross-build upstream Codex CLI for static ARMv7 musl on host and export a
+   stripped `tools/kindle/artifacts/codex-armv7/codex` binary.
 
 Next:
-1. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.
-2. If native Codex fails, wire SSH/tmux remote Codex as the supported workflow.
+1. Copy the ARMv7 Codex binary into Alpine and smoke-test it on the Kindle.
+2. Add a Berrry Terminal launcher/profile for Kindle Codex.
+3. Build or package a Kindle-compatible sandbox helper, or run Codex with a
+   conservative no-sandbox profile until that is real.
+4. If native Codex fails runtime smoke, wire SSH/tmux remote Codex as the
+   supported workflow.
 ```
 
 ## Sources
