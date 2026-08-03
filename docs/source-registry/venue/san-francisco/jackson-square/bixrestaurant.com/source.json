@@ -11,9 +11,16 @@
   "url": "https://bixrestaurant.com/",
   "access": "direct",
   "backend": {
-    "kind": "opentable"
+    "kind": "manual",
+    "note": "No dated calendar - live jazz every evening (7 nights). Schedule is static text on /music/: Sun solo piano 6:30, Mon-Thu jazz duo 7:00, Fri/Sat solo piano 6-8 + jazz trio 8:30. Modeled as weekly residency.",
+    "weekly": [
+      { "days": ["sun"], "act": "Solo Piano", "genre": "jazz", "start": 18.5, "end": null, "url": "https://bixrestaurant.com/music/" },
+      { "days": ["mon", "tue", "wed", "thu"], "act": "Jazz Duo", "genre": "jazz", "start": 19, "end": null, "url": "https://bixrestaurant.com/music/" },
+      { "days": ["fri", "sat"], "act": "Solo Piano", "genre": "jazz", "start": 18, "end": 20, "url": "https://bixrestaurant.com/music/" },
+      { "days": ["fri", "sat"], "act": "Jazz Trio", "genre": "jazz", "start": 20.5, "end": null, "url": "https://bixrestaurant.com/music/" }
+    ]
   },
   "genre": "jazz / supper club",
   "active": true,
-  "notes": "Art-deco two-story supper club (est. 1988, SF Legacy Business) with live jazz nightly, no cover. WordPress site; OpenTable reservations."
+  "notes": "Art-deco two-story supper club (est. 1988, SF Legacy Business), live jazz nightly, no cover. Weekly residency (from /music/): Sun solo piano 6:30, Mon-Thu jazz duo 7, Fri/Sat solo piano 6-8 + trio 8:30."
 }

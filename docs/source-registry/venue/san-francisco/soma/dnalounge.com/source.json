@@ -7,9 +7,13 @@
   "address": "375 11th St",
   "url": "https://dnalounge.com/calendar/2026/",
   "access": "direct",
-  "backend": null,
-  "recipe": "Famously plain static HTML: /calendar/2026/MM-DD.html per-day acts/times/ages/tiered price.",
+  "backend": {
+    "kind": "ics",
+    "api": "https://cdn.dnalounge.com/calendar/dnalounge.ics",
+    "detected": true,
+    "note": "Keyless iCal feed (link rel=alternate text/calendar). DTSTART carries TZID=US/Pacific local wall-time; SUMMARY=act, URL=per-day page, DESCRIPTION has tiered price/age. Handler hIcal. Recurring weekly Monday: Death Guild goth night 9:30pm + Monday Night Hubba 8pm."
+  },
   "genre": "electronic/goth/varied",
   "active": true,
-  "notes": "Cleanest fetch of the set."
+  "notes": "Nightclub - active Thu-Sat + Mondays (weekly Death Guild); often dark Tue/Wed. iCal feed has everything."
 }

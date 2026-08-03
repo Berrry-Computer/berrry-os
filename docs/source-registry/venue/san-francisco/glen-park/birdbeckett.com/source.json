@@ -7,9 +7,13 @@
   "address": "653 Chenery St",
   "url": "https://birdbeckett.com/events/",
   "access": "direct",
-  "backend": null,
-  "recipe": "WordPress; events hand-posted. Fetch /events/ (wp-json REST also available).",
+  "backend": {
+    "kind": "ics",
+    "api": "https://calendar.google.com/calendar/ical/r5o3loovr013c5rftpv75lji18%40group.calendar.google.com/public/basic.ics",
+    "detected": true,
+    "note": "Public Google Calendar ICS (keyless). DTSTART is UTC (...Z) - hIcal converts to America/Los_Angeles, which shifts the date. SUMMARY=act. Core nights Fri/Sat/Sun; weekdays mostly dark."
+  },
   "genre": "jazz",
   "active": true,
-  "notes": "Every-Fri 5:30-8pm jazz series."
+  "notes": "Jazz in the Bookshop Fri 7:30, Jazz Club Sat 7:30, Sun Happy Hour jam 5pm. Mondays dark."
 }

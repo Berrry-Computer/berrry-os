@@ -7,9 +7,12 @@
   "address": "1233 17th St",
   "url": "https://www.bottomofthehill.com/calendar.html",
   "access": "direct",
-  "backend": null,
-  "recipe": "Fetch calendar.html; server-rendered HTML lists date/acts/times/price inline.",
-  "genre": "soul/reggae/funk/garage",
+  "backend": {
+    "kind": "bottom-of-the-hill",
+    "detected": true,
+    "note": "Hand-coded calendar.html, one block per date anchored by <a name=YYYYMMDD>. Bands in <big class=band>, showtime in class=time ('music at 8:30PM'), advance/door price in class=cover. http-only, latin-1. Handler hBotH. Dark Mondays."
+  },
+  "genre": "indie/rock/punk/garage",
   "active": true,
-  "notes": "Fully server-rendered."
+  "notes": "Classic SF indie club. ~26 shows/month, dark Mondays; occasional Sun matinee (3pm)."
 }

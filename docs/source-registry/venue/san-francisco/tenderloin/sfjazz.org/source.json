@@ -3,6 +3,10 @@
   "city": "san-francisco", "hood": "tenderloin", "address": "201 Franklin St",
   "url": "https://www.sfjazz.org/calendar/",
   "access": "direct",
-  "recipe": "Fetch calendar (supports ?month=M.YYYY). Also streams 'Fridays Live'.",
-  "genre": "jazz", "notes": "Distinguish in-person shows from stream-only listings."
+  "backend": {
+    "kind": "sfjazz",
+    "detected": true,
+    "note": "ACE CMS. Keyless JSON at /ace-api/events/?startDate=&endDate= but Cloudflare-gated: hSfjazz primes cookies from a prior GET of /calendar/ with a macOS-Safari UA (Windows-Chrome UA 403s), sharing a curl cookie jar. Fields eventDate(local ISO)/name/eventTimeString/viewDetailCtaUrl. Programmed runs, often dark Mon."
+  },
+  "genre": "jazz", "active": true, "notes": "Programmed touring runs (not nightly). Distinguish in-person from stream-only 'Fridays Live'."
 }

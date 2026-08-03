@@ -7,9 +7,12 @@
   "address": "1511 Haight St",
   "url": "https://thedeluxesf.com/calendar/",
   "access": "direct",
-  "backend": null,
-  "recipe": "Plain GET /calendar - WordPress, act/time/price in HTML. (Old clubdeluxe.co is stale.)",
+  "backend": {
+    "kind": "simcal",
+    "detected": true,
+    "note": "WordPress Simple Calendar (simcal) plugin, Google-Calendar-backed, rendered server-side. Each <li class=simcal-event> has data-start=<unix seconds> + simcal-event-title (title ends with $price). Handler hSimcal. Music 7 nights: weeknights single 7pm set (Mon = DeLuxe Jazz Collective $5), Fri/Sat two sets 6pm+9:30pm, Sun matinee+evening."
+  },
   "genre": "jazz/cocktail lounge",
   "active": true,
-  "notes": "Reopened as 'The Deluxe' 2025; closed Sat."
+  "notes": "Reopened as 'The Deluxe' 2025. Live jazz nightly."
 }
