@@ -23,6 +23,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   minirootfs under ignored artifacts for the planned chroot image.
 - `probe-alpine-userland-usbnet.sh`: captures Kindle loop/ext4/chroot/tooling
   prerequisites for the Alpine userland plan into ignored artifacts.
+- `install-alpine-usbnet.sh`: host-driven USBNet installer for the Alpine
+  armv7 rootfs image at `/mnt/us/extensions/berrry-os/alpine/alpine.img`.
 - `run-usbnet-probe.sh`: builds, deploys, runs, and imports the native,
   framebuffer, or input probe over SSH/USBNet.
 - `run-js-usbnet.sh`: builds, deploys, runs, and imports the Kindle-native
@@ -89,6 +91,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   stops the runner, and paints a simple stopped/recovered screen.
 - `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets,
   including Terminal.
+- `berrry-alpine-shell`: Kindle-side Terminal wrapper that loop-mounts the
+  Alpine ext4 image, binds runtime filesystems, and enters the chroot shell.
 
 ## Usage
 
@@ -193,6 +197,63 @@ tools/kindle/run-js-usbnet.sh stopwatch
 tools/kindle/run-js-usbnet.sh clock
 tools/kindle/run-js-usbnet.sh date
 ```
+
+## Alpine Userland
+
+Prepare the pinned Alpine v3.24 armv7 minirootfs locally:
+
+```sh
+tools/kindle/prepare-alpine-rootfs.sh
+```
+
+Review the host-side USBNet install actions without touching the Kindle:
+
+```sh
+tools/kindle/install-alpine-usbnet.sh --dry-run
+```
+
+Install the extension wrapper, upload the minirootfs, create the ext4 image if
+missing, extract Alpine, configure v3.24 `main` and `community`, and install the
+baseline packages:
+
+```sh
+tools/kindle/install-alpine-usbnet.sh
+```
+
+The first install writes:
+
+```text
+/mnt/us/extensions/berrry-os/alpine/alpine.img
+/mnt/us/extensions/berrry-os/cache/alpine-minirootfs-3.24.1-armv7.tar.gz
+/mnt/us/extensions/berrry-os/reports/alpine-install.log
+/var/tmp/berrry-alpine-root
+```
+
+Useful follow-up commands:
+
+```sh
+tools/kindle/install-alpine-usbnet.sh status
+tools/kindle/install-alpine-usbnet.sh mount
+tools/kindle/install-alpine-usbnet.sh unmount
+tools/kindle/install-alpine-usbnet.sh shell
+```
+
+Set `ALPINE_IMAGE_SIZE_MB=2048` before the first install for a larger image, or
+`--skip-apk` to stop after rootfs extraction and repository setup. The installer
+does not overwrite or remove an existing `alpine.img`; move that file aside
+manually if you intentionally want a fresh image.
+
+Operational caveats:
+
+- `/mnt/us` is rw but noexec FUSE. The image and workspace live there, but
+  executables must run from the mounted ext4 image or `/var/tmp`.
+- `losetup -f` may report `/dev/loop1` while the usable device node is
+  `/dev/loop/1`; the installer and wrapper use `mount -o loop` first and only
+  fall back to explicit loop attach.
+- `/var` and `/tmp` are 64 MB tmpfs, so the rootfs is mounted there but package
+  data must stay in the ext4 image.
+- The PW5 is ARMv7 with limited RAM. Node/npm and shell tools are plausible;
+  local Rust builds and Codex native builds should be cross-built elsewhere.
 
 ## Persistent Berrry OS Extension
 

@@ -1,0 +1,212 @@
+#!/bin/sh
+# Kindle-side Alpine chroot wrapper for the Berrry OS Terminal.
+
+set -eu
+
+ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
+IMG="${BERRRY_ALPINE_IMG:-$ROOT/alpine/alpine.img}"
+MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
+WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-/mnt/us}"
+WORKSPACE_DST="$MNT/workspace"
+
+die() {
+  echo "berrry-alpine-shell: $*" >&2
+  exit 1
+}
+
+is_mounted() {
+  awk -v m="$1" '$2 == m { found = 1 } END { exit found ? 0 : 1 }' /proc/mounts
+}
+
+mount_source() {
+  awk -v m="$1" '$2 == m { print $1; exit }' /proc/mounts
+}
+
+source_is_mounted() {
+  awk -v s="$1" '$1 == s { found = 1 } END { exit found ? 0 : 1 }' /proc/mounts
+}
+
+loop_for_image() {
+  losetup -a 2>/dev/null | awk -v img="$IMG" 'index($0, img) { sub(/:.*/, "", $1); print $1; exit }'
+}
+
+free_loop_device() {
+  loop="$(losetup -f)"
+  if [ -e "$loop" ]; then
+    echo "$loop"
+    return 0
+  fi
+
+  base="$(basename "$loop")"
+  case "$base" in
+    loop[0123456789]*)
+      alt="/dev/loop/${base#loop}"
+      if [ -e "$alt" ]; then
+        echo "$alt"
+        return 0
+      fi
+      ;;
+  esac
+
+  echo "$loop"
+}
+
+bind_mount() {
+  src="$1"
+  dst="$2"
+  if is_mounted "$dst"; then
+    return 0
+  fi
+  [ -e "$src" ] || die "missing bind source: $src"
+  mkdir -p "$dst"
+  mount --bind "$src" "$dst" 2>/dev/null || mount -o bind "$src" "$dst"
+}
+
+mount_root() {
+  [ -f "$IMG" ] || die "missing Alpine image: $IMG"
+  mkdir -p "$MNT"
+
+  if is_mounted "$MNT"; then
+    return 0
+  fi
+
+  if mount -o loop -t ext4 "$IMG" "$MNT"; then
+    return 0
+  fi
+
+  loop="$(loop_for_image)"
+  attached=0
+  if [ -z "$loop" ]; then
+    loop="$(free_loop_device)"
+    losetup "$loop" "$IMG"
+    attached=1
+  fi
+
+  if ! mount -t ext4 "$loop" "$MNT"; then
+    if [ "$attached" -eq 1 ]; then
+      losetup -d "$loop" >/dev/null 2>&1 || true
+    fi
+    die "failed to mount $IMG on $MNT"
+  fi
+}
+
+mount_runtime() {
+  mount_root
+
+  mkdir -p \
+    "$MNT/proc" \
+    "$MNT/sys" \
+    "$MNT/dev" \
+    "$MNT/dev/pts" \
+    "$WORKSPACE_DST"
+
+  if ! is_mounted "$MNT/proc"; then
+    mount -t proc proc "$MNT/proc"
+  fi
+  if ! is_mounted "$MNT/sys"; then
+    mount -t sysfs sysfs "$MNT/sys"
+  fi
+
+  bind_mount /dev "$MNT/dev"
+  if [ -d /dev/pts ]; then
+    bind_mount /dev/pts "$MNT/dev/pts"
+  elif ! is_mounted "$MNT/dev/pts"; then
+    mount -t devpts devpts "$MNT/dev/pts"
+  fi
+  bind_mount "$WORKSPACE_SRC" "$WORKSPACE_DST"
+}
+
+unmount_one() {
+  mp="$1"
+  if is_mounted "$mp"; then
+    umount "$mp" || die "failed to unmount $mp"
+  fi
+}
+
+unmount_all() {
+  root_src=""
+  if is_mounted "$MNT"; then
+    root_src="$(mount_source "$MNT")"
+  fi
+
+  unmount_one "$WORKSPACE_DST"
+  unmount_one "$MNT/dev/pts"
+  unmount_one "$MNT/dev"
+  unmount_one "$MNT/sys"
+  unmount_one "$MNT/proc"
+  unmount_one "$MNT"
+
+  if [ -n "$root_src" ]; then
+    case "$root_src" in
+      /dev/loop*)
+        losetup -d "$root_src" >/dev/null 2>&1 || true
+        ;;
+    esac
+  fi
+
+  loop="$(loop_for_image)"
+  if [ -n "$loop" ] && ! source_is_mounted "$loop"; then
+    losetup -d "$loop" >/dev/null 2>&1 || true
+  fi
+}
+
+status() {
+  echo "Berrry Alpine"
+  echo "root=$ROOT"
+  echo "image=$IMG"
+  echo "mount=$MNT"
+  if [ -f "$IMG" ]; then
+    ls -lh "$IMG" 2>/dev/null || ls -l "$IMG"
+  else
+    echo "image=missing"
+  fi
+  if is_mounted "$MNT"; then
+    echo "rootfs=mounted source=$(mount_source "$MNT")"
+  else
+    echo "rootfs=not-mounted"
+  fi
+  for mp in "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$WORKSPACE_DST"; do
+    if is_mounted "$mp"; then
+      echo "mounted $mp"
+    fi
+  done
+}
+
+enter_shell() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  if [ -x "$MNT/bin/bash" ]; then
+    chroot "$MNT" /usr/bin/env -i \
+      HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
+      /bin/bash -lc 'cd /workspace && exec /bin/bash -l'
+  else
+    chroot "$MNT" /usr/bin/env -i \
+      HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" BERRRY_OS=kindle-alpine \
+      /bin/sh -lc 'cd /workspace && exec /bin/sh'
+  fi
+}
+
+case "${1:-shell}" in
+  shell)
+    enter_shell
+    ;;
+  --mount|mount)
+    mount_runtime
+    ;;
+  --unmount|unmount)
+    unmount_all
+    ;;
+  --status|status)
+    status
+    ;;
+  --help|-h|help)
+    echo "usage: berrry-alpine-shell [shell|mount|unmount|status]"
+    ;;
+  *)
+    die "unknown command: $1"
+    ;;
+esac

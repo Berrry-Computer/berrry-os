@@ -1,9 +1,18 @@
 # Kindle Alpine, Node, And Codex Plan
 
-This is the plan for adding a real Linux userland behind the Kindle Berrry
-Terminal. It is not implemented yet. The current Berrry Terminal can start the
-Kindle `/bin/sh`; the next step is to make that shell enter an Alpine rootfs
-with Node.js, npm, ripgrep, and agent tooling.
+This tracks the real Linux userland behind the Kindle Berrry Terminal. The
+initial repo-local implementation is host-driven over USBNet:
+
+```sh
+tools/kindle/prepare-alpine-rootfs.sh
+tools/kindle/install-alpine-usbnet.sh --dry-run
+tools/kindle/install-alpine-usbnet.sh
+```
+
+The installer uses the already-downloaded Alpine v3.24 armv7 minirootfs from
+`tools/kindle/artifacts`, creates an ext4 image on Kindle storage only if it is
+missing, mounts it through loopback under `/var/tmp`, extracts Alpine, configures
+repositories, installs the baseline packages, and unmounts cleanly.
 
 ## Device Facts
 
@@ -48,13 +57,10 @@ rootfs path       alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.1-armv7.tar
 repositories      v3.24/main and v3.24/community only
 ```
 
-Initial packages:
+Initial package plan:
 
 ```text
-nodejs            24.18.1-r0, main/armv7, installed size 44.7 MiB
-npm               11.12.1-r0, community/armv7, installed size 7.5 MiB
-ripgrep           15.1.0-r0, community/armv7, installed size 2.1 MiB
-baseline          bash git openssh-client ca-certificates curl jq fd tmux
+nodejs npm ripgrep bash git openssh-client ca-certificates curl jq fd tmux
 optional later    build-base rust cargo sqlite sqlite-libs python3
 ```
 
@@ -62,18 +68,21 @@ optional later    build-base rust cargo sqlite sqlite-libs python3
 
 ```text
 /mnt/us/extensions/berrry-os/
-  alpine.img                  ext4 image stored on noexec USB storage
+  alpine/
+    alpine.img                ext4 image stored on noexec USB storage
+  cache/
+    alpine-minirootfs-3.24.1-armv7.tar.gz
   bin/
-    berrry-alpine-mount       mount/bind helper, root-only
     berrry-alpine-shell       shell wrapper used by Berrry Terminal
   reports/
+    alpine-install.log
   state/
 
-/var/tmp/berrry-os/
-  alpine-root/                loop-mounted ext4 rootfs
+/var/tmp/
+  berrry-alpine-root/         loop-mounted ext4 rootfs
 ```
 
-The Berrry Terminal already prefers this shell if it exists:
+The Berrry Terminal prefers this shell if it exists:
 
 ```text
 /mnt/us/extensions/berrry-os/bin/berrry-alpine-shell
@@ -83,23 +92,21 @@ Otherwise it falls back to Kindle `/bin/sh`.
 
 ## Bootstrap Design
 
-Host-driven first install is safer than a fully on-device installer:
+Host-driven first install is safer than a fully on-device installer. The
+implemented flow is:
 
 ```sh
-# On host: download and verify official rootfs.
-curl -fsSLO https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.1-armv7.tar.gz
-curl -fsSLO https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.1-armv7.tar.gz.sha256
-sha256sum -c alpine-minirootfs-3.24.1-armv7.tar.gz.sha256
-
-# Copy tarball and a setup script to /mnt/us/extensions/berrry-os/cache/.
+tools/kindle/prepare-alpine-rootfs.sh
+tools/kindle/install-alpine-usbnet.sh --dry-run
+tools/kindle/install-alpine-usbnet.sh
 ```
 
-On Kindle, the setup script should:
+On Kindle, the installer performs the equivalent of:
 
 ```sh
 ROOT=/mnt/us/extensions/berrry-os
-IMG=$ROOT/alpine.img
-MNT=/var/tmp/berrry-os/alpine-root
+IMG=$ROOT/alpine/alpine.img
+MNT=/var/tmp/berrry-alpine-root
 
 dd if=/dev/zero of="$IMG" bs=1M count=1536
 mkfs.ext4 -F "$IMG"
@@ -119,41 +126,50 @@ mount --bind /dev/pts "$MNT/dev/pts"
 chroot "$MNT" /bin/sh -lc 'apk update && apk add nodejs npm ripgrep bash git openssh-client ca-certificates curl jq fd tmux'
 ```
 
-The shell wrapper should be idempotent:
+The shell wrapper is idempotent and supports:
 
 ```sh
-#!/bin/sh
-set -eu
-ROOT=/mnt/us/extensions/berrry-os
-IMG=$ROOT/alpine.img
-MNT=/var/tmp/berrry-os/alpine-root
-
-mkdir -p "$MNT"
-if ! grep -q " $MNT " /proc/mounts; then
-  LOOP="$(losetup -f)"
-  losetup "$LOOP" "$IMG"
-  mount -t ext4 "$LOOP" "$MNT"
-  mount -t proc proc "$MNT/proc" 2>/dev/null || true
-  mount -t sysfs sysfs "$MNT/sys" 2>/dev/null || true
-  mount --bind /dev "$MNT/dev" 2>/dev/null || true
-  mount --bind /dev/pts "$MNT/dev/pts" 2>/dev/null || true
-fi
-
-mkdir -p "$MNT/workspace"
-mount --bind /mnt/us "$MNT/workspace" 2>/dev/null || true
-exec chroot "$MNT" /bin/bash -lc 'cd /workspace; exec /bin/bash -l'
+berrry-alpine-shell status
+berrry-alpine-shell mount
+berrry-alpine-shell unmount
+berrry-alpine-shell shell
 ```
 
-Hardening before implementation:
+Implemented hardening:
 
 ```text
-- Probe whether mount --bind is supported on this kernel in all needed cases.
-- Add clean unmount and losetup detach helpers.
-- Keep image creation explicit; never delete alpine.img without a prompt.
-- Add free-space checks: require at least image size + 512 MB.
-- Record install logs under reports/alpine-install.log.
-- Default image size: 1.5 GB; make it configurable before large toolchains.
+- Clean unmount order for workspace, devpts, dev, sys, proc, rootfs, then loop detach.
+- Image creation is explicit and non-overwriting.
+- Free-space check requires image size plus 512 MB.
+- Install log is recorded under reports/alpine-install.log.
+- Default image size is 1.5 GB and configurable with ALPINE_IMAGE_SIZE_MB.
+- `--skip-apk`, `status`, `mount`, `unmount`, `shell`, and `--dry-run` paths exist.
+- Mounting prefers `mount -o loop`; this Kindle's `losetup -f` reports
+  `/dev/loop1` even though the usable node is `/dev/loop/1`.
+- The runner accepts the wrapper when it is readable, not executable, because
+  `access(X_OK)` can reject scripts stored on `/mnt/us` even when
+  `/bin/sh wrapper` is valid.
 ```
+
+## Operational Caveats
+
+`/mnt/us` is rw but noexec FUSE. The Alpine image and workspace are stored
+there, but binaries cannot run directly from that filesystem. Berrry's Kindle
+runner launches the wrapper through `/bin/sh` for this reason, and Alpine
+executables run from the loop-mounted ext4 image.
+
+`/var` and `/tmp` are tiny 64 MB tmpfs filesystems. Use `/var/tmp` only as a
+mountpoint, not for package caches or toolchains.
+
+The Kindle PW5 is ARMv7 with less than 512 MB RAM. Node.js, npm, ripgrep, git,
+SSH, curl, jq, fd, and tmux are reasonable baseline tools. Codex native builds,
+Rust toolchains, and other heavy compilation should be cross-built off-device
+and copied into the image.
+
+Package installation depends on Kindle-side network and DNS. The installer
+copies `/etc/resolv.conf` into Alpine and falls back to public resolvers if the
+file is empty, but USBNet alone does not provide internet unless the Kindle has
+Wi-Fi or the host is routing/NATing traffic.
 
 ## Claude And Node Tooling
 
@@ -224,17 +240,21 @@ connect from Kindle Berrry Terminal over SSH. This is likely the first usable
 daily workflow while native ARMv7 build issues are being worked through.
 ```
 
-## Implementation Order
+## Implementation Status
 
 ```text
+Done:
 1. Add Alpine installer scripts under tools/kindle and extension bin/.
-2. Add a non-destructive probe command that reports loop/mount/chroot status.
-3. Create and mount alpine.img, then verify /bin/sh in chroot.
+2. Add non-destructive status/mount/unmount commands for loop/chroot state.
+3. Create and mount alpine/alpine.img, then extract and configure Alpine.
 4. Add repositories and install nodejs/npm/ripgrep/baseline tools.
-5. Make Terminal enter berrry-alpine-shell when the wrapper exists.
-6. Add host and USBNet smokes for node --version, rg --version, and shell exit.
-7. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.
-8. If native Codex fails, wire SSH/tmux remote Codex as the supported workflow.
+5. Make Terminal enter berrry-alpine-shell through a noexec-safe /bin/sh handoff.
+
+Next:
+1. Run Kindle USBNet install smoke and verify /bin/sh in chroot.
+2. Add host and USBNet smokes for node --version, rg --version, and shell exit.
+3. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.
+4. If native Codex fails, wire SSH/tmux remote Codex as the supported workflow.
 ```
 
 ## Sources

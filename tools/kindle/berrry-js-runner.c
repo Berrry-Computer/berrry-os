@@ -1180,11 +1180,17 @@ static const char *term_select_shell(const char *requested) {
         "/usr/bin/env",
         NULL
     };
-    if (requested && *requested && access(requested, X_OK) == 0) {
-        return requested;
+    if (requested && *requested) {
+        if (access(requested, X_OK) == 0 ||
+            (strcmp(requested, "/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell") == 0 &&
+             access(requested, R_OK) == 0)) {
+            return requested;
+        }
     }
     for (int i = 0; fallbacks[i]; i++) {
-        if (access(fallbacks[i], X_OK) == 0) {
+        if (access(fallbacks[i], X_OK) == 0 ||
+            (strcmp(fallbacks[i], "/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell") == 0 &&
+             access(fallbacks[i], R_OK) == 0)) {
             return fallbacks[i];
         }
     }
@@ -1195,6 +1201,7 @@ static int term_start(KindleTerminal *t, const char *requested_shell) {
     if (!t) return -1;
     term_destroy(t);
     const char *shell = term_select_shell(requested_shell);
+    int shell_on_noexec_mntus = strcmp(shell, "/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell") == 0;
 
 #if BERRRY_HAVE_PTY
     struct winsize ws;
@@ -1213,7 +1220,9 @@ static int term_start(KindleTerminal *t, const char *requested_shell) {
         setenv("HOME", "/mnt/us", 1);
         setenv("BERRRY_OS", "kindle", 1);
         setenv("PATH", "/mnt/us/extensions/berrry-os/bin:/bin:/usr/bin:/usr/sbin:/sbin", 1);
-        if (strcmp(shell, "/usr/bin/env") == 0) {
+        if (shell_on_noexec_mntus) {
+            execl("/bin/sh", "sh", shell, (char *)NULL);
+        } else if (strcmp(shell, "/usr/bin/env") == 0) {
             execl(shell, "env", "sh", (char *)NULL);
         } else {
             execl(shell, shell, (char *)NULL);
@@ -1231,6 +1240,7 @@ static int term_start(KindleTerminal *t, const char *requested_shell) {
 #else
     errno = ENOSYS;
     (void)shell;
+    (void)shell_on_noexec_mntus;
     return -1;
 #endif
 }
