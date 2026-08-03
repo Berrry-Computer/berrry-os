@@ -833,6 +833,15 @@ async function hStarryPlough(entry, month) {
     if (sundays.length) pushUniqueEvent(dated, { date: sundays[sundays.length - 1], ...ev });
   };
   const daytimeUrl = "https://thestarryplough.com/free-daytime-shows-jams/";
+  addNthSunday(0, {
+    act: "East Bay Swing Jam",
+    genre: "swing jam",
+    start: 14,
+    end: 16,
+    price: "Free",
+    url: daytimeUrl,
+    note: "1st Sunday daytime jam from official Free Daytime Shows & Jams page."
+  });
   addNthSunday(1, {
     act: "Bluegrass Jam",
     genre: "bluegrass / folk jam",
@@ -878,15 +887,11 @@ async function hStarryPlough(entry, month) {
     url: daytimeUrl,
     note: "Last Sunday family music from official Free Daytime Shows & Jams page."
   });
-  for (const idx of [1, 2, 3, 4]) addNthSunday(idx, {
-    act: "Starry Plough Irish Session",
-    genre: "trad Irish session",
-    start: 19.5,
-    end: 22.5,
-    price: "No cover",
-    url: "https://thestarryplough.com/sunday-irish-music-session/",
-    note: "2nd, 3rd, 4th, and 5th Sunday Irish session from official Sunday page."
-  });
+  // NOTE: removed a hardcoded 7:30pm "Starry Plough Irish Session" on the 2nd-5th
+  // Sundays — it duplicated the weekly 5:30pm Early Traditional Irish Session at a wrong
+  // time. The venue's printed monthly calendar and its weekly Sunday page both list ONE
+  // Sunday session at 5:30pm; the 7:30 entry was a phantom. The 5:30 session is covered
+  // by the weekly[] entry above.
   return { dated, weekly };
 }
 
