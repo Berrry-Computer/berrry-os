@@ -140,6 +140,57 @@ static const char* TB_FAKE_JNI_PRELUDE =
 "  };\n"
 "};\n";
 
+static int hit_zone_center(InputManager* mgr, const char* id, int* x, int* y) {
+    if (!mgr || !id) return 0;
+    for (int i = mgr->count - 1; i >= 0; i--) {
+        HitZone* z = &mgr->zones[i];
+        if (strcmp(z->id, id) != 0) continue;
+        if (x) *x = z->x + z->w / 2;
+        if (y) *y = z->y + z->h / 2;
+        return 1;
+    }
+    return 0;
+}
+
+static void set_testbed_tap(InputState* input, const char* hit, int x, int y) {
+    input_reset_event(input);
+    input->touch.x = x;
+    input->touch.y = y;
+    input->touch.down_x = x;
+    input->touch.down_y = y;
+    input->touch.active = 1;
+    input->touch.type = "tap";
+    if (hit && hit[0]) {
+        strncpy(input->pressed_id, hit, sizeof(input->pressed_id) - 1);
+        input->pressed_id[sizeof(input->pressed_id) - 1] = '\0';
+        input->hit = input->pressed_id;
+        input->pressed = input->pressed_id;
+    }
+}
+
+static void render_clean(JSCBridge* jsc, InputState* input, InputManager* input_mgr,
+                         const char* widget_id, int w, int h) {
+    input_clear_hit_zones(input_mgr);
+    jsc_set_rect(jsc, widget_id, 0, 0, w, h);
+    jsc_call_render(jsc, widget_id);
+    input_reset_event(input);
+}
+
+static void dispatch_testbed_input(JSCBridge* jsc, InputState* input, InputManager* input_mgr,
+                                   const char* widget_id, int w, int h) {
+    if (jsc_widget_has_on_input(jsc, widget_id)) {
+        int needs_render = jsc_call_on_input(jsc, widget_id);
+        input_reset_event(input);
+        if (needs_render > 0) {
+            render_clean(jsc, input, input_mgr, widget_id, w, h);
+        }
+        return;
+    }
+
+    render_clean(jsc, input, input_mgr, widget_id, w, h);
+    render_clean(jsc, input, input_mgr, widget_id, w, h);
+}
+
 int main(int argc, char** argv) {
     const char* spec = NULL;
     const char* params_json = NULL;
@@ -283,11 +334,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    /* --hit <id> simulates a tap on a hit zone so tap-driven states (e.g. a
-     * detail page opened by tapping a pin) can be rendered offscreen. Held for
-     * every render below so the target state is reached once its zones exist. */
-    input.hit = hit_id;
-
     input_clear_hit_zones(&input_mgr);
     jsc_set_rect(jsc, widget_id, 0, 0, w, h);
     jsc_call_render(jsc, widget_id); /* auto-calls init() on first render */
@@ -311,6 +357,17 @@ int main(int argc, char** argv) {
         jsc_call_render(jsc, widget_id);
     }
 
+    /* --hit <id> simulates a tap on a known hit zone. Render once clean above so
+     * onInput widgets are initialized and legacy widgets have registered zones,
+     * then dispatch the synthetic tap through the same onInput-first policy the
+     * live runners use. */
+    if (hit_id) {
+        int hx = w / 2, hy = h / 2;
+        hit_zone_center(&input_mgr, hit_id, &hx, &hy);
+        set_testbed_tap(&input, hit_id, hx, hy);
+        dispatch_testbed_input(jsc, &input, &input_mgr, widget_id, w, h);
+    }
+
     /* --tap X Y does a REAL geometric hit test against the zones registered by
      * the last render (unlike --hit, which injects a zone id and bypasses
      * coordinates). Resolves the tapped id the same way the device input layer
@@ -320,9 +377,8 @@ int main(int argc, char** argv) {
     if (tap_x >= 0 && tap_y >= 0) {
         const char* tapped = input_test_hit(&input_mgr, tap_x, tap_y);
         printf("tap (%d,%d) -> %s\n", tap_x, tap_y, tapped ? tapped : "(no zone)");
-        input.hit = tapped;
-        jsc_set_rect(jsc, widget_id, 0, 0, w, h);
-        jsc_call_render(jsc, widget_id);
+        set_testbed_tap(&input, tapped, tap_x, tap_y);
+        dispatch_testbed_input(jsc, &input, &input_mgr, widget_id, w, h);
     }
 
     if (fb_save_png(&fb, out_path) != 0) {

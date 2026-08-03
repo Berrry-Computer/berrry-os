@@ -453,6 +453,43 @@ function makeEnv(ctx, canvas, widgetState, params) {
   return env;
 }
 
+function inputHasValue(input) {
+  if (!input) return false;
+  if (input.hit || input.pressed || input.key || input.text || input.rawText) return true;
+  if (input.touch && (input.touch.active || input.touch.down)) return true;
+  if (input.swipe && input.swipe.active) return true;
+  if (input.drag && (input.drag.active || input.drag.ended)) return true;
+  return false;
+}
+
+function applyInputOverrides(input, overrides) {
+  if (!input || !overrides) return;
+  for (const [k, v] of Object.entries(overrides)) {
+    if ((k === 'touch' || k === 'swipe' || k === 'drag') && v && typeof v === 'object') {
+      input[k] = Object.assign({}, input[k] || {}, v);
+    } else {
+      input[k] = v;
+    }
+  }
+}
+
+function inputEventFromInput(input) {
+  const kind =
+    input.key || input.text || input.rawText ? 'key' :
+    input.swipe && input.swipe.active ? 'swipe' :
+    input.drag && input.drag.ended ? 'dragend' :
+    input.drag && input.drag.active ? 'drag' :
+    input.touch && input.touch.active && input.touch.type ? input.touch.type :
+    input.pressed ? 'press' :
+    'input';
+  return Object.assign({}, input, {
+    kind,
+    touch: Object.assign({}, input.touch || {}),
+    swipe: Object.assign({}, input.swipe || {}),
+    drag: Object.assign({}, input.drag || {})
+  });
+}
+
 // ── Load stdlib ──
 async function loadStdlib() {
   const stdlibPath = resolveWidget('_stdlib') || join(APPS_DIR, '_stdlib.js');
@@ -481,6 +518,7 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
   const params = widget.params ? Object.assign({}, widget.params) : {};
   const MAX_PASSES = 6;
   let canvas, ctx;
+  let inputDispatched = false;
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     canvas = createCanvas(W, H);
@@ -490,7 +528,7 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
     // Init
     if (widget.init) {
       const env = makeEnv(ctx, canvas, widgetState, params);
-      if (inputOverrides) Object.assign(env.input, inputOverrides);
+      if (inputOverrides && typeof widget.onInput !== 'function') applyInputOverrides(env.input, inputOverrides);
       widget.init(env);
       widgetState = env.state;
       allPending.push(...env._pendingHttp);
@@ -501,9 +539,22 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
       Object.assign(widgetState, stateOverrides);
     }
 
+    if (inputOverrides && typeof widget.onInput === 'function' && !inputDispatched) {
+      const inputEnv = makeEnv(ctx, canvas, widgetState, params);
+      applyInputOverrides(inputEnv.input, inputOverrides);
+      if (inputHasValue(inputEnv.input)) {
+        const event = inputEventFromInput(inputEnv.input);
+        inputEnv.input.events = [event];
+        widget.onInput([event], inputEnv);
+        widgetState = inputEnv.state;
+        allPending.push(...inputEnv._pendingHttp);
+      }
+      inputDispatched = true;
+    }
+
     // Render
     const env = makeEnv(ctx, canvas, widgetState, params);
-    if (inputOverrides) Object.assign(env.input, inputOverrides);
+    if (inputOverrides && typeof widget.onInput !== 'function') applyInputOverrides(env.input, inputOverrides);
     if (widget.render) {
       widget.render(ctx, env);
     }

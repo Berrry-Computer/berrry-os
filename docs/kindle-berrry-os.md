@@ -1838,6 +1838,24 @@ M16: Berrry PTY Terminal and terminal keyboard.
   output smoke is still needed, scrollback persistence is not implemented, and
   Alpine/Node/Codex userland is planned in `docs/kindle-alpine-codex.md`.
 
+M17: Batched JS input policy hook.
+
+- Add optional `module.exports.onInput(events, env) -> bool`. It receives input
+  events before render, owns state changes and side effects, and returns `true`
+  only when the runner should render a new frame.
+- Kindle batches queued touch/key events into one `events[]` call before
+  rendering. If a foreground widget exports `onInput`, the runner does not fall
+  back to render-time input dispatch for that widget.
+- Android now exposes the same hook from `jsc_bridge.c`/`main.c`. The Android
+  bridge currently sends one native event per `events[]` call, but the JS API is
+  already batch-shaped for later coalescing.
+- Port `app.terminal@full()` to `onInput` so OS-level keyboard taps, terminal
+  writes, tab/page swipes, modal chips, and back/menu controls are handled
+  outside `render()`.
+- Remaining input-policy gaps: move more promoted apps off render-time input,
+  add explicit smokes for `onInput` widgets on Android and Kindle, and preserve
+  press-feedback visuals when a renderer clears the input pulse before drawing.
+
 Remaining plan, excluding explicit postponements:
 
 ```text

@@ -171,7 +171,7 @@ No test suite. Testing is manual: deploy to device, take screenshots, read logca
 
 **Rendering pipeline:** C code writes pixels into a 600×800 RGBA framebuffer → `fb_present()` copies to `ANativeWindow` buffer. Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `needs_render` flag is set.
 
-**Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, render(ctx, env){}, destroy(env){} }`. The JSC bridge (`jsc_bridge.c`, largest file) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The bridge builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`.
+**Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, onInput(events, env){}, render(ctx, env){}, destroy(env){} }`. The JSC bridge (`jsc_bridge.c`, largest file) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The bridge builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`. `onInput(events, env)` is optional, but preferred for ported widgets: it receives a batch of input objects, updates state/side effects, and returns `true` only when a render is needed. When a foreground widget exports `onInput`, the native runner calls it before rendering and clears the input pulse, so `render()` should be treated as draw-only for that event path. Widgets without `onInput` keep the legacy render-time `env.input` behavior.
 
 **Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
 
@@ -290,6 +290,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 - `touch.x/y/type/active` — raw touch data
 - `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
 - `drag.startX/startY/x/y/active/ended` — drag gesture state
+- `events` — the current batch when inside `onInput`; each event has the same fields as `env.input` plus `kind`
 
 ## Standard Library (`_stdlib.js`)
 

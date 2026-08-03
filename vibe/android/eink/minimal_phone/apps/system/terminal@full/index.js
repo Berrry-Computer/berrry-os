@@ -690,9 +690,6 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
 }
 
 function drawSetupScreen(ctx, env) {
-    var key = env.input.key;
-    if (handleBack(env)) return;
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Terminal Setup');
@@ -716,25 +713,9 @@ function drawSetupScreen(ctx, env) {
 
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Use sh without git', PAD, y, bw, 76, 'btn_sh');
-
-    if (env.input.hit === 'btn_sd' || key === '1') {
-        env.state.setupMode = 'extracting';
-        return;
-    }
-    if (env.input.hit === 'btn_sh' || key === '2') {
-        env.state.setupMode = 'skip';
-        return;
-    }
 }
 
 function drawExtractingScreen(ctx, env) {
-    if (handleBack(env)) {
-        env.termKill(0);
-        env.state.setupMode = 'setup';
-        env.state.extractStarted = false;
-        return;
-    }
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Installing...');
@@ -767,13 +748,6 @@ function drawExtractingScreen(ctx, env) {
 
     ctx.setFont(FONT.small);
     centerText(ctx, 'Press Enter when done', env.h - statusH + GAP, env.w);
-
-    if (env.input.key === 'Enter') {
-        env.termKill(0);
-        env.state.setupMode = 'done';
-        env.state.started = false;
-        env.state.extractStarted = false;
-    }
 }
 
 function getShell(s, env) {
@@ -868,14 +842,6 @@ function drawInfoScreen(ctx, env) {
     if (pg >= pages.length) pg = pages.length - 1;
     if (pg < 0) pg = 0;
 
-    // Swipe left/right (and the pager chevrons) flip pages.
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-        if (sw.dir === 'left' && pg < pages.length - 1) pg++;
-        else if (sw.dir === 'right' && pg > 0) pg--;
-    }
-    if (env.input.hit === '_page_next' && pg < pages.length - 1) pg++;
-    if (env.input.hit === '_page_prev' && pg > 0) pg--;
     env.state.infoPage = pg;
 
     var y = viewY;
@@ -892,6 +858,368 @@ function drawInfoScreen(ctx, env) {
 
     // Page indicator + chevrons (no-ops when there's a single page).
     drawPageIndicator(ctx, env, pg, pages.length, PAD, env.h - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+}
+
+function inputHasValue(input) {
+    if (!input) return false;
+    if (input.hit || input.pressed || input.key || input.text || input.rawText) return true;
+    if (input.touch && (input.touch.active || input.touch.down)) return true;
+    if (input.swipe && input.swipe.active) return true;
+    if (input.drag && (input.drag.active || input.drag.ended)) return true;
+    return false;
+}
+
+function assignInputObject(dst, src, fields) {
+    dst = dst || {};
+    src = src || {};
+    for (var i = 0; i < fields.length; i++) {
+        var k = fields[i];
+        dst[k] = src[k];
+    }
+    return dst;
+}
+
+function applyInputEvent(env, ev) {
+    var input = env.input || {};
+    ev = ev || {};
+    assignInputObject(input, ev, [
+        'hit', 'pressed', 'key', 'text', 'rawText', 'keyCode', 'rawKeyCode',
+        'sym', 'alt', 'ctrl', 'command',
+        'altLatched', 'symLatched', 'ctrlLatched', 'commandLatched'
+    ]);
+    input.touch = assignInputObject(input.touch, ev.touch, [
+        'active', 'down', 'type', 'x', 'y', 'downX', 'downY', 'startX', 'startY'
+    ]);
+    input.swipe = assignInputObject(input.swipe, ev.swipe, [
+        'active', 'dir', 'startX', 'startY', 'x', 'y', 'dx', 'dy'
+    ]);
+    input.drag = assignInputObject(input.drag, ev.drag, [
+        'startX', 'startY', 'x', 'y', 'active', 'ended'
+    ]);
+    env.input = input;
+}
+
+function infoPageCount(env) {
+    var pagerIndicatorH = uiCompactPagerHeight(env);
+    var pagerH = pagerIndicatorH + GAP;
+    var viewY = (env.state._headerY || 0) + GAP;
+    var viewH = env.h - viewY - pagerH;
+    var secs = infoSections();
+    var pages = 0, curH = 0, curAny = false;
+    for (var i = 0; i < secs.length; i++) {
+        var sh = sectionHeight(secs[i]);
+        if (curAny && curH + sh > viewH) {
+            pages++;
+            curH = 0;
+            curAny = false;
+        }
+        curH += sh;
+        curAny = true;
+    }
+    if (curAny) pages++;
+    return Math.max(1, pages);
+}
+
+function handleInfoInput(env, s) {
+    if (backPressed(env)) {
+        s.showInfo = false;
+        s.keyboardOpen = false;
+        env.hideKeyboard && env.hideKeyboard();
+        return true;
+    }
+    var pages = infoPageCount(env);
+    var pg = s.infoPage || 0;
+    var next = pg;
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+        if (sw.dir === 'left' && next < pages - 1) next++;
+        else if (sw.dir === 'right' && next > 0) next--;
+    }
+    if (env.input.hit === '_page_next' && next < pages - 1) next++;
+    if (env.input.hit === '_page_prev' && next > 0) next--;
+    if (next !== pg) {
+        s.infoPage = next;
+        return true;
+    }
+    return false;
+}
+
+function openModalHit(env, tab, hit) {
+    if (!hit || hit.indexOf('berrry_modal_') !== 0 || !env.cacheShared) return false;
+    var row = parseInt(hit.slice('berrry_modal_'.length), 10);
+    if (isNaN(row)) return false;
+    var screen = env.termGetLines(tab);
+    var places = inlineW.scanWidgets(screen && screen.lines ? screen.lines : []);
+    for (var i = 0; i < places.length; i++) {
+        var p = places[i];
+        if (p.modal && p.row === row) {
+            env.hideKeyboard && env.hideKeyboard();
+            env.cacheShared('_modalData', { spec: p.spec, params: p.params, tab: tab });
+            env.cacheShared('_modalHdr', null);
+            env.cacheShared('_modalActionFired', null);
+            env.navigate('app.modal_host@full()', { k: '_modalData' });
+            return true;
+        }
+    }
+    return false;
+}
+
+function inlineFocusForInput(env, s, tab) {
+    if (s._headerY == null) return false;
+    var lines = env.termGetLines(tab);
+    lines = lines && lines.lines ? lines.lines : null;
+    if (!lines) return false;
+
+    var ft = env.input.touch;
+    var fIsTap = ft && ft.active && (ft.type === 'tap' || ft.type === 'hold');
+    var fTappedRow = null, fStillThere = false;
+    var fCellH = s._termCellH || (TERM_FONT + 4);
+    var fplaces = inlineW.scanWidgets(lines);
+    for (var fp = 0; fp < fplaces.length; fp++) {
+        var fwd = fplaces[fp];
+        if (fwd.modal) continue;
+        var fRows = (fwd.rows === 'auto') ? 8 : fwd.rows;
+        if (fwd.row === s.inlineFocusRow) fStillThere = true;
+        if (fIsTap) {
+            var fwy = s._headerY + fwd.row * fCellH;
+            if (ft.y >= fwy && ft.y < fwy + fRows * fCellH) fTappedRow = fwd.row;
+        }
+    }
+    if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;
+    if (fIsTap) s.inlineFocusRow = fTappedRow;
+    if (s.inlineFocusRow != null && env.input.key === 'Escape') s.inlineFocusRow = null;
+    if (fIsTap && s.inlineFocusRow == null && ft.y >= s._headerY) {
+        s.keyboardOpen = true;
+        env.showKeyboard && env.showKeyboard('terminal');
+    }
+    return s.inlineFocusRow != null;
+}
+
+function handleTerminalKeyInput(env, s, tab, inlineFocused) {
+    var hit = env.input.hit;
+    var key = env.input.key;
+    var text = env.input.rawText || env.input.text;
+    var sym = env.input.sym;
+    var alt = env.input.alt;
+    var ctrl = env.input.ctrl;
+    var keyCode = env.input.keyCode;
+    var rawKeyCode = env.input.rawKeyCode;
+    var command = env.input.command;
+    var mod = sym || command || ctrl;
+    var keyHandled = false;
+
+    if (hit === 'kbd:hide') {
+        s.keyboardOpen = false;
+        env.hideKeyboard && env.hideKeyboard();
+        keyHandled = true;
+    }
+
+    if (!inlineFocused && !keyHandled) {
+        if (hit && hit.indexOf('kbd:ctrl-') === 0) {
+            env.termCtrl(hit.slice('kbd:ctrl-'.length), tab);
+        } else if (key === 'ArrowLeft') {
+            env.termKey('left', tab);
+        } else if (key === 'ArrowRight') {
+            env.termKey('right', tab);
+        } else if (key === 'ArrowUp') {
+            env.termKey('up', tab);
+        } else if (key === 'ArrowDown') {
+            env.termKey('down', tab);
+        } else if (key === 'Tab') {
+            env.termKey('tab', tab);
+        } else if (key === 'PageUp') {
+            env.termKey('pgup', tab);
+        } else if (key === 'PageDown') {
+            env.termKey('pgdown', tab);
+        } else if (key === 'Home') {
+            env.termKey('home', tab);
+        } else if (key === 'End') {
+            env.termKey('end', tab);
+        } else if (key === 'Delete') {
+            env.termKey('delete', tab);
+        } else if (key === 'Escape') {
+            s.keyboardOpen = false;
+            env.termWrite('\x1b', tab);
+        } else if (alt && keyCode === KEYCODE.SPACE) {
+            env.termWrite('\x1b[Z', tab);
+        } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
+            env.termWrite('\n', tab);
+        } else if (mod && keyCode === KEYCODE.BACKSPACE) {
+            env.termWrite('\x1b', tab);
+        } else if (mod && keyCode) {
+            if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
+                var newTab = keyCode - KEYCODE.DIGIT_1;
+                if (newTab < s.tabCount) {
+                    setActiveTab(s, newTab);
+                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
+                    env.termStart(getShell(s, env), newTab);
+                    setActiveTab(s, newTab);
+                    s.tabCount = newTab + 1;
+                }
+            } else if (keyCode === KEYCODE.V) {
+                var lower = resolveShortcutKey(key);
+                pasteSeq++;
+                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
+                var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+                if (clip) {
+                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+                    clip = normalizeClipboardPaste(clip);
+                    if (env.termPaste) env.termPaste(clip, tab);
+                    else env.termWrite(clip, tab);
+                } else {
+                    env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
+                }
+            } else if (keyCode === KEYCODE.SPACE) {
+                env.termKey('tab', tab);
+            } else {
+                var resolved = resolveShortcutKey(key);
+                var cc = ctrlCharForKeyCode(keyCode);
+                if (cc) {
+                    env.termCtrl(cc, tab);
+                } else if (NAV_MAP[resolved]) {
+                    env.termKey(NAV_MAP[resolved], tab);
+                } else if (CHAR_MAP[resolved]) {
+                    env.termWrite(CHAR_MAP[resolved], tab);
+                }
+            }
+        } else if (key === 'Enter') {
+            env.termWrite('\r', tab);
+        } else if (key === 'Backspace' && !text) {
+            env.termWrite('\x7f', tab);
+        } else if (keyCode === KEYCODE.N && text === 'N') {
+            env.termWrite('/', tab);
+        } else if (text && !mod) {
+            env.termWrite(text, tab);
+        }
+    }
+
+    return keyHandled || !!(hit || key || text || mod);
+}
+
+function handleTerminalInput(env) {
+    var s = env.state;
+    if (!s || !inputHasValue(env.input)) return false;
+    if (s.setupMode === null) {
+        s.setupMode = isKindleTerminal(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+    }
+
+    var key = env.input.key;
+    var hit = env.input.hit;
+
+    if (s.setupMode === 'setup') {
+        if (handleBack(env)) return true;
+        if (hit === 'btn_sd' || key === '1') { s.setupMode = 'extracting'; return true; }
+        if (hit === 'btn_sh' || key === '2') { s.setupMode = 'skip'; return true; }
+        return false;
+    }
+    if (s.setupMode === 'extracting') {
+        if (handleBack(env)) {
+            env.termKill(0);
+            s.setupMode = 'setup';
+            s.extractStarted = false;
+            return true;
+        }
+        if (key === 'Enter') {
+            env.termKill(0);
+            s.setupMode = 'done';
+            s.started = false;
+            s.extractStarted = false;
+            return true;
+        }
+        return false;
+    }
+
+    if (s.showInfo) {
+        return handleInfoInput(env, s);
+    }
+
+    var keyboardHit = hit && hit.indexOf('kbd:') === 0;
+    var tab = syncTabs(env, s);
+    var changed = false;
+
+    if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
+    if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
+    if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return true; }
+    if (hit === 'info_btn') {
+        s.showInfo = true;
+        s.menuOpen = false;
+        s.infoPage = 0;
+        return true;
+    }
+    if (hit === 'keyboard_btn') {
+        s.menuOpen = false;
+        s.inlineFocusRow = null;
+        s.keyboardOpen = true;
+        env.showKeyboard && env.showKeyboard('terminal');
+        env.timer(250);
+        return true;
+    }
+    if (hit === 'reinstall_bs') {
+        for (var ti2 = 0; ti2 < MAX_TABS; ti2++) env.termKill(ti2);
+        s.setupMode = 'extracting';
+        s.extractStarted = false;
+        s.started = false;
+        s.menuOpen = false;
+        env.cacheShared('sessionTabs', null);
+        return true;
+    }
+    if (hit === 'new_tab') {
+        s.menuOpen = false;
+        for (var i = 0; i < MAX_TABS; i++) {
+            if (!env.termAlive(i)) {
+                env.termStart(getShell(s, env), i);
+                setActiveTab(s, i);
+                if (i + 1 > s.tabCount) s.tabCount = i + 1;
+                break;
+            }
+        }
+        changed = true;
+    }
+
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+        if (sw.dir === 'left' && tab < s.tabCount - 1) {
+            setActiveTab(s, tab + 1);
+            changed = true;
+        } else if (sw.dir === 'right' && tab > 0) {
+            setActiveTab(s, tab - 1);
+            changed = true;
+        } else if (sw.dir === 'down') {
+            env.termScroll(12, tab);
+            changed = true;
+        } else if (sw.dir === 'up') {
+            env.termScroll(-12, tab);
+            changed = true;
+        }
+    }
+
+    if (showTerminalPager(env, s)) {
+        if (hit === '_page_next' && tab < s.tabCount - 1) { setActiveTab(s, tab + 1); changed = true; }
+        if (hit === '_page_prev' && tab > 0) { setActiveTab(s, tab - 1); changed = true; }
+    }
+    tab = syncTabs(env, s);
+
+    if (openModalHit(env, tab, hit)) return true;
+
+    if (backPressed(env) && !(keyboardHit && key === 'Escape')) {
+        s.keyboardOpen = false;
+        env.hideKeyboard && env.hideKeyboard();
+        env.back();
+        return true;
+    }
+
+    if (!env.termAlive(0)) {
+        if (key === 'Enter') {
+            env.termStart(getShell(s, env), tab);
+            return true;
+        }
+        return changed;
+    }
+
+    var inlineFocused = inlineFocusForInput(env, s, tab);
+    if (handleTerminalKeyInput(env, s, tab, inlineFocused)) changed = true;
+    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    return changed;
 }
 
 module.exports = {
@@ -934,9 +1262,17 @@ module.exports = {
         env.state.extractStarted = false;
     },
 
+    onInput(events, env) {
+        var needsRender = false;
+        events = events && events.length ? events : [];
+        for (var i = 0; i < events.length; i++) {
+            applyInputEvent(env, events[i]);
+            if (handleTerminalInput(env)) needsRender = true;
+        }
+        return needsRender;
+    },
+
     render(ctx, env) {
-        var key = env.input.key;
-        var text = env.input.rawText || env.input.text;
         var s = env.state;
 
         // --- Bootstrap detection ---
@@ -947,103 +1283,12 @@ module.exports = {
         if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
         if (s.setupMode === 'extracting') { drawExtractingScreen(ctx, env); return; }
 
-        var infoJustClosed = false;
         if (s.showInfo) {
-            // backPressed handles the on-screen Back tap, the hardware Back
-            // key/gesture, and Escape — so one press always closes the screen.
-            if (backPressed(env)) {
-                s.showInfo = false;
-                infoJustClosed = true;
-                s.keyboardOpen = false;
-                env.hideKeyboard && env.hideKeyboard();
-                // fall through and render the terminal this same frame
-            } else {
-                drawInfoScreen(ctx, env);
-                return;
-            }
+            drawInfoScreen(ctx, env);
+            return;
         }
 
-        var hit = env.input.hit;
-        var keyboardHit = hit && hit.indexOf('kbd:') === 0;
         var tab = syncTabs(env, s);
-
-        // --- Overflow menu (hamburger) toggle / dismiss ---
-        if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return; }
-        if (hit === 'menu_scrim') { s.menuOpen = false; return; }
-        if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return; }
-
-        // --- Info button — open shortcut reference ---
-        if (hit === 'info_btn') {
-            s.showInfo = true;
-            s.menuOpen = false;
-            s.infoPage = 0;
-            return;
-        }
-
-        // --- Soft keyboard button ---
-        if (hit === 'keyboard_btn') {
-            s.menuOpen = false;
-            s.inlineFocusRow = null;
-            s.keyboardOpen = true;
-            env.showKeyboard && env.showKeyboard('terminal');
-            env.timer(250);
-            return;
-        }
-
-        // --- "Reinstall bootstrap" button ---
-        if (hit === 'reinstall_bs') {
-            for (var ti2 = 0; ti2 < MAX_TABS; ti2++) env.termKill(ti2);
-            s.setupMode = 'extracting';
-            s.extractStarted = false;
-            s.started = false;
-            s.menuOpen = false;
-            env.cacheShared('sessionTabs', null);
-            return;
-        }
-
-        // --- "New Tab" in header ---
-        if (hit === 'new_tab') {
-            s.menuOpen = false;
-            // Find first unused slot
-            for (var i = 0; i < MAX_TABS; i++) {
-                if (!env.termAlive(i)) {
-                    env.termStart(getShell(s, env), i);
-                    setActiveTab(s, i);
-                    if (i + 1 > s.tabCount) s.tabCount = i + 1;
-                    break;
-                }
-            }
-            tab = s.activeTab;
-        }
-
-        // --- Swipe left/right to switch tabs ---
-        if (env.input.swipe && env.input.swipe.active) {
-            if (env.input.swipe.dir === 'left' && tab < s.tabCount - 1) {
-                setActiveTab(s, tab + 1);
-            } else if (env.input.swipe.dir === 'right' && tab > 0) {
-                setActiveTab(s, tab - 1);
-            } else if (env.input.swipe.dir === 'down') {
-                env.termScroll(12, tab);
-            } else if (env.input.swipe.dir === 'up') {
-                env.termScroll(-12, tab);
-            }
-        }
-
-        // --- Pager chevrons switch tabs ---
-        if (showTerminalPager(env, s)) {
-            if (env.input.hit === '_page_next' && tab < s.tabCount - 1) setActiveTab(s, tab + 1);
-            if (env.input.hit === '_page_prev' && tab > 0) setActiveTab(s, tab - 1);
-        }
-        tab = syncTabs(env, s);
-
-        // --- Back handling: tap "< Back" or hardware Back key ---
-        // Skip if we just consumed the back tap to close the info screen.
-        if (!infoJustClosed && backPressed(env) && !(keyboardHit && key === 'Escape')) {
-            s.keyboardOpen = false;
-            env.hideKeyboard && env.hideKeyboard();
-            env.back();
-            return;
-        }
 
         // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
         if (!env.termAlive(0)) {
@@ -1107,149 +1352,6 @@ module.exports = {
         resolvePendingAgentSession(env, s);
         publishTerminalAgentStatus(env, s, tab);
 
-        // --- Inline-widget keyboard focus ---
-        // Inline widgets (e.g. app.ask) can carry a text field. By default the
-        // keyboard drives the PTY; tapping a widget hands focus to it so typed
-        // keys land in the widget, not the shell — and the widget ignores keys
-        // while unfocused, so input never double-lands. Tap the terminal body or
-        // press Escape to return focus to the shell. Default (nothing tapped) is
-        // unchanged: inlineFocused stays false and the PTY gets every key.
-        var inlineFocused = false;
-        if (s._headerY != null) {
-            var fscreen = env.termGetLines(tab);
-            var flines = fscreen && fscreen.lines ? fscreen.lines : null;
-            if (flines) {
-                ctx.setFont(TERM_FONT, 'mono');
-                var fCellH = ctx.measureText('M').height + 4;
-                var ft = env.input.touch;
-                var fIsTap = ft && ft.active && (ft.type === 'tap' || ft.type === 'hold');
-                var fTappedRow = null, fStillThere = false;
-                var fplaces = inlineW.scanWidgets(flines);
-                for (var fp = 0; fp < fplaces.length; fp++) {
-                    var fwd = fplaces[fp];
-                    if (fwd.modal) continue;  // modal chip, not an inline focus target
-                    var fRows = (fwd.rows === 'auto') ? 8 : fwd.rows;
-                    if (fwd.row === s.inlineFocusRow) fStillThere = true;
-                    if (fIsTap) {
-                        var fwy = s._headerY + fwd.row * fCellH;
-                        if (ft.y >= fwy && ft.y < fwy + fRows * fCellH) fTappedRow = fwd.row;
-                    }
-                }
-                if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;  // widget gone
-                if (fIsTap) s.inlineFocusRow = fTappedRow;  // null = tapped the shell body
-                if (s.inlineFocusRow != null && key === 'Escape') s.inlineFocusRow = null;
-                inlineFocused = (s.inlineFocusRow != null);
-                if (fIsTap && s.inlineFocusRow == null && ft.y >= s._headerY) {
-                    s.keyboardOpen = true;
-                    env.showKeyboard && env.showKeyboard('terminal');
-                }
-            }
-        }
-
-        // --- Input handling ---
-        var sym = env.input.sym;
-        var alt = env.input.alt;
-        var ctrl = env.input.ctrl;
-        var keyCode = env.input.keyCode;
-        var rawKeyCode = env.input.rawKeyCode;
-        var command = env.input.command;
-        var mod = sym || command || ctrl;
-        var keyHandled = false;
-
-        if (hit === 'kbd:hide') {
-            s.keyboardOpen = false;
-            env.hideKeyboard && env.hideKeyboard();
-            keyHandled = true;
-        }
-
-        // When an inline widget owns the keyboard, swallow all keys here so they
-        // reach the widget (it reads env.input during render) instead of the PTY.
-        if (!inlineFocused && !keyHandled) {
-            if (hit && hit.indexOf('kbd:ctrl-') === 0) {
-                env.termCtrl(hit.slice('kbd:ctrl-'.length), tab);
-            } else if (key === 'ArrowLeft') {
-                env.termKey('left', tab);
-            } else if (key === 'ArrowRight') {
-                env.termKey('right', tab);
-            } else if (key === 'ArrowUp') {
-                env.termKey('up', tab);
-            } else if (key === 'ArrowDown') {
-                env.termKey('down', tab);
-            } else if (key === 'Tab') {
-                env.termKey('tab', tab);
-            } else if (key === 'PageUp') {
-                env.termKey('pgup', tab);
-            } else if (key === 'PageDown') {
-                env.termKey('pgdown', tab);
-            } else if (key === 'Home') {
-                env.termKey('home', tab);
-            } else if (key === 'End') {
-                env.termKey('end', tab);
-            } else if (key === 'Delete') {
-                env.termKey('delete', tab);
-            } else if (key === 'Escape') {
-                s.keyboardOpen = false;
-                env.termWrite('\x1b', tab);
-            } else if (alt && keyCode === KEYCODE.SPACE) {
-                // Alt+Space -> Shift+Tab (CSI Z) for cycling permission modes.
-                env.termWrite('\x1b[Z', tab);
-            } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
-                // Alt+Enter -> Ctrl+J (LF) for newline inside multiline input.
-                env.termWrite('\n', tab);
-            } else if (mod && keyCode === KEYCODE.BACKSPACE) {
-                env.termWrite('\x1b', tab);
-            } else if (mod && keyCode) {
-                if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
-                    var newTab = keyCode - KEYCODE.DIGIT_1;
-                    if (newTab < s.tabCount) {
-                        setActiveTab(s, newTab);
-                        tab = s.activeTab;
-                    } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                        env.termStart(getShell(s, env), newTab);
-                        setActiveTab(s, newTab);
-                        tab = s.activeTab;
-                        s.tabCount = newTab + 1;
-                    }
-                } else if (keyCode === KEYCODE.V) {
-                    var lower = resolveShortcutKey(key);
-                    pasteSeq++;
-                    env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
-                    var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
-                    if (clip) {
-                        env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
-                        clip = normalizeClipboardPaste(clip);
-                        if (env.termPaste) env.termPaste(clip, tab);
-                        else env.termWrite(clip, tab);
-                    } else {
-                        env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
-                    }
-                } else if (keyCode === KEYCODE.SPACE) {
-                    env.termKey('tab', tab);
-                } else {
-                    // Right Shift = Ctrl: a letter with a Ctrl meaning sends
-                    // Ctrl-letter (the shell / Claude Code shortcuts). Only letters
-                    // with no Ctrl meaning fall through to the arrow / symbol maps.
-                    var lower = resolveShortcutKey(key);
-                    var cc = ctrlCharForKeyCode(keyCode);
-                    if (cc) {
-                        env.termCtrl(cc, tab);
-                    } else if (NAV_MAP[lower]) {
-                        env.termKey(NAV_MAP[lower], tab);
-                    } else if (CHAR_MAP[lower]) {
-                        env.termWrite(CHAR_MAP[lower], tab);
-                    }
-                }
-            } else if (key === 'Enter') {
-                env.termWrite('\r', tab);
-            } else if (key === 'Backspace' && !text) {
-                env.termWrite('\x7f', tab);
-            } else if (keyCode === KEYCODE.N && text === 'N') {
-                env.termWrite('/', tab);
-            } else if (text && !mod) {
-                env.termWrite(text, tab);
-            }
-        }
-
         if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
 
         // --- Render ---
@@ -1276,6 +1378,8 @@ module.exports = {
         var showPager = showTerminalPager(env, s);
         var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip only on tall screens
         var termH = Math.max(0, usableH - headerY - pagerH);
+        ctx.setFont(TERM_FONT, 'mono');
+        s._termCellH = ctx.measureText('M').height + 4;
 
         if (env.termAlive(tab)) {
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
@@ -1288,24 +1392,10 @@ module.exports = {
                 ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
-            var opened = drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
-            // Chip tapped: push the modal onto the real nav stack. The payload
-            // rides in cacheShared (navigate's own params are size-limited); the
-            // host renders it full-screen on the next frame and only IT runs
-            // while it's up, so terminal gestures can't double-land.
-            if (opened) {
-                env.hideKeyboard && env.hideKeyboard();
-                env.cacheShared('_modalData', { spec: opened.spec, params: opened.params, tab: tab });
-                env.cacheShared('_modalHdr', null);
-                env.cacheShared('_modalActionFired', null);
-                env.navigate('app.modal_host@full()', { k: '_modalData' });
-            }
+            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
-            if (key === 'Enter') {
-                env.termStart(getShell(s, env), tab);
-            }
         }
 
         // Tab pager: short screens keep the rows for terminal output; swipe and

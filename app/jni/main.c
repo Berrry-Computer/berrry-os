@@ -157,31 +157,42 @@ static void load_and_init_widgets(VibeApp* vibe) {
     }
 }
 
-static void render_nav_widget_entry(VibeApp* vibe, const NavEntry* entry) {
+static void nav_widget_id(char out[256], const NavEntry* entry) {
     const char* spec = entry->spec;
-    char wid[256];
-
     if (entry->params_hash[0]) {
-        snprintf(wid, sizeof(wid), "%s/%s", spec, entry->params_hash);
+        snprintf(out, 256, "%s/%s", spec, entry->params_hash);
     } else {
-        strncpy(wid, spec, 255);
-        wid[255] = '\0';
+        strncpy(out, spec, 255);
+        out[255] = '\0';
     }
+}
 
-    if (!jsc_has_widget(vibe->jsc, wid)) {
-        char* js = widget_load_js(spec);
+static int ensure_nav_widget_entry_loaded(VibeApp* vibe, const NavEntry* entry,
+                                          char out_widget_id[256]) {
+    nav_widget_id(out_widget_id, entry);
+
+    if (!jsc_has_widget(vibe->jsc, out_widget_id)) {
+        char* js = widget_load_js(entry->spec);
         if (js) {
             if (entry->params_json[0]) {
-                jsc_load_widget_with_params(vibe->jsc, spec, js, entry->params_json);
+                jsc_load_widget_with_params(vibe->jsc, entry->spec, js, entry->params_json);
             } else {
-                jsc_load_widget(vibe->jsc, spec, js);
+                jsc_load_widget(vibe->jsc, entry->spec, js);
             }
             free(js);
         }
     }
+
+    if (!jsc_has_widget(vibe->jsc, out_widget_id)) return 0;
     int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
     int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
-    jsc_set_rect(vibe->jsc, wid, 0, 0, rw, rh);
+    jsc_set_rect(vibe->jsc, out_widget_id, 0, 0, rw, rh);
+    return 1;
+}
+
+static void render_nav_widget_entry(VibeApp* vibe, const NavEntry* entry) {
+    char wid[256];
+    if (!ensure_nav_widget_entry_loaded(vibe, entry, wid)) return;
     jsc_call_render(vibe->jsc, wid);
 }
 
@@ -748,6 +759,48 @@ static void vibe_render(struct android_app* app) {
     jni_bridge_unlock_input();
 }
 
+static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_render) {
+    if (!vibe || !vibe->jsc) return default_needs_render;
+
+    int handled = 0;
+    int needs_render = 0;
+    NavEntry nav_entry;
+
+    if (jsc_nav_top_entry(vibe->jsc, &nav_entry)) {
+        char wid[256];
+        if (!ensure_nav_widget_entry_loaded(vibe, &nav_entry, wid)) {
+            return default_needs_render;
+        }
+        if (jsc_widget_has_on_input(vibe->jsc, wid)) {
+            handled = 1;
+            if (jsc_call_on_input(vibe->jsc, wid) > 0) needs_render = 1;
+        }
+    } else {
+        int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
+        int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
+        for (int i = 0; i < vibe->boot_spec_count; i++) {
+            const char* spec = vibe->boot_specs[i];
+            if (!jsc_has_widget(vibe->jsc, spec)) continue;
+            if (!jsc_widget_has_on_input(vibe->jsc, spec)) continue;
+            jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
+            handled = 1;
+            if (jsc_call_on_input(vibe->jsc, spec) > 0) needs_render = 1;
+        }
+    }
+
+    if (!handled) return default_needs_render;
+
+    if (jsc_check_nav(vibe->jsc)) needs_render = 1;
+    input_reset_event(&vibe->input);
+    return needs_render;
+}
+
+static void update_render_after_input(VibeApp* vibe, int default_needs_render) {
+    if (dispatch_input_to_on_input_widgets(vibe, default_needs_render)) {
+        vibe->needs_render = 1;
+    }
+}
+
 static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
     VibeApp* vibe = (VibeApp*)app->userData;
     if (!vibe) return;
@@ -829,7 +882,7 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
             if (AKeyEvent_getRepeatCount(event) == 0) {
                 input_handle_key(&vibe->input, keycode, AKeyEvent_getScanCode(event),
                                  AKeyEvent_getAction(event), AKeyEvent_getMetaState(event));
-                vibe->needs_render = 1;
+                update_render_after_input(vibe, 1);
             }
             return 0;
         }
@@ -839,7 +892,7 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
         int32_t meta = AKeyEvent_getMetaState(event);
         if (repeat == 0) {
             input_handle_key(&vibe->input, keycode, scancode, action, meta);
-            vibe->needs_render = 1;
+            update_render_after_input(vibe, 1);
         }
         return 1;
     }
@@ -849,12 +902,14 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
         float x = AMotionEvent_getX(event, 0);
         float y = AMotionEvent_getY(event, 0);
         input_handle_touch(&vibe->input, &vibe->input_mgr, action, x, y);
+        int default_needs_render = 0;
         if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP) {
-            vibe->needs_render = 1;
+            default_needs_render = 1;
         }
         if (action == AMOTION_EVENT_ACTION_MOVE && (vibe->input.drag.active || vibe->input.touch.active)) {
-            vibe->needs_render = 1;
+            default_needs_render = 1;
         }
+        if (default_needs_render) update_render_after_input(vibe, default_needs_render);
         return 1;
     }
 

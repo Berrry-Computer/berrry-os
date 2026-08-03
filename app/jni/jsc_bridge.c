@@ -442,6 +442,7 @@ static JSValueRef state_load(JSCBridge* bridge, const char* spec, const char* pa
 /* forward declarations */
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
 static void process_pending_closes(JSCBridge* bridge);
+static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level);
 
 /* ---- slot management ---- */
 
@@ -1377,17 +1378,14 @@ static JSValueRef js_env_fs_unlink(JSContextRef ctx, JSObjectRef function, JSObj
     return JSValueMakeBoolean(ctx, ok);
 }
 
-static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
-        size_t argc, const JSValueRef args[], JSValueRef* exc) {
-    JSCBridge* b = get_bridge(ctx);
-    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
-
-    char* spec = jsvalue_to_cstring(ctx, args[0]);
-
+static int prepare_child_widget(JSCBridge* b, JSValueRef spec_arg, JSValueRef opts_arg,
+                                char out_widget_id[256]) {
+    JSContextRef ctx = b->ctx;
+    char* spec = jsvalue_to_cstring(ctx, spec_arg);
     /* Parse opts {x, y, w, h} from second arg - in parent's local coords */
     int cx = 0, cy = 0, cw = b->fb ? b->fb->w : DEFAULT_SCREEN_W, ch = 160;
-    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
-        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+    if (opts_arg && JSValueIsObject(ctx, opts_arg)) {
+        JSObjectRef opts = JSValueToObject(ctx, opts_arg, NULL);
         JSValueRef vx = get_prop(ctx, opts, "x");
         JSValueRef vy = get_prop(ctx, opts, "y");
         JSValueRef vw = get_prop(ctx, opts, "w");
@@ -1401,8 +1399,8 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     /* Extract params from opts if provided */
     JSValueRef child_params = NULL;
     int embedded_flag = 0;
-    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
-        JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+    if (opts_arg && JSValueIsObject(ctx, opts_arg)) {
+        JSObjectRef opts = JSValueToObject(ctx, opts_arg, NULL);
         JSValueRef vp = get_prop(ctx, opts, "params");
         if (vp && JSValueIsObject(ctx, vp)) child_params = vp;
         JSValueRef ve = get_prop(ctx, opts, "embedded");
@@ -1420,6 +1418,10 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
     hash_params(ctx, child_params, ph);
     char wid[256];
     make_widget_id(wid, spec, ph);
+    if (out_widget_id) {
+        strncpy(out_widget_id, wid, 255);
+        out_widget_id[255] = '\0';
+    }
 
     /* Find or create child widget instance */
     int idx = find_widget(b, wid);
@@ -1467,9 +1469,23 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
             child->override_params = child_params;
         }
         child->last_render_time = now_ms();
+    }
 
+    free(spec);
+    return idx;
+}
+
+static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeUndefined(ctx);
+
+    int idx = prepare_child_widget(b, args[0], argc >= 2 ? args[1] : NULL, NULL);
+
+    if (idx >= 0) {
+        WidgetData* child = &b->widgets[idx];
         /* Set clip to child rect */
-        fb_clip(b->fb, cx, cy, cw, ch);
+        fb_clip(b->fb, child->rect_x, child->rect_y, child->rect_w, child->rect_h);
 
         /* Save parent active_widget, render child */
         int parent = b->active_widget;
@@ -1479,7 +1495,6 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         fb_unclip(b->fb);
     }
 
-    free(spec);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -3145,6 +3160,21 @@ static JSValueRef js_env_tb_save_png(JSContextRef ctx, JSObjectRef function, JSO
     return JSValueMakeBoolean(ctx, ok);
 }
 
+/* env._tbOnInput(spec, opts) — apply the currently injected _tbInput() event to a
+ * target widget that exports onInput(). Returns null when the target has no
+ * hook, otherwise the hook's boolean render-needed result. */
+static JSValueRef js_env_tb_on_input(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || argc < 1) return JSValueMakeNull(ctx);
+    int idx = prepare_child_widget(b, args[0], argc >= 2 ? args[1] : NULL, NULL);
+    if (idx < 0) return JSValueMakeNull(ctx);
+    int rc = call_widget_on_input(b, idx, 0);
+    if (rc < 0) return JSValueMakeNull(ctx);
+    return JSValueMakeBoolean(ctx, rc > 0);
+}
+
 /* ---- env.scratch([key], [value]) — per-widget transient state ---- */
 static JSValueRef js_env_scratch(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -3177,24 +3207,20 @@ static JSValueRef js_env_scratch(JSContextRef ctx, JSObjectRef function, JSObjec
 }
 
 /* ---- build the env object for a given widget ---- */
-static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
+static const char* input_kind_from_state(InputState* input) {
+    if (!input) return "input";
+    if (input->key || input->text_len > 0 || input->raw_text_len > 0) return "key";
+    if (input->swipe.active) return "swipe";
+    if (input->drag.ended) return "dragend";
+    if (input->drag.active) return "drag";
+    if (input->touch.active && input->touch.type) return input->touch.type;
+    if (input->pressed) return "press";
+    if (input->touch.down) return "touch";
+    return "input";
+}
+
+static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
     JSContextRef ctx = bridge->ctx;
-    JSObjectRef env = JSObjectMake(ctx, NULL, NULL);
-
-    /* rect - widgets see local coordinates (0,0 is their top-left) */
-    set_prop_number(ctx, env, "x", 0);
-    set_prop_number(ctx, env, "y", 0);
-    set_prop_number(ctx, env, "w", wd->rect_w);
-    set_prop_number(ctx, env, "h", wd->rect_h);
-
-    /* identity */
-    set_prop_string(ctx, env, "spec", wd->spec);
-    if (wd->params_hash[0]) {
-        set_prop_string(ctx, env, "instanceId", wd->params_hash);
-    }
-    if (wd->embedded) set_prop_bool(ctx, env, "embedded", 1);
-
-    /* input */
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
     set_prop_string(ctx, input_obj, "key", bridge->input->key);
     set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
@@ -3239,7 +3265,54 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_string(ctx, input_obj, "rawText", bridge->input->raw_text);
     set_prop_string(ctx, input_obj, "hit", bridge->input->hit);
     set_prop_string(ctx, input_obj, "pressed", bridge->input->pressed);
-    set_prop_value(ctx, env, "input", input_obj);
+    set_prop_value(ctx, input_obj, "events", JSValueMakeUndefined(ctx));
+    return input_obj;
+}
+
+static JSObjectRef build_input_event_object(JSCBridge* bridge, WidgetData* wd) {
+    JSObjectRef event_obj = build_input_object(bridge, wd);
+    set_prop_string(bridge->ctx, event_obj, "kind", input_kind_from_state(bridge->input));
+    return event_obj;
+}
+
+static JSObjectRef make_input_events_array(JSCBridge* bridge, WidgetData* wd) {
+    JSContextRef ctx = bridge->ctx;
+    JSObjectRef event_obj = build_input_event_object(bridge, wd);
+    JSValueRef event_vals[1] = { (JSValueRef)event_obj };
+    JSValueRef exception = NULL;
+    JSObjectRef events = JSObjectMakeArray(ctx, 1, event_vals, &exception);
+    if (exception || !events) {
+        if (exception) {
+            char* err = jsvalue_to_cstring(ctx, exception);
+            LOGE("Failed to build input events array: %s", err ? err : "?");
+            free(err);
+        }
+        events = JSObjectMake(ctx, NULL, NULL);
+        JSObjectSetPropertyAtIndex(ctx, events, 0, (JSValueRef)event_obj, NULL);
+        set_prop_number(ctx, events, "length", 1);
+    }
+    return events;
+}
+
+static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
+    JSContextRef ctx = bridge->ctx;
+    JSObjectRef env = JSObjectMake(ctx, NULL, NULL);
+
+    /* rect - widgets see local coordinates (0,0 is their top-left) */
+    set_prop_number(ctx, env, "x", 0);
+    set_prop_number(ctx, env, "y", 0);
+    set_prop_number(ctx, env, "w", wd->rect_w);
+    set_prop_number(ctx, env, "h", wd->rect_h);
+
+    /* identity */
+    set_prop_string(ctx, env, "spec", wd->spec);
+    if (wd->params_hash[0]) {
+        set_prop_string(ctx, env, "instanceId", wd->params_hash);
+    }
+    if (wd->embedded) set_prop_bool(ctx, env, "embedded", 1);
+
+    /* input */
+    set_prop_value(ctx, env, "input", build_input_object(bridge, wd));
 
     /* state - use in-memory state (loaded from disk once at widget load time) */
     JSValueRef state_val = wd->state;
@@ -3339,6 +3412,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "_tbInput", js_env_tb_input);
     register_func(ctx, env, "_tbClearZones", js_env_tb_clear_zones);
     register_func(ctx, env, "_tbSavePng", js_env_tb_save_png);
+    register_func(ctx, env, "_tbOnInput", js_env_tb_on_input);
 
     /* fs */
     JSObjectRef fs = JSObjectMake(ctx, NULL, NULL);
@@ -3586,14 +3660,20 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source) 
     return (idx >= 0) ? 0 : -1;
 }
 
+static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const char* func_name) {
+    if (!bridge || !wd || !wd->alive || !func_name) return NULL;
+    JSValueRef func_val = get_prop(bridge->ctx, wd->widget_obj, func_name);
+    if (!func_val || !JSValueIsObject(bridge->ctx, func_val)) return NULL;
+    JSObjectRef func = JSValueToObject(bridge->ctx, func_val, NULL);
+    if (!func || !JSObjectIsFunction(bridge->ctx, func)) return NULL;
+    return func;
+}
+
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) {
     WidgetData* wd = &bridge->widgets[idx];
     if (!wd->alive) return;
-    JSValueRef func_val = get_prop(bridge->ctx, wd->widget_obj, func_name);
-    if (!func_val || !JSValueIsObject(bridge->ctx, func_val)) return;
-
-    JSObjectRef func = JSValueToObject(bridge->ctx, func_val, NULL);
-    if (!func || !JSObjectIsFunction(bridge->ctx, func)) return;
+    JSObjectRef func = widget_func_object(bridge, wd, func_name);
+    if (!func) return;
 
     /* Save the caller's render context so a nested env.render() restores it on
      * return — otherwise a parent that draws AFTER rendering a child would use a
@@ -3657,6 +3737,16 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     if (bridge->call_depth == 0) process_pending_closes(bridge);
 }
 
+static void ensure_widget_inited(JSCBridge* bridge, int idx) {
+    if (!bridge || idx < 0 || idx >= bridge->widget_count) return;
+    WidgetData* wd = &bridge->widgets[idx];
+    if (!wd->alive || wd->inited) return;
+    if (widget_func_object(bridge, wd, "init")) {
+        call_widget_func(bridge, idx, "init");
+    }
+    wd->inited = 1;
+}
+
 static void process_pending_closes(JSCBridge* bridge) {
     if (!bridge || bridge->call_depth > 0 || bridge->processing_pending_closes) return;
     bridge->processing_pending_closes = 1;
@@ -3685,17 +3775,90 @@ void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
     /* Top-of-nav-stack render: this widget owns the screen, so clear any
        lingering embedded flag set by a previous parent render(). */
     bridge->widgets[idx].embedded = 0;
-    /* Auto-init if widget has init() but hasn't been inited yet */
-    if (!bridge->widgets[idx].inited) {
-        WidgetData* wd = &bridge->widgets[idx];
-        JSValueRef init_fn = get_prop(bridge->ctx, wd->widget_obj, "init");
-        if (init_fn && JSValueIsObject(bridge->ctx, init_fn) &&
-            JSObjectIsFunction(bridge->ctx, JSValueToObject(bridge->ctx, init_fn, NULL))) {
-            call_widget_func(bridge, idx, "init");
-        }
-        wd->inited = 1;
-    }
+    ensure_widget_inited(bridge, idx);
     call_widget_func(bridge, idx, "render");
+}
+
+int jsc_widget_has_on_input(JSCBridge* bridge, const char* widget_id) {
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0) return 0;
+    return widget_func_object(bridge, &bridge->widgets[idx], "onInput") != NULL;
+}
+
+static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
+    if (!bridge || idx < 0 || idx >= bridge->widget_count) return -1;
+    WidgetData* wd = &bridge->widgets[idx];
+    if (!wd->alive) return -1;
+    JSObjectRef func = widget_func_object(bridge, wd, "onInput");
+    if (!func) return -1;
+
+    if (top_level) bridge->widgets[idx].embedded = 0;
+    ensure_widget_inited(bridge, idx);
+    func = widget_func_object(bridge, wd, "onInput");
+    if (!func) return -1;
+
+    int prev_active = bridge->active_widget;
+    int prev_off_x = bridge->draw_offset_x;
+    int prev_off_y = bridge->draw_offset_y;
+    bridge->call_depth++;
+
+    bridge->active_widget = idx;
+    bridge->draw_offset_x = wd->rect_x;
+    bridge->draw_offset_y = wd->rect_y;
+    bridge->line_width = 1;
+
+    JSObjectRef env = build_env_object(bridge, wd);
+    JSObjectRef events = make_input_events_array(bridge, wd);
+    JSValueRef input_val = get_prop(bridge->ctx, env, "input");
+    if (input_val && JSValueIsObject(bridge->ctx, input_val)) {
+        JSObjectRef input_obj = JSValueToObject(bridge->ctx, input_val, NULL);
+        if (input_obj) set_prop_value(bridge->ctx, input_obj, "events", (JSValueRef)events);
+    }
+
+    JSObjectRef global = JSContextGetGlobalObject(bridge->ctx);
+    JSStringRef env_key = JSStringCreateWithUTF8CString("env");
+    JSObjectSetProperty(bridge->ctx, global, env_key, env, kJSPropertyAttributeNone, NULL);
+    JSStringRelease(env_key);
+
+    JSValueRef call_args[2] = { (JSValueRef)events, (JSValueRef)env };
+    JSValueRef exception = NULL;
+    JSValueRef ret = JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 2, call_args, &exception);
+    int needs_render = 0;
+
+    if (exception) {
+        char* err = jsvalue_to_cstring(bridge->ctx, exception);
+        LOGE("JS onInput error for %s: %s", wd->id, err ? err : "?");
+        free(err);
+        needs_render = 1;
+    } else if (ret) {
+        needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
+    }
+
+    if (!bridge->pending_close[idx]) {
+        JSValueRef new_state = get_prop(bridge->ctx, env, "state");
+        if (new_state && !JSValueIsUndefined(bridge->ctx, new_state) &&
+            !JSValueIsNull(bridge->ctx, new_state)) {
+            if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
+            wd->state = new_state;
+            JSValueProtect(bridge->ctx, wd->state);
+            if (!wd->state_dirty) {
+                wd->state_dirty = 1;
+                wd->state_dirty_time = now_ms();
+            }
+        }
+    }
+
+    bridge->active_widget = prev_active;
+    bridge->draw_offset_x = prev_off_x;
+    bridge->draw_offset_y = prev_off_y;
+    if (bridge->call_depth > 0) bridge->call_depth--;
+    if (bridge->call_depth == 0) process_pending_closes(bridge);
+    return needs_render;
+}
+
+int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
+    int idx = find_widget(bridge, widget_id);
+    return call_widget_on_input(bridge, idx, 1);
 }
 
 int jsc_eval(JSCBridge* bridge, const char* code) {

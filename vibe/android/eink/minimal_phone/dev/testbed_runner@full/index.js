@@ -45,6 +45,7 @@ function run(env, req) {
   var H = (env.screen && env.screen.h) || 800;
   var spec = req.spec;
   var params = req.params || {};
+  var targetOpts = { x: 0, y: 0, w: W, h: H, params: params, embedded: false };
   var clock = req.clock || {};
   var start = clock.start || Date.now();
   var events = req.events || [{ t: 0 }];
@@ -61,7 +62,7 @@ function run(env, req) {
   function renderTarget(t) {
     env._tbTime(start + t);
     env._tbClearZones();
-    env.render(spec, { x: 0, y: 0, w: W, h: H, params: params, embedded: false });
+    env.render(spec, targetOpts);
   }
 
   var n = 0;
@@ -75,6 +76,8 @@ function run(env, req) {
     var e = events[i];
     var t = e.t || 0;
     env._tbInput(e);        // resolve tap/tapAt vs zones from the prior render
+    var handled = env._tbOnInput ? env._tbOnInput(spec, targetOpts) : null;
+    if (handled !== null) env._tbInput({});
     renderTarget(t);        // target reacts; re-registers zones
     env._tbInput({});       // clear synthetic input for the next clean frame
     var p = outPath(tmpl, n, t);

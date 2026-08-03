@@ -76,6 +76,45 @@ let pendingInput = { key: null, keyCode: 0, text: null,
   drag: { startX: 0, startY: 0, x: 0, y: 0, active: false, ended: false },
   hit: null, pressed: null };
 
+function cloneInput(input) {
+  return {
+    ...input,
+    touch: { ...(input.touch || {}) },
+    swipe: { ...(input.swipe || {}) },
+    drag: { ...(input.drag || {}) }
+  };
+}
+
+function inputHasValue(input) {
+  if (!input) return false;
+  if (input.hit || input.pressed || input.key || input.text || input.rawText) return true;
+  if (input.touch && (input.touch.active || input.touch.down)) return true;
+  if (input.swipe && input.swipe.active) return true;
+  if (input.drag && (input.drag.active || input.drag.ended)) return true;
+  return false;
+}
+
+function inputEventFromInput(input) {
+  const kind =
+    input.key || input.text || input.rawText ? 'key' :
+    input.swipe && input.swipe.active ? 'swipe' :
+    input.drag && input.drag.ended ? 'dragend' :
+    input.drag && input.drag.active ? 'drag' :
+    input.touch && input.touch.active && input.touch.type ? input.touch.type :
+    input.pressed ? 'press' :
+    'input';
+  return { ...cloneInput(input), kind };
+}
+
+function clearPendingInput() {
+  pendingInput.key = null; pendingInput.keyCode = 0; pendingInput.text = null;
+  pendingInput.rawText = null;
+  pendingInput.touch = { x: 0, y: 0, type: null, active: false };
+  pendingInput.swipe = { dir: null, active: false };
+  pendingInput.drag = { startX: 0, startY: 0, x: 0, y: 0, active: false, ended: false };
+  pendingInput.hit = null; pendingInput.pressed = null;
+}
+
 // ── Stdlib injection (evaluated in widget scope) ──
 let stdlibCode = '';
 
@@ -182,7 +221,7 @@ function makeEnv(w, h) {
     x: 0, y: 0, w, h,
     state: widgetState,
     params: widgetParams || {},
-    input: { ...pendingInput },
+    input: cloneInput(pendingInput),
     system: { time: new Date(), battery: 85 },
     navigate(spec) { console.log('[navigate]', spec); loadWidgetBySpec(spec); },
     back() { console.log('[back]'); },
@@ -291,16 +330,20 @@ function loadWidgetBySpec(spec) {
 function render() {
   if (!currentWidget || !currentWidget.render) return;
   const ctx = makeCtx();
-  const env = makeEnv(W, H);
+  let env = makeEnv(W, H);
+  if (typeof currentWidget.onInput === 'function' && inputHasValue(env.input)) {
+    const event = inputEventFromInput(env.input);
+    env.input.events = [event];
+    currentWidget.onInput([event], env);
+    widgetState = env.state;
+    clearPendingInput();
+    env = makeEnv(W, H);
+  }
   currentWidget.render(ctx, env);
   // Persist state
   widgetState = env.state;
   // Clear one-shot input
-  pendingInput.key = null; pendingInput.keyCode = 0; pendingInput.text = null;
-  pendingInput.touch.type = null;
-  pendingInput.swipe = { dir: null, active: false };
-  pendingInput.drag.ended = false;
-  pendingInput.hit = null; pendingInput.pressed = null;
+  clearPendingInput();
 }
 
 function reload() {

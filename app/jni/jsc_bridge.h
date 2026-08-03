@@ -22,6 +22,8 @@ int jsc_load_widget(JSCBridge* bridge, const char* spec, const char* js_source);
 void jsc_call_init(JSCBridge* bridge, const char* widget_id);
 void jsc_call_render(JSCBridge* bridge, const char* widget_id);
 void jsc_call_destroy(JSCBridge* bridge, const char* widget_id);
+int jsc_widget_has_on_input(JSCBridge* bridge, const char* widget_id);
+int jsc_call_on_input(JSCBridge* bridge, const char* widget_id);
 
 /* Evaluate a JS snippet in the bridge's global context. Returns 0 on success,
  * -1 on a JS exception (logged). Used by the offscreen testbed to install
