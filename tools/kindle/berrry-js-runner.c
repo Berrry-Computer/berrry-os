@@ -54,8 +54,9 @@ typedef struct PathCacheEntry {
 
 #define MAX_HIT_ZONES 512
 #define HIT_ID_LEN 128
-#define DRAG_THRESHOLD_PX 10
+#define DRAG_THRESHOLD_PX 24
 #define TAP_DISPLACEMENT_PX 25
+#define KEYBOARD_TAP_DISPLACEMENT_PX 80
 #define FLING_MS 300
 #define MAX_TERMINALS 16
 #define TERM_MAX_COLS 160
@@ -6062,6 +6063,23 @@ static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                                    touch_type && *touch_type ? touch_type : "tap");
 }
 
+static int dispatch_touch_hit(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                              JSValueConst env_obj, const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, int x, int y, const char *hit,
+                              int *tap_count, const char *touch_type) {
+    (*tap_count)++;
+    printf("interactive_%s=%d,%d hit=%s source=press\n",
+           touch_type && strcmp(touch_type, "hold") == 0 ? "hold" : "tap",
+           x, y, hit && *hit ? hit : "(none)");
+    fflush(stdout);
+
+    return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                   active_specp, active_widget_pathp, route_stack,
+                                   hit && *hit ? hit : NULL, 1, x, y,
+                                   touch_type && *touch_type ? touch_type : "tap");
+}
+
 static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                 JSValueConst env_obj, const Options *opts, char **state_pathp,
                                 char **active_specp, char **active_widget_pathp,
@@ -6364,7 +6382,9 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     int dy = sy - touch_start_y;
                     int adx = abs(dx);
                     int ady = abs(dy);
-                    if (!drag_started && (adx > DRAG_THRESHOLD_PX || ady > DRAG_THRESHOLD_PX)) {
+                    int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
+                    if (!keyboard_touch &&
+                        !drag_started && (adx > DRAG_THRESHOLD_PX || ady > DRAG_THRESHOLD_PX)) {
                         drag_started = 1;
                         drag_report_x = touch_start_x;
                         drag_report_y = touch_start_y;
@@ -6392,11 +6412,24 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     const char *dir = swipe_dir_for_delta(dx, dy, threshold);
                     int is_fling = dir && touch_ms < FLING_MS;
                     int small_displacement = abs(dx) < TAP_DISPLACEMENT_PX && abs(dy) < TAP_DISPLACEMENT_PX;
+                    int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
+                    int keyboard_displacement = abs(dx) < KEYBOARD_TAP_DISPLACEMENT_PX &&
+                                                abs(dy) < KEYBOARD_TAP_DISPLACEMENT_PX;
                     if (is_fling) {
                         if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                  active_specp, active_widget_pathp, route_stack, dir,
                                                  touch_start_x, touch_start_y, touch_last_x, touch_last_y,
                                                  &swipes) != 0) {
+                            close_input_fd(fd, grabbed);
+                            return -1;
+                        }
+                    } else if (keyboard_touch && keyboard_displacement) {
+                        const char *kind = touch_ms >= opts->hold_ms ? "hold" : "tap";
+                        int *countp = strcmp(kind, "hold") == 0 ? &holds : &taps;
+                        if (dispatch_touch_hit(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                               active_specp, active_widget_pathp, route_stack,
+                                               touch_start_x, touch_start_y, touch_pressed_hit,
+                                               countp, kind) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
