@@ -186,6 +186,7 @@ var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
+var KINDLE_CODEX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-codex-shell';
 var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
@@ -206,6 +207,10 @@ var TERMINAL_PAGER_MIN_H = 900;
 
 function isKindleTerminal(env) {
     return !!(env && env.system && env.system.platform === 'kindle');
+}
+
+function terminalProfile(env) {
+    return env && env.system && env.system.terminalProfile ? String(env.system.terminalProfile) : '';
 }
 
 function fileExists(env, path) {
@@ -773,6 +778,9 @@ function drawExtractingScreen(ctx, env) {
 
 function getShell(s, env) {
     if (isKindleTerminal(env)) {
+        if (terminalProfile(env) === 'codex' && fileExists(env, KINDLE_CODEX_SHELL)) {
+            return KINDLE_CODEX_SHELL;
+        }
         return fileExists(env, KINDLE_ALPINE_SHELL) ? KINDLE_ALPINE_SHELL : KINDLE_SH;
     }
     if (s.setupMode === 'skip') return '/system/bin/sh';
@@ -1251,7 +1259,8 @@ module.exports = {
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
-        var title = s.tabCount > 1 ? 'Term ' + (tab + 1) + '/' + s.tabCount : 'Term';
+        var titleBase = terminalProfile(env) === 'codex' ? 'Codex' : 'Term';
+        var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);
         if (!overflow) s.menuOpen = false;

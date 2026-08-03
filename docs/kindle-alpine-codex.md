@@ -254,6 +254,27 @@ codex --version              codex-cli 0.0.0
 codex exec --help            ok
 curl https://api.openai.com  HTTPS reachable from Alpine
 codex doctor                 runs as linux-arm; auth is the only hard fail
+Codex Terminal target        launches in Berrry Terminal and shows auth UI
+```
+
+Launch Codex inside the Berrry Terminal:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh --install-only
+tools/kindle/control-berrry-os-usbnet.sh restart codex
+```
+
+The `codex` target uses `BERRRY_TERMINAL_PROFILE=codex`, starts
+`/mnt/us/extensions/berrry-os/bin/berrry-codex-shell`, mounts the Alpine image,
+and execs `/usr/local/bin/codex` from `/workspace`.
+
+Verified 2026-08-03:
+
+```text
+runner target       codex
+terminal state      /mnt/us/extensions/berrry-os/state/terminal-codex.json
+chroot command      /usr/local/bin/codex
+screen              Codex sign-in UI visible in Berrry Terminal
 ```
 
 Build helper fixes now handled:
@@ -298,8 +319,8 @@ Remaining blockers:
   packages.
 - Bubblewrap/sandbox support may be limited by Kindle kernel config; expect
   to run with a conservative/no-sandbox config first.
-- The TUI will be constrained by E-Ink refresh and the current Berrry terminal
-  parser; `codex exec` may be more practical than full interactive TUI.
+- The TUI is visible, but it is still constrained by E-Ink refresh and the
+  reduced Kindle terminal parser; validate real prompt/edit flows after auth.
 ```
 
 Fallback path:
@@ -329,13 +350,15 @@ Done:
 10. Install the Codex binary into Alpine over USBNet and verify
     `codex --version`, `codex exec --help`, HTTPS reachability, and
     `codex doctor`.
+11. Add a Berrry Terminal `codex` launch target, noexec-safe Codex shell
+    wrapper, and enough Kindle terminal escape/UTF-8 handling for the Codex
+    sign-in TUI to render.
 
 Next:
 1. Complete Codex auth on Kindle, then run a tiny no-sandbox prompt.
-2. Add a Berrry Terminal launcher/profile for Kindle Codex.
-3. Build or package a Kindle-compatible sandbox helper, or run Codex with a
+2. Build or package a Kindle-compatible sandbox helper, or run Codex with a
    conservative no-sandbox profile until that is real.
-4. If native Codex fails runtime smoke, wire SSH/tmux remote Codex as the
+3. If native Codex fails runtime smoke, wire SSH/tmux remote Codex as the
    supported workflow.
 ```
 

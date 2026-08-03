@@ -344,11 +344,23 @@ codex --version      codex-cli 0.0.0
 codex exec --help    ok
 curl api.openai.com  HTTPS reachable
 codex doctor         runs; reports missing auth
+codex target         Berrry Terminal shows Codex sign-in UI
 ```
 
-The bundled sandbox helper is still skipped. Next step is completing
-`login-device` or another auth path, then running a tiny no-sandbox prompt on
-the Kindle.
+Launch Codex in the Berrry Terminal:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh --install-only
+tools/kindle/control-berrry-os-usbnet.sh restart codex
+```
+
+The `codex` target uses the extension-local `berrry-codex-shell` wrapper,
+mounts Alpine through `berrry-alpine-shell codex`, and runs
+`/usr/local/bin/codex` from `/workspace`.
+
+The bundled sandbox helper is still skipped. Next step is completing Codex auth
+with `login-device` or the on-screen device-code flow, then running a tiny
+no-sandbox prompt on the Kindle.
 
 ## Persistent Berrry OS Extension
 

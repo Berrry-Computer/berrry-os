@@ -136,8 +136,11 @@ Kindle status:
 - KTerm exists as a separate Kindle app, but Berrry should not depend on KTerm
   UI for its own terminal.
 - Kindle Berrry now has a native forkpty bridge in the runner.
-- The existing app.terminal@full UI starts Kindle /bin/sh and renders inside
-  the Berrry framebuffer.
+- The existing app.terminal@full UI can start Alpine bash or the Codex terminal
+  profile and renders inside the Berrry framebuffer.
+- The Kindle terminal parser now handles UTF-8 cells, basic SGR attributes,
+  alternate screen, DEC synchronized output, and common cursor/edit CSI needed
+  for Codex's sign-in TUI. It is still not a complete terminal emulator.
 - Kindle input is touch plus the Berrry JS keyboard overlay; terminal mode adds
   Ctrl-C/Ctrl-D/Ctrl-Z, Esc, Tab, arrows, paging, Home/End/Delete, and Hide.
 ```
@@ -151,7 +154,7 @@ Design decisions needed:
 | Process model      | Preserve or kill tab shells across runner restart?   |
 | Shell path         | BusyBox ash, Alpine bash, or configurable default.   |
 | Environment        | PATH, HOME, TERM, locale, and extension root.        |
-| Parser             | Keep minimal parser, port Android parser, or libvterm|
+| Parser             | Incrementally port Android parser, or use libvterm. |
 | Keyboard           | Repeat, selection, clipboard, URL/search modes.      |
 | Lifecycle          | What happens on Back, Home, crash, stop, update.     |
 | Security           | Whether apps can start arbitrary processes.          |

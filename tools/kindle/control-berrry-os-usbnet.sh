@@ -11,12 +11,12 @@ REMOTE="/mnt/us/extensions/berrry-os/bin/berrry-os-control.sh"
 mkdir -p "$ARTIFACT_DIR"
 
 usage() {
-  echo "Usage: $0 start|restart [target] | stop | status | logs [lines] | recover | import" >&2
+  echo "Usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date] | stop | status | logs [lines] | recover | import" >&2
 }
 
 validate_target() {
   case "$1" in
-    home|app.home|app.home.launcher|notes|app.notes|clock-app|app.clock|stopwatch|app.stopwatch|files|app.files|terminal|app.terminal|clock|display.clock|date|display.date)
+    home|app.home|app.home.launcher|notes|app.notes|clock-app|app.clock|stopwatch|app.stopwatch|files|app.files|terminal|app.terminal|codex|terminal-codex|app.codex|clock|display.clock|date|display.date)
       return 0
       ;;
     *)
@@ -51,7 +51,7 @@ import_reports() {
   scp_from_kindle /mnt/us/extensions/berrry-os/reports/berrry-os-live.log "$ARTIFACT_DIR/"
   scp_from_kindle /mnt/us/extensions/berrry-os/reports/berrry-os-control.log "$ARTIFACT_DIR/"
 
-  for key in home notes clock-app stopwatch files terminal clock date; do
+  for key in home notes clock-app stopwatch files terminal terminal-codex clock date; do
     scp_from_kindle "/mnt/us/extensions/berrry-os/state/$key.json" \
       "$ARTIFACT_DIR/berrry-os-state-$key.json"
   done

@@ -95,6 +95,15 @@
           "internal": "status Launching Berrry Terminal"
         },
         {
+          "name": "Codex Terminal",
+          "action": "./bin/berrry-os.sh",
+          "params": "codex",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Codex"
+        },
+        {
           "name": "Clock widget",
           "action": "./bin/berrry-os.sh",
           "params": "clock",

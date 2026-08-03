@@ -31,6 +31,7 @@ trap restore_powerd EXIT
 
 FORMAT_ARG=""
 INPUT_ARGS=""
+TERMINAL_PROFILE=""
 case "$TARGET" in
   home|app.home|app.home.launcher)
     STATE_KEY="home"
@@ -56,6 +57,11 @@ case "$TARGET" in
     STATE_KEY="terminal"
     WIDGET="$ROOT/apps/system/terminal@full/index.js"
     ;;
+  codex|terminal-codex|app.codex)
+    STATE_KEY="terminal-codex"
+    WIDGET="$ROOT/apps/system/terminal@full/index.js"
+    TERMINAL_PROFILE="codex"
+    ;;
   clock|display.clock)
     STATE_KEY="clock"
     WIDGET="$ROOT/widgets/display/clock@small__format~str/index.js"
@@ -72,7 +78,7 @@ case "$TARGET" in
       echo "Berrry OS persistent runner"
       date
       echo "unknown target: $TARGET"
-      echo "usage: $0 [home|notes|clock-app|stopwatch|files|terminal|clock|date]"
+      echo "usage: $0 [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date]"
     } > "$REPORT" 2>&1
     if [ -n "$EIPS" ]; then
       "$EIPS" -c
@@ -275,6 +281,7 @@ status=1
   [ -n "${BERRRY_OS_REFRESH:-}" ] && echo "refresh=$BERRRY_OS_REFRESH"
   [ -n "${BERRRY_OS_FULL_REFRESH_FIRST:-}" ] && echo "full_refresh_first=$BERRRY_OS_FULL_REFRESH_FIRST"
   [ -n "${BERRRY_OS_FULL_REFRESH_EVERY:-}" ] && echo "full_refresh_every=$BERRRY_OS_FULL_REFRESH_EVERY"
+  [ -n "$TERMINAL_PROFILE" ] && echo "terminal_profile=$TERMINAL_PROFILE"
   [ "$PREVENT_SCREENSAVER_CHANGED" -eq 1 ] && echo "preventScreenSaver_old=$PREVENT_SCREENSAVER_OLD"
   echo
   echo "== source =="
@@ -291,6 +298,9 @@ status=1
     ls -l "$BIN" 2>&1 || true
     echo
     echo "== js output =="
+    if [ -n "$TERMINAL_PROFILE" ]; then
+      export BERRRY_TERMINAL_PROFILE="$TERMINAL_PROFILE"
+    fi
     "$BIN" \
       --stdlib "$STDLIB" \
       --module-root "$ROOT" \
