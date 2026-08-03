@@ -952,6 +952,396 @@ async function hHumanitix(entry, month) {
   return out;
 }
 
+// ---- ticketing-platform handlers (keyless), added in the handler-maxxing pass ----
+
+// dice.fm: venue pages SSR the event list into __NEXT_DATA__ JSON. Keyless — the
+// api.dice.fm JSON API is Cloudflare-walled, but the venue page isn't. backend.id is
+// the dice slug. event_start_date is an offset-aware ISO, so its HH:MM is already
+// venue-local. SSR caps ~30 events (enough for one month).
+function diceHour(iso) {
+  const m = String(iso || "").match(/T(\d{2}):(\d{2})/);
+  return m ? Number(m[1]) + Number(m[2]) / 60 : null;
+}
+async function hDice(entry, month) {
+  const slug = entry.backend && entry.backend.id;
+  if (!slug) return null;
+  const url = "https://dice.fm/venue/" + slug;
+  const r = await getPage(entry.host, url, BROWSER);
+  if (!r.text || (r.status && r.status >= 400)) return null;
+  const m = r.text.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) return null;
+  let j; try { j = JSON.parse(m[1]); } catch { return null; }
+  const prof = j && j.props && j.props.pageProps && j.props.pageProps.profile;
+  if (!prof) return null;
+  const events = [];
+  for (const sec of (prof.sections || [])) for (const e of (sec.events || [])) events.push(e);
+  const out = [], seen = new Set();
+  for (const e of events) {
+    const d = e.dates || {};
+    const date = d.event_start_date ? String(d.event_start_date).slice(0, 10) : null;
+    if (!date || !date.startsWith(month)) continue;
+    const act = decodeEntities(e.name); if (!act) continue;
+    const key = date + "|" + act.toLowerCase();
+    if (seen.has(key)) continue; seen.add(key);
+    const genre = ((e.tags_types || []).map((t) => t.title).filter(Boolean).join(", ")) || "";
+    const cents = (e.price && (e.price.amount || e.price.amount_from)) || 0;
+    const venue = (e.venues && e.venues[0]) || {};
+    const ev = {
+      date, act, genre,
+      start: diceHour(d.event_start_date),
+      end: diceHour(d.event_end_date),
+      url: e.perm_name ? "https://dice.fm/event/" + e.perm_name : url,
+    };
+    const doors = diceHour(venue.doors_open_date); if (doors != null) ev.doors = doors;
+    if (cents > 0) ev.price = "$" + (cents / 100).toFixed(2).replace(/\.00$/, "");
+    out.push(ev);
+  }
+  out.sort((a, b) => a.date.localeCompare(b.date) || (a.start || 0) - (b.start || 0));
+  return out;
+}
+
+// eventim-whitelabel (Eventim.US / See Tickets storefront, e.g. HopMonk Taverns). The
+// venue's own site carries no shows — only a link to wl.eventim.us/<id>. That storefront
+// bot-walls a bare UA but serves a clean 200 under BROWSER headers; the listing gives
+// act+date (aria-label has the year) and each /event/.../<id> detail page carries ld+json
+// Event (start/end/price) or Doors:/Show: labels for free shows. backend.id is the slug.
+async function hEventim(entry, month) {
+  const id = (entry.backend || {}).id || null;
+  const base = id ? `https://wl.eventim.us/${id}` : entry.url;
+  if (!base) return null;
+  // multiple HopMonk venues share host=hopmonk.com — key the cache by id so they don't collide.
+  const r = await getPage(entry.host + (id ? "__" + id : ""), base, BROWSER);
+  if (!r.text || (r.status && r.status >= 400)) return null;
+  const out = [], seen = new Set(), year = month.slice(0, 4);
+  const blocks = [...r.text.matchAll(/<div id="li(\d+)" class="search-event">([\s\S]*?)<div class="clear-b">\s*<\/div>\s*<\/div>/g)];
+  for (const b of blocks) {
+    const eid = b[1], blk = b[2];
+    let date = null;
+    const al = blk.match(/aria-label="Buy tickets for .*? on ([A-Za-z]+) (\d{1,2}) (\d{4})"/);
+    if (al) { const mo = MONTHS[al[1].slice(0, 3).toLowerCase()]; if (mo) date = `${al[3]}-${mo}-${("0" + al[2]).slice(-2)}`; }
+    if (!date) { const ed = fieldFromBlock(blk, ".event-date"); const dm = ed && ed.match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (dm) { const mo = MONTHS[dm[1].slice(0, 3).toLowerCase()]; if (mo) date = `${year}-${mo}-${("0" + dm[2]).slice(-2)}`; } }
+    if (!date || !date.startsWith(month)) continue;
+    const act = decodeEntities(fieldFromBlock(blk, ".event-name") || fieldFromBlock(blk, ".hover-name") || "");
+    if (!act) continue;
+    const key = date + "|" + eid; if (seen.has(key)) continue; seen.add(key);
+    const url = `https://wl.eventim.us/event/x/${eid}${id ? `?afflky=${id}` : ""}`;
+    const ev = { date, act, genre: "", start: null, end: null, url };
+    const d = await get(url, BROWSER);
+    const dt = d.text || "";
+    const jm = dt.match(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/i);
+    if (jm) { try {
+      const jj = JSON.parse(jm[1].trim());
+      if (jj.startDate) ev.start = parseTime(jj.startDate);
+      if (jj.endDate) ev.end = parseTime(jj.endDate);
+      const off = jj.offers || {}, p = off.lowPrice || off.price;
+      if (p) ev.price = "$" + String(p).replace(/^\$/, "");
+    } catch {} }
+    if (ev.start == null) { const sm = dt.match(/Show:\s*<\/span>\s*([\d:]+\s*[AP]M)/i); if (sm) ev.start = parseTime(sm[1]); }
+    const dm2 = dt.match(/Doors:\s*<\/span>\s*([\d:]+\s*[AP]M)/i); if (dm2) ev.doors = parseTime(dm2[1]);
+    out.push(ev);
+  }
+  return out;
+}
+
+// AEG legacy "AudienceView"-style template (e.g. thewarfieldtheatre.com). NOT the
+// aegwebprod blob feed (those venues use kind:axs) and NOT the accord API. /events/all
+// server-renders the full upcoming list as `.entry` cards. backend.id may override the
+// list URL; defaults to <url>/events/all.
+async function hAegAccord(entry, month) {
+  const base = (entry.url || "").replace(/\/+$/, "");
+  const listUrl = ((entry.backend || {}).id && /^https?:/.test(entry.backend.id)) ? entry.backend.id : (base + "/events/all");
+  const r = await getPage(entry.host, listUrl, BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  const cards = r.text.split(/(?=<div class="entry [^"]*clearfix)/i).slice(1);
+  for (const c of cards) {
+    const dt = c.match(/date-time-container">([\s\S]*?)<\/div>/i);
+    if (!dt) continue;
+    const seg = dt[1];
+    const dm = seg.match(/class="date">([\s\S]*?)(?=<span class="time"|<\/div>|$)/i);
+    const date = dm ? normDate(stripTags(dm[1])) : null;
+    if (!date || !date.startsWith(month)) continue;
+    const am = c.match(/carousel_item_title_small">\s*<a[^>]*>([\s\S]*?)<\/a>/i);
+    const act = am ? decodeEntities(stripTags(am[1])) : null;
+    if (!act) continue;
+    const tm = seg.match(/class="time">([\s\S]*?)$/i);
+    const timeTxt = tm ? stripTags(tm[1]).replace(/^show\s*/i, "") : null;
+    const um = c.match(/href="(https:\/\/[^"]*\/events\/detail\/[0-9]+)"/i);
+    const axs = c.match(/href="(https:\/\/www\.axs\.com\/events\/[^"]+)"/i);
+    out.push({ date, act, genre: "", start: parseTime(timeTxt), end: null, url: (axs && axs[1]) || (um && um[1]) || entry.url });
+  }
+  return out;
+}
+
+// Tock (exploretock.com): keyless. Data is inline in window.$REDUX_STATE on the
+// embeddable iframe page /<slug>/widget/experiences. The blob isn't clean JSON, so slice
+// each GA_EVENT object by a balanced-brace scan. Dates come from eventDetails.schedule[]:
+// explicit .date[] one-offs + WEEK/nthWeekday .repetition[] rules expanded across the month.
+const _TOCK_WD = { SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6 };
+function _tockBalanced(str, open) {
+  const oc = str[open], cc = oc === "{" ? "}" : "]";
+  let d = 0, inStr = false, q = "", esc = false;
+  for (let j = open; j < str.length; j++) {
+    const c = str[j];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === q) inStr = false; continue; }
+    if (c === '"' || c === "'") { inStr = true; q = c; continue; }
+    if (c === oc) d++; else if (c === cc) { d--; if (d === 0) return j + 1; }
+  }
+  return -1;
+}
+function _tockEvents(html) {
+  const out = [], seen = new Set(), re = /"type":"GA_EVENT"/g;
+  let m;
+  while ((m = re.exec(html))) {
+    let depth = 0, i = m.index;
+    for (; i >= 0; i--) { const c = html[i]; if (c === "}") depth++; else if (c === "{") { if (depth === 0) break; depth--; } }
+    if (i < 0) continue;
+    const end = _tockBalanced(html, i);
+    if (end < 0) continue;
+    const raw = html.slice(i, end).replace(/:\s*undefined\b/g, ":null");
+    let o; try { o = JSON.parse(raw); } catch { continue; }
+    if (!o || seen.has(o.id)) continue;
+    seen.add(o.id); out.push(o);
+  }
+  return out;
+}
+function _tockDates(ev, month) {
+  const [Y, Mo] = month.split("-").map(Number);
+  const lastDay = new Date(Y, Mo, 0).getDate();
+  const first = `${month}-01`, last = `${month}-${String(lastDay).padStart(2, "0")}`;
+  const set = new Set();
+  for (const s of (ev.eventDetails && ev.eventDetails.schedule) || []) {
+    for (const d of s.date || []) if (d && d.date >= first && d.date <= last) set.add(d.date);
+    for (const rep of s.repetition || []) {
+      if (rep.repeatsEvery !== "WEEK") continue;
+      const wds = ((rep.repeatsOn && rep.repeatsOn.nthWeekday) || []).map((w) => _TOCK_WD[w.weekday]).filter((x) => x != null);
+      if (!wds.length) continue;
+      const from = rep.repeatsFromDate || first, until = rep.repeatsUntilDate || last;
+      for (let day = 1; day <= lastDay; day++) {
+        const ds = `${month}-${String(day).padStart(2, "0")}`;
+        if (ds < from || ds > until) continue;
+        if (wds.includes(new Date(Y, Mo - 1, day).getDay())) set.add(ds);
+      }
+    }
+  }
+  if (!set.size) { const ed = ev.eventDetails || {}; if (ed.date && ed.date >= first && ed.date <= last) set.add(ed.date); }
+  return [...set].sort();
+}
+async function hTock(entry, month) {
+  const slug = (entry.backend || {}).id;
+  if (!slug) return null;
+  const url = `https://www.exploretock.com/${slug}/widget/experiences`;
+  const r = await getPage(entry.host, url, BROWSER);
+  if (!r.text || !r.text.includes("$REDUX_STATE")) return null;
+  const events = _tockEvents(r.text);
+  if (!events.length) return null;
+  const rows = [];
+  for (const ev of events) {
+    const ed = ev.eventDetails || {};
+    const start = parseTime(ed.startTime || ed.time);
+    const end = parseTime(ed.endTime);
+    let cents = ed.priceCents;
+    if (cents == null && ev.ticketPriceInformation) cents = ev.ticketPriceInformation.amountCents;
+    const price = cents != null ? (cents ? `$${(cents / 100).toFixed(2).replace(/\.00$/, "")}` : "Free") : undefined;
+    const act = decodeEntities(ev.name || "");
+    const evUrl = `https://www.exploretock.com/${slug}/event/${ev.id}/${ev.slug || ""}`;
+    for (const date of _tockDates(ev, month))
+      rows.push({ date, act, genre: "", start, end: end != null ? end : null, ...(price != null ? { price } : {}), url: evUrl });
+  }
+  rows.sort((a, b) => a.date.localeCompare(b.date) || (a.start || 0) - (b.start || 0));
+  return rows.length ? rows : null;
+}
+
+// ShoWare (accesso ShoWare) box office: keyless performancelist.asp JSON returns every
+// performance (multi-date runs expanded) with LOCAL date/time strings. backend.id is a
+// bare key (-> <id>.showare.com) or a full host (used verbatim). ShoWare times are
+// "H:MM:SS AM/PM" — collapse the :SS before parseTime (which would read it as minutes).
+const swTime = (dt) => { const m = String(dt || "").match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)/i); return m ? parseTime(m[1] + ":" + m[2] + " " + m[3]) : null; };
+async function hShoware(entry, month) {
+  const b = entry.backend || {};
+  const id = String(b.id || entry.host || "").trim();
+  if (!id) return null;
+  const host = /\./.test(id) ? id.replace(/^https?:\/\//, "").replace(/\/.*$/, "") : `${id}.showare.com`;
+  const base = `https://${host}`;
+  const headers = { ...BROWSER, Referer: base + "/", "X-Requested-With": "XMLHttpRequest" };
+  const out = [];
+  for (let page = 1; page <= 10; page++) {
+    const url = `${base}/include/widgets/events/performancelist.asp?action=perf&page=${page}&listPageSize=300`;
+    const r = await get(url, headers);
+    if (!r.ok || !r.text) return page === 1 ? null : out;
+    let j; try { j = JSON.parse(r.text); } catch { return page === 1 ? null : out; }
+    const perfs = j.performance || [];
+    for (const p of perfs) {
+      const dt = p.PerformanceDateTime || p.PerformanceDate || "";
+      const date = normDate(dt);
+      if (!date || !date.startsWith(month)) continue;
+      const act = decodeEntities(p.Event || p.PerformanceName || "");
+      if (!act) continue;
+      const ev = { date, act, genre: "", start: swTime(dt), end: swTime(p.PerformanceEndDateTime), url: `${base}/eventperformances.asp?evt=${p.EventID}` };
+      const lo = Number(p.PerformanceMinPrice), hi = Number(p.PerformanceMaxPrice);
+      if (lo > 0 || hi > 0) ev.price = lo && hi && hi > lo ? `$${lo}-$${hi}` : `$${lo || hi}`;
+      out.push(ev);
+    }
+    if (!perfs.length || (j.settings && j.settings.endOfList)) break;
+  }
+  return out;
+}
+
+// OvationTix / AudienceView Campus. backend.id is the numeric clientId. The keyless
+// Production JSON carries no dates and trs/cal/* is Cloudflare-challenged to a bare UA,
+// but the full BROWSER header set (curl fallback) gets past it. Scrape the server-rendered
+// calendar web.ovationtix.com/trs/cal/<id> (grid or list template); month nav via the
+// <OPTION VALUE=epoch> list on the default page.
+async function hOvationtix(entry, month) {
+  const id = String((entry.backend || {}).id || "").trim();
+  if (!/^\d+$/.test(id)) return null;
+  const [Y, M] = month.split("-").map(Number);
+  const MONNAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const wantLabel = `${MONNAMES[M - 1]} ${Y}`;
+  const base = `https://web.ovationtix.com/trs/cal/${id}`;
+  let r = await get(base, BROWSER);
+  if (!r.ok || cfChallenged(r.status, r.text) || !/Buy Tickets/i.test(r.text || "")) return null;
+  let html = r.text;
+  const shown = (html.match(/<OPTION VALUE='\d+' *SELECTED *>([A-Za-z]+ \d{4})</) || [])[1];
+  if (shown !== wantLabel) {
+    const opts = [...html.matchAll(/<OPTION VALUE='(\d+)'[^>]*>([A-Za-z]+ \d{4})</g)];
+    const hit = opts.find((o) => o[2] === wantLabel);
+    if (!hit) { if (opts.length) return []; }
+    else { r = await get(`${base}/${hit[1]}`, BROWSER); if (!r.ok || !/Buy Tickets/i.test(r.text || "")) return null; html = r.text; }
+  }
+  const monthStr = `${Y}-${String(M).padStart(2, "0")}`;
+  const isGrid = /class='calendar'/.test(html) && /<span class='(?:number|numberPast|numberToday)'>/.test(html);
+  const events = [];
+  if (isGrid) {
+    const parts = html.split(/(<td valign='top' class='(?:date|datePast|dateNextMonth)' ?>)/);
+    const cells = [];
+    for (let i = 1; i < parts.length; i += 2) {
+      const body = parts[i + 1] || "";
+      const dn = body.match(/<span class='(?:number|numberPast|numberToday)'>(\d+)<\/span>/);
+      if (dn) cells.push({ day: Number(dn[1]), body });
+    }
+    let startIdx = -1, endIdx = cells.length, seen = 0;
+    for (let i = 0; i < cells.length; i++) if (cells[i].day === 1) { if (++seen === 1) startIdx = i; else { endIdx = i; break; } }
+    if (startIdx < 0) startIdx = 0;
+    for (const { day, body } of cells.slice(startIdx, endIdx)) {
+      const date = `${monthStr}-${String(day).padStart(2, "0")}`;
+      for (const blk of body.split('<div class="calendarProd">').slice(1)) {
+        const pn = blk.match(/<div class="prodName">\s*([\s\S]*?)<\/div>/);
+        const act = pn ? decodeEntities(pn[1]) : "";
+        if (!act) continue;
+        for (const a of blk.matchAll(/<a href="([^"]*?performanceId=\d+)">([^<]*)<\/a>/g)) {
+          const ttxt = decodeEntities(a[2]);
+          const [t1, t2] = ttxt.split(/\s*[-–]\s*/);
+          const st = parseTime(t1);
+          events.push({ date, act, genre: "", start: st == null ? 19.5 : st, end: t2 != null ? (parseTime(t2) ?? null) : null, url: a[1] });
+        }
+      }
+    }
+    return events;
+  }
+  const MON3 = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const rows = html.split('<td class="prod dates">').slice(1);
+  for (const row of rows) {
+    const dcell = (row.match(/^\s*([\s\S]*?)<\/td>/) || [])[1] || "";
+    const dm = dcell.match(/([A-Za-z]{3,9}),?\s+([A-Za-z]{3,9})\s+(\d{1,2})/) || dcell.match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+    if (!dm) continue;
+    const monTok = (dm.length === 4 ? dm[2] : dm[1]).slice(0, 3).toLowerCase();
+    const dayTok = Number(dm.length === 4 ? dm[3] : dm[2]);
+    if (MON3[monTok] !== M) continue;
+    const link = row.match(/<td class="prod series">[\s\S]*?<a href="([^"]*production\/\d+[^"]*)">([^<]*)<\/a>/);
+    const act = link ? decodeEntities(link[2]) : "";
+    if (!act) continue;
+    events.push({ date: `${monthStr}-${String(dayTok).padStart(2, "0")}`, act, genre: "", start: 19.5, end: null, url: link[1] });
+  }
+  return events;
+}
+
+// ThunderTix: keyless. The org page https://<slug>.thundertix.com/ embeds an ld+json
+// ItemList of schema.org Event objects (local startDate, offers pricing, ticket url).
+// slug = backend.id. Multi-day runs carry a run-close endDate (not a show end).
+async function hThundertix(entry, month) {
+  const b = entry.backend || {};
+  const slug = b.id || (entry.url || "").replace(/^https?:\/\//, "").split(/[./]/)[0];
+  if (!slug) return null;
+  const base = `https://${slug}.thundertix.com`;
+  const r = await getPage(entry.host, base + "/", BROWSER);
+  if (!r || !r.text) return null;
+  const out = [], seen = new Set();
+  for (const m of r.text.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)) {
+    let j; try { j = JSON.parse(m[1]); } catch { continue; }
+    const list = (j && j["@type"] === "ItemList" && Array.isArray(j.itemListElement)) ? j.itemListElement : [];
+    for (const li of list) {
+      const ev = (li && li.item) || (li && li["@type"] === "Event" ? li : null);
+      if (!ev || !ev.startDate) continue;
+      const s = String(ev.startDate), date = s.slice(0, 10);
+      if (!date.startsWith(month)) continue;
+      const act = typeof ev.name === "string" ? ev.name.trim() : (ev.name && ev.name.text) || "";
+      if (!act) continue;
+      const es = ev.endDate ? String(ev.endDate) : "";
+      const end = es.slice(0, 10) === date ? parseTime(es) : null;
+      const of = ev.offers || {}, lo = of.lowPrice, hi = of.highPrice;
+      let price = "";
+      if (lo != null && hi != null) price = (+lo === +hi) ? `$${Math.round(+lo)}` : `$${Math.round(+lo)}-${Math.round(+hi)}`;
+      else if (of.price != null) price = `$${Math.round(+of.price)}`;
+      const url = (typeof ev.url === "string" && ev.url) || of.url || base + "/";
+      const key = date + "|" + act;
+      if (seen.has(key)) continue; seen.add(key);
+      const rec = { date, act: decodeEntities(act), genre: "", start: parseTime(s), end, url };
+      if (price) rec.price = price;
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
+// Tockify (embeddable calendar): keyless ngevent API. calname = backend.id. Times are
+// tz-aware: millis (UTC) + offset (ms) -> add them and read UTC fields for the local wall
+// clock (correct across DST). Price is embedded in the title text.
+async function hTockify(entry, month) {
+  const calname = entry.backend && entry.backend.id;
+  if (!calname) return null;
+  const [y, m] = month.split("-").map(Number);
+  const startms = Date.UTC(y, m - 1, 1) - 86400000;
+  const endms = Date.UTC(y, m, 1) + 86400000;
+  const url = `https://tockify.com/api/ngevent?calname=${encodeURIComponent(calname)}&startms=${startms}&endms=${endms}&view=agenda`;
+  const res = await get(url, { ...BROWSER, Accept: "application/json" });
+  if (!res || !res.ok || !res.text) return null;
+  let data; try { data = JSON.parse(res.text); } catch { return null; }
+  const events = data && Array.isArray(data.events) ? data.events : null;
+  if (!events) return null;
+  const localParts = (pt) => {
+    if (!pt || typeof pt.millis !== "number") return null;
+    const off = typeof pt.offset === "number" ? pt.offset : 0;
+    const d = new Date(pt.millis + off);
+    return { date: d.toISOString().slice(0, 10), hour: d.getUTCHours() + d.getUTCMinutes() / 60 };
+  };
+  const out = [];
+  for (const ev of events) {
+    const when = ev.when || {};
+    const s = localParts(when.start);
+    if (!s || !s.date.startsWith(month)) continue;
+    const e = localParts(when.end);
+    const start = when.allDay ? 0 : s.hour;
+    let end = (e && !when.allDay) ? e.hour : null;
+    if (end !== null && e.date !== s.date) end = null;
+    if (end !== null && Math.abs(end - start) < 0.001) end = null;
+    const c = ev.content || {};
+    const act = decodeEntities(((c.summary && c.summary.text) || "").trim());
+    if (!act) continue;
+    let price;
+    const pm = act.match(/\$\s?(\d+(?:\.\d+)?)(?:\s*[-–]\s*\$?\d+(?:\.\d+)?)?/);
+    if (pm) price = "$" + pm[1]; else if (/\bfree\b/i.test(act)) price = "Free";
+    const uid = ev.eid && ev.eid.uid;
+    const tid = (ev.eid && ev.eid.tid) || when.start.millis;
+    const evUrl = uid != null ? `https://tockify.com/${calname}/detail/${uid}/${tid}` : entry.url;
+    const rec = { date: s.date, act, genre: "", start, end, url: evUrl };
+    if (price) rec.price = price;
+    out.push(rec);
+  }
+  out.sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+  return out.length ? out : null;
+}
+
 const HANDLERS = {
   manual: hManual,
   humanitix: hHumanitix,
@@ -969,20 +1359,24 @@ const HANDLERS = {
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
   freight: hFreight, ludus: hLudus,
+  dice: hDice, "dice.fm": hDice,
+  "eventim-whitelabel": hEventim, eventim: hEventim, "eventim-us": hEventim, "see-tickets-us": hEventim,
+  "aeg-accord": hAegAccord,
+  tock: hTock,
+  showare: hShoware, "accesso-showare": hShoware,
+  ovationtix: hOvationtix,
+  thundertix: hThundertix,
+  tockify: hTockify,
   _direct: hDirectHtml,
 };
 const TODO = {
   eventbrite: "KEYLESS: scrape org page __SERVER_DATA__ or GET /api/v3/destination/events/?organizer.id=<id> (public web has JSON-LD, no OAuth needed)",
   ticketmaster: "bot-walled web (PerimeterX) -> use free Discovery API key: app.ticketmaster.com/discovery/v2/events?venueId=<id>&apikey=",
-  showare: "GET <sub>.showare.com; parse EventList JSON", "accesso-showare": "same as showare",
   tessitura: "TN Express Web API (site creds) or scrape calendar JSON",
   audienceview: "AV Ovation public REST /api/v1 per tenant",
-  ovationtix: "GET web.ovationtix.com/trs/api/rest/Production?clientId=<id>",
-  dice: "GET api.dice.fm/v1/events?venue= (public app key)",
   tixr: "GET tixr.com/api groups events JSON",
   seetickets: "scrape seetickets embed / wp-json feed",
   ticketweb: "no open API; scrape ticketweb org page JSON-LD",
-  tock: "exploretock.com experience JSON",
   image: "AGENT VISION: `--image <host>` downloads the flyer; an agent Reads it and transcribes the month cache (no OCR API key — the agent is the OCR)",
   pdf: "download; sibling .jpg + agent vision, or pdftotext -layout then parse rows",
   auth: "login-gated; manual capture only",
