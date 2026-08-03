@@ -25,6 +25,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   prerequisites for the Alpine userland plan into ignored artifacts.
 - `build-codex-armv7.sh`: fetches upstream `openai/codex` under ignored
   artifacts and builds a static Rust ARMv7 musl Codex CLI binary.
+- `install-codex-usbnet.sh`: stages the exported ARMv7 Codex binary to the
+  Kindle over USBNet, installs it into Alpine as `/usr/local/bin/codex`, and
+  captures version/help smoke output.
 - `codex-armv7-build.patch`: local build patch applied to the ignored upstream
   checkout for Kindle ARMv7 musl vendored OpenSSL settings.
 - `codex-armv7-linux-sandbox.patch`: local build patch for Codex linux-sandbox
@@ -302,6 +305,23 @@ The exported binary is static ARMv7 EABI5 musl and stripped by default. The
 first successful host build produced a roughly 220 MB `codex` artifact from
 upstream `openai/codex` commit `bb5054f`.
 
+Install it into the Kindle Alpine image over USBNet:
+
+```sh
+tools/kindle/install-codex-usbnet.sh install
+tools/kindle/install-codex-usbnet.sh smoke
+tools/kindle/install-codex-usbnet.sh doctor
+tools/kindle/install-codex-usbnet.sh login-status
+tools/kindle/install-codex-usbnet.sh login-device
+tools/kindle/install-codex-usbnet.sh status
+```
+
+Smoke output is captured in:
+
+```text
+tools/kindle/artifacts/kindle-codex-smoke.txt
+```
+
 The helper applies repo-local patches inside the ignored upstream checkout for
 ARMv7 vendored OpenSSL, `pagable` layout, and Codex linux-sandbox syscall
 typing. It also creates an ignored support `libatomic.a` archive and strips
@@ -317,9 +337,18 @@ CODEX_RELEASE_CODEGEN_UNITS=16
 CODEX_STRIP=1
 ```
 
-The bundled sandbox helper is still skipped. Next step is copying the exported
-binary into the Alpine image and smoke-testing `codex --version`,
-`codex exec --help`, TLS/auth, and a tiny no-sandbox prompt on the Kindle.
+Verified so far on the PW5 Alpine image:
+
+```text
+codex --version      codex-cli 0.0.0
+codex exec --help    ok
+curl api.openai.com  HTTPS reachable
+codex doctor         runs; reports missing auth
+```
+
+The bundled sandbox helper is still skipped. Next step is completing
+`login-device` or another auth path, then running a tiny no-sandbox prompt on
+the Kindle.
 
 ## Persistent Berrry OS Extension
 

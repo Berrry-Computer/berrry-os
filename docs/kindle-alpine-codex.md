@@ -228,12 +228,33 @@ output            tools/kindle/artifacts/codex-armv7/codex
 binary            ELF 32-bit ARM EABI5, statically linked, stripped
 exported size     about 220 MB
 host build time   cached final export is seconds; clean build is large
-kindle smoke      not run yet
+kindle install    /usr/local/bin/codex inside Alpine
+kindle smoke      version/help pass; doctor runs; auth missing
 ```
 
 The helper keeps upstream source, Cargo target directories, support libraries,
 and the exported binary under ignored `tools/kindle/artifacts`. Do not commit
 those generated files.
+
+Install and smoke on the connected Kindle:
+
+```sh
+tools/kindle/install-codex-usbnet.sh install
+tools/kindle/install-codex-usbnet.sh smoke
+tools/kindle/install-codex-usbnet.sh doctor
+tools/kindle/install-codex-usbnet.sh login-status
+tools/kindle/install-codex-usbnet.sh login-device
+```
+
+Verified on-device:
+
+```text
+/usr/local/bin/codex         220.1 MB inside Alpine
+codex --version              codex-cli 0.0.0
+codex exec --help            ok
+curl https://api.openai.com  HTTPS reachable from Alpine
+codex doctor                 runs as linux-arm; auth is the only hard fail
+```
 
 Build helper fixes now handled:
 
@@ -270,8 +291,8 @@ Build helper fixes now handled:
 Remaining blockers:
 
 ```text
-- Copy the exported binary into the Alpine image and smoke-test on the Kindle:
-  `codex --version`, `codex exec --help`, TLS, auth, and a tiny prompt.
+- Complete auth with `install-codex-usbnet.sh login-device` or another
+  supported Codex auth method, then run a tiny prompt.
 - The helper deliberately sets `CODEX_SKIP_BWRAP_BUILD=1`; Codex child-tool
   aliases still need ARMv7 versions of rg/zsh/bwrap, or wrappers to Alpine
   packages.
@@ -305,9 +326,12 @@ Done:
    expansion without rebuilding the rootfs.
 9. Cross-build upstream Codex CLI for static ARMv7 musl on host and export a
    stripped `tools/kindle/artifacts/codex-armv7/codex` binary.
+10. Install the Codex binary into Alpine over USBNet and verify
+    `codex --version`, `codex exec --help`, HTTPS reachability, and
+    `codex doctor`.
 
 Next:
-1. Copy the ARMv7 Codex binary into Alpine and smoke-test it on the Kindle.
+1. Complete Codex auth on Kindle, then run a tiny no-sandbox prompt.
 2. Add a Berrry Terminal launcher/profile for Kindle Codex.
 3. Build or package a Kindle-compatible sandbox helper, or run Codex with a
    conservative no-sandbox profile until that is real.
