@@ -8,16 +8,64 @@
   "lat": 37.8437,
   "lon": -122.2525,
   "geo_verified": false,
-  "url": "https://www.thericoakland.com/upcoming-events",
-  "access": "js-aggregator",
+  "url": "https://www.thericoakland.com/",
+  "access": "direct",
   "backend": {
-    "kind": "squarespace",
-    "id": "/upcoming-events",
-    "detected": false,
-    "dormant": true,
-    "note": "Real College Ave music/cabaret bar (live music, karaoke, DJs, Minsky's cabaret). Own Squarespace events collection is currently EMPTY - ?format=json returns 0 upcoming items; only 2019-2020 event pages remain in the sitemap. The venue stopped posting to its own site; current listings (verified Aug 2026) appear on DoTheBay (dothebay.com/venues/rockridge-improvement-club) and Instagram. squarespace backend is kept best-effort in case they repopulate /upcoming-events; until then this is feed-less (aggregator/IG only)."
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": ["wed"],
+        "act": "Trivia Night",
+        "genre": "trivia",
+        "start": 19.5,
+        "end": null,
+        "cat": "nightlife",
+        "note": "Every Wednesday 7:30pm (site: 'trivia every wednesday at 7:30pm').",
+        "url": "https://www.thericoakland.com/"
+      },
+      {
+        "days": ["thu"],
+        "act": "Dolled Up Drag Show with Ava Lashay",
+        "genre": "drag / cabaret",
+        "start": 21,
+        "end": null,
+        "cat": "nightlife",
+        "note": "Every Thursday 9pm (site: 'dolled up drag show with ava lashay every thursday at 9pm').",
+        "url": "https://www.thericoakland.com/"
+      },
+      {
+        "days": ["fri"],
+        "act": "Karaoke",
+        "genre": "karaoke",
+        "start": 21,
+        "end": null,
+        "cat": "nightlife",
+        "note": "Every Friday night starting 9pm (site).",
+        "url": "https://www.thericoakland.com/"
+      },
+      {
+        "days": ["sat"],
+        "act": "Karaoke",
+        "genre": "karaoke",
+        "start": 21,
+        "end": null,
+        "cat": "nightlife",
+        "note": "Every Saturday night starting 9pm (site).",
+        "url": "https://www.thericoakland.com/"
+      },
+      {
+        "days": ["sun"],
+        "act": "Karaoke",
+        "genre": "karaoke",
+        "start": 20,
+        "end": null,
+        "cat": "nightlife",
+        "note": "Every Sunday starting 8pm (site).",
+        "url": "https://www.thericoakland.com/"
+      }
+    ]
   },
   "genre": "live music / cabaret / karaoke / DJ",
   "active": true,
-  "notes": "Added 2026-08 after being missing from the registry. 5515 College Ave, Rockridge. Own-site calendar dormant; source current shows from DoTheBay or IG. George & Walt's (5445 College, sports pub) checked same pass - no live-music programming, not added."
+  "notes": "5515 College Ave, Rockridge. Recurring weekly (from thericoakland.com, verified 2026-08): Wed 7:30pm Trivia, Thu 9pm Dolled Up Drag Show w/ Ava Lashay, Fri/Sat 9pm & Sun 8pm Karaoke, Mon game/air-hockey tournaments (no set time, not seeded). Weekly nights are cat:nightlife (filtered from live-music combos). One-off live-music/cabaret shows (Minsky's, touring acts) are NOT posted to the venue's own dormant Squarespace events collection (0 upcoming, only 2019-20 pages) - they surface on DoTheBay + Instagram only, so dated shows need aggregator/manual capture. George & Walt's (5445 College, sports pub) checked same pass - no live music, not added."
 }
