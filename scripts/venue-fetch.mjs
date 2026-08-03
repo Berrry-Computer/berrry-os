@@ -661,6 +661,7 @@ async function hTicketweb(entry, month) {
   if (!r.text) return null;
   const year = month.slice(0, 4);
   const out = [], seen = new Set();
+  // Legacy dialect: a "More Info Button - <act> - <DD Month>" title carries act + date.
   for (const m of r.text.matchAll(/title="More Info Button - (.+?) - (\d{1,2}) ([A-Za-z]{3,9})"/g)) {
     const act = decodeEntities(m[1]);
     const mo = MONTHS[m[3].slice(0, 3).toLowerCase()]; if (!mo) continue;
@@ -668,6 +669,32 @@ async function hTicketweb(entry, month) {
     if (!date.startsWith(month)) continue;
     const key = date + "|" + act; if (seen.has(key)) continue; seen.add(key);
     out.push({ date, act, genre: "", start: null, end: null, url: entry.url });
+  }
+  if (out.length) return out;
+  // Modern tw-plugin dialect: <div class="tw-section"> wraps each whole event (one per
+  // show; tw-date-time repeats twice per event so it can't be the split boundary). Read
+  // the date span, name, times. Two date encodings: dialect A = tw-event-month(name) +
+  // tw-event-date(DD); dialect B (brick) = tw-event-date(M.D) dotted, no month span.
+  for (const row of r.text.split(/<div class="tw-section"/i).slice(1)) {
+    let date = null;
+    const dotted = row.match(/tw-event-date">\s*(\d{1,2})\.(\d{1,2})\s*</);
+    if (dotted) date = `${year}-${("0" + dotted[1]).slice(-2)}-${("0" + dotted[2]).slice(-2)}`;
+    else {
+      const mon = row.match(/tw-event-month">\s*([A-Za-z]+)/), day = row.match(/tw-event-date">\s*(\d{1,2})\s*</);
+      if (mon && day) { const mo = MONTHS[mon[1].slice(0, 3).toLowerCase()]; if (mo) date = `${year}-${mo}-${("0" + day[1]).slice(-2)}`; }
+    }
+    if (!date || !date.startsWith(month)) continue;
+    const am = row.match(/tw-name">\s*<a[^>]*>([\s\S]*?)<\/a>/i); if (!am) continue;
+    const act = decodeEntities(stripTags(am[1])); if (!act) continue;
+    const key = date + "|" + act; if (seen.has(key)) continue; seen.add(key);
+    const start = (row.match(/tw-event-time">(?:\s*Show:)?\s*([^<]+)/i) || [])[1];
+    const door = (row.match(/tw-event-door-time">([^<]+)/i) || [])[1];
+    const priceM = row.match(/tw-price">\s*\$?([\d.]+)/);
+    const urlM = row.match(/href="(https:\/\/www\.ticketweb\.com\/event\/[^"]+)"/i);
+    const ev = { date, act, genre: "", start: start ? parseTime(start) : null, end: null, url: urlM ? decodeEntities(urlM[1]) : entry.url };
+    if (door) { const d = parseTime(door); if (d != null) ev.doors = d; }
+    if (priceM) ev.price = "$" + priceM[1];
+    out.push(ev);
   }
   return out;
 }
@@ -1372,6 +1399,121 @@ async function hApe(entry, month) {
   return out;
 }
 
+// Generic iCalendar (.ics) feed. backend.api|feed|id = feed URL. Handles TZID local
+// wall-time (use as-is) and UTC "...Z" (convert to America/Los_Angeles via Intl, which
+// shifts the date across midnight). VALUE=DATE all-day entries are skipped (no showtime).
+// Unfolds RFC5545 continuation lines first. Used by DNA Lounge (US/Pacific) + Bird &
+// Beckett (Google Calendar public ICS, UTC).
+const icalUnfold = (t) => String(t || "").replace(/\r?\n[ \t]/g, "");
+const icalDecode = (s) => decodeEntities(String(s || "").replace(/\\n/gi, " ").replace(/\\,/g, ",").replace(/\\;/g, ";").replace(/\\\\/g, "\\"));
+function laParts(d) {
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+  const p = {}; for (const x of fmt.formatToParts(d)) p[x.type] = x.value;
+  let hh = Number(p.hour); if (hh === 24) hh = 0;
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: hh + Number(p.minute) / 60 };
+}
+function icalStart(after) {
+  // `after` = text right after "DTSTART", e.g. ";TZID=US/Pacific:20260801T213000",
+  // ":20260802T023000Z", or ";VALUE=DATE:20260801".
+  const m = String(after).match(/:(\d{8})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+  if (!m) return null;
+  const [, ymd, hh, mm, ss, z] = m;
+  const date0 = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+  if (hh == null) return { date: date0, start: null };
+  if (z) { const d = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8), +hh, +mm, +(ss || 0))); const lp = laParts(d); return { date: lp.date, start: lp.hour }; }
+  return { date: date0, start: Number(hh) + Number(mm) / 60 };
+}
+async function hIcal(entry, month) {
+  const b = entry.backend || {};
+  const url = b.api || b.feed || b.id;
+  if (!url) return null;
+  const r = await get(url, BROWSER);
+  if (!r.text || !/BEGIN:VEVENT/.test(r.text)) return null;
+  const text = icalUnfold(r.text), out = [];
+  for (const blk of text.split("BEGIN:VEVENT").slice(1)) {
+    const end = blk.indexOf("END:VEVENT"); const ve = end >= 0 ? blk.slice(0, end) : blk;
+    const dm = ve.match(/[\r\n]DTSTART([^\r\n]*)/) || ve.match(/^DTSTART([^\r\n]*)/);
+    if (!dm) continue;
+    const st = icalStart(dm[1]); if (!st || st.start == null || !st.date.startsWith(month)) continue;
+    const sm = ve.match(/[\r\n]SUMMARY:([^\r\n]*)/) || ve.match(/^SUMMARY:([^\r\n]*)/);
+    const act = sm ? icalDecode(sm[1]) : ""; if (!act) continue;
+    const um = ve.match(/[\r\n]URL:([^\r\n]*)/);
+    const dsc = ve.match(/[\r\n]DESCRIPTION:([^\r\n]*)/);
+    const ev = { date: st.date, act, genre: "", start: st.start, end: null, url: um ? um[1].trim() : entry.url };
+    if (dsc) { const pm = icalDecode(dsc[1]).match(/\$\d[\d.]*/); if (pm) ev.price = pm[0]; }
+    out.push(ev);
+  }
+  return out;
+}
+
+// WordPress "Simple Calendar" (simcal): each <li class="simcal-event"> carries a
+// data-start="<unix seconds>" and a simcal-event-title span (title often ends "$NN").
+// Google-Calendar-backed, rendered server-side. Used by The Deluxe.
+async function hSimcal(entry, month) {
+  const r = await getPage(entry.host, entry.url || ("https://" + entry.host + "/calendar/"), BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  // Match whole <li ... data-start=...>...</li> events; a class-based selectBlocks
+  // over-segments because simcal-event-details / -title share the "simcal-event" stem.
+  for (const m of r.text.matchAll(/<li[^>]*\bdata-start\s*=\s*['"](\d{9,})['"][^>]*>([\s\S]*?)<\/li>/gi)) {
+    const li = m[2];
+    const lp = laParts(new Date(Number(m[1]) * 1000)); if (!lp.date.startsWith(month)) continue;
+    const tm = li.match(/simcal-event-title[^>]*>([\s\S]*?)<\/span>/i); if (!tm) continue;
+    let title = decodeEntities(stripTags(tm[1])); if (!title) continue;
+    let price = null; const pm = title.match(/\$\d[\d.]*(?:\s*-\s*\$\d[\d.]*)?\s*$/);
+    if (pm) { price = pm[0].trim(); title = title.slice(0, pm.index).trim(); }
+    const ev = { date: lp.date, act: title, genre: "", start: lp.hour, end: null, url: entry.url };
+    if (price) ev.price = price;
+    out.push(ev);
+  }
+  return out;
+}
+
+// Bottom of the Hill: hand-coded calendar.html, one block per date anchored by
+// <a ... name="YYYYMMDD">. Bands in <big class="band">, showtime in class="time"
+// ("music at 8:30PM"), advance/door price in class="cover". Dark Mondays.
+async function hBotH(entry, month) {
+  const r = await get(entry.url || "http://www.bottomofthehill.com/calendar.html", BROWSER);
+  if (!r.text) return null;
+  const parts = r.text.split(/name="(\d{8})"/), out = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const ymd = parts[i], block = parts[i + 1] || "";
+    const date = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+    if (!date.startsWith(month)) continue;
+    const bands = [...block.matchAll(/class="band">([\s\S]*?)<\/big>/gi)].map((m) => decodeEntities(stripTags(m[1]))).filter(Boolean);
+    if (!bands.length) continue;
+    const timeTxt = [...block.matchAll(/class="time">([\s\S]*?)<\/span>/gi)].map((m) => stripTags(m[1])).join(" ");
+    const stm = timeTxt.match(/music at\s*([\d:]+\s*[AP]M)/i) || timeTxt.match(/(\d{1,2}(?::\d{2})?\s*[AP]M)/i);
+    const coverTxt = [...block.matchAll(/class="cover">([\s\S]*?)<\/span>/gi)].map((m) => stripTags(m[1])).join("");
+    const pm = coverTxt.match(/\$\s?\d+/);
+    const ev = { date, act: bands.join(" / "), genre: "", start: stm ? parseTime(stm[1]) : null, end: null, url: `http://www.bottomofthehill.com/${ymd}.html` };
+    if (pm) ev.price = pm[0].replace(/\s/g, "");
+    out.push(ev);
+  }
+  return out;
+}
+
+// SFJAZZ ACE CMS: keyless JSON at /ace-api/events/?startDate=&endDate=, but Cloudflare
+// requires cookies primed from a prior GET of /calendar/ with a macOS-Safari UA. Two
+// curl calls share a cookie jar. Programmed runs (not nightly); often dark Mon.
+async function hSfjazz(entry, month) {
+  const jar = `${process.env.TMPDIR || "/tmp"}/sfjazz-cookies.txt`;
+  const UA_SAF = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+  spawnSync("curl", ["-s", "-c", jar, "-A", UA_SAF, "--max-time", "25", "https://www.sfjazz.org/calendar/"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  const api = `https://www.sfjazz.org/ace-api/events/?startDate=${month}-01&endDate=${month}-31`;
+  const r = spawnSync("curl", ["-s", "-b", jar, "-c", jar, "-A", UA_SAF, "--max-time", "25", "-H", "Referer: https://www.sfjazz.org/calendar/", "-H", "Accept: application/json", api], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  let j; try { j = JSON.parse(r.stdout); } catch { return null; }
+  const arr = Array.isArray(j) ? j : (j.events || j.data || []);
+  const out = [];
+  for (const e of arr) {
+    const iso = e.eventDate || ""; if (!iso.startsWith(month)) continue;
+    const hh = iso.length >= 16 ? Number(iso.slice(11, 13)) + Number(iso.slice(14, 16)) / 60 : parseTime(e.eventTimeString);
+    out.push({ date: iso.slice(0, 10), act: decodeEntities(String(e.name || "")), genre: "", start: hh, end: null,
+      url: e.viewDetailCtaUrl ? "https://www.sfjazz.org" + e.viewDetailCtaUrl : entry.url });
+  }
+  return out;
+}
+
 const HANDLERS = {
   manual: hManual,
   humanitix: hHumanitix,
@@ -1398,6 +1540,10 @@ const HANDLERS = {
   ovationtix: hOvationtix,
   thundertix: hThundertix,
   tockify: hTockify,
+  ics: hIcal, ical: hIcal,
+  simcal: hSimcal, "simple-calendar": hSimcal,
+  "bottom-of-the-hill": hBotH, bottomofthehill: hBotH,
+  sfjazz: hSfjazz,
   _direct: hDirectHtml,
 };
 const TODO = {
