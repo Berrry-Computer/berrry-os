@@ -358,6 +358,14 @@ The `codex` target uses the extension-local `berrry-codex-shell` wrapper,
 mounts Alpine through `berrry-alpine-shell codex`, and runs
 `/usr/local/bin/codex` from `/workspace`.
 
+The current ARMv7 package exports only the main `codex` binary. It does not
+ship `/usr/local/bin/codex-code-mode-host`, so `berrry-alpine-shell codex`
+defaults to `gpt-5.5` and passes `-c features.code_mode=false`,
+`-c features.code_mode_host=false`, and `-c features.code_mode_only=false` at
+launch. Set `BERRRY_CODEX_MODEL` before launch to override the model. If the
+screen shows a Code Mode host missing warning, reinstall/relaunch with the
+current wrapper.
+
 The bundled sandbox helper is still skipped. Next step is completing Codex auth
 with `login-device` or the on-screen device-code flow, then running a tiny
 no-sandbox prompt on the Kindle.

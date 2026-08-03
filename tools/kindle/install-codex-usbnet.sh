@@ -71,6 +71,7 @@ REMOTE_STAGE="$2"
 WRAP="$3"
 MNT="$4"
 CODEX_DST="$MNT/usr/local/bin/codex"
+CODEX_HOST_DST="$MNT/usr/local/bin/codex-code-mode-host"
 
 die() {
   echo "remote codex installer: $*" >&2
@@ -98,6 +99,12 @@ case "$ACTION" in
     chmod 0755 "$CODEX_DST.tmp"
     mv "$CODEX_DST.tmp" "$CODEX_DST"
     echo "installed=$CODEX_DST"
+    if [ -x "$CODEX_HOST_DST" ]; then
+      echo "code_mode_host=$CODEX_HOST_DST"
+    else
+      echo "code_mode_host=missing; Berrry launcher disables Code Mode on Kindle"
+    fi
+    echo "codex_model_default=gpt-5.5 via berrry-alpine-shell"
     chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex --version"
     chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex exec --help >/tmp/berrry-codex-exec-help.txt"
     echo "exec_help=ok"
@@ -131,6 +138,13 @@ case "$ACTION" in
     fi
     if [ -x "$CODEX_DST" ]; then
       ls -lh "$CODEX_DST" 2>/dev/null || ls -l "$CODEX_DST"
+      if [ -x "$CODEX_HOST_DST" ]; then
+        ls -lh "$CODEX_HOST_DST" 2>/dev/null || ls -l "$CODEX_HOST_DST"
+      else
+        echo "codex_code_mode_host=missing"
+        echo "code_mode=disabled-by-berrry-alpine-shell"
+      fi
+      echo "codex_model_default=gpt-5.5"
       chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex --version" || true
     else
       echo "codex=missing"

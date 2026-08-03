@@ -230,6 +230,8 @@ exported size     about 220 MB
 host build time   cached final export is seconds; clean build is large
 kindle install    /usr/local/bin/codex inside Alpine
 kindle smoke      version/help pass; doctor runs; auth missing
+code mode host    not built; Berrry launcher disables Code Mode on Kindle
+kindle model      defaults to gpt-5.5; override with BERRRY_CODEX_MODEL
 ```
 
 The helper keeps upstream source, Cargo target directories, support libraries,
@@ -275,7 +277,28 @@ runner target       codex
 terminal state      /mnt/us/extensions/berrry-os/state/terminal-codex.json
 chroot command      /usr/local/bin/codex
 screen              Codex sign-in UI visible in Berrry Terminal
+model default       gpt-5.5
+code mode           disabled with -c features.code_mode=false
 ```
+
+If the Kindle screen says Code Mode is unavailable because
+`/usr/local/bin/codex-code-mode-host` is missing, that is expected for the
+current ARMv7 package. The host build currently exports only the main `codex`
+binary. The bundled model metadata marks `gpt-5.6-sol` as `code_mode_only`, so
+the Kindle launcher defaults to `gpt-5.5` unless `BERRRY_CODEX_MODEL` is set.
+`berrry-alpine-shell codex` starts Codex with:
+
+```text
+-c model=gpt-5.5
+-c features.code_mode=false
+-c features.code_mode_host=false
+-c features.code_mode_only=false
+```
+
+This keeps regular Codex direct tools usable and avoids advertising Code Mode
+until a real ARMv7 `codex-code-mode-host` exists. If you intentionally install
+that host later, set `BERRRY_CODEX_MODEL` to a Code Mode model and remove the
+feature overrides.
 
 Build helper fixes now handled:
 
@@ -314,6 +337,9 @@ Remaining blockers:
 ```text
 - Complete auth with `install-codex-usbnet.sh login-device` or another
   supported Codex auth method, then run a tiny prompt.
+- Build and install `codex-code-mode-host` only if Kindle-native Code Mode is
+  still worth pursuing. It depends on the V8-backed code mode runtime, so this
+  is a separate ARMv7 port, not just another small helper binary.
 - The helper deliberately sets `CODEX_SKIP_BWRAP_BUILD=1`; Codex child-tool
   aliases still need ARMv7 versions of rg/zsh/bwrap, or wrappers to Alpine
   packages.

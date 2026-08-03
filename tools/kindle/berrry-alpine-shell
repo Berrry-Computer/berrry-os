@@ -265,17 +265,24 @@ enter_codex() {
 
   term="${TERM:-xterm-256color}"
   path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  codex_model="${BERRRY_CODEX_MODEL:-gpt-5.5}"
 
   chroot "$MNT" /usr/bin/env -i \
     HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
-    BERRRY_OS=kindle-alpine CODEX_HOME=/root/.codex \
+    BERRRY_OS=kindle-alpine CODEX_HOME=/root/.codex BERRRY_CODEX_MODEL="$codex_model" \
     NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
     /bin/sh -lc '
       cd /workspace || exit 1
       printf "\033c\033[2J\033[H"
       printf "Berrry Codex on Kindle\n"
       printf "cwd=%s\n\n" "$(pwd)"
-      exec /usr/local/bin/codex "$@"
+      # Kindle ships only codex, not codex-code-mode-host; default to a direct-tools model.
+      exec /usr/local/bin/codex \
+        -c "model=$BERRRY_CODEX_MODEL" \
+        -c features.code_mode=false \
+        -c features.code_mode_host=false \
+        -c features.code_mode_only=false \
+        "$@"
     ' sh "$@"
 }
 
