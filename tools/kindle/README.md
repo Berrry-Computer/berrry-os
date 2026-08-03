@@ -19,6 +19,10 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   repo-local ignored known-hosts file under `tools/kindle/artifacts`.
 - `install-usbnet-ssh-key.sh`: appends a host public key to USBNetLite's
   Dropbear `authorized_keys` file.
+- `prepare-alpine-rootfs.sh`: downloads and verifies the pinned Alpine armv7
+  minirootfs under ignored artifacts for the planned chroot image.
+- `probe-alpine-userland-usbnet.sh`: captures Kindle loop/ext4/chroot/tooling
+  prerequisites for the Alpine userland plan into ignored artifacts.
 - `run-usbnet-probe.sh`: builds, deploys, runs, and imports the native,
   framebuffer, or input probe over SSH/USBNet.
 - `run-js-usbnet.sh`: builds, deploys, runs, and imports the Kindle-native
@@ -31,8 +35,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   logs, recovers the screen, and imports reports from the persistent Berrry OS
   extension over SSH/USBNet.
 - `smoke-berrry-os-host.sh`: host QuickJS smoke matrix for route persistence,
-  child state persistence, keyboard dismissal, swipe input, and renderer API
-  coverage.
+  child state persistence, keyboard dismissal, Terminal PTY/keyboard startup,
+  swipe input, and renderer API coverage.
 - `smoke-berrry-os-usbnet.sh`: Kindle USBNet smoke matrix for persistent
   extension route restore/back, keyboard dismissal, swipe input, and atomic
   temp cleanup.
@@ -73,8 +77,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   `data/providers/<name>/index.js`, JSON-backed top-level `env.state`
   persistence via `--state`, child-state and route-session sidecars, staged
   child `env.render()`, bounded `env.fs` writes under extension `data`, route
-  params/back stack, unsupported-route fallback, and a Berrry-owned JS keyboard
-  overlay.
+  params/back stack, unsupported-route fallback, a Berrry-owned JS keyboard
+  overlay, and a Kindle/Linux PTY bridge for `app.terminal@full`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -83,7 +87,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `berrry-os-control.sh`: Kindle-side live-session control helper used by KUAL
   and USBNet. It backgrounds interactive Home, records `berrry-os-live.log`,
   stops the runner, and paints a simple stopped/recovered screen.
-- `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets.
+- `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets,
+  including Terminal.
 
 ## Usage
 

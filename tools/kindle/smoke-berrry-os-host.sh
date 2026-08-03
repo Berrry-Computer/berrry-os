@@ -182,6 +182,7 @@ JS
 
 HOME="$JS_ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
 NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
+TERMINAL="$JS_ROOT/apps/system/terminal@full/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
 DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
@@ -250,6 +251,14 @@ log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
 expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
 
+log="$(run_runner terminal-start terminal "$TERMINAL")"
+expect_log "$log" "term_start id=0 ok=1"
+expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
+
+log="$(run_runner terminal-keyboard terminal "$TERMINAL" --hit keyboard_btn)"
+expect_log "$log" "input_hit=keyboard_btn"
+expect_log "$log" "hit_zones=50"
+
 printf '{"page":0}\n' > "$STATE_DIR/home.json"
 log="$(run_runner home-swipe home "$HOME" --swipe left)"
 expect_log "$log" "interactive_swipe=left"
@@ -267,4 +276,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, swipe, home drag, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard, swipe, home drag, renderer audit"

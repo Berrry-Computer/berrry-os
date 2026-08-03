@@ -86,6 +86,15 @@
           "internal": "status Launching Berrry Files"
         },
         {
+          "name": "Terminal app",
+          "action": "./bin/berrry-os.sh",
+          "params": "terminal",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Terminal"
+        },
+        {
           "name": "Clock widget",
           "action": "./bin/berrry-os.sh",
           "params": "clock",

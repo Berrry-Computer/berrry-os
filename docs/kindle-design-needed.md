@@ -130,13 +130,16 @@ Android status:
   the Minimal Phone hardware keyboard and Android process model.
 ```
 
-Kindle constraint:
+Kindle status:
 
 ```text
 - KTerm exists as a separate Kindle app, but Berrry should not depend on KTerm
   UI for its own terminal.
-- Kindle Berrry has no PTY bridge today.
-- Kindle input is touch plus the Berrry JS keyboard overlay.
+- Kindle Berrry now has a native forkpty bridge in the runner.
+- The existing app.terminal@full UI starts Kindle /bin/sh and renders inside
+  the Berrry framebuffer.
+- Kindle input is touch plus the Berrry JS keyboard overlay; terminal mode adds
+  Ctrl-C/Ctrl-D/Ctrl-Z, Esc, Tab, arrows, paging, Home/End/Delete, and Hide.
 ```
 
 Design decisions needed:
@@ -145,11 +148,11 @@ Design decisions needed:
 +--------------------+------------------------------------------------------+
 | Area               | Decision Needed                                      |
 +--------------------+------------------------------------------------------+
-| Process model      | One shell per tab, one shared shell, or task runner? |
-| Shell path         | BusyBox ash, bash if installed, or configurable.     |
+| Process model      | Preserve or kill tab shells across runner restart?   |
+| Shell path         | BusyBox ash, Alpine bash, or configurable default.   |
 | Environment        | PATH, HOME, TERM, locale, and extension root.        |
-| Parser             | Port Android terminal parser or vendor libvterm.     |
-| Keyboard           | Touch keyboard layers for Esc/Tab/Ctrl/arrows.      |
+| Parser             | Keep minimal parser, port Android parser, or libvterm|
+| Keyboard           | Repeat, selection, clipboard, URL/search modes.      |
 | Lifecycle          | What happens on Back, Home, crash, stop, update.     |
 | Security           | Whether apps can start arbitrary processes.          |
 | Persistence        | Scrollback/session restore across runner restart.    |
@@ -160,8 +163,8 @@ Proposed direction:
 
 ```text
 - Keep KTerm as an external rescue/development tool.
-- Build Berrry PTY as a native Kindle service inside the runner.
-- Reuse the existing app.terminal@full UI after env.term* APIs exist.
+- Keep Berrry PTY as a native Kindle service inside the runner.
+- Use Alpine in an ext4 image as the default shell backend when installed.
 - Gate Terminal in Home behind env.capabilities.terminal.
 ```
 
@@ -171,6 +174,7 @@ Exit criteria:
 - Terminal can run a shell, echo input, handle Esc/Tab/arrows, resize, and die.
 - Berrry stop/restart cleans up child processes or clearly preserves them.
 - USBNet smoke can run a deterministic command and verify screen output.
+- Alpine shell wrapper can run node, npm, rg, git, curl, and tmux.
 ```
 
 ## 4. Advanced Keyboard Policy
@@ -182,6 +186,7 @@ Implemented direct-port baseline:
 - input.keyboard@medium() is OS-level chrome rendered by the runner.
 - Text, number/symbol mode, Shift, Backspace, Enter, Escape, Tab, cursor keys,
   and page keys are available to all apps.
+- Terminal mode adds Ctrl-C, Ctrl-D, Ctrl-Z, Home, End, Delete, and Hide.
 ```
 
 Design decisions still needed:

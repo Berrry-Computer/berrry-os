@@ -1490,16 +1490,16 @@ Current PW5 Kindle runner capabilities:
 | `browser`, `webview`, `network`, `maps` | no | Browser is postponed; no generic fetch/WebView API yet. |
 | `camera`, `gps`, `telephony`, `sms` | no | Hardware/services absent for this target. |
 | `wifiControl`, `bluetoothControl` | no | USBNet exists outside Berrry; no in-app control API yet. |
-| `pty`, `terminal` | no | KTerm exists separately; Berrry PTY bridge is not built yet. |
+| `pty`, `terminal` | yes | Berrry PTY bridge starts Kindle `/bin/sh`; Alpine wrapper is planned. |
 | `opengl`, `haptics`, `hardwareKeyboard` | no | Not present in this Kindle runner. |
 
 Home filtering on Kindle:
 
 | State | Apps |
 | --- | --- |
-| Enabled now | Bay Events, Calc, Chess, Chords, Clock, Convert, Demos, Dict, E-Ink FX, Files, FontTest, Food, Gallery, Grill, Habits, Light, Manual, Mines, Notes, PaperCiv, Reader, Recipes, Rogue, Sea Battle, Settings, SimCity, Solitaire, Structure, System, Todo, TypeRPG, Words. |
+| Enabled now | Bay Events, Calc, Chess, Chords, Clock, Convert, Demos, Dict, E-Ink FX, Files, FontTest, Food, Gallery, Grill, Habits, Light, Manual, Mines, Notes, PaperCiv, Reader, Recipes, Rogue, Sea Battle, Settings, SimCity, Solitaire, Structure, System, Terminal, Todo, TypeRPG, Words. |
 | Enabled with degradation | Chords stays visible and works as a visual chord diagram/progression aid. Audio controls show a short visual-only notice on Kindle instead of starting Android AudioTrack. |
-| Hidden by capability | Browser, Calendar, Camera, Contacts, Email, EGL Test, KeyDbg, Map, Music, Phone, Radio, Record, SMS, Soccer, Sound, Terminal, Tuner, Weather, WiFi/BT. |
+| Hidden by capability | Browser, Calendar, Camera, Contacts, Email, EGL Test, KeyDbg, Map, Music, Phone, Radio, Record, SMS, Soccer, Sound, Tuner, Weather, WiFi/BT. |
 
 Direct hidden app launches still route to `app.kindle.unsupported@full()` for
 debugging, but the visible Home grid is capability-filtered.
@@ -1805,6 +1805,39 @@ M15: Android-style drag input parity.
 - Host smoke now verifies child-local drag active/end frames; Kindle USBNet
   smoke verifies the persistent extension accepts and reports synthetic drag.
 
+M16: Berrry PTY Terminal and terminal keyboard.
+
+- Add a Kindle/Linux `forkpty()` bridge inside `berrry-js-runner.c` and expose
+  Android-style terminal calls to JS: `env.termStart`, `termWrite`,
+  `termPaste`, `termKey`, `termCtrl`, `termGetLines`, `termResize`,
+  `termScroll`, `termAlive`, `termKill`, `termConsumeOpenUrl`, and
+  `termConsumeBell`.
+- Keep terminal state native-side and heap-allocate the terminal buffers. The
+  first implementation briefly embedded all terminal grids/history in `Runner`
+  and overflowed the Kindle runner stack before QuickJS initialized; moving
+  the buffers to heap fixed the ARM device regression.
+- Add bounded PTY shutdown: stop/restart signals the PTY process group and
+  reaps with nonblocking waits so shell cleanup cannot hang the host smoke or
+  KUAL/USBNet restart path.
+- Reuse the Android `app.terminal@full()` JS UI on Kindle. The app starts
+  `/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell` when present and
+  otherwise falls back to Kindle `/bin/sh`.
+- Add direct `terminal` targets to KUAL, USBNet install, USBNet control, and
+  state import paths.
+- Extend `input.keyboard@medium()` with `terminal` mode rows for Ctrl-C,
+  Ctrl-D, Ctrl-Z, Esc, Tab, arrows, PageUp/PageDown, Home, End, Delete, and
+  Hide. Terminal requests this as OS-level chrome with
+  `env.showKeyboard('terminal')`; the keyboard remains a reusable JS widget,
+  not a per-app private keyboard.
+- Status: host smoke passed on 2026-08-03 with route restore/back, child
+  state, keymap, drag, Notes Escape, Terminal PTY startup, Terminal keyboard,
+  swipe, Home drag, and renderer API audit. Kindle PW5 smoke passed with
+  `clock-app`, live `terminal`, `term_start id=0 ok=1 shell=/bin/sh`, and a
+  keyboard-open Terminal frame with `hit_zones=50 dropped=0`.
+- Remaining Terminal gaps: the ANSI parser is minimal, deterministic command
+  output smoke is still needed, scrollback persistence is not implemented, and
+  Alpine/Node/Codex userland is planned in `docs/kindle-alpine-codex.md`.
+
 Remaining plan, excluding explicit postponements:
 
 ```text
@@ -1824,14 +1857,14 @@ Remaining plan, excluding explicit postponements:
 |    |                      | behavior, edge cases,          | multi-step controls work by    |
 |    |                      | and per-app gesture smokes.    | touch without accidental hits. |
 +----+----------------------+--------------------------------+--------------------------------+
-| P4 | OS keyboard          | Finish symbols, shift modes,   | Text fields share one OS-level |
-|    |                      | cursor movement, selection,    | keyboard with reliable focus   |
-|    |                      | and field navigation.          | and dismissal.                 |
-|    |                      | Advanced policy is design work.|                                |
+| P4 | OS keyboard          | Finish cursor movement,        | Text fields share one OS-level |
+|    |                      | selection, field navigation,   | keyboard with reliable focus   |
+|    |                      | repeats, and URL/search modes. | and dismissal.                 |
+|    |                      | Terminal mode baseline exists. |                                |
 +----+----------------------+--------------------------------+--------------------------------+
-| P5 | PTY/Terminal         | Add Kindle Linux PTY bridge,   | Terminal runs shell commands   |
-|    |                      | scrollback, resize, keyboard   | inside Berrry canvas, separate |
-|    |                      | input, and process cleanup.    | from KTerm.                    |
+| P5 | Terminal userland    | Add Alpine image, Node/npm,    | Terminal enters a real Linux   |
+|    |                      | ripgrep, shell wrapper,        | userland and can run dev tools |
+|    |                      | command smokes, and agent path.| without KTerm.                 |
 +----+----------------------+--------------------------------+--------------------------------+
 | P6 | Lifecycle/recovery   | Harden start/stop/restart,     | Berrry can be killed, updated, |
 |    |                      | watchdog, screen recovery,     | relaunched, and returned to    |

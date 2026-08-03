@@ -50,6 +50,7 @@ rm -f \
   "$EXT/state/clock-app.json" \
   "$EXT/state/stopwatch.json" \
   "$EXT/state/files.json" \
+  "$EXT/state/terminal.json" \
   "$EXT/state/clock.json" \
   "$EXT/state/date.json"
 

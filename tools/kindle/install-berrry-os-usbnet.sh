@@ -31,6 +31,9 @@ case "$TARGET" in
   files|app.files)
     STATE_KEY="files"
     ;;
+  terminal|app.terminal)
+    STATE_KEY="terminal"
+    ;;
   clock|display.clock)
     STATE_KEY="clock"
     ;;
@@ -38,7 +41,7 @@ case "$TARGET" in
     STATE_KEY="date"
     ;;
   *)
-    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|clock|date]"
+    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|clock|date]"
     exit 2
     ;;
 esac

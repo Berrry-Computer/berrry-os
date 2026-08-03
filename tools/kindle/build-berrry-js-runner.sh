@@ -47,9 +47,15 @@ COMMON_CFLAGS="
 CONFIG_VERSION_FLAG="-DCONFIG_VERSION=\"$QJS_VERSION\""
 
 build_kind="${1:-kindle}"
+HOST_LIBS="-lm"
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  Darwin)
+    HOST_LIBS="$HOST_LIBS -lutil"
+    ;;
+esac
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
-  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" "$SRC" $QJS_SRCS -lm -o "$HOST_OUT"
+  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" "$SRC" $QJS_SRCS $HOST_LIBS -o "$HOST_OUT"
   chmod +x "$HOST_OUT"
 fi
 

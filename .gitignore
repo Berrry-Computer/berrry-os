@@ -24,6 +24,7 @@ vibe/.ssh/
 vibe/profile.tmp
 vibe/testbed-output.png
 vibe/data/
+vibe/android/eink/minimal_phone/data/agent-track/
 vibe/fonts/
 vibe/lib/
 tmp/

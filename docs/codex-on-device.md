@@ -6,6 +6,10 @@ JS bundle we run under bionic Node), Codex ships **only a static
 execs fine on Android, but three things break and the `codex` wrapper
 (`vibe/codex/codex`, installed to `$PREFIX/bin/codex`) fixes all of them.
 
+This Android path does not apply to the Kindle PW5 port because that device is
+ARMv7 (`armv7l`), not aarch64. See `docs/kindle-alpine-codex.md` for the Alpine
+rootfs and Codex ARMv7 build plan.
+
 ## Install / upgrade
 
 ```bash

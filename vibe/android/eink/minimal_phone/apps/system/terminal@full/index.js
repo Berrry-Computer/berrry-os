@@ -185,6 +185,8 @@ var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
+var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
+var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
 // corner — all render natively now via the bundled fallback chain in app/jni/font.c:
@@ -201,6 +203,16 @@ var AGENT_STATUS_WRITE_MS = 2500;
 // is alive, so its 90s watchdog never trips while the terminal is still ticking.
 var AGENT_RUNNER_HEARTBEAT_MS = 30000;
 var TERMINAL_PAGER_MIN_H = 900;
+
+function isKindleTerminal(env) {
+    return !!(env && env.system && env.system.platform === 'kindle');
+}
+
+function fileExists(env, path) {
+    if (env.fileExists) return !!env.fileExists(path);
+    var st = env.fs && env.fs.stat ? env.fs.stat(path) : null;
+    return !!st;
+}
 
 function shellQuote(s) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -616,7 +628,7 @@ function headerActions(env, s) {
     var acts = [];
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New Tab', id: 'new_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
-    if (env.fileExists(BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
 }
@@ -687,7 +699,7 @@ function drawSetupScreen(ctx, env) {
     y += PAD;
     line('Shell environment not found.', FONT.body, 16);
     line('Install bash, git, node, and tools.', FONT.body, 12);
-    line(env.fileExists(BOOTSTRAP_SD) ? 'Bootstrap archive ready.' : 'Push bootstrap archive first.', FONT.small, 28);
+    line(fileExists(env, BOOTSTRAP_SD) ? 'Bootstrap archive ready.' : 'Push bootstrap archive first.', FONT.small, 28);
 
     ctx.setFont(FONT.body);
     drawButton(ctx, env, 'Install from SD card', PAD, y, bw, 76, 'btn_sd');
@@ -721,7 +733,7 @@ function drawExtractingScreen(ctx, env) {
     if (!env.state.extractStarted) {
         // Prefer vibe-os bash (accepts --rcfile from terminal.c). Fall back to
         // /system/bin/sh for first-time install when bash doesn't exist yet.
-        env.termStart(env.fileExists(BASH_PATH) ? BASH_PATH : '/system/bin/sh', 0);
+        env.termStart(fileExists(env, BASH_PATH) ? BASH_PATH : '/system/bin/sh', 0);
         env.state.extractStarted = true;
         var TERMUX_PREFIX = '/data/data/com.termux/files';
         var VIBE_FILES = '/data/data/com.vibe.os/files';
@@ -756,6 +768,9 @@ function drawExtractingScreen(ctx, env) {
 }
 
 function getShell(s, env) {
+    if (isKindleTerminal(env)) {
+        return fileExists(env, KINDLE_ALPINE_SHELL) ? KINDLE_ALPINE_SHELL : KINDLE_SH;
+    }
     if (s.setupMode === 'skip') return '/system/bin/sh';
     return BASH_PATH;
 }
@@ -878,6 +893,7 @@ module.exports = {
             tabCount: 1,
             showInfo: false,
             menuOpen: false,
+            keyboardOpen: false,
             infoPage: 0,
         });
         // sessionTabs (provider:sessionId -> tabIdx) lives in env.cacheShared
@@ -913,7 +929,7 @@ module.exports = {
 
         // --- Bootstrap detection ---
         if (s.setupMode === null) {
-            s.setupMode = env.fileExists(BASH_PATH) ? 'done' : 'setup';
+            s.setupMode = isKindleTerminal(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
         }
 
         if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
@@ -926,6 +942,7 @@ module.exports = {
             if (backPressed(env)) {
                 s.showInfo = false;
                 infoJustClosed = true;
+                s.keyboardOpen = false;
                 env.hideKeyboard && env.hideKeyboard();
                 // fall through and render the terminal this same frame
             } else {
@@ -935,6 +952,7 @@ module.exports = {
         }
 
         var hit = env.input.hit;
+        var keyboardHit = hit && hit.indexOf('kbd:') === 0;
         var tab = syncTabs(env, s);
 
         // --- Overflow menu (hamburger) toggle / dismiss ---
@@ -954,7 +972,8 @@ module.exports = {
         if (hit === 'keyboard_btn') {
             s.menuOpen = false;
             s.inlineFocusRow = null;
-            env.showKeyboard && env.showKeyboard('text');
+            s.keyboardOpen = true;
+            env.showKeyboard && env.showKeyboard('terminal');
             env.timer(250);
             return;
         }
@@ -1007,7 +1026,8 @@ module.exports = {
 
         // --- Back handling: tap "< Back" or hardware Back key ---
         // Skip if we just consumed the back tap to close the info screen.
-        if (!infoJustClosed && backPressed(env)) {
+        if (!infoJustClosed && backPressed(env) && !(keyboardHit && key === 'Escape')) {
+            s.keyboardOpen = false;
             env.hideKeyboard && env.hideKeyboard();
             env.back();
             return;
@@ -1108,7 +1128,8 @@ module.exports = {
                 if (s.inlineFocusRow != null && key === 'Escape') s.inlineFocusRow = null;
                 inlineFocused = (s.inlineFocusRow != null);
                 if (fIsTap && s.inlineFocusRow == null && ft.y >= s._headerY) {
-                    env.showKeyboard && env.showKeyboard('text');
+                    s.keyboardOpen = true;
+                    env.showKeyboard && env.showKeyboard('terminal');
                 }
             }
         }
@@ -1121,71 +1142,103 @@ module.exports = {
         var rawKeyCode = env.input.rawKeyCode;
         var command = env.input.command;
         var mod = sym || command || ctrl;
+        var keyHandled = false;
+
+        if (hit === 'kbd:hide') {
+            s.keyboardOpen = false;
+            env.hideKeyboard && env.hideKeyboard();
+            keyHandled = true;
+        }
 
         // When an inline widget owns the keyboard, swallow all keys here so they
         // reach the widget (it reads env.input during render) instead of the PTY.
-        if (!inlineFocused) {
-        // Claude Code chords for missing keys:
-        //   Alt+Space  -> Shift+Tab (CSI Z) for cycling permission modes
-        //   Alt+Enter  -> Ctrl+J (LF) for newline inside multiline input
-        //   RS+Bksp    -> Escape for cancel/dismiss
-        if (alt && keyCode === KEYCODE.SPACE) {
-            env.termWrite('\x1b[Z', tab);
-        } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
-            env.termWrite('\n', tab);
-        } else if (mod && keyCode === KEYCODE.BACKSPACE) {
-            env.termWrite('\x1b', tab);
-        } else if (mod && keyCode) {
-            if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
-                var newTab = keyCode - KEYCODE.DIGIT_1;
-                if (newTab < s.tabCount) {
-                    setActiveTab(s, newTab);
-                    tab = s.activeTab;
-                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    env.termStart(getShell(s, env), newTab);
-                    setActiveTab(s, newTab);
-                    tab = s.activeTab;
-                    s.tabCount = newTab + 1;
-                }
-            } else if (keyCode === KEYCODE.V) {
-                var lower = resolveShortcutKey(key);
-                pasteSeq++;
-                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
-                var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
-                if (clip) {
-                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
-                    clip = normalizeClipboardPaste(clip);
-                    if (env.termPaste) env.termPaste(clip, tab);
-                    else env.termWrite(clip, tab);
-                } else {
-                    env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
-                }
-            } else if (keyCode === KEYCODE.SPACE) {
+        if (!inlineFocused && !keyHandled) {
+            if (hit && hit.indexOf('kbd:ctrl-') === 0) {
+                env.termCtrl(hit.slice('kbd:ctrl-'.length), tab);
+            } else if (key === 'ArrowLeft') {
+                env.termKey('left', tab);
+            } else if (key === 'ArrowRight') {
+                env.termKey('right', tab);
+            } else if (key === 'ArrowUp') {
+                env.termKey('up', tab);
+            } else if (key === 'ArrowDown') {
+                env.termKey('down', tab);
+            } else if (key === 'Tab') {
                 env.termKey('tab', tab);
-            } else {
-                // Right Shift = Ctrl: a letter with a Ctrl meaning sends
-                // Ctrl-letter (the shell / Claude Code shortcuts). Only letters
-                // with no Ctrl meaning fall through to the arrow / symbol maps.
-                var lower = resolveShortcutKey(key);
-                var cc = ctrlCharForKeyCode(keyCode);
-                if (cc) {
-                    env.termCtrl(cc, tab);
-                } else if (NAV_MAP[lower]) {
-                    env.termKey(NAV_MAP[lower], tab);
-                } else if (CHAR_MAP[lower]) {
-                    env.termWrite(CHAR_MAP[lower], tab);
+            } else if (key === 'PageUp') {
+                env.termKey('pgup', tab);
+            } else if (key === 'PageDown') {
+                env.termKey('pgdown', tab);
+            } else if (key === 'Home') {
+                env.termKey('home', tab);
+            } else if (key === 'End') {
+                env.termKey('end', tab);
+            } else if (key === 'Delete') {
+                env.termKey('delete', tab);
+            } else if (key === 'Escape') {
+                s.keyboardOpen = false;
+                env.termWrite('\x1b', tab);
+            } else if (alt && keyCode === KEYCODE.SPACE) {
+                // Alt+Space -> Shift+Tab (CSI Z) for cycling permission modes.
+                env.termWrite('\x1b[Z', tab);
+            } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
+                // Alt+Enter -> Ctrl+J (LF) for newline inside multiline input.
+                env.termWrite('\n', tab);
+            } else if (mod && keyCode === KEYCODE.BACKSPACE) {
+                env.termWrite('\x1b', tab);
+            } else if (mod && keyCode) {
+                if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
+                    var newTab = keyCode - KEYCODE.DIGIT_1;
+                    if (newTab < s.tabCount) {
+                        setActiveTab(s, newTab);
+                        tab = s.activeTab;
+                    } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
+                        env.termStart(getShell(s, env), newTab);
+                        setActiveTab(s, newTab);
+                        tab = s.activeTab;
+                        s.tabCount = newTab + 1;
+                    }
+                } else if (keyCode === KEYCODE.V) {
+                    var lower = resolveShortcutKey(key);
+                    pasteSeq++;
+                    env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
+                    var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+                    if (clip) {
+                        env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+                        clip = normalizeClipboardPaste(clip);
+                        if (env.termPaste) env.termPaste(clip, tab);
+                        else env.termWrite(clip, tab);
+                    } else {
+                        env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
+                    }
+                } else if (keyCode === KEYCODE.SPACE) {
+                    env.termKey('tab', tab);
+                } else {
+                    // Right Shift = Ctrl: a letter with a Ctrl meaning sends
+                    // Ctrl-letter (the shell / Claude Code shortcuts). Only letters
+                    // with no Ctrl meaning fall through to the arrow / symbol maps.
+                    var lower = resolveShortcutKey(key);
+                    var cc = ctrlCharForKeyCode(keyCode);
+                    if (cc) {
+                        env.termCtrl(cc, tab);
+                    } else if (NAV_MAP[lower]) {
+                        env.termKey(NAV_MAP[lower], tab);
+                    } else if (CHAR_MAP[lower]) {
+                        env.termWrite(CHAR_MAP[lower], tab);
+                    }
                 }
+            } else if (key === 'Enter') {
+                env.termWrite('\r', tab);
+            } else if (key === 'Backspace' && !text) {
+                env.termWrite('\x7f', tab);
+            } else if (keyCode === KEYCODE.N && text === 'N') {
+                env.termWrite('/', tab);
+            } else if (text && !mod) {
+                env.termWrite(text, tab);
             }
-        } else if (key === 'Enter') {
-            env.termWrite('\r', tab);
-        } else if (key === 'Backspace' && !text) {
-            env.termWrite('\x7f', tab);
-        } else if (keyCode === KEYCODE.N && text === 'N') {
-            env.termWrite('/', tab);
-        } else if (text && !mod) {
-            env.termWrite(text, tab);
         }
-        }  // end if (!inlineFocused)
+
+        if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
 
         // --- Render ---
         ctx.clear('#FFFFFF');
