@@ -9,9 +9,8 @@
   "access": "js-api",
   "backend": {
     "kind": "aeg-accord",
-    "render": true,
     "api": "https://accord.aegworldwide.com/api/?sitekey={SITE_KEY}&app_header_id={APP_HEADER_ID}",
-    "note": "AEG/Goldenvoice template12. Events via accord.aegworldwide.com/api (endpoint /events/search). site_key + api_header_id are JS-injected onto .js-accord-api and ABSENT from all server HTML (hunted: not in page, not derivable). PATH: puppeteer-render ONCE, read data-site_key/data-api_header_id from the rendered DOM, store them here, then json-map the AEG API directly (no more rendering). Confirmed browser-needed by hunting, not assumption."
+    "note": "AEG AudienceView template; hAegAccord scrapes /events/all (server-rendered .entry cards). AXS api is DataDome-walled; own page is fine."
   },
   "recipe": "Plain GET /events server-renders list + AXS links. AXS venue 101734 for feed.",
   "genre": "rock/hip-hop touring",

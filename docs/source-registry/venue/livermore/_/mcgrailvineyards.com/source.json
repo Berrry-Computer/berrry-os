@@ -8,7 +8,8 @@
   "url": "https://mcgrailvineyards.com/events-current/",
   "access": "direct",
   "backend": {
-    "kind": "tock"
+    "kind": "tock",
+    "id": "mcgrailvineyardsandwinery"
   },
   "genre": "varied / rock / country / cover bands",
   "active": true,

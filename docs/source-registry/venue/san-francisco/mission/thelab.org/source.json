@@ -8,7 +8,8 @@
   "url": "https://www.thelab.org/projects",
   "access": "js-api",
   "backend": {
-    "kind": "dice"
+    "kind": "dice",
+    "id": "the-lab-bogk"
   },
   "genre": "experimental / new-music / sound",
   "active": true,

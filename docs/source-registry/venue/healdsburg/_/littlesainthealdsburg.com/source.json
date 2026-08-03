@@ -8,7 +8,8 @@
   "url": "https://www.littlesainthealdsburg.com/happenings",
   "access": "direct",
   "backend": {
-    "kind": "dice"
+    "kind": "dice",
+    "id": "little-saint-wwwnx"
   },
   "genre": "singer-songwriter / indie / folk / americana",
   "active": true,

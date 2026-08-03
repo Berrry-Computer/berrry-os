@@ -8,12 +8,14 @@
   "url": "https://guildtheatre.com/",
   "access": "js-api",
   "backend": {
-    "kind": "html-list",
+    "kind": "tixr",
     "parser": {
       "item": ".event-card",
       "act": ".event-card",
       "date": ".day-date"
-    }
+    },
+    "id": "guildtheatre",
+    "detected": true
   },
   "recipe": "Fetch homepage; parse inline JSON-LD MusicEvent blocks (name/startDate/door/show/price). Ticketing Tixr group guildtheatre.",
   "genre": "blues/rock/americana/tribute",

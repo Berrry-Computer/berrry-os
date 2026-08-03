@@ -8,7 +8,8 @@
   "url": "https://tickets.marincenter.org/",
   "access": "js-api",
   "backend": {
-    "kind": "accesso-showare"
+    "kind": "accesso-showare",
+    "id": "tickets.marincenter.org"
   },
   "genre": "symphony / classical / rock / comedy / touring acts",
   "active": true,

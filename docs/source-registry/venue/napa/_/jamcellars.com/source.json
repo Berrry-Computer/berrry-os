@@ -8,7 +8,8 @@
   "url": "https://jamcellars.com/music/",
   "access": "direct",
   "backend": {
-    "kind": "tock"
+    "kind": "tock",
+    "id": "jamcellars"
   },
   "genre": "acoustic / singer-songwriter / pop / soul",
   "active": true,

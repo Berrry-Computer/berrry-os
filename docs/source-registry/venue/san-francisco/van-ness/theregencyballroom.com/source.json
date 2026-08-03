@@ -8,10 +8,10 @@
   "url": "https://www.theregencyballroom.com/",
   "access": "js-api",
   "backend": {
-    "kind": "aeg-accord",
-    "render": true,
-    "api": "https://accord.aegworldwide.com/api/?sitekey={SITE_KEY}&app_header_id={APP_HEADER_ID}",
-    "note": "AEG/Goldenvoice template12. Events via accord.aegworldwide.com/api (endpoint /events/search). site_key + api_header_id are JS-injected onto .js-accord-api and ABSENT from all server HTML (hunted: not in page, not derivable). PATH: puppeteer-render ONCE, read data-site_key/data-api_header_id from the rendered DOM, store them here, then json-map the AEG API directly (no more rendering). Confirmed browser-needed by hunting, not assumption."
+    "kind": "axs",
+    "id": "9",
+    "detected": false,
+    "note": "AEG blob feed aegwebprod.blob.core.windows.net/json/events/9/events.json (same mechanism as Mountain Winery). Not the accord API."
   },
   "genre": "concerts / rock / varied",
   "active": true,
