@@ -197,6 +197,13 @@ typedef struct {
     int hit_zone_dropped;
     int widget_index_built;
     KindleTerminal *terminals;
+    int key_trace_next_id;
+    int key_trace_active_id;
+    long long key_trace_active_start_ms;
+    char key_trace_active_hit[HIT_ID_LEN];
+    int key_trace_write_id;
+    long long key_trace_write_start_ms;
+    char key_trace_write_hit[HIT_ID_LEN];
 } Runner;
 
 typedef struct {
@@ -295,6 +302,27 @@ static char *read_file(const char *path, size_t *len_out) {
         *len_out = got;
     }
     return buf;
+}
+
+static void hex_preview(const char *data, size_t len, char *out, size_t out_len) {
+    static const char hex[] = "0123456789abcdef";
+    if (!out || out_len == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!data || len == 0 || out_len < 3) {
+        return;
+    }
+    size_t max_bytes = len;
+    size_t cap_bytes = (out_len - 1) / 2;
+    if (max_bytes > cap_bytes) max_bytes = cap_bytes;
+    if (max_bytes > 12) max_bytes = 12;
+    for (size_t i = 0; i < max_bytes; i++) {
+        unsigned char c = (unsigned char)data[i];
+        out[i * 2] = hex[c >> 4];
+        out[i * 2 + 1] = hex[c & 0x0f];
+    }
+    out[max_bytes * 2] = '\0';
 }
 
 static int file_exists(const char *path) {
@@ -3880,10 +3908,26 @@ static JSValue js_env_term_start(JSContext *ctx, JSValueConst this_val, int argc
 static JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_UNDEFINED;
+    Runner *r = runner(ctx);
     KindleTerminal *t = term_from_args(ctx, argc, argv, 1);
     size_t len = 0;
     const char *data = JS_ToCStringLen(ctx, &len, argv[0]);
     if (data) {
+        int tab_id = term_id_from_args(ctx, argc, argv, 1);
+        char hex[32];
+        hex_preview(data, len, hex, sizeof(hex));
+        if (r && r->key_trace_active_id > 0) {
+            r->key_trace_write_id = r->key_trace_active_id;
+            r->key_trace_write_start_ms = r->key_trace_active_start_ms;
+            snprintf(r->key_trace_write_hit, sizeof(r->key_trace_write_hit), "%s",
+                     r->key_trace_active_hit);
+            printf("key_trace id=%d phase=term_write tab=%d len=%zu hex=%s dt=%lld\n",
+                   r->key_trace_active_id, tab_id, len, hex,
+                   monotonic_ms() - r->key_trace_active_start_ms);
+        } else {
+            printf("term_write tab=%d len=%zu hex=%s\n", tab_id, len, hex);
+        }
+        fflush(stdout);
         term_write_bytes(t, data, len);
         JS_FreeCString(ctx, data);
     }
@@ -5853,7 +5897,8 @@ static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSV
 }
 
 static int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
-                                 JSValueConst env_obj, int report_timing) {
+                                 JSValueConst env_obj, int report_timing,
+                                 long long *render_ms_out, long long *refresh_ms_out) {
     long long t0 = monotonic_ms();
     if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
         return -1;
@@ -5861,6 +5906,8 @@ static int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JS
     long long t_render = monotonic_ms();
     refresh_display(r);
     long long t_refresh = monotonic_ms();
+    if (render_ms_out) *render_ms_out = t_render - t0;
+    if (refresh_ms_out) *refresh_ms_out = t_refresh - t_render;
     if (report_timing) {
         printf("frame_timing render_ms=%lld pgm_ms=0 state_ms=0 refresh_ms=%lld total_ms=%lld report=0 feedback=1\n",
                t_render - t0, t_refresh - t_render, t_refresh - t0);
@@ -5892,20 +5939,57 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                    char **active_specp, char **active_widget_pathp,
                                    RouteStack *route_stack, const char *hit, int touch_active,
                                    int touch_x, int touch_y, const char *touch_type) {
+    int key_trace = hit && str_starts_with(hit, "kbd:");
+    int trace_id = 0;
+    long long trace_start_ms = 0;
+    if (key_trace) {
+        if (r->key_trace_active_id <= 0) {
+            r->key_trace_active_id = ++r->key_trace_next_id;
+            r->key_trace_active_start_ms = monotonic_ms();
+        }
+        trace_id = r->key_trace_active_id;
+        trace_start_ms = r->key_trace_active_start_ms;
+        snprintf(r->key_trace_active_hit, sizeof(r->key_trace_active_hit), "%s", hit);
+        printf("key_trace id=%d phase=dispatch hit=%s type=%s dt=%lld\n",
+               trace_id, hit,
+               touch_type && *touch_type ? touch_type : "tap",
+               monotonic_ms() - trace_start_ms);
+        fflush(stdout);
+    }
+
     set_env_input_kind(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y,
                        touch_type);
+    long long render_start = monotonic_ms();
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
         return -1;
+    }
+    if (key_trace) {
+        printf("key_trace id=%d phase=dispatch_render render_ms=%lld dt=%lld\n",
+               trace_id, monotonic_ms() - render_start,
+               monotonic_ms() - trace_start_ms);
+        fflush(stdout);
     }
     if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                   active_specp, active_widget_pathp, route_stack) < 0) {
         return -1;
     }
+    if (key_trace) {
+        r->key_trace_active_id = 0;
+        r->key_trace_active_start_ms = 0;
+        r->key_trace_active_hit[0] = '\0';
+    }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    long long cleanup_start = monotonic_ms();
     if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
                                              opts->report_each_frame,
                                              active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
+    }
+    if (key_trace) {
+        printf("key_trace id=%d phase=cleanup frame_ms=%lld dt=%lld\n",
+               trace_id, monotonic_ms() - cleanup_start,
+               monotonic_ms() - trace_start_ms);
+        fflush(stdout);
     }
     return 0;
 }
@@ -6280,12 +6364,26 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
         for (int i = 1; i < poll_count; i++) {
             if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
                 KindleTerminal *term = r->terminals ? &r->terminals[pty_ids[i - 1]] : NULL;
-                term_read_pending(term);
-                pty_ready = 1;
+                int got = term_read_pending(term);
+                if (got > 0) {
+                    if (r->key_trace_write_id > 0) {
+                        printf("key_trace id=%d phase=pty_read tab=%d bytes=%d hit=%s dt=%lld\n",
+                               r->key_trace_write_id, pty_ids[i - 1], got,
+                               r->key_trace_write_hit[0] ? r->key_trace_write_hit : "(none)",
+                               monotonic_ms() - r->key_trace_write_start_ms);
+                    } else {
+                        printf("pty_read tab=%d bytes=%d\n", pty_ids[i - 1], got);
+                    }
+                    fflush(stdout);
+                    pty_ready = 1;
+                } else if (pfds[i].revents & (POLLHUP | POLLERR)) {
+                    pty_ready = 1;
+                }
             }
         }
         if (pty_ready) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            long long pty_frame_start = monotonic_ms();
             if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
                                                      opts, *state_pathp,
                                                      opts->report_each_frame,
@@ -6293,6 +6391,16 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                                                      route_stack) != 0) {
                 close_input_fd(fd, grabbed);
                 return -1;
+            }
+            if (r->key_trace_write_id > 0) {
+                printf("key_trace id=%d phase=pty_frame frame_ms=%lld dt=%lld\n",
+                       r->key_trace_write_id,
+                       monotonic_ms() - pty_frame_start,
+                       monotonic_ms() - r->key_trace_write_start_ms);
+                fflush(stdout);
+                r->key_trace_write_id = 0;
+                r->key_trace_write_start_ms = 0;
+                r->key_trace_write_hit[0] = '\0';
             }
             if (opts->report_each_frame) {
                 printf("interactive_pty");
@@ -6363,12 +6471,38 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     if (mapped) {
                         snprintf(touch_pressed_hit, sizeof(touch_pressed_hit), "%s", mapped);
                     }
+                    if (str_starts_with(touch_pressed_hit, "kbd:")) {
+                        r->key_trace_active_id = ++r->key_trace_next_id;
+                        r->key_trace_active_start_ms = touch_start_ms;
+                        snprintf(r->key_trace_active_hit, sizeof(r->key_trace_active_hit), "%s",
+                                 touch_pressed_hit);
+                        printf("key_trace id=%d phase=down t=%lld x=%d y=%d hit=%s\n",
+                               r->key_trace_active_id, touch_start_ms, sx, sy,
+                               touch_pressed_hit);
+                        printf("key_trace id=%d phase=press hit=%s dt=%lld\n",
+                               r->key_trace_active_id, touch_pressed_hit,
+                               monotonic_ms() - r->key_trace_active_start_ms);
+                        fflush(stdout);
+                    } else {
+                        r->key_trace_active_id = 0;
+                        r->key_trace_active_start_ms = 0;
+                        r->key_trace_active_hit[0] = '\0';
+                    }
                     set_env_press_feedback_input(ctx, env_obj, sx, sy,
                                                  touch_pressed_hit[0] ? touch_pressed_hit : NULL);
+                    long long feedback_render_ms = 0;
+                    long long feedback_refresh_ms = 0;
                     if (render_feedback_frame(ctx, r, *modp, ctx_obj, env_obj,
-                                              opts->report_each_frame) != 0) {
+                                              opts->report_each_frame,
+                                              &feedback_render_ms, &feedback_refresh_ms) != 0) {
                         close_input_fd(fd, grabbed);
                         return -1;
+                    }
+                    if (r->key_trace_active_id > 0) {
+                        printf("key_trace id=%d phase=feedback render_ms=%lld refresh_ms=%lld dt=%lld\n",
+                               r->key_trace_active_id, feedback_render_ms, feedback_refresh_ms,
+                               monotonic_ms() - r->key_trace_active_start_ms);
+                        fflush(stdout);
                     }
                     if (opts->report_each_frame) {
                         printf("interactive_press=%d,%d pressed=%s\n",
@@ -6415,6 +6549,13 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
                     int keyboard_displacement = abs(dx) < KEYBOARD_TAP_DISPLACEMENT_PX &&
                                                 abs(dy) < KEYBOARD_TAP_DISPLACEMENT_PX;
+                    if (r->key_trace_active_id > 0) {
+                        printf("key_trace id=%d phase=up x=%d y=%d dx=%d dy=%d touch_ms=%lld keyboard=%d drag_started=%d dt=%lld\n",
+                               r->key_trace_active_id, touch_last_x, touch_last_y, dx, dy,
+                               touch_ms, keyboard_touch ? 1 : 0, drag_started,
+                               monotonic_ms() - r->key_trace_active_start_ms);
+                        fflush(stdout);
+                    }
                     if (is_fling) {
                         if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                  active_specp, active_widget_pathp, route_stack, dir,
