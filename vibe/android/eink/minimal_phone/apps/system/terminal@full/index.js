@@ -570,6 +570,10 @@ function rescueBlankShell(env, s, tabId) {
 
     var now = Date.now();
     if (!s.blankSince[key]) s.blankSince[key] = now;
+    if (isKindleTerminal(env)) {
+        s.blankRescue[key] = s.blankRescue[key] || now;
+        return true;
+    }
     if (!s.blankRescue[key] && now - s.blankSince[key] > 1200) {
         env.termWrite('exec "${PREFIX:-/data/data/com.vibe.os/files/usr}/bin/bash" --rcfile "${HOME:-/sdcard/berry-os}/.profile" -i\r', tabId);
         s.blankRescue[key] = now;
@@ -1039,7 +1043,7 @@ module.exports = {
             s.started = true;
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
             tab = syncTabs(env, s);
-            env.timer(100);
+            if (!isKindleTerminal(env)) env.timer(100);
         }
 
         // --- Agent session hand-off ---

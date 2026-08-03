@@ -5553,10 +5553,6 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     AbsRange mt_y = query_abs_range(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y");
     fflush(stdout);
 
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-
     int raw_x = 0;
     int raw_y = 0;
     int have_x = 0;
@@ -5601,7 +5597,24 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
             }
         }
 
-        int pr = poll(&pfd, 1, timeout);
+        struct pollfd pfds[1 + MAX_TERMINALS];
+        int pty_ids[MAX_TERMINALS];
+        memset(pfds, 0, sizeof(pfds));
+        pfds[0].fd = fd;
+        pfds[0].events = POLLIN;
+        int poll_count = 1;
+        for (int i = 0; i < MAX_TERMINALS; i++) {
+            KindleTerminal *term = r->terminals ? &r->terminals[i] : NULL;
+            if (!term || !term->alive || term->master_fd < 0) {
+                continue;
+            }
+            pfds[poll_count].fd = term->master_fd;
+            pfds[poll_count].events = POLLIN | POLLHUP | POLLERR;
+            pty_ids[poll_count - 1] = i;
+            poll_count++;
+        }
+
+        int pr = poll(pfds, (nfds_t)poll_count, timeout);
         if (pr < 0) {
             if (errno == EINTR) {
                 continue;
@@ -5626,6 +5639,41 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                 fflush(stdout);
                 next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
             }
+            continue;
+        }
+
+        int pty_ready = 0;
+        for (int i = 1; i < poll_count; i++) {
+            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                KindleTerminal *term = r->terminals ? &r->terminals[pty_ids[i - 1]] : NULL;
+                term_read_pending(term);
+                pty_ready = 1;
+            }
+        }
+        if (pty_ready) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                     opts, *state_pathp,
+                                                     opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            if (opts->report_each_frame) {
+                printf("interactive_pty");
+                for (int i = 1; i < poll_count; i++) {
+                    if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                        printf(" id=%d revents=0x%x", pty_ids[i - 1], pfds[i].revents);
+                    }
+                }
+                printf("\n");
+                fflush(stdout);
+            }
+            next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
+        }
+
+        if (!(pfds[0].revents & POLLIN)) {
             continue;
         }
 

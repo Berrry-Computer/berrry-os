@@ -25,6 +25,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   prerequisites for the Alpine userland plan into ignored artifacts.
 - `install-alpine-usbnet.sh`: host-driven USBNet installer for the Alpine
   armv7 rootfs image at `/mnt/us/extensions/berrry-os/alpine/alpine.img`.
+- `smoke-alpine-usbnet.sh`: verifies the installed Alpine image, baseline
+  Node/tool packages, and live Terminal launch through `berrry-alpine-shell`.
 - `run-usbnet-probe.sh`: builds, deploys, runs, and imports the native,
   framebuffer, or input probe over SSH/USBNet.
 - `run-js-usbnet.sh`: builds, deploys, runs, and imports the Kindle-native
@@ -236,6 +238,7 @@ tools/kindle/install-alpine-usbnet.sh status
 tools/kindle/install-alpine-usbnet.sh mount
 tools/kindle/install-alpine-usbnet.sh unmount
 tools/kindle/install-alpine-usbnet.sh shell
+tools/kindle/smoke-alpine-usbnet.sh
 ```
 
 Set `ALPINE_IMAGE_SIZE_MB=2048` before the first install for a larger image, or

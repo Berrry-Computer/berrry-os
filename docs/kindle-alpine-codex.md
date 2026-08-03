@@ -249,12 +249,13 @@ Done:
 3. Create and mount alpine/alpine.img, then extract and configure Alpine.
 4. Add repositories and install nodejs/npm/ripgrep/baseline tools.
 5. Make Terminal enter berrry-alpine-shell through a noexec-safe /bin/sh handoff.
+6. Add USBNet smoke for installed tools and live Terminal Alpine launch.
+7. Stop idle Terminal repainting by polling PTY fds natively and rendering only
+   when shell output, touch input, or an explicit JS timer needs it.
 
 Next:
-1. Run Kindle USBNet install smoke and verify /bin/sh in chroot.
-2. Add host and USBNet smokes for node --version, rg --version, and shell exit.
-3. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.
-4. If native Codex fails, wire SSH/tmux remote Codex as the supported workflow.
+1. Try Codex cross-build on host; copy a single ARMv7 binary into Alpine.
+2. If native Codex fails, wire SSH/tmux remote Codex as the supported workflow.
 ```
 
 ## Sources
