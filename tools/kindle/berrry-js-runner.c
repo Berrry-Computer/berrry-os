@@ -882,7 +882,6 @@ static void init_ttf_font(Runner *r, const Options *opts) {
         "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
         "/usr/java/lib/fonts/Bookerly-Regular.ttf",
         "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
-        "vibe/testbed/fonts/default.ttf",
         "testbed/fonts/default.ttf",
         NULL,
     };

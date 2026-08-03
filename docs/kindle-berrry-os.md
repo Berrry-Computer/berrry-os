@@ -991,7 +991,7 @@ stdlib=tools/kindle/artifacts/berrry-js-stdlib.js
 module_root=tools/kindle/artifacts
 surface=600x800 stride=600 bpp=8 fb=no
 screen_dpi=167 scale=1.044 source=kindle-167 physical=91x122mm
-font=vibe/testbed/fonts/default.ttf
+font=testbed/fonts/default.ttf
 required ./_android.js -> tools/kindle/artifacts/_android.js
 render ok
 timer_ms=57332
@@ -1459,7 +1459,7 @@ Current intentional limits:
   is the regression check for this surface.
 - Text uses `stb_truetype` when a TTF is loadable. On Kindle the default is
   `/usr/java/lib/fonts/Amazon-Ember-Regular.ttf`; on host the build script uses
-  `vibe/testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
+  `testbed/fonts/default.ttf`. The bitmap font remains as a fallback.
 - `env.navigate(spec, params)` and `env.back()` support an in-process route
   stack with params for staged routes. The active route and back stack persist
   per launcher target in sidecar files like `home.routes.json`, so
