@@ -103,7 +103,7 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   executable to `/var/tmp/berrry-os` because `/mnt/us` is mounted noexec.
 - `berrry-os-control.sh`: Kindle-side live-session control helper used by KUAL
   and USBNet. It backgrounds interactive Home, records `berrry-os-live.log`,
-  stops the runner, and paints a simple stopped/recovered screen.
+  stops the runner, and asks appmgr/KPP to repaint the saved Kindle surface.
 - `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets,
   including Terminal.
 - `berrry-alpine-shell`: Kindle-side Terminal wrapper that loop-mounts the
@@ -419,6 +419,12 @@ tools/kindle/control-berrry-os-usbnet.sh logs 80
 tools/kindle/control-berrry-os-usbnet.sh stop
 tools/kindle/control-berrry-os-usbnet.sh recover
 ```
+
+`stop` and `recover` intentionally do not clear the screen or paint a Berrry
+message. They mark a deliberate stop, kill the framebuffer runner, request the
+saved appmgr context/view back, and issue a full panel refresh. This mirrors the
+useful part of KUAL's behavior: KUAL itself is a registered Kindle booklet, so
+appmgr owns its foreground/return lifecycle.
 
 The matching KUAL menu entries are `Start Home Live`, `Stop Live`,
 `Restart Home Live`, and `Live Status`.

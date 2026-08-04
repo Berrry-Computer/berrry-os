@@ -1252,6 +1252,39 @@ bring-up: the device sitting in `screenSaver` state, which suppressed touch
 events, a globally inverted display mode, and touches leaking into the Amazon
 framework while the Berrry runner is foregrounded.
 
+KUAL's clean return behavior is not just an e-ink refresh trick. PEKI installs
+`KUALBooklet.jar` under `/opt/amazon/ebook/booklet/`, registers
+`com.mobileread.ixtab.kindlelauncher` in `/var/local/appreg.db`, and launches it
+with `lipc-set-prop com.lab126.appmgrd start app://...`. That makes KUAL a real
+Kindle booklet with appmgr `go`/`pause`/`unload` lifecycle handling. Berrry OS is
+currently an out-of-band framebuffer process, so appmgr does not naturally know
+when to redraw Amazon UI after Berrry exits.
+
+The current Berrry stop/recover path compensates for that gap:
+
+```text
+----------+       +---------------+       +------------------+
+| start    | ----> | save appmgr    | ----> | raw fb runner     |
+| command  |       | view/context   |       | grabs input/fb    |
++----------+       +---------------+       +------------------+
+                                                      |
+                                                      v
++----------+       +---------------+       +------------------+
+| stop     | ----> | deliberate     | ----> | restore saved     |
+| command  |       | stop marker    |       | appmgr surface    |
++----------+       +---------------+       +------------------+
+                                                      |
+                                                      v
+                                             +------------------+
+                                             | full panel refresh|
+                                             +------------------+
+```
+
+The important rule is that normal `stop` must not call `eips -c` or paint a
+debug status message. Those direct writes can leave a white/stale panel until
+Amazon repaints. Long term, a Berrry launcher booklet registered through
+appmgr would be closer to KUAL and should replace this handoff shim.
+
 Live Home performance check on 2026-08-02 UTC:
 
 ```text

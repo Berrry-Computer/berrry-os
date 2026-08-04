@@ -5,6 +5,7 @@ ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
 RUNDIR="${BERRRY_OS_RUNDIR:-/var/tmp/berrry-os}"
 BIN_SRC="${BERRRY_OS_BIN_SRC:-$ROOT/bin/berrry-js-runner}"
 BIN="$RUNDIR/berrry-js-runner"
+STOP_FILE="$RUNDIR/stop-requested"
 STDLIB="$ROOT/lib/_stdlib.js"
 REPORT_DIR="$ROOT/reports"
 STATE_DIR="$ROOT/state"
@@ -256,7 +257,7 @@ fi
 
 STATE="$STATE_DIR/$STATE_KEY.json"
 mkdir -p "$RUNDIR" "$REPORT_DIR" "$STATE_DIR"
-rm -f "$OUT" "$PGM"
+rm -f "$OUT" "$PGM" "$STOP_FILE"
 status=1
 
 {
@@ -320,10 +321,14 @@ status=1
 } > "$REPORT" 2>&1
 
 sync
+STOP_REQUESTED=0
+[ -f "$STOP_FILE" ] && STOP_REQUESTED=1
 
 if [ -n "$EIPS" ]; then
   if [ "$status" -eq 0 ]; then
     "$EIPS" ""
+  elif [ "$STOP_REQUESTED" -eq 1 ]; then
+    :
   else
     "$EIPS" -c
     "$EIPS" 2 2 "berrry os failed"

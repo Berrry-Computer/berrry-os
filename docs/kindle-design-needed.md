@@ -237,8 +237,8 @@ Design decisions needed:
 | Area               | Decision Needed                                      |
 +--------------------+------------------------------------------------------+
 | Watchdog           | Restart automatically or stay dead after a crash?    |
-| Amazon handoff     | How aggressively to restore Amazon UI on stop.       |
-| Screen recovery    | Full refresh/inversion reset policy after failure.   |
+| Amazon handoff     | Whether to stay raw-fb or add an appmgr booklet.     |
+| Screen recovery    | Failure-only refresh/inversion escalation policy.    |
 | Updates            | In-place rsync, versioned bundle, or rollback slots. |
 | State migration    | When installers may rewrite state/schema files.      |
 | Logs               | Retention size, user-visible import, crash bundles.  |
@@ -251,7 +251,10 @@ Proposed direction:
 - Keep development workflow manual and transparent.
 - For daily use, add versioned extension bundles and one rollback slot.
 - Preserve user state by default; destructive cleanup must be explicit.
-- Always provide a KUAL "Stop Berrry OS" escape path back to Amazon.
+- Keep the KUAL/USBNet stop path boring: no `eips -c` banner, restore the saved
+  appmgr context/view, then full-refresh the panel.
+- Consider a registered Berrry launcher booklet later so appmgr owns the
+  foreground/return lifecycle the same way it owns KUAL.
 ```
 
 Exit criteria:
