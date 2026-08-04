@@ -127,6 +127,12 @@ typedef struct {
 } InputEventBatch;
 
 typedef struct {
+    long long newest_mtime_ns;
+    unsigned long long size_sum;
+    unsigned int file_count;
+} JsTreeStamp;
+
+typedef struct {
     uint32_t ch;
     uint8_t attr;
     uint8_t flags;
@@ -216,6 +222,11 @@ typedef struct {
     int full_refresh_every;
     int full_refresh_first;
     int refresh_count;
+    int hot_reload_enabled;
+    int hot_reload_interval_ms;
+    JsTreeStamp hot_reload_stamp;
+    int hot_reload_stamp_ready;
+    long long hot_reload_next_check_ms;
     double ui_scale;
     int screen_dpi;
     int screen_w_mm;
@@ -279,6 +290,8 @@ typedef struct {
     int refresh_mode;
     int full_refresh_every;
     int full_refresh_first;
+    int hot_reload;
+    int hot_reload_interval_ms;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -371,10 +384,103 @@ static int path_exists(const char *path) {
     return path && stat(path, &st) == 0;
 }
 
+static char *realpath_or_dup(const char *path);
+static char *join_path(const char *a, const char *b);
+static void set_global_console(JSContext *ctx);
+
 static int ends_with(const char *s, const char *suffix) {
     size_t sl = strlen(s);
     size_t tl = strlen(suffix);
     return sl >= tl && strcmp(s + sl - tl, suffix) == 0;
+}
+
+static long long stat_mtime_ns(const struct stat *st) {
+    if (!st) return 0;
+#if defined(__APPLE__)
+    return (long long)st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
+#elif defined(_GNU_SOURCE) || defined(__linux__)
+    return (long long)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
+#else
+    return (long long)st->st_mtime * 1000000000LL;
+#endif
+}
+
+static int js_tree_stamp_equal(JsTreeStamp a, JsTreeStamp b) {
+    return a.newest_mtime_ns == b.newest_mtime_ns &&
+           a.size_sum == b.size_sum &&
+           a.file_count == b.file_count;
+}
+
+static void js_tree_stamp_add_file(JsTreeStamp *stamp, const struct stat *st) {
+    if (!stamp || !st) return;
+    long long mtime_ns = stat_mtime_ns(st);
+    if (mtime_ns > stamp->newest_mtime_ns) {
+        stamp->newest_mtime_ns = mtime_ns;
+    }
+    stamp->size_sum += (unsigned long long)st->st_size;
+    stamp->file_count++;
+}
+
+static int is_js_path(const char *path) {
+    return path && ends_with(path, ".js");
+}
+
+static int path_is_inside_dir(const char *path, const char *dir) {
+    if (!path || !dir || !*dir) return 0;
+    char *real_dir = realpath_or_dup(dir);
+    char *real_path = realpath_or_dup(path);
+    size_t dir_len = strlen(real_dir);
+    int inside = strcmp(real_path, real_dir) == 0 ||
+                 (strncmp(real_path, real_dir, dir_len) == 0 && real_path[dir_len] == '/');
+    free(real_dir);
+    free(real_path);
+    return inside;
+}
+
+static void js_tree_stamp_visit(const char *path, JsTreeStamp *stamp, int depth) {
+    if (!path || !*path || !stamp || depth > 48) return;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return;
+    }
+    if (S_ISREG(st.st_mode)) {
+        if (is_js_path(path)) {
+            js_tree_stamp_add_file(stamp, &st);
+        }
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return;
+    }
+
+    DIR *d = opendir(path);
+    if (!d) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') {
+            continue;
+        }
+        char *child = join_path(path, ent->d_name);
+        js_tree_stamp_visit(child, stamp, depth + 1);
+        free(child);
+    }
+    closedir(d);
+}
+
+static JsTreeStamp js_tree_stamp_for(const Options *opts, const Runner *r) {
+    JsTreeStamp stamp;
+    memset(&stamp, 0, sizeof(stamp));
+    const char *root = r && r->module_root ? r->module_root : NULL;
+    if (root && *root) {
+        js_tree_stamp_visit(root, &stamp, 0);
+    }
+    if (opts && opts->stdlib_path && *opts->stdlib_path &&
+        (!root || !path_is_inside_dir(opts->stdlib_path, root))) {
+        js_tree_stamp_visit(opts->stdlib_path, &stamp, 0);
+    }
+    return stamp;
 }
 
 static char *xstrdup(const char *s) {
@@ -5140,6 +5246,7 @@ static void free_path_cache(Runner *r) {
         e = next;
     }
     r->path_cache = NULL;
+    r->widget_index_built = 0;
 }
 
 static JSValue js_require_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data) {
@@ -6312,6 +6419,233 @@ static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSV
                                          NULL, NULL);
 }
 
+static int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt) {
+        fprintf(stderr, "JS_NewRuntime failed\n");
+        return -1;
+    }
+    JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
+    JS_SetMaxStackSize(rt, 1024 * 1024);
+    JSContext *ctx = JS_NewContext(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
+        fprintf(stderr, "JS_NewContext failed\n");
+        return -1;
+    }
+    JS_SetContextOpaque(ctx, r);
+    set_global_console(ctx);
+    *rtp = rt;
+    *ctxp = ctx;
+    return 0;
+}
+
+static void free_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp,
+                            JSValue *modp, JSValue *ctx_objp, JSValue *env_objp) {
+    JSContext *ctx = ctxp ? *ctxp : NULL;
+    if (ctx) {
+        if (modp) {
+            JS_FreeValue(ctx, *modp);
+            *modp = JS_UNDEFINED;
+        }
+        if (ctx_objp) {
+            JS_FreeValue(ctx, *ctx_objp);
+            *ctx_objp = JS_UNDEFINED;
+        }
+        if (env_objp) {
+            JS_FreeValue(ctx, *env_objp);
+            *env_objp = JS_UNDEFINED;
+        }
+        free_modules(ctx, r);
+        JS_FreeContext(ctx);
+        *ctxp = NULL;
+    }
+    if (rtp && *rtp) {
+        JS_FreeRuntime(*rtp);
+        *rtp = NULL;
+    }
+    free_path_cache(r);
+}
+
+static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
+                       JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
+                       char **active_state_pathp, char **active_specp,
+                       char **active_widget_pathp, RouteStack *route_stack) {
+    JSValue mod = JS_UNDEFINED;
+    JSValue ctx_obj = JS_UNDEFINED;
+    JSValue env_obj = JS_UNDEFINED;
+    char *active_state_path = NULL;
+    char *active_spec = NULL;
+    char *active_widget_path = NULL;
+
+    if (route_stack) {
+        route_stack_free(route_stack);
+    }
+    if (eval_file(ctx, opts->stdlib_path, opts->stdlib_path != NULL) != 0) {
+        goto fail;
+    }
+    if (apply_stdlib_scale(ctx, r) != 0) {
+        goto fail;
+    }
+
+    mod = load_commonjs(ctx, opts->widget_path);
+    if (JS_IsException(mod)) {
+        dump_exception(ctx);
+        goto fail;
+    }
+    ctx_obj = make_ctx(ctx);
+    env_obj = make_env(ctx, r, opts);
+    JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
+    active_state_path = xstrdup(opts->state_path ? opts->state_path : "");
+    active_widget_path = realpath_or_dup(opts->widget_path);
+    active_spec = spec_for_widget_path(r, opts->widget_path);
+    printf("route=%s\n", active_spec);
+
+    restore_route_session(ctx, r, opts, &mod, env_obj, &active_spec,
+                          &active_widget_path, &active_state_path, route_stack);
+
+    if (call_optional(ctx, mod, "init", env_obj) != 0) {
+        goto fail;
+    }
+
+    *modp = mod;
+    *ctx_objp = ctx_obj;
+    *env_objp = env_obj;
+    free(*active_state_pathp);
+    free(*active_specp);
+    free(*active_widget_pathp);
+    *active_state_pathp = active_state_path;
+    *active_specp = active_spec;
+    *active_widget_pathp = active_widget_path;
+    return 0;
+
+fail:
+    JS_FreeValue(ctx, mod);
+    JS_FreeValue(ctx, ctx_obj);
+    JS_FreeValue(ctx, env_obj);
+    free(active_state_path);
+    free(active_spec);
+    free(active_widget_path);
+    if (route_stack) {
+        route_stack_free(route_stack);
+    }
+    return -1;
+}
+
+static int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
+                         JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
+                         const Options *opts, char **active_state_pathp,
+                         char **active_specp, char **active_widget_pathp,
+                         RouteStack *route_stack) {
+    JSContext *old_ctx = ctxp ? *ctxp : NULL;
+    if (old_ctx && env_objp && !JS_IsUndefined(*env_objp)) {
+        set_env_input(old_ctx, *env_objp, NULL, 0, 0, 0);
+        if (save_state(old_ctx, *env_objp, *active_state_pathp) != 0) {
+            return -1;
+        }
+        if (save_route_session(old_ctx, *env_objp, opts,
+                               active_specp ? *active_specp : NULL, route_stack) != 0) {
+            return -1;
+        }
+        if (modp && !JS_IsUndefined(*modp)) {
+            (void)call_optional(old_ctx, *modp, "destroy", *env_objp);
+        }
+    }
+
+    free_js_context(r, rtp, ctxp, modp, ctx_objp, env_objp);
+    r->timer_ms = 0;
+    r->pending_render = 0;
+    runner_clear_pending_keyboard_input(r);
+    if (create_js_context(r, rtp, ctxp) != 0) {
+        return -1;
+    }
+    if (load_js_app(*ctxp, r, opts, modp, ctx_objp, env_objp,
+                    active_state_pathp, active_specp, active_widget_pathp,
+                    route_stack) != 0) {
+        return -1;
+    }
+    r->hot_reload_stamp = js_tree_stamp_for(opts, r);
+    r->hot_reload_stamp_ready = 1;
+    r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+    printf("hot_reload ok files=%u newest_ns=%lld size_sum=%llu\n",
+           r->hot_reload_stamp.file_count,
+           r->hot_reload_stamp.newest_mtime_ns,
+           r->hot_reload_stamp.size_sum);
+    fflush(stdout);
+    return 0;
+}
+
+static void init_hot_reload_watch(Runner *r, const Options *opts) {
+    if (!r || !opts || !opts->hot_reload) {
+        return;
+    }
+    r->hot_reload_enabled = 1;
+    r->hot_reload_interval_ms = opts->hot_reload_interval_ms > 0 ? opts->hot_reload_interval_ms : 1000;
+    r->hot_reload_stamp = js_tree_stamp_for(opts, r);
+    r->hot_reload_stamp_ready = 1;
+    r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+    printf("hot_reload_watch=1 interval_ms=%d files=%u newest_ns=%lld size_sum=%llu\n",
+           r->hot_reload_interval_ms,
+           r->hot_reload_stamp.file_count,
+           r->hot_reload_stamp.newest_mtime_ns,
+           r->hot_reload_stamp.size_sum);
+    fflush(stdout);
+}
+
+static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
+                               JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
+                               const Options *opts, char **active_state_pathp,
+                               char **active_specp, char **active_widget_pathp,
+                               RouteStack *route_stack, int *reloadedp) {
+    if (reloadedp) {
+        *reloadedp = 0;
+    }
+    if (!r || !opts || !r->hot_reload_enabled) {
+        return 0;
+    }
+    long long now = monotonic_ms();
+    if (r->hot_reload_next_check_ms > 0 && now < r->hot_reload_next_check_ms) {
+        return 0;
+    }
+    r->hot_reload_next_check_ms = now + r->hot_reload_interval_ms;
+
+    JsTreeStamp stamp = js_tree_stamp_for(opts, r);
+    if (!r->hot_reload_stamp_ready) {
+        r->hot_reload_stamp = stamp;
+        r->hot_reload_stamp_ready = 1;
+        return 0;
+    }
+    if (js_tree_stamp_equal(stamp, r->hot_reload_stamp)) {
+        return 0;
+    }
+
+    printf("hot_reload changed files=%u newest_ns=%lld size_sum=%llu prev_files=%u prev_newest_ns=%lld prev_size_sum=%llu\n",
+           stamp.file_count, stamp.newest_mtime_ns, stamp.size_sum,
+           r->hot_reload_stamp.file_count,
+           r->hot_reload_stamp.newest_mtime_ns,
+           r->hot_reload_stamp.size_sum);
+    fflush(stdout);
+
+    if (reload_js_app(rtp, ctxp, r, modp, ctx_objp, env_objp, opts,
+                      active_state_pathp, active_specp, active_widget_pathp,
+                      route_stack) != 0) {
+        return -1;
+    }
+    if (render_persist_frame_to_state_report(*ctxp, r, *modp, *ctx_objp, *env_objp,
+                                             opts, *active_state_pathp,
+                                             opts->report_each_frame,
+                                             active_specp ? *active_specp : NULL,
+                                             route_stack) != 0) {
+        return -1;
+    }
+    if (reloadedp) {
+        *reloadedp = 1;
+    }
+    printf("hot_reload_frame=1\n");
+    fflush(stdout);
+    return 0;
+}
+
 static int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                                  JSValueConst env_obj, int report_timing,
                                  long long *render_ms_out, long long *refresh_ms_out) {
@@ -6811,10 +7145,14 @@ static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JS
                                 dir, sx, sy, ex, ey, &count);
 }
 
-static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
-                            JSValueConst env_obj, const Options *opts, char **state_pathp,
+static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
+                            JSValue *ctx_objp, JSValue *env_objp,
+                            const Options *opts, char **state_pathp,
                             char **active_specp, char **active_widget_pathp,
                             RouteStack *route_stack) {
+    JSContext *ctx = *ctxp;
+    JSValue ctx_obj = *ctx_objp;
+    JSValue env_obj = *env_objp;
     const char *path = opts->input_path ? opts->input_path : "/dev/input/event1";
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
@@ -6872,6 +7210,27 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     input_batch_reset(&input_batch);
 
     for (;;) {
+        if (!touch_started && input_batch.count == 0) {
+            int reloaded = 0;
+            if (maybe_hot_reload_js(rtp, ctxp, r, modp, ctx_objp, env_objp, opts,
+                                    state_pathp, active_specp, active_widget_pathp,
+                                    route_stack, &reloaded) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            if (reloaded) {
+                ctx = *ctxp;
+                ctx_obj = *ctx_objp;
+                env_obj = *env_objp;
+                touch_was_down = 0;
+                touching = 0;
+                tracking = -1;
+                drag_started = 0;
+                touch_pressed_hit[0] = '\0';
+                next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
+                continue;
+            }
+        }
         long long now = monotonic_ms();
         if (deadline > 0 && now >= deadline) {
             break;
@@ -7368,15 +7727,17 @@ static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JS
                                 dir, sx, sy, ex, ey, &count);
 }
 
-static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
-                            JSValueConst env_obj, const Options *opts, char **state_pathp,
+static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
+                            JSValue *ctx_objp, JSValue *env_objp,
+                            const Options *opts, char **state_pathp,
                             char **active_specp, char **active_widget_pathp,
                             RouteStack *route_stack) {
-    (void)ctx;
+    (void)rtp;
+    (void)ctxp;
     (void)r;
     (void)modp;
-    (void)ctx_obj;
-    (void)env_obj;
+    (void)ctx_objp;
+    (void)env_objp;
     (void)opts;
     (void)state_pathp;
     (void)active_specp;
@@ -7399,7 +7760,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -7459,6 +7820,21 @@ static Options parse_options(int argc, char **argv) {
     }
     opts.full_refresh_every = parse_positive_int(getenv("BERRRY_KINDLE_FULL_REFRESH_EVERY"));
     opts.full_refresh_first = parse_positive_int(getenv("BERRRY_KINDLE_FULL_REFRESH_FIRST")) > 0;
+    opts.hot_reload = 1;
+    const char *hot_reload_env = getenv("BERRRY_HOT_RELOAD");
+    if (hot_reload_env && (strcmp(hot_reload_env, "0") == 0 ||
+                           strcmp(hot_reload_env, "off") == 0 ||
+                           strcmp(hot_reload_env, "false") == 0)) {
+        opts.hot_reload = 0;
+    }
+    opts.hot_reload_interval_ms = 1000;
+    const char *hot_reload_ms_env = getenv("BERRRY_HOT_RELOAD_MS");
+    if (hot_reload_ms_env && *hot_reload_ms_env) {
+        int ms = atoi(hot_reload_ms_env);
+        if (ms > 0) {
+            opts.hot_reload_interval_ms = clamp_int(ms, 250, 5000);
+        }
+    }
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--stdlib") == 0 && i + 1 < argc) {
             opts.stdlib_path = argv[++i];
@@ -7519,6 +7895,15 @@ static Options parse_options(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--no-frame-report") == 0) {
             opts.report_each_frame = 0;
+        } else if (strcmp(argv[i], "--no-hot-reload") == 0) {
+            opts.hot_reload = 0;
+        } else if (strcmp(argv[i], "--hot-reload-ms") == 0 && i + 1 < argc) {
+            int ms = atoi(argv[++i]);
+            if (ms <= 0) {
+                usage(argv[0]);
+                exit(2);
+            }
+            opts.hot_reload_interval_ms = clamp_int(ms, 250, 5000);
         } else if (strcmp(argv[i], "--refresh") == 0 && i + 1 < argc) {
             opts.refresh_mode = parse_refresh_mode(argv[++i], -1);
             if (opts.refresh_mode < 0) {
@@ -7570,6 +7955,8 @@ int main(int argc, char **argv) {
     r.refresh_mode = opts.refresh_mode;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
+    r.hot_reload_enabled = opts.hot_reload;
+    r.hot_reload_interval_ms = opts.hot_reload_interval_ms;
     init_screen_metrics(&r, &opts);
     init_ttf_fonts(&r, &opts);
 
@@ -7583,26 +7970,13 @@ int main(int argc, char **argv) {
            r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
     printf("refresh=%s full_first=%d full_every=%d\n",
            refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
+    printf("hot_reload=%d interval_ms=%d\n", r.hot_reload_enabled, r.hot_reload_interval_ms);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
 
-    JSRuntime *rt = JS_NewRuntime();
-    if (!rt) {
-        close_framebuffer(&r);
-        die("JS_NewRuntime failed");
-    }
-    JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
-    JS_SetMaxStackSize(rt, 1024 * 1024);
-    JSContext *ctx = JS_NewContext(rt);
-    if (!ctx) {
-        JS_FreeRuntime(rt);
-        close_framebuffer(&r);
-        die("JS_NewContext failed");
-    }
-    JS_SetContextOpaque(ctx, &r);
-    set_global_console(ctx);
-
+    JSRuntime *rt = NULL;
+    JSContext *ctx = NULL;
     int status = 1;
     JSValue ctx_obj = JS_UNDEFINED;
     JSValue env_obj = JS_UNDEFINED;
@@ -7617,34 +7991,17 @@ int main(int argc, char **argv) {
     RouteStack route_stack;
     memset(&route_stack, 0, sizeof(route_stack));
 
-    if (eval_file(ctx, opts.stdlib_path, opts.stdlib_path != NULL) != 0) {
+    if (create_js_context(&r, &rt, &ctx) != 0) {
         goto done;
     }
-    if (apply_stdlib_scale(ctx, &r) != 0) {
-        goto done;
-    }
-
-    mod = load_commonjs(ctx, opts.widget_path);
-    if (JS_IsException(mod)) {
-        dump_exception(ctx);
-        goto done;
-    }
-    ctx_obj = make_ctx(ctx);
-    env_obj = make_env(ctx, &r, &opts);
-    JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
-    active_state_path = xstrdup(opts.state_path ? opts.state_path : "");
-    active_widget_path = realpath_or_dup(opts.widget_path);
-    active_spec = spec_for_widget_path(&r, opts.widget_path);
-    printf("route=%s\n", active_spec);
-
-    restore_route_session(ctx, &r, &opts, &mod, env_obj, &active_spec,
-                          &active_widget_path, &active_state_path, &route_stack);
-
-    if (call_optional(ctx, mod, "init", env_obj) != 0) {
+    if (load_js_app(ctx, &r, &opts, &mod, &ctx_obj, &env_obj,
+                    &active_state_path, &active_spec, &active_widget_path,
+                    &route_stack) != 0) {
         goto done;
     }
 
     if (opts.interactive) {
+        init_hot_reload_watch(&r, &opts);
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
                                                  active_state_path, opts.report_each_frame,
@@ -7654,7 +8011,7 @@ int main(int argc, char **argv) {
         printf("render ok\n");
         printf("interactive=1\n");
         printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
-        if (interactive_loop(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+        if (interactive_loop(&rt, &ctx, &r, &mod, &ctx_obj, &env_obj, &opts, &active_state_path,
                              &active_spec, &active_widget_path, &route_stack) != 0) {
             goto done;
         }
@@ -7766,6 +8123,7 @@ int main(int argc, char **argv) {
     status = 0;
 
 done:
+    free_js_context(&r, &rt, &ctx, &mod, &ctx_obj, &env_obj);
     if (r.terminals) {
         for (int i = 0; i < MAX_TERMINALS; i++) {
             term_destroy(&r.terminals[i]);
@@ -7773,13 +8131,6 @@ done:
         free(r.terminals);
         r.terminals = NULL;
     }
-    JS_FreeValue(ctx, mod);
-    JS_FreeValue(ctx, ctx_obj);
-    JS_FreeValue(ctx, env_obj);
-    free_modules(ctx, &r);
-    free_path_cache(&r);
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
     free(active_state_path);
     free(active_spec);
     free(active_widget_path);

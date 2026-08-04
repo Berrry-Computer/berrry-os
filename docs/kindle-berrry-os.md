@@ -1602,6 +1602,11 @@ Current intentional limits:
   stack with params for staged routes. The active route and back stack persist
   per launcher target in sidecar files like `home.routes.json`, so
   Home -> app -> Back survives runner restart.
+- Interactive sessions hot-reload JS by polling `.js` mtimes under the staged
+  module root. A change saves state and route sidecars, destroys the JS app,
+  rebuilds QuickJS/module caches, restores the active route, and renders a new
+  frame. Native PTYs remain in C and survive this reload; `env.cache`,
+  `env.cacheShared`, and `env.scratch` reset with the JS context.
 - Top-level `env.state` is persisted as one JSON file per persistent launcher
   target or staged app route under `/mnt/us/extensions/berrry-os/state`.
   Top-level route state, child state, and route-session sidecars are written
@@ -1679,7 +1684,8 @@ Kindle port direction:
    - `platform_kindle`: `/dev/fb0` or `eips -g` presentation.
 3. Add a Kindle main loop:
    - POSIX `poll()`/`select()`.
-   - Linux `inotify` if available, otherwise explicit reload command.
+   - JS hot reload via coarse `.js` mtime polling; inotify can replace the
+     scanner later if needed.
    - Linux evdev input from `/dev/input/event*`.
    - Render only on dirty state, matching the current E-Ink model.
 4. Move Kindle paths to `/mnt/us/berry-os/vibe` or `/mnt/us/berrry-os/vibe`.
@@ -2028,6 +2034,30 @@ M18: registered appmgr booklet prototype.
   failed on device because `java.awt.Label` is absent; the current wrapper is
   headless. Codex and longer repeated watchdog smokes are still pending before
   promotion.
+
+M19: terminal keyboard modes and JS hot reload.
+
+- Fix the `onInput` terminal path so OS keyboard control hits still reach the
+  keyboard overlay render. The foreground app receives the batched `kbd:*`
+  event first, then the runner replays that keyboard hit only for
+  `input.keyboard@medium()`. This restores `123`/`ABC`, Shift, and Ctrl visual
+  state in Terminal without falling back to legacy render-time input in the
+  foreground app.
+- Extend the host smoke matrix so Terminal opens the OS keyboard, taps
+  `kbd:symbols`, verifies the symbol-layer hit-zone count, then taps
+  `kbd:abc` and verifies the text layer returns.
+- Add default-on interactive JS hot reload to `berrry-js-runner.c`. It polls
+  staged `.js` files once per second, saves state/routes, frees the full
+  QuickJS context and CommonJS/path caches, reloads stdlib plus the active
+  route, calls `init()`, and renders a fresh frame. It does not restart the
+  runner process or destroy native PTYs.
+- Status: host smoke passed on 2026-08-04. ARM hard-float static runner build
+  passed. The updated extension was installed on the PW5 and Terminal was
+  restarted as runner PID `26532`. Touching
+  `apps/system/terminal@full/_inline_widgets.js` on-device logged
+  `hot_reload changed`, re-required Terminal dependencies, restored
+  `app.terminal@full()`, rendered `hot_reload_frame=1`, and kept PID `26532`
+  running.
 
 Remaining plan, excluding explicit postponements:
 

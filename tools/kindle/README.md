@@ -105,8 +105,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   persistence via `--state`, child-state and route-session sidecars, staged
   child `env.render()`, bounded `env.fs` writes under extension `data`, route
   params/back stack, unsupported-route fallback, a Berrry-owned JS keyboard
-  overlay, soft-key Ctrl/Shift handling, joystick drag input, and a
-  Kindle/Linux PTY bridge for `app.terminal@full`.
+  overlay, soft-key Ctrl/Shift handling, joystick drag input, whole-context JS
+  hot reload for interactive sessions, and a Kindle/Linux PTY bridge for
+  `app.terminal@full`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -529,6 +530,15 @@ tools/kindle/smoke-berrry-os-host.sh
 tools/kindle/smoke-berrry-os-usbnet.sh
 tools/kindle/smoke-berrry-booklet-usbnet.sh
 ```
+
+Interactive Kindle sessions hot-reload JS by default. The runner scans `.js`
+files under the extension module root once per second, saves state/routes,
+rebuilds the whole QuickJS context, restores the active route, and renders a new
+frame. Native PTYs survive, so Terminal shells stay alive; `env.state` and route
+sidecars persist, while `env.cache`, `env.cacheShared`, and `env.scratch` reset.
+Set `BERRRY_HOT_RELOAD=0` or pass `--no-hot-reload` to disable it; set
+`BERRRY_HOT_RELOAD_MS=n` or `--hot-reload-ms n` to change the scan interval
+between 250 and 5000 ms.
 
 Useful input environment variables:
 
