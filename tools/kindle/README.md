@@ -48,8 +48,13 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   QuickJS Berrry app runner over SSH/USBNet.
 - `build-berrry-os-extension.sh`: stages a persistent KUAL extension under
   `tools/kindle/artifacts/berrry-os-extension/extensions/berrry-os`.
+- `build-berrry-booklet.sh`: builds the experimental registered Kindle appmgr
+  booklet jar used to launch/stop Berrry OS like KUAL.
 - `install-berrry-os-usbnet.sh`: builds, installs, runs, and imports reports
   from the persistent `/mnt/us/extensions/berrry-os` install over SSH/USBNet.
+- `install-berrry-booklet-usbnet.sh`: installs the persistent extension,
+  registers `com.berrry.os.booklet` in Kindle appreg, and optionally launches
+  a target through appmgr.
 - `control-berrry-os-usbnet.sh`: starts, stops, restarts, checks status, tails
   logs, recovers the screen, and imports reports from the persistent Berrry OS
   extension over SSH/USBNet.
@@ -105,7 +110,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   executable to `/var/tmp/berrry-os` because `/mnt/us` is mounted noexec.
 - `berrry-os-control.sh`: Kindle-side live-session control helper used by KUAL
   and USBNet. It backgrounds interactive Home, records `berrry-os-live.log`,
-  stops the runner, and asks appmgr/KPP to repaint the saved Kindle surface.
+  stops the runner, asks appmgr/KPP to repaint the saved Kindle surface on
+  normal stop/recover, and exposes a runner-only `kill` action for booklet
+  lifecycle callbacks.
 - `berrry-os-menu.json`: KUAL menu for Berrry OS app/widget smoke targets,
   including Terminal.
 - `berrry-alpine-shell`: Kindle-side Terminal wrapper that loop-mounts the
@@ -438,6 +445,74 @@ appmgr owns its foreground/return lifecycle.
 The matching KUAL menu entries are `Start Home Live`, `Stop Live`,
 `Restart Home Live`, and `Live Status`.
 
+### Registered Booklet Prototype
+
+KUAL returns cleanly because it is a real Kindle booklet registered with
+appmgr. Berrry now has the same experimental path:
+
+```sh
+tools/kindle/build-berrry-booklet.sh
+tools/kindle/build-berrry-os-extension.sh
+tools/kindle/install-berrry-booklet-usbnet.sh --install-only
+```
+
+The extension build includes:
+
+```text
+/mnt/us/extensions/berrry-os/bin/BerrryBooklet.jar
+```
+
+The installer registers app id `com.berrry.os.booklet` in
+`/var/local/appreg.db`. Launch through appmgr:
+
+```sh
+tools/kindle/install-berrry-booklet-usbnet.sh home
+tools/kindle/install-berrry-booklet-usbnet.sh terminal
+tools/kindle/install-berrry-booklet-usbnet.sh codex
+```
+
+This is currently a headless launcher booklet: appmgr owns the lifecycle, while
+the Berrry framebuffer runner owns the visible UI. The host launcher writes the
+requested target to `/mnt/us/extensions/berrry-os/state/booklet-target.txt`
+before asking appmgr to start the booklet.
+
+Booklet logs are written on-device at:
+
+```text
+/mnt/us/extensions/berrry-os/reports/berrry-booklet.log
+```
+
+The booklet calls `berrry-os-control.sh kill` during stop/destroy so appmgr can
+own the Amazon surface handoff. Use the older KUAL/USBNet `stop` action when
+you need the raw-fb runner to restore a saved surface itself.
+
+All USBNet SSH/SCP helpers use `KINDLE_USBNET_CONNECT_TIMEOUT` seconds for
+connection setup, defaulting to 5, so a disconnected Kindle fails quickly:
+
+```sh
+KINDLE_USBNET_CONNECT_TIMEOUT=2 tools/kindle/install-berrry-booklet-usbnet.sh --install-only
+```
+
+Implementation note: KUAL gets root by writing a temporary launcher script and
+running it with `/var/local/mkk/su -s /bin/ash -c <script>` when the jailbreak's
+`gandalf` helper is present. The Berrry booklet follows the same pattern; a
+plain Java booklet shell cannot open `/dev/fb0` or `/dev/input/event1` on this
+device.
+
+Current status on 2026-08-04: the jar builds locally, is packaged into the
+extension, and registers on-device. Home and Terminal launch through appmgr with
+`fb=yes` and `interactive_grab=1`; Terminal starts the Alpine-backed shell.
+Stopping `app://com.berrry.os.booklet` kills the root framebuffer runner through
+the booklet lifecycle and returns surface ownership to appmgr. Codex and longer
+repeated launch/return/watchdog tests are still pending.
+
+Terminal/code text uses the same font selection contract as Android:
+`ctx.setFont(size, "mono")` selects the runner's `mono_font`, while normal UI
+text keeps the default face. On Kindle the runner tries extension
+`fonts/mono.ttf`/`fonts/DroidSansMono.ttf`, then built-in Kindle mono faces such
+as `/usr/java/lib/fonts/Cadia-Mono.ttf`. Override with
+`BERRRY_KINDLE_MONO_FONT=/path/to/font.ttf`.
+
 Run the current host and Kindle smoke matrices:
 
 ```sh
@@ -496,6 +571,7 @@ Installed Kindle layout:
 /mnt/us/extensions/berrry-os/menu.json
 /mnt/us/extensions/berrry-os/bin/berrry-os.sh
 /mnt/us/extensions/berrry-os/bin/berrry-js-runner
+/mnt/us/extensions/berrry-os/bin/BerrryBooklet.jar
 /mnt/us/extensions/berrry-os/lib/_stdlib.js
 /mnt/us/extensions/berrry-os/lib/_android.js
 /mnt/us/extensions/berrry-os/apps/system/home_launcher@full+scroll__columns~int/index.js

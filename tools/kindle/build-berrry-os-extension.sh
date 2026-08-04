@@ -7,6 +7,7 @@ BUNDLE_ROOT="$ARTIFACT_DIR/berrry-os-extension"
 EXT="$BUNDLE_ROOT/extensions/berrry-os"
 
 "$ROOT/tools/kindle/build-berrry-js-runner.sh" >/dev/null
+BOOKLET_JAR="$("$ROOT/tools/kindle/build-berrry-booklet.sh")"
 
 case "$EXT" in
   "$ARTIFACT_DIR"/berrry-os-extension/extensions/berrry-os)
@@ -32,6 +33,7 @@ cp "$ROOT/tools/kindle/berrry-alpine-shell" "$EXT/bin/berrry-alpine-shell"
 cp "$ROOT/tools/kindle/berrry-codex-shell" "$EXT/bin/berrry-codex-shell"
 cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
 cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
+cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
 
 SRC_ROOT="$ROOT/vibe/android/eink/minimal_phone"

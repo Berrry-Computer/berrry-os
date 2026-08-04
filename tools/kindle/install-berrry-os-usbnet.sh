@@ -6,6 +6,7 @@ ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
 USER="${KINDLE_USBNET_USER:-root}"
 HOST="${KINDLE_USBNET_KINDLE_IP:-192.168.15.244}"
+CONNECT_TIMEOUT="${KINDLE_USBNET_CONNECT_TIMEOUT:-5}"
 TARGET="${1:-clock-app}"
 
 if [ "$TARGET" = "--install-only" ]; then
@@ -193,12 +194,20 @@ EXT="$("$ROOT/tools/kindle/build-berrry-os-extension.sh")"
 ssh \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST" \
   "mkdir -p /mnt/us/extensions"
 
 scp \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   -r "$EXT" "$USER@$HOST:/mnt/us/extensions/"
 
 if [ "$RUN_AFTER_INSTALL" -eq 0 ]; then
@@ -210,6 +219,10 @@ run_status=0
 ssh \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST" \
   "$REMOTE_CMD" || run_status=$?
 
@@ -222,21 +235,37 @@ rm -f \
 scp \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-last.txt" \
   "$ARTIFACT_DIR/" 2>/dev/null || true
 scp \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-report.txt" \
   "$ARTIFACT_DIR/" 2>/dev/null || true
 scp \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST:/mnt/us/extensions/berrry-os/reports/berrry-os-last.pgm" \
   "$ARTIFACT_DIR/" 2>/dev/null || true
 scp \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST:/mnt/us/extensions/berrry-os/state/$STATE_KEY.json" \
   "$ARTIFACT_DIR/berrry-os-state-$STATE_KEY.json" 2>/dev/null || true
 

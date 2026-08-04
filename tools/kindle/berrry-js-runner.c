@@ -188,6 +188,8 @@ typedef struct {
     ModuleEntry *modules;
     PathCacheEntry *path_cache;
     TtfFont font;
+    TtfFont mono_font;
+    TtfFont *active_font;
     char *module_root;
     size_t map_len;
     int width;
@@ -821,12 +823,21 @@ static char *infer_module_root(const Options *opts) {
     return dirname_dup(opts->widget_path);
 }
 
-static void close_ttf_font(Runner *r) {
-    free(r->font.data);
-    memset(&r->font, 0, sizeof(r->font));
+static void close_ttf_face(TtfFont *font) {
+    if (!font) {
+        return;
+    }
+    free(font->data);
+    memset(font, 0, sizeof(*font));
 }
 
-static int load_ttf_font(Runner *r, const char *path) {
+static void close_ttf_fonts(Runner *r) {
+    close_ttf_face(&r->font);
+    close_ttf_face(&r->mono_font);
+    r->active_font = NULL;
+}
+
+static int load_ttf_face(TtfFont *font, const char *path) {
     if (!path || !*path || !file_exists(path)) {
         return 0;
     }
@@ -843,50 +854,83 @@ static int load_ttf_font(Runner *r, const char *path) {
         free(data);
         return 0;
     }
-    close_ttf_font(r);
+    close_ttf_face(font);
     next.data = data;
     next.len = len;
     next.loaded = 1;
     snprintf(next.path, sizeof(next.path), "%s", path);
-    r->font = next;
+    *font = next;
     return 1;
 }
 
-static int load_joined_ttf_font(Runner *r, const char *dir, const char *name) {
+static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name) {
     if (!dir || !name) {
         return 0;
     }
     char *path = join_path(dir, name);
-    int ok = load_ttf_font(r, path);
+    int ok = load_ttf_face(font, path);
     free(path);
     return ok;
 }
 
-static void init_ttf_font(Runner *r, const Options *opts) {
+static void init_ttf_fonts(Runner *r, const Options *opts) {
     const char *env_font = getenv("BERRRY_KINDLE_FONT");
-    if (load_ttf_font(r, opts->font_path) || load_ttf_font(r, env_font)) {
+    if (!(load_ttf_face(&r->font, opts->font_path) || load_ttf_face(&r->font, env_font))) {
+        if (r->module_root) {
+            if (!(load_joined_ttf_face(&r->font, r->module_root, "fonts/default.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "default.ttf"))) {
+                /* Keep searching the built-in defaults below. */
+            }
+        }
+    }
+
+    if (!r->font.loaded) {
+        const char *defaults[] = {
+            "/mnt/us/extensions/berrry-os/fonts/default.ttf",
+            "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Bookerly-Regular.ttf",
+            "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
+            "testbed/fonts/default.ttf",
+            NULL,
+        };
+        for (int i = 0; defaults[i]; i++) {
+            if (load_ttf_face(&r->font, defaults[i])) {
+                break;
+            }
+        }
+    }
+    r->active_font = r->font.loaded ? &r->font : NULL;
+
+    const char *env_mono_font = getenv("BERRRY_KINDLE_MONO_FONT");
+    if (load_ttf_face(&r->mono_font, env_mono_font)) {
         return;
     }
 
     if (r->module_root) {
-        if (load_joined_ttf_font(r, r->module_root, "fonts/default.ttf") ||
-            load_joined_ttf_font(r, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
-            load_joined_ttf_font(r, r->module_root, "default.ttf")) {
+        if (load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/mono.ttf") ||
+            load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/DroidSansMono.ttf") ||
+            load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/Cadia-Mono.ttf")) {
             return;
         }
     }
 
-    const char *defaults[] = {
-        "/mnt/us/extensions/berrry-os/fonts/default.ttf",
-        "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
-        "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
-        "/usr/java/lib/fonts/Bookerly-Regular.ttf",
-        "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
-        "testbed/fonts/default.ttf",
+    const char *mono_defaults[] = {
+        "/mnt/us/extensions/berrry-os/fonts/mono.ttf",
+        "/mnt/us/extensions/berrry-os/fonts/DroidSansMono.ttf",
+        "/mnt/us/extensions/berrry-os/fonts/Cadia-Mono.ttf",
+        "/usr/java/lib/fonts/Cadia-Mono.ttf",
+        "/usr/java/lib/fonts/Florio-Mono.ttf",
+        "/usr/java/lib/fonts/Sunroom-Mono.ttf",
+        "/usr/java/lib/fonts/Notewright-Mono.ttf",
+        "/usr/java/lib/fonts/Kindle_MonospacedSymbol.ttf",
+        "testbed/fonts/DroidSansMono.ttf",
+        "testbed/fonts/CutiveMono.ttf",
         NULL,
     };
-    for (int i = 0; defaults[i]; i++) {
-        if (load_ttf_font(r, defaults[i])) {
+    for (int i = 0; mono_defaults[i]; i++) {
+        if (load_ttf_face(&r->mono_font, mono_defaults[i])) {
             return;
         }
     }
@@ -2026,7 +2070,7 @@ static void close_framebuffer(Runner *r) {
         close(r->fd);
     }
     free(r->owned);
-    close_ttf_font(r);
+    close_ttf_fonts(r);
 }
 
 static int color_to_gray(const char *s) {
@@ -2316,25 +2360,36 @@ static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
     }
 }
 
-static float ttf_scale(Runner *r) {
-    if (!r->font.loaded) {
-        return 0.0f;
+static TtfFont *current_ttf_font(Runner *r) {
+    if (r->active_font && r->active_font->loaded) {
+        return r->active_font;
     }
-    return stbtt_ScaleForPixelHeight(&r->font.info, (float)r->font_size);
+    if (r->font.loaded) {
+        return &r->font;
+    }
+    return NULL;
 }
 
-static int ttf_codepoint(Runner *r, int cp) {
+static float ttf_scale(Runner *r, TtfFont *font) {
+    if (!font || !font->loaded) {
+        return 0.0f;
+    }
+    return stbtt_ScaleForPixelHeight(&font->info, (float)r->font_size);
+}
+
+static int ttf_codepoint(TtfFont *font, int cp) {
     if (cp < 32) {
         return 0;
     }
-    if (stbtt_FindGlyphIndex(&r->font.info, cp) != 0) {
+    if (stbtt_FindGlyphIndex(&font->info, cp) != 0) {
         return cp;
     }
-    return stbtt_FindGlyphIndex(&r->font.info, '?') != 0 ? '?' : cp;
+    return stbtt_FindGlyphIndex(&font->info, '?') != 0 ? '?' : cp;
 }
 
 static int ttf_text_width(Runner *r, const char *s) {
-    float scale = ttf_scale(r);
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
     if (!scale || !s) {
         return 0;
     }
@@ -2342,15 +2397,15 @@ static int ttf_text_width(Runner *r, const char *s) {
     const char *p = s;
     int prev_cp = 0;
     while (*p) {
-        int cp = ttf_codepoint(r, utf8_decode(&p));
+        int cp = ttf_codepoint(font, utf8_decode(&p));
         if (!cp) {
             continue;
         }
         if (prev_cp) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&r->font.info, prev_cp, cp) * scale;
+            cx += (float)stbtt_GetCodepointKernAdvance(&font->info, prev_cp, cp) * scale;
         }
         int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&r->font.info, cp, &advance, &lsb);
+        stbtt_GetCodepointHMetrics(&font->info, cp, &advance, &lsb);
         cx += (float)advance * scale;
         prev_cp = cp;
     }
@@ -2358,39 +2413,41 @@ static int ttf_text_width(Runner *r, const char *s) {
 }
 
 static int ttf_text_height(Runner *r) {
-    float scale = ttf_scale(r);
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
     if (!scale) {
         return 0;
     }
     int ascent = 0, descent = 0, line_gap = 0;
-    stbtt_GetFontVMetrics(&r->font.info, &ascent, &descent, &line_gap);
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
     int h = (int)(((float)(ascent - descent) * scale) + 0.5f);
     return h > 0 ? h : r->font_size;
 }
 
 static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
-    float scale = ttf_scale(r);
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
     if (!scale || !s) {
         return;
     }
     int ascent = 0, descent = 0, line_gap = 0;
-    stbtt_GetFontVMetrics(&r->font.info, &ascent, &descent, &line_gap);
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
     int baseline = y + (int)((float)ascent * scale);
 
     float cx = (float)x;
     const char *p = s;
     int prev_cp = 0;
     while (*p) {
-        int cp = ttf_codepoint(r, utf8_decode(&p));
+        int cp = ttf_codepoint(font, utf8_decode(&p));
         if (!cp) {
             continue;
         }
         if (prev_cp) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&r->font.info, prev_cp, cp) * scale;
+            cx += (float)stbtt_GetCodepointKernAdvance(&font->info, prev_cp, cp) * scale;
         }
 
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        unsigned char *bitmap = stbtt_GetCodepointBitmap(&r->font.info, scale, scale, cp, &w, &h, &xoff, &yoff);
+        unsigned char *bitmap = stbtt_GetCodepointBitmap(&font->info, scale, scale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             int gx = (int)cx + xoff;
             int gy = baseline + yoff;
@@ -2403,7 +2460,7 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
         }
 
         int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&r->font.info, cp, &advance, &lsb);
+        stbtt_GetCodepointHMetrics(&font->info, cp, &advance, &lsb);
         cx += (float)advance * scale;
         prev_cp = cp;
     }
@@ -2474,7 +2531,7 @@ static int glyph_scale(Runner *r) {
 }
 
 static int text_width(Runner *r, const char *s) {
-    if (r->font.loaded) {
+    if (current_ttf_font(r)) {
         return ttf_text_width(r, s);
     }
     int scale = glyph_scale(r);
@@ -2490,14 +2547,14 @@ static int text_width(Runner *r, const char *s) {
 }
 
 static int text_height(Runner *r) {
-    if (r->font.loaded) {
+    if (current_ttf_font(r)) {
         return ttf_text_height(r);
     }
     return 7 * glyph_scale(r);
 }
 
 static void draw_text(Runner *r, int x, int y, const char *s, int gray) {
-    if (r->font.loaded) {
+    if (current_ttf_font(r)) {
         ttf_draw_text(r, x, y, s, gray);
         return;
     }
@@ -2708,6 +2765,17 @@ static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, 
         r->font_size = js_int_arg(ctx, argv, 0, 18);
         if (r->font_size < 7) {
             r->font_size = 7;
+        }
+    }
+    r->active_font = r->font.loaded ? &r->font : NULL;
+    if (argc > 1 && JS_IsString(argv[1])) {
+        const char *name = JS_ToCString(ctx, argv[1]);
+        if (name) {
+            if ((strcmp(name, "mono") == 0 || strcmp(name, "monospace") == 0) &&
+                r->mono_font.loaded) {
+                r->active_font = &r->mono_font;
+            }
+            JS_FreeCString(ctx, name);
         }
     }
     return JS_UNDEFINED;
@@ -7436,7 +7504,7 @@ int main(int argc, char **argv) {
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
     init_screen_metrics(&r, &opts);
-    init_ttf_font(&r, &opts);
+    init_ttf_fonts(&r, &opts);
 
     printf("berrry-js-runner\n");
     printf("widget=%s\n", opts.widget_path);
@@ -7449,6 +7517,7 @@ int main(int argc, char **argv) {
     printf("refresh=%s full_first=%d full_every=%d\n",
            refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
+    printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
 
     JSRuntime *rt = JS_NewRuntime();

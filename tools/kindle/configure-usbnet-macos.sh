@@ -21,7 +21,7 @@ echo "Route to Kindle:"
 route -n get "$KINDLE_IP" | sed -n '1,8p'
 echo
 echo "Ping:"
-ping -c 1 -W 1000 "$KINDLE_IP"
+ping -c 1 -W 1000 "$KINDLE_IP" || true
 echo
 echo "SSH port:"
-nc -vz -G 2 "$KINDLE_IP" 22
+nc -vz -G 2 "$KINDLE_IP" 22 || true

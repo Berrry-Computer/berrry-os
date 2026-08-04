@@ -237,7 +237,7 @@ Design decisions needed:
 | Area               | Decision Needed                                      |
 +--------------------+------------------------------------------------------+
 | Watchdog           | Restart automatically or stay dead after a crash?    |
-| Amazon handoff     | Whether to stay raw-fb or add an appmgr booklet.     |
+| Amazon handoff     | Finish Codex/watchdog smokes, then default booklet.  |
 | Screen recovery    | Failure-only refresh/inversion escalation policy.    |
 | Updates            | In-place rsync, versioned bundle, or rollback slots. |
 | State migration    | When installers may rewrite state/schema files.      |
@@ -253,8 +253,9 @@ Proposed direction:
 - Preserve user state by default; destructive cleanup must be explicit.
 - Keep the KUAL/USBNet stop path boring: no `eips -c` banner, restore the saved
   appmgr context/view, then full-refresh the panel.
-- Consider a registered Berrry launcher booklet later so appmgr owns the
-  foreground/return lifecycle the same way it owns KUAL.
+- Promote the registered Berrry launcher booklet after Codex and repeated
+  launch/return/watchdog tests pass. Home and Terminal already launch/stop
+  through appmgr like KUAL on the Paperwhite 5 test device.
 ```
 
 Exit criteria:
@@ -262,6 +263,8 @@ Exit criteria:
 ```text
 - User can update, roll back, stop, restart, and import logs without SSH.
 - A bad render cannot leave the Kindle stuck on an inverted white screen.
+- Booklet lifecycle can stop the framebuffer runner and return to Amazon UI
+  without the raw recovery shim.
 ```
 
 ## Explicitly Postponed

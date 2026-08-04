@@ -93,6 +93,7 @@ mkdir -p \
   "$LOG_DIR" \
   "$SMOKE_ROOT/apps/smoke/parent@full" \
   "$SMOKE_ROOT/apps/smoke/keymap@full" \
+  "$SMOKE_ROOT/apps/smoke/fontmono@full" \
   "$SMOKE_ROOT/apps/smoke/press@full" \
   "$SMOKE_ROOT/apps/smoke/dragparent@full" \
   "$SMOKE_ROOT/widgets/smoke/dragchild@small" \
@@ -137,6 +138,19 @@ module.exports = {
     ctx.setFont(24);
     ctx.fillText('keys=' + env.state.keys.length, 20, 40);
     ctx.fillText('texts=' + env.state.texts.length, 20, 70);
+  }
+};
+JS
+
+cat > "$SMOKE_ROOT/apps/smoke/fontmono@full/index.js" <<'JS'
+module.exports = {
+  render: function(ctx, env) {
+    ctx.setFont(24, 'mono');
+    env.state.iWidth = ctx.measureText('i').width;
+    env.state.wWidth = ctx.measureText('W').width;
+    env.state.monoEqual = env.state.iWidth === env.state.wWidth;
+    ctx.setColor(0);
+    ctx.fillText('mono=' + env.state.iWidth + '/' + env.state.wWidth, 20, 40);
   }
 };
 JS
@@ -205,6 +219,7 @@ NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
 TERMINAL="$JS_ROOT/apps/system/terminal@full/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
+FONTMONO="$SMOKE_ROOT/apps/smoke/fontmono@full/index.js"
 PRESS="$SMOKE_ROOT/apps/smoke/press@full/index.js"
 DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 
@@ -253,6 +268,9 @@ if grep -F '"shift"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
   cat "$STATE_DIR/keymap.json" >&2 || true
   fail "keyboard control hits leaked as text"
 fi
+
+run_smoke_runner font-mono fontmono "$FONTMONO" >/dev/null
+expect_file "$STATE_DIR/fontmono.json" "\"monoEqual\": true"
 
 log="$(run_smoke_runner drag-child drag "$DRAGPARENT" --drag 70,90:140,160)"
 expect_log "$log" "input_drag=70,90:140,160"

@@ -148,7 +148,7 @@ validate_target() {
       ;;
     *)
       echo "unknown target: $1" >&2
-      echo "usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date]" >&2
+      echo "usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date] | stop | kill | status | logs | recover" >&2
       exit 2
       ;;
   esac
@@ -291,6 +291,9 @@ case "$cmd" in
       restore_appmgr_surface current
     fi
     ;;
+  kill)
+    stop_runner
+    ;;
   status)
     show_status
     ;;
@@ -301,7 +304,7 @@ case "$cmd" in
     recover_screen
     ;;
   *)
-    echo "usage: $0 start|restart|stop|status|logs|recover [target|lines]" >&2
+    echo "usage: $0 start|restart|stop|kill|status|logs|recover [target|lines]" >&2
     exit 2
     ;;
 esac

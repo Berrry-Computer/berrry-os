@@ -1297,8 +1297,78 @@ The current Berrry stop/recover path compensates for that gap:
 
 The important rule is that normal `stop` must not call `eips -c` or paint a
 debug status message. Those direct writes can leave a white/stale panel until
-Amazon repaints. Long term, a Berrry launcher booklet registered through
-appmgr would be closer to KUAL and should replace this handoff shim.
+Amazon repaints. A Berrry launcher booklet registered through appmgr is now the
+preferred long-term handoff and should replace this raw-fb restore shim after
+on-device verification.
+
+Experimental registered booklet path:
+
+```text
+Host build:
+  tools/kindle/build-berrry-booklet.sh
+  tools/kindle/build-berrry-os-extension.sh
+
+Install/register:
+  tools/kindle/install-berrry-booklet-usbnet.sh --install-only
+
+Launch:
+  tools/kindle/install-berrry-booklet-usbnet.sh home
+  tools/kindle/install-berrry-booklet-usbnet.sh terminal
+  tools/kindle/install-berrry-booklet-usbnet.sh codex
+
+Kindle app id:
+  com.berrry.os.booklet
+
+On-device log:
+  /mnt/us/extensions/berrry-os/reports/berrry-booklet.log
+```
+
+The booklet is currently a headless Java Kindle booklet. Appmgr owns the
+lifecycle; the Berrry framebuffer runner owns the visible UI. The host launcher
+writes the requested target to
+`/mnt/us/extensions/berrry-os/state/booklet-target.txt` before starting the app,
+so load-time launch still has the right target even if this firmware does not
+deliver the URI to `b(URI)`.
+
+Its lifecycle callbacks call `berrry-os-control.sh kill`, which only stops the
+Berrry framebuffer runner; that leaves appmgr responsible for returning to the
+Amazon-owned surface. The older KUAL/USBNet `stop` path remains available for
+raw-fb sessions where Berrry must restore the saved surface itself.
+
+KUAL's privileged command path was inspected locally from `KUALBooklet.jar`.
+It writes a temporary `/tmp/klauncher_background-*.sh` script and runs it through
+`/var/local/mkk/su -s /bin/ash -c <script>` when `/var/local/mkk/gandalf`
+exists. The Berrry booklet mirrors that model with `/tmp/berrry-booklet-*.sh`;
+this is required because a plain booklet shell cannot access `/dev/fb0` or
+`/dev/input/event1` on this device.
+
+Current status on 2026-08-04: `BerrryBooklet.jar` builds locally, is packaged
+into `/mnt/us/extensions/berrry-os/bin/`, and appreg registration was verified
+on-device. Home and Terminal launch through appmgr on the Paperwhite 5 test
+device with `fb=yes`, `interactive_grab=1`, and `surface=1236x1648`; Terminal
+starts the Alpine-backed shell. Stopping `app://com.berrry.os.booklet` kills the
+root framebuffer runner through the booklet lifecycle and returns ownership to
+appmgr. The first AWT UI attempt failed because this Kindle JVM lacks
+`java.awt.Label`, so the wrapper is headless for now. Codex launch and longer
+repeated launch/return/watchdog tests are still pending before this fully
+replaces the raw KUAL live launcher.
+
+Terminal font parity:
+
+```text
+Android:
+  ctx.setFont(size, "mono") -> terminal font renderer
+  first choice: bundled Hack-Regular.ttf, then mono.ttf, then DroidSansMono.ttf
+
+Kindle:
+  ctx.setFont(size, "mono") -> Kindle runner mono_font
+  first choices: extension fonts/mono.ttf or DroidSansMono.ttf
+  device fallback: /usr/java/lib/fonts/Cadia-Mono.ttf, then other Kindle mono faces
+  override: BERRRY_KINDLE_MONO_FONT=/path/to/font.ttf
+```
+
+`measureText()` and `fillText()` both use the active face, so terminal cell
+widths are measured with the same monospace font that renders the glyphs.
 
 Live Home performance check on 2026-08-02 UTC:
 
@@ -1903,6 +1973,38 @@ M17: Batched JS input policy hook.
 - Remaining input-policy gaps: move more promoted apps off render-time input,
   add explicit smokes for `onInput` widgets on Android and Kindle, and preserve
   press-feedback visuals when a renderer clears the input pulse before drawing.
+
+M18: registered appmgr booklet prototype.
+
+- Add `tools/kindle/booklet/src/com/berrry/os/booklet/BerrryBooklet.java`, an
+  experimental headless Kindle booklet that launches Berrry Home, Terminal, or
+  Codex through the persistent extension control script.
+- Add `tools/kindle/build-berrry-booklet.sh`; it compiles against the Kindle
+  framework jar (`kaf.jar`) when present locally, or imports it over USBNet.
+- Package `BerrryBooklet.jar` into the persistent extension bundle so the
+  Kindle appreg row can point at `/mnt/us/extensions/berrry-os/bin/`.
+- Add `tools/kindle/install-berrry-booklet-usbnet.sh`; it installs the
+  extension, registers `com.berrry.os.booklet` in `/var/local/appreg.db`, and
+  writes `state/booklet-target.txt` before launching
+  `app://com.berrry.os.booklet?target=...`.
+- Add a runner-only `kill` action to `berrry-os-control.sh` for booklet
+  stop/destroy callbacks. Normal raw-fb `stop` still performs saved-surface
+  recovery.
+- Add bounded USBNet connect timeouts to SSH/SCP helpers so disconnected
+  installs fail quickly instead of hanging for minutes.
+- Add a KUAL-style privileged launcher path inside the booklet:
+  `/var/local/mkk/su -s /bin/ash -c /tmp/berrry-booklet-*.sh`.
+- Stop and unload any already-loaded `com.berrry.os.booklet` instance during
+  install so appmgr cannot keep running a stale Java class after the jar changes.
+- Add Kindle runner mono font support. `ctx.setFont(size, "mono")` now selects a
+  separate `mono_font` face and the host smoke verifies equal-width mono
+  measurement.
+- Status: local booklet build, extension packaging, shell syntax checks, host
+  smokes, on-device appreg registration, Home launch, Terminal launch, and
+  appmgr stop/return passed on 2026-08-04. The AWT UI prototype failed on device
+  because `java.awt.Label` is absent; the current wrapper is headless. Codex and
+  longer repeated launch/return/watchdog smokes are still pending before
+  promotion.
 
 Remaining plan, excluding explicit postponements:
 

@@ -6,12 +6,13 @@ ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
 USER="${KINDLE_USBNET_USER:-root}"
 HOST="${KINDLE_USBNET_KINDLE_IP:-192.168.15.244}"
+CONNECT_TIMEOUT="${KINDLE_USBNET_CONNECT_TIMEOUT:-5}"
 REMOTE="/mnt/us/extensions/berrry-os/bin/berrry-os-control.sh"
 
 mkdir -p "$ARTIFACT_DIR"
 
 usage() {
-  echo "Usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date] | stop | status | logs [lines] | recover | import" >&2
+  echo "Usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|clock|date] | stop | kill | status | logs [lines] | recover | import" >&2
 }
 
 validate_target() {
@@ -33,6 +34,10 @@ scp_from_kindle() {
   scp \
     -o StrictHostKeyChecking=accept-new \
     -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    -o ConnectTimeout="$CONNECT_TIMEOUT" \
+    -o ConnectionAttempts=1 \
+    -o ServerAliveInterval=5 \
+    -o ServerAliveCountMax=1 \
     "$USER@$HOST:$remote_path" \
     "$local_path" 2>/dev/null || true
 }
@@ -81,7 +86,7 @@ case "$ACTION" in
       REMOTE_CMD="$REMOTE logs"
     fi
     ;;
-  stop|status|recover)
+  stop|kill|status|recover)
     REMOTE_CMD="$REMOTE $ACTION"
     ;;
   import)
@@ -101,12 +106,20 @@ run_status=0
 ssh \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ConnectionAttempts=1 \
+  -o ServerAliveInterval=5 \
+  -o ServerAliveCountMax=1 \
   "$USER@$HOST" \
   "$REMOTE_CMD" || run_status=$?
 
 case "$ACTION" in
-  start|restart|stop|status|logs|recover)
-    import_reports
+  start|restart|stop|kill|status|logs|recover)
+    if [ "$run_status" -eq 0 ]; then
+      import_reports
+    else
+      echo "Skipped report import because Kindle command failed with status $run_status" >&2
+    fi
     ;;
 esac
 
