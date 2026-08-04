@@ -9113,6 +9113,16 @@ int main(int argc, char **argv) {
             goto done;
         }
     } else {
+        /* On device a frame is always on screen before a tap can land, so a
+         * widget may legitimately rely on state its render published (hit-zone
+         * targets, page counts). --hit injects an id with no such frame, so
+         * render one first to match; --tap/--hold already do. */
+        if (opts.input_hit && !opts.tap_enabled && !opts.hold_enabled) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+                goto done;
+            }
+        }
         if (opts.tap_enabled && !opts.input_hit) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {

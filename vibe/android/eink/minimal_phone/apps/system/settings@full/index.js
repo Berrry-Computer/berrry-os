@@ -15,12 +15,24 @@ module.exports = {
     initState(env, { selected: -1 });
   },
 
+  // Input is handled here; render() is draw-only.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function() {
+      if (handleBack(env)) return true;
+      var hit = env.input.hit;
+      if (hit && hit.indexOf('set:') === 0) {
+        var parts = hit.split(':');
+        env.state.settings[parts[1]] = parts[2];
+        return true;
+      }
+      return false;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -96,12 +108,6 @@ module.exports = {
       }
     }
 
-    // Handle setting changes
-    if (env.input.hit && env.input.hit.indexOf('set:') === 0) {
-      var parts = env.input.hit.split(':');
-      s.settings[parts[1]] = parts[2];
-    }
-
     // About section
     var infoY = y + items.length * rowH + GAP * 2;
     ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
@@ -116,9 +122,13 @@ module.exports = {
 
     ctx.setFont(FONT.body);
     var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
+    // Report the real panel, not a hardcoded Minimal Phone one — the Kindle is
+    // 1236x1648 @300dpi and used to be described as 600x800.
+    var scr = env.screen || {};
+    var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
     var infoLines = [
       'Vibe OS v0.1',
-      'Display: 600 x 800 e-ink',
+      'Display: ' + W + ' x ' + H + dpi + ' e-ink',
       'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
     ];
     var infoLineM = ctx.measureText(infoLines[0]);

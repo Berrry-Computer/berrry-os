@@ -70,6 +70,59 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only. Row ids are page-relative
+  // indices into a list only render can build, so render publishes the row
+  // targets through env.cache for this handler to resolve.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (handleBack(env)) return true;
+
+    var field = fieldInput(env, s, 'inputPath', {
+      id: 'path_input', focusKey: 'inputFocus', hideOnSubmit: true
+    });
+    if (field.submitted && s.inputPath) { openPath(env, s, s.inputPath); return true; }
+
+    if (hit === 'top_btn') { setDirectory(s, VIBE_ROOT); return true; }
+    if (hit === 'go_btn' && s.inputPath) { openPath(env, s, s.inputPath); return true; }
+
+    if (hit && hit.indexOf('row:') === 0) {
+      var targets = env.cache('rowTargets') || {};
+      var row = targets[hit.slice(4)];
+      if (!row) return false;
+      if (row.isDir) setDirectory(s, row.path);
+      else env.navigate('view.file@full()', { path: row.path });
+      return true;
+    }
+
+    var totalPages = env.cache('totalPages') || 1;
+    var before = s.page || 0;
+    var page = before;
+    var sw = input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') page++;
+      if (sw.dir === 'right') page--;
+    }
+    var key = input.key;
+    if (!s.inputFocus) {
+      if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') page++;
+      if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') page--;
+    }
+    if (hit === '_page_next') page++;
+    if (hit === '_page_prev') page--;
+    s.page = Math.max(0, Math.min(page, totalPages - 1));
+    return s.page !== before || field.changed;
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -78,8 +131,6 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-
-    if (handleBack(env)) return;
 
     var y = drawHeader(ctx, env, titleFor(s.path));
     y += GAP;
@@ -91,9 +142,10 @@ module.exports = {
     var inputCols = layoutX(PAD, W - PAD * 2).split([topW, -1, goW], GAP);
 
     drawButton(ctx, env, 'Top', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
-    var pathField = inputField(ctx, env, s, 'inputPath', {
+    inputField(ctx, env, s, 'inputPath', {
       id: 'path_input',
       focusKey: 'inputFocus',
+      managed: true,
       x: inputCols[1].x,
       y: y,
       w: inputCols[1].w,
@@ -103,19 +155,8 @@ module.exports = {
       focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
       hideOnSubmit: true
     });
-    if (pathField.submitted && s.inputPath) {
-      openPath(env, s, s.inputPath);
-      return;
-    }
     var goPressed = env.input.pressed === 'go_btn';
     drawButton(ctx, env, 'GO', inputCols[2].x, y, inputCols[2].w, fieldH, 'go_btn', { filled: goPressed });
-
-    if (env.input.hit === 'top_btn') {
-      setDirectory(s, VIBE_ROOT);
-    } else if (env.input.hit === 'go_btn' && s.inputPath) {
-      openPath(env, s, s.inputPath);
-      return;
-    }
 
     y += fieldH + GAP * 2;
     var ruleH = uiControlStroke(env);
@@ -152,27 +193,13 @@ module.exports = {
     if (s.page == null) s.page = 0;
     if (s.page >= totalPages) s.page = totalPages - 1;
     if (s.page < 0) s.page = 0;
-
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left') s.page = Math.min(s.page + 1, totalPages - 1);
-      if (sw.dir === 'right') s.page = Math.max(s.page - 1, 0);
-    }
-    var key = env.input.key;
-    if (!s.inputFocus) {
-      if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') {
-        s.page = Math.min(s.page + 1, totalPages - 1);
-      }
-      if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') {
-        s.page = Math.max(s.page - 1, 0);
-      }
-    }
-    if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
-    if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
+    // onInput cannot rebuild the row list, so publish what it needs to clamp.
+    env.cache('totalPages', totalPages);
 
     var start = s.page * rowsPerPage;
     var end = Math.min(start + rowsPerPage, rows.length);
 
+    var rowTargets = {};
     ctx.clip(0, y, W, listH);
     if (!entries) {
       ctx.setFont(FONT.body);
@@ -206,15 +233,11 @@ module.exports = {
         ctx.fillText(truncateText(ctx, label, labelW), PAD, labelY);
         if (pressed) ctx.setColor('#000000');
         env.hitZone(0, ry, W, rowH, rowId);
-        if (env.input.hit === rowId) {
-          if (row.isDir) setDirectory(s, row.path);
-          else env.navigate('view.file@full()', { path: row.path });
-          ctx.unclip();
-          return;
-        }
+        rowTargets[String(r)] = { path: row.path, isDir: !!row.isDir };
       }
     }
     ctx.unclip();
+    env.cache('rowTargets', rowTargets);
 
     drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
   },

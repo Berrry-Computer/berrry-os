@@ -8,9 +8,14 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    if (handleBack(env)) return;
+  // Input is handled here; render() is draw-only.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function() {
+      return handleBack(env);
+    });
+  },
 
+  render(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -91,9 +96,17 @@ module.exports = {
     // Device info
     drawSection('Device');
 
-    drawRow('Model', 'Minimal Phone');
-    drawRow('Display', '600 x 800 e-ink');
-    drawRow('Input', 'QWERTY + Touch');
+    // Everything here used to be hardcoded to the Minimal Phone, so the Kindle
+    // reported someone else's hardware. Read the panel and capabilities instead.
+    var kindle = isEinkSlow(env);
+    var caps = env.capabilities || {};
+    var scr = env.screen || {};
+    var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
+    var input = caps.hardwareKeyboard === false ? 'Touch' : 'QWERTY + Touch';
+    if (caps.overlayKeyboard && caps.hardwareKeyboard === false) input = 'Touch + on-screen keys';
+    drawRow('Model', kindle ? 'Kindle' : 'Minimal Phone');
+    drawRow('Display', env.w + ' x ' + env.h + dpi + ' e-ink');
+    drawRow('Input', input);
 
     drawDivider();
 
@@ -101,8 +114,8 @@ module.exports = {
     drawSection('Software');
 
     drawRow('OS', 'Vibe OS v0.1');
-    drawRow('Renderer', 'Canvas / ABGR');
-    drawRow('Scripting', 'JavaScriptCore');
+    drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : 'Canvas / ABGR');
+    drawRow('Scripting', kindle ? 'QuickJS' : 'JavaScriptCore');
 
     drawDivider();
 
