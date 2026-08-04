@@ -22,6 +22,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Rect;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
@@ -108,11 +109,27 @@ public class VibeNativeActivity extends NativeActivity {
      * stay broken until restart. When a hardware keyboard is available we simply
      * never connect the IME; hardware keys then flow through NativeActivity's
      * native input queue with their true keycodes/scancodes intact.
+     *
+     * Detection: we enumerate InputDevices and look for a physical (non-virtual)
+     * alphabetic keyboard directly. The earlier Configuration probe also required
+     * hardKeyboardHidden != HARDKEYBOARDHIDDEN_YES, but the Minimal Phone's
+     * always-on builtin aw9523b keyboard reports hardKeyboardHidden == YES (a
+     * well-known Android quirk for non-slider builtin keyboards), so that check
+     * returned false and the IME got attached anyway — reintroducing the panel
+     * and breaking Alt/right-shift combos. Querying InputDevice.getKeyboardType()
+     * sidesteps the flaky "hidden" flag entirely.
      */
     private boolean hasHardwareKeyboard() {
-        Configuration c = getResources().getConfiguration();
-        return c.keyboard == Configuration.KEYBOARD_QWERTY
-            && c.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice dev = InputDevice.getDevice(id);
+            if (dev == null || dev.isVirtual()) continue;
+            if (dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                return true;
+            }
+        }
+        // Fallback: trust the config's keyboard class even if the "hidden" flag
+        // is unreliable. NOKEYS means genuinely no hardware keyboard.
+        return getResources().getConfiguration().keyboard == Configuration.KEYBOARD_QWERTY;
     }
 
     public String inputDebugState() {
