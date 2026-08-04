@@ -6932,30 +6932,19 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     }
                     set_env_press_feedback_input(ctx, env_obj, sx, sy,
                                                  touch_pressed_hit[0] ? touch_pressed_hit : NULL);
-                    int defer_feedback = module_has_on_input(ctx, *modp) &&
-                                         str_starts_with(touch_pressed_hit, "kbd:");
-                    if (defer_feedback) {
-                        if (r->key_trace_active_id > 0) {
-                            printf("key_trace id=%d phase=feedback_deferred dt=%lld\n",
-                                   r->key_trace_active_id,
-                                   monotonic_ms() - r->key_trace_active_start_ms);
-                            fflush(stdout);
-                        }
-                    } else {
-                        long long feedback_render_ms = 0;
-                        long long feedback_refresh_ms = 0;
-                        if (render_feedback_frame(ctx, r, *modp, ctx_obj, env_obj,
-                                                  opts->report_each_frame,
-                                                  &feedback_render_ms, &feedback_refresh_ms) != 0) {
-                            close_input_fd(fd, grabbed);
-                            return -1;
-                        }
-                        if (r->key_trace_active_id > 0) {
-                            printf("key_trace id=%d phase=feedback render_ms=%lld refresh_ms=%lld dt=%lld\n",
-                                   r->key_trace_active_id, feedback_render_ms, feedback_refresh_ms,
-                                   monotonic_ms() - r->key_trace_active_start_ms);
-                            fflush(stdout);
-                        }
+                    long long feedback_render_ms = 0;
+                    long long feedback_refresh_ms = 0;
+                    if (render_feedback_frame(ctx, r, *modp, ctx_obj, env_obj,
+                                              opts->report_each_frame,
+                                              &feedback_render_ms, &feedback_refresh_ms) != 0) {
+                        close_input_fd(fd, grabbed);
+                        return -1;
+                    }
+                    if (r->key_trace_active_id > 0) {
+                        printf("key_trace id=%d phase=feedback render_ms=%lld refresh_ms=%lld dt=%lld\n",
+                               r->key_trace_active_id, feedback_render_ms, feedback_refresh_ms,
+                               monotonic_ms() - r->key_trace_active_start_ms);
+                        fflush(stdout);
                     }
                     if (opts->report_each_frame) {
                         printf("interactive_press=%d,%d pressed=%s\n",
