@@ -199,7 +199,7 @@ module.exports = {
       ]))
       drawWeightedRow([
         { label: 'Tab', hit: 'kbd:tab', weight: 1.15 }
-      ].concat(charItems('asdfghjkl'.split('')), [
+      ].concat(charItems(['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', "'"]), [
         { label: 'Enter', hit: 'kbd:enter', weight: 1.55 }
       ]))
       drawWeightedRow([

@@ -272,7 +272,8 @@ fi
 log="$(run_runner keyboard-symbols keyboard "$KEYBOARD" --hit kbd:symbols)"
 expect_log "$log" "hit_zones=41"
 log="$(run_runner keyboard-abc keyboard "$KEYBOARD" --hit kbd:abc)"
-expect_log "$log" "hit_zones=40"
+# ABC and 123 layers use the same key count per row, so zone counts must match.
+expect_log "$log" "hit_zones=41"
 
 run_smoke_runner font-mono fontmono "$FONTMONO" >/dev/null
 expect_file "$STATE_DIR/fontmono.json" "\"monoEqual\": true"
@@ -306,7 +307,7 @@ expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
 
 log="$(run_runner terminal-keyboard terminal "$TERMINAL" --hit keyboard_btn)"
 expect_log "$log" "input_hit=keyboard_btn"
-expect_log "$log" "hit_zones=43"
+expect_log "$log" "hit_zones=44"
 
 log="$(run_runner terminal-keyboard-symbols terminal "$TERMINAL" --hit kbd:symbols)"
 expect_log "$log" "input_hit=kbd:symbols"
@@ -314,7 +315,7 @@ expect_log "$log" "hit_zones=44"
 
 log="$(run_runner terminal-keyboard-abc terminal "$TERMINAL" --hit kbd:abc)"
 expect_log "$log" "input_hit=kbd:abc"
-expect_log "$log" "hit_zones=43"
+expect_log "$log" "hit_zones=44"
 
 printf '{"page":0}\n' > "$STATE_DIR/home.json"
 log="$(run_runner home-swipe home "$HOME" --swipe left)"
