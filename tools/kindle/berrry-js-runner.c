@@ -234,6 +234,12 @@ typedef struct {
     long long key_trace_write_start_ms;
     char key_trace_write_hit[HIT_ID_LEN];
     int pending_render;
+    int pending_keyboard_input;
+    char pending_keyboard_hit[HIT_ID_LEN];
+    int pending_keyboard_touch_active;
+    int pending_keyboard_touch_x;
+    int pending_keyboard_touch_y;
+    char pending_keyboard_touch_type[16];
 } Runner;
 
 typedef struct {
@@ -3012,6 +3018,45 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+static int is_keyboard_hit_id(const char *hit) {
+    return hit && strncmp(hit, "kbd:", 4) == 0;
+}
+
+static void runner_clear_pending_keyboard_input(Runner *r) {
+    if (!r) return;
+    r->pending_keyboard_input = 0;
+    r->pending_keyboard_hit[0] = '\0';
+    r->pending_keyboard_touch_active = 0;
+    r->pending_keyboard_touch_x = 0;
+    r->pending_keyboard_touch_y = 0;
+    r->pending_keyboard_touch_type[0] = '\0';
+}
+
+static void runner_capture_pending_keyboard_input(Runner *r, const char *hit,
+                                                  int touch_active, int touch_x, int touch_y,
+                                                  const char *touch_type) {
+    if (!r || !is_keyboard_hit_id(hit)) return;
+    r->pending_keyboard_input = 1;
+    snprintf(r->pending_keyboard_hit, sizeof(r->pending_keyboard_hit), "%s", hit);
+    r->pending_keyboard_touch_active = touch_active ? 1 : 0;
+    r->pending_keyboard_touch_x = touch_x;
+    r->pending_keyboard_touch_y = touch_y;
+    snprintf(r->pending_keyboard_touch_type, sizeof(r->pending_keyboard_touch_type), "%s",
+             touch_type && *touch_type ? touch_type : "tap");
+}
+
+static void runner_capture_pending_keyboard_from_batch(Runner *r, const InputEventBatch *batch) {
+    if (!r || !batch) return;
+    for (int i = 0; i < batch->count; i++) {
+        const QueuedInputEvent *ev = &batch->items[i];
+        if (is_keyboard_hit_id(ev->hit)) {
+            runner_capture_pending_keyboard_input(r, ev->hit, ev->touch_active,
+                                                  ev->touch_x, ev->touch_y,
+                                                  ev->touch_type[0] ? ev->touch_type : ev->kind);
+        }
+    }
+}
+
 static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
                                int touch_active, int touch_x, int touch_y,
                                const char *touch_type) {
@@ -3059,7 +3104,7 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
     JS_SetPropertyStr(ctx, input, "pressed", touch_active && hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "events", JS_UNDEFINED);
 
-    int keyboard_hit = hit && strncmp(hit, "kbd:", 4) == 0;
+    int keyboard_hit = is_keyboard_hit_id(hit);
     if (keyboard_hit && (strcmp(hit, "kbd:escape") == 0 || strcmp(hit, "kbd:hide") == 0)) {
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardSuppressed", JS_NewBool(ctx, 1));
     } else if (touch_active && !keyboard_hit) {
@@ -6134,6 +6179,7 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     int should_show = JS_ToBool(ctx, visible);
     JS_FreeValue(ctx, visible);
     if (!should_show) {
+        runner_clear_pending_keyboard_input(r);
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
@@ -6141,6 +6187,7 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     JSValue render_fn = JS_GetPropertyStr(ctx, env_obj, "render");
     if (!JS_IsFunction(ctx, render_fn)) {
         JS_FreeValue(ctx, render_fn);
+        runner_clear_pending_keyboard_input(r);
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
@@ -6157,6 +6204,7 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     int keyboard_w = r->width - pad * 2;
     if (keyboard_w <= 0 || keyboard_h <= 0) {
         JS_FreeValue(ctx, render_fn);
+        runner_clear_pending_keyboard_input(r);
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
         return 0;
     }
@@ -6177,9 +6225,22 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     JS_SetPropertyStr(ctx, opts, "embedded", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, opts, "params", params);
 
+    int had_pending_keyboard = r->pending_keyboard_input;
+    if (had_pending_keyboard) {
+        set_env_input_kind(ctx, env_obj, r->pending_keyboard_hit,
+                           r->pending_keyboard_touch_active,
+                           r->pending_keyboard_touch_x,
+                           r->pending_keyboard_touch_y,
+                           r->pending_keyboard_touch_type[0] ? r->pending_keyboard_touch_type : "tap");
+    }
+
     JSValue spec = JS_NewString(ctx, "input.keyboard@medium()");
     JSValue args[2] = { spec, opts };
     JSValue ret = JS_Call(ctx, render_fn, env_obj, 2, args);
+    if (had_pending_keyboard) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        runner_clear_pending_keyboard_input(r);
+    }
     JS_FreeValue(ctx, spec);
     JS_FreeValue(ctx, opts);
     JS_FreeValue(ctx, render_fn);
@@ -6295,7 +6356,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                    RouteStack *route_stack, const char *hit, int touch_active,
                                    int touch_x, int touch_y, const char *touch_type,
                                    int render_cleanup) {
-    int key_trace = hit && str_starts_with(hit, "kbd:");
+    int key_trace = is_keyboard_hit_id(hit);
     int trace_id = 0;
     long long trace_start_ms = 0;
     if (key_trace) {
@@ -6313,6 +6374,8 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         fflush(stdout);
     }
 
+    runner_capture_pending_keyboard_input(r, hit && *hit ? hit : NULL,
+                                          touch_active, touch_x, touch_y, touch_type);
     set_env_input_kind(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y,
                        touch_type);
     if (module_has_on_input(ctx, *modp)) {
@@ -6477,6 +6540,7 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         }
     }
 
+    runner_capture_pending_keyboard_from_batch(r, batch);
     JSValue events = js_input_events_array_from_batch(ctx, env_obj, batch);
     int render_needed = 0;
     long long input_start = monotonic_ms();

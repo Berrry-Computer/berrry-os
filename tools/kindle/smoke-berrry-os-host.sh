@@ -308,6 +308,14 @@ log="$(run_runner terminal-keyboard terminal "$TERMINAL" --hit keyboard_btn)"
 expect_log "$log" "input_hit=keyboard_btn"
 expect_log "$log" "hit_zones=43"
 
+log="$(run_runner terminal-keyboard-symbols terminal "$TERMINAL" --hit kbd:symbols)"
+expect_log "$log" "input_hit=kbd:symbols"
+expect_log "$log" "hit_zones=44"
+
+log="$(run_runner terminal-keyboard-abc terminal "$TERMINAL" --hit kbd:abc)"
+expect_log "$log" "input_hit=kbd:abc"
+expect_log "$log" "hit_zones=43"
+
 printf '{"page":0}\n' > "$STATE_DIR/home.json"
 log="$(run_runner home-swipe home "$HOME" --swipe left)"
 expect_log "$log" "interactive_swipe=left"
@@ -325,4 +333,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard, swipe, home drag, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard modes, swipe, home drag, renderer audit"
