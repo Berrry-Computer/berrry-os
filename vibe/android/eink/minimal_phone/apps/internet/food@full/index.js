@@ -276,17 +276,16 @@ module.exports = {
     }
 
     var fpad = uiFooterBottomPad(env);
-    var btnH = 42;
-    var btnW = 150;
-    var mapY = H - fpad - btnH;
+    var footTop = H - fpad;
     var rowH = 84;
     var gap = 8;
 
-    // Rows that fit without a pager vs. with a pager row reserved above the map button.
+    // Rows that fit with no pager vs. with a pager row reserved at the bottom.
+    // Tapping a row opens the map, so there's no separate map button.
     var pagerH = uiCompactPagerHeight(env);
-    var fitNoPager = Math.max(1, Math.floor((mapY - GAP - y) / (rowH + gap)));
+    var fitNoPager = Math.max(1, Math.floor((footTop - y) / (rowH + gap)));
     var multiPage = items.length > fitNoPager;
-    var listBottom = multiPage ? (mapY - GAP - pagerH - GAP) : (mapY - GAP);
+    var listBottom = multiPage ? (footTop - pagerH - GAP) : footTop;
     var rowsPerPage = Math.max(1, Math.floor((listBottom - y) / (rowH + gap)));
     var totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
 
@@ -316,13 +315,7 @@ module.exports = {
 
     ctx.setColor('#000000');
     if (totalPages > 1) {
-      drawPageIndicator(ctx, env, page, totalPages, PAD, mapY - GAP - pagerH, W - PAD * 2, pagerH);
-    }
-
-    ctx.setColor('#000000');
-    drawButton(ctx, env, 'Open map', (W - btnW) / 2, mapY, btnW, btnH, 'open_map', { filled: true });
-    if (env.input.hit === 'open_map' && _foodFile) {
-      openMap(env);
+      drawPageIndicator(ctx, env, page, totalPages, PAD, footTop - pagerH, W - PAD * 2, pagerH);
     }
   }
 };
