@@ -39,6 +39,13 @@
 #include "quickjs.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_SIMD
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_GIF
+#include "stb_image.h"
 
 typedef struct ModuleEntry {
     char *path;
@@ -132,6 +139,21 @@ typedef struct {
     unsigned long long size_sum;
     unsigned int file_count;
 } JsTreeStamp;
+
+/* One in-flight env.http request: a curl child whose stdout we poll. */
+#define MAX_HTTP_REQS 8
+#define HTTP_MAX_HEADERS 16
+
+typedef struct {
+    int active;
+    int fd;
+    pid_t pid;
+    char *buf;
+    size_t len;
+    size_t cap;
+    char *url;
+    JSValue callback;
+} HttpReq;
 
 typedef struct {
     uint32_t ch;
@@ -233,6 +255,9 @@ typedef struct {
     int hot_reload_dirty;
     int hot_reload_rearm;
     long long hot_reload_dirty_at_ms;
+    HttpReq http_reqs[MAX_HTTP_REQS];
+    int http_active;
+    char *clipboard_path;
     double ui_scale;
     int screen_dpi;
     int screen_w_mm;
@@ -394,6 +419,7 @@ static int path_exists(const char *path) {
 static char *realpath_or_dup(const char *path);
 static char *join_path(const char *a, const char *b);
 static void set_global_console(JSContext *ctx);
+static char *js_object_string_prop(JSContext *ctx, JSValueConst obj, const char *name);
 static int hot_reload_watch_arm(Runner *r, const Options *opts);
 static int hot_reload_uses_inotify(const Runner *r);
 static void hot_reload_watch_close(Runner *r);
@@ -2949,6 +2975,146 @@ static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, i
     return JS_UNDEFINED;
 }
 
+/* Dither modes match the Android renderer: 0 none, 1 atkinson, 2 bayer. */
+#define DITHER_NONE 0
+#define DITHER_ATKINSON 1
+#define DITHER_BAYER 2
+
+static int normalize_bayer_levels(int levels) {
+    if (levels < 2) return 2;
+    if (levels > 256) return 256;
+    int p = 1;
+    while ((p << 1) <= levels) p <<= 1;
+    return p < 2 ? 2 : p;
+}
+
+/* Scale an 8-bit luma buffer into the framebuffer at absolute coords, with the
+ * same dithering the Android renderer uses (fb_blit_luma). */
+static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
+                             int dx, int dy, int dw, int dh,
+                             int dither, int dither_levels) {
+    if (!r || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
+        return;
+    }
+
+    if (dither == DITHER_BAYER) {
+        static const uint8_t BAYER8[64] = {
+             0, 32,  8, 40,  2, 34, 10, 42,
+            48, 16, 56, 24, 50, 18, 58, 26,
+            12, 44,  4, 36, 14, 46,  6, 38,
+            60, 28, 52, 20, 62, 30, 54, 22,
+             3, 35, 11, 43,  1, 33,  9, 41,
+            51, 19, 59, 27, 49, 17, 57, 25,
+            15, 47,  7, 39, 13, 45,  5, 37,
+            63, 31, 55, 23, 61, 29, 53, 21
+        };
+        int levels = normalize_bayer_levels(dither_levels);
+        int max_q = levels - 1;
+        for (int y = 0; y < dh; y++) {
+            int sy = (int)((long long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+            for (int x = 0; x < dw; x++) {
+                int sx = (int)((long long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                int scaled = (int)srow[sx] * max_q;
+                int q = scaled / 255;
+                int rem = scaled - q * 255;
+                int t = BAYER8[((dy + y) & 7) * 8 + ((dx + x) & 7)] * 4 + 2;
+                if (q < max_q && rem > t) q++;
+                put_pixel(r, dx + x, dy + y, (q * 255 + max_q / 2) / max_q);
+            }
+        }
+        return;
+    }
+
+    if (dither != DITHER_ATKINSON) {
+        for (int y = 0; y < dh; y++) {
+            int sy = (int)((long long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+            for (int x = 0; x < dw; x++) {
+                int sx = (int)((long long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                put_pixel(r, dx + x, dy + y, srow[sx]);
+            }
+        }
+        return;
+    }
+
+    /* Atkinson: 1/8 of the error to each of 6 forward pixels, 1/4 dropped. */
+    size_t n = (size_t)dw * (size_t)dh;
+    int *buf = (int *)malloc(n * sizeof(int));
+    if (!buf) {
+        blit_luma_scaled(r, src, sw, sh, dx, dy, dw, dh, DITHER_NONE, dither_levels);
+        return;
+    }
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * sh / dh);
+        if (sy >= sh) sy = sh - 1;
+        const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * sw / dw);
+            if (sx >= sw) sx = sw - 1;
+            buf[(size_t)y * dw + x] = srow[sx];
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            size_t i = (size_t)y * dw + x;
+            int old = buf[i];
+            if (old < 0) old = 0; else if (old > 255) old = 255;
+            int nv = old < 128 ? 0 : 255;
+            int err = (old - nv) >> 3;
+            buf[i] = nv;
+            for (int k = 0; k < 6; k++) {
+                static const int OX[6] = { 1, 2, -1, 0, 1, 0 };
+                static const int OY[6] = { 0, 0,  1, 1, 1, 2 };
+                int X = x + OX[k], Y = y + OY[k];
+                if (X >= 0 && X < dw && Y >= 0 && Y < dh) {
+                    buf[(size_t)Y * dw + X] += err;
+                }
+            }
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            put_pixel(r, dx + x, dy + y, buf[(size_t)y * dw + x]);
+        }
+    }
+    free(buf);
+}
+
+/* opts.dither: 'none' | 'atkinson' | 'bayer'/'ordered'; levels via
+ * opts.levels / opts.ditherLevels / opts.grayLevels (same keys as Android). */
+static void parse_dither_options(JSContext *ctx, JSValueConst opts, int *dither, int *levels) {
+    if (!JS_IsObject(opts)) {
+        return;
+    }
+    JSValue dv = JS_GetPropertyStr(ctx, opts, "dither");
+    if (JS_IsString(dv)) {
+        const char *s = JS_ToCString(ctx, dv);
+        if (s) {
+            if (strcmp(s, "atkinson") == 0) *dither = DITHER_ATKINSON;
+            else if (strcmp(s, "bayer") == 0 || strcmp(s, "ordered") == 0) *dither = DITHER_BAYER;
+            else if (strcmp(s, "none") == 0) *dither = DITHER_NONE;
+            JS_FreeCString(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, dv);
+    static const char *level_keys[3] = { "levels", "ditherLevels", "grayLevels" };
+    for (int i = 0; i < 3; i++) {
+        JSValue lv = JS_GetPropertyStr(ctx, opts, level_keys[i]);
+        if (JS_IsNumber(lv)) {
+            int32_t v = 0;
+            if (JS_ToInt32(ctx, &v, lv) == 0 && v > 0) {
+                *levels = (int)v;
+            }
+        }
+        JS_FreeValue(ctx, lv);
+    }
+}
+
 static JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 7) {
@@ -2984,19 +3150,205 @@ static JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_UNDEFINED;
     }
 
-    Runner *r = runner(ctx);
-    const uint8_t *src = base + offset;
-    int out_x = r->draw_offset_x + dx;
-    int out_y = r->draw_offset_y + dy;
-    for (int y = 0; y < dh; y++) {
-        int sy = (int)((long long)y * sh / dh);
-        for (int x = 0; x < dw; x++) {
-            int sx = (int)((long long)x * sw / dw);
-            put_pixel(r, out_x + x, out_y + y, src[(size_t)sy * (size_t)sw + (size_t)sx]);
-        }
+    int dither = DITHER_NONE;
+    int dither_levels = 2;
+    if (argc >= 8) {
+        parse_dither_options(ctx, argv[7], &dither, &dither_levels);
     }
+
+    Runner *r = runner(ctx);
+    blit_luma_scaled(r, base + offset, sw, sh,
+                     r->draw_offset_x + dx, r->draw_offset_y + dy, dw, dh,
+                     dither, dither_levels);
     JS_FreeValue(ctx, array_buffer);
     return JS_UNDEFINED;
+}
+
+/* ---- images (stb_image, same JS surface as Android) ---- */
+
+#define IMAGE_MAX_PIXELS (24 * 1024 * 1024)
+
+static uint8_t *image_load_rgba(const char *path, int *out_w, int *out_h) {
+    if (!path || !*path) return NULL;
+    int w = 0, h = 0, channels = 0;
+    uint8_t *rgba = stbi_load(path, &w, &h, &channels, 4);
+    if (!rgba) return NULL;
+    if ((long long)w * h > IMAGE_MAX_PIXELS) {
+        stbi_image_free(rgba);
+        return NULL;
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return rgba;
+}
+
+static uint8_t *image_load_luma(const char *path, int *out_w, int *out_h) {
+    int w = 0, h = 0;
+    uint8_t *rgba = image_load_rgba(path, &w, &h);
+    if (!rgba) return NULL;
+    uint8_t *luma = (uint8_t *)malloc((size_t)w * (size_t)h);
+    if (!luma) {
+        stbi_image_free(rgba);
+        return NULL;
+    }
+    for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++) {
+        const uint8_t *p = rgba + i * 4;
+        /* Rec.601 luma, then flatten alpha onto white like the Android path. */
+        int v = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
+        int a = p[3];
+        luma[i] = (uint8_t)((v * a + 255 * (255 - a)) / 255);
+    }
+    stbi_image_free(rgba);
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return luma;
+}
+
+static JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    const char *path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    int w = 0, h = 0, channels = 0;
+    int ok = stbi_info(path, &w, &h, &channels);
+    JS_FreeCString(ctx, path);
+    if (!ok) return JS_NULL;
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+    return obj;
+}
+
+static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *format) {
+    int w = 0, h = 0;
+    uint8_t *data = NULL;
+    size_t len = 0;
+    int bpp = 1;
+    if (strcmp(format, "rgba") == 0) bpp = 4;
+    else if (strcmp(format, "rgb") == 0) bpp = 3;
+
+    if (bpp == 1) {
+        data = image_load_luma(path, &w, &h);
+        if (!data) return JS_NULL;
+        len = (size_t)w * (size_t)h;
+    } else {
+        uint8_t *rgba = image_load_rgba(path, &w, &h);
+        if (!rgba) return JS_NULL;
+        len = (size_t)w * (size_t)h * (size_t)bpp;
+        data = (uint8_t *)malloc(len);
+        if (!data) {
+            stbi_image_free(rgba);
+            return JS_NULL;
+        }
+        if (bpp == 4) {
+            memcpy(data, rgba, len);
+        } else {
+            for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++) {
+                data[i * 3 + 0] = rgba[i * 4 + 0];
+                data[i * 3 + 1] = rgba[i * 4 + 1];
+                data[i * 3 + 2] = rgba[i * 4 + 2];
+            }
+        }
+        stbi_image_free(rgba);
+    }
+
+    JSValue buf = JS_NewArrayBufferCopy(ctx, data, len);
+    free(data);
+    if (JS_IsException(buf)) {
+        return JS_NULL;
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
+    JS_FreeValue(ctx, global);
+    JSValue arr = JS_CallConstructor(ctx, ctor, 1, (JSValueConst *)&buf);
+    JS_FreeValue(ctx, ctor);
+    JS_FreeValue(ctx, buf);
+    if (JS_IsException(arr)) {
+        JS_FreeValue(ctx, arr);
+        return JS_NULL;
+    }
+
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+    JS_SetPropertyStr(ctx, obj, "format", JS_NewString(ctx, format));
+    JS_SetPropertyStr(ctx, obj, "data", arr);
+    return obj;
+}
+
+static JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    const char *path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    char format[8] = "luma";
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        char *fmt = js_object_string_prop(ctx, argv[1], "format");
+        if (fmt) {
+            if (strcmp(fmt, "rgb") == 0 || strcmp(fmt, "rgba") == 0 || strcmp(fmt, "luma") == 0) {
+                snprintf(format, sizeof(format), "%s", fmt);
+            }
+            free(fmt);
+        }
+    }
+    JSValue out = make_image_pixels(ctx, path, format);
+    JS_FreeCString(ctx, path);
+    return out;
+}
+
+static JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    const char *path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    JSValue out = make_image_pixels(ctx, path, "luma");
+    JS_FreeCString(ctx, path);
+    return out;
+}
+
+/* env.image(path, x, y, w, h, opts) — draw scaled to fit, aspect preserved. */
+static JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 5) return JS_NewBool(ctx, 0);
+    const char *path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NewBool(ctx, 0);
+    int dx = js_int_arg(ctx, argv, 1, 0);
+    int dy = js_int_arg(ctx, argv, 2, 0);
+    int dw = js_int_arg(ctx, argv, 3, 0);
+    int dh = js_int_arg(ctx, argv, 4, 0);
+    int dither = DITHER_NONE;
+    int dither_levels = 2;
+    if (argc >= 6) {
+        parse_dither_options(ctx, argv[5], &dither, &dither_levels);
+    }
+
+    int sw = 0, sh = 0;
+    uint8_t *luma = image_load_luma(path, &sw, &sh);
+    JS_FreeCString(ctx, path);
+    if (!luma) return JS_NewBool(ctx, 0);
+    if (dw <= 0 || dh <= 0) {
+        free(luma);
+        return JS_NewBool(ctx, 0);
+    }
+
+    /* Fit inside the box, preserving aspect, centered — matches image_draw. */
+    int draw_w = dw;
+    int draw_h = (int)((long long)sh * dw / sw);
+    if (draw_h > dh) {
+        draw_h = dh;
+        draw_w = (int)((long long)sw * dh / sh);
+    }
+    if (draw_w <= 0) draw_w = 1;
+    if (draw_h <= 0) draw_h = 1;
+    int off_x = dx + (dw - draw_w) / 2;
+    int off_y = dy + (dh - draw_h) / 2;
+
+    Runner *r = runner(ctx);
+    blit_luma_scaled(r, luma, sw, sh,
+                     r->draw_offset_x + off_x, r->draw_offset_y + off_y,
+                     draw_w, draw_h, dither, dither_levels);
+    free(luma);
+    return JS_NewBool(ctx, 1);
 }
 
 static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5327,6 +5679,371 @@ static JSValue make_ctx(JSContext *ctx) {
     return obj;
 }
 
+/* ---- battery (sysfs power_supply, like Android's BatteryManager) ---- */
+
+static int read_battery_percent(void) {
+    DIR *d = opendir("/sys/class/power_supply");
+    if (!d) {
+        return 100;
+    }
+    int percent = -1;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && percent < 0) {
+        if (ent->d_name[0] == '.') continue;
+        char path[512];
+        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", ent->d_name);
+        size_t len = 0;
+        char *data = read_file(path, &len);
+        if (!data) continue;
+        int v = atoi(data);
+        free(data);
+        if (v >= 0 && v <= 100) {
+            percent = v;
+        }
+    }
+    closedir(d);
+    return percent < 0 ? 100 : percent;
+}
+
+/* ---- clipboard (file-backed; no system clipboard on Kindle) ---- */
+
+static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (!r || !r->clipboard_path || argc < 1) {
+        return JS_NewBool(ctx, 0);
+    }
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (!text) {
+        return JS_NewBool(ctx, 0);
+    }
+    int ok = write_file_atomic(r->clipboard_path, text, strlen(text), 0) == 0;
+    JS_FreeCString(ctx, text);
+    return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    Runner *r = runner(ctx);
+    if (!r || !r->clipboard_path) {
+        return JS_NULL;
+    }
+    size_t len = 0;
+    char *data = read_file(r->clipboard_path, &len);
+    if (!data) {
+        return JS_NULL;
+    }
+    JSValue out = JS_NewStringLen(ctx, data, len);
+    free(data);
+    return out;
+}
+
+/* ---- env.http (async, backed by the device's curl binary) ---- */
+
+#define HTTP_STATUS_MARKER "\n__BERRRY_HTTP_STATUS__"
+#define HTTP_MAX_BODY (8 * 1024 * 1024)
+
+/* Last occurrence of the status marker curl appends via -w. */
+static char *find_status_marker(char *buf, size_t len) {
+    size_t mlen = strlen(HTTP_STATUS_MARKER);
+    if (!buf || len < mlen) return NULL;
+    for (size_t i = len - mlen + 1; i-- > 0;) {
+        if (memcmp(buf + i, HTTP_STATUS_MARKER, mlen) == 0) {
+            return buf + i;
+        }
+    }
+    return NULL;
+}
+
+static const char *resolve_curl(void) {
+    static const char *cached = NULL;
+    if (cached) return cached;
+    static const char *candidates[] = {
+        "/usr/bin/curl",
+        "/mnt/us/extensions/berrry-os/bin/curl",
+        "/usr/local/bin/curl",
+        NULL
+    };
+    for (int i = 0; candidates[i]; i++) {
+        if (access(candidates[i], X_OK) == 0) {
+            cached = candidates[i];
+            return cached;
+        }
+    }
+    cached = "curl";
+    return cached;
+}
+
+static void http_req_reset(HttpReq *req) {
+    if (!req) return;
+    if (req->fd >= 0) close(req->fd);
+    free(req->buf);
+    free(req->url);
+    req->fd = -1;
+    req->pid = -1;
+    req->buf = NULL;
+    req->url = NULL;
+    req->len = 0;
+    req->cap = 0;
+    req->active = 0;
+}
+
+static void http_req_free(JSContext *ctx, HttpReq *req) {
+    if (!req) return;
+    if (ctx && !JS_IsUndefined(req->callback)) {
+        JS_FreeValue(ctx, req->callback);
+    }
+    req->callback = JS_UNDEFINED;
+    http_req_reset(req);
+}
+
+static void http_free_all(JSContext *ctx, Runner *r) {
+    if (!r) return;
+    for (int i = 0; i < MAX_HTTP_REQS; i++) {
+        HttpReq *req = &r->http_reqs[i];
+        if (req->pid > 0) {
+            kill(req->pid, SIGKILL);
+            waitpid(req->pid, NULL, 0);
+        }
+        http_req_free(ctx, req);
+    }
+}
+
+/* Deliver {status, body, json, error} to the widget callback. */
+static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code) {
+    JSValue resp = JS_NewObject(ctx);
+    int status = 0;
+    const char *body = req->buf ? req->buf : "";
+    size_t body_len = req->len;
+
+    char *marker = find_status_marker(req->buf, req->len);
+    if (marker) {
+        status = atoi(marker + strlen(HTTP_STATUS_MARKER));
+        body_len = (size_t)(marker - req->buf);
+    }
+
+    JS_SetPropertyStr(ctx, resp, "status", JS_NewInt32(ctx, status));
+    JS_SetPropertyStr(ctx, resp, "body", JS_NewStringLen(ctx, body, body_len));
+    if (exit_code != 0 && status == 0) {
+        char err[128];
+        snprintf(err, sizeof(err), "curl exit %d", exit_code);
+        JS_SetPropertyStr(ctx, resp, "error", JS_NewString(ctx, err));
+    } else {
+        JS_SetPropertyStr(ctx, resp, "error", JS_NULL);
+    }
+
+    JSValue json = JS_ParseJSON(ctx, body, body_len, "<http>");
+    if (JS_IsException(json)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        json = JS_NULL;
+    }
+    JS_SetPropertyStr(ctx, resp, "json", json);
+
+    if (!JS_IsUndefined(req->callback) && JS_IsFunction(ctx, req->callback)) {
+        JSValue ret = JS_Call(ctx, req->callback, JS_UNDEFINED, 1, (JSValueConst *)&resp);
+        if (JS_IsException(ret)) {
+            dump_exception(ctx);
+        }
+        JS_FreeValue(ctx, ret);
+    }
+    JS_FreeValue(ctx, resp);
+    printf("http_done status=%d bytes=%d url=%s\n", status, (int)body_len,
+           req->url ? req->url : "(none)");
+    fflush(stdout);
+    r->pending_render = 1;
+}
+
+/* Read whatever is ready; dispatch finished requests. Returns completions. */
+static int http_pump(JSContext *ctx, Runner *r) {
+    if (!r || r->http_active == 0) {
+        return 0;
+    }
+    int completed = 0;
+    for (int i = 0; i < MAX_HTTP_REQS; i++) {
+        HttpReq *req = &r->http_reqs[i];
+        if (!req->active) continue;
+        for (;;) {
+            if (req->len + 4096 > req->cap) {
+                size_t next = req->cap ? req->cap * 2 : 8192;
+                if (next > HTTP_MAX_BODY) next = HTTP_MAX_BODY;
+                if (next <= req->len) break;
+                char *grown = (char *)realloc(req->buf, next + 1);
+                if (!grown) break;
+                req->buf = grown;
+                req->cap = next;
+            }
+            ssize_t n = read(req->fd, req->buf + req->len, req->cap - req->len);
+            if (n > 0) {
+                req->len += (size_t)n;
+                req->buf[req->len] = '\0';
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                break;
+            }
+            /* EOF or error: the child is done. */
+            int stat_loc = 0;
+            int exit_code = 0;
+            if (req->pid > 0 && waitpid(req->pid, &stat_loc, 0) == req->pid) {
+                exit_code = WIFEXITED(stat_loc) ? WEXITSTATUS(stat_loc) : -1;
+            }
+            req->pid = -1;
+            http_dispatch(ctx, r, req, exit_code);
+            http_req_free(ctx, req);
+            r->http_active--;
+            completed++;
+            break;
+        }
+    }
+    return completed;
+}
+
+static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (!r || argc < 1) {
+        return JS_UNDEFINED;
+    }
+    const char *url = JS_ToCString(ctx, argv[0]);
+    if (!url || !*url) {
+        if (url) JS_FreeCString(ctx, url);
+        return JS_UNDEFINED;
+    }
+
+    HttpReq *req = NULL;
+    for (int i = 0; i < MAX_HTTP_REQS; i++) {
+        if (!r->http_reqs[i].active) {
+            req = &r->http_reqs[i];
+            break;
+        }
+    }
+    if (!req) {
+        fprintf(stderr, "http: too many in-flight requests, dropping %s\n", url);
+        JS_FreeCString(ctx, url);
+        return JS_UNDEFINED;
+    }
+
+    char *method = NULL;
+    char *body = NULL;
+    char *headers[HTTP_MAX_HEADERS];
+    int header_count = 0;
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        method = js_object_string_prop(ctx, argv[1], "method");
+        body = js_object_string_prop(ctx, argv[1], "body");
+        JSValue h = JS_GetPropertyStr(ctx, argv[1], "headers");
+        if (JS_IsObject(h)) {
+            JSPropertyEnum *props = NULL;
+            uint32_t count = 0;
+            if (JS_GetOwnPropertyNames(ctx, &props, &count, h, JS_GPN_STRING_MASK) == 0) {
+                for (uint32_t i = 0; i < count && header_count < HTTP_MAX_HEADERS; i++) {
+                    const char *key = JS_AtomToCString(ctx, props[i].atom);
+                    JSValue v = JS_GetProperty(ctx, h, props[i].atom);
+                    const char *val = JS_ToCString(ctx, v);
+                    if (key && val) {
+                        size_t n = strlen(key) + strlen(val) + 3;
+                        char *line = (char *)malloc(n);
+                        if (line) {
+                            snprintf(line, n, "%s: %s", key, val);
+                            headers[header_count++] = line;
+                        }
+                    }
+                    if (val) JS_FreeCString(ctx, val);
+                    if (key) JS_FreeCString(ctx, key);
+                    JS_FreeValue(ctx, v);
+                    JS_FreeAtom(ctx, props[i].atom);
+                }
+                js_free(ctx, props);
+            }
+        }
+        JS_FreeValue(ctx, h);
+    }
+
+    JSValue callback = JS_UNDEFINED;
+    int cb_idx = (argc >= 3) ? 2 : 1;
+    if (cb_idx < argc && JS_IsFunction(ctx, argv[cb_idx])) {
+        callback = JS_DupValue(ctx, argv[cb_idx]);
+    }
+
+    const char *argvv[16 + HTTP_MAX_HEADERS * 2];
+    int n = 0;
+    argvv[n++] = resolve_curl();
+    argvv[n++] = "-s";
+    argvv[n++] = "-S";
+    argvv[n++] = "-L";
+    argvv[n++] = "--max-time";
+    argvv[n++] = "30";
+    argvv[n++] = "-w";
+    argvv[n++] = HTTP_STATUS_MARKER "%{http_code}";
+    if (method && *method) {
+        argvv[n++] = "-X";
+        argvv[n++] = method;
+    }
+    for (int i = 0; i < header_count; i++) {
+        argvv[n++] = "-H";
+        argvv[n++] = headers[i];
+    }
+    if (body) {
+        argvv[n++] = "--data-binary";
+        argvv[n++] = body;
+    }
+    argvv[n++] = url;
+    argvv[n] = NULL;
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        goto fail;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        goto fail;
+    }
+    if (pid == 0) {
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execv(argvv[0], (char *const *)argvv);
+        execvp("curl", (char *const *)argvv);
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    fcntl(pipefd[0], F_SETFL, fcntl(pipefd[0], F_GETFL, 0) | O_NONBLOCK);
+    req->active = 1;
+    req->fd = pipefd[0];
+    req->pid = pid;
+    req->buf = NULL;
+    req->len = 0;
+    req->cap = 0;
+    req->callback = callback;
+    req->url = xstrdup(url);
+    r->http_active++;
+    printf("http_start pid=%d url=%s\n", (int)pid, url);
+    fflush(stdout);
+
+    for (int i = 0; i < header_count; i++) free(headers[i]);
+    free(method);
+    free(body);
+    JS_FreeCString(ctx, url);
+    return JS_UNDEFINED;
+
+fail:
+    for (int i = 0; i < header_count; i++) free(headers[i]);
+    free(method);
+    free(body);
+    if (!JS_IsUndefined(callback)) JS_FreeValue(ctx, callback);
+    JS_FreeCString(ctx, url);
+    return JS_UNDEFINED;
+}
+
 static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue env = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
@@ -5401,7 +6118,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue system = JS_NewObject(ctx);
     JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
     JS_SetPropertyStr(ctx, system, "time", now);
-    JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, 100));
+    JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, read_battery_percent()));
     JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, "kindle"));
     const char *terminal_profile = getenv("BERRRY_TERMINAL_PROFILE");
     if (terminal_profile && *terminal_profile) {
@@ -5436,7 +6153,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "telephony", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "sms", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "emailAccount", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, access(resolve_curl(), X_OK) == 0));
     JS_SetPropertyStr(ctx, caps, "webview", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "browser", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "maps", JS_NewBool(ctx, 0));
@@ -5476,6 +6193,17 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, fs, "writeBytes", JS_NewCFunction(ctx, js_env_fs_write_bytes, "writeBytes", 2));
     JS_SetPropertyStr(ctx, fs, "unlink", JS_NewCFunction(ctx, js_env_fs_unlink, "unlink", 1));
     JS_SetPropertyStr(ctx, env, "fs", fs);
+
+    JSValue clipboard = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, clipboard, "set", JS_NewCFunction(ctx, js_env_clipboard_set, "set", 1));
+    JS_SetPropertyStr(ctx, clipboard, "get", JS_NewCFunction(ctx, js_env_clipboard_get, "get", 0));
+    JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
+
+    JS_SetPropertyStr(ctx, env, "http", JS_NewCFunction(ctx, js_env_http, "http", 3));
+    JS_SetPropertyStr(ctx, env, "image", JS_NewCFunction(ctx, js_env_image, "image", 6));
+    JS_SetPropertyStr(ctx, env, "imageInfo", JS_NewCFunction(ctx, js_env_image_info, "imageInfo", 1));
+    JS_SetPropertyStr(ctx, env, "imageLuma", JS_NewCFunction(ctx, js_env_image_luma, "imageLuma", 1));
+    JS_SetPropertyStr(ctx, env, "imagePixels", JS_NewCFunction(ctx, js_env_image_pixels, "imagePixels", 2));
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
     JS_SetPropertyStr(ctx, env, "timeout", JS_NewCFunction(ctx, js_env_timer, "timeout", 1));
@@ -5891,7 +6619,8 @@ static int take_pending_back(JSContext *ctx, JSValueConst env_obj) {
 }
 
 static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path,
-                              const char *params_json) {
+                              const char *params_json, const char *spec) {
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "spec", JS_NewString(ctx, spec && *spec ? spec : ""));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", load_state(ctx, state_path));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", load_child_state(ctx, state_path));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedInited", JS_NewObject(ctx));
@@ -6060,7 +6789,7 @@ static int restore_route_session(JSContext *ctx, Runner *r, const Options *opts,
 
     JS_FreeValue(ctx, *modp);
     *modp = next_mod;
-    replace_env_state(ctx, env_obj, state_path, params);
+    replace_env_state(ctx, env_obj, state_path, params, spec);
     free(*active_specp);
     free(*active_widget_pathp);
     free(*state_pathp);
@@ -6104,7 +6833,7 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
     JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
     JSValue old_embedded_state = JS_GetPropertyStr(ctx, env_obj, "_embeddedState");
     JSValue old_embedded_inited = JS_GetPropertyStr(ctx, env_obj, "_embeddedInited");
-    replace_env_state(ctx, env_obj, next_state_path, next_params_json);
+    replace_env_state(ctx, env_obj, next_state_path, next_params_json, next_spec);
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
         JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
@@ -6513,6 +7242,7 @@ static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
 
     restore_route_session(ctx, r, opts, &mod, env_obj, &active_spec,
                           &active_widget_path, &active_state_path, route_stack);
+    JS_SetPropertyStr(ctx, env_obj, "spec", JS_NewString(ctx, active_spec ? active_spec : ""));
 
     if (call_optional(ctx, mod, "init", env_obj) != 0) {
         goto fail;
@@ -7446,7 +8176,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             }
         }
 
-        struct pollfd pfds[2 + MAX_TERMINALS];
+        struct pollfd pfds[2 + MAX_TERMINALS + MAX_HTTP_REQS];
         int pty_ids[MAX_TERMINALS];
         memset(pfds, 0, sizeof(pfds));
         pfds[0].fd = fd;
@@ -7463,6 +8193,13 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             poll_count++;
         }
         int pty_poll_count = poll_count;
+        for (int i = 0; i < MAX_HTTP_REQS; i++) {
+            HttpReq *req = &r->http_reqs[i];
+            if (!req->active || req->fd < 0) continue;
+            pfds[poll_count].fd = req->fd;
+            pfds[poll_count].events = POLLIN | POLLHUP | POLLERR;
+            poll_count++;
+        }
         if (hot_reload_uses_inotify(r)) {
             pfds[poll_count].fd = r->hot_reload_inotify_fd;
             pfds[poll_count].events = POLLIN;
@@ -7477,6 +8214,21 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             fprintf(stderr, "poll failed: %s\n", strerror(errno));
             close_input_fd(fd, grabbed);
             return -1;
+        }
+
+        /* Finished HTTP requests run their widget callback, then repaint. */
+        if (http_pump(ctx, r) > 0) {
+            r->pending_render = 0;
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                     opts, *state_pathp,
+                                                     opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
         }
         if (pr == 0) {
             now = monotonic_ms();
@@ -8165,6 +8917,24 @@ int main(int argc, char **argv) {
     r.hot_reload_interval_ms = opts.hot_reload_interval_ms;
     r.hot_reload_inotify_fd = -1;
     r.hot_reload_watch_count = 0;
+    r.http_active = 0;
+    memset(r.http_reqs, 0, sizeof(r.http_reqs));
+    for (int i = 0; i < MAX_HTTP_REQS; i++) {
+        r.http_reqs[i].fd = -1;
+        r.http_reqs[i].pid = -1;
+        r.http_reqs[i].callback = JS_UNDEFINED;
+    }
+    if (opts.state_path && *opts.state_path) {
+        char *state_dir = dirname_dup(opts.state_path);
+        r.clipboard_path = join_path(state_dir, "clipboard.txt");
+        free(state_dir);
+    } else if (r.module_root && *r.module_root) {
+        char *state_dir = join_path(r.module_root, "state");
+        r.clipboard_path = join_path(state_dir, "clipboard.txt");
+        free(state_dir);
+    } else {
+        r.clipboard_path = xstrdup("/tmp/berrry-clipboard.txt");
+    }
     r.hot_reload_dirty = 0;
     r.hot_reload_rearm = 0;
     r.hot_reload_dirty_at_ms = 0;
@@ -8304,6 +9074,32 @@ int main(int argc, char **argv) {
         goto done;
     }
 
+    /* One-shot mode: let in-flight env.http requests land, then repaint once. */
+    if (r.http_active > 0) {
+        long long http_deadline = monotonic_ms() + 15000;
+        int settled = 0;
+        while (r.http_active > 0 && monotonic_ms() < http_deadline) {
+            struct pollfd hfds[MAX_HTTP_REQS];
+            int hn = 0;
+            for (int i = 0; i < MAX_HTTP_REQS; i++) {
+                if (!r.http_reqs[i].active || r.http_reqs[i].fd < 0) continue;
+                hfds[hn].fd = r.http_reqs[i].fd;
+                hfds[hn].events = POLLIN | POLLHUP | POLLERR;
+                hfds[hn].revents = 0;
+                hn++;
+            }
+            if (hn == 0) break;
+            if (poll(hfds, (nfds_t)hn, 250) < 0 && errno != EINTR) break;
+            settled += http_pump(ctx, &r);
+        }
+        if (settled > 0 &&
+            render_persist_frame_to_state(ctx, &r, mod, ctx_obj, env_obj, &opts, active_state_path,
+                                          active_spec, &route_stack) != 0) {
+            goto done;
+        }
+        printf("http_settled=%d pending=%d\n", settled, r.http_active);
+    }
+
     printf("render ok\n");
     if (opts.input_hit) {
         printf("input_hit=%s\n", opts.input_hit);
@@ -8335,6 +9131,11 @@ int main(int argc, char **argv) {
     status = 0;
 
 done:
+    if (ctx) {
+        http_free_all(ctx, &r);
+    }
+    free(r.clipboard_path);
+    r.clipboard_path = NULL;
     hot_reload_watch_close(&r);
     free_js_context(&r, &rt, &ctx, &mod, &ctx_obj, &env_obj);
     if (r.terminals) {

@@ -106,8 +106,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   child `env.render()`, bounded `env.fs` writes under extension `data`, route
   params/back stack, unsupported-route fallback, a Berrry-owned JS keyboard
   overlay, soft-key Ctrl/Shift handling, joystick drag input, whole-context JS
-  hot reload for interactive sessions, and a Kindle/Linux PTY bridge for
-  `app.terminal@full`.
+  hot reload for interactive sessions, a Kindle/Linux PTY bridge for
+  `app.terminal@full`, and the Android-parity platform APIs listed below.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -530,6 +530,33 @@ tools/kindle/smoke-berrry-os-host.sh
 tools/kindle/smoke-berrry-os-usbnet.sh
 tools/kindle/smoke-berrry-booklet-usbnet.sh
 ```
+
+## Platform API parity with Android
+
+The runner implements the Android `env`/`ctx` surface wherever the Kindle has
+the capability to back it:
+
+```text
+same on both        ctx.* (all 22 draw calls), env.state/cache/cacheShared/
+                    scratch, render/renderIcon, navigate/back/close,
+                    timer/timeout, fs.* (10), term* (13), hitZone, input,
+                    showKeyboard/hideKeyboard, system/screen/metrics
+kindle-only         capabilities, metrics, screen.dpiSource, route sidecars,
+                    swipe dx/dy, JS keyboard overlay
+added for parity    http (curl child), image/imageInfo/imageLuma/imagePixels
+                    (stb_image), blitLuma+image dithering (bayer/atkinson),
+                    clipboard.get/set (file-backed), spec, real battery
+android-only, N/A   web.* (no WebView), jni.* + content.* (no JVM), and the
+                    JS providers behind them: audio, camera, gps, telephony,
+                    sms, haptics. consumeAlarmFire (no wake-alarm API).
+```
+
+`env.http` shells out to `curl` (`/usr/bin/curl` on Kindle), returns
+`{status, body, json, error}`, allows 8 concurrent requests, and wakes the
+interactive loop through `poll()` when a response lands. `capabilities.network`
+reports whether curl was found. `env.clipboard` is file-backed
+(`state/clipboard.txt`) — enough for copy/paste between Berrry apps, since the
+Kindle has no system clipboard.
 
 Interactive Kindle sessions hot-reload JS by default. The runner watches the
 extension module root with `inotify` (one watch per directory, added to the same

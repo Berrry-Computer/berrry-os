@@ -1455,6 +1455,10 @@ Non-goals for this completion pass
   - Running the Android APK on Kindle OS.
   - Amazon private keyboard/framework dependency.
   - Camera, phone, SMS, GPS, haptics, OpenGL, or Android media parity.
+
+In scope and now done (M21): env.http (via curl), env.image*/dither,
+env.clipboard, env.spec, real battery. Everything else Android-only needs a
+JVM, a WebView, or hardware the Kindle does not have.
 ```
 
 Design-required work is tracked separately in
@@ -2065,6 +2069,52 @@ M19: terminal keyboard modes and JS hot reload.
   `hot_reload changed`, re-required Terminal dependencies, restored
   `app.terminal@full()`, rendered `hot_reload_frame=1`, and kept PID `26532`
   running.
+
+M21: Android platform-API parity for everything the Kindle can actually do.
+
+Reviewed the whole Android `jsc_bridge.c` env/ctx surface against the Kindle
+runner. Already at parity before this pass: all 22 `ctx.*` drawing calls
+(including `fillTextRotated` and `blitLuma`), `env.state/cache/cacheShared/
+scratch`, `env.render/renderIcon`, `env.navigate/back/close`, `env.timer/
+timeout/cancelTimers`, all ten `env.fs.*` calls, all thirteen `env.term*`
+calls, `env.hitZone`, `env.input` (Kindle adds swipe `dx/dy`), and
+`env.showKeyboard/hideKeyboard`.
+
+Implemented in this pass (Kindle has the underlying capability):
+
+- `env.http(url, opts, cb)` — async, backed by the device's `/usr/bin/curl`
+  child process. Status comes from a `-w` marker appended after the body;
+  the reply object is `{status, body, json, error}`, same as Android. Request
+  fds join the interactive `poll()` set, so a completion wakes the loop and
+  repaints; one-shot renders settle in-flight requests (15s cap) and repaint
+  once. Up to 8 concurrent requests; `capabilities.network` now reports
+  whether curl was found instead of hardcoding false.
+- `env.image / imageInfo / imageLuma / imagePixels` — stb_image (PNG, JPEG,
+  BMP, GIF), same return shapes as Android including the `{width, height,
+  format, data}` typed-array result. `env.image` fits to the box preserving
+  aspect and centers, like `image_draw`.
+- Dithering parity for `ctx.blitLuma` and `env.image`: the Kindle blit used to
+  ignore the options object entirely. Ported Android's 8x8 Bayer (with
+  power-of-two level normalization) and Atkinson error diffusion; option keys
+  `dither` and `levels`/`ditherLevels`/`grayLevels` match.
+- `env.clipboard.get/set` — file-backed (`state/clipboard.txt`), since the
+  Kindle has no system clipboard; enough for copy/paste between Berrry apps.
+- `env.spec` — was missing entirely; now set at load and threaded through
+  every route swap.
+- `env.system.battery` — was hardcoded to 100; now read from sysfs
+  `power_supply/*/capacity`.
+
+Deliberately not implemented (no capability on the device, `capabilities.*`
+already reports false): `env.web.*` (25 calls, needs a WebView), `env.jni.*`
+(23 calls) and `content.*` providers (need a JVM), and everything the JS
+providers reach through JNI — audio, camera, GPS, telephony, SMS, haptics.
+`env.consumeAlarmFire` is also skipped: there is no wake-alarm API to back it.
+
+- Status: host smoke passed on 2026-08-04 with a new `platform-api` case
+  asserting spec, clipboard round-trip, image info/luma/rgba, a missing-file
+  null, and a successful dithered draw. ARM cross build passed. Device
+  verification of the new bindings is pending — the PW5 usbnet link dropped
+  after the runner was installed.
 
 M20: event-driven hot reload watch.
 

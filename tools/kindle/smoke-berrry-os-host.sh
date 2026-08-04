@@ -94,6 +94,7 @@ mkdir -p \
   "$SMOKE_ROOT/apps/smoke/parent@full" \
   "$SMOKE_ROOT/apps/smoke/keymap@full" \
   "$SMOKE_ROOT/apps/smoke/fontmono@full" \
+  "$SMOKE_ROOT/apps/smoke/platformapi@full" \
   "$SMOKE_ROOT/apps/smoke/press@full" \
   "$SMOKE_ROOT/apps/smoke/dragparent@full" \
   "$SMOKE_ROOT/widgets/smoke/dragchild@small" \
@@ -151,6 +152,38 @@ module.exports = {
     env.state.monoEqual = env.state.iWidth === env.state.wWidth;
     ctx.setColor(0);
     ctx.fillText('mono=' + env.state.iWidth + '/' + env.state.wWidth, 20, 40);
+  }
+};
+JS
+
+# 4x2 8-bit grayscale PNG, left column black -> right column white.
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACAQAAAABX00DOAAAADElEQVQI12NgYPgAAAD0APHzap6dAAAAAElFTkSuQmCC' \
+  | openssl base64 -d -A > "$SMOKE_ROOT/smoke-image.png"
+
+cat > "$SMOKE_ROOT/apps/smoke/platformapi@full/index.js" <<JS
+module.exports = {
+  init: function(env) {
+    var img = '$SMOKE_ROOT/smoke-image.png';
+    env.state.spec = env.spec;
+    env.state.hasHttp = typeof env.http === 'function';
+    env.state.batteryNum = typeof env.system.battery === 'number';
+    env.state.clipSet = env.clipboard.set('smoke clip');
+    env.state.clipGet = env.clipboard.get();
+    env.state.info = env.imageInfo(img);
+    var luma = env.imageLuma(img);
+    env.state.lumaLen = luma ? luma.data.length : null;
+    env.state.lumaFirst = luma ? luma.data[0] : null;
+    env.state.lumaLast = luma ? luma.data[luma.data.length - 1] : null;
+    var rgba = env.imagePixels(img, { format: 'rgba' });
+    env.state.rgbaLen = rgba ? rgba.data.length : null;
+    env.state.rgbaFormat = rgba ? rgba.format : null;
+    env.state.missing = env.imageInfo('/no/such/file.png');
+  },
+  render: function(ctx, env) {
+    env.state.drawn = env.image('$SMOKE_ROOT/smoke-image.png', 20, 20, 200, 100, { dither: 'bayer', levels: 4 });
+    ctx.setColor(0);
+    ctx.setFont(24);
+    ctx.fillText('api', 20, 140);
   }
 };
 JS
@@ -222,6 +255,7 @@ PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
 FONTMONO="$SMOKE_ROOT/apps/smoke/fontmono@full/index.js"
 PRESS="$SMOKE_ROOT/apps/smoke/press@full/index.js"
+PLATFORMAPI="$SMOKE_ROOT/apps/smoke/platformapi@full/index.js"
 DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 
 log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
@@ -277,6 +311,22 @@ expect_log "$log" "hit_zones=41"
 
 run_smoke_runner font-mono fontmono "$FONTMONO" >/dev/null
 expect_file "$STATE_DIR/fontmono.json" "\"monoEqual\": true"
+
+# Platform API parity with Android: spec, clipboard, images, http binding.
+run_smoke_runner platform-api platformapi "$PLATFORMAPI" >/dev/null
+expect_file "$STATE_DIR/platformapi.json" "\"hasHttp\": true"
+expect_file "$STATE_DIR/platformapi.json" "\"batteryNum\": true"
+expect_file "$STATE_DIR/platformapi.json" "\"clipSet\": true"
+expect_file "$STATE_DIR/platformapi.json" "\"clipGet\": \"smoke clip\""
+expect_file "$STATE_DIR/platformapi.json" "\"width\": 4"
+expect_file "$STATE_DIR/platformapi.json" "\"height\": 2"
+expect_file "$STATE_DIR/platformapi.json" "\"lumaLen\": 8"
+expect_file "$STATE_DIR/platformapi.json" "\"lumaFirst\": 0"
+expect_file "$STATE_DIR/platformapi.json" "\"lumaLast\": 255"
+expect_file "$STATE_DIR/platformapi.json" "\"rgbaLen\": 32"
+expect_file "$STATE_DIR/platformapi.json" "\"rgbaFormat\": \"rgba\""
+expect_file "$STATE_DIR/platformapi.json" "\"missing\": null"
+expect_file "$STATE_DIR/platformapi.json" "\"drawn\": true"
 
 log="$(run_smoke_runner drag-child drag "$DRAGPARENT" --drag 70,90:140,160)"
 expect_log "$log" "input_drag=70,90:140,160"
@@ -334,4 +384,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard modes, swipe, home drag, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard modes, swipe, home drag, platform api, renderer audit"
