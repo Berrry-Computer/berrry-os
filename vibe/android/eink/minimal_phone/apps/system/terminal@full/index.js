@@ -114,34 +114,12 @@ function findUrls(screen) {
 // exercise the same code with a synthetic screen.
 // Renders inline widgets and modal launch-chips. Returns the modal placement
 // {spec, params} tapped this frame (or null) so the caller can open it.
-function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow) {
-    var screen = env.termGetLines(tab);
+function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow, screen) {
     if (!screen) return null;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + 4;
     var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow };
-
-    // DEBUG: when a 'berrry' marker is on screen, dump the exact lines the
-    // scanner sees (once per distinct screen) so we can see how the host
-    // mangled the box. Remove after diagnosing.
-    if (screen.lines) {
-        var hasMk = false;
-        for (var li = 0; li < screen.lines.length; li++) {
-            if (screen.lines[li] && screen.lines[li].indexOf('berrry') >= 0) { hasMk = true; break; }
-        }
-        if (hasMk) {
-            var dump = '';
-            for (var di = 0; di < screen.lines.length; di++) {
-                var L = screen.lines[di] || '';
-                if (L.replace(/\s+/g, '').length) dump += di + ': ' + JSON.stringify(L) + '\n';
-            }
-            if (env.cache('bsDbg') !== dump) {
-                env.cache('bsDbg', dump);
-                env.fs.write('berrry-screen.log', dump);
-            }
-        }
-    }
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
     return inlineW.renderModalChips(ctx, env, screen.lines, geom);
@@ -199,6 +177,7 @@ var AGENT_HANDOFF = '.agent-handoff.json';
 var AGENT_RUNNER_STATUS = 'agent-track/terminal-runner.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 var AGENT_DETECT_MS = 60000;
+var AGENT_DETECT_SCAN_MS = 1500;
 var AGENT_STATUS_WRITE_MS = 2500;
 // Re-heartbeat the native keepalive service at least this often while an agent
 // is alive, so its 90s watchdog never trips while the terminal is still ticking.
@@ -217,6 +196,84 @@ function fileExists(env, path) {
     if (env.fileExists) return !!env.fileExists(path);
     var st = env.fs && env.fs.stat ? env.fs.stat(path) : null;
     return !!st;
+}
+
+function makeTermFrame() {
+    return { screens: {}, alive: {} };
+}
+
+function termFrameKey(tab) {
+    return String(tab == null ? 0 : tab);
+}
+
+function frameTermAlive(frame, env, tab) {
+    var key = termFrameKey(tab);
+    if (frame && frame.alive && frame.alive[key] !== undefined) return !!frame.alive[key];
+    var alive = !!env.termAlive(tab);
+    if (frame && frame.alive) frame.alive[key] = alive;
+    return alive;
+}
+
+function setFrameTermAlive(frame, tab, alive) {
+    if (!frame || !frame.alive) return;
+    var key = termFrameKey(tab);
+    frame.alive[key] = !!alive;
+    if (!alive && frame.screens) frame.screens[key] = null;
+}
+
+function clearFrameTermScreen(frame, tab) {
+    if (!frame || !frame.screens) return;
+    delete frame.screens[termFrameKey(tab)];
+}
+
+function frameTermScreen(frame, env, tab) {
+    var key = termFrameKey(tab);
+    if (frame && frame.screens && frame.screens[key] !== undefined) return frame.screens[key];
+    var screen = env.termGetLines(tab);
+    if (frame && frame.screens) frame.screens[key] = screen || null;
+    return screen;
+}
+
+function frameTermStart(frame, env, shell, tab) {
+    env.termStart(shell, tab);
+    setFrameTermAlive(frame, tab, true);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermKill(frame, env, tab) {
+    env.termKill(tab);
+    setFrameTermAlive(frame, tab, false);
+}
+
+function frameTermResize(frame, env, cols, rows, tab) {
+    env.termResize(cols, rows, tab);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermWrite(frame, env, data, tab) {
+    env.termWrite(data, tab);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermPaste(frame, env, data, tab) {
+    if (env.termPaste) env.termPaste(data, tab);
+    else env.termWrite(data, tab);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermKey(frame, env, key, tab) {
+    env.termKey(key, tab);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermCtrl(frame, env, key, tab) {
+    env.termCtrl(key, tab);
+    clearFrameTermScreen(frame, tab);
+}
+
+function frameTermScroll(frame, env, amount, tab) {
+    env.termScroll(amount, tab);
+    clearFrameTermScreen(frame, tab);
 }
 
 function shellQuote(s) {
@@ -257,44 +314,75 @@ function parseCodexRolloutName(fn) {
     return { id: m[7], ts: ts };
 }
 
+function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+}
+
+function addCodexDateDir(out, seen, ms, utc) {
+    var d = new Date(ms);
+    if (!d || isNaN(d.getTime())) return;
+    var y = utc ? d.getUTCFullYear() : d.getFullYear();
+    var m = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
+    var day = utc ? d.getUTCDate() : d.getDate();
+    var path = CODEX_SESSIONS_DIR + '/' + y + '/' + pad2(m) + '/' + pad2(day);
+    if (!seen[path]) {
+        seen[path] = true;
+        out.push(path);
+    }
+}
+
+function codexSessionCandidateDirs(sinceMs) {
+    var now = Date.now();
+    var start = (sinceMs || now) - 60000;
+    var offsets = [-86400000, 0, 86400000];
+    var dirs = [];
+    var seen = {};
+    for (var i = 0; i < offsets.length; i++) {
+        addCodexDateDir(dirs, seen, start + offsets[i], false);
+        addCodexDateDir(dirs, seen, now + offsets[i], false);
+        addCodexDateDir(dirs, seen, start + offsets[i], true);
+        addCodexDateDir(dirs, seen, now + offsets[i], true);
+    }
+    return dirs;
+}
+
 function findNewCodexSession(env, sinceMs) {
+    if (!env.fs || !env.fs.readDirStat) return null;
     var best = null;
     var minTs = (sinceMs || 0) - 60000;
-    var years = env.fs.readDirStat(CODEX_SESSIONS_DIR) || [];
-    for (var yi = 0; yi < years.length; yi++) {
-        if (!years[yi].isDir) continue;
-        var ydir = CODEX_SESSIONS_DIR + '/' + years[yi].name;
-        var months = env.fs.readDirStat(ydir) || [];
-        for (var mi = 0; mi < months.length; mi++) {
-            if (!months[mi].isDir) continue;
-            var mdir = ydir + '/' + months[mi].name;
-            var days = env.fs.readDirStat(mdir) || [];
-            for (var di = 0; di < days.length; di++) {
-                if (!days[di].isDir) continue;
-                var ddir = mdir + '/' + days[di].name;
-                var files = env.fs.readDirStat(ddir) || [];
-                for (var fi = 0; fi < files.length; fi++) {
-                    if (files[fi].isDir) continue;
-                    var parsed = parseCodexRolloutName(files[fi].name);
-                    if (!parsed || parsed.ts < minTs) continue;
-                    if (!best || parsed.ts > best.ts) {
-                        best = { id: parsed.id, ts: parsed.ts, path: ddir + '/' + files[fi].name };
-                    }
-                }
+    var dirs = codexSessionCandidateDirs(sinceMs);
+    for (var di = 0; di < dirs.length; di++) {
+        var ddir = dirs[di];
+        var files = env.fs.readDirStat(ddir) || [];
+        for (var fi = 0; fi < files.length; fi++) {
+            if (files[fi].isDir) continue;
+            var parsed = parseCodexRolloutName(files[fi].name);
+            if (!parsed || parsed.ts < minTs) continue;
+            if (!best || parsed.ts > best.ts) {
+                best = { id: parsed.id, ts: parsed.ts, path: ddir + '/' + files[fi].name };
             }
         }
     }
     return best;
 }
 
-function resolvePendingAgentSession(env, s) {
+function resolvePendingAgentSession(env, s, frame) {
     var p = s.pendingAgentDetect;
     if (!p || p.provider !== 'codex') return;
     var now = Date.now();
-    if (p.tab == null || !env.termAlive(p.tab)) {
+    if (p.tab == null || !frameTermAlive(frame, env, p.tab)) {
         s.pendingAgentDetect = null;
         return;
     }
+    if (now >= (p.until || 0)) {
+        s.pendingAgentDetect = null;
+        return;
+    }
+    if (p.nextScanAt && now < p.nextScanAt) {
+        env.timer(Math.min(1000, Math.max(100, p.nextScanAt - now)));
+        return;
+    }
+    p.nextScanAt = now + AGENT_DETECT_SCAN_MS;
 
     var found = findNewCodexSession(env, p.since || now);
     if (found) {
@@ -307,8 +395,7 @@ function resolvePendingAgentSession(env, s) {
         return;
     }
 
-    if (now < (p.until || 0)) env.timer(1000);
-    else s.pendingAgentDetect = null;
+    env.timer(AGENT_DETECT_SCAN_MS);
 }
 
 function readAgentHandoff(env) {
@@ -330,8 +417,8 @@ function readAgentHandoff(env) {
     }
 }
 
-function drawTermLines(ctx, env, x, y, w, h, tabId) {
-    var screen = env.termGetLines(tabId);
+function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
+    if (!screen) screen = frameTermScreen(frame, env, tabId);
     if (!screen) return;
 
     ctx.setFont(TERM_FONT, 'mono');
@@ -346,7 +433,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
     if (rows < 1) rows = 1;
 
     if (cols !== screen.cols || rows !== screen.rows) {
-        env.termResize(cols, rows, tabId);
+        frameTermResize(frame, env, cols, rows, tabId);
         cols = Math.min(cols, screen.cols);
         rows = Math.min(rows, screen.rows);
     }
@@ -384,8 +471,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId) {
     }
 }
 
-function termScreenHasText(env, tabId) {
-    var screen = env.termGetLines(tabId);
+function termScreenHasText(screen) {
     if (!screen || !screen.lines) return false;
     for (var i = 0; i < screen.lines.length; i++) {
         var line = screen.lines[i] || '';
@@ -394,8 +480,7 @@ function termScreenHasText(env, tabId) {
     return false;
 }
 
-function compactScreenText(env, tabId) {
-    var screen = env.termGetLines(tabId);
+function compactScreenText(screen) {
     if (!screen || !screen.lines) return '';
     var out = [];
     for (var i = 0; i < screen.lines.length; i++) {
@@ -472,7 +557,7 @@ function syncAgentRunner(env, foreground, wake, statusStr) {
     env.cache('agentRunnerLastAt', now);
 }
 
-function publishTerminalAgentStatus(env, s, activeTab) {
+function publishTerminalAgentStatus(env, s, activeTab, frame) {
     if (!env.fs || !env.fs.write || !env.cacheShared) return;
     var now = Date.now();
     var sessionTabs = env.cacheShared('sessionTabs') || {};
@@ -483,11 +568,12 @@ function publishTerminalAgentStatus(env, s, activeTab) {
 
     for (var key in sessionTabs) {
         var tab = sessionTabs[key];
-        if (tab == null || !env.termAlive(tab)) continue;
+        if (tab == null || !frameTermAlive(frame, env, tab)) continue;
         var parts = String(key).split(':');
         var provider = parts.shift() || 'agent';
         var id = parts.join(':');
-        var text = compactScreenText(env, tab);
+        var screen = frameTermScreen(frame, env, tab);
+        var text = compactScreenText(screen);
         var sig = text.substring(Math.max(0, text.length - 800));
         var old = prev[key] || {};
         var changed = old.sig && old.sig !== sig;
@@ -551,25 +637,23 @@ function publishTerminalAgentStatus(env, s, activeTab) {
     syncAgentRunner(env, tracks.length > 0, working > 0, statusStr);
 }
 
-function termLooksNewborn(env, tabId) {
-    var screen = env.termGetLines(tabId);
-    if (!screen || termScreenHasText(env, tabId)) return false;
+function termLooksNewborn(screen) {
+    if (!screen || termScreenHasText(screen)) return false;
     return screen.cursorRow <= 1 && screen.cursorCol <= 1;
 }
 
-function rescueBlankShell(env, s, tabId) {
+function rescueBlankShell(env, s, tabId, screen, frame) {
     s.blankSince = s.blankSince || {};
     s.blankRescue = s.blankRescue || {};
     var key = String(tabId);
-    var screen = env.termGetLines(tabId);
 
-    if (termScreenHasText(env, tabId)) {
+    if (termScreenHasText(screen)) {
         delete s.blankSince[key];
         delete s.blankRescue[key];
         return false;
     }
 
-    if (!termLooksNewborn(env, tabId)) {
+    if (!termLooksNewborn(screen)) {
         return false;
     }
 
@@ -580,7 +664,7 @@ function rescueBlankShell(env, s, tabId) {
         return true;
     }
     if (!s.blankRescue[key] && now - s.blankSince[key] > 1200) {
-        env.termWrite('exec "${PREFIX:-/data/data/com.vibe.os/files/usr}/bin/bash" --rcfile "${HOME:-/sdcard/berry-os}/.profile" -i\r', tabId);
+        frameTermWrite(frame, env, 'exec "${PREFIX:-/data/data/com.vibe.os/files/usr}/bin/bash" --rcfile "${HOME:-/sdcard/berry-os}/.profile" -i\r', tabId);
         s.blankRescue[key] = now;
         env.timer(250);
         return true;
@@ -591,10 +675,10 @@ function rescueBlankShell(env, s, tabId) {
 }
 
 // Count how many tabs are open (alive)
-function tabCount(env) {
+function tabCount(env, frame) {
     var n = 0;
     for (var i = 0; i < MAX_TABS; i++) {
-        if (env.termAlive(i)) n = i + 1;
+        if (frameTermAlive(frame, env, i)) n = i + 1;
     }
     return Math.max(n, 1);
 }
@@ -608,8 +692,8 @@ function setActiveTab(s, tab) {
     }
 }
 
-function syncTabs(env, s) {
-    var count = tabCount(env);
+function syncTabs(env, s, frame) {
+    var count = tabCount(env, frame);
     s.tabCount = count;
 
     var active = s.activeTab;
@@ -618,10 +702,10 @@ function syncTabs(env, s) {
         active = 0;
     }
 
-    if (env.termAlive(active)) return s.activeTab;
+    if (frameTermAlive(frame, env, active)) return s.activeTab;
 
     for (var i = 0; i < MAX_TABS; i++) {
-        if (env.termAlive(i)) {
+        if (frameTermAlive(frame, env, i)) {
             setActiveTab(s, i);
             return s.activeTab;
         }
@@ -719,11 +803,12 @@ function drawExtractingScreen(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Installing...');
+    var frame = makeTermFrame();
 
     if (!env.state.extractStarted) {
         // Prefer vibe-os bash (accepts --rcfile from terminal.c). Fall back to
         // /system/bin/sh for first-time install when bash doesn't exist yet.
-        env.termStart(fileExists(env, BASH_PATH) ? BASH_PATH : '/system/bin/sh', 0);
+        frameTermStart(frame, env, fileExists(env, BASH_PATH) ? BASH_PATH : '/system/bin/sh', 0);
         env.state.extractStarted = true;
         var TERMUX_PREFIX = '/data/data/com.termux/files';
         var VIBE_FILES = '/data/data/com.vibe.os/files';
@@ -738,13 +823,14 @@ function drawExtractingScreen(ctx, env) {
             'if [ -f ' + BASH_PATH + ' ]; then echo "=== BOOTSTRAP OK ==="; else echo "=== BOOTSTRAP FAIL ==="; fi',
         ];
         for (var i = 0; i < cmds.length; i++) {
-            env.termWrite(cmds[i] + '\r', 0);
+            frameTermWrite(frame, env, cmds[i] + '\r', 0);
         }
         env.timer(500);
     }
 
     var statusH = 30;
-    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH, 0);
+    var screen = frameTermScreen(frame, env, 0);
+    drawTermLines(ctx, env, PAD, y, env.w - PAD * 2, env.h - y - statusH, 0, screen, frame);
 
     ctx.setFont(FONT.small);
     centerText(ctx, 'Press Enter when done', env.h - statusH + GAP, env.w);
@@ -944,11 +1030,11 @@ function handleInfoInput(env, s) {
     return false;
 }
 
-function openModalHit(env, tab, hit) {
+function openModalHit(env, tab, hit, frame) {
     if (!hit || hit.indexOf('berrry_modal_') !== 0 || !env.cacheShared) return false;
     var row = parseInt(hit.slice('berrry_modal_'.length), 10);
     if (isNaN(row)) return false;
-    var screen = env.termGetLines(tab);
+    var screen = frameTermScreen(frame, env, tab);
     var places = inlineW.scanWidgets(screen && screen.lines ? screen.lines : []);
     for (var i = 0; i < places.length; i++) {
         var p = places[i];
@@ -964,9 +1050,9 @@ function openModalHit(env, tab, hit) {
     return false;
 }
 
-function inlineFocusForInput(env, s, tab) {
+function inlineFocusForInput(env, s, tab, frame) {
     if (s._headerY == null) return false;
-    var lines = env.termGetLines(tab);
+    var lines = frameTermScreen(frame, env, tab);
     lines = lines && lines.lines ? lines.lines : null;
     if (!lines) return false;
 
@@ -995,7 +1081,7 @@ function inlineFocusForInput(env, s, tab) {
     return s.inlineFocusRow != null;
 }
 
-function handleTerminalKeyInput(env, s, tab, inlineFocused) {
+function handleTerminalKeyInput(env, s, tab, inlineFocused, frame) {
     var hit = env.input.hit;
     var key = env.input.key;
     var text = env.input.rawText || env.input.text;
@@ -1016,43 +1102,43 @@ function handleTerminalKeyInput(env, s, tab, inlineFocused) {
 
     if (!inlineFocused && !keyHandled) {
         if (hit && hit.indexOf('kbd:ctrl-') === 0) {
-            env.termCtrl(hit.slice('kbd:ctrl-'.length), tab);
+            frameTermCtrl(frame, env, hit.slice('kbd:ctrl-'.length), tab);
         } else if (key === 'ArrowLeft') {
-            env.termKey('left', tab);
+            frameTermKey(frame, env, 'left', tab);
         } else if (key === 'ArrowRight') {
-            env.termKey('right', tab);
+            frameTermKey(frame, env, 'right', tab);
         } else if (key === 'ArrowUp') {
-            env.termKey('up', tab);
+            frameTermKey(frame, env, 'up', tab);
         } else if (key === 'ArrowDown') {
-            env.termKey('down', tab);
+            frameTermKey(frame, env, 'down', tab);
         } else if (key === 'Tab') {
-            env.termKey('tab', tab);
+            frameTermKey(frame, env, 'tab', tab);
         } else if (key === 'PageUp') {
-            env.termKey('pgup', tab);
+            frameTermKey(frame, env, 'pgup', tab);
         } else if (key === 'PageDown') {
-            env.termKey('pgdown', tab);
+            frameTermKey(frame, env, 'pgdown', tab);
         } else if (key === 'Home') {
-            env.termKey('home', tab);
+            frameTermKey(frame, env, 'home', tab);
         } else if (key === 'End') {
-            env.termKey('end', tab);
+            frameTermKey(frame, env, 'end', tab);
         } else if (key === 'Delete') {
-            env.termKey('delete', tab);
+            frameTermKey(frame, env, 'delete', tab);
         } else if (key === 'Escape') {
             s.keyboardOpen = false;
-            env.termWrite('\x1b', tab);
+            frameTermWrite(frame, env, '\x1b', tab);
         } else if (alt && keyCode === KEYCODE.SPACE) {
-            env.termWrite('\x1b[Z', tab);
+            frameTermWrite(frame, env, '\x1b[Z', tab);
         } else if (alt && (key === 'Enter' || keyCode === KEYCODE.ENTER)) {
-            env.termWrite('\n', tab);
+            frameTermWrite(frame, env, '\n', tab);
         } else if (mod && keyCode === KEYCODE.BACKSPACE) {
-            env.termWrite('\x1b', tab);
+            frameTermWrite(frame, env, '\x1b', tab);
         } else if (mod && keyCode) {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
                 var newTab = keyCode - KEYCODE.DIGIT_1;
                 if (newTab < s.tabCount) {
                     setActiveTab(s, newTab);
                 } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    env.termStart(getShell(s, env), newTab);
+                    frameTermStart(frame, env, getShell(s, env), newTab);
                     setActiveTab(s, newTab);
                     s.tabCount = newTab + 1;
                 }
@@ -1064,39 +1150,38 @@ function handleTerminalKeyInput(env, s, tab, inlineFocused) {
                 if (clip) {
                     env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
                     clip = normalizeClipboardPaste(clip);
-                    if (env.termPaste) env.termPaste(clip, tab);
-                    else env.termWrite(clip, tab);
+                    frameTermPaste(frame, env, clip, tab);
                 } else {
                     env.log('clipboard.get() returned empty for trigger #' + pasteSeq);
                 }
             } else if (keyCode === KEYCODE.SPACE) {
-                env.termKey('tab', tab);
+                frameTermKey(frame, env, 'tab', tab);
             } else {
                 var resolved = resolveShortcutKey(key);
                 var cc = ctrlCharForKeyCode(keyCode);
                 if (cc) {
-                    env.termCtrl(cc, tab);
+                    frameTermCtrl(frame, env, cc, tab);
                 } else if (NAV_MAP[resolved]) {
-                    env.termKey(NAV_MAP[resolved], tab);
+                    frameTermKey(frame, env, NAV_MAP[resolved], tab);
                 } else if (CHAR_MAP[resolved]) {
-                    env.termWrite(CHAR_MAP[resolved], tab);
+                    frameTermWrite(frame, env, CHAR_MAP[resolved], tab);
                 }
             }
         } else if (key === 'Enter') {
-            env.termWrite('\r', tab);
+            frameTermWrite(frame, env, '\r', tab);
         } else if (key === 'Backspace' && !text) {
-            env.termWrite('\x7f', tab);
+            frameTermWrite(frame, env, '\x7f', tab);
         } else if (keyCode === KEYCODE.N && text === 'N') {
-            env.termWrite('/', tab);
+            frameTermWrite(frame, env, '/', tab);
         } else if (text && !mod) {
-            env.termWrite(text, tab);
+            frameTermWrite(frame, env, text, tab);
         }
     }
 
     return keyHandled || !!(hit || key || text || mod);
 }
 
-function handleTerminalInput(env) {
+function handleTerminalInput(env, frame) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
     if (s.setupMode === null) {
@@ -1114,13 +1199,13 @@ function handleTerminalInput(env) {
     }
     if (s.setupMode === 'extracting') {
         if (handleBack(env)) {
-            env.termKill(0);
+            frameTermKill(frame, env, 0);
             s.setupMode = 'setup';
             s.extractStarted = false;
             return true;
         }
         if (key === 'Enter') {
-            env.termKill(0);
+            frameTermKill(frame, env, 0);
             s.setupMode = 'done';
             s.started = false;
             s.extractStarted = false;
@@ -1134,7 +1219,7 @@ function handleTerminalInput(env) {
     }
 
     var keyboardHit = hit && hit.indexOf('kbd:') === 0;
-    var tab = syncTabs(env, s);
+    var tab = syncTabs(env, s, frame);
     var changed = false;
 
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
@@ -1155,7 +1240,7 @@ function handleTerminalInput(env) {
         return true;
     }
     if (hit === 'reinstall_bs') {
-        for (var ti2 = 0; ti2 < MAX_TABS; ti2++) env.termKill(ti2);
+        for (var ti2 = 0; ti2 < MAX_TABS; ti2++) frameTermKill(frame, env, ti2);
         s.setupMode = 'extracting';
         s.extractStarted = false;
         s.started = false;
@@ -1166,8 +1251,8 @@ function handleTerminalInput(env) {
     if (hit === 'new_tab') {
         s.menuOpen = false;
         for (var i = 0; i < MAX_TABS; i++) {
-            if (!env.termAlive(i)) {
-                env.termStart(getShell(s, env), i);
+            if (!frameTermAlive(frame, env, i)) {
+                frameTermStart(frame, env, getShell(s, env), i);
                 setActiveTab(s, i);
                 if (i + 1 > s.tabCount) s.tabCount = i + 1;
                 break;
@@ -1185,10 +1270,10 @@ function handleTerminalInput(env) {
             setActiveTab(s, tab - 1);
             changed = true;
         } else if (sw.dir === 'down') {
-            env.termScroll(12, tab);
+            frameTermScroll(frame, env, 12, tab);
             changed = true;
         } else if (sw.dir === 'up') {
-            env.termScroll(-12, tab);
+            frameTermScroll(frame, env, -12, tab);
             changed = true;
         }
     }
@@ -1197,9 +1282,9 @@ function handleTerminalInput(env) {
         if (hit === '_page_next' && tab < s.tabCount - 1) { setActiveTab(s, tab + 1); changed = true; }
         if (hit === '_page_prev' && tab > 0) { setActiveTab(s, tab - 1); changed = true; }
     }
-    tab = syncTabs(env, s);
+    tab = syncTabs(env, s, frame);
 
-    if (openModalHit(env, tab, hit)) return true;
+    if (openModalHit(env, tab, hit, frame)) return true;
 
     if (backPressed(env) && !(keyboardHit && key === 'Escape')) {
         s.keyboardOpen = false;
@@ -1208,16 +1293,16 @@ function handleTerminalInput(env) {
         return true;
     }
 
-    if (!env.termAlive(0)) {
+    if (!frameTermAlive(frame, env, 0)) {
         if (key === 'Enter') {
-            env.termStart(getShell(s, env), tab);
+            frameTermStart(frame, env, getShell(s, env), tab);
             return true;
         }
         return changed;
     }
 
-    var inlineFocused = inlineFocusForInput(env, s, tab);
-    if (handleTerminalKeyInput(env, s, tab, inlineFocused)) changed = true;
+    var inlineFocused = inlineFocusForInput(env, s, tab, frame);
+    if (handleTerminalKeyInput(env, s, tab, inlineFocused, frame)) changed = true;
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
     return changed;
 }
@@ -1241,10 +1326,11 @@ module.exports = {
         // Old persisted copy (from before env.cache existed) is purged here.
         if (env.state.sessionTabs) delete env.state.sessionTabs;
         // On hot reload, terminals survive in C — detect them
+        var frame = makeTermFrame();
         var anyAlive = false;
         var aliveCount = 0;
         for (var i = 0; i < MAX_TABS; i++) {
-            if (env.termAlive(i)) {
+            if (frameTermAlive(frame, env, i)) {
                 anyAlive = true;
                 aliveCount = i + 1;
             }
@@ -1264,10 +1350,11 @@ module.exports = {
 
     onInput(events, env) {
         var needsRender = false;
+        var frame = makeTermFrame();
         events = events && events.length ? events : [];
         for (var i = 0; i < events.length; i++) {
             applyInputEvent(env, events[i]);
-            if (handleTerminalInput(env)) needsRender = true;
+            if (handleTerminalInput(env, frame)) needsRender = true;
         }
         return needsRender;
     },
@@ -1288,14 +1375,15 @@ module.exports = {
             return;
         }
 
-        var tab = syncTabs(env, s);
+        var frame = makeTermFrame();
+        var tab = syncTabs(env, s, frame);
 
         // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
-        if (!env.termAlive(0)) {
-            env.termStart(getShell(s, env), 0);
+        if (!frameTermAlive(frame, env, 0)) {
+            frameTermStart(frame, env, getShell(s, env), 0);
             s.started = true;
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
-            tab = syncTabs(env, s);
+            tab = syncTabs(env, s, frame);
             if (!isKindleTerminal(env)) env.timer(100);
         }
 
@@ -1308,7 +1396,7 @@ module.exports = {
             var tabKey = (agentHandoff.provider || 'claude') + ':' + (sessId || ('new:' + (agentHandoff.ts || Date.now())));
             var agentCmd = buildAgentCommand(agentHandoff);
             var existingTab = sessionTabs[tabKey];
-            if (existingTab != null && env.termAlive(existingTab)) {
+            if (existingTab != null && frameTermAlive(frame, env, existingTab)) {
                 // Teleport — session already running in that tab
                 setActiveTab(s, existingTab);
                 tab = existingTab;
@@ -1316,11 +1404,11 @@ module.exports = {
                 if (existingTab != null) delete sessionTabs[tabKey];  // stale
                 var slot = -1;
                 for (var ri = 0; ri < MAX_TABS; ri++) {
-                    if (!env.termAlive(ri)) { slot = ri; break; }
+                    if (!frameTermAlive(frame, env, ri)) { slot = ri; break; }
                 }
                 if (slot < 0) slot = s.activeTab;  // all full -> use current
-                if (!env.termAlive(slot)) {
-                    env.termStart(getShell(s, env), slot);
+                if (!frameTermAlive(frame, env, slot)) {
+                    frameTermStart(frame, env, getShell(s, env), slot);
                     if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
                 }
                 setActiveTab(s, slot);
@@ -1333,7 +1421,8 @@ module.exports = {
                         tab: slot,
                         tempKey: tabKey,
                         since: detectSince,
-                        until: detectSince + AGENT_DETECT_MS
+                        until: detectSince + AGENT_DETECT_MS,
+                        nextScanAt: Date.now() + 1000
                     };
                 }
                 s.pendingResumeCmd = agentCmd;
@@ -1344,13 +1433,13 @@ module.exports = {
             env.cacheShared('sessionTabs', sessionTabs);
         }
         if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
-            env.termWrite(s.pendingResumeCmd + '\r', s.pendingResumeTab);
+            frameTermWrite(frame, env, s.pendingResumeCmd + '\r', s.pendingResumeTab);
             s.pendingResumeCmd = null;
             s.pendingResumeTab = null;
             s.pendingResumeAt = null;
         }
-        resolvePendingAgentSession(env, s);
-        publishTerminalAgentStatus(env, s, tab);
+        resolvePendingAgentSession(env, s, frame);
+        publishTerminalAgentStatus(env, s, tab, frame);
 
         if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
 
@@ -1381,18 +1470,20 @@ module.exports = {
         ctx.setFont(TERM_FONT, 'mono');
         s._termCellH = ctx.measureText('M').height + 4;
 
-        if (env.termAlive(tab)) {
-            drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab);
-            if (rescueBlankShell(env, s, tab)) {
+        var screen = null;
+        if (frameTermAlive(frame, env, tab)) {
+            screen = frameTermScreen(frame, env, tab);
+            drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen, frame);
+            if (rescueBlankShell(env, s, tab, screen, frame)) {
                 ctx.setFont(FONT.body);
                 ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
-            } else if (termLooksNewborn(env, tab)) {
+            } else if (termLooksNewborn(screen)) {
                 ctx.setFont(FONT.body);
                 ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
-            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow);
+            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow, screen);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
@@ -1415,7 +1506,6 @@ module.exports = {
             s.lastUrl = pendingOpenUrl;
         }
 
-        var screen = env.termGetLines(tab);
         var urls = findUrls(screen);
         if (urls.length > 0) {
             var lastUrl = urls[urls.length - 1];
