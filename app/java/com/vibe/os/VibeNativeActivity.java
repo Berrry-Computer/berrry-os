@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -93,12 +94,25 @@ public class VibeNativeActivity extends NativeActivity {
         if (hardwareBridgeEnabled && shouldNativeOwnKey(event)) {
             nativeOnHardwareKey(event.getKeyCode(), event.getScanCode(),
                 event.getAction(), event.getMetaState());
-            Log.i(TAG, "hardware key consumed: keycode="
-                + event.getKeyCode() + " scancode=" + event.getScanCode()
-                + " meta=0x" + Integer.toHexString(event.getMetaState()));
             if (consumeHardwareKeys) return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /*
+     * The Minimal Phone has an always-present physical QWERTY. Connecting the
+     * soft IME to imeView starts an input-method session that (a) shows an
+     * unwanted on-screen panel and (b) swallows standalone hardware modifier
+     * keydowns — notably right-shift, which input.c remaps to Ctrl. The session
+     * lingers even after the panel is hidden, so once shown, hardware modifiers
+     * stay broken until restart. When a hardware keyboard is available we simply
+     * never connect the IME; hardware keys then flow through NativeActivity's
+     * native input queue with their true keycodes/scancodes intact.
+     */
+    private boolean hasHardwareKeyboard() {
+        Configuration c = getResources().getConfiguration();
+        return c.keyboard == Configuration.KEYBOARD_QWERTY
+            && c.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
     }
 
     public String inputDebugState() {
@@ -145,28 +159,38 @@ public class VibeNativeActivity extends NativeActivity {
          * unlocks. Detect the alarm extra before native reads it. */
         if (getIntent() != null && getIntent().hasExtra("alarm")) enterAlarmMode();
 
-        /* Attach a hidden view on top of NativeActivity's surface so the IME
-         * can target an InputConnection. Do this even when Android reports a
-         * keyboard: touch/pen controllers can advertise KEYBOARD sources, and
-         * the view is not focusable until showSoftInput() is explicitly called. */
-        imeView = new InputView(this);
-        imeView.setFocusable(false);
-        imeView.setFocusableInTouchMode(false);
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
-        root.addView(imeView, lp);
-        keyboardAccessory = createKeyboardAccessory();
-        keyboardAccessoryPopup = new PopupWindow(
-            keyboardAccessory,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            keyboardAccessoryHeight(),
-            false);
-        keyboardAccessoryPopup.setTouchable(true);
-        keyboardAccessoryPopup.setOutsideTouchable(false);
-        keyboardAccessoryPopup.setFocusable(false);
-        keyboardAccessoryPopup.setClippingEnabled(false);
-        keyboardAccessoryPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        keyboardAccessoryPopup.setTouchModal(false);
+
+        /* Attach a hidden editor view so the IME can target an InputConnection —
+         * but ONLY when there is no physical keyboard. An editor in the view tree
+         * causes an IME to bind to the window, and a bound IME intercepts raw
+         * hardware key events BEFORE the native input pipeline (see
+         * docs/sym-key-investigation.md): it consumes the standalone right-shift
+         * (scancode 54) and re-synthesizes letters as a normalized left-shift
+         * (scancode 0, META_SHIFT_LEFT), destroying the right-shift->Ctrl remap
+         * and Alt combos. The Minimal Phone always has a hardware QWERTY, so we
+         * skip the editor entirely and let raw scancodes reach input.c. */
+        if (!hasHardwareKeyboard()) {
+            imeView = new InputView(this);
+            imeView.setFocusable(false);
+            imeView.setFocusableInTouchMode(false);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+            root.addView(imeView, lp);
+            keyboardAccessory = createKeyboardAccessory();
+            keyboardAccessoryPopup = new PopupWindow(
+                keyboardAccessory,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                keyboardAccessoryHeight(),
+                false);
+            keyboardAccessoryPopup.setTouchable(true);
+            keyboardAccessoryPopup.setOutsideTouchable(false);
+            keyboardAccessoryPopup.setFocusable(false);
+            keyboardAccessoryPopup.setClippingEnabled(false);
+            keyboardAccessoryPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            keyboardAccessoryPopup.setTouchModal(false);
+        } else {
+            Log.i(TAG, "hardware keyboard present: soft IME editor not attached");
+        }
         orientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;

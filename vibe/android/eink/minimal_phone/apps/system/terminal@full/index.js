@@ -1074,10 +1074,11 @@ function inlineFocusForInput(env, s, tab, frame) {
     if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;
     if (fIsTap) s.inlineFocusRow = fTappedRow;
     if (s.inlineFocusRow != null && env.input.key === 'Escape') s.inlineFocusRow = null;
-    if (fIsTap && s.inlineFocusRow == null && ft.y >= s._headerY) {
-        s.keyboardOpen = true;
-        env.showKeyboard && env.showKeyboard('terminal');
-    }
+    // Do NOT auto-show the soft keyboard on a body tap. The Minimal Phone has an
+    // always-present hardware QWERTY; popping the soft panel here both annoys
+    // (unwanted panel) and breaks hardware modifiers — the connected IME swallows
+    // right-shift(->Ctrl) and Alt combos before native sees them. Use the Keyboard
+    // button to show it explicitly when actually needed.
     return s.inlineFocusRow != null;
 }
 
