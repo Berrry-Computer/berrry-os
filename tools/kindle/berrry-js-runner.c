@@ -7916,6 +7916,46 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     return 0;
 }
 
+/* Process whatever is currently set on env.input and leave the framebuffer up
+ * to date. A module exporting onInput never sees a render-time input pulse on
+ * device, so the swipe/drag dispatchers must route through onInput too --
+ * otherwise a converted widget silently ignores every synthetic gesture. */
+static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                             JSValueConst env_obj, const Options *opts, char **state_pathp,
+                             char **active_specp, char **active_widget_pathp,
+                             RouteStack *route_stack, const char *kind) {
+    if (module_has_on_input(ctx, *modp)) {
+        JSValue events = js_input_events_array_from_env(ctx, env_obj, kind);
+        int render_needed = 0;
+        int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+        JS_FreeValue(ctx, events);
+        if (rc < 0) {
+            return -1;
+        }
+        printf("on_input render=%d\n", render_needed ? 1 : 0);
+        fflush(stdout);
+        int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                               active_specp, active_widget_pathp, route_stack);
+        if (nav_rc < 0) {
+            return -1;
+        }
+        if (nav_rc > 0) {
+            render_needed = 1;
+        }
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (!render_needed) {
+            return 0;
+        }
+        return render_frame(ctx, r, *modp, ctx_obj, env_obj);
+    }
+
+    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    return handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                     active_specp, active_widget_pathp, route_stack) < 0 ? -1 : 0;
+}
+
 static int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                JSValueConst env_obj, const Options *opts, char **state_pathp,
                                char **active_specp, char **active_widget_pathp,
@@ -7932,14 +7972,8 @@ static int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValue
     fflush(stdout);
 
     set_env_drag_input(ctx, env_obj, start_x, start_y, x, y, !ended, ended, pressed);
-    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
-        return -1;
-    }
-    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                  active_specp, active_widget_pathp, route_stack) < 0) {
-        return -1;
-    }
-    return 0;
+    return deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                             active_specp, active_widget_pathp, route_stack, "drag");
 }
 
 static int dispatch_synthetic_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
@@ -8059,11 +8093,8 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     fflush(stdout);
 
     set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
-    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
-        return -1;
-    }
-    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                  active_specp, active_widget_pathp, route_stack) < 0) {
+    if (deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                          active_specp, active_widget_pathp, route_stack, "swipe") != 0) {
         return -1;
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
@@ -8690,11 +8721,8 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     fflush(stdout);
 
     set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
-    if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
-        return -1;
-    }
-    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                  active_specp, active_widget_pathp, route_stack) < 0) {
+    if (deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                          active_specp, active_widget_pathp, route_stack, "swipe") != 0) {
         return -1;
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);

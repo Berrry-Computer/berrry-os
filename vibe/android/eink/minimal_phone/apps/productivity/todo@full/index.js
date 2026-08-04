@@ -14,6 +14,58 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only. Rows already carry stable
+  // hitZone ids ('toggle:<id>' / 'del:<id>'), so no geometry is needed.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    if (isEmbedded(env)) return false;
+
+    if (handleBack(env)) return true;
+
+    var field = fieldInput(env, s, 'query', { id: 'todo_input', focused: true });
+    if (field.submitted && s.query.length > 0) {
+      s.items.unshift({ id: s.nextId++, text: s.query, done: false, created: Date.now() });
+      s.query = '';
+      return true;
+    }
+    if (field.changed) return true;
+
+    var input = env.input || {};
+    var hit = input.hit;
+    if (hit && hit.indexOf('toggle:') === 0) {
+      var tid = parseInt(hit.slice(7));
+      for (var k = 0; k < s.items.length; k++) {
+        if (s.items[k].id === tid) { s.items[k].done = !s.items[k].done; return true; }
+      }
+      return false;
+    }
+    if (hit && hit.indexOf('del:') === 0) {
+      var did = parseInt(hit.slice(4));
+      for (var d = 0; d < s.items.length; d++) {
+        if (s.items[d].id === did) { s.items.splice(d, 1); return true; }
+      }
+      return false;
+    }
+
+    var before = s.scroll;
+    if (input.key === 'ArrowDown') s.scroll++;
+    if (input.key === 'ArrowUp' && s.scroll > 0) s.scroll--;
+    var sw = input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'up') s.scroll++;
+      if (sw.dir === 'down' && s.scroll > 0) s.scroll--;
+    }
+    if (s.scroll < 0) s.scroll = 0;
+    return s.scroll !== before;
+  },
+
   render(ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h;
@@ -21,10 +73,6 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-
-    if (!compact) {
-      if (handleBack(env)) return;
-    }
 
     var ly = layoutY(compact ? PAD : drawHeader(ctx, env, 'Todo'));
     if (compact) {
@@ -45,28 +93,18 @@ module.exports = {
     // Input field (only in full mode)
     if (!compact) {
       ly.gap();
-      var fieldH = 48;
+      var fieldH = uiTouchSize(env, 48, { min: 44, max: 96 });
       var fy = ly.reserve(fieldH);
-      var field = inputField(ctx, env, s, 'query', {
+      inputField(ctx, env, s, 'query', {
         id: 'todo_input',
         x: PAD,
         y: fy,
         w: W - PAD * 2,
         h: fieldH,
         focused: true,
+        managed: true,
         placeholder: 'Type then Enter to add...'
       });
-      if (field.submitted) {
-        if (s.query.length > 0) {
-          s.items.unshift({
-            id: s.nextId++,
-            text: s.query,
-            done: false,
-            created: Date.now()
-          });
-          s.query = '';
-        }
-      }
       ly.gap(GAP);
     }
 
@@ -86,7 +124,8 @@ module.exports = {
       return;
     }
 
-    var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 }) : 48;
+    var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 })
+                       : uiTouchSize(env, 48, { min: 44, max: 96 });
     var availH = H - ly.y - (compact ? PAD : PAD * 2);
     var maxRows = Math.max(1, Math.floor(availH / rowH));
     var listCount = Math.min(items.length, maxRows);
@@ -94,13 +133,6 @@ module.exports = {
     // Scroll handling in full mode
     var scroll = 0;
     if (!compact) {
-      if (env.input.key === 'ArrowDown') s.scroll++;
-      if (env.input.key === 'ArrowUp' && s.scroll > 0) s.scroll--;
-      var sw = env.input.swipe;
-      if (sw && sw.active) {
-        if (sw.dir === 'up') s.scroll++;
-        if (sw.dir === 'down' && s.scroll > 0) s.scroll--;
-      }
       s.scroll = clampScroll(s.scroll, items.length, maxRows);
       scroll = s.scroll;
     }
@@ -109,7 +141,7 @@ module.exports = {
       min: compact ? 40 : 36,
       max: compact ? 56 : 46
     });
-    var delSize = 40;
+    var delSize = uiTouchSize(env, 40, { min: 40, max: 80 });
 
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < listCount && vi + scroll < items.length; vi++) {
@@ -130,11 +162,6 @@ module.exports = {
         ctx.drawLine(checkX + kink, checkY + checkSize - inset, checkX + checkSize - inset, checkY + inset);
       }
       env.hitZone(0, iy, W, rowH, 'toggle:' + it.id);
-      if (env.input.hit === 'toggle:' + it.id) {
-        for (var k = 0; k < s.items.length; k++) {
-          if (s.items[k].id === it.id) { s.items[k].done = !s.items[k].done; break; }
-        }
-      }
 
       // Text
       ctx.setFont(compact ? FONT.small : FONT.body);
@@ -154,11 +181,6 @@ module.exports = {
         var dx = W - PAD - delSize;
         var dy = midY - Math.floor(delSize / 2);
         drawIconButton(ctx, env, 'close', dx, dy, delSize, delSize, 'del:' + it.id, { ghost: true });
-        if (env.input.hit === 'del:' + it.id) {
-          for (var k = 0; k < s.items.length; k++) {
-            if (s.items[k].id === it.id) { s.items.splice(k, 1); break; }
-          }
-        }
       }
     }
     ctx.unclip();

@@ -12,6 +12,81 @@ module.exports = {
     })
   },
 
+  // Input is handled here; render() is draw-only. Note rows are addressed by
+  // hitZone id ('note:<id>') instead of render-time geometry tests.
+  onInput(events, env) {
+    var self = this
+    return eachInputEvent(env, events, function() {
+      return env.state.activeId !== null ? self._editInput(env) : self._listInput(env)
+    })
+  },
+
+  _listInput: function(env) {
+    var s = env.state
+    var dirty = false
+
+    if (handleBack(env)) return true
+
+    if (env.input.key === 'ArrowDown') { s.listScroll++; dirty = true }
+    else if (env.input.key === 'ArrowUp' && s.listScroll > 0) { s.listScroll--; dirty = true }
+
+    var field = fieldInput(env, s, 'query', { id: 'search', focused: true })
+    if (field.changed) { s.listScroll = 0; dirty = true }
+    if (field.submitted) {
+      var filtered = this._filter(s.notes, s.query)
+      if (filtered.length > 0) {
+        s.activeId = filtered[0].id
+      } else if (s.query.length > 0) {
+        var id = s.nextId++
+        s.notes.push({ id: id, title: s.query, modified: Date.now() })
+        env.fs.write('notes/' + id + '.txt', s.query + '\n')
+        s.query = ''
+        s.activeId = id
+      }
+      return true
+    }
+
+    var hit = env.input.hit
+    if (hit && hit.indexOf('note:') === 0) {
+      s.activeId = parseInt(hit.slice(5))
+      return true
+    }
+
+    return dirty
+  },
+
+  _editInput: function(env) {
+    var s = env.state
+    var note = this._findNote(s.notes, s.activeId)
+    if (!note) { s.activeId = null; return true }
+
+    if (backPressed(env)) {
+      var content = env.fs.read('notes/' + note.id + '.txt')
+      if (content) {
+        var lines = content.split('\n')
+        for (var i = 0; i < lines.length; i++) {
+          var tr = lines[i].replace(/^#+\s*/, '')
+          if (tr.length > 0) { note.title = tr; break }
+        }
+        note.modified = Date.now()
+      }
+      s.activeId = null
+      return true
+    }
+
+    if (env.input.hit === 'del_note') {
+      for (var j = 0; j < s.notes.length; j++) {
+        if (s.notes[j].id === s.activeId) { s.notes.splice(j, 1); break }
+      }
+      env.close('view.notes.editor@full()', { noteId: s.activeId })
+      s.activeId = null
+      return true
+    }
+
+    // The editor child still reads env.input during its own render.
+    return true
+  },
+
   render(ctx, env) {
     var s = env.state
     var W = env.w, H = env.h
@@ -27,8 +102,6 @@ module.exports = {
     var s = env.state
     var W = env.w, H = env.h
 
-    if (handleBack(env)) return
-
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
@@ -37,37 +110,17 @@ module.exports = {
 
     // Search/create field
     var fieldH = FONT.body + PAD
-    if (env.input.key === 'ArrowDown') {
-      s.listScroll++
-    } else if (env.input.key === 'ArrowUp') {
-      if (s.listScroll > 0) s.listScroll--
-    }
-
     var fy = ly.reserve(fieldH)
-    var searchField = inputField(ctx, env, s, 'query', {
+    inputField(ctx, env, s, 'query', {
       id: 'search',
       x: PAD,
       y: fy,
       w: W - PAD * 2,
       h: fieldH,
       focused: true,
+      managed: true,
       placeholder: 'Search or create...'
     })
-    if (searchField.changed) s.listScroll = 0
-    if (searchField.submitted) {
-      var filtered = this._filter(s.notes, s.query)
-      if (filtered.length > 0) {
-        s.activeId = filtered[0].id
-      } else if (s.query.length > 0) {
-        var id = s.nextId++
-        var note = { id: id, title: s.query, modified: Date.now() }
-        s.notes.push(note)
-        env.fs.write('notes/' + id + '.txt', s.query + '\n')
-        s.query = ''
-        s.activeId = id
-      }
-      return
-    }
 
     ly.gap(GAP * 2)
 
@@ -110,15 +163,14 @@ module.exports = {
 
       ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
 
-      if (tapped(env, 0, iy, W, itemH)) {
-        s.activeId = note.id
-        ctx.unclip()
-        return
-      }
+      env.hitZone(0, iy, W, itemH, 'note:' + note.id)
     }
 
     ctx.unclip()
-    env.timer(500 - (Date.now() % 500) + 10)
+    // The 2Hz tick only drives the text cursor blink. On the Kindle a full
+    // repaint twice a second is visible flicker and pointless battery drain,
+    // so blink only where the panel can keep up.
+    if (!isEinkSlow(env)) env.timer(500 - (Date.now() % 500) + 10)
   },
 
   _renderEdit: function(ctx, env) {
@@ -126,29 +178,6 @@ module.exports = {
     var W = env.w, H = env.h
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
-
-    if (backPressed(env)) {
-      var content = env.fs.read('notes/' + note.id + '.txt')
-      if (content) {
-        var lines = content.split('\n')
-        for (var i = 0; i < lines.length; i++) {
-          var tr = lines[i].replace(/^#+\s*/, '')
-          if (tr.length > 0) { note.title = tr; break }
-        }
-        note.modified = Date.now()
-      }
-      s.activeId = null
-      return
-    }
-
-    if (env.input.hit === 'del_note') {
-      for (var i = 0; i < s.notes.length; i++) {
-        if (s.notes[i].id === s.activeId) { s.notes.splice(i, 1); break }
-      }
-      env.close('view.notes.editor@full()', { noteId: s.activeId })
-      s.activeId = null
-      return
-    }
 
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')

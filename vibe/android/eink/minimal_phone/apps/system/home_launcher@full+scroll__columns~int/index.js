@@ -7,8 +7,7 @@
 var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-var _claudeSessionsDir = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
-var _codexSessionsDir = '/data/data/com.vibe.os/files/home/.codex/sessions';
+var _agents = require('_agents');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
 var _metaPrefixes = [
@@ -332,6 +331,127 @@ module.exports = {
     _pruneRecent(s, s.apps);
   },
 
+  // All input is handled here; render() is draw-only. Page bounds depend on the
+  // measured grid layout, so render publishes them through env.cache.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function(e) {
+      return self._handleInput(e);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+
+    if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
+      return this._handleTrackPageInput(env);
+    }
+
+    if (input.hit && input.hit.indexOf('app:') === 0) {
+      var launchApp = s.apps[parseInt(input.hit.slice(4))];
+      if (!launchApp) return false;
+      var missing = _missingCaps(env, launchApp);
+      if (missing.length) {
+        env.navigate('app.kindle.unsupported@full()', {
+          spec: launchApp.spec,
+          reason: _capReason(missing)
+        });
+        return true;
+      }
+      _pushRecent(s, launchApp.spec);
+      env.navigate(launchApp.spec);
+      return true;
+    }
+
+    if (input.hit && input.hit.indexOf('recent:') === 0) {
+      var rspec = s.recent[parseInt(input.hit.slice(7))];
+      if (rspec) {
+        _pushRecent(s, rspec);
+        env.navigate(rspec);
+        return true;
+      }
+      return false;
+    }
+
+    if (input.hit === 'box_tracks_open') {
+      if (env.cacheShared) {
+        env.cacheShared('_boxTracksModal', {
+          spec: 'app.home.launcher@full+scroll(columns~int)',
+          params: { columns: (env.params && env.params.columns) || 4, modal: 'box_tracks' }
+        });
+        env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
+        env.navigate('app.modal_host@full()', { k: '_boxTracksModal' });
+        return true;
+      }
+      return false;
+    }
+
+    // System Back / Escape at the nav root: background the task like a normal
+    // Android app instead of dead-ending. moveTaskToBack keeps state + process
+    // alive so reopening resumes instantly.
+    if (input.key === 'Back' || input.key === 'Escape') {
+      minimizeApp(env);
+      return true;
+    }
+
+    return this._handlePageInput(env);
+  },
+
+  // Page range is -1 (agent browser) .. gridPages; render caches the upper
+  // bound after it has measured how many rows fit.
+  _handlePageInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var minPage = -1;
+    var maxPage = env.cache('maxPage');
+    if (maxPage == null) maxPage = 1;
+    var page = s.page || 0;
+
+    var sw = input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') page++;
+      else if (sw.dir === 'right') page--;
+    }
+    var dragDir = _horizontalDragDir(env);
+    if (dragDir === 'left') page++;
+    else if (dragDir === 'right') page--;
+    if (input.key === 'ArrowRight') page++;
+    if (input.key === 'ArrowLeft') page--;
+    if (input.hit === '_page_prev') page--;
+    if (input.hit === '_page_next') page++;
+
+    if (page < minPage) page = minPage;
+    if (page > maxPage) page = maxPage;
+    if (page === s.page) return false;
+    s.page = page;
+    return true;
+  },
+
+  // Pager for the detailed track list inside the modal host.
+  _handleTrackPageInput: function(env) {
+    var input = env.input || {};
+    var total = env.cache('trackPageCount') || 1;
+    var page = env.state.boxTrackPage || 0;
+
+    if (input.hit === '_page_prev') page--;
+    if (input.hit === '_page_next') page++;
+    var sw = input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') page++;
+      else if (sw.dir === 'right') page--;
+    }
+    var dragDir = _horizontalDragDir(env);
+    if (dragDir === 'left') page++;
+    else if (dragDir === 'right') page--;
+
+    if (page < 0) page = 0;
+    if (page > total - 1) page = total - 1;
+    if (page === env.state.boxTrackPage) return false;
+    env.state.boxTrackPage = page;
+    return true;
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -354,51 +474,6 @@ module.exports = {
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
     var NAV_BOTTOM_PAD = uiFooterBottomPad(env);  // keep pager clear of rounded corners / gesture area
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
-
-    // ── Handle launch hits ──
-    if (env.input.hit && env.input.hit.startsWith('app:')) {
-      var launchApp = s.apps[parseInt(env.input.hit.slice(4))];
-      if (!launchApp) return;
-      var missing = _missingCaps(env, launchApp);
-      if (missing.length) {
-        env.navigate('app.kindle.unsupported@full()', {
-          spec: launchApp.spec,
-          reason: _capReason(missing)
-        });
-        return;
-      }
-      var launchSpec = launchApp.spec;
-      _pushRecent(s, launchSpec);
-      env.navigate(launchSpec);
-      return;
-    }
-    if (env.input.hit && env.input.hit.startsWith('recent:')) {
-      var rspec = s.recent[parseInt(env.input.hit.slice(7))];
-      if (rspec) {
-        _pushRecent(s, rspec);
-        env.navigate(rspec);
-      }
-      return;
-    }
-    if (env.input.hit === 'box_tracks_open') {
-      if (env.cacheShared) {
-        env.cacheShared('_boxTracksModal', {
-          spec: 'app.home.launcher@full+scroll(columns~int)',
-          params: { columns: (env.params && env.params.columns) || 4, modal: 'box_tracks' }
-        });
-        env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
-        env.navigate('app.modal_host@full()', { k: '_boxTracksModal' });
-      }
-      return;
-    }
-
-    // System Back / Escape at the nav root: background the task like a normal
-    // Android app instead of dead-ending. moveTaskToBack keeps state + process
-    // alive so reopening resumes instantly.
-    if (env.input.key === 'Back' || env.input.key === 'Escape') {
-      minimizeApp(env);
-      return;
-    }
 
     // ── Compute layout + apps for grid pages ──
     var cols = (env.params && env.params.columns) || 4;
@@ -425,20 +500,8 @@ module.exports = {
     // Page range: -1 .. (gridPages)
     var minPage = -1;
     var maxPage = gridPages;  // page 0 = dashboard, pages 1..gridPages = grids
-
-    // ── Page navigation input ──
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left' && s.page < maxPage) s.page++;
-      else if (sw.dir === 'right' && s.page > minPage) s.page--;
-    }
-    var dragDir = _horizontalDragDir(env);
-    if (dragDir === 'left' && s.page < maxPage) s.page++;
-    else if (dragDir === 'right' && s.page > minPage) s.page--;
-    if (env.input.key === 'ArrowRight' && s.page < maxPage) s.page++;
-    if (env.input.key === 'ArrowLeft' && s.page > minPage) s.page--;
-    if (env.input.hit === '_page_prev' && s.page > minPage) s.page--;
-    if (env.input.hit === '_page_next' && s.page < maxPage) s.page++;
+    // onInput cannot measure the grid, so publish the bound it needs to clamp.
+    env.cache('maxPage', maxPage);
 
     // Clamp (in case maxPage shrinks after a launch)
     if (s.page < minPage) s.page = minPage;
@@ -517,7 +580,11 @@ module.exports = {
 
     var recent = this._recentMetrics(ctx, env);
     var bottomPad = GAP * 2;
-    var upperH = Math.max(0, h - RULE - GAP - recent.contentH - bottomPad);
+    var avail = Math.max(0, h - RULE - GAP - recent.contentH - bottomPad);
+    // Size the agent panel to its content instead of letting it claim the whole
+    // page. With no tracks that used to leave ~1200px of blank on the Kindle's
+    // 1648px screen; the surplus now goes to the app grid below.
+    var upperH = Math.min(avail, this._agentTrackHeight(env));
 
     this._drawAgentTrack(ctx, env, y, upperH);
     env.hitZone(0, y, W, upperH, 'box_tracks_open');
@@ -529,6 +596,32 @@ module.exports = {
     // Recent apps strip, with measured label height reserved above the pager.
     var stripTop = ry2 + RULE + GAP;
     this._drawRecentStrip(ctx, env, stripTop, recent, apps || s.apps);
+
+    var hasRecent = !!(s.recent && s.recent.length);
+    var gridTop = stripTop + (hasRecent ? recent.contentH + GAP * 2 : 0);
+    var gridH = y + h - gridTop - bottomPad;
+    this._renderDashboardGrid(ctx, env, apps || s.apps, gridTop, gridH);
+  },
+
+  // Height the agent panel actually needs, mirroring what _drawBoxTmux emits.
+  _agentTrackHeight: function(env) {
+    var lineH = FONT.small + 10;
+    var head = FONT.section + GAP * 3 + RULE + GAP;
+    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
+    if (!st) return head + lineH * 2 + GAP;
+    var rows = st.ok && st.windows ? st.windows.length : 0;
+    return head + lineH + rows * (FONT.small + 8) + GAP;
+  },
+
+  // Quick-launch grid on the dashboard, sized to whatever space is left over.
+  _renderDashboardGrid: function(ctx, env, apps, y, h) {
+    var cols = (env.params && env.params.columns) || 4;
+    var iconSize = _launcherIconSize(env, cols);
+    ctx.setFont(FONT.small);
+    var rowH = iconSize + GAP + ctx.measureText('Mg').height + GAP * 2;
+    var rows = Math.floor((h - (FONT.section + GAP * 2)) / rowH);
+    if (rows < 1) return;
+    this._renderGrid(ctx, env, apps, 0, cols * rows, cols, iconSize, y, h, '');
   },
 
   _agentLive: function(env) {
@@ -547,6 +640,7 @@ module.exports = {
   },
 
   _addClaudeSessions: function(env, sessions, titles) {
+    var _claudeSessionsDir = _agents.sessionsDir(env, 'claude');
     var dir = env.fs.stat(_claudeSessionsDir);
     if (!dir || !dir.isDir) return;
     var files = env.fs.readDirStat(_claudeSessionsDir) || [];
@@ -566,6 +660,7 @@ module.exports = {
   },
 
   _addCodexSessions: function(env, sessions, titles) {
+    var _codexSessionsDir = _agents.sessionsDir(env, 'codex');
     var base = env.fs.stat(_codexSessionsDir);
     if (!base || !base.isDir) return;
     var years = env.fs.readDirStat(_codexSessionsDir) || [];
@@ -730,17 +825,9 @@ module.exports = {
       if (detailed) {
         rowsPerPage = Math.max(1, Math.floor((listBottom - y) / rowH));
         totalPages = Math.max(1, Math.ceil(tracks.length / rowsPerPage));
+        // Paging is handled in onInput; render only clamps to the current fit.
+        env.cache('trackPageCount', totalPages);
         var page = env.state.boxTrackPage || 0;
-        if (env.input.hit === '_page_prev' && page > 0) page--;
-        if (env.input.hit === '_page_next' && page < totalPages - 1) page++;
-        var sw = env.input.swipe;
-        if (sw && sw.active) {
-          if (sw.dir === 'left' && page < totalPages - 1) page++;
-          if (sw.dir === 'right' && page > 0) page--;
-        }
-        var dragDir = _horizontalDragDir(env);
-        if (dragDir === 'left' && page < totalPages - 1) page++;
-        if (dragDir === 'right' && page > 0) page--;
         if (page < 0) page = 0;
         if (page >= totalPages) page = totalPages - 1;
         env.state.boxTrackPage = page;
@@ -899,7 +986,7 @@ module.exports = {
     }
   },
 
-  _renderGrid: function(ctx, env, gridApps, pageIndex, perPage, cols, iconSize, y, h) {
+  _renderGrid: function(ctx, env, gridApps, pageIndex, perPage, cols, iconSize, y, h, hdrRight) {
     var W = env.w;
     var s = env.state;
 
@@ -907,9 +994,12 @@ module.exports = {
     var hdr = 'APPS';
     ctx.fillText(hdr, PAD, y + 4);
     ctx.setFont(FONT.small);
-    var pageLbl = 'Page ' + (pageIndex + 1);
-    var plm = ctx.measureText(pageLbl);
-    ctx.fillText(pageLbl, W - PAD - plm.width, y + 4);
+    // Dashboard passes '' — it is not one of the numbered grid pages.
+    var pageLbl = hdrRight == null ? 'Page ' + (pageIndex + 1) : hdrRight;
+    if (pageLbl) {
+      var plm = ctx.measureText(pageLbl);
+      ctx.fillText(pageLbl, W - PAD - plm.width, y + 4);
+    }
     y += FONT.section + GAP * 2;
 
     ctx.setFont(FONT.small);

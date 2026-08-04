@@ -813,7 +813,15 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   }
   // Ellipsize labels that would overflow the button (e.g. tight grid cells in
   // app.ask). Keeps a small horizontal inset so text never kisses the border.
-  var fitted = truncateText(ctx, label, w - GAP * 2);
+  // opts.labelAlt offers shorter spellings to try first, so a narrow key reads
+  // "Shft" rather than the useless "S...".
+  var avail = w - GAP * 2;
+  if (opts && opts.labelAlt && ctx.measureText(label).width > avail) {
+    for (var ai = 0; ai < opts.labelAlt.length; ai++) {
+      if (ctx.measureText(opts.labelAlt[ai]).width <= avail) { label = opts.labelAlt[ai]; break; }
+    }
+  }
+  var fitted = truncateText(ctx, label, avail);
   var m = ctx.measureText(fitted);
   ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
   if (show) ctx.setColor('#000000');
@@ -985,29 +993,38 @@ function _fieldFilterValue(prev, raw, filter, opts) {
 // Immediate-mode text input: handles focus, keyboard, typed text, backspace,
 // filtering, hit zone, and drawing. The app owns state[key]; this helper just
 // mutates it during the render frame that carries env.input.
-function inputField(ctx, env, state, key, opts) {
+// Input half of inputField: focus tracking + key handling, no drawing.
+// Widgets that export onInput call this from there and pass `managed: true` to
+// inputField so the draw pass does not re-apply the same keystrokes.
+//
+// The rect is only known at draw time, so inputField stashes the last one it
+// drew in env.cache; that is what the outside-tap test reads here.
+function fieldInput(env, state, key, opts) {
   opts = opts || {};
   var id = opts.id || key;
   var focusValue = opts.focusValue != null ? opts.focusValue : id;
   var focusKey = opts.focusKey || 'focus';
+  var rect = opts.rect || env.cache('_fieldRect:' + id) || null;
   var x = opts.x, y = opts.y, w = opts.w, h = opts.h;
-  if (opts.rect) { x = opts.rect[0]; y = opts.rect[1]; w = opts.rect[2]; h = opts.rect[3]; }
+  if (rect) { x = rect[0]; y = rect[1]; w = rect[2]; h = rect[3]; }
 
   if (state[key] == null) state[key] = '';
   var before = String(state[key]);
   var forcedFocus = opts.focused === true;
   var focused = forcedFocus || state[focusKey] === focusValue;
-  var keyboardHit = !!(env.input.hit && env.input.hit.indexOf('kbd:') === 0);
-  var touch = env.input.touch || {};
-  var outsideTap = touch.active && (touch.type === 'tap' || touch.type === 'hold') &&
+  var input = env.input || {};
+  var keyboardHit = !!(input.hit && input.hit.indexOf('kbd:') === 0);
+  var touch = input.touch || {};
+  var hasRect = x != null && y != null && w != null && h != null;
+  var outsideTap = hasRect && touch.active && (touch.type === 'tap' || touch.type === 'hold') &&
     !keyboardHit && !(touch.x >= x && touch.x < x + w && touch.y >= y && touch.y < y + h);
   var submitted = false;
 
-  if (env.input.hit === id) {
+  if (input.hit === id) {
     state[focusKey] = focusValue;
     focused = true;
     if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
-  } else if (!forcedFocus && focused && ((env.input.hit && !keyboardHit) || outsideTap)) {
+  } else if (!forcedFocus && focused && ((input.hit && !keyboardHit) || outsideTap)) {
     state[focusKey] = null;
     focused = false;
     if (env.hideKeyboard) env.hideKeyboard();
@@ -1015,8 +1032,8 @@ function inputField(ctx, env, state, key, opts) {
 
   if (focused) {
     if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
-    var keyName = env.input.key;
-    var rawInput = env.input.rawText || env.input.text || '';
+    var keyName = input.key;
+    var rawInput = input.rawText || input.text || '';
     if (keyName === 'Backspace' && !rawInput) {
       state[key] = before.slice(0, -1);
     } else if (keyName === 'Enter') {
@@ -1036,6 +1053,40 @@ function inputField(ctx, env, state, key, opts) {
       if (raw) state[key] = _fieldFilterValue(before, raw, opts.filter || 'text', opts);
     }
   }
+
+  var after = String(state[key] == null ? '' : state[key]);
+  return {
+    value: after,
+    focused: focused,
+    changed: after !== before,
+    submitted: submitted
+  };
+}
+
+function inputField(ctx, env, state, key, opts) {
+  opts = opts || {};
+  var id = opts.id || key;
+  var focusValue = opts.focusValue != null ? opts.focusValue : id;
+  var focusKey = opts.focusKey || 'focus';
+  var x = opts.x, y = opts.y, w = opts.w, h = opts.h;
+  if (opts.rect) { x = opts.rect[0]; y = opts.rect[1]; w = opts.rect[2]; h = opts.rect[3]; }
+
+  // Publish the drawn rect so fieldInput can do outside-tap hit testing from
+  // onInput, where no layout has been computed yet.
+  if (env.cache) env.cache('_fieldRect:' + id, [x, y, w, h]);
+
+  var before = String(state[key] == null ? '' : state[key]);
+  var res = opts.managed
+    ? { value: before, focused: opts.focused === true || state[focusKey] === focusValue,
+        changed: false, submitted: false }
+    : fieldInput(env, state, key, opts);
+  var focused = res.focused;
+  // Keyboard visibility is a per-frame assertion, so the managed (draw-only)
+  // path has to keep making it even though it applies no keystrokes.
+  if (opts.managed && focused && env.showKeyboard) {
+    env.showKeyboard(opts.keyboard || opts.mode || 'text');
+  }
+  var submitted = res.submitted;
 
   var value = String(state[key] == null ? '' : state[key]);
   var display = value || opts.emptyDisplay || '';
@@ -1472,6 +1523,59 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     env.hitZone(x, y, halfW, h, '_page_prev');
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
   }
+}
+
+// True on panels where a sub-second repaint is a visible full-screen flash
+// rather than a cheap partial update (the Kindle). Use it to suppress cursor
+// blink and other decorative ticks; never to skip real content updates.
+function isEinkSlow(env) {
+  return !!(env && env.system && env.system.platform === 'kindle');
+}
+
+// --- onInput helpers -------------------------------------------------------
+// A widget that exports onInput(events, env) is handed a batch of input events
+// and the native runner clears the render-time input pulse, so render() must be
+// draw-only. applyInputEvent replays one event of that batch onto env.input, so
+// handler code written against env.input keeps working inside the batch loop.
+
+function assignInputObject(dst, src, fields) {
+  dst = dst || {};
+  src = src || {};
+  for (var i = 0; i < fields.length; i++) dst[fields[i]] = src[fields[i]];
+  return dst;
+}
+
+function applyInputEvent(env, ev) {
+  var input = env.input || {};
+  ev = ev || {};
+  assignInputObject(input, ev, [
+    'hit', 'pressed', 'key', 'text', 'rawText', 'keyCode', 'rawKeyCode',
+    'sym', 'alt', 'ctrl', 'command',
+    'altLatched', 'symLatched', 'ctrlLatched', 'commandLatched'
+  ]);
+  input.touch = assignInputObject(input.touch, ev.touch, [
+    'active', 'down', 'type', 'x', 'y', 'downX', 'downY', 'startX', 'startY'
+  ]);
+  input.swipe = assignInputObject(input.swipe, ev.swipe, [
+    'active', 'dir', 'startX', 'startY', 'x', 'y', 'dx', 'dy'
+  ]);
+  input.drag = assignInputObject(input.drag, ev.drag, [
+    'startX', 'startY', 'x', 'y', 'active', 'ended'
+  ]);
+  env.input = input;
+  return env.input;
+}
+
+// Run `handler(env)` once per event with env.input set to that event. Returns
+// true when any call asked for a re-render, which is what onInput must return.
+function eachInputEvent(env, events, handler) {
+  var needsRender = false;
+  events = events && events.length ? events : [];
+  for (var i = 0; i < events.length; i++) {
+    applyInputEvent(env, events[i]);
+    if (handler(env, events[i])) needsRender = true;
+  }
+  return needsRender;
 }
 
 // touch: rescan for app.tgdesign@full 1785548935

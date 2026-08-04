@@ -100,6 +100,7 @@ module.exports = {
       drawButton(ctx, env, item.label, x, y0, w, h, item.hit, {
         compact: true,
         filled: !!item.filled,
+        labelAlt: item.labelAlt,
         pressed: keyPressed(item.hit)
       })
     }
@@ -157,7 +158,12 @@ module.exports = {
     }
 
     function shiftKey(weight) {
-      return { label: 'Shift', hit: 'kbd:shift', filled: s.shift, weight: weight || SHIFT_R_W }
+      // The stagger makes the right Shift the narrowest side key, so give it
+      // shorter spellings to fall back on instead of ellipsizing to "S...".
+      return {
+        label: 'Shift', labelAlt: ['Shft', 'Sh'],
+        hit: 'kbd:shift', filled: s.shift, weight: weight || SHIFT_R_W
+      }
     }
 
     function ctrlKey() {

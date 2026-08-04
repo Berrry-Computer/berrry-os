@@ -1,7 +1,6 @@
 // Agents — Claude/Codex session browser + launcher.
 // Kept as app.claude for launcher compatibility.
-var SESSIONS_DIR = '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os';
-var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
+var AGENTS = require('_agents');
 var AGENT_HANDOFF = '.agent-handoff.json';
 var DEFAULT_PROVIDER = 'claude';
 
@@ -153,6 +152,7 @@ module.exports = {
   },
 
   _claudeSessions: function(env) {
+    var SESSIONS_DIR = AGENTS.sessionsDir(env, 'claude');
     // Per-file title cache keyed by (id, mtime). readDirStat is cheap; the
     // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
     // it every frame during a swipe burns enough alloc to push JSC into a
@@ -195,6 +195,7 @@ module.exports = {
   },
 
   _codexSessions: function(env) {
+    var CODEX_SESSIONS_DIR = AGENTS.sessionsDir(env, 'codex');
     var out = [];
     var base = env.fs.stat(CODEX_SESSIONS_DIR);
     if (!base || !base.isDir) {

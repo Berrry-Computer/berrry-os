@@ -286,13 +286,6 @@ function renderZonePicker(ctx, env, y) {
     }
   });
 
-  for (var k = 0; k < available.length; k++) {
-    if (env.input.hit === 'addzone_' + k) {
-      s.zones.push({ city: available[k].city, offset: available[k].offset });
-      s.addingZone = false;
-      break;
-    }
-  }
 }
 
 // ── Clock tab ──
@@ -336,17 +329,12 @@ function renderClock(ctx, env, y) {
   ctx.setFont(FONT.small);
   ctx.fillText(fmtLabel, metaX + dm.width + dateGap, y + Math.floor((metaH - flm.height) / 2));
   env.hitZone(metaX + dm.width + dateGap - GAP, y - GAP, flm.width + GAP * 2, metaH + GAP * 2, 'fmt_toggle');
-  if (env.input.hit === 'fmt_toggle') s.hour24 = !s.hour24;
   y += metaH + GAP * 3;
 
   // "Cities" section header (its own rule is the only separator — no second rule
   // boxing the label in) with the add-key at the right.
   y += drawSectionHeader(ctx, env, 'Cities', 'add_zone', y);
 
-  if (env.input.hit === 'add_zone') {
-    s.addingZone = true;
-    s.zoneScroll = 0;
-  }
 
   if (s.zones.length === 0) {
     ctx.setFont(FONT.small);
@@ -400,13 +388,6 @@ function renderClock(ctx, env, y) {
     }
   });
 
-  // Handle zone deletion
-  for (var d = 0; d < s.zones.length; d++) {
-    if (env.input.hit === 'delzone_' + d) {
-      s.zones.splice(d, 1);
-      break;
-    }
-  }
 }
 
 // ── Alarm tab ──
@@ -415,55 +396,6 @@ function renderAlarm(ctx, env, y) {
 
   if (s.alarmAdding) {
     // Edit alarm sub-screen
-    if (env.input.hit === 'alarm_cancel' || env.input.key === 'Escape') {
-      s.alarmAdding = false;
-      return;
-    }
-    if (env.input.hit === 'alarm_save' || (env.input.key === 'Enter' && s.alarmEditField !== 'label')) {
-      var h = parseInt(s.alarmEditH, 10);
-      var m = parseInt(s.alarmEditM, 10);
-      if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-        var id = s.alarmNextId++;
-        var al = { id: id, hour: h, minute: m, enabled: true,
-                   label: (s.alarmLabel || '').trim(), repeat: s.alarmRepeat || 'daily' };
-        s.alarms.push(al);
-        s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
-        android.scheduleAlarm(env, id, h, m, alarmDays(al));
-      }
-      s.alarmAdding = false;
-      return;
-    }
-
-    // Focus routing: tap a field; Tab cycles hour → min → label.
-    if (env.input.hit === 'afield_hour') s.alarmEditField = 'hour';
-    if (env.input.hit === 'afield_min') s.alarmEditField = 'min';
-    if (env.input.hit === 'afield_label') s.alarmEditField = 'label';
-    if (env.input.key === 'Tab') {
-      s.alarmEditField = s.alarmEditField === 'hour' ? 'min'
-        : (s.alarmEditField === 'min' ? 'label' : 'hour');
-    }
-    for (var rp = 0; rp < REPEAT_OPTS.length; rp++) {
-      if (env.input.hit === 'arep_' + REPEAT_OPTS[rp].key) s.alarmRepeat = REPEAT_OPTS[rp].key;
-    }
-
-    if (s.alarmEditField !== 'label') {
-      // Hour/minute digit entry.
-      if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
-        var digit = env.input.text;
-        if (s.alarmEditField === 'hour') {
-          var nh = s.alarmEditH.length >= 2 ? digit : s.alarmEditH + digit;
-          s.alarmEditH = parseInt(nh, 10) <= 23 ? (nh.length >= 2 ? nh : '0' + nh) : '0' + digit;
-        } else {
-          var nm = s.alarmEditM.length >= 2 ? digit : s.alarmEditM + digit;
-          s.alarmEditM = parseInt(nm, 10) <= 59 ? (nm.length >= 2 ? nm : '0' + nm) : '0' + digit;
-        }
-      }
-      if (env.input.key === 'Backspace') {
-        if (s.alarmEditField === 'hour') s.alarmEditH = '00';
-        else s.alarmEditM = '00';
-      }
-    }
-
     y += GAP;
     ctx.setFont(FONT.section);
     centerText(ctx, 'New alarm', y, W);
@@ -529,6 +461,7 @@ function renderAlarm(ctx, env, y) {
       id: 'afield_label',
       focusKey: 'alarmEditField',
       focusValue: 'label',
+      managed: true,
       x: PAD,
       y: y,
       w: W - PAD * 2,
@@ -561,29 +494,6 @@ function renderAlarm(ctx, env, y) {
   }
 
   // List mode
-  if (env.input.hit === 'add_alarm' || env.input.text === '+') {
-    s.alarmAdding = true;
-    s.alarmEditH = '08';
-    s.alarmEditM = '00';
-    s.alarmEditField = 'hour';
-    s.alarmLabel = '';
-    s.alarmRepeat = 'daily';
-  }
-
-  for (var i = 0; i < s.alarms.length; i++) {
-    if (env.input.hit === 'atoggle_' + i) {
-      var at = s.alarms[i];
-      at.enabled = !at.enabled;
-      if (at.enabled) android.scheduleAlarm(env, at.id, at.hour, at.minute, alarmDays(at));
-      else android.cancelAlarm(env, at.id);
-    }
-    if (env.input.hit === 'adel_' + i) {
-      android.cancelAlarm(env, s.alarms[i].id);
-      s.alarms.splice(i, 1);
-      break;
-    }
-  }
-
   // Header: next-ring headline on the left, + on the right.
   var nextMs = null;
   for (var ni = 0; ni < s.alarms.length; ni++) {
@@ -690,72 +600,6 @@ function renderTimer(ctx, env, y) {
     }
   }
 
-  // Input
-  if (env.input.hit === 'timer_start') {
-    if (s.timerRunning) {
-      // Pause
-      if (s.timerLastTick) {
-        var e2 = Math.floor((Date.now() - s.timerLastTick) / 1000);
-        s.timerRemaining = Math.max(0, s.timerRemaining - e2);
-      }
-      s.timerRunning = false;
-      s.timerLastTick = null;
-      env.cancelTimers();
-    } else if (s.timerRemaining > 0) {
-      // Resume
-      s.timerRunning = true;
-      s.timerLastTick = Date.now();
-      env.timer(1000);
-    } else {
-      // Start from the microwave buffer
-      var secs = timerDigitsToSecs(s.timerDigits);
-      if (secs > 0) {
-        s.timerTotal = secs;
-        s.timerRemaining = secs;
-        s.timerRunning = true;
-        s.timerLastTick = Date.now();
-        env.timer(1000);
-      }
-    }
-  }
-  if (env.input.hit === 'timer_reset') {
-    s.timerRunning = false;
-    s.timerRemaining = 0;
-    s.timerLastTick = null;
-    s.timerTotal = 0;
-    s.timerDigits = '';
-    env.cancelTimers();
-  }
-
-  // Presets load the microwave buffer
-  for (var p = 0; p < TIMER_PRESETS.length; p++) {
-    if (env.input.hit === 'tpreset_' + p && !s.timerRunning) {
-      s.timerDigits = secsToTimerDigits(TIMER_PRESETS[p].secs);
-      s.timerRemaining = 0;
-    }
-  }
-
-  // Microwave digit entry (when not running and not paused). Digits load from
-  // the right; Backspace drops the last; Enter starts.
-  if (!s.timerRunning && s.timerRemaining === 0) {
-    if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
-      var nd = (s.timerDigits || '') + env.input.text;
-      if (nd === '0') nd = '';                 // leading zero is a no-op
-      if (nd.length <= 6) s.timerDigits = nd;  // cap at H H : M M : S S
-    }
-    if (env.input.key === 'Backspace') s.timerDigits = (s.timerDigits || '').slice(0, -1);
-    if (env.input.key === 'Enter') {
-      var startSecs = timerDigitsToSecs(s.timerDigits);
-      if (startSecs > 0) {
-        s.timerTotal = startSecs;
-        s.timerRemaining = startSecs;
-        s.timerRunning = true;
-        s.timerLastTick = Date.now();
-        env.timer(1000);
-      }
-    }
-  }
-
   var btnH = uiTouchSize(env, 78, { min: 70, max: 100 });
   var btnY = H - btnH - clockBottomInset(env);
 
@@ -817,7 +661,6 @@ function renderTimer(ctx, env, y) {
         env.hitZone(bsX - GAP * 2, dy - GAP, bsSz + GAP * 4, dm.height + GAP * 2, 'timer_bs');
       }
     }
-    if (env.input.hit === 'timer_bs') s.timerDigits = (s.timerDigits || '').slice(0, -1);
 
     // Hint
     ctx.setFont(FONT.small);
@@ -919,21 +762,6 @@ function renderAlarmRing(ctx, env) {
   drawClockButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
   drawClockButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
 
-  if (env.input.hit === 'alarm_snooze') {
-    s.snoozeAlarm = a;
-    s.snoozeAt = Date.now() + 5 * 60 * 1000;
-    s.alarmRinging = null;
-    android.clearAlarmMode(env); // let the device re-lock until snooze re-fires
-  }
-  if (env.input.hit === 'alarm_dismiss' || env.input.key === 'Escape' || env.input.key === 'Enter') {
-    // A 'once' alarm is already switched off; make sure no stale OS alarm lingers.
-    if (a && a.repeat === 'once' && a.id != null) android.cancelAlarm(env, a.id);
-    s.alarmRinging = null;
-    s.snoozeAt = null;
-    s.snoozeAlarm = null;
-    android.clearAlarmMode(env); // drop over-lock + wakelock; allow screen to sleep
-  }
-
   // Re-buzz every ~2.5s. Done LAST so a vibrator/JNI hiccup can never abort the
   // frame before the alert is drawn (a blank alarm screen is the worst failure).
   if (s.alarmRinging && (!s.alarmRingBuzzAt || Date.now() - s.alarmRingBuzzAt > 2500)) {
@@ -991,6 +819,250 @@ module.exports = {
     }
   },
 
+  // Input is handled here; the render*() helpers are draw-only. Every control
+  // already carries a stable hitZone id, so none of this needs layout.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (s.alarmRinging) return this._ringInput(env);
+
+    // Back — exit sub-screens first, then leave the app.
+    if (input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn') {
+      if (s.addingZone) { s.addingZone = false; return true; }
+      if (s.alarmAdding) { s.alarmAdding = false; return true; }
+      env.back();
+      return true;
+    }
+
+    for (var t = 0; t < TABS.length; t++) {
+      if (hit === 'tab_' + t) { s.tab = t; return true; }
+    }
+
+    if (s.addingZone) return this._zonePickerInput(env);
+    if (s.tab === 0) return this._clockInput(env);
+    if (s.tab === 1) return this._alarmInput(env);
+    return this._timerInput(env);
+  },
+
+  _zonePickerInput: function(env) {
+    var s = env.state;
+    var hit = env.input.hit;
+    if (!hit || hit.indexOf('addzone_') !== 0) return false;
+    var available = availableZones(s);
+    var k = parseInt(hit.slice(8), 10);
+    if (!available[k]) return false;
+    s.zones.push({ city: available[k].city, offset: available[k].offset });
+    s.addingZone = false;
+    return true;
+  },
+
+  _clockInput: function(env) {
+    var s = env.state;
+    var hit = env.input.hit;
+    if (hit === 'fmt_toggle') { s.hour24 = !s.hour24; return true; }
+    if (hit === 'add_zone') { s.addingZone = true; s.zoneScroll = 0; return true; }
+    if (hit && hit.indexOf('delzone_') === 0) {
+      var d = parseInt(hit.slice(8), 10);
+      if (s.zones[d]) { s.zones.splice(d, 1); return true; }
+    }
+    return false;
+  },
+
+  _alarmInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (s.alarmAdding) {
+      if (hit === 'alarm_cancel' || input.key === 'Escape') { s.alarmAdding = false; return true; }
+      if (hit === 'alarm_save' || (input.key === 'Enter' && s.alarmEditField !== 'label')) {
+        var h = parseInt(s.alarmEditH, 10);
+        var m = parseInt(s.alarmEditM, 10);
+        if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+          var id = s.alarmNextId++;
+          var al = { id: id, hour: h, minute: m, enabled: true,
+                     label: (s.alarmLabel || '').trim(), repeat: s.alarmRepeat || 'daily' };
+          s.alarms.push(al);
+          s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
+          android.scheduleAlarm(env, id, h, m, alarmDays(al));
+        }
+        s.alarmAdding = false;
+        return true;
+      }
+
+      // Focus routing: tap a field; Tab cycles hour -> min -> label.
+      if (hit === 'afield_hour') { s.alarmEditField = 'hour'; return true; }
+      if (hit === 'afield_min') { s.alarmEditField = 'min'; return true; }
+      if (hit === 'afield_label') { s.alarmEditField = 'label'; return true; }
+      if (input.key === 'Tab') {
+        s.alarmEditField = s.alarmEditField === 'hour' ? 'min'
+          : (s.alarmEditField === 'min' ? 'label' : 'hour');
+        return true;
+      }
+      for (var rp = 0; rp < REPEAT_OPTS.length; rp++) {
+        if (hit === 'arep_' + REPEAT_OPTS[rp].key) { s.alarmRepeat = REPEAT_OPTS[rp].key; return true; }
+      }
+
+      if (s.alarmEditField === 'label') {
+        var lf = fieldInput(env, s, 'alarmLabel', {
+          id: 'afield_label', focusKey: 'alarmEditField', focusValue: 'label', maxLen: 24
+        });
+        return lf.changed || lf.submitted;
+      }
+
+      // Hour/minute digit entry.
+      if (input.text && input.text >= '0' && input.text <= '9') {
+        var digit = input.text;
+        if (s.alarmEditField === 'hour') {
+          var nh = s.alarmEditH.length >= 2 ? digit : s.alarmEditH + digit;
+          s.alarmEditH = parseInt(nh, 10) <= 23 ? (nh.length >= 2 ? nh : '0' + nh) : '0' + digit;
+        } else {
+          var nm = s.alarmEditM.length >= 2 ? digit : s.alarmEditM + digit;
+          s.alarmEditM = parseInt(nm, 10) <= 59 ? (nm.length >= 2 ? nm : '0' + nm) : '0' + digit;
+        }
+        return true;
+      }
+      if (input.key === 'Backspace') {
+        if (s.alarmEditField === 'hour') s.alarmEditH = '00';
+        else s.alarmEditM = '00';
+        return true;
+      }
+      return false;
+    }
+
+    // List mode
+    if (hit === 'add_alarm' || input.text === '+') {
+      s.alarmAdding = true;
+      s.alarmEditH = '08';
+      s.alarmEditM = '00';
+      s.alarmEditField = 'hour';
+      s.alarmLabel = '';
+      s.alarmRepeat = 'daily';
+      return true;
+    }
+    if (hit && hit.indexOf('atoggle_') === 0) {
+      var ti = parseInt(hit.slice(8), 10);
+      var at = s.alarms[ti];
+      if (!at) return false;
+      at.enabled = !at.enabled;
+      if (at.enabled) android.scheduleAlarm(env, at.id, at.hour, at.minute, alarmDays(at));
+      else android.cancelAlarm(env, at.id);
+      return true;
+    }
+    if (hit && hit.indexOf('adel_') === 0) {
+      var di = parseInt(hit.slice(5), 10);
+      if (!s.alarms[di]) return false;
+      android.cancelAlarm(env, s.alarms[di].id);
+      s.alarms.splice(di, 1);
+      return true;
+    }
+    return false;
+  },
+
+  _timerInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (hit === 'timer_start') {
+      if (s.timerRunning) {
+        if (s.timerLastTick) {
+          var e2 = Math.floor((Date.now() - s.timerLastTick) / 1000);
+          s.timerRemaining = Math.max(0, s.timerRemaining - e2);
+        }
+        s.timerRunning = false;
+        s.timerLastTick = null;
+        env.cancelTimers();
+      } else if (s.timerRemaining > 0) {
+        s.timerRunning = true;
+        s.timerLastTick = Date.now();
+        env.timer(1000);
+      } else {
+        var secs = timerDigitsToSecs(s.timerDigits);
+        if (secs > 0) {
+          s.timerTotal = secs;
+          s.timerRemaining = secs;
+          s.timerRunning = true;
+          s.timerLastTick = Date.now();
+          env.timer(1000);
+        }
+      }
+      return true;
+    }
+    if (hit === 'timer_reset') {
+      s.timerRunning = false;
+      s.timerRemaining = 0;
+      s.timerLastTick = null;
+      s.timerTotal = 0;
+      s.timerDigits = '';
+      env.cancelTimers();
+      return true;
+    }
+    if (hit && hit.indexOf('tpreset_') === 0 && !s.timerRunning) {
+      var p = parseInt(hit.slice(8), 10);
+      if (!TIMER_PRESETS[p]) return false;
+      s.timerDigits = secsToTimerDigits(TIMER_PRESETS[p].secs);
+      s.timerRemaining = 0;
+      return true;
+    }
+    if (hit === 'timer_bs') { s.timerDigits = (s.timerDigits || '').slice(0, -1); return true; }
+
+    // Microwave digit entry (only when idle).
+    if (!s.timerRunning && s.timerRemaining === 0) {
+      if (input.text && input.text >= '0' && input.text <= '9') {
+        var nd = (s.timerDigits || '') + input.text;
+        if (nd === '0') nd = '';                 // leading zero is a no-op
+        if (nd.length <= 6) s.timerDigits = nd;  // cap at H H : M M : S S
+        return true;
+      }
+      if (input.key === 'Backspace') { s.timerDigits = (s.timerDigits || '').slice(0, -1); return true; }
+      if (input.key === 'Enter') {
+        var startSecs = timerDigitsToSecs(s.timerDigits);
+        if (startSecs > 0) {
+          s.timerTotal = startSecs;
+          s.timerRemaining = startSecs;
+          s.timerRunning = true;
+          s.timerLastTick = Date.now();
+          env.timer(1000);
+        }
+        return true;
+      }
+    }
+    return false;
+  },
+
+  _ringInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var a = s.alarmRinging;
+    if (input.hit === 'alarm_snooze') {
+      s.snoozeAlarm = a;
+      s.snoozeAt = Date.now() + 5 * 60 * 1000;
+      s.alarmRinging = null;
+      android.clearAlarmMode(env); // let the device re-lock until snooze re-fires
+      return true;
+    }
+    if (input.hit === 'alarm_dismiss' || input.key === 'Escape' || input.key === 'Enter') {
+      // A 'once' alarm is already switched off; drop any stale OS alarm.
+      if (a && a.repeat === 'once' && a.id != null) android.cancelAlarm(env, a.id);
+      s.alarmRinging = null;
+      s.snoozeAt = null;
+      s.snoozeAlarm = null;
+      android.clearAlarmMode(env); // drop over-lock + wakelock; allow sleep
+      return true;
+    }
+    return false;
+  },
+
   render(ctx, env) {
     var s = env.state;
 
@@ -1025,19 +1097,6 @@ module.exports = {
     // Alarm check + ring overlay take precedence over everything else
     checkAlarms(env);
     if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
-
-    // Back handling — exit sub-screens first, then leave app. 'Back' is the
-    // hardware/system back key (AKEYCODE_BACK); 'Escape' is the keyboard key.
-    if (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'back_btn') {
-      if (s.addingZone) { s.addingZone = false; }
-      else if (s.alarmAdding) { s.alarmAdding = false; }
-      else { env.back(); return; }
-    }
-
-    // Tab switching
-    for (var t = 0; t < TABS.length; t++) {
-      if (env.input.hit === 'tab_' + t) s.tab = t;
-    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
