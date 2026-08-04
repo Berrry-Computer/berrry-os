@@ -366,6 +366,11 @@ launch. Set `BERRRY_CODEX_MODEL` before launch to override the model. If the
 screen shows a Code Mode host missing warning, reinstall/relaunch with the
 current wrapper.
 
+The tested Kindle kernel cannot create the user namespaces needed by Codex's
+Linux sandbox. The Codex target therefore also passes
+`-c approval_policy="never"` and `-c sandbox_mode="danger-full-access"`, which
+the TUI reports as `YOLO mode`.
+
 The bundled sandbox helper is still skipped. Next step is completing Codex auth
 with `login-device` or the on-screen device-code flow, then running a tiny
 no-sandbox prompt on the Kindle.

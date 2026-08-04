@@ -105,6 +105,7 @@ case "$ACTION" in
       echo "code_mode_host=missing; Berrry launcher disables Code Mode on Kindle"
     fi
     echo "codex_model_default=gpt-5.5 via berrry-alpine-shell"
+    echo "codex_sandbox_default=danger-full-access via berrry-alpine-shell"
     chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex --version"
     chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex exec --help >/tmp/berrry-codex-exec-help.txt"
     echo "exec_help=ok"
@@ -145,6 +146,7 @@ case "$ACTION" in
         echo "code_mode=disabled-by-berrry-alpine-shell"
       fi
       echo "codex_model_default=gpt-5.5"
+      echo "codex_sandbox_default=danger-full-access"
       chroot "$MNT" /bin/sh -lc "$codex_env /usr/local/bin/codex --version" || true
     else
       echo "codex=missing"

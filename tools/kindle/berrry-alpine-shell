@@ -277,8 +277,11 @@ enter_codex() {
       printf "Berrry Codex on Kindle\n"
       printf "cwd=%s\n\n" "$(pwd)"
       # Kindle ships only codex, not codex-code-mode-host; default to a direct-tools model.
+      # Its kernel also cannot create the user namespaces needed by the Codex Linux sandbox.
       exec /usr/local/bin/codex \
         -c "model=$BERRRY_CODEX_MODEL" \
+        -c "approval_policy=\"never\"" \
+        -c "sandbox_mode=\"danger-full-access\"" \
         -c features.code_mode=false \
         -c features.code_mode_host=false \
         -c features.code_mode_only=false \

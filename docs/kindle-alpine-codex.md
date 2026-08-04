@@ -279,6 +279,7 @@ chroot command      /usr/local/bin/codex
 screen              Codex sign-in UI visible in Berrry Terminal
 model default       gpt-5.5
 code mode           disabled with -c features.code_mode=false
+sandbox             danger-full-access; Kindle user namespaces are unavailable
 ```
 
 If the Kindle screen says Code Mode is unavailable because
@@ -299,6 +300,19 @@ This keeps regular Codex direct tools usable and avoids advertising Code Mode
 until a real ARMv7 `codex-code-mode-host` exists. If you intentionally install
 that host later, set `BERRRY_CODEX_MODEL` to a Code Mode model and remove the
 feature overrides.
+
+The Kindle kernel tested here does not allow the user namespaces required by
+Codex's Linux sandbox, even after Alpine `bubblewrap` is installed. The launcher
+therefore also passes:
+
+```text
+-c approval_policy="never"
+-c sandbox_mode="danger-full-access"
+```
+
+That is intentionally unsandboxed inside the Alpine chroot. Treat it as a
+device-local development convenience, not as a secure multi-user isolation
+boundary.
 
 Build helper fixes now handled:
 
@@ -344,8 +358,9 @@ Remaining blockers:
   `bubblewrap`/`zsh`/`ripgrep` packages instead of bundled Codex helper
   binaries. Existing images created before this package list changed need:
   `apk add bubblewrap zsh`.
-- Bubblewrap/sandbox support may still be limited by Kindle kernel config;
-  validate it after the package is installed.
+- Bubblewrap is installed for tool parity, but the tested Kindle kernel blocks
+  the user namespace sandbox path. The Berrry launcher currently runs Codex
+  with `sandbox_mode="danger-full-access"` instead.
 - The TUI is visible, but it is still constrained by E-Ink refresh and the
   reduced Kindle terminal parser; validate real prompt/edit flows after auth.
 ```
