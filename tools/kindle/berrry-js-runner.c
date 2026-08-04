@@ -5681,6 +5681,29 @@ static JSValue make_ctx(JSContext *ctx) {
 
 /* ---- battery (sysfs power_supply, like Android's BatteryManager) ---- */
 
+/* sysfs attributes report a bogus size, so read(2) directly instead of
+ * going through read_file()'s fseek/ftell path. */
+static int read_sysfs_int(const char *path, int *out) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    char buf[32];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        return 0;
+    }
+    buf[n] = '\0';
+    char *end = NULL;
+    long v = strtol(buf, &end, 10);
+    if (end == buf) {
+        return 0;
+    }
+    if (out) *out = (int)v;
+    return 1;
+}
+
 static int read_battery_percent(void) {
     DIR *d = opendir("/sys/class/power_supply");
     if (!d) {
@@ -5690,14 +5713,25 @@ static int read_battery_percent(void) {
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL && percent < 0) {
         if (ent->d_name[0] == '.') continue;
+        /* Skip AC/USB/wireless supplies — only a battery has a real capacity. */
+        char type_path[512];
+        snprintf(type_path, sizeof(type_path), "/sys/class/power_supply/%s/type", ent->d_name);
+        int fd = open(type_path, O_RDONLY);
+        if (fd >= 0) {
+            char type[32];
+            ssize_t tn = read(fd, type, sizeof(type) - 1);
+            close(fd);
+            if (tn > 0) {
+                type[tn] = '\0';
+                if (strncasecmp(type, "Battery", 7) != 0) {
+                    continue;
+                }
+            }
+        }
         char path[512];
         snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", ent->d_name);
-        size_t len = 0;
-        char *data = read_file(path, &len);
-        if (!data) continue;
-        int v = atoi(data);
-        free(data);
-        if (v >= 0 && v <= 100) {
+        int v = 0;
+        if (read_sysfs_int(path, &v) && v >= 0 && v <= 100) {
             percent = v;
         }
     }
@@ -5755,6 +5789,22 @@ static char *find_status_marker(char *buf, size_t len) {
         }
     }
     return NULL;
+}
+
+/* Like js_object_string_prop, but only for real strings: a missing property
+ * would otherwise stringify to "undefined" and end up on the curl command line. */
+static char *js_object_opt_string(JSContext *ctx, JSValueConst obj, const char *name) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    char *out = NULL;
+    if (JS_IsString(v)) {
+        const char *s = JS_ToCString(ctx, v);
+        if (s && *s) {
+            out = xstrdup(s);
+        }
+        if (s) JS_FreeCString(ctx, s);
+    }
+    JS_FreeValue(ctx, v);
+    return out;
 }
 
 static const char *resolve_curl(void) {
@@ -5822,6 +5872,9 @@ static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code
     if (marker) {
         status = atoi(marker + strlen(HTTP_STATUS_MARKER));
         body_len = (size_t)(marker - req->buf);
+        /* JS_ParseJSON needs the slice NUL-terminated; the buffer is ours and
+         * the marker tail is no longer needed. */
+        *marker = '\0';
     }
 
     JS_SetPropertyStr(ctx, resp, "status", JS_NewInt32(ctx, status));
@@ -5929,9 +5982,11 @@ static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     char *body = NULL;
     char *headers[HTTP_MAX_HEADERS];
     int header_count = 0;
-    if (argc >= 2 && JS_IsObject(argv[1])) {
-        method = js_object_string_prop(ctx, argv[1], "method");
-        body = js_object_string_prop(ctx, argv[1], "body");
+    /* A function in slot 1 is the callback, not options — and a missing
+     * property must stay NULL, never the string "undefined". */
+    if (argc >= 2 && JS_IsObject(argv[1]) && !JS_IsFunction(ctx, argv[1])) {
+        method = js_object_opt_string(ctx, argv[1], "method");
+        body = js_object_opt_string(ctx, argv[1], "body");
         JSValue h = JS_GetPropertyStr(ctx, argv[1], "headers");
         if (JS_IsObject(h)) {
             JSPropertyEnum *props = NULL;

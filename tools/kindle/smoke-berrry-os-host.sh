@@ -156,6 +156,8 @@ module.exports = {
 };
 JS
 
+printf '%s' '{"ok": true, "name": "berrry"}' > "$SMOKE_ROOT/smoke-http.json"
+
 # 4x2 8-bit grayscale PNG, left column black -> right column white.
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACAQAAAABX00DOAAAADElEQVQI12NgYPgAAAD0APHzap6dAAAAAElFTkSuQmCC' \
   | openssl base64 -d -A > "$SMOKE_ROOT/smoke-image.png"
@@ -178,6 +180,13 @@ module.exports = {
     env.state.rgbaLen = rgba ? rgba.data.length : null;
     env.state.rgbaFormat = rgba ? rgba.format : null;
     env.state.missing = env.imageInfo('/no/such/file.png');
+    // Two-arg form: slot 1 is the callback, not an options object. Uses
+    // file:// so the test stays hermetic while still going through curl.
+    env.http('file://$SMOKE_ROOT/smoke-http.json', function (res) {
+      env.state.httpBodyLen = res.body ? res.body.length : 0;
+      env.state.httpJsonOk = !!(res.json && res.json.ok === true);
+      env.state.httpJsonName = res.json ? res.json.name : null;
+    });
   },
   render: function(ctx, env) {
     env.state.drawn = env.image('$SMOKE_ROOT/smoke-image.png', 20, 20, 200, 100, { dither: 'bayer', levels: 4 });
@@ -327,6 +336,8 @@ expect_file "$STATE_DIR/platformapi.json" "\"rgbaLen\": 32"
 expect_file "$STATE_DIR/platformapi.json" "\"rgbaFormat\": \"rgba\""
 expect_file "$STATE_DIR/platformapi.json" "\"missing\": null"
 expect_file "$STATE_DIR/platformapi.json" "\"drawn\": true"
+expect_file "$STATE_DIR/platformapi.json" "\"httpJsonOk\": true"
+expect_file "$STATE_DIR/platformapi.json" "\"httpJsonName\": \"berrry\""
 
 log="$(run_smoke_runner drag-child drag "$DRAGPARENT" --drag 70,90:140,160)"
 expect_log "$log" "input_drag=70,90:140,160"
