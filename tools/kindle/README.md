@@ -64,6 +64,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `smoke-berrry-os-usbnet.sh`: Kindle USBNet smoke matrix for persistent
   extension route restore/back, keyboard dismissal, swipe input, and atomic
   temp cleanup.
+- `smoke-berrry-booklet-usbnet.sh`: Kindle USBNet smoke matrix for the appmgr
+  booklet path. It verifies Home launch, appmgr stop, Terminal launch, mono
+  font selection, and input grab; by default it leaves Terminal running.
 - `build-berrry-native-hello.sh`: cross-compiles the static ARM Linux native
   hello-world binary with Zig and copies its runner into artifacts.
 - `build-berrry-fb-hello.sh`: cross-compiles the static ARM Linux framebuffer
@@ -522,6 +525,7 @@ Run the current host and Kindle smoke matrices:
 ```sh
 tools/kindle/smoke-berrry-os-host.sh
 tools/kindle/smoke-berrry-os-usbnet.sh
+tools/kindle/smoke-berrry-booklet-usbnet.sh
 ```
 
 Useful input environment variables:

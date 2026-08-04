@@ -1360,6 +1360,15 @@ reinstalled with `tools/kindle/install-berrry-booklet-usbnet.sh terminal`.
 report showed `mono_font=/usr/java/lib/fonts/Cadia-Mono.ttf`,
 `term_start ok=1`, `fb=yes`, and `interactive_grab=1`.
 
+Booklet smoke on 2026-08-04 UTC:
+
+```sh
+tools/kindle/smoke-berrry-booklet-usbnet.sh
+```
+
+Result: passed appmgr Home launch, appmgr stop, Terminal launch, Terminal mono
+font, and input grab. The smoke leaves Terminal running by default.
+
 Terminal font parity:
 
 ```text
@@ -2006,11 +2015,13 @@ M18: registered appmgr booklet prototype.
 - Add Kindle runner mono font support. `ctx.setFont(size, "mono")` now selects a
   separate `mono_font` face and the host smoke verifies equal-width mono
   measurement.
+- Add `tools/kindle/smoke-berrry-booklet-usbnet.sh`; it verifies appmgr Home,
+  appmgr stop, Terminal, mono font selection, and input grab over USBNet.
 - Status: local booklet build, extension packaging, shell syntax checks, host
-  smokes, on-device appreg registration, Home launch, Terminal launch, and
-  appmgr stop/return passed on 2026-08-04. The AWT UI prototype failed on device
-  because `java.awt.Label` is absent; the current wrapper is headless. Codex and
-  longer repeated launch/return/watchdog smokes are still pending before
+  smokes, on-device appreg registration, Home launch, Terminal launch, appmgr
+  stop/return, and booklet smoke passed on 2026-08-04. The AWT UI prototype
+  failed on device because `java.awt.Label` is absent; the current wrapper is
+  headless. Codex and longer repeated watchdog smokes are still pending before
   promotion.
 
 Remaining plan, excluding explicit postponements:
