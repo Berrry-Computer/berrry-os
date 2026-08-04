@@ -25,6 +25,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <pty.h>
+#include <sys/inotify.h>
 #elif defined(__APPLE__)
 #include <util.h>
 #endif
@@ -227,6 +228,11 @@ typedef struct {
     JsTreeStamp hot_reload_stamp;
     int hot_reload_stamp_ready;
     long long hot_reload_next_check_ms;
+    int hot_reload_inotify_fd;
+    int hot_reload_watch_count;
+    int hot_reload_dirty;
+    int hot_reload_rearm;
+    long long hot_reload_dirty_at_ms;
     double ui_scale;
     int screen_dpi;
     int screen_w_mm;
@@ -292,6 +298,7 @@ typedef struct {
     int full_refresh_first;
     int hot_reload;
     int hot_reload_interval_ms;
+    int hot_reload_force_poll;
     int fallback_w;
     int fallback_h;
 } Options;
@@ -387,6 +394,9 @@ static int path_exists(const char *path) {
 static char *realpath_or_dup(const char *path);
 static char *join_path(const char *a, const char *b);
 static void set_global_console(JSContext *ctx);
+static int hot_reload_watch_arm(Runner *r, const Options *opts);
+static int hot_reload_uses_inotify(const Runner *r);
+static void hot_reload_watch_close(Runner *r);
 
 static int ends_with(const char *s, const char *suffix) {
     size_t sl = strlen(s);
@@ -6566,7 +6576,16 @@ static int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     }
     r->hot_reload_stamp = js_tree_stamp_for(opts, r);
     r->hot_reload_stamp_ready = 1;
-    r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+    r->hot_reload_dirty = 0;
+    r->hot_reload_dirty_at_ms = 0;
+    if (hot_reload_uses_inotify(r)) {
+        /* The edit may have added or moved directories; rebuild the watch set. */
+        if (!hot_reload_watch_arm(r, opts)) {
+            r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+        }
+    } else {
+        r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+    }
     printf("hot_reload ok files=%u newest_ns=%lld size_sum=%llu\n",
            r->hot_reload_stamp.file_count,
            r->hot_reload_stamp.newest_mtime_ns,
@@ -6575,17 +6594,168 @@ static int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     return 0;
 }
 
+/* Debounce so a multi-file deploy (scp/rsync) collapses into one reload. */
+#define HOT_RELOAD_DEBOUNCE_MS 120
+#define HOT_RELOAD_MAX_WATCHES 1024
+
+static void hot_reload_watch_close(Runner *r) {
+    if (!r) {
+        return;
+    }
+    if (r->hot_reload_inotify_fd >= 0) {
+        close(r->hot_reload_inotify_fd);
+    }
+    r->hot_reload_inotify_fd = -1;
+    r->hot_reload_watch_count = 0;
+    r->hot_reload_rearm = 0;
+}
+
+#ifdef __linux__
+/* IN_ATTRIB is needed because a bare `touch` on an existing file emits nothing else. */
+#define HOT_RELOAD_INOTIFY_MASK (IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_TO | \
+                                 IN_MOVED_FROM | IN_MOVE_SELF | IN_DELETE_SELF | IN_ATTRIB)
+
+static void hot_reload_watch_dir_tree(Runner *r, const char *path, int depth, int *okp) {
+    if (!r || r->hot_reload_inotify_fd < 0 || !path || !*path || depth > 48 || !okp || !*okp) {
+        return;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return;
+    }
+    if (r->hot_reload_watch_count >= HOT_RELOAD_MAX_WATCHES) {
+        *okp = 0;
+        return;
+    }
+    if (inotify_add_watch(r->hot_reload_inotify_fd, path, HOT_RELOAD_INOTIFY_MASK) < 0) {
+        fprintf(stderr, "hot_reload inotify_add_watch %s failed: %s\n", path, strerror(errno));
+        *okp = 0;
+        return;
+    }
+    r->hot_reload_watch_count++;
+
+    DIR *d = opendir(path);
+    if (!d) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && *okp) {
+        if (ent->d_name[0] == '.') {
+            continue;
+        }
+        char *child = join_path(path, ent->d_name);
+        struct stat cst;
+        if (stat(child, &cst) == 0 && S_ISDIR(cst.st_mode)) {
+            hot_reload_watch_dir_tree(r, child, depth + 1, okp);
+        }
+        free(child);
+    }
+    closedir(d);
+}
+#endif
+
+/* Returns 1 when inotify is armed, 0 when the caller should poll mtimes instead. */
+static int hot_reload_watch_arm(Runner *r, const Options *opts) {
+    hot_reload_watch_close(r);
+    if (!r || !opts || opts->hot_reload_force_poll) {
+        return 0;
+    }
+#ifdef __linux__
+    r->hot_reload_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (r->hot_reload_inotify_fd < 0) {
+        fprintf(stderr, "hot_reload inotify_init1 failed: %s\n", strerror(errno));
+        return 0;
+    }
+    int ok = 1;
+    const char *root = r->module_root;
+    if (root && *root) {
+        hot_reload_watch_dir_tree(r, root, 0, &ok);
+    }
+    if (ok && opts->stdlib_path && *opts->stdlib_path &&
+        (!root || !*root || !path_is_inside_dir(opts->stdlib_path, root))) {
+        char *stdlib_dir = dirname_dup(opts->stdlib_path);
+        hot_reload_watch_dir_tree(r, stdlib_dir, 0, &ok);
+        free(stdlib_dir);
+    }
+    if (!ok || r->hot_reload_watch_count == 0) {
+        /* A partial watch set would silently miss edits; fall back to polling. */
+        fprintf(stderr, "hot_reload inotify unavailable (watches=%d), falling back to mtime polling\n",
+                r->hot_reload_watch_count);
+        hot_reload_watch_close(r);
+        return 0;
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* Returns 1 when at least one filesystem event was seen. */
+static int hot_reload_drain_events(Runner *r) {
+#ifdef __linux__
+    if (!r || r->hot_reload_inotify_fd < 0) {
+        return 0;
+    }
+    char buf[4096] __attribute__((aligned(8)));
+    int saw = 0;
+    for (;;) {
+        ssize_t n = read(r->hot_reload_inotify_fd, buf, sizeof(buf));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        for (char *p = buf; p + (ssize_t)sizeof(struct inotify_event) <= buf + n;) {
+            struct inotify_event *ev = (struct inotify_event *)p;
+            p += sizeof(struct inotify_event) + ev->len;
+            /* New/renamed/removed directories change the watch set. */
+            if (ev->mask & (IN_ISDIR | IN_MOVE_SELF | IN_DELETE_SELF | IN_IGNORED)) {
+                r->hot_reload_rearm = 1;
+                continue;
+            }
+            if (ev->mask & IN_Q_OVERFLOW) {
+                r->hot_reload_rearm = 1;
+                saw = 1;
+                continue;
+            }
+            /* Ignore non-JS churn (state sidecars, reports, the live log). */
+            if (ev->len == 0 || !is_js_path(ev->name)) {
+                continue;
+            }
+            saw = 1;
+        }
+    }
+    return saw;
+#else
+    (void)r;
+    return 0;
+#endif
+}
+
+static int hot_reload_uses_inotify(const Runner *r) {
+    return r && r->hot_reload_inotify_fd >= 0;
+}
+
 static void init_hot_reload_watch(Runner *r, const Options *opts) {
     if (!r || !opts || !opts->hot_reload) {
+        if (r) {
+            r->hot_reload_inotify_fd = -1;
+        }
         return;
     }
     r->hot_reload_enabled = 1;
     r->hot_reload_interval_ms = opts->hot_reload_interval_ms > 0 ? opts->hot_reload_interval_ms : 1000;
     r->hot_reload_stamp = js_tree_stamp_for(opts, r);
     r->hot_reload_stamp_ready = 1;
-    r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
-    printf("hot_reload_watch=1 interval_ms=%d files=%u newest_ns=%lld size_sum=%llu\n",
-           r->hot_reload_interval_ms,
+    r->hot_reload_dirty = 0;
+    r->hot_reload_dirty_at_ms = 0;
+    int armed = hot_reload_watch_arm(r, opts);
+    r->hot_reload_next_check_ms = armed ? 0 : monotonic_ms() + r->hot_reload_interval_ms;
+    printf("hot_reload_watch=1 mode=%s watches=%d interval_ms=%d files=%u newest_ns=%lld size_sum=%llu\n",
+           armed ? "inotify" : "poll",
+           r->hot_reload_watch_count,
+           armed ? 0 : r->hot_reload_interval_ms,
            r->hot_reload_stamp.file_count,
            r->hot_reload_stamp.newest_mtime_ns,
            r->hot_reload_stamp.size_sum);
@@ -6604,10 +6774,28 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
         return 0;
     }
     long long now = monotonic_ms();
-    if (r->hot_reload_next_check_ms > 0 && now < r->hot_reload_next_check_ms) {
-        return 0;
+    if (hot_reload_uses_inotify(r)) {
+        if (hot_reload_drain_events(r)) {
+            r->hot_reload_dirty = 1;
+            r->hot_reload_dirty_at_ms = now;
+        }
+        if (!r->hot_reload_dirty) {
+            if (r->hot_reload_rearm) {
+                /* Directory layout changed without a JS edit: re-arm the watch set. */
+                (void)hot_reload_watch_arm(r, opts);
+            }
+            return 0;
+        }
+        if (now - r->hot_reload_dirty_at_ms < HOT_RELOAD_DEBOUNCE_MS) {
+            return 0;
+        }
+        r->hot_reload_dirty = 0;
+    } else {
+        if (r->hot_reload_next_check_ms > 0 && now < r->hot_reload_next_check_ms) {
+            return 0;
+        }
+        r->hot_reload_next_check_ms = now + r->hot_reload_interval_ms;
     }
-    r->hot_reload_next_check_ms = now + r->hot_reload_interval_ms;
 
     JsTreeStamp stamp = js_tree_stamp_for(opts, r);
     if (!r->hot_reload_stamp_ready) {
@@ -6616,6 +6804,9 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
         return 0;
     }
     if (js_tree_stamp_equal(stamp, r->hot_reload_stamp)) {
+        if (r->hot_reload_rearm) {
+            (void)hot_reload_watch_arm(r, opts);
+        }
         return 0;
     }
 
@@ -7248,8 +7439,14 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 timeout = remain > 0 ? (int)remain : 0;
             }
         }
+        if (hot_reload_uses_inotify(r) && r->hot_reload_dirty) {
+            long long remain = r->hot_reload_dirty_at_ms + HOT_RELOAD_DEBOUNCE_MS - now;
+            if (remain < timeout) {
+                timeout = remain > 0 ? (int)remain : 0;
+            }
+        }
 
-        struct pollfd pfds[1 + MAX_TERMINALS];
+        struct pollfd pfds[2 + MAX_TERMINALS];
         int pty_ids[MAX_TERMINALS];
         memset(pfds, 0, sizeof(pfds));
         pfds[0].fd = fd;
@@ -7263,6 +7460,12 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             pfds[poll_count].fd = term->master_fd;
             pfds[poll_count].events = POLLIN | POLLHUP | POLLERR;
             pty_ids[poll_count - 1] = i;
+            poll_count++;
+        }
+        int pty_poll_count = poll_count;
+        if (hot_reload_uses_inotify(r)) {
+            pfds[poll_count].fd = r->hot_reload_inotify_fd;
+            pfds[poll_count].events = POLLIN;
             poll_count++;
         }
 
@@ -7295,7 +7498,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         }
 
         int pty_ready = 0;
-        for (int i = 1; i < poll_count; i++) {
+        for (int i = 1; i < pty_poll_count; i++) {
             if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
                 KindleTerminal *term = r->terminals ? &r->terminals[pty_ids[i - 1]] : NULL;
                 int got = term_read_pending(term);
@@ -7338,7 +7541,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             }
             if (opts->report_each_frame) {
                 printf("interactive_pty");
-                for (int i = 1; i < poll_count; i++) {
+                for (int i = 1; i < pty_poll_count; i++) {
                     if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
                         printf(" id=%d revents=0x%x", pty_ids[i - 1], pfds[i].revents);
                     }
@@ -7760,7 +7963,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -7827,6 +8030,7 @@ static Options parse_options(int argc, char **argv) {
                            strcmp(hot_reload_env, "false") == 0)) {
         opts.hot_reload = 0;
     }
+    opts.hot_reload_force_poll = parse_positive_int(getenv("BERRRY_HOT_RELOAD_POLL")) > 0;
     opts.hot_reload_interval_ms = 1000;
     const char *hot_reload_ms_env = getenv("BERRRY_HOT_RELOAD_MS");
     if (hot_reload_ms_env && *hot_reload_ms_env) {
@@ -7897,6 +8101,8 @@ static Options parse_options(int argc, char **argv) {
             opts.report_each_frame = 0;
         } else if (strcmp(argv[i], "--no-hot-reload") == 0) {
             opts.hot_reload = 0;
+        } else if (strcmp(argv[i], "--hot-reload-poll") == 0) {
+            opts.hot_reload_force_poll = 1;
         } else if (strcmp(argv[i], "--hot-reload-ms") == 0 && i + 1 < argc) {
             int ms = atoi(argv[++i]);
             if (ms <= 0) {
@@ -7957,6 +8163,11 @@ int main(int argc, char **argv) {
     r.full_refresh_first = opts.full_refresh_first;
     r.hot_reload_enabled = opts.hot_reload;
     r.hot_reload_interval_ms = opts.hot_reload_interval_ms;
+    r.hot_reload_inotify_fd = -1;
+    r.hot_reload_watch_count = 0;
+    r.hot_reload_dirty = 0;
+    r.hot_reload_rearm = 0;
+    r.hot_reload_dirty_at_ms = 0;
     init_screen_metrics(&r, &opts);
     init_ttf_fonts(&r, &opts);
 
@@ -7970,7 +8181,8 @@ int main(int argc, char **argv) {
            r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
     printf("refresh=%s full_first=%d full_every=%d\n",
            refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
-    printf("hot_reload=%d interval_ms=%d\n", r.hot_reload_enabled, r.hot_reload_interval_ms);
+    printf("hot_reload=%d interval_ms=%d force_poll=%d\n",
+           r.hot_reload_enabled, r.hot_reload_interval_ms, opts.hot_reload_force_poll);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
@@ -8123,6 +8335,7 @@ int main(int argc, char **argv) {
     status = 0;
 
 done:
+    hot_reload_watch_close(&r);
     free_js_context(&r, &rt, &ctx, &mod, &ctx_obj, &env_obj);
     if (r.terminals) {
         for (int i = 0; i < MAX_TERMINALS; i++) {

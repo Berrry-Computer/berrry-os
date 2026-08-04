@@ -1602,11 +1602,17 @@ Current intentional limits:
   stack with params for staged routes. The active route and back stack persist
   per launcher target in sidecar files like `home.routes.json`, so
   Home -> app -> Back survives runner restart.
-- Interactive sessions hot-reload JS by polling `.js` mtimes under the staged
-  module root. A change saves state and route sidecars, destroys the JS app,
+- Interactive sessions hot-reload JS from `inotify` watches over the staged
+  module root, joined to the same `poll()` set as evdev and the PTY masters, so
+  an edit wakes the loop instead of waiting for a timer. Non-`.js` event names
+  are ignored (state sidecars, reports, live log), a ~120 ms debounce coalesces
+  multi-file deploys, and an mtime scan confirms the change before work starts.
+  A confirmed change saves state and route sidecars, destroys the JS app,
   rebuilds QuickJS/module caches, restores the active route, and renders a new
-  frame. Native PTYs remain in C and survive this reload; `env.cache`,
-  `env.cacheShared`, and `env.scratch` reset with the JS context.
+  frame. Directory create/move/delete re-arms the watch set. If `inotify` is
+  unavailable or the watch quota runs out, the runner falls back to the previous
+  mtime polling loop. Native PTYs remain in C and survive this reload;
+  `env.cache`, `env.cacheShared`, and `env.scratch` reset with the JS context.
 - Top-level `env.state` is persisted as one JSON file per persistent launcher
   target or staged app route under `/mnt/us/extensions/berrry-os/state`.
   Top-level route state, child state, and route-session sidecars are written
@@ -1684,8 +1690,9 @@ Kindle port direction:
    - `platform_kindle`: `/dev/fb0` or `eips -g` presentation.
 3. Add a Kindle main loop:
    - POSIX `poll()`/`select()`.
-   - JS hot reload via coarse `.js` mtime polling; inotify can replace the
-     scanner later if needed.
+   - JS hot reload from `inotify` watches in the same `poll()` set, with an
+     mtime scan as the confirm step and as the fallback when inotify is
+     unavailable.
    - Linux evdev input from `/dev/input/event*`.
    - Render only on dirty state, matching the current E-Ink model.
 4. Move Kindle paths to `/mnt/us/berry-os/vibe` or `/mnt/us/berrry-os/vibe`.
@@ -2058,6 +2065,33 @@ M19: terminal keyboard modes and JS hot reload.
   `hot_reload changed`, re-required Terminal dependencies, restored
   `app.terminal@full()`, rendered `hot_reload_frame=1`, and kept PID `26532`
   running.
+
+M20: event-driven hot reload watch.
+
+- Replace the once-per-second `.js` mtime scan with `inotify` watches over the
+  staged module root (and the stdlib directory when it sits outside the root),
+  added to the interactive `poll()` set next to evdev and the PTY masters. The
+  mask is `IN_CLOSE_WRITE|IN_CREATE|IN_DELETE|IN_MOVED_TO|IN_MOVED_FROM|
+  IN_MOVE_SELF|IN_DELETE_SELF|IN_ATTRIB`; `IN_ATTRIB` is required because a bare
+  `touch` on an existing file emits nothing else.
+- Drop events whose name is not a `.js` file, so the per-frame state sidecar
+  writes, reports, and the live log inside the extension root cost nothing.
+  Directory-level events set a re-arm flag instead, and the watch set is rebuilt
+  after a reload or a layout change.
+- Debounce ~120 ms after the first event so a multi-file deploy collapses into
+  one reload, then confirm with the existing mtime scan before tearing down
+  QuickJS. Reload still only runs at an idle loop boundary.
+- Fall back to the old polling loop when inotify is unavailable, when
+  `inotify_add_watch` fails partway through the tree (a partial watch set would
+  silently miss edits), or on `--hot-reload-poll` / `BERRRY_HOT_RELOAD_POLL=1`.
+  `--hot-reload-ms` now only affects the fallback path.
+- Status: host smoke passed on 2026-08-04. ARM cross build passed. Installed on
+  the PW5 and Terminal restarted as runner PID `27242`, which logged
+  `hot_reload_watch=1 mode=inotify watches=201 interval_ms=0 files=195`.
+  Touching `reports/nonjs-probe.txt` produced no reload; touching
+  `apps/system/terminal@full/_inline_widgets.js` produced exactly one
+  `hot_reload changed` -> `hot_reload ok` -> `hot_reload_frame=1` in 95 ms with
+  PID `27242` still running.
 
 Remaining plan, excluding explicit postponements:
 

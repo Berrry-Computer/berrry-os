@@ -531,14 +531,30 @@ tools/kindle/smoke-berrry-os-usbnet.sh
 tools/kindle/smoke-berrry-booklet-usbnet.sh
 ```
 
-Interactive Kindle sessions hot-reload JS by default. The runner scans `.js`
-files under the extension module root once per second, saves state/routes,
-rebuilds the whole QuickJS context, restores the active route, and renders a new
-frame. Native PTYs survive, so Terminal shells stay alive; `env.state` and route
-sidecars persist, while `env.cache`, `env.cacheShared`, and `env.scratch` reset.
-Set `BERRRY_HOT_RELOAD=0` or pass `--no-hot-reload` to disable it; set
-`BERRRY_HOT_RELOAD_MS=n` or `--hot-reload-ms n` to change the scan interval
-between 250 and 5000 ms.
+Interactive Kindle sessions hot-reload JS by default. The runner watches the
+extension module root with `inotify` (one watch per directory, added to the same
+`poll()` set as evdev and the PTYs), so an edit wakes the loop immediately
+instead of being found by a timer. Events naming a non-`.js` file are ignored, so
+state sidecars, reports and the live log cause no work. After a ~120 ms debounce
+(which coalesces a multi-file `scp`/`rsync` deploy into one reload) the runner
+confirms the change with an mtime scan, saves state/routes, rebuilds the whole
+QuickJS context, restores the active route, and renders a new frame. Native PTYs
+survive, so Terminal shells stay alive; `env.state` and route sidecars persist,
+while `env.cache`, `env.cacheShared`, and `env.scratch` reset.
+
+Reloads only happen at an idle loop boundary — never mid-gesture with a touch
+down or a partial input batch pending.
+
+If `inotify` is unavailable (non-Linux host, `inotify_init1` fails, or the watch
+quota runs out mid-tree) the runner logs the reason and falls back to the old
+mtime scan. Knobs:
+
+- `BERRRY_HOT_RELOAD=0` / `--no-hot-reload` — disable hot reload.
+- `BERRRY_HOT_RELOAD_POLL=1` / `--hot-reload-poll` — force the mtime-scan path.
+- `BERRRY_HOT_RELOAD_MS=n` / `--hot-reload-ms n` — scan interval for the
+  fallback path, 250–5000 ms (ignored while `inotify` is armed).
+
+Startup logs `hot_reload_watch=1 mode=inotify watches=N ...` (or `mode=poll`).
 
 Useful input environment variables:
 
