@@ -97,6 +97,20 @@ USBNetLite runtime confirmation from macOS on 2026-08-02 UTC:
   uid=0(root) gid=0(root) groups=0(root)
   ```
 
+Wi-Fi recovery from shell on 2026-08-04 UTC:
+
+- Problem: Kindle Settings/Wi-Fi was active, but the physical e-ink panel was
+  not readable after framebuffer bring-up/recovery testing.
+- Confirmed over USBNet that `com.lab126.wifid` was running, Wi-Fi was enabled,
+  and the Kindle could scan nearby access points.
+- Added `tools/kindle/connect-wifi-usbnet.sh`, which connects `wlan0` from the
+  host over USBNet using `wpa_cli`, then runs `udhcpc` for DHCP.
+- Connected to `Homebrew Club` without using the screen.
+- Confirmed `wlan0` address `192.168.1.196`, default route via
+  `192.168.1.254`, DNS through `192.168.1.254`, public IP ping, DNS lookup, and
+  HTTP fetch.
+- Do not record Wi-Fi passwords in this repo.
+
 ## Prepared Local Software
 
 Canonical reusable tooling lives in:
@@ -128,6 +142,7 @@ tools/kindle/prepare-springbreak.sh
 tools/kindle/prepare-community-tools.sh
 tools/kindle/configure-usbnet-macos.sh
 tools/kindle/ssh-kindle-usbnet.sh
+tools/kindle/connect-wifi-usbnet.sh
 tools/kindle/install-usbnet-ssh-key.sh
 tools/kindle/run-usbnet-probe.sh
 tools/kindle/run-js-usbnet.sh

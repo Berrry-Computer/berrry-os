@@ -17,6 +17,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   service for USBNetLite without taking over the default route.
 - `ssh-kindle-usbnet.sh`: SSH wrapper for the USBNetLite endpoint using a
   repo-local ignored known-hosts file under `tools/kindle/artifacts`.
+- `connect-wifi-usbnet.sh`: connects Kindle `wlan0` to Wi-Fi from USBNet with
+  `wpa_cli` and `udhcpc`, useful when the display is not readable.
 - `install-usbnet-ssh-key.sh`: appends a host public key to USBNetLite's
   Dropbear `authorized_keys` file.
 - `prepare-alpine-rootfs.sh`: downloads and verifies the pinned Alpine armv7
@@ -193,6 +195,13 @@ Connect:
 
 ```sh
 tools/kindle/ssh-kindle-usbnet.sh
+```
+
+Connect Kindle Wi-Fi from USBNet when the on-device Settings screen is not
+usable:
+
+```sh
+tools/kindle/connect-wifi-usbnet.sh --ssid "Homebrew Club" --psk "password"
 ```
 
 Install a public key after password login is working:
