@@ -104,6 +104,15 @@
           "internal": "status Launching Berrry Codex"
         },
         {
+          "name": "Claude Code Terminal",
+          "action": "./bin/berrry-os.sh",
+          "params": "claude",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Claude Code"
+        },
+        {
           "name": "Clock widget",
           "action": "./bin/berrry-os.sh",
           "params": "clock",

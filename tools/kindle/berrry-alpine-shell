@@ -289,6 +289,30 @@ enter_codex() {
     ' sh "$@"
 }
 
+enter_claude() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+  [ -x "$MNT/usr/local/bin/claude" ] || \
+    die "Claude Code is not installed in Alpine at /usr/local/bin/claude (run tools/kindle/install-claude-code-usbnet.sh)"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
+    BERRRY_OS=kindle-alpine \
+    NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
+    /bin/sh -lc '
+      cd /workspace || exit 1
+      printf "\033c\033[2J\033[H"
+      printf "Berrry Claude Code on Kindle\n"
+      printf "cwd=%s\n" "$(pwd)"
+      # ~10s startup: 22MB of JS parsed by armv7 node. Say so, or it looks hung.
+      printf "starting (about 10s on this device)...\n\n"
+      exec /usr/local/bin/claude "$@"
+    ' sh "$@"
+}
+
 case "${1:-shell}" in
   shell)
     enter_shell
@@ -296,6 +320,10 @@ case "${1:-shell}" in
   codex)
     shift
     enter_codex "$@"
+    ;;
+  claude)
+    shift
+    enter_claude "$@"
     ;;
   --mount|mount)
     mount_runtime
@@ -311,7 +339,7 @@ case "${1:-shell}" in
     grow_image "${1:-${ALPINE_IMAGE_SIZE_MB:-}}"
     ;;
   --help|-h|help)
-    echo "usage: berrry-alpine-shell [shell|codex [args...]|mount|unmount|status|grow TARGET_MB]"
+    echo "usage: berrry-alpine-shell [shell|codex [args...]|claude [args...]|mount|unmount|status|grow TARGET_MB]"
     ;;
   *)
     die "unknown command: $1"

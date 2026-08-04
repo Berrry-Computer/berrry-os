@@ -165,6 +165,7 @@ var TERM_FONT = FONT.small;
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
 var KINDLE_CODEX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-codex-shell';
+var KINDLE_CLAUDE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-claude-shell';
 var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
@@ -840,6 +841,9 @@ function getShell(s, env) {
     if (isKindleTerminal(env)) {
         if (terminalProfile(env) === 'codex' && fileExists(env, KINDLE_CODEX_SHELL)) {
             return KINDLE_CODEX_SHELL;
+        }
+        if (terminalProfile(env) === 'claude' && fileExists(env, KINDLE_CLAUDE_SHELL)) {
+            return KINDLE_CLAUDE_SHELL;
         }
         return fileExists(env, KINDLE_ALPINE_SHELL) ? KINDLE_ALPINE_SHELL : KINDLE_SH;
     }

@@ -63,6 +63,11 @@ case "$TARGET" in
     WIDGET="$ROOT/apps/system/terminal@full/index.js"
     TERMINAL_PROFILE="codex"
     ;;
+  claude|terminal-claude|app.claude)
+    STATE_KEY="terminal-claude"
+    WIDGET="$ROOT/apps/system/terminal@full/index.js"
+    TERMINAL_PROFILE="claude"
+    ;;
   clock|display.clock)
     STATE_KEY="clock"
     WIDGET="$ROOT/widgets/display/clock@small__format~str/index.js"

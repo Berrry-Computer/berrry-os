@@ -32,6 +32,7 @@ mkdir -p \
 cp "$ROOT/tools/kindle/berrry-os-menu.json" "$EXT/menu.json"
 cp "$ROOT/tools/kindle/berrry-alpine-shell" "$EXT/bin/berrry-alpine-shell"
 cp "$ROOT/tools/kindle/berrry-codex-shell" "$EXT/bin/berrry-codex-shell"
+cp "$ROOT/tools/kindle/berrry-claude-shell" "$EXT/bin/berrry-claude-shell"
 cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
 cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
 cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
@@ -51,6 +52,7 @@ fi
 chmod 0755 \
   "$EXT/bin/berrry-alpine-shell" \
   "$EXT/bin/berrry-codex-shell" \
+  "$EXT/bin/berrry-claude-shell" \
   "$EXT/bin/berrry-os.sh" \
   "$EXT/bin/berrry-os-control.sh" \
   "$EXT/bin/berrry-js-runner"

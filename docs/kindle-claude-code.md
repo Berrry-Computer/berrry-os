@@ -5,10 +5,16 @@ backs the Berrry OS Terminal.
 
 ```sh
 tools/kindle/install-claude-code-usbnet.sh install
-# then, in the Terminal app on the device:
-claude
-/login
+tools/kindle/control-berrry-os-usbnet.sh restart claude   # launch it on the device
 ```
+
+There is a Claude profile for the Terminal, alongside the existing Codex one:
+KUAL menu entry "Claude Code Terminal", `berrry-os.sh claude`, or
+`control-berrry-os-usbnet.sh restart claude`. It sets
+`BERRRY_TERMINAL_PROFILE=claude`, which makes `app.terminal@full` launch
+`bin/berrry-claude-shell` -> `berrry-alpine-shell claude` -> `claude` in the
+chroot, with `cwd=/workspace`. Plain `claude` also works from the normal
+Terminal shell, since `/usr/local/bin` is on its PATH.
 
 ## Why this shape
 
