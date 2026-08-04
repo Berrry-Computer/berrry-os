@@ -217,6 +217,7 @@ JS
 HOME="$JS_ROOT/apps/system/home_launcher@full+scroll__columns~int/index.js"
 NOTES="$JS_ROOT/apps/productivity/notes@full/index.js"
 TERMINAL="$JS_ROOT/apps/system/terminal@full/index.js"
+KEYBOARD="$JS_ROOT/controls/input/keyboard@medium/index.js"
 PARENT="$SMOKE_ROOT/apps/smoke/parent@full/index.js"
 KEYMAP="$SMOKE_ROOT/apps/smoke/keymap@full/index.js"
 FONTMONO="$SMOKE_ROOT/apps/smoke/fontmono@full/index.js"
@@ -267,6 +268,11 @@ if grep -F '"shift"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
   cat "$STATE_DIR/keymap.json" >&2 || true
   fail "keyboard control hits leaked as text"
 fi
+
+log="$(run_runner keyboard-symbols keyboard "$KEYBOARD" --hit kbd:symbols)"
+expect_log "$log" "hit_zones=41"
+log="$(run_runner keyboard-abc keyboard "$KEYBOARD" --hit kbd:abc)"
+expect_log "$log" "hit_zones=40"
 
 run_smoke_runner font-mono fontmono "$FONTMONO" >/dev/null
 expect_file "$STATE_DIR/fontmono.json" "\"monoEqual\": true"

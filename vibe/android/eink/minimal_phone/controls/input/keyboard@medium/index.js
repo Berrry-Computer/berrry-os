@@ -22,6 +22,35 @@ module.exports = {
     }
     if (s.ctrl == null) s.ctrl = false
 
+    function shouldReleaseModifiers(hit) {
+      if (!hit || hit.indexOf('kbd:') !== 0) return false
+      var k = hit.slice(4)
+      return !({
+        shift: 1,
+        ctrl: 1,
+        symbols: 1,
+        abc: 1,
+        hide: 1,
+        joy: 1
+      })[k]
+    }
+
+    var hit = input.hit
+    if (hit === 'kbd:shift') {
+      s.shift = !s.shift
+    } else if (hit === 'kbd:ctrl') {
+      s.ctrl = !s.ctrl
+    } else if (hit === 'kbd:symbols') {
+      s.symbols = true
+      s.shift = false
+    } else if (hit === 'kbd:abc') {
+      s.symbols = false
+      s.shift = false
+    } else if (shouldReleaseModifiers(hit)) {
+      if (s.shift) s.shift = false
+      if (s.ctrl) s.ctrl = false
+    }
+
     var useSymbols = !!s.symbols
     var gap = Math.max(4, Math.floor(GAP * 0.75))
     var rowCount = 4
@@ -32,26 +61,6 @@ module.exports = {
     ctx.fillRect(0, 0, W, H)
     ctx.setColor('#000000')
     ctx.setFont(FONT.small)
-
-    function isTextKey(hit) {
-      if (!hit || hit.indexOf('kbd:') !== 0) return false
-      var k = hit.slice(4)
-      if (k.indexOf('ctrl-') === 0) return true
-      return !({
-        shift: 1,
-        ctrl: 1,
-        symbols: 1,
-        abc: 1,
-        backspace: 1,
-        enter: 1,
-        escape: 1,
-        hide: 1,
-        space: 1,
-        tab: 1,
-        delete: 1,
-        joy: 1
-      })[k]
-    }
 
     function keyPressed(hit) {
       return input.pressed === hit
@@ -199,22 +208,6 @@ module.exports = {
         shiftKey(1.65)
       ]))
       bottomRow()
-    }
-
-    var hit = input.hit
-    if (hit === 'kbd:shift') {
-      s.shift = !s.shift
-    } else if (hit === 'kbd:ctrl') {
-      s.ctrl = !s.ctrl
-    } else if (hit === 'kbd:symbols') {
-      s.symbols = true
-      s.shift = false
-    } else if (hit === 'kbd:abc') {
-      s.symbols = false
-      s.shift = false
-    } else if (isTextKey(hit) || hit === 'kbd:delete' || hit === 'kbd:backspace') {
-      if (s.shift) s.shift = false
-      if (s.ctrl) s.ctrl = false
     }
   },
 
