@@ -1353,11 +1353,11 @@ appmgr. The first AWT UI attempt failed because this Kindle JVM lacks
 repeated launch/return/watchdog tests are still pending before this fully
 replaces the raw KUAL live launcher.
 
-Latest live verification on 2026-08-04 08:33 UTC: the pushed build was
-reinstalled with `tools/kindle/install-berrry-booklet-usbnet.sh terminal`.
+Latest live verification on 2026-08-04 UTC: the pushed build was reinstalled
+with `tools/kindle/install-berrry-booklet-usbnet.sh terminal`.
 `berrry-booklet.log` showed the KUAL-style privileged launch through
 `/var/local/mkk/su -s /bin/ash -c /tmp/berrry-booklet-*.sh`, and the runner
-report showed `mono_font=/usr/java/lib/fonts/Cadia-Mono.ttf`,
+report showed `mono_font=/mnt/us/extensions/berrry-os/fonts/mono.ttf`,
 `term_start ok=1`, `fb=yes`, and `interactive_grab=1`.
 
 Booklet smoke on 2026-08-04 UTC:
@@ -1378,7 +1378,8 @@ Android:
 
 Kindle:
   ctx.setFont(size, "mono") -> Kindle runner mono_font
-  first choices: extension fonts/mono.ttf or DroidSansMono.ttf
+  packaged default: /mnt/us/extensions/berrry-os/fonts/mono.ttf
+  source asset: testbed/fonts/DroidSansMono.ttf
   device fallback: /usr/java/lib/fonts/Cadia-Mono.ttf, then other Kindle mono faces
   override: BERRRY_KINDLE_MONO_FONT=/path/to/font.ttf
 ```

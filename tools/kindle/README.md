@@ -509,16 +509,17 @@ Stopping `app://com.berrry.os.booklet` kills the root framebuffer runner through
 the booklet lifecycle and returns surface ownership to appmgr. Codex and longer
 repeated launch/return/watchdog tests are still pending.
 
-Latest live check: after reinstalling the pushed build on 2026-08-04 08:33 UTC,
-Terminal launched through the booklet with `mono_font=/usr/java/lib/fonts/Cadia-Mono.ttf`,
-`term_start ok=1`, `fb=yes`, and `interactive_grab=1`.
+Latest live check: after reinstalling the pushed build on 2026-08-04 UTC,
+Terminal launched through the booklet with
+`mono_font=/mnt/us/extensions/berrry-os/fonts/mono.ttf`, `term_start ok=1`,
+`fb=yes`, and `interactive_grab=1`.
 
 Terminal/code text uses the same font selection contract as Android:
 `ctx.setFont(size, "mono")` selects the runner's `mono_font`, while normal UI
-text keeps the default face. On Kindle the runner tries extension
-`fonts/mono.ttf`/`fonts/DroidSansMono.ttf`, then built-in Kindle mono faces such
-as `/usr/java/lib/fonts/Cadia-Mono.ttf`. Override with
-`BERRRY_KINDLE_MONO_FONT=/path/to/font.ttf`.
+text keeps the default face. The extension bundles the repo's
+`testbed/fonts/DroidSansMono.ttf` as `fonts/mono.ttf`, so Kindle Terminal uses
+the Android-like face instead of the stylized Kindle system mono fonts. Override
+with `BERRRY_KINDLE_MONO_FONT=/path/to/font.ttf`.
 
 Run the current host and Kindle smoke matrices:
 

@@ -145,8 +145,7 @@ wait_not_running
 launch_target terminal
 wait_report_contains "terminal launched" "apps/system/terminal@full/index.js"
 expect_report "term_start id=0 ok=1"
-expect_report "mono_font="
-expect_report_not "mono_font=default fallback"
+expect_report "mono_font=$REMOTE_ROOT/fonts/mono.ttf"
 expect_report "fb=yes"
 expect_report "interactive_grab=1"
 

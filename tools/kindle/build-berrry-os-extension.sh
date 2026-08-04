@@ -24,6 +24,7 @@ mkdir -p \
   "$EXT/bin" \
   "$EXT/cache" \
   "$EXT/lib" \
+  "$EXT/fonts" \
   "$EXT/data" \
   "$EXT/reports" \
   "$EXT/state"
@@ -35,6 +36,7 @@ cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
 cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
 cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
+cp "$ROOT/testbed/fonts/DroidSansMono.ttf" "$EXT/fonts/mono.ttf"
 
 SRC_ROOT="$ROOT/vibe/android/eink/minimal_phone"
 for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data -name '*.js' -type f | sort); do
