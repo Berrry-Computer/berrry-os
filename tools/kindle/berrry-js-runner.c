@@ -3121,8 +3121,9 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
         } else if (strcmp(k, "hide") == 0) {
             key = NULL;
             text = NULL;
-        } else if (strcmp(k, "shift") == 0 || strcmp(k, "symbols") == 0 ||
-                   strcmp(k, "abc") == 0) {
+        } else if (strcmp(k, "shift") == 0 || strcmp(k, "ctrl") == 0 ||
+                   strcmp(k, "symbols") == 0 || strcmp(k, "abc") == 0 ||
+                   strcmp(k, "joy") == 0) {
             key = NULL;
             text = NULL;
         } else if (strncmp(k, "ctrl-", 5) == 0 && k[5]) {
@@ -7027,7 +7028,8 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     int adx = abs(dx);
                     int ady = abs(dy);
                     int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
-                    if (!keyboard_touch &&
+                    int keyboard_joy = strcmp(touch_pressed_hit, "kbd:joy") == 0;
+                    if ((!keyboard_touch || keyboard_joy) &&
                         !drag_started && (adx > DRAG_THRESHOLD_PX || ady > DRAG_THRESHOLD_PX)) {
                         drag_started = 1;
                         drag_report_x = touch_start_x;
@@ -7072,7 +7074,8 @@ static int interactive_loop(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                     if (threshold < 70) threshold = 70;
                     long long touch_ms = touch_start_ms > 0 ? monotonic_ms() - touch_start_ms : 0;
                     const char *dir = swipe_dir_for_delta(dx, dy, threshold);
-                    int is_fling = dir && touch_ms < FLING_MS;
+                    int keyboard_joy = strcmp(touch_pressed_hit, "kbd:joy") == 0;
+                    int is_fling = dir && touch_ms < FLING_MS && !keyboard_joy;
                     int small_displacement = abs(dx) < TAP_DISPLACEMENT_PX && abs(dy) < TAP_DISPLACEMENT_PX;
                     int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
                     int keyboard_displacement = abs(dx) < KEYBOARD_TAP_DISPLACEMENT_PX &&

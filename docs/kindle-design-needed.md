@@ -141,8 +141,10 @@ Kindle status:
 - The Kindle terminal parser now handles UTF-8 cells, basic SGR attributes,
   alternate screen, DEC synchronized output, and common cursor/edit CSI needed
   for Codex's sign-in TUI. It is still not a complete terminal emulator.
-- Kindle input is touch plus the Berrry JS keyboard overlay; terminal mode adds
-  Ctrl-C/Ctrl-D/Ctrl-Z, Esc, Tab, arrows, paging, Home/End/Delete, and Hide.
+- Kindle input is touch plus the Berrry JS keyboard overlay. The current shared
+  keyboard uses physical-style rows, sticky Shift/Ctrl, ABC/123 symbol layers,
+  Esc/Tab in the typing rows, Shift+Backspace for Delete, Hide, and a draggable
+  joystick target for terminal arrows. Paging/scrolling remains a content swipe.
 ```
 
 Design decisions needed:
@@ -187,9 +189,10 @@ Implemented direct-port baseline:
 ```text
 - Kindle runner maps kbd:* hits to standard key names.
 - input.keyboard@medium() is OS-level chrome rendered by the runner.
-- Text, number/symbol mode, Shift, Backspace, Enter, Escape, Tab, cursor keys,
-  and page keys are available to all apps.
-- Terminal mode adds Ctrl-C, Ctrl-D, Ctrl-Z, Home, End, Delete, and Hide.
+- Text, number/symbol mode, Shift, Ctrl, Backspace, Delete via Shift+Backspace,
+  Enter, Escape, Tab, Hide, and a joystick hit target are available to all apps.
+- Terminal maps joystick drags to arrow keys and Ctrl-latched printable keys to
+  terminal control chords without dedicated Ctrl-C/Ctrl-D buttons.
 ```
 
 Design decisions still needed:

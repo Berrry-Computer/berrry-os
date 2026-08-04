@@ -105,7 +105,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   persistence via `--state`, child-state and route-session sidecars, staged
   child `env.render()`, bounded `env.fs` writes under extension `data`, route
   params/back stack, unsupported-route fallback, a Berrry-owned JS keyboard
-  overlay, and a Kindle/Linux PTY bridge for `app.terminal@full`.
+  overlay, soft-key Ctrl/Shift handling, joystick drag input, and a
+  Kindle/Linux PTY bridge for `app.terminal@full`.
 - `berrry-js-run.sh`: scriptlet/runme wrapper that copies the JS runner from
   `/mnt/us` to `/tmp`, then renders the staged `app.clock@full` JS file.
 - `berrry-os-kual.sh`: KUAL extension launcher for the persistent install. It
@@ -564,6 +565,10 @@ Verified Notes + OS keyboard smoke:
 ```sh
 BERRRY_OS_HIT_SEQ=kbd:h,kbd:i,kbd:enter tools/kindle/install-berrry-os-usbnet.sh notes
 ```
+
+The shared keyboard is a four-row physical-style layout. It uses ABC/123
+layers, sticky Shift/Ctrl, Esc/Tab in the typing rows, Shift+Backspace for
+Delete, a Hide key, and one `kbd:joy` drag target for terminal arrows.
 
 The extension builder stages all JS under `apps`, `controls`, `dev`, `widgets`,
 `lib`, and `data/providers`, plus curated `vibe/data`. Unsupported Android-only

@@ -985,6 +985,21 @@ function applyInputEvent(env, ev) {
     env.input = input;
 }
 
+function terminalJoystickKey(input, env) {
+    input = input || {};
+    if (input.pressed !== 'kbd:joy') return '';
+    var drag = input.drag || {};
+    if (!drag.ended) return '';
+    var dx = (drag.x || 0) - (drag.startX || 0);
+    var dy = (drag.y || 0) - (drag.startY || 0);
+    var adx = Math.abs(dx);
+    var ady = Math.abs(dy);
+    var threshold = Math.max(18, Math.floor(Math.min(env.w || 0, env.h || 0) * 0.02));
+    if (adx < threshold && ady < threshold) return '';
+    if (adx >= ady) return dx < 0 ? 'left' : 'right';
+    return dy < 0 ? 'up' : 'down';
+}
+
 function infoPageCount(env) {
     var pagerIndicatorH = uiCompactPagerHeight(env);
     var pagerH = pagerIndicatorH + GAP;
@@ -1102,7 +1117,10 @@ function handleTerminalKeyInput(env, s, tab, inlineFocused, frame) {
     }
 
     if (!inlineFocused && !keyHandled) {
-        if (hit && hit.indexOf('kbd:ctrl-') === 0) {
+        var joyKey = terminalJoystickKey(env.input, env);
+        if (joyKey) {
+            frameTermKey(frame, env, joyKey, tab);
+        } else if (hit && hit.indexOf('kbd:ctrl-') === 0) {
             frameTermCtrl(frame, env, hit.slice('kbd:ctrl-'.length), tab);
         } else if (key === 'ArrowLeft') {
             frameTermKey(frame, env, 'left', tab);

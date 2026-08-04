@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <android/keycodes.h>
 #include <android/log.h>
 #include "net.h"
 #include "webview.h"
@@ -3219,16 +3220,90 @@ static const char* input_kind_from_state(InputState* input) {
     return "input";
 }
 
+static int soft_keyboard_keycode(const char* text) {
+    if (!text || text[0] == '\0' || text[1] != '\0') return 0;
+    char c = text[0];
+    if (c >= 'a' && c <= 'z') return AKEYCODE_A + (c - 'a');
+    if (c >= 'A' && c <= 'Z') return AKEYCODE_A + (c - 'A');
+    if (c >= '1' && c <= '9') return AKEYCODE_1 + (c - '1');
+    if (c == '0') return AKEYCODE_0;
+    return 0;
+}
+
+static void resolve_soft_keyboard_hit(const char* hit,
+        const char** key, const char** text, const char** raw_text,
+        int* key_code, int* ctrl,
+        char* text_buf, size_t text_buf_len) {
+    if (!hit || strncmp(hit, "kbd:", 4) != 0) return;
+    const char* k = hit + 4;
+
+    if (strcmp(k, "space") == 0) {
+        *text = " ";
+        *raw_text = " ";
+        *key_code = AKEYCODE_SPACE;
+    } else if (strcmp(k, "backspace") == 0) {
+        *key = "Backspace";
+        *key_code = AKEYCODE_DEL;
+    } else if (strcmp(k, "enter") == 0) {
+        *key = "Enter";
+        *key_code = AKEYCODE_ENTER;
+    } else if (strcmp(k, "escape") == 0) {
+        *key = "Escape";
+        *key_code = AKEYCODE_ESCAPE;
+    } else if (strcmp(k, "tab") == 0) {
+        *key = "Tab";
+        *key_code = AKEYCODE_TAB;
+    } else if (strcmp(k, "left") == 0) {
+        *key = "ArrowLeft";
+        *key_code = AKEYCODE_DPAD_LEFT;
+    } else if (strcmp(k, "right") == 0) {
+        *key = "ArrowRight";
+        *key_code = AKEYCODE_DPAD_RIGHT;
+    } else if (strcmp(k, "up") == 0) {
+        *key = "ArrowUp";
+        *key_code = AKEYCODE_DPAD_UP;
+    } else if (strcmp(k, "down") == 0) {
+        *key = "ArrowDown";
+        *key_code = AKEYCODE_DPAD_DOWN;
+    } else if (strcmp(k, "delete") == 0 || strcmp(k, "del") == 0) {
+        *key = "Delete";
+        *key_code = AKEYCODE_FORWARD_DEL;
+    } else if (strcmp(k, "hide") == 0 || strcmp(k, "shift") == 0 ||
+               strcmp(k, "ctrl") == 0 || strcmp(k, "symbols") == 0 ||
+               strcmp(k, "abc") == 0 || strcmp(k, "joy") == 0) {
+        *key = NULL;
+        *text = NULL;
+        *raw_text = NULL;
+    } else if (strncmp(k, "ctrl-", 5) == 0 && k[5]) {
+        *key = "Control";
+        *ctrl = 1;
+    } else if (strlen(k) < text_buf_len) {
+        snprintf(text_buf, text_buf_len, "%s", k);
+        *text = text_buf;
+        *raw_text = text_buf;
+        *key_code = soft_keyboard_keycode(text_buf);
+    }
+}
+
 static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
     JSContextRef ctx = bridge->ctx;
     JSObjectRef input_obj = JSObjectMake(ctx, NULL, NULL);
-    set_prop_string(ctx, input_obj, "key", bridge->input->key);
-    set_prop_number(ctx, input_obj, "keyCode", bridge->input->key_code);
+    const char* key = bridge->input->key;
+    const char* text = bridge->input->text;
+    const char* raw_text = bridge->input->raw_text;
+    int key_code = bridge->input->key_code;
+    int ctrl = bridge->input->ctrl;
+    char soft_text[8];
+    soft_text[0] = '\0';
+    resolve_soft_keyboard_hit(bridge->input->hit, &key, &text, &raw_text,
+                              &key_code, &ctrl, soft_text, sizeof(soft_text));
+    set_prop_string(ctx, input_obj, "key", key);
+    set_prop_number(ctx, input_obj, "keyCode", key_code);
     set_prop_number(ctx, input_obj, "rawKeyCode", bridge->input->raw_key_code);
     set_prop_bool(ctx, input_obj, "alt", bridge->input->alt);
     set_prop_bool(ctx, input_obj, "sym", bridge->input->sym);
     set_prop_bool(ctx, input_obj, "command", bridge->input->command);
-    set_prop_bool(ctx, input_obj, "ctrl", bridge->input->ctrl);
+    set_prop_bool(ctx, input_obj, "ctrl", ctrl);
     set_prop_bool(ctx, input_obj, "altLatched", bridge->input->alt_latched);
     set_prop_bool(ctx, input_obj, "symLatched", bridge->input->sym_latched);
     set_prop_bool(ctx, input_obj, "commandLatched", bridge->input->command_latched);
@@ -3261,8 +3336,8 @@ static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, drag_obj, "ended", bridge->input->drag.ended);
     set_prop_value(ctx, input_obj, "drag", drag_obj);
 
-    set_prop_string(ctx, input_obj, "text", bridge->input->text);
-    set_prop_string(ctx, input_obj, "rawText", bridge->input->raw_text);
+    set_prop_string(ctx, input_obj, "text", text);
+    set_prop_string(ctx, input_obj, "rawText", raw_text);
     set_prop_string(ctx, input_obj, "hit", bridge->input->hit);
     set_prop_string(ctx, input_obj, "pressed", bridge->input->pressed);
     set_prop_value(ctx, input_obj, "events", JSValueMakeUndefined(ctx));

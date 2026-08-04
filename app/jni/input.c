@@ -366,11 +366,18 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
 
             int was_drag_active = state->drag.active;
 
+            /* Final classification at UP. drag.active may have been set during
+             * MOVE when the finger drifted >10px, but if it returned within
+             * TAP_DISPLACEMENT by release, treat it as a tap (not a drag). */
+            int small_displacement = (adx < TAP_DISPLACEMENT && ady < TAP_DISPLACEMENT);
+            const char* start_hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
+            int joystick_drag = start_hit && strcmp(start_hit, "kbd:joy") == 0 && !small_displacement;
+
             /* Fast fling = swipe (short duration, big movement).
              * Slow deliberate movement = drag.ended (so drag-to-build widgets work).
              * Both can fire together when a fast move was also a drag — the widget picks
              * which one to consume. */
-            int is_fling = (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) && duration < 300;
+            int is_fling = !joystick_drag && (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) && duration < 300;
             if (is_fling) {
                 state->swipe.active = 1;
                 if (adx > ady) {
@@ -379,10 +386,6 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                     state->swipe.dir = dy > 0 ? "down" : "up";
                 }
             }
-            /* Final classification at UP. drag.active may have been set during
-             * MOVE when the finger drifted >10px, but if it returned within
-             * TAP_DISPLACEMENT by release, treat it as a tap (not a drag). */
-            int small_displacement = (adx < TAP_DISPLACEMENT && ady < TAP_DISPLACEMENT);
             if (is_fling) {
                 /* swipe — already set above; consume any in-flight drag silently */
                 if (state->drag.active) state->drag.active = 0;
@@ -393,18 +396,25 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->touch.type = (duration > 500) ? "hold" : "tap";
 
                 /* Use DOWN position for hit test to avoid micro-drift misses */
-                const char* hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
+                const char* hit = start_hit;
                 if (!hit) hit = input_test_hit(mgr, ix, iy);
                 if (hit) {
                     state->hit = hit;
                 }
                 /* Drift briefly crossed the drag threshold but settled — not a real drag */
                 if (state->drag.active) state->drag.active = 0;
-            } else if (state->drag.active) {
+            } else if (state->drag.active || joystick_drag) {
+                state->drag.start_x = mgr->touch_start_x;
+                state->drag.start_y = mgr->touch_start_y;
                 state->drag.x = ix;
                 state->drag.y = iy;
                 state->drag.active = 0;
                 state->drag.ended = 1;
+                if (start_hit) {
+                    strncpy(state->pressed_id, start_hit, 63);
+                    state->pressed_id[63] = '\0';
+                    state->pressed = state->pressed_id;
+                }
             }
             LOGI("touch UP: dx=%d dy=%d dur=%lldms drag_in_flight=%d -> %s%s%s hit=%s",
                  dx, dy, (long long)duration, was_drag_active,

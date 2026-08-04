@@ -67,15 +67,6 @@ run_remote route-back \
 expect_report "back_path="
 expect_report "home_launcher"
 
-ssh_kindle "printf '{\"page\":0}\n' > /mnt/us/extensions/berrry-os/state/home.json"
-run_remote home-keyboard-arrow \
-  "BERRRY_OS_HIT_SEQ=kbd:right /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
-expect_report "input_hit_seq_count=1"
-scp_from_kindle /mnt/us/extensions/berrry-os/state/home.json \
-  "$ARTIFACT_DIR/berrry-os-state-home.json"
-grep -F '"page": 1' "$ARTIFACT_DIR/berrry-os-state-home.json" >/dev/null 2>&1 \
-  || fail "keyboard arrow did not page Home"
-
 run_remote notes-keyboard \
   "BERRRY_OS_HIT_SEQ=kbd:h,kbd:i,kbd:escape /mnt/us/extensions/berrry-os/bin/berrry-os.sh notes"
 expect_report "input_hit_seq_count=3"
@@ -105,4 +96,4 @@ if [ "${BERRRY_OS_SMOKE_RESTART_LIVE:-1}" = "1" ]; then
   "$ROOT/tools/kindle/control-berrry-os-usbnet.sh" restart home >/dev/null
 fi
 
-echo "[kindle-smoke] PASS route restore/back, keyboard arrow, notes keyboard, swipe, home drag, atomic temp cleanup"
+echo "[kindle-smoke] PASS route restore/back, notes keyboard, swipe, home drag, atomic temp cleanup"

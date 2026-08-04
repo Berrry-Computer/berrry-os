@@ -249,14 +249,10 @@ run_smoke_runner child-restore parent "$PARENT" >/dev/null
 expect_file "$STATE_DIR/parent.children.json" "\"n\": 7"
 
 run_smoke_runner keymap keymap "$KEYMAP" \
-  --hit-seq kbd:left,kbd:right,kbd:up,kbd:down,kbd:tab,kbd:pageup,kbd:pagedown,kbd:shift,kbd:symbols,kbd:abc,kbd:A,kbd:!,kbd:space,kbd:backspace,kbd:enter,kbd:escape >/dev/null
-expect_file "$STATE_DIR/keymap.json" "\"ArrowLeft\""
-expect_file "$STATE_DIR/keymap.json" "\"ArrowRight\""
-expect_file "$STATE_DIR/keymap.json" "\"ArrowUp\""
-expect_file "$STATE_DIR/keymap.json" "\"ArrowDown\""
+  --hit-seq kbd:tab,kbd:shift,kbd:delete,kbd:ctrl,kbd:ctrl-c,kbd:symbols,kbd:abc,kbd:A,kbd:!,kbd:space,kbd:backspace,kbd:enter,kbd:escape,kbd:hide,kbd:joy >/dev/null
 expect_file "$STATE_DIR/keymap.json" "\"Tab\""
-expect_file "$STATE_DIR/keymap.json" "\"PageUp\""
-expect_file "$STATE_DIR/keymap.json" "\"PageDown\""
+expect_file "$STATE_DIR/keymap.json" "\"Delete\""
+expect_file "$STATE_DIR/keymap.json" "\"Control\""
 expect_file "$STATE_DIR/keymap.json" "\"Backspace\""
 expect_file "$STATE_DIR/keymap.json" "\"Enter\""
 expect_file "$STATE_DIR/keymap.json" "\"Escape\""
@@ -264,7 +260,10 @@ expect_file "$STATE_DIR/keymap.json" "\"A\""
 expect_file "$STATE_DIR/keymap.json" "\"!\""
 if grep -F '"shift"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
    grep -F '"symbols"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
-   grep -F '"abc"' "$STATE_DIR/keymap.json" >/dev/null 2>&1; then
+   grep -F '"abc"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
+   grep -F '"ctrl"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
+   grep -F '"hide"' "$STATE_DIR/keymap.json" >/dev/null 2>&1 ||
+   grep -F '"joy"' "$STATE_DIR/keymap.json" >/dev/null 2>&1; then
   cat "$STATE_DIR/keymap.json" >&2 || true
   fail "keyboard control hits leaked as text"
 fi
@@ -301,7 +300,7 @@ expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
 
 log="$(run_runner terminal-keyboard terminal "$TERMINAL" --hit keyboard_btn)"
 expect_log "$log" "input_hit=keyboard_btn"
-expect_log "$log" "hit_zones=50"
+expect_log "$log" "hit_zones=43"
 
 printf '{"page":0}\n' > "$STATE_DIR/home.json"
 log="$(run_runner home-swipe home "$HOME" --swipe left)"

@@ -1487,7 +1487,7 @@ ASCII plan to finish everything else:
 +----+----------------------+--------------------------------+--------------------------------+
 | E  | OS keyboard           | JS keyboard as system overlay, | Text fields use one OS-level   |
 |    |                       | focus manager, hide/show, Esc, | keyboard with text/symbol      |
-|    |                       | shift/symbols, cursor keys     | modes and reliable dismissal.  |
+|    |                       | Shift/Ctrl, joystick arrows    | modes and reliable dismissal.  |
 +----+----------------------+--------------------------------+--------------------------------+
 | F  | Renderer parity       | Audit ctx APIs used by enabled | Enabled apps render icons,     |
 |    |                       | apps: text, alpha, clips,      | text, images, rounded shapes,  |
@@ -1570,9 +1570,12 @@ Current intentional limits:
   the Kindle runner clears the request at frame start, lets the foreground app
   render, then overlays `input.keyboard@medium()` as system chrome. Keyboard
   hits route back as `env.input.text`, `env.input.rawText`, or `env.input.key`.
-  The keyboard now has text and number/symbol modes, Shift, Backspace, Enter,
-  Escape, Tab, cursor keys, and PageUp/PageDown. Standard `inputField()` users
-  dismiss on Escape, and Notes treats Escape as "stop editing" until the
+  The keyboard now uses a physical-keyboard-like four-row layout with ABC and
+  number/symbol modes, sticky Shift and Ctrl, Esc, Tab, Backspace, Enter, Hide,
+  and one draggable joystick target for arrow-key movement. Shift+Backspace
+  emits Delete. PageUp/PageDown are not visible keyboard keys; scrollable views
+  use normal swipes. Standard `inputField()` users dismiss on Escape, and Notes
+  treats Escape as "stop editing" until the
   document is tapped again. The Kindle runner also suppresses keyboard re-open
   after a `kbd:escape` hit or a swipe-down dismissal until the user taps back
   into non-keyboard content, so an app with stale focus cannot immediately
@@ -1959,16 +1962,17 @@ M16: Berrry PTY Terminal and terminal keyboard.
   otherwise falls back to Kindle `/bin/sh`.
 - Add direct `terminal` targets to KUAL, USBNet install, USBNet control, and
   state import paths.
-- Extend `input.keyboard@medium()` with `terminal` mode rows for Ctrl-C,
-  Ctrl-D, Ctrl-Z, Esc, Tab, arrows, PageUp/PageDown, Home, End, Delete, and
-  Hide. Terminal requests this as OS-level chrome with
+- Extend `input.keyboard@medium()` with the shared OS keyboard layout: Esc and
+  Tab are packed into the QWERTY rows, Shift and Ctrl are sticky modifiers,
+  Shift+Backspace emits Delete, and the bottom-row joystick emits terminal arrow
+  keys from drag direction. Terminal requests this as OS-level chrome with
   `env.showKeyboard('terminal')`; the keyboard remains a reusable JS widget,
   not a per-app private keyboard.
-- Status: host smoke passed on 2026-08-03 with route restore/back, child
+- Status: host smoke passed on 2026-08-04 with route restore/back, child
   state, keymap, drag, Notes Escape, Terminal PTY startup, Terminal keyboard,
   swipe, Home drag, and renderer API audit. Kindle PW5 smoke passed with
   `clock-app`, live `terminal`, `term_start id=0 ok=1 shell=/bin/sh`, and a
-  keyboard-open Terminal frame with `hit_zones=50 dropped=0`.
+  keyboard-open Terminal frame with `hit_zones=43 dropped=0`.
 - Remaining Terminal gaps: the ANSI parser is minimal, deterministic command
   output smoke is still needed, scrollback persistence is not implemented, and
   Alpine/Node/Codex userland is planned in `docs/kindle-alpine-codex.md`.
