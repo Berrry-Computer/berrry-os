@@ -506,6 +506,10 @@ Stopping `app://com.berrry.os.booklet` kills the root framebuffer runner through
 the booklet lifecycle and returns surface ownership to appmgr. Codex and longer
 repeated launch/return/watchdog tests are still pending.
 
+Latest live check: after reinstalling the pushed build on 2026-08-04 08:33 UTC,
+Terminal launched through the booklet with `mono_font=/usr/java/lib/fonts/Cadia-Mono.ttf`,
+`term_start ok=1`, `fb=yes`, and `interactive_grab=1`.
+
 Terminal/code text uses the same font selection contract as Android:
 `ctx.setFont(size, "mono")` selects the runner's `mono_font`, while normal UI
 text keeps the default face. On Kindle the runner tries extension
