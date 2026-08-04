@@ -138,14 +138,26 @@ module.exports = {
       return out
     }
 
+    // Each char row is [side key][10 chars][side key]. The three rows carry the
+    // same total weight (ROW_WEIGHT), so every char key is the same size, and the
+    // left key grows a quarter key per row to stagger the rows like a real
+    // keyboard. Shifts stay narrow so the letters keep the width.
+    var ROW_WEIGHT = 12.8
+    var ESC_W = 1.05
+    var TAB_W = 1.3
+    var SHIFT_L_W = 1.55
+    var BKSP_W = ROW_WEIGHT - 10 - ESC_W
+    var ENTER_W = ROW_WEIGHT - 10 - TAB_W
+    var SHIFT_R_W = ROW_WEIGHT - 10 - SHIFT_L_W
+
     function backspaceKey() {
       return s.shift
-        ? { label: 'Del', hit: 'kbd:delete', weight: 1.65 }
-        : { label: 'Bksp', hit: 'kbd:backspace', weight: 1.65 }
+        ? { label: 'Del', hit: 'kbd:delete', weight: BKSP_W }
+        : { label: 'Bksp', hit: 'kbd:backspace', weight: BKSP_W }
     }
 
     function shiftKey(weight) {
-      return { label: 'Shift', hit: 'kbd:shift', filled: s.shift, weight: weight || 1.55 }
+      return { label: 'Shift', hit: 'kbd:shift', filled: s.shift, weight: weight || SHIFT_R_W }
     }
 
     function ctrlKey() {
@@ -170,42 +182,42 @@ module.exports = {
 
     if (useSymbols) {
       drawWeightedRow([
-        { label: 'Esc', hit: 'kbd:escape', weight: 1.15 }
+        { label: 'Esc', hit: 'kbd:escape', weight: ESC_W }
       ].concat(charItems((s.shift ? '!@#$%^&*()' : '1234567890').split('')), [
         backspaceKey()
       ]))
       drawWeightedRow([
-        { label: 'Tab', hit: 'kbd:tab', weight: 1.15 }
+        { label: 'Tab', hit: 'kbd:tab', weight: TAB_W }
       ].concat(charItems(s.shift
         ? ['_', '\\', '|', '~', '{', '}', '[', ']', '<', '>']
         : ['-', '/', ':', ';', '(', ')', '$', '&', '@', '"']
       ), [
-        { label: 'Enter', hit: 'kbd:enter', weight: 1.55 }
+        { label: 'Enter', hit: 'kbd:enter', weight: ENTER_W }
       ]))
       drawWeightedRow([
-        shiftKey(1.9)
+        shiftKey(SHIFT_L_W)
       ].concat(charItems(s.shift
         ? ['.', ',', '?', '!', ';', ':', '+', '=', '-', '/']
         : ['.', ',', '?', '!', "'", '+', '=', '[', ']', '\\']
       ), [
-        shiftKey(1.65)
+        shiftKey(SHIFT_R_W)
       ]))
       bottomRow()
     } else {
       drawWeightedRow([
-        { label: 'Esc', hit: 'kbd:escape', weight: 1.15 }
+        { label: 'Esc', hit: 'kbd:escape', weight: ESC_W }
       ].concat(charItems('qwertyuiop'.split('')), [
         backspaceKey()
       ]))
       drawWeightedRow([
-        { label: 'Tab', hit: 'kbd:tab', weight: 1.15 }
+        { label: 'Tab', hit: 'kbd:tab', weight: TAB_W }
       ].concat(charItems(['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', "'"]), [
-        { label: 'Enter', hit: 'kbd:enter', weight: 1.55 }
+        { label: 'Enter', hit: 'kbd:enter', weight: ENTER_W }
       ]))
       drawWeightedRow([
-        shiftKey(1.9)
+        shiftKey(SHIFT_L_W)
       ].concat(charItems(['z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/']), [
-        shiftKey(1.65)
+        shiftKey(SHIFT_R_W)
       ]))
       bottomRow()
     }
