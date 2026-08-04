@@ -279,14 +279,44 @@ module.exports = {
     var btnH = 42;
     var btnW = 150;
     var mapY = H - fpad - btnH;
-    var listBottom = mapY - GAP;
     var rowH = 84;
     var gap = 8;
-    var maxRows = Math.max(1, Math.floor((listBottom - y) / (rowH + gap)));
-    var count = Math.min(items.length, maxRows);
 
-    for (var i = 0; i < count; i++) {
-      if (drawFoodRow(ctx, env, items[i], i, PAD, y + i * (rowH + gap), W - PAD * 2, rowH)) return;
+    // Rows that fit without a pager vs. with a pager row reserved above the map button.
+    var pagerH = uiCompactPagerHeight(env);
+    var fitNoPager = Math.max(1, Math.floor((mapY - GAP - y) / (rowH + gap)));
+    var multiPage = items.length > fitNoPager;
+    var listBottom = multiPage ? (mapY - GAP - pagerH - GAP) : (mapY - GAP);
+    var rowsPerPage = Math.max(1, Math.floor((listBottom - y) / (rowH + gap)));
+    var totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
+
+    // Page state + input (swipe, arrow keys, indicator taps).
+    var s = env.state;
+    if (s.page == null) s.page = 0;
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') s.page++;
+      else if (sw.dir === 'right') s.page--;
+    }
+    var pk = env.input.key;
+    if (pk === 'ArrowRight' || pk === 'ArrowDown') s.page++;
+    else if (pk === 'ArrowLeft' || pk === 'ArrowUp') s.page--;
+    if (env.input.hit === '_page_next') s.page++;
+    else if (env.input.hit === '_page_prev') s.page--;
+    if (s.page < 0) s.page = 0;
+    if (s.page >= totalPages) s.page = totalPages - 1;
+    var page = s.page;
+
+    var start = page * rowsPerPage;
+    var end = Math.min(start + rowsPerPage, items.length);
+    for (var i = start; i < end; i++) {
+      var ry = y + (i - start) * (rowH + gap);
+      if (drawFoodRow(ctx, env, items[i], i, PAD, ry, W - PAD * 2, rowH)) return;
+    }
+
+    ctx.setColor('#000000');
+    if (totalPages > 1) {
+      drawPageIndicator(ctx, env, page, totalPages, PAD, mapY - GAP - pagerH, W - PAD * 2, pagerH);
     }
 
     ctx.setColor('#000000');
