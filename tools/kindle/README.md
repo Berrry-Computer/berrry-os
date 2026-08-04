@@ -30,6 +30,11 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `install-codex-usbnet.sh`: stages the exported ARMv7 Codex binary to the
   Kindle over USBNet, installs it into Alpine as `/usr/local/bin/codex`, and
   captures version/help smoke output.
+- `install-claude-code-usbnet.sh`: downloads the official linux-arm64 Claude
+  Code release, unpacks its JS bundle with `scripts/unpack-claude.js`, pushes
+  `cli.js` + the `Bun.*` shim into the Alpine image, and installs
+  `/usr/local/bin/claude`. Actions: `install`, `fetch`, `status`, `version`.
+  See [`docs/kindle-claude-code.md`](../../docs/kindle-claude-code.md).
 - `codex-armv7-build.patch`: local build patch applied to the ignored upstream
   checkout for Kindle ARMv7 musl vendored OpenSSL settings.
 - `codex-armv7-linux-sandbox.patch`: local build patch for Codex linux-sandbox
