@@ -119,6 +119,53 @@ function send(env, to, body) {
   });
 }
 
+// deleteThread(env, threadId) → Promise<rowsAffected>
+//   Removes every message row in a conversation. Requires Vibe to be the
+//   default SMS app (only the default app may write content://sms); otherwise
+//   the delete silently affects 0 rows. Accepts a bare threadId or {threadId}
+//   so the CLI/claude bridge (method(env, args)) can call it either way.
+function deleteThread(env, threadId) {
+  if (threadId && typeof threadId === 'object') threadId = threadId.threadId;
+  if (threadId == null) return Promise.reject('deleteThread needs threadId');
+  return content.delete(env, 'content://sms', 'thread_id = ?',
+    [String(threadId)]);
+}
+
+// Android's BlockedNumberProvider. Only the default SMS or dialer app may
+// read/write it (we gate blocking on isDefault at the call sites). e164_number
+// is derived by the provider from original_number, so inserts only set the
+// raw number; shortcodes that don't normalize still block on exact match.
+var BLOCKED_URI = 'content://com.android.blockednumber/blocked';
+var BLOCKED_COLUMNS = ['_id', 'original_number', 'e164_number'];
+
+// block(env, number) → Promise<blockedUri|null>
+//   Stops future SMS/calls from `number`. Accepts a bare number or {number}.
+function block(env, number) {
+  if (number && typeof number === 'object') number = number.number;
+  if (number == null || number === '') return Promise.reject('block needs a number');
+  return content.insert(env, BLOCKED_URI, { original_number: String(number) });
+}
+
+// unblock(env, number) → Promise<rowsAffected>
+//   Matches either the stored raw number or its e164 form so it undoes a block
+//   regardless of which shape was passed in originally.
+function unblock(env, number) {
+  if (number && typeof number === 'object') number = number.number;
+  if (number == null || number === '') return Promise.reject('unblock needs a number');
+  return content.delete(env, BLOCKED_URI,
+    'original_number = ? OR e164_number = ?', [String(number), String(number)]);
+}
+
+// listBlocked(env) → Promise<[{id, number, e164}]>
+function listBlocked(env) {
+  return content.query(env, BLOCKED_URI, BLOCKED_COLUMNS, null, null, '_id DESC')
+    .then(function(rows) {
+      return rows.map(function(r) {
+        return { id: parseInt(r[0], 10), number: r[1] || '', e164: r[2] || '' };
+      });
+    });
+}
+
 // isDefault(env) → Promise<bool> — is Vibe the default SMS app? Only then can
 // we write content://sms (sent rows, mark-read) and receive SMS_DELIVER.
 function isDefault(env) {
@@ -165,6 +212,10 @@ module.exports = {
   messages: messages,
   send: send,
   markRead: markRead,
+  deleteThread: deleteThread,
+  block: block,
+  unblock: unblock,
+  listBlocked: listBlocked,
   isDefault: isDefault,
   requestDefault: requestDefault,
   observe: observe,
