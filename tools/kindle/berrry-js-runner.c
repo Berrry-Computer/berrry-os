@@ -93,6 +93,86 @@ typedef struct PathCacheEntry {
 #define REFRESH_BARE 1
 #define REFRESH_PARTIAL 2
 #define REFRESH_FULL 3
+#define REFRESH_IOCTL 4
+
+/* EPDC update, issued straight to /dev/fb0 instead of shelling out to eips.
+ *
+ * Writing the mmap is invisible on e-ink: the pixels only move when the panel
+ * controller runs a waveform over a region. eips does that for us, but it costs
+ * a fork+exec of a shell per frame and always updates the entire panel, so a
+ * one-cell change pays the same price as a full repaint.
+ *
+ * The struct layout differs per Kindle generation (i.MX vs the MTK SoC in the
+ * PW5-era devices). We define both and probe at startup. A wrong guess is safe:
+ * _IOW encodes sizeof(), so a mismatched layout yields a request number the
+ * driver does not implement and the ioctl fails with ENOTTY rather than doing
+ * something unintended -- we then fall back to eips permanently.
+ */
+struct berrry_epdc_rect {
+    uint32_t top;
+    uint32_t left;
+    uint32_t width;
+    uint32_t height;
+};
+
+struct berrry_epdc_alt_data {
+    uint32_t phys_addr;
+    uint32_t width;
+    uint32_t height;
+    struct berrry_epdc_rect alt_update_region;
+};
+
+struct berrry_epdc_update_imx {
+    struct berrry_epdc_rect update_region;
+    uint32_t waveform_mode;
+    uint32_t update_mode;
+    uint32_t update_marker;
+    int temp;
+    unsigned int flags;
+    struct berrry_epdc_alt_data alt_buffer_data;
+};
+
+struct berrry_epdc_update_mtk {
+    struct berrry_epdc_rect update_region;
+    uint32_t waveform_mode;
+    uint32_t update_mode;
+    uint32_t update_marker;
+    int temp;
+    unsigned int flags;
+};
+
+#define BERRRY_EPDC_SEND_IMX _IOW('F', 0x2E, struct berrry_epdc_update_imx)
+#define BERRRY_EPDC_SEND_MTK _IOW('F', 0x2E, struct berrry_epdc_update_mtk)
+
+/* Waveforms, fastest to cleanest. A2 is 2-level and ghosts, so it suits a
+ * cursor or a pressed button; GC16 is the full 16-grey pass used for photos and
+ * to periodically clear the ghosting A2 leaves behind. */
+#define BERRRY_WAVEFORM_DU 1
+#define BERRRY_WAVEFORM_GC16 2
+#define BERRRY_WAVEFORM_A2 6
+#define BERRRY_UPDATE_PARTIAL 0
+#define BERRRY_UPDATE_FULL 1
+
+#define BERRRY_EPDC_UNKNOWN 0
+#define BERRRY_EPDC_IMX 1
+#define BERRRY_EPDC_MTK 2
+#define BERRRY_EPDC_NONE -1
+
+#define MAX_DIRTY_RECTS 8
+/* Dirty tracking granularity. Growing one bounding box incrementally just
+ * swallows the screen (drawing walks top to bottom, so every step looks like a
+ * cheap extension), so mark coarse tiles instead and coalesce them into a few
+ * rects at refresh time. 32px keeps the bitmap ~2K tiles on a 1236x1648 panel. */
+#define DIRTY_TILE 32
+#define MAX_DIRTY_TILES_X 64
+#define MAX_DIRTY_TILES_Y 96
+
+typedef struct {
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+} DirtyRect;
 
 typedef struct {
     int x;
@@ -245,6 +325,24 @@ typedef struct {
     int full_refresh_every;
     int full_refresh_first;
     int refresh_count;
+    /* Dirty regions in screen coords, [x0,x1) x [y0,y1). A single bounding box
+     * is too coarse: typing changes the text line and inverts the pressed key,
+     * and one box around both covers ~90% of the panel. Keeping a handful of
+     * disjoint rects turns that into two small updates. */
+    unsigned char dirty_tiles[MAX_DIRTY_TILES_Y][MAX_DIRTY_TILES_X];
+    int dirty_any;
+    int dirty_tiles_x;
+    int dirty_tiles_y;
+    /* Last-pushed pixels. Per-write change detection cannot work: every widget
+     * opens with ctx.clear(), so each frame wipes the previous content white
+     * and redraws it, and both transitions look like changes even when the
+     * frame ends up identical. Diffing against what the panel is actually
+     * showing is the only way to get a truthful region. */
+    unsigned char *shadow;
+    int drew_anything;
+    int epdc_kind;        /* BERRRY_EPDC_*; probed lazily on first update */
+    uint32_t epdc_marker;
+    int report_dirty;     /* print the region we would push, for measurement */
     int hot_reload_enabled;
     int hot_reload_interval_ms;
     JsTreeStamp hot_reload_stamp;
@@ -1134,12 +1232,18 @@ static int parse_refresh_mode(const char *s, int fallback) {
     if (strcmp(s, "full") == 0 || strcmp(s, "gc16") == 0) {
         return REFRESH_FULL;
     }
+    /* Opt-in: talk to the EPDC directly. Unverified on hardware -- it falls
+     * back to eips per-frame if the driver rejects both struct layouts. */
+    if (strcmp(s, "ioctl") == 0 || strcmp(s, "epdc") == 0 || strcmp(s, "region") == 0) {
+        return REFRESH_IOCTL;
+    }
     return -1;
 }
 
 static const char *refresh_mode_name(int mode) {
     switch (mode) {
         case REFRESH_NONE: return "none";
+        case REFRESH_IOCTL: return "ioctl";
         case REFRESH_BARE: return "bare";
         case REFRESH_PARTIAL: return "partial";
         case REFRESH_FULL: return "full";
@@ -2218,6 +2322,8 @@ static void close_framebuffer(Runner *r) {
         close(r->fd);
     }
     free(r->owned);
+    free(r->shadow);
+    r->shadow = NULL;
     close_ttf_fonts(r);
 }
 
@@ -2282,6 +2388,124 @@ static unsigned char alpha_blend_gray(int dst, int gray, int alpha) {
     return (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
 }
 
+static long dirty_area(const DirtyRect *d) {
+    return (long)(d->x1 - d->x0) * (long)(d->y1 - d->y0);
+}
+
+static void dirty_init(Runner *r) {
+    r->dirty_tiles_x = (r->width + DIRTY_TILE - 1) / DIRTY_TILE;
+    r->dirty_tiles_y = (r->height + DIRTY_TILE - 1) / DIRTY_TILE;
+    if (r->dirty_tiles_x > MAX_DIRTY_TILES_X) r->dirty_tiles_x = MAX_DIRTY_TILES_X;
+    if (r->dirty_tiles_y > MAX_DIRTY_TILES_Y) r->dirty_tiles_y = MAX_DIRTY_TILES_Y;
+}
+
+static void clear_dirty(Runner *r) {
+    if (r->dirty_any) {
+        memset(r->dirty_tiles, 0, sizeof(r->dirty_tiles));
+        r->dirty_any = 0;
+    }
+}
+
+static void mark_dirty_all(Runner *r) {
+    memset(r->dirty_tiles, 1, sizeof(r->dirty_tiles));
+    r->dirty_any = 1;
+}
+
+/* Compare the framebuffer against the last-pushed copy, one tile at a time,
+ * and record which tiles differ. memcmp per tile row bails on the first
+ * mismatch, so a clean tile costs a scan and a dirty one stops early. */
+static void diff_shadow(Runner *r) {
+    if (!r->shadow) {
+        mark_dirty_all(r);
+        return;
+    }
+    for (int ty = 0; ty < r->dirty_tiles_y; ty++) {
+        int y0 = ty * DIRTY_TILE;
+        int y1 = y0 + DIRTY_TILE;
+        if (y1 > r->height) y1 = r->height;
+        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+            int x0 = tx * DIRTY_TILE;
+            int x1 = x0 + DIRTY_TILE;
+            if (x1 > r->width) x1 = r->width;
+            size_t span = (size_t)(x1 - x0);
+            for (int yy = y0; yy < y1; yy++) {
+                size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(x0 + r->xoffset);
+                if (off + span > r->map_len) break;
+                if (memcmp(r->base + off, r->shadow + off, span) != 0) {
+                    r->dirty_tiles[ty][tx] = 1;
+                    r->dirty_any = 1;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/* Copy the pushed regions into the shadow so the next diff is against what the
+ * panel is really showing. */
+static void sync_shadow(Runner *r, const DirtyRect *regions, int count) {
+    if (!r->shadow) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        size_t span = (size_t)(regions[i].x1 - regions[i].x0);
+        for (int yy = regions[i].y0; yy < regions[i].y1; yy++) {
+            size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(regions[i].x0 + r->xoffset);
+            if (off + span > r->map_len) break;
+            memcpy(r->shadow + off, r->base + off, span);
+        }
+    }
+}
+
+/* Coalesce dirty tiles into at most MAX_DIRTY_RECTS rects: take each band of
+ * tile rows, span it left to right, then merge bands whose spans overlap. When
+ * that still overflows, fold the closest pair until it fits. */
+static int dirty_regions(Runner *r, DirtyRect *out, int max) {
+    int count = 0;
+    for (int ty = 0; ty < r->dirty_tiles_y; ty++) {
+        int lo = -1, hi = -1;
+        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+            if (!r->dirty_tiles[ty][tx]) continue;
+            if (lo < 0) lo = tx;
+            hi = tx;
+        }
+        if (lo < 0) continue;
+
+        int y0 = ty * DIRTY_TILE;
+        int y1 = y0 + DIRTY_TILE;
+        int x0 = lo * DIRTY_TILE;
+        int x1 = (hi + 1) * DIRTY_TILE;
+        if (x1 > r->width) x1 = r->width;
+        if (y1 > r->height) y1 = r->height;
+
+        /* Extend the previous rect when this row continues it vertically and
+         * their horizontal spans overlap -- a paragraph of text stays one rect
+         * instead of one rect per line. */
+        if (count > 0) {
+            DirtyRect *prev = &out[count - 1];
+            if (prev->y1 == y0 && x0 < prev->x1 && x1 > prev->x0) {
+                if (x0 < prev->x0) prev->x0 = x0;
+                if (x1 > prev->x1) prev->x1 = x1;
+                prev->y1 = y1;
+                continue;
+            }
+        }
+        if (count < max) {
+            out[count].x0 = x0;
+            out[count].y0 = y0;
+            out[count].x1 = x1;
+            out[count].y1 = y1;
+            count++;
+        } else {
+            DirtyRect *prev = &out[count - 1];
+            if (x0 < prev->x0) prev->x0 = x0;
+            if (x1 > prev->x1) prev->x1 = x1;
+            prev->y1 = y1;
+        }
+    }
+    return count;
+}
+
 static void put_pixel(Runner *r, int x, int y, int gray) {
     if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
         return;
@@ -2292,7 +2516,12 @@ static void put_pixel(Runner *r, int x, int y, int gray) {
     }
     size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
     if (off < r->map_len) {
-        r->base[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(r->base[off], gray, alpha);
+        /* Compare, don't just write: nearly every widget opens with a
+         * full-screen ctx.clear(), so tracking writes would mark the whole
+         * panel dirty every frame and the region update would buy nothing. */
+        r->base[off] = alpha >= 255 ? (unsigned char)gray
+                                    : alpha_blend_gray(r->base[off], gray, alpha);
+        r->drew_anything = 1;
     }
 }
 
@@ -2323,6 +2552,7 @@ static void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
             }
         }
     }
+    r->drew_anything = 1;
 }
 
 static void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray) {
@@ -2504,7 +2734,9 @@ static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
     }
     size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
     if (off < r->map_len) {
-        r->base[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(r->base[off], gray, alpha);
+        r->base[off] = alpha >= 255 ? (unsigned char)gray
+                                    : alpha_blend_gray(r->base[off], gray, alpha);
+        r->drew_anything = 1;
     }
 }
 
@@ -7039,38 +7271,196 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
     return rc;
 }
 
-static void refresh_display(Runner *r) {
-    if (!r->has_fb || r->refresh_mode == REFRESH_NONE) {
+/* Ask the EPDC to push one region. Returns 0 when the driver accepted it.
+ * Probes the i.MX layout then the MTK one, remembers which answered, and
+ * reports BERRRY_EPDC_NONE if neither does so we stop trying. */
+static int epdc_send_update(Runner *r, int x0, int y0, int x1, int y1, int full) {
+#ifdef __linux__
+    if (r->epdc_kind == BERRRY_EPDC_NONE || r->fd < 0) {
+        return -1;
+    }
+
+    struct berrry_epdc_rect region;
+    region.left = (uint32_t)x0;
+    region.top = (uint32_t)y0;
+    region.width = (uint32_t)(x1 - x0);
+    region.height = (uint32_t)(y1 - y0);
+
+    /* A2 ghosts, so reserve it for small touch-ups and let anything large --
+     * or a periodic cleanup pass -- go through the full 16-grey waveform. */
+    long area = (long)region.width * (long)region.height;
+    long screen = (long)r->width * (long)r->height;
+    uint32_t waveform = BERRRY_WAVEFORM_GC16;
+    uint32_t update_mode = BERRRY_UPDATE_FULL;
+    if (!full) {
+        update_mode = BERRRY_UPDATE_PARTIAL;
+        waveform = area * 8 < screen ? BERRRY_WAVEFORM_A2 : BERRRY_WAVEFORM_DU;
+    }
+
+    r->epdc_marker++;
+    if (r->epdc_marker == 0) r->epdc_marker = 1;
+
+    if (r->epdc_kind == BERRRY_EPDC_UNKNOWN || r->epdc_kind == BERRRY_EPDC_IMX) {
+        struct berrry_epdc_update_imx up;
+        memset(&up, 0, sizeof(up));
+        up.update_region = region;
+        up.waveform_mode = waveform;
+        up.update_mode = update_mode;
+        up.update_marker = r->epdc_marker;
+        up.temp = 0x1000;            /* TEMP_USE_AMBIENT */
+        if (ioctl(r->fd, BERRRY_EPDC_SEND_IMX, &up) == 0) {
+            r->epdc_kind = BERRRY_EPDC_IMX;
+            return 0;
+        }
+        if (r->epdc_kind == BERRRY_EPDC_IMX) {
+            return -1;
+        }
+    }
+
+    struct berrry_epdc_update_mtk up_mtk;
+    memset(&up_mtk, 0, sizeof(up_mtk));
+    up_mtk.update_region = region;
+    up_mtk.waveform_mode = waveform;
+    up_mtk.update_mode = update_mode;
+    up_mtk.update_marker = r->epdc_marker;
+    up_mtk.temp = 0x1000;
+    if (ioctl(r->fd, BERRRY_EPDC_SEND_MTK, &up_mtk) == 0) {
+        r->epdc_kind = BERRRY_EPDC_MTK;
+        return 0;
+    }
+
+    r->epdc_kind = BERRRY_EPDC_NONE;
+    return -1;
+#else
+    (void)r; (void)x0; (void)y0; (void)x1; (void)y1; (void)full;
+    return -1;
+#endif
+}
+
+/* eips, without a shell in the way. system() forks /bin/sh only to exec one
+ * binary, and that doubles the per-frame process cost on a slow SoC. */
+static void eips_refresh(Runner *r, int full) {
+    (void)r;
+#ifdef __linux__
+    pid_t pid = fork();
+    if (pid < 0) {
         return;
+    }
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        if (full) {
+            execl("/usr/sbin/eips", "eips", "-f", "", (char *)NULL);
+            execlp("eips", "eips", "-f", "", (char *)NULL);
+        } else {
+            execl("/usr/sbin/eips", "eips", "", (char *)NULL);
+            execlp("eips", "eips", "", (char *)NULL);
+        }
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        /* retry */
+    }
+#else
+    (void)full;
+#endif
+}
+
+static void refresh_display(Runner *r) {
+    if (r->refresh_mode == REFRESH_NONE) {
+        return;
+    }
+
+    if (!r->drew_anything && !r->dirty_any) {
+        return;
+    }
+    r->drew_anything = 0;
+    diff_shadow(r);
+
+    /* Nothing moved -- an e-ink update here would be a visible flash for no
+     * reason, which is exactly what made idle repaints look expensive. */
+    if (!r->dirty_any) {
+        return;
+    }
+
+    r->refresh_count++;
+    int full = 0;
+    if (r->refresh_mode == REFRESH_FULL) {
+        full = 1;
+    } else if (r->full_refresh_first && r->refresh_count == 1) {
+        full = 1;
+    } else if (r->full_refresh_every > 0 && r->refresh_count % r->full_refresh_every == 0) {
+        full = 1;
+    }
+
+    DirtyRect regions[MAX_DIRTY_RECTS];
+    int count = dirty_regions(r, regions, MAX_DIRTY_RECTS);
+    if (count == 0) {
+        clear_dirty(r);
+        return;
+    }
+    if (full) {
+        count = 1;
+        regions[0].x0 = 0;
+        regions[0].y0 = 0;
+        regions[0].x1 = r->width;
+        regions[0].y1 = r->height;
+    }
+    if (r->report_dirty) {
+        long screen = (long)r->width * (long)r->height;
+        long total = 0;
+        for (int i = 0; i < count; i++) total += dirty_area(&regions[i]);
+        printf("refresh_regions n=%d pct=%ld full=%d", count, screen ? (total * 100 / screen) : 0, full);
+        for (int i = 0; i < count; i++) {
+            printf(" [%d,%d %dx%d]", regions[i].x0, regions[i].y0,
+                   regions[i].x1 - regions[i].x0, regions[i].y1 - regions[i].y0);
+        }
+        printf("\n");
+        if (r->report_dirty > 1) {
+            for (int ty = 0; ty < r->dirty_tiles_y; ty++) {
+                int lo = -1, hi = -1;
+                for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+                    if (!r->dirty_tiles[ty][tx]) continue;
+                    if (lo < 0) lo = tx;
+                    hi = tx;
+                }
+                if (lo >= 0) printf("  dirty_row y=%d px=%d..%d\n", ty * DIRTY_TILE,
+                                    lo * DIRTY_TILE, (hi + 1) * DIRTY_TILE);
+            }
+        }
+        fflush(stdout);
+    }
+    clear_dirty(r);
+    sync_shadow(r, regions, count);
+
+    if (!r->has_fb) {
+        return;   /* host build: measurement only, no panel to push to */
     }
 
     msync(r->base, r->map_len, MS_ASYNC);
 
-    r->refresh_count++;
-    int mode = r->refresh_mode;
-    if (r->full_refresh_first && r->refresh_count == 1) {
-        mode = REFRESH_FULL;
-    } else if (r->full_refresh_every > 0 && r->refresh_count % r->full_refresh_every == 0) {
-        mode = REFRESH_FULL;
-    }
-
-    if (mode == REFRESH_PARTIAL || mode == REFRESH_FULL) {
-        char cmd[256];
-        snprintf(cmd, sizeof(cmd), "/usr/sbin/eips -s w=%d,h=%d%s >/dev/null 2>&1",
-                 r->width, r->height, mode == REFRESH_FULL ? " -f" : "");
-        int rc = system(cmd);
-        if (rc != 0) {
-            snprintf(cmd, sizeof(cmd), "eips -s w=%d,h=%d%s >/dev/null 2>&1",
-                     r->width, r->height, mode == REFRESH_FULL ? " -f" : "");
-            (void)system(cmd);
+    if (r->refresh_mode == REFRESH_IOCTL) {
+        int pushed = 0;
+        for (int i = 0; i < count; i++) {
+            if (epdc_send_update(r, regions[i].x0, regions[i].y0,
+                                 regions[i].x1, regions[i].y1, full) != 0) {
+                pushed = 0;
+                break;
+            }
+            pushed = 1;
         }
-        return;
+        if (pushed) {
+            return;
+        }
     }
 
-    int rc = system("/usr/sbin/eips \"\" >/dev/null 2>&1");
-    if (rc != 0) {
-        (void)system("eips \"\" >/dev/null 2>&1");
-    }
+    /* eips has no region argument, so this always costs a whole-panel pass. */
+    eips_refresh(r, full || r->refresh_mode == REFRESH_FULL);
 }
 
 static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
@@ -9009,6 +9399,18 @@ int main(int argc, char **argv) {
     r.refresh_mode = opts.refresh_mode;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
+    r.epdc_kind = BERRRY_EPDC_UNKNOWN;
+    r.epdc_marker = 0;
+    { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r.report_dirty = rd ? atoi(rd) : 0; }
+    dirty_init(&r);
+    r.shadow = (unsigned char *)malloc(r.map_len);
+    if (r.shadow) {
+        /* Seed with the inverse of the current buffer so the first diff reports
+         * everything: the panel is showing whatever was there before us. */
+        memcpy(r.shadow, r.base, r.map_len);
+        for (size_t i = 0; i < r.map_len; i++) r.shadow[i] = (unsigned char)~r.shadow[i];
+    }
+    mark_dirty_all(&r);
     r.hot_reload_enabled = opts.hot_reload;
     r.hot_reload_interval_ms = opts.hot_reload_interval_ms;
     r.hot_reload_inotify_fd = -1;
