@@ -59,11 +59,13 @@ function hpBar(ctx, x, y, w, cur, max) {
 
 // A small procedural creature inside box (bx,by,bw,bh). Body + eyes + a
 // type-feature glyph above the head. Facing 'l' or 'r' just mirrors the eyes.
-function drawMon(ctx, mon, bx, by, bw, bh) {
+function drawMon(ctx, mon, bx, by, bw, bh, opts) {
   ctx.setColor('#000000');
-  ctx.setLineWidth(2);
-  ctx.strokeRect(bx, by, bw, bh);
-  ctx.setLineWidth(1);
+  if (!opts || opts.border !== false) {
+    ctx.setLineWidth(2);
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineWidth(1);
+  }
 
   var cx = bx + bw / 2;
   var bodyR = Math.min(bw, bh) * 0.28;
@@ -180,21 +182,37 @@ module.exports = {
     var cols = 2, rows = Math.ceil(ROSTER.length / cols);
     var cw = Math.floor((W - pad * 2 - GAP) / cols);
     var ch = Math.floor((H - top - pad - GAP * (rows - 1)) / rows);
+    // Vertical card: sprite centered on top, name + type/HP centered below.
+    var textH = FONT.body + 4 + FONT.small + 4;              // two lines
     for (var i = 0; i < ROSTER.length; i++) {
+      var mon = ROSTER[i];
       var c = i % cols, r = Math.floor(i / cols);
       var x = pad + c * (cw + GAP), cy = top + r * (ch + GAP);
       var pressed = pressing(env, x, cy, cw, ch);
+
+      // card frame (invert on press for tap feedback)
       ctx.setColor('#000000');
       ctx.setLineWidth(2);
-      ctx.strokeRect(x, cy, cw, ch);
+      if (pressed) ctx.fillRect(x, cy, cw, ch); else ctx.strokeRect(x, cy, cw, ch);
       ctx.setLineWidth(1);
-      drawMon(ctx, ROSTER[i], x + GAP, cy + GAP, ch - GAP * 2, ch - GAP * 2);
-      var tx = x + ch;
+      if (pressed) ctx.setColor('#FFFFFF');
+
+      // sprite (borderless), centered horizontally in the space above the text
+      var sprite = Math.min(cw - GAP * 4, ch - GAP * 3 - textH);
+      var sx = x + Math.floor((cw - sprite) / 2), sy = cy + GAP;
+      drawMon(ctx, mon, sx, sy, sprite, sprite, { border: false });
+
+      // name + "Type (HP nn)" centered under the sprite
+      var ty = sy + sprite + GAP;
       ctx.setFont(FONT.body);
-      ctx.fillText(ROSTER[i].name, tx, cy + GAP);
+      var nm = ctx.measureText(mon.name);
+      ctx.fillText(mon.name, x + Math.floor((cw - nm.width) / 2), ty);
       ctx.setFont(FONT.small);
-      ctx.fillText(ROSTER[i].type, tx, cy + GAP + FONT.body + 4);
-      ctx.fillText('HP ' + ROSTER[i].hp, tx, cy + GAP + FONT.body + 4 + FONT.small + 4);
+      var sub = mon.type + ' (HP ' + mon.hp + ')';
+      var sm = ctx.measureText(sub);
+      ctx.fillText(sub, x + Math.floor((cw - sm.width) / 2), ty + FONT.body + 4);
+
+      if (pressed) ctx.setColor('#000000');
       registerHitZone(env, x, cy, cw, ch, 'pick:' + i);
       if (env.input.hit === 'pick:' + i || tapped(env, x, cy, cw, ch)) startBattle(env, i);
     }
