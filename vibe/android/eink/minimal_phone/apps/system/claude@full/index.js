@@ -145,6 +145,61 @@ module.exports = {
     env.fs.write(AGENT_HANDOFF, '');
   },
 
+  // Input runs through onInput so keystrokes arrive on the batch path the runner
+  // actively drives (render() is draw-only). The prompt field is driven here via
+  // fieldInput; render() paints it with managed:true so it does not re-apply the
+  // same keys. Taps resolve against the hit zones the previous render registered.
+  onInput(events, env) {
+    var self = this;
+    var s = env.state;
+    return eachInputEvent(env, events, function(env) {
+      // Back: header tap / Escape / hardware back.
+      if (!isEmbedded(env) && handleBack(env)) return true;
+
+      var input = env.input || {};
+
+      // + New button.
+      if (input.hit === 'new_agent') {
+        var p = s.query; s.query = ''; s.scroll = 0;
+        self._launchSession(env, '', p, DEFAULT_PROVIDER);
+        return true;
+      }
+
+      // Existing session row -> resume that provider's session.
+      if (typeof input.hit === 'string' && input.hit.indexOf('sess:') === 0) {
+        var rowKey = input.hit.slice(5);
+        var ci = rowKey.indexOf(':');
+        if (ci > 0) {
+          self._launchSession(env, rowKey.slice(ci + 1), '', rowKey.slice(0, ci));
+          return true;
+        }
+      }
+
+      // Prompt field keystrokes (input half; render draws it managed).
+      var before = s.query;
+      var res = fieldInput(env, s, 'query', {
+        id: 'search', focused: true, multiline: true,
+        placeholder: 'Type prompt + Enter, or search'
+      });
+      if (res.submitted) {
+        var p2 = s.query; s.query = ''; s.scroll = 0;
+        self._launchSession(env, '', p2, DEFAULT_PROVIDER);
+        return true;
+      }
+      if (s.query !== before) { s.scroll = 0; return true; }
+
+      // List scroll.
+      if (input.key === 'ArrowDown') { s.scroll++; return true; }
+      if (input.key === 'ArrowUp' && s.scroll > 0) { s.scroll--; return true; }
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'up') { s.scroll++; return true; }
+        if (sw.dir === 'down' && s.scroll > 0) { s.scroll--; return true; }
+      }
+      return false;
+    });
+  },
+
   _sessions: function(env) {
     var sessions = this._claudeSessions(env).concat(this._codexSessions(env));
     sessions.sort(function(a, b) { return b.mtime - a.mtime; });
@@ -284,8 +339,6 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    if (!compact && handleBack(env)) return;
-
     var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'Agents');
     var ly = layoutY(headerBaseY);
 
@@ -312,7 +365,7 @@ module.exports = {
     var rowH = Math.max(48, textFieldHeight(ctx, s.query, fieldW, fieldOpts));
 
     var ry = ly.reserve(rowH);
-    var promptField = inputField(ctx, env, s, 'query', {
+    inputField(ctx, env, s, 'query', {
       id: 'search',
       x: fieldX,
       y: ry,
@@ -321,23 +374,10 @@ module.exports = {
       focused: true,
       multiline: true,
       maxLines: maxLines,
+      managed: true,
       placeholder: 'Type prompt + Enter, or search'
     });
-    if (promptField.changed) s.scroll = 0;
-    if (promptField.submitted) {
-      var prompt = s.query;
-      s.query = '';
-      s.scroll = 0;
-      this._launchSession(env, '', prompt, DEFAULT_PROVIDER);
-      return;
-    }
-    if (drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true })) {
-      var prompt = s.query;
-      s.query = '';
-      s.scroll = 0;
-      this._launchSession(env, '', prompt, DEFAULT_PROVIDER);
-      return;
-    }
+    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true });
     ly.gap(GAP * 2);
 
     var sessions = this._sessions(env);
@@ -395,16 +435,7 @@ module.exports = {
     // expand rows to fill the full vertical space when the list is full
     var sessionRowH = filtered.length >= maxRows ? Math.floor(availH / maxRows) : minRowH;
 
-    if (!compact) {
-      if (env.input.key === 'ArrowDown') s.scroll++;
-      if (env.input.key === 'ArrowUp' && s.scroll > 0) s.scroll--;
-      var sw = env.input.swipe;
-      if (sw && sw.active) {
-        if (sw.dir === 'up') s.scroll++;
-        if (sw.dir === 'down' && s.scroll > 0) s.scroll--;
-      }
-      s.scroll = clampScroll(s.scroll, filtered.length, maxRows);
-    }
+    if (!compact) s.scroll = clampScroll(s.scroll, filtered.length, maxRows);
     var scroll = compact ? 0 : s.scroll;
 
     var now = env.system && env.system.time
@@ -457,12 +488,6 @@ module.exports = {
 
       if (isPressed) ctx.setColor('#000000');
       env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
-
-      if (env.input.hit === 'sess:' + rowKey) {
-        ctx.unclip();
-        this._launchSession(env, it.id, '', it.provider);
-        return;
-      }
     }
     ctx.unclip();
   },
