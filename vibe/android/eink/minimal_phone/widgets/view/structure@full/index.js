@@ -52,15 +52,28 @@ function caption(ctx, textValue, W, H) {
 
 function drawFolderTree(ctx, W, rows) {
   var y = TOP;
-  var lh = 28;
-  var noteX = 340;
   ctx.setFont(FONT.small);
+  // These were fixed pixel counts tuned for 600x800. At the Kindle's 1.875
+  // scale the rows overlapped and the connector stub sat above the glyphs
+  // instead of beside them, so it read as an overline.
+  var rowM = ctx.measureText('Mg');
+  var lh = rowM.height + GAP;
+  var indent = Math.round(rowM.height * 1.4);
+  var noteX = PAD;
   for (var i = 0; i < rows.length; i++) {
-    var r = rows[i];
-    var x = PAD + r.depth * 28;
+    var nameW = ctx.measureText(rows[i].name).width + rows[i].depth * indent;
+    if (PAD + nameW > noteX) noteX = PAD + nameW;
+  }
+  noteX = Math.min(noteX + GAP * 2, W - PAD);
+
+  for (var j = 0; j < rows.length; j++) {
+    var r = rows[j];
+    var x = PAD + r.depth * indent;
     if (r.depth > 0) {
-      ctx.setLineWidth(2);
-      ctx.drawLine(x - 18, y + 8, x - 6, y + 8);
+      ctx.setLineWidth(Math.max(2, Math.round(indent / 12)));
+      var cy = y + Math.floor(rowM.height / 2);
+      ctx.drawLine(x - Math.round(indent * 0.64), cy, x - Math.round(indent * 0.21), cy);
+      ctx.setLineWidth(1);
     }
     text(ctx, r.name, x, y, FONT.small);
     if (r.note) text(ctx, r.note, noteX, y, FONT.small);

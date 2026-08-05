@@ -54,11 +54,43 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only. Everything the handler needs
+  // (category and unit tables) is module-level, so no render handoff.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+
+      if (hit === 'cat_prev' || hit === 'cat_next') {
+        var dir = hit === 'cat_prev' ? -1 : 1;
+        s.catIdx = (s.catIdx + dir + CATEGORIES.length) % CATEGORIES.length;
+        s.fromIdx = 0;
+        s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
+        s.input = '';
+        return true;
+      }
+
+      var units = UNITS[CATEGORIES[s.catIdx]];
+      if (s.fromIdx >= units.length) s.fromIdx = 0;
+      if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
+
+      if (hit === 'from_prev') { s.fromIdx = (s.fromIdx - 1 + units.length) % units.length; return true; }
+      if (hit === 'from_next') { s.fromIdx = (s.fromIdx + 1) % units.length; return true; }
+      if (hit === 'to_prev') { s.toIdx = (s.toIdx - 1 + units.length) % units.length; return true; }
+      if (hit === 'to_next') { s.toIdx = (s.toIdx + 1) % units.length; return true; }
+
+      var field = fieldInput(env, s, 'input', {
+        id: 'value_input', keyboard: 'number', filter: 'decimal'
+      });
+      return field.changed || field.submitted;
+    });
+  },
+
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var ly = layoutY(drawHeader(ctx, env, 'Converter'));
-    if (handleBack(env)) return;
 
     var W = env.w;
     var contentW = W - PAD * 2;
@@ -71,25 +103,12 @@ module.exports = {
     var labelW = uiSize(112, env, { min: 104, max: 150 });
     var inputH = uiTouchSize(env, 64, { min: 64, max: 82 });
 
-    if (env.input.hit === 'cat_prev' || env.input.hit === 'cat_next') {
-      var dir = env.input.hit === 'cat_prev' ? -1 : 1;
-      s.catIdx = (s.catIdx + dir + CATEGORIES.length) % CATEGORIES.length;
-      s.fromIdx = 0;
-      s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
-      s.input = '';
-    }
-
     var cat = CATEGORIES[s.catIdx];
     var units = UNITS[cat];
 
     // Clamp unit indices for the current category.
     if (s.fromIdx >= units.length) s.fromIdx = 0;
     if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
-
-    if (env.input.hit === 'from_prev') s.fromIdx = (s.fromIdx - 1 + units.length) % units.length;
-    if (env.input.hit === 'from_next') s.fromIdx = (s.fromIdx + 1) % units.length;
-    if (env.input.hit === 'to_prev') s.toIdx = (s.toIdx - 1 + units.length) % units.length;
-    if (env.input.hit === 'to_next') s.toIdx = (s.toIdx + 1) % units.length;
 
     function drawCenteredText(text, x, y, w, h, font) {
       ctx.setFont(font);
@@ -146,6 +165,7 @@ module.exports = {
     ctx.setFont(FONT.body);
     inputField(ctx, env, s, 'input', {
       id: 'value_input',
+      managed: true,
       x: PAD,
       y: inputY,
       w: contentW,

@@ -37,13 +37,34 @@ module.exports = {
     _loadedWord = '';
   },
 
+  // Input is handled here; render() is draw-only. Scrolling is a free pixel
+  // offset rather than a row index, so it needs no handoff from render.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var input = env.input || {};
+      var before = s.defScroll || 0;
+      var scroll = before;
+
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'up') scroll += 40;
+        if (sw.dir === 'down') scroll -= 40;
+      }
+      if (input.key === 'ArrowDown') scroll += 30;
+      if (input.key === 'ArrowUp') scroll -= 30;
+
+      s.defScroll = Math.max(0, scroll);
+      return s.defScroll !== before;
+    });
+  },
+
   render(ctx, env) {
     var w = env.w;
     var h = env.h;
     var s = env.state;
     var word = (s.word || '').trim();
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -106,15 +127,7 @@ function renderEntry(ctx, env, s, entry, y, w, h) {
   ctx.fillRect(PAD, y, maxW, RULE);
   y += RULE + GAP * 2;
 
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'up') s.defScroll = (s.defScroll || 0) + 40;
-    if (sw.dir === 'down') s.defScroll = (s.defScroll || 0) - 40;
-  }
-  if (env.input.key === 'ArrowDown') s.defScroll = (s.defScroll || 0) + 30;
-  if (env.input.key === 'ArrowUp') s.defScroll = (s.defScroll || 0) - 30;
   if (!s.defScroll) s.defScroll = 0;
-  if (s.defScroll < 0) s.defScroll = 0;
 
   var contentTop = y;
   ctx.clip(0, contentTop, w, h - contentTop);

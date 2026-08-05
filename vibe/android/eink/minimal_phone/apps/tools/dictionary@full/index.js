@@ -11,6 +11,31 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only. History row ids index
+  // env.state.history, which this handler can read directly.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+
+      var field = fieldInput(env, s, 'query', {
+        id: 'search', focusKey: 'searchFocus', hideOnSubmit: true
+      });
+      if (field.changed) s.scroll = 0;
+      if (field.submitted && s.query.trim()) { selectWord(env, s.query.trim()); return true; }
+
+      if (hit && hit.indexOf('hist_') === 0) {
+        var word = (s.history || [])[parseInt(hit.slice(5), 10)];
+        if (!word) return false;
+        selectWord(env, word);
+        return true;
+      }
+
+      return scrollListInput(env, { stateKey: 'scroll' }).changed || field.changed;
+    });
+  },
+
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -18,14 +43,14 @@ module.exports = {
     var h = env.h;
     var s = env.state;
 
-    if (handleBack(env)) return;
     var y = drawHeader(ctx, env, 'Dictionary');
     y += GAP;
 
     var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
-    var searchField = inputField(ctx, env, s, 'query', {
+    inputField(ctx, env, s, 'query', {
       id: 'search',
       focusKey: 'searchFocus',
+      managed: true,
       x: PAD,
       y: y,
       w: w - PAD * 2,
@@ -35,11 +60,6 @@ module.exports = {
       hideOnSubmit: true,
       placeholder: 'Type word, press Enter...'
     });
-    if (searchField.changed) s.scroll = 0;
-    if (searchField.submitted && s.query.trim()) {
-      selectWord(env, s.query.trim());
-      return;
-    }
     y += fieldH + GAP * 2;
 
     // History
@@ -54,6 +74,7 @@ module.exports = {
       var rowH = uiTouchSize(env, 64, { min: 60, max: 84 });
       scrollList(ctx, env, {
         items: s.history.length, y: y, h: h - y - PAD, rowH: rowH, stateKey: 'scroll',
+        managed: true,
         renderItem: function(i, ix, iy, iw) {
           var word = s.history[i];
           var wid = 'hist_' + i;
@@ -67,16 +88,9 @@ module.exports = {
           ctx.fillRect(ix, iy + rowH - ruleH, iw, ruleH);
         }
       });
-
-      for (var i = 0; i < s.history.length; i++) {
-        if (env.input.hit === 'hist_' + i) {
-          selectWord(env, s.history[i]);
-          return;
-        }
-      }
     } else {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Type a word and press Enter', y + 60, w);
+      centerText(ctx, 'Type a word and press Enter', y + uiSize(60, env, { min: 60, max: 120 }), w);
     }
   },
 

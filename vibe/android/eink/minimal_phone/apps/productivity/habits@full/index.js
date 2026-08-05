@@ -1,3 +1,35 @@
+function dayKeys(now) {
+  var dayLabels = ['S','M','T','W','T','F','S'];
+  var days = [];
+  for (var i = 6; i >= 0; i--) {
+    var d = new Date(now.getTime() - i * 86400000);
+    days.push({
+      key: d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()),
+      label: dayLabels[d.getDay()]
+    });
+  }
+  return days;
+}
+
+function streakFor(habit, now) {
+  var streak = 0;
+  for (var si = 0; si < 365; si++) {
+    var sd = new Date(now.getTime() - si * 86400000);
+    var sk = sd.getFullYear() + '-' + pad2(sd.getMonth() + 1) + '-' + pad2(sd.getDate());
+    if (habit.days[sk]) streak++;
+    else break;
+  }
+  return streak;
+}
+
+function addHabit(env) {
+  var name = (env.state.inputText || '').trim();
+  if (!name) return false;
+  env.state.habits.push({ name: name, days: {} });
+  env.state.inputText = '';
+  return true;
+}
+
 module.exports = {
   name: 'app.habits',
   params: {},
@@ -11,44 +43,80 @@ module.exports = {
         { name: 'Water', days: {} }
       ],
       inputText: '',
-      inputFocused: false,
+      inputFocus: null,
       scroll: 0
     });
+  },
+
+  // Input is handled here; render() is draw-only. Checkbox ids carry their
+  // habit and column index, and the day keys are derived from the clock, so
+  // this handler needs nothing from render.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    if (handleBack(env)) return true;
+    var s = env.state;
+    var hit = (env.input || {}).hit;
+    var habits = s.habits || [];
+
+    var field = fieldInput(env, s, 'inputText', { id: 'input_field', focusKey: 'inputFocus' });
+    if (field.submitted && addHabit(env)) return true;
+    if (hit === 'add_btn' && addHabit(env)) return true;
+
+    if (hit && hit.indexOf('chk_') === 0) {
+      var parts = hit.split('_');
+      var habit = habits[parseInt(parts[1], 10)];
+      var days = dayKeys(env.system.time);
+      var day = days[parseInt(parts[2], 10)];
+      if (!habit || !day) return false;
+      habit.days[day.key] = !habit.days[day.key];
+      return true;
+    }
+
+    if (hit && hit.indexOf('del_') === 0) {
+      var di = parseInt(hit.slice(4), 10);
+      if (!(di >= 0 && di < habits.length)) return false;
+      habits.splice(di, 1);
+      return true;
+    }
+
+    return field.changed;
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
+    var s = env.state;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    if (handleBack(env)) return;
-
     var y = drawHeader(ctx, env, 'Habits');
-    var habits = env.state.habits;
-
-    // Compute last 7 days (today and 6 days back)
+    var habits = s.habits;
     var now = env.system.time;
-    var days = [];
-    var dayLabels = ['S','M','T','W','T','F','S'];
-    for (var i = 6; i >= 0; i--) {
-      var d = new Date(now.getTime() - i * 86400000);
-      var key = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-      days.push({ key: key, label: dayLabels[d.getDay()] });
-    }
+    var days = dayKeys(now);
 
-    // Layout constants
-    var boxSize = 28;
+    // These were all fixed pixel counts, so the whole grid shrank to a corner
+    // of the Kindle's 1236x1648 panel. Size everything from the touch scale and
+    // the measured text instead.
+    var boxSize = uiTouchSize(env, 28, { min: 28, max: 56 });
     var boxGap = GAP;
     var rowH = boxSize + GAP * 2;
-    var delColW = 28;
-    var streakColW = 40;
+    var ruleH = uiControlStroke(env);
+
+    ctx.setFont(FONT.small);
+    var streakColW = ctx.measureText('999d').width;
+    var smallH = ctx.measureText('Mg').height;
+    var delIconSize = uiTouchSize(env, 16, { min: 16, max: 32 });
+    var delColW = delIconSize;
     var gridRight = W - PAD - delColW - GAP - streakColW - GAP;
     var colStart = gridRight - 7 * boxSize - 6 * boxGap;
-    var nameW = colStart - PAD - GAP;
 
     // Column headers
-    ctx.setFont(FONT.small);
     for (var c = 0; c < 7; c++) {
       var cx = colStart + c * (boxSize + boxGap);
       var lm = ctx.measureText(days[c].label);
@@ -56,111 +124,77 @@ module.exports = {
     }
     var streakX = gridRight + GAP;
     ctx.fillText('Str', streakX, y);
-    y += FONT.small + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    y += smallH + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
+    y += ruleH + GAP;
 
-    // Habit rows
-    var startY = y;
+    // Footer: input row + its rule, measured rather than assumed.
+    var fieldH = uiTouchSize(env, 44, { min: 44, max: 76 });
     ctx.setFont(FONT.body);
+    var addW = Math.max(uiTouchSize(env, 80, { min: 80, max: 140 }), buttonWidth(ctx, 'Add'));
+    var inputY = H - fieldH - GAP;
+    var listBottom = inputY - GAP * 2;
 
+    var startY = y;
     for (var h = 0; h < habits.length; h++) {
       var habit = habits[h];
       var ry = startY + h * rowH;
+      if (ry + rowH > listBottom) break;
 
-      if (ry + rowH > H - 80) break; // leave room for input
-
-      // Name
       ctx.setFont(FONT.body);
       var nm = ctx.measureText(habit.name);
-      ctx.fillText(habit.name, PAD, ry + Math.floor((boxSize - nm.height) / 2));
+      ctx.fillText(truncateText(ctx, habit.name, colStart - PAD - GAP),
+                   PAD, ry + Math.floor((boxSize - nm.height) / 2));
 
-      // Day checkboxes
-      for (var c = 0; c < 7; c++) {
-        var bx = colStart + c * (boxSize + boxGap);
-        var by = ry;
-        var checked = habit.days[days[c].key] === true;
-        var id = 'chk_' + h + '_' + c;
+      for (var c2 = 0; c2 < 7; c2++) {
+        var bx = colStart + c2 * (boxSize + boxGap);
+        var checked = habit.days[days[c2].key] === true;
+        var id = 'chk_' + h + '_' + c2;
 
         if (checked) {
-          ctx.fillRect(bx, by, boxSize, boxSize);
-          // Draw checkmark in white
+          ctx.fillRect(bx, ry, boxSize, boxSize);
           ctx.setColor('#FFFFFF');
-          ctx.setLineWidth(2);
-          var mx = bx + Math.floor(boxSize * 0.28), my = by + Math.floor(boxSize * 0.55);
-          var lx = bx + Math.floor(boxSize * 0.45), ly = by + Math.floor(boxSize * 0.75);
-          var rx = bx + Math.floor(boxSize * 0.80), ry2 = by + Math.floor(boxSize * 0.28);
-          ctx.drawLine(mx, my, lx, ly);
-          ctx.drawLine(lx, ly, rx, ry2);
+          ctx.setLineWidth(Math.max(2, Math.round(boxSize * 0.09)));
+          ctx.drawLine(bx + Math.floor(boxSize * 0.28), ry + Math.floor(boxSize * 0.55),
+                       bx + Math.floor(boxSize * 0.45), ry + Math.floor(boxSize * 0.75));
+          ctx.drawLine(bx + Math.floor(boxSize * 0.45), ry + Math.floor(boxSize * 0.75),
+                       bx + Math.floor(boxSize * 0.80), ry + Math.floor(boxSize * 0.28));
           ctx.setLineWidth(1);
           ctx.setColor('#000000');
         } else {
-          ctx.setLineWidth(uiControlStroke(env));
-          ctx.strokeRect(bx, by, boxSize, boxSize);
+          ctx.setLineWidth(ruleH);
+          ctx.strokeRect(bx, ry, boxSize, boxSize);
           ctx.setLineWidth(1);
         }
 
-        if (env.input.hit === id) {
-          habit.days[days[c].key] = !checked;
-        }
-        var hitPad = Math.max(0, Math.floor((44 - boxSize) / 2));
-        env.hitZone(bx - hitPad, by - hitPad, boxSize + hitPad * 2, boxSize + hitPad * 2, id);
+        var hitPad = Math.max(0, Math.floor((uiTouchSize(env, 44, { min: 44, max: 72 }) - boxSize) / 2));
+        env.hitZone(bx - hitPad, ry - hitPad, boxSize + hitPad * 2, boxSize + hitPad * 2, id);
       }
 
-      // Streak
-      var streak = 0;
-      for (var si = 0; si < 365; si++) {
-        var sd = new Date(now.getTime() - si * 86400000);
-        var sk = sd.getFullYear() + '-' + pad2(sd.getMonth() + 1) + '-' + pad2(sd.getDate());
-        if (habit.days[sk]) streak++;
-        else break;
-      }
       ctx.setFont(FONT.small);
-      ctx.fillText(streak + 'd', streakX, ry + Math.floor((boxSize - FONT.small) / 2));
+      ctx.fillText(streakFor(habit, now) + 'd', streakX, ry + Math.floor((boxSize - smallH) / 2));
 
-      // Delete button
-      var delIconSize = 16;
       var delX = W - PAD - delIconSize;
-      var delId = 'del_' + h;
       ctx.setFont(FONT.body);
       drawIcon(ctx, 'close', delX, ry + Math.floor((boxSize - delIconSize) / 2), delIconSize, delIconSize);
-      if (env.input.hit === delId) {
-        habits.splice(h, 1);
-        h--;
-      }
-      var delPad = Math.max(0, Math.floor((44 - boxSize) / 2));
-      env.hitZone(delX - 14, ry - delPad, 44, boxSize + delPad * 2, delId);
+      var delHitW = uiTouchSize(env, 44, { min: 44, max: 72 });
+      env.hitZone(delX - Math.floor((delHitW - delIconSize) / 2), ry, delHitW, boxSize, 'del_' + h);
     }
 
     // Add habit input at bottom
-    var inputY = H - 60;
-    ctx.fillRect(PAD, inputY - GAP, W - PAD * 2, RULE);
-
-    var fieldW = W - PAD * 2 - 80 - GAP;
-    var fieldH = 44;
-
+    ctx.fillRect(PAD, inputY - GAP, W - PAD * 2, ruleH);
     ctx.setFont(FONT.body);
-    var habitField = inputField(ctx, env, env.state, 'inputText', {
+    var fieldW = W - PAD * 2 - addW - GAP;
+    inputField(ctx, env, s, 'inputText', {
       id: 'input_field',
       focusKey: 'inputFocus',
-      x: PAD,
-      y: inputY,
-      w: fieldW,
-      h: fieldH,
+      managed: true,
+      x: PAD, y: inputY, w: fieldW, h: fieldH,
       placeholder: 'New habit...'
     });
-    if (habitField.submitted && env.state.inputText.trim()) {
-      habits.push({ name: env.state.inputText.trim(), days: {} });
-      env.state.inputText = '';
-    }
 
     ctx.setColor('#000000');
-    drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, 80, fieldH, 'add_btn', { filled: true });
-
-    if (env.input.hit === 'add_btn' && env.state.inputText.trim()) {
-      habits.push({ name: env.state.inputText.trim(), days: {} });
-      env.state.inputText = '';
-    }
+    drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, addW, fieldH, 'add_btn', { filled: true });
   },
 
   destroy(env) {
