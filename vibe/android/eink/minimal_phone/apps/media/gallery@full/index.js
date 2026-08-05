@@ -2,7 +2,17 @@ var _images = null;
 var _scanning = false;
 var _scanStart = 0;    // epoch ms when the current scan began
 var _lastScanAt = 0;   // epoch ms of the last completed scan (for freshness check)
-var _scanDirs = ['/sdcard/DCIM/Camera', '/sdcard/Pictures', '/sdcard/Download', VIBE_DATA + '/photos'];
+var _scanDirs = [VIBE_DATA + '/photos'];
+
+// The scan list used to be Android-only, so the Kindle found nothing at all.
+// Kindle userstore is /mnt/us; screenshots land in its root.
+function scanDirsFor(env) {
+  if (isEinkSlow(env)) {
+    return ['/mnt/us/pictures', '/mnt/us/photos', '/mnt/us/screenshots', '/mnt/us',
+            VIBE_DATA + '/photos'];
+  }
+  return ['/sdcard/DCIM/Camera', '/sdcard/Pictures', '/sdcard/Download', VIBE_DATA + '/photos'];
+}
 
 // Cheap mtime probe: a new photo (from the Camera app) bumps the containing
 // directory's mtime, so we can re-scan only when something actually changed.
@@ -26,6 +36,7 @@ function scanImages(env) {
   _scanning = true;
   _scanStart = Date.now();
   _images = [];
+  _scanDirs = scanDirsFor(env);
 
   for (var d = 0; d < _scanDirs.length; d++) {
     var dir = _scanDirs[d];
@@ -132,11 +143,36 @@ module.exports = {
     scanImages(env);
   },
 
+  // Input is handled here; render() is draw-only. Thumbnail ids carry their
+  // index into the module-level _images list, which this handler can read
+  // directly, so no render->onInput handoff is needed for taps.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var hit = (env.input || {}).hit;
+
+      if (hit === 'gocam') { env.navigate('app.camera@full()'); return true; }
+      if (hit === 'rescan') { scanImages(env); return true; }
+
+      if (hit && hit.indexOf('img_') === 0 && _images) {
+        var gi = parseInt(hit.slice(4), 10);
+        if (!(gi >= 0 && gi < _images.length)) return false;
+        // Publish the full roll so the viewer can swipe through it; pass the
+        // tapped position as the start index.
+        env.cacheShared('galleryRoll', _images.map(function(im) {
+          return { path: im.path, name: im.name };
+        }));
+        env.navigate('view.gallery.image@full()', { index: gi });
+        return true;
+      }
+
+      return pageListInput(env, { stateKey: 'page' }).changed;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     // Re-scan when a photo dir changed since our last scan (e.g. a new
     // capture from the Camera app, or a delete in the viewer). Singletons
@@ -147,16 +183,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Camera / Rescan live in the navbar's action slot now.
-    var y = drawHeader(ctx, env, 'Gallery', { actions: [
-      { label: 'Rescan', id: 'rescan' },
-      { label: 'Camera', id: 'gocam' },
-    ] });
+    // Camera / Rescan live in the navbar's action slot now. The Kindle has no
+    // camera, so offering the action would just bounce off the unsupported
+    // fallback screen.
+    var actions = [{ label: 'Rescan', id: 'rescan' }];
+    if (!isEinkSlow(env)) actions.push({ label: 'Camera', id: 'gocam' });
+    var y = drawHeader(ctx, env, 'Gallery', { actions: actions });
     y += GAP;
-
-    // Action handling runs before the early returns so it works in every state.
-    if (env.input.hit === 'gocam') { env.navigate('app.camera@full()'); return; }
-    if (env.input.hit === 'rescan') { scanImages(env); return; }
 
     if (_scanning) {
       ctx.setFont(FONT.body);
@@ -167,21 +200,25 @@ module.exports = {
 
     if (!_images || _images.length === 0) {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No photos found', H / 2 - 20, W);
+      var lineH = ctx.measureText('Mg').height + GAP;
+      centerText(ctx, 'No photos found', H / 2 - lineH, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Take one with the Camera, or place', H / 2 + 10, W);
-      centerText(ctx, '.jpg/.png in /sdcard/DCIM or Pictures', H / 2 + 30, W);
+      var where = isEinkSlow(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or Pictures';
+      centerText(ctx, 'Put .jpg/.png files in', H / 2 + GAP, W);
+      centerText(ctx, where, H / 2 + GAP + lineH, W);
       return;
     }
 
     // ---- grid geometry ----
     // No count line — the vertical space goes to the grid. Thumbnails stay
     // square; pagination handles however many rows fit on a page.
-    var cols = 3, margin = 4;
+    var cols = 3, margin = Math.max(4, Math.round(GAP / 2));
     var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
     var gridY = y;
-    var gridH = H - gridY - GAP - 48;          // reserve bottom pager strip
-    var headerH = FONT.body + 12;
+    var pagerH = uiCompactPagerHeight(env);
+    var gridH = H - gridY - GAP - pagerH;       // reserve bottom pager strip
+    ctx.setFont(FONT.body);
+    var headerH = ctx.measureText('Mg').height + GAP * 2;
     var cellH = cellW;
     var rowH = cellH + margin;
 
@@ -189,30 +226,22 @@ module.exports = {
     var totalPages = pages.length;
     if (s.page >= totalPages) s.page = totalPages - 1;
     if (s.page < 0) s.page = 0;
-
-    // ---- page navigation ----
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left') s.page = Math.min(s.page + 1, totalPages - 1);
-      if (sw.dir === 'right') s.page = Math.max(s.page - 1, 0);
-    }
-    if (env.input.key === 'ArrowRight') s.page = Math.min(s.page + 1, totalPages - 1);
-    if (env.input.key === 'ArrowLeft') s.page = Math.max(s.page - 1, 0);
-    if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
-    if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
+    // Pages are built from measured geometry, so onInput can only clamp against
+    // what render publishes here.
+    env.cache('_pageList:page', { totalPages: totalPages });
 
     // ---- render current page ----
     var entries = pages[s.page] || [];
     var yy = gridY;
-    var tapped = -1;
     for (var e = 0; e < entries.length; e++) {
       var ent = entries[e];
       if (ent.type === 'h') {
         ctx.setColor('#000000');
         ctx.setFont(FONT.body);
         ctx.fillText(ent.label, PAD, yy);
-        var lblW = ctx.measureText(ent.label).width;
-        ctx.fillRect(PAD + lblW + GAP, yy + FONT.body / 2, W - PAD * 2 - lblW - GAP, RULE);
+        var lblM = ctx.measureText(ent.label);
+        ctx.fillRect(PAD + lblM.width + GAP, yy + Math.floor(lblM.height / 2),
+                     W - PAD * 2 - lblM.width - GAP, uiControlStroke(env));
         yy += headerH;
         continue;
       }
@@ -229,22 +258,11 @@ module.exports = {
           ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
         }
         env.hitZone(cx, yy, cellW, cellH, hitId);
-        if (env.input.hit === hitId) tapped = gi;
       }
       yy += rowH;
     }
 
-    if (tapped >= 0) {
-      // Publish the full roll so the viewer can swipe through it; pass the
-      // tapped position as the start index.
-      env.cacheShared('galleryRoll', _images.map(function(im) {
-        return { path: im.path, name: im.name };
-      }));
-      env.navigate('view.gallery.image@full()', { index: tapped });
-      return;
-    }
-
-    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - 48, W - PAD * 2, 48);
+    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
   },
 
   destroy(env) { env.cancelTimers(); }

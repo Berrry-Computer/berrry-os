@@ -15,6 +15,54 @@ module.exports = {
     env.state.index = (typeof p.index === 'number' ? p.index : 0);
   },
 
+  // Input is handled here; render() is draw-only. The roll lives in
+  // cacheShared, so this handler can resolve everything it needs on its own.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+    var roll = env.cacheShared('galleryRoll') || [];
+    if (roll.length === 0) return false;
+    if (s.index < 0) s.index = 0;
+    if (s.index >= roll.length) s.index = roll.length - 1;
+
+    if (env.scratch('confirm')) {
+      // Back or Cancel both dismiss the confirm.
+      if (backPressed(env) || hit === 'cancel') { env.scratch('confirm', false); return true; }
+      if (hit === 'confirmdel') {
+        var victim = roll[s.index];
+        if (victim) env.fs.unlink(victim.path);
+        roll.splice(s.index, 1);
+        env.cacheShared('galleryRoll', roll);   // republish trimmed roll
+        env.scratch('confirm', false);
+        if (roll.length === 0) { env.back(); return true; }
+        if (s.index >= roll.length) s.index = roll.length - 1;
+        return true;
+      }
+      return false;
+    }
+
+    if (handleBack(env)) return true;
+    var before = s.index;
+    var sw = input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') s.index++;
+      if (sw.dir === 'right') s.index--;
+    }
+    if (input.key === 'ArrowRight' || hit === 'nav_next') s.index++;
+    if (input.key === 'ArrowLeft' || hit === 'nav_prev') s.index--;
+    s.index = Math.max(0, Math.min(s.index, roll.length - 1));
+    if (hit === 'del') { env.scratch('confirm', true); return true; }
+    return s.index !== before;
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
@@ -29,35 +77,6 @@ module.exports = {
     if (s.index >= roll.length) s.index = roll.length - 1;
 
     var confirm = !!env.scratch('confirm');
-
-    // ---- input (resolved against last frame's hitZones) ----
-    if (confirm) {
-      // Back or Cancel both dismiss the confirm.
-      if (backPressed(env) || env.input.hit === 'cancel') { env.scratch('confirm', false); confirm = false; }
-      else if (env.input.hit === 'confirmdel') {
-        var victim = roll[s.index];
-        if (victim) env.fs.unlink(victim.path);
-        roll.splice(s.index, 1);
-        env.cacheShared('galleryRoll', roll);   // republish trimmed roll
-        env.scratch('confirm', false);
-        if (roll.length === 0) { env.back(); return; }
-        if (s.index >= roll.length) s.index = roll.length - 1;
-        confirm = false;
-      }
-    } else {
-      if (handleBack(env)) return;
-      var sw = env.input.swipe;
-      if (sw && sw.active) {
-        if (sw.dir === 'left') s.index = Math.min(s.index + 1, roll.length - 1);
-        if (sw.dir === 'right') s.index = Math.max(s.index - 1, 0);
-      }
-      if (env.input.key === 'ArrowRight') s.index = Math.min(s.index + 1, roll.length - 1);
-      if (env.input.key === 'ArrowLeft') s.index = Math.max(s.index - 1, 0);
-      if (env.input.hit === 'nav_next') s.index = Math.min(s.index + 1, roll.length - 1);
-      if (env.input.hit === 'nav_prev') s.index = Math.max(s.index - 1, 0);
-      if (env.input.hit === 'del') { env.scratch('confirm', true); confirm = true; }
-    }
-
     var cur = roll[s.index];
     if (!cur || !cur.path) { env.back(); return; }
 
@@ -73,7 +92,8 @@ module.exports = {
     // Normal viewing has no bottom strip; cover the available image area while
     // preserving aspect ratio, cropping overflow instead of letterboxing.
     // Delete confirmation still reserves a temporary control bar.
-    var botH = confirm ? 140 : 0;
+    var btnH = uiTouchSize(env, 50, { min: 48, max: 76 });
+    var botH = confirm ? uiTouchSize(env, 140, { min: 132, max: 210 }) : 0;
     var imgX = 0;
     var imgH = H - imgY - botH;
     var info = env.imageInfo(cur.path);
@@ -97,13 +117,13 @@ module.exports = {
 
     if (confirm) {
       ctx.setColor('#000000');
-      ctx.fillRect(0, stripY, W, RULE);
-      var qy = stripY + 16;
+      ctx.fillRect(0, stripY, W, uiControlStroke(env));
+      var qy = stripY + GAP;
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Delete this photo?', qy, W);
+      var qm = centerText(ctx, 'Delete this photo?', qy, W);
       ctx.setFont(FONT.small);
-      centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), qy + FONT.body + 8, W);
-      var bbh = 50, bby = H - bbh - 14, bbw = Math.floor((W - PAD * 3) / 2);
+      centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), qy + qm.height + GAP, W);
+      var bbh = btnH, bby = H - bbh - GAP, bbw = Math.floor((W - PAD * 3) / 2);
       drawButton(ctx, env, 'Cancel', PAD, bby, bbw, bbh, 'cancel');
       drawButton(ctx, env, 'Delete', W - PAD - bbw, bby, bbw, bbh, 'confirmdel', { filled: true });
     } else {

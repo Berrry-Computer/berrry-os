@@ -3204,14 +3204,27 @@ static uint8_t *image_load_luma(const char *path, int *out_w, int *out_h) {
     return luma;
 }
 
+static char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing);
+
+/* Image paths need the same remapping env.fs does. Widgets address files with
+ * Android-style paths (VIBE_DATA is the literal /sdcard/berry-os/vibe/data), so
+ * without this every VIBE_DATA-derived image silently drew nothing on Kindle. */
+static char *js_image_path(JSContext *ctx, JSValueConst v) {
+    const char *arg = JS_ToCString(ctx, v);
+    if (!arg) return NULL;
+    char *path = resolve_env_fs_path(runner(ctx), arg, 1);
+    JS_FreeCString(ctx, arg);
+    return path;
+}
+
 static JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_NULL;
-    const char *path = JS_ToCString(ctx, argv[0]);
+    char *path = js_image_path(ctx, argv[0]);
     if (!path) return JS_NULL;
     int w = 0, h = 0, channels = 0;
     int ok = stbi_info(path, &w, &h, &channels);
-    JS_FreeCString(ctx, path);
+    free(path);
     if (!ok) return JS_NULL;
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
@@ -3279,7 +3292,7 @@ static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *f
 static JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_NULL;
-    const char *path = JS_ToCString(ctx, argv[0]);
+    char *path = js_image_path(ctx, argv[0]);
     if (!path) return JS_NULL;
     char format[8] = "luma";
     if (argc >= 2 && JS_IsObject(argv[1])) {
@@ -3292,17 +3305,17 @@ static JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int ar
         }
     }
     JSValue out = make_image_pixels(ctx, path, format);
-    JS_FreeCString(ctx, path);
+    free(path);
     return out;
 }
 
 static JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_NULL;
-    const char *path = JS_ToCString(ctx, argv[0]);
+    char *path = js_image_path(ctx, argv[0]);
     if (!path) return JS_NULL;
     JSValue out = make_image_pixels(ctx, path, "luma");
-    JS_FreeCString(ctx, path);
+    free(path);
     return out;
 }
 
@@ -3310,7 +3323,7 @@ static JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc
 static JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 5) return JS_NewBool(ctx, 0);
-    const char *path = JS_ToCString(ctx, argv[0]);
+    char *path = js_image_path(ctx, argv[0]);
     if (!path) return JS_NewBool(ctx, 0);
     int dx = js_int_arg(ctx, argv, 1, 0);
     int dy = js_int_arg(ctx, argv, 2, 0);
@@ -3324,7 +3337,7 @@ static JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSV
 
     int sw = 0, sh = 0;
     uint8_t *luma = image_load_luma(path, &sw, &sh);
-    JS_FreeCString(ctx, path);
+    free(path);
     if (!luma) return JS_NewBool(ctx, 0);
     if (dw <= 0 || dh <= 0) {
         free(luma);

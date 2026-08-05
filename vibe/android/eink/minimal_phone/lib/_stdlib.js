@@ -1324,8 +1324,67 @@ function flowRow(ctx, env, opts) {
   return maxY - oy;
 }
 
+// ── scrollListInput / pageListInput: the input half of the list helpers ──
+// Same split as fieldInput/inputField: a widget with onInput calls these from
+// the handler and passes `managed: true` to the drawing call so the list is not
+// scrolled twice. Only render can measure how many rows fit, so it publishes
+// the counts through env.cache for these to clamp against.
+function scrollListInput(env, opts) {
+  opts = opts || {};
+  var key = opts.stateKey || 'scrollY';
+  var s = env.state;
+  var meta = (env.cache && env.cache('_scrollList:' + key)) || {};
+  var count = opts.count != null ? opts.count : (meta.count || 0);
+  var visible = opts.visibleCount || meta.visibleCount || 1;
+  var input = env.input || {};
+  var before = s[key] || 0;
+  var scrollY = before;
+
+  var sw = input.swipe;
+  if (sw && sw.active) {
+    if (sw.dir === 'up') scrollY += 1;
+    if (sw.dir === 'down') scrollY -= 1;
+  }
+  var k = input.key;
+  if (k === 'ArrowDown') scrollY += 1;
+  if (k === 'ArrowUp') scrollY -= 1;
+  if (k === 'PageDown') scrollY += visible;
+  if (k === 'PageUp') scrollY -= visible;
+
+  s[key] = clampScroll(scrollY, count, visible);
+  return { scrollY: s[key], changed: s[key] !== before };
+}
+
+function pageListInput(env, opts) {
+  opts = opts || {};
+  var key = opts.stateKey || 'page';
+  var s = env.state;
+  var meta = (env.cache && env.cache('_pageList:' + key)) || {};
+  var total = Math.max(1, opts.totalPages || meta.totalPages || 1);
+  var wrap = opts.wrap != null ? opts.wrap : !!meta.wrap;
+  var input = env.input || {};
+  var before = s[key] || 0;
+  var page = before;
+
+  var sw = input.swipe;
+  if (sw && sw.active) {
+    if (sw.dir === 'left') page += 1;
+    if (sw.dir === 'right') page -= 1;
+  }
+  var k = input.key;
+  if (k === 'ArrowRight' || k === 'ArrowDown') page += 1;
+  if (k === 'ArrowLeft' || k === 'ArrowUp') page -= 1;
+  if (input.hit === '_page_next') page += 1;
+  if (input.hit === '_page_prev') page -= 1;
+
+  if (wrap) page = ((page % total) + total) % total;
+  else page = Math.max(0, Math.min(page, total - 1));
+  s[key] = page;
+  return { page: page, totalPages: total, changed: page !== before };
+}
+
 // ── scrollList: item-by-item scrollable list ──
-// opts: { items, y, h, rowH, renderItem(i,x,y,w), stateKey, reverse, margin }
+// opts: { items, y, h, rowH, renderItem(i,x,y,w), stateKey, reverse, margin, managed }
 function scrollList(ctx, env, opts) {
   var items = opts.items;
   var count = typeof items === 'number' ? items : items.length;
@@ -1341,17 +1400,22 @@ function scrollList(ctx, env, opts) {
   if (visibleCount < 1) visibleCount = 1;
   var maxScroll = Math.max(0, count - visibleCount);
 
+  // Publish what scrollListInput needs to clamp against.
+  if (env.cache) env.cache('_scrollList:' + key, { count: count, visibleCount: visibleCount });
+
   // Input: swipe up/down, ArrowUp/Down, PageUp/Down
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'up') s[key] = (s[key] || 0) + 1;
-    if (sw.dir === 'down') s[key] = (s[key] || 0) - 1;
+  if (!opts.managed) {
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'up') s[key] = (s[key] || 0) + 1;
+      if (sw.dir === 'down') s[key] = (s[key] || 0) - 1;
+    }
+    var k = env.input.key;
+    if (k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
+    if (k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
+    if (k === 'PageDown') s[key] = (s[key] || 0) + visibleCount;
+    if (k === 'PageUp') s[key] = (s[key] || 0) - visibleCount;
   }
-  var k = env.input.key;
-  if (k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
-  if (k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
-  if (k === 'PageDown') s[key] = (s[key] || 0) + visibleCount;
-  if (k === 'PageUp') s[key] = (s[key] || 0) - visibleCount;
 
   // Clamp
   if (s[key] == null) s[key] = 0;
@@ -1392,15 +1456,20 @@ function pageList(ctx, env, opts) {
   var perPage = rowsPerPage * cols;
   var totalPages = Math.max(1, Math.ceil(count / perPage));
 
+  // Publish what pageListInput needs to clamp against.
+  if (env.cache) env.cache('_pageList:' + key, { totalPages: totalPages, perPage: perPage, wrap: wrap });
+
   // Input: swipe left/right, ArrowLeft/Right, Space
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'left') s[key] = (s[key] || 0) + 1;
-    if (sw.dir === 'right') s[key] = (s[key] || 0) - 1;
+  if (!opts.managed) {
+    var sw = env.input.swipe;
+    if (sw && sw.active) {
+      if (sw.dir === 'left') s[key] = (s[key] || 0) + 1;
+      if (sw.dir === 'right') s[key] = (s[key] || 0) - 1;
+    }
+    var k = env.input.key;
+    if (k === 'ArrowRight' || k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
+    if (k === 'ArrowLeft' || k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
   }
-  var k = env.input.key;
-  if (k === 'ArrowRight' || k === 'ArrowDown') s[key] = (s[key] || 0) + 1;
-  if (k === 'ArrowLeft' || k === 'ArrowUp') s[key] = (s[key] || 0) - 1;
 
   // Clamp or wrap
   if (s[key] == null) s[key] = 0;
@@ -1427,8 +1496,10 @@ function pageList(ctx, env, opts) {
   ctx.unclip();
 
   // Handle page indicator hit zones
-  if (env.input.hit === '_page_prev') s[key] = Math.max(0, page - 1);
-  if (env.input.hit === '_page_next') s[key] = Math.min(totalPages - 1, page + 1);
+  if (!opts.managed) {
+    if (env.input.hit === '_page_prev') s[key] = Math.max(0, page - 1);
+    if (env.input.hit === '_page_next') s[key] = Math.min(totalPages - 1, page + 1);
+  }
 
   // Page indicator
   if (opts.indicator !== false && totalPages > 1) {

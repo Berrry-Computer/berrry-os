@@ -48,11 +48,19 @@ module.exports = {
     }
   },
 
+  // Input is handled here; render() is draw-only. Page count depends on how
+  // many wrapped lines fit, which only render knows, so pageList publishes it
+  // through env.cache and pageListInput clamps against that.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      return pageListInput(env, { stateKey: 'page' }).changed;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -62,16 +70,18 @@ module.exports = {
     var marginX = PAD;
     var textW = W - marginX * 2;
     var fontSize = s.fontSize || FONT.body;
-    var lineH = fontSize + 6;
-    var indicatorH = 72;
+    var lineH = fontSize + Math.max(6, Math.round(fontSize * 0.35));
+    var indicatorH = uiPagerHeight(env);
     var textAreaH = H - y - indicatorH;
-    var linesPerPage = Math.floor(textAreaH / lineH);
+    // renderItem starts at iy + GAP, so that leading gap has to come out of the
+    // budget or the last line of every page runs under the page indicator.
+    var linesPerPage = Math.max(1, Math.floor((textAreaH - GAP * 2) / lineH));
 
     var lines = wrapText(ctx, s.content || '', textW, fontSize);
     var totalPages = Math.max(1, Math.ceil(lines.length / linesPerPage));
 
     pageList(ctx, env, {
-      items: totalPages, y: y, h: textAreaH, rowH: textAreaH,
+      items: totalPages, y: y, h: textAreaH, rowH: textAreaH, managed: true,
       renderItem: function(pageIdx, ix, iy, iw) {
         ctx.setFont(fontSize);
         ctx.setColor('#000000');
