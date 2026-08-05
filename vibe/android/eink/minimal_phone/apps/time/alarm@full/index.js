@@ -13,75 +13,112 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only. Row ids index env.state.alarms
+  // directly, so nothing has to be handed over from render.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return env.state.adding ? self._addInput(env) : self._listInput(env);
+    });
+  },
+
+  _resetEdit: function(s) {
+    s.editHour = '08';
+    s.editMinute = '00';
+    s.editField = 'hour';
+  },
+
+  _addInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (hit === 'cancel_add' || input.key === 'Escape') {
+      s.adding = false;
+      this._resetEdit(s);
+      return true;
+    }
+    if (hit === 'save_add' || input.key === 'Enter') {
+      var h = parseInt(s.editHour, 10);
+      var m = parseInt(s.editMinute, 10);
+      if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        s.alarms.push({ hour: h, minute: m, enabled: true, label: '' });
+        s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
+      }
+      s.adding = false;
+      this._resetEdit(s);
+      return true;
+    }
+    if (hit === 'field_hour') { s.editField = 'hour'; return true; }
+    if (hit === 'field_minute') { s.editField = 'minute'; return true; }
+    if (input.key === 'Tab' || input.key === 'ArrowRight' || input.key === 'ArrowLeft') {
+      s.editField = s.editField === 'hour' ? 'minute' : 'hour';
+      return true;
+    }
+    if (input.key === 'ArrowUp' || input.key === 'ArrowDown') {
+      var up = input.key === 'ArrowUp';
+      if (s.editField === 'hour') s.editHour = pad2((parseInt(s.editHour, 10) + (up ? 1 : 23)) % 24);
+      else s.editMinute = pad2((parseInt(s.editMinute, 10) + (up ? 1 : 59)) % 60);
+      return true;
+    }
+    if (input.text && input.text >= '0' && input.text <= '9') {
+      var digit = input.text;
+      if (s.editField === 'hour') {
+        var nh = s.editHour.length >= 2 ? digit : s.editHour + digit;
+        if (parseInt(nh, 10) <= 23) s.editHour = nh.length >= 2 ? nh : '0' + nh;
+        else s.editHour = '0' + digit;
+      } else {
+        var nm = s.editMinute.length >= 2 ? digit : s.editMinute + digit;
+        if (parseInt(nm, 10) <= 59) s.editMinute = nm.length >= 2 ? nm : '0' + nm;
+        else s.editMinute = '0' + digit;
+      }
+      return true;
+    }
+    if (input.key === 'Backspace') {
+      if (s.editField === 'hour') s.editHour = '00';
+      else s.editMinute = '00';
+      return true;
+    }
+    return false;
+  },
+
+  _listInput: function(env) {
+    if (handleBack(env)) return true;
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+
+    if (hit === 'add_alarm' || input.text === '+') {
+      s.adding = true;
+      this._resetEdit(s);
+      return true;
+    }
+    if (hit && hit.indexOf('toggle_') === 0) {
+      var ti = parseInt(hit.slice(7), 10);
+      if (!s.alarms[ti]) return false;
+      s.alarms[ti].enabled = !s.alarms[ti].enabled;
+      return true;
+    }
+    if (hit && hit.indexOf('delete_') === 0) {
+      var di = parseInt(hit.slice(7), 10);
+      if (!s.alarms[di]) return false;
+      s.alarms.splice(di, 1);
+      return true;
+    }
+    return scrollListInput(env, { stateKey: 'scrollY' }).changed;
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'Alarms');
 
-    // Handle input
     if (s.adding) {
-      // Adding mode input
-      if (env.input.hit === 'cancel_add' || env.input.key === 'Escape') {
-        s.adding = false;
-        s.editHour = '08';
-        s.editMinute = '00';
-        s.editField = 'hour';
-      } else if (env.input.hit === 'save_add' || env.input.key === 'Enter') {
-        var h = parseInt(s.editHour, 10);
-        var m = parseInt(s.editMinute, 10);
-        if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-          s.alarms.push({ hour: h, minute: m, enabled: true, label: '' });
-          s.alarms.sort(function(a, b) { return a.hour * 60 + a.minute - (b.hour * 60 + b.minute); });
-        }
-        s.adding = false;
-        s.editHour = '08';
-        s.editMinute = '00';
-        s.editField = 'hour';
-      } else if (env.input.hit === 'field_hour') {
-        s.editField = 'hour';
-      } else if (env.input.hit === 'field_minute') {
-        s.editField = 'minute';
-      } else if (env.input.key === 'Tab' || env.input.key === 'ArrowRight' || env.input.key === 'ArrowLeft') {
-        s.editField = s.editField === 'hour' ? 'minute' : 'hour';
-      } else if (env.input.key === 'ArrowUp') {
-        if (s.editField === 'hour') {
-          var hv = (parseInt(s.editHour, 10) + 1) % 24;
-          s.editHour = pad2(hv);
-        } else {
-          var mv = (parseInt(s.editMinute, 10) + 1) % 60;
-          s.editMinute = pad2(mv);
-        }
-      } else if (env.input.key === 'ArrowDown') {
-        if (s.editField === 'hour') {
-          var hv2 = (parseInt(s.editHour, 10) + 23) % 24;
-          s.editHour = pad2(hv2);
-        } else {
-          var mv2 = (parseInt(s.editMinute, 10) + 59) % 60;
-          s.editMinute = pad2(mv2);
-        }
-      } else if (env.input.text && env.input.text >= '0' && env.input.text <= '9') {
-        var digit = env.input.text;
-        if (s.editField === 'hour') {
-          var nh = s.editHour.length >= 2 ? digit : s.editHour + digit;
-          if (parseInt(nh, 10) <= 23) s.editHour = nh.length >= 2 ? nh : '0' + nh;
-          else s.editHour = '0' + digit;
-        } else {
-          var nm = s.editMinute.length >= 2 ? digit : s.editMinute + digit;
-          if (parseInt(nm, 10) <= 59) s.editMinute = nm.length >= 2 ? nm : '0' + nm;
-          else s.editMinute = '0' + digit;
-        }
-      } else if (env.input.key === 'Backspace') {
-        if (s.editField === 'hour') s.editHour = '00';
-        else s.editMinute = '00';
-      }
-
       // Draw add alarm UI
       y += GAP * 2;
       ctx.setFont(FONT.section);
@@ -89,10 +126,13 @@ module.exports = {
       var tm = ctx.measureText('NEW ALARM');
       y += tm.height + GAP * 3;
 
-      // Hour : Minute display
-      var digitW = 120;
-      var digitH = 80;
-      var colonW = 30;
+      // Hour : Minute display. These were fixed pixel boxes sized for 600x800,
+      // so at Kindle scale FONT.jumbo overflowed them; measure instead.
+      ctx.setFont(FONT.jumbo);
+      var digitM = ctx.measureText('88');
+      var digitW = digitM.width + PAD * 2;
+      var digitH = digitM.height + PAD;
+      var colonW = ctx.measureText(':').width + GAP * 2;
       var totalW = digitW * 2 + colonW;
       var startX = Math.floor((W - totalW) / 2);
 
@@ -142,7 +182,7 @@ module.exports = {
 
       // Save / Cancel buttons
       var btnW = Math.floor((W - PAD * 3) / 2);
-      var btnH = 50;
+      var btnH = uiTouchSize(env, 50, { min: 48, max: 88 });
       ctx.setFont(FONT.section);
       drawButton(ctx, env, 'CANCEL', PAD, y, btnW, btnH, 'cancel_add', {});
       drawButton(ctx, env, 'SAVE', PAD * 2 + btnW, y, btnW, btnH, 'save_add', { filled: true });
@@ -150,30 +190,11 @@ module.exports = {
       return;
     }
 
-    // List mode input
-    if (env.input.hit === 'add_alarm' || env.input.text === '+') {
-      s.adding = true;
-      s.editHour = '08';
-      s.editMinute = '00';
-      s.editField = 'hour';
-    }
-
-    // Toggle/delete alarm hits
-    for (var i = 0; i < s.alarms.length; i++) {
-      if (env.input.hit === 'toggle_' + i) {
-        s.alarms[i].enabled = !s.alarms[i].enabled;
-      }
-      if (env.input.hit === 'delete_' + i) {
-        s.alarms.splice(i, 1);
-        break;
-      }
-    }
-
     y += GAP;
 
     // Add button
     var addBtnW = W - PAD * 2;
-    var addBtnH = 48;
+    var addBtnH = uiTouchSize(env, 48, { min: 48, max: 84 });
     ctx.setFont(FONT.section);
     drawButton(ctx, env, '+ NEW ALARM', PAD, y, addBtnW, addBtnH, 'add_alarm', {});
     y += addBtnH + GAP * 2;
@@ -189,9 +210,13 @@ module.exports = {
     }
 
     // Alarm list
-    var rowH = 70;
+    var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
+    var togW = Math.max(uiTouchSize(env, 60, { min: 60, max: 104 }), buttonWidth(ctx, 'OFF'));
+    var togH = uiTouchSize(env, 48, { min: 48, max: 84 });
+    var delW = Math.max(uiTouchSize(env, 50, { min: 50, max: 96 }), buttonWidth(ctx, 'DEL'));
+    var delH = togH;
     scrollList(ctx, env, {
-      items: s.alarms, y: y, h: H - y, rowH: rowH,
+      items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY', managed: true,
       renderItem: function(j, ix, iy, iw) {
         var alarm = s.alarms[j];
 
@@ -202,9 +227,7 @@ module.exports = {
         ctx.fillText(timeStr, ix, iy + Math.floor((rowH - atm.height) / 2));
 
         // Toggle button (ON/OFF)
-        var togW = 60;
-        var togH = 48;
-        var togX = W - PAD - togW - 70;
+        var togX = W - PAD - togW - delW - GAP;
         var togY = iy + Math.floor((rowH - togH) / 2);
         ctx.setFont(FONT.small);
         if (alarm.enabled) {
@@ -223,8 +246,6 @@ module.exports = {
         env.hitZone(togX, togY, togW, togH, 'toggle_' + j);
 
         // Delete button
-        var delW = 50;
-        var delH = 48;
         var delX = W - PAD - delW;
         var delY = iy + Math.floor((rowH - delH) / 2);
         ctx.setFont(FONT.small);

@@ -6,32 +6,44 @@ module.exports = {
     initState(env, { elapsed: 0, running: false, laps: [], lapScrollY: 0, startedAt: null });
   },
 
+  // Input is handled here; render() is draw-only.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var input = env.input || {};
+
+      if (input.hit === 'startstop' || input.key === 'Enter' || input.key === ' ') {
+        s.running = !s.running;
+        if (s.running) {
+          s.startedAt = Date.now();
+          env.timer(1000);
+        } else {
+          s.elapsed += Date.now() - s.startedAt;
+          s.startedAt = null;
+          env.cancelTimers();
+        }
+        return true;
+      }
+      if ((input.hit === 'lap' || input.text === 'l') && s.running) {
+        s.laps.push(s.elapsed + (Date.now() - s.startedAt));
+        return true;
+      }
+      if ((input.hit === 'reset' || input.text === 'r') && !s.running) {
+        s.elapsed = 0;
+        s.startedAt = null;
+        s.laps = [];
+        return true;
+      }
+
+      return scrollListInput(env, { stateKey: 'lapScrollY' }).changed;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
-
-    // Controls
-    if (env.input.hit === 'startstop' || env.input.key === 'Enter' || env.input.key === ' ') {
-      s.running = !s.running;
-      if (s.running) {
-        s.startedAt = Date.now();
-        env.timer(1000);
-      } else {
-        s.elapsed += Date.now() - s.startedAt;
-        s.startedAt = null;
-        env.cancelTimers();
-      }
-    } else if ((env.input.hit === 'lap' || env.input.text === 'l') && s.running) {
-      var current = s.elapsed + (Date.now() - s.startedAt);
-      s.laps.push(current);
-    } else if ((env.input.hit === 'reset' || env.input.text === 'r') && !s.running) {
-      s.elapsed = 0;
-      s.startedAt = null;
-      s.laps = [];
-    }
 
     // Compute display elapsed
     var displayElapsed = s.elapsed;
@@ -57,7 +69,7 @@ module.exports = {
     y += tm.height + (H < 360 ? GAP : GAP * 3);
 
     // Buttons
-    var btnH = 50;
+    var btnH = uiTouchSize(env, 50, { min: 48, max: 88 });
     var btnW = Math.floor((W - PAD * 3) / 2);
     ctx.setFont(FONT.section);
 
@@ -90,7 +102,7 @@ module.exports = {
 
       scrollList(ctx, env, {
         items: s.laps, y: y, h: H - y, rowH: lapRowH,
-        reverse: true, stateKey: 'lapScrollY',
+        reverse: true, stateKey: 'lapScrollY', managed: true,
         renderItem: function(i, ix, iy, iw) {
           ctx.setFont(FONT.body);
           var lapNum = 'Lap ' + (i + 1);
