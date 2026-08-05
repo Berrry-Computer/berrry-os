@@ -99,14 +99,22 @@ typedef struct PathCacheEntry {
  *
  * Writing the mmap is invisible on e-ink: the pixels only move when the panel
  * controller runs a waveform over a region. eips does that for us, but it costs
- * a fork+exec of a shell per frame and always updates the entire panel, so a
- * one-cell change pays the same price as a full repaint.
+ * a fork+exec per frame (~10ms measured on a PW5).
  *
- * The struct layout differs per Kindle generation (i.MX vs the MTK SoC in the
- * PW5-era devices). We define both and probe at startup. A wrong guess is safe:
- * _IOW encodes sizeof(), so a mismatched layout yields a request number the
- * driver does not implement and the ioctl fails with ENOTTY rather than doing
- * something unintended -- we then fall back to eips permanently.
+ * This device's framebuffer driver is hwtcon_v2 (MediaTek, MT8110 Bellatrix),
+ * not the i.MX mxcfb everyone writes about. The layout below is FBInk's
+ * mxcfb_update_data_mtk from eink/mtk-kindle.h; it is confirmed against the
+ * device's own /usr/sbin/eips, which issues _IOW('F', 0x2E, 96) -- and the
+ * struct is exactly 96 bytes.
+ *
+ * DANGER, and the reason this is opt-in behind --refresh ioctl rather than the
+ * default: the first attempt to use it took the PW5 off the network mid-test
+ * and the USB gadget did not come back, i.e. it very likely wedged or rebooted
+ * the device. A size mismatch would have failed closed with ENOTTY, but a
+ * correctly-sized struct is genuinely executed by the driver, so any wrong
+ * field is a live call into the display controller. Do not enable this without
+ * a way to power-cycle the device, and do not make it the default until an
+ * update actually lands on the panel and the device survives it.
  */
 struct berrry_epdc_rect {
     uint32_t top;
@@ -122,14 +130,9 @@ struct berrry_epdc_alt_data {
     struct berrry_epdc_rect alt_update_region;
 };
 
-struct berrry_epdc_update_imx {
-    struct berrry_epdc_rect update_region;
-    uint32_t waveform_mode;
-    uint32_t update_mode;
-    uint32_t update_marker;
-    int temp;
-    unsigned int flags;
-    struct berrry_epdc_alt_data alt_buffer_data;
+struct berrry_epdc_swipe_data {
+    uint32_t direction;
+    uint32_t steps;
 };
 
 struct berrry_epdc_update_mtk {
@@ -139,22 +142,29 @@ struct berrry_epdc_update_mtk {
     uint32_t update_marker;
     int temp;
     unsigned int flags;
+    int dither_mode;
+    int quant_bit;
+    struct berrry_epdc_alt_data alt_buffer_data;
+    struct berrry_epdc_swipe_data swipe_data;
+    uint32_t hist_bw_waveform_mode;
+    uint32_t hist_gray_waveform_mode;
+    uint32_t ts_pxp;
+    uint32_t ts_epdc;
 };
 
-#define BERRRY_EPDC_SEND_IMX _IOW('F', 0x2E, struct berrry_epdc_update_imx)
 #define BERRRY_EPDC_SEND_MTK _IOW('F', 0x2E, struct berrry_epdc_update_mtk)
 
-/* Waveforms, fastest to cleanest. A2 is 2-level and ghosts, so it suits a
- * cursor or a pressed button; GC16 is the full 16-grey pass used for photos and
- * to periodically clear the ghosting A2 leaves behind. */
+/* MTK_WAVEFORM_MODE_*, fastest to cleanest. A2 is 2-level and ghosts, so it
+ * suits a cursor or a pressed button; GC16 is the full 16-grey pass used for
+ * photos and to periodically clear the ghosting A2 leaves behind. */
 #define BERRRY_WAVEFORM_DU 1
 #define BERRRY_WAVEFORM_GC16 2
 #define BERRRY_WAVEFORM_A2 6
 #define BERRRY_UPDATE_PARTIAL 0
 #define BERRRY_UPDATE_FULL 1
+#define BERRRY_TEMP_USE_AMBIENT 0x1000
 
 #define BERRRY_EPDC_UNKNOWN 0
-#define BERRRY_EPDC_IMX 1
 #define BERRRY_EPDC_MTK 2
 #define BERRRY_EPDC_NONE -1
 
@@ -7330,31 +7340,18 @@ static int epdc_send_update(Runner *r, int x0, int y0, int x1, int y1, int full)
     r->epdc_marker++;
     if (r->epdc_marker == 0) r->epdc_marker = 1;
 
-    if (r->epdc_kind == BERRRY_EPDC_UNKNOWN || r->epdc_kind == BERRRY_EPDC_IMX) {
-        struct berrry_epdc_update_imx up;
-        memset(&up, 0, sizeof(up));
-        up.update_region = region;
-        up.waveform_mode = waveform;
-        up.update_mode = update_mode;
-        up.update_marker = r->epdc_marker;
-        up.temp = 0x1000;            /* TEMP_USE_AMBIENT */
-        if (ioctl(r->fd, BERRRY_EPDC_SEND_IMX, &up) == 0) {
-            r->epdc_kind = BERRRY_EPDC_IMX;
-            return 0;
-        }
-        if (r->epdc_kind == BERRRY_EPDC_IMX) {
-            return -1;
-        }
-    }
-
-    struct berrry_epdc_update_mtk up_mtk;
-    memset(&up_mtk, 0, sizeof(up_mtk));
-    up_mtk.update_region = region;
-    up_mtk.waveform_mode = waveform;
-    up_mtk.update_mode = update_mode;
-    up_mtk.update_marker = r->epdc_marker;
-    up_mtk.temp = 0x1000;
-    if (ioctl(r->fd, BERRRY_EPDC_SEND_MTK, &up_mtk) == 0) {
+    struct berrry_epdc_update_mtk up;
+    memset(&up, 0, sizeof(up));
+    up.update_region = region;
+    up.waveform_mode = waveform;
+    up.update_mode = update_mode;
+    up.update_marker = r->epdc_marker;
+    up.temp = BERRRY_TEMP_USE_AMBIENT;
+    /* eips sets these two on every update; the driver reads them for its
+     * histogram analysis, so mirror what the vendor tool does. */
+    up.hist_bw_waveform_mode = BERRRY_WAVEFORM_DU;
+    up.hist_gray_waveform_mode = BERRRY_WAVEFORM_GC16;
+    if (ioctl(r->fd, BERRRY_EPDC_SEND_MTK, &up) == 0) {
         r->epdc_kind = BERRRY_EPDC_MTK;
         return 0;
     }
