@@ -168,6 +168,22 @@ static void set_testbed_tap(InputState* input, const char* hit, int x, int y) {
     }
 }
 
+/* Inject a keystroke the way input.c would: input->key is the key name
+ * ("a", "Enter", "Backspace"), input->text/raw_text the resolved character for
+ * printables. fieldInput reads rawText||text, falling back to a 1-char key. */
+static void set_testbed_key(InputState* input, const char* key, const char* text) {
+    input_reset_event(input);
+    input->key = key;   /* argv string; lives for the whole run */
+    if (text && text[0]) {
+        strncpy(input->text, text, sizeof(input->text) - 1);
+        input->text[sizeof(input->text) - 1] = '\0';
+        input->text_len = (int)strlen(input->text);
+        strncpy(input->raw_text, text, sizeof(input->raw_text) - 1);
+        input->raw_text[sizeof(input->raw_text) - 1] = '\0';
+        input->raw_text_len = (int)strlen(input->raw_text);
+    }
+}
+
 static void render_clean(JSCBridge* jsc, InputState* input, InputManager* input_mgr,
                          const char* widget_id, int w, int h) {
     input_clear_hit_zones(input_mgr);
@@ -199,6 +215,8 @@ int main(int argc, char** argv) {
     const char* cacheshared_path = NULL;
     const char* fakes_path = NULL;
     const char* hit_id = NULL;
+    const char* key_name = NULL;
+    const char* key_text = NULL;
     const char* out_path = VIBE_ROOT "/testbed-output.png";
     int w = DEFAULT_SCREEN_W, h = DEFAULT_SCREEN_H;
     int tap_x = -1, tap_y = -1;
@@ -210,6 +228,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--params") && i + 1 < argc) params_json = argv[++i];
         else if (!strcmp(argv[i], "--fakes") && i + 1 < argc) fakes_path = argv[++i];
         else if (!strcmp(argv[i], "--hit") && i + 1 < argc) hit_id = argv[++i];
+        else if (!strcmp(argv[i], "--key") && i + 1 < argc) key_name = argv[++i];
+        else if (!strcmp(argv[i], "--text") && i + 1 < argc) key_text = argv[++i];
         else if (!strcmp(argv[i], "--tap") && i + 2 < argc) { tap_x = atoi(argv[++i]); tap_y = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--w") && i + 1 < argc) w = atoi(argv[++i]);
@@ -220,7 +240,7 @@ int main(int argc, char** argv) {
         fprintf(stderr,
             "usage: vibe-testbed <spec> [--params json] [--state f.json] [--cache f.json] "
             "[--cacheshared f.json] [--fakes fx.json] [--hit zoneId] [--tap x y] "
-            "[--out out.png] [--w 600] [--h 800]\n");
+            "[--key name] [--text char] [--out out.png] [--w 600] [--h 800]\n");
         return 2;
     }
 
@@ -379,6 +399,17 @@ int main(int argc, char** argv) {
         printf("tap (%d,%d) -> %s\n", tap_x, tap_y, tapped ? tapped : "(no zone)");
         set_testbed_tap(&input, tapped, tap_x, tap_y);
         dispatch_testbed_input(jsc, &input, &input_mgr, widget_id, w, h);
+    }
+
+    /* --key NAME [--text CHAR] injects a keystroke through the same
+     * onInput-first policy the live runners use. For a printable char pass both
+     * (e.g. --key a --text a); --text defaults to a single-char --key. */
+    if (key_name) {
+        const char* txt = key_text;
+        if (!txt && key_name[0] && key_name[1] == '\0') txt = key_name;
+        set_testbed_key(&input, key_name, txt);
+        dispatch_testbed_input(jsc, &input, &input_mgr, widget_id, w, h);
+        printf("key '%s' text '%s'\n", key_name, txt ? txt : "");
     }
 
     if (fb_save_png(&fb, out_path) != 0) {
