@@ -427,8 +427,26 @@ module.exports = {
       return false;
     }
     if (input.hit === 'new_agent') {
-      _launchAgentSession(env, '', '', 'claude');
+      _launchAgentSession(env, '', s.agentQuery || '', 'claude');
+      s.agentQuery = '';
       return true;
+    }
+
+    // Prompt typing on the agent page. The embedded panel draws the field but
+    // can't receive keys (no onInput), so we drive its query here and pass it
+    // down via params. Enter launches a new session with the typed prompt.
+    if ((s.page || 0) === -1) {
+      var beforeQ = s.agentQuery || '';
+      var res = fieldInput(env, s, 'agentQuery', {
+        id: 'search', focused: true, multiline: true,
+        placeholder: 'Type prompt + Enter, or search'
+      });
+      if (res.submitted) {
+        _launchAgentSession(env, '', s.agentQuery || '', 'claude');
+        s.agentQuery = '';
+        return true;
+      }
+      if ((s.agentQuery || '') !== beforeQ) return true;
     }
 
     // System Back / Escape at the nav root: background the task like a normal
@@ -615,7 +633,10 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true });
+    // Embedded children never get onInput, so we own the query and pass it down;
+    // the panel mirrors params.q into its state for filtering + field display.
+    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true,
+      params: { q: env.state.agentQuery || '' } });
   },
 
   _renderDashboard: function(ctx, env, y, h, apps) {

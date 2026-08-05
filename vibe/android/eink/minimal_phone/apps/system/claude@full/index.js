@@ -336,6 +336,11 @@ module.exports = {
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
 
+    // Embedded (home page -1) the parent owns input, so it drives the query and
+    // passes it down as params.q. Mirror it into our state for filter + display;
+    // our own onInput never runs while embedded, so there is no double-write.
+    if (compact && env.params && env.params.q != null) s.query = env.params.q;
+
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
