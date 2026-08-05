@@ -16,6 +16,34 @@ var _metaPrefixes = [
   '<environment_context>', '<permissions instructions>', 'Caveat:'
 ];
 
+var _AGENT_HANDOFF = '.agent-handoff.json';
+
+// v4 uuid (Math.random is fine for naming a session).
+function _agentUuid() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    var r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
+
+// Launch/resume an agent session from the embedded agent panel. Mirrors
+// app.claude._launchSession: embedded children never receive onInput, so the
+// home screen (the nav-top onInput owner) has to act on the child's hit zones.
+function _launchAgentSession(env, sessionId, prompt, provider) {
+  provider = provider || 'claude';
+  var action = sessionId ? 'resume' : 'new';
+  var id = sessionId || (provider === 'claude' ? _agentUuid() : '');
+  env.fs.write(_AGENT_HANDOFF, JSON.stringify({
+    provider: provider,
+    action: action,
+    sessionId: id,
+    prompt: prompt || '',
+    cwd: _agents.agentCwd(env, provider) || '/storage/emulated/0/berry-os',
+    ts: Date.now()
+  }));
+  env.navigate('app.terminal@full()');
+}
+
 function _pushRecent(s, spec) {
   if (!s.recent) s.recent = [];
   var i = s.recent.indexOf(spec);
@@ -385,6 +413,22 @@ module.exports = {
         return true;
       }
       return false;
+    }
+
+    // Embedded agent panel (page -1) taps: the child app.claude registers these
+    // zones but never gets onInput, so resume/new is dispatched here.
+    if (input.hit && input.hit.indexOf('sess:') === 0) {
+      var rowKey = input.hit.slice(5);
+      var ci = rowKey.indexOf(':');
+      if (ci > 0) {
+        _launchAgentSession(env, rowKey.slice(ci + 1), '', rowKey.slice(0, ci));
+        return true;
+      }
+      return false;
+    }
+    if (input.hit === 'new_agent') {
+      _launchAgentSession(env, '', '', 'claude');
+      return true;
     }
 
     // System Back / Escape at the nav root: background the task like a normal
