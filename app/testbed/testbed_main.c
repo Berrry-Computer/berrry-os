@@ -159,6 +159,7 @@ static void set_testbed_tap(InputState* input, const char* hit, int x, int y) {
     input->touch.down_x = x;
     input->touch.down_y = y;
     input->touch.active = 1;
+    input->touch.down = 1;   /* held-finger state pressing() reads for feedback */
     input->touch.type = "tap";
     if (hit && hit[0]) {
         strncpy(input->pressed_id, hit, sizeof(input->pressed_id) - 1);
