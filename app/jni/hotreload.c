@@ -16,7 +16,17 @@
 #define EVENT_BUF_SIZE 1024
 
 static void add_watch_recursive(HotReloader* hr, const char* dir) {
-    if (hr->watch_count >= HOTRELOAD_MAX_WATCHES) return;
+    if (hr->watch_count >= HOTRELOAD_MAX_WATCHES) {
+        /* Cap hit: dirs past this point (in readdir order) get no watch and
+         * their edits become invisible to hot reload. Warn once (loudly) so
+         * this doesn't silently break the _stdlib rescan path again. */
+        if (!hr->cap_warned) {
+            hr->cap_warned = 1;
+            LOGE("hotreload: watch cap %d reached (e.g. %s) — remaining dirs unwatched; raise HOTRELOAD_MAX_WATCHES",
+                 HOTRELOAD_MAX_WATCHES, dir);
+        }
+        return;
+    }
 
     int wd = inotify_add_watch(hr->inotify_fd, dir,
                                 IN_MODIFY | IN_CREATE | IN_MOVED_TO);
