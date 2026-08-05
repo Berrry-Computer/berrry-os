@@ -454,7 +454,10 @@ module.exports = {
       var it = filtered[vi + scroll];
       var iy = ly.y + vi * sessionRowH;
       var rowKey = it.provider + ':' + it.id;
-      var isPressed = env.input.pressed === 'sess:' + rowKey;
+      // pressing() reads the held-finger state (touch.down + local downX/downY),
+      // which survives the input reset before render; env.input.pressed is a
+      // per-event pulse that onInput already consumed, so it would never light.
+      var isPressed = pressing(env, 0, iy, W, sessionRowH);
       var isLive = !!(live && live[rowKey]);
 
       if (isPressed) {
