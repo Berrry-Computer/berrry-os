@@ -173,21 +173,23 @@ module.exports = {
 
   renderSelect: function (ctx, env) {
     var W = env.w, H = env.h, pad = PAD;
-    var y = drawHeader(ctx, env, 'SF-mon');
+    var head = layoutY(drawHeader(ctx, env, 'SF-mon'));
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Choose your fighter', y + 4, W);
-    var top = y + 4 + FONT.small + GAP;
+    head.gap(4);
+    head.text(ctx, 'Choose your fighter', { center: W, gap: GAP });
+    var top = head.y;
 
-    var cols = 2, rows = Math.ceil(ROSTER.length / cols);
-    var cw = Math.floor((W - pad * 2 - GAP) / cols);
+    // 2-column grid via layoutX; rows sized to fill remaining height.
+    var COLS = 2, rows = Math.ceil(ROSTER.length / COLS);
+    var cols = layoutX(pad, W - pad * 2).cols(COLS, GAP);
     var ch = Math.floor((H - top - pad - GAP * (rows - 1)) / rows);
-    // Vertical card: sprite centered on top, name + type/HP centered below.
     var textH = FONT.body + 4 + FONT.small + 4;              // two lines
+
     for (var i = 0; i < ROSTER.length; i++) {
       var mon = ROSTER[i];
-      var c = i % cols, r = Math.floor(i / cols);
-      var x = pad + c * (cw + GAP), cy = top + r * (ch + GAP);
+      var col = cols[i % COLS], r = Math.floor(i / COLS);
+      var x = col.x, cw = col.w, cy = top + r * (ch + GAP);
       var pressed = pressing(env, x, cy, cw, ch);
 
       // card frame (invert on press for tap feedback)
@@ -197,20 +199,17 @@ module.exports = {
       ctx.setLineWidth(1);
       if (pressed) ctx.setColor('#FFFFFF');
 
-      // sprite (borderless), centered horizontally in the space above the text
+      // sprite (borderless), centered in the space above the text
       var sprite = Math.min(cw - GAP * 4, ch - GAP * 3 - textH);
       var sx = x + Math.floor((cw - sprite) / 2), sy = cy + GAP;
       drawMon(ctx, mon, sx, sy, sprite, sprite, { border: false });
 
-      // name + "Type (HP nn)" centered under the sprite
-      var ty = sy + sprite + GAP;
+      // name + "Type (HP nn)" centered under the sprite via a layoutY cursor
+      var body = layoutY(sy + sprite + GAP);
       ctx.setFont(FONT.body);
-      var nm = ctx.measureText(mon.name);
-      ctx.fillText(mon.name, x + Math.floor((cw - nm.width) / 2), ty);
+      body.text(ctx, mon.name, { center: cw, x: x, gap: 4 });
       ctx.setFont(FONT.small);
-      var sub = mon.type + ' (HP ' + mon.hp + ')';
-      var sm = ctx.measureText(sub);
-      ctx.fillText(sub, x + Math.floor((cw - sm.width) / 2), ty + FONT.body + 4);
+      body.text(ctx, mon.type + ' (HP ' + mon.hp + ')', { center: cw, x: x });
 
       if (pressed) ctx.setColor('#000000');
       registerHitZone(env, x, cy, cw, ch, 'pick:' + i);
