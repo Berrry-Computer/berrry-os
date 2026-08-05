@@ -344,30 +344,17 @@ function ensureDefaults(env) {
 function renderList(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (backPressed(env)) { s.view = 'weather'; return; }
-  if (env.input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return; }
-
   // Prefetch all cities
   for (var j = 0; j < s.cities.length; j++) fetchForCity(env, j);
-
-  // Handle city tap / delete before rendering
-  for (var i = 0; i < s.cities.length; i++) {
-    var rowId = 'city_' + i, delId = 'del_' + i;
-    if (env.input.hit === rowId) { s.page = i; s.view = 'weather'; return; }
-    if (env.input.hit === delId && !s.cities[i].isLocal) {
-      s.cities.splice(i, 1);
-      if (s.page >= s.cities.length) s.page = s.cities.length - 1;
-      return;
-    }
-  }
 
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'Cities');
 
-  var rowH = 70;
-  var listH = H - y - 48 - GAP * 3;
+  var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
+  var addH = uiTouchSize(env, 48, { min: 48, max: 84 });
+  var listH = H - y - addH - GAP * 3;
   scrollList(ctx, env, {
-    items: s.cities.length, y: y, h: listH, rowH: rowH, stateKey: 'listScroll',
+    items: s.cities.length, y: y, h: listH, rowH: rowH, stateKey: 'listScroll', managed: true,
     renderItem: function(i, ix, iy, iw) {
       var c = s.cities[i];
       var rowId = 'city_' + i, delId = 'del_' + i;
@@ -408,47 +395,37 @@ function renderList(ctx, env) {
 
   // Add City button at bottom
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, '+ Add City', Math.floor((W - 180) / 2), H - 48 - GAP, 180, 48, 'add_btn');
+  var addW = Math.max(uiTouchSize(env, 180, { min: 180, max: 300 }), buttonWidth(ctx, '+ Add City'));
+  drawButton(ctx, env, '+ Add City', Math.floor((W - addW) / 2), H - addH - GAP, addW, addH, 'add_btn');
 }
 
 // --- Search view ---
 function renderSearch(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (backPressed(env)) { s.view = 'list'; return; }
-
-  for (var i = 0; i < (s.searchResults ? s.searchResults.length : 0); i++) {
-    if (env.input.hit === 'result_' + i) {
-      var r = s.searchResults[i];
-      s.cities.push({ name: r.name, lat: r.lat, lon: r.lon, current: null, daily: null, lastFetch: 0, error: null });
-      s.page = s.cities.length - 1;
-      s.view = 'weather';
-      return;
-    }
-  }
-
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'Add City');
   y += GAP;
 
-  var searchField = inputField(ctx, env, s, 'searchBuf', {
+  var fieldH = uiTouchSize(env, 48, { min: 48, max: 82 });
+  inputField(ctx, env, s, 'searchBuf', {
     id: 'search_field',
+    managed: true,
     x: PAD,
     y: y,
     w: W - PAD * 2,
-    h: 48,
+    h: fieldH,
     focused: true,
     placeholder: 'Type city name, press Enter'
   });
-  if (searchField.submitted && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); }
-  y += 48 + GAP * 2;
+  y += fieldH + GAP * 2;
 
   if (s.searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y, W); return; }
 
   if (s.searchResults && s.searchResults.length > 0) {
-    var rowH = 44;
+    var rowH = uiTouchSize(env, 44, { min: 44, max: 78 });
     scrollList(ctx, env, {
-      items: s.searchResults.length, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'resultScroll',
+      items: s.searchResults.length, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'resultScroll', managed: true,
       renderItem: function(i, ix, iy, iw) {
         var r = s.searchResults[i];
         var rid = 'result_' + i;
@@ -477,6 +454,74 @@ module.exports = {
     env.state.view = 'weather';
   },
 
+  // Input is handled here; render() is draw-only. Row ids index s.cities and
+  // s.searchResults, which this handler reads directly.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      ensureDefaults(env);
+      var s = env.state;
+      if (s.view === 'list') return self._listInput(env);
+      if (s.view === 'search') return self._searchInput(env);
+      return self._weatherInput(env);
+    });
+  },
+
+  _listInput: function(env) {
+    var s = env.state;
+    var hit = (env.input || {}).hit;
+    if (backPressed(env)) { s.view = 'weather'; return true; }
+    if (hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
+    if (hit && hit.indexOf('city_') === 0) {
+      var ci = parseInt(hit.slice(5), 10);
+      if (!s.cities[ci]) return false;
+      s.page = ci; s.view = 'weather';
+      return true;
+    }
+    if (hit && hit.indexOf('del_') === 0) {
+      var di = parseInt(hit.slice(4), 10);
+      if (!s.cities[di] || s.cities[di].isLocal) return false;
+      s.cities.splice(di, 1);
+      if (s.page >= s.cities.length) s.page = s.cities.length - 1;
+      return true;
+    }
+    return scrollListInput(env, { stateKey: 'listScroll' }).changed;
+  },
+
+  _searchInput: function(env) {
+    var s = env.state;
+    var hit = (env.input || {}).hit;
+    if (backPressed(env)) { s.view = 'list'; return true; }
+    if (hit && hit.indexOf('result_') === 0) {
+      var r = (s.searchResults || [])[parseInt(hit.slice(7), 10)];
+      if (!r) return false;
+      s.cities.push({ name: r.name, lat: r.lat, lon: r.lon, current: null, daily: null, lastFetch: 0, error: null });
+      s.page = s.cities.length - 1;
+      s.view = 'weather';
+      return true;
+    }
+    var field = fieldInput(env, s, 'searchBuf', { id: 'search_field', focused: true });
+    if (field.submitted && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); return true; }
+    return field.changed || scrollListInput(env, { stateKey: 'resultScroll' }).changed;
+  },
+
+  _weatherInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    if (handleBack(env)) return true;
+    if (input.key === 'l' || input.hit === 'list_btn') { s.view = 'list'; return true; }
+    if (input.key === 'r') {
+      var cur = s.cities[s.page];
+      if (cur) { cur.lastFetch = 0; _inflight[s.page] = false; fetchForCity(env, s.page); }
+      return true;
+    }
+    var before = s.page;
+    var sw = input.swipe;
+    if ((input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right') || input.hit === '_page_prev') && s.page > 0) s.page--;
+    if ((input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left') || input.hit === '_page_next') && s.page < s.cities.length - 1) s.page++;
+    return s.page !== before;
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
     ensureDefaults(env);
@@ -486,20 +531,9 @@ module.exports = {
     if (s.view === 'list') { renderList(ctx, env); return; }
     if (s.view === 'search') { renderSearch(ctx, env); return; }
 
-    if (handleBack(env)) return;
-
     // --- Weather view ---
     var c = s.cities[s.page];
     if (!c) return;
-
-    // Page navigation via arrows/swipe/indicator taps
-    var prevPage = s.page;
-    var sw = env.input.swipe;
-    if ((env.input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right') || env.input.hit === '_page_prev') && s.page > 0) s.page--;
-    if ((env.input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left') || env.input.hit === '_page_next') && s.page < s.cities.length - 1) s.page++;
-    if (s.page !== prevPage) return;
-    if (env.input.key === 'l' || env.input.hit === 'list_btn') { s.view = 'list'; return; }
-    if (env.input.key === 'r') { c.lastFetch = 0; _inflight[s.page] = false; fetchForCity(env, s.page); }
 
     fetchForCity(env, s.page);
 
@@ -518,7 +552,8 @@ module.exports = {
 
     // --- Hero: icon | temp + condition | compact stat column ---
     var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
-    var heroH = 118, iconSize = 86;
+    var heroH = uiSize(118, env, { min: 118, max: 210 });
+    var iconSize = uiIconSize(env, 86, { min: 86, max: 150 });
     drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
 
     // Right column: a few key stats only (precip lives on the graph + 7-day below)
@@ -529,7 +564,7 @@ module.exports = {
     ctx.setFont(FONT.small);
     var colW = 0;
     for (var di = 0; di < slines.length; di++) { var dw = ctx.measureText(slines[di]).width; if (dw > colW) colW = dw; }
-    var colX = W - PAD - colW, lineH = 22;
+    var colX = W - PAD - colW, lineH = uiSize(22, env, { min: 22, max: 40 });
     var cyS = y + Math.floor((heroH - slines.length * lineH) / 2);
     for (var di2 = 0; di2 < slines.length; di2++) ctx.fillText(slines[di2], colX, cyS + di2 * lineH);
 
@@ -676,8 +711,10 @@ module.exports = {
     var availH = H - btmRes - y;
     var numDays = Math.min(c.daily.length, 7);
     var rowH = Math.floor(availH / numDays);
-    if (rowH < 28) rowH = 28;
-    if (rowH > 48) rowH = 48;
+    var rowMin = uiTouchSize(env, 28, { min: 28, max: 52 });
+    var rowMax = uiTouchSize(env, 48, { min: 48, max: 92 });
+    if (rowH < rowMin) rowH = rowMin;
+    if (rowH > rowMax) rowH = rowMax;
     var siSz = rowH - 6;
 
     ctx.setFont(FONT.body);
