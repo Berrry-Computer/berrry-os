@@ -109,7 +109,11 @@ function playPcm(env, u8) {
   });
 }
 
-function playTicks(env, count) { playPcm(env, renderTicks(count)); }
+function playTicks(env, count) {
+  // No JNI/AudioTrack (Kindle) — the metronome stays visual.
+  if (!env.jni || (env.capabilities && env.capabilities.audio === false)) return;
+  playPcm(env, renderTicks(count));
+}
 
 function audioStop(env) {
   if (_tickTrack == null) return;
@@ -179,37 +183,48 @@ module.exports = {
     });
   },
 
+  // Input is handled here; render() is draw-only.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var input = env.input || {};
+      var hit = input.hit;
+
+      if (hit === 'sound') { s.sound = !s.sound; return true; }
+      if (hit === 'tab:beef') { s.meat = 'beef'; return true; }
+      if (hit === 'tab:pork') { s.meat = 'pork'; return true; }
+
+      // Flip interval (how often to double-tick "flip now") — 30-second steps.
+      if (hit === 'flip-') { s.flipSec = Math.max(30, s.flipSec - 30); return true; }
+      if (hit === 'flip+') { s.flipSec = Math.min(1800, s.flipSec + 30); return true; }
+
+      if (hit === 'startstop' || input.key === 'Enter') {
+        if (s.running) {
+          s.accum += Date.now() - s.startedAt;   // bank elapsed, pause
+          s.running = false; s.startedAt = null;
+          env.cancelTimers();
+        } else {
+          s.running = true;
+          s.startedAt = Date.now();
+          env.timer(1000);
+        }
+        return true;
+      }
+      if (hit === 'reset') {
+        s.running = false; s.startedAt = null;
+        s.accum = 0; s.lastMin = 0; s.lastFlip = 0;
+        env.cancelTimers();
+        return true;
+      }
+      return false;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
 
-    if (handleBack(env)) return;
-
     var meat = MEATS[s.meat] ? s.meat : 'beef';
-
-    // --- controls ---
-    if (env.input.hit === 'sound') s.sound = !s.sound;
-    if (env.input.hit === 'tab:beef') { s.meat = 'beef'; meat = 'beef'; }
-    else if (env.input.hit === 'tab:pork') { s.meat = 'pork'; meat = 'pork'; }
-
-    // Flip interval (how often to double-tick "flip now") — 30-second steps.
-    if (env.input.hit === 'flip-') s.flipSec = Math.max(30, s.flipSec - 30);
-    else if (env.input.hit === 'flip+') s.flipSec = Math.min(1800, s.flipSec + 30);
-
-    if (env.input.hit === 'startstop' || env.input.key === 'Enter') {
-      if (s.running) {
-        s.accum += Date.now() - s.startedAt;   // bank elapsed, pause
-        s.running = false; s.startedAt = null;
-        env.cancelTimers();
-      } else {
-        s.running = true;
-        s.startedAt = Date.now();
-        env.timer(1000);
-      }
-    } else if (env.input.hit === 'reset') {
-      s.running = false; s.startedAt = null;
-      s.accum = 0; s.lastMin = 0; s.lastFlip = 0;
-      env.cancelTimers();
-    }
 
     // --- continuous count-up + metronome ticks ---
     // Double tick every `flipSec` seconds (the cue to flip); single tick each
@@ -229,9 +244,14 @@ module.exports = {
     // ---------------- draw ----------------
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Grill', {
-      action: { label: s.sound ? 'Sound On' : 'Muted', id: 'sound', filled: s.sound }
-    });
+    // Ticks go through AudioTrack over JNI. Where there is no audio (Kindle)
+    // the toggle only ever promised a sound that could not play, so drop it and
+    // say so — the timer itself still works as a visual metronome.
+    var caps = env.capabilities || {};
+    var hasAudio = caps.audio !== false;
+    var y = drawHeader(ctx, env, 'Grill', hasAudio
+      ? { action: { label: s.sound ? 'Sound On' : 'Muted', id: 'sound', filled: s.sound } }
+      : { action: { label: 'Silent', id: null } });
     y += GAP;
 
     // meat tabs

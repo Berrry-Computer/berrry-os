@@ -326,7 +326,9 @@ module.exports = {
       { spec: 'app.soccer@full()', label: 'Soccer', requires: ['network'] },
       { spec: 'app.dictionary@full()', label: 'Dict' },
       // Tools
-      { spec: 'app.flashlight@full()', label: 'Light' },
+      // Torch is a camera setTorchMode call over JNI; the Kindle has neither,
+      // so without this gate the tile opened a permanently "Starting" screen.
+      { spec: 'app.flashlight@full()', label: 'Light', requires: ['flashlight'] },
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.structure@full()', label: 'Structure' },
       { spec: 'app.converter@full()', label: 'Convert' },
