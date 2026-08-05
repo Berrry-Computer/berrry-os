@@ -339,6 +339,7 @@ typedef struct {
      * frame ends up identical. Diffing against what the panel is actually
      * showing is the only way to get a truthful region. */
     unsigned char *shadow;
+    unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
     int drew_anything;
     int epdc_kind;        /* BERRRY_EPDC_*; probed lazily on first update */
     uint32_t epdc_marker;
@@ -2300,7 +2301,23 @@ static int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
         return -1;
     }
 
-    r->base = base;
+    /* Draw into ordinary RAM, not straight into the mapped framebuffer. The
+     * mapping is uncached device memory: reading it back for the dirty diff
+     * measured ~8MB/s on device (519ms for one 2MB frame), and every pixel
+     * write was paying the same penalty. We render to a backbuffer and copy
+     * only the changed regions across at refresh time. */
+    unsigned char *back = (unsigned char *)malloc(map_len);
+    if (!back) {
+        munmap(base, map_len);
+        close(fd);
+        free(r->terminals);
+        r->terminals = NULL;
+        return -1;
+    }
+    memset(back, 0xff, map_len);
+
+    r->base = back;
+    r->fb_map = base;
     r->map_len = map_len;
     r->width = (int)var.xres;
     r->height = (int)var.yres;
@@ -2315,11 +2332,13 @@ static int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
 }
 
 static void close_framebuffer(Runner *r) {
-    if (r->has_fb && r->base) {
-        msync(r->base, r->map_len, MS_ASYNC);
+    if (r->has_fb && r->fb_map) {
+        msync(r->fb_map, r->map_len, MS_ASYNC);
         fsync(r->fd);
-        munmap(r->base, r->map_len);
+        munmap(r->fb_map, r->map_len);
         close(r->fd);
+        free(r->base);
+        r->base = NULL;
     }
     free(r->owned);
     free(r->shadow);
@@ -2419,40 +2438,51 @@ static void diff_shadow(Runner *r) {
         mark_dirty_all(r);
         return;
     }
-    for (int ty = 0; ty < r->dirty_tiles_y; ty++) {
-        int y0 = ty * DIRTY_TILE;
-        int y1 = y0 + DIRTY_TILE;
-        if (y1 > r->height) y1 = r->height;
+    /* One memcmp per row over the full width first. Comparing 32-byte tile
+     * spans instead meant ~64k tiny memcmp calls per frame, which measured at
+     * 675ms on the device -- an order of magnitude worse than the whole-panel
+     * refresh it was supposed to avoid. Unchanged rows are the common case and
+     * now cost a single wide compare that the libc routine vectorises. */
+    size_t width = (size_t)r->width;
+    for (int yy = 0; yy < r->height; yy++) {
+        size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)r->xoffset;
+        if (off + width > r->map_len) break;
+        const unsigned char *b = r->base + off;
+        const unsigned char *s = r->shadow + off;
+        if (memcmp(b, s, width) == 0) {
+            continue;
+        }
+        /* Only rows that actually differ pay for column granularity. */
+        int ty = yy / DIRTY_TILE;
+        if (ty >= r->dirty_tiles_y) break;
         for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
-            int x0 = tx * DIRTY_TILE;
-            int x1 = x0 + DIRTY_TILE;
-            if (x1 > r->width) x1 = r->width;
-            size_t span = (size_t)(x1 - x0);
-            for (int yy = y0; yy < y1; yy++) {
-                size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(x0 + r->xoffset);
-                if (off + span > r->map_len) break;
-                if (memcmp(r->base + off, r->shadow + off, span) != 0) {
-                    r->dirty_tiles[ty][tx] = 1;
-                    r->dirty_any = 1;
-                    break;
-                }
+            if (r->dirty_tiles[ty][tx]) {
+                continue;
+            }
+            size_t x0 = (size_t)tx * DIRTY_TILE;
+            size_t span = width - x0 < DIRTY_TILE ? width - x0 : DIRTY_TILE;
+            if (memcmp(b + x0, s + x0, span) != 0) {
+                r->dirty_tiles[ty][tx] = 1;
+                r->dirty_any = 1;
             }
         }
     }
 }
 
-/* Copy the pushed regions into the shadow so the next diff is against what the
- * panel is really showing. */
+/* Copy the changed regions from the backbuffer into the mapped framebuffer and
+ * into the shadow, so the next diff compares against what the panel shows. */
 static void sync_shadow(Runner *r, const DirtyRect *regions, int count) {
-    if (!r->shadow) {
-        return;
-    }
     for (int i = 0; i < count; i++) {
         size_t span = (size_t)(regions[i].x1 - regions[i].x0);
         for (int yy = regions[i].y0; yy < regions[i].y1; yy++) {
             size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(regions[i].x0 + r->xoffset);
             if (off + span > r->map_len) break;
-            memcpy(r->shadow + off, r->base + off, span);
+            if (r->fb_map) {
+                memcpy(r->fb_map + off, r->base + off, span);
+            }
+            if (r->shadow) {
+                memcpy(r->shadow + off, r->base + off, span);
+            }
         }
     }
 }
@@ -7330,6 +7360,8 @@ static int epdc_send_update(Runner *r, int x0, int y0, int x1, int y1, int full)
     }
 
     r->epdc_kind = BERRRY_EPDC_NONE;
+    printf("epdc probe failed (errno=%d); falling back to eips\n", errno);
+    fflush(stdout);
     return -1;
 #else
     (void)r; (void)x0; (void)y0; (void)x1; (void)y1; (void)full;
@@ -7380,7 +7412,9 @@ static void refresh_display(Runner *r) {
         return;
     }
     r->drew_anything = 0;
+    long long t_diff0 = r->report_dirty ? monotonic_ms() : 0;
     diff_shadow(r);
+    long long t_diff = r->report_dirty ? monotonic_ms() : 0;
 
     /* Nothing moved -- an e-ink update here would be a visible flash for no
      * reason, which is exactly what made idle repaints look expensive. */
@@ -7436,13 +7470,20 @@ static void refresh_display(Runner *r) {
         fflush(stdout);
     }
     clear_dirty(r);
+    long long t_sync0 = r->report_dirty ? monotonic_ms() : 0;
     sync_shadow(r, regions, count);
+    long long t_sync = r->report_dirty ? monotonic_ms() : 0;
 
     if (!r->has_fb) {
         return;   /* host build: measurement only, no panel to push to */
     }
 
-    msync(r->base, r->map_len, MS_ASYNC);
+    msync(r->fb_map ? r->fb_map : r->base, r->map_len, MS_ASYNC);
+    if (r->report_dirty) {
+        printf("  refresh_phase diff_ms=%lld sync_ms=%lld msync_ms=%lld\n",
+               t_diff - t_diff0, t_sync - t_sync0, monotonic_ms() - t_sync);
+        fflush(stdout);
+    }
 
     if (r->refresh_mode == REFRESH_IOCTL) {
         int pushed = 0;
