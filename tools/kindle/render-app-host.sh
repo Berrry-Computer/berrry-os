@@ -17,9 +17,21 @@ OUT_DIR="${BERRRY_RENDER_DIR:-$ARTIFACT_DIR/app-review}"
 W="${BERRRY_RENDER_W:-1236}"
 H="${BERRRY_RENDER_H:-1648}"
 
-[ $# -ge 1 ] || { echo "usage: $0 <widget-spec-or-path> [runner flags...]" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: $0 <widget-spec-or-path> [--fixture name|dir] [runner flags...]" >&2; exit 2; }
 SPEC="$1"
 shift
+
+# --fixture points VIBE_DATA at canned data. Most data-driven apps ship no data
+# in the repo, so a plain render only ever exercises their empty state and the
+# interesting paths go unreviewed. Takes a name under tools/kindle/fixtures/ or
+# any directory path.
+DATA_ROOT=""
+if [ "${1:-}" = "--fixture" ] && [ $# -ge 2 ]; then
+  DATA_ROOT="$2"
+  [ -d "$DATA_ROOT" ] || DATA_ROOT="$ROOT/tools/kindle/fixtures/$2"
+  [ -d "$DATA_ROOT" ] || { echo "no such fixture: $2" >&2; exit 2; }
+  shift 2
+fi
 
 [ -x "$RUNNER" ] || "$ROOT/tools/kindle/build-berrry-js-runner.sh" host >/dev/null
 
@@ -56,6 +68,8 @@ mkdir -p "$OUT_DIR/state"
 PGM="$OUT_DIR/$NAME.pgm"
 PNG="$OUT_DIR/$NAME.png"
 LOG="$OUT_DIR/$NAME.log"
+
+[ -n "$DATA_ROOT" ] && set -- --data-root "$DATA_ROOT" "$@"
 
 "$RUNNER" \
   --stdlib "$JS_ROOT/lib/_stdlib.js" \

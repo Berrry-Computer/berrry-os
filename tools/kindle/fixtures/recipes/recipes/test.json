@@ -1,0 +1,27 @@
+{
+  "slug": "test-loaf",
+  "title": "Test Loaf",
+  "servings": "Serves 4",
+  "oven": "200C",
+  "ingredients": [
+    { "amt": "500 g", "item": "strong white flour" },
+    { "amt": "7 g", "item": "instant yeast" },
+    { "amt": "10 g", "item": "fine sea salt" },
+    { "amt": "350 ml", "item": "warm water" }
+  ],
+  "steps": [
+    "Mix the flour, yeast and salt in a large bowl, then pour in the water and bring together into a shaggy dough.",
+    "Knead on an unfloured surface for ten minutes until smooth and elastic, then prove covered for one hour.",
+    "Shape into a round, prove a second time for forty minutes, and slash the top just before baking.",
+    "Bake for thirty five minutes until the base sounds hollow when tapped. Cool on a rack before slicing."
+  ],
+  "matrix": {
+    "colw": [3, 2, 2, 2],
+    "banner": [],
+    "cells": [
+      { "c": 1, "r": [0, 1], "t": "combine dry" },
+      { "c": 2, "r": [0, 3], "t": "knead and prove" },
+      { "c": 3, "r": [2, 3], "t": "bake 200C" }
+    ]
+  }
+}

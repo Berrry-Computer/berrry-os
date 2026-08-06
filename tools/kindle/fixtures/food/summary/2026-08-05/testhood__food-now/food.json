@@ -1,0 +1,11 @@
+{
+  "title": "Test Hood",
+  "subtitle": "dinner tonight",
+  "items": [
+    { "name": "Noodle Bar", "star": true, "open_now": true, "open_hint": "til 11pm", "kind": "ramen", "walk": "4 min", "note": "hand-pulled, cash only" },
+    { "name": "Taqueria Uno", "open_now": true, "open_hint": "til 2am", "kind": "tacos", "walk": "7 min" },
+    { "name": "Slow Pizza", "open_now": false, "open_hint": "opens 5pm", "kind": "pizza", "walk": "3 min" },
+    { "name": "Corner Deli", "kind": "sandwiches", "walk": "2 min" },
+    { "name": "Curry House", "open_now": true, "kind": "indian", "walk": "11 min" }
+  ]
+}

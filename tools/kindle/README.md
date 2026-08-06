@@ -667,3 +667,27 @@ tools/kindle/artifacts/berrry-os-report.txt
 tools/kindle/artifacts/berrry-os-last.pgm
 tools/kindle/artifacts/berrry-os-state-clock-app.json
 ```
+
+## Reviewing widget layout off-device
+
+`render-app-host.sh` renders any widget with the host build of the runner at
+real PW5 geometry (1236x1648 @300dpi) and converts the result to PNG, so layout
+can be reviewed on a Mac without touching the device.
+
+```sh
+tools/kindle/render-app-host.sh app.notes@full
+tools/kindle/render-app-host.sh app.files@full --hit row:0     # dispatch a tap
+tools/kindle/render-app-host.sh app.food@full --fixture food   # canned data
+BERRRY_RENDER_W=600 BERRRY_RENDER_H=800 tools/kindle/render-app-host.sh app.clock@full
+```
+
+`--fixture` takes a directory, or a name under `tools/kindle/fixtures/`, and
+points `VIBE_DATA` at it via the runner's `--data-root`. Most data-driven apps
+(food, recipes, schedule, events...) ship no data in the repo, so without a
+fixture a plain render only ever exercises their empty state — the layout and
+the code you actually changed never run. Two real crashes were missed that way
+during the Kindle app review before this existed.
+
+Note that a widget which throws still prints `render ok`: the exception happens
+inside the JS call and the frame completes. The script greps the log for
+`JS exception` and shouts about it; don't read `render ok` alone as a pass.

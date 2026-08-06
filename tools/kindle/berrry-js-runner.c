@@ -310,6 +310,7 @@ typedef struct {
     TtfFont mono_font;
     TtfFont *active_font;
     char *module_root;
+    char *data_root;   /* --data-root: fixture data for VIBE_DATA */
     size_t map_len;
     int width;
     int height;
@@ -397,6 +398,7 @@ typedef struct {
     const char *widget_path;
     const char *stdlib_path;
     const char *module_root_path;
+    const char *data_root_path;
     const char *out_pgm_path;
     const char *font_path;
     const char *state_path;
@@ -4338,6 +4340,18 @@ static char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing
     const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
     const char *android_vibe_root = "/sdcard/berry-os/vibe";
     const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
+
+    /* --data-root points VIBE_DATA somewhere else so a widget can be reviewed
+     * against fixture data. Most data-driven apps ship no data in the repo, so
+     * a plain render only ever exercises their empty state. */
+    if (r && r->data_root && *r->data_root) {
+        if (strcmp(arg, android_vibe_data) == 0) {
+            return xstrdup(r->data_root);
+        }
+        if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
+            return join_path(r->data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
+        }
+    }
 
     if (strcmp(arg, android_vibe_data) == 0) {
         return join_path(root, "data");
@@ -9239,7 +9253,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -9320,6 +9334,8 @@ static Options parse_options(int argc, char **argv) {
             opts.stdlib_path = argv[++i];
         } else if (strcmp(argv[i], "--module-root") == 0 && i + 1 < argc) {
             opts.module_root_path = argv[++i];
+        } else if (strcmp(argv[i], "--data-root") == 0 && i + 1 < argc) {
+            opts.data_root_path = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
@@ -9434,6 +9450,7 @@ int main(int argc, char **argv) {
         die("could not open framebuffer or fallback buffer");
     }
     r.module_root = infer_module_root(&opts);
+    r.data_root = opts.data_root_path ? xstrdup(opts.data_root_path) : NULL;
     r.refresh_mode = opts.refresh_mode;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
