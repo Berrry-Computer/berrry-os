@@ -98,7 +98,7 @@ module.exports = {
 
     // Everything here used to be hardcoded to the Minimal Phone, so the Kindle
     // reported someone else's hardware. Read the panel and capabilities instead.
-    var kindle = isEinkSlow(env);
+    var kindle = isKindle(env);
     var caps = env.capabilities || {};
     var scr = env.screen || {};
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';

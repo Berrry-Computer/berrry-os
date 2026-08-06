@@ -7,7 +7,7 @@ var _scanDirs = [VIBE_DATA + '/photos'];
 // The scan list used to be Android-only, so the Kindle found nothing at all.
 // Kindle userstore is /mnt/us; screenshots land in its root.
 function scanDirsFor(env) {
-  if (isEinkSlow(env)) {
+  if (isKindle(env)) {
     return ['/mnt/us/pictures', '/mnt/us/photos', '/mnt/us/screenshots', '/mnt/us',
             VIBE_DATA + '/photos'];
   }
@@ -183,11 +183,12 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    // Camera / Rescan live in the navbar's action slot now. The Kindle has no
-    // camera, so offering the action would just bounce off the unsupported
-    // fallback screen.
+    // Camera / Rescan live in the navbar's action slot now. Ask the capability
+    // rather than the platform: offering the action on a device with no camera
+    // just bounces off the unsupported fallback screen.
+    var caps = env.capabilities || {};
     var actions = [{ label: 'Rescan', id: 'rescan' }];
-    if (!isEinkSlow(env)) actions.push({ label: 'Camera', id: 'gocam' });
+    if (caps.camera !== false) actions.push({ label: 'Camera', id: 'gocam' });
     var y = drawHeader(ctx, env, 'Gallery', { actions: actions });
     y += GAP;
 
@@ -203,7 +204,7 @@ module.exports = {
       var lineH = ctx.measureText('Mg').height + GAP;
       centerText(ctx, 'No photos found', H / 2 - lineH, W);
       ctx.setFont(FONT.small);
-      var where = isEinkSlow(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or Pictures';
+      var where = isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or Pictures';
       centerText(ctx, 'Put .jpg/.png files in', H / 2 + GAP, W);
       centerText(ctx, where, H / 2 + GAP + lineH, W);
       return;

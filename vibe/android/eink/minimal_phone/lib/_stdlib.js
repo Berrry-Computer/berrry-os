@@ -1599,8 +1599,21 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
 // True on panels where a sub-second repaint is a visible full-screen flash
 // rather than a cheap partial update (the Kindle). Use it to suppress cursor
 // blink and other decorative ticks; never to skip real content updates.
-function isEinkSlow(env) {
+// Platform identity. Use this for things that are true of the device itself --
+// filesystem layout, hardware names, wording. For "can the device do X", ask
+// env.capabilities instead; that is what it is for.
+function isKindle(env) {
   return !!(env && env.system && env.system.platform === 'kindle');
+}
+
+// "A screen update costs a whole-panel pass." The Kindle refreshes through
+// eips, which takes no region argument, so any change repaints the entire
+// panel (~20ms plus a process spawn) no matter how few pixels moved. Widgets
+// use this to suppress periodic repaints -- a blinking cursor would otherwise
+// flash the whole screen twice a second. Not a synonym for isKindle: it is
+// about refresh cost, and it stops being true if we ever get region updates.
+function isEinkSlow(env) {
+  return isKindle(env);
 }
 
 // --- onInput helpers -------------------------------------------------------

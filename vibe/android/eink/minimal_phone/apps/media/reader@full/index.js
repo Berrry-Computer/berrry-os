@@ -13,7 +13,7 @@ function isTextFile(name) {
 // /mnt/us/documents, which is the whole point of a reader on this device.
 function shelves(env) {
   var dirs = [{ path: VIBE_DATA + '/books', label: 'books' }];
-  if (isEinkSlow(env)) dirs.unshift({ path: '/mnt/us/documents', label: 'documents' });
+  if (isKindle(env)) dirs.unshift({ path: '/mnt/us/documents', label: 'documents' });
   return dirs;
 }
 
