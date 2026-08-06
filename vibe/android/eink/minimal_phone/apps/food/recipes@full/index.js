@@ -82,13 +82,14 @@ function renderList(ctx, env, recipes) {
     ctx.fillText('No recipes in vibe/data/recipes/', PAD, y + GAP);
     return;
   }
-  var rowH = 92;
+  var rowH = uiTouchSize(env, 92, { min: 90, max: 160 });
   scrollList(ctx, env, {
     items: recipes,
     y: y,
     h: H - y - PAD,
     rowH: rowH,
     stateKey: 'listScroll',
+    managed: true,
     renderItem: function (i, x, ry, w) {
       var r = recipes[i];
       ctx.setColor('#000000');
@@ -104,21 +105,19 @@ function renderList(ctx, env, recipes) {
       env.hitZone(x, ry, w, rowH - 4, 'open:' + r.slug);
     }
   });
-  var hit = env.input.hit;
-  if (hit && hit.indexOf('open:') === 0) {
-    env.state.slug = hit.slice(5);
-    env.state.view = 'detail';
-    env.scratch('detPage', 0);
-  }
 }
 
 // ── process matrix (the layout from the source photo) ───────────────────────
 // Ingredients down the left; merged action/process cells flow across the grid.
 // Model in recipe.matrix: { colw:[..per column incl. ingredient col..],
 //   banner:[full-width rows], cells:[{c:gridColIdx, r:[r0,r1], t:text}] }.
-function buildMatrix(ctx, r, w) {
+function buildMatrix(ctx, env, r, w) {
   var m = r.matrix, R = r.ingredients.length, cols = m.colw.length;
-  var Fi = 16, LHi = 20, Fc = 14, LHc = 16, Fb = 17, bH = 30, pad = 6;
+  // These were raw point sizes, so they bypassed the scaled FONT table and
+  // rendered tiny on a 300dpi panel. Scale them like everything else.
+  var Fi = uiSize(16, env), LHi = uiSize(20, env);
+  var Fc = uiSize(14, env), LHc = uiSize(16, env);
+  var Fb = uiSize(17, env), bH = uiSize(30, env), pad = uiSize(6, env);
 
   // scale column weights to available width
   var sum = 0, i;
@@ -207,7 +206,10 @@ function buildMatrix(ctx, r, w) {
 
 // ── detail: paged (page 1 = process matrix, following pages = method) ────────
 // Bigger fonts than a scroll view allows, since each page holds less.
-var MFONT = 20, MLH = 26, MGUT = 34;   // method step font / line height / number gutter
+// Method step font / line height / number gutter, scaled per device.
+function methodMetrics(env) {
+  return { f: uiSize(20, env), lh: uiSize(26, env), gut: uiSize(34, env) };
+}
 
 function metaBlock(ctx, r, innerW) {
   var meta = [];
@@ -221,12 +223,12 @@ function metaBlock(ctx, r, innerW) {
   }};
 }
 
-function matrixPageBlocks(ctx, r, innerW) {
+function matrixPageBlocks(ctx, env, r, innerW) {
   var blocks = [];
   var mb = metaBlock(ctx, r, innerW);
   if (mb) blocks.push(mb);
   if (r.matrix && r.ingredients) {
-    var mx = buildMatrix(ctx, r, innerW);
+    var mx = buildMatrix(ctx, env, r, innerW);
     blocks.push({ h: mx.height, draw: function (x, y) { mx.draw(x, y); } });
   } else {
     // Fallback ingredient list at body font.
@@ -247,7 +249,7 @@ function matrixPageBlocks(ctx, r, innerW) {
   return blocks;
 }
 
-function methodBlocks(ctx, r, innerW) {
+function methodBlocks(ctx, env, r, innerW) {
   var blocks = [];
   blocks.push({ h: FONT.title + GAP, draw: function (x, y) {
     ctx.setColor('#000000'); ctx.setFont(FONT.title);
@@ -257,12 +259,13 @@ function methodBlocks(ctx, r, innerW) {
   var steps = r.steps || [];
   for (var s = 0; s < steps.length; s++) {
     (function (n, txt) {
-      ctx.setFont(MFONT);
-      var lines = wrapText(ctx, txt, innerW - MGUT);
-      blocks.push({ h: lines.length * MLH + GAP + 4, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(MFONT);
+      var MM = methodMetrics(env);
+      ctx.setFont(MM.f);
+      var lines = wrapText(ctx, txt, innerW - MM.gut);
+      blocks.push({ h: lines.length * MM.lh + GAP + 4, draw: function (x, y) {
+        ctx.setColor('#000000'); ctx.setFont(MM.f);
         ctx.fillText(n + '.', x, y);
-        for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + MGUT, y + i * MLH);
+        for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + MM.gut, y + i * MM.lh);
       }});
     })(s + 1, steps[s]);
   }
@@ -303,22 +306,16 @@ function renderDetail(ctx, env, recipes, slug) {
   var contentH = H - contentTop - pagerH - GAP;
 
   // Build pages: matrix (its own page) then paginated method.
-  var pages = [ matrixPageBlocks(ctx, r, innerW) ];
-  var mPages = packPages(methodBlocks(ctx, r, innerW), contentH);
+  var pages = [ matrixPageBlocks(ctx, env, r, innerW) ];
+  var mPages = packPages(methodBlocks(ctx, env, r, innerW), contentH);
   for (var p = 0; p < mPages.length; p++) pages.push(mPages[p]);
   var total = pages.length;
 
-  // Page navigation: swipe L/R, arrow L/R, pager taps.
+  // Page count depends on measured block layout, so publish it for onInput.
   var page = env.scratch('detPage') || 0;
-  var sw = env.input.swipe;
-  if (sw && sw.active) { if (sw.dir === 'left') page++; else if (sw.dir === 'right') page--; }
-  if (env.input.key === 'ArrowRight') page++;
-  if (env.input.key === 'ArrowLeft') page--;
-  var hit = env.input.hit;
-  if (hit === '_page_next') page++;
-  if (hit === '_page_prev') page--;
   if (page < 0) page = 0; if (page > total - 1) page = total - 1;
   env.scratch('detPage', page);
+  env.cache('detTotalPages', total);
 
   ctx.clip(0, contentTop, W, contentH);
   var y = contentTop, blks = pages[page];
@@ -347,14 +344,41 @@ function render(ctx, env) {
     env.state.view = 'detail'; env.state.slug = pslug; env.scratch('paramApplied', 1);
   }
 
-  // Back from detail -> list (before header consumes it in list view)
-  if (env.state.view === 'detail') {
-    if (backPressed(env)) { env.state.view = 'list'; return; }
-    renderDetail(ctx, env, recipes);
-  } else {
-    if (handleBack(env)) return;
-    renderList(ctx, env, recipes);
-  }
+  if (env.state.view === 'detail') renderDetail(ctx, env, recipes);
+  else renderList(ctx, env, recipes);
 }
 
-module.exports = { init: init, render: render };
+// Input is handled here; render() is draw-only. Row ids carry the recipe slug,
+// and the detail page count comes back through env.cache because only render
+// can measure how the method blocks paginate.
+function onInput(events, env) {
+  return eachInputEvent(env, events, function(env) {
+    var s = env.state;
+    var hit = (env.input || {}).hit;
+
+    if (s.view === 'detail') {
+      if (backPressed(env)) { s.view = 'list'; return true; }
+      var total = env.cache('detTotalPages') || 1;
+      var page = env.scratch('detPage') || 0;
+      var before = page;
+      var sw = (env.input || {}).swipe;
+      if (sw && sw.active) { if (sw.dir === 'left') page++; else if (sw.dir === 'right') page--; }
+      if (env.input.key === 'ArrowRight' || hit === '_page_next') page++;
+      if (env.input.key === 'ArrowLeft' || hit === '_page_prev') page--;
+      page = Math.max(0, Math.min(page, total - 1));
+      env.scratch('detPage', page);
+      return page !== before;
+    }
+
+    if (handleBack(env)) return true;
+    if (hit && hit.indexOf('open:') === 0) {
+      s.slug = hit.slice(5);
+      s.view = 'detail';
+      env.scratch('detPage', 0);
+      return true;
+    }
+    return scrollListInput(env, { stateKey: 'listScroll' }).changed;
+  });
+}
+
+module.exports = { init: init, render: render, onInput: onInput };
