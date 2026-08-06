@@ -184,10 +184,6 @@ function visibleItems(items) {
 function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   var id = 'food_' + idx;
   registerHitZone(env, x, y, w, h, id);
-  if (env.input.hit === id && _foodFile) {
-    openMap(env);
-    return true;
-  }
 
   ctx.setColor('#000000');
   ctx.setLineWidth(it.star ? 3 : 1);
@@ -195,38 +191,48 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   ctx.setLineWidth(1);
   if (it.star) ctx.fillRect(x, y, 6, h);
 
-  var pad = 12;
+  var pad = uiSize(12, env, { min: 12, max: 22 });
   var tx = x + pad + (it.star ? 8 : 0);
   var rw = w - (tx - x) - pad;
-  var badgeW = 74;
+  var badgeW = Math.max(74, ctx.measureText('Closes 00:00').width);
   var nameW = rw - badgeW - 8;
 
   ctx.setFont(FONT.body);
   ctx.setColor('#000000');
   ctx.fillText(truncateText(ctx, it.name || 'Food', nameW), tx, y + 8);
 
+  // Badge box and the two detail lines were placed at fixed offsets sized for
+  // an 84px row; once the row scales they no longer line up and the badge was
+  // clipped by the row's top edge. Derive everything from the text metrics.
   var st = statusText(it);
   ctx.setFont(FONT.small);
+  var smallH = ctx.measureText('Mg').height;
+  var badgeH = smallH + GAP;
   var bw = Math.min(badgeW, Math.max(52, ctx.measureText(st).width + 14));
   var bx = x + w - pad - bw;
-  var by = y + 8;
+  var by = y + pad;
+  var bty = by + Math.floor((badgeH - smallH) / 2);
   if (it.open_now === true) {
-    ctx.fillRect(bx, by, bw, 22);
+    ctx.fillRect(bx, by, bw, badgeH);
     ctx.setColor('#ffffff');
-    ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), by + 3);
+    ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), bty);
     ctx.setColor('#000000');
   } else {
-    ctx.strokeRect(bx, by, bw, 22);
-    ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), by + 3);
+    ctx.strokeRect(bx, by, bw, badgeH);
+    ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), bty);
   }
 
+  var lineY = y + pad + badgeH + GAP;
   var line2 = [it.kind, it.walk, it.addr].filter(Boolean).join(' · ');
-  ctx.fillText(truncateText(ctx, line2, rw), tx, y + 38);
+  if (line2) {
+    ctx.fillText(truncateText(ctx, line2, rw), tx, lineY);
+    lineY += smallH + Math.floor(GAP / 2);
+  }
 
   var picks = menuPicks(it);
   var line3 = picks ? ('Meal ideas: ' + picks.slice(0, 3).join(', ')) :
     ('Hours: ' + (it.open_hint || it.hours || (it.verified ? 'verified' : 'unverified')));
-  ctx.fillText(truncateText(ctx, line3, rw), tx, y + 60);
+  ctx.fillText(truncateText(ctx, line3, rw), tx, lineY);
   return false;
 }
 
@@ -243,9 +249,20 @@ module.exports = {
     _menu = null;
   },
 
+  // Input is handled here; render() is draw-only. Tapping any row opens the
+  // map, and the page count comes back through env.cache because only render
+  // knows how many rows fit.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var hit = (env.input || {}).hit;
+      if (hit && hit.indexOf('food_') === 0 && _foodFile) { openMap(env); return true; }
+      return pageListInput(env, { stateKey: 'page' }).changed;
+    });
+  },
+
   render: function(ctx, env) {
     ctx.clear('#ffffff');
-    if (handleBack(env)) return;
 
     var food = freshFood(env);
     var rs = refreshStatus(env);
@@ -277,8 +294,8 @@ module.exports = {
 
     var fpad = uiFooterBottomPad(env);
     var footTop = H - fpad;
-    var rowH = 84;
-    var gap = 8;
+    var rowH = uiTouchSize(env, 84, { min: 82, max: 148 });
+    var gap = GAP;
 
     // Rows that fit with no pager vs. with a pager row reserved at the bottom.
     // Tapping a row opens the map, so there's no separate map button.
@@ -292,16 +309,8 @@ module.exports = {
     // Page state + input (swipe, arrow keys, indicator taps).
     var s = env.state;
     if (s.page == null) s.page = 0;
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left') s.page++;
-      else if (sw.dir === 'right') s.page--;
-    }
-    var pk = env.input.key;
-    if (pk === 'ArrowRight' || pk === 'ArrowDown') s.page++;
-    else if (pk === 'ArrowLeft' || pk === 'ArrowUp') s.page--;
-    if (env.input.hit === '_page_next') s.page++;
-    else if (env.input.hit === '_page_prev') s.page--;
+    // onInput cannot recompute how many rows fit, so publish the page count.
+    env.cache('_pageList:page', { totalPages: totalPages });
     if (s.page < 0) s.page = 0;
     if (s.page >= totalPages) s.page = totalPages - 1;
     var page = s.page;

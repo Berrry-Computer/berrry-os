@@ -74,5 +74,14 @@ elif command -v magick >/dev/null 2>&1; then
 fi
 
 grep -E '^(render ok|hit_zones|screen_dpi|js error|widget error)' "$LOG" || true
+
+# A widget that throws still prints "render ok", because the exception happens
+# inside the JS call and the frame completes. Surface it loudly instead --
+# reading "render ok" as a pass has hidden real crashes during this review.
+if grep -q 'JS exception' "$LOG"; then
+  echo "!! JS EXCEPTION (widget threw; the render above is NOT a pass):"
+  grep -A 5 'JS exception' "$LOG" | head -12
+fi
+
 echo "png=$PNG"
 echo "log=$LOG"
