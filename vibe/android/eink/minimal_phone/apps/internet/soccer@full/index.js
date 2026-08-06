@@ -155,17 +155,44 @@ module.exports = {
     env.timer(15000); // re-check freshness; fetch throttles itself
   },
 
+  // Input is handled here; render() is draw-only. Match rows come from fetched
+  // data only render assembles, so it publishes the row targets via env.cache.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+
+      if (hit && hit.indexOf('tab') === 0 && hit.length <= 5) {
+        var ti = parseInt(hit.slice(3), 10);
+        if (!(ti >= 0 && ti < LEAGUES.length) || s.tab === ti) return false;
+        s.tab = ti;
+        fetchLeague(env, false);
+        return true;
+      }
+
+      if (hit && hit.indexOf('match_') === 0) {
+        var targets = env.cache('matchTargets') || {};
+        var t = targets[hit.slice(6)];
+        if (!t) return false;
+        env.navigate('app.matchdetail@full()', { league: t.league, event: t.event, title: t.title });
+        return true;
+      }
+
+      return scrollListInput(env, { stateKey: 'scroll_' + LEAGUES[s.tab].id }).changed;
+    });
+  },
+
   render: function(ctx, env) {
     var s = env.state;
     var w = env.w, h = env.h;
     ctx.clear('#ffffff');
 
-    if (handleBack(env)) return;
     var y = drawHeader(ctx, env, 'Soccer');
 
     // League tabs
     var tabsY = y + 6;
-    var tabH = 34;
+    var tabH = uiTouchSize(env, 34, { min: 34, max: 64 });
     var n = LEAGUES.length;
     var tw = (w - PAD * 2) / n;
     for (var i = 0; i < n; i++) {
@@ -177,11 +204,8 @@ module.exports = {
       ctx.setColor(active ? '#ffffff' : '#000000');
       var lbl = LEAGUES[i].label;
       var mw = ctx.measureText(lbl).width;
-      ctx.fillText(lbl, tx + (tw - 4 - mw) / 2, tabsY + (tabH - FONT.small) / 2);
+      ctx.fillText(lbl, tx + (tw - 4 - mw) / 2, tabsY + (tabH - ctx.measureText('M').height) / 2);
       env.hitZone(tx, tabsY, tw - 4, tabH, 'tab' + i);
-      if (env.input.hit === 'tab' + i && s.tab !== i) {
-        s.tab = i; fetchLeague(env, false);
-      }
     }
 
     var lg = LEAGUES[s.tab].id;
@@ -199,7 +223,7 @@ module.exports = {
       ctx.fillText('Error: ' + d.error, PAD, listY + 10);
       return;
     }
-    var rowH = 74;
+    var rowH = uiTouchSize(env, 74, { min: 72, max: 128 });
     var listH = h - listY - GAP;
     var visibleRows = Math.max(1, Math.floor(listH / rowH));
     var matches = fillWithPast(d, visibleRows);
@@ -212,37 +236,46 @@ module.exports = {
     // trigger refresh check each render tick
     fetchLeague(env, false);
 
+    var matchTargets = {};
     scrollList(ctx, env, {
       items: matches,
       y: listY,
       h: listH,
       rowH: rowH,
       stateKey: 'scroll_' + lg,
+      managed: true,
       renderItem: function(idx, x, ry, iw) {
         var m = matches[idx];
         var rowId = 'match_' + idx;
         env.hitZone(x, ry, iw, rowH, rowId);
-        if (env.input.hit === rowId && m.id) {
-          var title = lg === 'fifa.world'
-            ? ((m.home ? m.home.abbr : '') + ' vs ' + (m.away ? m.away.abbr : ''))
-            : ((m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : ''));
-          env.navigate('app.matchdetail@full()', { league: lg, event: m.id, title: title });
+        if (m.id) {
+          matchTargets[String(idx)] = {
+            league: lg,
+            event: m.id,
+            title: lg === 'fifa.world'
+              ? ((m.home ? m.home.abbr : '') + ' vs ' + (m.away ? m.away.abbr : ''))
+              : ((m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : ''))
+          };
         }
-        // status badge column (left)
+        // status badge column (left). Its width was a fixed 104px, so at Kindle
+        // scale the kickoff time ran straight into the team names; measure the
+        // widest thing the column can hold instead.
         var live = m.state === 'in';
         ctx.setFont(FONT.small);
         ctx.setColor('#000000');
+        var badgeH = ctx.measureText('Mg').height;
+        var badgeW = Math.max(ctx.measureText('Mmm 00').width, ctx.measureText('00:00pm').width);
         if (m.state === 'pre') {
-          ctx.fillText(shortDate(m.date), x + 4, ry + 17);
-          ctx.fillText(kickoff(m.date), x + 4, ry + 39);
+          ctx.fillText(shortDate(m.date), x + 4, ry + Math.floor(rowH / 2) - badgeH - 2);
+          ctx.fillText(kickoff(m.date), x + 4, ry + Math.floor(rowH / 2) + 2);
         } else {
           var badge = live ? (m.detail || 'LIVE') : shortDate(m.date);
           if (live) ctx.fillCircle(x + 6, ry + rowH / 2, 4);
           var badgeX = x + (live ? 16 : 4);
-          ctx.fillText(badge, badgeX, ry + rowH / 2 - FONT.small / 2);
+          ctx.fillText(badge, badgeX, ry + Math.floor((rowH - badgeH) / 2));
         }
 
-        var colX = x + 104;
+        var colX = x + 4 + badgeW + GAP;
         var scoreX = x + iw - 8;
         // home row
         ctx.setFont(FONT.body);
@@ -263,10 +296,12 @@ module.exports = {
           ctx.fillText(as, scoreX - aw, ry + 36);
         }
         // separator
-        ctx.setColor('#cccccc'); ctx.setLineWidth(1);
+        ctx.setColor('#cccccc'); ctx.setLineWidth(uiControlStroke(env));
         ctx.drawLine(x, ry + rowH - 2, x + iw, ry + rowH - 2);
       }
     });
+    // onInput cannot rebuild the fetched match list, so hand it the targets.
+    env.cache('matchTargets', matchTargets);
   },
 
   destroy: function(env) { env.cancelTimers(); }
