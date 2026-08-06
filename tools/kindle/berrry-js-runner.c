@@ -9569,6 +9569,14 @@ int main(int argc, char **argv) {
     }
 
     if (opts.input_hit_seq) {
+        /* Same reason --hit renders first: without a frame on screen the very
+         * first id in the sequence resolves against empty caches, so a row tap
+         * that depends on render-published targets silently does nothing
+         * (files row:0 returned render=0 on device before this). */
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
         if (dispatch_hit_sequence(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
                                   &active_spec, &active_widget_path, &route_stack,
                                   opts.input_hit_seq) != 0) {
