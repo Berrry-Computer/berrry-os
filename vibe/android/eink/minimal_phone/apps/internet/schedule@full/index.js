@@ -307,9 +307,49 @@ module.exports = {
     _plan = null;
   },
 
+  // Input is handled here; render() is draw-only. Event blocks are laid out
+  // from the plan and the page geometry, so render publishes their detail
+  // payloads and the page count through env.cache.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var input = env.input || {};
+      var hit = input.hit;
+
+      if (hit && hit.indexOf('ev_') === 0) {
+        var targets = env.cache('evTargets') || {};
+        var det = targets[hit];
+        if (!det) return false;
+        env.cacheShared('_eventDetail', det);
+        env.navigate('app.event@full()');
+        return true;
+      }
+
+      if (hit === 'open_map') {
+        var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
+        env.navigate('app.map@full()', { path: mapPath });
+        return true;
+      }
+
+      var pageCount = env.cache('schedPageCount') || 1;
+      var before = _page;
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'left') _page++;
+        else if (sw.dir === 'right') _page--;
+      }
+      if (hit === '_page_next') _page++;
+      if (hit === '_page_prev') _page--;
+      var dotHit = /^_page_dot_(\d+)$/.exec(hit || '');
+      if (dotHit) _page = Number(dotHit[1]) || 0;
+      _page = Math.max(0, Math.min(_page, pageCount - 1));
+      return _page !== before;
+    });
+  },
+
   render: function (ctx, env) {
     ctx.clear('#ffffff');
-    if (handleBack(env)) return;
+
 
     var plan = freshPlan(env);
     var W = env.w, H = env.h;
@@ -366,19 +406,12 @@ module.exports = {
     if (perPage > total) perPage = total;
     var pageCount = Math.ceil(total / perPage);
 
-    // Page changes: swipe left/right or standard page-indicator taps.
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left') _page++;
-      else if (sw.dir === 'right') _page--;
-    }
-    if (env.input.hit === '_page_next') _page++;
-    if (env.input.hit === '_page_prev') _page--;
-    var dotHit = /^_page_dot_(\d+)$/.exec(env.input.hit || '');
-    if (dotHit) _page = Number(dotHit[1]) || 0;
+    // onInput cannot recompute how many tracks fit per page, so publish it.
+    env.cache('schedPageCount', pageCount);
     if (_page < 0) _page = 0;
     if (_page > pageCount - 1) _page = pageCount - 1;
 
+    var evTargets = {};
     var startIdx = _page * perPage;
     var tracks = allTracks.slice(startIdx, startIdx + perPage);
     var n = tracks.length;
@@ -447,11 +480,7 @@ module.exports = {
         // Tappable: push the event detail view (directions / add to calendar).
         var evId = 'ev_' + ti + '_' + ei;
         env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, evId);
-        if (env.input.hit === evId) {
-          env.cacheShared('_eventDetail', eventDetail(env, ev, trk));
-          env.navigate('app.event@full()');
-          return;
-        }
+        evTargets[evId] = eventDetail(env, ev, trk);
 
         // block: white fill, black border
         ctx.setColor('#ffffff');
@@ -498,11 +527,8 @@ module.exports = {
     if (mapH) {
       var bw = 160, bx2 = (W - bw) / 2;
       drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true });
-      if (env.input.hit === 'open_map') {
-        var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
-        env.navigate('app.map@full()', { path: mapPath });
-      }
     }
+    env.cache('evTargets', evTargets);
     drawSchedulePageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
   }
 };

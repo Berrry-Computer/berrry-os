@@ -4375,6 +4375,16 @@ static char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing
         return xstrdup(arg);
     }
 
+    /* Relative paths are the common case for data-driven widgets
+     * (env.fs.read('summary/...')), so --data-root has to cover them too. */
+    if (r && r->data_root && *r->data_root) {
+        char *fixture = join_path(r->data_root, arg);
+        if (!prefer_existing || path_exists(fixture)) {
+            return fixture;
+        }
+        free(fixture);
+    }
+
     char *data_root = join_path(root, "data");
     char *candidate = join_path(data_root, arg);
     free(data_root);
