@@ -25,15 +25,49 @@ function reply(env, text) {
   }
 }
 
+// Option list from params. Shared by render and onInput so the two cannot drift
+// on how o1..o8 / l1..l8 are interpreted.
+function options(p) {
+  var out = [];
+  for (var i = 1; i <= 8; i++) {
+    if (p['o' + i]) out.push({ spec: p['o' + i], label: p['l' + i] || ('Option ' + i) });
+  }
+  return out;
+}
+
 module.exports = {
   name: 'app.pick',
 
+  // Input is handled here; render() is draw-only. The option list is rebuilt
+  // from params exactly as render does, so no handoff is needed.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var p = env.params || {};
+      var opts = options(p);
+      var n = opts.length;
+      if (!n) return false;
+      var page = env.state.page || 0;
+      if (page >= n) page = n - 1;
+      var before = page;
+      var input = env.input || {};
+
+      if (input.hit === 'pick') { reply(env, opts[page].label); return true; }
+
+      if (input.swipe && input.swipe.active) {
+        if (input.swipe.dir === 'left' && page < n - 1) page++;
+        else if (input.swipe.dir === 'right' && page > 0) page--;
+      }
+      if (input.hit === '_page_next' && page < n - 1) page++;
+      if (input.hit === '_page_prev' && page > 0) page--;
+      env.state.page = page;
+      return page !== before;
+    });
+  },
+
   render: function (ctx, env) {
     var p = env.params || {};
-    var opts = [];
-    for (var i = 1; i <= 8; i++) {
-      if (p['o' + i]) opts.push({ spec: p['o' + i], label: p['l' + i] || ('Option ' + i) });
-    }
+    var opts = options(p);
 
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
@@ -55,13 +89,6 @@ module.exports = {
       }
     }
 
-    // --- navigation: swipe + pager arrow taps ---
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'left' && page < n - 1) page++;
-      else if (env.input.swipe.dir === 'right' && page > 0) page--;
-    }
-    if (env.input.hit === '_page_next' && page < n - 1) page++;
-    if (env.input.hit === '_page_prev' && page > 0) page--;
     env.state.page = page;
 
     // --- option label + page count (small caption) ---

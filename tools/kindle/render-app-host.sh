@@ -26,6 +26,8 @@ shift
 # interesting paths go unreviewed. Takes a name under tools/kindle/fixtures/ or
 # any directory path.
 DATA_ROOT=""
+# --params is passed straight through to the runner; named here only so it can
+# sit before the fixture flag in either order.
 if [ "${1:-}" = "--fixture" ] && [ $# -ge 2 ]; then
   DATA_ROOT="$2"
   [ -d "$DATA_ROOT" ] || DATA_ROOT="$ROOT/tools/kindle/fixtures/$2"

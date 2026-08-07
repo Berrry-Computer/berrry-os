@@ -405,6 +405,7 @@ typedef struct {
     const char *stdlib_path;
     const char *module_root_path;
     const char *data_root_path;
+    const char *params_json;
     const char *out_pgm_path;
     const char *font_path;
     const char *state_path;
@@ -6575,6 +6576,39 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     if (opts->param_format) {
         JS_SetPropertyStr(ctx, params, "format", JS_NewString(ctx, opts->param_format));
     }
+    /* --params '{"k":"v"}': params-driven widgets (ask, pick, venue detail) are
+     * otherwise unreachable off-device -- they render only their empty default
+     * because nothing supplies the params a caller would pass. */
+    if (opts->params_json && *opts->params_json) {
+        JSValue parsed = JS_ParseJSON(ctx, opts->params_json, strlen(opts->params_json), "<params>");
+        if (JS_IsException(parsed)) {
+            JSValue ex = JS_GetException(ctx);
+            const char *msg = JS_ToCString(ctx, ex);
+            fprintf(stderr, "bad --params JSON: %s\n", msg ? msg : "?");
+            if (msg) JS_FreeCString(ctx, msg);
+            JS_FreeValue(ctx, ex);
+            JS_FreeValue(ctx, parsed);
+        } else if (JS_IsObject(parsed)) {
+            JSPropertyEnum *tab = NULL;
+            uint32_t n = 0;
+            if (JS_GetOwnPropertyNames(ctx, &tab, &n, parsed, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+                for (uint32_t i = 0; i < n; i++) {
+                    JSValue v = JS_GetProperty(ctx, parsed, tab[i].atom);
+                    const char *k = JS_AtomToCString(ctx, tab[i].atom);
+                    if (k) {
+                        JS_SetPropertyStr(ctx, params, k, JS_DupValue(ctx, v));
+                        JS_FreeCString(ctx, k);
+                    }
+                    JS_FreeValue(ctx, v);
+                    JS_FreeAtom(ctx, tab[i].atom);
+                }
+                js_free(ctx, tab);
+            }
+            JS_FreeValue(ctx, parsed);
+        } else {
+            JS_FreeValue(ctx, parsed);
+        }
+    }
     JS_SetPropertyStr(ctx, env, "params", params);
     JS_SetPropertyStr(ctx, env, "state", load_state(ctx, opts->state_path));
 
@@ -9396,7 +9430,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -9479,6 +9513,8 @@ static Options parse_options(int argc, char **argv) {
             opts.module_root_path = argv[++i];
         } else if (strcmp(argv[i], "--data-root") == 0 && i + 1 < argc) {
             opts.data_root_path = argv[++i];
+        } else if (strcmp(argv[i], "--params") == 0 && i + 1 < argc) {
+            opts.params_json = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {

@@ -36,6 +36,50 @@ module.exports = {
   name: 'app.ask',
   params: {},
 
+  // Input is handled here; render() is draw-only. Choice ids carry their index
+  // into the params-derived option list, which this handler rebuilds the same
+  // way render does.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var p = env.params || {};
+      var opts = choices(p);
+      var multi = p.multi === '1' || p.multi === 'true';
+      var showField = p.free !== '0' && p.free !== 'false';
+      var inline = p._embedId != null;
+      var focused = !inline || p._focused === true;
+      var s = env.state;
+      if (s.draft == null) s.draft = '';
+      if (s.sel == null) s.sel = {};
+      var hit = (env.input || {}).hit;
+
+      function submit() {
+        var picked = multi ? opts.filter(function (_, i) { return s.sel[i]; }) : [];
+        if (s.draft) picked.push(s.draft);
+        if (picked.length) { reply(env, picked.join(', ')); return true; }
+        return false;
+      }
+
+      if (hit && hit.indexOf('opt:') === 0) {
+        var n = parseInt(hit.slice(4), 10);
+        if (!(n >= 0 && n < opts.length)) return false;
+        if (multi) { s.sel[n] = !s.sel[n]; return true; }
+        reply(env, opts[n]);
+        return true;
+      }
+
+      if (hit === 'send') return submit() || true;
+
+      if (showField) {
+        var field = fieldInput(env, s, 'draft', { id: 'fld', focused: focused });
+        if (field.submitted) return submit() || true;
+        if (field.changed) return true;
+      } else if (focused && (env.input || {}).key === 'Enter') {
+        return submit() || true;
+      }
+      return false;
+    });
+  },
+
   render: function (ctx, env) {
     var p = env.params || {};
     var opts = choices(p);
@@ -62,14 +106,17 @@ module.exports = {
     var top = qy + qlines.length * lineH + GAP;
 
     // --- bottom: free-text field + Send (Send also needed for multi) ---
-    var ih = 52, bottomTop = H;
+    var ih = uiTouchSize(env, 52, { min: 52, max: 88 });
+    var bottomTop = H;
     if (showField || multi) {
       bottomTop = H - pad - ih;
-      var sw = 96;
+      ctx.setFont(FONT.body);
+      var sw = Math.max(uiTouchSize(env, 96, { min: 96, max: 160 }), buttonWidth(ctx, 'Send'));
       var fw = W - pad * 2 - (showField ? GAP + sw : 0);
       if (showField) {
-        var draftField = inputField(ctx, env, env.state, 'draft', {
+        inputField(ctx, env, env.state, 'draft', {
           id: 'fld',
+          managed: true,
           x: pad,
           y: bottomTop,
           w: fw,
@@ -77,29 +124,10 @@ module.exports = {
           focused: focused,
           placeholder: p.placeholder || 'Other...'
         });
-        if (draftField.submitted) {
-          var d = env.state.draft;
-          if (multi) {
-            var picked = opts.filter(function (_, i) { return env.state.sel[i]; });
-            if (d) picked.push(d);
-            if (picked.length) reply(env, picked.join(', '));
-          } else if (d) {
-            reply(env, d);
-          }
-        }
-      }
-      if (!showField && focused && env.input.key === 'Enter') {
-        var picked0 = opts.filter(function (_, k) { return env.state.sel[k]; });
-        if (picked0.length) reply(env, picked0.join(', '));
       }
       var bx = showField ? pad + fw + GAP : pad;
       var bwSend = showField ? sw : W - pad * 2;
-      if (drawButton(ctx, env, multi ? 'Send' : 'Send', bx, bottomTop, bwSend, ih, 'send', { filled: true })) {
-        var picked2 = multi ? opts.filter(function (_, j) { return env.state.sel[j]; }) : [];
-        if (env.state.draft) picked2.push(env.state.draft);
-        if (picked2.length) reply(env, picked2.join(', '));
-        else if (!multi && env.state.draft) reply(env, env.state.draft);
-      }
+      drawButton(ctx, env, 'Send', bx, bottomTop, bwSend, ih, 'send', { filled: true });
     }
 
     // --- choices grid (fills the gap between question and field) ---
@@ -131,12 +159,8 @@ module.exports = {
         // Clip the label to the button so a shrunk (cramped) button can never
         // bleed its text over the neighbouring row / field.
         ctx.clip(x, y, bw, bh);
-        var hitBtn = drawButton(ctx, env, label, x, y, bw, bh, 'opt:' + n, { filled: sel });
+        drawButton(ctx, env, label, x, y, bw, bh, 'opt:' + n, { filled: sel });
         ctx.unclip();
-        if (hitBtn) {
-          if (multi) { env.state.sel[n] = !env.state.sel[n]; }
-          else { reply(env, opts[n]); }
-        }
       }
     }
   }
