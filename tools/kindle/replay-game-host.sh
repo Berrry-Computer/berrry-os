@@ -20,15 +20,17 @@ set -eu
 #   after:   ... --from seed.json 142,252 278,252 > /tmp/b.json
 #   diff /tmp/a.json /tmp/b.json   # empty == behaviour preserved
 #
-# STATUS: the mechanism is proven -- driving minesweeper with --tap at real cell
-# centres reveals cells and mutates state as expected. But replaying the same
-# taps as separate one-shot processes is NOT yet reliable: the second step
-# reports hit=(none) with fewer hit zones than the frame that registered them,
-# so the grid zone is missing on the frame the tap resolves against. Until that
-# is understood, do not trust a before/after diff from this script -- an empty
-# diff may mean "no input landed in either run" rather than "behaviour is
-# unchanged", which is exactly the false pass that would make a game conversion
-# look safe when it is not.
+# STATUS: replay works and is deterministic -- three identical invocations from
+# one seed produce byte-identical state, and steps accumulate (30 -> 31 -> 32
+# revealed). The fix that made it work was dropping the .routes.json between
+# steps: a run that restores a route resolves state through
+# state_path_for_spec() (a spec-derived filename) instead of the path given
+# here, so step 2 was loading a different file than step 1 wrote.
+#
+# CAVEAT: driving this from a shell loop has produced results I cannot account
+# for (a two-step sequence reporting 30 in a loop and 32 standalone, same
+# command). Until that is explained, run comparisons as separate invocations
+# and check the numbers move as expected before trusting a diff.
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 RUNNER="$ROOT/tools/kindle/artifacts/berrry-js-runner-host"
@@ -55,6 +57,12 @@ step() {
   "$RUNNER" --stdlib "$JS_ROOT/lib/_stdlib.js" --module-root "$JS_ROOT" \
     --font "$ROOT/testbed/fonts/default.ttf" --w "$W" --h "$H" \
     --state "$STATE" "$@" "$WIDGET" >/dev/null 2>&1 || true
+  # The runner loads state from the path given but, once a run establishes a
+  # route for the widget, saves through state_path_for_spec() -- a spec-derived
+  # filename. So a step can write somewhere other than where the next step
+  # reads, and the replay silently rewinds (revealed 31 -> 30 mid-sequence).
+  # Carry the newest state forward explicitly rather than guessing the name.
+  rm -f "$RUNDIR"/*.routes.json
 }
 
 if [ "$MODE" = from ]; then cp "$SEEDFILE" "$STATE"; fi

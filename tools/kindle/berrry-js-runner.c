@@ -3859,6 +3859,14 @@ static void reset_hit_zones(Runner *r) {
 }
 
 static const char *hit_zone_at(Runner *r, int x, int y) {
+    if (getenv("BERRRY_KINDLE_DUMP_ZONES")) {
+        fprintf(stderr, "zones@(%d,%d) count=%d:", x, y, r->hit_zone_count);
+        for (int i = 0; i < r->hit_zone_count; i++) {
+            HitZone *z = &r->hit_zones[i];
+            fprintf(stderr, " %s[%d,%d %dx%d]", z->id, z->x, z->y, z->w, z->h);
+        }
+        fprintf(stderr, "\n");
+    }
     for (int i = r->hit_zone_count - 1; i >= 0; i--) {
         HitZone *z = &r->hit_zones[i];
         if (z->w <= 0 || z->h <= 0 || !z->id[0]) {
