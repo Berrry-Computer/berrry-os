@@ -14,6 +14,28 @@ var HEADER_H = 80;
 var TOOLBAR_Y = 680, TOOLBAR_H = 80;              // single 80h primary bar
 var STATUS_Y = 760;
 
+// Whole-screen layout. All of the above were fixed pixels for the 600x800
+// phone, so on the 1236x1648 Kindle the map sat as a 600x600 block in the
+// top-left corner with the bottom 55% of the panel blank. Recomputed per frame
+// from the actual screen; onInput calls this too, because cellAtScreen() and
+// the drag hit-tests resolve against exactly these values.
+function layoutScreen(env) {
+  // Two header lines plus breathing room. Floored at the phone's original
+  // 80px -- computing it purely from the font came out at 44 there, which
+  // pulled the map up over the back chevron and the tool status line.
+  var headerH = Math.max(80, FONT.body * 2 + GAP * 2);
+  TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
+  var statusH = FONT.small * 2 + GAP * 3;
+  var availH = env.h - headerH - TOOLBAR_H - statusH - GAP;
+  TILE = Math.max(20, Math.min(Math.floor((env.w - PAD * 2) / VC), Math.floor(availH / VR)));
+  MAP_VW = VC * TILE;
+  MAP_VH = VR * TILE;
+  MAP_X = Math.floor((env.w - MAP_VW) / 2);
+  MAP_Y = headerH;
+  TOOLBAR_Y = MAP_Y + MAP_VH + GAP;
+  STATUS_Y = TOOLBAR_Y + TOOLBAR_H + GAP;
+}
+
 var ZONE_SIZE_MIN = 2;
 var ZONE_SIZE_MAX = 4;
 
@@ -888,16 +910,19 @@ function drawBuildButton(ctx, env, s, x, y, w, h, open) {
   }
   // Show the active build tool (or last-used when INFO is current)
   var btool = (s.tool !== TOOL_INSPECT) ? s.tool : (s.buildTool || TOOL_ROAD);
-  var glyphSz = 38;
+  // Glyph and label were 38px at fixed offsets (y+4, y+h-18) sized for an 80px
+  // bar; once the toolbar scaled, the label fell out of the button.
+  ctx.setFont(FONT.small);
+  var lblH = FONT.small + GAP;
+  var glyphSz = clamp(h - lblH - GAP, 24, 64);
   drawToolGlyph(ctx, btool,
     x + Math.floor((w - glyphSz) / 2),
-    y + 4,
+    y + Math.floor((h - lblH - glyphSz) / 2),
     glyphSz, inv);
-  ctx.setFont(FONT.small);
   ctx.setColor(inv ? '#FFFFFF' : '#000000');
   var lbl = TOOL_LABEL[btool];
   var lm = ctx.measureText(lbl);
-  ctx.fillText(lbl, x + Math.floor((w - lm.width) / 2), y + h - 18);
+  ctx.fillText(lbl, x + Math.floor((w - lm.width) / 2), y + h - lblH);
   ctx.setColor('#000000');
   env.hitZone(x, y, w, h, 'build');
 }
@@ -1017,10 +1042,11 @@ function drawStatusStrip(ctx, env, stats) {
   var netN = stats.income - stats.expense;
   var netStr = (netN >= 0 ? '+$' : '-$') + Math.abs(netN) + '/yr';
   ctx.fillText('Net ' + netStr + '   Jobs ' + stats.jobs + '   Roads ' + stats.roads,
-    PAD, STATUS_Y + 4);
+    PAD, STATUS_Y);
   var msg = s.message || '';
   var msgT = truncateText(ctx, msg, env.w - PAD * 2);
-  ctx.fillText(msgT, PAD, STATUS_Y + 26);
+  // Was a flat 22px apart, which overlapped once FONT.small grew.
+  ctx.fillText(msgT, PAD, STATUS_Y + FONT.small + Math.floor(GAP / 2));
 }
 
 function inspectInfo(s, r, c) {
@@ -1215,44 +1241,32 @@ module.exports = {
     if (env.state.placeSize == null) env.state.placeSize = 2;
   },
 
-  render: function(ctx, env) {
+  // Input lives here; render() is draw-only. layoutScreen() runs first because
+  // tap/drag resolution depends on the same map geometry the drawing uses.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      layoutScreen(env);
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
     var s = env.state;
+    var stats = computeStats(s);
 
     if (env.input.key === 'Escape') {
-      if (s.menu)        { s.menu = null; }
-      else if (s.inspect) { s.inspect = null; }
-      else                { env.back(); return; }
+      if (s.menu)        { s.menu = null; return true; }
+      else if (s.inspect) { s.inspect = null; return true; }
+      else                { env.back(); return true; }
     }
     if (env.input.hit === 'back_btn') {
-      if (s.menu)        { s.menu = null; }
-      else if (s.inspect) { s.inspect = null; }
-      else                { env.back(); return; }
+      if (s.menu)        { s.menu = null; return true; }
+      else if (s.inspect) { s.inspect = null; return true; }
+      else                { env.back(); return true; }
     }
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var stats = computeStats(s);
-    s.pop = stats.pop;
-    s.happiness = stats.happiness;
-
-    s.viewX = clamp(s.viewX, 0, COLS - VC);
-    s.viewY = clamp(s.viewY, 0, ROWS - VR);
-
-    drawCompactHeader(ctx, env, stats);
-    drawViewport(ctx, s);
-    drawDragPreview(ctx, env, s);
-    if (!s.gameOver) env.hitZone(MAP_X, MAP_Y, MAP_VW, MAP_VH, 'map');
-    drawToolbar(ctx, env, s);
-    drawStatusStrip(ctx, env, stats);
-
-    // Popups overlay above toolbar; inspector only when no menu is open
-    if      (s.menu === 'build') drawBuildPopup(ctx, env, s);
-    else if (s.menu === 'game')  drawGamePopup(ctx, env, s);
-    if (!s.menu && s.inspect)    drawInspectorPopover(ctx, env, s);
-
     handlePan(env, s);
-
     var hit = env.input.hit;
     if (hit) {
       if (hit === 'popup_close') {
@@ -1321,28 +1335,60 @@ module.exports = {
       }
     }
 
-    // Keyboard
+    // Keyboard. Digits and letters come through input.text -- the on-screen
+    // keyboard leaves input.key unset for them -- so matching on key made every
+    // tool hotkey, the auto-tick toggle and space-to-advance dead on Kindle.
+    // Arrows and Enter set key and were the only ones that worked.
     var k = env.input.key;
-    if      (k === '1') { s.tool = TOOL_BULLDOZE; s.buildTool = TOOL_BULLDOZE; s.message = 'BULL — drag to clear.'; }
-    else if (k === '2') { s.tool = TOOL_ROAD;     s.buildTool = TOOL_ROAD;     s.message = 'ROAD — drag to lay path.'; }
-    else if (k === '3') { s.tool = TOOL_RES;      s.buildTool = TOOL_RES;      s.message = 'RES — drag to size 2-4.'; }
-    else if (k === '4') { s.tool = TOOL_COM;      s.buildTool = TOOL_COM;      s.message = 'COM — drag to size 2-4.'; }
-    else if (k === '5') { s.tool = TOOL_IND;      s.buildTool = TOOL_IND;      s.message = 'IND — drag to size 2-4.'; }
-    else if (k === '6') { s.tool = TOOL_PARK;     s.buildTool = TOOL_PARK;     s.message = 'PARK — drag to size 2-4.'; }
-    else if (k === '7') { s.tool = TOOL_INSPECT;  s.message = 'INFO — tap tile, drag to pan.'; }
+    var txt = env.input.text || '';
+    if      (txt === '1') { s.tool = TOOL_BULLDOZE; s.buildTool = TOOL_BULLDOZE; s.message = 'BULL — drag to clear.'; }
+    else if (txt === '2') { s.tool = TOOL_ROAD;     s.buildTool = TOOL_ROAD;     s.message = 'ROAD — drag to lay path.'; }
+    else if (txt === '3') { s.tool = TOOL_RES;      s.buildTool = TOOL_RES;      s.message = 'RES — drag to size 2-4.'; }
+    else if (txt === '4') { s.tool = TOOL_COM;      s.buildTool = TOOL_COM;      s.message = 'COM — drag to size 2-4.'; }
+    else if (txt === '5') { s.tool = TOOL_IND;      s.buildTool = TOOL_IND;      s.message = 'IND — drag to size 2-4.'; }
+    else if (txt === '6') { s.tool = TOOL_PARK;     s.buildTool = TOOL_PARK;     s.message = 'PARK — drag to size 2-4.'; }
+    else if (txt === '7') { s.tool = TOOL_INSPECT;  s.message = 'INFO — tap tile, drag to pan.'; }
     else if (k === 'ArrowUp')    s.viewY = clamp(s.viewY - 2, 0, ROWS - VR);
     else if (k === 'ArrowDown')  s.viewY = clamp(s.viewY + 2, 0, ROWS - VR);
     else if (k === 'ArrowLeft')  s.viewX = clamp(s.viewX - 2, 0, COLS - VC);
     else if (k === 'ArrowRight') s.viewX = clamp(s.viewX + 2, 0, COLS - VC);
-    else if (k === 'a' || k === 'A') {
+    else if (txt === 'a' || txt === 'A') {
       s.autoTick = !s.autoTick;
       s.lastAutoTick = env.system.time;
       s.message = 'Auto-tick ' + (s.autoTick ? 'ON' : 'OFF') + '.';
     }
-    else if (k === 'Enter' || k === ' ') {
+    else if (k === 'Enter' || txt === ' ') {
       if (s.gameOver) this._restart(env);
       else this._nextTurn(env, stats);
     }
+    return true;
+  },
+
+  render: function(ctx, env) {
+    var s = env.state;
+    layoutScreen(env);
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    var stats = computeStats(s);
+    s.pop = stats.pop;
+    s.happiness = stats.happiness;
+
+    s.viewX = clamp(s.viewX, 0, COLS - VC);
+    s.viewY = clamp(s.viewY, 0, ROWS - VR);
+
+    drawCompactHeader(ctx, env, stats);
+    drawViewport(ctx, s);
+    drawDragPreview(ctx, env, s);
+    if (!s.gameOver) env.hitZone(MAP_X, MAP_Y, MAP_VW, MAP_VH, 'map');
+    drawToolbar(ctx, env, s);
+    drawStatusStrip(ctx, env, stats);
+
+    // Popups overlay above toolbar; inspector only when no menu is open
+    if      (s.menu === 'build') drawBuildPopup(ctx, env, s);
+    else if (s.menu === 'game')  drawGamePopup(ctx, env, s);
+    if (!s.menu && s.inspect)    drawInspectorPopover(ctx, env, s);
 
     if (s.autoTick && !s.gameOver) {
       env.timer(500);
