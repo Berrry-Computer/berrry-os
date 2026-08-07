@@ -90,6 +90,25 @@ function pcMinCell(env) {
   return uiTouchSize(env, 52, { min: 44, max: 64 });
 }
 
+// The on-screen keyboard sets input.text for letters, digits and space and
+// leaves input.key unset; only named keys (Enter, arrows, Backspace, Escape)
+// set key. Every letter shortcut here was gated on key alone, so on a device
+// without a physical keyboard none of them fired.
+function pcChar(env) {
+  var t = env.input.text;
+  if (t && t.length === 1) return t.toLowerCase();
+  var k = env.input.key;
+  if (k && k.length === 1) return k.toLowerCase();
+  return '';
+}
+
+// Height of the stdlib header band. render publishes what drawHeader actually
+// returned into s._hdrY; this is the fallback for input arriving before the
+// first frame. Map taps resolve against MAP_Y, so the two must agree.
+function pcHeaderY() {
+  return (PAD - 4) + (FONT.back + 14) + GAP + RULE + GAP;
+}
+
 function setMapLayout(env, y) {
   var W = env.w;
   var H = env.h;
@@ -1579,16 +1598,26 @@ function drawCursor(ctx, s) {
 }
 
 // ── Tech screen ──
+// Back to map (don't use handleBack — it calls env.back(), which would leave
+// the game entirely instead of closing the sub-screen).
+function techInput(env, s) {
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return true; }
+  var hit = env.input.hit;
+  if (hit && hit.indexOf('tech:') === 0) {
+    var ti = parseInt(hit.slice(5));
+    s.researching[0] = ti;
+    s.resProgress[0] = 0;
+    s.msg = 'Researching ' + TECHS[ti].name;
+    s.screen = 'map';
+    return true;
+  }
+  return scrollListInput(env, { stateKey: 'techScroll' }).changed;
+}
+
 function drawTechScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'Technology');
-
-  // Back to map (don't use handleBack — it calls env.back())
-  if (backPressed(env) || env.input.key === 'q') {
-    s.screen = 'map';
-    return;
-  }
 
   // Current research status
   ctx.setFont(FONT.body);
@@ -1598,14 +1627,20 @@ function drawTechScreen(ctx, env, s, W, H) {
   } else {
     ctx.fillText('Select a tech to research:', PAD, y);
   }
-  y += 24;
-  ctx.setFont(Math.max(12, FONT.small - 2));
+  y += pcLineH(FONT.body) + 2;
+  var sciFont = Math.max(12, FONT.small - 2);
+  ctx.setFont(sciFont);
   ctx.fillText('Science/turn: ' + s.science[0], PAD, y);
-  y += 24;
+  y += pcLineH(sciFont) + GAP;
 
-  // Tech list with proper touch-sized rows
-  var rowH = 64;
+  // Two text lines per row, so the row has to be tall enough for both at the
+  // current font scale — 64px fixed put the second line through the separator.
+  var techSubFont = FONT.small;
+  var techTop = 6;
+  var rowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 96 }),
+                      techTop + pcLineH(FONT.body) + pcLineH(techSubFont) + techTop);
   scrollList(ctx, env, {
+    managed: true,
     items: TECHS.length,
     y: y,
     h: H - y,
@@ -1630,10 +1665,11 @@ function drawTechScreen(ctx, env, s, W, H) {
       }
 
       ctx.setFont(FONT.body);
-      ctx.fillText('[' + ERA_NAMES[tech.era] + '] ' + tech.name, x + 8, iy + 18);
-      ctx.setFont(FONT.small);
+      ctx.fillText('[' + ERA_NAMES[tech.era] + '] ' + tech.name, x + 8, iy + techTop);
+      ctx.setFont(techSubFont);
       var status = owned ? 'Done' : (available ? 'Cost: ' + tech.cost : 'Needs: ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?'));
-      ctx.fillText(status + '  Unlocks: ' + tech.unlocks, x + 8, iy + 40);
+      ctx.fillText(fitText(ctx, status + '  Unlocks: ' + tech.unlocks, w - 16),
+                   x + 8, iy + techTop + pcLineH(FONT.body));
 
       if (isRes || owned) ctx.setColor('#000000');
       ctx.fillRect(x, iy + rowH - RULE, w, RULE);
@@ -1643,15 +1679,6 @@ function drawTechScreen(ctx, env, s, W, H) {
       }
     }
   });
-
-  // Handle tech selection
-  if (env.input.hit && env.input.hit.startsWith('tech:')) {
-    var ti = parseInt(env.input.hit.slice(5));
-    s.researching[0] = ti;
-    s.resProgress[0] = 0;
-    s.msg = 'Researching ' + TECHS[ti].name;
-    s.screen = 'map';
-  }
 }
 
 // ── City screen art helpers ──
@@ -1970,11 +1997,41 @@ function drawMeter(ctx, x, y, w, label, valStr, frac) {
 }
 
 // ── City screen ──
-function drawCityScreen(ctx, env, s, W, H) {
-  var myCities = [];
-  for (var i = 0; i < s.cities.length; i++) {
-    if (s.cities[i].owner === 0) myCities.push(i);
+function myCityList(s) {
+  var out = [];
+  for (var i = 0; i < s.cities.length; i++) if (s.cities[i].owner === 0) out.push(i);
+  return out;
+}
+
+function cityInput(env, s) {
+  var myCities = myCityList(s);
+  if (myCities.length === 0) { s.screen = 'map'; return true; }
+  if (s.cityIdx >= myCities.length) s.cityIdx = 0;
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return true; }
+
+  var hit = env.input.hit;
+  if (hit && hit.indexOf('pb:') === 0) {
+    var city = s.cities[myCities[s.cityIdx]];
+    var parts = hit.split(':');
+    city.prodType = parts[1];
+    city.prodIdx = parseInt(parts[2]);
+    city.prodProgress = 0;
+    return true;
   }
+
+  // City nav — pager halves, arrow keys, and horizontal swipes, clamped like
+  // the home pager. (Vertical swipes fall through to the build list.)
+  var sw = env.input.swipe;
+  var goPrev = hit === '_page_prev' || env.input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right');
+  var goNext = hit === '_page_next' || env.input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left');
+  if (goPrev && s.cityIdx > 0) { s.cityIdx--; return true; }
+  if (goNext && s.cityIdx < myCities.length - 1) { s.cityIdx++; return true; }
+
+  return scrollListInput(env, { stateKey: 'cityBuildScroll' }).changed;
+}
+
+function drawCityScreen(ctx, env, s, W, H) {
+  var myCities = myCityList(s);
   if (myCities.length === 0) { s.screen = 'map'; return; }
   if (s.cityIdx >= myCities.length) s.cityIdx = 0;
   var ci = myCities[s.cityIdx];
@@ -1984,16 +2041,13 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, city.name);
 
-  // Back to map
-  if (backPressed(env) || env.input.key === 'q') {
-    s.screen = 'map';
-    return;
-  }
-
   var innerX = PAD, innerW = W - PAD * 2;
 
   // ── City panorama banner ──
-  var bannerH = 84;
+  // The banner is a picture, not a text row: keep it a fixed fraction of the
+  // screen height so it stays a readable landscape instead of collapsing to a
+  // wide 84px sliver on a tall panel.
+  var bannerH = clamp(Math.round(H * 0.11), 84, 220);
   var bannerTop = y;
   ctx.setColor('#000000');
   ctx.setLineWidth(RULE);
@@ -2001,7 +2055,8 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setLineWidth(1);
   // Backdrop landscape fills the whole frame (corners covered later by badges);
   // the skyline is inset so buildings never run under those badges.
-  var skyInset = 50;
+  var badgeR = clamp(Math.round(bannerH * 0.24), 20, 44);
+  var skyInset = badgeR * 2 + GAP;
   ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
   drawCityPanorama(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityAdjTerrain(s, city), city.r * 131 + city.c * 17);
   var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
@@ -2010,7 +2065,10 @@ function drawCityScreen(ctx, env, s, W, H) {
   // Pop + defence badges in the reserved corners (white-backed, number over label).
   var defBonus = cityDefBonus(s, ci);
   function badge(bx, by, big, small) {
-    var R = 20, bigF = 16, smallF = 10, gp = 2;
+    var R = badgeR;
+    var bigF = Math.max(12, Math.round(R * 0.8));
+    var smallF = Math.max(9, Math.round(R * 0.5));
+    var gp = 2;
     ctx.setColor('#FFFFFF');
     ctx.fillCircle(bx, by, R);
     ctx.setColor('#000000');
@@ -2026,8 +2084,8 @@ function drawCityScreen(ctx, env, s, W, H) {
     ctx.fillText(small, bx - sm.width / 2, topY + bigF + gp);
   }
   var badgeCy = y + Math.floor(bannerH / 2);
-  badge(innerX + 24, badgeCy, '' + city.pop, 'POP');
-  badge(innerX + innerW - 24, badgeCy, '' + defBonus, 'DEF');
+  badge(innerX + badgeR + 4, badgeCy, '' + city.pop, 'POP');
+  badge(innerX + innerW - badgeR - 4, badgeCy, '' + defBonus, 'DEF');
 
   y += bannerH;
 
@@ -2077,13 +2135,14 @@ function drawCityScreen(ctx, env, s, W, H) {
     { kind: 'gold', val: gold }
   ];
   var cardW = Math.floor((innerW - GAP * 2) / 3);
-  var cardH = 56;
+  var cardH = Math.max(56, pcLineH(FONT.title) + GAP * 2);
+  var glyphSz = Math.round(cardH * 0.5);
   ctx.setLineWidth(RULE);
   for (var c2 = 0; c2 < cards.length; c2++) {
     var cxp = innerX + c2 * (cardW + GAP);
     ctx.setColor('#000000');
     ctx.strokeRect(cxp, y, cardW, cardH);
-    drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - 28) / 2, 28);
+    drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - glyphSz) / 2, glyphSz);
     ctx.setColor('#000000');
     ctx.setFont(FONT.title, 'mono');
     var vs = '+' + cards[c2].val;
@@ -2132,9 +2191,15 @@ function drawCityScreen(ctx, env, s, W, H) {
   var stripH = (myCities.length > 1) ? (RULE + pagerH) : 0;
   var listBottom = H - uiFooterBottomPad(env) - stripH;
 
-  var rowH = uiTouchSize(env, 60, { min: 60, max: 76 });
+  // Same two-line row as the tech list: the name and its stat line both have
+  // to fit, so the row grows with the font rather than staying at 60px.
+  var buildSubFont = Math.max(11, FONT.small - 2);
+  var buildTop = 8;
+  var rowH = Math.max(uiTouchSize(env, 60, { min: 60, max: 96 }),
+                      buildTop + pcLineH(FONT.body) + pcLineH(buildSubFont) + buildTop);
   var listH = listBottom - y;
   scrollList(ctx, env, {
+    managed: true,
     items: builds.length,
     y: y,
     h: listH,
@@ -2163,7 +2228,9 @@ function drawCityScreen(ctx, env, s, W, H) {
       ctx.setLineWidth(1);
       var gcx = icx + iconBox / 2, gcy = icy + iconBox / 2;
       if (isUnit) {
-        var g = scaleCtx(ctx, gcx, gcy, 1.25);
+        // drawUnitIcon draws at radius 14; scale it to whatever the icon tile
+        // ended up being instead of leaving a small glyph in a big box.
+        var g = scaleCtx(ctx, gcx, gcy, (iconBox * 0.44) / 14);
         drawUnitIcon(g, b.idx, gcx, gcy, 14, sel);
       } else {
         drawImprGlyph(ctx, b.idx, gcx, gcy, fg, sel ? '#000000' : '#FFFFFF');
@@ -2173,9 +2240,9 @@ function drawCityScreen(ctx, env, s, W, H) {
       var tx = icx + iconBox + 12;
       ctx.setColor(fg);
       ctx.setFont(FONT.body);
-      ctx.fillText(name, tx, iy + 10);
-      ctx.setFont(Math.max(11, FONT.small - 2));
-      ctx.fillText(sub, tx, iy + 10 + pcLineH(FONT.body));
+      ctx.fillText(name, tx, iy + buildTop);
+      ctx.setFont(buildSubFont);
+      ctx.fillText(sub, tx, iy + buildTop + pcLineH(FONT.body));
 
       // cost / hammer on the right
       ctx.setColor(fg);
@@ -2192,14 +2259,6 @@ function drawCityScreen(ctx, env, s, W, H) {
     }
   });
 
-  // Handle production selection
-  if (env.input.hit && env.input.hit.indexOf('pb:') === 0) {
-    var parts = env.input.hit.split(':');
-    city.prodType = parts[1];
-    city.prodIdx = parseInt(parts[2]);
-    city.prodProgress = 0;
-  }
-
   // Bottom pager strip — shared control (chevrons + dots), like home/terminal.
   if (myCities.length > 1) {
     var stripY = listBottom;
@@ -2207,77 +2266,61 @@ function drawCityScreen(ctx, env, s, W, H) {
     ctx.fillRect(PAD, stripY, W - PAD * 2, RULE);
     drawPageIndicator(ctx, env, s.cityIdx, myCities.length, PAD, stripY + RULE, W - PAD * 2, pagerH);
   }
-
-  // City nav input — pager halves, arrow keys, and horizontal swipes, clamped
-  // like the home pager. (Vertical swipes scroll the build list above.)
-  var sw = env.input.swipe;
-  var goPrev = env.input.hit === '_page_prev' || env.input.key === 'ArrowLeft' || (sw && sw.active && sw.dir === 'right');
-  var goNext = env.input.hit === '_page_next' || env.input.key === 'ArrowRight' || (sw && sw.active && sw.dir === 'left');
-  if (goPrev && s.cityIdx > 0) s.cityIdx--;
-  else if (goNext && s.cityIdx < myCities.length - 1) s.cityIdx++;
 }
 
 // ── Help screen ──
-function drawHelpScreen(ctx, env, s, W, H) {
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'How to Play');
-  y += GAP;
+var HELP_PAGES = [
+  { title: 'CONTROLS', lines: [
+    'Tap your unit to select it.',
+    'Tap an adjacent highlighted tile to move.',
+    'Tap an enemy tile to attack.',
+    'Tap Build with a Settler to found a city.',
+    'Tap Next to cycle units.',
+    'Tap End to finish the turn.',
+    'Open Menu for Tech, City, Help, New.',
+    'Swipe the map to scroll.',
+    'Keyboard shortcuts still work.',
+  ]},
+  { title: 'GAMEPLAY', lines: [
+    'Found cities with Settlers using Build.',
+    'Cities produce units and buildings.',
+    'Research techs to unlock new units.',
+    'Move units into enemies to attack.',
+    'Build ships in a coastal city.',
+    'Move a unit onto a ship to board it.',
+    'Move a loaded ship onto shore to unload.',
+    'Capture all enemy cities to win!',
+  ]},
+  { title: 'UNITS', lines: [
+    'Warrior — basic melee fighter',
+    'Settler — founds new cities',
+    'Archer — ranged attack (2 tiles)',
+    'Spearman — strong defense',
+    'Swordsman — heavy melee',
+    'Horseman — fast (3 moves)',
+    'Knight — armored cavalry',
+    'Catapult — siege (range 3)',
+    'Crossbow — improved ranged',
+    'Musketeer — powerful infantry',
+    'Cannon — heavy siege (range 4)',
+    'Galley — early ship (needs Sailing)',
+    'Frigate — warship (needs Navigation)',
+  ]},
+  { title: 'TERRAIN', lines: [
+    'Plains/Grass — easy to cross',
+    'Forest — slow, +1 defense',
+    'Hills — slow, +2 defense',
+    'Mountain/Ocean — impassable',
+    'Desert — fast, no food',
+    'Swamp — very slow, -1 defense',
+  ]},
+];
 
-  if (backPressed(env) || env.input.key === 'i' || env.input.key === 'q') {
-    s.screen = 'map';
-    return;
-  }
-
-  var pages = [
-    { title: 'CONTROLS', lines: [
-      'Tap your unit to select it.',
-      'Tap an adjacent highlighted tile to move.',
-      'Tap an enemy tile to attack.',
-      'Tap Build with a Settler to found a city.',
-      'Tap Next to cycle units.',
-      'Tap End to finish the turn.',
-      'Open Menu for Tech, City, Help, New.',
-      'Swipe the map to scroll.',
-      'Keyboard shortcuts still work.',
-    ]},
-    { title: 'GAMEPLAY', lines: [
-      'Found cities with Settlers using Build.',
-      'Cities produce units and buildings.',
-      'Research techs to unlock new units.',
-      'Move units into enemies to attack.',
-      'Build ships in a coastal city.',
-      'Move a unit onto a ship to board it.',
-      'Move a loaded ship onto shore to unload.',
-      'Capture all enemy cities to win!',
-    ]},
-    { title: 'UNITS', lines: [
-      'Warrior — basic melee fighter',
-      'Settler — founds new cities',
-      'Archer — ranged attack (2 tiles)',
-      'Spearman — strong defense',
-      'Swordsman — heavy melee',
-      'Horseman — fast (3 moves)',
-      'Knight — armored cavalry',
-      'Catapult — siege (range 3)',
-      'Crossbow — improved ranged',
-      'Musketeer — powerful infantry',
-      'Cannon — heavy siege (range 4)',
-      'Galley — early ship (needs Sailing)',
-      'Frigate — warship (needs Navigation)',
-    ]},
-    { title: 'TERRAIN', lines: [
-      'Plains/Grass — easy to cross',
-      'Forest — slow, +1 defense',
-      'Hills — slow, +2 defense',
-      'Mountain/Ocean — impassable',
-      'Desert — fast, no food',
-      'Swamp — very slow, -1 defense',
-    ]},
-  ];
-
-  // Page navigation
+function helpInput(env, s) {
+  var c = pcChar(env);
+  if (backPressed(env) || c === 'i' || c === 'q') { s.screen = 'map'; return true; }
   if (s.helpPage == null) s.helpPage = 0;
+  var before = s.helpPage;
   var sw = env.input.swipe;
   if (sw && sw.active) {
     if (sw.dir === 'left') s.helpPage++;
@@ -2286,9 +2329,20 @@ function drawHelpScreen(ctx, env, s, W, H) {
   var k = env.input.key;
   if (k === 'ArrowRight' || k === 'ArrowDown') s.helpPage++;
   if (k === 'ArrowLeft' || k === 'ArrowUp') s.helpPage--;
-  if (s.helpPage < 0) s.helpPage = 0;
-  if (s.helpPage >= pages.length) s.helpPage = pages.length - 1;
+  s.helpPage = clamp(s.helpPage, 0, HELP_PAGES.length - 1);
+  return s.helpPage !== before;
+}
 
+function drawHelpScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'How to Play');
+  y += GAP;
+
+
+  if (s.helpPage == null) s.helpPage = 0;
+  s.helpPage = clamp(s.helpPage, 0, HELP_PAGES.length - 1);
+  var pages = HELP_PAGES;
   var pg = pages[s.helpPage];
 
   // Page title
@@ -2404,6 +2458,148 @@ function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
   return y;
 }
 
+// All map-screen input. Runs before render, so it recomputes the map geometry
+// itself -- cellAtScreen resolves taps against MAP_X/MAP_Y/CELL, and if render
+// were the only place those were set, the first tap of a session would resolve
+// against nothing.
+function mapInput(env, s) {
+  if (s.menu && backPressed(env)) { s.menu = null; s.confirmNew = false; return true; }
+  if (handleBack(env)) return true;
+
+  setMapLayout(env, s._hdrY || pcHeaderY());
+  clampView(s);
+
+  var selUnit = (s.curUnit>=0 && s.curUnit<s.units.length) ? s.units[s.curUnit] : null;
+  var key = env.input.key;
+  var ch = pcChar(env);
+
+  if (s.phase==='won'||s.phase==='lost') {
+    if (env.input.hit==='newgame'||ch==='n') { newGame(env); return true; }
+    return false;
+  }
+
+  var canMoveUnit = selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0;
+
+  // WASD/Arrows: directly move unit if one is selected and active, else move cursor
+  if (key==='ArrowUp'||ch==='w') {
+    if (canMoveUnit) {
+      moveUnit(s,s.curUnit,-1,0);
+      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+    } else { s.cursorR=Math.max(0,s.cursorR-1); scrollToCursor(s); }
+  }
+  if (key==='ArrowDown'||ch==='s') {
+    if (canMoveUnit) {
+      moveUnit(s,s.curUnit,1,0);
+      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+    } else { s.cursorR=Math.min(MROWS-1,s.cursorR+1); scrollToCursor(s); }
+  }
+  if (key==='ArrowLeft'||ch==='a') {
+    if (canMoveUnit) {
+      moveUnit(s,s.curUnit,0,-1);
+      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+    } else { s.cursorC=Math.max(0,s.cursorC-1); scrollToCursor(s); }
+  }
+  if (key==='ArrowRight'||ch==='d') {
+    if (canMoveUnit) {
+      moveUnit(s,s.curUnit,0,1);
+      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
+    } else { s.cursorC=Math.min(MCOLS-1,s.cursorC+1); scrollToCursor(s); }
+  }
+
+  // Enter/Space: select unit under cursor, or confirm action
+  if (key==='Enter'||ch===' ') {
+    var ui=unitAt(s,s.cursorR,s.cursorC,-1);
+    if (ui>=0&&s.units[ui].owner===0) {
+      s.curUnit=ui;
+      s.msg='Tap highlighted tile.';
+    }
+  }
+
+  // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
+  if (!s.menu && env.input.hit==='map') {
+    // Nearest hex center to the touch point (Voronoi of centers == the hex grid).
+    var tpx = env.input.touch.x, tpy = env.input.touch.y, tr = -1, tc = -1, bestD = 1e9;
+    for (var pvr = 0; pvr < VIEW_ROWS; pvr++) {
+      for (var pvc = 0; pvc <= VIEW_COLS; pvc++) {
+        var pmr = s.viewR + pvr, pmc = s.viewC + pvc;
+        if (pmr<0||pmr>=MROWS||pmc<0||pmc>=MCOLS) continue;
+        var ccx = tileScreenX(pvc, pmr) + CELL/2, ccy = tileScreenY(pvr) + CELL/2;
+        var ddx = tpx-ccx, ddy = tpy-ccy, dd = ddx*ddx+ddy*ddy;
+        if (dd < bestD) { bestD = dd; tr = pmr; tc = pmc; }
+      }
+    }
+    if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
+      // Ranged units fire first: tap an in-range enemy to shoot it (no melee).
+      var rangedReady = selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0;
+      var tgtUnit = unitAt(s, tr, tc, -1);
+      var enemyInRange = rangedReady && tgtUnit>=0 && s.units[tgtUnit].owner!==0
+        && hexDistance(selUnit.r, selUnit.c, tr, tc) <= UNITS[selUnit.type].range;
+      if (enemyInRange) {
+        rangedAttack(s, s.curUnit, tr, tc);
+        s.cursorR=tr; s.cursorC=tc;
+      } else if (canMoveUnit) {
+        var dr=tr-selUnit.r, dc=tc-selUnit.c;
+        // Adjacent hex — move directly there
+        if (isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
+          moveUnit(s,s.curUnit,dr,dc);
+          s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c;
+        } else if (dr===0&&dc===0) {
+          // Tapped on self — do nothing
+        } else {
+          // Tapped far away — check if it's a unit to select
+          var ui=unitAt(s,tr,tc,-1);
+          if (ui>=0&&s.units[ui].owner===0) { s.curUnit=ui; s.cursorR=tr; s.cursorC=tc; }
+          else { s.cursorR=tr; s.cursorC=tc; }
+        }
+      } else {
+        s.cursorR=tr; s.cursorC=tc;
+        var ui=unitAt(s,tr,tc,-1);
+        if (ui>=0&&s.units[ui].owner===0) {
+          s.curUnit=ui;
+          s.msg='Tap highlighted tile.';
+        }
+      }
+    }
+  }
+
+  // swipe to scroll
+  if (!s.menu && env.input.swipe && env.input.swipe.active) {
+    if (env.input.swipe.dir==='up') s.viewR=Math.min(MROWS-VIEW_ROWS,s.viewR+3);
+    if (env.input.swipe.dir==='down') s.viewR=Math.max(0,s.viewR-3);
+    if (env.input.swipe.dir==='left') s.viewC=Math.min(MCOLS-VIEW_COLS,s.viewC+3);
+    if (env.input.swipe.dir==='right') s.viewC=Math.max(0,s.viewC-3);
+  }
+
+  // button actions
+  if (env.input.hit==='build'||ch==='b') {
+    if (selUnit&&selUnit.type===U_SETTLER&&!selUnit.done) foundCity(s,s.curUnit);
+  }
+  if (env.input.hit==='shoot'||ch==='r') {
+    if (selUnit&&UNITS[selUnit.type].range>0&&!selUnit.done) rangedAttack(s,s.curUnit,s.cursorR,s.cursorC);
+  }
+  if (env.input.hit==='next'||ch==='n') {
+    if (!nextUnit(s)) s.msg='All units done. Tap End.';
+  }
+  if (env.input.hit==='wait'||ch==='f') {
+    if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. Tap End.'; }
+    s.menu = null;
+  }
+  if (env.input.hit==='endturn'||ch==='e') endTurn(s);
+  if (env.input.hit==='btn_menu') { s.menu = s.menu === 'game' ? null : 'game'; s.confirmNew=false; }
+  if (env.input.hit==='menu_scrim') { s.menu=null; s.confirmNew=false; }
+  if (env.input.hit==='menu_tech'||ch==='t') { s.screen='tech'; s.menu=null; s.confirmNew=false; }
+  if (env.input.hit==='menu_city'||ch==='c') { s.screen='city'; s.menu=null; s.confirmNew=false; }
+  if (env.input.hit==='menu_help'||ch==='i') { s.screen='help'; s.menu=null; s.helpScroll=0; s.confirmNew=false; }
+  // New game with confirmation
+  if (env.input.hit==='menu_new'||ch==='g') {
+    if (s.confirmNew) { newGame(env); }
+    else { s.confirmNew=true; s.menu='game'; s.msg='Tap New again to start a new game.'; }
+  } else if (env.input.hit||key||ch) {
+    s.confirmNew=false;
+  }
+  return true;
+}
+
 // ── Main ──
 module.exports = {
   name: 'app.paperciv',
@@ -2411,6 +2607,17 @@ module.exports = {
   init(env) {
     initState(env, { phase: null });
     if (!env.state.phase) newGame(env);
+  },
+
+  onInput(events, env) {
+    var s = env.state;
+    normalizeTouchHints(s);
+    return eachInputEvent(env, events, function (env) {
+      if (s.screen === 'tech') return techInput(env, s);
+      if (s.screen === 'city') return cityInput(env, s);
+      if (s.screen === 'help') return helpInput(env, s);
+      return mapInput(env, s);
+    });
   },
 
   render(ctx, env) {
@@ -2432,8 +2639,8 @@ module.exports = {
 
     // Header is the stats/control strip: Back + full-word stats + Menu.
     var hdrY = drawPaperCivHeader(ctx, env, s, p0c, p0u);
-    if (s.menu && backPressed(env)) { s.menu = null; return; }
-    if (handleBack(env)) return;
+    // Publish the header height mapInput sizes the map against.
+    s._hdrY = hdrY;
     setMapLayout(env, hdrY);
     if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
       centerViewOnFocus(s);
@@ -2585,7 +2792,6 @@ module.exports = {
       centerText(ctx, 'Turn '+s.turn, vbY+82, W);
       var ngW = buttonWidth(ctx, 'New Game');
       drawButton(ctx, env, 'New Game', Math.floor((W - ngW) / 2), vbY+112, ngW, 52, 'newgame');
-      if (env.input.hit==='newgame'||env.input.key==='n') newGame(env);
       return;
     }
 
@@ -2664,128 +2870,6 @@ module.exports = {
     if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
     if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY, selUnit);
 
-    // ── Input ──
-    var key = env.input.key;
-    var canMoveUnit = selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0;
-
-    // WASD/Arrows: directly move unit if one is selected and active, else move cursor
-    if (key==='ArrowUp'||key==='w') {
-      if (canMoveUnit) {
-        moveUnit(s,s.curUnit,-1,0);
-        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-      } else { s.cursorR=Math.max(0,s.cursorR-1); scrollToCursor(s); }
-    }
-    if (key==='ArrowDown'||key==='s') {
-      if (canMoveUnit) {
-        moveUnit(s,s.curUnit,1,0);
-        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-      } else { s.cursorR=Math.min(MROWS-1,s.cursorR+1); scrollToCursor(s); }
-    }
-    if (key==='ArrowLeft'||key==='a') {
-      if (canMoveUnit) {
-        moveUnit(s,s.curUnit,0,-1);
-        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-      } else { s.cursorC=Math.max(0,s.cursorC-1); scrollToCursor(s); }
-    }
-    if (key==='ArrowRight'||key==='d') {
-      if (canMoveUnit) {
-        moveUnit(s,s.curUnit,0,1);
-        s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-      } else { s.cursorC=Math.min(MCOLS-1,s.cursorC+1); scrollToCursor(s); }
-    }
-
-    // Enter/Space: select unit under cursor, or confirm action
-    if (key==='Enter'||key===' ') {
-      var ui=unitAt(s,s.cursorR,s.cursorC,-1);
-      if (ui>=0&&s.units[ui].owner===0) {
-        s.curUnit=ui;
-        s.msg='Tap highlighted tile.';
-      }
-    }
-
-    // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
-    if (!s.menu && env.input.hit==='map') {
-      // Nearest hex center to the touch point (Voronoi of centers == the hex grid).
-      var tpx = env.input.touch.x, tpy = env.input.touch.y, tr = -1, tc = -1, bestD = 1e9;
-      for (var pvr = 0; pvr < VIEW_ROWS; pvr++) {
-        for (var pvc = 0; pvc <= VIEW_COLS; pvc++) {
-          var pmr = s.viewR + pvr, pmc = s.viewC + pvc;
-          if (pmr<0||pmr>=MROWS||pmc<0||pmc>=MCOLS) continue;
-          var ccx = tileScreenX(pvc, pmr) + CELL/2, ccy = tileScreenY(pvr) + CELL/2;
-          var ddx = tpx-ccx, ddy = tpy-ccy, dd = ddx*ddx+ddy*ddy;
-          if (dd < bestD) { bestD = dd; tr = pmr; tc = pmc; }
-        }
-      }
-      if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
-        // Ranged units fire first: tap an in-range enemy to shoot it (no melee).
-        var rangedReady = selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0;
-        var tgtUnit = unitAt(s, tr, tc, -1);
-        var enemyInRange = rangedReady && tgtUnit>=0 && s.units[tgtUnit].owner!==0
-          && hexDistance(selUnit.r, selUnit.c, tr, tc) <= UNITS[selUnit.type].range;
-        if (enemyInRange) {
-          rangedAttack(s, s.curUnit, tr, tc);
-          s.cursorR=tr; s.cursorC=tc;
-        } else if (canMoveUnit) {
-          var dr=tr-selUnit.r, dc=tc-selUnit.c;
-          // Adjacent hex — move directly there
-          if (isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
-            moveUnit(s,s.curUnit,dr,dc);
-            s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c;
-          } else if (dr===0&&dc===0) {
-            // Tapped on self — do nothing
-          } else {
-            // Tapped far away — check if it's a unit to select
-            var ui=unitAt(s,tr,tc,-1);
-            if (ui>=0&&s.units[ui].owner===0) { s.curUnit=ui; s.cursorR=tr; s.cursorC=tc; }
-            else { s.cursorR=tr; s.cursorC=tc; }
-          }
-        } else {
-          s.cursorR=tr; s.cursorC=tc;
-          var ui=unitAt(s,tr,tc,-1);
-          if (ui>=0&&s.units[ui].owner===0) {
-            s.curUnit=ui;
-            s.msg='Tap highlighted tile.';
-          }
-        }
-      }
-    }
-
-    // swipe to scroll
-    if (!s.menu && env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir==='up') s.viewR=Math.min(MROWS-VIEW_ROWS,s.viewR+3);
-      if (env.input.swipe.dir==='down') s.viewR=Math.max(0,s.viewR-3);
-      if (env.input.swipe.dir==='left') s.viewC=Math.min(MCOLS-VIEW_COLS,s.viewC+3);
-      if (env.input.swipe.dir==='right') s.viewC=Math.max(0,s.viewC-3);
-    }
-
-    // button actions
-    if (env.input.hit==='build'||key==='b') {
-      if (selUnit&&selUnit.type===U_SETTLER&&!selUnit.done) foundCity(s,s.curUnit);
-    }
-    if (env.input.hit==='shoot'||key==='r') {
-      if (selUnit&&UNITS[selUnit.type].range>0&&!selUnit.done) rangedAttack(s,s.curUnit,s.cursorR,s.cursorC);
-    }
-    if (env.input.hit==='next'||key==='n') {
-      if (!nextUnit(s)) s.msg='All units done. Tap End.';
-    }
-    if (env.input.hit==='wait'||key==='f') {
-      if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. Tap End.'; }
-      s.menu = null;
-    }
-    if (env.input.hit==='endturn'||key==='e') endTurn(s);
-    if (env.input.hit==='btn_menu') { s.menu = s.menu === 'game' ? null : 'game'; s.confirmNew=false; }
-    if (env.input.hit==='menu_scrim') { s.menu=null; s.confirmNew=false; }
-    if (env.input.hit==='menu_tech'||key==='t') { s.screen='tech'; s.menu=null; s.confirmNew=false; }
-    if (env.input.hit==='menu_city'||key==='c') { s.screen='city'; s.menu=null; s.confirmNew=false; }
-    if (env.input.hit==='menu_help'||key==='i') { s.screen='help'; s.menu=null; s.helpScroll=0; s.confirmNew=false; }
-    // New game with confirmation
-    if (env.input.hit==='menu_new'||key==='g') {
-      if (s.confirmNew) { newGame(env); }
-      else { s.confirmNew=true; s.menu='game'; s.msg='Tap New again to start a new game.'; }
-    } else if (env.input.hit||key) {
-      s.confirmNew=false;
-    }
-    if (env.input.hit==='newgame') newGame(env);
   },
 
   destroy(env) { env.cancelTimers(); }
