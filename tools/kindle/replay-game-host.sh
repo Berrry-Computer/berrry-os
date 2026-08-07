@@ -67,7 +67,7 @@ step() {
   # looked like the tool disagreeing with itself.
   if ! "$RUNNER" --stdlib "$JS_ROOT/lib/_stdlib.js" --module-root "$JS_ROOT" \
     --font "$ROOT/testbed/fonts/default.ttf" --w "$W" --h "$H" \
-    --state "$STATE" "$@" "$WIDGET" >"$RUNDIR/step.log" 2>&1; then
+    --state "$STATE" --no-restore "$@" "$WIDGET" >"$RUNDIR/step.log" 2>&1; then
     echo "step failed: $* (exit $?)" >&2
     tail -n 20 "$RUNDIR/step.log" >&2
     exit 1
@@ -77,11 +77,10 @@ step() {
     grep -A 5 'JS exception' "$RUNDIR/step.log" | head -12 >&2
     exit 1
   fi
-  # The runner loads state from the path given but, once a run establishes a
-  # route for the widget, saves through state_path_for_spec() -- a spec-derived
-  # filename. So a step can write somewhere other than where the next step
-  # reads, and the replay silently rewinds (revealed 31 -> 30 mid-sequence).
-  # Carry the newest state forward explicitly rather than guessing the name.
+  # --no-restore above is the real fix (an established route makes the runner
+  # resolve state through state_path_for_spec() instead of --state, so a step
+  # reads a different file than the last one wrote). Clearing the route file too
+  # keeps this working with an older runner.
   rm -f "$RUNDIR"/*.routes.json
 }
 

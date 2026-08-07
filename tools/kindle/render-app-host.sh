@@ -35,6 +35,12 @@ if [ "${1:-}" = "--fixture" ] && [ $# -ge 2 ]; then
   shift 2
 fi
 
+# Point the runner at the same symbol fallback fonts the device extension
+# ships. Without this the host review renders '?' for every symbol glyph while
+# the device renders them fine -- which invites "fixing" text that was never
+# broken. Reviewing what the device actually shows is the whole point.
+export BERRRY_KINDLE_FONTS_DIR="${BERRRY_KINDLE_FONTS_DIR:-$ROOT/testbed/fonts}"
+
 [ -x "$RUNNER" ] || "$ROOT/tools/kindle/build-berrry-js-runner.sh" host >/dev/null
 
 # Accept a spec (app.notes@full) as well as a path; the runner only takes paths.
@@ -71,6 +77,13 @@ PGM="$OUT_DIR/$NAME.pgm"
 PNG="$OUT_DIR/$NAME.png"
 LOG="$OUT_DIR/$NAME.log"
 
+# Drop any route left by a previous render. When a route is restored the runner
+# resolves state through state_path_for_spec() (a spec-derived filename) instead
+# of the --state path, so a seeded state is silently ignored and you review the
+# widget's empty screen while believing you seeded it. Each review render is
+# meant to stand alone anyway.
+rm -f "$OUT_DIR/state/$NAME.routes.json"
+
 [ -n "$DATA_ROOT" ] && set -- --data-root "$DATA_ROOT" "$@"
 
 "$RUNNER" \
@@ -80,6 +93,7 @@ LOG="$OUT_DIR/$NAME.log"
   --w "$W" --h "$H" \
   --out-pgm "$PGM" \
   --state "$OUT_DIR/state/$NAME.json" \
+  --no-restore \
   "$@" \
   "$WIDGET" > "$LOG" 2>&1 || { tail -n 40 "$LOG" >&2; exit 1; }
 

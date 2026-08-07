@@ -131,8 +131,34 @@ module.exports = {
     });
   },
 
+  // Input lives here; render() is draw-only.
+  //
+  // The grid resolves a tap to a cell from geometry only render can compute, so
+  // render publishes s._ox/_oy/_cellSz. Those sit in persisted state, which is
+  // what makes this safe when onInput runs before the first render of a session
+  // -- the values survive from the last one.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = env.input.hit;
+      if (!hit) return false;
+
+      if (!s.board) {
+        // Menu screen
+        if (hit === 'diff_easy') { self._startGame(env, 'easy'); return true; }
+        if (hit === 'diff_medium') { self._startGame(env, 'medium'); return true; }
+        if (hit === 'diff_hard') { self._startGame(env, 'hard'); return true; }
+        return false;
+      }
+
+      self._handleInput(env);
+      return true;
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
     var s = env.state;
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
@@ -243,9 +269,6 @@ module.exports = {
     drawButton(ctx, env, 'Menu', fx, layout.footerY, sideW, btnH, 'menu', {});
     drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true} : {});
     drawButton(ctx, env, 'New', fx + sideW + colGap + modeW + colGap, layout.footerY, sideW, btnH, 'newgame', {});
-
-    // Handle input
-    this._handleInput(env);
   },
 
   _drawMenu: function(ctx, env, y) {
@@ -255,7 +278,10 @@ module.exports = {
     var btnH = uiTouchSize(env, 62, { min: 56, max: 84 });
     var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4 });
     var blockH = FONT.title + gap * 2 + btnH * 3 + gap * 2;
-    var by = y + Math.max(GAP * 3, Math.floor((env.h - y - blockH) * 0.24));
+    // Optically centre the block in the free area. 0.24 was tuned for the
+    // 800px phone; on the 1648px Kindle it stranded the buttons in the top
+    // third with ~760px of blank screen underneath.
+    var by = y + Math.max(GAP * 3, Math.floor((env.h - y - blockH) * 0.38));
     centerText(ctx, 'Choose Difficulty', by, W);
 
     var bx = Math.floor((W - btnW) / 2);
@@ -264,11 +290,6 @@ module.exports = {
     drawButton(ctx, env, 'Easy (8x10, 10 mines)', bx, by, btnW, btnH, 'diff_easy', {});
     drawButton(ctx, env, 'Medium (10x14, 25)', bx, by + btnH + gap, btnW, btnH, 'diff_medium', {});
     drawButton(ctx, env, 'Hard (12x16, 45)', bx, by + (btnH + gap) * 2, btnW, btnH, 'diff_hard', {});
-
-    var hit = env.input.hit;
-    if (hit === 'diff_easy') this._startGame(env, 'easy');
-    else if (hit === 'diff_medium') this._startGame(env, 'medium');
-    else if (hit === 'diff_hard') this._startGame(env, 'hard');
   },
 
   _startGame: function(env, diff) {

@@ -409,6 +409,7 @@ typedef struct {
     const char *out_pgm_path;
     const char *font_path;
     const char *state_path;
+    int no_restore;
     const char *param_format;
     const char *input_hit;
     const char *input_hit_seq;
@@ -1190,6 +1191,12 @@ static TtfFont *build_fallback_chain(const char *fonts_dir) {
     }
 
     const char *defaults[] = {
+        /* Plain NotoSansSymbols.ttf first: it is the name used in vibe/fonts
+         * and testbed/fonts, and it is the only face here that covers U+2691
+         * (the flag minesweeper draws). Leaving it out meant a fonts dir with
+         * no fallback.conf silently lost glyphs the device renders fine. The
+         * -Subsetted names are Android's. */
+        "NotoSansSymbols.ttf",
         "NotoSansSymbols2-Regular.ttf",
         "NotoEmoji.ttf",
         "NotoSansSymbols-Regular-Subsetted.ttf",
@@ -7267,6 +7274,14 @@ static int restore_route_session(JSContext *ctx, Runner *r, const Options *opts,
     if (!opts || !opts->state_path || !*opts->state_path) {
         return 0;
     }
+    // --no-restore: load exactly the --state file given, ignoring any route
+    // left beside it. Restoring a route swaps state_path to a spec-derived
+    // name, so an explicitly seeded state was being silently discarded and the
+    // widget rendered its empty screen instead. That is right for an
+    // interactive session resuming itself and wrong for a one-shot render.
+    if (opts->no_restore) {
+        return 0;
+    }
     char *path = route_session_path_for_state(opts->state_path);
     if (!path || !file_exists(path)) {
         free(path);
@@ -9560,6 +9575,8 @@ static Options parse_options(int argc, char **argv) {
             opts.font_path = argv[++i];
         } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
             opts.state_path = argv[++i];
+        } else if (strcmp(argv[i], "--no-restore") == 0) {
+            opts.no_restore = 1;
         } else if (strcmp(argv[i], "--hit") == 0 && i + 1 < argc) {
             opts.input_hit = argv[++i];
         } else if (strcmp(argv[i], "--hit-seq") == 0 && i + 1 < argc) {
