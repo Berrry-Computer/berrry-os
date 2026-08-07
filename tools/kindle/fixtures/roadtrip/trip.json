@@ -1,0 +1,10 @@
+{
+  "title": "Coast Run",
+  "items": [
+    { "title": "San Francisco — start", "note": "Fill up before the bridge. Coffee at the Ferry Building.", "lat": 37.7955, "lon": -122.3937 },
+    { "drive": "1h 10m · 55 mi", "title": "Half Moon Bay", "note": "Beach stop, short walk to the bluffs.", "lat": 37.4636, "lon": -122.4286 },
+    { "drive": "1h 45m · 70 mi", "title": "Santa Cruz", "note": "Boardwalk, then the west cliff road.", "lat": 36.9741, "lon": -122.0308 },
+    { "drive": "2h 05m · 95 mi", "title": "Big Sur — Bixby Bridge", "note": "Pull-out on the north side has the classic view. Fog usually clears by noon.", "lat": 36.3715, "lon": -121.9016 },
+    { "drive": "50m · 30 mi", "title": "Carmel", "note": "Overnight.", "lat": 36.5552, "lon": -121.9233 }
+  ]
+}

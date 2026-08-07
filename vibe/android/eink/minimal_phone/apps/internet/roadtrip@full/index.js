@@ -42,7 +42,21 @@ function wrap(ctx, text, maxW) {
   return lines;
 }
 
+// Row metrics. These were raw pixel constants (20/26/42/38) while the FONT
+// table scales with DPI, so on a 300dpi panel every line was taller than the
+// space reserved for it: titles overlapped their notes, drive legs collided
+// with each other, and the section header ran off the top. Derive them from
+// the measured text instead.
 var NOTE_LINE = 20, TITLE_H = 26, HEADER_H = 42, LEG_H = 38;
+function syncMetrics(ctx) {
+  ctx.setFont(FONT.small);
+  NOTE_LINE = ctx.measureText('Mg').height + 4;
+  ctx.setFont(FONT.body);
+  TITLE_H = ctx.measureText('Mg').height + 8;
+  ctx.setFont(FONT.title);
+  HEADER_H = ctx.measureText('Mg').height + 16;
+  LEG_H = NOTE_LINE * 2 + 8;
+}
 
 // ---- location awareness -------------------------------------------------
 // Kick off a fix and stash it on env.cache. get() gives the immediate
@@ -174,7 +188,17 @@ module.exports = {
     }
   },
 
+  // Input is handled here; render() is draw-only. Page count comes back through
+  // env.cache because only render can measure how the rows paginate.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      return pageListInput(env, { stateKey: 'page' }).changed;
+    });
+  },
+
   render: function (ctx, env) {
+    syncMetrics(ctx);
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -189,7 +213,9 @@ module.exports = {
     }
 
     // left band holds the time column (arrival times + drive legs), line at its edge
-    var timeW = 80, lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
+    ctx.setFont(FONT.small);
+    var timeW = Math.max(80, ctx.measureText('00h 00m').width + GAP);
+    var lineX = PAD + timeW, cx = lineX + 18, cw = W - cx - PAD;
 
     // --- location: mark where you are + build a live status line ---
     var fix = getFix(env);
@@ -204,14 +230,14 @@ module.exports = {
         if (trip.items[p].lat != null) trip.items[p]._passed = true;
       var here = trip.items[near.idx];
       var eta = etaMins(trip.items, near.idx);
-      var whenFix = fix.age != null ? ' · ' + agoStr(fix.age) : '';
+      var whenFix = fix.age != null ? ' - ' + agoStr(fix.age) : '';
       if (eta > 0) {
         var eh = Math.floor(eta / 60), em = eta % 60;
         var etaS = eh ? (eh + 'h' + (em ? ('0' + em).slice(-2) : '')) : (em + 'm');
-        locLine = '▶ Near ' + here.title.split('—')[0].trim() +
-          ' · ~' + etaS + ' driving to Ashland' + whenFix;
+        locLine = '> Near ' + here.title.split('—')[0].trim() +
+          ' - ~' + etaS + ' driving to Ashland' + whenFix;
       } else {
-        locLine = '▶ You’re in Ashland' + whenFix;
+        locLine = "> You're in Ashland" + whenFix;
       }
     }
 
@@ -246,18 +272,9 @@ module.exports = {
     var pages = paginate(rows, viewH);
     var totalPages = pages.length;
 
-    // --- input: swipe / arrows / pager taps ---
+    // onInput cannot re-measure how the rows paginate, so publish the count.
+    env.cache('_pageList:page', { totalPages: totalPages });
     var pg = env.state.page || 0;
-    var sw = env.input && env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left') pg++;
-      if (sw.dir === 'right') pg--;
-    }
-    var k = env.input && env.input.key;
-    if (k === 'ArrowRight' || k === 'ArrowDown') pg++;
-    if (k === 'ArrowLeft' || k === 'ArrowUp') pg--;
-    if (env.input && env.input.hit === '_page_next') pg++;
-    if (env.input && env.input.hit === '_page_prev') pg--;
     if (pg < 0) pg = 0;
     if (pg > totalPages - 1) pg = totalPages - 1;
     env.state.page = pg;
@@ -295,11 +312,16 @@ module.exports = {
       if (d.drive) {
         ctx.setFont(FONT.small); ctx.setColor('#000000');
         var seg = String(d.drive).split('·');
-        var t1 = '↓ ' + seg[0].trim();               // drive time
+        var t1 = 'v ' + seg[0].trim();               // drive time
         var t2 = seg[1] ? seg[1].trim() : '';         // distance
+        // The second line sat at a fixed +20, which is inside the first line
+        // once the font scales; step by the measured line height instead.
         var w1 = ctx.measureText(t1).width;
         ctx.fillText(t1, lineX - 10 - w1, ry + 2);
-        if (t2) { var w2 = ctx.measureText(t2).width; ctx.fillText(t2, lineX - 10 - w2, ry + 20); }
+        if (t2) {
+          var w2 = ctx.measureText(t2).width;
+          ctx.fillText(t2, lineX - 10 - w2, ry + 2 + NOTE_LINE);
+        }
       }
 
       var cTop = ry + (d.drive ? LEG_H : 0);
@@ -316,7 +338,7 @@ module.exports = {
         else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
       }
       ctx.setFont(FONT.body); ctx.setColor('#000000');
-      var pre = d._here ? '▶ ' : (d._passed ? '✓ ' : (d.star ? '★ ' : ''));
+      var pre = d._here ? '> ' : (d._passed ? 'x ' : (d.star ? '* ' : ''));
       ctx.fillText(pre + d.title, cx, cTop + 3);
       if (d._nl && d._nl.length) {
         ctx.setFont(FONT.small);
