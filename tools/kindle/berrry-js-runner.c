@@ -293,12 +293,18 @@ typedef struct {
     int bell_pending;
 } KindleTerminal;
 
-typedef struct {
+typedef struct TtfFont {
     stbtt_fontinfo info;
     unsigned char *data;
     size_t len;
     int loaded;
     char path[512];
+    /* Symbol fallback chain, mirroring app/jni/font.c on the Android side: if
+     * the primary face has no glyph for a codepoint, walk the chain before
+     * giving up. Without it every arrow, check, star and suit drew as a blank
+     * or a box on Kindle, which is why widgets had started degrading their
+     * glyphs to ASCII and making the phone worse in the process. */
+    struct TtfFont *fallback;
 } TtfFont;
 
 typedef struct {
@@ -1122,6 +1128,82 @@ static int load_ttf_face(TtfFont *font, const char *path) {
     return 1;
 }
 
+/* Symbol-fallback chain, mirroring build_fallback_chain() in app/jni/font.c.
+ * Reads one font path per line from <fonts>/fallback.conf ('#' comments, blank
+ * lines ignored; relative names resolve against the fonts dir), else uses the
+ * bundled defaults. Built once and shared by every loaded face. */
+static TtfFont *g_fallback_chain = NULL;
+static int g_fallback_built = 0;
+
+static TtfFont *append_fallback_face(TtfFont ***tailp, const char *path) {
+    TtfFont *fb = (TtfFont *)calloc(1, sizeof(TtfFont));
+    if (!fb) return NULL;
+    if (!load_ttf_face(fb, path)) {
+        free(fb);
+        return NULL;
+    }
+    **tailp = fb;
+    *tailp = &fb->fallback;
+    return fb;
+}
+
+static TtfFont *build_fallback_chain(const char *fonts_dir) {
+    if (g_fallback_built) return g_fallback_chain;
+    g_fallback_built = 1;
+    TtfFont *head = NULL;
+    TtfFont **tail = &head;
+    int n = 0;
+    char conf_path[600];
+    snprintf(conf_path, sizeof(conf_path), "%s/fallback.conf", fonts_dir);
+
+    /* The config is optional; check first so read_file does not log a failure
+     * for the ordinary case of "no fallback.conf, use the defaults". */
+    size_t sz = 0;
+    char *conf = file_exists(conf_path) ? read_file(conf_path, &sz) : NULL;
+    if (conf && sz > 0) {
+        char *p = conf, *end = conf + sz;
+        while (p < end) {
+            char *nl = (char *)memchr(p, '\n', (size_t)(end - p));
+            char *line_end = nl ? nl : end;
+            while (p < line_end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+            char *e = line_end;
+            while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+            if (e > p && *p != '#') {
+                char path[512];
+                int len = (int)(e - p);
+                if (*p == '/') {
+                    if (len < (int)sizeof(path)) { memcpy(path, p, (size_t)len); path[len] = 0; }
+                    else path[0] = 0;
+                } else {
+                    snprintf(path, sizeof(path), "%s/%.*s", fonts_dir, len, p);
+                }
+                if (path[0] && append_fallback_face(&tail, path)) n++;
+            }
+            p = nl ? nl + 1 : end;
+        }
+        free(conf);
+        if (n > 0) {
+            g_fallback_chain = head;
+            return head;
+        }
+    }
+
+    const char *defaults[] = {
+        "NotoSansSymbols2-Regular.ttf",
+        "NotoEmoji.ttf",
+        "NotoSansSymbols-Regular-Subsetted.ttf",
+        "NotoSansSymbols-Regular-Subsetted2.ttf",
+        NULL,
+    };
+    for (int i = 0; defaults[i]; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", fonts_dir, defaults[i]);
+        append_fallback_face(&tail, path);
+    }
+    g_fallback_chain = head;
+    return head;
+}
+
 static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name) {
     if (!dir || !name) {
         return 0;
@@ -1162,8 +1244,25 @@ static void init_ttf_fonts(Runner *r, const Options *opts) {
     }
     r->active_font = r->font.loaded ? &r->font : NULL;
 
+    /* Attach the shared symbol chain to the primary face so arrows, checks,
+     * stars and suits render instead of falling back to '?'. */
+    {
+        char fonts_dir[600];
+        const char *env_dir = getenv("BERRRY_KINDLE_FONTS_DIR");
+        if (env_dir && *env_dir) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s", env_dir);
+        } else if (r->module_root) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s/fonts", r->module_root);
+        } else {
+            snprintf(fonts_dir, sizeof(fonts_dir), "fonts");
+        }
+        TtfFont *chain = build_fallback_chain(fonts_dir);
+        if (r->font.loaded) r->font.fallback = chain;
+    }
+
     const char *env_mono_font = getenv("BERRRY_KINDLE_MONO_FONT");
     if (load_ttf_face(&r->mono_font, env_mono_font)) {
+        r->mono_font.fallback = g_fallback_chain;
         return;
     }
 
@@ -2799,14 +2898,35 @@ static float ttf_scale(Runner *r, TtfFont *font) {
     return stbtt_ScaleForPixelHeight(&font->info, (float)r->font_size);
 }
 
-static int ttf_codepoint(TtfFont *font, int cp) {
+/* Which face in the chain can draw cp: the primary if it has the glyph, else
+ * the first fallback that does. NULL when nothing in the chain covers it. */
+static TtfFont *ttf_face_for(TtfFont *font, int cp) {
+    for (TtfFont *f = font; f; f = f->fallback) {
+        if (f->loaded && stbtt_FindGlyphIndex(&f->info, cp) != 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+/* Resolve a codepoint to (face, codepoint). Falls back to '?' in the primary
+ * face only when no face in the chain has the glyph. */
+static TtfFont *ttf_resolve(TtfFont *font, int cp, int *out_cp) {
+    *out_cp = 0;
     if (cp < 32) {
-        return 0;
+        return NULL;
     }
-    if (stbtt_FindGlyphIndex(&font->info, cp) != 0) {
-        return cp;
+    TtfFont *face = ttf_face_for(font, cp);
+    if (face) {
+        *out_cp = cp;
+        return face;
     }
-    return stbtt_FindGlyphIndex(&font->info, '?') != 0 ? '?' : cp;
+    if (stbtt_FindGlyphIndex(&font->info, '?') != 0) {
+        *out_cp = '?';
+        return font;
+    }
+    *out_cp = cp;
+    return font;
 }
 
 static int ttf_text_width(Runner *r, const char *s) {
@@ -2819,17 +2939,20 @@ static int ttf_text_width(Runner *r, const char *s) {
     const char *p = s;
     int prev_cp = 0;
     while (*p) {
-        int cp = ttf_codepoint(font, utf8_decode(&p));
-        if (!cp) {
+        int cp = 0;
+        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
+        if (!cp || !face) {
             continue;
         }
-        if (prev_cp) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&font->info, prev_cp, cp) * scale;
+        /* Each face has its own unitsPerEm, so the scale is per-face. */
+        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        if (prev_cp && face == font) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
         int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&font->info, cp, &advance, &lsb);
-        cx += (float)advance * scale;
-        prev_cp = cp;
+        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
+        cx += (float)advance * fscale;
+        prev_cp = (face == font) ? cp : 0;
     }
     return (int)(cx + 0.5f);
 }
@@ -2860,16 +2983,18 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
     const char *p = s;
     int prev_cp = 0;
     while (*p) {
-        int cp = ttf_codepoint(font, utf8_decode(&p));
-        if (!cp) {
+        int cp = 0;
+        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
+        if (!cp || !face) {
             continue;
         }
-        if (prev_cp) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&font->info, prev_cp, cp) * scale;
+        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        if (prev_cp && face == font) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
 
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        unsigned char *bitmap = stbtt_GetCodepointBitmap(&font->info, scale, scale, cp, &w, &h, &xoff, &yoff);
+        unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             int gx = (int)cx + xoff;
             int gy = baseline + yoff;
@@ -2882,9 +3007,9 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
         }
 
         int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&font->info, cp, &advance, &lsb);
-        cx += (float)advance * scale;
-        prev_cp = cp;
+        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
+        cx += (float)advance * fscale;
+        prev_cp = (face == font) ? cp : 0;
     }
 }
 

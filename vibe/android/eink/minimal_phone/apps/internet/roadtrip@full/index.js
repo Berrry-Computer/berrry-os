@@ -230,14 +230,14 @@ module.exports = {
         if (trip.items[p].lat != null) trip.items[p]._passed = true;
       var here = trip.items[near.idx];
       var eta = etaMins(trip.items, near.idx);
-      var whenFix = fix.age != null ? ' - ' + agoStr(fix.age) : '';
+      var whenFix = fix.age != null ? ' · ' + agoStr(fix.age) : '';
       if (eta > 0) {
         var eh = Math.floor(eta / 60), em = eta % 60;
         var etaS = eh ? (eh + 'h' + (em ? ('0' + em).slice(-2) : '')) : (em + 'm');
-        locLine = '> Near ' + here.title.split('—')[0].trim() +
-          ' - ~' + etaS + ' driving to Ashland' + whenFix;
+        locLine = '▶ Near ' + here.title.split('—')[0].trim() +
+          ' · ~' + etaS + ' driving to Ashland' + whenFix;
       } else {
-        locLine = "> You're in Ashland" + whenFix;
+        locLine = '▶ You’re in Ashland' + whenFix;
       }
     }
 
@@ -312,7 +312,7 @@ module.exports = {
       if (d.drive) {
         ctx.setFont(FONT.small); ctx.setColor('#000000');
         var seg = String(d.drive).split('·');
-        var t1 = 'v ' + seg[0].trim();               // drive time
+        var t1 = '↓ ' + seg[0].trim();               // drive time
         var t2 = seg[1] ? seg[1].trim() : '';         // distance
         // The second line sat at a fixed +20, which is inside the first line
         // once the font scales; step by the measured line height instead.
@@ -338,7 +338,7 @@ module.exports = {
         else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
       }
       ctx.setFont(FONT.body); ctx.setColor('#000000');
-      var pre = d._here ? '> ' : (d._passed ? 'x ' : (d.star ? '* ' : ''));
+      var pre = d._here ? '▶ ' : (d._passed ? '✓ ' : (d.star ? '★ ' : ''));
       ctx.fillText(pre + d.title, cx, cTop + 3);
       if (d._nl && d._nl.length) {
         ctx.setFont(FONT.small);

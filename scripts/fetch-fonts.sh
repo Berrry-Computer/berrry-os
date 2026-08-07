@@ -63,6 +63,13 @@ else
   echo "-> NotoSansSymbols.ttf (keeping deployed copy; see note above)"
 fi
 
+# Symbols 2 carries the marks Symbols 1 lacks (check, star, dingbats). The
+# Kindle runner's fallback chain needs it; without it those drew as '?'.
+# Deliberately outside the guard above -- it is a different font, and gating it
+# on Symbols 1 being absent would skip it on every machine that already has one.
+fetch NotoSansSymbols2-Regular.ttf \
+  "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf"
+
 # default.ttf — primary UI font. PROVENANCE UNKNOWN: this file predates the
 # tracked history and its exact upstream isn't recorded. If you need to
 # reprovision it, copy it from an existing device's vibe/fonts/default.ttf.
