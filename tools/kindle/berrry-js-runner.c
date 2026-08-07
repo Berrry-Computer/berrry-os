@@ -7893,6 +7893,42 @@ static void free_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp,
     free_path_cache(r);
 }
 
+// Pin the clock when BERRRY_KINDLE_FAKE_TIME=<epoch-ms> is set.
+//
+// Replay comparisons are otherwise not reproducible: a widget that stores
+// elapsed wall time in state (minesweeper's s.time, and every other game with a
+// clock) writes a different number whenever two runs straddle a second
+// boundary. That is what made the same replay command look like it returned
+// different answers depending on how it was invoked -- nothing to do with
+// shells or loops, just a 1Hz field ticking underneath. Freezing Date makes the
+// whole state diffable, which is the only reason the replay tool exists.
+//
+// Date is replaced wholesale (not just Date.now) because env.system.time is
+// built from `new Date()` and widgets use both. Static members pass through the
+// proxy, so Date.parse/Date.UTC keep working.
+static int install_fake_clock(JSContext *ctx) {
+    const char *ms = getenv("BERRRY_KINDLE_FAKE_TIME");
+    if (!ms || !*ms) return 0;
+    char src[512];
+    snprintf(src, sizeof(src),
+             "(function(){var T=%s,R=Date;"
+             "var F=new Proxy(R,{"
+             "construct:function(t,a){return a.length?Reflect.construct(t,a)"
+             ":Reflect.construct(t,[T]);},"
+             "apply:function(){return new R(T).toString();}});"
+             "F.now=function(){return T;};"
+             "globalThis.Date=F;})();",
+             ms);
+    JSValue v = JS_Eval(ctx, src, strlen(src), "<fake-clock>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, v);
+        fprintf(stderr, "fake clock install failed\n");
+        return -1;
+    }
+    JS_FreeValue(ctx, v);
+    return 0;
+}
+
 static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
                        JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
                        char **active_state_pathp, char **active_specp,
@@ -7906,6 +7942,9 @@ static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
 
     if (route_stack) {
         route_stack_free(route_stack);
+    }
+    if (install_fake_clock(ctx) != 0) {
+        goto fail;
     }
     if (eval_file(ctx, opts->stdlib_path, opts->stdlib_path != NULL) != 0) {
         goto fail;

@@ -20,17 +20,20 @@ set -eu
 #   after:   ... --from seed.json 142,252 278,252 > /tmp/b.json
 #   diff /tmp/a.json /tmp/b.json   # empty == behaviour preserved
 #
-# STATUS: replay works and is deterministic -- three identical invocations from
-# one seed produce byte-identical state, and steps accumulate (30 -> 31 -> 32
-# revealed). The fix that made it work was dropping the .routes.json between
-# steps: a run that restores a route resolves state through
-# state_path_for_spec() (a spec-derived filename) instead of the path given
-# here, so step 2 was loading a different file than step 1 wrote.
+# STATUS: replay is deterministic. Two things had to be fixed to get there.
 #
-# CAVEAT: driving this from a shell loop has produced results I cannot account
-# for (a two-step sequence reporting 30 in a loop and 32 standalone, same
-# command). Until that is explained, run comparisons as separate invocations
-# and check the numbers move as expected before trusting a diff.
+# 1. .routes.json is dropped between steps. A run that restores a route resolves
+#    state through state_path_for_spec() (a spec-derived filename) instead of
+#    the path given here, so step 2 loaded a different file than step 1 wrote.
+#
+# 2. The clock is frozen (BERRRY_KINDLE_FAKE_TIME). Games store elapsed wall
+#    time in state -- minesweeper keeps s.time = (now - startTime)/1000 -- so
+#    two runs of the same command produced different state whenever they
+#    straddled a second boundary. That, not anything about shells or loops, is
+#    what made identical invocations look like they disagreed.
+#
+# Verified after both fixes: repeated invocations produce byte-identical state,
+# and a diff is empty unless behaviour actually changed.
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 RUNNER="$ROOT/tools/kindle/artifacts/berrry-js-runner-host"
@@ -48,15 +51,32 @@ case "${1:-}" in
   --from) MODE=from; SEEDFILE="$2"; shift 2 ;;
 esac
 
+# Fixed epoch (2026-01-01T00:00:00Z). Any constant works; it only has to be the
+# same for every run so time-derived state compares equal.
+export BERRRY_KINDLE_FAKE_TIME="${BERRRY_KINDLE_FAKE_TIME:-1767225600000}"
+
 RUNDIR="$(mktemp -d)"
 trap 'rm -rf "$RUNDIR"' EXIT
 STATE="$RUNDIR/x.json"
 
 
 step() {
-  "$RUNNER" --stdlib "$JS_ROOT/lib/_stdlib.js" --module-root "$JS_ROOT" \
+  # No `|| true` here. A swallowed failure is indistinguishable from a step that
+  # ran and changed nothing, and the replay then reports the PREVIOUS state as
+  # if it were the result -- which is exactly how a bad --tap argument once
+  # looked like the tool disagreeing with itself.
+  if ! "$RUNNER" --stdlib "$JS_ROOT/lib/_stdlib.js" --module-root "$JS_ROOT" \
     --font "$ROOT/testbed/fonts/default.ttf" --w "$W" --h "$H" \
-    --state "$STATE" "$@" "$WIDGET" >/dev/null 2>&1 || true
+    --state "$STATE" "$@" "$WIDGET" >"$RUNDIR/step.log" 2>&1; then
+    echo "step failed: $* (exit $?)" >&2
+    tail -n 20 "$RUNDIR/step.log" >&2
+    exit 1
+  fi
+  if grep -q 'JS exception' "$RUNDIR/step.log"; then
+    echo "!! JS EXCEPTION during step: $*" >&2
+    grep -A 5 'JS exception' "$RUNDIR/step.log" | head -12 >&2
+    exit 1
+  fi
   # The runner loads state from the path given but, once a run establishes a
   # route for the widget, saves through state_path_for_spec() -- a spec-derived
   # filename. So a step can write somewhere other than where the next step
