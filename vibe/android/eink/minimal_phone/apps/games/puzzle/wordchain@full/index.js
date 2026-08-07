@@ -146,6 +146,21 @@ function getPuzzle(difficulty, index) {
   return puzzles[index % puzzles.length];
 }
 
+// Letter-cell metrics. Were fixed at 34x38 with a 4px gap for the phone, and
+// the surrounding layout hardcoded matching numbers (a 48px label column, a
+// 44px row, `len * 36` for a word's width). On the Kindle the cells grew and
+// none of those did, so labels sat on top of the letters and rows overlapped.
+// One source of truth, used by both the drawing and the layout.
+function wordMetrics() {
+  var cellW = Math.max(34, Math.round(FONT.section * 1.5));
+  var cellH = Math.max(38, Math.round(FONT.section * 1.7));
+  return { cellW: cellW, cellH: cellH, gap: Math.max(4, Math.round(cellW * 0.12)) };
+}
+function wordWidth(len) {
+  var m = wordMetrics();
+  return len * (m.cellW + m.gap);
+}
+
 module.exports = {
   name: 'app.wordchain',
   params: {},
@@ -184,6 +199,39 @@ module.exports = {
     env.state.inputBuf = '';
   },
 
+  // Input lives here; render() is draw-only. Button ids and the keyboard both
+  // resolve without any render-computed geometry.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = env.input.hit;
+
+      if (hit === 'diff3' && s.difficulty !== 3) {
+        s.difficulty = 3; s.puzzleIndex = 0; self._loadPuzzle(env); return true;
+      }
+      if (hit === 'diff4' && s.difficulty !== 4) {
+        s.difficulty = 4; s.puzzleIndex = 0; self._loadPuzzle(env); return true;
+      }
+      if (hit === 'new_puzzle') {
+        var pLen = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
+        s.puzzleIndex = (s.puzzleIndex + Math.floor(Math.random() * (pLen - 1)) + 1) % pLen;
+        self._loadPuzzle(env); return true;
+      }
+      if (hit === 'next_puzzle') {
+        if (s.won) {
+          var pLen2 = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
+          s.puzzleIndex = (s.puzzleIndex + 1) % pLen2;
+        }
+        self._loadPuzzle(env); return true;
+      }
+
+      self._handleInput(env);
+      return true;
+    });
+  },
+
   render: function(ctx, env) {
     var s = env.state;
     var W = env.w;
@@ -191,18 +239,15 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
 
-    if (handleBack(env)) return;
-
-    // Handle input
-    this._handleInput(env, ctx);
-
     // Header
     var title = 'Word Chain';
     var y = drawHeader(ctx, env, title);
 
-    // Difficulty tabs
-    var tabW = 120;
-    var tabH = 48;
+    // Difficulty tabs, sized to their labels -- a flat 120px clipped
+    // 'Easy (3)' to 'Ea...' at Kindle font size.
+    ctx.setFont(FONT.body);
+    var tabW = Math.max(120, buttonWidth(ctx, 'Easy (3)') + GAP);
+    var tabH = uiTouchSize(env, 48, { min: 48, max: 84 });
     var tabY = y + GAP;
     var tab3x = PAD;
     var tab4x = PAD + tabW + GAP;
@@ -224,11 +269,13 @@ module.exports = {
     ctx.setFont(FONT.body);
     ctx.setColor('#000000');
     ctx.fillText('Goal:', PAD, y);
-    var goalX = PAD + 60;
+    var goalX = PAD + ctx.measureText('Goal:').width + GAP;
 
     this._drawWord(ctx, s.target, goalX, y, s.target.length, -1, false, '#000000');
 
-    y += FONT.body + GAP * 2;
+    // Advance past the letter CELLS, not the text line -- the cells are taller
+    // than FONT.body once scaled, so the separator rule cut through them.
+    y += wordMetrics().cellH + GAP * 2;
 
     // Separator
     ctx.setColor('#000000');
@@ -236,8 +283,13 @@ module.exports = {
     y += RULE + GAP;
 
     // Chain display (scrollable)
-    var chainAreaH = 320;
-    var rowH = 44;
+    var wm = wordMetrics();
+    var labelW = 0;
+    ctx.setFont(FONT.small);
+    labelW = Math.max(48, ctx.measureText('Start').width + GAP);
+    var chainX = PAD + labelW;
+    var rowH = wm.cellH + GAP;
+    var chainAreaH = Math.max(rowH * 3, H - y - PAD * 2 - FONT.body * 2 - uiTouchSize(env, 48, { min: 48, max: 84 }) - GAP * 6);
     var visibleRows = Math.floor(chainAreaH / rowH);
     var totalRows = s.chain.length + (s.won ? 0 : 1); // +1 for edit row
 
@@ -261,13 +313,13 @@ module.exports = {
       ctx.fillText(label, PAD, rowY + 14);
 
       // Word
-      this._drawWord(ctx, s.chain[i], PAD + 48, rowY + 4, s.chain[i].length, -1, false, '#000000');
+      this._drawWord(ctx, s.chain[i], chainX, rowY + 4, s.chain[i].length, -1, false, '#000000');
 
       // Check mark if won and last
       if (s.won && i === s.chain.length - 1) {
         ctx.setColor('#000000');
         ctx.setFont(FONT.body);
-        ctx.fillText('WIN!', PAD + 48 + s.chain[i].length * 36 + GAP * 2, rowY + 4);
+        ctx.fillText('WIN!', chainX + wordWidth(s.chain[i].length) + GAP * 2, rowY + 4);
       }
     }
 
@@ -281,8 +333,8 @@ module.exports = {
         var editY = chainStartY + editVisPos * rowH;
         // Draw "editing" word with cursor
         ctx.setColor('#FFFFFF');
-        ctx.fillRect(PAD + 48, editY + 2, s.chain[0].length * 36 + 8, rowH - 4);
-        this._drawWord(ctx, currentWord, PAD + 48, editY + 4, currentWord.length, s.cursor, s.invalidFlash > 0, '#000000');
+        ctx.fillRect(chainX, editY + 2, wordWidth(s.chain[0].length) + 8, rowH - 4);
+        this._drawWord(ctx, currentWord, chainX, editY + 4, currentWord.length, s.cursor, s.invalidFlash > 0, '#000000');
       }
 
       // Input row for next word
@@ -292,7 +344,7 @@ module.exports = {
         ctx.setFont(FONT.small);
         ctx.setColor('#000000');
         ctx.fillText('' + s.chain.length, PAD, nextY + 14);
-        this._drawNextWord(ctx, s, nextY);
+        this._drawNextWord(ctx, s, nextY, chainX);
       }
     }
 
@@ -321,7 +373,7 @@ module.exports = {
     var best = s.bestScores[key];
     if (best !== undefined && best !== null) {
       ctx.setFont(FONT.small);
-      ctx.fillText('Best: ' + best, PAD + 200, y + 2);
+      ctx.fillText('Best: ' + best, PAD + ctx.measureText('Moves: 00  Par: 0').width + GAP * 2, y + 2);
     }
 
     y += FONT.body + GAP * 2;
@@ -335,12 +387,13 @@ module.exports = {
       y += FONT.title + GAP * 2;
     }
 
-    // Buttons row
-    var btnW = 130;
-    var btnH = 48;
+    // Buttons row -- sized to the widest label; a flat 130px clipped
+    // 'New Puzzle' to 'Ne...' at Kindle font size.
+    ctx.setFont(FONT.body);
+    var btnW = Math.max(130, buttonWidth(ctx, 'New Puzzle') + GAP);
+    var btnH = uiTouchSize(env, 48, { min: 48, max: 84 });
     var btnY = H - PAD - btnH;
 
-    ctx.setFont(FONT.body);
     drawButton(ctx, env, 'New Puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});
     drawButton(ctx, env, s.won ? 'Next' : 'Reset', PAD + btnW + GAP, btnY, btnW, btnH, 'next_puzzle', {});
 
@@ -354,38 +407,14 @@ module.exports = {
     // Arrow hint
     if (!s.won) {
       ctx.setFont(FONT.small);
-      centerText(ctx, 'A/D or arrow keys to move cursor', H - PAD - btnH - 22, W);
+      centerText(ctx, 'A/D or arrow keys to move cursor', H - PAD - btnH - FONT.small - GAP, W);
     }
 
-    // Handle button taps
-    if (env.input.hit === 'diff3' && s.difficulty !== 3) {
-      s.difficulty = 3;
-      s.puzzleIndex = 0;
-      this._loadPuzzle(env);
-    }
-    if (env.input.hit === 'diff4' && s.difficulty !== 4) {
-      s.difficulty = 4;
-      s.puzzleIndex = 0;
-      this._loadPuzzle(env);
-    }
-    if (env.input.hit === 'new_puzzle') {
-      var pLen = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
-      s.puzzleIndex = (s.puzzleIndex + Math.floor(Math.random() * (pLen - 1)) + 1) % pLen;
-      this._loadPuzzle(env);
-    }
-    if (env.input.hit === 'next_puzzle') {
-      if (s.won) {
-        var pLen2 = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
-        s.puzzleIndex = (s.puzzleIndex + 1) % pLen2;
-      }
-      this._loadPuzzle(env);
-    }
   },
 
   _drawWord: function(ctx, word, x, y, len, cursor, flash, color) {
-    var cellW = 34;
-    var cellH = 38;
-    var gap = 4;
+    var m = wordMetrics();
+    var cellW = m.cellW, cellH = m.cellH, gap = m.gap;
     var ghost = color === 'ghost';
     for (var i = 0; i < len; i++) {
       var cx = x + i * (cellW + gap);
@@ -417,31 +446,37 @@ module.exports = {
     }
   },
 
-  _drawNextWord: function(ctx, s, y) {
+  _drawNextWord: function(ctx, s, y, chainX) {
     // show preview of next word (current word with pending letter)
     var currentWord = s.chain[s.chain.length - 1];
     // Draw ghost/stippled version to show "type here"
-    this._drawWord(ctx, currentWord, PAD + 48, y + 4, currentWord.length, s.cursor, false, 'ghost');
+    this._drawWord(ctx, currentWord, chainX, y + 4, currentWord.length, s.cursor, false, 'ghost');
   },
 
-  _handleInput: function(env, ctx) {
+  _handleInput: function(env) {
     var s = env.state;
     if (s.won) return;
 
     var key = env.input.key;
     var text = env.input.text;
 
-    if (!key) return;
+    // `if (!key) return` used to sit here, and it made the entire game
+    // unplayable on Kindle. The on-screen keyboard -- the only keyboard there
+    // -- sets input.text for a letter and leaves input.key unset, so the
+    // letter-entry branch below could never be reached, and A/D cursor
+    // movement matched on key was dead for the same reason. Arrows set key and
+    // were the only thing that worked.
+    if (!key && !text) return;
 
     var wordLen = s.chain[0].length;
     var currentWord = s.chain[s.chain.length - 1];
 
     // Cursor movement
-    if (key === 'ArrowLeft' || key === 'a') {
+    if (key === 'ArrowLeft' || text === 'a') {
       s.cursor = Math.max(0, s.cursor - 1);
       return;
     }
-    if (key === 'ArrowRight' || key === 'd') {
+    if (key === 'ArrowRight' || text === 'd') {
       s.cursor = Math.min(wordLen - 1, s.cursor + 1);
       return;
     }
@@ -462,6 +497,12 @@ module.exports = {
     // Letter input
     if (text && text.length === 1 && text >= 'a' && text <= 'z') {
       var newWord = currentWord.substring(0, s.cursor) + text + currentWord.substring(s.cursor + 1);
+
+      // Typing the letter that is already under the cursor is a no-op, not a
+      // move. The comment below assumed a cursor edit always changes the word;
+      // it doesn't, and without this the same word gets appended to the chain
+      // again ('cat' -> 'cat'). Unreachable until letter input started working.
+      if (newWord === currentWord) return;
 
       // Must differ from current by exactly 1 letter (already guaranteed by cursor edit)
       // Must be a valid word
