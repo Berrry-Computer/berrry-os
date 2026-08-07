@@ -349,16 +349,24 @@ function renderTitle(ctx, env) {
   ctx.fillText(sub, cx - sm.width / 2, swY + 26);
 
   // Stats
+  var statsY = swY + Math.round(FONT.body * 2.4);
   if (env.state.maxWave > 0) {
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
     var hs = 'Best Wave: ' + env.state.maxWave + '   High Score: ' + env.state.highScore;
     var hm = ctx.measureText(hs);
-    ctx.fillText(hs, cx - hm.width / 2, 280);
+    ctx.fillText(hs, cx - hm.width / 2, statsY);
   }
 
-  drawButton(ctx, env, 'START GAME', cx - 100, 340, 200, 50, 'start', {filled: true});
-  drawButton(ctx, env, 'Continue Run', cx - 100, 410, 200, 44, 'continue', {});
+  // Buttons were a flat 200x50 at fixed y 340/410 -- at Kindle font size both
+  // labels clipped ('START ...') and the 70px pitch was less than the button
+  // height, so they touched.
+  ctx.setFont(FONT.body);
+  var tbW = Math.max(200, buttonWidth(ctx, 'Continue Run') + GAP * 2);
+  var tbH = uiTouchSize(env, 50, { min: 50, max: 88 });
+  var tbY = statsY + Math.round(FONT.small * 2.2);
+  drawButton(ctx, env, 'START GAME', cx - tbW / 2, tbY, tbW, tbH, 'start', {filled: true});
+  drawButton(ctx, env, 'Continue Run', cx - tbW / 2, tbY + tbH + GAP * 2, tbW, tbH, 'continue', {});
 
   if (env.state.wave === 0 || env.state.screen === 'title') {
     // dim continue button visually if no run in progress
@@ -498,26 +506,35 @@ function renderShop(ctx, env) {
     ctx.fillText(_resultMsg, cx - rm2.width / 2, y + 55);
   }
 
-  var btnY = y + 80;
+  // Rows were a flat 46px tall on a 56px pitch, so at Kindle button height they
+  // overlapped each other; the '(need Ng)' hint was placed at a hardcoded 70px
+  // from the right edge and ran off the screen.
+  var btnH = uiTouchSize(env, 46, { min: 46, max: 80 });
+  var btnY = y + Math.round(FONT.body * 2.2) + GAP;
   for (var i = 0; i < _shopOptions.length; i++) {
     var opt = _shopOptions[i];
     var label = opt.label;
     if (opt.cost > 0) label += ' (' + opt.cost + 'g)';
     var opts = opt.available ? {filled: opt.id === 'skip'} : {};
-    drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, 46, 'shop_' + opt.id, opts);
+    drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, btnH, 'shop_' + opt.id, opts);
     if (!opt.available) {
       ctx.setFont(FONT.small);
-      ctx.fillText('(need ' + opt.cost + 'g)', env.w - PAD - 70, btnY + 28);
+      var need = '(need ' + opt.cost + 'g)';
+      ctx.fillText(need, env.w - PAD * 2 - ctx.measureText(need).width,
+                   btnY + Math.round((btnH - FONT.small) / 2));
     }
-    btnY += 56;
+    btnY += btnH + GAP;
   }
 
   // Player stats recap
+  var footH = FONT.small * 2 + GAP * 3;
   ctx.setColor('#000000');
-  ctx.fillRect(0, env.h - 80, env.w, RULE);
+  ctx.fillRect(0, env.h - footH, env.w, RULE);
   ctx.setFont(FONT.small);
-  ctx.fillText('HP: ' + env.state.hp + '/' + env.state.maxHp + '  ATK: ' + env.state.atk + '  Lv: ' + env.state.level, PAD, env.h - 55);
-  ctx.fillText('WPM: ' + calcWpm() + '  Accuracy: ' + calcAccuracy() + '%', PAD, env.h - 30);
+  ctx.fillText('HP: ' + env.state.hp + '/' + env.state.maxHp + '  ATK: ' + env.state.atk + '  Lv: ' + env.state.level,
+               PAD, env.h - footH + GAP);
+  ctx.fillText('WPM: ' + calcWpm() + '  Accuracy: ' + calcAccuracy() + '%',
+               PAD, env.h - footH + GAP + FONT.small + GAP / 2);
 }
 
 function renderDead(ctx, env) {
@@ -575,14 +592,22 @@ module.exports = {
     _sessionStartMs = Date.now();
   },
 
-  render: function(ctx, env) {
-    // ── Input handling ──
+  // Input lives here; render() is draw-only apart from the enemy attack timer,
+  // which ticks on env.timer and so has no input event to hang off.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
     var key = env.input.key;
     var now = Date.now();
 
     if (key === 'Back') {
       env.back();
-      return;
+      return true;
     }
 
     if (env.state.screen === 'title') {
@@ -601,8 +626,7 @@ module.exports = {
           startWave(env);
         }
       }
-      renderTitle(ctx, env);
-      return;
+      return true;
     }
 
     if (env.state.screen === 'dead') {
@@ -618,12 +642,11 @@ module.exports = {
       } else if (env.input.hit === 'title') {
         env.state.screen = 'title';
       }
-      renderDead(ctx, env);
-      return;
+      return true;
     }
 
     if (env.state.screen === 'shop') {
-      if (handleBack(env)) { return; }
+      if (handleBack(env)) { return true; }
       if (_shopOptions === null) _shopOptions = buildShopOptions(env);
       if (env.input.hit) {
         var hit = env.input.hit;
@@ -641,41 +664,20 @@ module.exports = {
           }
         }
       }
-      renderShop(ctx, env);
-      return;
+      return true;
     }
 
     // ── Combat screen ──
     if (env.state.screen === 'combat') {
-      if (!_enemy) {
-        spawnNextEnemy(env);
-        if (env.state.screen !== 'combat') {
-          // switched to shop
-          renderShop(ctx, env);
-          return;
-        }
-      }
+      if (!_enemy) return false;   // render spawns; nothing to type at yet
 
-      // Enemy attack timer
-      if (_enemy && now - _lastAttackMs >= ATTACK_INTERVAL) {
-        _lastAttackMs = now;
-        var dmg = _enemy.atk;
-        env.state.hp -= dmg;
-        showResult('Enemy hits for ' + dmg + '!', 1500);
-        env.vibrate && env.vibrate(100);
-        if (env.state.hp <= 0) {
-          env.state.hp = 0;
-          // Update high score
-          var score = env.state.wave * 100 + env.state.level * 10;
-          if (score > env.state.highScore) env.state.highScore = score;
-          env.state.screen = 'dead';
-          renderDead(ctx, env);
-          return;
-        }
-      }
-
-      // Keyboard typing
-      if (key && _enemy && env.state.screen === 'combat') {
+      // Keyboard typing. The gate used to be `if (key && ...)`, but the
+      // on-screen keyboard -- the only keyboard on Kindle -- sets input.text
+      // for a letter and leaves input.key unset, so this whole block was
+      // unreachable there and the game could not be played. The branch below
+      // already read input.text; it just never ran.
+      var text = env.input.text;
+      if ((key || text) && _enemy && env.state.screen === 'combat') {
         if (key === 'Backspace') {
           if (_typed.length > 0) {
             _typed = _typed.slice(0, _typed.length - 1);
@@ -683,10 +685,9 @@ module.exports = {
         } else if (key === 'Escape') {
           env.state.screen = 'title';
           _enemy = null;
-          renderTitle(ctx, env);
-          return;
-        } else if (key.length === 1 || env.input.text) {
-          var ch = env.input.text || key;
+          return true;
+        } else if (text || (key && key.length === 1)) {
+          var ch = text || key;
           if (ch.length === 1) {
             _totalChars++;
             var expected = _word[_typed.length];
@@ -725,6 +726,51 @@ module.exports = {
               showResult('X', 500);
             }
           }
+        }
+        return true;
+      }
+    }
+    return false;
+  },
+
+  render: function(ctx, env) {
+    var now = Date.now();
+
+    if (env.state.screen === 'title') { renderTitle(ctx, env); return; }
+    if (env.state.screen === 'dead')  { renderDead(ctx, env); return; }
+    if (env.state.screen === 'shop') {
+      if (_shopOptions === null) _shopOptions = buildShopOptions(env);
+      renderShop(ctx, env);
+      return;
+    }
+
+    if (env.state.screen === 'combat') {
+      if (!_enemy) {
+        spawnNextEnemy(env);
+        if (env.state.screen !== 'combat') {
+          // switched to shop
+          renderShop(ctx, env);
+          return;
+        }
+      }
+
+      // Enemy attack timer. Stays in render: it ticks on env.timer, which
+      // produces no input event, so driving it from onInput would mean the
+      // enemy only attacked while you were typing.
+      if (_enemy && now - _lastAttackMs >= ATTACK_INTERVAL) {
+        _lastAttackMs = now;
+        var dmg = _enemy.atk;
+        env.state.hp -= dmg;
+        showResult('Enemy hits for ' + dmg + '!', 1500);
+        env.vibrate && env.vibrate(100);
+        if (env.state.hp <= 0) {
+          env.state.hp = 0;
+          // Update high score
+          var score = env.state.wave * 100 + env.state.level * 10;
+          if (score > env.state.highScore) env.state.highScore = score;
+          env.state.screen = 'dead';
+          renderDead(ctx, env);
+          return;
         }
       }
 
