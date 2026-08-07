@@ -72,13 +72,25 @@ module.exports = {
 
     // "Show on map" -> recenter the map + pop the modal.
     if (!isNaN(lat) && !isNaN(lon)) {
-      var bw = Math.min(maxW, 260), bh = 56;
+      var bw = Math.min(maxW, uiTouchSize(env, 260, { min: 260, max: 420 }));
+      var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
       var by = y + GAP * 2;
       drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true });
-      if (env.input.hit === 'vd_center') {
-        if (env.cacheShared) env.cacheShared('_venueGoto', { lat: lat, lon: lon });
-        emitEmbedResult(env, { type: 'goto', value: p.name || '' });
-      }
+      env.cache('vdGoto', { lat: lat, lon: lon, name: p.name || '' });
     }
+  },
+
+  // Input is handled here; render() is draw-only. The coordinates come from the
+  // params render parsed, republished through env.cache.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      if ((env.input || {}).hit !== 'vd_center') return false;
+      var g = env.cache('vdGoto');
+      if (!g) return false;
+      if (env.cacheShared) env.cacheShared('_venueGoto', { lat: g.lat, lon: g.lon });
+      emitEmbedResult(env, { type: 'goto', value: g.name });
+      return true;
+    });
   }
 };

@@ -86,7 +86,6 @@ module.exports = {
 
   render: function (ctx, env) {
     ctx.clear('#ffffff');
-    if (handleBack(env)) return;
 
     // Always re-read the handoff: this widget is a singleton, so navigating
     // here again (a different tapped block) reuses the instance without a fresh
@@ -164,9 +163,28 @@ module.exports = {
     var ty = cy + bh + gap;
     if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', {});
 
-    if (env.input.hit === 'ev_dir') android.openUrl(env, directionsUrl(d));
-    else if (env.input.hit === 'ev_cal') android.openUrl(env, calendarUrl(d));
-    else if (hasTix && env.input.hit === 'ev_tix') android.openUrl(env, d.url);
+    env.cache('evActions', {
+      ev_dir: directionsUrl(d),
+      ev_cal: calendarUrl(d),
+      ev_tix: hasTix ? d.url : ''
+    });
+  },
+
+  // Input is handled here; render() is draw-only. The URLs are built from the
+  // loaded detail, so render publishes them for the handler.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var hit = (env.input || {}).hit;
+      if (!hit || hit.indexOf('ev_') !== 0) return false;
+      var urls = env.cache('evActions') || {};
+      var url = urls[hit];
+      if (!url) return false;
+      // openUrl goes through JNI; there is no browser to hand off to on Kindle.
+      if (!env.jni) { env.log && env.log('no browser for ' + url); return false; }
+      android.openUrl(env, url);
+      return true;
+    });
   }
 };
 
