@@ -39,6 +39,21 @@ cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
 cp "$ROOT/testbed/fonts/DroidSansMono.ttf" "$EXT/fonts/mono.ttf"
 
+# Symbol fallback chain. The runner substitutes '?' for any codepoint its
+# primary face lacks, so without these arrows, checks, stars and suits are
+# unrenderable on device. Sourced from vibe/fonts (scripts/fetch-fonts.sh) and
+# falling back to testbed/fonts; missing files are skipped, and the runner
+# degrades to '?' exactly as before rather than failing.
+for f in NotoSansSymbols.ttf NotoSansSymbols2-Regular.ttf NotoEmoji.ttf; do
+  for src in "$ROOT/vibe/fonts/$f" "$ROOT/testbed/fonts/$f"; do
+    if [ -f "$src" ]; then cp "$src" "$EXT/fonts/$f"; break; fi
+  done
+  [ -f "$EXT/fonts/$f" ] || echo "warn: no $f (run scripts/fetch-fonts.sh); symbols will draw as '?'" >&2
+done
+if [ -f "$ROOT/testbed/fonts/fallback.conf" ]; then
+  cp "$ROOT/testbed/fonts/fallback.conf" "$EXT/fonts/fallback.conf"
+fi
+
 SRC_ROOT="$ROOT/vibe/android/eink/minimal_phone"
 for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data -name '*.js' -type f | sort); do
   mkdir -p "$EXT/$(dirname "$rel")"
