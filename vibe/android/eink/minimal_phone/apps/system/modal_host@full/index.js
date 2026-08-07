@@ -30,6 +30,13 @@ function optsFor(hdr) {
   return opts;
 }
 
+// NOT converted to onInput, deliberately. The runner clears the input pulse
+// before calling render when the top-level widget exports onInput, so a host
+// that did so would leave every child reading env.input during render (i.e.
+// every widget not yet converted) with nothing to read. Verified with a probe:
+// under a parent exporting onInput the child saw hit=undefined; under this
+// one it sees the real hit. Children that keep their input in onInput are
+// dispatched by env.render itself.
 module.exports = {
   name: 'app.modal_host',
 

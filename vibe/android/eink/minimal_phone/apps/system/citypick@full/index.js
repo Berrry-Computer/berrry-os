@@ -15,6 +15,17 @@ module.exports = {
   name: 'app.citypick',
   params: {},
 
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var hit = (env.input || {}).hit;
+      if (!hit || hit.indexOf('city:') !== 0) return false;
+      var n = parseInt(hit.slice(5), 10);
+      if (!(n >= 0 && n < CITIES.length)) return false;
+      reply(env, CITIES[n]);
+      return true;
+    });
+  },
+
   render: function (ctx, env) {
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
@@ -35,9 +46,7 @@ module.exports = {
       var c = i % cols, r = Math.floor(i / cols);
       var bx = pad + c * (bw + GAP);
       var by = top + r * (bh + GAP);
-      if (drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i)) {
-        reply(env, CITIES[i]);
-      }
+      drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i);
     }
   }
 };

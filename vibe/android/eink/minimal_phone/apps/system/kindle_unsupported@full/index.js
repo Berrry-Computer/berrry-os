@@ -6,9 +6,13 @@ module.exports = {
     initState(env, {})
   },
 
-  render(ctx, env) {
-    if (handleBack(env)) return
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      return handleBack(env)
+    })
+  },
 
+  render(ctx, env) {
     var W = env.w
     var H = env.h
     var p = env.params || {}

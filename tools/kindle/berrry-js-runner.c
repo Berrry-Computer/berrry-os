@@ -5508,6 +5508,38 @@ static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj);
 
+/* Is there an input pulse worth handing to an embedded child? Mirrors what a
+ * widget would look at: a resolved hitZone, a key/text, or a live touch or
+ * swipe. Returns 0 during ordinary repaints so children aren't re-fed a stale
+ * event every frame. */
+static int env_input_is_live(JSContext *ctx, JSValueConst env_obj) {
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) { JS_FreeValue(ctx, input); return 0; }
+    int live = 0;
+    static const char *str_keys[] = { "hit", "pressed", "key", "text" };
+    for (size_t i = 0; i < sizeof(str_keys) / sizeof(str_keys[0]) && !live; i++) {
+        JSValue v = JS_GetPropertyStr(ctx, input, str_keys[i]);
+        if (JS_IsString(v)) {
+            const char *s = JS_ToCString(ctx, v);
+            if (s && *s) live = 1;
+            if (s) JS_FreeCString(ctx, s);
+        }
+        JS_FreeValue(ctx, v);
+    }
+    static const char *obj_keys[] = { "touch", "swipe", "drag" };
+    for (size_t i = 0; i < sizeof(obj_keys) / sizeof(obj_keys[0]) && !live; i++) {
+        JSValue o = JS_GetPropertyStr(ctx, input, obj_keys[i]);
+        if (JS_IsObject(o)) {
+            JSValue a = JS_GetPropertyStr(ctx, o, "active");
+            if (JS_ToBool(ctx, a)) live = 1;
+            JS_FreeValue(ctx, a);
+        }
+        JS_FreeValue(ctx, o);
+    }
+    JS_FreeValue(ctx, input);
+    return live;
+}
+
 static JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 2 || !JS_IsObject(argv[1])) {
@@ -5790,6 +5822,23 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         }
     }
     JS_FreeValue(ctx, did_init);
+
+    /* Dispatch the child's own onInput before drawing it. The top-level
+     * onInput hook only ever fires for the nav-stack widget, so a child that
+     * moved all its input handling into onInput -- app.ask@full and
+     * app.pick@full, the canonical modal/inline children -- had no path to
+     * receive anything: taps registered a hitZone and nothing consumed them.
+     * Touch/drag coordinates were translated into the child's space above, so
+     * this runs in the same frame of reference as its render. */
+    if (rc == 0 && module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val)) {
+        JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
+        int child_render_needed = 0;
+        if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
+            rc = -1;
+        }
+        JS_FreeValue(ctx, events);
+    }
+
     if (rc == 0 && call_render(ctx, child, ctx_obj, this_val) != 0) {
         rc = -1;
     }
