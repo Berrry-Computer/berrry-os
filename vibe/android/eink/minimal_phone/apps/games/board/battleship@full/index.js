@@ -286,6 +286,14 @@ function fireAt(env, s, col, row) {
 // ── Big-board geometry ─────────────────────────────────────────────────────────
 var TOP_GAP = 34;   // header bottom -> board top (room for the title line)
 function computeBigCell(W, H, headerY, footerH) {
+  // Label bands scale with the font. They were fixed at 16/22/34px for the
+  // phone's 14px small text; at the Kindle's ~26px the column letters
+  // overlapped both the title line above and the grid border below. Set here
+  // because render and onInput both call this, so they cannot disagree about
+  // where a cell is.
+  ROW_LABEL = Math.max(16, FONT.small + 6);
+  COL_LABEL = Math.max(22, FONT.small + 8);
+  TOP_GAP   = Math.max(34, FONT.small + 22);
   var availW = W - 2 * PAD - COL_LABEL;
   var availH = H - headerY - TOP_GAP - ROW_LABEL - 8 - footerH;
   var byW = Math.floor(availW / COLS);
@@ -295,8 +303,24 @@ function computeBigCell(W, H, headerY, footerH) {
 }
 function gridOriginX() { return PAD + COL_LABEL; }
 
+// Footer reserve, and the minimap that has to live inside it. Both were fixed
+// pixels; scaling the minimap alone pushed it off the bottom of the Kindle
+// panel, because the 215px reserve it was cut to fit never grew. Shared by
+// render and onInput so the board geometry above it stays identical.
+function footerHeight(env, s) {
+  return s.phase === 'place' ? uiTouchSize(env, 100, { min: 100, max: 190 })
+                             : uiTouchSize(env, 215, { min: 215, max: 410 });
+}
+function miniCell(env, footerH) {
+  return clamp(Math.floor((footerH - FONT.small - GAP * 3) / ROWS), 12, 40);
+}
+
 // ── Layout helpers (measure, don't hardcode) ────────────────────────────────
-var BTN_H = 48;   // drawButton() enforces a 48px minimum height
+// drawButton() enforces a 48px minimum, but draws taller on a scaled display.
+// Keeping BTN_H at a flat 48 made the footer advance by less than the button
+// actually occupied, so the stats line landed on top of the view tabs.
+var BTN_H = 48;
+function sizeButtons(env) { BTN_H = uiTouchSize(env, 48, { min: 48, max: 84 }); }
 // Button sized to its label via stdlib buttonWidth(); set the font first.
 // align 'right' anchors the right edge at x. Returns {x,w,h}.
 function fitButton(ctx, env, label, x, y, id, opts, align) {
@@ -378,7 +402,7 @@ function drawMissMark(ctx, sx, sy, w, h, c, r) {
 function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  if (label) ctx.fillText(label, gox, goy - 18);
+  if (label) ctx.fillText(label, gox, goy - Math.round(FONT.small * 1.35));
 
   for (var c = 0; c < COLS; c++) {
     var lx = gox + c * CELL_W + Math.floor((CELL_W - ctx.measureText(COL_LETTERS[c]).width) / 2);
@@ -518,9 +542,21 @@ module.exports = {
     }
   },
 
-  render(ctx, env) {
-    if (handleBack(env)) return;
+  // Input lives here; render() is draw-only.
+  //
+  // Board taps resolve through screenToCell(), which needs the cell size
+  // computeBigCell() derives from the header height. render publishes that one
+  // number (s._headerY) and this recomputes the rest -- cheaper and less
+  // error-prone than stashing four separate globals.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      return self._handleInput(env);
+    });
+  },
 
+  _handleInput(env) {
     var s = env.state;
     var W = env.w, H = env.h;
     if (!_aiHits)    _aiHits = [];
@@ -530,19 +566,13 @@ module.exports = {
     var key = env.input.key;
     var txt = env.input.text ? env.input.text.toUpperCase() : '';
     var touch = env.input.touch;
+    if (!hit && !key && !txt && !(touch && touch.active)) return false;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var headerY = drawHeader(ctx, env, 'Sea Battle');
-
-    // Footer height reserved below the big board (depends on phase)
-    var footerH = s.phase === 'place' ? 100 : 215;
+    var headerY = s._headerY || 0;
+    var footerH = footerHeight(env, s);
     computeBigCell(W, H, headerY, footerH);
-
     var gox = gridOriginX();
     var goy = headerY + TOP_GAP;
-    var bigGridH = ROW_LABEL + ROWS * CELL_H;
-    var footerY = goy + bigGridH + 8;
 
     // ── New game ──────────────────────────────────────────────────────────────
     if (hit === 'new_game') {
@@ -554,12 +584,15 @@ module.exports = {
     // ── View toggle (battle/over) ──────────────────────────────────────────────
     if (hit === 'view_target') s.bigView = 'target';
     if (hit === 'view_fleet')  s.bigView = 'fleet';
-    if ((key === 'v' || key === 'V') && (s.phase === 'battle' || s.phase === 'over'))
+    // Letter shortcuts read txt, not key: the on-screen keyboard (the only
+    // keyboard on Kindle) sets input.text and leaves input.key unset, so
+    // matching on key made [V] and [R] dead there.
+    if (txt === 'V' && (s.phase === 'battle' || s.phase === 'over'))
       s.bigView = s.bigView === 'target' ? 'fleet' : 'target';
 
     // ── Placement keys ─────────────────────────────────────────────────────────
     if (s.phase === 'place') {
-      if (key === 'r' || key === 'R') s.placeHoriz = !s.placeHoriz;
+      if (txt === 'R') s.placeHoriz = !s.placeHoriz;
       if (hit === 'auto_place') {
         seedRng(Math.floor(Date.now()) & 0x7fffffff || 99);
         var placed = autoPlace(rngInt(0x7fffffff) || 7);
@@ -620,6 +653,32 @@ module.exports = {
       }
     }
 
+    return true;
+  },
+
+  render(ctx, env) {
+    var s = env.state;
+    var W = env.w, H = env.h;
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    var headerY = drawHeader(ctx, env, 'Sea Battle');
+    // Published for onInput: the only render-derived number tap resolution needs.
+    s._headerY = headerY;
+
+    // Footer height reserved below the big board (depends on phase)
+    var footerH = footerHeight(env, s);
+    sizeButtons(env);
+    computeBigCell(W, H, headerY, footerH);
+
+    var gox = gridOriginX();
+    var goy = headerY + TOP_GAP;
+    var bigGridH = ROW_LABEL + ROWS * CELL_H;
+    var footerY = goy + bigGridH + 8;
+
+    var isOver = s.phase === 'over';
+    var bigIsTarget = s.phase === 'place' ? false : (s.bigView !== 'fleet');
+
     // ── Draw big board ──────────────────────────────────────────────────────────
     if (bigIsTarget) {
       var eShips = deserializeShips(s.enemyShipsSer);
@@ -655,7 +714,7 @@ module.exports = {
     }
 
     // battle / over footer: minimap on left, controls on right
-    var MINI = 18;
+    var MINI = miniCell(env, footerH);
     var miniW = COLS * MINI;
     var miniLabel = bigIsTarget ? 'YOUR FLEET' : 'ENEMY OCEAN';
     var miniY = textLine(ctx, miniLabel, PAD, footerY, FONT.small);

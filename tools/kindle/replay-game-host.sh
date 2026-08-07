@@ -86,6 +86,11 @@ step() {
 
 if [ "$MODE" = from ]; then cp "$SEEDFILE" "$STATE"; fi
 
+# No steps means "just initialise and dump" -- render one input-free frame so a
+# seed can be captured from a widget's starting state. Without this the loop
+# below never ran and the tool exited with 'no state written'.
+[ $# -eq 0 ] && step
+
 for t in "$@"; do
   case "$t" in
     hit:*) step --hit "${t#hit:}" ;;
