@@ -437,12 +437,74 @@ module.exports = {
     _msgTimer = 90;
   },
 
-  render(ctx, env) {
+  // Input lives here; render() is draw-only.
+  //
+  // Tap-to-move needs the map cell size, which only render can compute
+  // (_cellW/_mapOffX). Those are module globals set on every render, and the
+  // tap path is already guarded on _cellW > 0 -- the same arrangement as
+  // before, where input was handled at the top of render using the previous
+  // frame's values.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput(env) {
     var s = env.state;
-    var W = env.w, H = env.h;
+    // The map has to exist before a move can be resolved against it. render
+    // used to build it earlier in the same call; do the same here rather than
+    // dropping the first input of a session.
+    this._ensureMap(s);
 
-    if (handleBack(env)) return;
+    if (s.dead) {
+      if (env.input.hit === 'newgame_btn') { this._resetGame(s); return true; }
+      return false;
+    }
 
+    var key = env.input.key;
+    // WASD matched on input.key, which the on-screen keyboard never sets for a
+    // letter (it sets input.text). Arrows set key and worked; WASD was dead on
+    // Kindle, where the soft keyboard is the only keyboard.
+    var txt = env.input.text ? env.input.text.toLowerCase() : '';
+    var moved = false;
+    var dc = 0, dr = 0;
+    if (key === 'ArrowUp'    || txt === 'w') { dr = -1; moved = true; }
+    if (key === 'ArrowDown'  || txt === 's') { dr =  1; moved = true; }
+    if (key === 'ArrowLeft'  || txt === 'a') { dc = -1; moved = true; }
+    if (key === 'ArrowRight' || txt === 'd') { dc =  1; moved = true; }
+
+    // Tap anywhere on the map to step one tile toward the tap (touch UI)
+    if (!moved && env.input.hit === 'map_tap' && _cellW > 0) {
+      var tc = Math.floor((env.input.touch.x - _mapOffX) / _cellW);
+      var tr = Math.floor((env.input.touch.y - _mapOffY) / _cellH);
+      var ddc = tc - s.pc, ddr = tr - s.pr;
+      if (ddc !== 0 || ddr !== 0) {
+        if (Math.abs(ddc) >= Math.abs(ddr)) dc = ddc > 0 ? 1 : -1;
+        else dr = ddr > 0 ? 1 : -1;
+        moved = true;
+      }
+    }
+
+    if (moved) attemptMove(s, dc, dr);
+    return moved;
+  },
+
+  _resetGame(s) {
+    s.hp = 20; s.maxHp = 20; s.atk = 4; s.def = 1;
+    s.level = 1; s.xp = 0; s.gold = 0;
+    s.dungeon = 1; s.score = 0; s.dead = false;
+    s.turns = 0;
+    s.seed = Math.floor(Math.random() * 100000 + 12345);
+    s.msg = 'Welcome to the dungeon!';
+    _msgTimer = 90;
+    s.floor = null;
+    _map = null; _mapLevel = -1;
+  },
+
+  _ensureMap(s) {
     // --- New game init ---
     if (s.newgame) {
       s.newgame = false;
@@ -466,34 +528,16 @@ module.exports = {
       }
       updateFov(s.pc, s.pr);
     }
+  },
 
-    // --- Input handling (skip if dead) ---
-    if (!s.dead) {
-      var key = env.input.key;
-      var moved = false;
-      var dc = 0, dr = 0;
-      if (key === 'w' || key === 'ArrowUp')    { dr = -1; moved = true; }
-      if (key === 's' || key === 'ArrowDown')  { dr =  1; moved = true; }
-      if (key === 'a' || key === 'ArrowLeft')  { dc = -1; moved = true; }
-      if (key === 'd' || key === 'ArrowRight') { dc =  1; moved = true; }
+  render(ctx, env) {
+    var s = env.state;
+    var W = env.w, H = env.h;
 
-      // Tap anywhere on the map to step one tile toward the tap (touch UI)
-      if (!moved && env.input.hit === 'map_tap' && _cellW > 0) {
-        var tc = Math.floor((env.input.touch.x - _mapOffX) / _cellW);
-        var tr = Math.floor((env.input.touch.y - _mapOffY) / _cellH);
-        var ddc = tc - s.pc, ddr = tr - s.pr;
-        if (ddc !== 0 || ddr !== 0) {
-          if (Math.abs(ddc) >= Math.abs(ddr)) dc = ddc > 0 ? 1 : -1;
-          else dr = ddr > 0 ? 1 : -1;
-          moved = true;
-        }
-      }
+    this._ensureMap(s);
 
-      if (moved) attemptMove(s, dc, dr);
-
-      // Decay message timer
-      if (_msgTimer > 0) _msgTimer--;
-    }
+    // Message decay is a frame concern, not an input one -- it counts renders.
+    if (!s.dead && _msgTimer > 0) _msgTimer--;
 
     // --- Draw ---
     ctx.clear('#FFFFFF');
@@ -522,25 +566,19 @@ module.exports = {
       ctx.setFont(FONT.section);
       centerText(ctx, 'Score ' + s.score, dy, W);
       dy = panelY + panelH + GAP * 3;
-      drawButton(ctx, env, 'New Game', W/2 - 80, dy, 160, 48, 'newgame_btn', {filled: true});
-      if (env.input.hit === 'newgame_btn') {
-        // Reset
-        s.hp = 20; s.maxHp = 20; s.atk = 4; s.def = 1;
-        s.level = 1; s.xp = 0; s.gold = 0;
-        s.dungeon = 1; s.score = 0; s.dead = false;
-        s.turns = 0;
-        s.seed = Math.floor(Math.random() * 100000 + 12345);
-        s.msg = 'Welcome to the dungeon!';
-        _msgTimer = 90;
-        s.floor = null;
-        _map = null; _mapLevel = -1;
-      }
+      var nbW = uiTouchSize(env, 160, { min: 160, max: 320 });
+      var nbH = uiTouchSize(env, 48, { min: 48, max: 84 });
+      drawButton(ctx, env, 'New Game', (W - nbW) / 2, dy, nbW, nbH, 'newgame_btn', {filled: true});
       return;
     }
 
     // --- Map rendering ---
-    var statusH = 66;
-    var msgH = 28;
+    // Status/message bands were fixed at 66/28px for the phone's 14px small
+    // text. At the Kindle's ~26px the stat chips row ran off the bottom of the
+    // panel entirely and the message line collided with the map frame.
+    var barH = Math.max(16, Math.round(FONT.small * 1.15));
+    var statusH = GAP * 3 + barH + FONT.small;
+    var msgH = FONT.small + GAP + RULE;
     var headerH = drawHeader(ctx, env, 'Rogue  Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
     var mapAreaW = W;
@@ -632,12 +670,13 @@ module.exports = {
 
     // Row 1: labelled HP bar with rounded track + fill, value to the right
     var row1Y = stY + GAP;
-    var barH = 16;
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     ctx.fillText('HP', PAD, row1Y + (barH - FONT.small) / 2);
-    var barX = PAD + 28;
-    var barW = 210;
+    // 'HP' label width and the track were hardcoded at 28/210px, so the bar
+    // started underneath the label once the font grew.
+    var barX = PAD + ctx.measureText('HP').width + GAP;
+    var barW = Math.min(Math.round(W * 0.35), W - barX - PAD - ctx.measureText('00 / 00').width - GAP);
     var hpPct = Math.max(0, s.hp / s.maxHp);
     ctx.setColor('#DDDDDD');
     ctx.fillRoundRect(barX, row1Y, barW, barH, barH / 2);
