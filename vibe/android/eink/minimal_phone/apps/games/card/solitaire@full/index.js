@@ -84,11 +84,25 @@ function checkWin(s) {
 }
 
 // Layout constants — portrait cards (~1.4 ratio)
+// Card metrics. These were fixed pixels tuned for the 600px phone, which left
+// the Kindle drawing postage-stamp cards across the top fifth of a 1236x1648
+// panel. sizeCards() now derives them from the width of one of the seven
+// tableau columns; at 600 wide it reproduces the original numbers exactly
+// (CW 74, height 104, offsets 10/28), so the phone layout is unchanged.
 var CW = 74;             // card width
 var CARD_H_FULL = 104;   // full card height when drawn (portrait)
 var STACK_DOWN = 10;     // vertical offset for face-down cards
 var STACK_UP = 28;       // vertical offset for face-up cards (reveals rank+suit corner)
 var COL_GAP = 4;
+
+function sizeCards(env) {
+  COL_GAP = Math.max(4, Math.round(env.w * 0.0067));
+  var colW = Math.floor((env.w - PAD * 2) / 7);
+  CW = Math.max(40, colW - COL_GAP);
+  CARD_H_FULL = Math.round(CW * 1.405);
+  STACK_DOWN = Math.max(6, Math.round(CW * 0.135));
+  STACK_UP = Math.max(16, Math.round(CW * 0.378));
+}
 var TOP_AREA_Y = 0;
 var TOP_AREA_H = 0;
 
@@ -138,14 +152,17 @@ function drawCard(ctx, env, card, x, y, w, h, id) {
     var suitChar = SUIT_SYMBOLS[card.s];
     var red = isRed(card.s);
 
-    // Top-left corner: rank + suit stacked tightly
-    ctx.setFont(FONT.small);
-    ctx.fillText(label, x + 4, y + 2);
-    drawSuitGlyph(ctx, suitChar, x + 4, y + 18, red);
+    // Top-left corner: rank + suit stacked tightly. Offsets scale with the card
+    // so the corner stays in proportion instead of hugging one edge on Kindle.
+    var inset = Math.max(3, Math.round(w * 0.054));
+    var cornerFont = clamp(Math.round(w * 0.24), FONT.small, FONT.heading);
+    ctx.setFont(cornerFont);
+    ctx.fillText(label, x + inset, y + Math.round(h * 0.02));
+    drawSuitGlyph(ctx, suitChar, x + inset, y + Math.round(h * 0.173), red);
 
     // Large center suit — only when card has room (last card in pile or top-row slot)
-    if (h >= 48) {
-      ctx.setFont(FONT.heading);
+    if (h >= CARD_H_FULL * 0.46) {
+      ctx.setFont(clamp(Math.round(w * 0.46), FONT.heading, FONT.jumbo));
       var tm = ctx.measureText(suitChar);
       drawSuitGlyph(ctx, suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2), red);
     }
@@ -182,10 +199,22 @@ module.exports = {
     });
   },
 
+  // Input lives here; render() is draw-only. Every action is keyed off a
+  // hitZone id, so nothing has to be handed over from render.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      if (!env.input.hit) return false;
+      self._handleInput(env);
+      return true;
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
     var s = env.state;
     var W = env.w, H = env.h;
+    sizeCards(env);
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -315,11 +344,14 @@ module.exports = {
       ctx.fillText(s.message, Math.floor((W - mm.width) / 2), bottomY - 12);
     }
 
-    var btnW = 120, btnH = 48;
+    // Was a fixed 120px, which clipped 'New Game' to 'Ne...' at Kindle font size.
+    ctx.setFont(FONT.body);
+    var btnH = uiTouchSize(env, 48, { min: 44, max: 72 });
+    var btnW = Math.max(uiTouchSize(env, 120, { min: 110, max: 260 }),
+                        ctx.measureText('New Game').width + PAD * 2);
     drawButton(ctx, env, 'New Game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
 
     // Handle input
-    this._handleInput(env);
   },
 
   _handleInput: function(env) {
