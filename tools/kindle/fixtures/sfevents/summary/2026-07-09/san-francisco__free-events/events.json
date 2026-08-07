@@ -1,0 +1,75 @@
+{
+  "title": "Free in SF",
+  "subtitle": "this week",
+  "events": [
+    {
+      "name": "Dolores Park Movie Night",
+      "time": "Thu 8:00pm",
+      "venue": "Dolores Park",
+      "area": "Mission",
+      "desc": "Outdoor screening, bring a blanket.",
+      "tag": "film",
+      "cost": "free",
+      "date": "2026-07-09"
+    },
+    {
+      "name": "Embarcadero Jazz Walk",
+      "time": "Fri 6:30pm",
+      "venue": "Pier 14",
+      "area": "Embarcadero",
+      "tag": "jazz",
+      "cost": "free",
+      "date": "2026-07-09"
+    },
+    {
+      "name": "Golden Gate Band Concert",
+      "time": "Sun 1:00pm",
+      "venue": "Music Concourse",
+      "area": "Golden Gate Park",
+      "tag": "band",
+      "cost": "free",
+      "date": "2026-07-09"
+    },
+    {
+      "name": "Chinatown Night Market",
+      "time": "Sat 5:00pm",
+      "venue": "Grant Ave",
+      "area": "Chinatown",
+      "tag": "market",
+      "cost": "free",
+      "date": "2026-07-09"
+    },
+    {
+      "name": "Ocean Beach Bonfire",
+      "time": "Sat 7:00pm",
+      "venue": "Fire Pit 12",
+      "area": "Sunset",
+      "tag": "fire",
+      "cost": "free",
+      "date": "2026-07-09"
+    }
+  ],
+  "venues": [
+    {
+      "name": "Dolores Park",
+      "addr": "19th & Dolores",
+      "note": "open lawn",
+      "area": "Mission",
+      "watch": "lawn"
+    },
+    {
+      "name": "Music Concourse",
+      "addr": "Golden Gate Park",
+      "note": "bandshell",
+      "area": "Golden Gate Park",
+      "watch": "bandshell"
+    },
+    {
+      "name": "Grant Ave",
+      "addr": "Chinatown",
+      "note": "street closure",
+      "area": "Chinatown",
+      "watch": "street"
+    }
+  ]
+}

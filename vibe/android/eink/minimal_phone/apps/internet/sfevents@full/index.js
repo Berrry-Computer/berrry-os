@@ -109,18 +109,17 @@ function venueDetail(v) {
 }
 
 function movePage(env, s, totalPages) {
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'left') s.page++;
-    if (sw.dir === 'right') s.page--;
-  }
-  var key = env.input.key;
-  if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') s.page++;
-  if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') s.page--;
-  if (env.input.hit === '_page_next') s.page++;
-  if (env.input.hit === '_page_prev') s.page--;
   if (s.page < 0) s.page = 0;
   if (s.page > totalPages - 1) s.page = totalPages - 1;
+}
+
+// Join the parts that are present. The old '(a) + " / " + (b)' left a dangling
+// separator whenever one side was missing ("Mission /").
+function metaLine(a, b) {
+  var parts = [];
+  if (a) parts.push(a);
+  if (b) parts.push(b);
+  return parts.join(' / ');
 }
 
 function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
@@ -133,20 +132,27 @@ function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
     ctx.setColor('#000000');
   }
 
-  var whenW = 134;
-  var costW = 84;
+  // The when/cost columns were fixed at 134/84px, which truncated real times
+  // ("Thu 8..." ) once the font scaled. Measure what they have to hold.
   ctx.setFont(FONT.small);
-  ctx.fillText(fit(ctx, shortDate(ev.date), whenW), x, y + 7);
-  ctx.fillText(fit(ctx, ev.time, whenW), x, y + 31);
+  var smallH = ctx.measureText('Mg').height;
+  var whenW = Math.max(ctx.measureText('Mon 00:00pm').width, ctx.measureText(ev.time || '').width);
+  var costW = ctx.measureText('free').width + GAP * 2;
+  if (whenW > w * 0.34) whenW = Math.floor(w * 0.34);
+  var topY = y + Math.floor((h - smallH * 2 - GAP) / 2);
+  var botY = topY + smallH + GAP;
+
+  ctx.fillText(fit(ctx, shortDate(ev.date), whenW), x, topY);
+  ctx.fillText(fit(ctx, ev.time, whenW), x, botY);
 
   var mainX = x + whenW + GAP;
   var mainW = w - whenW - costW - GAP * 3;
   ctx.setFont(FONT.body);
-  ctx.fillText(fit(ctx, ev.name, mainW), mainX, y + 4);
+  var bodyH = ctx.measureText('Mg').height;
+  ctx.fillText(fit(ctx, ev.name, mainW), mainX, y + Math.floor((h - bodyH - smallH - GAP) / 2));
   ctx.setFont(FONT.small);
-  var meta = (ev.area || '') + ' / ' + (ev.tag || '');
-  ctx.fillText(fit(ctx, meta, mainW), mainX, y + 31);
-  ctx.fillText(fit(ctx, shortCost(ev.cost), costW), x + w - costW, y + 18);
+  ctx.fillText(fit(ctx, metaLine(ev.area, ev.tag), mainW), mainX, botY);
+  ctx.fillText(fit(ctx, shortCost(ev.cost), costW), x + w - costW, y + Math.floor((h - smallH) / 2));
 
   if (!pressed) {
     ctx.setColor('#000000');
@@ -167,9 +173,14 @@ function drawVenueRow(ctx, env, v, x, y, w, h, idx) {
     ctx.setColor('#000000');
   }
   ctx.setFont(FONT.body);
-  ctx.fillText(fit(ctx, v.name, w), x, y + 4);
+  var vBodyH = ctx.measureText('Mg').height;
   ctx.setFont(FONT.small);
-  ctx.fillText(fit(ctx, (v.area || '') + ' / ' + (v.watch || ''), w), x, y + 31);
+  var vSmallH = ctx.measureText('Mg').height;
+  var vTop = y + Math.floor((h - vBodyH - vSmallH - GAP) / 2);
+  ctx.setFont(FONT.body);
+  ctx.fillText(fit(ctx, v.name, w), x, vTop);
+  ctx.setFont(FONT.small);
+  ctx.fillText(fit(ctx, metaLine(v.area, v.watch), w), x, vTop + vBodyH + GAP);
   if (!pressed) {
     ctx.setAlpha(0.28);
     ctx.fillRect(x, y + h - 1, w, 1);
@@ -191,10 +202,45 @@ module.exports = {
     _data = null;
   },
 
+  // Input is handled here; render() is draw-only. Row ids index the loaded
+  // data, which this handler reloads itself; the page count comes via
+  // env.cache because only render knows how many rows fit.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+      var data = freshData(env);
+
+      if (hit === 'toggle_mode') {
+        s.mode = s.mode === 'venues' ? 'events' : 'venues';
+        s.page = 0;
+        return true;
+      }
+      if (hit === 'open_map') {
+        env.navigate('app.map@full()', { path: MAP_PATH });
+        return true;
+      }
+      if (hit && hit.indexOf('event:') === 0) {
+        var ev = data && data.events && data.events[parseInt(hit.slice(6), 10)];
+        if (!ev) return false;
+        if (env.cacheShared) env.cacheShared('_eventDetail', eventDetail(ev));
+        env.navigate('app.event@full()');
+        return true;
+      }
+      if (hit && hit.indexOf('venue:') === 0) {
+        var v = data && data.venues && data.venues[parseInt(hit.slice(6), 10)];
+        if (!v) return false;
+        if (env.cacheShared) env.cacheShared('_eventDetail', venueDetail(v));
+        env.navigate('app.event@full()');
+        return true;
+      }
+      return pageListInput(env, { stateKey: 'page' }).changed;
+    });
+  },
+
   render: function(ctx, env) {
     ctx.clear('#ffffff');
-    if (handleBack(env)) return;
-
     var s = env.state;
     var data = freshData(env);
     var title = data && data.title ? data.title : 'SF Events';
@@ -205,15 +251,6 @@ module.exports = {
         { label: 'map', id: 'open_map' }
       ]
     });
-
-    if (env.input.hit === 'toggle_mode') {
-      s.mode = s.mode === 'venues' ? 'events' : 'venues';
-      s.page = 0;
-    }
-    if (env.input.hit === 'open_map') {
-      env.navigate('app.map@full()', { path: MAP_PATH });
-      return;
-    }
 
     if (!data) {
       ctx.setColor('#000000');
@@ -228,10 +265,12 @@ module.exports = {
     var bottomPad = uiFooterBottomPad(env);
     var listY = y + GAP;
     var listH = H - listY - pagerH - bottomPad - GAP;
-    var rowH = 62;
+    var rowH = uiTouchSize(env, 62, { min: 62, max: 112 });
     var rowsPerPage = Math.max(1, Math.floor(listH / rowH));
     var totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
     movePage(env, s, totalPages);
+    // onInput cannot recompute how many rows fit, so publish the page count.
+    env.cache('_pageList:page', { totalPages: totalPages });
 
     var start = s.page * rowsPerPage;
     var end = Math.min(items.length, start + rowsPerPage);
@@ -242,25 +281,6 @@ module.exports = {
       else drawEventRow(ctx, env, items[i], PAD, rowY, env.w - PAD * 2, rowH, i);
     }
     ctx.unclip();
-
-    if (env.input.hit && env.input.hit.indexOf('event:') === 0) {
-      var ei = parseInt(env.input.hit.slice(6), 10);
-      var ev = data.events && data.events[ei];
-      if (ev) {
-        if (env.cacheShared) env.cacheShared('_eventDetail', eventDetail(ev));
-        env.navigate('app.event@full()');
-      }
-      return;
-    }
-    if (env.input.hit && env.input.hit.indexOf('venue:') === 0) {
-      var vi = parseInt(env.input.hit.slice(6), 10);
-      var v = data.venues && data.venues[vi];
-      if (v) {
-        if (env.cacheShared) env.cacheShared('_eventDetail', venueDetail(v));
-        env.navigate('app.event@full()');
-      }
-      return;
-    }
 
     drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - bottomPad - pagerH, env.w - PAD * 2, pagerH);
   }
