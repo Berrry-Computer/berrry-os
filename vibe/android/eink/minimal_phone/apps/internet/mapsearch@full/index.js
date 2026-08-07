@@ -27,29 +27,55 @@ module.exports = {
     _results = null; _searching = false; _error = null;
   },
 
+  // Input is handled here; render() is draw-only. Result rows index the
+  // module-level _results list, which this handler reads directly.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+
+      var field = fieldInput(env, s, 'q', { id: 'q', focused: true });
+      if (field.submitted && s.q) { runSearch(env, s.q); return true; }
+      if (hit === 'go' && s.q) { runSearch(env, s.q); return true; }
+
+      if (hit && hit.indexOf('r:') === 0 && _results) {
+        var r = _results[parseInt(hit.slice(2), 10)];
+        if (!r) return false;
+        returnResult(env, env.params && env.params._resultToken, {
+          lat: parseFloat(r.lat), lon: parseFloat(r.lon),
+          label: (r.display_name || '').split(',')[0]
+        });
+        return true;
+      }
+
+      return field.changed || scrollListInput(env, { stateKey: 'rscroll' }).changed;
+    });
+  },
+
   render: function (ctx, env) {
     var W = env.w, H = env.h, s = env.state;
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    if (handleBack(env)) return;
 
     var y = drawHeader(ctx, env, 'Search');
-    var inp = env.input;
 
     y += GAP;
-    var fieldW = W - PAD * 2 - 80 - GAP;
-    var searchField = inputField(ctx, env, s, 'q', {
+    var fieldH = uiTouchSize(env, 44, { min: 44, max: 78 });
+    ctx.setFont(FONT.body);
+    var goW = Math.max(uiTouchSize(env, 80, { min: 80, max: 140 }), buttonWidth(ctx, 'Go'));
+    var fieldW = W - PAD * 2 - goW - GAP;
+    inputField(ctx, env, s, 'q', {
       id: 'q',
+      managed: true,
       x: PAD,
       y: y,
       w: fieldW,
-      h: 44,
+      h: fieldH,
       focused: true,
       placeholder: 'Place or address'
     });
-    if (searchField.submitted && s.q) runSearch(env, s.q);
-    drawButton(ctx, env, 'Go', W - PAD - 80, y, 80, 44, 'go', { filled: true });
-    if (inp.hit === 'go' && s.q) runSearch(env, s.q);
-    y += 44 + GAP;
+    drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go', { filled: true });
+    y += fieldH + GAP;
 
     if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + 30, W); return; }
     if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + 30, W); return; }
@@ -59,27 +85,21 @@ module.exports = {
       return;
     }
 
-    var rowH = 64;
+    var rowH = uiTouchSize(env, 64, { min: 64, max: 116 });
     scrollList(ctx, env, {
       items: _results, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'rscroll',
+      managed: true,
       renderItem: function (i, x, ry, w) {
         var r = _results[i];
-        var id = 'r:' + i;
-        env.hitZone(x, ry, w, rowH - GAP, id);
-        if (env.input.hit === id) {
-          returnResult(env, env.params && env.params._resultToken, {
-            lat: parseFloat(r.lat), lon: parseFloat(r.lon),
-            label: (r.display_name || '').split(',')[0]
-          });
-          return;
-        }
-        ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+        env.hitZone(x, ry, w, rowH - GAP, 'r:' + i);
+        ctx.setColor('#000000'); ctx.setLineWidth(uiControlStroke(env));
         ctx.strokeRect(x, ry, w, rowH - GAP);
         ctx.setFont(FONT.body);
-        ctx.fillText(truncateText(ctx, r.display_name || '', w - 16), x + 8, ry + 8);
+        var nameH = ctx.measureText('Mg').height;
+        ctx.fillText(truncateText(ctx, r.display_name || '', w - 16), x + 8, ry + GAP);
         ctx.setFont(FONT.small);
         ctx.fillText(parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4),
-          x + 8, ry + 8 + FONT.body + 4);
+          x + 8, ry + GAP + nameH + 4);
       }
     });
   },
