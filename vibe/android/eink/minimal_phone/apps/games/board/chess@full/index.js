@@ -637,8 +637,19 @@ module.exports = {
     _aiSearch = null;
   },
 
+  // Input lives here; render() is draw-only -- with one deliberate exception,
+  // the AI. _stepAI is driven by env.timer ticks, not by input events, so it
+  // has to keep running from render or black would simply never move. Only the
+  // player-driven half moved out.
+  onInput: function(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      return self._handleInput(env);
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
 
     var s = env.state;
     var W = env.w, H = env.h;
@@ -697,16 +708,21 @@ module.exports = {
           for (var vi=0;vi<vms.length;vi++) {
             if (vms[vi] === sq) {
               ctx.setColor('#000000');
+              // Move markers scale with the cell. Fixed 5px dots and 8x2 corner
+              // ticks were legible on the phone's 66px cells; on the Kindle's
+              // ~155px cells they were specks the e-ink panel barely resolved.
+              var mk = Math.max(2, Math.round(cellSize * 0.03));
+              var ml = Math.max(8, Math.round(cellSize * 0.12));
               if (s.board[sq] !== EMPTY) {
                 // Capture: corner marks
-                var m = 4;
-                ctx.fillRect(bx+m, by+m, 8, 2); ctx.fillRect(bx+m, by+m, 2, 8);
-                ctx.fillRect(bx+cellSize-m-8, by+m, 8, 2); ctx.fillRect(bx+cellSize-m-2, by+m, 2, 8);
-                ctx.fillRect(bx+m, by+cellSize-m-2, 8, 2); ctx.fillRect(bx+m, by+cellSize-m-8, 2, 8);
-                ctx.fillRect(bx+cellSize-m-8, by+cellSize-m-2, 8, 2); ctx.fillRect(bx+cellSize-m-2, by+cellSize-m-8, 2, 8);
+                var m = Math.max(4, Math.round(cellSize * 0.06));
+                ctx.fillRect(bx+m, by+m, ml, mk); ctx.fillRect(bx+m, by+m, mk, ml);
+                ctx.fillRect(bx+cellSize-m-ml, by+m, ml, mk); ctx.fillRect(bx+cellSize-m-mk, by+m, mk, ml);
+                ctx.fillRect(bx+m, by+cellSize-m-mk, ml, mk); ctx.fillRect(bx+m, by+cellSize-m-ml, mk, ml);
+                ctx.fillRect(bx+cellSize-m-ml, by+cellSize-m-mk, ml, mk); ctx.fillRect(bx+cellSize-m-mk, by+cellSize-m-ml, mk, ml);
               } else {
                 // Empty: dot
-                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, 5);
+                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, Math.max(5, Math.round(cellSize * 0.075)));
               }
             }
           }
@@ -821,13 +837,22 @@ module.exports = {
       inputY += FONT.small + GAP;
     }
 
-    // Handle input
-    this._handleInput(env, boardX, boardY, cellSize);
+    // Keep the AI search ticking. This is the one thing render still drives:
+    // it advances on timer ticks, which produce no input events. Called last so
+    // the committed move paints on the following frame, as it always did.
+    if (!s.gameOver && !s.whiteTurn) {
+      this._stepAI(env, s);
+    }
   },
 
-  _handleInput: function(env, boardX, boardY, cellSize) {
+  _handleInput: function(env) {
     var s = env.state;
     var key = env.input.key;
+    // A letter from the on-screen keyboard arrives as input.text with no
+    // input.key (only named keys like Enter set key). Gating the whole
+    // algebraic-entry branch on `key` meant that on Kindle, where the soft
+    // keyboard is the only keyboard, typing a move did nothing at all.
+    var text = env.input.text;
     var hit = env.input.hit;
 
     // New game
@@ -852,27 +877,25 @@ module.exports = {
       _validMoves = null;
       _validMovesFor = -1;
       _aiSearch = null;
-      return;
+      return true;
     }
 
-    if (s.gameOver) return;
+    if (s.gameOver) return false;
 
-    // AI turn (black) — searched incrementally across timer ticks (see _stepAI)
-    if (!s.whiteTurn && !s.gameOver) {
-      this._stepAI(env, s);
-      return;
-    }
+    // Black's turn: the AI is mid-search on its own timer. Input is ignored
+    // until it commits, exactly as before -- render drives _stepAI now.
+    if (!s.whiteTurn) return false;
 
     // Touch: select square
     for (var sq=0; sq<64; sq++) {
       if (hit === 'sq' + sq) {
         this._handleSquareTap(s, sq);
-        return;
+        return true;
       }
     }
 
     // Keyboard input
-    if (key && s.whiteTurn) {
+    if ((key || text) && s.whiteTurn) {
       s.keyboardMode = true;
       if (key === 'Enter') {
         if (s.inputBuf.length > 0) {
@@ -895,13 +918,15 @@ module.exports = {
         s.selected = -1;
         s.message = '';
       } else {
-        var ch = env.input.text || key;
+        var ch = text || key;
         if (ch && ch.length === 1 && s.inputBuf.length < 6) {
           s.inputBuf += ch.toLowerCase();
           s.message = '';
         }
       }
+      return true;
     }
+    return false;
   },
 
   // Incremental AI search. A depth-3 minimax over a full root move list takes
