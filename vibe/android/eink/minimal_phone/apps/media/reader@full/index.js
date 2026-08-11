@@ -55,6 +55,9 @@ var _results = null;      // Gutendex results array
 var _searching = false;
 var _error = null;
 var _downloading = null;  // id currently downloading
+var _dlTitle = null;      // title shown in the progress panel
+var _dlStart = 0;         // epoch ms the download began (for elapsed display)
+var _dlToken = 0;         // bumped to invalidate an in-flight download (cancel)
 var _dlError = null;
 var _openAfter = null;    // {name, path} to navigate to once a download lands
 
@@ -101,18 +104,53 @@ function safeName(title) {
     .slice(0, 60) || 'book';
 }
 
+// Map of Gutenberg id -> absolute shelf path for books already downloaded, so
+// the catalog can mark them and open instead of downloading again. Matches both
+// the current "<title> (<id>).txt" naming and the older "gutenberg-<id>.txt".
+function downloadedById(env) {
+  var map = {};
+  var names = env.fs.readDir(VIBE_DATA + '/books') || [];
+  for (var i = 0; i < names.length; i++) {
+    var m = names[i].match(/\((\d+)\)\.txt$/i) || names[i].match(/gutenberg-(\d+)\.txt$/i);
+    if (m) map[m[1]] = VIBE_DATA + '/books/' + names[i];
+  }
+  return map;
+}
+
+function openBook(env, name, absPath) {
+  env.navigate('view.reader.book@full()', { name: name, path: absPath });
+}
+
+function cancelDownload(env) {
+  _dlToken++;              // any in-flight callback for the old token is ignored
+  _downloading = null; _dlTitle = null;
+  _dlError = 'Download cancelled';
+  env.cancelTimers();
+}
+
 function download(env, b) {
   if (_downloading) return;
-  _downloading = b.id; _dlError = null;
+  var name = b.title || ('Gutenberg #' + b.id);
+
+  // Already on the shelf: open it, never refetch.
+  var have = downloadedById(env)[String(b.id)];
+  if (have) { openBook(env, name, have); return; }
+
+  _downloading = b.id; _dlTitle = name; _dlError = null;
+  _dlStart = Number(env.system.time); _dlToken++;
+  var myToken = _dlToken;
+  env.timer(1000); // refresh the elapsed-time readout while it runs
+
   // Direct cache URL is a plain 200 (the format map's .txt.utf-8 is a 302).
   var url = 'https://www.gutenberg.org/cache/epub/' + b.id + '/pg' + b.id + '.txt';
-  var name = b.title || ('Gutenberg #' + b.id);
   // Readable, unique filename so the shelf shows the title, not an id.
   var path = 'books/' + safeName(b.title) + ' (' + b.id + ').txt';
   env.http(url, {}, function (res) {
-    _downloading = null;
+    if (myToken !== _dlToken) return;   // cancelled or superseded — drop result
+    _downloading = null; _dlTitle = null;
+    env.cancelTimers();
     if (!res || !res.body || (res.status && res.status >= 400)) {
-      _dlError = 'Download failed'; return;
+      _dlError = 'Download failed — try again'; return;
     }
     var cleaned = stripBoilerplate(res.body);
     if (!env.fs.write(path, cleaned)) { _dlError = 'Save failed'; return; }
@@ -173,6 +211,14 @@ module.exports = {
   _handleBrowse: function(env) {
     var s = env.state;
     var input = env.input || {};
+
+    // While a download is in flight the panel owns the screen: only Cancel or
+    // Back (which cancels) do anything.
+    if (_downloading != null) {
+      if (input.hit === 'cancel_dl' || backPressed(env)) cancelDownload(env);
+      return true;
+    }
+
     // Back (header tap, Escape, or system Back) returns to the library rather
     // than popping out of the app. backPressed() is how drawHeader's Back is
     // detected — there is no 'back_btn' hitzone.
@@ -187,7 +233,7 @@ module.exports = {
 
     if (input.hit && input.hit.indexOf('res:') === 0) {
       var b = _results && _results[parseInt(input.hit.slice(4), 10)];
-      if (b) download(env, b);
+      if (b) download(env, b);   // opens directly if already on the shelf
       return true;
     }
 
@@ -311,13 +357,17 @@ module.exports = {
     drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go_btn', { filled: true });
     y += fieldH + GAP;
 
+    // Download in progress: full panel with elapsed time + Cancel.
+    if (_downloading != null) { this._renderDownloadPanel(ctx, env, y); return; }
+
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     if (_dlError) { centerText(ctx, _dlError, y + 4, W); y += FONT.small + GAP; }
-    if (_downloading != null) { centerText(ctx, 'Downloading...', y + 4, W); return; }
     if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + 30, W); return; }
     if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + 30, W); return; }
     if (!_results) { centerText(ctx, 'Loading popular titles...', y + 30, W); return; }
+
+    var have = downloadedById(env);   // ids already on the shelf
 
     ctx.setFont(FONT.body);
     var titleH = ctx.measureText('Mg').height;
@@ -335,17 +385,29 @@ module.exports = {
       renderItem: function(i, ix, iy, iw) {
         var b = _results[i];
         var rowId = 'res:' + i;
-        if (env.input.pressed === rowId) {
+        var inLib = !!have[String(b.id)];
+        var pressed = env.input.pressed === rowId;
+        if (pressed) {
           ctx.setColor('#000000'); ctx.fillRect(0, iy, W, rowH);
           ctx.setColor('#FFFFFF');
         } else {
           ctx.setColor('#000000');
         }
+
+        // Right-aligned "In library" tag; title wraps before it.
+        var tagW = 0;
+        if (inLib) {
+          ctx.setFont(FONT.small);
+          var tag = 'In library';
+          tagW = ctx.measureText(tag).width + GAP;
+          ctx.fillText(tag, ix + iw - tagW + GAP, iy + Math.floor((rowH - authH) / 2));
+        }
+
         var ty = iy + Math.floor((rowH - titleH - authH - GAP) / 2);
         ctx.setFont(FONT.body);
-        ctx.fillText(truncateText(ctx, b.title || '(untitled)', iw), ix, ty);
+        ctx.fillText(truncateText(ctx, b.title || '(untitled)', iw - tagW), ix, ty);
         ctx.setFont(FONT.small);
-        ctx.fillText(truncateText(ctx, authorOf(b), iw), ix, ty + titleH + GAP);
+        ctx.fillText(truncateText(ctx, authorOf(b), iw - tagW), ix, ty + titleH + GAP);
 
         ctx.setColor('#000000');
         ctx.fillRect(PAD, iy + rowH - ruleH, W - PAD * 2, ruleH);
@@ -354,6 +416,39 @@ module.exports = {
     });
 
     drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
+  },
+
+  _renderDownloadPanel: function(ctx, env, y) {
+    var W = env.w, H = env.h;
+    var cx = Math.floor(W / 2);
+    var panelY = y + Math.floor((H - y) / 3);
+
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.title);
+    centerText(ctx, 'Downloading', panelY, W);
+    panelY += FONT.title + GAP;
+
+    ctx.setFont(FONT.body);
+    centerText(ctx, truncateText(ctx, _dlTitle || '', W - PAD * 2), panelY, W);
+    panelY += FONT.body + GAP * 2;
+
+    // No byte-level progress from env.http, so show elapsed time as the live
+    // activity signal (refreshed once a second by the running timer).
+    var elapsed = Math.max(0, Math.floor((Number(env.system.time) - _dlStart) / 1000));
+    ctx.setFont(FONT.body);
+    centerText(ctx, elapsed + 's', panelY, W);
+    panelY += FONT.body + GAP;
+
+    if (elapsed >= 12) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Taking a while — you can cancel and retry.', panelY, W);
+      panelY += FONT.small + GAP;
+    }
+
+    var btnW = Math.max(uiTouchSize(env, 160, { min: 140, max: 220 }), buttonWidth(ctx, 'Cancel'));
+    var btnH = uiTouchSize(env, 52, { min: 48, max: 72 });
+    drawButton(ctx, env, 'Cancel', cx - Math.floor(btnW / 2), panelY + GAP, btnW, btnH, 'cancel_dl',
+               { filled: env.input.pressed === 'cancel_dl' });
   },
 
   destroy(env) {
