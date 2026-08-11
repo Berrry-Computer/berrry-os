@@ -1040,12 +1040,19 @@ static JSValueRef js_env_hitZone(JSContextRef ctx, JSObjectRef function, JSObjec
     return JSValueMakeUndefined(ctx);
 }
 
+/* Resolve an fs path: absolute (leading /) is used as-is, relative is
+ * sandboxed under DATA_DIR. Same rule as readDir/stat/etc. */
+static void resolve_fs_path(const char* path_arg, char* out, size_t outsz) {
+    if (path_arg[0] == '/') snprintf(out, outsz, "%s", path_arg);
+    else snprintf(out, outsz, "%s%s", DATA_DIR, path_arg);
+}
+
 static JSValueRef js_env_fs_read(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeNull(ctx);
     char* path_arg = jsvalue_to_cstring(ctx, args[0]);
     char path[512];
-    snprintf(path, sizeof(path), "%s%s", DATA_DIR, path_arg);
+    resolve_fs_path(path_arg, path, sizeof(path));
     free(path_arg);
 
     FILE* f = fopen(path, "r");
@@ -1054,22 +1061,17 @@ static JSValueRef js_env_fs_read(JSContextRef ctx, JSObjectRef function, JSObjec
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (size < 0) { fclose(f); return JSValueMakeNull(ctx); }
 
     char* data = (char*)malloc(size + 1);
-    fread(data, 1, size, f);
-    data[size] = '\0';
+    if (!data) { fclose(f); return JSValueMakeNull(ctx); }
+    size_t n = fread(data, 1, size, f);
+    data[n] = '\0';
     fclose(f);
 
     JSValueRef val = make_jsstring(ctx, data);
     free(data);
     return val;
-}
-
-/* Resolve an fs path: absolute (leading /) is used as-is, relative is
- * sandboxed under DATA_DIR. Same rule as readDir/stat/etc. */
-static void resolve_fs_path(const char* path_arg, char* out, size_t outsz) {
-    if (path_arg[0] == '/') snprintf(out, outsz, "%s", path_arg);
-    else snprintf(out, outsz, "%s%s", DATA_DIR, path_arg);
 }
 
 /* mkdir -p the parent directory of `path`. Best-effort; ignores EEXIST. */
