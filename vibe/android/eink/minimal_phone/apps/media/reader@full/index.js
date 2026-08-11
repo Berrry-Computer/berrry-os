@@ -37,7 +37,7 @@ function scanBooks(env) {
     for (var i = 0; i < entries.length; i++) {
       if (entries[i].isDir || !isTextFile(entries[i].name)) continue;
       files.push({
-        name: entries[i].name,
+        name: entries[i].name.replace(/\.(txt|md|markdown|log)$/i, ''),
         path: dirs[d].path + '/' + entries[i].name,
         note: dirs[d].label + '  ' + Math.max(1, Math.round((entries[i].size || 0) / 1024)) + 'K'
       });
@@ -92,13 +92,23 @@ function authorOf(b) {
   return 'Unknown';
 }
 
+// Turn a book title into a safe, readable filename stem.
+function safeName(title) {
+  return String(title || 'book')
+    .replace(/[\/\\:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60) || 'book';
+}
+
 function download(env, b) {
   if (_downloading) return;
   _downloading = b.id; _dlError = null;
   // Direct cache URL is a plain 200 (the format map's .txt.utf-8 is a 302).
   var url = 'https://www.gutenberg.org/cache/epub/' + b.id + '/pg' + b.id + '.txt';
   var name = b.title || ('Gutenberg #' + b.id);
-  var path = 'books/gutenberg-' + b.id + '.txt';
+  // Readable, unique filename so the shelf shows the title, not an id.
+  var path = 'books/' + safeName(b.title) + ' (' + b.id + ').txt';
   env.http(url, {}, function (res) {
     _downloading = null;
     if (!res || !res.body || (res.status && res.status >= 400)) {
@@ -163,7 +173,10 @@ module.exports = {
   _handleBrowse: function(env) {
     var s = env.state;
     var input = env.input || {};
-    if (input.key === 'Escape' || input.hit === 'back_btn') {
+    // Back (header tap, Escape, or system Back) returns to the library rather
+    // than popping out of the app. backPressed() is how drawHeader's Back is
+    // detected — there is no 'back_btn' hitzone.
+    if (backPressed(env)) {
       s.view = 'library'; s.books = scanBooks(env); s.page = 0;
       return true;
     }

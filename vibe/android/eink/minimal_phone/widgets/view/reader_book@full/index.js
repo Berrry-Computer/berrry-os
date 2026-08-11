@@ -55,7 +55,12 @@ module.exports = {
     var s = env.state;
     if (!s.content) {
       if (s.bookPath) {
-        var text = env.fs.read(s.bookPath);
+        // Shelf paths are absolute (VIBE_DATA/books, /mnt/us/documents on
+        // Kindle). env.fs.read prepends the data dir, so absolute paths must go
+        // through readAbs; only a bare relative path uses env.fs.read.
+        var text = s.bookPath.charAt(0) === '/'
+          ? env.fs.readAbs(s.bookPath)
+          : env.fs.read(s.bookPath);
         s.content = text ? stripBoilerplate(text) : '(Could not read file)';
       } else {
         s.content = SAMPLE_TEXT;
