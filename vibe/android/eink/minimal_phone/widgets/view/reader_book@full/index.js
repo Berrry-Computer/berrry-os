@@ -15,6 +15,54 @@ function stripBoilerplate(text) {
   return out.replace(/^\s+/, '');
 }
 
+// The font is ASCII-only (32-126), so Unicode punctuation (curly quotes, em/en
+// dashes, ellipsis) renders as nothing — "ago—never" becomes "agonever".
+// Transliterate the common ones to their ASCII equivalents.
+function asciiPunct(text) {
+  return text
+    .replace(/[‘’‚‛]/g, "'")
+    .replace(/[“”„‟]/g, '"')
+    .replace(/—|―/g, '--')
+    .replace(/–/g, '-')
+    .replace(/…/g, '...')
+    .replace(/ /g, ' ')
+    .replace(/[•·]/g, '*');
+}
+
+// De-wrap Gutenberg's hard-wrapped prose: within a blank-line-delimited block,
+// a line break after a "full width" line is a soft wrap (join with a space);
+// a break after a short line is intentional (heading, verse, list) and kept.
+// Blocks are re-joined with a blank line so wrapText renders paragraph gaps.
+var SOFT_WRAP_MIN = 55;
+function reflow(text) {
+  var blocks = text.split(/\n[ \t]*\n+/);
+  var out = [];
+  for (var b = 0; b < blocks.length; b++) {
+    var lines = blocks[b].split('\n');
+    var joined = '';
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i].replace(/\s+$/, '');
+      if (joined === '') { joined = ln.replace(/^\s+/, ''); continue; }
+      var prev = lines[i - 1].replace(/\s+$/, '');
+      joined += (prev.length >= SOFT_WRAP_MIN ? ' ' : '\n') + ln.replace(/^\s+/, '');
+    }
+    if (joined.length) out.push(joined);
+  }
+  return out.join('\n\n');
+}
+
+// Bump when normalizeBook's output changes, to invalidate cached s.content.
+var CONTENT_VER = 2;
+
+// Full display normalization applied once when a book is opened.
+function normalizeBook(text) {
+  if (!text) return text;
+  var out = asciiPunct(text);
+  out = out.replace(/\[Illustration[\s\S]*?\]/gi, ''); // drop image placeholders
+  out = out.replace(/_([^_\n]+)_/g, '$1');             // italics markers -> plain
+  return reflow(out);
+}
+
 function wrapText(ctx, text, maxW, fontSize) {
   ctx.setFont(fontSize);
   // Measure each word once and accumulate, instead of re-measuring a growing
@@ -73,6 +121,9 @@ module.exports = {
       fontSize: FONT.body
     });
     var s = env.state;
+    // Content is cached in state; bump CONTENT_VER whenever normalizeBook
+    // changes so already-opened books re-process instead of showing stale text.
+    if (s.content && s.contentVer !== CONTENT_VER && s.bookPath) s.content = null;
     if (!s.content) {
       if (s.bookPath) {
         // Shelf paths are absolute (VIBE_DATA/books, /mnt/us/documents on
@@ -81,10 +132,12 @@ module.exports = {
         var text = s.bookPath.charAt(0) === '/'
           ? env.fs.readAbs(s.bookPath)
           : env.fs.read(s.bookPath);
-        s.content = text ? stripBoilerplate(text) : '(Could not read file)';
+        s.content = text ? normalizeBook(stripBoilerplate(text)) : '(Could not read file)';
       } else {
         s.content = SAMPLE_TEXT;
       }
+      s.contentVer = CONTENT_VER;
+      s.page = 0; // re-processed text repaginates; avoid landing mid-nowhere
     }
   },
 
