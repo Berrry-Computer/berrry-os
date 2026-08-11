@@ -17,6 +17,11 @@ function stripBoilerplate(text) {
 
 function wrapText(ctx, text, maxW, fontSize) {
   ctx.setFont(fontSize);
+  // Measure each word once and accumulate, instead of re-measuring a growing
+  // "line + word" string on every step. For a full book that's the difference
+  // between one measureText per word and one per word-position — a big win on
+  // the first-open wrap. (Ignores kerning across the space, negligible here.)
+  var spaceW = ctx.measureText(' ').width;
   var paragraphs = text.split('\n');
   var lines = [];
 
@@ -25,20 +30,35 @@ function wrapText(ctx, text, maxW, fontSize) {
     if (para.length === 0) { lines.push(''); continue; }
     var words = para.split(' ');
     var line = '';
+    var lineW = 0;
 
     for (var i = 0; i < words.length; i++) {
-      var test = line.length === 0 ? words[i] : line + ' ' + words[i];
-      var m = ctx.measureText(test);
-      if (m.width > maxW && line.length > 0) {
+      var w = words[i];
+      var wW = ctx.measureText(w).width;
+      if (line.length === 0) {
+        line = w; lineW = wW;
+      } else if (lineW + spaceW + wW > maxW) {
         lines.push(line);
-        line = words[i];
+        line = w; lineW = wW;
       } else {
-        line = test;
+        line += ' ' + w; lineW += spaceW + wW;
       }
     }
     if (line.length > 0) lines.push(line);
   }
   return lines;
+}
+
+// Wrapping a whole book measures every word — for a 1MB text that is far too
+// slow to redo on every render (i.e. every page flip). Cache the wrapped lines
+// and only rewrap when the book, font size, or column width actually changes.
+var _wrapCache = null; // { key, lines }
+function wrappedLines(ctx, s, textW, fontSize) {
+  var key = (s.bookPath || '') + '|' + fontSize + '|' + textW + '|' +
+            (s.content ? s.content.length : 0);
+  if (_wrapCache && _wrapCache.key === key) return _wrapCache.lines;
+  _wrapCache = { key: key, lines: wrapText(ctx, s.content || '', textW, fontSize) };
+  return _wrapCache.lines;
 }
 
 module.exports = {
@@ -97,7 +117,7 @@ module.exports = {
     // budget or the last line of every page runs under the page indicator.
     var linesPerPage = Math.max(1, Math.floor((textAreaH - GAP * 2) / lineH));
 
-    var lines = wrapText(ctx, s.content || '', textW, fontSize);
+    var lines = wrappedLines(ctx, s, textW, fontSize);
     var totalPages = Math.max(1, Math.ceil(lines.length / linesPerPage));
 
     pageList(ctx, env, {
@@ -116,5 +136,5 @@ module.exports = {
     });
   },
 
-  destroy(env) {}
+  destroy(env) { _wrapCache = null; }
 };
