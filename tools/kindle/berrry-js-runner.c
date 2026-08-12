@@ -5999,6 +5999,13 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         addressed_ok = strcmp(r->current_hit_owner, state_key) == 0;
     }
 
+    if (r->trace_input) {
+        printf("input_gate owner=%s reached=1 rc=%d addressed=%d has_oninput=%d live=%d\n",
+               state_key, rc, addressed_ok,
+               module_has_on_input(ctx, child) ? 1 : 0,
+               env_input_is_live(ctx, this_val) ? 1 : 0);
+        fflush(stdout);
+    }
     if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int child_render_needed = 0;
@@ -8686,8 +8693,17 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
             r->key_trace_active_start_ms = 0;
             r->key_trace_active_hit[0] = '\0';
         }
-        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        /* THE clear that blinds a converted host's children. This branch is the
+         * converted path -- the nav-stack widget exported onInput and has just
+         * handled the event -- and it empties the pulse before the render pass,
+         * which is where children are discovered. env_input_is_live() in
+         * js_env_render therefore sees nothing and never dispatches them.
+         * Deferring it past the frame is step 3.5. */
+        if (!r->late_clear) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        }
         if (!render_needed) {
+            if (r->late_clear) set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             return 0;
         }
         if (!render_cleanup) {
@@ -8699,6 +8715,9 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                                  opts->report_each_frame,
                                                  active_specp ? *active_specp : NULL, route_stack) != 0) {
             return -1;
+        }
+        if (r->late_clear) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         }
         if (key_trace) {
             printf("key_trace id=%d phase=on_input_frame frame_ms=%lld dt=%lld\n",
