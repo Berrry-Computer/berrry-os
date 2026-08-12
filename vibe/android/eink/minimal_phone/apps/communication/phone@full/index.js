@@ -158,7 +158,7 @@ function renderRecent(ctx, env, s, W, H, y) {
 
   var rowH = 56;
   pageList(ctx, env, {
-    items: _callLog.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
+    items: _callLog.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
     renderItem: function(i, ix, iy, iw) {
       var entry = _callLog[i];
       var hitId = 'log_' + i;

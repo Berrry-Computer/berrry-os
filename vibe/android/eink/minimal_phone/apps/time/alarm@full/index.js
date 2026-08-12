@@ -216,7 +216,7 @@ module.exports = {
     var delW = Math.max(uiTouchSize(env, 50, { min: 50, max: 96 }), buttonWidth(ctx, 'DEL'));
     var delH = togH;
     pageList(ctx, env, {
-      items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY', managed: true,
+      items: s.alarms, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY', managed: true,
       renderItem: function(j, ix, iy, iw) {
         var alarm = s.alarms[j];
 

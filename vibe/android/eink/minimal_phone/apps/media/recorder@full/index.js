@@ -291,7 +291,7 @@ module.exports = {
     var rowH = Math.max(48, FONT.body + GAP * 2);
     var iconSz = FONT.body;
     pageList(ctx, env, {
-      items: _files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
+      items: _files.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
         var f = _files[i];
         var hitId = 'play_' + i;

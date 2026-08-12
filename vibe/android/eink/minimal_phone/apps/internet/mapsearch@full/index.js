@@ -87,7 +87,7 @@ module.exports = {
 
     var rowH = uiTouchSize(env, 64, { min: 64, max: 116 });
     pageList(ctx, env, {
-      items: _results, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'rscroll',
+      items: _results, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'rscroll',
       managed: true,
       renderItem: function (i, x, ry, w) {
         var r = _results[i];

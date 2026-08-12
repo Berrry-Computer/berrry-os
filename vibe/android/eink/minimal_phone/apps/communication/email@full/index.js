@@ -260,7 +260,7 @@ module.exports = {
     var btnY = H - btnH - PAD;
     drawButton(ctx, env, 'Compose (N)', PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true });
 
-    var listH = btnY - y - GAP;
+    var listH = btnY - y - GAP - uiPagerHeight(env);
     var rowH = 72;
 
     if (emails.length === 0) {

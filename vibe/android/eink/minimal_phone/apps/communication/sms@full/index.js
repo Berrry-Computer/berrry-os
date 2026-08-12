@@ -170,7 +170,7 @@ module.exports = {
       centerText(ctx, 'No messages', y + 40, W);
     } else {
       var rowH = 72;
-      var listH = H - y - 72 - GAP;
+      var listH = H - y - 72 - GAP - uiPagerHeight(env);
       pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
         renderItem: function(i, ix, iy, iw) {

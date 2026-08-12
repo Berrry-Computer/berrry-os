@@ -286,7 +286,7 @@ module.exports = {
     // Track list
     var rowH = Math.max(48, FONT.body + GAP * 2);
     pageList(ctx, env, {
-      items: files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
+      items: files.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
         var f = files[i];
         var wid = 'track_' + i;
