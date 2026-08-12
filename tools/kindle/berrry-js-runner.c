@@ -5686,6 +5686,12 @@ static int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst event
  * said nothing about handling. Read straight after call_on_input; only
  * --trace-input consumes it today, and step 5's bubbling will. */
 static int g_last_on_input_handled = -1;
+/* Did ANY onInput this frame claim the event -- the nav-stack widget's own, or
+ * any child dispatched during its render? g_last_on_input_handled only reports
+ * the most recent call, so a later child returning handled=0 would erase an
+ * earlier claim. Back/Escape needs the accumulated answer, because an
+ * unconverted host renders its children before anyone can veto the pop. */
+static int g_frame_claimed = 0;
 static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj);
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj);
@@ -7291,6 +7297,7 @@ static int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst event
             JS_FreeValue(ctx, rp);
             JSValue hv = JS_GetPropertyStr(ctx, ret, "handled");
             g_last_on_input_handled = JS_IsUndefined(hv) ? -1 : (JS_ToBool(ctx, hv) ? 1 : 0);
+            if (g_last_on_input_handled > 0) g_frame_claimed = 1;
             JS_FreeValue(ctx, hv);
         } else {
             *render_neededp = JS_ToBool(ctx, ret) ? 1 : 0;
@@ -8728,6 +8735,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
      * lookup for injected --hit, which carries no coordinates. */
     r->input_seq++;
     r->pending_bubble = 0;
+    g_frame_claimed = 0;
     r->current_hit_owner_valid = 0;
     r->current_hit_owner[0] = '\0';
     if (hit && *hit) {
@@ -8786,7 +8794,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
          * At the root this is a no-op, which is the intended "go home": the
          * launcher IS the root, so there is nowhere further to pop.
          * See docs/input-event-system.md, "Back / Escape: opt-out". */
-        if (is_back_event(ctx, env_obj) && g_last_on_input_handled != 1) {
+        if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
             JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
         }
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
@@ -8835,6 +8843,24 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
             fflush(stdout);
         }
         return 0;
+    }
+    /* BACK/ESCAPE BY DEFAULT, unconverted path -- see the converted branch
+     * above for the rationale. Without this, every widget that has NOT been
+     * converted has no Back at all, since handleBack() stopped calling
+     * env.back(). Checked before the frame, like the converted branch: popping
+     * afterwards would present the outgoing screen and only then pop, costing a
+     * whole extra e-ink refresh on every Back. The cost is that a converted
+     * CHILD cannot veto its unconverted parent's Back -- children are only
+     * discovered during render. No widget does that today (interceptors are
+     * nav-top widgets, modal_host included). */
+    if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
+        /* Resolve it now, not after render_frame: the pop has to land before
+         * the frame or we would paint the screen we are leaving. */
+        if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                      active_specp, active_widget_pathp, route_stack) < 0) {
+            return -1;
+        }
     }
     long long render_start = monotonic_ms();
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {

@@ -51,6 +51,11 @@ typedef struct {
      * register the same id -- which is the collision itself. */
     char hit_owner[128];
     int hit_owner_valid;
+    /* Set once the nav stack has popped for this pulse. A key DOWN and its
+     * matching UP both reach update_render_after_input, and the pulse is only
+     * cleared after a frame is presented -- so without this the same Escape can
+     * be dispatched twice and pop two screens. */
+    int back_consumed;
 } InputState;
 
 /* Deepest env.render() nesting a zone's owner path records. Matches

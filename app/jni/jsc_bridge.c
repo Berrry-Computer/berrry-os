@@ -464,6 +464,12 @@ static int g_pending_bubble = 0;
 /* Last onInput return's `handled`, or -1 for a bare boolean (which says
  * nothing about handling, so it never starts a bubble). */
 static int g_last_handled = -1;
+/* Did ANY onInput this frame claim -- the nav-stack widget's own, or a child
+ * dispatched during its render? g_last_handled only reports the most recent
+ * call, so a later child returning handled=0 would erase an earlier claim.
+ * Back/Escape needs the accumulated answer. Mirrors g_frame_claimed in
+ * tools/kindle/berrry-js-runner.c. */
+static int g_frame_claimed = 0;
 
 static int child_should_consume(const char* owner) {
     for (int i = 0; i < g_consumed_count; i++) {
@@ -1036,28 +1042,34 @@ static JSValueRef js_env_log(JSContextRef ctx, JSObjectRef function, JSObjectRef
     return JSValueMakeUndefined(ctx);
 }
 
+static int nav_pop(JSCBridge* b) {
+    if (!b || b->nav_depth <= 0) return 0;
+    jni_bridge_hide_keyboard();
+    webview_hide();
+    /* Destroy parameterized instance being popped */
+    int top = b->nav_depth - 1;
+    if (b->nav_stack[top].params_hash[0]) {
+        char wid[256];
+        make_widget_id(wid, b->nav_stack[top].spec, b->nav_stack[top].params_hash);
+        int idx = find_widget(b, wid);
+        if (idx >= 0) {
+            destroy_widget_slot(b, idx);
+            LOGI("Navigate back: destroyed instance %s", wid);
+        }
+    }
+    b->nav_depth--;
+    b->nav_dirty = 1;
+    LOGI("Navigate back (depth=%d)", b->nav_depth);
+    return 1;
+}
+
+int jsc_nav_back(JSCBridge* bridge) { return nav_pop(bridge); }
+
 static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeUndefined(ctx);
-    if (b->nav_depth > 0) {
-        jni_bridge_hide_keyboard();
-        webview_hide();
-        /* Destroy parameterized instance being popped */
-        int top = b->nav_depth - 1;
-        if (b->nav_stack[top].params_hash[0]) {
-            char wid[256];
-            make_widget_id(wid, b->nav_stack[top].spec, b->nav_stack[top].params_hash);
-            int idx = find_widget(b, wid);
-            if (idx >= 0) {
-                destroy_widget_slot(b, idx);
-                LOGI("Navigate back: destroyed instance %s", wid);
-            }
-        }
-        b->nav_depth--;
-        b->nav_dirty = 1;
-        LOGI("Navigate back (depth=%d)", b->nav_depth);
-    }
+    nav_pop(b);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -4023,6 +4035,7 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
             JSValueRef hv = robj ? get_prop(bridge->ctx, robj, "handled") : NULL;
             g_last_handled = (!hv || JSValueIsUndefined(bridge->ctx, hv))
                 ? -1 : (JSValueToBoolean(bridge->ctx, hv) ? 1 : 0);
+            if (g_last_handled > 0) g_frame_claimed = 1;
         } else {
             needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
             g_last_handled = -1;
@@ -4054,10 +4067,20 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
 /* A new user-visible event begins here: this is the top-level dispatch, called
  * once per event by main.c. */
 int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
-    g_input_seq++;
-    g_pending_bubble = 0;
     int idx = find_widget(bridge, widget_id);
     return call_widget_on_input(bridge, idx, 1);
+}
+
+void jsc_begin_input_frame(JSCBridge* bridge) {
+    (void)bridge;
+    g_input_seq++;
+    g_pending_bubble = 0;
+    g_frame_claimed = 0;
+}
+
+int jsc_frame_claimed(JSCBridge* bridge) {
+    (void)bridge;
+    return g_frame_claimed;
 }
 
 int jsc_eval(JSCBridge* bridge, const char* code) {

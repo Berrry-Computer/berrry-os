@@ -582,6 +582,12 @@ function drawHeader(ctx, env, title, opts) {
   var rowH = FONT.back + 14;
   _updateBackZone(env);
   var bz = _backZone;
+  // Register the back chevron as a REAL zone, not just a rect backPressed()
+  // hit-tests in JS. The runtime pops the nav stack for any unclaimed Back, and
+  // it can only recognise one by id — a geometric-only back button is invisible
+  // to it, so tapping it would do nothing at all. Registered first, so a widget
+  // that puts its own zone over this corner still wins (last match wins).
+  env.hitZone(bz.x, bz.y, bz.w, bz.h, 'back_btn');
   // Back button
   ctx.setColor('#000000');
   ctx.setFont(FONT.back);
@@ -685,6 +691,7 @@ function backPressed(env) {
   // 'Back' is the hardware/system back key/gesture (AKEYCODE_BACK); 'Escape' is
   // the keyboard key. Both pop, matching native back behavior.
   return env.input.key === 'Escape' || env.input.key === 'Back' ||
+         env.input.hit === 'back_btn' ||
          tapped(env, bz.x, bz.y, bz.w, bz.h);
 }
 

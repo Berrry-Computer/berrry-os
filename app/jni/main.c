@@ -768,8 +768,37 @@ static void vibe_render(struct android_app* app) {
     jni_bridge_unlock_input();
 }
 
+/* Back / Escape, as the input layer sees it: the hardware/gesture Back key, the
+ * keyboard Escape, or a tap on the header back zone. Must agree with
+ * is_back_event() in tools/kindle/berrry-js-runner.c -- the two runtimes have to
+ * pop on the same events or Back behaves differently per platform. */
+static int input_is_back_event(const InputState* in) {
+    if (!in) return 0;
+    if (in->key && (strcmp(in->key, "Escape") == 0 || strcmp(in->key, "Back") == 0)) return 1;
+    if (in->hit && (strcmp(in->hit, "back_btn") == 0 || strcmp(in->hit, "_nav_back") == 0)) return 1;
+    return 0;
+}
+
+/* BACK/ESCAPE BY DEFAULT. A widget claims this event only to KEEP the screen --
+ * close its own menu, leave a sub-view, blur a field. Unclaimed, it belongs to
+ * the nav stack. Opt-out, so a widget that says nothing still gets a working
+ * Back; the old opt-in meant a screen that forgot handleBack() had none at all.
+ * At the root the pop is a no-op, which is the intended "go home".
+ * See docs/input-event-system.md, "Back / Escape: opt-out". */
+static int apply_default_back(VibeApp* vibe) {
+    if (!vibe || !vibe->jsc) return 0;
+    if (vibe->input.back_consumed) return 0;
+    if (!input_is_back_event(&vibe->input)) return 0;
+    if (jsc_frame_claimed(vibe->jsc)) return 0;
+    if (!jsc_nav_back(vibe->jsc)) return 0;
+    vibe->input.back_consumed = 1;
+    return 1;
+}
+
 static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_render) {
     if (!vibe || !vibe->jsc) return default_needs_render;
+
+    jsc_begin_input_frame(vibe->jsc);
 
     int handled = 0;
     int needs_render = 0;
@@ -795,6 +824,16 @@ static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_r
             handled = 1;
             if (jsc_call_on_input(vibe->jsc, spec) > 0) needs_render = 1;
         }
+    }
+
+    /* Runs for the unconverted path too (handled == 0): a widget with no
+     * onInput can no longer pop for itself, since handleBack() stopped calling
+     * env.back(). Before the render, not after -- popping afterwards would
+     * paint the screen we are leaving and cost a whole extra e-ink refresh. */
+    if (apply_default_back(vibe)) {
+        vibe->needs_render = 1;
+        needs_render = 1;
+        default_needs_render = 1;
     }
 
     if (!handled) return default_needs_render;

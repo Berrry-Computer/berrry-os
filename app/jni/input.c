@@ -42,6 +42,7 @@ void input_reset_event(InputState* state) {
     state->hit_owner[0] = '\0';
     state->hit_owner_valid = 0;
     state->pressed = NULL;
+    state->back_consumed = 0;
     state->drag.ended = 0;
     /* drag.active persists across frames — only reset on UP */
 }

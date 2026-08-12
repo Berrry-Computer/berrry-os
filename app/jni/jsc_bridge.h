@@ -24,6 +24,14 @@ void jsc_call_render(JSCBridge* bridge, const char* widget_id);
 void jsc_call_destroy(JSCBridge* bridge, const char* widget_id);
 int jsc_widget_has_on_input(JSCBridge* bridge, const char* widget_id);
 int jsc_call_on_input(JSCBridge* bridge, const char* widget_id);
+/* Call once per user-visible event, before any onInput dispatch: starts a new
+ * delivery sequence for the consume guard and clears the frame's claim flag. */
+void jsc_begin_input_frame(JSCBridge* bridge);
+/* Did any onInput this frame return handled? Accumulated across the nav-stack
+ * widget and every child dispatched during its render. */
+int jsc_frame_claimed(JSCBridge* bridge);
+/* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
+int jsc_nav_back(JSCBridge* bridge);
 
 /* Evaluate a JS snippet in the bridge's global context. Returns 0 on success,
  * -1 on a JS exception (logged). Used by the offscreen testbed to install

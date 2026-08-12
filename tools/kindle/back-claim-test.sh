@@ -31,4 +31,17 @@ except Exception: print('-')")
 chk 1 weather "root + Escape -> pops"        "$JS/apps/internet/weather@full/index.js" --hit kbd:escape
 chk 0 list    "enter list view"              "$JS/apps/internet/weather@full/index.js" --hit list_btn
 chk 0 weather "list + Escape -> claims"      "$JS/apps/internet/weather@full/index.js" --hit-seq list_btn,kbd:escape
+
+# The Back CHEVRON, not just the Escape key. It is the only Back most taps ever
+# use, and it was invisible to the runtime until drawHeader registered it as a
+# real 'back_btn' zone -- backPressed() hit-tested it in JS, so a widget that
+# never called handleBack() had a dead button.
+chk 1 weather "root + back_btn tap -> pops"  "$JS/apps/internet/weather@full/index.js" --tap 30,25
+chk 0 weather "list + back_btn tap -> claims" "$JS/apps/internet/weather@full/index.js" --hit-seq list_btn,back_btn
+
+# UNCONVERTED widgets (no onInput of their own). They cannot pop for themselves
+# since handleBack() stopped calling env.back(), so the runtime's default is the
+# only thing standing between them and a dead Back.
+chk 1 -       "unconverted + Escape -> pops"  "$JS/apps/fun/matchbingo@full/index.js" --hit kbd:escape
+chk 1 -       "unconverted + back tap -> pops" "$JS/apps/media/chords@full/index.js" --tap 30,25
 echo "back/escape contract holds"
