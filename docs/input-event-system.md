@@ -872,10 +872,23 @@ Two invariants to hold across all of it:
                   on hardware -- the failure it prevents would have
                   shown as a doubled push or a two-level pop.
 
-                  Still unexercised on device: the #ifdef __linux__
-                  cancel path (Kindle only, never run anywhere), and
-                  terminal's inline widgets under the revived
-                  dispatch.
+                  CANCEL PATH VERIFIED ON HARDWARE 2026-08-12,
+                  Kindle PW5 over usbnet. Touch injected into
+                  /dev/input/event1 (pt_mt, type B multitouch) as a
+                  down / 1s hold / up, while dev/canceltest@full
+                  repainted on a 300ms timer so its button ids swapped
+                  under the held contact:
+
+                    interactive_cancel=600,180 was=btn:b now=btn:a
+                    interactive_done events=4 taps=0 holds=0
+
+                  The press was received and produced no tap. That is
+                  the #ifdef __linux__ path executing for the first
+                  time anywhere -- it had only ever been compiled, and
+                  modelled on the host by --tap-repaint.
+
+                  Still unexercised: terminal's inline widgets under
+                  the revived dispatch.
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
