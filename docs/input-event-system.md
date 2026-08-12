@@ -899,8 +899,68 @@ bubble it did not ask for.
 
 **Still to do:** Back and Escape do not use this yet. Every widget calls
 `handleBack(env)` itself, which is the special-casing bubbling was meant to
-delete. Routing them through the chain is the visible half of step 5 and
-touches ~40 call sites.
+delete. Routing them through the chain is the visible half of step 5.
+
+### Back / Escape: opt-out, not opt-in
+
+The current design is backwards. A widget must *remember* to call
+`handleBack`, so forgetting it means that screen has no Back at all, and the
+same decision is re-made in ~40 places.
+
+Bubbling supplies the inversion: **an event that reaches the top unclaimed
+belongs to the nav stack.**
+
+```
+  Escape / Back / back-zone tap
+      |
+      v
+  deliver to focus (or the owner)
+      |
+      +-- text field focused?   blur, claim it        no pop
+      +-- modal child open?     close subview, claim  no pop
+      +-- game menu open?       dismiss, claim        no pop
+      |
+      v   nobody claimed
+  nav.pop()                     <- the DEFAULT, in C, not in JS
+```
+
+Three inputs collapse onto one path: the Escape key, the Android Back key, and
+a tap on the header's back zone. The third needs a reserved id — `_nav_back`,
+registered by `drawHeader` — so the runtime can treat it as Escape before any
+JS runs. Then it cannot be forgotten, because no widget is involved.
+
+A widget only writes code to *prevent* a pop:
+
+```js
+if (isEscape(env) && s.menu) { s.menu = null; return { handled: true } }
+```
+
+`modal_host`'s `_modalSubview` / `_modalBackToChild` protocol is exactly this,
+hand-built through `cacheShared` because there was no way to say "the child
+claimed it". It deletes itself once claim semantics exist.
+
+**Decided: at depth 0, go home.** Not exit — the app is the launcher (the
+manifest declares HOME), so leaving it is meaningless. Back from a
+depth-1 screen returns to the launcher; Back *on* the launcher is a no-op,
+since going home from home is already there.
+
+**Still open: double-claim ordering.** A focused text field inside an open
+menu — Escape blurs the field and leaves the menu up, because delivery starts
+at the focus. Innermost-wins is the UIKit answer and is probably right, but it
+means two Escapes to leave that screen. Worth feeling on the device before
+committing to it.
+
+Migration needs no flag day:
+
+```
+  1  runtime: unclaimed Escape/Back at nav_top -> pop (or home at depth 0)
+  2  handleBack() becomes a shim returning false -- it can, because the
+     runtime now does the popping. All ~40 call sites go inert, not wrong.
+  3  ast-grep-delete the dead calls at leisure
+  4  reserved _nav_back id in drawHeader
+```
+
+Step 2 is what makes it safe: nothing has to land atomically.
 
 ## Open questions
 
