@@ -749,10 +749,13 @@ twice.
     zone compare                                                  DONE
     + touch.type 'cancel'      98cd364
 
- 2  owner on HitZone           runner: HitZone,             S     no
-    + widget_stack push/pop      js_env_hit_zone,                 DONE
-      in env.render              js_env_render              bdcf20d
-                               (jsc_bridge: still to do)
+ 2  owner on HitZone           runner bdcf20d               S     no
+    + widget_stack push/pop      + Android f32d8e5                DONE
+
+ 3  addressed touch delivery   runner + jsc_bridge          M     no*
+    owner resolved by POSITION  --broadcast-input escape         DONE
+    at dispatch, not by id      hatch                      3813b0b
+                               *taps only; keys/swipes unchanged
 
  3  addressed touch delivery   runner + jsc_bridge          M     yes
     (replaces the broadcast)   flag-gated fallback until
@@ -788,8 +791,8 @@ What each step buys, and what it unblocks:
                  the rest -- shippable on its own, today.
  2 owner         kills id collisions between sibling children.
                  no behaviour change by itself.
- 3 addressed     kills the four-row host/child matrix: a converted
-                 host stops blinding its children.
+ 3 addressed     DONE -- id collisions between sibling children are
+                 gone. Verified with dev/collide_host@full.
  4 handled       precondition for 5. DONE -- the two answers are
                  separate values now, not one overloaded bool.
  5 bubbling      Back/Escape stop being special-cased per widget.
@@ -804,10 +807,11 @@ Two invariants to hold across all of it:
 
 ```
   ANDROID PARITY  runner and jsc_bridge land together, or hosts
-                  behave differently per platform. The env.render
-                  child-onInput divergence is CLOSED (3b38600);
-                  jsc_bridge still lacks zone ownership from step 2,
-                  which must land before step 3 addresses on it.
+                  behave differently per platform. HOLDING: the
+                  child-onInput dispatch (3b38600), zone ownership
+                  (f32d8e5) and addressed delivery (3813b0b) all
+                  shipped on both. Nothing has run on hardware yet --
+                  every verification here is against the host runner.
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
