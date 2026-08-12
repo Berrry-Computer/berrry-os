@@ -46,9 +46,19 @@ typedef struct {
     char pressed_id[64];       // storage for pressed zone id
 } InputState;
 
+/* Deepest env.render() nesting a zone's owner path records. Matches
+ * MAX_WIDGET_DEPTH in tools/kindle/berrry-js-runner.c -- the two runtimes must
+ * agree or hosts behave differently per platform. */
+#define MAX_WIDGET_DEPTH 8
+#define OWNER_ID_LEN 128
+
 typedef struct {
     int x, y, w, h;
     char id[64];
+    /* Which widget instance registered this zone -- the composition-stack top
+     * when env.hitZone() was called, or "" for the nav-stack widget itself.
+     * Recorded but not yet dispatched on. See docs/input-event-system.md. */
+    char owner[OWNER_ID_LEN];
 } HitZone;
 
 #define MAX_HIT_ZONES 128
@@ -58,12 +68,21 @@ typedef struct {
     int count;
     int touch_start_x, touch_start_y;
     int64_t touch_start_time;
+    /* Live composition chain, pushed/popped around each env.render() child.
+     * Empty means the nav-stack widget is drawing directly. */
+    char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];
+    int widget_depth;
 } InputManager;
 
 void input_reset_event(InputState* state);
 void input_clear_hit_zones(InputManager* mgr);
 void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id);
 const char* input_test_hit(InputManager* mgr, int x, int y);
+/* Owner of the zone a point resolves to, or NULL. Same backward scan as
+ * input_test_hit, so the two always agree on which zone wins. */
+const char* input_test_hit_owner(InputManager* mgr, int x, int y);
+void input_push_widget(InputManager* mgr, const char* owner);
+void input_pop_widget(InputManager* mgr);
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta);
 void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
 const char* keycode_to_string(int32_t keycode);

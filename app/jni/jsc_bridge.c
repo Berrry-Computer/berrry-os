@@ -1510,6 +1510,11 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         /* Save parent active_widget, render child */
         int parent = b->active_widget;
 
+        /* The child owns every zone registered until it returns. wd->id is the
+         * instance identity (spec + params), so two instances of one spec are
+         * distinct owners. Mirrors the runner's widget_stack (bdcf20d). */
+        input_push_widget(b->input_mgr, child->id);
+
         /* Dispatch the child's own onInput before drawing it. jsc_call_on_input
          * only ever fires for the nav-stack widget, so a child that moved all
          * its input handling into onInput -- app.ask@full and app.pick@full,
@@ -1523,6 +1528,8 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
 
         call_widget_func(b, idx, "render");
         b->active_widget = parent;
+
+        input_pop_widget(b->input_mgr);
 
         fb_unclip(b->fb);
     }

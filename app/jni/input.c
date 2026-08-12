@@ -1,5 +1,6 @@
 #include "input.h"
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <android/input.h>
@@ -45,6 +46,23 @@ void input_reset_event(InputState* state) {
 
 void input_clear_hit_zones(InputManager* mgr) {
     mgr->count = 0;
+    /* Zones and the ownership chain are rebuilt together each frame, so a child
+     * that threw mid-render cannot leak a stack entry into the next frame. */
+    mgr->widget_depth = 0;
+}
+
+void input_push_widget(InputManager* mgr, const char* owner) {
+    if (!mgr || mgr->widget_depth >= MAX_WIDGET_DEPTH) return;
+    snprintf(mgr->widget_stack[mgr->widget_depth], OWNER_ID_LEN, "%s", owner ? owner : "");
+    mgr->widget_depth++;
+}
+
+void input_pop_widget(InputManager* mgr) {
+    if (mgr && mgr->widget_depth > 0) mgr->widget_depth--;
+}
+
+static const char* input_widget_stack_top(InputManager* mgr) {
+    return (mgr && mgr->widget_depth > 0) ? mgr->widget_stack[mgr->widget_depth - 1] : "";
 }
 
 void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const char* id) {
@@ -53,6 +71,7 @@ void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const cha
     z->x = x; z->y = y; z->w = w; z->h = h;
     strncpy(z->id, id, 63);
     z->id[63] = '\0';
+    snprintf(z->owner, sizeof(z->owner), "%s", input_widget_stack_top(mgr));
 }
 
 const char* input_test_hit(InputManager* mgr, int x, int y) {
@@ -60,6 +79,16 @@ const char* input_test_hit(InputManager* mgr, int x, int y) {
         HitZone* z = &mgr->zones[i];
         if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
             return z->id;
+        }
+    }
+    return NULL;
+}
+
+const char* input_test_hit_owner(InputManager* mgr, int x, int y) {
+    for (int i = mgr->count - 1; i >= 0; i--) {
+        HitZone* z = &mgr->zones[i];
+        if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
+            return z->owner;
         }
     }
     return NULL;
