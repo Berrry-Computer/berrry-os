@@ -470,7 +470,7 @@ module.exports = {
   _listInput: function(env) {
     var s = env.state;
     var hit = (env.input || {}).hit;
-    if (backPressed(env)) { s.view = 'weather'; return true; }
+    if (backPressed(env)) { s.view = 'weather'; return claimed(); }
     if (hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
     if (hit && hit.indexOf('city_') === 0) {
       var ci = parseInt(hit.slice(5), 10);
@@ -491,7 +491,7 @@ module.exports = {
   _searchInput: function(env) {
     var s = env.state;
     var hit = (env.input || {}).hit;
-    if (backPressed(env)) { s.view = 'list'; return true; }
+    if (backPressed(env)) { s.view = 'list'; return claimed(); }
     if (hit && hit.indexOf('result_') === 0) {
       var r = (s.searchResults || [])[parseInt(hit.slice(7), 10)];
       if (!r) return false;

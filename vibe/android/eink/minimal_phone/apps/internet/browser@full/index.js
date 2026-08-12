@@ -386,10 +386,13 @@ render(ctx, env) {
         s.typing = false;
         env.hideKeyboard();
     } else if (backPressed(env) || env.input.hit === 'back_btn') {
+        // Leaves the screen, but does the popping itself because the WebView
+        // overlay has to be torn down first. Claim it so the nav stack does
+        // not pop a second time once unclaimed Back pops by default.
         env.web.hide();
         env.hideKeyboard();
         env.back();
-        return;
+        return claimed();
     }
 
     var ready = env.web.ready();

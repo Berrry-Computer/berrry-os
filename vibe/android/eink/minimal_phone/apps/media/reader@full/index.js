@@ -216,7 +216,7 @@ module.exports = {
     // Back (which cancels) do anything.
     if (_downloading != null) {
       if (input.hit === 'cancel_dl' || backPressed(env)) cancelDownload(env);
-      return true;
+      return claimed();
     }
 
     // Back (header tap, Escape, or system Back) returns to the library rather
@@ -224,7 +224,7 @@ module.exports = {
     // detected — there is no 'back_btn' hitzone.
     if (backPressed(env)) {
       s.view = 'library'; s.books = scanBooks(env); s.page = 0;
-      return true;
+      return claimed();
     }
 
     var f = fieldInput(env, s, 'q', { id: 'q', focused: true, hideOnSubmit: false });

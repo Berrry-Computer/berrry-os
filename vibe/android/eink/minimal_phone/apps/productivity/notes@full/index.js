@@ -71,7 +71,7 @@ module.exports = {
         note.modified = Date.now()
       }
       s.activeId = null
-      return true
+      return claimed()
     }
 
     if (env.input.hit === 'del_note') {

@@ -168,7 +168,7 @@ module.exports = {
     if (st.titleFocus && backPressed(env)) {
       st.titleFocus = null;
       env.hideKeyboard();
-      return;
+      return claimed();
     }
     if (handleBack(env)) return;
 
