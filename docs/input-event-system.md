@@ -998,9 +998,24 @@ A widget only writes code to *prevent* a pop:
 if (isEscape(env) && s.menu) { s.menu = null; return { handled: true } }
 ```
 
-`modal_host`'s `_modalSubview` / `_modalBackToChild` protocol is exactly this,
+`modal_host`'s `_modalSubview` / `_modalBackToChild` protocol was exactly this,
 hand-built through `cacheShared` because there was no way to say "the child
-claimed it". It deletes itself once claim semantics exist.
+claimed it". **Deleted** — no child ever published `_modalSubview`, so it had
+never actually fired; a child that wants to keep the modal open returns
+`claimed()` from its own `onInput` instead.
+
+Two things bit during that deletion, both worth knowing before writing a Back
+interceptor:
+
+- **The chevron was not a zone.** `backPressed()` hit-tested the back button's
+  rectangle in JS, so the runtime could not see a tap on it as a Back at all —
+  only the Escape key reached the default. `drawHeader` now registers a real
+  `back_btn` zone.
+- **Detect-and-pop double-pops.** Any widget that both recognises Back *and*
+  calls `env.back()` now pops two screens, because the unclaimed event also
+  pops. Either claim it or let it go; never both. `modal_host` was the only
+  offender, and only a *count* of pops revealed it — a single-pop assertion
+  looks identical to a double one.
 
 **Decided: at depth 0, go home.** Not exit — the app is the launcher (the
 manifest declares HOME), so leaving it is meaningless. Back from a

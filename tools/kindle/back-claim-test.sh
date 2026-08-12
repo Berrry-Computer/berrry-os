@@ -44,4 +44,9 @@ chk 0 weather "list + back_btn tap -> claims" "$JS/apps/internet/weather@full/in
 # only thing standing between them and a dead Back.
 chk 1 -       "unconverted + Escape -> pops"  "$JS/apps/fun/matchbingo@full/index.js" --hit kbd:escape
 chk 1 -       "unconverted + back tap -> pops" "$JS/apps/media/chords@full/index.js" --tap 30,25
+
+# ONCE, not twice. modal_host detected Back and called env.back() itself, which
+# double-pops now that an unclaimed Back also pops -- it was the only widget in
+# the tree that did, and the count is the only thing that shows it.
+chk 1 -       "modal_host + Escape -> pops once" "$JS/apps/system/modal_host@full/index.js" --hit kbd:escape
 echo "back/escape contract holds"

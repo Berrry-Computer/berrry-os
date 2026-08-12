@@ -12,6 +12,17 @@
 //
 // A child drives the header by publishing cacheShared('_modalHdr', {title,
 // action}); a tap on the action is reported back via '_modalActionFired'.
+//
+// Back is the runtime's job now. This host used to detect it and call
+// env.back() itself, which pops TWICE under the opt-out default (verified:
+// back_empty=1 printed twice, the only widget in the tree that did). It now
+// only cleans up its cacheShared keys and lets the unclaimed Back pop.
+//
+// The old '_modalSubview' / '_modalBackToChild' handshake is gone with it: no
+// child ever published '_modalSubview', so it never fired, and a child that
+// wants to keep the modal open now claims the event instead -- return
+// claimed() from its own onInput, which is the general mechanism this
+// cacheShared protocol was a one-off substitute for.
 
 function shortSpec(spec) { return (spec || '').replace(/^app\./, '').replace(/@.*$/, ''); }
 
@@ -30,13 +41,12 @@ function optsFor(hdr) {
   return opts;
 }
 
-// NOT converted to onInput, deliberately. The runner clears the input pulse
-// before calling render when the top-level widget exports onInput, so a host
-// that did so would leave every child reading env.input during render (i.e.
-// every widget not yet converted) with nothing to read. Verified with a probe:
-// under a parent exporting onInput the child saw hit=undefined; under this
-// one it sees the real hit. Children that keep their input in onInput are
-// dispatched by env.render itself.
+// Still not converted to onInput. The original reason (the runtime cleared the
+// pulse before render, blinding every unconverted child) was fixed by the
+// deferred clear, but the remaining reason stands: this host's whole job is to
+// render a child and react to what that render produced -- the embed result,
+// the child's published header -- and none of that exists until render runs.
+// An onInput here would have nothing to do that render does not already do.
 module.exports = {
   name: 'app.modal_host',
 
@@ -48,20 +58,12 @@ module.exports = {
       if (k) env.cacheShared(k, null);
       env.cacheShared('_modalHdr', null);
       env.cacheShared('_modalActionFired', null);
-      env.cacheShared('_modalSubview', null);
-      env.cacheShared('_modalBackToChild', null);
     }
 
-    // Back (Esc / back-zone tap / hardware Back) — detected in our own coord
-    // space via backPressed(). If the child is showing a sub-view (it published
-    // '_modalSubview'), don't pop the modal: signal the child to pop its own
-    // view first ('_modalBackToChild') and fall through to render it. Only pop
-    // the modal when the child is at its root.
-    if (backPressed(env)) {
-      var childSubview = env.cacheShared && env.cacheShared('_modalSubview');
-      if (childSubview) { env.cacheShared('_modalBackToChild', 1); }
-      else { cleanup(); env.back(); return; }
-    }
+    // Back (Esc / back-zone tap / hardware Back). Drop our cacheShared keys and
+    // return — the runtime pops the nav stack for us, because nothing claimed
+    // this event. Calling env.back() here as well would pop two screens.
+    if (backPressed(env)) { cleanup(); return; }
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
