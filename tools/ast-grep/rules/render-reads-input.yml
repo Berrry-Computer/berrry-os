@@ -1,0 +1,13 @@
+id: render-reads-input
+message: reads env.input inside render
+severity: warning
+language: javascript
+rule:
+  pattern: env.input
+  inside:
+    any:
+      - kind: method_definition
+        has: { field: name, regex: '^render$' }
+      - kind: pair
+        has: { field: key, regex: '^render$' }
+    stopBy: end

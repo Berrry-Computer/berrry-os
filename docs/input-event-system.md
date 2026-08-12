@@ -64,6 +64,33 @@ converted host it would move every child from a working row to a dead one.
 `app.terminal@full` is already converted and hosts inline widgets, so its
 inline widgets are in row 3/4 today. **Open bug.**
 
+### Measured again after step 3: rows 3 and 4 are still dead
+
+`dev/bubble_{host,mid,leaf}@full` is a three-level chain (the leaf owns the
+only zone, the middle owns none, each records what it saw):
+
+```
+  host WITHOUT onInput    leaf=1  mid=0    dispatch works, and addressed
+                                           delivery correctly skips mid
+  host WITH onInput       leaf=0  mid=0    nothing reaches any child
+```
+
+The runtime clears `env.input` before `render` when the top-level widget
+exports `onInput`, so `env_input_is_live` is already false when `js_env_render`
+runs and the child dispatch never fires. **The Aug fix only ever helped
+unconverted hosts.** That is why `modal_host` must stay unconverted and why
+`terminal@full`'s inline widgets are still dead.
+
+This blocks bubbling outright: there is no chain to walk while a converted host
+blinds its children. Call it step 3.5, before step 5.
+
+The obvious fix — delay the clear until after render — would double-handle any
+widget that exports `onInput` *and* still reads `env.input` during render.
+`tools/ast-grep/rules/render-reads-input.yml` counts them: 44 files read
+`env.input` in render, and **6 of those also export `onInput`**
+(`gallery`, `reader`, `modal_host`, `settings`, `dictionary`, `files`). Those
+six are the actual work; the rest are unconverted and unaffected.
+
 ### The shipped mitigation
 
 `env.render` now dispatches a child's `onInput` before its `render`, when a
@@ -764,6 +791,10 @@ twice.
  4  return-value audit         every converted widget       M     yes
     true = handled             scrollListInput /
     (repaint whenever handled)   pageListInput passthroughs
+
+ 3.5 pulse lifetime           runner + jsc_bridge          M     yes
+    a converted host must not   BLOCKS 5. see below
+    blind its children
 
  5  bubbling                   runner + jsc_bridge          M     yes
     Back/Escape via the chain  retest nav depth 8
