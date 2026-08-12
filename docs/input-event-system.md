@@ -738,13 +738,13 @@ twice.
  #  CHANGE                     WHERE                        SIZE  BREAKS
  -  ------                     -----                        ----  ------
  1  CANCEL from down/up        runner: touch up path        S     no
-    zone compare               stdlib: clear press state
-    + kind:'cancel' event      widgets: only press-holders
+    zone compare                                                  DONE
+    + touch.type 'cancel'      98cd364
 
- 2  owner on HitZone           runner + jsc_bridge:         S     no
-    + widget_stack push/pop      HitZone struct,
-      in env.render              js_env_hit_zone,
-                                 js_env_render
+ 2  owner on HitZone           runner: HitZone,             S     no
+    + widget_stack push/pop      js_env_hit_zone,                 DONE
+      in env.render              js_env_render              bdcf20d
+                               (jsc_bridge: still to do)
 
  3  addressed touch delivery   runner + jsc_bridge          M     yes
     (replaces the broadcast)   flag-gated fallback until
@@ -796,10 +796,10 @@ Two invariants to hold across all of it:
 
 ```
   ANDROID PARITY  runner and jsc_bridge land together, or hosts
-                  behave differently per platform. Today's
-                  env.render child-onInput fix is Kindle-only and
-                  that divergence already exists -- close it during
-                  step 2 or 3, not later.
+                  behave differently per platform. The env.render
+                  child-onInput divergence is CLOSED (3b38600);
+                  jsc_bridge still lacks zone ownership from step 2,
+                  which must land before step 3 addresses on it.
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
