@@ -405,6 +405,14 @@ typedef struct {
     int trace_input;
     /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
     int broadcast_input;
+    /* --late-clear: keep the input pulse alive through the render pass so
+     * embedded children still see it under a CONVERTED host. Off by default
+     * because five widgets export onInput and ALSO read env.input in render;
+     * they work today only because the early clear hides those un-migrated
+     * reads, and would double-handle with it delayed. Flip the default once
+     * tools/ast-grep/rules/render-reads-input.yml comes back clean.
+     * See docs/input-event-system.md, step 3.5. */
+    int late_clear;
     /* Owner of the zone the current event resolved to, captured at dispatch
      * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
      * a child runs, env.input's touch coords have been translated into that
@@ -470,6 +478,7 @@ typedef struct {
      * child with onInput sees every event and filters by id itself. Kept for
      * bisecting a widget that stops responding under addressed delivery. */
     int broadcast_input;
+    int late_clear;
     int hold_enabled;
     int hold_x;
     int hold_y;
@@ -8718,7 +8727,14 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         r->key_trace_active_start_ms = 0;
         r->key_trace_active_hit[0] = '\0';
     }
-    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    /* THE clear that blinds a converted host's children: it runs between the
+     * host's onInput and the render pass, and the render pass is where children
+     * are discovered. env_input_is_live() in js_env_render therefore sees an
+     * empty pulse and never dispatches them. Deferring it to after the frame
+     * is what step 3.5 is. */
+    if (!r->late_clear) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    }
     if (!render_cleanup) {
         r->pending_render = 1;
         return 0;
@@ -8728,6 +8744,9 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                              opts->report_each_frame,
                                              active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
+    }
+    if (r->late_clear) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     }
     if (key_trace) {
         printf("key_trace id=%d phase=cleanup frame_ms=%lld dt=%lld\n",
@@ -9924,6 +9943,8 @@ static Options parse_options(int argc, char **argv) {
             opts.trace_input = 1;
         } else if (strcmp(argv[i], "--broadcast-input") == 0) {
             opts.broadcast_input = 1;
+        } else if (strcmp(argv[i], "--late-clear") == 0) {
+            opts.late_clear = 1;
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
@@ -10009,6 +10030,7 @@ int main(int argc, char **argv) {
     r.refresh_mode = opts.refresh_mode;
     r.trace_input = opts.trace_input;
     r.broadcast_input = opts.broadcast_input;
+    r.late_clear = opts.late_clear;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
     r.epdc_kind = BERRRY_EPDC_UNKNOWN;
