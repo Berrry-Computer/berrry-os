@@ -51,7 +51,7 @@ module.exports = {
     pageList(ctx, env, {
       items: ROWS,
       y: top,
-      h: H - top - GAP,
+      h: H - top - GAP - uiPagerHeight(env),
       rowH: rowH,
       cols: 1,
       stateKey: 'auditPage',
