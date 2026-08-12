@@ -20,6 +20,11 @@ module.exports = {
 
   init(env) {
     initState(env, { renders: 0, log: [], cancels: 0 })
+    // Repaint on a timer so the buttons swap ids WHILE a finger is held down.
+    // Without this a real tap resolves down and up against the same frame and
+    // the cancel path never triggers -- on the host that is what
+    // --tap-repaint simulates; on the device it needs actual repaints.
+    env.timer(300)
   },
 
   onInput(events, env) {
