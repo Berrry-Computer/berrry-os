@@ -184,12 +184,26 @@ typedef struct {
     int y1;
 } DirtyRect;
 
+/* Deepest env.render() nesting a zone's owner path records. The nav stack caps
+ * at 8 and composition is much shallower in practice (modal_host -> child ->
+ * control); anything past this keeps rendering, its zones just inherit the
+ * deepest recorded owner. */
+#define MAX_WIDGET_DEPTH 8
+#define OWNER_ID_LEN 128
+
 typedef struct {
     int x;
     int y;
     int w;
     int h;
     char id[HIT_ID_LEN];
+    /* Which widget instance registered this zone -- the composition-stack top
+     * at the time env.hitZone() was called, or "" for the nav-stack widget
+     * itself. Recorded but not yet dispatched on: ids alone cannot distinguish
+     * two embedded children that both use a stdlib id like "_page_next", and
+     * addressed delivery needs a target it can name. See
+     * docs/input-event-system.md, "Target-addressed dispatch". */
+    char owner[OWNER_ID_LEN];
 } HitZone;
 
 typedef struct {
@@ -382,6 +396,10 @@ typedef struct {
     HitZone hit_zones[MAX_HIT_ZONES];
     int hit_zone_count;
     int hit_zone_dropped;
+    /* Live composition chain, pushed/popped around each env.render() child.
+     * Empty means the nav-stack widget is drawing directly. */
+    char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];
+    int widget_depth;
     int widget_index_built;
     KindleTerminal *terminals;
     int key_trace_next_id;
@@ -3870,6 +3888,31 @@ static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int a
 static void reset_hit_zones(Runner *r) {
     r->hit_zone_count = 0;
     r->hit_zone_dropped = 0;
+    /* Zones and the ownership chain are rebuilt together each frame. Resetting
+     * the depth here means a child that threw part-way through a render cannot
+     * leak a stack entry into the next frame's owners. */
+    r->widget_depth = 0;
+}
+
+/* Current composition-stack top: the widget any zone registered right now
+ * belongs to. "" is the nav-stack widget drawing directly. */
+static const char *widget_stack_top(Runner *r) {
+    return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
+}
+
+/* Owner of the zone at a point, or NULL if none. Same backward scan as
+ * hit_zone_at, so the two always agree on which zone wins. */
+static const char *hit_zone_owner_at(Runner *r, int x, int y) {
+    for (int i = r->hit_zone_count - 1; i >= 0; i--) {
+        HitZone *z = &r->hit_zones[i];
+        if (z->w <= 0 || z->h <= 0 || !z->id[0]) {
+            continue;
+        }
+        if (x >= z->x && y >= z->y && x < z->x + z->w && y < z->y + z->h) {
+            return z->owner;
+        }
+    }
+    return NULL;
 }
 
 static const char *hit_zone_at(Runner *r, int x, int y) {
@@ -3877,7 +3920,8 @@ static const char *hit_zone_at(Runner *r, int x, int y) {
         fprintf(stderr, "zones@(%d,%d) count=%d:", x, y, r->hit_zone_count);
         for (int i = 0; i < r->hit_zone_count; i++) {
             HitZone *z = &r->hit_zones[i];
-            fprintf(stderr, " %s[%d,%d %dx%d]", z->id, z->x, z->y, z->w, z->h);
+            fprintf(stderr, " %s[%d,%d %dx%d]%s%s", z->id, z->x, z->y, z->w, z->h,
+                    z->owner[0] ? "@" : "", z->owner);
         }
         fprintf(stderr, "\n");
     }
@@ -3933,6 +3977,7 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     z->w = js_int_arg(ctx, argv, 2, 0);
     z->h = js_int_arg(ctx, argv, 3, 0);
     snprintf(z->id, sizeof(z->id), "%s", id);
+    snprintf(z->owner, sizeof(z->owner), "%s", widget_stack_top(r));
     JS_FreeCString(ctx, id);
     return JS_UNDEFINED;
 }
@@ -5858,6 +5903,19 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         JS_SetPropertyStr(ctx, drag_obj, "y", JS_NewInt32(ctx, round_double(dy - r->draw_offset_y)));
     }
 
+    /* The child owns every zone registered until it returns. state_key is
+     * spec|params, which is exactly the instance identity env.render() already
+     * uses to key state -- so two instances of one spec with different params
+     * are distinct owners, as they must be. Overflow past MAX_WIDGET_DEPTH
+     * keeps rendering and inherits the deepest recorded owner rather than
+     * corrupting the stack. */
+    int pushed_owner = 0;
+    if (r->widget_depth < MAX_WIDGET_DEPTH) {
+        snprintf(r->widget_stack[r->widget_depth], OWNER_ID_LEN, "%s", state_key);
+        r->widget_depth++;
+        pushed_owner = 1;
+    }
+
     int rc = 0;
     JSValue did_init = JS_GetPropertyStr(ctx, inited_store, state_key);
     if (!JS_ToBool(ctx, did_init)) {
@@ -5887,6 +5945,10 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
 
     if (rc == 0 && call_render(ctx, child, ctx_obj, this_val) != 0) {
         rc = -1;
+    }
+
+    if (pushed_owner && r->widget_depth > 0) {
+        r->widget_depth--;
     }
 
     if (JS_IsObject(touch_obj)) {
