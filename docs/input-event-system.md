@@ -872,7 +872,27 @@ Two invariants to hold across all of it:
                   on hardware -- the failure it prevents would have
                   shown as a doubled push or a two-level pop.
 
-                  CANCEL PATH: OBSERVED ONCE ON HARDWARE
+                  CANCEL PATH: VERIFIED ON HARDWARE, 3/3 REPRODUCIBLE
+                  (2026-08-12, after the harness below was fixed)
+
+                    run 1: interactive_cancel was=btn:b now=btn:a
+                    run 2: interactive_cancel was=btn:a now=btn:b
+                    run 3: interactive_cancel was=btn:b now=btn:a
+
+                  Harness: tools/kindle/kindle-cancel-test.sh. Two
+                  things had to be right, and both were invisible from
+                  the runner side:
+                    - the kernel drops ABS values that repeat, so a
+                      held contact must JITTER its position or it is
+                      silently dropped after the first packet
+                    - the probe's ids swap every render, so an EVEN
+                      number of repaints between down and up restores
+                      the mapping. env.timer(2000) gives the release a
+                      window wide enough to land in, where 300ms was
+                      shorter than one poll iteration and raced.
+
+                  Earlier entry, kept for the record:
+                  OBSERVED ONCE ON HARDWARE
                   2026-08-12, Kindle PW5 over usbnet. Touch injected
                   into /dev/input/event1 (pt_mt, type B multitouch):
 

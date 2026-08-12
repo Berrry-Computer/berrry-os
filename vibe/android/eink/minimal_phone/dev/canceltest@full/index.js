@@ -24,7 +24,13 @@ module.exports = {
     // Without this a real tap resolves down and up against the same frame and
     // the cancel path never triggers -- on the host that is what
     // --tap-repaint simulates; on the device it needs actual repaints.
-    env.timer(300)
+    //
+    // 2s, not 300ms: the ids swap on every render, so an EVEN number of
+    // repaints between down and up restores the original mapping and the tap
+    // is legitimately not a cancel. A device harness has to land the release
+    // inside one repaint window, and 300ms is shorter than a poll iteration
+    // (usleep + a grep spawn), so it raced and usually lost.
+    env.timer(2000)
   },
 
   onInput(events, env) {
