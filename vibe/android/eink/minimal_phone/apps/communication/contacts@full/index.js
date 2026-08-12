@@ -192,7 +192,7 @@ function renderList(ctx, env, s, W, H, y) {
     return;
   }
 
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: filtered, y: y, h: H - y, rowH: rowH,
     renderItem: function(i, ix, iy, iw) {
       var c = filtered[i];

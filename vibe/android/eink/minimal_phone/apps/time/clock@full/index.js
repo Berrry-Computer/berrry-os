@@ -270,7 +270,7 @@ function renderZonePicker(ctx, env, y) {
 
   var pickerRowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 88 }),
                             fontHeight(ctx, FONT.body, 'Pago Pago') + GAP * 3);
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: available, y: y, h: H - y, rowH: pickerRowH, stateKey: 'zoneScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = available[idx];
@@ -345,7 +345,7 @@ function renderClock(ctx, env, y) {
   // Zone list
   var zoneRowH = Math.max(uiTouchSize(env, 68, { min: 64, max: 92 }),
                           fontHeight(ctx, FONT.body, 'Denver') + GAP * 3);
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: s.zones, y: y, h: H - y, rowH: zoneRowH, stateKey: 'zoneListScroll',
     renderItem: function(idx, ix, iy, iw) {
       var z = s.zones[idx];
@@ -518,7 +518,7 @@ function renderAlarm(ctx, env, y) {
 
   var rowH = Math.max(uiTouchSize(env, 92, { min: 84, max: 120 }),
                       fontHeight(ctx, FONT.heading, '8:00 PM') + fontHeight(ctx, FONT.small, 'Every day') + GAP * 4);
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: s.alarms, y: y, h: H - y, rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
       var alarm = s.alarms[j];

@@ -267,7 +267,7 @@ module.exports = {
       ctx.setFont(FONT.body);
       centerText(ctx, 'No emails', y + 40, W);
     } else {
-      scrollList(ctx, env, {
+      pageList(ctx, env, {
         items: emails, y: y, h: listH, rowH: rowH,
         renderItem: function(i, x, iy, w) {
           var email = emails[i];

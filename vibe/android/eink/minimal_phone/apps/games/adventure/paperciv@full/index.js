@@ -1611,7 +1611,7 @@ function techInput(env, s) {
     s.screen = 'map';
     return true;
   }
-  return scrollListInput(env, { stateKey: 'techScroll' });
+  return pageListInput(env, { stateKey: 'techScroll' });
 }
 
 function drawTechScreen(ctx, env, s, W, H) {
@@ -1639,7 +1639,7 @@ function drawTechScreen(ctx, env, s, W, H) {
   var techTop = 6;
   var rowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 96 }),
                       techTop + pcLineH(FONT.body) + pcLineH(techSubFont) + techTop);
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     managed: true,
     items: TECHS.length,
     y: y,
@@ -2027,7 +2027,7 @@ function cityInput(env, s) {
   if (goPrev && s.cityIdx > 0) { s.cityIdx--; return true; }
   if (goNext && s.cityIdx < myCities.length - 1) { s.cityIdx++; return true; }
 
-  return scrollListInput(env, { stateKey: 'cityBuildScroll' });
+  return pageListInput(env, { stateKey: 'cityBuildScroll' });
 }
 
 function drawCityScreen(ctx, env, s, W, H) {
@@ -2198,7 +2198,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   var rowH = Math.max(uiTouchSize(env, 60, { min: 60, max: 96 }),
                       buildTop + pcLineH(FONT.body) + pcLineH(buildSubFont) + buildTop);
   var listH = listBottom - y;
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     managed: true,
     items: builds.length,
     y: y,

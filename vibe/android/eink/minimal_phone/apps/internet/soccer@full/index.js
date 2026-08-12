@@ -179,7 +179,7 @@ module.exports = {
         return true;
       }
 
-      return scrollListInput(env, { stateKey: 'scroll_' + LEAGUES[s.tab].id });
+      return pageListInput(env, { stateKey: 'scroll_' + LEAGUES[s.tab].id });
     });
   },
 
@@ -237,7 +237,7 @@ module.exports = {
     fetchLeague(env, false);
 
     var matchTargets = {};
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: matches,
       y: listY,
       h: listH,

@@ -49,7 +49,7 @@ module.exports = {
         return true;
       }
 
-      return field.changed || scrollListInput(env, { stateKey: 'rscroll' }).changed;
+      return field.changed || pageListInput(env, { stateKey: 'rscroll' }).changed;
     });
   },
 
@@ -86,7 +86,7 @@ module.exports = {
     }
 
     var rowH = uiTouchSize(env, 64, { min: 64, max: 116 });
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: _results, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'rscroll',
       managed: true,
       renderItem: function (i, x, ry, w) {

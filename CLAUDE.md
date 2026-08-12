@@ -473,6 +473,7 @@ The display is a 600×800 e-ink screen. Design all widgets accordingly:
 - **High contrast for information:** All text, icons, and information-bearing elements must be black (#000000) on white (#ffffff). Never use gray for text or important UI elements — e-ink dithering makes them hard to read.
 - **Grays for decoration only:** Light grays are OK for subtle backgrounds, highlights, or non-essential decorative elements (e.g. a selected row background, disabled state hints). They should never carry meaning on their own.
 - **No animations:** E-ink has slow refresh (~200ms full, partial faster). Design for static layouts. Use `env.timer()` sparingly.
+- **Page, don't scroll:** E-ink smears on continuous scroll. For lists/long content, use `pageList` (paged, with page indicators), not `scrollList`. Reach for scrolling only when paging genuinely can't work.
 - **No gradients or shadows:** E-ink cannot reproduce smooth gradients. Use solid fills, strokes, and rules for visual structure.
 - **Thick lines:** 1px lines can disappear on e-ink. Use `RULE` (2px) for separators. Icon strokes should be 2-3px.
 - **Large touch targets:** Minimum 72px recommended for tap zones. Use `env.hitZone()` generously.

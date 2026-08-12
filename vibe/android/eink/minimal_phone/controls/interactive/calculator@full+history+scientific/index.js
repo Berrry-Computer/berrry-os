@@ -66,7 +66,7 @@ module.exports = {
       ctx.fillText('History empty', PAD, y + Math.floor((histRowH - emptyM.height) / 2));
       ctx.setFont(FONT.body);
     } else {
-      scrollList(ctx, env, {
+      pageList(ctx, env, {
         items: s.history, y: y, h: histH, rowH: histRowH,
         renderItem: function(i, ix, iy, iw) {
           ctx.setFont(FONT.body);

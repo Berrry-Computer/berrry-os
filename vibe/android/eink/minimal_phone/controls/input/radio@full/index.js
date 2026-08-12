@@ -453,7 +453,7 @@ module.exports = {
     );
     var metaY = rowPadY + bodyM.height + Math.floor(vGap / 2);
 
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: s.stations,
       y: y,
       h: listH,

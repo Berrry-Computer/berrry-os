@@ -1,0 +1,81 @@
+// App audit — classifies every apps/ directory as a home app, a helper
+// sub-view, an AI/infra widget, or "ambiguous", and flags the home apps that
+// are missing an icon or Back support. Meant to be shown as a berrry modal:
+// modal_host draws the Back + title chrome and renders this embedded below.
+
+var ROWS = [
+  { head: 'NEEDS FIX — on home' },
+  { label: 'recipes',   tag: 'no icon' },
+  { label: 'structure', tag: 'no back' },
+
+  { head: 'AMBIGUOUS — not on home' },
+  { label: 'Agents (claude)', tag: 'add?' },
+  { label: 'alarm',           tag: 'add?' },
+  { label: 'stopwatch',       tag: 'add?' },
+  { label: 'matchbingo',      tag: 'no icon' },
+  { label: 'matchgroup',      tag: 'no icon' },
+  { label: 'matchvibe',       tag: 'no icon' },
+  { label: 'sfmon',           tag: 'no icon' },
+
+  { head: 'HELPERS — sub-views (ok)' },
+  { label: 'event, matchdetail',      tag: 'detail' },
+  { label: 'mapsearch, eventedit',    tag: 'nav' },
+  { label: 'venue_detail, recipe_pick', tag: 'modal' },
+  { label: 'kindle_unsupported',      tag: 'fallback' },
+
+  { head: 'AI / DATA WIDGETS (ok)' },
+  { label: 'ask, pick, citypick', tag: 'loop' },
+  { label: 'modal_host',          tag: 'host' },
+  { label: 'schedule, roadtrip',  tag: 'data' },
+  { label: 'dotgraph/mermaid/pager', tag: 'render' }
+];
+
+module.exports = {
+  name: 'app.app_audit',
+
+  render: function (ctx, env) {
+    var W = env.w, H = env.h;
+    var embedded = isEmbedded(env);
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    var top = 0;
+    if (embedded) {
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'App Audit' });
+      top = GAP;
+    } else {
+      top = drawHeader(ctx, env, 'App Audit');
+    }
+
+    var rowH = 40;
+    pageList(ctx, env, {
+      items: ROWS,
+      y: top,
+      h: H - top - GAP,
+      rowH: rowH,
+      cols: 1,
+      stateKey: 'auditPage',
+      renderItem: function (i, x, y, w) {
+        var r = ROWS[i];
+        if (r.head) {
+          ctx.setColor('#000000');
+          ctx.fillRect(x, y + rowH - 4, w, RULE);
+          ctx.setFont(FONT.small);
+          ctx.fillText(r.head, x, y + (rowH - FONT.small) / 2 - 4);
+          ctx.fillText(r.head, x + 1, y + (rowH - FONT.small) / 2 - 4);
+          return;
+        }
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        var ty = y + (rowH - FONT.body) / 2;
+        ctx.fillText(r.label, x, ty);
+        if (r.tag) {
+          ctx.setFont(FONT.small);
+          rightText(ctx, r.tag, y + (rowH - FONT.small) / 2, w);
+        }
+      }
+    });
+
+    if (!embedded) handleBack(env);
+  }
+};

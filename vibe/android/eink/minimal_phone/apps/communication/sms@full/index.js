@@ -171,7 +171,7 @@ module.exports = {
     } else {
       var rowH = 72;
       var listH = H - y - 72 - GAP;
-      scrollList(ctx, env, {
+      pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
         renderItem: function(i, ix, iy, iw) {
           var t = _threads[i];

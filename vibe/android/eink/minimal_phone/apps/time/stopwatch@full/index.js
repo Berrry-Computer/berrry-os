@@ -36,7 +36,7 @@ module.exports = {
         return true;
       }
 
-      return scrollListInput(env, { stateKey: 'lapScrollY' });
+      return pageListInput(env, { stateKey: 'lapScrollY' });
     });
   },
 
@@ -100,20 +100,21 @@ module.exports = {
       var lapTextM = ctx.measureText('Mg');
       var lapRowH = lapTextM.height * 2 + GAP;
 
-      scrollList(ctx, env, {
-        items: s.laps, y: y, h: H - y, rowH: lapRowH,
-        reverse: true, stateKey: 'lapScrollY', managed: true,
+      pageList(ctx, env, {
+        items: s.laps.slice().reverse(), y: y, h: H - y, rowH: lapRowH,
+        stateKey: 'lapScrollY', managed: true,
         renderItem: function(i, ix, iy, iw) {
+          var real = s.laps.length - 1 - i;
           ctx.setFont(FONT.body);
-          var lapNum = 'Lap ' + (i + 1);
-          var lapTime = formatMs(s.laps[i]);
+          var lapNum = 'Lap ' + (real + 1);
+          var lapTime = formatMs(s.laps[real]);
           var lnm = ctx.measureText(lapNum);
           ctx.fillText(lapNum, ix, iy + Math.floor((lapRowH - lnm.height) / 2));
           rightText(ctx, lapTime, iy + Math.floor((lapRowH - lnm.height) / 2), W);
 
           // Delta
-          if (i > 0) {
-            var delta = s.laps[i] - s.laps[i - 1];
+          if (real > 0) {
+            var delta = s.laps[real] - s.laps[real - 1];
             var sign = delta >= 0 ? '+' : '-';
             ctx.setFont(FONT.label);
             rightText(ctx, sign + formatMs(Math.abs(delta)), iy + Math.floor(lapRowH / 2) + GAP, W);
