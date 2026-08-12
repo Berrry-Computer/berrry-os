@@ -45,8 +45,7 @@ module.exports = {
       var opts = choices(p);
       var multi = p.multi === '1' || p.multi === 'true';
       var showField = p.free !== '0' && p.free !== 'false';
-      var inline = p._embedId != null;
-      var focused = !inline || p._focused === true;
+      var focused = hasEmbedFocus(env);
       var s = env.state;
       if (s.draft == null) s.draft = '';
       if (s.sel == null) s.sel = {};
@@ -91,8 +90,7 @@ module.exports = {
     // Inline instances own the keyboard only when the embedder has handed us
     // focus; otherwise typed keys belong to the parent surface. Taps on choice
     // buttons still work regardless of focus.
-    var inline = p._embedId != null;
-    var focused = !inline || p._focused === true;
+    var focused = hasEmbedFocus(env);
 
     var W = env.w, H = env.h, pad = GAP;
     ctx.clear('#FFFFFF');

@@ -436,8 +436,20 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 }
                 if (hit) {
                     state->hit = hit;
-                    state->hit_owner_valid = owner ? 1 : 0;
-                    snprintf(state->hit_owner, sizeof(state->hit_owner), "%s", owner ? owner : "");
+                    /* A KEYSTROKE IS NEVER ADDRESSED BY POSITION. The on-screen
+                     * keyboard is an ordinary widget, so a typed character
+                     * arrives as a tap on a "kbd:x" zone that input.keyboard
+                     * owns -- and addressing on that owner delivers the letter
+                     * to the KEYBOARD instead of to whatever is being typed
+                     * into, cutting every embedded child off from the soft
+                     * keyboard. Keys have no zone that owns them; that is what
+                     * focus is for. A hardware key carries no hit id and was
+                     * never affected, which is why this stayed hidden.
+                     * Mirrors berrry-js-runner.c. */
+                    int soft_key = strncmp(hit, "kbd:", 4) == 0;
+                    state->hit_owner_valid = (owner && !soft_key) ? 1 : 0;
+                    snprintf(state->hit_owner, sizeof(state->hit_owner), "%s",
+                             (owner && !soft_key) ? owner : "");
                 }
                 /* Drift briefly crossed the drag threshold but settled — not a real drag */
                 if (state->drag.active) state->drag.active = 0;

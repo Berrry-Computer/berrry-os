@@ -427,11 +427,25 @@ function _touchRect(env, x, y, w, h, opts) {
   return { x: x, y: y, w: w, h: h };
 }
 
+// Coordinates are widget-local, exactly like every drawing call. env.hitZone
+// applies the widget's draw offset itself, on both platforms
+// (jsc_bridge.c js_env_hitZone, berrry-js-runner.c js_env_hit_zone), so there
+// is nothing to add here.
+//
+// This used to add an env.params._hitOffsetX/Y that embedders (modal_host,
+// the terminal's inline widgets, pager) passed alongside the SAME x/y they
+// gave env.render -- so every zone was offset twice and landed one slot below
+// the button it belonged to. Taps still mostly worked, which is why it
+// survived: drawButton also hit-tests geometrically via tapped(), and that
+// path is single-offset and correct. The zone list was wrong all along,
+// visible only as phantom targets over whatever sat below the widget, and as
+// three separate local workarounds (pager arrows, map controls, and the
+// terminal's inline row). Addressed delivery made it matter for real: a zone
+// in the wrong place addresses the wrong widget.
 function registerHitZone(env, x, y, w, h, id, opts) {
   if (!env || !id) return;
-  var p = env.params || {};
   var r = _touchRect(env, x, y, w, h, opts);
-  env.hitZone(r.x + (p._hitOffsetX || 0), r.y + (p._hitOffsetY || 0), r.w, r.h, id);
+  env.hitZone(r.x, r.y, r.w, r.h, id);
 }
 
 // tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame
@@ -559,6 +573,31 @@ function takeEmbedResult(env, id) {
   if (!box) return null;
   env.cacheShared('_embedResult:' + id, null);
   return box.v;
+}
+
+// Keyboard focus for embedded children, published the same out-of-band way as
+// embed results and for the same reason: an embedder cannot hand a child
+// anything through params without changing what the child IS. params are the
+// instance identity -- the owner tag on every zone the child registers and the
+// key its state is stored under -- so a focus flag threaded through them
+// renames the widget the instant focus moves, which under addressed delivery
+// means the very tap that moved focus is delivered to an owner that no longer
+// exists, and the child's state resets under it.
+//
+// The embedder publishes the focused child's _embedId with publishEmbedFocus();
+// the child asks hasEmbedFocus(). A nested embedder (pager inside a modal)
+// hands its pages ids that extend its own, so an ancestor holding focus counts
+// -- the child compares on the ':'-delimited prefix.
+function publishEmbedFocus(env, embedId) {
+  if (env && env.cacheShared) env.cacheShared('_inlineFocus', embedId || null);
+}
+
+function hasEmbedFocus(env) {
+  var p = (env && env.params) || {};
+  if (p._embedId == null) return true;  // not embedded: it owns the keyboard
+  var f = env.cacheShared ? env.cacheShared('_inlineFocus') : null;
+  if (!f) return false;
+  return f === p._embedId || String(p._embedId).indexOf(f + ':') === 0;
 }
 
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
@@ -1628,12 +1667,10 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   if (prevPressed || nextPressed) ctx.setColor('#000000');
 
   // Hit zones: left half = prev, right half = next (tappable, not just swipe).
-  // Use env.hitZone directly
-  // (NOT registerHitZone): the bridge already applies the widget's draw_offset,
-  // and registerHitZone would add env.params._hitOffsetY on top — which
-  // modal_host sets to the header height, double-offsetting the arrows so taps
-  // miss and only swipe works inside a modal. Direct env.hitZone is single-offset
-  // and correct in both modal and normal contexts (_hitOffset is 0 otherwise).
+  // env.hitZone applies the widget's draw offset itself. This used to be a
+  // workaround for registerHitZone double-offsetting inside a modal (it added
+  // params._hitOffsetY on top), which is fixed at the source now — either call
+  // is correct here.
   if (env) {
     env.hitZone(x, y, halfW, h, '_page_prev');
     env.hitZone(x + halfW, y, w - halfW, h, '_page_next');

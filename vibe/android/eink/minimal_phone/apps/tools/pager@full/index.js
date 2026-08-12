@@ -119,9 +119,6 @@ module.exports = {
           embedId = env.params._embedId + ':page:' + i;
           child.params._embedId = embedId;
         }
-        child.params._hitOffsetX = ((env.params && env.params._hitOffsetX) || 0) + x;
-        child.params._hitOffsetY = ((env.params && env.params._hitOffsetY) || 0) + y;
-        if (env.params && env.params._focused != null) child.params._focused = env.params._focused;
         env.render(child.spec, {
           x: x,
           y: y,

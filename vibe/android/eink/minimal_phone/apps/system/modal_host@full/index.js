@@ -93,9 +93,7 @@ module.exports = {
     for (var pk in (data.params || {})) cp[pk] = data.params[pk];
     var embedId = 'modal:' + (k || 'data') + ':' + data.spec;
     cp._embedId = embedId;
-    cp._hitOffsetX = 0;
-    cp._hitOffsetY = y;
-    cp._focused = true;
+    publishEmbedFocus(env, embedId);  // one child, and it owns the keyboard
     var spec = data.spec.indexOf('(') >= 0 ? data.spec : data.spec + '()';
     env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, params: cp });
     var result = takeEmbedResult(env, embedId);

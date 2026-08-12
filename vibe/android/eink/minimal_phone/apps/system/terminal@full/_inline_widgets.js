@@ -152,7 +152,22 @@ function scanWidgets(lines) {
             continue;
         }
         var url = parseWidgetUrl(lines[r]);
-        if (url) out.push({ kind: 'url', row: r, spec: url.spec, params: url.params, modal: url.full });
+        if (url) {
+            // Reserved height belongs on the placement, not in the renderer:
+            // the terminal's focus test reads it too, and when only the
+            // renderer knew it, `rows` came back undefined here and every
+            // height comparison against a url-form widget was NaN -- so a
+            // url-form widget could never take the keyboard, only taps.
+            // A modal url reserves nothing (it draws as a launch chip).
+            var urows = 1;  // the url row itself
+            if (!url.full) {
+                for (var ur = r + 1; ur < lines.length; ur++) {
+                    if (lines[ur] && trim(lines[ur]) !== '') break;
+                    urows++;
+                }
+            }
+            out.push({ kind: 'url', row: r, rows: urows, spec: url.spec, params: url.params, modal: url.full });
+        }
     }
     return out;
 }
@@ -162,6 +177,30 @@ function scanWidgets(lines) {
 function renderInlineWidgets(ctx, env, lines, geom) {
     var places = scanWidgets(lines);
     var count = 0;
+
+    // Focus is published OUT OF BAND, never as a param, and it is resolved in a
+    // pre-pass so it is already correct for the first child drawn.
+    //
+    // params are the child's instance identity -- the owner tag on every zone
+    // it registers is spec|params, and its state is keyed the same way -- so a
+    // param that flips while the user interacts RENAMES the widget mid-gesture.
+    // As a param, focus broke the first tap on every inline widget: the zone
+    // was registered by the unfocused instance, the tap made the terminal focus
+    // that row, and the addressed compare at delivery then looked for an owner
+    // that no longer existed and skipped the child. Nothing had declined the
+    // event, so it did not bubble either -- it was dropped, and only the second
+    // tap ever worked. The same rename also handed the child a fresh state
+    // object, discarding whatever had been typed into it.
+    var focusEmbedId = null;
+    for (var fi = 0; fi < places.length; fi++) {
+        var fp = places[fi];
+        if (fp.modal) continue;
+        if (geom.focusRow === fp.row) {
+            focusEmbedId = 'terminal:inline:' + geom.tab + ':' + fp.row + ':' + fp.spec;
+        }
+    }
+    publishEmbedFocus(env, focusEmbedId);
+
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (p.modal) continue;  // modal -> launch chip (renderModalChips), never inline
@@ -173,9 +212,6 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         for (var k in p.params) params[k] = p.params[k];
         var embedId = 'terminal:inline:' + geom.tab + ':' + p.row + ':' + p.spec;
         params._embedId = embedId;
-        params._hitOffsetX = geom.x;
-        params._hitOffsetY = wy;
-        params._focused = (geom.focusRow === p.row);
 
         var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';
 
@@ -185,16 +221,7 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         // text below (e.g. Claude's input box). A box reserves intrinsically (its
         // drawn line count); the single-line url form reserves by the run of
         // contiguous blank rows the caller printed below it.
-        var rows;
-        if (p.kind === 'box') {
-            rows = p.rows;
-        } else {
-            rows = 1;  // the url row itself
-            for (var br = p.row + 1; br < lines.length; br++) {
-                if (lines[br] && trim(lines[br]) !== '') break;
-                rows++;
-            }
-        }
+        var rows = p.rows;
 
         var wh = rows * geom.cellH;
         if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;  // clamp to area
@@ -203,7 +230,6 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         ctx.clip(geom.x, wy, geom.w, wh);
         ctx.clear('#FFFFFF');                  // hide the url/box text underneath
         ctx.unclip();
-
         env.render(renderSpec, { x: geom.x, y: wy, w: geom.w, h: wh, embedded: true, params: params });
         var result = takeEmbedResult(env, embedId);
         if (result && geom.tab != null && env.termWrite) {

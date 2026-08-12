@@ -9,8 +9,6 @@ module.exports = {
     var childParams = {};
     for (var k in p) childParams[k] = p[k];
     childParams.path = p.path || p.pagesPath || 'ui/chords-audio/pages.json';
-    childParams._hitOffsetX = p._hitOffsetX || 0;
-    childParams._hitOffsetY = p._hitOffsetY || 0;
     env.render('app.pager@full()', {
       x: 0,
       y: 0,

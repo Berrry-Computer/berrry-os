@@ -405,6 +405,8 @@ typedef struct {
     int trace_input;
     /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
     int broadcast_input;
+    /* Mirrors Options.dump_zones. */
+    int dump_zones;
     /* --late-clear: keep the input pulse alive through the render pass so
      * embedded children still see it under a CONVERTED host. Fixes the dead
      * rows of the host/child matrix (verified: bubble fixture leaf 0 -> 1) and
@@ -502,6 +504,10 @@ typedef struct {
      * child with onInput sees every event and filters by id itself. Kept for
      * bisecting a widget that stops responding under addressed delivery. */
     int broadcast_input;
+    /* --dump-zones: print the resolved hit-zone list (id, rect, owner) after
+     * every render. Owner tagging is invisible otherwise, so a test cannot aim
+     * a tap at a specific widget's zone or prove which widget owns it. */
+    int dump_zones;
     int late_clear;
     int hold_enabled;
     int hold_x;
@@ -513,6 +519,16 @@ typedef struct {
     int drag_end_x;
     int drag_end_y;
     int interactive;
+    /* --settle-ms: render, wait, and let the widget's async sources land before
+     * the input path resolves anything. A PTY-backed widget publishes nothing
+     * useful on its first frame -- terminal@full only starts the shell during
+     * that render, so the screen is still empty and any inline widget the shell
+     * prints does not exist yet when hit_zone_at() runs. Without this, a tap
+     * aimed at an inline widget resolves against a screen that has not been
+     * written to. http already has its own settle loop after the fact; this is
+     * the equivalent before it, and it is the only way to drive terminal inline
+     * widgets in the host runner. */
+    int settle_ms;
     int duration_ms;
     int report_each_frame;
     int refresh_mode;
@@ -8197,7 +8213,21 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
     if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
         return -1;
     }
-    return render_keyboard_overlay(ctx, r, env_obj);
+    int rc = render_keyboard_overlay(ctx, r, env_obj);
+    /* --dump-zones: the zone list is the only record of who claimed what, and
+     * asserting addressed delivery from the outside means knowing the rect and
+     * the owner before aiming a tap at it. Printed per frame so a repaint that
+     * moves a zone is visible too. */
+    if (rc == 0 && r->dump_zones) {
+        printf("zones=%d dropped=%d\n", r->hit_zone_count, r->hit_zone_dropped);
+        for (int i = 0; i < r->hit_zone_count; i++) {
+            HitZone *z = &r->hit_zones[i];
+            printf("zone id=%s rect=%d,%d,%d,%d owner=%s\n",
+                   z->id, z->x, z->y, z->w, z->h, z->owner[0] ? z->owner : "(top)");
+        }
+        fflush(stdout);
+    }
+    return rc;
 }
 
 static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
@@ -8759,7 +8789,18 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
     g_frame_claimed = 0;
     r->current_hit_owner_valid = 0;
     r->current_hit_owner[0] = '\0';
-    if (hit && *hit) {
+    /* A KEYSTROKE IS NEVER ADDRESSED BY POSITION, however it was produced.
+     * Only location-addressed events get narrowed to one owner; keys have no
+     * zone that owns them, which is the whole reason focus (step 6) has to
+     * exist. On this panel the on-screen keyboard is itself a widget, so a
+     * typed character arrives as a tap on a "kbd:x" zone owned by
+     * input.keyboard -- and narrowing on that zone addresses the letter to the
+     * KEYBOARD, not to whatever the user is typing into. It cut every embedded
+     * child off from the keyboard: with an inline ask@full focused, its text
+     * field could not receive a single character (verified in the host runner:
+     * addressed=0, draft stayed empty). A hardware key has no hit id at all and
+     * was never affected, which is why this hid. */
+    if (hit && *hit && !is_keyboard_hit_id(hit)) {
         const char *owner = NULL;
         if (touch_x || touch_y) owner = hit_zone_owner_at(r, touch_x, touch_y);
         if (!owner) owner = hit_zone_owner_for_id(r, hit);
@@ -8942,29 +8983,67 @@ static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                                    touch_active, touch_x, touch_y, "tap", 1);
 }
 
+static int parse_tap_arg(const char *s, int *x, int *y);
+
+/* One step of a --hit-seq. A bare id is dispatched as an id-only hit, exactly
+ * as before. A step written "x,y" is a POSITIONAL tap: the zone under the point
+ * is resolved from the current frame and delivered with a live touch.
+ *
+ * Both are needed in one sequence, because some state can only be reached by a
+ * real touch and then exercised by a key -- terminal inline focus is set from
+ * env.input.touch, so "tap the field, then type" is untestable with id-only
+ * steps. Steps split on ';' when the string contains one, so an "x,y" step is
+ * unambiguous; a sequence with no ';' keeps splitting on ',' as it always did.
+ */
+static int dispatch_hit_seq_step(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                 JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                 char **active_specp, char **active_widget_pathp,
+                                 RouteStack *route_stack, const char *step_str, int step) {
+    int px = 0, py = 0;
+    if (parse_tap_arg(step_str, &px, &py) == 0) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+            return -1;
+        }
+        const char *mapped = hit_zone_at(r, px, py);
+        char zone[HIT_ID_LEN];
+        zone[0] = '\0';
+        if (mapped) snprintf(zone, sizeof(zone), "%s", mapped);
+        printf("input_hit_seq_step=%d tap=%d,%d hit=%s\n", step, px, py,
+               zone[0] ? zone : "(none)");
+        return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                       active_specp, active_widget_pathp, route_stack,
+                                       zone[0] ? zone : NULL, 1, px, py, "tap", 1);
+    }
+    printf("input_hit_seq_step=%d hit=%s\n", step, step_str);
+    return dispatch_hit_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                              active_specp, active_widget_pathp, route_stack,
+                              step_str, 0, 0, 0);
+}
+
 static int dispatch_hit_sequence(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                  JSValueConst env_obj, const Options *opts, char **state_pathp,
                                  char **active_specp, char **active_widget_pathp,
                                  RouteStack *route_stack, const char *seq) {
     char *copy = xstrdup(seq ? seq : "");
     int step = 0;
+    char sep = strchr(copy, ';') ? ';' : ',';
     char *cursor = copy;
     while (cursor && *cursor) {
-        char *comma = strchr(cursor, ',');
-        if (comma) {
-            *comma = '\0';
+        char *split = strchr(cursor, sep);
+        if (split) {
+            *split = '\0';
         }
         if (*cursor) {
             step++;
-            printf("input_hit_seq_step=%d hit=%s\n", step, cursor);
-            if (dispatch_hit_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                   active_specp, active_widget_pathp, route_stack,
-                                   cursor, 0, 0, 0) != 0) {
+            if (dispatch_hit_seq_step(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                      active_specp, active_widget_pathp, route_stack,
+                                      cursor, step) != 0) {
                 free(copy);
                 return -1;
             }
         }
-        cursor = comma ? comma + 1 : NULL;
+        cursor = split ? split + 1 : NULL;
     }
     free(copy);
     printf("input_hit_seq_count=%d\n", step);
@@ -10002,7 +10081,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -10130,6 +10209,8 @@ static Options parse_options(int argc, char **argv) {
             opts.tap_repaint = 1;
         } else if (strcmp(argv[i], "--trace-input") == 0) {
             opts.trace_input = 1;
+        } else if (strcmp(argv[i], "--dump-zones") == 0) {
+            opts.dump_zones = 1;
         } else if (strcmp(argv[i], "--broadcast-input") == 0) {
             opts.broadcast_input = 1;
         } else if (strcmp(argv[i], "--early-clear") == 0) {
@@ -10151,6 +10232,11 @@ static Options parse_options(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
             opts.input_path = argv[++i];
+        } else if (strcmp(argv[i], "--settle-ms") == 0 && i + 1 < argc) {
+            opts.settle_ms = atoi(argv[++i]);
+            if (opts.settle_ms < 0) {
+                opts.settle_ms = 0;
+            }
         } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
             opts.duration_ms = atoi(argv[++i]);
             if (opts.duration_ms < 0) {
@@ -10220,6 +10306,7 @@ int main(int argc, char **argv) {
     r.data_root = opts.data_root_path ? xstrdup(opts.data_root_path) : NULL;
     r.refresh_mode = opts.refresh_mode;
     r.trace_input = opts.trace_input;
+    r.dump_zones = opts.dump_zones;
     r.broadcast_input = opts.broadcast_input;
     r.late_clear = opts.late_clear;
     r.full_refresh_every = opts.full_refresh_every;
@@ -10327,6 +10414,27 @@ int main(int argc, char **argv) {
         }
         status = 0;
         goto done;
+    }
+
+    /* Settle before any input resolves. One render to get the widget's async
+     * machinery started (termStart, first http), then wait, then a second so
+     * whatever arrived is on screen and in the zone list. */
+    if (opts.settle_ms > 0) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
+        long long settle_deadline = monotonic_ms() + opts.settle_ms;
+        while (monotonic_ms() < settle_deadline) {
+            usleep(20000);
+            http_pump(ctx, &r);
+        }
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
+        printf("settled_ms=%d hit_zones=%d\n", opts.settle_ms, r.hit_zone_count);
+        fflush(stdout);
     }
 
     if (opts.input_hit_seq) {

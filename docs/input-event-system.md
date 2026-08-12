@@ -923,13 +923,108 @@ Two invariants to hold across all of it:
                   slightly per packet so ABS values actually change
                   and survive -- then re-run.
 
-                  Still unexercised: terminal's inline widgets under
-                  the revived dispatch.
+                  INLINE WIDGETS: NOW EXERCISED, AND THEY WERE
+                  BROKEN. tools/kindle/inline-widget-test.sh drives
+                  the composed path off-device -- real PTY, real tap,
+                  reply read back as PTY input -- for both the box and
+                  the url form. 10 assertions; 7 of them failed before
+                  the fixes below. See "What the inline widgets were
+                  doing wrong".
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
                   takes it away. That is why step 7 is not optional
                   once the layer engine exists.
+```
+
+## What the inline widgets were doing wrong
+
+The terminal's inline widgets are the only surface where a converted host, an
+embedded child, addressed delivery and focus all meet at once. Every piece
+passed its own audit; composed, the thing did not work. Four defects, found by
+driving it rather than reading it:
+
+```
+ 1  THE FIRST TAP WAS DROPPED, always. Focus was threaded to the child
+    as a param (_focused). params ARE the child's identity -- the owner
+    tag on every zone it registers and the key its state is stored
+    under. The tap set focus, focus renamed the child, and addressed
+    delivery then looked for an owner that no longer existed:
+
+      settle    zone opt:0 owner=app.ask@full()#<hash _focused:false>
+      tap       terminal's onInput sets inlineFocusRow = that row
+      deliver   child is now #<hash _focused:true>  -> addressed=0
+                nothing declined it, so it did not bubble -> DROPPED
+
+    Only the second tap ever worked, and the rename also handed the
+    child a fresh state object, discarding anything typed into it.
+    Fix: publishEmbedFocus/hasEmbedFocus in the stdlib -- focus travels
+    out of band through cacheShared, exactly like embed results, and
+    for the same reason. Nothing an embedder tells a child may change
+    what the child IS.
+
+ 2  EVERY ZONE SAT ONE SLOT BELOW ITS BUTTON. registerHitZone added
+    env.params._hitOffsetX/Y, which embedders passed alongside the SAME
+    x/y they handed env.render -- and env.hitZone already applies the
+    draw offset on both platforms. Measured: slot y=69..216, field
+    drawn at 156, zone registered at 225.
+
+    This dates to 4c27c32 (July) and had been papered over three times
+    locally -- drawPageIndicator, map@full's controls, and whatever
+    else went untested -- each time by calling env.hitZone directly and
+    noting that "registerHitZone double-offsets in a modal". Taps still
+    mostly worked because drawButton ALSO hit-tests geometrically via
+    tapped(), which is single-offset and correct, so the zone list was
+    quietly wrong while the buttons responded. Addressed delivery is
+    what made it bite: a zone in the wrong place addresses the wrong
+    widget, and the phantom sits over live terminal text.
+    Fix: registerHitZone stops adding it; the param is deleted from
+    modal_host, the terminal, pager and mermaid.
+
+ 3  THE URL FORM COULD NEVER TAKE THE KEYBOARD. scanWidgets reported a
+    row count for the box form only, so the terminal's focus test
+    compared the touch against `undefined` -- NaN, false, every time.
+    Taps worked (ask replies on tap regardless of focus), typing could
+    not. Fix: the reserved row count is computed once in scanWidgets,
+    where both the renderer and the focus test read it.
+
+ 4  THE SOFT KEYBOARD WAS ADDRESSED TO ITSELF. On this panel the
+    keyboard is an ordinary widget, so a typed character arrives as a
+    tap on a "kbd:x" zone owned by input.keyboard. Addressed delivery
+    narrowed on that owner and handed the letter to the KEYBOARD -- no
+    embedded child could receive a single character. A hardware key
+    carries no hit id, so it was never affected, which is why this hid.
+    Fix: a keystroke is never addressed by position, in the runner and
+    in Android's input.c. This is the one that should make step 6 feel
+    overdue: it is exactly the hole focus exists to fill.
+```
+
+Defects 1 and 3 are focus problems that step 6 will delete outright -- the
+runtime will own focus and no embedder will hand it to anyone. They are fixed
+here anyway, because "the first tap on every inline widget does nothing" cannot
+wait for a step that reworks key routing. Defect 2 is independent of all of it
+and was simply a long-standing bug that addressed delivery finally made visible.
+
+Two runner capabilities were added to make any of this testable, and step 6
+needs both:
+
+```
+  --settle-ms n   render, wait, render again before input resolves.
+                  A PTY-backed widget publishes nothing on frame 1 --
+                  terminal@full only starts the shell during that
+                  render -- so a tap aimed at an inline widget was
+                  resolving against a screen nothing had written to.
+
+  --dump-zones    print id, rect and owner for every zone, per frame.
+                  Ownership is otherwise invisible from outside, so a
+                  test could neither aim at a specific widget's zone
+                  nor prove which widget owned it. Defect 2 is a
+                  two-line diff of this output.
+
+  --hit-seq       now takes positional steps: '250,182;kbd:z' taps,
+                  then types, in ONE process. Focus is set from a live
+                  touch, so tap-then-type cannot be staged across runs,
+                  and id-only steps carry no coordinates.
 ```
 
 ## Bubbling: how it actually works

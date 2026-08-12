@@ -1083,7 +1083,11 @@ function inlineFocusForInput(env, s, tab, frame) {
     for (var fp = 0; fp < fplaces.length; fp++) {
         var fwd = fplaces[fp];
         if (fwd.modal) continue;
-        var fRows = (fwd.rows === 'auto') ? 8 : fwd.rows;
+        // scanWidgets reports the reserved row count for both forms, so this is
+        // the same height the renderer uses. It used to special-case an 'auto'
+        // value that nothing produces any more, and fell through to undefined
+        // for the url form -- NaN, so the row was never focusable.
+        var fRows = fwd.rows || 1;
         if (fwd.row === s.inlineFocusRow) fStillThere = true;
         if (fIsTap) {
             var fwy = s._headerY + fwd.row * fCellH;
