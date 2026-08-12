@@ -6173,6 +6173,33 @@ static JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+/* Was this event a request to go back? Escape, the Android/hardware Back key,
+ * or a tap on the header's back zone. The three are one gesture as far as the
+ * nav stack is concerned. */
+static int is_back_event(JSContext *ctx, JSValueConst env_obj) {
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) { JS_FreeValue(ctx, input); return 0; }
+    int back = 0;
+    JSValue k = JS_GetPropertyStr(ctx, input, "key");
+    if (JS_IsString(k)) {
+        const char *ks = JS_ToCString(ctx, k);
+        if (ks && (strcmp(ks, "Escape") == 0 || strcmp(ks, "Back") == 0)) back = 1;
+        if (ks) JS_FreeCString(ctx, ks);
+    }
+    JS_FreeValue(ctx, k);
+    if (!back) {
+        JSValue h = JS_GetPropertyStr(ctx, input, "hit");
+        if (JS_IsString(h)) {
+            const char *hs = JS_ToCString(ctx, h);
+            if (hs && (strcmp(hs, "back_btn") == 0 || strcmp(hs, "_nav_back") == 0)) back = 1;
+            if (hs) JS_FreeCString(ctx, hs);
+        }
+        JS_FreeValue(ctx, h);
+    }
+    JS_FreeValue(ctx, input);
+    return back;
+}
+
 static JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc < 1) {
         return JS_UNDEFINED;
@@ -8749,6 +8776,18 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                    owner && *owner ? owner : "(self)", render_needed ? 1 : 0,
                    g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             fflush(stdout);
+        }
+        /* BACK/ESCAPE BY DEFAULT. A widget claims this event only to keep the
+         * screen -- close its own menu, leave a sub-view, blur a field. If
+         * nobody claimed it, it belongs to the nav stack. Opt-out, so a widget
+         * that says nothing still gets working Back; the old opt-in meant a
+         * screen that forgot handleBack() had none at all.
+         *
+         * At the root this is a no-op, which is the intended "go home": the
+         * launcher IS the root, so there is nowhere further to pop.
+         * See docs/input-event-system.md, "Back / Escape: opt-out". */
+        if (is_back_event(ctx, env_obj) && g_last_on_input_handled != 1) {
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
         }
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                active_specp, active_widget_pathp, route_stack);

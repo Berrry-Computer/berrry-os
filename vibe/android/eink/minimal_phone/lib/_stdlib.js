@@ -697,13 +697,15 @@ function claimed(repaint) {
   return { handled: true, repaint: repaint !== false };
 }
 
+// handleBack(env) — now only REPORTS. The runtime pops the nav stack for any
+// Back/Escape no widget claimed, so calling env.back() here would pop twice.
+// Every existing call site (`if (handleBack(env)) return true`) keeps working:
+// it returns a bare true, which means "repaint me" and leaves the event
+// unclaimed, so the runtime does the popping. A widget that wants to KEEP the
+// screen must return claimed() instead.
 function handleBack(env) {
   if (isEmbedded(env)) return false;
-  if (backPressed(env)) {
-    env.back();
-    return true;
-  }
-  return false;
+  return backPressed(env);
 }
 
 // minimizeApp(env) — send the whole task to the background, like pressing Home
