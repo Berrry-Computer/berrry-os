@@ -425,6 +425,12 @@ typedef struct {
     int tap_enabled;
     int tap_x;
     int tap_y;
+    /* --tap-repaint: render an extra frame between resolving the zone under
+     * the finger (down) and committing the tap (up). Reproduces the case the
+     * device hits constantly and the host otherwise cannot -- a timer tick or
+     * arriving data repainting under a held finger -- so the cancel logic is
+     * testable off-device. See docs/input-event-system.md. */
+    int tap_repaint;
     int hold_enabled;
     int hold_x;
     int hold_y;
@@ -3887,6 +3893,23 @@ static const char *hit_zone_at(Runner *r, int x, int y) {
     return NULL;
 }
 
+/* A press commits to the zone it landed on, at the moment it landed -- that is
+ * the one instant we know the user's aim was correct, because they were
+ * looking at the screen when they decided. If anything repainted while the
+ * finger was down (a timer tick, arriving data, a nav push), the zone list has
+ * moved on and the id under the start point is no longer what they aimed at.
+ *
+ * Comparing the down-time id against the up-time one covers all three ways
+ * that goes wrong with a single test: the zone vanished, a different zone slid
+ * under the start point, or a zone appeared under a press that began on bare
+ * space. Any of them means "what you pressed is not what is under your finger
+ * any more", and the answer is to cancel rather than to click something else.
+ *
+ * See docs/input-event-system.md, "Streams, not pulses". */
+static int touch_target_changed(const char *pressed_at_down, const char *now) {
+    return strcmp(pressed_at_down ? pressed_at_down : "", now ? now : "") != 0;
+}
+
 static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 5) {
@@ -3983,7 +4006,14 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
 
     JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, touch_active));
     JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, touch, "type", touch_active ? JS_NewString(ctx, touch_type && *touch_type ? touch_type : "tap") : JS_UNDEFINED);
+    /* A cancel is a terminal touch event: the finger is no longer active, but
+     * the type still has to reach JS or a widget cannot tell a revoked press
+     * from an ordinary idle frame and will never clear its press state. */
+    int cancel_kind = touch_type && strcmp(touch_type, "cancel") == 0;
+    JS_SetPropertyStr(ctx, touch, "type",
+                      (touch_active || cancel_kind)
+                          ? JS_NewString(ctx, touch_type && *touch_type ? touch_type : "tap")
+                          : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, touch_x));
@@ -4389,6 +4419,22 @@ static void input_batch_push_hit(InputEventBatch *batch, const char *hit,
     ev->trace_id = trace_id;
     ev->trace_start_ms = trace_start_ms;
     if (trace_hit && *trace_hit) snprintf(ev->trace_hit, sizeof(ev->trace_hit), "%s", trace_hit);
+}
+
+/* A press that is being revoked rather than committed. Carries the position it
+ * started at (so a widget can tell which of several presses died) but no hit
+ * and no pressed id -- there is nothing to activate. See touch_target_changed. */
+static void input_batch_push_cancel(InputEventBatch *batch, int x, int y) {
+    QueuedInputEvent *ev = input_batch_append(batch, "cancel");
+    if (!ev) return;
+    snprintf(ev->touch_type, sizeof(ev->touch_type), "cancel");
+    ev->touch_active = 0;
+    ev->touch_x = x;
+    ev->touch_y = y;
+    ev->start_x = x;
+    ev->start_y = y;
+    ev->end_x = x;
+    ev->end_y = y;
 }
 
 static void input_batch_push_swipe(InputEventBatch *batch, const char *dir,
@@ -8779,12 +8825,25 @@ static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                               JSValueConst env_obj, const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
                               RouteStack *route_stack, int x, int y, int *tap_count,
-                              const char *touch_type) {
+                              const char *touch_type, const char *pressed_at_down) {
     const char *mapped = hit_zone_at(r, x, y);
     char hit[HIT_ID_LEN];
     hit[0] = '\0';
     if (mapped) {
         snprintf(hit, sizeof(hit), "%s", mapped);
+    }
+
+    /* pressed_at_down is NULL on the paths that never observed a down (replay
+     * injection, --tap): nothing repainted under the finger there, so there is
+     * no target change to detect and the compare is skipped. */
+    if (pressed_at_down && touch_target_changed(pressed_at_down, hit)) {
+        printf("interactive_cancel=%d,%d was=%s now=%s\n", x, y,
+               pressed_at_down[0] ? pressed_at_down : "(none)",
+               hit[0] ? hit : "(none)");
+        fflush(stdout);
+        return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                       active_specp, active_widget_pathp, route_stack,
+                                       NULL, 0, x, y, "cancel", 0);
     }
 
     (*tap_count)++;
@@ -9362,19 +9421,29 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                             char hit[HIT_ID_LEN];
                             hit[0] = '\0';
                             if (mapped) snprintf(hit, sizeof(hit), "%s", mapped);
-                            (*countp)++;
-                            printf("interactive_%s=%d,%d hit=%s\n",
-                                   strcmp(kind, "hold") == 0 ? "hold" : "tap",
-                                   touch_start_x, touch_start_y, hit[0] ? hit : "(none)");
-                            fflush(stdout);
-                            input_batch_push_hit(&input_batch, hit[0] ? hit : NULL, 1,
-                                                 touch_start_x, touch_start_y, kind,
-                                                 r->key_trace_active_id,
-                                                 r->key_trace_active_start_ms,
-                                                 r->key_trace_active_hit);
+                            if (touch_target_changed(touch_pressed_hit, hit)) {
+                                printf("interactive_cancel=%d,%d was=%s now=%s\n",
+                                       touch_start_x, touch_start_y,
+                                       touch_pressed_hit[0] ? touch_pressed_hit : "(none)",
+                                       hit[0] ? hit : "(none)");
+                                fflush(stdout);
+                                input_batch_push_cancel(&input_batch, touch_start_x, touch_start_y);
+                            } else {
+                                (*countp)++;
+                                printf("interactive_%s=%d,%d hit=%s\n",
+                                       strcmp(kind, "hold") == 0 ? "hold" : "tap",
+                                       touch_start_x, touch_start_y, hit[0] ? hit : "(none)");
+                                fflush(stdout);
+                                input_batch_push_hit(&input_batch, hit[0] ? hit : NULL, 1,
+                                                     touch_start_x, touch_start_y, kind,
+                                                     r->key_trace_active_id,
+                                                     r->key_trace_active_start_ms,
+                                                     r->key_trace_active_hit);
+                            }
                         } else if (dispatch_touch_tap(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                       active_specp, active_widget_pathp, route_stack,
-                                                      touch_start_x, touch_start_y, countp, kind) != 0) {
+                                                      touch_start_x, touch_start_y, countp, kind,
+                                                      touch_pressed_hit) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
@@ -9653,6 +9722,8 @@ static Options parse_options(int argc, char **argv) {
                 exit(2);
             }
             opts.tap_enabled = 1;
+        } else if (strcmp(argv[i], "--tap-repaint") == 0) {
+            opts.tap_repaint = 1;
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
@@ -9802,6 +9873,7 @@ int main(int argc, char **argv) {
     JSValue mod = JS_UNDEFINED;
     char tap_hit[HIT_ID_LEN];
     tap_hit[0] = '\0';
+    int tap_cancelled = 0;
     char hold_hit[HIT_ID_LEN];
     hold_hit[0] = '\0';
     char *active_state_path = NULL;
@@ -9894,6 +9966,24 @@ int main(int argc, char **argv) {
             if (mapped) {
                 snprintf(tap_hit, sizeof(tap_hit), "%s", mapped);
             }
+            /* The finger is notionally still down here. Repaint, then re-resolve:
+             * if the zone under the start point changed, the press no longer
+             * refers to what the user aimed at and must cancel rather than
+             * activate whatever slid underneath. */
+            if (opts.tap_repaint) {
+                set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+                if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+                    goto done;
+                }
+                const char *now = hit_zone_at(&r, opts.tap_x, opts.tap_y);
+                if (touch_target_changed(tap_hit, now)) {
+                    printf("tap_cancel=%d,%d was=%s now=%s\n", opts.tap_x, opts.tap_y,
+                           tap_hit[0] ? tap_hit : "(none)", now ? now : "(none)");
+                    fflush(stdout);
+                    tap_cancelled = 1;
+                    tap_hit[0] = '\0';
+                }
+            }
         }
         if (opts.hold_enabled && !opts.input_hit) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
@@ -9915,6 +10005,11 @@ int main(int argc, char **argv) {
             const char *touch_type = opts.hold_enabled && !opts.tap_enabled ? "hold" : "tap";
             if (opts.hold_enabled && !opts.tap_enabled && !opts.input_hit) {
                 hit = hold_hit[0] ? hold_hit : NULL;
+            }
+            if (tap_cancelled) {
+                hit = NULL;
+                touch_active = 0;
+                touch_type = "cancel";
             }
             if (dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
                                         &active_spec, &active_widget_path, &route_stack,
