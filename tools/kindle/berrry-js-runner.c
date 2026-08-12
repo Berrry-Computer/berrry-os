@@ -9851,6 +9851,16 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     }
 
     close_input_fd(fd, grabbed);
+    /* Persist on the way out. Every other path writes state as part of its
+     * render/dispatch cycle, but interactive mode just falls out of its loop --
+     * so a device run reported its results only in the log, and any fixture
+     * asserting on the state file read nothing. That made the whole probe suite
+     * unusable on hardware, which is where it matters most. */
+    if (state_pathp && *state_pathp) {
+        if (save_state(ctx, env_obj, *state_pathp) != 0) {
+            fprintf(stderr, "interactive: failed to save state to %s\n", *state_pathp);
+        }
+    }
     printf("interactive_done events=%d taps=%d holds=%d swipes=%d drags=%d duration_ms=%lld\n",
            events, taps, holds, swipes, drags, monotonic_ms() - start);
     return 0;
