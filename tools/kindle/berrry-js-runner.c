@@ -423,6 +423,13 @@ typedef struct {
      * eight in converted widgets are `env.input.pressed === id` for press
      * feedback -- drawing, not acting, so there is no side effect to double. */
     int late_clear;
+    /* One id per user-visible input event. The runtime renders more than once
+     * per event, so with the pulse surviving the render pass (late_clear) a
+     * child would be re-dispatched on every render. Pairing this counter with
+     * the last id each child consumed makes delivery exactly-once. */
+    unsigned input_seq;
+    struct { char owner[OWNER_ID_LEN]; unsigned seq; } consumed[32];
+    int consumed_count;
     /* Owner of the zone the current event resolved to, captured at dispatch
      * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
      * a child runs, env.input's touch coords have been translated into that
@@ -3936,6 +3943,24 @@ static void reset_hit_zones(Runner *r) {
 
 /* Current composition-stack top: the widget any zone registered right now
  * belongs to. "" is the nav-stack widget drawing directly. */
+/* Has this child already been handed the current event? Records it if not.
+ * Returns 1 when the caller should dispatch. A full table degrades to "always
+ * dispatch", i.e. today's behaviour, rather than silently dropping input. */
+static int child_should_consume(Runner *r, const char *owner) {
+    for (int i = 0; i < r->consumed_count; i++) {
+        if (strcmp(r->consumed[i].owner, owner) == 0) {
+            if (r->consumed[i].seq == r->input_seq) return 0;
+            r->consumed[i].seq = r->input_seq;
+            return 1;
+        }
+    }
+    if (r->consumed_count >= (int)(sizeof(r->consumed) / sizeof(r->consumed[0]))) return 1;
+    snprintf(r->consumed[r->consumed_count].owner, OWNER_ID_LEN, "%s", owner);
+    r->consumed[r->consumed_count].seq = r->input_seq;
+    r->consumed_count++;
+    return 1;
+}
+
 static const char *widget_stack_top(Runner *r) {
     return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
 }
@@ -6016,7 +6041,8 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
                env_input_is_live(ctx, this_val) ? 1 : 0);
         fflush(stdout);
     }
-    if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val)) {
+    if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) &&
+        env_input_is_live(ctx, this_val) && child_should_consume(r, state_key)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int child_render_needed = 0;
         if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
@@ -8641,6 +8667,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
 
     /* Resolve the owner from where the finger actually is. Falls back to an id
      * lookup for injected --hit, which carries no coordinates. */
+    r->input_seq++;
     r->current_hit_owner_valid = 0;
     r->current_hit_owner[0] = '\0';
     if (hit && *hit) {
@@ -9900,6 +9927,10 @@ static Options parse_options(int argc, char **argv) {
     opts.input_path = "/dev/input/event1";
     opts.report_each_frame = 1;
     opts.hold_ms = 650;
+    /* Step 3.5: a converted host must not blind its children, so the pulse
+     * survives the render pass. Safe only with the per-child consume guard
+     * (child_should_consume); --early-clear reverts both. */
+    opts.late_clear = 1;
     opts.refresh_mode = parse_refresh_mode(getenv("BERRRY_KINDLE_REFRESH"), REFRESH_BARE);
     if (opts.refresh_mode < 0) {
         opts.refresh_mode = REFRESH_BARE;
