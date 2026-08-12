@@ -1365,7 +1365,7 @@ function render(ctx, env) {
   // ---- top floating chips: Back (left); Flip + Torch (right) ----
   var backW = chipWidth(ctx, env, 'Back', 104);
   var topRight = [];
-  chip(ctx, env, 'Back', edge, topY, backW, chipH, 'back_chip');
+  chip(ctx, env, 'Back', edge, topY, backW, chipH, 'back_btn');
   if (_camCount > 1) {
     var flipLabel = s.lens ? 'Front' : 'Rear';
     topRight.push({ label: flipLabel, id: 'flip', w: chipWidth(ctx, env, flipLabel, 104), active: false });
@@ -1499,7 +1499,7 @@ function render(ctx, env) {
 
   // Tap anywhere retries the permission flow after a denial.
   if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
-      && hit !== 'back_chip') {
+      && hit !== 'back_btn') {
     open(env);
   }
 
@@ -1514,9 +1514,12 @@ function render(ctx, env) {
   // survives navigation, so without this the CameraDevice stays open in the
   // background until Android forcibly disables it (onError code=3). No
   // drawHeader here, so handle the back chip + hardware/Escape keys directly.
-  if (hit === 'back_chip' || env.input.key === 'Escape' || env.input.key === 'Back') {
+  // The chip is registered as 'back_btn' so the runtime recognises a tap on it
+  // as a Back like any header chevron; the key events it already recognises.
+  // So release the camera and RETURN — the unclaimed event pops the nav stack
+  // by itself, and calling env.back() here as well would pop two screens.
+  if (hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'Back') {
     destroy(env);
-    env.back();
     return;
   }
 }
