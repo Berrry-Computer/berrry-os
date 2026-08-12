@@ -444,6 +444,7 @@ static JSValueRef state_load(JSCBridge* bridge, const char* spec, const char* pa
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
 static void process_pending_closes(JSCBridge* bridge);
 static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level);
+static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const char* func_name);
 
 /* ---- slot management ---- */
 
@@ -1476,6 +1477,24 @@ static int prepare_child_widget(JSCBridge* b, JSValueRef spec_arg, JSValueRef op
     return idx;
 }
 
+/* Is there an input pulse worth handing to an embedded child? Mirrors what a
+ * widget would look at: a resolved hitZone, a key/text, or a live touch, swipe
+ * or drag. Returns 0 during ordinary repaints so children aren't re-fed a
+ * stale event every frame. Counterpart of env_input_is_live() in the Kindle
+ * runner. */
+static int input_pulse_is_live(JSCBridge* b) {
+    InputState* in = b ? b->input : NULL;
+    if (!in) return 0;
+    if (in->hit && in->hit[0]) return 1;
+    if (in->pressed && in->pressed[0]) return 1;
+    if (in->key && in->key[0]) return 1;
+    if (in->text_len > 0) return 1;
+    if (in->touch.active) return 1;
+    if (in->swipe.active) return 1;
+    if (in->drag.active || in->drag.ended) return 1;
+    return 0;
+}
+
 static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -1490,6 +1509,18 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
 
         /* Save parent active_widget, render child */
         int parent = b->active_widget;
+
+        /* Dispatch the child's own onInput before drawing it. jsc_call_on_input
+         * only ever fires for the nav-stack widget, so a child that moved all
+         * its input handling into onInput -- app.ask@full and app.pick@full,
+         * the canonical modal/inline children -- had no path to receive
+         * anything: taps registered a hitZone and nothing consumed them. The
+         * Kindle runner got this in Aug 2026; this closes the divergence. */
+        if (input_pulse_is_live(b) && widget_func_object(b, child, "onInput")) {
+            call_widget_on_input(b, idx, 0);
+            b->active_widget = parent;
+        }
+
         call_widget_func(b, idx, "render");
         b->active_widget = parent;
 
