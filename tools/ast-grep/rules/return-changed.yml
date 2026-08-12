@@ -1,0 +1,6 @@
+id: oninput-return-changed
+message: "returns 'did the value move', not 'did I handle it' -- see docs/input-event-system.md step 4"
+severity: warning
+language: javascript
+rule:
+  pattern: return $A.changed

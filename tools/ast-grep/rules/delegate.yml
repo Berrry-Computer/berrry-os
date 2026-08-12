@@ -1,0 +1,15 @@
+id: oninput-delegates
+message: onInput delegates to a named function; its returns are part of the audit surface
+severity: info
+language: javascript
+rule:
+  any:
+    - pattern: return $FN($$$)
+    - pattern: return $OBJ.$FN($$$)
+  inside:
+    any:
+      - kind: method_definition
+        has: { field: name, regex: '^onInput$' }
+      - kind: pair
+        has: { field: key, regex: '^onInput$' }
+    stopBy: end
