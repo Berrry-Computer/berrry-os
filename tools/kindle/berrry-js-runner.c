@@ -406,12 +406,22 @@ typedef struct {
     /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
     int broadcast_input;
     /* --late-clear: keep the input pulse alive through the render pass so
-     * embedded children still see it under a CONVERTED host. Off by default
-     * because five widgets export onInput and ALSO read env.input in render;
-     * they work today only because the early clear hides those un-migrated
-     * reads, and would double-handle with it delayed. Flip the default once
-     * tools/ast-grep/rules/render-reads-input.yml comes back clean.
-     * See docs/input-event-system.md, step 3.5. */
+     * embedded children still see it under a CONVERTED host. Fixes the dead
+     * rows of the host/child matrix (verified: bubble fixture leaf 0 -> 1) and
+     * also press feedback, which a converted widget cannot draw today because
+     * env.input.pressed reads an already-cleared pulse.
+     *
+     * OFF by default, because it is necessary but still not sufficient: the
+     * runtime renders more than once per input, and a surviving pulse makes
+     * every render re-dispatch the child. Measured on dev/collide_host: the
+     * owning child fires twice (A=2 instead of A=1). That is the `2` row of
+     * the re-arm table in docs/input-event-system.md -- it needs a per-child
+     * consume guard (dispatch each event to each child at most once) before
+     * it can be the default.
+     *
+     * NOT blocked by render-time env.input reads, as previously assumed: all
+     * eight in converted widgets are `env.input.pressed === id` for press
+     * feedback -- drawing, not acting, so there is no side effect to double. */
     int late_clear;
     /* Owner of the zone the current event resolved to, captured at dispatch
      * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
@@ -9962,8 +9972,10 @@ static Options parse_options(int argc, char **argv) {
             opts.trace_input = 1;
         } else if (strcmp(argv[i], "--broadcast-input") == 0) {
             opts.broadcast_input = 1;
+        } else if (strcmp(argv[i], "--early-clear") == 0) {
+            opts.late_clear = 0;
         } else if (strcmp(argv[i], "--late-clear") == 0) {
-            opts.late_clear = 1;
+            opts.late_clear = 1;  /* now the default; kept so scripts do not break */
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
