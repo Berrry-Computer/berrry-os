@@ -400,6 +400,9 @@ typedef struct {
      * Empty means the nav-stack widget is drawing directly. */
     char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];
     int widget_depth;
+    /* Mirror of Options.trace_input: js_env_render sees the Runner, not the
+     * Options, and the child dispatch has to be traceable from there. */
+    int trace_input;
     int widget_index_built;
     KindleTerminal *terminals;
     int key_trace_next_id;
@@ -449,6 +452,11 @@ typedef struct {
      * arriving data repainting under a held finger -- so the cancel logic is
      * testable off-device. See docs/input-event-system.md. */
     int tap_repaint;
+    /* --trace-input: print one line per delivered input event naming the
+     * widget that received it and what it returned. Routing is otherwise
+     * invisible -- state diffs show side effects, not decisions -- which makes
+     * addressed delivery and bubbling impossible to assert off-device. */
+    int trace_input;
     int hold_enabled;
     int hold_x;
     int hold_y;
@@ -3915,6 +3923,21 @@ static const char *hit_zone_owner_at(Runner *r, int x, int y) {
     return NULL;
 }
 
+/* Owner of the first zone matching an id. Zone ids are not unique -- that is
+ * the collision step 3 fixes -- so this reports the same zone the backward
+ * scan would pick, and a trace showing two identical ids with different owners
+ * is exactly the bug. */
+static const char *hit_zone_owner_for_id(Runner *r, const char *id) {
+    if (!id || !*id) return NULL;
+    for (int i = r->hit_zone_count - 1; i >= 0; i--) {
+        HitZone *z = &r->hit_zones[i];
+        if (z->id[0] && strcmp(z->id, id) == 0) {
+            return z->owner;
+        }
+    }
+    return NULL;
+}
+
 static const char *hit_zone_at(Runner *r, int x, int y) {
     if (getenv("BERRRY_KINDLE_DUMP_ZONES")) {
         fprintf(stderr, "zones@(%d,%d) count=%d:", x, y, r->hit_zone_count);
@@ -5939,6 +5962,11 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         int child_render_needed = 0;
         if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
             rc = -1;
+        }
+        if (r->trace_input) {
+            printf("input_trace target=child owner=%s handled=%d\n",
+                   state_key, child_render_needed ? 1 : 0);
+            fflush(stdout);
         }
         JS_FreeValue(ctx, events);
     }
@@ -8551,6 +8579,18 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
             printf("on_input render=%d\n", render_needed ? 1 : 0);
             fflush(stdout);
         }
+        if (opts && opts->trace_input) {
+            /* zone_owner is who REGISTERED the zone; target is who was
+             * DELIVERED to. They disagree whenever the zone belongs to an
+             * embedded child, because delivery is nav-top-only -- which is the
+             * whole of step 3 visible in one line. */
+            const char *owner = hit_zone_owner_for_id(r, hit);
+            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s handled=%d\n",
+                   touch_type && *touch_type ? touch_type : "tap",
+                   hit && *hit ? hit : "(none)",
+                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0);
+            fflush(stdout);
+        }
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                active_specp, active_widget_pathp, route_stack);
         if (nav_rc < 0) {
@@ -8776,6 +8816,26 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
             return -1;
         }
         printf("on_input render=%d\n", render_needed ? 1 : 0);
+        if (opts && opts->trace_input) {
+            /* zone_owner is who REGISTERED the zone; target is who was
+             * DELIVERED to. Today they disagree whenever the zone belongs to an
+             * embedded child, because delivery is nav-top-only -- which is the
+             * whole of step 3 in one line of output. */
+            JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+            const char *hit_s = NULL;
+            JSValue hit_v = JS_UNDEFINED;
+            if (JS_IsObject(input)) {
+                hit_v = JS_GetPropertyStr(ctx, input, "hit");
+                if (JS_IsString(hit_v)) hit_s = JS_ToCString(ctx, hit_v);
+            }
+            const char *owner = hit_zone_owner_for_id(r, hit_s);
+            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s handled=%d\n",
+                   kind ? kind : "?", hit_s && *hit_s ? hit_s : "(none)",
+                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0);
+            if (hit_s) JS_FreeCString(ctx, hit_s);
+            JS_FreeValue(ctx, hit_v);
+            JS_FreeValue(ctx, input);
+        }
         fflush(stdout);
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                active_specp, active_widget_pathp, route_stack);
@@ -9786,6 +9846,8 @@ static Options parse_options(int argc, char **argv) {
             opts.tap_enabled = 1;
         } else if (strcmp(argv[i], "--tap-repaint") == 0) {
             opts.tap_repaint = 1;
+        } else if (strcmp(argv[i], "--trace-input") == 0) {
+            opts.trace_input = 1;
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
@@ -9869,6 +9931,7 @@ int main(int argc, char **argv) {
     r.module_root = infer_module_root(&opts);
     r.data_root = opts.data_root_path ? xstrdup(opts.data_root_path) : NULL;
     r.refresh_mode = opts.refresh_mode;
+    r.trace_input = opts.trace_input;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
     r.epdc_kind = BERRRY_EPDC_UNKNOWN;
