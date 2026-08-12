@@ -1515,13 +1515,27 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
          * distinct owners. Mirrors the runner's widget_stack (bdcf20d). */
         input_push_widget(b->input_mgr, child->id);
 
+        /* ADDRESSED DELIVERY (step 3). A tap belongs to exactly one widget:
+         * the one that registered the zone under the finger. Feeding it to
+         * every embedded child and letting them filter by id string is why two
+         * children using the same stdlib control both respond -- each
+         * registers "_page_next", and one tap pages both.
+         *
+         * Only location-addressed events narrow. Keys and swipes own no zone;
+         * they keep reaching every child until focus (step 6) gives them a
+         * target. Matches the runner's gate in js_env_render. */
+        int addressed_ok = 1;
+        if (b->input && b->input->hit_owner_valid) {
+            addressed_ok = strcmp(b->input->hit_owner, child->id) == 0;
+        }
+
         /* Dispatch the child's own onInput before drawing it. jsc_call_on_input
          * only ever fires for the nav-stack widget, so a child that moved all
          * its input handling into onInput -- app.ask@full and app.pick@full,
          * the canonical modal/inline children -- had no path to receive
          * anything: taps registered a hitZone and nothing consumed them. The
          * Kindle runner got this in Aug 2026; this closes the divergence. */
-        if (input_pulse_is_live(b) && widget_func_object(b, child, "onInput")) {
+        if (addressed_ok && input_pulse_is_live(b) && widget_func_object(b, child, "onInput")) {
             call_widget_on_input(b, idx, 0);
             b->active_widget = parent;
         }

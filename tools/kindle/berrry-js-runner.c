@@ -403,6 +403,15 @@ typedef struct {
     /* Mirror of Options.trace_input: js_env_render sees the Runner, not the
      * Options, and the child dispatch has to be traceable from there. */
     int trace_input;
+    /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
+    int broadcast_input;
+    /* Owner of the zone the current event resolved to, captured at dispatch
+     * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
+     * a child runs, env.input's touch coords have been translated into that
+     * child's space. Ids cannot answer it either -- two children sharing a
+     * stdlib control register the same id, which is the collision itself. */
+    char current_hit_owner[OWNER_ID_LEN];
+    int current_hit_owner_valid;
     int widget_index_built;
     KindleTerminal *terminals;
     int key_trace_next_id;
@@ -457,6 +466,10 @@ typedef struct {
      * invisible -- state diffs show side effects, not decisions -- which makes
      * addressed delivery and bubbling impossible to assert off-device. */
     int trace_input;
+    /* --broadcast-input: restore pre-step-3 delivery, where every embedded
+     * child with onInput sees every event and filters by id itself. Kept for
+     * bisecting a widget that stops responding under addressed delivery. */
+    int broadcast_input;
     int hold_enabled;
     int hold_x;
     int hold_y;
@@ -5961,7 +5974,23 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
      * receive anything: taps registered a hitZone and nothing consumed them.
      * Touch/drag coordinates were translated into the child's space above, so
      * this runs in the same frame of reference as its render. */
-    if (rc == 0 && module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val)) {
+    /* ADDRESSED DELIVERY (step 3). A tap belongs to exactly one widget: the one
+     * that registered the zone under the finger. Feeding it to every embedded
+     * child and letting them filter by id string is why two children using the
+     * same stdlib control both respond -- drawPageIndicator registers
+     * "_page_next" in each, and a tap on one arrow pages both.
+     *
+     * Only location-addressed events are narrowed. Keys and swipes have no zone
+     * to own them; those keep reaching every child until focus (step 6) and the
+     * swipe rule give them a target of their own.
+     *
+     * --broadcast-input restores the old behaviour for a bisect. */
+    int addressed_ok = 1;
+    if (!r->broadcast_input && r->current_hit_owner_valid) {
+        addressed_ok = strcmp(r->current_hit_owner, state_key) == 0;
+    }
+
+    if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int child_render_needed = 0;
         if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
@@ -8584,6 +8613,20 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         fflush(stdout);
     }
 
+    /* Resolve the owner from where the finger actually is. Falls back to an id
+     * lookup for injected --hit, which carries no coordinates. */
+    r->current_hit_owner_valid = 0;
+    r->current_hit_owner[0] = '\0';
+    if (hit && *hit) {
+        const char *owner = NULL;
+        if (touch_x || touch_y) owner = hit_zone_owner_at(r, touch_x, touch_y);
+        if (!owner) owner = hit_zone_owner_for_id(r, hit);
+        if (owner) {
+            snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", owner);
+            r->current_hit_owner_valid = 1;
+        }
+    }
+
     runner_capture_pending_keyboard_input(r, hit && *hit ? hit : NULL,
                                           touch_active, touch_x, touch_y, touch_type);
     set_env_input_kind(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y,
@@ -9879,6 +9922,8 @@ static Options parse_options(int argc, char **argv) {
             opts.tap_repaint = 1;
         } else if (strcmp(argv[i], "--trace-input") == 0) {
             opts.trace_input = 1;
+        } else if (strcmp(argv[i], "--broadcast-input") == 0) {
+            opts.broadcast_input = 1;
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
@@ -9963,6 +10008,7 @@ int main(int argc, char **argv) {
     r.data_root = opts.data_root_path ? xstrdup(opts.data_root_path) : NULL;
     r.refresh_mode = opts.refresh_mode;
     r.trace_input = opts.trace_input;
+    r.broadcast_input = opts.broadcast_input;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
     r.epdc_kind = BERRRY_EPDC_UNKNOWN;

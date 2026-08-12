@@ -44,6 +44,13 @@ typedef struct {
     const char* hit;
     const char* pressed;       // hit zone under finger on DOWN
     char pressed_id[64];       // storage for pressed zone id
+    /* Owner of the zone `hit` resolved to, captured from ABSOLUTE coordinates
+     * at resolution time. js_env_render cannot recompute it: by the time a
+     * child runs, touch coords have been translated into that child's space,
+     * and ids cannot answer it because two children sharing a stdlib control
+     * register the same id -- which is the collision itself. */
+    char hit_owner[128];
+    int hit_owner_valid;
 } InputState;
 
 /* Deepest env.render() nesting a zone's owner path records. Matches

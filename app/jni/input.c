@@ -39,6 +39,8 @@ void input_reset_event(InputState* state) {
     state->swipe.active = 0;
     state->swipe.dir = NULL;
     state->hit = NULL;
+    state->hit_owner[0] = '\0';
+    state->hit_owner_valid = 0;
     state->pressed = NULL;
     state->drag.ended = 0;
     /* drag.active persists across frames — only reset on UP */
@@ -426,9 +428,15 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
 
                 /* Use DOWN position for hit test to avoid micro-drift misses */
                 const char* hit = start_hit;
-                if (!hit) hit = input_test_hit(mgr, ix, iy);
+                const char* owner = input_test_hit_owner(mgr, mgr->touch_start_x, mgr->touch_start_y);
+                if (!hit) {
+                    hit = input_test_hit(mgr, ix, iy);
+                    owner = input_test_hit_owner(mgr, ix, iy);
+                }
                 if (hit) {
                     state->hit = hit;
+                    state->hit_owner_valid = owner ? 1 : 0;
+                    snprintf(state->hit_owner, sizeof(state->hit_owner), "%s", owner ? owner : "");
                 }
                 /* Drift briefly crossed the drag threshold but settled — not a real drag */
                 if (state->drag.active) state->drag.active = 0;
