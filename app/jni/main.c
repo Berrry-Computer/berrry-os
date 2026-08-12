@@ -791,7 +791,14 @@ static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_r
     if (!handled) return default_needs_render;
 
     if (jsc_check_nav(vibe->jsc)) needs_render = 1;
-    input_reset_event(&vibe->input);
+    /* Deliberately NOT resetting the input here. This runs between the
+     * nav-stack widget's onInput and the render pass, and the render pass is
+     * where embedded children are discovered -- clearing here leaves
+     * env.render's child dispatch with an empty pulse, so a converted host
+     * blinds every child it renders. vibe_render() already resets after the
+     * frame is presented, which is the correct point. Exactly-once delivery is
+     * enforced per child by the consume guard in jsc_bridge.
+     * See docs/input-event-system.md, step 3.5. */
     return needs_render;
 }
 

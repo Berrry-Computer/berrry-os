@@ -446,6 +446,30 @@ static void process_pending_closes(JSCBridge* bridge);
 static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level);
 static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const char* func_name);
 
+/* One id per user-visible input event, plus the last id each child consumed.
+ * The runtime renders more than once per event, so without this a pulse that
+ * survives the render pass re-dispatches a child on every render. A full table
+ * degrades to always-dispatch (today's behaviour) rather than dropping input.
+ * Mirrors child_should_consume() in tools/kindle/berrry-js-runner.c. */
+static unsigned g_input_seq = 0;
+static struct { char owner[128]; unsigned seq; } g_consumed[32];
+static int g_consumed_count = 0;
+
+static int child_should_consume(const char* owner) {
+    for (int i = 0; i < g_consumed_count; i++) {
+        if (strcmp(g_consumed[i].owner, owner) == 0) {
+            if (g_consumed[i].seq == g_input_seq) return 0;
+            g_consumed[i].seq = g_input_seq;
+            return 1;
+        }
+    }
+    if (g_consumed_count >= (int)(sizeof(g_consumed) / sizeof(g_consumed[0]))) return 1;
+    snprintf(g_consumed[g_consumed_count].owner, sizeof(g_consumed[0].owner), "%s", owner);
+    g_consumed[g_consumed_count].seq = g_input_seq;
+    g_consumed_count++;
+    return 1;
+}
+
 /* ---- slot management ---- */
 
 static void destroy_widget_slot(JSCBridge* bridge, int idx) {
@@ -1535,7 +1559,8 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
          * the canonical modal/inline children -- had no path to receive
          * anything: taps registered a hitZone and nothing consumed them. The
          * Kindle runner got this in Aug 2026; this closes the divergence. */
-        if (addressed_ok && input_pulse_is_live(b) && widget_func_object(b, child, "onInput")) {
+        if (addressed_ok && input_pulse_is_live(b) && widget_func_object(b, child, "onInput") &&
+            child_should_consume(child->id)) {
             call_widget_on_input(b, idx, 0);
             b->active_widget = parent;
         }
@@ -3997,7 +4022,10 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
     return needs_render;
 }
 
+/* A new user-visible event begins here: this is the top-level dispatch, called
+ * once per event by main.c. */
 int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
+    g_input_seq++;
     int idx = find_widget(bridge, widget_id);
     return call_widget_on_input(bridge, idx, 1);
 }
