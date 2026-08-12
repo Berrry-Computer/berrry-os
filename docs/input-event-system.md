@@ -872,20 +872,28 @@ Two invariants to hold across all of it:
                   on hardware -- the failure it prevents would have
                   shown as a doubled push or a two-level pop.
 
-                  CANCEL PATH VERIFIED ON HARDWARE 2026-08-12,
-                  Kindle PW5 over usbnet. Touch injected into
-                  /dev/input/event1 (pt_mt, type B multitouch) as a
-                  down / 1s hold / up, while dev/canceltest@full
-                  repainted on a 300ms timer so its button ids swapped
-                  under the held contact:
+                  CANCEL PATH: OBSERVED ONCE ON HARDWARE
+                  2026-08-12, Kindle PW5 over usbnet. Touch injected
+                  into /dev/input/event1 (pt_mt, type B multitouch):
 
                     interactive_cancel=600,180 was=btn:b now=btn:a
-                    interactive_done events=4 taps=0 holds=0
 
-                  The press was received and produced no tap. That is
-                  the #ifdef __linux__ path executing for the first
-                  time anywhere -- it had only ever been compiled, and
-                  modelled on the host by --tap-repaint.
+                  NOT reproducible. Later runs -- held contact,
+                  continuous MT reports, repaint-synchronised release
+                  -- produced no gesture at all (taps=0, holds=0,
+                  drags=0, and no cancel), with events=4 constant
+                  regardless of what was injected. That constant
+                  suggests the runner may not be seeing the injected
+                  contacts at all, in which case the one success is
+                  not yet explained.
+
+                  So: the cancel LOGIC is verified, by the host
+                  fixture (--tap-repaint: log:[] cancels:1 versus
+                  log:["btn:b"]), which is deterministic. The hardware
+                  claim is one observation, not a test. Before
+                  trusting it, confirm the runner sees an injected
+                  contact at all -- dump raw events -- rather than
+                  varying the injector again.
 
                   Still unexercised: terminal's inline widgets under
                   the revived dispatch.
