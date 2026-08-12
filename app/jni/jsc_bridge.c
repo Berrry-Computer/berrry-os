@@ -455,6 +455,16 @@ static unsigned g_input_seq = 0;
 static struct { char owner[128]; unsigned seq; } g_consumed[32];
 static int g_consumed_count = 0;
 
+/* Set when an addressed child declined the event (handled === false), cleared
+ * by the first ancestor that claims it. Mirrors Runner.pending_bubble in
+ * tools/kindle/berrry-js-runner.c; the chain is the C call stack, since
+ * ancestors are live in enclosing js_env_render frames while a leaf
+ * dispatches. */
+static int g_pending_bubble = 0;
+/* Last onInput return's `handled`, or -1 for a bare boolean (which says
+ * nothing about handling, so it never starts a bubble). */
+static int g_last_handled = -1;
+
 static int child_should_consume(const char* owner) {
     for (int i = 0; i < g_consumed_count; i++) {
         if (strcmp(g_consumed[i].owner, owner) == 0) {
@@ -1563,10 +1573,23 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
             child_should_consume(child->id)) {
             call_widget_on_input(b, idx, 0);
             b->active_widget = parent;
+            if (g_last_handled == 0) g_pending_bubble = 1;
+            else if (g_last_handled > 0) g_pending_bubble = 0;
         }
 
         call_widget_func(b, idx, "render");
         b->active_widget = parent;
+
+        /* BUBBLING. This frame's child is an ancestor of whoever declined
+         * below it, and the addressed gate skipped it because it owns no zone
+         * under the finger. Offer it the event now that the subtree below has
+         * had its say. */
+        if (g_pending_bubble && !addressed_ok && input_pulse_is_live(b) &&
+            widget_func_object(b, child, "onInput") && child_should_consume(child->id)) {
+            call_widget_on_input(b, idx, 0);
+            b->active_widget = parent;
+            if (g_last_handled > 0) g_pending_bubble = 0;
+        }
 
         input_pop_widget(b->input_mgr);
 
@@ -3995,8 +4018,12 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
                 rp = get_prop(bridge->ctx, robj, "changed");
             }
             needs_render = (rp && JSValueToBoolean(bridge->ctx, rp)) ? 1 : 0;
+            JSValueRef hv = robj ? get_prop(bridge->ctx, robj, "handled") : NULL;
+            g_last_handled = (!hv || JSValueIsUndefined(bridge->ctx, hv))
+                ? -1 : (JSValueToBoolean(bridge->ctx, hv) ? 1 : 0);
         } else {
             needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
+            g_last_handled = -1;
         }
     }
 
@@ -4026,6 +4053,7 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
  * once per event by main.c. */
 int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
     g_input_seq++;
+    g_pending_bubble = 0;
     int idx = find_widget(bridge, widget_id);
     return call_widget_on_input(bridge, idx, 1);
 }
