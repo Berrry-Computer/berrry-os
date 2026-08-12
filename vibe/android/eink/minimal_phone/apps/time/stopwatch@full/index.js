@@ -101,7 +101,7 @@ module.exports = {
       var lapRowH = lapTextM.height * 2 + GAP;
 
       pageList(ctx, env, {
-        items: s.laps.slice().reverse(), y: y, h: H - y, rowH: lapRowH,
+        items: s.laps.slice().reverse(), y: y, h: H - y - GAP - uiPagerHeight(env), rowH: lapRowH,
         stateKey: 'lapScrollY', managed: true,
         renderItem: function(i, ix, iy, iw) {
           var real = s.laps.length - 1 - i;

@@ -73,7 +73,7 @@ module.exports = {
 
       var rowH = uiTouchSize(env, 64, { min: 60, max: 84 });
       pageList(ctx, env, {
-        items: s.history.length, y: y, h: h - y - PAD, rowH: rowH, stateKey: 'scroll',
+        items: s.history.length, y: y, h: h - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scroll',
         managed: true,
         renderItem: function(i, ix, iy, iw) {
           var word = s.history[i];

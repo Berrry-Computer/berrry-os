@@ -352,7 +352,7 @@ function renderList(ctx, env) {
 
   var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
   var addH = uiTouchSize(env, 48, { min: 48, max: 84 });
-  var listH = H - y - addH - GAP * 3;
+  var listH = H - y - addH - GAP * 3 - uiPagerHeight(env);
   pageList(ctx, env, {
     items: s.cities.length, y: y, h: listH, rowH: rowH, stateKey: 'listScroll', managed: true,
     renderItem: function(i, ix, iy, iw) {
@@ -425,7 +425,7 @@ function renderSearch(ctx, env) {
   if (s.searchResults && s.searchResults.length > 0) {
     var rowH = uiTouchSize(env, 44, { min: 44, max: 78 });
     pageList(ctx, env, {
-      items: s.searchResults.length, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'resultScroll', managed: true,
+      items: s.searchResults.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'resultScroll', managed: true,
       renderItem: function(i, ix, iy, iw) {
         var r = s.searchResults[i];
         var rid = 'result_' + i;

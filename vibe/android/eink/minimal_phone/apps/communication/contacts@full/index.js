@@ -193,7 +193,7 @@ function renderList(ctx, env, s, W, H, y) {
   }
 
   pageList(ctx, env, {
-    items: filtered, y: y, h: H - y, rowH: rowH,
+    items: filtered, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH,
     renderItem: function(i, ix, iy, iw) {
       var c = filtered[i];
       var contactId = 'contact:' + i;
