@@ -1704,7 +1704,11 @@ function eachInputEvent(env, events, handler) {
     }
   }
   if (!sawHandled) return needsRender;
-  return { handled: handled || needsRender, repaint: needsRender };
+  // NOT `handled || needsRender`. A handler can decline an event and still want
+  // a repaint -- redrawing is not claiming. OR-ing them re-conflates exactly
+  // the two answers this split exists to keep apart, and silently stops the
+  // event from bubbling.
+  return { handled: handled, repaint: needsRender };
 }
 
 // touch: rescan for app.tgdesign@full 1785548935

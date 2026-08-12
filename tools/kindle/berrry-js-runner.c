@@ -428,6 +428,13 @@ typedef struct {
      * child would be re-dispatched on every render. Pairing this counter with
      * the last id each child consumed makes delivery exactly-once. */
     unsigned input_seq;
+    /* Set when an addressed child declined the event (handled === false), and
+     * cleared by the first ancestor that claims it. Each enclosing
+     * js_env_render frame checks it after its child's render returns -- by
+     * then any deeper dispatch has already happened, so the flag reflects the
+     * verdict from below. The chain is the C call stack: host.render ->
+     * env.render -> mid.render -> env.render -> leaf. */
+    int pending_bubble;
     struct { char owner[OWNER_ID_LEN]; unsigned seq; } consumed[32];
     int consumed_count;
     /* Owner of the zone the current event resolved to, captured at dispatch
@@ -6054,11 +6061,36 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
                    g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             fflush(stdout);
         }
+        /* Only an explicit `handled: false` bubbles. A bare boolean says
+         * nothing about handling (it means "repaint me"), so an unconverted
+         * widget never starts a bubble it did not ask for. */
+        if (g_last_on_input_handled == 0) r->pending_bubble = 1;
+        else if (g_last_on_input_handled > 0) r->pending_bubble = 0;
         JS_FreeValue(ctx, events);
     }
 
     if (rc == 0 && call_render(ctx, child, ctx_obj, this_val) != 0) {
         rc = -1;
+    }
+
+    /* BUBBLING (step 5). This frame's child is an ancestor of whoever declined
+     * below it, and the addressed gate deliberately skipped it -- it owns no
+     * zone under the finger. Offer it the event now. Runs after call_render so
+     * the whole subtree below has already had its say. */
+    if (rc == 0 && r->pending_bubble && !addressed_ok &&
+        module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val) &&
+        child_should_consume(r, state_key)) {
+        JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
+        int bubbled_render = 0;
+        if (call_on_input(ctx, child, events, this_val, &bubbled_render) < 0) rc = -1;
+        if (r->trace_input) {
+            printf("input_trace target=bubble owner=%s repaint=%d handled=%s\n",
+                   state_key, bubbled_render ? 1 : 0,
+                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
+            fflush(stdout);
+        }
+        if (g_last_on_input_handled > 0) r->pending_bubble = 0;
+        JS_FreeValue(ctx, events);
     }
 
     if (pushed_owner && r->widget_depth > 0) {
@@ -8668,6 +8700,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
     /* Resolve the owner from where the finger actually is. Falls back to an id
      * lookup for injected --hit, which carries no coordinates. */
     r->input_seq++;
+    r->pending_bubble = 0;
     r->current_hit_owner_valid = 0;
     r->current_hit_owner[0] = '\0';
     if (hit && *hit) {
