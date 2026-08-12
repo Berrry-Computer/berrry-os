@@ -660,44 +660,53 @@ static int vibe_tick(struct android_app* app) {
 
     /* Check JS hot reload */
     if (hotreload_check(&v->hotreload)) {
-        const char* changed = v->hotreload.changed_file;
-        LOGI("Hot reload triggered: %s", changed);
+        int changed_count = v->hotreload.changed_count;
 
-        /* Resolve full path to spec via widget map */
-        const char* basename = strrchr(changed, '/');
-        basename = basename ? basename + 1 : changed;
-
-        /* Check for stdlib change */
-        int is_stdlib = (strcmp(basename, "_stdlib.js") == 0);
-
-        /* Rescan widget map in case new files were added */
+        /* Rescan widget map once in case new files/dirs were added. */
         widget_rescan();
 
-        const char* spec = widget_path_to_spec(changed);
-        int rc;
-        if (is_stdlib) {
-            rc = -2;
-        } else if (spec) {
-            /* Check if it's an icon file */
-            if (strcmp(basename, "icon.js") == 0) {
-                char icon_filename[512];
-                snprintf(icon_filename, sizeof(icon_filename), "%s.icon.js", spec);
-                rc = jsc_reload_widget(v->jsc, icon_filename);
-            } else {
-                char spec_filename[512];
-                snprintf(spec_filename, sizeof(spec_filename), "%s.js", spec);
-                rc = jsc_reload_widget(v->jsc, spec_filename);
-            }
-        } else {
-            LOGI("Hot reload: no spec found for %s, skipping", changed);
-            rc = 0;
+        /* If _stdlib.js is anywhere in the batch, a full JSC reload re-evaluates
+         * stdlib + every widget, so it subsumes the individual reloads. */
+        int stdlib_changed = 0;
+        for (int c = 0; c < changed_count; c++) {
+            const char* ch = v->hotreload.changed_files[c];
+            const char* bn = strrchr(ch, '/');
+            bn = bn ? bn + 1 : ch;
+            if (strcmp(bn, "_stdlib.js") == 0) { stdlib_changed = 1; break; }
         }
 
-        if (rc == -1) {
-            LOGE("Hot reload failed for: %s", changed);
-        } else if (rc == -2) {
+        if (!stdlib_changed) {
+            /* Reload every changed widget/icon — NOT just the last one. A burst
+             * of simultaneous saves reports many files; drop any and that widget
+             * keeps running stale code on device. */
+            for (int c = 0; c < changed_count; c++) {
+                const char* changed = v->hotreload.changed_files[c];
+                LOGI("Hot reload triggered: %s", changed);
+
+                const char* basename = strrchr(changed, '/');
+                basename = basename ? basename + 1 : changed;
+
+                const char* spec = widget_path_to_spec(changed);
+                int rc;
+                if (spec) {
+                    if (strcmp(basename, "icon.js") == 0) {
+                        char icon_filename[512];
+                        snprintf(icon_filename, sizeof(icon_filename), "%s.icon.js", spec);
+                        rc = jsc_reload_widget(v->jsc, icon_filename);
+                    } else {
+                        char spec_filename[512];
+                        snprintf(spec_filename, sizeof(spec_filename), "%s.js", spec);
+                        rc = jsc_reload_widget(v->jsc, spec_filename);
+                    }
+                } else {
+                    LOGI("Hot reload: no spec found for %s, skipping", changed);
+                    rc = 0;
+                }
+                if (rc == -1) LOGE("Hot reload failed for: %s", changed);
+            }
+        } else {
             /* _stdlib.js changed — full JSC reload required */
-            LOGI("stdlib changed, full reload");
+            LOGI("Hot reload triggered: _stdlib.js (full reload)");
             NavEntry saved_nav[8];
             int saved_depth = jsc_nav_depth(v->jsc);
             for (int n = 0; n < saved_depth; n++) {
