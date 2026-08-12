@@ -35,7 +35,7 @@ module.exports = {
 
     if (env.scratch('confirm')) {
       // Back or Cancel both dismiss the confirm.
-      if (backPressed(env) || hit === 'cancel') { env.scratch('confirm', false); return true; }
+      if (backPressed(env) || hit === 'cancel') { env.scratch('confirm', false); return claimed(); }
       if (hit === 'confirmdel') {
         var victim = roll[s.index];
         if (victim) env.fs.unlink(victim.path);

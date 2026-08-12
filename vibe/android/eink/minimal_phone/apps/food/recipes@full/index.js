@@ -357,7 +357,7 @@ function onInput(events, env) {
     var hit = (env.input || {}).hit;
 
     if (s.view === 'detail') {
-      if (backPressed(env)) { s.view = 'list'; return true; }
+      if (backPressed(env)) { s.view = 'list'; return claimed(); }
       var total = env.cache('detTotalPages') || 1;
       var page = env.scratch('detPage') || 0;
       var before = page;

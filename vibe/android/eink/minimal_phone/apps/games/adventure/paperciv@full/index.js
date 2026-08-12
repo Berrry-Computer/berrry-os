@@ -1601,7 +1601,7 @@ function drawCursor(ctx, s) {
 // Back to map (don't use handleBack — it calls env.back(), which would leave
 // the game entirely instead of closing the sub-screen).
 function techInput(env, s) {
-  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return true; }
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return claimed(); }
   var hit = env.input.hit;
   if (hit && hit.indexOf('tech:') === 0) {
     var ti = parseInt(hit.slice(5));

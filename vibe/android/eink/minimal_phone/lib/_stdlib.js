@@ -688,6 +688,15 @@ function backPressed(env) {
          tapped(env, bz.x, bz.y, bz.w, bz.h);
 }
 
+// claimed([repaint]) — "I consumed this event; do not let it bubble, and do
+// not let the nav stack act on it." The distinction matters for Back/Escape:
+// an unclaimed Back pops the nav stack, so a widget that dismisses its own
+// menu MUST claim, or the screen pops out from under the dismissal.
+// Returns the {handled, repaint} shape onInput understands.
+function claimed(repaint) {
+  return { handled: true, repaint: repaint !== false };
+}
+
 function handleBack(env) {
   if (isEmbedded(env)) return false;
   if (backPressed(env)) {

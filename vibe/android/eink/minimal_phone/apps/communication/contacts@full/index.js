@@ -89,7 +89,7 @@ module.exports = {
     if (s.mode === 'add' && backPressed(env)) {
       s.mode = 'list';
       env.hideKeyboard();
-      return;
+      return claimed();
     }
     if (s.mode === 'list' && s.searchFocus && backPressed(env)) {
       s.searchFocus = null;
