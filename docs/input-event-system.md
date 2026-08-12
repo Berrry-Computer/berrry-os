@@ -813,8 +813,10 @@ twice.
     a converted host no longer  --early-clear reverts
     blinds its children
 
- 5  bubbling                   runner + jsc_bridge          M     yes
-    Back/Escape via the chain  retest nav depth 8
+ 5  bubbling                   runner 2ffcae1               M     no
+    unhandled -> ancestors      + Android 95ebd01                DONE
+                               taps only; Back/Escape still
+                               go through handleBack per widget
 
  6  runtime-owned focus        runner + jsc_bridge          M     yes
     + focus_ring / tab order   drop _focused params,
@@ -866,6 +868,39 @@ Two invariants to hold across all of it:
                   takes it away. That is why step 7 is not optional
                   once the layer engine exists.
 ```
+
+## Bubbling: how it actually works
+
+No module cache was needed. `js_env_render` loads a child per call and drops
+it, so there is no persistent handle to an ancestor — but there does not need
+to be, because the ancestors are live on the C stack while a leaf dispatches:
+
+```
+  host.render -> env.render -> mid.render -> env.render -> leaf
+                     ^                           ^
+                     |                           +-- leaf declines,
+                     |                               sets pending_bubble
+                     +-- checks the flag after its child's render
+                         returns, and offers the event to `mid`
+```
+
+A single flag rides that structure. Each enclosing frame checks it *after*
+`call_render` returns, by which point the whole subtree below has had its say.
+The first ancestor to claim the event clears it.
+
+Only an explicit `handled: false` bubbles. A bare boolean says nothing about
+handling — it means "repaint me" — so an unconverted widget never starts a
+bubble it did not ask for.
+
+```
+  leaf handles    host=1 mid=0 leaf=1    chain stops at the leaf
+  leaf declines   host=1 mid=1 leaf=1    event reaches the ancestor
+```
+
+**Still to do:** Back and Escape do not use this yet. Every widget calls
+`handleBack(env)` itself, which is the special-casing bubbling was meant to
+delete. Routing them through the chain is the visible half of step 5 and
+touches ~40 call sites.
 
 ## Open questions
 
