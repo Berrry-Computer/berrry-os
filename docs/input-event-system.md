@@ -81,15 +81,31 @@ runs and the child dispatch never fires. **The Aug fix only ever helped
 unconverted hosts.** That is why `modal_host` must stay unconverted and why
 `terminal@full`'s inline widgets are still dead.
 
-This blocks bubbling outright: there is no chain to walk while a converted host
-blinds its children. Call it step 3.5, before step 5.
+This blocked bubbling outright: there is no chain to walk while a converted host
+blinds its children. **Fixed** in 859c489 (runner) and 3a59c8f (Android).
 
-The obvious fix — delay the clear until after render — would double-handle any
-widget that exports `onInput` *and* still reads `env.input` during render.
-`tools/ast-grep/rules/render-reads-input.yml` counts them: 44 files read
-`env.input` in render, and **6 of those also export `onInput`**
-(`gallery`, `reader`, `modal_host`, `settings`, `dictionary`, `files`). Those
-six are the actual work; the rest are unconverted and unaffected.
+Two things about the fix were not what they looked like.
+
+The render-time `env.input` reads were *not* the obstacle. All eight in
+converted widgets are `env.input.pressed === id` for press feedback — drawing,
+not acting, so there is no side effect to double. The early clear was not
+protecting them, it was breaking them: press inversion has been silently dead
+in `gallery`, `reader`, `settings`, `dictionary` and `files`, which read an
+already-cleared pulse. The fix revives it.
+
+The real obstacle was double delivery. The runtime renders more than once per
+input, so a surviving pulse re-dispatches the child on every render —
+`dev/collide_host` went `A=1` to `A=2`. That is the `2` row of the re-arm table
+above, hit in the runtime rather than in a host. It needs a per-child consume
+guard: an event sequence number plus the last id each owner consumed.
+
+Both acceptance tests have to pass together, because either alone is
+satisfiable by a wrong fix:
+
+```
+  collide_host   tap A -> A=1 B=0    exactly-once, still addressed
+  bubble         host=1 mid=0 leaf=1 child alive under a converted host
+```
 
 ### The shipped mitigation
 
@@ -792,9 +808,10 @@ twice.
     true = handled             scrollListInput /
     (repaint whenever handled)   pageListInput passthroughs
 
- 3.5 pulse lifetime           runner + jsc_bridge          M     yes
-    a converted host must not   BLOCKS 5. see below
-    blind its children
+ 3.5 pulse lifetime           runner 859c489               M     no
+    + per-child consume guard   + Android 3a59c8f                DONE
+    a converted host no longer  --early-clear reverts
+    blinds its children
 
  5  bubbling                   runner + jsc_bridge          M     yes
     Back/Escape via the chain  retest nav depth 8
