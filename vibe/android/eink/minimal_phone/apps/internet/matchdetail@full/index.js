@@ -343,15 +343,16 @@ function drawTimeline(ctx, env, events, home, away, x, y, w, h, live) {
   var rowH = 46;
   var listH = Math.max(rowH, h - (y - topY));
   ctx.drawLine(midX, y, midX, y + listH);
-  scrollList(ctx, env, {
-    items: listEvents,
+  var displayEvents = live ? listEvents.slice().reverse() : listEvents;
+  pageList(ctx, env, {
+    items: displayEvents,
     y: y,
     h: listH,
     rowH: rowH,
     stateKey: 'timelineScroll',
-    reverse: live,
     renderItem: function(idx, rx, ry, rw) {
-      drawTimelineEvent(ctx, listEvents[idx], x, ry, w, rowH);
+      var real = live ? (listEvents.length - 1 - idx) : idx;
+      drawTimelineEvent(ctx, listEvents[real], x, ry, w, rowH);
     }
   });
 }

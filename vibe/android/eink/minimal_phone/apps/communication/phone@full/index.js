@@ -157,7 +157,7 @@ function renderRecent(ctx, env, s, W, H, y) {
   }
 
   var rowH = 56;
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: _callLog.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
     renderItem: function(i, ix, iy, iw) {
       var entry = _callLog[i];

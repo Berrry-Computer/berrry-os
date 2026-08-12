@@ -32,7 +32,7 @@ module.exports = {
         return true;
       }
 
-      return scrollListInput(env, { stateKey: 'scroll' }).changed || field.changed;
+      return pageListInput(env, { stateKey: 'scroll' }).changed || field.changed;
     });
   },
 
@@ -72,7 +72,7 @@ module.exports = {
       y += ruleH + GAP;
 
       var rowH = uiTouchSize(env, 64, { min: 60, max: 84 });
-      scrollList(ctx, env, {
+      pageList(ctx, env, {
         items: s.history.length, y: y, h: h - y - PAD, rowH: rowH, stateKey: 'scroll',
         managed: true,
         renderItem: function(i, ix, iy, iw) {

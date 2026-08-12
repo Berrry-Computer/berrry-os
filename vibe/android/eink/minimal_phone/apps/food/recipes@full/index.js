@@ -83,7 +83,7 @@ function renderList(ctx, env, recipes) {
     return;
   }
   var rowH = uiTouchSize(env, 92, { min: 90, max: 160 });
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: recipes,
     y: y,
     h: H - y - PAD,
@@ -377,7 +377,7 @@ function onInput(events, env) {
       env.scratch('detPage', 0);
       return true;
     }
-    return scrollListInput(env, { stateKey: 'listScroll' });
+    return pageListInput(env, { stateKey: 'listScroll' });
   });
 }
 

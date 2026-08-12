@@ -353,7 +353,7 @@ function renderList(ctx, env) {
   var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
   var addH = uiTouchSize(env, 48, { min: 48, max: 84 });
   var listH = H - y - addH - GAP * 3;
-  scrollList(ctx, env, {
+  pageList(ctx, env, {
     items: s.cities.length, y: y, h: listH, rowH: rowH, stateKey: 'listScroll', managed: true,
     renderItem: function(i, ix, iy, iw) {
       var c = s.cities[i];
@@ -424,7 +424,7 @@ function renderSearch(ctx, env) {
 
   if (s.searchResults && s.searchResults.length > 0) {
     var rowH = uiTouchSize(env, 44, { min: 44, max: 78 });
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: s.searchResults.length, y: y, h: H - y - PAD, rowH: rowH, stateKey: 'resultScroll', managed: true,
       renderItem: function(i, ix, iy, iw) {
         var r = s.searchResults[i];
@@ -485,7 +485,7 @@ module.exports = {
       if (s.page >= s.cities.length) s.page = s.cities.length - 1;
       return true;
     }
-    return scrollListInput(env, { stateKey: 'listScroll' });
+    return pageListInput(env, { stateKey: 'listScroll' });
   },
 
   _searchInput: function(env) {
@@ -502,7 +502,7 @@ module.exports = {
     }
     var field = fieldInput(env, s, 'searchBuf', { id: 'search_field', focused: true });
     if (field.submitted && s.searchBuf.length > 0) { searchCity(env, s.searchBuf); return true; }
-    return field.changed || scrollListInput(env, { stateKey: 'resultScroll' }).changed;
+    return field.changed || pageListInput(env, { stateKey: 'resultScroll' }).changed;
   },
 
   _weatherInput: function(env) {

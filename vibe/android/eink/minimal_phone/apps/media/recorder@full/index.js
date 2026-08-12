@@ -290,7 +290,7 @@ module.exports = {
 
     var rowH = Math.max(48, FONT.body + GAP * 2);
     var iconSz = FONT.body;
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: _files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
         var f = _files[i];

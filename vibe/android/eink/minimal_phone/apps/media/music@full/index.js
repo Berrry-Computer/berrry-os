@@ -285,7 +285,7 @@ module.exports = {
 
     // Track list
     var rowH = Math.max(48, FONT.body + GAP * 2);
-    scrollList(ctx, env, {
+    pageList(ctx, env, {
       items: files.length, y: y, h: H - y, rowH: rowH, stateKey: 'scrollY',
       renderItem: function(i, ix, iy, iw) {
         var f = files[i];
