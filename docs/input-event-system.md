@@ -857,11 +857,25 @@ Two invariants to hold across all of it:
 
 ```
   ANDROID PARITY  runner and jsc_bridge land together, or hosts
-                  behave differently per platform. HOLDING: the
-                  child-onInput dispatch (3b38600), zone ownership
-                  (f32d8e5) and addressed delivery (3813b0b) all
-                  shipped on both. Nothing has run on hardware yet --
-                  every verification here is against the host runner.
+                  behave differently per platform. HOLDING: child
+                  dispatch (3b38600), ownership (f32d8e5), addressed
+                  delivery (3813b0b), pulse+guard (3a59c8f) and
+                  bubbling (95ebd01) all shipped on both.
+
+                  FIRST DEVICE PASS 2026-08-12, Minimal Phone
+                  MP0125031802228, loader .so swap (APK untouched):
+                    boots clean on the new .so   no crash, JSC ok
+                    one tap  -> one nav push     depth=1, no double
+                    one Back -> one pop          depth=0, no double
+                    terminal renders correctly
+                  The no-double results are the consume guard working
+                  on hardware -- the failure it prevents would have
+                  shown as a doubled push or a two-level pop.
+
+                  Still unexercised on device: the #ifdef __linux__
+                  cancel path (Kindle only, never run anywhere), and
+                  terminal's inline widgets under the revived
+                  dispatch.
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
