@@ -3937,7 +3937,21 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
         free(err);
         needs_render = 1;
     } else if (ret) {
-        needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
+        /* A boolean still means only "repaint me". An object separates the two
+         * questions: .repaint drives rendering, .handled will stop bubbling
+         * once dispatch walks a chain. They cannot collapse into one value
+         * because a repaint costs a real e-ink refresh -- see the matching
+         * comment in tools/kindle/berrry-js-runner.c call_on_input(). */
+        if (JSValueIsObject(bridge->ctx, ret)) {
+            JSObjectRef robj = JSValueToObject(bridge->ctx, ret, NULL);
+            JSValueRef rp = robj ? get_prop(bridge->ctx, robj, "repaint") : NULL;
+            if (robj && (!rp || JSValueIsUndefined(bridge->ctx, rp))) {
+                rp = get_prop(bridge->ctx, robj, "changed");
+            }
+            needs_render = (rp && JSValueToBoolean(bridge->ctx, rp)) ? 1 : 0;
+        } else {
+            needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
+        }
     }
 
     if (!bridge->pending_close[idx]) {

@@ -1611,7 +1611,7 @@ function techInput(env, s) {
     s.screen = 'map';
     return true;
   }
-  return scrollListInput(env, { stateKey: 'techScroll' }).changed;
+  return scrollListInput(env, { stateKey: 'techScroll' });
 }
 
 function drawTechScreen(ctx, env, s, W, H) {
@@ -2027,7 +2027,7 @@ function cityInput(env, s) {
   if (goPrev && s.cityIdx > 0) { s.cityIdx--; return true; }
   if (goNext && s.cityIdx < myCities.length - 1) { s.cityIdx++; return true; }
 
-  return scrollListInput(env, { stateKey: 'cityBuildScroll' }).changed;
+  return scrollListInput(env, { stateKey: 'cityBuildScroll' });
 }
 
 function drawCityScreen(ctx, env, s, W, H) {

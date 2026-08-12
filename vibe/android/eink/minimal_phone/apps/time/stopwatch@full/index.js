@@ -36,7 +36,7 @@ module.exports = {
         return true;
       }
 
-      return scrollListInput(env, { stateKey: 'lapScrollY' }).changed;
+      return scrollListInput(env, { stateKey: 'lapScrollY' });
     });
   },
 

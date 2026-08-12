@@ -1012,6 +1012,9 @@ function fieldInput(env, state, key, opts) {
   var before = String(state[key]);
   var forcedFocus = opts.focused === true;
   var focused = forcedFocus || state[focusKey] === focusValue;
+  // Focus can move below (tap in, tap out, Escape); remember where it started
+  // so the caller can be told to repaint the caret.
+  var focusedAtEntry = focused;
   var input = env.input || {};
   var keyboardHit = !!(input.hit && input.hit.indexOf('kbd:') === 0);
   var touch = input.touch || {};
@@ -1055,10 +1058,19 @@ function fieldInput(env, state, key, opts) {
   }
 
   var after = String(state[key] == null ? '' : state[key]);
+  var changed = after !== before;
+  // A focused field consumes keystrokes whether or not they alter the text --
+  // Escape, a rejected character, Backspace on an empty value. Under bubbling
+  // that must still count as handled, or the key reaches the parent and (say)
+  // Escape pops the screen out from under an open field. `repaint` stays tied
+  // to visible change, including focus moving, since that redraws the caret.
+  var focusMoved = focused !== focusedAtEntry;
   return {
     value: after,
     focused: focused,
-    changed: after !== before,
+    changed: changed,
+    repaint: changed || submitted || focusMoved,
+    handled: changed || submitted || focused,
     submitted: submitted
   };
 }
@@ -1340,19 +1352,29 @@ function scrollListInput(env, opts) {
   var before = s[key] || 0;
   var scrollY = before;
 
+  // `handled` is "a scroll gesture was recognised and consumed"; `changed` is
+  // "the position actually moved". They differ at the ends of the list, and
+  // that gap is a real bug under bubbling: a swipe at the bottom moves nothing,
+  // so `changed` is false, which reads as "not mine" and lets the parent handle
+  // the same swipe again. Keep them separate rather than collapsing -- a
+  // repaint costs an e-ink refresh, so `handled` must not imply `repaint`.
+  var handled = false;
   var sw = input.swipe;
   if (sw && sw.active) {
-    if (sw.dir === 'up') scrollY += 1;
-    if (sw.dir === 'down') scrollY -= 1;
+    if (sw.dir === 'up') { scrollY += 1; handled = true; }
+    if (sw.dir === 'down') { scrollY -= 1; handled = true; }
   }
   var k = input.key;
-  if (k === 'ArrowDown') scrollY += 1;
-  if (k === 'ArrowUp') scrollY -= 1;
-  if (k === 'PageDown') scrollY += visible;
-  if (k === 'PageUp') scrollY -= visible;
+  if (k === 'ArrowDown') { scrollY += 1; handled = true; }
+  if (k === 'ArrowUp') { scrollY -= 1; handled = true; }
+  if (k === 'PageDown') { scrollY += visible; handled = true; }
+  if (k === 'PageUp') { scrollY -= visible; handled = true; }
 
   s[key] = clampScroll(scrollY, count, visible);
-  return { scrollY: s[key], changed: s[key] !== before };
+  var changed = s[key] !== before;
+  // repaint mirrors changed so the result can be returned straight from
+  // onInput; the runner reads .repaint (falling back to .changed).
+  return { scrollY: s[key], changed: changed, repaint: changed, handled: handled };
 }
 
 function pageListInput(env, opts) {
@@ -1366,21 +1388,25 @@ function pageListInput(env, opts) {
   var before = s[key] || 0;
   var page = before;
 
+  // See scrollListInput: `handled` means a page gesture was consumed, which
+  // stays true on the first and last page where `changed` goes false.
+  var handled = false;
   var sw = input.swipe;
   if (sw && sw.active) {
-    if (sw.dir === 'left') page += 1;
-    if (sw.dir === 'right') page -= 1;
+    if (sw.dir === 'left') { page += 1; handled = true; }
+    if (sw.dir === 'right') { page -= 1; handled = true; }
   }
   var k = input.key;
-  if (k === 'ArrowRight' || k === 'ArrowDown') page += 1;
-  if (k === 'ArrowLeft' || k === 'ArrowUp') page -= 1;
-  if (input.hit === '_page_next') page += 1;
-  if (input.hit === '_page_prev') page -= 1;
+  if (k === 'ArrowRight' || k === 'ArrowDown') { page += 1; handled = true; }
+  if (k === 'ArrowLeft' || k === 'ArrowUp') { page -= 1; handled = true; }
+  if (input.hit === '_page_next') { page += 1; handled = true; }
+  if (input.hit === '_page_prev') { page -= 1; handled = true; }
 
   if (wrap) page = ((page % total) + total) % total;
   else page = Math.max(0, Math.min(page, total - 1));
   s[key] = page;
-  return { page: page, totalPages: total, changed: page !== before };
+  var changed = page !== before;
+  return { page: page, totalPages: total, changed: changed, repaint: changed, handled: handled };
 }
 
 // ── scrollList: item-by-item scrollable list ──
@@ -1652,14 +1678,33 @@ function applyInputEvent(env, ev) {
 
 // Run `handler(env)` once per event with env.input set to that event. Returns
 // true when any call asked for a re-render, which is what onInput must return.
+// A handler may return a bare boolean (meaning "repaint me", the original and
+// still-valid contract) or an object {handled, repaint} / {handled, changed} --
+// the shape scrollListInput and pageListInput return, so their result can be
+// handed straight back. The two are folded independently: a handler that
+// consumed an event without changing anything is handled-but-not-repainting,
+// and on e-ink that distinction is worth a ~200ms refresh.
+//
+// Returns a boolean when no handler reported `handled`, so callers and the
+// runtime see exactly what they saw before.
 function eachInputEvent(env, events, handler) {
   var needsRender = false;
+  var handled = false;
+  var sawHandled = false;
   events = events && events.length ? events : [];
   for (var i = 0; i < events.length; i++) {
     applyInputEvent(env, events[i]);
-    if (handler(env, events[i])) needsRender = true;
+    var r = handler(env, events[i]);
+    if (r && typeof r === 'object') {
+      var rp = r.repaint != null ? r.repaint : r.changed;
+      if (rp) needsRender = true;
+      if (r.handled != null) { sawHandled = true; if (r.handled) handled = true; }
+    } else if (r) {
+      needsRender = true;
+    }
   }
-  return needsRender;
+  if (!sawHandled) return needsRender;
+  return { handled: handled || needsRender, repaint: needsRender };
 }
 
 // touch: rescan for app.tgdesign@full 1785548935

@@ -76,7 +76,7 @@ module.exports = {
       return true;
     }
 
-    return pageListInput(env, { stateKey: 'page' }).changed;
+    return pageListInput(env, { stateKey: 'page' });
   },
 
   render(ctx, env) {

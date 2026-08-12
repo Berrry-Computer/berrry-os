@@ -485,7 +485,7 @@ module.exports = {
       if (s.page >= s.cities.length) s.page = s.cities.length - 1;
       return true;
     }
-    return scrollListInput(env, { stateKey: 'listScroll' }).changed;
+    return scrollListInput(env, { stateKey: 'listScroll' });
   },
 
   _searchInput: function(env) {

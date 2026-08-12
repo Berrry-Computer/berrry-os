@@ -257,7 +257,7 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
       if (hit && hit.indexOf('food_') === 0 && _foodFile) { openMap(env); return true; }
-      return pageListInput(env, { stateKey: 'page' }).changed;
+      return pageListInput(env, { stateKey: 'page' });
     });
   },
 

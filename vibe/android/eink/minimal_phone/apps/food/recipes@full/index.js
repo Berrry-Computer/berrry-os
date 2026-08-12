@@ -377,7 +377,7 @@ function onInput(events, env) {
       env.scratch('detPage', 0);
       return true;
     }
-    return scrollListInput(env, { stateKey: 'listScroll' }).changed;
+    return scrollListInput(env, { stateKey: 'listScroll' });
   });
 }
 

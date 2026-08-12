@@ -179,7 +179,7 @@ module.exports = {
         return true;
       }
 
-      return scrollListInput(env, { stateKey: 'scroll_' + LEAGUES[s.tab].id }).changed;
+      return scrollListInput(env, { stateKey: 'scroll_' + LEAGUES[s.tab].id });
     });
   },
 

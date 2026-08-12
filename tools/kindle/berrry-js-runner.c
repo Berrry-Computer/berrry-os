@@ -5618,6 +5618,10 @@ static int call_optional(JSContext *ctx, JSValueConst target, const char *name, 
 static int module_has_on_input(JSContext *ctx, JSValueConst target);
 static int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
                          JSValueConst env_obj, int *render_neededp);
+/* Last onInput return's `handled`, or -1 when it returned a bare boolean and
+ * said nothing about handling. Read straight after call_on_input; only
+ * --trace-input consumes it today, and step 5's bubbling will. */
+static int g_last_on_input_handled = -1;
 static int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj);
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj);
@@ -5964,8 +5968,9 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
             rc = -1;
         }
         if (r->trace_input) {
-            printf("input_trace target=child owner=%s handled=%d\n",
-                   state_key, child_render_needed ? 1 : 0);
+            printf("input_trace target=child owner=%s repaint=%d handled=%s\n",
+                   state_key, child_render_needed ? 1 : 0,
+                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             fflush(stdout);
         }
         JS_FreeValue(ctx, events);
@@ -7126,7 +7131,31 @@ static int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst event
         return -1;
     }
     if (render_neededp) {
-        *render_neededp = JS_ToBool(ctx, ret) ? 1 : 0;
+        /* Two questions, historically one value. A boolean still answers only
+         * "repaint me", which is what every existing widget means. An object
+         * answers both: .repaint drives rendering, .handled will stop bubbling
+         * once dispatch walks a chain (step 5).
+         *
+         * They must stay separable because on e-ink a repaint is not free -- a
+         * full-screen GC16 is ~200ms and flashes. Collapsing them ("handled
+         * implies repaint") would make an end-of-list swipe, which is handled
+         * but changes nothing, pay for a refresh it does not need.
+         * See docs/input-event-system.md, "Return-value semantics". */
+        if (JS_IsObject(ret)) {
+            JSValue rp = JS_GetPropertyStr(ctx, ret, "repaint");
+            if (JS_IsUndefined(rp)) {
+                JS_FreeValue(ctx, rp);
+                rp = JS_GetPropertyStr(ctx, ret, "changed");
+            }
+            *render_neededp = JS_ToBool(ctx, rp) ? 1 : 0;
+            JS_FreeValue(ctx, rp);
+            JSValue hv = JS_GetPropertyStr(ctx, ret, "handled");
+            g_last_on_input_handled = JS_IsUndefined(hv) ? -1 : (JS_ToBool(ctx, hv) ? 1 : 0);
+            JS_FreeValue(ctx, hv);
+        } else {
+            *render_neededp = JS_ToBool(ctx, ret) ? 1 : 0;
+            g_last_on_input_handled = -1;
+        }
     }
     JS_FreeValue(ctx, ret);
     return 1;
@@ -8585,10 +8614,11 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
              * embedded child, because delivery is nav-top-only -- which is the
              * whole of step 3 visible in one line. */
             const char *owner = hit_zone_owner_for_id(r, hit);
-            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s handled=%d\n",
+            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s repaint=%d handled=%s\n",
                    touch_type && *touch_type ? touch_type : "tap",
                    hit && *hit ? hit : "(none)",
-                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0);
+                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0,
+                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             fflush(stdout);
         }
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
@@ -8829,9 +8859,10 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                 if (JS_IsString(hit_v)) hit_s = JS_ToCString(ctx, hit_v);
             }
             const char *owner = hit_zone_owner_for_id(r, hit_s);
-            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s handled=%d\n",
+            printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s repaint=%d handled=%s\n",
                    kind ? kind : "?", hit_s && *hit_s ? hit_s : "(none)",
-                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0);
+                   owner && *owner ? owner : "(self)", render_needed ? 1 : 0,
+                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             if (hit_s) JS_FreeCString(ctx, hit_s);
             JS_FreeValue(ctx, hit_v);
             JS_FreeValue(ctx, input);

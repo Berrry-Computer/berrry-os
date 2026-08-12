@@ -235,7 +235,7 @@ module.exports = {
         env.navigate('app.event@full()');
         return true;
       }
-      return pageListInput(env, { stateKey: 'page' }).changed;
+      return pageListInput(env, { stateKey: 'page' });
     });
   },
 

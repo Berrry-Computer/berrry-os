@@ -54,7 +54,7 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
-      return pageListInput(env, { stateKey: 'page' }).changed;
+      return pageListInput(env, { stateKey: 'page' });
     });
   },
 

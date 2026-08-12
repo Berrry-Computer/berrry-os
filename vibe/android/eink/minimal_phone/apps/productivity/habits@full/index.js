@@ -85,7 +85,7 @@ module.exports = {
       return true;
     }
 
-    return field.changed;
+    return field;
   },
 
   render(ctx, env) {

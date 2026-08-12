@@ -105,7 +105,7 @@ module.exports = {
       s.alarms.splice(di, 1);
       return true;
     }
-    return scrollListInput(env, { stateKey: 'scrollY' }).changed;
+    return scrollListInput(env, { stateKey: 'scrollY' });
   },
 
   render(ctx, env) {
