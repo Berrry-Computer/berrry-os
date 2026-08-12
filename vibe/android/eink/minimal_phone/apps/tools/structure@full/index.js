@@ -71,20 +71,45 @@ module.exports = {
   name: 'app.structure',
   params: {},
 
+  // Was: pager at full bleed with controls:false and margin:0. Measured on the
+  // host runner, that screen registered hit_zones=0 -- nothing tappable at all.
+  // No Back (so only the Escape key left the screen, and the Kindle has no
+  // keyboard), no page indicator, and no hint that 3 more pages existed behind
+  // an undiscoverable swipe. A full-screen app gets the standard skeleton.
   render: function(ctx, env) {
     setAppTask(env, 'Structure');
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    // Title comes from the pager, which publishes the current page's name via
+    // '_modalHdr' while it renders -- i.e. after we need it. Draw last frame's,
+    // then repaint the band if this frame's differs, the same two-pass
+    // modal_host uses. Header height is constant, so nothing below reflows.
+    var hdr = env.cacheShared && env.cacheShared('_modalHdr');
+    var title = (hdr && hdr.title) || 'Structure';
+    var y = drawHeader(ctx, env, title);
+
     env.render('app.pager@full()', {
       x: 0,
-      y: 0,
+      y: y,
       w: env.w,
-      h: env.h,
+      h: env.h - y,
       embedded: true,
       params: {
-        demoVersion: 'project-structure-v2',
-        controls: false,
-        margin: 0,
+        demoVersion: 'project-structure-v3',
+        controls: true,
+        margin: PAD,
         pages: PAGES
       }
     });
+
+    var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
+    var title2 = (hdr2 && hdr2.title) || 'Structure';
+    if (title2 !== title) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, 0, env.w, y);
+      ctx.setColor('#000000');
+      drawHeader(ctx, env, title2);
+    }
   }
 };

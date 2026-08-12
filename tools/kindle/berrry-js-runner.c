@@ -3968,6 +3968,25 @@ static int child_should_consume(Runner *r, const char *owner) {
     return 1;
 }
 
+/* An instance identity that fits in OWNER_ID_LEN no matter how long the real
+ * key is. state_key is spec|params-JSON, and params can be arbitrarily large --
+ * app.pager is handed its entire pages array, several hundred bytes. Truncating
+ * that to 128 chars broke ownership two ways: the stored owner never compared
+ * equal to the full key (so an addressed tap reached NOBODY), and two instances
+ * sharing a 127-char prefix became the same owner in the consume guard.
+ * Keep a readable spec prefix for traces; the hash is what makes it unique. */
+static void owner_token(char *dst, size_t n, const char *full) {
+    if (!full) full = "";
+    unsigned long long h = 1469598103934665603ULL;  /* FNV-1a 64 */
+    for (const unsigned char *p = (const unsigned char *)full; *p; p++) {
+        h ^= (unsigned long long)*p;
+        h *= 1099511628211ULL;
+    }
+    size_t plen = 0;
+    while (full[plen] && full[plen] != '|' && plen < 48) plen++;
+    snprintf(dst, n, "%.*s#%016llx", (int)plen, full, h);
+}
+
 static const char *widget_stack_top(Runner *r) {
     return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
 }
@@ -6006,9 +6025,11 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
      * are distinct owners, as they must be. Overflow past MAX_WIDGET_DEPTH
      * keeps rendering and inherits the deepest recorded owner rather than
      * corrupting the stack. */
+    char owner_key[OWNER_ID_LEN];
+    owner_token(owner_key, sizeof(owner_key), state_key);
     int pushed_owner = 0;
     if (r->widget_depth < MAX_WIDGET_DEPTH) {
-        snprintf(r->widget_stack[r->widget_depth], OWNER_ID_LEN, "%s", state_key);
+        snprintf(r->widget_stack[r->widget_depth], OWNER_ID_LEN, "%s", owner_key);
         r->widget_depth++;
         pushed_owner = 1;
     }
@@ -6044,7 +6065,7 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
      * --broadcast-input restores the old behaviour for a bisect. */
     int addressed_ok = 1;
     if (!r->broadcast_input && r->current_hit_owner_valid) {
-        addressed_ok = strcmp(r->current_hit_owner, state_key) == 0;
+        addressed_ok = strcmp(r->current_hit_owner, owner_key) == 0;
     }
 
     if (r->trace_input) {
@@ -6055,7 +6076,7 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         fflush(stdout);
     }
     if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) &&
-        env_input_is_live(ctx, this_val) && child_should_consume(r, state_key)) {
+        env_input_is_live(ctx, this_val) && child_should_consume(r, owner_key)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int child_render_needed = 0;
         if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
@@ -6085,7 +6106,7 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
      * the whole subtree below has already had its say. */
     if (rc == 0 && r->pending_bubble && !addressed_ok &&
         module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val) &&
-        child_should_consume(r, state_key)) {
+        child_should_consume(r, owner_key)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int bubbled_render = 0;
         if (call_on_input(ctx, child, events, this_val, &bubbled_render) < 0) rc = -1;

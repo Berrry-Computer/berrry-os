@@ -69,6 +69,22 @@ module.exports = {
     initState(env, { page: 0 });
   },
 
+  // Paging moved out of render. pageList() still lays the page out, but the
+  // gesture that turns it is decided here, once per event, instead of as a side
+  // effect of drawing. `handled` stays true at the first and last page -- the
+  // swipe was consumed by the pager even when the page could not move, and
+  // saying otherwise would let a stuck edge swipe fall through to the nav stack.
+  onInput: function(events, env) {
+    var total = pagesFor(env).length;
+    return eachInputEvent(env, events, function(env) {
+      return pageListInput(env, {
+        totalPages: total,
+        stateKey: 'page',
+        wrap: false
+      });
+    });
+  },
+
   render: function(ctx, env) {
     var pages = pagesFor(env), s = env.state, p = env.params || {};
     if (s.page >= pages.length) s.page = 0;
@@ -90,6 +106,10 @@ module.exports = {
       stateKey: 'page',
       wrap: false,
       indicator: false,
+      // onInput already turned the page. Without this, pageList's own
+      // render-time input handling turns it a SECOND time -- one swipe jumped
+      // from page 1 to page 3.
+      managed: true,
       renderItem: function(i, x, y, w) {
         var child = widgetForPage(pages[i]);
         child.params = child.params || {};

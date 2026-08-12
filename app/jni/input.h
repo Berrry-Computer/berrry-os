@@ -62,7 +62,14 @@ typedef struct {
  * MAX_WIDGET_DEPTH in tools/kindle/berrry-js-runner.c -- the two runtimes must
  * agree or hosts behave differently per platform. */
 #define MAX_WIDGET_DEPTH 8
-#define OWNER_ID_LEN 128
+/* Must hold a FULL widget id (make_widget_id caps at 256), never a prefix of
+ * one. Ownership is decided by strcmp against that id, so a truncated copy
+ * compares equal to nothing and an addressed tap reaches no widget at all --
+ * and two ids sharing a prefix become one owner in the consume guard. The
+ * Kindle runner hit exactly this: its owner key is spec|params-JSON, which is
+ * unbounded (app.pager carries its whole pages array), so it hashes instead.
+ * Android ids embed a params HASH, so they fit and can be compared directly. */
+#define OWNER_ID_LEN 256
 
 typedef struct {
     int x, y, w, h;

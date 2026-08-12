@@ -452,7 +452,9 @@ static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const c
  * degrades to always-dispatch (today's behaviour) rather than dropping input.
  * Mirrors child_should_consume() in tools/kindle/berrry-js-runner.c. */
 static unsigned g_input_seq = 0;
-static struct { char owner[128]; unsigned seq; } g_consumed[32];
+/* OWNER_ID_LEN, not 128: a truncated owner makes two distinct instances
+ * share one consume slot, so the second silently drops its event. */
+static struct { char owner[OWNER_ID_LEN]; unsigned seq; } g_consumed[32];
 static int g_consumed_count = 0;
 
 /* Set when an addressed child declined the event (handled === false), cleared
