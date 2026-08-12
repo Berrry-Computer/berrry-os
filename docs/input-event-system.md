@@ -174,15 +174,23 @@ return scrollListInput(env, { stateKey: 'techScroll' }).changed;
 
 At the bottom of the list a swipe returns `false` meaning "nothing moved";
 under bubbling that reads as "not mine" and the swipe is handled again by the
-parent. Options: (a) boolean means handled, repaint whenever handled;
-(b) return `{handled, render}`; (c) boolean plus an opt-in object form.
+parent.
 
-Recommend (a) — on e-ink a redundant repaint is cheap and rare, and it keeps
-one meaning per return value. Cost is an audit of every converted widget for
-`return false` after a state mutation; expect hits in the `scrollListInput` /
-`pageListInput` pass-throughs and in no-op guards like `wordchain`'s.
+**Resolved (c), not (a).** An earlier draft here recommended collapsing the
+two — boolean means handled, repaint whenever handled — on the grounds that a
+redundant repaint is cheap. It is not: a full-screen GC16 is ~200ms and
+flashes, and `docs/animation-vs-android.md` makes damage the cost model. So
+the two stay separate:
 
-That audit, not the C, is the bulk of the work.
+```
+  bare boolean      still means only "repaint me"   <- every existing widget
+  { handled, repaint }                              <- opt-in, both answers
+```
+
+`scrollListInput`, `pageListInput` and `fieldInput` return both;
+`eachInputEvent` folds them independently and degrades to a bare boolean when
+no handler reported `handled`, so nothing observes a change until something
+asks for it. Shipped in c463352.
 
 Caveat on (a): it is right for taps and keys, and wrong for drags the moment
 gestures nest — a scroll needs to report *how much of the delta it consumed*,
@@ -782,8 +790,8 @@ What each step buys, and what it unblocks:
                  no behaviour change by itself.
  3 addressed     kills the four-row host/child matrix: a converted
                  host stops blinding its children.
- 4 handled       precondition for 5. nothing works until the return
-                 value means one thing.
+ 4 handled       precondition for 5. DONE -- the two answers are
+                 separate values now, not one overloaded bool.
  5 bubbling      Back/Escape stop being special-cased per widget.
  6 focus         keys can reach something other than the nav top.
                  unblocks text fields inside modals.
