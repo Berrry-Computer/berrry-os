@@ -13,7 +13,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-#define EVENT_BUF_SIZE 1024
+#define EVENT_BUF_SIZE 8192
 
 static void add_watch_recursive(HotReloader* hr, const char* dir) {
     if (hr->watch_count >= HOTRELOAD_MAX_WATCHES) {
@@ -89,30 +89,47 @@ int hotreload_check(HotReloader* hr) {
     int ret = poll(&pfd, 1, 0);
     if (ret <= 0) return 0;
 
-    char buf[EVENT_BUF_SIZE];
-    int len = read(hr->inotify_fd, buf, sizeof(buf));
-    if (len <= 0) return 0;
+    hr->changed_count = 0;
 
-    hr->changed = 0;
-    int i = 0;
-    while (i < len) {
-        struct inotify_event* event = (struct inotify_event*)&buf[i];
-        if (event->len > 0) {
-            const char* dir = find_dir_for_wd(hr, event->wd);
-            if (dir) {
-                snprintf(hr->changed_file, sizeof(hr->changed_file),
-                         "%s/%s", dir, event->name);
-            } else {
-                strncpy(hr->changed_file, event->name, sizeof(hr->changed_file) - 1);
-                hr->changed_file[sizeof(hr->changed_file) - 1] = '\0';
+    /* Drain every pending event across as many reads as it takes. A single
+     * read() only returns one buffer's worth, so a burst of simultaneous
+     * saves used to be truncated — and because we kept only the LAST path,
+     * all but one file silently failed to reload. Now we collect them all
+     * (deduped) so the caller can reload each. */
+    for (;;) {
+        char buf[EVENT_BUF_SIZE];
+        int len = read(hr->inotify_fd, buf, sizeof(buf));
+        if (len <= 0) break;  /* EAGAIN on the non-blocking fd = drained */
+
+        int i = 0;
+        while (i < len) {
+            struct inotify_event* event = (struct inotify_event*)&buf[i];
+            if (event->len > 0) {
+                char path[512];
+                const char* dir = find_dir_for_wd(hr, event->wd);
+                if (dir) {
+                    snprintf(path, sizeof(path), "%s/%s", dir, event->name);
+                } else {
+                    strncpy(path, event->name, sizeof(path) - 1);
+                    path[sizeof(path) - 1] = '\0';
+                }
+
+                int dup = 0;
+                for (int k = 0; k < hr->changed_count; k++) {
+                    if (strcmp(hr->changed_files[k], path) == 0) { dup = 1; break; }
+                }
+                if (!dup && hr->changed_count < HOTRELOAD_MAX_CHANGES) {
+                    strncpy(hr->changed_files[hr->changed_count], path, 511);
+                    hr->changed_files[hr->changed_count][511] = '\0';
+                    hr->changed_count++;
+                    LOGI("File changed: %s", path);
+                }
             }
-            hr->changed = 1;
-            LOGI("File changed: %s", hr->changed_file);
+            i += sizeof(struct inotify_event) + event->len;
         }
-        i += sizeof(struct inotify_event) + event->len;
     }
 
-    return hr->changed;
+    return hr->changed_count;
 }
 
 void hotreload_destroy(HotReloader* hr) {
