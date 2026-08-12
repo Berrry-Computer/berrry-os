@@ -153,8 +153,9 @@ name), bubbling possible (you need a chain), and the legacy path safe (arm per
 widget instead of per frame).
 
 Note this resolves against the previous frame's zones, so a target can be
-stale if layout moved. Not a new risk — `hit_zone_at` already scans last
-frame's zones.
+stale if layout moved. `hit_zone_at` already scans last frame's zones, so it
+is not a *new* risk — but it is a real one, and the fix is to stop
+re-resolving the target at all. See "Streams, not pulses" below.
 
 ### Return-value semantics: the real migration cost
 
@@ -182,6 +183,180 @@ one meaning per return value. Cost is an audit of every converted widget for
 `pageListInput` pass-throughs and in no-op guards like `wordchain`'s.
 
 That audit, not the C, is the bulk of the work.
+
+Caveat on (a): it is right for taps and keys, and wrong for drags the moment
+gestures nest — a scroll needs to report *how much of the delta it consumed*,
+not merely that it participated. See "Claiming and consumption" below. The
+object form therefore arrives eventually; (a) is correct until it does.
+
+## Streams, not pulses
+
+The single rule the rest of this section falls out of:
+
+```
+   hit-test WHAT IS ON GLASS, not what is in the model.
+```
+
+It answers two otherwise separate problems with one mechanism: a tap during an
+animation lands on the button where the user *sees* it, and a tap during
+e-ink's ~200ms refresh window resolves against the frame actually displayed
+rather than the one already computed.
+
+That second case is ours today, and it is not hypothetical:
+
+```
+  t=0      render -> zone list becomes frame N
+  t=200    panel finally SHOWS frame N
+
+  in between:  zones = N     glass = N-1
+               zones LEAD the glass by one refresh
+```
+
+Which is the impatient-double-tap: nothing appears to happen, the user taps
+again aiming at the old image, and the second tap resolves against zones that
+have already moved on.
+
+### What a stream is
+
+Today an input event is a fact with no memory. `env.input` is one mutable
+object, filled, read, cleared. The relationship between a down and its up
+lives in C locals (`touch_start_x/y`, `touch_pressed_hit`, `touch_start_ms`)
+and is discarded — JS only ever sees the conclusion.
+
+Hence every widget that needs press state keeps a shadow copy
+(`env.scratch('pressing', ...)`) of state C already had, and nothing can be
+told a press was revoked, because there is no object to revoke.
+
+A stream is that bookkeeping promoted to something addressable:
+
+```
+  Stream {
+    id           1, 2, 3...     so CANCEL can name which press
+    owner        widget         LOCKED AT DOWN. never re-resolved.
+    startX/Y     where it began
+    x/y          where it is now
+  }
+
+  DOWN --------- MOVE ---- MOVE ----+---- UP       committed
+   |                                |
+   +-- owner chosen HERE, once      +---- CANCEL   revoked
+```
+
+This is `UITouch` (a persistent object compared across callbacks) and Android
+`MotionEvent` pointer ids. Neither platform models a touch as a pulse.
+
+### Owner locked at down
+
+The load-bearing property. Today the target is re-derived at up-time:
+
+```c
+/* DOWN: remembered, then never used for this */
+touch_pressed_hit = hit_zone_at(r, sx, sy);
+
+/* UP: re-resolved against the CURRENT zone list */
+const char *mapped = hit_zone_at(r, touch_start_x, touch_start_y);
+```
+
+If anything repainted during the press, that list is not the one the user
+aimed at, and the tap fires whatever is there now. Locking the owner at down
+picks the target at the one instant we know intent was correct — the user was
+looking at the screen and committed — and never revises it.
+
+```
+  today       up -> hit_zone_at(start) against the current list
+                    -> fires whatever is there NOW
+  streams     up -> deliver to stream.owner
+                    -> gone? CANCEL, not a wrong click
+```
+
+### Cancel
+
+Cancel does not suppress the up; it *replaces* it, and means something else.
+
+```
+  normal      DOWN ---- MOVE* ---- UP        "do the thing"
+  cancelled   DOWN ---- MOVE* ---- CANCEL    "undo your press
+                                              feedback, do nothing"
+```
+
+The down stays real — the press feedback was correct at the time. Only the
+commitment is revocable. Android delivers `ACTION_CANCEL` in place of
+`ACTION_UP`; iOS calls `touchesCancelled` instead of `touchesEnded`.
+
+Without it, a press is committed the moment it lands, so every "should this
+still count?" question has to be pre-empted rather than undone. That is what
+the existing guards are, hand-rolled and one widget deep:
+
+```
+  modal_host scratch('ready')   pre-empt: draw no zones until the
+                                finger that opened the modal lifts
+  scrollList raw drag coords    sidesteps zones entirely; a tap that
+                                scrolled can still register as a tap
+```
+
+A v1 needs no new machinery at all — the down-time id is already captured:
+
+```
+  at UP:   now = hit_zone_at(start_x, start_y)
+           now == touch_pressed_hit  ->  hit          (unchanged)
+           now != touch_pressed_hit  ->  cancel       (new)
+```
+
+Different id, or gone entirely, both mean the same thing: what you pressed is
+not what is under your finger any more. That covers the vanished row, the
+repaint-shifted list, and the nav-push click-through, without gesture
+machinery. On the JS side it is an event with `kind: 'cancel'` and no `hit`;
+most widgets ignore it, and only ones holding press state in `scratch` react.
+
+### Claiming and consumption
+
+Deliberately *not* v1. Today arbitration is a single global rule applied at
+up-time — small displacement is a tap, large is a drag — and it works because
+there is exactly one gesture in the system (scroll), implemented once in
+`scrollList`, reading `env.input.drag` regardless of who owns the touch. One
+claimant needs no arbitration.
+
+It stops working when one finger movement has two plausible meanings:
+
+```
+  list inside a pager        scroll or page turn?
+  carousel inside a feed     horizontal or vertical?
+  swipe-to-dismiss row       dismiss or scroll?
+  bottom sheet over content  drag sheet or scroll content?
+  long-press then drag       scroll candidate became drag-and-drop
+  grab a flinging list       stop the motion -- and NOT a click
+```
+
+Two timing changes come with it: the decision moves from up-time to mid-stream
+(the moment slop is exceeded), and feedback is revoked *then* — the row
+un-inverts as the scroll starts, instead of staying pressed through the whole
+drag as it can today.
+
+The trap, which both platforms hit first:
+
+```
+  naive claim   winner takes the stream forever
+                -> nested scroll BREAKS. the child scrolls to its
+                   end and the parent never gets the remainder.
+```
+
+Android shipped `onInterceptTouchEvent` (winner-take-all), then had to add
+`NestedScrollingParent/Child` on top, plus `requestDisallowInterceptTouchEvent`
+for a child to veto a steal. iOS went the other way: a recognizer dependency
+graph with require-to-fail and simultaneous recognition. The lesson is that
+scrolling is not ownership, it is a **delta budget**:
+
+```
+  MOVE dy=30
+    row      consumes 0    (not dismissing yet)
+    list     consumes 22   (hits its bottom)
+    pager    consumes 8    (starts turning)
+```
+
+So when this lands, the stream's mid-flight state is closer to
+`{claimant, remainingDelta}` than a single owner id, and a drag's `onInput`
+returns what it consumed. Do not ship winner-take-all and assume it
+generalises.
 
 ## Fit with the layer engine
 
@@ -334,16 +509,85 @@ is what lets the layer engine keep JS asleep.
 - `terminal@full`'s `inlineFocusRow` bookkeeping
 - "a converted host blinds its children" as a category
 
-## Migration order
+## The change list
 
-1. `owner` on `HitZone` + push/pop the widget stack in `env.render`, both
-   runtimes. No behaviour change yet.
-2. Switch touch to addressed delivery; keep broadcast as a fallback behind a
-   flag until the apps are audited.
-3. Return-value audit across converted widgets; adopt "true = handled".
-4. Bubbling, then Back/Escape via the chain. Retest nav depth.
-5. Runtime-owned focus; drop `_focused` params and `inlineFocusRow`.
-6. Remove the broadcast fallback.
+Everything above, as one sequence. Steps 1–6 work against today's zone list
+and need no layer engine; step 7 swaps the hit source without changing the
+dispatch contract above it. Doing 7 first means writing focus and bubbling
+twice.
+
+```
+ #  CHANGE                     WHERE                        SIZE  BREAKS
+ -  ------                     -----                        ----  ------
+ 1  CANCEL from down/up        runner: touch up path        S     no
+    zone compare               stdlib: clear press state
+    + kind:'cancel' event      widgets: only press-holders
+
+ 2  owner on HitZone           runner + jsc_bridge:         S     no
+    + widget_stack push/pop      HitZone struct,
+      in env.render              js_env_hit_zone,
+                                 js_env_render
+
+ 3  addressed touch delivery   runner + jsc_bridge          M     yes
+    (replaces the broadcast)   flag-gated fallback until
+    owner LOCKED at down       apps are audited
+
+ 4  return-value audit         every converted widget       M     yes
+    true = handled             scrollListInput /
+    (repaint whenever handled)   pageListInput passthroughs
+
+ 5  bubbling                   runner + jsc_bridge          M     yes
+    Back/Escape via the chain  retest nav depth 8
+
+ 6  runtime-owned focus        runner + jsc_bridge          M     yes
+    + focus_ring / tab order   drop _focused params,
+    keys -> focus || nav_top     terminal inlineFocusRow
+
+ 7  hit source -> PRESENT      layer engine                 L     no
+    AABB reject + inverse(mat4)  (contract unchanged)
+
+ 8  claim / delta consumption  runner + stdlib scroll       L     yes
+    (only when gestures nest)  NOT winner-take-all
+```
+
+Sizes are relative, and the honest split is that the C is small and the audit
+is not: step 4 touches every widget already converted to `onInput`, and step 3
+is where a missed one shows up as a dead button.
+
+What each step buys, and what it unblocks:
+
+```
+ 1 CANCEL        closes repaint-under-finger, nav-push click-through,
+                 and the impatient-double-tap. Independent of all
+                 the rest -- shippable on its own, today.
+ 2 owner         kills id collisions between sibling children.
+                 no behaviour change by itself.
+ 3 addressed     kills the four-row host/child matrix: a converted
+                 host stops blinding its children.
+ 4 handled       precondition for 5. nothing works until the return
+                 value means one thing.
+ 5 bubbling      Back/Escape stop being special-cased per widget.
+ 6 focus         keys can reach something other than the nav top.
+                 unblocks text fields inside modals.
+ 7 PRESENT       correct under motion; JS sleeps through misses.
+ 8 claim         nested gestures. required for any real
+                 animated-mobile-UI surface, not before.
+```
+
+Two invariants to hold across all of it:
+
+```
+  ANDROID PARITY  runner and jsc_bridge land together, or hosts
+                  behave differently per platform. Today's
+                  env.render child-onInput fix is Kindle-only and
+                  that divergence already exists -- close it during
+                  step 2 or 3, not later.
+
+  NOTHING REPAINTS between the user deciding and the tap landing.
+                  event-driven gives this for free; a frame clock
+                  takes it away. That is why step 7 is not optional
+                  once the layer engine exists.
+```
 
 ## Open questions
 
@@ -360,8 +604,19 @@ is what lets the layer engine keep JS asleep.
 - Hit-test rejection structure at 16k layers: per-layer screen AABB is the
   cheap answer, but a coarse grid or BVH may be needed if deep trees put many
   layers under one point. Unmeasured — the engine doesn't exist yet.
-- Ordering between the two designs. Owner-tagged zones (steps 1–6 below) work
-  against today's zone list and do not require the layer engine; the layer
-  engine then replaces the zone list with PRESENT without changing the
-  dispatch contract. Doing them in the other order means writing focus and
-  bubbling twice.
+- Ordering between the two designs — settled, see "The change list":
+  owner-tagged zones work against today's zone list; the layer engine then
+  replaces the zone list with PRESENT without changing the dispatch contract.
+  The other order means writing focus and bubbling twice.
+- Should the hit source be the last *presented* frame rather than the last
+  *rendered* one? On e-ink they differ by a full refresh (~200ms), which is
+  exactly the impatient-double-tap window. PRESENT gives this for free later;
+  doing it before then means the runner tracking which frame is actually on
+  glass, which it does not today.
+- Does cancel need to fire on a repaint *during* the press, or only at up?
+  Firing at up is one comparison and no new plumbing. Firing immediately is
+  better feedback (the button un-inverts as the row moves) but needs the
+  zone-list rebuild to diff against live streams.
+- Multi-touch: streams have ids so the model admits it, but nothing in the
+  runner tracks more than one contact today. Worth confirming the panel even
+  reports a second pointer before designing for it.
