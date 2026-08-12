@@ -358,6 +358,155 @@ So when this lands, the stream's mid-flight state is closer to
 returns what it consumed. Do not ship winner-take-all and assume it
 generalises.
 
+## Worked sequences
+
+Legend: `USER | C (source -> stream -> dispatch) | JS`. Sequences 1–6 are the
+zone-list design (steps 1–6 of the change list); 7 needs PRESENT, 8 needs
+claiming.
+
+```
+ 1. TAP ON A BUTTON -- happy path
+ --------------------------------
+ USER          C                                   JS
+  |
+  |-- down --> source.point(100,400)
+  |            -> {owner: ask@full, id:"opt:1"}
+  |            stream#1 { owner=ask@full,          <- LOCKED HERE
+  |                       hit="opt:1" }
+  |            deliver(ask@full, down) ----------> onInput [down]
+  |                                                scratch(pressing)
+  |            <----------------------- handled -- true
+  |            render ask@full -----------------> button inverted
+  |
+  |-- up ----> stream#1.owner still exists?
+  |            zone "opt:1" still under start?  YES
+  |            deliver(ask@full, up) ------------> onInput [up]
+  |                                                emitEmbedResult
+  |            <----------------------- handled -- true
+  |            render
+
+
+ 2. TAP THAT LANDS ON NOTHING -- JS never wakes
+ ----------------------------------------------
+ USER          C                                   JS
+  |-- down --> source.point() -> MISS
+  |            no stream. no dispatch.
+  |-- up ----> (nothing)                           ...asleep...
+
+  cost model: a miss is not a change.
+
+
+ 3. CANCEL -- repaint moved the target under the finger
+ ------------------------------------------------------
+ USER          C                                   JS
+  |-- down --> stream#2 { owner=sms_convo,
+  |                       hit="msg:3" }
+  |            deliver(down) --------------------> pressing="msg:3"
+  |
+  |            [ env.timer(300) fires ]
+  |            new message arrives -------------->  render
+  |            <------------------ zones rebuilt -- rows shifted
+  |            "msg:3" now at a different y
+  |
+  |-- up ----> zone at stream#2.startXY == "msg:4"
+  |            != stream#2.hit ("msg:3")
+  |            deliver(CANCEL) -------------------> pressing=null
+  |                                                 NO click fires
+  |
+  TODAY: fires msg:4. the user opens a message they never touched.
+
+
+ 4. NAV PUSH WITH THE FINGER STILL DOWN
+ --------------------------------------
+ USER          C                                   JS
+  |-- down --> stream#3 { owner=terminal,
+  |                       hit="chip:modal" }
+  |            deliver(down) --------------------> terminal
+  |-- up ----> deliver(up) ----------------------> navigate(modal_host)
+  |            <------------------------ handled -- true
+  |            nav top = modal_host
+  |            render -------------------------->  child zones exist
+  |
+  |            stream#3 ENDED at the up.
+  |            no live stream -> nothing to deliver.
+  |
+  TODAY: the still-active touch re-resolves against the NEW zones
+         and clicks the child. modal_host pre-empts it by hand
+         (scratch('ready'): draw no zones until release).
+  TARGET: streams end where they began. the guard is unnecessary.
+
+
+ 5. DRAG / SCROLL -- v1, single claimant
+ ---------------------------------------
+ USER          C                                   JS
+  |-- down --> stream#4 { owner=list_row }
+  |            deliver(down) --------------------> pressing="row:2"
+  |
+  |-- move --> |dy| > slop
+  |            stream#4 reclassified: drag
+  |            deliver(CANCEL) to row -----------> pressing=null
+  |                                                (row un-inverts
+  |                                                 AS the scroll
+  |                                                 starts, not at
+  |                                                 the end)
+  |            deliver(move) to scroller --------> scrollListInput
+  |-- move --> deliver(move) --------------------> scrollY += dy
+  |-- up ----> deliver(up) ----------------------> settle
+  |                                                NO click
+
+
+ 6. KEY INTO A FIELD INSIDE A MODAL -- bubbling
+ ----------------------------------------------
+ USER          C                                   JS
+  |-- 'a' ---> focus = textfield (inside ask@full)
+  |            deliver(textfield, key) ----------> onInput
+  |                                                text += 'a'
+  |            <----------------------- handled -- true   STOP
+  |
+  |-- Esc ---> deliver(textfield, key) ----------> not mine
+  |            <--------------------- unhandled -- false
+  |            bubble -> ask@full ---------------> not mine
+  |            <--------------------- unhandled -- false
+  |            bubble -> modal_host -------------> handled: env.back()
+  |
+  TODAY: Esc is special-cased in every widget via handleBack().
+
+
+ 7. TAP DURING AN ANIMATION -- why PRESENT
+ -----------------------------------------
+                model says button is at  x=400 (destination)
+                PRESENT says it is at    x=250 (on glass, mid-flight)
+ USER          C                                   JS
+  |-- down --> source = PRESENT
+  |            AABB reject -> inverse(mat4)
+  |            point(250,y) -> owner = button      <- what they SAW
+  |            stream#5 { owner=button }
+  |            deliver(down) --------------------> pressing
+  |
+  |            [ C keeps interpolating. JS ASLEEP. ]
+  |
+  |-- up ----> deliver(up) to stream#5.owner -----> click
+  |
+  hit-testing the MODEL would have missed by 150px.
+
+
+ 8. NESTED SCROLL -- claim + delta consumption  (step 8)
+ -------------------------------------------------------
+ USER          C                                   JS
+  |-- move --> deliver(move dy=30) --------------> row:    consumed 0
+  |            remaining 30 -> bubble -----------> list:   consumed 22
+  |                                                        (hit bottom)
+  |            remaining 8  -> bubble -----------> pager:  consumed 8
+  |                                                        (turn starts)
+  |
+  winner-take-all would give all 30 to the list and stall at its
+  end -- the bug Android added NestedScrolling to fix.
+```
+
+The through-line in 3, 4 and 5: each is a case where the frame changed for a
+reason other than this touch, and each is fixed by the same two properties —
+the owner is chosen at down, and a stream can end in cancel instead of up.
+
 ## Fit with the layer engine
 
 Two claims, in order: the layer engine *breaks* the current model, and it
@@ -508,6 +657,75 @@ is what lets the layer engine keep JS asleep.
 - `_focused` param threading -> `env.hasFocus()`
 - `terminal@full`'s `inlineFocusRow` bookkeeping
 - "a converted host blinds its children" as a category
+
+## The design, in one picture
+
+```
+  RULE: hit-test what is ON GLASS, not what is in the model.
+
+  +- INPUT --------------------------------------------------+
+  |  evdev / touch / keys                                    |
+  +--------------+-------------------------------------------+
+                 |
+  +- HIT SOURCE -+---------------- swappable, one contract --+
+  |   point(x,y) -> { owner, localX, localY } | miss         |
+  |                                                          |
+  |   TODAY   ZoneList of last presented frame               |
+  |           HitZone{x,y,w,h,id,OWNER}   backward scan      |
+  |   LATER   PRESENT buffer (C, interpolated)               |
+  |           AABB reject -> inverse(mat4) -> owner          |
+  |           hidden / opacity-0 are NOT hittable            |
+  +--------------+-------------------------------------------+
+                 |
+  +- STREAM -----+-------------------------------------------+
+  |   { id, owner, startX/Y, x/y }     owner LOCKED at DOWN  |
+  |                                                          |
+  |   DOWN -- MOVE* --+-- UP       committed                 |
+  |    |              +-- CANCEL   revoked                   |
+  |    + target chosen once, when the user could SEE it      |
+  |                                                          |
+  |   cancel when: owner vanished / zone id changed /         |
+  |                nav pushed under the finger /              |
+  |                (later) an ancestor claimed it             |
+  +--------------+-------------------------------------------+
+                 |
+  +- DISPATCH ---+-------------------------------------------+
+  |   widget_stack[]  = live composition chain, from render  |
+  |   focus + ring    = tab order, runtime-owned             |
+  |                                                          |
+  |   touch  -> stream.owner                                 |
+  |   keys   -> focus || nav_top                             |
+  |                                                          |
+  |        CAPTURE  host -------------> owner                |
+  |        BUBBLE   host <------------- owner                |
+  |                 stop when handled                        |
+  |        unhandled Esc/Back at nav_top -> pop              |
+  +--------------+-------------------------------------------+
+                 |
+  +- WIDGET -----+-------------------------------------------+
+  |   onInput(events, env) -> handled                        |
+  |       mutate state, navigate, side effects               |
+  |       kind: down | move | up | cancel | key              |
+  |   render(ctx, env)                                       |
+  |       state -> pixels. registers zones. draw-only.       |
+  +--------------+-------------------------------------------+
+                 |
+                 +--> frame --> panel --> feeds HIT SOURCE
+                                          (closes the loop on
+                                           GLASS, not on model)
+```
+
+Between the two loops the engine introduces:
+
+```
+   LOGICAL (JS)     runs on CHANGE      input, data, nav
+   VISUAL  (C)      runs on VSYNC       interpolate, composite
+
+   dispatch lives in C, between them:
+     miss        -> resolved in C, JS never wakes
+     hit         -> wake JS, deliver to a NAMED owner
+     motion      -> C keeps animating, owner identity stable
+```
 
 ## The change list
 
