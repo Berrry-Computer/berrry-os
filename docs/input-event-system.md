@@ -882,18 +882,26 @@ Two invariants to hold across all of it:
                   continuous MT reports, repaint-synchronised release
                   -- produced no gesture at all (taps=0, holds=0,
                   drags=0, and no cancel), with events=4 constant
-                  regardless of what was injected. That constant
-                  suggests the runner may not be seeing the injected
-                  contacts at all, in which case the one success is
-                  not yet explained.
+                  regardless of what was injected.
+
+                  That constant is now explained: reading
+                  /dev/input/event1 in parallel while injecting
+                  captures exactly 64 bytes = 4 events. The kernel
+                  accepts only 4 of the 9 packets written (it drops
+                  ABS values that do not change, e.g. SLOT=0), so the
+                  runner IS seeing the injection -- events=4 is those
+                  packets. Injection works; what varies is whether the
+                  thinner-than-real contact forms a gesture the
+                  classifier accepts.
 
                   So: the cancel LOGIC is verified, by the host
                   fixture (--tap-repaint: log:[] cancels:1 versus
                   log:["btn:b"]), which is deterministic. The hardware
-                  claim is one observation, not a test. Before
-                  trusting it, confirm the runner sees an injected
-                  contact at all -- dump raw events -- rather than
-                  varying the injector again.
+                  claim is one observation, not a test. The next step
+                  is to make the injected contact look like a real one
+                  through the kernel's filter -- vary the coordinates
+                  slightly per packet so ABS values actually change
+                  and survive -- then re-run.
 
                   Still unexercised: terminal's inline widgets under
                   the revived dispatch.
