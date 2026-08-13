@@ -368,15 +368,16 @@ expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
 
 log="$(run_runner terminal-keyboard terminal "$TERMINAL" --hit keyboard_btn)"
 expect_log "$log" "input_hit=keyboard_btn"
-expect_log "$log" "hit_zones=44"
+# 41 keyboard keys + Back, New Tab, Keyboard, and Info header zones.
+expect_log "$log" "hit_zones=45"
 
 log="$(run_runner terminal-keyboard-symbols terminal "$TERMINAL" --hit kbd:symbols)"
 expect_log "$log" "input_hit=kbd:symbols"
-expect_log "$log" "hit_zones=44"
+expect_log "$log" "hit_zones=45"
 
 log="$(run_runner terminal-keyboard-abc terminal "$TERMINAL" --hit kbd:abc)"
 expect_log "$log" "input_hit=kbd:abc"
-expect_log "$log" "hit_zones=44"
+expect_log "$log" "hit_zones=45"
 
 printf '{"page":0}\n' > "$STATE_DIR/home.json"
 log="$(run_runner home-swipe home "$HOME" --swipe left)"
