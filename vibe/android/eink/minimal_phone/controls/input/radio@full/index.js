@@ -168,13 +168,17 @@ module.exports = {
     drawScrew(ctx, env, W - screwInset, H - screwInset);
 
     // ── Header: back, model plate, band badge ──
-    var headerY = PAD;
+    // This faceplate has bespoke chrome rather than drawHeader(), so apply the
+    // physical top clearance explicitly. The outer frame/screws are decorative;
+    // all interactive header content starts below the cutout/corner arc.
+    var screenTop = uiHeaderTopInset(env);
+    var headerY = screenTop + PAD;
     var backW = uiTouchSize(env, 120, { min: 120, max: 184 });
     var backH = compactH ? uiTouchSize(env, 42, { min: 42, max: 58 }) : uiTouchSize(env, 48, { min: 48, max: 68 });
     var backIcon = uiIconSize(env, 18, { min: 18, max: 28 });
-    var backIsPressed = pressing(env, 0, 0, backW, backH);
+    var backIsPressed = pressing(env, 0, screenTop, backW, PAD + backH);
     if (backIsPressed) {
-      ctx.fillRect(0, 0, backW, backH);
+      ctx.fillRect(0, screenTop, backW, PAD + backH);
       ctx.setColor('#FFFFFF');
     }
     ctx.setFont(FONT.label, 'mono');
@@ -187,7 +191,7 @@ module.exports = {
     // This receiver uses custom header chrome instead of drawHeader(), so it
     // must publish the canonical Back id itself. Addressed dispatch drops a
     // bare-space tap before legacy render-time geometry can inspect it.
-    env.hitZone(0, 0, backW, headerY + backH, 'back_btn');
+    env.hitZone(0, screenTop, backW, PAD + backH, 'back_btn');
 
     // Model plate (boxed, like a stamped badge)
     ctx.setFont(FONT.title);
