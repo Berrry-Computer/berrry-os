@@ -22,10 +22,12 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Rect;
 import android.view.Gravity;
+import android.view.DisplayCutout;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
+import android.view.RoundedCorner;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -77,6 +79,9 @@ public class VibeNativeActivity extends NativeActivity {
     public static native void nativeOnImeBackspace(int count);
     public static native void nativeOnImeKey(int keycode);
     public static native void nativeOnKeyboardInset(int inset);
+    public static native void nativeOnScreenGeometry(int safeLeft, int safeTop,
+        int safeRight, int safeBottom, int radiusTopLeft, int radiusTopRight,
+        int radiusBottomRight, int radiusBottomLeft);
     public static native void nativeOnHardwareKey(int keycode, int scancode, int action, int metaState);
     public static native void nativeOnNewIntent();
 
@@ -216,14 +221,14 @@ public class VibeNativeActivity extends NativeActivity {
         };
         if (orientationListener.canDetectOrientation()) orientationListener.enable();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-                @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                    updateAccessoryInset();
-                    return insets;
-                }
-            });
-        }
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                updateScreenGeometry(insets);
+                updateAccessoryInset();
+                return insets;
+            }
+        });
+        root.requestApplyInsets();
         root.getViewTreeObserver().addOnGlobalLayoutListener(
             new ViewTreeObserver.OnGlobalLayoutListener() {
                 @Override public void onGlobalLayout() { updateAccessoryInset(); }
@@ -258,6 +263,41 @@ public class VibeNativeActivity extends NativeActivity {
 
     public int getDeviceOrientationDegrees() {
         return deviceOrientationDegrees;
+    }
+
+    private void updateScreenGeometry(WindowInsets insets) {
+        if (insets == null) return;
+
+        int safeLeft = 0, safeTop = 0, safeRight = 0, safeBottom = 0;
+        DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+            safeLeft = cutout.getSafeInsetLeft();
+            safeTop = cutout.getSafeInsetTop();
+            safeRight = cutout.getSafeInsetRight();
+            safeBottom = cutout.getSafeInsetBottom();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets waterfall = cutout.getWaterfallInsets();
+                safeLeft = Math.max(safeLeft, waterfall.left);
+                safeTop = Math.max(safeTop, waterfall.top);
+                safeRight = Math.max(safeRight, waterfall.right);
+                safeBottom = Math.max(safeBottom, waterfall.bottom);
+            }
+        }
+
+        int topLeft = 0, topRight = 0, bottomRight = 0, bottomLeft = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            RoundedCorner corner = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+            if (corner != null) topLeft = corner.getRadius();
+            corner = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
+            if (corner != null) topRight = corner.getRadius();
+            corner = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT);
+            if (corner != null) bottomRight = corner.getRadius();
+            corner = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
+            if (corner != null) bottomLeft = corner.getRadius();
+        }
+
+        nativeOnScreenGeometry(safeLeft, safeTop, safeRight, safeBottom,
+            topLeft, topRight, bottomRight, bottomLeft);
     }
 
     private void configureFullscreenWindow() {

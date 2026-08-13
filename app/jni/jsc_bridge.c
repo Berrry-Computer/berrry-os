@@ -3643,6 +3643,22 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, screen, "w", sw);
     set_prop_number(ctx, screen, "h", sh);
     set_prop_number(ctx, screen, "dpi", dpi);
+    JNIScreenGeometry geometry = {0};
+    jni_bridge_screen_geometry(&geometry);
+    int corner_radius = geometry.radius_top_left;
+    if (geometry.radius_top_right > corner_radius) corner_radius = geometry.radius_top_right;
+    if (geometry.radius_bottom_right > corner_radius) corner_radius = geometry.radius_bottom_right;
+    if (geometry.radius_bottom_left > corner_radius) corner_radius = geometry.radius_bottom_left;
+    set_prop_number(ctx, screen, "safeInsetLeft", geometry.safe_left);
+    set_prop_number(ctx, screen, "safeInsetTop", geometry.safe_top);
+    set_prop_number(ctx, screen, "safeInsetRight", geometry.safe_right);
+    set_prop_number(ctx, screen, "safeInsetBottom", geometry.safe_bottom);
+    set_prop_number(ctx, screen, "cornerRadius", corner_radius);
+    set_prop_number(ctx, screen, "cornerRadiusTopLeft", geometry.radius_top_left);
+    set_prop_number(ctx, screen, "cornerRadiusTopRight", geometry.radius_top_right);
+    set_prop_number(ctx, screen, "cornerRadiusBottomRight", geometry.radius_bottom_right);
+    set_prop_number(ctx, screen, "cornerRadiusBottomLeft", geometry.radius_bottom_left);
+    set_prop_bool(ctx, screen, "roundedCorners", corner_radius > 0);
     set_prop_value(ctx, env, "screen", screen);
     set_prop_number(ctx, env, "scale", scale);
 

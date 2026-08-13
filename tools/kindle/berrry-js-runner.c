@@ -403,6 +403,11 @@ typedef struct {
     int screen_dpi;
     int screen_w_mm;
     int screen_h_mm;
+    int screen_corner_radius;
+    int screen_safe_left;
+    int screen_safe_top;
+    int screen_safe_right;
+    int screen_safe_bottom;
     char dpi_source[32];
     HitZone hit_zones[MAX_HIT_ZONES];
     int hit_zone_count;
@@ -2466,6 +2471,17 @@ static void init_screen_metrics(Runner *r, const Options *opts) {
     r->screen_dpi = dpi > 0 ? dpi : 160;
     r->screen_w_mm = r->screen_dpi > 0 ? round_double((double)r->width * 25.4 / (double)r->screen_dpi) : 0;
     r->screen_h_mm = r->screen_dpi > 0 ? round_double((double)r->height * 25.4 / (double)r->screen_dpi) : 0;
+    r->screen_corner_radius = parse_positive_int(getenv("BERRRY_SCREEN_CORNER_RADIUS"));
+    const char *safe = getenv("BERRRY_SCREEN_SAFE_INSETS");
+    if (safe) {
+        int left = 0, top = 0, right = 0, bottom = 0;
+        if (sscanf(safe, "%d,%d,%d,%d", &left, &top, &right, &bottom) == 4) {
+            r->screen_safe_left = left > 0 ? left : 0;
+            r->screen_safe_top = top > 0 ? top : 0;
+            r->screen_safe_right = right > 0 ? right : 0;
+            r->screen_safe_bottom = bottom > 0 ? bottom : 0;
+        }
+    }
 }
 
 static int write_pgm(Runner *r, const char *path) {
@@ -7190,6 +7206,16 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, screen, "physicalWidthMm", JS_NewInt32(ctx, r->screen_w_mm));
     JS_SetPropertyStr(ctx, screen, "physicalHeightMm", JS_NewInt32(ctx, r->screen_h_mm));
     JS_SetPropertyStr(ctx, screen, "dpiSource", JS_NewString(ctx, r->dpi_source));
+    JS_SetPropertyStr(ctx, screen, "safeInsetLeft", JS_NewInt32(ctx, r->screen_safe_left));
+    JS_SetPropertyStr(ctx, screen, "safeInsetTop", JS_NewInt32(ctx, r->screen_safe_top));
+    JS_SetPropertyStr(ctx, screen, "safeInsetRight", JS_NewInt32(ctx, r->screen_safe_right));
+    JS_SetPropertyStr(ctx, screen, "safeInsetBottom", JS_NewInt32(ctx, r->screen_safe_bottom));
+    JS_SetPropertyStr(ctx, screen, "cornerRadius", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusTopLeft", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusTopRight", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomRight", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomLeft", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "roundedCorners", JS_NewBool(ctx, r->screen_corner_radius > 0));
     JS_SetPropertyStr(ctx, env, "screen", screen);
 
     JSValue metrics = JS_NewObject(ctx);
@@ -10847,6 +10873,9 @@ int main(int argc, char **argv) {
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
     printf("screen_dpi=%d scale=%.3f source=%s physical=%dx%dmm\n",
            r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
+    printf("screen_geometry=corner:%d safe:%d,%d,%d,%d\n",
+           r.screen_corner_radius, r.screen_safe_left, r.screen_safe_top,
+           r.screen_safe_right, r.screen_safe_bottom);
     printf("refresh=%s full_first=%d full_every=%d\n",
            refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
     printf("hot_reload=%d interval_ms=%d force_poll=%d\n",

@@ -2590,6 +2590,8 @@ static int drain_proxy_queue(void) {
 static InputState* g_ime_input = NULL;
 static int* g_ime_needs_render = NULL;
 static int g_keyboard_inset = 0;
+static JNIScreenGeometry g_screen_geometry;
+static pthread_mutex_t g_screen_geometry_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* Widgets express keyboard visibility as render-time state, so a focused
  * editor may call showKeyboard() every frame. Android Back dismisses the IME
  * without changing that widget state; issuing another show immediately makes
@@ -2711,6 +2713,47 @@ static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
     pthread_mutex_unlock(&g_input_mutex);
 }
 
+static void JNICALL on_screen_geometry(JNIEnv* env, jclass cls,
+        jint safe_left, jint safe_top, jint safe_right, jint safe_bottom,
+        jint radius_top_left, jint radius_top_right,
+        jint radius_bottom_right, jint radius_bottom_left) {
+    (void)env; (void)cls;
+    int values[8] = {
+        safe_left, safe_top, safe_right, safe_bottom,
+        radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left
+    };
+    for (int i = 0; i < 8; i++) {
+        if (values[i] < 0) values[i] = 0;
+    }
+
+    JNIScreenGeometry next = {
+        .safe_left = values[0],
+        .safe_top = values[1],
+        .safe_right = values[2],
+        .safe_bottom = values[3],
+        .radius_top_left = values[4],
+        .radius_top_right = values[5],
+        .radius_bottom_right = values[6],
+        .radius_bottom_left = values[7],
+    };
+
+    pthread_mutex_lock(&g_screen_geometry_mutex);
+    int changed = memcmp(&g_screen_geometry, &next, sizeof(next)) != 0;
+    g_screen_geometry = next;
+    pthread_mutex_unlock(&g_screen_geometry_mutex);
+
+    pthread_mutex_lock(&g_input_mutex);
+    if (changed && g_ime_needs_render) *g_ime_needs_render = 1;
+    pthread_mutex_unlock(&g_input_mutex);
+
+    if (changed) {
+        LOGI("Screen geometry safe=%d,%d,%d,%d radii=%d,%d,%d,%d",
+             next.safe_left, next.safe_top, next.safe_right, next.safe_bottom,
+             next.radius_top_left, next.radius_top_right,
+             next.radius_bottom_right, next.radius_bottom_left);
+    }
+}
+
 static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
         jint scancode, jint action, jint meta_state) {
     (void)env; (void)cls;
@@ -2745,6 +2788,7 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnImeBackspace", "(I)V",                  (void*)ime_on_backspace },
         { "nativeOnImeKey",       "(I)V",                  (void*)ime_on_key       },
         { "nativeOnKeyboardInset", "(I)V",                  (void*)on_keyboard_inset },
+        { "nativeOnScreenGeometry", "(IIIIIIII)V",           (void*)on_screen_geometry },
         { "nativeOnHardwareKey",  "(IIII)V",               (void*)on_hardware_key  },
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
     };
@@ -2820,10 +2864,22 @@ void jni_bridge_rearm_keyboard(void) {
 
 int jni_bridge_keyboard_inset(void) { return g_keyboard_inset; }
 
+void jni_bridge_screen_geometry(JNIScreenGeometry* out) {
+    if (!out) return;
+    /* Separate from g_input_mutex: build_env calls this while render already
+     * holds the input lock, while WindowInsets arrives on Android's UI thread. */
+    pthread_mutex_lock(&g_screen_geometry_mutex);
+    *out = g_screen_geometry;
+    pthread_mutex_unlock(&g_screen_geometry_mutex);
+}
+
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;
 
     __atomic_store_n(&g_keyboard_show_latched, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_screen_geometry_mutex);
+    memset(&g_screen_geometry, 0, sizeof(g_screen_geometry));
+    pthread_mutex_unlock(&g_screen_geometry_mutex);
     g_vm = app->activity->vm;
     memset(g_handles, 0, sizeof(g_handles));
     g_pending_count = 0;

@@ -8,6 +8,17 @@
 
 #define JNI_BRIDGE_MAX_HANDLES 256
 
+typedef struct {
+    int safe_left;
+    int safe_top;
+    int safe_right;
+    int safe_bottom;
+    int radius_top_left;
+    int radius_top_right;
+    int radius_bottom_right;
+    int radius_bottom_left;
+} JNIScreenGeometry;
+
 void jni_bridge_init(struct android_app* app);
 void jni_bridge_destroy(void);
 
@@ -26,6 +37,7 @@ void jni_bridge_hide_keyboard(void);
  * undone. */
 void jni_bridge_rearm_keyboard(void);
 int jni_bridge_keyboard_inset(void);
+void jni_bridge_screen_geometry(JNIScreenGeometry* out);
 
 /* Dispatch completed async JNI results. Called from main loop. Returns count. */
 int jni_bridge_pump(void);

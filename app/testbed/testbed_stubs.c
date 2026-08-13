@@ -32,6 +32,9 @@ void jni_bridge_show_keyboard(const char* mode) { (void)mode; }
 void jni_bridge_hide_keyboard(void) {}
 void jni_bridge_rearm_keyboard(void) {}
 int  jni_bridge_keyboard_inset(void) { return 0; }
+void jni_bridge_screen_geometry(JNIScreenGeometry* out) {
+    if (out) *out = (JNIScreenGeometry){0};
+}
 int  jni_bridge_pump(void) { return 0; }
 /* Headless: there's no JavaVM. But if the testbed installed a JS fake
  * (globalThis.__tbMakeJni, from --fakes), set env.jni = __tbMakeJni(env) so

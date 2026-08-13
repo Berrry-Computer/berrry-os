@@ -140,9 +140,19 @@ function uiCompactPagerHeight(env) {
 }
 
 function uiRoundedCornerSafeInset(env) {
+  var screen = env && env.screen ? env.screen : null;
+  var system = env && env.system ? env.system : null;
+  var radius = 0;
+  if (screen) {
+    radius = Math.max(screen.cornerRadius || 0,
+      screen.cornerRadiusTopLeft || 0, screen.cornerRadiusTopRight || 0,
+      screen.cornerRadiusBottomRight || 0, screen.cornerRadiusBottomLeft || 0);
+  }
+  if (system) radius = Math.max(radius, system.cornerRadius || 0);
+  if (radius > 0) return Math.max(PAD, Math.round(radius));
+
   var hasRoundedCorners =
-    !!(env && env.screen && (env.screen.roundedCorners || env.screen.cornerRadius > 0)) ||
-    !!(env && env.system && (env.system.roundedCorners || env.system.cornerRadius > 0));
+    !!(screen && screen.roundedCorners) || !!(system && system.roundedCorners);
   if (!hasRoundedCorners) return PAD;
 
   var w = env && env.w ? env.w : 0;
@@ -153,16 +163,32 @@ function uiRoundedCornerSafeInset(env) {
   return Math.max(PAD * 2, Math.round(basis * 0.12));
 }
 
+function uiScreenSafeInset(env, edge) {
+  var screen = env && env.screen ? env.screen : null;
+  if (!screen) return 0;
+  var suffix = edge.charAt(0).toUpperCase() + edge.slice(1);
+  return Math.max(0, Math.round(screen['safeInset' + suffix] || 0));
+}
+
+function uiBottomCornerRadius(env) {
+  var screen = env && env.screen ? env.screen : null;
+  if (!screen) return uiRoundedCornerSafeInset(env);
+  var radius = Math.max(screen.cornerRadiusBottomLeft || 0,
+                        screen.cornerRadiusBottomRight || 0);
+  return radius > 0 ? Math.round(radius) : uiRoundedCornerSafeInset(env);
+}
+
 function uiFooterBottomPad(env) {
   var edgePad = GAP;
   // Square screens should keep the pager's own top/bottom padding balanced.
   // Rounded-corner screens get extra clearance for fixed footer chrome.
-  var cornerPad = Math.floor(uiRoundedCornerSafeInset(env) * 0.25);
-  return Math.max(edgePad, cornerPad);
+  var cornerPad = Math.floor(uiBottomCornerRadius(env) * 0.25);
+  return Math.max(edgePad, cornerPad, uiScreenSafeInset(env, 'bottom'));
 }
 
 function uiFooterHorizontalInset(env) {
-  return Math.max(PAD, uiRoundedCornerSafeInset(env));
+  return Math.max(PAD, uiBottomCornerRadius(env),
+                  uiScreenSafeInset(env, 'left'), uiScreenSafeInset(env, 'right'));
 }
 
 // ── Stipple / hatch fills ──
