@@ -1418,6 +1418,18 @@ interceptor:
   `Navigate back`; before it, the JS pop came first and the runtime's pop was
   swallowed only because the terminal happened to sit at depth 1.
 
+- **Android key UP must not replay key DOWN.** `input_handle_key()` ignored
+  `ACTION_UP`, but `vibe_handle_input()` still dispatched after that no-op. If
+  DOWN and UP arrived before the render loop cleared the input pulse, the UP
+  callback delivered the still-live DOWN a second time against already changed
+  state. The phone exposed it in every hybrid Back screen: DOWN closed Browser
+  tabs / Contacts add / Email compose / Event Edit title with `claimed=1`, then
+  UP saw the restored parent state and popped it with `claimed=0`. Dispatching
+  only non-repeat `ACTION_DOWN` events fixes both Back and ordinary duplicate
+  key delivery; the Java activity already used the same rule. Hardware proof:
+  each of those four screens now logs one `key down raw`, one `claimed=1`, no
+  `Navigate back`, and remains on its parent view.
+
 **Decided: at depth 0, go home.** Not exit — the app is the launcher (the
 manifest declares HOME), so leaving it is meaningless. Back from a
 depth-1 screen returns to the launcher; Back *on* the launcher is a no-op,

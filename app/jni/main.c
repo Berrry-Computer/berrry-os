@@ -954,7 +954,8 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
          * widget listens for those key names, so this is transparent elsewhere. */
         if (keycode == AKEYCODE_VOLUME_UP || keycode == AKEYCODE_VOLUME_DOWN ||
             keycode == AKEYCODE_VOLUME_MUTE) {
-            if (AKeyEvent_getRepeatCount(event) == 0) {
+            if (AKeyEvent_getRepeatCount(event) == 0 &&
+                AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN) {
                 input_handle_key(&vibe->input, keycode, AKeyEvent_getScanCode(event),
                                  AKeyEvent_getAction(event), AKeyEvent_getMetaState(event));
                 update_render_after_input(vibe, 1);
@@ -965,7 +966,12 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
         int32_t action = AKeyEvent_getAction(event);
         int32_t repeat = AKeyEvent_getRepeatCount(event);
         int32_t meta = AKeyEvent_getMetaState(event);
-        if (repeat == 0) {
+        /* input_handle_key() intentionally ignores ACTION_UP. Do not dispatch
+         * after that no-op: DOWN and UP can both arrive before the render loop
+         * clears the pulse, so dispatching UP would replay the DOWN event
+         * against state already changed by its first delivery. A claimed Back
+         * could close a sub-view on DOWN, then pop the screen on UP. */
+        if (repeat == 0 && action == AKEY_EVENT_ACTION_DOWN) {
             input_handle_key(&vibe->input, keycode, scancode, action, meta);
             update_render_after_input(vibe, 1);
         }
