@@ -62,6 +62,13 @@ int layer_engine_hit_test(LayerEngine* engine, int x, int y,
                           char* owner, size_t owner_size);
 int layer_engine_present(LayerEngine* engine, const char* owner, const char* key,
                          LayerTarget* out);
+/* Interactive paging inside a clipped viewport. swipe() tracks a horizontal
+ * drag without a JS repaint; reveal() preserves the outgoing pixels before JS
+ * renders the neighbor; end() settles or cancels the already-visible pair.
+ * GLES only; callers retain their existing snap behavior when these fail. */
+int layer_engine_swipe(LayerEngine* engine, float dx, int y, int h);
+int layer_engine_swipe_reveal(LayerEngine* engine, int direction);
+int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
 /* Android fast-refresh backend. The CPU framebuffer remains the immediate

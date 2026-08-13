@@ -1,9 +1,9 @@
 // PRESENT Lab — one paged tour of the retained-layer engine.
 //
 // Immediate-mode JS draws each page's stage once. Cached card layers then move,
-// rotate, scale and fade in C. Swiping pages also exercises the shared page
-// control: its selected dot is a retained spring on fast-refresh panels and a
-// static snapped dot on e-ink.
+// rotate, scale and fade in C. On fast-refresh panels, the whole composed scene
+// tracks a horizontal drag and settles at vsync; e-ink retains one-refresh page
+// snaps. The selected dot follows through the same retained engine.
 
 var DEMOS = [
   { title: 'Constellation', action: 'Shuffle', copy: 'Catch a moving card. Touch follows what is on glass.' },
@@ -34,14 +34,110 @@ module.exports = {
     var self = this;
     return eachInputEvent(env, events, function() {
       var s = env.state;
+      var drag = env.input.drag || {};
+      var swipe = env.input.swipe || {};
+      var pageGesture = env.cache('presentLabPageGesture') || null;
+      var swipeRegion = env.cache('presentLabSwipeRegion') || { y: 0, h: env.h };
+      var canSceneSwipe = env.layers && typeof env.layers.swipe === 'function' &&
+                          typeof env.layers.swipeReveal === 'function' &&
+                          typeof env.layers.swipeEnd === 'function';
+
+      // Live horizontal paging is intentionally app-specific for now: it is a
+      // visible stress test for the compositor's full-scene gesture primitive,
+      // while the shared page helper remains a cheap one-refresh control for
+      // e-ink and software-only hosts.
+      if (drag.active) {
+        var dragDx = (drag.x || 0) - (drag.startX || 0);
+        var dragDy = (drag.y || 0) - (drag.startY || 0);
+        if (pageGesture) {
+          pageGesture.dx = dragDx;
+          env.cache('presentLabPageGesture', pageGesture);
+          if (canSceneSwipe && env.layers.swipe(dragDx, swipeRegion.y, swipeRegion.h)) {
+            return claimed(false);
+          }
+        } else if (Math.abs(dragDx) > 10 && Math.abs(dragDx) > Math.abs(dragDy) * 1.15) {
+          var dragStep = dragDx < 0 ? 1 : -1;
+          var dragTo = ((s.demoPage + dragStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
+          if (canSceneSwipe &&
+              env.layers.swipe(dragDx, swipeRegion.y, swipeRegion.h) &&
+              env.layers.swipeReveal(dragStep)) {
+            pageGesture = { from: s.demoPage, to: dragTo, direction: dragStep, dx: dragDx };
+            env.cache('presentLabPageGesture', pageGesture);
+            env.cache('presentLabHeaderTransition', {
+              from: s.demoPage, to: dragTo, direction: dragStep, cancel: false
+            });
+            // Render the neighbor now, while the finger is still down. The
+            // compositor retained the outgoing scene before this state change.
+            s.demoPage = dragTo;
+            return claimed(true);
+          }
+        }
+      }
+
+      if ((swipe.active || drag.ended) && pageGesture) {
+        var threshold = Math.max(72, Math.round(env.w * 0.16));
+        var sameDirection = pageGesture.direction > 0 ? pageGesture.dx < 0 : pageGesture.dx > 0;
+        var flingMatches = swipe.active &&
+          ((pageGesture.direction > 0 && swipe.dir === 'left') ||
+           (pageGesture.direction < 0 && swipe.dir === 'right'));
+        var commitPage = sameDirection &&
+          (Math.abs(pageGesture.dx) >= threshold || flingMatches);
+        env.layers.swipeEnd(commitPage ? pageGesture.direction : 0);
+        if (!commitPage) {
+          s.demoPage = pageGesture.from;
+          env.cache('presentLabHeaderTransition', {
+            from: pageGesture.from, to: pageGesture.to,
+            direction: pageGesture.direction, cancel: true
+          });
+        }
+        env.cache('presentLabPageGesture', null);
+        // A committed page is already the live scene; only cancellation needs
+        // one render to restore the original live page behind its snapshot.
+        return claimed(!commitPage);
+      }
+
+      if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right')) {
+        var flingStep = swipe.dir === 'left' ? 1 : -1;
+        if (canSceneSwipe &&
+            env.layers.swipe(0, swipeRegion.y, swipeRegion.h) &&
+            env.layers.swipeReveal(flingStep) && env.layers.swipeEnd(flingStep)) {
+          s.demoPage = ((s.demoPage + flingStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
+          return claimed(true);
+        }
+      }
+
+      if (pageGesture && env.input.touch && env.input.touch.type === 'cancel') {
+        if (canSceneSwipe) env.layers.swipeEnd(0);
+        s.demoPage = pageGesture.from;
+        env.cache('presentLabHeaderTransition', {
+          from: pageGesture.from, to: pageGesture.to,
+          direction: pageGesture.direction, cancel: true
+        });
+        env.cache('presentLabPageGesture', null);
+        return claimed(true);
+      }
+
+      var beforePage = s.demoPage;
       var nav = pageListInput(env, {
         stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
       });
-      if (nav.handled) return { handled: true, repaint: nav.changed };
+      if (nav.handled) {
+        if (nav.changed) {
+          var forward = env.input.hit === '_page_next' ||
+                        env.input.key === 'ArrowRight' || env.input.key === 'ArrowDown';
+          env.cache('presentLabHeaderTransition', {
+            from: beforePage, to: s.demoPage, direction: forward ? 1 : -1, cancel: false
+          });
+        }
+        return { handled: true, repaint: nav.changed };
+      }
 
       if (env.input.text >= '1' && env.input.text <= String(DEMOS.length)) {
         var next = parseInt(env.input.text, 10) - 1;
         var changed = next !== s.demoPage;
+        if (changed) env.cache('presentLabHeaderTransition', {
+          from: s.demoPage, to: next, direction: next > s.demoPage ? 1 : -1, cancel: false
+        });
         s.demoPage = next;
         return { handled: true, repaint: changed };
       }
@@ -233,11 +329,15 @@ module.exports = {
     env.state.demoPage = page;
     var demo = DEMOS[page];
     var headerBottom = drawHeader(ctx, env, 'PRESENT Lab', {
-      action: { label: demo.action, id: 'demo_action', filled: true }
+      action: { label: demo.action, id: 'demo_action', filled: true, reserveOnly: true }
     });
+    this._drawHeaderAction(ctx, env, page);
 
     var pagerH = uiCompactPagerHeight(env);
     var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
+    env.cache('presentLabSwipeRegion', {
+      y: headerBottom, h: Math.max(1, pagerY - headerBottom)
+    });
     var copyH = FONT.small * 2 + GAP * 3;
     var titleY = headerBottom + GAP * 2;
     var bodyY = titleY + FONT.title + GAP * 2;
@@ -266,6 +366,82 @@ module.exports = {
     ctx.setColor('#111111');
     this._drawFps(ctx, env, titleY);
     drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY, env.w - PAD * 2, pagerH);
+  },
+
+  _headerActionRect(ctx, env, page) {
+    ctx.setFont(FONT.back);
+    var m = ctx.measureText(DEMOS[page].action);
+    var h = FONT.back + 14;
+    var w = Math.ceil(m.width) + 24;
+    return {
+      cx: env.w - PAD - w / 2,
+      cy: uiHeaderTopInset(env) + PAD - 4 + h / 2,
+      w: w, h: h
+    };
+  },
+
+  _headerActionCard(env, page, rect, hit, initial) {
+    env.layers.card('chrome:action:' + page, {
+      cx: initial ? initial.cx : rect.cx,
+      cy: initial ? initial.cy : rect.cy,
+      w: rect.w, h: rect.h, radius: 0,
+      fill: '#111111', border: '#111111',
+      label: DEMOS[page].action, labelColor: '#FFFFFF', fontSize: FONT.back,
+      opacity: initial && initial.opacity != null ? initial.opacity : 1,
+      hit: hit ? 'demo_action' : '', z: 31000
+    });
+  },
+
+  _drawHeaderAction(ctx, env, page) {
+    if (!env.layers || isEinkSlow(env)) {
+      // E-ink keeps one-refresh semantics; drawHeader reserved the geometry,
+      // so paint the static action directly with the same dimensions.
+      var sr = this._headerActionRect(ctx, env, page);
+      ctx.setColor('#111111');
+      ctx.fillRect(sr.cx - sr.w / 2, sr.cy - sr.h / 2, sr.w, sr.h);
+      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.back);
+      var sm = ctx.measureText(DEMOS[page].action);
+      ctx.fillText(DEMOS[page].action, sr.cx - sm.width / 2, sr.cy - sm.height / 2);
+      ctx.setColor('#111111');
+      return;
+    }
+
+    var tr = env.cache('presentLabHeaderTransition');
+    if (!tr || tr.from === tr.to) {
+      var r = this._headerActionRect(ctx, env, page);
+      this._headerActionCard(env, page, r, true, null);
+      return;
+    }
+
+    var fromRect = this._headerActionRect(ctx, env, tr.from);
+    var toRect = this._headerActionRect(ctx, env, tr.to);
+    var lift = Math.max(10, Math.round(fromRect.h * 0.24));
+    this._headerActionCard(env, tr.from, fromRect, tr.cancel, null);
+    this._headerActionCard(env, tr.to, toRect, !tr.cancel, null);
+
+    if (tr.cancel) {
+      env.layers.to('chrome:action:' + tr.from, {
+        cx: fromRect.cx, cy: fromRect.cy, opacity: 1, duration: 190, ease: 'ease'
+      });
+      env.layers.to('chrome:action:' + tr.to, {
+        cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
+        opacity: 0, duration: 160, ease: 'ease'
+      });
+    } else {
+      // Reset the incoming label just off its slot before animating it in.
+      env.layers.to('chrome:action:' + tr.to, {
+        cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
+        opacity: 0, duration: 0
+      });
+      env.layers.to('chrome:action:' + tr.from, {
+        cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
+        opacity: 0, duration: 160, ease: 'ease'
+      });
+      env.layers.to('chrome:action:' + tr.to, {
+        cx: toRect.cx, cy: toRect.cy, opacity: 1, duration: 210, ease: 'ease'
+      });
+    }
+    env.cache('presentLabHeaderTransition', null);
   },
 
   _drawFps(ctx, env, titleY) {

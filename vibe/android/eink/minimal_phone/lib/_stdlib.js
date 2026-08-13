@@ -738,10 +738,14 @@ function drawHeader(ctx, env, title, opts) {
       var afill = act.filled ? !ap : ap;
       // Header actions are borderless by default — like Back, just text/icon
       // with fill-on-press feedback. Pass {filled:true} for a solid button.
-      if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
-      if (act.icon) drawIcon(ctx, act.icon, ax, ay, aw, ah);
-      else ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
-      if (afill) ctx.setColor('#000000');
+      // reserveOnly keeps the exact layout + hit zone while a retained layer
+      // supplies animated pixels (used by PRESENT Lab's changing page action).
+      if (!act.reserveOnly) {
+        if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
+        if (act.icon) drawIcon(ctx, act.icon, ax, ay, aw, ah);
+        else ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
+        if (afill) ctx.setColor('#000000');
+      }
       if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
       ar = ax - GAP;
       actionsLeft = ax;

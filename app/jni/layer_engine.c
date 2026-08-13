@@ -65,12 +65,21 @@ struct LayerEngine {
     EGLContext egl_context;
     GLuint gpu_program;
     GLuint gpu_base_texture;
+    GLuint gpu_swipe_texture;
     GLint gpu_pos;
     GLint gpu_uv;
     GLint gpu_sampler;
     GLint gpu_opacity;
     int gpu_base_w, gpu_base_h;
     int gpu_ready;
+    float swipe_x;
+    LayerAnim swipe_anim;
+    int swipe_dragging;
+    int swipe_snapshot_valid;
+    int swipe_commit_pending;
+    int swipe_transition_active;
+    int swipe_direction;
+    int swipe_y, swipe_h;
 };
 
 static void gpu_delete_layer_texture(LayerEngine* e, Layer* l) {
@@ -134,6 +143,8 @@ static int advance_layer(Layer* l, int64_t now_ms) {
 }
 
 static int any_active(const LayerEngine* e) {
+    if (e->swipe_anim.active || e->swipe_commit_pending || e->swipe_transition_active)
+        return 1;
     for (int i = 0; i < e->count; i++)
         for (int f = 0; f < 5; f++) if (e->layers[i].anim[f].active) return 1;
     return 0;
@@ -284,6 +295,17 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     }
     /* Keep base_valid when the last layer is removed outside a full render:
      * the next native-only frame must restore that background to erase it. */
+    /* The swipe viewport is a scene-level operation, not a layer owned by one
+     * widget. Any owner teardown can invalidate its live scene, so cancel it
+     * unconditionally instead of letting a captured page leak into the next
+     * screen while unrelated chrome layers keep e->count nonzero. */
+    e->swipe_x = 0;
+    e->swipe_anim.active = 0;
+    e->swipe_dragging = 0;
+    e->swipe_commit_pending = 0;
+    e->swipe_transition_active = 0;
+    e->swipe_snapshot_valid = 0;
+    e->swipe_y = e->swipe_h = 0;
 }
 
 int layer_engine_needs_frame(const LayerEngine* e) {
@@ -522,6 +544,7 @@ void layer_engine_gpu_detach(LayerEngine* e) {
                 e->layers[i].gpu_dirty = 1;
             }
             if (e->gpu_base_texture) glDeleteTextures(1, &e->gpu_base_texture);
+            if (e->gpu_swipe_texture) glDeleteTextures(1, &e->gpu_swipe_texture);
             if (e->gpu_program) glDeleteProgram(e->gpu_program);
             eglMakeCurrent(e->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         }
@@ -535,8 +558,16 @@ void layer_engine_gpu_detach(LayerEngine* e) {
     e->egl_context = EGL_NO_CONTEXT;
     e->gpu_program = 0;
     e->gpu_base_texture = 0;
+    e->gpu_swipe_texture = 0;
     e->gpu_base_w = e->gpu_base_h = 0;
     e->gpu_ready = 0;
+    e->swipe_x = 0;
+    e->swipe_anim.active = 0;
+    e->swipe_dragging = 0;
+    e->swipe_snapshot_valid = 0;
+    e->swipe_commit_pending = 0;
+    e->swipe_transition_active = 0;
+    e->swipe_y = e->swipe_h = 0;
 }
 
 int layer_engine_gpu_attach(LayerEngine* e, ANativeWindow* window) {
@@ -605,9 +636,8 @@ static int upload_layer(Layer* l) {
     return glGetError() == GL_NO_ERROR;
 }
 
-static void draw_texture(LayerEngine* e, GLuint texture, const GLfloat pos[8],
-                         float opacity, int blend) {
-    static const GLfloat uv[8] = { 0,0, 0,1, 1,0, 1,1 };
+static void draw_texture_uv(LayerEngine* e, GLuint texture, const GLfloat pos[8],
+                            const GLfloat uv[8], float opacity, int blend) {
     if (blend) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -619,7 +649,23 @@ static void draw_texture(LayerEngine* e, GLuint texture, const GLfloat pos[8],
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-static void layer_vertices(const LayerEngine* e, const Layer* l, GLfloat out[8]) {
+static void draw_texture(LayerEngine* e, GLuint texture, const GLfloat pos[8],
+                         float opacity, int blend) {
+    static const GLfloat uv[8] = { 0,0, 0,1, 1,0, 1,1 };
+    draw_texture_uv(e, texture, pos, uv, opacity, blend);
+}
+
+static void full_scene_vertices(const LayerEngine* e, float offset_x, GLfloat out[8]) {
+    float dx = offset_x * 2.0f / e->fb->w;
+    const GLfloat p[8] = { -1,1, -1,-1, 1,1, 1,-1 };
+    for (int i = 0; i < 4; i++) {
+        out[i * 2] = p[i * 2] + dx;
+        out[i * 2 + 1] = p[i * 2 + 1];
+    }
+}
+
+static void layer_vertices(const LayerEngine* e, const Layer* l, float offset_x,
+                           GLfloat out[8]) {
     float angle = l->present[3] * (float)M_PI / 180.0f;
     float c = cosf(angle), s = sinf(angle), scale = l->present[2];
     const float local[8] = {
@@ -628,25 +674,34 @@ static void layer_vertices(const LayerEngine* e, const Layer* l, GLfloat out[8])
     };
     for (int i = 0; i < 4; i++) {
         float lx = local[i*2] * scale, ly = local[i*2+1] * scale;
-        float x = l->present[0] + c*lx - s*ly;
+        float x = l->present[0] + offset_x + c*lx - s*ly;
         float y = l->present[1] + s*lx + c*ly;
         out[i*2] = x * 2.0f / e->fb->w - 1.0f;
         out[i*2+1] = 1.0f - y * 2.0f / e->fb->h;
     }
 }
 
-static int gpu_draw(LayerEngine* e, int include_layers) {
+static int gpu_prepare_draw(LayerEngine* e) {
     if (!e || !e->gpu_ready) return 0;
-    if (!eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context)) return 0;
+    if (!eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context))
+        return 0;
     glViewport(0, 0, e->fb->w, e->fb->h);
-    glClearColor(1, 1, 1, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(e->gpu_program);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(e->gpu_sampler, 0);
     glEnableVertexAttribArray((GLuint)e->gpu_pos);
     glEnableVertexAttribArray((GLuint)e->gpu_uv);
-    static const GLfloat base_pos[8] = { -1,1, -1,-1, 1,1, 1,-1 };
+    return 1;
+}
+
+static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
+                           int clear) {
+    if (clear) {
+        glClearColor(1, 1, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    GLfloat base_pos[8];
+    full_scene_vertices(e, offset_x, base_pos);
     draw_texture(e, e->gpu_base_texture, base_pos, 1.0f, 0);
     if (include_layers) {
         int order[MAX_LAYERS] = {0};
@@ -656,15 +711,92 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
             if (l->present[2] <= .001f || l->present[4] <= .001f) continue;
             if ((l->gpu_dirty || !l->gpu_texture) && !upload_layer(l)) continue;
             GLfloat pos[8];
-            layer_vertices(e, l, pos);
+            layer_vertices(e, l, offset_x, pos);
             draw_texture(e, l->gpu_texture, pos, l->present[4], 1);
         }
     }
+}
+
+static void gpu_finish_draw(LayerEngine* e) {
     glDisableVertexAttribArray((GLuint)e->gpu_pos);
     glDisableVertexAttribArray((GLuint)e->gpu_uv);
+}
+
+static int gpu_capture_swipe_snapshot(LayerEngine* e) {
+    if (!gpu_prepare_draw(e) || !e->gpu_base_texture) return 0;
+    gpu_draw_scene(e, 0, 1, 1);
+    if (!e->gpu_swipe_texture) glGenTextures(1, &e->gpu_swipe_texture);
+    glBindTexture(GL_TEXTURE_2D, e->gpu_swipe_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    /* Drain stale errors without risking an unbounded loop on a lost context. */
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {}
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, e->fb->w, e->fb->h, 0);
+    gpu_finish_draw(e);
+    e->swipe_snapshot_valid = glGetError() == GL_NO_ERROR;
+    return e->swipe_snapshot_valid;
+}
+
+static int gpu_draw(LayerEngine* e, int include_layers) {
+    if (!gpu_prepare_draw(e)) return 0;
+    int swipe_visible = e->swipe_dragging || e->swipe_anim.active ||
+                        e->swipe_commit_pending || e->swipe_transition_active;
+    if (swipe_visible) {
+        /* Chrome is always drawn from the live scene at rest. Only the page
+         * viewport below the header and above the pager is replaced by the
+         * interactive pair. GL scissor uses a bottom-left origin. */
+        gpu_draw_scene(e, 0, include_layers, 1);
+        int sy = e->fb->h - (e->swipe_y + e->swipe_h);
+        if (sy < 0) sy = 0;
+        int sh = e->swipe_h;
+        if (e->swipe_y < 0) sh += e->swipe_y;
+        if (sy + sh > e->fb->h) sh = e->fb->h - sy;
+        if (sh < 0) sh = 0;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, sy, e->fb->w, sh);
+        glClearColor(1, 1, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (e->swipe_transition_active && e->swipe_snapshot_valid) {
+        GLfloat old_pos[8];
+        full_scene_vertices(e, e->swipe_x, old_pos);
+        /* glCopyTexImage2D stores framebuffer row zero at texture v=0, while
+         * CPU-uploaded textures store the visual top there. Flip only the
+         * copied outgoing scene when drawing it back. */
+        static const GLfloat copied_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
+        draw_texture_uv(e, e->gpu_swipe_texture, old_pos, copied_uv, 1.0f, 0);
+        float incoming_x = e->swipe_x + e->swipe_direction * e->fb->w;
+        gpu_draw_scene(e, incoming_x, include_layers, 0);
+    } else if (swipe_visible) {
+        gpu_draw_scene(e, e->swipe_x, include_layers, 0);
+    } else {
+        gpu_draw_scene(e, e->swipe_x, include_layers, 1);
+    }
+    if (swipe_visible) glDisable(GL_SCISSOR_TEST);
+    gpu_finish_draw(e);
     if (!eglSwapBuffers(e->egl_display, e->egl_surface)) return 0;
     e->fb->dirty = 0;
     return 1;
+}
+
+static void advance_swipe(LayerEngine* e, int64_t now_ms) {
+    if (!e->swipe_anim.active) return;
+    float t = e->swipe_anim.duration_ms > 0
+            ? (float)(now_ms - e->swipe_anim.start_ms) / e->swipe_anim.duration_ms : 1.0f;
+    if (t >= 1.0f) {
+        e->swipe_x = e->swipe_anim.to;
+        e->swipe_anim.active = 0;
+        if (e->swipe_transition_active) {
+            e->swipe_transition_active = 0;
+            e->swipe_snapshot_valid = 0;
+            e->swipe_x = 0;
+        }
+        return;
+    }
+    e->swipe_x = e->swipe_anim.from +
+        (e->swipe_anim.to - e->swipe_anim.from) * eased(t, e->swipe_anim.ease);
 }
 
 int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
@@ -677,6 +809,11 @@ int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
     }
     e->dirty |= sample_fps(e, now_ms);
     for (int i = 0; i < e->count; i++) advance_layer(&e->layers[i], now_ms);
+    if (e->swipe_commit_pending) {
+        e->swipe_commit_pending = 0;
+        e->swipe_transition_active = 1;
+    }
+    advance_swipe(e, now_ms);
     e->dirty = 0;
     return gpu_draw(e, 1);
 }
@@ -685,8 +822,62 @@ int layer_engine_gpu_animate_and_present(LayerEngine* e, int64_t now_ms) {
     if (!e || !e->gpu_ready || !e->gpu_base_texture) return 0;
     e->dirty |= sample_fps(e, now_ms);
     for (int i = 0; i < e->count; i++) advance_layer(&e->layers[i], now_ms);
+    advance_swipe(e, now_ms);
     e->dirty = 0;
     return gpu_draw(e, 1);
+}
+
+int layer_engine_swipe(LayerEngine* e, float dx, int y, int h) {
+    if (!e || !e->gpu_ready || (e->swipe_transition_active && !e->swipe_dragging))
+        return 0;
+    float limit = e->fb ? (float)e->fb->w : 0;
+    if (dx < -limit) dx = -limit;
+    if (dx > limit) dx = limit;
+    e->swipe_anim.active = 0;
+    e->swipe_dragging = 1;
+    e->swipe_x = dx;
+    if (y < 0) y = 0;
+    if (h < 1) h = e->fb->h;
+    if (y + h > e->fb->h) h = e->fb->h - y;
+    e->swipe_y = y;
+    e->swipe_h = h;
+    e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_swipe_reveal(LayerEngine* e, int direction) {
+    if (!e || !e->gpu_ready || !e->swipe_dragging || !direction) return 0;
+    if (e->swipe_transition_active || e->swipe_commit_pending) return 1;
+    if (!gpu_capture_swipe_snapshot(e)) return 0;
+    e->swipe_direction = direction < 0 ? -1 : 1;
+    e->swipe_commit_pending = 1;
+    e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
+    if (!e || !e->gpu_ready) return 0;
+    if (direction && !e->swipe_snapshot_valid && !gpu_capture_swipe_snapshot(e))
+        direction = 0;
+    e->swipe_dragging = 0;
+    if (direction) e->swipe_direction = direction;
+    e->swipe_anim.from = e->swipe_x;
+    e->swipe_anim.to = direction ? (float)(-direction * e->fb->w) : 0.0f;
+    e->swipe_anim.start_ms = now_ms;
+    /* A short, distance-aware settle keeps a nearly completed drag from
+     * feeling artificially slow while preserving enough motion for a fling. */
+    float remaining = fabsf(e->swipe_anim.to - e->swipe_anim.from);
+    float fraction = e->fb->w > 0 ? remaining / e->fb->w : 1.0f;
+    int duration = (int)(150.0f + 150.0f * fraction);
+    if (duration < 150) duration = 150;
+    if (duration > 300) duration = 300;
+    e->swipe_anim.duration_ms = duration;
+    e->swipe_anim.ease = LAYER_EASE_IN_OUT;
+    e->swipe_anim.active = fabsf(e->swipe_anim.to - e->swipe_anim.from) > .5f;
+    if (direction && !e->swipe_transition_active) e->swipe_commit_pending = 1;
+    if (!e->swipe_anim.active && !direction) e->swipe_x = 0;
+    e->dirty = 1;
+    return 1;
 }
 
 int layer_engine_gpu_present_base(LayerEngine* e) {

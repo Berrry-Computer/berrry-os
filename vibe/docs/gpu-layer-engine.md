@@ -13,6 +13,9 @@ What exists now:
 env.layers.card(key, contents)    cached CPU texture + retained identity
 env.layers.to(key, target)        C-owned interpolation from live PRESENT
 env.layers.present(key)           current transformed values
+env.layers.swipe(dx, y, h)        clipped page viewport follows a gesture
+env.layers.swipeReveal(direction) retain outgoing while neighbor renders
+env.layers.swipeEnd(direction)    settle/cancel the already-visible pair
 env.layers.clear()                release this widget's retained nodes
 
 GLES compositor                  base texture + cached layer textures/quads
@@ -24,7 +27,13 @@ render liveness                   layers not declared by a full render are freed
 
 `app.present_lab@full()` is the end-to-end proof: four page-controlled demos
 change only native targets (`claimed(false)`), cards continue moving while JS
-sleeps, and taps resolve against current PRESENT transforms. On Android, a
+sleeps, taps resolve against current PRESENT transforms, and horizontal page
+drags move the clipped page viewport under the finger while header and pager
+stay fixed. Once horizontal intent is known, GLES retains the outgoing scene
+and JS renders its neighbor immediately, so both are visible before release;
+release only settles the already-visible pair. Global header/pager chrome stays
+anchored; the page-specific header action uses paired retained layers to
+crossfade/slide forward and reverse gracefully on cancellation. On Android, a
 full JS render uploads one immediate-mode base texture plus any dirty card
 textures; following frames update transforms and draw cached textured quads.
 The attached 1084x2412 LCD device measures 60-61 compositor FPS versus 40-45

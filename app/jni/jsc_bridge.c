@@ -1246,6 +1246,40 @@ static JSValueRef js_layers_present(JSContextRef ctx, JSObjectRef function, JSOb
     return result;
 }
 
+/* env.layers.swipe(dx, y, h) / swipeReveal(direction) / swipeEnd(direction):
+ * translate a clipped page viewport under the finger, retain the outgoing
+ * scene when the neighbor is first rendered, then settle without JS frames. */
+static JSValueRef js_layers_swipe(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeBoolean(ctx, 0);
+    float dx = (float)JSValueToNumber(ctx, args[0], NULL);
+    int y = argc >= 2 ? (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y : 0;
+    int h = argc >= 3 ? (int)JSValueToNumber(ctx, args[2], NULL) : b->fb->h;
+    return JSValueMakeBoolean(ctx, layer_engine_swipe(b->layers, dx, y, h));
+}
+
+static JSValueRef js_layers_swipe_reveal(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeBoolean(ctx, 0);
+    int direction = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (direction < -1) direction = -1;
+    if (direction > 1) direction = 1;
+    return JSValueMakeBoolean(ctx, layer_engine_swipe_reveal(b->layers, direction));
+}
+
+static JSValueRef js_layers_swipe_end(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeBoolean(ctx, 0);
+    int direction = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (direction < -1) direction = -1;
+    if (direction > 1) direction = 1;
+    return JSValueMakeBoolean(ctx,
+        layer_engine_swipe_end(b->layers, direction, now_ms()));
+}
+
 static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -3831,6 +3865,9 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "card", js_layers_card);
     register_func(ctx, layers, "to", js_layers_to);
     register_func(ctx, layers, "present", js_layers_present);
+    register_func(ctx, layers, "swipe", js_layers_swipe);
+    register_func(ctx, layers, "swipeReveal", js_layers_swipe_reveal);
+    register_func(ctx, layers, "swipeEnd", js_layers_swipe_end);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
     set_prop_value(ctx, env, "layers", layers);
