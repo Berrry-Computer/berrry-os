@@ -725,6 +725,22 @@ on every call, so one KUAL toggle flips both the network and sshd. If they ever
 fall out of phase the toggle that raises the network is the one that kills sshd.
 With no pidfile present the next toggle is guaranteed to take the start branch.
 
+## Host input gates
+
+Run against `artifacts/berrry-js-runner-host`; no device needed. Each pins a
+piece of the dispatch contract in `docs/input-event-system.md`:
+
+- `input-dispatch-sweep.sh` — ownership and bubbling across the dev fixtures.
+- `inline-widget-test.sh` — the terminal's inline widgets end to end: a real
+  PTY prints one, a real tap lands on it, the reply returns as PTY input.
+- `modal-host-test.sh` — the fullscreen half of the same contract:
+  `modal_host` + an embedded child, focus published for the child, and the
+  answer travelling out through the caller's result token. Needs the runner's
+  `--cache-shared`, since the host reads its child spec from
+  `cacheShared('_modalData')` and would otherwise render only "No modal data".
+- `back-claim-test.sh` — Back/Escape claim semantics, including that a modal
+  pops exactly once.
+
 ## Hardware input gates
 
 - `kindle-dispatch-gate.sh`: runs the input-dispatch contract on the device

@@ -529,6 +529,16 @@ typedef struct {
      * the equivalent before it, and it is the only way to drive terminal inline
      * widgets in the host runner. */
     int settle_ms;
+    /* --cache-shared '{"k":v}' or a path to a .json file: seed the shared
+     * cache before the first render. Some widgets are only reachable through
+     * it -- modal_host reads its child spec from cacheShared('_modalData')
+     * rather than from params, because a nav push carries only a key -- so
+     * without seeding, the entire modal path (modal_host, pick@full, any
+     * fullscreen inline widget) renders its "nothing to show" branch and
+     * cannot be tested off-device. It is also how a test puts a widget into a
+     * state the runtime would normally establish over several interactions,
+     * e.g. an inline widget already holding focus. */
+    const char *cache_shared_json;
     int duration_ms;
     int report_each_frame;
     int refresh_mode;
@@ -6319,6 +6329,33 @@ static JSValue load_state(JSContext *ctx, const char *path) {
     return state;
 }
 
+/* Accepts either inline JSON (starts with '{') or a path to a .json file, so a
+ * test can seed one small value on the command line without a temp file, and a
+ * fixture too big to quote can still live on disk. Anything unparseable is
+ * reported and degrades to an empty object -- a seed failing silently would
+ * look exactly like the widget ignoring the seed. */
+static JSValue load_seed_object(JSContext *ctx, const char *arg, const char *label) {
+    if (!arg || !*arg) {
+        return JS_NewObject(ctx);
+    }
+    if (arg[0] != '{') {
+        return load_state(ctx, arg);
+    }
+    JSValue parsed = JS_ParseJSON(ctx, arg, strlen(arg), label);
+    if (JS_IsException(parsed)) {
+        fprintf(stderr, "bad %s JSON\n", label);
+        dump_exception(ctx);
+        JS_FreeValue(ctx, parsed);
+        return JS_NewObject(ctx);
+    }
+    if (!JS_IsObject(parsed)) {
+        fprintf(stderr, "%s must be a JSON object\n", label);
+        JS_FreeValue(ctx, parsed);
+        return JS_NewObject(ctx);
+    }
+    return parsed;
+}
+
 static JSValue load_child_state(JSContext *ctx, const char *state_path) {
     char *path = child_state_path_for_state(state_path);
     JSValue out = load_state(ctx, path);
@@ -6369,6 +6406,23 @@ static int save_child_state(JSContext *ctx, JSValueConst env_obj, const char *st
     return rc;
 }
 
+/* The other half of --cache-shared. cacheShared is the only channel some
+ * results ever travel on -- a modal child with no terminal tab replies into
+ * '_result:<token>', and focus lives in '_inlineFocus' -- so without a dump
+ * those runs have no observable outcome at all: the state file shows the
+ * widget's own bookkeeping, never what it published for someone else. */
+static int save_shared_cache(JSContext *ctx, JSValueConst env_obj, const char *state_path) {
+    char *path = state_sidecar_path(state_path, ".shared.json");
+    if (!path) {
+        return 0;
+    }
+    JSValue shared = JS_GetPropertyStr(ctx, env_obj, "_cacheShared");
+    int rc = save_json_value(ctx, shared, path, "shared cache");
+    JS_FreeValue(ctx, shared);
+    free(path);
+    return rc;
+}
+
 static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
     if (!path || !*path) {
         return 0;
@@ -6379,7 +6433,11 @@ static int save_state(JSContext *ctx, JSValueConst env_obj, const char *path) {
     if (rc != 0) {
         return rc;
     }
-    return save_child_state(ctx, env_obj, path);
+    rc = save_child_state(ctx, env_obj, path);
+    if (rc != 0) {
+        return rc;
+    }
+    return save_shared_cache(ctx, env_obj, path);
 }
 
 static ModuleEntry *find_module(Runner *r, const char *path) {
@@ -7077,7 +7135,8 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "capabilities", caps);
 
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
-    JS_SetPropertyStr(ctx, env, "_cacheShared", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_cacheShared",
+                      load_seed_object(ctx, opts->cache_shared_json, "--cache-shared"));
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_embeddedState", load_child_state(ctx, opts->state_path));
     JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
@@ -10081,7 +10140,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -10237,6 +10296,8 @@ static Options parse_options(int argc, char **argv) {
             if (opts.settle_ms < 0) {
                 opts.settle_ms = 0;
             }
+        } else if (strcmp(argv[i], "--cache-shared") == 0 && i + 1 < argc) {
+            opts.cache_shared_json = argv[++i];
         } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
             opts.duration_ms = atoi(argv[++i]);
             if (opts.duration_ms < 0) {

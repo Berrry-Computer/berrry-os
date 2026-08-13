@@ -1039,8 +1039,8 @@ here anyway, because "the first tap on every inline widget does nothing" cannot
 wait for a step that reworks key routing. Defect 2 is independent of all of it
 and was simply a long-standing bug that addressed delivery finally made visible.
 
-Two runner capabilities were added to make any of this testable, and step 6
-needs both:
+Four runner capabilities were added to make any of this testable, and step 6
+needs all of them:
 
 ```
   --settle-ms n   render, wait, render again before input resolves.
@@ -1059,6 +1059,18 @@ needs both:
                   then types, in ONE process. Focus is set from a live
                   touch, so tap-then-type cannot be staged across runs,
                   and id-only steps carry no coordinates.
+
+  --cache-shared  seed cacheShared before the first render (inline
+                  JSON or a .json path), and dump it afterwards to
+                  <state>.shared.json. The modal path was unreachable
+                  without it: modal_host reads its child spec from
+                  cacheShared('_modalData'), because a nav push carries
+                  only a key, so the runner could render nothing but
+                  the "No modal data" branch. The dump is the other
+                  half -- a modal child with no PTY tab replies into
+                  '_result:<token>' and focus lives in '_inlineFocus',
+                  neither of which appears in a state file.
+                  Gate: tools/kindle/modal-host-test.sh
 ```
 
 ## Bubbling: how it actually works
