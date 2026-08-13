@@ -705,8 +705,8 @@ is what lets the layer engine keep JS asleep.
 
 - the broadcast in `env.render`
 - the host-side stash/arm/consume dance (never gets written)
-- `_focused` param threading -> `env.hasFocus()`
-- `terminal@full`'s `inlineFocusRow` bookkeeping
+- `_focused` param threading -> `env.hasFocus()` (done, step 6)
+- `terminal@full`'s `inlineFocusRow` bookkeeping (done, step 6)
 - "a converted host blinds its children" as a category
 
 ## The design, in one picture
@@ -819,8 +819,9 @@ twice.
                                go through handleBack per widget
 
  6  runtime-owned focus        runner + jsc_bridge          M     yes
-    + focus_ring / tab order   drop _focused params,
-    keys -> focus || nav_top     terminal inlineFocusRow
+    keys -> focus || nav_top   dropped _focused params,        DONE
+    tap moves focus, Escape      publishEmbedFocus and the
+    blurs before it pops         terminal's inlineFocusRow
 
  7  hit source -> PRESENT      layer engine                 L     no
     AABB reject + inverse(mat4)  (contract unchanged)
@@ -996,10 +997,11 @@ driving it rather than reading it:
 
     Only the second tap ever worked, and the rename also handed the
     child a fresh state object, discarding anything typed into it.
-    Fix: publishEmbedFocus/hasEmbedFocus in the stdlib -- focus travels
-    out of band through cacheShared, exactly like embed results, and
-    for the same reason. Nothing an embedder tells a child may change
-    what the child IS.
+    First fix: publishEmbedFocus/hasEmbedFocus in the stdlib -- focus
+    travelled out of band through cacheShared, exactly like embed
+    results, and for the same reason. Nothing an embedder tells a child
+    may change what the child IS. Step 6 then deleted that too: focus is
+    runtime state now, and no JS publishes it at all.
 
  2  EVERY ZONE SAT ONE SLOT BELOW ITS BUTTON. registerHitZone added
     env.params._hitOffsetX/Y, which embedders passed alongside the SAME
@@ -1116,6 +1118,73 @@ bubble it did not ask for.
 **Still to do:** Back and Escape do not use this yet. Every widget calls
 `handleBack(env)` itself, which is the special-casing bubbling was meant to
 delete. Routing them through the chain is the visible half of step 5.
+
+### Keyboard focus: runtime-owned (step 6, done)
+
+A key carries no position, so nothing in the zone list can say who it is for.
+Until step 6 each host answered that for itself: the terminal tracked which
+screen row held a focused inline widget and gated its own PTY writes on it,
+`modal_host` published an `_embedId` through `cacheShared`, and children asked
+`hasEmbedFocus()`. Before that, focus was a `_focused` param -- which renamed
+the child mid-tap, because params are the instance identity, and cost the first
+tap on every inline widget.
+
+The runtime owns it now. One owner string, the same identity zones are tagged
+with:
+
+```
+  nothing focused   keys -> nav top                (unchanged for every
+                                                    full-screen widget)
+  tap               focus = owner of the zone under the finger
+                    no zone / a nav-top zone -> blur
+                    a "kbd:x" zone            -> unchanged (see below)
+  key               addressed to the focused owner, exactly as a tap is
+                    addressed to a zone owner: current_hit_owner / hit_owner
+  render            {focus:true} SEEDS focus if nothing holds it
+  Escape            user-set focus absorbs it: blur, no pop
+  end of frame      focus whose owner did not render is dropped
+```
+
+Three details carry the design:
+
+**A key is never addressed by position.** On this panel the soft keyboard is an
+ordinary widget, so a typed character arrives as a tap on a `kbd:x` zone owned
+by `input.keyboard`. Addressing that by position hands the letter to the
+keyboard. So `kbd:` hits are keys, never touches: they route by focus and never
+move it. A tap that resolves no zone at all is still a touch -- it blurs --
+which is why the classifier reads `touch.active`, not just the hit id.
+
+**The nav top steps out of the way.** It runs *before* the children it renders,
+so if it stayed in the path it would swallow every character meant for a
+focused child. When a focused child owns the key, the nav-top dispatch is
+skipped; the child is dispatched during the render, and the nav top still gets
+the event by bubbling if the child declines. This is the whole of the
+terminal's deleted `inlineFocusRow` gate, applied once for every host.
+
+**Lifetime is a frame.** `focus_seen` is cleared before each render pass and set
+when the focused owner renders. A row that scrolled off, a tab that was
+switched away from, an instance a hot reload dropped -- all blur by themselves,
+so no widget has to remember to. That also answers the hot-reload question:
+focus is C state, not JS state, and it survives a JS-only reload exactly as
+long as the widget holding it keeps rendering.
+
+**Escape blurs before it pops**, but only focus the *user* set. One press leaves
+the field, a second leaves the screen; without that, finishing with an inline
+text field would drop you out of the terminal. A host's `{focus:true}` seed is
+tagged differently (`src=seed` in `--dump-zones`) and absorbs nothing, so Escape
+still closes a modal the user never focused by hand.
+
+What JS sees is one call, and it is about drawing, not routing:
+
+```js
+  hasFocus(env)   // stdlib -> env.hasFocus(): draw a caret / highlight
+```
+
+A widget handed a key event may assume the key was meant for it. Hosts hand out
+default focus with `env.render(spec, {focus: true})` and do nothing else.
+
+Gate: `tools/kindle/focus-test.sh` (plus the modal half in
+`modal-host-test.sh` and the composed path in `inline-widget-test.sh`).
 
 ### Back / Escape: opt-out, not opt-in
 
@@ -1236,8 +1305,10 @@ Step 2 is what makes it safe: nothing has to land atomically.
 
 ## Open questions
 
-- Focus lifetime across hot reload — must survive like `env.cache`, not
-  `env.scratch`. Who clears it when the focused widget stops being rendered?
+- ~~Focus lifetime across hot reload~~ — settled in step 6: focus is C state
+  keyed by owner, and it expires at the end of any frame in which its owner did
+  not render. Nothing clears it explicitly; a JS-only reload keeps it exactly as
+  long as the holder keeps rendering, and a bridge teardown drops it.
 - Swipes have a location *and* a direction. Proposal: started inside a zone ->
   that zone's owner then bubble; started on bare space -> focus then bubble.
   Unvalidated against the terminal's gesture handling.

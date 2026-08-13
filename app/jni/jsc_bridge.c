@@ -473,6 +473,35 @@ static int g_last_handled = -1;
  * tools/kindle/berrry-js-runner.c. */
 static int g_frame_claimed = 0;
 
+/* KEYBOARD FOCUS (step 6), owned by the runtime. A key has no zone to address
+ * it, so it goes to the focused owner if there is one and to the nav top
+ * otherwise. Focus moves on a tap -- you type into what you touched -- and
+ * env.render({focus:true}) seeds it for a host whose child owns the keyboard
+ * from the moment it appears (modal_host).
+ *
+ * Lifetime is a FRAME, not a lifetime: g_focus_seen is cleared before each
+ * render pass and set when the focused owner renders, so focus held by a widget
+ * that stopped rendering evaporates on its own. Nothing has to remember to blur
+ * it. Mirrors Runner.focus_owner in tools/kindle/berrry-js-runner.c. */
+static char g_focus_owner[OWNER_ID_LEN] = "";
+static int g_focus_seen = 0;
+/* Did the USER put focus here (a tap), or did a host seed it? Only user focus
+ * makes an unclaimed Escape blur instead of pop. */
+static int g_focus_from_tap = 0;
+/* Set for the current event when a key belongs to a focused child, so the
+ * nav-top widget -- which runs BEFORE the children it renders -- does not get
+ * to swallow it first. */
+static int g_focus_suppress_nav_top = 0;
+
+int jsc_focus_suppresses_nav_top(void) { return g_focus_suppress_nav_top; }
+
+int jsc_focus_absorbs_back(void) {
+    if (!g_focus_owner[0] || !g_focus_from_tap) return 0;
+    g_focus_owner[0] = '\0';
+    LOGI("focus_blur: Escape left the field, not the screen");
+    return 1;
+}
+
 static int child_should_consume(const char* owner) {
     for (int i = 0; i < g_consumed_count; i++) {
         if (strcmp(g_consumed[i].owner, owner) == 0) {
@@ -1089,6 +1118,23 @@ static JSValueRef js_env_hitZone(JSContextRef ctx, JSObjectRef function, JSObjec
     return JSValueMakeUndefined(ctx);
 }
 
+/* env.hasFocus() -- does the keyboard point at ME right now? The nav top is the
+ * implicit answer when nothing is focused, so a full-screen widget that never
+ * heard of focus behaves exactly as it always did. Widgets ask this only to
+ * DRAW (a caret, a highlight): routing is the runtime's job, and a widget handed
+ * a key event may assume the key was meant for it. */
+static JSValueRef js_env_hasFocus(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b) return JSValueMakeBoolean(ctx, 1);
+    /* The active widget is the one whose render is on the C stack right now,
+     * which is exactly who is asking. */
+    const char* me = (b->active_widget >= 0) ? b->widgets[b->active_widget].id : "";
+    int is_child = b->input_mgr && b->input_mgr->widget_depth > 0;
+    if (!g_focus_owner[0]) return JSValueMakeBoolean(ctx, !is_child);
+    return JSValueMakeBoolean(ctx, strcmp(g_focus_owner, me) == 0);
+}
+
 /* Resolve an fs path: absolute (leading /) is used as-is, relative is
  * sandboxed under DATA_DIR. Same rule as readDir/stat/etc. */
 static void resolve_fs_path(const char* path_arg, char* out, size_t outsz) {
@@ -1564,6 +1610,21 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
          * instance identity (spec + params), so two instances of one spec are
          * distinct owners. Mirrors the runner's widget_stack (bdcf20d). */
         input_push_widget(b->input_mgr, child->id);
+
+        /* FOCUS SEED + LIVENESS (step 6). {focus:true} means "this child owns
+         * the keyboard while it is up" -- modal_host's single child, which the
+         * user never taps first because it appears already open. It only seeds:
+         * a later tap moves focus and is not stomped on the next frame.
+         * g_focus_seen is the liveness half, checked in jsc_end_render_pass. */
+        if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+            JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
+            JSValueRef vf = get_prop(ctx, opts, "focus");
+            if (vf && JSValueToBoolean(ctx, vf) && !g_focus_owner[0]) {
+                snprintf(g_focus_owner, sizeof(g_focus_owner), "%s", child->id);
+                g_focus_from_tap = 0;
+            }
+        }
+        if (g_focus_owner[0] && strcmp(g_focus_owner, child->id) == 0) g_focus_seen = 1;
 
         /* ADDRESSED DELIVERY (step 3). A tap belongs to exactly one widget:
          * the one that registered the zone under the finger. Feeding it to
@@ -3589,6 +3650,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "back", js_env_back);
     register_func(ctx, env, "log", js_env_log);
     register_func(ctx, env, "hitZone", js_env_hitZone);
+    register_func(ctx, env, "hasFocus", js_env_hasFocus);
     register_func(ctx, env, "render", js_env_render);
     register_func(ctx, env, "renderIcon", js_env_renderIcon);
     register_func(ctx, env, "close", js_env_close);
@@ -4074,10 +4136,59 @@ int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
 }
 
 void jsc_begin_input_frame(JSCBridge* bridge) {
-    (void)bridge;
     g_input_seq++;
     g_pending_bubble = 0;
     g_frame_claimed = 0;
+    g_focus_suppress_nav_top = 0;
+
+    InputState* in = bridge ? bridge->input : NULL;
+    if (!in) return;
+
+    /* Swipes and drags are neither: they own no zone yet (that is step 3') and
+     * they are not keys, so they leave focus exactly as it was. */
+    if (in->swipe.active || in->drag.active || in->drag.ended) return;
+
+    /* A key carries no position: no hit id at all (hardware key), or a "kbd:x"
+     * id belonging to the soft keyboard, which is the mechanism and not the
+     * intended reader. touch.active is what tells a hardware key apart from a
+     * finger that landed on empty space -- both arrive with no hit id, and only
+     * the second should blur. Mirrors event_is_key_only() in the runner. */
+    const char* hit = in->hit;
+    int soft_key = hit && strncmp(hit, "kbd:", 4) == 0;
+    int key_only = soft_key || ((!hit || !*hit) && !in->touch.active);
+
+    if (!key_only) {
+        /* A tap moves focus to whoever owns the zone under it. No owner (empty
+         * space, or a zone the nav top registered itself) means blur: the nav
+         * top is the implicit focus. */
+        snprintf(g_focus_owner, sizeof(g_focus_owner), "%s",
+                 in->hit_owner_valid ? in->hit_owner : "");
+        g_focus_from_tap = g_focus_owner[0] ? 1 : 0;
+        return;
+    }
+    if (!g_focus_owner[0]) return;
+
+    /* Address the key to the focused owner. This reuses the addressed-delivery
+     * machinery wholesale -- hit_owner is the one thing js_env_render narrows
+     * on -- so focus is nothing more than a hit owner that outlives the touch
+     * that set it. */
+    snprintf(in->hit_owner, sizeof(in->hit_owner), "%s", g_focus_owner);
+    in->hit_owner_valid = 1;
+    g_focus_suppress_nav_top = 1;
+}
+
+/* Called at the top of the render pass: focus expires with the widget that held
+ * it. Nothing blurs an inline widget whose row scrolled off, a tab that was
+ * switched away from, or an instance a hot reload dropped -- so the runtime
+ * does, by noticing the owner did not render. */
+void jsc_begin_render_pass(JSCBridge* bridge) {
+    (void)bridge;
+    g_focus_seen = 0;
+}
+
+void jsc_end_render_pass(JSCBridge* bridge) {
+    (void)bridge;
+    if (g_focus_owner[0] && !g_focus_seen) g_focus_owner[0] = '\0';
 }
 
 int jsc_frame_claimed(JSCBridge* bridge) {

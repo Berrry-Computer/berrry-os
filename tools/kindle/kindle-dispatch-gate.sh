@@ -188,7 +188,12 @@ mzones=$(mrun --dump-zones)
 check "modal: child zones exist" 1 "$(printf '%s' "$mzones" | grep -c 'id=opt:0 ' || true)"
 check "modal: zones owned by the child" 1 \
   "$(printf '%s' "$mzones" | grep 'id=opt:0 ' | grep -c 'owner=app\.ask' || true)"
-check "modal: focus published for the child" "modal:_modalData:app.ask@full" "$(mshared _inlineFocus)"
+# Focus lives in the runtime now (step 6), so it is reported by --dump-zones
+# rather than by any JS state the host maintains. src=seed says the host asked
+# for it with env.render({focus:true}); only focus the USER set with a tap makes
+# an unclaimed Escape blur instead of pop.
+check "modal: child holds runtime focus" 1 \
+  "$(printf '%s' "$mzones" | sed -n 's/^zones=.* focus=//p' | tail -1 | grep -c '^app\.ask.* src=seed$' || true)"
 
 z=$(printf '%s' "$mzones" | sed -n 's/.*id=opt:0 rect=\([0-9]*\),\([0-9]*\),\([0-9]*\),\([0-9]*\).*/\1 \2 \3 \4/p' | head -1)
 if [ -n "$z" ]; then

@@ -33,6 +33,21 @@ int jsc_frame_claimed(JSCBridge* bridge);
 /* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
 int jsc_nav_back(JSCBridge* bridge);
 
+/* KEYBOARD FOCUS (step 6). jsc_begin_input_frame decides, per event, whether it
+ * is a key (routed to the focused widget) or a touch (which moves focus). */
+/* Does a focused CHILD own this event? Then the nav-top widget must not be
+ * offered it first -- it runs before the children it renders, so it would
+ * swallow every character meant for them. It still gets the event by bubbling
+ * if the child declines. */
+int jsc_focus_suppresses_nav_top(void);
+/* Escape leaves the field before it leaves the screen: with user-set focus (a
+ * tap, not a host's {focus:true} seed) an unclaimed Back blurs and is consumed.
+ * Returns 1 if focus absorbed it, and blurs as a side effect. */
+int jsc_focus_absorbs_back(void);
+/* Bracket the render pass so focus can expire with the widget that held it. */
+void jsc_begin_render_pass(JSCBridge* bridge);
+void jsc_end_render_pass(JSCBridge* bridge);
+
 /* Evaluate a JS snippet in the bridge's global context. Returns 0 on success,
  * -1 on a JS exception (logged). Used by the offscreen testbed to install
  * fixtures / fakes before rendering. */

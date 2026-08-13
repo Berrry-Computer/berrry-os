@@ -114,12 +114,12 @@ function findUrls(screen) {
 // exercise the same code with a synthetic screen.
 // Renders inline widgets and modal launch-chips. Returns the modal placement
 // {spec, params} tapped this frame (or null) so the caller can open it.
-function drawInlineWidgets(ctx, env, x, y, w, h, tab, focusRow, screen) {
+function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     if (!screen) return null;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + 4;
-    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab, focusRow: focusRow };
+    var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
     return inlineW.renderModalChips(ctx, env, screen.lines, geom);
@@ -687,10 +687,9 @@ function tabCount(env, frame) {
 function setActiveTab(s, tab) {
     if (tab == null || tab < 0) tab = 0;
     if (tab >= MAX_TABS) tab = MAX_TABS - 1;
-    if (s.activeTab !== tab) {
-        s.activeTab = tab;
-        s.inlineFocusRow = null;
-    }
+    // Nothing to blur here: an inline widget on the tab we just left stops
+    // rendering, and the runtime drops focus whose owner did not render.
+    s.activeTab = tab;
 }
 
 function syncTabs(env, s, frame) {
@@ -1069,43 +1068,20 @@ function openModalHit(env, tab, hit, frame) {
     return false;
 }
 
-function inlineFocusForInput(env, s, tab, frame) {
-    if (s._headerY == null) return false;
-    var lines = frameTermScreen(frame, env, tab);
-    lines = lines && lines.lines ? lines.lines : null;
-    if (!lines) return false;
-
-    var ft = env.input.touch;
-    var fIsTap = ft && ft.active && (ft.type === 'tap' || ft.type === 'hold');
-    var fTappedRow = null, fStillThere = false;
-    var fCellH = s._termCellH || (TERM_FONT + 4);
-    var fplaces = inlineW.scanWidgets(lines);
-    for (var fp = 0; fp < fplaces.length; fp++) {
-        var fwd = fplaces[fp];
-        if (fwd.modal) continue;
-        // scanWidgets reports the reserved row count for both forms, so this is
-        // the same height the renderer uses. It used to special-case an 'auto'
-        // value that nothing produces any more, and fell through to undefined
-        // for the url form -- NaN, so the row was never focusable.
-        var fRows = fwd.rows || 1;
-        if (fwd.row === s.inlineFocusRow) fStillThere = true;
-        if (fIsTap) {
-            var fwy = s._headerY + fwd.row * fCellH;
-            if (ft.y >= fwy && ft.y < fwy + fRows * fCellH) fTappedRow = fwd.row;
-        }
-    }
-    if (s.inlineFocusRow != null && !fStillThere) s.inlineFocusRow = null;
-    if (fIsTap) s.inlineFocusRow = fTappedRow;
-    if (s.inlineFocusRow != null && env.input.key === 'Escape') s.inlineFocusRow = null;
-    // Do NOT auto-show the soft keyboard on a body tap. The Minimal Phone has an
-    // always-present hardware QWERTY; popping the soft panel here both annoys
-    // (unwanted panel) and breaks hardware modifiers — the connected IME swallows
-    // right-shift(->Ctrl) and Alt combos before native sees them. Use the Keyboard
-    // button to show it explicitly when actually needed.
-    return s.inlineFocusRow != null;
-}
-
-function handleTerminalKeyInput(env, s, tab, inlineFocused, frame) {
+// Keys reach the terminal only when nothing else holds focus: the runtime
+// routes a key to the focused widget, and an inline widget takes focus when the
+// user taps it. The terminal used to track that itself (inlineFocusRow: which
+// screen row held a widget, was it still there, had it been tapped, was Escape
+// pressed) and gate its own PTY writes on it -- bookkeeping that only ever
+// described one host's children, and that every other host would have had to
+// repeat. Deleted in step 6; see docs/input-event-system.md.
+//
+// Note the soft keyboard is still NOT auto-shown on a body tap. The Minimal
+// Phone has an always-present hardware QWERTY; popping the soft panel here both
+// annoys and breaks hardware modifiers -- the connected IME swallows
+// right-shift(->Ctrl) and Alt combos before native sees them. Use the Keyboard
+// button to show it explicitly.
+function handleTerminalKeyInput(env, s, tab, frame) {
     var hit = env.input.hit;
     var key = env.input.key;
     var text = env.input.rawText || env.input.text;
@@ -1124,7 +1100,7 @@ function handleTerminalKeyInput(env, s, tab, inlineFocused, frame) {
         keyHandled = true;
     }
 
-    if (!inlineFocused && !keyHandled) {
+    if (!keyHandled) {
         var joyKey = terminalJoystickKey(env.input, env);
         if (joyKey) {
             frameTermKey(frame, env, joyKey, tab);
@@ -1260,7 +1236,6 @@ function handleTerminalInput(env, frame) {
     }
     if (hit === 'keyboard_btn') {
         s.menuOpen = false;
-        s.inlineFocusRow = null;
         s.keyboardOpen = true;
         env.showKeyboard && env.showKeyboard('terminal');
         env.timer(250);
@@ -1331,8 +1306,7 @@ function handleTerminalInput(env, frame) {
         return changed;
     }
 
-    var inlineFocused = inlineFocusForInput(env, s, tab, frame);
-    if (handleTerminalKeyInput(env, s, tab, inlineFocused, frame)) changed = true;
+    if (handleTerminalKeyInput(env, s, tab, frame)) changed = true;
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
     return changed;
 }
@@ -1513,7 +1487,7 @@ module.exports = {
                 ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
-            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, s.inlineFocusRow, screen);
+            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);

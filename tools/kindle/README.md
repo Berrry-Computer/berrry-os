@@ -733,8 +733,14 @@ piece of the dispatch contract in `docs/input-event-system.md`:
 - `input-dispatch-sweep.sh` — ownership and bubbling across the dev fixtures.
 - `inline-widget-test.sh` — the terminal's inline widgets end to end: a real
   PTY prints one, a real tap lands on it, the reply returns as PTY input.
+- `focus-test.sh` — the keyboard-focus contract (step 6): a tap moves focus to
+  the zone's owner, keys go to the focused widget instead of the nav top,
+  Escape blurs user-set focus rather than popping the screen, and a host's
+  `{focus:true}` seed is tagged apart from a tap so it absorbs nothing. Focus is
+  runtime state, so it is read from `--dump-zones` (`focus=<owner> src=tap|seed`)
+  rather than from any JS state file.
 - `modal-host-test.sh` — the fullscreen half of the same contract:
-  `modal_host` + an embedded child, focus published for the child, and the
+  `modal_host` + an embedded child, the child holding runtime focus, and the
   answer travelling out through the caller's result token. Needs the runner's
   `--cache-shared`, since the host reads its child spec from
   `cacheShared('_modalData')` and would otherwise render only "No modal data".

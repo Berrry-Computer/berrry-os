@@ -207,6 +207,7 @@ static void render_nav_widget(VibeApp* vibe, const char* spec) {
 
 static void render_all_widgets(VibeApp* vibe) {
     input_clear_hit_zones(&vibe->input_mgr);
+    jsc_begin_render_pass(vibe->jsc);
 
     NavEntry nav_entry;
     if (jsc_nav_top_entry(vibe->jsc, &nav_entry)) {
@@ -228,6 +229,7 @@ static void render_all_widgets(VibeApp* vibe) {
         }
     }
 
+    jsc_end_render_pass(vibe->jsc);
     vibe->fb.dirty = 1;
 }
 
@@ -794,6 +796,11 @@ static int apply_default_back(VibeApp* vibe) {
          vibe->input.key ? vibe->input.key : "-",
          jsc_frame_claimed(vibe->jsc));
     if (jsc_frame_claimed(vibe->jsc)) return 0;
+    /* Escape leaves the field before it leaves the screen: with focus the user
+     * set by tapping, an unclaimed Back blurs and stops here. Press it twice to
+     * leave. A host's {focus:true} seed does not absorb anything, so Escape
+     * still closes a modal the user never focused by hand. */
+    if (jsc_focus_absorbs_back()) { vibe->input.back_consumed = 1; return 1; }
     if (!jsc_nav_back(vibe->jsc)) return 0;
     vibe->input.back_consumed = 1;
     return 1;
@@ -813,9 +820,18 @@ static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_r
         if (!ensure_nav_widget_entry_loaded(vibe, &nav_entry, wid)) {
             return default_needs_render;
         }
-        if (jsc_widget_has_on_input(vibe->jsc, wid)) {
+        /* A key addressed to a focused child does not stop at the nav top on
+         * the way down: the nav top runs BEFORE the children it renders, so
+         * leaving it in the path lets the terminal swallow every character
+         * meant for the inline widget the user is typing into. It still gets
+         * the event by bubbling if the child declines. */
+        if (jsc_widget_has_on_input(vibe->jsc, wid) && !jsc_focus_suppresses_nav_top()) {
             handled = 1;
             if (jsc_call_on_input(vibe->jsc, wid) > 0) needs_render = 1;
+        } else if (jsc_focus_suppresses_nav_top()) {
+            /* The focused child is dispatched during the render below. */
+            needs_render = 1;
+            handled = 1;
         }
     } else {
         int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;

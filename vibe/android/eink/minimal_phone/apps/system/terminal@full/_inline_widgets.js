@@ -172,35 +172,20 @@ function scanWidgets(lines) {
     return out;
 }
 
-// lines: array of screen-row strings. geom: {x, y, w, h, cellH, tab, focusRow}.
+// lines: array of screen-row strings. geom: {x, y, w, h, cellH, tab}.
 // Renders every detected widget inline; returns the count rendered.
 function renderInlineWidgets(ctx, env, lines, geom) {
     var places = scanWidgets(lines);
     var count = 0;
 
-    // Focus is published OUT OF BAND, never as a param, and it is resolved in a
-    // pre-pass so it is already correct for the first child drawn.
-    //
-    // params are the child's instance identity -- the owner tag on every zone
-    // it registers is spec|params, and its state is keyed the same way -- so a
-    // param that flips while the user interacts RENAMES the widget mid-gesture.
-    // As a param, focus broke the first tap on every inline widget: the zone
-    // was registered by the unfocused instance, the tap made the terminal focus
-    // that row, and the addressed compare at delivery then looked for an owner
-    // that no longer existed and skipped the child. Nothing had declined the
-    // event, so it did not bubble either -- it was dropped, and only the second
-    // tap ever worked. The same rename also handed the child a fresh state
-    // object, discarding whatever had been typed into it.
-    var focusEmbedId = null;
-    for (var fi = 0; fi < places.length; fi++) {
-        var fp = places[fi];
-        if (fp.modal) continue;
-        if (geom.focusRow === fp.row) {
-            focusEmbedId = 'terminal:inline:' + geom.tab + ':' + fp.row + ':' + fp.spec;
-        }
-    }
-    publishEmbedFocus(env, focusEmbedId);
-
+    // Focus is not the terminal's business at all (step 6). Tapping an inline
+    // widget focuses it because the runtime moves focus to whoever owns the
+    // zone under the finger, and keys go there instead of into the PTY until
+    // the user taps back out or presses Escape. This used to be a focused-row
+    // number the terminal tracked, published here as an _embedId -- and before
+    // that a _focused param, which renamed the child mid-tap (params are the
+    // instance identity) so the first tap on every inline widget was dropped
+    // and whatever had been typed was discarded with the old instance.
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (p.modal) continue;  // modal -> launch chip (renderModalChips), never inline

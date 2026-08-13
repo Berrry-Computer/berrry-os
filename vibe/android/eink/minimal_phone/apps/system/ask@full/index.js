@@ -45,7 +45,7 @@ module.exports = {
       var opts = choices(p);
       var multi = p.multi === '1' || p.multi === 'true';
       var showField = p.free !== '0' && p.free !== 'false';
-      var focused = hasEmbedFocus(env);
+      var focused = hasFocus(env);
       var s = env.state;
       if (s.draft == null) s.draft = '';
       if (s.sel == null) s.sel = {};
@@ -87,10 +87,11 @@ module.exports = {
     if (env.state.draft == null) env.state.draft = '';
     if (env.state.sel == null) env.state.sel = {};
 
-    // Inline instances own the keyboard only when the embedder has handed us
-    // focus; otherwise typed keys belong to the parent surface. Taps on choice
-    // buttons still work regardless of focus.
-    var focused = hasEmbedFocus(env);
+    // Draw the caret only when the keyboard actually points here. The runtime
+    // decides that -- an inline instance takes focus when the user taps it --
+    // and it will not deliver a key to an unfocused widget, so this is purely
+    // about what the field looks like. Taps work regardless of focus.
+    var focused = hasFocus(env);
 
     var W = env.w, H = env.h, pad = GAP;
     ctx.clear('#FFFFFF');

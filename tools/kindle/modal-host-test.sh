@@ -10,8 +10,10 @@
 #
 #   - the child is really rendered (its zones exist and are owned by it, which
 #     is also what proves addressed delivery can reach it at all)
-#   - focus is published for the child rather than threaded through its params,
-#     the distinction that cost the first tap in the inline case
+#   - the runtime hands the child focus because the host asked for it with
+#     env.render({focus:true}) -- focus is neither a param (which would rename
+#     the child mid-tap, the bug that cost the first tap in the inline case)
+#     nor a cacheShared key the host has to maintain
 #   - a tap on a choice travels child -> embed result -> modal_host -> the
 #     caller's result token, and the host clears the payload behind it
 #
@@ -79,9 +81,13 @@ bare=$("$R" "$JS/apps/system/modal_host@full/index.js" \
   --state "$T/state.json" --params '{"k":"_modalData"}' --dump-zones 2>&1)
 check "unseeded: no child zones" 0 "$(printf '%s' "$bare" | grep -c 'id=opt:1 ' || true)"
 
-# -- focus is published, not threaded through params --------------------------
-run >/dev/null
-check "focus published for the child" "modal:_modalData:app.ask@full" "$(shared _inlineFocus)"
+# -- the runtime focuses the child, seeded by the host ------------------------
+# Reported by --dump-zones: focus lives in the runtime now, so no JS state file
+# can show it. src=seed distinguishes a host's default focus from focus the user
+# moved with a tap -- only the latter makes Escape blur instead of pop.
+focus_line=$(printf '%s' "$out" | sed -n 's/^zones=.* focus=//p' | head -1)
+check "child holds runtime focus" 1 \
+  "$(printf '%s' "$focus_line" | grep -c '^app\.ask.* src=seed$' || true)"
 
 # -- tap a choice: child -> embed result -> result token ----------------------
 # Aimed at where the buttons are DRAWN, below the host's header, and read back

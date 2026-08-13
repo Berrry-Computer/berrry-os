@@ -281,7 +281,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
 
-**Composition:** `env.render(spec, {x, y, w, h, params, embedded})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state.
+**Composition:** `env.render(spec, {x, y, w, h, params, embedded, focus})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. Pass `focus: true` to seed keyboard focus onto that child (only if nothing is focused yet) — for a host whose child owns the keyboard the moment it appears, like `modal_host`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state.
 
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
 
@@ -292,6 +292,8 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 **Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains URLs detected by OSC 8 / xdg-open passthrough.
 
 **Web:** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool. Browser rendering is handled by the Android `WebView` overlay in `app/java/com/vibe/os/WebViewBridge.java`, with `app/jni/webview.c` as the JNI bridge. Pixel-composited browser rendering was removed.
+
+**Keyboard focus:** runtime-owned — no widget routes keys. A tap moves focus to whoever owns the zone under it (a tap on empty space or a nav-top zone blurs); a key goes to the focused widget instead of the nav top, and the nav top only sees it if the child declines; focus expires by itself at the end of any frame in which its owner did not render. Escape blurs user-set focus before it pops the screen (a `focus: true` seed absorbs nothing, so Escape still closes a modal). `env.hasFocus()` — is the keyboard pointing at me? — is for *drawing* a caret or highlight; a widget handed a key may assume the key was meant for it. Stdlib helper: `hasFocus(env)`. See `docs/input-event-system.md`, "Keyboard focus: runtime-owned".
 
 **Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 

@@ -575,29 +575,22 @@ function takeEmbedResult(env, id) {
   return box.v;
 }
 
-// Keyboard focus for embedded children, published the same out-of-band way as
-// embed results and for the same reason: an embedder cannot hand a child
-// anything through params without changing what the child IS. params are the
-// instance identity -- the owner tag on every zone the child registers and the
-// key its state is stored under -- so a focus flag threaded through them
-// renames the widget the instant focus moves, which under addressed delivery
-// means the very tap that moved focus is delivered to an owner that no longer
-// exists, and the child's state resets under it.
+// Keyboard focus is RUNTIME-OWNED (step 6). Nothing in JS publishes it, routes
+// it or has to remember to clear it: a tap moves focus to whoever owns the zone
+// under it, keys go to the focused widget instead of the nav top, and focus
+// evaporates on its own the first frame its owner stops rendering. A host that
+// appears with its child already open (modal_host) seeds it with
+// env.render(spec, {focus: true}).
 //
-// The embedder publishes the focused child's _embedId with publishEmbedFocus();
-// the child asks hasEmbedFocus(). A nested embedder (pager inside a modal)
-// hands its pages ids that extend its own, so an ancestor holding focus counts
-// -- the child compares on the ':'-delimited prefix.
-function publishEmbedFocus(env, embedId) {
-  if (env && env.cacheShared) env.cacheShared('_inlineFocus', embedId || null);
-}
-
-function hasEmbedFocus(env) {
-  var p = (env && env.params) || {};
-  if (p._embedId == null) return true;  // not embedded: it owns the keyboard
-  var f = env.cacheShared ? env.cacheShared('_inlineFocus') : null;
-  if (!f) return false;
-  return f === p._embedId || String(p._embedId).indexOf(f + ':') === 0;
+// Widgets ask this only to DRAW -- a caret, a highlight. Delivery is not their
+// problem: an onInput that receives a key may assume the key was meant for it.
+// This replaces publishEmbedFocus/hasEmbedFocus, which passed an _embedId
+// through cacheShared, and before that a _focused param -- params are the
+// child's identity, so a focus flag in them renamed the widget the instant
+// focus moved and the very tap that moved it was delivered to an owner that no
+// longer existed.
+function hasFocus(env) {
+  return env && env.hasFocus ? !!env.hasFocus() : true;
 }
 
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered

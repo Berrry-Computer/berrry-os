@@ -93,9 +93,11 @@ module.exports = {
     for (var pk in (data.params || {})) cp[pk] = data.params[pk];
     var embedId = 'modal:' + (k || 'data') + ':' + data.spec;
     cp._embedId = embedId;
-    publishEmbedFocus(env, embedId);  // one child, and it owns the keyboard
     var spec = data.spec.indexOf('(') >= 0 ? data.spec : data.spec + '()';
-    env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, params: cp });
+    // focus:true -- one child, and it owns the keyboard from the moment the
+    // modal opens, without the user having to tap it first. It only SEEDS: the
+    // runtime keeps focus after that, so a tap elsewhere still moves it.
+    env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, focus: true, params: cp });
     var result = takeEmbedResult(env, embedId);
     if (result) {
       var value = result && result.value != null ? result.value : result;

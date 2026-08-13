@@ -446,6 +446,27 @@ typedef struct {
      * stdlib control register the same id, which is the collision itself. */
     char current_hit_owner[OWNER_ID_LEN];
     int current_hit_owner_valid;
+    /* KEYBOARD FOCUS (step 6), owned by the runtime, not by widgets. A key has
+     * no zone to address it, so it goes to the focused owner if there is one
+     * and to the nav top otherwise. Focus moves on a tap -- you type into what
+     * you touched -- and is seeded by env.render({focus:true}) for a host whose
+     * child owns the keyboard from the moment it appears (modal_host).
+     *
+     * Lifetime is a FRAME, not a lifetime: focus_seen is cleared before each
+     * render and set when the focused owner renders, so focus that belongs to
+     * a widget which stopped rendering (row scrolled off, tab switched, hot
+     * reload dropped the instance) evaporates on its own. Nothing has to
+     * remember to blur it -- which is precisely what the JS conventions this
+     * replaces kept getting wrong. */
+    char focus_owner[OWNER_ID_LEN];
+    int focus_seen;
+    /* Did the USER put focus here (a tap), or did a host seed it
+     * ({focus:true})? Only user focus absorbs an Escape -- see
+     * back_blurs_focus. */
+    int focus_from_tap;
+    /* Set for the current event when the key belongs to a focused child, so
+     * the nav-top widget does not also get to consume it. */
+    int focus_suppress_nav_top;
     int widget_index_built;
     KindleTerminal *terminals;
     int key_trace_next_id;
@@ -4088,6 +4109,20 @@ static int touch_target_changed(const char *pressed_at_down, const char *now) {
     return strcmp(pressed_at_down ? pressed_at_down : "", now ? now : "") != 0;
 }
 
+/* env.hasFocus() -- does the keyboard point at ME right now? The nav top is the
+ * implicit answer when nothing is focused, so a full-screen widget that never
+ * heard of focus keeps behaving exactly as it always did. Widgets only ever ask
+ * this to DRAW (a caret, a highlight); routing is the runtime's job, and a
+ * widget that gets a key event may assume it was meant for it. */
+static JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc; (void)argv;
+    Runner *r = runner(ctx);
+    const char *me = widget_stack_top(r);
+    if (!r->focus_owner[0]) return JS_NewBool(ctx, me[0] == '\0');
+    (void)this_val;
+    return JS_NewBool(ctx, strcmp(r->focus_owner, me) == 0);
+}
+
 static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 5) {
@@ -4118,6 +4153,63 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
 
 static int is_keyboard_hit_id(const char *hit) {
     return hit && strncmp(hit, "kbd:", 4) == 0;
+}
+
+/* A key carries no position: either no hit id at all (hardware key) or a
+ * "kbd:x" id belonging to the soft keyboard widget, which is not who the
+ * character is for. Both are routed by focus, never by zone.
+ *
+ * touch_active is what separates a hardware key from a finger that landed on
+ * empty space -- both arrive with no hit id, and only the second one should
+ * blur. Reading the id alone made a tap on the terminal body look like a
+ * keystroke, so focus survived a tap that was plainly meant to leave. */
+static int event_is_key_only(const char *hit, int touch_active) {
+    if (is_keyboard_hit_id(hit)) return 1;
+    if (hit && *hit) return 0;
+    return !touch_active;
+}
+
+/* A tap moves focus to whoever owns the zone under it -- including "nobody",
+ * which blurs. Empty owner means a nav-top zone, and the nav top is the
+ * implicit focus, so that blurs too. The soft keyboard never moves focus: its
+ * zones are taps in the mechanism only, characters in intent. */
+static void focus_update_from_touch(Runner *r, const char *hit, int touch_active, int x, int y) {
+    if (event_is_key_only(hit, touch_active)) return;
+    const char *owner = NULL;
+    if (x || y) owner = hit_zone_owner_at(r, x, y);
+    if (!owner) owner = hit_zone_owner_for_id(r, hit);
+    snprintf(r->focus_owner, sizeof(r->focus_owner), "%s", owner ? owner : "");
+    r->focus_from_tap = r->focus_owner[0] ? 1 : 0;
+}
+
+/* Address a key to the focused owner. Reuses the addressed-delivery machinery
+ * wholesale: current_hit_owner is the one thing js_env_render narrows on, so
+ * focus is nothing more than a hit owner that outlives the touch that set it. */
+static void focus_route_key(Runner *r, const char *hit, int touch_active) {
+    r->focus_suppress_nav_top = 0;
+    if (!event_is_key_only(hit, touch_active)) return;
+    if (!r->focus_owner[0]) return;
+    snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", r->focus_owner);
+    r->current_hit_owner_valid = 1;
+    r->focus_suppress_nav_top = 1;
+}
+
+/* ESCAPE LEAVES THE FIELD BEFORE IT LEAVES THE SCREEN. When the USER put focus
+ * somewhere -- tapped into an inline widget -- an unclaimed Back blurs instead
+ * of popping: press it twice to leave. Without this, Escape in an inline text
+ * field exits the terminal, which is the behaviour the terminal's own
+ * inlineFocusRow/Escape special case existed to avoid.
+ *
+ * Focus a HOST seeded ({focus:true}) does not absorb anything. modal_host hands
+ * its only child the keyboard the moment the modal opens; making Escape blur
+ * that would cost the user a second press to close a modal they never focused
+ * by hand. Returns 1 if focus absorbed the Back. */
+static int back_blurs_focus(Runner *r) {
+    if (!r->focus_owner[0] || !r->focus_from_tap) return 0;
+    r->focus_owner[0] = '\0';
+    printf("focus_blur=1\n");
+    fflush(stdout);
+    return 1;
 }
 
 static void runner_clear_pending_keyboard_input(Runner *r) {
@@ -5875,6 +5967,7 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
     int w = r->width;
     int h = r->height;
     int embedded = 0;
+    int want_focus = 0;
     if (argc >= 2 && JS_IsObject(argv[1])) {
         x = js_object_int_prop(ctx, argv[1], "x", x);
         y = js_object_int_prop(ctx, argv[1], "y", y);
@@ -5883,6 +5976,9 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         JSValue e = JS_GetPropertyStr(ctx, argv[1], "embedded");
         embedded = JS_ToBool(ctx, e);
         JS_FreeValue(ctx, e);
+        JSValue fo = JS_GetPropertyStr(ctx, argv[1], "focus");
+        want_focus = JS_ToBool(ctx, fo);
+        JS_FreeValue(ctx, fo);
     }
     if (w <= 0 || h <= 0) {
         if (spec) JS_FreeCString(ctx, spec);
@@ -6055,6 +6151,17 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
      * corrupting the stack. */
     char owner_key[OWNER_ID_LEN];
     owner_token(owner_key, sizeof(owner_key), state_key);
+    /* FOCUS SEED + LIVENESS (step 6). {focus:true} means "this child owns the
+     * keyboard while it is up" -- modal_host's single child, which the user
+     * never taps first because it appears already open. It only seeds: a later
+     * tap is free to move focus elsewhere and does not get stomped on the next
+     * frame. focus_seen is the liveness half; a focus whose owner stops
+     * rendering is dropped after the frame. */
+    if (want_focus && !r->focus_owner[0]) {
+        snprintf(r->focus_owner, sizeof(r->focus_owner), "%s", owner_key);
+        r->focus_from_tap = 0;
+    }
+    if (r->focus_owner[0] && strcmp(r->focus_owner, owner_key) == 0) r->focus_seen = 1;
     int pushed_owner = 0;
     if (r->widget_depth < MAX_WIDGET_DEPTH) {
         snprintf(r->widget_stack[r->widget_depth], OWNER_ID_LEN, "%s", owner_key);
@@ -7198,6 +7305,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "hideKeyboard", JS_NewCFunction(ctx, js_env_hide_keyboard, "hideKeyboard", 0));
     JS_SetPropertyStr(ctx, env, "fileExists", JS_NewCFunction(ctx, js_env_file_exists, "fileExists", 1));
     JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_hit_zone, "hitZone", 5));
+    JS_SetPropertyStr(ctx, env, "hasFocus", JS_NewCFunction(ctx, js_env_has_focus, "hasFocus", 0));
     JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_back, "back", 0));
     JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_navigate, "navigate", 2));
     JS_SetPropertyStr(ctx, env, "close", JS_NewCFunction(ctx, js_env_close, "close", 2));
@@ -7836,8 +7944,11 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
                         const char *label, const char *next_spec, const char *next_widget_path,
                         const char *next_state_path, const char *next_params_json, char **active_specp,
                         char **active_widget_pathp, char **state_pathp) {
-    (void)r;
     printf("%s_path=%s state=%s\n", label, next_widget_path, next_state_path);
+    /* A screen change blurs. The liveness check would catch this a frame later
+     * anyway, but "a frame later" is long enough for a key to be addressed to a
+     * widget that is no longer on screen, and dropped. */
+    r->focus_owner[0] = '\0';
 
     JSValue next_mod = load_commonjs(ctx, next_widget_path);
     if (JS_IsException(next_mod)) {
@@ -8269,7 +8380,15 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
 
     JSValue spec = JS_NewString(ctx, "input.keyboard@medium()");
     JSValue args[2] = { spec, opts };
+    /* The keyboard is the input DEVICE, not a reader of input: it needs its own
+     * kbd: tap to latch shift, switch layer and draw press feedback, while the
+     * character the tap produced goes to the focused widget. Focus narrowing
+     * would address that tap away from it, so it is lifted for this one child --
+     * the runtime rendered it, and the runtime knows what it is. */
+    int saved_owner_valid = r->current_hit_owner_valid;
+    r->current_hit_owner_valid = 0;
     JSValue ret = JS_Call(ctx, render_fn, env_obj, 2, args);
+    r->current_hit_owner_valid = saved_owner_valid;
     if (had_pending_keyboard) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         runner_clear_pending_keyboard_input(r);
@@ -8297,8 +8416,17 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, env_obj, 0);
     reset_hit_zones(r);
+    r->focus_seen = 0;
     if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
         return -1;
+    }
+    /* Focus expires with the widget that held it. Nothing blurs an inline
+     * widget whose row scrolled off, a tab that was switched away from, or an
+     * instance a hot reload dropped -- so the runtime does it, by noticing that
+     * the owner did not render this frame. */
+    if (r->focus_owner[0] && !r->focus_seen) {
+        r->focus_owner[0] = '\0';
+        if (r->trace_input) { printf("focus_expired=1\n"); fflush(stdout); }
     }
     int rc = render_keyboard_overlay(ctx, r, env_obj);
     /* --dump-zones: the zone list is the only record of who claimed what, and
@@ -8306,7 +8434,12 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
      * the owner before aiming a tap at it. Printed per frame so a repaint that
      * moves a zone is visible too. */
     if (rc == 0 && r->dump_zones) {
-        printf("zones=%d dropped=%d\n", r->hit_zone_count, r->hit_zone_dropped);
+        /* Focus rides along with the zone dump because it is the same question
+         * from the other side -- who gets addressed -- and it is otherwise
+         * invisible from outside the process now that no JS state holds it. */
+        printf("zones=%d dropped=%d focus=%s%s\n", r->hit_zone_count, r->hit_zone_dropped,
+               r->focus_owner[0] ? r->focus_owner : "(none)",
+               r->focus_owner[0] ? (r->focus_from_tap ? " src=tap" : " src=seed") : "");
         for (int i = 0; i < r->hit_zone_count; i++) {
             HitZone *z = &r->hit_zones[i];
             printf("zone id=%s rect=%d,%d,%d,%d owner=%s\n",
@@ -8896,12 +9029,23 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
             r->current_hit_owner_valid = 1;
         }
     }
+    /* FOCUS (step 6). A touch decides where the keyboard points from now on; a
+     * key follows wherever it points. Both in that order, so a tap that lands
+     * on a text field also delivers to it. */
+    focus_update_from_touch(r, hit, touch_active, touch_x, touch_y);
+    focus_route_key(r, hit, touch_active);
 
     runner_capture_pending_keyboard_input(r, hit && *hit ? hit : NULL,
                                           touch_active, touch_x, touch_y, touch_type);
     set_env_input_kind(ctx, env_obj, hit && *hit ? hit : NULL, touch_active, touch_x, touch_y,
                        touch_type);
-    if (module_has_on_input(ctx, *modp)) {
+    /* A key addressed to a focused child does not stop at the nav top on the
+     * way down. The nav top runs BEFORE its children (it is what renders them),
+     * so leaving it in the path would let the terminal swallow every character
+     * meant for the inline widget the user is typing into -- which is exactly
+     * what its inlineFocusRow bookkeeping existed to prevent, one widget at a
+     * time. It still gets the event by bubbling if the child declines. */
+    if (module_has_on_input(ctx, *modp) && !r->focus_suppress_nav_top) {
         JSValue events = js_input_events_array_from_env(ctx, env_obj,
                                                         touch_type && *touch_type ? touch_type : "tap");
         int render_needed = 0;
@@ -9002,7 +9146,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
      * CHILD cannot veto its unconverted parent's Back -- children are only
      * discovered during render. No widget does that today (interceptors are
      * nav-top widgets, modal_host included). */
-    if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
+    if (is_back_event(ctx, env_obj) && !g_frame_claimed && !back_blurs_focus(r)) {
         push_pending_back(ctx, env_obj);
         /* Resolve it now, not after render_frame: the pop has to land before
          * the frame or we would paint the screen we are leaving. */
@@ -9186,11 +9330,35 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         }
     }
 
+    /* FOCUS, batch path. Positional events in the batch move focus, in order,
+     * exactly as a single event would; a batch that carries no positional event
+     * is keys only, and those are addressed to whatever holds focus. Taps are
+     * left un-narrowed here, as they already were -- this path predates
+     * addressed delivery and widening it is step 3', not step 6. */
+    r->current_hit_owner_valid = 0;
+    r->current_hit_owner[0] = '\0';
+    r->focus_suppress_nav_top = 0;
+    int batch_positional = 0;
+    for (int i = 0; i < batch->count; i++) {
+        const QueuedInputEvent *ev = &batch->items[i];
+        if (event_is_key_only(ev->hit, ev->touch_active)) continue;
+        batch_positional = 1;
+        focus_update_from_touch(r, ev->hit, ev->touch_active, ev->touch_x, ev->touch_y);
+    }
+    if (!batch_positional) focus_route_key(r, NULL, 0);
+
     runner_capture_pending_keyboard_from_batch(r, batch);
     JSValue events = js_input_events_array_from_batch(ctx, env_obj, batch);
     int render_needed = 0;
     long long input_start = monotonic_ms();
-    int input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+    int input_rc = 0;
+    if (r->focus_suppress_nav_top) {
+        /* Focused child owns these keys; the nav top only sees them if the
+         * child declines. The child is dispatched during the render below. */
+        render_needed = 1;
+    } else {
+        input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+    }
     JS_FreeValue(ctx, events);
     if (input_rc < 0) {
         input_batch_reset(batch);
@@ -9215,7 +9383,7 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
      * stack was never told. Invisible to every host gate, because --hit/--tap
      * inject one event through the single-event path.
      * Android applies the same rule centrally in main.c:apply_default_back. */
-    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed) {
+    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed && !back_blurs_focus(r)) {
         push_pending_back(ctx, env_obj);
     }
 
