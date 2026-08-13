@@ -605,8 +605,8 @@ module.exports = {
     var key = env.input.key;
     var now = Date.now();
 
+    // Unclaimed — the runtime pops. env.back() here popped a second screen.
     if (key === 'Back') {
-      env.back();
       return true;
     }
 

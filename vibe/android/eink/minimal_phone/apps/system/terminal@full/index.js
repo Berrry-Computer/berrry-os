@@ -1313,10 +1313,13 @@ function handleTerminalInput(env, frame) {
 
     if (openModalHit(env, tab, hit, frame)) return true;
 
+    // Put the soft keyboard away and let the event go UNCLAIMED — the runtime
+    // pops for us. Calling env.back() here as well popped two screens (it was
+    // invisible while the terminal happened to sit at depth 1, where the second
+    // pop is a no-op; from a modal or a deeper stack it skipped a screen).
     if (backPressed(env) && !(keyboardHit && key === 'Escape')) {
         s.keyboardOpen = false;
         env.hideKeyboard && env.hideKeyboard();
-        env.back();
         return true;
     }
 

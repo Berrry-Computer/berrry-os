@@ -740,6 +740,15 @@ piece of the dispatch contract in `docs/input-event-system.md`:
   `cacheShared('_modalData')` and would otherwise render only "No modal data".
 - `back-claim-test.sh` — Back/Escape claim semantics, including that a modal
   pops exactly once.
+- `back-double-pop-audit.sh` — every widget that calls `env.back()`, checked
+  for the detect-and-pop double pop (recognising Back *and* popping, when the
+  unclaimed event already pops). Counts `back=1` + `back_empty=1` against a
+  baseline run with an inert hit, so a widget that pops for unrelated reasons
+  (`gallery_image` on an empty roll) does not read as a false positive. It
+  needs the runner's *counting* `lastBack`: as a boolean the widget's pop and
+  the runtime's pop collapsed into one and nothing was countable. Blind spot:
+  a widget whose Back handler never runs on the host (the terminal's does not
+  — no PTY) reports its baseline, so a device check is still the proof.
 
 ## Hardware input gates
 

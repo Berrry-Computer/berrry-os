@@ -836,10 +836,13 @@ module.exports = {
     if (s.alarmRinging) return this._ringInput(env);
 
     // Back — exit sub-screens first, then leave the app.
+    // A sub-screen dismissal must CLAIM, or the unclaimed Back also pops the
+    // nav stack and the whole app leaves along with the sub-screen. At the top
+    // level we claim nothing and the runtime pops — calling env.back() here as
+    // well would pop twice.
     if (input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn') {
-      if (s.addingZone) { s.addingZone = false; return true; }
-      if (s.alarmAdding) { s.alarmAdding = false; return true; }
-      env.back();
+      if (s.addingZone) { s.addingZone = false; return claimed(); }
+      if (s.alarmAdding) { s.alarmAdding = false; return claimed(); }
       return true;
     }
 

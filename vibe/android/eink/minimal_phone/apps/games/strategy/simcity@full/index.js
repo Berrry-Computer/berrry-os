@@ -1255,15 +1255,12 @@ module.exports = {
     var s = env.state;
     var stats = computeStats(s);
 
-    if (env.input.key === 'Escape') {
-      if (s.menu)        { s.menu = null; return true; }
-      else if (s.inspect) { s.inspect = null; return true; }
-      else                { env.back(); return true; }
-    }
-    if (env.input.hit === 'back_btn') {
-      if (s.menu)        { s.menu = null; return true; }
-      else if (s.inspect) { s.inspect = null; return true; }
-      else                { env.back(); return true; }
+    // Closing the menu/inspector CLAIMS the Back (keep the screen); with
+    // nothing open we leave the event alone and the runtime pops for us.
+    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
+      if (s.menu)         { s.menu = null; return claimed(); }
+      else if (s.inspect) { s.inspect = null; return claimed(); }
+      else                { return true; }
     }
 
     handlePan(env, s);

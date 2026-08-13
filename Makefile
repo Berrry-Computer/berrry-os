@@ -153,8 +153,8 @@ loader-apk: ndk
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
-		--version-code 1 \
-		--version-name 1.0 \
+		--version-code $(VERSION_CODE) \
+		--version-name $(VERSION_NAME) \
 		-v
 	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/

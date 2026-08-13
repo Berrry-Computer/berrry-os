@@ -6220,11 +6220,25 @@ static JSValue js_env_navigate(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+/* lastBack COUNTS pops, it is not a flag. A widget that both recognises Back
+ * and calls env.back() itself pops twice on Android (its own nav_pop, plus the
+ * runtime's pop of the unclaimed event) -- as a bool the two collapsed into
+ * one here, so the host runner reported a clean single pop for every
+ * detect-and-pop widget and back-double-pop-audit.sh could never fail. */
+static void push_pending_back(JSContext *ctx, JSValueConst env_obj) {
+    JSValue cur = JS_GetPropertyStr(ctx, env_obj, "lastBack");
+    int32_t n = 0;
+    JS_ToInt32(ctx, &n, cur);
+    JS_FreeValue(ctx, cur);
+    if (n < 0) n = 0;
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewInt32(ctx, n + 1));
+}
+
 static JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)argc;
     (void)argv;
     printf("back=1\n");
-    JS_SetPropertyStr(ctx, (JSValue)this_val, "lastBack", JS_NewBool(ctx, 1));
+    push_pending_back(ctx, this_val);
     return JS_UNDEFINED;
 }
 
@@ -7605,12 +7619,17 @@ static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj, char 
     return out;
 }
 
+/* Returns HOW MANY pops are pending, not whether any is. See
+ * push_pending_back: two pops in one frame is the double-pop bug, and the
+ * count is the only place it is visible. */
 static int take_pending_back(JSContext *ctx, JSValueConst env_obj) {
     JSValue back = JS_GetPropertyStr(ctx, env_obj, "lastBack");
-    int pending = JS_ToBool(ctx, back);
+    int32_t pending = 0;
+    JS_ToInt32(ctx, &pending, back);
     JS_FreeValue(ctx, back);
+    if (pending < 0) pending = 0;
     if (pending) {
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 0));
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewInt32(ctx, 0));
     }
     return pending;
 }
@@ -7909,17 +7928,24 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
                                      JSValueConst env_obj, const Options *opts, char **state_pathp,
                                      char **active_specp, char **active_widget_pathp,
                                      RouteStack *route_stack) {
-    if (take_pending_back(ctx, env_obj)) {
-        RouteFrame prev;
-        memset(&prev, 0, sizeof(prev));
-        if (!route_stack_pop(route_stack, &prev)) {
-            printf("back_empty=1\n");
-            return 0;
-        }
-        int rc = switch_route(ctx, r, modp, env_obj, "back", prev.spec, prev.widget_path,
+    int pending_back = take_pending_back(ctx, env_obj);
+    if (pending_back > 0) {
+        int rc = 0;
+        /* One switch_route per pending pop. A detect-and-pop widget queues two,
+         * and each is reported -- at the nav root that reads as back_empty=1
+         * twice, which is what the double-pop audit counts. */
+        for (int i = 0; i < pending_back; i++) {
+            RouteFrame prev;
+            memset(&prev, 0, sizeof(prev));
+            if (!route_stack_pop(route_stack, &prev)) {
+                printf("back_empty=1\n");
+                continue;
+            }
+            rc = switch_route(ctx, r, modp, env_obj, "back", prev.spec, prev.widget_path,
                               prev.state_path, prev.params_json,
                               active_specp, active_widget_pathp, state_pathp);
-        route_frame_clear(&prev);
+            route_frame_clear(&prev);
+        }
         return rc;
     }
 
@@ -8918,7 +8944,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
          * launcher IS the root, so there is nowhere further to pop.
          * See docs/input-event-system.md, "Back / Escape: opt-out". */
         if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
-            JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
+            push_pending_back(ctx, env_obj);
         }
         int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                active_specp, active_widget_pathp, route_stack);
@@ -8977,7 +9003,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
      * discovered during render. No widget does that today (interceptors are
      * nav-top widgets, modal_host included). */
     if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
+        push_pending_back(ctx, env_obj);
         /* Resolve it now, not after render_frame: the pop has to land before
          * the frame or we would paint the screen we are leaving. */
         if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
@@ -9190,7 +9216,7 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
      * inject one event through the single-event path.
      * Android applies the same rule centrally in main.c:apply_default_back. */
     if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed) {
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
+        push_pending_back(ctx, env_obj);
     }
 
     int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,

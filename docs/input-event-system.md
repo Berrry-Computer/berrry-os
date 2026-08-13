@@ -1185,6 +1185,32 @@ interceptor:
   always correct here — it applies the rule once, centrally, in
   `main.c:apply_default_back`, rather than per dispatch path.
 
+- **`modal_host` was not the only offender, and the audit could not have said
+  so.** `back-double-pop-audit.sh` counted `back_empty=1` lines, but the runner
+  stored the pending pop in `env.lastBack` as a *boolean*: a widget's own
+  `env.back()` and the runtime's default-back wrote the same flag, and two pops
+  collapsed into one before anything could count them. `lastBack` is now a
+  **count** (`push_pending_back` / `take_pending_back`), and
+  `handle_pending_navigation` runs one `switch_route` per pending pop. The
+  audit also takes a **baseline** run with a hit nothing listens for and looks
+  at the delta, because some widgets pop for reasons unrelated to Back
+  (`gallery_image` bails out on an empty camera roll, which is every host run).
+  With both changes it fails on the pre-fix `clock` and `simcity`.
+  Four widgets were fixed: `terminal`, `clock`, `simcity`, `typingrpg` dropped
+  their `env.back()`; `clock` and `simcity` additionally had sub-view
+  dismissals returning a bare `true`, which is *not* a claim — closing the
+  menu also popped the app. `browser` was already correct (it pops itself
+  because the WebView overlay must come down first, and returns `claimed()`).
+
+- **Verified on the phone, not just the Kindle** (2026-08-12, loader build):
+  `default_back: candidate hit=back_btn key=- claimed=0` → `Navigate back` for
+  a modal opened from a terminal inline widget — the case that had been stuck
+  on `Modal / No modal data` with a dead Back, because the phone was still
+  running a release APK from before back-by-default existed. After the fix the
+  terminal's own Back logs the candidate *first* and exactly one
+  `Navigate back`; before it, the JS pop came first and the runtime's pop was
+  swallowed only because the terminal happened to sit at depth 1.
+
 **Decided: at depth 0, go home.** Not exit — the app is the launcher (the
 manifest declares HOME), so leaving it is meaningless. Back from a
 depth-1 screen returns to the launcher; Back *on* the launcher is a no-op,

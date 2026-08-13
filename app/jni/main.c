@@ -789,6 +789,10 @@ static int apply_default_back(VibeApp* vibe) {
     if (!vibe || !vibe->jsc) return 0;
     if (vibe->input.back_consumed) return 0;
     if (!input_is_back_event(&vibe->input)) return 0;
+    LOGI("default_back: candidate hit=%s key=%s claimed=%d",
+         vibe->input.hit ? vibe->input.hit : "-",
+         vibe->input.key ? vibe->input.key : "-",
+         jsc_frame_claimed(vibe->jsc));
     if (jsc_frame_claimed(vibe->jsc)) return 0;
     if (!jsc_nav_back(vibe->jsc)) return 0;
     vibe->input.back_consumed = 1;

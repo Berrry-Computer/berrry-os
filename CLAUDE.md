@@ -41,6 +41,23 @@ make loader-run             # Full: install + push .so + push widgets + launch
 ```
 The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `vibe/docs/on-device-native-build.md` for details.
 
+**A pushed `.so` does nothing unless the LOADER APK is the one installed.** A phone that took a release build (`make apk-release` via `scripts/box-build.sh`) is running a plain APK with `libvibe.so` baked into it: `make loader-push-so` then writes to `/sdcard/berry-os/vibe/lib/libvibe_real.so` where nothing reads it, the app keeps running the old native code, and every symptom looks like "my C change had no effect". Checks and workarounds:
+
+```bash
+adb shell dumpsys package com.vibe.os | grep versionCode   # release builds: git rev-count (e.g. 1091)
+adb shell ls /data/app/*/com.vibe.os-*/lib/arm64/          # libvibe.so = plain APK, libvibe_loader.so = loader
+adb logcat -d | grep VibeLoader                            # loader logs "Copying from staging" / "Loaded real .so"
+```
+
+`adb install -r build/vibe-os-loader.apk` over a release build fails with `INSTALL_FAILED_VERSION_DOWNGRADE` (the dev APKs hardcode versionCode 1). Both are signed with the same debug keystore, so the only obstacle is the number — build the loader with a higher one and it installs over the release without touching app data:
+
+```bash
+make loader-apk VERSION_CODE=1092 VERSION_NAME=dev-loader && adb install -r build/vibe-os-loader.apk
+adb shell am start -n com.vibe.os/android.app.NativeActivity
+```
+
+Note the **activity name differs**: the loader manifest declares `android.app.NativeActivity`, not `com.vibe.os.VibeNativeActivity`. Starting the wrong one returns `result code=-92` and nothing launches. Do NOT uninstall to get around a signature/downgrade error — `/data/data/com.vibe.os/files/` holds the whole on-device userland (bootstrap `$PREFIX`, claude-node, ssh keys, `CODEX_HOME`) and it goes with it.
+
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
 - `./scripts/screenshot.sh [output_path]` — pull screenshot from device
