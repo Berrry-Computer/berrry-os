@@ -4,9 +4,9 @@
 // modal_host draws the Back + title chrome and renders this embedded below.
 
 var ROWS = [
-  { head: 'NEEDS FIX — on home' },
-  { label: 'recipes',   tag: 'no icon' },
-  { label: 'structure', tag: 'no back' },
+  { head: 'HOME APPS — all clean' },
+  { label: 'recipes',   tag: 'icon+back' },
+  { label: 'structure', tag: 'icon+back' },
 
   { head: 'AMBIGUOUS — not on home' },
   { label: 'Agents (claude)', tag: 'add?' },
