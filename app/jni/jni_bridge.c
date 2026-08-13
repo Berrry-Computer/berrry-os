@@ -2715,14 +2715,16 @@ static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
 
 static void JNICALL on_screen_geometry(JNIEnv* env, jclass cls,
         jint safe_left, jint safe_top, jint safe_right, jint safe_bottom,
+        jint cutout_left, jint cutout_top, jint cutout_right, jint cutout_bottom,
         jint radius_top_left, jint radius_top_right,
         jint radius_bottom_right, jint radius_bottom_left) {
     (void)env; (void)cls;
-    int values[8] = {
+    int values[12] = {
         safe_left, safe_top, safe_right, safe_bottom,
+        cutout_left, cutout_top, cutout_right, cutout_bottom,
         radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left
     };
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 12; i++) {
         if (values[i] < 0) values[i] = 0;
     }
 
@@ -2731,10 +2733,14 @@ static void JNICALL on_screen_geometry(JNIEnv* env, jclass cls,
         .safe_top = values[1],
         .safe_right = values[2],
         .safe_bottom = values[3],
-        .radius_top_left = values[4],
-        .radius_top_right = values[5],
-        .radius_bottom_right = values[6],
-        .radius_bottom_left = values[7],
+        .cutout_left = values[4],
+        .cutout_top = values[5],
+        .cutout_right = values[6],
+        .cutout_bottom = values[7],
+        .radius_top_left = values[8],
+        .radius_top_right = values[9],
+        .radius_bottom_right = values[10],
+        .radius_bottom_left = values[11],
     };
 
     pthread_mutex_lock(&g_screen_geometry_mutex);
@@ -2747,8 +2753,9 @@ static void JNICALL on_screen_geometry(JNIEnv* env, jclass cls,
     pthread_mutex_unlock(&g_input_mutex);
 
     if (changed) {
-        LOGI("Screen geometry safe=%d,%d,%d,%d radii=%d,%d,%d,%d",
+        LOGI("Screen geometry safe=%d,%d,%d,%d cutout=%d,%d,%d,%d radii=%d,%d,%d,%d",
              next.safe_left, next.safe_top, next.safe_right, next.safe_bottom,
+             next.cutout_left, next.cutout_top, next.cutout_right, next.cutout_bottom,
              next.radius_top_left, next.radius_top_right,
              next.radius_bottom_right, next.radius_bottom_left);
     }
@@ -2788,7 +2795,7 @@ static void register_ime_natives(JNIEnv* env) {
         { "nativeOnImeBackspace", "(I)V",                  (void*)ime_on_backspace },
         { "nativeOnImeKey",       "(I)V",                  (void*)ime_on_key       },
         { "nativeOnKeyboardInset", "(I)V",                  (void*)on_keyboard_inset },
-        { "nativeOnScreenGeometry", "(IIIIIIII)V",           (void*)on_screen_geometry },
+        { "nativeOnScreenGeometry", "(IIIIIIIIIIII)V",       (void*)on_screen_geometry },
         { "nativeOnHardwareKey",  "(IIII)V",               (void*)on_hardware_key  },
         { "nativeOnNewIntent",    "()V",                   (void*)on_new_intent    },
     };

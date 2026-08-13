@@ -549,9 +549,9 @@ module.exports = {
     var visibleApps = _appsForEnv(env, s.apps);
     _pruneRecent(s, visibleApps);
 
-    // The launcher hand-rolls its status header, so it applies the same
-    // physical-screen top clearance as drawHeader().
-    var SECTION = Math.max(24, uiHeaderTopInset(env) + GAP);
+    // Sparse status chrome can use the lanes beside a center cutout. The
+    // full-width content/rule still begins below the physical top shape.
+    var SECTION = 24;
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
     var NAV_BOTTOM_PAD = uiFooterBottomPad(env);  // keep pager clear of rounded corners / gesture area
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
@@ -564,7 +564,8 @@ module.exports = {
     // we can auto-fit as many grid rows as the screen allows (was a hardcoded 3).
     ctx.setFont(FONT.body);
     var statusH = ctx.measureText('Mg').height;
-    var contentY = SECTION + statusH + GAP + 3 + GAP;
+    var statusRuleY = Math.max(SECTION + statusH + GAP, uiHeaderTopInset(env) + GAP);
+    var contentY = statusRuleY + 3 + GAP;
     var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
     var contentH = Math.max(1, navTop - contentY);
 
@@ -606,26 +607,55 @@ module.exports = {
     var batSrc = batteryLevel(env);  // null until the JNI read lands -> render blank
     var batStr = null;
     var batm = null;
-    var batX = W - PAD;
+    var statusLeft = Math.max(PAD, uiTopCornerSideInset(env, 'left', y));
+    var statusRight = Math.max(PAD, uiTopCornerSideInset(env, 'right', y));
+    var batX = W - statusRight;
     if (batSrc != null) {
       batStr = batSrc + '%';
       batm = ctx.measureText(batStr);
-      batX = W - batm.width - PAD;
+      batX = W - batm.width - statusRight;
     }
     var timeX = Math.floor((W - timeM.width) / 2);
-    var timeRightLimit = batStr ? batX - GAP : W - PAD;
-    if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
-    if (timeX < PAD) timeX = PAD;
-    var dateMaxW = Math.max(0, timeX - PAD - GAP);
+    var cutout = uiScreenCutout(env);
+    var cutoutHitsStatus = cutout && cutout.top < y + statusH && cutout.bottom > y;
+    var dateLimit = timeX - GAP;
+    if (cutoutHitsStatus) {
+      var leftLimit = cutout.left - GAP;
+      var rightStart = cutout.right + GAP;
+      var leftTimeX = leftLimit - timeM.width;
+      var rightLimit = batStr ? batX - GAP : W - statusRight;
+      var fullDateW = ctx.measureText(fullDateStr).width;
+      // Prefer one complete label per lane. On the A142 this yields
+      // "Thu, Aug 13  [camera]  3:36 AM  100%" with no truncation.
+      if (fullDateW + GAP + timeM.width <= leftLimit - statusLeft) {
+        timeX = leftTimeX;
+        dateLimit = timeX - GAP;
+      } else if (rightStart + timeM.width <= rightLimit) {
+        timeX = rightStart;
+        dateLimit = leftLimit;
+      } else if (leftTimeX >= statusLeft) {
+        timeX = leftTimeX;
+        dateLimit = timeX - GAP;
+      } else {
+        timeX = Math.min(rightStart, rightLimit - timeM.width);
+        if (timeX < rightStart) timeX = rightStart;
+        dateLimit = leftLimit;
+      }
+    } else {
+      var timeRightLimit = batStr ? batX - GAP : W - statusRight;
+      if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
+      if (timeX < statusLeft) timeX = statusLeft;
+      dateLimit = timeX - GAP;
+    }
+    var dateMaxW = Math.max(0, dateLimit - statusLeft);
     var dateStr = ctx.measureText(fullDateStr).width <= dateMaxW ? fullDateStr : shortDateStr;
     dateStr = _fitText(ctx, dateStr, dateMaxW);
-    if (dateStr) ctx.fillText(dateStr, PAD, y);
+    if (dateStr) ctx.fillText(dateStr, statusLeft, y);
     ctx.fillText(timeStr, timeX, y);
     if (batStr) {
       ctx.fillText(batStr, batX, y);
     }
-    var statusM = ctx.measureText('Mg');
-    y += statusM.height + GAP;
+    y = statusRuleY;
     ctx.fillRect(PAD, y, W - PAD * 2, 3);
     y += 3 + GAP;
     // contentY / contentH were computed above (identical to `y` here).

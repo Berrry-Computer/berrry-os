@@ -13,6 +13,10 @@ typedef struct {
     int safe_top;
     int safe_right;
     int safe_bottom;
+    int cutout_left;
+    int cutout_top;
+    int cutout_right;
+    int cutout_bottom;
     int radius_top_left;
     int radius_top_right;
     int radius_bottom_right;

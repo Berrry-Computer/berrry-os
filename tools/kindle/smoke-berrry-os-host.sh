@@ -340,6 +340,7 @@ expect_file "$STATE_DIR/platformapi.json" "\"httpJsonOk\": true"
 expect_file "$STATE_DIR/platformapi.json" "\"httpJsonName\": \"berrry\""
 
 BERRRY_SCREEN_CORNER_RADIUS=132 BERRRY_SCREEN_SAFE_INSETS=7,126,11,19 \
+  BERRRY_SCREEN_CUTOUT=454,0,540,126 \
   run_smoke_runner screen-geometry screen-geometry app/testbed/fixtures/screen_geometry.js >/dev/null
 expect_file "$STATE_DIR/screen-geometry.json" "\"corner\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"headerTop\": 132"
@@ -347,6 +348,9 @@ expect_file "$STATE_DIR/screen-geometry.json" "\"footerX\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"footerBottom\": 33"
 expect_file "$STATE_DIR/screen-geometry.json" "\"safeTop\": 126"
 expect_file "$STATE_DIR/screen-geometry.json" "\"safeBottom\": 19"
+expect_file "$STATE_DIR/screen-geometry.json" "\"cutoutLeft\": 454"
+expect_file "$STATE_DIR/screen-geometry.json" "\"cutoutRight\": 540"
+expect_file "$STATE_DIR/screen-geometry.json" "\"topLeftAt24\": 57"
 
 log="$(run_smoke_runner drag-child drag "$DRAGPARENT" --drag 70,90:140,160)"
 expect_log "$log" "input_drag=70,90:140,160"

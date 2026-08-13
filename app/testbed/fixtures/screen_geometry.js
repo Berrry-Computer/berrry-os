@@ -10,5 +10,9 @@ module.exports = {
     env.state.safeTop = env.screen.safeInsetTop
     env.state.safeRight = env.screen.safeInsetRight
     env.state.safeBottom = env.screen.safeInsetBottom
+    var cutout = uiScreenCutout(env)
+    env.state.cutoutLeft = cutout && cutout.left
+    env.state.cutoutRight = cutout && cutout.right
+    env.state.topLeftAt24 = uiTopCornerSideInset(env, 'left', 24)
   }
 }

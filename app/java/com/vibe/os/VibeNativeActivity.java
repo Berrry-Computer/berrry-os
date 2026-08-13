@@ -80,8 +80,9 @@ public class VibeNativeActivity extends NativeActivity {
     public static native void nativeOnImeKey(int keycode);
     public static native void nativeOnKeyboardInset(int inset);
     public static native void nativeOnScreenGeometry(int safeLeft, int safeTop,
-        int safeRight, int safeBottom, int radiusTopLeft, int radiusTopRight,
-        int radiusBottomRight, int radiusBottomLeft);
+        int safeRight, int safeBottom, int cutoutLeft, int cutoutTop,
+        int cutoutRight, int cutoutBottom, int radiusTopLeft,
+        int radiusTopRight, int radiusBottomRight, int radiusBottomLeft);
     public static native void nativeOnHardwareKey(int keycode, int scancode, int action, int metaState);
     public static native void nativeOnNewIntent();
 
@@ -269,6 +270,7 @@ public class VibeNativeActivity extends NativeActivity {
         if (insets == null) return;
 
         int safeLeft = 0, safeTop = 0, safeRight = 0, safeBottom = 0;
+        int cutoutLeft = 0, cutoutTop = 0, cutoutRight = 0, cutoutBottom = 0;
         DisplayCutout cutout = insets.getDisplayCutout();
         if (cutout != null) {
             safeLeft = cutout.getSafeInsetLeft();
@@ -281,6 +283,19 @@ public class VibeNativeActivity extends NativeActivity {
                 safeTop = Math.max(safeTop, waterfall.top);
                 safeRight = Math.max(safeRight, waterfall.right);
                 safeBottom = Math.max(safeBottom, waterfall.bottom);
+            }
+            Rect topBounds = new Rect();
+            for (Rect bounds : cutout.getBoundingRects()) {
+                if (!bounds.isEmpty() && bounds.top <= safeTop && bounds.bottom > 0) {
+                    if (topBounds.isEmpty()) topBounds.set(bounds);
+                    else topBounds.union(bounds);
+                }
+            }
+            if (!topBounds.isEmpty()) {
+                cutoutLeft = topBounds.left;
+                cutoutTop = topBounds.top;
+                cutoutRight = topBounds.right;
+                cutoutBottom = topBounds.bottom;
             }
         }
 
@@ -297,6 +312,7 @@ public class VibeNativeActivity extends NativeActivity {
         }
 
         nativeOnScreenGeometry(safeLeft, safeTop, safeRight, safeBottom,
+            cutoutLeft, cutoutTop, cutoutRight, cutoutBottom,
             topLeft, topRight, bottomRight, bottomLeft);
     }
 

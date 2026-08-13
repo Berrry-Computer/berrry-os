@@ -3653,6 +3653,10 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, screen, "safeInsetTop", geometry.safe_top);
     set_prop_number(ctx, screen, "safeInsetRight", geometry.safe_right);
     set_prop_number(ctx, screen, "safeInsetBottom", geometry.safe_bottom);
+    set_prop_number(ctx, screen, "cutoutLeft", geometry.cutout_left);
+    set_prop_number(ctx, screen, "cutoutTop", geometry.cutout_top);
+    set_prop_number(ctx, screen, "cutoutRight", geometry.cutout_right);
+    set_prop_number(ctx, screen, "cutoutBottom", geometry.cutout_bottom);
     set_prop_number(ctx, screen, "cornerRadius", corner_radius);
     set_prop_number(ctx, screen, "cornerRadiusTopLeft", geometry.radius_top_left);
     set_prop_number(ctx, screen, "cornerRadiusTopRight", geometry.radius_top_right);

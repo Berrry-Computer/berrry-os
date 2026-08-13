@@ -408,6 +408,10 @@ typedef struct {
     int screen_safe_top;
     int screen_safe_right;
     int screen_safe_bottom;
+    int screen_cutout_left;
+    int screen_cutout_top;
+    int screen_cutout_right;
+    int screen_cutout_bottom;
     char dpi_source[32];
     HitZone hit_zones[MAX_HIT_ZONES];
     int hit_zone_count;
@@ -2480,6 +2484,17 @@ static void init_screen_metrics(Runner *r, const Options *opts) {
             r->screen_safe_top = top > 0 ? top : 0;
             r->screen_safe_right = right > 0 ? right : 0;
             r->screen_safe_bottom = bottom > 0 ? bottom : 0;
+        }
+    }
+    const char *cutout = getenv("BERRRY_SCREEN_CUTOUT");
+    if (cutout) {
+        int left = 0, top = 0, right = 0, bottom = 0;
+        if (sscanf(cutout, "%d,%d,%d,%d", &left, &top, &right, &bottom) == 4 &&
+                left >= 0 && top >= 0 && right > left && bottom > top) {
+            r->screen_cutout_left = left;
+            r->screen_cutout_top = top;
+            r->screen_cutout_right = right;
+            r->screen_cutout_bottom = bottom;
         }
     }
 }
@@ -7210,6 +7225,10 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, screen, "safeInsetTop", JS_NewInt32(ctx, r->screen_safe_top));
     JS_SetPropertyStr(ctx, screen, "safeInsetRight", JS_NewInt32(ctx, r->screen_safe_right));
     JS_SetPropertyStr(ctx, screen, "safeInsetBottom", JS_NewInt32(ctx, r->screen_safe_bottom));
+    JS_SetPropertyStr(ctx, screen, "cutoutLeft", JS_NewInt32(ctx, r->screen_cutout_left));
+    JS_SetPropertyStr(ctx, screen, "cutoutTop", JS_NewInt32(ctx, r->screen_cutout_top));
+    JS_SetPropertyStr(ctx, screen, "cutoutRight", JS_NewInt32(ctx, r->screen_cutout_right));
+    JS_SetPropertyStr(ctx, screen, "cutoutBottom", JS_NewInt32(ctx, r->screen_cutout_bottom));
     JS_SetPropertyStr(ctx, screen, "cornerRadius", JS_NewInt32(ctx, r->screen_corner_radius));
     JS_SetPropertyStr(ctx, screen, "cornerRadiusTopLeft", JS_NewInt32(ctx, r->screen_corner_radius));
     JS_SetPropertyStr(ctx, screen, "cornerRadiusTopRight", JS_NewInt32(ctx, r->screen_corner_radius));
@@ -10873,9 +10892,11 @@ int main(int argc, char **argv) {
            r.width, r.height, r.stride, r.bpp, r.has_fb ? "yes" : "no");
     printf("screen_dpi=%d scale=%.3f source=%s physical=%dx%dmm\n",
            r.screen_dpi, r.ui_scale, r.dpi_source, r.screen_w_mm, r.screen_h_mm);
-    printf("screen_geometry=corner:%d safe:%d,%d,%d,%d\n",
+    printf("screen_geometry=corner:%d safe:%d,%d,%d,%d cutout:%d,%d,%d,%d\n",
            r.screen_corner_radius, r.screen_safe_left, r.screen_safe_top,
-           r.screen_safe_right, r.screen_safe_bottom);
+           r.screen_safe_right, r.screen_safe_bottom,
+           r.screen_cutout_left, r.screen_cutout_top,
+           r.screen_cutout_right, r.screen_cutout_bottom);
     printf("refresh=%s full_first=%d full_every=%d\n",
            refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
     printf("hot_reload=%d interval_ms=%d force_poll=%d\n",

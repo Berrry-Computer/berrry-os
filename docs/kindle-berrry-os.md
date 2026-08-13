@@ -1147,9 +1147,10 @@ Screen metric contract:
 - Screen-shape metadata uses the same names as Android:
   `safeInset{Left,Top,Right,Bottom}`, `cornerRadius`, the four
   `cornerRadius{TopLeft,TopRight,BottomRight,BottomLeft}` values, and
-  `roundedCorners`. The host runner defaults these to zero; set
-  `BERRRY_SCREEN_CORNER_RADIUS` and `BERRRY_SCREEN_SAFE_INSETS=l,t,r,b` to
-  exercise rounded-screen layouts.
+  `roundedCorners`. A top display cutout is reported as
+  `cutout{Left,Top,Right,Bottom}`. The host runner defaults these to zero; set
+  `BERRRY_SCREEN_CORNER_RADIUS`, `BERRRY_SCREEN_SAFE_INSETS=l,t,r,b`, and
+  `BERRRY_SCREEN_CUTOUT=l,t,r,b` to exercise shaped-screen layouts.
 - `env.scale` is derived from physical display DPI, not from the overall
   framebuffer size. The Paperwhite-class `1236x1648` framebuffer reports
   `300dpi`, `scale=1.875`, and about `105x140mm`.

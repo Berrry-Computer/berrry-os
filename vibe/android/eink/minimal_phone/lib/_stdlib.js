@@ -170,6 +170,36 @@ function uiScreenSafeInset(env, edge) {
   return Math.max(0, Math.round(screen['safeInset' + suffix] || 0));
 }
 
+function uiScreenCutout(env) {
+  var screen = env && env.screen ? env.screen : null;
+  if (!screen || isEmbedded(env)) return null;
+  var left = Math.max(0, Math.round(screen.cutoutLeft || 0));
+  var top = Math.max(0, Math.round(screen.cutoutTop || 0));
+  var right = Math.max(0, Math.round(screen.cutoutRight || 0));
+  var bottom = Math.max(0, Math.round(screen.cutoutBottom || 0));
+  return right > left && bottom > top
+    ? { left: left, top: top, right: right, bottom: bottom }
+    : null;
+}
+
+// Horizontal clearance required by a rounded top corner at a particular y.
+// Unlike uiHeaderTopInset(), this preserves usable lanes beside a center
+// cutout for sparse chrome such as the launcher's status strip.
+function uiTopCornerSideInset(env, edge, y) {
+  if (isEmbedded(env)) return 0;
+  var screen = env && env.screen ? env.screen : null;
+  var suffix = edge === 'right' ? 'TopRight' : 'TopLeft';
+  var radius = screen ? Math.max(0, Math.round(screen['cornerRadius' + suffix] || 0)) : 0;
+  var inset = uiScreenSafeInset(env, edge);
+  y = Math.max(0, Math.round(y || 0));
+  if (radius > 0 && y < radius) {
+    var dy = radius - y;
+    var arc = radius - Math.sqrt(Math.max(0, radius * radius - dy * dy));
+    inset = Math.max(inset, Math.ceil(arc));
+  }
+  return inset;
+}
+
 function uiBottomCornerRadius(env) {
   var screen = env && env.screen ? env.screen : null;
   var system = env && env.system ? env.system : null;
