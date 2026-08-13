@@ -57,7 +57,9 @@ module.exports = {
         rotation: spin,
         scale: i === caught ? 1.22 : (0.92 + i * 0.08),
         opacity: i === caught ? 0.76 : 1,
-        duration: i === caught ? 1150 : 1850 + i * 260,
+        // Long enough to catch comfortably on a tall phone panel; native
+        // interpolation keeps this cheap even though the flight lasts longer.
+        duration: i === caught ? 2400 : 3600 + i * 400,
         ease: i === caught ? 'spring' : 'ease'
       });
     }
