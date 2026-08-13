@@ -91,6 +91,8 @@ module.exports = {
     var s = env.state
     var W = env.w, H = env.h
 
+    this._consumeAddRequest(env)
+
     if (s.activeId !== null) {
       this._renderEdit(ctx, env)
     } else {
@@ -203,6 +205,30 @@ module.exports = {
       if (notes[i].id === id) return notes[i]
     }
     return null
+  },
+
+  _consumeAddRequest: function(env) {
+    var req = env.cacheShared('notes.addRequest')
+    if (!req) return
+
+    // Clear first so a render failure cannot create the same note twice.
+    env.cacheShared('notes.addRequest', null)
+
+    var s = env.state
+    if (!s.notes) s.notes = []
+    if (!s.nextId) s.nextId = 1
+
+    var id = s.nextId
+    while (this._findNote(s.notes, id)) id++
+    s.nextId = id + 1
+
+    var title = req.title || 'New note'
+    var body = req.body || ''
+    s.notes.push({ id: id, title: title, modified: Date.now() })
+    env.fs.write('notes/' + id + '.txt', body)
+    s.query = ''
+    s.listScroll = 0
+    s.activeId = id
   },
 
   _filter: function(notes, query) {

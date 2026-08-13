@@ -140,6 +140,15 @@ function _launcherIconSize(env, cols) {
   return clamp(Math.floor(colW * 0.42), 72, 104);
 }
 
+function _requestNewNote(env) {
+  env.cacheShared('notes.addRequest', {
+    ts: Date.now(),
+    title: 'New note',
+    body: ''
+  });
+  env.navigate('app.notes@full()');
+}
+
 function _horizontalDragDir(env) {
   var d = env.input && env.input.drag;
   if (!d || !d.ended) return null;
@@ -404,6 +413,12 @@ module.exports = {
       return false;
     }
 
+    if (input.hit === 'quick:add_note') {
+      _pushRecent(s, 'app.notes@full()');
+      _requestNewNote(env);
+      return true;
+    }
+
     if (input.hit === 'box_tracks_open') {
       if (env.cacheShared) {
         env.cacheShared('_boxTracksModal', {
@@ -644,6 +659,11 @@ module.exports = {
   _renderDashboard: function(ctx, env, y, h, apps) {
     var W = env.w;
     var s = env.state;
+
+    var quickH = Math.max(48, FONT.body + PAD);
+    drawButton(ctx, env, 'Add note', PAD, y, W - PAD * 2, quickH, 'quick:add_note');
+    y += quickH + GAP;
+    h = Math.max(0, h - quickH - GAP);
 
     var recent = this._recentMetrics(ctx, env);
     var bottomPad = GAP * 2;

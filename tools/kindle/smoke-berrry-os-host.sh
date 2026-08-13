@@ -362,6 +362,15 @@ log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
 expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
 
+log="$(run_runner home-add-note home-add-note "$HOME" --hit quick:add_note)"
+expect_log "$log" "navigate=app.notes@full()"
+expect_file "$STATE_DIR/home-add-note.json" "app.notes@full()"
+
+log="$(run_runner notes-quick-add notes-quick-add "$NOTES" \
+  --cache-shared '{"notes.addRequest":{"title":"New note","body":""}}')"
+expect_file "$STATE_DIR/notes-quick-add.json" "\"title\": \"New note\""
+expect_file "$STATE_DIR/notes-quick-add.json" "\"activeId\": 1"
+
 log="$(run_runner terminal-start terminal "$TERMINAL")"
 expect_log "$log" "term_start id=0 ok=1"
 expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
@@ -396,4 +405,4 @@ fi
 
 "$ROOT/tools/kindle/audit-renderer-api.sh" >/dev/null
 
-echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes keyboard, terminal PTY, terminal keyboard modes, swipe, home drag, platform api, renderer audit"
+echo "[host-smoke] PASS route restore/back, child state, keymap, drag, notes quick-add/keyboard, terminal PTY, terminal keyboard modes, swipe, home drag, platform api, renderer audit"
