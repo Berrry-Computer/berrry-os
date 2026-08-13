@@ -367,22 +367,24 @@ module.exports = {
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
       placeholder: 'Type prompt + Enter, or search' };
-    var rowH = Math.max(48, textFieldHeight(ctx, s.query, fieldW, fieldOpts));
+    var fieldH = Math.max(40, textFieldHeight(ctx, s.query, fieldW, fieldOpts) - 8);
+    var rowH = Math.max(48, fieldH);
 
     var ry = ly.reserve(rowH);
+    var fieldY = ry + Math.floor((rowH - fieldH) / 2);
     inputField(ctx, env, s, 'query', {
       id: 'search',
       x: fieldX,
-      y: ry,
+      y: fieldY,
       w: fieldW,
-      h: rowH,
+      h: fieldH,
       focused: true,
       multiline: true,
       maxLines: maxLines,
       managed: true,
       placeholder: 'Type prompt + Enter, or search'
     });
-    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 48, 'new_agent', { filled: true });
+    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 0, 'new_agent', { filled: true });
     ly.gap(GAP * 2);
 
     var sessions = this._sessions(env);
@@ -434,7 +436,11 @@ module.exports = {
     ctx.fillText('RECENT', PAD, ly.y);
     ly.gap(GAP + 4);
 
-    var minRowH = compact ? 56 : 72;
+    // Session rows should meet the physical touch target on high-density LCDs,
+    // but keep the established compact sizes on the 600x800 baseline.
+    var baseRowH = compact ? 56 : 72;
+    var lcdRowH = compact ? 92 : 112;
+    var minRowH = Math.max(baseRowH, Math.min(lcdRowH, uiMinTouchPx(env)));
     var availH = H - ly.y - PAD;
     var maxRows = Math.max(1, Math.floor(availH / minRowH));
     // expand rows to fill the full vertical space when the list is full
