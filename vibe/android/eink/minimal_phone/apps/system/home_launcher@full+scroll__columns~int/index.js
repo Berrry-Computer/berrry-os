@@ -306,6 +306,7 @@ module.exports = {
     s.apps = [
       // Communication
       { spec: 'app.phone@full()', label: 'Phone', requires: ['telephony'] },
+      { spec: 'app.voicemail@full()', label: 'Voicemail', requires: ['telephony'] },
       { spec: 'app.sms@full()', label: 'SMS', requires: ['sms'] },
       { spec: 'app.contacts@full()', label: 'Contacts', requires: ['contactsProvider'] },
       { spec: 'app.email@full()', label: 'Email', requires: ['emailAccount'] },

@@ -1,0 +1,146 @@
+var PAGES = [
+  {
+    title: 'TLDR',
+    spec: 'view.markdown@full()',
+    params: {
+      body: [
+        '# Voicemail plan',
+        '',
+        '- Make Berry the default dialer first.',
+        '- Then add a VisualVoicemailService.',
+        '- Store the inbox in VoicemailContract.',
+        '- Carrier VVM support is the main risk.',
+        '',
+        'Swipe or use the pager controls for the diagrams.'
+      ].join('\n')
+    }
+  },
+  {
+    title: 'Role path',
+    type: 'mermaid',
+    mermaid: [
+      'flowchart LR',
+      '  berry["Berry app"] --> role["ROLE_DIALER"]',
+      '  role --> telecom["Android Telecom"]',
+      '  telecom --> calls["In-call UI"]',
+      '  telecom --> vvm["VVM binding"]'
+    ].join('\n'),
+    text: 'Default dialer is the gate for in-call UI and visual voicemail events.'
+  },
+  {
+    title: 'Voicemail flow',
+    type: 'mermaid',
+    mermaid: [
+      'flowchart LR',
+      '  carrier["Carrier VVM"] --> svc["VisualVoicemailService"]',
+      '  svc --> db["VoicemailContract"]',
+      '  db --> ui["Berry voicemail UI"]',
+      '  svc --> audio["Audio download"]',
+      '  svc --> text["Transcription if present"]'
+    ].join('\n'),
+    text: 'JS should render provider state; Java services own the cold-start work.'
+  },
+  {
+    title: 'Build order',
+    type: 'mermaid',
+    mermaid: [
+      'flowchart TB',
+      '  a["1 Dialer role + tel intents"] --> b["2 InCallService"]',
+      '  b --> c["3 VVM service skeleton"]',
+      '  c --> d["4 VoicemailContract inbox"]',
+      '  d --> e["5 Carrier sync + playback"]'
+    ].join('\n'),
+    text: 'Keep every phase shippable; voicemail comes after dialer is real.'
+  },
+  {
+    title: 'Decision',
+    spec: 'view.markdown@full()',
+    params: {
+      body: [
+        '# Decision',
+        '',
+        'Proceed, but split it:',
+        '',
+        '1. Ship default dialer + InCallService.',
+        '2. Add a read-only voicemail inbox view.',
+        '3. Add VisualVoicemailService logging.',
+        '4. Only then implement carrier sync/audio.',
+        '',
+        'Do not make voicemail the first dialer milestone. It depends on the dialer role and carrier behavior, so it should ride after the phone app can place, answer, and hang up calls.'
+      ].join('\n')
+    }
+  }
+];
+
+function widgetForPage(page) {
+  if (page.spec) return {
+    spec: page.spec,
+    params: page.params || {}
+  };
+  return {
+    spec: 'view.mermaid@full()',
+    params: { page: page }
+  };
+}
+
+function applyPageInput(env) {
+  var s = env.state;
+  var before = s.page || 0;
+  var page = before;
+  var input = env.input || {};
+  var sw = input.swipe;
+
+  if (sw && sw.active) {
+    if (sw.dir === 'left') page += 1;
+    else if (sw.dir === 'right') page -= 1;
+  }
+
+  var k = input.key;
+  if (k === 'ArrowRight' || k === 'ArrowDown') page += 1;
+  else if (k === 'ArrowLeft' || k === 'ArrowUp') page -= 1;
+
+  if (input.hit === '_page_next') page += 1;
+  else if (input.hit === '_page_prev') page -= 1;
+
+  if (page < 0) page = 0;
+  if (page >= PAGES.length) page = PAGES.length - 1;
+  s.page = page;
+  return page !== before;
+}
+
+module.exports = {
+  name: 'app.voicemail',
+  params: {},
+
+  init: function(env) {
+    initState(env, { page: 0 });
+  },
+
+  render: function(ctx, env) {
+    if (handleBack(env)) return;
+    var s = env.state;
+    if (s.page == null) s.page = 0;
+    applyPageInput(env);
+    if (s.page < 0) s.page = 0;
+    if (s.page >= PAGES.length) s.page = PAGES.length - 1;
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Voicemail Plan');
+    var pagerH = uiCompactPagerHeight(env);
+    var contentH = env.h - y - GAP - pagerH;
+    var page = PAGES[s.page];
+    var child = widgetForPage(page);
+    child.params._pageKey = page.title || String(s.page);
+
+    env.render(child.spec, {
+      x: 0,
+      y: y,
+      w: env.w,
+      h: contentH,
+      embedded: true,
+      params: child.params
+    });
+    drawPageIndicator(ctx, env, s.page, PAGES.length, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+  }
+};
