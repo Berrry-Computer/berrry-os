@@ -49,4 +49,18 @@ chk 1 -       "unconverted + back tap -> pops" "$JS/apps/media/chords@full/index
 # double-pops now that an unclaimed Back also pops -- it was the only widget in
 # the tree that did, and the count is the only thing that shows it.
 chk 1 -       "modal_host + Escape -> pops once" "$JS/apps/system/modal_host@full/index.js" --hit kbd:escape
+
+# THE BATCH PATH, which is the only one a real finger takes. --hit/--tap/
+# --hit-seq all inject through the single-event path, so for a month every gate
+# above passed while Back was dead on the device: dispatch_input_batch ran
+# onInput and then went straight to handle_pending_navigation without ever
+# applying the back-by-default rule. Found by tapping Back on a Kindle and
+# watching the stack not move (reader, 7 taps, no back_path in the report).
+chk 1 weather "batch: root + back_btn -> pops"    "$JS/apps/internet/weather@full/index.js" --batch-hit back_btn
+# Both events in ONE batch: enter the list, then Back. weather's init forces
+# view='weather', so the sub-view cannot be seeded -- it has to be entered by an
+# event in the same run, which is also the more honest shape (a burst of taps
+# from the panel arrives exactly like this).
+chk 0 weather "batch: claimed back -> no pop"     "$JS/apps/internet/weather@full/index.js" --batch-hit list_btn,back_btn
+chk 1 -       "batch: converted child + back"     "$JS/widgets/view/reader_book@full/index.js" --batch-hit back_btn
 echo "back/escape contract holds"

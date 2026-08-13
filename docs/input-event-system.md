@@ -1075,6 +1075,14 @@ needs all of them:
                   '_result:<token>' and focus lives in '_inlineFocus',
                   neither of which appears in a state file.
                   Gate: tools/kindle/modal-host-test.sh
+
+  --batch-hit     deliver ids through the BATCH dispatch path, the
+                  one a real finger takes. Everything else injects
+                  through the single-event path, which is how a dead
+                  Back survived on hardware with every host gate
+                  green. Comma-separated ids arrive in ONE batch, the
+                  way a burst of taps does from the panel.
+                  Gate rows: tools/kindle/back-claim-test.sh
 ```
 
 ## Bubbling: how it actually works
@@ -1161,6 +1169,21 @@ interceptor:
   pops. Either claim it or let it go; never both. `modal_host` was the only
   offender, and only a *count* of pops revealed it — a single-pop assertion
   looks identical to a double one.
+
+- **The rule lived on the wrong path.** Every injected input (`--hit`,
+  `--tap`, `--hit-seq`) enters the runner's *single-event* dispatch, and that
+  is where back-by-default was implemented. A real finger enters the *batch*
+  path (`dispatch_input_batch`), which ran `onInput` and went straight to
+  `handle_pending_navigation` without ever setting `lastBack` — so on hardware
+  an unclaimed Back in a converted widget did nothing at all, while all eight
+  host assertions passed. Found by tapping Back on a Kindle reader seven times
+  and watching the stack not move: `interactive_tap=… hit=back_btn` every
+  time, `back_path=` never. The batch path also never reset `g_frame_claimed`,
+  so a claim from an earlier frame could veto a later Back.
+  Fix + regression rows: `--batch-hit id,id` injects through the batch path,
+  and `back-claim-test.sh` now asserts all three shapes there. Android was
+  always correct here — it applies the rule once, centrally, in
+  `main.c:apply_default_back`, rather than per dispatch path.
 
 **Decided: at depth 0, go home.** Not exit — the app is the launcher (the
 manifest declares HOME), so leaving it is meaningless. Back from a

@@ -477,6 +477,8 @@ typedef struct {
     const char *param_format;
     const char *input_hit;
     const char *input_hit_seq;
+    /* --batch-hit: deliver ids through the batch dispatch path (see main). */
+    const char *input_batch_hit;
     const char *input_swipe;
     const char *input_drag;
     const char *input_press;
@@ -9122,6 +9124,26 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         return 0;
     }
 
+    /* Per-frame claim state, reset here for the same reason the single-event
+     * path resets it: a claim left over from an earlier frame would silently
+     * veto this frame's Back. */
+    r->pending_bubble = 0;
+    g_frame_claimed = 0;
+
+    /* Was any event in this batch a Back? Read from the batch, not from
+     * env.input afterwards: env.input holds only the LAST event the handler
+     * applied, so a Back followed by anything else in the same batch would
+     * read as "not a Back". Key-produced Backs (soft keyboard Escape) are
+     * caught by is_back_event on env_obj below. */
+    int saw_back = 0;
+    for (int i = 0; i < batch->count; i++) {
+        const char *h = batch->items[i].hit;
+        if (h && (strcmp(h, "back_btn") == 0 || strcmp(h, "_nav_back") == 0)) {
+            saw_back = 1;
+            break;
+        }
+    }
+
     int trace_id = 0;
     long long trace_start_ms = 0;
     const char *trace_hit = NULL;
@@ -9159,6 +9181,17 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
                monotonic_ms() - input_start);
     }
     fflush(stdout);
+
+    /* BACK/ESCAPE BY DEFAULT -- the batch path, which is the ONLY path a real
+     * finger takes. The single-event paths have had this since step 5; this one
+     * did not, so on hardware every unclaimed Back in a converted widget did
+     * nothing at all: the tap resolved to back_btn, on_input ran, and the nav
+     * stack was never told. Invisible to every host gate, because --hit/--tap
+     * inject one event through the single-event path.
+     * Android applies the same rule centrally in main.c:apply_default_back. */
+    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed) {
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewBool(ctx, 1));
+    }
 
     int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                            active_specp, active_widget_pathp, route_stack);
@@ -10140,7 +10173,7 @@ static void set_global_console(JSContext *ctx) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -10239,6 +10272,8 @@ static Options parse_options(int argc, char **argv) {
             opts.no_restore = 1;
         } else if (strcmp(argv[i], "--hit") == 0 && i + 1 < argc) {
             opts.input_hit = argv[++i];
+        } else if (strcmp(argv[i], "--batch-hit") == 0 && i + 1 < argc) {
+            opts.input_batch_hit = argv[++i];
         } else if (strcmp(argv[i], "--hit-seq") == 0 && i + 1 < argc) {
             opts.input_hit_seq = argv[++i];
         } else if (strcmp(argv[i], "--swipe") == 0 && i + 1 < argc) {
@@ -10498,7 +10533,35 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
 
-    if (opts.input_hit_seq) {
+    if (opts.input_batch_hit) {
+        /* Synthetic entry into the BATCH dispatch path, which is otherwise
+         * reachable only from a real evdev stream. Every other injected input
+         * (--hit, --tap, --hit-seq) goes through the single-event path, so
+         * anything the batch path does differently -- as the missing
+         * back-by-default rule did -- is invisible to a host gate without
+         * this. Comma-separated ids, all delivered in ONE batch, the way a
+         * burst of taps arrives from the panel. */
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+            goto done;
+        }
+        InputEventBatch synth;
+        memset(&synth, 0, sizeof(synth));
+        char *copy = xstrdup(opts.input_batch_hit);
+        for (char *cur = copy; cur && *cur; ) {
+            char *comma = strchr(cur, ',');
+            if (comma) *comma = '\0';
+            if (*cur) input_batch_push_hit(&synth, cur, 0, 0, 0, "tap", 0, 0, NULL);
+            cur = comma ? comma + 1 : NULL;
+        }
+        free(copy);
+        printf("input_batch_hit=%s count=%d\n", opts.input_batch_hit, synth.count);
+        fflush(stdout);
+        if (dispatch_input_batch(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                                 &active_spec, &active_widget_path, &route_stack, &synth, 1) != 0) {
+            goto done;
+        }
+    } else if (opts.input_hit_seq) {
         /* Same reason --hit renders first: without a frame on screen the very
          * first id in the sequence resolves against empty caches, so a row tap
          * that depends on render-published targets silently does nothing
