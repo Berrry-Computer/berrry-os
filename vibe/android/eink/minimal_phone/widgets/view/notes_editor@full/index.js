@@ -36,9 +36,9 @@ module.exports = {
       s.editing = false
       if (env.hideKeyboard) env.hideKeyboard()
     }
-    if (env.system && env.system.platform === 'kindle' && env.showKeyboard) {
-      if (s.editing !== false) env.showKeyboard('text')
-    }
+    var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0
+    keyboardInset = Math.max(0, Math.min(H, keyboardInset))
+    var viewH = Math.max(0, H - keyboardInset)
 
     var lines = s.lines
     var curLine = s.cursorLine
@@ -125,7 +125,7 @@ module.exports = {
     ctx.setFont(FONT.small)
     var lineMetrics = ctx.measureText('Mg')
     var lineH = lineMetrics.height + GAP
-    var visibleLines = Math.floor(H / lineH)
+    var visibleLines = Math.max(1, Math.floor(viewH / lineH))
     var vmap = this._buildVisualLines(ctx, lines, maxTextW)
     var vlines = vmap.vlines
 
@@ -161,6 +161,7 @@ module.exports = {
 
     // Tap: place cursor or double-tap to select word
     if (env.input.touch.active && env.input.touch.type === 'tap') {
+      env.showKeyboard && env.showKeyboard('text')
       var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
       if (pos) {
         s.editing = true
@@ -187,6 +188,7 @@ module.exports = {
 
     // Long press: select word
     if (env.input.touch.active && env.input.touch.type === 'hold' && !(env.input.drag && env.input.drag.active)) {
+      env.showKeyboard && env.showKeyboard('text')
       var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
       if (pos) {
         s.editing = true
@@ -243,7 +245,7 @@ module.exports = {
     var scrollY = s.scrollY
 
     // Render visual lines
-    ctx.clip(0, contentY, W, H)
+    ctx.clip(0, contentY, W, viewH)
 
     // Normalize selection
     var selSL = s.selStartLine, selSC = s.selStartCol

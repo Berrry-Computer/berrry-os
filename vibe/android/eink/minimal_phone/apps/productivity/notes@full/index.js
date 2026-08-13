@@ -36,12 +36,14 @@ module.exports = {
       var filtered = this._filter(s.notes, s.query)
       if (filtered.length > 0) {
         s.activeId = filtered[0].id
+        s.keyboardOpen = true
       } else if (s.query.length > 0) {
         var id = s.nextId++
         s.notes.push({ id: id, title: s.query, modified: Date.now() })
         env.fs.write('notes/' + id + '.txt', s.query + '\n')
         s.query = ''
         s.activeId = id
+        s.keyboardOpen = true
       }
       return true
     }
@@ -49,6 +51,7 @@ module.exports = {
     var hit = env.input.hit
     if (hit && hit.indexOf('note:') === 0) {
       s.activeId = parseInt(hit.slice(5))
+      s.keyboardOpen = true
       return true
     }
 
@@ -70,6 +73,8 @@ module.exports = {
         }
         note.modified = Date.now()
       }
+      s.keyboardOpen = false
+      env.hideKeyboard && env.hideKeyboard()
       s.activeId = null
       return claimed()
     }
@@ -79,8 +84,29 @@ module.exports = {
         if (s.notes[j].id === s.activeId) { s.notes.splice(j, 1); break }
       }
       env.close('view.notes.editor@full()', { noteId: s.activeId })
+      s.keyboardOpen = false
+      env.hideKeyboard && env.hideKeyboard()
       s.activeId = null
       return true
+    }
+
+    if (env.input.hit === 'kbd:hide') {
+      s.keyboardOpen = false
+      env.hideKeyboard && env.hideKeyboard()
+      return true
+    }
+
+    if (env.input.hit === 'show_keyboard') {
+      s.keyboardOpen = true
+      env.showKeyboard && env.showKeyboard('text')
+      env.timer(250)
+      return true
+    }
+
+    var touch = env.input.touch || {}
+    if (touch.active && (touch.type === 'tap' || touch.type === 'hold')) {
+      s.keyboardOpen = true
+      env.showKeyboard && env.showKeyboard('text')
     }
 
     // The editor child still reads env.input during its own render.
@@ -181,6 +207,8 @@ module.exports = {
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
 
+    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('text')
+
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
@@ -188,10 +216,12 @@ module.exports = {
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...'
     var ly = layoutY(drawHeader(ctx, env, dispTitle))
 
-    // DEL button in top-right
+    // Keyboard and delete buttons in top-right.
     ctx.setFont(FONT.small)
     var delW = Math.max(60, ctx.measureText('DEL').width + PAD * 2)
+    var kbW = Math.max(52, ctx.measureText('KB').width + PAD * 2)
     var delH = FONT.body + PAD
+    drawButton(ctx, env, 'KB', W - PAD - delW - GAP - kbW, PAD - GAP, kbW, delH, 'show_keyboard')
     drawButton(ctx, env, 'DEL', W - PAD - delW, PAD - GAP, delW, delH, 'del_note')
 
     env.render('view.notes.editor@full()', {
@@ -229,6 +259,7 @@ module.exports = {
     s.query = ''
     s.listScroll = 0
     s.activeId = id
+    s.keyboardOpen = true
   },
 
   _filter: function(notes, query) {

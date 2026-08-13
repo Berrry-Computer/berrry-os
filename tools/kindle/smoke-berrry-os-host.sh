@@ -370,6 +370,13 @@ log="$(run_runner notes-quick-add notes-quick-add "$NOTES" \
   --cache-shared '{"notes.addRequest":{"title":"New note","body":""}}')"
 expect_file "$STATE_DIR/notes-quick-add.json" "\"title\": \"New note\""
 expect_file "$STATE_DIR/notes-quick-add.json" "\"activeId\": 1"
+expect_file "$STATE_DIR/notes-quick-add.json" "\"keyboardOpen\": true"
+expect_log "$log" "hit_zones=44"
+
+log="$(run_runner notes-quick-add-hide notes-quick-add-hide "$NOTES" \
+  --cache-shared '{"notes.addRequest":{"title":"New note","body":""}}' --hit kbd:hide)"
+expect_file "$STATE_DIR/notes-quick-add-hide.json" "\"keyboardOpen\": false"
+expect_log "$log" "hit_zones=3"
 
 log="$(run_runner terminal-start terminal "$TERMINAL")"
 expect_log "$log" "term_start id=0 ok=1"
