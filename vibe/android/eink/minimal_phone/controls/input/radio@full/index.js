@@ -184,6 +184,10 @@ module.exports = {
     drawIcon(ctx, 'back', PAD, backY + Math.floor((backM.height - backIcon) / 2), backIcon, backIcon);
     ctx.fillText('BACK', backTextX, backY);
     if (backIsPressed) ctx.setColor('#000000');
+    // This receiver uses custom header chrome instead of drawHeader(), so it
+    // must publish the canonical Back id itself. Addressed dispatch drops a
+    // bare-space tap before legacy render-time geometry can inspect it.
+    env.hitZone(0, 0, backW, headerY + backH, 'back_btn');
 
     // Model plate (boxed, like a stamped badge)
     ctx.setFont(FONT.title);
