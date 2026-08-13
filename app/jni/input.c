@@ -417,6 +417,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             mgr->touch_start_x = ix;
             mgr->touch_start_y = iy;
             mgr->touch_start_time = now_ms();
+            mgr->gesture_hold_emitted = 0;
             state->touch.down = 1;
             state->touch.down_x = ix;
             state->touch.down_y = iy;
@@ -473,9 +474,24 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                     state->hit = NULL;
                     state->pressed = NULL;
                     input_address_locked_gesture(state, mgr, 0);
+                } else if (mgr->gesture_hold_emitted) {
+                    /* The semantic hold was already delivered on MOVE. UP is
+                     * only the physical release. If MOVE and UP were batched
+                     * before a render, however, touch.active is still the
+                     * undelivered hold pulse: preserve it for that render. */
+                    int hold_pending = state->touch.active && state->touch.type &&
+                                       strcmp(state->touch.type, "hold") == 0;
+                    if (!hold_pending) {
+                        state->touch.active = 0;
+                        state->touch.type = NULL;
+                        state->hit = NULL;
+                        state->pressed = NULL;
+                        input_address_locked_gesture(state, mgr, 0);
+                    }
                 } else {
                     state->touch.active = 1;
                     state->touch.type = (duration > 500) ? "hold" : "tap";
+                    if (duration > 500) mgr->gesture_hold_emitted = 1;
                     state->hit = start_hit;
                     input_set_locked_pressed(state, mgr);
                     /* A soft-key tap is a keystroke addressed by focus, not by
@@ -495,9 +511,10 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 input_set_locked_pressed(state, mgr);
                 input_address_locked_gesture(state, mgr, 0);
             }
+            const char* touch_result = state->touch.type ? state->touch.type : "release";
             LOGI("touch UP: dx=%d dy=%d dur=%lldms drag_in_flight=%d -> %s%s%s hit=%s",
                  dx, dy, (long long)duration, was_drag_active,
-                 is_fling ? "swipe" : (small_displacement ? state->touch.type : (state->drag.ended ? "drag_end" : "none")),
+                 is_fling ? "swipe" : (small_displacement ? touch_result : (state->drag.ended ? "drag_end" : "none")),
                  is_fling && state->swipe.dir ? " " : "",
                  is_fling && state->swipe.dir ? state->swipe.dir : "",
                  state->hit ? state->hit : "(none)");
@@ -513,12 +530,19 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             input_set_locked_pressed(state, mgr);
             input_address_locked_gesture(state, mgr, 0);
 
-            /* Emit hold event once after 500ms with minimal movement */
-            if (!state->touch.active && duration > 500 && adx < 20 && ady < 20) {
+            /* Emit hold once after 500ms with minimal movement. The latch is
+             * gesture state, not frame state: input_reset_event() deliberately
+             * clears touch.active after each render. Soft keys stay release-
+             * committed so their kbd:* hit can be translated into one key. */
+            int soft_key = mgr->gesture_hit[0] &&
+                           strncmp(mgr->gesture_hit, "kbd:", 4) == 0;
+            if (!mgr->gesture_hold_emitted && !soft_key && duration > 500 &&
+                adx < 20 && ady < 20) {
                 state->touch.x = mgr->touch_start_x;
                 state->touch.y = mgr->touch_start_y;
                 state->touch.active = 1;
                 state->touch.type = "hold";
+                mgr->gesture_hold_emitted = 1;
             }
 
             /* Start dragging as soon as movement exceeds 10px.

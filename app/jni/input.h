@@ -86,6 +86,10 @@ typedef struct {
     char gesture_hit[64];
     char gesture_owner[OWNER_ID_LEN];
     int gesture_owner_valid;
+    /* Survives input_reset_event(), which clears only the current frame's
+     * pulse. Without this gesture-lifetime latch, every stationary MOVE after
+     * 500ms re-emits hold and UP emits it once more. */
+    int gesture_hold_emitted;
     /* Live composition chain, pushed/popped around each env.render() child.
      * Empty means the nav-stack widget is drawing directly. */
     char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];
