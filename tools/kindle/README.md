@@ -746,7 +746,9 @@ piece of the dispatch contract in `docs/input-event-system.md`:
 - `kindle-dispatch-gate.sh`: runs the input-dispatch contract on the device
   over usbnet -- ownership (collide), bubbling (both rows), and the inline
   widget loop (box and url form: cold first tap, key without focus, and tap
-  field / type / Enter). 13 assertions.
+  field / type / Enter), and the modal path (seeded shared cache: child
+  renders, owns its zones, holds focus, and its answer reaches the caller's
+  result token). 18 assertions.
 
   Every one has a faster host equivalent (`inline-widget-test.sh`,
   `input-dispatch-sweep.sh`). This exists for what the host cannot see: the

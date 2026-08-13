@@ -157,6 +157,52 @@ done
 
 sh "$SSH" "rm -f $FIXTURE $BT/ts.json $BT/ts.children.json $BT/ts.routes.json" >/dev/null 2>&1
 
+# --------------------------------------------------------------- modal host --
+# The fullscreen half of the same contract, and the half whose coordinates the
+# host cannot predict: the child fills whatever is left under the header, which
+# on a 1236x1648 panel is nowhere near where it sits at 600x800. Zones are read
+# out of the dump rather than hardcoded for exactly that reason.
+say ""
+say "== modal host (seeded shared cache) =="
+SEED='{"_modalData":{"spec":"app.ask@full","params":{"q":"Pick a city","a":"Paris","b":"Tokyo","_resultToken":"tok"}}}'
+
+mrun() {  # mrun <extra runner args...>
+  qargs=""
+  for a in "$@"; do qargs="$qargs '$a'"; done
+  sh "$SSH" "cd $B && rm -f $BT/tm.json $BT/tm.children.json $BT/tm.routes.json $BT/tm.shared.json && \
+    ./bin/berrry-js-runner apps/system/modal_host@full/index.js --stdlib lib/_stdlib.js \
+    --module-root . --state $BT/tm.json --params '{\"k\":\"_modalData\"}' \
+    --cache-shared '$SEED' $qargs" 2>&1
+}
+
+mshared() {  # mshared <key>  -- reads the dump off the device
+  sh "$SSH" "cat $BT/tm.shared.json" 2>/dev/null | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("-"); raise SystemExit
+v=d.get(sys.argv[1],"-")
+print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$1"
+}
+
+mzones=$(mrun --dump-zones)
+check "modal: child zones exist" 1 "$(printf '%s' "$mzones" | grep -c 'id=opt:0 ' || true)"
+check "modal: zones owned by the child" 1 \
+  "$(printf '%s' "$mzones" | grep 'id=opt:0 ' | grep -c 'owner=app\.ask' || true)"
+check "modal: focus published for the child" "modal:_modalData:app.ask@full" "$(mshared _inlineFocus)"
+
+z=$(printf '%s' "$mzones" | sed -n 's/.*id=opt:0 rect=\([0-9]*\),\([0-9]*\),\([0-9]*\),\([0-9]*\).*/\1 \2 \3 \4/p' | head -1)
+if [ -n "$z" ]; then
+  # shellcheck disable=SC2086
+  set -- $z
+  mrun --tap "$(( $1 + $3 / 2 )),$(( $2 + $4 / 2 ))" >/dev/null
+  check "modal: tap a choice -> result token" '{"v":"Paris"}' "$(mshared '_result:tok')"
+  check "modal: host clears the payload"      'null'          "$(mshared _modalData)"
+else
+  echo "FAIL  modal: no opt:0 zone in --dump-zones"; rc=1
+fi
+
+sh "$SSH" "rm -f $BT/tm.json $BT/tm.children.json $BT/tm.routes.json $BT/tm.shared.json" >/dev/null 2>&1
+
 say ""
 [ "$rc" = 0 ] && say "kindle dispatch gates hold"
 exit $rc

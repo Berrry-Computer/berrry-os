@@ -933,8 +933,9 @@ Two invariants to hold across all of it:
 
                   ON HARDWARE 2026-08-12, Kindle PW5 over usbnet,
                   arm runner built from that same commit. Repeatable:
-                  tools/kindle/kindle-dispatch-gate.sh, 13 assertions,
-                  all green.
+                  tools/kindle/kindle-dispatch-gate.sh, 18 assertions,
+                  all green (13 at first; the modal row was added with
+                  --cache-shared and re-run on the same device).
 
                     collide   tap A -> A=1 B=0
                     bubble    leaf handles  -> mid=0 leaf=1
@@ -943,6 +944,9 @@ Two invariants to hold across all of it:
                               cold FIRST tap on a drawn choice -> reply
                               key without focus -> reaches the shell
                               tap field, type, Enter -> typed reply
+                    modal     seeded child renders, its zones are its
+                              own, focus published, tap -> result token
+                              with the payload cleared behind it
                     cancel    3/3 (separate harness)
 
                   Host and device agree exactly, down to identical zone
