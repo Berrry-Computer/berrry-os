@@ -3,6 +3,7 @@
 module.exports = {
   render: function(ctx, env) {
     env.state.corner = uiRoundedCornerSafeInset(env)
+    env.state.headerTop = uiHeaderTopInset(env)
     env.state.footerX = uiFooterHorizontalInset(env)
     env.state.footerBottom = uiFooterBottomPad(env)
     env.state.safeLeft = env.screen.safeInsetLeft

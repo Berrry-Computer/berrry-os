@@ -549,7 +549,9 @@ module.exports = {
     var visibleApps = _appsForEnv(env, s.apps);
     _pruneRecent(s, visibleApps);
 
-    var SECTION = 24;
+    // The launcher hand-rolls its status header, so it applies the same
+    // physical-screen top clearance as drawHeader().
+    var SECTION = Math.max(24, uiHeaderTopInset(env) + GAP);
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
     var NAV_BOTTOM_PAD = uiFooterBottomPad(env);  // keep pager clear of rounded corners / gesture area
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing

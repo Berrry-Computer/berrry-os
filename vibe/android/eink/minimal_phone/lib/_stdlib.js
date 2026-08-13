@@ -172,10 +172,30 @@ function uiScreenSafeInset(env, edge) {
 
 function uiBottomCornerRadius(env) {
   var screen = env && env.screen ? env.screen : null;
-  if (!screen) return uiRoundedCornerSafeInset(env);
-  var radius = Math.max(screen.cornerRadiusBottomLeft || 0,
-                        screen.cornerRadiusBottomRight || 0);
-  return radius > 0 ? Math.round(radius) : uiRoundedCornerSafeInset(env);
+  var system = env && env.system ? env.system : null;
+  var radius = screen ? Math.max(screen.cornerRadiusBottomLeft || 0,
+                                 screen.cornerRadiusBottomRight || 0) : 0;
+  if (radius > 0) return Math.round(radius);
+  return (screen && screen.roundedCorners) || (system && system.roundedCorners)
+    ? uiRoundedCornerSafeInset(env) : 0;
+}
+
+function uiTopCornerRadius(env) {
+  var screen = env && env.screen ? env.screen : null;
+  var system = env && env.system ? env.system : null;
+  var radius = screen ? Math.max(screen.cornerRadiusTopLeft || 0,
+                                 screen.cornerRadiusTopRight || 0) : 0;
+  if (radius > 0) return Math.round(radius);
+  return (screen && screen.roundedCorners) || (system && system.roundedCorners)
+    ? uiRoundedCornerSafeInset(env) : 0;
+}
+
+// Full-width top chrome must start below both a center cutout and the point
+// where rounded top corners finish. Embedded widgets use their parent's slot
+// and therefore must not apply physical-screen geometry a second time.
+function uiHeaderTopInset(env) {
+  if (isEmbedded(env)) return 0;
+  return Math.max(uiScreenSafeInset(env, 'top'), uiTopCornerRadius(env));
 }
 
 function uiFooterBottomPad(env) {
@@ -527,7 +547,7 @@ function _updateBackZone(env) {
   // Sized from scaled stdlib constants so it grows on high-dpi displays.
   var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
   _backZone.x = 0;
-  _backZone.y = 0;
+  _backZone.y = uiHeaderTopInset(env);
   _backZone.w = Math.max(120, PAD * 2 + iconSz * 4);
   _backZone.h = Math.max(48, PAD + iconSz + GAP);
 }
@@ -636,7 +656,7 @@ function drawHeader(ctx, env, title, opts) {
   // The top-of-stack full screen owns the recents card identity.
   setAppTask(env, title);
   var W = env.w;
-  var rowY = PAD - 4;
+  var rowY = uiHeaderTopInset(env) + PAD - 4;
   var rowH = FONT.back + 14;
   _updateBackZone(env);
   var bz = _backZone;
