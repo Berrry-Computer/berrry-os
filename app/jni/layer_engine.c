@@ -24,7 +24,7 @@ typedef struct {
     char key[KEY_LEN];
     char hit[HIT_LEN];
     char label[96];
-    int w, h, radius, font_size, z;
+    int w, h, radius, font_size, z, metric;
     uint32_t fill, border, label_color;
     uint32_t content_hash;
     uint32_t* texture;
@@ -45,6 +45,11 @@ struct LayerEngine {
     uint32_t* base;
     int base_w, base_h;
     int base_valid;
+    int64_t fps_window_start_ms;
+    int64_t fps_last_frame_ms;
+    int fps_window_frames;
+    float fps;
+    int fps_label;
 };
 
 static uint32_t hash_bytes(uint32_t h, const void* data, size_t n) {
@@ -59,6 +64,7 @@ static uint32_t card_hash(const LayerCardSpec* c) {
     h = hash_bytes(h, &c->h, sizeof(c->h));
     h = hash_bytes(h, &c->radius, sizeof(c->radius));
     h = hash_bytes(h, &c->font_size, sizeof(c->font_size));
+    h = hash_bytes(h, &c->metric, sizeof(c->metric));
     h = hash_bytes(h, &c->fill, sizeof(c->fill));
     h = hash_bytes(h, &c->border, sizeof(c->border));
     h = hash_bytes(h, &c->label_color, sizeof(c->label_color));
@@ -195,8 +201,11 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
     if (created || h != l->content_hash) {
         l->w = c->w; l->h = c->h; l->radius = c->radius;
         l->font_size = c->font_size > 0 ? c->font_size : 24;
+        l->metric = c->metric;
         l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
         snprintf(l->label, sizeof(l->label), "%s", c->label ? c->label : "");
+        if (l->metric == LAYER_METRIC_FPS && e->fps_label > 0)
+            snprintf(l->label, sizeof(l->label), "%d FPS", e->fps_label);
         l->content_hash = h;
         rebuild_texture(e, l);
         e->dirty = 1;
@@ -313,8 +322,41 @@ static void composite_layer(LayerEngine* e, Layer* l) {
     }
 }
 
+/* Sample the frames the layer compositor actually produces. A long idle gap
+ * starts a fresh window instead of reporting the event-driven renderer as
+ * near-zero FPS. Metric layers rebuild their tiny cached texture only when the
+ * rounded value changes; JavaScript never polls and never drives this meter. */
+static int sample_fps(LayerEngine* e, int64_t now_ms) {
+    if (e->fps_last_frame_ms && now_ms - e->fps_last_frame_ms > 500) {
+        e->fps_window_start_ms = now_ms;
+        e->fps_window_frames = 0;
+    }
+    e->fps_last_frame_ms = now_ms;
+    if (!e->fps_window_start_ms) e->fps_window_start_ms = now_ms;
+    e->fps_window_frames++;
+    int64_t elapsed = now_ms - e->fps_window_start_ms;
+    if (elapsed < 500) return 0;
+
+    e->fps = elapsed > 0 ? (float)e->fps_window_frames * 1000.0f / (float)elapsed : 0.0f;
+    e->fps_window_start_ms = now_ms;
+    e->fps_window_frames = 0;
+    int rounded = (int)floorf(e->fps + 0.5f);
+    if (rounded == e->fps_label) return 0;
+    e->fps_label = rounded;
+
+    int changed = 0;
+    for (int i = 0; i < e->count; i++) {
+        Layer* l = &e->layers[i];
+        if (l->metric != LAYER_METRIC_FPS) continue;
+        snprintf(l->label, sizeof(l->label), "%d FPS", rounded);
+        rebuild_texture(e, l);
+        changed = 1;
+    }
+    return changed;
+}
+
 static int advance_and_composite(LayerEngine* e, int64_t now_ms) {
-    int changed = e->dirty;
+    int changed = e->dirty | sample_fps(e, now_ms);
     for (int i = 0; i < e->count; i++) changed |= advance_layer(&e->layers[i], now_ms);
     int order[MAX_LAYERS] = {0};
     int n = layer_order(e, order);
@@ -377,3 +419,5 @@ int layer_engine_present(LayerEngine* e, const char* owner, const char* key, Lay
 }
 
 int layer_engine_count(const LayerEngine* e) { return e ? e->count : 0; }
+
+float layer_engine_fps(const LayerEngine* e) { return e ? e->fps : 0.0f; }

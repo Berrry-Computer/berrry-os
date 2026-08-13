@@ -31,11 +31,17 @@ typedef struct {
 
 typedef struct {
     int w, h, radius, font_size, z;
+    int metric;
     uint32_t fill, border, label_color;
     const char* label;
     const char* hit;
     const char* route_owner;
 } LayerCardSpec;
+
+enum {
+    LAYER_METRIC_NONE = 0,
+    LAYER_METRIC_FPS = 1,
+};
 
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
 void layer_engine_destroy(LayerEngine* engine);
@@ -56,5 +62,6 @@ int layer_engine_hit_test(LayerEngine* engine, int x, int y,
 int layer_engine_present(LayerEngine* engine, const char* owner, const char* key,
                          LayerTarget* out);
 int layer_engine_count(const LayerEngine* engine);
+float layer_engine_fps(const LayerEngine* engine);
 
 #endif

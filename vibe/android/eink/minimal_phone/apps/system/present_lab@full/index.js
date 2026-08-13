@@ -1,89 +1,296 @@
-// PRESENT Lab — a real retained-layer demo.
+// PRESENT Lab — one paged tour of the retained-layer engine.
 //
-// The background is immediate-mode JS. The three cards are rasterized once,
-// then transformed and composited by C. Their hit targets follow PRESENT (what
-// is on screen), so a card can be caught and retargeted midway through flight.
+// Immediate-mode JS draws each page's stage once. Cached card layers then move,
+// rotate, scale and fade in C. Swiping pages also exercises the shared page
+// control: its selected dot is a retained spring on fast-refresh panels and a
+// static snapped dot on e-ink.
 
-var CARDS = [
-  { key: 'signal', hit: 'layer:signal', label: 'SIGNAL', fill: '#DCEBFF', border: '#163A63' },
-  { key: 'pulse',  hit: 'layer:pulse',  label: 'PULSE',  fill: '#FFE4CF', border: '#7A3214' },
-  { key: 'drift',  hit: 'layer:drift',  label: 'DRIFT',  fill: '#DEF3DE', border: '#245B2A' }
+var DEMOS = [
+  { title: 'Constellation', action: 'Shuffle', copy: 'Catch a moving card. Touch follows what is on glass.' },
+  { title: 'Magnetic Field', action: 'Pulse', copy: 'Eight cached chips spring between two magnetic rings.' },
+  { title: 'Cascade', action: 'Deal', copy: 'Fifteen layers reorder visually without rebuilding contents.' },
+  { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' }
+];
+
+var CONSTELLATION = [
+  { key: 'signal', label: 'SIGNAL', fill: '#DCEBFF', border: '#163A63' },
+  { key: 'pulse',  label: 'PULSE',  fill: '#FFE4CF', border: '#7A3214' },
+  { key: 'drift',  label: 'DRIFT',  fill: '#DEF3DE', border: '#245B2A' }
+];
+
+var CHIP_COLORS = [
+  ['#DCEBFF', '#163A63'], ['#FFE4CF', '#7A3214'],
+  ['#DEF3DE', '#245B2A'], ['#F1E3FF', '#56306E']
 ];
 
 module.exports = {
   name: 'app.present_lab',
 
   init(env) {
-    initState(env, { launches: 0, catches: 0 });
+    initState(env, { demoPage: 0, modelTarget: 1, catches: 0 });
   },
 
   onInput(events, env) {
     var self = this;
     return eachInputEvent(env, events, function() {
-      var hit = env.input.hit || '';
-      if (hit === 'shuffle') {
-        env.log('present_lab: native shuffle');
-        self._launch(env, -1);
-        return claimed(false); // native frames only; JS does not repaint
+      var s = env.state;
+      var nav = pageListInput(env, {
+        stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
+      });
+      if (nav.handled) return { handled: true, repaint: nav.changed };
+
+      if (env.input.text >= '1' && env.input.text <= String(DEMOS.length)) {
+        var next = parseInt(env.input.text, 10) - 1;
+        var changed = next !== s.demoPage;
+        s.demoPage = next;
+        return { handled: true, repaint: changed };
       }
-      if (hit.indexOf('layer:') === 0) {
+
+      var hit = env.input.hit || '';
+      if (hit === 'demo_action' || env.input.key === 'Enter' || env.input.key === ' ') {
+        return self._activate(env);
+      }
+
+      if (hit.indexOf('const:') === 0) {
         var key = hit.slice(6);
         var which = 0;
-        for (var i = 0; i < CARDS.length; i++) if (CARDS[i].key === key) which = i;
+        for (var i = 0; i < CONSTELLATION.length; i++)
+          if (CONSTELLATION[i].key === key) which = i;
+        var caughtAt = env.layers.present('const:' + key);
         env.state.catches++;
-        var caughtAt = env.layers.present(key);
         env.log('present_lab: caught ' + key + ' at ' +
                 Math.round(caughtAt.cx) + ',' + Math.round(caughtAt.cy));
-        self._launch(env, which);
-        return claimed(false); // proves the live PRESENT geometry was hit
+        self._launchConstellation(env, which);
+        return claimed(false);
       }
+
+      if (hit.indexOf('magnet:') === 0) {
+        var mi = parseInt(hit.slice(7), 10) || 0;
+        var mf = self._frame(env);
+        var mcx = mf.x + Math.floor(mf.w / 2);
+        var mcy = mf.y + Math.floor(mf.h / 2);
+        var mp = env.layers.present('magnet:' + mi);
+        env.layers.to('magnet:' + mi, {
+          cx: mcx + (mi % 3 - 1) * 22,
+          cy: mcy + (mi % 2 ? 24 : -24),
+          scale: 1.35,
+          rotation: (mp ? mp.rotation : 0) + 240,
+          duration: 1500, ease: 'spring'
+        });
+        return claimed(false);
+      }
+
+      if (hit.indexOf('cascade:') === 0) {
+        var ci = parseInt(hit.slice(8), 10) || 0;
+        var cf = self._frame(env);
+        var cp = env.layers.present('cascade:' + ci);
+        env.layers.to('cascade:' + ci, {
+          cx: cf.x + Math.floor(cf.w / 2),
+          cy: cf.y + Math.floor(cf.h / 2),
+          scale: 1.4, opacity: 0.88,
+          rotation: (cp ? cp.rotation : 0) + 360,
+          duration: 1700, ease: 'spring'
+        });
+        return claimed(false);
+      }
+
+      if (hit === 'model:present') return self._retargetModel(env);
       return false;
     });
   },
 
-  _launch(env, caught) {
-    var phase = (env.scratch('phase') || 0) + 1;
-    env.scratch('phase', phase);
-    env.state.launches++;
-    var p = this._layout(env);
+  _activate(env) {
+    var page = env.state.demoPage || 0;
+    if (page === 0) this._launchConstellation(env, -1);
+    else if (page === 1) this._pulseMagnet(env);
+    else if (page === 2) this._dealCascade(env);
+    else return this._retargetModel(env);
+    env.log('present_lab: native action page=' + page);
+    return claimed(false);
+  },
+
+  _frame(env) {
+    return (env.cache && env.cache('presentLabFrame')) || {
+      x: PAD, y: uiHeaderTopInset(env) + 150,
+      w: env.w - PAD * 2, h: env.h - uiHeaderTopInset(env) - 330
+    };
+  },
+
+  _constellationLayout(env) {
+    var f = this._frame(env);
+    var cardW = clamp(Math.round(f.w * 0.23), 150, 230);
+    var cardH = Math.round(cardW * 0.56);
+    var left = f.x + Math.max(cardW / 2, Math.round(f.w * 0.16));
+    var right = f.x + f.w - Math.max(cardW / 2, Math.round(f.w * 0.16));
+    var top = f.y + Math.max(cardH / 2 + 20, Math.round(f.h * 0.12));
+    var bottom = f.y + f.h - Math.max(cardH / 2 + 20, Math.round(f.h * 0.12));
+    return {
+      cardW: cardW, cardH: cardH,
+      leftTop: { x: left, y: top }, rightTop: { x: right, y: top + cardH },
+      leftBottom: { x: left + cardW * 0.3, y: bottom },
+      rightBottom: { x: right - cardW * 0.2, y: bottom - cardH }
+    };
+  },
+
+  _launchConstellation(env, caught) {
+    var phase = (env.cache('presentLabConstPhase') || 0) + 1;
+    env.cache('presentLabConstPhase', phase);
+    var p = this._constellationLayout(env);
     var destinations = phase % 2 ? [p.rightTop, p.leftBottom, p.rightBottom]
                                  : [p.leftBottom, p.rightBottom, p.leftTop];
-    for (var i = 0; i < CARDS.length; i++) {
+    for (var i = 0; i < CONSTELLATION.length; i++) {
       var d = destinations[(i + phase) % destinations.length];
-      var present = env.layers.present(CARDS[i].key);
-      var spin = (present ? present.rotation : 0) + (i % 2 ? -155 : 155);
-      env.layers.to(CARDS[i].key, {
+      var key = 'const:' + CONSTELLATION[i].key;
+      var present = env.layers.present(key);
+      env.layers.to(key, {
         cx: d.x, cy: d.y,
-        rotation: spin,
+        rotation: (present ? present.rotation : 0) + (i % 2 ? -155 : 155),
         scale: i === caught ? 1.22 : (0.92 + i * 0.08),
         opacity: i === caught ? 0.76 : 1,
-        // Long enough to catch comfortably on a tall phone panel; native
-        // interpolation keeps this cheap even though the flight lasts longer.
         duration: i === caught ? 2400 : 3600 + i * 400,
         ease: i === caught ? 'spring' : 'ease'
       });
     }
   },
 
-  _layout(env) {
-    var top = uiHeaderTopInset(env) + 210;
-    var bottom = env.h - 210;
-    var left = Math.max(120, Math.round(env.w * 0.20));
-    var right = Math.min(env.w - 120, Math.round(env.w * 0.80));
-    return {
-      leftTop: { x: left, y: top }, rightTop: { x: right, y: top + 65 },
-      leftBottom: { x: left + 45, y: bottom }, rightBottom: { x: right - 35, y: bottom - 55 }
-    };
+  _pulseMagnet(env) {
+    var f = this._frame(env);
+    var phase = (env.cache('presentLabMagnetPhase') || 0) + 1;
+    env.cache('presentLabMagnetPhase', phase);
+    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    var inner = phase % 2 === 1;
+    var rx = f.w * (inner ? 0.16 : 0.39);
+    var ry = f.h * (inner ? 0.13 : 0.37);
+    for (var i = 0; i < 8; i++) {
+      var a = Math.PI * 2 * i / 8 + phase * 0.24;
+      var present = env.layers.present('magnet:' + i);
+      env.layers.to('magnet:' + i, {
+        cx: cx + Math.cos(a) * rx,
+        cy: cy + Math.sin(a) * ry,
+        rotation: (present ? present.rotation : 0) + (inner ? 135 : -95),
+        scale: inner ? 1.12 : 0.88,
+        opacity: inner ? 1 : 0.82,
+        duration: 2100 + i * 70, ease: 'spring'
+      });
+    }
+  },
+
+  _dealCascade(env) {
+    var f = this._frame(env);
+    var phase = (env.cache('presentLabCascadePhase') || 0) + 1;
+    env.cache('presentLabCascadePhase', phase);
+    var fan = phase % 2 === 1;
+    var cardW = clamp(Math.round(f.w * 0.17), 92, 160);
+    var cardH = Math.round(cardW * 0.58);
+    for (var i = 0; i < 15; i++) {
+      var col = i % 3, row = Math.floor(i / 3);
+      var gx = f.x + (col + 0.5) * f.w / 3;
+      var gy = f.y + (row + 0.5) * f.h / 5;
+      var t = i / 14 - 0.5;
+      var fx = f.x + f.w / 2 + t * f.w * 0.62;
+      var fy = f.y + f.h * 0.54 + Math.abs(t) * f.h * 0.18;
+      env.layers.to('cascade:' + i, {
+        cx: fan ? fx : gx, cy: fan ? fy : gy,
+        rotation: fan ? t * 70 : (row % 2 ? 5 : -5),
+        scale: fan ? 1.05 : 0.86,
+        opacity: fan ? 0.94 : 0.78 + row * 0.04,
+        duration: 1500 + i * 45, ease: i % 3 === 0 ? 'spring' : 'ease'
+      });
+    }
+  },
+
+  _modelPositions(env) {
+    var f = this._frame(env);
+    var insetX = f.w * 0.18, insetY = f.h * 0.18;
+    return [
+      { x: f.x + insetX, y: f.y + insetY },
+      { x: f.x + f.w - insetX, y: f.y + insetY },
+      { x: f.x + f.w - insetX, y: f.y + f.h - insetY },
+      { x: f.x + insetX, y: f.y + f.h - insetY }
+    ];
+  },
+
+  _retargetModel(env) {
+    var positions = this._modelPositions(env);
+    env.state.modelTarget = ((env.state.modelTarget || 0) + 1) % positions.length;
+    var d = positions[env.state.modelTarget];
+    var p = env.layers.present('model:present');
+    env.layers.to('model:present', {
+      cx: d.x, cy: d.y,
+      rotation: (p ? p.rotation : 0) + 145,
+      scale: env.state.modelTarget % 2 ? 1.16 : 0.92,
+      opacity: 1, duration: 3200, ease: 'ease'
+    });
+    // The MODEL marker is immediate-mode, so this action asks for exactly one
+    // JS repaint. All motion after that frame belongs to C.
+    return claimed(true);
   },
 
   render(ctx, env) {
-    env.log('present_lab: JS render');
+    env.log('present_lab: JS render page=' + (env.state.demoPage || 0));
     ctx.clear('#FAFAF7');
-    var y = drawHeader(ctx, env, 'PRESENT Lab', {
-      action: { label: 'Shuffle', id: 'shuffle', filled: true }
+    var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
+    env.state.demoPage = page;
+    var demo = DEMOS[page];
+    var headerBottom = drawHeader(ctx, env, 'PRESENT Lab', {
+      action: { label: demo.action, id: 'demo_action', filled: true }
     });
-    var p = this._layout(env);
 
+    var pagerH = uiCompactPagerHeight(env);
+    var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
+    var copyH = FONT.small * 2 + GAP * 3;
+    var titleY = headerBottom + GAP * 2;
+    var bodyY = titleY + FONT.title + GAP * 2;
+    var bodyBottom = pagerY - copyH - GAP;
+    var frame = { x: PAD, y: bodyY, w: env.w - PAD * 2, h: Math.max(160, bodyBottom - bodyY) };
+    env.cache('presentLabFrame', frame);
+
+    ctx.setColor('#111111');
+    ctx.setFont(FONT.title);
+    ctx.fillText((page + 1) + '. ' + demo.title, PAD, titleY);
+
+    if (page === 0) this._drawConstellation(ctx, env);
+    else if (page === 1) this._drawMagnet(ctx, env);
+    else if (page === 2) this._drawCascade(ctx, env);
+    else this._drawModelPresent(ctx, env);
+
+    ctx.setFont(FONT.small);
+    ctx.setColor('#555555');
+    var lines = wrapText(ctx, demo.copy, env.w - PAD * 2);
+    var copyY = bodyBottom + GAP;
+    for (var li = 0; li < lines.length && li < 2; li++) {
+      var tm = ctx.measureText(lines[li]);
+      ctx.fillText(lines[li], Math.floor((env.w - tm.width) / 2), copyY + li * (FONT.small + 4));
+    }
+
+    ctx.setColor('#111111');
+    this._drawFps(ctx, env, titleY);
+    drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY, env.w - PAD * 2, pagerH);
+  },
+
+  _drawFps(ctx, env, titleY) {
+    var w = clamp(Math.round(FONT.small * 4.6), 116, 168);
+    var h = clamp(Math.round(FONT.small * 1.55), 42, 64);
+    var cx = env.w - PAD - w / 2;
+    var cy = titleY + FONT.title / 2;
+    if (isEinkSlow(env) || !env.layers) {
+      ctx.setColor('#111111');
+      ctx.setFont(FONT.small);
+      var label = 'E-INK';
+      var m = ctx.measureText(label);
+      ctx.fillText(label, cx - m.width / 2, cy - m.height / 2);
+      return;
+    }
+    env.layers.card('chrome:fps', {
+      cx: cx, cy: cy, w: w, h: h, radius: Math.round(h / 2),
+      fill: '#111111', border: '#111111',
+      label: '-- FPS', labelColor: '#FFFFFF', fontSize: FONT.tiny,
+      metric: 'fps', z: 29000
+    });
+  },
+
+  _drawConstellation(ctx, env) {
+    var p = this._constellationLayout(env);
     ctx.setColor('#B7B7B1');
     ctx.setLineWidth(2);
     ctx.drawLine(p.leftTop.x, p.leftTop.y, p.rightBottom.x, p.rightBottom.y);
@@ -92,40 +299,103 @@ module.exports = {
     ctx.setLineWidth(1);
     var docks = [p.leftTop, p.rightTop, p.leftBottom, p.rightBottom];
     for (var d = 0; d < docks.length; d++) {
-      ctx.setColor('#E1E1DC');
-      ctx.fillCircle(docks[d].x, docks[d].y, 31);
-      ctx.setColor('#8A8A84');
-      ctx.drawCircle(docks[d].x, docks[d].y, 31);
+      ctx.setColor('#E1E1DC'); ctx.fillCircle(docks[d].x, docks[d].y, 26);
+      ctx.setColor('#8A8A84'); ctx.drawCircle(docks[d].x, docks[d].y, 26);
       ctx.fillCircle(docks[d].x, docks[d].y, 5);
     }
-
-    var cardW = Math.max(150, Math.min(220, Math.round(env.w * 0.20)));
-    var cardH = Math.round(cardW * 0.56);
+    var fresh = !env.layers.present('const:signal');
     var starts = [p.leftTop, p.rightTop, p.leftBottom];
-    for (var i = 0; i < CARDS.length; i++) {
-      var c = CARDS[i];
-      env.layers.card(c.key, {
+    for (var i = 0; i < CONSTELLATION.length; i++) {
+      var c = CONSTELLATION[i];
+      env.layers.card('const:' + c.key, {
         cx: starts[i].x, cy: starts[i].y,
-        w: cardW, h: cardH, radius: 22,
+        w: p.cardW, h: p.cardH, radius: 22,
         fill: c.fill, border: c.border,
-        label: c.label, labelColor: '#111111', fontSize: Math.round(cardH * 0.24),
-        hit: c.hit, z: 10 + i
+        label: c.label, labelColor: '#111111', fontSize: Math.round(p.cardH * 0.24),
+        hit: 'const:' + c.key, z: 20 + i
       });
     }
+    if (fresh) this._launchConstellation(env, -1);
+  },
 
-    if (!env.scratch('launched')) {
-      env.scratch('launched', true);
-      this._launch(env, -1);
+  _drawMagnet(ctx, env) {
+    var f = this._frame(env);
+    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    ctx.setColor('#D9D9D4'); ctx.fillCircle(cx, cy, Math.min(f.w, f.h) * 0.14);
+    ctx.setColor('#777771'); ctx.drawCircle(cx, cy, Math.min(f.w, f.h) * 0.14);
+    ctx.drawCircle(cx, cy, Math.min(f.w, f.h) * 0.31);
+    ctx.setColor('#111111'); ctx.fillCircle(cx, cy, 12);
+    var chipW = clamp(Math.round(f.w * 0.13), 76, 132);
+    var chipH = Math.round(chipW * 0.58);
+    var fresh = !env.layers.present('magnet:0');
+    for (var i = 0; i < 8; i++) {
+      var a = Math.PI * 2 * i / 8;
+      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
+      env.layers.card('magnet:' + i, {
+        cx: cx + Math.cos(a) * f.w * 0.38,
+        cy: cy + Math.sin(a) * f.h * 0.36,
+        w: chipW, h: chipH, radius: Math.round(chipH / 2),
+        fill: colors[0], border: colors[1],
+        label: String(i + 1), labelColor: '#111111', fontSize: Math.round(chipH * 0.35),
+        hit: 'magnet:' + i, z: 30 + i
+      });
     }
+    if (fresh) this._pulseMagnet(env);
+  },
 
-    var copyY = env.h - 120;
+  _drawCascade(ctx, env) {
+    var f = this._frame(env);
+    ctx.setColor('#D0D0CA');
+    ctx.drawLine(f.x + f.w / 2, f.y, f.x + f.w / 2, f.y + f.h);
+    ctx.drawLine(f.x, f.y + f.h / 2, f.x + f.w, f.y + f.h / 2);
+    var cardW = clamp(Math.round(f.w * 0.17), 92, 160);
+    var cardH = Math.round(cardW * 0.58);
+    var fresh = !env.layers.present('cascade:0');
+    for (var i = 0; i < 15; i++) {
+      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
+      env.layers.card('cascade:' + i, {
+        cx: f.x + f.w / 2, cy: f.y + f.h / 2,
+        w: cardW, h: cardH, radius: 14,
+        fill: colors[0], border: colors[1],
+        label: (i < 9 ? '0' : '') + (i + 1), labelColor: '#111111',
+        fontSize: Math.round(cardH * 0.31),
+        scale: 0.55, opacity: 0.35,
+        hit: 'cascade:' + i, z: 40 + i
+      });
+    }
+    if (fresh) this._dealCascade(env);
+  },
+
+  _drawModelPresent(ctx, env) {
+    var f = this._frame(env);
+    var positions = this._modelPositions(env);
+    var target = positions[env.state.modelTarget || 0];
+    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    ctx.setColor('#C6C6C0');
+    ctx.drawLine(cx, cy, target.x, target.y);
     ctx.setColor('#111111');
+    ctx.drawCircle(target.x, target.y, 42);
+    ctx.drawLine(target.x - 54, target.y, target.x + 54, target.y);
+    ctx.drawLine(target.x, target.y - 54, target.x, target.y + 54);
     ctx.setFont(FONT.small);
-    var line1 = 'Catch a moving card. It retargets from where you SEE it.';
-    var line2 = 'Cards move in native PRESENT frames; JavaScript sleeps.';
-    ctx.fillText(line1, Math.max(PAD, Math.floor((env.w - ctx.measureText(line1).width) / 2)), copyY);
-    ctx.setColor('#666666');
-    ctx.fillText(line2, Math.max(PAD, Math.floor((env.w - ctx.measureText(line2).width) / 2)), copyY + FONT.small + 10);
+    var modelText = 'MODEL';
+    var mt = ctx.measureText(modelText);
+    ctx.fillText(modelText, target.x - mt.width / 2, target.y + 58);
+    var fresh = !env.layers.present('model:present');
+    env.layers.card('model:present', {
+      cx: cx, cy: cy,
+      w: clamp(Math.round(f.w * 0.25), 160, 250),
+      h: clamp(Math.round(f.w * 0.12), 82, 126),
+      radius: 24, fill: '#FFE4CF', border: '#7A3214',
+      label: 'PRESENT', labelColor: '#111111', fontSize: FONT.small,
+      hit: 'model:present', z: 70
+    });
+    if (fresh) {
+      env.layers.to('model:present', {
+        cx: target.x, cy: target.y, rotation: 145,
+        duration: 3200, ease: 'ease'
+      });
+    }
   },
 
   destroy(env) {

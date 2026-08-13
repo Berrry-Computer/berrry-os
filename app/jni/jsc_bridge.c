@@ -1172,12 +1172,14 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     JSObjectRef o = JSValueToObject(ctx, args[1], NULL);
     char* label = object_string(ctx, o, "label");
     char* hit = object_string(ctx, o, "hit");
+    char* metric = object_string(ctx, o, "metric");
     LayerCardSpec card = {
         .w = (int)object_number(ctx, o, "w", 120, NULL),
         .h = (int)object_number(ctx, o, "h", 72, NULL),
         .radius = (int)object_number(ctx, o, "radius", 16, NULL),
         .font_size = (int)object_number(ctx, o, "fontSize", 24, NULL),
         .z = (int)object_number(ctx, o, "z", 0, NULL),
+        .metric = metric && !strcmp(metric, "fps") ? LAYER_METRIC_FPS : LAYER_METRIC_NONE,
         .fill = object_color(ctx, o, "fill", color_from_hex("#ffffff")),
         .border = object_color(ctx, o, "border", color_from_hex("#111111")),
         .label_color = object_color(ctx, o, "labelColor", color_from_hex("#111111")),
@@ -1193,7 +1195,7 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
-    free(key); free(label); free(hit);
+    free(key); free(label); free(hit); free(metric);
     return JSValueMakeBoolean(ctx, ok);
 }
 
@@ -1257,6 +1259,7 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
     set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
+    set_prop_number(ctx, result, "fps", b && b->layers ? layer_engine_fps(b->layers) : 0);
     return result;
 }
 

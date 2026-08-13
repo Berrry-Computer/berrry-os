@@ -1716,13 +1716,37 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
     var dotGap = uiIconSize(env, 10, { min: 8, max: 14, gain: 0.8 });
     var dotsW = total * dotR * 2 + (total - 1) * dotGap;
     var dx = centerCx - Math.floor(dotsW / 2);
+    var activeCx = dx + page * (dotR * 2 + dotGap) + dotR;
+    var animateMarker = !!(env && env.layers && !isEinkSlow(env));
     for (var p = 0; p < total; p++) {
       var px = dx + p * (dotR * 2 + dotGap);
       var dotCx = px + dotR;
-      if (p === page) {
+      if (p === page && !animateMarker) {
         ctx.fillCircle(dotCx, midY, dotR);
       } else {
         ctx.drawCircle(dotCx, midY, dotR);
+      }
+    }
+    if (animateMarker) {
+      // The selected dot is a retained layer on fast-refresh panels. A page
+      // change repaints JS once to draw the new content, then C glides this
+      // marker to the new slot while JS sleeps. Geometry is part of the key so
+      // two pagers owned by one widget do not collide.
+      var markerKey = '_pager:' + Math.round(x) + ':' + Math.round(y) + ':' + total;
+      env.layers.card(markerKey, {
+        cx: activeCx, cy: midY,
+        w: dotR * 2, h: dotR * 2, radius: dotR,
+        fill: '#000000', border: '#000000', z: 30000
+      });
+      var cacheKey = '_pagerTarget:' + markerKey;
+      var oldCx = env.cache ? env.cache(cacheKey) : null;
+      if (oldCx == null) {
+        if (env.cache) env.cache(cacheKey, activeCx);
+      } else if (Math.abs(oldCx - activeCx) > 0.5) {
+        env.layers.to(markerKey, {
+          cx: activeCx, cy: midY, duration: 260, ease: 'spring'
+        });
+        if (env.cache) env.cache(cacheKey, activeCx);
       }
     }
   } else {
@@ -1763,7 +1787,8 @@ function isKindle(env) {
 // flash the whole screen twice a second. Not a synonym for isKindle: it is
 // about refresh cost, and it stops being true if we ever get region updates.
 function isEinkSlow(env) {
-  return isKindle(env);
+  return isKindle(env) || !!(env && env.screen && env.screen.eink) ||
+         !!(env && env.capabilities && env.capabilities.eink);
 }
 
 // --- onInput helpers -------------------------------------------------------
