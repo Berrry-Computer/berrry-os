@@ -1586,6 +1586,7 @@ static int input_pulse_is_live(JSCBridge* b) {
     if (in->key && in->key[0]) return 1;
     if (in->text_len > 0) return 1;
     if (in->touch.active) return 1;
+    if (in->touch.type && strcmp(in->touch.type, "cancel") == 0) return 1;
     if (in->swipe.active) return 1;
     if (in->drag.active || in->drag.ended) return 1;
     return 0;
@@ -3391,7 +3392,7 @@ static const char* input_kind_from_state(InputState* input) {
     if (input->swipe.active) return "swipe";
     if (input->drag.ended) return "dragend";
     if (input->drag.active) return "drag";
-    if (input->touch.active && input->touch.type) return input->touch.type;
+    if (input->touch.type) return input->touch.type;
     if (input->pressed) return "press";
     if (input->touch.down) return "touch";
     return "input";
@@ -4144,8 +4145,17 @@ void jsc_begin_input_frame(JSCBridge* bridge) {
     InputState* in = bridge ? bridge->input : NULL;
     if (!in) return;
 
-    /* Swipes and drags are neither: they own no zone yet (that is step 3') and
-     * they are not keys, so they leave focus exactly as it was. */
+    /* CANCEL belongs to the owner captured at DOWN, but it is not a new user
+     * choice and therefore must not move keyboard focus. */
+    if (in->touch.type && strcmp(in->touch.type, "cancel") == 0) return;
+
+    /* DOWN/MOVE press feedback is already addressed to the locked gesture
+     * owner by input.c. It is not a committed tap yet, so it neither moves
+     * focus nor follows the previously focused widget. */
+    if (in->touch.down && !in->touch.active) return;
+
+    /* Swipes and drags keep the owner captured at DOWN, but they are not a new
+     * focus choice, so they leave focus exactly as it was. */
     if (in->swipe.active || in->drag.active || in->drag.ended) return;
 
     /* A key carries no position: no hit id at all (hardware key), or a "kbd:x"

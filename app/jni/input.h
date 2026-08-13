@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+/* Must hold a FULL widget id (make_widget_id caps at 256), never a prefix of
+ * one. Ownership is decided by strcmp against that id. */
+#define OWNER_ID_LEN 256
+
 typedef struct {
     const char* key;
     int key_code;
@@ -49,7 +53,7 @@ typedef struct {
      * child runs, touch coords have been translated into that child's space,
      * and ids cannot answer it because two children sharing a stdlib control
      * register the same id -- which is the collision itself. */
-    char hit_owner[128];
+    char hit_owner[OWNER_ID_LEN];
     int hit_owner_valid;
     /* Set once the nav stack has popped for this pulse. Guards any later
      * dispatch in the same render-loop pulse from applying default Back twice. */
@@ -60,15 +64,6 @@ typedef struct {
  * MAX_WIDGET_DEPTH in tools/kindle/berrry-js-runner.c -- the two runtimes must
  * agree or hosts behave differently per platform. */
 #define MAX_WIDGET_DEPTH 8
-/* Must hold a FULL widget id (make_widget_id caps at 256), never a prefix of
- * one. Ownership is decided by strcmp against that id, so a truncated copy
- * compares equal to nothing and an addressed tap reaches no widget at all --
- * and two ids sharing a prefix become one owner in the consume guard. The
- * Kindle runner hit exactly this: its owner key is spec|params-JSON, which is
- * unbounded (app.pager carries its whole pages array), so it hashes instead.
- * Android ids embed a params HASH, so they fit and can be compared directly. */
-#define OWNER_ID_LEN 256
-
 typedef struct {
     int x, y, w, h;
     char id[64];
@@ -85,6 +80,12 @@ typedef struct {
     int count;
     int touch_start_x, touch_start_y;
     int64_t touch_start_time;
+    /* Gesture target chosen once at DOWN from the frame the user could see.
+     * Repaints may replace the zone list before MOVE/UP/CANCEL; those events
+     * still belong to this owner, never whatever moved under the coordinate. */
+    char gesture_hit[64];
+    char gesture_owner[OWNER_ID_LEN];
+    int gesture_owner_valid;
     /* Live composition chain, pushed/popped around each env.render() child.
      * Empty means the nav-stack widget is drawing directly. */
     char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];

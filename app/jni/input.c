@@ -97,6 +97,50 @@ const char* input_test_hit_owner(InputManager* mgr, int x, int y) {
     return NULL;
 }
 
+static void input_lock_gesture_target(InputManager* mgr, int x, int y) {
+    const char* hit = input_test_hit(mgr, x, y);
+    const char* owner = hit ? input_test_hit_owner(mgr, x, y) : NULL;
+    snprintf(mgr->gesture_hit, sizeof(mgr->gesture_hit), "%s", hit ? hit : "");
+    snprintf(mgr->gesture_owner, sizeof(mgr->gesture_owner), "%s", owner ? owner : "");
+    /* A positional gesture always has a routing answer. Bare space and a zone
+     * registered by the nav top both address the nav top (empty owner); they
+     * must not fall back to broadcasting through every embedded child. */
+    mgr->gesture_owner_valid = 1;
+}
+
+static void input_address_locked_gesture(InputState* state, InputManager* mgr,
+                                         int soft_key_is_keystroke) {
+    int soft_key = mgr->gesture_hit[0] &&
+                   strncmp(mgr->gesture_hit, "kbd:", 4) == 0;
+    state->hit_owner_valid = mgr->gesture_owner_valid &&
+                             !(soft_key_is_keystroke && soft_key);
+    snprintf(state->hit_owner, sizeof(state->hit_owner), "%s",
+             state->hit_owner_valid ? mgr->gesture_owner : "");
+}
+
+static void input_set_locked_pressed(InputState* state, InputManager* mgr) {
+    if (!mgr->gesture_hit[0]) {
+        state->pressed = NULL;
+        return;
+    }
+    snprintf(state->pressed_id, sizeof(state->pressed_id), "%s", mgr->gesture_hit);
+    state->pressed = state->pressed_id;
+}
+
+/* A repaint while the finger is held may move a different zone -- including a
+ * sibling with the SAME stdlib id -- under the DOWN coordinate. Compare both
+ * identity fields. A changed target revokes the gesture and sends cancel to
+ * the owner captured at DOWN; it never activates the replacement. */
+static int input_gesture_target_changed(InputManager* mgr) {
+    const char* hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
+    const char* owner = hit ? input_test_hit_owner(mgr, mgr->touch_start_x,
+                                                   mgr->touch_start_y) : NULL;
+    if (strcmp(mgr->gesture_hit, hit ? hit : "") != 0) return 1;
+    if (mgr->gesture_hit[0] &&
+        strcmp(mgr->gesture_owner, owner ? owner : "") != 0) return 1;
+    return 0;
+}
+
 const char* keycode_to_string(int32_t keycode) {
     switch (keycode) {
         case AKEYCODE_A: return "a"; case AKEYCODE_B: return "b";
@@ -376,15 +420,12 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             state->touch.down = 1;
             state->touch.down_x = ix;
             state->touch.down_y = iy;
-            const char* zone = input_test_hit(mgr, ix, iy);
-            if (zone) {
-                strncpy(state->pressed_id, zone, 63);
-                state->pressed_id[63] = '\0';
-                state->pressed = state->pressed_id;
-            } else {
-                state->pressed = NULL;
-            }
-            LOGI("touch DOWN: x=%d y=%d zone=%s", ix, iy, zone ? zone : "(none)");
+            input_lock_gesture_target(mgr, ix, iy);
+            input_set_locked_pressed(state, mgr);
+            input_address_locked_gesture(state, mgr, 0);
+            LOGI("touch DOWN: x=%d y=%d zone=%s owner=%s", ix, iy,
+                 mgr->gesture_hit[0] ? mgr->gesture_hit : "(none)",
+                 mgr->gesture_owner[0] ? mgr->gesture_owner : "(top)");
             break;
         }
 
@@ -402,7 +443,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
              * MOVE when the finger drifted >10px, but if it returned within
              * TAP_DISPLACEMENT by release, treat it as a tap (not a drag). */
             int small_displacement = (adx < TAP_DISPLACEMENT && ady < TAP_DISPLACEMENT);
-            const char* start_hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
+            const char* start_hit = mgr->gesture_hit[0] ? mgr->gesture_hit : NULL;
             int joystick_drag = start_hit && strcmp(start_hit, "kbd:joy") == 0 && !small_displacement;
 
             /* Fast fling = swipe (short duration, big movement).
@@ -419,37 +460,28 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 }
             }
             if (is_fling) {
+                input_address_locked_gesture(state, mgr, 0);
+                input_set_locked_pressed(state, mgr);
                 /* swipe — already set above; consume any in-flight drag silently */
                 if (state->drag.active) state->drag.active = 0;
             } else if (small_displacement) {
                 state->touch.x = ix;
                 state->touch.y = iy;
-                state->touch.active = 1;
-                state->touch.type = (duration > 500) ? "hold" : "tap";
-
-                /* Use DOWN position for hit test to avoid micro-drift misses */
-                const char* hit = start_hit;
-                const char* owner = input_test_hit_owner(mgr, mgr->touch_start_x, mgr->touch_start_y);
-                if (!hit) {
-                    hit = input_test_hit(mgr, ix, iy);
-                    owner = input_test_hit_owner(mgr, ix, iy);
-                }
-                if (hit) {
-                    state->hit = hit;
-                    /* A KEYSTROKE IS NEVER ADDRESSED BY POSITION. The on-screen
-                     * keyboard is an ordinary widget, so a typed character
-                     * arrives as a tap on a "kbd:x" zone that input.keyboard
-                     * owns -- and addressing on that owner delivers the letter
-                     * to the KEYBOARD instead of to whatever is being typed
-                     * into, cutting every embedded child off from the soft
-                     * keyboard. Keys have no zone that owns them; that is what
-                     * focus is for. A hardware key carries no hit id and was
-                     * never affected, which is why this stayed hidden.
-                     * Mirrors berrry-js-runner.c. */
-                    int soft_key = strncmp(hit, "kbd:", 4) == 0;
-                    state->hit_owner_valid = (owner && !soft_key) ? 1 : 0;
-                    snprintf(state->hit_owner, sizeof(state->hit_owner), "%s",
-                             (owner && !soft_key) ? owner : "");
+                if (input_gesture_target_changed(mgr)) {
+                    state->touch.active = 0;
+                    state->touch.type = "cancel";
+                    state->hit = NULL;
+                    state->pressed = NULL;
+                    input_address_locked_gesture(state, mgr, 0);
+                } else {
+                    state->touch.active = 1;
+                    state->touch.type = (duration > 500) ? "hold" : "tap";
+                    state->hit = start_hit;
+                    input_set_locked_pressed(state, mgr);
+                    /* A soft-key tap is a keystroke addressed by focus, not by
+                     * the keyboard widget's zone. Its DOWN feedback was still
+                     * routed to the keyboard through the locked owner. */
+                    input_address_locked_gesture(state, mgr, 1);
                 }
                 /* Drift briefly crossed the drag threshold but settled — not a real drag */
                 if (state->drag.active) state->drag.active = 0;
@@ -460,11 +492,8 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->drag.y = iy;
                 state->drag.active = 0;
                 state->drag.ended = 1;
-                if (start_hit) {
-                    strncpy(state->pressed_id, start_hit, 63);
-                    state->pressed_id[63] = '\0';
-                    state->pressed = state->pressed_id;
-                }
+                input_set_locked_pressed(state, mgr);
+                input_address_locked_gesture(state, mgr, 0);
             }
             LOGI("touch UP: dx=%d dy=%d dur=%lldms drag_in_flight=%d -> %s%s%s hit=%s",
                  dx, dy, (long long)duration, was_drag_active,
@@ -481,6 +510,8 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             int adx = abs(dx);
             int ady = abs(dy);
             int64_t duration = now_ms() - mgr->touch_start_time;
+            input_set_locked_pressed(state, mgr);
+            input_address_locked_gesture(state, mgr, 0);
 
             /* Emit hold event once after 500ms with minimal movement */
             if (!state->touch.active && duration > 500 && adx < 20 && ady < 20) {
@@ -503,6 +534,22 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->drag.x = ix;
                 state->drag.y = iy;
             }
+            break;
+        }
+
+        case AMOTION_EVENT_ACTION_CANCEL: {
+            state->touch.down = 0;
+            state->touch.x = ix;
+            state->touch.y = iy;
+            state->touch.active = 0;
+            state->touch.type = "cancel";
+            state->hit = NULL;
+            state->pressed = NULL;
+            state->drag.active = 0;
+            state->drag.ended = 0;
+            input_address_locked_gesture(state, mgr, 0);
+            LOGI("touch CANCEL: x=%d y=%d owner=%s", ix, iy,
+                 mgr->gesture_owner[0] ? mgr->gesture_owner : "(top)");
             break;
         }
     }

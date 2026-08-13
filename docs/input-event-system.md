@@ -298,7 +298,7 @@ This is `UITouch` (a persistent object compared across callbacks) and Android
 
 ### Owner locked at down
 
-The load-bearing property. Today the target is re-derived at up-time:
+The load-bearing property. Before step 3' the target was re-derived at up-time:
 
 ```c
 /* DOWN: remembered, then never used for this */
@@ -314,11 +314,22 @@ picks the target at the one instant we know intent was correct — the user was
 looking at the screen and committed — and never revises it.
 
 ```
-  today       up -> hit_zone_at(start) against the current list
+  before      up -> hit_zone_at(start) against the current list
                     -> fires whatever is there NOW
-  streams     up -> deliver to stream.owner
+  now         up -> deliver to the DOWN-locked owner
                     -> gone? CANCEL, not a wrong click
 ```
+
+Step 3' ships that contract without waiting for a full stream object. Both
+runtimes retain `{hit, owner}` from DOWN and reuse the owner for MOVE, UP,
+swipe, drag and platform CANCEL. The UP-time validity check compares both
+fields: two siblings may register the same stdlib id, so an id-only comparison
+would still commit to the wrong instance. If either field changed, `cancel`
+is delivered to the original owner and the replacement receives nothing.
+
+Gate: `tools/kindle/owner-lock-test.sh` renders two children with the same
+`_page_next` id, swaps their positions between DOWN and UP, and requires one
+cancel at the original owner, no delivery to the replacement, and zero fires.
 
 ### Cancel
 
@@ -800,9 +811,9 @@ twice.
     at dispatch, not by id      hatch                      3813b0b
                                *taps only; keys/swipes unchanged
 
- 3  addressed touch delivery   runner + jsc_bridge          M     yes
-    (replaces the broadcast)   flag-gated fallback until
-    owner LOCKED at down       apps are audited
+ 3' owner locked at DOWN       runner + input/jsc_bridge    S     no
+    move/up/cancel keep it;     same-id sibling swap gate       DONE
+    replacement gets nothing   owner-lock-test.sh
 
  4  return-value audit         every converted widget       M     yes
     true = repaint, NOT a      sub-view Backs now claim;       DONE
@@ -811,7 +822,7 @@ twice.
 
  3.5 pulse lifetime           runner 859c489               M     no
     + per-child consume guard   + Android 3a59c8f                DONE
-    a converted host no longer  --early-clear reverts
+    a converted host no longer  obsolete early-clear path deleted
     blinds its children
 
  5  bubbling                   runner 2ffcae1               M     no

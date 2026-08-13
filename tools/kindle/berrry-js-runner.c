@@ -219,6 +219,8 @@ typedef struct {
     char kind[16];
     char hit[HIT_ID_LEN];
     char pressed[HIT_ID_LEN];
+    char owner[OWNER_ID_LEN];
+    int owner_valid;
     char touch_type[16];
     char swipe_dir[16];
     int touch_active;
@@ -234,6 +236,12 @@ typedef struct {
     long long trace_start_ms;
     char trace_hit[HIT_ID_LEN];
 } QueuedInputEvent;
+
+typedef struct {
+    char hit[HIT_ID_LEN];
+    char owner[OWNER_ID_LEN];
+    int owner_valid;
+} GestureTarget;
 
 typedef struct {
     QueuedInputEvent items[INPUT_EVENT_BATCH_MAX];
@@ -410,26 +418,8 @@ typedef struct {
     int broadcast_input;
     /* Mirrors Options.dump_zones. */
     int dump_zones;
-    /* --late-clear: keep the input pulse alive through the render pass so
-     * embedded children still see it under a CONVERTED host. Fixes the dead
-     * rows of the host/child matrix (verified: bubble fixture leaf 0 -> 1) and
-     * also press feedback, which a converted widget cannot draw today because
-     * env.input.pressed reads an already-cleared pulse.
-     *
-     * OFF by default, because it is necessary but still not sufficient: the
-     * runtime renders more than once per input, and a surviving pulse makes
-     * every render re-dispatch the child. Measured on dev/collide_host: the
-     * owning child fires twice (A=2 instead of A=1). That is the `2` row of
-     * the re-arm table in docs/input-event-system.md -- it needs a per-child
-     * consume guard (dispatch each event to each child at most once) before
-     * it can be the default.
-     *
-     * NOT blocked by render-time env.input reads, as previously assumed: all
-     * eight in converted widgets are `env.input.pressed === id` for press
-     * feedback -- drawing, not acting, so there is no side effect to double. */
-    int late_clear;
     /* One id per user-visible input event. The runtime renders more than once
-     * per event, so with the pulse surviving the render pass (late_clear) a
+     * per event, so with the pulse surviving the render pass a
      * child would be re-dispatched on every render. Pairing this counter with
      * the last id each child consumed makes delivery exactly-once. */
     unsigned input_seq;
@@ -534,7 +524,6 @@ typedef struct {
      * every render. Owner tagging is invisible otherwise, so a test cannot aim
      * a tap at a specific widget's zone or prove which widget owns it. */
     int dump_zones;
-    int late_clear;
     int hold_enabled;
     int hold_x;
     int hold_y;
@@ -4117,8 +4106,25 @@ static const char *hit_zone_at(Runner *r, int x, int y) {
  * any more", and the answer is to cancel rather than to click something else.
  *
  * See docs/input-event-system.md, "Streams, not pulses". */
-static int touch_target_changed(const char *pressed_at_down, const char *now) {
-    return strcmp(pressed_at_down ? pressed_at_down : "", now ? now : "") != 0;
+static void gesture_target_at(Runner *r, int x, int y, GestureTarget *target) {
+    if (!target) return;
+    memset(target, 0, sizeof(*target));
+    const char *hit = hit_zone_at(r, x, y);
+    const char *owner = hit ? hit_zone_owner_at(r, x, y) : NULL;
+    snprintf(target->hit, sizeof(target->hit), "%s", hit ? hit : "");
+    snprintf(target->owner, sizeof(target->owner), "%s", owner ? owner : "");
+    /* A positional gesture always addresses something: empty owner is the nav
+     * top, both for its own zones and for bare space. */
+    target->owner_valid = 1;
+}
+
+static int touch_target_changed(const GestureTarget *pressed_at_down,
+                                const GestureTarget *now) {
+    if (!pressed_at_down || !now) return 0;
+    if (strcmp(pressed_at_down->hit, now->hit) != 0) return 1;
+    if (pressed_at_down->hit[0] &&
+        strcmp(pressed_at_down->owner, now->owner) != 0) return 1;
+    return 0;
 }
 
 /* env.hasFocus() -- does the keyboard point at ME right now? The nav top is the
@@ -4185,11 +4191,16 @@ static int event_is_key_only(const char *hit, int touch_active) {
  * which blurs. Empty owner means a nav-top zone, and the nav top is the
  * implicit focus, so that blurs too. The soft keyboard never moves focus: its
  * zones are taps in the mechanism only, characters in intent. */
-static void focus_update_from_touch(Runner *r, const char *hit, int touch_active, int x, int y) {
+static void focus_update_from_touch(Runner *r, const char *hit, int touch_active, int x, int y,
+                                    const GestureTarget *target) {
     if (event_is_key_only(hit, touch_active)) return;
     const char *owner = NULL;
-    if (x || y) owner = hit_zone_owner_at(r, x, y);
-    if (!owner) owner = hit_zone_owner_for_id(r, hit);
+    if (target && target->owner_valid) {
+        owner = target->owner;
+    } else {
+        if (x || y) owner = hit_zone_owner_at(r, x, y);
+        if (!owner) owner = hit_zone_owner_for_id(r, hit);
+    }
     snprintf(r->focus_owner, sizeof(r->focus_owner), "%s", owner ? owner : "");
     r->focus_from_tap = r->focus_owner[0] ? 1 : 0;
 }
@@ -4683,9 +4694,16 @@ static QueuedInputEvent *input_batch_append(InputEventBatch *batch, const char *
     return ev;
 }
 
+static void input_event_set_target(QueuedInputEvent *ev, const GestureTarget *target) {
+    if (!ev || !target || !target->owner_valid) return;
+    snprintf(ev->owner, sizeof(ev->owner), "%s", target->owner);
+    ev->owner_valid = 1;
+}
+
 static void input_batch_push_hit(InputEventBatch *batch, const char *hit,
                                  int touch_active, int x, int y, const char *touch_type,
-                                 int trace_id, long long trace_start_ms, const char *trace_hit) {
+                                 int trace_id, long long trace_start_ms, const char *trace_hit,
+                                 const GestureTarget *target) {
     QueuedInputEvent *ev = input_batch_append(batch, touch_type && *touch_type ? touch_type : "tap");
     if (!ev) return;
     if (hit && *hit) snprintf(ev->hit, sizeof(ev->hit), "%s", hit);
@@ -4702,12 +4720,14 @@ static void input_batch_push_hit(InputEventBatch *batch, const char *hit,
     ev->trace_id = trace_id;
     ev->trace_start_ms = trace_start_ms;
     if (trace_hit && *trace_hit) snprintf(ev->trace_hit, sizeof(ev->trace_hit), "%s", trace_hit);
+    input_event_set_target(ev, target);
 }
 
 /* A press that is being revoked rather than committed. Carries the position it
  * started at (so a widget can tell which of several presses died) but no hit
  * and no pressed id -- there is nothing to activate. See touch_target_changed. */
-static void input_batch_push_cancel(InputEventBatch *batch, int x, int y) {
+static void input_batch_push_cancel(InputEventBatch *batch, int x, int y,
+                                    const GestureTarget *target) {
     QueuedInputEvent *ev = input_batch_append(batch, "cancel");
     if (!ev) return;
     snprintf(ev->touch_type, sizeof(ev->touch_type), "cancel");
@@ -4718,10 +4738,12 @@ static void input_batch_push_cancel(InputEventBatch *batch, int x, int y) {
     ev->start_y = y;
     ev->end_x = x;
     ev->end_y = y;
+    input_event_set_target(ev, target);
 }
 
 static void input_batch_push_swipe(InputEventBatch *batch, const char *dir,
-                                   int start_x, int start_y, int end_x, int end_y) {
+                                   int start_x, int start_y, int end_x, int end_y,
+                                   const GestureTarget *target) {
     QueuedInputEvent *ev = input_batch_append(batch, "swipe");
     if (!ev) return;
     snprintf(ev->swipe_dir, sizeof(ev->swipe_dir), "%s", dir && *dir ? dir : "");
@@ -4732,11 +4754,12 @@ static void input_batch_push_swipe(InputEventBatch *batch, const char *dir,
     ev->start_y = start_y;
     ev->end_x = end_x;
     ev->end_y = end_y;
+    input_event_set_target(ev, target);
 }
 
 static void input_batch_push_drag(InputEventBatch *batch, int start_x, int start_y,
                                   int x, int y, int active, int ended,
-                                  const char *pressed) {
+                                  const char *pressed, const GestureTarget *target) {
     QueuedInputEvent *ev = input_batch_append(batch, ended ? "dragend" : "drag");
     if (!ev) return;
     if (pressed && *pressed) snprintf(ev->pressed, sizeof(ev->pressed), "%s", pressed);
@@ -4748,6 +4771,7 @@ static void input_batch_push_drag(InputEventBatch *batch, int start_x, int start
     ev->end_y = y;
     ev->drag_active = active;
     ev->drag_ended = ended;
+    input_event_set_target(ev, target);
 }
 
 static void set_env_input_from_event(JSContext *ctx, JSValueConst env_obj,
@@ -5874,6 +5898,19 @@ static int env_input_is_live(JSContext *ctx, JSValueConst env_obj) {
             JS_FreeValue(ctx, a);
         }
         JS_FreeValue(ctx, o);
+    }
+    if (!live) {
+        JSValue touch = JS_GetPropertyStr(ctx, input, "touch");
+        if (JS_IsObject(touch)) {
+            JSValue type = JS_GetPropertyStr(ctx, touch, "type");
+            if (JS_IsString(type)) {
+                const char *s = JS_ToCString(ctx, type);
+                if (s && strcmp(s, "cancel") == 0) live = 1;
+                if (s) JS_FreeCString(ctx, s);
+            }
+            JS_FreeValue(ctx, type);
+        }
+        JS_FreeValue(ctx, touch);
     }
     JS_FreeValue(ctx, input);
     return live;
@@ -8156,6 +8193,24 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
     return rc;
 }
 
+/* Keep the Back default in one place. A widget may claim Escape to stay on its
+ * screen; otherwise user focus consumes the first press, then the nav stack
+ * consumes it. `saw_back` is needed by the real-finger batch path because
+ * env.input contains only that batch's final event. */
+static int apply_default_back(JSContext *ctx, Runner *r, JSValue *modp,
+                              JSValueConst ctx_obj, JSValueConst env_obj,
+                              const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, int saw_back) {
+    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed) {
+        if (!back_blurs_focus(r)) {
+            push_pending_back(ctx, env_obj);
+        }
+    }
+    return handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                     active_specp, active_widget_pathp, route_stack);
+}
+
 /* Ask the EPDC to push one region. Returns 0 when the driver accepted it.
  * Probes the i.MX layout then the MTK one, remembers which answered, and
  * reports BERRRY_EPDC_NONE if neither does so we stop trying. */
@@ -9107,30 +9162,50 @@ static int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JS
     return 0;
 }
 
+static void begin_input_dispatch(Runner *r, const char *hit,
+                                 const GestureTarget *target, const char *kind);
+
 static int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
                                     JSValueConst ctx_obj, JSValueConst env_obj,
                                     int x, int y) {
-    char hit[HIT_ID_LEN];
-    hit[0] = '\0';
+    GestureTarget target;
+    memset(&target, 0, sizeof(target));
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
         return -1;
     }
-    const char *mapped = hit_zone_at(r, x, y);
-    if (mapped) {
-        snprintf(hit, sizeof(hit), "%s", mapped);
-    }
-    set_env_press_feedback_input(ctx, env_obj, x, y, hit[0] ? hit : NULL);
-    printf("input_press=%d,%d hit=%s\n", x, y, hit[0] ? hit : "(none)");
+    gesture_target_at(r, x, y, &target);
+    begin_input_dispatch(r, target.hit[0] ? target.hit : NULL, &target, "press");
+    set_env_press_feedback_input(ctx, env_obj, x, y,
+                                 target.hit[0] ? target.hit : NULL);
+    printf("input_press=%d,%d hit=%s\n", x, y,
+           target.hit[0] ? target.hit : "(none)");
     return 0;
+}
+
+static void begin_input_dispatch(Runner *r, const char *hit,
+                                 const GestureTarget *target, const char *kind) {
+    r->input_seq++;
+    r->pending_bubble = 0;
+    g_frame_claimed = 0;
+    r->current_hit_owner_valid = 0;
+    r->current_hit_owner[0] = '\0';
+    r->focus_suppress_nav_top = 0;
+    if ((!is_keyboard_hit_id(hit) ||
+         (kind && (strcmp(kind, "cancel") == 0 || strcmp(kind, "press") == 0))) &&
+        target && target->owner_valid) {
+        snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", target->owner);
+        r->current_hit_owner_valid = 1;
+    }
 }
 
 static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                    JSValueConst env_obj, const Options *opts, char **state_pathp,
                                    char **active_specp, char **active_widget_pathp,
-                                   RouteStack *route_stack, const char *hit, int touch_active,
-                                   int touch_x, int touch_y, const char *touch_type,
-                                   int render_cleanup) {
+                              RouteStack *route_stack, const char *hit, int touch_active,
+                              int touch_x, int touch_y, const GestureTarget *target,
+                              const char *touch_type,
+                              int render_cleanup) {
     int key_trace = is_keyboard_hit_id(hit);
     int trace_id = 0;
     long long trace_start_ms = 0;
@@ -9151,11 +9226,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
 
     /* Resolve the owner from where the finger actually is. Falls back to an id
      * lookup for injected --hit, which carries no coordinates. */
-    r->input_seq++;
-    r->pending_bubble = 0;
-    g_frame_claimed = 0;
-    r->current_hit_owner_valid = 0;
-    r->current_hit_owner[0] = '\0';
+    begin_input_dispatch(r, hit, target, touch_type);
     /* A KEYSTROKE IS NEVER ADDRESSED BY POSITION, however it was produced.
      * Only location-addressed events get narrowed to one owner; keys have no
      * zone that owns them, which is the whole reason focus (step 6) has to
@@ -9167,7 +9238,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
      * field could not receive a single character (verified in the host runner:
      * addressed=0, draft stayed empty). A hardware key has no hit id at all and
      * was never affected, which is why this hid. */
-    if (hit && *hit && !is_keyboard_hit_id(hit)) {
+    if (!r->current_hit_owner_valid && hit && *hit && !is_keyboard_hit_id(hit)) {
         const char *owner = NULL;
         if (touch_x || touch_y) owner = hit_zone_owner_at(r, touch_x, touch_y);
         if (!owner) owner = hit_zone_owner_for_id(r, hit);
@@ -9179,7 +9250,9 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
     /* FOCUS (step 6). A touch decides where the keyboard points from now on; a
      * key follows wherever it points. Both in that order, so a tap that lands
      * on a text field also delivers to it. */
-    focus_update_from_touch(r, hit, touch_active, touch_x, touch_y);
+    if (!touch_type || strcmp(touch_type, "cancel") != 0) {
+        focus_update_from_touch(r, hit, touch_active, touch_x, touch_y, target);
+    }
     focus_route_key(r, hit, touch_active);
 
     runner_capture_pending_keyboard_input(r, hit && *hit ? hit : NULL,
@@ -9225,20 +9298,8 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                    g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
             fflush(stdout);
         }
-        /* BACK/ESCAPE BY DEFAULT. A widget claims this event only to keep the
-         * screen -- close its own menu, leave a sub-view, blur a field. If
-         * nobody claimed it, it belongs to the nav stack. Opt-out, so a widget
-         * that says nothing still gets working Back; the old opt-in meant a
-         * screen that forgot handleBack() had none at all.
-         *
-         * At the root this is a no-op, which is the intended "go home": the
-         * launcher IS the root, so there is nowhere further to pop.
-         * See docs/input-event-system.md, "Back / Escape: opt-out". */
-        if (is_back_event(ctx, env_obj) && !g_frame_claimed) {
-            push_pending_back(ctx, env_obj);
-        }
-        int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                               active_specp, active_widget_pathp, route_stack);
+        int nav_rc = apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                        active_specp, active_widget_pathp, route_stack, 0);
         if (nav_rc < 0) {
             return -1;
         }
@@ -9250,17 +9311,8 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
             r->key_trace_active_start_ms = 0;
             r->key_trace_active_hit[0] = '\0';
         }
-        /* THE clear that blinds a converted host's children. This branch is the
-         * converted path -- the nav-stack widget exported onInput and has just
-         * handled the event -- and it empties the pulse before the render pass,
-         * which is where children are discovered. env_input_is_live() in
-         * js_env_render therefore sees nothing and never dispatches them.
-         * Deferring it past the frame is step 3.5. */
-        if (!r->late_clear) {
-            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-        }
         if (!render_needed) {
-            if (r->late_clear) set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             return 0;
         }
         if (!render_cleanup) {
@@ -9273,9 +9325,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                                  active_specp ? *active_specp : NULL, route_stack) != 0) {
             return -1;
         }
-        if (r->late_clear) {
-            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-        }
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (key_trace) {
             printf("key_trace id=%d phase=on_input_frame frame_ms=%lld dt=%lld\n",
                    trace_id, monotonic_ms() - cleanup_start,
@@ -9284,23 +9334,12 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         }
         return 0;
     }
-    /* BACK/ESCAPE BY DEFAULT, unconverted path -- see the converted branch
-     * above for the rationale. Without this, every widget that has NOT been
-     * converted has no Back at all, since handleBack() stopped calling
-     * env.back(). Checked before the frame, like the converted branch: popping
-     * afterwards would present the outgoing screen and only then pop, costing a
-     * whole extra e-ink refresh on every Back. The cost is that a converted
-     * CHILD cannot veto its unconverted parent's Back -- children are only
-     * discovered during render. No widget does that today (interceptors are
-     * nav-top widgets, modal_host included). */
-    if (is_back_event(ctx, env_obj) && !g_frame_claimed && !back_blurs_focus(r)) {
-        push_pending_back(ctx, env_obj);
-        /* Resolve it now, not after render_frame: the pop has to land before
-         * the frame or we would paint the screen we are leaving. */
-        if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                      active_specp, active_widget_pathp, route_stack) < 0) {
-            return -1;
-        }
+    /* Resolve default Back before the frame so the screen being left is never
+     * painted for one extra e-ink refresh. */
+    if (is_back_event(ctx, env_obj) &&
+        apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                           active_specp, active_widget_pathp, route_stack, 0) < 0) {
+        return -1;
     }
     long long render_start = monotonic_ms();
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
@@ -9321,14 +9360,6 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         r->key_trace_active_start_ms = 0;
         r->key_trace_active_hit[0] = '\0';
     }
-    /* THE clear that blinds a converted host's children: it runs between the
-     * host's onInput and the render pass, and the render pass is where children
-     * are discovered. env_input_is_live() in js_env_render therefore sees an
-     * empty pulse and never dispatches them. Deferring it to after the frame
-     * is what step 3.5 is. */
-    if (!r->late_clear) {
-        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-    }
     if (!render_cleanup) {
         r->pending_render = 1;
         return 0;
@@ -9339,9 +9370,7 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                              active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
     }
-    if (r->late_clear) {
-        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-    }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (key_trace) {
         printf("key_trace id=%d phase=cleanup frame_ms=%lld dt=%lld\n",
                trace_id, monotonic_ms() - cleanup_start,
@@ -9358,7 +9387,7 @@ static int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                               int touch_x, int touch_y) {
     return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                    active_specp, active_widget_pathp, route_stack, hit,
-                                   touch_active, touch_x, touch_y, "tap", 1);
+                                   touch_active, touch_x, touch_y, NULL, "tap", 1);
 }
 
 static int parse_tap_arg(const char *s, int *x, int *y);
@@ -9383,15 +9412,14 @@ static int dispatch_hit_seq_step(JSContext *ctx, Runner *r, JSValue *modp, JSVal
         if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
             return -1;
         }
-        const char *mapped = hit_zone_at(r, px, py);
-        char zone[HIT_ID_LEN];
-        zone[0] = '\0';
-        if (mapped) snprintf(zone, sizeof(zone), "%s", mapped);
+        GestureTarget target;
+        gesture_target_at(r, px, py, &target);
         printf("input_hit_seq_step=%d tap=%d,%d hit=%s\n", step, px, py,
-               zone[0] ? zone : "(none)");
+               target.hit[0] ? target.hit : "(none)");
         return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                        active_specp, active_widget_pathp, route_stack,
-                                       zone[0] ? zone : NULL, 1, px, py, "tap", 1);
+                                       target.hit[0] ? target.hit : NULL, 1, px, py,
+                                       &target, "tap", 1);
     }
     printf("input_hit_seq_step=%d hit=%s\n", step, step_str);
     return dispatch_hit_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
@@ -9441,9 +9469,10 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         return 0;
     }
 
-    /* Per-frame claim state, reset here for the same reason the single-event
+    /* Per-frame claim/consume state, reset here for the same reason the single-event
      * path resets it: a claim left over from an earlier frame would silently
      * veto this frame's Back. */
+    r->input_seq++;
     r->pending_bubble = 0;
     g_frame_claimed = 0;
 
@@ -9477,20 +9506,35 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         }
     }
 
-    /* FOCUS, batch path. Positional events in the batch move focus, in order,
-     * exactly as a single event would; a batch that carries no positional event
-     * is keys only, and those are addressed to whatever holds focus. Taps are
-     * left un-narrowed here, as they already were -- this path predates
-     * addressed delivery and widening it is step 3', not step 6. */
+    /* Address the real-finger batch to the owner captured at DOWN. The final
+     * event controls the render-time pulse, so the final positional event's
+     * locked owner is the one embedded delivery narrows on. A keyboard tap is
+     * a keystroke in intent and follows focus instead of its keyboard zone. */
     r->current_hit_owner_valid = 0;
     r->current_hit_owner[0] = '\0';
     r->focus_suppress_nav_top = 0;
     int batch_positional = 0;
     for (int i = 0; i < batch->count; i++) {
         const QueuedInputEvent *ev = &batch->items[i];
-        if (event_is_key_only(ev->hit, ev->touch_active)) continue;
+        if (is_keyboard_hit_id(ev->hit)) {
+            focus_route_key(r, ev->hit, ev->touch_active);
+            continue;
+        }
+        if (!ev->owner_valid && event_is_key_only(ev->hit, ev->touch_active)) continue;
         batch_positional = 1;
-        focus_update_from_touch(r, ev->hit, ev->touch_active, ev->touch_x, ev->touch_y);
+        GestureTarget target;
+        memset(&target, 0, sizeof(target));
+        snprintf(target.hit, sizeof(target.hit), "%s", ev->hit);
+        snprintf(target.owner, sizeof(target.owner), "%s", ev->owner);
+        target.owner_valid = ev->owner_valid;
+        if (target.owner_valid) {
+            snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", target.owner);
+            r->current_hit_owner_valid = 1;
+        }
+        if (strcmp(ev->kind, "tap") == 0 || strcmp(ev->kind, "hold") == 0) {
+            focus_update_from_touch(r, ev->hit, ev->touch_active,
+                                    ev->touch_x, ev->touch_y, &target);
+        }
     }
     if (!batch_positional) focus_route_key(r, NULL, 0);
 
@@ -9523,19 +9567,8 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     }
     fflush(stdout);
 
-    /* BACK/ESCAPE BY DEFAULT -- the batch path, which is the ONLY path a real
-     * finger takes. The single-event paths have had this since step 5; this one
-     * did not, so on hardware every unclaimed Back in a converted widget did
-     * nothing at all: the tap resolved to back_btn, on_input ran, and the nav
-     * stack was never told. Invisible to every host gate, because --hit/--tap
-     * inject one event through the single-event path.
-     * Android applies the same rule centrally in main.c:apply_default_back. */
-    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed && !back_blurs_focus(r)) {
-        push_pending_back(ctx, env_obj);
-    }
-
-    int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                           active_specp, active_widget_pathp, route_stack);
+    int nav_rc = apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                    active_specp, active_widget_pathp, route_stack, saw_back);
     if (nav_rc < 0) {
         input_batch_reset(batch);
         return -1;
@@ -9547,8 +9580,6 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     r->key_trace_active_id = 0;
     r->key_trace_active_start_ms = 0;
     r->key_trace_active_hit[0] = '\0';
-    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-
     int had_dropped = batch->dropped;
     input_batch_reset(batch);
     if (had_dropped > 0) {
@@ -9557,6 +9588,7 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
     }
 
     if (!render_needed) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         return 0;
     }
     if (!render_cleanup) {
@@ -9570,6 +9602,7 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
                                              active_specp ? *active_specp : NULL, route_stack) != 0) {
         return -1;
     }
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (trace_id > 0) {
         printf("key_trace id=%d phase=on_input_batch_frame frame_ms=%lld dt=%lld\n",
                trace_id, monotonic_ms() - frame_start, monotonic_ms() - trace_start_ms);
@@ -9625,26 +9658,32 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
         if (nav_rc > 0) {
             render_needed = 1;
         }
-        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (!render_needed) {
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             return 0;
         }
-        return render_frame(ctx, r, *modp, ctx_obj, env_obj);
+        int frame_rc = render_frame(ctx, r, *modp, ctx_obj, env_obj);
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        return frame_rc;
     }
 
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         return -1;
     }
-    return handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                     active_specp, active_widget_pathp, route_stack) < 0 ? -1 : 0;
+    int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                           active_specp, active_widget_pathp, route_stack);
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    return nav_rc < 0 ? -1 : 0;
 }
 
 static int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                JSValueConst env_obj, const Options *opts, char **state_pathp,
                                char **active_specp, char **active_widget_pathp,
                                RouteStack *route_stack, int start_x, int start_y,
-                               int x, int y, int ended, int *drag_count) {
-    const char *pressed = hit_zone_at(r, start_x, start_y);
+                               int x, int y, int ended, int *drag_count,
+                               const GestureTarget *target) {
+    const char *pressed = target && target->hit[0] ? target->hit : NULL;
     if (ended && drag_count) {
         (*drag_count)++;
     }
@@ -9654,6 +9693,7 @@ static int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValue
            pressed ? pressed : "(none)");
     fflush(stdout);
 
+    begin_input_dispatch(r, NULL, target, ended ? "dragend" : "drag");
     set_env_drag_input(ctx, env_obj, start_x, start_y, x, y, !ended, ended, pressed);
     return deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                              active_specp, active_widget_pathp, route_stack, "drag");
@@ -9665,14 +9705,16 @@ static int dispatch_synthetic_drag(JSContext *ctx, Runner *r, JSValue *modp, JSV
                                    RouteStack *route_stack, int start_x, int start_y,
                                    int end_x, int end_y) {
     int count = 0;
+    GestureTarget target;
+    gesture_target_at(r, start_x, start_y, &target);
     if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                             active_specp, active_widget_pathp, route_stack,
-                            start_x, start_y, end_x, end_y, 0, NULL) != 0) {
+                            start_x, start_y, end_x, end_y, 0, NULL, &target) != 0) {
         return -1;
     }
     if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                             active_specp, active_widget_pathp, route_stack,
-                            start_x, start_y, end_x, end_y, 1, &count) != 0) {
+                            start_x, start_y, end_x, end_y, 1, &count, &target) != 0) {
         return -1;
     }
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
@@ -9727,36 +9769,33 @@ static int dispatch_touch_tap(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                               JSValueConst env_obj, const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
                               RouteStack *route_stack, int x, int y, int *tap_count,
-                              const char *touch_type, const char *pressed_at_down) {
-    const char *mapped = hit_zone_at(r, x, y);
-    char hit[HIT_ID_LEN];
-    hit[0] = '\0';
-    if (mapped) {
-        snprintf(hit, sizeof(hit), "%s", mapped);
-    }
+                              const char *touch_type, const GestureTarget *pressed_at_down) {
+    GestureTarget now;
+    gesture_target_at(r, x, y, &now);
 
     /* pressed_at_down is NULL on the paths that never observed a down (replay
      * injection, --tap): nothing repainted under the finger there, so there is
      * no target change to detect and the compare is skipped. */
-    if (pressed_at_down && touch_target_changed(pressed_at_down, hit)) {
+    if (pressed_at_down && touch_target_changed(pressed_at_down, &now)) {
         printf("interactive_cancel=%d,%d was=%s now=%s\n", x, y,
-               pressed_at_down[0] ? pressed_at_down : "(none)",
-               hit[0] ? hit : "(none)");
+               pressed_at_down->hit[0] ? pressed_at_down->hit : "(none)",
+               now.hit[0] ? now.hit : "(none)");
         fflush(stdout);
         return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                        active_specp, active_widget_pathp, route_stack,
-                                       NULL, 0, x, y, "cancel", 0);
+                                       NULL, 0, x, y, pressed_at_down, "cancel", 0);
     }
 
     (*tap_count)++;
     printf("interactive_%s=%d,%d hit=%s\n",
            touch_type && strcmp(touch_type, "hold") == 0 ? "hold" : "tap",
-           x, y, hit[0] ? hit : "(none)");
+           x, y, now.hit[0] ? now.hit : "(none)");
     fflush(stdout);
 
     return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                    active_specp, active_widget_pathp, route_stack,
-                                   hit[0] ? hit : NULL, 1, x, y,
+                                   now.hit[0] ? now.hit : NULL, 1, x, y,
+                                   pressed_at_down ? pressed_at_down : &now,
                                    touch_type && *touch_type ? touch_type : "tap", 0);
 }
 
@@ -9764,7 +9803,8 @@ static int dispatch_touch_hit(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                               JSValueConst env_obj, const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
                               RouteStack *route_stack, int x, int y, const char *hit,
-                              int *tap_count, const char *touch_type) {
+                              int *tap_count, const char *touch_type,
+                              const GestureTarget *target) {
     (*tap_count)++;
     printf("interactive_%s=%d,%d hit=%s source=press\n",
            touch_type && strcmp(touch_type, "hold") == 0 ? "hold" : "tap",
@@ -9774,6 +9814,7 @@ static int dispatch_touch_hit(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     return dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                    active_specp, active_widget_pathp, route_stack,
                                    hit && *hit ? hit : NULL, 1, x, y,
+                                   target,
                                    touch_type && *touch_type ? touch_type : "tap", 0);
 }
 
@@ -9782,12 +9823,13 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
                                 char **active_specp, char **active_widget_pathp,
                                 RouteStack *route_stack, const char *dir,
                                 int start_x, int start_y, int end_x, int end_y,
-                                int *swipe_count) {
+                                int *swipe_count, const GestureTarget *target) {
     (*swipe_count)++;
     printf("interactive_swipe=%s start=%d,%d end=%d,%d dx=%d dy=%d\n",
            dir, start_x, start_y, end_x, end_y, end_x - start_x, end_y - start_y);
     fflush(stdout);
 
+    begin_input_dispatch(r, NULL, target, "swipe");
     set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
     if (deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                           active_specp, active_widget_pathp, route_stack, "swipe") != 0) {
@@ -9843,9 +9885,11 @@ static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JS
         return -1;
     }
     int count = 0;
+    GestureTarget target;
+    gesture_target_at(r, sx, sy, &target);
     return dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                 active_specp, active_widget_pathp, route_stack,
-                                dir, sx, sy, ex, ey, &count);
+                                dir, sx, sy, ex, ey, &count, &target);
 }
 
 static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
@@ -9905,6 +9949,8 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     int drag_report_y = 0;
     char touch_pressed_hit[HIT_ID_LEN];
     touch_pressed_hit[0] = '\0';
+    GestureTarget touch_target;
+    memset(&touch_target, 0, sizeof(touch_target));
     long long touch_start_ms = 0;
     long long start = monotonic_ms();
     long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
@@ -9930,6 +9976,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 tracking = -1;
                 drag_started = 0;
                 touch_pressed_hit[0] = '\0';
+                memset(&touch_target, 0, sizeof(touch_target));
                 next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
                 continue;
             }
@@ -10138,10 +10185,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     drag_report_y = sy;
                     touch_pressed_hit[0] = '\0';
                     touch_start_ms = monotonic_ms();
-                    const char *mapped = hit_zone_at(r, sx, sy);
-                    if (mapped) {
-                        snprintf(touch_pressed_hit, sizeof(touch_pressed_hit), "%s", mapped);
-                    }
+                    gesture_target_at(r, sx, sy, &touch_target);
+                    snprintf(touch_pressed_hit, sizeof(touch_pressed_hit), "%s",
+                             touch_target.hit);
                     if (str_starts_with(touch_pressed_hit, "kbd:")) {
                         r->key_trace_active_id = ++r->key_trace_next_id;
                         r->key_trace_active_start_ms = touch_start_ms;
@@ -10159,6 +10205,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         r->key_trace_active_start_ms = 0;
                         r->key_trace_active_hit[0] = '\0';
                     }
+                    begin_input_dispatch(r,
+                                         touch_pressed_hit[0] ? touch_pressed_hit : NULL,
+                                         &touch_target, "press");
                     set_env_press_feedback_input(ctx, env_obj, sx, sy,
                                                  touch_pressed_hit[0] ? touch_pressed_hit : NULL);
                     long long feedback_render_ms = 0;
@@ -10199,14 +10248,14 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         (abs(sx - drag_report_x) > DRAG_THRESHOLD_PX ||
                          abs(sy - drag_report_y) > DRAG_THRESHOLD_PX)) {
                         if (module_has_on_input(ctx, *modp)) {
-                            const char *pressed = hit_zone_at(r, touch_start_x, touch_start_y);
+                            const char *pressed = touch_target.hit[0] ? touch_target.hit : NULL;
                             printf("interactive_drag_active start=%d,%d end=%d,%d dx=%d dy=%d pressed=%s\n",
                                    touch_start_x, touch_start_y, sx, sy,
                                    sx - touch_start_x, sy - touch_start_y,
                                    pressed ? pressed : "(none)");
                             fflush(stdout);
                             input_batch_push_drag(&input_batch, touch_start_x, touch_start_y, sx, sy,
-                                                  1, 0, pressed);
+                                                  1, 0, pressed, &touch_target);
                             if (input_batch.count >= INPUT_EVENT_BATCH_MAX &&
                                 dispatch_input_batch(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                      active_specp, active_widget_pathp, route_stack,
@@ -10217,7 +10266,8 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         } else {
                             if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                     active_specp, active_widget_pathp, route_stack,
-                                                    touch_start_x, touch_start_y, sx, sy, 0, NULL) != 0) {
+                                                    touch_start_x, touch_start_y, sx, sy, 0, NULL,
+                                                    &touch_target) != 0) {
                                 close_input_fd(fd, grabbed);
                                 return -1;
                             }
@@ -10256,11 +10306,11 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                                    touch_last_x - touch_start_x, touch_last_y - touch_start_y);
                             fflush(stdout);
                             input_batch_push_swipe(&input_batch, dir, touch_start_x, touch_start_y,
-                                                   touch_last_x, touch_last_y);
+                                                   touch_last_x, touch_last_y, &touch_target);
                         } else if (dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                         active_specp, active_widget_pathp, route_stack, dir,
                                                         touch_start_x, touch_start_y, touch_last_x, touch_last_y,
-                                                        &swipes) != 0) {
+                                                        &swipes, &touch_target) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
@@ -10278,30 +10328,31 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                                                  touch_start_x, touch_start_y, kind,
                                                  r->key_trace_active_id,
                                                  r->key_trace_active_start_ms,
-                                                 r->key_trace_active_hit);
+                                                 r->key_trace_active_hit, &touch_target);
                         } else if (dispatch_touch_hit(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                       active_specp, active_widget_pathp, route_stack,
                                                       touch_start_x, touch_start_y, touch_pressed_hit,
-                                                      countp, kind) != 0) {
+                                                      countp, kind, &touch_target) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
                     } else if (drag_started || !small_displacement) {
                         if (batch_input) {
                             drags++;
-                            const char *pressed = hit_zone_at(r, touch_start_x, touch_start_y);
+                            const char *pressed = touch_target.hit[0] ? touch_target.hit : NULL;
                             printf("interactive_drag_end start=%d,%d end=%d,%d dx=%d dy=%d pressed=%s\n",
                                    touch_start_x, touch_start_y, touch_last_x, touch_last_y,
                                    touch_last_x - touch_start_x, touch_last_y - touch_start_y,
                                    pressed ? pressed : "(none)");
                             fflush(stdout);
                             input_batch_push_drag(&input_batch, touch_start_x, touch_start_y,
-                                                  touch_last_x, touch_last_y, 0, 1, pressed);
+                                                  touch_last_x, touch_last_y, 0, 1, pressed,
+                                                  &touch_target);
                         } else {
                             if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                     active_specp, active_widget_pathp, route_stack,
                                                     touch_start_x, touch_start_y, touch_last_x, touch_last_y,
-                                                    1, &drags) != 0) {
+                                                    1, &drags, &touch_target) != 0) {
                                 close_input_fd(fd, grabbed);
                                 return -1;
                             }
@@ -10319,33 +10370,34 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         const char *kind = touch_ms >= opts->hold_ms ? "hold" : "tap";
                         int *countp = strcmp(kind, "hold") == 0 ? &holds : &taps;
                         if (batch_input) {
-                            const char *mapped = hit_zone_at(r, touch_start_x, touch_start_y);
-                            char hit[HIT_ID_LEN];
-                            hit[0] = '\0';
-                            if (mapped) snprintf(hit, sizeof(hit), "%s", mapped);
-                            if (touch_target_changed(touch_pressed_hit, hit)) {
+                            GestureTarget now_target;
+                            gesture_target_at(r, touch_start_x, touch_start_y, &now_target);
+                            if (touch_target_changed(&touch_target, &now_target)) {
                                 printf("interactive_cancel=%d,%d was=%s now=%s\n",
                                        touch_start_x, touch_start_y,
                                        touch_pressed_hit[0] ? touch_pressed_hit : "(none)",
-                                       hit[0] ? hit : "(none)");
+                                       now_target.hit[0] ? now_target.hit : "(none)");
                                 fflush(stdout);
-                                input_batch_push_cancel(&input_batch, touch_start_x, touch_start_y);
+                                input_batch_push_cancel(&input_batch, touch_start_x, touch_start_y,
+                                                        &touch_target);
                             } else {
                                 (*countp)++;
                                 printf("interactive_%s=%d,%d hit=%s\n",
                                        strcmp(kind, "hold") == 0 ? "hold" : "tap",
-                                       touch_start_x, touch_start_y, hit[0] ? hit : "(none)");
+                                       touch_start_x, touch_start_y,
+                                       touch_target.hit[0] ? touch_target.hit : "(none)");
                                 fflush(stdout);
-                                input_batch_push_hit(&input_batch, hit[0] ? hit : NULL, 1,
+                                input_batch_push_hit(&input_batch,
+                                                     touch_target.hit[0] ? touch_target.hit : NULL, 1,
                                                      touch_start_x, touch_start_y, kind,
                                                      r->key_trace_active_id,
                                                      r->key_trace_active_start_ms,
-                                                     r->key_trace_active_hit);
+                                                     r->key_trace_active_hit, &touch_target);
                             }
                         } else if (dispatch_touch_tap(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                                       active_specp, active_widget_pathp, route_stack,
                                                       touch_start_x, touch_start_y, countp, kind,
-                                                      touch_pressed_hit) != 0) {
+                                                      &touch_target) != 0) {
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
@@ -10360,6 +10412,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     touch_started = 0;
                     drag_started = 0;
                     touch_pressed_hit[0] = '\0';
+                    memset(&touch_target, 0, sizeof(touch_target));
                     next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
                 }
                 touch_was_down = touching;
@@ -10368,6 +10421,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     touch_started = 0;
                     drag_started = 0;
                     touch_pressed_hit[0] = '\0';
+                    memset(&touch_target, 0, sizeof(touch_target));
                 }
             }
         }
@@ -10390,6 +10444,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 close_input_fd(fd, grabbed);
                 return -1;
             }
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             if (r->key_trace_write_id > 0) {
                 printf("key_trace id=%d phase=pending_frame frame_ms=%lld dt=%lld\n",
                        r->key_trace_write_id,
@@ -10430,12 +10485,13 @@ static int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValu
                                 char **active_specp, char **active_widget_pathp,
                                 RouteStack *route_stack, const char *dir,
                                 int start_x, int start_y, int end_x, int end_y,
-                                int *swipe_count) {
+                                int *swipe_count, const GestureTarget *target) {
     (*swipe_count)++;
     printf("interactive_swipe=%s start=%d,%d end=%d,%d dx=%d dy=%d\n",
            dir, start_x, start_y, end_x, end_y, end_x - start_x, end_y - start_y);
     fflush(stdout);
 
+    begin_input_dispatch(r, NULL, target, "swipe");
     set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
     if (deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                           active_specp, active_widget_pathp, route_stack, "swipe") != 0) {
@@ -10476,9 +10532,11 @@ static int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JS
         return -1;
     }
     int count = 0;
+    GestureTarget target;
+    gesture_target_at(r, sx, sy, &target);
     return dispatch_touch_swipe(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                 active_specp, active_widget_pathp, route_stack,
-                                dir, sx, sy, ex, ey, &count);
+                                dir, sx, sy, ex, ey, &count, &target);
 }
 
 static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
@@ -10568,10 +10626,6 @@ static Options parse_options(int argc, char **argv) {
     opts.input_path = "/dev/input/event1";
     opts.report_each_frame = 1;
     opts.hold_ms = 650;
-    /* Step 3.5: a converted host must not blind its children, so the pulse
-     * survives the render pass. Safe only with the per-child consume guard
-     * (child_should_consume); --early-clear reverts both. */
-    opts.late_clear = 1;
     opts.refresh_mode = parse_refresh_mode(getenv("BERRRY_KINDLE_REFRESH"), REFRESH_BARE);
     if (opts.refresh_mode < 0) {
         opts.refresh_mode = REFRESH_BARE;
@@ -10648,10 +10702,6 @@ static Options parse_options(int argc, char **argv) {
             opts.dump_zones = 1;
         } else if (strcmp(argv[i], "--broadcast-input") == 0) {
             opts.broadcast_input = 1;
-        } else if (strcmp(argv[i], "--early-clear") == 0) {
-            opts.late_clear = 0;
-        } else if (strcmp(argv[i], "--late-clear") == 0) {
-            opts.late_clear = 1;  /* now the default; kept so scripts do not break */
         } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
             if (parse_tap_arg(argv[++i], &opts.hold_x, &opts.hold_y) != 0) {
                 usage(argv[0]);
@@ -10747,7 +10797,6 @@ int main(int argc, char **argv) {
     r.trace_input = opts.trace_input;
     r.dump_zones = opts.dump_zones;
     r.broadcast_input = opts.broadcast_input;
-    r.late_clear = opts.late_clear;
     r.full_refresh_every = opts.full_refresh_every;
     r.full_refresh_first = opts.full_refresh_first;
     r.epdc_kind = BERRRY_EPDC_UNKNOWN;
@@ -10813,11 +10862,11 @@ int main(int argc, char **argv) {
     JSValue ctx_obj = JS_UNDEFINED;
     JSValue env_obj = JS_UNDEFINED;
     JSValue mod = JS_UNDEFINED;
-    char tap_hit[HIT_ID_LEN];
-    tap_hit[0] = '\0';
+    GestureTarget tap_target;
+    memset(&tap_target, 0, sizeof(tap_target));
     int tap_cancelled = 0;
-    char hold_hit[HIT_ID_LEN];
-    hold_hit[0] = '\0';
+    GestureTarget hold_target;
+    memset(&hold_target, 0, sizeof(hold_target));
     char *active_state_path = NULL;
     char *active_spec = NULL;
     char *active_widget_path = NULL;
@@ -10900,7 +10949,7 @@ int main(int argc, char **argv) {
         for (char *cur = copy; cur && *cur; ) {
             char *comma = strchr(cur, ',');
             if (comma) *comma = '\0';
-            if (*cur) input_batch_push_hit(&synth, cur, 0, 0, 0, "tap", 0, 0, NULL);
+            if (*cur) input_batch_push_hit(&synth, cur, 0, 0, 0, "tap", 0, 0, NULL, NULL);
             cur = comma ? comma + 1 : NULL;
         }
         free(copy);
@@ -10958,10 +11007,7 @@ int main(int argc, char **argv) {
             if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
                 goto done;
             }
-            const char *mapped = hit_zone_at(&r, opts.tap_x, opts.tap_y);
-            if (mapped) {
-                snprintf(tap_hit, sizeof(tap_hit), "%s", mapped);
-            }
+            gesture_target_at(&r, opts.tap_x, opts.tap_y, &tap_target);
             /* The finger is notionally still down here. Repaint, then re-resolve:
              * if the zone under the start point changed, the press no longer
              * refers to what the user aimed at and must cancel rather than
@@ -10971,13 +11017,14 @@ int main(int argc, char **argv) {
                 if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
                     goto done;
                 }
-                const char *now = hit_zone_at(&r, opts.tap_x, opts.tap_y);
-                if (touch_target_changed(tap_hit, now)) {
+                GestureTarget now;
+                gesture_target_at(&r, opts.tap_x, opts.tap_y, &now);
+                if (touch_target_changed(&tap_target, &now)) {
                     printf("tap_cancel=%d,%d was=%s now=%s\n", opts.tap_x, opts.tap_y,
-                           tap_hit[0] ? tap_hit : "(none)", now ? now : "(none)");
+                           tap_target.hit[0] ? tap_target.hit : "(none)",
+                           now.hit[0] ? now.hit : "(none)");
                     fflush(stdout);
                     tap_cancelled = 1;
-                    tap_hit[0] = '\0';
                 }
             }
         }
@@ -10986,21 +11033,21 @@ int main(int argc, char **argv) {
             if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
                 goto done;
             }
-            const char *mapped = hit_zone_at(&r, opts.hold_x, opts.hold_y);
-            if (mapped) {
-                snprintf(hold_hit, sizeof(hold_hit), "%s", mapped);
-            }
+            gesture_target_at(&r, opts.hold_x, opts.hold_y, &hold_target);
         }
 
         int has_input = opts.input_hit || opts.tap_enabled || opts.hold_enabled;
         if (has_input) {
-            const char *hit = opts.input_hit ? opts.input_hit : (tap_hit[0] ? tap_hit : NULL);
+            const char *hit = opts.input_hit ? opts.input_hit :
+                              (tap_target.hit[0] ? tap_target.hit : NULL);
+            const GestureTarget *target = opts.input_hit ? NULL : &tap_target;
             int touch_active = opts.tap_enabled || opts.hold_enabled;
             int tx = opts.tap_enabled ? opts.tap_x : opts.hold_x;
             int ty = opts.tap_enabled ? opts.tap_y : opts.hold_y;
             const char *touch_type = opts.hold_enabled && !opts.tap_enabled ? "hold" : "tap";
             if (opts.hold_enabled && !opts.tap_enabled && !opts.input_hit) {
-                hit = hold_hit[0] ? hold_hit : NULL;
+                hit = hold_target.hit[0] ? hold_target.hit : NULL;
+                target = &hold_target;
             }
             if (tap_cancelled) {
                 hit = NULL;
@@ -11009,7 +11056,7 @@ int main(int argc, char **argv) {
             }
             if (dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
                                         &active_spec, &active_widget_path, &route_stack,
-                                        hit, touch_active, tx, ty, touch_type, 1) != 0) {
+                                        hit, touch_active, tx, ty, target, touch_type, 1) != 0) {
                 goto done;
             }
         }
@@ -11064,10 +11111,12 @@ int main(int argc, char **argv) {
                opts.drag_start_x, opts.drag_start_y, opts.drag_end_x, opts.drag_end_y);
     }
     if (opts.tap_enabled) {
-        printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y, tap_hit[0] ? tap_hit : "(none)");
+        printf("tap=%d,%d hit=%s\n", opts.tap_x, opts.tap_y,
+               tap_target.hit[0] ? tap_target.hit : "(none)");
     }
     if (opts.hold_enabled) {
-        printf("hold=%d,%d hit=%s\n", opts.hold_x, opts.hold_y, hold_hit[0] ? hold_hit : "(none)");
+        printf("hold=%d,%d hit=%s\n", opts.hold_x, opts.hold_y,
+               hold_target.hit[0] ? hold_target.hit : "(none)");
     }
     printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
     printf("timer_ms=%d\n", r.timer_ms);

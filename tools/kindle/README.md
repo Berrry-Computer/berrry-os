@@ -731,6 +731,10 @@ Run against `artifacts/berrry-js-runner-host`; no device needed. Each pins a
 piece of the dispatch contract in `docs/input-event-system.md`:
 
 - `input-dispatch-sweep.sh` — ownership and bubbling across the dev fixtures.
+- `owner-lock-test.sh` — step 3': two children expose the same hit id and swap
+  positions between DOWN and UP. The original child must receive one cancel,
+  the replacement must receive nothing, and neither may activate. A stable
+  control tap still fires its original child exactly once.
 - `inline-widget-test.sh` — the terminal's inline widgets end to end: a real
   PTY prints one, a real tap lands on it, the reply returns as PTY input.
 - `focus-test.sh` — the keyboard-focus contract (step 6): a tap moves focus to
