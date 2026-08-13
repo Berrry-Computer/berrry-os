@@ -76,6 +76,25 @@ module.exports = {
     _firstRender = true;
   },
 
+  // Back only. Everything else this app does still happens in render, which
+  // keeps reading env.input -- but a claim is only a claim when onInput returns
+  // it. Returned from render, as these were, it is ignored: the add form and
+  // the search field closed AND the unclaimed Back popped the nav stack, so
+  // leaving either one left the app.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var s = env.state;
+      if (!backPressed(env)) return false;
+      if (s.mode === 'add') { s.mode = 'list'; env.hideKeyboard(); return claimed(); }
+      if (s.mode === 'list' && s.searchFocus) {
+        s.searchFocus = null;
+        env.hideKeyboard();
+        return claimed();
+      }
+      return true;   // unclaimed: the runtime pops
+    });
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -85,18 +104,6 @@ module.exports = {
       _firstRender = false;
       ensureSync(env);
     }
-
-    if (s.mode === 'add' && backPressed(env)) {
-      s.mode = 'list';
-      env.hideKeyboard();
-      return claimed();
-    }
-    if (s.mode === 'list' && s.searchFocus && backPressed(env)) {
-      s.searchFocus = null;
-      env.hideKeyboard();
-      return;
-    }
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

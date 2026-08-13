@@ -28,6 +28,10 @@ module.exports = {
     var s = env.state
     var noteId = env.params && env.params.noteId
     if (!s.lines) s.lines = ['']
+    // Escape stops editing. This widget is embedded, so the nav pop is its
+    // host's business, not its own -- but the host cannot know the field was
+    // open. Handled here (in render, which is where all of this widget's input
+    // lives) and left unclaimed on purpose: notes@full owns the screen.
     if (env.input.key === 'Escape') {
       s.editing = false
       if (env.hideKeyboard) env.hideKeyboard()

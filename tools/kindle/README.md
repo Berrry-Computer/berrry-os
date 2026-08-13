@@ -746,6 +746,13 @@ piece of the dispatch contract in `docs/input-event-system.md`:
   `cacheShared('_modalData')` and would otherwise render only "No modal data".
 - `back-claim-test.sh` — Back/Escape claim semantics, including that a modal
   pops exactly once.
+- `subview-back-audit.sh` — the other half of the Back contract: a Back that
+  closes a SUB-VIEW must `claimed()`, or it closes the sub-view and pops the
+  screen too. Drives each widget the way a user does (open the sub-view with a
+  real tap/keystroke, then Escape) and asserts closed + `handled=1` + zero pops,
+  with a control row for "plain Escape still pops". Seeding state does not work
+  for this: `init()` fills in whatever a partial seed left out, so the sub-view
+  comes back already closed and the row passes for the wrong reason.
 - `back-double-pop-audit.sh` — every widget that calls `env.back()`, checked
   for the detect-and-pop double pop (recognising Back *and* popping, when the
   unclaimed event already pops). Counts `back=1` + `back_empty=1` against a

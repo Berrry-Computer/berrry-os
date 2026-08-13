@@ -147,6 +147,18 @@ module.exports = {
 
   init(env) { seedFromPayload(env); },
 
+  // Back only: blurring the title field must NOT also pop the screen, and a
+  // claim only counts when onInput returns it (this used to sit in render,
+  // where the return value is ignored, so leaving the field left the editor).
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var st = env.state;
+      if (!backPressed(env)) return false;
+      if (st.titleFocus) { st.titleFocus = null; env.hideKeyboard(); return claimed(); }
+      return true;   // unclaimed: the runtime pops
+    });
+  },
+
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     // This is a navigable singleton — env.back() doesn't destroy it and init()
@@ -165,12 +177,7 @@ module.exports = {
                       : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
 
     var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
-    if (st.titleFocus && backPressed(env)) {
-      st.titleFocus = null;
-      env.hideKeyboard();
-      return claimed();
-    }
-    if (handleBack(env)) return;
+    // Back is handled in onInput -- a claim returned from render is ignored.
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     ctx.setFont(FONT.body); ctx.setColor('#000000');

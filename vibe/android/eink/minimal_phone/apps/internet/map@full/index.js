@@ -634,6 +634,20 @@ module.exports = {
     env.timer(5000); // periodic refresh + location updates
   },
 
+  // Back only: 'search' and 'results' are sub-views of the map, and leaving one
+  // must not also pop the nav stack. The two renderers below flipped s.mode and
+  // returned, but a return value from render is not a claim -- so backing out of
+  // search closed the search AND left the app. The rest of this app's input is
+  // still handled in render, which keeps reading env.input.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var s = env.state;
+      if (!backPressed(env)) return false;
+      if (s.mode === 'search' || s.mode === 'results') { s.mode = 'map'; return claimed(); }
+      return true;   // unclaimed: the runtime pops
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
     var inp = env.input;
@@ -1377,11 +1391,7 @@ function drawWayFilled(ctx, way, cx, cy, zoom, W, H, offsetY) {
 function renderSearch(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  // Handle back: Escape/back button → map mode (not nav pop)
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-    s.mode = 'map';
-    return;
-  }
+  // Back → map is handled in onInput (only a claim there stops the nav pop).
 
   var y = drawHeader(ctx, env, 'Search');
 
@@ -1440,11 +1450,7 @@ function renderSearch(ctx, env) {
 function renderResults(ctx, env) {
   var W = env.w, H = env.h, s = env.state;
 
-  // Handle back: Escape/back button → map mode (not nav pop)
-  if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-    s.mode = 'map';
-    return;
-  }
+  // Back → map is handled in onInput (only a claim there stops the nav pop).
 
   var y = drawHeader(ctx, env, 'Results');
 

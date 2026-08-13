@@ -551,7 +551,14 @@ module.exports = {
   onInput(events, env) {
     var self = this;
     return eachInputEvent(env, events, function (env) {
-      if (handleBack(env)) return true;
+      // A half-typed coordinate is a sub-view: Escape clears it and claims, so
+      // the same press does not pop the game. handleBack() only REPORTS, so
+      // returning true here (as this did) left the event unclaimed and the
+      // coordinate never even saw it.
+      if (handleBack(env)) {
+        if (env.state.coordInput) return self._handleInput(env);
+        return true;
+      }
       return self._handleInput(env);
     });
   },
@@ -619,7 +626,10 @@ module.exports = {
         else { s.coordMsg = 'Bad coord'; s.coordInput = ''; }
       }
       if (key === 'Backspace') s.coordInput = s.coordInput.slice(0, -1);
-      if (key === 'Escape') s.coordInput = '';
+      // Escape clears a half-typed coordinate and CLAIMS, so the same press
+      // does not also pop the nav stack out of the game. With nothing typed it
+      // falls through unclaimed and Back means what it usually means.
+      if (key === 'Escape' && s.coordInput) { s.coordInput = ''; return claimed(); }
     }
 
     // ── Determine which board is big ────────────────────────────────────────────

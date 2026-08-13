@@ -958,35 +958,9 @@ function inputHasValue(input) {
     return false;
 }
 
-function assignInputObject(dst, src, fields) {
-    dst = dst || {};
-    src = src || {};
-    for (var i = 0; i < fields.length; i++) {
-        var k = fields[i];
-        dst[k] = src[k];
-    }
-    return dst;
-}
-
-function applyInputEvent(env, ev) {
-    var input = env.input || {};
-    ev = ev || {};
-    assignInputObject(input, ev, [
-        'hit', 'pressed', 'key', 'text', 'rawText', 'keyCode', 'rawKeyCode',
-        'sym', 'alt', 'ctrl', 'command',
-        'altLatched', 'symLatched', 'ctrlLatched', 'commandLatched'
-    ]);
-    input.touch = assignInputObject(input.touch, ev.touch, [
-        'active', 'down', 'type', 'x', 'y', 'downX', 'downY', 'startX', 'startY'
-    ]);
-    input.swipe = assignInputObject(input.swipe, ev.swipe, [
-        'active', 'dir', 'startX', 'startY', 'x', 'y', 'dx', 'dy'
-    ]);
-    input.drag = assignInputObject(input.drag, ev.drag, [
-        'startX', 'startY', 'x', 'y', 'active', 'ended'
-    ]);
-    env.input = input;
-}
+// (assignInputObject / applyInputEvent used to be copied in here, byte for
+// byte, from the stdlib. Deleting the copy is the point: the local loop that
+// used them is what dropped the claim.)
 
 function terminalJoystickKey(input, env) {
     input = input || {};
@@ -1029,7 +1003,10 @@ function handleInfoInput(env, s) {
         s.showInfo = false;
         s.keyboardOpen = false;
         env.hideKeyboard && env.hideKeyboard();
-        return true;
+        // claimed(): closing the info overlay is a sub-view dismissal. A bare
+        // `true` only means "repaint", so the Back would ALSO reach the nav
+        // stack and take the terminal with it.
+        return claimed();
     }
     var pages = infoPageCount(env);
     var pg = s.infoPage || 0;
@@ -1202,10 +1179,12 @@ function handleTerminalInput(env, frame) {
     }
     if (s.setupMode === 'extracting') {
         if (handleBack(env)) {
+            // claimed(): stepping back to the setup prompt is a sub-view move,
+            // not an exit.
             frameTermKill(frame, env, 0);
             s.setupMode = 'setup';
             s.extractStarted = false;
-            return true;
+            return claimed();
         }
         if (key === 'Enter') {
             frameTermKill(frame, env, 0);
@@ -1227,7 +1206,7 @@ function handleTerminalInput(env, frame) {
 
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
-    if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return true; }
+    if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
     if (hit === 'info_btn') {
         s.showInfo = true;
         s.menuOpen = false;
@@ -1288,14 +1267,18 @@ function handleTerminalInput(env, frame) {
 
     if (openModalHit(env, tab, hit, frame)) return true;
 
-    // Put the soft keyboard away and let the event go UNCLAIMED — the runtime
-    // pops for us. Calling env.back() here as well popped two screens (it was
-    // invisible while the terminal happened to sit at depth 1, where the second
-    // pop is a no-op; from a modal or a deeper stack it skipped a screen).
+    // Back with the soft keyboard up closes the keyboard and CLAIMS: the panel
+    // is a sub-view, and the same rule that makes Escape leave a focused field
+    // before it leaves the screen applies to it. With the keyboard already
+    // down the event goes UNCLAIMED and the runtime pops for us -- calling
+    // env.back() here as well popped two screens (invisible while the terminal
+    // sat at depth 1, where the second pop is a no-op; from a modal or a
+    // deeper stack it skipped a screen).
     if (backPressed(env) && !(keyboardHit && key === 'Escape')) {
+        var wasOpen = s.keyboardOpen;
         s.keyboardOpen = false;
         env.hideKeyboard && env.hideKeyboard();
-        return true;
+        return wasOpen ? claimed() : true;
     }
 
     if (!frameTermAlive(frame, env, 0)) {
@@ -1352,15 +1335,17 @@ module.exports = {
         env.state.extractStarted = false;
     },
 
+    // eachInputEvent, not a hand-rolled loop. The loop that used to live here
+    // collapsed every handler result to a boolean -- `if (handleTerminalInput())
+    // needsRender = true` -- so a claim could never leave this app. Every
+    // claimed() below (menu, info overlay, soft keyboard, setup step) was
+    // silently downgraded to "repaint", the Back stayed unclaimed, and closing
+    // any of them also popped the terminal off the nav stack.
     onInput(events, env) {
-        var needsRender = false;
         var frame = makeTermFrame();
-        events = events && events.length ? events : [];
-        for (var i = 0; i < events.length; i++) {
-            applyInputEvent(env, events[i]);
-            if (handleTerminalInput(env, frame)) needsRender = true;
-        }
-        return needsRender;
+        return eachInputEvent(env, events, function (env) {
+            return handleTerminalInput(env, frame);
+        });
     },
 
     render(ctx, env) {

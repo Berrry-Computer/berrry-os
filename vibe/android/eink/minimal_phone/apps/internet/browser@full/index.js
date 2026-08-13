@@ -300,6 +300,40 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
 
 module.exports = {
 
+// Back lives here, and ONLY Back. The rest of this app still reads env.input
+// during render, which keeps working -- the pulse survives the render pass.
+//
+// It has to be in onInput because that is the only return value the runtime
+// reads: a claimed() from render is ignored, so every sub-view dismissal below
+// used to close the sub-view AND let the unclaimed Back pop the nav stack,
+// dropping the user out of the browser entirely. The tab overview and the url
+// field both did that.
+onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+        var s = env.state;
+        if (s.mode === 'tabs' && backPressed(env)) {
+            s.mode = 'browser';
+            env.timeout(40);
+            return claimed();
+        }
+        if (s.typing && backPressed(env)) {
+            s.typing = false;
+            env.hideKeyboard();
+            return claimed();
+        }
+        if (backPressed(env)) {
+            // Leaving for real. The WebView overlay has to come down before the
+            // screen goes, so that happens here -- but the POP is the runtime's,
+            // from the unclaimed event. Calling env.back() as well popped twice
+            // (invisible while the browser sat at depth 1).
+            env.web.hide();
+            env.hideKeyboard();
+            return true;
+        }
+        return false;
+    });
+},
+
 init(env) {
     initState(env, {
         url: '',
@@ -330,7 +364,7 @@ render(ctx, env) {
 
     if (s.mode === 'tabs') {
         syncChromeTouchRects(env, chrome, false);
-        if (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'tabs_back') {
+        if (env.input.hit === 'tabs_back') {
             s.mode = 'browser';
             env.timeout(40);
             return;
@@ -382,18 +416,7 @@ render(ctx, env) {
         env.web.forward();
     }
 
-    if (s.typing && (env.input.key === 'Escape' || env.input.key === 'Back')) {
-        s.typing = false;
-        env.hideKeyboard();
-    } else if (backPressed(env) || env.input.hit === 'back_btn') {
-        // Leaves the screen, but does the popping itself because the WebView
-        // overlay has to be torn down first. Claim it so the nav stack does
-        // not pop a second time once unclaimed Back pops by default.
-        env.web.hide();
-        env.hideKeyboard();
-        env.back();
-        return claimed();
-    }
+    // Back is handled in onInput above -- it is the only place a claim counts.
 
     var ready = env.web.ready();
     var loading = env.web.loading();

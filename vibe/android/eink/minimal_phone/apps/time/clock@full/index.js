@@ -1061,7 +1061,10 @@ module.exports = {
       s.snoozeAt = null;
       s.snoozeAlarm = null;
       android.clearAlarmMode(env); // drop over-lock + wakelock; allow sleep
-      return true;
+      // claimed(), not true: silencing the alarm with Escape must not ALSO
+      // pop the nav stack. The ring screen is checked before the Back branch
+      // in _handleInput, so this is the only handler that sees it.
+      return claimed();
     }
     return false;
   },

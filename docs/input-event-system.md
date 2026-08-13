@@ -805,8 +805,9 @@ twice.
     owner LOCKED at down       apps are audited
 
  4  return-value audit         every converted widget       M     yes
-    true = handled             scrollListInput /
-    (repaint whenever handled)   pageListInput passthroughs
+    true = repaint, NOT a      sub-view Backs now claim;       DONE
+    claim. claimed() to KEEP     gate: subview-back-audit.sh
+    the screen
 
  3.5 pulse lifetime           runner 859c489               M     no
     + per-child consume guard   + Android 3a59c8f                DONE
@@ -1118,6 +1119,80 @@ bubble it did not ask for.
 **Still to do:** Back and Escape do not use this yet. Every widget calls
 `handleBack(env)` itself, which is the special-casing bubbling was meant to
 delete. Routing them through the chain is the visible half of step 5.
+
+### The return-value audit (step 4, done)
+
+`true` from `onInput` means *repaint*. It has never meant *handled*, and an
+unclaimed Back belongs to the nav stack -- so every widget that closes a
+sub-view and returns `true` closes the sub-view AND loses the screen. One press,
+two effects. The four Back double-pops fixed earlier were the same defect seen
+from the other side; this is the sweep.
+
+What it found, in rough order of how badly it bit:
+
+```
+ 1  THE TERMINAL COULD NOT CLAIM ANYTHING. Its onInput ran a
+    hand-rolled event loop -- a byte-for-byte copy of the stdlib's
+    applyInputEvent, plus `if (handleTerminalInput(...)) needsRender
+    = true`. That `if` collapses {handled, repaint} to a boolean, so
+    every claimed() inside the app was silently downgraded to
+    "repaint me" before the runtime ever saw it. The info overlay,
+    the header menu, the soft keyboard and the setup step each
+    closed and popped the terminal off the nav stack with them.
+    Fix: use eachInputEvent (which aggregates the two answers
+    separately) and delete the copy. The copy was the bug: the
+    reason to share that helper is that it is the only place the
+    return-value contract is implemented.
+
+ 2  handleBack() RAN FIRST AND ANSWERED WRONG. chess and battleship
+    both open with `if (handleBack(env)) return true;` -- so Escape
+    popped the game before the half-typed move or coordinate ever
+    saw it. The buffer is a sub-view: clear it and claim, and only
+    an Escape with nothing pending means "leave".
+
+ 3  A claim RETURNED FROM render() IS NOT A CLAIM. Only onInput's
+    return value is read. browser, contacts and eventedit each had a
+    `return claimed()` sitting in render, doing nothing: closing the
+    tab overview, the add-contact form or the title field also left
+    the app. browser additionally called env.back() there -- a
+    double pop, invisible to back-double-pop-audit.sh because the
+    browser needs JNI and is a SKIP there.
+    Fix: a Back-only onInput. The rest of those apps still read
+    env.input during render, which keeps working -- the pulse
+    survives the render pass.
+
+ 4  SUB-VIEW BACKS THAT SIMPLY RETURNED true: clock's ringing alarm
+    (Escape silenced it and left the app), alarm's add form,
+    paperciv's city/tech/help screens, typingrpg's combat, and the
+    terminal's four. All now claimed().
+```
+
+The rule, stated once:
+
+```
+  return true        I changed something; repaint. The event is NOT
+                     handled -- an unclaimed Back still pops.
+  return claimed()   I handled it; do not bubble, do not pop.
+                     Use it whenever the screen must STAY.
+  return false       Not mine. Bubbles to the ancestors.
+```
+
+Gate: `tools/kindle/subview-back-audit.sh` drives each widget the way a user
+does -- open the sub-view with a real tap or keystroke, then press Escape -- and
+requires all three of: sub-view closed, `handled=1` in the dispatch trace, and
+zero pops. Plus a control row (plain Escape with nothing open must still pop),
+without which a widget that started claiming *every* Back would pass.
+
+Seeding state instead of driving the widget does not work here, and the failed
+attempt is worth recording: `init()` runs before the injected state is used, so
+a partial seed comes back as a fresh instance with the sub-view already closed
+-- the test then passes for the wrong reason. Same trap as the testbed's
+`--fakes` caveat: fixtures fix data, not init-forced state.
+
+Still uncovered on the host: anything needing JNI (browser, contacts, email,
+map, eventedit, clock's ringing alarm). The browser was checked on the phone
+instead -- Escape in the tab overview logged `default_back: candidate ...
+claimed=1` and kept the screen, and a second Escape left the app.
 
 ### Keyboard focus: runtime-owned (step 6, done)
 

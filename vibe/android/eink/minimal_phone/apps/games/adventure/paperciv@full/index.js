@@ -2007,7 +2007,10 @@ function cityInput(env, s) {
   var myCities = myCityList(s);
   if (myCities.length === 0) { s.screen = 'map'; return true; }
   if (s.cityIdx >= myCities.length) s.cityIdx = 0;
-  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return true; }
+  // claimed(): going back to the map is a screen change INSIDE the game. A
+  // bare `true` leaves the Back unclaimed, so the nav stack pops too and the
+  // whole game exits along with the city view.
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return claimed(); }
 
   var hit = env.input.hit;
   if (hit && hit.indexOf('pb:') === 0) {
@@ -2318,7 +2321,7 @@ var HELP_PAGES = [
 
 function helpInput(env, s) {
   var c = pcChar(env);
-  if (backPressed(env) || c === 'i' || c === 'q') { s.screen = 'map'; return true; }
+  if (backPressed(env) || c === 'i' || c === 'q') { s.screen = 'map'; return claimed(); }
   if (s.helpPage == null) s.helpPage = 0;
   var before = s.helpPage;
   var sw = env.input.swipe;
@@ -2463,7 +2466,7 @@ function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
 // were the only place those were set, the first tap of a session would resolve
 // against nothing.
 function mapInput(env, s) {
-  if (s.menu && backPressed(env)) { s.menu = null; s.confirmNew = false; return true; }
+  if (s.menu && backPressed(env)) { s.menu = null; s.confirmNew = false; return claimed(); }
   if (handleBack(env)) return true;
 
   setMapLayout(env, s._hdrY || pcHeaderY());

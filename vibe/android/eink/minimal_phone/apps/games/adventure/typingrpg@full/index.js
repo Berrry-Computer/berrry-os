@@ -683,9 +683,11 @@ module.exports = {
             _typed = _typed.slice(0, _typed.length - 1);
           }
         } else if (key === 'Escape') {
+          // Fleeing combat is a screen change inside the game: claim it, or
+          // the unclaimed Back pops the nav stack and quits the game too.
           env.state.screen = 'title';
           _enemy = null;
-          return true;
+          return claimed();
         } else if (text || (key && key.length === 1)) {
           var ch = text || key;
           if (ch.length === 1) {

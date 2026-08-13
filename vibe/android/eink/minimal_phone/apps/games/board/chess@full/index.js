@@ -644,7 +644,14 @@ module.exports = {
   onInput: function(events, env) {
     var self = this;
     return eachInputEvent(env, events, function(env) {
-      if (handleBack(env)) return true;
+      // Order matters: handleBack() only REPORTS, and returning true here left
+      // the event unclaimed, so Escape popped the game before the move buffer
+      // ever saw it. A half-typed move is a sub-view -- clear it and claim --
+      // and only an Escape with nothing pending means "leave".
+      if (handleBack(env)) {
+        if (env.state.inputBuf || env.state.selected >= 0) return self._handleInput(env);
+        return true;
+      }
       return self._handleInput(env);
     });
   },
@@ -914,9 +921,14 @@ module.exports = {
         if (s.inputBuf.length > 0) s.inputBuf = s.inputBuf.slice(0, -1);
         s.message = '';
       } else if (key === 'Escape') {
+        // Escape clears what you typed; with nothing typed it means "leave".
+        // Claiming the first case is what stops the same press from popping
+        // the nav stack and taking the game with the half-entered move.
+        var hadInput = s.inputBuf.length > 0 || s.selected >= 0;
         s.inputBuf = '';
         s.selected = -1;
         s.message = '';
+        return hadInput ? claimed() : true;
       } else {
         var ch = text || key;
         if (ch && ch.length === 1 && s.inputBuf.length < 6) {

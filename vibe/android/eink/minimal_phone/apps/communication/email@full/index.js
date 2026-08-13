@@ -94,6 +94,20 @@ module.exports = {
     }
   },
 
+  // Back only. setup / read / compose are sub-views of the inbox, and each one
+  // used to handle Back inside render -- where a return value means nothing to
+  // the runtime, so the view changed AND the unclaimed Back popped the nav
+  // stack: backing out of a draft left the app instead of the draft. The rest
+  // of this app's input still runs in render, which keeps reading env.input.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var s = env.state;
+      if (!backPressed(env)) return false;
+      if (s.view && s.view !== 'inbox') { s.view = 'inbox'; return claimed(); }
+      return true;   // unclaimed: the runtime pops
+    });
+  },
+
   render(ctx, env) {
     var s = env.state;
     if (!s.emails) s.emails = [];
@@ -113,7 +127,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    if (handleBack(env)) { s.view = 'inbox'; return; }
+    // Back -> inbox is handled in onInput (only a claim there stops the pop).
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -310,7 +324,7 @@ module.exports = {
     }
     if (!email) { s.view = 'inbox'; return; }
 
-    if (handleBack(env)) { s.view = 'inbox'; return; }
+    // Back -> inbox is handled in onInput (only a claim there stops the pop).
     if (env.input.hit === 'del_btn') {
       for (var i = 0; i < s.emails.length; i++) {
         if (s.emails[i].id === s.readId) { s.emails.splice(i, 1); break; }
@@ -390,7 +404,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    if (handleBack(env)) { s.view = 'inbox'; return; }
+    // Back -> inbox is handled in onInput (only a claim there stops the pop).
 
     if (env.input.key === 'Tab') {
       if (s.composeFocus === 'to') s.composeFocus = 'subject';

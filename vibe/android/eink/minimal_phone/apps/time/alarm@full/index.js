@@ -34,9 +34,12 @@ module.exports = {
     var hit = input.hit;
 
     if (hit === 'cancel_add' || input.key === 'Escape') {
+      // claimed(): leaving the add form is a sub-view dismissal, and an
+      // unclaimed Escape would pop the nav stack too -- cancelling the alarm
+      // AND the app.
       s.adding = false;
       this._resetEdit(s);
-      return true;
+      return claimed();
     }
     if (hit === 'save_add' || input.key === 'Enter') {
       var h = parseInt(s.editHour, 10);
