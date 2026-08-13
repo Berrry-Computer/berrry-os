@@ -36,6 +36,12 @@ int jsc_layers_needs_frame(JSCBridge* bridge);
 void jsc_layers_restore_base(JSCBridge* bridge);
 void jsc_layers_capture_and_composite(JSCBridge* bridge, int64_t timestamp_ms);
 int jsc_layers_animate_and_composite(JSCBridge* bridge, int64_t timestamp_ms);
+int jsc_layers_gpu_attach(JSCBridge* bridge, ANativeWindow* window);
+void jsc_layers_gpu_detach(JSCBridge* bridge);
+int jsc_layers_gpu_ready(JSCBridge* bridge);
+int jsc_layers_gpu_capture_and_present(JSCBridge* bridge, int64_t timestamp_ms);
+int jsc_layers_gpu_animate_and_present(JSCBridge* bridge, int64_t timestamp_ms);
+int jsc_layers_gpu_present_base(JSCBridge* bridge);
 /* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
 int jsc_nav_back(JSCBridge* bridge);
 

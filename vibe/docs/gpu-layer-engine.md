@@ -4,8 +4,8 @@ A retained layer/animation engine for Vibe OS, modeled on Apple
 CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 
-Status: software vertical slice built (August 2026); the fixed-buffer/GLES
-architecture below remains the target spec.
+Status: software vertical slice and first GLES backend built (August 2026);
+the fixed-buffer/render-thread architecture below remains the scaling target.
 
 What exists now:
 
@@ -15,19 +15,24 @@ env.layers.to(key, target)        C-owned interpolation from live PRESENT
 env.layers.present(key)           current transformed values
 env.layers.clear()                release this widget's retained nodes
 
-software compositor              translate / scale / rotate / opacity
+GLES compositor                  base texture + cached layer textures/quads
+software compositor              translate / scale / rotate / opacity fallback
 native frame path                 animates without calling widget JS
 PRESENT hit testing               inverse transform, then legacy-zone fallback
 render liveness                   layers not declared by a full render are freed
 ```
 
-`app.present_lab@full()` is the end-to-end proof: Shuffle changes only native
-targets (`claimed(false)`), cards continue moving while JS sleeps, and a tap on
-a moving card resolves against its current PRESENT transform and retargets from
-that live value. This slice deliberately uses a small object API and a 64-layer
-software backend. It does not yet include the shared patch buffers,
-AChoreographer/render thread, generic texture handles/tree, mat4 perspective,
-or GLES backend specified below.
+`app.present_lab@full()` is the end-to-end proof: four page-controlled demos
+change only native targets (`claimed(false)`), cards continue moving while JS
+sleeps, and taps resolve against current PRESENT transforms. On Android, a
+full JS render uploads one immediate-mode base texture plus any dirty card
+textures; following frames update transforms and draw cached textured quads.
+The attached 1084x2412 LCD device measures 60-61 compositor FPS versus 40-45
+for software. E-ink/host execution retains static/software behavior.
+
+This first backend deliberately keeps the small object API and 64-layer cap.
+It does not yet include shared patch buffers, AChoreographer/a dedicated render
+thread, generic texture handles/tree, instancing, clips, or mat4 perspective.
 
 ## Why
 

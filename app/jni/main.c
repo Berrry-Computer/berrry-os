@@ -617,7 +617,14 @@ static int vibe_tick(struct android_app* app) {
                         }
 
                         if (v->window_ready && app->window) {
-                            fb_present(&v->fb, app->window);
+                            if (jsc_layers_gpu_ready(v->jsc)) {
+                                if (!jsc_layers_gpu_present_base(v->jsc)) {
+                                    jsc_layers_gpu_detach(v->jsc);
+                                    fb_present(&v->fb, app->window);
+                                }
+                            } else {
+                                fb_present(&v->fb, app->window);
+                            }
                         }
                     }
                 }
@@ -729,6 +736,7 @@ static int vibe_tick(struct android_app* app) {
                  * unscaled base values, so without this everything shrinks on
                  * high-dpi displays after every _stdlib.js reload. */
                 if (v->screen_dpi > 0) jsc_set_screen_dpi(v->jsc, v->screen_dpi);
+                if (v->window_ready && app->window) jsc_layers_gpu_attach(v->jsc, app->window);
                 jsc_terminals_attach(v->jsc, saved_terms);
                 load_and_init_widgets(v);
                 for (int n = 0; n < saved_depth; n++) {
@@ -773,13 +781,27 @@ static void vibe_render(struct android_app* app) {
     jni_bridge_lock_input();
     int64_t frame_now = now_ms();
     if (v->layer_frame_due && !v->needs_render) {
-        jsc_layers_animate_and_composite(v->jsc, frame_now);
+        if (jsc_layers_gpu_ready(v->jsc)) {
+            if (!jsc_layers_gpu_animate_and_present(v->jsc, frame_now)) {
+                jsc_layers_gpu_detach(v->jsc);
+                jsc_layers_animate_and_composite(v->jsc, frame_now);
+            }
+        } else {
+            jsc_layers_animate_and_composite(v->jsc, frame_now);
+        }
     } else {
-        jsc_layers_restore_base(v->jsc);
+        if (!jsc_layers_gpu_ready(v->jsc)) jsc_layers_restore_base(v->jsc);
         render_all_widgets(v);
-        jsc_layers_capture_and_composite(v->jsc, frame_now);
+        if (jsc_layers_gpu_ready(v->jsc)) {
+            if (!jsc_layers_gpu_capture_and_present(v->jsc, frame_now)) {
+                jsc_layers_gpu_detach(v->jsc);
+                jsc_layers_capture_and_composite(v->jsc, frame_now);
+            }
+        } else {
+            jsc_layers_capture_and_composite(v->jsc, frame_now);
+        }
     }
-    if (v->fb.dirty && v->window_ready && app->window) {
+    if (!jsc_layers_gpu_ready(v->jsc) && v->fb.dirty && v->window_ready && app->window) {
         fb_present(&v->fb, app->window);
     }
     input_reset_event(&v->input);
@@ -920,6 +942,7 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
                     LOGI("Display: %dx%d @ %ddpi (scale=%.2f)", pw, ph, dpi, dpi / 160.0);
                     vibe->screen_dpi = dpi;
                     jsc_set_screen_dpi(vibe->jsc, dpi);
+                    jsc_layers_gpu_attach(vibe->jsc, app->window);
 
                     /* Update boot widget rects to fill new surface */
                     for (int i = 0; i < vibe->boot_spec_count; i++) {
@@ -933,6 +956,7 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
 
         case APP_CMD_TERM_WINDOW:
             LOGI("Window terminated");
+            jsc_layers_gpu_detach(vibe->jsc);
             vibe->window_ready = 0;
             break;
 
@@ -1054,7 +1078,15 @@ void android_main(struct android_app* app) {
         int events;
         struct android_poll_source* source;
 
-        while (ALooper_pollOnce(v->needs_render ? 0 : 16, NULL, &events, (void**)&source) >= 0) {
+        /* EGL swap is already vsynced. Sleeping another 16ms before a retained
+         * frame double-throttles the direct APK to roughly 40-45 FPS. Poll
+         * immediately while C owns live animation; vibe_tick's 16ms cadence
+         * and eglSwapBuffers provide the pacing. Idle/event-driven screens
+         * keep the bounded wait. The loader loop already carries the previous
+         * tick's needs_render result and therefore has this behavior. */
+        int poll_ms = (v->needs_render || v->layer_frame_due ||
+                       jsc_layers_needs_frame(v->jsc)) ? 0 : 16;
+        while (ALooper_pollOnce(poll_ms, NULL, &events, (void**)&source) >= 0) {
             if (source) {
                 source->process(app, source);
             }

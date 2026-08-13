@@ -4,6 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <android/log.h>
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+
+#define TAG "VibeLayers"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define MAX_LAYERS 64
 #define KEY_LEN 64
@@ -28,6 +35,8 @@ typedef struct {
     uint32_t fill, border, label_color;
     uint32_t content_hash;
     uint32_t* texture;
+    GLuint gpu_texture;
+    int gpu_dirty;
     int seen_generation;
     float model[5];
     float present[5];
@@ -50,7 +59,24 @@ struct LayerEngine {
     int fps_window_frames;
     float fps;
     int fps_label;
+    ANativeWindow* gpu_window;
+    EGLDisplay egl_display;
+    EGLSurface egl_surface;
+    EGLContext egl_context;
+    GLuint gpu_program;
+    GLuint gpu_base_texture;
+    GLint gpu_pos;
+    GLint gpu_uv;
+    GLint gpu_sampler;
+    GLint gpu_opacity;
+    int gpu_base_w, gpu_base_h;
+    int gpu_ready;
 };
+
+static void gpu_delete_layer_texture(LayerEngine* e, Layer* l) {
+    if (e && e->gpu_ready && l && l->gpu_texture) glDeleteTextures(1, &l->gpu_texture);
+    if (l) l->gpu_texture = 0;
+}
 
 static uint32_t hash_bytes(uint32_t h, const void* data, size_t n) {
     const unsigned char* p = (const unsigned char*)data;
@@ -135,6 +161,7 @@ static void rebuild_texture(LayerEngine* e, Layer* l) {
                          l->label_color, 1.0f);
         if (old_size > 0) font_set_size(e->font, old_size);
     }
+    l->gpu_dirty = 1;
 }
 
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
@@ -146,6 +173,7 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
 
 void layer_engine_destroy(LayerEngine* e) {
     if (!e) return;
+    layer_engine_gpu_detach(e);
     for (int i = 0; i < e->count; i++) free(e->layers[i].texture);
     free(e->base);
     free(e);
@@ -162,6 +190,7 @@ void layer_engine_end_render(LayerEngine* e) {
     if (!e) return;
     for (int i = e->count - 1; i >= 0; i--) {
         if (e->layers[i].seen_generation == e->generation) continue;
+        gpu_delete_layer_texture(e, &e->layers[i]);
         free(e->layers[i].texture);
         if (i + 1 < e->count) memmove(&e->layers[i], &e->layers[i + 1],
                                       (size_t)(e->count - i - 1) * sizeof(Layer));
@@ -248,6 +277,7 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     for (int i = e->count - 1; i >= 0; i--) {
         if (owner && strcmp(e->layers[i].owner, owner)) continue;
         free(e->layers[i].texture);
+        gpu_delete_layer_texture(e, &e->layers[i]);
         if (i + 1 < e->count) memmove(&e->layers[i], &e->layers[i + 1],
                                       (size_t)(e->count - i - 1) * sizeof(Layer));
         e->count--; e->dirty = 1;
@@ -337,7 +367,10 @@ static int sample_fps(LayerEngine* e, int64_t now_ms) {
     int64_t elapsed = now_ms - e->fps_window_start_ms;
     if (elapsed < 500) return 0;
 
-    e->fps = elapsed > 0 ? (float)e->fps_window_frames * 1000.0f / (float)elapsed : 0.0f;
+    /* N samples span N-1 frame intervals. Counting the first sample as a full
+     * interval reports ~62-64 on a 60 Hz panel for a 500ms window. */
+    int intervals = e->fps_window_frames > 1 ? e->fps_window_frames - 1 : 0;
+    e->fps = elapsed > 0 ? (float)intervals * 1000.0f / (float)elapsed : 0.0f;
     e->fps_window_start_ms = now_ms;
     e->fps_window_frames = 0;
     int rounded = (int)floorf(e->fps + 0.5f);
@@ -421,3 +454,241 @@ int layer_engine_present(LayerEngine* e, const char* owner, const char* key, Lay
 int layer_engine_count(const LayerEngine* e) { return e ? e->count : 0; }
 
 float layer_engine_fps(const LayerEngine* e) { return e ? e->fps : 0.0f; }
+
+static GLuint compile_shader(GLenum type, const char* source) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = {0};
+        glGetShaderInfoLog(shader, sizeof(log), NULL, log);
+        LOGE("GL shader compile failed: %s", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+static int create_gpu_program(LayerEngine* e) {
+    static const char* vertex_source =
+        "attribute vec2 a_pos;\n"
+        "attribute vec2 a_uv;\n"
+        "varying vec2 v_uv;\n"
+        "void main(){ v_uv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }\n";
+    static const char* fragment_source =
+        "precision mediump float;\n"
+        "uniform sampler2D u_tex;\n"
+        "uniform float u_opacity;\n"
+        "varying vec2 v_uv;\n"
+        "void main(){ vec4 c=texture2D(u_tex,v_uv); gl_FragColor=vec4(c.rgb,c.a*u_opacity); }\n";
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_source);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
+    if (!vs || !fs) { if (vs) glDeleteShader(vs); if (fs) glDeleteShader(fs); return 0; }
+    e->gpu_program = glCreateProgram();
+    glAttachShader(e->gpu_program, vs);
+    glAttachShader(e->gpu_program, fs);
+    glLinkProgram(e->gpu_program);
+    glDeleteShader(vs); glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(e->gpu_program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512] = {0};
+        glGetProgramInfoLog(e->gpu_program, sizeof(log), NULL, log);
+        LOGE("GL program link failed: %s", log);
+        glDeleteProgram(e->gpu_program); e->gpu_program = 0;
+        return 0;
+    }
+    e->gpu_pos = glGetAttribLocation(e->gpu_program, "a_pos");
+    e->gpu_uv = glGetAttribLocation(e->gpu_program, "a_uv");
+    e->gpu_sampler = glGetUniformLocation(e->gpu_program, "u_tex");
+    e->gpu_opacity = glGetUniformLocation(e->gpu_program, "u_opacity");
+    return 1;
+}
+
+void layer_engine_gpu_detach(LayerEngine* e) {
+    if (!e) return;
+    if (e->egl_display != EGL_NO_DISPLAY) {
+        eglMakeCurrent(e->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (e->egl_context != EGL_NO_CONTEXT) {
+            /* Make it current once more while deleting objects. Some drivers
+             * tolerate deletes after unbind, but GLES does not promise it. */
+            if (e->egl_surface != EGL_NO_SURFACE)
+                eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context);
+            for (int i = 0; i < e->count; i++) {
+                if (e->layers[i].gpu_texture) glDeleteTextures(1, &e->layers[i].gpu_texture);
+                e->layers[i].gpu_texture = 0;
+                e->layers[i].gpu_dirty = 1;
+            }
+            if (e->gpu_base_texture) glDeleteTextures(1, &e->gpu_base_texture);
+            if (e->gpu_program) glDeleteProgram(e->gpu_program);
+            eglMakeCurrent(e->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        }
+        if (e->egl_surface != EGL_NO_SURFACE) eglDestroySurface(e->egl_display, e->egl_surface);
+        if (e->egl_context != EGL_NO_CONTEXT) eglDestroyContext(e->egl_display, e->egl_context);
+        eglTerminate(e->egl_display);
+    }
+    e->gpu_window = NULL;
+    e->egl_display = EGL_NO_DISPLAY;
+    e->egl_surface = EGL_NO_SURFACE;
+    e->egl_context = EGL_NO_CONTEXT;
+    e->gpu_program = 0;
+    e->gpu_base_texture = 0;
+    e->gpu_base_w = e->gpu_base_h = 0;
+    e->gpu_ready = 0;
+}
+
+int layer_engine_gpu_attach(LayerEngine* e, ANativeWindow* window) {
+    if (!e || !window) return 0;
+    if (e->gpu_ready && e->gpu_window == window) return 1;
+    layer_engine_gpu_detach(e);
+    e->egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (e->egl_display == EGL_NO_DISPLAY || !eglInitialize(e->egl_display, NULL, NULL)) goto fail;
+    const EGLint config_attrs[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_NONE
+    };
+    EGLConfig config = NULL;
+    EGLint count = 0;
+    if (!eglChooseConfig(e->egl_display, config_attrs, &config, 1, &count) || count < 1) goto fail;
+    const EGLint context_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    e->egl_context = eglCreateContext(e->egl_display, config, EGL_NO_CONTEXT, context_attrs);
+    if (e->egl_context == EGL_NO_CONTEXT) goto fail;
+    e->egl_surface = eglCreateWindowSurface(e->egl_display, config, window, NULL);
+    if (e->egl_surface == EGL_NO_SURFACE) goto fail;
+    if (!eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context)) goto fail;
+    if (!create_gpu_program(e)) goto fail;
+    glGenTextures(1, &e->gpu_base_texture);
+    if (!e->gpu_base_texture) goto fail;
+    e->gpu_window = window;
+    e->gpu_ready = 1;
+    eglSwapInterval(e->egl_display, 1);
+    for (int i = 0; i < e->count; i++) e->layers[i].gpu_dirty = 1;
+    LOGI("GPU compositor ready: GLES %s", glGetString(GL_VERSION));
+    return 1;
+fail:
+    LOGE("GPU compositor unavailable (EGL 0x%x), using software", eglGetError());
+    layer_engine_gpu_detach(e);
+    return 0;
+}
+
+int layer_engine_gpu_ready(const LayerEngine* e) { return e && e->gpu_ready; }
+
+static int upload_base(LayerEngine* e) {
+    if (!e || !e->gpu_ready || !e->fb || !e->fb->pixels) return 0;
+    glBindTexture(GL_TEXTURE_2D, e->gpu_base_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, e->fb->w, e->fb->h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, e->fb->pixels);
+    e->gpu_base_w = e->fb->w; e->gpu_base_h = e->fb->h;
+    return glGetError() == GL_NO_ERROR;
+}
+
+static int upload_layer(Layer* l) {
+    if (!l || !l->texture) return 0;
+    if (!l->gpu_texture) glGenTextures(1, &l->gpu_texture);
+    glBindTexture(GL_TEXTURE_2D, l->gpu_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, l->w, l->h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, l->texture);
+    l->gpu_dirty = 0;
+    return glGetError() == GL_NO_ERROR;
+}
+
+static void draw_texture(LayerEngine* e, GLuint texture, const GLfloat pos[8],
+                         float opacity, int blend) {
+    static const GLfloat uv[8] = { 0,0, 0,1, 1,0, 1,1 };
+    if (blend) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else glDisable(GL_BLEND);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glUniform1f(e->gpu_opacity, opacity);
+    glVertexAttribPointer((GLuint)e->gpu_pos, 2, GL_FLOAT, GL_FALSE, 0, pos);
+    glVertexAttribPointer((GLuint)e->gpu_uv, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void layer_vertices(const LayerEngine* e, const Layer* l, GLfloat out[8]) {
+    float angle = l->present[3] * (float)M_PI / 180.0f;
+    float c = cosf(angle), s = sinf(angle), scale = l->present[2];
+    const float local[8] = {
+        -l->w*.5f, -l->h*.5f, -l->w*.5f, l->h*.5f,
+         l->w*.5f, -l->h*.5f,  l->w*.5f, l->h*.5f
+    };
+    for (int i = 0; i < 4; i++) {
+        float lx = local[i*2] * scale, ly = local[i*2+1] * scale;
+        float x = l->present[0] + c*lx - s*ly;
+        float y = l->present[1] + s*lx + c*ly;
+        out[i*2] = x * 2.0f / e->fb->w - 1.0f;
+        out[i*2+1] = 1.0f - y * 2.0f / e->fb->h;
+    }
+}
+
+static int gpu_draw(LayerEngine* e, int include_layers) {
+    if (!e || !e->gpu_ready) return 0;
+    if (!eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context)) return 0;
+    glViewport(0, 0, e->fb->w, e->fb->h);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(e->gpu_program);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(e->gpu_sampler, 0);
+    glEnableVertexAttribArray((GLuint)e->gpu_pos);
+    glEnableVertexAttribArray((GLuint)e->gpu_uv);
+    static const GLfloat base_pos[8] = { -1,1, -1,-1, 1,1, 1,-1 };
+    draw_texture(e, e->gpu_base_texture, base_pos, 1.0f, 0);
+    if (include_layers) {
+        int order[MAX_LAYERS] = {0};
+        int n = layer_order(e, order);
+        for (int oi = 0; oi < n; oi++) {
+            Layer* l = &e->layers[order[oi]];
+            if (l->present[2] <= .001f || l->present[4] <= .001f) continue;
+            if ((l->gpu_dirty || !l->gpu_texture) && !upload_layer(l)) continue;
+            GLfloat pos[8];
+            layer_vertices(e, l, pos);
+            draw_texture(e, l->gpu_texture, pos, l->present[4], 1);
+        }
+    }
+    glDisableVertexAttribArray((GLuint)e->gpu_pos);
+    glDisableVertexAttribArray((GLuint)e->gpu_uv);
+    if (!eglSwapBuffers(e->egl_display, e->egl_surface)) return 0;
+    e->fb->dirty = 0;
+    return 1;
+}
+
+int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
+    if (!e || !e->gpu_ready || !upload_base(e)) return 0;
+    /* A context can still be lost at any swap. Retain the immediate base only
+     * on JS renders so software fallback can take over without a blank frame. */
+    if (ensure_base(e)) {
+        memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+        e->base_valid = 1;
+    }
+    e->dirty |= sample_fps(e, now_ms);
+    for (int i = 0; i < e->count; i++) advance_layer(&e->layers[i], now_ms);
+    e->dirty = 0;
+    return gpu_draw(e, 1);
+}
+
+int layer_engine_gpu_animate_and_present(LayerEngine* e, int64_t now_ms) {
+    if (!e || !e->gpu_ready || !e->gpu_base_texture) return 0;
+    e->dirty |= sample_fps(e, now_ms);
+    for (int i = 0; i < e->count; i++) advance_layer(&e->layers[i], now_ms);
+    e->dirty = 0;
+    return gpu_draw(e, 1);
+}
+
+int layer_engine_gpu_present_base(LayerEngine* e) {
+    return e && e->gpu_ready && upload_base(e) ? gpu_draw(e, 0) : 0;
+}

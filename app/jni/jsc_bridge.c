@@ -1260,6 +1260,7 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
     set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
     set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
     set_prop_number(ctx, result, "fps", b && b->layers ? layer_engine_fps(b->layers) : 0);
+    set_prop_bool(ctx, result, "gpu", b && b->layers ? layer_engine_gpu_ready(b->layers) : 0);
     return result;
 }
 
@@ -4404,6 +4405,32 @@ void jsc_layers_capture_and_composite(JSCBridge* bridge, int64_t timestamp_ms) {
 int jsc_layers_animate_and_composite(JSCBridge* bridge, int64_t timestamp_ms) {
     return bridge && bridge->layers
          ? layer_engine_animate_and_composite(bridge->layers, timestamp_ms) : 0;
+}
+
+int jsc_layers_gpu_attach(JSCBridge* bridge, ANativeWindow* window) {
+    return bridge && bridge->layers ? layer_engine_gpu_attach(bridge->layers, window) : 0;
+}
+
+void jsc_layers_gpu_detach(JSCBridge* bridge) {
+    if (bridge && bridge->layers) layer_engine_gpu_detach(bridge->layers);
+}
+
+int jsc_layers_gpu_ready(JSCBridge* bridge) {
+    return bridge && bridge->layers && layer_engine_gpu_ready(bridge->layers);
+}
+
+int jsc_layers_gpu_capture_and_present(JSCBridge* bridge, int64_t timestamp_ms) {
+    return bridge && bridge->layers
+         ? layer_engine_gpu_capture_and_present(bridge->layers, timestamp_ms) : 0;
+}
+
+int jsc_layers_gpu_animate_and_present(JSCBridge* bridge, int64_t timestamp_ms) {
+    return bridge && bridge->layers
+         ? layer_engine_gpu_animate_and_present(bridge->layers, timestamp_ms) : 0;
+}
+
+int jsc_layers_gpu_present_base(JSCBridge* bridge) {
+    return bridge && bridge->layers ? layer_engine_gpu_present_base(bridge->layers) : 0;
 }
 
 int jsc_eval(JSCBridge* bridge, const char* code) {

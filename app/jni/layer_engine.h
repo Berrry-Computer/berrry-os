@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <android/native_window.h>
 #include "renderer.h"
 #include "font.h"
 
@@ -63,5 +64,14 @@ int layer_engine_present(LayerEngine* engine, const char* owner, const char* key
                          LayerTarget* out);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
+/* Android fast-refresh backend. The CPU framebuffer remains the immediate
+ * base; GL uploads it after a JS render and transforms cached layer textures
+ * until the next one. All functions fall back cleanly when EGL is unavailable. */
+int layer_engine_gpu_attach(LayerEngine* engine, ANativeWindow* window);
+void layer_engine_gpu_detach(LayerEngine* engine);
+int layer_engine_gpu_ready(const LayerEngine* engine);
+int layer_engine_gpu_capture_and_present(LayerEngine* engine, int64_t now_ms);
+int layer_engine_gpu_animate_and_present(LayerEngine* engine, int64_t now_ms);
+int layer_engine_gpu_present_base(LayerEngine* engine);
 
 #endif
