@@ -752,7 +752,10 @@ piece of the dispatch contract in `docs/input-event-system.md`:
   real tap/keystroke, then Escape) and asserts closed + `handled=1` + zero pops,
   with a control row for "plain Escape still pops". Seeding state does not work
   for this: `init()` fills in whatever a partial seed left out, so the sub-view
-  comes back already closed and the row passes for the wrong reason.
+  comes back already closed and the row passes for the wrong reason. A second
+  section taps to OPEN each sub-view and asserts the state changed — a
+  Back-only `onInput` has to return `true`, not `false`, for what it declines,
+  or it skips the very frame its render-time handler needed.
 - `back-double-pop-audit.sh` — every widget that calls `env.back()`, checked
   for the detect-and-pop double pop (recognising Back *and* popping, when the
   unclaimed event already pops). Counts `back=1` + `back_empty=1` against a
@@ -762,6 +765,24 @@ piece of the dispatch contract in `docs/input-event-system.md`:
   the runtime's pop collapsed into one and nothing was countable. Blind spot:
   a widget whose Back handler never runs on the host (the terminal's does not
   — no PTY) reports its baseline, so a device check is still the proof.
+
+Both audits pass `--fakes app/testbed/fixtures/contacts.json`. Without it,
+every widget that touches an Android content provider or a WebView (browser,
+camera, contacts, email, map, eventedit) throws on its first frame and reports
+SKIP — a green list covering nothing. `--fakes` installs a fixture-backed
+`env.jni` (shared verbatim with the Android offscreen testbed via
+`app/testbed/fake_jni_prelude.h`) and an inert `env.web` with a real tab model.
+Fixture shape:
+
+    { "perm": {"*": "granted"},
+      "content": { "<table>": [ {"col": "val", ...}, ... ] } }
+
+The table name comes from the uri: the last path segment of a
+`content://...` string, or the last segment of the class for the
+`{cls, field}` form (`ContactsContract$CommonDataKinds$Phone` → `phone`).
+Caveat, same as the testbed's: a widget whose `init()` overwrites a state field
+clobbers `--state` on the first render — fixtures fix data, not init-forced
+state.
 
 ## Hardware input gates
 

@@ -10,13 +10,17 @@
 # COUNTS pops. At the nav root each pop prints back_empty=1, so the count is
 # readable straight off the runner's output.
 #
-# Widgets needing JNI (camera, browser, ...) throw on the first frame in the
-# host runner and are reported as SKIP -- they are NOT covered here, and have to
+# Widgets needing Android content providers or a WebView (contacts, email, map,
+# eventedit, camera, browser) used to throw on the first frame here and report
+# as SKIP -- covered by nothing, on a list that read as green. They now run
+# against --fakes, so every row below is a real assertion. A SKIP that survives
+# means the widget needs something the fake does not have yet, and still has to
 # be read or tested on a device.
 set -eu
 cd "$(dirname "$0")/../.."
 R=tools/kindle/artifacts/berrry-js-runner-host
 JS=vibe/android/eink/minimal_phone
+FAKES=app/testbed/fixtures/contacts.json
 T="${BERRRY_AUDIT_DIR:-${TMPDIR:-/tmp}/berrry-audit}"
 mkdir -p "$T"
 rc=0
@@ -31,7 +35,7 @@ for f in $(rg -l 'env\.back\(\)' -g '*.js' "$JS" | grep -v '/lib/' | sort); do
     rm -f "$T/a.json" "$T/a.routes.json"
     out=$("$R" "$f" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
           --font testbed/fonts/default.ttf --w 600 --h 800 \
-          --state "$T/a.json" --hit "$1" 2>&1 || true)
+          --state "$T/a.json" --fakes "$FAKES" --hit "$1" 2>&1 || true)
     if printf '%s' "$out" | grep -q 'JS exception'; then echo skip; return; fi
     printf '%s' "$out" | grep -c 'back=1\|back_empty=1' || true
   }

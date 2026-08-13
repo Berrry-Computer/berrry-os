@@ -29,6 +29,11 @@ set -eu
 cd "$(dirname "$0")/../.."
 R=tools/kindle/artifacts/berrry-js-runner-host
 JS=vibe/android/eink/minimal_phone
+# --fakes gives every row an env.jni backed by a fixture and an inert env.web,
+# which is the only reason the bottom half of this list can run at all: browser,
+# contacts, email, map and eventedit all die on their first frame without one,
+# and their claims shipped untested because of it.
+FAKES=app/testbed/fixtures/contacts.json
 T="${BERRRY_SUBVIEW_DIR:-${TMPDIR:-/tmp}/berrry-subview}"
 mkdir -p "$T"
 rc=0
@@ -39,7 +44,7 @@ check() {
   rm -f "$T"/s.json "$T"/s.routes.json "$T"/s.children.json
   out=$("$R" "$JS/$wpath" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
         --font testbed/fonts/default.ttf --w 600 --h 800 --settle-ms 600 \
-        --state "$T/s.json" --hit-seq "$seq" --trace-input 2>&1 || true)
+        --state "$T/s.json" --fakes "$FAKES" --hit-seq "$seq" --trace-input 2>&1 || true)
   if printf '%s' "$out" | grep -q 'JS exception'; then
     printf 'SKIP  %-30s (throws in host runner: needs JNI)\n' "$label"
     return
@@ -72,6 +77,69 @@ check "chess: typed move"       apps/games/board/chess@full/index.js \
   'kbd:e;kbd:escape'                 'd.get("inputBuf") == ""'
 check "battleship: coordinate"  apps/games/board/battleship@full/index.js \
   'auto_place;kbd:a;kbd:escape'      'd.get("coordInput") == ""'
+
+# The rest need --fakes. Their claims were written blind: no host runner could
+# load them, so "the tab overview closes without leaving the browser" was an
+# assertion about code nobody had run.
+check "browser: tab overview"   apps/internet/browser@full/index.js \
+  'tabs_btn;kbd:escape'              'd.get("mode") != "tabs"'
+check "browser: url field"      apps/internet/browser@full/index.js \
+  'url_bar;kbd:escape'               'not d.get("typing")'
+check "contacts: add form"      apps/communication/contacts@full/index.js \
+  'add_new;kbd:escape'               'd.get("mode") == "list"'
+check "contacts: search field"  apps/communication/contacts@full/index.js \
+  'search;kbd:escape'                'not d.get("searchFocus")'
+check "email: compose"          apps/communication/email@full/index.js \
+  'compose_btn;kbd:escape'           'd.get("view") == "inbox"'
+# NOT covered, deliberately: map@full's s.mode search/results branch. The search
+# button pushes app.mapsearch@full onto the nav stack now, so 'search' is not a
+# sub-view of the map at all, and the in-app renderSearch/renderResults screens
+# are unreachable from the UI. Seeding the mode does not help either -- init()
+# forces s.mode = 'map' on purpose (a persisted 'search' used to reopen stuck).
+# The branch is a guard for screens nothing currently opens.
+check "eventedit: title field"  apps/productivity/eventedit@full/index.js \
+  'title_input;kbd:escape'           'not d.get("titleFocus")'
+
+# ---------------------------------------------------------------------------
+# The other half of the return-value contract, and the one that bit hardest: a
+# Back-only onInput must return `true` -- not `false` -- for everything it does
+# not handle. The runtime renders after onInput only if someone asked for a
+# repaint, and these five apps still do the REST of their input during render,
+# so a declined event skipped the very frame that would have handled it. Every
+# tap below did nothing at all until some unrelated event forced a repaint.
+#
+# The rows above cannot catch this: they open the sub-view with the same tap,
+# so a broken open reads as "already closed" and passes.
+opens() {  # opens <label> <widget path> <hit> <state expr on d>
+  label=$1; wpath=$2; hit=$3; expr=$4
+  rm -f "$T"/s.json "$T"/s.routes.json "$T"/s.children.json
+  "$R" "$JS/$wpath" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
+    --font testbed/fonts/default.ttf --w 600 --h 800 --settle-ms 400 \
+    --state "$T/s.json" --fakes "$FAKES" --hit-seq "$hit" >/dev/null 2>&1 || true
+  got=$(python3 -c '
+import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: print("?"); raise SystemExit
+try: print("1" if eval(sys.argv[2]) else "0")
+except Exception: print("?")' "$T/s.json" "$expr")
+  if [ "$got" = 1 ]; then
+    printf 'ok    %-30s tap opened it\n' "$label"
+  else
+    printf 'FAIL  %-30s tap did nothing (onInput declined and ate the frame)\n' "$label"
+    rc=1
+  fi
+}
+
+opens "browser: tap tabs button" apps/internet/browser@full/index.js \
+  'tabs_btn'                         'd.get("mode") == "tabs"'
+opens "browser: tap url bar"     apps/internet/browser@full/index.js \
+  'url_bar'                          'd.get("typing") == True'
+opens "contacts: tap add"        apps/communication/contacts@full/index.js \
+  'add_new'                          'd.get("mode") == "add"'
+opens "email: tap compose"       apps/communication/email@full/index.js \
+  'compose_btn'                      'd.get("view") == "compose"'
+opens "eventedit: tap title"     apps/productivity/eventedit@full/index.js \
+  'title_input'                      'bool(d.get("titleFocus"))'
 
 # The control: with NO sub-view open, the same Escape must pop. Without this the
 # rows above would also pass if a widget started claiming every Back.

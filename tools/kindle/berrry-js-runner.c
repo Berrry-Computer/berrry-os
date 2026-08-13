@@ -46,6 +46,9 @@
 #define STBI_ONLY_BMP
 #define STBI_ONLY_GIF
 #include "stb_image.h"
+/* The env.jni fake used by --fakes, shared verbatim with the Android offscreen
+ * testbed so one fixture file drives both engines. */
+#include "../../app/testbed/fake_jni_prelude.h"
 
 typedef struct ModuleEntry {
     char *path;
@@ -562,6 +565,15 @@ typedef struct {
      * state the runtime would normally establish over several interactions,
      * e.g. an inline widget already holding focus. */
     const char *cache_shared_json;
+    /* --fakes fx.json: a fixture-backed fake of env.jni, so widgets that read
+     * Android content providers or ask for a permission (contacts, email, map,
+     * eventedit, calendar, the browser's chrome) can be driven off-device at
+     * all. Without it they throw on the first `env.jni.getActivity()` and every
+     * Back/claim gate that names them silently SKIPs -- the gate reads green
+     * while covering nothing. Same fixture format and the same prelude as the
+     * Android offscreen testbed (app/testbed/testbed_main.c), deliberately: one
+     * fixture file drives both runtimes. */
+    const char *fakes_path;
     int duration_ms;
     int report_each_frame;
     int refresh_mode;
@@ -7103,6 +7115,30 @@ fail:
     return JS_UNDEFINED;
 }
 
+/* Call globalThis.<factory>(env) and hang the result off env.<prop>, if the
+ * factory is there at all. Mirrors what the testbed's jni_bridge_register()
+ * does per env build, and does nothing when --fakes was not passed. */
+static void install_fake_env_prop(JSContext *ctx, JSValue env,
+                                  const char *factory, const char *prop) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue mk = JS_GetPropertyStr(ctx, global, factory);
+    if (JS_IsFunction(ctx, mk)) {
+        JSValue arg = JS_DupValue(ctx, env);
+        JSValue made = JS_Call(ctx, mk, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        if (JS_IsException(made)) {
+            dump_exception(ctx);
+            JS_FreeValue(ctx, made);
+        } else if (JS_IsObject(made)) {
+            JS_SetPropertyStr(ctx, env, prop, made);
+        } else {
+            JS_FreeValue(ctx, made);
+        }
+    }
+    JS_FreeValue(ctx, mk);
+    JS_FreeValue(ctx, global);
+}
+
 static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue env = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
@@ -7324,6 +7360,13 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "termKill", JS_NewCFunction(ctx, js_env_term_kill, "termKill", 1));
     JS_SetPropertyStr(ctx, env, "termScroll", JS_NewCFunction(ctx, js_env_term_scroll, "termScroll", 2));
     JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
+
+    /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
+     * purpose: a widget that reaches for a content provider on a host that has
+     * none should fail loudly rather than read an empty table and render an
+     * "everything is fine, you have no contacts" screen. */
+    install_fake_env_prop(ctx, env, "__tbMakeJni", "jni");
+    install_fake_env_prop(ctx, env, "__tbMakeWeb", "web");
     return env;
 }
 
@@ -8410,6 +8453,23 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     return 0;
 }
 
+/* Run QuickJS's pending-job queue to empty. Nothing else in this process does,
+ * and QuickJS never drains it on its own -- so before this existed, a Promise
+ * in a widget simply never settled here. Every provider under data/providers/
+ * is Promise-based (_content.js wraps each env.jni.content call in one), which
+ * meant a widget could hold a resolved fixture and still render its empty
+ * state forever, with no error to show for it. Called after every render, so
+ * a callback that lands has its state change painted by the next frame. */
+static void drain_jobs(JSContext *ctx) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JSContext *jctx = NULL;
+    for (int i = 0; i < 4096; i++) {
+        int n = JS_ExecutePendingJob(rt, &jctx);
+        if (n == 0) return;
+        if (n < 0) { dump_exception(jctx ? jctx : ctx); return; }
+    }
+}
+
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj) {
     update_env_time(ctx, env_obj);
@@ -8447,6 +8507,7 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
         }
         fflush(stdout);
     }
+    drain_jobs(ctx);
     return rc;
 }
 
@@ -8576,6 +8637,86 @@ static int install_fake_clock(JSContext *ctx) {
     return 0;
 }
 
+/* The web half of --fakes. The Android testbed gets an inert env.web from
+ * testbed_stubs.c's webview_* no-ops, which the JSC bridge turns into a real
+ * env.web object; this runner has no webview.c at all, so browser@full dies on
+ * `env.web.consumeChromeAction` before its first frame. The tab model is real
+ * (create/switch/close/list) rather than a stub returning [] because the tab
+ * OVERVIEW is one of the two sub-views whose Back had to start claiming -- a
+ * fake with no tabs in it cannot tell whether that Back works. */
+static const char *FAKE_WEB_PRELUDE =
+"globalThis.__tbMakeWeb = function(env){\n"
+"  var S = globalThis.__tbWebState || (globalThis.__tbWebState = {\n"
+"    tabs: [], next: 1, active: 0, url: '', title: '', shown: false });\n"
+"  function find(id){ for (var i=0;i<S.tabs.length;i++) if (S.tabs[i].id===id) return i; return -1; }\n"
+"  var noop = function(){};\n"
+"  return {\n"
+"    load: function(u){ S.url = String(u||''); S.title = S.url;\n"
+"      var i = find(S.active); if (i>=0) { S.tabs[i].url = S.url; S.tabs[i].title = S.title; } },\n"
+"    show: function(){ S.shown = true; }, hide: function(){ S.shown = false; },\n"
+"    ready: function(){ return true; }, loading: function(){ return false; },\n"
+"    url: function(){ return S.url; }, title: function(){ return S.title; },\n"
+"    setRect: noop, setViewHeight: noop, setChromeRects: noop,\n"
+"    scrollBy: noop, scrollToPage: noop, sendKey: noop, commitText: noop,\n"
+"    deleteSurrounding: noop, injectJs: noop, tap: noop,\n"
+"    back: noop, forward: noop,\n"
+"    consumeChromeAction: function(){ var a = S.chrome|0; S.chrome = 0; return a; },\n"
+"    tabs: {\n"
+"      create: function(u){ var t = { id: S.next++, url: String(u||''), title: '', loading: false };\n"
+"        S.tabs.push(t); S.active = t.id; return t.id; },\n"
+"      'switch': function(id){ if (find(id) >= 0) S.active = id; },\n"
+"      close: function(id){ var i = find(id); if (i < 0) return;\n"
+"        S.tabs.splice(i,1); if (S.active === id) S.active = S.tabs.length ? S.tabs[0].id : 0; },\n"
+"      active: function(){ return S.active; },\n"
+"      count: function(){ return S.tabs.length; },\n"
+"      list: function(){ return S.tabs.map(function(t){\n"
+"        return { id: t.id, url: t.url, title: t.title, loading: t.loading }; }); }\n"
+"    }\n"
+"  };\n"
+"};\n";
+
+/* --fakes: evaluate the fixture (valid JSON, so it embeds as a JS expression)
+ * and the shared prelude, leaving globalThis.__tbMakeJni behind. Nothing is
+ * installed on env yet -- make_env calls the factory per env build, exactly as
+ * the testbed's jni_bridge_register() does. */
+static int install_fake_jni(JSContext *ctx, const char *path) {
+    size_t len = 0;
+    char *json = read_file(path, &len);
+    if (!json) {
+        fprintf(stderr, "warn: cannot read --fakes %s\n", path);
+        return -1;
+    }
+    size_t need = len + 64;
+    char *setter = (char *)malloc(need);
+    if (!setter) { free(json); return -1; }
+    snprintf(setter, need, "globalThis.__tbFakes = %s;", json);
+    JSValue v = JS_Eval(ctx, setter, strlen(setter), "<fakes>", JS_EVAL_TYPE_GLOBAL);
+    int rc = 0;
+    if (JS_IsException(v)) {
+        fprintf(stderr, "warn: --fakes JSON failed to eval\n");
+        rc = -1;
+    }
+    JS_FreeValue(ctx, v);
+    free(setter);
+    free(json);
+    if (rc != 0) return rc;
+    v = JS_Eval(ctx, FAKE_JNI_PRELUDE, strlen(FAKE_JNI_PRELUDE),
+                "<fake-jni>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) {
+        fprintf(stderr, "warn: fake-jni prelude failed to eval\n");
+        rc = -1;
+    }
+    JS_FreeValue(ctx, v);
+    v = JS_Eval(ctx, FAKE_WEB_PRELUDE, strlen(FAKE_WEB_PRELUDE),
+                "<fake-web>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) {
+        fprintf(stderr, "warn: fake-web prelude failed to eval\n");
+        rc = -1;
+    }
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
 static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
                        JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
                        char **active_state_pathp, char **active_specp,
@@ -8592,6 +8733,12 @@ static int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     }
     if (install_fake_clock(ctx) != 0) {
         goto fail;
+    }
+    if (opts->fakes_path) {
+        install_fake_jni(ctx, opts->fakes_path);  /* warn-only: a bad fixture
+                                                   * should read as "the widget
+                                                   * threw", not as a runner
+                                                   * that refuses to start */
     }
     if (eval_file(ctx, opts->stdlib_path, opts->stdlib_path != NULL) != 0) {
         goto fail;
@@ -10527,6 +10674,8 @@ static Options parse_options(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--cache-shared") == 0 && i + 1 < argc) {
             opts.cache_shared_json = argv[++i];
+        } else if (strcmp(argv[i], "--fakes") == 0 && i + 1 < argc) {
+            opts.fakes_path = argv[++i];
         } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
             opts.duration_ms = atoi(argv[++i]);
             if (opts.duration_ms < 0) {
@@ -10656,6 +10805,7 @@ int main(int argc, char **argv) {
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
+    if (opts.fakes_path) printf("fakes=%s\n", opts.fakes_path);
 
     JSRuntime *rt = NULL;
     JSContext *ctx = NULL;
@@ -10718,6 +10868,11 @@ int main(int argc, char **argv) {
         while (monotonic_ms() < settle_deadline) {
             usleep(20000);
             http_pump(ctx, &r);
+            /* A fixture-backed provider (--fakes) answers with no I/O at all,
+             * so its whole chain lives in the job queue and http_pump has
+             * nothing to report. Drain here too or the settle window passes
+             * with the data still one microtask hop away. */
+            drain_jobs(ctx);
         }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {

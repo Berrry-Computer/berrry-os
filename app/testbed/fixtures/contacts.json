@@ -1,0 +1,13 @@
+{
+  "perm": { "*": "granted" },
+  "content": {
+    "phone": [
+      { "raw_contact_id": "1", "display_name": "Ada Lovelace", "data1": "+14155550101", "data4": "+14155550101" },
+      { "raw_contact_id": "2", "display_name": "Grace Hopper", "data1": "+14155550102", "data4": "+14155550102" },
+      { "raw_contact_id": "3", "display_name": "Alan Turing", "data1": "+14155550103", "data4": "+14155550103" }
+    ],
+    "contacts": [
+      { "_id": "4", "display_name": "Katherine Johnson" }
+    ]
+  }
+}

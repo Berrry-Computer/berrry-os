@@ -330,7 +330,13 @@ onInput(events, env) {
             env.hideKeyboard();
             return true;
         }
-        return false;
+        // Not Back -- but `false` here would be wrong. A declined event still
+        // costs the frame: the runtime renders after onInput only when someone
+        // asked for a repaint, so returning false skips the render pass, and
+        // this app does the REST of its input during render. Tapping the url
+        // bar or the tab button did nothing at all until the next unrelated
+        // event. `true` is "repaint", not "handled", so Back still pops.
+        return true;
     });
 },
 

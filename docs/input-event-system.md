@@ -1177,6 +1177,28 @@ The rule, stated once:
   return false       Not mine. Bubbles to the ancestors.
 ```
 
+And the correction that came out of testing it (the JNI fixtures, below): in a
+**hybrid** widget -- a Back-only `onInput` over a render that still reads
+`env.input` -- `false` is the wrong answer for everything else. Both runtimes
+render after `onInput` only if somebody asked for a repaint:
+
+```
+  onInput returns nothing-to-repaint  ->  no render this frame
+                                      ->  the render-time handler
+                                          never sees the pulse
+```
+
+So the five widgets converted in step 4 stopped responding to *every* tap that
+was not Back -- the tab overview button, the url bar, add-contact, compose,
+the title field -- until some later event forced a frame. `return true` is the
+hybrid's decline: repaint, so the render pass happens, and still unhandled, so
+Back keeps popping. A fully converted widget (nothing left in render) may
+return `false` freely.
+
+The general shape of the mistake is worth naming, because step 3.5 is the same
+one from the runtime side: *a return value that answers only "did you handle
+it" cannot also schedule the frame that does the handling.*
+
 Gate: `tools/kindle/subview-back-audit.sh` drives each widget the way a user
 does -- open the sub-view with a real tap or keystroke, then press Escape -- and
 requires all three of: sub-view closed, `handled=1` in the dispatch trace, and
@@ -1189,10 +1211,51 @@ a partial seed comes back as a fresh instance with the sub-view already closed
 -- the test then passes for the wrong reason. Same trap as the testbed's
 `--fakes` caveat: fixtures fix data, not init-forced state.
 
-Still uncovered on the host: anything needing JNI (browser, contacts, email,
-map, eventedit, clock's ringing alarm). The browser was checked on the phone
-instead -- Escape in the tab overview logged `default_back: candidate ...
-claimed=1` and kept the screen, and a second Escape left the app.
+#### The JNI fixtures, and what they immediately caught
+
+The paragraph that used to sit here said browser, contacts, email, map and
+eventedit were "uncovered on the host, read on the device instead". That was
+the whole problem: the code those widgets shipped with was written blind, and
+one device pass over Back is not the same as running them.
+
+`tools/kindle/berrry-js-runner.c` now takes `--fakes fx.json` -- the same
+fixture format and the same prelude as the Android offscreen testbed
+(`app/testbed/fake_jni_prelude.h`, shared by both so the two engines cannot
+drift), plus a headless `env.web` with a real tab model, because the tab
+overview is one of the sub-views under test. Three things had to change before
+any of it ran:
+
+```
+  {cls, field} URIs     _content.js accepts a uri as {cls, field},
+                        which the real bridge resolves through a
+                        static field. The fake has no JVM, so it
+                        names the table after the last segment of
+                        the class: ...CommonDataKinds$Phone ->
+                        "phone". Without it every provider that
+                        addresses its table the documented way
+                        queried null and read back an empty result
+                        that looks exactly like an empty device.
+
+  pending jobs          NOTHING in the runner drained QuickJS's job
+                        queue, and QuickJS does not drain it itself.
+                        Every provider under data/providers/ is
+                        Promise-based, so a widget could hold a
+                        resolved fixture and still render its empty
+                        state forever, with no error to show for it.
+
+  the hybrid decline    see the correction above -- found by the
+                        first tap the fixtures made possible.
+```
+
+Both audits now run every one of those widgets, with zero SKIPs, and
+`subview-back-audit.sh` grew a second section that taps to OPEN each sub-view
+and asserts the state changed -- the section the sub-view rows cannot replace,
+since a tap that fails to open reads as "already closed" and passes.
+
+Still uncovered, knowingly: map's `s.mode` search/results branch. Search is a
+separate nav-stack widget now (`app.mapsearch@full`), the in-app search and
+results renderers are unreachable from the UI, and `init()` forces
+`s.mode = 'map'` so the state cannot be seeded into them either.
 
 ### Keyboard focus: runtime-owned (step 6, done)
 

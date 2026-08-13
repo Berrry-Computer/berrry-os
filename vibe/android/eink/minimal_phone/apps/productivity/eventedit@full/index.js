@@ -153,7 +153,12 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function (env) {
       var st = env.state;
-      if (!backPressed(env)) return false;
+      // Not Back: repaint anyway. The runtime renders after onInput only
+      // when something asked it to, and the rest of this app's input runs
+      // during render -- declining here skipped the frame that would have
+      // handled the tap. `true` means repaint, never handled, so an
+      // unclaimed Back still pops.
+      if (!backPressed(env)) return true;
       if (st.titleFocus) { st.titleFocus = null; env.hideKeyboard(); return claimed(); }
       return true;   // unclaimed: the runtime pops
     });
