@@ -74,7 +74,6 @@ module.exports = {
         note.modified = Date.now()
       }
       s.keyboardOpen = false
-      s._keyboardWasVisible = false
       env.hideKeyboard && env.hideKeyboard()
       s.activeId = null
       return claimed()
@@ -86,7 +85,6 @@ module.exports = {
       }
       env.close('view.notes.editor@full()', { noteId: s.activeId })
       s.keyboardOpen = false
-      s._keyboardWasVisible = false
       env.hideKeyboard && env.hideKeyboard()
       s.activeId = null
       return true
@@ -94,7 +92,6 @@ module.exports = {
 
     if (env.input.hit === 'kbd:hide') {
       s.keyboardOpen = false
-      s._keyboardWasVisible = false
       env.hideKeyboard && env.hideKeyboard()
       return true
     }
@@ -210,17 +207,6 @@ module.exports = {
     var note = this._findNote(s.notes, s.activeId)
     if (!note) { s.activeId = null; return }
 
-    var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0
-    // Android Back dismisses the IME before the key can reach JS. The inset
-    // transition is therefore the only reliable dismissal signal. Do not
-    // immediately reassert showKeyboard() after a visible -> hidden transition;
-    // the explicit KB action can open it again.
-    if (s.keyboardOpen && s._keyboardWasVisible && keyboardInset <= 0) {
-      s.keyboardOpen = false
-      s._keyboardWasVisible = false
-    } else if (keyboardInset > 0) {
-      s._keyboardWasVisible = true
-    }
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('text')
 
     ctx.clear('#FFFFFF')

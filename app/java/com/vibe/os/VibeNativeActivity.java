@@ -845,6 +845,18 @@ public class VibeNativeActivity extends NativeActivity {
             Context c = getContext();
             if (c instanceof VibeNativeActivity) {
                 VibeNativeActivity act = (VibeNativeActivity) c;
+                /* Android Back belongs to the visible IME first. Forwarding
+                 * it through the hardware bridge consumes it before either
+                 * Gboard or the Activity can dismiss the keyboard. Consume
+                 * both halves here and perform the normal hide on key-up;
+                 * clearFocus then lets the next Back reach widget navigation. */
+                if (keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event != null && event.getAction() == KeyEvent.ACTION_UP
+                            && !event.isCanceled()) {
+                        act.hideSoftInput();
+                    }
+                    return true;
+                }
                 if (act.hardwareBridgeEnabled && shouldNativeOwnKey(event)) {
                     nativeOnHardwareKey(event.getKeyCode(), event.getScanCode(),
                         event.getAction(), event.getMetaState());

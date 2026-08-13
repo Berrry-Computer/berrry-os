@@ -982,6 +982,11 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         float x = AMotionEvent_getX(event, 0);
         float y = AMotionEvent_getY(event, 0);
+        /* Hit zones commit on UP. Re-arming there also means a hide during the
+         * DOWN press-feedback frame cannot suppress the destination widget. */
+        if (action == AMOTION_EVENT_ACTION_UP) {
+            jni_bridge_rearm_keyboard();
+        }
         input_handle_touch(&vibe->input, &vibe->input_mgr, action, x, y);
         int default_needs_render = 0;
         if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP ||

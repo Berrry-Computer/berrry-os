@@ -2590,6 +2590,12 @@ static int drain_proxy_queue(void) {
 static InputState* g_ime_input = NULL;
 static int* g_ime_needs_render = NULL;
 static int g_keyboard_inset = 0;
+/* Widgets express keyboard visibility as render-time state, so a focused
+ * editor may call showKeyboard() every frame. Android Back dismisses the IME
+ * without changing that widget state; issuing another show immediately makes
+ * the keyboard appear impossible to close. Latch the first show until a real
+ * canvas gesture explicitly commits another interaction. */
+static int g_keyboard_show_latched = 0;
 static pthread_mutex_t g_input_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void jni_bridge_set_input(InputState* input, int* needs_render) {
@@ -2797,13 +2803,27 @@ static void call_activity_string(const char* method_name, const char* arg) {
     jni_bridge_release_env(attached);
 }
 
-void jni_bridge_show_keyboard(const char* mode) { call_activity_string("showSoftInput", mode ? mode : "text"); }
-void jni_bridge_hide_keyboard(void) { call_activity_void("hideSoftInput"); }
+void jni_bridge_show_keyboard(const char* mode) {
+    int was_latched = __atomic_exchange_n(&g_keyboard_show_latched, 1,
+                                           __ATOMIC_ACQ_REL);
+    if (!was_latched) call_activity_string("showSoftInput", mode ? mode : "text");
+}
+
+void jni_bridge_hide_keyboard(void) {
+    __atomic_store_n(&g_keyboard_show_latched, 1, __ATOMIC_RELEASE);
+    call_activity_void("hideSoftInput");
+}
+
+void jni_bridge_rearm_keyboard(void) {
+    __atomic_store_n(&g_keyboard_show_latched, 0, __ATOMIC_RELEASE);
+}
+
 int jni_bridge_keyboard_inset(void) { return g_keyboard_inset; }
 
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;
 
+    __atomic_store_n(&g_keyboard_show_latched, 0, __ATOMIC_RELEASE);
     g_vm = app->activity->vm;
     memset(g_handles, 0, sizeof(g_handles));
     g_pending_count = 0;

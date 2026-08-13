@@ -1032,6 +1032,9 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
     char* spec = jsvalue_to_cstring(ctx, args[0]);
     if (b->nav_depth < 7) {
         jni_bridge_hide_keyboard();
+        /* The destination may own an editor and request its keyboard in the
+         * first frame (for example Home's quick-add Notes flow). */
+        jni_bridge_rearm_keyboard();
         webview_hide();
         strncpy(b->nav_stack[b->nav_depth].spec, spec, 255);
         b->nav_stack[b->nav_depth].spec[255] = '\0';
@@ -4293,6 +4296,9 @@ void jsc_nav_clear(JSCBridge* bridge) {
 void jsc_nav_push(JSCBridge* bridge, const char* spec) {
     if (!bridge || !spec || bridge->nav_depth >= 7) return;
     jni_bridge_hide_keyboard();
+    /* The hide belongs to the screen being covered. Leave the destination
+     * free to request its own IME during the same navigation frame. */
+    jni_bridge_rearm_keyboard();
     webview_hide();
     strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
     bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
@@ -4319,6 +4325,7 @@ void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
                               const char* params_hash, const char* params_json) {
     if (!bridge || !spec || bridge->nav_depth >= 7) return;
     jni_bridge_hide_keyboard();
+    jni_bridge_rearm_keyboard();
     webview_hide();
     strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
     bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';

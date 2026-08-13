@@ -21,6 +21,10 @@ void jni_bridge_unlock_input(void);
  * on the UI thread. No-op if running under stock NativeActivity. */
 void jni_bridge_show_keyboard(const char* mode);
 void jni_bridge_hide_keyboard(void);
+/* Re-arm showKeyboard when a deliberate canvas gesture commits. Repeated
+ * render-time show requests stay latched so Android's Back dismissal is not
+ * undone. */
+void jni_bridge_rearm_keyboard(void);
 int jni_bridge_keyboard_inset(void);
 
 /* Dispatch completed async JNI results. Called from main loop. Returns count. */

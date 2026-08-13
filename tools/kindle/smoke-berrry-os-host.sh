@@ -378,15 +378,6 @@ log="$(run_runner notes-quick-add-hide notes-quick-add-hide "$NOTES" \
 expect_file "$STATE_DIR/notes-quick-add-hide.json" "\"keyboardOpen\": false"
 expect_log "$log" "hit_zones=3"
 
-# Android consumes system Back while the IME is visible, so JS observes only
-# keyboardInset dropping to zero. That transition must stop the per-frame
-# showKeyboard assertion or Gboard immediately reopens itself.
-printf '%s\n' '{"notes":[{"id":1,"title":"New note","modified":1}],"query":"","listScroll":0,"nextId":2,"activeId":1,"keyboardOpen":true,"_keyboardWasVisible":true}' \
-  > "$STATE_DIR/notes-ime-dismiss.json"
-log="$(run_runner notes-ime-dismiss notes-ime-dismiss "$NOTES")"
-expect_file "$STATE_DIR/notes-ime-dismiss.json" "\"keyboardOpen\": false"
-expect_log "$log" "hit_zones=3"
-
 log="$(run_runner terminal-start terminal "$TERMINAL")"
 expect_log "$log" "term_start id=0 ok=1"
 expect_file "$STATE_DIR/terminal.json" "\"tabCount\""
