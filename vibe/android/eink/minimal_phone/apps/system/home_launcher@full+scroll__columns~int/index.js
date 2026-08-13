@@ -607,8 +607,10 @@ module.exports = {
     var batSrc = batteryLevel(env);  // null until the JNI read lands -> render blank
     var batStr = null;
     var batm = null;
-    var statusLeft = Math.max(PAD, uiTopCornerSideInset(env, 'left', y));
-    var statusRight = Math.max(PAD, uiTopCornerSideInset(env, 'right', y));
+    // The arc result is the first geometrically visible pixel. Keep one
+    // additional UI gap so glyph antialiasing never rides the physical mask.
+    var statusLeft = Math.max(PAD, uiTopCornerSideInset(env, 'left', y) + GAP);
+    var statusRight = Math.max(PAD, uiTopCornerSideInset(env, 'right', y) + GAP);
     var batX = W - statusRight;
     if (batSrc != null) {
       batStr = batSrc + '%';

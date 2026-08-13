@@ -20,7 +20,9 @@ import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.view.Gravity;
 import android.view.DisplayCutout;
 import android.view.InputDevice;
@@ -289,6 +291,26 @@ public class VibeNativeActivity extends NativeActivity {
                 if (!bounds.isEmpty() && bounds.top <= safeTop && bounds.bottom > 0) {
                     if (topBounds.isEmpty()) topBounds.set(bounds);
                     else topBounds.union(bounds);
+                }
+            }
+            // Some devices report a conservative top-side bounding rect that
+            // does not cover the complete camera path horizontally. Union the
+            // real path bounds when available so sparse status chrome cannot
+            // sit on the visible punch-hole edge.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Path path = cutout.getCutoutPath();
+                if (path != null && !path.isEmpty()) {
+                    RectF pathBoundsF = new RectF();
+                    path.computeBounds(pathBoundsF, true);
+                    Rect pathBounds = new Rect(
+                        (int)Math.floor(pathBoundsF.left),
+                        (int)Math.floor(pathBoundsF.top),
+                        (int)Math.ceil(pathBoundsF.right),
+                        (int)Math.ceil(pathBoundsF.bottom));
+                    if (!pathBounds.isEmpty() && pathBounds.top <= safeTop && pathBounds.bottom > 0) {
+                        if (topBounds.isEmpty()) topBounds.set(pathBounds);
+                        else topBounds.union(pathBounds);
+                    }
                 }
             }
             if (!topBounds.isEmpty()) {
