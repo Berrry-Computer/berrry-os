@@ -4200,6 +4200,36 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+/* Retained layers are an Android-native rendering feature for now. Keep the
+ * host runner API-compatible so broad widget sweeps can execute layer-aware
+ * apps; device/testbed passes remain the visual and motion proof. */
+static JSValue js_env_layers_true(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewBool(ctx, 1);
+}
+
+static JSValue js_env_layers_clear(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_layers_present(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NULL;
+}
+
+static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    JSValue out = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, out, "count", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, 0));
+    return out;
+}
+
 static int is_keyboard_hit_id(const char *hit) {
     return hit && strncmp(hit, "kbd:", 4) == 0;
 }
@@ -7442,6 +7472,14 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "termKill", JS_NewCFunction(ctx, js_env_term_kill, "termKill", 1));
     JS_SetPropertyStr(ctx, env, "termScroll", JS_NewCFunction(ctx, js_env_term_scroll, "termScroll", 2));
     JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
+
+    JSValue layers = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, layers, "card", JS_NewCFunction(ctx, js_env_layers_true, "card", 2));
+    JS_SetPropertyStr(ctx, layers, "to", JS_NewCFunction(ctx, js_env_layers_true, "to", 2));
+    JS_SetPropertyStr(ctx, layers, "present", JS_NewCFunction(ctx, js_env_layers_present, "present", 1));
+    JS_SetPropertyStr(ctx, layers, "clear", JS_NewCFunction(ctx, js_env_layers_clear, "clear", 0));
+    JS_SetPropertyStr(ctx, layers, "stats", JS_NewCFunction(ctx, js_env_layers_stats, "stats", 0));
+    JS_SetPropertyStr(ctx, env, "layers", layers);
 
     /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
      * purpose: a widget that reaches for a content provider on a host that has

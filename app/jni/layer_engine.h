@@ -1,0 +1,60 @@
+#ifndef LAYER_ENGINE_H
+#define LAYER_ENGINE_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include "renderer.h"
+#include "font.h"
+
+typedef struct LayerEngine LayerEngine;
+
+enum {
+    LAYER_CX       = 1u << 0,
+    LAYER_CY       = 1u << 1,
+    LAYER_SCALE    = 1u << 2,
+    LAYER_ROTATION = 1u << 3,
+    LAYER_OPACITY  = 1u << 4,
+};
+
+enum {
+    LAYER_EASE_LINEAR = 0,
+    LAYER_EASE_IN_OUT = 1,
+    LAYER_EASE_SPRING = 2,
+};
+
+typedef struct {
+    float cx, cy, scale, rotation, opacity;
+    unsigned mask;
+    int duration_ms;
+    int ease;
+} LayerTarget;
+
+typedef struct {
+    int w, h, radius, font_size, z;
+    uint32_t fill, border, label_color;
+    const char* label;
+    const char* hit;
+    const char* route_owner;
+} LayerCardSpec;
+
+LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
+void layer_engine_destroy(LayerEngine* engine);
+void layer_engine_begin_render(LayerEngine* engine);
+void layer_engine_end_render(LayerEngine* engine);
+int layer_engine_card(LayerEngine* engine, const char* owner, const char* key,
+                      const LayerCardSpec* card, const LayerTarget* initial);
+int layer_engine_to(LayerEngine* engine, const char* owner, const char* key,
+                    const LayerTarget* target, int64_t now_ms);
+void layer_engine_clear_owner(LayerEngine* engine, const char* owner);
+int layer_engine_needs_frame(const LayerEngine* engine);
+void layer_engine_restore_base(LayerEngine* engine);
+void layer_engine_capture_and_composite(LayerEngine* engine, int64_t now_ms);
+int layer_engine_animate_and_composite(LayerEngine* engine, int64_t now_ms);
+int layer_engine_hit_test(LayerEngine* engine, int x, int y,
+                          char* hit, size_t hit_size,
+                          char* owner, size_t owner_size);
+int layer_engine_present(LayerEngine* engine, const char* owner, const char* key,
+                         LayerTarget* out);
+int layer_engine_count(const LayerEngine* engine);
+
+#endif

@@ -4,7 +4,30 @@ A retained layer/animation engine for Vibe OS, modeled on Apple
 CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 
-Status: design. Nothing built yet. This doc is the spec.
+Status: software vertical slice built (August 2026); the fixed-buffer/GLES
+architecture below remains the target spec.
+
+What exists now:
+
+```
+env.layers.card(key, contents)    cached CPU texture + retained identity
+env.layers.to(key, target)        C-owned interpolation from live PRESENT
+env.layers.present(key)           current transformed values
+env.layers.clear()                release this widget's retained nodes
+
+software compositor              translate / scale / rotate / opacity
+native frame path                 animates without calling widget JS
+PRESENT hit testing               inverse transform, then legacy-zone fallback
+render liveness                   layers not declared by a full render are freed
+```
+
+`app.present_lab@full()` is the end-to-end proof: Shuffle changes only native
+targets (`claimed(false)`), cards continue moving while JS sleeps, and a tap on
+a moving card resolves against its current PRESENT transform and retargets from
+that live value. This slice deliberately uses a small object API and a 64-layer
+software backend. It does not yet include the shared patch buffers,
+AChoreographer/render thread, generic texture handles/tree, mat4 perspective,
+or GLES backend specified below.
 
 ## Why
 
@@ -476,6 +499,17 @@ ANIM full  -> coalesce same (layer,field) / drop oldest;
    the full loop end to end.
 5. GLES backend behind the iface — unlocks LCD/OLED 60fps.
 6. Vulkan backend later, only if profiling demands it.
+
+Current progress:
+
+```
+1 field schema              prototype AoS transform fields only
+2 C interpolation/PRESENT   DONE; main-loop cadence, not AChoreographer yet
+3 JSC API                   DONE as env.layers object API; binary patch API next
+4 software backend          DONE for retained cards
+5 GLES backend              next performance milestone
+6 Vulkan                    later
+```
 
 ## Open questions
 

@@ -42,6 +42,7 @@ $JNI/input.c
 $JNI/widget.c
 $JNI/hotreload.c
 $JNI/jsc_bridge.c
+$JNI/layer_engine.c
 $JNI/jni_bridge.c
 $JNI/haptics.c
 $JNI/net.c

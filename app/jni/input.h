@@ -2,6 +2,7 @@
 #define INPUT_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 /* Must hold a FULL widget id (make_widget_id caps at 256), never a prefix of
  * one. Ownership is decided by strcmp against that id. */
@@ -75,6 +76,10 @@ typedef struct {
 
 #define MAX_HIT_ZONES 128
 
+typedef int (*InputPresentHitTest)(void* context, int x, int y,
+                                   char* hit, size_t hit_size,
+                                   char* owner, size_t owner_size);
+
 typedef struct {
     HitZone zones[MAX_HIT_ZONES];
     int count;
@@ -103,6 +108,8 @@ const char* input_test_hit(InputManager* mgr, int x, int y);
 /* Owner of the zone a point resolves to, or NULL. Same backward scan as
  * input_test_hit, so the two always agree on which zone wins. */
 const char* input_test_hit_owner(InputManager* mgr, int x, int y);
+void input_set_present_hit_test(InputManager* mgr, InputPresentHitTest callback,
+                                void* context);
 void input_push_widget(InputManager* mgr, const char* owner);
 void input_pop_widget(InputManager* mgr);
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta);

@@ -836,7 +836,8 @@ twice.
     blurs before it pops         terminal's inlineFocusRow
 
  7  hit source -> PRESENT      layer engine                 L     no
-    AABB reject + inverse(mat4)  (contract unchanged)
+    AABB + inverse transform    PARTIAL: DONE for env.layers nodes;
+                               legacy widgets fall back to zones
 
  8  claim / delta consumption  runner + stdlib scroll       L     yes
     (only when gestures nest)  NOT winner-take-all
@@ -861,7 +862,9 @@ What each step buys, and what it unblocks:
  5 bubbling      Back/Escape stop being special-cased per widget.
  6 focus         keys can reach something other than the nav top.
                  unblocks text fields inside modals.
- 7 PRESENT       correct under motion; JS sleeps through misses.
+ 7 PRESENT       DONE for retained env.layers nodes: correct under motion;
+                 JS sleeps through misses. Generic layer-tree/mat4 coverage
+                 follows the full engine rather than duplicating dispatch.
  8 claim         nested gestures. required for any real
                  animated-mobile-UI surface, not before.
 ```

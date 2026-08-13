@@ -20,6 +20,7 @@
 #include "paths.h"
 #include "jni_bridge.h"
 #include "image.h"
+#include "layer_engine.h"
 
 #define TAG "VibeJSC"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -77,6 +78,7 @@ struct JSCBridge {
     InputState* input;
     InputManager* input_mgr;
     KVCache* kv;                 /* process-lifetime k/v store; backs env.cache */
+    LayerEngine* layers;         /* retained MODEL/PRESENT nodes */
     int screen_dpi;              /* 160 = mdpi baseline; defaults to 160 (scale=1.0) */
 
     /* drawing state */
@@ -315,6 +317,14 @@ static int64_t g_tb_virtual_ms = 0;
 static JSCBridge* get_bridge(JSContextRef ctx) {
     (void)ctx;
     return g_bridge;
+}
+
+static int layers_input_hit_test(void* context, int x, int y,
+                                 char* hit, size_t hit_size,
+                                 char* owner, size_t owner_size) {
+    JSCBridge* b = (JSCBridge*)context;
+    return b && b->layers && layer_engine_hit_test(b->layers, x, y,
+                                                   hit, hit_size, owner, owner_size);
 }
 
 static WidgetData* get_active_widget(JSCBridge* bridge) {
@@ -1119,6 +1129,135 @@ static JSValueRef js_env_hitZone(JSContextRef ctx, JSObjectRef function, JSObjec
     input_add_hit_zone(b->input_mgr, x, y, w, h, id);
     free(id);
     return JSValueMakeUndefined(ctx);
+}
+
+static double object_number(JSContextRef ctx, JSObjectRef obj, const char* name,
+                            double fallback, int* present) {
+    JSValueRef v = get_prop(ctx, obj, name);
+    int has = v && JSValueIsNumber(ctx, v);
+    if (present) *present = has;
+    return has ? JSValueToNumber(ctx, v, NULL) : fallback;
+}
+
+static char* object_string(JSContextRef ctx, JSObjectRef obj, const char* name) {
+    JSValueRef v = get_prop(ctx, obj, name);
+    if (!v || JSValueIsUndefined(ctx, v) || JSValueIsNull(ctx, v)) return NULL;
+    return jsvalue_to_cstring(ctx, v);
+}
+
+static uint32_t object_color(JSContextRef ctx, JSObjectRef obj, const char* name,
+                             uint32_t fallback) {
+    JSValueRef v = get_prop(ctx, obj, name);
+    if (!v || JSValueIsUndefined(ctx, v) || JSValueIsNull(ctx, v)) return fallback;
+    if (JSValueIsNumber(ctx, v)) return (uint32_t)JSValueToNumber(ctx, v, NULL);
+    char* s = jsvalue_to_cstring(ctx, v);
+    uint32_t color = s ? color_from_hex(s) : fallback;
+    free(s);
+    return color;
+}
+
+static const char* active_layer_owner(JSCBridge* b) {
+    WidgetData* wd = get_active_widget(b);
+    return wd ? wd->id : "";
+}
+
+/* env.layers.card(key, options): cache card pixels, then retain only its
+ * transform/opacity. cx/cy are widget-local centers. */
+static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 2 || !JSValueIsObject(ctx, args[1]))
+        return JSValueMakeBoolean(ctx, 0);
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    JSObjectRef o = JSValueToObject(ctx, args[1], NULL);
+    char* label = object_string(ctx, o, "label");
+    char* hit = object_string(ctx, o, "hit");
+    LayerCardSpec card = {
+        .w = (int)object_number(ctx, o, "w", 120, NULL),
+        .h = (int)object_number(ctx, o, "h", 72, NULL),
+        .radius = (int)object_number(ctx, o, "radius", 16, NULL),
+        .font_size = (int)object_number(ctx, o, "fontSize", 24, NULL),
+        .z = (int)object_number(ctx, o, "z", 0, NULL),
+        .fill = object_color(ctx, o, "fill", color_from_hex("#ffffff")),
+        .border = object_color(ctx, o, "border", color_from_hex("#111111")),
+        .label_color = object_color(ctx, o, "labelColor", color_from_hex("#111111")),
+        .label = label, .hit = hit,
+        .route_owner = (b->input_mgr && b->input_mgr->widget_depth > 0)
+                     ? b->input_mgr->widget_stack[b->input_mgr->widget_depth - 1] : "",
+    };
+    LayerTarget initial = {0};
+    initial.cx = (float)object_number(ctx, o, "cx", card.w * .5, NULL) + b->draw_offset_x;
+    initial.cy = (float)object_number(ctx, o, "cy", card.h * .5, NULL) + b->draw_offset_y;
+    initial.scale = (float)object_number(ctx, o, "scale", 1, NULL);
+    initial.rotation = (float)object_number(ctx, o, "rotation", 0, NULL);
+    initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
+    initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
+    free(key); free(label); free(hit);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
+static JSValueRef js_layers_to(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 2 || !JSValueIsObject(ctx, args[1]))
+        return JSValueMakeBoolean(ctx, 0);
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    JSObjectRef o = JSValueToObject(ctx, args[1], NULL);
+    LayerTarget target = {0};
+    int has = 0;
+    target.cx = (float)object_number(ctx, o, "cx", 0, &has) + b->draw_offset_x;
+    if (has) target.mask |= LAYER_CX;
+    target.cy = (float)object_number(ctx, o, "cy", 0, &has) + b->draw_offset_y;
+    if (has) target.mask |= LAYER_CY;
+    target.scale = (float)object_number(ctx, o, "scale", 1, &has);
+    if (has) target.mask |= LAYER_SCALE;
+    target.rotation = (float)object_number(ctx, o, "rotation", 0, &has);
+    if (has) target.mask |= LAYER_ROTATION;
+    target.opacity = (float)object_number(ctx, o, "opacity", 1, &has);
+    if (has) target.mask |= LAYER_OPACITY;
+    target.duration_ms = (int)object_number(ctx, o, "duration", 300, NULL);
+    char* ease = object_string(ctx, o, "ease");
+    target.ease = ease && !strcmp(ease, "spring") ? LAYER_EASE_SPRING
+                : ease && !strcmp(ease, "linear") ? LAYER_EASE_LINEAR
+                : LAYER_EASE_IN_OUT;
+    int ok = layer_engine_to(b->layers, active_layer_owner(b), key, &target, now_ms());
+    free(ease); free(key);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
+static JSValueRef js_layers_present(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeNull(ctx);
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    LayerTarget p = {0};
+    int ok = layer_engine_present(b->layers, active_layer_owner(b), key, &p);
+    free(key);
+    if (!ok) return JSValueMakeNull(ctx);
+    JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, result, "cx", p.cx - b->draw_offset_x);
+    set_prop_number(ctx, result, "cy", p.cy - b->draw_offset_y);
+    set_prop_number(ctx, result, "scale", p.scale);
+    set_prop_number(ctx, result, "rotation", p.rotation);
+    set_prop_number(ctx, result, "opacity", p.opacity);
+    return result;
+}
+
+static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (b && b->layers) layer_engine_clear_owner(b->layers, active_layer_owner(b));
+    return JSValueMakeUndefined(ctx);
+}
+
+static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
+    set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
+    set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
+    return result;
 }
 
 /* env.hasFocus() -- does the keyboard point at ME right now? The nav top is the
@@ -3684,6 +3823,14 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "http", js_env_http);
     register_func(ctx, env, "consumeAlarmFire", js_env_consumeAlarmFire);
 
+    JSObjectRef layers = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, layers, "card", js_layers_card);
+    register_func(ctx, layers, "to", js_layers_to);
+    register_func(ctx, layers, "present", js_layers_present);
+    register_func(ctx, layers, "clear", js_layers_clear);
+    register_func(ctx, layers, "stats", js_layers_stats);
+    set_prop_value(ctx, env, "layers", layers);
+
     /* testbed harness primitives (see js_env_tb_* above) */
     register_func(ctx, env, "_tbTime", js_env_tb_time);
     register_func(ctx, env, "_tbInput", js_env_tb_input);
@@ -3811,6 +3958,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->active_font = font;
     bridge->input = input;
     bridge->kv = kv;
+    bridge->layers = layer_engine_create(fb, font);
     bridge->screen_dpi = 160;  /* default mdpi; overwritten by jsc_set_screen_dpi */
 
     /* Load monospace font for terminal */
@@ -3834,9 +3982,17 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->line_width = 1;
     bridge->active_widget = -1;
 
+    if (!bridge->layers) {
+        free(bridge);
+        return NULL;
+    }
+    input_set_present_hit_test(input_mgr, layers_input_hit_test, bridge);
+
     bridge->ctx = JSGlobalContextCreate(NULL);
     if (!bridge->ctx) {
         LOGE("Failed to create JSC context");
+        input_set_present_hit_test(input_mgr, NULL, NULL);
+        layer_engine_destroy(bridge->layers);
         free(bridge);
         return NULL;
     }
@@ -4215,18 +4371,36 @@ void jsc_begin_input_frame(JSCBridge* bridge) {
  * switched away from, or an instance a hot reload dropped -- so the runtime
  * does, by noticing the owner did not render. */
 void jsc_begin_render_pass(JSCBridge* bridge) {
-    (void)bridge;
     g_focus_seen = 0;
+    if (bridge && bridge->layers) layer_engine_begin_render(bridge->layers);
 }
 
 void jsc_end_render_pass(JSCBridge* bridge) {
-    (void)bridge;
     if (g_focus_owner[0] && !g_focus_seen) g_focus_owner[0] = '\0';
+    if (bridge && bridge->layers) layer_engine_end_render(bridge->layers);
 }
 
 int jsc_frame_claimed(JSCBridge* bridge) {
     (void)bridge;
     return g_frame_claimed;
+}
+
+int jsc_layers_needs_frame(JSCBridge* bridge) {
+    return bridge && bridge->layers && layer_engine_needs_frame(bridge->layers);
+}
+
+void jsc_layers_restore_base(JSCBridge* bridge) {
+    if (bridge && bridge->layers) layer_engine_restore_base(bridge->layers);
+}
+
+void jsc_layers_capture_and_composite(JSCBridge* bridge, int64_t timestamp_ms) {
+    if (bridge && bridge->layers)
+        layer_engine_capture_and_composite(bridge->layers, timestamp_ms);
+}
+
+int jsc_layers_animate_and_composite(JSCBridge* bridge, int64_t timestamp_ms) {
+    return bridge && bridge->layers
+         ? layer_engine_animate_and_composite(bridge->layers, timestamp_ms) : 0;
 }
 
 int jsc_eval(JSCBridge* bridge, const char* code) {
@@ -4691,6 +4865,7 @@ void jsc_terminals_attach(JSCBridge* bridge, Terminal* in[MAX_TERMINALS]) {
 void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;
+    if (bridge->input_mgr) input_set_present_hit_test(bridge->input_mgr, NULL, NULL);
 
     /* Flush all dirty state to disk before destroying */
     flush_all_state(bridge);
@@ -4743,6 +4918,8 @@ void jsc_destroy(JSCBridge* bridge) {
     if (bridge->ctx) {
         JSGlobalContextRelease(bridge->ctx);
     }
+
+    layer_engine_destroy(bridge->layers);
 
     free(bridge);
     LOGI("JSC bridge destroyed");

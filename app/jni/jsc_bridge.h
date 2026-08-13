@@ -30,6 +30,12 @@ void jsc_begin_input_frame(JSCBridge* bridge);
 /* Did any onInput this frame return handled? Accumulated across the nav-stack
  * widget and every child dispatched during its render. */
 int jsc_frame_claimed(JSCBridge* bridge);
+/* Retained layer frames advance entirely in C; JS is not called between the
+ * render that declares a layer and its animation completion. */
+int jsc_layers_needs_frame(JSCBridge* bridge);
+void jsc_layers_restore_base(JSCBridge* bridge);
+void jsc_layers_capture_and_composite(JSCBridge* bridge, int64_t timestamp_ms);
+int jsc_layers_animate_and_composite(JSCBridge* bridge, int64_t timestamp_ms);
 /* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
 int jsc_nav_back(JSCBridge* bridge);
 

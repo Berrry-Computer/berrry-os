@@ -96,6 +96,8 @@ typedef struct {
      */
 
     KVCache kv;                 /* env.cache backing store; process-lifetime */
+    int layer_frame_due;        /* native PRESENT frame; does not run JS */
+    int64_t layer_last_frame_ms;
 
 } VibeApp;
 
@@ -750,7 +752,15 @@ static int vibe_tick(struct android_app* app) {
         v->needs_render = 1;
     }
 
-    return v->needs_render;
+    /* Retained layers advance at display cadence without waking JS. The full
+     * render flag remains separate so vibe_render can take the cheap path. */
+    int64_t layer_now = now_ms();
+    if (jsc_layers_needs_frame(v->jsc) &&
+        layer_now - v->layer_last_frame_ms >= 16) {
+        v->layer_frame_due = 1;
+    }
+
+    return v->needs_render || v->layer_frame_due;
 }
 
 /*
@@ -761,12 +771,21 @@ static void vibe_render(struct android_app* app) {
     if (!v || !v->jsc) return;
 
     jni_bridge_lock_input();
-    render_all_widgets(v);
+    int64_t frame_now = now_ms();
+    if (v->layer_frame_due && !v->needs_render) {
+        jsc_layers_animate_and_composite(v->jsc, frame_now);
+    } else {
+        jsc_layers_restore_base(v->jsc);
+        render_all_widgets(v);
+        jsc_layers_capture_and_composite(v->jsc, frame_now);
+    }
     if (v->fb.dirty && v->window_ready && app->window) {
         fb_present(&v->fb, app->window);
     }
     input_reset_event(&v->input);
     v->needs_render = 0;
+    v->layer_frame_due = 0;
+    v->layer_last_frame_ms = frame_now;
     jni_bridge_unlock_input();
 }
 
@@ -1049,7 +1068,7 @@ void android_main(struct android_app* app) {
 
         vibe_tick(app);
 
-        if (v->needs_render && v->window_ready && app->window) {
+        if ((v->needs_render || v->layer_frame_due) && v->window_ready && app->window) {
             vibe_render(app);
         }
     }

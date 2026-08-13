@@ -16,6 +16,14 @@
  * Fat-finger drift on e-ink frequently lands in 10–25px range. */
 #define TAP_DISPLACEMENT 25
 
+/* One app/input manager exists per process. Keep the PRESENT source outside
+ * InputManager so adding it does not shift the hot-reload-stable VibeApp ABI. */
+static InputPresentHitTest g_present_hit_test = NULL;
+static void* g_present_hit_context = NULL;
+static char g_resolved_hit[64];
+static char g_resolved_owner[OWNER_ID_LEN];
+static int g_gesture_from_present = 0;
+
 static int64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -77,7 +85,25 @@ void input_add_hit_zone(InputManager* mgr, int x, int y, int w, int h, const cha
     snprintf(z->owner, sizeof(z->owner), "%s", input_widget_stack_top(mgr));
 }
 
+void input_set_present_hit_test(InputManager* mgr, InputPresentHitTest callback,
+                                void* context) {
+    (void)mgr;
+    g_present_hit_test = callback;
+    g_present_hit_context = context;
+}
+
+static int input_resolve_present(InputManager* mgr, int x, int y) {
+    (void)mgr;
+    if (!g_present_hit_test) return 0;
+    g_resolved_hit[0] = '\0';
+    g_resolved_owner[0] = '\0';
+    return g_present_hit_test(g_present_hit_context, x, y,
+                              g_resolved_hit, sizeof(g_resolved_hit),
+                              g_resolved_owner, sizeof(g_resolved_owner));
+}
+
 const char* input_test_hit(InputManager* mgr, int x, int y) {
+    if (input_resolve_present(mgr, x, y)) return g_resolved_hit;
     for (int i = mgr->count - 1; i >= 0; i--) {
         HitZone* z = &mgr->zones[i];
         if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
@@ -88,6 +114,7 @@ const char* input_test_hit(InputManager* mgr, int x, int y) {
 }
 
 const char* input_test_hit_owner(InputManager* mgr, int x, int y) {
+    if (input_resolve_present(mgr, x, y)) return g_resolved_owner;
     for (int i = mgr->count - 1; i >= 0; i--) {
         HitZone* z = &mgr->zones[i];
         if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
@@ -98,8 +125,11 @@ const char* input_test_hit_owner(InputManager* mgr, int x, int y) {
 }
 
 static void input_lock_gesture_target(InputManager* mgr, int x, int y) {
-    const char* hit = input_test_hit(mgr, x, y);
-    const char* owner = hit ? input_test_hit_owner(mgr, x, y) : NULL;
+    g_gesture_from_present = input_resolve_present(mgr, x, y);
+    const char* hit = g_gesture_from_present ? g_resolved_hit
+                                             : input_test_hit(mgr, x, y);
+    const char* owner = g_gesture_from_present ? g_resolved_owner
+                      : hit ? input_test_hit_owner(mgr, x, y) : NULL;
     snprintf(mgr->gesture_hit, sizeof(mgr->gesture_hit), "%s", hit ? hit : "");
     snprintf(mgr->gesture_owner, sizeof(mgr->gesture_owner), "%s", owner ? owner : "");
     /* A positional gesture always has a routing answer. Bare space and a zone
@@ -132,6 +162,11 @@ static void input_set_locked_pressed(InputState* state, InputManager* mgr) {
  * identity fields. A changed target revokes the gesture and sends cancel to
  * the owner captured at DOWN; it never activates the replacement. */
 static int input_gesture_target_changed(InputManager* mgr) {
+    /* A retained layer is allowed to keep moving after DOWN. Its stream owner
+     * was intentionally locked from the PRESENT frame the user touched; asking
+     * whether the original coordinate still contains it would cancel almost
+     * every real animated tap before UP. */
+    if (g_gesture_from_present) return 0;
     const char* hit = input_test_hit(mgr, mgr->touch_start_x, mgr->touch_start_y);
     const char* owner = hit ? input_test_hit_owner(mgr, mgr->touch_start_x,
                                                    mgr->touch_start_y) : NULL;

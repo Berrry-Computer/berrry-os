@@ -1,0 +1,379 @@
+#include "layer_engine.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+#define MAX_LAYERS 64
+#define KEY_LEN 64
+#define HIT_LEN 64
+#define OWNER_LEN 256
+
+typedef struct {
+    float from, to;
+    int64_t start_ms;
+    int duration_ms;
+    int ease;
+    int active;
+} LayerAnim;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    char route_owner[OWNER_LEN];
+    char key[KEY_LEN];
+    char hit[HIT_LEN];
+    char label[96];
+    int w, h, radius, font_size, z;
+    uint32_t fill, border, label_color;
+    uint32_t content_hash;
+    uint32_t* texture;
+    int seen_generation;
+    float model[5];
+    float present[5];
+    LayerAnim anim[5];
+} Layer;
+
+struct LayerEngine {
+    FrameBuffer* fb;
+    FontRenderer* font;
+    Layer layers[MAX_LAYERS];
+    int count;
+    int generation;
+    int in_render;
+    int dirty;
+    uint32_t* base;
+    int base_w, base_h;
+    int base_valid;
+};
+
+static uint32_t hash_bytes(uint32_t h, const void* data, size_t n) {
+    const unsigned char* p = (const unsigned char*)data;
+    while (n--) { h ^= *p++; h *= 16777619u; }
+    return h;
+}
+
+static uint32_t card_hash(const LayerCardSpec* c) {
+    uint32_t h = 2166136261u;
+    h = hash_bytes(h, &c->w, sizeof(c->w));
+    h = hash_bytes(h, &c->h, sizeof(c->h));
+    h = hash_bytes(h, &c->radius, sizeof(c->radius));
+    h = hash_bytes(h, &c->font_size, sizeof(c->font_size));
+    h = hash_bytes(h, &c->fill, sizeof(c->fill));
+    h = hash_bytes(h, &c->border, sizeof(c->border));
+    h = hash_bytes(h, &c->label_color, sizeof(c->label_color));
+    if (c->label) h = hash_bytes(h, c->label, strlen(c->label));
+    return h;
+}
+
+static int find_layer(LayerEngine* e, const char* owner, const char* key) {
+    for (int i = 0; i < e->count; i++) {
+        if (!strcmp(e->layers[i].owner, owner) && !strcmp(e->layers[i].key, key)) return i;
+    }
+    return -1;
+}
+
+static float eased(float t, int ease) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    if (ease == LAYER_EASE_IN_OUT) return t * t * (3.0f - 2.0f * t);
+    if (ease == LAYER_EASE_SPRING) {
+        float v = 1.0f - expf(-6.5f * t) * cosf(10.0f * t);
+        return v;
+    }
+    return t;
+}
+
+static int advance_layer(Layer* l, int64_t now_ms) {
+    int changed = 0;
+    for (int f = 0; f < 5; f++) {
+        LayerAnim* a = &l->anim[f];
+        if (!a->active) continue;
+        float t = a->duration_ms > 0 ? (float)(now_ms - a->start_ms) / a->duration_ms : 1.0f;
+        if (t >= 1.0f) {
+            l->present[f] = a->to;
+            a->active = 0;
+        } else {
+            l->present[f] = a->from + (a->to - a->from) * eased(t, a->ease);
+        }
+        changed = 1;
+    }
+    return changed;
+}
+
+static int any_active(const LayerEngine* e) {
+    for (int i = 0; i < e->count; i++)
+        for (int f = 0; f < 5; f++) if (e->layers[i].anim[f].active) return 1;
+    return 0;
+}
+
+static void rebuild_texture(LayerEngine* e, Layer* l) {
+    free(l->texture);
+    l->texture = (uint32_t*)calloc((size_t)l->w * l->h, sizeof(uint32_t));
+    if (!l->texture) return;
+    FrameBuffer tex = {0};
+    tex.pixels = l->texture; tex.w = l->w; tex.h = l->h;
+    int r = l->radius;
+    if (r < 0) r = 0;
+    if (r * 2 > l->w) r = l->w / 2;
+    if (r * 2 > l->h) r = l->h / 2;
+    fb_fill_round_rect(&tex, 0, 0, l->w, l->h, r, l->border);
+    if (l->w > 6 && l->h > 6)
+        fb_fill_round_rect(&tex, 3, 3, l->w - 6, l->h - 6, r > 3 ? r - 3 : 0, l->fill);
+    if (e->font && l->label[0]) {
+        float old_size = e->font->current_size;
+        font_set_size(e->font, (float)l->font_size);
+        TextMetrics m = font_measure_text(e->font, l->label);
+        font_render_text(e->font, &tex, l->label,
+                         (l->w - m.w) / 2, (l->h - m.h) / 2,
+                         l->label_color, 1.0f);
+        if (old_size > 0) font_set_size(e->font, old_size);
+    }
+}
+
+LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
+    LayerEngine* e = (LayerEngine*)calloc(1, sizeof(*e));
+    if (!e) return NULL;
+    e->fb = fb; e->font = font;
+    return e;
+}
+
+void layer_engine_destroy(LayerEngine* e) {
+    if (!e) return;
+    for (int i = 0; i < e->count; i++) free(e->layers[i].texture);
+    free(e->base);
+    free(e);
+}
+
+void layer_engine_begin_render(LayerEngine* e) {
+    if (!e) return;
+    e->generation++;
+    if (e->generation <= 0) e->generation = 1;
+    e->in_render = 1;
+}
+
+void layer_engine_end_render(LayerEngine* e) {
+    if (!e) return;
+    for (int i = e->count - 1; i >= 0; i--) {
+        if (e->layers[i].seen_generation == e->generation) continue;
+        free(e->layers[i].texture);
+        if (i + 1 < e->count) memmove(&e->layers[i], &e->layers[i + 1],
+                                      (size_t)(e->count - i - 1) * sizeof(Layer));
+        e->count--;
+        e->dirty = 1;
+    }
+    e->in_render = 0;
+    if (!e->count) {
+        /* This was a full JS render, so the framebuffer already contains the
+         * layer-free result. No follow-up native clear frame is required. */
+        e->base_valid = 0;
+        e->dirty = 0;
+    }
+}
+
+int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
+                      const LayerCardSpec* c, const LayerTarget* initial) {
+    if (!e || !owner || !key || !*key || !c || c->w <= 0 || c->h <= 0) return 0;
+    int idx = find_layer(e, owner, key);
+    int created = idx < 0;
+    if (created) {
+        if (e->count >= MAX_LAYERS) return 0;
+        idx = e->count++;
+        memset(&e->layers[idx], 0, sizeof(Layer));
+        snprintf(e->layers[idx].owner, OWNER_LEN, "%s", owner);
+        snprintf(e->layers[idx].key, KEY_LEN, "%s", key);
+        e->layers[idx].model[2] = e->layers[idx].present[2] = 1.0f;
+        e->layers[idx].model[4] = e->layers[idx].present[4] = 1.0f;
+    }
+    Layer* l = &e->layers[idx];
+    l->seen_generation = e->generation;
+    snprintf(l->hit, sizeof(l->hit), "%s", c->hit ? c->hit : "");
+    snprintf(l->route_owner, sizeof(l->route_owner), "%s",
+             c->route_owner ? c->route_owner : "");
+    l->z = c->z;
+    uint32_t h = card_hash(c);
+    if (created || h != l->content_hash) {
+        l->w = c->w; l->h = c->h; l->radius = c->radius;
+        l->font_size = c->font_size > 0 ? c->font_size : 24;
+        l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
+        snprintf(l->label, sizeof(l->label), "%s", c->label ? c->label : "");
+        l->content_hash = h;
+        rebuild_texture(e, l);
+        e->dirty = 1;
+    }
+    if (created && initial) {
+        float vals[5] = { initial->cx, initial->cy, initial->scale,
+                          initial->rotation, initial->opacity };
+        for (int f = 0; f < 5; f++) {
+            if (initial->mask & (1u << f)) l->model[f] = l->present[f] = vals[f];
+        }
+    }
+    return 1;
+}
+
+int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
+                    const LayerTarget* t, int64_t now_ms) {
+    if (!e || !t) return 0;
+    int idx = find_layer(e, owner ? owner : "", key ? key : "");
+    if (idx < 0) return 0;
+    Layer* l = &e->layers[idx];
+    advance_layer(l, now_ms);
+    float vals[5] = { t->cx, t->cy, t->scale, t->rotation, t->opacity };
+    for (int f = 0; f < 5; f++) {
+        if (!(t->mask & (1u << f))) continue;
+        l->model[f] = vals[f];
+        LayerAnim* a = &l->anim[f];
+        if (t->duration_ms <= 0) {
+            l->present[f] = vals[f]; a->active = 0;
+        } else {
+            a->from = l->present[f]; a->to = vals[f]; a->start_ms = now_ms;
+            a->duration_ms = t->duration_ms; a->ease = t->ease; a->active = 1;
+        }
+    }
+    e->dirty = 1;
+    return 1;
+}
+
+void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
+    if (!e) return;
+    for (int i = e->count - 1; i >= 0; i--) {
+        if (owner && strcmp(e->layers[i].owner, owner)) continue;
+        free(e->layers[i].texture);
+        if (i + 1 < e->count) memmove(&e->layers[i], &e->layers[i + 1],
+                                      (size_t)(e->count - i - 1) * sizeof(Layer));
+        e->count--; e->dirty = 1;
+    }
+    /* Keep base_valid when the last layer is removed outside a full render:
+     * the next native-only frame must restore that background to erase it. */
+}
+
+int layer_engine_needs_frame(const LayerEngine* e) {
+    return e && (e->dirty || any_active(e));
+}
+
+static int ensure_base(LayerEngine* e) {
+    if (!e || !e->fb || !e->fb->pixels || e->fb->w <= 0 || e->fb->h <= 0) return 0;
+    if (e->base && e->base_w == e->fb->w && e->base_h == e->fb->h) return 1;
+    free(e->base);
+    e->base = (uint32_t*)malloc((size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+    e->base_w = e->fb->w; e->base_h = e->fb->h; e->base_valid = 0;
+    return e->base != NULL;
+}
+
+void layer_engine_restore_base(LayerEngine* e) {
+    if (!e || !ensure_base(e) || !e->base_valid) return;
+    memcpy(e->fb->pixels, e->base, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+}
+
+static int layer_order(const LayerEngine* e, int* out) {
+    int n = e->count;
+    for (int i = 0; i < n; i++) {
+        int j = i;
+        while (j > 0 && e->layers[out[j - 1]].z > e->layers[i].z) {
+            out[j] = out[j - 1]; j--;
+        }
+        out[j] = i;
+    }
+    return n;
+}
+
+static void blend(uint32_t* dst, uint32_t src, float opacity) {
+    float a = ((src >> 24) & 0xff) / 255.0f * opacity;
+    if (a <= 0) return;
+    if (a > 1) a = 1;
+    float ia = 1.0f - a;
+    int sr = src & 0xff, sg = (src >> 8) & 0xff, sb = (src >> 16) & 0xff;
+    uint32_t d = *dst;
+    int dr = d & 0xff, dg = (d >> 8) & 0xff, db = (d >> 16) & 0xff;
+    int r = (int)(sr * a + dr * ia + .5f);
+    int g = (int)(sg * a + dg * ia + .5f);
+    int b = (int)(sb * a + db * ia + .5f);
+    *dst = 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+
+static void composite_layer(LayerEngine* e, Layer* l) {
+    if (!l->texture || l->present[2] <= .001f || l->present[4] <= .001f) return;
+    float cx = l->present[0], cy = l->present[1], scale = l->present[2];
+    float angle = l->present[3] * (float)M_PI / 180.0f;
+    float c = cosf(angle), s = sinf(angle);
+    float hx = l->w * scale * .5f, hy = l->h * scale * .5f;
+    float ax = fabsf(c) * hx + fabsf(s) * hy;
+    float ay = fabsf(s) * hx + fabsf(c) * hy;
+    int x0 = (int)floorf(cx - ax), x1 = (int)ceilf(cx + ax);
+    int y0 = (int)floorf(cy - ay), y1 = (int)ceilf(cy + ay);
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 > e->fb->w) x1 = e->fb->w; if (y1 > e->fb->h) y1 = e->fb->h;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+        float dx = x + .5f - cx, dy = y + .5f - cy;
+        float lx = (c * dx + s * dy) / scale + l->w * .5f;
+        float ly = (-s * dx + c * dy) / scale + l->h * .5f;
+        int sx = (int)lx, sy = (int)ly;
+        if (sx >= 0 && sx < l->w && sy >= 0 && sy < l->h)
+            blend(&e->fb->pixels[y * e->fb->w + x], l->texture[sy * l->w + sx], l->present[4]);
+    }
+}
+
+static int advance_and_composite(LayerEngine* e, int64_t now_ms) {
+    int changed = e->dirty;
+    for (int i = 0; i < e->count; i++) changed |= advance_layer(&e->layers[i], now_ms);
+    int order[MAX_LAYERS] = {0};
+    int n = layer_order(e, order);
+    for (int i = 0; i < n; i++) composite_layer(e, &e->layers[order[i]]);
+    e->dirty = 0;
+    if (changed) e->fb->dirty = 1;
+    return changed;
+}
+
+void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
+    if (!e || !e->count || !ensure_base(e)) return;
+    memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
+    e->base_valid = 1;
+    advance_and_composite(e, now_ms);
+}
+
+int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
+    if (!e || !e->base_valid) return 0;
+    layer_engine_restore_base(e);
+    if (!e->count) {
+        int changed = e->dirty;
+        e->dirty = 0;
+        if (changed) e->fb->dirty = 1;
+        return changed;
+    }
+    return advance_and_composite(e, now_ms);
+}
+
+static int point_in_layer(const Layer* l, int x, int y) {
+    if (!l->hit[0] || l->present[2] <= .001f || l->present[4] <= .02f) return 0;
+    float angle = l->present[3] * (float)M_PI / 180.0f;
+    float c = cosf(angle), s = sinf(angle), scale = l->present[2];
+    float dx = x - l->present[0], dy = y - l->present[1];
+    float lx = (c * dx + s * dy) / scale + l->w * .5f;
+    float ly = (-s * dx + c * dy) / scale + l->h * .5f;
+    return lx >= 0 && lx < l->w && ly >= 0 && ly < l->h;
+}
+
+int layer_engine_hit_test(LayerEngine* e, int x, int y, char* hit, size_t hit_size,
+                          char* owner, size_t owner_size) {
+    if (!e) return 0;
+    int best = -1;
+    for (int i = 0; i < e->count; i++)
+        if (point_in_layer(&e->layers[i], x, y) &&
+            (best < 0 || e->layers[i].z >= e->layers[best].z)) best = i;
+    if (best < 0) return 0;
+    snprintf(hit, hit_size, "%s", e->layers[best].hit);
+    snprintf(owner, owner_size, "%s", e->layers[best].route_owner);
+    return 1;
+}
+
+int layer_engine_present(LayerEngine* e, const char* owner, const char* key, LayerTarget* out) {
+    if (!e || !out) return 0;
+    int i = find_layer(e, owner ? owner : "", key ? key : "");
+    if (i < 0) return 0;
+    out->cx = e->layers[i].present[0]; out->cy = e->layers[i].present[1];
+    out->scale = e->layers[i].present[2]; out->rotation = e->layers[i].present[3];
+    out->opacity = e->layers[i].present[4]; out->mask = 31;
+    return 1;
+}
+
+int layer_engine_count(const LayerEngine* e) { return e ? e->count : 0; }
