@@ -724,3 +724,23 @@ USBNetLite's sshd is started by `usbnetwork` as `pidfile exists ? stop : start`,
 on every call, so one KUAL toggle flips both the network and sshd. If they ever
 fall out of phase the toggle that raises the network is the one that kills sshd.
 With no pidfile present the next toggle is guaranteed to take the start branch.
+
+## Hardware input gates
+
+- `kindle-dispatch-gate.sh`: runs the input-dispatch contract on the device
+  over usbnet -- ownership (collide), bubbling (both rows), and the inline
+  widget loop (box and url form: cold first tap, key without focus, and tap
+  field / type / Enter). 13 assertions.
+
+  Every one has a faster host equivalent (`inline-widget-test.sh`,
+  `input-dispatch-sweep.sh`). This exists for what the host cannot see: the
+  on-screen keyboard is a real widget here, so a typed character arrives as a
+  tap on a zone another widget owns; the terminal's shell is an Alpine chroot
+  invoked with `env -i`, so screen fixtures go in the chroot's
+  `/etc/profile.d`; and the panel is 1236x1648, which moves every coordinate.
+
+  Push the runner under test first (both copies), then run:
+
+      scp .../artifacts/berrry-js-runner root@KINDLE:/mnt/us/extensions/berrry-os/bin/
+      scp .../artifacts/berrry-js-runner root@KINDLE:/mnt/us/bt/
+      bash tools/kindle/kindle-dispatch-gate.sh

@@ -931,18 +931,39 @@ Two invariants to hold across all of it:
                   the fixes below. See "What the inline widgets were
                   doing wrong".
 
-                  ON HARDWARE 2026-08-12, Kindle PW5 over usbnet, with
-                  the arm runner built from that same commit:
-                    cancel test           3/3, unchanged
-                    inline widget renders zones owned per instance
-                    cold FIRST tap on a   term_write hex=50617269730d
-                      drawn choice          = "Paris\r" into the PTY
-                  The screen fixture was a box printed from the Alpine
-                  chroot's /etc/profile.d (the terminal's shell there
-                  is chroot + `env -i`, so $ENV cannot reach it). It
-                  landed twice -- outer and exec'd login shell both
-                  source profile -- which incidentally confirmed two
-                  instances of one spec get distinct owners.
+                  ON HARDWARE 2026-08-12, Kindle PW5 over usbnet,
+                  arm runner built from that same commit. Repeatable:
+                  tools/kindle/kindle-dispatch-gate.sh, 13 assertions,
+                  all green.
+
+                    collide   tap A -> A=1 B=0
+                    bubble    leaf handles  -> mid=0 leaf=1
+                              leaf declines -> mid=1 leaf=1
+                    inline    box and url form, each:
+                              cold FIRST tap on a drawn choice -> reply
+                              key without focus -> reaches the shell
+                              tap field, type, Enter -> typed reply
+                    cancel    3/3 (separate harness)
+
+                  Host and device agree exactly, down to identical zone
+                  rects at the same resolution -- which is the parity
+                  claim actually being tested rather than asserted.
+
+                  The soft-keyboard row is the one that had to run
+                  here. Defect 4 exists BECAUSE the keyboard is a
+                  widget, and this is the panel where that keyboard is
+                  the only way to type; proving it on the host proves
+                  the logic, not the platform.
+
+                  Getting a fixture on screen needs the Alpine chroot's
+                  /etc/profile.d: the terminal's shell there is chroot
+                  + `env -i`, so $ENV cannot reach it. It lands twice
+                  (outer and exec'd login shell both source profile),
+                  which incidentally confirms two instances of one spec
+                  get distinct owners -- and makes the old double
+                  offset vivid: +238px on this panel is EXACTLY the
+                  second widget's slot, so widget 1's buttons were
+                  registering on top of widget 2's.
 
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
