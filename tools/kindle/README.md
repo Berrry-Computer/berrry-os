@@ -691,3 +691,36 @@ during the Kindle app review before this existed.
 Note that a widget which throws still prints `render ok`: the exception happens
 inside the JS call and the frame completes. The script greps the log for
 `JS exception` and shouts about it; don't read `render ok` alone as a pass.
+
+## Reading and running things on a Kindle whose ssh is down
+
+`BerrryKindleHelper.app` copies the whole staged install tree. These two are
+scoped to debugging instead, and exist because macOS refuses `/Volumes/Kindle`
+to *any* shell -- the removable-volumes TCC grant belongs to an app bundle, so
+Terminal gets "Operation not permitted" no matter what it is allowed elsewhere.
+
+- `build-berrry-kindle-inspect.sh` -> `artifacts/BerrryKindleInspect.app`.
+  Read-only. Walks the paths in `artifacts/kindle-inspect-paths.txt` (one
+  Kindle-relative path per line; a built-in default set covers usbnetlite and
+  the extensions tree) and writes `artifacts/kindle-inspect-report.txt`, which
+  the shell CAN read. Directories are listed recursively, text files under
+  96KB are dumped inline. It never writes to the volume.
+
+- `build-berrry-kindle-runme.sh` -> `artifacts/BerrryKindleRunme.app`.
+  Installs `artifacts/kindle-runme.sh` as `/Volumes/Kindle/runme.sh` and
+  imports every `berrry-*.txt` result back into `artifacts/`. With ssh down
+  this is the whole root-shell loop:
+
+      storage mode -> run the app -> eject + unplug
+      -> on device, search  ;log runme   (runs as root)
+      -> replug -> run the app again to import the output
+
+- `kindle-ssh-recover.sh`: the scriptlet to copy to `artifacts/kindle-runme.sh`
+  when ssh will not come up. Reports usbnetlite config, the `auto` boot marker,
+  gadget modules, `usb0`, dropbear processes, pidfiles and listening sockets,
+  and clears a dropbear pidfile only when no live sshd owns it.
+
+USBNetLite's sshd is started by `usbnetwork` as `pidfile exists ? stop : start`,
+on every call, so one KUAL toggle flips both the network and sshd. If they ever
+fall out of phase the toggle that raises the network is the one that kills sshd.
+With no pidfile present the next toggle is guaranteed to take the start branch.

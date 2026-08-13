@@ -931,6 +931,19 @@ Two invariants to hold across all of it:
                   the fixes below. See "What the inline widgets were
                   doing wrong".
 
+                  ON HARDWARE 2026-08-12, Kindle PW5 over usbnet, with
+                  the arm runner built from that same commit:
+                    cancel test           3/3, unchanged
+                    inline widget renders zones owned per instance
+                    cold FIRST tap on a   term_write hex=50617269730d
+                      drawn choice          = "Paris\r" into the PTY
+                  The screen fixture was a box printed from the Alpine
+                  chroot's /etc/profile.d (the terminal's shell there
+                  is chroot + `env -i`, so $ENV cannot reach it). It
+                  landed twice -- outer and exec'd login shell both
+                  source profile -- which incidentally confirmed two
+                  instances of one spec get distinct owners.
+
   NOTHING REPAINTS between the user deciding and the tap landing.
                   event-driven gives this for free; a frame clock
                   takes it away. That is why step 7 is not optional
