@@ -27,6 +27,11 @@ PHASE 2  default SMS role.  Receive SMS_DELIVER, write to the SMS provider,
 
 PHASE 3  default dialer + InCallService.  In-call UI, answer/reject, call
          state. Largest Java piece.
+
+PHASE 4  visual voicemail.  Default dialer enables VisualVoicemailService;
+         Java receives carrier/system events and touches VoicemailContract,
+         while JS owns inbox UI, policy, playback state, retries, and
+         transcription presentation.
 ```
 
 ## Grant (Tier 3 — RoleManager)
@@ -160,6 +165,54 @@ The `IN_CALL_SERVICE_UI` meta-data is a manifest boolean, **not** a resource, so
 the dialer/SMS roles need **no `res/xml`** — they avoid the aapt2 wrinkle the
 a11y service has.
 
+## Visual voicemail contract
+
+Visual voicemail should follow the same rule as calls: Java is a small Android
+adapter, JS owns product behavior.
+
+```xml
+<service
+    android:name="com.vibe.os.VibeVisualVoicemailService"
+    android:permission="android.permission.BIND_VISUAL_VOICEMAIL_SERVICE"
+    android:exported="true">
+  <intent-filter>
+    <action android:name="android.telephony.VisualVoicemailService"/>
+  </intent-filter>
+</service>
+```
+
+`VibeVisualVoicemailService extends VisualVoicemailService`. Android binds it
+only for the default dialer/visual-voicemail stack. It should normalize
+callbacks into small JSON events and either emit them to the JS bus when Vibe is
+alive or append a raw event log under `vibe/data/` for JS to replay on next
+launch.
+
+Java may do direct platform work that cannot safely live in JS:
+
+```
+- receive VisualVoicemailService callbacks
+- build source URIs with VoicemailContract.Voicemails.buildSourceUri(package)
+- insert/update provider rows when Android requires it during cold start
+- perform direct Telephony/Telecom calls requested by JS
+- persist raw events before JS is running
+```
+
+JS owns everything else:
+
+```
+- voicemail inbox UI
+- read/unread/archive/delete UX
+- retry/backoff policy
+- playback state and controls
+- transcription display/import
+- filtering and notification decisions
+- carrier-sync policy once Java exposes the primitive operations
+```
+
+Provider rows remain the durable source of truth for the inbox. Vibe-side files
+are for raw event logs, debug capture, and replay safety, not a competing
+voicemail database.
+
 ## JS surface
 
 Thin libs over `_content.js` (reads) + `createProxy` (live events) + a small Java
@@ -176,6 +229,12 @@ env.call.place(number)        -> bool
 env.call.log(limit)           -> [{number, type, date, duration}]
 env.call.watch(cb)            -> cb(state, call)   // Phase 3, InCallService
 env.call.answer() / reject() / hangup() / hold() / dtmf(c)
+
+env.voicemail.list()          -> [{id, number, date, duration, read, hasContent}]
+env.voicemail.play(id)        -> bool / playback handle
+env.voicemail.markRead(id)    -> bool
+env.voicemail.delete(id)      -> bool
+env.voicemail.watch(cb)       -> cb(event)     // Phase 4 VVM events
 ```
 
 ## Known limits / risks
@@ -189,6 +248,9 @@ env.call.answer() / reject() / hangup() / hold() / dtmf(c)
 - Emergency calls (911/112) must defer to the platform; don't intercept.
 - InCallService is fiddly: audio routing, multiple/conference calls, call
   waiting. Phase 3 should start with single-call answer/hang-up only.
+- Visual voicemail is carrier-dependent. A correct service skeleton may still
+  receive little or no useful data on some networks until OMTP/carrier sync is
+  implemented and tested on the target SIM.
 - Role prompts and availability vary by OEM (isRoleAvailable). Always provide
   the legacy ACTION_CHANGE_DEFAULT path for API 28.
 - Cross-process cold start: SMS_DELIVER / InCallService may start the process
@@ -226,7 +288,14 @@ PHASE 3 (default dialer + in-call):
   _call.js in-call control + watch             +90
   apps/communication/phone@full in-call screen +200
 
-Rough total across phases: ~2100 lines, mostly JS + ~700 Java.
+PHASE 4 (visual voicemail, JS-heavy):
+  Java VibeVisualVoicemailService skeleton     +120
+  Manifest: VVM service                         +8
+  Java VoicemailContract helper facade          +90
+  _voicemail.js list/actions/watch             +140
+  apps/communication/voicemail@full inbox UI    +260
+
+Rough total across phases: ~2700 lines, mostly JS + ~900 Java.
 ```
 
 ## Open questions

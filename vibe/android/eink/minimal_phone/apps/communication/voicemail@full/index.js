@@ -41,6 +41,19 @@ var PAGES = [
     text: 'JS should render provider state; Java services own the cold-start work.'
   },
   {
+    title: 'Ownership',
+    type: 'mermaid',
+    mermaid: [
+      'flowchart LR',
+      '  java["Java: Android shims"] --> event["small JSON events"]',
+      '  event --> js["JS: product logic"]',
+      '  js --> op["platform requests"]',
+      '  op --> java',
+      '  js --> ui["Berry UI + policy"]'
+    ].join('\n'),
+    text: 'Keep Java boring: callbacks, provider writes, direct platform calls. Keep behavior in JS.'
+  },
+  {
     title: 'Build order',
     type: 'mermaid',
     mermaid: [
@@ -64,9 +77,10 @@ var PAGES = [
         '1. Ship default dialer + InCallService.',
         '2. Add a read-only voicemail inbox view.',
         '3. Add VisualVoicemailService logging.',
-        '4. Only then implement carrier sync/audio.',
+        '4. Keep sync/playback policy in JS.',
+        '5. Only then implement carrier sync/audio.',
         '',
-        'Do not make voicemail the first dialer milestone. It depends on the dialer role and carrier behavior, so it should ride after the phone app can place, answer, and hang up calls.'
+        'Do not make voicemail the first dialer milestone. It depends on the dialer role and carrier behavior, so it should ride after the phone app can place, answer, and hang up calls. Java should stay as the privileged Android shim; JS owns the experience.'
       ].join('\n')
     }
   }
