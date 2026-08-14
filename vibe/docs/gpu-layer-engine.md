@@ -35,7 +35,7 @@ PRESENT hit testing               inverse transform, then legacy-zone fallback
 render liveness                   layers not declared by a full render are freed
 ```
 
-`app.present_lab@full()` is the end-to-end proof: four page-controlled demos
+`app.present_lab@full()` is the end-to-end proof: five page-controlled demos
 change only native targets (`claimed(false)`), cards continue moving while JS
 sleeps, taps resolve against current PRESENT transforms, and horizontal page
 drags move the clipped page viewport under the finger while header and pager
@@ -55,6 +55,9 @@ side surface with a white glyph, and UP crossfades back. The surface is
 retained, so it cannot get baked into the immediate base and remain stuck. On Android, a
 full JS render uploads one immediate-mode base texture plus any dirty card
 textures; following frames update transforms and draw cached textured quads.
+The fifth Depth Warp page batches one focus change into twelve retained shards:
+far, middle, and near bands use different displacement, scale, opacity, spring,
+and duration targets, making native-only parallax visible after JS goes idle.
 The attached 1084x2412 90Hz LCD device follows native swap cadence (roughly
 90 FPS) versus 40-45 for software. An earlier fixed 16ms gate measured 60-63
 FPS but alternated 11/22ms presentation gaps and made touch tracking visibly

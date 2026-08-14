@@ -9,7 +9,8 @@ var DEMOS = [
   { title: 'Constellation', action: 'Shuffle', copy: 'Catch a moving card. Touch follows what is on glass.' },
   { title: 'Magnetic Field', action: 'Pulse', copy: 'Eight cached chips spring between two magnetic rings.' },
   { title: 'Cascade', action: 'Deal', copy: 'Fifteen layers reorder visually without rebuilding contents.' },
-  { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' }
+  { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' },
+  { title: 'Depth Warp', action: 'Warp', copy: 'Near shards snap past while distant layers drift toward one focus.' }
 ];
 
 var CONSTELLATION = [
@@ -197,6 +198,19 @@ module.exports = {
         return claimed(false);
       }
 
+      if (hit.indexOf('depth:') === 0 && hit !== 'depth:focus') {
+        var di = parseInt(hit.slice(6), 10) || 0;
+        var df = self._frame(env);
+        var dp = env.layers.present('depth:' + di);
+        env.layers.to('depth:' + di, {
+          cx: df.x + df.w / 2, cy: df.y + df.h / 2,
+          scale: 1.55, opacity: 1,
+          rotation: (dp ? dp.rotation : 0) + 210,
+          duration: 1350, ease: 'spring'
+        });
+        return claimed(false);
+      }
+
       if (hit === 'model:present') return self._retargetModel(env);
       return false;
     });
@@ -207,7 +221,8 @@ module.exports = {
     if (page === 0) this._launchConstellation(env, -1);
     else if (page === 1) this._pulseMagnet(env);
     else if (page === 2) this._dealCascade(env);
-    else return this._retargetModel(env);
+    else if (page === 3) return this._retargetModel(env);
+    else this._warpDepth(env);
     env.log('present_lab: native action page=' + page);
     return claimed(false);
   },
@@ -329,6 +344,63 @@ module.exports = {
     return claimed(true);
   },
 
+  _depthLayout(env, phase) {
+    var f = this._frame(env);
+    var center = { x: f.x + f.w / 2, y: f.y + f.h / 2 };
+    var focuses = [
+      { x: f.x + f.w * 0.30, y: f.y + f.h * 0.30 },
+      { x: f.x + f.w * 0.72, y: f.y + f.h * 0.38 },
+      { x: f.x + f.w * 0.58, y: f.y + f.h * 0.72 },
+      center
+    ];
+    var focus = focuses[((phase || 0) % focuses.length + focuses.length) % focuses.length];
+    var anchors = [
+      [-0.36, -0.31], [-0.10, -0.38], [0.20, -0.32], [0.37, -0.12],
+      [-0.38,  0.03], [-0.16,  0.15], [0.14,  0.08], [0.36,  0.21],
+      [-0.29,  0.34], [-0.02,  0.38], [0.24,  0.34], [0.04, -0.06]
+    ];
+    return { frame: f, center: center, focus: focus, anchors: anchors };
+  },
+
+  _warpDepth(env) {
+    var phase = (env.cache('presentLabDepthPhase') || 0) + 1;
+    env.cache('presentLabDepthPhase', phase);
+    var layout = this._depthLayout(env, phase);
+    var f = layout.frame;
+    var shiftX = layout.focus.x - layout.center.x;
+    var shiftY = layout.focus.y - layout.center.y;
+    for (var i = 0; i < 12; i++) {
+      var depth = Math.floor(i / 4); // far, middle, near
+      var strength = [0.20, 0.52, 0.92][depth];
+      var a = layout.anchors[i];
+      var baseX = layout.center.x + a[0] * f.w;
+      var baseY = layout.center.y + a[1] * f.h;
+      var shardW = clamp(Math.round(f.w * (0.10 + depth * 0.025)), 80, 150);
+      var shardH = Math.round(shardW * (depth === 2 ? 0.72 : 0.48));
+      var targetScale = [0.62, 0.88, 1.14][depth];
+      var guardX = shardW * targetScale / 2 + 8;
+      var guardY = shardH * targetScale / 2 + 8;
+      var targetX = clamp(baseX - shiftX * strength,
+                          f.x + guardX, f.x + f.w - guardX);
+      var targetY = clamp(baseY - shiftY * strength,
+                          f.y + guardY, f.y + f.h - guardY);
+      var p = env.layers.present('depth:' + i);
+      env.layers.to('depth:' + i, {
+        cx: targetX, cy: targetY,
+        rotation: (p ? p.rotation : 0) + (i % 2 ? -1 : 1) * (20 + depth * 22),
+        scale: targetScale,
+        opacity: [0.42, 0.72, 1][depth],
+        duration: [2600, 2050, 1450][depth] + (i % 4) * 90,
+        ease: depth === 2 ? 'spring' : 'ease'
+      });
+    }
+    env.layers.to('depth:focus', {
+      cx: layout.focus.x, cy: layout.focus.y,
+      scale: phase % 2 ? 1.35 : 0.9,
+      duration: 1100, ease: 'spring'
+    });
+  },
+
   render(ctx, env) {
     env.log('present_lab: JS render page=' + (env.state.demoPage || 0));
     ctx.clear('#FAFAF7');
@@ -364,7 +436,8 @@ module.exports = {
     if (page === 0) this._drawConstellation(ctx, env);
     else if (page === 1) this._drawMagnet(ctx, env);
     else if (page === 2) this._drawCascade(ctx, env);
-    else this._drawModelPresent(ctx, env);
+    else if (page === 3) this._drawModelPresent(ctx, env);
+    else this._drawDepthWarp(ctx, env);
 
     ctx.setFont(FONT.small);
     ctx.setColor('#555555');
@@ -694,6 +767,53 @@ module.exports = {
         duration: 3200, ease: 'ease'
       });
     }
+  },
+
+  _drawDepthWarp(ctx, env) {
+    var phase = env.cache('presentLabDepthPhase') || 0;
+    var layout = this._depthLayout(env, phase);
+    var f = layout.frame;
+    var cx = layout.center.x, cy = layout.center.y;
+
+    // Static tunnel geometry gives the independently moving retained shards a
+    // readable depth reference without spending JS frames during the warp.
+    ctx.setColor('#D2D2CC');
+    ctx.setLineWidth(2);
+    for (var ring = 1; ring <= 3; ring++) {
+      var rw = f.w * (0.18 + ring * 0.18);
+      var rh = f.h * (0.14 + ring * 0.17);
+      ctx.strokeRect(cx - rw / 2, cy - rh / 2, rw, rh);
+    }
+    ctx.setLineWidth(1);
+    ctx.drawLine(f.x, f.y, cx, cy);
+    ctx.drawLine(f.x + f.w, f.y, cx, cy);
+    ctx.drawLine(f.x, f.y + f.h, cx, cy);
+    ctx.drawLine(f.x + f.w, f.y + f.h, cx, cy);
+
+    var fresh = !env.layers.present('depth:0');
+    var names = ['FAR', 'MID', 'NEAR'];
+    for (var i = 0; i < 12; i++) {
+      var depth = Math.floor(i / 4);
+      var colors = CHIP_COLORS[(depth + i) % CHIP_COLORS.length];
+      var shardW = clamp(Math.round(f.w * (0.10 + depth * 0.025)), 80, 150);
+      var shardH = Math.round(shardW * (depth === 2 ? 0.72 : 0.48));
+      var a = layout.anchors[i];
+      env.layers.card('depth:' + i, {
+        cx: cx + a[0] * f.w, cy: cy + a[1] * f.h,
+        w: shardW, h: shardH, radius: 10 + depth * 5,
+        fill: colors[0], border: colors[1],
+        label: names[depth] + ' ' + (i % 4 + 1),
+        labelColor: '#111111', fontSize: Math.max(FONT.tiny, Math.round(shardH * 0.25)),
+        scale: [0.62, 0.88, 1.14][depth],
+        opacity: [0.42, 0.72, 1][depth],
+        hit: 'depth:' + i, z: 20 + depth * 20 + i
+      });
+    }
+    env.layers.card('depth:focus', {
+      cx: cx, cy: cy, w: 28, h: 28, radius: 14,
+      fill: '#111111', border: '#111111', z: 95
+    });
+    if (fresh) this._warpDepth(env);
   },
 
   destroy(env) {
