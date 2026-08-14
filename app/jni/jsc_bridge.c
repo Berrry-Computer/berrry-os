@@ -1173,6 +1173,7 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     char* label = object_string(ctx, o, "label");
     char* hit = object_string(ctx, o, "hit");
     char* metric = object_string(ctx, o, "metric");
+    char* icon = object_string(ctx, o, "icon");
     LayerCardSpec card = {
         .w = (int)object_number(ctx, o, "w", 120, NULL),
         .h = (int)object_number(ctx, o, "h", 72, NULL),
@@ -1180,6 +1181,9 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
         .font_size = (int)object_number(ctx, o, "fontSize", 24, NULL),
         .z = (int)object_number(ctx, o, "z", 0, NULL),
         .metric = metric && !strcmp(metric, "fps") ? LAYER_METRIC_FPS : LAYER_METRIC_NONE,
+        .icon = icon && !strcmp(icon, "chevron_left") ? LAYER_ICON_CHEVRON_LEFT
+              : icon && !strcmp(icon, "chevron_right") ? LAYER_ICON_CHEVRON_RIGHT
+              : LAYER_ICON_NONE,
         .fill = object_color(ctx, o, "fill", color_from_hex("#ffffff")),
         .border = object_color(ctx, o, "border", color_from_hex("#111111")),
         .label_color = object_color(ctx, o, "labelColor", color_from_hex("#111111")),
@@ -1195,7 +1199,7 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
-    free(key); free(label); free(hit); free(metric);
+    free(key); free(label); free(hit); free(metric); free(icon);
     return JSValueMakeBoolean(ctx, ok);
 }
 
@@ -1246,9 +1250,10 @@ static JSValueRef js_layers_present(JSContextRef ctx, JSObjectRef function, JSOb
     return result;
 }
 
-/* env.layers.swipe(dx, y, h) / swipeReveal(direction) / swipeEnd(direction):
+/* env.layers.swipe(dx, y, h, timeMs, prevDx, prevTimeMs) / reveal() / end():
  * translate a clipped page viewport under the finger, retain the outgoing
- * scene when the neighbor is first rendered, then settle without JS frames. */
+ * scene when the neighbor is first rendered, then settle without JS frames.
+ * Timestamps are optional so existing widgets and host fakes keep working. */
 static JSValueRef js_layers_swipe(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -1256,7 +1261,22 @@ static JSValueRef js_layers_swipe(JSContextRef ctx, JSObjectRef function, JSObje
     float dx = (float)JSValueToNumber(ctx, args[0], NULL);
     int y = argc >= 2 ? (int)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_y : 0;
     int h = argc >= 3 ? (int)JSValueToNumber(ctx, args[2], NULL) : b->fb->h;
-    return JSValueMakeBoolean(ctx, layer_engine_swipe(b->layers, dx, y, h));
+    int64_t frame_now = now_ms();
+    int64_t sample_ms = argc >= 4 && JSValueIsNumber(ctx, args[3])
+                      ? (int64_t)JSValueToNumber(ctx, args[3], NULL) : frame_now;
+    float prev_dx = argc >= 5 && JSValueIsNumber(ctx, args[4])
+                  ? (float)JSValueToNumber(ctx, args[4], NULL) : dx;
+    int64_t prev_ms = argc >= 6 && JSValueIsNumber(ctx, args[5])
+                    ? (int64_t)JSValueToNumber(ctx, args[5], NULL) : sample_ms;
+    /* Android eventTime and CLOCK_MONOTONIC share the uptime clock. Reject an
+     * absent or foreign clock instead of projecting from a meaningless age. */
+    if (sample_ms <= 0 || llabs(frame_now - sample_ms) > 10000) {
+        sample_ms = frame_now;
+        prev_ms = frame_now;
+        prev_dx = dx;
+    }
+    return JSValueMakeBoolean(ctx,
+        layer_engine_swipe(b->layers, dx, y, h, sample_ms, prev_dx, prev_ms));
 }
 
 static JSValueRef js_layers_swipe_reveal(JSContextRef ctx, JSObjectRef function,
@@ -1278,6 +1298,48 @@ static JSValueRef js_layers_swipe_end(JSContextRef ctx, JSObjectRef function, JS
     if (direction > 1) direction = 1;
     return JSValueMakeBoolean(ctx,
         layer_engine_swipe_end(b->layers, direction, now_ms()));
+}
+
+/* Bind two retained header layers to the native swipe timeline. The navbar
+ * stays fixed; only its page-specific action crossfades/slides as the page
+ * follows the finger and as the native settle completes or reverses. */
+static JSValueRef js_layers_swipe_header(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 4) return JSValueMakeBoolean(ctx, 0);
+    char* from_key = jsvalue_to_cstring(ctx, args[0]);
+    char* to_key = jsvalue_to_cstring(ctx, args[1]);
+    int direction = (int)JSValueToNumber(ctx, args[2], NULL);
+    float lift = (float)JSValueToNumber(ctx, args[3], NULL);
+    int ok = layer_engine_swipe_header(b->layers, active_layer_owner(b),
+                                       from_key, to_key, direction, lift);
+    free(from_key);
+    free(to_key);
+    return JSValueMakeBoolean(ctx, ok);
+}
+
+/* Bind one retained chrome layer's position/style to native page-swipe progress.
+ * This is for stable content whose layout target moves between pages (for
+ * example, a centered navbar title beside actions of different widths). */
+static JSValueRef js_layers_swipe_move(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 5) return JSValueMakeBoolean(ctx, 0);
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    float from_cx = (float)JSValueToNumber(ctx, args[1], NULL) + b->draw_offset_x;
+    float from_cy = (float)JSValueToNumber(ctx, args[2], NULL) + b->draw_offset_y;
+    float to_cx = (float)JSValueToNumber(ctx, args[3], NULL) + b->draw_offset_x;
+    float to_cy = (float)JSValueToNumber(ctx, args[4], NULL) + b->draw_offset_y;
+    float from_opacity = argc >= 6 ? (float)JSValueToNumber(ctx, args[5], NULL) : 1.0f;
+    float to_opacity = argc >= 7 ? (float)JSValueToNumber(ctx, args[6], NULL) : 1.0f;
+    float from_scale = argc >= 8 ? (float)JSValueToNumber(ctx, args[7], NULL) : 1.0f;
+    float to_scale = argc >= 9 ? (float)JSValueToNumber(ctx, args[8], NULL) : 1.0f;
+    int ok = layer_engine_swipe_move(b->layers, active_layer_owner(b), key,
+                                     from_cx, from_cy, to_cx, to_cy,
+                                     from_opacity, to_opacity,
+                                     from_scale, to_scale);
+    free(key);
+    return JSValueMakeBoolean(ctx, ok);
 }
 
 static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -3690,6 +3752,10 @@ static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_number(ctx, drag_obj, "startY", bridge->input->drag.start_y - oy);
     set_prop_number(ctx, drag_obj, "x", bridge->input->drag.x - ox);
     set_prop_number(ctx, drag_obj, "y", bridge->input->drag.y - oy);
+    set_prop_number(ctx, drag_obj, "prevX", bridge->input->drag.prev_x - ox);
+    set_prop_number(ctx, drag_obj, "prevY", bridge->input->drag.prev_y - oy);
+    set_prop_number(ctx, drag_obj, "timeMs", (double)bridge->input->drag.time_ms);
+    set_prop_number(ctx, drag_obj, "prevTimeMs", (double)bridge->input->drag.prev_time_ms);
     set_prop_bool(ctx, drag_obj, "active", bridge->input->drag.active);
     set_prop_bool(ctx, drag_obj, "ended", bridge->input->drag.ended);
     set_prop_value(ctx, input_obj, "drag", drag_obj);
@@ -3868,6 +3934,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "swipe", js_layers_swipe);
     register_func(ctx, layers, "swipeReveal", js_layers_swipe_reveal);
     register_func(ctx, layers, "swipeEnd", js_layers_swipe_end);
+    register_func(ctx, layers, "swipeHeader", js_layers_swipe_header);
+    register_func(ctx, layers, "swipeMove", js_layers_swipe_move);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
     set_prop_value(ctx, env, "layers", layers);
@@ -4428,6 +4496,10 @@ int jsc_frame_claimed(JSCBridge* bridge) {
 
 int jsc_layers_needs_frame(JSCBridge* bridge) {
     return bridge && bridge->layers && layer_engine_needs_frame(bridge->layers);
+}
+
+int jsc_layers_take_repaint(JSCBridge* bridge) {
+    return bridge && bridge->layers && layer_engine_take_repaint(bridge->layers);
 }
 
 void jsc_layers_restore_base(JSCBridge* bridge) {

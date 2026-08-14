@@ -10,12 +10,22 @@ the fixed-buffer/render-thread architecture below remains the scaling target.
 What exists now:
 
 ```
-env.layers.card(key, contents)    cached CPU texture + retained identity
+env.layers.card(key, contents)    cached CPU texture + retained identity;
+                                  card icons include transparent chevrons
 env.layers.to(key, target)        C-owned interpolation from live PRESENT
 env.layers.present(key)           current transformed values
-env.layers.swipe(dx, y, h)        clipped page viewport follows a gesture
+env.layers.swipe(dx, y, h, timeMs, prevDx, prevTimeMs)
+                                  clipped page viewport follows a gesture;
+                                  timestamps are optional but let Android
+                                  resample motion on the display clock
 env.layers.swipeReveal(direction) retain outgoing while neighbor renders
 env.layers.swipeEnd(direction)    settle/cancel the already-visible pair
+env.layers.swipeHeader(a,b,dir,lift)
+                                  scrub fixed-chrome retained state from the
+                                  same native swipe PRESENT position
+env.layers.swipeMove(key,fromX,fromY,toX,toY[,fromA,toA,fromS,toS])
+                                  move one stable chrome layer from its old
+                                  layout/style state to its new one on that timeline
 env.layers.clear()                release this widget's retained nodes
 
 GLES compositor                  base texture + cached layer textures/quads
@@ -32,12 +42,49 @@ drags move the clipped page viewport under the finger while header and pager
 stay fixed. Once horizontal intent is known, GLES retains the outgoing scene
 and JS renders its neighbor immediately, so both are visible before release;
 release only settles the already-visible pair. Global header/pager chrome stays
-anchored; the page-specific header action uses paired retained layers to
-crossfade/slide forward and reverse gracefully on cancellation. On Android, a
+anchored. The page-specific action crossfades at a pinned navbar Y, while the
+heading crossfades/slides; both follow exact native page progress through settle
+and cancellation reversal. The stable `PRESENT Lab` navbar title is one layer:
+because differently sized actions change its free-band center, `swipeMove`
+interpolates that layout shift instead of redrawing it at the new x. Pager
+chevrons are transparent retained icons: their boundary opacity is scrubbed by
+the same swipe. At a physical footer, each arrow stays inside the measured
+corner-safe layout while its target and DOWN surface span a full screen half;
+the target also extends through the bottom edge. DOWN crossfades to that black
+side surface with a white glyph, and UP crossfades back. The surface is
+retained, so it cannot get baked into the immediate base and remain stuck. On Android, a
 full JS render uploads one immediate-mode base texture plus any dirty card
 textures; following frames update transforms and draw cached textured quads.
-The attached 1084x2412 LCD device measures 60-61 compositor FPS versus 40-45
-for software. E-ink/host execution retains static/software behavior.
+The attached 1084x2412 90Hz LCD device follows native swap cadence (roughly
+90 FPS) versus 40-45 for software. An earlier fixed 16ms gate measured 60-63
+FPS but alternated 11/22ms presentation gaps and made touch tracking visibly
+jitter; `eglSwapInterval(1)` is now the only fast-path pacing clock. E-ink/host
+execution retains static/software behavior.
+
+Low-frame-rate motion can be exercised on Android without changing the panel
+mode or animation durations:
+
+```
+adb shell setprop debug.vibe.layer_fps 15   # intentionally skip layer frames
+adb shell setprop debug.vibe.layer_fps 0    # restore native swap cadence
+```
+
+This is a frame-delivery fault injector, not a different motion model. Tween
+and swipe positions continue to be evaluated from absolute timestamps, so a
+missed frame removes a sample from the path but does not slow the path down.
+
+The backend itself can be isolated as well (restart the activity after either
+command):
+
+```
+adb shell setprop debug.vibe.layers_software 1  # CPU framebuffer compositor
+adb shell setprop debug.vibe.layers_software 0  # GLES compositor (default)
+```
+
+Interactive two-page swipe capture runs in both backends. GLES retains the
+outgoing scene in a texture; software retains the clipped viewport in a CPU
+buffer and row-blits both pages at the timestamped PRESENT offset. The latter
+is intentionally useful as a stress path even when GLES is the default.
 
 This first backend deliberately keeps the small object API and 64-layer cap.
 It does not yet include shared patch buffers, AChoreographer/a dedicated render

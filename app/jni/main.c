@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <signal.h>
+#include <sys/system_properties.h>
 
 #include "vibe_api.h"
 #include "renderer.h"
@@ -107,6 +108,27 @@ static int64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Opt-in device test hook. Zero/unset preserves native swap cadence.
+ * Example: adb shell setprop debug.vibe.layer_fps 15 */
+static int debug_layer_frame_interval_ms(void) {
+    char value[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.vibe.layer_fps", value) <= 0) return 0;
+    char* end = NULL;
+    long fps = strtol(value, &end, 10);
+    if (end == value || fps <= 0) return 0;
+    if (fps > 240) fps = 240;
+    int interval = (int)(1000 / fps);
+    return interval > 0 ? interval : 1;
+}
+
+/* Restart the activity after changing this property so INIT_WINDOW selects
+ * the requested backend. Kept debug-only: production defaults to GLES. */
+static int debug_force_software_layers(void) {
+    char value[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.vibe.layers_software", value) <= 0) return 0;
+    return value[0] != '\0' && strcmp(value, "0") != 0 && strcmp(value, "false") != 0;
 }
 
 static int load_boot_spec(VibeApp* vibe) {
@@ -736,7 +758,8 @@ static int vibe_tick(struct android_app* app) {
                  * unscaled base values, so without this everything shrinks on
                  * high-dpi displays after every _stdlib.js reload. */
                 if (v->screen_dpi > 0) jsc_set_screen_dpi(v->jsc, v->screen_dpi);
-                if (v->window_ready && app->window) jsc_layers_gpu_attach(v->jsc, app->window);
+                if (v->window_ready && app->window && !debug_force_software_layers())
+                    jsc_layers_gpu_attach(v->jsc, app->window);
                 jsc_terminals_attach(v->jsc, saved_terms);
                 load_and_init_widgets(v);
                 for (int n = 0; n < saved_depth; n++) {
@@ -760,12 +783,21 @@ static int vibe_tick(struct android_app* app) {
         v->needs_render = 1;
     }
 
-    /* Retained layers advance at display cadence without waking JS. The full
-     * render flag remains separate so vibe_render can take the cheap path. */
-    int64_t layer_now = now_ms();
-    if (jsc_layers_needs_frame(v->jsc) &&
-        layer_now - v->layer_last_frame_ms >= 16) {
-        v->layer_frame_due = 1;
+    /* Retained layers advance without waking JS. Do not normally impose a
+     * 16ms clock:
+     * this device is 90Hz, where a 60Hz timer produces alternating 11/22ms
+     * presentation gaps. The GLES path's eglSwapInterval(1) is the display
+     * clock for both direct and loader loops. debug.vibe.layer_fps is an
+     * explicit low-FPS test mode: frames are skipped, but PRESENT still uses
+     * absolute time and must therefore remain at the correct motion position. */
+    if (jsc_layers_take_repaint(v->jsc)) v->needs_render = 1;
+    if (jsc_layers_needs_frame(v->jsc)) {
+        int debug_interval = debug_layer_frame_interval_ms();
+        int64_t layer_now = now_ms();
+        if (debug_interval == 0 || v->layer_last_frame_ms == 0 ||
+            layer_now - v->layer_last_frame_ms >= debug_interval) {
+            v->layer_frame_due = 1;
+        }
     }
 
     return v->needs_render || v->layer_frame_due;
@@ -942,7 +974,12 @@ static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {
                     LOGI("Display: %dx%d @ %ddpi (scale=%.2f)", pw, ph, dpi, dpi / 160.0);
                     vibe->screen_dpi = dpi;
                     jsc_set_screen_dpi(vibe->jsc, dpi);
-                    jsc_layers_gpu_attach(vibe->jsc, app->window);
+                    if (debug_force_software_layers()) {
+                        jsc_layers_gpu_detach(vibe->jsc);
+                        LOGI("Layer backend: forced software compositor");
+                    } else {
+                        jsc_layers_gpu_attach(vibe->jsc, app->window);
+                    }
 
                     /* Update boot widget rects to fill new surface */
                     for (int i = 0; i < vibe->boot_spec_count; i++) {
@@ -1025,6 +1062,30 @@ static int32_t vibe_handle_input(struct android_app* app, AInputEvent* event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         float x = AMotionEvent_getX(event, 0);
         float y = AMotionEvent_getY(event, 0);
+        /* Keep the hardware clock and the last coalesced sample with the drag.
+         * The compositor resamples these at display time; using callback
+         * arrival time would turn input-thread jitter into visible motion. */
+        int64_t event_time_ms = AMotionEvent_getEventTime(event) / 1000000;
+        int prev_x = (int)x;
+        int prev_y = (int)y;
+        int64_t prev_time_ms = event_time_ms;
+        size_t history_size = AMotionEvent_getHistorySize(event);
+        if (action != AMOTION_EVENT_ACTION_DOWN && history_size > 0) {
+            size_t hi = history_size - 1;
+            prev_x = (int)AMotionEvent_getHistoricalX(event, 0, hi);
+            prev_y = (int)AMotionEvent_getHistoricalY(event, 0, hi);
+            prev_time_ms = AMotionEvent_getHistoricalEventTime(event, hi) / 1000000;
+        } else if (action != AMOTION_EVENT_ACTION_DOWN && vibe->input.drag.time_ms > 0) {
+            prev_x = vibe->input.drag.x;
+            prev_y = vibe->input.drag.y;
+            prev_time_ms = vibe->input.drag.time_ms;
+        }
+        vibe->input.drag.prev_x = prev_x;
+        vibe->input.drag.prev_y = prev_y;
+        vibe->input.drag.prev_time_ms = prev_time_ms;
+        vibe->input.drag.x = (int)x;
+        vibe->input.drag.y = (int)y;
+        vibe->input.drag.time_ms = event_time_ms;
         /* Hit zones commit on UP. Re-arming there also means a hide during the
          * DOWN press-feedback frame cannot suppress the destination widget. */
         if (action == AMOTION_EVENT_ACTION_UP) {
@@ -1078,12 +1139,11 @@ void android_main(struct android_app* app) {
         int events;
         struct android_poll_source* source;
 
-        /* EGL swap is already vsynced. Sleeping another 16ms before a retained
-         * frame double-throttles the direct APK to roughly 40-45 FPS. Poll
-         * immediately while C owns live animation; vibe_tick's 16ms cadence
-         * and eglSwapBuffers provide the pacing. Idle/event-driven screens
-         * keep the bounded wait. The loader loop already carries the previous
-         * tick's needs_render result and therefore has this behavior. */
+        /* EGL swap is already vsynced. Poll immediately while C owns live
+         * animation, then let eglSwapBuffers pace at the panel's native rate
+         * (90Hz on the current LCD). Idle/event-driven screens keep the bounded
+         * wait. The loader loop already carries the previous tick's render
+         * result and therefore has the same behavior. */
         int poll_ms = (v->needs_render || v->layer_frame_due ||
                        jsc_layers_needs_frame(v->jsc)) ? 0 : 16;
         while (ALooper_pollOnce(poll_ms, NULL, &events, (void**)&source) >= 0) {

@@ -232,7 +232,7 @@ function uiFooterBottomPad(env) {
   var edgePad = GAP;
   // Square screens should keep the pager's own top/bottom padding balanced.
   // Rounded-corner screens get extra clearance for fixed footer chrome.
-  var cornerPad = Math.floor(uiBottomCornerRadius(env) * 0.25);
+  var cornerPad = Math.floor(uiBottomCornerRadius(env) * 0.33);
   return Math.max(edgePad, cornerPad, uiScreenSafeInset(env, 'bottom'));
 }
 
@@ -680,6 +680,8 @@ function hasFocus(env) {
 // (drawHeader registers each hitZone). opts.action (singular) is accepted as a
 // shorthand for a one-element actions array. The title centers in the free
 // band between Back and the actions (truncating to fit) so it never collides.
+// opts.titleReserveOnly suppresses its pixels while preserving layout;
+// opts.titleSlot receives the resolved {x,y,w,h,text} for retained chrome.
 // This is the one place Back chrome lives — don't hand-roll back buttons.
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
@@ -762,15 +764,27 @@ function drawHeader(ctx, env, title, opts) {
   var titleY = rowY + Math.floor((rowH - ttm.height) / 2);
   var fullTx = Math.floor((W - ttm.width) / 2);
   var bandL = backRight + GAP, bandR = actionsLeft - GAP, bandW = bandR - bandL;
+  var titleText = title, titleX = fullTx;
   if (actions || fullTx < bandL || fullTx + ttm.width > bandR) {
     var fitted = truncateText(ctx, title, bandW);
     var ftm = ctx.measureText(fitted);
     var tx = bandL + Math.floor((bandW - ftm.width) / 2);
     if (tx < bandL) tx = bandL;
-    ctx.fillText(fitted, tx, titleY);
-  } else {
-    ctx.fillText(title, fullTx, titleY);
+    titleText = fitted;
+    titleX = tx;
   }
+  var titleMetric = ctx.measureText(titleText);
+  // A retained-chrome user may reserve these exact pixels and draw the title
+  // as a layer. Exposing the resolved slot avoids duplicating Back/action
+  // measurements in the caller when a changing action recenters the title.
+  if (opts && opts.titleSlot) {
+    opts.titleSlot.x = titleX;
+    opts.titleSlot.y = titleY;
+    opts.titleSlot.w = titleMetric.width;
+    opts.titleSlot.h = titleMetric.height;
+    opts.titleSlot.text = titleText;
+  }
+  if (!(opts && opts.titleReserveOnly)) ctx.fillText(titleText, titleX, titleY);
   var y = rowY + rowH;
 
   // Optional subtitle: a small centered line under the title, kept inside the
@@ -1517,6 +1531,18 @@ function pageListInput(env, opts) {
   var input = env.input || {};
   var before = s[key] || 0;
   var page = before;
+  // Press feedback is a two-frame state transition even though DOWN itself is
+  // not a navigation command. Widgets with onInput otherwise suppress the
+  // runtime's default DOWN/UP repaint and retained pager controls never see
+  // their active/inactive targets.
+  var touchDown = !!(input.touch && input.touch.down);
+  var pagerPressed = touchDown &&
+    (input.pressed === '_page_prev' || input.pressed === '_page_next')
+    ? input.pressed : null;
+  var pressKey = '_pageListPress:' + key;
+  var oldPressed = env.cache ? (env.cache(pressKey) || null) : null;
+  var pressChanged = oldPressed !== pagerPressed;
+  if (pressChanged && env.cache) env.cache(pressKey, pagerPressed);
 
   // See scrollListInput: `handled` means a page gesture was consumed, which
   // stays true on the first and last page where `changed` goes false.
@@ -1536,7 +1562,8 @@ function pageListInput(env, opts) {
   else page = Math.max(0, Math.min(page, total - 1));
   s[key] = page;
   var changed = page !== before;
-  return { page: page, totalPages: total, changed: changed, repaint: changed, handled: handled };
+  return { page: page, totalPages: total, changed: changed,
+           repaint: changed || pressChanged, handled: handled };
 }
 
 // ── scrollList: item-by-item scrollable list ──
@@ -1667,10 +1694,12 @@ function pageList(ctx, env, opts) {
 
 // ── drawPageIndicator: < ○ ● ○ > with tappable left/right halves ──
 // env is optional — if provided, registers hitZones for prev/next
-function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
+function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   if (total <= 1) return;
 
-  if (env && env.h && env.w && y + h > env.h - uiFooterBottomPad(env)) {
+  var footerDocked = !!(env && env.h && env.w &&
+                        y + h >= env.h - uiFooterBottomPad(env));
+  if (footerDocked) {
     var safeX = uiFooterHorizontalInset(env);
     x = safeX;
     w = env.w - safeX * 2;
@@ -1678,38 +1707,136 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   }
 
   var halfW = Math.floor(w / 2);
-  var prevPressed = env && env.input.pressed === '_page_prev';
-  var nextPressed = env && env.input.pressed === '_page_next';
+  // Layout and interaction use different bounds at the physical footer. The
+  // glyphs stay inside the rounded-corner safe area, while each target keeps
+  // the familiar full-screen half and extends to the bottom edge.
+  var hitX = footerDocked ? 0 : x;
+  var hitW = footerDocked ? env.w : w;
+  var hitHalfW = Math.floor(hitW / 2);
+  var hitLift = footerDocked
+    ? uiSize(24, env, { min: 20, max: 36, gain: 0.7 }) : 0;
+  var hitY = Math.max(0, y - hitLift);
+  var hitH = footerDocked ? env.h - hitY : h;
+  var retainedArrows = !!(env && env.layers && !isEinkSlow(env));
+  // Use the live DOWN state, not input.pressed. The latter names the gesture
+  // owner and can survive into the UP repaint that changes pages, baking an
+  // inverted half-pager into the base under native-only settle frames.
+  var prevPressed = !!(env && page > 0 &&
+                       pressing(env, hitX, hitY, hitHalfW, hitH));
+  var nextPressed = !!(env && page < total - 1 &&
+                       pressing(env, hitX + hitHalfW, hitY,
+                                hitW - hitHalfW, hitH));
   var insetY = Math.max(4, Math.floor(h * 0.08));
   var innerY = y + insetY;
   var innerH = Math.max(28, h - insetY * 2);
-
-  // Press inversion for left half
-  if (prevPressed && page > 0) {
-    ctx.fillRect(x, y, halfW, h);
-    ctx.setColor('#FFFFFF');
-  }
-
-  // Press inversion for right half
-  if (nextPressed && page < total - 1) {
-    ctx.fillRect(x + halfW, y, w - halfW, h);
-    if (!prevPressed) ctx.setColor('#FFFFFF');
-  }
 
   var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
   var centerW = w - arrowW * 2;
   var midY = innerY + Math.floor(innerH / 2);
   var arrowH = Math.min(innerH, arrowW);
   var arrowY = midY - Math.floor(arrowH / 2);
+  var activeH = footerDocked
+    ? uiPagerHeight(env, { base: 72, min: 72, max: 96 }) : innerH;
+  var activeY = midY - Math.floor(activeH / 2);
 
-  // Left arrow
-  if (page > 0) {
-    drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
+  function retainedArrow(side, visible, pressed, arrowX,
+                         activeX, activeW, fromVisible) {
+    var keyBase = '_pagerArrow:' + side + ':' + Math.round(x) + ':' +
+                  Math.round(y) + ':' + total;
+    var key = keyBase + ':normal';
+    var activeBgKey = keyBase + ':activeBg';
+    var activeIconKey = keyBase + ':activeIcon';
+    var cx = arrowX + arrowW / 2;
+    var cy = arrowY + arrowH / 2;
+    var activeCx = activeX + activeW / 2;
+    var activeRadius = uiSize(10, env, { min: 10, max: 18, gain: 0.7 });
+    env.layers.card(key, {
+      cx: cx, cy: cy, w: arrowW, h: arrowH,
+      icon: side === 'left' ? 'chevron_left' : 'chevron_right',
+      labelColor: '#000000', opacity: visible && !pressed ? 1 : 0,
+      scale: pressed ? 0.84 : 1, z: 30011
+    });
+    env.layers.card(activeBgKey, {
+      cx: activeCx, cy: midY, w: activeW, h: activeH,
+      radius: activeRadius, fill: '#000000', border: '#000000',
+      opacity: visible && pressed ? 1 : 0,
+      scale: pressed ? 1 : 0.98, z: 30010
+    });
+    env.layers.card(activeIconKey, {
+      cx: cx, cy: cy, w: arrowW, h: arrowH,
+      icon: side === 'left' ? 'chevron_left' : 'chevron_right',
+      labelColor: '#FFFFFF', opacity: visible && pressed ? 1 : 0,
+      scale: pressed ? 1 : 0.84, z: 30012
+    });
+    var cacheKey = '_pagerArrowState:' + keyBase;
+    var old = env.cache ? env.cache(cacheKey) : null;
+    var target = { visible: !!visible, pressed: !!pressed };
+    var tr = opts && opts.transition;
+    if (tr && tr.interactive && fromVisible !== visible &&
+        typeof env.layers.swipeMove === 'function') {
+      // A boundary arrow is chrome state, so scrub its appearance from the
+      // same native PRESENT progress as the page and reverse it on cancel.
+      env.layers.swipeMove(key, cx, cy, cx, cy,
+                           fromVisible ? 1 : 0, visible ? 1 : 0, 1, 1);
+    } else if (old && (old.visible !== target.visible || old.pressed !== target.pressed)) {
+      var visibilityChanged = old.visible !== target.visible;
+      var duration = visibilityChanged ? 180 : (pressed ? 55 : 90);
+      env.layers.to(key, {
+        cx: cx, cy: cy,
+        opacity: visible && !pressed ? 1 : 0,
+        scale: pressed ? 0.84 : 1,
+        duration: duration,
+        ease: 'ease'
+      });
+      env.layers.to(activeBgKey, {
+        cx: activeCx, cy: midY,
+        opacity: visible && pressed ? 1 : 0,
+        scale: pressed ? 1 : 0.98,
+        duration: duration,
+        ease: 'ease'
+      });
+      env.layers.to(activeIconKey, {
+        cx: cx, cy: cy,
+        opacity: visible && pressed ? 1 : 0,
+        scale: pressed ? 1 : 0.84,
+        duration: duration,
+        ease: 'ease'
+      });
+    }
+    if (env.cache) env.cache(cacheKey, target);
   }
 
-  // Right arrow
-  if (page < total - 1) {
-    drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
+  if (retainedArrows) {
+    // Both layers stay declared at the boundaries. A hidden chevron therefore
+    // has a retained zero-opacity PRESENT value to animate from/to instead of
+    // being destroyed on the frame where it should fade out.
+    var transition = opts && opts.transition;
+    var fromPage = transition && transition.from != null ? transition.from : page;
+    retainedArrow('left', page > 0, prevPressed, x,
+                  hitX, hitHalfW, fromPage > 0);
+    retainedArrow('right', page < total - 1, nextPressed,
+                  x + w - arrowW, hitX + hitHalfW, hitW - hitHalfW,
+                  fromPage < total - 1);
+  } else {
+    if (page > 0) {
+      if (prevPressed) {
+        ctx.fillRoundRect(hitX, activeY, hitHalfW, activeH,
+                          uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
+        ctx.setColor('#FFFFFF');
+      }
+      drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
+      if (prevPressed) ctx.setColor('#000000');
+    }
+    if (page < total - 1) {
+      if (nextPressed) {
+        ctx.fillRoundRect(hitX + hitHalfW, activeY,
+                          hitW - hitHalfW, activeH,
+                          uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
+        ctx.setColor('#FFFFFF');
+      }
+      drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
+      if (nextPressed) ctx.setColor('#000000');
+    }
   }
 
   // Center: dots (≤6) or "N / M" text (>6)
@@ -1769,8 +1896,11 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h) {
   // params._hitOffsetY on top), which is fixed at the source now — either call
   // is correct here.
   if (env) {
-    env.hitZone(x, y, halfW, h, '_page_prev');
-    env.hitZone(x + halfW, y, w - halfW, h, '_page_next');
+    if (page > 0)
+      env.hitZone(hitX, hitY, hitHalfW, hitH, '_page_prev');
+    if (page < total - 1)
+      env.hitZone(hitX + hitHalfW, hitY, hitW - hitHalfW, hitH,
+                  '_page_next');
   }
 }
 
@@ -1823,7 +1953,8 @@ function applyInputEvent(env, ev) {
     'active', 'dir', 'startX', 'startY', 'x', 'y', 'dx', 'dy'
   ]);
   input.drag = assignInputObject(input.drag, ev.drag, [
-    'startX', 'startY', 'x', 'y', 'active', 'ended'
+    'startX', 'startY', 'x', 'y', 'prevX', 'prevY',
+    'timeMs', 'prevTimeMs', 'active', 'ended'
   ]);
   env.input = input;
   return env.input;

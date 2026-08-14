@@ -37,6 +37,9 @@ typedef struct {
     struct {
         int start_x, start_y;   /* where the drag started */
         int x, y;               /* current drag position */
+        int prev_x, prev_y;     /* preceding hardware sample (may be historical) */
+        int64_t time_ms;        /* event-time clock, not render arrival time */
+        int64_t prev_time_ms;
         int active;             /* currently dragging */
         int ended;              /* drag just ended this frame */
     } drag;

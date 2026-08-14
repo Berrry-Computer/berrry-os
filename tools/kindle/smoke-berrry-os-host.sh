@@ -345,7 +345,7 @@ BERRRY_SCREEN_CORNER_RADIUS=132 BERRRY_SCREEN_SAFE_INSETS=7,126,11,19 \
 expect_file "$STATE_DIR/screen-geometry.json" "\"corner\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"headerTop\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"footerX\": 132"
-expect_file "$STATE_DIR/screen-geometry.json" "\"footerBottom\": 33"
+expect_file "$STATE_DIR/screen-geometry.json" "\"footerBottom\": 43"
 expect_file "$STATE_DIR/screen-geometry.json" "\"safeTop\": 126"
 expect_file "$STATE_DIR/screen-geometry.json" "\"safeBottom\": 19"
 expect_file "$STATE_DIR/screen-geometry.json" "\"cutoutLeft\": 454"

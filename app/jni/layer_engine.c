@@ -16,6 +16,7 @@
 #define KEY_LEN 64
 #define HIT_LEN 64
 #define OWNER_LEN 256
+#define MAX_SWIPE_LINKS 8
 
 typedef struct {
     float from, to;
@@ -31,7 +32,7 @@ typedef struct {
     char key[KEY_LEN];
     char hit[HIT_LEN];
     char label[96];
-    int w, h, radius, font_size, z, metric;
+    int w, h, radius, font_size, z, metric, icon;
     uint32_t fill, border, label_color;
     uint32_t content_hash;
     uint32_t* texture;
@@ -42,6 +43,16 @@ typedef struct {
     float present[5];
     LayerAnim anim[5];
 } Layer;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    char from_key[KEY_LEN];
+    char to_key[KEY_LEN];
+    float from_cx, from_cy, to_cx, to_cy, lift;
+    float from_scale, to_scale, from_opacity, to_opacity;
+    int direction;
+    int move_one;
+} SwipeLink;
 
 struct LayerEngine {
     FrameBuffer* fb;
@@ -73,6 +84,10 @@ struct LayerEngine {
     int gpu_base_w, gpu_base_h;
     int gpu_ready;
     float swipe_x;
+    float swipe_sample_x;
+    float swipe_velocity_x;
+    int64_t swipe_sample_ms;
+    int swipe_has_sample;
     LayerAnim swipe_anim;
     int swipe_dragging;
     int swipe_snapshot_valid;
@@ -80,7 +95,17 @@ struct LayerEngine {
     int swipe_transition_active;
     int swipe_direction;
     int swipe_y, swipe_h;
+    int swipe_cancel_repaint;
+    int repaint_requested;
+    int swipe_cleanup_on_render;
+    uint32_t* swipe_snapshot_cpu;
+    uint32_t* swipe_incoming_cpu;
+    int swipe_cpu_w, swipe_cpu_h;
+    SwipeLink swipe_links[MAX_SWIPE_LINKS];
+    int swipe_link_count;
 };
+
+static void advance_swipe(LayerEngine* e, int64_t now_ms);
 
 static void gpu_delete_layer_texture(LayerEngine* e, Layer* l) {
     if (e && e->gpu_ready && l && l->gpu_texture) glDeleteTextures(1, &l->gpu_texture);
@@ -100,6 +125,7 @@ static uint32_t card_hash(const LayerCardSpec* c) {
     h = hash_bytes(h, &c->radius, sizeof(c->radius));
     h = hash_bytes(h, &c->font_size, sizeof(c->font_size));
     h = hash_bytes(h, &c->metric, sizeof(c->metric));
+    h = hash_bytes(h, &c->icon, sizeof(c->icon));
     h = hash_bytes(h, &c->fill, sizeof(c->fill));
     h = hash_bytes(h, &c->border, sizeof(c->border));
     h = hash_bytes(h, &c->label_color, sizeof(c->label_color));
@@ -143,11 +169,46 @@ static int advance_layer(Layer* l, int64_t now_ms) {
 }
 
 static int any_active(const LayerEngine* e) {
-    if (e->swipe_anim.active || e->swipe_commit_pending || e->swipe_transition_active)
+    if (e->swipe_dragging || e->swipe_anim.active || e->swipe_commit_pending ||
+        e->swipe_transition_active)
         return 1;
     for (int i = 0; i < e->count; i++)
         for (int f = 0; f < 5; f++) if (e->layers[i].anim[f].active) return 1;
     return 0;
+}
+
+static void fill_chevron(FrameBuffer* fb, int right, uint32_t color) {
+    int cx = fb->w / 2, cy = fb->h / 2;
+    int s = fb->w < fb->h ? fb->w : fb->h;
+    int r = s / 2;
+    int lw = (int)roundf(s / 12.0f);
+    if (lw < 2) lw = 2;
+    float ihw = lw / 2.0f;
+    int vy = (int)floorf(r * 0.8f), hx = (int)floorf(r * 0.45f);
+    float x1 = (float)(cx + hx), y1 = (float)(cy - vy);
+    float x2 = (float)(cx - hx), y2 = (float)cy;
+    float dx = x2 - x1, dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 1.0f) len = 1.0f;
+    float nx = -dy / len * ihw, ny = dx / len * ihw;
+    int q[8] = {
+        (int)roundf(x1 + nx), (int)roundf(y1 + ny),
+        (int)roundf(x2 + nx), (int)roundf(y2 + ny),
+        (int)roundf(x2 - nx), (int)roundf(y2 - ny),
+        (int)roundf(x1 - nx), (int)roundf(y1 - ny)
+    };
+    int top[8], bottom[8];
+    for (int i = 0; i < 4; i++) {
+        int x = q[i * 2], y = q[i * 2 + 1];
+        top[i * 2] = right ? 2 * cx - x : x;
+        top[i * 2 + 1] = y;
+        bottom[i * 2] = top[i * 2];
+        bottom[i * 2 + 1] = 2 * cy - y;
+    }
+    fb_fill_polygon(fb, top, 4, color);
+    fb_fill_polygon(fb, bottom, 4, color);
+    fb_fill_circle(fb, cx + (right ? hx : -hx), cy,
+                   (int)ceilf(ihw), color);
 }
 
 static void rebuild_texture(LayerEngine* e, Layer* l) {
@@ -156,14 +217,21 @@ static void rebuild_texture(LayerEngine* e, Layer* l) {
     if (!l->texture) return;
     FrameBuffer tex = {0};
     tex.pixels = l->texture; tex.w = l->w; tex.h = l->h;
-    int r = l->radius;
-    if (r < 0) r = 0;
-    if (r * 2 > l->w) r = l->w / 2;
-    if (r * 2 > l->h) r = l->h / 2;
-    fb_fill_round_rect(&tex, 0, 0, l->w, l->h, r, l->border);
-    if (l->w > 6 && l->h > 6)
-        fb_fill_round_rect(&tex, 3, 3, l->w - 6, l->h - 6, r > 3 ? r - 3 : 0, l->fill);
-    if (e->font && l->label[0]) {
+    if (l->icon == LAYER_ICON_CHEVRON_LEFT ||
+        l->icon == LAYER_ICON_CHEVRON_RIGHT) {
+        fill_chevron(&tex, l->icon == LAYER_ICON_CHEVRON_RIGHT,
+                     l->label_color);
+    } else {
+        int r = l->radius;
+        if (r < 0) r = 0;
+        if (r * 2 > l->w) r = l->w / 2;
+        if (r * 2 > l->h) r = l->h / 2;
+        fb_fill_round_rect(&tex, 0, 0, l->w, l->h, r, l->border);
+        if (l->w > 6 && l->h > 6)
+            fb_fill_round_rect(&tex, 3, 3, l->w - 6, l->h - 6,
+                               r > 3 ? r - 3 : 0, l->fill);
+    }
+    if (!l->icon && e->font && l->label[0]) {
         float old_size = e->font->current_size;
         font_set_size(e->font, (float)l->font_size);
         TextMetrics m = font_measure_text(e->font, l->label);
@@ -187,11 +255,20 @@ void layer_engine_destroy(LayerEngine* e) {
     layer_engine_gpu_detach(e);
     for (int i = 0; i < e->count; i++) free(e->layers[i].texture);
     free(e->base);
+    free(e->swipe_snapshot_cpu);
+    free(e->swipe_incoming_cpu);
     free(e);
 }
 
 void layer_engine_begin_render(LayerEngine* e) {
     if (!e) return;
+    if (e->swipe_cleanup_on_render) {
+        e->swipe_cleanup_on_render = 0;
+        e->swipe_transition_active = 0;
+        e->swipe_snapshot_valid = 0;
+        e->swipe_x = 0;
+        e->swipe_link_count = 0;
+    }
     e->generation++;
     if (e->generation <= 0) e->generation = 1;
     e->in_render = 1;
@@ -241,7 +318,7 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
     if (created || h != l->content_hash) {
         l->w = c->w; l->h = c->h; l->radius = c->radius;
         l->font_size = c->font_size > 0 ? c->font_size : 24;
-        l->metric = c->metric;
+        l->metric = c->metric; l->icon = c->icon;
         l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
         snprintf(l->label, sizeof(l->label), "%s", c->label ? c->label : "");
         if (l->metric == LAYER_METRIC_FPS && e->fps_label > 0)
@@ -300,12 +377,20 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
      * unconditionally instead of letting a captured page leak into the next
      * screen while unrelated chrome layers keep e->count nonzero. */
     e->swipe_x = 0;
+    e->swipe_sample_x = 0;
+    e->swipe_velocity_x = 0;
+    e->swipe_sample_ms = 0;
+    e->swipe_has_sample = 0;
     e->swipe_anim.active = 0;
     e->swipe_dragging = 0;
     e->swipe_commit_pending = 0;
     e->swipe_transition_active = 0;
     e->swipe_snapshot_valid = 0;
     e->swipe_y = e->swipe_h = 0;
+    e->swipe_cancel_repaint = 0;
+    e->repaint_requested = 0;
+    e->swipe_cleanup_on_render = 0;
+    e->swipe_link_count = 0;
 }
 
 int layer_engine_needs_frame(const LayerEngine* e) {
@@ -421,11 +506,90 @@ static int advance_and_composite(LayerEngine* e, int64_t now_ms) {
     return changed;
 }
 
+static int ensure_cpu_swipe_buffers(LayerEngine* e) {
+    if (!e || !e->fb || e->fb->w <= 0 || e->swipe_h <= 0) return 0;
+    if (e->swipe_snapshot_cpu && e->swipe_incoming_cpu &&
+        e->swipe_cpu_w == e->fb->w && e->swipe_cpu_h == e->swipe_h) return 1;
+    size_t pixels = (size_t)e->fb->w * e->swipe_h;
+    uint32_t* snapshot = (uint32_t*)malloc(pixels * sizeof(uint32_t));
+    uint32_t* incoming = (uint32_t*)malloc(pixels * sizeof(uint32_t));
+    if (!snapshot || !incoming) {
+        free(snapshot);
+        free(incoming);
+        return 0;
+    }
+    free(e->swipe_snapshot_cpu);
+    free(e->swipe_incoming_cpu);
+    e->swipe_snapshot_cpu = snapshot;
+    e->swipe_incoming_cpu = incoming;
+    e->swipe_cpu_w = e->fb->w;
+    e->swipe_cpu_h = e->swipe_h;
+    return 1;
+}
+
+static int cpu_capture_swipe_snapshot(LayerEngine* e) {
+    if (!ensure_cpu_swipe_buffers(e)) return 0;
+    for (int row = 0; row < e->swipe_h; row++) {
+        memcpy(e->swipe_snapshot_cpu + (size_t)row * e->fb->w,
+               e->fb->pixels + (size_t)(e->swipe_y + row) * e->fb->w,
+               (size_t)e->fb->w * sizeof(uint32_t));
+    }
+    e->swipe_snapshot_valid = 1;
+    return 1;
+}
+
+static void cpu_blit_swipe_row(uint32_t* dst, const uint32_t* src, int w, int offset) {
+    int dst_x = offset > 0 ? offset : 0;
+    int src_x = offset < 0 ? -offset : 0;
+    int count = w - dst_x;
+    if (w - src_x < count) count = w - src_x;
+    if (count > 0) memcpy(dst + dst_x, src + src_x, (size_t)count * sizeof(uint32_t));
+}
+
+/* CPU equivalent of the GLES scissored two-scene draw. The live incoming
+ * scene has already been composed at rest in fb; preserve that viewport, then
+ * replace only it with translated outgoing/incoming rows. Chrome outside the
+ * viewport therefore stays fixed in both backends. */
+static int cpu_compose_swipe(LayerEngine* e) {
+    int visible = e && (e->swipe_dragging || e->swipe_anim.active ||
+                        e->swipe_commit_pending || e->swipe_transition_active);
+    if (!visible || !ensure_cpu_swipe_buffers(e)) return 0;
+    int w = e->fb->w;
+    for (int row = 0; row < e->swipe_h; row++) {
+        memcpy(e->swipe_incoming_cpu + (size_t)row * w,
+               e->fb->pixels + (size_t)(e->swipe_y + row) * w,
+               (size_t)w * sizeof(uint32_t));
+    }
+    int outgoing_x = (int)lrintf(e->swipe_x);
+    int incoming_x = outgoing_x + e->swipe_direction * w;
+    for (int row = 0; row < e->swipe_h; row++) {
+        uint32_t* dst = e->fb->pixels + (size_t)(e->swipe_y + row) * w;
+        const uint32_t* incoming = e->swipe_incoming_cpu + (size_t)row * w;
+        for (int x = 0; x < w; x++) dst[x] = 0xffffffffu;
+        if (e->swipe_transition_active && e->swipe_snapshot_valid &&
+            e->swipe_snapshot_cpu) {
+            const uint32_t* outgoing = e->swipe_snapshot_cpu + (size_t)row * w;
+            cpu_blit_swipe_row(dst, outgoing, w, outgoing_x);
+            cpu_blit_swipe_row(dst, incoming, w, incoming_x);
+        } else {
+            cpu_blit_swipe_row(dst, incoming, w, outgoing_x);
+        }
+    }
+    e->fb->dirty = 1;
+    return 1;
+}
+
 void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
     if (!e || !e->count || !ensure_base(e)) return;
     memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
     e->base_valid = 1;
+    if (e->swipe_commit_pending) {
+        e->swipe_commit_pending = 0;
+        e->swipe_transition_active = 1;
+    }
+    advance_swipe(e, now_ms);
     advance_and_composite(e, now_ms);
+    cpu_compose_swipe(e);
 }
 
 int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
@@ -434,10 +598,15 @@ int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
     if (!e->count) {
         int changed = e->dirty;
         e->dirty = 0;
+        advance_swipe(e, now_ms);
+        changed |= cpu_compose_swipe(e);
         if (changed) e->fb->dirty = 1;
         return changed;
     }
-    return advance_and_composite(e, now_ms);
+    advance_swipe(e, now_ms);
+    int changed = advance_and_composite(e, now_ms);
+    changed |= cpu_compose_swipe(e);
+    return changed;
 }
 
 static int point_in_layer(const Layer* l, int x, int y) {
@@ -562,12 +731,20 @@ void layer_engine_gpu_detach(LayerEngine* e) {
     e->gpu_base_w = e->gpu_base_h = 0;
     e->gpu_ready = 0;
     e->swipe_x = 0;
+    e->swipe_sample_x = 0;
+    e->swipe_velocity_x = 0;
+    e->swipe_sample_ms = 0;
+    e->swipe_has_sample = 0;
     e->swipe_anim.active = 0;
     e->swipe_dragging = 0;
     e->swipe_snapshot_valid = 0;
     e->swipe_commit_pending = 0;
     e->swipe_transition_active = 0;
     e->swipe_y = e->swipe_h = 0;
+    e->swipe_cancel_repaint = 0;
+    e->repaint_requested = 0;
+    e->swipe_cleanup_on_render = 0;
+    e->swipe_link_count = 0;
 }
 
 int layer_engine_gpu_attach(LayerEngine* e, ANativeWindow* window) {
@@ -781,22 +958,96 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     return 1;
 }
 
+static void apply_swipe_header(LayerEngine* e, float progress) {
+    if (!e || e->swipe_link_count <= 0) return;
+    if (progress < 0) progress = 0;
+    if (progress > 1) progress = 1;
+    for (int i = 0; i < e->swipe_link_count; i++) {
+        SwipeLink* link = &e->swipe_links[i];
+        if (link->move_one) {
+            int layer_i = find_layer(e, link->owner, link->to_key);
+            if (layer_i < 0) continue;
+            Layer* layer = &e->layers[layer_i];
+            layer->anim[0].active = layer->anim[1].active = 0;
+            layer->anim[2].active = layer->anim[4].active = 0;
+            layer->present[0] = link->from_cx +
+                                (link->to_cx - link->from_cx) * progress;
+            layer->present[1] = link->from_cy +
+                                (link->to_cy - link->from_cy) * progress;
+            layer->present[2] = link->from_scale +
+                                (link->to_scale - link->from_scale) * progress;
+            layer->present[4] = link->from_opacity +
+                                (link->to_opacity - link->from_opacity) * progress;
+            continue;
+        }
+        int from_i = find_layer(e, link->owner, link->from_key);
+        int to_i = find_layer(e, link->owner, link->to_key);
+        if (from_i < 0 || to_i < 0) continue;
+        Layer* from = &e->layers[from_i];
+        Layer* to = &e->layers[to_i];
+        from->anim[1].active = from->anim[4].active = 0;
+        to->anim[1].active = to->anim[4].active = 0;
+        from->present[1] = link->from_cy - link->lift * link->direction * progress;
+        from->present[4] = 1.0f - progress;
+        to->present[1] = link->to_cy + link->lift * link->direction * (1.0f - progress);
+        to->present[4] = progress;
+    }
+    e->dirty = 1;
+}
+
+static void apply_swipe_header_at_x(LayerEngine* e) {
+    float w = e && e->fb ? (float)e->fb->w : 0.0f;
+    apply_swipe_header(e, w > 0 ? fabsf(e->swipe_x) / w : 0.0f);
+}
+
 static void advance_swipe(LayerEngine* e, int64_t now_ms) {
+    if (e->swipe_dragging && e->swipe_has_sample) {
+        /* Input callbacks and display frames are independent clocks. Project
+         * the latest timestamped sample to the frame being drawn instead of
+         * holding one raw coordinate until the next callback. Four ms covers
+         * part of the upcoming scanout; the 12ms/6%-screen bounds prevent a
+         * delayed callback or noisy velocity from running away from the finger. */
+        int64_t age_ms = now_ms - e->swipe_sample_ms;
+        float lead_ms = 0.0f;
+        if (age_ms >= 0 && age_ms <= 40) {
+            lead_ms = (float)age_ms + 4.0f;
+            if (lead_ms > 12.0f) lead_ms = 12.0f;
+        }
+        float prediction = e->swipe_velocity_x * lead_ms;
+        float max_prediction = e->fb ? e->fb->w * 0.06f : 0.0f;
+        if (prediction < -max_prediction) prediction = -max_prediction;
+        if (prediction > max_prediction) prediction = max_prediction;
+        float x = e->swipe_sample_x + prediction;
+        float limit = e->fb ? (float)e->fb->w : 0.0f;
+        if (x < -limit) x = -limit;
+        if (x > limit) x = limit;
+        e->swipe_x = x;
+        apply_swipe_header_at_x(e);
+        return;
+    }
     if (!e->swipe_anim.active) return;
     float t = e->swipe_anim.duration_ms > 0
             ? (float)(now_ms - e->swipe_anim.start_ms) / e->swipe_anim.duration_ms : 1.0f;
     if (t >= 1.0f) {
         e->swipe_x = e->swipe_anim.to;
+        apply_swipe_header_at_x(e);
+        e->swipe_link_count = 0;
         e->swipe_anim.active = 0;
-        if (e->swipe_transition_active) {
+        if (e->swipe_transition_active && !e->swipe_cancel_repaint) {
             e->swipe_transition_active = 0;
             e->swipe_snapshot_valid = 0;
             e->swipe_x = 0;
+        }
+        if (e->swipe_cancel_repaint) {
+            e->swipe_cancel_repaint = 0;
+            e->repaint_requested = 1;
+            e->swipe_cleanup_on_render = 1;
         }
         return;
     }
     e->swipe_x = e->swipe_anim.from +
         (e->swipe_anim.to - e->swipe_anim.from) * eased(t, e->swipe_anim.ease);
+    apply_swipe_header_at_x(e);
 }
 
 int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
@@ -827,15 +1078,39 @@ int layer_engine_gpu_animate_and_present(LayerEngine* e, int64_t now_ms) {
     return gpu_draw(e, 1);
 }
 
-int layer_engine_swipe(LayerEngine* e, float dx, int y, int h) {
-    if (!e || !e->gpu_ready || (e->swipe_transition_active && !e->swipe_dragging))
+int layer_engine_swipe(LayerEngine* e, float dx, int y, int h,
+                       int64_t sample_ms, float prev_dx, int64_t prev_ms) {
+    if (!e || (e->swipe_transition_active && !e->swipe_dragging))
         return 0;
     float limit = e->fb ? (float)e->fb->w : 0;
     if (dx < -limit) dx = -limit;
     if (dx > limit) dx = limit;
     e->swipe_anim.active = 0;
+    if (!e->swipe_dragging) e->swipe_link_count = 0;
+    float raw_velocity = 0.0f;
+    int64_t sample_dt = sample_ms - prev_ms;
+    if (sample_dt > 0 && sample_dt <= 50) {
+        raw_velocity = (dx - prev_dx) / (float)sample_dt;
+        float max_velocity = limit > 0 ? limit / 24.0f : 0.0f;
+        if (raw_velocity < -max_velocity) raw_velocity = -max_velocity;
+        if (raw_velocity > max_velocity) raw_velocity = max_velocity;
+    } else if (e->swipe_has_sample && sample_ms > e->swipe_sample_ms &&
+               sample_ms - e->swipe_sample_ms <= 50) {
+        raw_velocity = (dx - e->swipe_sample_x) /
+                       (float)(sample_ms - e->swipe_sample_ms);
+    }
+    if (!e->swipe_has_sample || raw_velocity * e->swipe_velocity_x <= 0.0f) {
+        e->swipe_velocity_x = raw_velocity;
+    } else {
+        /* Low-pass same-direction sensor noise. Direction reversals are kept
+         * immediate so the page never feels attached through a rubber band. */
+        e->swipe_velocity_x = e->swipe_velocity_x * 0.60f + raw_velocity * 0.40f;
+    }
+    e->swipe_sample_x = dx;
+    e->swipe_sample_ms = sample_ms;
+    if (!e->swipe_has_sample) e->swipe_x = dx;
+    e->swipe_has_sample = 1;
     e->swipe_dragging = 1;
-    e->swipe_x = dx;
     if (y < 0) y = 0;
     if (h < 1) h = e->fb->h;
     if (y + h > e->fb->h) h = e->fb->h - y;
@@ -846,20 +1121,108 @@ int layer_engine_swipe(LayerEngine* e, float dx, int y, int h) {
 }
 
 int layer_engine_swipe_reveal(LayerEngine* e, int direction) {
-    if (!e || !e->gpu_ready || !e->swipe_dragging || !direction) return 0;
+    if (!e || !e->swipe_dragging || !direction) return 0;
     if (e->swipe_transition_active || e->swipe_commit_pending) return 1;
-    if (!gpu_capture_swipe_snapshot(e)) return 0;
+    if (e->gpu_ready ? !gpu_capture_swipe_snapshot(e) : !cpu_capture_swipe_snapshot(e))
+        return 0;
     e->swipe_direction = direction < 0 ? -1 : 1;
     e->swipe_commit_pending = 1;
     e->dirty = 1;
     return 1;
 }
 
+int layer_engine_swipe_header(LayerEngine* e, const char* owner,
+                              const char* from_key, const char* to_key,
+                              int direction, float lift) {
+    if (!e || !owner || !from_key || !to_key || !direction) return 0;
+    int from_i = find_layer(e, owner, from_key);
+    int to_i = find_layer(e, owner, to_key);
+    if (from_i < 0 || to_i < 0) return 0;
+    int link_i = -1;
+    for (int i = 0; i < e->swipe_link_count; i++) {
+        if (!strcmp(e->swipe_links[i].owner, owner) &&
+            !strcmp(e->swipe_links[i].from_key, from_key) &&
+            !strcmp(e->swipe_links[i].to_key, to_key)) link_i = i;
+    }
+    if (link_i < 0) {
+        if (e->swipe_link_count >= MAX_SWIPE_LINKS) return 0;
+        link_i = e->swipe_link_count++;
+    }
+    SwipeLink* link = &e->swipe_links[link_i];
+    snprintf(link->owner, sizeof(link->owner), "%s", owner);
+    snprintf(link->from_key, sizeof(link->from_key), "%s", from_key);
+    snprintf(link->to_key, sizeof(link->to_key), "%s", to_key);
+    link->from_cy = e->layers[from_i].model[1];
+    link->to_cy = e->layers[to_i].model[1];
+    link->lift = lift < 0 ? -lift : lift;
+    link->direction = direction < 0 ? -1 : 1;
+    link->move_one = 0;
+    apply_swipe_header_at_x(e);
+    return 1;
+}
+
+int layer_engine_swipe_move(LayerEngine* e, const char* owner, const char* key,
+                            float from_cx, float from_cy,
+                            float to_cx, float to_cy,
+                            float from_opacity, float to_opacity,
+                            float from_scale, float to_scale) {
+    if (!e || !owner || !key) return 0;
+    int layer_i = find_layer(e, owner, key);
+    if (layer_i < 0) return 0;
+    int link_i = -1;
+    for (int i = 0; i < e->swipe_link_count; i++) {
+        if (e->swipe_links[i].move_one &&
+            !strcmp(e->swipe_links[i].owner, owner) &&
+            !strcmp(e->swipe_links[i].to_key, key)) link_i = i;
+    }
+    if (link_i < 0) {
+        if (e->swipe_link_count >= MAX_SWIPE_LINKS) return 0;
+        link_i = e->swipe_link_count++;
+    }
+    SwipeLink* link = &e->swipe_links[link_i];
+    memset(link, 0, sizeof(*link));
+    snprintf(link->owner, sizeof(link->owner), "%s", owner);
+    snprintf(link->to_key, sizeof(link->to_key), "%s", key);
+    link->from_cx = from_cx;
+    link->from_cy = from_cy;
+    link->to_cx = to_cx;
+    link->to_cy = to_cy;
+    link->from_opacity = from_opacity;
+    link->to_opacity = to_opacity;
+    link->from_scale = from_scale;
+    link->to_scale = to_scale;
+    link->move_one = 1;
+    Layer* layer = &e->layers[layer_i];
+    layer->model[0] = to_cx;
+    layer->model[1] = to_cy;
+    layer->model[2] = to_scale;
+    layer->model[4] = to_opacity;
+    apply_swipe_header_at_x(e);
+    return 1;
+}
+
 int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
-    if (!e || !e->gpu_ready) return 0;
-    if (direction && !e->swipe_snapshot_valid && !gpu_capture_swipe_snapshot(e))
-        direction = 0;
+    if (!e) return 0;
+    if (direction && !e->swipe_snapshot_valid) {
+        int captured = e->gpu_ready ? gpu_capture_swipe_snapshot(e)
+                                    : cpu_capture_swipe_snapshot(e);
+        if (!captured) direction = 0;
+    }
+    /* Start the settle at the position intended for this display frame, not
+     * at the last raw callback coordinate. This avoids a one-frame release
+     * discontinuity when MOVE and UP land between vsyncs. */
+    advance_swipe(e, now_ms);
     e->swipe_dragging = 0;
+    e->swipe_has_sample = 0;
+    e->swipe_velocity_x = 0;
+    e->swipe_cancel_repaint = direction == 0 && e->swipe_transition_active;
+    if (!direction && e->swipe_commit_pending && !e->swipe_transition_active) {
+        /* MOVE and UP can share one input batch. No neighbor frame was ever
+         * presented, so discard the prepared snapshot and let the already-
+         * requested JS render draw the rolled-back state directly. */
+        e->swipe_commit_pending = 0;
+        e->swipe_snapshot_valid = 0;
+    }
     if (direction) e->swipe_direction = direction;
     e->swipe_anim.from = e->swipe_x;
     e->swipe_anim.to = direction ? (float)(-direction * e->fb->w) : 0.0f;
@@ -875,8 +1238,20 @@ int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     e->swipe_anim.ease = LAYER_EASE_IN_OUT;
     e->swipe_anim.active = fabsf(e->swipe_anim.to - e->swipe_anim.from) > .5f;
     if (direction && !e->swipe_transition_active) e->swipe_commit_pending = 1;
-    if (!e->swipe_anim.active && !direction) e->swipe_x = 0;
+    if (!e->swipe_anim.active && !direction) {
+        e->swipe_x = 0;
+        if (e->swipe_cancel_repaint) {
+            e->swipe_cancel_repaint = 0;
+            e->repaint_requested = 1;
+        }
+    }
     e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_take_repaint(LayerEngine* e) {
+    if (!e || !e->repaint_requested) return 0;
+    e->repaint_requested = 0;
     return 1;
 }
 

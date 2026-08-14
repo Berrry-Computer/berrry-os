@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     int w, h, radius, font_size, z;
     int metric;
+    int icon;
     uint32_t fill, border, label_color;
     const char* label;
     const char* hit;
@@ -42,6 +43,12 @@ typedef struct {
 enum {
     LAYER_METRIC_NONE = 0,
     LAYER_METRIC_FPS = 1,
+};
+
+enum {
+    LAYER_ICON_NONE = 0,
+    LAYER_ICON_CHEVRON_LEFT = 1,
+    LAYER_ICON_CHEVRON_RIGHT = 2,
 };
 
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
@@ -65,10 +72,20 @@ int layer_engine_present(LayerEngine* engine, const char* owner, const char* key
 /* Interactive paging inside a clipped viewport. swipe() tracks a horizontal
  * drag without a JS repaint; reveal() preserves the outgoing pixels before JS
  * renders the neighbor; end() settles or cancels the already-visible pair.
- * GLES only; callers retain their existing snap behavior when these fail. */
-int layer_engine_swipe(LayerEngine* engine, float dx, int y, int h);
+ * GLES and software backends share the same gesture behavior. */
+int layer_engine_swipe(LayerEngine* engine, float dx, int y, int h,
+                       int64_t sample_ms, float prev_dx, int64_t prev_ms);
 int layer_engine_swipe_reveal(LayerEngine* engine, int direction);
 int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
+int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
+                              const char* from_key, const char* to_key,
+                              int direction, float lift);
+int layer_engine_swipe_move(LayerEngine* engine, const char* owner,
+                            const char* key, float from_cx, float from_cy,
+                            float to_cx, float to_cy,
+                            float from_opacity, float to_opacity,
+                            float from_scale, float to_scale);
+int layer_engine_take_repaint(LayerEngine* engine);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
 /* Android fast-refresh backend. The CPU framebuffer remains the immediate

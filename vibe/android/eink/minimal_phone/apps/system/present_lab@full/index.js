@@ -40,7 +40,15 @@ module.exports = {
       var swipeRegion = env.cache('presentLabSwipeRegion') || { y: 0, h: env.h };
       var canSceneSwipe = env.layers && typeof env.layers.swipe === 'function' &&
                           typeof env.layers.swipeReveal === 'function' &&
-                          typeof env.layers.swipeEnd === 'function';
+                          typeof env.layers.swipeEnd === 'function' &&
+                          typeof env.layers.swipeHeader === 'function' &&
+                          typeof env.layers.swipeMove === 'function';
+      function trackSceneSwipe(dx) {
+        var prevX = drag.prevX == null ? drag.x : drag.prevX;
+        var prevDx = (prevX || 0) - (drag.startX || 0);
+        return env.layers.swipe(dx, swipeRegion.y, swipeRegion.h,
+                                drag.timeMs, prevDx, drag.prevTimeMs);
+      }
 
       // Live horizontal paging is intentionally app-specific for now: it is a
       // visible stress test for the compositor's full-scene gesture primitive,
@@ -52,19 +60,19 @@ module.exports = {
         if (pageGesture) {
           pageGesture.dx = dragDx;
           env.cache('presentLabPageGesture', pageGesture);
-          if (canSceneSwipe && env.layers.swipe(dragDx, swipeRegion.y, swipeRegion.h)) {
+          if (canSceneSwipe && trackSceneSwipe(dragDx)) {
             return claimed(false);
           }
         } else if (Math.abs(dragDx) > 10 && Math.abs(dragDx) > Math.abs(dragDy) * 1.15) {
           var dragStep = dragDx < 0 ? 1 : -1;
           var dragTo = ((s.demoPage + dragStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
           if (canSceneSwipe &&
-              env.layers.swipe(dragDx, swipeRegion.y, swipeRegion.h) &&
+              trackSceneSwipe(dragDx) &&
               env.layers.swipeReveal(dragStep)) {
             pageGesture = { from: s.demoPage, to: dragTo, direction: dragStep, dx: dragDx };
             env.cache('presentLabPageGesture', pageGesture);
             env.cache('presentLabHeaderTransition', {
-              from: s.demoPage, to: dragTo, direction: dragStep, cancel: false
+              from: s.demoPage, to: dragTo, direction: dragStep, interactive: true
             });
             // Render the neighbor now, while the finger is still down. The
             // compositor retained the outgoing scene before this state change.
@@ -85,15 +93,12 @@ module.exports = {
         env.layers.swipeEnd(commitPage ? pageGesture.direction : 0);
         if (!commitPage) {
           s.demoPage = pageGesture.from;
-          env.cache('presentLabHeaderTransition', {
-            from: pageGesture.from, to: pageGesture.to,
-            direction: pageGesture.direction, cancel: true
-          });
         }
         env.cache('presentLabPageGesture', null);
-        // A committed page is already the live scene; only cancellation needs
-        // one render to restore the original live page behind its snapshot.
-        return claimed(!commitPage);
+        // Cancellation keeps the existing outgoing/incoming pair alive until
+        // C completes the return; the layer engine requests one cleanup JS
+        // render afterwards. Repainting here would swap the neighbor mid-slide.
+        return claimed(false);
       }
 
       if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right')) {
@@ -101,7 +106,12 @@ module.exports = {
         if (canSceneSwipe &&
             env.layers.swipe(0, swipeRegion.y, swipeRegion.h) &&
             env.layers.swipeReveal(flingStep) && env.layers.swipeEnd(flingStep)) {
-          s.demoPage = ((s.demoPage + flingStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
+          var flingFrom = s.demoPage;
+          var flingTo = ((flingFrom + flingStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
+          env.cache('presentLabHeaderTransition', {
+            from: flingFrom, to: flingTo, direction: flingStep, interactive: true
+          });
+          s.demoPage = flingTo;
           return claimed(true);
         }
       }
@@ -109,12 +119,8 @@ module.exports = {
       if (pageGesture && env.input.touch && env.input.touch.type === 'cancel') {
         if (canSceneSwipe) env.layers.swipeEnd(0);
         s.demoPage = pageGesture.from;
-        env.cache('presentLabHeaderTransition', {
-          from: pageGesture.from, to: pageGesture.to,
-          direction: pageGesture.direction, cancel: true
-        });
         env.cache('presentLabPageGesture', null);
-        return claimed(true);
+        return claimed(false);
       }
 
       var beforePage = s.demoPage;
@@ -131,6 +137,7 @@ module.exports = {
         }
         return { handled: true, repaint: nav.changed };
       }
+      if (nav.repaint) return { handled: false, repaint: true };
 
       if (env.input.text >= '1' && env.input.text <= String(DEMOS.length)) {
         var next = parseInt(env.input.text, 10) - 1;
@@ -328,26 +335,31 @@ module.exports = {
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
     var demo = DEMOS[page];
+    var retainedHeader = !!env.layers && !isEinkSlow(env);
+    var navTitleSlot = {};
     var headerBottom = drawHeader(ctx, env, 'PRESENT Lab', {
-      action: { label: demo.action, id: 'demo_action', filled: true, reserveOnly: true }
+      action: { label: demo.action, id: 'demo_action', filled: true, reserveOnly: true },
+      titleReserveOnly: retainedHeader,
+      titleSlot: navTitleSlot
     });
-    this._drawHeaderAction(ctx, env, page);
 
     var pagerH = uiCompactPagerHeight(env);
     var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
-    env.cache('presentLabSwipeRegion', {
-      y: headerBottom, h: Math.max(1, pagerY - headerBottom)
-    });
     var copyH = FONT.small * 2 + GAP * 3;
     var titleY = headerBottom + GAP * 2;
     var bodyY = titleY + FONT.title + GAP * 2;
+    // Header action, page heading and FPS are fixed chrome whose state is
+    // scrubbed/faded. Only the body below them moves horizontally.
+    env.cache('presentLabSwipeRegion', {
+      y: bodyY, h: Math.max(1, pagerY - bodyY)
+    });
     var bodyBottom = pagerY - copyH - GAP;
     var frame = { x: PAD, y: bodyY, w: env.w - PAD * 2, h: Math.max(160, bodyBottom - bodyY) };
     env.cache('presentLabFrame', frame);
 
-    ctx.setColor('#111111');
-    ctx.setFont(FONT.title);
-    ctx.fillText((page + 1) + '. ' + demo.title, PAD, titleY);
+    this._drawNavTitle(env, page, navTitleSlot, retainedHeader);
+    this._drawHeaderAction(ctx, env, page);
+    this._drawPageTitle(ctx, env, page, titleY);
 
     if (page === 0) this._drawConstellation(ctx, env);
     else if (page === 1) this._drawMagnet(ctx, env);
@@ -365,7 +377,11 @@ module.exports = {
 
     ctx.setColor('#111111');
     this._drawFps(ctx, env, titleY);
-    drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY, env.w - PAD * 2, pagerH);
+    var pagerTransition = env.cache('presentLabHeaderTransition');
+    drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY,
+                      env.w - PAD * 2, pagerH,
+                      { transition: pagerTransition });
+    if (pagerTransition) env.cache('presentLabHeaderTransition', null);
   },
 
   _headerActionRect(ctx, env, page) {
@@ -378,6 +394,44 @@ module.exports = {
       cy: uiHeaderTopInset(env) + PAD - 4 + h / 2,
       w: w, h: h
     };
+  },
+
+  _drawNavTitle(env, page, slot, enabled) {
+    if (!enabled || !slot || slot.w == null) return;
+    var key = 'chrome:navtitle';
+    var rect = {
+      cx: slot.x + slot.w / 2,
+      cy: slot.y + slot.h / 2,
+      w: Math.ceil(slot.w) + 10,
+      h: Math.max(FONT.title + 8, Math.ceil(slot.h) + 8)
+    };
+    env.layers.card(key, {
+      cx: rect.cx, cy: rect.cy, w: rect.w, h: rect.h, radius: 0,
+      fill: '#FAFAF7', border: '#FAFAF7',
+      label: slot.text || 'PRESENT Lab', labelColor: '#111111',
+      fontSize: FONT.title, z: 32000
+    });
+
+    var previous = env.cache('presentLabNavTitleSlot');
+    var tr = env.cache('presentLabHeaderTransition');
+    if (previous && tr && tr.from !== tr.to) {
+      var fromCx = previous.x + previous.w / 2;
+      var fromCy = previous.y + previous.h / 2;
+      if (tr.interactive && typeof env.layers.swipeMove === 'function') {
+        // The title text is stable, but its center shifts when the right action
+        // changes width. Move that one retained texture with the page timeline
+        // instead of crossfading two copies or redrawing at the new x.
+        env.layers.swipeMove(key, fromCx, fromCy, rect.cx, rect.cy);
+      } else {
+        env.layers.to(key, {
+          cx: rect.cx, cy: rect.cy, duration: 210, ease: 'ease'
+        });
+      }
+    } else {
+      // First render and post-settle cleanup both land exactly on layout.
+      env.layers.to(key, { cx: rect.cx, cy: rect.cy, duration: 0 });
+    }
+    env.cache('presentLabNavTitleSlot', slot);
   },
 
   _headerActionCard(env, page, rect, hit, initial) {
@@ -415,33 +469,101 @@ module.exports = {
 
     var fromRect = this._headerActionRect(ctx, env, tr.from);
     var toRect = this._headerActionRect(ctx, env, tr.to);
-    var lift = Math.max(10, Math.round(fromRect.h * 0.24));
-    this._headerActionCard(env, tr.from, fromRect, tr.cancel, null);
-    this._headerActionCard(env, tr.to, toRect, !tr.cancel, null);
+    var rects = env.cache('presentLabHeaderRects') || {};
+    rects[tr.from] = fromRect;
+    rects[tr.to] = toRect;
+    env.cache('presentLabHeaderRects', rects);
+    // The action is fixed navbar chrome. Its right edge and vertical position
+    // must not wander with page direction; only the differently sized cards
+    // crossfade as swipe progress changes.
+    var lift = 0;
+    this._headerActionCard(env, tr.from, fromRect, false, null);
+    this._headerActionCard(env, tr.to, toRect, true, null);
+    if (tr.interactive && typeof env.layers.swipeHeader === 'function') {
+      // The native swipe position is already resampled at display time. Bind
+      // both cards to that exact progress so a slow drag scrubs the crossfade,
+      // release settles it with the page, and cancellation reverses it without
+      // an independent timer or another JS frame. A zero lift pins their Y.
+      env.layers.swipeHeader('chrome:action:' + tr.from,
+                             'chrome:action:' + tr.to,
+                             tr.direction, lift);
+      return;
+    }
+    // Reset the incoming label just off its slot before animating it in.
+    env.layers.to('chrome:action:' + tr.to, {
+      cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
+      opacity: 0, duration: 0
+    });
+    env.layers.to('chrome:action:' + tr.from, {
+      cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
+      opacity: 0, duration: 160, ease: 'ease'
+    });
+    env.layers.to('chrome:action:' + tr.to, {
+      cx: toRect.cx, cy: toRect.cy, opacity: 1, duration: 210, ease: 'ease'
+    });
+  },
 
-    if (tr.cancel) {
-      env.layers.to('chrome:action:' + tr.from, {
-        cx: fromRect.cx, cy: fromRect.cy, opacity: 1, duration: 190, ease: 'ease'
-      });
-      env.layers.to('chrome:action:' + tr.to, {
-        cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
-        opacity: 0, duration: 160, ease: 'ease'
-      });
+  _pageTitleLabel(page) {
+    return (page + 1) + '. ' + DEMOS[page].title;
+  },
+
+  _pageTitleRect(ctx, page, titleY) {
+    ctx.setFont(FONT.title);
+    var m = ctx.measureText(this._pageTitleLabel(page));
+    var h = Math.max(FONT.title + 8, Math.ceil(m.height) + 8);
+    var w = Math.ceil(m.width) + 10;
+    return { cx: PAD + w / 2, cy: titleY + h / 2, w: w, h: h };
+  },
+
+  _pageTitleCard(env, page, rect) {
+    env.layers.card('chrome:title:' + page, {
+      cx: rect.cx, cy: rect.cy, w: rect.w, h: rect.h, radius: 0,
+      fill: '#FAFAF7', border: '#FAFAF7',
+      label: this._pageTitleLabel(page), labelColor: '#111111',
+      fontSize: FONT.title, z: 30000
+    });
+  },
+
+  _drawPageTitle(ctx, env, page, titleY) {
+    var tr = env.cache('presentLabHeaderTransition');
+    if (!env.layers || isEinkSlow(env)) {
+      ctx.setColor('#111111');
+      ctx.setFont(FONT.title);
+      ctx.fillText(this._pageTitleLabel(page), PAD, titleY);
+      if (tr) env.cache('presentLabHeaderTransition', null);
+      return;
+    }
+    if (!tr || tr.from === tr.to) {
+      this._pageTitleCard(env, page, this._pageTitleRect(ctx, page, titleY));
+      return;
+    }
+
+    var fromRect = this._pageTitleRect(ctx, tr.from, titleY);
+    var toRect = this._pageTitleRect(ctx, tr.to, titleY);
+    // Keep the two long labels spatially distinct while they crossfade. A
+    // shallow action-label lift works for short words, but page titles need
+    // most of a text line or they read as one garbled jumping label.
+    var lift = Math.max(28, Math.round(fromRect.h * 0.72));
+    this._pageTitleCard(env, tr.from, fromRect);
+    this._pageTitleCard(env, tr.to, toRect);
+    if (tr.interactive && typeof env.layers.swipeHeader === 'function') {
+      env.layers.swipeHeader('chrome:title:' + tr.from,
+                             'chrome:title:' + tr.to,
+                             tr.direction, lift);
     } else {
-      // Reset the incoming label just off its slot before animating it in.
-      env.layers.to('chrome:action:' + tr.to, {
+      env.layers.to('chrome:title:' + tr.to, {
         cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
         opacity: 0, duration: 0
       });
-      env.layers.to('chrome:action:' + tr.from, {
+      env.layers.to('chrome:title:' + tr.from, {
         cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
         opacity: 0, duration: 160, ease: 'ease'
       });
-      env.layers.to('chrome:action:' + tr.to, {
-        cx: toRect.cx, cy: toRect.cy, opacity: 1, duration: 210, ease: 'ease'
+      env.layers.to('chrome:title:' + tr.to, {
+        cx: toRect.cx, cy: toRect.cy,
+        opacity: 1, duration: 210, ease: 'ease'
       });
     }
-    env.cache('presentLabHeaderTransition', null);
   },
 
   _drawFps(ctx, env, titleY) {
