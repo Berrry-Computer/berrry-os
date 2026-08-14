@@ -1174,16 +1174,21 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     char* hit = object_string(ctx, o, "hit");
     char* metric = object_string(ctx, o, "metric");
     char* icon = object_string(ctx, o, "icon");
+    char* filter = object_string(ctx, o, "filter");
     LayerCardSpec card = {
         .w = (int)object_number(ctx, o, "w", 120, NULL),
         .h = (int)object_number(ctx, o, "h", 72, NULL),
         .radius = (int)object_number(ctx, o, "radius", 16, NULL),
         .font_size = (int)object_number(ctx, o, "fontSize", 24, NULL),
         .z = (int)object_number(ctx, o, "z", 0, NULL),
-        .metric = metric && !strcmp(metric, "fps") ? LAYER_METRIC_FPS : LAYER_METRIC_NONE,
+        .metric = metric && !strcmp(metric, "fps") ? LAYER_METRIC_FPS :
+                  metric && !strcmp(metric, "perf") ? LAYER_METRIC_PERF :
+                  LAYER_METRIC_NONE,
         .icon = icon && !strcmp(icon, "chevron_left") ? LAYER_ICON_CHEVRON_LEFT
               : icon && !strcmp(icon, "chevron_right") ? LAYER_ICON_CHEVRON_RIGHT
               : LAYER_ICON_NONE,
+        .filter = filter && !strcmp(filter, "blur") ? LAYER_FILTER_BLUR
+                                                    : LAYER_FILTER_NONE,
         .fill = object_color(ctx, o, "fill", color_from_hex("#ffffff")),
         .border = object_color(ctx, o, "border", color_from_hex("#111111")),
         .label_color = object_color(ctx, o, "labelColor", color_from_hex("#111111")),
@@ -1199,7 +1204,7 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
-    free(key); free(label); free(hit); free(metric); free(icon);
+    free(key); free(label); free(hit); free(metric); free(icon); free(filter);
     return JSValueMakeBoolean(ctx, ok);
 }
 
@@ -1349,13 +1354,26 @@ static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_layers_discard(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeNumber(ctx, 0);
+    char* prefix = jsvalue_to_cstring(ctx, args[0]);
+    int removed = layer_engine_discard_prefix(b->layers, active_layer_owner(b), prefix);
+    free(prefix);
+    return JSValueMakeNumber(ctx, removed);
+}
+
 static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
     set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
+    set_prop_number(ctx, result, "capacity", layer_engine_capacity());
     set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
     set_prop_number(ctx, result, "fps", b && b->layers ? layer_engine_fps(b->layers) : 0);
+    set_prop_number(ctx, result, "p95Ms", b && b->layers ? layer_engine_p95_ms(b->layers) : 0);
+    set_prop_number(ctx, result, "worstMs", b && b->layers ? layer_engine_worst_ms(b->layers) : 0);
     set_prop_bool(ctx, result, "gpu", b && b->layers ? layer_engine_gpu_ready(b->layers) : 0);
     return result;
 }
@@ -3936,6 +3954,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "swipeEnd", js_layers_swipe_end);
     register_func(ctx, layers, "swipeHeader", js_layers_swipe_header);
     register_func(ctx, layers, "swipeMove", js_layers_swipe_move);
+    register_func(ctx, layers, "discard", js_layers_discard);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
     set_prop_value(ctx, env, "layers", layers);

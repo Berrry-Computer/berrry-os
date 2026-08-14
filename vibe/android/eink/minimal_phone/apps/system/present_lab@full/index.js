@@ -10,7 +10,8 @@ var DEMOS = [
   { title: 'Magnetic Field', action: 'Pulse', copy: 'Eight cached chips spring between two magnetic rings.' },
   { title: 'Cascade', action: 'Deal', copy: 'Fifteen layers reorder visually without rebuilding contents.' },
   { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' },
-  { title: 'Depth Warp', action: 'Warp', copy: 'Near shards snap past while distant layers drift toward one focus.' }
+  { title: 'Depth Warp', action: 'Warp', copy: 'Near shards snap past while distant layers drift toward one focus.' },
+  { title: 'Layer Storm', action: 'Stress', copy: 'Forty-eight overlapping blended quads expose the fill-rate knee and frame-time tail.' }
 ];
 
 var CONSTELLATION = [
@@ -77,6 +78,7 @@ module.exports = {
             });
             // Render the neighbor now, while the finger is still down. The
             // compositor retained the outgoing scene before this state change.
+            self._discardPageBody(env, s.demoPage);
             s.demoPage = dragTo;
             return claimed(true);
           }
@@ -104,14 +106,15 @@ module.exports = {
 
       if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right')) {
         var flingStep = swipe.dir === 'left' ? 1 : -1;
+        var flingFrom = s.demoPage;
         if (canSceneSwipe &&
             env.layers.swipe(0, swipeRegion.y, swipeRegion.h) &&
             env.layers.swipeReveal(flingStep) && env.layers.swipeEnd(flingStep)) {
-          var flingFrom = s.demoPage;
           var flingTo = ((flingFrom + flingStep) % DEMOS.length + DEMOS.length) % DEMOS.length;
           env.cache('presentLabHeaderTransition', {
             from: flingFrom, to: flingTo, direction: flingStep, interactive: true
           });
+          self._discardPageBody(env, flingFrom);
           s.demoPage = flingTo;
           return claimed(true);
         }
@@ -135,6 +138,7 @@ module.exports = {
           env.cache('presentLabHeaderTransition', {
             from: beforePage, to: s.demoPage, direction: forward ? 1 : -1, cancel: false
           });
+          self._discardPageBody(env, beforePage);
         }
         return { handled: true, repaint: nav.changed };
       }
@@ -146,6 +150,7 @@ module.exports = {
         if (changed) env.cache('presentLabHeaderTransition', {
           from: s.demoPage, to: next, direction: next > s.demoPage ? 1 : -1, cancel: false
         });
+        if (changed) self._discardPageBody(env, s.demoPage);
         s.demoPage = next;
         return { handled: true, repaint: changed };
       }
@@ -211,6 +216,19 @@ module.exports = {
         return claimed(false);
       }
 
+      if (hit.indexOf('storm:') === 0) {
+        var si = parseInt(hit.slice(6), 10) || 0;
+        var sf = self._frame(env);
+        var sp = env.layers.present('storm:' + si);
+        env.layers.to('storm:' + si, {
+          cx: sf.x + sf.w / 2, cy: sf.y + sf.h / 2,
+          scale: 6.2, opacity: 0.18,
+          rotation: (sp ? sp.rotation : 0) + 360,
+          duration: 1200, ease: 'spring'
+        });
+        return claimed(false);
+      }
+
       if (hit === 'model:present') return self._retargetModel(env);
       return false;
     });
@@ -222,7 +240,8 @@ module.exports = {
     else if (page === 1) this._pulseMagnet(env);
     else if (page === 2) this._dealCascade(env);
     else if (page === 3) return this._retargetModel(env);
-    else this._warpDepth(env);
+    else if (page === 4) this._warpDepth(env);
+    else this._gustStorm(env);
     env.log('present_lab: native action page=' + page);
     return claimed(false);
   },
@@ -232,6 +251,12 @@ module.exports = {
       x: PAD, y: uiHeaderTopInset(env) + 150,
       w: env.w - PAD * 2, h: env.h - uiHeaderTopInset(env) - 330
     };
+  },
+
+  _discardPageBody(env, page) {
+    if (!env.layers || typeof env.layers.discard !== 'function') return 0;
+    var prefixes = ['const:', 'magnet:', 'cascade:', 'model:', 'depth:', 'storm:'];
+    return env.layers.discard(prefixes[page] || '');
   },
 
   _constellationLayout(env) {
@@ -401,6 +426,28 @@ module.exports = {
     });
   },
 
+  _gustStorm(env) {
+    var phase = (env.cache('presentLabStormPhase') || 0) + 1;
+    env.cache('presentLabStormPhase', phase);
+    var f = this._frame(env);
+    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    for (var i = 0; i < 48; i++) {
+      var a = phase * 0.83 + i * 1.91;
+      var p = env.layers.present('storm:' + i);
+      env.layers.to('storm:' + i, {
+        cx: cx + Math.sin(a) * f.w * 0.12,
+        cy: cy + Math.cos(a * 1.17) * f.h * 0.16,
+        rotation: (p ? p.rotation : 0) + (i % 2 ? -1 : 1) * (190 + i % 7 * 23),
+        scale: 3.2 + ((i * 7 + phase) % 8) * 0.27,
+        opacity: 0.055 + ((i * 5 + phase) % 7) * 0.010,
+        duration: 12000 + (i % 8) * 120,
+        ease: i % 5 === 0 ? 'spring' : 'ease'
+      });
+    }
+    env.log('present_lab: storm stress phase=' + phase +
+            ' movers=48 filter=blur25 estimated_overdraw=16x');
+  },
+
   render(ctx, env) {
     env.log('present_lab: JS render page=' + (env.state.demoPage || 0));
     ctx.clear('#FAFAF7');
@@ -437,7 +484,8 @@ module.exports = {
     else if (page === 1) this._drawMagnet(ctx, env);
     else if (page === 2) this._drawCascade(ctx, env);
     else if (page === 3) this._drawModelPresent(ctx, env);
-    else this._drawDepthWarp(ctx, env);
+    else if (page === 4) this._drawDepthWarp(ctx, env);
+    else this._drawLayerStorm(ctx, env);
 
     ctx.setFont(FONT.small);
     ctx.setColor('#555555');
@@ -449,7 +497,7 @@ module.exports = {
     }
 
     ctx.setColor('#111111');
-    this._drawFps(ctx, env, titleY);
+    this._drawFps(ctx, env, titleY, page);
     var pagerTransition = env.cache('presentLabHeaderTransition');
     drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY,
                       env.w - PAD * 2, pagerH,
@@ -639,8 +687,10 @@ module.exports = {
     }
   },
 
-  _drawFps(ctx, env, titleY) {
-    var w = clamp(Math.round(FONT.small * 4.6), 116, 168);
+  _drawFps(ctx, env, titleY, page) {
+    var perf = page === 5;
+    var w = perf ? clamp(Math.round(FONT.small * 9.2), 220, 300)
+                 : clamp(Math.round(FONT.small * 4.6), 116, 168);
     var h = clamp(Math.round(FONT.small * 1.55), 42, 64);
     var cx = env.w - PAD - w / 2;
     var cy = titleY + FONT.title / 2;
@@ -655,8 +705,9 @@ module.exports = {
     env.layers.card('chrome:fps', {
       cx: cx, cy: cy, w: w, h: h, radius: Math.round(h / 2),
       fill: '#111111', border: '#111111',
-      label: '-- FPS', labelColor: '#FFFFFF', fontSize: FONT.tiny,
-      metric: 'fps', z: 29000
+      label: perf ? '-- FPS  P95 --ms' : '-- FPS',
+      labelColor: '#FFFFFF', fontSize: FONT.tiny,
+      metric: perf ? 'perf' : 'fps', z: 29000
     });
   },
 
@@ -814,6 +865,52 @@ module.exports = {
       fill: '#111111', border: '#111111', z: 95
     });
     if (fresh) this._warpDepth(env);
+  },
+
+  _drawLayerStorm(ctx, env) {
+    var f = this._frame(env);
+    var cellW = f.w / 8, cellH = f.h / 6;
+    ctx.setColor('#D4D4CE');
+    for (var col = 1; col < 8; col++)
+      ctx.drawLine(f.x + col * cellW, f.y, f.x + col * cellW, f.y + f.h);
+    for (var row = 1; row < 6; row++)
+      ctx.drawLine(f.x, f.y + row * cellH, f.x + f.w, f.y + row * cellH);
+
+    var tileW = clamp(Math.round(f.w * 0.23), 160, 240);
+    var tileH = clamp(Math.round(f.h * 0.095), 110, 180);
+    var fresh = !env.layers.present('storm:0');
+    var declared = 0;
+    for (var i = 0; i < 48; i++) {
+      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
+      var c = i % 8, r = Math.floor(i / 8);
+      if (env.layers.card('storm:' + i, {
+        cx: f.x + (c + 0.5) * cellW,
+        cy: f.y + (r + 0.5) * cellH,
+        w: tileW, h: tileH, radius: 18,
+        fill: colors[0], border: colors[1],
+        label: '', labelColor: '#111111',
+        scale: 0.42, opacity: 0.12,
+        filter: 'blur',
+        hit: 'storm:' + i, z: 100 + i
+      })) declared++;
+    }
+    ctx.setColor('#555555');
+    ctx.setFont(FONT.tiny);
+    ctx.fillText('48 QUADS  /  25-TAP FILTER  /  ~16x FILL', f.x + GAP, f.y + GAP);
+    // discard() normally makes room before a page transition render. Keep a
+    // one-frame refill as a compatibility fallback for older/host layer APIs
+    // and direct renders that begin with unrelated retained nodes at capacity.
+    var refill = env.cache('presentLabStormRefill');
+    if (declared < 48) {
+      if (!refill) env.timeout(16);
+      env.cache('presentLabStormRefill', true);
+    } else {
+      if (refill) env.cache('presentLabStormRefill', null);
+      if (fresh || refill) this._gustStorm(env);
+      var stats = env.layers.stats();
+      env.log('present_lab: storm ready movers=' + declared +
+              ' layers=' + stats.count + '/' + stats.capacity);
+    }
   },
 
   destroy(env) {

@@ -34,6 +34,7 @@ typedef struct {
     int w, h, radius, font_size, z;
     int metric;
     int icon;
+    int filter;
     uint32_t fill, border, label_color;
     const char* label;
     const char* hit;
@@ -43,12 +44,18 @@ typedef struct {
 enum {
     LAYER_METRIC_NONE = 0,
     LAYER_METRIC_FPS = 1,
+    LAYER_METRIC_PERF = 2,
 };
 
 enum {
     LAYER_ICON_NONE = 0,
     LAYER_ICON_CHEVRON_LEFT = 1,
     LAYER_ICON_CHEVRON_RIGHT = 2,
+};
+
+enum {
+    LAYER_FILTER_NONE = 0,
+    LAYER_FILTER_BLUR = 1,
 };
 
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
@@ -60,6 +67,8 @@ int layer_engine_card(LayerEngine* engine, const char* owner, const char* key,
 int layer_engine_to(LayerEngine* engine, const char* owner, const char* key,
                     const LayerTarget* target, int64_t now_ms);
 void layer_engine_clear_owner(LayerEngine* engine, const char* owner);
+int layer_engine_discard_prefix(LayerEngine* engine, const char* owner,
+                                const char* prefix);
 int layer_engine_needs_frame(const LayerEngine* engine);
 void layer_engine_restore_base(LayerEngine* engine);
 void layer_engine_capture_and_composite(LayerEngine* engine, int64_t now_ms);
@@ -88,6 +97,9 @@ int layer_engine_swipe_move(LayerEngine* engine, const char* owner,
 int layer_engine_take_repaint(LayerEngine* engine);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
+float layer_engine_p95_ms(const LayerEngine* engine);
+float layer_engine_worst_ms(const LayerEngine* engine);
+int layer_engine_capacity(void);
 /* Android fast-refresh backend. The CPU framebuffer remains the immediate
  * base; GL uploads it after a JS render and transforms cached layer textures
  * until the next one. All functions fall back cleanly when EGL is unavailable. */

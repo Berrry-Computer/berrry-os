@@ -13,6 +13,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define MAX_LAYERS 64
+#define MAX_FRAME_SAMPLES 128
 #define KEY_LEN 64
 #define HIT_LEN 64
 #define OWNER_LEN 256
@@ -32,7 +33,7 @@ typedef struct {
     char key[KEY_LEN];
     char hit[HIT_LEN];
     char label[96];
-    int w, h, radius, font_size, z, metric, icon;
+    int w, h, radius, font_size, z, metric, icon, filter;
     uint32_t fill, border, label_color;
     uint32_t content_hash;
     uint32_t* texture;
@@ -70,6 +71,13 @@ struct LayerEngine {
     int fps_window_frames;
     float fps;
     int fps_label;
+    int frame_samples[MAX_FRAME_SAMPLES];
+    int frame_sample_count;
+    float frame_p95_ms;
+    float frame_worst_ms;
+    int frame_p95_label;
+    int frame_worst_label;
+    int metric_count_label;
     ANativeWindow* gpu_window;
     EGLDisplay egl_display;
     EGLSurface egl_surface;
@@ -81,6 +89,8 @@ struct LayerEngine {
     GLint gpu_uv;
     GLint gpu_sampler;
     GLint gpu_opacity;
+    GLint gpu_filter;
+    GLint gpu_texel;
     int gpu_base_w, gpu_base_h;
     int gpu_ready;
     float swipe_x;
@@ -126,6 +136,7 @@ static uint32_t card_hash(const LayerCardSpec* c) {
     h = hash_bytes(h, &c->font_size, sizeof(c->font_size));
     h = hash_bytes(h, &c->metric, sizeof(c->metric));
     h = hash_bytes(h, &c->icon, sizeof(c->icon));
+    h = hash_bytes(h, &c->filter, sizeof(c->filter));
     h = hash_bytes(h, &c->fill, sizeof(c->fill));
     h = hash_bytes(h, &c->border, sizeof(c->border));
     h = hash_bytes(h, &c->label_color, sizeof(c->label_color));
@@ -318,11 +329,14 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
     if (created || h != l->content_hash) {
         l->w = c->w; l->h = c->h; l->radius = c->radius;
         l->font_size = c->font_size > 0 ? c->font_size : 24;
-        l->metric = c->metric; l->icon = c->icon;
+        l->metric = c->metric; l->icon = c->icon; l->filter = c->filter;
         l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
         snprintf(l->label, sizeof(l->label), "%s", c->label ? c->label : "");
         if (l->metric == LAYER_METRIC_FPS && e->fps_label > 0)
             snprintf(l->label, sizeof(l->label), "%d FPS", e->fps_label);
+        else if (l->metric == LAYER_METRIC_PERF && e->fps_label > 0)
+            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  P95 %dms",
+                     e->count, e->fps_label, e->frame_p95_label);
         l->content_hash = h;
         rebuild_texture(e, l);
         e->dirty = 1;
@@ -391,6 +405,29 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->repaint_requested = 0;
     e->swipe_cleanup_on_render = 0;
     e->swipe_link_count = 0;
+}
+
+/* Drop a subset of one widget's retained nodes without disturbing a captured
+ * page-swipe snapshot. A heavy outgoing scene can release its body textures
+ * after reveal(), leaving capacity for the incoming page while the snapshot
+ * continues to represent those pixels through settle or cancellation. */
+int layer_engine_discard_prefix(LayerEngine* e, const char* owner,
+                                const char* prefix) {
+    if (!e || !owner || !prefix || !*prefix) return 0;
+    size_t prefix_len = strlen(prefix);
+    int removed = 0;
+    for (int i = e->count - 1; i >= 0; i--) {
+        Layer* l = &e->layers[i];
+        if (strcmp(l->owner, owner) || strncmp(l->key, prefix, prefix_len)) continue;
+        gpu_delete_layer_texture(e, l);
+        free(l->texture);
+        if (i + 1 < e->count) memmove(&e->layers[i], &e->layers[i + 1],
+                                      (size_t)(e->count - i - 1) * sizeof(Layer));
+        e->count--;
+        removed++;
+    }
+    if (removed) e->dirty = 1;
+    return removed;
 }
 
 int layer_engine_needs_frame(const LayerEngine* e) {
@@ -464,31 +501,67 @@ static void composite_layer(LayerEngine* e, Layer* l) {
  * near-zero FPS. Metric layers rebuild their tiny cached texture only when the
  * rounded value changes; JavaScript never polls and never drives this meter. */
 static int sample_fps(LayerEngine* e, int64_t now_ms) {
-    if (e->fps_last_frame_ms && now_ms - e->fps_last_frame_ms > 500) {
+    int64_t interval = e->fps_last_frame_ms ? now_ms - e->fps_last_frame_ms : 0;
+    if (interval > 500) {
         e->fps_window_start_ms = now_ms;
         e->fps_window_frames = 0;
+        e->frame_sample_count = 0;
+        interval = 0;
     }
+    if (interval > 0 && e->frame_sample_count < MAX_FRAME_SAMPLES)
+        e->frame_samples[e->frame_sample_count++] = (int)interval;
     e->fps_last_frame_ms = now_ms;
     if (!e->fps_window_start_ms) e->fps_window_start_ms = now_ms;
     e->fps_window_frames++;
     int64_t elapsed = now_ms - e->fps_window_start_ms;
     if (elapsed < 500) return 0;
 
-    /* N samples span N-1 frame intervals. Counting the first sample as a full
-     * interval reports ~62-64 on a 60 Hz panel for a 500ms window. */
-    int intervals = e->fps_window_frames > 1 ? e->fps_window_frames - 1 : 0;
-    e->fps = elapsed > 0 ? (float)intervals * 1000.0f / (float)elapsed : 0.0f;
+    int ordered[MAX_FRAME_SAMPLES];
+    int sample_count = e->frame_sample_count;
+    /* These are actual intervals since fps_window_start_ms. The first window
+     * begins without one, while every reset leaves the current frame as the
+     * next window's boundary. Using frame count minus one therefore
+     * under-reports all later windows. */
+    e->fps = elapsed > 0 ? (float)sample_count * 1000.0f / (float)elapsed : 0.0f;
+    if (sample_count > 0) {
+        memcpy(ordered, e->frame_samples, (size_t)sample_count * sizeof(int));
+        for (int i = 1; i < sample_count; i++) {
+            int value = ordered[i], j = i - 1;
+            while (j >= 0 && ordered[j] > value) {
+                ordered[j + 1] = ordered[j];
+                j--;
+            }
+            ordered[j + 1] = value;
+        }
+        int p95_i = (sample_count * 95 + 99) / 100 - 1;
+        if (p95_i < 0) p95_i = 0;
+        if (p95_i >= sample_count) p95_i = sample_count - 1;
+        e->frame_p95_ms = (float)ordered[p95_i];
+        e->frame_worst_ms = (float)ordered[sample_count - 1];
+    }
     e->fps_window_start_ms = now_ms;
     e->fps_window_frames = 0;
+    e->frame_sample_count = 0;
     int rounded = (int)floorf(e->fps + 0.5f);
-    if (rounded == e->fps_label) return 0;
+    int p95_rounded = (int)floorf(e->frame_p95_ms + 0.5f);
+    int worst_rounded = (int)floorf(e->frame_worst_ms + 0.5f);
+    if (rounded == e->fps_label && p95_rounded == e->frame_p95_label &&
+        worst_rounded == e->frame_worst_label && e->count == e->metric_count_label)
+        return 0;
     e->fps_label = rounded;
+    e->frame_p95_label = p95_rounded;
+    e->frame_worst_label = worst_rounded;
+    e->metric_count_label = e->count;
 
     int changed = 0;
     for (int i = 0; i < e->count; i++) {
         Layer* l = &e->layers[i];
-        if (l->metric != LAYER_METRIC_FPS) continue;
-        snprintf(l->label, sizeof(l->label), "%d FPS", rounded);
+        if (l->metric == LAYER_METRIC_FPS)
+            snprintf(l->label, sizeof(l->label), "%d FPS", rounded);
+        else if (l->metric == LAYER_METRIC_PERF)
+            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  P95 %dms",
+                     e->count, rounded, p95_rounded);
+        else continue;
         rebuild_texture(e, l);
         changed = 1;
     }
@@ -646,6 +719,12 @@ int layer_engine_count(const LayerEngine* e) { return e ? e->count : 0; }
 
 float layer_engine_fps(const LayerEngine* e) { return e ? e->fps : 0.0f; }
 
+float layer_engine_p95_ms(const LayerEngine* e) { return e ? e->frame_p95_ms : 0.0f; }
+
+float layer_engine_worst_ms(const LayerEngine* e) { return e ? e->frame_worst_ms : 0.0f; }
+
+int layer_engine_capacity(void) { return MAX_LAYERS; }
+
 static GLuint compile_shader(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, NULL);
@@ -672,8 +751,21 @@ static int create_gpu_program(LayerEngine* e) {
         "precision mediump float;\n"
         "uniform sampler2D u_tex;\n"
         "uniform float u_opacity;\n"
+        "uniform float u_filter;\n"
+        "uniform vec2 u_texel;\n"
         "varying vec2 v_uv;\n"
-        "void main(){ vec4 c=texture2D(u_tex,v_uv); gl_FragColor=vec4(c.rgb,c.a*u_opacity); }\n";
+        "void main(){\n"
+        " vec4 c=texture2D(u_tex,v_uv);\n"
+        " if(u_filter>0.5){\n"
+        "  c=vec4(0.0);\n"
+        "  for(int iy=-2;iy<=2;iy++){\n"
+        "   for(int ix=-2;ix<=2;ix++){\n"
+        "    c+=texture2D(u_tex,v_uv+vec2(float(ix),float(iy))*u_texel*1.5)*0.04;\n"
+        "   }\n"
+        "  }\n"
+        " }\n"
+        " gl_FragColor=vec4(c.rgb,c.a*u_opacity);\n"
+        "}\n";
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_source);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
     if (!vs || !fs) { if (vs) glDeleteShader(vs); if (fs) glDeleteShader(fs); return 0; }
@@ -695,6 +787,8 @@ static int create_gpu_program(LayerEngine* e) {
     e->gpu_uv = glGetAttribLocation(e->gpu_program, "a_uv");
     e->gpu_sampler = glGetUniformLocation(e->gpu_program, "u_tex");
     e->gpu_opacity = glGetUniformLocation(e->gpu_program, "u_opacity");
+    e->gpu_filter = glGetUniformLocation(e->gpu_program, "u_filter");
+    e->gpu_texel = glGetUniformLocation(e->gpu_program, "u_texel");
     return 1;
 }
 
@@ -814,13 +908,18 @@ static int upload_layer(Layer* l) {
 }
 
 static void draw_texture_uv(LayerEngine* e, GLuint texture, const GLfloat pos[8],
-                            const GLfloat uv[8], float opacity, int blend) {
+                            const GLfloat uv[8], float opacity, int blend,
+                            int filter, int texture_w, int texture_h) {
     if (blend) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     } else glDisable(GL_BLEND);
     glBindTexture(GL_TEXTURE_2D, texture);
     glUniform1f(e->gpu_opacity, opacity);
+    glUniform1f(e->gpu_filter, filter == LAYER_FILTER_BLUR ? 1.0f : 0.0f);
+    glUniform2f(e->gpu_texel,
+                texture_w > 0 ? 1.0f / texture_w : 0.0f,
+                texture_h > 0 ? 1.0f / texture_h : 0.0f);
     glVertexAttribPointer((GLuint)e->gpu_pos, 2, GL_FLOAT, GL_FALSE, 0, pos);
     glVertexAttribPointer((GLuint)e->gpu_uv, 2, GL_FLOAT, GL_FALSE, 0, uv);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -829,7 +928,8 @@ static void draw_texture_uv(LayerEngine* e, GLuint texture, const GLfloat pos[8]
 static void draw_texture(LayerEngine* e, GLuint texture, const GLfloat pos[8],
                          float opacity, int blend) {
     static const GLfloat uv[8] = { 0,0, 0,1, 1,0, 1,1 };
-    draw_texture_uv(e, texture, pos, uv, opacity, blend);
+    draw_texture_uv(e, texture, pos, uv, opacity, blend,
+                    LAYER_FILTER_NONE, 0, 0);
 }
 
 static void full_scene_vertices(const LayerEngine* e, float offset_x, GLfloat out[8]) {
@@ -889,7 +989,9 @@ static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
             if ((l->gpu_dirty || !l->gpu_texture) && !upload_layer(l)) continue;
             GLfloat pos[8];
             layer_vertices(e, l, offset_x, pos);
-            draw_texture(e, l->gpu_texture, pos, l->present[4], 1);
+            static const GLfloat layer_uv[8] = { 0,0, 0,1, 1,0, 1,1 };
+            draw_texture_uv(e, l->gpu_texture, pos, layer_uv,
+                            l->present[4], 1, l->filter, l->w, l->h);
         }
     }
 }
@@ -943,7 +1045,8 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
          * CPU-uploaded textures store the visual top there. Flip only the
          * copied outgoing scene when drawing it back. */
         static const GLfloat copied_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
-        draw_texture_uv(e, e->gpu_swipe_texture, old_pos, copied_uv, 1.0f, 0);
+        draw_texture_uv(e, e->gpu_swipe_texture, old_pos, copied_uv, 1.0f, 0,
+                        LAYER_FILTER_NONE, 0, 0);
         float incoming_x = e->swipe_x + e->swipe_direction * e->fb->w;
         gpu_draw_scene(e, incoming_x, include_layers, 0);
     } else if (swipe_visible) {

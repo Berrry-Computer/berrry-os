@@ -4226,7 +4226,12 @@ static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
     (void)this_val; (void)argc; (void)argv;
     JSValue out = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, out, "count", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "capacity", JS_NewInt32(ctx, 64));
     JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "fps", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "p95Ms", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "worstMs", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, 0));
     return out;
 }
 
@@ -7477,6 +7482,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, layers, "card", JS_NewCFunction(ctx, js_env_layers_true, "card", 2));
     JS_SetPropertyStr(ctx, layers, "to", JS_NewCFunction(ctx, js_env_layers_true, "to", 2));
     JS_SetPropertyStr(ctx, layers, "present", JS_NewCFunction(ctx, js_env_layers_present, "present", 1));
+    JS_SetPropertyStr(ctx, layers, "discard", JS_NewCFunction(ctx, js_env_layers_clear, "discard", 1));
     JS_SetPropertyStr(ctx, layers, "clear", JS_NewCFunction(ctx, js_env_layers_clear, "clear", 0));
     JS_SetPropertyStr(ctx, layers, "stats", JS_NewCFunction(ctx, js_env_layers_stats, "stats", 0));
     JS_SetPropertyStr(ctx, env, "layers", layers);

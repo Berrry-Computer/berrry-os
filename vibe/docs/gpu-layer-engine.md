@@ -26,6 +26,11 @@ env.layers.swipeHeader(a,b,dir,lift)
 env.layers.swipeMove(key,fromX,fromY,toX,toY[,fromA,toA,fromS,toS])
                                   move one stable chrome layer from its old
                                   layout/style state to its new one on that timeline
+env.layers.discard(prefix)        release matching live nodes without cancelling
+                                  an already-captured page-swipe snapshot
+env.layers.stats()                count/capacity, backend, FPS, p95/worst frame ms
+card metric: 'perf'               native-updated "FPS / P95" texture; JS does not poll
+card filter: 'blur'               GLES 25-tap box filter (software currently unfiltered)
 env.layers.clear()                release this widget's retained nodes
 
 GLES compositor                  base texture + cached layer textures/quads
@@ -35,7 +40,7 @@ PRESENT hit testing               inverse transform, then legacy-zone fallback
 render liveness                   layers not declared by a full render are freed
 ```
 
-`app.present_lab@full()` is the end-to-end proof: five page-controlled demos
+`app.present_lab@full()` is the end-to-end proof: six page-controlled demos
 change only native targets (`claimed(false)`), cards continue moving while JS
 sleeps, taps resolve against current PRESENT transforms, and horizontal page
 drags move the clipped page viewport under the finger while header and pager
@@ -52,17 +57,36 @@ the same swipe. At a physical footer, each arrow stays inside the measured
 corner-safe layout while its target and DOWN surface span a full screen half;
 the target also extends through the bottom edge. DOWN crossfades to that black
 side surface with a white glyph, and UP crossfades back. The surface is
-retained, so it cannot get baked into the immediate base and remain stuck. On Android, a
-full JS render uploads one immediate-mode base texture plus any dirty card
+retained, so it cannot get baked into the immediate base and remain stuck. On
+Android, a full JS render uploads one immediate-mode base texture plus any dirty card
 textures; following frames update transforms and draw cached textured quads.
 The fifth Depth Warp page batches one focus change into twelve retained shards:
 far, middle, and near bands use different displacement, scale, opacity, spring,
 and duration targets, making native-only parallax visible after JS goes idle.
-The attached 1084x2412 90Hz LCD device follows native swap cadence (roughly
-90 FPS) versus 40-45 for software. An earlier fixed 16ms gate measured 60-63
-FPS but alternated 11/22ms presentation gaps and made touch tracking visibly
-jitter; `eglSwapInterval(1)` is now the only fast-path pacing clock. E-ink/host
-execution retains static/software behavior.
+The sixth Layer Storm page runs 48 large overlapping textures for roughly
+twelve seconds; each GLES quad applies a real 25-tap blur, for about 16x
+geometric overdraw and substantially higher texture-sampling pressure. With
+navbar and pager chrome it holds 59 of 64 layer slots. The transition captures
+outgoing pixels, then discards only that page's live body prefix so all 48
+incoming textures fit on the first frame; cancellation can still show the
+snapshot and recreates the original body at cleanup. Its native metric badge
+reports retained layer count, average compositor FPS, and rolling p95 frame
+interval without adding a JS timer or repaint.
+
+On the attached 1084x2412 90Hz LCD, the unfiltered and 9-tap variants both
+held panel cadence. The 25-tap page crosses the measured knee: the in-app badge
+reports about 51 FPS / 21ms p95, while SurfaceFlinger measured 50.6 FPS,
+19.76ms mean, 22.66ms p95, and 22.70ms worst over 125 active intervals. The
+single initial idle gap was excluded from that event-driven sample. This makes
+Layer Storm an actual GPU fill/filter benchmark rather than a scheduler demo.
+The software compositor sustained panel cadence for the earlier small-card
+transform test (89.8 FPS, 11.13ms mean, 11.68ms p95, 12.16ms worst), but does
+not yet implement the blur filter. Full-page software translation remains
+substantially heavier
+(roughly 40-45 FPS), which is why both paths matter. An earlier fixed 16ms gate
+measured 60-63 FPS but alternated 11/22ms presentation gaps and made touch
+tracking visibly jitter; `eglSwapInterval(1)` is now the only fast-path pacing
+clock. E-ink/host execution retains static/software behavior.
 
 Low-frame-rate motion can be exercised on Android without changing the panel
 mode or animation durations:
