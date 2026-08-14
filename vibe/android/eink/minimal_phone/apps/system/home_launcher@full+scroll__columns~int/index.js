@@ -599,6 +599,7 @@ module.exports = {
     var now = env.system ? env.system.time : new Date();
     var fullDateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var shortDateStr = _daysShort[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
+    var compactDateStr = _months[now.getMonth()] + ' ' + now.getDate();  // weekday dropped for tight lanes beside a cutout
     var hours = now.getHours();
     var minutes = now.getMinutes();
     var h12 = hours % 12 || 12;
@@ -619,42 +620,46 @@ module.exports = {
       batm = ctx.measureText(batStr);
       batX = W - batm.width - statusRight;
     }
-    var timeX = Math.floor((W - timeM.width) / 2);
+    var timeRightLimit = batStr ? batX - GAP : W - statusRight;
     var cutout = uiScreenCutout(env);
     var cutoutHitsStatus = cutout && cutout.top < y + statusH && cutout.bottom > y;
-    var dateLimit = timeX - GAP;
-    if (cutoutHitsStatus) {
-      var leftLimit = cutout.left - GAP;
-      var rightStart = cutout.right + GAP;
-      var leftTimeX = leftLimit - timeM.width;
-      var rightLimit = batStr ? batX - GAP : W - statusRight;
-      var fullDateW = ctx.measureText(fullDateStr).width;
-      // Prefer one complete label per lane. On the A142 this yields
-      // "Thu, Aug 13  [camera]  3:36 AM  100%" with no truncation.
-      if (fullDateW + GAP + timeM.width <= leftLimit - statusLeft) {
-        timeX = leftTimeX;
-        dateLimit = timeX - GAP;
-      } else if (rightStart + timeM.width <= rightLimit) {
-        timeX = rightStart;
-        dateLimit = leftLimit;
-      } else if (leftTimeX >= statusLeft) {
-        timeX = leftTimeX;
-        dateLimit = timeX - GAP;
+
+    // Time: prefer screen-centered. A cutout only forces a move when the
+    // centered glyphs would actually overlap it (an off-center cutout, like
+    // the Minimal Phone's at x=97..154, leaves the centered time untouched).
+    var timeX = Math.floor((W - timeM.width) / 2);
+    if (cutoutHitsStatus &&
+        timeX < cutout.right + GAP && timeX + timeM.width > cutout.left - GAP) {
+      if (cutout.right + GAP + timeM.width <= timeRightLimit) {
+        timeX = cutout.right + GAP;                       // clear to the right of the cutout
+      } else if (cutout.left - GAP - timeM.width >= statusLeft) {
+        timeX = cutout.left - GAP - timeM.width;          // else to the left
       } else {
-        timeX = Math.min(rightStart, rightLimit - timeM.width);
-        if (timeX < rightStart) timeX = rightStart;
-        dateLimit = leftLimit;
+        timeX = cutout.right + GAP;                       // best effort
       }
-    } else {
-      var timeRightLimit = batStr ? batX - GAP : W - statusRight;
-      if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
-      if (timeX < statusLeft) timeX = statusLeft;
-      dateLimit = timeX - GAP;
     }
-    var dateMaxW = Math.max(0, dateLimit - statusLeft);
-    var dateStr = ctx.measureText(fullDateStr).width <= dateMaxW ? fullDateStr : shortDateStr;
+    if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
+    if (timeX < statusLeft) timeX = statusLeft;
+
+    // Date: left-aligned region running up to the time. When a cutout splits
+    // that region, keep the wider clear sub-lane so the date isn't crammed
+    // into a sliver (which truncated "Friday, Aug 14" to "F...").
+    var dateX = statusLeft;
+    var dateLimit = timeX - GAP;
+    if (cutoutHitsStatus && dateLimit > cutout.left - GAP && dateX < cutout.right + GAP) {
+      var leftSub = (cutout.left - GAP) - dateX;
+      var rightSub = dateLimit - (cutout.right + GAP);
+      if (rightSub >= leftSub) dateX = cutout.right + GAP;
+      else dateLimit = cutout.left - GAP;
+    }
+    var dateMaxW = Math.max(0, dateLimit - dateX);
+    // Longest date format that fits: full (weekday) -> short (abbrev weekday)
+    // -> compact (no weekday) -> truncated.
+    var dateStr = ctx.measureText(fullDateStr).width <= dateMaxW ? fullDateStr
+                : ctx.measureText(shortDateStr).width <= dateMaxW ? shortDateStr
+                : compactDateStr;
     dateStr = _fitText(ctx, dateStr, dateMaxW);
-    if (dateStr) ctx.fillText(dateStr, statusLeft, y);
+    if (dateStr) ctx.fillText(dateStr, dateX, y);
     ctx.fillText(timeStr, timeX, y);
     if (batStr) {
       ctx.fillText(batStr, batX, y);
