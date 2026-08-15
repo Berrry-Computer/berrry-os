@@ -105,10 +105,17 @@ hit metadata, while its identical card pixels are stored and uploaded once.
 The particle z-run is submitted as one 16,368-instance draw; the complete frame
 currently takes eight draws including the immediate base and distinct chrome.
 Dragging inside the stage bends the field: each input sample patches a rotating
-2,048-particle window toward the finger with a distance-falloff, so successive
-samples sweep all 16,368 without ever exceeding the patch ring, and a tap
-bursts a 4,096 window away from the tapped particle's PRESENT position. Both
-run entirely from the input pulse — no JS render frame is involved. The action
+4,096-particle window toward the finger with a distance falloff, so successive
+samples sweep all 16,368 without ever exceeding the patch ring, and a tap bursts
+a 6,144 window away from the tapped particle's PRESENT position. Both run
+entirely from the input pulse — no JS render frame is involved. Particles the
+force does not reach are skipped rather than written, motion uses a 90ms ease
+while opacity lands instantly (a third animation record per particle costs as
+much as the two carrying the movement), and the pull stops at a floor radius
+instead of collapsing everything onto the finger — a collapsed field stacks
+thousands of blended quads on the same pixels and the per-tile blending
+serialises. The particle slot run is confirmed contiguous once, so a sweep is
+arithmetic rather than 4,096 hashed key lookups. The action
 animates 1,024 particles and toggles between a cadence/capacity mode
 and a deliberately dense 25-tap fill-rate stress mode. Software and host paths
 retain the former 48-quad version so the fallback remains practical. Its native
@@ -135,6 +142,31 @@ both move layers only. A `deps`-keyed counter badge is the single layer that
 repaints, so the page can show "REORDERS 9" beside "CPU CANVAS REPAINTS 1". Action callbacks are scoped
 by widget instance, so identical local component paths in two live widgets do
 not collide.
+
+Three engine costs surfaced while making the Storm page draggable, all of them
+invisible at small layer counts and decisive at 16K:
+
+- Releasing a layer scanned the whole animation array for its records. Tearing
+  down the page while tens of thousands of field animations were live was
+  O(layers x animations) — seconds of frozen UI thread. The field index already
+  maps (field, slot) to a record, so release is now O(fields) per layer.
+- The render worker held the engine mutex across `eglSwapBuffers`, which blocks
+  on display back pressure. Since the JS thread takes that same mutex for every
+  `card()`, `slot()`, `present()` and `commit()`, ordinary widget calls were
+  waiting on vsync. The swap now runs unlocked; the EGL context belongs to the
+  render thread and detach joins it.
+- Legacy cx/cy/scale/rotation/opacity were copied into the SoA arrays for every
+  layer every frame: ~8 scattered writes at a 64KB stride, measured at 3.5ms of
+  an 11ms budget for a 16K scene, nearly all of it for layers that had not
+  moved. Syncing only what the animation tick changed or what JS just
+  redeclared brought that to ~1.2ms.
+
+Measured on the same frame with the debug instrumentation: patch drain 0.0-0.35ms
+for ~3,000 patches, the animation tick 0.1-0.25ms for 25,000 live records, and
+the legacy sync 1.1-1.5ms. The animation tick is cheap; what is expensive is
+anything paid per layer per frame, and anything paid per animation *record* —
+which is why direct manipulation should patch with duration 0 or a short ease
+and only touch the layers the gesture actually reaches.
 
 On the attached 1084x2412 90Hz LCD, the 16,368-instance smooth mode holds panel
 cadence: the badge reports 90 FPS / 14ms p95 and SurfaceFlinger measured 91.06
