@@ -59,6 +59,10 @@ module.exports = {
       var swipe = env.input.swipe || {};
       var pageGesture = env.cache('presentLabPageGesture') || null;
       var swipeRegion = env.cache('presentLabSwipeRegion') || { y: 0, h: env.h };
+      // Who won this gesture on a toy page. Cleared the moment the finger is
+      // no longer down, so the next drag arbitrates from scratch.
+      var dragOwner = env.cache('presentLabDragOwner') || '';
+      if (!drag.active && dragOwner) env.cache('presentLabDragOwner', null);
       var canSceneSwipe = env.layers && typeof env.layers.swipe === 'function' &&
                           typeof env.layers.swipeReveal === 'function' &&
                           typeof env.layers.swipeEnd === 'function' &&
@@ -76,15 +80,27 @@ module.exports = {
         if (declarativeAction) return declarativeAction === true ? claimed(true) : declarativeAction;
       }
 
-      // Storm and Portal own the drag inside their stage: bending a field and
-      // steering a shader are the point of those pages, and both feed C
-      // directly without asking for a JS repaint. Paging still works from the
-      // chrome bands above and below the stage, the pager arrows and the keys.
+      // Storm and Portal want the drag inside their stage — bending a field and
+      // steering a shader are the point of those pages — but the stage is
+      // almost the whole screen, so handing it every drag left those two pages
+      // with no swipe paging at all. Arbitrate by direction instead: a
+      // decisive horizontal drag pages, anything else drives the toy, and
+      // whoever wins the first ~20px keeps the rest of the gesture.
       if (!pageGesture && drag.active && (page === 2 || page === 3) &&
           self._inStage(env, drag.startX, drag.startY)) {
-        if (page === 2) self._bendStorm(env, drag.x, drag.y);
-        else self._steerPortal(env, drag.x, drag.y);
-        return claimed(false);
+        var owner = env.cache('presentLabDragOwner');
+        if (!owner) {
+          var odx = (drag.x || 0) - (drag.startX || 0);
+          var ody = (drag.y || 0) - (drag.startY || 0);
+          if (Math.abs(odx) + Math.abs(ody) < 20) return claimed(false);
+          owner = Math.abs(odx) > Math.abs(ody) * 2 ? 'page' : 'toy';
+          env.cache('presentLabDragOwner', owner);
+        }
+        if (owner === 'toy') {
+          if (page === 2) self._bendStorm(env, drag.x, drag.y);
+          else self._steerPortal(env, drag.x, drag.y);
+          return claimed(false);
+        }
       }
 
       // Live horizontal paging is intentionally app-specific for now: it is a
@@ -133,19 +149,27 @@ module.exports = {
           s.demoPage = pageGesture.from;
         }
         env.cache('presentLabPageGesture', null);
+        // This gesture has now been spent on a page change. A fling event can
+        // still arrive for it in a later pulse — that used to commit a *second*
+        // page, so leaving a page by dragging could skip one. Remember which
+        // touch it belonged to; downX/downY only change on the next finger.
+        var spentTouch = env.input.touch || {};
+        env.cache('presentLabSpentDown',
+                  { x: spentTouch.downX, y: spentTouch.downY });
         // Cancellation keeps the existing outgoing/incoming pair alive until
         // C completes the return; the layer engine requests one cleanup JS
         // render afterwards. Repainting here would swap the neighbor mid-slide.
         return claimed(false);
       }
 
-      // A fling that began inside a gesture page's stage was already spent on
-      // that page's own verb; the swipe object carries no origin, so ask the
-      // touch where the finger went down.
+      // A fling the toy already claimed was spent on that page's own verb, and
+      // so was one whose drag already committed a page.
+      var spentDown = env.cache('presentLabSpentDown');
       var flingTouch = env.input.touch || {};
+      var flingSpent = !!spentDown && spentDown.x === flingTouch.downX &&
+                       spentDown.y === flingTouch.downY;
       if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right') &&
-          !((page === 2 || page === 3) &&
-            self._inStage(env, flingTouch.downX, flingTouch.downY))) {
+          dragOwner !== 'toy' && !flingSpent) {
         var flingStep = swipe.dir === 'left' ? 1 : -1;
         var flingFrom = s.demoPage;
         if (canSceneSwipe &&

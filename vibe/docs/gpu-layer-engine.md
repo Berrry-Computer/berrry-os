@@ -104,6 +104,13 @@ MODEL/PRESENT state, z order, and
 hit metadata, while its identical card pixels are stored and uploaded once.
 The particle z-run is submitted as one 16,368-instance draw; the complete frame
 currently takes eight draws including the immediate base and distinct chrome.
+The stage covers nearly the whole page, so the toy and page paging arbitrate by
+direction rather than by region: the first ~20px of a drag decide it — clearly
+horizontal goes to paging, anything else to the toy — and the winner keeps the
+rest of the gesture. A drag that commits a page also marks its touch spent, so
+the fling event that arrives afterwards cannot commit a second page (leaving a
+page by dragging used to skip one).
+
 Dragging inside the stage bends the field: each input sample patches a rotating
 4,096-particle window toward the finger with a distance falloff, so successive
 samples sweep all 16,368 without ever exceeding the patch ring, and a tap bursts
