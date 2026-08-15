@@ -4,8 +4,14 @@ A retained layer/animation engine for Vibe OS, modeled on Apple
 CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 
-Status: software vertical slice and first GLES backend built (August 2026);
-the fixed-buffer/render-thread architecture below remains the scaling target.
+Status: the usable non-Vulkan engine is implemented (August 2026): 16,384 slots, the
+24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JSC patch ring,
+active-only animation records, an AChoreographer render worker that exclusively
+owns EGL/GLES, shared/static texture handles, parented planar mat4 nodes, clips,
+PRESENT hit testing, software fallback, keyed declarative layout, and GLES3
+instancing. App-authored GLES command streams, render-to-texture surfaces, and
+the change-only declarative component tier are also live. Vulkan remains
+deliberately deferred.
 
 What exists now:
 
@@ -28,19 +34,40 @@ env.layers.swipeMove(key,fromX,fromY,toX,toY[,fromA,toA,fromS,toS])
                                   layout/style state to its new one on that timeline
 env.layers.discard(prefix)        release matching live nodes without cancelling
                                   an already-captured page-swipe snapshot
-env.layers.stats()                count/capacity, backend, FPS, p95/worst frame ms
+env.layers.stats()                count/capacity, backend, FPS, p95/worst frame ms,
+                                  draw calls, instance batches/count
 card metric: 'perf'               native-updated "FPS / P95" texture; JS does not poll
 card filter: 'blur'               GLES 25-tap box filter (software currently unfiltered)
 env.layers.clear()                release this widget's retained nodes
+env.layers.buffer/slot/commit     C-owned PATCH/PRESENT TypedArrays; one commit
+                                  for a changed field batch
+env.layers.grid(prefix,n,spec)    bulk identical-card allocation in one crossing
+env.layers.configure(key,spec)    parent, anchor, planar mat4 and clip
+env.layers.texture/useTexture     retained RGBA texture handles
+env.layers.paint(w,h,draw[,id])   one-shot ctx paint into a retained texture;
+                                  an existing handle is updated in place
+env.layers.gl.createBuffer        retained vertex data, uploaded by render worker
+env.layers.gl.createProgram       retained app shader program
+env.layers.gl.createSurface       FBO-backed compositor texture
+env.layers.gl.uniform             retained uniform-location handle
+layerGL(env)                      no-copy command/uniform encoder; one commit
+layout(env)                       change-only retained declaration; may return
+                                  an env.ui keyed component tree
+env.ui                            stacks, text, checkbox, rule, icon, image,
+                                  canvas, keys, deps, actions and transitions
+env.invalidate()                  schedule logical layout/render with no timer
 
-GLES compositor                  base texture + cached layer textures/quads
+GLES compositor                  base texture + ref-counted shared content;
+                                  identical consecutive z-runs are instanced
 software compositor              translate / scale / rotate / opacity fallback
 native frame path                 animates without calling widget JS
 PRESENT hit testing               inverse transform, then legacy-zone fallback
 render liveness                   layers not declared by a full render are freed
+retained store                    16,384 stable slots, free list, hashed owner/key
+z order                           cached until a layer is added/removed/reordered
 ```
 
-`app.present_lab@full()` is the end-to-end proof: six page-controlled demos
+`app.present_lab@full()` is the end-to-end proof: eight page-controlled demos
 change only native targets (`claimed(false)`), cards continue moving while JS
 sleeps, taps resolve against current PRESENT transforms, and horizontal page
 drags move the clipped page viewport under the finger while header and pager
@@ -63,22 +90,45 @@ textures; following frames update transforms and draw cached textured quads.
 The fifth Depth Warp page batches one focus change into twelve retained shards:
 far, middle, and near bands use different displacement, scale, opacity, spring,
 and duration targets, making native-only parallax visible after JS goes idle.
-The sixth Layer Storm page runs 48 large overlapping textures for roughly
-twelve seconds; each GLES quad applies a real 25-tap blur, for about 16x
-geometric overdraw and substantially higher texture-sampling pressure. With
-navbar and pager chrome it holds 59 of 64 layer slots. The transition captures
-outgoing pixels, then discards only that page's live body prefix so all 48
-incoming textures fit on the first frame; cancellation can still show the
-snapshot and recreates the original body at cleanup. Its native metric badge
-reports retained layer count, average compositor FPS, and rolling p95 frame
-interval without adding a JS timer or repaint.
+The sixth Layer Storm page now exercises the real capacity rather than stopping
+at the old backend limit. On GLES it declares 16,368 particle layers, leaving a
+small reserve for navbar/pager chrome; the measured scene contains 16,378-16,380
+live layers depending on transition chrome. Every particle has stable identity,
+MODEL/PRESENT state, z order, and
+hit metadata, while its identical card pixels are stored and uploaded once.
+The particle z-run is submitted as one 16,368-instance draw; the complete frame
+currently takes eight draws including the immediate base and distinct chrome.
+The action animates 1,024 particles and toggles between a cadence/capacity mode
+and a deliberately dense 25-tap fill-rate stress mode. Software and host paths
+retain the former 48-quad version so the fallback remains practical. Its native
+metric badge reports retained count, compositor FPS, and rolling p95 interval
+without adding a JS timer.
 
-On the attached 1084x2412 90Hz LCD, the unfiltered and 9-tap variants both
-held panel cadence. The 25-tap page crosses the measured knee: the in-app badge
-reports about 51 FPS / 21ms p95, while SurfaceFlinger measured 50.6 FPS,
-19.76ms mean, 22.66ms p95, and 22.70ms worst over 125 active intervals. The
-single initial idle gap was excluded from that event-driven sample. This makes
-Layer Storm an actual GPU fill/filter benchmark rather than a scheduler demo.
+The seventh Shader Portal page exercises the app-GL content path. JS creates a
+vertex buffer, shader program and 512x768 render surface once, then writes a
+small fixed-width command batch and uniform payload into C-owned rings. The
+render worker compiles/uploads/replays with its context current, paints the
+surface FBO, and the ordinary compositor treats its texture like any CPU card.
+It holds 90 FPS on the attached panel and correctly recreates programs, VBOs,
+FBOs and contents after an Android window/EGL teardown. App-GL state is
+explicitly isolated from compositor state; a hardware test caught and fixed a
+VBO binding leak that had corrupted ordinary quads after custom rendering.
+
+The eighth Reconcile Deck page exercises `layout(env)` and `env.ui`: a
+dependency-keyed CPU canvas, three stable keyed children, free FLIP-style
+reorder motion, explicit enter/exit transitions, and function-backed PRESENT
+hit targets. Mutating the deck repaints the canvas exactly once because its
+`deps` changed; subsequent movement stays native. Action callbacks are scoped
+by widget instance, so identical local component paths in two live widgets do
+not collide.
+
+On the attached 1084x2412 90Hz LCD, the 16,368-instance smooth mode holds panel
+cadence: the badge reports 90 FPS / 14ms p95 and SurfaceFlinger measured 91.06
+FPS, 10.98ms mean, 14.15ms p95, and 20.08ms worst over 125 active intervals.
+Dense 25-tap mode crosses the fill-rate knee without changing layer count or
+batching: the badge reports about 34 FPS / 32ms p95 and SurfaceFlinger measured
+33.78 FPS, 29.61ms mean, 30.93ms p95, and 42.32ms worst over 126 intervals.
+This separates scene-capacity/CPU overhead from fragment pressure in one demo.
 The software compositor sustained panel cadence for the earlier small-card
 transform test (89.8 FPS, 11.13ms mean, 11.68ms p95, 12.16ms worst), but does
 not yet implement the blur filter. Full-page software translation remains
@@ -113,9 +163,12 @@ outgoing scene in a texture; software retains the clipped viewport in a CPU
 buffer and row-blits both pages at the timestamped PRESENT offset. The latter
 is intentionally useful as a stress path even when GLES is the default.
 
-This first backend deliberately keeps the small object API and 64-layer cap.
-It does not yet include shared patch buffers, AChoreographer/a dedicated render
-thread, generic texture handles/tree, instancing, clips, or mat4 perspective.
+The small object API remains as a compatibility adapter, but hot updates use
+the shared ring and Layer Storm declares its 16,368 identical particles through
+one bulk call. PRESENT interpolation and GLES submission now happen exclusively
+on the choreographer worker. GLES2 and software retain correct per-quad
+rendering; planar mat4 perspective, parent transforms, clips, and hit testing
+share the same PRESENT source in both paths.
 
 ## Why
 
@@ -152,8 +205,9 @@ commit()      ====>      drain patches
          GLES  Vulkan  software
             |    |     |
    present per panel:
-   LCD/OLED -> swap            (60fps tween)
-   e-ink    -> readback+dither (snap)
+   LCD/OLED -> GLES swap       (native-refresh tween)
+   e-ink    -> software pixels (snap/static today)
+               GL readback+dither only if custom GL snapshots are needed
 ```
 
 Panel gating lives ONLY in timing + present. The layer/animation
@@ -286,17 +340,22 @@ commit():
 3 upload PRESENT.mat[] -> instanced draw
 ```
 
-E-ink: force `dur = 0` in the timing engine (snap), and the
-backend `present` does glReadPixels -> dither -> framebuffer,
-only on change (not per vsync).
+E-ink policy forces `dur = 0` (snap) and presents only on change. The current
+e-ink/host implementation takes the software backend from the start. A future
+device that requires app-GL content on e-ink can add
+`glReadPixels -> dither -> framebuffer` without changing the layer API.
 
 ## Threading
 
-Single-producer (JS thread) / single-consumer (render thread)
-ring + seqlock on HEAD. JS never blocks. PRESENT is written only
-on the render thread; GPU upload happens after the advance step,
-same thread, so no read/write race. Double-buffer PATCH if commit
-atomicity is needed across a swap.
+The PATCH and app-GL command paths are single-producer (JS thread) /
+single-consumer (render thread) rings with release/acquire publication of HEAD.
+Publishing either hot-path batch does not wait for the render worker. PRESENT
+is written only on that worker and GPU upload follows the advance step on the
+same thread. Layer identity, texture lifetime and full-tree reconciliation are
+rarer structural operations and currently use one recursive scene mutex; they
+may briefly wait for a draw. `present()` takes the same lock for a coherent
+debug/input sample, while the no-copy Float32 PRESENT view is an observational
+fast path whose individual aligned floats may advance between reads.
 
 ## Backend interface
 
@@ -340,12 +399,12 @@ nothing else in the engine changes.
 
 ```
 LAYER.contents = one of:
-  TEX   uploaded texture (static image)
-  CPU   cb -> pixels -> upload (2D paint;
+  TEX   uploaded texture (static image)                 DONE
+  CPU   cb -> pixels -> upload (2D paint;               DONE
         the existing ctx API lands here)
-  GL    command stream -> layer FBO
+  GL    command stream -> layer FBO                     DONE
         (custom shaders, meshes, 3D)
-  EXT   app-owned texture / AHardwareBuffer
+  EXT   app-owned texture / AHardwareBuffer             FUTURE
 ```
 
 This unifies the whole UI: existing 2D `ctx` widgets become CPU
@@ -360,8 +419,8 @@ GL must be single-threaded per context, so the GL context lives
 on the **render thread**. JS never calls GL across threads.
 Instead it **encodes** a command stream into shared memory (same
 philosophy as PATCH), and C **replays** it against real GL with
-the context current. Native modules skip encoding and register a
-C render callback directly for max perf.
+the context current. A future native-module ABI can skip encoding
+and register a C render callback for maximum performance.
 
 ```
 RETAINED GL RESOURCES (created once, handles)
@@ -384,14 +443,23 @@ change-only (same rules as PRESENT).
 THREADING
   GL context : RENDER THREAD only
   JS thread  : encodes cmd stream (no GL calls)
-  native     : C render cb on a GL layer (no encode)
+  native     : future C render cb on a GL layer (no encode)
   => raw GL from JS, zero cross-thread GL
 ```
 
-Geometry/programs/textures are uploaded once and referenced by
+Geometry/programs/surfaces are uploaded once and referenced by
 handle; the per-frame command stream is small (a few binds +
 draws per layer), so its bridge cost is negligible. Heavy data
-(vertices) never crosses per frame.
+(vertices) never crosses per frame. The implemented JS command set covers
+clear, program/buffer bind, scalar/vector uniforms, and triangles, strips or
+lines. Surface textures compose through the ordinary layer path.
+
+Native render callbacks and imported `AHardwareBuffer`/external textures are
+not needed by any current widget and are not implemented yet. They are ABI and
+lifetime-management extensions to this content tier, not missing pieces of the
+MODEL/PRESENT compositor. The current e-ink path likewise uses the software
+backend directly; GLES readback+dither remains useful only if a future e-ink
+device needs custom GL snapshots.
 
 ## Widget lifecycle: `layout` vs `render`
 
@@ -586,27 +654,36 @@ ANIM full  -> coalesce same (layer,field) / drop oldest;
 4. software backend (paints into existing framebuffer) — proves
    the full loop end to end.
 5. GLES backend behind the iface — unlocks LCD/OLED 60fps.
-6. Vulkan backend later, only if profiling demands it.
+6. App-GLES command stream and render-to-texture content.
+7. Keyed declarative reconciliation over the retained primitives.
+8. Vulkan backend later, only if profiling demands it.
 
 Current progress:
 
 ```
-1 field schema              prototype AoS transform fields only
-2 C interpolation/PRESENT   DONE; main-loop cadence, not AChoreographer yet
-3 JSC API                   DONE as env.layers object API; binary patch API next
-4 software backend          DONE for retained cards
-5 GLES backend              next performance milestone
-6 Vulkan                    later
+1 field schema              DONE: shared 24-field C/JS contract
+2 C interpolation/PRESENT   DONE: patch drain + active list + choreographer
+3 JSC API                   DONE: no-copy TypedArrays + batch commit
+4 software backend          DONE: retained cards, mat4, parents, clips
+5 GLES backend              DONE: render-worker ownership + instancing
+6 app GLES contents         DONE: shared commands + uniforms + FBO surfaces
+7 declarative components    DONE: keyed diff + deps + enter/exit + actions
+8 Vulkan                    deferred by design
 ```
 
-## Open questions
+## Deliberate boundaries
 
-- Ease: small preset enum (cheap u8) vs arbitrary cubic-bezier
-  control points (4 f32 in the patch).
-- Contents/textures: pass by handle/id in the int field; pixel
-  upload + lifetime managed separately from the float buffers.
-- Schema generation: hand-keep JS/C in sync, or codegen both.
-```
+- Easing uses the fixed `linear`, `ease` and `spring` u8 presets. Arbitrary
+  cubic-bezier patches are intentionally outside the compact 16-byte ABI.
+- Texture/content lifetime uses integer handles with ref-counted layer
+  ownership. App-GL resources are process-lifetime retained definitions and
+  rebuild their GPU names after context loss.
+- `layer_schema.h` is the single field/ABI source. The JSC bridge exports its
+  constants into the no-copy JS buffer object, avoiding a duplicate JS table.
+- Native render callbacks, imported external buffers and an e-ink GL
+  readback/dither presenter remain optional platform extensions. No current
+  widget or connected target needs them; Vulkan is still the only alternative
+  compositor backend intentionally deferred.
 
 See also: `CLAUDE.md` (rendering pipeline, `ctx`/`env` API),
 `docs/design-system.md` (e-ink visual language).
