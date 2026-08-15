@@ -40,7 +40,7 @@ var __bus = {
 var PAD = 20;
 var GAP = 8;
 var RULE = 3;
-var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, back: 18, heading: 28, hero: 42, jumbo: 64 };
+var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, tiny: 13, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
 // Binary retained-layer writer. PATCH is one C-owned ArrayBuffer viewed as
 // u32 for ids/easing and f32 for targets/durations. A batch costs one native
@@ -273,7 +273,13 @@ function _reconcileLayerTree(root, env) {
       env.layers.useTexture(key,item.opts.image);
     if(item.type==='canvas'&&typeof item.opts.draw==='function'&&env.layers.paint){
       var prior=textures[key], signature=depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
-      if(!prior||prior.deps!==signature)
+      // env.cache outlives the layer engine (JSC teardown on a stdlib reload,
+      // .so swap), so a remembered handle can name a texture the engine no
+      // longer has. Binding is what reports that, and a stale id cannot be
+      // updated in place: drop it so paint() allocates a fresh texture,
+      // otherwise the card keeps an empty one and the deps gate never reopens.
+      if(textureId&&!env.layers.useTexture(key,textureId)) textureId=0;
+      if(!prior||prior.deps!==signature||!textureId)
         textureId=env.layers.paint(Math.round(item.w),Math.round(item.h),
           function(ctx){item.opts.draw(ctx,env,item);},textureId||0);
       if(textureId){env.layers.useTexture(key,textureId);nextTextures[key]={id:textureId,deps:signature};}

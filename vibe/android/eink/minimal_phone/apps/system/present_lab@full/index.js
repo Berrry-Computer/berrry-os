@@ -773,9 +773,14 @@ module.exports = {
 
   _drawFps(ctx, env, titleY, page) {
     var perf = page === 5;
-    var w = perf ? clamp(Math.round(FONT.small * 9.2), 220, 300)
-                 : clamp(Math.round(FONT.small * 4.6), 116, 168);
     var h = clamp(Math.round(FONT.small * 1.55), 42, 64);
+    // The native metric layer rewrites the label every frame, so measure the
+    // widest string it can produce instead of guessing: an under-sized badge
+    // draws its centered text straight off the right edge of the screen.
+    ctx.setFont(FONT.tiny);
+    var widest = perf ? '16384L  120 FPS  P95 120ms' : '120 FPS';
+    var w = Math.min(Math.round(ctx.measureText(widest).width + h),
+                     env.w - PAD * 2);
     var cx = env.w - PAD - w / 2;
     var cy = titleY + FONT.title / 2;
     if (isEinkSlow(env) || !env.layers) {
@@ -1097,7 +1102,15 @@ module.exports = {
       fill: '#111111', border: '#111111', label: '',
       hit: 'shader:portal', z: 100
     });
-    env.layers.useTexture('shader:portal', r.texture);
+    // env.cache outlives the layer engine (a stdlib reload tears down JSC, a
+    // .so swap rebuilds the engine), so these handles can name GL resources
+    // the current engine never created. Binding the surface texture is the
+    // cheapest liveness probe; a dead one means the whole set is dead.
+    if (!env.layers.useTexture('shader:portal', r.texture)) {
+      env.cache('presentLabShaderResources', null);
+      r = this._shaderResources(env);
+      if (!r || !env.layers.useTexture('shader:portal', r.texture)) return;
+    }
     env.layers.configure('shader:portal', {
       anchorX: 0.5, anchorY: 0.5,
       clip: { x: 0, y: 0, w: f.w, h: f.h }
