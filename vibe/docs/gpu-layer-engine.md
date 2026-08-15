@@ -67,9 +67,10 @@ retained store                    16,384 stable slots, free list, hashed owner/k
 z order                           cached until a layer is added/removed/reordered
 ```
 
-`app.present_lab@full()` is the end-to-end proof: eight page-controlled demos
-change only native targets (`claimed(false)`), cards continue moving while JS
-sleeps, taps resolve against current PRESENT transforms, and horizontal page
+`app.present_lab@full()` is the end-to-end proof: four page-controlled demos —
+Catch, Shuffle, Storm, Portal — each driven by a gesture rather than a button,
+with a header action as the secondary control. They change only native targets
+(`claimed(false)`), cards continue moving while JS sleeps, taps resolve against current PRESENT transforms, and horizontal page
 drags move the clipped page viewport under the finger while header and pager
 stay fixed. Once horizontal intent is known, GLES retains the outgoing scene
 and JS renders its neighbor immediately, so both are visible before release;
@@ -87,10 +88,15 @@ side surface with a white glyph, and UP crossfades back. The surface is
 retained, so it cannot get baked into the immediate base and remain stuck. On
 Android, a full JS render uploads one immediate-mode base texture plus any dirty card
 textures; following frames update transforms and draw cached textured quads.
-The fifth Depth Warp page batches one focus change into twelve retained shards:
-far, middle, and near bands use different displacement, scale, opacity, spring,
-and duration targets, making native-only parallax visible after JS goes idle.
-The sixth Layer Storm page now exercises the real capacity rather than stopping
+
+The first Catch page makes the MODEL/PRESENT split something you watch: each
+card's MODEL target is an immediate-mode crosshair, the card itself is PRESENT,
+and the action jumps every crosshair on one frame while the cards are still
+travelling to the old ones. Tapping a card resolves against its current PRESENT
+transform mid-flight and sends it somewhere new; the score is the only reason
+that page asks for a repaint.
+
+The third Storm page exercises the real capacity rather than stopping
 at the old backend limit. On GLES it declares 16,368 particle layers, leaving a
 small reserve for navbar/pager chrome; the measured scene contains 16,378-16,380
 live layers depending on transition chrome. Every particle has stable identity,
@@ -98,27 +104,35 @@ MODEL/PRESENT state, z order, and
 hit metadata, while its identical card pixels are stored and uploaded once.
 The particle z-run is submitted as one 16,368-instance draw; the complete frame
 currently takes eight draws including the immediate base and distinct chrome.
-The action animates 1,024 particles and toggles between a cadence/capacity mode
+Dragging inside the stage bends the field: each input sample patches a rotating
+2,048-particle window toward the finger with a distance-falloff, so successive
+samples sweep all 16,368 without ever exceeding the patch ring, and a tap
+bursts a 4,096 window away from the tapped particle's PRESENT position. Both
+run entirely from the input pulse — no JS render frame is involved. The action
+animates 1,024 particles and toggles between a cadence/capacity mode
 and a deliberately dense 25-tap fill-rate stress mode. Software and host paths
 retain the former 48-quad version so the fallback remains practical. Its native
 metric badge reports retained count, compositor FPS, and rolling p95 interval
 without adding a JS timer.
 
-The seventh Shader Portal page exercises the app-GL content path. JS creates a
+The fourth Portal page exercises the app-GL content path. JS creates a
 vertex buffer, shader program and 512x768 render surface once, then writes a
 small fixed-width command batch and uniform payload into C-owned rings. The
 render worker compiles/uploads/replays with its context current, paints the
 surface FBO, and the ordinary compositor treats its texture like any CPU card.
-It holds 90 FPS on the attached panel and correctly recreates programs, VBOs,
-FBOs and contents after an Android window/EGL teardown. App-GL state is
+Dragging steers it: the drag position becomes a `u_center` uniform and a fresh
+command batch, and the retained GL chip is retargeted to the finger, all from
+the input pulse. It holds 90 FPS on the attached panel and correctly recreates
+programs, VBOs, FBOs and contents after an Android window/EGL teardown. App-GL state is
 explicitly isolated from compositor state; a hardware test caught and fixed a
 VBO binding leak that had corrupted ordinary quads after custom rendering.
 
-The eighth Reconcile Deck page exercises `layout(env)` and `env.ui`: a
-dependency-keyed CPU canvas, three stable keyed children, free FLIP-style
-reorder motion, explicit enter/exit transitions, and function-backed PRESENT
-hit targets. Mutating the deck repaints the canvas exactly once because its
-`deps` changed; subsequent movement stays native. Action callbacks are scoped
+The second Shuffle page exercises `layout(env)` and `env.ui`: a CPU canvas with
+no `deps` (painted once), six stable keyed cards, free FLIP-style reorder
+motion, explicit enter/exit transitions, and function-backed PRESENT hit
+targets. Tapping two cards swaps them and the action rotates the whole deck;
+both move layers only. A `deps`-keyed counter badge is the single layer that
+repaints, so the page can show "REORDERS 9" beside "CPU CANVAS REPAINTS 1". Action callbacks are scoped
 by widget instance, so identical local component paths in two live widgets do
 not collide.
 
