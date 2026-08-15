@@ -265,6 +265,28 @@ struct LayerEngine {
 
 #define SOA(array, field, slot) ((array)[(size_t)(field) * LAYER_MAX_LAYERS + (slot)])
 
+/* A slot's field storage is zero on arrival — calloc'd at startup, and wiped
+ * again by release_layer_slot — so a fresh layer only has to write the
+ * diagonal. That is 4 scattered writes instead of 16 at a 64KB stride, three
+ * arrays deep, on every one of a bulk declaration's layers. */
+/* snprintf("%s") costs about half a microsecond per call; a bulk declaration
+ * does four per card (owner, key, hit, route_owner) and 16K cards turned that
+ * into most of the declaration cost. */
+static void copy_str(char* dst, size_t size, const char* src) {
+    if (!dst || !size) return;
+    if (!src) { dst[0] = 0; return; }
+    size_t n = strnlen(src, size - 1);
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static void set_identity_fields_zeroed(float* fields, int slot) {
+    SOA(fields, LAYER_FIELD_MAT_0, slot) = 1.0f;
+    SOA(fields, LAYER_FIELD_MAT_5, slot) = 1.0f;
+    SOA(fields, LAYER_FIELD_MAT_10, slot) = 1.0f;
+    SOA(fields, LAYER_FIELD_MAT_15, slot) = 1.0f;
+}
+
 static void set_identity_fields(float* fields, int slot) {
     for (int f = LAYER_FIELD_MAT_0; f <= LAYER_FIELD_MAT_15; f++)
         SOA(fields, f, slot) = 0.0f;
@@ -748,8 +770,13 @@ void layer_engine_end_render(LayerEngine* e) {
     layer_engine_app_unlock(e);
 }
 
-int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
-                      const LayerCardSpec* c, const LayerTarget* initial) {
+/* content_hash is the same for every card in a bulk declaration, and hashing a
+ * spec (including its label) per layer is a measurable slice of a 16K grid.
+ * Pass 0 to hash here, or a precomputed value from a caller that knows the
+ * spec is identical across the run. */
+static int card_impl(LayerEngine* e, const char* owner, const char* key,
+                     const LayerCardSpec* c, const LayerTarget* initial,
+                     uint32_t precomputed_hash) {
     if (!e || !owner || !key || !*key || !c || c->w <= 0 || c->h <= 0) return 0;
     int idx = find_layer(e, owner, key);
     int created = idx < 0;
@@ -757,8 +784,8 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
         if (e->free_count <= 0 || e->count >= MAX_LAYERS) return 0;
         idx = e->free_slots[--e->free_count];
         memset(&e->layers[idx], 0, sizeof(Layer));
-        snprintf(e->layers[idx].owner, OWNER_LEN, "%s", owner);
-        snprintf(e->layers[idx].key, KEY_LEN, "%s", key);
+        copy_str(e->layers[idx].owner, OWNER_LEN, owner);
+        copy_str(e->layers[idx].key, KEY_LEN, key);
         e->layers[idx].model[2] = e->layers[idx].present[2] = 1.0f;
         e->layers[idx].model[4] = e->layers[idx].present[4] = 1.0f;
         e->layers[idx].active_index = e->count;
@@ -773,24 +800,23 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
         }
         e->order_dirty = 1;
         e->layers[idx].legacy_dirty = 1;
-        set_identity_fields(e->model_fields, idx);
-        set_identity_fields(e->present_fields, idx);
-        set_identity_fields(e->present_spare, idx);
+        set_identity_fields_zeroed(e->model_fields, idx);
+        set_identity_fields_zeroed(e->present_fields, idx);
+        set_identity_fields_zeroed(e->present_spare, idx);
     }
     Layer* l = &e->layers[idx];
     l->seen_generation = e->generation;
-    snprintf(l->hit, sizeof(l->hit), "%s", c->hit ? c->hit : "");
-    snprintf(l->route_owner, sizeof(l->route_owner), "%s",
-             c->route_owner ? c->route_owner : "");
+    copy_str(l->hit, sizeof(l->hit), c->hit);
+    copy_str(l->route_owner, sizeof(l->route_owner), c->route_owner);
     if (l->z != c->z) e->order_dirty = 1;
     l->z = c->z;
-    uint32_t h = card_hash(c);
+    uint32_t h = precomputed_hash ? precomputed_hash : card_hash(c);
     if (created || h != l->content_hash) {
         l->w = c->w; l->h = c->h; l->radius = c->radius;
         l->font_size = c->font_size > 0 ? c->font_size : 24;
         l->metric = c->metric; l->icon = c->icon; l->filter = c->filter;
         l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
-        snprintf(l->label, sizeof(l->label), "%s", c->label ? c->label : "");
+        copy_str(l->label, sizeof(l->label), c->label);
         if (l->metric == LAYER_METRIC_FPS && e->fps_label > 0)
             snprintf(l->label, sizeof(l->label), "%d FPS", e->fps_label);
         else if (l->metric == LAYER_METRIC_PERF && e->fps_label > 0)
@@ -1138,6 +1164,40 @@ int layer_engine_gl_commit(LayerEngine* e, uint32_t head) {
     return (int)pending;
 }
 
+int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
+                      const LayerCardSpec* c, const LayerTarget* initial) {
+    return card_impl(e, owner, key, c, initial, 0);
+}
+
+/* Descending, so popping from the tail of the free list yields ascending slots. */
+static int compare_slot_desc(const void* a, const void* b) {
+    int av = *(const int*)a, bv = *(const int*)b;
+    return av < bv ? 1 : av > bv ? -1 : 0;
+}
+
+/* Renew liveness for a whole prefix without re-declaring its cards.
+ *
+ * Render liveness frees anything a full JS render did not declare, so a widget
+ * with a 16K retained scene has to re-declare all of it on every repaint —
+ * measured at 13ms just to find and update layers whose contents never
+ * changed, which is a dropped frame during a page swipe. When the caller knows
+ * the cards are unchanged, this stamps the current generation over the run
+ * instead: one prefix compare per live layer, no hashing and no spec copy. */
+int layer_engine_keep_prefix(LayerEngine* e, const char* owner,
+                             const char* prefix) {
+    if (!e || !owner || !prefix || !*prefix) return 0;
+    size_t prefix_len = strlen(prefix);
+    int kept = 0;
+    for (int i = 0; i < e->count; i++) {
+        Layer* l = &e->layers[e->active_slots[i]];
+        if (strcmp(l->owner, owner) || strncmp(l->key, prefix, prefix_len))
+            continue;
+        l->seen_generation = e->generation;
+        kept++;
+    }
+    return kept;
+}
+
 int layer_engine_card_grid(LayerEngine* e, const char* owner,
                            const char* key_prefix, const char* hit_prefix,
                            int count, int columns, float x, float y,
@@ -1146,10 +1206,42 @@ int layer_engine_card_grid(LayerEngine* e, const char* owner,
     if (!e || !owner || !key_prefix || !card || count < 0 || columns < 1) return 0;
     if (count > MAX_LAYERS) count = MAX_LAYERS;
     int made = 0;
+    /* snprintf twice per layer plus a spec hash per layer dominated this loop:
+     * 16,368 cards cost 26ms, which lands as a dropped frame when the grid is
+     * declared during a page swipe. The suffix is an ascending integer and the
+     * spec never changes, so write the digits directly and hash once. */
+    uint32_t shared_hash = card_hash(card);
+    /* Hand the run ascending slots. The free list is LIFO, so after a page's
+     * worth of layers is discarded the next bulk declaration gets them back in
+     * release order — a permutation that scatters the field across the SoA
+     * arrays and denies callers the "one contiguous run" assumption that lets
+     * them address particles by arithmetic instead of by key lookup. Sorting
+     * the window we are about to consume costs ~1ms at 16K and pays for itself
+     * in cache locality alone. */
+    if (count > 64 && count <= e->free_count) {
+        int* window = e->free_slots + (e->free_count - count);
+        qsort(window, (size_t)count, sizeof(int), compare_slot_desc);
+    }
+    char key[KEY_LEN], hit[HIT_LEN];
+    size_t key_len = strlen(key_prefix);
+    if (key_len > KEY_LEN - 12) key_len = KEY_LEN - 12;
+    memcpy(key, key_prefix, key_len);
+    size_t hit_len = 0;
+    if (hit_prefix) {
+        hit_len = strlen(hit_prefix);
+        if (hit_len > HIT_LEN - 12) hit_len = HIT_LEN - 12;
+        memcpy(hit, hit_prefix, hit_len);
+    }
     for (int i = 0; i < count; i++) {
-        char key[KEY_LEN], hit[HIT_LEN];
-        snprintf(key, sizeof(key), "%s%d", key_prefix, i);
-        if (hit_prefix) snprintf(hit, sizeof(hit), "%s%d", hit_prefix, i);
+        char digits[12];
+        int n = 0, v = i;
+        do { digits[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+        for (int d = 0; d < n; d++) {
+            key[key_len + d] = digits[n - 1 - d];
+            if (hit_prefix) hit[hit_len + d] = digits[n - 1 - d];
+        }
+        key[key_len + n] = 0;
+        if (hit_prefix) hit[hit_len + n] = 0;
         LayerCardSpec c = *card;
         c.hit = hit_prefix ? hit : card->hit;
         LayerTarget at = initial ? *initial : (LayerTarget){0};
@@ -1157,7 +1249,7 @@ int layer_engine_card_grid(LayerEngine* e, const char* owner,
         at.cy = y + (i / columns + .5f) * cell_h;
         at.mask |= LAYER_CX | LAYER_CY;
         c.z = card->z + i;
-        if (!layer_engine_card(e, owner, key, &c, &at)) break;
+        if (!card_impl(e, owner, key, &c, &at, shared_hash)) break;
         made++;
     }
     return made;

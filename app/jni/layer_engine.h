@@ -150,6 +150,11 @@ int layer_engine_texture_update_rgba(LayerEngine* engine, int texture_id,
                                      size_t byte_length);
 int layer_engine_set_texture(LayerEngine* engine, const char* owner,
                              const char* key, int texture_id);
+/* Renew liveness for every layer of `owner` whose key starts with `prefix`,
+ * for callers whose cards are unchanged since the last full render. */
+int layer_engine_keep_prefix(LayerEngine* e, const char* owner,
+                             const char* prefix);
+
 int layer_engine_card_grid(LayerEngine* engine, const char* owner,
                            const char* key_prefix, const char* hit_prefix,
                            int count, int columns, float x, float y,

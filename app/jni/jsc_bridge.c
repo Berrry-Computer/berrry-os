@@ -1667,6 +1667,21 @@ static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObje
     return JSValueMakeUndefined(ctx);
 }
 
+/* env.layers.keep(prefix) -> number of layers whose liveness was renewed.
+ * For a widget whose retained scene is unchanged since its last full render:
+ * far cheaper than re-declaring every card just to survive the liveness sweep. */
+static JSValueRef js_layers_keep(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeNumber(ctx, 0);
+    char* prefix = jsvalue_to_cstring(ctx, args[0]);
+    layer_engine_app_lock(b->layers);
+    int kept = layer_engine_keep_prefix(b->layers, active_layer_owner(b), prefix);
+    layer_engine_app_unlock(b->layers);
+    free(prefix);
+    return JSValueMakeNumber(ctx, kept);
+}
+
 static JSValueRef js_layers_discard(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -4292,6 +4307,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "swipeHeader", js_layers_swipe_header);
     register_func(ctx, layers, "swipeMove", js_layers_swipe_move);
     register_func(ctx, layers, "discard", js_layers_discard);
+    register_func(ctx, layers, "keep", js_layers_keep);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
     JSObjectRef layer_gl = JSObjectMake(ctx, NULL, NULL);
