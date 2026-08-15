@@ -54,6 +54,7 @@ vibe/claude-unpacked/
 
 # Scratch output from on-device debugging/testbeds
 *.log
+adb-screencap-*.png
 sf-events-widget.png
 vibe/*.png
 vibe/*-state.json
