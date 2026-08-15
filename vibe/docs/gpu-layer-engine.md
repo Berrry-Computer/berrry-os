@@ -41,6 +41,11 @@ card filter: 'blur'               GLES 25-tap box filter (software currently unf
 env.layers.clear()                release this widget's retained nodes
 env.layers.buffer/slot/commit     C-owned PATCH/PRESENT TypedArrays; one commit
                                   for a changed field batch
+layerBatch().capacity/.ease/      slot stride, ease ids and the field map, so a
+  .fields/.present                hot loop reads PRESENT as
+                                  present[field * capacity + slot] instead of
+                                  paying a call and a string lookup per field
+env.layers.keep(prefix)           renew liveness for an unchanged retained run
 env.layers.grid(prefix,n,spec)    bulk identical-card allocation in one crossing
 env.layers.configure(key,spec)    parent, anchor, planar mat4 and clip
 env.layers.texture/useTexture     retained RGBA texture handles
@@ -187,6 +192,16 @@ as three dropped frames exactly when a page swipe is animating. Four changes:
   gets ascending, contiguous slots. Beyond cache locality, this is what lets a
   caller address 16K particles by arithmetic instead of by key lookup — the
   Storm gust went from 19ms to 6ms once its slots were contiguous again.
+
+One JS-side lesson belongs with them, because it is the difference between a
+smooth demo and an app the system kills: a drag sample that patched 4,096
+particles through `batch.get()/set()` with string field names cost ~50ms of JS.
+Touch samples arrive far faster than that, and every accepted event has to be
+finished inside the system's 5s input timeout, so the backlog grew until
+Android declared the app unresponsive — an ANR with no crash, the app thread
+busy inside JS. Hoisting the field ids and reading PRESENT directly took the
+same sample to ~3ms; the app also drops all but the newest drag sample in a
+batch, since only the newest can still be true.
 
 Together: 59ms -> 27ms. The page also defers the field by one frame when it is
 first shown during a page transition, so the gesture frame itself is 8ms and the

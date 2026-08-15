@@ -52,7 +52,20 @@ module.exports = {
 
   onInput(events, env) {
     var self = this;
+    // A finger produces touch samples faster than a 16K field can turn them
+    // into layer patches, and every event we accept has to be finished before
+    // the system's 5s input timeout — a backlog is exactly what it reports as
+    // "not responding". Only the newest drag sample in a batch can still be
+    // true, so find it once and drop the rest before they cost anything.
+    var lastDrag = -1;
+    for (var di = 0; events && di < events.length; di++)
+      if (events[di] && events[di].drag && events[di].drag.active &&
+          !events[di].drag.ended) lastDrag = di;
+    var eventIndex = -1;
     return eachInputEvent(env, events, function() {
+      eventIndex++;
+      if (lastDrag >= 0 && eventIndex < lastDrag && env.input.drag &&
+          env.input.drag.active && !env.input.drag.ended) return claimed(false);
       var s = env.state;
       var page = clamp(s.demoPage || 0, 0, DEMOS.length - 1);
       var drag = env.input.drag || {};
@@ -198,9 +211,15 @@ module.exports = {
       }
 
       var beforePage = s.demoPage;
-      var nav = pageListInput(env, {
-        stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
-      });
+      // The shared pager helper also turns a swipe into a page change, so a
+      // gesture this widget already spent on its own live page transition
+      // would be counted twice — that is what made a swipe out of some pages
+      // skip the next one entirely. Keys and pager taps still go through it.
+      var nav = (swipe.active && flingSpent)
+        ? { handled: true, changed: false, repaint: false }
+        : pageListInput(env, {
+            stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
+          });
       if (nav.handled) {
         if (nav.changed) {
           var forward = env.input.hit === '_page_next' ||
@@ -421,29 +440,43 @@ module.exports = {
     var minX = f.x + 4, maxX = f.x + f.w - 4;
     var minY = f.y + 4, maxY = f.y + f.h - 4;
     var touched = 0;
+    // Everything the loop needs is hoisted: reading PRESENT through
+    // batch.get() cost a call plus a string->field lookup per particle, and at
+    // 4,096 particles a sample that was ~50ms of JS. Touch samples arrive far
+    // faster than that, so the unfinished input piles up until the system
+    // calls the app unresponsive. Direct indexing keeps a sample at ~5ms.
+    var present = batch.present, cap = batch.capacity;
+    var fx = batch.fields.posX * cap, fy = batch.fields.posY * cap;
+    var FPX = batch.fields.posX, FPY = batch.fields.posY;
+    var FOP = batch.fields.opacity;
+    var ease = batch.ease[opts.ease] || 0, dur = opts.duration;
+    var reach2 = reach * reach, force = opts.force;
     for (var n = 0; n < window; n++) {
       var i = start + n;
       if (i >= count) i -= count;
       var slot = base >= 0 ? base + i : batch.slot('storm:' + i);
-      var x = batch.get(slot, 'posX'), y = batch.get(slot, 'posY');
-      if (x == null) continue;
+      var x = present[fx + slot], y = present[fy + slot];
       var dx = px - x, dy = py - y;
       var d2 = dx * dx + dy * dy;
-      if (d2 >= reach * reach) continue;
+      if (d2 >= reach2) continue;
       var d = Math.sqrt(d2) || 0.001;
       var near = 1 - d / reach;
       // Move along the radius and stop at a floor distance instead of pulling
       // everything onto the finger. A well that collapses is not just uglier:
       // thousands of blended quads landing on the same pixels serialise in the
       // GPU's per-tile blending and cost more than the whole rest of the frame.
-      var nd = d - d * near * near * opts.force;
+      var nd = d - d * near * near * force;
       if (nd < floor) nd = floor;
-      var ux = dx / d, uy = dy / d;
-      batch.set(slot, 'posX', clamp(px - ux * nd, minX, maxX), opts.duration, opts.ease)
-           .set(slot, 'posY', clamp(py - uy * nd, minY, maxY), opts.duration, opts.ease)
+      var nx = px - dx / d * nd, ny = py - dy / d * nd;
+      if (nx < minX) nx = minX; else if (nx > maxX) nx = maxX;
+      if (ny < minY) ny = minY; else if (ny > maxY) ny = maxY;
+      var op = 0.2 + near * 0.72;
+      if (op > 1) op = 1;
+      batch.set(slot, FPX, nx, dur, ease)
+           .set(slot, FPY, ny, dur, ease)
            // Opacity lands immediately: a third animation record per particle
            // costs as much per frame as the two that carry the motion.
-           .set(slot, 'opacity', clamp(0.2 + near * 0.72, 0.08, 1), 0);
+           .set(slot, FOP, op, 0, 0);
       touched++;
     }
     env.cache('presentLabStormCursor', (start + window) % count);
@@ -471,7 +504,7 @@ module.exports = {
   // retire within the second and nothing else is competing for the tick.
   _burstStorm(env, x, y) {
     return this._sweepStorm(env, x, y,
-      { window: 6144, reach: 0.5, force: -0.85, duration: 800, ease: 'spring' });
+      { window: 4096, reach: 0.5, force: -0.85, duration: 800, ease: 'spring' });
   },
 
   _gustStorm(env) {
@@ -485,26 +518,32 @@ module.exports = {
     // Same contiguous-slot trick the drag sweep uses: 1,024 hashed key lookups
     // (with a string built for each) cost more than the 7,168 field writes.
     var base = batch ? this._stormBase(env, batch, count) : -1;
+    // Same hoisting as the drag sweep: numeric field ids and direct PRESENT
+    // indexing instead of a call plus a string lookup per field per particle.
+    var present = batch ? batch.present : null, cap = batch ? batch.capacity : 0;
+    var FLD = batch ? batch.fields : null;
+    var fx = batch ? FLD.posX * cap : 0, fy = batch ? FLD.posY * cap : 0;
+    var EASE = batch ? batch.ease.ease : 0, SPRING = batch ? batch.ease.spring : 0;
     for (var i = 0; i < movers; i++) {
       var a = phase * 0.83 + i * 1.91;
       var key = 'storm:' + i;
       if (batch) {
         var slot = base >= 0 ? base + i : batch.slot(key);
-        var oldX = batch.get(slot, 'posX');
-        var oldY = batch.get(slot, 'posY');
+        var oldX = present[fx + slot];
+        var oldY = present[fy + slot];
         var duration = 12000 + (i % 8) * 120;
-        var ease = i % 5 === 0 ? 'spring' : 'ease';
+        var ease = i % 5 === 0 ? SPRING : EASE;
         var angle = (phase * 190 + i * 23) * Math.PI / 180;
         var scale = 0.82 + ((i * 7 + phase) % 8) * 0.045;
-        batch.set(slot, 'posX', clamp((oldX || cx) + Math.sin(a) * f.w * 0.055,
+        batch.set(slot, FLD.posX, clamp((oldX || cx) + Math.sin(a) * f.w * 0.055,
                                      f.x + 8, f.x + f.w - 8), duration, ease)
-             .set(slot, 'posY', clamp((oldY || cy) + Math.cos(a * 1.17) * f.h * 0.075,
+             .set(slot, FLD.posY, clamp((oldY || cy) + Math.cos(a * 1.17) * f.h * 0.075,
                                      f.y + 8, f.y + f.h - 8), duration, ease)
-             .set(slot, 'mat0', Math.cos(angle) * scale, duration, ease)
-             .set(slot, 'mat1', Math.sin(angle) * scale, duration, ease)
-             .set(slot, 'mat4', -Math.sin(angle) * scale, duration, ease)
-             .set(slot, 'mat5', Math.cos(angle) * scale, duration, ease)
-             .set(slot, 'opacity', 0.28 + ((i * 5 + phase) % 7) * 0.035,
+             .set(slot, FLD.mat0, Math.cos(angle) * scale, duration, ease)
+             .set(slot, FLD.mat1, Math.sin(angle) * scale, duration, ease)
+             .set(slot, FLD.mat4, -Math.sin(angle) * scale, duration, ease)
+             .set(slot, FLD.mat5, Math.cos(angle) * scale, duration, ease)
+             .set(slot, FLD.opacity, 0.28 + ((i * 5 + phase) % 7) * 0.035,
                   duration, ease);
       } else {
         var p = env.layers.present(key);
@@ -1018,14 +1057,19 @@ module.exports = {
     // field for exactly that frame and ask for another one: the gesture keeps
     // panel cadence and the field lands ~11ms later, while the swipe is still
     // settling.
-    if (!env.layers.present('storm:0') &&
+    var deferred = env.cache('presentLabStormDefer') || 0;
+    if (!env.layers.present('storm:0') && deferred < 8 &&
         (env.cache('presentLabHeaderTransition') || env.cache('presentLabPageGesture'))) {
+      // Bounded: a transition marker that never clears must not turn into an
+      // endless chain of timeout-driven renders.
+      env.cache('presentLabStormDefer', deferred + 1);
       ctx.setColor('#555555');
       ctx.setFont(FONT.tiny);
       ctx.fillText('16368 INSTANCES  /  1 BATCH', f.x + GAP, f.y + GAP);
       env.timeout(16);
       return;
     }
+    if (deferred) env.cache('presentLabStormDefer', 0);
     var statsBefore = env.layers.stats();
     var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
     var columns = count > 48 ? 128 : 8;
@@ -1100,10 +1144,10 @@ module.exports = {
     // discard() normally makes room before a page transition render. Keep a
     // one-frame refill as a compatibility fallback for older/host layer APIs
     // and direct renders that begin with unrelated retained nodes at capacity.
-    var refill = env.cache('presentLabStormRefill');
-    if (declared < count) {
+    var refill = env.cache('presentLabStormRefill') || 0;
+    if (declared < count && refill < 3) {
       if (!refill) env.timeout(16);
-      env.cache('presentLabStormRefill', true);
+      env.cache('presentLabStormRefill', refill + 1);
     } else {
       if (refill) env.cache('presentLabStormRefill', null);
       if (fresh || refill) this._gustStorm(env);

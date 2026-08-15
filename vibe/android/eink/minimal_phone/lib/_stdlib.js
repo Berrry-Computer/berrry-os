@@ -55,6 +55,11 @@ function layerBatch(env) {
   return {
     fields: shared.fields,
     present: shared.present,
+    // A hot loop over thousands of layers should not pay a function call and a
+    // string lookup per field. capacity + a numeric field id let it read
+    // PRESENT directly: present[field * capacity + slot].
+    capacity: shared.capacity,
+    ease: easeIds,
     slot: function(key) { return env.layers.slot(key); },
     set: function(slot, field, to, duration, ease) {
       if (typeof slot === 'string') slot = env.layers.slot(slot);
