@@ -13,7 +13,7 @@ include $(CLEAR_VARS)
 LOCAL_MODULE := vibe
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../third_party/jsc/include
 LOCAL_SRC_FILES := main.c renderer.c font.c input.c widget.c hotreload.c jsc_bridge.c layer_engine.c net.c terminal.c webview.c jni_bridge.c image.c kvcache.c
-LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lEGL -lGLESv2 -lm
+LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lEGL -lGLESv3 -lm
 LOCAL_SHARED_LIBRARIES := jsc
 LOCAL_STATIC_LIBRARIES := android_native_app_glue
 include $(BUILD_SHARED_LIBRARY)

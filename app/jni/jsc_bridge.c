@@ -1023,6 +1023,14 @@ static JSValueRef js_env_timeout(JSContextRef ctx, JSObjectRef function, JSObjec
     return JSValueMakeUndefined(ctx);
 }
 
+static JSValueRef js_env_invalidate(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)argc;(void)args;(void)exc;
+    JSCBridge* b=get_bridge(ctx);WidgetData* wd=b?get_active_widget(b):NULL;
+    if(wd){wd->timeout_ms=0;wd->timeout_set_time=now_ms();wd->timeout_active=1;}
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_env_cancelTimers(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -1161,6 +1169,252 @@ static const char* active_layer_owner(JSCBridge* b) {
     return wd ? wd->id : "";
 }
 
+static void typed_array_noop(void* bytes, void* context) {
+    (void)bytes; (void)context;
+}
+
+static JSObjectRef make_shared_typed_array(JSContextRef ctx, JSTypedArrayType type,
+                                            void* bytes, size_t byte_len) {
+    return JSObjectMakeTypedArrayWithBytesNoCopy(ctx, type, bytes, byte_len,
+                                                 typed_array_noop, NULL, NULL);
+}
+
+/* env.layers.buffer(): views over C-owned memory. JS writes PATCH as u32/f32,
+ * increments control[0], then commit(). No patch objects or copies are made. */
+static JSValueRef js_layers_buffer(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers) return JSValueMakeNull(ctx);
+    size_t patch_words = 0, present_floats = 0, control_words = 0;
+    uint32_t* patch = layer_engine_patch_words(b->layers, &patch_words);
+    float* present = layer_engine_present_fields(b->layers, &present_floats);
+    uint32_t* control = layer_engine_shared_control(b->layers, &control_words);
+    JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
+    set_prop_value(ctx, result, "patches", make_shared_typed_array(
+        ctx, kJSTypedArrayTypeUint32Array, patch, patch_words * sizeof(uint32_t)));
+    set_prop_value(ctx, result, "present", make_shared_typed_array(
+        ctx, kJSTypedArrayTypeFloat32Array, present, present_floats * sizeof(float)));
+    set_prop_value(ctx, result, "control", make_shared_typed_array(
+        ctx, kJSTypedArrayTypeUint32Array, control, control_words * sizeof(uint32_t)));
+    set_prop_number(ctx, result, "capacity", LAYER_MAX_LAYERS);
+    set_prop_number(ctx, result, "fieldCount", LAYER_FIELD_COUNT);
+    set_prop_number(ctx, result, "patchCapacity", LAYER_PATCH_CAPACITY);
+    JSObjectRef fields = JSObjectMake(ctx, NULL, NULL);
+    static const char* names[LAYER_FIELD_COUNT] = {
+        "posX","posY","boundsW","boundsH","anchorX","anchorY",
+        "mat0","mat1","mat2","mat3","mat4","mat5","mat6","mat7",
+        "mat8","mat9","mat10","mat11","mat12","mat13","mat14","mat15",
+        "opacity","texId"
+    };
+    for (int i = 0; i < (int)LAYER_FIELD_COUNT; i++) set_prop_number(ctx, fields, names[i], i);
+    set_prop_value(ctx, result, "fields", fields);
+    return result;
+}
+
+static JSValueRef js_layers_slot(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers || argc < 1) return JSValueMakeNumber(ctx, -1);
+    char* key = jsvalue_to_cstring(ctx, args[0]);
+    layer_engine_app_lock(b->layers);
+    int slot = layer_engine_slot(b->layers, active_layer_owner(b), key);
+    layer_engine_app_unlock(b->layers);
+    free(key);
+    return JSValueMakeNumber(ctx, slot);
+}
+
+static JSValueRef js_layers_commit(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (!b || !b->layers) return JSValueMakeNumber(ctx, 0);
+    size_t n = 0;
+    uint32_t* control = layer_engine_shared_control(b->layers, &n);
+    uint32_t head = argc > 0 && JSValueIsNumber(ctx, args[0])
+                  ? (uint32_t)JSValueToNumber(ctx, args[0], NULL)
+                  : control[0];
+    control[0] = head;
+    layer_engine_app_lock(b->layers);
+    int committed = layer_engine_commit(b->layers, head, now_ms());
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeNumber(ctx, committed);
+}
+
+static JSValueRef js_layers_configure(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<2||!JSValueIsObject(ctx,args[1])) return JSValueMakeBoolean(ctx,0);
+    char* key=jsvalue_to_cstring(ctx,args[0]);
+    JSObjectRef o=JSValueToObject(ctx,args[1],NULL);
+    char* parent=object_string(ctx,o,"parent");
+    LayerNodeConfig c={0}; c.parent_key=parent;
+    c.anchor_x=(float)object_number(ctx,o,"anchorX",.5,NULL);
+    c.anchor_y=(float)object_number(ctx,o,"anchorY",.5,NULL);
+    JSValueRef mv=get_prop(ctx,o,"matrix");
+    if(mv&&JSValueIsObject(ctx,mv)){
+        JSObjectRef ma=JSValueToObject(ctx,mv,NULL); c.has_matrix=1;
+        for(unsigned i=0;i<16;i++) c.matrix[i]=(float)JSValueToNumber(
+            ctx,JSObjectGetPropertyAtIndex(ctx,ma,i,NULL),NULL);
+    }
+    JSValueRef cv=get_prop(ctx,o,"clip");
+    if(cv&&JSValueIsObject(ctx,cv)){
+        JSObjectRef co=JSValueToObject(ctx,cv,NULL); c.clip_enabled=1;
+        c.clip_x=(float)object_number(ctx,co,"x",0,NULL);
+        c.clip_y=(float)object_number(ctx,co,"y",0,NULL);
+        c.clip_w=(float)object_number(ctx,co,"w",0,NULL);
+        c.clip_h=(float)object_number(ctx,co,"h",0,NULL);
+    }
+    layer_engine_app_lock(b->layers);
+    int ok=layer_engine_configure_node(b->layers,active_layer_owner(b),key,&c);
+    layer_engine_app_unlock(b->layers);
+    free(parent);free(key);return JSValueMakeBoolean(ctx,ok);
+}
+
+static JSValueRef js_layers_texture(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<3||!JSValueIsObject(ctx,args[2])) return JSValueMakeNumber(ctx,0);
+    int w=(int)JSValueToNumber(ctx,args[0],NULL),h=(int)JSValueToNumber(ctx,args[1],NULL);
+    JSObjectRef a=JSValueToObject(ctx,args[2],NULL);
+    void* bytes=JSObjectGetTypedArrayBytesPtr(ctx,a,NULL);
+    size_t len=JSObjectGetTypedArrayByteLength(ctx,a,NULL);
+    layer_engine_app_lock(b->layers);
+    int id=layer_engine_texture_rgba(b->layers,w,h,bytes,len);
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeNumber(ctx,id);
+}
+
+static JSValueRef js_layers_use_texture(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<2)return JSValueMakeBoolean(ctx,0);
+    char* key=jsvalue_to_cstring(ctx,args[0]);int id=(int)JSValueToNumber(ctx,args[1],NULL);
+    layer_engine_app_lock(b->layers);
+    int ok=layer_engine_set_texture(b->layers,active_layer_owner(b),key,id);
+    layer_engine_app_unlock(b->layers);free(key);return JSValueMakeBoolean(ctx,ok);
+}
+
+/* Paint one CPU content texture on logical changes. The ordinary ctx object
+ * targets a temporary framebuffer only for the duration of the callback;
+ * geometry animation later reuses the uploaded pixels without invoking JS. */
+static JSValueRef js_layers_paint(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<3||!JSValueIsObject(ctx,args[2]))return JSValueMakeNumber(ctx,0);
+    int w=(int)JSValueToNumber(ctx,args[0],NULL),h=(int)JSValueToNumber(ctx,args[1],NULL);
+    int prior_id=argc>3?(int)JSValueToNumber(ctx,args[3],NULL):0;
+    JSObjectRef callback=JSValueToObject(ctx,args[2],NULL);
+    if(w<=0||h<=0||!callback||!JSObjectIsFunction(ctx,callback))return JSValueMakeNumber(ctx,0);
+    FrameBuffer temp={0};if(fb_init(&temp,w,h)!=0)return JSValueMakeNumber(ctx,0);
+    fb_clear(&temp,0x00000000u);
+    FrameBuffer* saved_fb=b->fb;int saved_x=b->draw_offset_x,saved_y=b->draw_offset_y;
+    uint32_t saved_color=b->current_color;float saved_alpha=b->current_alpha;
+    int saved_line=b->line_width;FontRenderer* saved_font=b->active_font;
+    b->fb=&temp;b->draw_offset_x=b->draw_offset_y=0;b->line_width=1;
+    JSObjectRef global=JSContextGetGlobalObject(ctx);
+    JSObjectRef ctx_obj=JSValueToObject(ctx,get_prop(ctx,global,"ctx"),NULL);
+    JSValueRef call_args[1]={(JSValueRef)ctx_obj},exception=NULL;
+    JSObjectCallAsFunction(ctx,callback,NULL,1,call_args,&exception);
+    b->fb=saved_fb;b->draw_offset_x=saved_x;b->draw_offset_y=saved_y;
+    b->current_color=saved_color;b->current_alpha=saved_alpha;
+    b->line_width=saved_line;b->active_font=saved_font;
+    layer_engine_app_lock(b->layers);
+    int id=prior_id?layer_engine_texture_update_rgba(b->layers,prior_id,w,h,temp.pixels,
+                  (size_t)w*h*4):layer_engine_texture_rgba(b->layers,w,h,temp.pixels,(size_t)w*h*4);
+    layer_engine_app_unlock(b->layers);fb_free(&temp);
+    if(exception&&exc)*exc=exception;
+    return JSValueMakeNumber(ctx,id);
+}
+
+static JSValueRef js_layer_gl_create_buffer(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<1||!JSValueIsObject(ctx,args[0]))return JSValueMakeNumber(ctx,0);
+    JSObjectRef a=JSValueToObject(ctx,args[0],NULL);
+    void* bytes=JSObjectGetTypedArrayBytesPtr(ctx,a,NULL);
+    size_t len=JSObjectGetTypedArrayByteLength(ctx,a,NULL);
+    if(!bytes||len<sizeof(float)||len%sizeof(float))return JSValueMakeNumber(ctx,0);
+    layer_engine_app_lock(b->layers);
+    int id=layer_engine_gl_create_buffer(b->layers,active_layer_owner(b),
+                                         (const float*)bytes,len/sizeof(float));
+    layer_engine_app_unlock(b->layers);return JSValueMakeNumber(ctx,id);
+}
+
+static JSValueRef js_layer_gl_create_program(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<2)return JSValueMakeNumber(ctx,0);
+    char* vs=jsvalue_to_cstring(ctx,args[0]);char* fs=jsvalue_to_cstring(ctx,args[1]);
+    layer_engine_app_lock(b->layers);
+    int id=layer_engine_gl_create_program(b->layers,active_layer_owner(b),vs,fs);
+    layer_engine_app_unlock(b->layers);free(vs);free(fs);return JSValueMakeNumber(ctx,id);
+}
+
+static JSValueRef js_layer_gl_create_surface(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<2)return JSValueMakeNull(ctx);
+    int w=(int)JSValueToNumber(ctx,args[0],NULL),h=(int)JSValueToNumber(ctx,args[1],NULL),tex=0;
+    layer_engine_app_lock(b->layers);
+    int id=layer_engine_gl_create_surface(b->layers,active_layer_owner(b),w,h,&tex);
+    layer_engine_app_unlock(b->layers);
+    if(!id)return JSValueMakeNull(ctx);
+    JSObjectRef out=JSObjectMake(ctx,NULL,NULL);set_prop_number(ctx,out,"surface",id);
+    set_prop_number(ctx,out,"texture",tex);set_prop_number(ctx,out,"w",w);set_prop_number(ctx,out,"h",h);
+    return out;
+}
+
+static JSValueRef js_layer_gl_uniform(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<2)return JSValueMakeNumber(ctx,0);
+    int program=(int)JSValueToNumber(ctx,args[0],NULL);char* name=jsvalue_to_cstring(ctx,args[1]);
+    layer_engine_app_lock(b->layers);
+    int id=layer_engine_gl_uniform(b->layers,active_layer_owner(b),program,name);
+    layer_engine_app_unlock(b->layers);free(name);return JSValueMakeNumber(ctx,id);
+}
+
+static JSValueRef js_layer_gl_buffer(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)argc;(void)args;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers)return JSValueMakeNull(ctx);
+    size_t cw=0,uf=0,ctl=0;uint32_t* commands=layer_engine_gl_command_words(b->layers,&cw);
+    float* uniforms=layer_engine_gl_uniform_values(b->layers,&uf);
+    uint32_t* control=layer_engine_gl_control(b->layers,&ctl);
+    JSObjectRef out=JSObjectMake(ctx,NULL,NULL);
+    set_prop_value(ctx,out,"commands",make_shared_typed_array(ctx,kJSTypedArrayTypeUint32Array,
+                   commands,cw*sizeof(uint32_t)));
+    set_prop_value(ctx,out,"uniforms",make_shared_typed_array(ctx,kJSTypedArrayTypeFloat32Array,
+                   uniforms,uf*sizeof(float)));
+    set_prop_value(ctx,out,"control",make_shared_typed_array(ctx,kJSTypedArrayTypeUint32Array,
+                   control,ctl*sizeof(uint32_t)));
+    set_prop_number(ctx,out,"commandCapacity",cw/4);set_prop_number(ctx,out,"uniformCapacity",uf);
+    JSObjectRef ops=JSObjectMake(ctx,NULL,NULL);
+    set_prop_number(ctx,ops,"CLEAR",LAYER_GL_CLEAR);set_prop_number(ctx,ops,"USE_PROGRAM",LAYER_GL_USE_PROGRAM);
+    set_prop_number(ctx,ops,"BIND_BUFFER",LAYER_GL_BIND_BUFFER);set_prop_number(ctx,ops,"UNIFORM1",LAYER_GL_UNIFORM1);
+    set_prop_number(ctx,ops,"UNIFORM2",LAYER_GL_UNIFORM2);set_prop_number(ctx,ops,"UNIFORM4",LAYER_GL_UNIFORM4);
+    set_prop_number(ctx,ops,"DRAW",LAYER_GL_DRAW);set_prop_value(ctx,out,"ops",ops);
+    JSObjectRef modes=JSObjectMake(ctx,NULL,NULL);
+    set_prop_number(ctx,modes,"TRIANGLES",LAYER_GL_TRIANGLES);
+    set_prop_number(ctx,modes,"TRIANGLE_STRIP",LAYER_GL_TRIANGLE_STRIP);
+    set_prop_number(ctx,modes,"LINES",LAYER_GL_LINES);set_prop_value(ctx,out,"modes",modes);
+    return out;
+}
+
+static JSValueRef js_layer_gl_commit(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers)return JSValueMakeNumber(ctx,0);size_t n=0;
+    uint32_t* control=layer_engine_gl_control(b->layers,&n);
+    uint32_t head=argc&&JSValueIsNumber(ctx,args[0])?(uint32_t)JSValueToNumber(ctx,args[0],NULL):control[0];
+    control[0]=head;layer_engine_app_lock(b->layers);
+    int committed=layer_engine_gl_commit(b->layers,head);
+    layer_engine_app_unlock(b->layers);return JSValueMakeNumber(ctx,committed);
+}
+
 /* env.layers.card(key, options): cache card pixels, then retain only its
  * transform/opacity. cx/cy are widget-local centers. */
 static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -1203,9 +1457,49 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
     initial.rotation = (float)object_number(ctx, o, "rotation", 0, NULL);
     initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    layer_engine_app_lock(b->layers);
     int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
+    layer_engine_app_unlock(b->layers);
     free(key); free(label); free(hit); free(metric); free(icon); free(filter);
     return JSValueMakeBoolean(ctx, ok);
+}
+
+/* Declare a dense run of identical retained cards in one bridge crossing.
+ * Keys/hits are prefix+index; C performs allocation/hash insertion and shares
+ * the one generated texture across every slot. */
+static JSValueRef js_layers_grid(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
+        size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<3||!JSValueIsObject(ctx,args[2]))return JSValueMakeNumber(ctx,0);
+    char* prefix=jsvalue_to_cstring(ctx,args[0]);int count=(int)JSValueToNumber(ctx,args[1],NULL);
+    JSObjectRef o=JSValueToObject(ctx,args[2],NULL);char* hit=object_string(ctx,o,"hitPrefix");
+    char* label=object_string(ctx,o,"label");char* filter=object_string(ctx,o,"filter");
+    LayerCardSpec card={
+      .w=(int)object_number(ctx,o,"w",8,NULL),.h=(int)object_number(ctx,o,"h",8,NULL),
+      .radius=(int)object_number(ctx,o,"radius",0,NULL),
+      .font_size=(int)object_number(ctx,o,"fontSize",24,NULL),
+      .z=(int)object_number(ctx,o,"z",0,NULL),
+      .filter=filter&&!strcmp(filter,"blur")?LAYER_FILTER_BLUR:LAYER_FILTER_NONE,
+      .fill=object_color(ctx,o,"fill",color_from_hex("#ffffff")),
+      .border=object_color(ctx,o,"border",color_from_hex("#111111")),
+      .label_color=object_color(ctx,o,"labelColor",color_from_hex("#111111")),
+      .label=label,.route_owner=(b->input_mgr&&b->input_mgr->widget_depth>0)
+        ?b->input_mgr->widget_stack[b->input_mgr->widget_depth-1]:""
+    };
+    LayerTarget initial={.scale=(float)object_number(ctx,o,"scale",1,NULL),
+      .rotation=(float)object_number(ctx,o,"rotation",0,NULL),
+      .opacity=(float)object_number(ctx,o,"opacity",1,NULL),
+      .mask=LAYER_SCALE|LAYER_ROTATION|LAYER_OPACITY};
+    int columns=(int)object_number(ctx,o,"columns",1,NULL);
+    float x=(float)object_number(ctx,o,"x",0,NULL)+b->draw_offset_x;
+    float y=(float)object_number(ctx,o,"y",0,NULL)+b->draw_offset_y;
+    float cw=(float)object_number(ctx,o,"cellW",card.w,NULL);
+    float ch=(float)object_number(ctx,o,"cellH",card.h,NULL);
+    layer_engine_app_lock(b->layers);
+    int made=layer_engine_card_grid(b->layers,active_layer_owner(b),prefix,hit,count,
+                                    columns,x,y,cw,ch,&card,&initial);
+    layer_engine_app_unlock(b->layers);
+    free(prefix);free(hit);free(label);free(filter);return JSValueMakeNumber(ctx,made);
 }
 
 static JSValueRef js_layers_to(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -1232,7 +1526,9 @@ static JSValueRef js_layers_to(JSContextRef ctx, JSObjectRef function, JSObjectR
     target.ease = ease && !strcmp(ease, "spring") ? LAYER_EASE_SPRING
                 : ease && !strcmp(ease, "linear") ? LAYER_EASE_LINEAR
                 : LAYER_EASE_IN_OUT;
+    layer_engine_app_lock(b->layers);
     int ok = layer_engine_to(b->layers, active_layer_owner(b), key, &target, now_ms());
+    layer_engine_app_unlock(b->layers);
     free(ease); free(key);
     return JSValueMakeBoolean(ctx, ok);
 }
@@ -1243,7 +1539,9 @@ static JSValueRef js_layers_present(JSContextRef ctx, JSObjectRef function, JSOb
     if (!b || !b->layers || argc < 1) return JSValueMakeNull(ctx);
     char* key = jsvalue_to_cstring(ctx, args[0]);
     LayerTarget p = {0};
+    layer_engine_app_lock(b->layers);
     int ok = layer_engine_present(b->layers, active_layer_owner(b), key, &p);
+    layer_engine_app_unlock(b->layers);
     free(key);
     if (!ok) return JSValueMakeNull(ctx);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
@@ -1280,8 +1578,10 @@ static JSValueRef js_layers_swipe(JSContextRef ctx, JSObjectRef function, JSObje
         prev_ms = frame_now;
         prev_dx = dx;
     }
-    return JSValueMakeBoolean(ctx,
-        layer_engine_swipe(b->layers, dx, y, h, sample_ms, prev_dx, prev_ms));
+    layer_engine_app_lock(b->layers);
+    int ok = layer_engine_swipe(b->layers, dx, y, h, sample_ms, prev_dx, prev_ms);
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeBoolean(ctx, ok);
 }
 
 static JSValueRef js_layers_swipe_reveal(JSContextRef ctx, JSObjectRef function,
@@ -1291,7 +1591,10 @@ static JSValueRef js_layers_swipe_reveal(JSContextRef ctx, JSObjectRef function,
     int direction = (int)JSValueToNumber(ctx, args[0], NULL);
     if (direction < -1) direction = -1;
     if (direction > 1) direction = 1;
-    return JSValueMakeBoolean(ctx, layer_engine_swipe_reveal(b->layers, direction));
+    layer_engine_app_lock(b->layers);
+    int ok = layer_engine_swipe_reveal(b->layers, direction);
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeBoolean(ctx, ok);
 }
 
 static JSValueRef js_layers_swipe_end(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
@@ -1301,8 +1604,10 @@ static JSValueRef js_layers_swipe_end(JSContextRef ctx, JSObjectRef function, JS
     int direction = (int)JSValueToNumber(ctx, args[0], NULL);
     if (direction < -1) direction = -1;
     if (direction > 1) direction = 1;
-    return JSValueMakeBoolean(ctx,
-        layer_engine_swipe_end(b->layers, direction, now_ms()));
+    layer_engine_app_lock(b->layers);
+    int ok = layer_engine_swipe_end(b->layers, direction, now_ms());
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeBoolean(ctx, ok);
 }
 
 /* Bind two retained header layers to the native swipe timeline. The navbar
@@ -1316,8 +1621,10 @@ static JSValueRef js_layers_swipe_header(JSContextRef ctx, JSObjectRef function,
     char* to_key = jsvalue_to_cstring(ctx, args[1]);
     int direction = (int)JSValueToNumber(ctx, args[2], NULL);
     float lift = (float)JSValueToNumber(ctx, args[3], NULL);
+    layer_engine_app_lock(b->layers);
     int ok = layer_engine_swipe_header(b->layers, active_layer_owner(b),
                                        from_key, to_key, direction, lift);
+    layer_engine_app_unlock(b->layers);
     free(from_key);
     free(to_key);
     return JSValueMakeBoolean(ctx, ok);
@@ -1339,10 +1646,12 @@ static JSValueRef js_layers_swipe_move(JSContextRef ctx, JSObjectRef function,
     float to_opacity = argc >= 7 ? (float)JSValueToNumber(ctx, args[6], NULL) : 1.0f;
     float from_scale = argc >= 8 ? (float)JSValueToNumber(ctx, args[7], NULL) : 1.0f;
     float to_scale = argc >= 9 ? (float)JSValueToNumber(ctx, args[8], NULL) : 1.0f;
+    layer_engine_app_lock(b->layers);
     int ok = layer_engine_swipe_move(b->layers, active_layer_owner(b), key,
                                      from_cx, from_cy, to_cx, to_cy,
                                      from_opacity, to_opacity,
                                      from_scale, to_scale);
+    layer_engine_app_unlock(b->layers);
     free(key);
     return JSValueMakeBoolean(ctx, ok);
 }
@@ -1350,7 +1659,11 @@ static JSValueRef js_layers_swipe_move(JSContextRef ctx, JSObjectRef function,
 static JSValueRef js_layers_clear(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
-    if (b && b->layers) layer_engine_clear_owner(b->layers, active_layer_owner(b));
+    if (b && b->layers) {
+        layer_engine_app_lock(b->layers);
+        layer_engine_clear_owner(b->layers, active_layer_owner(b));
+        layer_engine_app_unlock(b->layers);
+    }
     return JSValueMakeUndefined(ctx);
 }
 
@@ -1359,7 +1672,9 @@ static JSValueRef js_layers_discard(JSContextRef ctx, JSObjectRef function,
     JSCBridge* b = get_bridge(ctx);
     if (!b || !b->layers || argc < 1) return JSValueMakeNumber(ctx, 0);
     char* prefix = jsvalue_to_cstring(ctx, args[0]);
+    layer_engine_app_lock(b->layers);
     int removed = layer_engine_discard_prefix(b->layers, active_layer_owner(b), prefix);
+    layer_engine_app_unlock(b->layers);
     free(prefix);
     return JSValueMakeNumber(ctx, removed);
 }
@@ -1368,6 +1683,7 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
+    if (b && b->layers) layer_engine_app_lock(b->layers);
     set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
     set_prop_number(ctx, result, "capacity", layer_engine_capacity());
     set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
@@ -1375,6 +1691,15 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
     set_prop_number(ctx, result, "p95Ms", b && b->layers ? layer_engine_p95_ms(b->layers) : 0);
     set_prop_number(ctx, result, "worstMs", b && b->layers ? layer_engine_worst_ms(b->layers) : 0);
     set_prop_bool(ctx, result, "gpu", b && b->layers ? layer_engine_gpu_ready(b->layers) : 0);
+    set_prop_number(ctx, result, "activeAnimations",
+                    b && b->layers ? layer_engine_active_anims(b->layers) : 0);
+    set_prop_number(ctx, result, "drawCalls",
+                    b && b->layers ? layer_engine_draw_calls(b->layers) : 0);
+    set_prop_number(ctx, result, "instanceBatches",
+                    b && b->layers ? layer_engine_instance_batches(b->layers) : 0);
+    set_prop_number(ctx, result, "instances",
+                    b && b->layers ? layer_engine_instances(b->layers) : 0);
+    if (b && b->layers) layer_engine_app_unlock(b->layers);
     return result;
 }
 
@@ -1915,6 +2240,9 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
             else if (g_last_handled > 0) g_pending_bubble = 0;
         }
 
+        /* Retained widgets declare geometry/targets on logical invalidation;
+         * render remains the optional one-shot CPU content paint. */
+        call_widget_func(b, idx, "layout");
         call_widget_func(b, idx, "render");
         b->active_widget = parent;
 
@@ -3930,6 +4258,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     /* functions */
     register_func(ctx, env, "timer", js_env_timer);
     register_func(ctx, env, "timeout", js_env_timeout);
+    register_func(ctx, env, "invalidate", js_env_invalidate);
     register_func(ctx, env, "cancelTimers", js_env_cancelTimers);
     register_func(ctx, env, "navigate", js_env_navigate);
     register_func(ctx, env, "back", js_env_back);
@@ -3946,7 +4275,15 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, env, "consumeAlarmFire", js_env_consumeAlarmFire);
 
     JSObjectRef layers = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, layers, "buffer", js_layers_buffer);
+    register_func(ctx, layers, "slot", js_layers_slot);
+    register_func(ctx, layers, "commit", js_layers_commit);
+    register_func(ctx, layers, "configure", js_layers_configure);
+    register_func(ctx, layers, "texture", js_layers_texture);
+    register_func(ctx, layers, "useTexture", js_layers_use_texture);
+    register_func(ctx, layers, "paint", js_layers_paint);
     register_func(ctx, layers, "card", js_layers_card);
+    register_func(ctx, layers, "grid", js_layers_grid);
     register_func(ctx, layers, "to", js_layers_to);
     register_func(ctx, layers, "present", js_layers_present);
     register_func(ctx, layers, "swipe", js_layers_swipe);
@@ -3957,7 +4294,18 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "discard", js_layers_discard);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
+    JSObjectRef layer_gl = JSObjectMake(ctx, NULL, NULL);
+    register_func(ctx, layer_gl, "createBuffer", js_layer_gl_create_buffer);
+    register_func(ctx, layer_gl, "createProgram", js_layer_gl_create_program);
+    register_func(ctx, layer_gl, "createSurface", js_layer_gl_create_surface);
+    register_func(ctx, layer_gl, "uniform", js_layer_gl_uniform);
+    register_func(ctx, layer_gl, "buffer", js_layer_gl_buffer);
+    register_func(ctx, layer_gl, "commit", js_layer_gl_commit);
+    set_prop_value(ctx, layers, "gl", layer_gl);
     set_prop_value(ctx, env, "layers", layers);
+    JSValueRef ui_helpers = get_prop(ctx, JSContextGetGlobalObject(ctx), "ui");
+    if (ui_helpers && JSValueIsObject(ctx, ui_helpers))
+        set_prop_value(ctx, env, "ui", ui_helpers);
 
     /* testbed harness primitives (see js_env_tb_* above) */
     register_func(ctx, env, "_tbTime", js_env_tb_time);
@@ -4235,6 +4583,7 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     if (!wd->alive) return;
     JSObjectRef func = widget_func_object(bridge, wd, func_name);
     if (!func) return;
+    layer_engine_app_lock(bridge->layers);
 
     /* Save the caller's render context so a nested env.render() restores it on
      * return — otherwise a parent that draws AFTER rendering a child would use a
@@ -4258,13 +4607,16 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
 
     /* Call: render(ctx, env) or init(env) / destroy(env) */
     JSValueRef exception = NULL;
+    JSValueRef return_value = NULL;
     if (strcmp(func_name, "render") == 0 || strcmp(func_name, "icon") == 0) {
         JSObjectRef ctx_obj = JSValueToObject(bridge->ctx, get_prop(bridge->ctx, global, "ctx"), NULL);
         JSValueRef call_args[2] = { ctx_obj, env };
-        JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 2, call_args, &exception);
+        return_value = JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj,
+                                              2, call_args, &exception);
     } else {
         JSValueRef call_args[1] = { env };
-        JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj, 1, call_args, &exception);
+        return_value = JSObjectCallAsFunction(bridge->ctx, func, wd->widget_obj,
+                                              1, call_args, &exception);
     }
 
     if (exception) {
@@ -4273,9 +4625,32 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
         free(err);
     }
 
-    /* Capture state back into memory after init and render */
+    /* A declarative layout may simply return an env.ui tree. Reconciliation
+     * lives in _stdlib.js so containers/components remain plain testable JS;
+     * its leaves compile to the same native slots and binary target stream. */
+    if (!exception && !strcmp(func_name, "layout") && return_value &&
+        JSValueIsObject(bridge->ctx, return_value)) {
+        JSValueRef reconcile_value = get_prop(bridge->ctx, global, "_reconcileLayerTree");
+        if (reconcile_value && JSValueIsObject(bridge->ctx, reconcile_value)) {
+            JSObjectRef reconcile = JSValueToObject(bridge->ctx, reconcile_value, NULL);
+            if (reconcile && JSObjectIsFunction(bridge->ctx, reconcile)) {
+                JSValueRef reconcile_args[2] = { return_value, env };
+                JSValueRef reconcile_exc = NULL;
+                JSObjectCallAsFunction(bridge->ctx, reconcile, global, 2,
+                                       reconcile_args, &reconcile_exc);
+                if (reconcile_exc) {
+                    char* err = jsvalue_to_cstring(bridge->ctx, reconcile_exc);
+                    LOGE("JS layout reconcile error for %s: %s", wd->id, err);
+                    free(err);
+                }
+            }
+        }
+    }
+
+    /* Capture state back into memory after logical/content work. */
     if (!bridge->pending_close[idx] &&
-        (strcmp(func_name, "render") == 0 || strcmp(func_name, "init") == 0)) {
+        (strcmp(func_name, "render") == 0 || strcmp(func_name, "layout") == 0 ||
+         strcmp(func_name, "init") == 0)) {
         JSValueRef new_state = get_prop(bridge->ctx, env, "state");
         if (new_state && !JSValueIsUndefined(bridge->ctx, new_state) &&
             !JSValueIsNull(bridge->ctx, new_state)) {
@@ -4296,6 +4671,7 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
     bridge->draw_offset_y = prev_off_y;
     if (bridge->call_depth > 0) bridge->call_depth--;
     if (bridge->call_depth == 0) process_pending_closes(bridge);
+    layer_engine_app_unlock(bridge->layers);
 }
 
 static void ensure_widget_inited(JSCBridge* bridge, int idx) {
@@ -4337,6 +4713,7 @@ void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
        lingering embedded flag set by a previous parent render(). */
     bridge->widgets[idx].embedded = 0;
     ensure_widget_inited(bridge, idx);
+    call_widget_func(bridge, idx, "layout");
     call_widget_func(bridge, idx, "render");
 }
 
@@ -4357,7 +4734,6 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
     ensure_widget_inited(bridge, idx);
     func = widget_func_object(bridge, wd, "onInput");
     if (!func) return -1;
-
     int prev_active = bridge->active_widget;
     int prev_off_x = bridge->draw_offset_x;
     int prev_off_y = bridge->draw_offset_y;

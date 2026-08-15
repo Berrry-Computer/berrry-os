@@ -4226,12 +4226,15 @@ static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
     (void)this_val; (void)argc; (void)argv;
     JSValue out = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, out, "count", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "capacity", JS_NewInt32(ctx, 64));
+    JS_SetPropertyStr(ctx, out, "capacity", JS_NewInt32(ctx, 16384));
     JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, out, "fps", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, out, "p95Ms", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, out, "worstMs", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "drawCalls", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "instanceBatches", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "instances", JS_NewInt32(ctx, 0));
     return out;
 }
 

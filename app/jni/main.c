@@ -791,7 +791,7 @@ static int vibe_tick(struct android_app* app) {
      * explicit low-FPS test mode: frames are skipped, but PRESENT still uses
      * absolute time and must therefore remain at the correct motion position. */
     if (jsc_layers_take_repaint(v->jsc)) v->needs_render = 1;
-    if (jsc_layers_needs_frame(v->jsc)) {
+    if (!jsc_layers_gpu_ready(v->jsc) && jsc_layers_needs_frame(v->jsc)) {
         int debug_interval = debug_layer_frame_interval_ms();
         int64_t layer_now = now_ms();
         if (debug_interval == 0 || v->layer_last_frame_ms == 0 ||
@@ -1145,7 +1145,8 @@ void android_main(struct android_app* app) {
          * wait. The loader loop already carries the previous tick's render
          * result and therefore has the same behavior. */
         int poll_ms = (v->needs_render || v->layer_frame_due ||
-                       jsc_layers_needs_frame(v->jsc)) ? 0 : 16;
+                       (!jsc_layers_gpu_ready(v->jsc) &&
+                        jsc_layers_needs_frame(v->jsc))) ? 0 : 16;
         while (ALooper_pollOnce(poll_ms, NULL, &events, (void**)&source) >= 0) {
             if (source) {
                 source->process(app, source);

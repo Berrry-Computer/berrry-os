@@ -6,6 +6,7 @@
 #include <android/native_window.h>
 #include "renderer.h"
 #include "font.h"
+#include "layer_schema.h"
 
 typedef struct LayerEngine LayerEngine;
 
@@ -41,6 +42,15 @@ typedef struct {
     const char* route_owner;
 } LayerCardSpec;
 
+typedef struct {
+    const char* parent_key;
+    float anchor_x, anchor_y;
+    float matrix[16];
+    int has_matrix;
+    int clip_enabled;
+    float clip_x, clip_y, clip_w, clip_h;
+} LayerNodeConfig;
+
 enum {
     LAYER_METRIC_NONE = 0,
     LAYER_METRIC_FPS = 1,
@@ -56,6 +66,24 @@ enum {
 enum {
     LAYER_FILTER_NONE = 0,
     LAYER_FILTER_BLUR = 1,
+};
+
+/* App-authored GLES command stream. JS writes fixed 16-byte commands into
+ * C-owned memory; the render worker is the only code that touches GL. */
+enum {
+    LAYER_GL_CLEAR = 1,
+    LAYER_GL_USE_PROGRAM = 2,
+    LAYER_GL_BIND_BUFFER = 3,
+    LAYER_GL_UNIFORM1 = 4,
+    LAYER_GL_UNIFORM2 = 5,
+    LAYER_GL_UNIFORM4 = 6,
+    LAYER_GL_DRAW = 7,
+};
+
+enum {
+    LAYER_GL_TRIANGLES = 0,
+    LAYER_GL_TRIANGLE_STRIP = 1,
+    LAYER_GL_LINES = 2,
 };
 
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
@@ -100,6 +128,47 @@ float layer_engine_fps(const LayerEngine* engine);
 float layer_engine_p95_ms(const LayerEngine* engine);
 float layer_engine_worst_ms(const LayerEngine* engine);
 int layer_engine_capacity(void);
+int layer_engine_draw_calls(const LayerEngine* engine);
+int layer_engine_instance_batches(const LayerEngine* engine);
+int layer_engine_instances(const LayerEngine* engine);
+/* Zero-copy binary animation API. JS writes four words per patch, then calls
+ * commit(head). PRESENT is a read-only convention on the JS side. */
+uint32_t* layer_engine_patch_words(LayerEngine* engine, size_t* word_count);
+float* layer_engine_present_fields(LayerEngine* engine, size_t* float_count);
+uint32_t* layer_engine_shared_control(LayerEngine* engine, size_t* word_count);
+int layer_engine_slot(LayerEngine* engine, const char* owner, const char* key);
+int layer_engine_commit(LayerEngine* engine, uint32_t head, int64_t now_ms);
+int layer_engine_active_anims(const LayerEngine* engine);
+void layer_engine_app_lock(LayerEngine* engine);
+void layer_engine_app_unlock(LayerEngine* engine);
+int layer_engine_configure_node(LayerEngine* engine, const char* owner,
+                                const char* key, const LayerNodeConfig* config);
+int layer_engine_texture_rgba(LayerEngine* engine, int w, int h,
+                              const void* pixels, size_t byte_length);
+int layer_engine_texture_update_rgba(LayerEngine* engine, int texture_id,
+                                     int w, int h, const void* pixels,
+                                     size_t byte_length);
+int layer_engine_set_texture(LayerEngine* engine, const char* owner,
+                             const char* key, int texture_id);
+int layer_engine_card_grid(LayerEngine* engine, const char* owner,
+                           const char* key_prefix, const char* hit_prefix,
+                           int count, int columns, float x, float y,
+                           float cell_w, float cell_h,
+                           const LayerCardSpec* card, const LayerTarget* initial);
+int layer_engine_gl_create_buffer(LayerEngine* engine, const char* owner,
+                                  const float* values, size_t count);
+int layer_engine_gl_create_program(LayerEngine* engine, const char* owner,
+                                   const char* vertex_source,
+                                   const char* fragment_source);
+/* Returns a surface handle and writes the compositor texture handle. */
+int layer_engine_gl_create_surface(LayerEngine* engine, const char* owner,
+                                   int w, int h, int* texture_id);
+int layer_engine_gl_uniform(LayerEngine* engine, const char* owner,
+                            int program_id, const char* name);
+uint32_t* layer_engine_gl_command_words(LayerEngine* engine, size_t* word_count);
+float* layer_engine_gl_uniform_values(LayerEngine* engine, size_t* float_count);
+uint32_t* layer_engine_gl_control(LayerEngine* engine, size_t* word_count);
+int layer_engine_gl_commit(LayerEngine* engine, uint32_t head);
 /* Android fast-refresh backend. The CPU framebuffer remains the immediate
  * base; GL uploads it after a JS render and transforms cached layer textures
  * until the next one. All functions fall back cleanly when EGL is unavailable. */
