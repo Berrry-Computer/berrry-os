@@ -86,6 +86,9 @@ typedef struct {
     float present[5];
     LayerAnim anim[5];
     uint32_t soa_owned_mask;
+    /* Legacy cx/cy/scale/rotation/opacity + w/h changed outside the animation
+     * tick and still owe the SoA arrays a copy. */
+    uint8_t legacy_dirty;
     int active_index;
     int map_index;
     int parent_slot;
@@ -680,16 +683,22 @@ static void release_layer_slot(LayerEngine* e, int slot) {
     if (active_i < 0 || active_i >= e->count || e->active_slots[active_i] != slot)
         return;
     layer_map_remove(e, l);
-    for (int i = e->field_anim_count - 1; i >= 0; i--) {
-        if (e->field_anims[i].slot != slot) continue;
-        FieldAnim moved = e->field_anims[--e->field_anim_count];
-        if (i < e->field_anim_count) {
-            e->field_anims[i] = moved;
-            e->field_anim_index[(size_t)moved.field * LAYER_MAX_LAYERS + moved.slot] = i;
-        }
-    }
+    /* Drop this slot's animations through the field index, not by scanning the
+     * whole record array: releasing a 16K-layer scene while tens of thousands
+     * of field animations are live is O(layers x anims) that way, which is
+     * seconds of frozen UI thread on a page change. */
     for (int f = 0; f < (int)LAYER_FIELD_COUNT; f++) {
         size_t fi = (size_t)f * LAYER_MAX_LAYERS + slot;
+        int ai = e->field_anim_index[fi];
+        if (ai >= 0 && ai < e->field_anim_count) {
+            e->field_anim_index[fi] = -1;
+            FieldAnim moved = e->field_anims[--e->field_anim_count];
+            if (ai < e->field_anim_count) {
+                e->field_anims[ai] = moved;
+                e->field_anim_index[(size_t)moved.field * LAYER_MAX_LAYERS +
+                                    moved.slot] = ai;
+            }
+        }
         e->field_anim_index[fi] = -1;
         e->model_fields[fi] = e->present_fields[fi] = e->present_spare[fi] = 0;
     }
@@ -763,6 +772,7 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
             return 0;
         }
         e->order_dirty = 1;
+        e->layers[idx].legacy_dirty = 1;
         set_identity_fields(e->model_fields, idx);
         set_identity_fields(e->present_fields, idx);
         set_identity_fields(e->present_spare, idx);
@@ -787,6 +797,7 @@ int layer_engine_card(LayerEngine* e, const char* owner, const char* key,
             snprintf(l->label, sizeof(l->label), "%dL  %d FPS  P95 %dms",
                      e->count, e->fps_label, e->frame_p95_label);
         l->content_hash = h;
+        l->legacy_dirty = 1;
         rebuild_texture(e, l);
         e->dirty = 1;
     }
@@ -2403,7 +2414,16 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     }
     if (swipe_visible) glDisable(GL_SCISSOR_TEST);
     gpu_finish_draw(e);
-    if (!eglSwapBuffers(e->egl_display, e->egl_surface)) return 0;
+    /* Swap blocks on the display's back pressure — most of a frame interval at
+     * cadence. The JS/UI thread takes this same mutex for every card(), slot(),
+     * present() and commit(), so holding it here makes ordinary widget calls
+     * wait on vsync and turns a busy JS render into visible jank. Nothing the
+     * swap touches is shared: the EGL context belongs to this thread, and
+     * detach joins it rather than tearing EGL down underneath. */
+    layer_engine_app_unlock(e);
+    EGLBoolean swapped = eglSwapBuffers(e->egl_display, e->egl_surface);
+    layer_engine_app_lock(e);
+    if (!swapped) return 0;
     e->fb->dirty = 0;
     return 1;
 }
@@ -2457,10 +2477,18 @@ static void render_frame(long frame_time_nanos, void* data) {
         e->dirty |= sample_fps(e, now_ms);
         drain_field_patches(e, now_ms);
         advance_field_anims(e, now_ms);
+        /* Copying legacy state into the SoA arrays costs ~8 scattered writes
+         * per layer, at a 64KB stride. Doing that for every layer every frame
+         * was 3.5ms of an 11ms budget in a 16K scene, nearly all of it for
+         * layers that had not moved. Sync only what the tick changed or what
+         * JS just redeclared. */
         for (int i = 0; i < e->count; i++) {
             int slot = e->active_slots[i];
-            advance_layer(&e->layers[slot], now_ms);
-            sync_legacy_fields(e, slot);
+            Layer* l = &e->layers[slot];
+            if (advance_layer(l, now_ms) || l->legacy_dirty) {
+                sync_legacy_fields(e, slot);
+                l->legacy_dirty = 0;
+            }
         }
         if (e->swipe_commit_pending) {
             e->swipe_commit_pending = 0;
