@@ -359,46 +359,90 @@ module.exports = {
     return count > 0 ? { f: f, count: count, batch: layerBatch(env) } : null;
   },
 
-  // Patch a rotating window of the field instead of all of it: one drag sample
-  // stays far under the patch ring, and consecutive samples sweep the whole
-  // 16K so the wake still reaches every particle.
+  // grid() allocates its slots in one pass, so the whole field is almost always
+  // one contiguous run. Confirming that once turns the per-particle key hash +
+  // strcmp (a native call and a string allocation each) into arithmetic.
+  _stormBase(env, batch, count) {
+    var cached = env.cache('presentLabStormBase');
+    var first = batch.slot('storm:0');
+    if (first < 0) return -1;
+    if (cached && cached.first === first && cached.count === count)
+      return cached.contiguous ? first : -1;
+    var contiguous = batch.slot('storm:' + (count - 1)) === first + count - 1 &&
+                     batch.slot('storm:' + (count >> 1)) === first + (count >> 1);
+    env.cache('presentLabStormBase',
+              { first: first, count: count, contiguous: contiguous });
+    return contiguous ? first : -1;
+  },
+
+  // Patch a rotating window of the field instead of all of it: one sample stays
+  // far under the patch ring, and consecutive samples sweep the whole 16K so
+  // the wake still reaches every particle. Only particles the force actually
+  // reaches are written — an untouched particle costs two typed-array reads,
+  // while writing it would cost three patches and three live C animations.
   _sweepStorm(env, px, py, opts) {
     var s = this._stormField(env);
     if (!s || !s.batch) return false;
-    var f = s.f, batch = s.batch;
-    var window = Math.min(s.count, opts.window);
-    var start = (env.cache('presentLabStormCursor') || 0) % s.count;
+    var f = s.f, batch = s.batch, count = s.count;
+    var base = this._stormBase(env, batch, count);
+    var window = Math.min(count, opts.window);
+    var start = (env.cache('presentLabStormCursor') || 0) % count;
     var reach = Math.max(f.w, f.h) * opts.reach;
+    var floor = reach * (opts.floor || 0);
+    var minX = f.x + 4, maxX = f.x + f.w - 4;
+    var minY = f.y + 4, maxY = f.y + f.h - 4;
+    var touched = 0;
     for (var n = 0; n < window; n++) {
-      var i = (start + n) % s.count;
-      var slot = batch.slot('storm:' + i);
+      var i = start + n;
+      if (i >= count) i -= count;
+      var slot = base >= 0 ? base + i : batch.slot('storm:' + i);
       var x = batch.get(slot, 'posX'), y = batch.get(slot, 'posY');
-      if (x == null) x = f.x + f.w / 2;
-      if (y == null) y = f.y + f.h / 2;
+      if (x == null) continue;
       var dx = px - x, dy = py - y;
-      var d = Math.sqrt(dx * dx + dy * dy) || 1;
-      var near = Math.max(0, 1 - d / reach);
-      var k = near * near * opts.force;
-      batch.set(slot, 'posX', clamp(x + dx * k, f.x + 4, f.x + f.w - 4),
-                opts.duration, opts.ease)
-           .set(slot, 'posY', clamp(y + dy * k, f.y + 4, f.y + f.h - 4),
-                opts.duration, opts.ease)
-           .set(slot, 'opacity', clamp(0.2 + near * 0.72, 0.08, 1),
-                opts.duration, opts.ease);
+      var d2 = dx * dx + dy * dy;
+      if (d2 >= reach * reach) continue;
+      var d = Math.sqrt(d2) || 0.001;
+      var near = 1 - d / reach;
+      // Move along the radius and stop at a floor distance instead of pulling
+      // everything onto the finger. A well that collapses is not just uglier:
+      // thousands of blended quads landing on the same pixels serialise in the
+      // GPU's per-tile blending and cost more than the whole rest of the frame.
+      var nd = d - d * near * near * opts.force;
+      if (nd < floor) nd = floor;
+      var ux = dx / d, uy = dy / d;
+      batch.set(slot, 'posX', clamp(px - ux * nd, minX, maxX), opts.duration, opts.ease)
+           .set(slot, 'posY', clamp(py - uy * nd, minY, maxY), opts.duration, opts.ease)
+           // Opacity lands immediately: a third animation record per particle
+           // costs as much per frame as the two that carry the motion.
+           .set(slot, 'opacity', clamp(0.2 + near * 0.72, 0.08, 1), 0);
+      touched++;
     }
-    env.cache('presentLabStormCursor', (start + window) % s.count);
-    batch.commit();
+    env.cache('presentLabStormCursor', (start + window) % count);
+    if (touched) batch.commit();
     return true;
   },
 
+  // Direct manipulation writes PRESENT with duration 0 instead of easing to a
+  // target. An eased bend leaves three live C animations per touched particle,
+  // and at ~3,000 touched per sample that reached ~35,000 concurrent records —
+  // the per-frame animation tick alone took the compositor from 90 to 45 FPS.
+  // The finger already provides the motion; the field just follows it.
+  // Coalescing keeps two sweeps from landing inside one displayed frame.
   _bendStorm(env, x, y) {
+    var last = env.cache('presentLabBendAt') || 0;
+    var now = Date.now();
+    if (now - last < 12) return false;
+    env.cache('presentLabBendAt', now);
     return this._sweepStorm(env, x, y,
-      { window: 2048, reach: 0.42, force: 0.55, duration: 340, ease: 'ease' });
+      { window: 4096, reach: 0.34, force: 0.5, floor: 0.2,
+        duration: 90, ease: 'ease' });
   },
 
+  // The burst is a one-shot, so it can afford real animation records: they all
+  // retire within the second and nothing else is competing for the tick.
   _burstStorm(env, x, y) {
     return this._sweepStorm(env, x, y,
-      { window: 4096, reach: 0.66, force: -0.85, duration: 1100, ease: 'spring' });
+      { window: 6144, reach: 0.5, force: -0.85, duration: 800, ease: 'spring' });
   },
 
   _gustStorm(env) {
@@ -941,7 +985,12 @@ module.exports = {
         ctx.drawLine(f.x, f.y + row * cellH, f.x + f.w, f.y + row * cellH);
     }
 
-    var densityScale = env.state.stormBlur ? 5 : 1.5;
+    // Smooth mode sizes each particle to about its own cell. Bending piles
+    // thousands of them into narrow bands, and every extra pixel of quad is
+    // paid again for each layer stacked there: at 1.5x cells a drape took the
+    // compositor from 90 to under 20 FPS on overdraw alone. Stress mode keeps
+    // the deliberately oversized quads — that is what it exists to measure.
+    var densityScale = env.state.stormBlur ? 5 : 1.05;
     var tileW = count > 48 ? Math.max(8, Math.ceil(cellW * densityScale))
                            : clamp(Math.round(f.w * 0.23), 160, 240);
     var tileH = count > 48 ? Math.max(8, Math.ceil(cellH * densityScale))
