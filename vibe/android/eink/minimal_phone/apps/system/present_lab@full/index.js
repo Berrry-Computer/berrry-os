@@ -181,6 +181,11 @@ module.exports = {
           });
           self._discardPageBody(env, flingFrom);
           s.demoPage = flingTo;
+          // Same gesture, same rule as a drag commit: one fling advances one
+          // page. A second swipe event for this finger (they can arrive twice
+          // in one gesture) must not page again.
+          env.cache('presentLabSpentDown',
+                    { x: flingTouch.downX, y: flingTouch.downY });
           return claimed(true);
         }
       }
@@ -477,11 +482,14 @@ module.exports = {
     var count = env.cache('presentLabStormCount') || 48;
     var movers = Math.min(count, 1024);
     var batch = layerBatch(env);
+    // Same contiguous-slot trick the drag sweep uses: 1,024 hashed key lookups
+    // (with a string built for each) cost more than the 7,168 field writes.
+    var base = batch ? this._stormBase(env, batch, count) : -1;
     for (var i = 0; i < movers; i++) {
       var a = phase * 0.83 + i * 1.91;
       var key = 'storm:' + i;
       if (batch) {
-        var slot = batch.slot(key);
+        var slot = base >= 0 ? base + i : batch.slot(key);
         var oldX = batch.get(slot, 'posX');
         var oldY = batch.get(slot, 'posY');
         var duration = 12000 + (i % 8) * 120;
@@ -766,7 +774,7 @@ module.exports = {
       }
     } else {
       // First render and post-settle cleanup both land exactly on layout.
-      env.layers.to(key, { cx: rect.cx, cy: rect.cy, duration: 0 });
+      env.layers.to(key, { cx: rect.cx, cy: rect.cy, opacity: 1, duration: 0 });
     }
     env.cache('presentLabNavTitleSlot', slot);
   },
@@ -801,6 +809,12 @@ module.exports = {
     if (!tr || tr.from === tr.to) {
       var r = this._headerActionRect(ctx, env, page);
       this._headerActionCard(env, page, r, true, null);
+      // card() seeds position and opacity only for a layer it creates. A
+      // repaint that lands while a crossfade is still scrubbing would
+      // otherwise leave this label parked at whatever opacity the gesture had
+      // reached, so pin it whenever no transition is in flight.
+      env.layers.to('chrome:action:' + page,
+                    { cx: r.cx, cy: r.cy, opacity: 1, duration: 0 });
       return;
     }
 
@@ -871,7 +885,10 @@ module.exports = {
       return;
     }
     if (!tr || tr.from === tr.to) {
-      this._pageTitleCard(env, page, this._pageTitleRect(ctx, page, titleY));
+      var rect = this._pageTitleRect(ctx, page, titleY);
+      this._pageTitleCard(env, page, rect);
+      env.layers.to('chrome:title:' + page,
+                    { cx: rect.cx, cy: rect.cy, opacity: 1, duration: 0 });
       return;
     }
 
@@ -996,6 +1013,19 @@ module.exports = {
 
   _drawStorm(ctx, env) {
     var f = this._frame(env);
+    // Declaring 16K layers is ~15ms of JS thread, and the frame that first
+    // shows this page is the frame a page swipe is animating on. Skip the
+    // field for exactly that frame and ask for another one: the gesture keeps
+    // panel cadence and the field lands ~11ms later, while the swipe is still
+    // settling.
+    if (!env.layers.present('storm:0') &&
+        (env.cache('presentLabHeaderTransition') || env.cache('presentLabPageGesture'))) {
+      ctx.setColor('#555555');
+      ctx.setFont(FONT.tiny);
+      ctx.fillText('16368 INSTANCES  /  1 BATCH', f.x + GAP, f.y + GAP);
+      env.timeout(16);
+      return;
+    }
     var statsBefore = env.layers.stats();
     var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
     var columns = count > 48 ? 128 : 8;
@@ -1022,7 +1052,24 @@ module.exports = {
     var fresh = !env.layers.present('storm:0');
     var declared = 0;
     env.cache('presentLabStormCount', count);
-    if (count > 48 && env.layers.grid) {
+    // Liveness frees anything a full render did not declare, so a 16K field
+    // would have to be re-declared card by card on every repaint — 13ms of
+    // hashing and spec copying for cards that did not change, which lands as a
+    // dropped frame when the repaint happens during a page swipe. keep() just
+    // stamps the current generation over the run. Re-declare only when the
+    // spec genuinely changes (tile size, filter, layout).
+    var specSig = [count, columns, Math.round(cellW * 10), Math.round(cellH * 10),
+                   tileW, tileH, env.state.stormBlur ? 1 : 0,
+                   Math.round(f.x), Math.round(f.y)].join(':');
+    if (count > 48 && !fresh && env.layers.keep &&
+        env.cache('presentLabStormSpec') === specSig) {
+      declared = env.layers.keep('storm:');
+      if (declared < count) declared = 0;   // fall through to a full declare
+    }
+    if (declared) {
+      // nothing to do: the field is unchanged and now lives another frame
+    } else if (count > 48 && env.layers.grid) {
+      env.cache('presentLabStormSpec', specSig);
       declared = env.layers.grid('storm:', count, {
         x: f.x, y: f.y, columns: columns, cellW: cellW, cellH: cellH,
         w: tileW, h: tileH, radius: 3,
@@ -1060,11 +1107,7 @@ module.exports = {
     } else {
       if (refill) env.cache('presentLabStormRefill', null);
       if (fresh || refill) this._gustStorm(env);
-      var stats = env.layers.stats();
-      env.log('present_lab: storm ready movers=' + declared +
-              ' layers=' + stats.count + '/' + stats.capacity +
-              ' draws=' + stats.drawCalls + ' batches=' + stats.instanceBatches +
-              ' instances=' + stats.instances);
+      env.log('present_lab: storm ready movers=' + declared);
     }
   },
 

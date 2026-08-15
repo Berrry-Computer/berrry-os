@@ -150,7 +150,7 @@ repaints, so the page can show "REORDERS 9" beside "CPU CANVAS REPAINTS 1". Acti
 by widget instance, so identical local component paths in two live widgets do
 not collide.
 
-Three engine costs surfaced while making the Storm page draggable, all of them
+Several engine costs surfaced while making the Storm page draggable, all of them
 invisible at small layer counts and decisive at 16K:
 
 - Releasing a layer scanned the whole animation array for its records. Tearing
@@ -167,6 +167,30 @@ invisible at small layer counts and decisive at 16K:
   an 11ms budget for a 16K scene, nearly all of it for layers that had not
   moved. Syncing only what the animation tick changed or what JS just
   redeclared brought that to ~1.2ms.
+
+Declaring a 16K scene is itself the other half of the story, because render
+liveness frees anything a full JS render did not declare — so a repaint has to
+re-declare all of it. Entering the Storm page cost a 59ms JS render, which lands
+as three dropped frames exactly when a page swipe is animating. Four changes:
+
+- `env.layers.keep(prefix)` renews liveness for a whole run without
+  re-declaring its cards: one prefix compare per live layer instead of a hash,
+  a spec copy and a texture lookup. A Storm repaint whose spec is unchanged
+  went from 14ms to 2ms.
+- Bulk declaration builds keys by writing digits instead of `snprintf`, hashes
+  the (identical) card spec once for the run, and `snprintf("%s")` was replaced
+  by a bounded copy everywhere on the card path — it was four calls per card.
+- A fresh layer writes only the matrix diagonal, since slot storage is zero on
+  arrival (calloc'd, and wiped again on release): 4 scattered writes instead of
+  16, three arrays deep.
+- Bulk declaration sorts the free-list window it is about to consume so a run
+  gets ascending, contiguous slots. Beyond cache locality, this is what lets a
+  caller address 16K particles by arithmetic instead of by key lookup — the
+  Storm gust went from 19ms to 6ms once its slots were contiguous again.
+
+Together: 59ms -> 27ms. The page also defers the field by one frame when it is
+first shown during a page transition, so the gesture frame itself is 8ms and the
+field lands while the swipe is still settling.
 
 Measured on the same frame with the debug instrumentation: patch drain 0.0-0.35ms
 for ~3,000 patches, the animation tick 0.1-0.25ms for 25,000 live records, and
