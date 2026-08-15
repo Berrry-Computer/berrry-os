@@ -11,7 +11,9 @@ var DEMOS = [
   { title: 'Cascade', action: 'Deal', copy: 'Fifteen layers reorder visually without rebuilding contents.' },
   { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' },
   { title: 'Depth Warp', action: 'Warp', copy: 'Near shards snap past while distant layers drift toward one focus.' },
-  { title: 'Layer Storm', action: 'Stress', copy: 'Forty-eight overlapping blended quads expose the fill-rate knee and frame-time tail.' }
+  { title: 'Layer Storm', action: 'Stress', copy: 'Nearly 16K particles move in one batch. Stress toggles a real 25-tap filter.' },
+  { title: 'Shader Portal', action: 'Pulse', copy: 'JS encodes one draw; the render worker paints a custom shader into a retained layer.' },
+  { title: 'Reconcile Deck', action: 'Mutate', copy: 'Keys preserve identity; layout changes move layers and repaint only changed deps.' }
 ];
 
 var CONSTELLATION = [
@@ -29,7 +31,8 @@ module.exports = {
   name: 'app.present_lab',
 
   init(env) {
-    initState(env, { demoPage: 0, modelTarget: 1, catches: 0 });
+    initState(env, { demoPage: 0, modelTarget: 1, catches: 0, stormBlur: false,
+                     shaderPhase: 0, deckFlip: false, deckPhase: 0 });
   },
 
   onInput(events, env) {
@@ -50,6 +53,11 @@ module.exports = {
         var prevDx = (prevX || 0) - (drag.startX || 0);
         return env.layers.swipe(dx, swipeRegion.y, swipeRegion.h,
                                 drag.timeMs, prevDx, drag.prevTimeMs);
+      }
+
+      if ((s.demoPage || 0) === 7 && ui && ui.dispatch) {
+        var declarativeAction = ui.dispatch(env);
+        if (declarativeAction) return declarativeAction === true ? claimed(true) : declarativeAction;
       }
 
       // Live horizontal paging is intentionally app-specific for now: it is a
@@ -144,8 +152,9 @@ module.exports = {
       }
       if (nav.repaint) return { handled: false, repaint: true };
 
-      if (env.input.text >= '1' && env.input.text <= String(DEMOS.length)) {
-        var next = parseInt(env.input.text, 10) - 1;
+      var numericPage = Number(env.input.text);
+      if (Number.isInteger(numericPage) && numericPage >= 1 && numericPage <= DEMOS.length) {
+        var next = numericPage - 1;
         var changed = next !== s.demoPage;
         if (changed) env.cache('presentLabHeaderTransition', {
           from: s.demoPage, to: next, direction: next > s.demoPage ? 1 : -1, cancel: false
@@ -229,6 +238,8 @@ module.exports = {
         return claimed(false);
       }
 
+      if (hit === 'shader:portal') return self._activate(env);
+
       if (hit === 'model:present') return self._retargetModel(env);
       return false;
     });
@@ -241,7 +252,20 @@ module.exports = {
     else if (page === 2) this._dealCascade(env);
     else if (page === 3) return this._retargetModel(env);
     else if (page === 4) this._warpDepth(env);
-    else this._gustStorm(env);
+    else if (page === 5) {
+      env.state.stormBlur = !env.state.stormBlur;
+      this._gustStorm(env);
+      env.log('present_lab: storm filter=' + (env.state.stormBlur ? 'blur25' : 'none'));
+      return claimed(true);
+    } else if (page === 6) {
+      env.state.shaderPhase = (env.state.shaderPhase || 0) + 1;
+      this._paintShader(env, true);
+      return claimed(false);
+    } else {
+      env.state.deckFlip = !env.state.deckFlip;
+      env.state.deckPhase = (env.state.deckPhase || 0) + 1;
+      return claimed(true);
+    }
     env.log('present_lab: native action page=' + page);
     return claimed(false);
   },
@@ -255,7 +279,7 @@ module.exports = {
 
   _discardPageBody(env, page) {
     if (!env.layers || typeof env.layers.discard !== 'function') return 0;
-    var prefixes = ['const:', 'magnet:', 'cascade:', 'model:', 'depth:', 'storm:'];
+    var prefixes = ['const:', 'magnet:', 'cascade:', 'model:', 'depth:', 'storm:', 'shader:', 'root/'];
     return env.layers.discard(prefixes[page] || '');
   },
 
@@ -431,21 +455,75 @@ module.exports = {
     env.cache('presentLabStormPhase', phase);
     var f = this._frame(env);
     var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
-    for (var i = 0; i < 48; i++) {
+    var count = env.cache('presentLabStormCount') || 48;
+    var movers = Math.min(count, 1024);
+    var batch = layerBatch(env);
+    for (var i = 0; i < movers; i++) {
       var a = phase * 0.83 + i * 1.91;
-      var p = env.layers.present('storm:' + i);
-      env.layers.to('storm:' + i, {
-        cx: cx + Math.sin(a) * f.w * 0.12,
-        cy: cy + Math.cos(a * 1.17) * f.h * 0.16,
-        rotation: (p ? p.rotation : 0) + (i % 2 ? -1 : 1) * (190 + i % 7 * 23),
-        scale: 3.2 + ((i * 7 + phase) % 8) * 0.27,
-        opacity: 0.055 + ((i * 5 + phase) % 7) * 0.010,
-        duration: 12000 + (i % 8) * 120,
-        ease: i % 5 === 0 ? 'spring' : 'ease'
-      });
+      var key = 'storm:' + i;
+      if (batch) {
+        var slot = batch.slot(key);
+        var oldX = batch.get(slot, 'posX');
+        var oldY = batch.get(slot, 'posY');
+        var duration = 12000 + (i % 8) * 120;
+        var ease = i % 5 === 0 ? 'spring' : 'ease';
+        var angle = (phase * 190 + i * 23) * Math.PI / 180;
+        var scale = 0.82 + ((i * 7 + phase) % 8) * 0.045;
+        batch.set(slot, 'posX', clamp((oldX || cx) + Math.sin(a) * f.w * 0.055,
+                                     f.x + 8, f.x + f.w - 8), duration, ease)
+             .set(slot, 'posY', clamp((oldY || cy) + Math.cos(a * 1.17) * f.h * 0.075,
+                                     f.y + 8, f.y + f.h - 8), duration, ease)
+             .set(slot, 'mat0', Math.cos(angle) * scale, duration, ease)
+             .set(slot, 'mat1', Math.sin(angle) * scale, duration, ease)
+             .set(slot, 'mat4', -Math.sin(angle) * scale, duration, ease)
+             .set(slot, 'mat5', Math.cos(angle) * scale, duration, ease)
+             .set(slot, 'opacity', 0.28 + ((i * 5 + phase) % 7) * 0.035,
+                  duration, ease);
+      } else {
+        var p = env.layers.present(key);
+        env.layers.to(key, {
+          cx: clamp((p ? p.cx : cx) + Math.sin(a) * f.w * 0.055,
+                    f.x + 8, f.x + f.w - 8),
+          cy: clamp((p ? p.cy : cy) + Math.cos(a * 1.17) * f.h * 0.075,
+                    f.y + 8, f.y + f.h - 8),
+          rotation: (p ? p.rotation : 0) + (i % 2 ? -1 : 1) * (190 + i % 7 * 23),
+          scale: 0.82 + ((i * 7 + phase) % 8) * 0.045,
+          opacity: 0.28 + ((i * 5 + phase) % 7) * 0.035,
+          duration: 12000 + (i % 8) * 120,
+          ease: i % 5 === 0 ? 'spring' : 'ease'
+        });
+      }
     }
+    if (batch) batch.commit();
     env.log('present_lab: storm stress phase=' + phase +
-            ' movers=48 filter=blur25 estimated_overdraw=16x');
+            ' movers=' + movers + ' retained=' + count);
+  },
+
+  layout(env) {
+    if ((env.state.demoPage || 0) !== 7 || !env.ui) return null;
+    var f = this._frame(env), phase = env.state.deckPhase || 0;
+    var order = env.state.deckFlip ? ['C','A','B'] : ['A','B','C'];
+    var colors = { A:['#DCEBFF','#163A63'], B:['#FFE4CF','#7A3214'], C:['#DEF3DE','#245B2A'] };
+    var kids = [env.ui.canvas({
+      key:'deck:canvas',x:f.x,y:f.y,w:f.w,h:f.h,deps:[phase],z:5,
+      draw:function(ctx){
+        ctx.clear('#F4F1EA');ctx.setColor('#D1CCC1');
+        for(var x=0;x<f.w;x+=Math.max(32,Math.round(f.w/12)))ctx.drawLine(x,0,f.w-x,f.h);
+        ctx.setColor('#8A8479');ctx.setFont(FONT.tiny);ctx.fillText('CPU CANVAS  deps='+phase,GAP,GAP);
+      }
+    }).transition(env.ui.FADE)];
+    for(var i=0;i<order.length;i++){
+      var id=order[i],c=colors[id],targetX=f.x+f.w*(0.22+i*0.28);
+      kids.push(env.ui.text('KEY '+id,{
+        key:'deck:'+id,x:targetX-95,y:f.y+f.h*(0.28+i*0.18),w:190,h:108,
+        fill:c[0],border:c[1],radius:22,fontSize:FONT.small,z:20+i,
+        deps:[id],transition:env.ui.SPRING
+      }).enter({x:i%2?-160:160,scale:.7,duration:520,ease:'spring'})
+        .exit({y:100,scale:.6,duration:280,ease:'ease'})
+        .on({tap:function(e){e.state.deckFlip=!e.state.deckFlip;
+          e.state.deckPhase=(e.state.deckPhase||0)+1;e.invalidate();return claimed(true);}}));
+    }
+    return env.ui.zstack({key:'deck:root',x:f.x,y:f.y,w:f.w,h:f.h},kids);
   },
 
   render(ctx, env) {
@@ -454,6 +532,10 @@ module.exports = {
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
     var demo = DEMOS[page];
+    var pendingHeader = env.cache('presentLabHeaderTransition');
+    if (pendingHeader && (pendingHeader.from < 0 || pendingHeader.from >= DEMOS.length ||
+                          pendingHeader.to < 0 || pendingHeader.to >= DEMOS.length))
+      env.cache('presentLabHeaderTransition', null);
     var retainedHeader = !!env.layers && !isEinkSlow(env);
     var navTitleSlot = {};
     var headerBottom = drawHeader(ctx, env, 'PRESENT Lab', {
@@ -485,7 +567,9 @@ module.exports = {
     else if (page === 2) this._drawCascade(ctx, env);
     else if (page === 3) this._drawModelPresent(ctx, env);
     else if (page === 4) this._drawDepthWarp(ctx, env);
-    else this._drawLayerStorm(ctx, env);
+    else if (page === 5) this._drawLayerStorm(ctx, env);
+    else if (page === 6) this._drawShaderPortal(ctx, env);
+    else this._drawReconcileDeck(ctx, env);
 
     ctx.setFont(FONT.small);
     ctx.setColor('#555555');
@@ -869,39 +953,60 @@ module.exports = {
 
   _drawLayerStorm(ctx, env) {
     var f = this._frame(env);
-    var cellW = f.w / 8, cellH = f.h / 6;
+    var statsBefore = env.layers.stats();
+    var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
+    var columns = count > 48 ? 128 : 8;
+    var rows = Math.ceil(count / columns);
+    var cellW = f.w / columns, cellH = f.h / rows;
     ctx.setColor('#D4D4CE');
-    for (var col = 1; col < 8; col++)
-      ctx.drawLine(f.x + col * cellW, f.y, f.x + col * cellW, f.y + f.h);
-    for (var row = 1; row < 6; row++)
-      ctx.drawLine(f.x, f.y + row * cellH, f.x + f.w, f.y + row * cellH);
+    if (count === 48) {
+      for (var col = 1; col < columns; col++)
+        ctx.drawLine(f.x + col * cellW, f.y, f.x + col * cellW, f.y + f.h);
+      for (var row = 1; row < rows; row++)
+        ctx.drawLine(f.x, f.y + row * cellH, f.x + f.w, f.y + row * cellH);
+    }
 
-    var tileW = clamp(Math.round(f.w * 0.23), 160, 240);
-    var tileH = clamp(Math.round(f.h * 0.095), 110, 180);
+    var densityScale = env.state.stormBlur ? 5 : 1.5;
+    var tileW = count > 48 ? Math.max(8, Math.ceil(cellW * densityScale))
+                           : clamp(Math.round(f.w * 0.23), 160, 240);
+    var tileH = count > 48 ? Math.max(8, Math.ceil(cellH * densityScale))
+                           : clamp(Math.round(f.h * 0.095), 110, 180);
     var fresh = !env.layers.present('storm:0');
     var declared = 0;
-    for (var i = 0; i < 48; i++) {
-      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
-      var c = i % 8, r = Math.floor(i / 8);
-      if (env.layers.card('storm:' + i, {
-        cx: f.x + (c + 0.5) * cellW,
-        cy: f.y + (r + 0.5) * cellH,
-        w: tileW, h: tileH, radius: 18,
-        fill: colors[0], border: colors[1],
-        label: '', labelColor: '#111111',
-        scale: 0.42, opacity: 0.12,
-        filter: 'blur',
-        hit: 'storm:' + i, z: 100 + i
-      })) declared++;
+    env.cache('presentLabStormCount', count);
+    if (count > 48 && env.layers.grid) {
+      declared = env.layers.grid('storm:', count, {
+        x: f.x, y: f.y, columns: columns, cellW: cellW, cellH: cellH,
+        w: tileW, h: tileH, radius: 3,
+        fill: '#DCEBFF', border: '#163A63', label: '', labelColor: '#111111',
+        scale: 1, opacity: 0.42,
+        filter: env.state.stormBlur ? 'blur' : 'none',
+        hitPrefix: 'storm:', z: 100
+      });
+    } else {
+      for (var i = 0; i < count; i++) {
+        var c = i % columns, r = Math.floor(i / columns);
+        if (env.layers.card('storm:' + i, {
+          cx: f.x + (c + 0.5) * cellW,
+          cy: f.y + (r + 0.5) * cellH,
+          w: tileW, h: tileH, radius: 18,
+          fill: '#DCEBFF', border: '#163A63',
+          label: '', labelColor: '#111111', scale: 0.42, opacity: 0.12,
+          filter: 'blur', hit: 'storm:' + i, z: 100 + i
+        })) declared++;
+      }
     }
     ctx.setColor('#555555');
     ctx.setFont(FONT.tiny);
-    ctx.fillText('48 QUADS  /  25-TAP FILTER  /  ~16x FILL', f.x + GAP, f.y + GAP);
+    ctx.fillText(count + (count > 48 ? ' INSTANCES  /  1 BATCH  /  ' +
+                                      (env.state.stormBlur ? '25-TAP' : 'SMOOTH')
+                                      : ' QUADS  /  25-TAP FILTER  /  ~16x FILL'),
+                 f.x + GAP, f.y + GAP);
     // discard() normally makes room before a page transition render. Keep a
     // one-frame refill as a compatibility fallback for older/host layer APIs
     // and direct renders that begin with unrelated retained nodes at capacity.
     var refill = env.cache('presentLabStormRefill');
-    if (declared < 48) {
+    if (declared < count) {
       if (!refill) env.timeout(16);
       env.cache('presentLabStormRefill', true);
     } else {
@@ -909,8 +1014,108 @@ module.exports = {
       if (fresh || refill) this._gustStorm(env);
       var stats = env.layers.stats();
       env.log('present_lab: storm ready movers=' + declared +
-              ' layers=' + stats.count + '/' + stats.capacity);
+              ' layers=' + stats.count + '/' + stats.capacity +
+              ' draws=' + stats.drawCalls + ' batches=' + stats.instanceBatches +
+              ' instances=' + stats.instances);
     }
+  },
+
+  _shaderResources(env) {
+    var gl = env.layers && env.layers.gl;
+    if (!gl || !gl.createProgram || !gl.createSurface) return null;
+    var r = env.cache('presentLabShaderResources');
+    if (r && r.program && r.vertices && r.surface && r.texture) return r;
+    var vs =
+      'attribute vec2 a_position;\n' +
+      'varying vec2 v_uv;\n' +
+      'void main(){ v_uv=a_position*.5+.5; gl_Position=vec4(a_position,0.,1.); }\n';
+    var fs =
+      'precision highp float;\n' +
+      'uniform vec2 u_resolution; uniform float u_phase; varying vec2 v_uv;\n' +
+      'void main(){\n' +
+      ' vec2 p=(v_uv-.5)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
+      ' float a=atan(p.y,p.x), r=length(p);\n' +
+      ' float rings=.5+.5*cos(42.*r-5.*u_phase+7.*sin(a*3.+u_phase));\n' +
+      ' float spokes=.5+.5*cos(a*12.-u_phase*2.+r*13.);\n' +
+      ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
+      ' vec3 c=mix(cold,hot,pow(rings*spokes,.7));\n' +
+      ' c+=vec3(.1,.5,1.)*exp(-10.*abs(r-.28-.04*sin(u_phase)));\n' +
+      ' gl_FragColor=vec4(c,1.);\n' +
+      '}\n';
+    var surface = gl.createSurface(512, 768);
+    if (!surface) return null;
+    r = {
+      program: gl.createProgram(vs, fs),
+      vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
+      surface: surface.surface, texture: surface.texture,
+      resolution: 0, phase: 0
+    };
+    r.resolution = gl.uniform(r.program, 'u_resolution');
+    r.phase = gl.uniform(r.program, 'u_phase');
+    env.cache('presentLabShaderResources', r);
+    return r;
+  },
+
+  _paintShader(env, pulse) {
+    var r = this._shaderResources(env), batch = layerGL(env);
+    if (!r || !batch) return false;
+    batch.target(r.surface)
+      .clear(0.015, 0.02, 0.04, 1)
+      .use(r.program)
+      .bind(r.vertices, 2, 0)
+      .uniform(r.resolution, [512, 768])
+      .uniform(r.phase, [env.state.shaderPhase || 0])
+      .draw(batch.modes.TRIANGLE_STRIP, 0, 4)
+      .commit();
+    if (pulse && env.layers.present('shader:probe')) {
+      var f = this._frame(env), p = env.layers.present('shader:probe');
+      var phase = env.state.shaderPhase || 0;
+      env.layers.to('shader:probe', {
+        cx: f.x + f.w * (phase % 2 ? 0.77 : 0.23),
+        cy: f.y + f.h * (phase % 3 ? 0.30 : 0.70),
+        rotation: (p ? p.rotation : 0) + 360,
+        duration: 1700, ease: 'spring'
+      });
+    }
+    env.log('present_lab: app GL command stream phase=' + (env.state.shaderPhase || 0));
+    return true;
+  },
+
+  _drawShaderPortal(ctx, env) {
+    var f = this._frame(env), stats = env.layers.stats();
+    if (!stats.gpu || !env.layers.gl) {
+      ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
+      ctx.setColor('#FFFFFF'); ctx.setFont(FONT.section);
+      centerText(ctx, 'APP GLES REQUIRES GPU', f.y + f.h / 2 - FONT.section, env.w);
+      return;
+    }
+    var r = this._shaderResources(env);
+    if (!r) return;
+    env.layers.card('shader:portal', {
+      cx: f.x + f.w / 2, cy: f.y + f.h / 2,
+      w: f.w, h: f.h, radius: 24,
+      fill: '#111111', border: '#111111', label: '',
+      hit: 'shader:portal', z: 100
+    });
+    env.layers.useTexture('shader:portal', r.texture);
+    env.layers.configure('shader:portal', {
+      anchorX: 0.5, anchorY: 0.5,
+      clip: { x: 0, y: 0, w: f.w, h: f.h }
+    });
+    env.layers.card('shader:probe', {
+      cx: f.x + f.w * 0.23, cy: f.y + f.h * 0.70,
+      w: 108, h: 58, radius: 29,
+      fill: '#FFFFFF', border: '#111111', label: 'GL',
+      labelColor: '#111111', fontSize: FONT.small, z: 101
+    });
+    this._paintShader(env, false);
+  },
+
+  _drawReconcileDeck(ctx, env) {
+    var f=this._frame(env);
+    ctx.setColor('#77716A');ctx.setFont(FONT.tiny);
+    var label='TAP A CARD OR MUTATE';var m=ctx.measureText(label);
+    ctx.fillText(label,f.x+(f.w-m.width)/2,f.y+f.h-GAP-FONT.tiny);
   },
 
   destroy(env) {

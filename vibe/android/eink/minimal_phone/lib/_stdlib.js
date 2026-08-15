@@ -42,6 +42,261 @@ var GAP = 8;
 var RULE = 3;
 var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, back: 18, heading: 28, hero: 42, jumbo: 64 };
 
+// Binary retained-layer writer. PATCH is one C-owned ArrayBuffer viewed as
+// u32 for ids/easing and f32 for targets/durations. A batch costs one native
+// commit regardless of how many fields it changes.
+function layerBatch(env) {
+  if (!env || !env.layers || !env.layers.buffer) return null;
+  var shared = env.layers.buffer();
+  var words = shared.patches;
+  var floats = new Float32Array(words.buffer, words.byteOffset, words.length);
+  var head = shared.control[0] >>> 0;
+  var easeIds = { linear: 0, ease: 1, easeInOut: 1, spring: 2 };
+  return {
+    fields: shared.fields,
+    present: shared.present,
+    slot: function(key) { return env.layers.slot(key); },
+    set: function(slot, field, to, duration, ease) {
+      if (typeof slot === 'string') slot = env.layers.slot(slot);
+      if (typeof field === 'string') field = shared.fields[field];
+      if (slot < 0 || field == null) return this;
+      var entry = head & (shared.patchCapacity - 1);
+      var base = entry * 4;
+      words[base] = ((field & 255) << 16) | (slot & 65535);
+      floats[base + 1] = +to;
+      floats[base + 2] = duration == null ? 0 : +duration;
+      words[base + 3] = typeof ease === 'number' ? ease : (easeIds[ease] || 0);
+      head = (head + 1) >>> 0;
+      return this;
+    },
+    get: function(slot, field) {
+      if (typeof slot === 'string') slot = env.layers.slot(slot);
+      if (typeof field === 'string') field = shared.fields[field];
+      return slot < 0 || field == null ? undefined
+        : shared.present[field * shared.capacity + slot];
+    },
+    commit: function() {
+      shared.control[0] = head;
+      return env.layers.commit(head);
+    }
+  };
+}
+
+// App-authored GLES encoder. Resources are retained native handles; commands
+// and uniform values land in C-owned rings and are replayed only on the render
+// worker. One commit is the sole JS->C crossing for an arbitrary draw batch.
+function layerGL(env) {
+  var gl=env&&env.layers&&env.layers.gl;
+  if(!gl||!gl.buffer)return null;
+  var shared=gl.buffer(), words=shared.commands, values=shared.uniforms;
+  var head=shared.control[0]>>>0, uhead=shared.control[3]>>>0;
+  var surface=0, program=0;
+  function command(op,a,b) {
+    var base=(head&(shared.commandCapacity-1))*4;
+    words[base]=op; words[base+1]=surface; words[base+2]=a>>>0; words[base+3]=b>>>0;
+    head=(head+1)>>>0;
+  }
+  function put(list) {
+    var n=list.length, cap=shared.uniformCapacity;
+    if((uhead%cap)+n>cap)uhead+=cap-(uhead%cap);
+    var off=uhead%cap;
+    for(var i=0;i<n;i++)values[off+i]=+list[i];
+    uhead=(uhead+n)>>>0; return off;
+  }
+  return {
+    target:function(id){surface=id|0;return this;},
+    clear:function(r,g,b,a){command(shared.ops.CLEAR,put([r,g,b,a==null?1:a]),0);return this;},
+    use:function(id){program=id|0;command(shared.ops.USE_PROGRAM,program,0);return this;},
+    bind:function(id,size,stride){command(shared.ops.BIND_BUFFER,id,((stride||0)<<16)|(size||2));return this;},
+    uniform:function(id,list){list=Array.isArray(list)?list:[list];var op=list.length>=4?shared.ops.UNIFORM4:list.length>=2?shared.ops.UNIFORM2:shared.ops.UNIFORM1;command(op,id,put(list.slice(0,op===shared.ops.UNIFORM4?4:op===shared.ops.UNIFORM2?2:1)));return this;},
+    draw:function(mode,first,count){command(shared.ops.DRAW,((mode||0)<<24)|((first||0)&0xffffff),count||0);return this;},
+    modes:shared.modes,
+    commit:function(){shared.control[0]=head;shared.control[3]=uhead;return gl.commit(head);}
+  };
+}
+
+// Retained declarative primitives. Components are ordinary functions returning
+// these nodes; layout() may return the root and the runtime reconciles it.
+function _uiNode(type, opts, children) {
+  opts = opts || {};
+  var node = { type: type, opts: opts, children: children || [] };
+  node.key = function(v) { this.opts.key = String(v); return this; };
+  node.pad = function(v) { this.opts.pad = v; return this; };
+  node.gap = function(v) { this.opts.gap = v; return this; };
+  node.on = function(v) { this.opts.on = v || {}; return this; };
+  node.deps = function(v) { this.opts.deps = v; return this; };
+  node.transition = function(v) { this.opts.transition = v; return this; };
+  node.enter = function(v) { this.opts.enter = v || {}; return this; };
+  node.exit = function(v) { this.opts.exit = v || {}; return this; };
+  return node;
+}
+
+// Function-backed actions cannot live in env.cache (it is deliberately JSON
+// only), so keep them in the JS context. Scope by widget instance: component
+// paths are local, and two live widgets are allowed to use the same keys.
+var _uiActions = {};
+
+function _uiOwner(env) {
+  return String(env && env.spec || '') + '#' + String(env && env.instanceId || '');
+}
+
+var ui = {
+  vstack: function(opts, kids) { return _uiNode('vstack', opts, kids); },
+  hstack: function(opts, kids) { return _uiNode('hstack', opts, kids); },
+  zstack: function(opts, kids) { return _uiNode('zstack', opts, kids); },
+  box: function(opts, kids) { return _uiNode('zstack', opts, kids); },
+  spacer: function(n) { return _uiNode('spacer', { size: n }); },
+  list: function(arr, fn) { var out=[]; for(var i=0;i<(arr||[]).length;i++) out.push(fn(arr[i],i)); return out; },
+  text: function(value, style) { style=style||{}; style.text=String(value); return _uiNode('text', style); },
+  checkbox: function(on, style) { style=style||{}; style.checked=!!on; return _uiNode('checkbox', style); },
+  rule: function(style) { return _uiNode('rule', style||{}); },
+  icon: function(name, style) { style=style||{}; style.name=name; return _uiNode('icon', style); },
+  image: function(handle, style) { style=style||{}; style.image=handle; return _uiNode('image', style); },
+  canvas: function(style) { return _uiNode('canvas', style||{}); },
+  dispatch: function(env) {
+    var input=env&&env.input||{}, hit=input.hit||'';
+    var actions=_uiActions[_uiOwner(env)]||{}, action=actions[hit];
+    if(action&&typeof action.tap==='function'&&input.touch&&
+       (input.touch.type==='tap'||input.touch.type==='hold'))
+      return action.tap(env,input);
+    if(action&&typeof action.swipe==='function'&&input.swipe&&input.swipe.active)
+      return action.swipe(env,input.swipe);
+    return false;
+  },
+  SLIDE_IN: { duration: 260, ease: 'ease', enterScale: 0.96 },
+  FADE: { duration: 180, ease: 'ease', enterScale: 1 },
+  SPRING: { duration: 420, ease: 'spring', enterScale: 0.94 },
+  POP: { duration: 260, ease: 'spring', enterScale: 0.82 }
+};
+
+function _uiChildren(node) {
+  var src = node && node.children || [], out=[];
+  for (var i=0;i<src.length;i++) {
+    if (Array.isArray(src[i])) for(var j=0;j<src[i].length;j++) out.push(src[i][j]);
+    else if (src[i] != null) out.push(src[i]);
+  }
+  return out;
+}
+
+function _layoutUiNode(node, rect, path, flat) {
+  if (!node) return;
+  var o=node.opts||{}, key=o.key != null ? String(o.key) : String(flat._ordinal++);
+  var full=path+'/'+key, x=o.x!=null?o.x:rect.x, y=o.y!=null?o.y:rect.y;
+  var w=o.w!=null?o.w:rect.w, h=o.h!=null?o.h:rect.h;
+  var kids=_uiChildren(node), pad=o.pad||0, gap=o.gap||0;
+  if (node.type==='vstack' || node.type==='hstack') {
+    var vertical=node.type==='vstack', room=(vertical?h:w)-pad*2-gap*Math.max(0,kids.length-1);
+    var fixed=0, flexible=0;
+    for(var i=0;i<kids.length;i++) {
+      var ko=kids[i].opts||{}, size=vertical?ko.h:ko.w;
+      if(size!=null) fixed+=size; else flexible++;
+    }
+    var share=flexible?Math.max(0,(room-fixed)/flexible):0, cursor=(vertical?y:x)+pad;
+    for(var k=0;k<kids.length;k++) {
+      var child=kids[k], co=child.opts||{}, amount=vertical?co.h:co.w;
+      if(amount==null) amount=child.type==='spacer'?(co.size||share):share;
+      var cr=vertical ? {x:x+pad,y:cursor,w:w-pad*2,h:amount}
+                      : {x:cursor,y:y+pad,w:amount,h:h-pad*2};
+      _layoutUiNode(child,cr,full,flat); cursor+=amount+gap;
+    }
+  } else {
+    for(var z=0;z<kids.length;z++) _layoutUiNode(kids[z],{x:x+pad,y:y+pad,w:w-pad*2,h:h-pad*2},full,flat);
+  }
+  if (node.type==='vstack'||node.type==='hstack'||node.type==='zstack'||node.type==='spacer') {
+    if (!o.fill && !o.border && !o.hit) return;
+  }
+  flat[full]={ key:full, type:node.type, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o };
+}
+
+function _uiCardSpec(item, opacity, scale, dx, dy) {
+  var o=item.opts||{}, type=item.type, label='';
+  if(type==='text') label=o.text;
+  else if(type==='checkbox') label=o.checked?'✓':'';
+  else if(type==='image') label=o.label||'IMAGE';
+  var icon=type==='icon' ? o.name : null;
+  return {
+    cx:item.x+item.w/2+(dx||0), cy:item.y+item.h/2+(dy||0), w:item.w, h:item.h,
+    radius:o.radius||0, fill:o.fill||(type==='rule'?'#111111':'#FFFFFF'),
+    border:o.border||o.fill||(type==='rule'?'#111111':'#FFFFFF'),
+    label:label, labelColor:o.color||'#111111', fontSize:o.fontSize||FONT.body,
+    icon:icon, opacity:opacity, scale:scale, z:o.z||0,
+    hit:o.hit||(o.on&&typeof o.on.tap==='string'&&o.on.tap)||''
+  };
+}
+
+function _reconcileLayerTree(root, env) {
+  if (!root || !env || !env.layers) return root;
+  var actionOwner=_uiOwner(env), actionBucket={};
+  var flat={_ordinal:0};
+  _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
+  delete flat._ordinal;
+  var prev=env.cache('_ui.prev')||{}, exits=env.cache('_ui.exits')||{};
+  var textures=env.cache('_ui.textures')||{}, nextTextures={};
+  var now=Date.now(), nextExits={};
+  for(var dying in exits) if(exits[dying].until>now) {
+    var ex=exits[dying]; env.layers.card(dying,_uiCardSpec(ex.item,1,1));
+    env.layers.to(dying,{opacity:0,scale:ex.scale,duration:Math.max(0,ex.until-now),ease:ex.ease});
+    nextExits[dying]=ex;
+  }
+  for(var key in flat) {
+    var item=flat[key], old=prev[key], tr=item.opts.transition||ui.SPRING;
+    var enter=item.opts.enter||{}, contentItem=item;
+    var depsNow=item.opts.deps==null?null:JSON.stringify(item.opts.deps);
+    var depsOld=old&&old.opts&&old.opts.deps!=null?JSON.stringify(old.opts.deps):null;
+    if(old&&depsNow!=null&&depsNow===depsOld)
+      contentItem={type:old.type,x:item.x,y:item.y,w:item.w,h:item.h,opts:old.opts};
+    var action=item.opts.on;
+    if(action&&(typeof action.tap==='function'||typeof action.swipe==='function')){
+      var actionHit='_ui:'+key;actionBucket[actionHit]=action;
+      contentItem={type:contentItem.type,x:contentItem.x,y:contentItem.y,w:contentItem.w,h:contentItem.h,
+                   opts:Object.assign({},contentItem.opts,{hit:actionHit})};
+    }
+    if(old) {
+      env.layers.card(key,_uiCardSpec(contentItem,1,1));
+      env.layers.to(key,{cx:item.x+item.w/2,cy:item.y+item.h/2,opacity:1,scale:1,
+                         duration:tr.duration||0,ease:tr.ease||'ease'});
+    } else {
+      var enterOpacity=enter.opacity==null?0:enter.opacity;
+      var enterScale=enter.scale==null?(tr.enterScale==null?0.96:tr.enterScale):enter.scale;
+      env.layers.card(key,_uiCardSpec(contentItem,enterOpacity,enterScale,enter.x,enter.y));
+      env.layers.to(key,{cx:item.x+item.w/2,cy:item.y+item.h/2,opacity:1,scale:1,
+                         duration:enter.duration||tr.duration||180,
+                         ease:enter.ease||tr.ease||'ease'});
+    }
+    if(env.layers.configure && (item.opts.matrix || item.opts.clip ||
+       item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent)) {
+      env.layers.configure(key,{parent:item.opts.parent||'',matrix:item.opts.matrix,
+        clip:item.opts.clip,anchorX:item.opts.anchorX==null?0.5:item.opts.anchorX,
+        anchorY:item.opts.anchorY==null?0.5:item.opts.anchorY});
+    }
+    if(item.type==='image' && item.opts.image && env.layers.useTexture)
+      env.layers.useTexture(key,item.opts.image);
+    if(item.type==='canvas'&&typeof item.opts.draw==='function'&&env.layers.paint){
+      var prior=textures[key], signature=depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
+      if(!prior||prior.deps!==signature)
+        textureId=env.layers.paint(Math.round(item.w),Math.round(item.h),
+          function(ctx){item.opts.draw(ctx,env,item);},textureId||0);
+      if(textureId){env.layers.useTexture(key,textureId);nextTextures[key]={id:textureId,deps:signature};}
+    }
+  }
+  var soonest=0;
+  for(var oldKey in prev) if(!flat[oldKey]) {
+    var oldItem=prev[oldKey], otr=oldItem.opts&&oldItem.opts.transition||ui.FADE;
+    var ox=oldItem.opts&&oldItem.opts.exit||{},dur=ox.duration||otr.duration||180, until=now+dur;
+    env.layers.card(oldKey,_uiCardSpec(oldItem,1,1));
+    env.layers.to(oldKey,{cx:oldItem.x+oldItem.w/2+(ox.x||0),cy:oldItem.y+oldItem.h/2+(ox.y||0),
+                          opacity:ox.opacity==null?0:ox.opacity,
+                          scale:ox.scale==null?(otr.exitScale==null?0.96:otr.exitScale):ox.scale,
+                          duration:dur,ease:ox.ease||otr.ease||'ease'});
+    nextExits[oldKey]={item:oldItem,until:until,scale:otr.exitScale==null?0.96:otr.exitScale,ease:otr.ease||'ease'};
+    if(!soonest||until<soonest) soonest=until;
+  }
+  _uiActions[actionOwner]=actionBucket;
+  env.cache('_ui.prev',flat); env.cache('_ui.exits',nextExits);env.cache('_ui.textures',nextTextures);
+  if(soonest) env.timeout(Math.max(1,soonest-now+8));
+  return root;
+}
+
 // Responsive size tokens:
 // - base DPI scaling is applied natively to PAD/GAP/FONT.
 // - these helpers add a small width-based bump for icons/touch targets and a
