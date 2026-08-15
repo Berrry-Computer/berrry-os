@@ -1,44 +1,60 @@
-// PRESENT Lab — one paged tour of the retained-layer engine.
+// PRESENT Lab — four toys for the retained-layer engine.
 //
 // Immediate-mode JS draws each page's stage once. Cached card layers then move,
 // rotate, scale and fade in C. On fast-refresh panels, the whole composed scene
 // tracks a horizontal drag and settles at vsync; e-ink retains one-refresh page
 // snaps. The selected dot follows through the same retained engine.
+//
+// Every page has a gesture as its primary verb and a number only the engine
+// could make true: caught cards, CPU repaints, instances at frame rate, GL
+// commands. The header action is the secondary control.
 
 var DEMOS = [
-  { title: 'Constellation', action: 'Shuffle', copy: 'Catch a moving card. Touch follows what is on glass.' },
-  { title: 'Magnetic Field', action: 'Pulse', copy: 'Eight cached chips spring between two magnetic rings.' },
-  { title: 'Cascade', action: 'Deal', copy: 'Fifteen layers reorder visually without rebuilding contents.' },
-  { title: 'MODEL / PRESENT', action: 'Retarget', copy: 'The target jumps now; PRESENT travels there independently.' },
-  { title: 'Depth Warp', action: 'Warp', copy: 'Near shards snap past while distant layers drift toward one focus.' },
-  { title: 'Layer Storm', action: 'Stress', copy: 'Nearly 16K particles move in one batch. Stress toggles a real 25-tap filter.' },
-  { title: 'Shader Portal', action: 'Pulse', copy: 'JS encodes one draw; the render worker paints a custom shader into a retained layer.' },
-  { title: 'Reconcile Deck', action: 'Mutate', copy: 'Keys preserve identity; layout changes move layers and repaint only changed deps.' }
+  { title: 'Catch', action: 'Retarget',
+    copy: 'Tap a drifting card. Retarget jumps every crosshair now; the cards keep travelling.' },
+  { title: 'Shuffle', action: 'Shuffle',
+    copy: 'Tap two cards to swap them. Keys hold identity, so reordering costs no repaint.' },
+  { title: 'Storm', action: 'Stress',
+    copy: 'Drag to bend the field, tap to burst it. Stress toggles a real 25-tap filter.' },
+  { title: 'Portal', action: 'Warp',
+    copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
 ];
 
-var CONSTELLATION = [
+var CATCH_CARDS = [
   { key: 'signal', label: 'SIGNAL', fill: '#DCEBFF', border: '#163A63' },
   { key: 'pulse',  label: 'PULSE',  fill: '#FFE4CF', border: '#7A3214' },
-  { key: 'drift',  label: 'DRIFT',  fill: '#DEF3DE', border: '#245B2A' }
+  { key: 'drift',  label: 'DRIFT',  fill: '#DEF3DE', border: '#245B2A' },
+  { key: 'echo',   label: 'ECHO',   fill: '#F1E3FF', border: '#56306E' },
+  { key: 'trace',  label: 'TRACE',  fill: '#FFF3C4', border: '#6B5310' }
 ];
 
-var CHIP_COLORS = [
-  ['#DCEBFF', '#163A63'], ['#FFE4CF', '#7A3214'],
-  ['#DEF3DE', '#245B2A'], ['#F1E3FF', '#56306E']
-];
+var DECK_IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+var DECK_COLORS = {
+  A: ['#DCEBFF', '#163A63'], B: ['#FFE4CF', '#7A3214'],
+  C: ['#DEF3DE', '#245B2A'], D: ['#F1E3FF', '#56306E'],
+  E: ['#FFF3C4', '#6B5310'], F: ['#E2EFF0', '#14494F']
+};
+
+// The declarative deck's layers are keyed by their component path, not by the
+// node key, so its page prefix is the tree root rather than 'deck:'.
+var PAGE_PREFIX = ['catch:', 'root/', 'storm:', 'shader:'];
 
 module.exports = {
   name: 'app.present_lab',
 
   init(env) {
-    initState(env, { demoPage: 0, modelTarget: 1, catches: 0, stormBlur: false,
-                     shaderPhase: 0, deckFlip: false, deckPhase: 0 });
+    initState(env, { demoPage: 0, catches: 0, stormBlur: false, shaderPhase: 0,
+                     deckOrder: DECK_IDS.slice(), deckSel: '', deckMoves: 0 });
+    if (!Array.isArray(env.state.deckOrder) || env.state.deckOrder.length !== DECK_IDS.length)
+      env.state.deckOrder = DECK_IDS.slice();
   },
 
   onInput(events, env) {
     var self = this;
     return eachInputEvent(env, events, function() {
       var s = env.state;
+      var page = clamp(s.demoPage || 0, 0, DEMOS.length - 1);
       var drag = env.input.drag || {};
       var swipe = env.input.swipe || {};
       var pageGesture = env.cache('presentLabPageGesture') || null;
@@ -55,9 +71,20 @@ module.exports = {
                                 drag.timeMs, prevDx, drag.prevTimeMs);
       }
 
-      if ((s.demoPage || 0) === 7 && ui && ui.dispatch) {
+      if (page === 1 && ui && ui.dispatch) {
         var declarativeAction = ui.dispatch(env);
         if (declarativeAction) return declarativeAction === true ? claimed(true) : declarativeAction;
+      }
+
+      // Storm and Portal own the drag inside their stage: bending a field and
+      // steering a shader are the point of those pages, and both feed C
+      // directly without asking for a JS repaint. Paging still works from the
+      // chrome bands above and below the stage, the pager arrows and the keys.
+      if (!pageGesture && drag.active && (page === 2 || page === 3) &&
+          self._inStage(env, drag.startX, drag.startY)) {
+        if (page === 2) self._bendStorm(env, drag.x, drag.y);
+        else self._steerPortal(env, drag.x, drag.y);
+        return claimed(false);
       }
 
       // Live horizontal paging is intentionally app-specific for now: it is a
@@ -112,7 +139,13 @@ module.exports = {
         return claimed(false);
       }
 
-      if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right')) {
+      // A fling that began inside a gesture page's stage was already spent on
+      // that page's own verb; the swipe object carries no origin, so ask the
+      // touch where the finger went down.
+      var flingTouch = env.input.touch || {};
+      if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right') &&
+          !((page === 2 || page === 3) &&
+            self._inStage(env, flingTouch.downX, flingTouch.downY))) {
         var flingStep = swipe.dir === 'left' ? 1 : -1;
         var flingFrom = s.demoPage;
         if (canSceneSwipe &&
@@ -169,105 +202,35 @@ module.exports = {
         return self._activate(env);
       }
 
-      if (hit.indexOf('const:') === 0) {
-        var key = hit.slice(6);
-        var which = 0;
-        for (var i = 0; i < CONSTELLATION.length; i++)
-          if (CONSTELLATION[i].key === key) which = i;
-        var caughtAt = env.layers.present('const:' + key);
-        env.state.catches++;
-        env.log('present_lab: caught ' + key + ' at ' +
-                Math.round(caughtAt.cx) + ',' + Math.round(caughtAt.cy));
-        self._launchConstellation(env, which);
-        return claimed(false);
-      }
-
-      if (hit.indexOf('magnet:') === 0) {
-        var mi = parseInt(hit.slice(7), 10) || 0;
-        var mf = self._frame(env);
-        var mcx = mf.x + Math.floor(mf.w / 2);
-        var mcy = mf.y + Math.floor(mf.h / 2);
-        var mp = env.layers.present('magnet:' + mi);
-        env.layers.to('magnet:' + mi, {
-          cx: mcx + (mi % 3 - 1) * 22,
-          cy: mcy + (mi % 2 ? 24 : -24),
-          scale: 1.35,
-          rotation: (mp ? mp.rotation : 0) + 240,
-          duration: 1500, ease: 'spring'
-        });
-        return claimed(false);
-      }
-
-      if (hit.indexOf('cascade:') === 0) {
-        var ci = parseInt(hit.slice(8), 10) || 0;
-        var cf = self._frame(env);
-        var cp = env.layers.present('cascade:' + ci);
-        env.layers.to('cascade:' + ci, {
-          cx: cf.x + Math.floor(cf.w / 2),
-          cy: cf.y + Math.floor(cf.h / 2),
-          scale: 1.4, opacity: 0.88,
-          rotation: (cp ? cp.rotation : 0) + 360,
-          duration: 1700, ease: 'spring'
-        });
-        return claimed(false);
-      }
-
-      if (hit.indexOf('depth:') === 0 && hit !== 'depth:focus') {
-        var di = parseInt(hit.slice(6), 10) || 0;
-        var df = self._frame(env);
-        var dp = env.layers.present('depth:' + di);
-        env.layers.to('depth:' + di, {
-          cx: df.x + df.w / 2, cy: df.y + df.h / 2,
-          scale: 1.55, opacity: 1,
-          rotation: (dp ? dp.rotation : 0) + 210,
-          duration: 1350, ease: 'spring'
-        });
-        return claimed(false);
-      }
+      if (hit.indexOf('catch:') === 0) return self._catchCard(env, hit.slice(6));
 
       if (hit.indexOf('storm:') === 0) {
         var si = parseInt(hit.slice(6), 10) || 0;
-        var sf = self._frame(env);
         var sp = env.layers.present('storm:' + si);
-        env.layers.to('storm:' + si, {
-          cx: sf.x + sf.w / 2, cy: sf.y + sf.h / 2,
-          scale: 6.2, opacity: 0.18,
-          rotation: (sp ? sp.rotation : 0) + 360,
-          duration: 1200, ease: 'spring'
-        });
+        self._burstStorm(env, sp ? sp.cx : env.w / 2, sp ? sp.cy : env.h / 2);
         return claimed(false);
       }
 
       if (hit === 'shader:portal') return self._activate(env);
-
-      if (hit === 'model:present') return self._retargetModel(env);
       return false;
     });
   },
 
   _activate(env) {
-    var page = env.state.demoPage || 0;
-    if (page === 0) this._launchConstellation(env, -1);
-    else if (page === 1) this._pulseMagnet(env);
-    else if (page === 2) this._dealCascade(env);
-    else if (page === 3) return this._retargetModel(env);
-    else if (page === 4) this._warpDepth(env);
-    else if (page === 5) {
+    var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
+    if (page === 0) return this._retargetCatch(env);
+    if (page === 1) return this._shuffleDeck(env);
+    if (page === 2) {
       env.state.stormBlur = !env.state.stormBlur;
       this._gustStorm(env);
       env.log('present_lab: storm filter=' + (env.state.stormBlur ? 'blur25' : 'none'));
       return claimed(true);
-    } else if (page === 6) {
-      env.state.shaderPhase = (env.state.shaderPhase || 0) + 1;
-      this._paintShader(env, true);
-      return claimed(false);
-    } else {
-      env.state.deckFlip = !env.state.deckFlip;
-      env.state.deckPhase = (env.state.deckPhase || 0) + 1;
-      return claimed(true);
     }
-    env.log('present_lab: native action page=' + page);
-    return claimed(false);
+    env.state.shaderPhase = (env.state.shaderPhase || 0) + 1;
+    this._paintShader(env, true);
+    // Steering never repaints, so the commit meter is only as fresh as the
+    // last JS frame. Warp is the one place that can honestly refresh it.
+    return claimed(true);
   },
 
   _frame(env) {
@@ -277,177 +240,165 @@ module.exports = {
     };
   },
 
+  _inStage(env, x, y) {
+    var f = this._frame(env);
+    return x != null && y != null &&
+           x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h;
+  },
+
   _discardPageBody(env, page) {
     if (!env.layers || typeof env.layers.discard !== 'function') return 0;
-    var prefixes = ['const:', 'magnet:', 'cascade:', 'model:', 'depth:', 'storm:', 'shader:', 'root/'];
-    return env.layers.discard(prefixes[page] || '');
+    return env.layers.discard(PAGE_PREFIX[page] || '');
   },
 
-  _constellationLayout(env) {
+  // ---- 1. Catch -----------------------------------------------------------
+  // MODEL is the crosshair, PRESENT is the card. Retarget jumps every
+  // crosshair on the same frame the cards are still travelling, so the split
+  // is something you watch rather than something the copy claims.
+
+  _catchDocks(env) {
     var f = this._frame(env);
-    var cardW = clamp(Math.round(f.w * 0.23), 150, 230);
-    var cardH = Math.round(cardW * 0.56);
-    var left = f.x + Math.max(cardW / 2, Math.round(f.w * 0.16));
-    var right = f.x + f.w - Math.max(cardW / 2, Math.round(f.w * 0.16));
-    var top = f.y + Math.max(cardH / 2 + 20, Math.round(f.h * 0.12));
-    var bottom = f.y + f.h - Math.max(cardH / 2 + 20, Math.round(f.h * 0.12));
-    return {
-      cardW: cardW, cardH: cardH,
-      leftTop: { x: left, y: top }, rightTop: { x: right, y: top + cardH },
-      leftBottom: { x: left + cardW * 0.3, y: bottom },
-      rightBottom: { x: right - cardW * 0.2, y: bottom - cardH }
-    };
-  },
-
-  _launchConstellation(env, caught) {
-    var phase = (env.cache('presentLabConstPhase') || 0) + 1;
-    env.cache('presentLabConstPhase', phase);
-    var p = this._constellationLayout(env);
-    var destinations = phase % 2 ? [p.rightTop, p.leftBottom, p.rightBottom]
-                                 : [p.leftBottom, p.rightBottom, p.leftTop];
-    for (var i = 0; i < CONSTELLATION.length; i++) {
-      var d = destinations[(i + phase) % destinations.length];
-      var key = 'const:' + CONSTELLATION[i].key;
-      var present = env.layers.present(key);
-      env.layers.to(key, {
-        cx: d.x, cy: d.y,
-        rotation: (present ? present.rotation : 0) + (i % 2 ? -155 : 155),
-        scale: i === caught ? 1.22 : (0.92 + i * 0.08),
-        opacity: i === caught ? 0.76 : 1,
-        duration: i === caught ? 2400 : 3600 + i * 400,
-        ease: i === caught ? 'spring' : 'ease'
-      });
-    }
-  },
-
-  _pulseMagnet(env) {
-    var f = this._frame(env);
-    var phase = (env.cache('presentLabMagnetPhase') || 0) + 1;
-    env.cache('presentLabMagnetPhase', phase);
-    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
-    var inner = phase % 2 === 1;
-    var rx = f.w * (inner ? 0.16 : 0.39);
-    var ry = f.h * (inner ? 0.13 : 0.37);
-    for (var i = 0; i < 8; i++) {
-      var a = Math.PI * 2 * i / 8 + phase * 0.24;
-      var present = env.layers.present('magnet:' + i);
-      env.layers.to('magnet:' + i, {
-        cx: cx + Math.cos(a) * rx,
-        cy: cy + Math.sin(a) * ry,
-        rotation: (present ? present.rotation : 0) + (inner ? 135 : -95),
-        scale: inner ? 1.12 : 0.88,
-        opacity: inner ? 1 : 0.82,
-        duration: 2100 + i * 70, ease: 'spring'
-      });
-    }
-  },
-
-  _dealCascade(env) {
-    var f = this._frame(env);
-    var phase = (env.cache('presentLabCascadePhase') || 0) + 1;
-    env.cache('presentLabCascadePhase', phase);
-    var fan = phase % 2 === 1;
-    var cardW = clamp(Math.round(f.w * 0.17), 92, 160);
-    var cardH = Math.round(cardW * 0.58);
-    for (var i = 0; i < 15; i++) {
-      var col = i % 3, row = Math.floor(i / 3);
-      var gx = f.x + (col + 0.5) * f.w / 3;
-      var gy = f.y + (row + 0.5) * f.h / 5;
-      var t = i / 14 - 0.5;
-      var fx = f.x + f.w / 2 + t * f.w * 0.62;
-      var fy = f.y + f.h * 0.54 + Math.abs(t) * f.h * 0.18;
-      env.layers.to('cascade:' + i, {
-        cx: fan ? fx : gx, cy: fan ? fy : gy,
-        rotation: fan ? t * 70 : (row % 2 ? 5 : -5),
-        scale: fan ? 1.05 : 0.86,
-        opacity: fan ? 0.94 : 0.78 + row * 0.04,
-        duration: 1500 + i * 45, ease: i % 3 === 0 ? 'spring' : 'ease'
-      });
-    }
-  },
-
-  _modelPositions(env) {
-    var f = this._frame(env);
-    var insetX = f.w * 0.18, insetY = f.h * 0.18;
+    // Kept clear of the top strip, which carries the legend and the score.
     return [
-      { x: f.x + insetX, y: f.y + insetY },
-      { x: f.x + f.w - insetX, y: f.y + insetY },
-      { x: f.x + f.w - insetX, y: f.y + f.h - insetY },
-      { x: f.x + insetX, y: f.y + f.h - insetY }
+      { x: f.x + f.w * 0.26, y: f.y + f.h * 0.30 },
+      { x: f.x + f.w * 0.76, y: f.y + f.h * 0.26 },
+      { x: f.x + f.w * 0.78, y: f.y + f.h * 0.72 },
+      { x: f.x + f.w * 0.24, y: f.y + f.h * 0.76 },
+      { x: f.x + f.w * 0.50, y: f.y + f.h * 0.50 }
     ];
   },
 
-  _retargetModel(env) {
-    var positions = this._modelPositions(env);
-    env.state.modelTarget = ((env.state.modelTarget || 0) + 1) % positions.length;
-    var d = positions[env.state.modelTarget];
-    var p = env.layers.present('model:present');
-    env.layers.to('model:present', {
+  _catchTargets(env) {
+    var t = env.cache('presentLabCatchTargets');
+    if (!Array.isArray(t) || t.length !== CATCH_CARDS.length) {
+      t = [];
+      for (var i = 0; i < CATCH_CARDS.length; i++) t.push((i * 2 + 1) % 5);
+      env.cache('presentLabCatchTargets', t);
+    }
+    return t;
+  },
+
+  _catchSize(env) {
+    var f = this._frame(env);
+    var w = clamp(Math.round(f.w * 0.21), 130, 210);
+    return { w: w, h: Math.round(w * 0.56) };
+  },
+
+  _sendCatch(env, i, dock, caught) {
+    var key = 'catch:' + CATCH_CARDS[i].key;
+    var d = this._catchDocks(env)[dock];
+    var p = env.layers.present(key);
+    env.layers.to(key, {
       cx: d.x, cy: d.y,
-      rotation: (p ? p.rotation : 0) + 145,
-      scale: env.state.modelTarget % 2 ? 1.16 : 0.92,
-      opacity: 1, duration: 3200, ease: 'ease'
+      rotation: (p ? p.rotation : 0) + (i % 2 ? -150 : 150),
+      scale: caught ? 1.2 : 0.9 + i * 0.05,
+      opacity: 1,
+      duration: caught ? 950 : 3200 + i * 380,
+      ease: caught ? 'spring' : 'ease'
     });
-    // The MODEL marker is immediate-mode, so this action asks for exactly one
-    // JS repaint. All motion after that frame belongs to C.
+  },
+
+  _retargetCatch(env) {
+    var docks = this._catchDocks(env).length;
+    var targets = this._catchTargets(env);
+    var phase = (env.cache('presentLabCatchPhase') || 0) + 1;
+    env.cache('presentLabCatchPhase', phase);
+    for (var i = 0; i < targets.length; i++) {
+      targets[i] = (targets[i] + 1 + ((i + phase) % 3)) % docks;
+      this._sendCatch(env, i, targets[i], false);
+    }
+    env.cache('presentLabCatchTargets', targets);
+    // The crosshairs are immediate-mode, so this asks for exactly one JS
+    // repaint. Every frame of travel after it belongs to C.
     return claimed(true);
   },
 
-  _depthLayout(env, phase) {
-    var f = this._frame(env);
-    var center = { x: f.x + f.w / 2, y: f.y + f.h / 2 };
-    var focuses = [
-      { x: f.x + f.w * 0.30, y: f.y + f.h * 0.30 },
-      { x: f.x + f.w * 0.72, y: f.y + f.h * 0.38 },
-      { x: f.x + f.w * 0.58, y: f.y + f.h * 0.72 },
-      center
-    ];
-    var focus = focuses[((phase || 0) % focuses.length + focuses.length) % focuses.length];
-    var anchors = [
-      [-0.36, -0.31], [-0.10, -0.38], [0.20, -0.32], [0.37, -0.12],
-      [-0.38,  0.03], [-0.16,  0.15], [0.14,  0.08], [0.36,  0.21],
-      [-0.29,  0.34], [-0.02,  0.38], [0.24,  0.34], [0.04, -0.06]
-    ];
-    return { frame: f, center: center, focus: focus, anchors: anchors };
+  _catchCard(env, key) {
+    var i = -1;
+    for (var n = 0; n < CATCH_CARDS.length; n++) if (CATCH_CARDS[n].key === key) i = n;
+    if (i < 0) return claimed(false);
+    var at = env.layers.present('catch:' + key);
+    var targets = this._catchTargets(env);
+    targets[i] = (targets[i] + 2) % this._catchDocks(env).length;
+    env.cache('presentLabCatchTargets', targets);
+    env.state.catches = (env.state.catches || 0) + 1;
+    this._sendCatch(env, i, targets[i], true);
+    env.log('present_lab: caught ' + key + ' at ' +
+            Math.round(at ? at.cx : 0) + ',' + Math.round(at ? at.cy : 0));
+    return claimed(true);
   },
 
-  _warpDepth(env) {
-    var phase = (env.cache('presentLabDepthPhase') || 0) + 1;
-    env.cache('presentLabDepthPhase', phase);
-    var layout = this._depthLayout(env, phase);
-    var f = layout.frame;
-    var shiftX = layout.focus.x - layout.center.x;
-    var shiftY = layout.focus.y - layout.center.y;
-    for (var i = 0; i < 12; i++) {
-      var depth = Math.floor(i / 4); // far, middle, near
-      var strength = [0.20, 0.52, 0.92][depth];
-      var a = layout.anchors[i];
-      var baseX = layout.center.x + a[0] * f.w;
-      var baseY = layout.center.y + a[1] * f.h;
-      var shardW = clamp(Math.round(f.w * (0.10 + depth * 0.025)), 80, 150);
-      var shardH = Math.round(shardW * (depth === 2 ? 0.72 : 0.48));
-      var targetScale = [0.62, 0.88, 1.14][depth];
-      var guardX = shardW * targetScale / 2 + 8;
-      var guardY = shardH * targetScale / 2 + 8;
-      var targetX = clamp(baseX - shiftX * strength,
-                          f.x + guardX, f.x + f.w - guardX);
-      var targetY = clamp(baseY - shiftY * strength,
-                          f.y + guardY, f.y + f.h - guardY);
-      var p = env.layers.present('depth:' + i);
-      env.layers.to('depth:' + i, {
-        cx: targetX, cy: targetY,
-        rotation: (p ? p.rotation : 0) + (i % 2 ? -1 : 1) * (20 + depth * 22),
-        scale: targetScale,
-        opacity: [0.42, 0.72, 1][depth],
-        duration: [2600, 2050, 1450][depth] + (i % 4) * 90,
-        ease: depth === 2 ? 'spring' : 'ease'
-      });
+  // ---- 2. Shuffle ---------------------------------------------------------
+
+  _shuffleDeck(env) {
+    var order = env.state.deckOrder.slice();
+    order.push(order.shift());
+    order.push(order.shift());
+    env.state.deckOrder = order;
+    env.state.deckSel = '';
+    env.state.deckMoves = (env.state.deckMoves || 0) + 1;
+    return claimed(true);
+  },
+
+  _tapDeckCard(env, id) {
+    var order = env.state.deckOrder.slice();
+    var sel = env.state.deckSel || '';
+    if (!sel) { env.state.deckSel = id; return; }
+    if (sel === id) { env.state.deckSel = ''; return; }
+    var a = order.indexOf(sel), b = order.indexOf(id);
+    if (a >= 0 && b >= 0) { order[a] = id; order[b] = sel; env.state.deckOrder = order; }
+    env.state.deckSel = '';
+    env.state.deckMoves = (env.state.deckMoves || 0) + 1;
+  },
+
+  // ---- 3. Storm -----------------------------------------------------------
+
+  _stormField(env) {
+    var f = this._frame(env);
+    var count = env.cache('presentLabStormCount') || 0;
+    return count > 0 ? { f: f, count: count, batch: layerBatch(env) } : null;
+  },
+
+  // Patch a rotating window of the field instead of all of it: one drag sample
+  // stays far under the patch ring, and consecutive samples sweep the whole
+  // 16K so the wake still reaches every particle.
+  _sweepStorm(env, px, py, opts) {
+    var s = this._stormField(env);
+    if (!s || !s.batch) return false;
+    var f = s.f, batch = s.batch;
+    var window = Math.min(s.count, opts.window);
+    var start = (env.cache('presentLabStormCursor') || 0) % s.count;
+    var reach = Math.max(f.w, f.h) * opts.reach;
+    for (var n = 0; n < window; n++) {
+      var i = (start + n) % s.count;
+      var slot = batch.slot('storm:' + i);
+      var x = batch.get(slot, 'posX'), y = batch.get(slot, 'posY');
+      if (x == null) x = f.x + f.w / 2;
+      if (y == null) y = f.y + f.h / 2;
+      var dx = px - x, dy = py - y;
+      var d = Math.sqrt(dx * dx + dy * dy) || 1;
+      var near = Math.max(0, 1 - d / reach);
+      var k = near * near * opts.force;
+      batch.set(slot, 'posX', clamp(x + dx * k, f.x + 4, f.x + f.w - 4),
+                opts.duration, opts.ease)
+           .set(slot, 'posY', clamp(y + dy * k, f.y + 4, f.y + f.h - 4),
+                opts.duration, opts.ease)
+           .set(slot, 'opacity', clamp(0.2 + near * 0.72, 0.08, 1),
+                opts.duration, opts.ease);
     }
-    env.layers.to('depth:focus', {
-      cx: layout.focus.x, cy: layout.focus.y,
-      scale: phase % 2 ? 1.35 : 0.9,
-      duration: 1100, ease: 'spring'
-    });
+    env.cache('presentLabStormCursor', (start + window) % s.count);
+    batch.commit();
+    return true;
+  },
+
+  _bendStorm(env, x, y) {
+    return this._sweepStorm(env, x, y,
+      { window: 2048, reach: 0.42, force: 0.55, duration: 340, ease: 'ease' });
+  },
+
+  _burstStorm(env, x, y) {
+    return this._sweepStorm(env, x, y,
+      { window: 4096, reach: 0.66, force: -0.85, duration: 1100, ease: 'spring' });
   },
 
   _gustStorm(env) {
@@ -495,35 +446,152 @@ module.exports = {
       }
     }
     if (batch) batch.commit();
-    env.log('present_lab: storm stress phase=' + phase +
+    env.log('present_lab: storm gust phase=' + phase +
             ' movers=' + movers + ' retained=' + count);
   },
 
+  // ---- 4. Portal ----------------------------------------------------------
+
+  _shaderResources(env) {
+    var gl = env.layers && env.layers.gl;
+    if (!gl || !gl.createProgram || !gl.createSurface) return null;
+    var r = env.cache('presentLabShaderResources');
+    if (r && r.version === 2 && r.program && r.vertices && r.surface && r.texture) return r;
+    var vs =
+      'attribute vec2 a_position;\n' +
+      'varying vec2 v_uv;\n' +
+      'void main(){ v_uv=a_position*.5+.5; gl_Position=vec4(a_position,0.,1.); }\n';
+    var fs =
+      'precision highp float;\n' +
+      'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
+      'varying vec2 v_uv;\n' +
+      'void main(){\n' +
+      ' vec2 p=(v_uv-u_center)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
+      ' float a=atan(p.y,p.x), r=length(p);\n' +
+      ' float rings=.5+.5*cos(42.*r-5.*u_phase+7.*sin(a*3.+u_phase));\n' +
+      ' float spokes=.5+.5*cos(a*12.-u_phase*2.+r*13.);\n' +
+      ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
+      ' vec3 c=mix(cold,hot,pow(rings*spokes,.7));\n' +
+      ' c+=vec3(.1,.5,1.)*exp(-10.*abs(r-.28-.04*sin(u_phase)));\n' +
+      ' gl_FragColor=vec4(c,1.);\n' +
+      '}\n';
+    var surface = gl.createSurface(512, 768);
+    if (!surface) return null;
+    r = {
+      version: 2,
+      program: gl.createProgram(vs, fs),
+      vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
+      surface: surface.surface, texture: surface.texture,
+      resolution: 0, center: 0, phase: 0
+    };
+    r.resolution = gl.uniform(r.program, 'u_resolution');
+    r.center = gl.uniform(r.program, 'u_center');
+    r.phase = gl.uniform(r.program, 'u_phase');
+    env.cache('presentLabShaderResources', r);
+    return r;
+  },
+
+  _portalCenter(env) {
+    var c = env.cache('presentLabPortalCenter');
+    return (c && c.u != null) ? c : { u: 0.5, v: 0.5 };
+  },
+
+  _paintShader(env, pulse) {
+    var r = this._shaderResources(env), batch = layerGL(env);
+    if (!r || !batch) return false;
+    var c = this._portalCenter(env);
+    batch.target(r.surface)
+      .clear(0.015, 0.02, 0.04, 1)
+      .use(r.program)
+      .bind(r.vertices, 2, 0)
+      .uniform(r.resolution, [512, 768])
+      .uniform(r.center, [c.u, c.v])
+      .uniform(r.phase, [env.state.shaderPhase || 0])
+      .draw(batch.modes.TRIANGLE_STRIP, 0, 4)
+      .commit();
+    env.cache('presentLabGlCommits', (env.cache('presentLabGlCommits') || 0) + 1);
+    if (pulse && env.layers.present('shader:probe')) {
+      var f = this._frame(env), p = env.layers.present('shader:probe');
+      var phase = env.state.shaderPhase || 0;
+      env.layers.to('shader:probe', {
+        cx: f.x + f.w * (phase % 2 ? 0.77 : 0.23),
+        cy: f.y + f.h * (phase % 3 ? 0.30 : 0.70),
+        rotation: (p ? p.rotation : 0) + 360,
+        duration: 1700, ease: 'spring'
+      });
+    }
+    env.log('present_lab: app GL command stream phase=' + (env.state.shaderPhase || 0));
+    return true;
+  },
+
+  // Steering repaints the shader and drags the GL chip along with the finger,
+  // both from the input pulse. No JS render frame is involved: the command
+  // stream marks the scene dirty and the render worker picks it up at vsync.
+  _steerPortal(env, x, y) {
+    var f = this._frame(env);
+    env.cache('presentLabPortalCenter', {
+      u: clamp((x - f.x) / Math.max(1, f.w), 0.05, 0.95),
+      v: clamp(1 - (y - f.y) / Math.max(1, f.h), 0.05, 0.95)
+    });
+    if (env.layers.present('shader:probe'))
+      env.layers.to('shader:probe', { cx: x, cy: y, duration: 130, ease: 'ease' });
+    return this._paintShader(env, false);
+  },
+
+  // ---- declarative deck ---------------------------------------------------
+
   layout(env) {
-    if ((env.state.demoPage || 0) !== 7 || !env.ui) return null;
-    var f = this._frame(env), phase = env.state.deckPhase || 0;
-    var order = env.state.deckFlip ? ['C','A','B'] : ['A','B','C'];
-    var colors = { A:['#DCEBFF','#163A63'], B:['#FFE4CF','#7A3214'], C:['#DEF3DE','#245B2A'] };
+    if ((env.state.demoPage || 0) !== 1 || !env.ui) return null;
+    var f = this._frame(env);
+    var order = env.state.deckOrder || DECK_IDS;
+    var sel = env.state.deckSel || '';
+    var moves = env.state.deckMoves || 0;
+    var self = this;
     var kids = [env.ui.canvas({
-      key:'deck:canvas',x:f.x,y:f.y,w:f.w,h:f.h,deps:[phase],z:5,
-      draw:function(ctx){
-        ctx.clear('#F4F1EA');ctx.setColor('#D1CCC1');
-        for(var x=0;x<f.w;x+=Math.max(32,Math.round(f.w/12)))ctx.drawLine(x,0,f.w-x,f.h);
-        ctx.setColor('#8A8479');ctx.setFont(FONT.tiny);ctx.fillText('CPU CANVAS  deps='+phase,GAP,GAP);
+      key: 'deck:canvas', x: f.x, y: f.y, w: f.w, h: f.h, z: 5,
+      draw: function(ctx) {
+        var n = (env.cache('presentLabDeckRepaints') || 0) + 1;
+        env.cache('presentLabDeckRepaints', n);
+        ctx.clear('#F4F1EA'); ctx.setColor('#D1CCC1');
+        for (var x = 0; x < f.w; x += Math.max(32, Math.round(f.w / 12)))
+          ctx.drawLine(x, 0, f.w - x, f.h);
+        ctx.setColor('#8A8479'); ctx.setFont(FONT.tiny);
+        ctx.fillText('CPU CANVAS REPAINTS  ' + n, GAP, GAP);
       }
     }).transition(env.ui.FADE)];
-    for(var i=0;i<order.length;i++){
-      var id=order[i],c=colors[id],targetX=f.x+f.w*(0.22+i*0.28);
-      kids.push(env.ui.text('KEY '+id,{
-        key:'deck:'+id,x:targetX-95,y:f.y+f.h*(0.28+i*0.18),w:190,h:108,
-        fill:c[0],border:c[1],radius:22,fontSize:FONT.small,z:20+i,
-        deps:[id],transition:env.ui.SPRING
-      }).enter({x:i%2?-160:160,scale:.7,duration:520,ease:'spring'})
-        .exit({y:100,scale:.6,duration:280,ease:'ease'})
-        .on({tap:function(e){e.state.deckFlip=!e.state.deckFlip;
-          e.state.deckPhase=(e.state.deckPhase||0)+1;e.invalidate();return claimed(true);}}));
+
+    var cols = 2, cardW = Math.round(f.w * 0.36), cardH = Math.round(cardW * 0.56);
+    for (var i = 0; i < order.length; i++) {
+      var id = order[i], c = DECK_COLORS[id] || DECK_COLORS.A;
+      var col = i % cols, row = Math.floor(i / cols);
+      var cx = f.x + f.w * (col ? 0.72 : 0.28);
+      var cy = f.y + f.h * (0.22 + row * 0.26);
+      var picked = sel === id;
+      kids.push(env.ui.text('KEY ' + id, {
+        key: 'deck:' + id,
+        x: Math.round(cx - cardW / 2), y: Math.round(cy - cardH / 2),
+        w: cardW, h: cardH,
+        fill: picked ? '#111111' : c[0], border: c[1],
+        color: picked ? '#FFFFFF' : '#111111',
+        radius: 22, fontSize: FONT.small, z: 20 + i,
+        deps: [id, picked], transition: env.ui.SPRING
+      }).enter({ x: i % 2 ? -160 : 160, scale: 0.7, duration: 520, ease: 'spring' })
+        .exit({ y: 100, scale: 0.6, duration: 280, ease: 'ease' })
+        .on({ tap: (function(cardId) {
+          return function(e) { self._tapDeckCard(e, cardId); e.invalidate(); return claimed(true); };
+        })(id) }));
     }
-    return env.ui.zstack({key:'deck:root',x:f.x,y:f.y,w:f.w,h:f.h},kids);
+
+    // Only this badge names the move count, so only this one layer repaints
+    // when the deck reorders. The felt backdrop keeps its first texture.
+    kids.push(env.ui.text('REORDERS  ' + moves, {
+      key: 'deck:badge',
+      x: Math.round(f.x + f.w / 2 - 110), y: Math.round(f.y + f.h - 66),
+      w: 220, h: 46, fill: '#111111', border: '#111111', color: '#FFFFFF',
+      radius: 23, fontSize: FONT.tiny, z: 60, deps: [moves]
+    }));
+
+    return env.ui.zstack({ key: 'deck:root', x: f.x, y: f.y, w: f.w, h: f.h }, kids);
   },
 
   render(ctx, env) {
@@ -562,14 +630,10 @@ module.exports = {
     this._drawHeaderAction(ctx, env, page);
     this._drawPageTitle(ctx, env, page, titleY);
 
-    if (page === 0) this._drawConstellation(ctx, env);
-    else if (page === 1) this._drawMagnet(ctx, env);
-    else if (page === 2) this._drawCascade(ctx, env);
-    else if (page === 3) this._drawModelPresent(ctx, env);
-    else if (page === 4) this._drawDepthWarp(ctx, env);
-    else if (page === 5) this._drawLayerStorm(ctx, env);
-    else if (page === 6) this._drawShaderPortal(ctx, env);
-    else this._drawReconcileDeck(ctx, env);
+    if (page === 0) this._drawCatch(ctx, env);
+    else if (page === 1) this._drawDeckFloor(ctx, env);
+    else if (page === 2) this._drawStorm(ctx, env);
+    else this._drawPortal(ctx, env);
 
     ctx.setFont(FONT.small);
     ctx.setColor('#555555');
@@ -772,7 +836,7 @@ module.exports = {
   },
 
   _drawFps(ctx, env, titleY, page) {
-    var perf = page === 5;
+    var perf = page === 2;
     var h = clamp(Math.round(FONT.small * 1.55), 42, 64);
     // The native metric layer rewrites the label every frame, so measure the
     // widest string it can produce instead of guessing: an under-sized badge
@@ -798,165 +862,71 @@ module.exports = {
       labelColor: '#FFFFFF', fontSize: FONT.tiny,
       metric: perf ? 'perf' : 'fps', z: 29000
     });
+    // One retained badge serves every page, and card() only seeds a position
+    // for a layer it just created. The perf page needs a wider box than the
+    // rest, so without this the wide box keeps the narrow box's center and
+    // hangs off the right edge of the screen.
+    env.layers.to('chrome:fps', { cx: cx, cy: cy, duration: 0 });
   },
 
-  _drawConstellation(ctx, env) {
-    var p = this._constellationLayout(env);
-    ctx.setColor('#B7B7B1');
-    ctx.setLineWidth(2);
-    ctx.drawLine(p.leftTop.x, p.leftTop.y, p.rightBottom.x, p.rightBottom.y);
-    ctx.drawLine(p.rightTop.x, p.rightTop.y, p.leftBottom.x, p.leftBottom.y);
-    ctx.drawLine(p.leftTop.x, p.leftTop.y, p.rightTop.x, p.rightTop.y);
-    ctx.setLineWidth(1);
-    var docks = [p.leftTop, p.rightTop, p.leftBottom, p.rightBottom];
-    for (var d = 0; d < docks.length; d++) {
-      ctx.setColor('#E1E1DC'); ctx.fillCircle(docks[d].x, docks[d].y, 26);
-      ctx.setColor('#8A8A84'); ctx.drawCircle(docks[d].x, docks[d].y, 26);
-      ctx.fillCircle(docks[d].x, docks[d].y, 5);
-    }
-    var fresh = !env.layers.present('const:signal');
-    var starts = [p.leftTop, p.rightTop, p.leftBottom];
-    for (var i = 0; i < CONSTELLATION.length; i++) {
-      var c = CONSTELLATION[i];
-      env.layers.card('const:' + c.key, {
-        cx: starts[i].x, cy: starts[i].y,
-        w: p.cardW, h: p.cardH, radius: 22,
-        fill: c.fill, border: c.border,
-        label: c.label, labelColor: '#111111', fontSize: Math.round(p.cardH * 0.24),
-        hit: 'const:' + c.key, z: 20 + i
-      });
-    }
-    if (fresh) this._launchConstellation(env, -1);
-  },
-
-  _drawMagnet(ctx, env) {
+  _drawCatch(ctx, env) {
     var f = this._frame(env);
-    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
-    ctx.setColor('#D9D9D4'); ctx.fillCircle(cx, cy, Math.min(f.w, f.h) * 0.14);
-    ctx.setColor('#777771'); ctx.drawCircle(cx, cy, Math.min(f.w, f.h) * 0.14);
-    ctx.drawCircle(cx, cy, Math.min(f.w, f.h) * 0.31);
-    ctx.setColor('#111111'); ctx.fillCircle(cx, cy, 12);
-    var chipW = clamp(Math.round(f.w * 0.13), 76, 132);
-    var chipH = Math.round(chipW * 0.58);
-    var fresh = !env.layers.present('magnet:0');
-    for (var i = 0; i < 8; i++) {
-      var a = Math.PI * 2 * i / 8;
-      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
-      env.layers.card('magnet:' + i, {
-        cx: cx + Math.cos(a) * f.w * 0.38,
-        cy: cy + Math.sin(a) * f.h * 0.36,
-        w: chipW, h: chipH, radius: Math.round(chipH / 2),
-        fill: colors[0], border: colors[1],
-        label: String(i + 1), labelColor: '#111111', fontSize: Math.round(chipH * 0.35),
-        hit: 'magnet:' + i, z: 30 + i
-      });
-    }
-    if (fresh) this._pulseMagnet(env);
-  },
+    var docks = this._catchDocks(env);
+    var targets = this._catchTargets(env);
+    var size = this._catchSize(env);
 
-  _drawCascade(ctx, env) {
-    var f = this._frame(env);
-    ctx.setColor('#D0D0CA');
-    ctx.drawLine(f.x + f.w / 2, f.y, f.x + f.w / 2, f.y + f.h);
-    ctx.drawLine(f.x, f.y + f.h / 2, f.x + f.w, f.y + f.h / 2);
-    var cardW = clamp(Math.round(f.w * 0.17), 92, 160);
-    var cardH = Math.round(cardW * 0.58);
-    var fresh = !env.layers.present('cascade:0');
-    for (var i = 0; i < 15; i++) {
-      var colors = CHIP_COLORS[i % CHIP_COLORS.length];
-      env.layers.card('cascade:' + i, {
-        cx: f.x + f.w / 2, cy: f.y + f.h / 2,
-        w: cardW, h: cardH, radius: 14,
-        fill: colors[0], border: colors[1],
-        label: (i < 9 ? '0' : '') + (i + 1), labelColor: '#111111',
-        fontSize: Math.round(cardH * 0.31),
-        scale: 0.55, opacity: 0.35,
-        hit: 'cascade:' + i, z: 40 + i
-      });
-    }
-    if (fresh) this._dealCascade(env);
-  },
+    // Every radius is derived from the card size: a crosshair smaller than the
+    // card parked on it is a crosshair nobody can see.
+    ctx.setLineWidth(Math.max(2, Math.round(RULE * 0.7)));
+    ctx.setColor('#DBDBD5');
+    for (var d = 0; d < docks.length; d++)
+      ctx.drawCircle(docks[d].x, docks[d].y, Math.round(size.h * 0.4));
 
-  _drawModelPresent(ctx, env) {
-    var f = this._frame(env);
-    var positions = this._modelPositions(env);
-    var target = positions[env.state.modelTarget || 0];
-    var cx = f.x + f.w / 2, cy = f.y + f.h / 2;
-    ctx.setColor('#C6C6C0');
-    ctx.drawLine(cx, cy, target.x, target.y);
+    // MODEL crosshairs: where each card is headed right now. Retarget moves
+    // these on one frame while the retained cards are still in flight.
     ctx.setColor('#111111');
-    ctx.drawCircle(target.x, target.y, 42);
-    ctx.drawLine(target.x - 54, target.y, target.x + 54, target.y);
-    ctx.drawLine(target.x, target.y - 54, target.x, target.y + 54);
-    ctx.setFont(FONT.small);
-    var modelText = 'MODEL';
-    var mt = ctx.measureText(modelText);
-    ctx.fillText(modelText, target.x - mt.width / 2, target.y + 58);
-    var fresh = !env.layers.present('model:present');
-    env.layers.card('model:present', {
-      cx: cx, cy: cy,
-      w: clamp(Math.round(f.w * 0.25), 160, 250),
-      h: clamp(Math.round(f.w * 0.12), 82, 126),
-      radius: 24, fill: '#FFE4CF', border: '#7A3214',
-      label: 'PRESENT', labelColor: '#111111', fontSize: FONT.small,
-      hit: 'model:present', z: 70
-    });
-    if (fresh) {
-      env.layers.to('model:present', {
-        cx: target.x, cy: target.y, rotation: 145,
-        duration: 3200, ease: 'ease'
-      });
-    }
-  },
-
-  _drawDepthWarp(ctx, env) {
-    var phase = env.cache('presentLabDepthPhase') || 0;
-    var layout = this._depthLayout(env, phase);
-    var f = layout.frame;
-    var cx = layout.center.x, cy = layout.center.y;
-
-    // Static tunnel geometry gives the independently moving retained shards a
-    // readable depth reference without spending JS frames during the warp.
-    ctx.setColor('#D2D2CC');
-    ctx.setLineWidth(2);
-    for (var ring = 1; ring <= 3; ring++) {
-      var rw = f.w * (0.18 + ring * 0.18);
-      var rh = f.h * (0.14 + ring * 0.17);
-      ctx.strokeRect(cx - rw / 2, cy - rh / 2, rw, rh);
+    ctx.setFont(FONT.tiny);
+    var tick = Math.round(size.h * 0.22);
+    for (var i = 0; i < CATCH_CARDS.length; i++) {
+      var t = docks[targets[i] % docks.length];
+      var r = Math.round(size.w * 0.46 + i * size.h * 0.11);
+      ctx.drawCircle(t.x, t.y, r);
+      ctx.drawLine(t.x - r - tick, t.y, t.x - r + tick / 2, t.y);
+      ctx.drawLine(t.x + r - tick / 2, t.y, t.x + r + tick, t.y);
+      ctx.drawLine(t.x, t.y - r - tick, t.x, t.y - r + tick / 2);
+      var lm = ctx.measureText(CATCH_CARDS[i].label);
+      ctx.fillText(CATCH_CARDS[i].label, t.x - lm.width / 2, t.y + r + GAP);
     }
     ctx.setLineWidth(1);
-    ctx.drawLine(f.x, f.y, cx, cy);
-    ctx.drawLine(f.x + f.w, f.y, cx, cy);
-    ctx.drawLine(f.x, f.y + f.h, cx, cy);
-    ctx.drawLine(f.x + f.w, f.y + f.h, cx, cy);
 
-    var fresh = !env.layers.present('depth:0');
-    var names = ['FAR', 'MID', 'NEAR'];
-    for (var i = 0; i < 12; i++) {
-      var depth = Math.floor(i / 4);
-      var colors = CHIP_COLORS[(depth + i) % CHIP_COLORS.length];
-      var shardW = clamp(Math.round(f.w * (0.10 + depth * 0.025)), 80, 150);
-      var shardH = Math.round(shardW * (depth === 2 ? 0.72 : 0.48));
-      var a = layout.anchors[i];
-      env.layers.card('depth:' + i, {
-        cx: cx + a[0] * f.w, cy: cy + a[1] * f.h,
-        w: shardW, h: shardH, radius: 10 + depth * 5,
-        fill: colors[0], border: colors[1],
-        label: names[depth] + ' ' + (i % 4 + 1),
-        labelColor: '#111111', fontSize: Math.max(FONT.tiny, Math.round(shardH * 0.25)),
-        scale: [0.62, 0.88, 1.14][depth],
-        opacity: [0.42, 0.72, 1][depth],
-        hit: 'depth:' + i, z: 20 + depth * 20 + i
+    ctx.setFont(FONT.tiny);
+    ctx.setColor('#77716A');
+    ctx.fillText('MODEL = CROSSHAIR   PRESENT = CARD', f.x + GAP, f.y + GAP);
+    ctx.setColor('#111111');
+    ctx.setFont(FONT.section);
+    var score = 'CAUGHT ' + (env.state.catches || 0);
+    ctx.fillText(score, f.x + GAP, f.y + GAP + FONT.tiny + GAP);
+
+    var fresh = !env.layers.present('catch:' + CATCH_CARDS[0].key);
+    for (var n = 0; n < CATCH_CARDS.length; n++) {
+      var c = CATCH_CARDS[n];
+      var start = docks[(n + 2) % docks.length];
+      env.layers.card('catch:' + c.key, {
+        cx: start.x, cy: start.y,
+        w: size.w, h: size.h, radius: 22,
+        fill: c.fill, border: c.border,
+        label: c.label, labelColor: '#111111', fontSize: Math.round(size.h * 0.24),
+        hit: 'catch:' + c.key, z: 20 + n
       });
     }
-    env.layers.card('depth:focus', {
-      cx: cx, cy: cy, w: 28, h: 28, radius: 14,
-      fill: '#111111', border: '#111111', z: 95
-    });
-    if (fresh) this._warpDepth(env);
+    if (fresh) this._retargetCatch(env);
   },
 
-  _drawLayerStorm(ctx, env) {
+  // The declarative canvas covers the stage, so anything drawn here would be
+  // hidden. Keep the immediate frame empty and let layout() own the page.
+  _drawDeckFloor(ctx, env) {},
+
+  _drawStorm(ctx, env) {
     var f = this._frame(env);
     var statsBefore = env.layers.stats();
     var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
@@ -1025,68 +995,7 @@ module.exports = {
     }
   },
 
-  _shaderResources(env) {
-    var gl = env.layers && env.layers.gl;
-    if (!gl || !gl.createProgram || !gl.createSurface) return null;
-    var r = env.cache('presentLabShaderResources');
-    if (r && r.program && r.vertices && r.surface && r.texture) return r;
-    var vs =
-      'attribute vec2 a_position;\n' +
-      'varying vec2 v_uv;\n' +
-      'void main(){ v_uv=a_position*.5+.5; gl_Position=vec4(a_position,0.,1.); }\n';
-    var fs =
-      'precision highp float;\n' +
-      'uniform vec2 u_resolution; uniform float u_phase; varying vec2 v_uv;\n' +
-      'void main(){\n' +
-      ' vec2 p=(v_uv-.5)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
-      ' float a=atan(p.y,p.x), r=length(p);\n' +
-      ' float rings=.5+.5*cos(42.*r-5.*u_phase+7.*sin(a*3.+u_phase));\n' +
-      ' float spokes=.5+.5*cos(a*12.-u_phase*2.+r*13.);\n' +
-      ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
-      ' vec3 c=mix(cold,hot,pow(rings*spokes,.7));\n' +
-      ' c+=vec3(.1,.5,1.)*exp(-10.*abs(r-.28-.04*sin(u_phase)));\n' +
-      ' gl_FragColor=vec4(c,1.);\n' +
-      '}\n';
-    var surface = gl.createSurface(512, 768);
-    if (!surface) return null;
-    r = {
-      program: gl.createProgram(vs, fs),
-      vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
-      surface: surface.surface, texture: surface.texture,
-      resolution: 0, phase: 0
-    };
-    r.resolution = gl.uniform(r.program, 'u_resolution');
-    r.phase = gl.uniform(r.program, 'u_phase');
-    env.cache('presentLabShaderResources', r);
-    return r;
-  },
-
-  _paintShader(env, pulse) {
-    var r = this._shaderResources(env), batch = layerGL(env);
-    if (!r || !batch) return false;
-    batch.target(r.surface)
-      .clear(0.015, 0.02, 0.04, 1)
-      .use(r.program)
-      .bind(r.vertices, 2, 0)
-      .uniform(r.resolution, [512, 768])
-      .uniform(r.phase, [env.state.shaderPhase || 0])
-      .draw(batch.modes.TRIANGLE_STRIP, 0, 4)
-      .commit();
-    if (pulse && env.layers.present('shader:probe')) {
-      var f = this._frame(env), p = env.layers.present('shader:probe');
-      var phase = env.state.shaderPhase || 0;
-      env.layers.to('shader:probe', {
-        cx: f.x + f.w * (phase % 2 ? 0.77 : 0.23),
-        cy: f.y + f.h * (phase % 3 ? 0.30 : 0.70),
-        rotation: (p ? p.rotation : 0) + 360,
-        duration: 1700, ease: 'spring'
-      });
-    }
-    env.log('present_lab: app GL command stream phase=' + (env.state.shaderPhase || 0));
-    return true;
-  },
-
-  _drawShaderPortal(ctx, env) {
+  _drawPortal(ctx, env) {
     var f = this._frame(env), stats = env.layers.stats();
     if (!stats.gpu || !env.layers.gl) {
       ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
@@ -1121,14 +1030,14 @@ module.exports = {
       fill: '#FFFFFF', border: '#111111', label: 'GL',
       labelColor: '#111111', fontSize: FONT.small, z: 101
     });
+    env.layers.card('shader:meter', {
+      cx: f.x + f.w / 2, cy: f.y + f.h - 40,
+      w: 320, h: 42, radius: 21,
+      fill: '#FFFFFF', border: '#111111',
+      label: 'GL COMMITS  ' + (env.cache('presentLabGlCommits') || 0),
+      labelColor: '#111111', fontSize: FONT.tiny, z: 102
+    });
     this._paintShader(env, false);
-  },
-
-  _drawReconcileDeck(ctx, env) {
-    var f=this._frame(env);
-    ctx.setColor('#77716A');ctx.setFont(FONT.tiny);
-    var label='TAP A CARD OR MUTATE';var m=ctx.measureText(label);
-    ctx.fillText(label,f.x+(f.w-m.width)/2,f.y+f.h-GAP-FONT.tiny);
   },
 
   destroy(env) {
