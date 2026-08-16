@@ -429,16 +429,21 @@ function uiRoundedCornerSafeInset(env) {
   return Math.max(PAD * 2, Math.round(basis * 0.12));
 }
 
-// The Minimal Phone has no physical camera cutout, yet its firmware declares a
-// phantom one via Android's DisplayCutout API (bounding rect x=97..154, top 45px,
-// which also drives safeInsetTop=45). Confirmed with the device owner: nothing is
-// physically there. Trust the hardware over the OS and ignore the report entirely,
-// so no widget reserves space or bends its layout around dead pixels. Flip this to
-// false (or gate per-device) if Vibe ever ships on genuinely-notched hardware.
-var IGNORE_DISPLAY_CUTOUT = true;
+// Vibe ships on multiple Android phones and honors each one's real DisplayCutout
+// — EXCEPT the Minimal Phone, which declares a phantom cutout via Android's API
+// (bounding rect x=97..154, top 45px, also driving safeInsetTop=45) with no
+// physical camera behind it (confirmed with the device owner). Special-case just
+// that device by its unmistakable 600x800 e-ink panel — no genuinely-notched
+// phone we target is anywhere near that low a resolution — and drop its bogus
+// cutout so nothing reserves space or bends layout around dead pixels. Every
+// other device falls through to the normal cutout handling below.
+function uiIsPhantomCutoutDevice(env) {
+  var s = env && env.screen ? env.screen : null;
+  return !!(s && s.w === 600 && s.h === 800);
+}
 
 function uiScreenSafeInset(env, edge) {
-  if (IGNORE_DISPLAY_CUTOUT) return 0;  // phantom cutout is this device's only inset source
+  if (uiIsPhantomCutoutDevice(env)) return 0;  // phantom cutout is this device's only inset source
   var screen = env && env.screen ? env.screen : null;
   if (!screen) return 0;
   var suffix = edge.charAt(0).toUpperCase() + edge.slice(1);
@@ -446,7 +451,7 @@ function uiScreenSafeInset(env, edge) {
 }
 
 function uiScreenCutout(env) {
-  if (IGNORE_DISPLAY_CUTOUT) return null;
+  if (uiIsPhantomCutoutDevice(env)) return null;
   var screen = env && env.screen ? env.screen : null;
   if (!screen || isEmbedded(env)) return null;
   var left = Math.max(0, Math.round(screen.cutoutLeft || 0));
