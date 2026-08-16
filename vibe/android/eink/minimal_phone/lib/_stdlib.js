@@ -429,18 +429,18 @@ function uiRoundedCornerSafeInset(env) {
   return Math.max(PAD * 2, Math.round(basis * 0.12));
 }
 
-// Vibe ships on multiple Android phones and honors each one's real DisplayCutout
-// — EXCEPT the Minimal Phone, which declares a phantom cutout via Android's API
-// (bounding rect x=97..154, top 45px, also driving safeInsetTop=45) with no
-// physical camera behind it (confirmed with the device owner). Special-case just
-// that device by its unmistakable 600x800 e-ink panel — no genuinely-notched
-// phone we target is anywhere near that low a resolution — and drop its bogus
-// cutout so nothing reserves space or bends layout around dead pixels. Every
-// other device falls through to the normal cutout handling below.
-function uiIsPhantomCutoutDevice(env) {
+// Vibe ships on multiple Android phones; the Minimal Phone is the one e-ink
+// device among them, identified by its unmistakable 600x800 panel (no fast
+// color phone we target is anywhere near that low a resolution). Two of its
+// quirks are special-cased off this identity: a phantom DisplayCutout with no
+// physical camera (see uiScreenCutout), and slow e-ink refresh that must skip
+// the compositor animations the fast phones use (see isEinkSlow). The native
+// layer should really report screen.eink, but this runtime proxy hot-reloads.
+function uiIsMinimalPhone(env) {
   var s = env && env.screen ? env.screen : null;
   return !!(s && s.w === 600 && s.h === 800);
 }
+function uiIsPhantomCutoutDevice(env) { return uiIsMinimalPhone(env); }
 
 function uiScreenSafeInset(env, edge) {
   if (uiIsPhantomCutoutDevice(env)) return 0;  // phantom cutout is this device's only inset source
@@ -2258,7 +2258,8 @@ function isKindle(env) {
 // flash the whole screen twice a second. Not a synonym for isKindle: it is
 // about refresh cost, and it stops being true if we ever get region updates.
 function isEinkSlow(env) {
-  return isKindle(env) || !!(env && env.screen && env.screen.eink) ||
+  return isKindle(env) || uiIsMinimalPhone(env) ||
+         !!(env && env.screen && env.screen.eink) ||
          !!(env && env.capabilities && env.capabilities.eink);
 }
 
