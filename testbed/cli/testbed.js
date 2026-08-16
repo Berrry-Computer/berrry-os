@@ -130,6 +130,12 @@ function argValue(name, fallback) {
 
 const W = parseInt(argValue('--w', process.env.TESTBED_W || '600'), 10);
 const H = parseInt(argValue('--h', process.env.TESTBED_H || '800'), 10);
+// Panel density. The native bridge (jsc_set_screen_dpi) rewrites PAD/GAP/RULE/
+// FONT in place by dpi/160, so a testbed that skips it renders a layout no
+// device actually shows -- which is how the e-ink overlap bugs got missed.
+// Real panels: Minimal Phone 600x800 @210, Pacman 1084x2412 @420.
+const DPI = parseInt(argValue('--dpi', process.env.TESTBED_DPI || '0'), 10);
+const UI_SCALE = DPI > 0 ? DPI / 160 : (W >= 1000 ? 2.62 : (W > 800 ? W / 600 : 1));
 
 const androidStub = {
   radioPlay(env, state, url, cb) { state.playing = true; state.buffering = false; if (cb) cb(null); },
@@ -159,11 +165,53 @@ const calendarProviderStub = {
   unobserve() {}
 };
 
+// Anything the stub doesn't name explicitly answers "no permission / not here"
+// rather than throwing, so one missing shim can't abort a whole render.
+const androidProxy = new Proxy(androidStub, {
+  get(target, prop) {
+    if (prop in target) return target[prop];
+    if (typeof prop !== 'string') return undefined;
+    return function() {
+      const cb = arguments[arguments.length - 1];
+      if (typeof cb === 'function') { cb(false); return; }
+      return false;
+    };
+  }
+});
+
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
-  if (request === './_android.js' || request === '_android') return androidStub;
+  if (request === './_android.js' || request === '_android') return androidProxy;
   if (request === './calendar') return calendarProviderStub;
-  if (request === './_content.js') return { query: () => Promise.resolve([]), insert: () => Promise.resolve(null), remove: () => Promise.resolve(0) };
+  if (request === './_content.js') return {
+    query: () => Promise.resolve([]), insert: () => Promise.resolve(null),
+    remove: () => Promise.resolve(0), update: () => Promise.resolve(0),
+    observe: () => -1, unobserve: () => {}
+  };
+  // On device, a bare `require('./sms')` from a widget resolves against
+  // data/providers/. Without this only the one hand-stubbed provider loaded and
+  // every app built on a provider died with "Cannot find module".
+  const bare = /^\.\/([a-z0-9_]+)$/.exec(request);
+  if (bare) {
+    const provider = join(PLATFORM_DIR, 'data', 'providers', bare[1], 'index.js');
+    if (existsSync(provider)) return originalLoad.call(this, provider, parent, isMain);
+  }
+  // Shared modules: on device `require('_agents')` and `require('./_foo.js')`
+  // resolve against lib/ and the widget's own directory respectively.
+  const libName = /^\.?\/?(_[a-z0-9_]+)(\.js)?$/.exec(request);
+  if (libName) {
+    const lib = join(PLATFORM_DIR, 'lib', libName[1] + '.js');
+    if (existsSync(lib)) return originalLoad.call(this, lib, parent, isMain);
+    if (parent && parent.filename) {
+      const sibling = join(dirname(parent.filename), libName[1] + '.js');
+      if (existsSync(sibling)) return originalLoad.call(this, sibling, parent, isMain);
+    }
+    // The tree scan registers every `_name.js` as its own spec, which is how a
+    // widget in one directory reaches a shared file in another (inlinetest ->
+    // terminal's _inline_widgets.js).
+    const scanned = widgetMap.get(libName[1]);
+    if (scanned && scanned.index) return originalLoad.call(this, scanned.index, parent, isMain);
+  }
   return originalLoad.apply(this, arguments);
 };
 
@@ -337,6 +385,62 @@ async function loadIcons() {
   }
 }
 
+// A device-only surface (the WebView overlay, the declarative layer stage).
+// Named members answer honestly; everything else is a no-op returning false, so
+// a widget that probes an API this harness doesn't model still renders.
+function headlessStub(named) {
+  return new Proxy(named, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      if (typeof prop !== 'string') return undefined;
+      return function() { return false; };
+    }
+  });
+}
+
+// ── env.fs shim ──
+// Same path contract as the device: a relative path resolves under vibe/data,
+// an absolute one is used as-is. Reads are real (so data-driven widgets render
+// against the repo's actual JSON); writes are refused so a render can never
+// mutate the tree it is testing.
+const DATA_DIR = resolve(ROOT, 'vibe/data');
+function fsPath(p) {
+  return String(p || '').charAt(0) === '/' ? String(p) : join(DATA_DIR, String(p || ''));
+}
+function fsStat(p) {
+  try {
+    const st = statSync(fsPath(p));
+    return { size: st.size, mtime: Math.round(st.mtimeMs), isDir: st.isDirectory() };
+  } catch (e) { return null; }
+}
+const fsShim = {
+  read(f) { try { return readFileSync(fsPath(f), 'utf-8'); } catch (e) { return null; } },
+  readAbs(f) { try { return readFileSync(String(f), 'utf-8'); } catch (e) { return null; } },
+  write(f, d) { return true; },
+  unlink(f) { return true; },
+  stat: fsStat,
+  readDir(p) {
+    try { return readdirSync(fsPath(p)).filter(n => n !== '.' && n !== '..'); }
+    catch (e) { return null; }
+  },
+  readDirStat(p) {
+    const names = fsShim.readDir(p);
+    if (!names) return null;
+    return names.map(n => {
+      const st = fsStat(join(fsPath(p), n)) || { size: 0, mtime: 0, isDir: false };
+      return { name: n, size: st.size, mtime: st.mtime, isDir: st.isDir };
+    });
+  },
+  readHead(p, max) {
+    const s = fsShim.read(p);
+    return s == null ? null : s.slice(0, max || s.length);
+  },
+  readTail(p, max) {
+    const s = fsShim.read(p);
+    return s == null ? null : s.slice(Math.max(0, s.length - (max || s.length)));
+  }
+};
+
 // ── ENV shim ──
 function makeEnv(ctx, canvas, widgetState, params) {
   let hitZones = [];
@@ -345,7 +449,7 @@ function makeEnv(ctx, canvas, widgetState, params) {
   const env = {
     x: 0, y: 0, w: W, h: H,
     screen: { w: W, h: H },
-    scale: W > 800 ? 2.62 : 1,
+    scale: UI_SCALE,
     state: widgetState,
     params: params || {},
     input: {
@@ -360,10 +464,21 @@ function makeEnv(ctx, canvas, widgetState, params) {
       getActivity() { return 1; },
       call() {},
       callSync() { return true; },
+      callStatic() { return null; },
+      getService() { return null; },
+      checkSelfPermission() { return true; },
       findClass(name, cb) { if (cb) cb(null, 1); },
       newObject(cls, sig, args, cb) { if (cb) cb(null, 1); },
       release() {}
     },
+    // Headless: the browser overlay, PTY and declarative layer stage are all
+    // device-side. Widgets that ask still render -- they just see "nothing here".
+    web: headlessStub({ url() { return ''; }, title() { return ''; } }),
+    layers: headlessStub({}),
+    termStart() {}, termWrite() {}, termPaste() {}, termKey() {}, termCtrl() {},
+    termAlive() { return false; }, termKill() {}, termResize() {}, termScroll() {},
+    termGetLines() { return { lines: [], attrs: [] }; },
+    termConsumeOpenUrl() { return null; },
     navigate(spec) { console.log('[navigate]', spec); },
     back() { console.log('[back]'); },
     timer(ms) { /* no-op for static render */ },
@@ -419,6 +534,13 @@ function makeEnv(ctx, canvas, widgetState, params) {
         const c = ctx._c;
         c.save();
         c.translate(ox, oy);
+        // The device clips the icon to its tile (fb_clip in js_env_renderIcon).
+        // Without the same clip here an icon that overruns its box paints over
+        // the label in the testbed and is silently cropped on the phone --
+        // two different wrong pictures instead of one right one.
+        c.beginPath();
+        c.rect(0, 0, iw, ih);
+        c.clip();
         const iconCtx = makeCtx(canvas);
         fn(iconCtx, { x: 0, y: 0, w: iw, h: ih });
         c.restore();
@@ -426,11 +548,8 @@ function makeEnv(ctx, canvas, widgetState, params) {
     },
     vibrate(ms) {},
     log(msg) { console.log('[widget]', msg); },
-    fs: {
-      read(f) { return null; },
-      write(f, d) { return true; }
-    },
-    fileExists(p) { return false; },
+    fs: fsShim,
+    fileExists(p) { return existsSync(p); },
     radio: {
       play(url) { console.log('[radio.play]', url); },
       stop() {},
@@ -504,12 +623,12 @@ async function loadStdlib() {
   const script = `(function(){${code}}).call(globalThis);`;
   // Actually need to hoist vars — use indirect eval
   (0, eval)(code);
-  if (W > 800 && typeof FONT !== 'undefined') {
-    var scale = W >= 1000 ? 2.62 : W / 600;
-    globalThis.PAD = Math.round(PAD * scale);
-    globalThis.GAP = Math.round(GAP * scale);
-    globalThis.RULE = Math.max(1, Math.round(RULE * scale));
-    for (const k of Object.keys(FONT)) FONT[k] = Math.round(FONT[k] * scale);
+  // Same rewrite the native bridge does, same rounding, same RULE floor of 2.
+  if (UI_SCALE > 1.001 && typeof FONT !== 'undefined') {
+    globalThis.PAD = Math.round(PAD * UI_SCALE);
+    globalThis.GAP = Math.round(GAP * UI_SCALE);
+    globalThis.RULE = Math.max(2, Math.round(RULE * UI_SCALE));
+    for (const k of Object.keys(FONT)) FONT[k] = Math.round(FONT[k] * UI_SCALE);
   }
 }
 
@@ -629,7 +748,7 @@ async function main() {
   const watchMode = args.includes('--watch');
   const skip = new Set();
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--w' || args[i] === '--h') skip.add(i + 1);
+    if (args[i] === '--w' || args[i] === '--h' || args[i] === '--dpi') skip.add(i + 1);
   }
   const widgetArgs = args.filter((a, i) => !a.startsWith('--') && !skip.has(i));
 

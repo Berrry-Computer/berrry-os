@@ -152,24 +152,32 @@ module.exports = {
       smsProvider.isDefault(env).then(function(v) { _isDefault = v; });
     }
     if (_isDefault === false) {
-      var bnH = 48;
+      var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
       drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', {});
       if (env.input.hit === 'set_default') smsProvider.requestDefault(env);
       y += bnH + GAP;
     }
 
+    // Empty and loading states sit in the optical centre of the list area
+    // instead of hanging off the bottom of the default-app button.
+    var emptyMid = y + Math.floor((H - y - uiTouchSize(env, 72, { min: 72, max: 110 })) / 2);
+
     if (_loading && !_threads) {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'Loading messages...', y + 40, W);
+      centerText(ctx, 'Loading messages...', emptyMid, W);
       env.timer(300);
       return;
     }
 
     if (!_threads || _threads.length === 0) {
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No messages', y + 40, W);
+      var emptyY = centerLines(ctx, ['No messages'], emptyMid - FONT.body, W);
+      ctx.setFont(FONT.small);
+      centerLines(ctx, _isDefault === false
+        ? 'Vibe can only read the inbox once it is the default SMS app.'
+        : 'New conversations show up here.', emptyY + GAP, W, { maxW: W - PAD * 4 });
     } else {
-      var rowH = 72;
+      var rowH = uiTouchSize(env, 72, { min: 72, max: 108 });
       var listH = H - y - 72 - GAP - uiPagerHeight(env);
       pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
@@ -181,12 +189,16 @@ module.exports = {
 
           // Unread dot sits in the left gutter (edge..PAD), so row text stays
           // aligned with the header/buttons instead of being pushed inward.
-          if (t.unread > 0) ctx.fillCircle(ix - 10, iy + 18, 4);
+          var dotR = Math.max(3, Math.round(FONT.small * 0.28));
+          if (t.unread > 0) ctx.fillCircle(ix - dotR * 2.5, iy + GAP + FONT.body / 2, dotR);
 
           var nameFont = t.unread > 0 ? FONT.title : FONT.body;
           var name = resolveName(t.address) || t.address;
           ctx.setFont(nameFont);
-          ctx.fillText(truncateText(ctx, name, iw - 80), ix, iy + GAP);
+          ctx.setFont(FONT.small);
+          var stampW = ctx.measureText(formatTime(t.lastDate)).width + GAP * 2;
+          ctx.setFont(nameFont);
+          ctx.fillText(truncateText(ctx, name, iw - stampW), ix, iy + GAP);
 
           // Baseline-align the timestamp with the name line.
           ctx.setFont(FONT.small);

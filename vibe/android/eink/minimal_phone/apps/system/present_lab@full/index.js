@@ -1018,6 +1018,24 @@ module.exports = {
     ctx.setColor('#111111');
     ctx.setFont(FONT.tiny);
     var tick = Math.round(size.h * 0.22);
+    // Two cards can be headed for the same dock (or adjacent ones), which used
+    // to overprint PULSE on DRIFT. Keep the boxes we've already placed and
+    // nudge a colliding label down a line at a time.
+    var labelBoxes = [];
+    function placeLabel(cx, cy, w, hgt) {
+      for (var pass = 0; pass < 6; pass++) {
+        var clash = false;
+        for (var b = 0; b < labelBoxes.length; b++) {
+          var o = labelBoxes[b];
+          if (cx - w / 2 < o.x + o.w && cx + w / 2 > o.x &&
+              cy < o.y + o.h && cy + hgt > o.y) { clash = true; break; }
+        }
+        if (!clash) break;
+        cy += hgt + Math.round(GAP / 2);
+      }
+      labelBoxes.push({ x: cx - w / 2, y: cy, w: w, h: hgt });
+      return cy;
+    }
     for (var i = 0; i < CATCH_CARDS.length; i++) {
       var t = docks[targets[i] % docks.length];
       var r = Math.round(size.w * 0.46 + i * size.h * 0.11);
@@ -1026,7 +1044,8 @@ module.exports = {
       ctx.drawLine(t.x + r - tick / 2, t.y, t.x + r + tick, t.y);
       ctx.drawLine(t.x, t.y - r - tick, t.x, t.y - r + tick / 2);
       var lm = ctx.measureText(CATCH_CARDS[i].label);
-      ctx.fillText(CATCH_CARDS[i].label, t.x - lm.width / 2, t.y + r + GAP);
+      var ly = placeLabel(t.x, t.y + r + GAP, lm.width + GAP, FONT.tiny);
+      ctx.fillText(CATCH_CARDS[i].label, t.x - lm.width / 2, ly);
     }
     ctx.setLineWidth(1);
 

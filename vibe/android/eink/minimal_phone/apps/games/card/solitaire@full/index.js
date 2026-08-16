@@ -101,7 +101,34 @@ function sizeCards(env) {
   CW = Math.max(40, colW - COL_GAP);
   CARD_H_FULL = Math.round(CW * 1.405);
   STACK_DOWN = Math.max(6, Math.round(CW * 0.135));
-  STACK_UP = Math.max(16, Math.round(CW * 0.378));
+  // The face-up fan has to clear the corner block (rank stacked over suit) or
+  // the two glyphs overprint -- which is exactly what happened once the fonts
+  // were dpi-scaled but the width-derived 0.378 offset was not.
+  STACK_UP = Math.max(16, Math.round(CW * 0.378), FONT.small * 2 + Math.round(GAP / 2));
+  // On a tall panel (1084x2412) the width-derived fan squashes the whole game
+  // into the top quarter. Grow the fan -- never shrink it -- to spend the
+  // spare height, capped so a fanned card still shows its corner and no more.
+  var room = env.h - CARD_H_FULL * 2 - FONT.title * 3 - PAD * 2 - 6 * STACK_DOWN;
+  if (room > 0) {
+    var grown = Math.floor(room / 12);
+    if (grown > STACK_UP) {
+      var factor = Math.min(grown, Math.round(CARD_H_FULL * 0.62)) / STACK_UP;
+      STACK_UP = Math.round(STACK_UP * factor);
+      STACK_DOWN = Math.min(Math.round(CARD_H_FULL * 0.28), Math.round(STACK_DOWN * factor));
+    }
+  }
+}
+
+// Height of the tallest tableau column as it will actually be drawn -- used to
+// centre the whole game block on a panel too tall for a width-bound layout.
+function tallestPile(tableau) {
+  var tallest = CARD_H_FULL;
+  for (var col = 0; col < tableau.length; col++) {
+    var pile = tableau[col], hgt = 0;
+    for (var ci = 0; ci < pile.length - 1; ci++) hgt += pile[ci].up ? STACK_UP : STACK_DOWN;
+    tallest = Math.max(tallest, hgt + CARD_H_FULL);
+  }
+  return tallest;
 }
 var TOP_AREA_Y = 0;
 var TOP_AREA_H = 0;
@@ -156,9 +183,13 @@ function drawCard(ctx, env, card, x, y, w, h, id) {
     // so the corner stays in proportion instead of hugging one edge on Kindle.
     var inset = Math.max(3, Math.round(w * 0.054));
     var cornerFont = clamp(Math.round(w * 0.24), FONT.small, FONT.heading);
+    var cornerY = Math.max(1, Math.round(h * 0.02));
+    // Rank sits directly above the suit; shrink the pair rather than let them
+    // overprint when only a sliver of the card is visible.
+    cornerFont = Math.max(8, Math.min(cornerFont, Math.floor((h - cornerY) / 2)));
     ctx.setFont(cornerFont);
-    ctx.fillText(label, x + inset, y + Math.round(h * 0.02));
-    drawSuitGlyph(ctx, suitChar, x + inset, y + Math.round(h * 0.173), red);
+    ctx.fillText(label, x + inset, y + cornerY);
+    drawSuitGlyph(ctx, suitChar, x + inset, y + cornerY + cornerFont, red);
 
     // Large center suit — only when card has room (last card in pile or top-row slot)
     if (h >= CARD_H_FULL * 0.46) {
@@ -221,8 +252,16 @@ module.exports = {
     // Header
     var y = drawHeader(ctx, env, 'Solitaire');
 
-    // Top row: Stock, Waste, gap, 4 Foundations
-    var topY = y + 2;
+    // Top row: Stock, Waste, gap, 4 Foundations.
+    // The block is width-bound, so on a tall panel it would sit in the top
+    // quarter with two thirds of the screen blank; bias it toward the centre.
+    var footerH = uiTouchSize(env, 56, { min: 56, max: 84 }) + GAP * 2;
+    var blockH = CARD_H_FULL + GAP + tallestPile(s.tableau);
+    // Only panels far taller than they are wide (2.2:1 Pacman, not 1.33:1
+    // Minimal Phone) get the bias; on the phone the block already fills the
+    // screen and shifting it just opens a gap under the header.
+    var tallPanel = H / W > 1.6;
+    var topY = y + 2 + (tallPanel ? Math.max(0, Math.floor((H - y - footerH - blockH) * 0.35)) : 0);
     TOP_AREA_Y = topY;
     var slotW = CW;
     var slotH = CARD_H_FULL;
@@ -234,7 +273,8 @@ module.exports = {
       // Card count
       ctx.setFont(FONT.small);
       ctx.setColor('#FFFFFF');
-      ctx.fillText('' + s.stock.length, startX + 4, topY + slotH - 18);
+      ctx.fillText('' + s.stock.length, startX + Math.max(4, Math.round(CW * 0.054)),
+                  topY + slotH - FONT.small - Math.round(GAP / 2));
       ctx.setColor('#000000');
     } else {
       // Empty stock — tap to recycle
@@ -266,8 +306,8 @@ module.exports = {
       }
     }
 
-    TOP_AREA_H = slotH + 8;
-    var tabY = topY + slotH + 12;
+    TOP_AREA_H = slotH + GAP;
+    var tabY = topY + slotH + GAP;
 
     // Tableau columns
     var tabW = W - PAD * 2;

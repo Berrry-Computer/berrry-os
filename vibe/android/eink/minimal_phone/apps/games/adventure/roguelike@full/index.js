@@ -305,9 +305,14 @@ var _mapOffY = 0;
 
 // Size cells to fill the given map area (leaving GAP for the frame), and pick a
 // glyph font that fits a cell. Returns the fonts used for visible/remembered.
+// Cells are kept square: stretching them to fill a tall panel (1084x2412) made
+// the glyph font -- min(cellW, cellH) -- much smaller than the row pitch, so the
+// dungeon read as sparse floating rows instead of a grid.
 function layoutMap(mapW, mapH, originY) {
-  _cellW = Math.floor((mapW - GAP * 2) / DCOLS);
-  _cellH = Math.floor((mapH - GAP * 2) / DROWS);
+  var cell = Math.min(Math.floor((mapW - GAP * 2) / DCOLS),
+                      Math.floor((mapH - GAP * 2) / DROWS));
+  _cellW = cell;
+  _cellH = cell;
   var visW = DCOLS * _cellW;
   var visH = DROWS * _cellH;
   _mapOffX = Math.max(0, Math.floor((mapW - visW) / 2));
@@ -544,25 +549,30 @@ module.exports = {
 
     if (s.dead) {
       // Death screen — centered tombstone panel
-      var panelW = 320, panelH = 300;
-      var panelX = (W - panelW) / 2, panelY = 160;
+      // Panel sized off the type, not off 600x800 pixel literals.
+      var padY = GAP * 2;
+      var panelH = padY * 2 + FONT.hero + GAP * 2 + RULE
+                 + FONT.body * 2 + GAP * 2 + FONT.section;
+      var panelW = Math.min(W - PAD * 2, Math.round(FONT.body * 18));
+      var panelX = (W - panelW) / 2;
+      var panelY = Math.max(PAD * 2, Math.floor((H - panelH) / 2 - FONT.body * 3));
       ctx.setColor('#000000');
       ctx.setLineWidth(RULE);
       ctx.strokeRect(panelX, panelY, panelW, panelH);
       ctx.setLineWidth(1);
 
-      var dy = panelY + 40;
+      var dy = panelY + padY;
       ctx.setColor('#000000');
       ctx.setFont(FONT.hero);
       centerText(ctx, 'YOU DIED', dy, W);
-      dy += 56;
+      dy += FONT.hero + GAP;
       ctx.fillRect(panelX + PAD, dy, panelW - PAD * 2, RULE); // divider rule
-      dy += GAP + 8;
+      dy += RULE + GAP;
       ctx.setFont(FONT.body);
       centerText(ctx, 'Floor ' + s.dungeon + '   Level ' + s.level, dy, W);
-      dy += 32;
+      dy += FONT.body + GAP;
       centerText(ctx, 'Gold ' + s.gold + '   Turns ' + s.turns, dy, W);
-      dy += 32;
+      dy += FONT.body + GAP;
       ctx.setFont(FONT.section);
       centerText(ctx, 'Score ' + s.score, dy, W);
       dy = panelY + panelH + GAP * 3;
@@ -642,9 +652,10 @@ module.exports = {
       glyph(mon.c, mon.r, mon.glyph, lay.fov, fovAdv);
 
       // HP bar pinned to the top of the cell
-      var bw = _cellW - 4;
-      var bh = 4;
-      var bx = cellX(mon.c) + 2;
+      var inset = Math.max(2, Math.round(_cellW * 0.08));
+      var bw = _cellW - inset * 2;
+      var bh = Math.max(3, Math.round(_cellH * 0.09));
+      var bx = cellX(mon.c) + inset;
       var by = cellY(mon.r) + 1;
       ctx.strokeRect(bx, by, bw, bh);
       var hpFrac = Math.max(0, mon.hp / mon.maxHp);

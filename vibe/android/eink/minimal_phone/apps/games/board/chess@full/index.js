@@ -668,15 +668,21 @@ module.exports = {
 
     // Board layout — footer holds status + captures + keyboard input field
     // (the New Game button moved to the header, freeing vertical room).
-    var footerReserve = 150;
-    var rankGutter = 56;
+    // The board is square, so on a tall panel (1084x2412) it is width-bound and
+    // cannot fill the screen. Rather than pinning it to the header and leaving
+    // two thirds of the screen blank, take up part of the slack above the board
+    // so board + status sit near the optical centre.
+    var fileGutter = FONT.small + GAP * 2;          // room for the a..h labels
+    var footerReserve = fileGutter + FONT.body + FONT.small * 3 + GAP * 4;
+    var rankGutter = FONT.small * 2 + GAP;
     var maxBoardByWidth = W - PAD * 2 - rankGutter; // rank labels + edge padding
     var maxBoardByHeight = H - y - footerReserve; // status + controls above nav area
     var boardSize = Math.floor(Math.min(maxBoardByWidth, maxBoardByHeight) / 8) * 8;
-    boardSize = Math.max(480, boardSize);
+    boardSize = Math.max(8 * 40, boardSize);
     var cellSize = boardSize / 8;
     var boardX = Math.floor((W - boardSize) / 2); // centered horizontally
-    var boardY = y + 8;
+    var slack = Math.max(0, H - y - GAP - boardSize - footerReserve);
+    var boardY = y + GAP + Math.floor(slack * 0.45);
     var gridLine = Math.max(2, Math.floor(cellSize * 0.025));
     var pieceLine = Math.max(2, Math.floor(cellSize * 0.03));
     var markLine = Math.max(3, Math.floor(cellSize * 0.045));
@@ -781,16 +787,16 @@ module.exports = {
     for (r=0;r<8;r++) {
       var rankLabel = '' + (8-r);
       var rankM = ctx.measureText(rankLabel);
-      ctx.fillText(rankLabel, boardX - 18 - rankM.width, boardY + r*cellSize + cellSize/2 - 6);
+      ctx.fillText(rankLabel, boardX - GAP - rankM.width, boardY + r*cellSize + (cellSize - FONT.small)/2);
     }
     for (c=0;c<8;c++) {
       var fileLabel = String.fromCharCode(97+c);
       var fileM = ctx.measureText(fileLabel);
-      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + 14);
+      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + GAP);
     }
 
     // Info panel below board
-    var infoY = boardY + boardSize + 70;
+    var infoY = boardY + boardSize + fileGutter + GAP;
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
 
@@ -831,10 +837,11 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.fillText('Move:', PAD, inputY);
       inputY += FONT.small + 4;
-      ctx.strokeRect(PAD, inputY, 160, 28);
+      var fieldH = FONT.body + GAP;
+      ctx.strokeRect(PAD, inputY, Math.round(FONT.body * 9), fieldH);
       ctx.setFont(FONT.body);
-      ctx.fillText(s.inputBuf + '_', PAD + 6, inputY + 4);
-      inputY += 28 + GAP;
+      ctx.fillText(s.inputBuf + '_', PAD + GAP / 2, inputY + (fieldH - FONT.body) / 2);
+      inputY += fieldH + GAP;
     }
 
     // Message
