@@ -104,6 +104,13 @@ void layer_engine_clear_owner(LayerEngine* engine, const char* owner);
 int layer_engine_discard_prefix(LayerEngine* engine, const char* owner,
                                 const char* prefix);
 int layer_engine_needs_frame(const LayerEngine* engine);
+/* Is C mid-page-transition (drag, settle, or a retained outgoing snapshot)?
+ * Not "is anything animating" -- a card easing to its target is not this. A
+ * widget with an expensive scene uses it to stay off the gesture's frames. */
+int layer_engine_settling(const LayerEngine* engine);
+/* Request one JS render when settling() goes false (immediately if it already
+ * is). Replaces polling on a guessed timeout. */
+void layer_engine_render_when_idle(LayerEngine* engine);
 void layer_engine_restore_base(LayerEngine* engine);
 void layer_engine_capture_and_composite(LayerEngine* engine, int64_t now_ms);
 int layer_engine_animate_and_composite(LayerEngine* engine, int64_t now_ms);

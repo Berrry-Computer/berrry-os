@@ -1704,6 +1704,25 @@ static JSValueRef js_layers_discard(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeNumber(ctx, removed);
 }
 
+/* env.layers.settling() — is C mid-page-transition right now? A widget whose
+ * scene is expensive to declare (16K cards is ~15ms of JS) uses this to keep
+ * off the frames a gesture needs, then declares once it reads false. */
+static JSValueRef js_layers_settling(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    return JSValueMakeBoolean(ctx, b && b->layers ? layer_engine_settling(b->layers) : 0);
+}
+
+/* env.layers.whenIdle() — render me once that transition ends. */
+static JSValueRef js_layers_when_idle(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)argc; (void)args; (void)exc;
+    JSCBridge* b = get_bridge(ctx);
+    if (b && b->layers) layer_engine_render_when_idle(b->layers);
+    return JSValueMakeUndefined(ctx);
+}
+
 static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
@@ -4355,6 +4374,8 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "keep", js_layers_keep);
     register_func(ctx, layers, "clear", js_layers_clear);
     register_func(ctx, layers, "stats", js_layers_stats);
+    register_func(ctx, layers, "settling", js_layers_settling);
+    register_func(ctx, layers, "whenIdle", js_layers_when_idle);
     JSObjectRef layer_gl = JSObjectMake(ctx, NULL, NULL);
     register_func(ctx, layer_gl, "createBuffer", js_layer_gl_create_buffer);
     register_func(ctx, layer_gl, "createProgram", js_layer_gl_create_program);

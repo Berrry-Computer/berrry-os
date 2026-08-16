@@ -246,6 +246,8 @@ struct LayerEngine {
     int swipe_y, swipe_h;
     int swipe_cancel_repaint;
     int repaint_requested;
+    /* A widget asked to be rendered once the page transition finishes. */
+    int render_when_idle;
     int swipe_cleanup_on_render;
     uint32_t* swipe_snapshot_cpu;
     uint32_t* swipe_incoming_cpu;
@@ -1329,6 +1331,7 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->swipe_y = e->swipe_h = 0;
     e->swipe_cancel_repaint = 0;
     e->repaint_requested = 0;
+    e->render_when_idle = 0;
     e->swipe_cleanup_on_render = 0;
     e->swipe_link_count = 0;
 }
@@ -2157,6 +2160,7 @@ static void gpu_detach_current(LayerEngine* e) {
     e->swipe_y = e->swipe_h = 0;
     e->swipe_cancel_repaint = 0;
     e->repaint_requested = 0;
+    e->render_when_idle = 0;
     e->swipe_cleanup_on_render = 0;
     e->swipe_link_count = 0;
 }
@@ -2783,7 +2787,36 @@ static void apply_swipe_header_at_x(LayerEngine* e) {
     apply_swipe_header(e, w > 0 ? fabsf(e->swipe_x) / w : 0.0f);
 }
 
+/* "C currently owns pixels a JS repaint would fight." Only the page-transition
+ * states count: a card easing toward its target is the engine's normal
+ * condition and JS may repaint straight over it. */
+static int settling_now(const LayerEngine* e) {
+    return e && (e->swipe_dragging || e->swipe_anim.active ||
+                 e->swipe_commit_pending || e->swipe_transition_active);
+}
+
+int layer_engine_settling(const LayerEngine* e) { return settling_now(e); }
+
+/* Ask for one JS render at the moment the transition ends. The engine cannot be
+ * wrong about its own transition, which is why this replaces a widget polling
+ * on a guessed timer with a bounded retry count. */
+void layer_engine_render_when_idle(LayerEngine* e) {
+    if (!e) return;
+    if (!settling_now(e)) { e->repaint_requested = 1; return; }
+    e->render_when_idle = 1;
+}
+
+static void advance_swipe_inner(LayerEngine* e, int64_t now_ms);
+
 static void advance_swipe(LayerEngine* e, int64_t now_ms) {
+    advance_swipe_inner(e, now_ms);
+    if (e->render_when_idle && !settling_now(e)) {
+        e->render_when_idle = 0;
+        e->repaint_requested = 1;
+    }
+}
+
+static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
     if (e->swipe_dragging && e->swipe_has_sample) {
         /* Input callbacks and display frames are independent clocks. Project
          * the latest timestamped sample to the frame being drawn instead of

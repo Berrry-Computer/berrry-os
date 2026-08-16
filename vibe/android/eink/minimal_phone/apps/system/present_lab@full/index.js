@@ -1045,19 +1045,18 @@ module.exports = {
     // field for exactly that frame and ask for another one: the gesture keeps
     // panel cadence and the field lands ~11ms later, while the swipe is still
     // settling.
-    var deferred = env.cache('presentLabStormDefer') || 0;
-    if (!env.layers.present('storm:0') && deferred < 8 &&
-        (env.cache('presentLabHeaderTransition') || env.cache('presentLabPageGesture'))) {
-      // Bounded: a transition marker that never clears must not turn into an
-      // endless chain of timeout-driven renders.
-      env.cache('presentLabStormDefer', deferred + 1);
+    if (env.layers.settling && env.layers.settling() &&
+        !env.layers.present('storm:0')) {
       ctx.setColor('#555555');
       ctx.setFont(FONT.tiny);
       ctx.fillText('16368 INSTANCES  /  1 BATCH', f.x + GAP, f.y + GAP);
-      env.timeout(16);
+      // The engine owns the transition, so it can say exactly when this frame
+      // stops belonging to the gesture. This used to read three app-private
+      // cache keys, retry on a guessed 16ms timer, and cap itself at 8 tries
+      // because a stale marker was indistinguishable from a live one.
+      env.layers.whenIdle();
       return;
     }
-    if (deferred) env.cache('presentLabStormDefer', 0);
     var statsBefore = env.layers.stats();
     var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
     var columns = count > 48 ? 128 : 8;

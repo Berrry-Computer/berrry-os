@@ -39,6 +39,9 @@ env.layers.discard(prefix)        release matching live nodes without cancelling
                                   an already-captured page-swipe snapshot
 env.layers.stats()                count/capacity, backend, FPS, p95/worst frame ms,
                                   draw calls, instance batches/count
+env.layers.settling()             is C mid-page-transition? (drag/settle/retained
+                                  outgoing snapshot -- NOT "is anything animating")
+env.layers.whenIdle()             render me once that transition ends
 card metric: 'perf'               native-updated "FPS / P95" texture; JS does not poll
 card filter: 'blur'               GLES 25-tap box filter (software unfiltered
                                   by design — see Deliberate boundaries)
@@ -752,6 +755,42 @@ engine: key -> slot 17 (map + free list)
 buffer: PRESENT[POSY][17] = ...
 GPU:    instance 17 drawn at that transform
 ```
+
+## Whose frame is it: settling() / whenIdle()
+
+The frame that first shows a page is the same frame the page swipe is animating
+on. That frame has ~11ms at 90Hz; declaring Storm's 16K cards costs ~15ms of JS
+thread. So the one frame that must stay smooth is handed the heaviest render in
+the app, and the user sees it as two dropped frames mid-gesture.
+
+The widget's answer is to skip that frame and declare on the next one. What it
+needs to know is not "is anything animating" -- a card easing toward its target
+is the engine's normal state and JS may repaint straight over it -- but
+"does C currently own pixels a repaint would fight":
+
+```
+  settling() is true for exactly the page-transition states
+    swipe_dragging            finger down, scene tracking the drag
+    swipe_anim.active         finger up, the pair settling to rest
+    swipe_commit_pending      commit not yet applied
+    swipe_transition_active   outgoing snapshot still retained
+```
+
+Usage is three lines:
+
+```js
+if (env.layers.settling() && !env.layers.present('storm:0')) {
+  placeholder(ctx);          // cheap, keeps the page legible
+  env.layers.whenIdle();     // one render when the transition ends
+  return;
+}
+```
+
+`present_lab` previously inferred the same fact from three app-private cache
+keys it wrote itself, retried on a guessed 16ms timeout, and capped itself at 8
+attempts because a stale marker was indistinguishable from a live transition.
+The engine cannot be wrong about its own transition, so the guess and the cap
+both disappear; entering Storm now costs one deferred frame and one real one.
 
 ## Who owns a layer's position
 
