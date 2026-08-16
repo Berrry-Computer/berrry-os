@@ -40,7 +40,8 @@ env.layers.discard(prefix)        release matching live nodes without cancelling
 env.layers.stats()                count/capacity, backend, FPS, p95/worst frame ms,
                                   draw calls, instance batches/count
 card metric: 'perf'               native-updated "FPS / P95" texture; JS does not poll
-card filter: 'blur'               GLES 25-tap box filter (software currently unfiltered)
+card filter: 'blur'               GLES 25-tap box filter (software unfiltered
+                                  by design — see Deliberate boundaries)
 env.layers.clear()                release this widget's retained nodes
 env.layers.buffer/slot/commit     C-owned PATCH/PRESENT TypedArrays; one commit
                                   for a changed field batch
@@ -229,8 +230,12 @@ batching: the badge reports about 34 FPS / 32ms p95 and SurfaceFlinger measured
 33.78 FPS, 29.61ms mean, 30.93ms p95, and 42.32ms worst over 126 intervals.
 This separates scene-capacity/CPU overhead from fragment pressure in one demo.
 The software compositor sustained panel cadence for the earlier small-card
-transform test (89.8 FPS, 11.13ms mean, 11.68ms p95, 12.16ms worst), but does
-not yet implement the blur filter. Full-page software translation remains
+transform test (89.8 FPS, 11.13ms mean, 11.68ms p95, 12.16ms worst), and does
+not implement the blur filter — deferred by design, not missing. The software
+path exists for e-ink and GL-less hosts, where a 25-tap box filter is both
+unaffordable per frame and invisible on a 16-level greyscale panel; a widget
+asking for `filter: 'blur'` there gets the unfiltered card, which is the right
+answer for that target. Full-page software translation remains
 substantially heavier
 (roughly 40-45 FPS), which is why both paths matter. An earlier fixed 16ms gate
 measured 60-63 FPS but alternated 11/22ms presentation gaps and made touch
@@ -823,8 +828,12 @@ Current progress:
   constants into the no-copy JS buffer object, avoiding a duplicate JS table.
 - Native render callbacks, imported external buffers and an e-ink GL
   readback/dither presenter remain optional platform extensions. No current
-  widget or connected target needs them; Vulkan is still the only alternative
-  compositor backend intentionally deferred.
+  widget or connected target needs them.
+- The two remaining engine gaps are both closed on purpose, and neither is
+  waiting for time: **Vulkan** (GLES holds 90 FPS at 16K instances; a second
+  backend buys nothing until profiling says otherwise) and the **software blur
+  filter** (see above — wrong cost and wrong output on the targets the software
+  path serves). Reopen either only with a workload that demands it.
 
 See also: `CLAUDE.md` (rendering pipeline, `ctx`/`env` API),
 `docs/design-system.md` (e-ink visual language).
