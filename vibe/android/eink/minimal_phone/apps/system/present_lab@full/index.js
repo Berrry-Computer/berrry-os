@@ -312,15 +312,24 @@ module.exports = {
   // crosshair on the same frame the cards are still travelling, so the split
   // is something you watch rather than something the copy claims.
 
+  // Height of the legend + score strip at the top of the catch stage. The docks
+  // used to be placed as a flat fraction of the frame, so the top crosshair's
+  // circle reached up through the score line.
+  _catchHeaderH() { return GAP + FONT.tiny + GAP + FONT.section + GAP; },
+
   _catchDocks(env) {
     var f = this._frame(env);
-    // Kept clear of the top strip, which carries the legend and the score.
+    var top = this._catchHeaderH();
+    var size = this._catchSize(env);
+    var pad = Math.round(size.w * 0.5 + size.h * 0.22);   // widest ring + its tick
+    var bandY = f.y + top + pad;
+    var bandH = Math.max(0, f.h - top - pad * 2 - FONT.tiny - GAP);
     return [
-      { x: f.x + f.w * 0.26, y: f.y + f.h * 0.30 },
-      { x: f.x + f.w * 0.76, y: f.y + f.h * 0.26 },
-      { x: f.x + f.w * 0.78, y: f.y + f.h * 0.72 },
-      { x: f.x + f.w * 0.24, y: f.y + f.h * 0.76 },
-      { x: f.x + f.w * 0.50, y: f.y + f.h * 0.50 }
+      { x: f.x + f.w * 0.26, y: bandY + bandH * 0.06 },
+      { x: f.x + f.w * 0.76, y: bandY },
+      { x: f.x + f.w * 0.78, y: bandY + bandH * 0.94 },
+      { x: f.x + f.w * 0.24, y: bandY + bandH },
+      { x: f.x + f.w * 0.50, y: bandY + bandH * 0.50 }
     ];
   },
 
@@ -760,7 +769,9 @@ module.exports = {
     else this._drawPortal(ctx, env);
 
     ctx.setFont(FONT.small);
-    ctx.setColor('#555555');
+    // The page copy is the only explanation of what the demo is doing, so it
+    // has to be black on e-ink -- grey text dithers to mud on the panel.
+    ctx.setColor(inkMuted(env, '#555555'));
     var lines = wrapText(ctx, demo.copy, env.w - PAD * 2);
     var copyY = bodyBottom + GAP;
     for (var li = 0; li < lines.length && li < 2; li++) {
@@ -1036,9 +1047,20 @@ module.exports = {
       labelBoxes.push({ x: cx - w / 2, y: cy, w: w, h: hgt });
       return cy;
     }
+    // Each card's crosshair is a little larger than the last so they read as
+    // distinct, but the growth has to stop before neighbouring rings intersect.
+    var minSep = Infinity;
+    for (var a = 0; a < docks.length; a++) {
+      for (var b2 = a + 1; b2 < docks.length; b2++) {
+        var dx = docks[a].x - docks[b2].x, dy = docks[a].y - docks[b2].y;
+        minSep = Math.min(minSep, Math.sqrt(dx * dx + dy * dy));
+      }
+    }
+    var rBase = size.w * 0.46;
+    var rCap = Math.max(rBase, minSep * 0.46);
     for (var i = 0; i < CATCH_CARDS.length; i++) {
       var t = docks[targets[i] % docks.length];
-      var r = Math.round(size.w * 0.46 + i * size.h * 0.11);
+      var r = Math.round(Math.min(rCap, rBase + i * size.h * 0.11));
       ctx.drawCircle(t.x, t.y, r);
       ctx.drawLine(t.x - r - tick, t.y, t.x - r + tick / 2, t.y);
       ctx.drawLine(t.x + r - tick / 2, t.y, t.x + r + tick, t.y);
@@ -1086,7 +1108,7 @@ module.exports = {
     // settling.
     if (env.layers.settling && env.layers.settling() &&
         !env.layers.present('storm:0')) {
-      ctx.setColor('#555555');
+      ctx.setColor(inkMuted(env, '#555555'));
       ctx.setFont(FONT.tiny);
       ctx.fillText('16368 INSTANCES  /  1 BATCH', f.x + GAP, f.y + GAP);
       // The engine owns the transition, so it can say exactly when this frame
@@ -1101,7 +1123,7 @@ module.exports = {
     var columns = count > 48 ? 128 : 8;
     var rows = Math.ceil(count / columns);
     var cellW = f.w / columns, cellH = f.h / rows;
-    ctx.setColor('#D4D4CE');
+    ctx.setColor(inkGuide(env, '#D4D4CE'));
     if (count === 48) {
       for (var col = 1; col < columns; col++)
         ctx.drawLine(f.x + col * cellW, f.y, f.x + col * cellW, f.y + f.h);
@@ -1161,7 +1183,7 @@ module.exports = {
         })) declared++;
       }
     }
-    ctx.setColor('#555555');
+    ctx.setColor(inkMuted(env, '#555555'));
     ctx.setFont(FONT.tiny);
     ctx.fillText(count + (count > 48 ? ' INSTANCES  /  1 BATCH  /  ' +
                                       (env.state.stormBlur ? '25-TAP' : 'SMOOTH')

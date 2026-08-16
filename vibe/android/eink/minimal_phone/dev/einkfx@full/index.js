@@ -123,10 +123,20 @@ function drawPreview(ctx, env, fx, frame, y, h, running) {
 
   ctx.unclip();
 
+  // The resting frame of an effect is its own picture (invert frame 0 really
+  // does say BLACK ON WHITE), so the idle caption cannot sit in the middle of
+  // the stage -- it landed straight on top of that text. Park it at the top of
+  // the stage on a plate of its own.
   if (!running && frame === 0) {
     ctx.setFont(FONT.heading);
+    var cap = fx.label + '  (Run)';
+    var cm = ctx.measureText(cap);
+    var capX = x + Math.floor((w - cm.width) / 2);
+    var capY = y + GAP;
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(capX - GAP, capY - Math.round(GAP / 2), cm.width + GAP * 2, FONT.heading + GAP);
     ctx.setColor('#000000');
-    centerText(ctx, fx.label, y + Math.floor(h / 2) - FONT.heading, env.w);
+    ctx.fillText(cap, capX, capY);
   }
 }
 
