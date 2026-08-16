@@ -32,6 +32,18 @@ module.exports = {
       -1
     ], GAP * 2);
 
+    // The page is a fixed list -- 5 sections, 9 rows, 4 dividers -- and nothing
+    // here scrolls, so it has to be fitted to the panel. At the phone's dpi the
+    // scaled rows added up to just over 800px and Uptime fell off the bottom.
+    var SECTIONS = 5, ROWS = 10, DIVIDERS = 4;
+    var avail = env.h - ly.y - GAP - DIVIDERS * (Math.floor(GAP / 2) + RULE + GAP);
+    var needed = SECTIONS * sectionH + ROWS * rowH;
+    if (needed > avail && avail > 0) {
+      var fit = avail / needed;
+      rowH = Math.max(FONT.body + GAP / 2, Math.floor(rowH * fit));
+      sectionH = Math.max(FONT.section + GAP / 2, Math.floor(sectionH * fit));
+    }
+
     function drawRow(label, value) {
       var rowY = ly.reserve(rowH);
       ctx.setFont(FONT.small);
