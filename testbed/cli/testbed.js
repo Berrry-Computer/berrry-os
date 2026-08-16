@@ -398,6 +398,30 @@ function headlessStub(named) {
   });
 }
 
+// ── Child composition (env.render) ──
+// env.render is synchronous on device, so children are pulled in with a CJS
+// require rather than import(). Each (spec, params) pair keeps its own state
+// and is init'd once, the way the bridge keys widget instances.
+const cjsRequire = Module.createRequire(import.meta.url);
+const childCache = new Map();
+const childState = new Map();
+
+function loadChildWidget(spec) {
+  if (childCache.has(spec)) return childCache.get(spec);
+  let widget = null;
+  try {
+    const file = resolveWidget(spec);
+    if (file && existsSync(file)) {
+      const mod = cjsRequire(file);
+      widget = mod && mod.default ? mod.default : mod;
+    }
+  } catch (e) {
+    console.error(`  [child] ${spec}: ${e.message}`);
+  }
+  childCache.set(spec, widget);
+  return widget;
+}
+
 // ── env.fs shim ──
 // Same path contract as the device: a relative path resolves under vibe/data,
 // an absolute one is used as-is. Reads are real (so data-driven widgets render
@@ -508,23 +532,47 @@ function makeEnv(ctx, canvas, widgetState, params) {
     },
     hitZone(x, y, w, h, id) { hitZones.push({ x, y, w, h, id }); },
     render(spec, opts) {
+      opts = opts || {};
       const ox = opts.x || 0, oy = opts.y || 0;
       const cw = opts.w || 100, ch = opts.h || 50;
-
-      // Try to load and render actual child widget
-      try {
-        const childFile = resolveWidget(spec);
-        if (childFile && existsSync(childFile)) {
-          // Use dynamic import would be async; for now draw placeholder
-        }
-      } catch(e) {}
-
-      // Placeholder
+      const child = loadChildWidget(spec);
       const c = ctx._c;
-      c.strokeStyle = '#999'; c.lineWidth = 1;
-      c.strokeRect(ox, oy, cw, ch);
-      c.fillStyle = '#999'; c.font = '11px "VibeDefault"'; c.textBaseline = 'top';
-      c.fillText(spec, ox + 4, oy + 4);
+
+      if (!child || typeof child.render !== 'function') {
+        // Same fallback as before: name the child that could not be drawn.
+        c.strokeStyle = '#999'; c.lineWidth = 1;
+        c.strokeRect(ox, oy, cw, ch);
+        c.fillStyle = '#999'; c.font = '11px "VibeDefault"'; c.textBaseline = 'top';
+        c.fillText(spec, ox + 4, oy + 4);
+        return;
+      }
+
+      const params = opts.params || null;
+      const key = spec + (params ? '|' + JSON.stringify(params) : '');
+      if (!childState.has(key)) childState.set(key, {});
+      const state = childState.get(key);
+
+      c.save();
+      c.translate(ox, oy);
+      c.beginPath();
+      c.rect(0, 0, cw, ch);
+      c.clip();
+      const childCtx = makeCtx(canvas);
+      const childEnv = makeEnv(childCtx, canvas, state, params || {});
+      childEnv.w = cw; childEnv.h = ch;
+      childEnv.screen = { w: W, h: H };
+      childEnv.spec = spec;
+      if (opts.embedded) childEnv.embedded = true;
+      try {
+        if (!state.__inited && typeof child.init === 'function') {
+          child.init(childEnv);
+          state.__inited = true;
+        }
+        child.render(childCtx, childEnv);
+      } catch (e) {
+        console.error(`  [child] ${spec} render: ${e.message}`);
+      }
+      c.restore();
     },
     renderIcon(spec, opts) {
       const ox = opts.x || 0, oy = opts.y || 0;

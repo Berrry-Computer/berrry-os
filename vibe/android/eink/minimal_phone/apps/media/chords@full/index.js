@@ -1319,7 +1319,10 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   // Row of guitar/keys fingerings, scaled to fill the remaining space.
   var uniq = uniqueChords(p.chords);
   var n = uniq.length;
-  var gap = Math.max(CELL_GAP, GAP);
+  // The x/o markers are centred on the outer strings, so each diagram paints
+  // half a glyph past its own grid on both sides. Without that in the gutter,
+  // the last marker of one chord touches the first marker of the next.
+  var gap = Math.max(CELL_GAP, GAP) + MARK_FS;
   // Width: fit n grids across, capped so a 2-chord vamp isn't grotesque.
   var dw = Math.min(170, (w - (n - 1) * gap) / n);
   // Height: fill from cellTop to the bottom, minus the text rows around the grid.
