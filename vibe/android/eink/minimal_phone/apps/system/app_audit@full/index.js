@@ -8,23 +8,26 @@ var ROWS = [
   { label: 'recipes',   tag: 'icon+back' },
   { label: 'structure', tag: 'icon+back' },
 
-  { head: 'AMBIGUOUS — not on home' },
-  { label: 'Agents (claude)', tag: 'add?' },
-  { label: 'alarm',           tag: 'add?' },
-  { label: 'stopwatch',       tag: 'add?' },
-  { label: 'matchbingo',      tag: 'no icon' },
-  { label: 'matchgroup',      tag: 'no icon' },
-  { label: 'matchvibe',       tag: 'no icon' },
-  { label: 'sfmon',           tag: 'no icon' },
+  { head: 'ORPHANED — unreachable' },
+  { label: 'stopwatch', tag: 'has icon' },
+  { label: 'sfmon',     tag: 'no icon' },
+
+  { head: 'REDUNDANT' },
+  { label: 'alarm', tag: 'clock has it' },
+
+  { head: 'EVENT WIDGETS — AI-launched' },
+  { label: 'matchbingo, matchgroup', tag: 'WC26' },
+  { label: 'matchvibe',              tag: 'WC26' },
 
   { head: 'HELPERS — sub-views (ok)' },
-  { label: 'event, matchdetail',      tag: 'detail' },
-  { label: 'mapsearch, eventedit',    tag: 'nav' },
+  { label: 'event, matchdetail',        tag: 'detail' },
+  { label: 'mapsearch, eventedit',      tag: 'nav' },
   { label: 'venue_detail, recipe_pick', tag: 'modal' },
-  { label: 'kindle_unsupported',      tag: 'fallback' },
+  { label: 'kindle_unsupported',        tag: 'fallback' },
 
   { head: 'AI / DATA WIDGETS (ok)' },
   { label: 'ask, pick, citypick', tag: 'loop' },
+  { label: 'claude',              tag: 'in launcher' },
   { label: 'modal_host',          tag: 'host' },
   { label: 'schedule, roadtrip',  tag: 'data' },
   { label: 'dotgraph/mermaid/pager', tag: 'render' }
