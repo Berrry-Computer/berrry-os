@@ -294,35 +294,44 @@ module.exports = {
     }
 
     // ===== Big note display =====
-    var bigY = y + 20;
-    ctx.setFont(120);
+    // Every offset here used to be a pixel literal tuned for 600x800 (font 120,
+    // +70/+130/+158, meter at y+290). Under dpi-scaled fonts the meter's scale
+    // labels and the status line landed on each other, and the note itself
+    // stayed small while everything around it grew. Stack it instead.
+    var bigY = y + GAP * 2;
+    var bigFS = Math.round(FONT.jumbo * 1.4);
+    ctx.setFont(bigFS);
     var nameStr = note ? note.name : '--';
     var nm = ctx.measureText(nameStr);
-    var noteX = (w - nm.width) / 2 - 30;
+    var octaveW = FONT.title;
+    var noteX = Math.round((w - nm.width - octaveW) / 2);
     ctx.fillText(nameStr, noteX, bigY);
     if (note) {
       ctx.setFont(FONT.title);
-      ctx.fillText(String(note.octave), noteX + nm.width + 8, bigY + 70);
+      ctx.fillText(String(note.octave), noteX + nm.width + Math.round(GAP / 2),
+                   bigY + bigFS - FONT.title);
     }
+    var stackY = bigY + bigFS + GAP;
 
     // Frequency readout
     ctx.setFont(FONT.body);
     var hz = _freq > 0 ? _freq.toFixed(1) + ' Hz' : '— Hz';
-    centerText(ctx, hz, bigY + 130, w);
+    centerText(ctx, hz, stackY, w);
+    stackY += FONT.body + Math.round(GAP / 2);
 
     // Target line: target string name + freq
     if (targetIdx >= 0) {
       ctx.setFont(FONT.small);
       var tgt = STRINGS[targetIdx];
-      centerText(ctx, 'target  ' + tgt.name + '  ' + tgt.freq.toFixed(1) + ' Hz',
-                 bigY + 158, w);
+      centerText(ctx, 'target  ' + tgt.name + '  ' + tgt.freq.toFixed(1) + ' Hz', stackY, w);
     }
+    stackY += FONT.small + GAP * 2;
 
     // ===== Cents needle meter =====
-    var meterY = y + 290;
-    var meterX = PAD + 20;
-    var meterW = w - 2 * (PAD + 20);
-    var meterH = 70;
+    var meterY = stackY;
+    var meterX = PAD + GAP * 2;
+    var meterW = w - 2 * (PAD + GAP * 2);
+    var meterH = Math.max(70, Math.round(bigFS * 0.55));
     var midX = meterX + meterW / 2;
 
     // Frame
@@ -337,7 +346,7 @@ module.exports = {
       ctx.drawLine(tx, meterY, tx, meterY + th);
       var lbl = (ticks[ti] > 0 ? '+' : '') + ticks[ti];
       var lm = ctx.measureText(lbl);
-      ctx.fillText(lbl, tx - lm.width / 2, meterY + meterH + 6);
+      ctx.fillText(lbl, tx - lm.width / 2, meterY + meterH + Math.round(GAP / 2));
     }
     // In-tune dead-zone band (±5 cents) — light gray
     var dzW = meterW * 10 / 100;
@@ -384,7 +393,8 @@ module.exports = {
     else if (haveCents && displayCents < 0) status = 'flat — tighten';
     else if (haveCents && displayCents > 0) status = 'sharp — loosen';
     else status = '';
-    centerText(ctx, status, meterY + meterH + 36, w);
+    centerText(ctx, status,
+               meterY + meterH + Math.round(GAP / 2) + FONT.small + GAP, w);
 
     // ===== String row =====
     // Anchored off the real text heights: 90/22px from the bottom was two

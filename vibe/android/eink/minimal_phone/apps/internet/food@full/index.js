@@ -286,7 +286,10 @@ module.exports = {
     if (!items.length) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      var ey = centerLines(ctx, ['No food data'], y + GAP * 4, W, { gap: GAP });
+      // Centred in the page, not pinned under the header -- on a tall panel it
+      // otherwise sat alone at the top of an otherwise empty screen.
+      var emptyY = Math.max(y + GAP * 4, y + Math.floor((H - y) / 2) - FONT.body);
+      var ey = centerLines(ctx, ['No food data'], emptyY, W, { gap: GAP });
       ctx.setFont(FONT.small);
       centerLines(ctx, 'Run food-nearby.mjs --write', ey, W);
       return;
