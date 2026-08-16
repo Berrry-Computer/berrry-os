@@ -17,7 +17,10 @@ What exists now:
 
 ```
 env.layers.card(key, contents)    cached CPU texture + retained identity;
-                                  card icons include transparent chevrons
+                                  card icons include transparent chevrons;
+                                  cx/cy/scale/rotation/opacity in `contents` are
+                                  a *declaration*: re-declaring a live layer with
+                                  a changed value re-seeds it (see below)
 env.layers.to(key, target)        C-owned interpolation from live PRESENT
 env.layers.present(key)           current transformed values
 env.layers.swipe(dx, y, h, timeMs, prevDx, prevTimeMs)
@@ -727,6 +730,35 @@ engine: key -> slot 17 (map + free list)
 buffer: PRESENT[POSY][17] = ...
 GPU:    instance 17 drawn at that transform
 ```
+
+## Who owns a layer's position
+
+`card()` seeds a layer's transform, `to()` and patch batches move it. When one
+key is declared from two call sites (one badge shared by four pages, one header
+title), "seed only what I just created" silently keeps the first caller's
+geometry, and the second call site looks ignored — three separate bugs in the
+demo app were this, each patched with a `to(..., duration: 0)` pin:
+
+```
+card('chrome:fps', {cx: 480, ...})   page A: narrow box, centered at 480
+card('chrome:fps', {cx: 300, ...})   page B: wide box  -> stayed at 480,
+                                              hanging off the right edge
+```
+
+So the initial is a declaration, not a creation argument:
+
+```
+re-seed a live layer when ALL of:
+  the caller WROTE the field       (not a defaulted cx/opacity)
+  the value CHANGED               (same layout every frame = inert)
+  nothing else DRIVES the field   (no to(), no SoA patch ownership)
+```
+
+The third clause is what keeps declarative layout animating: `_stdlib`
+re-declares every card at its new center and then calls `to()` to travel there,
+so the first `to()` takes ownership for good and the declaration stops seeding.
+The rule in one line: **card() declares content; whoever moves a layer keeps
+it.**
 
 ## Overflow policy (defensive, ~never hit)
 

@@ -1451,12 +1451,19 @@ static JSValueRef js_layers_card(JSContextRef ctx, JSObjectRef function, JSObjec
                      ? b->input_mgr->widget_stack[b->input_mgr->widget_depth - 1] : "",
     };
     LayerTarget initial = {0};
-    initial.cx = (float)object_number(ctx, o, "cx", card.w * .5, NULL) + b->draw_offset_x;
-    initial.cy = (float)object_number(ctx, o, "cy", card.h * .5, NULL) + b->draw_offset_y;
-    initial.scale = (float)object_number(ctx, o, "scale", 1, NULL);
-    initial.rotation = (float)object_number(ctx, o, "rotation", 0, NULL);
-    initial.opacity = (float)object_number(ctx, o, "opacity", 1, NULL);
+    /* mask = "seed this field on creation" (defaults included); seed_mask =
+     * "the caller wrote this", which is what lets a *changed* declaration
+     * re-seed an existing layer without a defaulted field doing the same. */
+    int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;
+    initial.cx = (float)object_number(ctx, o, "cx", card.w * .5, &has_cx) + b->draw_offset_x;
+    initial.cy = (float)object_number(ctx, o, "cy", card.h * .5, &has_cy) + b->draw_offset_y;
+    initial.scale = (float)object_number(ctx, o, "scale", 1, &has_scale);
+    initial.rotation = (float)object_number(ctx, o, "rotation", 0, &has_rot);
+    initial.opacity = (float)object_number(ctx, o, "opacity", 1, &has_op);
     initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    initial.seed_mask = (has_cx ? LAYER_CX : 0) | (has_cy ? LAYER_CY : 0)
+                      | (has_scale ? LAYER_SCALE : 0) | (has_rot ? LAYER_ROTATION : 0)
+                      | (has_op ? LAYER_OPACITY : 0);
     layer_engine_app_lock(b->layers);
     int ok = layer_engine_card(b->layers, active_layer_owner(b), key, &card, &initial);
     layer_engine_app_unlock(b->layers);
@@ -4100,6 +4107,7 @@ static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
     set_prop_bool(ctx, touch_obj, "down", bridge->input->touch.down);
     set_prop_number(ctx, touch_obj, "downX", bridge->input->touch.down_x - ox);
     set_prop_number(ctx, touch_obj, "downY", bridge->input->touch.down_y - oy);
+    set_prop_number(ctx, touch_obj, "gestureId", bridge->input->touch.gesture_id);
     set_prop_value(ctx, input_obj, "touch", touch_obj);
 
     JSObjectRef swipe_obj = JSObjectMake(ctx, NULL, NULL);

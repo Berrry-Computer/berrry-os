@@ -456,6 +456,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             state->touch.down = 1;
             state->touch.down_x = ix;
             state->touch.down_y = iy;
+            state->touch.gesture_id++;
             input_lock_gesture_target(mgr, ix, iy);
             input_set_locked_pressed(state, mgr);
             input_address_locked_gesture(state, mgr, 0);

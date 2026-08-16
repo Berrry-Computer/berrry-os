@@ -27,6 +27,12 @@ enum {
 typedef struct {
     float cx, cy, scale, rotation, opacity;
     unsigned mask;
+    /* card() only: which of the masked fields the caller actually wrote, as
+     * opposed to defaulted. A card's initial is a *declared* value — changing
+     * it re-seeds an existing layer — so defaults must not participate, or
+     * every declaration would fight the layer's own animations. Ignored by
+     * to(); leave 0. */
+    unsigned seed_mask;
     int duration_ms;
     int ease;
 } LayerTarget;

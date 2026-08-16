@@ -306,7 +306,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 - `keyCode` / `rawKeyCode` — Android keycodes
 - `alt`, `sym`, `command`, `ctrl` — modifier flags. `ctrl` is true while right-shift is held (left-shift still capitalizes; right-shift was remapped to Ctrl because the SYM key cannot reach NativeActivity — see `docs/sym-key-investigation.md`)
 - `hit` — tapped hitZone id, `pressed` — held hitZone id
-- `touch.x/y/type/active` — raw touch data
+- `touch.x/y/type/active` — raw touch data. `touch.downX/downY` are where the finger landed; `touch.gestureId` increments on every DOWN and is the only reliable "same gesture?" test (two swipes made the same way share their down coordinates)
 - `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
 - `drag.startX/startY/x/y/active/ended` — drag gesture state
 - `events` — the current batch when inside `onInput`; each event has the same fields as `env.input` plus `kind`
@@ -329,6 +329,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
 - `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset
+- `spendGesture(env)` / `gestureSpent(env)` — mark the current finger as already handled by this widget; `scrollListInput`/`pageListInput` then report a swipe from that finger as handled without stepping again (a widget running its own drag transition otherwise pages twice)
 - `scrollList(ctx, env, opts)` — scrollable list with swipe/arrow keys. Options: `{items, y, h, rowH, renderItem(i,x,y,w), stateKey}`
 - `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`
 - `drawTextField(ctx, env, text, x, y, w, h, id, opts)` — text input field with cursor. Options: `{focused, placeholder}`

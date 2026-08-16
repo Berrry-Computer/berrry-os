@@ -420,6 +420,36 @@ So when this lands, the stream's mid-flight state is closer to
 returns what it consumed. Do not ship winner-take-all and assume it
 generalises.
 
+## One finger, one navigation
+
+The end of a drag is reported twice: the drag event with `ended`, and a separate
+swipe/fling pulse for the same finger. A widget that runs its own live
+transition off the drag consumes the gesture there, and a shared helper then
+counts the fling as a *second* step — swiping out of a page skipped the next
+one:
+
+```
+  drag  ------------> widget commits page 1 -> 2   (live transition)
+  fling -----------> pageListInput pages   2 -> 3   same finger, twice counted
+```
+
+The fix is a gesture identity plus a spend marker:
+
+```
+  touch.gestureId          int, bumped on every DOWN     (input.c)
+  spendGesture(env)        "I handled this finger"       (_stdlib)
+  gestureSpent(env)        scrollListInput/pageListInput consult it
+                           and report handled, changed:false
+```
+
+`gestureId` exists because down coordinates do **not** identify a gesture. The
+first version of this compared `touch.downX/downY`, which is stable within one
+gesture but identical across two swipes made the same way — the marker then
+matched the *next* gesture too and ate its page. Scripted input (`adb shell
+input swipe`, which repeats exact pixels) makes that failure deterministic;
+a finger makes it rare and confusing. Anything asking "is this still the finger
+I already handled?" compares `gestureId`.
+
 ## Worked sequences
 
 Legend: `USER | C (source -> stream -> dispatch) | JS`. Sequences 1–6 are the

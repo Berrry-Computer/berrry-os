@@ -164,11 +164,8 @@ module.exports = {
         env.cache('presentLabPageGesture', null);
         // This gesture has now been spent on a page change. A fling event can
         // still arrive for it in a later pulse — that used to commit a *second*
-        // page, so leaving a page by dragging could skip one. Remember which
-        // touch it belonged to; downX/downY only change on the next finger.
-        var spentTouch = env.input.touch || {};
-        env.cache('presentLabSpentDown',
-                  { x: spentTouch.downX, y: spentTouch.downY });
+        // page, so leaving a page by dragging could skip one.
+        spendGesture(env);
         // Cancellation keeps the existing outgoing/incoming pair alive until
         // C completes the return; the layer engine requests one cleanup JS
         // render afterwards. Repainting here would swap the neighbor mid-slide.
@@ -177,10 +174,7 @@ module.exports = {
 
       // A fling the toy already claimed was spent on that page's own verb, and
       // so was one whose drag already committed a page.
-      var spentDown = env.cache('presentLabSpentDown');
-      var flingTouch = env.input.touch || {};
-      var flingSpent = !!spentDown && spentDown.x === flingTouch.downX &&
-                       spentDown.y === flingTouch.downY;
+      var flingSpent = gestureSpent(env);
       if (swipe.active && (swipe.dir === 'left' || swipe.dir === 'right') &&
           dragOwner !== 'toy' && !flingSpent) {
         var flingStep = swipe.dir === 'left' ? 1 : -1;
@@ -197,8 +191,7 @@ module.exports = {
           // Same gesture, same rule as a drag commit: one fling advances one
           // page. A second swipe event for this finger (they can arrive twice
           // in one gesture) must not page again.
-          env.cache('presentLabSpentDown',
-                    { x: flingTouch.downX, y: flingTouch.downY });
+          spendGesture(env);
           return claimed(true);
         }
       }
@@ -211,15 +204,12 @@ module.exports = {
       }
 
       var beforePage = s.demoPage;
-      // The shared pager helper also turns a swipe into a page change, so a
-      // gesture this widget already spent on its own live page transition
-      // would be counted twice — that is what made a swipe out of some pages
-      // skip the next one entirely. Keys and pager taps still go through it.
-      var nav = (swipe.active && flingSpent)
-        ? { handled: true, changed: false, repaint: false }
-        : pageListInput(env, {
-            stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
-          });
+      // pageListInput skips swipes belonging to a gesture spendGesture() marked
+      // above, so the live page transition this widget ran is not paged again.
+      // Keys and pager taps still go through it.
+      var nav = pageListInput(env, {
+        stateKey: 'demoPage', totalPages: DEMOS.length, wrap: true
+      });
       if (nav.handled) {
         if (nav.changed) {
           var forward = env.input.hit === '_page_next' ||
@@ -986,11 +976,9 @@ module.exports = {
       labelColor: '#FFFFFF', fontSize: FONT.tiny,
       metric: perf ? 'perf' : 'fps', z: 29000
     });
-    // One retained badge serves every page, and card() only seeds a position
-    // for a layer it just created. The perf page needs a wider box than the
-    // rest, so without this the wide box keeps the narrow box's center and
-    // hangs off the right edge of the screen.
-    env.layers.to('chrome:fps', { cx: cx, cy: cy, duration: 0 });
+    // One retained badge serves every page and the perf page needs a wider box
+    // than the rest, so the declared center changes under a live layer. That is
+    // the case card() re-seeds: nothing else ever moves this badge.
   },
 
   _drawCatch(ctx, env) {

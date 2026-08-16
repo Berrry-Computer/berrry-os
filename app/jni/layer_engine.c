@@ -85,6 +85,13 @@ typedef struct {
     float model[5];
     float present[5];
     LayerAnim anim[5];
+    /* Last initial the layer was declared with, so a re-declaration can tell a
+     * changed seed (re-seed) from the same one repeated every frame (ignore). */
+    float seed[5];
+    uint8_t seeded_mask;
+    /* Fields an explicit to() has taken over; a declaration no longer seeds
+     * them (see card_impl). */
+    uint8_t moved_mask;
     uint32_t soa_owned_mask;
     /* Legacy cx/cy/scale/rotation/opacity + w/h changed outside the animation
      * tick and still owe the SoA arrays a copy. */
@@ -770,6 +777,20 @@ void layer_engine_end_render(LayerEngine* e) {
     layer_engine_app_unlock(e);
 }
 
+/* The SoA bits behind each of the five legacy cx/cy/scale/rotation/opacity
+ * fields, so a legacy write can take ownership back from a patch batch. */
+static uint32_t soa_bits_for_legacy_field(int f) {
+    if (f == 0) return 1u << LAYER_FIELD_POS_X;
+    if (f == 1) return 1u << LAYER_FIELD_POS_Y;
+    if (f == 2 || f == 3) return 0xffffu << LAYER_FIELD_MAT_0;
+    if (f == 4) return 1u << LAYER_FIELD_OPACITY;
+    return 0;
+}
+
+static void clear_soa_owner(Layer* l, int f) {
+    l->soa_owned_mask &= ~soa_bits_for_legacy_field(f);
+}
+
 /* content_hash is the same for every card in a bulk declaration, and hashing a
  * spec (including its label) per layer is a measurable slice of a 16K grid.
  * Pass 0 to hash here, or a precomputed value from a caller that knows the
@@ -827,11 +848,35 @@ static int card_impl(LayerEngine* e, const char* owner, const char* key,
         rebuild_texture(e, l);
         e->dirty = 1;
     }
-    if (created && initial) {
+    /* The initial is a declared value, not a one-shot creation argument: a key
+     * re-declared with a *different* initial re-seeds. That is what makes two
+     * call sites sharing one key (a badge, a header title) behave — the newest
+     * declaration wins, instead of the layer silently keeping wherever the
+     * first caller happened to put it, which reads as "my card() was ignored".
+     *
+     * Three limits keep this from stomping animation. Only fields the caller
+     * actually wrote count (seed_mask), so a defaulted cx never re-seeds.
+     * Only a *changed* value counts, so re-declaring the same layout every
+     * frame is inert. And once anything else drives the field — to(), or a
+     * patch batch owning the SoA slot — the declaration stops seeding it for
+     * good: card() declares content, and whoever moves the layer keeps it.
+     * The declarative layout in _stdlib depends on that last rule: it
+     * re-declares each card at its new center and lets to() animate there. */
+    if (initial) {
         float vals[5] = { initial->cx, initial->cy, initial->scale,
                           initial->rotation, initial->opacity };
         for (int f = 0; f < 5; f++) {
-            if (initial->mask & (1u << f)) l->model[f] = l->present[f] = vals[f];
+            if (!(initial->mask & (1u << f))) continue;
+            int declared = (initial->seed_mask & (1u << f)) != 0;
+            int changed = !(l->seeded_mask & (1u << f)) || l->seed[f] != vals[f];
+            int driven = (l->moved_mask & (1u << f)) ||
+                         (l->soa_owned_mask & soa_bits_for_legacy_field(f));
+            l->seed[f] = vals[f];
+            l->seeded_mask |= (uint8_t)(1u << f);
+            if (!created && !(declared && changed && !driven)) continue;
+            l->model[f] = l->present[f] = vals[f];
+            l->anim[f].active = 0;
+            if (!created) { l->legacy_dirty = 1; e->dirty = 1; }
         }
     }
     sync_legacy_fields(e, idx);
@@ -848,10 +893,10 @@ int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
     float vals[5] = { t->cx, t->cy, t->scale, t->rotation, t->opacity };
     for (int f = 0; f < 5; f++) {
         if (!(t->mask & (1u << f))) continue;
-        if (f == 0) l->soa_owned_mask &= ~(1u << LAYER_FIELD_POS_X);
-        else if (f == 1) l->soa_owned_mask &= ~(1u << LAYER_FIELD_POS_Y);
-        else if (f == 2 || f == 3) l->soa_owned_mask &= ~(0xffffu << LAYER_FIELD_MAT_0);
-        else if (f == 4) l->soa_owned_mask &= ~(1u << LAYER_FIELD_OPACITY);
+        clear_soa_owner(l, f);
+        /* This field now belongs to whoever calls to(); card() declarations
+         * stop re-seeding it. */
+        l->moved_mask |= (uint8_t)(1u << f);
         l->model[f] = vals[f];
         LayerAnim* a = &l->anim[f];
         if (t->duration_ms <= 0) {

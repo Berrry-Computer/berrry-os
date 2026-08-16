@@ -1746,6 +1746,31 @@ function flowRow(ctx, env, opts) {
   return maxY - oy;
 }
 
+// ── spendGesture / gestureSpent: one finger, one navigation ──
+// The end of a drag is reported twice: the drag event with ended=true, and a
+// separate swipe/fling pulse for the same finger. A widget that runs its own
+// live transition off the drag consumes the gesture there, and the shared list
+// helpers below would then count the fling as a *second* step -- that is what
+// made swiping out of a page skip the next one. Any widget that handles a
+// gesture itself calls spendGesture(env) to mark it; the helpers treat a swipe
+// belonging to a spent finger as already handled. The mark is touch.gestureId,
+// which the input layer bumps on every DOWN -- the down coordinates do NOT
+// identify a gesture (two swipes made the same way share them, which marked the
+// *next* gesture spent as well and dropped its page).
+function spendGesture(env) {
+  var t = (env.input && env.input.touch) || {};
+  if (!t.gestureId || !env.cache) return false;
+  env.cache('_spentGesture', t.gestureId);
+  return true;
+}
+
+function gestureSpent(env) {
+  if (!env.cache) return false;
+  var spent = env.cache('_spentGesture');
+  var t = (env.input && env.input.touch) || {};
+  return !!spent && spent === t.gestureId;
+}
+
 // ── scrollListInput / pageListInput: the input half of the list helpers ──
 // Same split as fieldInput/inputField: a widget with onInput calls these from
 // the handler and passes `managed: true` to the drawing call so the list is not
@@ -1770,7 +1795,9 @@ function scrollListInput(env, opts) {
   // repaint costs an e-ink refresh, so `handled` must not imply `repaint`.
   var handled = false;
   var sw = input.swipe;
-  if (sw && sw.active) {
+  if (sw && sw.active && gestureSpent(env)) {
+    handled = true;  // the widget already scrolled on this finger
+  } else if (sw && sw.active) {
     if (sw.dir === 'up') { scrollY += 1; handled = true; }
     if (sw.dir === 'down') { scrollY -= 1; handled = true; }
   }
@@ -1814,7 +1841,9 @@ function pageListInput(env, opts) {
   // stays true on the first and last page where `changed` goes false.
   var handled = false;
   var sw = input.swipe;
-  if (sw && sw.active) {
+  if (sw && sw.active && gestureSpent(env)) {
+    handled = true;  // the widget already paged on this finger
+  } else if (sw && sw.active) {
     if (sw.dir === 'left') { page += 1; handled = true; }
     if (sw.dir === 'right') { page -= 1; handled = true; }
   }

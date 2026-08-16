@@ -27,6 +27,10 @@ typedef struct {
         int active;
         int down;       /* 1 while finger is held on screen */
         int down_x, down_y;  /* screen-absolute position of initial DOWN */
+        /* Increments on every DOWN. down_x/down_y do NOT identify a gesture --
+         * two taps in the same spot share them -- so anything asking "is this
+         * still the finger I already handled?" must compare this instead. */
+        int gesture_id;
     } touch;
 
     struct {
