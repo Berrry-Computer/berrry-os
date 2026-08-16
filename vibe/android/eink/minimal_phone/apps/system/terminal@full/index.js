@@ -118,7 +118,7 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     if (!screen) return null;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
-    var cellH = m.height + 4;
+    var cellH = m.height + TERM_CELL_LEAD;
     var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
@@ -162,6 +162,9 @@ var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
 var BASH_PATH = VIBE_PREFIX + '/bin/bash';
 var BOOTSTRAP_SD = '/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz';
 var TERM_FONT = FONT.small;
+// Per-row leading added to the glyph height for the mono cell. Kept tight so
+// the grid packs more rows and leaves less trailing space under the last line.
+var TERM_CELL_LEAD = 2;
 var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
 var KINDLE_CODEX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-codex-shell';
@@ -426,7 +429,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
     ctx.setColor('#000000');
     var m = ctx.measureText('M');
     var cellW = m.width;
-    var cellH = m.height + 4;
+    var cellH = m.height + TERM_CELL_LEAD;
 
     var cols = Math.floor(w / cellW);
     var rows = Math.floor(h / cellH);
@@ -1457,7 +1460,7 @@ module.exports = {
         var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;  // reserve bottom pager strip only on tall screens
         var termH = Math.max(0, usableH - headerY - pagerH);
         ctx.setFont(TERM_FONT, 'mono');
-        s._termCellH = ctx.measureText('M').height + 4;
+        s._termCellH = ctx.measureText('M').height + TERM_CELL_LEAD;
 
         var screen = null;
         if (frameTermAlive(frame, env, tab)) {
