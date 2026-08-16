@@ -23,7 +23,11 @@ function layoutScreen(env) {
   // Two header lines plus breathing room. Floored at the phone's original
   // 80px -- computing it purely from the font came out at 44 there, which
   // pulled the map up over the back chevron and the tool status line.
-  var headerH = Math.max(80, FONT.body * 2 + GAP * 2);
+  var headerH = Math.max(80, FONT.body * 2 + GAP * 3);
+  // drawCompactHeader draws inside this, so it has to know the same number --
+  // it kept the 600x800 default and printed both of its lines on top of each
+  // other (and through the rule) once the font scaled up on a 420dpi panel.
+  HEADER_H = headerH;
   TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
   var statusH = FONT.small * 2 + GAP * 3;
   var availH = env.h - headerH - TOOLBAR_H - statusH - GAP;
@@ -849,18 +853,24 @@ function drawCompactHeader(ctx, env, stats) {
   var s = env.state;
   ctx.setColor('#000000');
 
-  // Back button — 80x80 hit zone, larger chevron centered
-  env.hitZone(0, 0, 80, HEADER_H, 'back_btn');
-  drawIcon(ctx, 'back', 18, Math.floor((HEADER_H - 32) / 2), 24, 32);
+  // Back button — square hit zone, larger chevron centered
+  var backW = Math.max(80, PAD * 2 + FONT.body);
+  env.hitZone(0, 0, backW, HEADER_H, 'back_btn');
+  var chevH = Math.max(32, FONT.body);
+  drawIcon(ctx, 'back', Math.floor((backW - chevH * 0.75) / 2),
+           Math.floor((HEADER_H - chevH) / 2), Math.floor(chevH * 0.75), chevH);
 
-  // Two-line info, right of back button
+  // Two-line info, right of back button, spaced by the real line height.
   ctx.setFont(FONT.body);
-  var infoX = 80;
+  var infoX = backW;
+  var lineH = ctx.measureText('Mg').height;
+  var line1Y = Math.floor((HEADER_H - RULE - lineH * 2 - GAP) / 2);
+  var line2Y = line1Y + lineH + GAP;
 
   // Line 1: year / money / pop / happiness
   var line1 = 'Y' + s.year + '   $' + s.money +
               '   Pop ' + stats.pop + '   Hap ' + stats.happiness + '%';
-  ctx.fillText(line1, infoX, 12);
+  ctx.fillText(line1, infoX, line1Y);
 
   // Line 2: tool name + drag hint, RCI trend right-aligned
   var toolTxt = TOOL_LABEL[s.tool];
@@ -870,12 +880,14 @@ function drawCompactHeader(ctx, env, stats) {
   else if (s.tool === TOOL_INSPECT) toolTxt += ' — tap tile, drag to pan';
   var rciTxt = 'R' + signSym(stats.dR) + ' C' + signSym(stats.dC) + ' I' + signSym(stats.dI);
   if (s.autoTick) rciTxt = 'AUTO ' + rciTxt;
-  ctx.fillText(toolTxt, infoX, 44);
   var rm = ctx.measureText(rciTxt);
-  ctx.fillText(rciTxt, env.w - PAD - rm.width, 44);
+  // The hint is the part that gives way when the two don't both fit.
+  ctx.fillText(truncateText(ctx, toolTxt, env.w - PAD - rm.width - infoX - GAP * 2),
+               infoX, line2Y);
+  ctx.fillText(rciTxt, env.w - PAD - rm.width, line2Y);
 
   // Rule separator
-  ctx.fillRect(0, HEADER_H - 2, env.w, 2);
+  ctx.fillRect(0, HEADER_H - RULE, env.w, RULE);
 }
 
 function drawToolbar(ctx, env, s) {

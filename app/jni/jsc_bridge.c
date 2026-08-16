@@ -1117,6 +1117,15 @@ static int nav_pop(JSCBridge* b) {
 
 int jsc_nav_back(JSCBridge* bridge) { return nav_pop(bridge); }
 
+/* Unwind to the home screen. An `--es navigate` intent is an arrival from
+ * outside, not a step in the user's current journey, so it starts from home:
+ * without this, repeated deep-links stack up and the 7-deep cap silently
+ * swallows every push past the seventh (an app sweep would then screenshot
+ * the same screen 46 times). */
+void jsc_nav_reset(JSCBridge* bridge) {
+    while (nav_pop(bridge)) {}
+}
+
 static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);

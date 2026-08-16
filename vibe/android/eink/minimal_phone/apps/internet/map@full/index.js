@@ -792,9 +792,13 @@ module.exports = {
     var hasGps = _gps.valid;
     var zoomText = 'Zoom ' + s.zoom;
     var zm = ctx.measureText(zoomText);
-    rightText(ctx, zoomText, PAD + 2, W);
+    // Sit on the header's own row. PAD+2 assumed the header started at the top
+    // of the panel; on a phone with a status-bar/cutout inset drawHeader is
+    // pushed down and this label floated above it, outside the app's chrome.
+    var zoomY = uiHeaderTopInset(env) + PAD - 4 + Math.floor((FONT.back + 14 - zm.height) / 2);
+    rightText(ctx, zoomText, zoomY, W);
     if (hasGps) {
-      ctx.fillCircle(W - PAD - zm.width - 12, PAD + 10, 4);
+      ctx.fillCircle(W - PAD - zm.width - 12, zoomY + Math.floor(zm.height / 2), 4);
     }
 
     if (handleBack(env)) return;

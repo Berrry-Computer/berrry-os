@@ -104,8 +104,12 @@ module.exports = {
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
     var input = caps.hardwareKeyboard === false ? 'Touch' : 'QWERTY + Touch';
     if (caps.overlayKeyboard && caps.hardwareKeyboard === false) input = 'Touch + on-screen keys';
-    drawRow('Model', kindle ? 'Kindle' : 'Minimal Phone');
-    drawRow('Display', env.w + ' x ' + env.h + dpi + ' e-ink');
+    // Same reasoning for the panel: a fast colour phone is not an e-ink one,
+    // and Model must not claim "Minimal Phone" on hardware that isn't.
+    var eink = isEinkSlow(env);
+    var model = kindle ? 'Kindle' : (eink ? 'Minimal Phone' : 'Android phone');
+    drawRow('Model', model);
+    drawRow('Display', env.w + ' x ' + env.h + dpi + (eink ? ' e-ink' : ' LCD'));
     drawRow('Input', input);
 
     drawDivider();

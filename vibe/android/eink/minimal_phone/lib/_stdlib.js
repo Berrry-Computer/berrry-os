@@ -866,6 +866,24 @@ function rightText(ctx, text, y, w) {
   return m;
 }
 
+// Centered block of text, spaced by MEASURED line height.
+//
+// The native layer scales PAD/GAP/FONT by dpi/160 (jsc_set_screen_dpi), so on
+// the 420dpi phone FONT.body is 47px while a hand-written `y + 32` next line is
+// still 32px -- every two-line empty state written that way collides there and
+// looks fine on the 210dpi e-ink. Pass a string to wrap it to `w` first.
+// Returns the y just below the block.
+function centerLines(ctx, lines, y, w, opts) {
+  opts = opts || {};
+  var gap = opts.gap != null ? opts.gap : Math.max(2, Math.round(GAP / 2));
+  if (typeof lines === 'string') lines = wrapText(ctx, lines, opts.maxW || (w - PAD * 2));
+  for (var i = 0; i < lines.length; i++) {
+    var m = centerText(ctx, lines[i], y, w);
+    y += m.height + gap;
+  }
+  return y;
+}
+
 var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 
 function _updateBackZone(env) {

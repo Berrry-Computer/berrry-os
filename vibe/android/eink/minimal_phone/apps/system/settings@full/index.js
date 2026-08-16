@@ -128,7 +128,9 @@ module.exports = {
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
     var infoLines = [
       'Vibe OS v0.1',
-      'Display: ' + W + ' x ' + H + dpi + ' e-ink',
+      // Panel type, not an assumption: Vibe also runs on fast colour phones,
+      // where "e-ink" here was simply a lie.
+      'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
       'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
     ];
     var infoLineM = ctx.measureText(infoLines[0]);

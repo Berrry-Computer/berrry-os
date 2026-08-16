@@ -1133,7 +1133,12 @@ module.exports = {
     ctx.setFont(FONT.small);
     var labelM = ctx.measureText('Mg');
     var rowH = iconSize + GAP + labelM.height + GAP * 2;
-    var iconGap = cols > 1 ? Math.floor((W - PAD * 2 - iconSize) / (cols - 1)) : 0;
+    // Lay the grid out in equal column slots and center each icon in its slot.
+    // Spreading the icons edge-to-edge instead (PAD + col * iconGap) leaves the
+    // first icon flush against PAD while its label is centered on the icon, so
+    // any label wider than the icon runs off the left edge -- visible on the
+    // 1084px phone, where iconSize is capped at 104 but the gaps are huge.
+    var cellW = Math.floor((W - PAD * 2) / cols);
 
     var start = pageIndex * perPage;
     var end = Math.min(start + perPage, gridApps.length);
@@ -1142,7 +1147,8 @@ module.exports = {
       var pi = i - start;
       var col = pi % cols;
       var row = Math.floor(pi / cols);
-      var ix = PAD + col * iconGap;
+      var cellX = PAD + col * cellW;
+      var ix = cellX + Math.floor((cellW - iconSize) / 2);
       var iy = y + row * rowH;
 
       // hitZone id is based on the underlying s.apps index (not gridApps index)
@@ -1157,11 +1163,12 @@ module.exports = {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
 
-      var lm = ctx.measureText(gridApps[i].label);
-      var labelCx = ix + Math.floor(iconSize / 2);
-      ctx.fillText(gridApps[i].label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
+      var label = _fitText(ctx, gridApps[i].label, cellW - GAP * 2);
+      var lm = ctx.measureText(label);
+      var labelCx = cellX + Math.floor(cellW / 2);
+      ctx.fillText(label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
 
-      env.hitZone(ix - GAP, iy, iconSize + GAP * 2, rowH, 'app:' + origIdx);
+      env.hitZone(cellX, iy, cellW, rowH, 'app:' + origIdx);
     }
   },
 

@@ -395,6 +395,7 @@ public class WebViewBridge {
         s.setLoadsImagesAutomatically(true);
         s.setBlockNetworkImage(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        forceLightOnEink(s);
 
         view.setWebViewClient(new WebViewClient() {
             @Override
@@ -419,6 +420,37 @@ public class WebViewBridge {
             }
         });
         return view;
+    }
+
+    /**
+     * Keep web pages light on e-ink.
+     *
+     * A dark site is the worst thing an e-ink panel can be asked to show: it
+     * inverts the panel's natural state, so nearly every pixel has to flip on
+     * every update, which is both the slowest and the most ghost-prone refresh
+     * there is. When the device follows a dark system theme the WebView tells
+     * sites prefers-color-scheme: dark and they oblige -- so on e-ink we tell
+     * the WebView not to. Colour phones keep following the system theme.
+     *
+     * The panel test is the same one _stdlib.js uses (uiIsMinimalPhone): the
+     * 600x800 display is the one e-ink device we target, and no fast colour
+     * phone is anywhere near that resolution.
+     */
+    private static void forceLightOnEink(WebSettings s) {
+        if (activity == null) return;
+        android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        int w = Math.min(dm.widthPixels, dm.heightPixels);
+        int h = Math.max(dm.widthPixels, dm.heightPixels);
+        if (w != 600 || h != 800) return;
+        try {
+            // setForceDark is API 29 and deprecated at 33, but it is the only
+            // setter in the platform WebView (androidx.webkit is not on our
+            // classpath -- no Gradle, no AAR unpacking).
+            java.lang.reflect.Method m = WebSettings.class.getMethod("setForceDark", int.class);
+            m.invoke(s, 0);  // FORCE_DARK_OFF
+        } catch (Throwable t) {
+            Log.i(TAG, "setForceDark unavailable: " + t);
+        }
     }
 
     private static Tab createTabOnUi(String u, boolean makeActive) {

@@ -45,6 +45,8 @@ int jsc_layers_gpu_animate_and_present(JSCBridge* bridge, int64_t timestamp_ms);
 int jsc_layers_gpu_present_base(JSCBridge* bridge);
 /* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
 int jsc_nav_back(JSCBridge* bridge);
+/* Pop all the way to the home screen (used by external navigate intents). */
+void jsc_nav_reset(JSCBridge* bridge);
 
 /* KEYBOARD FOCUS (step 6). jsc_begin_input_frame decides, per event, whether it
  * is a key (routed to the focused widget) or a touch (which moves focus). */

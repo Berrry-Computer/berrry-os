@@ -286,9 +286,9 @@ module.exports = {
     if (!items.length) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No food data', y + 60, W);
+      var ey = centerLines(ctx, ['No food data'], y + GAP * 4, W, { gap: GAP });
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Run food-nearby.mjs --write', y + 92, W);
+      centerLines(ctx, 'Run food-nearby.mjs --write', ey, W);
       return;
     }
 

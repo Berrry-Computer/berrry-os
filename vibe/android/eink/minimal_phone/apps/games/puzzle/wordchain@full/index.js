@@ -261,9 +261,18 @@ module.exports = {
     var puzzleCount = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
     ctx.setFont(FONT.small);
     var infoText = 'Puzzle ' + (s.puzzleIndex % puzzleCount + 1) + '/' + puzzleCount + '  Par: ' + par;
-    rightText(ctx, infoText, tabY + 12, W - PAD);
-
+    // The tabs grow with the font, and on the 420dpi phone they reached far
+    // enough right that this line printed straight through 'Hard (4)'. Keep it
+    // on the tab row only while it actually fits beside them.
+    var infoW = ctx.measureText(infoText).width;
+    var infoRoom = W - PAD * 2 - (tab4x + tabW + GAP);
     y = tabY + tabH + GAP * 2;
+    if (infoW <= infoRoom) {
+      rightText(ctx, infoText, tabY + Math.floor((tabH - FONT.small) / 2), W);
+    } else {
+      ctx.fillText(infoText, PAD, y);
+      y += FONT.small + GAP;
+    }
 
     // Target display
     ctx.setFont(FONT.body);

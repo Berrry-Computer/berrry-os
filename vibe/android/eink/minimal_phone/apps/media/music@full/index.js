@@ -217,14 +217,20 @@ module.exports = {
     }
 
     if (files.length === 0) {
+      // Wrap and stack by measured line height: the hint is one long sentence
+      // and the fixed 40px offsets used to overlap the title (and run off both
+      // edges) on the wide phone, where the same string is far taller and the
+      // font renders larger.
       ctx.setFont(FONT.body);
-      centerText(ctx, 'No music found', H / 2 - 60, W);
+      var ey = Math.floor(H / 2) - FONT.body * 2;
+      ey = centerLines(ctx, ['No music found'], ey, W, { gap: GAP * 2 });
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Add .mp3, .ogg, or .m4a files to your Music folder,', H / 2 - 20, W);
-      centerText(ctx, 'then tap Rescan.', H / 2, W);
+      ey = centerLines(ctx, 'Add .mp3, .ogg, or .m4a files to your Music folder, then tap Rescan.',
+                       ey, W, { maxW: W - PAD * 4 });
+      ey += GAP * 2;
 
-      var btnW = 200, btnH = 48;
-      drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), H / 2 + 40, btnW, btnH, 'rescan_btn', { filled: true });
+      var btnW = Math.min(200, W - PAD * 2), btnH = 48;
+      drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), ey, btnW, btnH, 'rescan_btn', { filled: true });
       if (env.input.hit === 'rescan_btn') {
         s.scanDone = false;
         scanMusic(env);

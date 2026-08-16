@@ -94,7 +94,23 @@ module.exports = {
       setVolume(env, selStream.stream, newVol2);
     }
 
-    // Volume sliders
+    // Volume sliders.
+    // Row metrics are measured, not literal: PAD/GAP/FONT are scaled by the
+    // native layer (dpi/160), so the old fixed 52px row and 120px label column
+    // were shorter than one line of text on the 420dpi phone -- rows drew on
+    // top of each other and the sliders sat across the labels.
+    ctx.setFont(FONT.body);
+    var lineH = ctx.measureText('Mg').height;
+    var rowH = Math.max(52, lineH + GAP * 3);
+    var labelW = 0;
+    for (var li = 0; li < STREAMS.length; li++) {
+      var lw = ctx.measureText(STREAMS[li].name).width;
+      if (lw > labelW) labelW = lw;
+    }
+    labelW += GAP * 2;
+    ctx.setFont(FONT.small);
+    var pctW = ctx.measureText('100%').width + GAP;
+
     for (var i = 0; i < STREAMS.length; i++) {
       var stream = STREAMS[i];
       var vol = _volumes ? (_volumes[stream.stream] || 0) : 0;
@@ -103,7 +119,7 @@ module.exports = {
       var isSelected = i === s.selected;
 
       if (isSelected) {
-        ctx.fillRect(0, y - 4, W, 52);
+        ctx.fillRect(0, y - GAP, W, rowH);
         ctx.setColor('#FFFFFF');
       }
 
@@ -111,10 +127,10 @@ module.exports = {
       ctx.fillText(stream.name, PAD, y);
 
       // Bar
-      var barX = PAD + 120;
-      var barW = W - barX - PAD - 50;
-      var barH = 12;
-      var barY = y + 4;
+      var barX = PAD + labelW;
+      var barW = W - barX - PAD - pctW;
+      var barH = Math.max(12, Math.round(lineH / 2));
+      var barY = y + Math.floor((lineH - barH) / 2);
       ctx.strokeRect(barX, barY, barW, barH);
       var fillW = Math.floor(barW * vol / maxVol);
       if (fillW > 0) ctx.fillRect(barX, barY, fillW, barH);
@@ -126,10 +142,10 @@ module.exports = {
       if (isSelected) ctx.setColor('#000000');
 
       // Hit zones for +/-
-      env.hitZone(barX, y - 4, barW, 52, 'vol_' + i);
+      env.hitZone(barX, y - GAP, barW, rowH, 'vol_' + i);
       if (env.input.hit === 'vol_' + i) s.selected = i;
 
-      y += 52;
+      y += rowH;
       ctx.fillRect(PAD, y - RULE, W - PAD * 2, RULE);
     }
 

@@ -40,6 +40,24 @@ var DECK_COLORS = {
 // node key, so its page prefix is the tree root rather than 'deck:'.
 var PAGE_PREFIX = ['catch:', 'root/', 'storm:', 'shader:'];
 
+// E-ink has no hue and about four usable greys, so a pastel fill lands as a
+// mid-grey wash: the cards stop reading as separate objects, the label loses
+// its contrast, and the wash is exactly the kind of large flat area that
+// ghosts. On e-ink the cards are white with a black outline and the LABEL is
+// what tells them apart -- the same information, carried by something the
+// panel can actually print. Everything here is a paint decision only; the
+// layer keys, motion and counters are identical on both panels.
+function inkCard(env, fill, border) {
+  if (!isEinkSlow(env)) return { fill: fill, border: border };
+  return { fill: '#FFFFFF', border: '#000000' };
+}
+
+// Cream/paper backgrounds and warm greys are decoration on a colour panel and
+// noise on e-ink: white ground, black ink, one light grey for guides.
+function inkBg(env, color) { return isEinkSlow(env) ? '#FFFFFF' : color; }
+function inkMuted(env, color) { return isEinkSlow(env) ? '#000000' : color; }
+function inkGuide(env, color) { return isEinkSlow(env) ? '#AAAAAA' : color; }
+
 module.exports = {
   name: 'app.present_lab',
 
@@ -657,10 +675,10 @@ module.exports = {
       draw: function(ctx) {
         var n = (env.cache('presentLabDeckRepaints') || 0) + 1;
         env.cache('presentLabDeckRepaints', n);
-        ctx.clear('#F4F1EA'); ctx.setColor('#D1CCC1');
+        ctx.clear(inkBg(env, '#F4F1EA')); ctx.setColor(inkGuide(env, '#D1CCC1'));
         for (var x = 0; x < f.w; x += Math.max(32, Math.round(f.w / 12)))
           ctx.drawLine(x, 0, f.w - x, f.h);
-        ctx.setColor('#8A8479'); ctx.setFont(FONT.tiny);
+        ctx.setColor(inkMuted(env, '#8A8479')); ctx.setFont(FONT.tiny);
         ctx.fillText('CPU CANVAS REPAINTS  ' + n, GAP, GAP);
       }
     }).transition(env.ui.FADE)];
@@ -676,7 +694,8 @@ module.exports = {
         key: 'deck:' + id,
         x: Math.round(cx - cardW / 2), y: Math.round(cy - cardH / 2),
         w: cardW, h: cardH,
-        fill: picked ? '#111111' : c[0], border: c[1],
+        fill: picked ? '#111111' : inkCard(env, c[0], c[1]).fill,
+        border: inkCard(env, c[0], c[1]).border,
         color: picked ? '#FFFFFF' : '#111111',
         radius: 22, fontSize: FONT.small, z: 20 + i,
         deps: [id, picked], transition: env.ui.SPRING
@@ -701,7 +720,7 @@ module.exports = {
 
   render(ctx, env) {
     env.log('present_lab: JS render page=' + (env.state.demoPage || 0));
-    ctx.clear('#FAFAF7');
+    ctx.clear(inkBg(env, '#FAFAF7'));
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
     var demo = DEMOS[page];
@@ -990,7 +1009,7 @@ module.exports = {
     // Every radius is derived from the card size: a crosshair smaller than the
     // card parked on it is a crosshair nobody can see.
     ctx.setLineWidth(Math.max(2, Math.round(RULE * 0.7)));
-    ctx.setColor('#DBDBD5');
+    ctx.setColor(inkGuide(env, '#DBDBD5'));
     for (var d = 0; d < docks.length; d++)
       ctx.drawCircle(docks[d].x, docks[d].y, Math.round(size.h * 0.4));
 
@@ -1012,7 +1031,7 @@ module.exports = {
     ctx.setLineWidth(1);
 
     ctx.setFont(FONT.tiny);
-    ctx.setColor('#77716A');
+    ctx.setColor(inkMuted(env, '#77716A'));
     ctx.fillText('MODEL = CROSSHAIR   PRESENT = CARD', f.x + GAP, f.y + GAP);
     ctx.setColor('#111111');
     ctx.setFont(FONT.section);
@@ -1026,7 +1045,8 @@ module.exports = {
       env.layers.card('catch:' + c.key, {
         cx: start.x, cy: start.y,
         w: size.w, h: size.h, radius: 22,
-        fill: c.fill, border: c.border,
+        fill: inkCard(env, c.fill, c.border).fill,
+        border: inkCard(env, c.fill, c.border).border,
         label: c.label, labelColor: '#111111', fontSize: Math.round(size.h * 0.24),
         hit: 'catch:' + c.key, z: 20 + n
       });

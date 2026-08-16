@@ -286,6 +286,7 @@ static void apply_launch_intent(VibeApp* v, struct android_app* app) {
     if (navVal) {
         const char* spec = (*env)->GetStringUTFChars(env, navVal, NULL);
         LOGI("Intent navigate: %s", spec);
+        jsc_nav_reset(v->jsc);
         jsc_nav_push(v->jsc, spec);
         (*env)->ReleaseStringUTFChars(env, navVal, spec);
         (*env)->DeleteLocalRef(env, navVal);
