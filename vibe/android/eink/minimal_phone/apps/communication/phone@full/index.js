@@ -98,7 +98,15 @@ function renderDialer(ctx, env, s, W, H, y) {
   ];
 
   var cellW = Math.floor((W - PAD * 2) / 3);
-  var cellH = 56;
+  // A key is a digit over its letters plus padding, measured -- the flat 56px
+  // was shorter than FONT.heading alone once the native layer scaled the font
+  // for a 420dpi panel, so every row printed through the one above it.
+  ctx.setFont(FONT.heading);
+  var digitH = ctx.measureText('8').height;
+  ctx.setFont(FONT.small);
+  var subH = ctx.measureText('WXYZ').height;
+  var cellH = Math.max(56, digitH + subH + GAP * 2);
+  var btnH = Math.max(56, digitH + GAP);
 
   for (var row = 0; row < padKeys.length; row++) {
     for (var col = 0; col < 3; col++) {
@@ -113,12 +121,12 @@ function renderDialer(ctx, env, s, W, H, y) {
 
       ctx.setFont(FONT.heading);
       var dm = ctx.measureText(digit);
-      ctx.fillText(digit, cx + Math.floor((cellW - dm.width) / 2), cy + 8);
+      ctx.fillText(digit, cx + Math.floor((cellW - dm.width) / 2), cy + GAP);
 
       if (sub) {
         ctx.setFont(FONT.small);
         var sm = ctx.measureText(sub);
-        ctx.fillText(sub, cx + Math.floor((cellW - sm.width) / 2), cy + 8 + dm.height + 2);
+        ctx.fillText(sub, cx + Math.floor((cellW - sm.width) / 2), cy + GAP + dm.height + 2);
       }
 
       if (pressed) ctx.setColor('#000000');
@@ -129,15 +137,15 @@ function renderDialer(ctx, env, s, W, H, y) {
   y += padKeys.length * cellH + GAP * 2;
 
   // Call button
-  var callW = 200;
+  var callW = Math.min(200 + PAD * 4, W - PAD * 2);
   var callX = Math.floor((W - callW) / 2);
-  drawButton(ctx, env, 'CALL', callX, y, callW, 56, 'call_btn', { filled: s.number.length > 0 });
+  drawButton(ctx, env, 'CALL', callX, y, callW, btnH, 'call_btn', { filled: s.number.length > 0 });
   if (env.input.hit === 'call_btn' && s.number.length > 0) {
     makeCall(env, s.number);
   }
 
   // Backspace hint
-  y += 56 + GAP;
+  y += btnH + GAP * 2;
   ctx.setFont(FONT.small);
   centerText(ctx, 'Backspace to delete, Enter to call', y, W);
 }

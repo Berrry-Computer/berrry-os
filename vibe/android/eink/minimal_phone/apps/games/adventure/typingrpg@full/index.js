@@ -515,14 +515,12 @@ function renderShop(ctx, env) {
     var opt = _shopOptions[i];
     var label = opt.label;
     if (opt.cost > 0) label += ' (' + opt.cost + 'g)';
+    // The affordability hint belongs IN the label. Drawn separately it was
+    // right-aligned over a centered label and, on a wide high-dpi screen where
+    // the label is long, printed straight through it.
+    if (!opt.available) label += ' — need ' + opt.cost + 'g';
     var opts = opt.available ? {filled: opt.id === 'skip'} : {};
     drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, btnH, 'shop_' + opt.id, opts);
-    if (!opt.available) {
-      ctx.setFont(FONT.small);
-      var need = '(need ' + opt.cost + 'g)';
-      ctx.fillText(need, env.w - PAD * 2 - ctx.measureText(need).width,
-                   btnY + Math.round((btnH - FONT.small) / 2));
-    }
     btnY += btnH + GAP;
   }
 

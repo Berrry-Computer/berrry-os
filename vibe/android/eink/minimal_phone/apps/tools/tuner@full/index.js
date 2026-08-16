@@ -387,7 +387,15 @@ module.exports = {
     centerText(ctx, status, meterY + meterH + 36, w);
 
     // ===== String row =====
-    var strY = h - 90;
+    // Anchored off the real text heights: 90/22px from the bottom was two
+    // lines' worth at 210dpi and less than one at 420dpi, where the mode hint
+    // fell off the bottom of the screen entirely.
+    ctx.setFont(FONT.small);
+    var hintH = ctx.measureText('Mg').height;
+    ctx.setFont(FONT.body);
+    var strH = ctx.measureText('Mg').height;
+    var hintY = h - hintH - GAP * 2;
+    var strY = hintY - strH - GAP * 3;
     var slotW = w / 6;
     ctx.setFont(FONT.body);
     for (var si = 0; si < 6; si++) {
@@ -397,12 +405,12 @@ module.exports = {
       // Selection box
       if (sel) {
         ctx.setLineWidth(RULE);
-        ctx.strokeRect(sx + 6, strY - 4, slotW - 12, 50);
+        ctx.strokeRect(sx + 6, strY - GAP, slotW - 12, strH + GAP * 2);
       }
       var lab = STRINGS[si].name;
       var lm2 = ctx.measureText(lab);
-      ctx.fillText(lab, cx - lm2.width / 2, strY + 8);
-      env.hitZone(sx, strY - 10, slotW, 60, 'str_' + si);
+      ctx.fillText(lab, cx - lm2.width / 2, strY);
+      env.hitZone(sx, strY - GAP * 2, slotW, strH + GAP * 4, 'str_' + si);
     }
 
     // Mode hint
@@ -410,8 +418,8 @@ module.exports = {
     var modeTxt = (s.selectedStringMode === 'auto')
       ? 'auto (1-6 to lock, ` for auto)'
       : 'locked to ' + STRINGS[s.selectedStringMode].name + '  (` for auto)';
-    centerText(ctx, modeTxt, h - 22, w);
-    env.hitZone(0, h - 30, w, 30, 'mode_auto');
+    centerText(ctx, modeTxt, hintY, w);
+    env.hitZone(0, hintY - GAP, w, hintH + GAP * 2, 'mode_auto');
 
     env.timer(150);
   },
