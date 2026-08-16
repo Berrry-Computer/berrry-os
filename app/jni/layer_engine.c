@@ -1021,7 +1021,10 @@ int layer_engine_commit(LayerEngine* e, uint32_t head, int64_t now_ms) {
     /* Release publication point. The render worker is the sole PRESENT/ANIM
      * writer; software drains at the same point in its frame function. */
     __atomic_store_n(&e->shared_control[1], head, __ATOMIC_RELEASE);
-    e->dirty = pending > 0 ? 1 : e->dirty;
+    /* Called without the engine lock (see js_layers_commit): a relaxed store,
+     * because the flag only has to become visible, and the release above
+     * already orders the patch payload. */
+    if (pending > 0) __atomic_store_n(&e->dirty, 1, __ATOMIC_RELAXED);
     return (int)pending;
 }
 

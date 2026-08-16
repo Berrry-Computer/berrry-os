@@ -184,7 +184,11 @@ as three dropped frames exactly when a page swipe is animating. Four changes:
 - `env.layers.keep(prefix)` renews liveness for a whole run without
   re-declaring its cards: one prefix compare per live layer instead of a hash,
   a spec copy and a texture lookup. A Storm repaint whose spec is unchanged
-  went from 14ms to 2ms.
+  went from 14ms to 2ms. It has one caller, and an audit found no second
+  candidate — `present_lab` is the only widget that uses `env.layers` at all,
+  besides the pager and declarative helpers in `_stdlib`, whose scenes are a
+  handful of layers where this saves nothing measurable. It is here for the
+  next widget with a large retained scene, not for a migration.
 - Bulk declaration builds keys by writing digits instead of `snprintf`, hashes
   the (identical) card spec once for the run, and `snprintf("%s")` was replaced
   by a bounded copy everywhere on the card path — it was four calls per card.
@@ -451,6 +455,19 @@ rarer structural operations and currently use one recursive scene mutex; they
 may briefly wait for a draw. `present()` takes the same lock for a coherent
 debug/input sample, while the no-copy Float32 PRESENT view is an observational
 fast path whose individual aligned floats may advance between reads.
+
+Two things that look structural are deliberately outside the lock:
+
+```
+  commit()   publishing a batch is one release store of the ring head.
+             it took the lock anyway, so a commit per drag sample could
+             block behind a whole composite -- an 18ms wait, measured.
+  stats()    counters the worker publishes as it goes. diagnostics: a
+             frame-stale number is invisible, a frame of latency is not.
+```
+
+The rule: the lock protects *identity* (which key owns which slot, which
+texture is alive), never a counter or a ring head.
 
 ## Backend interface
 

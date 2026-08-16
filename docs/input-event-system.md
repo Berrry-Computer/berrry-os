@@ -450,6 +450,19 @@ input swipe`, which repeats exact pixels) makes that failure deterministic;
 a finger makes it rare and confusing. Anything asking "is this still the finger
 I already handled?" compares `gestureId`.
 
+This one shipped broken twice, both times found by hand, so it now has a test:
+
+```
+  bash scripts/test-gestures.sh
+    dev/testbed_runner@full  plays  drag -> dragEnd -> fling (same gesture id)
+    app.gesturetest@full     publishes every page decision it makes
+    asserts  start:0, drag:1, helper:1, helper:2, helper:3, helper:0
+             ^ the fling on the spent finger must NOT step
+```
+
+`_tbInput` grew `{gesture, drag:[sx,sy,x,y], dragEnd}` for it, so any
+gesture-ordering bug is now scriptable rather than swipe-and-squint.
+
 ## Worked sequences
 
 Legend: `USER | C (source -> stream -> dispatch) | JS`. Sequences 1–6 are the

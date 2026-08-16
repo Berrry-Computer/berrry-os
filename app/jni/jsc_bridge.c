@@ -1236,9 +1236,12 @@ static JSValueRef js_layers_commit(JSContextRef ctx, JSObjectRef function,
                   ? (uint32_t)JSValueToNumber(ctx, args[0], NULL)
                   : control[0];
     control[0] = head;
-    layer_engine_app_lock(b->layers);
+    /* No engine lock: publishing a batch is an atomic release store of the ring
+     * head (the render worker is the sole PRESENT writer and drains from it).
+     * Taking the lock here meant every commit -- one per drag sample on a live
+     * gesture -- could block behind a whole composite; an 18ms wait was
+     * measured on the 16K page. */
     int committed = layer_engine_commit(b->layers, head, now_ms());
-    layer_engine_app_unlock(b->layers);
     return JSValueMakeNumber(ctx, committed);
 }
 
@@ -1705,7 +1708,11 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     JSObjectRef result = JSObjectMake(ctx, NULL, NULL);
-    if (b && b->layers) layer_engine_app_lock(b->layers);
+    /* Deliberately unlocked. Every field below is a scalar the render worker
+     * publishes as it goes, and these are diagnostics -- a widget reading a
+     * counter one frame stale is invisible, whereas waiting for the composite
+     * to finish put a whole frame of latency in front of a render that only
+     * wanted to know the backend and the capacity. */
     set_prop_number(ctx, result, "count", b && b->layers ? layer_engine_count(b->layers) : 0);
     set_prop_number(ctx, result, "capacity", layer_engine_capacity());
     set_prop_bool(ctx, result, "animating", b && b->layers ? layer_engine_needs_frame(b->layers) : 0);
@@ -1721,7 +1728,6 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
                     b && b->layers ? layer_engine_instance_batches(b->layers) : 0);
     set_prop_number(ctx, result, "instances",
                     b && b->layers ? layer_engine_instances(b->layers) : 0);
-    if (b && b->layers) layer_engine_app_unlock(b->layers);
     return result;
 }
 
@@ -3912,6 +3918,37 @@ static JSValueRef js_env_tb_input(JSContextRef ctx, JSObjectRef function, JSObje
         b->input->text[sizeof(b->input->text) - 1] = '\0';
         b->input->text_len = (int)strlen(b->input->text);
         free(tx);
+    }
+
+    /* {gesture: n} — the finger this event belongs to. Sticky: a fling pulse
+     * scripted after a drag keeps the drag's id unless the script says
+     * otherwise, which is exactly the case a gesture test has to reproduce (the
+     * runtime reports the end of one drag as a drag event AND a swipe). */
+    JSValueRef gesture = get_prop(ctx, o, "gesture");
+    if (gesture && JSValueIsNumber(ctx, gesture))
+        b->input->touch.gesture_id = (int)JSValueToNumber(ctx, gesture, NULL);
+
+    /* {drag: [startX, startY, x, y], dragEnd: true} */
+    JSValueRef dragv = get_prop(ctx, o, "drag");
+    if (dragv && JSValueIsObject(ctx, dragv)) {
+        JSObjectRef arr = JSValueToObject(ctx, dragv, NULL);
+        int sx = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 0, NULL), NULL);
+        int sy = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 1, NULL), NULL);
+        int cx = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 2, NULL), NULL);
+        int cy = (int)JSValueToNumber(ctx, JSObjectGetPropertyAtIndex(ctx, arr, 3, NULL), NULL);
+        JSValueRef ended = get_prop(ctx, o, "dragEnd");
+        int is_end = ended && JSValueToBoolean(ctx, ended);
+        b->input->drag.start_x = sx; b->input->drag.start_y = sy;
+        b->input->drag.prev_x = b->input->drag.x;
+        b->input->drag.prev_y = b->input->drag.y;
+        b->input->drag.x = cx; b->input->drag.y = cy;
+        b->input->drag.active = !is_end;
+        b->input->drag.ended = is_end;
+        b->input->touch.x = cx; b->input->touch.y = cy;
+        b->input->touch.down_x = sx; b->input->touch.down_y = sy;
+        b->input->touch.down = !is_end;
+        b->input->touch.active = 1;
+        b->input->touch.type = is_end ? "up" : "move";
     }
 
     JSValueRef swipe = get_prop(ctx, o, "swipe");

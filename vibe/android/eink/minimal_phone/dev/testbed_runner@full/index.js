@@ -18,8 +18,14 @@
 //     { "t": 100, "tap": "del" },          // tap a hit zone by id
 //     { "t": 150, "tapAt": [300, 700] },   // or by coordinate
 //     { "t": 200, "swipe": "left" },
-//     { "t": 250, "key": "ArrowRight" }
-//   ],
+//     { "t": 250, "key": "ArrowRight" },
+//     { "t": 300, "gesture": 2,            // finger id (touch.gestureId)
+//       "drag": [900,1200, 200,1200],      // [startX,startY, x,y]
+//       "dragEnd": true }                  // omit while the finger is down
+//   ],                                     // gesture is sticky: a swipe event
+//                                          // after a drag keeps the same id,
+//                                          // which is how the runtime reports
+//                                          // the end of one gesture twice
 //   "output": "/sdcard/.../shot-{n}.png",  // {n}=frame index, {t}=virtual ms
 //   "resultKeys": ["_result:pick"]          // optional cacheShared keys to copy
 // }
@@ -51,6 +57,12 @@ function run(env, req) {
   var events = req.events || [{ t: 0 }];
   var tmpl = req.output || (VIBE_ROOT + '/testbed-{n}.png');
   var shots = [];
+
+  // A run starts from clean results. cacheShared outlives the widget under
+  // test, so without this a fixture that appends to its own published log
+  // carries the previous run's entries into this one's assertions.
+  var resultKeys = req.resultKeys || [];
+  for (var ck = 0; ck < resultKeys.length; ck++) env.cacheShared(resultKeys[ck], null);
 
   // Seed cross-widget cache before anything renders.
   if (req.cacheShared) {

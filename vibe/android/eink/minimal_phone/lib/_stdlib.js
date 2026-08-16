@@ -1975,13 +1975,18 @@ function pageList(ctx, env, opts) {
 
   // Handle page indicator hit zones
   if (!opts.managed) {
-    if (env.input.hit === '_page_prev') s[key] = Math.max(0, page - 1);
-    if (env.input.hit === '_page_next') s[key] = Math.min(totalPages - 1, page + 1);
+    var step = env.input.hit === '_page_prev' ? -1
+             : env.input.hit === '_page_next' ? 1 : 0;
+    // Tapping an arrow follows the same wrap rule as swiping does; it used to
+    // clamp while the swipe wrapped.
+    if (step) s[key] = wrap ? ((page + step) % totalPages + totalPages) % totalPages
+                            : Math.max(0, Math.min(totalPages - 1, page + step));
   }
 
   // Page indicator
   if (opts.indicator !== false && totalPages > 1) {
-    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH, env.w - margin * 2, uiPagerHeight(env));
+    drawPageIndicator(ctx, env, s[key], totalPages, margin, areaY + areaH,
+                      env.w - margin * 2, uiPagerHeight(env), { wrap: wrap });
   }
 
   return { page: s[key], totalPages: totalPages, perPage: perPage };
@@ -2013,12 +2018,19 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   var hitY = Math.max(0, y - hitLift);
   var hitH = footerDocked ? env.h - hitY : h;
   var retainedArrows = !!(env && env.layers && !isEinkSlow(env));
+  // A wrapping pager has no ends. Hiding the arrows at page 0 and the last
+  // page then tells the user "you cannot go that way" while a swipe in the
+  // same direction wraps happily -- the chrome and the input disagreed.
+  // Callers that clamp (the default) keep the hide-at-the-ends look.
+  var wraps = !!(opts && opts.wrap);
+  var hasPrev = wraps || page > 0;
+  var hasNext = wraps || page < total - 1;
   // Use the live DOWN state, not input.pressed. The latter names the gesture
   // owner and can survive into the UP repaint that changes pages, baking an
   // inverted half-pager into the base under native-only settle frames.
-  var prevPressed = !!(env && page > 0 &&
+  var prevPressed = !!(env && hasPrev &&
                        pressing(env, hitX, hitY, hitHalfW, hitH));
-  var nextPressed = !!(env && page < total - 1 &&
+  var nextPressed = !!(env && hasNext &&
                        pressing(env, hitX + hitHalfW, hitY,
                                 hitW - hitHalfW, hitH));
   var insetY = Math.max(4, Math.floor(h * 0.08));
@@ -2107,13 +2119,13 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     // being destroyed on the frame where it should fade out.
     var transition = opts && opts.transition;
     var fromPage = transition && transition.from != null ? transition.from : page;
-    retainedArrow('left', page > 0, prevPressed, x,
-                  hitX, hitHalfW, fromPage > 0);
-    retainedArrow('right', page < total - 1, nextPressed,
+    retainedArrow('left', hasPrev, prevPressed, x,
+                  hitX, hitHalfW, wraps || fromPage > 0);
+    retainedArrow('right', hasNext, nextPressed,
                   x + w - arrowW, hitX + hitHalfW, hitW - hitHalfW,
-                  fromPage < total - 1);
+                  wraps || fromPage < total - 1);
   } else {
-    if (page > 0) {
+    if (hasPrev) {
       if (prevPressed) {
         ctx.fillRoundRect(hitX, activeY, hitHalfW, activeH,
                           uiSize(10, env, { min: 10, max: 18, gain: 0.7 }));
@@ -2122,7 +2134,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
       drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
       if (prevPressed) ctx.setColor('#000000');
     }
-    if (page < total - 1) {
+    if (hasNext) {
       if (nextPressed) {
         ctx.fillRoundRect(hitX + hitHalfW, activeY,
                           hitW - hitHalfW, activeH,
@@ -2191,9 +2203,9 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   // params._hitOffsetY on top), which is fixed at the source now — either call
   // is correct here.
   if (env) {
-    if (page > 0)
+    if (hasPrev)
       env.hitZone(hitX, hitY, hitHalfW, hitH, '_page_prev');
-    if (page < total - 1)
+    if (hasNext)
       env.hitZone(hitX + hitHalfW, hitY, hitW - hitHalfW, hitH,
                   '_page_next');
   }

@@ -754,7 +754,7 @@ module.exports = {
     var pagerTransition = env.cache('presentLabHeaderTransition');
     drawPageIndicator(ctx, env, page, DEMOS.length, PAD, pagerY,
                       env.w - PAD * 2, pagerH,
-                      { transition: pagerTransition });
+                      { transition: pagerTransition, wrap: true });
     if (pagerTransition) env.cache('presentLabHeaderTransition', null);
   },
 
