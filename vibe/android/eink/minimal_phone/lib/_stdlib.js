@@ -429,7 +429,16 @@ function uiRoundedCornerSafeInset(env) {
   return Math.max(PAD * 2, Math.round(basis * 0.12));
 }
 
+// The Minimal Phone has no physical camera cutout, yet its firmware declares a
+// phantom one via Android's DisplayCutout API (bounding rect x=97..154, top 45px,
+// which also drives safeInsetTop=45). Confirmed with the device owner: nothing is
+// physically there. Trust the hardware over the OS and ignore the report entirely,
+// so no widget reserves space or bends its layout around dead pixels. Flip this to
+// false (or gate per-device) if Vibe ever ships on genuinely-notched hardware.
+var IGNORE_DISPLAY_CUTOUT = true;
+
 function uiScreenSafeInset(env, edge) {
+  if (IGNORE_DISPLAY_CUTOUT) return 0;  // phantom cutout is this device's only inset source
   var screen = env && env.screen ? env.screen : null;
   if (!screen) return 0;
   var suffix = edge.charAt(0).toUpperCase() + edge.slice(1);
@@ -437,6 +446,7 @@ function uiScreenSafeInset(env, edge) {
 }
 
 function uiScreenCutout(env) {
+  if (IGNORE_DISPLAY_CUTOUT) return null;
   var screen = env && env.screen ? env.screen : null;
   if (!screen || isEmbedded(env)) return null;
   var left = Math.max(0, Math.round(screen.cutoutLeft || 0));
