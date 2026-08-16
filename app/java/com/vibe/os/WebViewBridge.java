@@ -395,7 +395,6 @@ public class WebViewBridge {
         s.setLoadsImagesAutomatically(true);
         s.setBlockNetworkImage(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        forceLightOnEink(s);
 
         view.setWebViewClient(new WebViewClient() {
             @Override
@@ -423,33 +422,38 @@ public class WebViewBridge {
     }
 
     /**
-     * Keep web pages light on e-ink.
+     * Is this the e-ink panel?
      *
      * A dark site is the worst thing an e-ink panel can be asked to show: it
-     * inverts the panel's natural state, so nearly every pixel has to flip on
-     * every update, which is both the slowest and the most ghost-prone refresh
-     * there is. When the device follows a dark system theme the WebView tells
-     * sites prefers-color-scheme: dark and they oblige -- so on e-ink we tell
-     * the WebView not to. Colour phones keep following the system theme.
+     * inverts the panel's natural state, so nearly every pixel flips on every
+     * update -- the slowest and most ghost-prone refresh there is. When the
+     * device follows a dark system theme, sites serve their dark stylesheet,
+     * so on e-ink we lie to them about the theme (see LimitedWebView's ctor).
      *
      * The panel test is the same one _stdlib.js uses (uiIsMinimalPhone): the
      * 600x800 display is the one e-ink device we target, and no fast colour
      * phone is anywhere near that resolution.
      */
-    private static void forceLightOnEink(WebSettings s) {
-        if (activity == null) return;
-        android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+    private static boolean isEinkPanel(android.content.Context c) {
+        if (c == null) return false;
+        android.util.DisplayMetrics dm = c.getResources().getDisplayMetrics();
         int w = Math.min(dm.widthPixels, dm.heightPixels);
         int h = Math.max(dm.widthPixels, dm.heightPixels);
-        if (w != 600 || h != 800) return;
+        return w == 600 && h == 800;
+    }
+
+    /** Context whose uiMode says "not night", so pages render light on e-ink. */
+    private static android.content.Context lightContextForEink(Activity a) {
+        if (a == null || !isEinkPanel(a)) return a;
+        android.content.res.Configuration cfg =
+            new android.content.res.Configuration(a.getResources().getConfiguration());
+        cfg.uiMode = (cfg.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                   | android.content.res.Configuration.UI_MODE_NIGHT_NO;
         try {
-            // setForceDark is API 29 and deprecated at 33, but it is the only
-            // setter in the platform WebView (androidx.webkit is not on our
-            // classpath -- no Gradle, no AAR unpacking).
-            java.lang.reflect.Method m = WebSettings.class.getMethod("setForceDark", int.class);
-            m.invoke(s, 0);  // FORCE_DARK_OFF
+            return a.createConfigurationContext(cfg);
         } catch (Throwable t) {
-            Log.i(TAG, "setForceDark unavailable: " + t);
+            Log.i(TAG, "light context unavailable: " + t);
+            return a;
         }
     }
 
@@ -662,7 +666,13 @@ public class WebViewBridge {
         private long downTime;
 
         LimitedWebView(Activity activity, Tab tab) {
-            super(activity);
+            // A WebView reports prefers-color-scheme from its CONTEXT's uiMode,
+            // not from any setting -- which is why setForceDark (removed from
+            // recent WebView builds anyway) changed nothing here. Handing it a
+            // context pinned to night-no is what actually makes sites serve
+            // their light stylesheet. Only on e-ink; colour phones follow the
+            // system theme.
+            super(lightContextForEink(activity));
             this.tab = tab;
         }
 

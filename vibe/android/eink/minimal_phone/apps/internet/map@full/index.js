@@ -399,8 +399,20 @@ function classifyElements(elements) {
 function buildOverpassQuery(bbox, zoom) {
   var b = bbox.s + ',' + bbox.w + ',' + bbox.n + ',' + bbox.e;
   var q = '[out:json][timeout:25];(';
-  // Roads
-  q += 'way["highway"~"motorway|trunk|primary|secondary|tertiary|residential|service|unclassified"](' + b + ');';
+  // Ask for what this zoom can actually draw.
+  //
+  // The bbox grows ~4x per zoom step out, so the flat "every road class plus
+  // every amenity node" query below was fine at street zoom and catastrophic
+  // at city zoom: opening the map over New York at z13 pulled a 37MB Overpass
+  // response, which then had to be JSON-parsed inside JSC. On the phone that
+  // is minutes of GC thrash behind a "Loading..." label -- the map never
+  // appeared. None of that data was drawable anyway: service roads and
+  // unnamed shop nodes are illegible at z13, and on e-ink they are noise.
+  var roads = zoom >= 16
+    ? 'motorway|trunk|primary|secondary|tertiary|residential|service|unclassified'
+    : (zoom >= 14 ? 'motorway|trunk|primary|secondary|tertiary|residential'
+                  : 'motorway|trunk|primary|secondary');
+  q += 'way["highway"~"' + roads + '"](' + b + ');';
   // Buildings are useful context at close street zooms. Paths wait until the
   // highest zoom because they clutter the e-ink basemap quickly.
   if (zoom >= 17) {
@@ -409,15 +421,20 @@ function buildOverpassQuery(bbox, zoom) {
   if (zoom >= 17) {
     q += 'way["highway"~"footway|path|cycleway|pedestrian"](' + b + ');';
   }
-  // Water
+  // Water. Every ditch and stream is a waterway; at city zoom only the big
+  // ones are drawable, and they are what the map is oriented by.
   q += 'way["natural"="water"](' + b + ');';
-  q += 'way["waterway"](' + b + ');';
+  q += zoom >= 15 ? 'way["waterway"](' + b + ');'
+                  : 'way["waterway"~"river|canal"](' + b + ');';
   // Parks
   q += 'way["leisure"="park"](' + b + ');';
-  // POIs
-  q += 'node["amenity"](' + b + ');';
+  // POIs. A label needs a name to be worth a pin, and below street zoom there
+  // is no room to print one, so don't pay to download them.
   if (zoom >= 16) {
+    q += 'node["amenity"](' + b + ');';
     q += 'node["shop"](' + b + ');';
+  } else if (zoom >= 14) {
+    q += 'node["amenity"]["name"](' + b + ');';
   }
   q += ');out body geom;';
   return q;
@@ -439,7 +456,11 @@ function fetchMapData(env) {
   // Fetch a margin larger than the viewport so short pans stay inside the
   // cached bbox (needsRefetch keys off _lastBBox), and snapshot the cache key
   // now — the center may drift before the async reply lands.
-  var bbox = expandBBox(getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env)), PREFETCH);
+  // The prefetch margin is area, not distance: 1.4x each way is 2x the data.
+  // Worth it at street zoom, where a pan is a few blocks; wasteful at city
+  // zoom, where the bbox is already tens of kilometres across.
+  var prefetch = s.zoom >= 15 ? PREFETCH : 1.1;
+  var bbox = expandBBox(getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env)), prefetch);
   var zoom = s.zoom;
   var key = cacheKey(s);
   var q = buildOverpassQuery(bbox, zoom);
@@ -1005,12 +1026,18 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
   if (!rect && !pin.star) return null;
   if (!rect) {
+    // A starred pin gets to fall back to a forced position -- but only if that
+    // position is still free. Forcing it unconditionally is what turned a
+    // cluster of starred venues into a stack of labels printed through each
+    // other; unreadable is worse than absent, and the pin itself still marks
+    // the spot (tapping it opens the venue).
     rect = {
       x: Math.max(2, Math.min(W - tm.width - 10, x + r + 4)),
       y: Math.min(labelBottom - tm.height - 8, cy - Math.floor(tm.height / 2) - 2),
       w: tm.width + 8,
       h: tm.height + 8
     };
+    if (!rectIsFree(rect, labelBoxes || [])) return null;
   }
   if (labelBoxes) labelBoxes.push(rect);
 
