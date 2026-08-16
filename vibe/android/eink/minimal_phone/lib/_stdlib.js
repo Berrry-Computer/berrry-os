@@ -491,7 +491,22 @@ function uiTopCornerRadius(env) {
 // and therefore must not apply physical-screen geometry a second time.
 function uiHeaderTopInset(env) {
   if (isEmbedded(env)) return 0;
-  return Math.max(uiScreenSafeInset(env, 'top'), uiTopCornerRadius(env));
+  var base = uiTopCornerRadius(env);
+  var cut = uiScreenCutout(env);
+  if (cut) {
+    // A top-of-screen header only has to clear the notch where its content
+    // actually sits: the Back cluster (far left), the actions cluster (far
+    // right) and the centered title. An off-center notch that misses all three
+    // (e.g. the Minimal Phone's at x=97..154) needs no vertical drop at all, so
+    // don't push the whole header down by the full cutout height.
+    var w = (env.screen && env.screen.w) || env.w || 600;
+    var hitsHeader = (cut.left < 96) ||               // Back cluster lane
+                     (cut.right > w - 96) ||          // actions cluster lane
+                     (cut.right > w * 0.30 && cut.left < w * 0.70);  // centered title lane
+    if (hitsHeader) base = Math.max(base, cut.bottom);
+    return base;
+  }
+  return Math.max(uiScreenSafeInset(env, 'top'), base);
 }
 
 function uiFooterBottomPad(env) {
