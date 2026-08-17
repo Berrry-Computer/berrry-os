@@ -267,6 +267,8 @@ When sending this in a live agent response, omit the code fence and put a blank 
 
 **Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`). Editing a widget file destroys all instances of that one widget and reloads it — other widgets, the JSC bridge, and the JS context all stay up. Editing `_stdlib.js` triggers a full JSC tear-down + recreate (terminals and nav stack are detached/reattached, `env.cache` is preserved because it lives on `VibeApp`). Editing the native `.so` (via the loader) recreates the bridge; `VibeApp` is memcpy'd across the swap so `env.cache` survives that too. Process restart wipes everything except `env.state`.
 
+**New widget directories don't hot-reload — this is the #1 "my widget doesn't exist" trap.** Watches are added recursively once, at `hotreload_init` (`hotreload.c:77`); `hotreload_check` never watches a directory created later. So creating `apps/tools/foo@full/` fires `IN_CREATE` on the watched *parent* (a rescan runs, but `index.js` doesn't exist yet), and then writing `index.js` inside the new, unwatched directory fires **nothing at all**. The widget stays invisible with no error anywhere. Any event on an already-watched file fixes it — rewriting `lib/_stdlib.js` is the convention because it also forces a full JSC reload. `widget_rescan()` itself is not the problem: it already runs on every hot-reload batch (`main.c:700`). Second, rarer trap: watches are capped at `HOTRELOAD_MAX_WATCHES` (512, currently ~185 dirs in use); past the cap, directories get no watch and their edits are invisible. The code logs that loudly — check logcat for `watch cap` before debugging further.
+
 **Icons:** Each app directory can contain an `icon.js` alongside `index.js` (e.g. `apps/internet/weather@full/icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
 
 **Navigation:** `env.navigate(spec)` pushes a widget spec onto the nav stack (max depth 8). `env.back()` pops. The main loop detects nav changes and re-renders the top-of-stack widget.
@@ -322,6 +324,21 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 **Web:** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool. Browser rendering is handled by the Android `WebView` overlay in `app/java/com/vibe/os/WebViewBridge.java`, with `app/jni/webview.c` as the JNI bridge. Pixel-composited browser rendering was removed.
 
 **Keyboard focus:** runtime-owned — no widget routes keys. A tap moves focus to whoever owns the zone under it (a tap on empty space or a nav-top zone blurs); a key goes to the focused widget instead of the nav top, and the nav top only sees it if the child declines; focus expires by itself at the end of any frame in which its owner did not render. Escape blurs user-set focus before it pops the screen (a `focus: true` seed absorbs nothing, so Escape still closes a modal). `env.hasFocus()` — is the keyboard pointing at me? — is for *drawing* a caret or highlight; a widget handed a key may assume the key was meant for it. Stdlib helper: `hasFocus(env)`. See `docs/input-event-system.md`, "Keyboard focus: runtime-owned".
+
+**Capabilities:** `env.capabilities` — what this host actually supports. **Absent means "assume the Android reference runtime"**: Android deliberately doesn't set it, the Kindle host does. Feature-detect against it; never branch on `env.system.platform`. Canonical keys (authoritative list is in `tools/kindle/berrry-js-runner.c` where the `caps` object is built):
+
+```
+identity      android kindle
+core          fsRead fsWrite timers childRender routeStack
+display       framebuffer eink opengl
+input         touch hardwareKeyboard overlayKeyboard haptics
+android-only  androidJni contentProvider contactsProvider calendarProvider localContentDb
+comms         network webview browser maps telephony sms emailAccount wifiControl bluetoothControl
+media         audio audioCapture bluetoothAudio camera flashlight gps
+shell         pty terminal
+```
+
+On Android every key above is effectively true except where the hardware or a runtime permission says otherwise — which is why it ships unset. Some keys are computed, not hardcoded (`network` = a usable `curl`; `framebuffer` = `/dev/fb0` actually opened); advertise what you verified. The home launcher gates tiles with a per-app `requires: ['telephony']` and hides what isn't available. When you add an app that needs a platform feature, add the `requires` entry — otherwise it ships as a broken tile on the Kindle. Full contract: `docs/porting.md`.
 
 **Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
@@ -478,7 +495,7 @@ read -r REPLY               # blocks until the user taps/submits; widget termWri
 +----------------+
 ```
 
-Note: a brand-new widget directory isn't in the resolution map until a tree rescan — trigger one by rewriting `lib/_stdlib.js` (forces a full JSC reload), since a new dir alone won't hot-reload.
+Note: a brand-new widget directory won't appear until something forces a reload — see "New widget directories don't hot-reload" under Hot reload. Rewriting `lib/_stdlib.js` is the usual way.
 
 ## Key Implementation Details
 

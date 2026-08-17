@@ -166,6 +166,33 @@ Start here:
 - [`docs/inline-widgets.md`](docs/inline-widgets.md) — how a program in the
   terminal pops up a real widget and reads the answer back.
 
+## How it fits together
+
+A C host owns pixels, input, and the JS engine. Everything above that line is
+JavaScript you can edit while it runs.
+
+```
+   widgets/apps  (JS)   ~150 files, one index.js each
+   _stdlib.js    (JS)   auto-loaded helpers: FONT, drawHeader, pageList
+  --------------------  ctx (drawing) + env (state, input, system)
+   JS engine     (C)    JavaScriptCore on Android / QuickJS on Kindle
+   framebuffer   (C)    software raster, stb_truetype for text
+   presentation  (C)    ANativeWindow    / /dev/fb0 + eips
+   input         (C)    Android keycodes / evdev
+   main loop     (C)    ALooper          / poll(), dirty-render only
+```
+
+Nothing re-renders unless something marks the screen dirty — required on a
+panel with a ~200ms refresh, and the reason a static widget costs nothing.
+
+The two hosts share no C code. What actually transfers between devices is the
+widget contract, which is why the Kindle port inherited the whole app catalog
+by reimplementing ~11k lines of host rather than porting the Android one.
+Widgets ask `env.capabilities` what exists and degrade when something is
+missing. [`docs/porting.md`](docs/porting.md) is the architecture and
+capability reference; [`docs/native-vs-js-split.md`](docs/native-vs-js-split.md)
+covers what stayed in C and why.
+
 ## Designing for e-ink
 
 The screen is 600x800 grayscale with a ~200ms full refresh. This shapes
