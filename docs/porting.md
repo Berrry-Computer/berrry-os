@@ -1,0 +1,205 @@
+# Porting Berrry OS to a New Device
+
+How a second device came to run the same ~150 apps, and what it would take for
+a third. Written from the Kindle port, which is finished enough to generalize
+from — see `kindle-berrry-os.md` for that port's blow-by-blow log.
+
+## The one fact that determines everything
+
+**The portable layer is the JS widget contract, not the C host.**
+
+```
+  app/jni/*.c                    ~13,000 lines   Android, JavaScriptCore
+  tools/kindle/berrry-js-runner.c  11,247 lines   Kindle,  QuickJS
+
+  shared C between them: ZERO
+    (both #include stb_truetype.h and stb_image.h; nothing else)
+
+  shared JS: vibe/android/eink/minimal_phone/**   ~150 apps, verbatim
+```
+
+The original plan (`kindle-berrry-os.md`, "Port Design") was to split
+`renderer.c` into `renderer_core` + `platform_android` + `platform_kindle` and
+share the C. That is not what happened. The Kindle runner was written from
+scratch as a single standalone file, and the C was never factored.
+
+This is worth stating plainly because it is both the good news and the debt:
+
+- **Good news:** a port does not need to understand, build, or refactor the
+  Android host. It reimplements a documented contract and inherits every app.
+  The Kindle host is one file with no dependency on this repo's C at all.
+- **Debt:** two hosts now drift independently. A `ctx` or `env` method added to
+  one is silently missing from the other, and nothing catches it. If a third
+  host appears, factor the contract into a shared core first — three divergent
+  implementations is where this stops being viable.
+
+So: porting is not "make the C compile elsewhere". It is "write a host that
+satisfies the contract below, then run the existing apps against it."
+
+## What a host has to do
+
+A host owns five things. Everything else is JS.
+
+```
+   +---------------------------------------------------+
+   |  HOST (per platform, C)                           |
+   |                                                   |
+   |  1. framebuffer      pixels + draw primitives     |
+   |  2. presentation     get pixels onto the panel    |
+   |  3. input            touch/keys -> event objects  |
+   |  4. JS engine        eval widgets, build ctx/env  |
+   |  5. main loop        dirty-render, timers, reload |
+   +---------------------------------------------------+
+                          |
+                          |  ctx + env
+                          v
+   +---------------------------------------------------+
+   |  WIDGETS (portable JS, unchanged)                  |
+   |  vibe/android/eink/minimal_phone/**                |
+   +---------------------------------------------------+
+```
+
+| # | Android host | Kindle host |
+| --- | --- | --- |
+| framebuffer | `renderer.c`, RGBA 8888 | in-file, 8-bit grayscale |
+| presentation | `ANativeWindow` | `/dev/fb0` + `eips` refresh |
+| input | `input.c`, Android keycodes | evdev `/dev/input/event*` |
+| JS engine | JavaScriptCore (`jsc_bridge.c`) | QuickJS |
+| main loop | `ALooper` (`main.c`) | POSIX `poll()` |
+| hot reload | inotify (`hotreload.c`) | inotify, same model |
+
+Text rasterization is `stb_truetype` on both. That is the one piece worth
+copying rather than rewriting.
+
+## Minimum viable host
+
+You do not need most of the API to see something real on screen. The Kindle
+port rendered the actual `app.clock@full` — tabs, live time, city list — with
+only this much implemented:
+
+```
+  ctx:  clear setColor setFont fillText measureText
+        fillRect strokeRect drawLine fillCircle clip unclip
+  env:  state  system.time  log
+        hitZone (record rects; no dispatch yet)
+```
+
+That is the whole bring-up target. A widget that draws is a widget you can
+debug; everything after is additive. Add, roughly in this order:
+
+```
+  tier 1  input dispatch      hitZone hit-testing -> taps work
+  tier 2  timers              env.timer / env.timeout
+  tier 3  persistence         env.state to disk
+  tier 4  composition         env.render(child), route stack, env.back
+  tier 5  fs                  env.fs.read/write/readDir/stat
+  tier 6  keyboard            hardware or an on-screen JS keyboard
+  tier 7  pty                 env.termStart and friends
+```
+
+`env.cache` / `env.scratch` are cheap (in-memory tables) and can land anywhere
+after tier 3.
+
+## The capability contract
+
+A host advertises what it has via `env.capabilities`. Apps feature-detect
+against it instead of sniffing the platform.
+
+**The rule: `env.capabilities` absent means "assume the Android reference
+runtime".** Android deliberately does not set it. Any new host must set it.
+
+Canonical keys, as set by the Kindle host
+(`tools/kindle/berrry-js-runner.c`, near the `env` construction):
+
+```
+  identity      android  kindle
+  core          fsRead  fsWrite  timers  childRender  routeStack
+  display       framebuffer  eink  opengl
+  input         touch  hardwareKeyboard  overlayKeyboard  haptics
+  android-only  androidJni  contentProvider  contactsProvider
+                calendarProvider  localContentDb
+  comms         network  webview  browser  maps  telephony  sms
+                emailAccount  wifiControl  bluetoothControl
+  media         audio  audioCapture  bluetoothAudio  camera
+                flashlight  gps
+  shell         pty  terminal
+```
+
+Two of these are computed at runtime rather than hardcoded, which is the
+pattern to follow: `network` is true only if a usable `curl` is on `PATH`, and
+`framebuffer` is true only if `/dev/fb0` actually opened. Advertise what you
+verified, not what you intended.
+
+The home launcher gates tiles on this. Each entry in its `s.apps` array carries
+an optional `requires: ['telephony']`, and apps whose requirements aren't met
+are hidden from the grid — direct launches still route to a placeholder for
+debugging. Flipping one capability to `true` is meant to be the only change
+needed to light an app back up.
+
+## Writing portable widgets
+
+Most of this is free if you stay inside the core API. The rules:
+
+- **Size from `env.w` / `env.h` and from text metrics.** Never from 600x800.
+  The Kindle panel is 1236x1648 at a different DPI, and it is the *same JS*.
+- **Feature-detect, don't platform-sniff.** `env.capabilities.sms`, not
+  `env.system.platform === 'android'`.
+- **Degrade, don't crash.** The chords app is the model: on Kindle it keeps
+  working as a visual chord-diagram tool and shows a short notice where the
+  Android build would have started audio.
+- **Depend on domain providers, not raw platform shapes.** An app that wants
+  contacts should ask a provider for contacts, not build an Android
+  ContentResolver URI + projection + selection. Provider internals are
+  per-platform; the domain call is portable.
+
+## The ladder
+
+The Kindle port ran M0–M21. Collapsed to the sequence that actually mattered,
+each step ending in a checkable artifact:
+
+```
+   0  hello world          run ANY code you wrote on the device
+   1  native binary        cross-compile, launch it, write a file
+   2  framebuffer          your pixels on the panel (or a PNG + refresh cmd)
+   3  input probe          dump a stable key/touch event log
+   4  one widget renders   stdlib + one CommonJS app -> a frame
+   5  synthetic input      inject a tap by hitZone id, assert state changed
+   6  real touch           evdev -> hit zones, live
+   7  persistent launcher  home grid, capability-gated, state survives restart
+   8  parity sweep         every visible app has a smoke test, or is hidden
+```
+
+Steps 4 and 5 are the leverage. Once one real app renders from real repo JS,
+you are no longer porting an OS — you are widening an API, and every widening
+is independently testable. Step 5 in particular buys you a headless test loop
+before you have working hardware input, which is what makes the rest tractable.
+
+Getting stuck before step 2 usually means the port is not viable on that
+device. Reassess rather than pushing.
+
+## Practical advice
+
+- **Build a host-side smoke path first.** `build-berrry-js-runner.sh host`
+  renders on macOS/Linux to a PGM instead of a framebuffer. Nearly every Kindle
+  milestone was debugged on a laptop and only then confirmed on device. Do this
+  before you need it.
+- **Get a shell on the device early.** Most of the Kindle work happened over
+  USBNet with the panel unreadable. A port without a shell is a port debugged
+  by screenshot.
+- **Pick the JS engine by toolchain, not preference.** JavaScriptCore is a
+  prebuilt Android `.so`; it will not follow you off Android. QuickJS is one C
+  file, cross-compiles anywhere, and was correct for a 2017 ARMv7 e-reader.
+- **Expect the state directory to move.** Android uses `/sdcard/berry-os/vibe`;
+  Kindle uses `/mnt/us/extensions/berrry-os`. Anything that hardcodes the
+  former is a portability bug.
+
+## Reality check
+
+Do not read the capability table as "the Kindle is 80% there". Confirmed absent
+on that device: telephony, SMS, camera, GPS, audio, WebView/browser, maps,
+haptics, OpenGL, hardware keyboard, and every Android content provider. About
+34 of ~78 apps are enabled.
+
+That is the honest shape of a port: the drawing and interaction model
+transfers completely, and the platform integrations do not transfer at all.
+Budget accordingly — the renderer is the easy half.

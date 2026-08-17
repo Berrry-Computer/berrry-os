@@ -52,13 +52,17 @@ Both are real and both run the same widget JS from
 
 The Kindle port is genuinely working — persistent launcher, real touch, state
 persistence, a PTY terminal, and an Alpine userland that can host Codex and
-Claude Code. What it does not have: telephony, SMS, camera, GPS, WebView,
-network APIs, audio. Apps declare what they need and the launcher hides the
+Claude Code. What it does not have: telephony, SMS, camera, GPS, audio,
+WebView/browser, maps, or any Android content provider. HTTP works only where
+`curl` is available. Apps declare what they need and the launcher hides the
 rest via `env.capabilities`. Details and the full milestone log:
 [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md).
 
 Widgets are written once. If yours only uses `ctx` drawing, `env.state`,
-`env.hitZone`, and timers, it already runs on both.
+`env.hitZone`, and timers, it already runs on both. Adding a third device means
+writing a host that satisfies the widget contract — not porting the C, which
+the two existing hosts don't share anyway. See
+[`docs/porting.md`](docs/porting.md).
 
 ## Try it without any hardware
 
