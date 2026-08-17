@@ -70,11 +70,18 @@ fi
 fetch NotoSansSymbols2-Regular.ttf \
   "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf"
 
-# default.ttf — primary UI font. PROVENANCE UNKNOWN: this file predates the
-# tracked history and its exact upstream isn't recorded. If you need to
-# reprovision it, copy it from an existing device's vibe/fonts/default.ttf.
+# default.ttf — primary UI font. This is Droid Sans Mono v1.00 build 113
+# (Apache-2.0), identified from its name table; it is byte-identical to the
+# tracked testbed/fonts/DroidSansMono.ttf, which is why we copy from there
+# rather than fetch. Upstream: https://github.com/google/fonts
 if [ ! -f "$FONTS_DIR/default.ttf" ]; then
-  echo "-> default.ttf MISSING — copy from an existing device (upstream unknown)"
+  SRC="$(dirname "$SCRIPT_DIR")/testbed/fonts/DroidSansMono.ttf"
+  if [ -f "$SRC" ]; then
+    echo "-> default.ttf (copying tracked DroidSansMono.ttf)"
+    cp "$SRC" "$FONTS_DIR/default.ttf"
+  else
+    echo "   ERROR: $SRC missing; cannot provision default.ttf"; exit 1
+  fi
 fi
 
 echo "Done. Fonts in $FONTS_DIR"

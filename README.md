@@ -1,0 +1,259 @@
+# Vibe OS
+
+A hobby computer whose entire UI is a folder of JavaScript files you can edit
+while it's running — and the coding agent lives on the device.
+
+Vibe OS is a canvas-based widget OS for small e-ink devices. There is no
+Android UI toolkit, no HTML, no React. A C core owns a pixel framebuffer, a JS
+engine runs each widget, and every app is one `index.js` exporting
+`render(ctx, env)`. Save the file and the screen changes — inotify hot reload,
+no build step, no restart.
+
+That property is the point. You can sit in a terminal *on the phone*, with
+Claude Code or Codex running *on the phone*, and ask it to build you an app.
+It writes a file; the app appears.
+
+```
++-------------------+     write index.js      +-------------------+
+|  agent (on-device |  -------------------->  |  inotify watcher  |
+|  or over adb/ssh) |                         |  reloads widget   |
++-------------------+                         +---------+---------+
+                                                        |
+                                                        v
+                                              +-------------------+
+                                              |  600x800 e-ink    |
+                                              |  screen changes   |
+                                              +-------------------+
+```
+
+Roughly 150 widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
+calendar, notes, files, browser, weather, maps, camera, music, plus a pile of
+games (chess, solitaire, minesweeper, roguelike, SimCity-alike).
+
+**Status:** a personal project, used daily on real hardware, being opened up.
+Expect sharp edges and expect to read code. Issues and PRs welcome.
+
+---
+
+## Two hardware targets
+
+Both are real and both run the same widget JS from
+`vibe/android/eink/minimal_phone/`.
+
+| | **Minimal Phone** (primary) | **Kindle** (port) |
+| --- | --- | --- |
+| Device | Minimal Phone MP series | Paperwhite 5 / KT5 / KT4 / PW4 |
+| OS | Android 9+ (minSdk 28) | Lab126 Linux, jailbroken |
+| Runtime | C NativeActivity + JavaScriptCore | Static ARM binary + QuickJS |
+| Display | `ANativeWindow`, 600x800 | `/dev/fb0` + `eips`, 1236x1648 |
+| Input | Physical QWERTY + touch | evdev touch + on-screen keyboard |
+| Install | APK (can be the launcher) | KUAL extension under `/mnt/us` |
+| Coverage | everything | ~34 apps; capability-gated |
+
+The Kindle port is genuinely working — persistent launcher, real touch, state
+persistence, a PTY terminal, and an Alpine userland that can host Codex and
+Claude Code. What it does not have: telephony, SMS, camera, GPS, WebView,
+network APIs, audio. Apps declare what they need and the launcher hides the
+rest via `env.capabilities`. Details and the full milestone log:
+[`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md).
+
+Widgets are written once. If yours only uses `ctx` drawing, `env.state`,
+`env.hitZone`, and timers, it already runs on both.
+
+## Try it without any hardware
+
+The fastest way to see whether you care. `vibe-testbed` is a standalone binary
+that runs the real C renderer and a real JS context to draw any widget to a PNG
+— no device, no Android, no screenshot permission.
+
+```sh
+git clone <this repo> && cd minimal-phone
+bash scripts/setup-jsc.sh          # JavaScriptCore (npm)
+bash scripts/fetch-fonts.sh        # fonts
+bash scripts/build-testbed.sh
+vibe-testbed 'app.clock@full()' --out clock.png
+```
+
+Then edit `vibe/android/eink/minimal_phone/apps/time/clock@full/index.js`,
+re-run, and diff the PNG. That is the whole authoring loop.
+
+## Build for the phone
+
+Needs the Android SDK, NDK `28.0.13004108`, build-tools `35.0.1`, and platform
+`android-34`. The `Makefile` currently assumes `~/Library/Android/sdk` (macOS);
+on Linux, point `SDK` at your install.
+
+```sh
+bash scripts/setup-jsc.sh      # third_party/jsc/ (gitignored)
+bash scripts/fetch-fonts.sh    # vibe/fonts/    (gitignored)
+make run                       # build + install + push widgets + launch
+```
+
+Day to day you rarely rebuild the native side:
+
+```sh
+make push                      # push widget JS to the device
+make ndk                       # rebuild the .so only
+make install                   # rebuild + install APK
+bash scripts/logs.sh 120       # recent app/crash logs
+bash scripts/screenshot.sh     # pull a screenshot
+```
+
+There is a loader APK (`make loader-run`) that `dlopen`s the native library
+from `/sdcard`, so you can iterate on C code from the device itself. See
+[`vibe/docs/on-device-native-build.md`](vibe/docs/on-device-native-build.md).
+
+## Build for the Kindle
+
+Requires a jailbroken device (SpringBreak) with KUAL and USBNetLite. The repo
+drives the community tooling; it does not bundle it.
+
+```sh
+tools/kindle/prepare-springbreak.sh        # stage jailbreak + hello-world
+tools/kindle/prepare-community-tools.sh    # KUAL/PEKI, MRPI, KTerm, USBNetLite
+tools/kindle/build-berrry-js-runner.sh     # QuickJS + renderer -> ARM binary
+tools/kindle/install-berrry-os-usbnet.sh   # install the extension over USBNet
+```
+
+`build-berrry-js-runner.sh host` renders on your Mac/Linux box instead, for
+smoke tests. Start with [`tools/kindle/README.md`](tools/kindle/README.md).
+
+## Writing a widget
+
+One file, CommonJS, three optional lifecycle functions:
+
+```js
+module.exports = {
+  init(env) { initState(env, { count: 0 }); },
+
+  onInput(events, env) {
+    for (var i = 0; i < events.length; i++) {
+      if (events[i].hit === 'bump') { env.state.count++; return true; }
+    }
+    return false;                       // decline -> event bubbles
+  },
+
+  render(ctx, env) {
+    ctx.clear('#ffffff');
+    var y = drawHeader(ctx, env, 'Counter');
+    ctx.setFont(FONT.title);
+    centerText(ctx, String(env.state.count), y + 60, 600);
+    drawButton(ctx, env, 'Bump', 20, y + 160, 560, 72, 'bump');
+  },
+};
+```
+
+Drop it at `vibe/android/eink/minimal_phone/apps/tools/counter@full/index.js`
+and it becomes the spec `app.counter@full()`. `env.state` persists to disk.
+`drawHeader`, `drawButton`, `centerText`, `initState`, `FONT` come from an
+auto-loaded standard library.
+
+Widgets compose: a parent calls `env.render(spec, {x, y, w, h, params})` to
+draw a child inline, each instance with its own state.
+
+Start here:
+
+- [`CLAUDE.md`](CLAUDE.md) — the full runtime reference. Written for a coding
+  agent; also the best human document in the repo. Point your agent at it.
+- [`docs/design-system.md`](docs/design-system.md) — the e-ink visual language.
+- [`docs/apps-and-documents.md`](docs/apps-and-documents.md) — composition model.
+- [`docs/input-event-system.md`](docs/input-event-system.md) — input, gestures,
+  keyboard focus.
+- [`docs/inline-widgets.md`](docs/inline-widgets.md) — how a program in the
+  terminal pops up a real widget and reads the answer back.
+
+## Designing for e-ink
+
+The screen is 600x800 grayscale with a ~200ms full refresh. This shapes
+everything:
+
+- Black on white. Gray is decoration, never information.
+- Page, don't scroll — continuous scrolling smears.
+- No animation, no gradients, no shadows.
+- 2px rules, 3px icon strokes; 1px lines vanish.
+- 72px minimum touch targets, 14px minimum text.
+
+## Agents on the device
+
+This is the part that makes it a hobby *computer* rather than a gadget. The
+terminal app runs a real PTY into a Termux-style Linux userland at
+`/data/data/com.vibe.os/files/usr/`, with bash, git, clang, node, ripgrep, jq,
+tmux, and gh. Both Claude Code and Codex CLI run there, against this repo,
+editing the UI of the device they're running on.
+
+Neither ships an Android binary, so both needed work:
+
+- **Claude Code** — its JS bundle is unpacked from the official `linux-arm64`
+  ELF and re-hosted on bionic Node with a pure-JS `Bun.*` shim.
+  [`docs/claude-code-on-device.md`](docs/claude-code-on-device.md)
+- **Codex** — a static musl binary, wrapped to work around `flock()` on FUSE,
+  musl's missing DNS, and CA discovery.
+  [`docs/codex-on-device.md`](docs/codex-on-device.md)
+
+Agents can also drive the running app from the shell without writing a widget:
+
+```sh
+python3 scripts/vibe-data location get
+python3 scripts/vibe-data contacts list --search alice --limit 20
+```
+
+Claude Code and Codex are third-party tools under their own terms; this repo
+contains only the hosting shims. See [NOTICE.md](NOTICE.md).
+
+## Security, honestly
+
+Read this before installing it on a phone with your real SIM in it.
+
+- **Widget JS is not sandboxed.** It gets filesystem access, HTTP, a PTY, and
+  JNI. Installing a widget is running arbitrary code as the app.
+- **The app requests a lot.** SMS (read/write/send), contacts, calendar, call
+  log, fine location, camera, microphone, and `MANAGE_EXTERNAL_STORAGE`. It is
+  designed to be your launcher and phone app, so it asks for what those do.
+- **The CLI bridge is a file trigger on shared storage.** `scripts/vibe-data`
+  works by writing `/sdcard/berry-os/vibe/claude-query.json`. Any app with
+  storage access can write that file and drive the same providers.
+- **`targetSdk` is 28**, deliberately, to keep older platform behavior. That
+  means it opts out of newer Android storage and permission hardening.
+
+None of this is accidental, but none of it is hardened either. Treat a device
+running Vibe OS as a device you have handed the keys to.
+
+## Repo layout
+
+```
+app/jni/            C core: renderer, JSC bridge, input, terminal, JNI
+app/java/           the few Java shims Android forces (WebView, camera, SMS)
+vibe/android/eink/minimal_phone/
+  apps/             ~78 apps, by category
+  widgets/ controls/  composable pieces
+  lib/_stdlib.js    auto-loaded standard library
+  services/         background services (agent bridge)
+  data/providers/   location, contacts, sms, calendar providers
+tools/kindle/       Kindle port: QuickJS runner, installers, host smokes
+testbed/            offscreen render harness + fonts
+scripts/            build, deploy, debug, data tooling
+docs/               design notes and porting logs
+```
+
+## Contributing
+
+Small and pragmatic: no CLA, no template. Useful things to send are new
+widgets, Kindle capability parity, and Linux build fixes for the `Makefile`.
+
+The one scripted regression test is `bash scripts/test-gestures.sh` (it guards
+a one-finger-one-page-turn bug that shipped twice). Everything else is manual:
+deploy, screenshot, read logcat. `vibe-testbed` is the fast path for anything
+visual.
+
+## Naming
+
+You'll see four names for one thing: the product is **Vibe OS**, the Android
+package is `com.vibe.os`, on-device files live under `/sdcard/berry-os`, and
+the terminal widget DSL uses a `berrry://` scheme. This is historical and will
+be consolidated.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Third-party components, including
+JavaScriptCore, QuickJS, stb, and the fonts, keep their own licenses; see
+[NOTICE.md](NOTICE.md).
