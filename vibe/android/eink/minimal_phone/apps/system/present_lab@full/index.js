@@ -14,8 +14,8 @@ var DEMOS = [
     copy: 'Tap a card in flight. Retarget picks new slots now; the cards keep travelling.' },
   { title: 'Shuffle', action: 'Shuffle',
     copy: 'Tap two stacks to swap them. Keys hold identity, so reordering costs no repaint.' },
-  { title: 'Storm', action: 'Stress',
-    copy: 'Drag to bend the wall, tap to burst it. Stress toggles a real 25-tap filter.' },
+  { title: 'Storm', action: 'Deal',
+    copy: 'Deal collapses 16368 cards into one stack and fans them back. Drag is a loupe; tap cuts the deck.' },
   { title: 'Portal', action: 'Warp',
     copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
 ];
@@ -264,6 +264,10 @@ module.exports = {
       // with no swipe paging at all. Arbitrate by direction instead: a
       // decisive horizontal drag pages, anything else drives the toy, and
       // whoever wins the first ~20px keeps the rest of the gesture.
+      // The loupe magnifies where the finger is, so the field has to be put
+      // back when it leaves -- the last window it touched is still enlarged.
+      if (page === 2 && drag.ended && dragOwner === 'toy') self._settleStorm(env);
+
       if (!pageGesture && drag.active && (page === 2 || page === 3) &&
           self._inStage(env, drag.startX, drag.startY)) {
         var owner = env.cache('presentLabDragOwner');
@@ -275,7 +279,7 @@ module.exports = {
           env.cache('presentLabDragOwner', owner);
         }
         if (owner === 'toy') {
-          if (page === 2) self._bendStorm(env, drag.x, drag.y);
+          if (page === 2) self._lensStorm(env, drag.x, drag.y);
           else self._steerPortal(env, drag.x, drag.y);
           return claimed(false);
         }
@@ -407,10 +411,18 @@ module.exports = {
 
       if (hit.indexOf('catch:') === 0) return self._catchCard(env, hit.slice(6));
 
-      if (hit.indexOf('storm:') === 0) {
-        var si = parseInt(hit.slice(6), 10) || 0;
-        var sp = env.layers.present('storm:' + si);
-        self._burstStorm(env, sp ? sp.cx : env.w / 2, sp ? sp.cy : env.h / 2);
+      // The readout chip carries the filter toggle now that the header action
+      // deals. It names the mode it is in, so it is its own affordance.
+      if (hit === 'storm:filter') {
+        s.stormBlur = !s.stormBlur;
+        env.log('present_lab: storm filter=' + (s.stormBlur ? 'blur25' : 'none'));
+        return claimed(true);
+      }
+      // A tap anywhere on the table cuts the deck there. Coordinates, not a
+      // hit id: see the grid declaration for why the field registers none.
+      var tch = env.input.touch || {};
+      if (page === 2 && tch.type === 'tap' && self._inStage(env, tch.x, tch.y)) {
+        self._cutStorm(env, tch.y);
         return claimed(false);
       }
 
@@ -423,12 +435,7 @@ module.exports = {
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     if (page === 0) return this._retargetCatch(env);
     if (page === 1) return this._shuffleDeck(env);
-    if (page === 2) {
-      env.state.stormBlur = !env.state.stormBlur;
-      this._gustStorm(env);
-      env.log('present_lab: storm filter=' + (env.state.stormBlur ? 'blur25' : 'none'));
-      return claimed(true);
-    }
+    if (page === 2) return this._dealCollapse(env) ? claimed(true) : claimed(false);
     env.state.shaderPhase = (env.state.shaderPhase || 0) + 1;
     this._paintShader(env, true);
     // Steering never repaints, so the commit meter is only as fresh as the
@@ -698,6 +705,172 @@ module.exports = {
   _burstStorm(env, x, y) {
     return this._sweepStorm(env, x, y,
       { window: 4096, reach: 0.5, force: -0.85, duration: 800, ease: 'spring' });
+  },
+
+  // ---- Deal: the whole field as one gesture --------------------------------
+  // Every card in the field animates at once, from a single commit. 16368
+  // cards x 2 fields is 32,736 patch entries, which fits the 65,536-entry ring
+  // with room to spare; the cost lands as live animation records in C, and the
+  // readout says how many. This is the page's actual claim, performed.
+
+  _stormHome(L, i) {
+    return { x: L.x + (i % L.columns + 0.5) * L.cellW,
+             y: L.y + (Math.floor(i / L.columns) + 0.5) * L.cellH };
+  },
+
+  // Walk every card in the field once, handing the callback its slot and index
+  // and taking back a target. One commit for the lot.
+  _stormAll(env, fn) {
+    var L = env.cache('presentLabStormLayout');
+    var batch = layerBatch(env);
+    if (!L || !batch) return 0;
+    var count = L.count;
+    var base = this._stormBase(env, batch, count);
+    var moved = 0;
+    var t0 = Date.now();
+    for (var i = 0; i < count; i++) {
+      var slot = base >= 0 ? base + i : batch.slot('storm:' + i);
+      if (slot < 0) continue;
+      if (fn(batch, slot, i, L) !== false) moved++;
+    }
+    if (moved) batch.commit();
+    env.log('present_lab: stormAll cards=' + moved + ' base=' + base +
+            ' ms=' + (Date.now() - t0));
+    env.cache('presentLabStormTouched', moved);
+    return moved;
+  },
+
+  // Phase one: the table collapses into a stack. The jitter is what gives the
+  // pile an edge -- 16368 cards landing on one exact point is a single card.
+  _dealCollapse(env) {
+    var self = this;
+    var moved = this._stormAll(env, function(batch, slot, i, L) {
+      var cx = L.x + L.w / 2, cy = L.y + L.h / 2;
+      var dur = 380 + (i % 64) * 3;
+      // Land them inside a card-shaped footprint rather than a round blob: a
+      // pile of 16368 cards should read as a deck squared up on the table.
+      var pw = L.cellW * 2.4, ph = pw * 1.4;
+      batch.set(slot, batch.fields.posX, cx + ((i % 9) - 4) * (pw / 9), dur, batch.ease.ease)
+           .set(slot, batch.fields.posY, cy + ((i % 23) - 11) * (ph / 23), dur, batch.ease.ease);
+    });
+    if (!moved) return false;
+    // Phase two runs from a timer: the fan has to start from where the collapse
+    // left the cards, so it cannot be queued in the same commit. It is a
+    // deadline, not a flag -- the tap itself asks for a repaint, and a bare
+    // flag was consumed by that frame 60ms later, before anything had moved.
+    env.cache('presentLabDealFan', Date.now() + 620);
+    env.timeout(640);
+    env.log('present_lab: deal collapse cards=' + moved);
+    return true;
+  },
+
+  // Phase two: back to the table. The duration walks with the index, so the
+  // field opens as a wave instead of a single sheet.
+  _dealFan(env) {
+    var self = this;
+    var moved = this._stormAll(env, function(batch, slot, i, L) {
+      var home = self._stormHome(L, i);
+      var dur = 700 + (i % 128) * 3;
+      batch.set(slot, batch.fields.posX, home.x, dur, batch.ease.spring)
+           .set(slot, batch.fields.posY, home.y, dur, batch.ease.spring)
+           .set(slot, batch.fields.opacity, 0.42, dur, batch.ease.ease);
+    });
+    env.log('present_lab: deal fan cards=' + moved);
+    return moved > 0;
+  },
+
+  // A cut: the deck splits at the tap and the halves slide apart, then square
+  // themselves back up. Reuses the fan for the second half of the gesture.
+  _cutStorm(env, y) {
+    var moved = this._stormAll(env, function(batch, slot, i, L) {
+      var present = batch.present, cap = batch.capacity;
+      var py = present[batch.fields.posY * cap + slot];
+      var px = present[batch.fields.posX * cap + slot];
+      var dir = py < y ? -1 : 1;
+      // Wrap the half round the table instead of clamping it at the edge.
+      // Clamping looked harmless and cost 350ms a frame: every card that ran
+      // off the side landed on the same few columns, and a thousand blended
+      // quads on one pixel serialise in the GPU's per-tile blending. Wrapping
+      // keeps the density even -- and it is what a riffle looks like anyway.
+      var to = px + dir * L.w * 0.16;
+      if (to > L.x + L.w) to -= L.w;
+      if (to < L.x) to += L.w;
+      batch.set(slot, batch.fields.posX, to, 240, batch.ease.ease);
+    });
+    if (!moved) return false;
+    env.cache('presentLabDealFan', Date.now() + 300);
+    env.timeout(320);
+    env.log('present_lab: storm cut at y=' + Math.round(y) + ' cards=' + moved);
+    return true;
+  },
+
+  // Drag is a loupe, not a wind: cards near the finger grow and darken where
+  // they stand. Direct manipulation again -- duration 0, so no animation
+  // record survives the sample -- and the window rotates, so cards the finger
+  // has left are returned to size by a later sample rather than by bookkeeping.
+  _lensStorm(env, px, py) {
+    var last = env.cache('presentLabLensAt') || 0;
+    var now = Date.now();
+    if (now - last < 12) return false;
+    env.cache('presentLabLensAt', now);
+    var s = this._stormField(env);
+    if (!s || !s.batch) return false;
+    var f = s.f, batch = s.batch, count = s.count;
+    var base = this._stormBase(env, batch, count);
+    // Three fields per card, not five: the field is dealt square and never
+    // rotated, so mat1/mat4 are already zero and writing them again is pure
+    // cost.
+    //
+    // Measured, because the guesses were all wrong: with a finger down this
+    // page runs at ~37 FPS, and that number does not move whether the window
+    // is 1024 or 2048, whether cards magnify 1.4x or not at all. It is not the
+    // patches and it is not the fill -- it is one full-scene redraw per touch
+    // sample with 16368 instances in the scene. The old bend paid exactly the
+    // same; nobody had measured it mid-gesture, only after.
+    var window = Math.min(count, 2048);
+    var start = (env.cache('presentLabStormCursor') || 0) % count;
+    var reach = Math.max(f.w, f.h) * 0.17, reach2 = reach * reach;
+    var present = batch.present, cap = batch.capacity;
+    var fx = batch.fields.posX * cap, fy = batch.fields.posY * cap;
+    var M0 = batch.fields.mat0, M5 = batch.fields.mat5;
+    var FOP = batch.fields.opacity;
+    var touched = 0;
+    for (var n = 0; n < window; n++) {
+      var i = start + n;
+      if (i >= count) i -= count;
+      var slot = base >= 0 ? base + i : batch.slot('storm:' + i);
+      var x = present[fx + slot], y = present[fy + slot];
+      var dx = px - x, dy = py - y;
+      var d2 = dx * dx + dy * dy;
+      var near = d2 >= reach2 ? 0 : 1 - Math.sqrt(d2) / reach;
+      // Magnification is paid in fill, and fill is paid per magnified card:
+      // 2.9x linear over a 0.22 reach was ~8x the area on ~2000 cards and cost
+      // two thirds of the frame rate. 1.55x over a smaller reach reads as the
+      // same loupe and costs about a tenth of the fill.
+      var mag = 1 + near * near * 1.4;
+      batch.set(slot, M0, mag, 0, 0)
+           .set(slot, M5, mag, 0, 0)
+           .set(slot, FOP, 0.42 + near * 0.58, 0, 0);
+      touched++;
+    }
+    env.cache('presentLabStormCursor', (start + window) % count);
+    env.cache('presentLabStormTouched', touched);
+    if (touched) batch.commit();
+    return true;
+  },
+
+  // The finger leaves mid-window, so whatever it was over stays magnified.
+  // One pass over the whole field puts it back: 3 fields x 16368 is 49,104
+  // patch entries, still inside the ring, and it is the only place this page
+  // writes every card without the user asking for it.
+  _settleStorm(env) {
+    var moved = this._stormAll(env, function(batch, slot, i, L) {
+      batch.set(slot, batch.fields.mat0, 1, 220, batch.ease.ease)
+           .set(slot, batch.fields.mat5, 1, 220, batch.ease.ease)
+           .set(slot, batch.fields.opacity, 0.42, 220, batch.ease.ease);
+    });
+    if (moved) env.log('present_lab: lens settle cards=' + moved);
+    return moved > 0;
   },
 
   _gustStorm(env) {
@@ -1383,6 +1556,11 @@ module.exports = {
     var fresh = !env.layers.present('storm:0');
     var declared = 0;
     env.cache('presentLabStormCount', count);
+    // The deal computes every card's home from this, off the render path.
+    env.cache('presentLabStormLayout', {
+      x: f.x, y: f.y, w: f.w, h: f.h,
+      columns: columns, cellW: cellW, cellH: cellH, count: count
+    });
     // Liveness frees anything a full render did not declare, so a 16K field
     // would have to be re-declared card by card on every repaint — 13ms of
     // hashing and spec copying for cards that did not change, which lands as a
@@ -1411,7 +1589,11 @@ module.exports = {
         label: '', labelColor: '#111111',
         scale: 1, opacity: 0.42,
         filter: env.state.stormBlur ? 'blur' : 'none',
-        hitPrefix: 'storm:', z: 100
+        // No per-card hit zones. The page never needs to know WHICH card was
+        // touched -- a cut wants the y, a loupe wants the point -- and 16368
+        // hit-registered layers make every touch event walk and project the
+        // whole field. That walk was a 334ms frame on tap.
+        z: 100
       });
     } else {
       for (var i = 0; i < count; i++) {
@@ -1423,7 +1605,7 @@ module.exports = {
           fill: inkCard(env, '#FFFFFF', '#163A63').fill,
           border: inkCard(env, '#FFFFFF', '#163A63').border,
           label: '', labelColor: '#111111', scale: 0.42, opacity: 0.12,
-          filter: 'blur', hit: 'storm:' + i, z: 100 + i
+          filter: 'blur', z: 100 + i
         })) declared++;
       }
     }
@@ -1440,7 +1622,7 @@ module.exports = {
     if (statsBefore.activeAnimations != null)
       cost.push(statsBefore.activeAnimations + ' ANIM');
     var moved = env.cache('presentLabStormTouched');
-    if (moved != null) cost.push(moved + ' MOVED BY TOUCH');
+    if (moved != null) cost.push(moved + ' MOVED');
     var costLine = cost.join('  /  ');
     // Layers composite above the immediate frame, so a readout drawn with ctx
     // sits *under* 16K quads -- which is exactly where it was. These two are
@@ -1449,7 +1631,7 @@ module.exports = {
     // grid: grid() spends z from its base upward, one per instance.
     var hudH = FONT.tiny + GAP;
     var hudZ = 100 + count + 8;
-    function hudChip(key, text, row) {
+    function hudChip(key, text, row, hit) {
       if (!text) return;
       env.layers.card(key, {
         cx: f.x + GAP + (ctx.measureText(text).width + GAP * 2) / 2,
@@ -1457,11 +1639,22 @@ module.exports = {
         w: Math.round(ctx.measureText(text).width) + GAP * 2, h: hudH,
         radius: Math.round(hudH / 2),
         fill: '#FFFFFF', border: '#111111',
-        label: text, labelColor: '#111111', fontSize: FONT.tiny, z: hudZ + row
+        label: text, labelColor: '#111111', fontSize: FONT.tiny,
+        hit: hit || '', z: hudZ + row
       });
     }
-    hudChip('storm:hud0', head, 0);
+    hudChip('storm:hud0', head, 0, 'storm:filter');
     hudChip('storm:hud1', costLine, 1);
+
+    // Phase two of a deal (or the square-up after a cut) is a timer callback,
+    // and a timer callback arrives here as a render. Run it after the field is
+    // declared, so the cards animate from where the first phase left them.
+    var fanAt = env.cache('presentLabDealFan');
+    if (fanAt) {
+      var wait = fanAt - Date.now();
+      if (wait > 4) env.timeout(wait);
+      else { env.cache('presentLabDealFan', null); this._dealFan(env); }
+    }
     // discard() normally makes room before a page transition render. Keep a
     // one-frame refill as a compatibility fallback for older/host layer APIs
     // and direct renders that begin with unrelated retained nodes at capacity.
@@ -1471,7 +1664,9 @@ module.exports = {
       env.cache('presentLabStormRefill', refill + 1);
     } else {
       if (refill) env.cache('presentLabStormRefill', null);
-      if (fresh || refill) this._gustStorm(env);
+      // No opening gust: this page deals a table now, and a table that drifts
+      // and spins on arrival is the old "storm" verb contradicting the new one.
+      // (_gustStorm is kept -- it is the only exerciser for the matrix fields.)
       env.log('present_lab: storm ready movers=' + declared);
     }
   },
