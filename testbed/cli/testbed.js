@@ -388,6 +388,134 @@ async function loadIcons() {
 // A device-only surface (the WebView overlay, the declarative layer stage).
 // Named members answer honestly; everything else is a no-op returning false, so
 // a widget that probes an API this harness doesn't model still renders.
+// A stand-in for the C layer engine. It is not an animator: `to()` jumps a node
+// straight to its target, which is exactly the settled frame a static preview
+// wants. Everything a widget can declare -- cards, grids, painted textures --
+// is recorded and composited after render(), so layer-driven apps (present_lab,
+// anything using env.ui) are previewable off-device instead of rendering as a
+// bare immediate-mode stage.
+function makeLayerStage() {
+  const nodes = new Map();
+  const textures = new Map();
+  let nextTexture = 1;
+
+  function merge(key, spec) {
+    const prior = nodes.get(key) || { z: 0, opacity: 1, scale: 1, rotation: 0 };
+    const next = Object.assign({}, prior);
+    for (const k in spec) if (spec[k] !== undefined) next[k] = spec[k];
+    next.order = prior.order !== undefined ? prior.order : nodes.size;
+    nodes.set(key, next);
+    return next;
+  }
+
+  const api = {
+    card(key, spec) { merge(String(key), spec || {}); return true; },
+    to(key, spec) {
+      const n = nodes.get(String(key));
+      if (!n) return false;
+      // duration/ease describe time, which a still frame does not have.
+      const { duration, ease, ...fields } = spec || {};
+      merge(String(key), fields);
+      return true;
+    },
+    present(key) { const n = nodes.get(String(key)); return n ? Object.assign({}, n) : null; },
+    model(key) { return api.present(key); },
+    grid(prefix, count, opts) {
+      const o = opts || {}, columns = Math.max(1, o.columns || 1);
+      for (let i = 0; i < count; i++) {
+        const col = i % columns, row = Math.floor(i / columns);
+        merge(prefix + i, Object.assign({}, o, {
+          cx: (o.x || 0) + (col + 0.5) * (o.cellW || o.w || 1),
+          cy: (o.y || 0) + (row + 0.5) * (o.cellH || o.h || 1),
+          hit: o.hitPrefix ? o.hitPrefix + i : '',
+          z: (o.z || 0) + i
+        }));
+      }
+      return count;
+    },
+    keep(prefix) {
+      let n = 0;
+      for (const key of nodes.keys()) if (key.indexOf(prefix) === 0) n++;
+      return n;
+    },
+    discard(prefix) {
+      let n = 0;
+      for (const key of [...nodes.keys()]) if (key.indexOf(prefix) === 0) { nodes.delete(key); n++; }
+      return n;
+    },
+    configure() { return true; },
+    paint(w, h, draw, prior) {
+      const tw = Math.max(1, Math.round(w)), th = Math.max(1, Math.round(h));
+      const tex = createCanvas(tw, th);
+      const tctx = makeCtx(tex);
+      try { draw(tctx); } catch (e) { console.log('  [layers.paint]', e.message); }
+      const id = prior && textures.has(prior) ? prior : nextTexture++;
+      textures.set(id, tex);
+      return id;
+    },
+    texture() { return 0; },
+    useTexture(key, id) {
+      const n = nodes.get(String(key));
+      if (!n || !textures.has(id)) return false;
+      n.texture = id;
+      return true;
+    },
+    stats() { return { count: nodes.size, capacity: 0, gpu: 0, fps: 0 }; },
+    settling() { return false; },
+    whenIdle() {},
+    hitTest() { return null; }
+  };
+
+  // Composite in declared z order onto the frame the widget just drew.
+  api._composite = function(canvas) {
+    const c = canvas.getContext('2d');
+    const list = [...nodes.values()].filter(n => n.w > 0 && n.h > 0);
+    list.sort((a, b) => (a.z || 0) - (b.z || 0) || a.order - b.order);
+    for (const n of list) {
+      c.save();
+      c.globalAlpha = n.opacity == null ? 1 : n.opacity;
+      c.translate(n.cx || 0, n.cy || 0);
+      if (n.rotation) c.rotate((n.rotation * Math.PI) / 180);
+      const s = n.scale == null ? 1 : n.scale;
+      if (s !== 1) c.scale(s, s);
+      const x = -n.w / 2, y = -n.h / 2;
+      const tex = n.texture && textures.get(n.texture);
+      if (tex) {
+        c.drawImage(tex, x, y, n.w, n.h);
+      } else {
+        const r = Math.min(n.radius || 0, n.w / 2, n.h / 2);
+        c.beginPath(); c.roundRect(x, y, n.w, n.h, r);
+        c.fillStyle = n.border || n.fill || '#FFFFFF'; c.fill();
+        c.beginPath();
+        c.roundRect(x + 3, y + 3, Math.max(0, n.w - 6), Math.max(0, n.h - 6), Math.max(0, r - 3));
+        c.fillStyle = n.fill || '#FFFFFF'; c.fill();
+        if (n.label) {
+          c.fillStyle = n.labelColor || '#111111';
+          c.textBaseline = 'top';
+          c.font = `${n.fontSize || 24}px "VibeDefault"`;
+          const m = c.measureText(n.label);
+          c.fillText(n.label, -m.width / 2, -(n.fontSize || 24) * 0.6);
+        }
+      }
+      c.restore();
+    }
+    return list.length;
+  };
+
+  // `buffer` and `gl` are shared-memory surfaces this harness does not model.
+  // They must read as absent rather than as a no-op: the stdlib checks for the
+  // member and takes its own fallback path, but a function returning false
+  // would be called and then dereferenced.
+  return new Proxy(api, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      if (typeof prop !== 'string') return undefined;
+      if (prop === 'buffer' || prop === 'gl') return undefined;
+      return function() { return false; };
+    }
+  });
+}
+
 function headlessStub(named) {
   return new Proxy(named, {
     get(target, prop) {
@@ -498,7 +626,11 @@ function makeEnv(ctx, canvas, widgetState, params) {
     // Headless: the browser overlay, PTY and declarative layer stage are all
     // device-side. Widgets that ask still render -- they just see "nothing here".
     web: headlessStub({ url() { return ''; }, title() { return ''; } }),
-    layers: headlessStub({}),
+    // One stage per render session: init(), onInput() and render() all declare
+    // into the same set of layers, exactly as they do on device.
+    layers: makeEnv._stage || (makeEnv._stage = makeLayerStage()),
+    // The bridge hands widgets the stdlib's `ui` object under env.ui.
+    ui: globalThis.ui,
     termStart() {}, termWrite() {}, termPaste() {}, termKey() {}, termCtrl() {},
     termAlive() { return false; }, termKill() {}, termResize() {}, termScroll() {},
     termGetLines() { return { lines: [], attrs: [] }; },
@@ -684,6 +816,9 @@ async function loadStdlib() {
 async function renderScenario(widget, spec, widgetState, inputOverrides, outName, stateOverrides) {
   const params = widget.params ? Object.assign({}, widget.params) : {};
   const MAX_PASSES = 6;
+  // Fresh stage per scenario: layers are process-lifetime on device, but two
+  // widgets rendered by one CLI run are two separate app lifetimes.
+  makeEnv._stage = makeLayerStage();
   let canvas, ctx;
   let inputDispatched = false;
 
@@ -725,6 +860,13 @@ async function renderScenario(widget, spec, widgetState, inputOverrides, outName
     if (widget.render) {
       widget.render(ctx, env);
     }
+    // The runtime reconciles layout() into the same stage after render, so a
+    // declarative page (env.ui) shows its cards instead of an empty frame.
+    if (typeof widget.layout === 'function' && typeof globalThis._reconcileLayerTree === 'function') {
+      try { globalThis._reconcileLayerTree(widget.layout(env), env); }
+      catch (e) { console.log('  [layout]', e.message); }
+    }
+    if (makeEnv._stage) makeEnv._stage._composite(canvas);
     allPending.push(...env._pendingHttp);
 
     // Check for pending HTTP requests

@@ -11,30 +11,158 @@
 
 var DEMOS = [
   { title: 'Catch', action: 'Retarget',
-    copy: 'Tap a drifting card. Retarget jumps every crosshair now; the cards keep travelling.' },
+    copy: 'Tap a card in flight. Retarget picks new slots now; the cards keep travelling.' },
   { title: 'Shuffle', action: 'Shuffle',
-    copy: 'Tap two cards to swap them. Keys hold identity, so reordering costs no repaint.' },
+    copy: 'Tap two stacks to swap them. Keys hold identity, so reordering costs no repaint.' },
   { title: 'Storm', action: 'Stress',
     copy: 'Drag to bend the field, tap to burst it. Stress toggles a real 25-tap filter.' },
   { title: 'Portal', action: 'Warp',
     copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
 ];
 
+// A compositor demo only means anything if the things it moves are the things
+// a real app moves. Every travelling object here is an ordinary playing card
+// -- rank in the corners, pips in the middle, a lattice back -- painted once
+// into a texture and thereafter moved, spun and scaled entirely in C.
+var SUITS = ['\u2660', '\u2665', '\u2666', '\u2663'];
+
+function suitIsRed(s) { return s === 1 || s === 2; }
+
 var CATCH_CARDS = [
-  { key: 'signal', label: 'SIGNAL', fill: '#DCEBFF', border: '#163A63' },
-  { key: 'pulse',  label: 'PULSE',  fill: '#FFE4CF', border: '#7A3214' },
-  { key: 'drift',  label: 'DRIFT',  fill: '#DEF3DE', border: '#245B2A' },
-  { key: 'echo',   label: 'ECHO',   fill: '#F1E3FF', border: '#56306E' },
-  { key: 'trace',  label: 'TRACE',  fill: '#FFF3C4', border: '#6B5310' }
+  { key: 'as', rank: 'A',  suit: 0 },
+  { key: 'kh', rank: 'K',  suit: 1 },
+  { key: 'qd', rank: 'Q',  suit: 2 },
+  { key: 'jc', rank: 'J',  suit: 3 },
+  { key: '7h', rank: '7',  suit: 1 }
 ];
+
+function catchLabel(c) { return c.rank + SUITS[c.suit]; }
 
 var DECK_IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
-var DECK_COLORS = {
-  A: ['#DCEBFF', '#163A63'], B: ['#FFE4CF', '#7A3214'],
-  C: ['#DEF3DE', '#245B2A'], D: ['#F1E3FF', '#56306E'],
-  E: ['#FFF3C4', '#6B5310'], F: ['#E2EFF0', '#14494F']
+// Each shuffle slot is a stack: two cards face down and the one you can read on
+// top. The id is the layer key and never changes; only the slot it sits in does.
+var DECK_STACKS = {
+  A: { rank: 'A',  suit: 0 }, B: { rank: 'K',  suit: 1 },
+  C: { rank: 'Q',  suit: 2 }, D: { rank: 'J',  suit: 3 },
+  E: { rank: '10', suit: 0 }, F: { rank: '8',  suit: 2 }
 };
+
+// Red suits have no ink on e-ink, so the glyph is printed black and then hatched
+// with white -- the same trick solitaire uses. On a colour panel it is just red.
+function drawSuitInk(ctx, env, ch, x, y, red) {
+  if (!red) { ctx.setColor('#111111'); ctx.fillText(ch, x, y); return; }
+  if (!isEinkSlow(env)) {
+    ctx.setColor('#B23A2E'); ctx.fillText(ch, x, y); ctx.setColor('#111111'); return;
+  }
+  var m = ctx.measureText(ch);
+  ctx.setColor('#111111'); ctx.fillText(ch, x, y);
+  ctx.clip(x, y, m.width, m.height);
+  ctx.setColor('#FFFFFF');
+  for (var d = -m.height; d < m.width; d += 3)
+    ctx.drawLine(x + d, y, x + d + m.height, y + m.height);
+  ctx.unclip();
+  ctx.setColor('#111111');
+}
+
+function drawPip(ctx, env, suit, cx, cy, size) {
+  ctx.setFont(size);
+  var ch = SUITS[suit], m = ctx.measureText(ch);
+  drawSuitInk(ctx, env, ch, Math.round(cx - m.width / 2), Math.round(cy - m.height / 2),
+              suitIsRed(suit));
+}
+
+// Pip field for a number card: two columns, plus a centre column when the rank
+// is odd -- close enough to a real face that nobody reads it as an abstract box.
+function drawPips(ctx, env, card, x, y, w, h) {
+  var n = parseInt(card.rank, 10);
+  var rows = Math.ceil(n / 2);
+  // The pip field lives inside the corner indices, so a ten has to give up pip
+  // size rather than borrow the space its own rank is printed in.
+  var size = Math.max(8, Math.round(Math.min(w * 0.28, (h / rows) * 0.78)));
+  var colL = x + w * 0.30, colR = x + w * 0.70;
+  var top = y + h * 0.12, span = h * 0.76;
+  var pairs = Math.floor(n / 2);
+  for (var i = 0; i < pairs; i++) {
+    var py = top + (pairs === 1 ? span / 2 : span * (i / (pairs - 1 || 1)));
+    drawPip(ctx, env, card.suit, colL, py, size);
+    drawPip(ctx, env, card.suit, colR, py, size);
+  }
+  if (n % 2) drawPip(ctx, env, card.suit, x + w / 2, top + span / 2, size);
+  return rows;
+}
+
+function drawCardFace(ctx, env, card, x, y, w, h) {
+  var r = Math.max(4, Math.round(w * 0.10));
+  ctx.setColor('#111111');
+  ctx.fillRoundRect(x, y, w, h, r);
+  ctx.setColor('#FFFFFF');
+  ctx.fillRoundRect(x + 2, y + 2, w - 4, h - 4, Math.max(2, r - 2));
+
+  var red = suitIsRed(card.suit);
+  var corner = Math.max(10, Math.round(h * 0.16));
+  var inset = Math.max(3, Math.round(w * 0.08));
+  ctx.setFont(corner);
+  var rm = ctx.measureText(card.rank);
+  ctx.setColor(red && !isEinkSlow(env) ? '#B23A2E' : '#111111');
+  ctx.fillText(card.rank, x + inset, y + inset);
+  ctx.setColor('#111111');
+  ctx.setFont(Math.round(corner * 0.8));
+  drawSuitInk(ctx, env, SUITS[card.suit], x + inset, y + inset + corner, red);
+
+  // Mirrored corner, bottom right -- the engine rotates the whole card, so this
+  // is the only place the second index can come from.
+  ctx.setFont(corner);
+  ctx.setColor(red && !isEinkSlow(env) ? '#B23A2E' : '#111111');
+  ctx.fillText(card.rank, x + w - inset - rm.width, y + h - inset - corner * 1.85);
+  ctx.setColor('#111111');
+  ctx.setFont(Math.round(corner * 0.8));
+  drawSuitInk(ctx, env, SUITS[card.suit], x + w - inset - rm.width,
+              y + h - inset - Math.round(corner * 0.85), red);
+
+  // The court frame has to clear both corner indices, which are corner + suit
+  // tall -- a flat 0.6 box printed straight through the K.
+  var fx = x + w * 0.26, fy = y + h * 0.27, fw = w * 0.48, fh = h * 0.46;
+  if (/^[AJQK]$/.test(card.rank)) {
+    if (card.rank !== 'A') {
+      ctx.setColor('#111111');
+      ctx.setLineWidth(Math.max(2, Math.round(w * 0.02)));
+      ctx.strokeRect(fx, fy, fw, fh);
+      ctx.setLineWidth(1);
+    }
+    drawPip(ctx, env, card.suit, x + w / 2, y + h / 2,
+            Math.max(14, Math.round(w * (card.rank === 'A' ? 0.62 : 0.40))));
+  } else {
+    drawPips(ctx, env, card, fx, fy, fw, fh);
+  }
+}
+
+function drawCardBack(ctx, env, x, y, w, h) {
+  var r = Math.max(4, Math.round(w * 0.10));
+  ctx.setColor('#111111');
+  ctx.fillRoundRect(x, y, w, h, r);
+  ctx.setColor('#FFFFFF');
+  ctx.setLineWidth(2);
+  ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
+  var step = Math.max(6, Math.round(w * 0.14));
+  ctx.clip(x + 6, y + 6, w - 12, h - 12);
+  for (var d = -h; d < w; d += step) {
+    ctx.drawLine(x + d, y, x + d + h, y + h);
+    ctx.drawLine(x + d, y + h, x + d + h, y);
+  }
+  ctx.unclip();
+  ctx.setLineWidth(1);
+  ctx.setColor('#111111');
+}
+
+// A card-shaped slot: what the model says, drawn where the card is going.
+function drawCardSlot(ctx, x, y, w, h, strong) {
+  var r = Math.max(4, Math.round(w * 0.10));
+  ctx.setLineWidth(strong ? Math.max(2, RULE) : 2);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineWidth(1);
+  return r;
+}
 
 // The declarative deck's layers are keyed by their component path, not by the
 // node key, so its page prefix is the tree root rather than 'deck:'.
@@ -308,20 +436,22 @@ module.exports = {
   },
 
   // ---- 1. Catch -----------------------------------------------------------
-  // MODEL is the crosshair, PRESENT is the card. Retarget jumps every
-  // crosshair on the same frame the cards are still travelling, so the split
-  // is something you watch rather than something the copy claims.
+  // MODEL is the empty slot, PRESENT is the card. Retarget moves the slots on
+  // the same frame the cards are still in the air, so the split is something
+  // you watch rather than something the copy claims.
 
-  // Height of the legend + score strip at the top of the catch stage. The docks
-  // used to be placed as a flat fraction of the frame, so the top crosshair's
-  // circle reached up through the score line.
+  // Height of the legend + score strip at the top of the catch stage. The slots
+  // used to be placed as a flat fraction of the frame, so the top one reached
+  // up through the score line.
   _catchHeaderH() { return GAP + FONT.tiny + GAP + FONT.section + GAP; },
 
   _catchDocks(env) {
     var f = this._frame(env);
     var top = this._catchHeaderH();
     var size = this._catchSize(env);
-    var pad = Math.round(size.w * 0.5 + size.h * 0.22);   // widest ring + its tick
+    // Slots are card-shaped now, so the band has to keep half a card clear on
+    // every side -- a card parked on the top slot must not reach the score.
+    var pad = Math.round(size.h * 0.5 + GAP);
     var bandY = f.y + top + pad;
     var bandH = Math.max(0, f.h - top - pad * 2 - FONT.tiny - GAP);
     return [
@@ -343,10 +473,38 @@ module.exports = {
     return t;
   },
 
+  // Playing-card proportions (2.5 x 3.5), capped so five of them plus their
+  // slots still fit the stage on the small panel.
   _catchSize(env) {
     var f = this._frame(env);
-    var w = clamp(Math.round(f.w * 0.21), 130, 210);
-    return { w: w, h: Math.round(w * 0.56) };
+    // The bounds are dpi-scaled: a flat 132px cap left the cards reading as
+    // tokens on the 1084px panel, which is the opposite of the point.
+    var w = clamp(Math.round(f.w * 0.20), uiSize(74, env), uiSize(132, env));
+    var h = Math.round(w * 1.4);
+    var maxH = Math.round((f.h - this._catchHeaderH()) * 0.30);
+    if (h > maxH && maxH > 40) { h = maxH; w = Math.round(h / 1.4); }
+    return { w: w, h: h };
+  },
+
+  // Card faces are painted once into a texture and shared by every layer that
+  // shows the same card at the same size; the engine refcounts them. A remembered
+  // handle can outlive the engine (JSC teardown, .so swap), and binding is what
+  // reports that -- so a failed bind means repaint, not an empty card.
+  _faceTexture(env, layerKey, card, w, h) {
+    if (!env.layers || !env.layers.paint || !env.layers.useTexture) return;
+    var faces = env.cache('presentLabFaces') || {};
+    var sig = card.rank + card.suit + '@' + w + 'x' + h;
+    var id = faces[sig];
+    if (id && !env.layers.useTexture(layerKey, id)) id = 0;
+    if (!id) {
+      id = env.layers.paint(w, h, function(c) {
+        drawCardFace(c, env, card, 0, 0, w, h);
+      }, 0);
+      if (!id) return;
+      faces[sig] = id;
+      env.cache('presentLabFaces', faces);
+    }
+    env.layers.useTexture(layerKey, id);
   },
 
   _sendCatch(env, i, dock, caught) {
@@ -685,29 +843,55 @@ module.exports = {
         var n = (env.cache('presentLabDeckRepaints') || 0) + 1;
         env.cache('presentLabDeckRepaints', n);
         ctx.clear(inkBg(env, '#F4F1EA')); ctx.setColor(inkGuide(env, '#D1CCC1'));
-        for (var x = 0; x < f.w; x += Math.max(32, Math.round(f.w / 12)))
-          ctx.drawLine(x, 0, f.w - x, f.h);
+        // Parallel diagonals read as felt; the starburst they replaced pointed
+        // at nothing and pulled the eye off the table.
+        var step = Math.max(28, Math.round(f.w / 10));
+        for (var x = -f.h; x < f.w; x += step) ctx.drawLine(x, 0, x + f.h, f.h);
         ctx.setColor(inkMuted(env, '#8A8479')); ctx.setFont(FONT.tiny);
         ctx.fillText('CPU CANVAS REPAINTS  ' + n, GAP, GAP);
       }
     }).transition(env.ui.FADE)];
 
-    var cols = 2, cardW = Math.round(f.w * 0.36), cardH = Math.round(cardW * 0.56);
+    // Six stacks on the felt: two face down and a readable card on top. The
+    // stack is a painted texture (deps = its own identity + selection), so a
+    // reorder moves textures the C engine already holds and repaints nothing.
+    var cols = 2, rows = Math.ceil(order.length / cols);
+    var band = f.h * 0.80, cellH = Math.floor(band / rows);
+    var depth = Math.max(5, Math.round(f.h * 0.011));
+    var cardW = Math.min(Math.round(f.w * 0.32),
+                         Math.round((cellH - depth * 2 - GAP * 2) / 1.4));
+    cardW = Math.max(48, cardW);
+    var cardH = Math.round(cardW * 1.4);
+    var itemW = cardW + depth * 2, itemH = cardH + depth * 2;
     for (var i = 0; i < order.length; i++) {
-      var id = order[i], c = DECK_COLORS[id] || DECK_COLORS.A;
+      var id = order[i], face = DECK_STACKS[id] || DECK_STACKS.A;
       var col = i % cols, row = Math.floor(i / cols);
-      var cx = f.x + f.w * (col ? 0.72 : 0.28);
-      var cy = f.y + f.h * (0.22 + row * 0.26);
+      var cx = f.x + f.w * (col ? 0.70 : 0.30);
       var picked = sel === id;
-      kids.push(env.ui.text('KEY ' + id, {
+      // A picked stack lifts off the table -- the engine animates the move, so
+      // selection is a position, not a colour swap that would cost the face.
+      var cy = f.y + f.h * 0.14 + cellH * (row + 0.5) - (picked ? depth * 3 : 0);
+      kids.push(env.ui.canvas({
         key: 'deck:' + id,
-        x: Math.round(cx - cardW / 2), y: Math.round(cy - cardH / 2),
-        w: cardW, h: cardH,
-        fill: picked ? '#111111' : inkCard(env, c[0], c[1]).fill,
-        border: inkCard(env, c[0], c[1]).border,
-        color: picked ? '#FFFFFF' : '#111111',
-        radius: 22, fontSize: FONT.small, z: 20 + i,
-        deps: [id, picked], transition: env.ui.SPRING
+        x: Math.round(cx - itemW / 2), y: Math.round(cy - itemH / 2),
+        w: itemW, h: itemH, z: 20 + i,
+        deps: [id, picked, cardW],
+        draw: (function(stackFace, isPicked) {
+          return function(c) {
+            drawCardBack(c, env, depth * 2, 0, cardW, cardH);
+            drawCardBack(c, env, depth, depth, cardW, cardH);
+            drawCardFace(c, env, stackFace, 0, depth * 2, cardW, cardH);
+            if (isPicked) {
+              // Selection is a lift ring around the whole stack, not a colour
+              // swap: on e-ink a filled card would lose its own face.
+              c.setColor('#111111');
+              c.setLineWidth(Math.max(3, RULE));
+              c.strokeRect(1, 1, cardW + depth * 2 - 2, cardH + depth * 2 - 2);
+              c.setLineWidth(1);
+            }
+          };
+        })(face, picked),
+        transition: env.ui.SPRING
       }).enter({ x: i % 2 ? -160 : 160, scale: 0.7, duration: 520, ease: 'spring' })
         .exit({ y: 100, scale: 0.6, duration: 280, ease: 'ease' })
         .on({ tap: (function(cardId) {
@@ -717,10 +901,12 @@ module.exports = {
 
     // Only this badge names the move count, so only this one layer repaints
     // when the deck reorders. The felt backdrop keeps its first texture.
+    // Top right, out of the stacks' way: the bottom row of a six-stack table
+    // reaches within a card of the stage floor.
     kids.push(env.ui.text('REORDERS  ' + moves, {
       key: 'deck:badge',
-      x: Math.round(f.x + f.w / 2 - 110), y: Math.round(f.y + f.h - 66),
-      w: 220, h: 46, fill: '#111111', border: '#111111', color: '#FFFFFF',
+      x: Math.round(f.x + f.w - uiSize(210, env) - GAP), y: Math.round(f.y + GAP),
+      w: uiSize(210, env), h: Math.round(FONT.tiny * 2.2), fill: '#111111', border: '#111111', color: '#FFFFFF',
       radius: 23, fontSize: FONT.tiny, z: 60, deps: [moves]
     }));
 
@@ -1017,21 +1203,20 @@ module.exports = {
     var targets = this._catchTargets(env);
     var size = this._catchSize(env);
 
-    // Every radius is derived from the card size: a crosshair smaller than the
-    // card parked on it is a crosshair nobody can see.
-    ctx.setLineWidth(Math.max(2, Math.round(RULE * 0.7)));
-    ctx.setColor(inkGuide(env, '#DBDBD5'));
+    // The table: an empty card slot at every dock, exactly the size of the card
+    // that can land on it.
+    ctx.setColor(inkGuide(env, '#C8C8C2'));
     for (var d = 0; d < docks.length; d++)
-      ctx.drawCircle(docks[d].x, docks[d].y, Math.round(size.h * 0.4));
+      drawCardSlot(ctx, Math.round(docks[d].x - size.w / 2),
+                   Math.round(docks[d].y - size.h / 2), size.w, size.h, false);
 
-    // MODEL crosshairs: where each card is headed right now. Retarget moves
-    // these on one frame while the retained cards are still in flight.
+    // MODEL: the slot each card is headed for right now. Retarget moves these
+    // on one frame while the retained cards are still in flight.
     ctx.setColor('#111111');
     ctx.setFont(FONT.tiny);
-    var tick = Math.round(size.h * 0.22);
-    // Two cards can be headed for the same dock (or adjacent ones), which used
-    // to overprint PULSE on DRIFT. Keep the boxes we've already placed and
-    // nudge a colliding label down a line at a time.
+    // Two cards can be headed for the same slot, which used to overprint their
+    // labels. Keep the boxes we've already placed and nudge a colliding label
+    // down a line at a time.
     var labelBoxes = [];
     function placeLabel(cx, cy, w, hgt) {
       for (var pass = 0; pass < 6; pass++) {
@@ -1047,33 +1232,23 @@ module.exports = {
       labelBoxes.push({ x: cx - w / 2, y: cy, w: w, h: hgt });
       return cy;
     }
-    // Each card's crosshair is a little larger than the last so they read as
-    // distinct, but the growth has to stop before neighbouring rings intersect.
-    var minSep = Infinity;
-    for (var a = 0; a < docks.length; a++) {
-      for (var b2 = a + 1; b2 < docks.length; b2++) {
-        var dx = docks[a].x - docks[b2].x, dy = docks[a].y - docks[b2].y;
-        minSep = Math.min(minSep, Math.sqrt(dx * dx + dy * dy));
-      }
-    }
-    var rBase = size.w * 0.46;
-    var rCap = Math.max(rBase, minSep * 0.46);
+    // A targeted slot is drawn heavier and named, so an empty slot and a claimed
+    // one are different things on the table.
     for (var i = 0; i < CATCH_CARDS.length; i++) {
       var t = docks[targets[i] % docks.length];
-      var r = Math.round(Math.min(rCap, rBase + i * size.h * 0.11));
-      ctx.drawCircle(t.x, t.y, r);
-      ctx.drawLine(t.x - r - tick, t.y, t.x - r + tick / 2, t.y);
-      ctx.drawLine(t.x + r - tick / 2, t.y, t.x + r + tick, t.y);
-      ctx.drawLine(t.x, t.y - r - tick, t.x, t.y - r + tick / 2);
-      var lm = ctx.measureText(CATCH_CARDS[i].label);
-      var ly = placeLabel(t.x, t.y + r + GAP, lm.width + GAP, FONT.tiny);
-      ctx.fillText(CATCH_CARDS[i].label, t.x - lm.width / 2, ly);
+      var sx = Math.round(t.x - size.w / 2), sy = Math.round(t.y - size.h / 2);
+      ctx.setColor('#111111');
+      drawCardSlot(ctx, sx, sy, size.w, size.h, true);
+      var label = catchLabel(CATCH_CARDS[i]);
+      var lm = ctx.measureText(label);
+      var ly = placeLabel(t.x, sy + size.h + Math.round(GAP / 2), lm.width + GAP, FONT.tiny);
+      ctx.fillText(label, t.x - lm.width / 2, ly);
     }
     ctx.setLineWidth(1);
 
     ctx.setFont(FONT.tiny);
     ctx.setColor(inkMuted(env, '#77716A'));
-    ctx.fillText('MODEL = CROSSHAIR   PRESENT = CARD', f.x + GAP, f.y + GAP);
+    ctx.fillText('MODEL = SLOT   PRESENT = CARD', f.x + GAP, f.y + GAP);
     ctx.setColor('#111111');
     ctx.setFont(FONT.section);
     var score = 'CAUGHT ' + (env.state.catches || 0);
@@ -1083,14 +1258,17 @@ module.exports = {
     for (var n = 0; n < CATCH_CARDS.length; n++) {
       var c = CATCH_CARDS[n];
       var start = docks[(n + 2) % docks.length];
-      env.layers.card('catch:' + c.key, {
+      var key = 'catch:' + c.key;
+      env.layers.card(key, {
         cx: start.x, cy: start.y,
-        w: size.w, h: size.h, radius: 22,
-        fill: inkCard(env, c.fill, c.border).fill,
-        border: inkCard(env, c.fill, c.border).border,
-        label: c.label, labelColor: '#111111', fontSize: Math.round(size.h * 0.24),
-        hit: 'catch:' + c.key, z: 20 + n
+        w: size.w, h: size.h, radius: Math.max(4, Math.round(size.w * 0.10)),
+        fill: '#FFFFFF', border: '#111111',
+        label: '', labelColor: '#111111', fontSize: FONT.small,
+        hit: key, z: 20 + n
       });
+      // The declared card is only the shape; the face is a painted texture, so
+      // what flies across the table is a real ace of spades and not a chip.
+      this._faceTexture(env, key, c, size.w, size.h);
     }
     if (fresh) this._retargetCatch(env);
   },
@@ -1165,7 +1343,11 @@ module.exports = {
       declared = env.layers.grid('storm:', count, {
         x: f.x, y: f.y, columns: columns, cellW: cellW, cellH: cellH,
         w: tileW, h: tileH, radius: 3,
-        fill: '#DCEBFF', border: '#163A63', label: '', labelColor: '#111111',
+        // Miniature card faces, so the stress field is a blizzard of the same
+        // objects the other pages deal one at a time.
+        fill: inkCard(env, '#FFFFFF', '#163A63').fill,
+        border: inkCard(env, '#FFFFFF', '#163A63').border,
+        label: '', labelColor: '#111111',
         scale: 1, opacity: 0.42,
         filter: env.state.stormBlur ? 'blur' : 'none',
         hitPrefix: 'storm:', z: 100
@@ -1177,7 +1359,8 @@ module.exports = {
           cx: f.x + (c + 0.5) * cellW,
           cy: f.y + (r + 0.5) * cellH,
           w: tileW, h: tileH, radius: 18,
-          fill: '#DCEBFF', border: '#163A63',
+          fill: inkCard(env, '#FFFFFF', '#163A63').fill,
+          border: inkCard(env, '#FFFFFF', '#163A63').border,
           label: '', labelColor: '#111111', scale: 0.42, opacity: 0.12,
           filter: 'blur', hit: 'storm:' + i, z: 100 + i
         })) declared++;

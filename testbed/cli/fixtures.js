@@ -171,6 +171,17 @@ export default {
     ]
   },
 
+  // Four pages, one stage: the layer engine is what moves them, so each page
+  // is its own scenario rather than one frame of whichever page was last open.
+  "app.present_lab@full()": {
+    __scenarios: [
+      { name: "catch", state: {}, after_init: { demoPage: 0, catches: 3 } },
+      { name: "shuffle", state: {}, after_init: { demoPage: 1, deckMoves: 2, deckSel: "C" } },
+      { name: "storm", state: {}, after_init: { demoPage: 2 } },
+      { name: "portal", state: {}, after_init: { demoPage: 3 } },
+    ]
+  },
+
   "app.paperciv@full()": {
     __scenarios: [
       { name: "map", state: {} },
