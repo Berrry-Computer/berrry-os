@@ -15,7 +15,7 @@ var DEMOS = [
   { title: 'Shuffle', action: 'Shuffle',
     copy: 'Tap two stacks to swap them. Keys hold identity, so reordering costs no repaint.' },
   { title: 'Storm', action: 'Deal',
-    copy: 'Deal collapses 16368 cards into one stack and fans them back. Drag is a loupe; tap cuts the deck.' },
+    copy: 'Deal collapses the table into one stack and fans it back. Drag is a loupe, tap cuts the deck, and the readout toggles the 16368-card stress run.' },
   { title: 'Portal', action: 'Warp',
     copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
 ];
@@ -37,6 +37,15 @@ var CATCH_CARDS = [
 ];
 
 function catchLabel(c) { return c.rank + SUITS[c.suit]; }
+
+// A full deck, in dealing order. The storm table walks this, so a card in the
+// field is a real card and repeats only after 52 of them.
+var DECK_FACES = (function() {
+  var ranks = ['A','2','3','4','5','6','7','8','9','10','J','Q','K'], out = [];
+  for (var st = 0; st < 4; st++)
+    for (var r = 0; r < ranks.length; r++) out.push({ rank: ranks[r], suit: st });
+  return out;
+})();
 
 // Module scope, not env.cache: an engine handle (texture, GL program, buffer,
 // surface) is only valid for the engine that minted it. env.cache deliberately
@@ -713,6 +722,10 @@ module.exports = {
   // with room to spare; the cost lands as live animation records in C, and the
   // readout says how many. This is the page's actual claim, performed.
 
+  // Resting opacity depends on the density: a quad field reads as weather at
+  // 0.42, but a card you are meant to read has to be opaque.
+  _stormRest(env) { return env.state.stormBlur ? 0.42 : 1; },
+
   _stormHome(L, i) {
     return { x: L.x + (i % L.columns + 0.5) * L.cellW,
              y: L.y + (Math.floor(i / L.columns) + 0.5) * L.cellH };
@@ -767,13 +780,13 @@ module.exports = {
   // Phase two: back to the table. The duration walks with the index, so the
   // field opens as a wave instead of a single sheet.
   _dealFan(env) {
-    var self = this;
+    var self = this, rest = this._stormRest(env);
     var moved = this._stormAll(env, function(batch, slot, i, L) {
       var home = self._stormHome(L, i);
       var dur = 700 + (i % 128) * 3;
       batch.set(slot, batch.fields.posX, home.x, dur, batch.ease.spring)
            .set(slot, batch.fields.posY, home.y, dur, batch.ease.spring)
-           .set(slot, batch.fields.opacity, 0.42, dur, batch.ease.ease);
+           .set(slot, batch.fields.opacity, rest, dur, batch.ease.ease);
     });
     env.log('present_lab: deal fan cards=' + moved);
     return moved > 0;
@@ -834,6 +847,7 @@ module.exports = {
     var fx = batch.fields.posX * cap, fy = batch.fields.posY * cap;
     var M0 = batch.fields.mat0, M5 = batch.fields.mat5;
     var FOP = batch.fields.opacity;
+    var rest = this._stormRest(env);
     var touched = 0;
     for (var n = 0; n < window; n++) {
       var i = start + n;
@@ -850,7 +864,7 @@ module.exports = {
       var mag = 1 + near * near * 1.4;
       batch.set(slot, M0, mag, 0, 0)
            .set(slot, M5, mag, 0, 0)
-           .set(slot, FOP, 0.42 + near * 0.58, 0, 0);
+           .set(slot, FOP, rest + near * (1 - rest), 0, 0);
       touched++;
     }
     env.cache('presentLabStormCursor', (start + window) % count);
@@ -864,10 +878,11 @@ module.exports = {
   // patch entries, still inside the ring, and it is the only place this page
   // writes every card without the user asking for it.
   _settleStorm(env) {
+    var rest = this._stormRest(env);
     var moved = this._stormAll(env, function(batch, slot, i, L) {
       batch.set(slot, batch.fields.mat0, 1, 220, batch.ease.ease)
            .set(slot, batch.fields.mat5, 1, 220, batch.ease.ease)
-           .set(slot, batch.fields.opacity, 0.42, 220, batch.ease.ease);
+           .set(slot, batch.fields.opacity, rest, 220, batch.ease.ease);
     });
     if (moved) env.log('present_lab: lens settle cards=' + moved);
     return moved > 0;
@@ -1522,7 +1537,7 @@ module.exports = {
         !env.layers.present('storm:0')) {
       ctx.setColor(inkMuted(env, '#555555'));
       ctx.setFont(FONT.tiny);
-      ctx.fillText('16368 CARDS  /  1 BATCH', f.x + GAP, f.y + GAP);
+      ctx.fillText('DEALING...', f.x + GAP, f.y + GAP);
       // The engine owns the transition, so it can say exactly when this frame
       // stops belonging to the gesture. This used to read three app-private
       // cache keys, retry on a guessed 16ms timer, and cap itself at 8 tries
@@ -1531,10 +1546,32 @@ module.exports = {
       return;
     }
     var statsBefore = env.layers.stats();
-    var count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
-    var columns = count > 48 ? 128 : 8;
+    // Two densities, and the readable one is the default. A capacity run puts
+    // 16368 cards on a stage this size, which makes each one an 8x12px fleck
+    // -- and a touch sample that has to walk all of them was slow enough to
+    // earn a "not responding" warning. The table deals cards you can actually
+    // read; STRESS is still one tap away, and is what the capacity claim is
+    // for. Everything below is shared: the deal, the cut and the loupe do not
+    // know which density they are moving.
+    var stress = !!env.state.stormBlur;
+    var deckColumns = 14;
+    // The readout chips are opaque and sit at the top of the stage. A quad
+    // field can be read through them; a table of cards you are meant to read
+    // cannot, so it starts below them.
+    var hudReserve = (FONT.tiny + GAP) * 2 + GAP;
+    var tableY = stress ? f.y : f.y + hudReserve;
+    var tableH = f.h - (tableY - f.y);
+    var count, columns;
+    if (stress) {
+      count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
+      columns = count > 48 ? 128 : 8;
+    } else {
+      columns = deckColumns;
+      var deckCellW = f.w / columns;
+      count = columns * Math.max(3, Math.floor(tableH / (deckCellW * 1.42)));
+    }
     var rows = Math.ceil(count / columns);
-    var cellW = f.w / columns, cellH = f.h / rows;
+    var cellW = f.w / columns, cellH = tableH / rows;
     ctx.setColor(inkGuide(env, '#D4D4CE'));
     if (count === 48) {
       for (var col = 1; col < columns; col++)
@@ -1548,17 +1585,25 @@ module.exports = {
     // paid again for each layer stacked there: at 1.5x cells a drape took the
     // compositor from 90 to under 20 FPS on overdraw alone. Stress mode keeps
     // the deliberately oversized quads — that is what it exists to measure.
-    var densityScale = env.state.stormBlur ? 5 : 1.05;
-    var tileW = count > 48 ? Math.max(8, Math.ceil(cellW * densityScale))
-                           : clamp(Math.round(f.w * 0.23), 160, 240);
-    var tileH = count > 48 ? Math.max(8, Math.ceil(cellH * densityScale))
-                           : clamp(Math.round(f.h * 0.095), 110, 180);
+    var densityScale = stress ? 5 : 1;
+    var tileW, tileH;
+    if (!stress) {
+      // Playing-card proportions, inset so neighbours do not touch.
+      tileW = Math.max(12, Math.round(cellW - GAP / 2));
+      tileH = Math.max(16, Math.round(Math.min(tileW * 1.4, cellH - GAP / 2)));
+    } else if (count > 48) {
+      tileW = Math.max(8, Math.ceil(cellW * densityScale));
+      tileH = Math.max(8, Math.ceil(cellH * densityScale));
+    } else {
+      tileW = clamp(Math.round(f.w * 0.23), 160, 240);
+      tileH = clamp(Math.round(f.h * 0.095), 110, 180);
+    }
     var fresh = !env.layers.present('storm:0');
     var declared = 0;
     env.cache('presentLabStormCount', count);
     // The deal computes every card's home from this, off the render path.
     env.cache('presentLabStormLayout', {
-      x: f.x, y: f.y, w: f.w, h: f.h,
+      x: f.x, y: tableY, w: f.w, h: tableH,
       columns: columns, cellW: cellW, cellH: cellH, count: count
     });
     // Liveness frees anything a full render did not declare, so a 16K field
@@ -1568,8 +1613,8 @@ module.exports = {
     // stamps the current generation over the run. Re-declare only when the
     // spec genuinely changes (tile size, filter, layout).
     var specSig = [count, columns, Math.round(cellW * 10), Math.round(cellH * 10),
-                   tileW, tileH, env.state.stormBlur ? 1 : 0,
-                   Math.round(f.x), Math.round(f.y)].join(':');
+                   tileW, tileH, stress ? 1 : 0,
+                   Math.round(f.x), Math.round(tableY)].join(':');
     if (count > 48 && !fresh && env.layers.keep &&
         env.cache('presentLabStormSpec') === specSig) {
       declared = env.layers.keep('storm:');
@@ -1577,10 +1622,29 @@ module.exports = {
     }
     if (declared) {
       // nothing to do: the field is unchanged and now lives another frame
+    } else if (!stress) {
+      // Declared one at a time, because that is the only way a card can carry
+      // its own face: grid() shares one spec, and therefore one texture, with
+      // every instance it makes. A few hundred declares is well under a
+      // millisecond, and the 52 faces are painted once and shared by handle.
+      var faceW = tileW, faceH = tileH;
+      for (var d = 0; d < count; d++) {
+        var dk = 'storm:' + d;
+        var col2 = d % columns, row2 = Math.floor(d / columns);
+        if (!env.layers.card(dk, {
+          cx: f.x + (col2 + 0.5) * cellW, cy: tableY + (row2 + 0.5) * cellH,
+          w: faceW, h: faceH, radius: Math.max(3, Math.round(faceW * 0.10)),
+          fill: '#FFFFFF', border: '#111111', label: '',
+          labelColor: '#111111', fontSize: FONT.tiny, z: 100 + d
+        })) continue;
+        this._faceTexture(env, dk, DECK_FACES[d % DECK_FACES.length], faceW, faceH);
+        declared++;
+      }
+      env.cache('presentLabStormSpec', specSig);
     } else if (count > 48 && env.layers.grid) {
       env.cache('presentLabStormSpec', specSig);
       declared = env.layers.grid('storm:', count, {
-        x: f.x, y: f.y, columns: columns, cellW: cellW, cellH: cellH,
+        x: f.x, y: tableY, columns: columns, cellW: cellW, cellH: cellH,
         w: tileW, h: tileH, radius: 3,
         // Miniature card faces, so the stress field is a blizzard of the same
         // objects the other pages deal one at a time.
@@ -1600,7 +1664,7 @@ module.exports = {
         var c = i % columns, r = Math.floor(i / columns);
         if (env.layers.card('storm:' + i, {
           cx: f.x + (c + 0.5) * cellW,
-          cy: f.y + (r + 0.5) * cellH,
+          cy: tableY + (r + 0.5) * cellH,
           w: tileW, h: tileH, radius: 18,
           fill: inkCard(env, '#FFFFFF', '#163A63').fill,
           border: inkCard(env, '#FFFFFF', '#163A63').border,
@@ -1614,9 +1678,8 @@ module.exports = {
     // many cards the last touch actually reached are what the number costs --
     // and they are the quantities every comment in this file reasons about.
     ctx.setFont(FONT.tiny);
-    var head = count + (count > 48 ? ' CARDS  /  1 BATCH  /  ' +
-                                     (env.state.stormBlur ? '25-TAP' : 'SMOOTH')
-                                   : ' CARDS  /  25-TAP FILTER  /  ~16x FILL');
+    var head = stress ? count + ' CARDS  /  1 BATCH  /  25-TAP  /  STRESS'
+                      : count + ' CARDS  /  TAP HERE FOR STRESS';
     var cost = [];
     if (statsBefore.drawCalls != null) cost.push(statsBefore.drawCalls + ' DRAW');
     if (statsBefore.activeAnimations != null)
