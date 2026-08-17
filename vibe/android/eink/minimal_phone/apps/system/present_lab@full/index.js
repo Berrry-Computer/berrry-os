@@ -48,6 +48,8 @@ function catchLabel(c) { return c.rank + SUITS[c.suit]; }
 var _faceTextures = {};
 var _shaderRes = null;
 
+var DECK_MOVE = { duration: 760, ease: 'spring', enterScale: 0.92 };
+
 var DECK_IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 // Each shuffle slot is a stack: two cards face down and the one you can read on
@@ -911,9 +913,12 @@ module.exports = {
             }
           };
         })(face, picked),
-        transition: env.ui.SPRING
-      }).enter({ x: i % 2 ? -160 : 160, scale: 0.7, duration: 520, ease: 'spring' })
-        .exit({ y: 100, scale: 0.6, duration: 280, ease: 'ease' })
+        // ui.SPRING is 420ms -- right for a control settling, too quick for a
+        // hand moving a stack of cards. A swap you can follow with your eye is
+        // also the only way to see that the stacks travel rather than redraw.
+        transition: DECK_MOVE
+      }).enter({ x: i % 2 ? -200 : 200, scale: 0.72, duration: 760, ease: 'spring' })
+        .exit({ y: 120, scale: 0.6, duration: 420, ease: 'ease' })
         .on({ tap: (function(cardId) {
           return function(e) { self._tapDeckCard(e, cardId); e.invalidate(); return claimed(true); };
         })(id) }));
