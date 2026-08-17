@@ -10,6 +10,32 @@ Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked.
 
 Vibe OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
 
+## Two Hardware Targets
+
+Everything below this section describes the **Android / Minimal Phone** runtime, which is the primary target and the one you're almost always working on. But there is a second working target, and it runs the same widget JS:
+
+| | Minimal Phone (primary) | Kindle (port) |
+| --- | --- | --- |
+| OS | Android 9+, minSdk/targetSdk 28 | Lab126 Linux, jailbroken (SpringBreak) |
+| Runtime | C NativeActivity + JavaScriptCore | static ARM binary + QuickJS |
+| Display | `ANativeWindow`, 600×800 | `/dev/fb0` + `eips`, 1236×1648 |
+| Input | physical QWERTY + touch | evdev touch + Berrry-owned JS keyboard |
+| Install | APK | KUAL extension under `/mnt/us` |
+| Coverage | everything | ~34 apps, capability-gated |
+
+Consequences when writing or changing a widget:
+
+- **Don't assume 600×800.** Size layouts from `env.w`/`env.h` and from type metrics, not from screen constants. The Kindle runner is 1236×1648 at a different DPI.
+- **Don't assume Android.** The Kindle runner has no `env.jni`, no WebView, no network/`env.http`, no audio, no content providers, no telephony. It does have `ctx` drawing, `env.state`, `env.hitZone`, timers, fs read/write, child composition, route/back, and a PTY.
+- **Feature-detect via `env.capabilities`.** The Kindle runner sets it; Android does not, so `env.capabilities` being absent means "assume the Android reference runtime". Check the capability, don't sniff the platform.
+- A widget that only uses `ctx`, `env.state`, `env.hitZone`, and timers is portable for free. Reach for Android-only APIs deliberately, and degrade rather than crash when they're missing.
+
+The Kindle port has its own toolchain under `tools/kindle/` (host-side smoke renders, USBNet installers, the QuickJS runner in `berrry-js-runner.c`). Full status, capability matrix, and milestone log: `docs/kindle-berrry-os.md`. Design gaps still open: `docs/kindle-design-needed.md`.
+
+## Project-Level Files
+
+`README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** Two constraints worth remembering: JavaScriptCore is partly LGPL (keep it an unmodified dynamic link), and Claude Code itself is not redistributable (only the hosting shims in `vibe/claude-node/` are ours).
+
 ## Development Flows
 
 There are two distinct development environments:
