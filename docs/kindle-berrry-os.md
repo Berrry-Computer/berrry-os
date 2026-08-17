@@ -1777,7 +1777,7 @@ Provider fallback design:
 
 ## Port Design
 
-Current Vibe OS facts:
+Current Berrry OS facts:
 
 - The app is a C Android NativeActivity.
 - `app/jni/main.c` owns the Android `ALooper`, activity lifecycle, JNI setup,
