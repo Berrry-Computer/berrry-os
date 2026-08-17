@@ -38,9 +38,15 @@ var CATCH_CARDS = [
 
 function catchLabel(c) { return c.rank + SUITS[c.suit]; }
 
-// Module scope, not env.cache: a face handle is only valid for the engine that
-// minted it, and this map dies with the widget the way the handles do.
+// Module scope, not env.cache: an engine handle (texture, GL program, buffer,
+// surface) is only valid for the engine that minted it. env.cache deliberately
+// outlives a hot reload, so a handle parked there can name a resource the
+// current engine never created -- and, worse, one it did create for someone
+// else, which is how the portal came back showing the queen of diamonds. A
+// module-scope map dies exactly when the handles do: a stdlib reload or a .so
+// swap tears down JSC and re-evaluates this file.
 var _faceTextures = {};
+var _shaderRes = null;
 
 var DECK_IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
@@ -201,6 +207,7 @@ module.exports = {
     // felt canvas came back painted with the ace of spades. Binding cannot
     // report that (the bind succeeds), so drop the ids and repaint once.
     _faceTextures = {};
+    _shaderRes = null;
     if (env.cache) env.cache('_ui.textures', null);
     if (!Array.isArray(env.state.deckOrder) || env.state.deckOrder.length !== DECK_IDS.length)
       env.state.deckOrder = DECK_IDS.slice();
@@ -753,7 +760,7 @@ module.exports = {
   _shaderResources(env) {
     var gl = env.layers && env.layers.gl;
     if (!gl || !gl.createProgram || !gl.createSurface) return null;
-    var r = env.cache('presentLabShaderResources');
+    var r = _shaderRes;
     if (r && r.version === 2 && r.program && r.vertices && r.surface && r.texture) return r;
     var vs =
       'attribute vec2 a_position;\n' +
@@ -785,7 +792,7 @@ module.exports = {
     r.resolution = gl.uniform(r.program, 'u_resolution');
     r.center = gl.uniform(r.program, 'u_center');
     r.phase = gl.uniform(r.program, 'u_phase');
-    env.cache('presentLabShaderResources', r);
+    _shaderRes = r;
     return r;
   },
 
@@ -1431,12 +1438,12 @@ module.exports = {
       fill: '#111111', border: '#111111', label: '',
       hit: 'shader:portal', z: 100
     });
-    // env.cache outlives the layer engine (a stdlib reload tears down JSC, a
-    // .so swap rebuilds the engine), so these handles can name GL resources
-    // the current engine never created. Binding the surface texture is the
-    // cheapest liveness probe; a dead one means the whole set is dead.
+    // The handles live in module scope now, so they die with the engine rather
+    // than outliving it. Keep the bind as a belt-and-braces probe: a dead one
+    // means the whole set is dead. It is not sufficient on its own -- a stale
+    // id that has been handed to some other texture binds perfectly happily.
     if (!env.layers.useTexture('shader:portal', r.texture)) {
-      env.cache('presentLabShaderResources', null);
+      _shaderRes = null;
       r = this._shaderResources(env);
       if (!r || !env.layers.useTexture('shader:portal', r.texture)) return;
     }
