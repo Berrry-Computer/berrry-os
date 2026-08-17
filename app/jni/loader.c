@@ -1,5 +1,5 @@
 /*
- * loader.c — Main loop owner + hot .so reload for Vibe OS.
+ * loader.c — Main loop owner + hot .so reload for Berrry OS.
  *
  * This is the only native code in the loader APK. It:
  *   1. Links android_native_app_glue (owns the thread + event dispatch)

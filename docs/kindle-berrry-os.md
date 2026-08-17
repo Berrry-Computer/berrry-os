@@ -385,6 +385,105 @@ Operational notes:
 - Keep the helper apps source-controlled; keep downloaded SpringBreak binaries
   under ignored `tools/kindle/artifacts/`.
 
+## 2026-08-16 Factory Reset Recovery
+
+The PW5 was factory reset (firmware unchanged at `5.19.2`). That wipes
+`/mnt/us` entirely: jailbreak, KUAL, MRPI, USBNetLite, and the whole Berrry OS
+install. Full recovery took one evening. The order that worked, and the traps:
+
+```text
+SpringBreak prep + Store trigger  -> ;log hook back
+SpringBreak cleanup               -> filler tree removed
+prepare-community-tools + Helper  -> PEKI/KUAL, MRInstaller, KTerm staged
+;log mrpi                         -> USBNetLite installed
+kindle-kual-register.sh           -> KUAL actually launches   (see below)
+KUAL -> USBNetLite toggle         -> usbnet up
+install-usbnet-ssh-key.sh         -> passwordless root
+install-berrry-os-usbnet.sh       -> berrry-os back (9.6M)
+```
+
+### The PEKI reset trap
+
+After a factory reset KUAL gives `Application Error` forever, and no amount of
+recopying or rebooting fixes it. `documents/KUAL.sh` guards its whole installer
+on the booklet jar:
+
+```sh
+if [ ! -f /opt/amazon/ebook/booklet/KUALBooklet.jar ]; then
+    cp -f /mnt/us/documents/KUAL.jar  ...KUALBooklet.jar
+    sqlite3 /var/local/appreg.db <<EOF     # handler registration
+    ...
+fi
+rm -f /mnt/us/documents/KUAL.jar           # deleted on purpose, not reaped
+```
+
+`/opt` is on the system partition and survives a reset, so the jar is still
+there from the previous install and the block is skipped -- but
+`/var/local/appreg.db` does *not* survive, so the registration never runs.
+`appmgrd` then answers every launch with
+`registry_lookup_fail:uri=app://com.mobileread.ixtab.kindlelauncher`.
+
+Fix: run `tools/kindle/kindle-kual-register.sh` via `;log runme`. It replays
+KUAL.sh's exact `INSERT OR IGNORE` rows. Alternative: delete
+`/opt/amazon/ebook/booklet/KUALBooklet.jar`, put `KUAL.jar` back in
+`documents/`, tap KUAL, and let PEKI do both halves.
+
+Corollary: `documents/KUAL.jar` disappearing after the first KUAL tap is
+correct behavior. Do not chase it.
+
+### USBNetLite `auto` is a device-bricking trap
+
+`/mnt/us/usbnetlite/auto` makes the device boot into USB *network* mode. If
+`g_ether` then fails to configure `usb0`, the Kindle exports neither a disk nor
+a network interface: on macOS it enumerates (`Lab126 0x1949`, config set) with
+zero interface nubs, no `/Volumes/Kindle`, no RNDIS port. It looks bricked and
+there is no KUAL toggle reachable to undo it. Leave `auto` off; toggle usbnet
+per session. Escape hatch if it happens anyway:
+`tools/kindle/kindle-usbms-restore.sh` via `;log runme` (drops the trigger,
+switches back to usbms).
+
+### Reading and writing the volume from a shell
+
+macOS TCC grants removable-volume access to an *app bundle*, never to a shell --
+`/Volumes/Kindle` is `Operation not permitted` from Terminal even with the
+sandbox disabled. Do not fall back to driving Finder by hand; use the apps:
+
+| app | direction | driven by |
+| --- | --- | --- |
+| `BerrryKindleInspect.app` | read | `kindle-inspect-paths.txt` -> `kindle-inspect-report.txt` |
+| `BerrryKindlePush.app` | write | `kindle-push-list.txt` (`src -> dest`, `rm dest`) |
+| `BerrryKindleRunme.app` | write one + import | `kindle-runme.sh`, pulls `berrry-*.txt` back |
+| `BerrryKindleHelper.app` | fixed pipeline | staged `community-tools/kindle-root/` |
+
+Build with `build-berrry-kindle-<name>.sh`. `BerrryKindlePush` verifies every
+copy by size (a truncated FAT32 write otherwise looks like success).
+
+Gotcha: `open` on an already-running inspector just refocuses the window and
+does **not** re-run it, so the report stays stale. `pkill -f BerrryKindleInspect`
+first, then wait for the report to be newer than the paths file.
+
+### `;log runme` is the reliable root channel
+
+`;log` accepts only `mrpi` and `runme` (anything else prints
+`No args passed. elect from mrpi or runme` -- which is itself the proof the
+hook is installed). `runme` executes `/mnt/us/runme.sh` as root with no ssh, no
+KUAL, and no network, which is how every diagnosis above was done. Push a
+script with `BerrryKindlePush.app`, run it on device, read its report back.
+Diagnostics kept from this session: `kindle-kual-diag.sh`,
+`kindle-kual-launch.sh`, `kindle-kual-register.sh`, `kindle-usbms-restore.sh`.
+
+Other notes:
+
+- The SpringBreak screen takes a long time to appear after opening the Store.
+  Slow is not failed; do not restart the flow.
+- Cleanup after a reset was far quicker than the 2026-08-01 run (minutes, not
+  36) -- less filler to delete.
+- A reset regenerates Dropbear host keys, so ssh fails with
+  `REMOTE HOST IDENTIFICATION HAS CHANGED`. Clear it with
+  `ssh-keygen -R 192.168.15.244 -f tools/kindle/artifacts/kindle-usbnet-known-hosts`.
+- `install-usbnet-ssh-key.sh` prompts twice (scp, then ssh); USBNetLite's
+  default password is `kindle`.
+
 ## Device Gate
 
 Before running anything, record:

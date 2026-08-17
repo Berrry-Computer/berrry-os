@@ -129,7 +129,7 @@ module.exports = {
     // Software
     drawSection('Software');
 
-    drawRow('OS', 'Vibe OS v0.1');
+    drawRow('OS', 'Berrry OS v0.1');
     drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : 'Canvas / ABGR');
     drawRow('Scripting', kindle ? 'QuickJS' : 'JavaScriptCore');
 

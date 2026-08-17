@@ -8,7 +8,7 @@ Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked.
 
 ## What This Is
 
-Vibe OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
+Berrry OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
 
 ## Two Hardware Targets
 

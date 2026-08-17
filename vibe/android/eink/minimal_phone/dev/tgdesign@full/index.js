@@ -1,4 +1,4 @@
-// Swipeable design deck: Telegram x Vibe OS integration options.
+// Swipeable design deck: Telegram x Berrry OS integration options.
 // Informational only (no reply). Each page draws a mono-art diagram.
 // Shown as a modal via app.modal_host; publishes its title+page into
 // cacheShared('_modalHdr') so the host header stays in sync on swipe.

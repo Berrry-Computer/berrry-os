@@ -122,7 +122,7 @@ public class AgentRunnerService extends Service {
         Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
-        b.setContentTitle("Vibe OS")
+        b.setContentTitle("Berrry OS")
          .setContentText(status)
          .setSmallIcon(android.R.drawable.stat_notify_sync)
          .setOngoing(true)

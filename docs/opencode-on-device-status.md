@@ -4,7 +4,7 @@ Status: investigated, not integrated.
 
 ## Current Result
 
-OpenCode is not currently usable inside the Vibe OS terminal.
+OpenCode is not currently usable inside the Berrry OS terminal.
 
 The official npm install path was tested first:
 

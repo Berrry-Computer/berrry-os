@@ -127,7 +127,7 @@ module.exports = {
     var scr = env.screen || {};
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
     var infoLines = [
-      'Vibe OS v0.1',
+      'Berrry OS v0.1',
       // Panel type, not an assumption: Vibe also runs on fast colour phones,
       // where "e-ink" here was simply a lie.
       'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),

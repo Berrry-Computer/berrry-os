@@ -1,5 +1,5 @@
 #!/bin/bash
-# fetch-fonts.sh — download the fonts Vibe OS renders with into vibe/fonts/.
+# fetch-fonts.sh — download the fonts Berrry OS renders with into vibe/fonts/.
 #
 # vibe/fonts/ is gitignored (binaries deploy out-of-band), so this script is the
 # tracked source-of-truth for WHERE each font came from and how to reproduce the

@@ -1,4 +1,4 @@
-// Vibe OS Standard Library — auto-loaded before widgets
+// Berrry OS Standard Library — auto-loaded before widgets
 // (touch: reload _inline_widgets.js — url _rows=full modal chip)
 
 // Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
@@ -1173,7 +1173,7 @@ function minimizeApp(env) {
 }
 
 // setAppTask(env, label) — set the Android recents/app-switcher card label to
-// the current screen ("Weather" instead of "Vibe OS") so internal navigation is
+// the current screen ("Weather" instead of "Berrry OS") so internal navigation is
 // reflected at the system level. Cached cross-widget by label so it only fires
 // JNI when the label actually changes (not every frame). The TaskDescription
 // String ctor + Activity.setTaskDescription must run on the UI thread; the async

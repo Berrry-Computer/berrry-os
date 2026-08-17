@@ -72,7 +72,7 @@ function calendarUrl(d) {
   var loc = encodeURIComponent((d.venue || '') +
     (d.loc ? ', ' + d.loc.replace(/\s*·.*$/, '') : ''));
   var det = encodeURIComponent(
-    [d.genre, d.priceAge, 'via Vibe OS live-music schedule']
+    [d.genre, d.priceAge, 'via Berrry OS live-music schedule']
       .filter(Boolean).join(' · '));
   return 'https://calendar.google.com/calendar/render?action=TEMPLATE' +
     '&text=' + text + '&dates=' + calStamp(s) + '/' + calStamp(e) +

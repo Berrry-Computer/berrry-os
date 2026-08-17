@@ -37,7 +37,7 @@
     <application
         android:allowBackup="false"
         android:hasCode="true"
-        android:label="Vibe OS"
+        android:label="Berrry OS"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">

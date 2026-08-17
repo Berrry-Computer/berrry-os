@@ -363,7 +363,7 @@ keytool -genkey -v \
   -alias vibe-release \
   -keyalg RSA -keysize 2048 -validity 36500 \
   -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
-  -dname "CN=Vibe OS,O=$ORG,C=$COUNTRY"
+  -dname "CN=Berrry OS,O=$ORG,C=$COUNTRY"
 
 # Upload to Box secrets store (encrypted at rest, mounted into forks at runtime)
 curl -sS -X POST "https://ascii.dev/api/box/v1/secrets" \

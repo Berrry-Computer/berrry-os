@@ -1,4 +1,4 @@
-// Battleship for Vibe OS — small-screen layout
+// Battleship for Berrry OS — small-screen layout
 // Only the ACTIVE board (the one you act on) is large; the other is a minimap.
 // Grid encoding: 0=empty, 1=ship, 2=miss, 3=hit
 // Enemy view:    0=unknown, 2=miss, 3=hit

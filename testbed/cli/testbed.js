@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Vibe OS CLI Testbed — renders widgets to PNG using node-canvas
+// Berrry OS CLI Testbed — renders widgets to PNG using node-canvas
 // Fonts match the Android app (DroidSansMono for both regular and mono)
 
 import { createCanvas, registerFont } from 'canvas';

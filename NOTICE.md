@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Vibe OS itself is MIT licensed (see [LICENSE](LICENSE)). It builds on the
+Berrry OS itself is MIT licensed (see [LICENSE](LICENSE)). It builds on the
 third-party components listed below. Each keeps its own license.
 
 Components are grouped by how they reach you:

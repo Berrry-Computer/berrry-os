@@ -1,6 +1,6 @@
 # Terminal Emulator Design Doc
 
-Vibe OS terminal app: a built-in terminal emulator that can run bash, git, and Claude Code on the Minimal Phone.
+Berrry OS terminal app: a built-in terminal emulator that can run bash, git, and Claude Code on the Minimal Phone.
 
 ## Goals
 

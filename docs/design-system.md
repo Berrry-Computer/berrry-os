@@ -1,6 +1,6 @@
-# Vibe OS Design System
+# Berrry OS Design System
 
-The visual language used by Vibe OS widgets. Defined by constants and helpers in `_stdlib.js` (at `vibe/android/eink/minimal_phone/lib/_stdlib.js`) and reinforced by convention across the shipped apps.
+The visual language used by Berrry OS widgets. Defined by constants and helpers in `_stdlib.js` (at `vibe/android/eink/minimal_phone/lib/_stdlib.js`) and reinforced by convention across the shipped apps.
 
 The display is a 600×800 e-ink panel. Every choice below is shaped by that constraint: high contrast, no animation, big touch targets, no decoration that depends on smooth gradients.
 

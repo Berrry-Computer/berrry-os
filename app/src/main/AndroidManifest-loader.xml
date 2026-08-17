@@ -14,7 +14,7 @@
     <application
         android:allowBackup="false"
         android:hasCode="false"
-        android:label="Vibe OS"
+        android:label="Berrry OS"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 

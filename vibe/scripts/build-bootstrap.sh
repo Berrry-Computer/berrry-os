@@ -23,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== Vibe OS Bootstrap Builder ==="
+echo "=== Berrry OS Bootstrap Builder ==="
 echo "Using locally-built debs from: $DEBS_DIR"
 echo "Output: $OUTPUT"
 echo ""
@@ -167,7 +167,7 @@ mkdir -p "$ACTUAL_USR/tmp"
 # Replace /etc/profile to avoid Termux login script errors
 mkdir -p "$ACTUAL_USR/etc"
 cat > "$ACTUAL_USR/etc/profile" << 'ETCPROFILE'
-# Vibe OS system profile
+# Berrry OS system profile
 # Source user profile
 if [ -f "$HOME/.profile" ]; then
     . "$HOME/.profile"

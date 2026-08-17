@@ -1,4 +1,4 @@
-# Proposed UI Redesigns — Vibe OS (600×800 e-ink)
+# Proposed UI Redesigns — Berrry OS (600×800 e-ink)
 
 All mockups use a 60-col monospace grid (~10px per char at 600px).
 `████` = solid black fill, `[  ]` = button outline, `▓` = inverted text.

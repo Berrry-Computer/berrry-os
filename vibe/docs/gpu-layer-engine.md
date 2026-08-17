@@ -1,6 +1,6 @@
 # GPU Layer Engine (CoreAnimation-style)
 
-A retained layer/animation engine for Vibe OS, modeled on Apple
+A retained layer/animation engine for Berrry OS, modeled on Apple
 CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 

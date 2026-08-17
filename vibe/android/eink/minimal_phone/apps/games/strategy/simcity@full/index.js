@@ -1,4 +1,4 @@
-// SimCity for Vibe OS — e-ink 600x800
+// SimCity for Berrry OS — e-ink 600x800
 // 24x24 cell world, 12x12 viewport at TILE=50.
 // Drag-to-build: drag a rect to place a 2x2/3x3/4x4 zone; drag a line to lay road.
 // 3-button bar: BUILD (tool picker) / GAME (auto + new) / NEXT YR (one-tap).

@@ -128,7 +128,7 @@ DisplayPreset enum:
 3. What ioctls does the `panel-z10-eink-vdo` driver accept? Would need root or kernel source to find out.
 4. Can we read the keyboard layout files to understand the key mapping?
 
-## Implications for Vibe OS
+## Implications for Berrry OS
 
 - **Refresh control:** We likely need a thin JNI bridge to call `MinimalRefreshServiceManager`, OR we can just let Android handle refresh modes and not worry about it — the system already does per-app refresh mode assignment.
 - **Keyboard:** Standard Android input events via AInputQueue, uses Generic.kl layout. Should work fine with NativeActivity.

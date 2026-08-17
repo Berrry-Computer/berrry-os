@@ -1,6 +1,6 @@
 # Native vs JS Split
 
-A look at what Vibe OS does in C versus what it delegates to JS widgets,
+A look at what Berrry OS does in C versus what it delegates to JS widgets,
 and what could realistically move between the two layers.
 
 ## Overall architecture

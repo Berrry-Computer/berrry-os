@@ -1,4 +1,4 @@
-# Vibe OS
+# Berrry OS
 
 Native canvas-based widget OS for the Minimal Phone (600x800 e-ink, QWERTY keyboard, touch screen).
 

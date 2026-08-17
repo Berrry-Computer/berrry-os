@@ -9,7 +9,7 @@ sequenceDiagram
   S->>S: compute due jobs
   S->>S: run due handlers
   S->>A: arm next dispatcher wake
-  A-->>N: launch Vibe OS later
+  A-->>N: launch Berrry OS later
   N->>J: set pending cron token
   J->>S: env.consumeCronWake()
   S->>S: run due jobs

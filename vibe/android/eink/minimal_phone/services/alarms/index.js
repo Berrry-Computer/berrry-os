@@ -2,7 +2,7 @@
 //
 // Spec: service.alarms (headless; auto-loaded at jsc init, runs init() once).
 //
-// AlarmManager.setAlarmClock registrations are cleared on reboot. Vibe OS is
+// AlarmManager.setAlarmClock registrations are cleared on reboot. Berrry OS is
 // the device launcher, so it starts at boot; this service reads the clock's
 // persisted alarm list and re-arms every enabled alarm. setAlarmClock keys on
 // (requestCode = alarm id), so re-arming is idempotent — it just replaces.

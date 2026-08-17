@@ -1,6 +1,6 @@
 # Widget Composition: Params as Identity
 
-How Vibe OS gets multi-instance widgets with one small bridge change:
+How Berrry OS gets multi-instance widgets with one small bridge change:
 **different params = different instance.**
 
 ## The one change

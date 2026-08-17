@@ -1,4 +1,4 @@
-// Minesweeper for Vibe OS — e-ink 600x800
+// Minesweeper for Berrry OS — e-ink 600x800
 
 var CELL_HIDDEN = 0;
 var CELL_REVEALED = 1;

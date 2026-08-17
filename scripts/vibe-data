@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-vibe-data — CLI for querying the Vibe OS claude_bridge service.
+vibe-data — CLI for querying the Berrry OS claude_bridge service.
 
 Usage:
   vibe-data <provider> <method> [--key val ...]

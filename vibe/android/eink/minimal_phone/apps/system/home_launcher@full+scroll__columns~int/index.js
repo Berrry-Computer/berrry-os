@@ -547,7 +547,7 @@ module.exports = {
     }
 
     // The launcher is the nav root, so it owns the default recents-card label.
-    setAppTask(env, 'Vibe OS');
+    setAppTask(env, 'Berrry OS');
     var visibleApps = _appsForEnv(env, s.apps);
     _pruneRecent(s, visibleApps);
 

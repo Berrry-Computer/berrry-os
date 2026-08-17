@@ -1,4 +1,4 @@
-// Klondike Solitaire for Vibe OS — e-ink 600x800
+// Klondike Solitaire for Berrry OS — e-ink 600x800
 // Cards: {suit:0-3, rank:1-13, up:bool}
 // suit: 0=spades(black), 1=hearts(red), 2=diamonds(red), 3=clubs(black)
 

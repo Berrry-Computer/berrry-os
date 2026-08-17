@@ -1,4 +1,4 @@
-// Chess game for Vibe OS — e-ink 600x800
+// Chess game for Berrry OS — e-ink 600x800
 // Pieces: 0=empty, 1-6 white (P N B R Q K), 7-12 black (p n b r q k)
 // White=1,2,3,4,5,6  Black=7,8,9,10,11,12
 // WHITE_P=1 WHITE_N=2 WHITE_B=3 WHITE_R=4 WHITE_Q=5 WHITE_K=6

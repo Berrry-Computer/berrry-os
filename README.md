@@ -1,9 +1,9 @@
-# Vibe OS
+# Berrry OS
 
 A hobby computer whose entire UI is a folder of JavaScript files you can edit
 while it's running — and the coding agent lives on the device.
 
-Vibe OS is a canvas-based widget OS for small e-ink devices. There is no
+Berrry OS is a canvas-based widget OS for small e-ink devices. There is no
 Android UI toolkit, no HTML, no React. A C core owns a pixel framebuffer, a JS
 engine runs each widget, and every app is one `index.js` exporting
 `render(ctx, env)`. Save the file and the screen changes — inotify hot reload,
@@ -67,7 +67,7 @@ that runs the real C renderer and a real JS context to draw any widget to a PNG
 — no device, no Android, no screenshot permission.
 
 ```sh
-git clone <this repo> && cd minimal-phone
+git clone git@github.com:Strawberry-Computer/berrry-os.git && cd berrry-os
 bash scripts/setup-jsc.sh          # JavaScriptCore (npm)
 bash scripts/fetch-fonts.sh        # fonts
 bash scripts/build-testbed.sh
@@ -216,7 +216,7 @@ Read this before installing it on a phone with your real SIM in it.
   means it opts out of newer Android storage and permission hardening.
 
 None of this is accidental, but none of it is hardened either. Treat a device
-running Vibe OS as a device you have handed the keys to.
+running Berrry OS as a device you have handed the keys to.
 
 ## Repo layout
 
@@ -247,10 +247,19 @@ visual.
 
 ## Naming
 
-You'll see four names for one thing: the product is **Vibe OS**, the Android
-package is `com.vibe.os`, on-device files live under `/sdcard/berry-os`, and
-the terminal widget DSL uses a `berrry://` scheme. This is historical and will
-be consolidated.
+The product is **Berrry OS** — three r's. You will also run into `vibe` and
+`berry` (two r's) in places where the name is baked into an identifier that
+can't be changed without breaking installed devices:
+
+| You'll see | Where | Why it stays |
+| --- | --- | --- |
+| `com.vibe.os` | Android package, `/data/data/…` | Renaming orphans app data on every device |
+| `/sdcard/berry-os` | on-device repo + `VIBE_ROOT` | Hardcoded in `app/jni/paths.h`; a rename needs a migration |
+| `vibe/` | widget tree, scripts, `vibe-data`, `vibe-testbed` | Path-level churn across the whole tree |
+| `vibe://` | terminal widget DSL | Compat alias; **`berrry://` is the preferred scheme** |
+
+Prose, docs, and anything user-visible say Berrry OS. Identifiers are being
+left alone until there's a reason worth a migration for.
 
 ## License
 

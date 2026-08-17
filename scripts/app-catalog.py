@@ -301,7 +301,7 @@ TEMPLATE = """<title>Two Panels, 53 Apps</title>
 <div class="wrap">
   <header class="masthead">
     <h1>Two panels, %(total)d apps</h1>
-    <p class="standfirst">Every app on the Vibe OS home screen, opened on both connected
+    <p class="standfirst">Every app on the Berrry OS home screen, opened on both connected
       devices and screenshotted in the same pass. Screens below are drawn at their real
       physical size relative to each other &mdash; the e-ink panel really is that much
       smaller and squarer, which is where most of the layout bugs came from.</p>
