@@ -38,6 +38,10 @@ var CATCH_CARDS = [
 
 function catchLabel(c) { return c.rank + SUITS[c.suit]; }
 
+// Module scope, not env.cache: a face handle is only valid for the engine that
+// minted it, and this map dies with the widget the way the handles do.
+var _faceTextures = {};
+
 var DECK_IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 // Each shuffle slot is a stack: two cards face down and the one you can read on
@@ -192,6 +196,12 @@ module.exports = {
   init(env) {
     initState(env, { demoPage: 0, catches: 0, stormBlur: false, shaderPhase: 0,
                      deckOrder: DECK_IDS.slice(), deckSel: '', deckMoves: 0 });
+    // Texture handles do not survive a widget reload, but env.cache does, and a
+    // remembered id can name a texture that now holds something else -- the
+    // felt canvas came back painted with the ace of spades. Binding cannot
+    // report that (the bind succeeds), so drop the ids and repaint once.
+    _faceTextures = {};
+    if (env.cache) env.cache('_ui.textures', null);
     if (!Array.isArray(env.state.deckOrder) || env.state.deckOrder.length !== DECK_IDS.length)
       env.state.deckOrder = DECK_IDS.slice();
   },
@@ -492,17 +502,15 @@ module.exports = {
   // reports that -- so a failed bind means repaint, not an empty card.
   _faceTexture(env, layerKey, card, w, h) {
     if (!env.layers || !env.layers.paint || !env.layers.useTexture) return;
-    var faces = env.cache('presentLabFaces') || {};
     var sig = card.rank + card.suit + '@' + w + 'x' + h;
-    var id = faces[sig];
+    var id = _faceTextures[sig];
     if (id && !env.layers.useTexture(layerKey, id)) id = 0;
     if (!id) {
       id = env.layers.paint(w, h, function(c) {
         drawCardFace(c, env, card, 0, 0, w, h);
       }, 0);
       if (!id) return;
-      faces[sig] = id;
-      env.cache('presentLabFaces', faces);
+      _faceTextures[sig] = id;
     }
     env.layers.useTexture(layerKey, id);
   },
@@ -839,6 +847,11 @@ module.exports = {
     var self = this;
     var kids = [env.ui.canvas({
       key: 'deck:canvas', x: f.x, y: f.y, w: f.w, h: f.h, z: 5,
+      // A deps-less canvas paints once per process, and env.cache outlives a
+      // hot reload -- so an edit to the felt kept showing the old texture.
+      // Keying on the stage rectangle repaints when the panel changes and
+      // leaves the repaint counter at 1 the rest of the time.
+      deps: [f.w, f.h, isEinkSlow(env)],
       draw: function(ctx) {
         var n = (env.cache('presentLabDeckRepaints') || 0) + 1;
         env.cache('presentLabDeckRepaints', n);
@@ -848,7 +861,7 @@ module.exports = {
         var step = Math.max(28, Math.round(f.w / 10));
         for (var x = -f.h; x < f.w; x += step) ctx.drawLine(x, 0, x + f.h, f.h);
         ctx.setColor(inkMuted(env, '#8A8479')); ctx.setFont(FONT.tiny);
-        ctx.fillText('CPU CANVAS REPAINTS  ' + n, GAP, GAP);
+        ctx.fillText('CPU REPAINTS  ' + n, GAP, GAP);
       }
     }).transition(env.ui.FADE)];
 
@@ -903,10 +916,15 @@ module.exports = {
     // when the deck reorders. The felt backdrop keeps its first texture.
     // Top right, out of the stacks' way: the bottom row of a six-stack table
     // reaches within a card of the stage floor.
-    kids.push(env.ui.text('REORDERS  ' + moves, {
+    var badgeLabel = 'REORDERS  ' + moves;
+    var badgeW = Math.min(Math.round(f.w * 0.45),
+                          Math.round(badgeLabel.length * FONT.tiny * 0.62) + GAP * 4);
+    kids.push(env.ui.text(badgeLabel, {
       key: 'deck:badge',
-      x: Math.round(f.x + f.w - uiSize(210, env) - GAP), y: Math.round(f.y + GAP),
-      w: uiSize(210, env), h: Math.round(FONT.tiny * 2.2), fill: '#111111', border: '#111111', color: '#FFFFFF',
+      // Sized from its own text, not from a scaled 210px slab: at 420dpi that
+      // slab was 450px wide and ran straight over the repaint counter.
+      x: Math.round(f.x + f.w - badgeW - GAP), y: Math.round(f.y + GAP),
+      w: badgeW, h: Math.round(FONT.tiny * 2.2), fill: '#111111', border: '#111111', color: '#FFFFFF',
       radius: 23, fontSize: FONT.tiny, z: 60, deps: [moves]
     }));
 
@@ -919,6 +937,17 @@ module.exports = {
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
     var demo = DEMOS[page];
+
+    // Swipes discard the page they leave, but layers outlive the widget: a hot
+    // reload (or a restored state) can put a different page on screen with the
+    // last one's layers still retained -- the portal's shader surface painting
+    // straight over the deck. Reconcile against what is actually on screen.
+    var lastPage = env.cache('presentLabLivePage');
+    if (lastPage !== page) {
+      for (var gone = 0; gone < DEMOS.length; gone++)
+        if (gone !== page) this._discardPageBody(env, gone);
+      env.cache('presentLabLivePage', page);
+    }
     var pendingHeader = env.cache('presentLabHeaderTransition');
     if (pendingHeader && (pendingHeader.from < 0 || pendingHeader.from >= DEMOS.length ||
                           pendingHeader.to < 0 || pendingHeader.to >= DEMOS.length))
