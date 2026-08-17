@@ -34,6 +34,12 @@ static void add_watch_recursive(HotReloader* hr, const char* dir) {
         LOGE("inotify_add_watch failed for %s: %s", dir, strerror(errno));
         return;
     }
+    /* inotify returns the SAME wd when a path is already watched. Re-adding
+     * would burn a WatchEntry slot per call and eventually hit the cap, which
+     * matters now that new dirs are watched on the fly. */
+    for (int i = 0; i < hr->watch_count; i++) {
+        if (hr->watches[i].wd == wd) return;
+    }
     WatchEntry* we = &hr->watches[hr->watch_count++];
     we->wd = wd;
     strncpy(we->dir, dir, sizeof(we->dir) - 1);
@@ -57,11 +63,62 @@ static void add_watch_recursive(HotReloader* hr, const char* dir) {
     closedir(d);
 }
 
+/* Record a changed path for this drain (deduped, capped). */
+static void record_change(HotReloader* hr, const char* path) {
+    for (int k = 0; k < hr->changed_count; k++) {
+        if (strcmp(hr->changed_files[k], path) == 0) return;
+    }
+    if (hr->changed_count >= HOTRELOAD_MAX_CHANGES) return;
+    strncpy(hr->changed_files[hr->changed_count], path, 511);
+    hr->changed_files[hr->changed_count][511] = '\0';
+    hr->changed_count++;
+    LOGI("File changed: %s", path);
+}
+
+/* Report every file already sitting in a newly-created subtree.
+ *
+ * Creating a widget is `mkdir foo@full/` then `write foo@full/index.js`. We
+ * only learn about the directory from its own IN_CREATE, and installing a
+ * watch on it is not instantaneous — an index.js written in between lands
+ * before the watch exists and would generate no event ever. Walking the new
+ * subtree once closes that race. */
+static void record_existing_files(HotReloader* hr, const char* dir) {
+    DIR* d = opendir(dir);
+    if (!d) return;
+
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+
+        char child[512];
+        snprintf(child, sizeof(child), "%s/%s", dir, ent->d_name);
+
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) record_existing_files(hr, child);
+        else if (S_ISREG(st.st_mode)) record_change(hr, child);
+    }
+    closedir(d);
+}
+
 static const char* find_dir_for_wd(HotReloader* hr, int wd) {
     for (int i = 0; i < hr->watch_count; i++) {
         if (hr->watches[i].wd == wd) return hr->watches[i].dir;
     }
     return NULL;
+}
+
+/* Drop the entry for a watch the kernel has retired (IN_IGNORED: the directory
+ * was deleted or moved away). Without this, deleting and recreating a widget
+ * directory leaks a slot per cycle and marches toward HOTRELOAD_MAX_WATCHES —
+ * which regenerating a widget does routinely. */
+static void remove_watch_by_wd(HotReloader* hr, int wd) {
+    for (int i = 0; i < hr->watch_count; i++) {
+        if (hr->watches[i].wd != wd) continue;
+        hr->watches[i] = hr->watches[hr->watch_count - 1];  /* order is irrelevant */
+        hr->watch_count--;
+        return;
+    }
 }
 
 int hotreload_init(HotReloader* hr, const char* watch_dir) {
@@ -104,7 +161,11 @@ int hotreload_check(HotReloader* hr) {
         int i = 0;
         while (i < len) {
             struct inotify_event* event = (struct inotify_event*)&buf[i];
-            if (event->len > 0) {
+            /* IN_IGNORED carries no name (len == 0), so it has to be handled
+             * before the name-based path below. */
+            if (event->mask & IN_IGNORED) {
+                remove_watch_by_wd(hr, event->wd);
+            } else if (event->len > 0) {
                 char path[512];
                 const char* dir = find_dir_for_wd(hr, event->wd);
                 if (dir) {
@@ -114,15 +175,20 @@ int hotreload_check(HotReloader* hr) {
                     path[sizeof(path) - 1] = '\0';
                 }
 
-                int dup = 0;
-                for (int k = 0; k < hr->changed_count; k++) {
-                    if (strcmp(hr->changed_files[k], path) == 0) { dup = 1; break; }
-                }
-                if (!dup && hr->changed_count < HOTRELOAD_MAX_CHANGES) {
-                    strncpy(hr->changed_files[hr->changed_count], path, 511);
-                    hr->changed_files[hr->changed_count][511] = '\0';
-                    hr->changed_count++;
-                    LOGI("File changed: %s", path);
+                /* A directory created (or moved) into a watched dir is NOT
+                 * watched by inotify — watches are per-directory and never
+                 * inherited. Without this, `mkdir apps/x/foo@full/` followed by
+                 * writing index.js inside it produced no event at all and the
+                 * widget stayed invisible until some unrelated file was
+                 * touched. Watch the new subtree, then report what's already
+                 * in it. */
+                if ((event->mask & IN_ISDIR) &&
+                    (event->mask & (IN_CREATE | IN_MOVED_TO))) {
+                    LOGI("New directory: %s (adding watch)", path);
+                    add_watch_recursive(hr, path);
+                    record_existing_files(hr, path);
+                } else {
+                    record_change(hr, path);
                 }
             }
             i += sizeof(struct inotify_event) + event->len;
