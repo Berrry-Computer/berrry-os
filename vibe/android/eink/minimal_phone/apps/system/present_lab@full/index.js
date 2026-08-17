@@ -15,7 +15,7 @@ var DEMOS = [
   { title: 'Shuffle', action: 'Shuffle',
     copy: 'Tap two stacks to swap them. Keys hold identity, so reordering costs no repaint.' },
   { title: 'Storm', action: 'Stress',
-    copy: 'Drag to bend the field, tap to burst it. Stress toggles a real 25-tap filter.' },
+    copy: 'Drag to bend the wall, tap to burst it. Stress toggles a real 25-tap filter.' },
   { title: 'Portal', action: 'Warp',
     copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
 ];
@@ -672,6 +672,7 @@ module.exports = {
       touched++;
     }
     env.cache('presentLabStormCursor', (start + window) % count);
+    env.cache('presentLabStormTouched', touched);
     if (touched) batch.commit();
     return true;
   },
@@ -762,30 +763,49 @@ module.exports = {
   _shaderResources(env) {
     var gl = env.layers && env.layers.gl;
     if (!gl || !gl.createProgram || !gl.createSurface) return null;
+    var ink = isEinkSlow(env) ? 1 : 0;
     var r = _shaderRes;
-    if (r && r.version === 2 && r.program && r.vertices && r.surface && r.texture) return r;
+    if (r && r.version === 3 && r.ink === ink &&
+        r.program && r.vertices && r.surface && r.texture) return r;
     var vs =
       'attribute vec2 a_position;\n' +
       'varying vec2 v_uv;\n' +
       'void main(){ v_uv=a_position*.5+.5; gl_Position=vec4(a_position,0.,1.); }\n';
-    var fs =
-      'precision highp float;\n' +
-      'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
-      'varying vec2 v_uv;\n' +
-      'void main(){\n' +
+    // Both programs compute the same field; they differ only in what the panel
+    // can print. A colour panel gets the colour ramp. E-ink has no hue and
+    // about four usable greys, so the ramp lands as mud -- there the field is
+    // thresholded against a rotated dot screen and comes out 1-bit, with
+    // density carrying tone. It is the same real GLES program either way.
+    var field =
       ' vec2 p=(v_uv-u_center)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
       ' float a=atan(p.y,p.x), r=length(p);\n' +
       ' float rings=.5+.5*cos(42.*r-5.*u_phase+7.*sin(a*3.+u_phase));\n' +
       ' float spokes=.5+.5*cos(a*12.-u_phase*2.+r*13.);\n' +
-      ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
-      ' vec3 c=mix(cold,hot,pow(rings*spokes,.7));\n' +
-      ' c+=vec3(.1,.5,1.)*exp(-10.*abs(r-.28-.04*sin(u_phase)));\n' +
-      ' gl_FragColor=vec4(c,1.);\n' +
-      '}\n';
+      ' float halo=exp(-10.*abs(r-.28-.04*sin(u_phase)));\n';
+    var fs = ink
+      ? 'precision highp float;\n' +
+        'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
+        'varying vec2 v_uv;\n' +
+        'void main(){\n' + field +
+        ' float g=clamp(pow(rings*spokes,.7)+halo,0.,1.);\n' +
+        ' vec2 q=gl_FragCoord.xy;\n' +
+        ' float dot=.5+.25*sin((q.x+q.y)*.7)+.25*sin((q.x-q.y)*.7);\n' +
+        ' float pen=step(dot,g);\n' +
+        ' gl_FragColor=vec4(vec3(1.-pen),1.);\n' +
+        '}\n'
+      : 'precision highp float;\n' +
+        'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
+        'varying vec2 v_uv;\n' +
+        'void main(){\n' + field +
+        ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
+        ' vec3 c=mix(cold,hot,pow(rings*spokes,.7));\n' +
+        ' c+=vec3(.1,.5,1.)*halo;\n' +
+        ' gl_FragColor=vec4(c,1.);\n' +
+        '}\n';
     var surface = gl.createSurface(512, 768);
     if (!surface) return null;
     r = {
-      version: 2,
+      version: 3, ink: ink,
       program: gl.createProgram(vs, fs),
       vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
       surface: surface.surface, texture: surface.texture,
@@ -1329,7 +1349,7 @@ module.exports = {
         !env.layers.present('storm:0')) {
       ctx.setColor(inkMuted(env, '#555555'));
       ctx.setFont(FONT.tiny);
-      ctx.fillText('16368 INSTANCES  /  1 BATCH', f.x + GAP, f.y + GAP);
+      ctx.fillText('16368 CARDS  /  1 BATCH', f.x + GAP, f.y + GAP);
       // The engine owns the transition, so it can say exactly when this frame
       // stops belonging to the gesture. This used to read three app-private
       // cache keys, retry on a guessed 16ms timer, and cap itself at 8 tries
@@ -1407,12 +1427,41 @@ module.exports = {
         })) declared++;
       }
     }
-    ctx.setColor(inkMuted(env, '#555555'));
+    // Two lines, and the second one is the interesting one. "16368 instances"
+    // is a claim about a number; draw calls, live animation records and how
+    // many cards the last touch actually reached are what the number costs --
+    // and they are the quantities every comment in this file reasons about.
     ctx.setFont(FONT.tiny);
-    ctx.fillText(count + (count > 48 ? ' INSTANCES  /  1 BATCH  /  ' +
-                                      (env.state.stormBlur ? '25-TAP' : 'SMOOTH')
-                                      : ' QUADS  /  25-TAP FILTER  /  ~16x FILL'),
-                 f.x + GAP, f.y + GAP);
+    var head = count + (count > 48 ? ' CARDS  /  1 BATCH  /  ' +
+                                     (env.state.stormBlur ? '25-TAP' : 'SMOOTH')
+                                   : ' CARDS  /  25-TAP FILTER  /  ~16x FILL');
+    var cost = [];
+    if (statsBefore.drawCalls != null) cost.push(statsBefore.drawCalls + ' DRAW');
+    if (statsBefore.activeAnimations != null)
+      cost.push(statsBefore.activeAnimations + ' ANIM');
+    var moved = env.cache('presentLabStormTouched');
+    if (moved != null) cost.push(moved + ' MOVED BY TOUCH');
+    var costLine = cost.join('  /  ');
+    // Layers composite above the immediate frame, so a readout drawn with ctx
+    // sits *under* 16K quads -- which is exactly where it was. These two are
+    // retained chips of their own, keyed inside the page prefix so the page
+    // transition still discards them with the field. They ride above the whole
+    // grid: grid() spends z from its base upward, one per instance.
+    var hudH = FONT.tiny + GAP;
+    var hudZ = 100 + count + 8;
+    function hudChip(key, text, row) {
+      if (!text) return;
+      env.layers.card(key, {
+        cx: f.x + GAP + (ctx.measureText(text).width + GAP * 2) / 2,
+        cy: f.y + GAP + row * (hudH + Math.round(GAP / 2)) + hudH / 2,
+        w: Math.round(ctx.measureText(text).width) + GAP * 2, h: hudH,
+        radius: Math.round(hudH / 2),
+        fill: '#FFFFFF', border: '#111111',
+        label: text, labelColor: '#111111', fontSize: FONT.tiny, z: hudZ + row
+      });
+    }
+    hudChip('storm:hud0', head, 0);
+    hudChip('storm:hud1', costLine, 1);
     // discard() normally makes room before a page transition render. Keep a
     // one-frame refill as a compatibility fallback for older/host layer APIs
     // and direct renders that begin with unrelated retained nodes at capacity.
@@ -1456,18 +1505,55 @@ module.exports = {
       anchorX: 0.5, anchorY: 0.5,
       clip: { x: 0, y: 0, w: f.w, h: f.h }
     });
+    // Chips are sized from their own type, not from a scaled pixel slab: at
+    // 2.6x a "108px" pill came out 283px wide and read as a button, not a tag.
+    var probeH = FONT.small + GAP * 2;
+    var probeW = Math.round(FONT.small * 3.4);
     env.layers.card('shader:probe', {
       cx: f.x + f.w * 0.23, cy: f.y + f.h * 0.70,
-      w: 108, h: 58, radius: 29,
+      w: probeW, h: probeH, radius: Math.round(probeH / 2),
       fill: '#FFFFFF', border: '#111111', label: 'GL',
-      labelColor: '#111111', fontSize: FONT.small, z: 101
+      labelColor: '#111111', fontSize: FONT.small, z: 110
     });
+
+    // The claim of this page is composition: the render worker paints a shader
+    // into ONE retained layer, and ordinary widgets sit on top of it at the
+    // same vsync. A page that is nothing but the shader cannot show that, so
+    // here is a piece of ordinary app chrome doing exactly that.
+    var sheetW = Math.min(f.w - GAP * 4, uiSize(520, env));
+    var titleH = FONT.body + GAP;
+    var subH = FONT.tiny + GAP;
+    var sheetH = titleH + subH + GAP * 2;
+    var sheetY = f.y + f.h - sheetH / 2 - GAP * 2;
+    env.layers.card('shader:sheet', {
+      cx: f.x + f.w / 2, cy: sheetY,
+      w: sheetW, h: sheetH, radius: Math.round(FONT.body * 0.7),
+      fill: '#FFFFFF', border: '#111111', label: '', z: 111
+    });
+    env.layers.card('shader:title', {
+      cx: f.x + f.w / 2, cy: sheetY - sheetH / 2 + GAP + titleH / 2,
+      w: sheetW - GAP * 2, h: titleH, radius: 0,
+      fill: '#FFFFFF', border: '#FFFFFF',
+      label: 'Warp field', labelColor: '#111111', fontSize: FONT.body, z: 112
+    });
+    env.layers.card('shader:sub', {
+      cx: f.x + f.w / 2, cy: sheetY + sheetH / 2 - GAP - subH / 2,
+      w: sheetW - GAP * 2, h: subH, radius: 0,
+      fill: '#FFFFFF', border: '#FFFFFF',
+      label: 'ONE GL LAYER  ·  CHROME ABOVE IT',
+      labelColor: '#111111', fontSize: FONT.tiny, z: 112
+    });
+    // The meter rides above the sheet as its own layer: it is the only thing
+    // here whose text changes, and only it repaints when it does.
+    var meterLabel = 'GL COMMITS  ' + (env.cache('presentLabGlCommits') || 0);
+    var meterH = FONT.tiny + GAP * 2;
+    var meterW = Math.round(meterLabel.length * FONT.tiny * 0.62) + GAP * 4;
     env.layers.card('shader:meter', {
-      cx: f.x + f.w / 2, cy: f.y + f.h - 40,
-      w: 320, h: 42, radius: 21,
-      fill: '#FFFFFF', border: '#111111',
-      label: 'GL COMMITS  ' + (env.cache('presentLabGlCommits') || 0),
-      labelColor: '#111111', fontSize: FONT.tiny, z: 102
+      cx: f.x + f.w - meterW / 2 - GAP * 2,
+      cy: sheetY - sheetH / 2 - meterH / 2 - GAP,
+      w: meterW, h: meterH, radius: Math.round(meterH / 2),
+      fill: '#111111', border: '#111111',
+      label: meterLabel, labelColor: '#FFFFFF', fontSize: FONT.tiny, z: 112
     });
     this._paintShader(env, false);
   },
