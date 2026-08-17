@@ -1411,10 +1411,113 @@ module.exports = {
     initState(env, { page: 0, capo: 0, bpm: 90, metroOn: false, menuOpen: false, progOn: false });
   },
 
+  // All input lives here, NOT in render(). render() runs an unbounded number of
+  // times per input pulse -- the Kindle runner alone renders twice for a pager
+  // tap and eight times for a stepper tap, and each pass re-applied every
+  // `hit === ...` branch below. That is what "one tap skips two pages" was, and
+  // the same multiplication silently moved tempo by 40bpm per tap. onInput is
+  // called once per event and clears the pulse, so a step is a step.
+  onInput: function(events, env) {
+    var s = env.state;
+    return eachInputEvent(env, events, function(env) {
+      var hit = env.input.hit, t = env.input.text;
+      var canAudio = audioAvailable(env);
+
+      // Back closes the menu instead of the screen, but only while it is open;
+      // otherwise decline and let the runtime pop the nav stack.
+      if (backPressed(env)) {
+        if (s.menuOpen) { s.menuOpen = false; return claimed(); }
+        return false;
+      }
+
+      var pageRes = pageListInput(env, {
+        totalPages: PROGS.length, stateKey: 'page', wrap: false
+      });
+      if (pageRes.handled) return claimed(pageRes.repaint);
+
+      // ── Controls input (menu dropdown + quick capo keys + touch-to-play) ──
+      if (hit === 'menu') { s.menuOpen = !s.menuOpen; return claimed(); }
+      else if (hit === 'flow') { openAudioFlowModal(env); return claimed(); }
+      else if (hit === 'menu_scrim') { s.menuOpen = false; return claimed(); }
+      if (hit === 'capo_up' || t === '+') { s.capo = Math.min(7, (s.capo || 0) + 1); return claimed(); }
+      if (hit === 'capo_down' || t === '-') { s.capo = Math.max(0, (s.capo || 0) - 1); return claimed(); }
+
+      var bpmChanged = false;
+      if (hit === 'bpm_up') { s.bpm = Math.min(240, (s.bpm || 90) + 5); bpmChanged = true; }
+      if (hit === 'bpm_down') { s.bpm = Math.max(40, (s.bpm || 90) - 5); bpmChanged = true; }
+
+      if (hit === 'metro') {
+        if (!canAudio) {
+          s.metroOn = false;
+          s.progOn = false;
+          markAudioUnavailable(env, s);
+        } else {
+          s.metroOn = !s.metroOn;
+          if (s.progOn && _synth) {
+            _synth.metroOn = !!s.metroOn;
+            if (_synth.metroOn) {
+              _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
+            }
+          } else if (s.metroOn) metroStart(env, s, s.bpm || 90);
+          else metroStop(env);
+        }
+        return claimed();
+      } else if (bpmChanged && s.progOn) {
+        if (canAudio) startProgression(env, s, PROGS[s.page || 0], s.page || 0);
+        else { s.progOn = false; markAudioUnavailable(env, s); }
+      } else if (bpmChanged && s.metroOn) {
+        if (canAudio) metroSetTempo(env, s, s.bpm || 90);
+        else { s.metroOn = false; markAudioUnavailable(env, s); }
+      }
+      if (bpmChanged) return claimed();
+
+      // Play progression toggles to Stop while it's running.
+      if (hit === 'strum') {
+        if (s.progOn && _synth) { stopProgression(env, s); }
+        else if (!canAudio) {
+          markAudioUnavailable(env, s);
+        } else {
+          var pp = PROGS[s.page || 0];
+          startProgression(env, s, pp, s.page || 0);
+        }
+        return claimed();
+      }
+      // Touch a chord diagram to strum just that chord. Kindle no-audio mode keeps
+      // the diagram highlight as a visual-only strum.
+      if (hit && hit.indexOf('play:') === 0) {
+        _playToken++;
+        _synth = null;
+        var cn = hit.slice(5);
+        var cp = PROGS[s.page || 0];
+        var cbpm = s.bpm || cp.bpm || 90;
+        var touchBeats = touchChordBeats(cp);
+        if (!canAudio) {
+          startVisualChord(env, s, cn, cbpm, touchBeats);
+          markAudioUnavailable(env, s);
+        } else {
+          var renderStart = clockMs(env);
+          var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
+          env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
+                  ' ms=' + (clockMs(env) - renderStart).toFixed(1));
+          var chordStart = clockMs(env);
+          audioPlay(env, chordU8, function() {
+            if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
+          });
+          s.progOn = false;
+          s.streamIdx = null;
+          var playMs = genreChordMs(cbpm, touchBeats);
+          s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = chordStart + AUDIO_VISUAL_OFFSET_MS;
+          s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
+        }
+        return claimed();
+      }
+
+      return false;
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
     var w = env.w, h = env.h, s = env.state;
-    var hit = env.input.hit, t = env.input.text;
     var canAudio = audioAvailable(env);
 
     // Hot reload keeps env.state but resets module audio vars. If playback was
@@ -1429,79 +1532,7 @@ module.exports = {
       s.metroOn = false;
     }
 
-    // ── Controls input (menu dropdown + quick capo keys + touch-to-play) ──
-    if (hit === 'menu') s.menuOpen = !s.menuOpen;
-    else if (hit === 'flow') { openAudioFlowModal(env); return; }
-    else if (hit === 'menu_scrim') s.menuOpen = false;
-    if (hit === 'capo_up' || t === '+') s.capo = Math.min(7, (s.capo || 0) + 1);
-    if (hit === 'capo_down' || t === '-') s.capo = Math.max(0, (s.capo || 0) - 1);
-
-    var bpmChanged = false;
-    if (hit === 'bpm_up') { s.bpm = Math.min(240, (s.bpm || 90) + 5); bpmChanged = true; }
-    if (hit === 'bpm_down') { s.bpm = Math.max(40, (s.bpm || 90) - 5); bpmChanged = true; }
-
-    if (hit === 'metro') {
-      if (!canAudio) {
-        s.metroOn = false;
-        s.progOn = false;
-        markAudioUnavailable(env, s);
-      } else {
-        s.metroOn = !s.metroOn;
-        if (s.progOn && _synth) {
-          _synth.metroOn = !!s.metroOn;
-          if (_synth.metroOn) {
-            _synth.nextBeat = Math.round(Math.ceil(_synth.frame / _synth.beatFrames) * _synth.beatFrames);
-          }
-        } else if (s.metroOn) metroStart(env, s, s.bpm || 90);
-        else metroStop(env);
-      }
-    } else if (bpmChanged && s.progOn) {
-      if (canAudio) startProgression(env, s, PROGS[s.page || 0], s.page || 0);
-      else { s.progOn = false; markAudioUnavailable(env, s); }
-    } else if (bpmChanged && s.metroOn) {
-      if (canAudio) metroSetTempo(env, s, s.bpm || 90);
-      else { s.metroOn = false; markAudioUnavailable(env, s); }
-    }
-
     var nowMs = clockMs(env);
-    // Play progression toggles to Stop while it's running.
-    if (hit === 'strum') {
-      if (s.progOn && _synth) { stopProgression(env, s); }
-      else if (!canAudio) {
-        markAudioUnavailable(env, s);
-      } else {
-        var pp = PROGS[s.page || 0];
-        startProgression(env, s, pp, s.page || 0);
-      }
-    }
-    // Touch a chord diagram to strum just that chord. Kindle no-audio mode keeps
-    // the diagram highlight as a visual-only strum.
-    if (hit && hit.indexOf('play:') === 0) {
-      _playToken++;
-      _synth = null;
-      var cn = hit.slice(5);
-      var cp = PROGS[s.page || 0];
-      var cbpm = s.bpm || cp.bpm || 90;
-      var touchBeats = touchChordBeats(cp);
-      if (!canAudio) {
-        startVisualChord(env, s, cn, cbpm, touchBeats);
-        markAudioUnavailable(env, s);
-      } else {
-        var renderStart = clockMs(env);
-        var chordU8 = renderChord(cn, s.capo || 0, cbpm, cp.pattern, cp.style, touchBeats);
-        env.log('audio one-shot render chord=' + cn + ' bytes=' + chordU8.length +
-                ' ms=' + (clockMs(env) - renderStart).toFixed(1));
-        var chordStart = clockMs(env);
-        audioPlay(env, chordU8, function() {
-          if (s.metroOn && !s.progOn) metroStart(env, s, s.bpm || cbpm || 90);
-        });
-        s.progOn = false;
-        s.streamIdx = null;
-        var playMs = genreChordMs(cbpm, touchBeats);
-        s.playSeq = [cn]; s.playBounds = [playMs]; s.playStart = chordStart + AUDIO_VISUAL_OFFSET_MS;
-        s.playUntil = s.playStart + playMs; s.playingPage = s.page || 0;
-      }
-    }
 
     // Which chord/string should be visible when the e-ink refresh lands?
     // Progressions use AudioTrack playback-head prediction; one-shots fall back
@@ -1553,6 +1584,7 @@ module.exports = {
       cols: 1,
       stateKey: 'page',
       wrap: false,
+      managed: true,         // pageListInput above already consumed the input
       indicator: false,      // draw the matching compact pager ourselves
       renderItem: function(i, ix, iy, cw) {
         var onPage = (i === s.playingPage);
