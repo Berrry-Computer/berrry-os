@@ -1444,7 +1444,7 @@ module.exports = {
     // widest string it can produce instead of guessing: an under-sized badge
     // draws its centered text straight off the right edge of the screen.
     ctx.setFont(FONT.tiny);
-    var widest = perf ? '16384L  120 FPS  P95 120ms' : '120 FPS';
+    var widest = perf ? '16384L  120 FPS  120 UPD  P95 120ms' : '120 FPS  120 UPD';
     var w = Math.min(Math.round(ctx.measureText(widest).width + h),
                      env.w - PAD * 2);
     var cx = env.w - PAD - w / 2;
@@ -1460,7 +1460,7 @@ module.exports = {
     env.layers.card('chrome:fps', {
       cx: cx, cy: cy, w: w, h: h, radius: Math.round(h / 2),
       fill: '#111111', border: '#111111',
-      label: perf ? '-- FPS  P95 --ms' : '-- FPS',
+      label: perf ? '-- FPS  -- UPD  P95 --ms' : '-- FPS  -- UPD',
       labelColor: '#FFFFFF', fontSize: FONT.tiny,
       metric: perf ? 'perf' : 'fps', z: 29000
     });
@@ -1734,6 +1734,9 @@ module.exports = {
       cost.push(statsBefore.activeAnimations + ' ANIM');
     var moved = env.cache('presentLabStormTouched');
     if (moved != null) cost.push(moved + ' MOVED');
+    // Presented frames vs app updates rides on the engine's own metric badge,
+    // which C keeps current. A chip drawn from here could only ever show what
+    // was true at the last JS render -- and during a drag there isn't one.
     var costLine = cost.join('  /  ');
     // Layers composite above the immediate frame, so a readout drawn with ctx
     // sits *under* 16K quads -- which is exactly where it was. These two are

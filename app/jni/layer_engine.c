@@ -198,6 +198,20 @@ struct LayerEngine {
     int fps_window_frames;
     float fps;
     int fps_label;
+    /* Three different questions, one number used to answer all of them:
+     *   present  frames that actually reached the panel
+     *   animate  frames C composited from live animation, with no new input
+     *   update   changes the app asked for (patch commits + JS renders)
+     * A page can present at 90 while the app updates 30 times a second, and
+     * the old meter -- which counted only frames that changed -- reported the
+     * update rate as if it were the frame rate. */
+    int64_t rate_window_ms;
+    int present_frames;
+    int animate_frames;
+    int update_events;
+    int present_label;
+    int animate_label;
+    int update_label;
     int frame_samples[MAX_FRAME_SAMPLES];
     int frame_sample_count;
     float frame_p95_ms;
@@ -858,10 +872,13 @@ static int card_impl(LayerEngine* e, const char* owner, const char* key,
         l->fill = c->fill; l->border = c->border; l->label_color = c->label_color;
         copy_str(l->label, sizeof(l->label), c->label);
         if (l->metric == LAYER_METRIC_FPS && e->fps_label > 0)
-            snprintf(l->label, sizeof(l->label), "%d FPS", e->fps_label);
+            snprintf(l->label, sizeof(l->label), "%d FPS  %d UPD",
+                     e->present_label ? e->present_label : e->fps_label,
+                     e->update_label);
         else if (l->metric == LAYER_METRIC_PERF && e->fps_label > 0)
-            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  P95 %dms",
-                     e->count, e->fps_label, e->frame_p95_label);
+            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  %d UPD  P95 %dms",
+                     e->count, e->present_label ? e->present_label : e->fps_label,
+                     e->update_label, e->frame_p95_label);
         l->content_hash = h;
         l->legacy_dirty = 1;
         rebuild_texture(e, l);
@@ -1043,7 +1060,12 @@ int layer_engine_commit(LayerEngine* e, uint32_t head, int64_t now_ms) {
     /* Called without the engine lock (see js_layers_commit): a relaxed store,
      * because the flag only has to become visible, and the release above
      * already orders the patch payload. */
-    if (pending > 0) __atomic_store_n(&e->dirty, 1, __ATOMIC_RELAXED);
+    if (pending > 0) {
+        __atomic_store_n(&e->dirty, 1, __ATOMIC_RELAXED);
+        /* One app-driven update, whatever it carries: this is the number the
+         * loupe throttle and the JS render loop actually control. */
+        __atomic_fetch_add(&e->update_events, 1, __ATOMIC_RELAXED);
+    }
     return (int)pending;
 }
 
@@ -1531,7 +1553,21 @@ static void composite_layer(LayerEngine* e, Layer* l) {
  * starts a fresh window instead of reporting the event-driven renderer as
  * near-zero FPS. Metric layers rebuild their tiny cached texture only when the
  * rounded value changes; JavaScript never polls and never drives this meter. */
+/* Rolling 500ms window over the three counters. Runs every worker frame,
+ * including the ones that decide there is nothing to draw. */
+static void sample_rates(LayerEngine* e, int64_t now_ms) {
+    if (!e->rate_window_ms) { e->rate_window_ms = now_ms; return; }
+    int64_t elapsed = now_ms - e->rate_window_ms;
+    if (elapsed < 500) return;
+    e->present_label = (int)((float)e->present_frames * 1000.0f / (float)elapsed + .5f);
+    e->animate_label = (int)((float)e->animate_frames * 1000.0f / (float)elapsed + .5f);
+    e->update_label  = (int)((float)e->update_events  * 1000.0f / (float)elapsed + .5f);
+    e->present_frames = e->animate_frames = e->update_events = 0;
+    e->rate_window_ms = now_ms;
+}
+
 static int sample_fps(LayerEngine* e, int64_t now_ms) {
+    (void)0;
     int64_t interval = e->fps_last_frame_ms ? now_ms - e->fps_last_frame_ms : 0;
     if (interval > 500) {
         e->fps_window_start_ms = now_ms;
@@ -1587,11 +1623,18 @@ static int sample_fps(LayerEngine* e, int64_t now_ms) {
     int changed = 0;
     for (int i = 0; i < e->count; i++) {
         Layer* l = &e->layers[e->active_slots[i]];
+        /* FPS means frames the panel got. The app's update rate is a separate
+         * number and gets its own slot, because a page presenting at 90 off a
+         * single commit and a page committing 90 times a second look identical
+         * in one figure and are opposite claims. */
         if (l->metric == LAYER_METRIC_FPS)
-            snprintf(l->label, sizeof(l->label), "%d FPS", rounded);
+            snprintf(l->label, sizeof(l->label), "%d FPS  %d UPD",
+                     e->present_label ? e->present_label : rounded,
+                     e->update_label);
         else if (l->metric == LAYER_METRIC_PERF)
-            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  P95 %dms",
-                     e->count, rounded, p95_rounded);
+            snprintf(l->label, sizeof(l->label), "%dL  %d FPS  %d UPD  P95 %dms",
+                     e->count, e->present_label ? e->present_label : rounded,
+                     e->update_label, p95_rounded);
         else continue;
         rebuild_texture(e, l);
         changed = 1;
@@ -1777,6 +1820,9 @@ int layer_engine_instance_batches(const LayerEngine* e) {
 }
 
 int layer_engine_instances(const LayerEngine* e) { return e ? e->gpu_instances : 0; }
+int layer_engine_present_fps(const LayerEngine* e) { return e ? e->present_label : 0; }
+int layer_engine_animate_fps(const LayerEngine* e) { return e ? e->animate_label : 0; }
+int layer_engine_update_hz(const LayerEngine* e) { return e ? e->update_label : 0; }
 
 static GLuint compile_shader(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
@@ -2651,6 +2697,7 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     layer_engine_app_unlock(e);
     int64_t t_swap0 = probe ? probe_us() : 0;
     EGLBoolean swapped = eglSwapBuffers(e->egl_display, e->egl_surface);
+    if (swapped) e->present_frames++;
     if (probe) {
         int64_t t_swap1 = probe_us();
         e->probe_gl_us = t_gl ? t_swap0 - t_gl : 0;
@@ -2703,6 +2750,7 @@ static void render_frame(long frame_time_nanos, void* data) {
         return;
     }
     int64_t now_ms = frame_time_nanos / 1000000;
+    sample_rates(e, now_ms);
     int interval = render_debug_interval_ms();
     int skip = interval > 0 && e->fps_last_frame_ms > 0 &&
                now_ms - e->fps_last_frame_ms < interval;
@@ -2732,6 +2780,9 @@ static void render_frame(long frame_time_nanos, void* data) {
         gpu_draw(e, 0);
     } else if (!skip && e->gpu_ready && e->gpu_base_texture &&
                (e->dirty || any_active(e))) {
+        /* No pending app change means this frame exists purely to advance
+         * animation in C -- the case the engine is for. */
+        if (!e->dirty) e->animate_frames++;
         e->dirty |= sample_fps(e, now_ms);
         drain_field_patches(e, now_ms);
         advance_field_anims(e, now_ms);
@@ -3005,6 +3056,7 @@ int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
     }
     e->gpu_base_pending = 1;
     e->dirty = 1;
+    e->update_events++;
     layer_engine_app_unlock(e);
     return 1;
 }

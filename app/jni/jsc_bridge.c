@@ -1756,6 +1756,14 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
                     b && b->layers ? layer_engine_instance_batches(b->layers) : 0);
     set_prop_number(ctx, result, "instances",
                     b && b->layers ? layer_engine_instances(b->layers) : 0);
+    /* `fps` counts frames that CHANGED, which is the app's update rate wearing
+     * a frame-rate costume. These three are the honest split. */
+    set_prop_number(ctx, result, "presentFps",
+                    b && b->layers ? layer_engine_present_fps(b->layers) : 0);
+    set_prop_number(ctx, result, "animateFps",
+                    b && b->layers ? layer_engine_animate_fps(b->layers) : 0);
+    set_prop_number(ctx, result, "updateHz",
+                    b && b->layers ? layer_engine_update_hz(b->layers) : 0);
     return result;
 }
 

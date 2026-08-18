@@ -190,6 +190,12 @@ int layer_engine_gl_commit(LayerEngine* engine, uint32_t head);
 /* Android fast-refresh backend. The CPU framebuffer remains the immediate
  * base; GL uploads it after a JS render and transforms cached layer textures
  * until the next one. All functions fall back cleanly when EGL is unavailable. */
+/* Presented frames/s, animation-only frames/s, and app updates/s. Separate
+ * because they answer separate questions -- see the note in layer_engine.c. */
+int layer_engine_present_fps(const LayerEngine* engine);
+int layer_engine_animate_fps(const LayerEngine* engine);
+int layer_engine_update_hz(const LayerEngine* engine);
+
 int layer_engine_gpu_attach(LayerEngine* engine, ANativeWindow* window);
 void layer_engine_gpu_detach(LayerEngine* engine);
 int layer_engine_gpu_ready(const LayerEngine* engine);
