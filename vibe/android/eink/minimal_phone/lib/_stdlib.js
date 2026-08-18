@@ -325,6 +325,37 @@ function _reconcileLayerTree(root, env) {
   return root;
 }
 
+// uiPrewarm(env, tree) -- paint a ui tree's canvas textures without declaring
+// any of its layers, and hand each one to the GPU. A page built with ui pays
+// for every canvas the first time it is shown, and that is the frame a page
+// swipe lands on. A widget that knows which page it will be asked for next can
+// call this while nothing is moving: the textures land in the same cache the
+// real reconcile reads, under the same deps signature, so arriving becomes a
+// bind instead of a rasterise plus an upload.
+function uiPrewarm(env, root) {
+  if(!root||!env.layers||!env.layers.paint) return 0;
+  var flat={_ordinal:0};
+  _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
+  delete flat._ordinal;
+  var textures=env.cache('_ui.textures')||{}, painted=0;
+  for(var key in flat) {
+    var item=flat[key];
+    if(item.type!=='canvas'||typeof item.opts.draw!=='function') continue;
+    var signature=item.opts.deps==null?'__once':JSON.stringify(item.opts.deps);
+    var prior=textures[key];
+    if(prior&&prior.deps===signature&&prior.id) continue;
+    var drawItem=item;
+    var id=env.layers.paint(Math.round(item.w),Math.round(item.h),
+      function(c){drawItem.opts.draw(c,env,drawItem);},0);
+    if(!id) continue;
+    textures[key]={id:id,deps:signature};
+    painted++;
+    if(env.layers.upload) env.layers.upload(id);
+  }
+  env.cache('_ui.textures',textures);
+  return painted;
+}
+
 // Responsive size tokens:
 // - base DPI scaling is applied natively to PAD/GAP/FONT.
 // - these helpers add a small width-based bump for icons/touch targets and a

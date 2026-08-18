@@ -74,6 +74,7 @@ typedef struct LayerTexture {
     uint32_t* pixels;
     GLuint gpu_texture;
     int gpu_dirty;
+    int want_upload;
     int refs;
     int gl_surface_handle;
     struct LayerTexture* next;
@@ -267,6 +268,7 @@ struct LayerEngine {
     GLint gpu_instance_offset_x;
     int gpu_instancing;
     int gpu_draw_calls;
+    int pending_uploads;
     int gpu_instance_batches;
     int gpu_instances;
     int gpu_base_w, gpu_base_h;
@@ -1162,6 +1164,18 @@ int layer_engine_texture_update_rgba(LayerEngine* e, int texture_id,
     t->pixels = next; t->w = w; t->h = h; t->gpu_dirty = 1;
     e->dirty = 1;
     return texture_id;
+}
+
+/* Queue a painted texture for upload on the next frame, whether or not any
+ * layer draws it. Called from the JS thread under the app lock; the worker
+ * drains the flags in gpu_draw. */
+int layer_engine_texture_upload(LayerEngine* e, int texture_id) {
+    if (!e || texture_id <= 0 || texture_id > e->texture_handle_count) return 0;
+    LayerTexture* t = e->texture_handles[texture_id - 1];
+    if (!t || t->gl_surface_handle) return 0;
+    if (!t->want_upload) { t->want_upload = 1; e->pending_uploads++; }
+    e->dirty = 1;
+    return 1;
 }
 
 int layer_engine_set_texture(LayerEngine* e, const char* owner,
@@ -2723,6 +2737,18 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     int probe0 = frame_probe_enabled();
     int64_t t_p0 = probe0 ? probe_us() : 0;
     if (!gpu_prepare_draw(e)) return 0;
+    /* A texture reaches the GPU the first time a layer draws it, which puts the
+     * whole upload cost on the frame a page arrives. A widget that painted
+     * ahead of time can ask for the upload to happen on an idle frame instead;
+     * this is where that request is paid. */
+    if (e->pending_uploads) {
+        for (LayerTexture* t = e->textures; t; t = t->next) {
+            if (!t->want_upload) continue;
+            t->want_upload = 0;
+            if (t->pixels && (t->gpu_dirty || !t->gpu_texture)) upload_texture(t);
+        }
+        e->pending_uploads = 0;
+    }
     if (probe0) e->probe_prepare_us = probe_us() - t_p0;
     int swipe_visible = e->swipe_dragging || e->swipe_anim.active ||
                         e->swipe_commit_pending || e->swipe_transition_active;

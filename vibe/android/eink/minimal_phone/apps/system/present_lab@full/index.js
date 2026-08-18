@@ -529,15 +529,92 @@ module.exports = {
     if (!env.layers || !env.layers.paint || !env.layers.useTexture) return;
     var sig = card.rank + card.suit + '@' + w + 'x' + h;
     var id = _faceTextures[sig];
-    if (id && !env.layers.useTexture(layerKey, id)) id = 0;
-    if (!id) {
-      id = env.layers.paint(w, h, function(c) {
-        drawCardFace(c, env, card, 0, 0, w, h);
-      }, 0);
-      if (!id) return;
-      _faceTextures[sig] = id;
+    if (id && !env.layers.useTexture(layerKey, id)) { delete _faceTextures[sig]; id = 0; }
+    if (!id) { this._warmFace(env, card, w, h); id = _faceTextures[sig]; }
+    if (id) env.layers.useTexture(layerKey, id);
+  },
+
+  // Rasterise a face into the shared cache without binding it to anything, and
+  // hand it to the GPU. Both halves matter: the paint is JS-thread time and the
+  // upload is draw time, and on a cold page they land on the same frame.
+  _warmFace(env, card, w, h) {
+    var sig = card.rank + card.suit + '@' + w + 'x' + h;
+    if (_faceTextures[sig]) return 0;
+    var id = env.layers.paint(w, h, function(c) {
+      drawCardFace(c, env, card, 0, 0, w, h);
+    }, 0);
+    if (!id) return 0;
+    _faceTextures[sig] = id;
+    if (env.layers.upload) env.layers.upload(id);
+    return 1;
+  },
+
+  // The table's card size. The prewarm paints faces at exactly this size, so
+  // having one definition is what stops the warm cache missing by a pixel.
+  _stormTileSize(env) {
+    var f = this._frame(env);
+    var columns = 14;
+    var tableH = f.h - ((FONT.tiny + GAP) * 2 + GAP);
+    var cellW = f.w / columns;
+    var count = columns * Math.max(3, Math.floor(tableH / (cellW * 1.42)));
+    var cellH = tableH / Math.ceil(count / columns);
+    var tileW = Math.max(12, Math.round(cellW - GAP / 2));
+    return { w: tileW, h: Math.max(16, Math.round(Math.min(tileW * 1.4, cellH - GAP / 2))) };
+  },
+
+  // A page's first frame pays for everything it has never drawn. Measured on
+  // arrival: the storm table rasterises 52 card faces (42ms of JS) and then
+  // spends 52ms uploading them, the portal compiles its shader (29ms), the deck
+  // paints six stack canvases (69ms of reconcile). That is the pause you feel
+  // at the end of a swipe -- and none of it has to happen then.
+  //
+  // So once a page has settled and nothing is moving, paint what the pages
+  // either side of it will ask for. Arriving is then a bind.
+  _warmNeighbours(env, page) {
+    if (!env.layers || !env.layers.paint) return;
+    if (env.cache('presentLabWarmed') === page) return;
+    // Only the page transition has to be over. Cards still easing into place do
+    // not matter -- C runs those without JS -- and gating on stats().animating
+    // instead turned this into a render every 400ms that never warmed anything,
+    // because the storm table is never entirely still.
+    if (env.layers.settling && env.layers.settling()) {
+      if (env.layers.whenIdle) env.layers.whenIdle();
+      return;
     }
-    env.layers.useTexture(layerKey, id);
+    // One idle beat after the page lands, so the arrival frame is never the one
+    // that pays for the next page either.
+    if (env.cache('presentLabWarmDue') !== page) {
+      env.cache('presentLabWarmDue', page);
+      env.timeout(240);
+      return;
+    }
+    env.cache('presentLabWarmed', page);
+    var n = DEMOS.length, painted = 0;
+    for (var step = -1; step <= 1; step += 2)
+      painted += this._warmPage(env, ((page + step) % n + n) % n);
+    if (painted) env.log('present_lab: prewarmed ' + painted + ' around page ' + page);
+  },
+
+  _warmPage(env, page) {
+    var painted = 0, i;
+    if (page === 0) {
+      var size = this._catchSize(env);
+      for (i = 0; i < CATCH_CARDS.length; i++)
+        painted += this._warmFace(env, CATCH_CARDS[i], size.w, size.h);
+    } else if (page === 1) {
+      painted += uiPrewarm(env, this._deckTree(env));
+    } else if (page === 2) {
+      // Only the readable table is warmed. STRESS shares one spec across 16368
+      // instances, so it has exactly one texture and nothing to paint ahead.
+      var tile = this._stormTileSize(env);
+      for (i = 0; i < DECK_FACES.length; i++)
+        painted += this._warmFace(env, DECK_FACES[i], tile.w, tile.h);
+    } else if (page === 3) {
+      // Not a texture: compiling the shader and creating its surface is the
+      // portal's whole arrival cost.
+      if (!_shaderRes && this._shaderResources(env)) painted++;
+    }
+    return painted;
   },
 
   _sendCatch(env, i, dock, caught) {
@@ -1101,6 +1178,13 @@ module.exports = {
 
   layout(env) {
     if ((env.state.demoPage || 0) !== 1 || !env.ui) return null;
+    return this._deckTree(env);
+  },
+
+  // Split out of layout() so the prewarm can build the same tree while the deck
+  // is not the page on screen.
+  _deckTree(env) {
+    if (!env.ui) return null;
     var f = this._frame(env);
     var order = env.state.deckOrder || DECK_IDS;
     var sel = env.state.deckSel || '';
@@ -1270,6 +1354,7 @@ module.exports = {
                       env.w - PAD * 2, pagerH,
                       { transition: pagerTransition, wrap: true });
     if (pagerTransition) env.cache('presentLabHeaderTransition', null);
+    this._warmNeighbours(env, page);
   },
 
   _headerActionRect(ctx, env, page) {
@@ -1643,8 +1728,8 @@ module.exports = {
     var tileW, tileH;
     if (!stress) {
       // Playing-card proportions, inset so neighbours do not touch.
-      tileW = Math.max(12, Math.round(cellW - GAP / 2));
-      tileH = Math.max(16, Math.round(Math.min(tileW * 1.4, cellH - GAP / 2)));
+      var tile = this._stormTileSize(env);
+      tileW = tile.w; tileH = tile.h;
     } else if (count > 48) {
       tileW = Math.max(8, Math.ceil(cellW * densityScale));
       tileH = Math.max(8, Math.ceil(cellH * densityScale));

@@ -58,6 +58,11 @@ env.layers.configure(key,spec)    parent, anchor, planar mat4 and clip
 env.layers.texture/useTexture     retained RGBA texture handles
 env.layers.paint(w,h,draw[,id])   one-shot ctx paint into a retained texture;
                                   an existing handle is updated in place
+env.layers.upload(textureId)      hand a painted texture to the GPU on the next
+                                  frame instead of on the frame that first
+                                  draws it -- prewarming a page it is not on
+uiPrewarm(env, tree)              paint a ui tree's canvases into the same cache
+                                  the reconcile reads, without declaring layers
 env.layers.gl.createBuffer        retained vertex data, uploaded by render worker
 env.layers.gl.createProgram       retained app shader program
 env.layers.gl.createSurface       FBO-backed compositor texture

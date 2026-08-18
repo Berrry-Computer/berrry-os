@@ -1312,6 +1312,20 @@ static JSValueRef js_layers_use_texture(JSContextRef ctx, JSObjectRef function,
 /* Paint one CPU content texture on logical changes. The ordinary ctx object
  * targets a temporary framebuffer only for the duration of the callback;
  * geometry animation later reuses the uploaded pixels without invoking JS. */
+/* env.layers.upload(textureId) -- hand a painted texture to the GPU on an idle
+ * frame. Without it the upload lands on the first frame that draws the texture,
+ * which is exactly the frame a prewarmed page arrives on. */
+static JSValueRef js_layers_upload(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers||argc<1)return JSValueMakeBoolean(ctx,0);
+    int id=(int)JSValueToNumber(ctx,args[0],NULL);
+    layer_engine_app_lock(b->layers);
+    int ok=layer_engine_texture_upload(b->layers,id);
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeBoolean(ctx,ok);
+}
+
 static JSValueRef js_layers_paint(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     (void)function;(void)thisObject;JSCBridge* b=get_bridge(ctx);
@@ -4394,6 +4408,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layers, "texture", js_layers_texture);
     register_func(ctx, layers, "useTexture", js_layers_use_texture);
     register_func(ctx, layers, "paint", js_layers_paint);
+    register_func(ctx, layers, "upload", js_layers_upload);
     register_func(ctx, layers, "card", js_layers_card);
     register_func(ctx, layers, "grid", js_layers_grid);
     register_func(ctx, layers, "to", js_layers_to);

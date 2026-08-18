@@ -158,6 +158,10 @@ int layer_engine_configure_node(LayerEngine* engine, const char* owner,
                                 const char* key, const LayerNodeConfig* config);
 int layer_engine_texture_rgba(LayerEngine* engine, int w, int h,
                               const void* pixels, size_t byte_length);
+/* Upload a painted texture to the GPU on the next frame even if no layer draws
+ * it, so a widget can pay that cost while idle instead of on the frame a page
+ * arrives. */
+int layer_engine_texture_upload(LayerEngine* engine, int texture_id);
 int layer_engine_texture_update_rgba(LayerEngine* engine, int texture_id,
                                      int w, int h, const void* pixels,
                                      size_t byte_length);
