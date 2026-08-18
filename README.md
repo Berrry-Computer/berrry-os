@@ -30,6 +30,15 @@ Roughly 150 widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
 calendar, notes, files, browser, weather, maps, camera, music, plus a pile of
 games (chess, solitaire, minesweeper, roguelike, SimCity-alike).
 
+| | | | |
+| --- | --- | --- | --- |
+| ![Home launcher](docs/images/home.png) | ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![SimCity-alike](docs/images/simcity.png) |
+| Launcher | Chess | Chords | City builder |
+
+<sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen
+host runner (`tools/kindle/build-berrry-js-runner.sh host`) — same files the
+device runs.</sub>
+
 **Status:** a personal project, used daily on real hardware, being opened up.
 Expect sharp edges and expect to read code. Issues and PRs welcome.
 
@@ -66,20 +75,40 @@ the two existing hosts don't share anyway. See
 
 ## Try it without any hardware
 
-The fastest way to see whether you care. `vibe-testbed` is a standalone binary
-that runs the real C renderer and a real JS context to draw any widget to a PNG
-— no device, no Android, no screenshot permission.
+The fastest way to see whether you care, on macOS or Linux, with nothing
+plugged in. The Kindle host runner also builds for your laptop and renders any
+widget offscreen to a PGM — real widget JS, real renderer, no device.
 
 ```sh
 git clone git@github.com:Strawberry-Computer/berrry-os.git && cd berrry-os
+sh tools/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
+
+P=vibe/android/eink/minimal_phone
+./tools/kindle/artifacts/berrry-js-runner-host \
+  --stdlib $P/lib/_stdlib.js --module-root $P --data-root vibe/data \
+  --w 600 --h 800 --out-pgm chess.pgm \
+  $P/apps/games/board/chess@full/index.js
+```
+
+Now edit `$P/apps/games/board/chess@full/index.js`, re-run, diff the image.
+That is the whole authoring loop. The screenshots above were made this way.
+
+Caveats: this is the QuickJS host, so Android-only APIs (JNI, WebView,
+telephony, content providers) are absent, and the bundled font is ASCII-only,
+so a widget leaning on Unicode glyphs will show `?` here and render fine on
+device. It also gets you `--tap`, `--swipe`, `--drag`, and `--dump-zones` for
+driving input headlessly.
+
+For an Android-exact render there is `vibe-testbed`, which runs the real C
+renderer against JavaScriptCore — but JSC is a prebuilt Android `.so`, so that
+one builds on the device (or an ARM Linux box), not on your laptop:
+
+```sh
 bash scripts/setup-jsc.sh          # JavaScriptCore (npm)
 bash scripts/fetch-fonts.sh        # fonts
 bash scripts/build-testbed.sh
 vibe-testbed 'app.clock@full()' --out clock.png
 ```
-
-Then edit `vibe/android/eink/minimal_phone/apps/time/clock@full/index.js`,
-re-run, and diff the PNG. That is the whole authoring loop.
 
 ## Build for the phone
 
