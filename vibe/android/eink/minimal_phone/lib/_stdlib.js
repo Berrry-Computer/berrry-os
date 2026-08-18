@@ -115,6 +115,12 @@ function layerGL(env) {
     bind:function(id,size,stride){command(shared.ops.BIND_BUFFER,id,((stride||0)<<16)|(size||2));return this;},
     uniform:function(id,list){list=Array.isArray(list)?list:[list];var op=list.length>=4?shared.ops.UNIFORM4:list.length>=2?shared.ops.UNIFORM2:shared.ops.UNIFORM1;command(op,id,put(list.slice(0,op===shared.ops.UNIFORM4?4:op===shared.ops.UNIFORM2?2:1)));return this;},
     draw:function(mode,first,count){command(shared.ops.DRAW,((mode||0)<<24)|((first||0)&0xffffff),count||0);return this;},
+    // Point a uniform at the engine's time slot instead of a value of your
+    // own: the worker refills it every frame, so the same committed batch
+    // draws a different picture each vsync with no JS involved.
+    uniformTime:function(id){command(shared.ops.UNIFORM1,id,shared.timeSlot>>>0);return this;},
+    // Keep re-running this batch every frame (engine time advances), or stop.
+    repeat:function(on){return env.layers.gl.repeat!==undefined?env.layers.gl.repeat(on!==false):false;},
     modes:shared.modes,
     commit:function(){shared.control[0]=head;shared.control[3]=uhead;return gl.commit(head);}
   };

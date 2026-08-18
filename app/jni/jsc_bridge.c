@@ -1404,6 +1404,9 @@ static JSValueRef js_layer_gl_buffer(JSContextRef ctx, JSObjectRef function,
     set_prop_value(ctx,out,"control",make_shared_typed_array(ctx,kJSTypedArrayTypeUint32Array,
                    control,ctl*sizeof(uint32_t)));
     set_prop_number(ctx,out,"commandCapacity",cw/4);set_prop_number(ctx,out,"uniformCapacity",uf);
+    /* The engine owns these floats and refills them per frame while repeating:
+     * [0] seconds, [1] frame parity. A batch aims a uniform at them. */
+    set_prop_number(ctx,out,"timeSlot",(double)(uf-4));
     JSObjectRef ops=JSObjectMake(ctx,NULL,NULL);
     set_prop_number(ctx,ops,"CLEAR",LAYER_GL_CLEAR);set_prop_number(ctx,ops,"USE_PROGRAM",LAYER_GL_USE_PROGRAM);
     set_prop_number(ctx,ops,"BIND_BUFFER",LAYER_GL_BIND_BUFFER);set_prop_number(ctx,ops,"UNIFORM1",LAYER_GL_UNIFORM1);
@@ -1414,6 +1417,19 @@ static JSValueRef js_layer_gl_buffer(JSContextRef ctx, JSObjectRef function,
     set_prop_number(ctx,modes,"TRIANGLE_STRIP",LAYER_GL_TRIANGLE_STRIP);
     set_prop_number(ctx,modes,"LINES",LAYER_GL_LINES);set_prop_value(ctx,out,"modes",modes);
     return out;
+}
+
+/* gl.repeat(on): keep re-running the committed batch every vsync with engine
+ * time, so a shader is live without the app waking up to say so. */
+static JSValueRef js_layer_gl_repeat(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function;(void)thisObject;(void)exc;JSCBridge* b=get_bridge(ctx);
+    if(!b||!b->layers)return JSValueMakeBoolean(ctx,0);
+    int on = argc ? JSValueToBoolean(ctx,args[0]) : 1;
+    layer_engine_app_lock(b->layers);
+    int ok = layer_engine_gl_repeat(b->layers,on);
+    layer_engine_app_unlock(b->layers);
+    return JSValueMakeBoolean(ctx,ok);
 }
 
 static JSValueRef js_layer_gl_commit(JSContextRef ctx, JSObjectRef function,
@@ -4400,6 +4416,7 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     register_func(ctx, layer_gl, "uniform", js_layer_gl_uniform);
     register_func(ctx, layer_gl, "buffer", js_layer_gl_buffer);
     register_func(ctx, layer_gl, "commit", js_layer_gl_commit);
+    register_func(ctx, layer_gl, "repeat", js_layer_gl_repeat);
     set_prop_value(ctx, layers, "gl", layer_gl);
     set_prop_value(ctx, env, "layers", layers);
     JSValueRef ui_helpers = get_prop(ctx, JSContextGetGlobalObject(ctx), "ui");

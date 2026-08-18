@@ -196,6 +196,10 @@ int layer_engine_present_fps(const LayerEngine* engine);
 int layer_engine_animate_fps(const LayerEngine* engine);
 int layer_engine_update_hz(const LayerEngine* engine);
 
+/* Keep re-running the last committed GL batch every frame, with engine time in
+ * the shared time slot. Turns a committed scene into a live one. */
+int layer_engine_gl_repeat(LayerEngine* engine, int enable);
+
 int layer_engine_gpu_attach(LayerEngine* engine, ANativeWindow* window);
 void layer_engine_gpu_detach(LayerEngine* engine);
 int layer_engine_gpu_ready(const LayerEngine* engine);

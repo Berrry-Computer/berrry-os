@@ -34,7 +34,14 @@
 #define INSTANCE_FLOATS 8
 #define GL_RESOURCE_CAP 256
 #define GL_COMMAND_CAP 8192
+/* A repeating batch is a scene declaration, not a stream: a few hundred
+ * commands is already an elaborate one. */
+#define GL_REPEAT_CAP 512
 #define GL_UNIFORM_FLOAT_CAP 32768
+/* The last four floats of the uniform array belong to the engine: a repeating
+ * batch points its time uniform here and the worker fills it in per frame.
+ * [0]=seconds since repeat began, [1]=frame parity, [2],[3] reserved. */
+#define GL_TIME_SLOT (GL_UNIFORM_FLOAT_CAP - 4)
 
 typedef struct {
     uint16_t slot;
@@ -184,6 +191,16 @@ struct LayerEngine {
     float* gl_uniform_values;
     uint32_t* gl_control_words;
     uint32_t gl_command_tail;
+    /* A retained copy of the last committed GL batch. An app that declares its
+     * scene once and asks for repeat gets it re-executed every vsync with the
+     * engine's own clock in the time slot -- so a shader animates at panel
+     * rate without waking JS at all. Without this, "dynamic" content is only
+     * as dynamic as the app's update rate, which on a touch-driven page is
+     * about 36Hz and on an idle page is zero. */
+    uint32_t* gl_repeat_cmds;
+    int gl_repeat_count;
+    int gl_repeat_enabled;
+    int64_t gl_time_origin_ms;
     int gl_dirty;
     int order_dirty;
     int count;
@@ -662,6 +679,7 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
     e->gl_surfaces = (AppGLSurface*)calloc(GL_RESOURCE_CAP, sizeof(AppGLSurface));
     e->gl_uniform_handles = (AppGLUniform*)calloc(GL_RESOURCE_CAP, sizeof(AppGLUniform));
     e->gl_commands = (uint32_t*)calloc((size_t)GL_COMMAND_CAP * 4, sizeof(uint32_t));
+    e->gl_repeat_cmds = (uint32_t*)calloc((size_t)GL_REPEAT_CAP * 4, sizeof(uint32_t));
     e->gl_uniform_values = (float*)calloc(GL_UNIFORM_FLOAT_CAP, sizeof(float));
     e->gl_control_words = (uint32_t*)calloc(8, sizeof(uint32_t));
     if (!e->layers || !e->active_slots || !e->free_slots || !e->map_slots ||
@@ -670,7 +688,8 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
         !e->shared_control || !e->field_anims || !e->field_anim_index ||
         !e->texture_handles || !e->gpu_delete_queue || !e->gl_buffers ||
         !e->gl_programs || !e->gl_surfaces || !e->gl_uniform_handles ||
-        !e->gl_commands || !e->gl_uniform_values || !e->gl_control_words) {
+        !e->gl_commands || !e->gl_uniform_values || !e->gl_control_words ||
+        !e->gl_repeat_cmds) {
         layer_engine_destroy(e);
         return NULL;
     }
@@ -720,6 +739,7 @@ void layer_engine_destroy(LayerEngine* e) {
     free(e->gl_commands);
     free(e->gl_uniform_values);
     free(e->gl_control_words);
+    free(e->gl_repeat_cmds);
     free(e->base);
     free(e->swipe_snapshot_cpu);
     free(e->swipe_incoming_cpu);
@@ -1559,9 +1579,19 @@ static void sample_rates(LayerEngine* e, int64_t now_ms) {
     if (!e->rate_window_ms) { e->rate_window_ms = now_ms; return; }
     int64_t elapsed = now_ms - e->rate_window_ms;
     if (elapsed < 500) return;
-    e->present_label = (int)((float)e->present_frames * 1000.0f / (float)elapsed + .5f);
-    e->animate_label = (int)((float)e->animate_frames * 1000.0f / (float)elapsed + .5f);
-    e->update_label  = (int)((float)e->update_events  * 1000.0f / (float)elapsed + .5f);
+    int present = (int)((float)e->present_frames * 1000.0f / (float)elapsed + .5f);
+    int animate = (int)((float)e->animate_frames * 1000.0f / (float)elapsed + .5f);
+    int update  = (int)((float)e->update_events  * 1000.0f / (float)elapsed + .5f);
+    /* A meter that stops when the scene stops reads as "still 88 FPS" forever,
+     * which is the opposite of what an idle page is doing. Refresh it exactly
+     * once, on the transition to idle: repainting for every change would mean
+     * recompositing a 16K scene twice a second to redraw a number, and P95
+     * went to 345ms doing precisely that. */
+    if ((present == 0 && e->present_label != 0) ||
+        (update == 0 && e->update_label != 0)) e->dirty = 1;
+    e->present_label = present;
+    e->animate_label = animate;
+    e->update_label = update;
     e->present_frames = e->animate_frames = e->update_events = 0;
     e->rate_window_ms = now_ms;
 }
@@ -1926,20 +1956,20 @@ static GLenum app_gl_mode(uint32_t id) {
 /* Replay newly published commands with EGL current on the render worker.
  * State is deliberately explicit in the stream, so a batch is self-contained
  * and no JS-visible object ever owns live GL state. */
-static int drain_app_gl_commands(LayerEngine* e) {
-    if (!e || !e->gpu_ready) return 0;
-    uint32_t head = __atomic_load_n(&e->gl_control_words[1], __ATOMIC_ACQUIRE);
-    uint32_t pending = head - e->gl_command_tail;
-    if (pending > GL_COMMAND_CAP) {
-        e->gl_command_tail = head - GL_COMMAND_CAP;
-        pending = GL_COMMAND_CAP;
-        LOGE("app GL command ring overflow; retained newest %u entries", pending);
-    }
+/* Execute `count` four-word commands. `retain` copies them into the repeat
+ * buffer as they run, so the batch that just drew can be drawn again. */
+static int exec_app_gl_commands(LayerEngine* e, const uint32_t* cmds, int count,
+                                int retain) {
     int current_surface = 0, current_program = 0;
     int changed = 0;
-    while (e->gl_command_tail != head) {
-        uint32_t* c = e->gl_commands +
-            (size_t)(e->gl_command_tail & (GL_COMMAND_CAP - 1u)) * 4;
+    if (retain) e->gl_repeat_count = 0;
+    for (int ci = 0; ci < count; ci++) {
+        const uint32_t* c = cmds + (size_t)ci * 4;
+        if (retain && e->gl_repeat_count < GL_REPEAT_CAP) {
+            memcpy(e->gl_repeat_cmds + (size_t)e->gl_repeat_count * 4, c,
+                   4 * sizeof(uint32_t));
+            e->gl_repeat_count++;
+        }
         uint32_t op = c[0], surface = c[1];
         if ((int)surface != current_surface) {
             if (!begin_app_gl_surface(e, (int)surface)) {
@@ -2006,15 +2036,58 @@ static int drain_app_gl_commands(LayerEngine* e) {
             uint32_t first = c[2] & 0x00ffffffu;
             glDrawArrays(app_gl_mode(mode), (GLint)first, (GLsizei)c[3]);
         }
-        e->gl_command_tail++;
         changed = 1;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     if (e->fb) glViewport(0, 0, e->fb->w, e->fb->h);
+    return changed;
+}
+
+static int drain_app_gl_commands(LayerEngine* e) {
+    if (!e || !e->gpu_ready) return 0;
+    uint32_t head = __atomic_load_n(&e->gl_control_words[1], __ATOMIC_ACQUIRE);
+    uint32_t pending = head - e->gl_command_tail;
+    if (pending > GL_COMMAND_CAP) {
+        e->gl_command_tail = head - GL_COMMAND_CAP;
+        pending = GL_COMMAND_CAP;
+        LOGE("app GL command ring overflow; retained newest %u entries", pending);
+    }
+    /* The ring is circular and the executor wants a flat run, so linearise the
+     * pending window first. It is the same memory either way. */
+    static uint32_t linear[GL_COMMAND_CAP * 4];
+    int n = 0;
+    while (e->gl_command_tail != head && n < GL_COMMAND_CAP) {
+        memcpy(linear + (size_t)n * 4,
+               e->gl_commands + (size_t)(e->gl_command_tail & (GL_COMMAND_CAP - 1u)) * 4,
+               4 * sizeof(uint32_t));
+        e->gl_command_tail++;
+        n++;
+    }
+    int changed = exec_app_gl_commands(e, linear, n, e->gl_repeat_enabled);
     e->gl_control_words[2] = e->gl_command_tail;
     e->gl_dirty = 0;
     return changed;
+}
+
+/* Re-run the retained batch with the engine's clock in the time slot. Called
+ * every vsync while repeat is on: no JS, no commit, no input required. */
+static int replay_app_gl_commands(LayerEngine* e, int64_t now_ms) {
+    if (!e || !e->gpu_ready || !e->gl_repeat_enabled || e->gl_repeat_count <= 0)
+        return 0;
+    if (!e->gl_time_origin_ms) e->gl_time_origin_ms = now_ms;
+    e->gl_uniform_values[GL_TIME_SLOT] =
+        (float)(now_ms - e->gl_time_origin_ms) / 1000.0f;
+    e->gl_uniform_values[GL_TIME_SLOT + 1] =
+        (float)((now_ms / 16) & 1);
+    return exec_app_gl_commands(e, e->gl_repeat_cmds, e->gl_repeat_count, 0);
+}
+
+int layer_engine_gl_repeat(LayerEngine* e, int enable) {
+    if (!e) return 0;
+    e->gl_repeat_enabled = enable ? 1 : 0;
+    if (!enable) { e->gl_repeat_count = 0; e->gl_time_origin_ms = 0; }
+    return 1;
 }
 
 static int create_gpu_program(LayerEngine* e) {
@@ -2767,6 +2840,10 @@ static void render_frame(long frame_time_nanos, void* data) {
     }
     if (!skip && e->gpu_ready && e->gl_dirty) {
         if (drain_app_gl_commands(e)) e->dirty = 1;
+    } else if (!skip && e->gpu_ready && e->gl_repeat_enabled) {
+        /* Nothing new from the app: draw the same scene again at the next
+         * instant of engine time. This is the frame the app never asked for. */
+        if (replay_app_gl_commands(e, now_ms)) e->dirty = 1;
     }
     if (!skip && e->gpu_base_pending) {
         if (!upload_base(e)) {

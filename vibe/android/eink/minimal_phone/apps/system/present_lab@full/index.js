@@ -17,7 +17,7 @@ var DEMOS = [
   { title: 'Storm', action: 'Deal',
     copy: 'Deal collapses the table into one stack and fans it back. Drag is a loupe, tap cuts the deck, and the readout toggles the 16368-card stress run.' },
   { title: 'Portal', action: 'Warp',
-    copy: 'Drag to steer a shader the render worker paints into one retained layer.' }
+    copy: 'A live GLSL layer: the render worker re-runs it every vsync on its own clock. Drag to steer, Warp to jump the phase.' }
 ];
 
 // A compositor demo only means anything if the things it moves are the things
@@ -985,7 +985,7 @@ module.exports = {
     if (!gl || !gl.createProgram || !gl.createSurface) return null;
     var ink = isEinkSlow(env) ? 1 : 0;
     var r = _shaderRes;
-    if (r && r.version === 3 && r.ink === ink &&
+    if (r && r.version === 4 && r.ink === ink &&
         r.program && r.vertices && r.surface && r.texture) return r;
     var vs =
       'attribute vec2 a_position;\n' +
@@ -996,15 +996,20 @@ module.exports = {
     // about four usable greys, so the ramp lands as mud -- there the field is
     // thresholded against a rotated dot screen and comes out 1-bit, with
     // density carrying tone. It is the same real GLES program either way.
+    // u_time is written by the engine every frame while the batch repeats, so
+    // the field moves on its own; u_phase stays the user's Warp control and
+    // rides on top of it.
     var field =
+      ' float t=u_time+u_phase;\n' +
       ' vec2 p=(v_uv-u_center)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
       ' float a=atan(p.y,p.x), r=length(p);\n' +
-      ' float rings=.5+.5*cos(42.*r-5.*u_phase+7.*sin(a*3.+u_phase));\n' +
-      ' float spokes=.5+.5*cos(a*12.-u_phase*2.+r*13.);\n' +
-      ' float halo=exp(-10.*abs(r-.28-.04*sin(u_phase)));\n';
+      ' float rings=.5+.5*cos(42.*r-2.2*t+7.*sin(a*3.+t*.6));\n' +
+      ' float spokes=.5+.5*cos(a*12.-t*.9+r*13.);\n' +
+      ' float halo=exp(-10.*abs(r-.28-.06*sin(t*1.7)));\n';
     var fs = ink
       ? 'precision highp float;\n' +
         'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
+        'uniform float u_time;\n' +
         'varying vec2 v_uv;\n' +
         'void main(){\n' + field +
         ' float g=clamp(pow(rings*spokes,.7)+halo,0.,1.);\n' +
@@ -1015,6 +1020,7 @@ module.exports = {
         '}\n'
       : 'precision highp float;\n' +
         'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
+        'uniform float u_time;\n' +
         'varying vec2 v_uv;\n' +
         'void main(){\n' + field +
         ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
@@ -1025,15 +1031,16 @@ module.exports = {
     var surface = gl.createSurface(512, 768);
     if (!surface) return null;
     r = {
-      version: 3, ink: ink,
+      version: 4, ink: ink,
       program: gl.createProgram(vs, fs),
       vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
       surface: surface.surface, texture: surface.texture,
-      resolution: 0, center: 0, phase: 0
+      resolution: 0, center: 0, phase: 0, time: 0
     };
     r.resolution = gl.uniform(r.program, 'u_resolution');
     r.center = gl.uniform(r.program, 'u_center');
     r.phase = gl.uniform(r.program, 'u_phase');
+    r.time = gl.uniform(r.program, 'u_time');
     _shaderRes = r;
     return r;
   },
@@ -1054,8 +1061,13 @@ module.exports = {
       .uniform(r.resolution, [512, 768])
       .uniform(r.center, [c.u, c.v])
       .uniform(r.phase, [env.state.shaderPhase || 0])
+      .uniformTime(r.time)
       .draw(batch.modes.TRIANGLE_STRIP, 0, 4)
       .commit();
+    // From here the worker re-runs exactly this batch every vsync with a new
+    // u_time. The page stops needing JS at all -- the commits counter below
+    // will sit still while the shader keeps moving, which is the point.
+    if (batch.repeat) batch.repeat(true);
     env.cache('presentLabGlCommits', (env.cache('presentLabGlCommits') || 0) + 1);
     if (pulse && env.layers.present('shader:probe')) {
       var f = this._frame(env), p = env.layers.present('shader:probe');
@@ -1199,6 +1211,11 @@ module.exports = {
       for (var gone = 0; gone < DEMOS.length; gone++)
         if (gone !== page) this._discardPageBody(env, gone);
       env.cache('presentLabLivePage', page);
+      // A repeating GL batch keeps the worker drawing every vsync forever.
+      // That is the point on the portal page and a battery leak on any other,
+      // so leaving switches it off; _paintShader turns it back on.
+      if (page !== 3 && env.layers.gl && env.layers.gl.repeat)
+        env.layers.gl.repeat(false);
     }
     var pendingHeader = env.cache('presentLabHeaderTransition');
     if (pendingHeader && (pendingHeader.from < 0 || pendingHeader.from >= DEMOS.length ||
