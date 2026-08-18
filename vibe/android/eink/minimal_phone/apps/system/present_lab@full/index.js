@@ -831,6 +831,14 @@ module.exports = {
     var stats = env.layers.stats();
     var gate = clamp(Math.round(stats.p95Ms || 12), 12, 32);
     if (now - last < gate) return false;
+    // ...and skip samples the finger has barely moved through. Measured: a
+    // sample that touches ONE card costs the same frame as one that touches
+    // 2048 of them (27 FPS either way), so the frame is a per-change constant
+    // -- a full-scene recomposite -- and the only lever this page has is to
+    // ask for fewer of them.
+    var at = env.cache('presentLabLensXY');
+    if (at && Math.abs(at.x - px) + Math.abs(at.y - py) < 6) return false;
+    env.cache('presentLabLensXY', { x: px, y: py });
     env.cache('presentLabLensAt', now);
     var s = this._stormField(env);
     if (!s || !s.batch) return false;
@@ -1543,7 +1551,12 @@ module.exports = {
     // field for exactly that frame and ask for another one: the gesture keeps
     // panel cadence and the field lands ~11ms later, while the swipe is still
     // settling.
-    if (env.layers.settling && env.layers.settling() &&
+    //
+    // Only STRESS is that expensive. A table of ~210 cards declares in well
+    // under a millisecond, and deferring it meant swiping onto this page
+    // showed an empty stage until the gesture finished -- paying the price of
+    // a cost the default density does not have.
+    if (env.state.stormBlur && env.layers.settling && env.layers.settling() &&
         !env.layers.present('storm:0')) {
       ctx.setColor(inkMuted(env, '#555555'));
       ctx.setFont(FONT.tiny);
