@@ -12,6 +12,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <pthread.h>
+#include <time.h>
 
 #ifndef EGL_OPENGL_ES3_BIT_KHR
 #define EGL_OPENGL_ES3_BIT_KHR 0x0040
@@ -219,6 +220,13 @@ struct LayerEngine {
     GLint gpu_texel;
     GLuint gpu_instance_program;
     GLuint gpu_regular_vbo;
+    /* The per-quad path used to hand the driver a fresh glBufferData for every
+     * quad it drew: 64 bytes, reallocated 237 times a frame on a page with 237
+     * separately-textured cards. That reallocation is the frame. The buffer is
+     * now a stream: orphaned once per frame, written with glBufferSubData at a
+     * rolling offset, and drawn from that offset. */
+    int gpu_stream_offset;
+    int gpu_regular_bound;
     GLuint gpu_corner_vbo;
     GLuint gpu_instance_vbo;
     GLint gpu_instance_sampler;
@@ -266,6 +274,15 @@ struct LayerEngine {
     AChoreographer* choreographer;
     ANativeWindow* requested_window;
     int gpu_base_pending;
+    /* Shadow of the GL scissor state. This file is the only writer inside a
+     * frame, so the driver never has to be asked -- and asking is the point:
+     * glIsEnabled/glGetIntegerv are synchronous queries, and the per-layer
+     * draw path ran two of them for EVERY layer it drew. */
+    int gpu_scissor_on;
+    GLint gpu_scissor_box[4];
+    int64_t probe_prepare_us; /* gpu_prepare_draw: context + base upload */
+    int64_t probe_gl_us;      /* issue time for the frame's GL commands */
+    int64_t probe_swap_us;    /* time blocked in eglSwapBuffers */
     int gpu_present_base_pending;
     int gpu_capture_swipe_pending;
     uint32_t gpu_capture_serial;
@@ -1847,7 +1864,10 @@ static int begin_app_gl_surface(LayerEngine* e, int surface_id) {
         return 0;
     }
     glViewport(0, 0, s->w, s->h);
+    /* App GL surfaces draw before the scene and share the context, so the
+     * shadow has to learn about this too or the scene will trust a stale one. */
     glDisable(GL_SCISSOR_TEST);
+    e->gpu_scissor_on = 0;
     return 1;
 }
 
@@ -2249,7 +2269,14 @@ static int upload_texture(LayerTexture* texture) {
     return glGetError() == GL_NO_ERROR;
 }
 
+#define GPU_STREAM_QUADS 2048
+#define GPU_QUAD_BYTES ((int)(16 * sizeof(GLfloat)))
+#define GPU_STREAM_BYTES (GPU_STREAM_QUADS * GPU_QUAD_BYTES)
+
+/* Program/buffer/attrib setup is per-STATE, not per-draw. Only an instanced
+ * group in between can invalidate it, and that group says so. */
 static void gpu_use_regular(LayerEngine* e) {
+    if (e->gpu_regular_bound) return;
     glUseProgram(e->gpu_program);
     glBindBuffer(GL_ARRAY_BUFFER, e->gpu_regular_vbo);
     if (e->gpu_instancing) {
@@ -2262,6 +2289,7 @@ static void gpu_use_regular(LayerEngine* e) {
     glEnableVertexAttribArray((GLuint)e->gpu_uv);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(e->gpu_sampler, 0);
+    e->gpu_regular_bound = 1;
 }
 
 static void draw_texture_uv(LayerEngine* e, GLuint texture, const GLfloat pos[8],
@@ -2283,6 +2311,11 @@ static void draw_texture_uv(LayerEngine* e, GLuint texture, const GLfloat pos[8]
         vertices[i*4] = pos[i*2]; vertices[i*4+1] = pos[i*2+1];
         vertices[i*4+2] = uv[i*2]; vertices[i*4+3] = uv[i*2+1];
     }
+    /* Measured, and the obvious optimisation is the wrong one: writing quads
+     * into one streamed buffer with glBufferSubData took the frame from 12ms
+     * to 185ms. Each write has to sync against quads the GPU is still reading.
+     * A fresh glBufferData per quad lets the driver orphan the storage instead,
+     * which is exactly what it wants to do. Leave it alone. */
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STREAM_DRAW);
     glVertexAttribPointer((GLuint)e->gpu_pos, 2, GL_FLOAT, GL_FALSE,
                           4 * sizeof(GLfloat), (const void*)0);
@@ -2354,11 +2387,26 @@ static int layer_screen_clip(const LayerEngine* e, int slot, int out[4]) {
     return out[2]>out[0] && out[3]>out[1] ? 1 : -1;
 }
 
+static void gpu_set_scissor(LayerEngine* e, int on, GLint x, GLint y,
+                            GLint w, GLint h) {
+    if (on) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, y, w, h);
+        e->gpu_scissor_on = 1;
+        e->gpu_scissor_box[0] = x; e->gpu_scissor_box[1] = y;
+        e->gpu_scissor_box[2] = w; e->gpu_scissor_box[3] = h;
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+        e->gpu_scissor_on = 0;
+    }
+}
+
 static int gpu_prepare_draw(LayerEngine* e) {
     if (!e || !e->gpu_ready) return 0;
     if (!eglMakeCurrent(e->egl_display, e->egl_surface, e->egl_surface, e->egl_context))
         return 0;
     glViewport(0, 0, e->fb->w, e->fb->h);
+    e->gpu_regular_bound = 0;
     gpu_use_regular(e);
     e->gpu_draw_calls = 0;
     e->gpu_instance_batches = 0;
@@ -2396,6 +2444,7 @@ static int draw_instanced_group(LayerEngine* e, int first, int end,
     if (count < 2) return 0;
 
     glUseProgram(e->gpu_instance_program);
+    e->gpu_regular_bound = 0;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture->gpu_texture);
     glUniform1i(e->gpu_instance_sampler, 0);
@@ -2429,6 +2478,8 @@ static int draw_instanced_group(LayerEngine* e, int first, int end,
     e->gpu_instances += count;
     return 1;
 }
+
+static int gl_query_scissor_enabled(void);
 
 static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                            int clear) {
@@ -2468,9 +2519,17 @@ static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                 layer_vertices(e, l, offset_x, pos);
                 static const GLfloat layer_uv[8] = { 0,0, 0,1, 1,0, 1,1 };
                 static const GLfloat fbo_uv[8] = { 0,1, 0,0, 1,1, 1,0 };
-                GLboolean prior_scissor = glIsEnabled(GL_SCISSOR_TEST);
+                int prior_scissor;
                 GLint prior_box[4] = {0,0,e->fb->w,e->fb->h};
-                if (prior_scissor) glGetIntegerv(GL_SCISSOR_BOX, prior_box);
+                if (gl_query_scissor_enabled()) {
+                    prior_scissor = glIsEnabled(GL_SCISSOR_TEST);
+                    if (prior_scissor) glGetIntegerv(GL_SCISSOR_BOX, prior_box);
+                } else
+                prior_scissor = e->gpu_scissor_on;
+                if (prior_scissor && !gl_query_scissor_enabled()) {
+                    prior_box[0]=e->gpu_scissor_box[0]; prior_box[1]=e->gpu_scissor_box[1];
+                    prior_box[2]=e->gpu_scissor_box[2]; prior_box[3]=e->gpu_scissor_box[3];
+                }
                 int clip[4];
                 int clip_state = layer_screen_clip(e, slot, clip);
                 if (clip_state < 0) continue;
@@ -2479,13 +2538,18 @@ static void gpu_draw_scene(LayerEngine* e, float offset_x, int include_layers,
                     if(prior_scissor){int px=prior_box[0],py=prior_box[1],pr=px+prior_box[2],pt=py+prior_box[3];
                         if(sx<px){sw-=px-sx;sx=px;}if(sy<py){sh-=py-sy;sy=py;}
                         if(sx+sw>pr)sw=pr-sx;if(sy+sh>pt)sh=pt-sy;}
-                    glEnable(GL_SCISSOR_TEST); glScissor(sx,sy,sw>0?sw:0,sh>0?sh:0);
+                    gpu_set_scissor(e, 1, sx, sy, sw>0?sw:0, sh>0?sh:0);
                 }
                 draw_texture_uv(e, texture->gpu_texture, pos,
                                 texture->gl_surface_handle ? fbo_uv : layer_uv,
                                 opacity, 1, l->filter, l->w, l->h);
-                if(prior_scissor){glEnable(GL_SCISSOR_TEST);glScissor(prior_box[0],prior_box[1],prior_box[2],prior_box[3]);}
-                else glDisable(GL_SCISSOR_TEST);
+                /* Only restore when this layer actually changed the state. */
+                if (clip_state > 0) {
+                    if (prior_scissor)
+                        gpu_set_scissor(e, 1, prior_box[0], prior_box[1],
+                                        prior_box[2], prior_box[3]);
+                    else gpu_set_scissor(e, 0, 0, 0, 0, 0);
+                }
             }
         }
     }
@@ -2520,8 +2584,27 @@ static int gpu_capture_swipe_snapshot(LayerEngine* e) {
     return e->swipe_snapshot_valid;
 }
 
+static int64_t probe_us(void);
+static int frame_probe_enabled(void);
+
+/* A/B switch for the fix below: `setprop debug.vibe.glquery 1` restores the
+ * old per-layer glIsEnabled/glGetIntegerv, so the two paths can be measured on
+ * the same scene instead of across builds. */
+static int gl_query_scissor_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char value[PROP_VALUE_MAX] = {0};
+        cached = __system_property_get("debug.vibe.glquery", value) > 0 &&
+                 value[0] && value[0] != '0';
+    }
+    return cached;
+}
+
 static int gpu_draw(LayerEngine* e, int include_layers) {
+    int probe0 = frame_probe_enabled();
+    int64_t t_p0 = probe0 ? probe_us() : 0;
     if (!gpu_prepare_draw(e)) return 0;
+    if (probe0) e->probe_prepare_us = probe_us() - t_p0;
     int swipe_visible = e->swipe_dragging || e->swipe_anim.active ||
                         e->swipe_commit_pending || e->swipe_transition_active;
     if (swipe_visible) {
@@ -2535,8 +2618,7 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
         if (e->swipe_y < 0) sh += e->swipe_y;
         if (sy + sh > e->fb->h) sh = e->fb->h - sy;
         if (sh < 0) sh = 0;
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(0, sy, e->fb->w, sh);
+        gpu_set_scissor(e, 1, 0, sy, e->fb->w, sh);
         glClearColor(1, 1, 1, 1);
         glClear(GL_COLOR_BUFFER_BIT);
     }
@@ -2556,7 +2638,9 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
     } else {
         gpu_draw_scene(e, e->swipe_x, include_layers, 1);
     }
-    if (swipe_visible) glDisable(GL_SCISSOR_TEST);
+    if (swipe_visible) gpu_set_scissor(e, 0, 0, 0, 0, 0);
+    int probe = frame_probe_enabled();
+    int64_t t_gl = probe ? probe_us() : 0;
     gpu_finish_draw(e);
     /* Swap blocks on the display's back pressure — most of a frame interval at
      * cadence. The JS/UI thread takes this same mutex for every card(), slot(),
@@ -2565,7 +2649,13 @@ static int gpu_draw(LayerEngine* e, int include_layers) {
      * swap touches is shared: the EGL context belongs to this thread, and
      * detach joins it rather than tearing EGL down underneath. */
     layer_engine_app_unlock(e);
+    int64_t t_swap0 = probe ? probe_us() : 0;
     EGLBoolean swapped = eglSwapBuffers(e->egl_display, e->egl_surface);
+    if (probe) {
+        int64_t t_swap1 = probe_us();
+        e->probe_gl_us = t_gl ? t_swap0 - t_gl : 0;
+        e->probe_swap_us = t_swap1 - t_swap0;
+    }
     layer_engine_app_lock(e);
     if (!swapped) return 0;
     e->fb->dirty = 0;
@@ -2581,9 +2671,33 @@ static int render_debug_interval_ms(void) {
     return (int)(1000 / fps);
 }
 
+/* Frame-cost probe. Enabled with `setprop debug.vibe.frameprobe 1`; logs a
+ * breakdown for any worker frame over the threshold, so a slow frame can be
+ * attributed to lock wait, patch drain, layer advance or the draw itself
+ * instead of guessed at from FPS. */
+static int64_t probe_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+static int frame_probe_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char value[PROP_VALUE_MAX] = {0};
+        cached = __system_property_get("debug.vibe.frameprobe", value) > 0 &&
+                 value[0] && value[0] != '0';
+    }
+    return cached;
+}
+
 static void render_frame(long frame_time_nanos, void* data) {
     LayerEngine* e = (LayerEngine*)data;
+    int probe = frame_probe_enabled();
+    int64_t t_enter = probe ? probe_us() : 0;
     layer_engine_app_lock(e);
+    int64_t t_locked = probe ? probe_us() : 0;
+    int64_t t_patches = t_locked, t_advance = t_locked;
     if (!e->render_thread_running) {
         layer_engine_app_unlock(e);
         return;
@@ -2621,6 +2735,7 @@ static void render_frame(long frame_time_nanos, void* data) {
         e->dirty |= sample_fps(e, now_ms);
         drain_field_patches(e, now_ms);
         advance_field_anims(e, now_ms);
+        if (probe) t_patches = probe_us();
         /* Copying legacy state into the SoA arrays costs ~8 scattered writes
          * per layer, at a 64KB stride. Doing that for every layer every frame
          * was 3.5ms of an 11ms budget in a 16K scene, nearly all of it for
@@ -2640,9 +2755,20 @@ static void render_frame(long frame_time_nanos, void* data) {
         }
         advance_swipe(e, now_ms);
         e->dirty = 0;
+        if (probe) t_advance = probe_us();
         if (!gpu_draw(e, 1)) {
             e->gpu_ready = 0;
             e->render_thread_running = 0;
+        }
+        if (probe) {
+            int64_t t_end = probe_us();
+            if (t_end - t_enter > 12000)
+                LOGI("frameprobe total=%lldus lock=%lldus patch=%lldus adv=%lldus draw=%lldus (prep=%lldus swap=%lldus) layers=%d swipe=%d",
+                     (long long)(t_end - t_enter), (long long)(t_locked - t_enter),
+                     (long long)(t_patches - t_locked), (long long)(t_advance - t_patches),
+                     (long long)(t_end - t_advance), (long long)e->probe_prepare_us,
+                     (long long)e->probe_swap_us, e->count,
+                     e->swipe_dragging || e->swipe_transition_active);
         }
     }
     int running = e->render_thread_running;

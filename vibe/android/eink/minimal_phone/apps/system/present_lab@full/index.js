@@ -828,8 +828,13 @@ module.exports = {
     // gate queues two or three samples per displayed frame when the scene is
     // heavy: the extra commits are never seen, and they push the finger's real
     // position further behind what is on screen.
+    // Gate at roughly one sample per displayed frame. This used to follow p95
+    // with a 32ms ceiling, which fed back on itself: a slow deal pushed p95 up,
+    // the gate throttled the loupe to 30 samples/s, and the FPS meter -- which
+    // counts frames that changed -- then reported the throttle as the frame
+    // rate. Frames cost ~10ms now, so the ceiling belongs near a vsync.
     var stats = env.layers.stats();
-    var gate = clamp(Math.round(stats.p95Ms || 12), 12, 32);
+    var gate = clamp(Math.round(stats.p95Ms || 10), 8, 16);
     if (now - last < gate) return false;
     // ...and skip samples the finger has barely moved through. Measured: a
     // sample that touches ONE card costs the same frame as one that touches
@@ -837,7 +842,7 @@ module.exports = {
     // -- a full-scene recomposite -- and the only lever this page has is to
     // ask for fewer of them.
     var at = env.cache('presentLabLensXY');
-    if (at && Math.abs(at.x - px) + Math.abs(at.y - py) < 6) return false;
+    if (at && Math.abs(at.x - px) + Math.abs(at.y - py) < 3) return false;
     env.cache('presentLabLensXY', { x: px, y: py });
     env.cache('presentLabLensAt', now);
     var s = this._stormField(env);
@@ -1671,7 +1676,14 @@ module.exports = {
           cx: f.x + (col2 + 0.5) * cellW, cy: tableY + (row2 + 0.5) * cellH,
           w: faceW, h: faceH, radius: Math.max(3, Math.round(faceW * 0.10)),
           fill: '#FFFFFF', border: '#111111', label: '',
-          labelColor: '#111111', fontSize: FONT.tiny, z: 100 + d
+          labelColor: '#111111', fontSize: FONT.tiny,
+          // z groups by FACE, not by position. The compositor batches runs of
+          // consecutive layers that share a texture, so dealing A,2,3,4... in
+          // z order gave it 234 runs of one and 234 separate draws. Ordering
+          // by face gives it 64. The cards do not overlap on the table, so the
+          // stacking order this implies is invisible -- and during a deal,
+          // when they do overlap, one arbitrary order is as good as another.
+          z: 100 + (d % DECK_FACES.length) * 8 + Math.floor(d / DECK_FACES.length)
         })) continue;
         this._faceTexture(env, dk, DECK_FACES[d % DECK_FACES.length], faceW, faceH);
         declared++;
