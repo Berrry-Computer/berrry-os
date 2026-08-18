@@ -15,6 +15,7 @@
 #   scripts/release.sh --draft               # publish as a draft first
 #   scripts/release.sh --bootstrap           # also refresh the bootstrap tag
 #   scripts/release.sh --dry-run             # build artifacts, publish nothing
+#   scripts/release.sh --box                 # build on the Ascii Box, then publish
 #   scripts/release.sh --skip-build          # publish artifacts already in build/
 #                                            # (e.g. produced by box-build.sh,
 #                                            #  which signs with the keystore
@@ -36,7 +37,7 @@ REPO="${REPO:-Strawberry-Computer/berrry-os}"
 BOOTSTRAP_TAG="${BOOTSTRAP_TAG:-bootstrap}"
 BOOTSTRAP_SRC="${BOOTSTRAP_SRC:-build/bootstrap-aarch64.tar.gz}"
 
-DRAFT=0; DRY=0; WITH_BOOTSTRAP=0; DEBUG_KEY=0; SKIP_BUILD=0
+DRAFT=0; DRY=0; WITH_BOOTSTRAP=0; DEBUG_KEY=0; SKIP_BUILD=0; BOX=0
 for arg in "$@"; do
   case "$arg" in
     --draft)      DRAFT=1 ;;
@@ -44,6 +45,7 @@ for arg in "$@"; do
     --bootstrap)  WITH_BOOTSTRAP=1 ;;
     --debug-key)  DEBUG_KEY=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
+    --box)        BOX=1 ;;
     -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
@@ -58,8 +60,8 @@ APK="vibe-os-$VERSION_CODE.apk"
 PAYLOAD="berrry-payload-$VERSION_CODE.tar.gz"
 URL_BASE="https://github.com/$REPO/releases/download/$TAG"
 
-if [ "$SKIP_BUILD" = 1 ]; then
-  :  # signing already happened wherever the artifacts were built
+if [ "$SKIP_BUILD" = 1 ] || [ "$BOX" = 1 ]; then
+  :  # signing happens on the build box, with the key that lives there
 elif [ "$DEBUG_KEY" = 1 ]; then
   echo "WARNING: signing with the local debug key — testing only, never publish." >&2
 elif [ -z "${KEYSTORE_PATH:-}" ]; then
@@ -76,7 +78,33 @@ fi
 log "version $VERSION_CODE ($VERSION_NAME) -> tag $TAG"
 
 # --- 1. APK + updater manifest -------------------------------------------
-if [ "$SKIP_BUILD" = 1 ]; then
+if [ "$BOX" = 1 ]; then
+  # Build where the toolchain and the signing key already live. box-rebuild.sh
+  # rsyncs a clean export of HEAD to a long-running box, builds there, and
+  # pulls the APK back. It defaults to on-device paths, so point it at this
+  # checkout and this machine's ssh key.
+  # Same config files box-rebuild.sh reads, so a machine set up for box builds
+  # needs nothing extra here.
+  for d in "$HOME" /data/data/com.vibe.os/files/home; do
+    [ -f "$d/.box-env" ] && . "$d/.box-env"
+    [ -f "$d/.box-scratch/box-ids" ] && . "$d/.box-scratch/box-ids"
+  done
+  : "${BOX_API_KEY:?set BOX_API_KEY (or write ~/.box-env)}"
+  : "${BOX_BUILD_ID:?set BOX_BUILD_ID (or write ~/.box-scratch/box-ids)}"
+  log "build on Ascii Box $BOX_BUILD_ID"
+  REPO_DIR="$ROOT" \
+  APK_DEST="$ROOT/build/$APK" \
+  BOX_SSH_KEY="${BOX_SSH_KEY:-$HOME/.ssh/id_ed25519}" \
+  VERSION_CODE="$VERSION_CODE" \
+  VERSION_NAME="$VERSION_NAME" \
+    bash scripts/box-rebuild.sh
+
+  # box-rebuild runs plain `make apk`, so write the updater manifest here.
+  SHA="$(shasum -a 256 "build/$APK" | cut -d' ' -f1)"
+  printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "url": "%s/%s",\n  "sha256": "%s",\n  "minSupportedVersionCode": 1,\n  "rolloutPercent": 100\n}\n' \
+    "$VERSION_CODE" "$VERSION_NAME" "$URL_BASE" "$APK" "$SHA" > build/vibe-latest.json
+  cat build/vibe-latest.json
+elif [ "$SKIP_BUILD" = 1 ]; then
   log "using prebuilt build/$APK"
   for f in "build/$APK" build/vibe-latest.json; do
     [ -f "$f" ] || { echo "missing $f — build it first, or drop --skip-build" >&2; exit 2; }

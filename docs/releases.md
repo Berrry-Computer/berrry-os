@@ -32,8 +32,18 @@ export KEYSTORE_PATH=... KEYSTORE_PASS=... KEY_ALIAS=vibe-release
 scripts/release.sh --dry-run     # build artifacts, publish nothing
 scripts/release.sh               # build + publish to GitHub Releases
 scripts/release.sh --bootstrap   # also refresh the bootstrap tag
+scripts/release.sh --box         # build on the Ascii Box, then publish
 scripts/release.sh --skip-build  # publish artifacts already in build/
 ```
+
+`--box` is the practical path when the toolchain and the signing key live on
+the build box rather than your laptop. It reuses `scripts/box-rebuild.sh`
+(rsync a clean export of HEAD -> `make apk` on the box -> pull the APK back),
+reads `BOX_API_KEY` / `BOX_BUILD_ID` from `~/.box-env` and
+`~/.box-scratch/box-ids` exactly like that script does, writes the updater
+manifest itself, then publishes. Two requirements: the machine you run it from
+must have an ssh key the box accepts, and the box must not be archived — an
+archived box loses its disk, keystore included.
 
 If the release keystore lives on the build box rather than your laptop, build
 with `scripts/box-build.sh` (`UPLOAD_MODE=local`), drop its `out/` artifacts
@@ -43,6 +53,13 @@ the key is, and nothing secret has to travel.
 The version is derived, not typed: `versionCode = git rev-list --count HEAD`,
 `versionName = git describe --tags --always`, tag = `v<versionCode>`. That keeps
 the number monotonic without a version file to forget to bump.
+
+**Back the signing key up off the box.** `box-rebuild.sh` signs with
+`.box-state/release.keystore` when it exists and silently falls back to the
+box's own generated debug keystore when it doesn't. That fallback is what
+currently signs installs (`CN=Debug, O=Debug, C=US`), and it exists only on a
+box that Ascii can archive. Copy it to `.box-state/release.keystore` (gitignored)
+and keep a backup somewhere else before publishing anything people install.
 
 **Signing is the one irreversible decision.** Android identifies an app by its
 signing key. A release signed with a different key than what's on a device
