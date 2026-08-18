@@ -824,7 +824,13 @@ module.exports = {
   _lensStorm(env, px, py) {
     var last = env.cache('presentLabLensAt') || 0;
     var now = Date.now();
-    if (now - last < 12) return false;
+    // Coalesce to the rate the compositor is actually achieving. A fixed 12ms
+    // gate queues two or three samples per displayed frame when the scene is
+    // heavy: the extra commits are never seen, and they push the finger's real
+    // position further behind what is on screen.
+    var stats = env.layers.stats();
+    var gate = clamp(Math.round(stats.p95Ms || 12), 12, 32);
+    if (now - last < gate) return false;
     env.cache('presentLabLensAt', now);
     var s = this._stormField(env);
     if (!s || !s.batch) return false;
@@ -848,6 +854,7 @@ module.exports = {
     var M0 = batch.fields.mat0, M5 = batch.fields.mat5;
     var FOP = batch.fields.opacity;
     var rest = this._stormRest(env);
+    var stressField = !!env.state.stormBlur;
     var touched = 0;
     for (var n = 0; n < window; n++) {
       var i = start + n;
@@ -861,7 +868,10 @@ module.exports = {
       // 2.9x linear over a 0.22 reach was ~8x the area on ~2000 cards and cost
       // two thirds of the frame rate. 1.55x over a smaller reach reads as the
       // same loupe and costs about a tenth of the fill.
-      var mag = 1 + near * near * 1.4;
+      // Stress tiles are already five cells wide -- that oversizing IS the
+      // fill test -- so magnifying them further multiplies the one cost the
+      // mode exists to measure. There the loupe is opacity only.
+      var mag = stressField ? 1 : 1 + near * near * 1.4;
       batch.set(slot, M0, mag, 0, 0)
            .set(slot, M5, mag, 0, 0)
            .set(slot, FOP, rest + near * (1 - rest), 0, 0);
