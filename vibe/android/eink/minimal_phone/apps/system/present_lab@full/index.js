@@ -842,7 +842,7 @@ module.exports = {
     // -- a full-scene recomposite -- and the only lever this page has is to
     // ask for fewer of them.
     var at = env.cache('presentLabLensXY');
-    if (at && Math.abs(at.x - px) + Math.abs(at.y - py) < 3) return false;
+    if (at && Math.abs(at.x - px) + Math.abs(at.y - py) < 2) return false;
     env.cache('presentLabLensXY', { x: px, y: py });
     env.cache('presentLabLensAt', now);
     var s = this._stormField(env);
@@ -868,6 +868,10 @@ module.exports = {
     var FOP = batch.fields.opacity;
     var rest = this._stormRest(env);
     var stressField = !!env.state.stormBlur;
+    // One sample interval, measured, so the glide always lands about when the
+    // next sample arrives -- no lag, no overshoot if the finger stops.
+    var glide = clamp(now - last, 16, 40);
+    var EASE = batch.ease.ease;
     var touched = 0;
     for (var n = 0; n < window; n++) {
       var i = start + n;
@@ -885,9 +889,14 @@ module.exports = {
       // fill test -- so magnifying them further multiplies the one cost the
       // mode exists to measure. There the loupe is opacity only.
       var mag = stressField ? 1 : 1 + near * near * 1.4;
-      batch.set(slot, M0, mag, 0, 0)
-           .set(slot, M5, mag, 0, 0)
-           .set(slot, FOP, rest + near * (1 - rest), 0, 0);
+      // Ease to the finger over one sample interval instead of snapping to it.
+      // Touch arrives ~36 times a second, so a snap can only ever show 36
+      // distinct images however fast the panel runs; handing C a short
+      // animation lets it fill the gaps at panel rate. This is the engine's
+      // entire premise applied to its own input path.
+      batch.set(slot, M0, mag, glide, EASE)
+           .set(slot, M5, mag, glide, EASE)
+           .set(slot, FOP, rest + near * (1 - rest), glide, EASE);
       touched++;
     }
     env.cache('presentLabStormCursor', (start + window) % count);
