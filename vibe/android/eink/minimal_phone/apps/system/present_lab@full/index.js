@@ -1598,6 +1598,19 @@ module.exports = {
       tileW = clamp(Math.round(f.w * 0.23), 160, 240);
       tileH = clamp(Math.round(f.h * 0.095), 110, 180);
     }
+    // Changing density is not a re-layout, it is a different field. card()
+    // seeds a position only for a layer it creates, so re-declaring 210 keys
+    // that already exist as stress quads left every card parked wherever the
+    // 16368-grid had put it -- a band across the top -- while the other 16158
+    // stayed retained and held the capacity. Drop the field and deal it again.
+    var mode = stress ? 'stress' : 'table';
+    if (env.cache('presentLabStormMode') !== mode) {
+      this._discardPageBody(env, 2);
+      env.cache('presentLabStormMode', mode);
+      env.cache('presentLabStormSpec', null);
+      env.cache('presentLabStormBase', null);
+    }
+
     var fresh = !env.layers.present('storm:0');
     var declared = 0;
     env.cache('presentLabStormCount', count);
