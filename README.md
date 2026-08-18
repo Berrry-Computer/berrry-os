@@ -73,6 +73,21 @@ writing a host that satisfies the widget contract — not porting the C, which
 the two existing hosts don't share anyway. See
 [`docs/porting.md`](docs/porting.md).
 
+## Install on a phone without building
+
+```sh
+curl -fsSL https://github.com/Strawberry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
+sh install-berrry.sh                    # APK + all the apps
+sh install-berrry.sh --with-bootstrap   # + the userland Terminal/agents need
+```
+
+Needs `adb` and USB debugging; no SDK, no NDK. Note that an APK on its own is
+not an install here — the entire UI lives outside it, as JS on the SD card, so
+the installer always ships the APK and the widget payload together. The
+`--with-bootstrap` extra is a ~600 MB `$PREFIX` (bash, git, node, clang) that
+only Terminal and the on-device agents need; finish it in the app under
+Terminal -> Install from SD card. Full picture: [`docs/releases.md`](docs/releases.md).
+
 ## Try it without any hardware
 
 The fastest way to see whether you care, on macOS or Linux, with nothing
