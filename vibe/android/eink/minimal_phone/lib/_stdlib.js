@@ -244,10 +244,18 @@ function _reconcileLayerTree(root, env) {
   var prev=env.cache('_ui.prev')||{}, exits=env.cache('_ui.exits')||{};
   var textures=env.cache('_ui.textures')||{}, nextTextures={};
   var now=Date.now(), nextExits={};
+  // A page swipe is its own entrance: C slides the whole body in from the edge.
+  // If every card ALSO plays its enter animation on top of that, the arriving
+  // page reads as a shrunken, faded draft that pops to full size once the slide
+  // lands. While C owns a transition, new layers are seeded at their settled
+  // state and the departing page's cards are retired at once instead of fading
+  // across the incoming one.
+  var arriving=!!(env.layers.settling&&env.layers.settling());
   for(var dying in exits) if(exits[dying].until>now) {
     var ex=exits[dying]; env.layers.card(dying,_uiCardSpec(ex.item,1,1));
-    env.layers.to(dying,{opacity:0,scale:ex.scale,duration:Math.max(0,ex.until-now),ease:ex.ease});
-    nextExits[dying]=ex;
+    env.layers.to(dying,{opacity:0,scale:ex.scale,
+                         duration:arriving?0:Math.max(0,ex.until-now),ease:ex.ease});
+    if(!arriving) nextExits[dying]=ex;
   }
   for(var key in flat) {
     var item=flat[key], old=prev[key], tr=item.opts.transition||ui.SPRING;
@@ -266,6 +274,8 @@ function _reconcileLayerTree(root, env) {
       env.layers.card(key,_uiCardSpec(contentItem,1,1));
       env.layers.to(key,{cx:item.x+item.w/2,cy:item.y+item.h/2,opacity:1,scale:1,
                          duration:tr.duration||0,ease:tr.ease||'ease'});
+    } else if(arriving) {
+      env.layers.card(key,_uiCardSpec(contentItem,1,1));
     } else {
       var enterOpacity=enter.opacity==null?0:enter.opacity;
       var enterScale=enter.scale==null?(tr.enterScale==null?0.96:tr.enterScale):enter.scale;
@@ -304,7 +314,8 @@ function _reconcileLayerTree(root, env) {
     env.layers.to(oldKey,{cx:oldItem.x+oldItem.w/2+(ox.x||0),cy:oldItem.y+oldItem.h/2+(ox.y||0),
                           opacity:ox.opacity==null?0:ox.opacity,
                           scale:ox.scale==null?(otr.exitScale==null?0.96:otr.exitScale):ox.scale,
-                          duration:dur,ease:ox.ease||otr.ease||'ease'});
+                          duration:arriving?0:dur,ease:ox.ease||otr.ease||'ease'});
+    if(arriving) continue;
     nextExits[oldKey]={item:oldItem,until:until,scale:otr.exitScale==null?0.96:otr.exitScale,ease:otr.ease||'ease'};
     if(!soonest||until<soonest) soonest=until;
   }
