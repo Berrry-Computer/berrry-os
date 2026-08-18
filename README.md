@@ -113,12 +113,15 @@ vibe-testbed 'app.clock@full()' --out clock.png
 ## Build for the phone
 
 Needs the Android SDK, NDK `28.0.13004108`, build-tools `35.0.1`, and platform
-`android-34`. The `Makefile` currently assumes `~/Library/Android/sdk` (macOS);
-on Linux, point `SDK` at your install.
+`android-34`. The SDK is found via `$ANDROID_HOME` / `$ANDROID_SDK_ROOT`, or the
+platform default (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux);
+override anything on the command line, e.g. `make apk SDK=/opt/android-sdk
+NDK_VERSION=28.1.13356709`.
 
 ```sh
 bash scripts/setup-jsc.sh      # third_party/jsc/ (gitignored)
 bash scripts/fetch-fonts.sh    # vibe/fonts/    (gitignored)
+make doctor                    # check every prerequisite before building
 make run                       # build + install + push widgets + launch
 ```
 

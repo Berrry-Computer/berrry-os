@@ -1,16 +1,26 @@
-SDK      := $(HOME)/Library/Android/sdk
-NDK      := $(SDK)/ndk/28.0.13004108
-BUILD_TOOLS := $(SDK)/build-tools/35.0.1
-PLATFORM := $(SDK)/platforms/android-34/android.jar
-
-# Host OS for NDK prebuilt path. macOS = darwin-x86_64, Linux = linux-x86_64.
+# SDK location, in order: an explicit SDK=..., $ANDROID_HOME,
+# $ANDROID_SDK_ROOT, then the platform default. Component versions are
+# overridable too:  make apk NDK_VERSION=28.1.13356709
+#
+# Host OS for the NDK prebuilt path: macOS = darwin-x86_64, Linux = linux-x86_64.
 # Override with NDK_HOST=... if cross-building from somewhere else.
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
+SDK_DEFAULT := $(HOME)/Library/Android/sdk
 NDK_HOST := darwin-x86_64
 else
+SDK_DEFAULT := $(HOME)/Android/Sdk
 NDK_HOST := linux-x86_64
 endif
+
+SDK ?= $(firstword $(ANDROID_HOME) $(ANDROID_SDK_ROOT) $(SDK_DEFAULT))
+NDK_VERSION ?= 28.0.13004108
+BUILD_TOOLS_VERSION ?= 35.0.1
+ANDROID_PLATFORM ?= android-34
+
+NDK ?= $(SDK)/ndk/$(NDK_VERSION)
+BUILD_TOOLS := $(SDK)/build-tools/$(BUILD_TOOLS_VERSION)
+PLATFORM := $(SDK)/platforms/$(ANDROID_PLATFORM)/android.jar
 NDK_SYSROOT_LIB := $(NDK)/toolchains/llvm/prebuilt/$(NDK_HOST)/sysroot/usr/lib/aarch64-linux-android
 
 NDK_BUILD := $(NDK)/ndk-build
@@ -38,9 +48,35 @@ MANIFEST_URL_BASE ?= https://example.invalid
 
 LOADER_APK := vibe-os-loader.apk
 
-.PHONY: all ndk apk apk-release install push clean loader-apk loader-install loader-push-so loader-run loader-template
+.PHONY: all doctor ndk apk apk-release install push clean loader-apk loader-install loader-push-so loader-run loader-template
 
 all: apk
+
+# Preflight: report every build prerequisite before you hit a cryptic failure.
+# Never fails a build — it prints and exits non-zero only if something is missing.
+doctor:
+	@echo "SDK            $(SDK)"
+	@echo "NDK            $(NDK)"
+	@echo "build-tools    $(BUILD_TOOLS)"
+	@echo "platform jar   $(PLATFORM)"
+	@echo "ndk host       $(NDK_HOST)"
+	@echo
+	@miss=0; \
+	for f in "$(NDK_BUILD)" "$(AAPT2)" "$(ZIPALIGN)" "$(APKSIGNER)" "$(D8)" "$(PLATFORM)"; do \
+		if [ -e "$$f" ]; then echo "  ok      $$f"; \
+		else echo "  MISSING $$f"; miss=1; fi; \
+	done; \
+	for c in javac adb; do \
+		if command -v $$c >/dev/null 2>&1; then echo "  ok      $$c ($$(command -v $$c))"; \
+		else echo "  MISSING $$c (not on PATH)"; miss=1; fi; \
+	done; \
+	if [ -d third_party/jsc ]; then echo "  ok      third_party/jsc"; \
+	else echo "  MISSING third_party/jsc — run: bash scripts/setup-jsc.sh"; miss=1; fi; \
+	if [ -f vibe/fonts/default.ttf ]; then echo "  ok      vibe/fonts/default.ttf"; \
+	else echo "  MISSING vibe/fonts/default.ttf — run: bash scripts/fetch-fonts.sh"; miss=1; fi; \
+	echo; \
+	if [ $$miss -eq 0 ]; then echo "all good — 'make run' should work"; \
+	else echo "set SDK=/path/to/android-sdk (or \$$ANDROID_HOME), or install the missing pieces"; exit 1; fi
 
 # Step 1: Build native .so files
 ndk:

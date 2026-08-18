@@ -2,7 +2,7 @@
 # Run the same taps under addressed and broadcast delivery and diff the
 # resulting state. A widget that behaves differently shows up here; silence
 # means step 3 changed nothing it relies on.
-cd /Users/vg/Documents/projects/phone/minimal-phone
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 R=tools/kindle/artifacts/berrry-js-runner-host
 JS=vibe/android/eink/minimal_phone
 T=${BERRRY_SWEEP_DIR:-${TMPDIR:-/tmp}/berrry-sweep}
