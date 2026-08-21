@@ -18,10 +18,10 @@ if [ "$TARGET" = "--install-only" ]; then
 fi
 
 case "$TARGET" in
-  home|notes|clock-app|stopwatch|files|terminal|codex|clock|date)
+  home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date)
     ;;
   *)
-    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|codex|clock|date]" >&2
+    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date]" >&2
     exit 2
     ;;
 esac

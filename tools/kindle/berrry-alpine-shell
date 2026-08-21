@@ -313,6 +313,36 @@ enter_claude() {
     ' sh "$@"
 }
 
+enter_fx() {
+  mount_runtime
+  [ -x "$MNT/bin/sh" ] || die "Alpine rootfs is not extracted at $MNT"
+  cached_fx="$ROOT/cache/fx-armv7"
+  installed_fx="$MNT/usr/local/bin/fx"
+  if [ -s "$cached_fx" ] && { [ ! -x "$installed_fx" ] || ! cmp -s "$cached_fx" "$installed_fx"; }; then
+    mkdir -p "$MNT/usr/local/bin" "$MNT/root/.fx"
+    cp "$cached_fx" "$installed_fx.tmp"
+    chmod 0755 "$installed_fx.tmp"
+    mv "$installed_fx.tmp" "$installed_fx"
+  fi
+  [ -x "$MNT/usr/local/bin/fx" ] || \
+    die "Fx is not installed in Alpine at /usr/local/bin/fx (run tools/kindle/install-fx-usbnet.sh)"
+
+  term="${TERM:-xterm-256color}"
+  path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root USER=root LOGNAME=root TERM="$term" PATH="$path" \
+    BERRRY_OS=kindle-alpine FX_AUTO_UPGRADE=0 \
+    NO_COLOR=1 CLICOLOR=0 CLICOLOR_FORCE=0 \
+    /bin/sh -lc '
+      cd /workspace || exit 1
+      printf "\033c\033[2J\033[H"
+      printf "Berrry Fx on Kindle\n"
+      printf "cwd=%s\n\n" "$(pwd)"
+      exec /usr/local/bin/fx "$@"
+    ' sh "$@"
+}
+
 case "${1:-shell}" in
   shell)
     enter_shell
@@ -324,6 +354,10 @@ case "${1:-shell}" in
   claude)
     shift
     enter_claude "$@"
+    ;;
+  fx)
+    shift
+    enter_fx "$@"
     ;;
   --mount|mount)
     mount_runtime
@@ -339,7 +373,7 @@ case "${1:-shell}" in
     grow_image "${1:-${ALPINE_IMAGE_SIZE_MB:-}}"
     ;;
   --help|-h|help)
-    echo "usage: berrry-alpine-shell [shell|codex [args...]|claude [args...]|mount|unmount|status|grow TARGET_MB]"
+    echo "usage: berrry-alpine-shell [shell|codex [args...]|claude [args...]|fx [args...]|mount|unmount|status|grow TARGET_MB]"
     ;;
   *)
     die "unknown command: $1"

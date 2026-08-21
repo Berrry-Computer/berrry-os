@@ -1,0 +1,5 @@
+#!/bin/sh
+# Kindle /mnt-us-safe wrapper launched by the Berrry Terminal Fx profile.
+
+ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
+exec /bin/sh "$ROOT/bin/berrry-alpine-shell" fx "$@"

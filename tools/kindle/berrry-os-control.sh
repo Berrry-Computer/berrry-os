@@ -143,12 +143,12 @@ restore_appmgr_surface() {
 
 validate_target() {
   case "$1" in
-    home|app.home|app.home.launcher|notes|app.notes|clock-app|app.clock|stopwatch|app.stopwatch|files|app.files|terminal|app.terminal|codex|terminal-codex|app.codex|claude|terminal-claude|app.claude|clock|display.clock|date|display.date)
+    home|app.home|app.home.launcher|notes|app.notes|clock-app|app.clock|stopwatch|app.stopwatch|files|app.files|terminal|app.terminal|codex|terminal-codex|app.codex|claude|terminal-claude|app.claude|fx|terminal-fx|app.fx|clock|display.clock|date|display.date)
       return 0
       ;;
     *)
       echo "unknown target: $1" >&2
-      echo "usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|claude|clock|date] | stop | kill | status | logs | recover" >&2
+      echo "usage: $0 start|restart [home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date] | stop | kill | status | logs | recover" >&2
       exit 2
       ;;
   esac

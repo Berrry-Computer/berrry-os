@@ -38,6 +38,12 @@ case "$TARGET" in
   codex|terminal-codex|app.codex)
     STATE_KEY="terminal-codex"
     ;;
+  claude|terminal-claude|app.claude)
+    STATE_KEY="terminal-claude"
+    ;;
+  fx|terminal-fx|app.fx)
+    STATE_KEY="terminal-fx"
+    ;;
   clock|display.clock)
     STATE_KEY="clock"
     ;;
@@ -45,7 +51,7 @@ case "$TARGET" in
     STATE_KEY="date"
     ;;
   *)
-    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|codex|clock|date]"
+    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date]"
     exit 2
     ;;
 esac

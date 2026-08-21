@@ -169,6 +169,7 @@ var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
 var KINDLE_CODEX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-codex-shell';
 var KINDLE_CLAUDE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-claude-shell';
+var KINDLE_FX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-fx-shell';
 var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
@@ -847,6 +848,9 @@ function getShell(s, env) {
         if (terminalProfile(env) === 'claude' && fileExists(env, KINDLE_CLAUDE_SHELL)) {
             return KINDLE_CLAUDE_SHELL;
         }
+        if (terminalProfile(env) === 'fx' && fileExists(env, KINDLE_FX_SHELL)) {
+            return KINDLE_FX_SHELL;
+        }
         return fileExists(env, KINDLE_ALPINE_SHELL) ? KINDLE_ALPINE_SHELL : KINDLE_SH;
     }
     if (s.setupMode === 'skip') return '/system/bin/sh';
@@ -1462,7 +1466,8 @@ module.exports = {
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
-        var titleBase = terminalProfile(env) === 'codex' ? 'Codex' : 'Term';
+        var profile = terminalProfile(env);
+        var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Term'));
         var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);

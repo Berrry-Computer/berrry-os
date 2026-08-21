@@ -30,6 +30,11 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `install-codex-usbnet.sh`: stages the exported ARMv7 Codex binary to the
   Kindle over USBNet, installs it into Alpine as `/usr/local/bin/codex`, and
   captures version/help smoke output.
+- `build-fx-armv7.sh`: fetches pinned Vercel Fx v0.0.4, applies the local
+  32-bit compatibility patch, and cross-builds a static ARMv7 musl binary.
+- `install-fx-usbnet.sh`: installs the exported Fx binary into the Kindle
+  Alpine image and runs version, status, and doctor checks. See
+  [`docs/kindle-fx.md`](../../docs/kindle-fx.md).
 - `install-claude-code-usbnet.sh`: downloads the official linux-arm64 Claude
   Code release, unpacks its JS bundle with `scripts/unpack-claude.js`, pushes
   `cli.js` + the `Bun.*` shim into the Alpine image, and installs
@@ -400,6 +405,43 @@ the TUI reports as `YOLO mode`.
 The bundled sandbox helper is still skipped. Next step is completing Codex auth
 with `login-device` or the on-screen device-code flow, then running a tiny
 no-sandbox prompt on the Kindle.
+
+## Fx ARMv7 Cross-Build
+
+Fx has no official ARMv7 release, so the Kindle build is pinned to upstream
+v0.0.4 and Zig 0.16.0. The build helper downloads a checksummed host Zig when
+`FX_ZIG` is not set, verifies the upstream commit, applies
+`fx-armv7.patch`, and exports a static musl binary:
+
+```sh
+tools/kindle/build-fx-armv7.sh build
+tools/kindle/build-fx-armv7.sh status
+```
+
+Install and verify it through the connected Kindle's USBNet endpoint:
+
+```sh
+tools/kindle/install-fx-usbnet.sh install
+tools/kindle/install-fx-usbnet.sh smoke
+tools/kindle/install-fx-usbnet.sh doctor
+```
+
+Launch the dedicated Berrry terminal profile after installing the current
+extension bundle:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh --install-only
+tools/kindle/control-berrry-os-usbnet.sh restart fx
+```
+
+The launcher mounts Alpine, enters `/workspace`, stores Fx state under
+`/root/.fx`, and sets `FX_AUTO_UPGRADE=0` because upstream does not publish an
+ARMv7 updater artifact. Use `tools/kindle/install-fx-usbnet.sh login` for the
+Vercel device-code flow, or run `fx setup` in the terminal for an AI Gateway
+API key. When the local ARMv7 build exists, the extension builder also stages
+it as `cache/fx-armv7`; the Fx launcher installs or updates that cached binary
+inside Alpine automatically. Full notes are in
+[`docs/kindle-fx.md`](../../docs/kindle-fx.md).
 
 ## Persistent Berrry OS Extension
 

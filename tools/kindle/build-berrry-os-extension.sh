@@ -33,11 +33,16 @@ cp "$ROOT/tools/kindle/berrry-os-menu.json" "$EXT/menu.json"
 cp "$ROOT/tools/kindle/berrry-alpine-shell" "$EXT/bin/berrry-alpine-shell"
 cp "$ROOT/tools/kindle/berrry-codex-shell" "$EXT/bin/berrry-codex-shell"
 cp "$ROOT/tools/kindle/berrry-claude-shell" "$EXT/bin/berrry-claude-shell"
+cp "$ROOT/tools/kindle/berrry-fx-shell" "$EXT/bin/berrry-fx-shell"
 cp "$ROOT/tools/kindle/berrry-os-kual.sh" "$EXT/bin/berrry-os.sh"
 cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
 cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
 cp "$ROOT/testbed/fonts/DroidSansMono.ttf" "$EXT/fonts/mono.ttf"
+if [ -s "$ARTIFACT_DIR/fx-armv7/fx" ]; then
+  cp "$ARTIFACT_DIR/fx-armv7/fx" "$EXT/cache/fx-armv7"
+  chmod 0755 "$EXT/cache/fx-armv7"
+fi
 
 # Symbol fallback chain. The runner substitutes '?' for any codepoint its
 # primary face lacks, so without these arrows, checks, stars and suits are
@@ -68,6 +73,7 @@ chmod 0755 \
   "$EXT/bin/berrry-alpine-shell" \
   "$EXT/bin/berrry-codex-shell" \
   "$EXT/bin/berrry-claude-shell" \
+  "$EXT/bin/berrry-fx-shell" \
   "$EXT/bin/berrry-os.sh" \
   "$EXT/bin/berrry-os-control.sh" \
   "$EXT/bin/berrry-js-runner"
@@ -82,6 +88,8 @@ rm -f \
   "$EXT/state/files.json" \
   "$EXT/state/terminal.json" \
   "$EXT/state/terminal-codex.json" \
+  "$EXT/state/terminal-claude.json" \
+  "$EXT/state/terminal-fx.json" \
   "$EXT/state/clock.json" \
   "$EXT/state/date.json"
 

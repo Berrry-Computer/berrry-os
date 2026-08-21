@@ -113,6 +113,15 @@
           "internal": "status Launching Berrry Claude Code"
         },
         {
+          "name": "Fx Terminal",
+          "action": "./bin/berrry-os.sh",
+          "params": "fx",
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Launching Berrry Fx"
+        },
+        {
           "name": "Clock widget",
           "action": "./bin/berrry-os.sh",
           "params": "clock",
