@@ -326,6 +326,8 @@ enter_fx() {
   fi
   [ -x "$MNT/usr/local/bin/fx" ] || \
     die "Fx is not installed in Alpine at /usr/local/bin/fx (run tools/kindle/install-fx-usbnet.sh)"
+  mkdir -p "$MNT/root/.fx"
+  chmod 0700 "$MNT/root/.fx"
 
   term="${TERM:-xterm-256color}"
   path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

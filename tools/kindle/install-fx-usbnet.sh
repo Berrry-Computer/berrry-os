@@ -94,6 +94,7 @@ case "$ACTION" in
     [ -f "$REMOTE_STAGE" ] || die "missing staged Fx binary: $REMOTE_STAGE"
     mount_alpine
     mkdir -p "$MNT/usr/local/bin" "$MNT/root/.fx"
+    chmod 0700 "$MNT/root/.fx"
     cp "$REMOTE_STAGE" "$FX_DST.tmp"
     chmod 0755 "$FX_DST.tmp"
     mv "$FX_DST.tmp" "$FX_DST"
@@ -139,6 +140,24 @@ esac
 REMOTE_SH
 }
 
+remote_run_logged() {
+  status_file="$ARTIFACT_DIR/.kindle-fx-remote-status.$$"
+  rm -f "$status_file"
+  (
+    remote_status=0
+    remote_run || remote_status=$?
+    printf '%s\n' "$remote_status" > "$status_file"
+  ) 2>&1 | tee "$OUT"
+  [ -f "$status_file" ] || die "remote status was not captured"
+  remote_status="$(sed -n '1p' "$status_file")"
+  rm -f "$status_file"
+  case "$remote_status" in
+    0) return 0 ;;
+    ""|*[!0123456789]*) die "invalid remote status: $remote_status" ;;
+    *) return "$remote_status" ;;
+  esac
+}
+
 mkdir -p "$ARTIFACT_DIR"
 
 case "$ACTION" in
@@ -147,11 +166,11 @@ case "$ACTION" in
     configure_usbnet
     ssh_base "$USER@$HOST" mkdir -p "$REMOTE_CACHE"
     scp_base "$FX_BIN" "$USER@$HOST:$REMOTE_STAGE"
-    remote_run | tee "$OUT"
+    remote_run_logged
     ;;
   smoke|doctor|login|status)
     configure_usbnet
-    remote_run | tee "$OUT"
+    remote_run_logged
     ;;
   -h|--help|help)
     usage

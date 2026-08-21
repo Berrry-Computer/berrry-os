@@ -163,7 +163,7 @@ case "$LEAVE_TARGET" in
     appmgr_stop
     wait_not_running
     launch_target fx
-    wait_report_contains "left Fx running" "terminal_profile=fx"
+    wait_report_contains "left Fx running" "shell=$REMOTE_ROOT/bin/berrry-fx-shell"
     ;;
 esac
 
