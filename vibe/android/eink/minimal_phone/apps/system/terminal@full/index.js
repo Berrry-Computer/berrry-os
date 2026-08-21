@@ -1315,6 +1315,11 @@ module.exports = {
         // so it dies with the process — exactly when its underlying PTYs do.
         // Old persisted copy (from before env.cache existed) is purged here.
         if (env.state.sessionTabs) delete env.state.sessionTabs;
+        // Touch-only device: the soft keyboard is the ONLY way to type, so
+        // don't leave it hidden behind the menu -- open it with the app.
+        if (env.system && env.system.hardwareKeyboard === false) {
+            env.state.keyboardOpen = true;
+        }
         // On hot reload, terminals survive in C — detect them
         var frame = makeTermFrame();
         var anyAlive = false;
@@ -1377,6 +1382,21 @@ module.exports = {
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
             tab = syncTabs(env, s, frame);
             if (!isKindleTerminal(env)) env.timer(100);
+        }
+
+        // --- Remote paste (shell-driven) ---
+        // The clipboard provider publishes {text, ts}; pasting this way avoids
+        // the key-by-key path entirely, which matters for long strings a
+        // program is waiting on (an OAuth code) typed from outside the app.
+        var pasteReq = env.cacheShared ? env.cacheShared('_pasteReq') : null;
+        if (pasteReq && pasteReq.text && pasteReq.ts !== s.lastPasteTs) {
+            s.lastPasteTs = pasteReq.ts;
+            // raw:true writes the bytes straight through, so control characters
+            // (Ctrl-U to clear a line, Enter) act instead of arriving as literal
+            // text inside a bracketed-paste wrapper.
+            if (pasteReq.raw) frameTermWrite(frame, env, pasteReq.text, tab);
+            else frameTermPaste(frame, env, normalizeClipboardPaste(pasteReq.text), tab);
+            env.cacheShared('_pasteReq', null);
         }
 
         // --- Agent session hand-off ---

@@ -622,6 +622,9 @@ public class VibeNativeActivity extends NativeActivity {
         row.setBackgroundColor(Color.rgb(214, 218, 226));
 
         addAccessoryText(row, "\u21e5", "\t");
+        /* Shift-Tab as its own key: the IME has no way to send it, and agent
+         * TUIs (Claude Code's mode cycle, reverse completion) need it. */
+        addAccessoryText(row, "\u21e4", "\u001b[Z");
         ctrlAccessoryButton = addAccessoryButton(row, "^", new Runnable() {
             @Override public void run() {
                 if (imeView != null) {

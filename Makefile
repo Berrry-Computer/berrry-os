@@ -48,7 +48,7 @@ MANIFEST_URL_BASE ?= https://example.invalid
 
 LOADER_APK := vibe-os-loader.apk
 
-.PHONY: all doctor ndk apk apk-release install push clean loader-apk loader-install loader-push-so loader-run loader-template
+.PHONY: all doctor ndk apk apk-release install push clean loader-manifest loader-apk loader-install loader-push-so loader-run loader-template
 
 all: apk
 
@@ -181,11 +181,22 @@ run: install push
 # Builds a minimal APK with libvibe_loader.so + libjsc.so + libc++_shared.so.
 # The loader dlopen()s libvibe_real.so from the app's data dir at startup.
 
-loader-apk: ndk
+# The loader manifest is DERIVED from the real one, swapping only the native
+# lib name — a hand-maintained copy drifted badly (it was missing 24 of the 31
+# permissions, every service/receiver, and the whole Java side, so the loader
+# had no IME, no SMS, no camera).
+loader-manifest:
+	@mkdir -p $(OUT)
+	sed 's|android:value="vibe"|android:value="vibe_loader"|' \
+		app/src/main/AndroidManifest.xml > $(OUT)/AndroidManifest-loader.xml
+	@grep -q 'vibe_loader' $(OUT)/AndroidManifest-loader.xml
+
+loader-apk: ndk dex loader-manifest
+	@rm -rf $(OUT)/loader $(OUT)/loader_contents
 	@mkdir -p $(OUT)/loader
 	$(AAPT2) link \
 		-o $(OUT)/loader/base.apk \
-		--manifest app/src/main/AndroidManifest-loader.xml \
+		--manifest $(OUT)/AndroidManifest-loader.xml \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
@@ -196,7 +207,8 @@ loader-apk: ndk
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
-	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/
+	cp $(OUT)/classes.dex $(OUT)/loader_contents/
+	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	@if [ ! -f $(KEYSTORE) ]; then \
 		keytool -genkey -v \

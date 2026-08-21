@@ -45,6 +45,10 @@ typedef struct {
 
 static JavaVM* g_vm = NULL;
 static jobject g_activity = NULL;      /* global ref */
+/* Keep the raw NDK activity handle as a defensive keyboard fallback when a
+ * build uses stock NativeActivity or its Java soft-input bridge is absent. */
+static ANativeActivity* g_native_activity = NULL;
+static struct android_app* g_app = NULL;  /* for AConfiguration queries */
 static jobject g_classloader = NULL;   /* global ref — Activity's ClassLoader */
 static jmethodID g_loadClass = NULL;   /* ClassLoader.loadClass(String) */
 static Handle g_handles[JNI_BRIDGE_MAX_HANDLES];
@@ -2598,6 +2602,13 @@ static pthread_mutex_t g_screen_geometry_mutex = PTHREAD_MUTEX_INITIALIZER;
  * the keyboard appear impossible to close. Latch the first show until a real
  * canvas gesture explicitly commits another interaction. */
 static int g_keyboard_show_latched = 0;
+/* Soft-keyboard input arrives on the Java UI thread, outside the AInputQueue
+ * callback that normally dispatches onInput(). Without this flag the committed
+ * text only sets needs_render, so a widget that does its typing in onInput()
+ * (the converted ones -- the agent screen, ask, pick) never sees the keystroke
+ * and the field stays empty while the IME looks like it is working. The main
+ * loop drains this and runs the same dispatch a hardware key would. */
+static int g_ime_pulse = 0;
 static pthread_mutex_t g_input_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void jni_bridge_set_input(InputState* input, int* needs_render) {
@@ -2652,6 +2663,9 @@ static void JNICALL ime_on_commit(JNIEnv* env, jclass cls, jstring text) {
         ime_append_text(utf);
         ime_append_raw_text(utf);
         pthread_mutex_unlock(&g_input_mutex);
+        /* Publish only after the input is complete. The main loop exchanges
+         * this flag without taking g_input_mutex and may run immediately. */
+        __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
         (*env)->ReleaseStringUTFChars(env, text, utf);
     }
 }
@@ -2682,6 +2696,7 @@ static void JNICALL ime_on_backspace(JNIEnv* env, jclass cls, jint count) {
     g_ime_input->key_code = 67;  /* AKEYCODE_DEL */
     if (g_ime_needs_render) *g_ime_needs_render = 1;
     pthread_mutex_unlock(&g_input_mutex);
+    __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
 }
 
 static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
@@ -2698,6 +2713,7 @@ static void JNICALL ime_on_key(JNIEnv* env, jclass cls, jint keycode) {
         if (g_ime_needs_render) *g_ime_needs_render = 1;
     }
     pthread_mutex_unlock(&g_input_mutex);
+    if (name) __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
 }
 
 static void JNICALL on_keyboard_inset(JNIEnv* env, jclass cls, jint inset) {
@@ -2809,14 +2825,17 @@ static void register_ime_natives(JNIEnv* env) {
     (*env)->DeleteLocalRef(env, cls);
 }
 
-static void call_activity_void(const char* method_name) {
-    if (!g_vm || !g_activity) return;
+/* Returns 1 when the method existed on the activity and was invoked. */
+static int call_activity_void(const char* method_name) {
+    if (!g_vm || !g_activity) return 0;
     int attached = 0;
     JNIEnv* env = jni_bridge_get_env(&attached);
-    if (!env) return;
+    if (!env) return 0;
+    int called = 0;
     jclass cls = (*env)->GetObjectClass(env, g_activity);
     jmethodID m = (*env)->GetMethodID(env, cls, method_name, "()V");
     if (m) {
+        called = 1;
         (*env)->CallVoidMethod(env, g_activity, m);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionDescribe(env);
@@ -2828,16 +2847,20 @@ static void call_activity_void(const char* method_name) {
     }
     (*env)->DeleteLocalRef(env, cls);
     jni_bridge_release_env(attached);
+    return called;
 }
 
-static void call_activity_string(const char* method_name, const char* arg) {
-    if (!g_vm || !g_activity) return;
+/* Returns 1 when either the String or the no-arg overload was invoked. */
+static int call_activity_string(const char* method_name, const char* arg) {
+    if (!g_vm || !g_activity) return 0;
     int attached = 0;
     JNIEnv* env = jni_bridge_get_env(&attached);
-    if (!env) return;
+    if (!env) return 0;
+    int called = 0;
     jclass cls = (*env)->GetObjectClass(env, g_activity);
     jmethodID m = (*env)->GetMethodID(env, cls, method_name, "(Ljava/lang/String;)V");
     if (m) {
+        called = 1;
         jstring jarg = (*env)->NewStringUTF(env, arg ? arg : "");
         (*env)->CallVoidMethod(env, g_activity, m, jarg);
         (*env)->DeleteLocalRef(env, jarg);
@@ -2848,28 +2871,55 @@ static void call_activity_string(const char* method_name, const char* arg) {
     } else {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         LOGI("%s(String) not found on activity, falling back to no-arg", method_name);
-        call_activity_void(method_name);
+        called = call_activity_void(method_name);
     }
     (*env)->DeleteLocalRef(env, cls);
     jni_bridge_release_env(attached);
+    return called;
 }
 
 void jni_bridge_show_keyboard(const char* mode) {
     int was_latched = __atomic_exchange_n(&g_keyboard_show_latched, 1,
                                            __ATOMIC_ACQ_REL);
-    if (!was_latched) call_activity_string("showSoftInput", mode ? mode : "text");
+    if (was_latched) return;
+    if (call_activity_string("showSoftInput", mode ? mode : "text")) return;
+    /* Stock NativeActivity (loader APK): no Java of ours to call, but the NDK
+     * can raise the IME directly. Text then arrives as ordinary key events
+     * through AInputQueue, since there is no InputConnection to commit into. */
+    if (g_native_activity) {
+        ANativeActivity_showSoftInput(g_native_activity,
+                                      ANATIVEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
+        LOGI("showSoftInput via ANativeActivity (mode=%s)", mode ? mode : "text");
+    }
 }
 
 void jni_bridge_hide_keyboard(void) {
     __atomic_store_n(&g_keyboard_show_latched, 1, __ATOMIC_RELEASE);
-    call_activity_void("hideSoftInput");
+    if (call_activity_void("hideSoftInput")) return;
+    if (g_native_activity) {
+        ANativeActivity_hideSoftInput(g_native_activity,
+                                      ANATIVEACTIVITY_HIDE_SOFT_INPUT_NOT_ALWAYS);
+    }
 }
 
 void jni_bridge_rearm_keyboard(void) {
     __atomic_store_n(&g_keyboard_show_latched, 0, __ATOMIC_RELEASE);
 }
 
+int jni_bridge_take_ime_pulse(void) {
+    return __atomic_exchange_n(&g_ime_pulse, 0, __ATOMIC_ACQ_REL);
+}
+
 int jni_bridge_keyboard_inset(void) { return g_keyboard_inset; }
+
+/* Does this device have physical keys to type with? The Minimal Phone reports
+ * QWERTY; an ordinary touch phone reports NOKEYS and needs the IME raised for
+ * any text field. Read live from the config so an attached/detached external
+ * keyboard is picked up. */
+int jni_bridge_has_hardware_keyboard(void) {
+    if (!g_app || !g_app->config) return 1;   /* unknown: assume the MP */
+    return AConfiguration_getKeyboard(g_app->config) == ACONFIGURATION_KEYBOARD_QWERTY;
+}
 
 void jni_bridge_screen_geometry(JNIScreenGeometry* out) {
     if (!out) return;
@@ -2888,6 +2938,8 @@ void jni_bridge_init(struct android_app* app) {
     memset(&g_screen_geometry, 0, sizeof(g_screen_geometry));
     pthread_mutex_unlock(&g_screen_geometry_mutex);
     g_vm = app->activity->vm;
+    g_native_activity = app->activity;
+    g_app = app;
     memset(g_handles, 0, sizeof(g_handles));
     g_pending_count = 0;
     g_pending_cap = 0;
@@ -2971,6 +3023,8 @@ void jni_bridge_destroy(void) {
 
     g_ctx = NULL;
     g_vm = NULL;
+    g_native_activity = NULL;
+    g_app = NULL;
     LOGI("JNI bridge destroyed");
 }
 

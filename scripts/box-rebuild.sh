@@ -17,8 +17,11 @@
 #   KEYSTORE           — local path to a *.keystore. If set, gets pushed +
 #                        used to sign. Defaults to .box-state/release.keystore
 #                        under REPO_DIR if present.
+#   REMOTE_KEYSTORE    — keystore path ON THE BOX, used when no local KEYSTORE
+#                        exists. Default $HOME/work/berry-os/release.keystore,
+#                        which is where the key that signs real installs lives.
 #   KEYSTORE_PASS      — keystore + key password. default "android" (matches
-#                        the Makefile's auto-generated debug keystore).
+#                        both that key and the Makefile's generated one).
 #   KEY_ALIAS          — default "androiddebugkey"
 #   VERSION_CODE       — default git rev-list count of HEAD (monotonic, safe
 #                        against INSTALL_FAILED_VERSION_DOWNGRADE)
@@ -50,6 +53,8 @@ KEYSTORE="${KEYSTORE:-}"
 if [ -z "$KEYSTORE" ] && [ -f "$DEFAULT_KEYSTORE" ]; then
   KEYSTORE="$DEFAULT_KEYSTORE"
 fi
+# Where that key sits on the box when it was never copied out (the usual case).
+REMOTE_KEYSTORE="${REMOTE_KEYSTORE:-\$HOME/work/berry-os/release.keystore}"
 KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
 KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
 VERSION_CODE="${VERSION_CODE:-$(cd "$REPO_DIR" && git rev-list --count "$SOURCE_REF")}"
@@ -142,6 +147,15 @@ if [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ]; then
   log "rsync keystore"
   "${RSYNC[@]}" "$KEYSTORE" "user@$IP:work/berry-os/release.keystore"
   SIGN_VARS="KEYSTORE_PATH=\$HOME/work/berry-os/release.keystore \
+KEYSTORE_PASS=$KEYSTORE_PASS \
+KEY_ALIAS=$KEY_ALIAS \
+KEY_PASS=$KEYSTORE_PASS"
+elif $SSH "user@$IP" "test -f $REMOTE_KEYSTORE"; then
+  # The signing key has always lived on the box and nowhere else. Use it in
+  # place rather than silently falling back to the box's generated debug
+  # keystore, which produces a different cert and an uninstallable upgrade.
+  log "using box-local keystore $REMOTE_KEYSTORE"
+  SIGN_VARS="KEYSTORE_PATH=$REMOTE_KEYSTORE \
 KEYSTORE_PASS=$KEYSTORE_PASS \
 KEY_ALIAS=$KEY_ALIAS \
 KEY_PASS=$KEYSTORE_PASS"

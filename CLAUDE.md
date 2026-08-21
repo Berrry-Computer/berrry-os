@@ -81,10 +81,10 @@ adb logcat -d | grep VibeLoader                            # loader logs "Copyin
 
 ```bash
 make loader-apk VERSION_CODE=1092 VERSION_NAME=dev-loader && adb install -r build/vibe-os-loader.apk
-adb shell am start -n com.vibe.os/android.app.NativeActivity
+adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 ```
 
-Note the **activity name differs**: the loader manifest declares `android.app.NativeActivity`, not `com.vibe.os.VibeNativeActivity`. Starting the wrong one returns `result code=-92` and nothing launches. Do NOT uninstall to get around a signature/downgrade error — `/data/data/com.vibe.os/files/` holds the whole on-device userland (bootstrap `$PREFIX`, claude-node, ssh keys, `CODEX_HOME`) and it goes with it.
+The loader manifest is **derived from the real one** by `make loader-manifest` (only `android:value="vibe"` -> `"vibe_loader"`), and the loader APK bundles the same `classes.dex`, so it runs `com.vibe.os.VibeNativeActivity` with the same permissions, services and `windowSoftInputMode="adjustResize"` as the release build. It used to ship a hand-maintained `AndroidManifest-loader.xml` with stock `android.app.NativeActivity` and `hasCode="false"`; that drifted (24 missing permissions, no services, no Java) and silently killed the soft-keyboard bridge on keyboard-less devices — don't reintroduce it. Do NOT uninstall to get around a signature/downgrade error — `/data/data/com.vibe.os/files/` holds the whole on-device userland (bootstrap `$PREFIX`, claude-node, ssh keys, `CODEX_HOME`) and it goes with it.
 
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
@@ -344,7 +344,7 @@ On Android every key above is effectively true except where the hardware or a ru
 
 **State (see State management above):** `env.state` (disk-persisted), `env.cache(key, [val])` (process-lifetime, survives hot reload, per-widget), `env.cacheShared(key, [val])` (same lifetime, cross-widget namespace), `env.scratch(key, [val])` (transient, dies on hot reload).
 
-**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.log(msg)` — logcat output.
+**System:** `env.system.time` — epoch ms / JS Date. `env.system.battery` — 0–100. `env.system.hardwareKeyboard` — false on touch-only phones (Android `Configuration.keyboard == NOKEYS`), true on the Minimal Phone; `env.system.keyboardVisible` — the soft keyboard is currently up. `env.log(msg)` — logcat output.
 
 **Input object (`env.input`):**
 - `key` — key name (`"a"`, `"Enter"`, `"Backspace"`), `text` — resolved character (respects Alt)

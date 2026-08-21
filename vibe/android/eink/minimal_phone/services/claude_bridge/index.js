@@ -29,6 +29,7 @@ var providers = {
   vibrate:  'vibrate',
   audio:    'audio',
   venues:   'venues',
+  clipboard: 'clipboard',
   food:     'food'
 };
 

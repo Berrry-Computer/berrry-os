@@ -4347,6 +4347,9 @@ static JSObjectRef build_env_object(JSCBridge* bridge, WidgetData* wd) {
     int keyboard_inset = jni_bridge_keyboard_inset();
     set_prop_number(ctx, sys, "keyboardInset", keyboard_inset);
     set_prop_bool(ctx, sys, "keyboardVisible", keyboard_inset > 0);
+    /* Touch-only phones report NOKEYS: widgets with a text field must raise the
+     * IME themselves there, while the Minimal Phone's QWERTY needs no IME. */
+    set_prop_bool(ctx, sys, "hardwareKeyboard", jni_bridge_has_hardware_keyboard());
     set_prop_value(ctx, env, "system", sys);
 
     /* screen + scale (responsive layout) */

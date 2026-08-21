@@ -503,9 +503,16 @@ static void vibe_shutdown(struct android_app* app, int preserve) {
  * One tick of the main loop: timers, HTTP pump, hot reload, testbed, etc.
  * Returns the needs_render flag.
  */
+static void update_render_after_input(VibeApp* vibe, int default_needs_render);
+
 static int vibe_tick(struct android_app* app) {
     VibeApp* v = (VibeApp*)app->userData;
     if (!v || !v->jsc) return 0;
+
+    /* Soft-keyboard text/keys arrived on the UI thread since the last tick.
+     * Run the same onInput dispatch the AInputQueue callback runs, or widgets
+     * that handle typing in onInput() never see it. */
+    if (jni_bridge_take_ime_pulse()) update_render_after_input(v, 1);
 
     /* Check navigation */
     if (jsc_check_nav(v->jsc)) {

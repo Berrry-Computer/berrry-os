@@ -40,7 +40,13 @@ void jni_bridge_hide_keyboard(void);
  * render-time show requests stay latched so Android's Back dismissal is not
  * undone. */
 void jni_bridge_rearm_keyboard(void);
+/* 1 once after soft-keyboard input landed, so the main loop can dispatch it
+ * through onInput() the way a hardware key event is dispatched. */
+int jni_bridge_take_ime_pulse(void);
 int jni_bridge_keyboard_inset(void);
+/* 1 when the device has a physical QWERTY (Minimal Phone), 0 on a touch-only
+ * phone where text entry needs the on-screen keyboard. */
+int jni_bridge_has_hardware_keyboard(void);
 void jni_bridge_screen_geometry(JNIScreenGeometry* out);
 
 /* Dispatch completed async JNI results. Called from main loop. Returns count. */
