@@ -305,8 +305,10 @@ The grow path extends the image file, runs `e2fsck -fy`, then `resize2fs`.
 
 Operational caveats:
 
-- `/mnt/us` is rw but noexec FUSE. The image and workspace live there, but
-  executables must run from the mounted ext4 image or `/var/tmp`.
+- `/mnt/us` is rw but noexec FUSE. The image and Berrry files live there, but
+  executables must run from the mounted ext4 image or `/var/tmp`. Inside
+  Alpine, `/workspace` is the installed Berrry extension root and `/kindle`
+  exposes the complete `/mnt/us` volume.
 - `losetup -f` may report `/dev/loop1` while the usable device node is
   `/dev/loop/1`; the installer and wrapper use `mount -o loop` first and only
   fall back to explicit loop attach.
@@ -449,13 +451,14 @@ tools/kindle/install-berrry-os-usbnet.sh --install-only
 tools/kindle/control-berrry-os-usbnet.sh restart fx
 ```
 
-The launcher mounts Alpine, enters `/workspace`, stores Fx state under
-`/root/.fx`, and sets `FX_AUTO_UPGRADE=0` because upstream does not publish an
-ARMv7 updater artifact. Use `tools/kindle/install-fx-usbnet.sh login` for the
-Vercel device-code flow, or run `fx setup` in the terminal for an AI Gateway
-API key. When the local ARMv7 build exists, the extension builder also stages
-it as `cache/fx-armv7`; the Fx launcher installs or updates that cached binary
-inside Alpine automatically. Full notes are in
+The launcher mounts the installed Berrry extension at `/workspace`, exposes
+the complete Kindle USB volume at `/kindle`, stores Fx state under `/root/.fx`,
+and sets `FX_AUTO_UPGRADE=0` because upstream does not publish an ARMv7 updater
+artifact. Use `tools/kindle/install-fx-usbnet.sh login` for the Vercel
+device-code flow, or run `fx setup` in the terminal for an AI Gateway API key.
+When the local ARMv7 build exists, the extension builder also stages it as
+`cache/fx-armv7`; the Fx launcher installs or updates that cached binary inside
+Alpine automatically. Full notes are in
 [`docs/kindle-fx.md`](../../docs/kindle-fx.md).
 
 ## Persistent Berrry OS Extension

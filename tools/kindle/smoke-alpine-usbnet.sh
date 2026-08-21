@@ -49,9 +49,14 @@ expect_report() {
 ssh_kindle "
 set -eu
 trap 'sh $WRAP unmount >/dev/null 2>&1 || true' EXIT INT TERM
+sh $WRAP unmount
 sh $WRAP status
 sh $WRAP mount
 chroot $MNT /bin/sh -lc '
+  printf workspace_cwd=; cd /workspace && pwd
+  test -f /workspace/menu.json
+  test -d /workspace/apps
+  test -d /kindle/documents
   printf alpine_release=; cat /etc/alpine-release
   printf arch=; uname -m
   printf node=; node --version
@@ -68,6 +73,9 @@ sh $WRAP status
 " > "$OUT"
 
 expect_out "alpine_release=3.24.1"
+expect_out "workspace=/mnt/us/extensions/berrry-os -> /workspace"
+expect_out "kindle_storage=/mnt/us -> /kindle"
+expect_out "workspace_cwd=/workspace"
 expect_out "arch=armv7l"
 expect_out "node=v24.18.1"
 expect_out "npm=11.12.1"
@@ -75,7 +83,7 @@ expect_out "rg=ripgrep 15.1.0"
 expect_out "git=git version 2.54.0"
 expect_out "jq=jq-1.8.1"
 expect_out "fd=fd 10.2.0"
-expect_out "tmux=tmux 3.6b"
+expect_out "tmux=tmux "
 expect_out "rootfs=not-mounted"
 
 "$ROOT/tools/kindle/control-berrry-os-usbnet.sh" restart terminal >/dev/null

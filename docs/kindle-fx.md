@@ -2,8 +2,9 @@
 
 This port runs Vercel's Fx coding agent inside the existing Alpine armv7
 chroot. Berrry OS remains the display, touch keyboard, and PTY host; Fx sees
-the Kindle USB storage at `/workspace` and persists its profile in
-`/root/.fx` inside the Alpine image.
+the installed Berrry extension at `/workspace`, sees the complete Kindle USB
+storage at `/kindle`, and persists its profile in `/root/.fx` inside the Alpine
+image.
 
 ## Build
 
@@ -82,6 +83,7 @@ Complete the displayed URL and code on another browser-capable device. The
 credentials remain in `/root/.fx` inside the Kindle Alpine image. Alternatively,
 launch Fx and run `fx setup` to configure an AI Gateway API key.
 
-The agent operates directly on `/workspace`, which is the Kindle `/mnt/us`
-filesystem. Treat tool approvals accordingly and keep recoverable copies of
-important documents.
+The agent operates directly on `/workspace`, which is the installed
+`/mnt/us/extensions/berrry-os` tree. The full `/mnt/us` filesystem remains
+available at `/kindle`. Treat tool approvals accordingly and keep recoverable
+copies of important files.

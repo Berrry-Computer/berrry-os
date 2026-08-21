@@ -153,6 +153,8 @@ CACHE_DIR="$ROOT/cache"
 REPORT_DIR="$ROOT/reports"
 IMG="$ALPINE_DIR/alpine.img"
 MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
+WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-$ROOT}"
+KINDLE_STORAGE_SRC="${BERRRY_ALPINE_KINDLE_STORAGE:-/mnt/us}"
 LOG="$REPORT_DIR/alpine-install.log"
 MARKER="$MNT/.berrry-alpine-rootfs-extracted"
 REPO_BASE="${ALPINE_REPO_BASE:-https://dl-cdn.alpinelinux.org/alpine}"
@@ -235,6 +237,7 @@ unmount_all() {
     root_src="$(mount_source "$MNT")"
   fi
 
+  unmount_one "$MNT/kindle"
   unmount_one "$MNT/workspace"
   unmount_one "$MNT/dev/pts"
   unmount_one "$MNT/dev"
@@ -302,7 +305,7 @@ mount_root() {
 
 mount_runtime() {
   mount_root
-  mkdir -p "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$MNT/workspace"
+  mkdir -p "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$MNT/workspace" "$MNT/kindle"
 
   if ! is_mounted "$MNT/proc"; then
     mount -t proc proc "$MNT/proc"
@@ -316,7 +319,8 @@ mount_runtime() {
   elif ! is_mounted "$MNT/dev/pts"; then
     mount -t devpts devpts "$MNT/dev/pts"
   fi
-  bind_mount /mnt/us "$MNT/workspace"
+  bind_mount "$WORKSPACE_SRC" "$MNT/workspace"
+  bind_mount "$KINDLE_STORAGE_SRC" "$MNT/kindle"
 }
 
 check_remote_basics() {
@@ -445,7 +449,7 @@ EOF
     } > "$MNT/etc/resolv.conf"
   fi
 
-  mkdir -p "$MNT/root" "$MNT/workspace"
+  mkdir -p "$MNT/root" "$MNT/workspace" "$MNT/kindle"
 }
 
 install_packages() {
@@ -471,6 +475,8 @@ status_report() {
   echo "root=$ROOT"
   echo "image=$IMG"
   echo "mount=$MNT"
+  echo "workspace=$WORKSPACE_SRC -> /workspace"
+  echo "kindle_storage=$KINDLE_STORAGE_SRC -> /kindle"
   if [ -f "$IMG" ]; then
     ls -lh "$IMG" 2>/dev/null || ls -l "$IMG"
   else

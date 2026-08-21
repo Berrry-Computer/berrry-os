@@ -6,8 +6,10 @@ set -eu
 ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
 IMG="${BERRRY_ALPINE_IMG:-$ROOT/alpine/alpine.img}"
 MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
-WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-/mnt/us}"
+WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-$ROOT}"
 WORKSPACE_DST="$MNT/workspace"
+KINDLE_STORAGE_SRC="${BERRRY_ALPINE_KINDLE_STORAGE:-/mnt/us}"
+KINDLE_STORAGE_DST="$MNT/kindle"
 
 die() {
   echo "berrry-alpine-shell: $*" >&2
@@ -109,7 +111,8 @@ mount_runtime() {
     "$MNT/sys" \
     "$MNT/dev" \
     "$MNT/dev/pts" \
-    "$WORKSPACE_DST"
+    "$WORKSPACE_DST" \
+    "$KINDLE_STORAGE_DST"
 
   if ! is_mounted "$MNT/proc"; then
     mount -t proc proc "$MNT/proc"
@@ -125,6 +128,7 @@ mount_runtime() {
     mount -t devpts devpts "$MNT/dev/pts"
   fi
   bind_mount "$WORKSPACE_SRC" "$WORKSPACE_DST"
+  bind_mount "$KINDLE_STORAGE_SRC" "$KINDLE_STORAGE_DST"
 }
 
 unmount_one() {
@@ -140,6 +144,7 @@ unmount_all() {
     root_src="$(mount_source "$MNT")"
   fi
 
+  unmount_one "$KINDLE_STORAGE_DST"
   unmount_one "$WORKSPACE_DST"
   unmount_one "$MNT/dev/pts"
   unmount_one "$MNT/dev"
@@ -223,6 +228,8 @@ status() {
   echo "root=$ROOT"
   echo "image=$IMG"
   echo "mount=$MNT"
+  echo "workspace=$WORKSPACE_SRC -> /workspace"
+  echo "kindle_storage=$KINDLE_STORAGE_SRC -> /kindle"
   if [ -f "$IMG" ]; then
     ls -lh "$IMG" 2>/dev/null || ls -l "$IMG"
   else
@@ -233,7 +240,7 @@ status() {
   else
     echo "rootfs=not-mounted"
   fi
-  for mp in "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$WORKSPACE_DST"; do
+  for mp in "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/dev/pts" "$WORKSPACE_DST" "$KINDLE_STORAGE_DST"; do
     if is_mounted "$mp"; then
       echo "mounted $mp"
     fi
