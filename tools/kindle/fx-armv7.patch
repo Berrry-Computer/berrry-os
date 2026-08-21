@@ -3,7 +3,7 @@ index 83c7697..5ba945e 100644
 --- a/src/core/mcp/atomic_value.zig
 +++ b/src/core/mcp/atomic_value.zig
 @@ -3,11 +3,48 @@ const host_target = @import("../hosts/target.zig");
- 
+
  /// wasm32 lacks 64-bit atomics, so `std.atomic.Value(u64)` fails to compile
  /// there. WASM builds run single-threaded, so a plain value with the same
 -/// API is sound on that target while native builds keep real atomics.
@@ -50,13 +50,13 @@ index 83c7697..5ba945e 100644
      return struct {
          raw: T,
 +        guard: std.atomic.Value(u32) = .init(0),
- 
+
          const Self = @This();
- 
+
 @@ -15,15 +52,32 @@ pub fn Value(comptime T: type) type {
              return .{ .raw = value };
          }
- 
+
 +        fn lock(self: *const Self) void {
 +            const guard = @constCast(&self.guard);
 +            while (guard.cmpxchgWeak(0, 1, .acquire, .monotonic)) |_| {
@@ -73,13 +73,13 @@ index 83c7697..5ba945e 100644
 +            defer self.unlock();
              return self.raw;
          }
- 
+
          pub fn store(self: *Self, value: T, comptime _: std.builtin.AtomicOrder) void {
 +            self.lock();
 +            defer self.unlock();
              self.raw = value;
          }
- 
+
          pub fn fetchAdd(self: *Self, operand: T, comptime _: std.builtin.AtomicOrder) T {
 +            self.lock();
 +            defer self.unlock();
@@ -100,7 +100,7 @@ index c3078c1..05b407c 100644
 --- a/src/core/mcp/mcp_auth.zig
 +++ b/src/core/mcp/mcp_auth.zig
 @@ -1795,7 +1795,7 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
- 
+
  fn setSocketTimeouts(socket: std.posix.socket_t, seconds: i64) void {
      if (comptime host_target.is_wasm) return;
 -    const timeout = std.posix.timeval{ .sec = seconds, .usec = 0 };
@@ -132,7 +132,7 @@ index 779fceb..87378cd 100644
 +const atomic_value = @import("../mcp/atomic_value.zig");
  const types = @import("../shared/types.zig");
  pub const usage_report = @import("usage_report.zig");
- 
+
 @@ -335,7 +336,7 @@ pub const Usage = struct {
      reconciliation_thread: ?std.Thread = null,
      reconciliation_done: std.atomic.Value(bool) = .init(true),
@@ -151,18 +151,18 @@ index fed6204..2490135 100644
  const io_mod = @import("io.zig");
  const profile_paths = @import("profile_paths.zig");
 +const atomic_value = @import("../mcp/atomic_value.zig");
- 
+
  const Allocator = std.mem.Allocator;
- 
+
 @@ -28,8 +29,8 @@ pub const TraceContext = struct {
- 
+
  var state_mutex: std.Io.Mutex = .init;
  var state: State = .{};
 -var next_turn_id = std.atomic.Value(u64).init(1);
 -var next_step_id = std.atomic.Value(u64).init(1);
 +var next_turn_id = atomic_value.Value(u64).init(1);
 +var next_step_id = atomic_value.Value(u64).init(1);
- 
+
  pub fn configureFromEnv(alloc: Allocator, workspace_root: []const u8) void {
      const options = loadOptionsFromEnv(alloc, workspace_root) catch return;
 diff --git a/src/core/subagent/execution.zig b/src/core/subagent/execution.zig
@@ -179,7 +179,7 @@ index 9132ce3..1b9a74f 100644
  const session_child_store = @import("../session/session_child_store.zig");
 @@ -7290,7 +7291,7 @@ fn ownLiveRevalidationRule(
  }
- 
+
  const LiveRevalidationHost = struct {
 -    generation: std.atomic.Value(u64) = std.atomic.Value(u64).init(1),
 +    generation: atomic_value.Value(u64) = atomic_value.Value(u64).init(1),
@@ -213,11 +213,11 @@ index 1021867..d74fafd 100644
 +++ b/src/core/upgrade/upgrade_helpers.zig
 @@ -47,7 +47,7 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {
  }
- 
+
  pub const platform = platformFromTarget() orelse
 -    @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64 or aarch64)");
 +    @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64, aarch64, or ARMv7)");
- 
+
  fn platformFromTarget() ?[]const u8 {
      const os: ?[]const u8 = switch (builtin.os.tag) {
 @@ -58,6 +58,7 @@ fn platformFromTarget() ?[]const u8 {
@@ -237,17 +237,17 @@ index 51cdcd0..d787d3b 100644
  const helpers = @import("upgrade_helpers.zig");
  const update_target = @import("update_target.zig");
 +const atomic_value = @import("../mcp/atomic_value.zig");
- 
+
  const Allocator = std.mem.Allocator;
- 
+
 @@ -268,8 +269,8 @@ const ProgressSnapshot = struct {
- 
+
  const ProgressState = struct {
      phase: std.atomic.Value(u8) = .init(@intFromEnum(ProgressPhase.checking)),
 -    downloaded: std.atomic.Value(u64) = .init(0),
 -    total: std.atomic.Value(u64) = .init(0),
 +    downloaded: atomic_value.Value(u64) = .init(0),
 +    total: atomic_value.Value(u64) = .init(0),
- 
+
      fn markUpdateFound(self: *ProgressState) void {
          self.phase.store(@intFromEnum(ProgressPhase.found), .release);
