@@ -49,6 +49,18 @@ with `/usr/local/bin/fx` and atomically installs it when missing or changed.
 This makes a Berrry extension copied through USB storage self-bootstrapping;
 the USBNet installer remains the direct install and diagnostic path.
 
+For a granular USB-storage deployment that preserves the existing extension's
+Alpine image and state, run:
+
+```sh
+tools/kindle/prepare-fx-usbms.sh
+open tools/kindle/artifacts/BerrryKindlePush.app
+```
+
+The generated manifest copies only nine Fx integration files. Confirm that
+`tools/kindle/artifacts/kindle-push-log.txt` reports `done: 9 ok, 0 failed`,
+then eject/unplug, reopen KUAL, and choose `Berrry OS > Apps > Fx Terminal`.
+
 Reinstall the extension to add the wrapper and KUAL menu entry, then launch Fx:
 
 ```sh

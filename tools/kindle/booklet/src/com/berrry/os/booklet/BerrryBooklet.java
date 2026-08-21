@@ -130,6 +130,8 @@ public class BerrryBooklet extends AbstractBooklet {
             || "files".equals(value)
             || "terminal".equals(value)
             || "codex".equals(value)
+            || "claude".equals(value)
+            || "fx".equals(value)
             || "clock".equals(value)
             || "date".equals(value);
     }

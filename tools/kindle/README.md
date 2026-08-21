@@ -35,6 +35,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `install-fx-usbnet.sh`: installs the exported Fx binary into the Kindle
   Alpine image and runs version, status, and doctor checks. See
   [`docs/kindle-fx.md`](../../docs/kindle-fx.md).
+- `prepare-fx-usbms.sh`: stages a granular Fx-only extension update for
+  `BerrryKindlePush.app`, providing a USB-storage fallback when USBNet is down
+  without replacing the Alpine image or persistent extension data.
 - `install-claude-code-usbnet.sh`: downloads the official linux-arm64 Claude
   Code release, unpacks its JS bundle with `scripts/unpack-claude.js`, pushes
   `cli.js` + the `Bun.*` shim into the Alpine image, and installs
@@ -425,6 +428,18 @@ tools/kindle/install-fx-usbnet.sh install
 tools/kindle/install-fx-usbnet.sh smoke
 tools/kindle/install-fx-usbnet.sh doctor
 ```
+
+If the Kindle will expose USB storage but USBNet will not establish carrier,
+prepare the non-destructive push bundle instead:
+
+```sh
+tools/kindle/prepare-fx-usbms.sh
+open tools/kindle/artifacts/BerrryKindlePush.app
+```
+
+After all nine copies succeed, eject/unplug the Kindle, reopen KUAL, and
+launch `Berrry OS > Apps > Fx Terminal`. The cached binary self-installs into
+Alpine on that first launch.
 
 Launch the dedicated Berrry terminal profile after installing the current
 extension bundle:

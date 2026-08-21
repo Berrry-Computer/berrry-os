@@ -71,7 +71,7 @@ expect_report_not() {
 
 validate_target() {
   case "$1" in
-    home|terminal)
+    home|terminal|fx)
       ;;
     *)
       fail "unsupported leave target: $1"
@@ -100,7 +100,7 @@ REMOTE
 launch_target() {
   target="$1"
   case "$target" in
-    home|terminal)
+    home|terminal|fx)
       ;;
     *)
       fail "unknown target: $target"
@@ -159,6 +159,12 @@ case "$LEAVE_TARGET" in
   terminal)
     wait_report_contains "left terminal running" "apps/system/terminal@full/index.js"
     ;;
+  fx)
+    appmgr_stop
+    wait_not_running
+    launch_target fx
+    wait_report_contains "left Fx running" "terminal_profile=fx"
+    ;;
 esac
 
-echo "[booklet-smoke] PASS appmgr Home, appmgr stop, Terminal mono font, input grab"
+echo "[booklet-smoke] PASS appmgr Home, appmgr stop, Terminal mono font, input grab, leave=$LEAVE_TARGET"
