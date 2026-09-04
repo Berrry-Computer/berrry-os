@@ -339,9 +339,13 @@ expect_file "$STATE_DIR/platformapi.json" "\"drawn\": true"
 expect_file "$STATE_DIR/platformapi.json" "\"httpJsonOk\": true"
 expect_file "$STATE_DIR/platformapi.json" "\"httpJsonName\": \"berrry\""
 
+# Kindle size on purpose: at 600x800 the stdlib treats the screen as the
+# Minimal Phone, whose reported cutout is phantom, and uiScreenCutout() is
+# null by design there (see uiIsPhantomCutoutDevice). Later --w/--h win.
 BERRRY_SCREEN_CORNER_RADIUS=132 BERRRY_SCREEN_SAFE_INSETS=7,126,11,19 \
   BERRRY_SCREEN_CUTOUT=454,0,570,126 \
-  run_smoke_runner screen-geometry screen-geometry app/testbed/fixtures/screen_geometry.js >/dev/null
+  run_smoke_runner screen-geometry screen-geometry app/testbed/fixtures/screen_geometry.js \
+    --w 1236 --h 1648 >/dev/null
 expect_file "$STATE_DIR/screen-geometry.json" "\"corner\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"headerTop\": 132"
 expect_file "$STATE_DIR/screen-geometry.json" "\"footerX\": 132"
