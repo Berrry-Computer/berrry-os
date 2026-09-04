@@ -297,7 +297,14 @@ module.exports = {
 
     var fpad = uiFooterBottomPad(env);
     var footTop = H - fpad;
-    var rowH = uiTouchSize(env, 84, { min: 82, max: 148 });
+    // A row holds the name, the status badge, and two small detail lines;
+    // at the default 84px the last line landed on the bottom border. Size the
+    // row from the metrics drawFoodRow() actually uses.
+    ctx.setFont(FONT.small);
+    var smallH = ctx.measureText('Mg').height;
+    var rowPad = uiSize(12, env, { min: 12, max: 22 });
+    var rowNeed = rowPad * 2 + (smallH + GAP) + GAP + smallH + Math.floor(GAP / 2) + smallH;
+    var rowH = Math.max(uiTouchSize(env, 84, { min: 82, max: 148 }), rowNeed);
     var gap = GAP;
 
     // Rows that fit with no pager vs. with a pager row reserved at the bottom.

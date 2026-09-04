@@ -40,6 +40,11 @@ var _clarity = 0;        // 0..1, YIN confidence
 var _rms     = 0;        // window RMS
 var _lastHit = 0;        // last ms with a valid detection
 
+// The whole app is JNI (android.media.AudioRecord) + RECORD_AUDIO.
+function micAvailable(env) {
+  return hasJni(env, 'audioCapture');
+}
+
 function ensurePermission(env, after) {
   if (_permState === 'granted') { after(); return; }
   if (_permState === 'checking' || _permState === 'requesting') return;
@@ -256,12 +261,19 @@ module.exports = {
 
   init: function(env) {
     initState(env, { selectedStringMode: 'auto' }); // 'auto' or string index 0..5
+    if (!micAvailable(env)) return;
     _bytes = new Uint8Array(BYTES);
     _samples = new Float32Array(WIN);
   },
 
   render: function(ctx, env) {
     if (handleBack(env)) return;
+    // No JNI (Kindle) means no AudioRecord and no mic at all. Bail before any
+    // env.jni.* call and before starting the 150ms timer.
+    if (!micAvailable(env)) {
+      drawUnavailable(ctx, env, 'Tuner', 'The tuner needs microphone audio capture, which this device does not provide.');
+      return;
+    }
     startRecorder(env);
     pumpAudio(env);
 
@@ -435,7 +447,7 @@ module.exports = {
   },
 
   destroy: function(env) {
-    stopRecorder(env);
+    if (hasJni(env)) stopRecorder(env);
     env.cancelTimers();
     _bytes = null;
     _samples = null;

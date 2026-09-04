@@ -291,6 +291,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    if (!hasJni(env, 'calendarProvider')) return;   // no CalendarProvider off Android
     var now = env.system.time;
     // View state always resets to today on open.
     env.state.viewYear = now.getFullYear();
@@ -299,6 +300,11 @@ module.exports = {
   },
 
   render(ctx, env) {
+    if (!hasJni(env, 'calendarProvider')) {
+      drawUnavailable(ctx, env, 'Calendar',
+                      'Calendar needs the Android calendar provider.');
+      return;
+    }
     ctx.clear('#FFFFFF');
     var now = env.system.time;
     var st = env.state;

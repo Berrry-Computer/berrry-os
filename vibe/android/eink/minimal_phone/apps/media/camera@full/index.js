@@ -1183,6 +1183,7 @@ function savePreviewSnapshot(env, bw) {
 // ---- widget surface ---------------------------------------------------------
 
 function init(env) {
+  if (!hasJni(env, 'camera')) return;   // no Camera2 without JNI
   initState(env, { lens: 0, timerSec: 0, bw: false, ev: 0 });
   scanThumb(env);
   ensureOpen(env);
@@ -1221,6 +1222,7 @@ function teardown(env) {
 }
 
 function destroy(env) {
+  if (!hasJni(env, 'camera')) return;
   teardown(env);
   _started = false;  // allow ensureOpen to re-open on re-navigation
   _flashOn = false; _countdownEnd = 0; _flashUntil = 0;
@@ -1297,6 +1299,10 @@ function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
 }
 
 function render(ctx, env) {
+  if (!hasJni(env, 'camera')) {
+    drawUnavailable(ctx, env, 'Camera', 'This device has no camera.');
+    return;
+  }
   // Re-open after a Back teardown: the singleton slot survives navigation,
   // so init() won't run again — render is the only re-entry point.
   ensureOpen(env);

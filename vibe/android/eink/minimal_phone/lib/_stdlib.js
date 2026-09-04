@@ -932,6 +932,40 @@ function centerLines(ctx, lines, y, w, opts) {
   return y;
 }
 
+// ── Host feature gates ─────────────────────────────────────────────────────
+// env.capabilities is ABSENT on the Android reference runtime (assume every
+// feature is there) and present on ports like the Kindle runner. Feature-detect
+// against it; never branch on env.system.platform.
+function hostSupports(env, key) {
+  var caps = env && env.capabilities;
+  if (!caps) return true;
+  return caps[key] !== false;
+}
+
+// True only where the Android JNI bridge really exists. Guard every env.jni.*
+// call site with this -- on the Kindle env.jni is undefined and touching it
+// throws inside init/render/timers, which reads as "the app crashed".
+function hasJni(env, key) {
+  return !!(env && env.jni) && hostSupports(env, 'androidJni') &&
+         (!key || hostSupports(env, key));
+}
+
+// Full-screen "this host cannot run this app" state. Back keeps working.
+// Call it INSTEAD of the app's normal render, from an early return.
+function drawUnavailable(ctx, env, title, reason) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, title);
+  var w = env.w;
+  y += Math.max(PAD * 2, Math.floor((env.h - y) * 0.25));
+  ctx.setFont(FONT.heading);
+  y = centerLines(ctx, 'Needs Android', y, w);
+  y += GAP * 2;
+  ctx.setFont(FONT.body);
+  centerLines(ctx, reason || 'Not available on this device.', y, w,
+              { maxW: w - PAD * 4, gap: GAP });
+}
+
 var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 
 function _updateBackZone(env) {
@@ -2400,3 +2434,49 @@ function eachInputEvent(env, events, handler) {
 }
 
 // touch: rescan for app.tgdesign@full 1785548935
+
+// --- Network failure messages -------------------------------------------
+// env.http surfaces transport failures as the raw curl exit string ("curl exit
+// 6"), which means nothing on screen -- and on a Kindle tethered over USB it is
+// the *normal* state, not a bug. These helpers turn a failed response into one
+// human line; keep the raw text for env.log or a small debug sub-line.
+
+// The host told us it has no network at all (Kindle sets env.capabilities;
+// Android deliberately does not, so absent == "assume network").
+function netUnavailable(env) {
+  return !!(env && env.capabilities && env.capabilities.network === false);
+}
+
+// True for transport-level failures: no response, an error string, or status 0.
+// An HTTP status >= 400 is a *server* answer, not an offline condition.
+function isNetError(res) {
+  if (!res) return true;
+  if (res.error) return true;
+  if (!res.status) return true;
+  return false;
+}
+
+var NET_OFFLINE_MSG = 'Offline - no network';
+
+// One short, human line for a failed env.http response.
+function netErrorText(res, env) {
+  if (netUnavailable(env)) return NET_OFFLINE_MSG;
+  if (!res) return NET_OFFLINE_MSG;
+  var e = res.error ? String(res.error) : '';
+  var st = res.status || 0;
+  if (!e && st >= 400) return 'Service error (' + st + ')';
+  if (!e && st > 0) return 'Bad response from server';
+  // curl: 6 = DNS, 7 = connect refused/unreachable
+  if (/curl exit (6|7)\b/.test(e) || /resolve|refused|unreachable|no route|network is down/i.test(e)) return NET_OFFLINE_MSG;
+  if (/curl exit 28\b/.test(e) || /timed? ?out/i.test(e)) return 'Network timeout';
+  if (/curl exit (35|58|59|60|77|83)\b/.test(e) || /ssl|tls|certificat/i.test(e)) return 'Secure connection failed';
+  if (e) return NET_OFFLINE_MSG;
+  return 'Network error';
+}
+
+// Raw transport text, for a dim debug sub-line. Empty when there is nothing
+// extra to say beyond the friendly message.
+function netErrorDetail(res) {
+  if (!res || !res.error) return '';
+  return String(res.error);
+}

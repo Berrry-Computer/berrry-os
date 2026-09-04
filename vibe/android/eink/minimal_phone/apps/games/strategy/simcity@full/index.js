@@ -30,14 +30,19 @@ function layoutScreen(env) {
   HEADER_H = headerH;
   TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
   var statusH = FONT.small * 2 + GAP * 3;
-  var availH = env.h - headerH - TOOLBAR_H - statusH - GAP;
+  var availH = env.h - headerH - TOOLBAR_H - statusH - GAP * 2;
   TILE = Math.max(20, Math.min(Math.floor((env.w - PAD * 2) / VC), Math.floor(availH / VR)));
   MAP_VW = VC * TILE;
   MAP_VH = VR * TILE;
   MAP_X = Math.floor((env.w - MAP_VW) / 2);
-  MAP_Y = headerH;
-  TOOLBAR_Y = MAP_Y + MAP_VH + GAP;
-  STATUS_Y = TOOLBAR_Y + TOOLBAR_H + GAP;
+  // The viewport is square (VC == VR), so on a tall screen TILE is capped by
+  // width and there is vertical slack left over. Pin the toolbar + status to
+  // the bottom and centre the map in what remains, instead of stacking
+  // everything under the header and leaving the bottom half of a 1084x2412 or
+  // 1236x1648 panel blank.
+  STATUS_Y = env.h - statusH + GAP;
+  TOOLBAR_Y = STATUS_Y - GAP - TOOLBAR_H;
+  MAP_Y = headerH + Math.max(0, Math.floor((TOOLBAR_Y - GAP - headerH - MAP_VH) / 2));
 }
 
 var ZONE_SIZE_MIN = 2;

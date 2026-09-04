@@ -86,6 +86,15 @@ adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 
 The loader manifest is **derived from the real one** by `make loader-manifest` (only `android:value="vibe"` -> `"vibe_loader"`), and the loader APK bundles the same `classes.dex`, so it runs `com.vibe.os.VibeNativeActivity` with the same permissions, services and `windowSoftInputMode="adjustResize"` as the release build. It used to ship a hand-maintained `AndroidManifest-loader.xml` with stock `android.app.NativeActivity` and `hasCode="false"`; that drifted (24 missing permissions, no services, no Java) and silently killed the soft-keyboard bridge on keyboard-less devices — don't reintroduce it. Do NOT uninstall to get around a signature/downgrade error — `/data/data/com.vibe.os/files/` holds the whole on-device userland (bootstrap `$PREFIX`, claude-node, ssh keys, `CODEX_HOME`) and it goes with it.
 
+**Multi-device desk (two Androids + a Kindle).** With more than one phone attached, every `adb` call needs `-s <serial>` (or `export ANDROID_SERIAL=...`); a bare `adb shell` errors with "more than one device". Known serials: `MP0125031802228` = Minimal Phone (600×800, hardware QWERTY), `0005214BD000697` = Nothing A142 (1084×2412, touch-only, Gboard; first launch of each provider app shows a runtime-permission dialog — that's expected, not a bug). The Kindle is reached over USBNet (`tools/kindle/ssh-kindle-usbnet.sh '<cmd>'`, `root@192.168.15.244`); if `ifconfig` shows the `en12` link `inactive` the Kindle is asleep — wake it, nothing on the Mac side is broken. Gotchas met in practice:
+
+- **Stale staged `.so`:** the loader copies `/sdcard/berry-os/vibe/lib/libvibe_real.so` at process start. After `make ndk` push `build/libs/arm64-v8a/libvibe.so` to that path *and* `am force-stop com.vibe.os`, then relaunch; check `logcat | grep VibeLoader` for "Copying from staging". Otherwise you test yesterday's native code.
+- **Launching a widget directly:** `adb -s S shell "am start -n com.vibe.os/.VibeNativeActivity --es navigate 'app.foo@full()'"` — the whole remote command must be double-quoted or the `()` breaks the remote shell.
+- **`adb` eats stdin in loops:** `while read spec; do adb shell ...; done < apps.txt` runs once. Use `for spec in $(cat apps.txt)` or `adb ... </dev/null`.
+- **Host review of one widget:** `tools/kindle/render-app-host.sh app.foo@full` (Kindle size; `BERRRY_RENDER_W/H` for 600×800 or 1084×2412) resolves `app.*` specs under `apps/` and `dev/`; other entities under `widgets/`/`controls/`/`dev/`. It is the fastest way to check a layout at all three geometries before touching a device.
+- **Sweeping every app:** the 50-spec list plus the per-device screenshot loop and the Kindle per-app render loop (`$BIN --stdlib $ROOT/lib/_stdlib.js --module-root $ROOT --w 1236 --h 1648 --out-pgm out.pgm --state st.json <widget>/index.js`, `ROOT=/mnt/us/extensions/berrry-os`) are the fastest way to find layout regressions; build contact sheets with `magick montage` and **look at them yourself** (the model can read PNGs) before asking Gemini for pixel measurements. Game apps live one level deeper (`apps/games/<sub>/<name>@full`) — don't forget them when globbing.
+- **Screenshots via Gemini:** the `gemini` CLI is dead (`IneligibleTierError`); use the OpenRouter recipe in "Image Analysis with Bounding Boxes" below.
+
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
 - `./scripts/screenshot.sh [output_path]` — pull screenshot from device
@@ -369,6 +378,12 @@ On Android every key above is effectively true except where the hardware or a ru
 - `drawButton(ctx, env, label, x, y, w, h, id, opts)` — button with press inversion. Options: `{ filled: bool, ghost: bool }`
 - `handleBack(env)` → bool — checks Escape key + `back_btn` hitZone, calls `env.back()`
 
+**Platform-degrade helpers (use these instead of hand-rolled `env.jni` checks):**
+- `hostSupports(env, key)` → bool — `env.capabilities` absent (Android) ⇒ true; otherwise `caps[key] !== false`
+- `hasJni(env, [key])` → bool — `env.jni` exists, `androidJni` supported, and optionally `key` (e.g. `'contactsProvider'`, `'audioCapture'`, `'camera'`)
+- `drawUnavailable(ctx, env, title, reason)` — full-screen "Needs Android" state with a live Back header; call it (and return early) from `init`/`render`, return `false` from `onInput`, and start no timers. Every JNI-backed app (contacts, calendar, camera, music, recorder, tuner, browser, sound, wifi, sms) does this; a new one must too, or it throws on the Kindle host
+- `netUnavailable(env)`, `isNetError(res)`, `netErrorText(res, env)`, `netErrorDetail(res)`, `NET_OFFLINE_MSG` — turn an `env.http` failure (`res.error` / status 0, e.g. `curl exit 6`) into "Offline - no network" style copy; keep the raw detail for `env.log` or a small second line, and keep cached data on screen (weather, map, soccer are the reference)
+
 **Utilities:**
 - `initState(env, defaults)` — bulk state initialization (sets keys only if null)
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
@@ -513,11 +528,13 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 
 **Key layout summary:** Digits are Alt+letter: W=1 E=2 R=3 S=4 D=5 F=6 Z=7 X=8 C=9. `0` and `.` have dedicated keys. No `/` key — Alt+H produces `:`.
 
+**Per-dispatch key text.** `state->text` in `input.c` accumulates every character typed during a frame, but each `onInput` event object carries only the characters that arrived *since the previous dispatch* (`event_text_start` / `event_text_next_start` in `input.h`, sliced in `build_input_event_object`). A widget must therefore append `ev.text` per event, never re-read a cumulative buffer. On keyboard-less devices the IME path (`on_hardware_key` in `jni_bridge.c`, reached via `onKeyPreIme`) sets `g_ime_pulse` so the key is dispatched on the next tick instead of waiting for the next touch; very fast injected keys can still coalesce into one event because they share a UI-thread frame.
+
 **In JS widgets:** `env.input.key` has the key name (e.g. `"a"`, `"Enter"`, `"Backspace"`), `env.input.text` has the resolved character (respects Alt). Widgets needing calculator-style input can map bare letters to their Alt-layer equivalents in JS for modifier-free typing.
 
 ## Image Analysis with Bounding Boxes
 
-Use Gemini 3 Flash via OpenRouter for precise pixel measurements on screenshots. See: https://gist.githubusercontent.com/vgrichina/54c0620ca16063a88fa44d8bf10dc94e/raw/29da2e782d28c656a09b28ac741429740e54da03/gemini-image-analysis.md
+Look at screenshots directly first (the Read tool renders PNGs; contact sheets from `magick montage` scale well). Use Gemini 3 Flash via OpenRouter only for precise pixel measurements, and don't trust its "layout is correct" verdicts — it has passed obviously overlapping layouts. The `gemini` CLI no longer works (`IneligibleTierError`). See: https://gist.githubusercontent.com/vgrichina/54c0620ca16063a88fa44d8bf10dc94e/raw/29da2e782d28c656a09b28ac741429740e54da03/gemini-image-analysis.md
 
 ```bash
 IMAGE_BASE64=$(base64 -i image.png)

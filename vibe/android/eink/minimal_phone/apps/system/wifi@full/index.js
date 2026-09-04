@@ -9,7 +9,14 @@ var _btDevices = null;
 var _loaded = false;
 var _ipAddress = '';
 
+// Wifi/Bluetooth control is WifiManager + BluetoothAdapter over JNI.
+function connAvailable(env) {
+  return hasJni(env) &&
+         (hostSupports(env, 'wifiControl') || hostSupports(env, 'bluetoothControl'));
+}
+
 function loadState(env) {
+  if (!connAvailable(env)) return;
   var activity = env.jni.getActivity();
 
   // WiFi Manager
@@ -78,6 +85,7 @@ function loadState(env) {
 }
 
 function scanWifi(env) {
+  if (!connAvailable(env)) return;
   if (!_wifiManager || _scanning) return;
   _scanning = true;
   env.jni.call(_wifiManager, 'startScan', '()Z', [], function() {
@@ -115,12 +123,14 @@ function scanWifi(env) {
 }
 
 function toggleWifi(env, on) {
+  if (!connAvailable(env)) return;
   if (!_wifiManager) return;
   _wifiEnabled = on;
   env.jni.call(_wifiManager, 'setWifiEnabled', '(Z)Z', [on], function() {});
 }
 
 function toggleBluetooth(env, on) {
+  if (!connAvailable(env)) return;
   if (!_btAdapter) return;
   _btEnabled = on;
   if (on) env.jni.call(_btAdapter, 'enable', '()Z', [], function() {});
@@ -142,6 +152,12 @@ module.exports = {
 
     if (handleBack(env)) return;
 
+    if (!connAvailable(env)) {
+      drawUnavailable(ctx, env, 'Connectivity',
+        'Wifi and Bluetooth control need Android system services, which this device does not provide.');
+      return;
+    }
+
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -155,8 +171,9 @@ module.exports = {
       return;
     }
 
-    var toggleW = 60;
-    var toggleH = 48;
+    ctx.setFont(FONT.body);
+    var toggleW = Math.max(uiSize(60, env), buttonWidth(ctx, 'OFF') + GAP * 2);
+    var toggleH = uiTouchSize(env, 48);
     var lx = layoutX(PAD, W - PAD * 2);
 
     // WiFi section
@@ -193,9 +210,10 @@ module.exports = {
         }
       }
 
-      var scanBtnW = 120;
-      var scanRy = ly.reserve(48);
-      drawButton(ctx, env, _scanning ? 'Scanning...' : 'Scan', PAD, scanRy, scanBtnW, 48, 'wifi_scan');
+      ctx.setFont(FONT.body);
+      var scanBtnW = Math.max(uiSize(120, env), buttonWidth(ctx, 'Scanning...') + GAP * 2);
+      var scanRy = ly.reserve(toggleH);
+      drawButton(ctx, env, _scanning ? 'Scanning...' : 'Scan', PAD, scanRy, scanBtnW, toggleH, 'wifi_scan');
       if (env.input.hit === 'wifi_scan') scanWifi(env);
       ly.gap();
     }

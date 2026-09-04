@@ -67,6 +67,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    if (!hasJni(env, 'contactsProvider')) return;   // no ContactsProvider off Android
     initState(env, {
       scrollY: 0,
       searchBuf: '',
@@ -82,6 +83,7 @@ module.exports = {
   // the search field closed AND the unclaimed Back popped the nav stack, so
   // leaving either one left the app.
   onInput(events, env) {
+    if (!hasJni(env, 'contactsProvider')) return false;   // let Back pop; nothing else to handle
     return eachInputEvent(env, events, function (env) {
       var s = env.state;
       // Not Back: repaint anyway. The runtime renders after onInput only
@@ -103,6 +105,12 @@ module.exports = {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
+    if (!hasJni(env, 'contactsProvider')) {
+      drawUnavailable(ctx, env, 'Contacts',
+                      'Contacts need the Android contacts provider.');
+      return;
+    }
+
     var s = env.state;
 
     if (_firstRender) {

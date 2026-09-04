@@ -11,7 +11,13 @@ var STREAMS = [
   { name: 'Notification', stream: 5 }
 ];
 
+// Volume/ringer control is entirely android.media.AudioManager over JNI.
+function audioAvailable(env) {
+  return hasJni(env, 'audio');
+}
+
 function loadAudioState(env) {
+  if (!audioAvailable(env)) return;
   var activity = env.jni.getActivity();
   env.jni.call(activity, 'getSystemService', '(Ljava/lang/String;)Ljava/lang/Object;', ['audio'], function(err, mgr) {
     if (err || !mgr) return;
@@ -41,12 +47,14 @@ function loadAudioState(env) {
 }
 
 function setVolume(env, stream, vol) {
+  if (!audioAvailable(env)) return;
   if (!_audioManager) return;
   _volumes[stream] = vol;
   env.jni.call(_audioManager, 'setStreamVolume', '(III)V', [stream, vol, 0], function() {});
 }
 
 function setRingerMode(env, mode) {
+  if (!audioAvailable(env)) return;
   if (!_audioManager) return;
   _ringerMode = mode;
   env.jni.call(_audioManager, 'setRingerMode', '(I)V', [mode], function() {});
@@ -66,6 +74,12 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
+
+    if (!audioAvailable(env)) {
+      drawUnavailable(ctx, env, 'Sound',
+        'Volume and ringer control need Android audio services, which this device does not provide.');
+      return;
+    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

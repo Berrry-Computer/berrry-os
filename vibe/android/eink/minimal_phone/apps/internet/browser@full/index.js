@@ -65,6 +65,12 @@ function applyTypedTextAtCursor(s, text) {
     }
 }
 
+// The whole app is chrome around the Android WebView overlay (env.web) plus
+// env.hideKeyboard/showKeyboard. Hosts without a WebView (Kindle) have neither.
+function webAvailable(env) {
+    return !!(env && env.web) && hostSupports(env, 'webview');
+}
+
 function tabsApi(env) {
     return env.web && env.web.tabs ? env.web.tabs : null;
 }
@@ -313,6 +319,8 @@ module.exports = {
 // dropping the user out of the browser entirely. The tab overview and the url
 // field both did that.
 onInput(events, env) {
+    // No WebView: nothing to claim. Declining lets the runtime pop on Back.
+    if (!webAvailable(env)) return false;
     return eachInputEvent(env, events, function (env) {
         var s = env.state;
         if (s.mode === 'tabs' && backPressed(env)) {
@@ -366,6 +374,11 @@ init(env) {
 
 render(ctx, env) {
     var s = env.state;
+    if (!webAvailable(env)) {
+        drawUnavailable(ctx, env, 'Browser',
+            'The browser needs the Android WebView, which this device does not provide.');
+        return;
+    }
     var chrome = browserChrome(env);
     var tabs = tabList(env);
     var chromeAction = env.web.consumeChromeAction ? env.web.consumeChromeAction() : 0;
@@ -516,8 +529,10 @@ render(ctx, env) {
 },
 
 destroy(env) {
-    env.web.hide();
-    env.hideKeyboard();
+    if (webAvailable(env)) {
+        env.web.hide();
+        env.hideKeyboard();
+    }
     env.cancelTimers();
 }
 

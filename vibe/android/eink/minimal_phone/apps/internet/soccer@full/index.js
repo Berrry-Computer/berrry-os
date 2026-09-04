@@ -110,18 +110,36 @@ function fetchLeague(env, force) {
     var maxAge = d.hasLive ? 30000 : 300000;
     if (now - d.fetchedAt < maxAge) return;
   }
+  // Host says there is no network: record it once instead of firing requests
+  // that can only fail.
+  if (netUnavailable(env)) {
+    var off = s.data[lg] || {};
+    off.error = NET_OFFLINE_MSG;
+    off.errorDetail = '';
+    off.fetchedAt = now;
+    s.data[lg] = off;
+    return;
+  }
   _inflight[lg] = true;
   var url = 'https://site.api.espn.com/apis/site/v2/sports/soccer/' + lg + '/scoreboard';
   var boardUrl = url + '?dates=' + upcomingDates();
   env.http(boardUrl, {}, function(res) {
     _inflight[lg] = false;
     if (res.error || !res.json) {
-      s.data[lg] = { error: res.error || 'API error', fetchedAt: now };
+      // Keep whatever we already had: stale scores beat an error screen, and on
+      // a tethered Kindle "curl exit 6" is the normal state, not a fault.
+      var prev = s.data[lg] || {};
+      var raw = netErrorDetail(res);
+      if (raw) env.log('soccer: ' + lg + ' fetch failed: ' + raw);
+      prev.error = isNetError(res) ? netErrorText(res, env) : 'Scores unavailable';
+      prev.errorDetail = raw;
+      prev.fetchedAt = now;
+      s.data[lg] = prev;
       return;
     }
     var parsed = parseMatches(res.json);
     var cur = s.data[lg] || {};
-    s.data[lg] = { matches: sortMatches(parsed.matches), pastMatches: cur.pastMatches || [], hasLive: parsed.hasLive, fetchedAt: Date.now(), error: null };
+    s.data[lg] = { matches: sortMatches(parsed.matches), pastMatches: cur.pastMatches || [], hasLive: parsed.hasLive, fetchedAt: Date.now(), error: null, errorDetail: null };
   });
 
   env.http(url + '?dates=' + recentDates(), {}, function(res) {
@@ -218,10 +236,21 @@ module.exports = {
       fetchLeague(env, false);
       return;
     }
-    if (d.error) {
+    // An error with nothing cached is the whole screen; with cached matches it
+    // is one line above them (drawn below, after the list geometry is known).
+    if (d.error && !(d.matches && d.matches.length)) {
       ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      ctx.fillText('Error: ' + d.error, PAD, listY + 10);
+      ctx.fillText(d.error, PAD, listY + 10);
+      if (d.errorDetail) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(d.errorDetail, PAD, listY + 10 + uiSize(30, env, { min: 26, max: 52 }));
+      }
       return;
+    }
+    if (d.error) {
+      ctx.setColor('#000000'); ctx.setFont(FONT.small);
+      ctx.fillText(d.error + ' - showing last update', PAD, listY);
+      listY += ctx.measureText('M').height + GAP;
     }
     var rowH = uiTouchSize(env, 74, { min: 72, max: 128 });
     var listH = h - listY - GAP;

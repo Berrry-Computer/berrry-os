@@ -452,6 +452,8 @@ function fetchMapData(env) {
   // for when the in-flight one lands, so we don't end up showing stale geometry
   // for a different area (blank map at the new center).
   if (_fetching) { _refetchPending = true; return; }
+  // No network at all (host says so): don't burn a request to learn it.
+  if (netUnavailable(env)) { _fetchError = NET_OFFLINE_MSG; return; }
   var s = env.state;
   // Fetch a margin larger than the viewport so short pans stay inside the
   // cached bbox (needsRefetch keys off _lastBBox), and snapshot the cache key
@@ -477,7 +479,11 @@ function fetchMapData(env) {
   }, function(res) {
     _fetching = false;
     if (res.error || !res.json) {
-      _fetchError = res.error || 'API error';
+      // Human line on screen; the raw transport text (e.g. "curl exit 6") only
+      // goes to the log.
+      _fetchError = isNetError(res) ? netErrorText(res, env) : 'Map service unavailable';
+      var raw = netErrorDetail(res);
+      if (raw) env.log('map: overpass fetch failed: ' + raw);
     } else {
       _mapData = res.json.elements || [];
       _classified = classifyElements(_mapData);
@@ -926,7 +932,9 @@ module.exports = {
     if (_fetching) {
       ctx.fillText('Loading...', PAD, overlayY);
     } else if (_fetchError) {
-      ctx.fillText(_classified ? 'Offline: cached map' : 'Error: ' + _fetchError, PAD, overlayY);
+      ctx.fillText(_classified ? _fetchError + ' - cached map' : _fetchError, PAD, overlayY);
+    } else if (netUnavailable(env) && !_classified) {
+      ctx.fillText(NET_OFFLINE_MSG, PAD, overlayY);
     }
 
     // === FLOATING CONTROLS ===

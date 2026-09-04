@@ -55,6 +55,8 @@ resolve_spec() {
     # apps: everything after "app." is the directory name (dots become _)
     dir="$(printf '%s' "$rest" | tr '.' '_')"
     found="$(find "$JS_ROOT/$top" -type d -name "$dir*" -maxdepth 3 2>/dev/null | head -1)"
+    # dev tools (dev/keydebug@full, dev/manual@full, ...) are also app.* specs
+    [ -n "$found" ] || found="$(find "$JS_ROOT/dev" -type d -name "$dir*" -maxdepth 2 2>/dev/null | head -1)"
   else
     # widgets/controls: first component is the category directory
     dir="$(printf '%s' "${rest#*.}" | tr '.' '_')"

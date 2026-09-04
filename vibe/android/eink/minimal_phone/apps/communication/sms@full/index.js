@@ -20,7 +20,15 @@ var _useObserver = false;
 var _isDefault = null;
 var _lastDefChk = 0;
 
+// Everything here reads the Android SMS content provider through env.jni.
+// Without it there is nothing to load, and the "Loading messages..." screen
+// would sit there forever.
+function smsAvailable(env) {
+  return hasJni(env, 'sms') && hostSupports(env, 'contentProvider');
+}
+
 function ensureObserver(env) {
+  if (!smsAvailable(env)) return;
   if (_obsActive) return;
   _obsActive = true;
   var stale = env.cache('smsListObs');
@@ -54,6 +62,7 @@ var _contactsLoading = false;
 function digitsOf(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
 
 function loadContacts(env) {
+  if (!smsAvailable(env)) return;
   if (_contacts || _contactsLoading) return;
   _contactsLoading = true;
   contactsProvider.list(env, { limit: 1000 }).then(function(c) {
@@ -76,6 +85,7 @@ function resolveName(addr) {
 }
 
 function loadThreads(env) {
+  if (!smsAvailable(env)) return;
   if (_loading) return;
   _loading = true;
   _loadError = null;
@@ -114,6 +124,12 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
+
+    if (!smsAvailable(env)) {
+      drawUnavailable(ctx, env, 'Messages',
+        'Messages need the Android SMS content provider, which this device does not provide.');
+      return;
+    }
 
     // Refresh after returning from a conversation / compose so newly sent or
     // received messages show up without a process restart.
@@ -236,7 +252,7 @@ module.exports = {
   },
 
   destroy(env) {
-    dropObserver(env);
+    if (smsAvailable(env)) dropObserver(env);
     env.cancelTimers();
   }
 };

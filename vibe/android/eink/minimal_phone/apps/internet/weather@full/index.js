@@ -13,6 +13,9 @@ function fetchForCity(env, idx) {
   if (!c || _inflight[idx]) return;
   var now = Date.now();
   if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly && c.sun) return;
+  // Host says there is no network: show the offline line instead of firing a
+  // request that can only fail.
+  if (netUnavailable(env)) { c.error = NET_OFFLINE_MSG; c.errorDetail = null; return; }
   _inflight[idx] = true;
   // Remember the coords this request is for. "My Location" can be re-homed by an
   // async GPS fix while a fetch (started with the previous/default coords) is
@@ -32,7 +35,11 @@ function fetchForCity(env, idx) {
     // (current/lastFetch untouched from the reset) so the next render refetches.
     if (c.lat !== fetchLat || c.lon !== fetchLon) return;
     if (res.error || !res.json || !res.json.current) {
-      c.error = res.error || 'API error';
+      // Never put a raw curl exit code on screen: on a tethered Kindle it is
+      // the normal state, not a fault the user can act on.
+      c.error = isNetError(res) ? netErrorText(res, env) : 'Weather service unavailable';
+      c.errorDetail = netErrorDetail(res);
+      if (c.errorDetail) env.log('weather: fetch failed for ' + c.name + ': ' + c.errorDetail);
       return;
     }
     var d = res.json;
@@ -90,6 +97,7 @@ function fetchForCity(env, idx) {
     c.lastFetch = Date.now();
     c.unit = 'C';
     c.error = null;
+    c.errorDetail = null;
   });
 }
 
@@ -545,7 +553,12 @@ module.exports = {
 
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
-      centerText(ctx, c.error || 'Loading...', y + 40, W);
+      centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG : 'Loading...'), y + 40, W);
+      if (c.error && c.errorDetail) {
+        ctx.setFont(FONT.small);
+        centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
+        ctx.setFont(FONT.body);
+      }
       drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
       return;
     }

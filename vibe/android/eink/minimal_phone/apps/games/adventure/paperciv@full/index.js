@@ -87,7 +87,11 @@ function pcButtonH(env) {
 // Smallest cell we allow. ~52px is still a comfortable tap target on the e-ink
 // touchscreen while letting far more of the map show than the old 72px cells.
 function pcMinCell(env) {
-  return uiTouchSize(env, 52, { min: 44, max: 64 });
+  // The 64px ceiling was a phone-era pixel constant: on a 300dpi Kindle it is
+  // ~5mm, so the map came out as a field of tiny hexes with the art unreadable.
+  // Let uiTouchSize scale it with the panel (it only ever grows past 64 on a
+  // denser/wider screen, so 600x800 still lands on 52).
+  return uiTouchSize(env, 52, { min: 44, max: 156 });
 }
 
 // The on-screen keyboard sets input.text for letters, digits and space and
@@ -127,7 +131,10 @@ function setMapLayout(env, y) {
   // Rows follow from that cell size; keep at least 4 rows visible.
   var minCell = pcMinCell(env);
   VIEW_COLS = clamp(Math.floor(availW / minCell), 6, MCOLS);
-  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3)), 40, 96);
+  // Upper bound tracks minCell for the same reason: a fixed 96px cap pinned the
+  // hexes to a third of their intended physical size on a high-dpi panel.
+  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3)), 40,
+               Math.max(96, Math.round(minCell * 1.6)));
   // Hex rows pitch at 3/4 CELL, so more rows fit than a square grid would allow.
   HROW = Math.round(CELL * 0.75);
   VIEW_ROWS = clamp(Math.floor((availH - CELL * 0.25) / HROW), 4, MROWS);

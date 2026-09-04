@@ -195,6 +195,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    if (!hasJni(env, 'audioCapture')) return;   // no MediaRecorder / mic off Android
     initState(env, {
       error: null,
       currentFile: null,
@@ -205,6 +206,11 @@ module.exports = {
   },
 
   render(ctx, env) {
+    if (!hasJni(env, 'audioCapture')) {
+      drawUnavailable(ctx, env, 'Recorder', 'This device has no microphone input.');
+      return;
+    }
+
     var W = env.w, H = env.h;
     var s = env.state;
 
@@ -322,6 +328,7 @@ module.exports = {
   },
 
   destroy(env) {
+    if (!hasJni(env, 'audioCapture')) return;
     if (_recording) stopRecording(env, env.state);
     stopPlayback(env);
     env.cancelTimers();

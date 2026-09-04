@@ -128,6 +128,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    if (!hasJni(env, 'audio')) return;   // no MediaPlayer off Android
     initState(env, {
       playing: false,
       trackIndex: 0,
@@ -148,6 +149,11 @@ module.exports = {
   },
 
   render(ctx, env) {
+    if (!hasJni(env, 'audio')) {
+      drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
+      return;
+    }
+
     var W = env.w;
     var H = env.h;
     var s = env.state;
@@ -319,6 +325,7 @@ module.exports = {
   },
 
   destroy(env) {
+    if (!hasJni(env, 'audio')) return;
     destroyPlayer(env);
     env.cancelTimers();
   }
