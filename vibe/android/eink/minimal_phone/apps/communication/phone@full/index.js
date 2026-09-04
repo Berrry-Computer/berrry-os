@@ -66,13 +66,6 @@ module.exports = {
 };
 
 function renderDialer(ctx, env, s, W, H, y) {
-  // Number display
-  ctx.setFont(FONT.heading);
-  var numDisplay = s.number || '';
-  var nm = ctx.measureText(numDisplay || ' ');
-  ctx.fillText(numDisplay, Math.floor((W - (numDisplay ? ctx.measureText(numDisplay).width : 0)) / 2), y);
-  y += nm.height + GAP * 2;
-
   // Keyboard input: digits via Alt-layer, or direct digit keys
   var text = env.input.text;
   var key = env.input.key;
@@ -97,20 +90,56 @@ function renderDialer(ctx, env, s, W, H, y) {
     ['','+','']
   ];
 
-  var cellW = Math.floor((W - PAD * 2) / 3);
-  // A key is a digit over its letters plus padding, measured -- the flat 56px
-  // was shorter than FONT.heading alone once the native layer scaled the font
-  // for a 420dpi panel, so every row printed through the one above it.
-  ctx.setFont(FONT.heading);
-  var digitH = ctx.measureText('8').height;
-  ctx.setFont(FONT.small);
-  var subH = ctx.measureText('WXYZ').height;
-  var cellH = Math.max(56, digitH + subH + GAP * 2);
-  var btnH = Math.max(56, digitH + GAP);
+  // Size the whole pad from the space actually left below the tabs instead of
+  // from fixed pixel constants: on a 1084x2412 panel the old 56px floor left
+  // the keypad hugging the top with more than half the screen blank.
+  var inner = W - PAD * 2;
+  var cellW = Math.floor((inner - GAP * 2) / 3);
+  var subFont = Math.max(FONT.small, 14);   // sub-labels stay legible on e-ink
+  var hintH = subFont + GAP;
+  var gapsV = GAP * 4;                      // number->pad and pad->CALL
+  var minNumH = Math.round(FONT.heading * 1.6);
+  var minCell = Math.max(uiTouchSize(env, 56), subFont * 3);
+  var maxCell = Math.round(cellW * 1.2);
+  var avail = (H - PAD - hintH) - y;
+
+  var cellH = Math.floor((avail - gapsV - minNumH) / 5);
+  if (cellH < minCell) cellH = minCell;
+  if (cellH > maxCell) cellH = maxCell;
+  var callH = Math.min(cellH, Math.round(cellW * 0.8));
+  if (callH < minCell) callH = Math.min(cellH, minCell);
+  var numH = avail - gapsV - cellH * 4 - callH;
+  if (numH < minNumH) numH = minNumH;
+  if (numH > cellH) numH = cellH;
+  // Whatever is still left over (both the keys and the number row are capped)
+  // is split above and below so the pad sits centred rather than top-heavy.
+  var slack = avail - gapsV - numH - cellH * 4 - callH;
+  if (slack > 0) y += Math.floor(slack / 2);
+
+  // Number display: its own tall row between the tabs and the keypad.
+  var numDisplay = s.number || '';
+  var numFont = FONT.jumbo;
+  if (numFont > numH) numFont = FONT.hero;
+  if (numFont > numH) numFont = FONT.heading;
+  ctx.setFont(numFont);
+  while (numDisplay && numFont > FONT.body && ctx.measureText(numDisplay).width > inner) {
+    numFont -= 2;
+    ctx.setFont(numFont);
+  }
+  if (numDisplay) {
+    var nm = ctx.measureText(numDisplay);
+    ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2),
+                 y + Math.floor((numH - nm.height) / 2));
+  }
+  // Underline anchors the display row so an empty number is not just a void.
+  ctx.fillRect(PAD, y + numH - RULE, inner, RULE);
+  y += numH + GAP * 2;
+
+  var digitFont = Math.max(FONT.heading, Math.min(Math.round(cellH * 0.45), FONT.hero));
 
   for (var row = 0; row < padKeys.length; row++) {
     for (var col = 0; col < 3; col++) {
-      var cx = PAD + col * cellW;
+      var cx = PAD + col * (cellW + GAP);
       var cy = y + row * cellH;
       var digit = padKeys[row][col];
       var sub = padSub[row][col];
@@ -119,14 +148,19 @@ function renderDialer(ctx, env, s, W, H, y) {
       var pressed = env.input.pressed === hitId;
       if (pressed) { ctx.fillRect(cx, cy, cellW, cellH); ctx.setColor('#FFFFFF'); }
 
-      ctx.setFont(FONT.heading);
+      ctx.setFont(digitFont);
       var dm = ctx.measureText(digit);
-      ctx.fillText(digit, cx + Math.floor((cellW - dm.width) / 2), cy + GAP);
+      ctx.setFont(subFont);
+      var sm = sub ? ctx.measureText(sub) : { width: 0, height: 0 };
+      var stackH = dm.height + (sub ? sm.height + Math.floor(GAP / 2) : 0);
+      var top = cy + Math.floor((cellH - stackH) / 2);
 
+      ctx.setFont(digitFont);
+      ctx.fillText(digit, cx + Math.floor((cellW - dm.width) / 2), top);
       if (sub) {
-        ctx.setFont(FONT.small);
-        var sm = ctx.measureText(sub);
-        ctx.fillText(sub, cx + Math.floor((cellW - sm.width) / 2), cy + GAP + dm.height + 2);
+        ctx.setFont(subFont);
+        ctx.fillText(sub, cx + Math.floor((cellW - sm.width) / 2),
+                     top + dm.height + Math.floor(GAP / 2));
       }
 
       if (pressed) ctx.setColor('#000000');
@@ -137,16 +171,16 @@ function renderDialer(ctx, env, s, W, H, y) {
   y += padKeys.length * cellH + GAP * 2;
 
   // Call button
-  var callW = Math.min(200 + PAD * 4, W - PAD * 2);
+  var callW = Math.min(cellW * 2 + GAP, inner);
   var callX = Math.floor((W - callW) / 2);
-  drawButton(ctx, env, 'CALL', callX, y, callW, btnH, 'call_btn', { filled: s.number.length > 0 });
+  drawButton(ctx, env, 'CALL', callX, y, callW, callH, 'call_btn', { filled: s.number.length > 0 });
   if (env.input.hit === 'call_btn' && s.number.length > 0) {
     makeCall(env, s.number);
   }
 
   // Backspace hint
-  y += btnH + GAP * 2;
-  ctx.setFont(FONT.small);
+  y += callH + Math.floor(GAP / 2);
+  ctx.setFont(subFont);
   centerText(ctx, 'Backspace to delete, Enter to call', y, W);
 }
 

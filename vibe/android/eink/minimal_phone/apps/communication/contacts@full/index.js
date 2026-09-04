@@ -212,8 +212,10 @@ function renderList(ctx, env, s, W, H, y) {
     return;
   }
 
-  pageList(ctx, env, {
-    items: filtered, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH,
+  var pagerH = uiPagerHeight(env);
+  var listH = H - y - GAP - pagerH;
+  var pager = pageList(ctx, env, {
+    items: filtered, y: y, h: listH, rowH: rowH,
     renderItem: function(i, ix, iy, iw) {
       var c = filtered[i];
       var contactId = 'contact:' + i;
@@ -244,6 +246,12 @@ function renderList(ctx, env, s, W, H, y) {
       env.hitZone(0, iy, W, rowH, contactId);
     }
   });
+  // The stdlib pager hides the arrow you cannot use, which left a lone chevron
+  // in one bottom corner on the first and last page -- it reads as a broken
+  // control rather than an end stop. Ghost the disabled one back in so the
+  // pager stays symmetric.
+  drawDisabledPagerArrow(ctx, env, pager.page, pager.totalPages,
+                         PAD, y + listH, W - PAD * 2, pagerH);
 
   if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
     var idx = parseInt(env.input.hit.slice(8), 10);
@@ -257,6 +265,30 @@ function renderList(ctx, env, s, W, H, y) {
       });
     }
   }
+}
+
+// Ghost of the arrow drawPageIndicator omits at the ends of a clamped pager.
+// Geometry mirrors drawPageIndicator so the ghost lands on the live arrow's
+// baseline; decorative gray only, the live chrome stays pure black.
+function drawDisabledPagerArrow(ctx, env, page, total, x, y, w, h) {
+  if (total <= 1) return;
+  if (y + h >= env.h - uiFooterBottomPad(env)) {
+    var safeX = uiFooterHorizontalInset(env);
+    x = safeX;
+    w = env.w - safeX * 2;
+    y = env.h - uiFooterBottomPad(env) - h;
+  }
+  var insetY = Math.max(4, Math.floor(h * 0.08));
+  var innerY = y + insetY;
+  var innerH = Math.max(28, h - insetY * 2);
+  var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
+  var arrowH = Math.min(innerH, arrowW);
+  var arrowY = innerY + Math.floor(innerH / 2) - Math.floor(arrowH / 2);
+  ctx.setColor('#000000');
+  ctx.setAlpha(0.3);
+  if (page <= 0) drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
+  if (page >= total - 1) drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
+  ctx.setAlpha(1);
 }
 
 function renderAdd(ctx, env, s, W, H, y) {

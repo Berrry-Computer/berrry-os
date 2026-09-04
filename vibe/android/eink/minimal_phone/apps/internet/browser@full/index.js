@@ -150,11 +150,20 @@ function drawHeader(ctx, env, s, chrome) {
 
     var textY = barY + Math.floor((barH - textM.height) / 2);
     var text = s.typing ? s.input_text : (s.url || 'Enter URL or search');
-    ctx.clip(urlX + GAP, barY + 2, Math.max(1, urlW - GAP * 2), barH - 4);
-    ctx.fillText(text, urlX + GAP, textY);
+    // While editing, keep the caret in view: a long url is wider than the bar,
+    // and drawing it from its head hides everything the user is typing at the
+    // end. Shift the text left by however much the caret overshoots the bar.
+    var innerW = Math.max(1, urlW - GAP * 2);
+    var shift = 0;
+    if (s.typing) {
+        var caretW = ctx.measureText(text.slice(0, s.cursor)).width;
+        if (caretW > innerW - GAP) shift = caretW - (innerW - GAP);
+    }
+    ctx.clip(urlX + GAP, barY + 2, innerW, barH - 4);
+    ctx.fillText(text, urlX + GAP - shift, textY);
     if (s.typing) {
         var before = text.slice(0, s.cursor);
-        var cx = urlX + GAP + ctx.measureText(before).width;
+        var cx = urlX + GAP - shift + ctx.measureText(before).width;
         ctx.fillRect(cx, barY + 5, 2, barH - 10);
     }
     ctx.unclip();

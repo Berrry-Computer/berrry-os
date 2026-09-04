@@ -22,6 +22,18 @@ function titleFor(path) {
   return path;
 }
 
+// Location line under the header. The tail (where you actually are) is what
+// matters, so a path too long to fit keeps its last two segments.
+function pathLabel(ctx, path, maxW) {
+  path = cleanPath(path);
+  var rel = path === VIBE_ROOT ? '/'
+    : (path.indexOf(VIBE_ROOT + '/') === 0 ? path.substring(VIBE_ROOT.length + 1) : path);
+  if (ctx.measureText(rel).width <= maxW) return rel;
+  var parts = rel.split('/');
+  if (parts.length > 2) rel = '.../' + parts.slice(parts.length - 2).join('/');
+  return truncateText(ctx, rel, maxW);
+}
+
 function setDirectory(s, path) {
   s.path = cleanPath(path);
   s.page = 0;
@@ -132,8 +144,19 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, titleFor(s.path));
+    // Centered app title, never the path: a long path left-truncated into the
+    // header collided with Back and broke the centered-title convention.
+    var y = drawHeader(ctx, env, 'Files');
     y += GAP;
+
+    // Current location gets its own line, right-truncated so the leading
+    // (meaningful) segments stay readable.
+    ctx.setFont(FONT.small);
+    ctx.setColor('#000000');
+    var pathText = pathLabel(ctx, s.path, W - PAD * 2);
+    var pathM = ctx.measureText(pathText);
+    ctx.fillText(pathText, PAD, y);
+    y += pathM.height + GAP;
 
     ctx.setFont(FONT.body);
     var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
@@ -185,7 +208,7 @@ module.exports = {
       }
     }
 
-    var rowH = uiTouchSize(env, 64, { min: 58, max: 84 });
+    var rowH = uiTouchSize(env, 48);
     var pagerH = uiCompactPagerHeight(env);
     var listH = H - y - GAP - pagerH;
     var rowsPerPage = Math.max(1, Math.floor(listH / rowH));
@@ -218,10 +241,14 @@ module.exports = {
           ctx.fillRect(0, ry, W, rowH);
           ctx.setColor('#FFFFFF');
         }
+        // Every row starts its name at the same x; the '>' marker lives in a
+        // fixed-width gutter so files and directories line up.
         ctx.setFont(FONT.body);
-        var label = (row.isDir ? '> ' : '  ') + row.name + (row.isDir && !row.up ? '/' : '');
+        var markW = ctx.measureText('>').width;
+        var nameX = PAD + markW + GAP;
+        var label = row.name + (row.isDir && !row.up ? '/' : '');
         var labelY = ry + Math.floor((rowH - ctx.measureText('M').height) / 2);
-        var labelW = W - PAD * 2;
+        var labelW = W - PAD - nameX;
         if (!row.isDir) {
           var sizeText = '' + row.size + 'b';
           ctx.setFont(FONT.small);
@@ -230,8 +257,10 @@ module.exports = {
           ctx.fillText(sizeText, W - PAD - sm.width, ry + Math.floor((rowH - sm.height) / 2));
         }
         ctx.setFont(FONT.body);
-        ctx.fillText(truncateText(ctx, label, labelW), PAD, labelY);
+        if (row.isDir) ctx.fillText('>', PAD, labelY);
+        ctx.fillText(truncateText(ctx, label, labelW), nameX, labelY);
         if (pressed) ctx.setColor('#000000');
+        ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
         env.hitZone(0, ry, W, rowH, rowId);
         rowTargets[String(r)] = { path: row.path, isDir: !!row.isDir };
       }

@@ -216,9 +216,15 @@ function drawTabBar(ctx, env, tab, running) {
 // the right, rule under it. Returns height consumed.
 function drawSectionHeader(ctx, env, title, hitId, y) {
   var W = env.w;
-  var hdrH = uiTouchSize(env, 64, { min: 60, max: 76 });
-  var addSlotW = uiTouchSize(env, 64, { min: 60, max: 76 });
-  var addSize = Math.min(uiIconSize(env, 42, { min: 36, max: 48 }), hdrH - GAP * 2);
+  // The add button is the only tap target in this row, so the row is at least
+  // one physical touch target tall/wide (uiTouchSize honours the screen's
+  // 7mm minimum; the font-derived 64px base clamps out at 76px, which is well
+  // under that on a dense phone). The 600x800 e-ink case is unchanged: there
+  // uiTouchSize(48) is 48, so the old 60px floor still wins.
+  var touch = uiTouchSize(env, 48);
+  var hdrH = Math.max(uiTouchSize(env, 64, { min: 60, max: 76 }), touch);
+  var addSlotW = Math.max(uiTouchSize(env, 64, { min: 60, max: 76 }), touch);
+  var addSize = Math.min(uiIconSize(env, 42, { min: 36, max: 64 }), hdrH - GAP * 2);
   var cols = layoutX(PAD, W - PAD * 2).split([-1, addSlotW], GAP);
   ctx.setColor('#000000');
   fitFont(ctx, title, FONT.title, FONT.section, cols[0].w);

@@ -151,14 +151,39 @@ function getPuzzle(difficulty, index) {
 // 44px row, `len * 36` for a word's width). On the Kindle the cells grew and
 // none of those did, so labels sat on top of the letters and rows overlapped.
 // One source of truth, used by both the drawing and the layout.
-function wordMetrics() {
-  var cellW = Math.max(34, Math.round(FONT.section * 1.5));
-  var cellH = Math.max(38, Math.round(FONT.section * 1.7));
+// Sized from uiTouchSize so a letter cell is a real touch target on every
+// host: the font-derived numbers gave 34x38 tiles on a 1084x2412 phone, far
+// below the minimum touch size, and the row was unreadable at arm's length.
+function wordMetrics(env) {
+  var cellW = uiTouchSize(env, 56, { min: 40 });
+  var cellH = Math.round(cellW * 1.12);
   return { cellW: cellW, cellH: cellH, gap: Math.max(4, Math.round(cellW * 0.12)) };
 }
-function wordWidth(len) {
-  var m = wordMetrics();
+function wordWidth(env, len) {
+  var m = wordMetrics(env);
   return len * (m.cellW + m.gap);
+}
+
+// env.vibrate does not exist on either host (Android's bridge and the Kindle
+// runner both ship without it). Calling it threw a TypeError out of onInput on
+// every keystroke, which ate the keystroke with it.
+function buzz(env, ms) {
+  if (env && typeof env.vibrate === 'function') env.vibrate(ms);
+}
+
+// How much of the bottom belongs to a keyboard. Zero on the Minimal Phone
+// (physical keys, nothing ever overlays the screen); the real inset once a host
+// reports one; an estimate while we have asked for a keyboard that has not been
+// measured yet, so the guess row never ends up underneath it.
+function keyboardInset(env) {
+  var sys = env.system || {};
+  var inset = sys.keyboardInset || 0;
+  if (!inset && env.state.guessFocus) {
+    var soft = sys.hardwareKeyboard === false ||
+      !!(env.capabilities && env.capabilities.overlayKeyboard);
+    if (soft || sys.keyboardVisible) inset = Math.round(env.h * 0.36);
+  }
+  return Math.max(0, Math.min(Math.round(env.h * 0.5), inset));
 }
 
 module.exports = {
@@ -179,7 +204,8 @@ module.exports = {
       totalWon: 0,
       scroll: 0,
       invalidFlash: 0,
-      inputBuf: ''
+      inputBuf: '',
+      guessFocus: false
     });
 
     if (!env.state.start) {
@@ -199,14 +225,41 @@ module.exports = {
     env.state.inputBuf = '';
   },
 
+  _blur: function(env) {
+    if (!env.state.guessFocus) return;
+    env.state.guessFocus = false;
+    if (env.hideKeyboard) env.hideKeyboard();
+  },
+
   // Input lives here; render() is draw-only. Button ids and the keyboard both
   // resolve without any render-computed geometry.
   onInput: function(events, env) {
     var self = this;
     return eachInputEvent(env, events, function (env) {
-      if (handleBack(env)) return true;
       var s = env.state;
       var hit = env.input.hit;
+      var kbdHit = !!(hit && hit.indexOf('kbd:') === 0);
+
+      // Escape closes the keyboard before it closes the screen.
+      if (s.guessFocus && env.input.key === 'Escape') { self._blur(env); return claimed(); }
+      if (handleBack(env)) return true;
+
+      // Tap-to-focus: the only way to raise a keyboard on a touch-only phone
+      // or the Kindle, where the guess row is otherwise a dead decoration.
+      if (hit === 'guess_row') {
+        if (!s.won) {
+          s.guessFocus = true;
+          if (env.showKeyboard) env.showKeyboard('text');
+        }
+        return true;
+      }
+      if (s.guessFocus && hit && !kbdHit && hit !== 'cur_prev' && hit !== 'cur_next') {
+        self._blur(env);
+      }
+
+      var wordLen = s.chain[0].length;
+      if (hit === 'cur_prev') { s.cursor = Math.max(0, s.cursor - 1); return true; }
+      if (hit === 'cur_next') { s.cursor = Math.min(wordLen - 1, s.cursor + 1); return true; }
 
       if (hit === 'diff3' && s.difficulty !== 3) {
         s.difficulty = 3; s.puzzleIndex = 0; self._loadPuzzle(env); return true;
@@ -237,6 +290,11 @@ module.exports = {
     var W = env.w;
     var H = env.h;
 
+    // Keyboard visibility is a per-frame assertion (the host clears it at the
+    // top of every frame), so a focused guess row has to re-assert it here or
+    // the overlay keyboard vanishes on the very next render.
+    if (s.guessFocus && !s.won && env.showKeyboard) env.showKeyboard('text');
+
     ctx.clear('#FFFFFF');
 
     // Header
@@ -263,9 +321,10 @@ module.exports = {
     var infoText = 'Puzzle ' + (s.puzzleIndex % puzzleCount + 1) + '/' + puzzleCount + '  Par: ' + par;
     // The tabs grow with the font, and on the 420dpi phone they reached far
     // enough right that this line printed straight through 'Hard (4)'. Keep it
-    // on the tab row only while it actually fits beside them.
+    // on the tab row only while it fits beside them with room to breathe --
+    // "fits exactly" put 'Par: N' hard against the right edge.
     var infoW = ctx.measureText(infoText).width;
-    var infoRoom = W - PAD * 2 - (tab4x + tabW + GAP);
+    var infoRoom = W - PAD - (tab4x + tabW) - GAP * 3;
     y = tabY + tabH + GAP * 2;
     if (infoW <= infoRoom) {
       rightText(ctx, infoText, tabY + Math.floor((tabH - FONT.small) / 2), W);
@@ -280,84 +339,83 @@ module.exports = {
     ctx.fillText('Goal:', PAD, y);
     var goalX = PAD + ctx.measureText('Goal:').width + GAP;
 
-    this._drawWord(ctx, s.target, goalX, y, s.target.length, -1, false, '#000000');
+    this._drawWord(ctx, env, s.target, goalX, y, s.target.length, -1, false, '#000000');
 
     // Advance past the letter CELLS, not the text line -- the cells are taller
     // than FONT.body once scaled, so the separator rule cut through them.
-    y += wordMetrics().cellH + GAP * 2;
+    y += wordMetrics(env).cellH + GAP * 2;
 
     // Separator
     ctx.setColor('#000000');
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);
     y += RULE + GAP;
 
+    // ── Bottom stack, laid out upward from the first row a keyboard would
+    // cover, so the guess row and the controls stay reachable while typing.
+    var kbInset = keyboardInset(env);
+    var bottomY = H - kbInset;
+    // While a soft keyboard is up the puzzle buttons are not what the user is
+    // doing; fold them away so the chain keeps its rows above the keyboard.
+    var compact = s.guessFocus && kbInset > 0;
+    ctx.setFont(FONT.body);
+    var btnW = Math.max(130, buttonWidth(ctx, 'New Puzzle') + GAP);
+    var btnH = compact ? 0 : uiTouchSize(env, 48, { min: 48, max: 84 });
+    var btnY = bottomY - PAD - btnH;
+    var arrowH = compact ? 0 : uiTouchSize(env, 48, { min: 48, max: 84 });
+    var arrowY = compact ? btnY : btnY - GAP - arrowH;
+    var movesY = arrowY - GAP - FONT.body;
+    var chainBottom = movesY - GAP - RULE;
+
     // Chain display (scrollable)
-    var wm = wordMetrics();
-    var labelW = 0;
+    var wm = wordMetrics(env);
     ctx.setFont(FONT.small);
-    labelW = Math.max(48, ctx.measureText('Start').width + GAP);
+    var labelW = Math.max(48, ctx.measureText('Start').width + GAP);
     var chainX = PAD + labelW;
     var rowH = wm.cellH + GAP;
-    var chainAreaH = Math.max(rowH * 3, H - y - PAD * 2 - FONT.body * 2 - uiTouchSize(env, 48, { min: 48, max: 84 }) - GAP * 6);
-    var visibleRows = Math.floor(chainAreaH / rowH);
-    var totalRows = s.chain.length + (s.won ? 0 : 1); // +1 for edit row
+    var chainStartY = y;
+    var chainAreaH = Math.max(rowH * 2, chainBottom - chainStartY);
+    var visibleRows = Math.max(1, Math.floor(chainAreaH / rowH));
+    var totalRows = s.chain.length + (s.won ? 0 : 1); // +1 for the guess row
 
-    // Auto-scroll to bottom
+    // Keep the guess row on screen: it is where typing lands.
     var maxScroll = Math.max(0, totalRows - visibleRows);
     if (s.scroll > maxScroll) s.scroll = maxScroll;
-
-    var chainStartY = y;
+    if (!s.won && s.scroll < maxScroll) s.scroll = maxScroll;
 
     // Draw chain rows
     for (var i = s.scroll; i < Math.min(s.chain.length, s.scroll + visibleRows); i++) {
       var rowY = chainStartY + (i - s.scroll) * rowH;
-      var isFirst = (i === 0);
-      var isLast = (i === s.chain.length - 1 && s.won);
-      var isCurrentBase = (i === s.chain.length - 1 && !s.won);
       var label = i === 0 ? 'Start' : '' + i;
 
-      // Row number
       ctx.setFont(FONT.small);
       ctx.setColor('#000000');
-      ctx.fillText(label, PAD, rowY + 14);
+      ctx.fillText(label, PAD, rowY + Math.floor((wm.cellH - FONT.small) / 2));
 
-      // Word
-      this._drawWord(ctx, s.chain[i], chainX, rowY + 4, s.chain[i].length, -1, false, '#000000');
+      var isEditRow = (i === s.chain.length - 1 && !s.won);
+      this._drawWord(ctx, env, s.chain[i], chainX, rowY, s.chain[i].length,
+                     isEditRow ? s.cursor : -1, isEditRow && s.invalidFlash > 0, '#000000');
 
-      // Check mark if won and last
       if (s.won && i === s.chain.length - 1) {
         ctx.setColor('#000000');
         ctx.setFont(FONT.body);
-        ctx.fillText('WIN!', chainX + wordWidth(s.chain[i].length) + GAP * 2, rowY + 4);
+        ctx.fillText('WIN!', chainX + wordWidth(env, s.chain[i].length) + GAP * 2,
+                     rowY + Math.floor((wm.cellH - FONT.body) / 2));
       }
     }
 
-    // Edit row (current word being modified)
+    // Guess row: the typed-word input. Tapping it takes focus, which is what
+    // raises the IME / the Kindle overlay keyboard.
     if (!s.won) {
-      var editRowIdx = s.chain.length - 1; // editing last word in chain
-      var currentWord = s.chain[s.chain.length - 1];
-      var editVisPos = editRowIdx - s.scroll;
-      if (editVisPos >= 0 && editVisPos < visibleRows) {
-        // already drawn above as plain; redraw edit version
-        var editY = chainStartY + editVisPos * rowH;
-        // Draw "editing" word with cursor
-        ctx.setColor('#FFFFFF');
-        ctx.fillRect(chainX, editY + 2, wordWidth(s.chain[0].length) + 8, rowH - 4);
-        this._drawWord(ctx, currentWord, chainX, editY + 4, currentWord.length, s.cursor, s.invalidFlash > 0, '#000000');
-      }
-
-      // Input row for next word
       var nextVisPos = s.chain.length - s.scroll;
       if (nextVisPos >= 0 && nextVisPos < visibleRows) {
         var nextY = chainStartY + nextVisPos * rowH;
         ctx.setFont(FONT.small);
         ctx.setColor('#000000');
-        ctx.fillText('' + s.chain.length, PAD, nextY + 14);
-        this._drawNextWord(ctx, s, nextY, chainX);
+        ctx.fillText('' + s.chain.length, PAD, nextY + Math.floor((wm.cellH - FONT.small) / 2));
+        this._drawGuessRow(ctx, env, nextY, chainX);
+        env.hitZone(PAD, nextY, W - PAD * 2, wm.cellH, 'guess_row');
       }
     }
-
-    y = chainStartY + chainAreaH;
 
     // Scroll indicator
     if (totalRows > visibleRows) {
@@ -369,62 +427,69 @@ module.exports = {
 
     // Separator
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    ctx.fillRect(PAD, chainBottom, W - PAD * 2, RULE);
 
     // Move counter
     ctx.setFont(FONT.body);
     ctx.setColor('#000000');
     var moves = s.chain.length - 1;
-    ctx.fillText('Moves: ' + moves + '  Par: ' + par, PAD, y);
+    ctx.fillText('Moves: ' + moves + '  Par: ' + par, PAD, movesY);
 
-    var key = s.difficulty + ':' + (s.puzzleIndex % (s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length));
+    var key = s.difficulty + ':' + (s.puzzleIndex % puzzleCount);
     var best = s.bestScores[key];
     if (best !== undefined && best !== null) {
       ctx.setFont(FONT.small);
-      ctx.fillText('Best: ' + best, PAD + ctx.measureText('Moves: 00  Par: 0').width + GAP * 2, y + 2);
+      ctx.fillText('Best: ' + best, PAD + ctx.measureText('Moves: 00  Par: 0').width + GAP * 2, movesY + 2);
     }
 
-    y += FONT.body + GAP * 2;
-
-    // Win celebration
+    // Status on the right of the same row: win rating or the invalid flash.
     if (s.won) {
       ctx.setFont(FONT.title);
       ctx.setColor('#000000');
-      var rating = moves <= par ? 'Perfect!' : (moves <= par + 1 ? 'Great!' : 'Solved!');
-      centerText(ctx, rating, y, W);
-      y += FONT.title + GAP * 2;
+      rightText(ctx, moves <= par ? 'Perfect!' : (moves <= par + 1 ? 'Great!' : 'Solved!'), movesY, W);
+    } else if (s.invalidFlash > 0) {
+      ctx.setFont(FONT.small);
+      rightText(ctx, 'Not a valid word', movesY, W);
+      s.invalidFlash--;
+      var flashShown = true;
     }
+
+    // Cursor arrows: the A/D hint used to be the only way to move the cursor,
+    // which made the game unplayable without a physical keyboard.
+    ctx.setFont(FONT.body);
+    var arrowW = Math.max(uiTouchSize(env, 56, { min: 56 }), buttonWidth(ctx, '<'));
+    if (!s.won && !compact) {
+      drawButton(ctx, env, '<', PAD, arrowY, arrowW, arrowH, 'cur_prev', {});
+      drawButton(ctx, env, '>', PAD + arrowW + GAP, arrowY, arrowW, arrowH, 'cur_next', {});
+    }
+
+    // Hint, beside the arrows when there is room for it.
+    ctx.setFont(FONT.small);
+    var hint = s.won ? 'Solved - try the next puzzle'
+      : (s.guessFocus ? 'Enter submits, Esc closes'
+                      : 'Tap the empty row to type');
+    var hintX = s.won ? PAD : PAD + (arrowW + GAP) * 2 + GAP;
+    ctx.setColor('#000000');
+    if (compact) {
+      // Hint shares the moves line; nothing else is drawn below it.
+      if (!flashShown) rightText(ctx, hint, movesY, W);
+      return;
+    }
+    ctx.fillText(truncateText(ctx, hint, W - PAD - hintX),
+                 hintX, arrowY + Math.floor((arrowH - FONT.small) / 2));
 
     // Buttons row -- sized to the widest label; a flat 130px clipped
     // 'New Puzzle' to 'Ne...' at Kindle font size.
     ctx.setFont(FONT.body);
-    var btnW = Math.max(130, buttonWidth(ctx, 'New Puzzle') + GAP);
-    var btnH = uiTouchSize(env, 48, { min: 48, max: 84 });
-    var btnY = H - PAD - btnH;
-
     drawButton(ctx, env, 'New Puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});
     drawButton(ctx, env, s.won ? 'Next' : 'Reset', PAD + btnW + GAP, btnY, btnW, btnH, 'next_puzzle', {});
-
-    // Invalid flash overlay
-    if (s.invalidFlash > 0) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'Not a valid word', btnY - 24, W);
-      s.invalidFlash--;
-    }
-
-    // Arrow hint
-    if (!s.won) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'A/D or arrow keys to move cursor', H - PAD - btnH - FONT.small - GAP, W);
-    }
-
   },
 
-  _drawWord: function(ctx, word, x, y, len, cursor, flash, color) {
-    var m = wordMetrics();
+  _drawWord: function(ctx, env, word, x, y, len, cursor, flash, color) {
+    var m = wordMetrics(env);
     var cellW = m.cellW, cellH = m.cellH, gap = m.gap;
     var ghost = color === 'ghost';
+    ctx.setLineWidth(uiControlStroke(env));
     for (var i = 0; i < len; i++) {
       var cx = x + i * (cellW + gap);
       var isCursor = (i === cursor);
@@ -447,24 +512,129 @@ module.exports = {
           ctx.setColor('#FFFFFF');
         }
       }
-      ctx.setFont(FONT.title);
+      // Letters scale with the cell so the big touch tiles are not a small
+      // glyph floating in a large box.
+      var fsize = Math.max(FONT.title, Math.round(cellH * 0.55));
+      ctx.setFont(fsize);
       var ch = word[i] ? word[i].toUpperCase() : ' ';
-      var tw = ctx.measureText(ch).width;
-      ctx.fillText(ch, cx + Math.floor((cellW - tw) / 2), y + 6);
+      var tm = ctx.measureText(ch);
+      ctx.fillText(ch, cx + Math.floor((cellW - tm.width) / 2),
+                   y + Math.floor((cellH - tm.height) / 2));
       ctx.setColor('#000000');
+    }
+    ctx.setLineWidth(1);
+  },
+
+  // The row you type into. Shows the buffer over ghost cells, with a focus
+  // frame so it reads as a live text field rather than a preview.
+  _drawGuessRow: function(ctx, env, y, chainX) {
+    var s = env.state;
+    var m = wordMetrics(env);
+    var len = s.chain[0].length;
+    var buf = s.inputBuf || '';
+    var caret = s.guessFocus && buf.length < len ? buf.length : -1;
+
+    this._drawWord(ctx, env, buf, chainX, y, len, -1, false, buf ? '#000000' : 'ghost');
+
+    if (s.guessFocus) {
+      ctx.setColor('#000000');
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(chainX - GAP, y - Math.floor(GAP / 2),
+                     wordWidth(env, len) - m.gap + GAP * 2, m.cellH + GAP);
+      ctx.setLineWidth(1);
+      if (caret >= 0 && Math.floor(Date.now() / 500) % 2 === 0) {
+        var cx = chainX + caret * (m.cellW + m.gap) + Math.floor(m.cellW / 2);
+        ctx.fillRect(cx - 1, y + Math.floor(m.cellH * 0.2), RULE, Math.round(m.cellH * 0.6));
+        env.timer(500 - (Date.now() % 500) + 10);
+      }
     }
   },
 
-  _drawNextWord: function(ctx, s, y, chainX) {
-    // show preview of next word (current word with pending letter)
+  // Validate a candidate next word and, if it holds up, extend the chain.
+  // Shared by the cursor edit (hardware keyboard) and the typed guess row.
+  _commitWord: function(env, newWord) {
+    var s = env.state;
     var currentWord = s.chain[s.chain.length - 1];
-    // Draw ghost/stippled version to show "type here"
-    this._drawWord(ctx, currentWord, chainX, y + 4, currentWord.length, s.cursor, false, 'ghost');
+
+    // Must be a real word, one letter away from the current one, and new.
+    if (newWord === currentWord || newWord.length !== currentWord.length ||
+        diffCount(currentWord, newWord) !== 1 || !dictContains(newWord)) {
+      s.invalidFlash = 6;
+      buzz(env, 30);
+      return;
+    }
+    for (var i = 0; i < s.chain.length - 1; i++) {
+      if (s.chain[i] === newWord) {
+        s.invalidFlash = 6;
+        buzz(env, 30);
+        return;
+      }
+    }
+
+    if (newWord === s.target) {
+      s.chain.push(newWord);
+      s.won = true;
+      buzz(env, 200);
+      s.totalWon++;
+      s.totalPlayed++;
+      s.inputBuf = '';
+      this._blur(env);
+      var moves = s.chain.length - 1;
+      var puzzleLen = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
+      var pKey = s.difficulty + ':' + (s.puzzleIndex % puzzleLen);
+      if (s.bestScores[pKey] === undefined || s.bestScores[pKey] === null || moves < s.bestScores[pKey]) {
+        s.bestScores[pKey] = moves;
+      }
+      return;
+    }
+
+    s.chain.push(newWord);
+    s.inputBuf = '';
+    // Auto-scroll to the newest row; render clamps against the real row count.
+    s.scroll = Math.max(0, s.chain.length + 1 - 7);
+  },
+
+  // Typed-word mode: used whenever the guess row holds focus, which is the
+  // state a soft/overlay keyboard is up in. Letters append to inputBuf, Enter
+  // submits it as the next word, Backspace deletes a letter. The cursor-edit
+  // path below is untouched, so the Minimal Phone's physical keyboard behaves
+  // exactly as before (nothing focuses the row unless you tap it).
+  _handleGuess: function(env) {
+    var s = env.state;
+    var key = env.input.key;
+    var text = env.input.rawText || env.input.text || '';
+    var wordLen = s.chain[0].length;
+    var buf = s.inputBuf || '';
+
+    if (key === 'Enter' || text === '\n' || text === '\r') {
+      if (buf.length !== wordLen) { s.invalidFlash = 6; buzz(env, 30); return; }
+      s.inputBuf = '';
+      this._commitWord(env, buf);
+      return;
+    }
+    if (key === 'Backspace' && !text) {
+      s.inputBuf = buf.slice(0, -1);
+      return;
+    }
+    // Event text is per-dispatch: append every character it carries rather
+    // than treating the event as one keystroke.
+    for (var i = 0; i < text.length; i++) {
+      var ch = text[i].toLowerCase();
+      if (ch === '\b' || ch === '\x7f') { buf = buf.slice(0, -1); continue; }
+      if (ch < 'a' || ch > 'z') continue;
+      if (buf.length < wordLen) buf += ch;
+    }
+    if (!text && key && key.length === 1 && key >= 'a' && key <= 'z' && buf.length < wordLen) {
+      buf += key;
+    }
+    s.inputBuf = buf;
   },
 
   _handleInput: function(env) {
     var s = env.state;
     if (s.won) return;
+
+    if (s.guessFocus) { this._handleGuess(env); return; }
 
     var key = env.input.key;
     var text = env.input.text;
@@ -512,49 +682,7 @@ module.exports = {
       // it doesn't, and without this the same word gets appended to the chain
       // again ('cat' -> 'cat'). Unreachable until letter input started working.
       if (newWord === currentWord) return;
-
-      // Must differ from current by exactly 1 letter (already guaranteed by cursor edit)
-      // Must be a valid word
-      if (!dictContains(newWord)) {
-        s.invalidFlash = 6;
-        env.vibrate(30);
-        return;
-      }
-
-      // Must not repeat a word in chain
-      var repeated = false;
-      for (var i = 0; i < s.chain.length - 1; i++) {
-        if (s.chain[i] === newWord) { repeated = true; break; }
-      }
-      if (repeated) {
-        s.invalidFlash = 6;
-        env.vibrate(30);
-        return;
-      }
-
-      // Check if reached target
-      if (newWord === s.target) {
-        s.won = true;
-        env.vibrate(200);
-        s.totalWon++;
-        s.totalPlayed++;
-        var moves = s.chain.length - 1;
-        var puzzleLen = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
-        var pKey = s.difficulty + ':' + (s.puzzleIndex % puzzleLen);
-        if (s.bestScores[pKey] === undefined || s.bestScores[pKey] === null || moves < s.bestScores[pKey]) {
-          s.bestScores[pKey] = moves;
-        }
-        return;
-      }
-
-      // Advance: push new step
-      s.chain.push(newWord);
-      // Keep cursor at same position for next edit
-      // Auto-scroll to show latest
-      var totalRows2 = s.chain.length + 1;
-      var visRows = 7;
-      var maxScroll2 = Math.max(0, totalRows2 - visRows);
-      if (s.scroll < maxScroll2) s.scroll = maxScroll2;
+      this._commitWord(env, newWord);
       return;
     }
 
@@ -568,5 +696,8 @@ module.exports = {
     }
   },
 
-  destroy: function(env) {}
+  destroy: function(env) {
+    env.cancelTimers();
+    if (env.hideKeyboard) env.hideKeyboard();
+  }
 };

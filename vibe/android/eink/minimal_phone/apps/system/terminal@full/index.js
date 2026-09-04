@@ -730,23 +730,85 @@ function headerActions(env, s) {
     return acts;
 }
 
-// True when all action buttons fit the header band beside Back + title. Mirrors
-// drawHeader's own metrics (FONT.back labels, 12px h-pad, GAP gaps) so the
-// inline/overflow decision matches what drawHeader would actually lay out.
+// Right edge of the Back chevron + label, using drawHeader's own metrics.
+function headerBackRight(ctx, env) {
+    ctx.setFont(FONT.back);
+    var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+    return PAD + iconSz + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+}
+
+// Header action button height. drawHeader sizes its own action buttons from
+// the font (FONT.back + 14, i.e. 61px at uiScale 2.6) with an unscaled 12px
+// h-pad, which lands under the physical touch minimum on a dense phone. The
+// strip is drawn locally (drawTerminalHeader) so the height follows
+// uiTouchSize and the widths follow measured text.
+function headerActionH(env) {
+    return uiTouchSize(env, 48);
+}
+
+// True when all action buttons fit the header band beside Back + title, using
+// the same buttonWidth() metrics drawTerminalHeader lays out with, so the
+// inline/overflow decision matches what actually gets drawn.
 function headerActionsFit(ctx, env, title, acts) {
     var W = env.w;
-    ctx.setFont(FONT.back);
-    var backW = PAD + FONT.back + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+    var backW = headerBackRight(ctx, env);
     ctx.setFont(FONT.title);
     var titleW = ctx.measureText(title).width;
     ctx.setFont(FONT.back);
-    var apadx = 12, total = 0;
+    var total = 0;
     for (var i = 0; i < acts.length; i++) {
-        total += Math.ceil(ctx.measureText(acts[i].label).width) + apadx * 2;
+        total += buttonWidth(ctx, acts[i].label);
         if (i > 0) total += GAP;
     }
     var avail = (W - PAD) - (backW + GAP + titleW + GAP);
     return total <= avail;
+}
+
+// Back chrome, band and rule still come from stdlib drawHeader; only the right
+// side actions and the title placement beside them are laid out here, so the
+// buttons can carry a real touch-sized height and text-measured width. Returns
+// the content-top y, exactly like drawHeader.
+function drawTerminalHeader(ctx, env, title, acts) {
+    var slot = {};
+    var headerY = drawHeader(ctx, env, title, { titleReserveOnly: true, titleSlot: slot });
+    if (!slot.h) return headerY;  // embedded: drawHeader drew no chrome
+    var W = env.w;
+    var ruleY = headerY - GAP - RULE;          // the band the header owns
+    var ah = Math.min(headerActionH(env), ruleY);
+    var ay = Math.max(0, Math.min(ruleY - ah, Math.round(slot.y + slot.h / 2 - ah / 2)));
+
+    ctx.setFont(FONT.back);
+    var ar = W - PAD;
+    for (var i = 0; i < acts.length; i++) {
+        var act = acts[i];
+        if (!act) continue;
+        var aw = act.icon ? ah : buttonWidth(ctx, act.label);
+        var ax = ar - aw;
+        var ap = pressing(env, ax, ay, aw, ah);
+        ctx.setColor('#000000');
+        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
+        if (act.icon) {
+            drawIcon(ctx, act.icon, ax, ay, aw, ah);
+        } else {
+            var am = ctx.measureText(act.label);
+            ctx.fillText(act.label, ax + Math.floor((aw - am.width) / 2),
+                ay + Math.floor((ah - am.height) / 2));
+        }
+        ctx.setColor('#000000');
+        if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
+        ar = ax - GAP;
+    }
+
+    // Title centered in the band left of the strip (drawHeader's rule, redone
+    // here because the strip it reserved is not the one that got drawn).
+    var bandL = headerBackRight(ctx, env) + GAP;  // sets FONT.back, so re-set below
+    ctx.setFont(FONT.title);
+    var bandW = Math.max(0, ar - bandL);
+    var titleText = truncateText(ctx, title, bandW);
+    var tm = ctx.measureText(titleText);
+    ctx.setColor('#000000');
+    ctx.fillText(titleText, bandL + Math.floor((bandW - tm.width) / 2), slot.y);
+    return headerY;
 }
 
 function showTerminalPager(env, s) {
@@ -760,7 +822,14 @@ function showTerminalPager(env, s) {
 function drawHeaderMenu(ctx, env, acts, headerY) {
     var W = env.w;
     env.hitZone(0, 0, W, env.h, 'menu_scrim');
-    var rowH = 52, menuW = 220, pad = GAP;
+    // Rows are touch targets: at least uiTouchSize tall, and wide enough for
+    // the labels at the current scale (600x800 keeps the old 52/220).
+    ctx.setFont(FONT.body);
+    var labelW = 0;
+    for (var mi = 0; mi < acts.length; mi++) labelW = Math.max(labelW, ctx.measureText(acts[mi].label).width);
+    var rowH = Math.max(52, headerActionH(env));
+    var menuW = Math.max(220, Math.ceil(labelW) + PAD * 2);
+    var pad = GAP;
     var menuH = acts.length * rowH + pad * 2;
     var mx = W - PAD - menuW, my = headerY;
     ctx.setColor('#FFFFFF'); ctx.fillRect(mx, my, menuW, menuH);
@@ -1472,9 +1541,8 @@ module.exports = {
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);
         if (!overflow) s.menuOpen = false;
-        var headerY = drawHeader(ctx, env, title, {
-            actions: overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts
-        });
+        var headerY = drawTerminalHeader(ctx, env, title,
+            overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;

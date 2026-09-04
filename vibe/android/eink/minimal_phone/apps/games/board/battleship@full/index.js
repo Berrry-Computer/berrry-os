@@ -714,8 +714,11 @@ module.exports = {
       var py = footerY;
       if (s.placeIdx < SHIPS.length) {
         var ps = SHIPS[s.placeIdx];
-        py = textLine(ctx, 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
-                      (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate', PAD, py + 14, FONT.body);
+        // Ellipsize: at 2.6x the full hint ran off the right edge.
+        ctx.setFont(FONT.body);
+        var hint = 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
+                   (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate';
+        py = textLine(ctx, truncateText(ctx, hint, W - PAD * 2), PAD, py + 14, FONT.body);
       }
       ctx.setFont(FONT.body);
       fitButton(ctx, env, 'Auto-Place', PAD, py, 'auto_place');
@@ -736,19 +739,33 @@ module.exports = {
 
     var rx = PAD + miniW + GAP * 2;     // right column x
     var ry = footerY;
+    var colW = Math.max(BTN_H, W - PAD - rx);
 
-    // View toggle tabs (sized to their labels)
+    // Controls are laid out from measured label widths: the [Target]/[Fleet]
+    // view tabs on the left of the column, [New Game] right-anchored beside
+    // them when it fits and wrapped to a second row when it does not. It used
+    // to be drawn at W-PAD on the tab row unconditionally, so on a scaled
+    // display it landed on top of [Fleet].
     ctx.setFont(FONT.body);
-    var tab1 = fitButton(ctx, env, 'Target', rx, ry, 'view_target', { filled: bigIsTarget });
-    fitButton(ctx, env, 'Fleet', rx + tab1.w + GAP, ry, 'view_fleet', { filled: !bigIsTarget });
+    var wT = buttonWidth(ctx, 'Target') + GAP;
+    var wF = buttonWidth(ctx, 'Fleet') + GAP;
+    var wN = Math.min(buttonWidth(ctx, 'New Game') + GAP, colW);
+    drawButton(ctx, env, 'Target', rx, ry, wT, BTN_H, 'view_target', { filled: bigIsTarget });
+    drawButton(ctx, env, 'Fleet', rx + wT + GAP, ry, wF, BTN_H, 'view_fleet', { filled: !bigIsTarget });
+    var tabsRight = rx + wT + GAP + wF;
+    var newX = rx + colW - wN;
     ry += BTN_H + GAP;
+    if (newX >= tabsRight + GAP * 2) {
+      drawButton(ctx, env, 'New Game', newX, footerY, wN, BTN_H, 'new_game', {});
+    } else {
+      drawButton(ctx, env, 'New Game', rx, ry, wN, BTN_H, 'new_game', {});
+      ry += BTN_H + GAP;
+    }
 
     if (isOver) {
       ry = textLine(ctx, s.winner === 'player' ? 'YOU WIN!' : 'YOU LOSE', rx, ry, FONT.title);
       var acc = s.shots > 0 ? '  ' + Math.round(s.hits * 100 / s.shots) + '%' : '';
       textLine(ctx, 'Shots ' + s.shots + '  Hits ' + s.hits + acc, rx, ry, FONT.small);
-      ctx.setFont(FONT.body);
-      fitButton(ctx, env, 'New Game', W - PAD, footerY, 'new_game', {}, 'right');
       return;
     }
 
@@ -774,9 +791,6 @@ module.exports = {
       ry = textLine(ctx, 'Incoming enemy shots shown here.', rx, ry, FONT.small);
       textLine(ctx, 'Tap [Target] to fire back.', rx, ry, FONT.small);
     }
-
-    ctx.setFont(FONT.body);
-    fitButton(ctx, env, 'New Game', W - PAD, footerY, 'new_game', {}, 'right');
   },
 
   destroy(env) {}

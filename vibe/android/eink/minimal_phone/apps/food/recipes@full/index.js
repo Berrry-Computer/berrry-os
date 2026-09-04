@@ -74,37 +74,82 @@ function renderEmbedded(ctx, env, recipes) {
 }
 
 // ── list view ──────────────────────────────────────────────────────────────
+// A recipes/ dir usually holds one or two files, so the list is mostly empty
+// space. Rows are a single fixed-height touch target with a rule under each,
+// and a hint is docked at the bottom of the list area: the gap then reads as
+// "this is the whole list" rather than "the screen failed to draw".
+var LIST_HINT = 'Drop .md/.json recipes into vibe/data/recipes/';
+
 function renderList(ctx, env, recipes) {
   var y = drawHeader(ctx, env, 'Recipes');
   var W = env.w, H = env.h;
+  var hintH = FONT.small + GAP * 2;
+  var hintY = H - PAD - FONT.small;
+
+  ctx.setColor('#000000');
+
   if (!recipes.length) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.body);
-    ctx.fillText('No recipes in vibe/data/recipes/', PAD, y + GAP);
+    ctx.setFont(FONT.body);
+    var boxTop = y, boxH = H - y - PAD;
+    centerText(ctx, 'No recipes yet', boxTop + Math.floor(boxH / 2) - FONT.body, W);
+    drawHint(ctx, W, boxTop + Math.floor(boxH / 2) + GAP);
     return;
   }
-  var rowH = uiTouchSize(env, 92, { min: 90, max: 160 });
+
+  var rowH = uiTouchSize(env, 56, { min: 56, max: 96 });
+  var ruleH = uiControlStroke(env);
+  var listY = y + GAP;
+  var listH = H - listY - hintH - uiPagerHeight(env);
+
+  // drawHeader already rules the top edge; rows only carry their own.
   pageList(ctx, env, {
     items: recipes,
-    y: y,
-    h: H - y - PAD,
+    y: listY,
+    h: listH,
     rowH: rowH,
     stateKey: 'listScroll',
     managed: true,
     renderItem: function (i, x, ry, w) {
       var r = recipes[i];
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.title);
-      ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - PAD), x, ry + 8);
+      var id = 'open:' + r.slug;
+      var pressed = env.input.pressed === id;
+      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor('#FFFFFF'); }
+
+      // Title left, meta right, both on the one line the row height allows.
       ctx.setFont(FONT.small);
       var meta = [];
       if (r.servings) meta.push(r.servings);
       if (r.steps) meta.push(r.steps.length + ' steps');
-      ctx.fillText(truncateText(ctx, meta.join('  •  '), w - PAD), x, ry + 8 + FONT.title + 6);
-      ctx.setLineWidth(RULE);
-      ctx.fillRect(x, ry + rowH - RULE, w, RULE);
-      env.hitZone(x, ry, w, rowH - 4, 'open:' + r.slug);
+      var metaTxt = meta.join('  •  ');
+      var metaTW = metaTxt ? ctx.measureText(metaTxt).width : 0;
+      var metaW = metaTxt ? metaTW + GAP * 2 : 0;
+      if (metaTxt) {
+        ctx.fillText(metaTxt, x + w - metaTW, ry + Math.floor((rowH - ruleH - FONT.small) / 2));
+      }
+
+      ctx.setFont(FONT.body);
+      ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - metaW),
+                   x, ry + Math.floor((rowH - ruleH - FONT.body) / 2));
+
+      if (pressed) ctx.setColor('#000000');
+      ctx.fillRect(x, ry + rowH - ruleH, w, ruleH);
+      env.hitZone(x, ry, w, rowH, id);
     }
   });
+
+  ctx.setColor('#000000');
+  drawHint(ctx, W, hintY);
+}
+
+// The hint is a path, so it cannot be wrapped or elided without becoming
+// useless; step the font down until it fits the width instead.
+function drawHint(ctx, W, y) {
+  var sizes = [FONT.small, FONT.tiny];
+  for (var i = 0; i < sizes.length; i++) {
+    ctx.setFont(sizes[i]);
+    if (ctx.measureText(LIST_HINT).width <= W - PAD * 2 || i === sizes.length - 1) break;
+  }
+  centerText(ctx, LIST_HINT, y, W);
 }
 
 // ── process matrix (the layout from the source photo) ───────────────────────

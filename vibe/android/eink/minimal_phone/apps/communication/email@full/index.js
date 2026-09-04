@@ -149,7 +149,7 @@ module.exports = {
       s.setupField = (s.setupField + 1) % fields.length;
     }
 
-    var fieldH = 48;
+    var fieldH = uiTouchSize(env, 48);
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
       var focused = s.setupField === i;
@@ -408,6 +408,14 @@ module.exports = {
   _renderCompose: function(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
+    // A soft keyboard eats the bottom of the screen on touch-only devices; keep
+    // the body box and the Send button above it (same rule as notes/habits).
+    var keyboardInset = (env.system && env.system.keyboardInset) || 0;
+    if (!keyboardInset && env.system && env.system.keyboardVisible &&
+        env.system.hardwareKeyboard === false) {
+      keyboardInset = Math.floor(H * 0.4);
+    }
+    H -= Math.max(0, Math.min(Math.floor(H * 0.6), keyboardInset));
 
     // Back -> inbox is handled in onInput (only a claim there stops the pop).
 
@@ -476,52 +484,64 @@ module.exports = {
       ctx.fillText('Sending...', W - PAD - 80, ly.y - GAP);
     }
 
-    var fieldH = 48;
+    // Touch-sized fields: a flat 48 stayed 48 raw pixels while PAD/GAP/FONT
+    // were dpi-scaled, so on a 1084x2412 panel the boxes were ~15px slivers.
+    var fieldH = uiTouchSize(env, 48);
     ctx.setFont(FONT.body);
-    ctx.fillText('To:', PAD, ly.y + (fieldH - FONT.body) / 2);
-    var labelW = ctx.measureText('To:').width + GAP;
+    var lm = ctx.measureText('Mg');
+    // One label column: To: and Subj: share the widest label's width so the
+    // two field boxes start at the same x.
+    var labelW = Math.max(ctx.measureText('To:').width, ctx.measureText('Subj:').width) + GAP;
+    var fieldX = PAD + labelW;
+    var fieldW = W - PAD * 2 - labelW;
+
+    ctx.fillText('To:', PAD, ly.y + Math.floor((fieldH - lm.height) / 2));
     var toField = inputField(ctx, env, s, 'composeTo', {
       id: 'field_to',
       focusKey: 'composeFocus',
       focusValue: 'to',
-      x: PAD + labelW,
+      x: fieldX,
       y: ly.y,
-      w: W - PAD * 2 - labelW,
+      w: fieldW,
       h: fieldH,
+      lineWidth: RULE,
       placeholder: 'recipient'
     });
-    if (toField.submitted) s.composeFocus = 'subject';
+    // Advance one field per Enter: setting focus here used to let the subject
+    // field consume the same keypress and jump straight past it to the body.
+    var advanced = false;
+    if (toField.submitted) { s.composeFocus = 'subject'; advanced = true; }
     ly.advance(fieldH + GAP);
 
-    ctx.fillText('Subj:', PAD, ly.y + (fieldH - FONT.body) / 2);
-    labelW = ctx.measureText('Subj:').width + GAP;
+    ctx.setFont(FONT.body);
+    ctx.fillText('Subj:', PAD, ly.y + Math.floor((fieldH - lm.height) / 2));
     var subjectField = inputField(ctx, env, s, 'composeSubject', {
       id: 'field_subject',
       focusKey: 'composeFocus',
       focusValue: 'subject',
-      x: PAD + labelW,
+      x: fieldX,
       y: ly.y,
-      w: W - PAD * 2 - labelW,
+      w: fieldW,
       h: fieldH,
+      lineWidth: RULE,
       placeholder: 'subject'
     });
-    if (subjectField.submitted) s.composeFocus = 'body';
+    if (subjectField.submitted && !advanced) s.composeFocus = 'body';
     ly.advance(fieldH + GAP);
 
     ly.rule(ctx, W - PAD * 2, PAD);
 
-    var sendBtnH = 48;
+    var sendBtnH = uiTouchSize(env, 48);
     var bodyTop = ly.y;
     var bodyH = H - ly.y - sendBtnH - PAD * 2;
 
-    ctx.setLineWidth(uiControlStroke(env));
+    ctx.setLineWidth(RULE);
     ctx.strokeRect(PAD, bodyTop, W - PAD * 2, bodyH);
     ctx.setLineWidth(1);
     env.hitZone(PAD, bodyTop, W - PAD * 2, bodyH, 'field_body');
 
     var lines = s.composeLines || [''];
     ctx.setFont(FONT.body);
-    var lm = ctx.measureText('Mg');
     var lineH = lm.height + 4;
     var visLines = Math.floor((bodyH - GAP * 2) / lineH);
 

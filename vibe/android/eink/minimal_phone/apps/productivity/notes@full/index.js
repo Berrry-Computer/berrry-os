@@ -147,8 +147,21 @@ module.exports = {
       h: fieldH,
       focused: true,
       managed: true,
-      placeholder: 'Search or create...'
+      placeholder: 'New note or search...'
     })
+
+    // The field is permanently focused, and drawTextField only paints its
+    // placeholder while unfocused -- so an empty field showed as a bare box.
+    // Draw the hint here, clear of the caret.
+    if (!s.query) {
+      var hint = 'New note or search...'
+      ctx.setFont(FONT.body)
+      var hm = ctx.measureText(hint)
+      ctx.setAlpha(0.45)
+      ctx.fillText(hint, PAD + GAP * 2, fy + Math.floor((fieldH - hm.height) / 2))
+      ctx.setAlpha(1)
+      ctx.setColor('#000000')
+    }
 
     ly.gap(GAP * 2)
 

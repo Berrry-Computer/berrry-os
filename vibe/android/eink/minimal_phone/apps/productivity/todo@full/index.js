@@ -124,8 +124,11 @@ module.exports = {
       return;
     }
 
+    // Full-screen rows are a touch target, not a text line: the row height sets
+    // the checkbox size and the delete column keeps its own >= 72px lane so the
+    // two never share a tap.
     var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 })
-                       : uiTouchSize(env, 48, { min: 44, max: 96 });
+                       : uiTouchSize(env, 56, { min: 56, max: 112 });
     var availH = H - ly.y - (compact ? PAD : PAD * 2);
     var maxRows = Math.max(1, Math.floor(availH / rowH));
     var listCount = Math.min(items.length, maxRows);
@@ -137,11 +140,14 @@ module.exports = {
       scroll = s.scroll;
     }
 
-    var checkSize = uiTouchSize(env, compact ? 44 : 38, {
-      min: compact ? 40 : 36,
-      max: compact ? 56 : 46
-    });
-    var delSize = uiTouchSize(env, 40, { min: 40, max: 80 });
+    var checkSize = compact
+      ? uiTouchSize(env, 44, { min: 40, max: 56 })
+      : Math.max(34, Math.min(rowH - GAP * 2, Math.round(rowH * 0.6)));
+    // Delete lane: a full-height column at least 72px wide, with a modest glyph
+    // centered in it (the old 40px square was both target and glyph).
+    var delW = uiTouchSize(env, 72, { min: 72, max: 128 });
+    var delIcon = uiIconSize(env, 28, { min: 24 });
+    var delX = W - PAD - delW;
 
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < listCount && vi + scroll < items.length; vi++) {
@@ -161,26 +167,26 @@ module.exports = {
         ctx.drawLine(checkX + inset, midY, checkX + kink, checkY + checkSize - inset);
         ctx.drawLine(checkX + kink, checkY + checkSize - inset, checkX + checkSize - inset, checkY + inset);
       }
-      env.hitZone(0, iy, W, rowH, 'toggle:' + it.id);
+      env.hitZone(0, iy, compact ? W : delX, rowH, 'toggle:' + it.id);
 
       // Text
       ctx.setFont(compact ? FONT.small : FONT.body);
       var tm = ctx.measureText('Mg');
       var textX = checkX + checkSize + GAP;
-      var textRight = compact ? W - PAD : W - PAD - delSize - GAP;
+      var textRight = compact ? W - PAD : delX - GAP;
       var label = truncateText(ctx, it.text, textRight - textX);
       ctx.fillText(label, textX, midY - Math.floor(tm.height / 2));
       // Strikethrough when done
       if (it.done) {
         var sm = ctx.measureText(label);
-        ctx.fillRect(textX, midY, sm.width, 1);
+        ctx.fillRect(textX, midY, sm.width, Math.max(1, uiControlStroke(env)));
       }
 
       // Delete (full mode only)
       if (!compact) {
-        var dx = W - PAD - delSize;
-        var dy = midY - Math.floor(delSize / 2);
-        drawIconButton(ctx, env, 'close', dx, dy, delSize, delSize, 'del:' + it.id, { ghost: true });
+        drawIcon(ctx, 'close', delX + Math.floor((delW - delIcon) / 2),
+                 midY - Math.floor(delIcon / 2), delIcon, delIcon);
+        env.hitZone(delX, iy, delW, rowH, 'del:' + it.id);
       }
     }
     ctx.unclip();

@@ -279,11 +279,15 @@ function calcAccuracy() {
 
 // ── Rendering helpers ───────────────────────────────────────────────
 
-function drawHpBar(ctx, x, y, w, h, cur, max) {
+function drawHpBar(ctx, env, x, y, w, h, cur, max) {
   ctx.setColor('#000000');
+  // A 1px outline is invisible on e-ink; the bar has to be drawn with the
+  // same weight as every other rule on the screen.
+  ctx.setLineWidth(uiControlStroke(env));
   ctx.strokeRect(x, y, w, h);
+  ctx.setLineWidth(1);
   if (max > 0) {
-    var filled = Math.round(w * Math.max(0, cur) / max);
+    var filled = Math.round(w * Math.max(0, Math.min(cur, max)) / max);
     ctx.fillRect(x, y, filled, h);
   }
 }
@@ -297,31 +301,62 @@ function drawEnemyArt(ctx, enemy, cx, y) {
   }
 }
 
+// Height of one enemy-art block, so the caller can reserve exactly that.
+function enemyArtHeight(enemy) {
+  return enemy.art.length * (FONT.small + 4);
+}
+
+// Draws the target word as letter cells: typed letters filled, untyped
+// letters underlined. Everything is measured, so nothing is drawn on top of
+// the caller's next row. Returns the block height.
 function drawWordDisplay(ctx, env, word, typed, cx, y) {
-  // Draw underscores and highlight typed letters
   ctx.setFont(FONT.heading);
-  var charW = 0;
   var sample = ctx.measureText('W');
-  charW = sample.width;
-  var totalW = word.length * (charW + 4);
-  var startX = cx - totalW / 2;
+  var charW = sample.width;
+  var chH = sample.height;
+  var gap = Math.max(4, Math.round(charW * 0.3));
+  var pad = Math.max(2, Math.round(charW * 0.15));
+  var totalW = word.length * (charW + gap) - gap;
+  var startX = Math.round(cx - totalW / 2);
+  var underline = Math.max(RULE, 2);
 
   for (var i = 0; i < word.length; i++) {
-    var lx = startX + i * (charW + 4);
+    var lx = startX + i * (charW + gap);
     var ch = word[i];
+    var m = ctx.measureText(ch);
+    var tx = lx + Math.floor((charW - m.width) / 2);
     if (i < typed.length) {
-      // Typed correctly (we only advance on correct)
       ctx.setColor('#000000');
-      ctx.fillRect(lx - 2, y - FONT.title - 2, charW + 6, FONT.title + 10);
+      ctx.fillRect(lx - pad, y - pad, charW + pad * 2, chH + pad * 2);
       ctx.setColor('#FFFFFF');
-      ctx.fillText(ch, lx, y);
+      ctx.fillText(ch, tx, y);
+      ctx.setColor('#000000');
     } else {
       ctx.setColor('#000000');
-      ctx.fillText(ch, lx, y);
-      // Underline
-      ctx.fillRect(lx - 1, y + 4, charW + 4, 2);
+      ctx.fillText(ch, tx, y);
+      ctx.fillRect(lx, y + chH + pad, charW, underline);
     }
   }
+  return chH + pad * 2 + underline;
+}
+
+// Only hosts that can actually put a keyboard on screen: the Kindle overlay
+// and a touch-only Android phone. The Minimal Phone has physical keys and
+// must not lose a third of the battle screen to an IME that never appears.
+function softKeyboardHost(env) {
+  var sys = env.system || {};
+  if (sys.hardwareKeyboard === false) return true;
+  if (env.capabilities && env.capabilities.overlayKeyboard) return true;
+  return !!sys.keyboardVisible;
+}
+
+// How much of the bottom a keyboard owns. Uses the host's measured inset once
+// it reports one, and an estimate on the frame that first asks for it.
+function keyboardInset(env) {
+  var sys = env.system || {};
+  var inset = sys.keyboardInset || 0;
+  if (!inset && softKeyboardHost(env)) inset = Math.round(env.h * 0.36);
+  return Math.max(0, Math.min(Math.round(env.h * 0.5), inset));
 }
 
 // ── Screens ─────────────────────────────────────────────────────────
@@ -377,13 +412,58 @@ function renderCombat(ctx, env) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
   var W = env.w;
+  var H = env.h;
   var now = Date.now();
-  var ly = layoutY(PAD);
+
+  // Typing is the whole game, so the keyboard is up for as long as the battle
+  // is. Visibility is a per-frame assertion on both hosts, hence every frame.
+  if (softKeyboardHost(env) && env.showKeyboard) env.showKeyboard('text');
+  var bottomY = H - keyboardInset(env);
+
+  // ── Bottom stats, laid out upward from the first row a keyboard covers.
+  // These were placed at a hardcoded 110px from env.h, which put the WPM line
+  // half off the bottom of a 600x800 screen.
+  ctx.setFont(FONT.small);
+  var lineH = ctx.measureText('Wg').height;
+  var hpLabelW = Math.max(ctx.measureText('HP').width, ctx.measureText('XP').width) + GAP;
+  var hpValueW = ctx.measureText(env.state.maxHp + '/' + env.state.maxHp).width + GAP;
+  var barH = Math.max(RULE * 4, Math.round(lineH * 0.6));
+  var rowH = Math.max(lineH, barH);
+
+  var wpmY = bottomY - PAD - lineH;
+  var statY = wpmY - GAP - lineH;
+  var xpY = statY - GAP - rowH;
+  var hpY = xpY - GAP - rowH;
+  var statsRuleY = hpY - GAP - RULE;
+
+  ctx.setColor('#000000');
+  ctx.fillRect(0, statsRuleY, W, RULE);
+
+  var barRow = layoutX(PAD, W - PAD * 2).split([hpLabelW, -1, hpValueW], GAP);
+  var statCols = layoutX(PAD, W - PAD * 2).cols(3);
+
+  ctx.setFont(FONT.small);
+  ctx.fillText('HP', barRow[0].x, hpY + Math.floor((rowH - lineH) / 2));
+  drawHpBar(ctx, env, barRow[1].x, hpY + Math.floor((rowH - barH) / 2), barRow[1].w, barH,
+            env.state.hp, env.state.maxHp);
+  ctx.fillText(env.state.hp + '/' + env.state.maxHp, barRow[2].x, hpY + Math.floor((rowH - lineH) / 2));
+
+  var xpNeeded = xpForLevel(env.state.level);
+  ctx.fillText('XP', barRow[0].x, xpY + Math.floor((rowH - lineH) / 2));
+  drawHpBar(ctx, env, barRow[1].x, xpY + Math.floor((rowH - barH) / 2), barRow[1].w, barH,
+            env.state.xp, xpNeeded);
+  ctx.fillText(env.state.xp + '/' + xpNeeded, barRow[2].x, xpY + Math.floor((rowH - lineH) / 2));
+
+  ctx.fillText('Lv ' + env.state.level, statCols[0].x, statY);
+  ctx.fillText('ATK ' + env.state.atk, statCols[1].x, statY);
+  ctx.fillText('Gold ' + env.state.gold, statCols[2].x, statY);
+  ctx.fillText('WPM:' + calcWpm() + '  Acc:' + calcAccuracy() + '%', PAD, wpmY);
 
   // ── Header area ──
+  var ly = layoutY(PAD);
   ctx.setColor('#000000');
   ctx.setFont(FONT.small);
-  var ry = ly.reserve(FONT.small);
+  var ry = ly.reserve(lineH);
   ctx.fillText('Wave ' + env.state.wave, PAD, ry);
   var remaining = _waveEnemies.length + (_enemy ? 1 : 0);
   rightText(ctx, 'Enemies: ' + remaining, ry, W);
@@ -392,14 +472,13 @@ function renderCombat(ctx, env) {
 
   if (!_enemy) {
     ctx.setFont(FONT.body);
-    ctx.fillText('Preparing...', PAD, ly.y + 40);
+    ctx.fillText('Preparing...', PAD, ly.y + GAP * 2);
     return;
   }
 
   // ── Enemy art ──
-  ly.gap(10);
-  var artH = _enemy.art.length * (FONT.small + 4);
-  var artY = ly.reserve(artH);
+  ly.gap(GAP);
+  var artY = ly.reserve(enemyArtHeight(_enemy));
   drawEnemyArt(ctx, _enemy, cx, artY);
   ly.gap();
 
@@ -408,23 +487,26 @@ function renderCombat(ctx, env) {
   ly.text(ctx, _enemy.name, {center: W});
   ly.gap();
 
-  // ── HP bar with text below ──
-  var barH = 14;
-  var barY = ly.reserve(barH);
-  drawHpBar(ctx, cx - 100, barY, 200, barH, _enemy.hp, _enemy.maxHp);
+  // ── Enemy HP bar with text below ──
+  var enemyBarH = Math.max(RULE * 5, Math.round(lineH * 0.9));
+  var enemyBarW = Math.min(Math.round(W * 0.5), W - PAD * 2);
+  var barY = ly.reserve(enemyBarH);
+  drawHpBar(ctx, env, cx - enemyBarW / 2, barY, enemyBarW, enemyBarH, _enemy.hp, _enemy.maxHp);
   ly.gap(2);
   ctx.setFont(FONT.small);
   ly.text(ctx, _enemy.hp + '/' + _enemy.maxHp, {center: W});
   ly.gap();
 
-  // ── Enemy attack timer ──
+  // ── Enemy attack timer ── (a 6px-tall bar; 1px read as a hairline)
   var elapsed = now - _lastAttackMs;
   var timerFrac = Math.min(1, elapsed / ATTACK_INTERVAL);
-  var timerW = 160;
-  var timerH = 6;
+  var timerW = Math.min(Math.round(W * 0.4), W - PAD * 2);
+  var timerH = Math.max(RULE * 3, Math.round(lineH * 0.45));
   var timerY = ly.reserve(timerH);
   ctx.setColor('#000000');
+  ctx.setLineWidth(uiControlStroke(env));
   ctx.strokeRect(cx - timerW / 2, timerY, timerW, timerH);
+  ctx.setLineWidth(1);
   if (timerFrac > 0.75) {
     ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), timerH);
   } else {
@@ -439,53 +521,37 @@ function renderCombat(ctx, env) {
   // ── Separator ──
   ly.rule(ctx, W);
 
-  // ── Word display (centered in remaining space above stats) ──
-  var statsHeight = 110; // reserved for bottom stats
-  var wordAreaTop = ly.y;
-  var wordAreaBot = env.h - statsHeight;
-  var wordY = wordAreaTop + Math.floor((wordAreaBot - wordAreaTop) / 2);
-  drawWordDisplay(ctx, env, _word, _typed, cx, wordY);
-
-  // ── Result message ──
-  if (_resultMsg && now < _resultMs) {
-    ctx.setFont(FONT.body);
-    ctx.setColor('#000000');
-    centerText(ctx, _resultMsg, wordY + 50, W);
-  }
-
-  // ── Bottom stats ──
-  var sly = layoutY(env.h - statsHeight);
-  ctx.setColor('#000000');
-  sly.rule(ctx, W);
-  sly.gap(2);
-
+  // ── Word / input row, then the battle log on its own line below it.
+  // The word used to be centred in "whatever is left", which on a short screen
+  // put it back over the separator above and under the log message.
+  var bandTop = ly.y;
+  var bandBot = statsRuleY - GAP;
+  ctx.setFont(FONT.heading);
+  var wordH = ctx.measureText('Wg').height + Math.max(2, RULE) + Math.max(4, RULE * 2);
   ctx.setFont(FONT.small);
-  var barRow = layoutX(PAD, W - PAD * 2).split([30, -1, 60]);
-  var statCols = layoutX(PAD, W - PAD * 2).cols(3);
+  var boxPad = GAP;
+  var boxH = wordH + boxPad * 2;
+  var logH = lineH + GAP;
+  var blockH = boxH + GAP + logH;
+  var boxY = bandTop + Math.max(0, Math.floor((bandBot - bandTop - blockH) / 2));
+  if (boxY + blockH > bandBot) boxY = Math.max(bandTop, bandBot - blockH);
 
-  // HP bar
-  var hpY = sly.reserve(FONT.small);
-  ctx.fillText('HP', barRow[0].x, hpY);
-  drawHpBar(ctx, barRow[1].x, hpY + 2, barRow[1].w, 12, env.state.hp, env.state.maxHp);
-  ctx.fillText(env.state.hp + '/' + env.state.maxHp, barRow[2].x, hpY);
-  sly.gap(4);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(uiControlStroke(env));
+  ctx.strokeRect(PAD, boxY, W - PAD * 2, boxH);
+  ctx.setLineWidth(1);
+  drawWordDisplay(ctx, env, _word, _typed, cx, boxY + boxPad);
+  // Tapping the word row brings a dismissed keyboard back.
+  env.hitZone(PAD, boxY, W - PAD * 2, boxH, 'word_row');
 
-  // XP bar
-  var xpNeeded = xpForLevel(env.state.level);
-  var xpY = sly.reserve(FONT.small);
-  ctx.fillText('XP', barRow[0].x, xpY);
-  drawHpBar(ctx, barRow[1].x, xpY + 2, barRow[1].w, 8, env.state.xp, xpNeeded);
-  sly.gap();
-
-  // Stat row
-  var stY = sly.reserve(FONT.small);
-  ctx.fillText('Lv ' + env.state.level, statCols[0].x, stY);
-  ctx.fillText('ATK ' + env.state.atk, statCols[1].x, stY);
-  ctx.fillText('Gold ' + env.state.gold, statCols[2].x, stY);
-  sly.gap(4);
-
-  // WPM row
-  ctx.fillText('WPM:' + calcWpm() + ' Acc:' + calcAccuracy() + '%', PAD, sly.y);
+  // ── Battle log, below the box and never inside it ──
+  ctx.setFont(FONT.small);
+  ctx.setColor('#000000');
+  if (_resultMsg && now < _resultMs) {
+    centerText(ctx, _resultMsg, boxY + boxH + GAP, W);
+  } else if (softKeyboardHost(env)) {
+    centerText(ctx, 'Type the word to attack', boxY + boxH + GAP, W);
+  }
 }
 
 function renderShop(ctx, env) {
@@ -509,7 +575,10 @@ function renderShop(ctx, env) {
   // Rows were a flat 46px tall on a 56px pitch, so at Kindle button height they
   // overlapped each other; the '(need Ng)' hint was placed at a hardcoded 70px
   // from the right edge and ran off the screen.
-  var btnH = uiTouchSize(env, 46, { min: 46, max: 80 });
+  // drawButton silently grows a button to fit its label (max(48, FONT.body +
+  // PAD)); advancing by the *requested* height then left the last rows almost
+  // touching. Reserve the height drawButton will actually use.
+  var btnH = Math.max(uiTouchSize(env, 46, { min: 46, max: 80 }), 48, FONT.body + PAD);
   var btnY = y + Math.round(FONT.body * 2.2) + GAP;
   for (var i = 0; i < _shopOptions.length; i++) {
     var opt = _shopOptions[i];
@@ -521,7 +590,7 @@ function renderShop(ctx, env) {
     if (!opt.available) label += ' — need ' + opt.cost + 'g';
     var opts = opt.available ? {filled: opt.id === 'skip'} : {};
     drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, btnH, 'shop_' + opt.id, opts);
-    btnY += btnH + GAP;
+    btnY += btnH + GAP + RULE;
   }
 
   // Player stats recap
@@ -667,6 +736,10 @@ module.exports = {
 
     // ── Combat screen ──
     if (env.state.screen === 'combat') {
+      if (env.input.hit === 'word_row') {
+        if (env.showKeyboard) env.showKeyboard('text');
+        return claimed();
+      }
       if (!_enemy) return false;   // render spawns; nothing to type at yet
 
       // Keyboard typing. The gate used to be `if (key && ...)`, but the
@@ -736,6 +809,10 @@ module.exports = {
   render: function(ctx, env) {
     var now = Date.now();
 
+    // The keyboard belongs to the battle screen only; every other screen is
+    // buttons, and on the Kindle a stale overlay would cover them.
+    if (env.state.screen !== 'combat' && env.hideKeyboard) env.hideKeyboard();
+
     if (env.state.screen === 'title') { renderTitle(ctx, env); return; }
     if (env.state.screen === 'dead')  { renderDead(ctx, env); return; }
     if (env.state.screen === 'shop') {
@@ -782,6 +859,7 @@ module.exports = {
 
   destroy: function(env) {
     env.cancelTimers();
+    if (env.hideKeyboard) env.hideKeyboard();
     _enemy = null;
     _waveEnemies = [];
     _shopOptions = null;

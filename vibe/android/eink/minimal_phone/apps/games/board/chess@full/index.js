@@ -666,23 +666,47 @@ module.exports = {
     // Header — New Game lives as a header action (top-right)
     var y = drawHeader(ctx, env, 'Chess', { action: { label: 'New Game', id: 'newgame' } });
 
+    // drawHeader lays its action out in a band FONT.back+14 tall -- 32px on the
+    // phone, ~61px on a 2.6x display, both under the 48dp touch minimum. Keep
+    // the drawn look and re-register the same rect as a uiTouchSize-tall zone
+    // (a later zone wins the hit test, and the board zones below win back the
+    // squares this may overhang).
+    ctx.setFont(FONT.back);
+    var actW = Math.ceil(ctx.measureText('New Game').width) + 24;
+    var bandH = FONT.back + 14;
+    var actH = Math.max(bandH, uiTouchSize(env, 48));
+    var actY = Math.max(0, uiHeaderTopInset(env) + PAD - 4 - Math.floor((actH - bandH) / 2));
+    env.hitZone(W - PAD - actW, actY, actW, actH, 'newgame');
+
     // Board layout — footer holds status + captures + keyboard input field
     // (the New Game button moved to the header, freeing vertical room).
     // The board is square, so on a tall panel (1084x2412) it is width-bound and
     // cannot fill the screen. Rather than pinning it to the header and leaving
     // two thirds of the screen blank, take up part of the slack above the board
     // so board + status sit near the optical centre.
+    // Every footer row is reserved up front -- status, captures, the move field
+    // and the message -- so the field can never be pushed off the bottom edge.
+    // It used to be stacked below however many capture lines happened to exist
+    // and was clipped by the screen edge on the phone, taking the "Invalid
+    // move" feedback with it.
     var fileGutter = FONT.small + GAP * 2;          // room for the a..h labels
-    var footerReserve = fileGutter + FONT.body + FONT.small * 3 + GAP * 4;
+    var statusH    = FONT.body + GAP;
+    var capsH      = (FONT.small + 2) * 2;
+    var fieldH     = FONT.body + GAP;
+    var moveH      = FONT.small + 4 + fieldH + GAP;
+    var msgH       = FONT.small + GAP;
+    var footerReserve = fileGutter + GAP + statusH + capsH + moveH + msgH + PAD;
     var rankGutter = FONT.small * 2 + GAP;
     var maxBoardByWidth = W - PAD * 2 - rankGutter; // rank labels + edge padding
-    var maxBoardByHeight = H - y - footerReserve; // status + controls above nav area
-    var boardSize = Math.floor(Math.min(maxBoardByWidth, maxBoardByHeight) / 8) * 8;
+    var availH = Math.max(0, H - y - GAP - footerReserve);
+    var boardSize = Math.floor(Math.min(maxBoardByWidth, availH) / 8) * 8;
     boardSize = Math.max(8 * 40, boardSize);
     var cellSize = boardSize / 8;
     var boardX = Math.floor((W - boardSize) / 2); // centered horizontally
-    var slack = Math.max(0, H - y - GAP - boardSize - footerReserve);
-    var boardY = y + GAP + Math.floor(slack * 0.45);
+    // Centre the board in the band between the header and the footer block. A
+    // square board is width-bound on a tall panel, so without this it sat low
+    // with a screenful of white above it.
+    var boardY = y + GAP + Math.floor(Math.max(0, availH - boardSize) / 2);
     var gridLine = Math.max(2, Math.floor(cellSize * 0.025));
     var pieceLine = Math.max(2, Math.floor(cellSize * 0.03));
     var markLine = Math.max(3, Math.floor(cellSize * 0.045));
@@ -813,42 +837,42 @@ module.exports = {
     }
     ctx.setFont(FONT.body);
     centerText(ctx, statusText, infoY, W);
-    infoY += FONT.body + GAP;
+    infoY += statusH;
 
-    // Captured pieces
-    var capY = infoY;
+    // Captured pieces (two reserved lines, drawn or not)
     ctx.setFont(FONT.small);
     if (s.whiteCaps && s.whiteCaps.length > 0) {
       var capStr = 'White took: ';
       for (var ci=0;ci<s.whiteCaps.length;ci++) capStr += PIECE_LABELS[s.whiteCaps[ci]];
-      ctx.fillText(capStr, PAD, capY);
+      ctx.fillText(capStr, PAD, infoY);
     }
-    capY += FONT.small + 2;
     if (s.blackCaps && s.blackCaps.length > 0) {
       var capStr2 = 'Black took: ';
       for (var ci2=0;ci2<s.blackCaps.length;ci2++) capStr2 += PIECE_LABELS[s.blackCaps[ci2]].toUpperCase();
-      ctx.fillText(capStr2, PAD, capY);
+      ctx.fillText(capStr2, PAD, infoY + FONT.small + 2);
     }
+    infoY += capsH;
 
-    // Input buffer display
-    var inputY = capY + FONT.small + GAP + 4;
-    if (!s.gameOver && s.whiteTurn && (s.keyboardMode || s.inputBuf)) {
+    // Move input — its own reserved row, so it is fully on screen at every
+    // geometry whether or not anything has been typed yet.
+    if (!s.gameOver && s.whiteTurn) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      ctx.fillText('Move:', PAD, inputY);
-      inputY += FONT.small + 4;
-      var fieldH = FONT.body + GAP;
-      ctx.strokeRect(PAD, inputY, Math.round(FONT.body * 9), fieldH);
+      ctx.fillText('Move:', PAD, infoY);
+      var fieldY = infoY + FONT.small + 4;
+      var fieldW = Math.round(FONT.body * 9);
+      ctx.strokeRect(PAD, fieldY, fieldW, fieldH);
       ctx.setFont(FONT.body);
-      ctx.fillText(s.inputBuf + '_', PAD + GAP / 2, inputY + (fieldH - FONT.body) / 2);
-      inputY += fieldH + GAP;
+      var shown = (s.keyboardMode || s.inputBuf) ? s.inputBuf + '_' : 'e2e4 + Enter';
+      ctx.fillText(truncateText(ctx, shown, fieldW - GAP),
+                   PAD + GAP / 2, fieldY + (fieldH - FONT.body) / 2);
     }
+    infoY += moveH;
 
     // Message
     if (s.message) {
       ctx.setFont(FONT.small);
-      centerText(ctx, s.message, inputY, W);
-      inputY += FONT.small + GAP;
+      centerText(ctx, s.message, infoY, W);
     }
 
     // Keep the AI search ticking. This is the one thing render still drives:

@@ -101,7 +101,9 @@ module.exports = {
     var unitBtnW = uiTouchSize(env, 72, { min: 72, max: 96 });
     var chevronSize = uiIconSize(env, 44, { min: 44, max: 56 });
     var labelW = uiSize(112, env, { min: 104, max: 150 });
-    var inputH = uiTouchSize(env, 64, { min: 64, max: 82 });
+    // Field height comes from the touch-size scale, not a fixed 80px slab; the
+    // value itself is vertically centred by drawTextField.
+    var inputH = uiTouchSize(env, 48);
 
     var cat = CATEGORIES[s.catIdx];
     var units = UNITS[cat];
