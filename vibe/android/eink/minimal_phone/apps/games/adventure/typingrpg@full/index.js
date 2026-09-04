@@ -368,11 +368,18 @@ function renderTitle(ctx, env) {
   var cx = env.w / 2;
   ctx.setFont(FONT.hero);
   var m = ctx.measureText('TYPING RPG');
-  ctx.fillText('TYPING RPG', cx - m.width / 2, 150);
+  // The whole block (title, sword, subtitle, stats, two buttons) sits at
+  // 150px on a 600x800 screen; on the tall phones and the Kindle a fixed
+  // top left two thirds of the page blank, so centre it with the same
+  // proportional headroom instead.
+  var blockH = m.height + 6 + Math.round(FONT.body * 2.4) + Math.round(FONT.small * 2.2) +
+               uiTouchSize(env, 50, { min: 50, max: 88 }) * 2 + GAP * 2;
+  var titleY = Math.max(Math.round(env.h * 0.12), Math.round((env.h - blockH) * 0.38));
+  ctx.fillText('TYPING RPG', cx - m.width / 2, titleY);
 
   // Sword underline — anchored below the title text (was a fixed y that
   // sliced through the 42px hero glyphs).
-  var swY = 150 + m.height + 6;
+  var swY = titleY + m.height + 6;
   ctx.setColor('#000000');
   ctx.fillRect(cx - 120, swY, 240, RULE);
   ctx.fillRect(cx + 115, swY - 10, 12, 22);
