@@ -42,6 +42,10 @@ void input_reset_event(InputState* state) {
     state->text_len = 0;
     state->raw_text[0] = '\0';
     state->raw_text_len = 0;
+    state->event_text_start = 0;
+    state->event_raw_text_start = 0;
+    state->event_text_next_start = 0;
+    state->event_raw_text_next_start = 0;
     state->touch.active = 0;
     state->touch.type = NULL;
     state->swipe.active = 0;

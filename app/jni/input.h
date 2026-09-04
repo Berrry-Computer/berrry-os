@@ -52,6 +52,18 @@ typedef struct {
     int text_len;
     char raw_text[1024];
     int raw_text_len;
+    /* onInput() sees only the text that arrived since the previous dispatch.
+     * `text` accumulates for the whole render pulse (the legacy render-time
+     * env.input.text contract), but a burst of keys before a render used to
+     * hand the second dispatch "he" instead of "e". *_start is the suffix
+     * offset used while building event objects for the current dispatch and
+     * the render-time children that follow it; *_next_start is where the next
+     * dispatch begins, advanced after each dispatch, not during it, so the
+     * children rendered in this pulse still see the same suffix. */
+    int event_text_start;
+    int event_raw_text_start;
+    int event_text_next_start;
+    int event_raw_text_next_start;
 
     const char* hit;
     const char* pressed;       // hit zone under finger on DOWN

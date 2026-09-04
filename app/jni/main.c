@@ -955,6 +955,10 @@ static void update_render_after_input(VibeApp* vibe, int default_needs_render) {
     if (dispatch_input_to_on_input_widgets(vibe, default_needs_render)) {
         vibe->needs_render = 1;
     }
+    /* The next dispatch pulse starts where this one's text ends. Children
+     * rendered later in this pulse keep the current *_start (see input.h). */
+    vibe->input.event_text_next_start = vibe->input.text_len;
+    vibe->input.event_raw_text_next_start = vibe->input.raw_text_len;
 }
 
 static void vibe_handle_cmd(struct android_app* app, int32_t cmd) {

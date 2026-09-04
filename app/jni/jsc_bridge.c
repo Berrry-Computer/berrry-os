@@ -4242,6 +4242,18 @@ static JSObjectRef build_input_object(JSCBridge* bridge, WidgetData* wd) {
 
 static JSObjectRef build_input_event_object(JSCBridge* bridge, WidgetData* wd) {
     JSObjectRef event_obj = build_input_object(bridge, wd);
+    InputState* in = bridge->input;
+    /* Per-dispatch text: only what arrived since the previous onInput pulse.
+     * A soft-keyboard hit already resolved its own text above and never goes
+     * through the accumulating buffer, so leave that case alone. */
+    if (!(in->hit && strncmp(in->hit, "kbd:", 4) == 0)) {
+        int ts = in->event_text_start;
+        int rs = in->event_raw_text_start;
+        if (ts < 0 || ts > in->text_len) ts = in->text_len;
+        if (rs < 0 || rs > in->raw_text_len) rs = in->raw_text_len;
+        set_prop_string(bridge->ctx, event_obj, "text", in->text + ts);
+        set_prop_string(bridge->ctx, event_obj, "rawText", in->raw_text + rs);
+    }
     set_prop_string(bridge->ctx, event_obj, "kind", input_kind_from_state(bridge->input));
     return event_obj;
 }
@@ -4961,6 +4973,9 @@ void jsc_begin_input_frame(JSCBridge* bridge) {
 
     InputState* in = bridge ? bridge->input : NULL;
     if (!in) return;
+
+    in->event_text_start = in->event_text_next_start;
+    in->event_raw_text_start = in->event_raw_text_next_start;
 
     /* CANCEL belongs to the owner captured at DOWN, but it is not a new user
      * choice and therefore must not move keyboard focus. */

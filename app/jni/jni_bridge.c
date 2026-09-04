@@ -2786,6 +2786,10 @@ static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
         return;
     }
     input_handle_key(g_ime_input, keycode, scancode, action, meta_state);
+    /* Same pulse the IME commit path raises: without it the key only sets
+     * needs_render, the render resets the input, and a widget that types in
+     * onInput() never sees hardware keys while the soft keyboard is up. */
+    __atomic_store_n(&g_ime_pulse, 1, __ATOMIC_RELEASE);
     if (g_ime_needs_render) *g_ime_needs_render = 1;
     pthread_mutex_unlock(&g_input_mutex);
 }
