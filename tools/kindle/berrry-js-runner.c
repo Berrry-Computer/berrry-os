@@ -50,6 +50,15 @@
  * testbed so one fixture file drives both engines. */
 #include "../../app/testbed/fake_jni_prelude.h"
 
+/* Service stop is SIGTERM. Keep the handler async-signal-safe and let the
+ * interactive loop unwind through its normal persistence/cleanup path. */
+static volatile sig_atomic_t g_stop_requested = 0;
+
+static void request_stop_signal(int signo) {
+    (void)signo;
+    g_stop_requested = 1;
+}
+
 typedef struct ModuleEntry {
     char *path;
     JSValue exports;
@@ -179,6 +188,10 @@ struct berrry_epdc_update_mtk {
 #define DIRTY_TILE 32
 #define MAX_DIRTY_TILES_X 64
 #define MAX_DIRTY_TILES_Y 96
+/* poll() has no portable child-process fd on the Kindle's old kernel. While an
+ * asynchronous eips update is in flight, wake often enough to reap it and
+ * submit any coalesced pixels without adding a visible quarter-second pause. */
+#define REFRESH_CHILD_POLL_MS 20
 
 typedef struct {
     int x0;
@@ -332,6 +345,37 @@ typedef struct TtfFont {
     struct TtfFont *fallback;
 } TtfFont;
 
+enum RenderProfilePhase {
+    RENDER_PHASE_APP = 0,
+    RENDER_PHASE_KEYBOARD,
+    RENDER_PHASE_COUNT
+};
+
+enum RenderProfileOp {
+    RENDER_OP_CLEAR = 0,
+    RENDER_OP_SET_COLOR,
+    RENDER_OP_SET_ALPHA,
+    RENDER_OP_FILL_RECT,
+    RENDER_OP_FILL_ROUND_RECT,
+    RENDER_OP_STROKE_RECT,
+    RENDER_OP_SET_LINE_WIDTH,
+    RENDER_OP_DRAW_LINE,
+    RENDER_OP_FILL_CIRCLE,
+    RENDER_OP_DRAW_CIRCLE,
+    RENDER_OP_FILL_POLYGON,
+    RENDER_OP_SET_FONT,
+    RENDER_OP_MEASURE_TEXT,
+    RENDER_OP_FILL_TEXT,
+    RENDER_OP_FILL_TEXT_ROTATED,
+    RENDER_OP_BLIT_LUMA,
+    RENDER_OP_CLIP,
+    RENDER_OP_UNCLIP,
+    RENDER_OP_HIT_ZONE,
+    RENDER_OP_SHOW_KEYBOARD,
+    RENDER_OP_HIDE_KEYBOARD,
+    RENDER_OP_COUNT
+};
+
 typedef struct {
     unsigned char *base;
     unsigned char *owned;
@@ -383,8 +427,18 @@ typedef struct {
     unsigned char *shadow;
     unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
     int drew_anything;
+    int profile_render;
+    int profile_phase;
+    long long profile_us[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
+    unsigned int profile_calls[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
     int epdc_kind;        /* BERRRY_EPDC_*; probed lazily on first update */
     uint32_t epdc_marker;
+    /* eips is a display worker, not part of the input/render critical path.
+     * Interactive mode keeps at most one child in flight; renders that finish
+     * meanwhile leave their changed tiles in dirty_tiles for the next submit. */
+    int refresh_async;
+    pid_t refresh_pid;
+    long long refresh_started_ms;
     int report_dirty;     /* print the region we would push, for measurement */
     int hot_reload_enabled;
     int hot_reload_interval_ms;
@@ -1459,6 +1513,26 @@ static long long monotonic_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static long long monotonic_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL;
+}
+
+static long long render_profile_start(Runner *r) {
+    return r && r->profile_render ? monotonic_us() : 0;
+}
+
+static void render_profile_finish(Runner *r, enum RenderProfileOp op, long long started_us) {
+    if (!r || !r->profile_render || started_us <= 0 ||
+        r->profile_phase < 0 || r->profile_phase >= RENDER_PHASE_COUNT ||
+        op < 0 || op >= RENDER_OP_COUNT) {
+        return;
+    }
+    r->profile_us[r->profile_phase][op] += monotonic_us() - started_us;
+    r->profile_calls[r->profile_phase][op]++;
 }
 
 static int parse_positive_int(const char *s) {
@@ -3316,6 +3390,7 @@ static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValue
 static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     int gray = 0xff;
     if (argc > 0) {
         const char *s = JS_ToCString(ctx, argv[0]);
@@ -3323,28 +3398,33 @@ static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSV
         JS_FreeCString(ctx, s);
     }
     fill_rect(r, 0, 0, r->width, r->height, gray);
+    render_profile_finish(r, RENDER_OP_CLEAR, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     if (argc > 0) {
         const char *s = JS_ToCString(ctx, argv[0]);
         r->gray = color_to_gray(s);
         JS_FreeCString(ctx, s);
     }
+    render_profile_finish(r, RENDER_OP_SET_COLOR, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_ctx_set_alpha(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     if (argc > 0) {
         double alpha = 1.0;
         JS_ToFloat64(ctx, &alpha, argv[0]);
         r->alpha = clamp_double(alpha, 0.0, 1.0);
     }
+    render_profile_finish(r, RENDER_OP_SET_ALPHA, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3360,9 +3440,11 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     fill_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
               r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
               js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_RECT, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3372,10 +3454,12 @@ static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     fill_round_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                     r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
                     js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0),
                     js_int_arg(ctx, argv, 4, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_ROUND_RECT, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3385,21 +3469,25 @@ static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int arg
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     stroke_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
                 js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_STROKE_RECT, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     if (argc > 0) {
         r->line_width = js_int_arg(ctx, argv, 0, 1);
         if (r->line_width < 1) {
             r->line_width = 1;
         }
     }
+    render_profile_finish(r, RENDER_OP_SET_LINE_WIDTH, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3409,10 +3497,12 @@ static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     draw_line(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
               r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
               r->draw_offset_x + js_int_arg(ctx, argv, 2, 0),
               r->draw_offset_y + js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3422,9 +3512,11 @@ static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int arg
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     fill_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
                 js_int_arg(ctx, argv, 2, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3434,9 +3526,11 @@ static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int arg
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     draw_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
                 js_int_arg(ctx, argv, 2, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_DRAW_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3456,25 +3550,30 @@ static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int ar
     if (len < 6) {
         return JS_UNDEFINED;
     }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     int n = (int)(len / 2);
     int *pts = (int *)malloc((size_t)n * 2 * sizeof(int));
     if (!pts) {
+        render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
         return JS_EXCEPTION;
     }
     for (uint32_t i = 0; i < (uint32_t)n * 2; i++) {
         JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
         JS_ToInt32(ctx, &pts[i], v);
-        pts[i] += (i % 2 == 0) ? runner(ctx)->draw_offset_x : runner(ctx)->draw_offset_y;
+        pts[i] += (i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y;
         JS_FreeValue(ctx, v);
     }
-    fill_polygon(runner(ctx), pts, n, runner(ctx)->gray);
+    fill_polygon(r, pts, n, r->gray);
     free(pts);
+    render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     if (argc > 0) {
         r->font_size = js_int_arg(ctx, argv, 0, 18);
         if (r->font_size < 7) {
@@ -3492,12 +3591,14 @@ static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, 
             JS_FreeCString(ctx, name);
         }
     }
+    render_profile_finish(r, RENDER_OP_SET_FONT, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     const char *s = "";
     if (argc > 0) {
         s = JS_ToCString(ctx, argv[0]);
@@ -3508,6 +3609,7 @@ static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int ar
     if (argc > 0 && s) {
         JS_FreeCString(ctx, s);
     }
+    render_profile_finish(r, RENDER_OP_MEASURE_TEXT, profile_started);
     return obj;
 }
 
@@ -3517,12 +3619,14 @@ static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
         draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
                   r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
         JS_FreeCString(ctx, s);
     }
+    render_profile_finish(r, RENDER_OP_FILL_TEXT, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3532,12 +3636,14 @@ static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, i
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
         draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
                   r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
         JS_FreeCString(ctx, s);
     }
+    render_profile_finish(r, RENDER_OP_FILL_TEXT_ROTATED, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3723,10 +3829,12 @@ static JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc,
     }
 
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     blit_luma_scaled(r, base + offset, sw, sh,
                      r->draw_offset_x + dx, r->draw_offset_y + dy, dw, dh,
                      dither, dither_levels);
     JS_FreeValue(ctx, array_buffer);
+    render_profile_finish(r, RENDER_OP_BLIT_LUMA, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3936,11 +4044,13 @@ static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     r->clip_enabled = 1;
     r->clip_x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0);
     r->clip_y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
     r->clip_w = js_int_arg(ctx, argv, 2, 0);
     r->clip_h = js_int_arg(ctx, argv, 3, 0);
+    render_profile_finish(r, RENDER_OP_CLIP, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3948,7 +4058,10 @@ static JSValue js_ctx_unclip(JSContext *ctx, JSValueConst this_val, int argc, JS
     (void)this_val;
     (void)argc;
     (void)argv;
-    runner(ctx)->clip_enabled = 0;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    r->clip_enabled = 0;
+    render_profile_finish(r, RENDER_OP_UNCLIP, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -3996,27 +4109,34 @@ static void set_system_keyboard_inset(JSContext *ctx, JSValueConst env_obj, int 
 }
 
 static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     JSValue suppressed = JS_GetPropertyStr(ctx, this_val, "_keyboardSuppressed");
     int is_suppressed = JS_ToBool(ctx, suppressed);
     JS_FreeValue(ctx, suppressed);
     if (is_suppressed) {
+        render_profile_finish(r, RENDER_OP_SHOW_KEYBOARD, profile_started);
         return JS_UNDEFINED;
     }
     const char *mode = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
     JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardMode", JS_NewString(ctx, mode && *mode ? mode : "text"));
-    set_system_keyboard_inset(ctx, this_val, keyboard_overlay_inset(runner(ctx)));
+    set_system_keyboard_inset(ctx, this_val, keyboard_overlay_inset(r));
     if (mode) {
         JS_FreeCString(ctx, mode);
     }
+    render_profile_finish(r, RENDER_OP_SHOW_KEYBOARD, profile_started);
     return JS_UNDEFINED;
 }
 
 static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)argc;
     (void)argv;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, this_val, 0);
+    render_profile_finish(r, RENDER_OP_HIDE_KEYBOARD, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -4178,14 +4298,17 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
         return JS_UNDEFINED;
     }
     Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
     const char *id = JS_ToCString(ctx, argv[4]);
     if (!id || !*id) {
         if (id) JS_FreeCString(ctx, id);
+        render_profile_finish(r, RENDER_OP_HIT_ZONE, profile_started);
         return JS_UNDEFINED;
     }
     if (r->hit_zone_count >= MAX_HIT_ZONES) {
         r->hit_zone_dropped++;
         JS_FreeCString(ctx, id);
+        render_profile_finish(r, RENDER_OP_HIT_ZONE, profile_started);
         return JS_UNDEFINED;
     }
 
@@ -4197,6 +4320,7 @@ static JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, 
     snprintf(z->id, sizeof(z->id), "%s", id);
     snprintf(z->owner, sizeof(z->owner), "%s", widget_stack_top(r));
     JS_FreeCString(ctx, id);
+    render_profile_finish(r, RENDER_OP_HIT_ZONE, profile_started);
     return JS_UNDEFINED;
 }
 
@@ -6086,6 +6210,7 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
     int h = r->height;
     int embedded = 0;
     int want_focus = 0;
+    int persistent = 1;
     if (argc >= 2 && JS_IsObject(argv[1])) {
         x = js_object_int_prop(ctx, argv[1], "x", x);
         y = js_object_int_prop(ctx, argv[1], "y", y);
@@ -6097,6 +6222,16 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
         JSValue fo = JS_GetPropertyStr(ctx, argv[1], "focus");
         want_focus = JS_ToBool(ctx, fo);
         JS_FreeValue(ctx, fo);
+        JSValue pv = JS_GetPropertyStr(ctx, argv[1], "persistent");
+        if (!JS_IsUndefined(pv)) {
+            persistent = JS_ToBool(ctx, pv);
+        }
+        JS_FreeValue(ctx, pv);
+    }
+    /* The keyboard is a runtime input device. Even if a caller forgets to
+     * declare the scope, it can never acquire a durable child-state slot. */
+    if (spec && strncmp(spec, "input.keyboard@", strlen("input.keyboard@")) == 0) {
+        persistent = 0;
     }
     if (w <= 0 || h <= 0) {
         if (spec) JS_FreeCString(ctx, spec);
@@ -6150,17 +6285,19 @@ static JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JS
     if (params_s) JS_FreeCString(ctx, params_s);
     JS_FreeValue(ctx, params_json);
 
-    JSValue state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedState");
+    const char *state_store_name = persistent ? "_embeddedState" : "_embeddedRuntimeState";
+    const char *inited_store_name = persistent ? "_embeddedInited" : "_embeddedRuntimeInited";
+    JSValue state_store = JS_GetPropertyStr(ctx, this_val, state_store_name);
     if (!JS_IsObject(state_store)) {
         JS_FreeValue(ctx, state_store);
         state_store = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, (JSValue)this_val, "_embeddedState", JS_DupValue(ctx, state_store));
+        JS_SetPropertyStr(ctx, (JSValue)this_val, state_store_name, JS_DupValue(ctx, state_store));
     }
-    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedInited");
+    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, inited_store_name);
     if (!JS_IsObject(inited_store)) {
         JS_FreeValue(ctx, inited_store);
         inited_store = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, (JSValue)this_val, "_embeddedInited", JS_DupValue(ctx, inited_store));
+        JS_SetPropertyStr(ctx, (JSValue)this_val, inited_store_name, JS_DupValue(ctx, inited_store));
     }
 
     JSValue child_state = JS_GetPropertyStr(ctx, state_store, state_key);
@@ -6528,11 +6665,23 @@ static JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSV
     }
     JS_FreeValue(ctx, state_store);
 
+    JSValue runtime_state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedRuntimeState");
+    if (JS_IsObject(runtime_state_store)) {
+        JS_DeleteProperty(ctx, runtime_state_store, atom, 0);
+    }
+    JS_FreeValue(ctx, runtime_state_store);
+
     JSValue inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedInited");
     if (JS_IsObject(inited_store)) {
         JS_DeleteProperty(ctx, inited_store, atom, 0);
     }
     JS_FreeValue(ctx, inited_store);
+
+    JSValue runtime_inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedRuntimeInited");
+    if (JS_IsObject(runtime_inited_store)) {
+        JS_DeleteProperty(ctx, runtime_inited_store, atom, 0);
+    }
+    JS_FreeValue(ctx, runtime_inited_store);
 
     JS_FreeAtom(ctx, atom);
     if (params_s) JS_FreeCString(ctx, params_s);
@@ -6601,6 +6750,25 @@ static JSValue load_child_state(JSContext *ctx, const char *state_path) {
     char *path = child_state_path_for_state(state_path);
     JSValue out = load_state(ctx, path);
     free(path);
+
+    /* One-time migration from builds where the overlay keyboard used the
+     * durable embedded-widget store. Drop those entries in memory; the next
+     * legitimate boundary save removes them from the sidecar on disk. */
+    JSPropertyEnum *props = NULL;
+    uint32_t count = 0;
+    if (JS_IsObject(out) &&
+        JS_GetOwnPropertyNames(ctx, &props, &count, out,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t i = 0; i < count; i++) {
+            const char *key = JS_AtomToCString(ctx, props[i].atom);
+            if (key && strncmp(key, "input.keyboard@", strlen("input.keyboard@")) == 0) {
+                JS_DeleteProperty(ctx, out, props[i].atom, 0);
+            }
+            if (key) JS_FreeCString(ctx, key);
+            JS_FreeAtom(ctx, props[i].atom);
+        }
+        js_free(ctx, props);
+    }
     return out;
 }
 
@@ -7419,6 +7587,8 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_embeddedState", load_child_state(ctx, opts->state_path));
     JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedRuntimeState", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedRuntimeInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
     JS_SetPropertyStr(ctx, env, "_keyboardSuppressed", JS_NewBool(ctx, 0));
@@ -8229,6 +8399,11 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
                               active_specp, active_widget_pathp, state_pathp);
             route_frame_clear(&prev);
         }
+        if (rc > 0 && save_route_session(ctx, env_obj, opts,
+                                         active_specp ? *active_specp : NULL,
+                                         route_stack) != 0) {
+            return -1;
+        }
         return rc;
     }
 
@@ -8245,6 +8420,11 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
         int rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
                                     active_specp, active_widget_pathp, route_stack,
                                     spec, "route is not staged in the Kindle extension", 1);
+        if (rc > 0 && save_route_session(ctx, env_obj, opts,
+                                         active_specp ? *active_specp : NULL,
+                                         route_stack) != 0) {
+            rc = -1;
+        }
         free(spec);
         free(params_json);
         return rc;
@@ -8282,6 +8462,11 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
     free(next_state_path);
     free(spec);
     free(params_json);
+    if (rc > 0 && save_route_session(ctx, env_obj, opts,
+                                     active_specp ? *active_specp : NULL,
+                                     route_stack) != 0) {
+        return -1;
+    }
     return rc;
 }
 
@@ -8358,14 +8543,45 @@ static int epdc_send_update(Runner *r, int x0, int y0, int x1, int y1, int full)
 #endif
 }
 
-/* eips, without a shell in the way. system() forks /bin/sh only to exec one
- * binary, and that doubles the per-frame process cost on a slow SoC. */
-static void eips_refresh(Runner *r, int full) {
+/* Reap the one asynchronous eips worker. A successful reap only means eips has
+ * finished its panel request; pixels rendered since that request remain in the
+ * dirty accumulator and are submitted separately by refresh_display(). */
+static int reap_refresh_child(Runner *r, int block) {
+#ifdef __linux__
+    if (!r || r->refresh_pid <= 0) return 1;
+    int status = 0;
+    pid_t got;
+    do {
+        got = waitpid(r->refresh_pid, &status, block ? 0 : WNOHANG);
+    } while (got < 0 && errno == EINTR);
+    if (got == 0) return 0;
+    if (got == r->refresh_pid || (got < 0 && errno == ECHILD)) {
+        if (r->report_dirty) {
+            int ok = got == r->refresh_pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            printf("refresh_complete pid=%ld ok=%d elapsed_ms=%lld pending=%d\n",
+                   (long)r->refresh_pid, ok ? 1 : 0,
+                   monotonic_ms() - r->refresh_started_ms, r->dirty_any ? 1 : 0);
+            fflush(stdout);
+        }
+        r->refresh_pid = -1;
+        r->refresh_started_ms = 0;
+        return 1;
+    }
+#else
     (void)r;
+    (void)block;
+#endif
+    return 1;
+}
+
+/* eips, without a shell in the way. system() forks /bin/sh only to exec one
+ * binary, and that doubles the per-frame process cost on a slow SoC. In live
+ * mode the parent returns immediately and the scheduler reaps this child. */
+static int eips_refresh(Runner *r, int full) {
 #ifdef __linux__
     pid_t pid = fork();
     if (pid < 0) {
-        return;
+        return -1;
     }
     if (pid == 0) {
         int devnull = open("/dev/null", O_WRONLY);
@@ -8383,18 +8599,29 @@ static void eips_refresh(Runner *r, int full) {
         }
         _exit(127);
     }
+    if (r->refresh_async) {
+        r->refresh_pid = pid;
+        r->refresh_started_ms = monotonic_ms();
+        return 0;
+    }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
         /* retry */
     }
 #else
+    (void)r;
     (void)full;
 #endif
+    return 0;
 }
 
 static void refresh_display(Runner *r) {
     if (r->refresh_mode == REFRESH_NONE) {
         return;
+    }
+
+    if (r->refresh_async && r->refresh_pid > 0) {
+        (void)reap_refresh_child(r, 0);
     }
 
     if (!r->drew_anything && !r->dirty_any) {
@@ -8408,6 +8635,17 @@ static void refresh_display(Runner *r) {
     /* Nothing moved -- an e-ink update here would be a visible flash for no
      * reason, which is exactly what made idle repaints look expensive. */
     if (!r->dirty_any) {
+        return;
+    }
+
+    /* Keep rendering into r->base while the panel worker owns the mapped
+     * framebuffer. dirty_tiles is deliberately sticky here: every newer frame
+     * merges into one pending update, and no historical pixel snapshot queues. */
+    if (r->refresh_async && r->refresh_pid > 0) {
+        if (r->report_dirty) {
+            printf("refresh_pending in_flight=%ld\n", (long)r->refresh_pid);
+            fflush(stdout);
+        }
         return;
     }
 
@@ -8490,7 +8728,21 @@ static void refresh_display(Runner *r) {
     }
 
     /* eips has no region argument, so this always costs a whole-panel pass. */
-    eips_refresh(r, full || r->refresh_mode == REFRESH_FULL);
+    if (eips_refresh(r, full || r->refresh_mode == REFRESH_FULL) != 0) {
+        /* The framebuffer copy was made but no panel request was launched.
+         * Keep a retry pending rather than silently treating it as displayed. */
+        mark_dirty_all(r);
+    }
+}
+
+/* Normal interactive shutdown should leave the latest RAM frame visible, not
+ * abandon the one coalesced update that happened to arrive while eips was
+ * busy. This wait is outside the input loop, so it cannot add typing latency. */
+static void flush_refresh_display(Runner *r) {
+    if (!r || !r->refresh_async) return;
+    if (r->refresh_pid > 0) (void)reap_refresh_child(r, 1);
+    refresh_display(r);
+    if (r->refresh_pid > 0) (void)reap_refresh_child(r, 1);
 }
 
 static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
@@ -8557,6 +8809,9 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
     JS_SetPropertyStr(ctx, opts, "w", JS_NewInt32(ctx, keyboard_w));
     JS_SetPropertyStr(ctx, opts, "h", JS_NewInt32(ctx, keyboard_h));
     JS_SetPropertyStr(ctx, opts, "embedded", JS_NewBool(ctx, 1));
+    /* Keyboard modifiers and visual state exist only for this runtime. They
+     * must never enter the durable embedded-widget state sidecar. */
+    JS_SetPropertyStr(ctx, opts, "persistent", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, opts, "params", params);
 
     int had_pending_keyboard = r->pending_keyboard_input;
@@ -8617,15 +8872,61 @@ static void drain_jobs(JSContext *ctx) {
     }
 }
 
+static const char *const render_profile_op_names[RENDER_OP_COUNT] = {
+    "clear", "setColor", "setAlpha", "fillRect", "fillRoundRect", "strokeRect",
+    "setLineWidth", "drawLine", "fillCircle", "drawCircle", "fillPolygon", "setFont",
+    "measureText", "fillText", "fillTextRotated", "blitLuma", "clip", "unclip",
+    "hitZone", "showKeyboard", "hideKeyboard"
+};
+
+static void print_render_profile_phase(Runner *r, int phase, const char *name,
+                                       long long phase_us) {
+    long long calls_us = 0;
+    unsigned int calls = 0;
+    for (int op = 0; op < RENDER_OP_COUNT; op++) {
+        calls_us += r->profile_us[phase][op];
+        calls += r->profile_calls[phase][op];
+    }
+    long long other_us = phase_us > calls_us ? phase_us - calls_us : 0;
+    printf("render_profile_calls phase=%s total_us=%lld calls_us=%lld other_us=%lld calls=%u",
+           name, phase_us, calls_us, other_us, calls);
+    for (int op = 0; op < RENDER_OP_COUNT; op++) {
+        if (r->profile_calls[phase][op] == 0) continue;
+        printf(" %s=%u/%lld", render_profile_op_names[op],
+               r->profile_calls[phase][op], r->profile_us[phase][op]);
+    }
+    printf("\n");
+}
+
 static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj) {
+    long long frame_started_us = r->profile_render ? monotonic_us() : 0;
+    long long phase_started_us = frame_started_us;
+    long long setup_us = 0;
+    long long app_us = 0;
+    long long keyboard_us = 0;
+    long long jobs_us = 0;
+    if (r->profile_render) {
+        memset(r->profile_us, 0, sizeof(r->profile_us));
+        memset(r->profile_calls, 0, sizeof(r->profile_calls));
+        r->profile_phase = -1;
+    }
     update_env_time(ctx, env_obj);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, env_obj, 0);
     reset_hit_zones(r);
     r->focus_seen = 0;
+    if (r->profile_render) {
+        setup_us = monotonic_us() - phase_started_us;
+        r->profile_phase = RENDER_PHASE_APP;
+        phase_started_us = monotonic_us();
+    }
     if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
         return -1;
+    }
+    if (r->profile_render) {
+        app_us = monotonic_us() - phase_started_us;
+        r->profile_phase = -1;
     }
     /* Focus expires with the widget that held it. Nothing blurs an inline
      * widget whose row scrolled off, a tab that was switched away from, or an
@@ -8635,7 +8936,15 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
         r->focus_owner[0] = '\0';
         if (r->trace_input) { printf("focus_expired=1\n"); fflush(stdout); }
     }
+    if (r->profile_render) {
+        r->profile_phase = RENDER_PHASE_KEYBOARD;
+        phase_started_us = monotonic_us();
+    }
     int rc = render_keyboard_overlay(ctx, r, env_obj);
+    if (r->profile_render) {
+        keyboard_us = monotonic_us() - phase_started_us;
+        r->profile_phase = -1;
+    }
     /* --dump-zones: the zone list is the only record of who claimed what, and
      * asserting addressed delivery from the outside means knowing the rect and
      * the owner before aiming a tap at it. Printed per frame so a repaint that
@@ -8654,7 +8963,19 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
         }
         fflush(stdout);
     }
+    if (r->profile_render) phase_started_us = monotonic_us();
     drain_jobs(ctx);
+    if (r->profile_render) {
+        jobs_us = monotonic_us() - phase_started_us;
+        long long total_us = monotonic_us() - frame_started_us;
+        long long runtime_us = total_us - setup_us - app_us - keyboard_us - jobs_us;
+        if (runtime_us < 0) runtime_us = 0;
+        printf("render_profile total_us=%lld setup_us=%lld app_us=%lld keyboard_us=%lld jobs_us=%lld runtime_us=%lld\n",
+               total_us, setup_us, app_us, keyboard_us, jobs_us, runtime_us);
+        print_render_profile_phase(r, RENDER_PHASE_APP, "app", app_us);
+        print_render_profile_phase(r, RENDER_PHASE_KEYBOARD, "keyboard", keyboard_us);
+        fflush(stdout);
+    }
     return rc;
 }
 
@@ -8671,11 +8992,16 @@ static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSVal
         return -1;
     }
     long long t_pgm = monotonic_ms();
-    if (save_state(ctx, env_obj, state_path) != 0) {
-        return -1;
-    }
-    if (save_route_session(ctx, env_obj, opts, active_spec, route_stack) != 0) {
-        return -1;
+    /* Interactive state is persisted at lifecycle boundaries, never in the
+     * input/render hot path. One-shot host probes retain immediate persistence
+     * because their state files are the observable test result. */
+    if (!opts || !opts->interactive) {
+        if (save_state(ctx, env_obj, state_path) != 0) {
+            return -1;
+        }
+        if (save_route_session(ctx, env_obj, opts, active_spec, route_stack) != 0) {
+            return -1;
+        }
     }
     long long t_state = monotonic_ms();
     refresh_display(r);
@@ -10051,6 +10377,15 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     input_batch_reset(&input_batch);
 
     for (;;) {
+        if (g_stop_requested) {
+            printf("interactive_stop_requested=1\n");
+            fflush(stdout);
+            break;
+        }
+        /* Reap/advance the display worker at an idle-loop boundary. This may
+         * copy and submit the latest coalesced dirty regions, but never renders
+         * JS and never waits for the child. */
+        refresh_display(r);
         if (!touch_started && input_batch.count == 0) {
             int reloaded = 0;
             if (maybe_hot_reload_js(rtp, ctxp, r, modp, ctx_objp, env_objp, opts,
@@ -10095,6 +10430,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             if (remain < timeout) {
                 timeout = remain > 0 ? (int)remain : 0;
             }
+        }
+        if (r->refresh_async && r->refresh_pid > 0 && timeout > REFRESH_CHILD_POLL_MS) {
+            timeout = REFRESH_CHILD_POLL_MS;
         }
 
         struct pollfd pfds[2 + MAX_TERMINALS + MAX_HTTP_REQS];
@@ -10276,6 +10614,17 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     drag_report_x = sx;
                     drag_report_y = sy;
                     touch_pressed_hit[0] = '\0';
+                    /* A fast typist can release A and press B before the evdev
+                     * drain reaches its boundary. Deliver A before rendering
+                     * B's press feedback: keys are ordered/lossless, feedback
+                     * frames are allowed to coalesce behind them. */
+                    if (input_batch.count > 0 &&
+                        dispatch_input_batch(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                             active_specp, active_widget_pathp, route_stack,
+                                             &input_batch, 0) != 0) {
+                        close_input_fd(fd, grabbed);
+                        return -1;
+                    }
                     touch_start_ms = monotonic_ms();
                     gesture_target_at(r, sx, sy, &touch_target);
                     snprintf(touch_pressed_hit, sizeof(touch_pressed_hit), "%s",
@@ -10566,6 +10915,10 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         if (save_state(ctx, env_obj, *state_pathp) != 0) {
             fprintf(stderr, "interactive: failed to save state to %s\n", *state_pathp);
         }
+    }
+    if (save_route_session(ctx, env_obj, opts,
+                           active_specp ? *active_specp : NULL, route_stack) != 0) {
+        fprintf(stderr, "interactive: failed to save route session\n");
     }
     printf("interactive_done events=%d taps=%d holds=%d swipes=%d drags=%d duration_ms=%lld\n",
            events, taps, holds, swipes, drags, monotonic_ms() - start);
@@ -10893,7 +11246,12 @@ int main(int argc, char **argv) {
     r.full_refresh_first = opts.full_refresh_first;
     r.epdc_kind = BERRRY_EPDC_UNKNOWN;
     r.epdc_marker = 0;
+    r.refresh_async = opts.interactive ? 1 : 0;
+    r.refresh_pid = -1;
+    r.refresh_started_ms = 0;
     { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r.report_dirty = rd ? atoi(rd) : 0; }
+    { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r.profile_render = rp ? atoi(rp) : 0; }
+    r.profile_phase = -1;
     dirty_init(&r);
     r.shadow = (unsigned char *)malloc(r.map_len);
     if (r.shadow) {
@@ -10944,10 +11302,12 @@ int main(int argc, char **argv) {
            r.screen_safe_right, r.screen_safe_bottom,
            r.screen_cutout_left, r.screen_cutout_top,
            r.screen_cutout_right, r.screen_cutout_bottom);
-    printf("refresh=%s full_first=%d full_every=%d\n",
-           refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every);
+    printf("refresh=%s full_first=%d full_every=%d scheduler=%s\n",
+           refresh_mode_name(r.refresh_mode), r.full_refresh_first, r.full_refresh_every,
+           r.refresh_async ? "async-coalesced" : "synchronous");
     printf("hot_reload=%d interval_ms=%d force_poll=%d\n",
            r.hot_reload_enabled, r.hot_reload_interval_ms, opts.hot_reload_force_poll);
+    printf("render_profile=%d\n", r.profile_render ? 1 : 0);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
@@ -10980,6 +11340,13 @@ int main(int argc, char **argv) {
     }
 
     if (opts.interactive) {
+        struct sigaction stop_action;
+        memset(&stop_action, 0, sizeof(stop_action));
+        stop_action.sa_handler = request_stop_signal;
+        sigemptyset(&stop_action.sa_mask);
+        sigaction(SIGTERM, &stop_action, NULL);
+        sigaction(SIGINT, &stop_action, NULL);
+        g_stop_requested = 0;
         init_hot_reload_watch(&r, &opts);
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
@@ -10994,6 +11361,7 @@ int main(int argc, char **argv) {
                              &active_spec, &active_widget_path, &route_stack) != 0) {
             goto done;
         }
+        flush_refresh_display(&r);
         printf("timer_ms=%d\n", r.timer_ms);
         if (opts.out_pgm_path) {
             printf("pgm=%s\n", opts.out_pgm_path);
@@ -11223,6 +11591,12 @@ int main(int argc, char **argv) {
     status = 0;
 
 done:
+    /* Error exits may still have one eips child using the mapped framebuffer.
+     * Reap it before unmapping; unlike flush_refresh_display(), do not submit a
+     * possibly half-rendered pending frame after an error. */
+    if (r.refresh_pid > 0) {
+        (void)reap_refresh_child(&r, 1);
+    }
     if (ctx) {
         http_free_all(ctx, &r);
     }

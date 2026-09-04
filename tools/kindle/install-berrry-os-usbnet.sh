@@ -32,6 +32,9 @@ case "$TARGET" in
   files|app.files)
     STATE_KEY="files"
     ;;
+  bench|kindle-bench|app.kindle_bench)
+    STATE_KEY="kindle-bench"
+    ;;
   terminal|app.terminal)
     STATE_KEY="terminal"
     ;;
@@ -51,7 +54,7 @@ case "$TARGET" in
     STATE_KEY="date"
     ;;
   *)
-    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date]"
+    echo "Usage: $0 [--install-only|home|notes|clock-app|stopwatch|files|bench|terminal|codex|claude|fx|clock|date]"
     exit 2
     ;;
 esac

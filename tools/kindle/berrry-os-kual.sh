@@ -54,6 +54,10 @@ case "$TARGET" in
     STATE_KEY="files"
     WIDGET="$ROOT/apps/tools/files@full/index.js"
     ;;
+  bench|kindle-bench|app.kindle_bench)
+    STATE_KEY="kindle-bench"
+    WIDGET="$ROOT/dev/kindle_bench@full/index.js"
+    ;;
   terminal|app.terminal)
     STATE_KEY="terminal"
     WIDGET="$ROOT/apps/system/terminal@full/index.js"
@@ -89,7 +93,7 @@ case "$TARGET" in
       echo "Berrry OS persistent runner"
       date
       echo "unknown target: $TARGET"
-      echo "usage: $0 [home|notes|clock-app|stopwatch|files|terminal|codex|claude|fx|clock|date]"
+      echo "usage: $0 [home|notes|clock-app|stopwatch|files|bench|terminal|codex|claude|fx|clock|date]"
     } > "$REPORT" 2>&1
     if [ -n "$EIPS" ]; then
       "$EIPS" -c

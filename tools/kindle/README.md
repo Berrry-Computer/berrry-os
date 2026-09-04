@@ -672,6 +672,13 @@ Useful input environment variables:
 - `BERRRY_OS_FULL_REFRESH_EVERY=n`: request a full refresh every `n` frames.
   Live sessions default to `0`; the first frame still gets a full refresh.
 
+Live interactive sessions run `eips` through an asynchronous coalescing
+scheduler. Rendering continues into the RAM backbuffer while one panel request
+is in flight; newly changed tiles remain pending, then the scheduler copies and
+submits only the latest pixels when that `eips` worker completes. There is no
+historical frame queue, and touch/PTY handling never waits for `eips`. The
+opt-in direct MTK ioctl backend still has no verified completion notification.
+
 Verified Home -> Clock -> Back smoke:
 
 ```sh
@@ -683,6 +690,17 @@ Verified Notes + OS keyboard smoke:
 ```sh
 BERRRY_OS_HIT_SEQ=kbd:h,kbd:i,kbd:enter tools/kindle/install-berrry-os-usbnet.sh notes
 ```
+
+Launch the no-PTY Kindle input/render benchmark with:
+
+```sh
+tools/kindle/install-berrry-os-usbnet.sh bench
+tools/kindle/control-berrry-os-usbnet.sh restart bench
+```
+
+The benchmark can show/hide the shared keyboard and select light, medium, or
+heavy drawing load. Tap `PULSE` or type normally, then compare the runner's
+`frame_timing` and `key_trace` lines without Terminal/PTY output in the loop.
 
 The shared keyboard is a four-row physical-style layout. It uses ABC/123
 layers, sticky Shift/Ctrl, Esc/Tab in the typing rows, Shift+Backspace for

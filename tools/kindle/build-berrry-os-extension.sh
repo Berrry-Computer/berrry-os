@@ -86,6 +86,7 @@ rm -f \
   "$EXT/state/clock-app.json" \
   "$EXT/state/stopwatch.json" \
   "$EXT/state/files.json" \
+  "$EXT/state/kindle-bench.json" \
   "$EXT/state/terminal.json" \
   "$EXT/state/terminal-codex.json" \
   "$EXT/state/terminal-claude.json" \
