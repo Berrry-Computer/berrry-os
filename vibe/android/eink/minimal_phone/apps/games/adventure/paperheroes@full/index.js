@@ -35,6 +35,78 @@ function randInt(s, a, b) { return a + (rnd(s) % (b - a + 1)); }
 
 function cellDist(c1, r1, c2, r2) { return Math.max(Math.abs(c1 - c2), Math.abs(r1 - r2)); }
 
+// ── Hex math (pointy-top, odd-r offset) — battlefield only ───────────────
+// Pointy-top hexagon inscribed in the [sx,sx+sz] x [sy,sy+sz] box.
+function hexPts(sx, sy, sz) {
+  var hw = sz * 0.5, q = sz * 0.25;
+  return [sx + hw, sy, sx + sz, sy + q, sx + sz, sy + sz - q,
+          sx + hw, sy + sz, sx, sy + sz - q, sx, sy + q];
+}
+// Is local point (lx,ly) inside the inscribed hexagon of a size-sz box?
+function inHex(lx, ly, sz) {
+  var hw = sz * 0.5, q = sz * 0.25, sl = q / hw;
+  if (lx < 0 || lx > sz || ly < 0 || ly > sz) return false;
+  if (lx < hw) { if (ly < q - sl * lx) return false; if (ly > sz - q + sl * lx) return false; }
+  else { if (ly < sl * (lx - hw)) return false; if (ly > sz - sl * (lx - hw)) return false; }
+  return true;
+}
+// Six hex neighbors of offset (col,row), returned as [col,row] pairs.
+function hNeighbors(col, row) {
+  var odd = (row & 1) === 1;
+  var d = odd
+    ? [[-1, 0], [1, 0], [0, -1], [1, -1], [0, 1], [1, 1]]
+    : [[-1, 0], [1, 0], [-1, -1], [0, -1], [-1, 1], [0, 1]];
+  var o = [];
+  for (var i = 0; i < 6; i++) o.push([col + d[i][0], row + d[i][1]]);
+  return o;
+}
+function offToCube(col, row) { var q = col - ((row - (row & 1)) >> 1); return [q, row, -q - row]; }
+function hDist(c1, r1, c2, r2) {
+  var a = offToCube(c1, r1), b = offToCube(c2, r2);
+  return (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 2;
+}
+function hAdjacent(c1, r1, c2, r2) { return hDist(c1, r1, c2, r2) === 1; }
+function strokeHex(ctx, sx, sy, sz, lw) {
+  var p = hexPts(sx, sy, sz);
+  ctx.setLineWidth(lw || 2);
+  for (var i = 0; i < 6; i++) { var a = i * 2, b = ((i + 1) % 6) * 2; ctx.drawLine(p[a], p[a + 1], p[b], p[b + 1]); }
+  ctx.setLineWidth(1);
+}
+// Battlefield pixel layout, derived purely from env + header y so render and
+// input hit-testing agree (hex boxes overlap, so we use one big zone + inHex).
+function battleLayout(env, y) {
+  var W = env.w, H = env.h;
+  var gridTop = y + FONT.small + GAP;
+  var barY = H - uiFooterBottomPad(env) - 56;
+  var logY = barY - FONT.small - 6;
+  var availH = logY - gridTop - GAP;
+  var cellW = (W - PAD) / (BCOLS + 0.5);
+  var cellH = availH / (0.75 * (BROWS - 1) + 1);
+  var cell = Math.floor(Math.min(cellW, cellH));
+  if (cell < 24) cell = 24;
+  var hrow = Math.round(cell * 0.75);
+  var gw = BCOLS * cell + Math.floor(cell / 2);
+  var gh = (BROWS - 1) * hrow + cell;
+  return { cell: cell, hrow: hrow, gw: gw, gh: gh,
+           gx: Math.floor((W - gw) / 2), gy: gridTop, barY: barY, logY: logY };
+}
+function hexTopLeft(L, col, row) {
+  return { x: L.gx + col * L.cell + ((row & 1) ? Math.floor(L.cell / 2) : 0), y: L.gy + row * L.hrow };
+}
+function estHdrY(env) {
+  var top = 0; try { top = uiHeaderTopInset(env); } catch (e) {}
+  return top + (PAD - 4) + (FONT.back + 14) + GAP + RULE + GAP;
+}
+function hexAtPoint(env, s, tx, ty) {
+  var y = (s.battle && s.battle.hdrY != null) ? s.battle.hdrY : estHdrY(env);
+  var L = battleLayout(env, y);
+  for (var r = 0; r < BROWS; r++) for (var c = 0; c < BCOLS; c++) {
+    var tl = hexTopLeft(L, c, r);
+    if (inHex(tx - tl.x, ty - tl.y, L.cell)) return { c: c, r: r };
+  }
+  return null;
+}
+
 // ── Army helpers (garrison = [{cid,count}], count>0) ─────────────────────
 function armyAdd(army, cid, n) {
   for (var i = 0; i < army.length; i++) if (army[i].cid === cid) { army[i].count += n; return; }
@@ -202,14 +274,18 @@ function aliveStacks(b, side) {
   }
   return o;
 }
+// queue holds INDICES into b.stacks (survives JSON persistence across restart;
+// object refs would deserialize into copies that desync from the board).
 function buildQueue(b) {
-  var live = aliveStacks(b, null);
-  live.sort(function (a, c) {
-    if (CR[c.cid].spd !== CR[a.cid].spd) return CR[c.cid].spd - CR[a.cid].spd;
-    if (a.side !== c.side) return a.side - c.side;
-    return a.row - c.row;
+  var idx = [];
+  for (var i = 0; i < b.stacks.length; i++) if (b.stacks[i].count > 0) idx.push(i);
+  idx.sort(function (a, c) {
+    var A = b.stacks[a], C = b.stacks[c];
+    if (CR[C.cid].spd !== CR[A.cid].spd) return CR[C.cid].spd - CR[A.cid].spd;
+    if (A.side !== C.side) return A.side - C.side;
+    return A.row - C.row;
   });
-  b.queue = live;
+  b.queue = idx;
 }
 function stackAt(b, c, r) {
   for (var i = 0; i < b.stacks.length; i++) {
@@ -218,7 +294,7 @@ function stackAt(b, c, r) {
   }
   return null;
 }
-function curStack(b) { return b.queue.length ? b.queue[0] : null; }
+function curStack(b) { return b.queue.length ? b.stacks[b.queue[0]] : null; }
 
 function battleOver(b) {
   return aliveStacks(b, 0).length === 0 || aliveStacks(b, 1).length === 0;
@@ -232,9 +308,9 @@ function advanceBattle(s) {
   while (guard++ < 500) {
     if (battleOver(b)) { finishBattle(s); return; }
     // drop dead / stale from front
-    while (b.queue.length && b.queue[0].count <= 0) b.queue.shift();
+    while (b.queue.length && b.stacks[b.queue[0]].count <= 0) b.queue.shift();
     if (b.queue.length === 0) { newRound(b); if (b.queue.length === 0) { finishBattle(s); return; } }
-    var cur = b.queue[0];
+    var cur = b.stacks[b.queue[0]];
     if (cur.side === 1) { aiAct(s, cur); b.queue.shift(); continue; }
     return; // player's turn
   }
@@ -292,9 +368,9 @@ function shootStrike(s, atk, def) {
   s.battle.log = CR[atk.cid].name + ' shoots ' + CR[def.cid].name + ' (-' + dmg + (kills ? ', ' + kills + ' slain' : '') + ')';
 }
 function hasAdjacentEnemy(b, st) {
-  for (var dc = -1; dc <= 1; dc++) for (var dr = -1; dr <= 1; dr++) {
-    if (!dc && !dr) continue;
-    var o = stackAt(b, st.col + dc, st.row + dr);
+  var nb = hNeighbors(st.col, st.row);
+  for (var i = 0; i < nb.length; i++) {
+    var o = stackAt(b, nb[i][0], nb[i][1]);
     if (o && o.side !== st.side) return true;
   }
   return false;
@@ -304,17 +380,17 @@ function hasAdjacentEnemy(b, st) {
 function reachableEmpty(b, st, c, r) {
   if (c < 0 || c >= BCOLS || r < 0 || r >= BROWS) return false;
   if (stackAt(b, c, r)) return false;
-  return cellDist(st.col, st.row, c, r) <= CR[st.cid].spd;
+  return hDist(st.col, st.row, c, r) <= CR[st.cid].spd;
 }
-// Best empty cell adjacent to target reachable by st; null if none.
+// Best empty hex adjacent to target reachable by st; null if none.
 function stepToAdjacent(b, st, target) {
-  if (cellDist(st.col, st.row, target.col, target.row) === 1) return { c: st.col, r: st.row };
+  if (hAdjacent(st.col, st.row, target.col, target.row)) return { c: st.col, r: st.row };
   var best = null, bestD = 1e9;
-  for (var dc = -1; dc <= 1; dc++) for (var dr = -1; dr <= 1; dr++) {
-    if (!dc && !dr) continue;
-    var c = target.col + dc, r = target.row + dr;
+  var nb = hNeighbors(target.col, target.row);
+  for (var i = 0; i < nb.length; i++) {
+    var c = nb[i][0], r = nb[i][1];
     if (!reachableEmpty(b, st, c, r)) continue;
-    var d = cellDist(st.col, st.row, c, r);
+    var d = hDist(st.col, st.row, c, r);
     if (d < bestD) { bestD = d; best = { c: c, r: r }; }
   }
   return best;
@@ -342,7 +418,7 @@ function playerWait(s) {
   var b = s.battle, cur = curStack(b);
   if (cur.waited) { s.battle.log = 'Already waited.'; return; }
   cur.waited = true;
-  b.queue.shift(); b.queue.push(cur);
+  var idx = b.queue.shift(); b.queue.push(idx);
   advanceBattle(s);
 }
 function playerDefend(s) {
@@ -373,36 +449,30 @@ function aiAct(s, cur) {
   var target = nearestFoe(cur, foes);
   var spot = stepToAdjacent(b, cur, target);
   if (spot) { cur.col = spot.c; cur.row = spot.r; meleeStrike(s, cur, target); return; }
-  // can't reach — step as close as possible
-  var best = null, bestD = 1e9;
-  for (var dc = -1; dc <= 1; dc++) for (var dr = -1; dr <= 1; dr++) {
-    if (!dc && !dr) continue;
-    var c = cur.col + dc, r = cur.row + dr;
-    if (!reachableEmpty(b, cur, c, r)) continue;
-    var d = cellDist(c, r, target.col, target.row);
-    if (d < bestD) { bestD = d; best = { c: c, r: r }; }
-  }
-  // allow multi-step toward target within spd
-  if (best) {
-    // greedily move up to spd cells toward target
-    var steps = CR[cur.cid].spd, pc = cur.col, pr = cur.row;
-    for (var st2 = 0; st2 < steps; st2++) {
-      var stepC = pc + Math.sign(target.col - pc);
-      var stepR = pr + Math.sign(target.row - pr);
-      if (stackAt(b, stepC, stepR)) break;
-      if (stepC < 0 || stepC >= BCOLS || stepR < 0 || stepR >= BROWS) break;
-      pc = stepC; pr = stepR;
-      if (cellDist(pc, pr, target.col, target.row) === 1) break;
+  // can't reach — greedily hop toward target across hex neighbors, up to spd.
+  var steps = CR[cur.cid].spd, pc = cur.col, pr = cur.row, moved = false;
+  for (var st2 = 0; st2 < steps; st2++) {
+    var nb = hNeighbors(pc, pr), bc = -1, br = -1, bd = hDist(pc, pr, target.col, target.row);
+    for (var i = 0; i < nb.length; i++) {
+      var c = nb[i][0], r = nb[i][1];
+      if (c < 0 || c >= BCOLS || r < 0 || r >= BROWS) continue;
+      if (stackAt(b, c, r)) continue;
+      var d = hDist(c, r, target.col, target.row);
+      if (d < bd) { bd = d; bc = c; br = r; }
     }
-    cur.col = pc; cur.row = pr;
-    if (cellDist(pc, pr, target.col, target.row) === 1) meleeStrike(s, cur, target);
-    else b.log = CR[cur.cid].name + ' advances.';
+    if (bc < 0) break;
+    pc = bc; pr = br; moved = true;
+    if (hAdjacent(pc, pr, target.col, target.row)) break;
   }
+  cur.col = pc; cur.row = pr;
+  if (hAdjacent(pc, pr, target.col, target.row)) meleeStrike(s, cur, target);
+  else if (moved) b.log = CR[cur.cid].name + ' advances.';
+  else b.log = CR[cur.cid].name + ' holds.';
 }
 function nearestFoe(st, foes) {
   var best = foes[0], bd = 1e9;
   for (var i = 0; i < foes.length; i++) {
-    var d = cellDist(st.col, st.row, foes[i].col, foes[i].row);
+    var d = hDist(st.col, st.row, foes[i].col, foes[i].row);
     if (d < bd) { bd = d; best = foes[i]; }
   }
   return best;
@@ -632,9 +702,24 @@ function drawTownScreen(ctx, env, s, W, H) {
 }
 
 // ── Battle screen ─────────────────────────────────────────────────────
+function drawHexStack(ctx, sx, sy, sz, st, isCur) {
+  var cx = sx + sz / 2, cy = sy + sz / 2;
+  ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPts(sx, sy, sz));
+  ctx.setColor('#000000'); strokeHex(ctx, sx, sy, sz, isCur ? 3 : 2);
+  if (st.side === 1) ctx.fillCircle(cx, sy + sz * 0.16, Math.max(2, sz * 0.07)); // enemy pip
+  ctx.setFont(Math.max(13, Math.floor(sz * 0.42)));
+  var m = ctx.measureText(CR[st.cid].ch);
+  ctx.fillText(CR[st.cid].ch, cx - m.width / 2, cy - sz * 0.32);
+  ctx.setFont(FONT.small);
+  var cs = String(st.count), cm = ctx.measureText(cs);
+  ctx.fillText(cs, cx - cm.width / 2, cy + sz * 0.02);
+  if (st.defend) { ctx.setFont(FONT.small); ctx.fillText('D', cx - 3, cy + sz * 0.24); }
+}
+
 function drawBattleScreen(ctx, env, s, W, H) {
   var b = s.battle;
   var y = drawHeader(ctx, env, 'Battle');
+  b.hdrY = y;                     // publish so input hit-testing matches
   ctx.setColor('#000000');
   var cur = curStack(b);
 
@@ -645,76 +730,57 @@ function drawBattleScreen(ctx, env, s, W, H) {
   for (var i = 0; i < pa.length; i++) pC += pa[i].count;
   for (var i = 0; i < ea.length; i++) eC += ea[i].count;
   ctx.fillText('Round ' + b.round + '   You ' + pC + ' vs Foe ' + eC + '   Mana ' + b.mana, PAD, y + 2);
-  var gridTop = y + FONT.small + GAP;
 
-  var barH = 56, barY = H - uiFooterBottomPad(env) - barH;
-  var logY = barY - FONT.small - 6;
-  var availH = logY - gridTop - GAP;
+  var L = battleLayout(env, y);
+  // one big zone; we hit-test hexes by point (their boxes overlap)
+  env.hitZone(L.gx, L.gy, L.gw, L.gh, 'bgrid');
 
-  var cell = Math.floor(Math.min((W - PAD) / BCOLS, availH / BROWS));
-  if (cell < 24) cell = 24;
-  var gw = cell * BCOLS, gh = cell * BROWS;
-  var gx = Math.floor((W - gw) / 2), gy = gridTop;
-
-  // grid
-  ctx.setLineWidth(1);
+  // empty hex grid
+  ctx.setColor('#000000');
   for (var r = 0; r < BROWS; r++) for (var c = 0; c < BCOLS; c++) {
-    var x = gx + c * cell, ty = gy + r * cell;
-    ctx.setColor('#000000');
-    ctx.strokeRect(x, ty, cell, cell);
-    env.hitZone(x, ty, cell, cell, 'bc:' + c + ':' + r);
+    var tl = hexTopLeft(L, c, r);
+    strokeHex(ctx, tl.x, tl.y, L.cell, 1);
   }
 
-  // highlight reachable + targets for current player stack
+  // reachable markers for the active player stack
   if (cur && cur.side === 0 && !b.casting) {
-    ctx.setLineWidth(3);
+    ctx.setColor('#000000');
     for (var r = 0; r < BROWS; r++) for (var c = 0; c < BCOLS; c++) {
       if (reachableEmpty(b, cur, c, r) && !(c === cur.col && r === cur.row)) {
-        // dotted-ish inner rect
-        ctx.setColor('#000000');
-        var x = gx + c * cell, ty = gy + r * cell;
-        ctx.drawLine(x + 6, ty + cell / 2, x + cell - 6, ty + cell / 2);
+        var tl2 = hexTopLeft(L, c, r);
+        ctx.fillCircle(tl2.x + L.cell / 2, tl2.y + L.cell / 2, Math.max(2, L.cell * 0.07));
       }
     }
-    ctx.setLineWidth(1);
   }
-  if (b.casting) {
-    ctx.setFont(FONT.small);
-    ctx.fillText('Tap an enemy stack to strike!', PAD, gy - 1);
-  }
+  if (b.casting) { ctx.setFont(FONT.small); ctx.fillText('Tap an enemy stack to strike!', PAD, L.gy - 1); }
 
   // stacks
   for (var i = 0; i < b.stacks.length; i++) {
     var st = b.stacks[i];
     if (st.count <= 0) continue;
-    var x = gx + st.col * cell, ty = gy + st.row * cell;
-    var mx = x + cell / 2, my = ty + cell / 2;
-    var isCur = (st === cur);
-    // enemy stacks: filled corner marker
-    if (st.side === 1) { ctx.setColor('#000000'); ctx.fillRect(x + 2, ty + 2, 8, 8); }
-    drawGlyphToken(ctx, mx, my, Math.floor(cell * 0.42), CR[st.cid].ch, st.count, isCur);
-    if (st.defend) { ctx.setColor('#000000'); ctx.setFont(FONT.small); ctx.fillText('[D]', x + 2, ty + cell - FONT.small - 2); }
-    if (isCur) { ctx.setLineWidth(3); ctx.setColor('#000000'); ctx.strokeRect(x + 1, ty + 1, cell - 2, cell - 2); ctx.setLineWidth(1); }
+    var tl3 = hexTopLeft(L, st.col, st.row);
+    drawHexStack(ctx, tl3.x, tl3.y, L.cell, st, st === cur);
   }
 
-  // active stack marker arrow
+  // active stack arrow
   if (cur && cur.side === 0) {
-    var ax = gx + cur.col * cell, ay = gy + cur.row * cell;
+    var tlc = hexTopLeft(L, cur.col, cur.row);
+    var ax = tlc.x + L.cell / 2;
     ctx.setColor('#000000');
-    ctx.fillPolygon([ax + cell / 2, ay - 3, ax + cell / 2 - 6, ay - 12, ax + cell / 2 + 6, ay - 12]);
+    ctx.fillPolygon([ax, tlc.y - 2, ax - 6, tlc.y - 11, ax + 6, tlc.y - 11]);
   }
 
   // log line
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, b.log || '', W - PAD * 2), PAD, logY);
+  ctx.fillText(truncateText(ctx, b.log || '', W - PAD * 2), PAD, L.logY);
 
   // buttons
   var canCast = !b.castUsed && b.mana >= 6 && cur && cur.side === 0;
   var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
-  drawButton(ctx, env, 'Wait', PAD, barY, bw, 48, 'b_wait', { pressed: false });
-  drawButton(ctx, env, 'Defend', PAD + bw + GAP, barY, bw, 48, 'b_defend');
-  var castLabel = b.casting ? 'Cancel' : ('Bolt(6)');
-  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, barY, bw, 48, 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting });
+  drawButton(ctx, env, 'Wait', PAD, L.barY, bw, 48, 'b_wait', { pressed: false });
+  drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, 48, 'b_defend');
+  var castLabel = b.casting ? 'Cancel' : 'Bolt(6)';
+  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, L.barY, bw, 48, 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting });
 }
 
 // ── Game over ─────────────────────────────────────────────────────────
@@ -782,8 +848,11 @@ function battleInput(env, s) {
     else b.log = (b.castUsed ? 'Already cast this round.' : 'Not enough mana.');
     return claimed();
   }
-  if (hit && hit.indexOf('bc:') === 0) {
-    var p = hit.split(':'); var c = parseInt(p[1], 10), r = parseInt(p[2], 10);
+  if (hit === 'bgrid') {
+    var t = env.input.touch;
+    var cellSel = hexAtPoint(env, s, t.x, t.y);
+    if (!cellSel) return claimed();
+    var c = cellSel.c, r = cellSel.r;
     var st = stackAt(b, c, r);
     if (b.casting) {
       if (st && st.side === 1) { castLightning(s, st); }
