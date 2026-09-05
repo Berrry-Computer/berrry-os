@@ -8979,15 +8979,20 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
     return rc;
 }
 
-static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
-                                                JSValueConst env_obj, const Options *opts, const char *state_path,
-                                                int write_report, const char *active_spec,
-                                                const RouteStack *route_stack) {
-    long long t0 = monotonic_ms();
-    if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
-        return -1;
-    }
-    long long t_render = monotonic_ms();
+/* Persist + present the frame that is ALREADY in the framebuffer: PGM report,
+ * state, route session, e-ink refresh. Split out of the render+persist pair
+ * because the legacy (render-time input) dispatch path draws its frame first
+ * -- to let render() queue navigation -- and then used to call the pair, which
+ * rendered a SECOND time with env.input still live. Every widget that reads
+ * env.input.hit in render() (handleBack, drawButton hit checks, unmanaged
+ * pageList) therefore fired twice per tap on the Kindle and once on Android.
+ * Reproduced with a counting probe on the PW5: render=2 hit=btn, render=3
+ * hit=btn. Persisting the frame that was drawn is the Android behaviour. */
+static int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_obj,
+                                         const Options *opts, const char *state_path,
+                                         int write_report, const char *active_spec,
+                                         const RouteStack *route_stack, long long t0,
+                                         long long t_render) {
     if (write_report && write_pgm(r, opts->out_pgm_path) != 0) {
         return -1;
     }
@@ -9011,6 +9016,18 @@ static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSVal
            t_refresh - t0, write_report ? 1 : 0);
     fflush(stdout);
     return 0;
+}
+
+static int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                                JSValueConst env_obj, const Options *opts, const char *state_path,
+                                                int write_report, const char *active_spec,
+                                                const RouteStack *route_stack) {
+    long long t0 = monotonic_ms();
+    if (render_frame(ctx, r, mod, ctx_obj, env_obj) != 0) {
+        return -1;
+    }
+    return persist_frame_to_state_report(ctx, r, env_obj, opts, state_path, write_report,
+                                         active_spec, route_stack, t0, monotonic_ms());
 }
 
 static int render_persist_frame_to_state(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
@@ -9759,19 +9776,34 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
                            active_specp, active_widget_pathp, route_stack, 0) < 0) {
         return -1;
     }
+    /* Legacy widgets (no onInput) consume env.input inside render(), so this is
+     * the ONE render that may see the live event -- exactly as on Android. The
+     * frame is then persisted as drawn; it is re-rendered only when render()
+     * queued a navigation, and then for the new screen with input cleared. */
     long long render_start = monotonic_ms();
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
         return -1;
     }
+    long long render_end = monotonic_ms();
     if (key_trace) {
         printf("key_trace id=%d phase=dispatch_render render_ms=%lld dt=%lld\n",
-               trace_id, monotonic_ms() - render_start,
+               trace_id, render_end - render_start,
                monotonic_ms() - trace_start_ms);
         fflush(stdout);
     }
-    if (handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                  active_specp, active_widget_pathp, route_stack) < 0) {
+    int navigated = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                              active_specp, active_widget_pathp, route_stack);
+    if (navigated < 0) {
         return -1;
+    }
+    /* The event has been delivered; nothing rendered from here on may see it. */
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (navigated > 0) {
+        render_start = monotonic_ms();
+        if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
+            return -1;
+        }
+        render_end = monotonic_ms();
     }
     if (key_trace) {
         r->key_trace_active_id = 0;
@@ -9783,12 +9815,12 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         return 0;
     }
     long long cleanup_start = monotonic_ms();
-    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
-                                             opts->report_each_frame,
-                                             active_specp ? *active_specp : NULL, route_stack) != 0) {
+    if (persist_frame_to_state_report(ctx, r, env_obj, opts, *state_pathp,
+                                      opts->report_each_frame,
+                                      active_specp ? *active_specp : NULL, route_stack,
+                                      render_start, render_end) != 0) {
         return -1;
     }
-    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
     if (key_trace) {
         printf("key_trace id=%d phase=cleanup frame_ms=%lld dt=%lld\n",
                trace_id, monotonic_ms() - cleanup_start,
