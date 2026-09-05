@@ -31,15 +31,18 @@ function layoutScreen(env) {
   TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
   var statusH = FONT.small * 2 + GAP * 3;
   var availH = env.h - headerH - TOOLBAR_H - statusH - GAP * 2;
-  TILE = Math.max(20, Math.min(Math.floor((env.w - PAD * 2) / VC), Math.floor(availH / VR)));
+  // Tiles are sized to the width; on a tall screen that leaves vertical room,
+  // which becomes extra visible rows (up to the whole 24-row world) instead
+  // of blank panel. When the screen is wider than tall, height wins and the
+  // viewport stays the 12x12 square of the 600x800 phone.
+  var tileW = Math.floor((env.w - PAD * 2) / VC);
+  var tileH = Math.floor(availH / VC);
+  TILE = Math.max(20, Math.min(tileW, tileH));
+  VR = Math.max(VC, Math.min(ROWS, Math.floor(availH / TILE)));
   MAP_VW = VC * TILE;
   MAP_VH = VR * TILE;
   MAP_X = Math.floor((env.w - MAP_VW) / 2);
-  // The viewport is square (VC == VR), so on a tall screen TILE is capped by
-  // width and there is vertical slack left over. Pin the toolbar + status to
-  // the bottom and centre the map in what remains, instead of stacking
-  // everything under the header and leaving the bottom half of a 1084x2412 or
-  // 1236x1648 panel blank.
+  // Pin the toolbar + status to the bottom and centre the map in what remains.
   STATUS_Y = env.h - statusH + GAP;
   TOOLBAR_Y = STATUS_Y - GAP - TOOLBAR_H;
   MAP_Y = headerH + Math.max(0, Math.floor((TOOLBAR_Y - GAP - headerH - MAP_VH) / 2));

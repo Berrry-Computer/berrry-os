@@ -860,7 +860,9 @@ module.exports = {
       ctx.setFont(FONT.small);
       ctx.fillText('Move:', PAD, infoY);
       var fieldY = infoY + FONT.small + 4;
-      var fieldW = Math.round(FONT.body * 9);
+      // Grows with the screen: a fixed 9-char box was a stub on the 1084px
+      // phone. Never wider than the content column.
+      var fieldW = Math.min(W - PAD * 2, Math.max(Math.round(FONT.body * 9), uiSize(260, env)));
       ctx.strokeRect(PAD, fieldY, fieldW, fieldH);
       ctx.setFont(FONT.body);
       var shown = (s.keyboardMode || s.inputBuf) ? s.inputBuf + '_' : 'e2e4 + Enter';

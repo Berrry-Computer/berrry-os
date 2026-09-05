@@ -46,6 +46,9 @@ module.exports = {
       msgBuf: '',
       composeFocus: 'number'
     });
+    // Reached only by deep link on a host without the SMS provider; the
+    // parent app.sms never navigates here there. Start nothing.
+    if (!hasJni(env, 'contentProvider')) return;
     loadContacts(env);
   },
 
@@ -54,6 +57,12 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
+
+    if (!hasJni(env, 'contentProvider')) {
+      drawUnavailable(ctx, env, 'New Message',
+        'Messages need the Android SMS content provider, which this device does not provide.');
+      return;
+    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

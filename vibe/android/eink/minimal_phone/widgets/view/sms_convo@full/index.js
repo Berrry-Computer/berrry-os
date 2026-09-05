@@ -148,6 +148,9 @@ module.exports = {
       msgBuf: '',
       convoScroll: 0
     });
+    // Reached only by deep link on a host without the SMS provider; the
+    // parent app.sms never navigates here there. Start nothing.
+    if (!hasJni(env, 'contentProvider')) return;
     loadContacts(env);
     _loadingConvo = true;
     _pinBottom = true;
@@ -171,6 +174,12 @@ module.exports = {
     var s = env.state;
 
     if (handleBack(env)) return;
+
+    if (!hasJni(env, 'contentProvider')) {
+      drawUnavailable(ctx, env, 'Messages',
+        'Messages need the Android SMS content provider, which this device does not provide.');
+      return;
+    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

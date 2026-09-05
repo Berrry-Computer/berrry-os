@@ -1,6 +1,7 @@
 // app.dictionary@full — type a word, get its definition.
 //
-// The lookup lives here rather than in a navigated view.dictionary@full
+// The lookup lives here rather than in a navigated view (the old
+// widgets/view/dictionary@full was removed once this replaced it)
 // instance: that split put the fetch state in module globals of a widget whose
 // instance key changes with every word, so a slow or failed request left the
 // definition screen blank with nothing to show and nothing to retry.
