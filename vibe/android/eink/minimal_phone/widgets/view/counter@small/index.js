@@ -21,10 +21,19 @@ module.exports = {
     ctx.setFont(32)
     centerText(ctx, '' + s.count, H / 2 - 20, W)
 
-    // Buttons -- drawButton returns true on tap, no ID needed
+    // Buttons -- taps are handled in onInput by id
     var btnW = (W - PAD * 2 - GAP) / 2
     var btnY = H - 50 - PAD
-    if (drawButton(ctx, env, '-', PAD, btnY, btnW, 50)) s.count--
-    if (drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50)) s.count++
+    drawButton(ctx, env, '-', PAD, btnY, btnW, 50, 'dec')
+    drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50, 'inc')
+  },
+
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var hit = (env.input || {}).hit
+      if (hit === 'dec') { env.state.count--; return true }
+      if (hit === 'inc') { env.state.count++; return true }
+      return false
+    })
   }
 }

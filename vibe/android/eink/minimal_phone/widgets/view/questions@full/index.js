@@ -23,6 +23,37 @@ module.exports = {
     initState(env, { answers: {} });
   },
 
+  // Answer taps land here; render() only draws. Hit ids are 'q:<id>:<optIndex>'.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var hit = (env.input || {}).hit;
+      if (!hit || hit.indexOf('q:') !== 0) return false;
+      var parts = hit.split(':');
+      var o = parseInt(parts[parts.length - 1], 10);
+      var id = parts.slice(1, -1).join(':');
+      var data = loadQuestions(env, env.params || {});
+      var qs = questionsOf(data);
+      var s = env.state;
+      if (!s.answers) s.answers = {};
+      for (var i = 0; i < qs.length; i++) {
+        var q = qs[i], qid = q.id || ('q' + i);
+        if (qid !== id) continue;
+        var opt = (q.options || [])[o];
+        if (opt == null) return false;
+        var val = opt.value || opt.label || String(opt);
+        s.answers[id] = val;
+        if (data && data.answersKey && env.cacheShared) {
+          var merged = env.cacheShared('pager.answers.' + data.answersKey) || {};
+          for (var ak in s.answers) merged[ak] = s.answers[ak];
+          env.cacheShared('pager.answers.' + data.answersKey, merged);
+        }
+        emitEmbedResult(env, { type: 'submit', value: val, questionId: id, answers: s.answers });
+        return true;
+      }
+      return false;
+    });
+  },
+
   render: function(ctx, env) {
     var data = loadQuestions(env, env.params || {});
     var qs = questionsOf(data);
@@ -71,20 +102,7 @@ module.exports = {
         var picked = s.answers[id] === val;
         ctx.setFont(FONT.small);
         var by = ly.reserve(btnH);
-        if (drawButton(ctx, env, label, PAD, by, env.w - PAD * 2, btnH, hit, { filled: picked, compact: true })) {
-          s.answers[id] = val;
-          if (data && data.answersKey && env.cacheShared) {
-            var merged = env.cacheShared('pager.answers.' + data.answersKey) || {};
-            for (var ak in s.answers) merged[ak] = s.answers[ak];
-            env.cacheShared('pager.answers.' + data.answersKey, merged);
-          }
-          emitEmbedResult(env, {
-            type: 'submit',
-            value: val,
-            questionId: id,
-            answers: s.answers
-          });
-        }
+        drawButton(ctx, env, label, PAD, by, env.w - PAD * 2, btnH, hit, { filled: picked, compact: true });
         ly.gap(btnGap);
       }
       ly.gap(Math.max(4, Math.floor(btnGap / 2)));

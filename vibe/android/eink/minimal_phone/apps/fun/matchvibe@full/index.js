@@ -22,7 +22,7 @@ module.exports = {
 
   render: function (ctx, env) {
     var s = env.state;
-    var now = env.system.time;
+    var now = Number(env.system.time);  // a Date on the Kindle host; keep state numeric
     var W = env.w, H = env.h;
 
     // ── timers ──
@@ -94,25 +94,21 @@ module.exports = {
 
     // ── control row: clock readout | LIVE toggle ──
     var rowW = W - PAD * 2, half = Math.floor((rowW - GAP) / 2);
+    var ctlH = uiTouchSize(env, 56);
     ctx.setFont(FONT.body);
     if (liveOk) {
       // ESPN-driven readout, framed but not tappable
-      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, 56); ctx.setLineWidth(1);
-      centerInBox(ctx, ld.label, PAD, y, half, 56);
+      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, ctlH); ctx.setLineWidth(1);
+      centerInBox(ctx, ld.label, PAD, y, half, ctlH);
     } else if (s.live) {
-      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, 56); ctx.setLineWidth(1);
-      centerInBox(ctx, ld ? '...' : 'connecting', PAD, y, half, 56);
+      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, ctlH); ctx.setLineWidth(1);
+      centerInBox(ctx, ld ? '...' : 'connecting', PAD, y, half, ctlH);
     } else {
       var clk = pad2(Math.floor(s.clockMs / 60000)) + ':' + pad2(Math.floor(s.clockMs / 1000) % 60);
-      if (drawButton(ctx, env, (s.running ? '|| ' : '> ') + clk, PAD, y, half, 56, 'clock')) {
-        s.running = !s.running; s.lastTick = s.running ? now : 0;
-      }
+      drawButton(ctx, env, (s.running ? '|| ' : '> ') + clk, PAD, y, half, ctlH, 'clock');
     }
-    if (drawButton(ctx, env, s.live ? 'LIVE: ON' : 'LIVE: OFF', PAD + half + GAP, y, half, 56, 'live', { filled: s.live })) {
-      s.live = !s.live;
-      if (s.live) { env.cache('liveDue', 0); env.cache('liveSeen', null); }
-    }
-    y += 56 + 14;
+    drawButton(ctx, env, s.live ? 'LIVE: ON' : 'LIVE: OFF', PAD + half + GAP, y, half, ctlH, 'live', { filled: s.live });
+    y += ctlH + 14;
 
     // ── tug-of-war bar ──
     var barX = PAD, barW = rowW, barH = 48;
@@ -130,16 +126,20 @@ module.exports = {
     y += FONT.small + 12;
 
     // ── tug buttons (main play area) ──
-    var tugH = Math.max(90, H - y - 92);
-    ctx.setFont(28);
-    if (drawButton(ctx, env, 'PULL ' + PAR.ab, barX, y, half, tugH, 'pull_par')) s.rope = Math.max(4, s.rope - 4);
-    if (drawButton(ctx, env, 'PULL ' + TUR.ab, barX + half + GAP, y, half, tugH, 'pull_tur')) s.rope = Math.min(96, s.rope + 4);
+    // The GOOOAL row keeps a fixed footprint above the bottom padding; the tug
+    // pads take what is left, capped so a tall phone gets bigger buttons, not
+    // two empty towers.
+    var goalH = uiTouchSize(env, 72);
+    var tugH = Math.min(Math.round(H * 0.42), Math.max(90, H - y - goalH - GAP - PAD));
+    ctx.setFont(uiSize(28, env, { max: 40 }));
+    drawButton(ctx, env, 'PULL ' + PAR.ab, barX, y, half, tugH, 'pull_par');
+    drawButton(ctx, env, 'PULL ' + TUR.ab, barX + half + GAP, y, half, tugH, 'pull_tur');
     y += tugH + GAP;
 
     // ── GOOOAL buttons (live: celebrate only; manual: also score) ──
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'GOOOAL ' + PAR.ab, barX, y, half, 72, 'goal_par', { filled: true });
-    drawButton(ctx, env, 'GOOOAL ' + TUR.ab, barX + half + GAP, y, half, 72, 'goal_tur', { filled: true });
+    drawButton(ctx, env, 'GOOOAL ' + PAR.ab, barX, y, half, goalH, 'goal_par', { filled: true });
+    drawButton(ctx, env, 'GOOOAL ' + TUR.ab, barX + half + GAP, y, half, goalH, 'goal_tur', { filled: true });
     // liveOk is a draw-time fact the handler needs: publish it.
     env.cache('mvLiveOk', !!liveOk);
   },
@@ -153,6 +153,17 @@ module.exports = {
       var liveOk = env.cache('mvLiveOk');
       if (hit === 'goal_par') { if (!liveOk) s.parScore++; fireCeleb(env, 'par'); return true; }
       if (hit === 'goal_tur') { if (!liveOk) s.turScore++; fireCeleb(env, 'tur'); return true; }
+      if (hit === 'pull_par') { s.rope = Math.max(4, s.rope - 4); return true; }
+      if (hit === 'pull_tur') { s.rope = Math.min(96, s.rope + 4); return true; }
+      if (hit === 'clock' && !s.live) {
+        s.running = !s.running; s.lastTick = s.running ? Number(env.system.time) : 0;
+        return true;
+      }
+      if (hit === 'live') {
+        s.live = !s.live;
+        if (s.live) { env.cache('liveDue', 0); env.cache('liveSeen', null); }
+        return true;
+      }
       return false;
     });
   },

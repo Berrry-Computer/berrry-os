@@ -10,6 +10,24 @@ var BLACK_P=7; var BLACK_N=8; var BLACK_B=9; var BLACK_R=10; var BLACK_Q=11; var
 
 var PIECE_LABELS = ['', 'P','N','B','R','Q','K','p','n','b','r','q','k'];
 var PIECE_DISPLAY = ['', 'P','N','B','R','Q','K','P','N','B','R','Q','K'];
+var PIECE_NAMES = ['', 'pawn','knight','bishop','rook','queen','king','pawn','knight','bishop','rook','queen','king'];
+
+// "2 pawns, bishop" instead of "ppb": the ASCII font has no piece glyphs and
+// bare letters read as a typo on the small info line.
+function capturedText(caps) {
+  var counts = {}, order = [];
+  for (var i = 0; i < caps.length; i++) {
+    var n = PIECE_NAMES[caps[i]] || '?';
+    if (!counts[n]) { counts[n] = 0; order.push(n); }
+    counts[n]++;
+  }
+  var parts = [];
+  for (var j = 0; j < order.length; j++) {
+    var c = counts[order[j]];
+    parts.push(c > 1 ? c + ' ' + order[j] + 's' : order[j]);
+  }
+  return parts.join(', ');
+}
 
 function isWhite(p) { return p >= 1 && p <= 6; }
 function isBlack(p) { return p >= 7 && p <= 12; }
@@ -856,14 +874,10 @@ module.exports = {
     // Captured pieces (two reserved lines, drawn or not)
     ctx.setFont(FONT.small);
     if (s.whiteCaps && s.whiteCaps.length > 0) {
-      var capStr = 'White took: ';
-      for (var ci=0;ci<s.whiteCaps.length;ci++) capStr += PIECE_LABELS[s.whiteCaps[ci]];
-      ctx.fillText(capStr, PAD, infoY);
+      ctx.fillText(truncateText(ctx, 'White took: ' + capturedText(s.whiteCaps), W - PAD * 2), PAD, infoY);
     }
     if (s.blackCaps && s.blackCaps.length > 0) {
-      var capStr2 = 'Black took: ';
-      for (var ci2=0;ci2<s.blackCaps.length;ci2++) capStr2 += PIECE_LABELS[s.blackCaps[ci2]].toUpperCase();
-      ctx.fillText(capStr2, PAD, infoY + FONT.small + 2);
+      ctx.fillText(truncateText(ctx, 'Black took: ' + capturedText(s.blackCaps), W - PAD * 2), PAD, infoY + FONT.small + 2);
     }
     infoY += capsH;
 

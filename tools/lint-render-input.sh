@@ -16,6 +16,7 @@
 #
 # Heuristic: a file either has no onInput export and reads env.input anywhere,
 # or has onInput and still reads env.input inside the render() method body.
+# Using drawButton's return value (if (drawButton(...))) counts as a read too.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 JS="$ROOT/vibe/android/eink/minimal_phone"
@@ -28,7 +29,8 @@ dirs="apps widgets controls"
 
 python3 - $dirs <<'EOF'
 import os, re, sys
-READ = re.compile(r"env\.input\.(hit|key|text|swipe|drag|touch)\b|handleBack\(env\)")
+# A drawButton return value is a render-time env.input.hit read in disguise.
+READ = re.compile(r"env\.input\.(hit|key|text|swipe|drag|touch)\b|handleBack\(env\)|(?:if\s*\(|=|&&|\|\||!)\s*drawButton\(")
 ON_INPUT = re.compile(r"\bonInput\s*[:(]|\bonInput\s*=")
 STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
 RENDER = re.compile(r"\n([ \t]*)render\s*(?::\s*function)?\s*\(\s*ctx")

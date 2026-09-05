@@ -127,31 +127,36 @@ function drawScreenLight(ctx, env) {
   var w = env.w, h = env.h;
   var s = env.state;
   var pct = Math.round((s.screenBrightness == null ? 1 : s.screenBrightness) * 100);
-  var panelW = Math.min(w - PAD * 2, Math.max(520, Math.floor(w * 0.72)));
+  // Sized from the device, not from 600x800: on the Kindle the old fixed
+  // pixel sizes drew a control strip too small to tap.
+  var panelW = Math.min(w - PAD * 2, Math.max(uiSize(520, env), Math.floor(w * 0.72)));
   var panelX = Math.floor((w - panelW) / 2);
-  var btnH = Math.max(58, FONT.body + PAD);
+  var btnH = uiTouchSize(env, 58);
   var panelY = h - PAD * 2 - btnH * 2 - GAP * 2;
-  var smallW = Math.max(76, Math.floor(panelW * 0.16));
-  var exitW = Math.max(130, Math.floor(panelW * 0.24));
+  var smallW = Math.max(uiTouchSize(env, 76), Math.floor(panelW * 0.16));
+  var exitW = Math.max(uiSize(130, env), Math.floor(panelW * 0.24));
   var meterW = panelW - smallW * 2 - exitW - GAP * 3;
+  var titleFont = uiSize(FONT.title, env, { max: FONT.title * 2 });
+  var bodyFont = uiSize(FONT.body, env, { max: FONT.body * 2 });
+  var smallFont = uiSize(FONT.small, env, { max: FONT.small * 2 });
 
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   env.hitZone(0, 0, w, h, 'screen_exit');
 
-  ctx.setFont(FONT.body);
-  centerText(ctx, 'SCREEN LIGHT', Math.floor(h / 2) - FONT.body, w);
+  ctx.setFont(titleFont);
+  centerText(ctx, 'SCREEN LIGHT', Math.floor(h / 2) - titleFont, w);
 
-  ctx.setFont(FONT.small);
+  ctx.setFont(bodyFont);
   centerText(ctx, pct + '% brightness', Math.floor(h / 2) + GAP * 2, w);
 
-  ctx.setFont(FONT.body);
+  ctx.setFont(bodyFont);
   drawButton(ctx, env, '-', panelX, panelY, smallW, btnH, 'brightness_down');
   drawButton(ctx, env, pct + '%', panelX + smallW + GAP, panelY, meterW, btnH, null, { ghost: true });
   drawButton(ctx, env, '+', panelX + smallW + GAP + meterW + GAP, panelY, smallW, btnH, 'brightness_up');
   drawButton(ctx, env, 'Exit', panelX + smallW * 2 + meterW + GAP * 3, panelY, exitW, btnH, 'screen_exit');
 
-  ctx.setFont(FONT.small);
+  ctx.setFont(smallFont);
   centerText(ctx, 'S exits  -  arrows adjust', panelY + btnH + GAP * 2, w);
 }
 
@@ -264,10 +269,15 @@ function renderMain(ctx, env) {
   var contentH = contentBottom - contentTop;
   var iconBaseH = 72 + 118 + 18;
   var iconScale = clamp((contentH * 0.34) / iconBaseH, 1.8, 3.25);
-  var iconH = Math.round(iconBaseH * iconScale);
   var titleH = FONT.title;
   var statusH = FONT.small;
-  var clusterH = iconH + GAP * 5 + titleH + statusH + btnH + rowH + GAP * 3;
+  var fixedH = GAP * 5 + titleH + statusH + btnH + rowH + GAP * 3;
+  // On a short screen (600x800) the torch shrinks first; the buttons never
+  // leave the screen.
+  var iconRoom = contentH - fixedH;
+  if (iconBaseH * iconScale > iconRoom) iconScale = Math.max(1.0, iconRoom / iconBaseH);
+  var iconH = Math.round(iconBaseH * iconScale);
+  var clusterH = iconH + fixedH;
   var clusterY = contentTop + Math.floor((contentBottom - contentTop - clusterH) / 2);
   if (clusterY < contentTop) clusterY = contentTop;
 
