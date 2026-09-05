@@ -99,7 +99,6 @@ function drawPermGate(ctx, env, y) {
   if (_permState === 'asked') {
     var grantH = uiTouchSize(env, 48, { min: 48, max: 72 });
     drawButton(ctx, env, 'Grant access', PAD, y + FONT.small + GAP, env.w - PAD * 2, grantH, 'grant');
-    if (env.input.hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); }
   }
   return true;
 }
@@ -119,9 +118,7 @@ function drawAgendaEvent(ctx, env, ev, x, y, w, rowH) {
   var t = truncateText(ctx, label, w - (labelX - x) - del - GAP);
   ctx.fillText(t, labelX, y + Math.floor((rowH - fm.height) / 2));
   env.hitZone(x, y, w - del - GAP, rowH, 'edit_' + ev.id);
-  if (env.input.hit === 'edit_' + ev.id) openEdit(env, ev);
   drawIconButton(ctx, env, 'close', x + w - del, y + Math.floor((rowH - del) / 2), del, del, 'del_' + ev.id, { ghost: true });
-  if (env.input.hit === 'del_' + ev.id) deleteEvent(env, ev);
 }
 
 // E-ink friendly paged agenda: renders event rows in [top, bottom), paging by
@@ -136,13 +133,8 @@ function pagedAgenda(ctx, env, evs, top, bottom, scrollKey) {
   var half = Math.max(1, Math.floor(visible / 2));
   var maxOff = Math.max(0, evs.length - visible);
   if (st[scrollKey] == null) st[scrollKey] = 0;
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if (sw.dir === 'up') st[scrollKey] += half;
-    else if (sw.dir === 'down') st[scrollKey] -= half;
-  }
-  if (env.input.key === 'ArrowDown') st[scrollKey] += half;
-  if (env.input.key === 'ArrowUp') st[scrollKey] -= half;
+  // Only render can measure the page, so publish the step for onInput.
+  env.cache('_calAgenda:' + scrollKey, { half: half, maxOff: maxOff });
   if (st[scrollKey] > maxOff) st[scrollKey] = maxOff;
   if (st[scrollKey] < 0) st[scrollKey] = 0;
   var off = st[scrollKey];
@@ -324,8 +316,6 @@ module.exports = {
       return;
     }
 
-    if (handleBack(env)) return;
-
     var range = this._range(env);
     ensureSync(env, range.start, range.end);
     var y = this._drawChrome(ctx, env, range, now);
@@ -335,6 +325,157 @@ module.exports = {
     else this._renderMonth(ctx, env, y, now);
 
     this._tickTimers(env);
+  },
+
+  // All input lives here; render() is draw-only. Every tappable id in this app
+  // is a stable string (day_N, vm_x, edit_X, del_X, wkday_N, ...), so the
+  // handler needs no geometry -- except the paged scroll steps, which render
+  // publishes through env.cache.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    if (!hasJni(env, 'calendarProvider')) return false;
+    if (isEmbedded(env)) return false;
+
+    var st = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+    var now = env.system.time;
+    if (!st.viewMode) st.viewMode = 'month';
+
+    if (handleBack(env)) return true;
+
+    if (hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); return true; }
+
+    var changed = false;
+
+    // --- Chrome -----------------------------------------------------------
+    if (hit === 'cal_today') {
+      st.viewYear = now.getFullYear(); st.viewMonth = now.getMonth(); st.selectedDay = now.getDate();
+      changed = true;
+    }
+    if (hit && hit.indexOf('vm_') === 0) {
+      var vm = hit.slice(3);
+      if (vm === 'day' || vm === 'week' || vm === 'month') { st.viewMode = vm; changed = true; }
+    }
+
+    // Swipe left = forward in time (next), swipe right = back (prev) — matches
+    // the terminal's swipe-to-switch feel. Vertical swipes scroll content.
+    var sw = input.swipe;
+    var swPrev = sw && sw.active && sw.dir === 'right';
+    var swNext = sw && sw.active && sw.dir === 'left';
+    var goPrev = hit === 'cal_prev' || input.key === 'ArrowLeft' || swPrev;
+    var goNext = hit === 'cal_next' || input.key === 'ArrowRight' || swNext;
+    if (goPrev || goNext) {
+      var dir = goNext ? 1 : -1;
+      if ((st.viewMode || 'month') === 'month') {
+        st.viewMonth += dir;
+        if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
+        if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
+        st.selectedDay = 1;
+      } else if (st.viewMode === 'week') {
+        shiftDate(st, 7 * dir);
+      } else {
+        shiftDate(st, dir);
+      }
+      changed = true;
+    }
+
+    var mode = st.viewMode || 'month';
+    var selEvents = eventsOn(st.viewYear, st.viewMonth, st.selectedDay);
+
+    // --- Add button (all three views) -------------------------------------
+    if (hit === 'add_event') {
+      if (_writeCal) { openNew(env); return true; }
+      return false;
+    }
+
+    // --- Event rows -------------------------------------------------------
+    // Month lists rows by index; Day/Week key them by ev.id.
+    var evRef = null;
+    if (hit && (hit.indexOf('edit_') === 0 || hit.indexOf('del_') === 0)) {
+      var key = hit.slice(hit.indexOf('_') + 1);
+      if (mode === 'month') {
+        var mi = parseInt(key, 10);
+        if (!isNaN(mi) && mi >= 0 && mi < selEvents.length) evRef = selEvents[mi];
+      } else {
+        for (var e = 0; e < selEvents.length; e++) {
+          if (String(selEvents[e].id) === key) { evRef = selEvents[e]; break; }
+        }
+      }
+      if (evRef) {
+        if (hit.indexOf('del_') === 0) deleteEvent(env, evRef);
+        else openEdit(env, evRef);
+        return true;
+      }
+    }
+
+    if (mode === 'month') {
+      // Up/Down move the selection by a week (Left/Right handled above).
+      if (input.key === 'ArrowUp' && st.selectedDay > 7) { st.selectedDay -= 7; changed = true; }
+      if (input.key === 'ArrowDown') {
+        var maxDay = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
+        if (st.selectedDay + 7 <= maxDay) { st.selectedDay += 7; changed = true; }
+      }
+      if (hit && hit.indexOf('day_') === 0) {
+        var d = parseInt(hit.slice(4), 10);
+        if (!isNaN(d)) {
+          // Tap to select; tap the already-selected day to drill into Day view.
+          if (st.selectedDay === d) { st.viewMode = 'day'; st.dayScrollPx = null; }
+          else st.selectedDay = d;
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    if (mode === 'day') {
+      var dg = env.cache('_calDayScroll');
+      if (dg && st.dayScrollPx != null) {
+        var before = st.dayScrollPx;
+        if (sw && sw.active) {
+          if (sw.dir === 'up') st.dayScrollPx += dg.halfPage;
+          else if (sw.dir === 'down') st.dayScrollPx -= dg.halfPage;
+        }
+        if (input.key === 'ArrowDown') st.dayScrollPx += dg.halfPage;
+        if (input.key === 'ArrowUp') st.dayScrollPx -= dg.halfPage;
+        if (st.dayScrollPx < 0) st.dayScrollPx = 0;
+        if (st.dayScrollPx > dg.maxScroll) st.dayScrollPx = dg.maxScroll;
+        if (st.dayScrollPx !== before) changed = true;
+      }
+      return changed;
+    }
+
+    // Week
+    if (hit && hit.indexOf('wkday_') === 0) {
+      var c = parseInt(hit.slice(6), 10);
+      if (!isNaN(c) && c >= 0 && c < 7) {
+        var sel = new Date(st.viewYear, st.viewMonth, st.selectedDay);
+        var dd = new Date(st.viewYear, st.viewMonth, st.selectedDay - sel.getDay() + c);
+        st.viewYear = dd.getFullYear(); st.viewMonth = dd.getMonth();
+        st.selectedDay = dd.getDate(); st.weekAgendaScroll = 0;
+        changed = true;
+      }
+    }
+    var ag = env.cache('_calAgenda:weekAgendaScroll');
+    if (ag && st.weekAgendaScroll != null) {
+      var wb = st.weekAgendaScroll;
+      if (sw && sw.active) {
+        if (sw.dir === 'up') st.weekAgendaScroll += ag.half;
+        else if (sw.dir === 'down') st.weekAgendaScroll -= ag.half;
+      }
+      if (input.key === 'ArrowDown') st.weekAgendaScroll += ag.half;
+      if (input.key === 'ArrowUp') st.weekAgendaScroll -= ag.half;
+      if (st.weekAgendaScroll > ag.maxOff) st.weekAgendaScroll = ag.maxOff;
+      if (st.weekAgendaScroll < 0) st.weekAgendaScroll = 0;
+      if (st.weekAgendaScroll !== wb) changed = true;
+    }
+    return changed;
   },
 
   // {start, end, title} for the current view mode.
@@ -371,9 +512,6 @@ module.exports = {
     var mode = st.viewMode || 'month';
 
     var y = drawHeader(ctx, env, range.title, { action: { label: 'Today', id: 'cal_today' } });
-    if (env.input.hit === 'cal_today') {
-      st.viewYear = now.getFullYear(); st.viewMonth = now.getMonth(); st.selectedDay = now.getDate();
-    }
 
     // Nav band.
     var bandH = uiTouchSize(env, 48, { min: 48, max: 72 });
@@ -402,29 +540,8 @@ module.exports = {
       var lm = ctx.measureText(segLabels[s]);
       ctx.fillText(segLabels[s], sx + Math.floor((sw - lm.width) / 2), cy + Math.floor((bandH - lm.height) / 2));
       env.hitZone(sx, cy, sw, bandH, 'vm_' + segModes[s]);
-      if (env.input.hit === 'vm_' + segModes[s]) st.viewMode = segModes[s];
     }
 
-    // Swipe left = forward in time (next), swipe right = back (prev) — matches
-    // the terminal's swipe-to-switch feel. Vertical swipes scroll content.
-    var sw = env.input.swipe;
-    var swPrev = sw && sw.active && sw.dir === 'right';
-    var swNext = sw && sw.active && sw.dir === 'left';
-    var goPrev = env.input.hit === 'cal_prev' || env.input.key === 'ArrowLeft' || swPrev;
-    var goNext = env.input.hit === 'cal_next' || env.input.key === 'ArrowRight' || swNext;
-    if (goPrev || goNext) {
-      var dir = goNext ? 1 : -1;
-      if ((st.viewMode || 'month') === 'month') {
-        st.viewMonth += dir;
-        if (st.viewMonth < 0) { st.viewMonth = 11; st.viewYear--; }
-        if (st.viewMonth > 11) { st.viewMonth = 0; st.viewYear++; }
-        st.selectedDay = 1;
-      } else if (st.viewMode === 'week') {
-        shiftDate(st, 7 * dir);
-      } else {
-        shiftDate(st, dir);
-      }
-    }
     return y + bandH + GAP * 2;
   },
 
@@ -434,13 +551,6 @@ module.exports = {
     var todayY = now.getFullYear();
     var todayM = now.getMonth();
     var todayD = now.getDate();
-
-    // Up/Down move the selection by a week (Left/Right handled by chrome).
-    if (env.input.key === 'ArrowUp' && st.selectedDay > 7) st.selectedDay -= 7;
-    if (env.input.key === 'ArrowDown') {
-      var maxDay = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
-      if (st.selectedDay + 7 <= maxDay) st.selectedDay += 7;
-    }
 
     var firstDay = new Date(st.viewYear, st.viewMonth, 1).getDay();
     var daysInMonth = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
@@ -510,11 +620,6 @@ module.exports = {
       var hasEvents = _events[dateKey] && _events[dateKey].length > 0;
 
       env.hitZone(cell.x, gridStartY + row * cellH, cell.w, cellH, 'day_' + d);
-      if (env.input.hit === 'day_' + d) {
-        // Tap to select; tap the already-selected day to drill into Day view.
-        if (st.selectedDay === d) { st.viewMode = 'day'; st.dayScrollPx = null; }
-        else st.selectedDay = d;
-      }
 
       ctx.setFont(FONT.body);
       var txt = '' + d;
@@ -584,7 +689,6 @@ module.exports = {
         : 'Checking calendar access...', PAD, by);
       if (_permState === 'asked') {
         drawButton(ctx, env, 'Grant access', PAD, addY, W - PAD * 2, addH, 'grant');
-        if (env.input.hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); }
       }
       return;
     }
@@ -619,10 +723,7 @@ module.exports = {
 
         // Tap the row (not the delete button) to edit.
         env.hitZone(PAD, by, W - PAD * 2 - delBtnSize - GAP, evRowH, 'edit_' + ei);
-        if (env.input.hit === 'edit_' + ei) openEdit(env, ev);
-
         drawIconButton(ctx, env, 'close', W - PAD - delBtnSize, by + Math.floor((evRowH - delBtnSize) / 2), delBtnSize, delBtnSize, 'del_' + ei, { ghost: true });
-        if (env.input.hit === 'del_' + ei) deleteEvent(env, ev);
         by += evRowH;
         shown++;
       }
@@ -634,7 +735,6 @@ module.exports = {
 
     var canAdd = !!_writeCal;
     drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, addY, W - PAD * 2, addH, 'add_event');
-    if (canAdd && env.input.hit === 'add_event') openNew(env);
   },
 
   // Day view: scrollable agenda of the selected day + add button.
@@ -685,13 +785,8 @@ module.exports = {
     // E-ink paged scroll: swipe up/down (or Arrow Up/Down) jumps HALF a screen
     // at a time — one clean refresh per page, no continuous drag smear.
     var halfPage = Math.floor(viewH / 2);
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'up') st.dayScrollPx += halfPage;
-      else if (sw.dir === 'down') st.dayScrollPx -= halfPage;
-    }
-    if (env.input.key === 'ArrowDown') st.dayScrollPx += halfPage;
-    if (env.input.key === 'ArrowUp') st.dayScrollPx -= halfPage;
+    // Only render can measure the page, so publish the step for onInput.
+    env.cache('_calDayScroll', { halfPage: halfPage, maxScroll: maxScroll });
     if (st.dayScrollPx < 0) st.dayScrollPx = 0;
     if (st.dayScrollPx > maxScroll) st.dayScrollPx = maxScroll;
     var scroll = st.dayScrollPx;
@@ -757,13 +852,11 @@ module.exports = {
       }
       ctx.clip(0, areaTop, W, viewH);
       env.hitZone(bx, Math.max(areaTop, ey), bw, Math.min(eh, areaBottom - ey), 'edit_' + ev.id);
-      if (env.input.hit === 'edit_' + ev.id) openEdit(env, ev);
     }
     ctx.unclip();
 
     var canAdd = !!_writeCal;
     drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, H - addH, W - PAD * 2, addH, 'add_event');
-    if (canAdd && env.input.hit === 'add_event') openNew(env);
   },
 
   // Week view: 7 stacked day sections (header + events), scrollable. Tapping
@@ -829,10 +922,6 @@ module.exports = {
       // Tap a strip day to select it; the agenda below follows. (Tap the same
       // day in Month, or use the Day tab, to open the full hourly timeline.)
       env.hitZone(cx, y, colW, stripH, 'wkday_' + c);
-      if (env.input.hit === 'wkday_' + c) {
-        st.viewYear = dd.getFullYear(); st.viewMonth = dd.getMonth();
-        st.selectedDay = dd.getDate(); st.weekAgendaScroll = 0;
-      }
     }
     ctx.setColor('#000000'); ctx.setLineWidth(RULE);
     ctx.drawLine(PAD, y + stripH, W - PAD, y + stripH);
@@ -863,7 +952,6 @@ module.exports = {
 
     var canAdd = !!_writeCal;
     drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, H - addH, W - PAD * 2, addH, 'add_event');
-    if (canAdd && env.input.hit === 'add_event') openNew(env);
   },
 
   // Drive re-renders while async work is pending; idle otherwise (e-ink).

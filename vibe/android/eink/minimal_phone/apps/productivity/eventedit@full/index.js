@@ -147,20 +147,52 @@ module.exports = {
 
   init(env) { seedFromPayload(env); },
 
-  // Back only: blurring the title field must NOT also pop the screen, and a
-  // claim only counts when onInput returns it (this used to sit in render,
-  // where the return value is ignored, so leaving the field left the editor).
+  // ALL input lives here; render() is draw-only. Back has to be, because
+  // blurring the title field must NOT also pop the screen and a claim only
+  // counts when onInput returns it (this used to sit in render, where the
+  // return value is ignored, so leaving the field left the editor). The
+  // steppers followed: render re-runs on the load timer, and a stepper tap
+  // still sitting on env.input was applied again on every one of those frames.
   onInput(events, env) {
     return eachInputEvent(env, events, function (env) {
       var st = env.state;
-      // Not Back: repaint anyway. The runtime renders after onInput only
-      // when something asked it to, and the rest of this app's input runs
-      // during render -- declining here skipped the frame that would have
-      // handled the tap. `true` means repaint, never handled, so an
-      // unclaimed Back still pops.
-      if (!backPressed(env)) return true;
-      if (st.titleFocus) { st.titleFocus = null; env.hideKeyboard(); return claimed(); }
-      return true;   // unclaimed: the runtime pops
+      // `true` means repaint, never handled, so an unclaimed Back still pops.
+      if (backPressed(env)) {
+        if (st.titleFocus) { st.titleFocus = null; env.hideKeyboard(); return claimed(); }
+        return true;   // unclaimed: the runtime pops
+      }
+
+      // The title field is drawn `managed`; its input half runs here.
+      fieldInput(env, st, 'title', {
+        id: 'title_input', focusKey: 'titleFocus', focusValue: 'title'
+      });
+
+      var hit = env.input.hit;
+      if (hit === 'mode_allday') st.composeMode = 'allday';
+      if (hit === 'mode_timed') st.composeMode = 'timed';
+
+      if (st.composeMode === 'timed') {
+        if (hit === 'hr_minus') st.hour = (st.hour + 23) % 24;
+        if (hit === 'hr_plus') st.hour = (st.hour + 1) % 24;
+        if (hit === 'min_minus') st.min = (st.min + 45) % 60;
+        if (hit === 'min_plus') st.min = (st.min + 15) % 60;
+        if (hit === 'dur_minus') st.durMin = clamp(st.durMin - 15, 15, 1440);
+        if (hit === 'dur_plus') st.durMin = clamp(st.durMin + 15, 15, 1440);
+      }
+
+      var editing = st.mode === 'edit';
+      var wc = writableCals();
+      if (!editing && hit === 'cal_cycle' && wc.length) {
+        st.calIdx = (clamp(st.calIdx, 0, wc.length - 1) + 1) % wc.length;
+      }
+
+      if (hit === 'cancel') { env.hideKeyboard(); env.back(); return claimed(); }
+
+      var cal = editing ? calById(st.calId)
+                        : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
+      if ((hit === 'save' || env.input.key === 'Enter') && !!st.title && !!cal) save(env);
+
+      return true;
     });
   },
 
@@ -182,7 +214,7 @@ module.exports = {
                       : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
 
     var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
-    // Back is handled in onInput -- a claim returned from render is ignored.
+    // Input is handled in onInput -- a claim returned from render is ignored.
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     ctx.setFont(FONT.body); ctx.setColor('#000000');
@@ -198,6 +230,7 @@ module.exports = {
       y: y,
       w: W - PAD * 2,
       h: fieldH,
+      managed: true,
       placeholder: 'Event title'
     });
     y += fieldH + GAP * 2;
@@ -205,23 +238,15 @@ module.exports = {
     var halfW = (W - PAD * 2 - GAP) / 2;
     drawButton(ctx, env, 'All day', PAD, y, halfW, fieldH, 'mode_allday', { filled: st.composeMode === 'allday' });
     drawButton(ctx, env, 'Timed', PAD + halfW + GAP, y, halfW, fieldH, 'mode_timed', { filled: st.composeMode === 'timed' });
-    if (env.input.hit === 'mode_allday') st.composeMode = 'allday';
-    if (env.input.hit === 'mode_timed') st.composeMode = 'timed';
     y += fieldH + GAP * 2;
 
     if (st.composeMode === 'timed') {
       var rowH = uiTouchSize(env, 78, { min: 72, max: 96 });
       var usedH = drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
-      if (env.input.hit === 'hr_minus') st.hour = (st.hour + 23) % 24;
-      if (env.input.hit === 'hr_plus') st.hour = (st.hour + 1) % 24;
       y += usedH + GAP;
       usedH = drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
-      if (env.input.hit === 'min_minus') st.min = (st.min + 45) % 60;
-      if (env.input.hit === 'min_plus') st.min = (st.min + 15) % 60;
       y += usedH + GAP;
       usedH = drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
-      if (env.input.hit === 'dur_minus') st.durMin = clamp(st.durMin - 15, 15, 1440);
-      if (env.input.hit === 'dur_plus') st.durMin = clamp(st.durMin + 15, 15, 1440);
       y += usedH + GAP * 2;
     }
 
@@ -237,17 +262,13 @@ module.exports = {
     } else {
       calLabel = truncateText(ctx, calLabel + (wc.length > 1 ? '   ⟳' : ''), W - PAD * 2 - GAP * 2);
       drawButton(ctx, env, calLabel, PAD, y, W - PAD * 2, fieldH, 'cal_cycle');
-      if (env.input.hit === 'cal_cycle' && wc.length) {
-        st.calIdx = (clamp(st.calIdx, 0, wc.length - 1) + 1) % wc.length;
-      }
     }
     y += fieldH + GAP * 2;
 
     var canSave = !!st.title && !!cal;
     drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel');
     drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
-    if (env.input.hit === 'cancel') { env.hideKeyboard(); env.back(); return; }
-    if ((env.input.hit === 'save' || env.input.key === 'Enter') && canSave) save(env);
+    // Mode, steppers, calendar cycle, Cancel and Save are handled in onInput.
 
     if (_err) {
       y += fieldH + GAP;

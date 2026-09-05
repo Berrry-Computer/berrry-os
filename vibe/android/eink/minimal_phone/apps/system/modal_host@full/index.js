@@ -41,29 +41,37 @@ function optsFor(hdr) {
   return opts;
 }
 
-// Still not converted to onInput. The original reason (the runtime cleared the
-// pulse before render, blinding every unconverted child) was fixed by the
-// deferred clear, but the remaining reason stands: this host's whole job is to
-// render a child and react to what that render produced -- the embed result,
-// the child's published header -- and none of that exists until render runs.
-// An onInput here would have nothing to do that render does not already do.
+function cleanupKeys(env, k) {
+  if (k) env.cacheShared(k, null);
+  env.cacheShared('_modalHdr', null);
+  env.cacheShared('_modalActionFired', null);
+}
+
 module.exports = {
   name: 'app.modal_host',
+
+  // The host's own input (Back, the header action) is handled here; render() no
+  // longer reads env.input for it. Everything else still has to reach render:
+  // the embedded child is dispatched from inside env.render(), so this ALWAYS
+  // asks for a repaint -- declining would end the frame before the child ever
+  // saw the event.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var k = env.params && env.params.k;
+      // Unclaimed Back: drop our cacheShared keys and let the runtime pop.
+      // Claiming (or calling env.back()) here would pop twice.
+      if (backPressed(env)) { cleanupKeys(env, k); return true; }
+      if (env.input.hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
+      return true;
+    });
+  },
 
   render: function (ctx, env) {
     var k = env.params && env.params.k;
     var data = (k && env.cacheShared) ? env.cacheShared(k) : null;
 
-    function cleanup() {
-      if (k) env.cacheShared(k, null);
-      env.cacheShared('_modalHdr', null);
-      env.cacheShared('_modalActionFired', null);
-    }
+    function cleanup() { cleanupKeys(env, k); }
 
-    // Back (Esc / back-zone tap / hardware Back). Drop our cacheShared keys and
-    // return — the runtime pops the nav stack for us, because nothing claimed
-    // this event. Calling env.back() here as well would pop two screens.
-    if (backPressed(env)) { cleanup(); return; }
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -72,7 +80,6 @@ module.exports = {
     var title = titleFor(hdr, data);
     var opts = optsFor(hdr);
     var y = drawHeader(ctx, env, title, opts);
-    if (env.input.hit === 'modal_action') env.cacheShared('_modalActionFired', 1);
 
     // No payload? Show a state (NOT env.back — that could loop with the chip
     // re-firing) and let Back get out.
@@ -85,7 +92,7 @@ module.exports = {
     // Don't let the tap that opened us (still held across the navigate) click
     // through onto the child's buttons (drawButton hit-tests by geometry).
     if (!env.scratch('ready')) {
-      if (env.input.touch && env.input.touch.active) return;  // header only until release
+      if (env.input.touch && env.input.touch.active) return;  // header only until release; lint-render-input: allow
       env.scratch('ready', 1);
     }
 

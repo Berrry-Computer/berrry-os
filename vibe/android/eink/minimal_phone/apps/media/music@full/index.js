@@ -148,6 +148,72 @@ module.exports = {
     }
   },
 
+  // Input lives here; render() is draw-only apart from the position poll, so
+  // the 1s progress timer can never re-fire play/pause or a track change.
+  onInput(events, env) {
+    if (!hasJni(env, 'audio')) return false;
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      var files = s.files || [];
+      if (handleBack(env)) return true;
+
+      var hit = env.input.hit;
+      var key = env.input.key;
+
+      if (hit === 'rescan_btn') {
+        s.scanDone = false;
+        scanMusic(env);
+        env.timer(300);
+        return true;
+      }
+
+      if (hit === 'playpause' || key === ' ') {
+        if (files.length > 0) {
+          if (!_playerReady || _currentPath !== files[s.trackIndex].path) {
+            loadAndPlay(env, s);
+          } else {
+            s.playing = !s.playing;
+            playPause(env, s.playing);
+            if (s.playing) env.timer(1000);
+          }
+          return true;
+        }
+        return false;
+      }
+      if (hit === 'prev' || key === 'ArrowLeft') {
+        if (files.length > 0) {
+          s.trackIndex = (s.trackIndex - 1 + files.length) % files.length;
+          s.position = 0;
+          if (s.playing) loadAndPlay(env, s);
+          return true;
+        }
+        return false;
+      }
+      if (hit === 'next' || key === 'ArrowRight') {
+        if (files.length > 0) {
+          s.trackIndex = (s.trackIndex + 1) % files.length;
+          s.position = 0;
+          if (s.playing) loadAndPlay(env, s);
+          return true;
+        }
+        return false;
+      }
+
+      if (hit && hit.indexOf('track_') === 0) {
+        var t = parseInt(hit.slice(6), 10);
+        if (t >= 0 && t < files.length) {
+          s.trackIndex = t;
+          s.position = 0;
+          loadAndPlay(env, s);
+          return true;
+        }
+        return false;
+      }
+
+      return pageListInput(env, { stateKey: 'scrollY' });
+    });
+  },
+
   render(ctx, env) {
     if (!hasJni(env, 'audio')) {
       drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
@@ -158,8 +224,6 @@ module.exports = {
     var H = env.h;
     var s = env.state;
     var files = s.files || [];
-
-    if (handleBack(env)) return;
 
     // Poll position while playing
     if (s.playing && _playerReady) {
@@ -173,40 +237,6 @@ module.exports = {
         }
       });
       env.timer(1000);
-    }
-
-    // Input
-    if (env.input.hit === 'playpause' || env.input.key === ' ') {
-      if (files.length > 0) {
-        if (!_playerReady || _currentPath !== files[s.trackIndex].path) {
-          loadAndPlay(env, s);
-        } else {
-          s.playing = !s.playing;
-          playPause(env, s.playing);
-          if (s.playing) env.timer(1000);
-        }
-      }
-    } else if (env.input.hit === 'prev' || env.input.key === 'ArrowLeft') {
-      if (files.length > 0) {
-        s.trackIndex = (s.trackIndex - 1 + files.length) % files.length;
-        s.position = 0;
-        if (s.playing) loadAndPlay(env, s);
-      }
-    } else if (env.input.hit === 'next' || env.input.key === 'ArrowRight') {
-      if (files.length > 0) {
-        s.trackIndex = (s.trackIndex + 1) % files.length;
-        s.position = 0;
-        if (s.playing) loadAndPlay(env, s);
-      }
-    }
-
-    // Track selection from list
-    for (var t = 0; t < files.length; t++) {
-      if (env.input.hit === 'track_' + t) {
-        s.trackIndex = t;
-        s.position = 0;
-        loadAndPlay(env, s);
-      }
     }
 
     ctx.clear('#FFFFFF');
@@ -237,11 +267,6 @@ module.exports = {
 
       var btnW = Math.min(200, W - PAD * 2), btnH = 48;
       drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), ey, btnW, btnH, 'rescan_btn', { filled: true });
-      if (env.input.hit === 'rescan_btn') {
-        s.scanDone = false;
-        scanMusic(env);
-        env.timer(300);
-      }
       return;
     }
 
@@ -299,6 +324,7 @@ module.exports = {
     var rowH = Math.max(48, FONT.body + GAP * 2);
     pageList(ctx, env, {
       items: files.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
+      managed: true,
       renderItem: function(i, ix, iy, iw) {
         var f = files[i];
         var wid = 'track_' + i;

@@ -3,24 +3,42 @@ module.exports = {
     initState(env, { buf: "", lastKey: "", lastText: "", kbShown: false });
   },
 
+  // Input is handled here; render() is draw-only. env.input.text is per-dispatch,
+  // so each event's text must be appended once, per event.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function (env) {
+      const s = env.state;
+      if (handleBack(env)) return true;
+      const input = env.input || {};
+      let changed = false;
+      if (input.text && input.text.length > 0) {
+        s.buf += input.text;
+        s.lastText = input.text;
+        changed = true;
+      }
+      if (input.key === "Backspace" && s.buf.length > 0) {
+        s.buf = s.buf.slice(0, -1);
+        changed = true;
+      }
+      if (input.key === "Enter") {
+        s.buf += "\n";
+        changed = true;
+      }
+      if (input.key) { s.lastKey = input.key; changed = true; }
+      if (input.hit === "kb_btn") {
+        if (s.kbShown) { env.hideKeyboard(); s.kbShown = false; }
+        else { env.showKeyboard(); s.kbShown = true; }
+        changed = true;
+      }
+      return changed;
+    });
+  },
+
   render(ctx, env) {
     const s = env.state;
     ctx.clear("#ffffff");
     ctx.setColor("#000000");
     drawHeader(ctx, env, "IME Test");
-    handleBack(env);
-
-    if (env.input.text && env.input.text.length > 0) {
-      s.buf += env.input.text;
-      s.lastText = env.input.text;
-    }
-    if (env.input.key === "Backspace" && s.buf.length > 0) {
-      s.buf = s.buf.slice(0, -1);
-    }
-    if (env.input.key === "Enter") {
-      s.buf += "\n";
-    }
-    if (env.input.key) s.lastKey = env.input.key;
 
     const y0 = 120;
     ctx.setFont(FONT.body);
@@ -30,10 +48,6 @@ module.exports = {
 
     drawButton(ctx, env, s.kbShown ? "Hide keyboard" : "Show keyboard",
                PAD, y0 + 100, env.w - 2 * PAD, 60, "kb_btn");
-    if (env.input.hit === "kb_btn") {
-      if (s.kbShown) { env.hideKeyboard(); s.kbShown = false; }
-      else           { env.showKeyboard(); s.kbShown = true;  }
-    }
 
     const boxY = y0 + 200;
     const boxH = env.h - boxY - PAD;

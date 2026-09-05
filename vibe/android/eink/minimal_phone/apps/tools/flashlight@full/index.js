@@ -302,39 +302,50 @@ module.exports = {
     initTorch(env);
   },
 
+  // All input handled here; render() is draw-only. Toggling the torch or the
+  // screen light from render() would re-fire on every timer tick / e-ink
+  // repaint.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      var key = env.input.key;
+      var hit = env.input.hit;
+
+      if (s.screenOn) {
+        // Screen light owns Back/Escape: it exits its own sub-mode, so it must
+        // claim the event or the whole screen pops with it.
+        if (key === 's' || key === 'S' || key === 'Back' || key === 'Escape' ||
+            hit === 'screen_exit') {
+          exitScreenLight(env, s);
+          return (key === 'Back' || key === 'Escape') ? claimed(true) : true;
+        }
+        if (key === '+' || key === '=' || key === 'ArrowUp' || hit === 'brightness_up') {
+          adjustScreenBrightness(env, s, 0.1);
+          return true;
+        }
+        if (key === '-' || key === '_' || key === 'ArrowDown' || hit === 'brightness_down') {
+          adjustScreenBrightness(env, s, -0.1);
+          return true;
+        }
+        return false;
+      }
+
+      if (handleBack(env)) return true;
+
+      var acted = false;
+      if (key === ' ' || hit === 'toggle') { toggleTorch(env, s); acted = true; }
+      if (key === 's' || key === 'S' || hit === 'screen_toggle') { enterScreenLight(env, s); acted = true; }
+      return acted;
+    });
+  },
+
   render(ctx, env) {
     ensureKeyboardHidden(env);
 
     var s = env.state;
 
     if (s.screenOn) {
-      if (env.input.key === 's' || env.input.key === 'S' || env.input.key === 'Back' ||
-          env.input.key === 'Escape' || env.input.hit === 'screen_exit') {
-        exitScreenLight(env, s);
-      } else if (env.input.key === '+' || env.input.key === '=' ||
-                 env.input.key === 'ArrowUp' || env.input.hit === 'brightness_up') {
-        adjustScreenBrightness(env, s, 0.1);
-      } else if (env.input.key === '-' || env.input.key === '_' ||
-                 env.input.key === 'ArrowDown' || env.input.hit === 'brightness_down') {
-        adjustScreenBrightness(env, s, -0.1);
-      }
-      if (s.screenOn) {
-        applyScreenBrightness(env, s.screenBrightness == null ? 1 : s.screenBrightness);
-        drawScreenLight(ctx, env);
-        return;
-      }
-    }
-
-    if (handleBack(env)) return;
-
-    if (env.input.key === ' ' || env.input.hit === 'toggle') {
-      toggleTorch(env, s);
-    }
-    if (env.input.key === 's' || env.input.key === 'S' || env.input.hit === 'screen_toggle') {
-      enterScreenLight(env, s);
-    }
-
-    if (s.screenOn) {
+      applyScreenBrightness(env, s.screenBrightness == null ? 1 : s.screenBrightness);
       drawScreenLight(ctx, env);
       return;
     }

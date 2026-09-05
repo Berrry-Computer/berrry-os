@@ -12,15 +12,24 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    var W = env.w;
-    var H = env.h;
+  // Input is handled here; render() is draw-only apart from the real-time
+  // countdown, which cannot live in onInput (timer pulses produce no input
+  // events). That tick is idempotent: a second render in the same second
+  // computes elapsedSecs === 0 and changes nothing.
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
     var s = env.state;
+    var input = env.input || {};
 
-    if (handleBack(env)) return;
+    if (handleBack(env)) return true;
 
-    // Handle hit zones
-    if (env.input.hit === 'start') {
+    if (input.hit === 'start') {
       s.running = !s.running;
       if (s.running) {
         s.lastTick = Date.now();
@@ -34,12 +43,22 @@ module.exports = {
         }
         env.cancelTimers();
       }
-    } else if (env.input.hit === 'reset') {
+      return true;
+    }
+    if (input.hit === 'reset') {
       s.running = false;
       s.remaining = env.params.duration * 60;
       s.lastTick = null;
       env.cancelTimers();
+      return true;
     }
+    return false;
+  },
+
+  render(ctx, env) {
+    var W = env.w;
+    var H = env.h;
+    var s = env.state;
 
     // Tick down using real time
     if (s.running && s.lastTick) {

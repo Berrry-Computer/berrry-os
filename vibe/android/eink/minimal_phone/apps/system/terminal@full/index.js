@@ -112,17 +112,17 @@ function findUrls(screen) {
 //   vibe://<spec>?<params>  line and render the real widget inline.
 // Detection + render live in _inline_widgets.js so the testbed harness can
 // exercise the same code with a synthetic screen.
-// Renders inline widgets and modal launch-chips. Returns the modal placement
-// {spec, params} tapped this frame (or null) so the caller can open it.
+// Renders inline widgets and modal launch-chips (draw-only; chip taps are
+// handled by openModalHit in onInput).
 function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
-    if (!screen) return null;
+    if (!screen) return;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + TERM_CELL_LEAD;
     var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
-    return inlineW.renderModalChips(ctx, env, screen.lines, geom);
+    inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }
 
 function openUrl(env, url) {

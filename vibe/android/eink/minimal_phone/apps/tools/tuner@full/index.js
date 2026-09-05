@@ -266,8 +266,27 @@ module.exports = {
     _samples = new Float32Array(WIN);
   },
 
+  // Input lives here; render() is draw-only so the 150ms audio timer never
+  // re-applies a string selection.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+      if (!micAvailable(env)) return false;
+
+      var k = env.input.key;
+      var hit = env.input.hit;
+      var before = s.selectedStringMode;
+      if (k === '`' || k === '0') s.selectedStringMode = 'auto';
+      if (hit === 'mode_auto') s.selectedStringMode = 'auto';
+      for (var i = 0; i < 6; i++) {
+        if (k === String(i + 1) || hit === 'str_' + i) s.selectedStringMode = i;
+      }
+      return s.selectedStringMode !== before;
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
     // No JNI (Kindle) means no AudioRecord and no mic at all. Bail before any
     // env.jni.* call and before starting the 150ms timer.
     if (!micAvailable(env)) {
@@ -278,16 +297,6 @@ module.exports = {
     pumpAudio(env);
 
     var w = env.w, h = env.h, s = env.state;
-
-    // Manual string selection via 1..6 keys (also hit zones below)
-    var k = env.input.key;
-    if (k === '`' || k === '0') s.selectedStringMode = 'auto';
-    if (env.input.hit === 'mode_auto') s.selectedStringMode = 'auto';
-    for (var i = 0; i < 6; i++) {
-      if (k === String(i + 1) || env.input.hit === 'str_' + i) {
-        s.selectedStringMode = i;
-      }
-    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');

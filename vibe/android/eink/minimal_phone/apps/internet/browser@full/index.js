@@ -319,14 +319,12 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
 
 module.exports = {
 
-// Back lives here, and ONLY Back. The rest of this app still reads env.input
-// during render, which keeps working -- the pulse survives the render pass.
-//
-// It has to be in onInput because that is the only return value the runtime
-// reads: a claimed() from render is ignored, so every sub-view dismissal below
-// used to close the sub-view AND let the unclaimed Back pop the nav stack,
-// dropping the user out of the browser entirely. The tab overview and the url
-// field both did that.
+// ALL input lives here; render() is draw-only. Back has to be here because
+// this is the only return value the runtime reads: a claimed() from render is
+// ignored, so every sub-view dismissal used to close the sub-view AND let the
+// unclaimed Back pop the nav stack, dropping the user out of the browser. The
+// rest followed so that a tap is applied exactly once -- the timer-driven
+// re-render used to replay whatever pulse was still on env.input.
 onInput(events, env) {
     // No WebView: nothing to claim. Declining lets the runtime pop on Back.
     if (!webAvailable(env)) return false;
@@ -351,12 +349,107 @@ onInput(events, env) {
             env.hideKeyboard();
             return true;
         }
-        // Not Back -- but `false` here would be wrong. A declined event still
-        // costs the frame: the runtime renders after onInput only when someone
-        // asked for a repaint, so returning false skips the render pass, and
-        // this app does the REST of its input during render. Tapping the url
-        // bar or the tab button did nothing at all until the next unrelated
-        // event. `true` is "repaint", not "handled", so Back still pops.
+
+        var chrome = browserChrome(env);
+        var hit = env.input.hit;
+
+        if (s.mode === 'tabs') {
+            var tabs = tabList(env);
+            if (hit === 'tabs_back') {
+                s.mode = 'browser';
+                env.timeout(40);
+            } else if (hit === 'new_tab') {
+                var nid = env.web.tabs.create('');
+                switchToTab(env, s, nid);
+                s.url = '';
+                s._loaded_url = '';
+            } else {
+                for (var ti = 0; ti < tabs.length; ti++) {
+                    var id = tabs[ti].id;
+                    if (hit === 'tab_' + id) {
+                        switchToTab(env, s, id);
+                        s.url = tabs[ti].url || '';
+                        s._loaded_url = s.url;
+                        break;
+                    } else if (hit === 'tab_close_' + id) {
+                        env.web.tabs.close(id);
+                        if (tabs.length <= 1) {
+                            var blank = env.web.tabs.create('');
+                            switchToTab(env, s, blank);
+                            s.url = '';
+                            s._loaded_url = '';
+                        }
+                        env.timeout(80);
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+
+        if (hit === 'url_bar') {
+            s.typing = true;
+            s.input_text = s.url || env.web.url() || '';
+            s.cursor = s.input_text.length;
+            env.showKeyboard('text');
+        } else if (hit === 'tabs_btn') {
+            s.mode = 'tabs';
+            s.typing = false;
+            env.hideKeyboard();
+            env.web.hide();
+            syncChromeTouchRects(env, chrome, false);
+        } else if (hit === 'web_back') {
+            s.typing = false;
+            env.hideKeyboard();
+            env.web.back();
+        } else if (hit === 'web_fwd') {
+            s.typing = false;
+            env.hideKeyboard();
+            env.web.forward();
+        } else if (!s.url && !env.web.loading()) {
+            for (var i = 0; i < s.bookmarks.length; i++) {
+                if (hit === 'bm_' + i) startUrl(env, s, s.bookmarks[i].url);
+            }
+        }
+
+        if (s.typing) {
+            var typedText = env.input.rawText || env.input.text || '';
+            if (env.input.key === 'Enter') {
+                startUrl(env, s, s.input_text);
+            } else if (env.input.key === 'Backspace' && !typedText) {
+                if (s.cursor > 0) {
+                    s.input_text = s.input_text.slice(0, s.cursor - 1) + s.input_text.slice(s.cursor);
+                    s.cursor--;
+                }
+            } else if (env.input.key === 'ArrowLeft') {
+                s.cursor = Math.max(0, s.cursor - 1);
+            } else if (env.input.key === 'ArrowRight') {
+                s.cursor = Math.min(s.input_text.length, s.cursor + 1);
+            } else if (typedText) {
+                applyTypedTextAtCursor(s, typedText);
+            }
+        } else if (s.url && env.input.key) {
+            var webText = env.input.rawText || env.input.text || '';
+            if (env.input.key === 'PageDown') {
+                env.web.scrollBy(Math.floor(chrome.contentH / 2));
+            } else if (env.input.key === 'PageUp') {
+                env.web.scrollBy(-Math.floor(chrome.contentH / 2));
+            } else if (env.input.key === 'Backspace' && !webText) {
+                env.web.deleteSurrounding(-1, 1);
+            } else if (webText) {
+                for (var wi = 0; wi < webText.length; wi++) {
+                    if (webText[wi] === '\x7f' || webText[wi] === '\b') env.web.deleteSurrounding(-1, 1);
+                    else if (webText[wi] >= ' ') env.web.commitText(webText[wi]);
+                }
+            }
+            var keysym = WEB_KEYS[env.input.key];
+            if (keysym && env.input.key !== 'Backspace' && !(webText && webText.length === 1)) {
+                env.web.sendKey(keysym, 1, 0);
+                env.web.sendKey(keysym, 0, 0);
+            }
+        }
+
+        // `true` is "repaint", never "handled" -- an unclaimed Back still pops.
         return true;
     });
 },
@@ -396,37 +489,7 @@ render(ctx, env) {
 
     if (s.mode === 'tabs') {
         syncChromeTouchRects(env, chrome, false);
-        if (env.input.hit === 'tabs_back') {
-            s.mode = 'browser';
-            env.timeout(40);
-            return;
-        } else if (env.input.hit === 'new_tab') {
-            var nid = env.web.tabs.create('');
-            switchToTab(env, s, nid);
-            s.url = '';
-            s._loaded_url = '';
-            return;
-        } else {
-            for (var ti = 0; ti < tabs.length; ti++) {
-                var id = tabs[ti].id;
-                if (env.input.hit === 'tab_' + id) {
-                    switchToTab(env, s, id);
-                    s.url = tabs[ti].url || '';
-                    s._loaded_url = s.url;
-                    return;
-                } else if (env.input.hit === 'tab_close_' + id) {
-                    env.web.tabs.close(id);
-                    if (tabs.length <= 1) {
-                        var blank = env.web.tabs.create('');
-                        switchToTab(env, s, blank);
-                        s.url = '';
-                        s._loaded_url = '';
-                    }
-                    env.timeout(80);
-                }
-            }
-        }
-        drawTabsOverview(ctx, env, s, chrome, tabList(env));
+        drawTabsOverview(ctx, env, s, chrome, tabs);
         return;
     }
 
@@ -458,70 +521,7 @@ render(ctx, env) {
         s._loaded_url = liveUrl;
     }
 
-    if (env.input.hit === 'url_bar') {
-        s.typing = true;
-        s.input_text = s.url || liveUrl || '';
-        s.cursor = s.input_text.length;
-        env.showKeyboard('text');
-    } else if (env.input.hit === 'tabs_btn') {
-        s.mode = 'tabs';
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.hide();
-        syncChromeTouchRects(env, chrome, false);
-        drawTabsOverview(ctx, env, s, chrome, tabList(env));
-        return;
-    } else if (env.input.hit === 'web_back') {
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.back();
-    } else if (env.input.hit === 'web_fwd') {
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.forward();
-    } else if (!s.url && !loading) {
-        for (var i = 0; i < s.bookmarks.length; i++) {
-            if (env.input.hit === 'bm_' + i) startUrl(env, s, s.bookmarks[i].url);
-        }
-    }
-
-    if (s.typing) {
-        var typedText = env.input.rawText || env.input.text || '';
-        if (env.input.key === 'Enter') {
-            startUrl(env, s, s.input_text);
-        } else if (env.input.key === 'Backspace' && !typedText) {
-            if (s.cursor > 0) {
-                s.input_text = s.input_text.slice(0, s.cursor - 1) + s.input_text.slice(s.cursor);
-                s.cursor--;
-            }
-        } else if (env.input.key === 'ArrowLeft') {
-            s.cursor = Math.max(0, s.cursor - 1);
-        } else if (env.input.key === 'ArrowRight') {
-            s.cursor = Math.min(s.input_text.length, s.cursor + 1);
-        } else if (typedText) {
-            applyTypedTextAtCursor(s, typedText);
-        }
-    } else if (s.url && env.input.key) {
-        var webText = env.input.rawText || env.input.text || '';
-        if (env.input.key === 'PageDown') {
-            env.web.scrollBy(Math.floor(chrome.contentH / 2));
-        } else if (env.input.key === 'PageUp') {
-            env.web.scrollBy(-Math.floor(chrome.contentH / 2));
-        } else if (env.input.key === 'Backspace' && !webText) {
-            env.web.deleteSurrounding(-1, 1);
-        } else if (webText) {
-            var text = webText;
-            for (var ti = 0; ti < text.length; ti++) {
-                if (text[ti] === '\x7f' || text[ti] === '\b') env.web.deleteSurrounding(-1, 1);
-                else if (text[ti] >= ' ') env.web.commitText(text[ti]);
-            }
-        }
-        var keysym = WEB_KEYS[env.input.key];
-        if (keysym && env.input.key !== 'Backspace' && !(webText && webText.length === 1)) {
-            env.web.sendKey(keysym, 1, 0);
-            env.web.sendKey(keysym, 0, 0);
-        }
-    }
+    // Chrome taps, url-bar typing and web key forwarding all live in onInput.
 
     syncOverlay(env, s, chrome);
     syncChromeTouchRects(env, chrome, !!s.url);

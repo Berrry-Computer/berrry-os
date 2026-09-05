@@ -130,11 +130,17 @@ module.exports = {
     initState(env, { page: 0 });
   },
 
+  // Paging + Back live here; render() is draw-only.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      return applyPageInput(env);
+    });
+  },
+
   render: function(ctx, env) {
-    if (handleBack(env)) return;
     var s = env.state;
     if (s.page == null) s.page = 0;
-    applyPageInput(env);
     if (s.page < 0) s.page = 0;
     if (s.page >= PAGES.length) s.page = PAGES.length - 1;
 

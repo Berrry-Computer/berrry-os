@@ -205,6 +205,40 @@ module.exports = {
     scanRecordings(env, env.state);
   },
 
+  // Input lives here; render() is draw-only, so a 200ms timer tick can never
+  // re-fire start/stop/play. Zone ids come from the previous frame.
+  onInput(events, env) {
+    if (!hasJni(env, 'audioCapture')) return false;
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+
+      var hit = env.input.hit;
+      var key = env.input.key;
+
+      if (_recording) {
+        if (hit === 'stop_btn' || key === ' ') { stopRecording(env, s); return true; }
+      } else if (hit === 'rec_btn' || key === ' ') {
+        s.error = null;
+        tryStart(env, s);
+        env.timer(200);
+        return true;
+      }
+
+      if (hit && hit.indexOf('play_') === 0) {
+        var i = parseInt(hit.slice(5), 10);
+        var f = _files && _files[i];
+        if (f) {
+          if (_playing && _playingIdx === i) stopPlayback(env);
+          else playRecording(env, f.path, i);
+          return true;
+        }
+      }
+
+      return pageListInput(env, { stateKey: 'scrollY' });
+    });
+  },
+
   render(ctx, env) {
     if (!hasJni(env, 'audioCapture')) {
       drawUnavailable(ctx, env, 'Recorder', 'This device has no microphone input.');
@@ -213,8 +247,6 @@ module.exports = {
 
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -240,9 +272,6 @@ module.exports = {
       var bigBtnW = Math.max(200, FONT.body * 8);
       var bigBtnH = Math.max(56, FONT.body + PAD);
       drawButton(ctx, env, 'STOP', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'stop_btn', { filled: true });
-      if (env.input.hit === 'stop_btn' || env.input.key === ' ') {
-        stopRecording(env, s);
-      }
       y += bigBtnH + GAP * 2;
       env.timer(200);
     } else {
@@ -257,11 +286,6 @@ module.exports = {
       var bigBtnW = Math.max(200, FONT.body * 8);
       var bigBtnH = Math.max(56, FONT.body + PAD);
       drawButton(ctx, env, 'RECORD', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'rec_btn', { filled: true });
-      if (env.input.hit === 'rec_btn' || env.input.key === ' ') {
-        s.error = null;
-        tryStart(env, s);
-        env.timer(200);
-      }
       y += bigBtnH + GAP * 2;
     }
 
@@ -298,6 +322,7 @@ module.exports = {
     var iconSz = FONT.body;
     pageList(ctx, env, {
       items: _files.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
+      managed: true,
       renderItem: function(i, ix, iy, iw) {
         var f = _files[i];
         var hitId = 'play_' + i;
@@ -318,11 +343,6 @@ module.exports = {
         if (pressed) ctx.setColor('#000000');
         ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
         env.hitZone(ix, iy, iw, rowH, hitId);
-
-        if (env.input.hit === hitId) {
-          if (isPlaying) stopPlayback(env);
-          else playRecording(env, f.path, i);
-        }
       }
     });
   },

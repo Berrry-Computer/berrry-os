@@ -138,14 +138,23 @@ module.exports = {
 
     // ── GOOOAL buttons (live: celebrate only; manual: also score) ──
     ctx.setFont(FONT.body);
-    if (drawButton(ctx, env, 'GOOOAL ' + PAR.ab, barX, y, half, 72, 'goal_par', { filled: true })) {
-      if (!liveOk) s.parScore++; fireCeleb(env, 'par');
-    }
-    if (drawButton(ctx, env, 'GOOOAL ' + TUR.ab, barX + half + GAP, y, half, 72, 'goal_tur', { filled: true })) {
-      if (!liveOk) s.turScore++; fireCeleb(env, 'tur');
-    }
+    drawButton(ctx, env, 'GOOOAL ' + PAR.ab, barX, y, half, 72, 'goal_par', { filled: true });
+    drawButton(ctx, env, 'GOOOAL ' + TUR.ab, barX + half + GAP, y, half, 72, 'goal_tur', { filled: true });
+    // liveOk is a draw-time fact the handler needs: publish it.
+    env.cache('mvLiveOk', !!liveOk);
+  },
 
-    if (handleBack(env)) return;
+  // Input lives here; render() is draw-only.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      var hit = (env.input || {}).hit;
+      var liveOk = env.cache('mvLiveOk');
+      if (hit === 'goal_par') { if (!liveOk) s.parScore++; fireCeleb(env, 'par'); return true; }
+      if (hit === 'goal_tur') { if (!liveOk) s.turScore++; fireCeleb(env, 'tur'); return true; }
+      return false;
+    });
   },
 
   destroy: function (env) { env.cancelTimers(); },

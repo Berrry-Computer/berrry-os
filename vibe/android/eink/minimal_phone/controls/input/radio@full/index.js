@@ -87,33 +87,94 @@ module.exports = {
     if (stale) fetchStations(env, '');
   },
 
+  // All input handled here; render() is draw-only so the heartbeat timer can
+  // never re-trigger a tune/volume change. The dial and fader need geometry
+  // that only render can compute -- it publishes them through env.cache.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+
+      var field = fieldInput(env, s, 'query', {
+        id: 'search_field',
+        focusKey: 'focus',
+        keyboard: 'text',
+        filter: 'text',
+        hideOnSubmit: true
+      });
+      s.editing = field.focused;
+      if (field.submitted) {
+        s.scrollY = 0;
+        fetchStations(env, s.query);
+        return true;
+      }
+      if (field.handled) return { handled: true, repaint: field.repaint };
+
+      if (s.focus !== 'search_field') {
+        var k = env.input.key;
+        if (k === 'p') { togglePlay(env, s); return true; }
+        if (k === 'n') { skipStation(env, s, 1); return true; }
+        if (k === 'b') { skipStation(env, s, -1); return true; }
+        // Arrows are reserved for list paging (pageListInput wires them up)
+        if (k === '-') { adjustVolume(env, s, -10); return true; }
+        if (k === '=' || k === '+') { adjustVolume(env, s, 10); return true; }
+      }
+
+      var hit = env.input.hit;
+      if (hit === 'search_btn') { s.focus = null; s.editing = false; env.hideKeyboard(); s.scrollY = 0; fetchStations(env, s.query); return true; }
+      if (hit === 'btn_play') { togglePlay(env, s); return true; }
+      if (hit === 'btn_prev') { skipStation(env, s, -1); return true; }
+      if (hit === 'btn_next') { skipStation(env, s, 1); return true; }
+      if (hit === 'btn_vol_down') { adjustVolume(env, s, -10); return true; }
+      if (hit === 'btn_vol_up') { adjustVolume(env, s, 10); return true; }
+      if (hit === 'clear_search') { s.query = ''; s.focus = null; s.editing = false; env.hideKeyboard(); return true; }
+
+      if (hit === 'dial') {
+        var dg = env.cache('_dialGeom');
+        var nlen = s.stations.length;
+        if (dg && nlen > 0) {
+          var dfrac = (env.input.touch.x - dg[0]) / dg[1];
+          var idx = Math.round(dfrac * (nlen - 1));
+          if (idx < 0) idx = 0;
+          if (idx >= nlen) idx = nlen - 1;
+          s.current = idx;
+          playStation(env, s, s.stations[idx].url);
+          return true;
+        }
+        return false;
+      }
+
+      if (hit === 'vol_bar') {
+        var vg = env.cache('_volGeom');
+        if (vg) {
+          var vfrac = (env.input.touch.x - vg[0]) / vg[1];
+          s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
+          android.radioSetVolume(env, s, s.volume / 100);
+          return true;
+        }
+        return false;
+      }
+
+      if (hit && hit.indexOf('st_') === 0) {
+        var i = parseInt(hit.slice(3), 10);
+        var st = s.stations[i];
+        if (st) {
+          if (s.current === i && s.playing) android.radioStop(env, s);
+          else { s.current = i; playStation(env, s, st.url); }
+          return true;
+        }
+        return false;
+      }
+
+      return pageListInput(env, { stateKey: 'scrollY' });
+    });
+  },
+
   render(ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-
-    if (handleBack(env)) return;
-
-    // --- Input handling ---
-    if (s.focus !== 'search_field') {
-      var k = env.input.key;
-      if (k === 'p') { togglePlay(env, s); }
-      else if (k === 'n') { skipStation(env, s, 1); }
-      else if (k === 'b') { skipStation(env, s, -1); }
-      // Arrows are reserved for list scrolling (scrollList wires them up)
-      else if (k === '-') { adjustVolume(env, s, -10); }
-      else if (k === '=' || k === '+') { adjustVolume(env, s, 10); }
-    }
-
-    // --- Hit zone actions ---
-    if (env.input.hit === 'search_btn') { s.focus = null; s.editing = false; env.hideKeyboard(); s.scrollY = 0; fetchStations(env, s.query); }
-    if (env.input.hit === 'btn_play') { togglePlay(env, s); }
-    if (env.input.hit === 'btn_prev') { skipStation(env, s, -1); }
-    if (env.input.hit === 'btn_next') { skipStation(env, s, 1); }
-    if (env.input.hit === 'btn_vol_down') { adjustVolume(env, s, -10); }
-    if (env.input.hit === 'btn_vol_up') { adjustVolume(env, s, 10); }
-    if (env.input.hit === 'clear_search') { s.query = ''; s.focus = null; s.editing = false; env.hideKeyboard(); }
 
     // --- Heartbeat: detect silent drops and auto-reconnect ---
     // MediaPlayer never tells us when a network stream dies (the common
@@ -266,14 +327,7 @@ module.exports = {
 
     // Tap dial to tune straight to that spot on the band
     env.hitZone(dialX, y, dialW, dialH, 'dial');
-    if (env.input.hit === 'dial' && nlen > 0) {
-      var dfrac = (env.input.touch.x - scaleX) / scaleW;
-      var idx = Math.round(dfrac * (nlen - 1));
-      if (idx < 0) idx = 0;
-      if (idx >= nlen) idx = nlen - 1;
-      s.current = idx;
-      playStation(env, s, s.stations[idx].url);
-    }
+    env.cache('_dialGeom', [scaleX, scaleW]);
     y += dialH + vGap;
 
     // ── Search row ──
@@ -298,13 +352,10 @@ module.exports = {
       keyboard: 'text',
       filter: 'text',
       placeholder: 'Search stations...',
-      hideOnSubmit: true
+      hideOnSubmit: true,
+      managed: true
     });
     s.editing = search.focused;
-    if (search.submitted) {
-      s.scrollY = 0;
-      fetchStations(env, s.query);
-    }
 
     if (clearW) {
       drawKey(ctx, env, 'close', searchCols[1].x, y, searchCols[1].w, fieldH, 'clear_search');
@@ -419,11 +470,7 @@ module.exports = {
 
     // Tap the fader to set volume directly
     env.hitZone(trkX - Math.floor(faderGap / 2), volY, trkW + faderGap, volH, 'vol_bar');
-    if (env.input.hit === 'vol_bar') {
-      var vfrac = (env.input.touch.x - trkX) / trkW;
-      s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
-      android.radioSetVolume(env, s, s.volume / 100);
-    }
+    env.cache('_volGeom', [trkX, trkW]);
     y += volH + volPadY * 2 + vGap;
 
     // ── Preset memory list ──
@@ -467,6 +514,7 @@ module.exports = {
       h: listH,
       rowH: rowH,
       stateKey: 'scrollY',
+      managed: true,
       renderItem: function(i, x, iy, w) {
         var st = s.stations[i];
         var id = 'st_' + i;
@@ -504,15 +552,6 @@ module.exports = {
         }
 
         env.hitZone(x, iy, w, rowH, id);
-
-        if (env.input.hit === id) {
-          if (isCurrent && s.playing) {
-            android.radioStop(env, s);
-          } else {
-            s.current = i;
-            playStation(env, s, st.url);
-          }
-        }
       }
     });
   },

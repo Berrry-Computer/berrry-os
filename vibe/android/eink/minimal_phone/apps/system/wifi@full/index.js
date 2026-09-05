@@ -146,11 +146,23 @@ module.exports = {
     loadState(env);
   },
 
+  // Toggles and scan are side effects, so they run here; render() only draws.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      if (!connAvailable(env)) return false;
+
+      var hit = (env.input || {}).hit;
+      if (hit === 'wifi_toggle') { toggleWifi(env, !_wifiEnabled); return true; }
+      if (hit === 'wifi_scan') { scanWifi(env); return true; }
+      if (hit === 'bt_toggle') { toggleBluetooth(env, !_btEnabled); return true; }
+      return false;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     if (!connAvailable(env)) {
       drawUnavailable(ctx, env, 'Connectivity',
@@ -181,7 +193,6 @@ module.exports = {
     var ry = ly.reserve(toggleH);
     ctx.fillText('WIFI', PAD, ry + Math.floor((toggleH - FONT.label) / 2));
     drawButton(ctx, env, _wifiEnabled ? 'ON' : 'OFF', W - PAD - toggleW, ry, toggleW, toggleH, 'wifi_toggle', { filled: _wifiEnabled });
-    if (env.input.hit === 'wifi_toggle') toggleWifi(env, !_wifiEnabled);
 
     ly.rule(ctx, W - PAD * 2, PAD);
 
@@ -214,7 +225,6 @@ module.exports = {
       var scanBtnW = Math.max(uiSize(120, env), buttonWidth(ctx, 'Scanning...') + GAP * 2);
       var scanRy = ly.reserve(toggleH);
       drawButton(ctx, env, _scanning ? 'Scanning...' : 'Scan', PAD, scanRy, scanBtnW, toggleH, 'wifi_scan');
-      if (env.input.hit === 'wifi_scan') scanWifi(env);
       ly.gap();
     }
 
@@ -225,7 +235,6 @@ module.exports = {
     var btRy = ly.reserve(toggleH);
     ctx.fillText('BLUETOOTH', PAD, btRy + Math.floor((toggleH - FONT.label) / 2));
     drawButton(ctx, env, _btEnabled ? 'ON' : 'OFF', W - PAD - toggleW, btRy, toggleW, toggleH, 'bt_toggle', { filled: _btEnabled });
-    if (env.input.hit === 'bt_toggle') toggleBluetooth(env, !_btEnabled);
 
     ly.rule(ctx, W - PAD * 2, PAD);
 

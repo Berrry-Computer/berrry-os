@@ -238,12 +238,11 @@ function shortSpec(spec) {
 
 // Modal placements render as a small tappable launch chip in their (small) box
 // footprint instead of inline — the real widget opens fullscreen on tap, fully
-// decoupled from the URL row so it can't collide with the input. Returns the
-// tapped placement {spec, params} this frame, or null. The terminal owns the
-// actual fullscreen overlay + dismiss; here we only draw the chip + hit-test.
+// decoupled from the URL row so it can't collide with the input. Draw-only:
+// the chip registers a 'berrry_modal_<row>' hitZone and the terminal's
+// onInput (openModalHit) opens the modal when that zone is tapped.
 function renderModalChips(ctx, env, lines, geom) {
     var places = scanWidgets(lines);
-    var tapped = null;
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (!p.modal) continue;
@@ -269,9 +268,7 @@ function renderModalChips(ctx, env, lines, geom) {
         ctx.fillText(label, geom.x + 14, wy + Math.floor((wh - FONT.body) / 2));
 
         env.hitZone(geom.x, wy, geom.w, wh, id);
-        if (env.input.hit === id) tapped = { spec: p.spec, params: p.params };
     }
-    return tapped;
 }
 
 module.exports = {

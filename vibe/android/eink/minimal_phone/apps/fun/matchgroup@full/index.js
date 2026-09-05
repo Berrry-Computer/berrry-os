@@ -45,7 +45,6 @@ module.exports = {
     if (!rows) {
       ctx.setFont(FONT.body);
       centerW(ctx, gd ? 'no data' : 'loading group…', y + 40, W);
-      if (handleBack(env)) return;
       return;
     }
 
@@ -79,8 +78,13 @@ module.exports = {
     ctx.fillRect(PAD, ly2 - 10, 14, 14);
     ctx.fillText('Top 2 advance to Round of 32', PAD + 22, ly2 - 10);
     if (gd.md) rightText(ctx, 'after MD' + gd.md, ly2 - 10, W - PAD * 2 + PAD);
+  },
 
-    if (handleBack(env)) return;
+  // Input lives here; render() is draw-only.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      return handleBack(env);
+    });
   },
 
   destroy: function (env) { env.cancelTimers(); },

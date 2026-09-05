@@ -159,6 +159,44 @@ module.exports = {
     initState(env, { screen: 'select', pick: 0, stage: 0, pHP: 0, eHP: 0, log: '', busy: false });
   },
 
+  // Input lives here; render() is draw-only. A move fired from render would
+  // replay the whole turn on any repaint.
+  onInput: function (events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function (env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+      var hit = env.input.hit;
+
+      if (s.screen === 'select') {
+        var idx = -1;
+        if (hit && hit.indexOf('pick:') === 0) idx = parseInt(hit.slice(5), 10);
+        if (idx < 0) {
+          // Geometric fallback kept from the render-time version; render
+          // publishes the card rects it just drew.
+          var rects = env.cache('_pickRects') || [];
+          for (var i = 0; i < rects.length; i++) {
+            var r = rects[i];
+            if (tapped(env, r[0], r[1], r[2], r[3])) { idx = i; break; }
+          }
+        }
+        if (idx >= 0 && idx < ROSTER.length) { startBattle(env, idx); return true; }
+        return false;
+      }
+
+      if (s.screen === 'win' || s.screen === 'lose') {
+        if (hit === 'again') { s.screen = 'select'; return true; }
+        return false;
+      }
+
+      if (hit && hit.indexOf('mv:') === 0) {
+        var m = parseInt(hit.slice(3), 10);
+        if (m >= 0 && m < 4 && ROSTER[s.pick].moves[m]) { self.doTurn(env, m); return true; }
+      }
+      return false;
+    });
+  },
+
   render: function (ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h, pad = PAD;
@@ -185,6 +223,7 @@ module.exports = {
     var cols = layoutX(pad, W - pad * 2).cols(COLS, GAP);
     var ch = Math.floor((H - top - pad - GAP * (rows - 1)) / rows);
     var textH = FONT.body + 4 + FONT.small + 4;              // two lines
+    var rects = [];
 
     for (var i = 0; i < ROSTER.length; i++) {
       var mon = ROSTER[i];
@@ -213,8 +252,9 @@ module.exports = {
 
       if (pressed) ctx.setColor('#000000');
       registerHitZone(env, x, cy, cw, ch, 'pick:' + i);
-      if (env.input.hit === 'pick:' + i || tapped(env, x, cy, cw, ch)) startBattle(env, i);
+      rects.push([x, cy, cw, ch]);
     }
+    env.cache('_pickRects', rects);
   },
 
   renderBattle: function (ctx, env) {
@@ -223,7 +263,6 @@ module.exports = {
     var me = ROSTER[s.pick], foe = GAUNTLET[s.stage];
 
     var y = drawHeader(ctx, env, 'Gym ' + (s.stage + 1) + '/' + GAUNTLET.length);
-    if (handleBack(env)) return;
     ctx.setColor('#000000');
 
     // Enemy panel (top): name + hp left, sprite right
@@ -269,9 +308,7 @@ module.exports = {
       if (!mv) continue;
       var mc = m % mCols, mr = Math.floor(m / mCols);
       var mx = pad + mc * (mbw + GAP), myy = menuTop + mr * (mbh + GAP);
-      if (drawButton(ctx, env, mv[0], mx, myy, mbw, mbh, 'mv:' + m)) {
-        this.doTurn(env, m);
-      }
+      drawButton(ctx, env, mv[0], mx, myy, mbw, mbh, 'mv:' + m);
     }
   },
 
@@ -318,7 +355,6 @@ module.exports = {
   renderEnd: function (ctx, env, won) {
     var W = env.w, H = env.h, pad = PAD;
     var y = drawHeader(ctx, env, won ? 'Victory' : 'Defeat');
-    if (handleBack(env)) return;
     ctx.setColor('#000000');
     ctx.setFont(FONT.title);
     centerText(ctx, won ? 'You dominated the round.' : 'You got acqui-hired.', H * 0.33, W);
@@ -327,8 +363,6 @@ module.exports = {
     for (var i = 0; i < lines.length; i++) centerText(ctx, lines[i], H * 0.33 + FONT.title + GAP + i * (FONT.small + 4), W);
 
     var bw = Math.min(240, W - pad * 2), bx = (W - bw) / 2, by = H * 0.62;
-    if (drawButton(ctx, env, 'Play again', bx, by, bw, 56, 'again', { filled: true })) {
-      env.state.screen = 'select';
-    }
+    drawButton(ctx, env, 'Play again', bx, by, bw, 56, 'again', { filled: true });
   }
 };

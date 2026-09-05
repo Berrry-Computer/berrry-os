@@ -19,12 +19,30 @@ module.exports = {
     initState(env, { marks: [false,false,false,false,false,false,false,false,false] });
   },
 
+  // Input lives here; render() is draw-only. Zone ids ('reset', 'sq0'..'sq8')
+  // are registered by the previous frame's drawHeader/drawButton calls.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+      var hit = env.input.hit;
+      if (hit === 'reset') {
+        s.marks = [false,false,false,false,false,false,false,false,false];
+        return true;
+      }
+      if (hit && hit.indexOf('sq') === 0) {
+        var i = parseInt(hit.slice(2), 10);
+        if (i >= 0 && i < 9) { s.marks[i] = !s.marks[i]; return true; }
+      }
+      return false;
+    });
+  },
+
   render: function (ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'WC Bingo', { action: { label: 'reset', id: 'reset' } });
-    if (env.input.hit === 'reset') s.marks = [false,false,false,false,false,false,false,false,false];
 
     var won = LINES.some(function (l) { return l.every(function (i) { return s.marks[i]; }); });
 
@@ -44,12 +62,8 @@ module.exports = {
       var col = i % 3, row = Math.floor(i / 3);
       var x = gx + col * (cell + GAP), cy = y + row * (cellH + GAP);
       var marked = s.marks[i];
-      if (drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked })) {
-        s.marks[i] = !s.marks[i];
-      }
+      drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked });
     }
-
-    if (handleBack(env)) return;
   },
 };
 

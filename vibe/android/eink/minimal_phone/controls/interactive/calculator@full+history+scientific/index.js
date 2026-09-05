@@ -9,16 +9,33 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    var W = env.w;
-    var H = env.h;
+  // Input is handled here; render() is draw-only (env.input.pressed for press
+  // feedback only).
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
     var s = env.state;
+    var input = env.input || {};
 
-    if (handleBack(env)) return;
+    if (handleBack(env)) return true;
 
-    // Handle button hits
-    if (env.input.hit) {
-      calcInput(s, env.input.hit);
+    var changed = false;
+
+    // Pager for the history list (managed: true on the render side).
+    var pager = pageListInput(env, {});
+    if (pager.handled) return pager;
+
+    // Handle button hits. Pager zones are consumed above; keyboard-overlay
+    // zones arrive as text below.
+    var hit = input.hit;
+    if (hit && hit.indexOf('kbd:') !== 0 && hit !== 'back_btn') {
+      calcInput(s, hit);
+      changed = true;
     }
 
     // Map bare letters to calculator keys
@@ -29,16 +46,24 @@ module.exports = {
       ':':'/'
     };
     var ch = null;
-    if (env.input.text) {
-      var raw = env.input.text;
+    if (input.text) {
+      var raw = input.text;
       ch = (raw in letterMap) ? letterMap[raw] : raw;
     }
-    if (env.input.key === 'Enter') ch = '=';
-    if (env.input.key === 'Backspace') ch = 'BS';
-    // scrollList handles ArrowUp/Down for history; suppress here
-    if (env.input.key === 'ArrowUp' || env.input.key === 'ArrowDown') ch = null;
+    if (input.key === 'Enter') ch = '=';
+    if (input.key === 'Backspace') ch = 'BS';
+    // pageList handles ArrowUp/Down for history; suppress here
+    if (input.key === 'ArrowUp' || input.key === 'ArrowDown') ch = null;
 
-    if (ch) calcInput(s, ch);
+    if (ch) { calcInput(s, ch); changed = true; }
+
+    return changed;
+  },
+
+  render(ctx, env) {
+    var W = env.w;
+    var H = env.h;
+    var s = env.state;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -67,7 +92,7 @@ module.exports = {
       ctx.setFont(FONT.body);
     } else {
       pageList(ctx, env, {
-        items: s.history, y: y, h: histH, rowH: histRowH,
+        items: s.history, y: y, h: histH, rowH: histRowH, managed: true,
         renderItem: function(i, ix, iy, iw) {
           ctx.setFont(FONT.body);
           var ty = iy + Math.floor((histRowH - histLineM.height) / 2);
@@ -121,7 +146,7 @@ module.exports = {
         if (isOp) {
           // Thick-bordered white button to reduce e-ink ghosting
           var bbx = bx + 2, bby = by + 2, bbw = btnW - 4, bbh = btnH - 4;
-          var pressed = env.input.hit === label;
+          var pressed = env.input.pressed === label;
           if (pressed) {
             ctx.setColor('#000000');
             ctx.fillRect(bbx, bby, bbw, bbh);

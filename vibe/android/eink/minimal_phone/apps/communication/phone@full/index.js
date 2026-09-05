@@ -34,11 +34,25 @@ module.exports = {
     loadCallLog(env);
   },
 
+  // Input lives here; render() is draw-only (aside from press feedback).
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+
+      var input = env.input || {};
+      var hit = input.hit;
+      if (hit === 'tab_dialer') { s.mode = 'dialer'; return true; }
+      if (hit === 'tab_recent') { s.mode = 'recent'; if (!_callLog) loadCallLog(env); return true; }
+
+      if (s.mode === 'dialer') return dialerInput(env, s);
+      return recentInput(env, s);
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -51,8 +65,6 @@ module.exports = {
     var tabH = 48;
     drawButton(ctx, env, 'Dialer', PAD, y, tabW - GAP / 2, tabH, 'tab_dialer', { filled: s.mode === 'dialer' });
     drawButton(ctx, env, 'Recent', PAD + tabW + GAP / 2, y, tabW - GAP / 2, tabH, 'tab_recent', { filled: s.mode === 'recent' });
-    if (env.input.hit === 'tab_dialer') s.mode = 'dialer';
-    if (env.input.hit === 'tab_recent') { s.mode = 'recent'; if (!_callLog) loadCallLog(env); }
     y += tabH + GAP * 2;
 
     if (s.mode === 'dialer') {
@@ -65,17 +77,45 @@ module.exports = {
   destroy(env) { env.cancelTimers(); }
 };
 
-function renderDialer(ctx, env, s, W, H, y) {
-  // Keyboard input: digits via Alt-layer, or direct digit keys
-  var text = env.input.text;
-  var key = env.input.key;
-  if (text && text >= '0' && text <= '9') s.number += text;
-  else if (text === '+') s.number += '+';
-  else if (text === '*') s.number += '*';
-  else if (text === '#') s.number += '#';
-  if (key === 'Backspace') s.number = s.number.slice(0, -1);
-  if (key === 'Enter' && s.number.length > 0) makeCall(env, s.number);
+// Dialer input: hardware keys plus the on-screen keypad zones ('key_<digit>').
+function dialerInput(env, s) {
+  var input = env.input || {};
+  var text = input.text;
+  var key = input.key;
+  var changed = false;
 
+  if (text && text >= '0' && text <= '9') { s.number += text; changed = true; }
+  else if (text === '+') { s.number += '+'; changed = true; }
+  else if (text === '*') { s.number += '*'; changed = true; }
+  else if (text === '#') { s.number += '#'; changed = true; }
+  if (key === 'Backspace') { s.number = s.number.slice(0, -1); changed = true; }
+  if (key === 'Enter' && s.number.length > 0) { makeCall(env, s.number); changed = true; }
+
+  var hit = input.hit;
+  if (hit && hit.indexOf('key_') === 0) {
+    s.number += hit.slice(4);
+    return true;
+  }
+  if (hit === 'call_btn') {
+    if (s.number.length > 0) makeCall(env, s.number);
+    return true;
+  }
+  return changed;
+}
+
+// Recent-calls input: pager gestures plus a tap on a log row to redial.
+function recentInput(env, s) {
+  var input = env.input || {};
+  var hit = input.hit;
+  if (hit && hit.indexOf('log_') === 0) {
+    var entry = _callLog && _callLog[parseInt(hit.slice(4), 10)];
+    if (entry) makeCall(env, entry.number);
+    return true;
+  }
+  return pageListInput(env, { stateKey: 'scrollY' });
+}
+
+function renderDialer(ctx, env, s, W, H, y) {
   // Dialpad
   var padKeys = [
     ['1','2','3'],
@@ -165,7 +205,6 @@ function renderDialer(ctx, env, s, W, H, y) {
 
       if (pressed) ctx.setColor('#000000');
       env.hitZone(cx, cy, cellW, cellH, hitId);
-      if (env.input.hit === hitId) s.number += digit;
     }
   }
   y += padKeys.length * cellH + GAP * 2;
@@ -174,9 +213,6 @@ function renderDialer(ctx, env, s, W, H, y) {
   var callW = Math.min(cellW * 2 + GAP, inner);
   var callX = Math.floor((W - callW) / 2);
   drawButton(ctx, env, 'CALL', callX, y, callW, callH, 'call_btn', { filled: s.number.length > 0 });
-  if (env.input.hit === 'call_btn' && s.number.length > 0) {
-    makeCall(env, s.number);
-  }
 
   // Backspace hint
   y += callH + Math.floor(GAP / 2);
@@ -201,6 +237,7 @@ function renderRecent(ctx, env, s, W, H, y) {
   var rowH = 56;
   pageList(ctx, env, {
     items: _callLog.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
+    managed: true,
     renderItem: function(i, ix, iy, iw) {
       var entry = _callLog[i];
       var hitId = 'log_' + i;
@@ -231,10 +268,6 @@ function renderRecent(ctx, env, s, W, H, y) {
       if (pressed) ctx.setColor('#000000');
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, hitId);
-
-      if (env.input.hit === hitId) {
-        makeCall(env, entry.number);
-      }
     }
   });
 }

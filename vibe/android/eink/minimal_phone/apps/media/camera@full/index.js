@@ -1331,6 +1331,9 @@ function render(ctx, env) {
   else { draw_h = LH; draw_w = LH * aspect; }                    // match height
   var draw_x = (LW - draw_w) / 2;
   var draw_y = (LH - draw_h) / 2;
+  // onInput has no layout of its own; publish the preview rect it needs for
+  // the tap-to-focus fallback point.
+  env.cache('_previewRect', [draw_x, draw_y, draw_w, draw_h]);
 
   // grabFrame refreshes _rotated in place; it returns false on ticks where no
   // NEW image is ready yet (2-buffer reader pulled at ~10Hz). Keep the last
@@ -1480,35 +1483,6 @@ function render(ctx, env) {
     } else { _flashUntil = 0; }
   }
 
-  // ---- input ----
-  var hit = env.input.hit;
-  if (hit === 'flip') { switchLens(env); return; }
-  if (hit === 'open_gallery') { env.navigate('app.gallery@full()'); return; }
-  if (hit === 'torch' && _state === 'live') { _flashOn = !_flashOn; }
-  if (hit === 'timer') { s.timerSec = s.timerSec === 0 ? 3 : (s.timerSec === 3 ? 10 : 0); }
-  if (hit === 'bw') { s.bw = !s.bw; }
-  if (hit === 'evup' && _state === 'live') { s.ev = Math.min(MAX_EV, (s.ev || 0) + STEP_EV); applyControls(env); }
-  if (hit === 'evdn' && _state === 'live') { s.ev = Math.max(-MAX_EV, (s.ev || 0) - STEP_EV); applyControls(env); }
-  if (hit === 'focus_preview' && _state === 'live') {
-    var tfx = (env.input.touch && env.input.touch.x) || (draw_x + draw_w / 2);
-    var tfy = (env.input.touch && env.input.touch.y) || (draw_y + draw_h / 2);
-    _focusScanUntil = Date.now() + 1200;
-    _lastSharpness = 0;
-    env.timer(FOCUS_TIMER_MS);
-    triggerFocus(env, tfx, tfy);
-  }
-  if (hit === 'shutter' && _state === 'live') triggerShutter(env);
-  // Volume key shutter (active once the native build forwards VOLUME_* to JS).
-  if ((env.input.key === 'VolumeDown' || env.input.key === 'VolumeUp') && _state === 'live') {
-    triggerShutter(env);
-  }
-
-  // Tap anywhere retries the permission flow after a denial.
-  if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
-      && hit !== 'back_btn') {
-    open(env);
-  }
-
   // Refresh the thumbnail exactly once per successful save.
   if (_statusMsg.indexOf('saved') === 0 && _statusMsg !== _lastSavedMsg) {
     _lastSavedMsg = _statusMsg;
@@ -1516,18 +1490,60 @@ function render(ctx, env) {
     scanThumb(env);
   }
 
-  // Back: release the camera BEFORE popping nav. The slot is a singleton and
-  // survives navigation, so without this the CameraDevice stays open in the
-  // background until Android forcibly disables it (onError code=3). No
-  // drawHeader here, so handle the back chip + hardware/Escape keys directly.
-  // The chip is registered as 'back_btn' so the runtime recognises a tap on it
-  // as a Back like any header chevron; the key events it already recognises.
-  // So release the camera and RETURN — the unclaimed event pops the nav stack
-  // by itself, and calling env.back() here as well would pop two screens.
-  if (hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'Back') {
-    destroy(env);
-    return;
-  }
 }
 
-module.exports = { init: init, render: render, destroy: destroy };
+function onInput(events, env) {
+  if (!hasJni(env, 'camera')) return false;
+  return eachInputEvent(env, events, function(env) {
+    var s = env.state;
+    var hit = env.input.hit;
+
+    // Back: release the camera BEFORE popping nav. The slot is a singleton and
+    // survives navigation, so without this the CameraDevice stays open in the
+    // background until Android forcibly disables it (onError code=3). No
+    // drawHeader here, so handle the back chip + hardware/Escape keys directly.
+    // The chip is registered as 'back_btn' so the runtime recognises a tap on
+    // it as a Back like any header chevron. The event stays UNCLAIMED so the
+    // runtime pops the nav stack by itself; calling env.back() here as well
+    // would pop two screens.
+    if (hit === 'back_btn' || env.input.key === 'Escape' || env.input.key === 'Back') {
+      destroy(env);
+      return true;
+    }
+
+    if (hit === 'flip') { switchLens(env); return true; }
+    if (hit === 'open_gallery') { env.navigate('app.gallery@full()'); return true; }
+    if (hit === 'torch' && _state === 'live') { _flashOn = !_flashOn; return true; }
+    if (hit === 'timer') { s.timerSec = s.timerSec === 0 ? 3 : (s.timerSec === 3 ? 10 : 0); return true; }
+    if (hit === 'bw') { s.bw = !s.bw; return true; }
+    if (hit === 'evup' && _state === 'live') { s.ev = Math.min(MAX_EV, (s.ev || 0) + STEP_EV); applyControls(env); return true; }
+    if (hit === 'evdn' && _state === 'live') { s.ev = Math.max(-MAX_EV, (s.ev || 0) - STEP_EV); applyControls(env); return true; }
+    if (hit === 'focus_preview' && _state === 'live') {
+      var pr = env.cache('_previewRect') || [0, 0, env.w, env.h];
+      var tfx = (env.input.touch && env.input.touch.x) || (pr[0] + pr[2] / 2);
+      var tfy = (env.input.touch && env.input.touch.y) || (pr[1] + pr[3] / 2);
+      _focusScanUntil = Date.now() + 1200;
+      _lastSharpness = 0;
+      env.timer(FOCUS_TIMER_MS);
+      triggerFocus(env, tfx, tfy);
+      return true;
+    }
+    if (hit === 'shutter' && _state === 'live') { triggerShutter(env); return true; }
+    // Volume key shutter (active once the native build forwards VOLUME_* to JS).
+    if ((env.input.key === 'VolumeDown' || env.input.key === 'VolumeUp') && _state === 'live') {
+      triggerShutter(env);
+      return true;
+    }
+
+    // Tap anywhere retries the permission flow after a denial.
+    if (_state === 'no_perm' && env.input.touch && env.input.touch.type === 'up'
+        && hit !== 'back_btn') {
+      open(env);
+      return true;
+    }
+
+    return false;
+  });
+}
+
+module.exports = { init: init, onInput: onInput, render: render, destroy: destroy };

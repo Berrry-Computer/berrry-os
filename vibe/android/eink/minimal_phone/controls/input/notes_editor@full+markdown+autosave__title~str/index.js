@@ -1,3 +1,9 @@
+// The drawing context is a host-owned singleton (a global on Android, a
+// long-lived object on the Kindle runner). onInput needs measureText to map a
+// touch to a (line, col) and to walk wrapped lines, so the last ctx handed to
+// render is kept here.
+var _ctx = null;
+
 module.exports = {
   name: 'input.notes.editor',
   params: { title: 'Notes' },
@@ -25,6 +31,7 @@ module.exports = {
   },
 
   render(ctx, env) {
+    _ctx = ctx;
     var W = env.w, H = env.h;
     var s = env.state;
 
@@ -36,39 +43,33 @@ module.exports = {
     }
   },
 
-  _renderList: function(ctx, env) {
-    var W = env.w, H = env.h;
+  // All input lives here; render() is draw-only (env.input.pressed for press
+  // feedback only).
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      var s = env.state;
+      if (!s.notes) { s.notes = []; s.query = ''; s.view = 'list'; s.nextId = 1; s.listScroll = 0; }
+      return s.view === 'edit' ? self._editInput(env) : self._listInput(env);
+    });
+  },
+
+  _listInput: function(env) {
     var s = env.state;
+    var input = env.input || {};
 
-    if (handleBack(env)) return;
+    if (handleBack(env)) return true;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // Header
-    var y = drawHeader(ctx, env, 'NOTES');
-    y += GAP;
-
-    // Search/create field
-    var fieldH = 36;
-    var fieldY = y;
-
-    if (env.input.key === 'ArrowDown') {
+    var changed = false;
+    if (input.key === 'ArrowDown') {
       s.listScroll++;
-    } else if (env.input.key === 'ArrowUp') {
+    } else if (input.key === 'ArrowUp') {
       if (s.listScroll > 0) s.listScroll--;
     }
+    if (input.key === 'ArrowUp' || input.key === 'ArrowDown') changed = true;
 
-    var searchField = inputField(ctx, env, s, 'query', {
-      id: 'search',
-      x: PAD,
-      y: fieldY,
-      w: W - PAD * 2,
-      h: fieldH,
-      focused: true,
-      placeholder: 'Search or create...'
-    });
-    if (searchField.changed) s.listScroll = 0;
+    var searchField = fieldInput(env, s, 'query', { id: 'search', focused: true });
+    if (searchField.changed) { s.listScroll = 0; changed = true; }
     if (searchField.submitted) {
       var filtered = this._filter(s.notes, s.query);
       if (filtered.length > 0) {
@@ -84,8 +85,301 @@ module.exports = {
         s.cursorLine = s.lines.length - 1;
         s.cursorCol = 0;
       }
-      return;
+      return true;
     }
+
+    var hit = input.hit;
+    if (hit && hit.indexOf('note_') === 0) {
+      var nid = parseInt(hit.slice(5), 10);
+      if (!isNaN(nid) && this._findNote(s.notes, nid)) {
+        this._openNote(s, nid);
+        return true;
+      }
+    }
+
+    return changed || searchField.repaint;
+  },
+
+  _editInput: function(env) {
+    var ctx = _ctx;
+    if (!ctx) return false;
+    var s = env.state;
+    var input = env.input || {};
+    var W = env.w;
+    var note = this._findNote(s.notes, s.editId);
+    if (!note) { s.view = 'list'; return true; }
+    if (!s.lines) return false;
+
+    // Back to list
+    if (input.key === 'Escape' || input.hit === 'back_btn') {
+      // Save note body from lines
+      note.body = s.lines.join('\n');
+      // Title is first non-empty line, or keep existing
+      var firstLine = '';
+      for (var i = 0; i < s.lines.length; i++) {
+        var trimmed = s.lines[i].replace(/^#+\s*/, '');
+        if (trimmed.length > 0) { firstLine = trimmed; break; }
+      }
+      if (firstLine) note.title = firstLine;
+      note.modified = Date.now();
+      s.view = 'list';
+      s.lines = null;
+      // Claimed: this Back closes the editor sub-view, so it must NOT also
+      // pop the screen out from under it.
+      return claimed();
+    }
+
+    // Delete button
+    if (input.hit === 'del_btn') {
+      for (var i = 0; i < s.notes.length; i++) {
+        if (s.notes[i].id === s.editId) { s.notes.splice(i, 1); break; }
+      }
+      s.view = 'list';
+      s.lines = null;
+      return true;
+    }
+
+    var lines = s.lines;
+    var curLine = s.cursorLine;
+    var curCol = s.cursorCol;
+    var maxTextW = W - PAD * 2;
+    var contentY = this._contentY(ctx, env, note);
+    var self = this;
+    var changed = false;
+
+    // Helper: delete selected text, returns true if selection was active
+    var _deleteSelection = function() {
+      if (!s.selActive) return false;
+      // Normalize
+      var sl = s.selStartLine, sc = s.selStartCol;
+      var el = s.selEndLine, ec = s.selEndCol;
+      if (sl > el || (sl === el && sc > ec)) {
+        var t = sl; sl = el; el = t; t = sc; sc = ec; ec = t;
+      }
+      // Delete from (sl,sc) to (el,ec)
+      var before = lines[sl].slice(0, sc);
+      var after = lines[el].slice(ec);
+      lines[sl] = before + after;
+      lines.splice(sl + 1, el - sl);
+      curLine = sl; curCol = sc;
+      s.selActive = false;
+      return true;
+    };
+
+    // Visual line map -- built BEFORE the touch helpers, which need it.
+    var vmap = this._buildVisualLines(ctx, lines, maxTextW);
+    var vlines = vmap.vlines;
+
+    // Handle input
+    if (input.key === 'Enter') {
+      _deleteSelection();
+      var before = lines[curLine].slice(0, curCol);
+      var after = lines[curLine].slice(curCol);
+      lines[curLine] = before;
+      lines.splice(curLine + 1, 0, after);
+      curLine++;
+      curCol = 0;
+    } else if (input.key === 'Backspace') {
+      if (_deleteSelection()) { /* done */ }
+      else if (curCol > 0) {
+        lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol);
+        curCol--;
+      } else if (curLine > 0) {
+        curCol = lines[curLine - 1].length;
+        lines[curLine - 1] += lines[curLine];
+        lines.splice(curLine, 1);
+        curLine--;
+      }
+    } else if (input.key === 'ArrowUp') {
+      // Navigate visual lines
+      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
+      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
+      if (_cvi > 0) {
+        var prevVl = _vmap.vlines[_cvi - 1];
+        curLine = prevVl.lineIdx;
+        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length);
+        curCol = prevVl.startCol + Math.max(0, offsetInVl);
+        curCol = Math.min(curCol, lines[curLine].length);
+      }
+    } else if (input.key === 'ArrowDown') {
+      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
+      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
+      if (_cvi < _vmap.vlines.length - 1) {
+        var nextVl = _vmap.vlines[_cvi + 1];
+        curLine = nextVl.lineIdx;
+        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length);
+        curCol = nextVl.startCol + Math.max(0, offsetInVl);
+        curCol = Math.min(curCol, lines[curLine].length);
+      }
+    } else if (input.key === 'ArrowLeft') {
+      if (curCol > 0) curCol--;
+      else if (curLine > 0) { curLine--; curCol = lines[curLine].length; }
+    } else if (input.key === 'ArrowRight') {
+      if (curCol < lines[curLine].length) curCol++;
+      else if (curLine < lines.length - 1) { curLine++; curCol = 0; }
+    } else if (input.text && input.key !== 'Escape') {
+      _deleteSelection();
+      lines[curLine] = lines[curLine].slice(0, curCol) + input.text + lines[curLine].slice(curCol);
+      curCol += input.text.length;
+    }
+    if (input.key || input.text) changed = true;
+
+    // Helper: convert screen (tx,ty) to (line, col) using visual line map
+    var _posFromXY = function(tx, ty) {
+      ctx.setFont(FONT.small);
+      var _lm = ctx.measureText('Mg');
+      var _lh = _lm.height + GAP;
+      if (ty < contentY) return null;
+      var vi = Math.floor((ty - contentY) / _lh) + (s.scrollY || 0);
+      if (vi < 0) vi = 0;
+      if (vi >= vlines.length) vi = vlines.length - 1;
+      var vl = vlines[vi];
+      ctx.setFont(vl.font);
+      var col = vl.startCol + vl.text.length;
+      for (var ci = 0; ci <= vl.text.length; ci++) {
+        if (ctx.measureText(vl.text.slice(0, ci)).width + PAD >= tx) {
+          col = vl.startCol + ci;
+          break;
+        }
+      }
+      col = Math.min(col, lines[vl.lineIdx].length);
+      ctx.setFont(FONT.small);
+      return { line: vl.lineIdx, col: col };
+    };
+
+    // Helper: find word boundaries at position
+    var _wordAt = function(line, col) {
+      var text = lines[line];
+      var start = col, end = col;
+      while (start > 0 && /\w/.test(text[start - 1])) start--;
+      while (end < text.length && /\w/.test(text[end])) end++;
+      if (start === end) { start = Math.max(0, col - 1); end = Math.min(text.length, col + 1); }
+      return { start: start, end: end };
+    };
+
+    // Tap: place cursor or double-tap to select word
+    if (input.touch && input.touch.active && input.touch.type === 'tap' && !input.hit) {
+      var pos = _posFromXY(input.touch.x, input.touch.y);
+      if (pos) {
+        var now = Date.now();
+        var dblTap = s._lastTapTime && (now - s._lastTapTime) < 400 &&
+          s._lastTapLine === pos.line && Math.abs(s._lastTapCol - pos.col) < 3;
+        if (dblTap) {
+          var wb = _wordAt(pos.line, pos.col);
+          s.selActive = true;
+          s.selStartLine = pos.line; s.selStartCol = wb.start;
+          s.selEndLine = pos.line; s.selEndCol = wb.end;
+          s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
+          curLine = pos.line; curCol = wb.end;
+          s._lastTapTime = 0;
+        } else {
+          curLine = pos.line; curCol = pos.col;
+          s.selActive = false;
+          s._lastTapTime = now;
+          s._lastTapLine = pos.line;
+          s._lastTapCol = pos.col;
+        }
+      }
+    }
+
+    // Long press: select word at position (skip if drag already active)
+    if (input.touch && input.touch.active && input.touch.type === 'hold' && !input.hit && !(input.drag && input.drag.active)) {
+      var pos = _posFromXY(input.touch.x, input.touch.y);
+      if (pos) {
+        var wb = _wordAt(pos.line, pos.col);
+        s.selActive = true;
+        s.selStartLine = pos.line; s.selStartCol = wb.start;
+        s.selEndLine = pos.line; s.selEndCol = wb.end;
+        // Store anchor word for word-snap drag
+        s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
+        curLine = pos.line; curCol = wb.end;
+      }
+    }
+
+    // Drag: extend selection with word-snap
+    if (input.drag && input.drag.active && s.selActive) {
+      var pos = _posFromXY(input.drag.x, input.drag.y);
+      if (pos) {
+        // Snap to word boundary in drag direction relative to anchor
+        var wb = _wordAt(pos.line, pos.col);
+        var afterAnchor = pos.line > s.selAnchorLine ||
+          (pos.line === s.selAnchorLine && pos.col >= s.selAnchorCol);
+        if (afterAnchor) {
+          s.selStartLine = s.selAnchorLine; s.selStartCol = s.selAnchorCol;
+          s.selEndLine = pos.line; s.selEndCol = wb.end;
+          curLine = pos.line; curCol = wb.end;
+        } else {
+          s.selStartLine = pos.line; s.selStartCol = wb.start;
+          s.selEndLine = s.selAnchorLine; s.selEndCol = s.selAnchorEndCol;
+          curLine = pos.line; curCol = wb.start;
+        }
+      }
+    }
+
+    // Drag without selection: move cursor live
+    if (input.drag && input.drag.active && !s.selActive) {
+      var pos = _posFromXY(input.drag.x, input.drag.y);
+      if (pos) { curLine = pos.line; curCol = pos.col; }
+    }
+    if ((input.touch && input.touch.active) || (input.drag && input.drag.active)) changed = true;
+
+    s.cursorLine = curLine;
+    s.cursorCol = curCol;
+
+    // Auto-save on every render (only update modified when content changes)
+    var newBody = lines.join('\n');
+    if (newBody !== note.body) {
+      note.body = newBody;
+      var firstLine = '';
+      for (var j = 0; j < lines.length; j++) {
+        var tr = lines[j].replace(/^#+\s*/, '');
+        if (tr.length > 0) { firstLine = tr; break; }
+      }
+      if (firstLine) note.title = firstLine;
+      note.modified = Date.now();
+    }
+
+    return changed;
+  },
+
+  // Y of the first editor text line: mirrors the header laid out by
+  // _renderEdit, which is where the touch->(line,col) mapping is anchored.
+  _contentY: function(ctx, env, note) {
+    var y = PAD;
+    ctx.setFont(FONT.title);
+    var dispTitle = note.title || 'Untitled';
+    if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...';
+    var ttm = ctx.measureText(dispTitle);
+    ctx.setFont(FONT.small);
+    return y + ttm.height + GAP + RULE + GAP;
+  },
+  _renderList: function(ctx, env) {
+    var W = env.w, H = env.h;
+    var s = env.state;
+
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    // Header
+    var y = drawHeader(ctx, env, 'NOTES');
+    y += GAP;
+
+    // Search/create field
+    var fieldH = 36;
+    var fieldY = y;
+
+
+    var searchField = inputField(ctx, env, s, 'query', {
+      id: 'search',
+      x: PAD,
+      y: fieldY,
+      w: W - PAD * 2,
+      h: fieldH,
+      focused: true,
+      managed: true,
+      placeholder: 'Search or create...'
+    });
     y = fieldY + fieldH + GAP * 2;
 
     // Filter and sort notes
@@ -148,12 +442,6 @@ module.exports = {
       ctx.fillRect(PAD, iy + itemH - 1, W - PAD * 2, 1);
       env.hitZone(0, iy, W, itemH, hitId);
 
-      // Handle tap
-      if (env.input.hit === hitId) {
-        this._openNote(s, note.id);
-        ctx.unclip();
-        return;
-      }
     }
 
     ctx.unclip();
@@ -166,32 +454,7 @@ module.exports = {
     var note = this._findNote(s.notes, s.editId);
     if (!note) { s.view = 'list'; return; }
 
-    // Back to list
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-      // Save note body from lines
-      note.body = s.lines.join('\n');
-      // Title is first non-empty line, or keep existing
-      var firstLine = '';
-      for (var i = 0; i < s.lines.length; i++) {
-        var trimmed = s.lines[i].replace(/^#+\s*/, '');
-        if (trimmed.length > 0) { firstLine = trimmed; break; }
-      }
-      if (firstLine) note.title = firstLine;
-      note.modified = Date.now();
-      s.view = 'list';
-      s.lines = null;
-      return;
-    }
 
-    // Delete button
-    if (env.input.hit === 'del_btn') {
-      for (var i = 0; i < s.notes.length; i++) {
-        if (s.notes[i].id === s.editId) { s.notes.splice(i, 1); break; }
-      }
-      s.view = 'list';
-      s.lines = null;
-      return;
-    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -232,191 +495,10 @@ module.exports = {
     var contentY = y;
     var self = this;
 
-    // Helper: delete selected text, returns true if selection was active
-    var _deleteSelection = function() {
-      if (!s.selActive) return false;
-      // Normalize
-      var sl = s.selStartLine, sc = s.selStartCol;
-      var el = s.selEndLine, ec = s.selEndCol;
-      if (sl > el || (sl === el && sc > ec)) {
-        var t = sl; sl = el; el = t; t = sc; sc = ec; ec = t;
-      }
-      // Delete from (sl,sc) to (el,ec)
-      var before = lines[sl].slice(0, sc);
-      var after = lines[el].slice(ec);
-      lines[sl] = before + after;
-      lines.splice(sl + 1, el - sl);
-      curLine = sl; curCol = sc;
-      s.selActive = false;
-      return true;
-    };
 
-    // Handle input
-    if (env.input.key === 'Enter') {
-      _deleteSelection();
-      var before = lines[curLine].slice(0, curCol);
-      var after = lines[curLine].slice(curCol);
-      lines[curLine] = before;
-      lines.splice(curLine + 1, 0, after);
-      curLine++;
-      curCol = 0;
-    } else if (env.input.key === 'Backspace') {
-      if (_deleteSelection()) { /* done */ }
-      else if (curCol > 0) {
-        lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol);
-        curCol--;
-      } else if (curLine > 0) {
-        curCol = lines[curLine - 1].length;
-        lines[curLine - 1] += lines[curLine];
-        lines.splice(curLine, 1);
-        curLine--;
-      }
-    } else if (env.input.key === 'ArrowUp') {
-      // Navigate visual lines
-      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
-      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
-      if (_cvi > 0) {
-        var prevVl = _vmap.vlines[_cvi - 1];
-        curLine = prevVl.lineIdx;
-        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length);
-        curCol = prevVl.startCol + Math.max(0, offsetInVl);
-        curCol = Math.min(curCol, lines[curLine].length);
-      }
-    } else if (env.input.key === 'ArrowDown') {
-      var _vmap = self._buildVisualLines(ctx, lines, maxTextW);
-      var _cvi = self._cursorToVisLine(_vmap, curLine, curCol);
-      if (_cvi < _vmap.vlines.length - 1) {
-        var nextVl = _vmap.vlines[_cvi + 1];
-        curLine = nextVl.lineIdx;
-        var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length);
-        curCol = nextVl.startCol + Math.max(0, offsetInVl);
-        curCol = Math.min(curCol, lines[curLine].length);
-      }
-    } else if (env.input.key === 'ArrowLeft') {
-      if (curCol > 0) curCol--;
-      else if (curLine > 0) { curLine--; curCol = lines[curLine].length; }
-    } else if (env.input.key === 'ArrowRight') {
-      if (curCol < lines[curLine].length) curCol++;
-      else if (curLine < lines.length - 1) { curLine++; curCol = 0; }
-    } else if (env.input.text && env.input.key !== 'Escape') {
-      _deleteSelection();
-      lines[curLine] = lines[curLine].slice(0, curCol) + env.input.text + lines[curLine].slice(curCol);
-      curCol += env.input.text.length;
-    }
 
-    // Helper: convert screen (tx,ty) to (line, col) using visual line map
-    var _posFromXY = function(tx, ty) {
-      ctx.setFont(FONT.small);
-      var _lm = ctx.measureText('Mg');
-      var _lh = _lm.height + GAP;
-      if (ty < contentY) return null;
-      var vi = Math.floor((ty - contentY) / _lh) + (s.scrollY || 0);
-      if (vi < 0) vi = 0;
-      if (vi >= vlines.length) vi = vlines.length - 1;
-      var vl = vlines[vi];
-      ctx.setFont(vl.font);
-      var col = vl.startCol + vl.text.length;
-      for (var ci = 0; ci <= vl.text.length; ci++) {
-        if (ctx.measureText(vl.text.slice(0, ci)).width + PAD >= tx) {
-          col = vl.startCol + ci;
-          break;
-        }
-      }
-      col = Math.min(col, lines[vl.lineIdx].length);
-      ctx.setFont(FONT.small);
-      return { line: vl.lineIdx, col: col };
-    };
 
-    // Helper: find word boundaries at position
-    var _wordAt = function(line, col) {
-      var text = lines[line];
-      var start = col, end = col;
-      while (start > 0 && /\w/.test(text[start - 1])) start--;
-      while (end < text.length && /\w/.test(text[end])) end++;
-      if (start === end) { start = Math.max(0, col - 1); end = Math.min(text.length, col + 1); }
-      return { start: start, end: end };
-    };
 
-    // Tap: place cursor or double-tap to select word
-    if (env.input.touch.active && env.input.touch.type === 'tap' && !env.input.hit) {
-      var pos = _posFromXY(env.input.touch.x, env.input.touch.y);
-      if (pos) {
-        var now = Date.now();
-        var dblTap = s._lastTapTime && (now - s._lastTapTime) < 400 &&
-          s._lastTapLine === pos.line && Math.abs(s._lastTapCol - pos.col) < 3;
-        if (dblTap) {
-          var wb = _wordAt(pos.line, pos.col);
-          s.selActive = true;
-          s.selStartLine = pos.line; s.selStartCol = wb.start;
-          s.selEndLine = pos.line; s.selEndCol = wb.end;
-          s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
-          curLine = pos.line; curCol = wb.end;
-          s._lastTapTime = 0;
-        } else {
-          curLine = pos.line; curCol = pos.col;
-          s.selActive = false;
-          s._lastTapTime = now;
-          s._lastTapLine = pos.line;
-          s._lastTapCol = pos.col;
-        }
-      }
-    }
-
-    // Long press: select word at position (skip if drag already active)
-    if (env.input.touch.active && env.input.touch.type === 'hold' && !env.input.hit && !(env.input.drag && env.input.drag.active)) {
-      var pos = _posFromXY(env.input.touch.x, env.input.touch.y);
-      if (pos) {
-        var wb = _wordAt(pos.line, pos.col);
-        s.selActive = true;
-        s.selStartLine = pos.line; s.selStartCol = wb.start;
-        s.selEndLine = pos.line; s.selEndCol = wb.end;
-        // Store anchor word for word-snap drag
-        s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end;
-        curLine = pos.line; curCol = wb.end;
-      }
-    }
-
-    // Drag: extend selection with word-snap
-    if (env.input.drag && env.input.drag.active && s.selActive) {
-      var pos = _posFromXY(env.input.drag.x, env.input.drag.y);
-      if (pos) {
-        // Snap to word boundary in drag direction relative to anchor
-        var wb = _wordAt(pos.line, pos.col);
-        var afterAnchor = pos.line > s.selAnchorLine ||
-          (pos.line === s.selAnchorLine && pos.col >= s.selAnchorCol);
-        if (afterAnchor) {
-          s.selStartLine = s.selAnchorLine; s.selStartCol = s.selAnchorCol;
-          s.selEndLine = pos.line; s.selEndCol = wb.end;
-          curLine = pos.line; curCol = wb.end;
-        } else {
-          s.selStartLine = pos.line; s.selStartCol = wb.start;
-          s.selEndLine = s.selAnchorLine; s.selEndCol = s.selAnchorEndCol;
-          curLine = pos.line; curCol = wb.start;
-        }
-      }
-    }
-
-    // Drag without selection: move cursor live
-    if (env.input.drag && env.input.drag.active && !s.selActive) {
-      var pos = _posFromXY(env.input.drag.x, env.input.drag.y);
-      if (pos) { curLine = pos.line; curCol = pos.col; }
-    }
-
-    s.cursorLine = curLine;
-    s.cursorCol = curCol;
-
-    // Auto-save on every render (only update modified when content changes)
-    var newBody = lines.join('\n');
-    if (newBody !== note.body) {
-      note.body = newBody;
-      var firstLine = '';
-      for (var j = 0; j < lines.length; j++) {
-        var tr = lines[j].replace(/^#+\s*/, '');
-        if (tr.length > 0) { firstLine = tr; break; }
-      }
-      if (firstLine) note.title = firstLine;
-      note.modified = Date.now();
-    }
 
     // Layout
     ctx.setFont(FONT.small);

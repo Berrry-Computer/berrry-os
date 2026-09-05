@@ -14,6 +14,31 @@ var OPTS = [
 
 module.exports = {
   name: 'app.recipe_pick',
+
+  // Input is handled here; render() is draw-only. The modal header handshake
+  // (_modalHdr / _modalActionFired) stays in render because it is cacheShared
+  // traffic, not input -- same split as app.pick@full.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var n = OPTS.length;
+      var page = Math.max(0, Math.min((env.state.page | 0), n - 1));
+      var before = page;
+      var input = env.input || {};
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'left' && page < n - 1) page++;
+        else if (sw.dir === 'right' && page > 0) page--;
+      }
+      if (input.key === 'ArrowRight' && page < n - 1) page++;
+      if (input.key === 'ArrowLeft' && page > 0) page--;
+      if (input.hit === '_page_next' && page < n - 1) page++;
+      if (input.hit === '_page_prev' && page > 0) page--;
+      env.state.page = page;
+      return page !== before;
+    });
+  },
+
   render: function (ctx, env) {
     var W = env.w, H = env.h, n = OPTS.length;
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
@@ -32,13 +57,6 @@ module.exports = {
       }
     }
 
-    // Navigation: swipe + arrows + pager taps.
-    var sw = env.input.swipe;
-    if (sw && sw.active) { if (sw.dir === 'left' && page < n - 1) page++; else if (sw.dir === 'right' && page > 0) page--; }
-    if (env.input.key === 'ArrowRight' && page < n - 1) page++;
-    if (env.input.key === 'ArrowLeft' && page > 0) page--;
-    if (env.input.hit === '_page_next' && page < n - 1) page++;
-    if (env.input.hit === '_page_prev' && page > 0) page--;
     env.state.page = page;
 
     // Caption

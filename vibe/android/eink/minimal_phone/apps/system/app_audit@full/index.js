@@ -58,6 +58,7 @@ module.exports = {
       rowH: rowH,
       cols: 1,
       stateKey: 'auditPage',
+      managed: true,
       renderItem: function (i, x, y, w) {
         var r = ROWS[i];
         if (r.head) {
@@ -79,6 +80,13 @@ module.exports = {
       }
     });
 
-    if (!embedded) handleBack(env);
+  },
+
+  // Input lives here; render() is draw-only.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (!isEmbedded(env) && handleBack(env)) return true;
+      return pageListInput(env, { stateKey: 'auditPage' }).changed;
+    });
   }
 };

@@ -280,7 +280,7 @@ module.exports = {
         self._loadPuzzle(env); return true;
       }
 
-      self._handleInput(env);
+      self._handleInput(env, env.input);
       return true;
     });
   },
@@ -599,10 +599,10 @@ module.exports = {
   // submits it as the next word, Backspace deletes a letter. The cursor-edit
   // path below is untouched, so the Minimal Phone's physical keyboard behaves
   // exactly as before (nothing focuses the row unless you tap it).
-  _handleGuess: function(env) {
+  _handleGuess: function(env, inp) {
     var s = env.state;
-    var key = env.input.key;
-    var text = env.input.rawText || env.input.text || '';
+    var key = inp.key;
+    var text = inp.rawText || inp.text || '';
     var wordLen = s.chain[0].length;
     var buf = s.inputBuf || '';
 
@@ -630,14 +630,16 @@ module.exports = {
     s.inputBuf = buf;
   },
 
-  _handleInput: function(env) {
+  // `inp` is the event onInput is dispatching; every input read stays inside
+  // the onInput call chain.
+  _handleInput: function(env, inp) {
     var s = env.state;
     if (s.won) return;
 
-    if (s.guessFocus) { this._handleGuess(env); return; }
+    if (s.guessFocus) { this._handleGuess(env, inp); return; }
 
-    var key = env.input.key;
-    var text = env.input.text;
+    var key = inp.key;
+    var text = inp.text;
 
     // `if (!key) return` used to sit here, and it made the entire game
     // unplayable on Kindle. The on-screen keyboard -- the only keyboard there

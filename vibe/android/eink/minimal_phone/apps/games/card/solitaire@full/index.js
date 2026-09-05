@@ -237,7 +237,7 @@ module.exports = {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
       if (!env.input.hit) return false;
-      self._handleInput(env);
+      self._handleInput(env, env.input);
       return true;
     });
   },
@@ -394,9 +394,11 @@ module.exports = {
     // Handle input
   },
 
-  _handleInput: function(env) {
+  // `inp` is the event onInput is dispatching; every input read stays inside
+  // the onInput call chain.
+  _handleInput: function(env, inp) {
     var s = env.state;
-    var hit = env.input.hit;
+    var hit = inp.hit;
     if (!hit) return;
 
     s.message = '';

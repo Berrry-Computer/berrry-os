@@ -6,6 +6,60 @@ module.exports = {
     initState(env, { items: [], inputBuf: '', scrollY: 0 });
   },
 
+  // All input lives here; render() is draw-only (it may still read
+  // env.input.pressed for press feedback).
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    var s = env.state;
+    var items = s.items;
+    var input = env.input || {};
+
+    if (handleBack(env)) return true;
+
+    var changed = false;
+
+    // Tap to toggle / clear done
+    if (input.hit === 'clear_done') {
+      for (var di = items.length - 1; di >= 0; di--) {
+        if (items[di].done) { items.splice(di, 1); changed = true; }
+      }
+    } else if (input.hit && input.hit !== 'scroll_up' && input.hit !== 'scroll_down' &&
+               input.hit !== 'input_focus' && input.hit.indexOf('kbd:') !== 0) {
+      var idx = parseInt(input.hit, 10);
+      if (!isNaN(idx) && idx >= 0 && idx < items.length) {
+        items[idx].done = !items[idx].done;
+        changed = true;
+      }
+    }
+
+    // Scroll via arrow buttons or swipe
+    var beforeScroll = s.scrollY;
+    if (input.hit === 'scroll_up') s.scrollY = Math.max(0, s.scrollY - 1);
+    if (input.hit === 'scroll_down') s.scrollY += 1;
+    if (input.swipe && input.swipe.active) {
+      if (input.swipe.dir === 'up') s.scrollY += 1;
+      if (input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 1);
+    }
+    if (s.scrollY !== beforeScroll) changed = true;
+
+    var field = fieldInput(env, s, 'inputBuf', { id: 'input_focus', focused: true });
+    if (field.submitted && s.inputBuf.trim()) {
+      items.push({ text: s.inputBuf.trim(), done: false });
+      s.inputBuf = '';
+      s.scrollY = items.length;
+      changed = true;
+    }
+    if (field.repaint) changed = true;
+
+    return changed;
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -22,8 +76,6 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    if (handleBack(env)) return;
-
     var headerH = drawHeader(ctx, env, title.toUpperCase());
 
     // Clear done button in header area
@@ -35,45 +87,21 @@ module.exports = {
       drawButton(ctx, env, 'Clear', W - PAD - clrM.width - GAP * 2, PAD - 2, clrM.width + GAP * 2, 28, 'clear_done');
     }
 
-    // Handle tap to toggle / clear done
-    if (env.input.hit === 'clear_done') {
-      for (var di = items.length - 1; di >= 0; di--) {
-        if (items[di].done) items.splice(di, 1);
-      }
-    } else if (env.input.hit) {
-      var idx = parseInt(env.input.hit, 10);
-      if (!isNaN(idx) && idx >= 0 && idx < items.length) {
-        items[idx].done = !items[idx].done;
-      }
-    }
-
-    // Scroll via arrow buttons or swipe
-    if (env.input.hit === 'scroll_up') s.scrollY = Math.max(0, s.scrollY - 1);
-    if (env.input.hit === 'scroll_down') s.scrollY += 1;
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'up') s.scrollY += 1;
-      if (env.input.swipe.dir === 'down') s.scrollY = Math.max(0, s.scrollY - 1);
-    }
-
     // Input area at bottom
     ctx.setFont(FONT.small);
     var inputM = ctx.measureText('Mg');
     var boxH = Math.max(48, inputM.height + PAD);
     var inputY = H - boxH;
 
-    var inputFieldResult = inputField(ctx, env, s, 'inputBuf', {
+    inputField(ctx, env, s, 'inputBuf', {
       id: 'input_focus',
       x: PAD,
       y: inputY,
       w: W - PAD * 2,
       h: boxH,
-      focused: true
+      focused: true,
+      managed: true
     });
-    if (inputFieldResult.submitted && s.inputBuf.trim()) {
-      items.push({ text: s.inputBuf.trim(), done: false });
-      s.inputBuf = '';
-      s.scrollY = items.length;
-    }
 
     // Items area
     var startY = headerH + 1 + GAP;

@@ -153,7 +153,7 @@ module.exports = {
         return false;
       }
 
-      self._handleInput(env);
+      self._handleInput(env, env.input);
       return true;
     });
   },
@@ -316,9 +316,12 @@ module.exports = {
     }
   },
 
-  _handleInput: function(env) {
+  // `inp` is the event onInput is dispatching; reading env.input in here
+  // would leave an input read outside onInput, which is what the render-time
+  // input this app used to do.
+  _handleInput: function(env, inp) {
     var s = env.state;
-    var hit = env.input.hit;
+    var hit = inp.hit;
     if (!hit) return;
 
     if (hit === 'flag_toggle') {

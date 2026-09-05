@@ -350,6 +350,7 @@ function drawTimeline(ctx, env, events, home, away, x, y, w, h, live) {
     h: listH,
     rowH: rowH,
     stateKey: 'timelineScroll',
+    managed: true,
     renderItem: function(idx, rx, ry, rw) {
       var real = live ? (listEvents.length - 1 - idx) : idx;
       drawTimelineEvent(ctx, listEvents[real], x, ry, w, rowH);
@@ -513,13 +514,20 @@ module.exports = {
     initState(env, { timelineScroll: 0 });
   },
 
+  // Input lives here; render() is draw-only.
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      return pageListInput(env, { stateKey: 'timelineScroll' }).changed;
+    });
+  },
+
   render: function(ctx, env) {
     var p = env.params || {};
     var league = p.league || 'fifa.world';
     var eventId = p.event || p.eventId || p.id || '';
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
-    if (handleBack(env)) return;
 
     fetchDetail(env, league, eventId);
     var key = league + ':' + eventId;

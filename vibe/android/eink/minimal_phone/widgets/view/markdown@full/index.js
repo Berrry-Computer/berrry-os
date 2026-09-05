@@ -43,6 +43,42 @@ module.exports = {
     initState(env, { scroll: 0, scrollByKey: {} });
   },
 
+  // Input is handled here; render() is draw-only. Only render can measure the
+  // document, so it publishes {maxScroll, step} through env.cache for this to
+  // clamp against (same handoff as scrollListInput).
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var p = env.params || {};
+      var key = p._pageKey || p.path || 'default';
+      if (!env.state.scrollByKey) env.state.scrollByKey = {};
+      if (env.state.scrollByKey[key] == null) env.state.scrollByKey[key] = 0;
+
+      // Before the first render of a process the metrics are unknown; render
+      // clamps the top end again anyway, so don't clamp to a bogus zero here.
+      var meta = (env.cache && env.cache('_mdScroll:' + key)) || {};
+      var maxScroll = meta.maxScroll != null ? meta.maxScroll : Infinity;
+      var step = meta.step || Math.max(48, Math.floor(env.h * 0.22));
+
+      var input = env.input || {};
+      var before = env.state.scrollByKey[key];
+      var v = before;
+      var handled = false;
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'up') { v += step; handled = true; }
+        else if (sw.dir === 'down') { v -= step; handled = true; }
+      }
+      var k = input.key;
+      if (k === 'ArrowDown' || k === 'PageDown' || k === 'j') { v += step; handled = true; }
+      if (k === 'ArrowUp' || k === 'PageUp' || k === 'k') { v -= step; handled = true; }
+      if (v < 0) v = 0;
+      if (v > maxScroll) v = maxScroll;
+      env.state.scrollByKey[key] = v;
+      env.state.scroll = v;
+      return { handled: handled, repaint: v !== before };
+    });
+  },
+
   render: function(ctx, env) {
     var p = env.params || {};
     var key = p._pageKey || p.path || 'default';
@@ -61,12 +97,8 @@ module.exports = {
 
     var maxScroll = Math.max(0, measured - contentH);
     var step = Math.max(48, Math.floor(env.h * 0.22));
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'up') env.state.scrollByKey[key] += step;
-      else if (env.input.swipe.dir === 'down') env.state.scrollByKey[key] -= step;
-    }
-    if (env.input.key === 'ArrowDown' || env.input.key === 'PageDown' || env.input.key === 'j') env.state.scrollByKey[key] += step;
-    if (env.input.key === 'ArrowUp' || env.input.key === 'PageUp' || env.input.key === 'k') env.state.scrollByKey[key] -= step;
+    // Publish the metrics onInput needs to clamp; only render can measure them.
+    if (env.cache) env.cache('_mdScroll:' + key, { maxScroll: maxScroll, step: step });
     if (env.state.scrollByKey[key] < 0) env.state.scrollByKey[key] = 0;
     if (env.state.scrollByKey[key] > maxScroll) env.state.scrollByKey[key] = maxScroll;
     env.state.scroll = env.state.scrollByKey[key];

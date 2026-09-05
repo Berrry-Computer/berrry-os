@@ -136,6 +136,22 @@ function layoutBubble(ctx, body, timeStr, maxW) {
   return { lines: lines, w: w, h: h };
 }
 
+// Send is a side effect, so it lives outside render and is only ever called
+// from onInput.
+function sendMsg(env, s, text) {
+  // Keep the typed text until the send actually succeeds — on failure the
+  // user gets it back to retry instead of silently losing it.
+  _sending = true;
+  _sendErr = false;
+  smsProvider.send(env, s.address, text).then(function() {
+    s.msgBuf = '';
+    if (!_conversation) _conversation = [];
+    _conversation.push({ address: s.address, body: text, date: Date.now(), type: 2 });
+    _sending = false;
+    _pinBottom = true;
+  })['catch'](function() { _sending = false; _sendErr = true; });
+}
+
 module.exports = {
   name: 'view.sms.convo',
 
@@ -169,11 +185,52 @@ module.exports = {
     smsProvider.markRead(env, env.state.threadId)['catch'](function() {});
   },
 
+  // All input handling; render() draws only. Pixel scrolling needs the list
+  // height, which only render can measure, so render publishes it in cache.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+      if (!hasJni(env, 'contentProvider')) return false;
+
+      var input = env.input || {};
+
+      var field = fieldInput(env, s, 'msgBuf', { id: 'msg_input', focused: true });
+      if (field.changed) _sendErr = false;
+      if (field.submitted) {
+        if (s.msgBuf.trim()) sendMsg(env, s, s.msgBuf.trim());
+        return true;
+      }
+      if (input.hit === 'send_btn') {
+        if (s.msgBuf.trim()) sendMsg(env, s, s.msgBuf.trim());
+        return true;
+      }
+      if (field.changed) return true;
+
+      var metrics = (env.cache && env.cache('_convoMetrics')) || { listH: 0, maxScroll: 0 };
+      var listH = metrics.listH || 0;
+      var maxScroll = metrics.maxScroll || 0;
+      var before = s.convoScroll || 0;
+      var scroll = before;
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'up') scroll += Math.floor(listH * 0.6);
+        if (sw.dir === 'down') scroll -= Math.floor(listH * 0.6);
+      }
+      if (input.key === 'ArrowDown') scroll += 60;
+      if (input.key === 'ArrowUp') scroll -= 60;
+      if (input.key === 'PageDown') scroll += listH;
+      if (input.key === 'PageUp') scroll -= listH;
+      if (scroll > maxScroll) scroll = maxScroll;
+      if (scroll < 0) scroll = 0;
+      s.convoScroll = scroll;
+      return scroll !== before;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     if (!hasJni(env, 'contentProvider')) {
       drawUnavailable(ctx, env, 'Messages',
@@ -219,16 +276,8 @@ module.exports = {
 
     var maxScroll = Math.max(0, contentH - listH);
 
-    // Scroll input (pixel-based, since rows vary in height).
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'up') s.convoScroll = (s.convoScroll || 0) + Math.floor(listH * 0.6);
-      if (sw.dir === 'down') s.convoScroll = (s.convoScroll || 0) - Math.floor(listH * 0.6);
-    }
-    if (env.input.key === 'ArrowDown') s.convoScroll = (s.convoScroll || 0) + 60;
-    if (env.input.key === 'ArrowUp') s.convoScroll = (s.convoScroll || 0) - 60;
-    if (env.input.key === 'PageDown') s.convoScroll = (s.convoScroll || 0) + listH;
-    if (env.input.key === 'PageUp') s.convoScroll = (s.convoScroll || 0) - listH;
+    // Publish the geometry onInput needs for pixel scrolling.
+    if (env.cache) env.cache('_convoMetrics', { listH: listH, maxScroll: maxScroll });
 
     if (_pinBottom) { s.convoScroll = maxScroll; _pinBottom = false; }
     if (s.convoScroll == null) s.convoScroll = 0;
@@ -287,40 +336,23 @@ module.exports = {
       ctx.unclip();
     }
 
-    function sendMsg(text) {
-      // Keep the typed text until the send actually succeeds — on failure the
-      // user gets it back to retry instead of silently losing it.
-      _sending = true;
-      _sendErr = false;
-      smsProvider.send(env, s.address, text).then(function() {
-        s.msgBuf = '';
-        if (!_conversation) _conversation = [];
-        _conversation.push({ address: s.address, body: text, date: Date.now(), type: 2 });
-        _sending = false;
-        _pinBottom = true;
-      })['catch'](function() { _sending = false; _sendErr = true; });
-    }
-
     if (_sendErr) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
       ctx.fillText('Send failed — tap Send to retry', PAD, inputY - FONT.small - 4);
     }
 
-    var msgField = inputField(ctx, env, s, 'msgBuf', {
+    inputField(ctx, env, s, 'msgBuf', {
       id: 'msg_input',
       x: PAD,
       y: inputY,
       w: W - PAD * 2 - sendBtnW - GAP,
       h: inputH,
       focused: true,
+      managed: true,
       placeholder: 'Type message...'
     });
-    if (msgField.changed) _sendErr = false;
-    if (msgField.submitted && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
     drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0 });
-
-    if (env.input.hit === 'send_btn' && s.msgBuf.trim()) sendMsg(s.msgBuf.trim());
 
     // Mid-send we poll fast for the sent row; otherwise the observer wakes us
     // on change, so we only keep a slow safety timer (or the poll interval).

@@ -4,6 +4,12 @@ var _maxVolumes = null;
 var _ringerMode = -1;
 var _loaded = false;
 
+var RINGER_MODES = [
+  { label: 'Normal', mode: 2 },
+  { label: 'Vibrate', mode: 1 },
+  { label: 'Silent', mode: 0 }
+];
+
 var STREAMS = [
   { name: 'Ring', stream: 2 },
   { name: 'Media', stream: 3 },
@@ -69,11 +75,50 @@ module.exports = {
     loadAudioState(env);
   },
 
+  // Selection, volume changes and ringer mode all happen here; render() draws.
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state;
+      if (handleBack(env)) return true;
+      if (!audioAvailable(env)) return false;
+      if (!_loaded) return false;
+
+      var input = env.input || {};
+      var hit = input.hit;
+
+      if (hit && hit.indexOf('vol_') === 0) {
+        s.selected = parseInt(hit.slice(4), 10);
+        return true;
+      }
+      if (hit && hit.indexOf('mode_') === 0) {
+        var m = RINGER_MODES[parseInt(hit.slice(5), 10)];
+        if (m) setRingerMode(env, m.mode);
+        return true;
+      }
+
+      // Arrow keys: up/down select stream, left/right adjust volume
+      var changed = false;
+      if (input.key === 'ArrowUp') { s.selected = Math.max(0, s.selected - 1); changed = true; }
+      if (input.key === 'ArrowDown') { s.selected = Math.min(STREAMS.length - 1, s.selected + 1); changed = true; }
+
+      var selStream = STREAMS[s.selected];
+      if (input.key === 'ArrowRight' && _volumes && _maxVolumes) {
+        var newVol = Math.min((_volumes[selStream.stream] || 0) + 1, _maxVolumes[selStream.stream] || 15);
+        setVolume(env, selStream.stream, newVol);
+        changed = true;
+      }
+      if (input.key === 'ArrowLeft' && _volumes) {
+        var newVol2 = Math.max((_volumes[selStream.stream] || 0) - 1, 0);
+        setVolume(env, selStream.stream, newVol2);
+        changed = true;
+      }
+      return changed;
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     if (!audioAvailable(env)) {
       drawUnavailable(ctx, env, 'Sound',
@@ -92,20 +137,6 @@ module.exports = {
       centerText(ctx, 'Loading audio settings...', H / 2, W);
       env.timer(300);
       return;
-    }
-
-    // Arrow keys: up/down select stream, left/right adjust volume
-    if (env.input.key === 'ArrowUp') s.selected = Math.max(0, s.selected - 1);
-    if (env.input.key === 'ArrowDown') s.selected = Math.min(STREAMS.length - 1, s.selected + 1);
-
-    var selStream = STREAMS[s.selected];
-    if (env.input.key === 'ArrowRight' && _volumes && _maxVolumes) {
-      var newVol = Math.min((_volumes[selStream.stream] || 0) + 1, _maxVolumes[selStream.stream] || 15);
-      setVolume(env, selStream.stream, newVol);
-    }
-    if (env.input.key === 'ArrowLeft' && _volumes) {
-      var newVol2 = Math.max((_volumes[selStream.stream] || 0) - 1, 0);
-      setVolume(env, selStream.stream, newVol2);
     }
 
     // Volume sliders.
@@ -157,7 +188,6 @@ module.exports = {
 
       // Hit zones for +/-
       env.hitZone(barX, y - GAP, barW, rowH, 'vol_' + i);
-      if (env.input.hit === 'vol_' + i) s.selected = i;
 
       y += rowH;
       ctx.fillRect(PAD, y - RULE, W - PAD * 2, RULE);
@@ -170,19 +200,12 @@ module.exports = {
     ctx.fillText('RINGER MODE', PAD, y);
     y += FONT.label + GAP * 2;
 
-    var modes = [
-      { label: 'Normal', mode: 2 },
-      { label: 'Vibrate', mode: 1 },
-      { label: 'Silent', mode: 0 }
-    ];
+    var modes = RINGER_MODES;
     var modeW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
     for (var i = 0; i < modes.length; i++) {
       var mx = PAD + i * (modeW + GAP);
       var isCurrent = _ringerMode === modes[i].mode;
       drawButton(ctx, env, modes[i].label, mx, y, modeW, 48, 'mode_' + i, { filled: isCurrent });
-      if (env.input.hit === 'mode_' + i) {
-        setRingerMode(env, modes[i].mode);
-      }
     }
     y += 48 + GAP * 3;
 

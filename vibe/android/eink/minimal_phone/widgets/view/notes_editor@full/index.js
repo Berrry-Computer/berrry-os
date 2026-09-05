@@ -1,6 +1,11 @@
 // Per-note editor — one instance per note via params {noteId}.
 // Reads/writes note content from env.fs ('notes/{noteId}.txt').
 // Rendered inline by app.notes container.
+// The drawing context is a host-owned singleton (a global on Android, a
+// long-lived object on the Kindle runner). onInput needs measureText to map a
+// touch to a (line, col), so the last ctx handed to render is kept here.
+var _ctx = null
+
 module.exports = {
   init(env) {
     var noteId = env.params && env.params.noteId
@@ -23,32 +28,40 @@ module.exports = {
     if (!env.state.lines) env.state.lines = ['']
   },
 
-  render(ctx, env) {
-    var W = env.w, H = env.h
+  // All input lives here; render() is draw-only.
+  onInput(events, env) {
+    var self = this
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env)
+    })
+  },
+
+  _handleInput: function(env) {
+    var ctx = _ctx
+    if (!ctx) return false
     var s = env.state
+    var input = env.input || {}
+    var W = env.w
     var noteId = env.params && env.params.noteId
     if (!s.lines) s.lines = ['']
-    // Escape stops editing. This widget is embedded, so the nav pop is its
-    // host's business, not its own -- but the host cannot know the field was
-    // open. Handled here (in render, which is where all of this widget's input
-    // lives) and left unclaimed on purpose: notes@full owns the screen.
-    if (env.input.key === 'Escape') {
-      s.editing = false
-      if (env.hideKeyboard) env.hideKeyboard()
-    }
-    var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0
-    keyboardInset = Math.max(0, Math.min(H, keyboardInset))
-    var viewH = Math.max(0, H - keyboardInset)
-
     var lines = s.lines
     var curLine = s.cursorLine
     var curCol = s.cursorCol
     var maxTextW = W - PAD * 2
     var contentY = 0
     var self = this
+    var changed = false
+    var textChanged = false
 
-    ctx.clear('#ffffff')
-    ctx.setColor('#000000')
+    // Escape stops editing. This widget is embedded, so the nav pop is its
+    // host's business, not its own -- but the host cannot know the field was
+    // open. Handled here and left UNCLAIMED on purpose: notes@full owns the
+    // screen, so the same Escape must still reach it.
+    if (input.key === 'Escape') {
+      s.editing = false
+      if (env.hideKeyboard) env.hideKeyboard()
+      changed = true
+    }
 
     // Helper: delete selected text
     var _deleteSelection = function() {
@@ -67,9 +80,9 @@ module.exports = {
       return true
     }
 
-    // Handle input
+    // Handle keys
     if (s.editing !== false) {
-      if (env.input.key === 'Enter') {
+      if (input.key === 'Enter') {
         _deleteSelection()
         var before = lines[curLine].slice(0, curCol)
         var after = lines[curLine].slice(curCol)
@@ -77,18 +90,22 @@ module.exports = {
         lines.splice(curLine + 1, 0, after)
         curLine++
         curCol = 0
-      } else if (env.input.key === 'Backspace') {
-        if (_deleteSelection()) { /* done */ }
+        changed = true; textChanged = true
+      } else if (input.key === 'Backspace') {
+        changed = true
+        if (_deleteSelection()) { textChanged = true }
         else if (curCol > 0) {
           lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol)
           curCol--
+          textChanged = true
         } else if (curLine > 0) {
           curCol = lines[curLine - 1].length
           lines[curLine - 1] += lines[curLine]
           lines.splice(curLine, 1)
           curLine--
+          textChanged = true
         }
-      } else if (env.input.key === 'ArrowUp') {
+      } else if (input.key === 'ArrowUp') {
         var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
         var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
         if (_cvi > 0) {
@@ -98,7 +115,8 @@ module.exports = {
           curCol = prevVl.startCol + Math.max(0, offsetInVl)
           curCol = Math.min(curCol, lines[curLine].length)
         }
-      } else if (env.input.key === 'ArrowDown') {
+        changed = true
+      } else if (input.key === 'ArrowDown') {
         var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
         var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
         if (_cvi < _vmap.vlines.length - 1) {
@@ -108,24 +126,26 @@ module.exports = {
           curCol = nextVl.startCol + Math.max(0, offsetInVl)
           curCol = Math.min(curCol, lines[curLine].length)
         }
-      } else if (env.input.key === 'ArrowLeft') {
+        changed = true
+      } else if (input.key === 'ArrowLeft') {
         if (curCol > 0) curCol--
         else if (curLine > 0) { curLine--; curCol = lines[curLine].length }
-      } else if (env.input.key === 'ArrowRight') {
+        changed = true
+      } else if (input.key === 'ArrowRight') {
         if (curCol < lines[curLine].length) curCol++
         else if (curLine < lines.length - 1) { curLine++; curCol = 0 }
-      } else if (env.input.text) {
+        changed = true
+      } else if (input.text) {
         _deleteSelection()
-        lines[curLine] = lines[curLine].slice(0, curCol) + env.input.text + lines[curLine].slice(curCol)
-        curCol += env.input.text.length
+        lines[curLine] = lines[curLine].slice(0, curCol) + input.text + lines[curLine].slice(curCol)
+        curCol += input.text.length
+        changed = true; textChanged = true
       }
     }
 
-    // Build visual line map for touch handling and rendering
     ctx.setFont(FONT.small)
     var lineMetrics = ctx.measureText('Mg')
     var lineH = lineMetrics.height + GAP
-    var visibleLines = Math.max(1, Math.floor(viewH / lineH))
     var vmap = this._buildVisualLines(ctx, lines, maxTextW)
     var vlines = vmap.vlines
 
@@ -159,10 +179,13 @@ module.exports = {
       return { start: start, end: end }
     }
 
+    var touch = input.touch || {}
+    var drag = input.drag
+
     // Tap: place cursor or double-tap to select word
-    if (env.input.touch.active && env.input.touch.type === 'tap') {
+    if (touch.active && touch.type === 'tap') {
       env.showKeyboard && env.showKeyboard('text')
-      var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
+      var pos = _posFromXY(touch.x, touch.y)
       if (pos) {
         s.editing = true
         var now = Date.now()
@@ -183,13 +206,14 @@ module.exports = {
           s._lastTapLine = pos.line
           s._lastTapCol = pos.col
         }
+        changed = true
       }
     }
 
     // Long press: select word
-    if (env.input.touch.active && env.input.touch.type === 'hold' && !(env.input.drag && env.input.drag.active)) {
+    if (touch.active && touch.type === 'hold' && !(drag && drag.active)) {
       env.showKeyboard && env.showKeyboard('text')
-      var pos = _posFromXY(env.input.touch.x, env.input.touch.y)
+      var pos = _posFromXY(touch.x, touch.y)
       if (pos) {
         s.editing = true
         var wb = _wordAt(pos.line, pos.col)
@@ -198,12 +222,13 @@ module.exports = {
         s.selEndLine = pos.line; s.selEndCol = wb.end
         s.selAnchorLine = pos.line; s.selAnchorCol = wb.start; s.selAnchorEndCol = wb.end
         curLine = pos.line; curCol = wb.end
+        changed = true
       }
     }
 
     // Drag: extend selection with word-snap
-    if (env.input.drag && env.input.drag.active && s.selActive) {
-      var pos = _posFromXY(env.input.drag.x, env.input.drag.y)
+    if (drag && drag.active && s.selActive) {
+      var pos = _posFromXY(drag.x, drag.y)
       if (pos) {
         s.editing = true
         var wb = _wordAt(pos.line, pos.col)
@@ -218,23 +243,54 @@ module.exports = {
           s.selEndLine = s.selAnchorLine; s.selEndCol = s.selAnchorEndCol
           curLine = pos.line; curCol = wb.start
         }
+        changed = true
       }
     }
 
     // Drag without selection: move cursor
-    if (env.input.drag && env.input.drag.active && !s.selActive) {
-      var pos = _posFromXY(env.input.drag.x, env.input.drag.y)
-      if (pos) { s.editing = true; curLine = pos.line; curCol = pos.col }
+    if (drag && drag.active && !s.selActive) {
+      var pos = _posFromXY(drag.x, drag.y)
+      if (pos) { s.editing = true; curLine = pos.line; curCol = pos.col; changed = true }
     }
 
     s.cursorLine = curLine
     s.cursorCol = curCol
 
     // Auto-save to file
-    if (noteId) {
+    if (textChanged && noteId) {
       var newBody = lines.join('\n')
       env.fs.write('notes/' + noteId + '.txt', newBody)
     }
+
+    return changed
+  },
+
+  render(ctx, env) {
+    _ctx = ctx
+    var W = env.w, H = env.h
+    var s = env.state
+    if (!s.lines) s.lines = ['']
+    var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0
+    keyboardInset = Math.max(0, Math.min(H, keyboardInset))
+    var viewH = Math.max(0, H - keyboardInset)
+
+    var lines = s.lines
+    var curLine = s.cursorLine
+    var curCol = s.cursorCol
+    var maxTextW = W - PAD * 2
+    var contentY = 0
+    var self = this
+
+    ctx.clear('#ffffff')
+    ctx.setColor('#000000')
+
+    // Build visual line map for touch handling and rendering
+    ctx.setFont(FONT.small)
+    var lineMetrics = ctx.measureText('Mg')
+    var lineH = lineMetrics.height + GAP
+    var visibleLines = Math.max(1, Math.floor(viewH / lineH))
+    var vmap = this._buildVisualLines(ctx, lines, maxTextW)
+    var vlines = vmap.vlines
 
     // Find visual line for cursor
     var curVisLine = this._cursorToVisLine(vmap, curLine, curCol)

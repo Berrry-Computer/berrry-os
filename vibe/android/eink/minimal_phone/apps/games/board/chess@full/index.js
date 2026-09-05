@@ -653,10 +653,20 @@ module.exports = {
       // ever saw it. A half-typed move is a sub-view -- clear it and claim --
       // and only an Escape with nothing pending means "leave".
       if (handleBack(env)) {
-        if (env.state.inputBuf || env.state.selected >= 0) return self._handleInput(env);
+        // Any Back: the Escape KEY, the header Back zone, or the system back
+        // gesture. Keying this on _handleInput's `key === 'Escape'` branch meant
+        // a TAP on Back with a piece selected fell through unclaimed and popped
+        // the game instead of clearing the selection.
+        var st = env.state;
+        if (st.inputBuf || st.selected >= 0) {
+          st.inputBuf = '';
+          st.selected = -1;
+          st.message = '';
+          return claimed();
+        }
         return true;
       }
-      return self._handleInput(env);
+      return self._handleInput(env, env.input);
     });
   },
 
@@ -889,15 +899,17 @@ module.exports = {
     }
   },
 
-  _handleInput: function(env) {
+  // `inp` is the event onInput is dispatching; every input read stays inside
+  // the onInput call chain.
+  _handleInput: function(env, inp) {
     var s = env.state;
-    var key = env.input.key;
+    var key = inp.key;
     // A letter from the on-screen keyboard arrives as input.text with no
     // input.key (only named keys like Enter set key). Gating the whole
     // algebraic-entry branch on `key` meant that on Kindle, where the soft
     // keyboard is the only keyboard, typing a move did nothing at all.
-    var text = env.input.text;
-    var hit = env.input.hit;
+    var text = inp.text;
+    var hit = inp.hit;
 
     // New game
     if (hit === 'newgame') {

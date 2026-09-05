@@ -94,22 +94,183 @@ module.exports = {
     }
   },
 
-  // Back only. setup / read / compose are sub-views of the inbox, and each one
-  // used to handle Back inside render -- where a return value means nothing to
-  // the runtime, so the view changed AND the unclaimed Back popped the nav
-  // stack: backing out of a draft left the app instead of the draft. The rest
-  // of this app's input still runs in render, which keeps reading env.input.
+  // ALL input lives here; render() is draw-only. Back has to be, because a
+  // return value from render means nothing to the runtime: the sub-view used to
+  // close AND the unclaimed Back popped the nav stack, so backing out of a
+  // draft left the app. The rest followed so that a tap or keystroke is applied
+  // exactly once -- the compose caret timer re-rendered every 500ms and replayed
+  // whatever pulse was still sitting on env.input.
+  //
+  // The fields and the inbox list are drawn `managed`, so their input halves
+  // (fieldInput / pageListInput) run here instead.
   onInput(events, env) {
     return eachInputEvent(env, events, function (env) {
       var s = env.state;
-      // Not Back: repaint anyway. The runtime renders after onInput only
-      // when something asked it to, and the rest of this app's input runs
-      // during render -- declining here skipped the frame that would have
-      // handled the tap. `true` means repaint, never handled, so an
-      // unclaimed Back still pops.
-      if (!backPressed(env)) return true;
-      if (s.view && s.view !== 'inbox') { s.view = 'inbox'; return claimed(); }
-      return true;   // unclaimed: the runtime pops
+      if (!s.emails) s.emails = [];
+      // `true` means repaint, never handled, so an unclaimed Back still pops.
+      if (backPressed(env)) {
+        if (s.view && s.view !== 'inbox') { s.view = 'inbox'; return claimed(); }
+        return true;   // unclaimed: the runtime pops
+      }
+
+      var hit = env.input.hit;
+      var key = env.input.key;
+
+      if (s.view === 'setup') {
+        var setupKeys = ['serverUrl', 'authToken'];
+        if (key === 'Tab') s.setupField = (s.setupField + 1) % setupKeys.length;
+        for (var si = 0; si < setupKeys.length; si++) {
+          fieldInput(env, s, setupKeys[si], {
+            id: 'setup_' + si,
+            focusKey: 'setupField',
+            focusValue: si,
+            focused: s.setupField === si
+          });
+        }
+        if (hit === 'test_btn' && s.serverUrl) {
+          fetchEmails(env, function(emails) {
+            if (emails) {
+              mergeEmails(s, emails);
+              s.lastSync = Date.now();
+              s.view = 'inbox';
+            }
+          });
+        }
+        if (hit === 'save_btn') s.view = 'inbox';
+        return true;
+      }
+
+      if (s.view === 'read') {
+        var email = null;
+        for (var ri = 0; ri < s.emails.length; ri++) {
+          if (s.emails[ri].id === s.readId) { email = s.emails[ri]; break; }
+        }
+        if (!email) { s.view = 'inbox'; return true; }
+        if (hit === 'del_btn') {
+          for (var di = 0; di < s.emails.length; di++) {
+            if (s.emails[di].id === s.readId) { s.emails.splice(di, 1); break; }
+          }
+          s.view = 'inbox';
+          return true;
+        }
+        if (hit === 'reply_btn' || key === 'r') {
+          s.view = 'compose'; s.composeTo = email.from;
+          s.composeSubject = 'Re: ' + email.subject.replace(/^Re: /, '');
+          s.composeBody = ''; s.composeFocus = 'body'; s.composeLines = [''];
+          s.composeCursorLine = 0; s.composeCursorCol = 0; s.composeScrollY = 0;
+          return true;
+        }
+        // render clamps readScroll against the line count it measures.
+        var sw = env.input.swipe;
+        if (sw && sw.active) {
+          if (sw.dir === 'up') s.readScroll = (s.readScroll || 0) + 3;
+          if (sw.dir === 'down') s.readScroll = (s.readScroll || 0) - 3;
+        }
+        if (key === 'ArrowDown') s.readScroll = (s.readScroll || 0) + 1;
+        if (key === 'ArrowUp') s.readScroll = (s.readScroll || 0) - 1;
+        return true;
+      }
+
+      if (s.view === 'compose') {
+        if (key === 'Tab') {
+          if (s.composeFocus === 'to') s.composeFocus = 'subject';
+          else if (s.composeFocus === 'subject') s.composeFocus = 'body';
+          else s.composeFocus = 'to';
+        }
+
+        if (hit === 'field_to') s.composeFocus = 'to';
+        if (hit === 'field_subject') s.composeFocus = 'subject';
+        if (hit === 'field_body') s.composeFocus = 'body';
+
+        var text = env.input.text;
+
+        if (s.composeFocus === 'body') {
+          var lines = s.composeLines;
+          if (!lines) { lines = ['']; s.composeLines = lines; }
+          var cl = s.composeCursorLine;
+          var cc = s.composeCursorCol;
+
+          if (key === 'Backspace') {
+            if (cc > 0) { lines[cl] = lines[cl].slice(0, cc - 1) + lines[cl].slice(cc); cc--; }
+            else if (cl > 0) { cc = lines[cl - 1].length; lines[cl - 1] += lines[cl]; lines.splice(cl, 1); cl--; }
+          } else if (key === 'Enter') {
+            lines.splice(cl + 1, 0, lines[cl].slice(cc)); lines[cl] = lines[cl].slice(0, cc); cl++; cc = 0;
+          } else if (key === 'ArrowUp' && cl > 0) { cl--; cc = Math.min(cc, lines[cl].length); }
+          else if (key === 'ArrowDown' && cl < lines.length - 1) { cl++; cc = Math.min(cc, lines[cl].length); }
+          else if (key === 'ArrowLeft') { if (cc > 0) cc--; else if (cl > 0) { cl--; cc = lines[cl].length; } }
+          else if (key === 'ArrowRight') { if (cc < lines[cl].length) cc++; else if (cl < lines.length - 1) { cl++; cc = 0; } }
+          else if (text && key !== 'Escape' && key !== 'Tab') { lines[cl] = lines[cl].slice(0, cc) + text + lines[cl].slice(cc); cc += text.length; }
+
+          s.composeCursorLine = cl;
+          s.composeCursorCol = cc;
+          s.composeBody = lines.join('\n');
+        }
+
+        // Same order as the old render pass: the body branch above, then the
+        // two managed fields, so a keystroke reaches exactly one of them.
+        var toRes = fieldInput(env, s, 'composeTo', {
+          id: 'field_to', focusKey: 'composeFocus', focusValue: 'to'
+        });
+        var advanced = false;
+        if (toRes.submitted) { s.composeFocus = 'subject'; advanced = true; }
+        var subjRes = fieldInput(env, s, 'composeSubject', {
+          id: 'field_subject', focusKey: 'composeFocus', focusValue: 'subject'
+        });
+        if (subjRes.submitted && !advanced) s.composeFocus = 'body';
+
+        if (hit === 'send_btn' && s.composeTo.length > 0 && s.composeSubject.length > 0) {
+          var newEmail = {
+            id: s.nextId++, from: 'me', to: s.composeTo, subject: s.composeSubject,
+            body: s.composeBody, date: Date.now(), read: true, folder: 'sent'
+          };
+          s.emails.push(newEmail);
+
+          if (s.serverUrl) {
+            sendEmail(env, s.composeTo, s.composeSubject, s.composeBody, function(err) {
+              if (err) newEmail.sendError = err;
+            });
+          }
+
+          s.view = 'inbox'; s.folder = 'sent';
+        }
+        return true;
+      }
+
+      // Inbox
+      if (hit === 'tab_inbox') { s.folder = 'inbox'; s.scrollY = 0; }
+      if (hit === 'tab_sent') { s.folder = 'sent'; s.scrollY = 0; }
+
+      if (hit === 'compose_btn' || key === 'n') {
+        s.view = 'compose';
+        s.composeTo = ''; s.composeSubject = ''; s.composeBody = '';
+        s.composeFocus = 'to'; s.composeLines = ['']; s.composeCursorLine = 0;
+        s.composeCursorCol = 0; s.composeScrollY = 0;
+        return true;
+      }
+
+      if (hit === 'setup_btn') { s.view = 'setup'; return true; }
+
+      if (hit === 'refresh_btn' && s.serverUrl && !_fetching) {
+        fetchEmails(env, function(emails) {
+          if (emails) { mergeEmails(s, emails); s.lastSync = Date.now(); }
+        });
+        return true;
+      }
+
+      if (hit && hit.indexOf('email_') === 0) {
+        var wantId = hit.slice(6);
+        for (var ei = 0; ei < s.emails.length; ei++) {
+          if (String(s.emails[ei].id) === wantId) {
+            s.view = 'read'; s.readId = s.emails[ei].id; s.readScroll = 0;
+            s.emails[ei].read = true;
+            break;
+          }
+        }
+        return true;
+      }
+
+      pageListInput(env, {});
+      return true;
     });
   },
 
@@ -145,10 +306,6 @@ module.exports = {
       { key: 'authToken', label: 'Auth Token', placeholder: 'optional bearer token' }
     ];
 
-    if (env.input.key === 'Tab') {
-      s.setupField = (s.setupField + 1) % fields.length;
-    }
-
     var fieldH = uiTouchSize(env, 48);
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
@@ -167,6 +324,7 @@ module.exports = {
         w: W - PAD * 2,
         h: fieldH,
         focused: focused,
+        managed: true,
         placeholder: f.placeholder
       });
       ly.advance(fieldH + GAP * 2);
@@ -189,47 +347,15 @@ module.exports = {
 
     ly.gap(GAP * 2);
     drawButton(ctx, env, 'Test Connection', PAD, ly.y, W - PAD * 2, 48, 'test_btn');
-    if (env.input.hit === 'test_btn' && s.serverUrl) {
-      fetchEmails(env, function(emails) {
-        if (emails) {
-          mergeEmails(s, emails);
-          s.lastSync = Date.now();
-          s.view = 'inbox';
-        }
-      });
-    }
-
     ly.advance(48 + GAP);
     drawButton(ctx, env, 'Save', PAD, ly.y, W - PAD * 2, 48, 'save_btn', { filled: true });
-    if (env.input.hit === 'save_btn') {
-      s.view = 'inbox';
-    }
   },
 
   _renderInbox: function(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
 
-    if (handleBack(env)) return;
-
-    if (env.input.hit === 'tab_inbox') { s.folder = 'inbox'; s.scrollY = 0; }
-    if (env.input.hit === 'tab_sent') { s.folder = 'sent'; s.scrollY = 0; }
-
-    if (env.input.hit === 'compose_btn' || env.input.key === 'n') {
-      s.view = 'compose';
-      s.composeTo = ''; s.composeSubject = ''; s.composeBody = '';
-      s.composeFocus = 'to'; s.composeLines = ['']; s.composeCursorLine = 0;
-      s.composeCursorCol = 0; s.composeScrollY = 0;
-      return;
-    }
-
-    if (env.input.hit === 'setup_btn') { s.view = 'setup'; return; }
-
-    if (env.input.hit === 'refresh_btn' && s.serverUrl && !_fetching) {
-      fetchEmails(env, function(emails) {
-        if (emails) { mergeEmails(s, emails); s.lastSync = Date.now(); }
-      });
-    }
+    // Folder tabs, Compose, Setup, Sync and the row taps are handled in onInput.
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -287,7 +413,7 @@ module.exports = {
       centerText(ctx, 'No emails', y + 40, W);
     } else {
       pageList(ctx, env, {
-        items: emails, y: y, h: listH, rowH: rowH,
+        items: emails, y: y, h: listH, rowH: rowH, managed: true,
         renderItem: function(i, x, iy, w) {
           var email = emails[i];
           var hitId = 'email_' + email.id;
@@ -308,11 +434,6 @@ module.exports = {
           if (pressed) ctx.setColor('#000000');
           ctx.fillRect(x + PAD, iy + rowH - RULE, w - PAD, RULE);
           env.hitZone(x - PAD, iy, w + PAD * 2, rowH, hitId);
-
-          if (env.input.hit === hitId) {
-            s.view = 'read'; s.readId = email.id; s.readScroll = 0;
-            email.read = true;
-          }
         }
       });
     }
@@ -329,20 +450,7 @@ module.exports = {
     }
     if (!email) { s.view = 'inbox'; return; }
 
-    // Back -> inbox is handled in onInput (only a claim there stops the pop).
-    if (env.input.hit === 'del_btn') {
-      for (var i = 0; i < s.emails.length; i++) {
-        if (s.emails[i].id === s.readId) { s.emails.splice(i, 1); break; }
-      }
-      s.view = 'inbox'; return;
-    }
-    if (env.input.hit === 'reply_btn' || env.input.key === 'r') {
-      s.view = 'compose'; s.composeTo = email.from;
-      s.composeSubject = 'Re: ' + email.subject.replace(/^Re: /, '');
-      s.composeBody = ''; s.composeFocus = 'body'; s.composeLines = [''];
-      s.composeCursorLine = 0; s.composeCursorCol = 0; s.composeScrollY = 0;
-      return;
-    }
+    // Back, Reply, Del and body scrolling are handled in onInput.
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -375,14 +483,6 @@ module.exports = {
 
     var bodyTop = ly.y;
     var bodyH = H - bodyTop - PAD;
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'up') s.readScroll = (s.readScroll || 0) + 3;
-      if (sw.dir === 'down') s.readScroll = (s.readScroll || 0) - 3;
-    }
-    if (env.input.key === 'ArrowDown') s.readScroll = (s.readScroll || 0) + 1;
-    if (env.input.key === 'ArrowUp') s.readScroll = (s.readScroll || 0) - 1;
-
     ctx.setFont(FONT.body);
     var bodyLines = [];
     var rawLines = (email.body || '').split('\n');
@@ -417,62 +517,7 @@ module.exports = {
     }
     H -= Math.max(0, Math.min(Math.floor(H * 0.6), keyboardInset));
 
-    // Back -> inbox is handled in onInput (only a claim there stops the pop).
-
-    if (env.input.key === 'Tab') {
-      if (s.composeFocus === 'to') s.composeFocus = 'subject';
-      else if (s.composeFocus === 'subject') s.composeFocus = 'body';
-      else s.composeFocus = 'to';
-    }
-
-    if (env.input.hit === 'field_to') s.composeFocus = 'to';
-    if (env.input.hit === 'field_subject') s.composeFocus = 'subject';
-    if (env.input.hit === 'field_body') s.composeFocus = 'body';
-
-    var key = env.input.key;
-    var text = env.input.text;
-
-    if (s.composeFocus === 'body') {
-      var lines = s.composeLines;
-      if (!lines) { lines = ['']; s.composeLines = lines; }
-      var cl = s.composeCursorLine;
-      var cc = s.composeCursorCol;
-
-      if (key === 'Backspace') {
-        if (cc > 0) { lines[cl] = lines[cl].slice(0, cc - 1) + lines[cl].slice(cc); cc--; }
-        else if (cl > 0) { cc = lines[cl - 1].length; lines[cl - 1] += lines[cl]; lines.splice(cl, 1); cl--; }
-      } else if (key === 'Enter') {
-        lines.splice(cl + 1, 0, lines[cl].slice(cc)); lines[cl] = lines[cl].slice(0, cc); cl++; cc = 0;
-      } else if (key === 'ArrowUp' && cl > 0) { cl--; cc = Math.min(cc, lines[cl].length); }
-      else if (key === 'ArrowDown' && cl < lines.length - 1) { cl++; cc = Math.min(cc, lines[cl].length); }
-      else if (key === 'ArrowLeft') { if (cc > 0) cc--; else if (cl > 0) { cl--; cc = lines[cl].length; } }
-      else if (key === 'ArrowRight') { if (cc < lines[cl].length) cc++; else if (cl < lines.length - 1) { cl++; cc = 0; } }
-      else if (text && key !== 'Escape' && key !== 'Tab') { lines[cl] = lines[cl].slice(0, cc) + text + lines[cl].slice(cc); cc += text.length; }
-
-      s.composeCursorLine = cl;
-      s.composeCursorCol = cc;
-      s.composeBody = lines.join('\n');
-    }
-
-    // Send
-    if (env.input.hit === 'send_btn') {
-      if (s.composeTo.length > 0 && s.composeSubject.length > 0) {
-        var newEmail = {
-          id: s.nextId++, from: 'me', to: s.composeTo, subject: s.composeSubject,
-          body: s.composeBody, date: Date.now(), read: true, folder: 'sent'
-        };
-        s.emails.push(newEmail);
-
-        if (s.serverUrl) {
-          sendEmail(env, s.composeTo, s.composeSubject, s.composeBody, function(err) {
-            if (err) newEmail.sendError = err;
-          });
-        }
-
-        s.view = 'inbox'; s.folder = 'sent';
-        return;
-      }
-    }
+    // Back, focus changes, body editing and Send are handled in onInput.
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -496,7 +541,7 @@ module.exports = {
     var fieldW = W - PAD * 2 - labelW;
 
     ctx.fillText('To:', PAD, ly.y + Math.floor((fieldH - lm.height) / 2));
-    var toField = inputField(ctx, env, s, 'composeTo', {
+    inputField(ctx, env, s, 'composeTo', {
       id: 'field_to',
       focusKey: 'composeFocus',
       focusValue: 'to',
@@ -505,17 +550,14 @@ module.exports = {
       w: fieldW,
       h: fieldH,
       lineWidth: RULE,
+      managed: true,
       placeholder: 'recipient'
     });
-    // Advance one field per Enter: setting focus here used to let the subject
-    // field consume the same keypress and jump straight past it to the body.
-    var advanced = false;
-    if (toField.submitted) { s.composeFocus = 'subject'; advanced = true; }
     ly.advance(fieldH + GAP);
 
     ctx.setFont(FONT.body);
     ctx.fillText('Subj:', PAD, ly.y + Math.floor((fieldH - lm.height) / 2));
-    var subjectField = inputField(ctx, env, s, 'composeSubject', {
+    inputField(ctx, env, s, 'composeSubject', {
       id: 'field_subject',
       focusKey: 'composeFocus',
       focusValue: 'subject',
@@ -524,9 +566,9 @@ module.exports = {
       w: fieldW,
       h: fieldH,
       lineWidth: RULE,
+      managed: true,
       placeholder: 'subject'
     });
-    if (subjectField.submitted && !advanced) s.composeFocus = 'body';
     ly.advance(fieldH + GAP);
 
     ly.rule(ctx, W - PAD * 2, PAD);

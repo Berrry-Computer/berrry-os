@@ -119,11 +119,42 @@ module.exports = {
     loadThreads(env);
   },
 
+  // All input lives here; render() only draws (plus press feedback).
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      if (!smsAvailable(env)) return false;
+
+      var input = env.input || {};
+      var hit = input.hit;
+
+      if (hit === 'new_btn' || input.key === 'n') {
+        _dirty = true;
+        env.cancelTimers();  // stop polling while backgrounded
+        env.navigate('view.sms.compose@full()');
+        return true;
+      }
+
+      if (hit === 'set_default') { smsProvider.requestDefault(env); return true; }
+
+      if (hit && hit.indexOf('thread_') === 0 && _threads) {
+        var t = _threads[parseInt(hit.slice(7), 10)];
+        if (t) {
+          var nm = resolveName(t.address) || t.address;
+          _dirty = true;
+          env.cancelTimers();  // stop polling while backgrounded
+          env.navigate('view.sms.convo@full()', { threadId: t.threadId, address: t.address, name: nm });
+        }
+        return true;
+      }
+
+      return pageListInput(env, { stateKey: 'scrollY' });
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-
-    if (handleBack(env)) return;
 
     if (!smsAvailable(env)) {
       drawUnavailable(ctx, env, 'Messages',
@@ -147,13 +178,6 @@ module.exports = {
       }
     }
 
-    if (env.input.hit === 'new_btn' || env.input.key === 'n') {
-      _dirty = true;
-      env.cancelTimers();  // stop polling while backgrounded
-      env.navigate('view.sms.compose@full()');
-      return;
-    }
-
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -170,7 +194,6 @@ module.exports = {
     if (_isDefault === false) {
       var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
       drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', {});
-      if (env.input.hit === 'set_default') smsProvider.requestDefault(env);
       y += bnH + GAP;
     }
 
@@ -197,6 +220,7 @@ module.exports = {
       var listH = H - y - 72 - GAP - uiPagerHeight(env);
       pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
+        managed: true,
         renderItem: function(i, ix, iy, iw) {
           var t = _threads[i];
           var hitId = 'thread_' + i;
@@ -231,17 +255,6 @@ module.exports = {
           env.hitZone(ix, iy, iw, rowH, hitId);
         }
       });
-
-      for (var i = 0; i < _threads.length; i++) {
-        if (env.input.hit === 'thread_' + i) {
-          var t = _threads[i];
-          var nm = resolveName(t.address) || t.address;
-          _dirty = true;
-          env.cancelTimers();  // stop polling while backgrounded
-          env.navigate('view.sms.convo@full()', { threadId: t.threadId, address: t.address, name: nm });
-          break;
-        }
-      }
     }
 
     var btnY = H - 52 - PAD;

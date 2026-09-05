@@ -10,12 +10,46 @@ module.exports = {
     if (env.state.content !== undefined) delete env.state.content;
   },
 
+  // Input is handled here; render() is draw-only. Only render can measure how
+  // many lines fit, so it publishes the page count through env.cache for this
+  // to clamp against (the scrollListInput/pageListInput handoff).
+  onInput(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      if (handleBack(env)) return true;
+      var s = env.state;
+      // Unknown before the first render of a process; render clamps the top
+      // end again anyway, so don't pin the page to 0 here.
+      var cachedPages = env.cache && env.cache('_filePages');
+      var totalPages = cachedPages ? Math.max(1, cachedPages) : Infinity;
+      var input = env.input || {};
+      var before = s.page || 0;
+      var page = before;
+      var handled = false;
+
+      var sw = input.swipe;
+      if (sw && sw.active) {
+        if (sw.dir === 'left' || sw.dir === 'up') { page++; handled = true; }
+        if (sw.dir === 'right' || sw.dir === 'down') { page--; handled = true; }
+      }
+      var key = input.key;
+      if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') {
+        page++; handled = true;
+      }
+      if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') {
+        page--; handled = true;
+      }
+      if (input.hit === '_page_next') { page++; handled = true; }
+      if (input.hit === '_page_prev') { page--; handled = true; }
+
+      s.page = Math.max(0, Math.min(page, totalPages - 1));
+      return { handled: handled, repaint: s.page !== before };
+    });
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
     var path = s.path || '';
-
-    if (handleBack(env)) return;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -36,21 +70,8 @@ module.exports = {
     if (s.page == null) s.page = 0;
     if (s.page >= totalPages) s.page = totalPages - 1;
     if (s.page < 0) s.page = 0;
-
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      if (sw.dir === 'left' || sw.dir === 'up') s.page = Math.min(s.page + 1, totalPages - 1);
-      if (sw.dir === 'right' || sw.dir === 'down') s.page = Math.max(s.page - 1, 0);
-    }
-    var key = env.input.key;
-    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'Page_Down' || key === ' ' || key === 'j') {
-      s.page = Math.min(s.page + 1, totalPages - 1);
-    }
-    if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Page_Up' || key === 'k') {
-      s.page = Math.max(s.page - 1, 0);
-    }
-    if (env.input.hit === '_page_next') s.page = Math.min(s.page + 1, totalPages - 1);
-    if (env.input.hit === '_page_prev') s.page = Math.max(s.page - 1, 0);
+    // Publish the page count for onInput to clamp against.
+    if (env.cache) env.cache('_filePages', totalPages);
 
     var visibleStart = s.page * visibleCount;
     var lastVisible = Math.min(lines.length, visibleStart + visibleCount);

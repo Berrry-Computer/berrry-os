@@ -194,9 +194,57 @@ function drawArrow(ctx, x1, y1, x2, y2) {
   ctx.fillPolygon([x2, y2, bx + px * sz * 0.55, by + py * sz * 0.55, bx - px * sz * 0.55, by - py * sz * 0.55]);
 }
 
+// Reset to the fitted view. Nulling the pan makes render re-center on the next
+// frame, which is where the layout (and therefore the fit scale) is known.
+function fitView(s) { s.zoom = 1; s.panX = null; s.panY = null; }
+
 module.exports = {
   init: function (env) {
     initState(env, { panX: null, panY: null, zoom: null, _dot: null });
+  },
+
+  // Input is handled here; render() is draw-only. Only render can lay the graph
+  // out, so it publishes the fit scale through env.cache for the zoom math
+  // (which has to keep the viewport centre fixed) to use here.
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      if (handleBack(env)) return true;
+      var s = env.state, w = env.w, h = env.h, top = 0;
+      var input = env.input || {};
+      var hit = input.hit;
+      var changed = false, handled = false;
+
+      if (hit === 'fit_btn') { fitView(s); return true; }
+
+      var fitScale = (env.cache && env.cache('_dotFitScale')) || 1;
+      if (hit === 'zoom_in' || hit === 'zoom_out') {
+        if (s.zoom == null) s.zoom = 1;
+        // As before: only zoom once the view has a pan origin (render sets one
+        // on the first frame and after a Fit), so the centre can be kept fixed.
+        if (s.panX == null) return false;
+        var scale = fitScale * s.zoom;
+        var vcx = w / 2, vcy = top + (h - top) / 2;
+        var wx = (vcx - s.panX) / scale, wy = (vcy - s.panY) / scale;
+        s.zoom *= hit === 'zoom_in' ? 1.3 : (1 / 1.3);
+        s.zoom = Math.max(0.3, Math.min(5, s.zoom));
+        scale = fitScale * s.zoom;
+        s.panX = vcx - wx * scale;
+        s.panY = vcy - wy * scale;
+        return true;
+      }
+
+      // Swipe pans by ~1/3 viewport (e-ink: discrete beats continuous).
+      var sw = input.swipe;
+      if (sw && sw.active && s.panX != null) {
+        var stepV = (h - top) * 0.34, stepH = w * 0.34;
+        if (sw.dir === 'up') { s.panY -= stepV; changed = true; }
+        else if (sw.dir === 'down') { s.panY += stepV; changed = true; }
+        else if (sw.dir === 'left') { s.panX -= stepH; changed = true; }
+        else if (sw.dir === 'right') { s.panX += stepH; changed = true; }
+        handled = changed;
+      }
+      return { handled: handled, repaint: changed };
+    });
   },
 
   render: function (ctx, env) {
@@ -224,37 +272,20 @@ module.exports = {
     if (s.zoom == null) s.zoom = 1;
     var scale = fitScale * s.zoom;
 
-    // --- Controls: zoom +/-, Fit ---
-    var vcx = w / 2, vcy = top + (h - top) / 2;
-    function worldAt(sx, sy) { return { x: (sx - s.panX) / scale, y: (sy - s.panY) / scale }; }
-    var zin = env.input.hit === 'zoom_in', zout = env.input.hit === 'zoom_out';
-    if ((zin || zout) && s.panX != null) {
-      var wpt = worldAt(vcx, vcy);                 // keep viewport center fixed
-      s.zoom *= zin ? 1.3 : (1 / 1.3);
-      s.zoom = Math.max(0.3, Math.min(5, s.zoom));
-      scale = fitScale * s.zoom;
-      s.panX = vcx - wpt.x * scale; s.panY = vcy - wpt.y * scale;
-    }
-    var fit = (env.cacheShared && env.cacheShared('_modalActionFired')) || env.input.hit === 'fit_btn';
-    if (fit) {
-      s.zoom = 1; scale = fitScale; s.panX = null; s.panY = null;
-      if (env.cacheShared) env.cacheShared('_modalActionFired', null);
+    // Publish the fit scale for onInput's zoom math (it cannot lay out).
+    if (env.cache) env.cache('_dotFitScale', fitScale);
+
+    // The modal header's action is cacheShared traffic, not input, so it stays
+    // here (same split as app.pick@full).
+    if (env.cacheShared && env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      fitView(s); scale = fitScale;
     }
 
     // initial centering (also after Fit)
     if (s.panX == null) {
       s.panX = (w - lay.w * scale) / 2;
       s.panY = top + Math.max(PAD, (availH - lay.h * scale) / 2);
-    }
-
-    // --- Swipe to pan by ~1/3 viewport (e-ink: discrete beats continuous) ---
-    var sw = env.input.swipe;
-    if (sw && sw.active) {
-      var stepV = (h - top) * 0.34, stepH = w * 0.34;
-      if (sw.dir === 'up') s.panY -= stepV;
-      else if (sw.dir === 'down') s.panY += stepV;
-      else if (sw.dir === 'left') s.panX -= stepH;
-      else if (sw.dir === 'right') s.panX += stepH;
     }
 
     function TX(x) { return x * scale + s.panX; }
