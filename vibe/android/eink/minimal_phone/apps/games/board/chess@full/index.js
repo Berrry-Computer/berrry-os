@@ -631,6 +631,10 @@ module.exports = {
       keyboardMode: false,
       message: ''
     });
+    // Transient feedback ("Invalid move: ...") is not worth restoring across
+    // launches; it read as a live error on a board opened days later.
+    env.state.message = '';
+    env.state.inputBuf = env.state.inputBuf || '';
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';

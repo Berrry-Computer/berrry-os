@@ -65,3 +65,14 @@ vibe/shim-init.log
 
 # Accidental duplicate widget tree under the wrong prefix
 vibe/android/android/
+
+# Fetched symbol fonts (scripts/fetch-fonts.sh); DroidSansMono stays tracked
+testbed/fonts/Noto*.ttf
+
+# WPE source checkout used as a reference while porting; not ours
+app/jni/wpe-ref/
+
+# Runtime data the host runner / on-device app writes under the platform dir
+vibe/android/eink/minimal_phone/data/cache/
+vibe/android/eink/minimal_phone/data/notes/
+vibe/android/eink/minimal_phone/data/.agent-handoff.json

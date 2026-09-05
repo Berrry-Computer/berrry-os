@@ -1230,7 +1230,7 @@ module.exports = {
       tool: TOOL_ROAD,
       buildTool: TOOL_ROAD,
       placeSize: 2,
-      message: 'Drag on the map to build. Roads first, then zones.',
+      message: 'Drag to build. Roads first, then zones.',
       gameOver: false,
       won: false,
       viewX: 6,
