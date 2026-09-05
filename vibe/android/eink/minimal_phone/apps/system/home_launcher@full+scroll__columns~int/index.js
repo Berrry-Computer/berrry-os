@@ -114,7 +114,18 @@ function _capReason(missing) {
   return labels.length ? 'Needs ' + labels.join(', ') + '.' : '';
 }
 
+// Tiles marked `dev: true` are developer/test tooling; they only show while
+// the "Developer tools" setting (data/settings.json, written by app.settings)
+// is on. Re-read every render so toggling it repaints on return.
+function _withoutDevApps(env, apps) {
+  if (devToolsEnabled(env)) return apps;
+  var out = [];
+  for (var i = 0; i < apps.length; i++) if (!apps[i].dev) out.push(apps[i]);
+  return out;
+}
+
 function _appsForEnv(env, apps) {
+  apps = _withoutDevApps(env, apps);
   if (!_isKindle(env)) return apps;
   var visible = [];
   var hidden = [];
@@ -358,15 +369,16 @@ module.exports = {
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
+      { spec: 'app.paperheroes@full()', label: 'Paper Heroes' },
       { spec: 'app.simcity@full()', label: 'SimCity' },
-      // Dev
-      { spec: 'app.manual@full()', label: 'Manual' },
-      { spec: 'app.techdemo@full()', label: 'Demos' },
-      { spec: 'app.present_lab@full()', label: 'Present Lab' },
-      { spec: 'app.einkfx@full()', label: 'E-Ink FX' },
-      { spec: 'app.keydebug@full()', label: 'KeyDbg', requires: ['hardwareKeyboard'] },
-      { spec: 'tool.fonttest@full()', label: 'FontTest' },
-      { spec: 'test.egl-service@full()', label: 'EGL Test', requires: ['opengl'] }
+      // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps)
+      { spec: 'app.manual@full()', label: 'Manual', dev: true },
+      { spec: 'app.techdemo@full()', label: 'Demos', dev: true },
+      { spec: 'app.present_lab@full()', label: 'Present Lab', dev: true },
+      { spec: 'app.einkfx@full()', label: 'E-Ink FX', dev: true },
+      { spec: 'app.keydebug@full()', label: 'KeyDbg', dev: true, requires: ['hardwareKeyboard'] },
+      { spec: 'tool.fonttest@full()', label: 'FontTest', dev: true },
+      { spec: 'test.egl-service@full()', label: 'EGL Test', dev: true, requires: ['opengl'] }
     ];
     s.apps.sort(function(a, b) { return a.label.toLowerCase().localeCompare(b.label.toLowerCase()); });
     _pruneRecent(s, s.apps);
@@ -392,6 +404,7 @@ module.exports = {
     if (input.hit && input.hit.indexOf('app:') === 0) {
       var launchApp = s.apps[parseInt(input.hit.slice(4))];
       if (!launchApp) return false;
+      if (launchApp.dev && !devToolsEnabled(env)) return false;
       var missing = _missingCaps(env, launchApp);
       if (missing.length) {
         env.navigate('app.kindle.unsupported@full()', {
