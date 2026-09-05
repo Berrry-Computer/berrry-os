@@ -132,7 +132,11 @@ bash scripts/fetch-fonts.sh >/dev/null
 
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/vibe/fonts" "$STAGE/vibe/data/services"
-cp -R vibe/android "$STAGE/vibe/"
+# Stage the committed tree, not the working copy: the platform dir accumulates
+# runtime data the host runner and the on-device app write (data/cache,
+# data/notes, .agent-handoff.json, ...). Those are gitignored, so a git export
+# leaves them out, and the payload then describes exactly what $VERSION_NAME says.
+git archive --format=tar HEAD vibe/android | tar x -C "$STAGE"
 cp vibe/fonts/* "$STAGE/vibe/fonts/" 2>/dev/null || true
 cp vibe/*.css "$STAGE/vibe/" 2>/dev/null || true
 if [ -d vibe/claude-node ]; then
