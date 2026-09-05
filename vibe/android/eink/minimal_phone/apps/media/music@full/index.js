@@ -97,8 +97,10 @@ function createPlayer(env, path, callback) {
     env.jni.newObject(cls, '()V', [], function(err1, handle) {
       env.jni.release(cls);
       if (err1 || !handle) { if (live()) callback(err1 || 'Failed to create player'); return; }
-      if (!live()) { env.jni.call(handle, 'release', '()V', [], function() { env.jni.release(handle); }); return; }
+      if (!live()) { releaseHandle(env, handle); return; }
       _player = handle;
+      // From here on _player owns the handle: destroyPlayer releases it, so a
+      // stale chain (gen moved on) just stops without touching it.
       env.jni.call(handle, 'setDataSource', '(Ljava/lang/String;)V', [path], function(err2) {
         if (!live()) return;
         if (err2) { callback(err2); return; }
@@ -121,11 +123,19 @@ function createPlayer(env, path, callback) {
   });
 }
 
+// Release the live player. release() is asynchronous JNI: the global ref must
+// stay alive until that call has run, so it is dropped in the callback. The
+// old code dropped the ref immediately, the release() then failed, and the
+// orphaned player kept playing with nothing able to stop it (that was the
+// "pause does nothing" bug: pause reached the new player, not the audible one).
+function releaseHandle(env, mp) {
+  env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+}
+
 function destroyPlayer(env) {
   _playerGen++;
   if (_player) {
-    env.jni.call(_player, 'release', '()V', [], function() {});
-    env.jni.release(_player);
+    releaseHandle(env, _player);
     _player = 0;
   }
   _playerReady = false;
@@ -272,6 +282,13 @@ module.exports = {
           s.trackIndex = 0;
           s.position = 0;
           loadAndPlay(env, s);
+          return true;
+        }
+        if (s.buffering) {
+          // Tap while a stream is still connecting: cancel it.
+          destroyPlayer(env);
+          s.buffering = false;
+          s.playing = false;
           return true;
         }
         if (!_playerReady || _currentPath !== np.path) {
