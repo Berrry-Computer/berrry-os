@@ -4,6 +4,11 @@ var _launched = false;
 module.exports = {
   init: function(env) {},
   render: function(ctx, env) {
+    if (!hasJni(env, 'opengl')) {
+      drawUnavailable(ctx, env, 'EGL Service Test',
+                      'Launches an Android service to probe EGL.');
+      return;
+    }
     ctx.clear('#ffffff');
     var y = drawHeader(ctx, env, 'EGL Service Test');
     if (handleBack(env)) return;

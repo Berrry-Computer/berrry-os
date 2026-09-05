@@ -1,6 +1,25 @@
 // Todo — actionable items list.
 // Responsive: small slot shows top-N unchecked items + add affordance;
 // full screen shows text input, full list, toggle/delete per item.
+// Three starter items on the very first launch: a fresh list otherwise reads as
+// a broken screen, and the items double as a two-minute tour. Seeded once
+// (starterSeeded) and never re-added -- the last starter says to delete them.
+var STARTERS = [
+  'Open the Terminal',
+  'Edit a widget in vibe/...',
+  'Delete these starters'
+];
+
+function seedStarters(env) {
+  var s = env.state;
+  if (s.starterSeeded || (s.items && s.items.length)) { s.starterSeeded = true; return; }
+  var now = Date.now();
+  for (var i = 0; i < STARTERS.length; i++) {
+    s.items.push({ id: s.nextId++, text: STARTERS[i], done: false, created: now - i });
+  }
+  s.starterSeeded = true;
+}
+
 module.exports = {
   name: 'app.todo',
   params: {},
@@ -10,8 +29,10 @@ module.exports = {
       items: [],          // [{id, text, done, created}]
       nextId: 1,
       query: '',
-      scroll: 0
+      scroll: 0,
+      starterSeeded: false
     });
+    seedStarters(env);
   },
 
   // Input is handled here; render() is draw-only. Rows already carry stable
@@ -119,8 +140,15 @@ module.exports = {
     }
 
     if (items.length === 0) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(compact ? 'Nothing to do.' : 'No todos yet — type above to add.', PAD, ly.y + GAP);
+      if (compact) {
+        ctx.setFont(FONT.small);
+        ctx.fillText('Nothing to do.', PAD, ly.y + GAP);
+      } else {
+        drawEmptyState(ctx, env, ly.y, {
+          title: 'All clear',
+          body: 'Type a task in the field above and press Enter to add it. Tap a row to check it off, tap the x to delete it.'
+        });
+      }
       return;
     }
 

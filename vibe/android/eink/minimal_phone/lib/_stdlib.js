@@ -966,6 +966,79 @@ function drawUnavailable(ctx, env, title, reason) {
               { maxW: w - PAD * 4, gap: GAP });
 }
 
+// First-run empty state: a heading, one sentence saying what the app does and
+// how the first item gets in, and (optionally) the primary action as a big
+// button. Use it INSTEAD of a lone "No X" line -- a fresh install opens a dozen
+// apps that all say "No data", and the user cannot tell a broken screen from an
+// empty one. Draws from `y` (just under the header) to the bottom of the
+// widget; the block sits in the upper third so an overlay keyboard, if the host
+// shows one, does not cover it. Sizes come from FONT/PAD/GAP (dpi-scaled) and
+// env.w, so the same call lays out at 600x800, 1084x2412 and 1236x1648.
+//
+//   drawEmptyState(ctx, env, y, {
+//     title: 'No recipes yet',
+//     body: 'Recipes are JSON cards in vibe/data/recipes/.',
+//     action: { label: 'Open Terminal', id: 'empty_action' },   // optional
+//     hint: '/mnt/us/pictures'                                    // optional, small
+//   })
+//
+// The action is a plain drawButton hitZone: handle `id` in onInput. Returns the
+// y just below the block.
+function drawEmptyState(ctx, env, y, opts) {
+  opts = opts || {};
+  var W = env.w, H = env.h;
+  var maxW = Math.min(W - PAD * 4, uiSize(520, env, { min: 200, max: 900 }));
+  var wrapW = Math.max(120, Math.min(maxW, W - PAD * 4));
+  ctx.setColor('#000000');
+
+  // Measure first so the whole block can be placed as one unit.
+  ctx.setFont(FONT.heading);
+  var titleLines = wrapText(ctx, opts.title || 'Nothing here yet', wrapW);
+  var titleH = ctx.measureText('Mg').height;
+  ctx.setFont(FONT.body);
+  var bodyLines = opts.body ? wrapText(ctx, opts.body, wrapW) : [];
+  var bodyH = ctx.measureText('Mg').height;
+  var btnH = opts.action ? uiTouchSize(env, 56, { min: 56, max: 104 }) : 0;
+  ctx.setFont(FONT.small);
+  var hintLines = opts.hint ? wrapText(ctx, opts.hint, wrapW) : [];
+  var hintH = ctx.measureText('Mg').height;
+
+  var lineGap = Math.max(2, Math.round(GAP / 2));
+  var blockH = titleLines.length * (titleH + lineGap)
+    + (bodyLines.length ? GAP + bodyLines.length * (bodyH + lineGap) : 0)
+    + (btnH ? PAD + btnH : 0)
+    + (hintLines.length ? PAD + hintLines.length * (hintH + lineGap) : 0);
+
+  var room = H - y;
+  var top = y + Math.max(PAD * 2, Math.min(Math.floor(room * 0.2), Math.floor((room - blockH) / 2)));
+  var cy = top;
+
+  ctx.setFont(FONT.heading);
+  cy = centerLines(ctx, titleLines, cy, W, { gap: lineGap });
+  if (bodyLines.length) {
+    cy += GAP;
+    ctx.setFont(FONT.body);
+    cy = centerLines(ctx, bodyLines, cy, W, { gap: lineGap });
+  }
+  if (opts.action) {
+    cy += PAD;
+    ctx.setFont(FONT.body);
+    var label = opts.action.label || 'Start';
+    var btnW = Math.max(buttonWidth(ctx, label) + PAD * 2, uiTouchSize(env, 220, { min: 220, max: 480 }));
+    btnW = Math.min(btnW, W - PAD * 2);
+    var bx = Math.floor((W - btnW) / 2);
+    drawButton(ctx, env, label, bx, cy, btnW, btnH, opts.action.id || 'empty_action', { filled: true });
+    cy += btnH;
+  }
+  if (hintLines.length) {
+    cy += PAD;
+    ctx.setFont(FONT.small);
+    cy = centerLines(ctx, hintLines, cy, W, { gap: lineGap });
+  }
+  ctx.setColor('#000000');
+  return cy;
+}
+
 var _backZone = { x: 0, y: 0, w: 120, h: 48 };
 
 function _updateBackZone(env) {
@@ -1660,6 +1733,37 @@ function inputField(ctx, env, state, key, opts) {
     changed: value !== before,
     submitted: submitted
   };
+}
+
+// Cross-widget user settings. env.state is per widget, so app.settings
+// mirrors its settings object into data/settings.json and anything that needs
+// a setting (the launcher's "Developer tools" gate) reads it here. Plain
+// env.fs, so it works on both hosts. Missing/corrupt file => {}.
+var SHARED_SETTINGS_PATH = 'settings.json';
+
+function readSharedSettings(env) {
+  if (!env || !env.fs || !env.fs.read) return {};
+  var raw = null;
+  try { raw = env.fs.read(SHARED_SETTINGS_PATH); } catch (e) { raw = null; }
+  if (!raw) return {};
+  try {
+    var obj = JSON.parse(raw);
+    return (obj && typeof obj === 'object') ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeSharedSettings(env, settings) {
+  if (!env || !env.fs || !env.fs.write) return false;
+  try { return !!env.fs.write(SHARED_SETTINGS_PATH, JSON.stringify(settings || {})); }
+  catch (e) { return false; }
+}
+
+// "Developer tools" toggle: hides dev/test tiles on the launcher. Default off.
+function devToolsEnabled(env) {
+  var v = readSharedSettings(env).devTools;
+  return v === true || v === 'on';
 }
 
 function initState(env, defaults) {

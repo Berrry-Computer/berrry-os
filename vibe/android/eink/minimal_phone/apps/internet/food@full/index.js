@@ -256,6 +256,7 @@ module.exports = {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
+      if (hit === 'empty_action') { env.navigate('app.terminal@full()'); return true; }
       if (hit && hit.indexOf('food_') === 0 && _foodFile) { openMap(env); return true; }
       return pageListInput(env, { stateKey: 'page' });
     });
@@ -284,14 +285,13 @@ module.exports = {
     var W = env.w, H = env.h;
     var items = visibleItems((food && food.items) || []);
     if (!items.length) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      // Centred in the page, not pinned under the header -- on a tall panel it
-      // otherwise sat alone at the top of an otherwise empty screen.
-      var emptyY = Math.max(y + GAP * 4, y + Math.floor((H - y) / 2) - FONT.body);
-      var ey = centerLines(ctx, ['No food data'], emptyY, W, { gap: GAP });
-      ctx.setFont(FONT.small);
-      centerLines(ctx, 'Run food-nearby.mjs --write', ey, W);
+      // No summary on disk yet. Say where the data comes from (the agent
+      // writes it) and offer the Terminal, instead of a bare "No food data".
+      drawEmptyState(ctx, env, y, {
+        title: 'Nothing to eat yet',
+        body: 'Food shows places to eat that the agent looked up for you. Ask in the Terminal, e.g. "where should I eat near here tonight?", and the list appears here with a map.',
+        action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null
+      });
       return;
     }
 

@@ -1,19 +1,28 @@
 var _player = 0;
 var _playerReady = false;
-var _scanResult = null;
-var _scanning = false;
 var _duration = 0;
 var _currentPath = null;
 
-function scanMusic(env) {
-  if (_scanning) return;
-  _scanning = true;
-  _scanResult = null;
-  env.jni.callStatic('com/vibe/os/MusicScanner', 'scan', '()[Ljava/lang/String;', [], function(err, arr) {
-    _scanning = false;
-    if (!err && arr) { _scanResult = arr; return; }
-    // Fallback: list files from known music dirs via shell
-    _scanResult = null;
+// A scan whose JNI callbacks never all return (seen on the Minimal Phone: the
+// screen sat on "Scanning for music..." forever) gives up after this long and
+// shows the empty state with Rescan instead of spinning.
+var SCAN_TIMEOUT_MS = 8000;
+
+// Start (or restart) the library scan. The start time and a generation
+// counter live in env.cache so they survive hot reload but not a process
+// restart (a restart re-scans anyway). A result from a superseded scan is
+// dropped; a late result from the current scan still lands after a timeout.
+function startScan(env) {
+  var s = env.state;
+  var gen = (env.cache('_scanGen') || 0) + 1;
+  env.cache('_scanGen', gen);
+  env.cache('_scanStart', Date.now());
+  s.scanDone = false;
+  s.error = null;
+  listMusicFiles(env, function(files) {
+    if (env.cache('_scanGen') !== gen) return;
+    s.files = files;
+    s.scanDone = true;
   });
 }
 
@@ -139,13 +148,9 @@ module.exports = {
       scanDone: false,
       error: null
     });
-    if (!env.state.files) {
-      env.state.scanDone = false;
-      listMusicFiles(env, function(files) {
-        env.state.files = files;
-        env.state.scanDone = true;
-      });
-    }
+    // Also rescan when a previous scan was persisted mid-flight (files set,
+    // scanDone false) -- otherwise nothing ever finishes it.
+    if (!env.state.files || !env.state.scanDone) startScan(env);
   },
 
   // Input lives here; render() is draw-only apart from the position poll, so
@@ -161,8 +166,7 @@ module.exports = {
       var key = env.input.key;
 
       if (hit === 'rescan_btn') {
-        s.scanDone = false;
-        scanMusic(env);
+        startScan(env);
         env.timer(300);
         return true;
       }
@@ -223,6 +227,21 @@ module.exports = {
     var W = env.w;
     var H = env.h;
     var s = env.state;
+
+    // Scan watchdog: a scan with no start stamp (hot reload / restart mid-scan)
+    // is restarted; one older than SCAN_TIMEOUT_MS is declared finished so the
+    // empty state and its Rescan button show instead of an endless spinner.
+    if (!s.scanDone) {
+      var scanStart = env.cache('_scanStart');
+      if (!scanStart) {
+        startScan(env);
+      } else if (Date.now() - scanStart > SCAN_TIMEOUT_MS) {
+        env.cache('_scanStart', null);
+        s.scanDone = true;
+        if (!s.files) s.files = [];
+        if (s.files.length === 0) s.error = 'Scan timed out';
+      }
+    }
     var files = s.files || [];
 
     // Poll position while playing
@@ -263,6 +282,10 @@ module.exports = {
       ctx.setFont(FONT.small);
       ey = centerLines(ctx, 'Add .mp3, .ogg, or .m4a files to your Music folder, then tap Rescan.',
                        ey, W, { maxW: W - PAD * 4 });
+      if (s.error) {
+        ey += GAP;
+        ey = centerLines(ctx, s.error, ey, W, { maxW: W - PAD * 4 });
+      }
       ey += GAP * 2;
 
       var btnW = Math.min(200, W - PAD * 2), btnH = 48;

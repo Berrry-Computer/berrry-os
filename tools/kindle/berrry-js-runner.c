@@ -8829,7 +8829,15 @@ static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_o
      * kbd: tap to latch shift, switch layer and draw press feedback, while the
      * character the tap produced goes to the focused widget. Focus narrowing
      * would address that tap away from it, so it is lifted for this one child --
-     * the runtime rendered it, and the runtime knows what it is. */
+     * the runtime rendered it, and the runtime knows what it is.
+     *
+     * render_fn is env.render, so the keyboard goes through the SAME child
+     * dispatch as every other embedded widget (js_env_render): with the owner
+     * gate lifted and env.input live, its onInput(events, env) is called once
+     * per event batch (child_should_consume) before its render, and the render
+     * is draw-only. The keyboard emits no key of its own -- set_env_input_kind
+     * already turned the kbd:x hit into key/text for the focused widget -- so
+     * a bare boolean from its onInput neither claims nor bubbles anything. */
     int saved_owner_valid = r->current_hit_owner_valid;
     r->current_hit_owner_valid = 0;
     JSValue ret = JS_Call(ctx, render_fn, env_obj, 2, args);
@@ -9741,6 +9749,14 @@ static int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSV
         if (nav_rc > 0) {
             render_needed = 1;
         }
+        /* A kbd: tap the app did not repaint for must still reach the keyboard
+         * overlay. It is dispatched only from a frame (js_env_render under
+         * render_keyboard_overlay), and the next tap overwrites the pending
+         * capture -- so without a frame here a Shift/Ctrl/123 tap on an app
+         * that ignores the key never latches. */
+        if (!render_needed && r->pending_keyboard_input) {
+            render_needed = 1;
+        }
         if (key_trace) {
             r->key_trace_active_id = 0;
             r->key_trace_active_start_ms = 0;
@@ -10024,6 +10040,11 @@ static int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValu
         return -1;
     }
     if (nav_rc > 0) {
+        render_needed = 1;
+    }
+    /* Same as dispatch_hit_input_kind: a batch carrying a kbd: tap needs a
+     * frame for the keyboard overlay to latch it, whatever the app said. */
+    if (!render_needed && r->pending_keyboard_input) {
         render_needed = 1;
     }
 

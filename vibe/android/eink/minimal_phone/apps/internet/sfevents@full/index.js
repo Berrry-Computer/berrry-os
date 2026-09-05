@@ -212,6 +212,7 @@ module.exports = {
       var hit = (env.input || {}).hit;
       var data = freshData(env);
 
+      if (hit === 'empty_action') { env.navigate('app.terminal@full()'); return true; }
       if (hit === 'toggle_mode') {
         s.mode = s.mode === 'venues' ? 'events' : 'venues';
         s.page = 0;
@@ -253,9 +254,11 @@ module.exports = {
     });
 
     if (!data) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      ctx.fillText('No event data', PAD, y + 24);
+      drawEmptyState(ctx, env, y, {
+        title: 'No events yet',
+        body: 'SF Events lists free things happening around San Francisco, gathered by the agent on request. Ask in the Terminal, e.g. "free events in SF this week", and they appear here with venues and a map.',
+        action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null
+      });
       return;
     }
 

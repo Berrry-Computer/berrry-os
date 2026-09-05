@@ -1,3 +1,34 @@
+// Berrry-owned soft keyboard (the Kindle host's input device). Zone ids are
+// "kbd:<key>"; the HOST turns a kbd:* tap into the key/text event the focused
+// widget receives, so this module never emits keys itself. It only latches
+// modifiers and layers in onInput and draws in render. Never claim an event
+// here: a claimed kbd:escape would veto the Back it stands for.
+
+function syncMode(s, env) {
+  var mode = env.params && env.params.mode ? String(env.params.mode) : 'text'
+  if (s.mode !== mode) {
+    s.mode = mode
+    s.shift = false
+    s.ctrl = false
+    s.symbols = mode === 'number' || mode === 'numeric'
+  }
+  if (s.ctrl == null) s.ctrl = false
+  return mode
+}
+
+function shouldReleaseModifiers(hit) {
+  if (!hit || hit.indexOf('kbd:') !== 0) return false
+  var k = hit.slice(4)
+  return !({
+    shift: 1,
+    ctrl: 1,
+    symbols: 1,
+    abc: 1,
+    hide: 1,
+    joy: 1
+  })[k]
+}
+
 module.exports = {
   name: 'input.keyboard',
   params: {},
@@ -6,50 +37,39 @@ module.exports = {
     initState(env, { shift: false, ctrl: false, symbols: false, mode: 'text' })
   },
 
+  onInput(events, env) {
+    var s = env.state
+    syncMode(s, env)
+    var repaint = false
+    for (var i = 0; i < events.length; i++) {
+      var hit = events[i] && events[i].hit
+      if (!hit || hit.indexOf('kbd:') !== 0) continue
+      if (hit === 'kbd:shift') {
+        s.shift = !s.shift
+      } else if (hit === 'kbd:ctrl') {
+        s.ctrl = !s.ctrl
+      } else if (hit === 'kbd:symbols') {
+        s.symbols = true
+        s.shift = false
+      } else if (hit === 'kbd:abc') {
+        s.symbols = false
+        s.shift = false
+      } else if (shouldReleaseModifiers(hit)) {
+        if (s.shift) s.shift = false
+        if (s.ctrl) s.ctrl = false
+      }
+      repaint = true
+    }
+    return repaint
+  },
+
   render(ctx, env) {
     var s = env.state
     var input = env.input || {}
     var W = env.w
     var H = env.h
-    var mode = env.params && env.params.mode ? String(env.params.mode) : 'text'
+    var mode = syncMode(s, env)
     var terminalMode = mode === 'terminal'
-
-    if (s.mode !== mode) {
-      s.mode = mode
-      s.shift = false
-      s.ctrl = false
-      s.symbols = mode === 'number' || mode === 'numeric'
-    }
-    if (s.ctrl == null) s.ctrl = false
-
-    function shouldReleaseModifiers(hit) {
-      if (!hit || hit.indexOf('kbd:') !== 0) return false
-      var k = hit.slice(4)
-      return !({
-        shift: 1,
-        ctrl: 1,
-        symbols: 1,
-        abc: 1,
-        hide: 1,
-        joy: 1
-      })[k]
-    }
-
-    var hit = input.hit
-    if (hit === 'kbd:shift') {
-      s.shift = !s.shift
-    } else if (hit === 'kbd:ctrl') {
-      s.ctrl = !s.ctrl
-    } else if (hit === 'kbd:symbols') {
-      s.symbols = true
-      s.shift = false
-    } else if (hit === 'kbd:abc') {
-      s.symbols = false
-      s.shift = false
-    } else if (shouldReleaseModifiers(hit)) {
-      if (s.shift) s.shift = false
-      if (s.ctrl) s.ctrl = false
-    }
 
     var useSymbols = !!s.symbols
     var gap = Math.max(4, Math.floor(GAP * 0.75))

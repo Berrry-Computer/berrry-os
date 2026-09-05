@@ -1,6 +1,32 @@
 // Notes app — container that manages a list of notes.
 // Each note's content is stored in env.fs as notes/{id}.txt.
 // Editing delegates to view.notes.editor via params-as-identity.
+// One starter note on the very first launch, so the app opens on something to
+// read instead of an empty list. Seeded once (starterSeeded), never re-added:
+// deleting it is the expected way to finish reading it.
+var STARTER_TITLE = 'Welcome to Berrry OS'
+var STARTER_BODY = [
+  '# Welcome to Berrry OS',
+  '',
+  'Every screen on this device is a small JavaScript widget. Edit one, save it, and it redraws right away: hot reload, no build step.',
+  '',
+  'Widget files live in apps/, widgets/, controls/ and lib/ under vibe/android/eink/minimal_phone (the Berrry OS extension folder on a Kindle).',
+  '',
+  'Open Terminal from the home screen to edit files, run git, or start Claude Code / Codex.',
+  '',
+  'This is a starter note. Tap DEL above to remove it once you have read it.',
+  ''
+].join('\n')
+
+function seedStarter(env) {
+  var s = env.state
+  if (s.starterSeeded || (s.notes && s.notes.length)) { s.starterSeeded = true; return }
+  var id = s.nextId++
+  s.notes.push({ id: id, title: STARTER_TITLE, modified: Date.now() })
+  env.fs.write('notes/' + id + '.txt', STARTER_BODY)
+  s.starterSeeded = true
+}
+
 module.exports = {
   init(env) {
     initState(env, {
@@ -8,8 +34,10 @@ module.exports = {
       query: '',
       listScroll: 0,
       nextId: 1,
-      activeId: null   // non-null = editing this note
+      activeId: null,  // non-null = editing this note
+      starterSeeded: false
     })
+    seedStarter(env)
   },
 
   // Input is handled here; render() is draw-only. Note rows are addressed by
@@ -180,6 +208,11 @@ module.exports = {
     if (filtered.length === 0 && s.query.length > 0) {
       ctx.setFont(FONT.body)
       centerText(ctx, 'Enter to create "' + s.query + '"', ly.y + PAD, W)
+    } else if (filtered.length === 0) {
+      drawEmptyState(ctx, env, ly.y, {
+        title: 'No notes yet',
+        body: 'Type a title in the field above and press Enter to start a note. Notes are saved as plain text files.'
+      })
     }
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']

@@ -200,13 +200,13 @@ module.exports = {
     }
 
     if (!_images || _images.length === 0) {
-      ctx.setFont(FONT.body);
-      var lineH = ctx.measureText('Mg').height + GAP;
-      centerText(ctx, 'No photos found', H / 2 - lineH, W);
-      ctx.setFont(FONT.small);
-      var where = isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or Pictures';
-      centerText(ctx, 'Put .jpg/.png files in', H / 2 + GAP, W);
-      centerText(ctx, where, H / 2 + GAP + lineH, W);
+      var where = isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or /sdcard/Pictures';
+      drawEmptyState(ctx, env, y, {
+        title: 'No photos yet',
+        body: 'Gallery shows photos taken with the Camera app and any .jpg or .png files copied to the device, grouped by day.',
+        action: caps.camera !== false ? { label: 'Take a photo', id: 'gocam' } : null,
+        hint: 'Photo folders: ' + where
+      });
       return;
     }
 

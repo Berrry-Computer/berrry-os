@@ -316,6 +316,7 @@ module.exports = {
       var input = env.input || {};
       var hit = input.hit;
 
+      if (hit === 'empty_action') { env.navigate('app.terminal@full()'); return true; }
       if (hit && hit.indexOf('ev_') === 0) {
         var targets = env.cache('evTargets') || {};
         var det = targets[hit];
@@ -385,9 +386,12 @@ module.exports = {
     }
 
     if (!plan || !plan.tracks || !plan.tracks.length) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'No schedule data', y + 40, W);
+      // No plan on disk yet. Say what fills this screen and offer the way in.
+      drawEmptyState(ctx, env, y, {
+        title: 'No plan yet',
+        body: 'Schedule lays out a day the agent planned for you as side-by-side timelines. Ask in the Terminal, e.g. "plan my Saturday in the Mission", and it shows up here.',
+        action: embedded ? null : (hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null)
+      });
       return;
     }
 

@@ -89,10 +89,12 @@ function renderList(ctx, env, recipes) {
   ctx.setColor('#000000');
 
   if (!recipes.length) {
-    ctx.setFont(FONT.body);
-    var boxTop = y, boxH = H - y - PAD;
-    centerText(ctx, 'No recipes yet', boxTop + Math.floor(boxH / 2) - FONT.body, W);
-    drawHint(ctx, W, boxTop + Math.floor(boxH / 2) + GAP);
+    drawEmptyState(ctx, env, y, {
+      title: 'No recipes yet',
+      body: 'Recipes are cards captured from a photo or a web page. Ask the agent in the Terminal to save one, or drop a .json file into the recipes folder.',
+      action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null,
+      hint: LIST_HINT
+    });
     return;
   }
 
@@ -416,6 +418,7 @@ function onInput(events, env) {
     }
 
     if (handleBack(env)) return true;
+    if (hit === 'empty_action') { env.navigate('app.terminal@full()'); return true; }
     if (hit && hit.indexOf('open:') === 0) {
       s.slug = hit.slice(5);
       s.view = 'detail';

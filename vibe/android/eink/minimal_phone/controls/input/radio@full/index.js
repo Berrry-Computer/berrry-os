@@ -56,6 +56,7 @@ module.exports = {
   name: 'Radio',
 
   init(env) {
+    if (!hasJni(env, 'audio')) return;   // no MediaPlayer off Android
     initState(env, {
       stations: [],
       loading: false,
@@ -91,6 +92,7 @@ module.exports = {
   // never re-trigger a tune/volume change. The dial and fader need geometry
   // that only render can compute -- it publishes them through env.cache.
   onInput(events, env) {
+    if (!hasJni(env, 'audio')) return false;   // let Back pop; nothing else to handle
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       if (handleBack(env)) return true;
@@ -171,6 +173,10 @@ module.exports = {
   },
 
   render(ctx, env) {
+    if (!hasJni(env, 'audio')) {
+      drawUnavailable(ctx, env, 'Radio', 'Radio streams play through the Android media player.');
+      return;
+    }
     var s = env.state;
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
@@ -557,8 +563,9 @@ module.exports = {
   },
 
   destroy(env) {
-    env.hideKeyboard();
     env.cancelTimers();
+    if (!hasJni(env, 'audio')) return;
+    env.hideKeyboard();
     android.radioStop(env, env.state);
   }
 };

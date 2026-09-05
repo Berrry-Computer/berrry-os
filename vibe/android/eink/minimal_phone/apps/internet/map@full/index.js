@@ -24,9 +24,6 @@ var _lastBBox = null;
 var _fetching = false;
 var _refetchPending = false;
 var _fetchError = null;
-var _searching = false;
-var _searchResults = [];
-var _searchError = null;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
@@ -494,29 +491,6 @@ function fetchMapData(env) {
   });
 }
 
-function searchPlace(env, query) {
-  var s = env.state;
-  if (!query || _searching) return;
-  _searching = true;
-  _searchResults = [];
-  var url = 'https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(query) + '&format=json&limit=5';
-  env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
-    _searching = false;
-    if (res.json && res.json.length > 0) {
-      _searchResults = res.json;
-      // Jump to first result
-      var r = res.json[0];
-      s.cx = lon2x(parseFloat(r.lon), s.zoom);
-      s.cy = lat2y(parseFloat(r.lat), s.zoom);
-      s.mode = 'map';
-      fetchMapData(env);
-    } else {
-      _searchResults = [];
-      _searchError = 'No results';
-    }
-  });
-}
-
 function needsRefetch(env) {
   if (!_lastBBox || !_mapData) return true;
   var s = env.state;
@@ -595,19 +569,11 @@ module.exports = {
       zoom: 16,
       cx: 0,
       cy: 0,
-      mode: 'map',        // 'map' | 'search' | 'results'
-      searchText: '',
       bookmarks: [],
       _gpsLocked: false,   // true after first GPS-based center
       _locateRequested: false // locate-me button pressed, waiting for fix
     });
     var s = env.state;
-
-    // Search/results are transient views, not a persisted location. If a prior
-    // session left mode='search' it would reopen stuck on the search screen
-    // (and in a modal the only Back pops the whole modal, never exiting search).
-    // Always open on the map itself.
-    s.mode = 'map';
 
     // Clean up stale keys from old code that stored transient data in state
     delete s._mapData;
@@ -636,9 +602,6 @@ module.exports = {
     _fetching = false;
     _refetchPending = false;
     _fetchError = null;
-    _searching = false;
-    _searchResults = [];
-    _searchError = null;
 
     // Request fresh GPS fix (async; centers on arrival in render)
     requestLocation(env);
@@ -661,78 +624,14 @@ module.exports = {
     env.timer(5000); // periodic refresh + location updates
   },
 
-  // Back plus the whole of the 'search' and 'results' sub-views. Those two are
-  // sub-views of the map, so leaving one must not also pop the nav stack -- and
-  // a return value from render is not a claim, so backing out of search used to
-  // close the search AND leave the app. Their buttons moved here with Back:
-  // the map refresh timer re-renders every 5s, and a tap still sitting on
-  // env.input fired the search (or re-centred the map) again on each of those
-  // frames. Map-mode input (pins, pan/zoom, layer buttons) still runs in
-  // render; it is unchanged.
+  // Back only: leaving the map pops the nav stack. Search lives in its own
+  // nav-stack widget (app.mapsearch, pushed by search_btn), so there is no
+  // in-widget sub-view left to claim Back for. Map-mode input (pins, pan/zoom,
+  // layer buttons) runs in render; it is unchanged.
   onInput(events, env) {
     return eachInputEvent(env, events, function (env) {
-      var s = env.state;
       // `true` means repaint, never handled, so an unclaimed Back still pops.
-      if (backPressed(env)) {
-        if (s.mode === 'search' || s.mode === 'results') { s.mode = 'map'; return claimed(); }
-        return true;   // unclaimed: the runtime pops
-      }
-
-      var hit = env.input.hit;
-
-      if (s.mode === 'search') {
-        // The field is drawn `managed`; its input half runs here.
-        var f = fieldInput(env, s, 'searchText', {
-          id: 'search_field', focused: true, placeholder: 'Search places...'
-        });
-        if (f.submitted && s.searchText.length > 0) {
-          searchPlace(env, s.searchText);
-          s.mode = 'results';
-          return true;
-        }
-        if (hit === 'do_search' && s.searchText.length > 0) {
-          searchPlace(env, s.searchText);
-          s.mode = 'results';
-          return true;
-        }
-        var bms = s.bookmarks || [];
-        for (var bi = 0; bi < bms.length && bi < 5; bi++) {
-          if (hit === 'bk:' + bi) {
-            var bk = bms[bi];
-            s.cx = lon2x(bk.lon, s.zoom);
-            s.cy = lat2y(bk.lat, s.zoom);
-            s.mode = 'map';
-            fetchMapData(env);
-            return true;
-          }
-        }
-        return true;
-      }
-
-      if (s.mode === 'results') {
-        if (hit === 'back_map') {
-          s.mode = 'map';
-          _searchError = null;
-          return true;
-        }
-        if (hit === 'new_search') {
-          s.searchText = '';
-          s.mode = 'search';
-          return true;
-        }
-        if (hit && hit.indexOf('result:') === 0 && _searchResults) {
-          var r = _searchResults[parseInt(hit.slice(7), 10)];
-          if (r) {
-            s.cx = lon2x(parseFloat(r.lon), s.zoom);
-            s.cy = lat2y(parseFloat(r.lat), s.zoom);
-            s.mode = 'map';
-            fetchMapData(env);
-          }
-          return true;
-        }
-        return true;
-      }
-
+      if (backPressed(env)) return true;   // unclaimed: the runtime pops
       return true;
     });
   },
@@ -938,21 +837,6 @@ module.exports = {
         ctx.fillCircle(bp.x, bp.y + mapTop, 6);
         ctx.setColor('#FFFFFF');
         ctx.fillCircle(bp.x, bp.y + mapTop, 3);
-      }
-    }
-
-    // Draw search result markers
-    if (_searchResults && _searchResults.length > 0) {
-      for (var i = 0; i < _searchResults.length; i++) {
-        var r = _searchResults[i];
-        var rp = toScreen(parseFloat(r.lat), parseFloat(r.lon), s.cx, s.cy, s.zoom, W, mapH);
-        if (rp.x > -20 && rp.x < W + 20 && rp.y > -20 && rp.y < mapH + 20) {
-          ctx.setColor('#000000');
-          ctx.fillCircle(rp.x, rp.y + mapTop, 8);
-          ctx.setColor('#FFFFFF');
-          ctx.setFont(FONT.small, 'mono');
-          ctx.fillText('' + (i + 1), rp.x - 4, rp.y + mapTop - 5);
-        }
       }
     }
 
@@ -1487,114 +1371,3 @@ function drawWayFilled(ctx, way, cx, cy, zoom, W, H, offsetY) {
   }
 }
 
-function renderSearch(ctx, env) {
-  var W = env.w, H = env.h, s = env.state;
-
-  // Back → map is handled in onInput (only a claim there stops the nav pop).
-
-  var y = drawHeader(ctx, env, 'Search');
-
-  // Text field
-  y += GAP;
-  inputField(ctx, env, s, 'searchText', {
-    id: 'search_field',
-    x: PAD,
-    y: y,
-    w: W - PAD * 2,
-    h: 40,
-    focused: true,
-    managed: true,
-    placeholder: 'Search places...'
-  });
-  y += 50;
-
-  // Search button
-  drawButton(ctx, env, 'SEARCH', PAD, y, W - PAD * 2, 48, 'do_search', { filled: true });
-  y += 60;
-
-  // Recent bookmarks
-  if (s.bookmarks.length > 0) {
-    ctx.setFont(FONT.body);
-    ctx.fillText('Bookmarks', PAD, y);
-    y += GAP + FONT.body;
-    for (var i = 0; i < s.bookmarks.length && i < 5; i++) {
-      var bk = s.bookmarks[i];
-      var label = bk.label + ' (' + bk.lat.toFixed(3) + ', ' + bk.lon.toFixed(3) + ')';
-      drawButton(ctx, env, label, PAD, y, W - PAD * 2, 48, 'bk:' + i);
-      y += 56;
-    }
-  }
-
-  // Hint
-  ctx.setFont(FONT.small);
-  centerText(ctx, 'Type a place name, address, or coordinates', H - 60, W);
-}
-
-function renderResults(ctx, env) {
-  var W = env.w, H = env.h, s = env.state;
-
-  // Back → map is handled in onInput (only a claim there stops the nav pop).
-
-  var y = drawHeader(ctx, env, 'Results');
-
-  if (_searching) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Searching...', y + 40, W);
-    return;
-  }
-
-  if (_searchError) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, _searchError, y + 40, W);
-    y += 80;
-    drawButton(ctx, env, 'BACK TO MAP', PAD, y, W - PAD * 2, 48, 'back_map', { filled: true });
-    return;
-  }
-
-  if (!_searchResults || _searchResults.length === 0) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'No results found', y + 40, W);
-    y += 80;
-    drawButton(ctx, env, 'BACK TO MAP', PAD, y, W - PAD * 2, 48, 'back_map', { filled: true });
-    return;
-  }
-
-  y += GAP;
-  ctx.setFont(FONT.small);
-  ctx.fillText('Showing ' + _searchResults.length + ' results for "' + s.searchText + '"', PAD, y);
-  y += GAP + FONT.small + GAP;
-
-  for (var i = 0; i < _searchResults.length; i++) {
-    var r = _searchResults[i];
-    var name = r.display_name || '';
-    if (name.length > 45) name = name.substring(0, 42) + '...';
-
-    env.hitZone(PAD, y, W - PAD * 2, 60, 'result:' + i);
-
-    // Result card
-    ctx.setColor('#000000');
-    ctx.setLineWidth(uiControlStroke(env));
-    ctx.strokeRect(PAD, y, W - PAD * 2, 56);
-    ctx.setLineWidth(1);
-    ctx.setFont(FONT.body);
-    var numLabel = (i + 1) + '. ';
-    ctx.fillText(numLabel, PAD + 8, y + 6);
-    ctx.setFont(FONT.small);
-    var shortName = name.substring(0, 35);
-    var rest = name.substring(35);
-    ctx.fillText(shortName, PAD + 30, y + 8);
-    if (rest) {
-      ctx.fillText(rest, PAD + 30, y + 26);
-    }
-    // Coords
-    ctx.setFont(FONT.small);
-    ctx.fillText(parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4), PAD + 30, y + 40);
-
-    y += 64;
-  }
-
-  y += GAP;
-  drawButton(ctx, env, 'NEW SEARCH', PAD, y, (W - PAD * 2 - GAP) / 2, 48, 'new_search');
-  drawButton(ctx, env, 'BACK TO MAP', W / 2 + GAP / 2, y, (W - PAD * 2 - GAP) / 2, 48, 'back_map');
-
-}

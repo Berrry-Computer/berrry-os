@@ -12,6 +12,8 @@ module.exports = {
         theme: 'light',
       };
     }
+    // Added later than the block above; older saved states lack it. Default off.
+    if (s.settings.devTools == null) s.settings.devTools = 'off';
     initState(env, { selected: -1 });
   },
 
@@ -23,6 +25,9 @@ module.exports = {
       if (hit && hit.indexOf('set:') === 0) {
         var parts = hit.split(':');
         env.state.settings[parts[1]] = parts[2];
+        // Mirror to data/settings.json so other widgets (launcher's dev-tile
+        // gate) can read it; env.state is private to this widget.
+        writeSharedSettings(env, env.state.settings);
         return true;
       }
       return false;
@@ -46,6 +51,7 @@ module.exports = {
       { key: 'refreshRate', label: 'E-Ink Refresh', options: ['fast', 'normal', 'quality'] },
       { key: 'fontSize', label: 'Font Size', options: ['small', 'medium', 'large'] },
       { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
+      { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
     ];
 
     // Measure row height from label + value text
