@@ -1,4 +1,9 @@
-var android = require('./_android.js');
+// Playback goes through lib/_player.js, the one MediaPlayer shared with
+// Music: leaving the app keeps the station on air, and tuning here silences
+// whatever Music was playing. s.playing / s.buffering are mirrors of the
+// player's status (see syncFromPlayer), kept because the faceplate reads them
+// everywhere.
+var player = require('./_player.js');
 
 // Heartbeat: how often to check the stream is still alive, and how many
 // silent-drop reconnects to attempt before giving up. A WiFi<->cellular
@@ -68,16 +73,10 @@ module.exports = {
       editing: false,
       error: null,
       volume: 80,
-      _playerHandle: -1,
     });
-    // Re-adopt a stream that survived hot reload (live handle parked in
-    // env.cache by radioPlay). If there's none, the handle in state is
-    // stale (process restart) — forget it.
-    if (!android.radioAdopt(env, env.state)) {
-      env.state._playerHandle = -1;
-      env.state.playing = false;
-      env.state.buffering = false;
-    }
+    // A station started earlier keeps playing in the player: pick its preset
+    // back up (by url) instead of showing STOP over a live stream.
+    syncFromPlayer(env, env.state);
 
     // Refetch if empty, or if a previously cached list still contains
     // http:// streams (unplayable — Android blocks cleartext).
@@ -95,6 +94,7 @@ module.exports = {
     if (!hasJni(env, 'audio')) return false;   // let Back pop; nothing else to handle
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
+      syncFromPlayer(env, s);
       if (handleBack(env)) return true;
 
       var field = fieldInput(env, s, 'query', {
@@ -151,7 +151,7 @@ module.exports = {
         if (vg) {
           var vfrac = (env.input.touch.x - vg[0]) / vg[1];
           s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
-          android.radioSetVolume(env, s, s.volume / 100);
+          player.setVolume(env, s.volume / 100);
           return true;
         }
         return false;
@@ -161,7 +161,7 @@ module.exports = {
         var i = parseInt(hit.slice(3), 10);
         var st = s.stations[i];
         if (st) {
-          if (s.current === i && s.playing) android.radioStop(env, s);
+          if (s.current === i && s.playing) stopRadio(env, s);
           else { s.current = i; playStation(env, s, st.url); }
           return true;
         }
@@ -179,6 +179,7 @@ module.exports = {
     }
     var s = env.state;
     var W = env.w, H = env.h;
+    syncFromPlayer(env, s);
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -188,18 +189,23 @@ module.exports = {
     // we think we're playing; if it goes false, re-tune the same station a
     // few times before giving up. Gated on !buffering so an in-flight
     // (re)connect is never interrupted, and on a single in-flight poll.
-    if (s.playing && !s.buffering && s.current != null) {
+    // Only runs while the faceplate is on screen; in the background the
+    // stream just plays until it drops.
+    var reconnecting = !!env.scratch('reconnecting');
+    if ((s.playing && !s.buffering && s.current != null) || (reconnecting && !s.buffering)) {
       env.timer(HEARTBEAT_MS);
       if (!env.scratch('healthPending')) {
         env.scratch('healthPending', true);
-        android.radioIsPlaying(env, s, function(alive) {
+        player.isPlaying(env, function(alive) {
           env.scratch('healthPending', false);
-          if (!s.playing || s.buffering) return; // state moved on
-          if (alive) { env.scratch('reconnects', 0); return; }
+          syncFromPlayer(env, s);
+          if (s.buffering) return; // a (re)connect is in flight
+          if (!s.playing && !env.scratch('reconnecting')) return; // user stopped
+          if (alive) { env.scratch('reconnects', 0); env.scratch('reconnecting', false); return; }
           var n = env.scratch('reconnects') || 0;
           if (env.log) env.log('radio: heartbeat drop station=' + stationName(s) + ' reconnect=' + (n + 1) + '/' + MAX_RECONNECT);
           if (n >= MAX_RECONNECT) {
-            android.radioStop(env, s);
+            stopRadio(env, s);
             s.error = 'stream dropped';
             if (env.log) env.log('radio: stream dropped; reconnect budget exhausted station=' + stationName(s));
             env.scratch('reconnects', 0);
@@ -562,19 +568,60 @@ module.exports = {
     });
   },
 
+  // The stream is the player's, not ours: leaving keeps it on air.
   destroy(env) {
     env.cancelTimers();
     if (!hasJni(env, 'audio')) return;
     env.hideKeyboard();
-    android.radioStop(env, env.state);
   }
 };
+
+// Mirror the player's status into the widget state. Only a radio-owned
+// player counts; when Music has taken it over this receiver shows STOP.
+function syncFromPlayer(env, s) {
+  var ps = player.status(env);
+  var ours = ps.source === 'radio' && ps.queue.length > 0;
+  s.playing = ours && ps.playing;
+  s.buffering = ours && ps.buffering;
+  if (ours && (ps.playing || ps.buffering)) {
+    var url = ps.queue[ps.index] && ps.queue[ps.index].path;
+    var cur = s.current != null ? s.stations[s.current] : null;
+    if (!cur || cur.url !== url) {
+      for (var i = 0; i < s.stations.length; i++) {
+        if (s.stations[i].url === url) { s.current = i; break; }
+      }
+    }
+  }
+}
+
+function tune(env, s, url, cb) {
+  var st = s.current != null ? s.stations[s.current] : null;
+  player.setVolume(env, (s.volume == null ? 80 : s.volume) / 100);
+  player.play(env, {
+    queue: [{ name: (st && st.name) || 'Radio', path: url, stream: true }],
+    index: 0,
+    source: 'radio',
+    label: (st && st.name) || 'Radio',
+    owner: 'input.radio@full()',
+    queueKey: 'radio',
+    cb: cb
+  });
+  syncFromPlayer(env, s);
+}
+
+function stopRadio(env, s) {
+  env.scratch('reconnecting', false);
+  player.stop(env);
+  syncFromPlayer(env, s);
+}
 
 function playStation(env, s, url) {
   s.error = null;
   env.scratch('reconnects', 0); // fresh user-initiated tune resets the budget
+  env.scratch('reconnecting', false);
   if (env.log) env.log('radio: tune station=' + stationName(s));
-  android.radioPlay(env, s, url, function(err) {
+  tune(env, s, url, function(err) {
+    syncFromPlayer(env, s);
     if (err) {
       // Strip java exception prefix for a readable one-liner
       s.error = err.replace(/^.*Exception:?\s*/, '').slice(0, 80) || 'stream failed';
@@ -586,20 +633,22 @@ function playStation(env, s, url) {
 }
 
 // Re-tune the current station after a silent drop. Unlike playStation this
-// keeps the heartbeat alive on failure (the new network may not be up yet),
-// so the next tick retries until MAX_RECONNECT is hit.
+// keeps the heartbeat alive on failure (the new network may not be up yet):
+// the 'reconnecting' scratch flag keeps the timer armed so the next tick
+// retries until MAX_RECONNECT is hit.
 function reconnect(env, s) {
   if (s.current == null || !s.stations[s.current]) return;
   s.error = 'reconnecting';
+  env.scratch('reconnecting', true);
   if (env.log) env.log('radio: reconnect start station=' + stationName(s));
-  android.radioPlay(env, s, s.stations[s.current].url, function(err) {
+  tune(env, s, s.stations[s.current].url, function(err) {
+    syncFromPlayer(env, s);
     if (err) {
-      s.playing = true;    // radioPlay cleared these on failure; re-arm so
-      s.buffering = false; // the heartbeat polls + retries on the next tick
       if (env.log) env.log('radio: reconnect failed station=' + stationName(s) + ' err=' + String(err).slice(0, 80));
-    } else if (env.log) {
+    } else {
       s.error = null;
-      env.log('radio: reconnect ok station=' + stationName(s));
+      env.scratch('reconnecting', false);
+      if (env.log) env.log('radio: reconnect ok station=' + stationName(s));
     }
   });
 }
@@ -610,8 +659,8 @@ function stationName(s) {
 }
 
 function togglePlay(env, s) {
-  if (s.playing) {
-    android.radioStop(env, s);
+  if (s.playing || s.buffering) {
+    stopRadio(env, s);
   } else if (s.current != null && s.stations[s.current]) {
     playStation(env, s, s.stations[s.current].url);
   }
@@ -633,7 +682,7 @@ function skipStation(env, s, dir) {
 
 function adjustVolume(env, s, delta) {
   s.volume = clamp(s.volume + delta, 0, 100);
-  android.radioSetVolume(env, s, s.volume / 100);
+  player.setVolume(env, s.volume / 100);
 }
 
 function fetchStations(env, query) {

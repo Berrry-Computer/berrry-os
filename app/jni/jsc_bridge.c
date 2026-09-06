@@ -43,6 +43,7 @@ typedef struct {
     int64_t last_timer_tick;
     int64_t timeout_set_time;
     int timer_active;
+    int last_call_truthy;      /* last call_widget_func return, coerced to bool (service tick) */
     int timeout_active;
     char navigate_target[256];
     int back_flag;
@@ -4770,6 +4771,8 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
         LOGE("JS %s error for %s: %s", func_name, wd->id, err);
         free(err);
     }
+    wd->last_call_truthy = (!exception && return_value &&
+                            JSValueToBoolean(bridge->ctx, return_value)) ? 1 : 0;
 
     /* A declarative layout may simply return an env.ui tree. Reconciliation
      * lives in _stdlib.js so containers/components remain plain testable JS;
@@ -5141,18 +5144,32 @@ int jsc_check_timers(JSCBridge* bridge) {
     for (int i = 0; i < bridge->widget_count; i++) {
         WidgetData* wd = &bridge->widgets[i];
         if (!wd->alive) continue;
+        int this_fired = 0;
         if (wd->timer_active && wd->timer_interval_ms > 0) {
             if (t - wd->last_timer_tick >= wd->timer_interval_ms) {
                 wd->last_timer_tick = t;
-                fired = 1;
+                this_fired = 1;
             }
         }
         if (wd->timeout_active && wd->timeout_ms > 0) {
             if (t - wd->timeout_set_time >= wd->timeout_ms) {
                 wd->timeout_active = 0;
-                fired = 1;
+                this_fired = 1;
             }
         }
+        if (!this_fired) continue;
+        /* A headless service is never on the nav stack, so a timer alone would
+         * only repaint the nav top. Give the service its own beat: tick(env)
+         * runs here, outside any render pass, so a service can poll a player,
+         * advance a queue, or drive keepalive while some other app is up. A
+         * tick repaints the screen only when it returns true (something a
+         * visible widget might show changed), so an idle beat costs no frame. */
+        if (strncmp(wd->id, "service.", 8) == 0 && wd->inited) {
+            call_widget_func(bridge, i, "tick");
+            if (wd->last_call_truthy) fired = 1;
+            continue;
+        }
+        fired = 1;
     }
     return fired;
 }

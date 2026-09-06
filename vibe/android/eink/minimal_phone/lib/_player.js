@@ -1,0 +1,508 @@
+// _player.js -- the single MediaPlayer of Berrry OS, shared by Music and
+// Radio. State lives in cacheShared('player') (JSON; the JNI handle is stored
+// as its slot number), so it survives hot reload and outlives the widget that
+// started it: leaving the app no longer stops playback. service.jobs calls
+// poll() every second in the background; the visible widget may call it too.
+// Contract: docs/background-jobs.md ("media").
+//
+// env.jni hands out handles as GC-tracked wrapper objects: when JS drops the
+// wrapper the slot is reclaimed (jni_bridge.c handle_js_finalize) and the
+// MediaPlayer with it. The live player is therefore pinned right after
+// newObject with env.jni.pin(mp) -> int (native >= APK 1221); that number is
+// what cacheShared holds, what every later call uses, and what release()
+// gets in the end. On an older native without pin, the wrapper itself is
+// kept in _live below, keyed by slot number, for as long as this module
+// lives: a full JSC teardown (editing _stdlib.js, a native reload) empties
+// _live, the stored number then names a slot this context never saw, and it
+// is treated as a dead player and never called (the slot may already belong
+// to something else); the orphaned MediaPlayer stops once Java GC finalizes
+// it.
+//
+// Every JNI chain carries a generation token (seq). A play/stop that lands
+// while a prepare() is still in flight bumps it, and the stale chain releases
+// its own player instead of starting a duplicate. The global ref of a live
+// player is dropped only inside the release() callback: release() is
+// asynchronous JNI, and dropping the ref first orphaned players that nothing
+// could pause any more.
+
+var jobs = require('./_jobs.js');
+
+var KEY = 'player';
+var JOB_ID = 'media';
+var POLL_STALE_MS = 3000;   // an unanswered poll is retried after this long
+
+var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallback)
+
+function canPin(env) {
+  return !!(env && env.jni && typeof env.jni.pin === 'function');
+}
+
+// The thing to pass to env.jni.call for the live player: the pinned slot
+// number, or the wrapper this context created. null = no usable player.
+function liveHandle(st) {
+  if (!st || !(st.handle > 0)) return null;
+  if (st.pinned) return st.handle;
+  return _live[st.handle] || null;
+}
+
+function defaults() {
+  return {
+    handle: 0,
+    playing: false,
+    buffering: false,
+    queue: [],
+    index: 0,
+    position: 0,
+    duration: 0,
+    source: null,      // 'music' | 'radio'
+    label: '',
+    error: null,
+    volume: 1,
+    seq: 0,
+    pinned: false,     // handle is an env.jni.pin() number (survives JSC teardown)
+    queueKey: null,    // what the owner considers the queue identity
+    owner: null
+  };
+}
+
+function usable(env) {
+  return !!(env && env.cacheShared) && hasJni(env, 'audio');
+}
+
+// The stored object, defaults filled in. Never null. Note cacheShared hands
+// back a copy: mutate, then save().
+function status(env) {
+  var d = defaults();
+  var st = (env && env.cacheShared) ? env.cacheShared(KEY) : null;
+  if (st && typeof st === 'object') {
+    for (var k in st) d[k] = st[k];
+  }
+  if (!d.queue || !d.queue.length) d.queue = [];
+  return d;
+}
+
+function save(env, st) {
+  if (env && env.cacheShared) env.cacheShared(KEY, st);
+}
+
+function current(env) {
+  var st = status(env);
+  if (!st.queue.length) return null;
+  var i = st.index;
+  if (i < 0 || i >= st.queue.length) i = 0;
+  return st.queue[i] || null;
+}
+
+function fmt(ms) {
+  if (typeof formatMs === 'function') return formatMs(ms);
+  var s = Math.floor(ms / 1000);
+  var m = Math.floor(s / 60);
+  s = s % 60;
+  return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+function isStream(st) {
+  var it = st.queue[st.index];
+  return !!(it && it.stream);
+}
+
+// ---- media job ------------------------------------------------------------
+
+function jobFields(st, state) {
+  var it = st.queue[st.index] || {};
+  var fields = {
+    kind: 'media',
+    label: st.label || it.name || '',
+    state: state,
+    wake: false,
+    owner: st.owner || (st.source === 'radio' ? 'input.radio@full()' : 'app.music@full()'),
+    meta: { source: st.source, queueKey: st.queueKey }
+  };
+  if (st.buffering) {
+    fields.detail = 'buffering';
+    fields.progress = null;
+  } else if (isStream(st) && !(st.duration > 0)) {
+    fields.detail = 'live';
+    fields.progress = null;
+  } else if (st.duration > 0) {
+    fields.detail = fmt(st.position) + ' / ' + fmt(st.duration);
+    fields.progress = Math.max(0, Math.min(1, st.position / st.duration));
+  } else {
+    fields.detail = fmt(st.position);
+    fields.progress = null;
+  }
+  return fields;
+}
+
+function syncJob(env, st, state) {
+  if (!st.queue.length) { jobs.remove(env, JOB_ID); return; }
+  jobs.set(env, JOB_ID, jobFields(st, state));
+}
+
+// ---- JNI helpers ----------------------------------------------------------
+
+// Release a player (wrapper object or pinned number). The ref is dropped in
+// the callback, never before.
+function discard(env, mp) {
+  if (!mp || !(Number(mp) > 0)) return;
+  var id = Number(mp);
+  if (_live[id] === mp) delete _live[id];
+  env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
+}
+
+// Forget a handle that turned out to be dead (process restart or JSC
+// teardown: the number in cacheShared outlived the wrapper it named).
+function reset(env, st) {
+  if (st.handle > 0) delete _live[st.handle];
+  st.handle = 0;
+  st.playing = false;
+  st.buffering = false;
+  st.seq = (st.seq || 0) + 1;
+  save(env, st);
+  jobs.remove(env, JOB_ID);
+}
+
+function callOnHandle(env, method, sig, args, cb) {
+  var st = status(env);
+  var mp = liveHandle(st);
+  if (!mp) {
+    if (st.handle > 0) {
+      if (env.log) env.log('player: handle ' + st.handle + ' is not from this context; dropping it');
+      reset(env, st);
+    }
+    if (cb) cb('no player');
+    return;
+  }
+  env.jni.call(mp, method, sig, args, function(err, v) {
+    if (err) {
+      var cur = status(env);
+      if (cur.handle === st.handle) {
+        if (env.log) env.log('player: ' + method + ' failed on handle ' + st.handle + ': ' + String(err).slice(0, 120));
+        reset(env, cur);
+      }
+    }
+    if (cb) cb(err, v);
+  });
+}
+
+// ---- transport ------------------------------------------------------------
+
+// play(env, {queue, index, source, label, owner, queueKey, position, cb})
+// Stops whatever plays, then builds a fresh MediaPlayer for queue[index].
+function play(env, opts) {
+  opts = opts || {};
+  if (!usable(env)) { if (opts.cb) opts.cb('no audio on this host'); return; }
+  var st = status(env);
+  var queue = opts.queue || st.queue;
+  if (!queue || !queue.length) { if (opts.cb) opts.cb('empty queue'); return; }
+  var index = typeof opts.index === 'number' ? opts.index : st.index;
+  index = ((index % queue.length) + queue.length) % queue.length;
+  var item = queue[index];
+
+  // Retire the previous player (or a prepare still in flight).
+  discard(env, liveHandle(st));
+  if (st.handle > 0) delete _live[st.handle];
+  var seq = (st.seq || 0) + 1;
+  var startAt = opts.position > 0 ? Math.floor(opts.position) : 0;
+
+  st.handle = 0;
+  st.seq = seq;
+  st.queue = queue;
+  st.index = index;
+  st.position = startAt;
+  st.duration = item.secs ? item.secs * 1000 : 0;
+  st.source = opts.source || st.source || 'music';
+  st.label = opts.label || item.name || '';
+  st.owner = opts.owner || (st.source === 'radio' ? 'input.radio@full()' : 'app.music@full()');
+  if (opts.queueKey !== undefined) st.queueKey = opts.queueKey;
+  st.error = null;
+  st.playing = false;
+  st.buffering = true;
+  save(env, st);
+  syncJob(env, st, 'running');
+  if (env.log) env.log('player: play seq=' + seq + ' ' + st.source + ' ' + String(item.path || '').slice(0, 96));
+
+  function stale() { return status(env).seq !== seq; }
+
+  function fail(err, mp) {
+    if (mp) discard(env, mp);
+    if (stale()) return;
+    var cur = status(env);
+    cur.handle = 0;
+    cur.playing = false;
+    cur.buffering = false;
+    cur.error = String(err || 'playback failed');
+    save(env, cur);
+    syncJob(env, cur, 'failed');
+    if (env.log) env.log('player: play failed seq=' + seq + ' ' + cur.error.slice(0, 120));
+    if (opts.cb) opts.cb(cur.error);
+  }
+
+  env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
+    if (err || !cls) { fail(err || 'MediaPlayer unavailable'); return; }
+    if (stale()) { env.jni.release(cls); return; }
+    env.jni.newObject(cls, '()V', [], function(err1, obj) {
+      env.jni.release(cls);
+      if (err1 || !obj) { fail(err1 || 'Failed to create player'); return; }
+      // Pin before anything else so the slot can never be GC-reclaimed
+      // behind our back; from here on `mp` is the number (or, without pin,
+      // the wrapper we keep alive in _live).
+      var mp = obj, isPinned = false;
+      if (canPin(env)) {
+        var pinnedId = env.jni.pin(obj);
+        if (pinnedId > 0) { mp = pinnedId; isPinned = true; }
+      }
+      if (stale()) { discard(env, mp); return; }
+      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [item.path], function(err2) {
+        if (err2) { fail(err2, mp); return; }
+        if (stale()) { discard(env, mp); return; }
+        env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
+          // prepare() blocks until a stream has buffered; it runs off the
+          // render thread so the UI keeps drawing "Buffering..." meanwhile.
+          env.jni.call(mp, 'prepare', '()V', [], function(err3) {
+            if (err3) { fail(err3, mp); return; }
+            if (stale()) { discard(env, mp); return; }
+            var vol = status(env).volume;
+            if (typeof vol !== 'number') vol = 1;
+            env.jni.call(mp, 'setVolume', '(FF)V', [vol, vol], function() {});
+            var go = function() {
+              env.jni.call(mp, 'start', '()V', [], function(err4) {
+                if (err4) { fail(err4, mp); return; }
+                if (stale()) { discard(env, mp); return; }
+                var cur = status(env);
+                var id = Number(mp);
+                if (!isPinned) _live[id] = mp;
+                cur.handle = id;
+                cur.pinned = isPinned;
+                cur.playing = true;
+                cur.buffering = false;
+                cur.error = null;
+                save(env, cur);
+                syncJob(env, cur, 'running');
+                if (env.log) env.log('player: start ok seq=' + seq + ' handle=' + id + (isPinned ? ' pinned' : ' wrapped'));
+                env.jni.call(mp, 'getDuration', '()I', [], function(err5, dur) {
+                  if (err5 || stale()) return;
+                  var c2 = status(env);
+                  if (c2.handle !== id) return;
+                  c2.duration = dur > 0 ? dur : c2.duration;
+                  save(env, c2);
+                  syncJob(env, c2, 'running');
+                });
+                if (opts.cb) opts.cb(null);
+              });
+            };
+            if (startAt > 0) env.jni.call(mp, 'seekTo', '(I)V', [startAt], function() { go(); });
+            else go();
+          });
+        });
+      });
+    });
+  });
+}
+
+function pause(env) {
+  if (!usable(env)) return;
+  var st = status(env);
+  if (st.buffering) { stop(env); return; }
+  if (!st.playing) return;
+  st.playing = false;
+  save(env, st);
+  syncJob(env, st, 'paused');
+  if (st.handle > 0) callOnHandle(env, 'pause', '()V', []);
+}
+
+function resume(env) {
+  if (!usable(env)) return;
+  var st = status(env);
+  if (st.playing || st.buffering) return;
+  if (!st.queue.length) return;
+  if (!liveHandle(st)) {
+    // No live player (process restart, JSC teardown, failed stream, or a
+    // track skipped while paused): rebuild one at the remembered position.
+    play(env, { position: isStream(st) ? 0 : st.position });
+    return;
+  }
+  st.playing = true;
+  st.error = null;
+  save(env, st);
+  syncJob(env, st, 'running');
+  callOnHandle(env, 'start', '()V', []);
+}
+
+function toggle(env) {
+  var st = status(env);
+  if (st.buffering) stop(env);
+  else if (st.playing) pause(env);
+  else resume(env);
+}
+
+function step(env, delta) {
+  if (!usable(env)) return false;
+  var st = status(env);
+  var n = st.queue.length;
+  if (!n) return false;
+  var index = ((st.index + delta) % n + n) % n;
+  if (st.playing || st.buffering) {
+    play(env, { index: index });
+    return true;
+  }
+  // Paused: move the cursor without starting; the old player is for the
+  // old track, so let it go.
+  discard(env, liveHandle(st));
+  if (st.handle > 0) delete _live[st.handle];
+  st.handle = 0;
+  st.seq = (st.seq || 0) + 1;
+  st.index = index;
+  st.position = 0;
+  st.duration = st.queue[index].secs ? st.queue[index].secs * 1000 : 0;
+  st.label = st.queue[index].name || '';
+  st.error = null;
+  save(env, st);
+  syncJob(env, st, 'paused');
+  return true;
+}
+
+function next(env) { return step(env, 1); }
+function prev(env) { return step(env, -1); }
+
+function stop(env) {
+  if (!env || !env.cacheShared) return;
+  var st = status(env);
+  st.seq = (st.seq || 0) + 1;   // cancels an in-flight prepare
+  var mp = liveHandle(st);
+  if (mp && hasJni(env, 'audio')) {
+    delete _live[st.handle];
+    env.jni.call(mp, 'stop', '()V', [], function() { discard(env, mp); });
+  }
+  if (st.handle > 0) delete _live[st.handle];
+  st.handle = 0;
+  st.playing = false;
+  st.buffering = false;
+  save(env, st);
+  jobs.remove(env, JOB_ID);
+  if (env.log) env.log('player: stop seq=' + st.seq);
+}
+
+function seek(env, ms) {
+  if (!usable(env)) return;
+  var st = status(env);
+  ms = Math.max(0, Math.floor(ms || 0));
+  if (st.duration > 0) ms = Math.min(ms, st.duration);
+  st.position = ms;
+  save(env, st);
+  if (liveHandle(st)) callOnHandle(env, 'seekTo', '(I)V', [ms]);
+}
+
+function setVolume(env, vol) {
+  if (!env || !env.cacheShared) return;
+  vol = Math.max(0, Math.min(1, Number(vol) || 0));
+  var st = status(env);
+  st.volume = vol;
+  save(env, st);
+  if (liveHandle(st) && hasJni(env, 'audio')) callOnHandle(env, 'setVolume', '(FF)V', [vol, vol]);
+}
+
+// isPlaying(env, cb) -> cb(true|false). MediaPlayer never reports a stream
+// that died silently (WiFi<->cellular hand-off); the radio widget polls this
+// and re-tunes. false when there is no live player.
+function isPlaying(env, cb) {
+  var st = status(env);
+  if (!usable(env) || !liveHandle(st)) { cb(false); return; }
+  callOnHandle(env, 'isPlaying', '()Z', [], function(err, v) { cb(!err && !!v); });
+}
+
+// ---- background beat ------------------------------------------------------
+
+// Refresh position/duration from the player, advance the queue at the end of
+// a track, and keep the media job's detail/progress current. cb(status).
+function poll(env, cb) {
+  var st = status(env);
+  if (!usable(env) || !(st.handle > 0) || !st.playing || st.buffering) {
+    if (cb) cb(st);
+    return;
+  }
+  var mp = liveHandle(st);
+  if (!mp) {
+    if (env.log) env.log('player: handle ' + st.handle + ' is not from this context; dropping it');
+    reset(env, st);
+    if (cb) cb(status(env));
+    return;
+  }
+  var now = Date.now();
+  var inflight = env.cacheShared('player_poll') || 0;
+  if (inflight && now - inflight < POLL_STALE_MS) { if (cb) cb(st); return; }
+  env.cacheShared('player_poll', now);
+  var handle = st.handle;
+  var seq = st.seq;
+
+  function finish(cur) {
+    env.cacheShared('player_poll', null);
+    if (cb) cb(cur);
+  }
+
+  env.jni.call(mp, 'getCurrentPosition', '()I', [], function(err, pos) {
+    var cur = status(env);
+    if (cur.seq !== seq || cur.handle !== handle) { finish(cur); return; }
+    if (err) {
+      if (env.log) env.log('player: poll failed on handle ' + handle + ': ' + String(err).slice(0, 120));
+      reset(env, cur);
+      finish(status(env));
+      return;
+    }
+    cur.position = pos > 0 ? pos : 0;
+    var stream = isStream(cur);
+    var done = function() {
+      if (!stream && cur.duration > 0 && cur.position >= cur.duration - 500 && cur.queue.length > 0) {
+        save(env, cur);
+        play(env, { index: (cur.index + 1) % cur.queue.length });
+        finish(status(env));
+        return;
+      }
+      save(env, cur);
+      syncJob(env, cur, cur.playing ? 'running' : 'paused');
+      finish(cur);
+    };
+    if (!(cur.duration > 0) && !stream) {
+      env.jni.call(mp, 'getDuration', '()I', [], function(err2, dur) {
+        var c2 = status(env);
+        if (c2.seq !== seq) { finish(c2); return; }
+        if (!err2 && dur > 0) cur.duration = dur;
+        done();
+      });
+    } else {
+      done();
+    }
+  });
+}
+
+// State lives in cacheShared, so there is nothing to re-attach after a widget
+// hot reload. After a process restart or JSC teardown the stored handle names
+// a slot this context never saw: clear it now rather than on the first call.
+function adopt(env) {
+  var st = status(env);
+  if (st.handle > 0 && !liveHandle(st)) {
+    if (env.log) env.log('player: adopt: handle ' + st.handle + ' is not from this context; dropping it');
+    reset(env, st);
+    return status(env);
+  }
+  return st;
+}
+
+module.exports = {
+  KEY: KEY,
+  JOB_ID: JOB_ID,
+  status: status,
+  current: current,
+  play: play,
+  pause: pause,
+  resume: resume,
+  toggle: toggle,
+  next: next,
+  prev: prev,
+  stop: stop,
+  seek: seek,
+  setVolume: setVolume,
+  isPlaying: isPlaying,
+  poll: poll,
+  adopt: adopt
+};

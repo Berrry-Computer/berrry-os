@@ -3,6 +3,7 @@
 
 var android = require('./_android.js');
 var inlineW = require('./_inline_widgets.js');
+var jobs = require('./_jobs.js');
 
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
@@ -184,9 +185,10 @@ var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 var AGENT_DETECT_MS = 60000;
 var AGENT_DETECT_SCAN_MS = 1500;
 var AGENT_STATUS_WRITE_MS = 2500;
-// Re-heartbeat the native keepalive service at least this often while an agent
-// is alive, so its 90s watchdog never trips while the terminal is still ticking.
-var AGENT_RUNNER_HEARTBEAT_MS = 30000;
+// Re-publish each live agent tab's job at least this often. service.jobs drops
+// an agent job not refreshed within 90s (the terminal stopped rendering, so
+// nobody knows if the agent is still there) and owns the native keepalive.
+var AGENT_JOB_HEARTBEAT_MS = 30000;
 var TERMINAL_PAGER_MIN_H = 900;
 
 function isKindleTerminal(env) {
@@ -537,29 +539,46 @@ function agentTrackName(provider, id, tab) {
     return provider.toUpperCase() + (shortId ? ' ' + shortId : ' tab ' + tab);
 }
 
-// Drive the native AgentRunnerService (foreground notification + partial wake
-// lock) off the same detection. `foreground` = any local agent tab is alive;
-// `wake` = at least one is actively working. Debounced: only re-hits native on
-// a state change or every AGENT_RUNNER_HEARTBEAT_MS to feed the service
-// watchdog. No-op when env.jni is unavailable (testbed / older native).
-function syncAgentRunner(env, foreground, wake, statusStr) {
-    if (!env.jni || !env.jni.getActivity || !env.jni.call) return;
-    var now = Date.now();
-    var key = foreground ? (wake ? 'wake' : 'fg') : 'off';
-    var lastKey = env.cache('agentRunnerLastKey');
-    var lastAt = env.cache('agentRunnerLastAt') || 0;
-    var changed = key !== lastKey;
-    if (!changed && (key === 'off' || now - lastAt < AGENT_RUNNER_HEARTBEAT_MS)) return;
+// Age since the tab's screen last changed, as the job strip shows it ("4m").
+function agentJobAge(sinceMs, now) {
+    var sec = Math.max(0, Math.floor((now - sinceMs) / 1000));
+    if (sec < 60) return sec + 's';
+    if (sec < 3600) return Math.floor(sec / 60) + 'm';
+    return Math.floor(sec / 3600) + 'h';
+}
 
-    var activity = env.jni.getActivity();
-    if (foreground) {
-        env.jni.call(activity, 'agentRunnerSync', '(ZLjava/lang/String;)V',
-            [!!wake, statusStr || 'Agent running'], function () {});
-    } else if (lastKey && lastKey !== 'off') {
-        env.jni.call(activity, 'agentRunnerStop', '()V', [], function () {});
+// One background job per live agent tab (docs/background-jobs.md). service.jobs
+// reads these to drive the foreground service + wake lock; the launcher strip
+// and app.jobs display them. Debounced per tab: re-set on a state change or
+// every AGENT_JOB_HEARTBEAT_MS so the service's staleness check stays fed.
+function publishAgentJobs(env, tracks, now) {
+    if (!env.cacheShared) return;
+    var seen = {};
+    for (var i = 0; i < tracks.length; i++) {
+        var t = tracks[i];
+        var jobId = 'agent:' + t.key;
+        seen[jobId] = true;
+        var age = agentJobAge(t.lastVisibleChange, now);
+        var detail = t.state + ' ' + age;
+        var existing = jobs.get(env, jobId);
+        var stale = !existing || now - (existing.updatedAt || 0) >= AGENT_JOB_HEARTBEAT_MS;
+        if (!stale && existing.meta && existing.meta.agentState === t.state && existing.detail === detail) continue;
+        jobs.set(env, jobId, {
+            kind: 'agent',
+            label: t.provider + ': ' + t.short,
+            detail: detail,
+            progress: null,
+            state: t.state === 'working' ? 'running' : 'waiting',
+            wake: t.state === 'working',
+            owner: 'app.terminal@full()',
+            meta: { tab: t.index, agentState: t.state }
+        });
     }
-    env.cache('agentRunnerLastKey', key);
-    env.cache('agentRunnerLastAt', now);
+    // Tabs whose process is gone: drop their jobs.
+    var mine = jobs.byKind(env, 'agent');
+    for (var j = 0; j < mine.length; j++) {
+        if (!seen[mine[j].id] && mine[j].owner === 'app.terminal@full()') jobs.remove(env, mine[j].id);
+    }
 }
 
 function publishTerminalAgentStatus(env, s, activeTab, frame) {
@@ -585,6 +604,7 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
         var lastChanged = changed || !old.lastChanged ? now : old.lastChanged;
         var state = classifyAgentScreen(text, changed);
         var detail = lastVisibleLine(text);
+        var trackName = agentTrackName(provider, id, tab);
         if (state === 'working') working++;
         else if (state === 'auth') auth++;
         else if (state === 'blocked') blocked++;
@@ -597,7 +617,9 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
             provider: provider,
             session: provider,
             index: tab,
-            name: agentTrackName(provider, id, tab),
+            name: trackName,
+            key: key,
+            short: trackName.indexOf(' ') > 0 ? trackName.slice(trackName.indexOf(' ') + 1) : trackName,
             state: state,
             status: state,
             detail: detail,
@@ -634,12 +656,9 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
     }
     env.cache('terminalAgentStatusPrev', nextPrev);
 
-    // Keep the process + CPU alive while a local agent is working (screen-off
-    // stall / LMK-kill fix). status text mirrors the notification body.
-    var statusStr = working > 0
-        ? (working + ' agent' + (working === 1 ? '' : 's') + ' working')
-        : (tracks.length + ' agent' + (tracks.length === 1 ? '' : 's') + ' waiting');
-    syncAgentRunner(env, tracks.length > 0, working > 0, statusStr);
+    // Keepalive moved to service.jobs: it reads these jobs and is the only
+    // caller of agentRunnerSync/agentRunnerStop.
+    publishAgentJobs(env, tracks, now);
 }
 
 function termLooksNewborn(screen) {

@@ -1,11 +1,12 @@
-var _player = 0;
-var _playerReady = false;
-var _duration = 0;
-var _currentPath = null;
-var _playerGen = 0;     // bumps per createPlayer; stale JNI chains bail out
+// Playback belongs to lib/_player.js (one MediaPlayer shared with Radio,
+// state in cacheShared('player')), so leaving this app keeps the music going
+// and service.jobs keeps the position moving. This file only browses and
+// draws.
+var player = require('./_player.js');
 
 // CC0 / public-domain albums streamed from archive.org (see catalog.js).
 var CATALOG = require('./catalog.js');
+var download = require('./download.js');   // offline copies of catalogue albums
 
 // A scan whose JNI callbacks never all return (seen on the Minimal Phone: the
 // screen sat on "Scanning for music..." forever) gives up after this long and
@@ -84,114 +85,35 @@ function isAudioFile(name) {
          n.indexOf('.m4a') >= 0 || n.indexOf('.flac') >= 0 || n.indexOf('.aac') >= 0;
 }
 
-function createPlayer(env, path, callback) {
-  destroyPlayer(env);
-  _currentPath = path;
-  var gen = ++_playerGen;
-  function live() { return gen === _playerGen; }
-  // Same construction as the radio app (lib/_android.js radioPlay): findClass
-  // + newObject. The old callStatic 'create' with a made-up 'new:()V'
-  // signature never resolved, so nothing ever played.
-  env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
-    if (err || !cls) { if (live()) callback(err || 'MediaPlayer unavailable'); return; }
-    env.jni.newObject(cls, '()V', [], function(err1, handle) {
-      env.jni.release(cls);
-      if (err1 || !handle) { if (live()) callback(err1 || 'Failed to create player'); return; }
-      if (!live()) { releaseHandle(env, handle); return; }
-      _player = handle;
-      // From here on _player owns the handle: destroyPlayer releases it, so a
-      // stale chain (gen moved on) just stops without touching it.
-      env.jni.call(handle, 'setDataSource', '(Ljava/lang/String;)V', [path], function(err2) {
-        if (!live()) return;
-        if (err2) { callback(err2); return; }
-        env.jni.call(handle, 'setAudioStreamType', '(I)V', [3], function() {
-          // prepare() blocks until a stream has buffered; the JNI call runs off
-          // the render thread, so the UI keeps drawing "Buffering..." meanwhile.
-          env.jni.call(handle, 'prepare', '()V', [], function(err3) {
-            if (!live()) return;
-            if (err3) { callback(err3); return; }
-            env.jni.call(handle, 'getDuration', '()I', [], function(err4, dur) {
-              if (!live()) return;
-              _duration = dur || 0;
-              _playerReady = true;
-              callback(null);
-            });
-          });
-        });
-      });
-    });
-  });
-}
-
-// Release the live player. release() is asynchronous JNI: the global ref must
-// stay alive until that call has run, so it is dropped in the callback. The
-// old code dropped the ref immediately, the release() then failed, and the
-// orphaned player kept playing with nothing able to stop it (that was the
-// "pause does nothing" bug: pause reached the new player, not the audible one).
-function releaseHandle(env, mp) {
-  env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
-}
-
-function destroyPlayer(env) {
-  _playerGen++;
-  if (_player) {
-    releaseHandle(env, _player);
-    _player = 0;
-  }
-  _playerReady = false;
-  _duration = 0;
-  _currentPath = null;
-}
-
-function playPause(env, playing) {
-  if (!_player || !_playerReady) return;
-  if (playing) {
-    env.jni.call(_player, 'start', '()V', [], function() {});
-  } else {
-    env.jni.call(_player, 'pause', '()V', [], function() {});
-  }
-}
-
-function getCurrentPosition(env, callback) {
-  if (!_player || !_playerReady) { callback(0); return; }
-  env.jni.call(_player, 'getCurrentPosition', '()I', [], function(err, pos) {
-    callback(err ? 0 : (pos || 0));
-  });
-}
-
 // --- queue / view model -----------------------------------------------------
 // s.tab   : 'local' | 'pd'          which list the user is looking at
 // s.album : catalogue id | null     open album inside the Public domain tab
-// s.queue : 'local' | 'pd:<id>'     where the transport's tracks come from
-// The list on screen and the queue are separate so browsing an album never
-// interrupts what is playing; tapping a track adopts that list as the queue.
+// The queue itself lives in the player (status.queueKey = 'local' |
+// 'pd:<id>' names the list it came from). The list on screen and the queue
+// are separate so browsing an album never interrupts what is playing; tapping
+// a track hands that list to the player.
 
 function albumById(id) {
   for (var i = 0; i < CATALOG.length; i++) if (CATALOG[i].id === id) return CATALOG[i];
   return null;
 }
 
-function albumTracks(a) {
+// A downloaded track plays from its local file; everything else streams.
+function albumTracks(env, a) {
   var out = [];
   for (var i = 0; i < a.tracks.length; i++) {
-    out.push({ name: a.tracks[i].name, path: a.tracks[i].url, secs: a.tracks[i].secs, stream: true });
+    var p = download.resolvePath(env, a, i);
+    var local = p !== a.tracks[i].url;
+    out.push({ name: a.tracks[i].name, path: p, secs: a.tracks[i].secs, stream: !local, local: local });
   }
   return out;
 }
 
-function queueItems(s) {
-  if (s.queue && s.queue.indexOf('pd:') === 0) {
-    var a = albumById(s.queue.slice(3));
-    return a ? albumTracks(a) : [];
-  }
-  return s.files || [];
-}
-
 // Items in the visible list, or null when the album picker is showing.
-function viewItems(s) {
+function viewItems(env, s) {
   if (s.tab === 'pd') {
     var a = s.album ? albumById(s.album) : null;
-    return a ? albumTracks(a) : null;
+    return a ? albumTracks(env, a) : null;
   }
   return s.files || [];
 }
@@ -200,18 +122,33 @@ function viewKey(s) {
   return s.tab === 'pd' ? 'pd:' + s.album : 'local';
 }
 
-function nowPlaying(s) {
-  var q = queueItems(s);
-  return q.length ? q[s.trackIndex % q.length] : null;
+// The player's status when it is playing for us; a Radio-owned player reads
+// as "Nothing playing" here (and starting a track here silences the radio).
+function musicStatus(env) {
+  var st = player.status(env);
+  return st.source === 'music' && st.queue.length ? st : null;
+}
+
+function nowPlaying(env) {
+  var st = musicStatus(env);
+  return st ? player.current(env) : null;
+}
+
+// Hand a list to the player starting at index i, remembering which list it is
+// (viewKey) so the ">" marker lands on the right rows.
+function startQueue(env, s, items, i) {
+  player.play(env, {
+    queue: items, index: i, source: 'music', queueKey: viewKey(s),
+    owner: 'app.music@full()',
+    cb: function(err) {
+      if (err && env.log) env.log('music: play failed ' + String(err).slice(0, 120));
+    }
+  });
 }
 
 function stepTrack(env, s, delta) {
-  var q = queueItems(s);
-  if (q.length === 0) return false;
-  s.trackIndex = (s.trackIndex + delta + q.length) % q.length;
-  s.position = 0;
-  if (s.playing || s.buffering) loadAndPlay(env, s);
-  return true;
+  if (!musicStatus(env)) return false;
+  return delta > 0 ? player.next(env) : player.prev(env);
 }
 
 module.exports = {
@@ -221,24 +158,15 @@ module.exports = {
   init(env) {
     if (!hasJni(env, 'audio')) return;   // no MediaPlayer off Android
     initState(env, {
-      playing: false,
-      buffering: false,
-      trackIndex: 0,
-      position: 0,
       scrollY: 0,
       pdScroll: 0,
-      volume: 70,
       files: null,
       scanDone: false,
       error: null,
       tab: 'local',
       album: null,
-      queue: 'local'
+      dlNote: null
     });
-    // A restarted process has no player: nothing is playing whatever the
-    // persisted flags say.
-    env.state.playing = false;
-    env.state.buffering = false;
     // Also rescan when a previous scan was persisted mid-flight (files set,
     // scanDone false) -- otherwise nothing ever finishes it.
     if (!env.state.files || !env.state.scanDone) startScan(env);
@@ -273,35 +201,40 @@ module.exports = {
       }
 
       if (hit === 'playpause' || key === ' ') {
-        var np = nowPlaying(s);
-        if (!np) {
-          // Nothing queued yet: start whatever list is on screen.
-          var vi = viewItems(s);
+        var st = musicStatus(env);
+        if (!st) {
+          // Nothing queued yet (or the radio owns the player): start
+          // whatever list is on screen.
+          var vi = viewItems(env, s);
           if (!vi || vi.length === 0) return false;
-          s.queue = viewKey(s);
-          s.trackIndex = 0;
-          s.position = 0;
-          loadAndPlay(env, s);
+          startQueue(env, s, vi, 0);
           return true;
         }
-        if (s.buffering) {
-          // Tap while a stream is still connecting: cancel it.
-          destroyPlayer(env);
-          s.buffering = false;
-          s.playing = false;
-          return true;
-        }
-        if (!_playerReady || _currentPath !== np.path) {
-          loadAndPlay(env, s);
-        } else {
-          s.playing = !s.playing;
-          playPause(env, s.playing);
-          if (s.playing) env.timer(1000);
-        }
+        // Buffering: a tap cancels the connect. Otherwise pause/resume (a
+        // player lost to a restart is rebuilt at the remembered position).
+        player.toggle(env);
+        if (player.status(env).playing) env.timer(1000);
         return true;
       }
       if (hit === 'prev' || key === 'ArrowLeft') return stepTrack(env, s, -1);
       if (hit === 'next' || key === 'ArrowRight') return stepTrack(env, s, 1);
+
+      if (hit === 'dl_album' && s.tab === 'pd' && s.album) {
+        var da = albumById(s.album);
+        if (!da) return false;
+        var dst = download.albumStatus(env, da);
+        if (dst.job && dst.job.state === 'running') {
+          download.cancelAlbumDownload(env, da);
+        } else {
+          download.clearFinished(env, da);
+          s.dlNote = null;
+          download.startAlbumDownload(env, da, function(job, reason) {
+            if (!job && reason === 'permission') s.dlNote = 'Allow storage access, then tap Download again';
+            else if (!job && reason === 'nojni') s.dlNote = 'Downloads need Android';
+          });
+        }
+        return true;
+      }
 
       if (hit && hit.indexOf('album_') === 0) {
         var a = albumById(hit.slice(6));
@@ -312,13 +245,10 @@ module.exports = {
       }
 
       if (hit && hit.indexOf('track_') === 0) {
-        var items = viewItems(s) || [];
+        var items = viewItems(env, s) || [];
         var t = parseInt(hit.slice(6), 10);
         if (t >= 0 && t < items.length) {
-          s.queue = viewKey(s);
-          s.trackIndex = t;
-          s.position = 0;
-          loadAndPlay(env, s);
+          startQueue(env, s, items, t);
           return true;
         }
         return false;
@@ -353,22 +283,18 @@ module.exports = {
       }
     }
 
-    var queue = queueItems(s);
-    var cur = nowPlaying(s);
+    var st = musicStatus(env);
+    var cur = st ? player.current(env) : null;
+    var playing = !!(st && st.playing);
+    var buffering = !!(st && st.buffering);
 
-    // Poll position while playing; advance at the end of a track.
-    if (s.playing && _playerReady) {
-      getCurrentPosition(env, function(pos) {
-        s.position = pos;
-        if (pos >= _duration - 500 && _duration > 0 && queue.length > 0) {
-          s.trackIndex = (s.trackIndex + 1) % queue.length;
-          s.position = 0;
-          loadAndPlay(env, s);
-        }
-      });
+    // Poll position while playing and on screen; service.jobs does the same
+    // in the background, and poll() itself advances at the end of a track.
+    if (playing) {
+      player.poll(env);
       env.timer(1000);
     }
-    if (s.buffering) env.timer(500);
+    if (buffering) env.timer(500);
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -396,19 +322,23 @@ module.exports = {
     y += FONT.title + GAP * 2;
 
     // Progress bar
-    var totalMs = _duration || (cur && cur.secs ? cur.secs * 1000 : 1);
+    var position = st ? st.position : 0;
+    var totalMs = (st && st.duration > 0) ? st.duration : (cur && cur.secs ? cur.secs * 1000 : 1);
     var barX = PAD;
     var barW = W - PAD * 2;
     var barH = 8;
     ctx.strokeRect(barX, y, barW, barH);
-    var fill = Math.floor(barW * s.position / totalMs);
+    var fill = Math.floor(barW * position / totalMs);
     if (fill > 0) ctx.fillRect(barX, y, Math.min(fill, barW), barH);
     y += barH + GAP;
 
     // Time (or the stream state)
     ctx.setFont(FONT.small);
-    var streamErr = s.error && s.error.indexOf('Stream') === 0 ? s.error : null;
-    var leftTxt = s.buffering ? 'Buffering...' : (streamErr || formatMs(s.position));
+    var streamErr = null;
+    if (st && st.error && !playing && !buffering) {
+      streamErr = cur && cur.stream ? 'Stream failed - check your connection' : 'Error: ' + st.error;
+    }
+    var leftTxt = buffering ? 'Buffering...' : (streamErr || formatMs(position));
     ctx.fillText(truncateText(ctx, leftTxt, Math.floor(W * 0.7)), barX, y);
     rightText(ctx, cur ? formatMs(totalMs) : '--:--', y, W);
     y += FONT.small + GAP * 2;
@@ -421,7 +351,7 @@ module.exports = {
     var btnX = Math.floor((W - totalBtnW) / 2);
 
     drawIconButton(ctx, env, 'skip_prev', btnX, y, btnW, btnH, 'prev');
-    drawIconButton(ctx, env, s.playing ? 'pause' : 'play', btnX + btnW + spacing, y, btnW, btnH, 'playpause', { filled: true });
+    drawIconButton(ctx, env, playing ? 'pause' : 'play', btnX + btnW + spacing, y, btnW, btnH, 'playpause', { filled: true });
     drawIconButton(ctx, env, 'skip_next', btnX + (btnW + spacing) * 2, y, btnW, btnH, 'next');
     y += btnH + GAP * 2;
 
@@ -433,9 +363,8 @@ module.exports = {
     else renderLibrary(ctx, env, s, y);
   },
 
+  // Playback is the player's, not ours: leaving the app keeps it going.
   destroy(env) {
-    if (!hasJni(env, 'audio')) return;
-    destroyPlayer(env);
     env.cancelTimers();
   }
 };
@@ -471,7 +400,7 @@ function renderLibrary(ctx, env, s, y) {
   ctx.setFont(FONT.label);
   ctx.fillText('LIBRARY (' + files.length + ' files)', PAD, y);
   y += FONT.label + GAP;
-  renderTrackList(ctx, env, s, y, files, 'scrollY', s.queue === 'local');
+  renderTrackList(ctx, env, s, y, files, 'scrollY', 'local');
 }
 
 function renderPublicDomain(ctx, env, s, y) {
@@ -488,6 +417,7 @@ function renderPublicDomain(ctx, env, s, y) {
       return;
     }
     var rowH = Math.max(uiTouchSize(env, 56), FONT.body + FONT.small + GAP * 3);
+    var ps = musicStatus(env);
     pageList(ctx, env, {
       items: CATALOG.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'pdScroll',
       managed: true,
@@ -498,7 +428,7 @@ function renderPublicDomain(ctx, env, s, y) {
         if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
         var ty = iy + Math.floor((rowH - FONT.body - FONT.small - GAP) / 2);
         ctx.setFont(FONT.body);
-        var playingHere = s.queue === 'pd:' + a.id && s.playing;
+        var playingHere = ps && ps.queueKey === 'pd:' + a.id && ps.playing;
         ctx.fillText(truncateText(ctx, (playingHere ? '> ' : '') + a.composer + ': ' + a.title, iw - GAP * 2), ix + GAP, ty);
         ctx.setFont(FONT.small);
         ctx.fillText(truncateText(ctx, a.tracks.length + ' tracks - ' + a.artist + ' - ' + a.license, iw - GAP * 2),
@@ -516,18 +446,41 @@ function renderPublicDomain(ctx, env, s, y) {
   var hdrH = uiTouchSize(env, 40);
   var backW = Math.max(uiSize(100, env), buttonWidth(ctx, '< Albums') + GAP * 2);
   drawButton(ctx, env, '< Albums', PAD, y, backW, hdrH, 'albums_btn');
+  // Download button right of the title: Download / Cancel 12/31 / Downloaded.
+  var dst = download.albumStatus(env, album);
+  var running = dst.job && dst.job.state === 'running';
+  var dlLabel = running ? 'Cancel ' + (dst.job.detail || '')
+              : dst.downloaded >= dst.total ? 'Downloaded'
+              : dst.downloaded > 0 ? 'Download ' + (dst.total - dst.downloaded)
+              : 'Download';
+  ctx.setFont(FONT.body);
+  var dlW = buttonWidth(ctx, dlLabel) + GAP * 2;
+  var dlX = W - PAD - dlW;
+  if (dst.downloaded >= dst.total && !running) {
+    ctx.fillText(dlLabel, dlX + GAP, y + Math.floor((hdrH - FONT.body) / 2));   // done: plain text
+  } else {
+    drawButton(ctx, env, dlLabel, dlX, y, dlW, hdrH, 'dl_album', { filled: running });
+  }
+  if (running) env.timer(2000);   // repaint as service.jobs advances the count
   ctx.setFont(FONT.label);
   var tx = PAD + backW + GAP;
-  ctx.fillText(truncateText(ctx, album.composer + ': ' + album.title, W - tx - PAD), tx, y + Math.floor((hdrH - FONT.label) / 2));
+  ctx.fillText(truncateText(ctx, album.composer + ': ' + album.title, dlX - GAP - tx), tx, y + Math.floor((hdrH - FONT.label) / 2));
   y += hdrH + GAP;
+  if (s.dlNote) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(truncateText(ctx, s.dlNote, W - PAD * 2), PAD, y);
+    y += FONT.small + GAP;
+  }
 
-  renderTrackList(ctx, env, s, y, albumTracks(album), 'pdScroll', s.queue === 'pd:' + album.id);
+  renderTrackList(ctx, env, s, y, albumTracks(env, album), 'pdScroll', 'pd:' + album.id);
 }
 
-// Paged track rows shared by both tabs. `isQueue` marks whether this list is
-// the one the transport is playing from (so the ">" marker lands here).
-function renderTrackList(ctx, env, s, y, items, stateKey, isQueue) {
+// Paged track rows shared by both tabs. `key` names this list; when it is the
+// one the player is playing from, the ">" marker lands here.
+function renderTrackList(ctx, env, s, y, items, stateKey, key) {
   var W = env.w, H = env.h;
+  var ps = musicStatus(env);
+  var activeIdx = (ps && ps.queueKey === key) ? ps.index : -1;
   var rowH = uiTouchSize(env, Math.max(48, FONT.body + GAP * 2));
   pageList(ctx, env, {
     items: items.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: stateKey,
@@ -536,7 +489,7 @@ function renderTrackList(ctx, env, s, y, items, stateKey, isQueue) {
       var f = items[i];
       var wid = 'track_' + i;
       var pressed = env.input.pressed === wid;
-      var active = isQueue && i === s.trackIndex;
+      var active = i === activeIdx;
 
       if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
@@ -547,6 +500,10 @@ function renderTrackList(ctx, env, s, y, items, stateKey, isQueue) {
         durW = ctx.measureText(d).width + GAP;
         ctx.fillText(d, ix + iw - GAP - durW + GAP, iy + Math.floor((rowH - FONT.small) / 2));
       }
+      if (f.local) {   // filled dot = playable offline
+        ctx.fillCircle(ix + iw - GAP - durW - 6, iy + Math.floor(rowH / 2), 4);
+        durW += 16;
+      }
       ctx.setFont(active ? FONT.title : FONT.body);
       var label = (active ? '> ' : '  ') + f.name.replace(/\.[^.]+$/, '');
       var trunc = truncateText(ctx, label, iw - GAP * 2 - durW);
@@ -556,26 +513,5 @@ function renderTrackList(ctx, env, s, y, items, stateKey, isQueue) {
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, wid);
     }
-  });
-}
-
-function loadAndPlay(env, s) {
-  var track = nowPlaying(s);
-  if (!track) return;
-  s.error = null;
-  s.playing = false;
-  s.buffering = true;
-  env.timer(500);
-  createPlayer(env, track.path, function(err) {
-    s.buffering = false;
-    if (err) {
-      s.error = track.stream ? 'Stream failed - check your connection' : 'Error: ' + err;
-      if (env.log) env.log('music: play failed ' + String(err).slice(0, 120) + ' ' + String(track.path).slice(0, 96));
-      s.playing = false;
-      return;
-    }
-    s.playing = true;
-    playPause(env, true);
-    env.timer(1000);
   });
 }

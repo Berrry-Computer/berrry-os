@@ -8,6 +8,7 @@ var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', '
 var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 var _agents = require('_agents');
+var jobs = require('./_jobs.js');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
 var _metaPrefixes = [
@@ -270,6 +271,62 @@ function _boxPathTail(path) {
   return path.replace(/^\/home\/user\/work\//, '~/work/').replace(/^\/storage\/emulated\/0\//, '/sdcard/');
 }
 
+// Jobs strip under the status line: what is running in the background
+// (playback, downloads, agents, a countdown), one row each. Hidden when empty.
+var JOBS_STRIP_MAX_ROWS = 3;
+
+function _jobDetail(j) {
+  if (j.kind === 'download' && j.progress != null) return Math.round(j.progress * 100) + '%';
+  return j.detail || '';
+}
+
+// Rows the strip will draw: up to JOBS_STRIP_MAX_ROWS jobs, plus one "+N more".
+function _jobsStripRows(env) {
+  var act = jobs.active(env);
+  if (!act.length) return { jobs: [], more: 0 };
+  var shown = act.length > JOBS_STRIP_MAX_ROWS ? act.slice(0, JOBS_STRIP_MAX_ROWS) : act;
+  return { jobs: shown, more: act.length - shown.length };
+}
+
+function _jobsStripHeight(env, rows) {
+  var n = rows.jobs.length + (rows.more ? 1 : 0);
+  if (!n) return 0;
+  return n * uiTouchSize(env, 40) + RULE + GAP;
+}
+
+function _drawJobsStrip(ctx, env, rows, y) {
+  var W = env.w;
+  var rowH = uiTouchSize(env, 40);
+  var n = rows.jobs.length + (rows.more ? 1 : 0);
+  ctx.setFont(FONT.body);
+  var textH = ctx.measureText('Mg').height;
+  var iconW = ctx.measureText('(o)').width + GAP;
+  for (var i = 0; i < n; i++) {
+    var ry = y + i * rowH;
+    var ty = ry + Math.floor((rowH - textH) / 2);
+    ctx.setColor('#000000');
+    if (i < rows.jobs.length) {
+      var j = rows.jobs[i];
+      var detail = _jobDetail(j);
+      var dm = ctx.measureText(detail);
+      var detailW = Math.min(dm.width, Math.floor((W - PAD * 2) * 0.45));
+      var detailX = W - PAD - detailW;
+      ctx.fillText(jobs.icon(j.kind), PAD, ty);
+      var labelX = PAD + iconW;
+      var labelW = detailX - GAP - labelX;
+      ctx.fillText(truncateText(ctx, String(j.label || j.kind), labelW), labelX, ty);
+      if (detail) ctx.fillText(truncateText(ctx, detail, detailW), detailX, ty);
+      env.hitZone(0, ry, W, rowH, 'job_' + j.id);
+    } else {
+      ctx.fillText('+' + rows.more + ' more', PAD + iconW, ty);
+      env.hitZone(0, ry, W, rowH, 'job_more');
+    }
+  }
+  var ruleY = y + n * rowH;
+  ctx.fillRect(PAD, ruleY, W - PAD * 2, RULE);
+  return ruleY + RULE + GAP;
+}
+
 function _readJsonFile(env, path, label) {
   var raw = env.fs.read(path);
   if (!raw) return null;
@@ -358,6 +415,7 @@ module.exports = {
       { spec: 'app.sound@full()', label: 'Sound', requires: ['audio'] },
       { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['wifiControl'] },
       { spec: 'app.settings@full()', label: 'Settings' },
+      { spec: 'app.jobs@full()', label: 'Jobs', dev: false },
       { spec: 'app.sysinfo@full()', label: 'System' },
       { spec: 'app.terminal@full()', label: 'Terminal', requires: ['pty'] },
       // Games
@@ -425,6 +483,17 @@ module.exports = {
         return true;
       }
       return false;
+    }
+
+    if (input.hit === 'job_more') {
+      env.navigate('app.jobs@full()');
+      return true;
+    }
+    if (input.hit && input.hit.indexOf('job_') === 0) {
+      var job = jobs.get(env, input.hit.slice(4));
+      if (job && job.owner) { env.navigate(job.owner); return true; }
+      env.navigate('app.jobs@full()');
+      return true;
     }
 
     if (input.hit === 'quick:add_note') {
@@ -580,6 +649,12 @@ module.exports = {
     var statusH = ctx.measureText('Mg').height;
     var statusRuleY = Math.max(SECTION + statusH + GAP, uiHeaderTopInset(env) + GAP);
     var contentY = statusRuleY + 3 + GAP;
+    // Background jobs strip sits between the status rule and the page content
+    // on every page; the grid row budget below shrinks by its height.
+    var jobRows = _jobsStripRows(env);
+    var jobsStripH = _jobsStripHeight(env, jobRows);
+    var jobsStripY = contentY;
+    contentY += jobsStripH;
     var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
     var contentH = Math.max(1, navTop - contentY);
 
@@ -679,6 +754,7 @@ module.exports = {
     y = statusRuleY;
     ctx.fillRect(PAD, y, W - PAD * 2, 3);
     y += 3 + GAP;
+    if (jobsStripH) y = _drawJobsStrip(ctx, env, jobRows, jobsStripY);
     // contentY / contentH were computed above (identical to `y` here).
 
     // ── Page content ──
@@ -700,6 +776,8 @@ module.exports = {
       var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
       env.timer(Math.max(1000, msToNextMin));
     }
+    // A visible jobs strip carries positions and countdowns: keep it fresh.
+    if (jobsStripH) env.timer(1000);
   },
 
   _renderClaude: function(ctx, env, y, h) {

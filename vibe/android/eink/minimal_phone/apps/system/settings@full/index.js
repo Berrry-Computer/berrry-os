@@ -22,6 +22,7 @@ module.exports = {
     return eachInputEvent(env, events, function() {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
+      if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
       if (hit && hit.indexOf('set:') === 0) {
         var parts = hit.split(':');
         env.state.settings[parts[1]] = parts[2];
@@ -114,8 +115,19 @@ module.exports = {
       }
     }
 
+    // Jobs row: what is running in the background (opens app.jobs).
+    var jobsY = y + items.length * rowH;
+    var jobsRowH = uiTouchSize(env, 56);
+    ctx.fillRect(PAD, jobsY, W - PAD * 2, RULE);
+    ctx.setFont(FONT.body);
+    var jlm = ctx.measureText('Jobs');
+    ctx.fillText('Jobs', PAD, jobsY + Math.floor((jobsRowH - jlm.height) / 2));
+    var chev = ctx.measureText('>');
+    ctx.fillText('>', W - PAD - chev.width, jobsY + Math.floor((jobsRowH - chev.height) / 2));
+    env.hitZone(0, jobsY, W, jobsRowH, 'open_jobs');
+
     // About section
-    var infoY = y + items.length * rowH + GAP * 2;
+    var infoY = jobsY + jobsRowH + GAP;
     ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
     infoY += RULE + GAP * 2;
 

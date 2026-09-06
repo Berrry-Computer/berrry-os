@@ -1457,6 +1457,23 @@ static JSValueRef js_jni_getService(JSContextRef ctx, JSObjectRef function,
 }
 
 /* env.jni.release(handle) — sync, no JNI work */
+/* env.jni.pin(handle) -> int. Detach a GC wrapper from its slot and hand back
+ * the bare slot number, so JS can park a long-lived object (a MediaPlayer that
+ * must outlive the widget and survive hot reload) in env.cache/cacheShared,
+ * which only hold JSON. A pinned handle is never freed by GC: the owner must
+ * env.jni.release(n) it. Passing a number (already pinned) returns it as is. */
+static JSValueRef js_jni_pin(JSContextRef ctx, JSObjectRef function,
+        JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
+    (void)function; (void)thisObject; (void)exc;
+    if (argc < 1) return JSValueMakeNumber(ctx, 0);
+    int h = (int)JSValueToNumber(ctx, args[0], NULL);
+    if (g_handle_class && JSValueIsObjectOfClass(ctx, args[0], g_handle_class)) {
+        JSObjectRef o = JSValueToObject(ctx, args[0], NULL);
+        if (o) JSObjectSetPrivate(o, NULL);   /* finalizer now a no-op */
+    }
+    return JSValueMakeNumber(ctx, h > 0 ? h : 0);
+}
+
 static JSValueRef js_jni_release(JSContextRef ctx, JSObjectRef function,
         JSObjectRef thisObject, size_t argc, const JSValueRef args[], JSValueRef* exc) {
     if (argc < 1) return JSValueMakeUndefined(ctx);
@@ -4167,6 +4184,7 @@ void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
     reg_func(ctx, jni, "getField", js_jni_getField);
     reg_func(ctx, jni, "getStaticField", js_jni_getStaticField);
     reg_func(ctx, jni, "release", js_jni_release);
+    reg_func(ctx, jni, "pin", js_jni_pin);
     reg_func(ctx, jni, "getActivity", js_jni_getActivity);
     reg_func(ctx, jni, "getService", js_jni_getService);
     reg_func(ctx, jni, "newArray", js_jni_newArray);

@@ -586,6 +586,44 @@ function cancelAlarm(env, id) {
   });
 }
 
+// android.scheduleAlarmAt(env, id, epochMs, tag) -- arm a one-shot OS alarm at
+// an absolute time (the clock's countdown timer uses id 9001, tag 'timer').
+// Same PendingIntent path as scheduleAlarm; the "alarm" extra carries `tag`
+// so env.consumeAlarmFire() hands the clock a recognisable token.
+function scheduleAlarmAt(env, id, epochMs, tag) {
+  if (!env.jni || !env.jni.getActivity) return;
+  buildAlarmPI(env, id, tag || 'timer', true, function(pi) {
+    if (pi === null) { env.log('scheduleAlarmAt ' + id + ': PI build failed'); return; }
+    env.jni.getService('alarm', function(err, am) {
+      if (err) { env.jni.release(pi); return; }
+      env.jni.findClass('android/app/AlarmManager$AlarmClockInfo', function(err, infoCls) {
+        if (err) { env.jni.release(am); env.jni.release(pi); return; }
+        env.jni.newObject(infoCls, '(JLandroid/app/PendingIntent;)V',
+          [epochMs, pi], function(err, info) {
+            env.jni.release(infoCls);
+            if (err) { env.jni.release(am); env.jni.release(pi); return; }
+            env.jni.call(am, 'setAlarmClock',
+              '(Landroid/app/AlarmManager$AlarmClockInfo;Landroid/app/PendingIntent;)V',
+              [info, pi], function(err) {
+                env.jni.release(info);
+                env.jni.release(am);
+                env.jni.release(pi);
+                if (err) env.log('setAlarmClock ' + id + ' error: ' + err);
+                else env.log('alarm ' + id + ' armed at ' + new Date(epochMs).toISOString());
+              });
+          });
+      });
+    });
+  });
+}
+
+// android.cancelAlarmAt(env, id) -- cancel an alarm armed by scheduleAlarmAt.
+// The PendingIntent match ignores extras, so this is cancelAlarm by id.
+function cancelAlarmAt(env, id) {
+  if (!env.jni || !env.jni.getActivity) return;
+  cancelAlarm(env, id);
+}
+
 // android.clearAlarmMode(env) — drop the over-lock / keep-awake state the
 // activity entered when an alarm PendingIntent woke it, so the device can
 // re-lock and the screen can sleep. Call when the ring overlay is dismissed.
@@ -595,11 +633,100 @@ function clearAlarmMode(env) {
   env.jni.call(activity, 'exitAlarmMode', '()V', [], function() {});
 }
 
+// --- Downloads (system DownloadManager, see VibeNativeActivity.downloadStart) ---
+// The OS keeps a download going with the screen off and after this process
+// dies; service.jobs polls downloadQuery for every job of kind 'download'
+// (docs/background-jobs.md). destPath must be on external storage
+// (/sdcard/berry-os/vibe/data/...). Ids are Java longs, delivered as JS
+// numbers (the bridge widens 'J' returns to double).
+
+function _canJni(env) {
+  if (typeof hasJni === 'function') return hasJni(env);
+  return !!(env && env.jni);
+}
+
+// android.downloadStart(env, url, destPath, title, cb) -- cb(id) with the
+// DownloadManager id, or -1 when enqueue failed / no JNI.
+function downloadStart(env, url, destPath, title, cb) {
+  if (!_canJni(env) || !url || !destPath) { if (cb) cb(-1); return; }
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'downloadStart',
+    '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J',
+    [url, destPath, title || ''], function(err, id) {
+      if (err || typeof id !== 'number' || id < 0) {
+        if (env.log && err) env.log('downloadStart error: ' + err);
+        if (cb) cb(-1);
+        return;
+      }
+      if (cb) cb(id);
+    });
+}
+
+var DL_GONE = { status: 'gone', bytes: 0, total: 0, reason: 0 };
+
+// android.downloadQuery(env, id, cb) -- cb({status, bytes, total, reason});
+// status is pending|running|paused|done|failed|gone ('gone' = unknown id, no
+// JNI, or any error). reason is DownloadManager.COLUMN_REASON (an int).
+function downloadQuery(env, id, cb) {
+  if (!cb) return;
+  if (!_canJni(env) || typeof id !== 'number' || id < 0) { cb(DL_GONE); return; }
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'downloadQuery', '(J)Ljava/lang/String;', [id], function(err, str) {
+    if (err || typeof str !== 'string') { cb(DL_GONE); return; }
+    var p = str.split('|');
+    cb({
+      status: p[0] || 'gone',
+      bytes: parseInt(p[1], 10) || 0,
+      total: parseInt(p[2], 10) || 0,
+      reason: parseInt(p[3], 10) || 0
+    });
+  });
+}
+
+// android.downloadCancel(env, id) -- cancel an in-flight download and delete
+// its partial file. NOTE: DownloadManager.remove() also deletes the file of a
+// FINISHED download, so only call this for entries that are not done.
+function downloadCancel(env, id, cb) {
+  if (!_canJni(env) || typeof id !== 'number' || id < 0) { if (cb) cb(); return; }
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'downloadCancel', '(J)V', [id], function() { if (cb) cb(); });
+}
+
+// WRITE_EXTERNAL_STORAGE grant. The app writes /sdcard through legacy
+// storage without it, but DownloadProvider enforces this exact permission on
+// the calling uid before it will write a file outside the app's own external
+// dir (seen on the Minimal Phone, Android 14, targetSdk 28: "No permission to
+// write to /storage/emulated/0/berry-os/...: Neither user ... has
+// android.permission.WRITE_EXTERNAL_STORAGE"). Same poll-after-ask pattern as
+// the other permission shims: callers re-check after the OS dialog.
+function hasStoragePermission(env, cb) {
+  if (!_canJni(env)) { cb(false); return; }
+  env.jni.call(env.jni.getActivity(), 'checkSelfPermission',
+    '(Ljava/lang/String;)I', ['android.permission.WRITE_EXTERNAL_STORAGE'],
+    function(err, result) { cb(!err && result === 0); });
+}
+
+function requestStoragePermission(env, cb) {
+  if (!_canJni(env)) { if (cb) cb('no jni'); return; }
+  var activity = env.jni.getActivity();
+  env.jni.newArray('java/lang/String', ['android.permission.WRITE_EXTERNAL_STORAGE'],
+    function(err, perms) {
+      if (err) { if (cb) cb('perm array alloc failed'); return; }
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V',
+        [perms, 6], function(err2) {
+          env.jni.release(perms);
+          if (cb) cb(err2);
+        });
+    });
+}
+
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
   scheduleAlarm: scheduleAlarm,
   cancelAlarm: cancelAlarm,
+  scheduleAlarmAt: scheduleAlarmAt,
+  cancelAlarmAt: cancelAlarmAt,
   clearAlarmMode: clearAlarmMode,
   openUrl: openUrl,
   clipboardSet: clipboardSet,
@@ -619,4 +746,9 @@ module.exports = {
   radioAdopt: radioAdopt,
   radioSetVolume: radioSetVolume,
   radioIsPlaying: radioIsPlaying,
+  downloadStart: downloadStart,
+  downloadQuery: downloadQuery,
+  downloadCancel: downloadCancel,
+  hasStoragePermission: hasStoragePermission,
+  requestStoragePermission: requestStoragePermission,
 };

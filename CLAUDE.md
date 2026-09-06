@@ -315,7 +315,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 ## Widget Environment (`env`) API
 
-**Timers:** `env.timer(ms)` — recurring render interval. `env.timeout(ms)` — one-shot. `env.cancelTimers()` — stop both.
+**Timers:** `env.timer(ms)` — recurring render interval. `env.timeout(ms)` — one-shot. `env.cancelTimers()` — stop both. Both bind to the widget the runtime is *currently executing*, so call them from your own `init`/`onInput`/`render`/`tick`, never from a `__bus` or JNI callback (there the active widget is whoever emitted the event, and the timer lands on them). Services (`service.*`) get `tick(env)` called when their timer fires; a tick repaints the screen only when it returns `true` — see `docs/background-jobs.md`.
 
 **Navigation:** `env.navigate(spec)` — push widget. `env.back()` — pop. Max depth 8.
 
@@ -326,6 +326,8 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible.
 
 **Filesystem:** `env.fs.read(path)` → string or null — reads from `/sdcard/berry-os/vibe/data/{path}`. `env.fs.write(path, data)` → bool — writes to same base dir. `env.fs.readDir(path)` → array of filenames or null — lists a directory; absolute path (starts with `/`) is used as-is, relative is sandboxed under `/sdcard/berry-os/vibe/data/`. Excludes `.` and `..`. `env.fs.readAbs(absolutePath)` → string or null — read a file outside the sandbox (e.g. `/sdcard/...`, `/data/...`). `env.fileExists(absolutePath)` → bool. For absolute paths to other subdirs, use the stdlib globals `VIBE_ROOT` (= `/sdcard/berry-os/vibe`) and `VIBE_DATA` (= `VIBE_ROOT + '/data'`). `env.fs.stat(path)` → `{size, mtime, isDir}` or null — `mtime` is epoch ms. `env.fs.readDirStat(path)` → array of `{name, size, mtime, isDir}` or null — one readdir pass + a stat per entry (sort by mtime / skip dirs without re-reading files). `env.fs.readHead(path, maxBytes)` → string or null — first up-to-`maxBytes` bytes, truncated to a UTF-8 boundary. `env.fs.readTail(path, maxBytes)` → string or null — last up-to-`maxBytes` bytes, trimmed of a leading partial codepoint. `env.fs.unlink(path)` → bool — delete a file. For `stat`/`readDirStat`/`readHead`/`readTail`/`unlink`, an absolute path is used as-is and a relative path resolves under the data dir (same rule as `readDir`).
+
+**JNI handles:** objects returned by `env.jni.newObject`/`call`/`findClass` are GC wrappers: drop the last reference and the slot is freed (leak logged). They are not JSON, so `env.state`/`env.cache`/`env.cacheShared` turn one into `{}` and the Java object is orphaned (a MediaPlayer keeps playing with nothing able to stop it). For anything that must outlive the widget or a hot reload, `env.jni.pin(handle)` -> int detaches the wrapper and returns the bare slot number; store that, call with it, and `env.jni.release(n)` it yourself when done. `lib/_player.js` is the reference.
 
 **Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented inline in `jsc_bridge.c` via JNI to `ClipboardManager`.
 

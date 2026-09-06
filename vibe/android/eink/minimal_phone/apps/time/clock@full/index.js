@@ -1,4 +1,8 @@
 var android = require('./_android.js');
+var jobs = require('./_jobs.js');
+
+// OS alarm id for the countdown timer (alarms use their own small ids).
+var TIMER_ALARM_ID = 9001;
 
 var TABS = ['Clock', 'Alarm', 'Timer'];
 
@@ -169,6 +173,78 @@ var TIMER_PRESETS = [
   { label: '25m', secs: 1500 },
   { label: '50m', secs: 3000 }
 ];
+
+// Label for the timer job / ring screen: preset name if the length matches
+// one, otherwise the formatted length ("Timer 25m", "Timer 1h 02m 00s").
+function timerJobLabel(totalSecs) {
+  for (var i = 0; i < TIMER_PRESETS.length; i++) {
+    if (TIMER_PRESETS[i].secs === totalSecs) return 'Timer ' + TIMER_PRESETS[i].label;
+  }
+  return 'Timer ' + formatSec(totalSecs);
+}
+
+// Seconds left, derived from the absolute end time so leaving and returning
+// (or a render that never ran while the screen was off) shows the truth.
+function timerSecsLeft(s, now) {
+  if (!s.timerEndsAt) return s.timerRemaining || 0;
+  return Math.max(0, Math.ceil((s.timerEndsAt - now) / 1000));
+}
+
+// Start/resume the countdown: fix the end time, publish the background job,
+// and arm an OS alarm so a screen-off phone still rings at endsAt.
+function timerStart(env, s, secsLeft) {
+  var now = Date.now();
+  s.timerRemaining = secsLeft;
+  s.timerEndsAt = now + secsLeft * 1000;
+  s.timerRunning = true;
+  s.timerLastTick = now;
+  jobs.set(env, 'timer', {
+    kind: 'timer', label: timerJobLabel(s.timerTotal || secsLeft),
+    detail: formatSec(secsLeft), progress: null, state: 'running', wake: false,
+    owner: 'app.clock@full()', meta: { endsAt: s.timerEndsAt }
+  });
+  android.scheduleAlarmAt(env, TIMER_ALARM_ID, s.timerEndsAt, 'timer');
+  env.timer(1000);
+}
+
+// Pause (keepRemaining) or reset: drop the job and the OS alarm.
+function timerStop(env, s, keepRemaining) {
+  if (s.timerRunning) s.timerRemaining = timerSecsLeft(s, Date.now());
+  if (!keepRemaining) { s.timerRemaining = 0; s.timerTotal = 0; s.timerDigits = ''; }
+  s.timerRunning = false;
+  s.timerEndsAt = null;
+  s.timerLastTick = null;
+  jobs.remove(env, 'timer');
+  android.cancelAlarmAt(env, TIMER_ALARM_ID);
+  env.cancelTimers();
+}
+
+// The countdown reached zero (seen by our own tick or by the OS alarm that
+// foregrounded us): count the session and ring, whichever tab is showing.
+function timerFinish(env, s) {
+  var total = s.timerTotal || 0;
+  s.timerRunning = false;
+  s.timerEndsAt = null;
+  s.timerLastTick = null;
+  s.timerRemaining = 0;
+  s.sessionsDone = (s.sessionsDone || 0) + 1;
+  jobs.remove(env, 'timer');
+  if (!s.alarmRinging) {
+    s.alarmRinging = { timer: true, total: total, label: 'Timer finished' };
+    s.alarmRingBuzzAt = 0;
+  }
+}
+
+// Advance a running countdown from wall-clock time. Runs every render so the
+// timer completes even while the Clock or Alarm tab is on screen.
+function tickTimer(env, s) {
+  if (!s.timerRunning) return;
+  var now = Date.now();
+  if (!s.timerEndsAt) s.timerEndsAt = now + (s.timerRemaining || 0) * 1000;  // pre-endsAt state
+  s.timerRemaining = timerSecsLeft(s, now);
+  s.timerLastTick = now;
+  if (s.timerRemaining <= 0) timerFinish(env, s);
+}
 
 // A city's current wall time given its UTC offset (hours, may be fractional like
 // +5.5). Works in whole minutes so half-hour zones are exact. dayDelta is -1/0/+1
@@ -587,25 +663,6 @@ function renderAlarm(ctx, env, y) {
 function renderTimer(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
 
-  // Tick
-  if (s.timerRunning && s.timerLastTick) {
-    var now = Date.now();
-    var elapsed = Math.floor((now - s.timerLastTick) / 1000);
-    if (elapsed > 0) {
-      s.timerRemaining = Math.max(0, s.timerRemaining - elapsed);
-      s.timerLastTick = now;
-    }
-    if (s.timerRemaining <= 0) {
-      s.timerRunning = false;
-      s.timerLastTick = null;
-      s.sessionsDone = (s.sessionsDone || 0) + 1;
-      android.vibratePattern(env, [0, 400, 200, 400]);
-      env.cancelTimers();
-    } else {
-      env.timer(1000);
-    }
-  }
-
   var btnH = uiTouchSize(env, 78, { min: 70, max: 100 });
   var btnY = H - btnH - clockBottomInset(env);
 
@@ -746,11 +803,11 @@ function renderAlarmRing(ctx, env) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
 
-  ctx.setFont(FONT.section);
-  centerText(ctx, 'Alarm', Math.floor(H * 0.22), W);
-
   var a = s.alarmRinging;
-  var timeStr = fmtHM(a.hour, a.minute, s.hour24);
+  ctx.setFont(FONT.section);
+  centerText(ctx, a.timer ? 'Timer' : 'Alarm', Math.floor(H * 0.22), W);
+
+  var timeStr = a.timer ? formatSec(a.total || 0) : fmtHM(a.hour, a.minute, s.hour24);
   ctx.setFont(FONT.jumbo);
   var tm = ctx.measureText(timeStr);
   ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), Math.floor(H * 0.30));
@@ -765,8 +822,13 @@ function renderAlarmRing(ctx, env) {
   var btnW = Math.floor((W - PAD * 3) / 2);
   var by = Math.floor(H * 0.64);
   ctx.setFont(FONT.section);
-  drawClockButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
-  drawClockButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+  if (a.timer) {
+    // A finished countdown has nothing to snooze: one wide Dismiss.
+    drawClockButton(ctx, env, 'Dismiss', PAD, by, W - PAD * 2, btnH, 'alarm_dismiss', { filled: true });
+  } else {
+    drawClockButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
+    drawClockButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+  }
 
   // Re-buzz every ~2.5s. Done LAST so a vibrator/JNI hiccup can never abort the
   // frame before the alert is drawn (a blank alarm screen is the worst failure).
@@ -810,12 +872,25 @@ module.exports = {
       timerTotal: 0,
       timerRunning: false,
       timerLastTick: null,
+      timerEndsAt: null,
       sessionsDone: 0
     });
 
     // Migrate alarms saved before they had ids, then (re)arm enabled ones so
     // the schedule self-heals whenever the clock app is opened.
     var s = env.state;
+    // A countdown that was running when the process died: pick it up from the
+    // saved end time, or from the old per-tick fields, and re-publish the job.
+    if (s.timerRunning) {
+      if (!s.timerEndsAt) s.timerEndsAt = (s.timerLastTick || Date.now()) + (s.timerRemaining || 0) * 1000;
+      if (s.timerEndsAt > Date.now()) {
+        jobs.set(env, 'timer', {
+          kind: 'timer', label: timerJobLabel(s.timerTotal || s.timerRemaining || 0),
+          detail: formatSec(timerSecsLeft(s, Date.now())), progress: null, state: 'running',
+          wake: false, owner: 'app.clock@full()', meta: { endsAt: s.timerEndsAt }
+        });
+      }
+    }
     for (var i = 0; i < s.alarms.length; i++) {
       var a = s.alarms[i];
       if (a.id == null) a.id = s.alarmNextId++;
@@ -984,36 +1059,20 @@ module.exports = {
 
     if (hit === 'timer_start') {
       if (s.timerRunning) {
-        if (s.timerLastTick) {
-          var e2 = Math.floor((Date.now() - s.timerLastTick) / 1000);
-          s.timerRemaining = Math.max(0, s.timerRemaining - e2);
-        }
-        s.timerRunning = false;
-        s.timerLastTick = null;
-        env.cancelTimers();
+        timerStop(env, s, true);
       } else if (s.timerRemaining > 0) {
-        s.timerRunning = true;
-        s.timerLastTick = Date.now();
-        env.timer(1000);
+        timerStart(env, s, s.timerRemaining);
       } else {
         var secs = timerDigitsToSecs(s.timerDigits);
         if (secs > 0) {
           s.timerTotal = secs;
-          s.timerRemaining = secs;
-          s.timerRunning = true;
-          s.timerLastTick = Date.now();
-          env.timer(1000);
+          timerStart(env, s, secs);
         }
       }
       return true;
     }
     if (hit === 'timer_reset') {
-      s.timerRunning = false;
-      s.timerRemaining = 0;
-      s.timerLastTick = null;
-      s.timerTotal = 0;
-      s.timerDigits = '';
-      env.cancelTimers();
+      timerStop(env, s, false);
       return true;
     }
     if (hit && hit.indexOf('tpreset_') === 0 && !s.timerRunning) {
@@ -1038,10 +1097,7 @@ module.exports = {
         var startSecs = timerDigitsToSecs(s.timerDigits);
         if (startSecs > 0) {
           s.timerTotal = startSecs;
-          s.timerRemaining = startSecs;
-          s.timerRunning = true;
-          s.timerLastTick = Date.now();
-          env.timer(1000);
+          timerStart(env, s, startSecs);
         }
         return true;
       }
@@ -1053,7 +1109,7 @@ module.exports = {
     var s = env.state;
     var input = env.input || {};
     var a = s.alarmRinging;
-    if (input.hit === 'alarm_snooze') {
+    if (input.hit === 'alarm_snooze' && !(a && a.timer)) {
       s.snoozeAlarm = a;
       s.snoozeAt = Date.now() + 5 * 60 * 1000;
       s.alarmRinging = null;
@@ -1088,6 +1144,13 @@ module.exports = {
     // An OS alarm that launched/foregrounded us hands off via env.consumeAlarmFire()
     // ("HH:MM"). Ring it and re-arm that alarm for tomorrow (setAlarmClock is one-shot).
     var fired = env.consumeAlarmFire && env.consumeAlarmFire();
+    if (fired === 'timer') {
+      // The countdown's OS alarm woke us. Finish the timer if our own tick
+      // has not already; a stale fire after a reset just gets dropped.
+      if (s.timerRunning) timerFinish(env, s);
+      fired = null;
+    }
+    tickTimer(env, s);
     if (fired) {
       var parts = fired.split(':');
       var fh = parseInt(parts[0], 10), fm = parseInt(parts[1], 10);

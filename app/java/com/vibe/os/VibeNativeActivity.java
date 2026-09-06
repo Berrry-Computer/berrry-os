@@ -1,5 +1,6 @@
 package com.vibe.os;
 
+import android.app.DownloadManager;
 import android.app.KeyguardManager;
 import android.app.NativeActivity;
 import android.app.role.RoleManager;
@@ -8,6 +9,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.database.Cursor;
+import android.net.Uri;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,6 +21,7 @@ import android.text.InputType;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
+import java.io.File;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Path;
@@ -482,6 +486,77 @@ public class VibeNativeActivity extends NativeActivity {
             startService(i);
         } catch (Throwable t) {
             Log.w(TAG, "agentRunnerStop failed", t);
+        }
+    }
+
+
+    /* ---- Background downloads (system DownloadManager) ----
+     *
+     * Called from JS via env.jni.call(getActivity(), "downloadStart",
+     * "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J", [url, destPath, title]).
+     * The OS downloads to destPath (must be on external storage, e.g. under
+     * /sdcard/berry-os/vibe/data/) with its own notification, so it keeps going
+     * with the screen off and after this process dies. Returns the download id,
+     * or -1. JS polls downloadQuery(id) -> "status|bytes|total|reason" where
+     * status is pending|running|paused|done|failed|gone. */
+    public long downloadStart(String url, String destPath, String title) {
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) return -1;
+            File dest = new File(destPath);
+            File dir = dest.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            if (dest.exists()) dest.delete();
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            req.setDestinationUri(Uri.fromFile(dest));
+            req.setTitle(title != null ? title : dest.getName());
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
+            req.setAllowedOverMetered(true);
+            req.setAllowedOverRoaming(true);
+            return dm.enqueue(req);
+        } catch (Throwable t) {
+            Log.w(TAG, "downloadStart failed: " + url, t);
+            return -1;
+        }
+    }
+
+    public String downloadQuery(long id) {
+        Cursor c = null;
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) return "gone|0|0|0";
+            c = dm.query(new DownloadManager.Query().setFilterById(id));
+            if (c == null || !c.moveToFirst()) return "gone|0|0|0";
+            int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            long bytes = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+            long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+            int reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+            String status;
+            switch (st) {
+                case DownloadManager.STATUS_PENDING: status = "pending"; break;
+                case DownloadManager.STATUS_RUNNING: status = "running"; break;
+                case DownloadManager.STATUS_PAUSED: status = "paused"; break;
+                case DownloadManager.STATUS_SUCCESSFUL: status = "done"; break;
+                case DownloadManager.STATUS_FAILED: status = "failed"; break;
+                default: status = "pending";
+            }
+            return status + "|" + bytes + "|" + total + "|" + reason;
+        } catch (Throwable t) {
+            Log.w(TAG, "downloadQuery failed", t);
+            return "gone|0|0|0";
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    /* Cancel (and delete the partial file of) a download. Also the way to
+     * forget a finished entry, so the manager's list does not grow forever. */
+    public void downloadCancel(long id) {
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm != null) dm.remove(id);
+        } catch (Throwable t) {
+            Log.w(TAG, "downloadCancel failed", t);
         }
     }
 
