@@ -1,6 +1,6 @@
 // Heroes of Might and Paper — a Heroes-of-Might-and-Magic-lite for e-ink.
 // A paper-craft world: roam the adventure map, grab gold, recruit paper
-// creatures at your keep, and fight tactical stack battles on a grid.
+// creatures at your keep, and fight tactical stack battles on a hex grid.
 // Beat the enemy keep to win. Pure ctx drawing, portable (no android APIs).
 
 // ── Creatures ──────────────────────────────────────────────────────────
