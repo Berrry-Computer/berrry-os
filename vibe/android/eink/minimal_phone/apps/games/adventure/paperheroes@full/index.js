@@ -106,6 +106,47 @@ function hexAtPoint(env, s, tx, ty) {
   }
   return null;
 }
+// Adventure-map hex layout (MCOLS x MROWS, pointy-top odd-r) — mirrors
+// battleLayout so render and hit-testing share the same geometry.
+function mapLayout(env, y) {
+  var W = env.w, H = env.h;
+  var gridTop = y + FONT.small + GAP;
+  var barY = H - uiFooterBottomPad(env) - 56;
+  var msgY = barY - FONT.small - 6;
+  var availH = msgY - gridTop - GAP;
+  var cellW = (W - PAD * 2) / (MCOLS + 0.5);
+  var cellH = availH / (0.75 * (MROWS - 1) + 1);
+  var cell = Math.floor(Math.min(cellW, cellH));
+  if (cell < 20) cell = 20;
+  var hrow = Math.round(cell * 0.75);
+  var gw = MCOLS * cell + Math.floor(cell / 2);
+  var gh = (MROWS - 1) * hrow + cell;
+  return { cell: cell, hrow: hrow, gw: gw, gh: gh,
+           gx: Math.floor((W - gw) / 2), gy: gridTop, barY: barY, msgY: msgY };
+}
+function hexAtPointMap(env, s, tx, ty) {
+  var y = (s.mapHdrY != null) ? s.mapHdrY : estHdrY(env);
+  var L = mapLayout(env, y);
+  for (var r = 0; r < MROWS; r++) for (var c = 0; c < MCOLS; c++) {
+    var tl = hexTopLeft(L, c, r);
+    if (inHex(tx - tl.x, ty - tl.y, L.cell)) return { c: c, r: r };
+  }
+  return null;
+}
+// Pick a hex neighbor from an arrow-key direction (best match by pixel angle).
+function hexStep(s, dc, dr) {
+  var h = s.hero, nb = hNeighbors(h.c, h.r);
+  var best = null, bestScore = -1e9;
+  for (var i = 0; i < 6; i++) {
+    var nc = nb[i][0], nr = nb[i][1];
+    // approximate pixel direction of this neighbor (odd-r): x by col+parity, y by row
+    var vx = (nc + (nr & 1) * 0.5) - (h.c + (h.r & 1) * 0.5);
+    var vy = (nr - h.r) * 0.75;
+    var score = vx * dc + vy * dr;
+    if (score > bestScore) { bestScore = score; best = [nc, nr]; }
+  }
+  return best;
+}
 
 // ── Army helpers (garrison = [{cid,count}], count>0) ─────────────────────
 function armyAdd(army, cid, n) {
@@ -169,7 +210,7 @@ function terrainBlocked(s, c, r) {
 // ── Map interaction ──────────────────────────────────────────────────────
 function tryMove(s, c, r) {
   var h = s.hero;
-  if (cellDist(h.c, h.r, c, r) !== 1) return false;         // must be adjacent
+  if (!hAdjacent(h.c, h.r, c, r)) return false;             // must be adjacent (hex)
   if (terrainBlocked(s, c, r)) { s.msg = 'Blocked terrain.'; return true; }
   if (h.mp <= 0) { s.msg = 'Out of moves — End Day.'; return true; }
 
@@ -538,62 +579,56 @@ function drawMapScreen(ctx, env, s, W, H) {
   ctx.setFont(FONT.small);
   var info = 'Day ' + s.day + '   Moves ' + s.hero.mp + '   Gold ' + s.gold + '   Army ' + armyCount(s.army);
   ctx.fillText(info, PAD, y + 2);
-  var mapTop = y + FONT.small + GAP;
+  s.mapHdrY = y;                  // publish for hit-testing
 
-  // bottom bar reserved
-  var barH = 56, barY = H - uiFooterBottomPad(env) - barH;
-  var msgY = barY - FONT.small - 6;
-
-  var availH = msgY - mapTop - GAP;
-  var cell = Math.floor(Math.min((W - PAD * 2) / MCOLS, availH / MROWS));
-  if (cell < 20) cell = 20;
-  var gw = cell * MCOLS, gh = cell * MROWS;
-  var gx = Math.floor((W - gw) / 2), gy = mapTop;
+  var L = mapLayout(env, y);
+  var cell = L.cell, barY = L.barY, msgY = L.msgY;
+  // one big zone; hexes are point-tested (their bounding boxes overlap)
+  env.hitZone(L.gx, L.gy, L.gw, L.gh, 'mgrid');
 
   // grid + terrain
   for (var r = 0; r < MROWS; r++) {
     for (var c = 0; c < MCOLS; c++) {
-      var x = gx + c * cell, ty = gy + r * cell;
+      var tl = hexTopLeft(L, c, r);
+      var x = tl.x, ty = tl.y;
       ctx.setColor('#000000');
-      ctx.setLineWidth(1);
-      ctx.strokeRect(x, ty, cell, cell);
+      strokeHex(ctx, x, ty, cell, 1);
       var t = s.map[r * MCOLS + c];
       var mx = x + cell / 2, my = ty + cell / 2;
       if (t === TREE) { // triangle tree
-        ctx.fillPolygon([mx, ty + cell * 0.2, x + cell * 0.2, ty + cell * 0.8, x + cell * 0.8, ty + cell * 0.8]);
+        ctx.fillPolygon([mx, ty + cell * 0.24, x + cell * 0.24, ty + cell * 0.76, x + cell * 0.76, ty + cell * 0.76]);
       } else if (t === ROCK) {
-        ctx.fillCircle(mx, my, cell * 0.28);
+        ctx.fillCircle(mx, my, cell * 0.26);
       } else if (t === WATER) {
         ctx.setLineWidth(2);
-        ctx.drawLine(x + cell * 0.2, my, x + cell * 0.8, my);
-        ctx.drawLine(x + cell * 0.25, my + cell * 0.22, x + cell * 0.75, my + cell * 0.22);
+        ctx.drawLine(x + cell * 0.24, my, x + cell * 0.76, my);
+        ctx.drawLine(x + cell * 0.28, my + cell * 0.2, x + cell * 0.72, my + cell * 0.2);
         ctx.setLineWidth(1);
       }
-      env.hitZone(x, ty, cell, cell, 'mc:' + c + ':' + r);
     }
   }
 
   // home keep
   var hk = s.home;
-  var hx = gx + hk.c * cell, hy = gy + hk.r * cell;
-  drawKeep(ctx, hx, hy, cell, false);
+  var hktl = hexTopLeft(L, hk.c, hk.r);
+  drawKeep(ctx, hktl.x, hktl.y, cell, false);
 
   // objects
   for (var i = 0; i < s.objs.length; i++) {
     var o = s.objs[i];
-    var ox = gx + o.c * cell, oy = gy + o.r * cell;
+    var otl = hexTopLeft(L, o.c, o.r);
+    var ox = otl.x, oy = otl.y;
     var cxm = ox + cell / 2, cym = oy + cell / 2;
     ctx.setColor('#000000');
     if (o.kind === 'gold' || o.kind === 'chest') {
       ctx.setFont(Math.floor(cell * 0.5));
-      var g = o.kind === 'gold' ? '$' : '☗';
       var gm = ctx.measureText(o.kind === 'gold' ? '$' : 'C');
       ctx.fillText(o.kind === 'gold' ? '$' : 'C', cxm - gm.width / 2, cym - cell * 0.28);
     } else if (o.kind === 'den') {
       ctx.setFont(Math.floor(cell * 0.42));
       var dm = ctx.measureText('w');
       ctx.fillText('w', cxm - dm.width / 2, cym - cell * 0.24);
-      ctx.setLineWidth(2); ctx.strokeRect(ox + 3, oy + 3, cell - 6, cell - 6); ctx.setLineWidth(1);
+      ctx.setLineWidth(2); strokeHex(ctx, ox + 3, oy + 3, cell - 6, 2); ctx.setLineWidth(1);
     } else if (o.kind === 'mon') {
       var mch = CR[o.army[0].cid].ch;
       drawGlyphToken(ctx, cxm, cym, Math.floor(cell * 0.36), mch, o.army[0].count, false);
@@ -604,19 +639,18 @@ function drawMapScreen(ctx, env, s, W, H) {
 
   // hero
   var h = s.hero;
-  var hxx = gx + h.c * cell, hyy = gy + h.r * cell;
-  drawHeroToken(ctx, hxx + cell / 2, hyy + cell / 2, cell * 0.4);
-  // highlight adjacent reachable tiles
+  var htl = hexTopLeft(L, h.c, h.r);
+  drawHeroToken(ctx, htl.x + cell / 2, htl.y + cell / 2, cell * 0.4);
+  // highlight adjacent reachable hexes
   if (h.mp > 0) {
-    ctx.setLineWidth(3);
-    for (var dc = -1; dc <= 1; dc++) for (var dr = -1; dr <= 1; dr++) {
-      if (!dc && !dr) continue;
-      var nc = h.c + dc, nr = h.r + dr;
+    var nb = hNeighbors(h.c, h.r);
+    for (var k = 0; k < 6; k++) {
+      var nc = nb[k][0], nr = nb[k][1];
       if (nc < 0 || nc >= MCOLS || nr < 0 || nr >= MROWS) continue;
       if (terrainBlocked(s, nc, nr)) continue;
-      ctx.strokeRect(gx + nc * cell + 2, gy + nr * cell + 2, cell - 4, cell - 4);
+      var ntl = hexTopLeft(L, nc, nr);
+      strokeHex(ctx, ntl.x, ntl.y, cell, 3);
     }
-    ctx.setLineWidth(1);
   }
 
   // message
@@ -804,14 +838,17 @@ function mapInput(env, s) {
   if (hit === 'newgame' || key === 'n') { newGame(env); return claimed(); }
   if (hit === 'endday') { endDay(s); return claimed(); }
   if (hit === 'entertown') { s.recruitAt = 'home'; s.screen = 'town'; s.msg = ''; return claimed(); }
-  if (hit && hit.indexOf('mc:') === 0) {
-    var p = hit.split(':'); tryMove(s, parseInt(p[1], 10), parseInt(p[2], 10)); return claimed();
+  if (hit === 'mgrid') {
+    var t = env.input.touch;
+    var cell = hexAtPointMap(env, s, t.x, t.y);
+    if (cell) { tryMove(s, cell.c, cell.r); return claimed(); }
+    return false;
   }
-  // arrow keys move too
+  // arrow keys step to the nearest hex neighbor in that direction
   var dc = 0, dr = 0;
   if (key === 'ArrowUp') dr = -1; else if (key === 'ArrowDown') dr = 1;
   else if (key === 'ArrowLeft') dc = -1; else if (key === 'ArrowRight') dc = 1;
-  if (dc || dr) { tryMove(s, s.hero.c + dc, s.hero.r + dr); return claimed(); }
+  if (dc || dr) { var st = hexStep(s, dc, dr); if (st) tryMove(s, st[0], st[1]); return claimed(); }
   return false;
 }
 
@@ -900,3 +937,5 @@ module.exports = {
     else drawMapScreen(ctx, env, s, W, H);
   }
 };
+
+// probe2
