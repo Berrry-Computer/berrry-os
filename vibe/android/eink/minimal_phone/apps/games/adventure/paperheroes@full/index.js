@@ -35,7 +35,7 @@ function randInt(s, a, b) { return a + (rnd(s) % (b - a + 1)); }
 
 function cellDist(c1, r1, c2, r2) { return Math.max(Math.abs(c1 - c2), Math.abs(r1 - r2)); }
 
-// ── Hex math (pointy-top, odd-r offset) — battlefield only ───────────────
+// ── Hex math (pointy-top, odd-r offset) — adventure map + battlefield ─────
 // Pointy-top hexagon inscribed in the [sx,sx+sz] x [sy,sy+sz] box.
 function hexPts(sx, sy, sz) {
   var hw = sz * 0.5, q = sz * 0.25;
@@ -939,3 +939,4 @@ module.exports = {
 };
 
 // probe2
+
