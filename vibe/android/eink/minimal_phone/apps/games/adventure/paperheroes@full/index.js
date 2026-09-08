@@ -114,17 +114,21 @@ function mapLayout(env, y) {
   var barY = H - uiFooterBottomPad(env) - 56;
   var msgY = barY - FONT.small - 6;
   var availH = msgY - gridTop - GAP;
-  // Width and height sized independently so the grid fills both axes; the map
-  // is wide (12 cols) so hexes end up a touch taller than wide, which is fine.
-  var hexW = Math.floor((W - PAD * 2) / (MCOLS + 0.5));
-  var hexH = Math.floor(availH / (0.75 * (MROWS - 1) + 1));
-  if (hexW < 20) hexW = 20;
-  if (hexH < 20) hexH = 20;
+  // Regular pointy-top hexagons: width = (sqrt3/2)*height. Fit to whichever
+  // axis is tighter (12 wide cols make width the limit here), keep the ratio,
+  // then center the grid vertically so leftover space is balanced, not stretched.
+  var R = 0.8660254;
+  var hFromW = ((W - PAD * 2) / (MCOLS + 0.5)) / R;
+  var hFromH = availH / (0.75 * (MROWS - 1) + 1);
+  var hexH = Math.floor(Math.min(hFromW, hFromH));
+  if (hexH < 24) hexH = 24;
+  var hexW = Math.floor(R * hexH);
   var vrow = Math.round(hexH * 0.75);
   var gw = MCOLS * hexW + Math.floor(hexW / 2);
   var gh = (MROWS - 1) * vrow + hexH;
+  var gy = gridTop + Math.max(0, Math.floor((availH - gh) / 2));
   return { hexW: hexW, hexH: hexH, vrow: vrow, gw: gw, gh: gh,
-           gx: Math.floor((W - gw) / 2), gy: gridTop, barY: barY, msgY: msgY };
+           gx: Math.floor((W - gw) / 2), gy: gy, barY: barY, msgY: msgY };
 }
 function mapTopLeft(L, col, row) {
   return { x: L.gx + col * L.hexW + ((row & 1) ? Math.floor(L.hexW / 2) : 0), y: L.gy + row * L.vrow };
@@ -965,4 +969,5 @@ module.exports = {
 };
 
 // probe2
+
 
