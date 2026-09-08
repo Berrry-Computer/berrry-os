@@ -114,24 +114,50 @@ function mapLayout(env, y) {
   var barY = H - uiFooterBottomPad(env) - 56;
   var msgY = barY - FONT.small - 6;
   var availH = msgY - gridTop - GAP;
-  var cellW = (W - PAD * 2) / (MCOLS + 0.5);
-  var cellH = availH / (0.75 * (MROWS - 1) + 1);
-  var cell = Math.floor(Math.min(cellW, cellH));
-  if (cell < 20) cell = 20;
-  var hrow = Math.round(cell * 0.75);
-  var gw = MCOLS * cell + Math.floor(cell / 2);
-  var gh = (MROWS - 1) * hrow + cell;
-  return { cell: cell, hrow: hrow, gw: gw, gh: gh,
+  // Width and height sized independently so the grid fills both axes; the map
+  // is wide (12 cols) so hexes end up a touch taller than wide, which is fine.
+  var hexW = Math.floor((W - PAD * 2) / (MCOLS + 0.5));
+  var hexH = Math.floor(availH / (0.75 * (MROWS - 1) + 1));
+  if (hexW < 20) hexW = 20;
+  if (hexH < 20) hexH = 20;
+  var vrow = Math.round(hexH * 0.75);
+  var gw = MCOLS * hexW + Math.floor(hexW / 2);
+  var gh = (MROWS - 1) * vrow + hexH;
+  return { hexW: hexW, hexH: hexH, vrow: vrow, gw: gw, gh: gh,
            gx: Math.floor((W - gw) / 2), gy: gridTop, barY: barY, msgY: msgY };
+}
+function mapTopLeft(L, col, row) {
+  return { x: L.gx + col * L.hexW + ((row & 1) ? Math.floor(L.hexW / 2) : 0), y: L.gy + row * L.vrow };
 }
 function hexAtPointMap(env, s, tx, ty) {
   var y = (s.mapHdrY != null) ? s.mapHdrY : estHdrY(env);
   var L = mapLayout(env, y);
   for (var r = 0; r < MROWS; r++) for (var c = 0; c < MCOLS; c++) {
-    var tl = hexTopLeft(L, c, r);
-    if (inHex(tx - tl.x, ty - tl.y, L.cell)) return { c: c, r: r };
+    var tl = mapTopLeft(L, c, r);
+    if (inHexWH(tx - tl.x, ty - tl.y, L.hexW, L.hexH)) return { c: c, r: r };
   }
   return null;
+}
+// Rectangular-box hex variants (independent width w / height h) so the
+// adventure map can stretch hexes to fill the screen instead of being boxed
+// square (12 wide columns would otherwise leave the lower half empty).
+function hexPtsWH(sx, sy, w, h) {
+  var hw = w * 0.5, q = h * 0.25;
+  return [sx + hw, sy, sx + w, sy + q, sx + w, sy + h - q,
+          sx + hw, sy + h, sx, sy + h - q, sx, sy + q];
+}
+function inHexWH(lx, ly, w, h) {
+  var hw = w * 0.5, q = h * 0.25, sl = q / hw;
+  if (lx < 0 || lx > w || ly < 0 || ly > h) return false;
+  if (lx < hw) { if (ly < q - sl * lx) return false; if (ly > h - q + sl * lx) return false; }
+  else { if (ly < sl * (lx - hw)) return false; if (ly > h - sl * (lx - hw)) return false; }
+  return true;
+}
+function strokeHexWH(ctx, sx, sy, w, h, lw) {
+  var p = hexPtsWH(sx, sy, w, h);
+  ctx.setLineWidth(lw || 2);
+  for (var i = 0; i < 6; i++) { var a = i * 2, b = ((i + 1) % 6) * 2; ctx.drawLine(p[a], p[a + 1], p[b], p[b + 1]); }
+  ctx.setLineWidth(1);
 }
 // Pick a hex neighbor from an arrow-key direction (best match by pixel angle).
 function hexStep(s, dc, dr) {
@@ -582,27 +608,28 @@ function drawMapScreen(ctx, env, s, W, H) {
   s.mapHdrY = y;                  // publish for hit-testing
 
   var L = mapLayout(env, y);
-  var cell = L.cell, barY = L.barY, msgY = L.msgY;
+  var hexW = L.hexW, hexH = L.hexH, sz = Math.min(hexW, hexH);
+  var barY = L.barY, msgY = L.msgY;
   // one big zone; hexes are point-tested (their bounding boxes overlap)
   env.hitZone(L.gx, L.gy, L.gw, L.gh, 'mgrid');
 
   // grid + terrain
   for (var r = 0; r < MROWS; r++) {
     for (var c = 0; c < MCOLS; c++) {
-      var tl = hexTopLeft(L, c, r);
+      var tl = mapTopLeft(L, c, r);
       var x = tl.x, ty = tl.y;
       ctx.setColor('#000000');
-      strokeHex(ctx, x, ty, cell, 1);
+      strokeHexWH(ctx, x, ty, hexW, hexH, 1);
       var t = s.map[r * MCOLS + c];
-      var mx = x + cell / 2, my = ty + cell / 2;
+      var mx = x + hexW / 2, my = ty + hexH / 2;
       if (t === TREE) { // triangle tree
-        ctx.fillPolygon([mx, ty + cell * 0.24, x + cell * 0.24, ty + cell * 0.76, x + cell * 0.76, ty + cell * 0.76]);
+        ctx.fillPolygon([mx, my - sz * 0.28, mx - sz * 0.28, my + sz * 0.26, mx + sz * 0.28, my + sz * 0.26]);
       } else if (t === ROCK) {
-        ctx.fillCircle(mx, my, cell * 0.26);
+        ctx.fillCircle(mx, my, sz * 0.26);
       } else if (t === WATER) {
         ctx.setLineWidth(2);
-        ctx.drawLine(x + cell * 0.24, my, x + cell * 0.76, my);
-        ctx.drawLine(x + cell * 0.28, my + cell * 0.2, x + cell * 0.72, my + cell * 0.2);
+        ctx.drawLine(mx - sz * 0.28, my, mx + sz * 0.28, my);
+        ctx.drawLine(mx - sz * 0.24, my + sz * 0.22, mx + sz * 0.24, my + sz * 0.22);
         ctx.setLineWidth(1);
       }
     }
@@ -610,37 +637,36 @@ function drawMapScreen(ctx, env, s, W, H) {
 
   // home keep
   var hk = s.home;
-  var hktl = hexTopLeft(L, hk.c, hk.r);
-  drawKeep(ctx, hktl.x, hktl.y, cell, false);
+  var hktl = mapTopLeft(L, hk.c, hk.r);
+  drawKeep(ctx, hktl.x + hexW / 2 - sz / 2, hktl.y + hexH / 2 - sz / 2, sz, false);
 
   // objects
   for (var i = 0; i < s.objs.length; i++) {
     var o = s.objs[i];
-    var otl = hexTopLeft(L, o.c, o.r);
-    var ox = otl.x, oy = otl.y;
-    var cxm = ox + cell / 2, cym = oy + cell / 2;
+    var otl = mapTopLeft(L, o.c, o.r);
+    var cxm = otl.x + hexW / 2, cym = otl.y + hexH / 2;
     ctx.setColor('#000000');
     if (o.kind === 'gold' || o.kind === 'chest') {
-      ctx.setFont(Math.floor(cell * 0.5));
+      ctx.setFont(Math.floor(sz * 0.5));
       var gm = ctx.measureText(o.kind === 'gold' ? '$' : 'C');
-      ctx.fillText(o.kind === 'gold' ? '$' : 'C', cxm - gm.width / 2, cym - cell * 0.28);
+      ctx.fillText(o.kind === 'gold' ? '$' : 'C', cxm - gm.width / 2, cym - sz * 0.28);
     } else if (o.kind === 'den') {
-      ctx.setFont(Math.floor(cell * 0.42));
+      ctx.setFont(Math.floor(sz * 0.42));
       var dm = ctx.measureText('w');
-      ctx.fillText('w', cxm - dm.width / 2, cym - cell * 0.24);
-      ctx.setLineWidth(2); strokeHex(ctx, ox + 3, oy + 3, cell - 6, 2); ctx.setLineWidth(1);
+      ctx.fillText('w', cxm - dm.width / 2, cym - sz * 0.24);
+      ctx.setLineWidth(2); strokeHexWH(ctx, otl.x + 3, otl.y + 3, hexW - 6, hexH - 6, 2); ctx.setLineWidth(1);
     } else if (o.kind === 'mon') {
       var mch = CR[o.army[0].cid].ch;
-      drawGlyphToken(ctx, cxm, cym, Math.floor(cell * 0.36), mch, o.army[0].count, false);
+      drawGlyphToken(ctx, cxm, cym, Math.floor(sz * 0.36), mch, o.army[0].count, false);
     } else if (o.kind === 'enemy') {
-      drawKeep(ctx, ox, oy, cell, true);
+      drawKeep(ctx, cxm - sz / 2, cym - sz / 2, sz, true);
     }
   }
 
   // hero
   var h = s.hero;
-  var htl = hexTopLeft(L, h.c, h.r);
-  drawHeroToken(ctx, htl.x + cell / 2, htl.y + cell / 2, cell * 0.4);
+  var htl = mapTopLeft(L, h.c, h.r);
+  drawHeroToken(ctx, htl.x + hexW / 2, htl.y + hexH / 2, sz * 0.4);
   // highlight adjacent reachable hexes
   if (h.mp > 0) {
     var nb = hNeighbors(h.c, h.r);
@@ -648,8 +674,8 @@ function drawMapScreen(ctx, env, s, W, H) {
       var nc = nb[k][0], nr = nb[k][1];
       if (nc < 0 || nc >= MCOLS || nr < 0 || nr >= MROWS) continue;
       if (terrainBlocked(s, nc, nr)) continue;
-      var ntl = hexTopLeft(L, nc, nr);
-      strokeHex(ctx, ntl.x, ntl.y, cell, 3);
+      var ntl = mapTopLeft(L, nc, nr);
+      strokeHexWH(ctx, ntl.x, ntl.y, hexW, hexH, 3);
     }
   }
 
