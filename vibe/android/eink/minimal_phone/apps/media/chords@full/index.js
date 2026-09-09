@@ -1241,6 +1241,17 @@ var PROGS = [
     style: { stagger: 0.02, ring: 1.7, decay: 3.4, amp: 0.6, bassAmp: 0.42, bassRing: 0.5, arpAmp: 0.2, arpRing: 1.0, accents: [1.26, 0.84, 1.04, 0.9, 0.82, 1.06, 0.9, 1.0] },
     chords: ['Em', 'D', 'C', 'G'],
     notes: 'Visions of Atlantis. i-VII-VI-III. Album key Ebm (tune 1/2 step down).'
+  },
+  {
+    // Metallica, "Master of Puppets" (1986). Key Em, standard tuning, all
+    // downpicked palm-muted power chords ~212 bpm. The main riff pedals E5 and
+    // descends E-D-C#-C; dropping the unshapeable C#5, these open shapes trace
+    // the i-VII-VI-V skeleton that resolves on the B cadence.
+    name: 'Master of Puppets',
+    key: 'Em', bpm: 212, pattern: 'dddDdddD',   // relentless downpicked chug
+    style: { stagger: 0.005, ring: 0.42, mutedRing: 0.07, decay: 10, mutedDecay: 26, amp: 0.62, bassAmp: 0.48, bassRing: 0.28, mutedAmp: 0.46, accents: [1.36, 0.66, 0.72, 1.1, 1.28, 0.66, 0.72, 1.06] },
+    chords: ['Em', 'D', 'C', 'B'],
+    notes: 'Metallica. i-VII-VI-V in Em. Downpicked, ~212 bpm.'
   }
 ];
 
