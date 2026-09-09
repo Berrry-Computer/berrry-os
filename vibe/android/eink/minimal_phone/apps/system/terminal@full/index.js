@@ -3,6 +3,7 @@
 
 var android = require('./_android.js');
 var inlineW = require('./_inline_widgets.js');
+var jobs = require('./_jobs.js');
 
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
@@ -112,17 +113,17 @@ function findUrls(screen) {
 //   vibe://<spec>?<params>  line and render the real widget inline.
 // Detection + render live in _inline_widgets.js so the testbed harness can
 // exercise the same code with a synthetic screen.
-// Renders inline widgets and modal launch-chips. Returns the modal placement
-// {spec, params} tapped this frame (or null) so the caller can open it.
+// Renders inline widgets and modal launch-chips (draw-only; chip taps are
+// handled by openModalHit in onInput).
 function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
-    if (!screen) return null;
+    if (!screen) return;
     ctx.setFont(TERM_FONT, 'mono');
     var m = ctx.measureText('M');
     var cellH = m.height + TERM_CELL_LEAD;
     var geom = { x: x, y: y, w: w, h: h, cellH: cellH, tab: tab };
 
     inlineW.renderInlineWidgets(ctx, env, screen.lines, geom);
-    return inlineW.renderModalChips(ctx, env, screen.lines, geom);
+    inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }
 
 function openUrl(env, url) {
@@ -169,6 +170,7 @@ var CODEX_SESSIONS_DIR = '/data/data/com.vibe.os/files/home/.codex/sessions';
 var KINDLE_ALPINE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-alpine-shell';
 var KINDLE_CODEX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-codex-shell';
 var KINDLE_CLAUDE_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-claude-shell';
+var KINDLE_FX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-fx-shell';
 var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
@@ -183,9 +185,10 @@ var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
 var AGENT_DETECT_MS = 60000;
 var AGENT_DETECT_SCAN_MS = 1500;
 var AGENT_STATUS_WRITE_MS = 2500;
-// Re-heartbeat the native keepalive service at least this often while an agent
-// is alive, so its 90s watchdog never trips while the terminal is still ticking.
-var AGENT_RUNNER_HEARTBEAT_MS = 30000;
+// Re-publish each live agent tab's job at least this often. service.jobs drops
+// an agent job not refreshed within 90s (the terminal stopped rendering, so
+// nobody knows if the agent is still there) and owns the native keepalive.
+var AGENT_JOB_HEARTBEAT_MS = 30000;
 var TERMINAL_PAGER_MIN_H = 900;
 
 function isKindleTerminal(env) {
@@ -536,29 +539,46 @@ function agentTrackName(provider, id, tab) {
     return provider.toUpperCase() + (shortId ? ' ' + shortId : ' tab ' + tab);
 }
 
-// Drive the native AgentRunnerService (foreground notification + partial wake
-// lock) off the same detection. `foreground` = any local agent tab is alive;
-// `wake` = at least one is actively working. Debounced: only re-hits native on
-// a state change or every AGENT_RUNNER_HEARTBEAT_MS to feed the service
-// watchdog. No-op when env.jni is unavailable (testbed / older native).
-function syncAgentRunner(env, foreground, wake, statusStr) {
-    if (!env.jni || !env.jni.getActivity || !env.jni.call) return;
-    var now = Date.now();
-    var key = foreground ? (wake ? 'wake' : 'fg') : 'off';
-    var lastKey = env.cache('agentRunnerLastKey');
-    var lastAt = env.cache('agentRunnerLastAt') || 0;
-    var changed = key !== lastKey;
-    if (!changed && (key === 'off' || now - lastAt < AGENT_RUNNER_HEARTBEAT_MS)) return;
+// Age since the tab's screen last changed, as the job strip shows it ("4m").
+function agentJobAge(sinceMs, now) {
+    var sec = Math.max(0, Math.floor((now - sinceMs) / 1000));
+    if (sec < 60) return sec + 's';
+    if (sec < 3600) return Math.floor(sec / 60) + 'm';
+    return Math.floor(sec / 3600) + 'h';
+}
 
-    var activity = env.jni.getActivity();
-    if (foreground) {
-        env.jni.call(activity, 'agentRunnerSync', '(ZLjava/lang/String;)V',
-            [!!wake, statusStr || 'Agent running'], function () {});
-    } else if (lastKey && lastKey !== 'off') {
-        env.jni.call(activity, 'agentRunnerStop', '()V', [], function () {});
+// One background job per live agent tab (docs/background-jobs.md). service.jobs
+// reads these to drive the foreground service + wake lock; the launcher strip
+// and app.jobs display them. Debounced per tab: re-set on a state change or
+// every AGENT_JOB_HEARTBEAT_MS so the service's staleness check stays fed.
+function publishAgentJobs(env, tracks, now) {
+    if (!env.cacheShared) return;
+    var seen = {};
+    for (var i = 0; i < tracks.length; i++) {
+        var t = tracks[i];
+        var jobId = 'agent:' + t.key;
+        seen[jobId] = true;
+        var age = agentJobAge(t.lastVisibleChange, now);
+        var detail = t.state + ' ' + age;
+        var existing = jobs.get(env, jobId);
+        var stale = !existing || now - (existing.updatedAt || 0) >= AGENT_JOB_HEARTBEAT_MS;
+        if (!stale && existing.meta && existing.meta.agentState === t.state && existing.detail === detail) continue;
+        jobs.set(env, jobId, {
+            kind: 'agent',
+            label: t.provider + ': ' + t.short,
+            detail: detail,
+            progress: null,
+            state: t.state === 'working' ? 'running' : 'waiting',
+            wake: t.state === 'working',
+            owner: 'app.terminal@full()',
+            meta: { tab: t.index, agentState: t.state }
+        });
     }
-    env.cache('agentRunnerLastKey', key);
-    env.cache('agentRunnerLastAt', now);
+    // Tabs whose process is gone: drop their jobs.
+    var mine = jobs.byKind(env, 'agent');
+    for (var j = 0; j < mine.length; j++) {
+        if (!seen[mine[j].id] && mine[j].owner === 'app.terminal@full()') jobs.remove(env, mine[j].id);
+    }
 }
 
 function publishTerminalAgentStatus(env, s, activeTab, frame) {
@@ -584,6 +604,7 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
         var lastChanged = changed || !old.lastChanged ? now : old.lastChanged;
         var state = classifyAgentScreen(text, changed);
         var detail = lastVisibleLine(text);
+        var trackName = agentTrackName(provider, id, tab);
         if (state === 'working') working++;
         else if (state === 'auth') auth++;
         else if (state === 'blocked') blocked++;
@@ -596,7 +617,9 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
             provider: provider,
             session: provider,
             index: tab,
-            name: agentTrackName(provider, id, tab),
+            name: trackName,
+            key: key,
+            short: trackName.indexOf(' ') > 0 ? trackName.slice(trackName.indexOf(' ') + 1) : trackName,
             state: state,
             status: state,
             detail: detail,
@@ -633,12 +656,9 @@ function publishTerminalAgentStatus(env, s, activeTab, frame) {
     }
     env.cache('terminalAgentStatusPrev', nextPrev);
 
-    // Keep the process + CPU alive while a local agent is working (screen-off
-    // stall / LMK-kill fix). status text mirrors the notification body.
-    var statusStr = working > 0
-        ? (working + ' agent' + (working === 1 ? '' : 's') + ' working')
-        : (tracks.length + ' agent' + (tracks.length === 1 ? '' : 's') + ' waiting');
-    syncAgentRunner(env, tracks.length > 0, working > 0, statusStr);
+    // Keepalive moved to service.jobs: it reads these jobs and is the only
+    // caller of agentRunnerSync/agentRunnerStop.
+    publishAgentJobs(env, tracks, now);
 }
 
 function termLooksNewborn(screen) {
@@ -729,23 +749,85 @@ function headerActions(env, s) {
     return acts;
 }
 
-// True when all action buttons fit the header band beside Back + title. Mirrors
-// drawHeader's own metrics (FONT.back labels, 12px h-pad, GAP gaps) so the
-// inline/overflow decision matches what drawHeader would actually lay out.
+// Right edge of the Back chevron + label, using drawHeader's own metrics.
+function headerBackRight(ctx, env) {
+    ctx.setFont(FONT.back);
+    var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+    return PAD + iconSz + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+}
+
+// Header action button height. drawHeader sizes its own action buttons from
+// the font (FONT.back + 14, i.e. 61px at uiScale 2.6) with an unscaled 12px
+// h-pad, which lands under the physical touch minimum on a dense phone. The
+// strip is drawn locally (drawTerminalHeader) so the height follows
+// uiTouchSize and the widths follow measured text.
+function headerActionH(env) {
+    return uiTouchSize(env, 48);
+}
+
+// True when all action buttons fit the header band beside Back + title, using
+// the same buttonWidth() metrics drawTerminalHeader lays out with, so the
+// inline/overflow decision matches what actually gets drawn.
 function headerActionsFit(ctx, env, title, acts) {
     var W = env.w;
-    ctx.setFont(FONT.back);
-    var backW = PAD + FONT.back + Math.floor(GAP / 2) + ctx.measureText('Back').width;
+    var backW = headerBackRight(ctx, env);
     ctx.setFont(FONT.title);
     var titleW = ctx.measureText(title).width;
     ctx.setFont(FONT.back);
-    var apadx = 12, total = 0;
+    var total = 0;
     for (var i = 0; i < acts.length; i++) {
-        total += Math.ceil(ctx.measureText(acts[i].label).width) + apadx * 2;
+        total += buttonWidth(ctx, acts[i].label);
         if (i > 0) total += GAP;
     }
     var avail = (W - PAD) - (backW + GAP + titleW + GAP);
     return total <= avail;
+}
+
+// Back chrome, band and rule still come from stdlib drawHeader; only the right
+// side actions and the title placement beside them are laid out here, so the
+// buttons can carry a real touch-sized height and text-measured width. Returns
+// the content-top y, exactly like drawHeader.
+function drawTerminalHeader(ctx, env, title, acts) {
+    var slot = {};
+    var headerY = drawHeader(ctx, env, title, { titleReserveOnly: true, titleSlot: slot });
+    if (!slot.h) return headerY;  // embedded: drawHeader drew no chrome
+    var W = env.w;
+    var ruleY = headerY - GAP - RULE;          // the band the header owns
+    var ah = Math.min(headerActionH(env), ruleY);
+    var ay = Math.max(0, Math.min(ruleY - ah, Math.round(slot.y + slot.h / 2 - ah / 2)));
+
+    ctx.setFont(FONT.back);
+    var ar = W - PAD;
+    for (var i = 0; i < acts.length; i++) {
+        var act = acts[i];
+        if (!act) continue;
+        var aw = act.icon ? ah : buttonWidth(ctx, act.label);
+        var ax = ar - aw;
+        var ap = pressing(env, ax, ay, aw, ah);
+        ctx.setColor('#000000');
+        if (ap) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
+        if (act.icon) {
+            drawIcon(ctx, act.icon, ax, ay, aw, ah);
+        } else {
+            var am = ctx.measureText(act.label);
+            ctx.fillText(act.label, ax + Math.floor((aw - am.width) / 2),
+                ay + Math.floor((ah - am.height) / 2));
+        }
+        ctx.setColor('#000000');
+        if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
+        ar = ax - GAP;
+    }
+
+    // Title centered in the band left of the strip (drawHeader's rule, redone
+    // here because the strip it reserved is not the one that got drawn).
+    var bandL = headerBackRight(ctx, env) + GAP;  // sets FONT.back, so re-set below
+    ctx.setFont(FONT.title);
+    var bandW = Math.max(0, ar - bandL);
+    var titleText = truncateText(ctx, title, bandW);
+    var tm = ctx.measureText(titleText);
+    ctx.setColor('#000000');
+    ctx.fillText(titleText, bandL + Math.floor((bandW - tm.width) / 2), slot.y);
+    return headerY;
 }
 
 function showTerminalPager(env, s) {
@@ -759,7 +841,14 @@ function showTerminalPager(env, s) {
 function drawHeaderMenu(ctx, env, acts, headerY) {
     var W = env.w;
     env.hitZone(0, 0, W, env.h, 'menu_scrim');
-    var rowH = 52, menuW = 220, pad = GAP;
+    // Rows are touch targets: at least uiTouchSize tall, and wide enough for
+    // the labels at the current scale (600x800 keeps the old 52/220).
+    ctx.setFont(FONT.body);
+    var labelW = 0;
+    for (var mi = 0; mi < acts.length; mi++) labelW = Math.max(labelW, ctx.measureText(acts[mi].label).width);
+    var rowH = Math.max(52, headerActionH(env));
+    var menuW = Math.max(220, Math.ceil(labelW) + PAD * 2);
+    var pad = GAP;
     var menuH = acts.length * rowH + pad * 2;
     var mx = W - PAD - menuW, my = headerY;
     ctx.setColor('#FFFFFF'); ctx.fillRect(mx, my, menuW, menuH);
@@ -846,6 +935,9 @@ function getShell(s, env) {
         }
         if (terminalProfile(env) === 'claude' && fileExists(env, KINDLE_CLAUDE_SHELL)) {
             return KINDLE_CLAUDE_SHELL;
+        }
+        if (terminalProfile(env) === 'fx' && fileExists(env, KINDLE_FX_SHELL)) {
+            return KINDLE_FX_SHELL;
         }
         return fileExists(env, KINDLE_ALPINE_SHELL) ? KINDLE_ALPINE_SHELL : KINDLE_SH;
     }
@@ -1041,7 +1133,14 @@ function openModalHit(env, tab, hit, frame) {
             env.cacheShared('_modalData', { spec: p.spec, params: p.params, tab: tab });
             env.cacheShared('_modalHdr', null);
             env.cacheShared('_modalActionFired', null);
-            env.navigate('app.modal_host@full()', { k: '_modalData' });
+            // Belt-and-suspenders: also pass the payload inline on the navigate
+            // params so modal_host can recover even if the cacheShared read comes
+            // back empty (older builds / no active widget on the write path).
+            // navigate serializes params to ~1KB; a bare spec + small params fit,
+            // and the full copy still rides in cacheShared for the common case.
+            env.navigate('app.modal_host@full()', {
+                k: '_modalData', spec: p.spec, params: p.params, tab: tab
+            });
             return true;
         }
     }
@@ -1315,6 +1414,11 @@ module.exports = {
         // so it dies with the process — exactly when its underlying PTYs do.
         // Old persisted copy (from before env.cache existed) is purged here.
         if (env.state.sessionTabs) delete env.state.sessionTabs;
+        // Touch-only device: the soft keyboard is the ONLY way to type, so
+        // don't leave it hidden behind the menu -- open it with the app.
+        if (env.system && env.system.hardwareKeyboard === false) {
+            env.state.keyboardOpen = true;
+        }
         // On hot reload, terminals survive in C — detect them
         var frame = makeTermFrame();
         var anyAlive = false;
@@ -1377,6 +1481,21 @@ module.exports = {
             if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
             tab = syncTabs(env, s, frame);
             if (!isKindleTerminal(env)) env.timer(100);
+        }
+
+        // --- Remote paste (shell-driven) ---
+        // The clipboard provider publishes {text, ts}; pasting this way avoids
+        // the key-by-key path entirely, which matters for long strings a
+        // program is waiting on (an OAuth code) typed from outside the app.
+        var pasteReq = env.cacheShared ? env.cacheShared('_pasteReq') : null;
+        if (pasteReq && pasteReq.text && pasteReq.ts !== s.lastPasteTs) {
+            s.lastPasteTs = pasteReq.ts;
+            // raw:true writes the bytes straight through, so control characters
+            // (Ctrl-U to clear a line, Enter) act instead of arriving as literal
+            // text inside a bracketed-paste wrapper.
+            if (pasteReq.raw) frameTermWrite(frame, env, pasteReq.text, tab);
+            else frameTermPaste(frame, env, normalizeClipboardPaste(pasteReq.text), tab);
+            env.cacheShared('_pasteReq', null);
         }
 
         // --- Agent session hand-off ---
@@ -1442,14 +1561,14 @@ module.exports = {
         // Normal header bar: Back + title + right actions (New Tab / Reinstall
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
-        var titleBase = terminalProfile(env) === 'codex' ? 'Codex' : 'Term';
+        var profile = terminalProfile(env);
+        var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Term'));
         var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);
         if (!overflow) s.menuOpen = false;
-        var headerY = drawHeader(ctx, env, title, {
-            actions: overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts
-        });
+        var headerY = drawTerminalHeader(ctx, env, title,
+            overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;
