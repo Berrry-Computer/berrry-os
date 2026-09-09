@@ -1230,6 +1230,13 @@ var PROGS = [
     style: { stagger: 0.030, ring: 2.2, decay: 2.5, amp: 0.5, arpSeq: [0, 2, 1, 2, 0, 2, 1, 2], arpOct: 4, arpAmp: 0.36, arpRing: 1.15, arpDecay: 2.4, accents: [1.18, 0.82, 0.8, 0.82, 1.02, 0.78, 0.8, 0.78] },
     chords: ['Am', 'F', 'C', 'G'],
     notes: 'vi-IV-I-V. Cinematic.'
+  },
+  {
+    name: 'Master of Hurricane',
+    key: 'Em', bpm: 200, pattern: 'BdDdBdRd',   // palm-muted gallop + riff fill
+    style: { stagger: 0.006, ring: 0.5, decay: 9, mutedRing: 0.08, mutedDecay: 24, amp: 0.6, bassAmp: 0.46, bassRing: 0.3, mutedAmp: 0.44, riff: [0, 3, 5, 7], riffStep: 0.11, riffAmp: 0.18, riffRing: 0.12, riffDecay: 10, accents: [1.34, 0.7, 1.12, 0.72, 1.24, 0.7, 1.08, 0.72] },
+    chords: ['Em', 'C', 'D', 'B'],
+    notes: 'i-VI-VII-V. Palm-muted thrash. Master!'
   }
 ];
 
