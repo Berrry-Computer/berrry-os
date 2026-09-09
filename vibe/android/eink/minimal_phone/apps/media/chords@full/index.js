@@ -1237,6 +1237,13 @@ var PROGS = [
     style: { stagger: 0.006, ring: 0.5, decay: 9, mutedRing: 0.08, mutedDecay: 24, amp: 0.6, bassAmp: 0.46, bassRing: 0.3, mutedAmp: 0.44, riff: [0, 3, 5, 7], riffStep: 0.11, riffAmp: 0.18, riffRing: 0.12, riffDecay: 10, accents: [1.34, 0.7, 1.12, 0.72, 1.24, 0.7, 1.08, 0.72] },
     chords: ['Em', 'C', 'D', 'B'],
     notes: 'i-VI-VII-V. Palm-muted thrash. Master!'
+  },
+  {
+    name: 'Vision of Atlantis',
+    key: 'Em', bpm: 148, pattern: 'B-DU-DUD',   // epic anthem, ringing power strum
+    style: { stagger: 0.02, ring: 1.7, decay: 3.4, amp: 0.6, bassAmp: 0.42, bassRing: 0.5, arpAmp: 0.2, arpRing: 1.0, accents: [1.26, 0.84, 1.04, 0.9, 0.82, 1.06, 0.9, 1.0] },
+    chords: ['Em', 'C', 'G', 'D'],
+    notes: 'i-VI-III-VII. Symphonic, soaring.'
   }
 ];
 
