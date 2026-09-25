@@ -427,6 +427,7 @@ module.exports = {
       { spec: 'app.solitaire@full()', label: 'Solitaire' },
       { spec: 'app.minesweeper@full()', label: 'Mines' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
+      { spec: 'app.paperheroes@full()', label: 'Paper Heroes' },
       { spec: 'app.simcity@full()', label: 'SimCity' },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps)
       { spec: 'app.manual@full()', label: 'Manual', dev: true },

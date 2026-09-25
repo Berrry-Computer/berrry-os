@@ -69,6 +69,11 @@ module.exports = {
   render: function (ctx, env) {
     var k = env.params && env.params.k;
     var data = (k && env.cacheShared) ? env.cacheShared(k) : null;
+    // Fallback: the terminal also passes {spec, params, tab} inline on the
+    // navigate params, so recover from there if the cacheShared read is empty.
+    if ((!data || !data.spec) && env.params && env.params.spec) {
+      data = { spec: env.params.spec, params: env.params.params || {}, tab: env.params.tab };
+    }
 
     function cleanup() { cleanupKeys(env, k); }
 

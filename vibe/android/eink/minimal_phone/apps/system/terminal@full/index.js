@@ -1133,7 +1133,14 @@ function openModalHit(env, tab, hit, frame) {
             env.cacheShared('_modalData', { spec: p.spec, params: p.params, tab: tab });
             env.cacheShared('_modalHdr', null);
             env.cacheShared('_modalActionFired', null);
-            env.navigate('app.modal_host@full()', { k: '_modalData' });
+            // Belt-and-suspenders: also pass the payload inline on the navigate
+            // params so modal_host can recover even if the cacheShared read comes
+            // back empty (older builds / no active widget on the write path).
+            // navigate serializes params to ~1KB; a bare spec + small params fit,
+            // and the full copy still rides in cacheShared for the common case.
+            env.navigate('app.modal_host@full()', {
+                k: '_modalData', spec: p.spec, params: p.params, tab: tab
+            });
             return true;
         }
     }

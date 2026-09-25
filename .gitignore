@@ -25,6 +25,9 @@ vibe/profile.tmp
 vibe/testbed-output.png
 vibe/data/
 vibe/android/eink/minimal_phone/data/agent-track/
+vibe/android/eink/minimal_phone/data/cache/
+vibe/android/eink/minimal_phone/data/notes/
+vibe/android/eink/minimal_phone/data/.agent-handoff.json
 vibe/fonts/
 vibe/lib/
 tmp/
@@ -51,6 +54,15 @@ vibe/state-testbed/
 # trackable; only the extracted upstream bundle is generated.
 vibe/claude-node/cli.js*
 vibe/claude-unpacked/
+
+# CLI bridge RPC scratch (vibe-data query/reply — can contain secrets)
+vibe/claude-query.json
+vibe/claude-reply.json
+vibe/agent-query.json
+vibe/agent-reply.json
+
+# One-off inline-widget test scratch
+inline.sh
 
 # Scratch output from on-device debugging/testbeds
 *.log
