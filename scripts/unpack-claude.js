@@ -1,114 +1,114 @@
-#!/usr/bin/env bun
-// Unpack a Bun-compiled `claude` binary into a runnable cli.js + launch.cjs.
+#!/usr/bin/env node
+// Unpack a Bun-compiled `claude` binary so vibe/claude-node/launch.cjs can run
+// it under plain node + bun-shim.js.
 //
-// Works on both Mach-O (macOS) and ELF (linux-arm64) builds: the JS bundle is
-// located by byte-pattern, not by parsing the executable container.
+// Two layouts, detected automatically:
+//   <= 2.1.2xx  one CJS bundle ("// @bun @bytecode @bun-cjs" wrapper) -> <out>/cli.js
+//   2.1.28x+    ESM, code-split into ~2400 modules in Bun's standalone module
+//               table                                                  -> <out>/bundle/
 //
 // Usage:
-//   bun scripts/unpack-claude.js <path-to-claude-binary> [<output-dir>]
+//   node scripts/unpack-claude.js <path-to-claude-binary> [<output-dir>]
+//   (output defaults to vibe/claude-node; launch.cjs picks bundle/ over cli.js)
 //
-// Then:
-//   bun <output-dir>/launch.cjs --version
+// The bundle is written with its original '/$bunfs/root/' import paths;
+// launch.cjs rewrites them to the real directory on first run.
 const fs = require('fs');
 const path = require('path');
 
-const MARKER = '// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {';
+const TRAILER = Buffer.from('\n---- Bun! ----\n');
+const CJS_MARKER = '// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {';
 
-function findBundle(buf) {
-  // The marker appears multiple times: once as a literal in bun's cstring
-  // section, once as the real source bundle, and several times as cached
-  // bytecode copies. Pick the longest printable run starting with the marker.
-  const n = buf.length;
+// Bun standalone layout (src/StandaloneModuleGraph.zig): the blob ends with a
+// 32-byte Offsets struct and then the trailer.
+//   Offsets = { byte_count u64, modules_ptr {off u32, len u32}, entry_point_id u32,
+//               argv {off u32, len u32}, flags u32 }
+//   modules_ptr -> array of 52-byte CompiledModuleGraphFile records:
+//               6 x {off u32, len u32} (name, contents, sourcemap, bytecode,
+//               module_info, bytecode_origin_path) + encoding, loader, format, side (u8 each)
+// All offsets are relative to the blob start = trailer - byte_count - 32... the
+// exact base varies by a few bytes between Bun versions, so it is probed.
+function readModuleTable(buf) {
+  const t = buf.lastIndexOf(TRAILER);
+  if (t < 0) return null;
+  const o = t - 32;
+  const byteCount = Number(buf.readBigUInt64LE(o));
+  const modOff = buf.readUInt32LE(o + 8), modLen = buf.readUInt32LE(o + 12);
+  const entry = buf.readUInt32LE(o + 16);
+  if (modLen % 52 !== 0) throw new Error(`module table length ${modLen} is not a multiple of 52`);
+  let base = -1;
+  for (let k = -64; k <= 64; k++) {
+    const s = t - byteCount + k;
+    if (s < 0 || s + modOff + 8 > buf.length) continue;
+    const no = buf.readUInt32LE(s + modOff), nl = buf.readUInt32LE(s + modOff + 4);
+    if (nl > 0 && nl < 512 && buf.toString('latin1', s + no, s + no + 6) === '/$bunf') { base = s; break; }
+  }
+  if (base < 0) throw new Error('could not locate the standalone module table');
+  const str = (p) => {
+    const off = buf.readUInt32LE(p), len = buf.readUInt32LE(p + 4);
+    return buf.subarray(base + off, base + off + len);
+  };
+  const mods = [];
+  for (let i = 0; i < modLen / 52; i++) {
+    const r = base + modOff + i * 52;
+    mods.push({ name: str(r).toString('utf8'), contents: str(r + 8) });
+  }
+  return { mods, entry };
+}
+
+function findCjsBundle(buf) {
+  // The marker appears several times (a cstring literal, the source, bytecode
+  // copies); the source is the longest printable run starting with it.
   let best = { start: -1, end: -1 };
-  let i = 0;
-  while (true) {
-    const hit = buf.indexOf(MARKER, i);
+  for (let i = 0; ; ) {
+    const hit = buf.indexOf(CJS_MARKER, i);
     if (hit < 0) break;
     let end = hit;
-    while (end < n) {
+    while (end < buf.length) {
       const b = buf[end];
-      const printable = (b >= 32 && b < 127) || b === 9 || b === 10 || b === 13;
-      if (!printable) break;
+      if (!((b >= 32 && b < 127) || b === 9 || b === 10 || b === 13)) break;
       end++;
     }
     if (end - hit > best.end - best.start) best = { start: hit, end };
     i = hit + 1;
   }
-  if (best.start < 0) throw new Error('bundle marker not found — is this a Bun-compiled claude?');
-  return best;
+  return best.start < 0 ? null : best;
 }
 
 const [, , src, outArg] = process.argv;
 if (!src) {
-  console.error('usage: bun unpack-claude.js <path-to-claude-binary> [<output-dir>]');
+  console.error('usage: node unpack-claude.js <path-to-claude-binary> [<output-dir>]');
   process.exit(1);
 }
-const out = outArg || path.join(path.dirname(src) || '.', 'claude-unpacked');
+const out = outArg || path.join(__dirname, '..', 'vibe', 'claude-node');
 fs.mkdirSync(out, { recursive: true });
-
 const data = fs.readFileSync(src);
-const { start, end } = findBundle(data);
-console.log(`bundle: offset=${start} size=${end - start}`);
 
-const cliPath = path.join(out, 'cli.js');
-fs.writeFileSync(cliPath, data.subarray(start, end));
+const table = readModuleTable(data);
+const entryName = table && table.mods[table.entry] && table.mods[table.entry].name;
+const entrySrc = entryName ? table.mods[table.entry].contents.toString('latin1', 0, 200) : '';
 
-const launcher = `#!/usr/bin/env bun
-// Launcher for an unpacked Bun-compiled claude bundle.
-// - stubs the bunfs-resident native .node addons that won't load outside the real binary
-// - strips the bun wrapper from cli.js and writes the body as cli-body.cjs
-// - require()s it (bun's CJS loader handles 14MB files fine; eval() chokes on Android arm64)
-const path = require('path');
-const fs = require('fs');
-const Module = require('module');
-
-const STUB_PATHS = new Set([
-  '/\$bunfs/root/audio-capture.node',
-  '/\$bunfs/root/computer-use-input.node',
-  '/\$bunfs/root/computer-use-swift.node',
-  '/\$bunfs/root/image-processor.node',
-  '/\$bunfs/root/url-handler.node',
-]);
-
-const origResolve = Module._resolveFilename;
-Module._resolveFilename = function (req, parent, ...rest) {
-  if (STUB_PATHS.has(req)) return req;
-  return origResolve.call(this, req, parent, ...rest);
-};
-const origLoad = Module._load;
-Module._load = function (req, parent, ...rest) {
-  if (STUB_PATHS.has(req)) {
-    return new Proxy({}, {
-      get: (_, k) => {
-        if (k === Symbol.toPrimitive || k === 'then') return undefined;
-        return () => null;
-      },
-    });
+if (table && !entrySrc.includes('@bun-cjs')) {
+  const dir = path.join(out, 'bundle');
+  fs.rmSync(dir, { recursive: true, force: true });
+  let n = 0, bytes = 0;
+  for (const m of table.mods) {
+    if (!m.name.startsWith('/$bunfs/root/')) continue;
+    const rel = m.name.slice('/$bunfs/root/'.length);
+    if (!rel || rel.includes('..')) continue;
+    const dest = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, m.contents);
+    n++; bytes += m.contents.length;
   }
-  return origLoad.call(this, req, parent, ...rest);
-};
-
-// cli.js is "// @bun @bytecode @bun-cjs\\n(function(exports, require, module, __filename, __dirname) {BODY})".
-// Strip the marker and the wrapper, then build a Function from BODY directly —
-// avoids eval()'s parser quirks on Android arm64 and bun's CJS-loader insistence
-// on a particular wrapper shape.
-const src = fs.readFileSync(path.join(__dirname, 'cli.js'), 'utf8');
-const prefix = '// @bun @bytecode @bun-cjs\\n(function(exports, require, module, __filename, __dirname) {';
-if (!src.startsWith(prefix)) throw new Error('cli.js does not start with expected bun wrapper');
-const trimmed = src.replace(/\\s+\$/, '');
-if (!trimmed.endsWith('})')) throw new Error('cli.js does not end with expected closing })');
-const body = trimmed.slice(prefix.length, trimmed.length - 2);
-
-const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', body);
-const m = new Module(__filename, module.parent);
-m.filename = path.join(__dirname, 'cli.js');
-m.paths = Module._nodeModulePaths(__dirname);
-fn(m.exports, require, m, m.filename, __dirname);
-`;
-
-const launchPath = path.join(out, 'launch.cjs');
-fs.writeFileSync(launchPath, launcher);
-
-console.log(`wrote: ${cliPath}`);
-console.log(`wrote: ${launchPath}`);
-console.log(`\nRun:  bun ${launchPath} --version`);
+  console.log(`esm bundle: ${n} modules, ${(bytes / 1048576).toFixed(1)} MB, entry ${entryName}`);
+  console.log(`wrote: ${dir}`);
+} else {
+  const hit = findCjsBundle(data);
+  if (!hit) throw new Error('no Bun module table and no CJS bundle marker: is this a Bun-compiled claude?');
+  const cliPath = path.join(out, 'cli.js');
+  fs.writeFileSync(cliPath, data.subarray(hit.start, hit.end));
+  console.log(`cjs bundle: offset=${hit.start} size=${hit.end - hit.start}`);
+  console.log(`wrote: ${cliPath}`);
+}
+console.log(`\nRun:  node -r ${path.join(out, 'bun-shim.js')} ${path.join(out, 'launch.cjs')} --version`);

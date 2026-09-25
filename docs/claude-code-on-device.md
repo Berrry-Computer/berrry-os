@@ -14,9 +14,11 @@ The pieces live in `vibe/claude-node/`:
 
 | File | Role |
 |---|---|
-| `cli.js` | JS bundle extracted from the ELF (the `// @bun @bytecode @bun-cjs` wrapper). |
-| `launch.cjs` | Node entrypoint: stubs the bunfs-resident `.node` addons, strips the bun wrapper, `new Function()`s the body. |
+| `bundle/` | 2.1.28x+: ESM, code-split bundle (~2400 modules, 43 MB) extracted from Bun's standalone module table. Gitignored. |
+| `cli.js` | <= 2.1.2xx: single CJS bundle (the `// @bun @bytecode @bun-cjs` wrapper). Used only when `bundle/` is absent. Gitignored. |
+| `launch.cjs` | Node entrypoint. ESM: on first run rewrites `/$bunfs/root/` imports to the real dir and `import.meta.require` to a node require (text loader for `.md`/`.txt`, a proxy for require-inside-import-cycle), stamps `bundle/.rooted`, then `import()`s `cli.mjs`. CJS: strips the wrapper and `new Function()`s the body. Both: stub the `.node` addons and blank `CLAUDE_CODE_EXECPATH` (see below). |
 | `bun-shim.js` | Pure-JS `Bun.*` polyfill (+ an Android `/storage` lstat patch for Node ≥25's module resolution). Loaded with `node -r`. |
+| `bun-ant.js` | `Bun.ant.*` (Anthropic's bun-internal natives): a JS `CellSegmenter`, which the 2.1.28x ink renderer refuses to start without, plus `sliceAnsi` and a YAML subset for skill/agent frontmatter. |
 
 ### How `claude()` is wired
 
@@ -42,13 +44,17 @@ claude() {
    sha256sum "$TMPDIR/claude-$VER"
    ```
 
-2. Unpack the bundle (locates `cli.js` by byte-pattern — works on any Bun-compiled ELF, no container parsing):
+2. Unpack straight into `vibe/claude-node/` (the default output). The script reads Bun's standalone module table and writes `bundle/`; for an old single-file build it falls back to finding `cli.js` by byte-pattern:
 
    ```bash
-   node scripts/unpack-claude.js "$TMPDIR/claude-$VER" "$TMPDIR/unpacked"
+   node scripts/unpack-claude.js "$TMPDIR/claude-$VER"
    ```
 
-3. Drop the new `cli.js` + `launch.cjs` into `vibe/claude-node/` (keep the existing `bun-shim.js`). Add `Bun.*` polyfills to `bun-shim.js` only if a new release trips a `ReferenceError`.
+   The bundle keeps its `/$bunfs/root/` paths, so it can be unpacked on a Mac and `adb push`ed; `launch.cjs` roots it on the first run (a few seconds on `/sdcard`). It needs node >= 22.
+
+3. Add `Bun.*` polyfills to `bun-shim.js` / `bun-ant.js` only if a new release trips on one. To list what a bundle calls: `rg -oh 'Bun\.[a-zA-Z_.]+' vibe/claude-node/bundle | sort | uniq -c`. Known unimplemented and so far unreached: `Bun.serve`, `Bun.connect`, `Bun.file`, `Bun.SQL`, `Bun.WebView`, `Bun.Image`.
+
+`CLAUDE_CODE_EXECPATH`: the Bash tool's shell snapshot defines `grep`/`find` functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded ugrep/bfs. Under node that path is `node`, so every bare `grep`/`find` failed. `launch.cjs` patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead, and the functions fall back to the real `grep`/`find`.
 
 ### Verifying a new version actually runs
 

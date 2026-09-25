@@ -1,51 +1,174 @@
-#!/usr/bin/env bun
-// Launcher for an unpacked Bun-compiled claude bundle.
-// - stubs the bunfs-resident native .node addons that won't load outside the real binary
-// - strips the bun wrapper from cli.js and writes the body as cli-body.cjs
-// - require()s it (bun's CJS loader handles 14MB files fine; eval() chokes on Android arm64)
+#!/usr/bin/env node
+// Launcher for an unpacked Bun-compiled claude, run under bionic node with
+// bun-shim.js preloaded (`node -r bun-shim.js launch.cjs ...`).
+//
+// Two bundle layouts, produced by scripts/unpack-claude.js:
+//   bundle/cli + bundle/chunk-*.js   (2.1.26x+: ESM, code-split, ~2400 modules)
+//   cli.js                           (older: one CJS function body)
+// bundle/ wins when present.
+//
+// Both paths also neutralize the Bash tool's grep/find shadowing: the shell
+// snapshot defines grep/find functions that re-exec $CLAUDE_CODE_EXECPATH as
+// the embedded ugrep/bfs applets. In the real binary that path is the claude
+// ELF; here it would be node, which rejects ugrep's flags, so every bare
+// grep/find failed ("ugrep: bad option: -G"). We export an empty path instead;
+// the functions see a non-executable _cc_bin and fall through to
+// `command grep` / `command find` (the $PREFIX coreutils).
 const path = require('path');
 const fs = require('fs');
 const Module = require('module');
 
-const STUB_PATHS = new Set([
+const EXECPATH_RE = /(getEnvironmentOverrides\([^)]*\)\{[^;]{0,60};if\([\w$]+\[[\w$]+\]=)process\.execPath/g;
+const EXECPATH_SUB = '$1(process.env.VIBE_CC_EXECPATH||"")';
+
+// Native addons that only load inside the real binary. Anything under the
+// bundle ending in .node, plus the legacy bunfs paths, resolves to a stub.
+const LEGACY_STUBS = new Set([
   '/$bunfs/root/audio-capture.node',
   '/$bunfs/root/computer-use-input.node',
   '/$bunfs/root/computer-use-swift.node',
   '/$bunfs/root/image-processor.node',
   '/$bunfs/root/url-handler.node',
 ]);
-
+const BUNDLE = path.join(__dirname, 'bundle');
+function isStub(req) {
+  return LEGACY_STUBS.has(req) ||
+    (typeof req === 'string' && req.endsWith('.node') &&
+     (req.startsWith(BUNDLE + '/') || req.startsWith('/$bunfs/')));
+}
+const stub = () => new Proxy({}, {
+  get: (_, k) => (k === Symbol.toPrimitive || k === 'then') ? undefined : () => null,
+});
 const origResolve = Module._resolveFilename;
 Module._resolveFilename = function (req, parent, ...rest) {
-  if (STUB_PATHS.has(req)) return req;
+  if (isStub(req)) return req;
   return origResolve.call(this, req, parent, ...rest);
 };
 const origLoad = Module._load;
 Module._load = function (req, parent, ...rest) {
-  if (STUB_PATHS.has(req)) {
-    return new Proxy({}, {
-      get: (_, k) => {
-        if (k === Symbol.toPrimitive || k === 'then') return undefined;
-        return () => null;
-      },
-    });
-  }
+  if (isStub(req)) return stub();
   return origLoad.call(this, req, parent, ...rest);
 };
 
+if (fs.existsSync(path.join(BUNDLE, 'cli'))) runEsm(); else runCjs();
+
+// ---- ESM bundle ---------------------------------------------------------------
+// Modules import each other (and read assets) by absolute '/$bunfs/root/...'
+// paths. Rewrite that prefix to the real directory once, in place, and stamp
+// the directory so the rewrite reruns only if the bundle moves.
+function runEsm() {
+  const major = parseInt(process.versions.node, 10);
+  if (major < 22) {
+    process.stderr.write(`claude: this bundle needs node >= 22 (require of ESM, import.meta.dirname); have ${process.version}\n`);
+    process.exit(1);
+  }
+  // The stamp records the directory the bundle was rewritten for plus the
+  // rule version; bump REWRITE_VER when the rules change (re-unpack first).
+  const REWRITE_VER = 2;
+  const root = BUNDLE + '/';
+  const stamp = path.join(BUNDLE, '.rooted');
+  let done = null;
+  try { done = JSON.parse(fs.readFileSync(stamp, 'utf8')); } catch (_) {}
+  if (!done || done.root !== root || done.ver !== REWRITE_VER) {
+    if (done && done.ver !== REWRITE_VER) {
+      process.stderr.write('claude: bundle was rewritten by an older launcher; re-unpack it\n');
+      process.exit(1);
+    }
+    const from = done ? done.root : '/$bunfs/root/';
+    rewriteTree(BUNDLE, (src) => {
+      let out = src.split(from).join(root);
+      // Bun gives ESM import.meta.require (called directly and aliased as a
+      // value, e.g. `Ce=import.meta.require`); node doesn't have it.
+      out = out.split('import.meta.require').join('globalThis.__vibeRequire');
+      return out.replace(EXECPATH_RE, EXECPATH_SUB);
+    });
+    // cli has no extension; node's ESM loader needs one.
+    fs.copyFileSync(path.join(BUNDLE, 'cli'), path.join(BUNDLE, 'cli.mjs'));
+    fs.writeFileSync(stamp, JSON.stringify({ root, ver: REWRITE_VER }));
+  }
+  // Bun exposes require() inside ESM; node only via createRequire.
+  // Bun's text loader: require('x.md' | 'x.txt') yields the file's contents.
+  const base = Module.createRequire(path.join(BUNDLE, 'cli.mjs'));
+  const req = function (id) {
+    if (typeof id === 'string' && /\.(md|txt|html|css)$/.test(id)) {
+      return fs.readFileSync(id.startsWith('/') ? id : base.resolve(id), 'utf8');
+    }
+    try {
+      return base(id);
+    } catch (e) {
+      if (!e || (e.code !== 'ERR_REQUIRE_CYCLE_MODULE' && e.code !== 'ERR_REQUIRE_ESM_RACE_CONDITION')) throw e;
+      return cycleNamespace(id);
+    }
+  };
+  // Bun hands back a partially evaluated namespace for a require() inside an
+  // import cycle. Node refuses; give a proxy that forwards to the real
+  // namespace once the (already in-flight) import settles. Fine for the usual
+  // `x = require(chunk)` followed by x.fn() later; an immediate property read
+  // sees undefined, same as Bun's partially evaluated module would.
+  const cycles = new Map();
+  function cycleNamespace(id) {
+    if (cycles.has(id)) return cycles.get(id);
+    let ns = null;
+    import(require('url').pathToFileURL(id).href).then((m) => { ns = m; });
+    const proxy = new Proxy({}, {
+      get: (_, k) => (ns ? ns[k] : undefined),
+      has: (_, k) => !!ns && k in ns,
+      ownKeys: () => (ns ? Reflect.ownKeys(ns) : []),
+      getOwnPropertyDescriptor: (_, k) => (ns && k in ns)
+        ? { value: ns[k], enumerable: true, configurable: true, writable: false } : undefined,
+    });
+    cycles.set(id, proxy);
+    return proxy;
+  }
+  req.resolve = base.resolve;
+  req.cache = base.cache;
+  globalThis.require = globalThis.require || req;
+  globalThis.__vibeRequire = req;
+  // Chunks are ESM without a package.json "type"; mark the directory.
+  const pkg = path.join(BUNDLE, 'package.json');
+  if (!fs.existsSync(pkg)) fs.writeFileSync(pkg, '{"type":"module"}\n');
+  // The code-split bundle only finds its embedded plugin/skill modules in
+  // standalone mode (otherwise it takes a dev-tree path that is undefined
+  // here). Standalone also means: self-updater (off -- we update by
+  // re-unpacking) and embedded ripgrep via argv0 (node can't; use $PREFIX rg).
+  if (globalThis.Bun) globalThis.Bun.isStandaloneExecutable = true;
+  process.env.DISABLE_AUTOUPDATER = process.env.DISABLE_AUTOUPDATER || '1';
+  process.env.USE_BUILTIN_RIPGREP = process.env.USE_BUILTIN_RIPGREP || '0';
+  const url = require('url');
+  (async () => {
+    await import(url.pathToFileURL(path.join(BUNDLE, 'cli.mjs')).href);
+  })().catch((e) => {
+    process.stderr.write((e && e.stack) || String(e));
+    process.stderr.write('\n');
+    process.exit(1);
+  });
+}
+
+function rewriteTree(dir, fn) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) { rewriteTree(p, fn); continue; }
+    if (!/\.(m?js)$/.test(ent.name) && ent.name !== 'cli') continue;
+    const src = fs.readFileSync(p, 'utf8');
+    const out = fn(src);
+    if (out !== src) fs.writeFileSync(p, out);
+  }
+}
+
+// ---- legacy single-file CJS bundle -------------------------------------------
 // cli.js is "// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {BODY})".
 // Strip the marker and the wrapper, then build a Function from BODY directly —
-// avoids eval()'s parser quirks on Android arm64 and bun's CJS-loader insistence
-// on a particular wrapper shape.
-const src = fs.readFileSync(path.join(__dirname, 'cli.js'), 'utf8');
-const prefix = '// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {';
-if (!src.startsWith(prefix)) throw new Error('cli.js does not start with expected bun wrapper');
-const trimmed = src.replace(/\s+$/, '');
-if (!trimmed.endsWith('})')) throw new Error('cli.js does not end with expected closing })');
-const body = trimmed.slice(prefix.length, trimmed.length - 2);
-
-const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', body);
-const m = new Module(__filename, module.parent);
-m.filename = path.join(__dirname, 'cli.js');
-m.paths = Module._nodeModulePaths(__dirname);
-fn(m.exports, require, m, m.filename, __dirname);
+// avoids eval()'s parser quirks on Android arm64.
+function runCjs() {
+  const src = fs.readFileSync(path.join(__dirname, 'cli.js'), 'utf8');
+  const prefix = '// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {';
+  if (!src.startsWith(prefix)) throw new Error('cli.js does not start with expected bun wrapper');
+  const trimmed = src.replace(/\s+$/, '');
+  if (!trimmed.endsWith('})')) throw new Error('cli.js does not end with expected closing })');
+  const body = trimmed.slice(prefix.length, trimmed.length - 2).replace(EXECPATH_RE, EXECPATH_SUB);
+  const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', body);
+  const m = new Module(__filename, module.parent);
+  m.filename = path.join(__dirname, 'cli.js');
+  m.paths = Module._nodeModulePaths(__dirname);
+  fn(m.exports, require, m, m.filename, __dirname);
+}

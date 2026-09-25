@@ -53,6 +53,7 @@ vibe/state-testbed/
 # Generated/unpacked Claude Code bundles. Keep vibe/claude-node/{bun-shim.js,launch.cjs,vendor/}
 # trackable; only the extracted upstream bundle is generated.
 vibe/claude-node/cli.js*
+vibe/claude-node/bundle/
 vibe/claude-unpacked/
 
 # CLI bridge RPC scratch (vibe-data query/reply — can contain secrets)

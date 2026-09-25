@@ -298,7 +298,7 @@ class BunTranspiler {
 // --- YAML / JSONL — claude uses for streamed responses and config? minimal stubs ---
 // YAML stub: claude likely uses for tool descriptions / config; JSON fallback works for JSON-shaped input.
 const YAML = {
-  parse: (s) => { throw new Error('Bun.YAML.parse: no yaml impl in shim (call site=' + (new Error().stack.split('\n')[2] || '?') + ')'); },
+  parse: (s) => bunAnt.yamlParse(s),
   stringify: (o) => JSON.stringify(o, null, 2),
 };
 
@@ -370,6 +370,24 @@ function bunGc(sync) {
 const embeddedFiles = [{ name: 'cli.js', size: 0 }];
 
 // --- Assemble Bun global ---
+// zstd: node >= 22.15 has zlib.zstd*; older nodes shell out to the bootstrap's
+// zstd binary. 2.1.26x+ bundles ship their skill/type assets as .zst.
+function zstdSync(args, data) {
+  const r = require('child_process').spawnSync('zstd', args, { input: Buffer.from(data), maxBuffer: 1 << 30 });
+  if (r.status !== 0) throw new Error('zstd ' + args.join(' ') + ' failed: ' + (r.stderr || r.error || '').toString());
+  return r.stdout;
+}
+function zstdDecompressSync(data) {
+  const zlib = require('zlib');
+  return zlib.zstdDecompressSync ? zlib.zstdDecompressSync(data) : zstdSync(['-dcq'], data);
+}
+function zstdCompressSync(data) {
+  const zlib = require('zlib');
+  return zlib.zstdCompressSync ? zlib.zstdCompressSync(data) : zstdSync(['-cq'], data);
+}
+
+const bunAnt = require('./bun-ant.js');
+
 const Bun = {
   version: '1.3.10',  // pretend
   revision: 'bun-shim',
@@ -380,6 +398,11 @@ const Bun = {
   stringWidth: stringWidthImpl,
   stripANSI: stripAnsi,
   wrapAnsi: wrapAnsi,
+  sliceAnsi: bunAnt.sliceAnsi,
+  // Anthropic bun-internal natives (ink cell segmenter, peer creds, ...)
+  ant: bunAnt.ant,
+  unsafe: { setJITPolicy() {} },
+  deepEquals: (a, b) => require('util').isDeepStrictEqual(a, b),
   // process
   spawn: bunSpawn,
   spawnSync: bunSpawnSync,
@@ -393,6 +416,11 @@ const Bun = {
   YAML,
   JSONL,
   semver,
+  // compression
+  zstdDecompressSync,
+  zstdCompressSync,
+  zstdDecompress: async (d) => zstdDecompressSync(d),
+  zstdCompress: async (d) => zstdCompressSync(d),
   // I/O
   Terminal: BunTerminal,
   stdin: bunStdin,
