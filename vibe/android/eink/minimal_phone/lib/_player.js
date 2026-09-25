@@ -375,10 +375,12 @@ function stop(env) {
     env.jni.call(mp, 'stop', '()V', [], function() { discard(env, mp); });
   }
   if (st.handle > 0) delete _live[st.handle];
-  st.handle = 0;
-  st.playing = false;
-  st.buffering = false;
-  save(env, st);
+  // Stop ends the session (pause is the one that keeps the place): forget the
+  // queue so Music and Radio show "Nothing playing" instead of a stale track.
+  var fresh = defaults();
+  fresh.seq = st.seq;
+  fresh.volume = st.volume;
+  save(env, fresh);
   jobs.remove(env, JOB_ID);
   if (env.log) env.log('player: stop seq=' + st.seq);
 }
