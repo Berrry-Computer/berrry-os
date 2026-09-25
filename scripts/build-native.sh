@@ -42,7 +42,9 @@ $JNI/input.c
 $JNI/widget.c
 $JNI/hotreload.c
 $JNI/jsc_bridge.c
-$JNI/layer_engine.c
+$JNI/layer_model.c
+$JNI/layer_cpu.c
+$JNI/layer_gpu.c
 $JNI/jni_bridge.c
 $JNI/haptics.c
 $JNI/net.c

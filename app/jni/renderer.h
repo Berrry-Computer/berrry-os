@@ -2,7 +2,12 @@
 #define RENDERER_H
 
 #include <stdint.h>
+#ifdef __ANDROID__
 #include <android/native_window.h>
+#else
+/* Host builds (layer engine tests, other ports) never present to a window. */
+typedef struct ANativeWindow ANativeWindow;
+#endif
 
 /* Default logical dimensions, used as initial fb size before window is known
  * and as a fallback when no surface exists (e.g. testbed). The real fb is

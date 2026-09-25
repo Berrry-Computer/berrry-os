@@ -3,12 +3,12 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <android/native_window.h>
 #include "renderer.h"
 #include "font.h"
 #include "layer_schema.h"
 
 typedef struct LayerEngine LayerEngine;
+struct ANativeWindow;
 
 enum {
     LAYER_CX       = 1u << 0,
@@ -195,7 +195,7 @@ int layer_engine_gl_commit(LayerEngine* engine, uint32_t head);
  * base; GL uploads it after a JS render and transforms cached layer textures
  * until the next one. All functions fall back cleanly when EGL is unavailable. */
 /* Presented frames/s, animation-only frames/s, and app updates/s. Separate
- * because they answer separate questions -- see the note in layer_engine.c. */
+ * because they answer separate questions -- see the note in layer_internal.h. */
 int layer_engine_present_fps(const LayerEngine* engine);
 int layer_engine_animate_fps(const LayerEngine* engine);
 int layer_engine_update_hz(const LayerEngine* engine);
@@ -204,7 +204,7 @@ int layer_engine_update_hz(const LayerEngine* engine);
  * the shared time slot. Turns a committed scene into a live one. */
 int layer_engine_gl_repeat(LayerEngine* engine, int enable);
 
-int layer_engine_gpu_attach(LayerEngine* engine, ANativeWindow* window);
+int layer_engine_gpu_attach(LayerEngine* engine, struct ANativeWindow* window);
 void layer_engine_gpu_detach(LayerEngine* engine);
 int layer_engine_gpu_ready(const LayerEngine* engine);
 int layer_engine_gpu_capture_and_present(LayerEngine* engine, int64_t now_ms);

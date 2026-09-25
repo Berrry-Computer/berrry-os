@@ -1,0 +1,351 @@
+/* Private to the layer engine. Shared by its three parts:
+ *   layer_model.c  the retained scene: slots, fields, patches, animation,
+ *                  liveness, hit testing, page swipes. Portable C.
+ *   layer_cpu.c    the software compositor into the FrameBuffer. Portable C.
+ *   layer_gpu.c    the GLES compositor and its Choreographer worker (Android).
+ *                  Hosts without GLES link layer_gpu_none.c instead.
+ * Nothing here may name an Android or EGL/GLES type: GL objects are stored as
+ * unsigned int / int / float, which is what GLuint / GLint / GLfloat are. */
+#ifndef LAYER_INTERNAL_H
+#define LAYER_INTERNAL_H
+
+#include "layer_engine.h"
+#include "layer_log.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <pthread.h>
+#include <time.h>
+
+
+#define MAX_LAYERS ((int)LAYER_MAX_LAYERS)
+#define LAYER_MAP_CAP 32768
+#define MAP_EMPTY (-1)
+#define MAP_TOMBSTONE (-2)
+#define MAX_FRAME_SAMPLES 128
+#define KEY_LEN 64
+#define HIT_LEN 64
+#define OWNER_LEN 256
+#define MAX_SWIPE_LINKS 8
+#define INSTANCE_FLOATS 8
+#define GL_RESOURCE_CAP 256
+#define GL_COMMAND_CAP 8192
+/* A repeating batch is a scene declaration, not a stream: a few hundred
+ * commands is already an elaborate one. */
+#define GL_REPEAT_CAP 512
+#define GL_UNIFORM_FLOAT_CAP 32768
+/* The last four floats of the uniform array belong to the engine: a repeating
+ * batch points its time uniform here and the worker fills it in per frame.
+ * [0]=seconds since repeat began, [1]=frame parity, [2],[3] reserved. */
+#define GL_TIME_SLOT (GL_UNIFORM_FLOAT_CAP - 4)
+
+typedef struct {
+    uint16_t slot;
+    uint16_t field;
+    float from, to;
+    double start_ms;
+    float duration_ms;
+    uint8_t ease;
+    uint8_t _pad[3];
+} FieldAnim;
+
+_Static_assert(sizeof(LayerPatch) == 16, "PATCH ABI must remain 16 bytes");
+_Static_assert(sizeof(FieldAnim) == 32, "animation records must remain 32 bytes");
+
+typedef struct {
+    float from, to;
+    int64_t start_ms;
+    int duration_ms;
+    int ease;
+    int active;
+} LayerAnim;
+
+typedef struct LayerTexture {
+    int handle;
+    uint32_t signature;
+    int w, h;
+    int radius, font_size, icon;
+    uint32_t fill, border, label_color;
+    char label[96];
+    uint32_t* pixels;
+    unsigned int gpu_texture;
+    int gpu_dirty;
+    int want_upload;
+    int refs;
+    int gl_surface_handle;
+    struct LayerTexture* next;
+} LayerTexture;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    char route_owner[OWNER_LEN];
+    char key[KEY_LEN];
+    char hit[HIT_LEN];
+    char label[96];
+    int w, h, radius, font_size, z, metric, icon, filter;
+    uint32_t fill, border, label_color;
+    uint32_t content_hash;
+    LayerTexture* content;
+    int seen_generation;
+    float model[5];
+    float present[5];
+    LayerAnim anim[5];
+    /* Last initial the layer was declared with, so a re-declaration can tell a
+     * changed seed (re-seed) from the same one repeated every frame (ignore). */
+    float seed[5];
+    uint8_t seeded_mask;
+    /* Fields an explicit to() has taken over; a declaration no longer seeds
+     * them (see card_impl). */
+    uint8_t moved_mask;
+    uint32_t soa_owned_mask;
+    /* Legacy cx/cy/scale/rotation/opacity + w/h changed outside the animation
+     * tick and still owe the SoA arrays a copy. */
+    uint8_t legacy_dirty;
+    int active_index;
+    int map_index;
+    int parent_slot;
+    int clip_enabled;
+    float clip_x, clip_y, clip_w, clip_h;
+} Layer;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    char from_key[KEY_LEN];
+    char to_key[KEY_LEN];
+    float from_cx, from_cy, to_cx, to_cy, lift;
+    float from_scale, to_scale, from_opacity, to_opacity;
+    int direction;
+    int move_one;
+} SwipeLink;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    float* values;
+    size_t count;
+    unsigned int gpu_buffer;
+    int gpu_dirty;
+} AppGLBuffer;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    char* vertex_source;
+    char* fragment_source;
+    unsigned int gpu_program;
+    int gpu_dirty;
+    int failed;
+} AppGLProgram;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    int w, h;
+    int texture_handle;
+    unsigned int framebuffer;
+} AppGLSurface;
+
+typedef struct {
+    char owner[OWNER_LEN];
+    int program_handle;
+    char name[64];
+    int location;
+    int resolved;
+} AppGLUniform;
+
+struct LayerEngine {
+    FrameBuffer* fb;
+    FontRenderer* font;
+    Layer* layers;
+    int* active_slots;
+    int* free_slots;
+    int free_count;
+    int* map_slots;
+    int map_tombstones;
+    int* order;
+    uint64_t* sort_keys;
+    float* instance_data;
+    float* model_fields;
+    float* present_fields;
+    float* present_spare;
+    LayerPatch* patches;
+    uint32_t* shared_control;
+    uint32_t patch_tail;
+    FieldAnim* field_anims;
+    int* field_anim_index;
+    int field_anim_count;
+    LayerTexture* textures;
+    LayerTexture** texture_handles;
+    int texture_handle_count;
+    unsigned int* gpu_delete_queue;
+    int gpu_delete_count;
+    AppGLBuffer* gl_buffers;
+    AppGLProgram* gl_programs;
+    AppGLSurface* gl_surfaces;
+    AppGLUniform* gl_uniform_handles;
+    int gl_buffer_count;
+    int gl_program_count;
+    int gl_surface_count;
+    int gl_uniform_count;
+    uint32_t* gl_commands;
+    float* gl_uniform_values;
+    uint32_t* gl_control_words;
+    uint32_t gl_command_tail;
+    /* A retained copy of the last committed GL batch. An app that declares its
+     * scene once and asks for repeat gets it re-executed every vsync with the
+     * engine's own clock in the time slot -- so a shader animates at panel
+     * rate without waking JS at all. Without this, "dynamic" content is only
+     * as dynamic as the app's update rate, which on a touch-driven page is
+     * about 36Hz and on an idle page is zero. */
+    uint32_t* gl_repeat_cmds;
+    int gl_repeat_count;
+    int gl_repeat_enabled;
+    int64_t gl_time_origin_ms;
+    int gl_dirty;
+    int order_dirty;
+    int count;
+    int generation;
+    int in_render;
+    int dirty;
+    uint32_t* base;
+    int base_w, base_h;
+    int base_valid;
+    int64_t fps_window_start_ms;
+    int64_t fps_last_frame_ms;
+    int fps_window_frames;
+    float fps;
+    int fps_label;
+    /* Three different questions, one number used to answer all of them:
+     *   present  frames that actually reached the panel
+     *   animate  frames C composited from live animation, with no new input
+     *   update   changes the app asked for (patch commits + JS renders)
+     * A page can present at 90 while the app updates 30 times a second, and
+     * the old meter -- which counted only frames that changed -- reported the
+     * update rate as if it were the frame rate. */
+    int64_t rate_window_ms;
+    int present_frames;
+    int animate_frames;
+    int update_events;
+    int present_label;
+    int animate_label;
+    int update_label;
+    int frame_samples[MAX_FRAME_SAMPLES];
+    int frame_sample_count;
+    float frame_p95_ms;
+    float frame_worst_ms;
+    int frame_p95_label;
+    int frame_worst_label;
+    int metric_count_label;
+    struct ANativeWindow* gpu_window;
+    void* egl_display;
+    void* egl_surface;
+    void* egl_context;
+    unsigned int gpu_program;
+    unsigned int gpu_base_texture;
+    unsigned int gpu_swipe_texture;
+    int gpu_pos;
+    int gpu_uv;
+    int gpu_sampler;
+    int gpu_opacity;
+    int gpu_filter;
+    int gpu_texel;
+    unsigned int gpu_instance_program;
+    unsigned int gpu_regular_vbo;
+    /* The per-quad path used to hand the driver a fresh glBufferData for every
+     * quad it drew: 64 bytes, reallocated 237 times a frame on a page with 237
+     * separately-textured cards. That reallocation is the frame. The buffer is
+     * now a stream: orphaned once per frame, written with glBufferSubData at a
+     * rolling offset, and drawn from that offset. */
+    int gpu_stream_offset;
+    int gpu_regular_bound;
+    unsigned int gpu_corner_vbo;
+    unsigned int gpu_instance_vbo;
+    int gpu_instance_sampler;
+    int gpu_instance_filter;
+    int gpu_instance_texel;
+    int gpu_instance_viewport;
+    int gpu_instance_offset_x;
+    int gpu_instancing;
+    int gpu_draw_calls;
+    int pending_uploads;
+    int gpu_instance_batches;
+    int gpu_instances;
+    int gpu_base_w, gpu_base_h;
+    int gpu_ready;
+    float swipe_x;
+    float swipe_sample_x;
+    float swipe_velocity_x;
+    int64_t swipe_sample_ms;
+    int swipe_has_sample;
+    LayerAnim swipe_anim;
+    int swipe_dragging;
+    int swipe_snapshot_valid;
+    int swipe_commit_pending;
+    int swipe_transition_active;
+    int swipe_direction;
+    int swipe_y, swipe_h;
+    int swipe_cancel_repaint;
+    int repaint_requested;
+    /* A widget asked to be rendered once the page transition finishes. */
+    int render_when_idle;
+    int swipe_cleanup_on_render;
+    uint32_t* swipe_snapshot_cpu;
+    uint32_t* swipe_incoming_cpu;
+    int swipe_cpu_w, swipe_cpu_h;
+    SwipeLink swipe_links[MAX_SWIPE_LINKS];
+    int swipe_link_count;
+    pthread_mutex_t mutex;
+    pthread_cond_t render_cond;
+    int mutex_initialized;
+    pthread_t render_thread;
+    int render_thread_started;
+    int render_thread_running;
+    int render_init_done;
+    int render_init_ok;
+    struct ALooper* render_looper;
+    struct AChoreographer* choreographer;
+    struct ANativeWindow* requested_window;
+    int gpu_base_pending;
+    /* Shadow of the GL scissor state. This file is the only writer inside a
+     * frame, so the driver never has to be asked -- and asking is the point:
+     * glIsEnabled/glGetIntegerv are synchronous queries, and the per-layer
+     * draw path ran two of them for EVERY layer it drew. */
+    int gpu_scissor_on;
+    int gpu_scissor_box[4];
+    int64_t probe_prepare_us; /* gpu_prepare_draw: context + base upload */
+    int64_t probe_gl_us;      /* issue time for the frame's GL commands */
+    int64_t probe_swap_us;    /* time blocked in eglSwapBuffers */
+    int gpu_present_base_pending;
+    int gpu_capture_swipe_pending;
+    uint32_t gpu_capture_serial;
+    uint32_t gpu_capture_done;
+};
+
+#define SOA(array, field, slot) ((array)[(size_t)(field) * LAYER_MAX_LAYERS + (slot)])
+
+/* Cross-part internals. Everything else stays static in its own file. Hidden,
+ * so splitting the engine into three files exports nothing new from the .so. */
+#pragma GCC visibility push(hidden)
+
+/* layer_model.c */
+void sync_legacy_fields(LayerEngine* e, int slot);
+int advance_layer(Layer* l, int64_t now_ms);
+int any_active(const LayerEngine* e);
+int advance_field_anims(LayerEngine* e, int64_t now_ms);
+int drain_field_patches(LayerEngine* e, int64_t now_ms);
+int ensure_base(LayerEngine* e);
+int layer_order(LayerEngine* e);
+void sample_rates(LayerEngine* e, int64_t now_ms);
+int sample_fps(LayerEngine* e, int64_t now_ms);
+void advance_swipe(LayerEngine* e, int64_t now_ms);
+
+/* layer_cpu.c */
+int cpu_capture_swipe_snapshot(LayerEngine* e);
+
+/* layer_gpu.c */
+int request_gpu_swipe_capture(LayerEngine* e);
+
+#pragma GCC visibility pop
+
+#include "layer_geom.h"
+
+#endif
