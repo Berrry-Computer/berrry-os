@@ -152,15 +152,6 @@ function _launcherIconSize(env, cols) {
   return clamp(Math.floor(colW * 0.42), 72, 104);
 }
 
-function _requestNewNote(env) {
-  env.cacheShared('notes.addRequest', {
-    ts: Date.now(),
-    title: 'New note',
-    body: ''
-  });
-  env.navigate('app.notes@full()');
-}
-
 function _horizontalDragDir(env) {
   var d = env.input && env.input.drag;
   if (!d || !d.ended) return null;
@@ -379,6 +370,7 @@ module.exports = {
       { spec: 'app.contacts@full()', label: 'Contacts', requires: ['contactsProvider'] },
       { spec: 'app.email@full()', label: 'Email', requires: ['emailAccount'] },
       // Productivity
+      { spec: 'app.digest@full()', label: 'Digest' },
       { spec: 'app.todo@full()', label: 'Todo' },
       { spec: 'app.notes@full()', label: 'Notes' },
       { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
@@ -394,6 +386,7 @@ module.exports = {
       { spec: 'app.tuner@full()', label: 'Tuner', requires: ['audioCapture'] },
       { spec: 'app.chords@full()', label: 'Chords' },
       { spec: 'app.reader@full()', label: 'Reader' },
+      { spec: 'app.storyteller@full()', label: 'Stories' },
       // Internet
       { spec: 'app.browser@full()', label: 'Browser', requires: ['browser'] },
       { spec: 'app.weather@full()', label: 'Weather', requires: ['network'] },
@@ -497,9 +490,16 @@ module.exports = {
       return true;
     }
 
-    if (input.hit === 'quick:add_note') {
-      _pushRecent(s, 'app.notes@full()');
-      _requestNewNote(env);
+    // Digest section taps (page 0). The embedded child never gets onInput, so
+    // the launcher acts on the dg_* zones it registered.
+    if (input.hit === 'dg_cal') {
+      _pushRecent(s, 'app.calendar@full()');
+      env.navigate('app.calendar@full()');
+      return true;
+    }
+    if (input.hit === 'dg_todo') {
+      _pushRecent(s, 'app.todo@full()');
+      env.navigate('app.todo@full()');
       return true;
     }
 
@@ -788,59 +788,68 @@ module.exports = {
       params: { q: env.state.agentQuery || '' } });
   },
 
+  // Page 0 is the daily digest: today's remaining events + open tasks, with a
+  // one-line agent-track summary and the recent-apps strip beneath it. The app
+  // grid lives on pages 1..N, one swipe away.
   _renderDashboard: function(ctx, env, y, h, apps) {
     var W = env.w;
     var s = env.state;
 
-    var quickH = Math.max(48, FONT.body + PAD);
-    drawButton(ctx, env, 'Add note', PAD, y, W - PAD * 2, quickH, 'quick:add_note');
-    y += quickH + GAP;
-    h = Math.max(0, h - quickH - GAP);
-
     var recent = this._recentMetrics(ctx, env);
-    var bottomPad = GAP * 2;
-    var avail = Math.max(0, h - RULE - GAP - recent.contentH - bottomPad);
-    // Size the agent panel to its content instead of letting it claim the whole
-    // page. With no tracks that used to leave ~1200px of blank on the Kindle's
-    // 1648px screen; the surplus now goes to the app grid below.
-    var upperH = Math.min(avail, this._agentTrackHeight(env));
-
-    this._drawAgentTrack(ctx, env, y, upperH);
-    env.hitZone(0, y, W, upperH, 'box_tracks_open');
-
-    var ry2 = y + upperH;
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, ry2, W - PAD * 2, RULE);
-
-    // Recent apps strip, with measured label height reserved above the pager.
-    var stripTop = ry2 + RULE + GAP;
-    this._drawRecentStrip(ctx, env, stripTop, recent, apps || s.apps);
-
     var hasRecent = !!(s.recent && s.recent.length);
-    var gridTop = stripTop + (hasRecent ? recent.contentH + GAP * 2 : 0);
-    var gridH = y + h - gridTop - bottomPad;
-    this._renderDashboardGrid(ctx, env, apps || s.apps, gridTop, gridH);
-  },
+    var bottomPad = GAP * 2;
 
-  // Height the agent panel actually needs, mirroring what _drawBoxTmux emits.
-  _agentTrackHeight: function(env) {
-    var lineH = FONT.small + 10;
-    var head = FONT.section + GAP * 3 + RULE + GAP;
-    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
-    if (!st) return head + lineH * 2 + GAP;
-    var rows = st.ok && st.windows ? st.windows.length : 0;
-    return head + lineH + rows * (FONT.small + 8) + GAP;
-  },
-
-  // Quick-launch grid on the dashboard, sized to whatever space is left over.
-  _renderDashboardGrid: function(ctx, env, apps, y, h) {
-    var cols = (env.params && env.params.columns) || 4;
-    var iconSize = _launcherIconSize(env, cols);
     ctx.setFont(FONT.small);
-    var rowH = iconSize + GAP + ctx.measureText('Mg').height + GAP * 2;
-    var rows = Math.floor((h - (FONT.section + GAP * 2)) / rowH);
-    if (rows < 1) return;
-    this._renderGrid(ctx, env, apps, 0, cols * rows, cols, iconSize, y, h, '');
+    var agentH = ctx.measureText('Mg').height + GAP;
+    var stripH = hasRecent ? RULE + GAP + recent.contentH : 0;
+    var digestH = Math.max(0, h - agentH - GAP - stripH - bottomPad);
+
+    env.render('app.digest@full()', { x: 0, y: y, w: W, h: digestH, embedded: true });
+
+    var ay = y + digestH + GAP;
+    this._drawAgentLine(ctx, env, ay, agentH);
+
+    if (hasRecent) {
+      var ry = ay + agentH;
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
+      this._drawRecentStrip(ctx, env, ry + RULE + GAP, recent, apps || s.apps);
+    }
+  },
+
+  // One-line agent-track summary. The full per-window breakdown still opens in
+  // the modal host on tap -- it just no longer owns half the home screen.
+  _drawAgentLine: function(ctx, env, y, h) {
+    var W = env.w;
+    var now = env.system && env.system.time ? env.system.time : new Date();
+    var nowMs = now.getTime ? now.getTime() : Date.now();
+    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
+
+    var label = 'Agent tracks: ';
+    var right = '';
+    if (!st) {
+      label += 'no status yet';
+    } else if (!st.ok) {
+      label += st.error || 'probe error';
+    } else {
+      var wins = st.windows || [];
+      var counts = {};
+      for (var i = 0; i < wins.length; i++) {
+        var state = wins[i].state || 'idle';
+        counts[state] = (counts[state] || 0) + 1;
+      }
+      var parts = [];
+      for (var k in counts) parts.push(counts[k] + ' ' + k);
+      label += wins.length ? wins.length + ' open (' + parts.join(', ') + ')' : 'none';
+      right = (!st.ts || nowMs - st.ts > 120000) ? 'stale' : _boxTmuxAge(st.ts, nowMs);
+    }
+
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small);
+    var rightW = right ? ctx.measureText(right).width : 0;
+    ctx.fillText(truncateText(ctx, label, W - PAD * 2 - rightW - (right ? GAP : 0)), PAD, y);
+    if (right) ctx.fillText(right, W - PAD - rightW, y);
+    env.hitZone(0, y - Math.floor(GAP / 2), W, h + GAP, 'box_tracks_open');
   },
 
   _agentLive: function(env) {

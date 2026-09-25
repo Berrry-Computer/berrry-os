@@ -321,7 +321,11 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
     }
 
     int alt = (meta & AMETA_ALT_ON) != 0;
-    int sym = (meta & AMETA_SYM_ON) != 0;
+    /* Do not trust AMETA_SYM_ON as a terminal shortcut modifier. On the
+     * Minimal Phone, Alt-layer key events can carry this legacy bit (e.g.
+     * Alt+V), which made normal symbol typing look like SYM+V paste. Real SYM
+     * support is handled by the KEYCODE_SYM/scancode-249 latch paths below. */
+    int sym = 0;
     /* Right shift acts as Ctrl on the Minimal Phone keyboard */
     int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0 || is_ctrl_key(keycode, scancode);
     state->alt = alt;

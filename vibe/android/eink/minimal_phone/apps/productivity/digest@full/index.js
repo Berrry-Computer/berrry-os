@@ -1,0 +1,384 @@
+// Daily digest — what's left on today's calendar plus the open task list.
+//
+// This is the home screen's page-0 content (rendered embedded by
+// app.home.launcher) and also stands alone as app.digest@full.
+//
+// Read-only by design. Calendar events come from the Android CalendarProvider
+// through data/providers/calendar (same source as app.calendar); tasks are
+// read out of app.todo's persisted state file. Neither is written here: the
+// todo widget keeps its items in memory and re-saves after every render, so a
+// write from this widget would be silently reverted the next time Todo drew.
+// Tapping a section opens the app that owns the data instead.
+
+var android = require('./_android.js');
+var calProvider = require('./calendar');
+
+var TODO_STATE = VIBE_ROOT + '/state/app.todo@full().json';
+var WINDOW_DAYS = 7;          // fetched span; today drives the list, the rest feeds "next up"
+
+// Module-level cache: survives re-renders, dies on hot reload / restart, which
+// is when a re-sync is wanted anyway. Mirrors app.calendar's sync pattern.
+var _events = {};             // dateKey "YYYY-MM-DD" -> [ev]
+var _cals = [];
+var _syncing = false;
+var _syncError = null;
+var _permState = 'unknown';   // 'unknown' | 'granted' | 'denied'
+var _permChecking = false;    // one JNI check in flight at a time
+var _rangeStart = null;
+var _rangeEnd = null;
+
+var DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+var DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
+              'July', 'August', 'September', 'October', 'November', 'December'];
+
+function scheduleRerender(env) { if (env && env.timer) env.timer(50); }
+
+// All-day events are stored at UTC midnight, timed ones are absolute — the
+// same split app.calendar makes when bucketing by day.
+function dayKey(d, utc) {
+  return utc
+    ? d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+    : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+
+function eventDayKeys(ev) {
+  var utc = !!ev.allDay;
+  var endMs = (ev.end != null && ev.end > ev.start) ? ev.end - 1 : ev.start;
+  var cur = new Date(ev.start);
+  var endK = dayKey(new Date(endMs), utc);
+  var keys = [], guard = 0;
+  while (guard++ < 400) {
+    var k = dayKey(cur, utc);
+    keys.push(k);
+    if (k === endK) break;
+    if (utc) cur.setUTCDate(cur.getUTCDate() + 1);
+    else cur.setDate(cur.getDate() + 1);
+  }
+  return keys;
+}
+
+function timeLabel(ev) {
+  if (ev.allDay) return 'all-day';
+  var d = new Date(ev.start);
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+function localKey(d) {
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+
+function byStart(a, b) { return (a.start || 0) - (b.start || 0); }
+
+function rangeCovers(start, end) {
+  return _rangeStart != null && _rangeEnd != null && start >= _rangeStart && end <= _rangeEnd;
+}
+
+function loadRange(env, start, end) {
+  if (_syncing) return;
+  _syncing = true;
+  _syncError = null;
+  var calsP = _cals.length ? Promise.resolve(_cals) : calProvider.listCalendars(env);
+  calsP.then(function(cals) {
+    _cals = cals;
+    return calProvider.listEvents(env, { start: start, end: end });
+  }).then(function(list) {
+    var visible = {};
+    for (var c = 0; c < _cals.length; c++) if (_cals[c].visible) visible[_cals[c].id] = true;
+    var map = {};
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      if (ev.calId != null && !visible[ev.calId]) continue;
+      var keys = eventDayKeys(ev);
+      for (var j = 0; j < keys.length; j++) (map[keys[j]] = map[keys[j]] || []).push(ev);
+    }
+    _events = map;
+    _rangeStart = start;
+    _rangeEnd = end;
+    _syncing = false;
+    scheduleRerender(env);
+  })['catch'](function(err) {
+    _syncError = String(err);
+    _syncing = false;
+    env.log('digest: calendar load failed: ' + err);
+    scheduleRerender(env);
+  });
+}
+
+// Passive permission check only. Requesting READ_CALENDAR is app.calendar's
+// job — the digest would otherwise pop a system dialog over the home screen on
+// first boot, and the answer lands in the same provider either way.
+function ensureSync(env, start, end) {
+  if (_permState === 'granted') {
+    if (!_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
+    return;
+  }
+  // Keep re-checking while denied: the grant happens over in app.calendar, and
+  // Android never tells us about it, so a one-shot 'denied' would strand this
+  // section on the grant prompt until the next hot reload.
+  if (_permChecking) return;
+  _permChecking = true;
+  android.hasCalendarPermission(env, env.jni.getActivity(), function(granted) {
+    _permChecking = false;
+    var was = _permState;
+    _permState = granted ? 'granted' : 'denied';
+    if (granted) loadRange(env, start, end);
+    else if (was !== 'denied') scheduleRerender(env);
+  });
+}
+
+// Open tasks, newest first, re-read only when app.todo's state file changes.
+function readTasks(env) {
+  var st = env.fs.stat(TODO_STATE);
+  var mtime = st ? st.mtime : 0;
+  var cached = env.cache('digestTasks');
+  if (cached && cached.mtime === mtime) return cached.items;
+
+  var items = [];
+  if (mtime) {
+    var raw = env.fs.readAbs(TODO_STATE);
+    try {
+      var list = (JSON.parse(raw || '{}') || {}).items || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && !list[i].done) {
+          items.push({ id: list[i].id, text: list[i].text || '', created: list[i].created || 0 });
+        }
+      }
+      // Newest first, the order app.todo itself lists open items in.
+      items.sort(function(a, b) { return b.created - a.created; });
+    } catch (e) {
+      env.log('digest: todo state unreadable: ' + e);
+    }
+  }
+  env.cache('digestTasks', { mtime: mtime, items: items });
+  return items;
+}
+
+// Today's events split into what is still ahead and what already ended.
+function todayAgenda(env, now) {
+  var key = localKey(now);
+  var all = (_events[key] || []).slice().sort(byStart);
+  var nowMs = now.getTime ? now.getTime() : Date.now();
+  var left = [];
+  for (var i = 0; i < all.length; i++) {
+    var ev = all[i];
+    var end = ev.end != null ? ev.end : ev.start;
+    if (ev.allDay || end > nowMs) left.push(ev);
+  }
+  return { all: all, left: left };
+}
+
+// First event after today, for the "nothing left today" line.
+function nextUp(env, now) {
+  var todayK = localKey(now);
+  var keys = [];
+  for (var k in _events) if (k > todayK) keys.push(k);
+  keys.sort();
+  for (var i = 0; i < keys.length; i++) {
+    var list = (_events[keys[i]] || []).slice().sort(byStart);
+    if (list.length) {
+      var parts = keys[i].split('-');
+      var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+      var delta = Math.round((d - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+      var when = delta === 1 ? 'Tomorrow' : DOW3[d.getDay()];
+      var tl = timeLabel(list[0]);
+      return when + ' ' + (tl === 'all-day' ? '' : tl + ' ') + list[0].title;
+    }
+  }
+  return null;
+}
+
+// Section header: "TODAY" on the left, a count on the right, then a rule.
+// Returns the y below the rule.
+function sectionHead(ctx, env, title, right, y) {
+  var W = env.w;
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.section);
+  ctx.fillText(title, PAD, y);
+  if (right) {
+    ctx.setFont(FONT.small);
+    var m = ctx.measureText(right);
+    ctx.fillText(right, W - PAD - m.width, y + 4);
+  }
+  y += FONT.section + GAP;
+  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+  return y + RULE + GAP;
+}
+
+function headHeight() { return FONT.section + GAP + RULE + GAP; }
+
+function drawNote(ctx, env, text, y) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.body);
+  ctx.fillText(truncateText(ctx, text, env.w - PAD * 2), PAD, y);
+  return ctx.measureText('Mg').height;
+}
+
+function drawMore(ctx, env, n, y) {
+  ctx.setFont(FONT.small);
+  var more = '+ ' + n + ' more';
+  var m = ctx.measureText(more);
+  ctx.fillText(more, env.w - PAD - m.width, y);
+}
+
+module.exports = {
+  name: 'app.digest',
+  params: {},
+
+
+  onInput(events, env) {
+    var self = this;
+    return eachInputEvent(env, events, function() {
+      return self._handleInput(env);
+    });
+  },
+
+  _handleInput: function(env) {
+    // Embedded: the host (home launcher) owns the nav-top onInput and acts on
+    // the dg_* zones this widget registers.
+    if (isEmbedded(env)) return false;
+    if (handleBack(env)) return true;
+
+    var hit = (env.input || {}).hit;
+    if (hit === 'dg_cal') { env.navigate('app.calendar@full()'); return claimed(); }
+    if (hit === 'dg_todo') { env.navigate('app.todo@full()'); return claimed(); }
+    return false;
+  },
+
+  render(ctx, env) {
+    var W = env.w, H = env.h;
+    var compact = isEmbedded(env);
+    var now = env.system && env.system.time ? env.system.time : new Date();
+
+    if (!compact) ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+
+    var y = compact ? 0 : drawHeader(ctx, env, 'Daily Digest');
+    var bottom = H - (compact ? 0 : PAD);
+
+    if (hasJni(env, 'calendarProvider')) {
+      var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      ensureSync(env, dayStart, dayStart + WINDOW_DAYS * 86400000);
+    }
+
+    if (!compact) {
+      // Full screen owns the date line; on the home screen the status strip
+      // above already carries the date, so it would just be printed twice.
+      ctx.setFont(FONT.title);
+      y += GAP;
+      ctx.fillText(DOW[now.getDay()] + ', ' + MONTHS[now.getMonth()] + ' ' + now.getDate(), PAD, y);
+      y += FONT.title + GAP * 2;
+    }
+
+    var agenda = todayAgenda(env, now);
+    var tasks = readTasks(env);
+
+    // ── Split the remaining height between the two sections ──
+    var rowH = uiTouchSize(env, 46, { min: 44, max: 68 });
+    var heads = headHeight() * 2 + GAP * 2;
+    var totalRows = Math.max(2, Math.floor((bottom - y - heads) / rowH));
+    var evWant = Math.max(1, agenda.left.length);
+    var taskWant = Math.max(1, tasks.length);
+    // Halve, then hand each section whatever the other one did not need.
+    var evRows = Math.min(evWant, Math.max(1, Math.ceil(totalRows / 2)));
+    var taskRows = Math.min(taskWant, Math.max(1, totalRows - evRows));
+    evRows = Math.min(evWant, Math.max(1, totalRows - taskRows));
+
+    // ── Today ──
+    var passed = agenda.all.length - agenda.left.length;
+    var count = agenda.left.length
+      ? (passed ? agenda.left.length + ' of ' + agenda.all.length + ' left'
+                : agenda.all.length + (agenda.all.length === 1 ? ' event' : ' events'))
+      : '';
+    var evTop = y;
+    y = sectionHead(ctx, env, 'TODAY', count, y);
+    y = this._drawEvents(ctx, env, agenda, now, y, evRows, rowH);
+    env.hitZone(0, evTop, W, y - evTop, 'dg_cal');
+
+    y += GAP * 2;
+
+    // ── Tasks ──
+    var taskTop = y;
+    y = sectionHead(ctx, env, 'TASKS', tasks.length ? tasks.length + ' open' : '', y);
+    y = this._drawTasks(ctx, env, tasks, y, taskRows, rowH);
+    env.hitZone(0, taskTop, W, Math.max(rowH, y - taskTop), 'dg_todo');
+
+    // A sync in flight is the only thing that needs its own pulse; the home
+    // screen drives repaints otherwise.
+    if (_syncing || _permState === 'unknown') env.timer(500);
+    else env.cancelTimers();
+  },
+
+  _drawEvents: function(ctx, env, agenda, now, y, maxRows, rowH) {
+    if (!hasJni(env, 'calendarProvider')) return y + drawNote(ctx, env, 'No calendar on this device.', y);
+    if (_permState === 'denied') return y + drawNote(ctx, env, 'Tap to open Calendar and grant access.', y);
+    if (_permState === 'unknown' || (_syncing && !agenda.all.length)) {
+      return y + drawNote(ctx, env, 'Loading...', y);
+    }
+    if (_syncError && !agenda.all.length) return y + drawNote(ctx, env, 'Calendar unavailable.', y);
+
+    if (!agenda.left.length) {
+      var msg = agenda.all.length ? 'Nothing left today.' : 'Nothing scheduled today.';
+      var h = drawNote(ctx, env, msg, y);
+      var next = nextUp(env, now);
+      if (next) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, 'Next: ' + next, env.w - PAD * 2), PAD, y + h + Math.floor(GAP / 2));
+        h += Math.floor(GAP / 2) + ctx.measureText('Mg').height;
+      }
+      return y + h;
+    }
+
+    var W = env.w;
+    ctx.setFont(FONT.body);
+    var timeW = ctx.measureText('all-day').width + GAP;
+    var textH = ctx.measureText('Mg').height;
+    var shown = Math.min(agenda.left.length, maxRows);
+
+    for (var i = 0; i < shown; i++) {
+      var ev = agenda.left[i];
+      var iy = y + i * rowH;
+      var ty = iy + Math.floor((rowH - textH) / 2);
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      ctx.fillText(timeLabel(ev), PAD, ty);
+      ctx.fillText(truncateText(ctx, ev.title, W - PAD * 2 - timeW), PAD + timeW, ty);
+    }
+    y += shown * rowH;
+    if (agenda.left.length > shown) {
+      drawMore(ctx, env, agenda.left.length - shown, y);
+      y += FONT.small;
+    }
+    return y;
+  },
+
+  _drawTasks: function(ctx, env, tasks, y, maxRows, rowH) {
+    if (!tasks.length) return y + drawNote(ctx, env, 'All clear.', y);
+
+    var W = env.w;
+    var box = uiSize(20, env, { min: 18, max: 30 });
+    ctx.setFont(FONT.body);
+    var textH = ctx.measureText('Mg').height;
+    var shown = Math.min(tasks.length, maxRows);
+
+    for (var i = 0; i < shown; i++) {
+      var iy = y + i * rowH;
+      var mid = iy + Math.floor(rowH / 2);
+      ctx.setColor('#000000');
+      ctx.setLineWidth(Math.max(2, uiControlStroke(env)));
+      ctx.strokeRect(PAD, mid - Math.floor(box / 2), box, box);
+      ctx.setLineWidth(1);
+      ctx.setFont(FONT.body);
+      var tx = PAD + box + GAP;
+      ctx.fillText(truncateText(ctx, tasks[i].text, W - tx - PAD), tx, mid - Math.floor(textH / 2));
+    }
+    y += shown * rowH;
+    if (tasks.length > shown) {
+      drawMore(ctx, env, tasks.length - shown, y);
+      y += FONT.small;
+    }
+    return y;
+  },
+
+  destroy(env) { env.cancelTimers(); }
+};

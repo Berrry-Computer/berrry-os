@@ -30,6 +30,11 @@ function pagesFor(env) {
 }
 
 function widgetForPage(page) {
+  if (isSlidePage(page)) {
+    var slideParams = {};
+    for (var sk in page) slideParams[sk] = page[sk];
+    return { slide: true, params: slideParams };
+  }
   if (page.spec) {
     var src = page.params || page.props || {};
     var params = {};
@@ -50,8 +55,14 @@ function widgetForPage(page) {
   };
 }
 
+function isSlidePage(page) {
+  if (!page) return false;
+  if (page.type === 'slide' || page.type === 'presentation') return true;
+  return !!(page.heading || page.body || page.bullets || page.footer);
+}
+
 function pageTitle(page, idx, total) {
-  var title = (page && page.title) || 'Page';
+  var title = (page && (page.title || page.heading)) || 'Page';
   if (total > 1) return title + ' ' + (idx + 1) + '/' + total;
   return title;
 }
@@ -59,6 +70,90 @@ function pageTitle(page, idx, total) {
 function controlsEnabled(p) {
   var v = p && (p.controls != null ? p.controls : p.pageControls);
   return !(v === false || v === 0 || v === '0' || v === 'false' || v === 'swipe');
+}
+
+function drawSlide(ctx, env, slide, x, y, w, h) {
+  slide = slide || {};
+  ctx.setColor('#000000');
+
+  var inset = Math.max(PAD, Math.floor(Math.min(w, h) * 0.045));
+  var cx = x + inset;
+  var cy = y + inset;
+  var cw = Math.max(1, w - inset * 2);
+  var bottom = y + h - inset;
+  var footer = slide.footer ? String(slide.footer) : '';
+  var footerH = 0;
+
+  if (footer) {
+    ctx.setFont(FONT.small);
+    footerH = ctx.measureText('Mg').height + GAP;
+  }
+
+  var heading = slide.heading || slide.title || '';
+  if (heading) {
+    ctx.setFont(FONT.title);
+    var headingLines = wrapText(ctx, String(heading), cw);
+    var headingH = ctx.measureText('Mg').height;
+    for (var hi = 0; hi < headingLines.length; hi++) {
+      ctx.fillText(headingLines[hi], cx, cy);
+      cy += headingH + Math.max(2, Math.floor(GAP / 2));
+    }
+    cy += GAP;
+  }
+
+  if (slide.body) {
+    ctx.setFont(FONT.body);
+    var bodyLines = wrapText(ctx, String(slide.body), cw);
+    var bodyH = ctx.measureText('Mg').height;
+    for (var bi = 0; bi < bodyLines.length; bi++) {
+      ctx.fillText(bodyLines[bi], cx, cy);
+      cy += bodyH + Math.max(2, Math.floor(GAP / 2));
+    }
+    cy += GAP;
+  }
+
+  var bullets = slide.bullets || [];
+  if (bullets && bullets.length) {
+    ctx.setFont(FONT.body);
+    var bulletH = ctx.measureText('Mg').height;
+    var markW = ctx.measureText('- ').width;
+    for (var i = 0; i < bullets.length && cy < bottom - footerH; i++) {
+      var text = String(bullets[i]);
+      var lines = wrapText(ctx, text, Math.max(1, cw - markW));
+      ctx.fillText('-', cx, cy);
+      for (var li = 0; li < lines.length && cy < bottom - footerH; li++) {
+        ctx.fillText(lines[li], cx + markW, cy);
+        cy += bulletH + Math.max(2, Math.floor(GAP / 2));
+      }
+      cy += Math.max(2, Math.floor(GAP / 2));
+    }
+  }
+
+  if (slide.spec) {
+    var childTop = cy + GAP;
+    var childBottom = bottom - footerH;
+    if (childBottom - childTop > uiTouchSize(env, 96, { min: 80, max: 180 })) {
+      env.render(slide.spec, {
+        x: cx,
+        y: childTop,
+        w: cw,
+        h: childBottom - childTop,
+        embedded: true,
+        params: slide.params || slide.props || {}
+      });
+    }
+  }
+
+  if (footer) {
+    ctx.setFont(FONT.small);
+    var fy = bottom - footerH + GAP;
+    var footerLines = wrapText(ctx, footer, cw);
+    var fh = ctx.measureText('Mg').height;
+    for (var fi = 0; fi < footerLines.length && fy < bottom; fi++) {
+      ctx.fillText(footerLines[fi], cx, fy);
+      fy += fh + 2;
+    }
+  }
 }
 
 module.exports = {
@@ -112,6 +207,10 @@ module.exports = {
       managed: true,
       renderItem: function(i, x, y, w) {
         var child = widgetForPage(pages[i]);
+        if (child.slide) {
+          drawSlide(ctx, env, child.params, x, y, w, contentH);
+          return;
+        }
         child.params = child.params || {};
         child.params._pageKey = pages[i].id || pages[i].title || String(i);
         var embedId = null;

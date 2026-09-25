@@ -1,6 +1,7 @@
 #include "input.h"
 
 #include <android/input.h>
+#include <android/keycodes.h>
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -103,11 +104,31 @@ static void test_soft_key_commits_once_at_up(void) {
     assert(input.hit && strcmp(input.hit, "kbd:z") == 0);
 }
 
+static void test_alt_layer_does_not_fake_sym_modifier(void) {
+    InputState input;
+
+    memset(&input, 0, sizeof(input));
+    input_handle_key(&input, AKEYCODE_ALT_LEFT, 0, AKEY_EVENT_ACTION_DOWN, 0);
+    assert(input.alt_latched == 1);
+
+    input_reset_event(&input);
+    input.alt_latched = 1;
+    input_handle_key(&input, AKEYCODE_V, 47, AKEY_EVENT_ACTION_DOWN, AMETA_SYM_ON);
+
+    assert(input.alt == 1);
+    assert(input.sym == 0);
+    assert(input.command == 0);
+    assert(input.ctrl == 0);
+    assert(input.key_code == AKEYCODE_V);
+    assert(strcmp(input.text, "*") == 0);
+}
+
 int main(void) {
     test_move_and_up_emit_one_hold();
     test_up_only_still_emits_hold();
     test_batched_move_and_up_preserve_pending_hold();
     test_soft_key_commits_once_at_up();
+    test_alt_layer_does_not_fake_sym_modifier();
     puts("input hold: exactly-once contract holds");
     return 0;
 }
