@@ -20,7 +20,8 @@ WRAP="$REMOTE_ROOT/bin/berrry-alpine-shell"
 MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
 DST="${CLAUDE_NODE_DIR:-/opt/claude-node}"
 STAGE="$ARTIFACT_DIR/claude-code"
-SHIM="$ROOT/vibe/claude-node/bun-shim.js"
+NODE_DIR="$ROOT/vibe/claude-node"
+SHIM="$NODE_DIR/bun-shim.js"
 VENDOR="$ROOT/vibe/claude-node/vendor"
 RELEASES="https://downloads.claude.ai/claude-code-releases"
 ACTION="${1:-install}"
@@ -29,7 +30,7 @@ usage() {
   cat <<EOF
 Usage: $0 [install|fetch|status|version]
 
-  fetch    Download the linux-arm64 release and unpack cli.js locally only.
+  fetch    Download the linux-arm64 release and unpack it locally only.
   install  fetch (if needed) + push into the Alpine image + install the
            /usr/local/bin/claude wrapper + run --version on device.
   status   Report what is installed on the device.
@@ -77,11 +78,12 @@ fetch() {
   fi
   # unpack-claude.js has a bun shebang but is plain CJS; node runs it fine.
   command -v node >/dev/null 2>&1 || die "node is required on the host to unpack cli.js"
+  rm -rf "$STAGE/out"
   node "$ROOT/scripts/unpack-claude.js" "$elf" "$STAGE/out" >/dev/null \
     || die "could not unpack the JS bundle from $elf"
-  [ -s "$STAGE/out/cli.js" ] || die "unpack produced no cli.js"
+  [ -s "$STAGE/out/bundle/cli" ] || [ -s "$STAGE/out/cli.js" ] || die "unpack produced no bundle"
   echo "version=$version"
-  echo "cli=$STAGE/out/cli.js"
+  echo "out=$STAGE/out"
 }
 
 remote_sh() {
@@ -124,7 +126,9 @@ EOF
   status)
     mounted "$MNT" || { echo "alpine=unmounted"; exit 0; }
     echo "alpine=mounted"
-    [ -s "$MNT$DST/cli.js" ] && echo "cli=$(wc -c < "$MNT$DST/cli.js") bytes" || echo "cli=missing"
+    if [ -s "$MNT$DST/bundle/cli" ]; then echo "bundle=$(ls "$MNT$DST/bundle" | wc -l) files"
+    elif [ -s "$MNT$DST/cli.js" ]; then echo "cli=$(wc -c < "$MNT$DST/cli.js") bytes"
+    else echo "cli=missing"; fi
     [ -x "$MNT/usr/local/bin/claude" ] && echo "wrapper=present" || echo "wrapper=missing"
     [ -s "$MNT/root/.claude/.credentials.json" ] && echo "auth=credentials present" || echo "auth=not logged in"
     chroot "$MNT" /bin/sh -lc "$claude_env claude --version" 2>/dev/null | sed 's/^/claude=/' || true
@@ -150,10 +154,19 @@ case "$ACTION" in
     [ -f "$SHIM" ] || die "missing bun shim: $SHIM"
     fetch
     remote_sh prepare
-    echo "pushing cli.js (this is ~22MB over usbnet)"
-    ssh_base "$USER@$HOST" "cat > $MNT$DST/cli.js" < "$STAGE/out/cli.js"
-    ssh_base "$USER@$HOST" "cat > $MNT$DST/launch.cjs" < "$STAGE/out/launch.cjs"
-    ssh_base "$USER@$HOST" "cat > $MNT$DST/bun-shim.js" < "$SHIM"
+    # launch.cjs and the shims come from the repo, the bundle from the ELF.
+    # 2.1.28x+ is a ~43MB code-split bundle/; older releases a single cli.js.
+    ssh_base "$USER@$HOST" "rm -rf $MNT$DST/bundle $MNT$DST/cli.js"
+    if [ -d "$STAGE/out/bundle" ]; then
+      echo "pushing bundle/ (~43MB over usbnet)"
+      tar -C "$STAGE/out" -cf - bundle | ssh_base "$USER@$HOST" "cd $MNT$DST && tar -xf -"
+    else
+      echo "pushing cli.js (~22MB over usbnet)"
+      ssh_base "$USER@$HOST" "cat > $MNT$DST/cli.js" < "$STAGE/out/cli.js"
+    fi
+    for f in launch.cjs bun-shim.js bun-ant.js; do
+      ssh_base "$USER@$HOST" "cat > $MNT$DST/$f" < "$NODE_DIR/$f"
+    done
     if [ -d "$VENDOR" ]; then
       tar -C "$ROOT/vibe/claude-node" -cf - vendor \
         | ssh_base "$USER@$HOST" "cd $MNT$DST && tar -xf -"
