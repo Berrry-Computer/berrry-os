@@ -108,7 +108,11 @@ function runEsm() {
     try {
       return base(id);
     } catch (e) {
-      if (!e || (e.code !== 'ERR_REQUIRE_CYCLE_MODULE' && e.code !== 'ERR_REQUIRE_ESM_RACE_CONDITION')) throw e;
+      // node 24 names the race ERR_REQUIRE_ESM_RACE_CONDITION; node 25 trips an
+      // internal assertion ("Unexpected module status 0 ... not yet fully loaded").
+      const race = e && (e.code === 'ERR_REQUIRE_CYCLE_MODULE' || e.code === 'ERR_REQUIRE_ESM_RACE_CONDITION' ||
+        (e.code === 'ERR_INTERNAL_ASSERTION' && /Cannot require\(\) ES Module/.test(e.message)));
+      if (!race) throw e;
       return cycleNamespace(id);
     }
   };
