@@ -175,6 +175,9 @@ function titlePart(s) {
 function compactLoc(loc) {
   loc = String(loc || '').trim();
   if (!loc) return '';
+  // A plain street address ("2708 J St (Harlow's)") is already human text;
+  // only city/hood slugs ("san-francisco/mission") get title-cased.
+  if (loc.indexOf('/') < 0 && /\s/.test(loc)) return loc;
   var p = loc.split('/');
   var city = (p[0] || '').trim();
   var hood = (p[1] || '').trim();
@@ -257,15 +260,16 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
     ty += FONT.small + 2;
   }
 
-  if (info.loc && bh > 70 && ty + FONT.small <= maxY) {
+  // Genre before address: "what kind of show" matters more than the street.
+  if (info.genre && bh > 70 && ty + FONT.small <= maxY) {
     ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, info.loc, w), x, ty);
+    ctx.fillText(truncateText(ctx, info.genre, w), x, ty);
     ty += FONT.small + 2;
   }
 
-  if (info.genre && bh > 104 && ty + FONT.small <= maxY) {
+  if (info.loc && bh > 90 && ty + FONT.small <= maxY) {
     ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, info.genre, w), x, ty);
+    ctx.fillText(truncateText(ctx, info.loc, w), x, ty);
   }
 
   if (bh > 64) {
