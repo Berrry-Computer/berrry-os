@@ -991,6 +991,12 @@ static void render_frame(long frame_time_nanos, void* data) {
     int interval = render_debug_interval_ms();
     int skip = interval > 0 && e->fps_last_frame_ms > 0 &&
                now_ms - e->fps_last_frame_ms < interval;
+    /* INK: frames C makes on its own wait out the panel's refresh. A JS render
+     * (new base, full damage) is never held back. */
+    int ink = layer_ink(e);
+    int hold = ink && !e->damage_full && !e->gpu_base_pending &&
+               e->ink_min_frame_ms > 0 &&
+               now_ms - e->ink_last_present_ms < e->ink_min_frame_ms;
 
     if (e->gpu_capture_swipe_pending) {
         gpu_capture_swipe_snapshot(e);
@@ -1003,11 +1009,12 @@ static void render_frame(long frame_time_nanos, void* data) {
         e->gpu_delete_count = 0;
     }
     if (!skip && e->gpu_ready && e->gl_dirty) {
-        if (drain_app_gl_commands(e)) e->dirty = 1;
-    } else if (!skip && e->gpu_ready && e->gl_repeat_enabled) {
+        if (drain_app_gl_commands(e)) e->dirty = e->gl_frame_ran = 1;
+    } else if (!skip && !ink && e->gpu_ready && e->gl_repeat_enabled) {
         /* Nothing new from the app: draw the same scene again at the next
-         * instant of engine time. This is the frame the app never asked for. */
-        if (replay_app_gl_commands(e, now_ms)) e->dirty = 1;
+         * instant of engine time. This is the frame the app never asked for.
+         * Not under INK: a free-running scene is a panel that never settles. */
+        if (replay_app_gl_commands(e, now_ms)) e->dirty = e->gl_frame_ran = 1;
     }
     if (!skip && e->gpu_base_pending) {
         if (!upload_base(e)) {
@@ -1018,8 +1025,13 @@ static void render_frame(long frame_time_nanos, void* data) {
     }
     if (!skip && e->gpu_ready && e->gpu_present_base_pending) {
         e->gpu_present_base_pending = 0;
+        int box[4];
+        layer_damage_full(e);
+        take_damage(e, box);
+        e->damage_stale = 1;
+        e->ink_last_present_ms = now_ms;
         gpu_draw(e, 0);
-    } else if (!skip && e->gpu_ready && e->gpu_base_texture &&
+    } else if (!skip && !hold && e->gpu_ready && e->gpu_base_texture &&
                (e->dirty || any_active(e))) {
         /* No pending app change means this frame exists purely to advance
          * animation in C -- the case the engine is for. */
@@ -1047,8 +1059,20 @@ static void render_frame(long frame_time_nanos, void* data) {
         }
         advance_swipe(e, now_ms);
         e->dirty = 0;
+        /* Only INK needs to know what changed: it skips frames that changed
+         * nothing, and step 3 hands the rect to the panel. A VSYNC frame just
+         * leaves the next collection to start from scratch. */
+        int draw = 1;
+        if (ink) {
+            int box[4];
+            collect_damage(e);
+            draw = take_damage(e, box);
+            if (draw) e->ink_last_present_ms = now_ms;
+        } else {
+            e->damage_stale = 1;
+        }
         if (probe) t_advance = probe_us();
-        if (!gpu_draw(e, 1)) {
+        if (draw && !gpu_draw(e, 1)) {
             e->gpu_ready = 0;
             e->render_thread_running = 0;
         }
@@ -1173,6 +1197,7 @@ int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
     }
     e->gpu_base_pending = 1;
     e->dirty = 1;
+    layer_damage_full(e);
     e->update_events++;
     layer_engine_app_unlock(e);
     return 1;

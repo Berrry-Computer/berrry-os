@@ -92,6 +92,22 @@ enum {
     LAYER_GL_LINES = 2,
 };
 
+/* How the scene reaches the panel. The model is the same either way; only
+ * the clock changes.
+ *   VSYNC  fast panels: animations interpolate, a drag tracks the finger, a
+ *          repeating GL batch re-runs every frame.
+ *   INK    e-ink: every animation lands on its target in one frame, a drag
+ *          leaves the page where it is until release and then snaps, GL
+ *          repeat is off, and frames C makes on its own are throttled.
+ *   AUTO   INK on a 600x800 panel (the Minimal Phone, as isEinkSlow() in
+ *          the stdlib decides), VSYNC otherwise. A host that knows its panel
+ *          sets it explicitly. */
+enum {
+    LAYER_CADENCE_AUTO = 0,
+    LAYER_CADENCE_VSYNC = 1,
+    LAYER_CADENCE_INK = 2,
+};
+
 LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font);
 void layer_engine_destroy(LayerEngine* engine);
 void layer_engine_begin_render(LayerEngine* engine);
@@ -136,6 +152,20 @@ int layer_engine_swipe_move(LayerEngine* engine, const char* owner,
                             float from_opacity, float to_opacity,
                             float from_scale, float to_scale);
 int layer_engine_take_repaint(LayerEngine* engine);
+void layer_engine_set_cadence(LayerEngine* engine, int cadence);
+/* The resolved cadence: LAYER_CADENCE_VSYNC or LAYER_CADENCE_INK. */
+int layer_engine_cadence(const LayerEngine* engine);
+/* Minimum gap between frames C composes on its own under INK (animation
+ * ticks, patch commits). JS renders are never held back. Default 100ms. */
+void layer_engine_set_ink_frame_ms(LayerEngine* engine, int ms);
+/* Damage: the screen rect the last composed frame actually changed, so a
+ * host can refresh only that region (an e-ink partial update, a dirty rect
+ * for the window). The software compositor also uses it to redraw only that
+ * rect. Tracked whenever the software compositor or INK is in use; the VSYNC
+ * GPU path doesn't need it and doesn't pay for it. */
+int layer_engine_damage(const LayerEngine* engine, int out_xywh[4]);
+/* Debug/A-B: 0 = treat every frame as fully damaged (the old behaviour). */
+void layer_engine_set_damage_tracking(LayerEngine* engine, int enabled);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
 float layer_engine_p95_ms(const LayerEngine* engine);

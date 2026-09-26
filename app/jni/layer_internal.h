@@ -75,6 +75,9 @@ typedef struct LayerTexture {
     int want_upload;
     int refs;
     int gl_surface_handle;
+    /* Bumped when the pixels change in place, so damage can tell a repaint of
+     * the same texture from no change at all. */
+    uint32_t version;
     struct LayerTexture* next;
 } LayerTexture;
 
@@ -108,6 +111,13 @@ typedef struct {
     int parent_slot;
     int clip_enabled;
     float clip_x, clip_y, clip_w, clip_h;
+    /* What this layer looked like on the last frame damage was collected for:
+     * a signature of everything that decides its pixels, and the screen box
+     * it covered. damage_force marks a change the signature can't see. */
+    uint32_t damage_sig;
+    int damage_box[4];      /* x0, y0, x1, y1 */
+    uint8_t damage_valid;
+    uint8_t damage_force;
 } Layer;
 
 typedef struct {
@@ -318,6 +328,20 @@ struct LayerEngine {
     int gpu_capture_swipe_pending;
     uint32_t gpu_capture_serial;
     uint32_t gpu_capture_done;
+    int cadence;             /* LAYER_CADENCE_*, possibly AUTO */
+    int ink_min_frame_ms;
+    int64_t ink_last_present_ms;
+    /* Damage accumulates here until a compositor takes it. */
+    int damage_enabled;
+    int damage_stale;        /* frames went by uncollected: next one is full */
+    int damage_full;
+    int damage_any;
+    int damage_box[4];       /* x0, y0, x1, y1 */
+    int last_damage_any;
+    int last_damage[4];      /* x0, y0, x1, y1 of the last composed frame */
+    int gl_frame_ran;        /* app GL drew this frame: GL-surface layers changed */
+    uint32_t swipe_damage_sig;
+    int swipe_damage_box[4];
 };
 
 #define SOA(array, field, slot) ((array)[(size_t)(field) * LAYER_MAX_LAYERS + (slot)])
@@ -327,6 +351,13 @@ struct LayerEngine {
 #pragma GCC visibility push(hidden)
 
 /* layer_model.c */
+int layer_ink(const LayerEngine* e);
+int layer_swipe_visible(const LayerEngine* e);
+void layer_damage_full(LayerEngine* e);
+void damage_add(LayerEngine* e, const int box[4]);
+int layer_screen_box(const LayerEngine* e, int slot, int box[4]);
+void collect_damage(LayerEngine* e);
+int take_damage(LayerEngine* e, int out_box[4]);
 void sync_legacy_fields(LayerEngine* e, int slot);
 int advance_layer(Layer* l, int64_t now_ms);
 int any_active(const LayerEngine* e);

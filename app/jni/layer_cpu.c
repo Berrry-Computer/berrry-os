@@ -17,22 +17,17 @@ static void blend(uint32_t* dst, uint32_t src, float opacity) {
     *dst = 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
 }
 
-static void composite_layer(LayerEngine* e, Layer* l) {
+/* Blend one layer into fb, touching only pixels inside `rect` (x0,y0,x1,y1). */
+static void composite_layer(LayerEngine* e, Layer* l, const int rect[4]) {
     int slot = (int)(l - e->layers);
     float opacity = SOA(e->present_fields, LAYER_FIELD_OPACITY, slot);
     if (!l->content || !l->content->pixels || opacity <= .001f) return;
-    float qx[4], qy[4];
-    project_layer_point(e, slot, 0, 0, &qx[0], &qy[0]);
-    project_layer_point(e, slot, 0, l->h, &qx[1], &qy[1]);
-    project_layer_point(e, slot, l->w, 0, &qx[2], &qy[2]);
-    project_layer_point(e, slot, l->w, l->h, &qx[3], &qy[3]);
-    float minx=qx[0], maxx=qx[0], miny=qy[0], maxy=qy[0];
-    for (int q=1;q<4;q++){ if(qx[q]<minx)minx=qx[q]; if(qx[q]>maxx)maxx=qx[q];
-                           if(qy[q]<miny)miny=qy[q]; if(qy[q]>maxy)maxy=qy[q]; }
-    int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx);
-    int y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
-    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
-    if (x1 > e->fb->w) x1 = e->fb->w; if (y1 > e->fb->h) y1 = e->fb->h;
+    int box[4];
+    if (!layer_screen_box(e, slot, box)) return;
+    int x0 = box[0] > rect[0] ? box[0] : rect[0];
+    int y0 = box[1] > rect[1] ? box[1] : rect[1];
+    int x1 = box[2] < rect[2] ? box[2] : rect[2];
+    int y1 = box[3] < rect[3] ? box[3] : rect[3];
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
         float lx, ly;
         if (!point_inside_clips(e, slot, x + .5f, y + .5f)) continue;
@@ -44,20 +39,45 @@ static void composite_layer(LayerEngine* e, Layer* l) {
     }
 }
 
-static int advance_and_composite(LayerEngine* e, int64_t now_ms) {
-    int changed = e->dirty | sample_fps(e, now_ms);
-    changed |= drain_field_patches(e, now_ms) > 0;
-    changed |= advance_field_anims(e, now_ms);
+static void advance_model(LayerEngine* e, int64_t now_ms) {
+    sample_fps(e, now_ms);
+    drain_field_patches(e, now_ms);
+    advance_field_anims(e, now_ms);
     for (int i = 0; i < e->count; i++) {
         int slot = e->active_slots[i];
-        changed |= advance_layer(&e->layers[slot], now_ms);
+        advance_layer(&e->layers[slot], now_ms);
         sync_legacy_fields(e, slot);
     }
-    int n = layer_order(e);
-    for (int i = 0; i < n; i++) composite_layer(e, &e->layers[e->order[i]]);
     e->dirty = 0;
-    if (changed) e->fb->dirty = 1;
-    return changed;
+}
+
+static int cpu_compose_swipe(LayerEngine* e);
+
+/* Redraw only what changed: put the base back inside the damage rect and
+ * blend the layers that reach into it. Pixels outside the rect are already
+ * right, since nothing covering them changed. */
+static int compose_damage(LayerEngine* e, int base_in_fb) {
+    collect_damage(e);
+    int rect[4];
+    if (!take_damage(e, rect)) return 0;
+    int w = e->fb->w;
+    if (!base_in_fb && e->base_valid) {
+        for (int y = rect[1]; y < rect[3]; y++)
+            memcpy(e->fb->pixels + (size_t)y * w + rect[0],
+                   e->base + (size_t)y * w + rect[0],
+                   (size_t)(rect[2] - rect[0]) * sizeof(uint32_t));
+    }
+    int n = layer_order(e);
+    for (int i = 0; i < n; i++) {
+        Layer* l = &e->layers[e->order[i]];
+        const int* b = l->damage_box;
+        if (b[2] <= rect[0] || b[0] >= rect[2] || b[3] <= rect[1] || b[1] >= rect[3])
+            continue;
+        composite_layer(e, l, rect);
+    }
+    cpu_compose_swipe(e);
+    e->fb->dirty = 1;
+    return 1;
 }
 
 static int ensure_cpu_swipe_buffers(LayerEngine* e) {
@@ -74,6 +94,9 @@ static int ensure_cpu_swipe_buffers(LayerEngine* e) {
     }
     free(e->swipe_snapshot_cpu);
     free(e->swipe_incoming_cpu);
+    /* The new buffers hold nothing yet: a viewport resized mid-transition must
+     * not blit uninitialized memory as the outgoing page. */
+    e->swipe_snapshot_valid = 0;
     e->swipe_snapshot_cpu = snapshot;
     e->swipe_incoming_cpu = incoming;
     e->swipe_cpu_w = e->fb->w;
@@ -142,23 +165,14 @@ void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
         e->swipe_transition_active = 1;
     }
     advance_swipe(e, now_ms);
-    advance_and_composite(e, now_ms);
-    cpu_compose_swipe(e);
+    advance_model(e, now_ms);
+    layer_damage_full(e);
+    compose_damage(e, 1);
 }
 
 int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
     if (!e || !e->base_valid) return 0;
-    layer_engine_restore_base(e);
-    if (!e->count) {
-        int changed = e->dirty;
-        e->dirty = 0;
-        advance_swipe(e, now_ms);
-        changed |= cpu_compose_swipe(e);
-        if (changed) e->fb->dirty = 1;
-        return changed;
-    }
     advance_swipe(e, now_ms);
-    int changed = advance_and_composite(e, now_ms);
-    changed |= cpu_compose_swipe(e);
-    return changed;
+    advance_model(e, now_ms);
+    return compose_damage(e, 0);
 }

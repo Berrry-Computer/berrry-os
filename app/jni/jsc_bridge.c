@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <android/keycodes.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
 #include "net.h"
 #include "webview.h"
 #include "paths.h"
@@ -1795,6 +1796,25 @@ static JSValueRef js_layers_stats(JSContextRef ctx, JSObjectRef function, JSObje
                     b && b->layers ? layer_engine_animate_fps(b->layers) : 0);
     set_prop_number(ctx, result, "updateHz",
                     b && b->layers ? layer_engine_update_hz(b->layers) : 0);
+    set_prop_string(ctx, result, "cadence",
+                    b && b->layers && layer_engine_cadence(b->layers) == LAYER_CADENCE_INK
+                    ? "ink" : "vsync");
+    int damage[4];
+    if (b && b->layers && layer_engine_damage(b->layers, damage)) {
+        JSObjectRef rect = JSObjectMake(ctx, NULL, NULL);
+        set_prop_number(ctx, rect, "x", damage[0]);
+        set_prop_number(ctx, rect, "y", damage[1]);
+        set_prop_number(ctx, rect, "w", damage[2]);
+        set_prop_number(ctx, rect, "h", damage[3]);
+        JSStringRef name = JSStringCreateWithUTF8CString("damage");
+        JSObjectSetProperty(ctx, result, name, rect, kJSPropertyAttributeNone, NULL);
+        JSStringRelease(name);
+    } else {
+        JSStringRef name = JSStringCreateWithUTF8CString("damage");
+        JSObjectSetProperty(ctx, result, name, JSValueMakeNull(ctx),
+                            kJSPropertyAttributeNone, NULL);
+        JSStringRelease(name);
+    }
     return result;
 }
 
@@ -4582,6 +4602,22 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     bridge->input = input;
     bridge->kv = kv;
     bridge->layers = layer_engine_create(fb, font);
+    if (bridge->layers) {
+        /* Debug overrides, read once per bridge: force a cadence on a panel
+         * AUTO would guess wrong for, or turn damage off for an A/B. */
+        char prop[PROP_VALUE_MAX] = "";
+        if (__system_property_get("debug.vibe.layer_cadence", prop) > 0) {
+            if (!strcmp(prop, "ink"))
+                layer_engine_set_cadence(bridge->layers, LAYER_CADENCE_INK);
+            else if (!strcmp(prop, "vsync"))
+                layer_engine_set_cadence(bridge->layers, LAYER_CADENCE_VSYNC);
+        }
+        if (__system_property_get("debug.vibe.layer_damage", prop) > 0 &&
+            !strcmp(prop, "0"))
+            layer_engine_set_damage_tracking(bridge->layers, 0);
+        if (__system_property_get("debug.vibe.ink_frame_ms", prop) > 0)
+            layer_engine_set_ink_frame_ms(bridge->layers, atoi(prop));
+    }
     bridge->screen_dpi = 160;  /* default mdpi; overwritten by jsc_set_screen_dpi */
 
     /* Load monospace font for terminal */

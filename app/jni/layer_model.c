@@ -377,6 +377,9 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
     e->free_count = MAX_LAYERS;
     e->order_dirty = 1;
     e->fb = fb; e->font = font;
+    e->ink_min_frame_ms = 100;
+    e->damage_enabled = 1;
+    e->damage_stale = 1;
     return e;
 }
 
@@ -468,6 +471,8 @@ static void release_layer_slot(LayerEngine* e, int slot) {
     e->layers[last_slot].active_index = active_i;
     e->count--;
     e->free_slots[e->free_count++] = slot;
+    /* Whatever it covered is uncovered now. */
+    if (l->damage_valid) damage_add(e, l->damage_box);
     memset(l, 0, sizeof(*l));
     l->active_index = -1;
     l->map_index = -1;
@@ -624,6 +629,7 @@ int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
     if (idx < 0) return 0;
     Layer* l = &e->layers[idx];
     advance_layer(l, now_ms);
+    int duration_ms = layer_ink(e) ? 0 : t->duration_ms;
     float vals[5] = { t->cx, t->cy, t->scale, t->rotation, t->opacity };
     for (int f = 0; f < 5; f++) {
         if (!(t->mask & (1u << f))) continue;
@@ -633,11 +639,11 @@ int layer_engine_to(LayerEngine* e, const char* owner, const char* key,
         l->moved_mask |= (uint8_t)(1u << f);
         l->model[f] = vals[f];
         LayerAnim* a = &l->anim[f];
-        if (t->duration_ms <= 0) {
+        if (duration_ms <= 0) {
             l->present[f] = vals[f]; a->active = 0;
         } else {
             a->from = l->present[f]; a->to = vals[f]; a->start_ms = now_ms;
-            a->duration_ms = t->duration_ms; a->ease = t->ease; a->active = 1;
+            a->duration_ms = duration_ms; a->ease = t->ease; a->active = 1;
         }
     }
     sync_legacy_fields(e, idx);
@@ -678,7 +684,7 @@ static void apply_field_patch(LayerEngine* e, const LayerPatch* patch, int64_t n
     e->model_fields[fi] = patch->to;
     l->soa_owned_mask |= 1u << field;
     int ai = e->field_anim_index[fi];
-    if (patch->duration_ms <= 0) {
+    if (patch->duration_ms <= 0 || layer_ink(e)) {
         e->present_fields[fi] = patch->to;
         if (ai >= 0) {
             e->field_anim_index[fi] = -1;
@@ -838,6 +844,7 @@ int layer_engine_texture_update_rgba(LayerEngine* e, int texture_id,
     if (!next) return 0;
     memcpy(next, pixels, bytes);
     t->pixels = next; t->w = w; t->h = h; t->gpu_dirty = 1;
+    t->version++;
     e->dirty = 1;
     return texture_id;
 }
@@ -1389,6 +1396,14 @@ void advance_swipe(LayerEngine* e, int64_t now_ms) {
 }
 
 static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
+    if (e->swipe_dragging && layer_ink(e)) {
+        /* E-ink can't show a page following the finger: every intermediate
+         * position is a smeared refresh. The page stays put and snaps on
+         * release. */
+        e->swipe_x = 0;
+        apply_swipe_header_at_x(e);
+        return;
+    }
     if (e->swipe_dragging && e->swipe_has_sample) {
         /* Input callbacks and display frames are independent clocks. Project
          * the latest timestamped sample to the frame being drawn instead of
@@ -1414,6 +1429,9 @@ static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
         return;
     }
     if (!e->swipe_anim.active) return;
+    /* An INK settle is instant, so it must not land before the incoming page
+     * has been rendered, or the transition it ends has not started yet. */
+    if (layer_ink(e) && e->swipe_commit_pending) return;
     float t = e->swipe_anim.duration_ms > 0
             ? (float)(now_ms - e->swipe_anim.start_ms) / e->swipe_anim.duration_ms : 1.0f;
     if (t >= 1.0f) {
@@ -1468,7 +1486,7 @@ int layer_engine_swipe(LayerEngine* e, float dx, int y, int h,
     }
     e->swipe_sample_x = dx;
     e->swipe_sample_ms = sample_ms;
-    if (!e->swipe_has_sample) e->swipe_x = dx;
+    if (!e->swipe_has_sample) e->swipe_x = layer_ink(e) ? 0 : dx;
     e->swipe_has_sample = 1;
     e->swipe_dragging = 1;
     if (y < 0) y = 0;
@@ -1594,6 +1612,7 @@ int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     int duration = (int)(150.0f + 150.0f * fraction);
     if (duration < 150) duration = 150;
     if (duration > 300) duration = 300;
+    if (layer_ink(e)) duration = 0;
     e->swipe_anim.duration_ms = duration;
     e->swipe_anim.ease = LAYER_EASE_IN_OUT;
     e->swipe_anim.active = fabsf(e->swipe_anim.to - e->swipe_anim.from) > .5f;
@@ -1613,4 +1632,231 @@ int layer_engine_take_repaint(LayerEngine* e) {
     if (!e || !e->repaint_requested) return 0;
     e->repaint_requested = 0;
     return 1;
+}
+
+/* ---- Cadence ---------------------------------------------------------- */
+
+void layer_engine_set_cadence(LayerEngine* e, int cadence) {
+    if (!e) return;
+    layer_engine_app_lock(e);
+    e->cadence = cadence == LAYER_CADENCE_VSYNC || cadence == LAYER_CADENCE_INK
+               ? cadence : LAYER_CADENCE_AUTO;
+    e->damage_stale = 1;
+    e->dirty = 1;
+    layer_engine_app_unlock(e);
+}
+
+int layer_engine_cadence(const LayerEngine* e) {
+    if (!e) return LAYER_CADENCE_VSYNC;
+    if (e->cadence == LAYER_CADENCE_VSYNC || e->cadence == LAYER_CADENCE_INK)
+        return e->cadence;
+    return e->fb && e->fb->w == 600 && e->fb->h == 800
+         ? LAYER_CADENCE_INK : LAYER_CADENCE_VSYNC;
+}
+
+int layer_ink(const LayerEngine* e) {
+    return layer_engine_cadence(e) == LAYER_CADENCE_INK;
+}
+
+void layer_engine_set_ink_frame_ms(LayerEngine* e, int ms) {
+    if (e) e->ink_min_frame_ms = ms < 0 ? 0 : ms;
+}
+
+/* ---- Damage -----------------------------------------------------------
+ * Each layer remembers a signature of everything that decides its pixels and
+ * the screen box it covered when damage was last collected. A layer whose
+ * signature changed damages its old box and its new one; a released layer
+ * damages its old box. A JS render (new base) damages everything. */
+
+int layer_swipe_visible(const LayerEngine* e) {
+    return e->swipe_dragging || e->swipe_anim.active ||
+           e->swipe_commit_pending || e->swipe_transition_active;
+}
+
+void damage_add(LayerEngine* e, const int box[4]) {
+    if (box[2] <= box[0] || box[3] <= box[1]) return;
+    if (!e->damage_any) {
+        memcpy(e->damage_box, box, sizeof(e->damage_box));
+        e->damage_any = 1;
+        return;
+    }
+    if (box[0] < e->damage_box[0]) e->damage_box[0] = box[0];
+    if (box[1] < e->damage_box[1]) e->damage_box[1] = box[1];
+    if (box[2] > e->damage_box[2]) e->damage_box[2] = box[2];
+    if (box[3] > e->damage_box[3]) e->damage_box[3] = box[3];
+}
+
+void layer_damage_full(LayerEngine* e) {
+    if (e) e->damage_full = 1;
+}
+
+/* The screen pixels a layer can write: its projected bounds, clamped to the
+ * framebuffer. The software compositor walks exactly this box. */
+int layer_screen_box(const LayerEngine* e, int slot, int box[4]) {
+    const Layer* l = &e->layers[slot];
+    box[0] = box[1] = box[2] = box[3] = 0;
+    if (!l->content || !e->fb ||
+        SOA(e->present_fields, LAYER_FIELD_OPACITY, slot) <= .001f) return 0;
+    float qx[4], qy[4];
+    project_layer_point(e, slot, 0, 0, &qx[0], &qy[0]);
+    project_layer_point(e, slot, 0, l->h, &qx[1], &qy[1]);
+    project_layer_point(e, slot, l->w, 0, &qx[2], &qy[2]);
+    project_layer_point(e, slot, l->w, l->h, &qx[3], &qy[3]);
+    float minx = qx[0], maxx = qx[0], miny = qy[0], maxy = qy[0];
+    for (int q = 1; q < 4; q++) {
+        if (qx[q] < minx) minx = qx[q];
+        if (qx[q] > maxx) maxx = qx[q];
+        if (qy[q] < miny) miny = qy[q];
+        if (qy[q] > maxy) maxy = qy[q];
+    }
+    int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx);
+    int y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > e->fb->w) x1 = e->fb->w;
+    if (y1 > e->fb->h) y1 = e->fb->h;
+    if (x1 <= x0 || y1 <= y0) return 0;
+    box[0] = x0; box[1] = y0; box[2] = x1; box[3] = y1;
+    return 1;
+}
+
+static uint32_t mix32(uint32_t h, uint32_t v) {
+    h ^= v;
+    h *= 16777619u;
+    return h ^ (h >> 15);
+}
+
+static uint32_t mixf(uint32_t h, float f) {
+    uint32_t v;
+    memcpy(&v, &f, sizeof(v));
+    return mix32(h, v);
+}
+
+/* Everything that decides a layer's pixels: its content, and the transform,
+ * opacity and clip of it and every ancestor. */
+static uint32_t layer_damage_sig(const LayerEngine* e, int slot) {
+    static const int fields[] = {
+        LAYER_FIELD_POS_X, LAYER_FIELD_POS_Y, LAYER_FIELD_BOUNDS_W,
+        LAYER_FIELD_BOUNDS_H, LAYER_FIELD_ANCHOR_X, LAYER_FIELD_ANCHOR_Y,
+        LAYER_FIELD_MAT_0, LAYER_FIELD_MAT_1, LAYER_FIELD_MAT_3,
+        LAYER_FIELD_MAT_4, LAYER_FIELD_MAT_5, LAYER_FIELD_MAT_7,
+        LAYER_FIELD_MAT_12, LAYER_FIELD_MAT_13, LAYER_FIELD_MAT_15,
+    };
+    const Layer* l = &e->layers[slot];
+    const LayerTexture* t = l->content;
+    uint32_t h = 2166136261u;
+    h = mix32(h, (uint32_t)(uintptr_t)t);
+    if (t) { h = mix32(h, t->signature); h = mix32(h, t->version); }
+    h = mix32(h, (uint32_t)l->w);
+    h = mix32(h, (uint32_t)l->h);
+    h = mix32(h, (uint32_t)l->z);
+    h = mixf(h, SOA(e->present_fields, LAYER_FIELD_OPACITY, slot));
+    for (int p = slot, depth = 0; p >= 0 && depth < 64;
+         p = e->layers[p].parent_slot, depth++) {
+        const Layer* a = &e->layers[p];
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+            h = mixf(h, SOA(e->present_fields, fields[i], p));
+        h = mix32(h, (uint32_t)a->parent_slot);
+        h = mix32(h, (uint32_t)a->clip_enabled);
+        if (a->clip_enabled) {
+            h = mixf(h, a->clip_x); h = mixf(h, a->clip_y);
+            h = mixf(h, a->clip_w); h = mixf(h, a->clip_h);
+        }
+    }
+    return h;
+}
+
+/* Fold this frame's changes into the pending damage. Call after the model has
+ * advanced to the frame being drawn, before drawing it. */
+void collect_damage(LayerEngine* e) {
+    if (!e || !e->fb) return;
+    int full = e->damage_full || e->damage_stale || !e->damage_enabled;
+    for (int i = 0; i < e->count; i++) {
+        int slot = e->active_slots[i];
+        Layer* l = &e->layers[slot];
+        if (e->gl_frame_ran && l->content && l->content->gl_surface_handle)
+            l->damage_force = 1;
+        uint32_t sig = layer_damage_sig(e, slot);
+        if (!full && l->damage_valid && !l->damage_force && sig == l->damage_sig)
+            continue;
+        int box[4];
+        layer_screen_box(e, slot, box);
+        if (!full) {
+            if (l->damage_valid) damage_add(e, l->damage_box);
+            damage_add(e, box);
+        }
+        memcpy(l->damage_box, box, sizeof(l->damage_box));
+        l->damage_sig = sig;
+        l->damage_valid = 1;
+        l->damage_force = 0;
+    }
+    /* A page transition draws the viewport shifted, so a change anywhere in
+     * it, or of the shift itself, repaints the whole viewport. */
+    int visible = layer_swipe_visible(e);
+    uint32_t swipe_sig = 0;
+    int viewport[4] = { 0, e->swipe_y, e->fb->w, e->swipe_y + e->swipe_h };
+    if (visible) {
+        swipe_sig = mix32(2166136261u, (uint32_t)lrintf(e->swipe_x));
+        swipe_sig = mix32(swipe_sig, (uint32_t)e->swipe_direction);
+        swipe_sig = mix32(swipe_sig, (uint32_t)(e->swipe_transition_active |
+                                                e->swipe_snapshot_valid << 1));
+        swipe_sig = mix32(swipe_sig, (uint32_t)e->swipe_y);
+        swipe_sig = mix32(swipe_sig, (uint32_t)e->swipe_h);
+        swipe_sig |= 1;
+    }
+    if (swipe_sig != e->swipe_damage_sig) {
+        damage_add(e, e->swipe_damage_box);
+        if (visible) damage_add(e, viewport);
+    }
+    if (visible && e->damage_any) damage_add(e, viewport);
+    e->swipe_damage_sig = swipe_sig;
+    if (visible) memcpy(e->swipe_damage_box, viewport, sizeof(viewport));
+    else memset(e->swipe_damage_box, 0, sizeof(e->swipe_damage_box));
+    if (full) e->damage_full = 1;
+    e->damage_stale = 0;
+    e->gl_frame_ran = 0;
+}
+
+/* Hand the pending damage to the compositor about to draw it (x0,y0,x1,y1).
+ * Returns 0 when nothing changed. */
+int take_damage(LayerEngine* e, int out_box[4]) {
+    int any = 0;
+    if (e->damage_full && e->fb) {
+        out_box[0] = out_box[1] = 0;
+        out_box[2] = e->fb->w; out_box[3] = e->fb->h;
+        any = 1;
+    } else if (e->damage_any) {
+        memcpy(out_box, e->damage_box, sizeof(e->damage_box));
+        any = 1;
+    } else {
+        out_box[0] = out_box[1] = out_box[2] = out_box[3] = 0;
+    }
+    memcpy(e->last_damage, out_box, sizeof(e->last_damage));
+    e->last_damage_any = any;
+    e->damage_full = 0;
+    e->damage_any = 0;
+    return any;
+}
+
+int layer_engine_damage(const LayerEngine* e, int out_xywh[4]) {
+    if (!e || !e->last_damage_any) {
+        if (out_xywh) out_xywh[0] = out_xywh[1] = out_xywh[2] = out_xywh[3] = 0;
+        return 0;
+    }
+    if (out_xywh) {
+        out_xywh[0] = e->last_damage[0];
+        out_xywh[1] = e->last_damage[1];
+        out_xywh[2] = e->last_damage[2] - e->last_damage[0];
+        out_xywh[3] = e->last_damage[3] - e->last_damage[1];
+    }
+    return 1;
+}
+
+void layer_engine_set_damage_tracking(LayerEngine* e, int enabled) {
+    if (!e) return;
+    layer_engine_app_lock(e);
+    e->damage_enabled = enabled != 0;
+    e->damage_stale = 1;
+    e->dirty = 1;
+    layer_engine_app_unlock(e);
 }
