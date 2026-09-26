@@ -349,8 +349,16 @@ module.exports = {
         var targets = _evTargets;
         var det = targets[hit];
         if (!det) return false;
-        env.cacheShared('_eventDetail', det);
-        env.navigate('app.event@full()');
+        // Hand the event over in the nav params (1 KB cap), not only via
+        // cacheShared: a new cacheShared key is silently dropped when the
+        // process-wide cache table is full, and the detail view then shows
+        // whatever event was tapped before.
+        if (JSON.stringify(det).length < 900) {
+          env.navigate('app.event@full()', { d: det });
+        } else {
+          env.cacheShared('_eventDetail', det);
+          env.navigate('app.event@full()');
+        }
         return true;
       }
 
