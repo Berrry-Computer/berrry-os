@@ -64,23 +64,35 @@ function runEsm() {
   }
   // The stamp records the directory the bundle was rewritten for plus the
   // rule version; bump REWRITE_VER when the rules change (re-unpack first).
-  const REWRITE_VER = 2;
+  const REWRITE_VER = 3;
   const root = BUNDLE + '/';
   const stamp = path.join(BUNDLE, '.rooted');
   let done = null;
   try { done = JSON.parse(fs.readFileSync(stamp, 'utf8')); } catch (_) {}
   if (!done || done.root !== root || done.ver !== REWRITE_VER) {
-    if (done && done.ver !== REWRITE_VER) {
+    if (done && done.ver < 2) {
       process.stderr.write('claude: bundle was rewritten by an older launcher; re-unpack it\n');
       process.exit(1);
     }
     const from = done ? done.root : '/$bunfs/root/';
-    rewriteTree(BUNDLE, (src) => {
+    const have = done ? done.ver : 0;
+    const wsEntry = path.join(__dirname, 'vendor', 'ws', 'index.js');
+    rewriteTree(BUNDLE, (src, file) => {
       let out = src.split(from).join(root);
-      // Bun gives ESM import.meta.require (called directly and aliased as a
-      // value, e.g. `Ce=import.meta.require`); node doesn't have it.
-      out = out.split('import.meta.require').join('globalThis.__vibeRequire');
-      return out.replace(EXECPATH_RE, EXECPATH_SUB);
+      if (have < 2) {
+        // Bun gives ESM import.meta.require (called directly and aliased as a
+        // value, e.g. `Ce=import.meta.require`); node doesn't have it.
+        out = out.split('import.meta.require').join('globalThis.__vibeRequire');
+        out = out.replace(EXECPATH_RE, EXECPATH_SUB);
+      }
+      if (have < 3) {
+        // Bun resolves the `ws` package to its built-in; node needs the copy
+        // in vendor/. Relative, so the tree can still move.
+        let rel = path.relative(path.dirname(file), wsEntry).split(path.sep).join('/');
+        if (!rel.startsWith('.')) rel = './' + rel;
+        out = out.split('from"ws"').join('from"' + rel + '"');
+      }
+      return out;
     });
     // cli has no extension; node's ESM loader needs one.
     fs.copyFileSync(path.join(BUNDLE, 'cli'), path.join(BUNDLE, 'cli.mjs'));
@@ -150,7 +162,7 @@ function rewriteTree(dir, fn) {
     if (ent.isDirectory()) { rewriteTree(p, fn); continue; }
     if (!/\.(m?js)$/.test(ent.name) && ent.name !== 'cli') continue;
     const src = fs.readFileSync(p, 'utf8');
-    const out = fn(src);
+    const out = fn(src, p);
     if (out !== src) fs.writeFileSync(p, out);
   }
 }
