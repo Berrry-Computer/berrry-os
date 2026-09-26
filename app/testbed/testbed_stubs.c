@@ -32,6 +32,7 @@ void jni_bridge_show_keyboard(const char* mode) { (void)mode; }
 void jni_bridge_hide_keyboard(void) {}
 void jni_bridge_rearm_keyboard(void) {}
 int  jni_bridge_keyboard_inset(void) { return 0; }
+int  jni_bridge_has_hardware_keyboard(void) { return 1; }  /* testbed = Minimal Phone */
 void jni_bridge_screen_geometry(JNIScreenGeometry* out) {
     if (out) *out = (JNIScreenGeometry){0};
 }
