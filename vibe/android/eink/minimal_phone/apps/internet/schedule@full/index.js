@@ -238,7 +238,7 @@ function drawHourlyWeather(ctx, plan, tracks, gutterX, gutterW, topY, start, end
 function drawEventLabel(ctx, ev, x, y0, y1, w) {
   var info = eventInfo(ev);
   var bh = y1 - y0;
-  var bottomReserve = bh > 50 ? FONT.small + 12 : 4;
+  var bottomReserve = bh > 64 ? FONT.small + 12 : 4;
   var maxY = y1 - bottomReserve;
   var ty = y0 + 7;
   var primary = info.act || info.venue;
@@ -268,7 +268,7 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
     ctx.fillText(truncateText(ctx, info.genre, w), x, ty);
   }
 
-  if (bh > 50) {
+  if (bh > 64) {
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
     ctx.fillText(fmtHour(ev.start) + '-' + fmtHour(ev.end),
