@@ -18,7 +18,13 @@
 var _plan = null;
 var _planFile = null;
 var _planMtime = 0;
-var _page = 0;   // current track page (paginate wide track sets so captions fit)
+var _page = 0;
+// Render -> onInput hand-off. Module vars, not env.cache: env.cache is one
+// fixed-size process table with no eviction, and once it fills a new key is
+// silently dropped -- pages and event taps then died only on a long-running
+// device, never in the testbed.
+var _pageCount = 1;
+var _evTargets = {};   // current track page (paginate wide track sets so captions fit)
 
 // Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
 function dateKey(env) {
@@ -129,13 +135,35 @@ function freshPlan(env) {
 }
 
 function fmtHour(h) {
-  var ih = Math.floor(h);
-  var frac = h - ih;
+  var mins = Math.round(h * 60);
+  var ih = Math.floor(mins / 60);
+  var mi = mins - ih * 60;
   var hh = (((ih % 24) + 24) % 24);
   var ap = hh < 12 ? 'a' : 'p';
   var d = hh % 12; if (d === 0) d = 12;
-  var mm = frac >= 0.5 ? ':30' : '';
+  var mm = mi ? ':' + ('0' + mi).slice(-2) : '';
   return d + mm + ap;
+}
+
+var WDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function fmtDay(key) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
+  if (!m) return '';
+  var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return WDAY[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate();
+}
+
+// Does the plan span more than one date? Then each page names its day.
+function planIsMultiDay(plan) {
+  var seen = null;
+  var tr = (plan && plan.tracks) || [];
+  for (var i = 0; i < tr.length; i++) {
+    if (!tr[i].date) continue;
+    if (seen && tr[i].date !== seen) return true;
+    seen = tr[i].date;
+  }
+  return false;
 }
 
 function titlePart(s) {
@@ -309,7 +337,7 @@ module.exports = {
 
   // Input is handled here; render() is draw-only. Event blocks are laid out
   // from the plan and the page geometry, so render publishes their detail
-  // payloads and the page count through env.cache.
+  // payloads and the page count through module vars.
   onInput: function (events, env) {
     return eachInputEvent(env, events, function (env) {
       if (handleBack(env)) return true;
@@ -318,7 +346,7 @@ module.exports = {
 
       if (hit === 'empty_action') { env.navigate('app.terminal@full()'); return true; }
       if (hit && hit.indexOf('ev_') === 0) {
-        var targets = env.cache('evTargets') || {};
+        var targets = _evTargets;
         var det = targets[hit];
         if (!det) return false;
         env.cacheShared('_eventDetail', det);
@@ -332,9 +360,12 @@ module.exports = {
         return true;
       }
 
-      var pageCount = env.cache('schedPageCount') || 1;
+      var pageCount = _pageCount;
       var before = _page;
       var sw = input.swipe;
+      var key = input.key;
+      if (key === 'ArrowRight' || key === 'DpadRight' || key === 'n') _page++;
+      if (key === 'ArrowLeft' || key === 'DpadLeft' || key === 'p') _page--;
       if (sw && sw.active) {
         if (sw.dir === 'left') _page++;
         else if (sw.dir === 'right') _page--;
@@ -411,7 +442,7 @@ module.exports = {
     var pageCount = Math.ceil(total / perPage);
 
     // onInput cannot recompute how many tracks fit per page, so publish it.
-    env.cache('schedPageCount', pageCount);
+    _pageCount = pageCount;
     if (_page < 0) _page = 0;
     if (_page > pageCount - 1) _page = pageCount - 1;
 
@@ -428,6 +459,19 @@ module.exports = {
     var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
     var nowH = null;
     var currentPageDate = tracks[0] && tracks[0].date ? tracks[0].date : planDate(env);
+    if (planIsMultiDay(plan)) {
+      var dayTag = fmtDay(currentPageDate);
+      var pageSub = dayTag + (subtitle ? ' - ' + subtitle : '');
+      if (embedded) {
+        if (env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: pageSub });
+      } else {
+        // Header was drawn before the page was known; repaint it with the day.
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, 0, W, y);
+        ctx.setColor('#000000');
+        drawHeader(ctx, env, title, { subtitle: pageSub });
+      }
+    }
     if (nd && currentPageDate === dateKey(env)) {
       nowH = nd.getHours() + nd.getMinutes() / 60;
       if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
@@ -470,16 +514,45 @@ module.exports = {
     drawHourlyWeather(ctx, plan, tracks, PAD, gutterW, topY, start, end, pxH);
 
     // --- event blocks ---
+    // Short items get a two-line minimum height and are pushed below the
+    // previous block in their track. If that pushes a track past the bottom,
+    // shrink the hour scale for the blocks and retry.
+    var MIN_BH = FONT.small * 2 + 16;
+    function layoutTrack(evs, scale) {
+      var out = [], lastBottom = -1;
+      for (var i = 0; i < evs.length; i++) {
+        var a0 = topY + (evs[i].start - start) * scale;
+        var a1 = topY + (evs[i].end - start) * scale;
+        if (a0 < lastBottom) a0 = lastBottom;
+        if (a1 - a0 < MIN_BH) a1 = a0 + MIN_BH;
+        lastBottom = a1;
+        out.push([a0, a1]);
+      }
+      return { boxes: out, bottom: lastBottom };
+    }
+    // Claim the timeline area first (later zones win on overlap), so a swipe
+    // that starts between blocks is owned by us, not by a host like modal_host.
+    env.hitZone(areaX, topY, areaW, bottomY - topY, 'sched_bg');
+    var blockPxH = pxH;
+    for (var pass = 0; pass < 4; pass++) {
+      var worst = topY;
+      for (var tj = 0; tj < n; tj++) {
+        var lb = layoutTrack(tracks[tj].events || [], blockPxH).bottom;
+        if (lb > worst) worst = lb;
+      }
+      if (worst <= bottomY) break;
+      blockPxH *= (bottomY - topY) / (worst - topY);
+    }
     for (var ti = 0; ti < n; ti++) {
       var trk = tracks[ti];
       var bx = areaX + ti * (trackW + trackGap);
       var evs = trk.events || [];
+      var boxes = layoutTrack(evs, blockPxH).boxes;
       for (var ei = 0; ei < evs.length; ei++) {
         var ev = evs[ei];
-        var y0 = topY + (ev.start - start) * pxH;
-        var y1 = topY + (ev.end - start) * pxH;
+        var y0 = boxes[ei][0];
+        var y1 = boxes[ei][1];
         var bh = y1 - y0;
-        if (bh < 4) continue;
 
         // Tappable: push the event detail view (directions / add to calendar).
         var evId = 'ev_' + ti + '_' + ei;
@@ -532,7 +605,7 @@ module.exports = {
       var bw = 160, bx2 = (W - bw) / 2;
       drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true });
     }
-    env.cache('evTargets', evTargets);
+    _evTargets = evTargets;
     drawSchedulePageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
   }
 };
