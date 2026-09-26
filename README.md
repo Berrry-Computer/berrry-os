@@ -256,10 +256,10 @@ everything:
 This is the part that makes it a hobby *computer* rather than a gadget. The
 terminal app runs a real PTY into a Termux-style Linux userland at
 `/data/data/com.vibe.os/files/usr/`, with bash, git, clang, node, ripgrep, jq,
-tmux, and gh. Both Claude Code and Codex CLI run there, against this repo,
+tmux, and gh. Claude Code, Codex CLI and Vercel Fx run there, against this repo,
 editing the UI of the device they're running on.
 
-Neither ships an Android binary, so both needed work:
+None ships an Android binary, so each needed work:
 
 - **Claude Code** — its JS bundle is unpacked from the official `linux-arm64`
   ELF and re-hosted on bionic Node with a pure-JS `Bun.*` shim.
@@ -267,6 +267,9 @@ Neither ships an Android binary, so both needed work:
 - **Codex** — a static musl binary, wrapped to work around `flock()` on FUSE,
   musl's missing DNS, and CA discovery.
   [`docs/codex-on-device.md`](docs/codex-on-device.md)
+- **Fx** — cross-built from source for aarch64 musl, with a Zig std patch so it
+  tunnels through the same loopback proxy.
+  [`docs/fx-on-device.md`](docs/fx-on-device.md)
 
 Agents can also drive the running app from the shell without writing a widget:
 

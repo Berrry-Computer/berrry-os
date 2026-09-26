@@ -135,6 +135,8 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 **Running Codex CLI on-device:** `codex` also runs in the terminal. Unlike Claude it ships only a static `aarch64-musl` binary (no JS to re-host), so a wrapper (`vibe/codex/codex` → `$PREFIX/bin/codex`) patches three Android breakages: `flock()` is ENOSYS on `/sdcard` FUSE (→ `CODEX_HOME` on ext4), musl has no DNS/fwmark (→ route through a bionic-node loopback CONNECT proxy, `vibe/codex/codex-proxy.js`), and no findable CA store (→ `SSL_CERT_FILE`). Install/upgrade with `scripts/install-codex.sh`; auth with `codex login --device-auth`. Full writeup: `docs/codex-on-device.md`.
 
+**Running Fx on-device:** Vercel Fx (Zig) has no Android build. It is cross-built on the Mac with `tools/kindle/build-fx-armv7.sh build-android`, against a copy of the Zig std patched to honor `HTTPS_PROXY` by opening a raw CONNECT tunnel under TLS (`tools/kindle/fx-android-zig-std-proxy.patch`; Fx never reads proxy env, and std's own CONNECT path skips TLS). The binary is adb-pushed to `vibe/fx/fx-aarch64` (git-ignored) and installed with `bash scripts/install-fx.sh`. The wrapper `vibe/fx/fx` reuses the codex loopback proxy, sets `HOME` to the ext4 home for `~/.fx`, and turns off auto-upgrade. Writeup: `docs/fx-on-device.md`.
+
 ## First-Class Agent Support Design
 
 For now this repo treats `CLAUDE.md` as the main agent-facing guide. The target design is one first-class Agent app with Claude Code and Codex as interchangeable providers, not two separate hardcoded apps.

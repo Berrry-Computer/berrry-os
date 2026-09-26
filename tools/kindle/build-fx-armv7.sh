@@ -12,16 +12,24 @@ EXPECTED_COMMIT="${FX_EXPECTED_COMMIT:-14f00f6be246789496f987317cc5af28b81aad16}
 TARGET="${FX_ZIG_TARGET:-arm-linux-musleabihf}"
 ZIG_VERSION="${FX_ZIG_VERSION:-0.16.0}"
 PATCH="$ROOT/tools/kindle/fx-armv7.patch"
+ANDROID_OUT_DIR="$ARTIFACT_DIR/fx-android-arm64"
+ANDROID_TARGET=aarch64-linux-musl
+ANDROID_STD_PATCH="$ROOT/tools/kindle/fx-android-zig-std-proxy.patch"
 ACTION="${1:-build}"
 
 usage() {
   cat <<EOF
-Usage: $0 [fetch|status|build]
+Usage: $0 [fetch|status|build|build-android]
 
 Builds Vercel Fx v0.4.5 for Kindle-class ARMv7 Linux:
   target: $TARGET
   source: $SRC_DIR
   output: $OUT_DIR/fx
+
+build-android builds the same source for the Android phones instead:
+  target: $ANDROID_TARGET, against a copy of the Zig std patched to honor
+          HTTPS_PROXY (fx-android-zig-std-proxy.patch; see docs/fx-on-device.md)
+  output: $ANDROID_OUT_DIR/fx
 
 Environment:
   FX_SRC_URL          Default: $SRC_URL
@@ -167,6 +175,28 @@ build_fx() {
   print_status
 }
 
+build_fx_android() {
+  ensure_zig
+  ensure_source
+  need_tool patch
+  # Android has no /etc/resolv.conf and musl sockets are not fwmark-tagged,
+  # so fx must tunnel through the bionic-node CONNECT proxy. Fx never calls
+  # http.Client.initDefaultProxies; patch std to read the proxy env itself.
+  zig_lib="$(dirname "$ZIG")/lib"
+  android_lib="$ARTIFACT_DIR/zig-lib-android"
+  rm -rf "$android_lib"
+  cp -R "$zig_lib" "$android_lib"
+  patch -s -p2 -d "$android_lib" < "$ANDROID_STD_PATCH"
+  mkdir -p "$ANDROID_OUT_DIR"
+  (cd "$SRC_DIR" && "$ZIG" build --zig-lib-dir "$android_lib" \
+    -Dtarget="$ANDROID_TARGET" -Doptimize=ReleaseSafe)
+  cp "$SRC_DIR/zig-out/bin/fx" "$ANDROID_OUT_DIR/fx.tmp"
+  chmod 0755 "$ANDROID_OUT_DIR/fx.tmp"
+  mv "$ANDROID_OUT_DIR/fx.tmp" "$ANDROID_OUT_DIR/fx"
+  file "$ANDROID_OUT_DIR/fx" 2>/dev/null || true
+  echo "sha256=$(sha256_file "$ANDROID_OUT_DIR/fx")"
+}
+
 case "$ACTION" in
   fetch)
     ensure_source
@@ -177,6 +207,9 @@ case "$ACTION" in
     ;;
   build)
     build_fx
+    ;;
+  build-android)
+    build_fx_android
     ;;
   -h|--help|help)
     usage

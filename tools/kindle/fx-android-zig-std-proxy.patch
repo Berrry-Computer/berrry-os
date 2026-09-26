@@ -1,0 +1,78 @@
+--- a/lib/std/http/Client.zig	2026-04-13 11:50:15
++++ b/lib/std/http/Client.zig	2026-09-25 18:42:33
+@@ -1457,7 +1457,10 @@
+         .protocol = protocol,
+     })) |conn| return conn;
+ 
+-    var stream = try host.connect(io, port, .{ .mode = .stream });
++    var stream = if (envTunnelProxy(proxied_host)) |proxy|
++        try connectEnvTunnel(io, proxy, proxied_host, proxied_port)
++    else
++        try host.connect(io, port, .{ .mode = .stream });
+     errdefer stream.close(io);
+ 
+     switch (protocol) {
+@@ -1478,8 +1481,63 @@
+             return &pc.connection;
+         },
+     }
++}
++
++/// berrry: Android has no /etc/resolv.conf and musl sockets carry no per-UID
++/// network mark, so direct connects fail. Callers such as fx never call
++/// initDefaultProxies, and std's HTTP-level CONNECT path doesn't start TLS
++/// inside the tunnel for an http:// proxy. So when HTTPS_PROXY/ALL_PROXY is
++/// set, open the TCP stream as a raw CONNECT tunnel through the proxy and let
++/// the normal TLS/plain setup run on top of it, as if it were a direct socket.
++const EnvTunnelProxy = struct { host: HostName, port: u16 };
++
++fn envTunnelProxy(target: HostName) ?EnvTunnelProxy {
++    if (!builtin.link_libc) return null;
++    if (std.mem.eql(u8, target.bytes, "127.0.0.1") or
++        std.ascii.eqlIgnoreCase(target.bytes, "localhost") or
++        std.mem.eql(u8, target.bytes, "::1")) return null;
++    const names = [_][*:0]const u8{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" };
++    const content = for (names) |name| {
++        const v = std.c.getenv(name) orelse continue;
++        const sl = std.mem.span(v);
++        if (sl.len == 0) continue;
++        break sl;
++    } else return null;
++    const uri = Uri.parse(content) catch Uri.parseAfterScheme("http", content) catch return null;
++    if (!std.ascii.eqlIgnoreCase(uri.scheme, "http")) return null;
++    const host_bytes = switch (uri.host orelse return null) {
++        .raw => |b| b,
++        .percent_encoded => |b| b,
++    };
++    const host = HostName.init(host_bytes) catch return null;
++    return .{ .host = host, .port = uri.port orelse 80 };
+ }
+ 
++fn connectEnvTunnel(io: Io, proxy: EnvTunnelProxy, host: HostName, port: u16) ConnectTcpError!Io.net.Stream {
++    var stream = try proxy.host.connect(io, proxy.port, .{ .mode = .stream });
++    errdefer stream.close(io);
++    var wbuf: [512]u8 = undefined;
++    var w = stream.writer(io, &wbuf);
++    w.interface.print("CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n\r\n", .{
++        host.bytes, port, host.bytes, port,
++    }) catch return error.ConnectionRefused;
++    w.interface.flush() catch return error.ConnectionRefused;
++    // Read the proxy's reply one byte at a time so nothing past the header
++    // (the server's TLS bytes) is consumed from the socket.
++    var rbuf: [1]u8 = undefined;
++    var r = stream.reader(io, &rbuf);
++    var head: [1024]u8 = undefined;
++    var n: usize = 0;
++    while (n < head.len) {
++        head[n] = r.interface.takeByte() catch return error.ConnectionRefused;
++        n += 1;
++        if (n >= 4 and std.mem.eql(u8, head[n - 4 .. n], "\r\n\r\n")) break;
++    } else return error.ConnectionRefused;
++    // "HTTP/1.x 200 ..."
++    if (n < 12 or !std.mem.eql(u8, head[9..12], "200")) return error.ConnectionRefused;
++    return stream;
++}
++
+ pub const ConnectUnixError = Allocator.Error || std.posix.SocketError || error{NameTooLong} || std.posix.ConnectError;
+ 
+ /// Connect to `path` as a unix domain socket. This will reuse a connection if one is already open.

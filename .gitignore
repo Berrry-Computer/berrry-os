@@ -54,6 +54,7 @@ vibe/state-testbed/
 # trackable; only the extracted upstream bundle is generated.
 vibe/claude-node/cli.js*
 vibe/claude-node/bundle/
+vibe/fx/fx-aarch64
 vibe/claude-unpacked/
 
 # CLI bridge RPC scratch (vibe-data query/reply — can contain secrets)
