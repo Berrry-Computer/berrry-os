@@ -1,3 +1,25 @@
+diff --git a/src/builtins/tools.zig b/src/builtins/tools.zig
+index b769c2f..56f5742 100644
+--- a/src/builtins/tools.zig
++++ b/src/builtins/tools.zig
+@@ -138,7 +138,7 @@ const terminal_monitor_notify_schema = gateway_schema.ObjectSchema{
+ const terminal_monitor_lifetime_schema = gateway_schema.ObjectSchema{
+     .properties = &.{
+         .{ .name = "kind", .json_type = .string, .enum_values = &.{ "until_match", "until_session_end", "duration" } },
+-        .{ .name = "duration_ms", .json_type = .integer, .minimum = 1, .maximum = @intCast(terminal_monitor.maximum_lifetime_ms) },
++        .{ .name = "duration_ms", .json_type = .integer, .minimum = 1, .maximum = @intCast(@min(terminal_monitor.maximum_lifetime_ms, std.math.maxInt(usize))) },
+     },
+     .required = &.{"kind"},
+     .additional_properties = false,
+@@ -1467,7 +1467,7 @@ test "terminal tool schema exposes a compatible object and exact internal action
+     const check_interval = schemaProperty(terminal_monitor_definition_schema, "check_interval_ms").?;
+     const minimum_schedule_ms: usize = @intCast(terminal_monitor.minimum_schedule_ms);
+     const maximum_schedule_ms: usize = @intCast(terminal_monitor.maximum_schedule_ms);
+-    const maximum_lifetime_ms: usize = @intCast(terminal_monitor.maximum_lifetime_ms);
++    const maximum_lifetime_ms: usize = @intCast(@min(terminal_monitor.maximum_lifetime_ms, std.math.maxInt(usize)));
+     try std.testing.expectEqual(@as(?usize, minimum_schedule_ms), output_quiet_duration.minimum);
+     try std.testing.expectEqual(@as(?usize, maximum_schedule_ms), output_quiet_duration.maximum);
+     try std.testing.expectEqual(@as(?usize, minimum_schedule_ms), notification_interval.minimum);
 diff --git a/src/core/mcp/atomic_value.zig b/src/core/mcp/atomic_value.zig
 index 83c7697..5ba945e 100644
 --- a/src/core/mcp/atomic_value.zig
@@ -96,10 +118,10 @@ index 83c7697..5ba945e 100644
              self.raw = new;
              return null;
 diff --git a/src/core/mcp/mcp_auth.zig b/src/core/mcp/mcp_auth.zig
-index c3078c1..05b407c 100644
+index b1d0a25..17fee8b 100644
 --- a/src/core/mcp/mcp_auth.zig
 +++ b/src/core/mcp/mcp_auth.zig
-@@ -1795,7 +1795,7 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
+@@ -1711,7 +1711,7 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
 
  fn setSocketTimeouts(socket: std.posix.socket_t, seconds: i64) void {
      if (comptime host_target.is_wasm) return;
@@ -166,10 +188,10 @@ index fed6204..2490135 100644
  pub fn configureFromEnv(alloc: Allocator, workspace_root: []const u8) void {
      const options = loadOptionsFromEnv(alloc, workspace_root) catch return;
 diff --git a/src/core/subagent/execution.zig b/src/core/subagent/execution.zig
-index 9132ce3..1b9a74f 100644
+index aaaa1b9..b9f84af 100644
 --- a/src/core/subagent/execution.zig
 +++ b/src/core/subagent/execution.zig
-@@ -13,6 +13,7 @@ const runtime_lifecycle = @import("../agent/runtime/lifecycle.zig");
+@@ -12,6 +12,7 @@ const runtime_lifecycle = @import("../agent/runtime/lifecycle.zig");
  const worker_runtime = @import("../agent/worker_runtime.zig");
  const debug_trace = @import("../shared/debug_trace.zig");
  const io_mod = @import("../shared/io.zig");
@@ -177,7 +199,7 @@ index 9132ce3..1b9a74f 100644
  const text_utils = @import("../shared/text_utils.zig");
  const session = @import("../session/session.zig");
  const session_child_store = @import("../session/session_child_store.zig");
-@@ -7290,7 +7291,7 @@ fn ownLiveRevalidationRule(
+@@ -7282,7 +7283,7 @@ fn ownLiveRevalidationRule(
  }
 
  const LiveRevalidationHost = struct {
@@ -208,7 +230,7 @@ index 7d23d7a..e5c16c0 100644
      changed: std.Io.Event = .unset,
      ordered_mutex: std.Io.Mutex = .init,
 diff --git a/src/core/upgrade/upgrade_helpers.zig b/src/core/upgrade/upgrade_helpers.zig
-index 1021867..d74fafd 100644
+index 2a6a8b4..eeb20c2 100644
 --- a/src/core/upgrade/upgrade_helpers.zig
 +++ b/src/core/upgrade/upgrade_helpers.zig
 @@ -47,7 +47,7 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {

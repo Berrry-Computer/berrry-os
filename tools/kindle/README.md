@@ -30,7 +30,7 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `install-codex-usbnet.sh`: stages the exported ARMv7 Codex binary to the
   Kindle over USBNet, installs it into Alpine as `/usr/local/bin/codex`, and
   captures version/help smoke output.
-- `build-fx-armv7.sh`: fetches pinned Vercel Fx v0.0.4, applies the local
+- `build-fx-armv7.sh`: fetches pinned Vercel Fx v0.4.5, applies the local
   32-bit compatibility patch, and cross-builds a static ARMv7 musl binary.
 - `install-fx-usbnet.sh`: installs the exported Fx binary into the Kindle
   Alpine image and runs version, status, and doctor checks. See

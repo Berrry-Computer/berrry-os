@@ -8,7 +8,7 @@ image.
 
 ## Build
 
-Upstream Fx v0.0.4 does not publish an ARMv7 binary. Build the pinned source
+Upstream Fx v0.4.5 does not publish an ARMv7 binary. Build the pinned source
 and local compatibility patch on macOS arm64/x86_64 or Linux arm64/x86_64:
 
 ```sh
@@ -16,7 +16,7 @@ tools/kindle/build-fx-armv7.sh build
 ```
 
 The helper verifies upstream commit
-`d8db856b4c041f69aae436a98b1aa92649bac09c`, obtains a checksummed Zig 0.16.0
+`14f00f6be246789496f987317cc5af28b81aad16`, obtains a checksummed Zig 0.16.0
 toolchain unless `FX_ZIG` is set, and targets `arm-linux-musleabihf`. Output is
 ignored by Git at:
 
@@ -25,7 +25,7 @@ tools/kindle/artifacts/fx-armv7/fx
 ```
 
 `tools/kindle/fx-armv7.patch` supplies locked 64-bit values on 32-bit native
-targets, adds explicit 32-bit size/time casts, and identifies ARMv7 to the
+targets, adds explicit 32-bit size/time casts (including clamping schema maxima wider than `usize`), and identifies ARMv7 to the
 upgrade platform code. Auto-upgrade is disabled at runtime because the Fx
 release service has no corresponding ARMv7 artifact; upgrade by rebuilding and
 reinstalling a reviewed source revision.

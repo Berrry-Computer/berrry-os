@@ -7,8 +7,8 @@ ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 SRC_DIR="${FX_SRC_DIR:-$ARTIFACT_DIR/fx-src}"
 OUT_DIR="$ARTIFACT_DIR/fx-armv7"
 SRC_URL="${FX_SRC_URL:-https://github.com/vercel-labs/fx.git}"
-SRC_REF="${FX_SRC_REF:-v0.0.4}"
-EXPECTED_COMMIT="${FX_EXPECTED_COMMIT:-d8db856b4c041f69aae436a98b1aa92649bac09c}"
+SRC_REF="${FX_SRC_REF:-v0.4.5}"
+EXPECTED_COMMIT="${FX_EXPECTED_COMMIT:-14f00f6be246789496f987317cc5af28b81aad16}"
 TARGET="${FX_ZIG_TARGET:-arm-linux-musleabihf}"
 ZIG_VERSION="${FX_ZIG_VERSION:-0.16.0}"
 PATCH="$ROOT/tools/kindle/fx-armv7.patch"
@@ -18,7 +18,7 @@ usage() {
   cat <<EOF
 Usage: $0 [fetch|status|build]
 
-Builds Vercel Fx v0.0.4 for Kindle-class ARMv7 Linux:
+Builds Vercel Fx v0.4.5 for Kindle-class ARMv7 Linux:
   target: $TARGET
   source: $SRC_DIR
   output: $OUT_DIR/fx
