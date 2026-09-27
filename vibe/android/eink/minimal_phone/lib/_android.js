@@ -254,6 +254,105 @@ function launchApp(env, pkg) {
     });
 }
 
+// android.appIconLuma(env, pkg, size, cb) -> cb(err, Uint8Array luma[size*size])
+// Rasterize an app's launcher icon to an 8-bit grayscale buffer that
+// ctx.blitLuma can dither onto the e-ink fb. Pipeline:
+//   getApplicationIcon -> Drawable
+//   -> draw onto an ARGB_8888 Bitmap via a Canvas
+//   -> copyPixelsToBuffer(direct ByteBuffer) -> readBuffer -> RGBA
+//   -> composite over white by alpha, luma-weight -> grayscale
+// ~12 async jni calls; caller should cache the result per pkg (icons don't
+// change) and rasterize lazily for visible tiles only.
+function appIconLuma(env, pkg, size, cb) {
+  if (!pkg || !hasJni(env)) { if (cb) cb('no jni'); return; }
+  var S = size | 0;
+  if (S < 1) { if (cb) cb('bad size'); return; }
+  var activity = env.jni.getActivity();
+
+  env.jni.call(activity, 'getPackageManager',
+    '()Landroid/content/pm/PackageManager;', [], function(e0, pm) {
+      if (e0 || !pm) { if (cb) cb(e0 || 'no pm'); return; }
+
+      env.jni.call(pm, 'getApplicationIcon',
+        '(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;', [pkg], function(e1, dr) {
+          env.jni.release(pm);
+          if (e1 || !dr) { if (cb) cb(e1 || 'no icon'); return; }
+
+          // Bitmap.Config.ARGB_8888 (enum handle)
+          env.jni.getStaticField('android/graphics/Bitmap$Config', 'ARGB_8888',
+            'Landroid/graphics/Bitmap$Config;', function(e2, cfg) {
+              if (e2 || !cfg) { env.jni.release(dr); if (cb) cb(e2 || 'no cfg'); return; }
+
+              env.jni.callStatic('android/graphics/Bitmap', 'createBitmap',
+                '(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;',
+                [S, S, cfg], function(e3, bmp) {
+                  env.jni.release(cfg);
+                  if (e3 || !bmp) { env.jni.release(dr); if (cb) cb(e3 || 'no bmp'); return; }
+
+                  env.jni.findClass('android/graphics/Canvas', function(e4, canvasCls) {
+                    if (e4 || !canvasCls) { env.jni.release(bmp); env.jni.release(dr); if (cb) cb(e4 || 'no canvasCls'); return; }
+
+                    env.jni.newObject(canvasCls, '(Landroid/graphics/Bitmap;)V', [bmp], function(e5, canvas) {
+                      env.jni.release(canvasCls);
+                      if (e5 || !canvas) { env.jni.release(bmp); env.jni.release(dr); if (cb) cb(e5 || 'no canvas'); return; }
+
+                      // Guard: some icons come back as an 8-byte/px (F16/wide-
+                      // gamut) bitmap, so the RGBA parse + buffer size below
+                      // (S*S*4) don't apply -- skip to the monogram instead of
+                      // overflowing copyPixelsToBuffer.
+                      env.jni.call(bmp, 'getByteCount', '()I', [], function(eBC, byteCount) {
+                        if (!eBC && byteCount && byteCount !== S * S * 4) {
+                          env.jni.release(canvas); env.jni.release(dr); env.jni.release(bmp);
+                          if (cb) cb('unsupported bitmap fmt (' + byteCount + 'B)');
+                          return;
+                        }
+                      env.jni.call(dr, 'setBounds', '(IIII)V', [0, 0, S, S], function() {
+                        env.jni.call(dr, 'draw', '(Landroid/graphics/Canvas;)V', [canvas], function(e6) {
+                          env.jni.release(canvas);
+                          env.jni.release(dr);
+                          if (e6) { env.jni.release(bmp); if (cb) cb(e6); return; }
+
+                          // ByteBuffer.allocateDirect(S*S*4)
+                          env.jni.callStatic('java/nio/ByteBuffer', 'allocateDirect',
+                            '(I)Ljava/nio/ByteBuffer;', [S * S * 4], function(e7, bb) {
+                              if (e7 || !bb) { env.jni.release(bmp); if (cb) cb(e7 || 'no bb'); return; }
+
+                              env.jni.call(bmp, 'copyPixelsToBuffer', '(Ljava/nio/Buffer;)V', [bb], function(e8) {
+                                env.jni.release(bmp);
+                                if (e8) { env.jni.release(bb); if (cb) cb(e8); return; }
+
+                                // rewind: copyPixelsToBuffer leaves position at end,
+                                // so remaining would be 0 without this.
+                                env.jni.call(bb, 'rewind', '()Ljava/nio/Buffer;', [], function(e9, bb2) {
+                                  var rgba = new Uint8Array(S * S * 4);
+                                  var got = env.jni.readBuffer(bb, rgba);
+                                  if (bb2) env.jni.release(bb2);
+                                  env.jni.release(bb);
+                                  if (!got) { if (cb) cb('readBuffer empty'); return; }
+
+                                  var luma = new Uint8Array(S * S);
+                                  for (var p = 0; p < S * S; p++) {
+                                    var o = p * 4;
+                                    var r = rgba[o], g = rgba[o + 1], bl = rgba[o + 2], al = rgba[o + 3];
+                                    var lum = (r * 77 + g * 150 + bl * 29) >> 8;   // ~0.299/0.587/0.114
+                                    // composite over white background by alpha
+                                    luma[p] = (lum * al + 255 * (255 - al)) / 255 | 0;
+                                  }
+                                  if (cb) cb(null, luma);
+                                });
+                              });
+                            });
+                        });
+                      });
+                      });
+                    });
+                  });
+                });
+            });
+        });
+    });
+}
+
 // --- Clipboard ---
 
 // android.clipboardSet(env, text, callback)
@@ -922,4 +1021,5 @@ module.exports = {
   shareText: shareText,
   listApps: listApps,
   launchApp: launchApp,
+  appIconLuma: appIconLuma,
 };
