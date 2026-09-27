@@ -186,14 +186,24 @@ function listApps(env, cb) {
 
                 for (var i = 0; i < n; i++) {
                   env.jni.call(list, 'get', '(I)Ljava/lang/Object;', [i], function(e4, info) {
-                    if (e4 || !info) { done(); return; }
                     // getComponentName().getPackageName() -> pkg (String auto-converts)
                     env.jni.call(info, 'getComponentName',
                       '()Landroid/content/ComponentName;', [], function(e5, cn) {
                         function withPkg(pkg) {
-                          // getLabel() -> CharSequence handle -> toString()
+                          // getLabel() -> CharSequence. The bridge auto-converts
+                          // a String-runtime return straight to a JS string
+                          // (jni_bridge.c:624), and app labels ARE Strings, so
+                          // lbl is usually the text already. Only a rare non-
+                          // String CharSequence comes back as a handle to
+                          // toString.
                           env.jni.call(info, 'getLabel', '()Ljava/lang/CharSequence;', [], function(e6, lbl) {
-                            if (e6 || !lbl) { env.jni.release(info); done(); return; }
+                            if (e6 || lbl == null) { env.jni.release(info); done(); return; }
+                            if (typeof lbl === 'string') {
+                              env.jni.release(info);
+                              if (lbl) apps.push({ label: lbl, pkg: pkg || '' });
+                              done();
+                              return;
+                            }
                             env.jni.call(lbl, 'toString', '()Ljava/lang/String;', [], function(e7, label) {
                               env.jni.release(lbl);
                               env.jni.release(info);
