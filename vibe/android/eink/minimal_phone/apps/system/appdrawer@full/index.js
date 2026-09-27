@@ -89,28 +89,62 @@ module.exports = {
       return;
     }
 
-    var rowH = 64;
+    // Grid of monogram tiles, matching the home launcher's _renderGrid
+    // geometry (icon square + centered label + per-cell hitZone). Android apps
+    // have no renderIcon spec and real icon bitmaps dither to mud on e-ink, so
+    // each tile is a bordered rounded square with the app's initial.
+    var cols = env.w >= 900 ? 5 : 4;
+    var colW = Math.floor((env.w - PAD * 2) / cols);
+    var iconSize = Math.max(72, Math.min(104, Math.floor(colW * 0.42)));
+    var r = Math.max(8, Math.floor(iconSize * 0.18));
+
+    ctx.setFont(FONT.small);
+    var labelH = ctx.measureText('Mg').height;
+    var rowH = iconSize + GAP + labelH + GAP * 2;
+
     var pagerH = uiCompactPagerHeight(env);
-    var listH = env.h - y - GAP * 2 - pagerH;
+    var gridH = env.h - y - GAP * 2 - pagerH;
 
     var res = pageList(ctx, env, {
       items: _apps.length,
       y: y,
-      h: listH,
+      h: gridH,
       rowH: rowH,
-      cols: 1,
+      cols: cols,
       stateKey: 'page',
       wrap: false,
       indicator: false,
       managed: true,
       renderItem: function (i, x, iy, w) {
         var a = _apps[i];
-        env.hitZone(x, iy, w, rowH - GAP, 'app:' + i);
+        var ix = x + Math.floor((w - iconSize) / 2);
+        var pressed = env.input.pressed === 'app:' + i;  // lint-render-input: allow
+
+        // Tile: bordered rounded square (filled when pressed).
         ctx.setColor('#000000');
-        ctx.setFont(FONT.body);
-        var label = truncateText(ctx, a.label, w - PAD * 2);
-        ctx.fillText(label, x + PAD, iy + (rowH - GAP - FONT.body) / 2);
-        ctx.fillRect(x, iy + rowH - GAP, w, RULE);
+        ctx.fillRoundRect(ix, iy, iconSize, iconSize, r);
+        if (!pressed) {
+          ctx.setColor('#FFFFFF');
+          ctx.fillRoundRect(ix + RULE, iy + RULE, iconSize - RULE * 2, iconSize - RULE * 2, Math.max(4, r - RULE));
+        }
+
+        // Initial, centered in the tile.
+        var ch = (a.label.charAt(0) || '?').toUpperCase();
+        var glyph = Math.floor(iconSize * 0.5);
+        ctx.setColor(pressed ? '#FFFFFF' : '#000000');
+        ctx.setFont(glyph);
+        var cm = ctx.measureText(ch);
+        ctx.fillText(ch, ix + Math.floor((iconSize - cm.width) / 2),
+          iy + Math.floor((iconSize - glyph) / 2));
+
+        // Label under the tile, centered in the cell.
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.small);
+        var label = truncateText(ctx, a.label, w - GAP * 2);
+        var lm = ctx.measureText(label);
+        ctx.fillText(label, x + Math.floor((w - lm.width) / 2), iy + iconSize + GAP);
+
+        env.hitZone(x, iy, w, rowH, 'app:' + i);
       }
     });
 
