@@ -536,9 +536,9 @@ module.exports = {
       return true;
     }
 
-    // Prompt typing on the agent page. The embedded panel draws the field but
-    // can't receive keys (no onInput), so we drive its query here and pass it
-    // down via params. Enter launches a new session with the typed prompt.
+    // Prompt typing on the agent page. The embedded panel draws the field and
+    // declines input while embedded, so we drive its query here and hand it
+    // down via cacheShared. Enter launches a new session with the typed prompt.
     if ((s.page || 0) === -1) {
       var beforeQ = s.agentQuery || '';
       var res = fieldInput(env, s, 'agentQuery', {
@@ -786,7 +786,7 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    // Embedded children never get onInput, so we own the query and hand it over
+    // The embedded panel declines input, so we own the query and hand it over
     // through cacheShared, NOT params: params are part of the instance key, so
     // passing q minted a fresh instance (JS reload, cold title scan, a leaked
     // state file) on every keystroke.

@@ -157,9 +157,13 @@ module.exports = {
   onInput(events, env) {
     var self = this;
     var s = env.state;
+    // Embedded (home page -1), env.render still dispatches our onInput, but the
+    // home launcher owns the query, row taps and + New there. Handling them
+    // here too typed every key twice and launched a session twice on Enter.
+    if (isEmbedded(env)) return false;
     return eachInputEvent(env, events, function(env) {
       // Back: header tap / Escape / hardware back.
-      if (!isEmbedded(env) && handleBack(env)) return true;
+      if (handleBack(env)) return true;
 
       var input = env.input || {};
 
