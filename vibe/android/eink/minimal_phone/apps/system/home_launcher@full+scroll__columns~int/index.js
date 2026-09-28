@@ -824,12 +824,15 @@ module.exports = {
     var W = env.w;
     var now = env.system && env.system.time ? env.system.time : new Date();
     var nowMs = now.getTime ? now.getTime() : Date.now();
-    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
+    // Remote box windows only: local terminal agent tabs are already listed
+    // one per row in the jobs strip above, so counting them here too showed
+    // every Claude tab twice on the dashboard.
+    var st = this._boxTmux(env);
 
     var label = 'Agent tracks: ';
     var right = '';
     if (!st) {
-      label += 'no status yet';
+      label += jobs.byKind(env, 'agent').length ? 'none remote' : 'no status yet';
     } else if (!st.ok) {
       label += st.error || 'probe error';
     } else {
