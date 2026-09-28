@@ -290,6 +290,8 @@ When sending this in a live agent response, omit the code fence and put a blank 
 
 **App registration:** The home launcher (`app.home.launcher@full+scroll(columns~int)`) has a hardcoded `s.apps` array of `{spec, label}` entries. Tapping a tile calls `env.navigate(spec)`. To add an app to the home screen, add an entry to this array.
 
+**Launching other Android apps:** `app.appdrawer@full` lists and opens installed Android apps (real launcher icons, rasterized via `ctx.blitLuma`). It's backed by helpers in `lib/_android.js` — `listApps`/`launchApp` (LauncherApps + `getLaunchIntentForPackage`), `shareText` (ACTION_SEND), `appIconLuma` (Drawable→grayscale). Panel refresh-mode control is **not** reachable from an unprivileged app on the Minimal Phone — see `docs/eink-refresh-service.md`.
+
 ## Drawing Context (`ctx`) API
 
 **Color, alpha & stroke:**
