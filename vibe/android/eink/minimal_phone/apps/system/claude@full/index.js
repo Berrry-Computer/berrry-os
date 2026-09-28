@@ -353,9 +353,14 @@ module.exports = {
     var compact = isEmbedded(env);
 
     // Embedded (home page -1) the parent owns input, so it drives the query and
-    // passes it down as params.q. Mirror it into our state for filter + display;
-    // our own onInput never runs while embedded, so there is no double-write.
-    if (compact && env.params && env.params.q != null) s.query = env.params.q;
+    // publishes it as cacheShared('agentQuery'). The embedded panel and the
+    // full app are the same singleton, so read it into a view object rather
+    // than our state; our own onInput never runs while embedded.
+    var fs = s;
+    if (compact) {
+      var hq = env.cacheShared('agentQuery');
+      fs = { query: typeof hq === 'string' ? hq : '' };
+    }
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -383,12 +388,12 @@ module.exports = {
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
       placeholder: 'Type prompt + Enter, or search' };
-    var fieldH = Math.max(40, textFieldHeight(ctx, s.query, fieldW, fieldOpts) - 8);
+    var fieldH = Math.max(40, textFieldHeight(ctx, fs.query, fieldW, fieldOpts) - 8);
     var rowH = Math.max(48, fieldH);
 
     var ry = ly.reserve(rowH);
     var fieldY = ry + Math.floor((rowH - fieldH) / 2);
-    inputField(ctx, env, s, 'query', {
+    inputField(ctx, env, fs, 'query', {
       id: 'search',
       x: fieldX,
       y: fieldY,
@@ -407,7 +412,7 @@ module.exports = {
     var claudeErr = env.scratch('claudeSessionsError');
     var codexErr = env.scratch('codexSessionsError');
     var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
-    var q = (s.query || '').toLowerCase();
+    var q = (fs.query || '').toLowerCase();
     var filtered = sessions.filter(function(it) {
       if (!q) return true;
       return it.hay.indexOf(q) >= 0;
@@ -425,7 +430,7 @@ module.exports = {
       ctx.setFont(FONT.small);
       var msg = sessions.length === 0
         ? 'No sessions yet.'
-        : 'No matches for "' + s.query + '".';
+        : 'No matches for "' + fs.query + '".';
       var maxW = W - PAD * 2;
       var words = msg.split(' ');
       var line = '';

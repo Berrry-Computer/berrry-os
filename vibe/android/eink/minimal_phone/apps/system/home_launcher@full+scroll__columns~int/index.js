@@ -786,10 +786,12 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    // Embedded children never get onInput, so we own the query and pass it down;
-    // the panel mirrors params.q into its state for filtering + field display.
-    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true,
-      params: { q: env.state.agentQuery || '' } });
+    // Embedded children never get onInput, so we own the query and hand it over
+    // through cacheShared, NOT params: params are part of the instance key, so
+    // passing q minted a fresh instance (JS reload, cold title scan, a leaked
+    // state file) on every keystroke.
+    env.cacheShared('agentQuery', env.state.agentQuery || '');
+    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true });
   },
 
   // Page 0 is the daily digest: today's remaining events + open tasks, with a
