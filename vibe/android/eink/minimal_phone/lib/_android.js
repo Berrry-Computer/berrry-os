@@ -86,6 +86,80 @@ function openUrl(env, url) {
     });
 }
 
+// android.openSettings(env, action) — launch a system Settings screen by its
+// intent action, e.g. 'android.settings.ACCESSIBILITY_SETTINGS'. Same shape as
+// openUrl but a bare-action Intent (no data URI).
+function openSettings(env, action) {
+  if (!action) return;
+  var activity = env.jni.getActivity();
+
+  env.jni.findClass('android/content/Intent', function(err, intentCls) {
+    if (err) return;
+    env.jni.newObject(intentCls, '(Ljava/lang/String;)V', [action], function(err, intent) {
+      env.jni.release(intentCls);
+      if (err || !intent) return;
+      // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
+      env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;', [0x10000000], function() {
+        env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err) {
+          env.jni.release(intent);
+          if (err) env.log('openSettings error: ' + err);
+        });
+      });
+    });
+  });
+}
+
+// --- System settings (Settings.System/Secure/Global) ---
+// ns is 'System' | 'Secure' | 'Global'. Reads need no permission; writes need
+// WRITE_SETTINGS (System) or WRITE_SECURE_SETTINGS (Secure/Global), so putInt/
+// putFloat return false (or err) for an ungranted app -- callers must handle
+// that and fall back to a Settings deep-link via openSettings.
+
+// android.settingsGetInt(env, ns, key, def, cb) -> cb(err, val)
+function settingsGetInt(env, ns, key, def, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', null); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'getInt',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;I)I',
+        [cr, key, def], function(er, val) {
+          env.jni.release(cr);            // release AFTER the read completes
+          if (cb) cb(er, val);
+        });
+    });
+}
+
+// android.settingsPutInt(env, ns, key, val, cb) -> cb(err, ok)
+function settingsPutInt(env, ns, key, val, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', false); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'putInt',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;I)Z',
+        [cr, key, val], function(er, ok) {
+          env.jni.release(cr);
+          if (cb) cb(er, !!ok);
+        });
+    });
+}
+
+// android.settingsPutFloat(env, ns, key, val, cb) -> cb(err, ok)
+function settingsPutFloat(env, ns, key, val, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', false); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'putFloat',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;F)Z',
+        [cr, key, val], function(er, ok) {
+          env.jni.release(cr);
+          if (cb) cb(er, !!ok);
+        });
+    });
+}
+
 // android.shareText(env, text, [title]) — fire an ACTION_SEND chooser so the
 // user can push `text` to any app (messages, mail, notes, ...). Pure JNI, the
 // same shape as openUrl but SEND + EXTRA_TEXT + createChooser. Gate callers on
@@ -1022,4 +1096,8 @@ module.exports = {
   listApps: listApps,
   launchApp: launchApp,
   appIconLuma: appIconLuma,
+  openSettings: openSettings,
+  settingsGetInt: settingsGetInt,
+  settingsPutInt: settingsPutInt,
+  settingsPutFloat: settingsPutFloat,
 };
