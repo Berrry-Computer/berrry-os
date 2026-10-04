@@ -34,7 +34,9 @@ module.exports = {
     var top = GAP;
     if (p.caption) {
       ctx.setFont(FONT.small);
-      top = centerText(ctx, truncateText(ctx, String(p.caption), W - PAD * 2), top + FONT.small, W).y + GAP;
+      var capY = top + FONT.small;
+      centerText(ctx, truncateText(ctx, String(p.caption), W - PAD * 2), capY, W);
+      top = capY + GAP * 2;
     }
 
     var n = Math.max(1, items.length);
