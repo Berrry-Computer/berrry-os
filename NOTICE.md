@@ -21,6 +21,7 @@ Components are grouped by how they reach you:
 | stb_image v2.30 | `app/jni/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | stb_image_write v1.16 | `app/jni/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | ws (Node WebSocket) | `vibe/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
+| jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | Android NDK sysroot headers | `app/sysroot/usr/include/android/` | Apache-2.0 | https://android.googlesource.com/platform/bionic |
 
 Copyright notices are preserved in the vendored files; `ws` ships its own
