@@ -649,16 +649,28 @@ function doEnd(s) {
   endTurnReset(s, YOU);
   botTurn(s);
 }
-function pickBuild(s, kind) {
-  if (s.phase !== 'main') { addLog(s, s.phase === 'roll' ? 'Roll first.' : 'Not now.'); return; }
-  if (s.freeRoads > 0) { addLog(s, 'Place your free road first.'); return; }
-  if (s.mode === kind) { s.mode = ''; return; }
-  s.tradeGive = -1; s.view = '';
+// A card mid-play (free roads, Monopoly, Year of Plenty) must finish first.
+function cardPending(s) { return s.freeRoads > 0 || s.mode === 'mono' || s.mode === 'plenty'; }
+// '' when you can build `kind` right now, else the reason you can't.
+function whyNotBuild(s, kind) {
+  if (s.phase !== 'main') return s.phase === 'roll' ? 'Roll first.' : 'Not now.';
+  if (cardPending(s)) return 'Finish your card first.';
   var hand = s.hand[YOU];
   var have = kind === 'road' ? roadCount(s, YOU) : count(s, YOU, kind === 'town' ? 1 : 2);
-  if (have >= LIMIT[kind]) { addLog(s, 'No ' + kind + 's left.'); return; }
-  if (!canPay(hand, COST[kind])) { addLog(s, cap(kind) + ' needs ' + missing(hand, COST[kind]) + ' more.'); return; }
-  if (!legalSpots(s, YOU, kind).length) { addLog(s, 'No legal spot for a ' + kind + '.'); return; }
+  if (have >= LIMIT[kind]) return 'No ' + kind + 's left.';
+  if (!canPay(hand, COST[kind])) return cap(kind) + ' needs ' + missing(hand, COST[kind]) + ' more.';
+  if (!legalSpots(s, YOU, kind).length) return 'No legal spot for a ' + kind + '.';
+  return '';
+}
+function canTradeAny(s) {
+  for (var r = 0; r < 5; r++) if (s.hand[YOU][r] >= rate(s, YOU, r)) return true;
+  return false;
+}
+function pickBuild(s, kind) {
+  if (s.mode === kind && !cardPending(s)) { s.mode = ''; return; }
+  var why = whyNotBuild(s, kind);
+  if (why) { addLog(s, why); return; }
+  s.tradeGive = -1; s.view = '';
   s.mode = kind;
   addLog(s, 'Tap a marked spot (' + costText(COST[kind]) + ').');
 }
@@ -708,9 +720,7 @@ function pickTrade(s) {
   if (s.freeRoads > 0 || s.mode === 'mono' || s.mode === 'plenty') { addLog(s, 'Finish your card first.'); return; }
   if (s.mode === 'trade') { s.mode = ''; s.tradeGive = -1; return; }
   s.view = '';
-  var any = false;
-  for (var r = 0; r < 5; r++) if (s.hand[YOU][r] >= rate(s, YOU, r)) any = true;
-  if (!any) { addLog(s, 'Not enough of anything to trade (rates shown on cards).'); return; }
+  if (!canTradeAny(s)) { addLog(s, 'Not enough of anything to trade (rates shown on cards).'); return; }
   s.mode = 'trade'; s.tradeGive = -1;
   addLog(s, 'Bank trade: tap the resource to give.');
 }
@@ -988,7 +998,8 @@ function drawCards(ctx, env, s, L) {
   ctx.fillText('Buy a card', x0, y + 2);
   ctx.setFont(Math.round(FONT.small * k));
   ctx.fillText(costText(COST.dev), x0, y + Math.round(26 * k));
-  drawButton(ctx, env, 'Buy', L.W - PAD - bw, y, bw, bh, 'buy', { filled: s.phase === 'main' && canPay(s.hand[YOU], COST.dev) && s.deck.length > 0 });
+  var canBuy = s.phase === 'main' && canPay(s.hand[YOU], COST.dev) && s.deck.length > 0;
+  actionButton(ctx, env, 'Buy', L.W - PAD - bw, y, bw, bh, 'buy', false, canBuy);
   y += bh + Math.round(10 * k);
   ctx.fillRect(x0, y, w, RULE);
   y += Math.round(10 * k);
@@ -1003,7 +1014,7 @@ function drawCards(ctx, env, s, L) {
     ctx.fillText(truncateText(ctx, DEV_DESC[t], w - bw - GAP), x0, y + Math.round(26 * k));
     if (t !== VPCARD && n > 0) {
       var ok = playable(s, YOU, t) && (t === KNIGHT || s.phase === 'main');
-      drawButton(ctx, env, 'Play', L.W - PAD - bw, y, bw, Math.min(bh, rowH - 8), 'play' + t, { filled: ok });
+      actionButton(ctx, env, 'Play', L.W - PAD - bw, y, bw, Math.min(bh, rowH - 8), 'play' + t, false, ok);
     }
     y += rowH;
   }
@@ -1074,17 +1085,44 @@ function drawPanel(ctx, env, s, L) {
     textC(ctx, hint, W / 2, y + (bh - FONT.body * k) / 2);
     return;
   }
+  // [label, id, on (selected / primary), enabled]
+  var main = s.phase === 'main' && !cardPending(s);
   var btns = [
-    s.phase === 'roll' ? ['Roll', 'roll', true] : ['End', 'end', s.phase === 'main' && !s.mode],
-    ['Road', 'b_road', s.mode === 'road'],
-    ['Town', 'b_town', s.mode === 'town'],
-    ['City', 'b_city', s.mode === 'city'],
-    ['Cards', 'b_cards', s.view === 'cards'],
-    ['Trade', 'b_trade', s.mode === 'trade']
+    s.phase === 'roll' ? ['Roll', 'roll', true, true] : ['End', 'end', main && !s.mode, main],
+    ['Road', 'b_road', s.mode === 'road', !whyNotBuild(s, 'road')],
+    ['Town', 'b_town', s.mode === 'town', !whyNotBuild(s, 'town')],
+    ['City', 'b_city', s.mode === 'city', !whyNotBuild(s, 'city')],
+    ['Cards', 'b_cards', s.view === 'cards', (s.phase === 'main' || s.phase === 'roll') && !cardPending(s)],
+    ['Trade', 'b_trade', s.mode === 'trade', main && canTradeAny(s)]
   ];
   var bw = Math.floor((w - (btns.length - 1) * gap) / btns.length);
   for (var b = 0; b < btns.length; b++)
-    drawButton(ctx, env, btns[b][0], x0 + b * (bw + gap), y, bw, bh, btns[b][1], { filled: !!btns[b][2] });
+    actionButton(ctx, env, btns[b][0], x0 + b * (bw + gap), y, bw, bh, btns[b][1], btns[b][2], btns[b][3]);
+}
+
+// Action button with three looks: on (filled), ready (outlined) and not yet
+// available (light-gray fill, dashed border). The label stays black -- gray is
+// decoration only on e-ink -- and a disabled button still takes taps so it can
+// say what is missing.
+function actionButton(ctx, env, label, x, y, w, h, id, on, enabled) {
+  ctx.setFont(Math.round(FONT.body * Math.max(1, Math.min(env.w / 600, env.h / 800))));
+  if (enabled || on) { drawButton(ctx, env, label, x, y, w, h, id, { filled: on }); return; }
+  var pressed = pressing(env, x, y, w, h);
+  ctx.setColor(pressed ? '#bdbdbd' : '#e4e4e4');
+  ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000');
+  var dash = 8, t = 2;
+  for (var dx = 0; dx < w; dx += dash * 2) {
+    var dw = Math.min(dash, w - dx);
+    ctx.fillRect(x + dx, y, dw, t); ctx.fillRect(x + dx, y + h - t, dw, t);
+  }
+  for (var dy = 0; dy < h; dy += dash * 2) {
+    var dh = Math.min(dash, h - dy);
+    ctx.fillRect(x, y + dy, t, dh); ctx.fillRect(x + w - t, y + dy, t, dh);
+  }
+  var fitted = truncateText(ctx, label, w - GAP * 2), m = ctx.measureText(fitted);
+  ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
+  env.hitZone(x, y, w, h, id);
 }
 
 function askNew(s) {
@@ -1148,11 +1186,11 @@ module.exports = {
     // Inside modal_host our own header is hidden, so New lives in the host's
     // title bar; the host reports a tap on it via _modalActionFired.
     if (isEmbedded(env) && env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: 'Inkas', action: 'New' });
+      env.cacheShared('_modalHdr', { title: 'Inkas', action: 'New game' });
       if (env.cacheShared('_modalActionFired')) { env.cacheShared('_modalActionFired', null); askNew(s); }
     }
     ctx.clear('#ffffff');
-    var top = drawHeader(ctx, env, 'Inkas', { action: { label: 'New', id: 'new_hdr' } });
+    var top = drawHeader(ctx, env, 'Inkas', { action: { label: 'New game', id: 'new_hdr' } });
     var L = layout(env, top);
     if (s.view === 'cards') drawCards(ctx, env, s, L);
     else { drawBoard(ctx, env, s, L); drawTargets(ctx, env, s, L); }
