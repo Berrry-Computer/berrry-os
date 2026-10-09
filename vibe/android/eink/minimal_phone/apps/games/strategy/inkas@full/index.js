@@ -1087,6 +1087,12 @@ function drawPanel(ctx, env, s, L) {
     drawButton(ctx, env, btns[b][0], x0 + b * (bw + gap), y, bw, bh, btns[b][1], { filled: !!btns[b][2] });
 }
 
+function askNew(s) {
+  if (s.phase === 'over') { freshGame(s); return; }
+  s.confirmNew = !s.confirmNew;
+  if (s.confirmNew) addLog(s, 'Start over? This game will be lost.');
+}
+
 // ── Widget ──────────────────────────────────────────────────────────────────
 module.exports = {
   name: 'app.inkas',
@@ -1110,11 +1116,7 @@ module.exports = {
       }
       if (handleBack(env)) return true;
       if (!hit && !txt && key !== 'Enter') return false;
-      if (hit === 'new_hdr') {
-        if (s.phase === 'over') freshGame(s);
-        else { s.confirmNew = !s.confirmNew; if (s.confirmNew) addLog(s, 'Start over? This game will be lost.'); }
-        return true;
-      }
+      if (hit === 'new_hdr') { askNew(s); return true; }
       if (hit === 'new_yes') { freshGame(s); return true; }
       if (hit === 'new_no') { s.confirmNew = false; return true; }
       if (s.confirmNew) {
@@ -1143,6 +1145,12 @@ module.exports = {
 
   render(ctx, env) {
     var s = env.state;
+    // Inside modal_host our own header is hidden, so New lives in the host's
+    // title bar; the host reports a tap on it via _modalActionFired.
+    if (isEmbedded(env) && env.cacheShared) {
+      env.cacheShared('_modalHdr', { title: 'Inkas', action: 'New' });
+      if (env.cacheShared('_modalActionFired')) { env.cacheShared('_modalActionFired', null); askNew(s); }
+    }
     ctx.clear('#ffffff');
     var top = drawHeader(ctx, env, 'Inkas', { action: { label: 'New', id: 'new_hdr' } });
     var L = layout(env, top);
