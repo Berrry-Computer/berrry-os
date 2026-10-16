@@ -13,7 +13,13 @@
  * env.scratch).
  */
 
-#define KVCACHE_MAX_ENTRIES 128
+/* One table for the whole process, no eviction, and a destroyed instance
+ * keeps its entries -- so a long-running app used to fill 128 slots and then
+ * drop every new key silently (schedule paging / event taps inside a modal
+ * broke only on-device). 1024 x ~390B lives on the heap-allocated VibeApp.
+ * Changing this changes VibeApp's layout: fine across an APK install, not
+ * across a loader .so swap into a running process. */
+#define KVCACHE_MAX_ENTRIES 1024
 #define KVCACHE_MAX_NS      256
 #define KVCACHE_MAX_KEY     128
 

@@ -86,6 +86,347 @@ function openUrl(env, url) {
     });
 }
 
+// android.openSettings(env, action) — launch a system Settings screen by its
+// intent action, e.g. 'android.settings.ACCESSIBILITY_SETTINGS'. Same shape as
+// openUrl but a bare-action Intent (no data URI).
+function openSettings(env, action) {
+  if (!action) return;
+  var activity = env.jni.getActivity();
+
+  env.jni.findClass('android/content/Intent', function(err, intentCls) {
+    if (err) return;
+    env.jni.newObject(intentCls, '(Ljava/lang/String;)V', [action], function(err, intent) {
+      env.jni.release(intentCls);
+      if (err || !intent) return;
+      // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
+      env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;', [0x10000000], function() {
+        env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err) {
+          env.jni.release(intent);
+          if (err) env.log('openSettings error: ' + err);
+        });
+      });
+    });
+  });
+}
+
+// --- System settings (Settings.System/Secure/Global) ---
+// ns is 'System' | 'Secure' | 'Global'. Reads need no permission; writes need
+// WRITE_SETTINGS (System) or WRITE_SECURE_SETTINGS (Secure/Global), so putInt/
+// putFloat return false (or err) for an ungranted app -- callers must handle
+// that and fall back to a Settings deep-link via openSettings.
+
+// android.settingsGetInt(env, ns, key, def, cb) -> cb(err, val)
+function settingsGetInt(env, ns, key, def, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', null); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'getInt',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;I)I',
+        [cr, key, def], function(er, val) {
+          env.jni.release(cr);            // release AFTER the read completes
+          if (cb) cb(er, val);
+        });
+    });
+}
+
+// android.settingsPutInt(env, ns, key, val, cb) -> cb(err, ok)
+function settingsPutInt(env, ns, key, val, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', false); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'putInt',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;I)Z',
+        [cr, key, val], function(er, ok) {
+          env.jni.release(cr);
+          if (cb) cb(er, !!ok);
+        });
+    });
+}
+
+// android.settingsPutFloat(env, ns, key, val, cb) -> cb(err, ok)
+function settingsPutFloat(env, ns, key, val, cb) {
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'getContentResolver', '()Landroid/content/ContentResolver;', [],
+    function(e, cr) {
+      if (e || !cr) { if (cb) cb(e || 'no cr', false); return; }
+      env.jni.callStatic('android/provider/Settings$' + ns, 'putFloat',
+        '(Landroid/content/ContentResolver;Ljava/lang/String;F)Z',
+        [cr, key, val], function(er, ok) {
+          env.jni.release(cr);
+          if (cb) cb(er, !!ok);
+        });
+    });
+}
+
+// android.shareText(env, text, [title]) — fire an ACTION_SEND chooser so the
+// user can push `text` to any app (messages, mail, notes, ...). Pure JNI, the
+// same shape as openUrl but SEND + EXTRA_TEXT + createChooser. Gate callers on
+// hasJni(env); the Kindle host has no env.jni.
+function shareText(env, text, title) {
+  if (!text) return;
+  var activity = env.jni.getActivity();
+
+  env.jni.findClass('android/content/Intent', function(err, intentCls) {
+    if (err) return;
+
+    // new Intent(Intent.ACTION_SEND)
+    env.jni.newObject(intentCls, '(Ljava/lang/String;)V',
+      ['android.intent.action.SEND'], function(err, intent) {
+        if (err) { env.jni.release(intentCls); return; }
+
+        env.jni.call(intent, 'setType', '(Ljava/lang/String;)Landroid/content/Intent;',
+          ['text/plain'], function(err) {
+            if (err) { env.jni.release(intent); env.jni.release(intentCls); return; }
+
+            // putExtra(Intent.EXTRA_TEXT, text)
+            env.jni.call(intent, 'putExtra',
+              '(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;',
+              ['android.intent.extra.TEXT', text], function(err) {
+                if (err) { env.jni.release(intent); env.jni.release(intentCls); return; }
+
+                // Intent.createChooser(intent, title) -> a fresh chooser Intent
+                env.jni.callStatic('android/content/Intent', 'createChooser',
+                  '(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;',
+                  [intent, title || 'Share'], function(err, chooser) {
+                    env.jni.release(intent);
+                    env.jni.release(intentCls);
+                    if (err) return;
+
+                    // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
+                    env.jni.call(chooser, 'addFlags', '(I)Landroid/content/Intent;',
+                      [0x10000000], function(err) {
+                        env.jni.call(activity, 'startActivity',
+                          '(Landroid/content/Intent;)V', [chooser], function(err) {
+                            env.jni.release(chooser);
+                            if (err) env.log('shareText error: ' + err);
+                          });
+                      });
+                  });
+              });
+          });
+      });
+  });
+}
+
+// --- App drawer: enumerate + launch installed Android apps ---
+//
+// The HOME intent-filter claims the launcher ROLE, but Berry had no way to open
+// other installed apps. These two make it a real launcher. LauncherApps is used
+// (not PackageManager+ResolveInfo) because every field is a METHOD call, so the
+// async env.jni chain mirrors wifi@full and needs zero instance-field reads.
+// Gate callers on hasJni(env); no-op on Kindle.
+
+// android.listApps(env, cb) -> cb(err, [{label, pkg}]) sorted by label.
+// Mirrors the wifi pattern: async JNI chain, gather into an array with a
+// pending counter, call back once. Store the result in a MODULE var in the
+// caller (env.state/env.cache no-op inside these jni callbacks).
+function listApps(env, cb) {
+  if (!hasJni(env)) { if (cb) cb('no jni', null); return; }
+  var activity = env.jni.getActivity();
+
+  env.jni.call(activity, 'getSystemService',
+    '(Ljava/lang/String;)Ljava/lang/Object;', ['launcherapps'], function(err, la) {
+      if (err || !la) { if (cb) cb(err || 'no launcherapps', null); return; }
+
+      env.jni.callStatic('android/os/Process', 'myUserHandle',
+        '()Landroid/os/UserHandle;', [], function(e1, user) {
+          if (e1 || !user) { env.jni.release(la); if (cb) cb(e1 || 'no user', null); return; }
+
+          // getActivityList(null, user) -> all launchable activities for this user
+          env.jni.call(la, 'getActivityList',
+            '(Ljava/lang/String;Landroid/os/UserHandle;)Ljava/util/List;',
+            [null, user], function(e2, list) {
+              env.jni.release(user);
+              env.jni.release(la);
+              if (e2 || !list) { if (cb) cb(e2 || 'no list', null); return; }
+
+              env.jni.call(list, 'size', '()I', [], function(e3, n) {
+                if (e3 || !n) { env.jni.release(list); if (cb) cb(null, []); return; }
+
+                var apps = [];
+                var pending = n;
+                function done() {
+                  if (--pending === 0) {
+                    env.jni.release(list);
+                    apps.sort(function(a, b) {
+                      var al = a.label.toLowerCase(), bl = b.label.toLowerCase();
+                      return al < bl ? -1 : al > bl ? 1 : 0;
+                    });
+                    if (cb) cb(null, apps);
+                  }
+                }
+
+                for (var i = 0; i < n; i++) {
+                  env.jni.call(list, 'get', '(I)Ljava/lang/Object;', [i], function(e4, info) {
+                    // getComponentName().getPackageName() -> pkg (String auto-converts)
+                    env.jni.call(info, 'getComponentName',
+                      '()Landroid/content/ComponentName;', [], function(e5, cn) {
+                        function withPkg(pkg) {
+                          // getLabel() -> CharSequence. The bridge auto-converts
+                          // a String-runtime return straight to a JS string
+                          // (jni_bridge.c:624), and app labels ARE Strings, so
+                          // lbl is usually the text already. Only a rare non-
+                          // String CharSequence comes back as a handle to
+                          // toString.
+                          env.jni.call(info, 'getLabel', '()Ljava/lang/CharSequence;', [], function(e6, lbl) {
+                            if (e6 || lbl == null) { env.jni.release(info); done(); return; }
+                            if (typeof lbl === 'string') {
+                              env.jni.release(info);
+                              if (lbl) apps.push({ label: lbl, pkg: pkg || '' });
+                              done();
+                              return;
+                            }
+                            env.jni.call(lbl, 'toString', '()Ljava/lang/String;', [], function(e7, label) {
+                              env.jni.release(lbl);
+                              env.jni.release(info);
+                              if (label) apps.push({ label: String(label), pkg: pkg || '' });
+                              done();
+                            });
+                          });
+                        }
+                        if (e5 || !cn) { withPkg(''); return; }
+                        env.jni.call(cn, 'getPackageName', '()Ljava/lang/String;', [], function(e8, pkg) {
+                          env.jni.release(cn);
+                          withPkg(pkg || '');
+                        });
+                      });
+                  });
+                }
+              });
+            });
+        });
+    });
+}
+
+// android.launchApp(env, pkg) — open an installed app by package name via its
+// launcher intent. No-op (logged) if the package has no launchable activity.
+function launchApp(env, pkg) {
+  if (!pkg || !hasJni(env)) return;
+  var activity = env.jni.getActivity();
+
+  env.jni.call(activity, 'getPackageManager',
+    '()Landroid/content/pm/PackageManager;', [], function(err, pm) {
+      if (err || !pm) return;
+
+      env.jni.call(pm, 'getLaunchIntentForPackage',
+        '(Ljava/lang/String;)Landroid/content/Intent;', [pkg], function(e1, intent) {
+          env.jni.release(pm);
+          if (e1 || !intent) { env.log('launchApp: no launch intent for ' + pkg); return; }
+
+          // addFlags(FLAG_ACTIVITY_NEW_TASK = 0x10000000)
+          env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
+            [0x10000000], function() {
+              env.jni.call(activity, 'startActivity',
+                '(Landroid/content/Intent;)V', [intent], function(e2) {
+                  env.jni.release(intent);
+                  if (e2) env.log('launchApp error: ' + e2);
+                });
+            });
+        });
+    });
+}
+
+// android.appIconLuma(env, pkg, size, cb) -> cb(err, Uint8Array luma[size*size])
+// Rasterize an app's launcher icon to an 8-bit grayscale buffer that
+// ctx.blitLuma can dither onto the e-ink fb. Pipeline:
+//   getApplicationIcon -> Drawable
+//   -> draw onto an ARGB_8888 Bitmap via a Canvas
+//   -> copyPixelsToBuffer(direct ByteBuffer) -> readBuffer -> RGBA
+//   -> composite over white by alpha, luma-weight -> grayscale
+// ~12 async jni calls; caller should cache the result per pkg (icons don't
+// change) and rasterize lazily for visible tiles only.
+function appIconLuma(env, pkg, size, cb) {
+  if (!pkg || !hasJni(env)) { if (cb) cb('no jni'); return; }
+  var S = size | 0;
+  if (S < 1) { if (cb) cb('bad size'); return; }
+  var activity = env.jni.getActivity();
+
+  env.jni.call(activity, 'getPackageManager',
+    '()Landroid/content/pm/PackageManager;', [], function(e0, pm) {
+      if (e0 || !pm) { if (cb) cb(e0 || 'no pm'); return; }
+
+      env.jni.call(pm, 'getApplicationIcon',
+        '(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;', [pkg], function(e1, dr) {
+          env.jni.release(pm);
+          if (e1 || !dr) { if (cb) cb(e1 || 'no icon'); return; }
+
+          // Bitmap.Config.ARGB_8888 (enum handle)
+          env.jni.getStaticField('android/graphics/Bitmap$Config', 'ARGB_8888',
+            'Landroid/graphics/Bitmap$Config;', function(e2, cfg) {
+              if (e2 || !cfg) { env.jni.release(dr); if (cb) cb(e2 || 'no cfg'); return; }
+
+              env.jni.callStatic('android/graphics/Bitmap', 'createBitmap',
+                '(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;',
+                [S, S, cfg], function(e3, bmp) {
+                  env.jni.release(cfg);
+                  if (e3 || !bmp) { env.jni.release(dr); if (cb) cb(e3 || 'no bmp'); return; }
+
+                  env.jni.findClass('android/graphics/Canvas', function(e4, canvasCls) {
+                    if (e4 || !canvasCls) { env.jni.release(bmp); env.jni.release(dr); if (cb) cb(e4 || 'no canvasCls'); return; }
+
+                    env.jni.newObject(canvasCls, '(Landroid/graphics/Bitmap;)V', [bmp], function(e5, canvas) {
+                      env.jni.release(canvasCls);
+                      if (e5 || !canvas) { env.jni.release(bmp); env.jni.release(dr); if (cb) cb(e5 || 'no canvas'); return; }
+
+                      // Guard: some icons come back as an 8-byte/px (F16/wide-
+                      // gamut) bitmap, so the RGBA parse + buffer size below
+                      // (S*S*4) don't apply -- skip to the monogram instead of
+                      // overflowing copyPixelsToBuffer.
+                      env.jni.call(bmp, 'getByteCount', '()I', [], function(eBC, byteCount) {
+                        if (!eBC && byteCount && byteCount !== S * S * 4) {
+                          env.jni.release(canvas); env.jni.release(dr); env.jni.release(bmp);
+                          if (cb) cb('unsupported bitmap fmt (' + byteCount + 'B)');
+                          return;
+                        }
+                      env.jni.call(dr, 'setBounds', '(IIII)V', [0, 0, S, S], function() {
+                        env.jni.call(dr, 'draw', '(Landroid/graphics/Canvas;)V', [canvas], function(e6) {
+                          env.jni.release(canvas);
+                          env.jni.release(dr);
+                          if (e6) { env.jni.release(bmp); if (cb) cb(e6); return; }
+
+                          // ByteBuffer.allocateDirect(S*S*4)
+                          env.jni.callStatic('java/nio/ByteBuffer', 'allocateDirect',
+                            '(I)Ljava/nio/ByteBuffer;', [S * S * 4], function(e7, bb) {
+                              if (e7 || !bb) { env.jni.release(bmp); if (cb) cb(e7 || 'no bb'); return; }
+
+                              env.jni.call(bmp, 'copyPixelsToBuffer', '(Ljava/nio/Buffer;)V', [bb], function(e8) {
+                                env.jni.release(bmp);
+                                if (e8) { env.jni.release(bb); if (cb) cb(e8); return; }
+
+                                // rewind: copyPixelsToBuffer leaves position at end,
+                                // so remaining would be 0 without this.
+                                env.jni.call(bb, 'rewind', '()Ljava/nio/Buffer;', [], function(e9, bb2) {
+                                  var rgba = new Uint8Array(S * S * 4);
+                                  var got = env.jni.readBuffer(bb, rgba);
+                                  if (bb2) env.jni.release(bb2);
+                                  env.jni.release(bb);
+                                  if (!got) { if (cb) cb('readBuffer empty'); return; }
+
+                                  var luma = new Uint8Array(S * S);
+                                  for (var p = 0; p < S * S; p++) {
+                                    var o = p * 4;
+                                    var r = rgba[o], g = rgba[o + 1], bl = rgba[o + 2], al = rgba[o + 3];
+                                    var lum = (r * 77 + g * 150 + bl * 29) >> 8;   // ~0.299/0.587/0.114
+                                    // composite over white background by alpha
+                                    luma[p] = (lum * al + 255 * (255 - al)) / 255 | 0;
+                                  }
+                                  if (cb) cb(null, luma);
+                                });
+                              });
+                            });
+                        });
+                      });
+                      });
+                    });
+                  });
+                });
+            });
+        });
+    });
+}
+
 // --- Clipboard ---
 
 // android.clipboardSet(env, text, callback)
@@ -751,4 +1092,12 @@ module.exports = {
   downloadCancel: downloadCancel,
   hasStoragePermission: hasStoragePermission,
   requestStoragePermission: requestStoragePermission,
+  shareText: shareText,
+  listApps: listApps,
+  launchApp: launchApp,
+  appIconLuma: appIconLuma,
+  openSettings: openSettings,
+  settingsGetInt: settingsGetInt,
+  settingsPutInt: settingsPutInt,
+  settingsPutFloat: settingsPutFloat,
 };

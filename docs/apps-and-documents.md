@@ -49,6 +49,10 @@ params: {city: 'NYC'}           <-- identity: which city
 state:  {units: 'F', scrollY: 0}  <-- mutable: how to display it
 ```
 
+Every distinct param *value* is a new instance and a new state file, so never
+put a per-keystroke or per-frame value (a search query, a clock) in params.
+Proposal to separate identity from props: `docs/instance-keys.md`.
+
 ## State paths
 
 ```

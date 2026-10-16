@@ -124,11 +124,12 @@ module.exports = {
     }
 
     // The child publishes its real title into _modalHdr during that render. If
-    // it changed because of a swipe/page turn, repaint just the header band in
+    // it (or its subtitle) changed because of a swipe/page turn, repaint just the header band in
     // this same frame so the title and page content stay in sync.
     var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
     var title2 = titleFor(hdr2, data);
-    if (hdr2 && title2 !== title) {
+    var sub1 = (hdr && hdr.subtitle) || '', sub2 = (hdr2 && hdr2.subtitle) || '';
+    if (hdr2 && (title2 !== title || sub2 !== sub1)) {
       ctx.setColor('#FFFFFF');
       ctx.fillRect(0, 0, env.w, y);
       ctx.setColor('#000000');
