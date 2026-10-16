@@ -25,11 +25,13 @@ static int repaint(void) {
     return result;
 }
 
-int berrry_start(const char *resources, const char *documents, int width, int height) {
+int berrry_start(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
     memset(&options, 0, sizeof(options));
     options.fallback_w = width;
     options.fallback_h = height;
+    // Match UIKit points to physical pixels; do not infer Kindle DPI.
+    options.scale_override = scale;
     options.refresh_mode = REFRESH_NONE;
     options.module_root_path = join_path(resources, "widgets");
     options.stdlib_path = join_path(options.module_root_path, "lib/_stdlib.js");
@@ -74,16 +76,16 @@ int berrry_touch(int phase, int x, int y) {
                 &options, &state_path, &spec, &widget_path, &routes,
                 touch_target.hit, 0, x, y, &touch_target, "cancel", 1);
             touching = 0;
-        } else if (phase == 1 && (dragging || abs(dx) > 24 || abs(dy) > 24)) {
+        } else if (phase == 1 && (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale)) {
             dragging = 1;
             dispatch_touch_drag(context, &engine, &module, drawing, environment,
                 &options, &state_path, &spec, &widget_path, &routes,
                 down_x, down_y, x, y, 0, NULL, &touch_target);
         } else if (phase == 2) {
             touching = 0;
-            if (dragging || abs(dx) > 24 || abs(dy) > 24) {
+            if (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale) {
                 int count = 0;
-                if (monotonic_ms() - down_time < 500 && (abs(dx) > 60 || abs(dy) > 60)) {
+                if (monotonic_ms() - down_time < 500 && (abs(dx) > 60 * engine.ui_scale || abs(dy) > 60 * engine.ui_scale)) {
                     const char *dir = abs(dx) > abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
                     dispatch_touch_swipe(context, &engine, &module, drawing, environment,
                         &options, &state_path, &spec, &widget_path, &routes, dir,

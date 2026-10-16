@@ -1,7 +1,7 @@
 #import <Foundation/Foundation.h>
 #include "quickjs.h"
 #include <assert.h>
-#include "../../app/ios/Runtime.h"
+#include "../../app/ios/Runtime.m"
 extern JSValue berrry_ios_http(JSContext *, int, JSValueConst *);
 
 static JSValue evaluate(JSContext *ctx, const char *source) {
@@ -52,7 +52,29 @@ int main(int argc, char **argv) {
         assert(JS_ToBool(ctx, ok)); JS_FreeValue(ctx, ok);
         JS_FreeContext(ctx); JS_FreeRuntime(rt);
         puts("PASS: native HTTP POST, headers, body, JSON, and invalid-URL callback");
-        assert(berrry_start(argv[2], argv[3], 820, 1140) == 0);
+        assert(berrry_start(argv[2], argv[3], 1640, 2280, 2) == 0);
+        // Exercise the real pager against the host's advertised capabilities.
+        JSValue global = JS_GetGlobalObject(context);
+        JS_SetPropertyStr(context, global, "testDrawing", JS_DupValue(context, drawing));
+        JS_SetPropertyStr(context, global, "testEnvironment", JS_DupValue(context, environment));
+        JS_FreeValue(context, global);
+        assert(engine.width == 1640 && engine.height == 2280 && engine.ui_scale == 2);
+        for (int page = 1; page <= 2; page++) {
+            char script[512];
+            snprintf(script, sizeof(script),
+                "testDrawing.setColor('#FFFFFF'); testDrawing.fillRect(0,0,1640,2280);"
+                "testDrawing.setColor('#000000');"
+                "drawPageIndicator(testDrawing,testEnvironment,%d,3,400,100,400,100);", page);
+            JS_FreeValue(context, evaluate(context, script));
+            // At 2x these dots have radius 10 and spacing 14; centers 566,600,634.
+            for (int dot = 0; dot < 3; dot++) {
+                int cx = 566 + dot * 34;
+                assert(berrry_pixels()[150 * 1640 + cx] == (dot == page ? 0 : 255));
+                assert(berrry_pixels()[150 * 1640 + cx + 10] == 0);
+            }
+        }
+        repaint();
+        puts("PASS: 2x framebuffer and filled pager marker follows selected page");
         tap("Next page"); tap("Notes"); tap("note:1");
         berrry_key("a", "a"); berrry_key("b", "b");
         tap("kbd:c"); tap("kbd:d");
