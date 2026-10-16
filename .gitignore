@@ -90,3 +90,7 @@ app/jni/wpe-ref/
 vibe/android/eink/minimal_phone/data/cache/
 vibe/android/eink/minimal_phone/data/notes/
 vibe/android/eink/minimal_phone/data/.agent-handoff.json
+
+# Generated iOS project (source is app/ios/project.yml)
+app/ios/Berrry.xcodeproj/
+app/ios/Info.plist

@@ -4,6 +4,10 @@ How a second device came to run the same ~150 apps, and what it would take for
 a third. Written from the Kindle port, which is finished enough to generalize
 from — see `kindle-berrry-os.md` for that port's blow-by-blow log.
 
+The iOS port now embeds the Kindle engine through a thin UIKit adapter; see
+[iOS port](ios-berrry-os.md). The two-engine discussion below describes Android
+versus Kindle; iOS shares the latter rather than adding a third implementation.
+
 ## The one fact that determines everything
 
 **The portable layer is the JS widget contract, not the C host.**

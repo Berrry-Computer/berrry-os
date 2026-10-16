@@ -44,6 +44,9 @@ Expect sharp edges and expect to read code. Issues and PRs welcome.
 
 ---
 
+An initial native **iPad / iPhone port** shares the Kindle engine and widget JS.
+Build and capability details: [iOS port](docs/ios-berrry-os.md).
+
 ## Two hardware targets
 
 Both are real and both run the same widget JS from

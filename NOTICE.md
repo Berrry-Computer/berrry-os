@@ -52,7 +52,7 @@ Notes:
 | Component | Fetched by | License | Upstream |
 | --- | --- | --- | --- |
 | JavaScriptCore (`jsc-android` 250231.0.0) | `scripts/setup-jsc.sh` → `third_party/jsc/` | BSD-2-Clause (package); JavaScriptCore itself is LGPL-2.1 / BSD | https://www.npmjs.com/package/jsc-android |
-| QuickJS 2026-06-04 | `tools/kindle/build-berrry-js-runner.sh` | MIT | https://bellard.org/quickjs/ |
+| QuickJS 2026-06-04 | `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
 | Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
@@ -70,6 +70,13 @@ to satisfy the LGPL — but if you ship binaries, confirm this yourself.
 is our own MIT-licensed shim code; it unpacks a copy of Claude Code that *you*
 download under Anthropic's terms. No Anthropic-owned bytes are committed here
 (`vibe/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
+
+## Host deployment tools
+
+`ios-deploy` 1.12.2 is installed with Homebrew to install and launch the iOS 16
+build over USB. It is host tooling, not linked into or bundled with Berrry.
+License: GPL-3.0-or-later and BSD-3-Clause.
+Upstream: https://github.com/ios-control/ios-deploy
 
 ## Bundled in release artifacts only
 

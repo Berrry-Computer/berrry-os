@@ -88,18 +88,14 @@ var _capLabels = {
   wifiControl: 'Wi-Fi/Bluetooth controls'
 };
 
-function _isKindle(env) {
-  return !!(env && env.system && env.system.platform === 'kindle');
-}
-
 function _cap(env, name) {
-  if (!_isKindle(env)) return true;
+  if (!env.capabilities) return true;
   var caps = env.capabilities || {};
   return !!caps[name];
 }
 
 function _missingCaps(env, app) {
-  if (!_isKindle(env) || !app || !app.requires || !app.requires.length) return [];
+  if (!env.capabilities || !app || !app.requires || !app.requires.length) return [];
   var missing = [];
   for (var i = 0; i < app.requires.length; i++) {
     if (!_cap(env, app.requires[i])) missing.push(app.requires[i]);
@@ -127,7 +123,7 @@ function _withoutDevApps(env, apps) {
 
 function _appsForEnv(env, apps) {
   apps = _withoutDevApps(env, apps);
-  if (!_isKindle(env)) return apps;
+  if (!env.capabilities) return apps;
   var visible = [];
   var hidden = [];
   for (var i = 0; i < apps.length; i++) {
@@ -136,7 +132,7 @@ function _appsForEnv(env, apps) {
     else visible.push(apps[i]);
   }
   if (env.cache) env.cache('homeHiddenApps', hidden);
-  return visible.length ? visible : apps;
+  return visible;
 }
 
 function _fitText(ctx, text, maxW) {

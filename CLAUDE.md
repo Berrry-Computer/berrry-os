@@ -34,6 +34,15 @@ The Kindle port has its own toolchain under `tools/kindle/` (host-side smoke ren
 
 **The two hosts share no C.** `app/jni/*.c` (~13k lines, JavaScriptCore) and `tools/kindle/berrry-js-runner.c` (11.2k lines, QuickJS) have zero shared code beyond the `stb_*.h` headers; the `renderer_core` split that was planned never happened. The portable layer is the JS widget contract, not the C. Practical consequence: **adding a `ctx` or `env` method to `jsc_bridge.c` does not add it to Kindle, and nothing warns you.** If you extend the API, either implement it in both hosts or gate it behind a capability. Architecture, the host contract, the capability vocabulary, and the porting ladder: `docs/porting.md`.
 
+## iOS port
+
+`app/ios/` embeds the Kindle engine with `BERRRY_EMBEDDED` and `BERRRY_IOS`;
+it does not implement another widget contract. Build with
+`scripts/build-ios.sh iphonesimulator CODE_SIGN_IDENTITY=-`. UIKit supplies
+display/input and NSURLSession supplies HTTP. The generated Xcode project comes
+from `app/ios/project.yml`. iOS has no PTY/Android providers; gate apps using
+`env.capabilities`. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
+
 ## Project-Level Files
 
 `README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** Two constraints worth remembering: JavaScriptCore is partly LGPL (keep it an unmodified dynamic link), and Claude Code itself is not redistributable (only the hosting shims in `vibe/claude-node/` are ours).

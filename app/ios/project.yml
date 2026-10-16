@@ -1,0 +1,78 @@
+name: Berrry
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os
+    DEVELOPMENT_TEAM: 9532C74ZP2
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CLANG_ENABLE_OBJC_ARC: YES
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/../../tools/kindle/artifacts/quickjs-2026-06-04
+      - $(SRCROOT)/../jni
+    GCC_PREPROCESSOR_DEFINITIONS:
+      - $(inherited)
+      - _GNU_SOURCE
+      - CONFIG_VERSION=\"2026-06-04\"
+    OTHER_CFLAGS: ['-fwrapv']
+  configs:
+    Debug:
+      GCC_PREPROCESSOR_DEFINITIONS:
+        - $(inherited)
+        - _GNU_SOURCE
+        - DEBUG=1
+        - CONFIG_VERSION=\"2026-06-04\"
+targets:
+  Berrry:
+    type: application
+    platform: iOS
+    sources:
+      - Main.m
+      - Runtime.m
+      - Runtime.h
+      - path: ../../tools/kindle/artifacts/quickjs-2026-06-04
+        includes: [quickjs.c, libregexp.c, libunicode.c, cutils.c, dtoa.c]
+      - path: ../../build/ios-resources/widgets
+        type: folder
+        buildPhase: resources
+      - path: ../../build/ios-resources/fonts
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Berrry OS
+        CFBundleShortVersionString: '0.1.0'
+        CFBundleVersion: '1'
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+  BerrryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.uitests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Berrry
+schemes:
+  Berrry:
+    build:
+      targets:
+        Berrry: all
+        BerrryUITests: [test]
+    test:
+      targets: [BerrryUITests]

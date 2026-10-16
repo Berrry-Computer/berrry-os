@@ -30,7 +30,7 @@
 #include <util.h>
 #endif
 
-#if defined(__linux__) || defined(__APPLE__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(BERRRY_IOS)
 #define BERRRY_HAVE_PTY 1
 #else
 #define BERRRY_HAVE_PTY 0
@@ -4610,6 +4610,13 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
     JS_SetPropertyStr(ctx, input, "ctrlLatched", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, input, "commandLatched", JS_NewBool(ctx, 0));
 
+    /* A software key is a key event for its recipient, not a tap in the
+     * editor at the keyboard's screen coordinates. Keep hit/pressed so the
+     * keyboard itself can update modifiers and feedback. */
+    if (keyboard_hit) {
+        JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, 0));
+        JS_SetPropertyStr(ctx, touch, "type", JS_UNDEFINED);
+    }
     JS_FreeValue(ctx, touch);
     JS_FreeValue(ctx, swipe);
     JS_FreeValue(ctx, drag);
@@ -5120,6 +5127,10 @@ static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
     const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
     const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
     char *data_root = join_path(root, "data");
+#ifdef BERRRY_IOS
+    /* iOS bundles are read-only; the embedding host owns writable storage. */
+    if (r && r->data_root) { free(data_root); data_root = xstrdup(r->data_root); }
+#endif
     char *out = NULL;
 
     if (strcmp(arg, android_vibe_data) == 0) {
@@ -7243,7 +7254,13 @@ static int http_pump(JSContext *ctx, Runner *r) {
     return completed;
 }
 
+#ifdef BERRRY_IOS
+extern JSValue berrry_ios_http(JSContext *, int, JSValueConst *);
+#endif
 static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+#ifdef BERRRY_IOS
+    return berrry_ios_http(ctx, argc, argv);
+#else
     (void)this_val;
     Runner *r = runner(ctx);
     if (!r || argc < 1) {
@@ -7387,6 +7404,7 @@ fail:
     if (!JS_IsUndefined(callback)) JS_FreeValue(ctx, callback);
     JS_FreeCString(ctx, url);
     return JS_UNDEFINED;
+#endif
 }
 
 /* Call globalThis.<factory>(env) and hang the result off env.<prop>, if the
@@ -7579,6 +7597,14 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, BERRRY_HAVE_PTY ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "opengl", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
+#ifdef BERRRY_IOS
+    JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, "ios"));
+    JS_SetPropertyStr(ctx, caps, "ios", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "kindle", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "eink", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
+#endif
     JS_SetPropertyStr(ctx, env, "capabilities", caps);
 
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
@@ -11281,66 +11307,73 @@ static Options parse_options(int argc, char **argv) {
     return opts;
 }
 
+static int initialize_runner(Runner *r, const Options *opts) {
+    if (open_framebuffer(r, opts->fallback_w, opts->fallback_h) != 0) {
+        return -1;
+    }
+    r->module_root = infer_module_root(opts);
+    r->data_root = opts->data_root_path ? xstrdup(opts->data_root_path) : NULL;
+    r->refresh_mode = opts->refresh_mode;
+    r->trace_input = opts->trace_input;
+    r->dump_zones = opts->dump_zones;
+    r->broadcast_input = opts->broadcast_input;
+    r->full_refresh_every = opts->full_refresh_every;
+    r->full_refresh_first = opts->full_refresh_first;
+    r->epdc_kind = BERRRY_EPDC_UNKNOWN;
+    r->epdc_marker = 0;
+    r->refresh_async = opts->interactive ? 1 : 0;
+    r->refresh_pid = -1;
+    r->refresh_started_ms = 0;
+    { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r->report_dirty = rd ? atoi(rd) : 0; }
+    { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r->profile_render = rp ? atoi(rp) : 0; }
+    r->profile_phase = -1;
+    dirty_init(r);
+    r->shadow = (unsigned char *)malloc(r->map_len);
+    if (r->shadow) {
+        /* Seed with the inverse of the current buffer so the first diff reports
+         * everything: the panel is showing whatever was there before us. */
+        memcpy(r->shadow, r->base, r->map_len);
+        for (size_t i = 0; i < r->map_len; i++) r->shadow[i] = (unsigned char)~r->shadow[i];
+    }
+    mark_dirty_all(r);
+    r->hot_reload_enabled = opts->hot_reload;
+    r->hot_reload_interval_ms = opts->hot_reload_interval_ms;
+    r->hot_reload_inotify_fd = -1;
+    r->hot_reload_watch_count = 0;
+    r->http_active = 0;
+    memset(r->http_reqs, 0, sizeof(r->http_reqs));
+    for (int i = 0; i < MAX_HTTP_REQS; i++) {
+        r->http_reqs[i].fd = -1;
+        r->http_reqs[i].pid = -1;
+        r->http_reqs[i].callback = JS_UNDEFINED;
+    }
+    if (opts->state_path && *opts->state_path) {
+        char *state_dir = dirname_dup(opts->state_path);
+        r->clipboard_path = join_path(state_dir, "clipboard.txt");
+        free(state_dir);
+    } else if (r->module_root && *r->module_root) {
+        char *state_dir = join_path(r->module_root, "state");
+        r->clipboard_path = join_path(state_dir, "clipboard.txt");
+        free(state_dir);
+    } else {
+        r->clipboard_path = xstrdup("/tmp/berrry-clipboard.txt");
+    }
+    r->hot_reload_dirty = 0;
+    r->hot_reload_rearm = 0;
+    r->hot_reload_dirty_at_ms = 0;
+    init_screen_metrics(r, opts);
+    init_ttf_fonts(r, opts);
+
+    return 0;
+}
+
+#ifndef BERRRY_EMBEDDED
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Options opts = parse_options(argc, argv);
 
     Runner r;
-    if (open_framebuffer(&r, opts.fallback_w, opts.fallback_h) != 0) {
-        die("could not open framebuffer or fallback buffer");
-    }
-    r.module_root = infer_module_root(&opts);
-    r.data_root = opts.data_root_path ? xstrdup(opts.data_root_path) : NULL;
-    r.refresh_mode = opts.refresh_mode;
-    r.trace_input = opts.trace_input;
-    r.dump_zones = opts.dump_zones;
-    r.broadcast_input = opts.broadcast_input;
-    r.full_refresh_every = opts.full_refresh_every;
-    r.full_refresh_first = opts.full_refresh_first;
-    r.epdc_kind = BERRRY_EPDC_UNKNOWN;
-    r.epdc_marker = 0;
-    r.refresh_async = opts.interactive ? 1 : 0;
-    r.refresh_pid = -1;
-    r.refresh_started_ms = 0;
-    { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r.report_dirty = rd ? atoi(rd) : 0; }
-    { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r.profile_render = rp ? atoi(rp) : 0; }
-    r.profile_phase = -1;
-    dirty_init(&r);
-    r.shadow = (unsigned char *)malloc(r.map_len);
-    if (r.shadow) {
-        /* Seed with the inverse of the current buffer so the first diff reports
-         * everything: the panel is showing whatever was there before us. */
-        memcpy(r.shadow, r.base, r.map_len);
-        for (size_t i = 0; i < r.map_len; i++) r.shadow[i] = (unsigned char)~r.shadow[i];
-    }
-    mark_dirty_all(&r);
-    r.hot_reload_enabled = opts.hot_reload;
-    r.hot_reload_interval_ms = opts.hot_reload_interval_ms;
-    r.hot_reload_inotify_fd = -1;
-    r.hot_reload_watch_count = 0;
-    r.http_active = 0;
-    memset(r.http_reqs, 0, sizeof(r.http_reqs));
-    for (int i = 0; i < MAX_HTTP_REQS; i++) {
-        r.http_reqs[i].fd = -1;
-        r.http_reqs[i].pid = -1;
-        r.http_reqs[i].callback = JS_UNDEFINED;
-    }
-    if (opts.state_path && *opts.state_path) {
-        char *state_dir = dirname_dup(opts.state_path);
-        r.clipboard_path = join_path(state_dir, "clipboard.txt");
-        free(state_dir);
-    } else if (r.module_root && *r.module_root) {
-        char *state_dir = join_path(r.module_root, "state");
-        r.clipboard_path = join_path(state_dir, "clipboard.txt");
-        free(state_dir);
-    } else {
-        r.clipboard_path = xstrdup("/tmp/berrry-clipboard.txt");
-    }
-    r.hot_reload_dirty = 0;
-    r.hot_reload_rearm = 0;
-    r.hot_reload_dirty_at_ms = 0;
-    init_screen_metrics(&r, &opts);
-    init_ttf_fonts(&r, &opts);
+    if (initialize_runner(&r, &opts) != 0) return 1;
 
     printf("berrry-js-runner\n");
     printf("widget=%s\n", opts.widget_path);
@@ -11672,3 +11705,5 @@ done:
     close_framebuffer(&r);
     return status;
 }
+
+#endif /* BERRRY_EMBEDDED */
