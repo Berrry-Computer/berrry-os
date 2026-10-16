@@ -7677,6 +7677,9 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "termScroll", JS_NewCFunction(ctx, js_env_term_scroll, "termScroll", 2));
     JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
 
+    // iOS has a fast display but no retained compositor. Leave layers absent
+    // so widgets draw their static fallback (including the selected pager dot).
+#ifndef BERRRY_IOS
     JSValue layers = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, layers, "card", JS_NewCFunction(ctx, js_env_layers_true, "card", 2));
     JS_SetPropertyStr(ctx, layers, "to", JS_NewCFunction(ctx, js_env_layers_true, "to", 2));
@@ -7685,6 +7688,7 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, layers, "clear", JS_NewCFunction(ctx, js_env_layers_clear, "clear", 0));
     JS_SetPropertyStr(ctx, layers, "stats", JS_NewCFunction(ctx, js_env_layers_stats, "stats", 0));
     JS_SetPropertyStr(ctx, env, "layers", layers);
+#endif
 
     /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
      * purpose: a widget that reaches for a content provider on a host that has

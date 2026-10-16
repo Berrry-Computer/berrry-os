@@ -1,6 +1,6 @@
 #pragma once
 /* Main-thread-only adapter. The engine lives for the application lifetime. */
-int berrry_start(const char *resources, const char *documents, int width, int height);
+int berrry_start(const char *resources, const char *documents, int width, int height, double scale);
 const unsigned char *berrry_pixels(void);
 int berrry_tick(void);
 int berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */

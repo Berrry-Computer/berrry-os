@@ -48,8 +48,10 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (self.ready || self.bounds.size.width < 1) return;
-    self.pixelWidth = (int)self.bounds.size.width;
-    self.pixelHeight = (int)self.bounds.size.height;
+    CGFloat scale = self.window.screen.scale;
+    self.contentScaleFactor = scale;
+    self.pixelWidth = (int)lround(self.bounds.size.width * scale);
+    self.pixelHeight = (int)lround(self.bounds.size.height * scale);
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
 #if DEBUG
     // UI tests keep their own data without resetting the installed app.
@@ -63,7 +65,7 @@
             withIntermediateDirectories:YES attributes:nil error:nil];
     }
     self.ready = berrry_start(NSBundle.mainBundle.resourcePath.UTF8String,
-        documents.UTF8String, self.pixelWidth, self.pixelHeight) == 0;
+        documents.UTF8String, self.pixelWidth, self.pixelHeight, scale) == 0;
     if (!self.ready) {
         UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
         label.text = @"Berrry could not start. Check the device log.";

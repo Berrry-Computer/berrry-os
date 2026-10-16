@@ -12,7 +12,7 @@ qjs = root / 'tools/kindle/artifacts/quickjs-2026-06-04'
 out = root / 'build/ios-http-smoke'
 subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
                 '-DCONFIG_VERSION="2026-06-04"', '-I'+str(qjs), '-I'+str(root/'app/jni'),
-                str(root/'tools/ios/http-smoke.m'), str(root/'app/ios/Runtime.m'),
+                str(root/'tools/ios/http-smoke.m'),
                 *[str(qjs / f) for f in ['quickjs.c', 'libregexp.c', 'libunicode.c', 'cutils.c', 'dtoa.c']],
                 '-framework', 'Foundation', '-o', str(out)], check=True)
 

@@ -50,6 +50,11 @@ Signing and installing do not require uninstalling an existing app.
 
 ## Data and resources
 
+The canvas renders at the attached screen's pixel scale (2x on the iPad Air),
+with matching engine density, touch coordinates, and accessibility bounds.
+iOS leaves the unsupported retained-layer API absent so widgets draw static
+fallbacks, including the filled active-page dot and pager arrows.
+
 The build copies widget JavaScript and the existing default font into the app
 bundle. It does not bundle `vibe/data` or existing user state. Writable data
 lives in `Documents/data`, saved widget state and routes in `Documents/state`.
@@ -81,6 +86,8 @@ also verifies hardware/overlay typing, cursor position, cancelled touches,
 and note writes in a temporary Documents directory.
 This complements the simulator UI tests; it does not substitute for testing
 network access on the physical iPad.
+The native test also checks the 2x framebuffer and samples actual pager pixels
+to verify that only the selected dot is filled after changing pages.
 
 ## Physical iPad bring-up (2026-10-15)
 
