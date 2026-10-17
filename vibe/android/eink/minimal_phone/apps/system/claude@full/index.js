@@ -113,6 +113,10 @@ function _uuid() {
 // message, but far cheaper than reading a multi-MB file whole.
 var TITLE_HEAD_BYTES = 65536;
 
+// Memoized merged session list (see _sessions).
+var SESSIONS_TTL_MS = 5000;
+var _listCache = null;
+
 // Live-session map: which session ids currently have an alive terminal tab.
 // Terminal publishes {"provider:sessionId": tabIdx} into
 // env.cacheShared('sessionTabs').
@@ -140,6 +144,7 @@ module.exports = {
       query: '',
       scroll: 0
     });
+    _listCache = null;
     // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
     env.fs.write(AGENT_HANDOFF, '');
   },
@@ -151,10 +156,23 @@ module.exports = {
   onInput(events, env) {
     var self = this;
     var s = env.state;
+    // Embedded (home page -1), env.render still dispatches our onInput, but the
+    // home launcher receives row taps and + New and forwards them once through
+    // cacheShared('agentPanelAction'); handling a direct copy too launched a
+    // session twice. Keys are ours only on focus-aware hosts (the launcher
+    // skips typing there); legacy hosts leave the query to the launcher.
+    if (isEmbedded(env) && !events.forwarded) {
+      if (!env.hasFocus) return false;
+      events = (events || []).filter(function(ev) {
+        var h = ev.hit;
+        return !(h === 'new_agent' || h === 'agent_setup' || (typeof h === 'string' && h.indexOf('sess:') === 0));
+      });
+      if (!events.length) return false;
+    }
     return eachInputEvent(env, events, function(env) {
       if (s.fxSessionId && env.input && env.input.key === 'Escape') { s.fxSessionId = null; s.query = ''; return true; }
       // Back: header tap / Escape / hardware back.
-      if (!isEmbedded(env) && handleBack(env)) return true;
+      if (handleBack(env)) return true;
 
       var input = env.input || {};
 
@@ -202,9 +220,20 @@ module.exports = {
     });
   },
 
+  // Rescanning both session trees (FUSE readDirStat + the codex y/m/d walk +
+  // the title-map env.cache round-trip) on every render made typing in the
+  // query field lag behind the keyboard. Keystrokes only filter, so reuse the
+  // list for a few seconds; init() drops it so re-entering the app is fresh.
   _sessions: function(env) {
+    var now = Date.now();
+    if (_listCache && now - _listCache.at < SESSIONS_TTL_MS) return _listCache.list;
     var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env));
     sessions.sort(function(a, b) { return b.mtime - a.mtime; });
+    for (var i = 0; i < sessions.length; i++) {
+      var it = sessions[i];
+      it.hay = ((it.title || '') + ' ' + it.id + ' ' + it.provider).toLowerCase();
+    }
+    _listCache = { at: now, list: sessions };
     return sessions;
   },
 
@@ -370,13 +399,24 @@ module.exports = {
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
 
-    // Legacy parents mirror their query; focus-aware hosts leave prompt state
-    // in this panel. Parent-owned taps are delivered once through our input path.
-    if (compact && env.params && env.params.q != null) s.query = env.params.q;
-    if (compact && env.params && env.params.panelAction) {
-      var action = env.params.panelAction;
-      delete env.params.panelAction;
-      this.onInput([{hit: action}], env);
+    // Embedded (home page -1). Focus-aware hosts deliver keys to this panel, so
+    // the prompt lives in our state. Legacy hosts (no env.hasFocus) leave input
+    // to the launcher, which publishes its query as cacheShared('agentQuery');
+    // read it into a view object, since the embedded panel and the full app are
+    // the same singleton. Panel taps the launcher received arrive through
+    // cacheShared('agentPanelAction') and run through our onInput.
+    var fs = s;
+    if (compact && !env.hasFocus) {
+      var hq = env.cacheShared('agentQuery');
+      fs = { query: typeof hq === 'string' ? hq : '' };
+    }
+    var panelAction = compact ? env.cacheShared('agentPanelAction') : null;
+    if (panelAction) {
+      env.cacheShared('agentPanelAction', null);
+      if (fs !== s && panelAction === 'new_agent') s.query = fs.query;
+      var forwarded = [{ hit: panelAction }];
+      forwarded.forwarded = true;
+      this.onInput(forwarded, env);
     }
 
 
@@ -406,12 +446,12 @@ module.exports = {
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
-    var fieldH = Math.max(40, textFieldHeight(ctx, s.query, fieldW, fieldOpts) - 8);
+    var fieldH = Math.max(40, textFieldHeight(ctx, fs.query, fieldW, fieldOpts) - 8);
     var rowH = Math.max(48, fieldH);
 
     var ry = ly.reserve(rowH);
     var fieldY = ry + Math.floor((rowH - fieldH) / 2);
-    inputField(ctx, env, s, 'query', {
+    inputField(ctx, env, fs, 'query', {
       id: 'search',
       x: fieldX,
       y: fieldY,
@@ -435,10 +475,10 @@ module.exports = {
     var claudeErr = env.scratch('claudeSessionsError');
     var codexErr = env.scratch('codexSessionsError');
     var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
-    var q = (s.query || '').toLowerCase();
+    var q = (fs.query || '').toLowerCase();
     var filtered = sessions.filter(function(it) {
       if (!q) return true;
-      return ((it.title || '') + ' ' + it.id + ' ' + it.provider).toLowerCase().indexOf(q) >= 0;
+      return it.hay.indexOf(q) >= 0;
     });
 
     if (err) {
@@ -453,7 +493,7 @@ module.exports = {
       ctx.setFont(FONT.small);
       var msg = sessions.length === 0
         ? 'No sessions yet.'
-        : 'No matches for "' + s.query + '".';
+        : 'No matches for "' + fs.query + '".';
       var maxW = W - PAD * 2;
       var words = msg.split(' ');
       var line = '';

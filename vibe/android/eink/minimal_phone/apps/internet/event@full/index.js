@@ -1,6 +1,6 @@
 // Event detail — pushed when a block in app.schedule@full is tapped.
-// Receives the tapped event via cacheShared('_eventDetail') (the schedule
-// stashes it right before navigate); copies it to state on init so the view
+// Receives the tapped event in env.params.d (schedule), else via
+// cacheShared('_eventDetail') (sfevents; the sender stashes it before navigate); copies it to state on init so the view
 // survives hot-reload and can be seeded by the testbed.
 //
 // Actions (all via android.openUrl -> ACTION_VIEW, no extra permissions):
@@ -50,6 +50,9 @@ function dayLabel(dateStr) {
 }
 
 function load(env) {
+  // Preferred: the event rides in the nav params (one instance per event).
+  var pd = env.params && env.params.d;
+  if (pd && pd.act) { _d = pd; return _d; }
   var c = env.cacheShared && env.cacheShared('_eventDetail');
   if (c && c.act) { _d = c; env.state.detail = c; }
   else if (env.state && env.state.detail) { _d = env.state.detail; }

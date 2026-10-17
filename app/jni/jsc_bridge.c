@@ -3910,7 +3910,12 @@ static JSValueRef cache_impl(JSContextRef ctx, JSCBridge* b, const char* ns,
             char* buf = (char*)malloc(need);
             if (buf) {
                 JSStringGetUTF8CString(json, buf, need);
-                kvcache_set(b->kv, ns, key, buf);
+                if (kvcache_set(b->kv, ns, key, buf) != 0) {
+                    /* Loud, not silent: a dropped key reads back as undefined
+                     * and looks like a widget bug. */
+                    LOGE("env.cache: set failed (table full %d/%d?) ns=%s key=%s",
+                         b->kv->count, KVCACHE_MAX_ENTRIES, ns, key);
+                }
                 free(buf);
             }
             JSStringRelease(json);

@@ -272,8 +272,10 @@ function _jobDetail(j) {
 }
 
 // Rows the strip will draw: up to JOBS_STRIP_MAX_ROWS jobs, plus one "+N more".
-function _jobsStripRows(env) {
+// skipKind drops one kind (the Claude page already lists live agent tabs).
+function _jobsStripRows(env, skipKind) {
   var act = jobs.active(env);
+  if (skipKind) act = act.filter(function(j) { return j.kind !== skipKind; });
   if (!act.length) return { jobs: [], more: 0 };
   var shown = act.length > JOBS_STRIP_MAX_ROWS ? act.slice(0, JOBS_STRIP_MAX_ROWS) : act;
   return { jobs: shown, more: act.length - shown.length };
@@ -400,6 +402,7 @@ module.exports = {
       // Torch is a camera setTorchMode call over JNI; the Kindle has neither,
       // so without this gate the tile opened a permanently "Starting" screen.
       { spec: 'app.flashlight@full()', label: 'Light', requires: ['flashlight'] },
+      { spec: 'app.qrscan@full()', label: 'QR Scan', requires: ['camera'] },
       { spec: 'app.files@full()', label: 'Files' },
       { spec: 'app.structure@full()', label: 'Structure' },
       { spec: 'app.converter@full()', label: 'Convert' },
@@ -407,6 +410,9 @@ module.exports = {
       // System
       { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
       { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['networkStatus'] },
+      { spec: 'app.appdrawer@full()', label: 'Apps', requires: ['androidJni'] },
+      { spec: 'app.refreshlab@full()', label: 'Refresh', requires: ['androidJni'] },
+      { spec: 'app.einktune@full()', label: 'E-ink', requires: ['androidJni'] },
       { spec: 'app.settings@full()', label: 'Settings' },
       { spec: 'app.jobs@full()', label: 'Jobs', dev: false },
       { spec: 'app.sysinfo@full()', label: 'System' },
@@ -422,6 +428,7 @@ module.exports = {
       { spec: 'app.paperciv@full()', label: 'PaperCiv' },
       { spec: 'app.paperheroes@full()', label: 'Paper Heroes' },
       { spec: 'app.simcity@full()', label: 'SimCity' },
+      { spec: 'app.inkas@full()', label: 'Inkas' },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps)
       { spec: 'app.manual@full()', label: 'Manual', dev: true },
       { spec: 'app.techdemo@full()', label: 'Demos', dev: true },
@@ -525,8 +532,9 @@ module.exports = {
       return true;
     }
 
-    // Legacy hosts without focus routing need parent-owned prompt input.
-    // Modern hosts deliver keys to the embedded panel directly.
+    // Legacy hosts without focus routing need parent-owned prompt input: the
+    // embedded panel declines keys there, so we drive its query and hand it
+    // down via cacheShared. Modern hosts deliver keys to the panel directly.
     if ((s.page || 0) === -1 && !env.hasFocus) {
       var beforeQ = s.agentQuery || '';
       var res = fieldInput(env, s, 'agentQuery', {
@@ -644,7 +652,8 @@ module.exports = {
     var contentY = statusRuleY + 3 + GAP;
     // Background jobs strip sits between the status rule and the page content
     // on every page; the grid row budget below shrinks by its height.
-    var jobRows = _jobsStripRows(env);
+    // The Claude page marks live agent tabs in its own session list.
+    var jobRows = _jobsStripRows(env, s.page === -1 ? 'agent' : null);
     var jobsStripH = _jobsStripHeight(env, jobRows);
     var jobsStripY = contentY;
     contentY += jobsStripH;
@@ -774,16 +783,19 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    // Focus-aware hosts deliver input to the child, which owns its prompt.
-    // Legacy hosts need the parent-owned query mirrored into the panel.
-    var params = env.hasFocus ? {} : { q: env.state.agentQuery || '' };
+    // Hand the panel its inputs through cacheShared, NOT params: params are part
+    // of the instance key, so passing q minted a fresh instance (JS reload, cold
+    // title scan, a leaked state file) on every keystroke. Focus-aware hosts
+    // deliver keys to the panel (seeded with focus), which owns its prompt;
+    // legacy hosts need the parent-owned query mirrored down.
+    if (!env.hasFocus) env.cacheShared('agentQuery', env.state.agentQuery || '');
     if (env.state.agentPanelAction) {
-      params.panelAction = env.state.agentPanelAction;
+      env.cacheShared('agentPanelAction', env.state.agentPanelAction);
+      if (!env.hasFocus && env.state.agentPanelAction === 'new_agent') env.state.agentQuery = '';
       env.state.agentPanelAction = null;
-      if (!env.hasFocus && params.panelAction === 'new_agent') env.state.agentQuery = '';
     }
     env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true,
-      params: params });
+      focus: !!env.hasFocus });
   },
 
   // Page 0 is the daily digest: today's remaining events + open tasks, with a

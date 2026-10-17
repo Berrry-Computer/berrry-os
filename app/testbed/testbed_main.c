@@ -137,10 +137,14 @@ static void render_clean(JSCBridge* jsc, InputState* input, InputManager* input_
 static void dispatch_testbed_input(JSCBridge* jsc, InputState* input, InputManager* input_mgr,
                                    const char* widget_id, int w, int h) {
     if (jsc_widget_has_on_input(jsc, widget_id)) {
+        /* Keep the pulse live into the render, like main.c: embedded children
+         * are dispatched from inside env.render(), so resetting here blinds
+         * every child of a converted host (modal_host). render_clean resets. */
         int needs_render = jsc_call_on_input(jsc, widget_id);
-        input_reset_event(input);
         if (needs_render > 0) {
             render_clean(jsc, input, input_mgr, widget_id, w, h);
+        } else {
+            input_reset_event(input);
         }
         return;
     }

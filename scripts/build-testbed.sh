@@ -53,7 +53,7 @@ JNI_SRC="
 $JNI/jsc_bridge.c
 $JNI/layer_model.c
 $JNI/layer_cpu.c
-$JNI/layer_gpu.c
+$JNI/layer_gpu_none.c
 $JNI/renderer.c
 $JNI/font.c
 $JNI/input.c

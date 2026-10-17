@@ -1248,6 +1248,38 @@ static void set_prop(JSContextRef ctx, JSObjectRef obj, const char* name, JSValu
     JSStringRelease(key);
 }
 
+/* Async callbacks protected in the CURRENT JS context. A full JSC reload
+ * (_stdlib.js edit) destroys the context and creates a new one while worker
+ * results and queued calls still hold callbacks from the old one; calling or
+ * unprotecting those segfaults inside JSC. Every callback is registered here
+ * when protected, and the pump only dispatches ones still registered. A
+ * context swap (jni_bridge_register with a new ctx) forgets the whole set. */
+static JSObjectRef* g_live_cbs = NULL;
+static int g_live_cb_count = 0;
+static int g_live_cb_cap = 0;
+
+static void live_cb_add(JSObjectRef fn) {
+    if (g_live_cb_count >= g_live_cb_cap) {
+        int ncap = g_live_cb_cap ? g_live_cb_cap * 2 : 64;
+        JSObjectRef* np = realloc(g_live_cbs, ncap * sizeof(JSObjectRef));
+        if (!np) return;
+        g_live_cbs = np;
+        g_live_cb_cap = ncap;
+    }
+    g_live_cbs[g_live_cb_count++] = fn;
+}
+
+/* Removes one registration of fn; returns 1 if it was live. */
+static int live_cb_take(JSObjectRef fn) {
+    for (int i = g_live_cb_count - 1; i >= 0; i--) {
+        if (g_live_cbs[i] == fn) {
+            g_live_cbs[i] = g_live_cbs[--g_live_cb_count];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Extract and GC-protect callback from args */
 static JSObjectRef extract_callback(JSContextRef ctx, const JSValueRef args[],
                                      size_t argc, int cb_index) {
@@ -1257,6 +1289,7 @@ static JSObjectRef extract_callback(JSContextRef ctx, const JSValueRef args[],
     JSObjectRef fn = JSValueToObject(ctx, val, NULL);
     if (!fn || !JSObjectIsFunction(ctx, fn)) return NULL;
     JSValueProtect(ctx, fn);
+    live_cb_add(fn);
     return fn;
 }
 
@@ -3042,6 +3075,7 @@ void jni_bridge_destroy(void) {
         g_activity_handle = 0;   /* stale slot; getActivity() re-allocates + re-caches */
     }
 
+    g_live_cb_count = 0;
     g_ctx = NULL;
     g_vm = NULL;
     g_native_activity = NULL;
@@ -3087,6 +3121,9 @@ int jni_bridge_pump(void) {
 
     for (int i = 0; i < count; i++) {
         PendingResult* r = &batch[i];
+        /* A callback from a context that was torn down by a full reload is
+         * dead: neither call nor unprotect it, just free the payload. */
+        if (r->callback && !live_cb_take(r->callback)) r->callback = NULL;
         if (!r->callback) {
             free(r->error);
             if (r->type == RESULT_STRING) free(r->value.sval);
@@ -4165,6 +4202,15 @@ static JSValueRef js_jni_content_unobserve(JSContextRef ctx, JSObjectRef functio
 }
 
 void jni_bridge_register(JSContextRef ctx, JSObjectRef env) {
+    if (g_ctx && g_ctx != ctx) {
+        /* Full JSC reload: the old context is already gone, so its protected
+         * callbacks can't be unprotected -- just forget them. Queued proxy
+         * invocations then find no callback and are dropped; in-flight async
+         * results fail live_cb_take() in the pump. */
+        g_live_cb_count = 0;
+        for (int i = 0; i < MAX_PROXIES; i++) g_proxy_cb[i] = NULL;
+        LOGI("JNI bridge: JS context swapped, dropped stale callbacks");
+    }
     g_ctx = ctx;
 
     if (!g_handle_class) {

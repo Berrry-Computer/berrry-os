@@ -258,7 +258,7 @@ Directory names use `__` for params (converted to `()` in the spec) and `_` in m
 
 **Widget spec format:** `{entity}.{name}@{size}+{features}({param~type})` — e.g. `app.weather@full()`, `display.clock@small(format~str)`. The spec is derived from the directory path by `widget.c`, not from the filename. The `apps/` entity always gets the `app.` prefix; `widgets/` and `controls/` use their subcategory as prefix.
 
-**Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model.
+**Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model. Never pass a fast-changing value (a query, a timestamp) as a param: each value mints an instance + state file (the agent-query leak). Proposal for explicit keys: `docs/instance-keys.md`.
 
 **Research / plan data (food, map & schedule widgets):** Data-driven widgets like `app.food@full`, `app.schedule@full`, and `app.map@full` read curated JSON from `vibe/data/`, laid out in two tiers — rigid `sources/` (raw captures, keyed `date/city/hood/<full-host>/<query>.json`, never overwritten) and query-shaped `summary/<slug>/{meta,food,schedule,map,...}.json` (the human-facing answer, `meta.json` authoritative). Slugs lead with the date when day-bound, join places with `+`, append topic/audience as `__k-v`. When gathering intermediate research (venue lists, hours, event data), persist it under these paths — don't leave it only in chat. After updating local recommendation data, verify it through `scripts/vibe-data <provider> ...` when a provider exists, test-render the widget when practical, then show the user the updated full-screen widget using the terminal modal box DSL. Do not answer local food/map/schedule requests with only a prose list unless the widget/data pipeline is unavailable and you say why. Full spec: `docs/data-organization.md`. The widget path-resolution contract lives in the widget sources (`apps/internet/{food,schedule,map}@full/index.js`).
 
@@ -298,6 +298,8 @@ When sending this in a live agent response, omit the code fence and put a blank 
 **Navigation:** `env.navigate(spec)` pushes a widget spec onto the nav stack (max depth 8). `env.back()` pops. The main loop detects nav changes and re-renders the top-of-stack widget.
 
 **App registration:** The home launcher (`app.home.launcher@full+scroll(columns~int)`) has a hardcoded `s.apps` array of `{spec, label}` entries. Tapping a tile calls `env.navigate(spec)`. To add an app to the home screen, add an entry to this array.
+
+**Launching other Android apps:** `app.appdrawer@full` lists and opens installed Android apps (real launcher icons, rasterized via `ctx.blitLuma`). It's backed by helpers in `lib/_android.js` — `listApps`/`launchApp` (LauncherApps + `getLaunchIntentForPackage`), `shareText` (ACTION_SEND), `appIconLuma` (Drawable→grayscale). Panel refresh-mode control is **not** reachable from an unprivileged app on the Minimal Phone — see `docs/eink-refresh-service.md`.
 
 ## Drawing Context (`ctx`) API
 
