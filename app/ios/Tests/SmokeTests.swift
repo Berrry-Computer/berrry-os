@@ -135,6 +135,25 @@ final class SmokeTests: XCTestCase {
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Camera"].waitForExistence(timeout: 5))
     }
+    func testQRScanUsesNativeCameraDetector() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_CAMERA_QR_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["QR Scan"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["QR Scan"].tap()
+        XCTAssertTrue(app.buttons["copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["open"].exists)
+        XCTAssertTrue(app.buttons["again"].exists)
+        XCTAssertFalse(app.buttons["share"].exists)
+        app.buttons["copy"].tap()
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "QR Scan - native detector fixture"
+        screenshot.lifetime = .keepAlways; add(screenshot)
+    }
     func testCameraUnavailableAndGallery() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString

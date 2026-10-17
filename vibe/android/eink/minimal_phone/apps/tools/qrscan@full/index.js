@@ -10,6 +10,10 @@
 // env.state.history.
 //
 // Modes: 'scan' (live viewfinder), 'result' (one decoded payload), 'history'.
+//
+// Hosts with a native camera (env.camera, e.g. iOS) skip all of the above: the
+// host draws the preview into the rect we give it and runs its own QR detector,
+// reporting the payload as camera.status().qr. Result and history are shared.
 
 var Android = require('_android');
 var QR = require('_qrdecode');
@@ -64,13 +68,15 @@ function pin(env, h) {
 }
 function setStatus(env, msg) { _statusMsg = msg; env.log('qrscan: ' + msg); }
 function fail(env, msg) { _state = 'error'; setStatus(env, 'Camera error: ' + msg); }
+function canScan(env) { return !!env.camera || hasJni(env, 'camera'); }
 
 // ---- Camera2 open (see app.camera for the long-form commentary) -------------
 
 function ensureOpen(env) {
   if (_started) return;
   _started = true;
-  open(env);
+  if (env.camera) env.camera.start();
+  else open(env);
 }
 
 function open(env) {
@@ -261,6 +267,11 @@ function oneShot(env, trigger, done) {
 }
 
 function triggerFocus(env) {
+  if (env.camera) {
+    var t = env.input && env.input.touch;
+    if (t) env.camera.focus(t.x, t.y);
+    return;
+  }
   if (_afBusy || _state !== 'live' || !_session) return;
   _afBusy = true;
   _lastAfAt = Date.now();
@@ -289,6 +300,7 @@ function setRequestKey(env, builder, fieldName, valueInt, done) {
 }
 
 function teardown(env) {
+  if (env.camera) { env.camera.stop(); _state = 'init'; _started = false; return; }
   // callSync so the close lands before the handle is released (see app.camera).
   if (_session) { try { env.jni.callSync(_session, 'close', '()V', []); } catch (e) {} _session = releaseHandle(env, _session); }
   if (_device)  { try { env.jni.callSync(_device,  'close', '()V', []); } catch (e) {} _device  = releaseHandle(env, _device); }
@@ -472,6 +484,20 @@ function drawBrackets(ctx, x, y, w, h, len, t) {
   }
 }
 
+// Native camera hosts: map camera.status() onto the Camera2 states so the
+// footer and retry handling below stay shared. Returns true once showResult ran.
+function pollNative(env) {
+  var st = env.camera.status() || {};
+  if (st.qr) { showResult(env, st.qr, true); return true; }
+  if (st.state === 'idle') { _started = false; ensureOpen(env); }
+  if (st.state === 'ready') { _state = 'live'; _statusMsg = ''; }
+  else if (st.state === 'permission') { _state = 'no_perm'; _statusMsg = 'Allow camera access to scan'; }
+  else if (st.state === 'error' || st.state === 'interrupted') {
+    _state = 'error'; _statusMsg = st.error || 'Camera unavailable';
+  } else { _state = 'opening'; _statusMsg = 'Starting camera...'; }
+  return false;
+}
+
 function renderScan(ctx, env, y0) {
   var W = env.w, H = env.h;
   var bottomH = uiTouchSize(env, 72, { min: 72, max: 110 });
@@ -480,8 +506,16 @@ function renderScan(ctx, env, y0) {
   var side = Math.min(W - PAD * 2, areaH);
   var vx = Math.floor((W - side) / 2), vy = y0 + Math.floor((areaH - side) / 2);
 
+  if (env.camera) {
+    if (pollNative(env)) return renderResult(ctx, env, y0);
+    // The host composites the preview over this rect; there is no frame here
+    // to draw, so 'live' paints only the box and hit zone below.
+    env.camera.setRect(vx, vy, side, side);
+    env.timer(OPEN_POLL_MS);
+  }
+
   var now = Date.now();
-  if (_state === 'live' && now - _lastGrabAt >= SCAN_MS - 50) {
+  if (!env.camera && _state === 'live' && now - _lastGrabAt >= SCAN_MS - 50) {
     _lastGrabAt = now;
     var got = false;
     try { got = grabFrame(env); } catch (e) {
@@ -502,7 +536,10 @@ function renderScan(ctx, env, y0) {
 
   ctx.setColor('#000000');
   ctx.setLineWidth(RULE);
-  if (_state === 'live' && _view) {
+  if (_state === 'live' && env.camera) {
+    ctx.strokeRect(vx, vy, side, side);
+    env.hitZone(vx, vy, side, side, 'focus');
+  } else if (_state === 'live' && _view) {
     // Cover-crop the portrait frame (camH x camW) into the square.
     var fw = _viewW, fh = _viewH;
     var scale = Math.max(side / fw, side / fh);
@@ -576,7 +613,7 @@ function renderResult(ctx, env, y0) {
   var acts = [];
   if (c.open) acts.push({ label: 'Open', id: 'open' });
   acts.push({ label: c.copyLabel || 'Copy', id: 'copy' });
-  acts.push({ label: 'Share', id: 'share' });
+  if (hasJni(env)) acts.push({ label: 'Share', id: 'share' });
   var cols = layoutX(PAD, W - PAD * 2).cols(acts.length, GAP);
   for (var a = 0; a < acts.length; a++)
     drawButton(ctx, env, acts[a].label, cols[a].x, actY, cols[a].w, btnH, acts[a].id,
@@ -630,18 +667,18 @@ function renderHistory(ctx, env, y0) {
 
 function init(env) {
   initState(env, { mode: 'scan', history: [], histPage: 0 });
-  if (!hasJni(env, 'camera')) return;
+  if (!canScan(env)) return;
   if (env.state.mode === 'scan') startScan(env);
 }
 
 function destroy(env) {
-  if (!hasJni(env, 'camera')) return;
+  if (!canScan(env)) return;
   teardown(env);
 }
 
 function render(ctx, env) {
   ctx.clear('#ffffff');
-  if (!hasJni(env, 'camera')) {
+  if (!canScan(env)) {
     drawUnavailable(ctx, env, 'QR Scanner', 'Scanning needs a camera.');
     return;
   }
@@ -661,7 +698,7 @@ function render(ctx, env) {
 }
 
 function onInput(events, env) {
-  if (!hasJni(env, 'camera')) return false;
+  if (!canScan(env)) return false;
   return eachInputEvent(env, events, function(env) {
     var s = env.state;
     var hit = env.input.hit;
@@ -696,7 +733,7 @@ function onInput(events, env) {
         s.toast = 'Copied';
         return true;
       }
-      if (hit === 'share') { Android.shareText(env, text, 'Share scan'); return true; }
+      if (hit === 'share' && hasJni(env)) { Android.shareText(env, text, 'Share scan'); return true; }
       if (key === 'Enter' && c.open) { Android.openUrl(env, c.open); return true; }
       return false;
     }

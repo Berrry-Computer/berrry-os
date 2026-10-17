@@ -1169,6 +1169,30 @@ Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
 
+### Apps merged from main, QR Scan on iOS (2026-10-17)
+
+After merging main (inkas, qrscan, einktune, refreshlab, appdrawer, view
+slides), `tools/ios/app-sweep.sh build/ios-app-sweep5` opens all 80 apps with
+rc=0. The four apps with error lines (calendar, contacts, roadtrip, the dev-only
+present_lab) are the same ones as in `build/ios-app-sweep4`. einktune,
+refreshlab and appdrawer require `androidJni`, so iOS hides their tiles.
+Inkas is plain JS and lays out at 820x1180.
+
+`app.qrscan` was Camera2-over-JNI only, yet iOS advertises `camera`, so its
+tile appeared and opened "Scanning needs a camera". It now has an `env.camera`
+backend. The host draws the preview into the scan square, and its
+AVCaptureMetadataOutput QR detector reports the payload as
+`camera.status().qr`. The result and history screens are shared. Share is
+hidden without JNI, and Open uses `env.openUrl`.
+`SmokeTests.testQRScanUsesNativeCameraDetector` (with
+`BERRRY_CAMERA_QR_FIXTURE=1`) passes on the iPad simulator
+(`build/ios-qrscan.xcresult`). A live scan on hardware still needs a device.
+
+A bare `xcodebuild ... test` does not restage widget JS: the bundle copies
+`build/ios-resources/widgets`, which only `scripts/build-ios.sh` refreshes. After
+pulling widget changes, run its rsync line (or the whole script) first, or the
+test runs against the old widget tree.
+
 ### Fx and JS in terminal pipelines (2026-10-17)
 
 `cat notes.txt | fx ask -- 'summarize' | head -n 5` and
