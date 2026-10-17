@@ -111,6 +111,16 @@
     // UI tests keep their own data without resetting the installed app.
     NSString *testRun = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"];
     if (testRun && [[NSUUID alloc] initWithUUIDString:testRun]) {
+        // Earlier runs' fixtures pile up in Documents, which the Files picker
+        // shows by name; past ~20 of them the picker grid no longer loads the
+        // cells the UI tests look for. Only UUID-named fixtures match.
+        NSRegularExpression *stale = [NSRegularExpression regularExpressionWithPattern:
+            @"^(Audio|Transfer)-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}(-second)?\\.(wav|txt)$" options:0 error:nil];
+        for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:documents error:nil]) {
+            if ([name containsString:testRun]) continue;
+            if ([stale numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)])
+                [[NSFileManager defaultManager] removeItemAtPath:[documents stringByAppendingPathComponent:name] error:nil];
+        }
         if ([NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_FIXTURE"] isEqual:@"1"]) {
             // Four seconds of silent 8 kHz PCM for real decoder/UI tests.
             const unsigned char header[] = {'R','I','F','F',36,250,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,'d','a','t','a',0,250,0,0};

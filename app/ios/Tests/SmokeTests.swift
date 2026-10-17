@@ -1034,9 +1034,10 @@ final class SmokeTests: XCTestCase {
         selected.name = "Selected terminal output"; selected.lifetime = .keepAlways; add(selected)
         app.buttons["Back"].tap()
         if !app.buttons["Notes"].exists && app.buttons["Back"].exists { app.buttons["Back"].tap() }
+        // The grid is sorted, so Notes sits on Terminal's page or before it.
         for _ in 0..<8 {
             if app.buttons["Notes"].exists { break }
-            app.buttons["_page_next"].tap()
+            app.buttons["_page_prev"].tap()
         }
         app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
         for action in ["Select All", "Paste"] {
