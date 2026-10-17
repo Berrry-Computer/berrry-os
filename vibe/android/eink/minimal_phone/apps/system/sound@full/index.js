@@ -22,6 +22,39 @@ function audioAvailable(env) {
   return hasJni(env, 'audio');
 }
 
+// iOS: the media volume and output route can be read, not set; the ringer
+// is the hardware switch. Show what the system reports and say where to go.
+function volumeOnly(env) {
+  return !audioAvailable(env) && !!env.sound && !!(env.capabilities || {}).volumeStatus;
+}
+
+function renderVolumeStatus(ctx, env) {
+  var W = env.w;
+  var st = env.sound.status() || {};
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'Sound') + GAP * 2;
+  var pct = Math.round(Math.max(0, Math.min(1, +st.volume || 0)) * 100);
+  ctx.setFont(FONT.body);
+  ctx.fillText('Media volume', PAD, y);
+  rightText(ctx, pct + '%', y, W);
+  y += FONT.body + GAP;
+  var barH = uiSize(24, env);
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(PAD, y, W - PAD * 2, barH);
+  ctx.setLineWidth(1);
+  ctx.fillRect(PAD, y, Math.round((W - PAD * 2) * pct / 100), barH);
+  y += barH + GAP * 3;
+  ctx.fillText('Output', PAD, y);
+  rightText(ctx, st.route || 'None', y, W);
+  y += FONT.body + GAP;
+  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+  y += RULE + GAP * 2;
+  ctx.setFont(FONT.small);
+  var lines = wrapText(ctx, 'Change volume with the volume buttons or Control Center. Ringer, alert and alarm sounds are set in iOS Settings; apps cannot change them.', W - PAD * 2);
+  for (var i = 0; i < lines.length; i++) { ctx.fillText(lines[i], PAD, y); y += FONT.small + GAP; }
+}
+
 function loadAudioState(env) {
   if (!audioAvailable(env)) return;
   var activity = env.jni.getActivity();
@@ -120,6 +153,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
+    if (volumeOnly(env)) { renderVolumeStatus(ctx, env); return; }
     if (!audioAvailable(env)) {
       drawUnavailable(ctx, env, 'Sound',
         'Volume and ringer control need Android audio services, which this device does not provide.');

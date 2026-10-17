@@ -1,0 +1,89 @@
+// Camera controls shared with native hosts; capture and preview stay in the host.
+var deadline = 0;
+var qrActionText = '';
+function webQR(text) { return /^https?:\/\/[^\s]+$/i.test(text || ''); }
+module.exports = {
+  init: function(env) {
+    initState(env, {timerSec:0, bw:false, ev:0, flash:false});
+    deadline = 0; qrActionText = '';
+    env.camera.start(); env.camera.flash(env.state.flash); env.camera.exposure(env.state.ev);
+  },
+  destroy: function(env) { deadline = 0; env.cancelTimers(); env.camera.stop(); },
+  onInput: function(events, env) {
+    return eachInputEvent(env, events, function(env) {
+      var s = env.state, input = env.input || {}, hit = input.hit;
+      if (backPressed(env)) { deadline = 0; env.camera.stop(); return true; }
+      if (hit === 'open_gallery') { deadline = 0; env.camera.stop(); env.navigate('app.gallery@full()'); return true; }
+      if (hit === 'qr_copy' && qrActionText && env.clipboard) { env.clipboard.set(qrActionText); return true; }
+      if (hit === 'qr_open' && webQR(qrActionText) && env.openUrl) { deadline = 0; env.camera.stop(); env.openUrl(qrActionText); return true; }
+      if (hit === 'camera_retry') { env.camera.start(); return true; }
+      if (hit === 'flip') { deadline = 0; env.camera.flip(); env.camera.exposure(s.ev); return true; }
+      if (hit === 'torch') { s.flash = !s.flash; env.camera.flash(s.flash); return true; }
+      if (hit === 'timer') { deadline = 0; s.timerSec = s.timerSec === 0 ? 3 : s.timerSec === 3 ? 10 : 0; return true; }
+      if (hit === 'bw') { s.bw = !s.bw; return true; }
+      if (hit === 'evup' || hit === 'evdn') {
+        s.ev = clamp((s.ev || 0) + (hit === 'evup' ? 0.5 : -0.5), -3, 3);
+        env.camera.exposure(s.ev); return true;
+      }
+      if (hit === 'focus_preview' && input.touch) { env.camera.focus(input.touch.x, input.touch.y); return true; }
+      if (hit === 'shutter' || input.key === 'VolumeUp' || input.key === 'VolumeDown') {
+        var status = env.camera.status() || {};
+        if (deadline) { deadline = 0; return true; }
+        if (status.state === 'ready' && !status.capturing) {
+          if (s.timerSec) { deadline = Date.now() + s.timerSec * 1000; env.timer(100); }
+          else env.camera.capture(!!s.bw);
+        }
+        return true;
+      }
+      return false;
+    });
+  },
+  render: function(ctx, env) {
+    var s = env.state, status = env.camera.status() || {}, W = env.w, H = env.h;
+    if (status.state === 'idle') env.camera.start();
+    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    var y = drawHeader(ctx, env, 'Camera');
+    var buttonH = uiTouchSize(env, 64, {min:64,max:90});
+    var bottom = H - PAD, shutterY = bottom - buttonH;
+    var settingsY = shutterY - buttonH - GAP, actionsY = settingsY - buttonH - GAP;
+    qrActionText = status.qr || '';
+    var qrY = actionsY - buttonH - GAP;
+    var previewBottom = qrActionText ? qrY : actionsY;
+    var previewH = Math.max(1, previewBottom - y - FONT.small - GAP * 3);
+    env.camera.setRect(PAD, y, W - PAD * 2, previewH);
+    if (status.state === 'ready') env.hitZone(PAD, y, W - PAD * 2, previewH, 'focus_preview');
+    else {
+      ctx.setFont(FONT.body);
+      centerText(ctx, status.error || (status.state === 'permission' ? 'Camera permission requested' : 'Starting camera...'), y + GAP * 2, W);
+      if (status.state === 'error' || status.state === 'interrupted')
+        drawButton(ctx, env, 'Retry', PAD, y + FONT.body + GAP * 4, W - PAD * 2, buttonH, 'camera_retry');
+    }
+    if (deadline && status.state !== 'ready') deadline = 0;
+    if (deadline && Date.now() >= deadline) { deadline = 0; env.camera.capture(!!s.bw); }
+    ctx.setFont(FONT.small);
+    var text = deadline ? 'Photo in ' + Math.ceil((deadline - Date.now()) / 1000) + 's' :
+      status.error || (status.path ? 'Photo saved' : 'Tap preview to focus');
+    if (qrActionText) text = truncateText(ctx, qrActionText, W - PAD * 2);
+    centerText(ctx, text, previewBottom - FONT.small - GAP, W);
+    if (qrActionText) {
+      var canOpen = webQR(qrActionText) && !!env.openUrl;
+      var qrWidth = canOpen ? (W - PAD * 2 - GAP) / 2 : W - PAD * 2;
+      drawButton(ctx, env, 'Copy QR text', PAD, qrY, qrWidth, buttonH, 'qr_copy');
+      if (canOpen) drawButton(ctx, env, 'Open QR link', PAD + qrWidth + GAP, qrY, qrWidth, buttonH, 'qr_open');
+    }
+    ctx.setFont(FONT.body);
+    var width = (W - PAD * 2 - GAP * 2) / 3;
+    drawButton(ctx, env, 'Flip', PAD, actionsY, width, buttonH, 'flip');
+    drawButton(ctx, env, s.flash ? 'Flash on' : 'Flash off', PAD + width + GAP, actionsY, width, buttonH, 'torch');
+    drawButton(ctx, env, 'Gallery', PAD + (width + GAP) * 2, actionsY, width, buttonH, 'open_gallery');
+    var small = (W - PAD * 2 - GAP * 3) / 4;
+    ctx.setFont(FONT.small);
+    drawButton(ctx, env, 'EV -', PAD, settingsY, small, buttonH, 'evdn');
+    drawButton(ctx, env, s.timerSec ? s.timerSec + 's timer' : 'No timer', PAD + small + GAP, settingsY, small, buttonH, 'timer');
+    drawButton(ctx, env, s.bw ? 'B&W photo' : 'Color photo', PAD + 2*(small+GAP), settingsY, small, buttonH, 'bw');
+    drawButton(ctx, env, 'EV +', PAD + 3*(small+GAP), settingsY, small, buttonH, 'evup');
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, deadline ? 'Cancel timer' : status.capturing ? 'Saving...' : 'Take photo', PAD, shutterY, W-PAD*2, buttonH, 'shutter', {filled:status.state==='ready'});
+    if (deadline) env.timer(100); else env.cancelTimers();
+  }
+};

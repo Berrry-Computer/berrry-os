@@ -1,0 +1,21 @@
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -942,7 +942,7 @@
+ #if TARGET_OS_IPHONE
+ 		if (!(flags & EV_NOFORK)) {
+ 			int pid = ios_fork();
+-			ios_execv(argv[0], argv);
++			ios_execve(argv[0], argv, environment());
+ 			ios_waitpid(pid);
+ 			// store the result of executing the command:
+ 			exitstatus = ios_getCommandStatus(); 
+@@ -950,7 +950,7 @@
+ 			ios_stopInteractive(); 
+ 			break;
+ 		} else {
+-			ios_execv(argv[0], argv);
++			ios_execve(argv[0], argv, environment());
+ 			break;
+ 		}
+ #else 		

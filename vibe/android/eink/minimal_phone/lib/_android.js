@@ -6,6 +6,8 @@
 // android.vibrate(env, ms) — single vibration pulse
 function vibrate(env, ms) {
   if (!ms || ms <= 0) return;
+  if (env && env.haptics && env.haptics.play) return env.haptics.play([0, ms]);
+  if (!env || !env.jni) return;
   env.jni.getService('vibrator', function(err, vib) {
     if (err) return;
     env.jni.callStatic('android/os/VibrationEffect', 'createOneShot',
@@ -22,6 +24,8 @@ function vibrate(env, ms) {
 // android.vibratePattern(env, pattern) — pattern: [wait, vibe, wait, vibe, ...]
 function vibratePattern(env, pattern) {
   if (!pattern || pattern.length === 0) return;
+  if (env && env.haptics && env.haptics.play) return env.haptics.play(pattern);
+  if (!env || !env.jni) return;
 
   env.jni.newArray('long', pattern.length, function(err, arr) {
     if (err) return;
@@ -56,6 +60,7 @@ function vibratePattern(env, pattern) {
 
 // android.openUrl(env, url) — open URL in default browser
 function openUrl(env, url) {
+  if (env.openUrl) return env.openUrl(url);
   if (!url) return;
   var activity = env.jni.getActivity();
 
@@ -90,6 +95,7 @@ function openUrl(env, url) {
 
 // android.clipboardSet(env, text, callback)
 function clipboardSet(env, text, cb) {
+  if (!env.jni && env.clipboard) { var ok = env.clipboard.set(text || ""); if (cb) cb(ok ? null : "Clipboard write failed"); return; }
   if (!text) return;
 
   env.jni.getService('clipboard', function(err, cm) {
@@ -112,6 +118,7 @@ function clipboardSet(env, text, cb) {
 
 // android.clipboardGet(env, callback) — callback(err, text)
 function clipboardGet(env, cb) {
+  if (!env.jni && env.clipboard) { if (cb) cb(null, env.clipboard.get()); return; }
   if (!cb) return;
   var activity = env.jni.getActivity();
 

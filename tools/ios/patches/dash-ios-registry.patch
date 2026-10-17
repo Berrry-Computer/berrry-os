@@ -1,0 +1,20 @@
+diff --git a/src/exec.c b/src/exec.c
+--- a/src/exec.c
++++ b/src/exec.c
+@@ -403,6 +403,16 @@
+ 	if (act & DO_REGBLTIN)
+ 		goto fail;
+ 
++#if TARGET_OS_IPHONE
++    // Embedded commands are entry points, not executable files on PATH.
++    // Functions and shell builtins above retain their normal precedence.
++    if (ios_executable(name)) {
++        entry->cmdtype = CMDNORMAL;
++        entry->u.index = 0;
++        return;
++    }
++#endif
++
+ 	/* We have to search path. */
+ 	prev = -1;		/* where to start */
+ 	if (cmdp && cmdp->rehash) {	/* doing a rehash */

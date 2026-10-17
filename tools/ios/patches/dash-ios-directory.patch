@@ -1,0 +1,23 @@
+diff --git a/src/cd.c b/src/cd.c
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -62,6 +62,7 @@
+ #include "cd.h"
+ #if TARGET_OS_IPHONE
+ #include "ios_error.h"
++#include "berrry_dash_directory.h"
+ #endif
+ 
+ #define CD_PHYSICAL 1
+@@ -178,7 +179,11 @@ docd(const char *dest, int flags)
+ 		if (dir)
+ 			dest = dir;
+ 	}
++#if TARGET_OS_IPHONE
++	err = berrry_dash_chdir(dest);
++#else
+ 	err = chdir(dest);
++#endif
+ 	if (err)
+ 		goto out;
+ 	setpwd(dir, 1);

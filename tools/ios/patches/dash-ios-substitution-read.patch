@@ -1,0 +1,43 @@
+diff --git a/src/expand.c b/src/expand.c
+--- a/src/expand.c
++++ b/src/expand.c
+@@ -521,19 +521,8 @@
+ read:
+ 		if (in.fd < 0)
+ 			break;
+-#if TARGET_OS_IPHONE
+-		// It's possible that there is nothing to read on stdout, so we do a non-blocking chek:
+-		int *fds = malloc((in.fd + 1) * sizeof(int)); 
+-		FD_ZERO(fds);
+-		FD_SET(in.fd, fds);
+-		struct timeval tv;
+-		tv.tv_sec = 0.0;
+-		tv.tv_usec = 0.0;
+-		int data_to_read = select(in.fd + 1, fds, NULL, NULL, &tv);
+-		free(fds);
+-		if (data_to_read <= 0)
+-			break;
+-#endif
++/* iOS capture is a completed seekable file. Read to EOF; polling
++         * readiness can truncate output and needs no dynamically sized fd_set. */
+ 		do {
+ 			i = read(in.fd, buf, sizeof buf);
+ 		} while (i < 0 && errno == EINTR);
+@@ -549,10 +538,17 @@
+ 
+ 	if (in.buf)
+ 		ckfree(in.buf);
++#if TARGET_OS_IPHONE
++    if (in.fd >= 0)
++        close(in.fd);
++    // A short read may already have closed fd. Status is still required.
++    back_exitstatus = waitforjob(in.jp);
++#else
+ 	if (in.fd >= 0) {
+ 		close(in.fd);
+ 		back_exitstatus = waitforjob(in.jp);
+ 	}
++#endif
+ 	INTON;
+ 
+ 	/* Eat all trailing newlines */

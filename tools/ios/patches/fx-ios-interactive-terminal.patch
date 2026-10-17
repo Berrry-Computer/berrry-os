@@ -1,0 +1,295 @@
+diff --git a/src/core/app/app_lifecycle.zig b/src/core/app/app_lifecycle.zig
+index b43a254..48b16a6 100644
+--- a/src/core/app/app_lifecycle.zig
++++ b/src/core/app/app_lifecycle.zig
+@@ -82,6 +82,8 @@ fn tmuxAbnormalExitHandler(sig: std.posix.SIG) callconv(.c) void {
+ /// because raw mode disables terminal-generated SIGINT.
+ pub fn installAbnormalExitHandlers(tmux: ?[]const u8) void {
+     if (!shell_runtime.supports_resize_signal) return;
++    // A re-raised SIGTERM would kill the embedding app, not just fx.
++    if (io_mod.embeddedTerminal()) return;
+ 
+     const handler: std.posix.Sigaction.handler_fn = if (tmux == null)
+         abnormalExitHandler
+@@ -615,6 +617,8 @@ pub fn suspendToJobControl(
+     footer_rows: u16,
+ ) !void {
+     if (!shell_runtime.supports_resize_signal) return;
++    // There is no job control to return to inside the embedding app.
++    if (io_mod.embeddedTerminal()) return;
+ 
+     suspendTerminalForJobControl(terminal, shell, metrics);
+     _ = std.c.raise(std.posix.SIG.TSTP);
+diff --git a/src/core/auth/login_flow.zig b/src/core/auth/login_flow.zig
+index 7fd1f41..307c7e2 100644
+--- a/src/core/auth/login_flow.zig
++++ b/src/core/auth/login_flow.zig
+@@ -958,7 +958,7 @@ fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
+ 
+ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
+     var fds = [_]std.posix.pollfd{.{
+-        .fd = std.posix.STDIN_FILENO,
++        .fd = io_mod.standardFile(0).handle,
+         .events = std.posix.POLL.IN,
+         .revents = 0,
+     }};
+@@ -972,7 +972,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
+ fn discardStdinLine() void {
+     var buf: [256]u8 = undefined;
+     while (true) {
+-        const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
++        const n = std.posix.read(io_mod.standardFile(0).handle, &buf) catch return;
+         if (n == 0) return;
+         if (std.mem.findScalar(u8, buf[0..n], '\n') != null) return;
+     }
+@@ -1139,6 +1139,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
+ }
+ 
+ fn canUseInteractiveTeamPicker() bool {
++    if (io_mod.embeddedTerminal()) return true;
+     const stdin_tty = io_mod.standardFile(0).isTty(io_mod.getIo()) catch false;
+     return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
+ }
+@@ -1175,7 +1176,7 @@ const TeamPickerKey = union(enum) {
+ 
+ fn readTeamPickerKey() !TeamPickerKey {
+     var buf: [8]u8 = undefined;
+-    const first_read = try std.posix.read(std.posix.STDIN_FILENO, buf[0..1]);
++    const first_read = try std.posix.read(io_mod.standardFile(0).handle, buf[0..1]);
+     if (first_read == 0) return .ignored;
+ 
+     var len = first_read;
+@@ -1183,13 +1184,13 @@ fn readTeamPickerKey() !TeamPickerKey {
+         while (len < buf.len) {
+             if (escapeSequenceComplete(buf[0..len])) break;
+             var fds = [_]std.posix.pollfd{.{
+-                .fd = std.posix.STDIN_FILENO,
++                .fd = io_mod.standardFile(0).handle,
+                 .events = std.posix.POLL.IN,
+                 .revents = 0,
+             }};
+             const ready = try std.posix.poll(&fds, 25);
+             if (ready == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) break;
+-            const n = try std.posix.read(std.posix.STDIN_FILENO, buf[len .. len + 1]);
++            const n = try std.posix.read(io_mod.standardFile(0).handle, buf[len .. len + 1]);
+             if (n == 0) break;
+             len += n;
+         }
+@@ -1232,12 +1233,14 @@ const TeamPickerRawMode = struct {
+     active: bool = false,
+ 
+     fn enable() !TeamPickerRawMode {
+-        if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
++        // The embedded host's terminal already delivers raw bytes without echo.
++        if (io_mod.embeddedTerminal()) return .{};
++        if (std.c.isatty(io_mod.standardFile(0).handle) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+             return error.NotATerminal;
+         }
+ 
+         var self = TeamPickerRawMode{};
+-        self.original = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
++        self.original = try std.posix.tcgetattr(io_mod.standardFile(0).handle);
+         var raw = self.original;
+ 
+         raw.iflag.BRKINT = false;
+@@ -1261,14 +1264,14 @@ const TeamPickerRawMode = struct {
+             raw.cc[vtime_idx] = 0;
+         }
+ 
+-        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
++        try std.posix.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, raw);
+         self.active = true;
+         return self;
+     }
+ 
+     fn disable(self: *TeamPickerRawMode) void {
+         if (!self.active) return;
+-        std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
++        std.posix.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, self.original) catch {};
+         self.active = false;
+     }
+ };
+diff --git a/src/core/cli/cli_surface.zig b/src/core/cli/cli_surface.zig
+index c584046..1ab56ac 100644
+--- a/src/core/cli/cli_surface.zig
++++ b/src/core/cli/cli_surface.zig
+@@ -1512,6 +1512,7 @@ fn runPasteSetup(
+ }
+ 
+ fn setupTerminalAvailableDefault(_: ?*anyopaque) bool {
++    if (io_mod.embeddedTerminal()) return true;
+     return std.c.isatty(std.posix.STDIN_FILENO) != 0 and
+         std.c.isatty(std.posix.STDERR_FILENO) != 0;
+ }
+@@ -1532,7 +1533,7 @@ fn readMaskedKeyDefault(
+ 
+     while (input.items.len < 8 * 1024) {
+         var byte: [1]u8 = undefined;
+-        if (try std.posix.read(std.posix.STDIN_FILENO, &byte) == 0) return error.SetupCancelled;
++        if (try std.posix.read(io_mod.standardFile(0).handle, &byte) == 0) return error.SetupCancelled;
+         switch (byte[0]) {
+             '\r', '\n' => {
+                 if (input.items.len == 0) continue;
+@@ -1564,6 +1565,8 @@ const MaskedKeyRawMode = struct {
+     active: bool = false,
+ 
+     fn enable() !MaskedKeyRawMode {
++        // The embedded host's terminal already delivers raw bytes without echo.
++        if (io_mod.embeddedTerminal()) return .{};
+         if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or
+             std.c.isatty(std.posix.STDERR_FILENO) == 0)
+         {
+diff --git a/src/core/shared/io.zig b/src/core/shared/io.zig
+index 4b29ede..b4db760 100644
+--- a/src/core/shared/io.zig
++++ b/src/core/shared/io.zig
+@@ -23,6 +23,31 @@ pub fn setStandardFiles(input: std.posix.fd_t, output: std.posix.fd_t, err: std.
+     standard_files = .{ input, output, err };
+ }
+ 
++fn embeddedHostSymbol(comptime name: [:0]const u8) ?*anyopaque {
++    if (comptime !(builtin.os.tag == .ios and builtin.output_mode == .Lib)) return null;
++    const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2)))); // RTLD_DEFAULT
++    return std.c.dlsym(handle, name);
++}
++
++/// The Berrry iOS host owns a terminal emulator but no tty: raw input, size
++/// and resize come from the host instead of termios, ioctl and signals.
++pub fn embeddedTerminal() bool {
++    const symbol = embeddedHostSymbol("berrry_fx_terminal_interactive") orelse return false;
++    const interactive: *const fn () callconv(.c) c_int = @ptrCast(@alignCast(symbol));
++    return interactive() != 0;
++}
++
++pub fn embeddedTerminalSize(cols: *u16, rows: *u16) bool {
++    const symbol = embeddedHostSymbol("berrry_fx_terminal_size") orelse return false;
++    const size: *const fn (*c_int, *c_int) callconv(.c) c_int = @ptrCast(@alignCast(symbol));
++    var c: c_int = 0;
++    var r: c_int = 0;
++    if (size(&c, &r) == 0 or c <= 0 or r <= 0) return false;
++    cols.* = @intCast(@min(c, std.math.maxInt(u16)));
++    rows.* = @intCast(@min(r, std.math.maxInt(u16)));
++    return true;
++}
++
+ pub fn standardFile(comptime index: u2) std.Io.File {
+     if (comptime builtin.output_mode == .Lib) {
+         if (standard_files) |files| return .{ .handle = files[index], .flags = .{ .nonblocking = false } };
+diff --git a/src/main.zig b/src/main.zig
+index 9c4e9ec..7c62056 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -852,6 +852,9 @@ const App = struct {
+     }
+ 
+     pub fn runExternalInteractive(self: *App, argv: []const []const u8) !void {
++        // An inherited child would get the embedding app's own stdio, not the
++        // host terminal that fx is drawing on.
++        if (io_mod.embeddedTerminal()) return error.ExternalInteractiveFailed;
+         try self.flushBeforeBlockingExternalWork();
+ 
+         self.terminal.disableRawMode();
+diff --git a/src/ui/resize_runtime.zig b/src/ui/resize_runtime.zig
+index 084de3a..9929994 100644
+--- a/src/ui/resize_runtime.zig
++++ b/src/ui/resize_runtime.zig
+@@ -191,6 +191,7 @@ pub fn collectResizeFacts(
+     cursor_probe_allowed: bool,
+ ) !void {
+     const now = io_mod.milliTimestamp();
++    noteEmbeddedResize(shell, resize_interlock);
+ 
+     if (supports_resize_signal) {
+         if (cursor_probe_allowed) resumeResizeCursorProbeAfterPaste(probe, now);
+@@ -277,6 +278,22 @@ pub fn collectResizeFacts(
+     try requestRedraw(shell, metrics, .replay_viewport);
+ }
+ 
++// Embedded iOS hosts have no SIGWINCH for fx. Treat each change in the
++// host-reported size as one resize signal, so debounce still settles.
++var embedded_last_cols: u16 = 0;
++var embedded_last_rows: u16 = 0;
++
++fn noteEmbeddedResize(shell: *TranscriptRuntime, resize_interlock: *ResizeApprovalInterlock) void {
++    if (!io_mod.embeddedTerminal()) return;
++    var cols: u16 = 0;
++    var rows: u16 = 0;
++    if (!io_mod.embeddedTerminalSize(&cols, &rows)) return;
++    if (cols == embedded_last_cols and rows == embedded_last_rows) return;
++    embedded_last_cols = cols;
++    embedded_last_rows = rows;
++    if (cols != shell.layout.cols or rows != shell.layout.rows) resize_interlock.noteResizeSignal();
++}
++
+ pub fn admitResizeSignal(
+     shell: *TranscriptRuntime,
+     resize_interlock: *ResizeApprovalInterlock,
+diff --git a/src/ui/shell_runtime.zig b/src/ui/shell_runtime.zig
+index 29a41af..e965574 100644
+--- a/src/ui/shell_runtime.zig
++++ b/src/ui/shell_runtime.zig
+@@ -95,6 +95,7 @@ pub const TerminalState = struct {
+ 
+     pub fn ensureInteractive(self: TerminalState) !void {
+         if (comptime builtin.os.tag == .wasi) return;
++        if (io_mod.embeddedTerminal()) return;
+         if (std.c.isatty(self.stdin_fd) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+             return error.NotATerminal;
+         }
+@@ -102,14 +103,20 @@ pub const TerminalState = struct {
+ 
+     pub fn captureOriginalTermios(self: *TerminalState) !void {
+         if (comptime builtin.os.tag == .wasi) return;
++        if (io_mod.embeddedTerminal()) return;
+         self.original_termios = try std.posix.tcgetattr(self.stdin_fd);
+     }
+ 
+     pub fn enableRawMode(self: *TerminalState) !void {
++        // The embedded host's terminal already delivers raw bytes without echo.
+         if (comptime builtin.os.tag == .wasi) {
+             self.raw_enabled = true;
+             return;
+         }
++        if (io_mod.embeddedTerminal()) {
++            self.raw_enabled = true;
++            return;
++        }
+         var raw = self.original_termios;
+ 
+         raw.iflag.BRKINT = false;
+@@ -140,13 +147,15 @@ pub const TerminalState = struct {
+     pub fn disableRawMode(self: *TerminalState) void {
+         if (!self.raw_enabled) return;
+         if (comptime builtin.os.tag != .wasi) {
+-            std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
++            if (!io_mod.embeddedTerminal()) std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
+         }
+         self.raw_enabled = false;
+     }
+ 
+     pub fn installResizeSignal(self: *TerminalState, handler: ResizeHandler) void {
+         if (!supports_resize_signal) return;
++        // Process-wide handlers belong to the host app; resize is polled instead.
++        if (io_mod.embeddedTerminal()) return;
+ 
+         const act: std.posix.Sigaction = .{
+             .handler = .{ .handler = handler },
+@@ -169,10 +178,14 @@ pub const TerminalState = struct {
+     }
+ 
+     pub fn queryLayout(self: TerminalState, footer_rows: u16) !Layout {
+-        return if (comptime builtin.os.tag == .wasi)
+-            wasm_terminal.queryLayout(footer_rows)
+-        else
+-            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
++        if (comptime builtin.os.tag == .wasi) return wasm_terminal.queryLayout(footer_rows);
++        if (io_mod.embeddedTerminal()) {
++            var cols: u16 = 0;
++            var rows: u16 = 0;
++            if (!io_mod.embeddedTerminalSize(&cols, &rows)) return error.UnableToReadTerminalSize;
++            return ui_terminal.layoutFromSize(rows, cols, footer_rows);
++        }
++        return ui_terminal.queryLayout(self.stdin_fd, footer_rows);
+     }
+ 
+     pub fn queryCursorPosition(self: TerminalState) !CursorPosition {

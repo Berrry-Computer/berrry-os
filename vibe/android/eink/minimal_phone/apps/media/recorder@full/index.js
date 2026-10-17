@@ -9,6 +9,9 @@ var _playing = false;
 var _playingIdx = -1;
 var _permRequested = false;
 
+function nativeMic(env) { return !!(env.microphone && env.microphone.start); }
+function available(env) { return nativeMic(env) || hasJni(env, 'audioCapture'); }
+
 var RECORDINGS_DIR = VIBE_DATA + '/recordings';
 
 // Inline RECORD_AUDIO grant. The require() cache for lib/_android.js is
@@ -51,6 +54,7 @@ function playRecordingInner(env, p, path) {
 }
 
 function tryStart(env, s) {
+  if (nativeMic(env)) { stopPlayback(env); env.microphone.start("record"); return; }
   checkAudioPermission(env, function(ok) {
     if (!ok) {
       s.error = _permRequested
@@ -117,6 +121,7 @@ function beginRecording(env, s) {
 }
 
 function stopRecording(env, s) {
+  if (nativeMic(env)) { env.microphone.stop(); _recording = false; scanRecordings(env, s); return; }
   if (!_recorder || !_recording) return;
   _recording = false;
   _recorderReady = false;
@@ -130,6 +135,7 @@ function stopRecording(env, s) {
 }
 
 function scanRecordings(env, s) {
+  if (nativeMic(env)) { _files = env.microphone.files(); _scanning = false; return; }
   _scanning = true;
   _files = [];
   env.jni.findClass('java/io/File', function(ce, fileCls) {
@@ -168,6 +174,7 @@ function scanRecordings(env, s) {
 }
 
 function playRecording(env, path, idx) {
+  if (nativeMic(env)) { env.audio.play(path); _playingIdx = idx; _playing = true; return; }
   stopPlayback(env);
   _playingIdx = idx;
   env.jni.findClass('android/media/MediaPlayer', function(ce, mpCls) {
@@ -181,6 +188,7 @@ function playRecording(env, path, idx) {
 }
 
 function stopPlayback(env) {
+  if (nativeMic(env)) { if (_playing) env.audio.stop(); _playing = false; _playingIdx = -1; return; }
   if (_player) {
     env.jni.call(_player, 'release', '()V', [], function() {});
     env.jni.release(_player);
@@ -195,20 +203,21 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!hasJni(env, 'audioCapture')) return;   // no MediaRecorder / mic off Android
+    if (!available(env)) return;   // no MediaRecorder / mic off Android
     initState(env, {
       error: null,
       currentFile: null,
       currentName: null,
       scrollY: 0
     });
+    _recording = false; _playing = false; _playingIdx = -1;
     scanRecordings(env, env.state);
   },
 
   // Input lives here; render() is draw-only, so a 200ms timer tick can never
   // re-fire start/stop/play. Zone ids come from the previous frame.
   onInput(events, env) {
-    if (!hasJni(env, 'audioCapture')) return false;
+    if (!available(env)) return false;
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       if (handleBack(env)) return true;
@@ -240,11 +249,21 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!hasJni(env, 'audioCapture')) {
+    if (!available(env)) {
       drawUnavailable(ctx, env, 'Recorder', 'This device has no microphone input.');
       return;
     }
 
+    if (nativeMic(env)) {
+      var status = env.microphone.status() || {};
+      var wasRecording = _recording;
+      _recording = status.state === 'recording';
+      _startTime = Date.now() - (status.elapsed || 0);
+      env.state.error = status.error || (status.state === 'requesting' ? 'Waiting for microphone permission...' : null);
+      if (wasRecording && !_recording) scanRecordings(env, env.state);
+      if (_playing) { var playback = env.audio.status() || {}; _playing = !!playback.playing; }
+      if (_recording || _playing || status.state === 'requesting') env.timer(200);
+    }
     var W = env.w, H = env.h;
     var s = env.state;
 
@@ -348,8 +367,9 @@ module.exports = {
   },
 
   destroy(env) {
-    if (!hasJni(env, 'audioCapture')) return;
-    if (_recording) stopRecording(env, env.state);
+    if (!available(env)) return;
+    if (nativeMic(env)) env.microphone.stop();
+    else if (_recording) stopRecording(env, env.state);
     stopPlayback(env);
     env.cancelTimers();
   }

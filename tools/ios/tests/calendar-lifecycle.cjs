@@ -1,0 +1,30 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const pending = [];
+let requests = 0, revision = 0;
+const provider = {listCalendars:async()=>[{id:'cal',writable:true,visible:true}],
+  listEvents:()=>{requests++; return new Promise((resolve,reject)=>pending.push({resolve,reject}));}};
+const context = vm.createContext({module:{exports:{}}, require:name=>name==='./calendar'?provider:{}, pad2:n=>String(n).padStart(2,'0')});
+vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/productivity/calendar@full/index.js','utf8'),context);
+const widget = context.module.exports;
+const env = {calendar:{revision:()=>revision,timezone:()=> 'UTC'},system:{time:new Date()},state:{},timer(){},cancelTimers(){},log(){}};
+const settle = ()=>new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+  widget.init(env); context.ensureSync(env,0,86400000); await settle();
+  revision++;
+  pending.shift().resolve([{id:'old',calId:'cal',start:0,end:3600000}]); await settle();
+  assert.equal(context._rangeStart,null,'Changed store invalidates in-flight range');
+  assert.equal(context._syncing,false);
+  context.ensureSync(env,0,86400000); await settle();
+  pending.shift().reject('permission denied'); await settle();
+  assert.equal(context._permState,'asked');
+  const previous = requests;
+  context.ensureSync(env,0,86400000); await settle();
+  assert.equal(requests,previous,'Denial must not repeatedly prompt/refetch');
+  widget.init(env); context.ensureSync(env,0,86400000); await settle();
+  const obsolete = pending.shift();
+  widget.destroy(env); widget.init(env);
+  obsolete.resolve([{id:'closed',calId:'cal',start:0,end:3600000}]); await settle();
+  assert.equal(Object.keys(context._events).length,0);
+  assert.equal(context._rangeStart,null);
+  console.log('PASS: calendar revision race, denial idle state, closed-instance isolation');
+})().catch(error=>{console.error(error);process.exitCode=1;});

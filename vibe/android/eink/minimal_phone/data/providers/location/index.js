@@ -1,5 +1,7 @@
-// Location provider — LocationManager via env.jni.
-// Requires ACCESS_COARSE_LOCATION or ACCESS_FINE_LOCATION in manifest.
+// Location provider — native env.location when available, Android env.jni otherwise.
+// Android requires ACCESS_COARSE_LOCATION or ACCESS_FINE_LOCATION in manifest.
+// Native hosts report their own source names; iOS uses corelocation and keeps
+// the system's approximate/full accuracy choice in the returned acc field.
 //
 // Methods:
 //   get(env, {src})        → Promise<{lat, lng, acc, time, age, src, provider}>
@@ -72,6 +74,7 @@ function readLocation(env, h) {
 
 function get(env, opts) {
   opts = opts || {};
+  if (env.location && env.location.get) return nativeLocation(env, opts, false);
   var sources = opts.src ? [opts.src] : DEFAULT_TRY;
   return getService(env, 'location').then(function(lm) {
     // Collect every source's last-known fix and return the FRESHEST one (newest
@@ -127,6 +130,7 @@ var FRESH_TRY = ['gps', 'network'];
 
 function getFresh(env, opts) {
   opts = opts || {};
+  if (env.location && env.location.request) return nativeLocation(env, opts, true);
   var sources = opts.src ? [opts.src] : (opts.sources || FRESH_TRY);
   return getService(env, 'location').then(function(lm) {
     return new Promise(function(resolve, reject) {
@@ -208,6 +212,8 @@ function getFresh(env, opts) {
 }
 
 function providers(env) {
+  if (env.location && env.location.providers)
+    return Promise.resolve().then(function() { return env.location.providers(); });
   return getService(env, 'location').then(function(lm) {
     return call(env, lm, 'getAllProviders', '()Ljava/util/List;', [])
       .then(function(listH) {
@@ -231,6 +237,18 @@ function providers(env) {
           return next(0);
         });
       });
+  });
+}
+
+function nativeLocation(env, opts, fresh) {
+  return Promise.resolve().then(function() {
+    if ((opts.src && opts.src !== 'corelocation') ||
+        (opts.sources && opts.sources.indexOf('corelocation') < 0))
+      throw 'This host uses the corelocation provider; GPS/network source selection is unavailable';
+    if (fresh) return env.location.request();
+    var result = env.location.get();
+    if (!result || result.error || !result.data) throw (result && result.error) || 'No cached location available';
+    return result.data;
   });
 }
 

@@ -61,7 +61,7 @@ module.exports = {
   name: 'Radio',
 
   init(env) {
-    if (!hasJni(env, 'audio')) return;   // no MediaPlayer off Android
+    if (!env.audio && !hasJni(env, 'audio')) return;   // no MediaPlayer off Android
     initState(env, {
       stations: [],
       loading: false,
@@ -91,7 +91,7 @@ module.exports = {
   // never re-trigger a tune/volume change. The dial and fader need geometry
   // that only render can compute -- it publishes them through env.cache.
   onInput(events, env) {
-    if (!hasJni(env, 'audio')) return false;   // let Back pop; nothing else to handle
+    if (!env.audio && !hasJni(env, 'audio')) return false;   // let Back pop; nothing else to handle
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       syncFromPlayer(env, s);
@@ -173,7 +173,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!hasJni(env, 'audio')) {
+    if (!env.audio && !hasJni(env, 'audio')) {
       drawUnavailable(ctx, env, 'Radio', 'Radio streams play through the Android media player.');
       return;
     }
@@ -571,7 +571,7 @@ module.exports = {
   // The stream is the player's, not ours: leaving keeps it on air.
   destroy(env) {
     env.cancelTimers();
-    if (!hasJni(env, 'audio')) return;
+    if (!env.audio && !hasJni(env, 'audio')) return;
     env.hideKeyboard();
   }
 };
@@ -579,6 +579,7 @@ module.exports = {
 // Mirror the player's status into the widget state. Only a radio-owned
 // player counts; when Music has taken it over this receiver shows STOP.
 function syncFromPlayer(env, s) {
+  if (env.audio) player.poll(env);
   var ps = player.status(env);
   var ours = ps.source === 'radio' && ps.queue.length > 0;
   s.playing = ours && ps.playing;

@@ -1,0 +1,136 @@
+diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
+--- a/src/core/cli/cli_ask.zig
++++ b/src/core/cli/cli_ask.zig
+@@ -102,6 +102,42 @@
+     else => true,
+ };
+ 
++// Preserve exact ask status across the outer CLI success/failure reduction.
++pub threadlocal var embedded_exit_code: ?u8 = null;
++threadlocal var embedded_invocation = false;
++
++pub fn beginEmbeddedInvocation() void {
++    embedded_exit_code = null;
++    embedded_invocation = true;
++    if (comptime supports_headless_interrupt)
++        headless_interrupt.cancel_requested.store(false, .seq_cst);
++}
++
++pub fn endEmbeddedInvocation() void {
++    embedded_invocation = false;
++}
++
++// Embedders cancel an active headless invocation without sending app-wide signals.
++pub fn cancelEmbeddedAsk() callconv(.c) void {
++    if (comptime std_builtin.output_mode == .Lib and supports_headless_interrupt)
++        headless_interrupt.cancel_requested.store(true, .seq_cst);
++}
++
++// Exercise the production scope while a host callback observes signal state.
++pub fn probeEmbeddedInterrupt(during: *const fn () callconv(.c) void) callconv(.c) c_int {
++    if (comptime !supports_headless_interrupt) return 2;
++    var threaded = std.Io.Threaded.init(std.heap.c_allocator, .{});
++    defer threaded.deinit();
++    io_mod.setIo(threaded.io());
++    defer io_mod.clearBorrowedState();
++    var scope = headless_interrupt.Scope.install(true) catch return 2;
++    during();
++    const result: c_int = if (scope.requested()) 130 else 0;
++    // The standalone path redelivers SIGINT here. The library must never do so.
++    scope.restoreAndRedeliver();
++    return result;
++}
++
+ const HeadlessInterruptInstallError = error{HeadlessInterruptBusy};
+ const headless_interrupt_exit_code: u8 = 130;
+ 
+@@ -134,11 +171,14 @@
+                 .flags = 0,
+             };
+             var scope = Scope{};
+-            cancel_requested.store(false, .seq_cst);
++            // The borrowed-stream entry already reset cancellation before startup.
++            // Never erase a host request arriving between entry and scope install.
++            if (!embedded_invocation) cancel_requested.store(false, .seq_cst);
+             if (std_builtin.is_test) {
+                 if (test_after_reset_before_install) |hook| hook();
+             }
+-            std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_action);
++            if (comptime std_builtin.output_mode != .Lib)
++                std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_action);
+             coordinator_active = true;
+             scope.installed = true;
+             return scope;
+@@ -149,11 +189,12 @@
+             coordinator_mutex.lockUncancelable(io_mod.getIo());
+             defer coordinator_mutex.unlock(io_mod.getIo());
+             std.debug.assert(coordinator_active);
+-            std.posix.sigaction(std.posix.SIG.INT, &self.old_action, null);
++            if (comptime std_builtin.output_mode != .Lib)
++                std.posix.sigaction(std.posix.SIG.INT, &self.old_action, null);
+             if (std_builtin.is_test) {
+                 if (test_after_restore) |hook| hook();
+             }
+-            if (redeliver and cancel_requested.load(.seq_cst)) {
++            if (std_builtin.output_mode != .Lib and redeliver and cancel_requested.load(.seq_cst)) {
+                 _ = std.c.raise(std.posix.SIG.INT);
+             }
+             coordinator_active = false;
+@@ -1012,13 +1053,15 @@
+ }
+ 
+ pub fn run(alloc: Allocator, args: []const [:0]const u8, cfg: Config, context_registry: context_contract.Registry, tool_set: tool_set_contract.ToolSet) !u8 {
+-    return runWithDeps(alloc, args, cfg, .{
++    const code = try runWithDeps(alloc, args, cfg, .{
+         .load_startup_state = app_lifecycle.loadStartupState,
+         .context_registry = context_registry,
+         .tool_set = tool_set,
+         .load_mcp_runtime = cfg.load_mcp_runtime,
+         .install_headless_interrupt = true,
+     });
++    if (comptime std_builtin.output_mode == .Lib) embedded_exit_code = code;
++    return code;
+ }
+ 
+ fn selectOutputMode(quiet: bool, json: bool, stdout_is_tty: bool, no_color: bool) OutputMode {
+diff --git a/src/main.zig b/src/main.zig
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -2651,6 +2651,9 @@
+         @export(&main, .{ .name = if (builtin.output_mode == .Lib) "berrry_fx_main" else "main" });
+         if (builtin.output_mode == .Lib) {
+             @export(&runEmbedded, .{ .name = "berrry_fx_run" });
++            @export(&runEmbeddedCancellable, .{ .name = "berrry_fx_run_cancellable" });
++            @export(&@import("core/cli/cli_ask.zig").cancelEmbeddedAsk, .{ .name = "berrry_fx_cancel_ask" });
++            @export(&@import("core/cli/cli_ask.zig").probeEmbeddedInterrupt, .{ .name = "berrry_fx_interrupt_probe" });
+             @export(&embedded_process.configure, .{ .name = "berrry_fx_set_process_api" });
+             @export(&embedded_process.probe, .{ .name = "berrry_fx_process_probe" });
+             @export(&embedded_process.configurePipeline, .{ .name = "berrry_fx_set_pipeline_start" });
+@@ -2709,12 +2712,26 @@
+ }
+ 
+ fn runEmbedded(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int) callconv(.c) c_int {
++    return runEmbeddedCancellable(c_argc, c_argv, c_envp, input, output, err, null, null);
++}
++
++const EmbeddedCancellation = *const fn (?*anyopaque) callconv(.c) c_int;
++fn runEmbeddedCancellable(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int, cancelled: ?EmbeddedCancellation, context: ?*anyopaque) callconv(.c) c_int {
+     // Require dedicated descriptors; never redirect or close the app's 0/1/2.
+     if (c_argc < 0 or input < 3 or output < 3 or err < 3) return 2;
+     io_mod.clearBorrowedState();
+     defer io_mod.clearBorrowedState();
+     io_mod.setStandardFiles(input, output, err);
+-    return mainC(c_argc, c_argv, c_envp) catch 1;
++    const ask = @import("core/cli/cli_ask.zig");
++    ask.beginEmbeddedInvocation();
++    defer ask.endEmbeddedInvocation();
++    // Host cancellation is latched before it calls cancelEmbeddedAsk. Checking
++    // after reset covers jobs cancelled before entry as well as racing reset.
++    if (cancelled) |check| {
++        if (check(context) != 0) return 130;
++    }
++    const status = mainC(c_argc, c_argv, c_envp) catch 1;
++    return ask.embedded_exit_code orelse status;
+ }
+ 
+ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !u8 {

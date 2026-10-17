@@ -1183,6 +1183,7 @@ function savePreviewSnapshot(env, bw) {
 // ---- widget surface ---------------------------------------------------------
 
 function init(env) {
+  if (env.camera) return require('./_native_camera.js').init(env);
   if (!hasJni(env, 'camera')) return;   // no Camera2 without JNI
   initState(env, { lens: 0, timerSec: 0, bw: false, ev: 0 });
   scanThumb(env);
@@ -1222,6 +1223,7 @@ function teardown(env) {
 }
 
 function destroy(env) {
+  if (env.camera) return require('./_native_camera.js').destroy(env);
   if (!hasJni(env, 'camera')) return;
   teardown(env);
   _started = false;  // allow ensureOpen to re-open on re-navigation
@@ -1299,6 +1301,7 @@ function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
 }
 
 function render(ctx, env) {
+  if (env.camera) return require('./_native_camera.js').render(ctx, env);
   if (!hasJni(env, 'camera')) {
     drawUnavailable(ctx, env, 'Camera', 'This device has no camera.');
     return;
@@ -1493,6 +1496,7 @@ function render(ctx, env) {
 }
 
 function onInput(events, env) {
+  if (env.camera) return require('./_native_camera.js').onInput(events, env);
   if (!hasJni(env, 'camera')) return false;
   return eachInputEvent(env, events, function(env) {
     var s = env.state;

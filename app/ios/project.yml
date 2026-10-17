@@ -17,6 +17,9 @@ settings:
       - _GNU_SOURCE
       - CONFIG_VERSION=\"2026-06-04\"
     OTHER_CFLAGS: ['-fwrapv']
+    # Bind the app's libc calls to libSystem before ios_system's replacements.
+    # Command frameworks themselves link ios_system first for job-local stdio.
+    OTHER_LDFLAGS: ['$(inherited)', '-lSystem']
   configs:
     Debug:
       GCC_PREPROCESSOR_DEFINITIONS:
@@ -30,8 +33,59 @@ targets:
     platform: iOS
     sources:
       - Main.m
+      - MapTestFixture.h
+      - MapTestFixture.m
       - Runtime.m
       - Runtime.h
+      - AgentSettings.h
+      - AgentSettings.m
+      - NativeServices.h
+      - NativeServices.m
+      - CommandJS.h
+      - CommandJS.m
+      - CommandFx.h
+      - CommandFx.m
+      - CommandMixed.h
+      - CommandMixed.m
+      - CommandJob.h
+      - CommandJob.m
+      - AudioCapture.h
+      - AudioCapture.m
+      - PCMPlayer.h
+      - PCMPlayer.m
+      - KeyboardInput.h
+      - KeyboardInput.m
+      - HapticController.h
+      - HapticController.m
+      - AlarmProvider.h
+      - AlarmProvider.m
+      - AudioPlayer.h
+      - AudioPlayer.m
+      - LocationProvider.h
+      - LocationProvider.m
+      - LightController.h
+      - LightController.m
+      - NetworkStatus.h
+      - NetworkStatus.m
+      - ContactsProvider.h
+      - ContactsProvider.m
+      - CalendarProvider.h
+      - CalendarProvider.m
+      - CameraController.h
+      - CameraController.m
+      - CommandProcess.h
+      - CommandProcess.m
+      - CommandTLS.h
+      - CommandTLS.m
+      - CommandDNS.h
+      - CommandDNS.c
+      - CommandIO.h
+      - CommandIO.c
+      - ThreadDirectory.h
+      - TerminalSession.h
+      - TerminalSession.m
+      - path: ../../build/ios-resources/commands
+        buildPhase: resources
       - path: ../../tools/kindle/artifacts/quickjs-2026-06-04
         includes: [quickjs.c, libregexp.c, libunicode.c, cutils.c, dtoa.c]
       - path: ../../build/ios-resources/widgets
@@ -47,17 +101,72 @@ targets:
         CFBundleShortVersionString: '0.1.0'
         CFBundleVersion: '1'
         UILaunchScreen: {}
-        UIRequiresFullScreen: true
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIFileSharingEnabled: true
+        NSLocationWhenInUseUsageDescription: Berrry uses your location for local weather and location-aware apps while you use them.
+        NSMicrophoneUsageDescription: Berrry uses the microphone to record audio and tune instruments when you open those tools.
+        NSCameraUsageDescription: Berrry uses the camera to take photos and control the flashlight when you choose those actions.
+        NSContactsUsageDescription: Berrry reads your contacts and saves changes you make in the Contacts app.
+        NSCalendarsUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
+        NSCalendarsFullAccessUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
+        LSApplicationQueriesSchemes: [tel, sms]
+        UIBackgroundModes: [audio]
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     dependencies:
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: true
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/files.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/shell.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/text.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/awk.framework
+        embed: true
+        link: false
+      - sdk: Security.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreHaptics.framework
+      - sdk: Contacts.framework
+      - sdk: EventKit.framework
+      - sdk: UserNotifications.framework
+      - sdk: MediaPlayer.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: CFNetwork.framework
+      - sdk: WebKit.framework
       - sdk: UIKit.framework
       - sdk: Foundation.framework
       - sdk: CoreGraphics.framework
+      - sdk: CoreLocation.framework
+      - sdk: Network.framework
+      - sdk: MessageUI.framework
+      - sdk: GameController.framework
+  BerrryNativeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [NativeTests]
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.nativetests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
   BerrryUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -68,11 +177,81 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: Berrry
+  FxProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - FxProbeTests
+      - path: NativeTests/Fixtures
+        buildPhase: resources
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.fxprobetests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS: ['$(inherited)', '@loader_path/Frameworks']
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
+  DashProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - DashProbeTests
+      - path: NativeTests/Fixtures
+        buildPhase: resources
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Berrry.app/Berrry
+        BUNDLE_LOADER: $(TEST_HOST)
+        PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.dashprobetests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS: ['$(inherited)', '@loader_path/Frameworks']
+    dependencies:
+      - target: Berrry
+      - framework: ../../build/ios-dash-products/Debug-$(PLATFORM_NAME)/dash.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
+        embed: false
 schemes:
+  BerrryRuntime:
+    build:
+      targets:
+        Berrry: all
+        BerrryNativeTests: [test]
+        DashProbeTests: [test]
+        FxProbeTests: [test]
+    test:
+      targets: [BerrryNativeTests, DashProbeTests, FxProbeTests]
+  BerrryDash:
+    build:
+      targets:
+        Berrry: all
+        DashProbeTests: [test]
+    test:
+      targets: [DashProbeTests]
+  BerrryNative:
+    build:
+      targets:
+        Berrry: all
+        BerrryNativeTests: [test]
+    test:
+      targets: [BerrryNativeTests]
+  BerrryFx:
+    build:
+      targets:
+        Berrry: all
+        FxProbeTests: [test]
+    test:
+      targets: [FxProbeTests]
   Berrry:
     build:
       targets:
         Berrry: all
         BerrryUITests: [test]
+        BerrryNativeTests: [test]
     test:
-      targets: [BerrryUITests]
+      targets: [BerrryUITests, BerrryNativeTests]

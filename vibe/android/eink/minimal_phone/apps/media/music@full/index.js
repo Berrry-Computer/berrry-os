@@ -32,6 +32,22 @@ function startScan(env) {
 }
 
 function listMusicFiles(env, callback) {
+  if (env.audio && env.documents) {
+    var found = [], pending = [{path:env.documents.directory(), depth:0}];
+    while (pending.length) {
+      var folder = pending.pop();
+      var entries = env.fs.readDirStat(folder.path) || [];
+      for (var e = 0; e < entries.length; e++) {
+        var entry = entries[e], path = folder.path + '/' + entry.name;
+        if (entry.name[0] === '.') continue;
+        if (entry.isDir && folder.depth < 8) pending.push({path:path, depth:folder.depth + 1});
+        else if (!entry.isDir && /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i.test(entry.name))
+          found.push({name:entry.name, path:path});
+      }
+    }
+    callback(found);
+    return;
+  }
   var dirs = ['/sdcard/Music', '/sdcard/Download', VIBE_DATA + '/music'];
   var files = [];
   var pending = dirs.length;
@@ -156,7 +172,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!hasJni(env, 'audio')) return;   // no MediaPlayer off Android
+    if (!env.audio && !hasJni(env, 'audio')) return;   // no MediaPlayer off Android
     initState(env, {
       scrollY: 0,
       pdScroll: 0,
@@ -175,7 +191,7 @@ module.exports = {
   // Input lives here; render() is draw-only apart from the position poll, so
   // the 1s progress timer can never re-fire play/pause or a track change.
   onInput(events, env) {
-    if (!hasJni(env, 'audio')) return false;
+    if (!env.audio && !hasJni(env, 'audio')) return false;
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       var hit = env.input.hit;
@@ -259,7 +275,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!hasJni(env, 'audio')) {
+    if (!env.audio && !hasJni(env, 'audio')) {
       drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
       return;
     }
@@ -283,6 +299,9 @@ module.exports = {
       }
     }
 
+    // System interruptions can resume the native transport while our cached
+    // state still says paused. Reconcile before deciding whether to poll again.
+    if (env.audio) player.poll(env);
     var st = musicStatus(env);
     var cur = st ? player.current(env) : null;
     var playing = !!(st && st.playing);
@@ -291,7 +310,7 @@ module.exports = {
     // Poll position while playing and on screen; service.jobs does the same
     // in the background, and poll() itself advances at the end of a track.
     if (playing) {
-      player.poll(env);
+      if (!env.audio) player.poll(env);
       env.timer(1000);
     }
     if (buffering) env.timer(500);

@@ -1,0 +1,1013 @@
+diff --git a/ios_error.h b/ios_error.h
+index b4e77d0..7dba478 100644
+--- a/ios_error.h
++++ b/ios_error.h
+@@ -69,6 +69,7 @@ extern __thread FILE* thread_stderr;
+ #define putenv ios_putenv
+ #define fchdir ios_fchdir
+ #define signal ios_signal
++#define sigaction(...) ios_sigaction(__VA_ARGS__)
+ 
+ extern int ios_executable(const char* cmd); // is this command part of the "shell" commands?
+ extern int ios_system(const char* inputCmd); // execute this command (executable file or builtin command)
+@@ -102,6 +103,7 @@ extern pid_t ios_full_waitpid(pid_t pid, int *stat_loc, int options);
+ // Catch signal definition:
+ extern int canSetSignal(void);
+ extern sig_t ios_signal(int signal, sig_t function);
++extern int ios_sigaction(int signal, const struct sigaction *action, struct sigaction *previous);
+ 
+ 
+ extern int ios_fchdir(const int fd);
+diff --git a/ios_system.m b/ios_system.m
+index 2fb6749..556ebb4 100644
+--- a/ios_system.m
++++ b/ios_system.m
+@@ -22,6 +22,15 @@
+ // the reverse (if type == "r").
+ 
+ #include <pthread.h>
++#include <poll.h>
++// Berrry's sideloaded runtime keeps command cwd out of the app process cwd.
++// Darwin SPI is exported by the iOS SDK but omitted from public headers.
++extern int pthread_chdir_np(const char *path);
++extern int pthread_fchdir_np(int fd);
++static BOOL berrry_change_directory(NSString *path) {
++    return path && pthread_chdir_np(path.fileSystemRepresentation) == 0;
++}
++
+ #include <sys/stat.h>
+ #include <libgen.h> // for basename()
+ #include <dlfcn.h>  // for dlopen()/dlsym()/dlclose()
+@@ -88,6 +97,7 @@
+     char columns[5];
+     char lines[5];
+     bool activePager;
++    unsigned nestingDepth;
+ } sessionParameters;
+ 
+ static void initSessionParameters(sessionParameters* sp) {
+@@ -116,6 +126,7 @@ static void initSessionParameters(sessionParameters* sp) {
+     strcpy(sp->columns, "80");
+     strcpy(sp->lines, "80");
+     sp->activePager = FALSE;
++    sp->nestingDepth = 0;
+ }
+ 
+ void ios_setBookmarkDictionaryName(NSString* name) {
+@@ -215,7 +226,9 @@ void ios_setBookmarkDictionaryName(NSString* name) {
+ char* sh_session = "sh_session";
+ 
+ // replace system-provided exit() by our own:
++static __thread int *berrry_thread_status;
+ void ios_exit(int n) {
++    if (berrry_thread_status) *berrry_thread_status = n;
+     if (currentSession != NULL) {
+         currentSession->global_errno = n;
+     }
+@@ -241,26 +254,19 @@ void _exit(int n) {
+ }
+ //
+ 
+-int canSetSignal() {
+-    if ((currentSession == NULL) || (currentSession->context == NULL)) {
+-        return 1;
+-    }
+-    char* sessionId = (char*)currentSession->context;
+-    if (strcmp(sessionId, "inExtension") == 0) {
+-        return 0;
+-    }
+-    return 1;
+-}
++// Berrry commands share the host process. They may query its signal state,
++// but cancellation uses job hooks and stream shutdown, never process signals.
++int canSetSignal() { return 0; }
+ 
+ #undef signal
+ sig_t ios_signal(int value, sig_t function) {
+-    // intercept calls to signal, prevent signal from doing anything when running in-extension.
+-    // So that an in-extension command cannot break the signal handling from an in-app command.
+-    if (canSetSignal()) {
+-        return signal(value, function);
+-    } else {
+-        return NULL;
+-    }
++    (void)value; (void)function;
++    errno = ENOTSUP;
++    return SIG_ERR;
++}
++int ios_sigaction(int value, const struct sigaction *action, struct sigaction *previous) {
++    if (action) { errno = ENOTSUP; return -1; }
++    return sigaction(value, NULL, previous);
+ }
+ 
+ NSString *ios_getLogicalPWD(const void* sessionId) {
+@@ -292,16 +298,18 @@ void ios_setWindowSize(int width, int height, const void* sessionId) {
+ 
+     sprintf(resizedSession->columns, "%d", MIN(width, 9999));
+     sprintf(resizedSession->lines, "%d", MIN(height, 9999));
+-    // Also send SIGWINCH to the main thread of resizedSession:
+-    if (resizedSession->current_command_root_thread != NULL) {
+-        pthread_kill(resizedSession->current_command_root_thread, SIGWINCH);
+-    }
+-    if (resizedSession->lastThreadId != NULL) {
+-        pthread_kill(resizedSession->lastThreadId, SIGWINCH);
+-    }
+-    if (resizedSession->mainThreadId != NULL) {
+-        pthread_kill(resizedSession->mainThreadId, SIGWINCH);
+-    }
++    // Berrry exposes live size through its host hook; do not signal app threads.
++
++}
++
++static int (*berrry_size_hook)(int *, int *);
++static void berrry_find_size_hook(void) {
++    berrry_size_hook = (int (*)(int *, int *))dlsym(RTLD_DEFAULT, "berrry_command_size");
++}
++static int berrry_live_size(int *columns, int *rows) {
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    pthread_once(&once, berrry_find_size_hook);
++    return berrry_size_hook ? berrry_size_hook(columns, rows) : 0;
+ }
+ 
+ int ios_getWindowSize(int *columns, int *rows, const void* sessionId) {
+@@ -309,6 +317,7 @@ int ios_getWindowSize(int *columns, int *rows, const void* sessionId) {
+     id sessionKey = @((NSUInteger)sessionId);
+     sessionParameters* session = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
+     if (session == NULL) return ENOENT;
++    if (session == currentSession && berrry_live_size(columns, rows)) return 0;
+     *columns = atoi(session->columns);
+     *rows = atoi(session->lines);
+     return 0;
+@@ -318,6 +327,15 @@ int ios_getWindowSize(int *columns, int *rows, const void* sessionId) {
+ static char randomValue[6];
+ char * ios_getenv(const char *name) {
+     // intercept calls to getenv("COLUMNS") / getenv("LINES")
++    if (!strcmp(name, "COLUMNS") || !strcmp(name, "LINES") || !strcmp(name, "ROWS")) {
++        int columns, rows;
++        if (berrry_live_size(&columns, &rows)) {
++            static __thread char columnText[5], rowText[5];
++            snprintf(columnText, sizeof(columnText), "%d", columns);
++            snprintf(rowText, sizeof(rowText), "%d", rows);
++            return !strcmp(name, "COLUMNS") ? columnText : rowText;
++        }
++    }
+     if (strcmp(name, "COLUMNS") == 0) {
+         return currentSession->columns;
+     }
+@@ -372,6 +390,9 @@ int ios_getCommandStatus(void) {
+     return NULL;
+ }
+ 
++#include "berrry_scoped_environment.h"
++static int berrry_environment_failed(int argc, char **argv) { return 126; }
++
+ typedef struct _functionParameters {
+     int argc;
+     char** argv;
+@@ -387,6 +408,8 @@ int ios_getCommandStatus(void) {
+     int  numInterpreter;
+     bool storeRootThread;
+     sessionParameters* session;
++    int *pipelineStatus;
++    char **commandEnvironment;
+ } functionParameters;
+ 
+ extern pthread_mutex_t pid_mtx;
+@@ -417,7 +440,7 @@ static void cleanup_function(void* parameters) {
+             // Command was "root_command | sthg | less". We need to kill root command.
+             // If less itself started another command, then currentSession->commandName is "".
+             // Unless less / more was started as a pager, in which case don't kill root command (e.g. for man and ipython help).
+-            pthread_kill(currentSession->current_command_root_thread, SIGINT);
++            // Host job cancellation replaces process-wide SIGINT delivery.
+             while (fgetc(thread_stdin) != EOF) { } // flush input, otherwise previous command gets blocked.
+         } else {
+             // but for python or ipython help(), flush the content of stdin:
+@@ -519,6 +542,7 @@ static void cleanup_function(void* parameters) {
+     cleanup_counter++;
+     while (pthread_mutex_trylock(&pid_mtx) != 0) { } // Someone else has the lock, so we wait.
+     pthread_mutex_unlock(&pid_mtx);
++    if (currentSession) mustCloseStderr &= p->stderr != currentSession->stderr && p->stderr != currentSession->stdout;
+     if (mustCloseStderr) {
+         NSLog(@"Closing stderr (mustCloseStderr): %d \n", fileno(p->stderr));
+         int res = fclose(p->stderr);
+@@ -531,6 +555,7 @@ static void cleanup_function(void* parameters) {
+             mustCloseStdout &= fileno(p->stdout) != fileno(currentSession->stdout);
+         }
+     }
++    if (currentSession) mustCloseStdout &= p->stdout != currentSession->stdout;
+     if (mustCloseStdout) {
+         int fd = fileno(p->stdout);
+         NSLog(@"Closing stdout (mustCloseStdout): %d \n", fileno(p->stdout));
+@@ -555,6 +580,7 @@ static void cleanup_function(void* parameters) {
+             mustCloseStdin &= false;
+         }
+     }
++    if (currentSession) mustCloseStdin &= p->stdin != currentSession->stdin;
+     if (mustCloseStdin) {
+         NSLog(@"Closing stdin (mustCloseStdin): %d \n", fileno(p->stdin));
+         int res = fclose(p->stdin);
+@@ -562,6 +588,8 @@ static void cleanup_function(void* parameters) {
+     if ((p->dlHandle != RTLD_SELF) && (p->dlHandle != RTLD_MAIN_ONLY)
+         && (p->dlHandle != RTLD_DEFAULT) && (p->dlHandle != RTLD_NEXT))
+         dlclose(p->dlHandle);
++    berrry_env_free(berrry_scoped_environment);
++    berrry_scoped_environment = NULL;
+     free(parameters); // This was malloc'ed in ios_system
+     if (isLastThread) {
+         NSLog(@"Terminating lastthread of currentSession %x lastThreadId %x pid: %d\n", current_thread, currentSession->lastThreadId, ios_currentPid());
+@@ -579,20 +607,14 @@ static void cleanup_function(void* parameters) {
+         }
+         ios_releaseThread(current_thread);
+     }
+-    struct sigaction sa;
+-    memset(&sa, 0, sizeof(sa));
+-    sa.sa_handler = SIG_DFL;
+ 
+     if (currentSession->current_command_root_thread == current_thread) {
+         currentSession->current_command_root_thread = 0;
+-        // Since we ended the root thread for this session, reset SIGWINCH if it was set:
+-        sigaction (SIGWINCH, &sa, NULL);
+     }
+     if (currentSession->mainThreadId == current_thread) {
+         currentSession->mainThreadId = 0;
+-        // Since we ended the main thread for this session, reset SIGWINCH if it was set:
+-        sigaction (SIGWINCH, &sa, NULL);
+     }
++    pthread_fchdir_np(-1); // Do not leave cwd attached to a reusable worker.
+     cleanup_counter--;
+     NSLog(@"returning from cleanup_function, session: %s\n", (char*)currentSession->context);
+ }
+@@ -617,6 +639,8 @@ void crash_handler(int sig) {
+ 
+ static void* run_function(void* parameters) {
+     functionParameters *p = (functionParameters *) parameters;
++    berrry_thread_status = p->pipelineStatus;
++    berrry_scoped_environment = p->commandEnvironment;
+     NSLog(@"Storing thread_id: %x pid: %d isPipeOut: %x isPipeErr: %x stdin %d stdout %d stderr %d command= %s\n", pthread_self(), ios_currentPid(), p->isPipeOut, p->isPipeErr,
+           (p->stdin == nil) ? -1 : fileno(p->stdin),
+           (p->stdout == nil) ? -1 : fileno(p->stdout),
+@@ -642,9 +666,7 @@ void crash_handler(int sig) {
+         if (currentSession != nil) currentSession->activePager = TRUE;
+     }
+ 
+-    signal(SIGSEGV, crash_handler);
+-    signal(SIGBUS, crash_handler);
+-    signal(SIGPIPE, crash_handler);
++    // Fault and pipe handlers belong to the app, not individual commands.
+ 
+     // Because some commands change argv, keep a local copy for release.
+     p->argv_ref = (char **)malloc(sizeof(char*) * (p->argc + 1));
+@@ -652,7 +674,12 @@ void crash_handler(int sig) {
+     pthread_cleanup_push(cleanup_function, parameters);
+     @try
+     {
+-        int retval = p->function(p->argc, p->argv);
++        int retval;
++        if (currentSession && pthread_chdir_np(currentSession->currentDir) != 0) {
++            fprintf(thread_stderr, "Cannot enter command working directory: %s\n", currentSession->currentDir);
++            retval = 126;
++        } else retval = p->function(p->argc, p->argv);
++        if (berrry_thread_status) *berrry_thread_status = retval;
+         if (currentSession != nil) currentSession->global_errno = retval;
+     }
+     @catch (NSException *exception)
+@@ -691,7 +718,8 @@ void initializeEnvironment(void) {
+     // Add content of old PATH to this. PATH *is* defined in iOS, surprising as it may be.
+     // I'm not going to erase it, so we just add ourselves.
+     // Sometimes, we go through main several times, so make sure we only append to PATH once
+-    NSString* checkingPath = [NSString stringWithCString:getenv("PATH") encoding:NSUTF8StringEncoding];
++    const char *commandPath = getenv("PATH");
++    NSString* checkingPath = commandPath ? [NSString stringWithCString:commandPath encoding:NSUTF8StringEncoding] : @"";
+     if (! [fullCommandPath isEqualToString:checkingPath]) {
+         fullCommandPath = checkingPath;
+     }
+@@ -1015,14 +1043,14 @@ int ios_setMiniRoot(NSString* mRoot) {
+     // We need to actually change to the directory to get its "real name".
+     NSString* currentDir = [NSFileManager.defaultManager currentDirectoryPath];
+ 
+-    if (![NSFileManager.defaultManager changeCurrentDirectoryPath:mRoot]) {
++    if (!berrry_change_directory(mRoot)) {
+       return 0;
+     }
+     // also don't set the miniRoot if we can't go in there
+     // get the real name for miniRoot:
+     miniRoot = [NSFileManager.defaultManager currentDirectoryPath];
+     // Back to where we we before:
+-    [NSFileManager.defaultManager changeCurrentDirectoryPath:currentDir];
++    berrry_change_directory(currentDir);
+     if (currentSession != nil) {
+         strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+         strcpy(currentSession->previousDirectory, [miniRoot UTF8String]);
+@@ -1040,7 +1068,7 @@ int ios_setMiniRootURL(NSURL* mRoot) {
+     strcpy(currentSession->localMiniRoot, [mRoot.path UTF8String]);
+     strcpy(currentSession->previousDirectory, currentSession->currentDir);
+     strcpy(currentSession->currentDir, [[mRoot path] UTF8String]);
+-    [NSFileManager.defaultManager changeCurrentDirectoryPath:[mRoot path]];
++    berrry_change_directory([mRoot path]);
+     return 1; // mission accomplished
+ }
+ 
+@@ -1088,7 +1116,7 @@ void __cd_to_dir(NSString *newDir, NSFileManager *fileManager) {
+   }
+ 
+   if (![fileManager isReadableFileAtPath:newDir] ||
+-      ![fileManager changeCurrentDirectoryPath:newDir]) {
++      !berrry_change_directory(newDir)) {
+     fprintf(thread_stderr, "cd: %s: permission denied\n", [newDir UTF8String]);
+     return;
+   }
+@@ -1107,12 +1135,12 @@ void __cd_to_dir(NSString *newDir, NSFileManager *fileManager) {
+   fprintf(thread_stderr, "cd: %s: permission denied\n", [newDir UTF8String]);
+   // If the user tried to go above the miniRoot, set it to miniRoot
+   if ([miniRoot hasPrefix:resultDir]) {
+-    [fileManager changeCurrentDirectoryPath:miniRoot];
++    berrry_change_directory(miniRoot);
+     strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+     strcpy(currentSession->previousDirectory, currentSession->currentDir);
+   } else {
+     // go back to where we were before:
+-    [fileManager changeCurrentDirectoryPath:[NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]];
++    berrry_change_directory([NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]);
+   }
+ }
+ 
+@@ -1124,7 +1152,7 @@ int ios_fchdir(const int fd) {
+     // We cannot have someone change the current directory while a command is starting or terminating.
+     // hence the mutex_lock here.
+     pthread_mutex_lock(&pid_mtx);
+-    int result = fchdir(fd);
++    int result = pthread_fchdir_np(fd);
+     if (result < 0) {
+         // NSLog(@"Unlocking for thread %x in ios_fchdir\n", pthread_self());
+         pthread_mutex_unlock(&pid_mtx);
+@@ -1149,12 +1177,12 @@ int ios_fchdir(const int fd) {
+     errno = EACCES; // Permission denied
+     // If the user tried to go above the miniRoot, set it to miniRoot
+     if ([miniRoot hasPrefix:resultDir]) {
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:miniRoot];
++        berrry_change_directory(miniRoot);
+         strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+         strcpy(currentSession->previousDirectory, currentSession->currentDir);
+     } else {
+         // go back to where we were before:
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:[NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]];
++        berrry_change_directory([NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]);
+     }
+     // NSLog(@"Unlocking for thread %x in ios_fchdir\n", pthread_self());
+     pthread_mutex_unlock(&pid_mtx);
+@@ -1165,7 +1193,7 @@ int ios_fchdir_nolock(const int fd) {
+     // NSLog(@"fchdir_nolock: %x thread %x\n", fd, pthread_self());
+     // Same function as fchdir, except it does not lock. To be called when resetting directory after fork().
+     while (cleanup_counter > 0) { } // Don't chdir while a command is ending.
+-    int result = fchdir(fd);
++    int result = pthread_fchdir_np(fd);
+     if (result < 0) {
+         return result;
+     }
+@@ -1186,12 +1214,12 @@ int ios_fchdir_nolock(const int fd) {
+     errno = EACCES; // Permission denied
+     // If the user tried to go above the miniRoot, set it to miniRoot
+     if ([miniRoot hasPrefix:resultDir]) {
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:miniRoot];
++        berrry_change_directory(miniRoot);
+         strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+         strcpy(currentSession->previousDirectory, currentSession->currentDir);
+     } else {
+         // go back to where we were before:
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:[NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]];
++        berrry_change_directory([NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]);
+     }
+     // NSLog(@"fchdir_nolock, failure\n");
+     return -1;
+@@ -1213,7 +1241,7 @@ int chdir_nolock(const char* path) {
+         return -1;
+     }
+     if (![NSFileManager.defaultManager isReadableFileAtPath:newDir] ||
+-        ![NSFileManager.defaultManager changeCurrentDirectoryPath:newDir]) {
++        !berrry_change_directory(newDir)) {
+         errno = EACCES; // Permission denied
+         return -1;
+     }
+@@ -1238,12 +1266,12 @@ int chdir_nolock(const char* path) {
+     errno = EACCES; // Permission denied
+     // If the user tried to go above the miniRoot, set it to miniRoot
+     if ([miniRoot hasPrefix:resultDir]) {
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:miniRoot];
++        berrry_change_directory(miniRoot);
+         strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+         strcpy(currentSession->previousDirectory, currentSession->currentDir);
+     } else {
+         // go back to where we were before:
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:[NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]];
++        berrry_change_directory([NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]);
+     }
+     return -1;
+ }
+@@ -1273,7 +1301,7 @@ int chdir(const char* path) {
+         return -1;
+     }
+     if (![NSFileManager.defaultManager isReadableFileAtPath:newDir] ||
+-        ![NSFileManager.defaultManager changeCurrentDirectoryPath:newDir]) {
++        !berrry_change_directory(newDir)) {
+         errno = EACCES; // Permission denied
+         // NSLog(@"Unlocking for thread %x in chdir (not readable)\n", pthread_self());
+         pthread_mutex_unlock(&pid_mtx);
+@@ -1302,12 +1330,12 @@ int chdir(const char* path) {
+     }
+     // If the user tried to go above the miniRoot, set it to miniRoot
+     if ([miniRoot hasPrefix:resultDir]) {
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:miniRoot];
++        berrry_change_directory(miniRoot);
+         strcpy(currentSession->currentDir, [miniRoot UTF8String]);
+         strcpy(currentSession->previousDirectory, currentSession->currentDir);
+     } else {
+         // go back to where we were before:
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:[NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]];
++        berrry_change_directory([NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding]);
+     }
+     // NSLog(@"Unlocking for thread %lx in chdir (not allowed)\n", (unsigned long)pthread_self());
+     pthread_mutex_unlock(&pid_mtx);
+@@ -1382,9 +1410,9 @@ int cd_main(int argc, char** argv) {
+         __cd_to_dir(newDir, NSFileManager.defaultManager);
+     } else { // [cd] Help, I'm lost, bring me back home
+         if (miniRoot != nil) {
+-            [NSFileManager.defaultManager changeCurrentDirectoryPath:miniRoot];
++            berrry_change_directory(miniRoot);
+         } else {
+-            [NSFileManager.defaultManager changeCurrentDirectoryPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) lastObject]];
++            berrry_change_directory([NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) lastObject]);
+         }
+         strcpy(currentSession->previousDirectory, currentSession->currentDir);
+         strcpy(currentSession->currentDir, NSFileManager.defaultManager.currentDirectoryPath.UTF8String);
+@@ -1424,6 +1452,85 @@ int ios_executable(const char* inputCmd) {
+ static __thread FILE* child_stdout = NULL;
+ static __thread FILE* child_stderr = NULL;
+ 
++// Optional intermediate-byte metering for structured pipeline jobs. Separate
++// relay descriptors keep raw-fd writers (including WASM) on the same path.
++static __thread bool berrry_meter_pipeline;
++static __thread pthread_t berrry_meter_threads[64];
++static __thread int berrry_meter_thread_count;
++static __thread int berrry_meter_error;
++typedef struct {
++    int input, output;
++    int (*charge)(size_t);
++    int (*cancelled)(void);
++    void (*failed)(void);
++} berrry_meter_relay;
++
++static int berrry_relay_ready(int fd, short events, berrry_meter_relay *relay) {
++    while (!relay->cancelled()) {
++        struct pollfd item = {.fd = fd, .events = events};
++        int result = poll(&item, 1, 50);
++        if (result > 0) return 1; // read/write reports EOF, EPIPE, or errors
++        if (result < 0 && errno != EINTR) return -1;
++    }
++    return 0;
++}
++static void *berrry_meter_run(void *context) {
++    berrry_meter_relay *relay = context;
++    char bytes[4096];
++    bool failed = false;
++    for (;;) {
++        int ready = berrry_relay_ready(relay->input, POLLIN, relay);
++        if (ready <= 0) { failed = ready < 0; break; }
++        ssize_t count = read(relay->input, bytes, sizeof(bytes));
++        if (count == 0) break;
++        if (count < 0) {
++            if (errno == EINTR || errno == EAGAIN) continue;
++            failed = true; break;
++        }
++        if (!relay->charge((size_t)count)) break;
++        size_t offset = 0;
++        while (offset < (size_t)count) {
++            ready = berrry_relay_ready(relay->output, POLLOUT, relay);
++            if (ready <= 0) { failed = ready < 0; goto done; }
++            ssize_t written = write(relay->output, bytes + offset, count - offset);
++            if (written < 0 && (errno == EINTR || errno == EAGAIN)) continue;
++            if (written <= 0) { failed = written == 0 || errno != EPIPE; goto done; }
++            offset += written;
++        }
++    }
++done:
++    if (failed) relay->failed();
++    close(relay->input); close(relay->output);
++    free(relay);
++    return NULL;
++}
++static FILE *berrry_meter_writer(int output) {
++    int input[2] = {-1, -1};
++    berrry_meter_relay *relay = calloc(1, sizeof(*relay));
++    if (!relay || pipe(input) != 0) { berrry_meter_error = 126; free(relay); close(output); return NULL; }
++    relay->input = input[0]; relay->output = output;
++    relay->charge = dlsym(RTLD_DEFAULT, "berrry_command_relay_charge");
++    relay->cancelled = dlsym(RTLD_DEFAULT, "berrry_command_relay_cancelled");
++    relay->failed = dlsym(RTLD_DEFAULT, "berrry_command_relay_failed");
++    bool valid = relay->charge && relay->cancelled && relay->failed && berrry_meter_thread_count < 64;
++    const int descriptors[] = {input[0], input[1], output};
++    for (int i = 0; valid && i < 3; i++) {
++        valid = fcntl(descriptors[i], F_SETFD, FD_CLOEXEC) == 0 &&
++                fcntl(descriptors[i], F_SETNOSIGPIPE, 1) == 0;
++    }
++    valid = valid && fcntl(input[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(output, F_SETFL, O_NONBLOCK) == 0;
++    FILE *writer = valid ? fdopen(input[1], "w") : NULL;
++    pthread_t thread;
++    if (!writer || pthread_create(&thread, NULL, berrry_meter_run, relay) != 0) {
++        berrry_meter_error = 126;
++        if (writer) fclose(writer); else close(input[1]);
++        close(input[0]); close(output); free(relay);
++        return NULL;
++    }
++    berrry_meter_threads[berrry_meter_thread_count++] = thread;
++    return writer;
++}
++
+ FILE* ios_popen(const char* inputCmd, const char* type) {
+     NSLog(@"ios_popen: %s mode %s", inputCmd, type);
+     // Save existing streams:
+@@ -1433,8 +1540,8 @@ int ios_executable(const char* inputCmd) {
+     while ((command[0] == ' ') && strlen(command) > 0) command++;
+     if (pipe(fd) < 0) { return NULL; } // Nothing we can do if pipe fails
+     // F_SETNOSIGPIPE: don't cause a signal 13 if the pipe is already closed
+-    fcntl(fd[0], F_SETNOSIGPIPE);
+-    fcntl(fd[1], F_SETNOSIGPIPE);
++    fcntl(fd[0], F_SETNOSIGPIPE, 1);
++    fcntl(fd[1], F_SETNOSIGPIPE, 1);
+     // NOTES: fd[0] is set up for reading, fd[1] is set up for writing
+     // fpout = fdopen(fd[1], "w");
+     // fpin = fdopen(fd[0], "r");
+@@ -1444,7 +1551,7 @@ int ios_executable(const char* inputCmd) {
+         // launch command: if the command fails, return NULL.
+         int returnValue = ios_system(command);
+         if (returnValue == 0)
+-            return fdopen(fd[1], "w");
++            return berrry_meter_pipeline ? berrry_meter_writer(fd[1]) : fdopen(fd[1], "w");
+     } else if (type[0] == 'r') {
+         // open pipe for writing
+         // set up streams for thread
+@@ -2007,7 +2114,7 @@ int sh_main(int argc, char** argv) {
+     // NSLog(@"Closing shell session; last_thread= %x root= %x", currentSession->lastThreadId, currentSession->current_command_root_thread);
+     if (![parentDir isEqualToString:[NSFileManager.defaultManager currentDirectoryPath]]) {
+         // NSLog(@"Reset current Dir to= %s instead of %s", parentDir.UTF8String, [fileManager currentDirectoryPath].UTF8String);
+-        [NSFileManager.defaultManager changeCurrentDirectoryPath:parentDir];
++        berrry_change_directory(parentDir);
+     }
+     ios_closeSession(sh_session);
+     currentSession = parentSession;
+@@ -2016,6 +2123,146 @@ int sh_main(int argc, char** argv) {
+ }
+ 
+ 
++// Structured invocation for bundled commands. Only the registered command
++// name enters the parser; argument bytes never become shell syntax.
++static __thread const char *const *berrry_explicit_argv;
++static __thread int berrry_explicit_argc;
++static __thread const int *berrry_pipeline_argc;
++static __thread const char *const *const *berrry_pipeline_argv;
++static __thread int berrry_pipeline_remaining;
++static __thread pthread_t berrry_pipeline_threads[64];
++static __thread int berrry_pipeline_thread_count;
++static __thread int *berrry_pipeline_statuses;
++// Names alone enter the existing concurrent pipe launcher. Stage arguments
++// are injected after parsing, in its downstream-first recursion order.
++int ios_run_pipeline(int count, const int argc[], const char *const *const argv[]) {
++    if (!joinMainThread || count < 1 || count > 64 || !argc || !argv || berrry_pipeline_argv || berrry_explicit_argv) return 2;
++    if (!currentSession) return 2;
++    if (!thread_stdin) thread_stdin = currentSession->stdin;
++    if (!thread_stdout) thread_stdout = currentSession->stdout;
++    if (!thread_stderr) thread_stderr = currentSession->stderr;
++    NSMutableString *command = [NSMutableString string];
++    for (int stage = 0; stage < count; stage++) {
++        if (argc[stage] < 1 || argc[stage] > 1024 || !argv[stage] || !argv[stage][0]) return 2;
++        const char *name = argv[stage][0];
++        size_t length = strlen(name);
++        if (!length || length >= NAME_MAX || strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-") != length) return 2;
++        for (int i = 0; i < argc[stage]; i++) if (!argv[stage][i]) return 2;
++        if (!ios_executable(name)) {
++            fprintf(thread_stderr, "%s: command not found\n", name);
++            return 127;
++        }
++        if (stage) [command appendString:@" | "];
++        [command appendFormat:@"\\%s", name];
++    }
++    int statuses[64];
++    for (int i = 0; i < count; i++) statuses[i] = 127;
++    berrry_pipeline_statuses = statuses;
++    berrry_pipeline_thread_count = 0;
++    berrry_pipeline_argc = argc;
++    berrry_pipeline_argv = argv;
++    berrry_pipeline_remaining = count;
++    int (*metered)(void) = dlsym(RTLD_DEFAULT, "berrry_command_relay_metered");
++    berrry_meter_pipeline = metered && metered();
++    berrry_meter_thread_count = 0;
++    berrry_meter_error = 0;
++    int launchStatus = ios_system(command.UTF8String);
++    for (int i = 0; i < berrry_pipeline_thread_count; i++) pthread_join(berrry_pipeline_threads[i], NULL);
++    for (int i = 0; i < berrry_meter_thread_count; i++) pthread_join(berrry_meter_threads[i], NULL);
++    berrry_meter_pipeline = false;
++    berrry_meter_thread_count = 0;
++    int status = berrry_meter_error ? berrry_meter_error : (berrry_pipeline_remaining ? launchStatus : statuses[count - 1]);
++    berrry_meter_error = 0;
++    berrry_pipeline_statuses = NULL;
++    berrry_pipeline_thread_count = 0;
++    berrry_pipeline_argc = NULL;
++    berrry_pipeline_argv = NULL;
++    berrry_pipeline_remaining = 0;
++    return status;
++}
++
++int ios_run_argv(int argc, const char *const argv[]) {
++    if (argc < 1 || !argv || !argv[0] || !argv[0][0]) return 2;
++    size_t nameLength = strlen(argv[0]);
++    if (nameLength >= NAME_MAX || strspn(argv[0], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-") != nameLength) return 2;
++    for (int i = 0; i < argc; i++) if (!argv[i]) return 2;
++    if (berrry_explicit_argv) return 2;
++    char command[NAME_MAX + 1];
++    snprintf(command, sizeof(command), "\\%s", argv[0]);
++    berrry_explicit_argv = argv;
++    berrry_explicit_argc = argc;
++    int status = ios_system(command);
++    berrry_explicit_argv = NULL;
++    berrry_explicit_argc = 0;
++    return status;
++}
++
++int ios_run_pipeline_nested_options(int stageCount, const int argc[], const char *const *const argv[], FILE *input, FILE *output, FILE *errors, const char *cwd, const char *const envp[]) {
++    // Called from a command worker, not the app queue: use a nested, joined
++    // session so the parent can synchronously collect output without queueing
++    // behind itself. The caller owns all three FILE streams.
++    if (!currentSession || !input || !output || !errors) return 2;
++    if (!joinMainThread || currentSession->nestingDepth >= 16) return 2;
++    sessionParameters *parent = currentSession;
++    FILE *savedInput = thread_stdin, *savedOutput = thread_stdout, *savedErrors = thread_stderr;
++    NSString *savedDirectory = NSFileManager.defaultManager.currentDirectoryPath;
++    char **sourceEnvironment = environmentVariables(ios_currentPid());
++    size_t count = 0;
++    while (sourceEnvironment && sourceEnvironment[count]) count++;
++    char **savedEnvironment = calloc(count + 1, sizeof(char *));
++    if (!savedEnvironment) return 1;
++    for (size_t i = 0; i < count; i++) {
++        savedEnvironment[i] = strdup(sourceEnvironment[i]);
++        if (!savedEnvironment[i]) {
++            for (size_t j = 0; j < i; j++) free(savedEnvironment[j]);
++            free(savedEnvironment); return 1;
++        }
++    }
++    sessionParameters child;
++    initSessionParameters(&child);
++    child.nestingDepth = parent->nestingDepth + 1;
++    child.context = thread_context;
++    child.stdin = input; child.stdout = output; child.stderr = errors;
++    currentSession = &child;
++    thread_stdin = input; thread_stdout = output; thread_stderr = errors;
++    char **parentScope = berrry_scoped_environment;
++    char **childScope = berrry_env_copy(envp ? (char **)envp : savedEnvironment);
++    int status = 126;
++    if (childScope) {
++        berrry_scoped_environment = childScope;
++        int directoryFD = cwd ? open(cwd, O_RDONLY | O_DIRECTORY) : -1;
++        if (cwd && (directoryFD < 0 || ios_fchdir(directoryFD) != 0)) {
++            fprintf(errors, "exec: cannot enter directory %s: %s\n", cwd, strerror(errno));
++            status = 2;
++        } else {
++            status = ios_run_pipeline(stageCount, argc, argv);
++        }
++        if (directoryFD >= 0) close(directoryFD);
++        berrry_env_free(berrry_scoped_environment);
++        berrry_scoped_environment = parentScope;
++    }
++
++    fflush(output); fflush(errors);
++    currentSession = parent;
++    thread_stdin = savedInput; thread_stdout = savedOutput; thread_stderr = savedErrors;
++    if (savedDirectory) berrry_change_directory(savedDirectory);
++    storeEnvironment(savedEnvironment);
++    for (size_t i = 0; i < count; i++) free(savedEnvironment[i]);
++    free(savedEnvironment);
++    for (int i = 0; i < child.numCommandsAllocated; i++) free(child.commandName[i]);
++    free(child.commandName);
++    return status;
++}
++
++int ios_run_argv_nested_options(int argc, const char *const argv[], FILE *input, FILE *output, FILE *errors, const char *cwd, const char *const envp[]) {
++    const char *const *stages[] = {argv};
++    return ios_run_pipeline_nested_options(1, &argc, stages, input, output, errors, cwd, envp);
++}
++
++int ios_run_argv_nested(int argc, const char *const argv[], FILE *input, FILE *output, FILE *errors) {
++    return ios_run_argv_nested_options(argc, argv, input, output, errors, NULL, NULL);
++}
++
+ int ios_execv(const char *path, char* const argv[]) {
+     // path and argv[0] are the same (not in theory, but in practice, since Python wrote the command)
+     // start "child" with the child streams:
+@@ -2026,10 +2248,13 @@ int ios_execv(const char *path, char* const argv[]) {
+ }
+ 
+ int ios_execve(const char *path, char* const argv[], char* envp[]) {
+-    // save the environment (done) and current dir (TODO)
+-    storeEnvironment(envp);
++    char **snapshot = berrry_env_copy(envp);
++    if (!snapshot) return 126;
++    char **saved = berrry_scoped_environment;
++    berrry_scoped_environment = snapshot;
+     int returnValue = ios_execv(path, argv);
+-    // The environment will be restored to previous value when the thread Id is released.
++    berrry_env_free(berrry_scoped_environment);
++    berrry_scoped_environment = saved;
+     return returnValue;
+ }
+ 
+@@ -2157,60 +2382,15 @@ void ios_activateChildStreams(FILE** old_stdin, FILE** old_stdout,  FILE ** old_
+     }
+ }
+ 
+-int ios_kill(void)
+-{
+-    if (currentSession == NULL) return ESRCH;
+-    if (currentSession->current_command_root_thread > 0) {
+-        struct sigaction query_action;
+-        const char* commandName = ios_progname();
+-        if ((sigaction (SIGINT, NULL, &query_action) >= 0) &&
+-            (query_action.sa_handler != SIG_DFL) &&
+-            (query_action.sa_handler != SIG_IGN)) {
+-            /* A programmer-defined signal handler is in effect. */
+-            // This might be problematic with multiple commands running at the same time that all define SIGINT
+-            // ...such as ls.
+-            // !! this is called from the main thread. So make sure the signal handler does *not* call phtread_exit();
+-            // For the same reason, thread_stdout is not defined!
+-            FILE* main_stdin = thread_stdin;
+-            FILE* main_stdout = thread_stdout;
+-            FILE* main_stderr = thread_stderr;
+-            thread_stdin = currentSession->stdin;
+-            thread_stdout = currentSession->stdout;
+-            thread_stderr = currentSession->stderr;
+-            query_action.sa_handler(SIGINT);
+-            thread_stdin = main_stdin;
+-            thread_stdout = main_stdout;
+-            thread_stderr = main_stderr;
+-            // kill(getpid(), SIGINT); // infinite loop?
+-            if (strcmp(commandName, "ffmpeg") != 0) { // leave some time for ffmpeg to clean up
+-                // This kills the process after we ran the cleanup function (if it's still running):
+-                if (pthread_kill(currentSession->current_command_root_thread, 0) == 0) {
+-                    pthread_cancel(currentSession->current_command_root_thread);
+-                }
+-            }
+-        } else {
+-            // Send pthread_cancel with the given signal to the current main thread, if there is one.
+-            if (currentSession->current_command_root_thread != NULL) {
+-                // pthread_kill for lua, bc, dc:
+-                if ((strcmp(commandName, "lua") == 0) ||
+-                    (strcmp(commandName, "bc") == 0) ||
+-                    (strcmp(commandName, "dc") == 0)) {
+-                    // Send a SIGINT interrupt to the command:
+-                    // This works better than pthread_cancel with lua, bc and dc. #858
+-                    return pthread_kill(currentSession->current_command_root_thread, SIGINT);
+-                } else {
+-                    // For the other commands, we use pthread_cancel, otherwise they don't stop. #900
+-                    return pthread_cancel(currentSession->current_command_root_thread);
+-                }
+-            }
+-        }
+-    }
+-    // No process running
+-    return ESRCH;
++int ios_kill(void) {
++    // Use BerrryCommandJob.cancel; invoking an app handler or pthread_cancel
++    // here could corrupt another in-process runtime's state.
++    return ENOTSUP;
+ }
+ 
+ extern pthread_t ios_getThreadId(pid_t pid);
+ int ios_killpid(pid_t pid, int sig) {
++    if (sig != 0) { errno = ENOTSUP; return -1; }
+     if (ios_getThreadId(pid) > 0) {
+         return pthread_kill(ios_getThreadId(pid), sig);
+     }
+@@ -2248,7 +2428,7 @@ void ios_switchSession(const void* sessionId) {
+     } else {
+         NSString* currentSessionDir = [NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding];
+         if (![currentSessionDir isEqualToString:[NSFileManager.defaultManager currentDirectoryPath]]) {
+-            [NSFileManager.defaultManager changeCurrentDirectoryPath:currentSessionDir];
++            berrry_change_directory(currentSessionDir);
+         }
+         // Da fuck???? Yeah, that would hurt. Why is it there?
+         currentSession->stdin = stdin;
+@@ -2259,7 +2439,7 @@ void ios_switchSession(const void* sessionId) {
+ 
+ void ios_setDirectoryURL(NSURL* workingDirectoryURL) {
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+-    [NSFileManager.defaultManager changeCurrentDirectoryPath:[workingDirectoryURL path]];
++    berrry_change_directory([workingDirectoryURL path]);
+     if (currentSession != NULL) {
+         NSString* currentSessionDir = [NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding];
+         if ([currentSessionDir isEqualToString:[NSFileManager.defaultManager currentDirectoryPath]]) return;
+@@ -2800,6 +2980,7 @@ int ios_system(const char* inputCmd) {
+     if (thread_stderr == 0) thread_stderr = currentSession->stderr;
+     if (thread_context == 0) thread_context = currentSession->context;
+ 
++    bool berrry_async_launched = false;
+     char* cmd = strdup(inputCmd);
+     char* maxPointer = cmd + strlen(cmd);
+     char* originalCommand = cmd;
+@@ -2939,6 +3120,8 @@ int ios_system(const char* inputCmd) {
+     params->stdout = child_stdout;
+     params->stderr = child_stderr;
+     params->session = currentSession;
++    params->pipelineStatus = NULL;
++    params->commandEnvironment = NULL;
+     NSLog(@"After params creation, stdout %x stderr %x \n", params->stdout,  params->stderr);
+     params->backgroundCommand = isBackgroundCommand(command);
+     params->numInterpreter = 0;
+@@ -3197,6 +3380,27 @@ int ios_system(const char* inputCmd) {
+         while (str && (str[0] == ' ')) str++; // skip multiple spaces
+     }
+     argv[argc] = NULL;
++    if (berrry_pipeline_argv && berrry_pipeline_remaining > 0) {
++        int stage = --berrry_pipeline_remaining;
++        params->pipelineStatus = &berrry_pipeline_statuses[stage];
++        berrry_explicit_argc = berrry_pipeline_argc[stage];
++        berrry_explicit_argv = berrry_pipeline_argv[stage];
++    }
++    if (berrry_explicit_argv) {
++        // Keep the parsed backslash-prefixed name to bypass aliases and PATH
++        // scripts, then use the exact supplied arguments with expansion off.
++        char *registeredName = argv[0];
++        free(argv); free(dontExpand);
++        argc = berrry_explicit_argc;
++        argv = malloc(sizeof(char *) * (argc + 1));
++        dontExpand = malloc(sizeof(bool) * (argc + 1));
++        argv[0] = registeredName;
++        for (int i = 1; i < argc; i++) argv[i] = (char *)berrry_explicit_argv[i];
++        argv[argc] = NULL;
++        for (int i = 0; i < argc; i++) dontExpand[i] = true;
++        berrry_explicit_argv = NULL;
++        berrry_explicit_argc = 0;
++    }
+     if (argc != 0) {
+         // So far, all arguments are pointers into originalCommand.
+         // We need to change them (environment variables expansion, ~ expansion, etc)
+@@ -3295,7 +3499,8 @@ int ios_system(const char* inputCmd) {
+             cmdIsAPath = ([commandName rangeOfString:@"/"].location != NSNotFound);
+             if (!cmdIsAPath || cmdIsAFile) {
+                 // We go through the path, because that command may be a file in the path
+-                NSString* checkingPath = [NSString stringWithCString:getenv("PATH") encoding:NSUTF8StringEncoding];
++                const char *commandPath = getenv("PATH");
++                NSString* checkingPath = commandPath ? [NSString stringWithCString:commandPath encoding:NSUTF8StringEncoding] : @"";
+                 if (! [fullCommandPath isEqualToString:checkingPath]) {
+                     fullCommandPath = checkingPath;
+                     directoriesInPath = [fullCommandPath componentsSeparatedByString:@":"];
+@@ -3855,6 +4060,10 @@ int ios_system(const char* inputCmd) {
+             // thread is attached, could also be un-attached
+             params->argc = argc;
+             params->argv = argv;
++            if (berrry_scoped_environment) {
++                params->commandEnvironment = berrry_env_copy(berrry_scoped_environment);
++                if (!params->commandEnvironment) function = berrry_environment_failed;
++            }
+             params->function = function;
+             params->dlHandle = handle;
+             params->isPipeIn = (params->stdin != thread_stdin);
+@@ -3910,7 +4119,7 @@ int ios_system(const char* inputCmd) {
+                                                params->isPipeOut || params->isPipeErr);
+                 NSString* currentPath = [NSFileManager.defaultManager currentDirectoryPath];
+                 commandOperatesOnFiles &= (currentPath != nil);
+-                if (commandOperatesOnFiles) {
++                if (commandOperatesOnFiles && currentSession->nestingDepth == 0) {
+                     // Send a signal to the system that we're going to change the current directory:
+                     NSURL* currentURL = [NSURL fileURLWithPath:currentPath];
+                     NSFileCoordinator *fileCoordinator =  [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+@@ -3957,10 +4166,12 @@ int ios_system(const char* inputCmd) {
+                 // Don't send signal if not in main thread. Also, don't join threads.
+                 volatile pthread_t _tid_local = NULL;
+                 pthread_create(&_tid_local, NULL, run_function, params);
++                berrry_async_launched = true;
+                 // The last command on the command line (with multiple pipes) will be created first
+                 while (_tid_local == NULL) { }; // Wait until thread has actually started
+                 // fprintf(stderr, "Started thread = %x\n", _tid_local);
+-                if (currentSession->lastThreadId == 0) currentSession->lastThreadId = _tid_local; // will be joined later
++                if (berrry_pipeline_argv) berrry_pipeline_threads[berrry_pipeline_thread_count++] = _tid_local;
++                else if (currentSession->lastThreadId == 0) currentSession->lastThreadId = _tid_local; // will be joined later
+                 else pthread_detach(_tid_local); // a thread must be either joined or detached.
+             }
+         } else {
+@@ -3991,12 +4202,15 @@ int ios_system(const char* inputCmd) {
+         free(dontExpand);
+         free(params);
+     }
++    berrry_change_directory(@(currentSession->currentDir));
+     NSLog(@"returning from ios_system, global_errno= %d\n", currentSession->global_errno);
+     free(originalCommand); // releases cmd, which was a strdup of inputCommand
+     fflush(thread_stdin);
+     fflush(thread_stdout);
+     fflush(thread_stderr);
+-    return currentSession->global_errno;
++    // A fast downstream stage may have already exited nonzero. That is its
++    // result, not a launch failure: ios_popen must still start upstream stages.
++    return berrry_pipeline_argv && berrry_async_launched ? 0 : currentSession->global_errno;
+ }
+ 
+ NSArray<NSString *> * pathNormalizeArray(NSArray<NSString *> * parts, BOOL allowAboveRoot) {
+diff --git a/ios_system/ios_system.h b/ios_system/ios_system.h
+index 8f65e1e..f7d2760 100644
+--- a/ios_system/ios_system.h
++++ b/ios_system/ios_system.h
+@@ -36,6 +36,11 @@ extern bool joinMainThread;
+ 
+ extern int ios_executable(const char* inputCmd); // does this command exist? (executable file or builtin command)
+ extern int ios_system(const char* inputCmd); // execute this command (executable file or builtin command)
++extern int ios_run_pipeline(int count, const int argc[], const char *const *const argv[]);
++extern int ios_run_argv(int argc, const char *const argv[]); // exact argv for registered commands
++extern int ios_run_argv_nested(int argc, const char *const argv[], FILE *input, FILE *output, FILE *errors);
++extern int ios_run_argv_nested_options(int argc, const char *const argv[], FILE *input, FILE *output, FILE *errors, const char *cwd, const char *const envp[]);
++extern int ios_run_pipeline_nested_options(int stageCount, const int argc[], const char *const *const argv[], FILE *input, FILE *output, FILE *errors, const char *cwd, const char *const envp[]);
+ extern FILE *ios_popen(const char *command, const char *type); // Execute this command and pipe the result
+ extern int ios_kill(void); // kill the current running command
+ extern int ios_killpid(pid_t pid, int sig); // kill the current running command
+diff --git a/libc_replacement.c b/libc_replacement.c
+index da4c455..7120084 100644
+--- a/libc_replacement.c
++++ b/libc_replacement.c
+@@ -190,6 +190,8 @@ static int previousPid[IOS_MAX_THREADS];
+ 
+ static int pid_overflow = 0;
+ static pid_t current_pid = 0;
++#include "berrry_scoped_environment.h"
++__thread char **berrry_scoped_environment = NULL;
+ // We need to lock current_pid during operations
+ pthread_mutex_t pid_mtx = PTHREAD_MUTEX_INITIALIZER;
+ _Atomic(int) cleanup_counter = 0;
+@@ -279,6 +281,7 @@ inline void ios_storeThreadId(pthread_t thread) {
+ }
+ 
+ char* libc_getenv(const char* variableName) {
++    if (berrry_scoped_environment) return berrry_env_get(variableName);
+     if (environment[current_pid] != NULL) {
+         if (variableName == NULL) { return NULL; }
+         // fprintf(stderr, "libc_getenv: %s\n", variableName); fflush(stderr);
+@@ -311,6 +314,7 @@ char* libc_getenv(const char* variableName) {
+ 
+ extern void set_session_errno(int n);
+ int ios_setenv_pid(const char* variableName, const char* value, int overwrite, int pid) {
++    if (berrry_scoped_environment) return berrry_env_set(variableName, value, overwrite);
+     if (environment[pid] != NULL) {
+         if (variableName == NULL) {
+             set_session_errno(EINVAL);
+@@ -355,6 +359,7 @@ int ios_setenv_pid(const char* variableName, const char* value, int overwrite, i
+ }
+ 
+ int ios_setenv_parent(const char* variableName, const char* value, int overwrite) {
++    if (berrry_scoped_environment) return berrry_env_set(variableName, value, overwrite);
+     return ios_setenv_pid(variableName, value, overwrite, previousPid[current_pid]);
+ }
+ 
+@@ -363,6 +368,14 @@ int ios_setenv(const char* variableName, const char* value, int overwrite) {
+ }
+ 
+ int ios_putenv(char* string) {
++    if (berrry_scoped_environment) {
++        char *equals = string ? strchr(string, '=') : NULL;
++        if (!equals) { errno = EINVAL; return -1; }
++        char *name = strndup(string, equals - string);
++        if (!name) return -1;
++        int result = berrry_env_set(name, equals + 1, 1);
++        free(name); return result;
++    }
+     if (environment[current_pid] != NULL) {
+         unsigned length;
+         char     *temp;
+@@ -401,6 +414,7 @@ int ios_putenv(char* string) {
+ }
+ 
+ int ios_unsetenv_pid(const char* variableName, int pid) {
++    if (berrry_scoped_environment) return berrry_env_unset(variableName);
+     // Someone calls unsetenv once the process has been terminated.
+     // Best thing to do is erase the environment and return
+     if (environment[pid] != NULL) {
+@@ -454,6 +468,7 @@ int ios_unsetenv_pid(const char* variableName, int pid) {
+ }
+ 
+ int ios_unsetenv_parent(const char* variableName) {
++    if (berrry_scoped_environment) return berrry_env_unset(variableName);
+     return ios_unsetenv_pid(variableName, previousPid[current_pid]);
+ }
+ 
+@@ -504,6 +519,10 @@ void resetEnvironment(pid_t pid) {
+ 
+ // Used by "env -i": clear all environment variables, but don't clear the environment itself
+ void clearEnvironment(pid_t pid) {
++    if (berrry_scoped_environment) {
++        for (size_t i = 0; berrry_scoped_environment[i]; i++) free(berrry_scoped_environment[i]);
++        berrry_scoped_environment[0] = NULL; return;
++    }
+     if (environment[pid] != NULL) {
+         // Free the variables allocated:
+         for (int i = 0; i < numVariablesSet[pid]; i++) {
+@@ -517,6 +536,7 @@ void clearEnvironment(pid_t pid) {
+ 
+ 
+ char** environmentVariables(pid_t pid) {
++    if (berrry_scoped_environment) return berrry_scoped_environment;
+     if (environment[pid] != NULL) {
+         return environment[pid];
+     } else {

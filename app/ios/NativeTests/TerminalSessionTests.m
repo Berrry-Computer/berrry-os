@@ -1,0 +1,469 @@
+#import <XCTest/XCTest.h>
+#import "../TerminalSession.h"
+#import "../CommandFx.h"
+#import "../CommandMixed.h"
+#include <unistd.h>
+#import <ios_system/ios_system.h>
+
+__attribute__((visibility("default"), used))
+int berrry_terminal_input_probe(int argc, char **argv) {
+    fputs("INPUT_READY\n", ios_stdout()); fflush(ios_stdout());
+    int byte;
+    while ((byte = fgetc(ios_stdin())) != EOF) {
+        fprintf(ios_stdout(), "BYTE:%02x\n", byte); fflush(ios_stdout());
+    }
+    return 0;
+}
+
+__attribute__((visibility("default"), used))
+int berrry_terminal_count_probe(int argc, char **argv) {
+    fputs("COUNT_READY\n", ios_stdout()); fflush(ios_stdout());
+    size_t count = 0; int byte;
+    while ((byte = fgetc(ios_stdin())) != EOF) count++;
+    fprintf(ios_stdout(), "COUNT:%zu\n", count); fflush(ios_stdout());
+    return 0;
+}
+
+__attribute__((visibility("default"), used))
+int berrry_terminal_dirty_modes_probe(int argc, char **argv) {
+    fputs("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b]unfinished", ios_stdout()); fflush(ios_stdout());
+    return 7;
+}
+
+__attribute__((visibility("default"), used))
+int berrry_terminal_query_probe(int argc, char **argv) {
+    fputs("QUERY_READY\n\x1b[6n", ios_stdout()); fflush(ios_stdout());
+    char bytes[6];
+    size_t count = fread(bytes, 1, sizeof(bytes), ios_stdin());
+    if (count != sizeof(bytes) || memcmp(bytes, "\x1b[4;9R", sizeof(bytes))) return 9;
+    fputs("QUERY_REPLY_OK\n", ios_stdout()); fflush(ios_stdout());
+    return 0;
+}
+
+@interface TerminalSessionTests : XCTestCase
+@end
+@implementation TerminalSessionTests
+- (void)testStructuredLaunchRejectsPartialInputAndRecovers {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    unsigned char partial = 0xf0;
+    XCTAssertTrue([terminal enqueueInput:[NSData dataWithBytes:&partial length:1]]); [terminal pump];
+    XCTAssertFalse(([terminal executeArguments:@[@"echo",@"blocked"]]));
+    [terminal control:3]; [self read:terminal until:@"\r\n$ "];
+    [self send:@"\x1b[" terminal:terminal]; [terminal pump];
+    XCTAssertFalse(([terminal executeArguments:@[@"echo",@"blocked"]]));
+    [self send:@"3~" terminal:terminal]; [terminal pump];
+    XCTAssertTrue(([terminal executeArguments:@[@"echo",@"recovered"]]));
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"recovered"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testStructuredArgumentsPreservePromptBytes {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    NSString *prompt = @"--yolo\n'quotes' $HOME; echo nope\r\x1b[2J";
+    XCTAssertTrue(([terminal executeArguments:@[@"js", @"-e", @"print(JSON.stringify(args[0]));", prompt]]));
+    XCTAssertFalse(([terminal executeArguments:@[@"echo", @"must not replace running job"]]));
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"--yolo\\n'quotes' $HOME; echo nope\\r\\u001b[2J"], @"%@", output);
+    XCTAssertFalse([output containsString:@"\x1b[2J"]);
+    XCTAssertTrue(([terminal executeArguments:@[@"fx", @"--version"]]));
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"0.4.5"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testTerminalReplyBypassesLineEditingAndRequiresRunningJob {
+    replaceCommand(@"berrry-query", @"berrry_terminal_query_probe", false);
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    NSData *reply = [@"\x1b[4;9R" dataUsingEncoding:NSUTF8StringEncoding];
+    XCTAssertFalse([terminal enqueueReply:reply]);
+    [self send:@"berrry-query\n" terminal:terminal];
+    [self read:terminal until:@"\x1b[6n"];
+    XCTAssertTrue([terminal enqueueReply:reply]);
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"QUERY_REPLY_OK"]);
+    XCTAssertFalse([output containsString:@"exit 9"]);
+    XCTAssertFalse([terminal enqueueReply:reply]);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testPromptModesRestoredAfterUncleanCommandExit {
+    replaceCommand(@"berrry-dirty-modes", @"berrry_terminal_dirty_modes_probe", false);
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"berrry-dirty-modes\n" terminal:terminal];
+    NSString *output = [self read:terminal until:@"[exit 7]\r\n$ "];
+    NSRange reset = [output rangeOfString:@BERRRY_TERMINAL_PROMPT_RESET];
+    XCTAssertNotEqual(reset.location, NSNotFound);
+    XCTAssertTrue([output rangeOfString:@"unfinished"].location < reset.location);
+    XCTAssertTrue(reset.location < [output rangeOfString:@"[exit 7]"].location);
+    [self send:@"echo prompt-recovered\n" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"prompt-recovered\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testBracketedPasteReachesCommandWithoutLocalEditing {
+    replaceCommand(@"berrry-input", @"berrry_terminal_input_probe", false);
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"berrry-input\r" terminal:terminal];
+    [self read:terminal until:@"INPUT_READY\r\n"];
+    NSData *framed = [@"\x1b[200~A\r\n\003\004B\x1b[201~" dataUsingEncoding:NSUTF8StringEncoding];
+    XCTAssertTrue([terminal enqueuePaste:framed]);
+    XCTAssertTrue([terminal enqueueInput:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]]);
+    [terminal control:4];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    NSMutableString *expected = [NSMutableString new];
+    const uint8_t *bytes = framed.bytes;
+    for (NSUInteger i=0;i<framed.length;i++) [expected appendFormat:@"BYTE:%02x\r\n", bytes[i]];
+    [expected appendString:@"BYTE:0a\r\n"];
+    XCTAssertTrue([output containsString:expected], @"%@", output);
+    XCTAssertFalse([output containsString:@"exit 130"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testQueuedPasteBackpressureOrderingAndCancellation {
+    replaceCommand(@"berrry-count", @"berrry_terminal_count_probe", false);
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([terminal enqueueInput:[@"berrry-count\n" dataUsingEncoding:NSUTF8StringEncoding]]);
+    [self read:terminal until:@"COUNT_READY\r\n"];
+    NSMutableData *paste = [NSMutableData new];
+    for (int i=0;i<8192;i++) [paste appendData:[@"abcdefghijklmnopqrstuvwxyz0123456789\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    XCTAssertTrue([terminal enqueueInput:paste]);
+    [terminal control:4]; // EOF must follow every pasted byte, even across ticks.
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue(([output containsString:[NSString stringWithFormat:@"COUNT:%lu\r\n", (unsigned long)paste.length]]));
+    XCTAssertFalse([terminal enqueueInput:[NSMutableData dataWithLength:4*1024*1024+1]]);
+    [self read:terminal until:@"write rejected"];
+    XCTAssertTrue([terminal enqueueInput:[@"echo should-not-run\n" dataUsingEncoding:NSUTF8StringEncoding]]);
+    [terminal control:3];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertFalse([output containsString:@"should-not-run"]);
+    XCTAssertTrue([terminal enqueueInput:[@"echo queue-recovered\n" dataUsingEncoding:NSUTF8StringEncoding]]);
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nqueue-recovered\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+    XCTAssertFalse([terminal enqueueInput:[NSData data]]);
+}
+
+- (void)testRunningCommandCanonicalInputEchoEditingAndEOF {
+    replaceCommand(@"berrry-input", @"berrry_terminal_input_probe", false);
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"berrry-input\r\n" terminal:terminal];
+    NSString *started = [self read:terminal until:@"INPUT_READY\r\n"];
+    XCTAssertFalse([started containsString:@"BYTE:"], @"CRLF must not submit an extra empty input line");
+    [self send:@"y\177n" terminal:terminal];
+    NSString *echo = [self read:terminal until:@"y\b \bn"];
+    XCTAssertFalse([echo containsString:@"BYTE:"]);
+    [self send:@"\r\n" terminal:terminal];
+    NSString *output = [self read:terminal until:@"BYTE:0a\r\n"];
+    XCTAssertTrue([output containsString:@"BYTE:6e\r\nBYTE:0a\r\n"], @"%@", output);
+    XCTAssertFalse([output containsString:@"BYTE:79"]);
+    [self send:@"A😀é\177\177\t\177B\033[A" terminal:terminal];
+    [self read:terminal until:@"B"];
+    [terminal control:4]; // Send pending text without newline, keeping stdin open.
+    output = [self read:terminal until:@"BYTE:42\r\n"];
+    XCTAssertTrue([output containsString:@"BYTE:41\r\nBYTE:42\r\n"], @"%@", output);
+    XCTAssertFalse([output containsString:@"$ "]);
+    [self send:@"discard\025z\r" terminal:terminal];
+    output = [self read:terminal until:@"BYTE:0a\r\n"];
+    XCTAssertTrue([output containsString:@"BYTE:7a\r\nBYTE:0a\r\n"], @"%@", output);
+    [terminal control:4]; // Empty Ctrl-D now delivers EOF.
+    [self read:terminal until:@"$ "];
+    [self send:@"js -e 'print(\"LIMIT_READY\"); print(\"LENGTH:\"+readStdin().length)'\r" terminal:terminal];
+    [self read:terminal until:@"\r\nLIMIT_READY\r\n"];
+    // An over-limit UTF-8 character must be rejected whole, leaving Backspace
+    // able to erase the preceding complete character rather than a partial byte.
+    NSString *large = [[@"" stringByPaddingToLength:4094 withString:@"x" startingAtIndex:0] stringByAppendingString:@"😀\177z\r"];
+    [self send:large terminal:terminal];
+    for (int i = 0; i < 3; ++i) [terminal pump];
+    [terminal control:4];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"LENGTH:4095\r\n"], @"%@", output);
+    [self send:@"echo recovered\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nrecovered\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+- (void)testFxTerminalArguments {
+    NSArray *arguments; NSError *error;
+    XCTAssertTrue(BerrryParseFxCommand(@"  'fx' ask --no-save 'literal $HOME | x' \"two words\" '' escaped\\ space", &arguments, &error));
+    XCTAssertEqualObjects(arguments, (@[@"fx", @"ask", @"--no-save", @"literal $HOME | x", @"two words", @"", @"escaped space"]));
+    for (NSString *command in @[@"fx ask 'unfinished", @"fx ask trailing\\", @"fx ask $HOME", @"fx ask hi | cat", @"fx --version; echo nope", @"fx ask \"$HOME\""]) {
+        error = nil;
+        XCTAssertTrue(BerrryParseFxCommand(command, &arguments, &error));
+        XCTAssertNil(arguments); XCTAssertNotNil(error);
+    }
+    XCTAssertFalse(BerrryParseFxCommand(@"echo $HOME | cat", &arguments, &error));
+    XCTAssertFalse(BerrryParseFxCommand(@"fx-other --version", &arguments, &error));
+}
+- (void)testMixedPipelineParsing {
+    NSArray *stages; NSError *error;
+    XCTAssertTrue(BerrryParseMixedPipeline(@"cat notes.txt | fx ask -- 'sum | up' |head -n 2", &stages, &error));
+    XCTAssertEqualObjects(stages, (@[@[@"cat", @"notes.txt"], @[@"fx", @"ask", @"--", @"sum | up"], @[@"head", @"-n", @"2"]]));
+    XCTAssertTrue(BerrryParseMixedPipeline(@"echo hi | js -e 'print(1)'", &stages, &error));
+    XCTAssertEqual(stages.count, 2u);
+    for (NSString *command in @[@"fx --version |", @"fx --version || cat", @"fx --version | cat > out", @"echo $HOME | fx ask", @"fx --version | cat; echo", @"fx --version | cat 'open"]) {
+        error = nil;
+        XCTAssertTrue(BerrryParseMixedPipeline(command, &stages, &error), @"%@", command);
+        XCTAssertNil(stages); XCTAssertNotNil(error, @"%@", command);
+    }
+    // Not ours: the existing ios_system and direct paths keep these.
+    XCTAssertFalse(BerrryParseMixedPipeline(@"echo hi | cat", &stages, &error));
+    XCTAssertFalse(BerrryParseMixedPipeline(@"fx --version", &stages, &error));
+    XCTAssertFalse(BerrryParseMixedPipeline(@"echo 'fx | js'", &stages, &error));
+    XCTAssertFalse(BerrryParseMixedPipeline(@"fx ask 'open | cat", &stages, &error)); // quoted: Fx's parser reports it
+    XCTAssertTrue(BerrryPipelineNeedsMixed(@[@[@"fx", @"--version"], @[@"cat"]]));
+    XCTAssertFalse(BerrryPipelineNeedsMixed(@[@[@"cat"], @[@"wc"]]));
+    XCTAssertFalse(BerrryPipelineNeedsMixed(@[@[@"js", @"-e", @"1"]]));
+}
+- (void)testFxAndJSRunInsideTerminalPipelines {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"fx --version | cat | cat\r" terminal:terminal];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    // Native -> JS -> native, with the JS stage calling Fx itself.
+    [self send:@"echo piped | js -e 'const r = exec([\"fx\",\"--version\"]); print(readStdin().trim().toUpperCase() + \" \" + r.status)' | cat\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"\r\nPIPED 0\r\n"], @"%@", output);
+    // The status is the last stage's.
+    [self send:@"fx --version | js -e 'setExitStatus(3)'\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"[exit 3]"]);
+    [self send:@"js -e 'const r = execPipeline([[\"fx\",\"--version\"],[\"cat\"]]); print(r.status); print(r.stdout)'\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
+    [self send:@"fx --version | cat > out\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"not supported in fx/js pipelines"]);
+    // A pipeline waiting on terminal input is cancelled as a whole.
+    [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"cat | fx acp | cat\r" terminal:terminal];
+    [terminal pump];
+    [self send:@"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n" terminal:terminal];
+    [self read:terminal until:@"protocolVersion"];
+    [terminal control:3];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"exit 130"]);
+    [self send:@"echo after-pipeline\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-pipeline\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+- (void)testBundledFxRunsThroughTerminalAndReturnsToNativeCommands {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"fx --version\r" terminal:terminal];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "]);
+    [self send:@"js -e 'const r = exec([\"fx\",\"--version\"]); print(r.status); print(r.stdout)'\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
+    XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
+    [self send:@"fx ask 'unterminated\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"Unclosed quote"]);
+    [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"fx acp\r" terminal:terminal];
+    [terminal pump];
+    [self send:@"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n" terminal:terminal];
+    [self read:terminal until:@"protocolVersion"];
+    [terminal control:3];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"exit 130"]);
+    [self send:@"echo after-fx\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-fx\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+- (void)testBareFxRunsFullScreenInterfaceAndReturnsToShell {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [terminal resizeColumns:72 rows:20];
+    [self send:@"fx\r" terminal:terminal];
+    NSString *output = [self read:terminal until:@"\x1b[?2004h"];
+    XCTAssertFalse([output containsString:@"requires an interactive terminal"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    [terminal resizeColumns:60 rows:18];
+    // Ctrl-C is Fx's own key here (raw mode): it clears the draft, not the job.
+    [self send:@"draft" terminal:terminal];
+    [self read:terminal until:@"draft"];
+    [terminal control:3];
+    [self read:terminal until:@"\x1b[?2026l"];
+    [terminal control:3]; // A second Ctrl-C on an empty prompt quits Fx itself.
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"\x1b[?2004l"], @"%@", output); // Fx restored its modes.
+    XCTAssertFalse([output containsString:@"^C"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    [self send:@"fx\r" terminal:terminal];
+    [self read:terminal until:@"\x1b[?2004h"];
+    [self send:@"/quit\r" terminal:terminal];
+    XCTAssertFalse([[self read:terminal until:@"\r\n$ "] containsString:@"[exit "]);
+    [self send:@"echo after-tui\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-tui\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+- (void)testFxSetupTakesMaskedKeyAndStuckFxCanBeInterrupted {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:nil]);
+    [self read:terminal until:@"\r\n$ "];
+    [self send:[NSString stringWithFormat:@"export HOME=%@\r", home] terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    // Ctrl-C at the hidden prompt is Fx's cancel key, not a job kill.
+    [self send:@"fx setup\r" terminal:terminal];
+    [self read:terminal until:@"(input hidden): "];
+    [terminal control:3];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"API key was not saved"], @"%@", output);
+    XCTAssertFalse([output containsString:@"^C"], @"%@", output);
+    [self send:@"fx setup\r" terminal:terminal];
+    [self read:terminal until:@"(input hidden): "];
+    [self send:@"berrry-setup-key\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"Saved API key to"], @"%@", output);
+    XCTAssertFalse([output containsString:@"berrry-setup-key"], @"%@", output); // masked
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    // A burst of Ctrl-C always gets back to the shell (Fx quits or is cancelled).
+    [self send:@"fx\r" terminal:terminal];
+    [self read:terminal until:@"\x1b[?2004h"];
+    [terminal control:3]; [terminal control:3]; [terminal control:3];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"echo after-setup\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-setup\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+// Live: asks Vercel for a real device code. Opt in with
+// TEST_RUNNER_BERRRY_FX_LOGIN_LIVE=1; nothing is approved or stored.
+- (void)testLiveFxLoginShowsDeviceCodeAndCancels {
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_FX_LOGIN_LIVE"]) { XCTSkip(@"Set BERRRY_FX_LOGIN_LIVE=1"); }
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:nil];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:[NSString stringWithFormat:@"export HOME=%@\r", home] terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"fx login\r" terminal:terminal];
+    NSString *output = [self read:terminal until:@"Waiting for authentication"];
+    XCTAssertTrue([output containsString:@"/oauth/device?user_code="], @"%@", output);
+    XCTAssertTrue([output containsString:@"Code: "], @"%@", output);
+    // Polling never reads input, so this exercises the Ctrl-C burst escape.
+    [terminal control:3]; [terminal control:3]; [terminal control:3];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"[exit 130]"]);
+    [terminal stop]; close(terminal.clientFD);
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+- (NSString *)read:(BerrryTerminalSession *)terminal until:(NSString *)needle {
+    NSMutableData *data = [NSMutableData data];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    NSString *text = @"";
+    do {
+        [terminal pump];
+        char bytes[4096]; ssize_t count;
+        while ((count = read(terminal.clientFD, bytes, sizeof(bytes))) > 0)
+            [data appendBytes:bytes length:count];
+        text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+        if ([[text stringByReplacingOccurrencesOfString:@BERRRY_TERMINAL_PROMPT_RESET withString:@"" options:NSLiteralSearch range:NSMakeRange(0, text.length)] containsString:needle]) return text;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
+    } while (deadline.timeIntervalSinceNow > 0);
+    XCTFail(@"Missing %@ in %@", needle, text);
+    return text;
+}
+- (void)send:(NSString *)text terminal:(BerrryTerminalSession *)terminal {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    XCTAssertEqual(write(terminal.clientFD, data.bytes, data.length), (ssize_t)data.length);
+}
+- (void)testHistoryCursorEditingAndUnicode {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    NSArray *cases = @[
+        @[@"echo first\r", @"first"],
+        @[@"echo second\r", @"second"],
+        @[@"\033[A\033[A\r", @"first"],
+        @[@"echo draft\033[A\033[B\r", @"draft"],
+        @[@"echo ab\033[DX\r", @"aXb"],
+        @[@"echo axb\033[D\033[D\033[3~\r", @"ab"],
+        @[@"echo A😀界B\033[D\177\r", @"A😀B"],
+        @[@"echo AéB\033[D\177\r", @"AB"],
+        @[@"echo wrong\001\005\025echo replaced\r", @"replaced"],
+        @[@"echo tail\033[H\033[C\033[C\033[C\033[C\033[C\013head\r", @"head"],
+        @[@"echo ab\033[1~\033[4~\033[DX\r", @"aXb"],
+        @[@"\020\016echo restored\r", @"restored"]
+    ];
+    for (NSArray *item in cases) {
+        [self send:item[0] terminal:terminal];
+        NSString *output = [self read:terminal until:@"\r\n$ "];
+        NSString *expected = [NSString stringWithFormat:@"\r\n%@\r\n", item[1]];
+        XCTAssertTrue([output containsString:expected], @"%@ -> %@", item[0], output);
+    }
+    [terminal resizeColumns:12 rows:6];
+    [self send:@"echo abcdefghijklmnopqrstuvwxyz\033[D\177X\r" terminal:terminal];
+    NSString *longOutput = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([longOutput containsString:@"\r\nabcdefghijklmnopqrstuvwxXz\r\n"]);
+    XCTAssertTrue([longOutput containsString:@"\r\033[2K$ echo abcdefghijklmnopqrstuvwxXz\r\n"]);
+    [self send:@"echo discarded\033[" terminal:terminal]; [terminal pump];
+    [terminal control:3]; [self read:terminal until:@"\r\n$ "];
+    [self send:@"echo recovered\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nrecovered\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+- (void)testInteractivePipelineWorkingDirectoryAndCancellation {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    [self read:terminal until:@"\r\n$ "];
+    [terminal resizeColumns:104 rows:52];
+    [self send:@"js -e 'print(JSON.stringify(terminalSize()))'\r" terminal:terminal];
+    NSString *sizeOutput = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([sizeOutput containsString:@"{\"columns\":104,\"rows\":52}"]);
+    [self send:@"echo terminal-ok | js -e 'print(readStdin().trim().toUpperCase())'\r" terminal:terminal];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"TERMINAL-OK\r\n"]);
+    [self send:@"export BERRRY_SESSION_TEST=session-value\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"printenv BERRRY_SESSION_TEST\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nsession-value\r\n"]);
+    [self send:@"unsetenv PATH\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"js -e 'print(env.PATH === undefined)'\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\ntrue\r\n"]);
+    BerrryTerminalSession *other = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(other);
+    if (other) {
+        [self read:other until:@"\r\n$ "];
+        [self send:@"js -e 'print(env.BERRRY_SESSION_TEST === undefined)'\r" terminal:other];
+        XCTAssertTrue([[self read:other until:@"\r\n$ "] containsString:@"\r\ntrue\r\n"]);
+        [other stop]; close(other.clientFD);
+    }
+    NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
+    [self send:[NSString stringWithFormat:@"cd '%@'\r", directory] terminal:terminal];
+    [self read:terminal until:@"\r\n$ "];
+    [self send:@"pwd\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:directory.lastPathComponent]);
+    [self send:@"js -e 'print(\"running\"); while(true) {}'\r" terminal:terminal];
+    [self read:terminal until:@"\r\nrunning\r\n"];
+    char flood[4096]; memset(flood, 'x', sizeof(flood));
+    for (int i = 0; i < 18; i++) {
+        XCTAssertEqual(write(terminal.clientFD, flood, sizeof(flood)), (ssize_t)sizeof(flood));
+        [terminal pump];
+    }
+    // Control events bypass a full input queue, as a PTY signal would.
+    [terminal control:3];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"exit 130"]);
+    [self send:@"echo recovered\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nrecovered\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+    [NSFileManager.defaultManager removeItemAtPath:directory error:nil];
+}
+@end

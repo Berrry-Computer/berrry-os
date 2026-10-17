@@ -1,0 +1,28 @@
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -203,9 +203,24 @@
+  * exitstatus.
+  */
+ 
++#if TARGET_OS_IPHONE
++#include <dlfcn.h>
++#endif
++
+ int
+ evaltree(union node *n, int flags)
+ {
++#if TARGET_OS_IPHONE
++    // Evaluation boundaries cover builtin-only loops without OS signals.
++    // Do not run arbitrary EXIT-trap code after cancellation: it could loop.
++    static int (*cancelled)(void);
++    if (!cancelled)
++        cancelled = (int (*)(void))dlsym(RTLD_DEFAULT, "berrry_command_cancelled");
++    if (!cancelled || cancelled()) {
++        exitstatus = cancelled ? 130 : 126;
++        exraise(EXEXIT);
++    }
++#endif
+ 	int checkexit = 0;
+ 	int (*evalfn)(union node *, int);
+ 	struct stackmark smark;

@@ -1,0 +1,58 @@
+diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
+--- a/src/core/cli/cli_ask.zig
++++ b/src/core/cli/cli_ask.zig
+@@ -2162,6 +2162,26 @@
+     _: ?[]const PermissionGrant,
+ ) anyerror!permission_request.OwnedPermissionResponse {
+     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
++    if (embeddedPermissionPromptAvailable()) {
++        if (request.file) |file| {
++            // Prepared previews are bounded and terminal-encoded by the file
++            // mutation contract. Display the actual action before one-shot consent.
++            try file.preview.validate();
++            try ctx.writeStderr("File: ");
++            try ctx.writeStderr(file.preview.path);
++            try ctx.writeStderr("\n");
++            for (file.preview.lines) |line| {
++                try ctx.writeStderr(switch (line.op) {
++                    .addition => "+ ",
++                    .deletion => "- ",
++                    else => "  ",
++                });
++                try ctx.writeStderr(line.text);
++                try ctx.writeStderr("\n");
++            }
++            if (file.preview.truncated) try ctx.writeStderr("(preview truncated)\n");
++        }
++    }
+     return switch (try promptCliPermissionApproval(ctx, request.label)) {
+         .approve => permission_request.OwnedPermissionResponse.init(alloc, .once, null),
+         .deny => permission_request.OwnedPermissionResponse.init(alloc, .deny, null),
+@@ -3506,6 +3526,17 @@
+     return ctx.store.?.discardPristineStartedSession(ctx.alloc, loaded);
+ }
+ 
++fn embeddedPermissionPromptAvailable() bool {
++    return if (comptime std_builtin.os.tag == .ios and std_builtin.output_mode == .Lib) blk: {
++        // Only a host-owned interactive terminal may offer prompts over pipes.
++        // Keep ordinary JS/API jobs noninteractive and do not fake TTY support.
++        const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++        const symbol = std.c.dlsym(handle, "berrry_fx_permission_interactive") orelse break :blk false;
++        const available: *const fn () callconv(.c) c_int = @ptrCast(@alignCast(symbol));
++        break :blk available() != 0;
++    } else false;
++}
++
+ fn promptRealPermissionApproval(
+     _: ?*anyopaque,
+     stderr_ctx: ?*anyopaque,
+@@ -3516,7 +3547,8 @@
+ ) !PermissionApprovalPromptResult {
+     const zio = io_mod.getIo();
+     const stdin_tty = io_mod.standardFile(0).isTty(zio) catch false;
+-    if (!stdin_tty) return .unavailable;
++    const embedded_prompt = embeddedPermissionPromptAvailable();
++    if (!stdin_tty and !embedded_prompt) return .unavailable;
+ 
+     try write_stderr(stderr_ctx, "fx wants to run:\n  ");
+     try write_stderr(stderr_ctx, label);

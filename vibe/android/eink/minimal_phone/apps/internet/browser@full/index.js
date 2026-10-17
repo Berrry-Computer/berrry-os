@@ -77,7 +77,7 @@ function tabsApi(env) {
 
 function tabList(env) {
     var tabs = tabsApi(env);
-    return tabs ? tabs.list() : [];
+    return (tabs && tabs.list()) || [];
 }
 
 function activeTabId(env) {

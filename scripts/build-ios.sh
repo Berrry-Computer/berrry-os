@@ -2,6 +2,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+sdk="${1:-iphonesimulator}"
+shift || true
+bash tools/ios/build-command-frameworks.sh "$sdk"
+bash tools/ios/build-fx-framework.sh "$sdk"
+python3 tools/ios/prepare-command-resources.py
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
   bash tools/kindle/build-berrry-js-runner.sh host
@@ -10,9 +15,11 @@ mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state.
 rsync -a --delete --include='*/' --include='*.js' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
-cp testbed/fonts/default.ttf build/ios-resources/fonts/default.ttf
+python3 tools/ios/prepare-font-resources.py
 xcodegen generate --spec app/ios/project.yml
-sdk="${1:-iphonesimulator}"
-shift || true
+# The command frameworks are built arm64-only for the simulator; without this a
+# generic simulator build also links x86_64 and fails on missing ios_system symbols.
+arch_args=()
+[[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
-  -sdk "$sdk" -derivedDataPath build/ios "$@" build
+  -sdk "$sdk" -derivedDataPath build/ios "${arch_args[@]}" "$@" build

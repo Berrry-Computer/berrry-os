@@ -22,6 +22,8 @@ var _permState = 'unknown'; // 'unknown' | 'granted' | 'asked'
 var _rangeStart = null;     // currently-loaded window [start, end)
 var _rangeEnd = null;
 var _deviceTz = null;       // device IANA zone, fetched once for writes
+var _storeRevision = null;
+var _generation = 0;
 var _observer = null;       // null=not tried, -1=unsupported, >=0 live handle
 
 function scheduleRerender(env) {
@@ -156,6 +158,8 @@ function loadRange(env, start, end) {
   if (_syncing) return;
   _syncing = true;
   _syncError = null;
+  var generation = _generation;
+  var revision = env.calendar ? env.calendar.revision() : null;
   // Pad the fetched window by a week each side so day/week navigation within
   // (and just across) the focus period reuses the cache instead of refetching.
   var PAD7 = 7 * 86400000;
@@ -163,15 +167,22 @@ function loadRange(env, start, end) {
   var calsP = _cals.length ? Promise.resolve(_cals)
                            : calProvider.listCalendars(env);
   calsP.then(function(cals) {
+    if (generation !== _generation) return [];
     _cals = cals;
     if (!_writeCal) {
       for (var i = 0; i < cals.length; i++) {
         if (cals[i].writable) { _writeCal = { id: cals[i].id, tz: cals[i].tz }; break; }
       }
     }
-    if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
+    if (env.calendar) _deviceTz = env.calendar.timezone();
+    else if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
     return calProvider.listEvents(env, { start: qStart, end: qEnd });
   }).then(function(list) {
+    if (generation !== _generation) return;
+    if (env.calendar && revision !== env.calendar.revision()) {
+      _syncing = false; reloadCurrent(env); return;
+    }
+    if (env.calendar) _permState = 'granted';
     // Drop events from hidden/un-synced calendars.
     var visible = {};
     for (var c = 0; c < _cals.length; c++) if (_cals[c].visible) visible[_cals[c].id] = true;
@@ -189,6 +200,8 @@ function loadRange(env, start, end) {
     env.log('calendar: loaded ' + list.length + ' events');
     scheduleRerender(env);
   })['catch'](function(err) {
+    if (generation !== _generation) return;
+    if (env.calendar) { _permState = 'asked'; _events = {}; _cals = []; _writeCal = null; }
     _syncError = String(err);
     _syncing = false;
     env.log('calendar: load failed: ' + err);
@@ -208,6 +221,10 @@ function ensureObserver(env) {
 // Permission gate + load. Re-checks permission every render until granted
 // (Android's grant result isn't observed, so we poll via re-render).
 function ensureSync(env, start, end) {
+  if (env.calendar) {
+    if (_permState !== 'asked' && !_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
+    return;
+  }
   if (_permState === 'granted') {
     ensureObserver(env);
     if (!_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
@@ -283,7 +300,9 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!hasJni(env, 'calendarProvider')) return;   // no CalendarProvider off Android
+    if (!env.calendar && !hasJni(env, 'calendarProvider')) return;   // no CalendarProvider off Android
+    _generation++; _syncing = false; _permState = 'unknown';
+    _cals = []; _writeCal = null; _events = {}; _rangeStart = null; _rangeEnd = null;
     var now = env.system.time;
     // View state always resets to today on open.
     env.state.viewYear = now.getFullYear();
@@ -292,10 +311,16 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!hasJni(env, 'calendarProvider')) {
+    if (!env.calendar && !hasJni(env, 'calendarProvider')) {
       drawUnavailable(ctx, env, 'Calendar',
-                      'Calendar needs the Android calendar provider.');
+                      'Calendar is unavailable on this device.');
       return;
+    }
+    if (env.calendar) {
+      var revision = env.calendar.revision();
+      if (revision !== _storeRevision) {
+        _storeRevision = revision; _cals = []; _writeCal = null; reloadCurrent(env);
+      }
     }
     ctx.clear('#FFFFFF');
     var now = env.system.time;
@@ -339,7 +364,7 @@ module.exports = {
   },
 
   _handleInput: function(env) {
-    if (!hasJni(env, 'calendarProvider')) return false;
+    if (!env.calendar && !hasJni(env, 'calendarProvider')) return false;
     if (isEmbedded(env)) return false;
 
     var st = env.state;
@@ -957,7 +982,7 @@ module.exports = {
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
   _tickTimers: function(env) {
     if (_syncing) env.timer(50);
-    else if (_permState !== 'granted') env.timer(500);
+    else if (_permState !== 'granted' && !env.calendar) env.timer(500);
     else env.cancelTimers();
   },
 
@@ -1037,6 +1062,7 @@ module.exports = {
   },
 
   destroy(env) {
+    _generation++; _syncing = false;
     env.cancelTimers();
     if (_observer != null && _observer >= 0) {
       calProvider.unobserve(env, _observer);

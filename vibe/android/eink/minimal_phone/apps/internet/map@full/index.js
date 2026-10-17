@@ -27,8 +27,7 @@ var _fetchError = null;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
-// GPS fix via the shared location provider (env.location/locationRequest are not
-// implemented natively — the provider is the real path, reusing env.jni).
+// Device fix via the shared provider (native env.location or Android env.jni).
 var _gps = { valid: false, lat: 0, lon: 0 };
 var _gpsFetching = false;
 
@@ -90,26 +89,14 @@ function mapFloatingPlate(ctx, env, x, y, w, h) {
   ctx.setColor('#000000');
 }
 
-// Was a workaround for the registerHitZone double-offset: it added
-// env.params._hitOffsetX/Y on top of the draw offset the bridge already
-// applies, so a control inside modal_host landed a header-height too low and
-// real taps missed it. That is fixed at the source now (the param is gone), so
-// this is an ordinary zone registration and the re-register is merely
-// redundant, not load-bearing. See docs/input-event-system.md.
-function mapControlZone(env, x, y, w, h, id) {
-  env.hitZone(x, y, w, h, id);
-}
-
 function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
   drawButton(ctx, env, label, x, y, w, h, id);
-  mapControlZone(env, x, y, w, h, id);
 }
 
 function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
   drawIconButton(ctx, env, icon, x, y, w, h, id);
-  mapControlZone(env, x, y, w, h, id);
 }
 
 function loadPins(env) {
@@ -133,6 +120,7 @@ function loadPins(env) {
 }
 
 var _gpsFreshAsked = false;
+var _gpsLiveRevision = 0;
 
 function requestLocation(env) {
   if (_gpsFetching) return;
@@ -140,9 +128,10 @@ function requestLocation(env) {
   try { prov = require('location'); } catch (e) { return; }
   if (!prov || !prov.get) return;
   _gpsFetching = true;
-  Promise.resolve(prov.get(env)).then(function(r) {
+  var revision = _gpsLiveRevision;
+  Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
     _gpsFetching = false;
-    if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+    if (revision === _gpsLiveRevision && r && typeof r.lat === 'number' && typeof r.lng === 'number') {
       _gps = { valid: true, lat: r.lat, lon: r.lng };
     }
   }, function() { _gpsFetching = false; });
@@ -151,12 +140,24 @@ function requestLocation(env) {
   // the cache actually refreshes (and upgrade to it when it lands).
   if (!_gpsFreshAsked && prov.getFresh) {
     _gpsFreshAsked = true;
-    Promise.resolve(prov.getFresh(env)).then(function(r) {
+    Promise.resolve().then(function() { return prov.getFresh(env); }).then(function(r) {
+      _gpsFreshAsked = false;
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
+        _gpsLiveRevision++;
         _gps = { valid: true, lat: r.lat, lon: r.lng };
       }
-    }, function() {});
+    }, function() { _gpsFreshAsked = false; });
   }
+}
+
+// Keep showing the cached position while Locate waits for its fresh fix.
+// Clear the request on failure too, so an unrelated future fix cannot move it.
+function finishLocate(s) {
+  if (!s._locateRequested || _gpsFetching || _gpsFreshAsked) return false;
+  s._locateRequested = false;
+  if (!_gps.valid) return false;
+  centerOnLocation(s, _gps);
+  return true;
 }
 
 function updateZoomCache(zoom) {
@@ -557,6 +558,98 @@ function hasVisiblePins(cx, cy, zoom, W, H) {
   return false;
 }
 
+function handleMapInput(env) {
+  var s = env.state, inp = env.input || {};
+  // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
+  // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
+  // matching how the schedule/terminal show modals.
+  if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
+    var tapName = inp.hit.slice(4);
+    for (var tp = 0; tp < _pins.length; tp++) {
+      if (_pins[tp].name === tapName) { openVenueModal(env, _pins[tp]); return true; }
+    }
+  }
+
+  // Handle input
+  var moved = false;
+  if (inp.key === 'w' || inp.key === 'W') { s.cy -= PAN_PX; moved = true; }
+  if (inp.key === 's' || inp.key === 'S') { s.cy += PAN_PX; moved = true; }
+  if (inp.key === 'a' || inp.key === 'A') { s.cx -= PAN_PX; moved = true; }
+  if (inp.key === 'd' || inp.key === 'D') { s.cx += PAN_PX; moved = true; }
+
+  // Zoom
+  if (inp.key === 'e' || inp.key === '=' || inp.key === '+' || inp.hit === 'zoom_in') {
+    if (s.zoom < MAX_ZOOM) {
+      var cLon = x2lon(s.cx, s.zoom);
+      var cLat = y2lat(s.cy, s.zoom);
+      s.zoom++;
+      s.cx = lon2x(cLon, s.zoom);
+      s.cy = lat2y(cLat, s.zoom);
+      moved = true;
+    }
+  }
+  if (inp.key === 'q' || inp.key === '-' || inp.hit === 'zoom_out') {
+    if (s.zoom > MIN_ZOOM) {
+      var cLon = x2lon(s.cx, s.zoom);
+      var cLat = y2lat(s.cy, s.zoom);
+      s.zoom--;
+      s.cx = lon2x(cLon, s.zoom);
+      s.cy = lat2y(cLat, s.zoom);
+      moved = true;
+    }
+  }
+
+  // Search: push the search screen as a separate nav-stack widget; it returns
+  // a {lat, lon} we recenter on (consumed via takeResult above). F = find; '/'
+  // is unreachable on the QWERTY keyboard.
+  if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
+    navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
+    return true;
+  }
+
+  // Fit all overlay pins in view (G = fit-to-pins, or the FIT button)
+  if (inp.key === 'g' || inp.key === 'G' || inp.hit === 'fit_btn') {
+    if (fitPins(env)) moved = false; // fitPins already refetched
+  }
+
+  // Bookmark current location
+  if (inp.key === 'b') {
+    var cLon = x2lon(s.cx, s.zoom);
+    var cLat = y2lat(s.cy, s.zoom);
+    s.bookmarks.push({ lat: cLat, lon: cLon, label: 'Pin ' + s.bookmarks.length });
+  }
+
+  // Swipe to pan
+  if (inp.swipe && inp.swipe.active) {
+    if (inp.swipe.dir === 'up') { s.cy += PAN_PX * 2; moved = true; }
+    if (inp.swipe.dir === 'down') { s.cy -= PAN_PX * 2; moved = true; }
+    if (inp.swipe.dir === 'left') { s.cx += PAN_PX * 2; moved = true; }
+    if (inp.swipe.dir === 'right') { s.cx -= PAN_PX * 2; moved = true; }
+  }
+
+  // Handle locate me (request GPS, center when the fix arrives)
+  if (inp.hit === 'locate_btn' || inp.key === 'l') {
+    requestLocation(env);
+    s._locateRequested = true;
+    // Also use a cached fix immediately if we already have one
+    if (_gps.valid) {
+      centerOnLocation(s, _gps);
+      moved = true;
+    }
+  }
+
+  if (moved && needsRefetch(env)) {
+    // Paint instantly from a cached tile at the new view/zoom — so zoom stays
+    // responsive even while an earlier fetch is still in flight (which would
+    // otherwise only queue a refetch and leave the new zoom un-updated). Only
+    // hit the slow Overpass API on a cache miss or when the tile is aging.
+    var moveAge = primeFromCache(env);
+    if (moveAge === null || moveAge > CACHE_REVALIDATE_MS) fetchMapData(env);
+  }
+
+  return true;
+}
+
 module.exports = {
   name: 'app.map',
   params: {},
@@ -624,31 +717,15 @@ module.exports = {
     env.timer(5000); // periodic refresh + location updates
   },
 
-  // Back only: leaving the map pops the nav stack. Search lives in its own
-  // nav-stack widget (app.mapsearch, pushed by search_btn), so there is no
-  // in-widget sub-view left to claim Back for. Map-mode input (pins, pan/zoom,
-  // layer buttons) runs in render; it is unchanged.
   onInput(events, env) {
     return eachInputEvent(env, events, function (env) {
-      // `true` means repaint, never handled, so an unclaimed Back still pops.
-      if (backPressed(env)) return true;   // unclaimed: the runtime pops
-      return true;
+      if (backPressed(env)) return true;
+      return handleMapInput(env);
     });
   },
 
   render(ctx, env) {
     var W = env.w, H = env.h, s = env.state;
-    var inp = env.input;
-
-    // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
-    // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
-    // matching how the schedule/terminal show modals.
-    if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
-      var tapName = inp.hit.slice(4);
-      for (var tp = 0; tp < _pins.length; tp++) {
-        if (_pins[tp].name === tapName) { openVenueModal(env, _pins[tp]); return; }
-      }
-    }
 
     // Returning from that modal via "Show on map": recenter on the chosen venue.
     if (env.cacheShared) {
@@ -683,88 +760,8 @@ module.exports = {
     }
 
     // Handle deferred locate-me (fix arrives a frame or two after request)
-    if (s._locateRequested && _gps.valid) {
-      centerOnLocation(s, _gps);
-      s._locateRequested = false;
+    if (finishLocate(s)) {
       fetchMapData(env);
-    }
-
-    // Handle input
-    var moved = false;
-    if (inp.key === 'w' || inp.key === 'W') { s.cy -= PAN_PX; moved = true; }
-    if (inp.key === 's' || inp.key === 'S') { s.cy += PAN_PX; moved = true; }
-    if (inp.key === 'a' || inp.key === 'A') { s.cx -= PAN_PX; moved = true; }
-    if (inp.key === 'd' || inp.key === 'D') { s.cx += PAN_PX; moved = true; }
-
-    // Zoom
-    if (inp.key === 'e' || inp.key === '=' || inp.key === '+' || inp.hit === 'zoom_in') {
-      if (s.zoom < MAX_ZOOM) {
-        var cLon = x2lon(s.cx, s.zoom);
-        var cLat = y2lat(s.cy, s.zoom);
-        s.zoom++;
-        s.cx = lon2x(cLon, s.zoom);
-        s.cy = lat2y(cLat, s.zoom);
-        moved = true;
-      }
-    }
-    if (inp.key === 'q' || inp.key === '-' || inp.hit === 'zoom_out') {
-      if (s.zoom > MIN_ZOOM) {
-        var cLon = x2lon(s.cx, s.zoom);
-        var cLat = y2lat(s.cy, s.zoom);
-        s.zoom--;
-        s.cx = lon2x(cLon, s.zoom);
-        s.cy = lat2y(cLat, s.zoom);
-        moved = true;
-      }
-    }
-
-    // Search: push the search screen as a separate nav-stack widget; it returns
-    // a {lat, lon} we recenter on (consumed via takeResult above). F = find; '/'
-    // is unreachable on the QWERTY keyboard.
-    if (inp.key === 'f' || inp.key === 'F' || inp.key === '/' || inp.hit === 'search_btn') {
-      navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
-      return;
-    }
-
-    // Fit all overlay pins in view (G = fit-to-pins, or the FIT button)
-    if (inp.key === 'g' || inp.key === 'G' || inp.hit === 'fit_btn') {
-      if (fitPins(env)) moved = false; // fitPins already refetched
-    }
-
-    // Bookmark current location
-    if (inp.key === 'b') {
-      var cLon = x2lon(s.cx, s.zoom);
-      var cLat = y2lat(s.cy, s.zoom);
-      s.bookmarks.push({ lat: cLat, lon: cLon, label: 'Pin ' + s.bookmarks.length });
-    }
-
-    // Swipe to pan
-    if (inp.swipe && inp.swipe.active) {
-      if (inp.swipe.dir === 'up') { s.cy += PAN_PX * 2; moved = true; }
-      if (inp.swipe.dir === 'down') { s.cy -= PAN_PX * 2; moved = true; }
-      if (inp.swipe.dir === 'left') { s.cx += PAN_PX * 2; moved = true; }
-      if (inp.swipe.dir === 'right') { s.cx -= PAN_PX * 2; moved = true; }
-    }
-
-    // Handle locate me (request GPS, center when the fix arrives)
-    if (inp.hit === 'locate_btn' || inp.key === 'l') {
-      requestLocation(env);
-      s._locateRequested = true;
-      // Also use a cached fix immediately if we already have one
-      if (_gps.valid) {
-        centerOnLocation(s, _gps);
-        s._locateRequested = false;
-        moved = true;
-      }
-    }
-
-    if (moved && needsRefetch(env)) {
-      // Paint instantly from a cached tile at the new view/zoom — so zoom stays
-      // responsive even while an earlier fetch is still in flight (which would
-      // otherwise only queue a refetch and leave the new zoom un-updated). Only
-      // hit the slow Overpass API on a cache miss or when the tile is aging.
-      var moveAge = primeFromCache(env);
-      if (moveAge === null || moveAge > CACHE_REVALIDATE_MS) fetchMapData(env);
     }
 
     // === TOP BAR (standard header) ===
@@ -794,7 +791,7 @@ module.exports = {
     var controlY = Math.max(mapTop + GAP, H - bottomPad - btnSz);
     var leftControlX = inset;
     var rightControlX = W - inset - locateW - btnSz - controlGap;
-    var labelBottom = Math.max(mapTop + FONT.small + GAP, controlY - GAP);
+    var labelBottom = Math.max(mapTop + FONT.small + GAP, controlY - mapLineH(FONT.small) - GAP * 2);
 
     // === MAP AREA ===
     ctx.clip(0, mapTop, W, mapH);
@@ -877,6 +874,14 @@ module.exports = {
     }
 
     // === FLOATING CONTROLS ===
+    ctx.setFont(FONT.small);
+    var credit = 'OpenStreetMap contributors';
+    var creditWidth = ctx.measureText(credit).width;
+    var creditY = controlY - mapLineH(FONT.small) - GAP;
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(inset - 2, creditY - 2, creditWidth + 4, mapLineH(FONT.small) + 4);
+    ctx.setColor('#000000');
+    ctx.fillText(credit, inset, creditY);
     ctx.setFont(FONT.body);
 
     // Zoom out
@@ -1370,4 +1375,3 @@ function drawWayFilled(ctx, way, cx, cy, zoom, W, H, offsetY) {
     ctx.drawLine(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[0].x, pts[0].y);
   }
 }
-

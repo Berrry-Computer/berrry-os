@@ -85,3 +85,8 @@ if [ ! -f "$FONTS_DIR/default.ttf" ]; then
 fi
 
 echo "Done. Fonts in $FONTS_DIR"
+
+# Noto Sans CJK SC 2.004 — unchanged CFF outlines, SIL OFL 1.1.
+# Pinned upstream revision; iOS staging validates SHA-256.
+fetch NotoSansCJKsc-Regular.otf \
+  "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"

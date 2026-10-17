@@ -3,7 +3,9 @@ module.exports = {
 
   init(env) {
     var p = env.params || {};
-    initState(env, { name: p.name || '', phone: p.phone || '', email: p.email || '' });
+    env.state.name = p.name || '';
+    env.state.phone = p.phone || '';
+    env.state.email = p.email || '';
   },
 
   // Input only; render() draws. Back must be claimed-or-bubbled from here, not
@@ -15,6 +17,7 @@ module.exports = {
 
       var hit = (env.input || {}).hit;
       if (hit === 'call_btn') {
+        if (s.phone && env.openUrl) { env.openUrl('tel:' + s.phone.replace(/[^0-9+]/g, '')); return true; }
         // Dialing is JNI-only; on a host without it the button is inert.
         if (s.phone && hasJni(env)) {
           var uri = 'tel:' + s.phone.replace(/[^0-9+]/g, '');
@@ -30,7 +33,11 @@ module.exports = {
         return true;
       }
 
-      if (hit === 'sms_btn') { env.navigate('app.sms@full()'); return true; }
+      if (hit === 'sms_btn') {
+        if (s.phone && env.openUrl) env.openUrl('sms:' + s.phone.replace(/[^0-9+]/g, ''));
+        else if (hasJni(env)) env.navigate('app.sms@full()');
+        return true;
+      }
       return false;
     });
   },
@@ -80,8 +87,10 @@ module.exports = {
 
     y += GAP;
     var btnW = Math.floor((W - PAD * 2 - GAP) / 2);
-    drawButton(ctx, env, 'Call', PAD, y, btnW, 52, 'call_btn', { filled: true });
-    drawButton(ctx, env, 'SMS', PAD + btnW + GAP, y, btnW, 52, 'sms_btn');
+    if (s.phone) {
+      drawButton(ctx, env, 'Call', PAD, y, btnW, 52, 'call_btn', { filled: true });
+      drawButton(ctx, env, 'SMS', PAD + btnW + GAP, y, btnW, 52, 'sms_btn');
+    }
   },
 
   destroy(env) {}

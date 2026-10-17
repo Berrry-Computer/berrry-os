@@ -1,0 +1,678 @@
+--- a/build.zig
++++ b/build.zig
+@@ -67,6 +67,16 @@
+     exe.root_module.addImport("build_options", build_options.createModule());
+ 
+     b.installArtifact(exe);
++
++    const embedded = b.addLibrary(.{
++        .name = "fx-embedded",
++        .linkage = .dynamic,
++        .root_module = exe.root_module,
++    });
++    embedded.install_name = "@rpath/FxEmbedded.framework/FxEmbedded";
++    const embedded_install = b.addInstallArtifact(embedded, .{});
++    const embedded_step = b.step("fx-embedded", "Build experimental embedded C entry point");
++    embedded_step.dependOn(&embedded_install.step);
+ 
+     const run_cmd = b.addRunArtifact(exe);
+     run_cmd.step.dependOn(b.getInstallStep());
+--- a/src/acp/jsonrpc.zig
++++ b/src/acp/jsonrpc.zig
+@@ -195,12 +195,12 @@
+     };
+ 
+     pub fn init() Writer {
+-        return .{ .stdout = std.Io.File.stdout() };
++        return .{ .stdout = io_mod.standardFile(1) };
+     }
+ 
+     pub fn initCallback(context: ?*anyopaque, write_fn: WriteFn) Writer {
+         return .{
+-            .stdout = std.Io.File.stdout(),
++            .stdout = io_mod.standardFile(1),
+             .callback = .{
+                 .context = context,
+                 .write_fn = write_fn,
+@@ -304,12 +304,12 @@
+     // backend and let the host's fd_read import suspend through JSPI.
+     fn readStdin(_: ?*anyopaque, destination: []u8) usize {
+         if (comptime host_target.is_wasm) {
+-            return std.Io.File.stdin().readStreaming(
++            return io_mod.standardFile(0).readStreaming(
+                 io_mod.getIo(),
+                 &.{destination},
+             ) catch return 0;
+         }
+-        return std.posix.read(std.posix.STDIN_FILENO, destination) catch return 0;
++        return std.posix.read(io_mod.standardFile(0).handle, destination) catch return 0;
+     }
+ 
+     fn readFromSource(self: *Reader) usize {
+--- a/src/core/app/app_entry_runtime.zig
++++ b/src/core/app/app_entry_runtime.zig
+@@ -439,11 +439,11 @@
+ }
+ 
+ fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
+-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn formatResumeHandoff(buffer: []u8, session_id: []const u8) ![]const u8 {
+--- a/src/core/auth/login_flow.zig
++++ b/src/core/auth/login_flow.zig
+@@ -899,7 +899,7 @@
+     opened: bool = false,
+ 
+     fn init(url: []const u8) !BrowserOpenPrompt {
+-        const stdin_is_tty = try std.Io.File.stdin().isTty(io_mod.getIo());
++        const stdin_is_tty = try io_mod.standardFile(0).isTty(io_mod.getIo());
+         return .{
+             .url = url,
+             .enabled = browserOpenEnabled(io_mod.getenv("FX_NO_OPEN_BROWSER") != null, stdin_is_tty, host.current()),
+@@ -1139,7 +1139,7 @@
+ }
+ 
+ fn canUseInteractiveTeamPicker() bool {
+-    const stdin_tty = std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
++    const stdin_tty = io_mod.standardFile(0).isTty(io_mod.getIo()) catch false;
+     return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
+ }
+ 
+@@ -1377,13 +1377,13 @@
+ 
+ fn readLine(alloc: Allocator) ![]u8 {
+     var read_buf: [1024]u8 = undefined;
+-    var reader = std.Io.File.stdin().reader(io_mod.getIo(), &read_buf);
++    var reader = io_mod.standardFile(0).reader(io_mod.getIo(), &read_buf);
+     const line = reader.interface.takeDelimiter('\n') catch return try alloc.dupe(u8, "");
+     return try alloc.dupe(u8, line orelse "");
+ }
+ 
+ fn writeStdout(text: []const u8) !void {
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeStdoutFmt(comptime fmt: []const u8, args: anytype) !void {
+--- a/src/core/cli/cli_ask.zig
++++ b/src/core/cli/cli_ask.zig
+@@ -3013,7 +3013,7 @@
+ 
+ fn readOwnedStdinLine(alloc: Allocator) anyerror![]u8 {
+     var read_buffer: [64 * 1024]u8 = undefined;
+-    var reader = std.Io.File.stdin().reader(io_mod.getIo(), &read_buffer);
++    var reader = io_mod.standardFile(0).reader(io_mod.getIo(), &read_buffer);
+     const line = try reader.interface.takeDelimiter('\n') orelse return error.EndOfStream;
+     return alloc.dupe(u8, line);
+ }
+@@ -3256,7 +3256,7 @@
+ ) ![]u8 {
+     const input = switch (stdin) {
+         .real => blk: {
+-            if (try std.Io.File.stdin().isTty(io_mod.getIo())) return error.MissingPrompt;
++            if (try io_mod.standardFile(0).isTty(io_mod.getIo())) return error.MissingPrompt;
+             break :blk try readPromptFromStdin(alloc, resource_byte_limit);
+         },
+         .tty => return error.MissingPrompt,
+@@ -3280,7 +3280,7 @@
+ fn readPromptFromStdin(alloc: Allocator, resource_byte_limit: usize) ![]u8 {
+     const zio = io_mod.getIo();
+     var read_buf: [8192]u8 = undefined;
+-    var r = std.Io.File.stdin().reader(zio, &read_buf);
++    var r = io_mod.standardFile(0).reader(zio, &read_buf);
+     return readPromptFromReader(alloc, &r.interface, resource_byte_limit);
+ }
+ 
+@@ -3473,7 +3473,7 @@
+     notify_attention: NotifyAttentionFn,
+ ) !PermissionApprovalPromptResult {
+     const zio = io_mod.getIo();
+-    const stdin_tty = std.Io.File.stdin().isTty(zio) catch false;
++    const stdin_tty = io_mod.standardFile(0).isTty(zio) catch false;
+     if (!stdin_tty) return .unavailable;
+ 
+     try write_stderr(stderr_ctx, "fx wants to run:\n  ");
+@@ -3482,7 +3482,7 @@
+     notify_attention(attention_ctx);
+ 
+     var read_buf: [256]u8 = undefined;
+-    var reader = std.Io.File.stdin().reader(zio, &read_buf);
++    var reader = io_mod.standardFile(0).reader(zio, &read_buf);
+     const line = reader.interface.takeDelimiter('\n') catch return .deny;
+     const answer = std.mem.trim(u8, line orelse "", " \t\r\n");
+     if (answer.len == 1 and (answer[0] == 'y' or answer[0] == 'Y')) return .approve;
+@@ -3490,23 +3490,23 @@
+ }
+ 
+ fn realStderrIsTty(_: ?*anyopaque) bool {
+-    return std.Io.File.stderr().isTty(io_mod.getIo()) catch false;
++    return io_mod.standardFile(2).isTty(io_mod.getIo()) catch false;
+ }
+ 
+ fn realStdinIsTty(_: ?*anyopaque) bool {
+-    return std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
++    return io_mod.standardFile(0).isTty(io_mod.getIo()) catch false;
+ }
+ 
+ fn realStdoutIsTty(_: ?*anyopaque) bool {
+-    return std.Io.File.stdout().isTty(io_mod.getIo()) catch false;
++    return io_mod.standardFile(1).isTty(io_mod.getIo()) catch false;
+ }
+ 
+ fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
+-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ const TestCapture = struct {
+--- a/src/core/cli/cli_replay.zig
++++ b/src/core/cli/cli_replay.zig
+@@ -452,11 +452,11 @@
+ 
+ const ProcessOutput = struct {
+     fn writeStdout(_: *@This(), text: []const u8) !void {
+-        try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++        try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+     }
+ 
+     fn writeStderr(_: *@This(), text: []const u8) !void {
+-        try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
++        try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
+     }
+ };
+ 
+--- a/src/core/cli/cli_surface.zig
++++ b/src/core/cli/cli_surface.zig
+@@ -1733,16 +1733,16 @@
+ 
+ fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
+     if (comptime builtin.os.tag != .windows) {
+-        return writeFdAll(std.posix.STDOUT_FILENO, text);
+-    }
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++        return writeFdAll(io_mod.standardFile(1).handle, text);
++    }
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
+     if (comptime builtin.os.tag != .windows) {
+-        return writeFdAll(std.posix.STDERR_FILENO, text);
+-    }
+-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
++        return writeFdAll(io_mod.standardFile(2).handle, text);
++    }
++    try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeFdAll(fd: std.posix.fd_t, text: []const u8) !void {
+--- a/src/core/permissions/sandbox.zig
++++ b/src/core/permissions/sandbox.zig
+@@ -220,13 +220,13 @@
+     if (std.c.setsid() == -1) return error.ForegroundSessionSetupFailed;
+ 
+     const zio = io_mod.getIo();
+-    try std.Io.File.stderr().writeStreamingAll(
++    try io_mod.standardFile(2).writeStreamingAll(
+         zio,
+         &.{foreground_session_ready_byte},
+     );
+ 
+     var release: [1]u8 = undefined;
+-    const release_len = std.Io.File.stdin().readStreaming(
++    const release_len = io_mod.standardFile(0).readStreaming(
+         zio,
+         &.{&release},
+     ) catch |err| switch (err) {
+@@ -252,7 +252,7 @@
+         foreground_session_replace_failure_prefix ++ "{s}:{s}\n",
+         .{ nonce, @errorName(err) },
+     ) catch foreground_session_replace_failure_prefix ++ "unknown\n";
+-    std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), message) catch {};
++    io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), message) catch {};
+ }
+ 
+ /// Resolves auto backend selection from host OS and locally available tools.
+--- a/src/core/shared/io.zig
++++ b/src/core/shared/io.zig
+@@ -1,5 +1,6 @@
+ const std = @import("std");
+ const builtin = @import("builtin");
++const embedded_process = @import("embedded_process.zig");
+ const darwin_process_spawn = @import("darwin_process_spawn.zig");
+ 
+ pub const RawEnviron = [*:null]const ?[*:0]const u8;
+@@ -15,12 +16,41 @@
+ var global_environ_block: ?std.process.Environ.Block = null;
+ var global_raw_environ: ?RawEnviron = null;
+ 
++// Descriptors are borrowed from the host for one serialized invocation.
++var standard_files: ?[3]std.posix.fd_t = null;
++
++pub fn setStandardFiles(input: std.posix.fd_t, output: std.posix.fd_t, err: std.posix.fd_t) void {
++    standard_files = .{ input, output, err };
++}
++
++pub fn standardFile(comptime index: u2) std.Io.File {
++    if (comptime builtin.output_mode == .Lib) {
++        if (standard_files) |files| return .{ .handle = files[index], .flags = .{ .nonblocking = false } };
++    }
++    return switch (index) {
++        0 => std.Io.File.stdin(),
++        1 => std.Io.File.stdout(),
++        2 => std.Io.File.stderr(),
++        else => unreachable,
++    };
++}
++
++// Embedded callers serialize invocations and join workers before releasing state.
++pub fn clearBorrowedState() void {
++    standard_files = null;
++    real_io = null;
++    global_environ = null;
++    global_environ_block = null;
++    global_raw_environ = null;
++}
++
+ pub fn setIo(zio: std.Io) void {
+     real_io = process_io_for(builtin.os.tag, zio);
+ }
+ 
+ fn process_io_for(comptime os_tag: std.Target.Os.Tag, zio: std.Io) std.Io {
+-    return if (os_tag == .macos) darwin_process_spawn.wrap(zio) else zio;
++    const selected = if (os_tag == .macos) darwin_process_spawn.wrap(zio) else zio;
++    return if (builtin.output_mode == .Lib) embedded_process.wrap(selected) else selected;
+ }
+ 
+ pub fn getIo() std.Io {
+@@ -231,7 +261,11 @@
+ pub fn getenv(key: []const u8) ?[]const u8 {
+     if (global_environ) |m| return m.get(key);
+     if (global_environ_block) |block| return getenvFromBlock(block, key);
+-    if (global_raw_environ) |raw| return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
++    if (global_raw_environ) |raw| {
++        // Embedded envp is the complete job environment, not a fallback overlay.
++        if (comptime builtin.output_mode == .Lib) return getenvFromRaw(raw, key);
++        return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
++    }
+     return null;
+ }
+ 
+@@ -239,6 +273,10 @@
+     const enabled = getenv("FX_E2E_FAIL_ON_DURABLE_MUTATION") orelse return;
+     if (!std.mem.eql(u8, enabled, "1")) return;
+     std.process.exit(86);
++}
++
++pub fn rawEnvironment() ?RawEnviron {
++    return global_raw_environ;
+ }
+ 
+ pub fn environMap() ?*const std.process.Environ.Map {
+--- a/src/core/upgrade/upgrade_runtime.zig
++++ b/src/core/upgrade/upgrade_runtime.zig
+@@ -326,7 +326,7 @@
+ }
+ 
+ fn progressWait(done: *std.atomic.Value(bool), progress: *ProgressState, worker_result: *const WorkerResult, current: []const u8) void {
+-    const stderr = std.Io.File.stderr();
++    const stderr = io_mod.standardFile(2);
+     const zio = io_mod.getIo();
+     var buf: [128]u8 = undefined;
+     var rendered_row = false;
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -1,6 +1,7 @@
+ const std = @import("std");
+ const builtin = @import("builtin");
+ const build_options = @import("build_options");
++const embedded_process = @import("core/shared/embedded_process.zig");
+ const io_mod = @import("core/shared/io.zig");
+ 
+ pub const version = "0.4.5";
+@@ -551,6 +552,8 @@
+     pub fn init(alloc: Allocator, launch: *cli_surface.InteractiveLaunch) !Self {
+         var app = Self{
+             .alloc = alloc,
++            .shell = .{ .stdout_file = io_mod.standardFile(1) },
++            .terminal = .{ .stdin_fd = io_mod.standardFile(0).handle },
+             .lifecycle_runtime = hooks.Runtime.init(alloc),
+             .background = BackgroundRuntime.init(if (comptime host_target.is_wasm)
+                 background_process_provider.unavailable_provider
+@@ -858,7 +861,7 @@
+         };
+ 
+         const io = io_mod.getIo();
+-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
++        try io_mod.standardFile(1).writeStreamingAll(io, "\n");
+         var child = std.process.spawn(io, .{
+             .argv = argv,
+             .stdin = .inherit,
+@@ -866,7 +869,7 @@
+             .stderr = .inherit,
+         }) catch return error.ExternalInteractiveFailed;
+         const term = child.wait(io) catch return error.ExternalInteractiveFailed;
+-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
++        try io_mod.standardFile(1).writeStreamingAll(io, "\n");
+ 
+         try self.terminal.captureOriginalTermios();
+         try self.terminal.enableRawMode();
+@@ -2645,7 +2648,19 @@
+ 
+ comptime {
+     if (!builtin.is_test and !host_target.is_wasm) {
+-        @export(&main, .{ .name = "main" });
++        @export(&main, .{ .name = if (builtin.output_mode == .Lib) "berrry_fx_main" else "main" });
++        if (builtin.output_mode == .Lib) {
++            @export(&runEmbedded, .{ .name = "berrry_fx_run" });
++            @export(&embedded_process.configure, .{ .name = "berrry_fx_set_process_api" });
++            @export(&embedded_process.probe, .{ .name = "berrry_fx_process_probe" });
++            @export(&embedded_process.configurePipeline, .{ .name = "berrry_fx_set_pipeline_start" });
++            @export(&embedded_process.pipelineProbe, .{ .name = "berrry_fx_pipeline_probe" });
++            @export(&embedded_process.foregroundProbe, .{ .name = "berrry_fx_foreground_probe" });
++            @export(&embedded_process.configureMeteredPipeline, .{ .name = "berrry_fx_set_metered_pipeline_start" });
++            @export(&embedded_process.networkProbe, .{ .name = "berrry_fx_network_probe" });
++            @export(&embedded_process.connectProbe, .{ .name = "berrry_fx_connect_probe" });
++            @export(&embedded_process.unixConnectProbe, .{ .name = "berrry_fx_unix_connect_probe" });
++        }
+     }
+ }
+ 
+@@ -2685,11 +2693,25 @@
+ }
+ 
+ pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) callconv(.c) c_int {
+-    mainC(c_argc, c_argv, c_envp) catch return 1;
+-    return 0;
+-}
+-
+-fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !void {
++    if (c_argc < 0) return 2;
++    if (comptime builtin.output_mode == .Lib) {
++        io_mod.clearBorrowedState();
++        defer io_mod.clearBorrowedState();
++        return mainC(c_argc, c_argv, c_envp) catch 1;
++    }
++    exitFast(mainC(c_argc, c_argv, c_envp) catch 1);
++}
++
++fn runEmbedded(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int) callconv(.c) c_int {
++    // Require dedicated descriptors; never redirect or close the app's 0/1/2.
++    if (c_argc < 0 or input < 3 or output < 3 or err < 3) return 2;
++    io_mod.clearBorrowedState();
++    defer io_mod.clearBorrowedState();
++    io_mod.setStandardFiles(input, output, err);
++    return mainC(c_argc, c_argv, c_envp) catch 1;
++}
++
++fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !u8 {
+     const raw_args = rawArgs(c_argc, c_argv);
+     const raw_env: RawEnviron = @ptrCast(c_envp);
+ 
+@@ -2704,7 +2726,7 @@
+             defer threaded.deinit();
+             io_mod.setIo(threaded.io());
+             try terminal_tmux_session.runCapture(raw_args);
+-            return;
++            return 0;
+         }
+         if (terminal_tmux_session.isLauncherModeRaw(raw_args)) {
+             io_mod.setRawEnviron(raw_env);
+@@ -2720,7 +2742,7 @@
+                 background_process.provider,
+                 raw_args,
+             );
+-            return;
++            return 0;
+         }
+         if (terminal_native_session.isControlModeRaw(raw_args)) {
+             io_mod.setRawEnviron(raw_env);
+@@ -2732,7 +2754,7 @@
+             defer threaded.deinit();
+             io_mod.setIo(threaded.io());
+             try terminal_native_session.runControlMarker(raw_args);
+-            return;
++            return 0;
+         }
+         if (terminal_native_session.isLauncherModeRaw(raw_args)) {
+             io_mod.setRawEnviron(raw_env);
+@@ -2744,7 +2766,7 @@
+             defer threaded.deinit();
+             io_mod.setIo(threaded.io());
+             try terminal_native_session.runLauncher(processAllocator());
+-            return;
++            return 0;
+         }
+         if (terminal_host.isInternalModeRaw(raw_args)) {
+             io_mod.setRawEnviron(raw_env);
+@@ -2763,14 +2785,14 @@
+                     background_process.provider,
+                 ),
+             );
+-            return;
++            return 0;
+         }
+     }
+ 
+     if (shouldRunBenchmarkNoArgRaw(raw_args, raw_env)) {
+         switch (cli_surface.parse(builtin_commands.top_level_registry, &.{})) {
+-            .interactive => exitFast(0),
+-            else => exitFast(1),
++            .interactive => return 0,
++            else => return 1,
+         }
+     }
+ 
+@@ -2786,17 +2808,17 @@
+         defer threaded.deinit();
+         io_mod.setIo(threaded.io());
+         try sandbox.runForegroundSessionBootstrap(cli_args);
+-        return;
++        return 0;
+     }
+     _ = cli_surface.recordRequested(cli_args) catch {
+         try writeStderrFast(cli_surface.record_modifier_usage);
+-        exitFast(1);
++        return 1;
+     };
+     if (cli_args.len > 0 and isTopLevelHelp(cli_args)) {
+         try writeTopLevelHelpFast(raw_env);
+-        exitFast(0);
+-    }
+-    try runNonBenchmark(raw_args, raw_env, cli_args);
++        return 0;
++    }
++    return runNonBenchmark(raw_args, raw_env, cli_args);
+ }
+ 
+ fn writeTopLevelHelpFast(raw_env: RawEnviron) !void {
+@@ -2814,7 +2836,7 @@
+     try writeStdoutFast(text);
+ }
+ 
+-fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_args: []const [:0]const u8) !void {
++fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_args: []const [:0]const u8) !u8 {
+     io_mod.setRawEnviron(raw_env);
+ 
+     const alloc = processAllocator();
+@@ -2855,12 +2877,12 @@
+ 
+             const outcome = try app_entry_runtime.runInteractive(App, alloc, &owned_launch);
+             switch (outcome) {
+-                .returned => return,
+-                .exit => |code| std.process.exit(code),
++                .returned => return 0,
++                .exit => |code| return code,
+             }
+         },
+-        .returned => exitFast(0),
+-        .exit => |code| exitFast(code),
++        .returned => return 0,
++        .exit => |code| return code,
+     }
+ }
+ 
+@@ -2983,13 +3005,13 @@
+     if (comptime builtin.os.tag != .windows) {
+         var remaining = text;
+         while (remaining.len > 0) {
+-            const written = std.c.write(std.posix.STDOUT_FILENO, remaining.ptr, remaining.len);
++            const written = std.c.write(io_mod.standardFile(1).handle, remaining.ptr, remaining.len);
+             if (written <= 0) return error.WriteFailed;
+             remaining = remaining[@intCast(written)..];
+         }
+         return;
+     }
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn writeStderrFast(text: []const u8) !void {
+@@ -2997,13 +3019,13 @@
+     if (comptime builtin.os.tag != .windows) {
+         var remaining = text;
+         while (remaining.len > 0) {
+-            const written = std.c.write(std.posix.STDERR_FILENO, remaining.ptr, remaining.len);
++            const written = std.c.write(io_mod.standardFile(2).handle, remaining.ptr, remaining.len);
+             if (written <= 0) return error.WriteFailed;
+             remaining = remaining[@intCast(written)..];
+         }
+         return;
+     }
+-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ fn exitFast(code: u8) noreturn {
+--- a/src/terminal_client_fixture.zig
++++ b/src/terminal_client_fixture.zig
+@@ -723,7 +723,7 @@
+         }
+     }
+     try output.writer.writeAll("}\n");
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), output.written());
+ }
+ 
+ fn writeJson(alloc: Allocator, value: anytype) !void {
+@@ -731,5 +731,5 @@
+     defer output.deinit();
+     try std.json.Stringify.value(value, .{}, &output.writer);
+     try output.writer.writeByte('\n');
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
+-}
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), output.written());
++}
+--- a/src/ui/ask_presentation.zig
++++ b/src/ui/ask_presentation.zig
+@@ -40,7 +40,7 @@
+             alloc,
+             user,
+             no_color,
+-            std.Io.File.stdout(),
++            io_mod.standardFile(1),
+             layout,
+             cursor,
+             shell_runtime.detectSyncUpdatesEnabled(alloc),
+--- a/src/ui/render.zig
++++ b/src/ui/render.zig
+@@ -529,14 +529,14 @@
+ };
+ 
+ fn setTerminalTitleModel(_: ?*anyopaque, model: []const u8) void {
+-    const stdout = std.Io.File.stdout();
++    const stdout = io_mod.standardFile(1);
+     stdout.writeStreamingAll(io_mod.getIo(), "\x1b]2;fx · ") catch return;
+     stdout.writeStreamingAll(io_mod.getIo(), model) catch return;
+     stdout.writeStreamingAll(io_mod.getIo(), "\x07") catch return;
+ }
+ 
+ fn clearTerminalTitleProvider(_: ?*anyopaque) void {
+-    const stdout = std.Io.File.stdout();
++    const stdout = io_mod.standardFile(1);
+     stdout.writeStreamingAll(io_mod.getIo(), "\x1b]2;\x07") catch return;
+ }
+ 
+--- a/src/ui/shell_runtime.zig
++++ b/src/ui/shell_runtime.zig
+@@ -181,7 +181,7 @@
+             // existing shell viewport, so there are no launch rows to preserve.
+             return .{ .row = 1, .col = 1 };
+         }
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[6n");
+ 
+         var buf: [64]u8 = undefined;
+@@ -210,7 +210,7 @@
+         if (io_mod.getenv("TMUX") == null) return;
+         const pane = io_mod.getenv("TMUX_PANE") orelse return;
+ 
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[0m\x1b[3J\x1b[2J\x1b[H") catch |err| {
+             debug_trace.logf("resize", "tmux_clear_screen_failed pane={s} err={s}", .{ pane, @errorName(err) });
+             return;
+@@ -223,33 +223,33 @@
+         _: TerminalState,
+         protocol: cursor_probe.Protocol,
+     ) !void {
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), cursor_probe.queryBytes(protocol));
+     }
+ 
+     pub fn enableThemeNotifications(_: TerminalState) !void {
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_notification_enable_sequence);
+     }
+ 
+     pub fn requestThemeColorScheme(_: TerminalState) !void {
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_color_scheme_query);
+     }
+ 
+     pub fn requestThemeResponseFence(_: TerminalState) !void {
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_response_fence_query);
+     }
+ 
+     pub fn requestThemeBackground(_: TerminalState) !void {
+-        var stdout_file = std.Io.File.stdout();
++        var stdout_file = io_mod.standardFile(1);
+         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_background_query_with_fence);
+     }
+ 
+     pub fn read(self: TerminalState, out: []u8) !usize {
+         if (comptime builtin.os.tag == .wasi) {
+-            return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
++            return io_mod.standardFile(0).readStreaming(io_mod.getIo(), &.{out});
+         }
+         return std.posix.read(self.stdin_fd, out);
+     }
+--- a/src/ui/terminal/theme_detection.zig
++++ b/src/ui/terminal/theme_detection.zig
+@@ -37,7 +37,7 @@
+ }
+ 
+ fn queryTerminalBackground(terminal_state: *const shell_runtime.TerminalState) ?TerminalBackground {
+-    var stdout_file = std.Io.File.stdout();
++    var stdout_file = io_mod.standardFile(1);
+     stdout_file.writeStreamingAll(io_mod.getIo(), terminal_sequences.theme_background_query) catch return null;
+ 
+     var buf: [64]u8 = undefined;

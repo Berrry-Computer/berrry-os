@@ -45,6 +45,7 @@ var RAW_CONTACTS_URI = 'content://com.android.contacts/raw_contacts';
 var DATA_URI         = 'content://com.android.contacts/data';
 
 function list(env, opts) {
+  if (env.contacts) return env.contacts.list(opts || {});
   opts = opts || {};
   var limit = opts.limit || 500;
   var phoneSel = null, phoneArgs = null;
@@ -113,6 +114,7 @@ function list(env, opts) {
 }
 
 function getByPhone(env, number) {
+  if (env.contacts) return env.contacts.getByPhone(number);
   return content.query(env, PHONE_URI, COLUMNS,
     'data1 = ? OR data4 = ?', [number, number], null)
     .then(function(rows) {
@@ -145,6 +147,7 @@ function add(env, c) {
   if (!c || (!c.name && !c.phone && !c.email)) {
     return Promise.reject('contacts.add: name/phone/email all empty');
   }
+  if (env.contacts) return env.contacts.add(c);
   return content.insert(env, RAW_CONTACTS_URI, {
     account_type: null, account_name: null
   }).then(function(rawUri) {
@@ -179,6 +182,7 @@ function add(env, c) {
 // Accepts either a bare id (from the widget), {rawId}, or {contactId}
 // (from the CLI bridge, which always passes an object).
 function remove(env, arg) {
+  if (env.contacts) return env.contacts.remove(arg);
   var rawId = null, contactId = null;
   if (typeof arg === 'number') {
     rawId = arg;
@@ -209,6 +213,5 @@ module.exports = {
   add: add,
   remove: remove
 };
-
 
 

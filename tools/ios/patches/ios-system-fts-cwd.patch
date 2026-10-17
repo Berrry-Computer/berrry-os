@@ -1,0 +1,195 @@
+diff --git a/bsd_find/find.c b/bsd_find/find.c
+index 82e1293..fa0e59c 100644
+--- a/bsd_find/find.c
++++ b/bsd_find/find.c
+@@ -181,7 +181,7 @@ find_execute(PLAN *plan, char *paths[])
+ 	PLAN *p;
+ 	int e;
+ 
+-	tree = fts_open(paths, ftsoptions, (issort ? find_compare : NULL));
++	tree = fts_open(paths, ( ftsoptions) | FTS_NOCHDIR, (issort ? find_compare : NULL));
+ 	if (tree == NULL)
+ 		err(1, "ftsopen");
+ 
+diff --git a/file_cmds/chflags/chflags.c b/file_cmds/chflags/chflags.c
+index 89c98d5..ace3de5 100644
+--- a/file_cmds/chflags/chflags.c
++++ b/file_cmds/chflags/chflags.c
+@@ -149,7 +149,7 @@ chflags_main(int argc, char *argv[])
+ 		oct = 0;
+ 	}
+ 
+-    if ((ftsp = fts_open(++argv, fts_options , 0)) == NULL) {
++    if ((ftsp = fts_open(++argv, ( fts_options ) | FTS_NOCHDIR, 0)) == NULL) {
+ 		err(1, NULL);
+     }
+ 
+diff --git a/file_cmds/chmod/chmod.c b/file_cmds/chmod/chmod.c
+index 275180d..a8d862c 100644
+--- a/file_cmds/chmod/chmod.c
++++ b/file_cmds/chmod/chmod.c
+@@ -365,7 +365,7 @@ apnoacl:
+ #ifdef __APPLE__
+ 	}
+ #endif /* __APPLE__*/
+-    if ((ftsp = fts_open(++argv, fts_options, 0)) == NULL) {
++    if ((ftsp = fts_open(++argv, ( fts_options) | FTS_NOCHDIR, 0)) == NULL) {
+ 		err(1, "fts_open");
+     }
+ 	for (rval = 0; (p = fts_read(ftsp)) != NULL;) {
+diff --git a/file_cmds/chown/chown.c b/file_cmds/chown/chown.c
+index 89a9f27..3de34cd 100644
+--- a/file_cmds/chown/chown.c
++++ b/file_cmds/chown/chown.c
+@@ -172,7 +172,7 @@ chown_main(int argc, char **argv)
+ 		a_gid(*argv);
+ 	}
+ 
+-    if ((ftsp = fts_open(++argv, fts_options, 0)) == NULL) {
++    if ((ftsp = fts_open(++argv, ( fts_options) | FTS_NOCHDIR, 0)) == NULL) {
+         err(1, NULL);
+     }
+ 
+diff --git a/file_cmds/cp/cp.c b/file_cmds/cp/cp.c
+index 3e9cce3..79eca97 100644
+--- a/file_cmds/cp/cp.c
++++ b/file_cmds/cp/cp.c
+@@ -316,7 +316,7 @@ copy(char *argv[], enum op type, int fts_options)
+ 	mask = ~umask(0777);
+ 	umask(~mask);
+ 
+-    if ((ftsp = fts_open(argv, fts_options, NULL)) == NULL) {
++    if ((ftsp = fts_open(argv, ( fts_options) | FTS_NOCHDIR, NULL)) == NULL) {
+ 		err(1, "fts_open");
+     }
+ 	for (badcp = rval = 0; (curr = fts_read(ftsp)) != NULL; badcp = 0) {
+diff --git a/file_cmds/du/du.c b/file_cmds/du/du.c
+index 8ecdd7a..acf105d 100644
+--- a/file_cmds/du/du.c
++++ b/file_cmds/du/du.c
+@@ -259,7 +259,7 @@ du_main(int argc, char *argv[])
+ 
+ 	rval = 0;
+ 
+-    if ((fts = fts_open(argv, ftsoptions, NULL)) == NULL) {
++    if ((fts = fts_open(argv, ( ftsoptions) | FTS_NOCHDIR, NULL)) == NULL) {
+ 		err(1, "fts_open");
+     }
+ 
+diff --git a/file_cmds/gzip/gzip.c b/file_cmds/gzip/gzip.c
+index 9c9d790..d509e84 100644
+--- a/file_cmds/gzip/gzip.c
++++ b/file_cmds/gzip/gzip.c
+@@ -2012,7 +2012,7 @@ handle_dir(char *dir)
+ 
+ 	path_argv[0] = dir;
+ 	path_argv[1] = 0;
+-	fts = fts_open(path_argv, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
++	fts = fts_open(path_argv, ( FTS_PHYSICAL | FTS_NOCHDIR) | FTS_NOCHDIR, NULL);
+ 	if (fts == NULL) {
+ 		warn("couldn't fts_open %s", dir);
+         return;
+diff --git a/file_cmds/ls/ls.c b/file_cmds/ls/ls.c
+index 342b679..4007fb7 100644
+--- a/file_cmds/ls/ls.c
++++ b/file_cmds/ls/ls.c
+@@ -576,7 +576,7 @@ traverse(int argc, char *argv[], int options)
+ 	int ch_options, error;
+ 
+ 	if ((ftsp =
+-         fts_open(argv, options, f_nosort ? NULL : mastercmp)) == NULL) {
++         fts_open(argv, ( options) | FTS_NOCHDIR, f_nosort ? NULL : mastercmp)) == NULL) {
+ 		err(1, "fts_open");
+     }
+ 
+diff --git a/file_cmds/mtree/create.c b/file_cmds/mtree/create.c
+index 66992a7..3483ab6 100644
+--- a/file_cmds/mtree/create.c
++++ b/file_cmds/mtree/create.c
+@@ -109,7 +109,7 @@ cwalk(void)
+ 
+ 	argv[0] = dot;
+ 	argv[1] = NULL;
+-	if ((t = fts_open(argv, ftsoptions, dsort)) == NULL)
++	if ((t = fts_open(argv, ( ftsoptions) | FTS_NOCHDIR, dsort)) == NULL)
+ 		err(1, "fts_open()");
+ 	while ((p = fts_read(t))) {
+ 		if (iflag)
+diff --git a/file_cmds/mtree/verify.c b/file_cmds/mtree/verify.c
+index 84a37ff..5d59872 100644
+--- a/file_cmds/mtree/verify.c
++++ b/file_cmds/mtree/verify.c
+@@ -81,7 +81,7 @@ vwalk(void)
+ 
+ 	argv[0] = dot;
+ 	argv[1] = NULL;
+-	if ((t = fts_open(argv, ftsoptions, NULL)) == NULL)
++	if ((t = fts_open(argv, ( ftsoptions) | FTS_NOCHDIR, NULL)) == NULL)
+ 		err(1, "line %d: fts_open", lineno);
+ 	level = root;
+ 	specdepth = rval = 0;
+diff --git a/file_cmds/pax/ftree.c b/file_cmds/pax/ftree.c
+index f274241..35d143e 100644
+--- a/file_cmds/pax/ftree.c
++++ b/file_cmds/pax/ftree.c
+@@ -342,7 +342,7 @@ ftree_arg(void)
+ 		 * files (the -n and -d flags need this). If the open is
+ 		 * successful, return a 0.
+ 		 */
+-		if ((ftsp = fts_open(farray, ftsopts, NULL)) != NULL)
++		if ((ftsp = fts_open(farray, ( ftsopts) | FTS_NOCHDIR, NULL)) != NULL)
+ 			break;
+ 	}
+ 	return(0);
+diff --git a/file_cmds/rm/rm.c b/file_cmds/rm/rm.c
+index c5e611a..c7fef88 100644
+--- a/file_cmds/rm/rm.c
++++ b/file_cmds/rm/rm.c
+@@ -203,7 +203,7 @@ rm_tree(argv)
+ 		flags |= FTS_NOSTAT;
+ 	if (Wflag)
+ 		flags |= FTS_WHITEOUT;
+-	if (!(fts = fts_open(argv, flags, NULL))) {
++	if (!(fts = fts_open(argv, ( flags) | FTS_NOCHDIR, NULL))) {
+ 		if (fflag && errno == ENOENT)
+ 			return;
+         err(1, NULL);
+diff --git a/shell_cmds/find/find.c b/shell_cmds/find/find.c
+index c59a75a..4fcca34 100644
+--- a/shell_cmds/find/find.c
++++ b/shell_cmds/find/find.c
+@@ -261,7 +261,7 @@ find_execute(PLAN *plan, char *paths[])
+ 		return(nonSearchableDirFound);	/* no... */
+ 	}
+ 
+-	tree = fts_open(myPaths, ftsoptions, (issort ? find_compare : NULL));
++	tree = fts_open(myPaths, ( ftsoptions) | FTS_NOCHDIR, (issort ? find_compare : NULL));
+ 	if (tree == NULL)
+ 		err(1, "ftsopen");
+ 
+diff --git a/shell_cmds/path_helper/path_helper.c b/shell_cmds/path_helper/path_helper.c
+index 2313c99..7cdde25 100644
+--- a/shell_cmds/path_helper/path_helper.c
++++ b/shell_cmds/path_helper/path_helper.c
+@@ -110,7 +110,7 @@ char* construct_path(char* env_var, char* defaults_path, char* dir_path) {
+ 	char* result = calloc(sizeof(char), 1);
+ 
+ 	char* dirpathv[] = { defaults_path, dir_path, NULL };
+-	fts = fts_open(dirpathv, FTS_PHYSICAL | FTS_XDEV, NULL);
++	fts = fts_open(dirpathv, ( FTS_PHYSICAL | FTS_XDEV) | FTS_NOCHDIR, NULL);
+ 	if (!fts) {
+ 		perror(dir_path);
+ 		return NULL;
+diff --git a/text_cmds/grep/util.c b/text_cmds/grep/util.c
+index 9813d68..9236b1c 100644
+--- a/text_cmds/grep/util.c
++++ b/text_cmds/grep/util.c
+@@ -136,7 +136,7 @@ grep_tree(char **argv)
+ 
+ 	fts_flags |= FTS_NOSTAT | FTS_NOCHDIR;
+ 
+-    if (!(fts = fts_open(argv, fts_flags, NULL))) {
++    if (!(fts = fts_open(argv, ( fts_flags) | FTS_NOCHDIR, NULL))) {
+ 		err(2, "fts_open");
+     }
+ 	while ((p = fts_read(fts)) != NULL) {

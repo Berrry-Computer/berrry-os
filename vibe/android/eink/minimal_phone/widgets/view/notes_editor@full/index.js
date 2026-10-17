@@ -46,12 +46,26 @@ module.exports = {
     if (!s.lines) s.lines = ['']
     var lines = s.lines
     var curLine = s.cursorLine
-    var curCol = s.cursorCol
+    var curCol = textBoundary(env, lines[curLine], s.cursorCol, 0)
     var maxTextW = W - PAD * 2
     var contentY = 0
     var self = this
     var changed = false
     var textChanged = false
+    var selectMoves = {SelectLeft:'ArrowLeft',SelectRight:'ArrowRight',SelectUp:'ArrowUp',SelectDown:'ArrowDown',SelectHome:'Home',SelectEnd:'End'}
+    var extending = !!selectMoves[input.key]
+    var moveKey = selectMoves[input.key] || input.key
+    if (env.cache && ((input.key && moveKey !== 'ArrowUp' && moveKey !== 'ArrowDown' && input.key !== 'Copy') ||
+        (input.touch && input.touch.active) || (input.drag && (input.drag.active || input.drag.ended)) || input.text)) env.cache('_notesVertical', null)
+
+
+    // History is per-widget process cache, never persisted with the note.
+    var history = env.cache && env.cache('_editHistory')
+    var beforeEdit = this._editSnapshot(s)
+    if (!history || history.current !== beforeEdit.text) {
+      history = { current: beforeEdit.text, undo: [], redo: [] }
+    }
+    var historyAction = input.key === 'Undo' || input.key === 'Redo'
 
     // Escape stops editing. This widget is embedded, so the nav pop is its
     // host's business, not its own -- but the host cannot know the field was
@@ -71,6 +85,8 @@ module.exports = {
       if (sl > el || (sl === el && sc > ec)) {
         var t = sl; sl = el; el = t; t = sc; sc = ec; ec = t
       }
+      sc = textBoundary(env, lines[sl], sc, 0)
+      if (ec > 0) ec = textBoundary(env, lines[el], ec - 1, 1)
       var before = lines[sl].slice(0, sc)
       var after = lines[el].slice(ec)
       lines[sl] = before + after
@@ -82,7 +98,54 @@ module.exports = {
 
     // Handle keys
     if (s.editing !== false) {
-      if (input.key === 'Enter') {
+      if (historyAction) {
+        var source = input.key === 'Undo' ? history.undo : history.redo
+        var target = input.key === 'Undo' ? history.redo : history.undo
+        if (source.length) {
+          target.push(beforeEdit)
+          var restored = source.pop()
+          lines = s.lines = restored.text.split('\n')
+          Object.keys(restored.position).forEach(function(key) { s[key] = restored.position[key] })
+          curLine = s.cursorLine; curCol = s.cursorCol
+          changed = true; textChanged = true
+        }
+      } else if (input.key === 'SelectAll') {
+        s.selActive = true
+        s.selStartLine = 0; s.selStartCol = 0
+        s.selEndLine = lines.length - 1; s.selEndCol = lines[lines.length - 1].length
+        s.selAnchorLine = 0; s.selAnchorCol = 0; s.selAnchorEndCol = lines[0].length
+        curLine = s.selEndLine; curCol = s.selEndCol
+        changed = true
+      } else if (input.key === 'Copy' || input.key === 'Cut') {
+        if (s.selActive && env.clipboard && env.clipboard.set) {
+          var sl = s.selStartLine, sc = s.selStartCol, el = s.selEndLine, ec = s.selEndCol
+          if (sl > el || (sl === el && sc > ec)) {
+            var swap = sl; sl = el; el = swap; swap = sc; sc = ec; ec = swap
+          }
+          sc = textBoundary(env, lines[sl], sc, 0)
+          if (ec > 0) ec = textBoundary(env, lines[el], ec - 1, 1)
+          var selected = lines.slice(sl, el + 1)
+          selected[selected.length - 1] = selected[selected.length - 1].slice(0, ec)
+          selected[0] = selected[0].slice(sc)
+          var copied = env.clipboard.set(selected.join('\n'))
+          if (input.key === 'Cut' && copied !== false) { _deleteSelection(); textChanged = true }
+          changed = true
+        }
+      } else if (input.key === 'Paste') {
+        var pasted = env.clipboard && env.clipboard.get ? env.clipboard.get() : null
+        if (typeof pasted === 'string' && pasted.length) {
+          _deleteSelection()
+          var parts = pasted.replace(/\r\n?/g, '\n').split('\n')
+          var prefix = lines[curLine].slice(0, curCol), suffix = lines[curLine].slice(curCol)
+          var lastColumn = parts.length === 1 ? curCol + parts[0].length : parts[parts.length - 1].length
+          parts[0] = prefix + parts[0]
+          parts[parts.length - 1] += suffix
+          // Avoid apply()/spread argument limits for large clipboard contents.
+          s.lines = lines = lines.slice(0, curLine).concat(parts, lines.slice(curLine + 1))
+          curLine += parts.length - 1; curCol = lastColumn
+          changed = true; textChanged = true
+        }
+      } else if (input.key === 'Enter') {
         _deleteSelection()
         var before = lines[curLine].slice(0, curCol)
         var after = lines[curLine].slice(curCol)
@@ -95,8 +158,9 @@ module.exports = {
         changed = true
         if (_deleteSelection()) { textChanged = true }
         else if (curCol > 0) {
-          lines[curLine] = lines[curLine].slice(0, curCol - 1) + lines[curLine].slice(curCol)
-          curCol--
+          var previous = textBoundary(env, lines[curLine], curCol, -1)
+          lines[curLine] = lines[curLine].slice(0, previous) + lines[curLine].slice(curCol)
+          curCol = previous
           textChanged = true
         } else if (curLine > 0) {
           curCol = lines[curLine - 1].length
@@ -105,35 +169,43 @@ module.exports = {
           curLine--
           textChanged = true
         }
-      } else if (input.key === 'ArrowUp') {
-        var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
-        var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
-        if (_cvi > 0) {
-          var prevVl = _vmap.vlines[_cvi - 1]
-          curLine = prevVl.lineIdx
-          var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), prevVl.text.length)
-          curCol = prevVl.startCol + Math.max(0, offsetInVl)
-          curCol = Math.min(curCol, lines[curLine].length)
+      } else if (input.key === 'Delete') {
+        changed = true
+        if (_deleteSelection()) { textChanged = true }
+        else if (curCol < lines[curLine].length) {
+          var next = textBoundary(env, lines[curLine], curCol, 1)
+          lines[curLine] = lines[curLine].slice(0, curCol) + lines[curLine].slice(next)
+          textChanged = true
+        } else if (curLine < lines.length - 1) {
+          lines[curLine] += lines[curLine + 1]
+          lines.splice(curLine + 1, 1)
+          textChanged = true
         }
-        changed = true
-      } else if (input.key === 'ArrowDown') {
-        var _vmap = self._buildVisualLines(ctx, lines, maxTextW)
-        var _cvi = self._cursorToVisLine(_vmap, curLine, curCol)
-        if (_cvi < _vmap.vlines.length - 1) {
-          var nextVl = _vmap.vlines[_cvi + 1]
-          curLine = nextVl.lineIdx
-          var offsetInVl = Math.min(curCol - (_vmap.vlines[_cvi].startCol), nextVl.text.length)
-          curCol = nextVl.startCol + Math.max(0, offsetInVl)
-          curCol = Math.min(curCol, lines[curLine].length)
-        }
-        changed = true
-      } else if (input.key === 'ArrowLeft') {
-        if (curCol > 0) curCol--
-        else if (curLine > 0) { curLine--; curCol = lines[curLine].length }
-        changed = true
-      } else if (input.key === 'ArrowRight') {
-        if (curCol < lines[curLine].length) curCol++
-        else if (curLine < lines.length - 1) { curLine++; curCol = 0 }
+      } else if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End'].indexOf(moveKey) >= 0) {
+        var anchorLine = s.selActive ? s.selAnchorLine : curLine
+        var anchorCol = s.selActive ? s.selAnchorCol : curCol
+        if (s.selActive && !extending && moveKey !== 'Home' && moveKey !== 'End') {
+          var sl = s.selStartLine, sc = s.selStartCol, el = s.selEndLine, ec = s.selEndCol
+          if (sl > el || (sl === el && sc > ec)) { var swap = sl; sl = el; el = swap; swap = sc; sc = ec; ec = swap }
+          var backward = moveKey === 'ArrowLeft' || moveKey === 'ArrowUp'
+          curLine = backward ? sl : el; curCol = backward ? sc : ec
+          if (env.cache) env.cache('_notesVertical', null)
+        } else if (moveKey === 'ArrowUp' || moveKey === 'ArrowDown') {
+          var moved = self._moveVertical(ctx, env, lines, curLine, curCol, maxTextW, moveKey === 'ArrowUp' ? -1 : 1)
+          curLine = moved.line; curCol = moved.col
+        } else if (moveKey === 'ArrowLeft') {
+          if (curCol > 0) curCol = textBoundary(env, lines[curLine], curCol, -1)
+          else if (curLine > 0) { curLine--; curCol = lines[curLine].length }
+        } else if (moveKey === 'ArrowRight') {
+          if (curCol < lines[curLine].length) curCol = textBoundary(env, lines[curLine], curCol, 1)
+          else if (curLine < lines.length - 1) { curLine++; curCol = 0 }
+        } else curCol = moveKey === 'Home' ? 0 : lines[curLine].length
+        if (extending) {
+          s.selAnchorLine = anchorLine; s.selAnchorCol = anchorCol; s.selAnchorEndCol = anchorCol
+          s.selStartLine = anchorLine; s.selStartCol = anchorCol
+          s.selEndLine = curLine; s.selEndCol = curCol
+          s.selActive = anchorLine !== curLine || anchorCol !== curCol
+        } else s.selActive = false
         changed = true
       } else if (input.text) {
         _deleteSelection()
@@ -146,7 +218,7 @@ module.exports = {
     ctx.setFont(FONT.small)
     var lineMetrics = ctx.measureText('Mg')
     var lineH = lineMetrics.height + GAP
-    var vmap = this._buildVisualLines(ctx, lines, maxTextW)
+    var vmap = this._buildVisualLines(ctx, lines, maxTextW, env)
     var vlines = vmap.vlines
 
     // Helper: convert local (tx,ty) to (line, col)
@@ -157,26 +229,23 @@ module.exports = {
       if (vi >= vlines.length) vi = vlines.length - 1
       var vl = vlines[vi]
       ctx.setFont(vl.font)
-      var col = vl.startCol + vl.text.length
-      for (var ci = 0; ci <= vl.text.length; ci++) {
-        if (ctx.measureText(vl.text.slice(0, ci)).width + PAD >= tx) {
-          col = vl.startCol + ci
-          break
-        }
+      var col = vl.startCol, wordCol = vl.startCol, distance = Infinity
+      for (var ci = 0; ci <= vl.text.length;) {
+        var px = ctx.measureText(vl.text.slice(0, ci)).width + PAD
+        var delta = Math.abs(px - tx)
+        if (delta < distance) { distance = delta; col = vl.startCol + ci }
+        // Word selection uses the glyph under the finger, not the nearest caret
+        // (the right half of a final letter otherwise selects following space).
+        if (px <= tx && ci < vl.text.length) wordCol = vl.startCol + ci
+        if (ci === vl.text.length) break
+        ci = textBoundary(env, vl.text, ci, 1)
       }
-      col = Math.min(col, lines[vl.lineIdx].length)
       ctx.setFont(FONT.small)
-      return { line: vl.lineIdx, col: col }
+      return { line: vl.lineIdx, col: col, wordCol: wordCol }
     }
 
-    // Helper: word boundaries
     var _wordAt = function(line, col) {
-      var text = lines[line]
-      var start = col, end = col
-      while (start > 0 && /\w/.test(text[start - 1])) start--
-      while (end < text.length && /\w/.test(text[end])) end++
-      if (start === end) { start = Math.max(0, col - 1); end = Math.min(text.length, col + 1) }
-      return { start: start, end: end }
+      return textWordRange(env,lines[line],col) || {start:0,end:0}
     }
 
     var touch = input.touch || {}
@@ -192,7 +261,7 @@ module.exports = {
         var dblTap = s._lastTapTime && (now - s._lastTapTime) < 400 &&
           s._lastTapLine === pos.line && Math.abs(s._lastTapCol - pos.col) < 3
         if (dblTap) {
-          var wb = _wordAt(pos.line, pos.col)
+          var wb = _wordAt(pos.line, pos.wordCol)
           s.selActive = true
           s.selStartLine = pos.line; s.selStartCol = wb.start
           s.selEndLine = pos.line; s.selEndCol = wb.end
@@ -216,7 +285,7 @@ module.exports = {
       var pos = _posFromXY(touch.x, touch.y)
       if (pos) {
         s.editing = true
-        var wb = _wordAt(pos.line, pos.col)
+        var wb = _wordAt(pos.line, pos.wordCol)
         s.selActive = true
         s.selStartLine = pos.line; s.selStartCol = wb.start
         s.selEndLine = pos.line; s.selEndCol = wb.end
@@ -227,11 +296,11 @@ module.exports = {
     }
 
     // Drag: extend selection with word-snap
-    if (drag && drag.active && s.selActive) {
+    if (drag && (drag.active || drag.ended) && s.selActive) {
       var pos = _posFromXY(drag.x, drag.y)
       if (pos) {
         s.editing = true
-        var wb = _wordAt(pos.line, pos.col)
+        var wb = _wordAt(pos.line, pos.wordCol)
         var afterAnchor = pos.line > s.selAnchorLine ||
           (pos.line === s.selAnchorLine && pos.col >= s.selAnchorCol)
         if (afterAnchor) {
@@ -248,13 +317,29 @@ module.exports = {
     }
 
     // Drag without selection: move cursor
-    if (drag && drag.active && !s.selActive) {
+    if (drag && (drag.active || drag.ended) && !s.selActive) {
       var pos = _posFromXY(drag.x, drag.y)
       if (pos) { s.editing = true; curLine = pos.line; curCol = pos.col; changed = true }
     }
 
     s.cursorLine = curLine
-    s.cursorCol = curCol
+    s.cursorCol = textBoundary(env, lines[curLine], curCol, 0)
+
+    if (textChanged) {
+      var body = lines.join('\n')
+      if (!historyAction && body !== beforeEdit.text) {
+        history.undo.push(beforeEdit)
+        history.redo = []
+      }
+      history.current = body
+      // Bound both snapshot count and retained UTF-16 text (about 2 MiB).
+      var size = function(stack) { return stack.reduce(function(n, entry) { return n + entry.text.length }, 0) }
+      while (history.undo.length + history.redo.length > 50 || size(history.undo) + size(history.redo) > 1048576) {
+        if (history.undo.length) history.undo.shift()
+        else history.redo.shift()
+      }
+    }
+    if (env.cache) env.cache('_editHistory', history)
 
     // Auto-save to file
     if (textChanged && noteId) {
@@ -265,6 +350,41 @@ module.exports = {
     return changed
   },
 
+  _moveVertical: function(ctx, env, lines, line, col, width, direction) {
+    var map = this._buildVisualLines(ctx, lines, width, env)
+    var current = this._cursorToVisLine(map,line,col), row = map.vlines[current]
+    var text = lines.join('\n'), previous = env.cache && env.cache('_notesVertical')
+    ctx.setFont(row.font)
+    var x = previous && previous.text === text && previous.line === line && previous.col === col && previous.width === width
+      ? previous.x : ctx.measureText(lines[line].slice(row.startCol,Math.max(row.startCol,col))).width
+    var targetIndex = current + direction
+    if (targetIndex >= 0 && targetIndex < map.vlines.length) {
+      var target = map.vlines[targetIndex], best = 0, distance = Infinity
+      ctx.setFont(target.font)
+      for (var stop = 0; stop <= target.text.length;) {
+        if (stop === target.text.length && stop > 0 && targetIndex + 1 < map.vlines.length &&
+            map.vlines[targetIndex+1].lineIdx === target.lineIdx && map.vlines[targetIndex+1].startCol === target.startCol+stop) break
+        var delta = Math.abs(ctx.measureText(target.text.slice(0,stop)).width-x)
+        if (delta < distance) { best = stop; distance = delta }
+        if (stop === target.text.length) break
+        stop = textBoundary(env,target.text,stop,1)
+      }
+      line = target.lineIdx; col = target.startCol + best
+    }
+    if (env.cache) env.cache('_notesVertical',{text:text,line:line,col:col,width:width,x:x})
+    ctx.setFont(FONT.small)
+    return {line:line,col:col}
+  },
+
+  _editSnapshot: function(s) {
+    var position = {}
+    ;['cursorLine', 'cursorCol', 'scrollY', 'selActive', 'selStartLine', 'selStartCol',
+      'selEndLine', 'selEndCol', 'selAnchorLine', 'selAnchorCol', 'selAnchorEndCol'].forEach(function(key) {
+      position[key] = s[key]
+    })
+    return { text: s.lines.join('\n'), position: position }
+  },
+
   render(ctx, env) {
     _ctx = ctx
     var W = env.w, H = env.h
@@ -273,10 +393,12 @@ module.exports = {
     var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0
     keyboardInset = Math.max(0, Math.min(H, keyboardInset))
     var viewH = Math.max(0, H - keyboardInset)
+    // Address body gestures to this embedded editor instead of its container.
+    if (viewH > 0) env.hitZone(0, 0, W, viewH, 'notes_editor_body')
 
     var lines = s.lines
     var curLine = s.cursorLine
-    var curCol = s.cursorCol
+    var curCol = textBoundary(env, lines[curLine], s.cursorCol, 0)
     var maxTextW = W - PAD * 2
     var contentY = 0
     var self = this
@@ -289,7 +411,7 @@ module.exports = {
     var lineMetrics = ctx.measureText('Mg')
     var lineH = lineMetrics.height + GAP
     var visibleLines = Math.max(1, Math.floor(viewH / lineH))
-    var vmap = this._buildVisualLines(ctx, lines, maxTextW)
+    var vmap = this._buildVisualLines(ctx, lines, maxTextW, env)
     var vlines = vmap.vlines
 
     // Find visual line for cursor
@@ -379,7 +501,7 @@ module.exports = {
     env.timer(500 - (Date.now() % 500) + 10)
   },
 
-  _wrapLine: function(ctx, text, maxW) {
+  _wrapLine: function(ctx, text, maxW, env) {
     if (text.length === 0) return [{ text: '', startCol: 0 }]
     var result = []
     var pos = 0
@@ -397,6 +519,7 @@ module.exports = {
       for (var j = fit; j > Math.max(0, fit - 15); j--) {
         if (remaining[j - 1] === ' ') { breakAt = j; break }
       }
+      breakAt = textBoundary(env, remaining, breakAt, 0) || textBoundary(env, remaining, 0, 1)
       result.push({ text: remaining.slice(0, breakAt), startCol: pos })
       pos += breakAt
     }
@@ -404,7 +527,7 @@ module.exports = {
     return result
   },
 
-  _buildVisualLines: function(ctx, lines, maxW) {
+  _buildVisualLines: function(ctx, lines, maxW, env) {
     var vlines = []
     var logToVis = []
     for (var i = 0; i < lines.length; i++) {
@@ -415,7 +538,7 @@ module.exports = {
       if (line.startsWith('# ')) { font = FONT.title; prefixLen = 2 }
       else if (line.startsWith('## ')) { font = FONT.section; prefixLen = 3 }
       ctx.setFont(font)
-      var wrapped = this._wrapLine(ctx, line.slice(prefixLen), maxW)
+      var wrapped = this._wrapLine(ctx, line.slice(prefixLen), maxW, env)
       for (var j = 0; j < wrapped.length; j++) {
         vlines.push({
           lineIdx: i, text: wrapped[j].text,

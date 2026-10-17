@@ -1,0 +1,65 @@
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -667,10 +667,40 @@
+ 		goto out;
+ 	}
+ 
++#if TARGET_OS_IPHONE
++    // This port evaluates substitutions synchronously. A pipe can fill before
++    // expansion starts reading, so spool to an anonymous seekable file.
++    FILE *capture = tmpfile();
++    if (!capture)
++        sh_error("Cannot capture command substitution");
++    FILE *saved_stdout = thread_stdout;
++    struct jmploc *saved_handler = handler;
++    struct jmploc capture_handler;
++    int raised = setjmp(capture_handler.loc);
++    if (raised) {
++        thread_stdout = saved_stdout;
++        handler = saved_handler;
++        fclose(capture);
++        longjmp(handler->loc, 1);
++    }
++    handler = &capture_handler;
++    thread_stdout = capture;
++    ifsfree();
++    evaltree(n, 0);
++    thread_stdout = saved_stdout;
++    handler = saved_handler;
++    int failed = fflush(capture) != 0;
++    if (!failed && fseek(capture, 0, SEEK_SET) != 0)
++        failed = 1;
++    int fd = failed ? -1 : dup(fileno(capture));
++    fclose(capture);
++    if (fd < 0)
++        sh_error("Cannot read command substitution");
++    result->fd = fd;
++#else
+ 	if (pipe(pip) < 0)
+ 		sh_error("Pipe call failed");
+ 	jp = makejob(n, 1);
+-#if !TARGET_OS_IPHONE
+ 	if (forkshell(jp, n, FORK_NOJOB) == 0) {
+ 		FORCEINTON;
+ 		close(pip[0]);
+@@ -680,18 +710,11 @@
+ 		}
+ 		ifsfree();
+ 		evaltreenr(n, EV_EXIT);
+-		/* NOTREACHED */
+ 	}
+ 	close(pip[1]);
+-#else
+-	FILE* old_stdout = thread_stdout;
+-	thread_stdout = fdopen(pip[1], "w");
+-	ifsfree();
+-	evaltree(n, 0);
+-	thread_stdout = old_stdout;
+-#endif
+ 	result->fd = pip[0];
+ 	result->jp = jp;
++#endif
+ 
+ out:
+ 	TRACE(("evalbackcmd done: fd=%d buf=0x%x nleft=%d jp=0x%x\n",

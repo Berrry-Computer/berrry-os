@@ -1,0 +1,108 @@
+diff --git a/src/cd.c b/src/cd.c
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -338,3 +338,49 @@
+ 	INTON;
+ 	setvar("PWD", dir, VEXPORT);
+ }
++
++
++#if TARGET_OS_IPHONE
++struct berrry_directory_snapshot {
++    int fd;
++    char *logical;
++    char *physical;
++};
++
++struct berrry_directory_snapshot *berrry_directory_save(void)
++{
++    struct berrry_directory_snapshot *saved = calloc(1, sizeof(*saved));
++    if (!saved) return NULL;
++    saved->fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (saved->fd < 0) { free(saved); return NULL; }
++    saved->logical = curdir == nullstr ? NULL : strdup(curdir);
++    saved->physical = physdir == nullstr ? NULL : strdup(physdir);
++    if ((curdir != nullstr && !saved->logical) ||
++        (physdir != nullstr && !saved->physical)) {
++        close(saved->fd); free(saved->logical); free(saved->physical);
++        free(saved); errno = ENOMEM; return NULL;
++    }
++    return saved;
++}
++
++int berrry_directory_restore(struct berrry_directory_snapshot *saved)
++{
++    if (!saved) return 0;
++    int result = ios_fchdir(saved->fd);
++    int saved_errno = errno;
++    close(saved->fd);
++    if (result == 0) {
++        if (physdir != nullstr && physdir != curdir) free(physdir);
++        if (curdir != nullstr) free(curdir);
++        curdir = saved->logical ? saved->logical : nullstr;
++        physdir = saved->physical ? saved->physical : nullstr;
++        // PWD/OLDPWD and their flags are restored by the variable journal.
++        hashcd();
++    } else {
++        free(saved->logical); free(saved->physical);
++    }
++    free(saved);
++    errno = saved_errno;
++    return result;
++}
++#endif
+diff --git a/src/cd.h b/src/cd.h
+--- a/src/cd.h
++++ b/src/cd.h
+@@ -33,3 +33,7 @@
+ int	cdcmd(int, char **);
+ int	pwdcmd(int, char **);
+ void	setpwd(const char *, int);
++
++struct berrry_directory_snapshot;
++struct berrry_directory_snapshot *berrry_directory_save(void);
++int berrry_directory_restore(struct berrry_directory_snapshot *saved);
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -50,6 +50,7 @@
+ #include "parser.h"
+ #include "jobs.h"
+ #include "eval.h"
++#include "cd.h"
+ #include "builtins.h"
+ #include "options.h"
+ #include "exec.h"
+@@ -692,15 +693,19 @@
+     struct jmploc *saved_handler = handler;
+     struct jmploc capture_handler;
+     struct localvar_list *volatile variable_scope = NULL;
++    struct berrry_directory_snapshot *volatile directory_scope = NULL;
+     int raised = setjmp(capture_handler.loc);
+     if (raised) {
+         thread_stdout = saved_stdout;
+         handler = saved_handler;
+         fclose(capture);
++        berrry_directory_restore(directory_scope);
+         berrry_subvars_restore(variable_scope);
+         longjmp(handler->loc, 1);
+     }
+     handler = &capture_handler;
++    directory_scope = berrry_directory_save();
++    if (!directory_scope) sh_error("Cannot save substitution directory");
+     variable_scope = berrry_subvars_begin();
+     if (!variable_scope) sh_error("Cannot save substitution variables");
+     thread_stdout = capture;
+@@ -708,7 +713,12 @@
+     evaltree(n, 0);
+     thread_stdout = saved_stdout;
+     handler = saved_handler;
++    int directory_error = berrry_directory_restore(directory_scope);
+     berrry_subvars_restore(variable_scope);
++    if (directory_error) {
++        fclose(capture);
++        sh_error("Cannot restore substitution directory");
++    }
+     int failed = fflush(capture) != 0;
+     if (!failed && fseek(capture, 0, SEEK_SET) != 0)
+         failed = 1;

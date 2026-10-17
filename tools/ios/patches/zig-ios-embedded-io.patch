@@ -1,0 +1,319 @@
+diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
+--- a/std/Io/Threaded.zig
++++ b/std/Io/Threaded.zig
+@@ -5,6 +5,7 @@
+ const is_windows = native_os == .windows;
+ const is_darwin = native_os.isDarwin();
+ const is_debug = builtin.mode == .Debug;
++const berrry_embedded_ios = native_os == .ios and builtin.output_mode == .Lib;
+ 
+ const std = @import("../std.zig");
+ const Io = std.Io;
+@@ -1263,6 +1264,9 @@
+     /// `Group.waitForCancelWithSignaling`: they use exponential backoff starting at a 1us delay and
+     /// doubling each call. In practice, it is rare to send more than one signal.
+     fn signalCanceledSyscall(thread: *Thread, t: *Threaded, awaitable: AwaitableId) bool {
++        // Embedded stream callbacks poll cancellation. Never deliver an OS
++        // signal into the containing app, even for an unadapted syscall path.
++        if (comptime berrry_embedded_ios) return false;
+         const status = thread.status.load(.monotonic);
+         if (status.awaitable != awaitable) {
+             // The thread has moved on and is working on something totally different.
+@@ -1649,7 +1653,7 @@
+         .disable_memory_mapping = options.disable_memory_mapping,
+     };
+ 
+-    if (posix.Sigaction != void) {
++    if (posix.Sigaction != void and !berrry_embedded_ios) {
+         // This causes sending `posix.SIG.IO` to thread to interrupt blocking
+         // syscalls, returning `posix.E.INTR`.
+         const act: posix.Sigaction = .{
+@@ -9579,7 +9583,103 @@
+     }
+ }
+ 
++// Berrry owns these descriptors exclusively while a callback runs. The host
++// restores status/SIGPIPE flags and never modifies process signal dispositions.
++fn berrryCancelled(_: ?*anyopaque) callconv(.c) c_int {
++    Thread.checkCancel() catch return 1;
++    // The outer CLI thread is not necessarily a Threaded task. Its host job
++    // still owns a latched cancellation flag, including final stderr writes.
++    const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++    if (std.c.dlsym(handle, "berrry_fx_job_cancelled")) |symbol| {
++        const cancelled: *const fn () callconv(.c) c_int = @ptrCast(@alignCast(symbol));
++        if (cancelled() != 0) return 1;
++    }
++    return 0;
++}
++const BerrryTransfer = *const fn (c_int, ?*anyopaque, usize, *usize,
++    *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
++fn berrryTransfer(comptime writing: bool, fd: c_int, buffer: []u8, count: *usize) c_int {
++    // Darwin RTLD_DEFAULT is -2. Resolve from the application, not a dependency.
++    const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++    const symbol = std.c.dlsym(handle, if (writing) "berrry_io_write" else "berrry_io_read") orelse return @intFromEnum(posix.E.NOSYS);
++    const transfer: BerrryTransfer = @ptrCast(@alignCast(symbol));
++    return transfer(fd, buffer.ptr, buffer.len, count, berrryCancelled, null);
++}
++fn berrryRead(file: File, buffers: []const []u8) File.ReadStreamingError!usize {
++    for (buffers) |buffer| {
++        if (buffer.len == 0) continue;
++        var count: usize = 0;
++        const result: posix.E = @enumFromInt(berrryTransfer(false, file.handle, buffer, &count));
++        return switch (result) {
++            .SUCCESS => if (count == 0) error.EndOfStream else count,
++            .CANCELED => error.Canceled,
++            .BADF, .INVAL => error.NotOpenForReading,
++            .ISDIR => error.IsDir,
++            .CONNRESET => error.ConnectionResetByPeer,
++            .NOTCONN => error.SocketUnconnected,
++            .NOMEM, .NOBUFS => error.SystemResources,
++            else => error.InputOutput,
++        };
++    }
++    return 0;
++}
++fn berrryWrite(file: File, header: []const u8, data: []const []const u8, splat: usize) File.Writer.Error!usize {
++    const buffer = windowsWriteBuffer(header, data, splat);
++    if (buffer.len == 0) return 0;
++    var count: usize = 0;
++    const result: posix.E = @enumFromInt(berrryTransfer(true, file.handle, @constCast(buffer), &count));
++    return switch (result) {
++        .SUCCESS => count,
++        .CANCELED => error.Canceled,
++        .BADF, .INVAL => error.NotOpenForWriting,
++        .PIPE => error.BrokenPipe,
++        .NOSPC => error.NoSpaceLeft,
++        .DQUOT => error.DiskQuota,
++        .FBIG => error.FileTooBig,
++        .ACCES, .PERM => error.AccessDenied,
++        else => error.InputOutput,
++    };
++}
++
++fn berrryNetRead(fd: net.Socket.Handle, buffers: [][]u8) net.Stream.Reader.Error!usize {
++    for (buffers) |buffer| {
++        if (buffer.len == 0) continue;
++        var count: usize = 0;
++        const result: posix.E = @enumFromInt(berrryTransfer(false, fd, buffer, &count));
++        return switch (result) {
++            .SUCCESS => count,
++            .CANCELED => error.Canceled,
++            .CONNRESET => error.ConnectionResetByPeer,
++            .NOTCONN, .PIPE => error.SocketUnconnected,
++            .TIMEDOUT => error.Timeout,
++            .NETDOWN => error.NetworkDown,
++            .NOMEM, .NOBUFS => error.SystemResources,
++            .ACCES, .PERM => error.AccessDenied,
++            else => error.Unexpected,
++        };
++    }
++    return 0;
++}
++fn berrryNetWrite(fd: net.Socket.Handle, header: []const u8, data: []const []const u8, splat: usize) net.Stream.Writer.Error!usize {
++    const buffer = windowsWriteBuffer(header, data, splat);
++    if (buffer.len == 0) return 0;
++    var count: usize = 0;
++    const result: posix.E = @enumFromInt(berrryTransfer(true, fd, @constCast(buffer), &count));
++    return switch (result) {
++        .SUCCESS => count,
++        .CANCELED => error.Canceled,
++        .CONNRESET => error.ConnectionResetByPeer,
++        .NOTCONN, .PIPE => error.SocketUnconnected,
++        .NETDOWN => error.NetworkDown,
++        .NETUNREACH => error.NetworkUnreachable,
++        .HOSTUNREACH => error.HostUnreachable,
++        .NOMEM, .NOBUFS => error.SystemResources,
++        else => error.Unexpected,
++    };
++}
++
+ fn fileReadStreaming(userdata: ?*anyopaque, file: File, data: []const []u8) File.ReadStreamingError!usize {
++    if (comptime berrry_embedded_ios) return berrryRead(file, data);
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+     _ = t;
+     if (is_windows) return fileReadStreamingWindows(file, data);
+@@ -10649,6 +10749,7 @@
+     data: []const []const u8,
+     splat: usize,
+ ) File.Writer.Error!usize {
++    if (comptime berrry_embedded_ios) return berrryWrite(file, header, data, splat);
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+     _ = t;
+ 
+@@ -11575,10 +11676,24 @@
+ fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+     if (timeout == .none) return;
++    if (comptime berrry_embedded_ios) return berrrySleep(t, timeout);
+     if (use_parking_sleep) return parking_sleep.sleep(timeout);
+     if (native_os == .wasi) return sleepWasi(t, timeout);
+     if (@TypeOf(posix.system.clock_nanosleep) != void) return sleepPosix(timeout);
+     return sleepNanosleep(t, timeout);
++}
++
++// Timer tasks must be cancellable without SIGIO: HTTP races cancel their
++// timeout branch after the network branch finishes.
++fn berrrySleep(t: *Threaded, timeout: Io.Timeout) Io.Cancelable!void {
++    const deadline = timeout.toTimestamp(t.io()) orelse return;
++    while (true) {
++        try Thread.checkCancel();
++        const remaining = deadline.durationFromNow(t.io()).raw.toNanoseconds();
++        if (remaining <= 0) return;
++        var interval = timestampToPosix(@min(remaining, 25 * std.time.ns_per_ms));
++        _ = posix.system.nanosleep(&interval, &interval);
++    }
+ }
+ 
+ fn sleepPosix(timeout: Io.Timeout) Io.Cancelable!void {
+@@ -12068,21 +12183,50 @@
+     }
+ }
+ 
++fn berrryConnect(fd: posix.socket_t, address: *const posix.sockaddr, length: posix.socklen_t, timeout: Io.Timeout, t: *Threaded) IpAddress.ConnectError!void {
++    const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++    const symbol = std.c.dlsym(handle, "berrry_io_connect") orelse return error.Unexpected;
++    const Connect = *const fn (c_int, *const posix.sockaddr, posix.socklen_t, f64,
++        *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
++    const connect_fn: Connect = @ptrCast(@alignCast(symbol));
++    const seconds: f64 = if (timeout.toDurationFromNow(t.io())) |duration|
++        @max(0, @as(f64, @floatFromInt(duration.raw.toNanoseconds())) / 1e9) else -1;
++    const result: posix.E = @enumFromInt(connect_fn(fd, address, length, seconds, berrryCancelled, null));
++    return switch (result) {
++        .SUCCESS => {},
++        .CANCELED => error.Canceled,
++        .TIMEDOUT => error.Timeout,
++        .ADDRNOTAVAIL => error.AddressUnavailable,
++        .AFNOSUPPORT => error.AddressFamilyUnsupported,
++        .CONNREFUSED => error.ConnectionRefused,
++        .CONNRESET => error.ConnectionResetByPeer,
++        .HOSTUNREACH => error.HostUnreachable,
++        .NETUNREACH => error.NetworkUnreachable,
++        .NETDOWN => error.NetworkDown,
++        .ACCES, .PERM => error.AccessDenied,
++        .NOMEM, .NOBUFS => error.SystemResources,
++        else => error.Unexpected,
++    };
++}
++
+ fn netConnectIpPosix(
+     userdata: ?*anyopaque,
+     address: *const IpAddress,
+     options: IpAddress.ConnectOptions,
+ ) IpAddress.ConnectError!net.Socket {
+     if (!have_networking) return error.NetworkDown;
+-    if (options.timeout != .none) @panic("TODO implement netConnectIpPosix with timeout");
++    if (!berrry_embedded_ios and options.timeout != .none) @panic("TODO implement netConnectIpPosix with timeout");
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+-    _ = t;
+     const family = posixAddressFamily(address);
+     const socket_fd = try openSocketPosix(family, .{ .mode = options.mode, .protocol = options.protocol });
+     errdefer closeFd(socket_fd);
+     var storage: PosixAddress = undefined;
+     var addr_len = addressToPosix(address, &storage);
+-    try posixConnect(socket_fd, &storage.any, addr_len);
++    if (comptime berrry_embedded_ios) {
++        try berrryConnect(socket_fd, &storage.any, addr_len, options.timeout, t);
++    } else {
++        try posixConnect(socket_fd, &storage.any, addr_len);
++    }
+     try posixGetSockName(socket_fd, &storage.any, &addr_len);
+     return .{ .handle = socket_fd, .address = addressFromPosix(&storage) };
+ }
+@@ -12138,7 +12282,31 @@
+     errdefer closeFd(socket_fd);
+     var storage: UnixAddress = undefined;
+     const addr_len = addressUnixToPosix(address, &storage);
+-    try posixConnectUnix(socket_fd, &storage.any, addr_len);
++    if (comptime berrry_embedded_ios) {
++        const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++        const symbol = std.c.dlsym(handle, "berrry_io_connect") orelse return error.Unexpected;
++        const Connect = *const fn (c_int, *const posix.sockaddr, posix.socklen_t, f64,
++            *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
++        const connect_fn: Connect = @ptrCast(@alignCast(symbol));
++        const result: posix.E = @enumFromInt(connect_fn(socket_fd, &storage.any, addr_len, -1, berrryCancelled, null));
++        switch (result) {
++            .SUCCESS => {},
++            .CANCELED => return error.Canceled,
++            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
++            .AGAIN, .INPROGRESS => return error.WouldBlock,
++            .ACCES => return error.AccessDenied,
++            .PERM => return error.PermissionDenied,
++            .LOOP => return error.SymLinkLoop,
++            .NOENT => return error.FileNotFound,
++            .NOTDIR => return error.NotDir,
++            .ROFS => return error.ReadOnlyFileSystem,
++            .NOMEM, .NOBUFS => return error.SystemResources,
++            .NETDOWN => return error.NetworkDown,
++            else => return error.Unexpected,
++        }
++    } else {
++        try posixConnectUnix(socket_fd, &storage.any, addr_len);
++    }
+     return socket_fd;
+ }
+ 
+@@ -12550,6 +12718,7 @@
+ }
+ 
+ fn netReadPosix(userdata: ?*anyopaque, fd: net.Socket.Handle, data: [][]u8) net.Stream.Reader.Error!usize {
++    if (comptime berrry_embedded_ios) return berrryNetRead(fd, data);
+     if (!have_networking) return error.NetworkDown;
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+     _ = t;
+@@ -13025,6 +13194,7 @@
+     data: []const []const u8,
+     splat: usize,
+ ) net.Stream.Writer.Error!usize {
++    if (comptime berrry_embedded_ios) return berrryNetWrite(fd, header, data, splat);
+     if (!have_networking) return error.NetworkDown;
+     const t: *Threaded = @ptrCast(@alignCast(userdata));
+     _ = t;
+@@ -13699,6 +13869,48 @@
+ 
+     if (native_os == .freebsd) {
+         // TODO use dnsres_getaddrinfo
++    }
++
++    if (comptime berrry_embedded_ios) {
++        // CFHost address resolution does not supply a canonical DNS name.
++        // Leave the optional canonical-name output absent, as libc does when
++        // addrinfo.canonname is null. Connection callers only need addresses.
++        const LookupFailure = net.HostName.LookupError || Io.QueueClosedError;
++        const Receiver = struct {
++            io: Io,
++            queue: *Io.Queue(HostName.LookupResult),
++            failure: ?LookupFailure = null,
++            fn receive(address: *const PosixAddress, _: posix.socklen_t, context: ?*anyopaque) callconv(.c) c_int {
++                const self: *@This() = @ptrCast(@alignCast(context));
++                self.queue.putOne(self.io, .{ .address = addressFromPosix(address) }) catch |err| {
++                    self.failure = err;
++                    return @intFromEnum(posix.E.CANCELED);
++                };
++                return 0;
++            }
++        };
++        var receiver: Receiver = .{ .io = t_io, .queue = resolved };
++        const Lookup = *const fn ([*]const u8, usize, c_int, u16,
++            *const fn (*const PosixAddress, posix.socklen_t, ?*anyopaque) callconv(.c) c_int,
++            ?*anyopaque, *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) callconv(.c) c_int;
++        const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++        const symbol = std.c.dlsym(handle, "berrry_dns_lookup") orelse return error.OptionUnsupported;
++        const lookup: Lookup = @ptrCast(@alignCast(symbol));
++        const family: c_int = if (options.family) |f| switch (f) {
++            .ip4 => posix.AF.INET,
++            .ip6 => posix.AF.INET6,
++        } else posix.AF.UNSPEC;
++        const result: posix.E = @enumFromInt(lookup(name.ptr, name.len, family, options.port,
++            Receiver.receive, &receiver, berrryCancelled, null));
++        if (receiver.failure) |err| return err;
++        return switch (result) {
++            .SUCCESS => {},
++            .CANCELED => error.Canceled,
++            .NOENT => error.UnknownHostName,
++            .NOMEM, .NOBUFS => error.SystemResources,
++            .NETDOWN => error.NetworkDown,
++            else => error.NameServerFailure,
++        };
+     }
+ 
+     if (is_darwin) {

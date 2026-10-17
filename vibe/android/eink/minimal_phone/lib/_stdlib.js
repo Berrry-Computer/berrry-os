@@ -1375,7 +1375,12 @@ function setAppTask(env, label) {
 // bogus sysfs 100) — the async getService handle is ready within a frame or two.
 function batteryLevel(env) {
   var last = env.cacheShared('_batLast');
-  if (!env.jni) return last != null ? last : null;
+  if (!env.jni) {
+    // Hosts without JNI (Kindle sysfs, iOS UIDevice) publish a real reading,
+    // or null when they have none.
+    var b = env.system && env.system.battery;
+    return typeof b === 'number' && b >= 0 && b <= 100 ? b : (last != null ? last : null);
+  }
 
   var h = env.cacheShared('_bmHandle');
   if (h == null || h < 0) {
@@ -1479,13 +1484,44 @@ function wrapText(ctx, text, maxW) {
   return out;
 }
 
+// Keep source offsets while wrapping, so drawing and caret placement agree.
+function _fieldVisualLines(ctx, env, text, width) {
+  var lines = [], start = 0, pos = 0, space = -1;
+  // Repeated words produce identical prefixes on many rows. Keep a bounded,
+  // per-call cache so font/layout changes can never reuse stale measurements.
+  var widths = Object.create(null), widthCount = 0;
+  function measuredWidth(value) {
+    if (typeof widths[value] === 'number') return widths[value];
+    var measured = ctx.measureText(value).width;
+    if (widthCount >= 256) { widths = Object.create(null); widthCount = 0; }
+    widths[value] = measured; widthCount++;
+    return measured;
+  }
+  while (pos < text.length) {
+    if (text[pos] === '\n') {
+      lines.push({start:start, end:pos, text:text.slice(start, pos)});
+      start = ++pos; space = -1; continue;
+    }
+    var next = textBoundary(env, text, pos, 1);
+    if (pos > start && measuredWidth(text.slice(start, next)) > width) {
+      var end = space > start ? space : pos;
+      lines.push({start:start, end:end, text:text.slice(start, end)});
+      start = pos = end; space = -1; continue;
+    }
+    if (text[pos] === ' ') space = next;
+    pos = next;
+  }
+  lines.push({start:start, end:pos, text:text.slice(start, pos)});
+  return lines;
+}
+
 // Height an auto-expanding (multiline) text field needs for `text` at width w.
 // Single-line fields stay at the base 48px. Caps growth at opts.maxLines.
 function textFieldHeight(ctx, text, w, opts) {
   if (!(opts && opts.multiline)) return 48;
   var lineH = FONT.body + 8;
   var maxLines = opts.maxLines || 6;
-  var lines = text ? wrapText(ctx, text, w - GAP * 2) : [];
+  var lines = text ? _fieldVisualLines(ctx, null, text, w - GAP * 2) : [];
   var n = Math.min(maxLines, Math.max(1, lines.length));
   return Math.max(48, n * lineH + 22);
 }
@@ -1504,7 +1540,49 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   }
 
   var display = text || '';
+  var selection = env.cache && env.cache('_fieldSelection:' + id);
+  var selected = focused && selection && selection.text === String(display) && display.length > 0;
+  var selectionRange = _fieldSelectionRange(String(display), selection && selection.range);
+  var drawSelectedLine = function(start, end, left, top, height) {
+    if (!selected || isPressed) {
+      if (isPressed) ctx.setColor('#FFFFFF');
+      ctx.fillText(display.slice(start,end), left, top); return;
+    }
+    var lo = Math.max(start, Math.min(end, selectionRange.start));
+    var hi = Math.max(lo, Math.min(end, selectionRange.end));
+    var prefix = display.slice(start,lo), middle = display.slice(lo,hi);
+    var mx = left + ctx.measureText(prefix).width, mw = ctx.measureText(middle).width;
+    ctx.setColor('#000000');
+    ctx.fillText(prefix,left,top);
+    ctx.fillRect(mx,top,mw,height);
+    ctx.setColor('#FFFFFF'); ctx.fillText(middle,mx,top);
+    ctx.setColor('#000000'); ctx.fillText(display.slice(hi,end),mx+mw,top);
+  };
   var placeholder = opts && opts.placeholder;
+  var cursorState = env.cache && env.cache('_fieldCursor:' + id);
+  var cursor = cursorState && cursorState.text === String(display) ? textBoundary(env, display, cursorState.index, 0) : display.length;
+  var layout = {text:String(display), lines:[]};
+  var saveLine = function(line, left, top, height, adjacent) {
+    // Only retain visible caret stops; long single-line values may be scrolled.
+    var lo = line.start, hi = line.end;
+    while (lo < hi) {
+      var mid = Math.floor((lo + hi) / 2);
+      if (left + ctx.measureText(display.slice(line.start, mid)).width < x + GAP) lo = mid + 1;
+      else hi = mid;
+    }
+    var at = textBoundary(env, display, lo, 0);
+    if (at > line.start) at = textBoundary(env, display, at, -1);
+    var points = [];
+    while (true) {
+      var px = left + ctx.measureText(display.slice(line.start, at)).width;
+      points.push({index:at, x:px});
+      if (at >= line.end || px > x + w - GAP) break;
+      at = textBoundary(env, display, at, 1);
+    }
+    var row = {y:top, h:height, points:points};
+    if (!adjacent) layout.lines.push(row);
+    return row;
+  };
 
   // Auto-expanding multiline path: wrap text and stack lines from the top.
   if (opts && opts.multiline) {
@@ -1512,24 +1590,54 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     var mMax = opts.maxLines || 6;
     var mH = ctx.measureText('M').height;
     var topPad = 11;
-    var lines = display ? wrapText(ctx, display, w - GAP * 2) : [];
-    if (lines.length > mMax) lines = lines.slice(lines.length - mMax);
+    var lines = _fieldVisualLines(ctx, env, String(display), w - GAP * 2);
+    var caretLine = 0;
+    for (var ci = 0; ci < lines.length; ci++) if (cursor >= lines[ci].start) caretLine = ci;
+    // Cache destinations on adjacent visual rows, including offscreen rows.
+    // Retain the desired x across short rows; horizontal edits reset it.
+    var preferredX = cursorState && cursorState.text === String(display) && typeof cursorState.preferredX === 'number'
+      ? cursorState.preferredX : ctx.measureText(display.slice(lines[caretLine].start, cursor)).width;
+    layout.vertical = {x:preferredX, up:cursor, down:cursor, cursor:cursor};
+    for (var direction = -1; direction <= 1; direction += 2) {
+      var targetLine = caretLine + direction;
+      if (targetLine < 0 || targetLine >= lines.length) continue;
+      var target = lines[targetLine], best = target.start, distance = Infinity;
+      for (var stop = target.start; stop <= target.end;) {
+        // At a soft wrap, the shared end offset belongs to the following row.
+        if (stop === target.end && targetLine + 1 < lines.length && lines[targetLine + 1].start === stop && stop > target.start) break;
+        var delta = Math.abs(ctx.measureText(display.slice(target.start, stop)).width - preferredX);
+        if (delta < distance) { best = stop; distance = delta; }
+        if (stop === target.end) break;
+        stop = textBoundary(env, display, stop, 1);
+      }
+      layout.vertical[direction < 0 ? 'up' : 'down'] = best;
+    }
+    var firstLine = focused ? Math.max(0, caretLine - mMax + 1) : 0;
+    // One adjacent row on each side lets continued edge dragging reveal text
+    // beyond the viewport without retaining every caret in a long document.
+    if (firstLine > 0) layout.above = saveLine(lines[firstLine - 1], x + GAP, y + topPad - mLineH, mLineH, true);
+    if (firstLine + mMax < lines.length) layout.below = saveLine(lines[firstLine + mMax], x + GAP, y + topPad + mMax * mLineH, mLineH, true);
+    lines = lines.slice(firstLine, firstLine + mMax);
+    caretLine -= firstLine;
     if (!display && placeholder && !focused) {
       ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
     } else {
       for (var li = 0; li < lines.length; li++) {
-        ctx.fillText(lines[li], x + GAP, y + topPad + li * mLineH);
+        drawSelectedLine(lines[li].start, lines[li].end, x + GAP, y + topPad + li * mLineH, mH);
+        saveLine(lines[li], x + GAP, y + topPad + li * mLineH, mLineH);
+        if (selected) ctx.setColor('#000000');
       }
     }
-    if (focused && !isPressed) {
+    if (focused && !isPressed && !selected) {
       if (Math.floor(Date.now() / 500) % 2 === 0) {
-        var last = lines.length ? lines[lines.length - 1] : '';
-        var cx = x + GAP + ctx.measureText(last).width + 1;
-        var cy = y + topPad + (lines.length ? lines.length - 1 : 0) * mLineH;
+        var prefix = display.slice(lines[caretLine].start, cursor);
+        var cx = x + GAP + ctx.measureText(prefix).width + 1;
+        var cy = y + topPad + caretLine * mLineH;
         ctx.fillRect(cx, cy, 2, mH);
       }
       env.timer(500 - (Date.now() % 500) + 10);
     }
+    if (env.cache) env.cache('_fieldLayout:' + id, layout);
     if (isPressed) ctx.setColor('#000000');
     registerHitZone(env, x, y, w, h, id);
     return (id && env.input.hit === id) || tapped(env, x, y, w, h);
@@ -1546,37 +1654,45 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     ctx.fillText(placeholder, x + GAP, textY);
   } else {
     var dw = ctx.measureText(display).width;
-    var off = focused ? Math.max(0, dw - iw) : 0;
-    ctx.fillText(display, x + GAP - off, textY);
-    if (focused && !isPressed) {
+    var cw = ctx.measureText(display.slice(0, cursor)).width;
+    var off = focused ? Math.max(0, cw - iw + 3) : 0;
+    drawSelectedLine(0, display.length, x + GAP - off, textY, tm.height);
+    saveLine({start:0, end:display.length}, x + GAP - off, textY, tm.height);
+    if (selected) ctx.setColor('#000000');
+    if (focused && !isPressed && !selected) {
       if (Math.floor(Date.now() / 500) % 2 === 0) {
-        ctx.fillRect(x + GAP + (dw - off) + 1, textY, 2, tm.height);
+        ctx.fillRect(x + GAP + (cw - off) + 1, textY, 2, tm.height);
       }
       env.timer(500 - (Date.now() % 500) + 10);
     }
   }
   ctx.unclip();
+  if (env.cache) env.cache('_fieldLayout:' + id, layout);
 
   if (isPressed) ctx.setColor('#000000');
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
 }
 
-function _fieldFilterValue(prev, raw, filter, opts) {
+function _fieldFilterValue(prev, raw, filter, opts, env) {
   prev = String(prev == null ? '' : prev);
   raw = String(raw == null ? '' : raw);
+  if (opts && opts.multiline) raw = raw.replace(/\r\n/g, '\n');
   var next = prev;
-  for (var i = 0; i < raw.length; i++) {
-    var ch = raw[i];
+  for (var i = 0; i < raw.length;) {
+    var end = textBoundary(env, raw, i, 1);
+    var ch = raw.slice(i, end);
+    i = end;
+    var beforeCharacter = next;
     if (ch === '\x7f' || ch === '\b') {
-      next = next.slice(0, -1);
+      next = next.slice(0, textBoundary(env, next, next.length, -1));
       continue;
     }
     if (ch < ' ' && !(opts && opts.multiline && ch === '\n')) continue;
     var candidate = next + ch;
     if (typeof filter === 'function') {
       candidate = filter(candidate, next, ch, opts || {});
-      if (candidate != null) next = String(candidate);
+      if (candidate != null && !(opts && opts.maxLen && String(candidate).length > opts.maxLen)) next = String(candidate);
       continue;
     }
     if (filter === 'integer') {
@@ -1598,7 +1714,7 @@ function _fieldFilterValue(prev, raw, filter, opts) {
     } else {
       next += ch;
     }
-    if (opts && opts.maxLen && next.length > opts.maxLen) next = next.slice(0, opts.maxLen);
+    if (opts && opts.maxLen && next.length > opts.maxLen) next = beforeCharacter;
   }
   return next;
 }
@@ -1612,6 +1728,107 @@ function _fieldFilterValue(prev, raw, filter, opts) {
 //
 // The rect is only known at draw time, so inputField stashes the last one it
 // drew in env.cache; that is what the outside-tap test reads here.
+// Indices remain UTF-16 offsets, matching JS strings. Native hosts may provide
+// full grapheme boundaries; the fallback at least keeps surrogate pairs intact.
+function textBoundary(env, text, index, direction) {
+  text = String(text);
+  index = Math.max(0, Math.min(text.length, Math.floor(index) || 0));
+  if (env && env.text && env.text.boundary) {
+    var nativeIndex = env.text.boundary(text, index, direction);
+    if (typeof nativeIndex === 'number' && nativeIndex >= 0 && nativeIndex <= text.length) return nativeIndex;
+  }
+  if (direction < 0 && index > 0) index--;
+  else if (direction > 0 && index < text.length) {
+    var high = text.charCodeAt(index++);
+    if (high >= 0xd800 && high <= 0xdbff && index < text.length && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff) index++;
+    return index;
+  }
+  if (index > 0 && index < text.length && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff && text.charCodeAt(index-1) >= 0xd800 && text.charCodeAt(index-1) <= 0xdbff) index--;
+  return index;
+}
+
+// Insert at a UTF-16 grapheme boundary without filtering away the existing suffix.
+function textWordRange(env, text, index) {
+  if (!text.length) return null;
+  index = textBoundary(env, text, Math.min(index, text.length - 1), 0);
+  if (env.text && env.text.wordRange) {
+    var range = env.text.wordRange(text,index);
+    if (range && typeof range.start === 'number' && typeof range.end === 'number' &&
+        range.start >= 0 && range.end > range.start && range.end <= text.length) {
+      return {start:textBoundary(env,text,range.start,0), end:textBoundary(env,text,range.end,0)};
+    }
+  }
+  // Older hosts select a non-whitespace run, preserving grapheme boundaries.
+  var start = index, end = textBoundary(env,text,index,1);
+  if (!/\s/.test(text.slice(start,end))) {
+    while (start > 0) {
+      var previous = textBoundary(env,text,start,-1);
+      if (/\s/.test(text.slice(previous,start))) break;
+      start = previous;
+    }
+    while (end < text.length) {
+      var next = textBoundary(env,text,end,1);
+      if (/\s/.test(text.slice(end,next))) break;
+      end = next;
+    }
+  }
+  return {start:start,end:end};
+}
+function _fieldSelectionRange(text, selected) {
+  return selected && typeof selected === 'object' ? selected : {start:0, end:text.length, anchor:0};
+}
+function _fieldEditValue(text, cursor, selected, raw, filter, opts, env) {
+  raw = String(raw).replace(/\r\n?/g, opts.multiline ? '\n' : '');
+  for (var i = 0; i < raw.length;) {
+    var end = textBoundary(env, raw, i, 1), ch = raw.slice(i, end); i = end;
+    if (ch === '\b' || ch === '\x7f') {
+      var range = _fieldSelectionRange(text, selected);
+      var previous = selected ? range.start : textBoundary(env, text, cursor, -1);
+      text = text.slice(0, previous) + text.slice(selected ? range.end : cursor);
+      cursor = previous; selected = false; continue;
+    }
+    if (ch < ' ' && !(opts.multiline && ch === '\n')) continue;
+    var range = _fieldSelectionRange(text, selected);
+    var base = selected ? text.slice(0, range.start) + text.slice(range.end) : text, at = selected ? range.start : cursor;
+    var candidate = base.slice(0, at) + ch + base.slice(at);
+    if (opts.maxLen && candidate.length > opts.maxLen) continue;
+    if (typeof filter === 'function') {
+      var result = filter(candidate, base, ch, opts);
+      if (result == null || (opts.maxLen && String(result).length > opts.maxLen)) continue;
+      candidate = String(result);
+    } else {
+      // Validate the complete number, including the suffix, without rebuilding it.
+      if (['integer', 'decimal', 'number', 'money', 'phone'].indexOf(filter) >= 0 && /[\r\n]/.test(candidate)) continue;
+      if (filter === 'integer' && !/^-?[0-9]*$/.test(candidate)) continue;
+      if ((filter === 'decimal' || filter === 'number') && !/^-?[0-9]*(?:\.[0-9]*)?$/.test(candidate)) continue;
+      if (filter === 'money' && !/^[0-9]*(?:\.[0-9]{0,2})?$/.test(candidate)) continue;
+      if (filter === 'phone' && !/^[0-9+() -]*$/.test(candidate)) continue;
+    }
+    text = candidate; cursor = textBoundary(env, text, Math.min(text.length, at + ch.length), 0); selected = false;
+  }
+  return {text:text, cursor:cursor, selected:selected};
+}
+
+function _fieldPositionFromLayout(layout, x, y, extendBeyondViewport) {
+  var row = layout.lines[0];
+  for (var li = 0; li < layout.lines.length; li++) {
+    if (y >= layout.lines[li].y) row = layout.lines[li];
+  }
+  if (extendBeyondViewport) {
+    var first = layout.lines[0], last = layout.lines[layout.lines.length - 1];
+    if (y < first.y && layout.above) row = layout.above;
+    else if (y >= last.y + last.h && layout.below) row = layout.below;
+  }
+  var nearest = row.points[0], wordIndex = nearest.index;
+  for (var pi = 1; pi < row.points.length; pi++) {
+    if (Math.abs(row.points[pi].x - x) < Math.abs(nearest.x - x)) nearest = row.points[pi];
+  }
+  for (var wi = 0; wi + 1 < row.points.length; wi++) {
+    if (row.points[wi].x <= x) wordIndex = row.points[wi].index;
+  }
+  return {index:nearest.index, wordIndex:wordIndex};
+}
+
 function fieldInput(env, state, key, opts) {
   opts = opts || {};
   var id = opts.id || key;
@@ -1623,6 +1840,22 @@ function fieldInput(env, state, key, opts) {
 
   if (state[key] == null) state[key] = '';
   var before = String(state[key]);
+  var selectionKey = '_fieldSelection:' + id;
+  var selection = env.cache && env.cache(selectionKey);
+  var selected = selection && selection.text === before && before.length ? (selection.range || true) : false;
+  var wasSelected = selected;
+  var cursorKey = '_fieldCursor:' + id;
+  var cursorState = env.cache && env.cache(cursorKey);
+  var cursor = cursorState && cursorState.text === before ? textBoundary(env, before, cursorState.index, 0) : before.length;
+  var oldCursor = cursor;
+  var verticalX = cursorState && cursorState.text === before ? cursorState.preferredX : null;
+  var historyKey = '_fieldHistory:' + id;
+  var policy = JSON.stringify([String(opts.filter || 'text'), opts.maxLen || null, !!opts.multiline]);
+  var history = env.cache && env.cache(historyKey);
+  if (!history || history.current !== before || history.policy !== policy) {
+    history = {current:before, policy:policy, undo:[], redo:[]};
+  }
+  var historyAction = false;
   var forcedFocus = opts.focused === true;
   var focused = forcedFocus || state[focusKey] === focusValue;
   // Focus can move below (tap in, tap out, Escape); remember where it started
@@ -1636,7 +1869,46 @@ function fieldInput(env, state, key, opts) {
     !keyboardHit && !(touch.x >= x && touch.x < x + w && touch.y >= y && touch.y < y + h);
   var submitted = false;
 
-  if (input.hit === id) {
+  var drag = input.drag || {};
+  var dragKey = '_fieldDragSelection:' + id;
+  var dragging = drag.active || drag.ended;
+  var dragLayout = env.cache && env.cache('_fieldLayout:' + id);
+  var dragOriginInside = hasRect && drag.startX >= x && drag.startX < x + w && drag.startY >= y && drag.startY < y + h;
+  if (!dragging && env.cache) env.cache(dragKey, null);
+  var dragSelection = env.cache && env.cache(dragKey);
+  var continuingDrag = dragSelection && dragSelection.text === before && dragSelection.x === drag.startX && dragSelection.y === drag.startY;
+  if (dragging && focused && (selected || continuingDrag) && dragOriginInside && dragLayout && dragLayout.text === before && dragLayout.lines.length) {
+    var origin = continuingDrag ? dragSelection : null;
+    if (!origin || origin.text !== before || origin.x !== drag.startX || origin.y !== drag.startY) {
+      var originalRange = _fieldSelectionRange(before,selected);
+      origin = {text:before,x:drag.startX,y:drag.startY,start:originalRange.start,end:originalRange.end};
+    }
+    cursor = _fieldPositionFromLayout(dragLayout,drag.x,drag.y,true).index;
+    var dragAnchor = cursor < origin.start ? origin.end : origin.start;
+    selected = cursor === dragAnchor ? false : {start:Math.min(cursor,dragAnchor),end:Math.max(cursor,dragAnchor),anchor:dragAnchor};
+    verticalX = null;
+    if (env.text && env.text.repeatDrag) {
+      var firstDragRow = dragLayout.lines[0], lastDragRow = dragLayout.lines[dragLayout.lines.length - 1];
+      var atScrollableEdge = (drag.y < firstDragRow.y && dragLayout.above) ||
+        (drag.y >= lastDragRow.y + lastDragRow.h && dragLayout.below);
+      env.text.repeatDrag(!drag.ended && atScrollableEdge ? 120 : 0);
+    }
+    if (env.cache) env.cache(dragKey,drag.ended ? null : origin);
+  } else if (input.hit === id) {
+    verticalX = null;
+    selected = false;
+    var wordIndex = cursor;
+    var layout = env.cache && env.cache('_fieldLayout:' + id);
+    if (touch.active && layout && layout.text === before && layout.lines.length) {
+      var position = _fieldPositionFromLayout(layout, touch.x, touch.y);
+      cursor = position.index;
+      wordIndex = position.wordIndex;
+    }
+    if (touch.type === 'hold' && before.length) {
+      var word = textWordRange(env,before,wordIndex);
+      selected = {start:word.start,end:word.end,anchor:word.start};
+      cursor = word.end;
+    }
     state[focusKey] = focusValue;
     focused = true;
     if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
@@ -1650,8 +1922,73 @@ function fieldInput(env, state, key, opts) {
     if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
     var keyName = input.key;
     var rawInput = input.rawText || input.text || '';
-    if (keyName === 'Backspace' && !rawInput) {
-      state[key] = before.slice(0, -1);
+    if (rawInput || (keyName && keyName !== 'ArrowUp' && keyName !== 'ArrowDown' && keyName !== 'SelectUp' && keyName !== 'SelectDown' && keyName !== 'Copy')) verticalX = null;
+    if (keyName === 'Undo' || keyName === 'Redo') {
+      historyAction = true;
+      var source = keyName === 'Undo' ? history.undo : history.redo;
+      var target = keyName === 'Undo' ? history.redo : history.undo;
+      if (source.length) {
+        target.push({text:before, selected:selected, cursor:cursor});
+        var restored = source.pop();
+        state[key] = restored.text;
+        selected = restored.selected;
+        cursor = restored.cursor == null ? restored.text.length : restored.cursor;
+      }
+    } else if (keyName === 'SelectAll') {
+      selected = before.length > 0; cursor = before.length;
+    } else if (keyName === 'Copy' || keyName === 'Cut') {
+      if (selected && env.clipboard && env.clipboard.set) {
+        var range = _fieldSelectionRange(before, selected);
+        var copied = env.clipboard.set(before.slice(range.start, range.end));
+        if (keyName === 'Cut' && copied !== false) { state[key] = before.slice(0, range.start) + before.slice(range.end); selected = false; cursor = range.start; }
+      }
+    } else if (keyName === 'Paste') {
+      var pasted = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+      if (typeof pasted === 'string' && pasted.length) {
+        var edit = _fieldEditValue(before, cursor, selected, pasted, opts.filter || 'text', opts, env);
+        state[key] = edit.text; cursor = edit.cursor; selected = edit.selected;
+      }
+    } else if (keyName === 'Backspace' && !rawInput) {
+      var range = _fieldSelectionRange(before, selected);
+      var previous = selected ? range.start : textBoundary(env, before, cursor, -1);
+      state[key] = before.slice(0, previous) + before.slice(selected ? range.end : cursor);
+      cursor = previous; selected = false;
+    } else if (keyName === 'Delete') {
+      var range = _fieldSelectionRange(before, selected);
+      state[key] = selected ? before.slice(0, range.start) + before.slice(range.end) : before.slice(0, cursor) + before.slice(textBoundary(env, before, cursor, 1));
+      if (selected) cursor = range.start;
+      selected = false;
+    } else if (keyName === 'SelectLeft' || keyName === 'SelectRight' || keyName === 'SelectHome' || keyName === 'SelectEnd') {
+      var anchor = selected ? _fieldSelectionRange(before, selected).anchor : cursor;
+      cursor = keyName === 'SelectHome' ? 0 : keyName === 'SelectEnd' ? before.length : textBoundary(env, before, cursor, keyName === 'SelectLeft' ? -1 : 1);
+      selected = cursor === anchor ? false : {start:Math.min(anchor,cursor), end:Math.max(anchor,cursor), anchor:anchor};
+    } else if (keyName === 'ArrowLeft' || keyName === 'ArrowRight') {
+      var range = _fieldSelectionRange(before, selected);
+      cursor = selected ? (keyName === 'ArrowLeft' ? range.start : range.end) : textBoundary(env, before, cursor, keyName === 'ArrowLeft' ? -1 : 1);
+      selected = false;
+    } else if ((keyName === 'SelectUp' || keyName === 'SelectDown') && opts.multiline) {
+      var navigation = env.cache && env.cache('_fieldLayout:' + id);
+      if (navigation && navigation.text === before && navigation.vertical && navigation.vertical.cursor === cursor) {
+        var anchor = selected ? _fieldSelectionRange(before, selected).anchor : cursor;
+        cursor = navigation.vertical[keyName === 'SelectUp' ? 'up' : 'down'];
+        verticalX = navigation.vertical.x;
+        selected = cursor === anchor ? false : {start:Math.min(anchor,cursor), end:Math.max(anchor,cursor), anchor:anchor};
+      }
+    } else if ((keyName === 'ArrowUp' || keyName === 'ArrowDown') && opts.multiline) {
+      var navigation = env.cache && env.cache('_fieldLayout:' + id);
+      if (selected) {
+        var range = _fieldSelectionRange(before, selected);
+        cursor = keyName === 'ArrowUp' ? range.start : range.end;
+      } else if (navigation && navigation.text === before && navigation.vertical && navigation.vertical.cursor === cursor) {
+        cursor = navigation.vertical[keyName === 'ArrowUp' ? 'up' : 'down'];
+        verticalX = navigation.vertical.x;
+      }
+      selected = false;
+    } else if (keyName === 'Home' || keyName === 'End') {
+      cursor = keyName === 'Home' ? 0 : before.length; selected = false;
+    } else if (keyName === 'Enter' && opts.multiline && !opts.submitOnEnter) {
+      var edit = _fieldEditValue(before, cursor, selected, '\n', opts.filter || 'text', opts, env);
+      state[key] = edit.text; cursor = edit.cursor; selected = edit.selected;
     } else if (keyName === 'Enter') {
       submitted = true;
       if (opts.hideOnSubmit) {
@@ -1666,12 +2003,32 @@ function fieldInput(env, state, key, opts) {
     } else {
       var raw = rawInput;
       if (!raw && keyName && keyName.length === 1) raw = keyName;
-      if (raw) state[key] = _fieldFilterValue(before, raw, opts.filter || 'text', opts);
+      if (raw) {
+        var edit = _fieldEditValue(before, cursor, selected, raw, opts.filter || 'text', opts, env);
+        state[key] = edit.text; cursor = edit.cursor; selected = edit.selected;
+      }
     }
   }
 
+  if (!focused) { selected = false; verticalX = null; }
+  if (env.cache) env.cache(selectionKey, selected ? {text:String(state[key]), range:typeof selected === 'object' ? selected : null} : null);
   var after = String(state[key] == null ? '' : state[key]);
+  cursor = textBoundary(env, after, cursor, 0);
+  if (env.cache) env.cache(cursorKey, {text:after, index:cursor, preferredX:verticalX});
   var changed = after !== before;
+  if (changed) {
+    if (!historyAction) {
+      history.undo.push({text:before, selected:wasSelected, cursor:oldCursor});
+      history.redo = [];
+    }
+    history.current = after;
+    var retained = function(stack) { return stack.reduce(function(n, entry) { return n + entry.text.length; }, 0); };
+    while (history.undo.length + history.redo.length > 50 || retained(history.undo) + retained(history.redo) > 1048576) {
+      if (history.undo.length) history.undo.shift();
+      else history.redo.shift();
+    }
+  }
+  if (env.cache) env.cache(historyKey, history);
   // A focused field consumes keystrokes whether or not they alter the text --
   // Escape, a rejected character, Backspace on an empty value. Under bubbling
   // that must still count as handled, or the key reaches the parent and (say)
@@ -1682,7 +2039,7 @@ function fieldInput(env, state, key, opts) {
     value: after,
     focused: focused,
     changed: changed,
-    repaint: changed || submitted || focusMoved,
+    repaint: changed || submitted || focusMoved || selected !== wasSelected || cursor !== oldCursor,
     handled: changed || submitted || focused,
     submitted: submitted
   };

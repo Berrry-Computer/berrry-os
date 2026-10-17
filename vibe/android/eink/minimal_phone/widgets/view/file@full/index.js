@@ -22,6 +22,10 @@ module.exports = {
       var cachedPages = env.cache && env.cache('_filePages');
       var totalPages = cachedPages ? Math.max(1, cachedPages) : Infinity;
       var input = env.input || {};
+      if (input.hit === 'file_export' && env.documents) {
+        s.exportError = env.documents.export(s.path) ? '' : 'Could not export this file';
+        return true;
+      }
       var before = s.page || 0;
       var page = before;
       var handled = false;
@@ -54,8 +58,19 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, path);
+    var y = drawHeader(ctx, env, env.documents ? (path.split('/').pop() || 'File') : path);
     y += GAP;
+    if (env.documents) {
+      ctx.setFont(FONT.body);
+      var exportH = uiTouchSize(env, 60, { min: 56, max: 78 });
+      drawButton(ctx, env, 'Export', PAD, y, W - PAD * 2, exportH, 'file_export');
+      y += exportH + GAP;
+      if (s.exportError) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(s.exportError, PAD, y);
+        y += ctx.measureText('M').height + GAP;
+      }
+    }
 
     ctx.setFont(FONT.small);
     var lineM = ctx.measureText('M');

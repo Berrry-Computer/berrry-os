@@ -1,0 +1,506 @@
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -489,208 +489,20 @@
+  * Kick off a subshell to evaluate a tree.
+  */
+ 
+-STATIC int
+-evalsubshell(union node *n, int flags)
+-{
+-	struct job *jp = NULL;
+-	int backgnd = (n->type == NBACKGND);
+-	int status;
+-
+-	errlinno = lineno = n->nredir.linno;
+-	if (funcline)
+-		lineno -= funcline - 1;
+-
+-	expredir(n->nredir.redirect);
+-	INTOFF;
+-	// iOS: experimental, try without fork here:
+-	if ((!backgnd && flags & EV_EXIT && !have_traps()) || TARGET_OS_IPHONE) {
+-		forkreset();
+-		goto nofork;
+-	}
+-	jp = makejob(n, 1);
+-	if (forkshell(jp, n, backgnd) == 0) {
+-		flags |= EV_EXIT;
+-		if (backgnd)
+-			flags &=~ EV_TESTED;
+-nofork:
+-		INTON;
+-		redirect(n->nredir.redirect, 0);
+-#if !TARGET_OS_IPHONE
+-		evaltreenr(n->nredir.n, flags;
+-#else
+-		evaltree(n->nredir.n, flags);
+-		exitstatus = ios_getCommandStatus();
+-#endif
+-		/* never returns */
+-	}
+-	status = 0;
+-	if (! backgnd)
+-		status = waitforjob(jp);
+-	INTON;
+-	return status;
+-}
+-
+-
+-
+-/*
+- * Compute the names of the files in a redirection list.
+- */
+-
+-STATIC void
+-expredir(union node *n)
+-{
+-	union node *redir;
+-
+-	for (redir = n ; redir ; redir = redir->nfile.next) {
+-		struct arglist fn;
+-		fn.lastp = &fn.list;
+-		switch (redir->type) {
+-		case NFROMTO:
+-		case NFROM:
+-		case NTO:
+-		case NCLOBBER:
+-		case NAPPEND:
+-			expandarg(redir->nfile.fname, &fn, EXP_TILDE | EXP_REDIR);
+-			redir->nfile.expfname = fn.list->text;
+-			break;
+-		case NFROMFD:
+-		case NTOFD:
+-			if (redir->ndup.vname) {
+-				expandarg(redir->ndup.vname, &fn, EXP_TILDE | EXP_REDIR);
+-				fixredir(redir, fn.list->text, 1);
+-			}
+-			break;
+-		}
+-	}
+-}
+-
+-
+-
+-/*
+- * Evaluate a pipeline.  All the processes in the pipeline are children
+- * of the process creating the pipeline.  (This differs from some versions
+- * of the shell, which make the last process in a pipeline the parent
+- * of all the rest.)
+- */
+-
+-STATIC int
+-evalpipe(union node *n, int flags)
+-{
+-	struct job *jp;
+-	struct nodelist *lp;
+-	int pipelen;
+-	int prevfd;
+-	int pip[2];
+-	int status = 0;
+-
+-	TRACE(("evalpipe(0x%lx) called\n", (long)n));
+-	pipelen = 0;
+-	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next)
+-		pipelen++;
+-#if !TARGET_OS_IPHONE
+-	flags |= EV_EXIT;
+-	INTOFF;
+-	jp = makejob(n, pipelen);
+-	prevfd = -1;
+-	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next) {
+-		prehash(lp->n);
+-		pip[1] = -1;
+-		if (lp->next) {
+-			if (pipe(pip) < 0) {
+-				close(prevfd);
+-				sh_error("Pipe call failed");
+-			}
+-		}
+-		if (forkshell(jp, lp->n, n->npipe.backgnd) == 0) {
+-			INTON;
+-			if (pip[1] >= 0) {
+-				close(pip[0]);
+-			}
+-			if (prevfd > 0) {
+-				dup2(prevfd, 0);
+-				close(prevfd);
+-			}
+-			if (pip[1] > 1) {
+-				dup2(pip[1], 1);
+-				close(pip[1]);
+-			}
+-			evaltreenr(lp->n, flags);
+-			/* never returns */
+-		}
+-		if (prevfd >= 0)
+-			close(prevfd);
+-		prevfd = pip[0];
+-		close(pip[1]);
+-	}
+-	if (n->npipe.backgnd == 0) {
+-		status = waitforjob(jp);
+-		TRACE(("evalpipe:  job done exit status %d\n", status));
+-	}
+-	INTON;
+-#else
+-	// iOS: I need to go through the pipes in reverse order. 
+-	// So I store them in an array:
+-	struct nodelist **lplist = malloc(pipelen * sizeof(struct nodelist*));
+-	int i  = 0; 
+-	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next) {
+-		lplist[i] = lp;
+-		i++;
+-	}
+-	flags &= ~EV_EXIT; // do not exit after each command
+-	// Try: call all commands, but wait for last one in the pipe. 
+-	// Question is: how? make evaltree return pid, wait for all pid? 
+-	int pid = ios_fork();
+-	for (int j = pipelen - 1; j >= 1; j--) {
+-		if (pipe(pip) < 0) {
+-			sh_error("Pipe call failed");
+-		}
+-		// Create stdin for the command:
+-		ios_dup2(pip[0], STDIN_FILENO); // sets child_stdin
+-		evaltree(lplist[j]->n, flags | EV_NOFORK); // starts command with child_stdin -> thread_stdin
+-		// Create stdout for the next command:
+-		ios_dup2(pip[1], STDOUT_FILENO);
+-	}
+-	// j == 0, special case (no need to call dup2):
+-	evaltree(lplist[0]->n, flags | EV_NOFORK); // start the first command and wait for it to finish
+-	// Now wait for the last command at the end of the pipe to finish:
+-	ios_waitpid(pid); 
+-	ios_stopInteractive(); 
+-	status = ios_getCommandStatus();
+-	free(lplist);
+-#endif
+-	return status;
+-}
+-
+-
+-
+-/*
+- * Execute a command inside back quotes.  If it's a builtin command, we
+- * want to save its output in a block obtained from malloc.  Otherwise
+- * we fork off a subprocess and get the output of the command via a pipe.
+- * Should be called with interrupts off.
+- */
+-
+-void
+-evalbackcmd(union node *n, struct backcmd *result)
+-{
+-	int pip[2];
+-	struct job *jp;
+-
+-	result->fd = -1;
+-	result->buf = NULL;
+-	result->nleft = 0;
+-	result->jp = NULL;
+-	if (n == NULL) {
+-		goto out;
+-	}
+-
+ #if TARGET_OS_IPHONE
++/* In-process child scope shared by $(...) and foreground ( ... ) groups. */
++static int berrry_eval_isolated(union node *n, int flags,
++                               union node *redirs, int capture_output)
++{
+     // This port evaluates substitutions synchronously. A pipe can fill before
+     // expansion starts reading, so spool to an anonymous seekable file.
+-    FILE *capture = tmpfile();
+-    if (!capture)
++    FILE *capture = capture_output ? tmpfile() : NULL;
++    if (capture_output && !capture)
+         sh_error("Cannot capture command substitution");
++    FILE *saved_stdin = thread_stdin;
+     FILE *saved_stdout = thread_stdout;
++    FILE *saved_stderr = thread_stderr;
++    struct redirtab *saved_redirs = pushredir(NULL);
+     struct jmploc *saved_handler = handler;
+     struct jmploc capture_handler;
+     struct localvar_list *volatile variable_scope = NULL;
+@@ -725,9 +537,16 @@
+         savestatus = -1;
+         evalskip = 0;
+         loopnest = 0;
+-        thread_stdout = capture;
+-        ifsfree();
+-        evaltree(n, 0);
++        if (capture) thread_stdout = capture;
++        if (redirs) {
++            expredir(redirs);
++            pushredir(redirs);
++            redirect(redirs, REDIR_PUSH);
++            FILE *unused_in = NULL, *unused_out = NULL, *unused_err = NULL;
++            ios_activateChildStreams(&unused_in, &unused_out, &unused_err);
++        }
++        if (capture_output) ifsfree();
++        evaltree(n, flags & EV_TESTED);
+     }
+     unwindfiles(saved_parsefile);
+     int child_status = raised && exception == EXEXIT && savestatus >= 0
+@@ -737,7 +556,26 @@
+     unwindfiles(saved_parsefile);
+     berrry_alias_restore(alias_scope);
+     int was_cancelled = cancelled && cancelled();
++    /* Consume partially prepared redirections on errors, then release only
++       streams owned by this scope (duplication can alias stdout and stderr). */
++    FILE *unused_in = NULL, *unused_out = NULL, *unused_err = NULL;
++    ios_activateChildStreams(&unused_in, &unused_out, &unused_err);
++    FILE *streams[] = {thread_stdin, thread_stdout, thread_stderr,
++                       unused_in, unused_out, unused_err};
++    fflush(thread_stdout);
++    if (thread_stderr != thread_stdout) fflush(thread_stderr);
++    thread_stdin = saved_stdin;
+     thread_stdout = saved_stdout;
++    thread_stderr = saved_stderr;
++    for (int i = 0; i < 6; ++i) {
++        FILE *stream = streams[i];
++        if (!stream || stream == saved_stdin || stream == saved_stdout ||
++            stream == saved_stderr || stream == capture) continue;
++        int seen = 0;
++        for (int j = 0; j < i; ++j) if (streams[j] == stream) seen = 1;
++        if (!seen) fclose(stream);
++    }
++    unwindredir(saved_redirs);
+     handler = saved_handler;
+     if (started) berrry_restore_exit_trap(saved_trap, saved_trap_count);
+     int directory_error = berrry_directory_restore(directory_scope);
+@@ -751,19 +589,20 @@
+     loopnest = saved_loopnest;
+     suppressint = saved_suppress;
+     if (!started && raised) {
+-        fclose(capture);
++        if (capture) fclose(capture);
+         longjmp(handler->loc, 1);
+     }
+     exception = saved_exception;
+     exitstatus = was_cancelled ? 130 : child_status;
+     if (was_cancelled) {
+-        fclose(capture);
++        if (capture) fclose(capture);
+         exraise(EXEXIT);
+     }
+     if (directory_error) {
+-        fclose(capture);
++        if (capture) fclose(capture);
+         sh_error("Cannot restore substitution directory");
+     }
++    if (!capture_output) return exitstatus;
+     int failed = fflush(capture) != 0;
+     if (!failed && fseek(capture, 0, SEEK_SET) != 0)
+         failed = 1;
+@@ -771,7 +610,212 @@
+     fclose(capture);
+     if (fd < 0)
+         sh_error("Cannot read command substitution");
+-    result->fd = fd;
++    return fd;
++}
++#endif
++
++STATIC int
++evalsubshell(union node *n, int flags)
++{
++	struct job *jp = NULL;
++	int backgnd = (n->type == NBACKGND);
++	int status;
++#if TARGET_OS_IPHONE
++    if (!backgnd)
++        return berrry_eval_isolated(n->nredir.n, flags, n->nredir.redirect, 0);
++#endif
++
++
++	errlinno = lineno = n->nredir.linno;
++	if (funcline)
++		lineno -= funcline - 1;
++
++	expredir(n->nredir.redirect);
++	INTOFF;
++	// iOS: experimental, try without fork here:
++	if ((!backgnd && flags & EV_EXIT && !have_traps()) || TARGET_OS_IPHONE) {
++		forkreset();
++		goto nofork;
++	}
++	jp = makejob(n, 1);
++	if (forkshell(jp, n, backgnd) == 0) {
++		flags |= EV_EXIT;
++		if (backgnd)
++			flags &=~ EV_TESTED;
++nofork:
++		INTON;
++		redirect(n->nredir.redirect, 0);
++#if !TARGET_OS_IPHONE
++		evaltreenr(n->nredir.n, flags;
++#else
++		evaltree(n->nredir.n, flags);
++		exitstatus = ios_getCommandStatus();
++#endif
++		/* never returns */
++	}
++	status = 0;
++	if (! backgnd)
++		status = waitforjob(jp);
++	INTON;
++	return status;
++}
++
++
++
++/*
++ * Compute the names of the files in a redirection list.
++ */
++
++STATIC void
++expredir(union node *n)
++{
++	union node *redir;
++
++	for (redir = n ; redir ; redir = redir->nfile.next) {
++		struct arglist fn;
++		fn.lastp = &fn.list;
++		switch (redir->type) {
++		case NFROMTO:
++		case NFROM:
++		case NTO:
++		case NCLOBBER:
++		case NAPPEND:
++			expandarg(redir->nfile.fname, &fn, EXP_TILDE | EXP_REDIR);
++			redir->nfile.expfname = fn.list->text;
++			break;
++		case NFROMFD:
++		case NTOFD:
++			if (redir->ndup.vname) {
++				expandarg(redir->ndup.vname, &fn, EXP_TILDE | EXP_REDIR);
++				fixredir(redir, fn.list->text, 1);
++			}
++			break;
++		}
++	}
++}
++
++
++
++/*
++ * Evaluate a pipeline.  All the processes in the pipeline are children
++ * of the process creating the pipeline.  (This differs from some versions
++ * of the shell, which make the last process in a pipeline the parent
++ * of all the rest.)
++ */
++
++STATIC int
++evalpipe(union node *n, int flags)
++{
++	struct job *jp;
++	struct nodelist *lp;
++	int pipelen;
++	int prevfd;
++	int pip[2];
++	int status = 0;
++
++	TRACE(("evalpipe(0x%lx) called\n", (long)n));
++	pipelen = 0;
++	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next)
++		pipelen++;
++#if !TARGET_OS_IPHONE
++	flags |= EV_EXIT;
++	INTOFF;
++	jp = makejob(n, pipelen);
++	prevfd = -1;
++	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next) {
++		prehash(lp->n);
++		pip[1] = -1;
++		if (lp->next) {
++			if (pipe(pip) < 0) {
++				close(prevfd);
++				sh_error("Pipe call failed");
++			}
++		}
++		if (forkshell(jp, lp->n, n->npipe.backgnd) == 0) {
++			INTON;
++			if (pip[1] >= 0) {
++				close(pip[0]);
++			}
++			if (prevfd > 0) {
++				dup2(prevfd, 0);
++				close(prevfd);
++			}
++			if (pip[1] > 1) {
++				dup2(pip[1], 1);
++				close(pip[1]);
++			}
++			evaltreenr(lp->n, flags);
++			/* never returns */
++		}
++		if (prevfd >= 0)
++			close(prevfd);
++		prevfd = pip[0];
++		close(pip[1]);
++	}
++	if (n->npipe.backgnd == 0) {
++		status = waitforjob(jp);
++		TRACE(("evalpipe:  job done exit status %d\n", status));
++	}
++	INTON;
++#else
++	// iOS: I need to go through the pipes in reverse order. 
++	// So I store them in an array:
++	struct nodelist **lplist = malloc(pipelen * sizeof(struct nodelist*));
++	int i  = 0; 
++	for (lp = n->npipe.cmdlist ; lp ; lp = lp->next) {
++		lplist[i] = lp;
++		i++;
++	}
++	flags &= ~EV_EXIT; // do not exit after each command
++	// Try: call all commands, but wait for last one in the pipe. 
++	// Question is: how? make evaltree return pid, wait for all pid? 
++	int pid = ios_fork();
++	for (int j = pipelen - 1; j >= 1; j--) {
++		if (pipe(pip) < 0) {
++			sh_error("Pipe call failed");
++		}
++		// Create stdin for the command:
++		ios_dup2(pip[0], STDIN_FILENO); // sets child_stdin
++		evaltree(lplist[j]->n, flags | EV_NOFORK); // starts command with child_stdin -> thread_stdin
++		// Create stdout for the next command:
++		ios_dup2(pip[1], STDOUT_FILENO);
++	}
++	// j == 0, special case (no need to call dup2):
++	evaltree(lplist[0]->n, flags | EV_NOFORK); // start the first command and wait for it to finish
++	// Now wait for the last command at the end of the pipe to finish:
++	ios_waitpid(pid); 
++	ios_stopInteractive(); 
++	status = ios_getCommandStatus();
++	free(lplist);
++#endif
++	return status;
++}
++
++
++
++/*
++ * Execute a command inside back quotes.  If it's a builtin command, we
++ * want to save its output in a block obtained from malloc.  Otherwise
++ * we fork off a subprocess and get the output of the command via a pipe.
++ * Should be called with interrupts off.
++ */
++
++void
++evalbackcmd(union node *n, struct backcmd *result)
++{
++	int pip[2];
++	struct job *jp;
++
++	result->fd = -1;
++	result->buf = NULL;
++	result->nleft = 0;
++	result->jp = NULL;
++	if (n == NULL) {
++		goto out;
++	}
++
++#if TARGET_OS_IPHONE
++    result->fd = berrry_eval_isolated(n, 0, NULL, 1);
+ #else
+ 	if (pipe(pip) < 0)
+ 		sh_error("Pipe call failed");

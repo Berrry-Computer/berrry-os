@@ -42,7 +42,7 @@ var _lastHit = 0;        // last ms with a valid detection
 
 // The whole app is JNI (android.media.AudioRecord) + RECORD_AUDIO.
 function micAvailable(env) {
-  return hasJni(env, 'audioCapture');
+  return !!env.microphone || hasJni(env, 'audioCapture');
 }
 
 function ensurePermission(env, after) {
@@ -82,6 +82,7 @@ function ensurePermission(env, after) {
 }
 
 function startRecorder(env) {
+  if (env.microphone) return;
   if (_rec || _initing || _err) return;
   if (_permState !== 'granted') { ensurePermission(env, function(){ startRecorder(env); }); return; }
   _initing = true;
@@ -152,6 +153,22 @@ function stopRecorder(env) {
 var _pumpCalls = 0;
 var _pumpLogged = 0;
 function pumpAudio(env) {
+  if (env.microphone) {
+    var packet = env.microphone.samples() || {};
+    _err = packet.error || null;
+    _permState = packet.state === 'requesting' ? 'requesting' : 'granted';
+    _rec = packet.state === 'listening' ? 1 : 0;
+    var samples = packet.samples || [];
+    if (samples.length < 2048 || !(packet.sampleRate > 0)) return;
+    var sum = 0;
+    for (var i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+    _rms = Math.sqrt(sum / samples.length);
+    if (_rms < 0.008) { _freq = 0; _clarity = 0; return; }
+    var pitch = yin(samples, samples.length, packet.sampleRate);
+    _freq = pitch.freq; _clarity = pitch.clarity;
+    if (_freq > 0) _lastHit = Date.now();
+    return;
+  }
   if (!_rec || !_arr || _err) return;
   var n;
   try {
@@ -262,6 +279,8 @@ module.exports = {
   init: function(env) {
     initState(env, { selectedStringMode: 'auto' }); // 'auto' or string index 0..5
     if (!micAvailable(env)) return;
+    _err = null; _rec = 0; _freq = 0; _lastHit = 0;
+    if (env.microphone) env.microphone.start('listen');
     _bytes = new Uint8Array(BYTES);
     _samples = new Float32Array(WIN);
   },
@@ -274,6 +293,7 @@ module.exports = {
       if (handleBack(env)) return true;
       if (!micAvailable(env)) return false;
 
+      if (env.microphone && env.input.hit === 'mic_retry') { _err = null; env.microphone.start('listen'); return true; }
       var k = env.input.key;
       var hit = env.input.hit;
       var before = s.selectedStringMode;
@@ -417,6 +437,11 @@ module.exports = {
     centerText(ctx, status,
                meterY + meterH + Math.round(GAP / 2) + FONT.small + GAP, w);
 
+    if (env.microphone && _err) {
+      var retryY = meterY + meterH + FONT.small + FONT.body + GAP * 3;
+      drawButton(ctx, env, 'Retry microphone', PAD, retryY, w - PAD * 2, FONT.body + PAD, 'mic_retry');
+    }
+
     // ===== String row =====
     // Anchored off the real text heights: 90/22px from the bottom was two
     // lines' worth at 210dpi and less than one at 420dpi, where the mode hint
@@ -456,7 +481,8 @@ module.exports = {
   },
 
   destroy: function(env) {
-    if (hasJni(env)) stopRecorder(env);
+    if (env.microphone) { env.microphone.stop(); _rec = 0; }
+    else if (hasJni(env)) stopRecorder(env);
     env.cancelTimers();
     _bytes = null;
     _samples = null;

@@ -27,6 +27,78 @@ function smsAvailable(env) {
   return hasJni(env, 'sms') && hostSupports(env, 'contentProvider');
 }
 
+// iOS gives apps no message store, only the system compose sheet: the user
+// writes here, reviews in Messages and sends from there.
+function composeOnly(env) {
+  return !smsAvailable(env) && !!env.messages && !!(env.capabilities || {}).messageHandoff;
+}
+
+var COMPOSE_FIELDS = {
+  to: { key: 'composeTo', mode: 'email' },
+  body: { key: 'composeBody', multiline: true }
+};
+
+function composeInput(env) {
+  var s = env.state;
+  var hit = (env.input || {}).hit;
+  if (hit === 'compose_send') {
+    var to = String(s.composeTo || '').trim();
+    if (!to && !String(s.composeBody || '').trim()) { s.composeNote = 'Add a recipient or a message.'; return true; }
+    s.composeNote = env.messages.compose(to, String(s.composeBody || ''))
+      ? '' : 'Messages could not open.';
+    return true;
+  }
+  var repaint = false;
+  for (var id in COMPOSE_FIELDS) {
+    var f = COMPOSE_FIELDS[id];
+    var res = fieldInput(env, s, f.key, {
+      id: 'compose_' + id, focusKey: 'composeFocus', focusValue: id,
+      multiline: !!f.multiline, keyboard: f.mode
+    });
+    if (res.repaint || res.handled) repaint = true;
+  }
+  return repaint;
+}
+
+function renderCompose(ctx, env) {
+  var W = env.w, s = env.state;
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'Messages') + GAP;
+
+  ctx.setFont(FONT.small);
+  ctx.fillText('TO', PAD, y);
+  y += FONT.small + GAP;
+  var fieldH = uiTouchSize(env, 56, { min: 48, max: 82 });
+  inputField(ctx, env, s, 'composeTo', {
+    id: 'compose_to', focusKey: 'composeFocus', focusValue: 'to', managed: true,
+    keyboard: 'email', x: PAD, y: y, w: W - PAD * 2, h: fieldH, placeholder: 'Phone number or email'
+  });
+  y += fieldH + GAP * 2;
+
+  ctx.setFont(FONT.small);
+  ctx.fillText('MESSAGE', PAD, y);
+  y += FONT.small + GAP;
+  var bodyH = Math.max(fieldH * 3, Math.floor((env.h - y) / 3));
+  inputField(ctx, env, s, 'composeBody', {
+    id: 'compose_body', focusKey: 'composeFocus', focusValue: 'body', managed: true,
+    multiline: true, x: PAD, y: y, w: W - PAD * 2, h: bodyH, placeholder: 'Message'
+  });
+  y += bodyH + GAP * 2;
+
+  var btnH = uiTouchSize(env, 56, { min: 48, max: 84 });
+  drawButton(ctx, env, 'Open in Messages', PAD, y, W - PAD * 2, btnH, 'compose_send', { filled: true });
+  y += btnH + GAP * 2;
+
+  ctx.setFont(FONT.small);
+  var result = env.messages.result();
+  var note = s.composeNote ||
+    (result === 'sent' ? 'Sent.' : result === 'failed' ? 'Messages could not send it.' : '') ||
+    'You review and send it in Messages. Conversations stay in Messages.';
+  var lines = wrapText(ctx, note, W - PAD * 2);
+  for (var i = 0; i < lines.length; i++) { ctx.fillText(lines[i], PAD, y); y += FONT.small + GAP; }
+}
+
 function ensureObserver(env) {
   if (!smsAvailable(env)) return;
   if (_obsActive) return;
@@ -123,6 +195,7 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
+      if (composeOnly(env)) return composeInput(env);
       if (!smsAvailable(env)) return false;
 
       var input = env.input || {};
@@ -156,6 +229,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
+    if (composeOnly(env)) { renderCompose(ctx, env); return; }
     if (!smsAvailable(env)) {
       drawUnavailable(ctx, env, 'Messages',
         'Messages need the Android SMS content provider, which this device does not provide.');

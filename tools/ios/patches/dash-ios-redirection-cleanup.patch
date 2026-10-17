@@ -1,0 +1,14 @@
+diff --git a/src/redir.c b/src/redir.c
+--- a/src/redir.c
++++ b/src/redir.c
+@@ -388,8 +388,9 @@
+ 			// And dup2 is going to create issues too.
+ 			if (!drop)
+ 				dup2(rp->renamed[i], i);
++#endif
++			// Saved duplicates belong to this redirection scope on iOS too.
+ 			close(rp->renamed[i]);
+-#endif
+ 			break;
+ 		}
+ 	}

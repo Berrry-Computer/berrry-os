@@ -1,0 +1,134 @@
+diff --git a/src/trap.c b/src/trap.c
+--- a/src/trap.c
++++ b/src/trap.c
+@@ -465,3 +465,45 @@
+ 	sigfillset(&mask);
+ 	sigprocmask(SIG_SETMASK, &mask, oldmask);
+ }
++
++
++#if TARGET_OS_IPHONE
++char *berrry_take_exit_trap(void)
++{
++    char *saved = trap[0];
++    trap[0] = NULL;
++    trapcnt = 0;
++    return saved;
++}
++
++void berrry_restore_exit_trap(char *saved, int count)
++{
++    if (trap[0]) free(trap[0]);
++    trap[0] = saved;
++    trapcnt = count;
++}
++
++int berrry_run_exit_trap(int status)
++{
++    char *body = berrry_take_exit_trap();
++    if (!body) return status;
++    struct jmploc *saved_handler = handler;
++    struct jmploc trap_handler;
++    int saved_status = savestatus;
++    volatile int result = status;
++    savestatus = status;
++    exitstatus = status;
++    evalskip = 0;
++    if (setjmp(trap_handler.loc)) {
++        result = exception == EXEXIT && savestatus >= 0 ? savestatus : exitstatus;
++    } else {
++        handler = &trap_handler;
++        evalstring(body, 0);
++    }
++    handler = saved_handler;
++    savestatus = saved_status;
++    free(body);
++    exitstatus = result;
++    return result;
++}
++#endif
+diff --git a/src/trap.h b/src/trap.h
+--- a/src/trap.h
++++ b/src/trap.h
+@@ -55,3 +55,7 @@
+ {
+ 	return trapcnt;
+ }
++
++char *berrry_take_exit_trap(void);
++void berrry_restore_exit_trap(char *saved, int count);
++int berrry_run_exit_trap(int status);
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -694,27 +694,53 @@
+     struct jmploc capture_handler;
+     struct localvar_list *volatile variable_scope = NULL;
+     struct berrry_directory_snapshot *volatile directory_scope = NULL;
++    char *volatile saved_trap = NULL;
++    volatile int started = 0;
++    int saved_trap_count = trapcnt;
++    int saved_status = savestatus, saved_skip = evalskip, saved_skipcount = skipcount;
++    int saved_loopnest = loopnest, saved_exception = exception, saved_suppress = suppressint;
++    int (*cancelled)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "berrry_command_cancelled");
+     int raised = setjmp(capture_handler.loc);
+-    if (raised) {
+-        thread_stdout = saved_stdout;
+-        handler = saved_handler;
++    if (!raised) {
++        handler = &capture_handler;
++        directory_scope = berrry_directory_save();
++        if (!directory_scope) sh_error("Cannot save substitution directory");
++        variable_scope = berrry_subvars_begin();
++        if (!variable_scope) sh_error("Cannot save substitution variables");
++        saved_trap = berrry_take_exit_trap();
++        started = 1;
++        savestatus = -1;
++        evalskip = 0;
++        loopnest = 0;
++        thread_stdout = capture;
++        ifsfree();
++        evaltree(n, 0);
++    }
++    int child_status = raised && exception == EXEXIT && savestatus >= 0
++        ? savestatus : exitstatus;
++    if (started && !(cancelled && cancelled()))
++        child_status = berrry_run_exit_trap(child_status);
++    int was_cancelled = cancelled && cancelled();
++    thread_stdout = saved_stdout;
++    handler = saved_handler;
++    if (started) berrry_restore_exit_trap(saved_trap, saved_trap_count);
++    int directory_error = berrry_directory_restore(directory_scope);
++    berrry_subvars_restore(variable_scope);
++    savestatus = saved_status;
++    evalskip = saved_skip;
++    skipcount = saved_skipcount;
++    loopnest = saved_loopnest;
++    suppressint = saved_suppress;
++    if (!started && raised) {
+         fclose(capture);
+-        berrry_directory_restore(directory_scope);
+-        berrry_subvars_restore(variable_scope);
+         longjmp(handler->loc, 1);
+     }
+-    handler = &capture_handler;
+-    directory_scope = berrry_directory_save();
+-    if (!directory_scope) sh_error("Cannot save substitution directory");
+-    variable_scope = berrry_subvars_begin();
+-    if (!variable_scope) sh_error("Cannot save substitution variables");
+-    thread_stdout = capture;
+-    ifsfree();
+-    evaltree(n, 0);
+-    thread_stdout = saved_stdout;
+-    handler = saved_handler;
+-    int directory_error = berrry_directory_restore(directory_scope);
+-    berrry_subvars_restore(variable_scope);
++    exception = saved_exception;
++    exitstatus = was_cancelled ? 130 : child_status;
++    if (was_cancelled) {
++        fclose(capture);
++        exraise(EXEXIT);
++    }
+     if (directory_error) {
+         fclose(capture);
+         sh_error("Cannot restore substitution directory");

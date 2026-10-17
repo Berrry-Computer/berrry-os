@@ -6,13 +6,14 @@ function cleanPath(path) {
   return path;
 }
 
-function parentPath(path) {
+function parentPath(path, root) {
+  root = root || VIBE_ROOT;
   path = cleanPath(path);
-  if (path === VIBE_ROOT) return VIBE_ROOT;
+  if (path === root) return root;
   var i = path.lastIndexOf('/');
-  if (i <= 0) return VIBE_ROOT;
+  if (i <= 0) return root;
   var p = path.substring(0, i);
-  return p.indexOf(VIBE_ROOT) === 0 ? p : VIBE_ROOT;
+  return p === root || p.indexOf(root + '/') === 0 ? p : root;
 }
 
 function titleFor(path) {
@@ -74,7 +75,7 @@ module.exports = {
   init(env) {
     var p = env.params || {};
     initState(env, {
-      path: cleanPath(p.path || VIBE_ROOT),
+      path: cleanPath(p.path || (env.documents ? env.documents.directory() : VIBE_ROOT)),
       inputPath: '',
       inputFocus: null,
       page: 0,
@@ -105,6 +106,16 @@ module.exports = {
     if (field.submitted && s.inputPath) { openPath(env, s, s.inputPath); return true; }
 
     if (hit === 'top_btn') { setDirectory(s, VIBE_ROOT); return true; }
+    if (hit === 'documents_home' && env.documents) { setDirectory(s, env.documents.directory()); return true; }
+    if (hit === 'documents_import' && env.documents) {
+      s.documentError = env.documents.import(s.path) ? '' : 'Cannot import here. Open Documents first.';
+      return true;
+    }
+    if (hit === 'documents_open' && env.documents) {
+      var imported = env.documents.status() || {};
+      if (imported.state === 'imported' && imported.path) openPath(env, s, imported.path);
+      return true;
+    }
     if (hit === 'go_btn' && s.inputPath) { openPath(env, s, s.inputPath); return true; }
 
     if (hit && hit.indexOf('row:') === 0) {
@@ -149,11 +160,38 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Files');
     y += GAP;
 
+    if (env.documents) {
+      ctx.setFont(FONT.body);
+      var documentsH = uiTouchSize(env, 60, { min: 56, max: 78 });
+      var documentsW = (W - PAD * 2 - GAP) / 2;
+      drawButton(ctx, env, 'Documents', PAD, y, documentsW, documentsH, 'documents_home');
+      drawButton(ctx, env, 'Import', PAD + documentsW + GAP, y, documentsW, documentsH, 'documents_import');
+      y += documentsH + GAP;
+      var documentStatus = env.documents.status() || {};
+      var documentMessage = s.documentError || documentStatus.error ||
+        (documentStatus.state === 'copying' ? 'Importing...' : documentStatus.state === 'imported' ? 'File imported' : '');
+      if (documentMessage) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, documentMessage, W - PAD * 2), PAD, y);
+        y += ctx.measureText('M').height + GAP;
+      }
+      if (documentStatus.state === 'imported' && documentStatus.path) {
+        ctx.setFont(FONT.body);
+        drawButton(ctx, env, 'Open imported file', PAD, y, W - PAD * 2, documentsH, 'documents_open');
+        y += documentsH + GAP;
+      }
+    }
+
     // Current location gets its own line, right-truncated so the leading
     // (meaningful) segments stay readable.
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var pathText = pathLabel(ctx, s.path, W - PAD * 2);
+    if (env.documents) {
+      var homePath = env.documents.directory();
+      if (s.path === homePath || s.path.indexOf(homePath + '/') === 0)
+        pathText = truncateText(ctx, 'Documents' + s.path.substring(homePath.length), W - PAD * 2);
+    }
     var pathM = ctx.measureText(pathText);
     ctx.fillText(pathText, PAD, y);
     y += pathM.height + GAP;
@@ -189,7 +227,12 @@ module.exports = {
     var rawEntries = env.fs.readDirStat(s.path);
     var entries = rawEntries ? sortedEntries(rawEntries) : null;
     var rows = [];
-    if (s.path !== VIBE_ROOT) rows.push({ name: '..', isDir: true, path: parentPath(s.path), up: true });
+    var directoryRoot = VIBE_ROOT;
+    if (env.documents) {
+      var documentsRoot = env.documents.directory();
+      if (s.path === documentsRoot || s.path.indexOf(documentsRoot + '/') === 0) directoryRoot = documentsRoot;
+    }
+    if (s.path !== directoryRoot) rows.push({ name: '..', isDir: true, path: parentPath(s.path, directoryRoot), up: true });
     if (entries) {
       for (var i = 0; i < entries.length; i++) {
         var name = entries[i].name;

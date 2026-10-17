@@ -1,0 +1,228 @@
+--- a/src/core/permissions/direct_command.zig
++++ b/src/core/permissions/direct_command.zig
+@@ -6,6 +6,7 @@
+ const debug_trace = @import("../shared/debug_trace.zig");
+ const io_mod = @import("../shared/io.zig");
+ const types = @import("../shared/types.zig");
++const embedded_process = @import("../shared/embedded_process.zig");
+ 
+ pub const direct_output_limit_bytes: usize = 65_536;
+ const direct_output_read_chunk_bytes: usize = 4096;
+@@ -198,7 +199,9 @@
+     if (backend != .none and backend != .macos) {
+         return error.UnsupportedDirectBackend;
+     }
+-    if (builtin.os.tag != .macos and builtin.os.tag != .linux) {
++    const embedded_mode = builtin.os.tag == .ios and builtin.output_mode == .Lib and embedded_process.available();
++    if (embedded_mode and plan.stages.len != 1 and !embedded_process.meteredAvailable()) return error.UnsupportedDirectPipeline;
++    if (!embedded_mode and builtin.os.tag != .macos and builtin.os.tag != .linux) {
+         return error.UnsupportedDirectPlatform;
+     }
+     if (backend == .macos and builtin.os.tag != .macos) {
+@@ -209,7 +212,16 @@
+     defer scratch_state.deinit();
+     const scratch = scratch_state.allocator();
+ 
+-    var children = try scratch.alloc(std.process.Child, plan.stages.len);
++    var output = DirectOutput.init(alloc, execution_cfg);
++    defer output.deinit();
++    var shared: SharedExecution = .{
++        .cfg = execution_cfg,
++        .budget = .{ .limit = output_limit },
++        .output = &output,
++    };
++
++    const process_count = if (embedded_mode) 1 else plan.stages.len;
++    var children = try scratch.alloc(std.process.Child, process_count);
+     var child_count: usize = 0;
+     var group_id: ?std.posix.pid_t = null;
+     var pre_worker_cleanup_pending = true;
+@@ -218,7 +230,7 @@
+     };
+     const started_ms = io_mod.milliTimestamp();
+ 
+-    while (child_count < plan.stages.len) : (child_count += 1) {
++    while (child_count < process_count) : (child_count += 1) {
+         try checkControl(execution_cfg);
+         const stage = plan.stages[child_count];
+         var environment = try environmentForProfile(scratch, stage.environment_profile);
+@@ -228,7 +240,21 @@
+             try sandbox.buildDirectMacOSArgv(scratch, execution_cfg, stage.argv)
+         else
+             stage.argv;
+-        const child = std.process.spawn(io_mod.getIo(), .{
++        const child = (if (embedded_mode) blk: {
++            const stages = try scratch.alloc([]const []const u8, plan.stages.len);
++            for (plan.stages, 0..) |item, index| {
++                if (item.environment_profile != stage.environment_profile) return error.UnsupportedDirectEnvironment;
++                const name = embeddedCommandName(item.executable) orelse return error.DirectExecutableUnavailable;
++                if (item.argv.len == 0 or !std.mem.eql(u8, item.argv[0], item.executable)) return error.InvalidDirectPlan;
++                const arguments = try scratch.dupe([]const u8, item.argv);
++                arguments[0] = name;
++                stages[index] = arguments;
++            }
++            break :blk if (stages.len > 1)
++                embedded_process.spawnMeteredPipeline(stages, plan.cwd, &environment, chargeEmbeddedRelay, &shared)
++            else
++                embedded_process.spawnPipeline(stages, plan.cwd, &environment);
++        } else std.process.spawn(io_mod.getIo(), .{
+             .argv = argv,
+             .cwd = .{ .path = plan.cwd },
+             .environ_map = &environment,
+@@ -239,14 +265,14 @@
+                 (if (child_count == 0) 0 else group_id)
+             else
+                 null,
+-        }) catch |err| {
++        })) catch |err| {
+             return switch (err) {
+                 error.FileNotFound => error.DirectExecutableUnavailable,
+                 else => err,
+             };
+         };
+         children[child_count] = child;
+-        if (child_count == 0 and builtin.os.tag != .windows and builtin.os.tag != .wasi) {
++        if (!embedded_mode and child_count == 0 and builtin.os.tag != .windows and builtin.os.tag != .wasi) {
+             group_id = child.id;
+         }
+         if (test_controls.after_spawn) |after_spawn| {
+@@ -254,19 +280,11 @@
+         }
+     }
+ 
+-    var output = DirectOutput.init(alloc, execution_cfg);
+-    defer output.deinit();
+-    var shared: SharedExecution = .{
+-        .cfg = execution_cfg,
+-        .budget = .{ .limit = output_limit },
+-        .output = &output,
+-    };
+-
+-    const worker_count = plan.stages.len * 2;
++    const worker_count = child_count * 2;
+     const workers = try scratch.alloc(OutputWorker, worker_count);
+     var initialized_workers: usize = 0;
+ 
+-    for (0..plan.stages.len - 1) |index| {
++    for (0..child_count - 1) |index| {
+         workers[initialized_workers] = .{
+             .shared = &shared,
+             .source = children[index].stdout.?,
+@@ -280,10 +298,10 @@
+ 
+     workers[initialized_workers] = .{
+         .shared = &shared,
+-        .source = children[plan.stages.len - 1].stdout.?,
++        .source = children[child_count - 1].stdout.?,
+         .kind = .{ .projected = .stdout },
+     };
+-    children[plan.stages.len - 1].stdout = null;
++    children[child_count - 1].stdout = null;
+     initialized_workers += 1;
+ 
+     for (children[0..child_count]) |*child| {
+@@ -306,7 +324,7 @@
+             .{&workers[started_workers]},
+         ) catch |err| {
+             shared.commit(.output_failure, err);
+-            signalGroup(group_id, true);
++            stopChildren(children[0..child_count], group_id, true);
+             for (workers[started_workers..]) |*worker| worker.closeUnstarted();
+             for (workers[0..started_workers]) |*worker| worker.thread.?.join();
+             waitChildren(children[0..child_count]);
+@@ -341,10 +359,10 @@
+         if (shared.isStopping()) {
+             const now = io_mod.milliTimestamp();
+             if (termination_started_ms == null) {
+-                signalGroup(group_id, false);
++                stopChildren(children[0..child_count], group_id, false);
+                 termination_started_ms = now;
+             } else if (!force_kill_sent and now - termination_started_ms.? >= 800) {
+-                signalGroup(group_id, true);
++                stopChildren(children[0..child_count], group_id, true);
+                 force_kill_sent = true;
+             }
+         }
+@@ -728,6 +746,34 @@
+     return io_mod.milliTimestamp() - started_ms >= @as(i64, @intCast(timeout_ms));
+ }
+ 
++fn chargeEmbeddedRelay(context: ?*anyopaque, bytes: usize) callconv(.c) c_int {
++    const shared: *SharedExecution = @ptrCast(@alignCast(context orelse return 0));
++    if (shared.isStopping()) return 0;
++    const charge = shared.budget.charge(bytes);
++    if (!charge.admit_chunk and charge.trip_owner)
++        shared.commit(.output_limit, error.DirectOutputLimitExceeded);
++    return if (charge.admit_chunk) 1 else 0;
++}
++
++fn embeddedCommandName(executable: []const u8) ?[]const u8 {
++    const bindings = .{
++        .{ "/usr/bin/printf", "printf" },
++        .{ "/bin/pwd", "pwd" },
++        .{ "/bin/ls", "ls" },
++        .{ "/usr/bin/wc", "wc" },
++    };
++    inline for (bindings) |binding| {
++        if (std.mem.eql(u8, executable, binding[0])) return binding[1];
++    }
++    return null;
++}
++
++fn stopChildren(children: []std.process.Child, group_id: ?std.posix.pid_t, force: bool) void {
++    if (builtin.os.tag == .ios and builtin.output_mode == .Lib and embedded_process.available()) {
++        for (children) |*child| embedded_process.cancelChild(child);
++    } else signalGroup(group_id, force);
++}
++
+ fn signalGroup(group_id: ?std.posix.pid_t, force: bool) void {
+     if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+     const pid = group_id orelse return;
+@@ -747,7 +793,7 @@
+ }
+ 
+ fn cleanupChildren(children: []std.process.Child, group_id: ?std.posix.pid_t) void {
+-    signalGroup(group_id, true);
++    stopChildren(children, group_id, true);
+     for (children) |*child| closeChildPipes(child);
+     waitChildren(children);
+ }
+--- a/src/core/shell_command/command_effect.zig
++++ b/src/core/shell_command/command_effect.zig
+@@ -93,7 +93,8 @@
+     if (backend != .none and backend != .macos) {
+         return .{ .approval_required = .unsupported_backend };
+     }
+-    if (target_os != .macos and target_os != .linux) {
++    const embedded_mode = target_os == .ios and @import("builtin").output_mode == .Lib and @import("../shared/embedded_process.zig").available();
++    if (!embedded_mode and target_os != .macos and target_os != .linux) {
+         return .{ .approval_required = .unsupported_platform };
+     }
+ 
+@@ -113,6 +114,8 @@
+         else => return .{ .approval_required = .unsupported_shell },
+     };
+     if (segments.len == 0) return .{ .approval_required = .unknown_command };
++    // Intermediate relay bytes must remain part of the direct output budget.
++    if (embedded_mode and segments.len != 1 and !@import("../shared/embedded_process.zig").meteredAvailable()) return .{ .approval_required = .unsupported_platform };
+     if (segments.len > max_direct_pipeline_stages) {
+         return .{ .approval_required = .process_or_system };
+     }
+@@ -284,7 +287,7 @@
+ 
+ fn printfPolicy(target_os: std.Target.Os.Tag) PrintfPolicy {
+     return switch (target_os) {
+-        .macos, .linux => .{ .executable = "/usr/bin/printf" },
++        .macos, .linux, .ios => .{ .executable = "/usr/bin/printf" },
+         else => unreachable,
+     };
+ }
+@@ -386,7 +389,7 @@
+ 
+ fn lsPolicy(target_os: std.Target.Os.Tag) LsPolicy {
+     return switch (target_os) {
+-        .macos, .linux => .{
++        .macos, .linux, .ios => .{
+             .executable = "/bin/ls",
+             .forced_argv = &.{"-q"},
+         },

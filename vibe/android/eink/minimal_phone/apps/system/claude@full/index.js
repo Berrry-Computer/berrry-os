@@ -2,7 +2,6 @@
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
 var AGENT_HANDOFF = '.agent-handoff.json';
-var DEFAULT_PROVIDER = 'claude';
 
 var META_PREFIXES = [
   '<command-name>', '<command-message>', '<command-args>',
@@ -153,15 +152,17 @@ module.exports = {
     var self = this;
     var s = env.state;
     return eachInputEvent(env, events, function(env) {
+      if (s.fxSessionId && env.input && env.input.key === 'Escape') { s.fxSessionId = null; s.query = ''; return true; }
       // Back: header tap / Escape / hardware back.
       if (!isEmbedded(env) && handleBack(env)) return true;
 
       var input = env.input || {};
 
+      if (input.hit === 'agent_setup' && env.agents && env.agents.configure) { env.agents.configure(); return true; }
       // + New button.
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
-        self._launchSession(env, '', p, DEFAULT_PROVIDER);
+        self._launchSession(env, s.fxSessionId || '', p, AGENTS.defaultProvider(env));
         return true;
       }
 
@@ -178,15 +179,16 @@ module.exports = {
       // Prompt field keystrokes (input half; render draws it managed).
       var before = s.query;
       var res = fieldInput(env, s, 'query', {
-        id: 'search', focused: true, multiline: true,
-        placeholder: 'Type prompt + Enter, or search'
+        id: 'search', focused: true, multiline: true, submitOnEnter: true,
+        placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
       });
       if (res.submitted) {
         var p2 = s.query; s.query = ''; s.scroll = 0;
-        self._launchSession(env, '', p2, DEFAULT_PROVIDER);
+        self._launchSession(env, s.fxSessionId || '', p2, AGENTS.defaultProvider(env));
         return true;
       }
       if (s.query !== before) { s.scroll = 0; return true; }
+      if (res.repaint || ((input.key === 'ArrowUp' || input.key === 'ArrowDown') && s.query)) return true;
 
       // List scroll.
       if (input.key === 'ArrowDown') { s.scroll++; return true; }
@@ -201,13 +203,37 @@ module.exports = {
   },
 
   _sessions: function(env) {
-    var sessions = this._claudeSessions(env).concat(this._codexSessions(env));
+    var sessions = this._claudeSessions(env).concat(this._codexSessions(env), this._fxSessions(env));
     sessions.sort(function(a, b) { return b.mtime - a.mtime; });
     return sessions;
   },
 
+  _fxSessions: function(env) {
+    var root = AGENTS.sessionsDir(env, 'fx');
+    if (!root) return [];
+    var entries = env.fs.readDirStat(root) || [], out = [];
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i], id = entry.name;
+      if (!entry.isDir || typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,255}$/.test(id) || id === '.' || id === '..') continue;
+      try {
+        var path = root + '/' + id;
+        var manifest = JSON.parse(env.fs.readHead(path + '/session.json', 65537) || 'null');
+        if (!manifest || manifest.schema_version !== 3 || manifest.storage_format !== 'event_log_v1' || manifest.id !== id ||
+            typeof manifest.updated_at_ms !== 'number' || !isFinite(manifest.updated_at_ms)) continue;
+        var title = 'Untitled session';
+        try {
+          var display = JSON.parse(env.fs.readHead(path + '/display.json', 16385) || 'null');
+          if (display && display.schema_version === 1 && typeof display.title === 'string' && display.title.trim()) title = display.title.slice(0,240);
+        } catch (_) {}
+        out.push({provider:'fx', id:id, title:title, mtime:manifest.updated_at_ms});
+      } catch (_) { /* Concurrent writes and incomplete sessions are retried next render. */ }
+    }
+    return out;
+  },
+
   _claudeSessions: function(env) {
     var SESSIONS_DIR = AGENTS.sessionsDir(env, 'claude');
+    if (!SESSIONS_DIR) return [];
     // Per-file title cache keyed by (id, mtime). readDirStat is cheap; the
     // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
     // it every frame during a swipe burns enough alloc to push JSC into a
@@ -251,6 +277,7 @@ module.exports = {
 
   _codexSessions: function(env) {
     var CODEX_SESSIONS_DIR = AGENTS.sessionsDir(env, 'codex');
+    if (!CODEX_SESSIONS_DIR) return [];
     var out = [];
     var base = env.fs.stat(CODEX_SESSIONS_DIR);
     if (!base || !base.isDir) {
@@ -317,7 +344,14 @@ module.exports = {
   },
 
   _launchSession: function(env, sessionId, prompt, provider) {
-    provider = provider || DEFAULT_PROVIDER;
+    provider = provider || AGENTS.defaultProvider(env);
+    if (provider === 'fx' && sessionId && !(prompt || '').trim()) {
+      env.state.fxSessionId = sessionId;
+      env.state.query = '';
+      if (env.showKeyboard) env.showKeyboard('text');
+      return;
+    }
+    env.state.fxSessionId = null;
     var action = sessionId ? 'resume' : 'new';
     var id = sessionId || (provider === 'claude' ? _uuid() : '');
     env.fs.write(AGENT_HANDOFF, JSON.stringify({
@@ -325,7 +359,7 @@ module.exports = {
       action: action,
       sessionId: id,
       prompt: prompt || '',
-      cwd: '/storage/emulated/0/berry-os',
+      cwd: AGENTS.agentCwd(env, provider),
       ts: Date.now()
     }));
     env.navigate('app.terminal@full()');
@@ -336,10 +370,15 @@ module.exports = {
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
 
-    // Embedded (home page -1) the parent owns input, so it drives the query and
-    // passes it down as params.q. Mirror it into our state for filter + display;
-    // our own onInput never runs while embedded, so there is no double-write.
+    // Legacy parents mirror their query; focus-aware hosts leave prompt state
+    // in this panel. Parent-owned taps are delivered once through our input path.
     if (compact && env.params && env.params.q != null) s.query = env.params.q;
+    if (compact && env.params && env.params.panelAction) {
+      var action = env.params.panelAction;
+      delete env.params.panelAction;
+      this.onInput([{hit: action}], env);
+    }
+
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -362,11 +401,11 @@ module.exports = {
     var maxLines = compact ? 3 : 5;
     // Field flexes; new sessions default to Claude. Existing session rows keep
     // their own provider, so Claude resumes still go through Claude.
-    var newLabel = 'New';
+    var newLabel = s.fxSessionId ? 'Resume' : 'New';
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
-      placeholder: 'Type prompt + Enter, or search' };
+      placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
     var fieldH = Math.max(40, textFieldHeight(ctx, s.query, fieldW, fieldOpts) - 8);
     var rowH = Math.max(48, fieldH);
 
@@ -382,10 +421,15 @@ module.exports = {
       multiline: true,
       maxLines: maxLines,
       managed: true,
-      placeholder: 'Type prompt + Enter, or search'
+      placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
     });
     drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 0, 'new_agent', { filled: true });
     ly.gap(GAP * 2);
+    if (env.agents && env.agents.configure) {
+      var setupH = Math.max(48, FONT.body + PAD);
+      drawButton(ctx, env, 'Fx setup', PAD, ly.y, W - PAD * 2, setupH, 'agent_setup');
+      ly.gap(setupH + GAP + FONT.small);
+    }
 
     var sessions = this._sessions(env);
     var claudeErr = env.scratch('claudeSessionsError');

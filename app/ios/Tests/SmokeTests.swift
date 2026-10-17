@@ -1,6 +1,1087 @@
 import XCTest
 
 final class SmokeTests: XCTestCase {
+    func testMicrophonePermissionDenial() {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .microphone)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Tuner"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Tuner"].tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["mic_retry"].waitForExistence(timeout: 5))
+        app.buttons["mic_retry"].tap()
+        XCTAssertTrue(app.buttons["mic_retry"].waitForExistence(timeout: 5))
+        let tuner = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        tuner.name = "Tuner microphone denial"; tuner.lifetime = .keepAlways; add(tuner)
+        app.buttons["Back"].tap()
+        for _ in 0..<8 {
+            if app.buttons["Record"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["Record"].tap()
+        XCTAssertTrue(app.buttons["rec_btn"].waitForExistence(timeout: 5))
+        app.buttons["rec_btn"].tap()
+        XCTAssertFalse(app.buttons["stop_btn"].waitForExistence(timeout: 2))
+        let recorder = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        recorder.name = "Recorder microphone denial"; recorder.lifetime = .keepAlways; add(recorder)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Record"].waitForExistence(timeout: 5))
+    }
+    func testClockTimerBackgroundNotification() {
+        let app=XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Clock"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Clock"].tap(); app.buttons["tab_2"].tap()
+        app.buttons["timer_key_Clear"].tap()
+        app.buttons["timer_key_1"].tap(); app.buttons["timer_key_5"].tap()
+        let editor=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        editor.name="Clock touch timer"; editor.lifetime = .keepAlways; add(editor)
+        app.buttons["timer_start"].tap()
+        let springboard=XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        let alert=springboard.alerts.firstMatch
+        if alert.waitForExistence(timeout:2) { alert.buttons["Allow"].tap() }
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Clock"].waitForExistence(timeout:5))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(springboard.staticTexts["Timer finished"].waitForExistence(timeout:25))
+        let delivered=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        delivered.name="Timer notification while Berrry is backgrounded"; delivered.lifetime = .keepAlways; add(delivered)
+        springboard.staticTexts["Timer finished"].tap()
+        XCTAssertTrue(app.buttons["alarm_dismiss"].waitForExistence(timeout:5))
+        app.buttons["alarm_dismiss"].tap()
+        app.buttons["timer_reset"].tap()
+    }
+    func testClockNativeAlarms() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Clock"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Clock"].tap()
+        app.buttons["tab_1"].tap()
+        app.buttons["add_alarm"].tap()
+        app.buttons["ahour_up"].tap()
+        app.buttons["amin_up"].tap()
+        app.buttons["arep_weekdays"].tap()
+        let form = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        form.name = "Clock touch alarm editor"; form.lifetime = .keepAlways; add(form)
+        app.buttons["alarm_save"].tap()
+        let alert = XCUIApplication(bundleIdentifier:"com.apple.springboard").alerts.firstMatch
+        if alert.waitForExistence(timeout: 3) { alert.buttons["Allow"].tap() }
+        XCTAssertTrue(app.buttons["atoggle_0"].waitForExistence(timeout: 5))
+        app.buttons["atoggle_0"].tap()
+        app.buttons["atoggle_0"].tap()
+        let list = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        list.name = "Clock scheduled weekday alarm"; list.lifetime = .keepAlways; add(list)
+        app.buttons["adel_0"].tap()
+        expectation(for:NSPredicate { _,_ in !app.buttons["atoggle_0"].exists }, evaluatedWith:app)
+        waitForExpectations(timeout:5)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Clock"].waitForExistence(timeout:5))
+    }
+    func testChordsPCMControls() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Chords"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Chords"].tap()
+        XCTAssertTrue(app.buttons["menu"].waitForExistence(timeout: 5))
+        app.buttons["menu"].tap()
+        app.buttons["menu_strum"].tap()
+        app.buttons["bpm_up"].tap()
+        let progression = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        progression.name = "Chords native PCM progression"; progression.lifetime = .keepAlways; add(progression)
+        app.buttons["menu_strum"].tap()
+        app.buttons["metro"].tap()
+        app.buttons["bpm_down"].tap()
+        let metronome = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        metronome.name = "Chords native PCM metronome"; metronome.lifetime = .keepAlways; add(metronome)
+        app.buttons["Back"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Chords"].waitForExistence(timeout: 5))
+    }
+    func testCameraQRControls() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_CAMERA_QR_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Camera"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Camera"].tap()
+        XCTAssertTrue(app.buttons["qr_copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["qr_open"].exists)
+        XCTAssertTrue(app.buttons["shutter"].exists)
+        app.buttons["qr_copy"].tap()
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Camera QR controls - injected metadata fixture"
+        screenshot.lifetime = .keepAlways; add(screenshot)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Camera"].waitForExistence(timeout: 5))
+    }
+    func testCameraUnavailableAndGallery() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_CAMERA_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Camera"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Camera"].tap()
+        XCTAssertTrue(app.buttons["camera_retry"].waitForExistence(timeout: 5))
+        app.buttons["timer"].tap()
+        app.buttons["bw"].tap()
+        app.buttons["open_gallery"].tap()
+        XCTAssertTrue(app.buttons["img_0"].waitForExistence(timeout: 5))
+        app.buttons["img_0"].tap()
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "App-owned camera photo in Gallery"; screenshot.lifetime = .keepAlways; add(screenshot)
+        app.buttons["Back"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["camera_retry"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Camera"].waitForExistence(timeout: 5))
+    }
+    func testCalendarCreateAndOpenEvent() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_CALENDAR_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Calendar"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Calendar"].tap()
+        XCTAssertTrue(app.buttons["add_event"].waitForExistence(timeout: 5))
+        app.buttons["add_event"].tap()
+        XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
+        app.buttons["title_input"].tap()
+        for letter in ["t", "e", "s", "t"] { app.keyboards.keys[letter].tap() }
+        app.buttons["save"].tap()
+        XCTAssertTrue(app.buttons["edit_0"].waitForExistence(timeout: 5))
+        app.buttons["edit_0"].tap()
+        XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Calendar event editor"; screenshot.lifetime = .keepAlways; add(screenshot)
+        app.buttons["hr_plus"].tap()
+        app.buttons["save"].tap()
+        XCTAssertTrue(app.buttons["edit_0"].waitForExistence(timeout: 5))
+        app.buttons["edit_0"].tap()
+        XCTAssertTrue(app.buttons["title_input"].waitForExistence(timeout: 5))
+        let updated = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        updated.name = "Updated calendar event"; updated.lifetime = .keepAlways; add(updated)
+        app.buttons["cancel"].tap()
+        app.buttons["del_0"].tap()
+        expectation(for: NSPredicate { _, _ in !app.buttons["edit_0"].exists }, evaluatedWith: app)
+        waitForExpectations(timeout: 5)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Calendar"].waitForExistence(timeout: 5))
+    }
+    func testCalendarPermissionDenial() {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .calendar)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Calendar"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Calendar"].tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["grant"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Calendar"].waitForExistence(timeout: 5))
+    }
+    func testContactsBrowseAndAdd() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_CONTACTS_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Contacts"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Contacts"].tap()
+        XCTAssertTrue(app.buttons["contact:0"].waitForExistence(timeout: 5))
+        app.buttons["contact:0"].tap()
+        XCTAssertTrue(app.buttons["call_btn"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        app.buttons["add_new"].tap()
+        XCTAssertTrue(app.keyboards.keys["z"].waitForExistence(timeout: 5))
+        for letter in ["z", "o", "e"] { app.keyboards.keys[letter].tap() }
+        app.buttons["save"].tap()
+        XCTAssertTrue(app.buttons["contact:1"].waitForExistence(timeout: 5))
+        app.buttons["search"].tap()
+        XCTAssertTrue(app.keyboards.keys["z"].waitForExistence(timeout: 5))
+        app.keyboards.keys["z"].tap()
+        XCTAssertFalse(app.buttons["contact:1"].exists)
+        app.buttons["contact:0"].tap()
+        XCTAssertFalse(app.buttons["call_btn"].exists)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "New phoneless contact"; screenshot.lifetime = .keepAlways; add(screenshot)
+        app.buttons["Back"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Contacts"].waitForExistence(timeout: 5))
+    }
+    func testContactsPermissionDenial() {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .contacts)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Contacts"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Contacts"].tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["retry"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Contacts"].waitForExistence(timeout: 5))
+    }
+    func testSystemInfoConnectivityAndSettings() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        func openTile(_ label: String) {
+            for _ in 0..<8 {
+                if app.buttons[label].waitForExistence(timeout: 1) || !app.buttons["_page_next"].exists { break }
+                app.buttons["_page_next"].tap()
+            }
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 2), "\(label) tile is hidden")
+            app.buttons[label].tap()
+        }
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        // Tiles are alphabetical and the pager only moves forward here.
+        // An LCD host has no e-ink refresh modes.
+        openTile("Settings")
+        XCTAssertTrue(app.buttons["set:clockFormat:24h"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["set:refreshRate:fast"].exists)
+        capture("Settings without e-ink refresh")
+        app.buttons["Back"].tap()
+        // Volume and route are reported, never set: no ringer-mode buttons.
+        openTile("Sound")
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["mode_0"].exists)
+        capture("Sound volume status")
+        app.buttons["Back"].tap()
+        openTile("System")
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
+        capture("System info on iOS")
+        app.buttons["Back"].tap()
+        // Read-only network path: shown on iOS, no radio toggles.
+        openTile("WiFi/BT")
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertFalse(app.buttons["wifi_toggle"].exists)
+        capture("Connectivity path status")
+        app.buttons["Back"].tap()
+    }
+    // iPhone hardware only: iPad and the simulator have no tel:/sms: handlers,
+    // so the tiles are hidden there. Never taps Call or Send.
+    func testPhoneAndMessagesHandoffOnIPhone() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Needs an iPhone")
+        #else
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Needs an iPhone") }
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        func openTile(_ label: String) {
+            for _ in 0..<8 {
+                if app.buttons[label].waitForExistence(timeout: 1) || !app.buttons["_page_next"].exists { break }
+                app.buttons["_page_next"].tap()
+            }
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 2), "\(label) tile is hidden")
+            app.buttons[label].tap()
+        }
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        // Phone: the dialled number goes to the system call prompt.
+        openTile("Phone")
+        XCTAssertTrue(app.buttons["key_1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["tab_recent"].exists) // no call log on iOS
+        app.buttons["key_1"].tap()
+        app.buttons["call_btn"].tap()
+        let prompt = springboard.alerts.firstMatch
+        let cancel = springboard.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), "No system call prompt")
+        capture("System call prompt")
+        if prompt.exists { XCTAssertTrue(prompt.label.contains("1") || prompt.debugDescription.contains("1")) }
+        cancel.tap()
+        XCTAssertTrue(app.buttons["call_btn"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        // SMS: compose here, review in the system sheet, cancel without sending.
+        openTile("SMS")
+        XCTAssertTrue(app.buttons["compose_body"].waitForExistence(timeout: 5))
+        app.buttons["compose_body"].tap()
+        XCTAssertTrue(app.keyboards.keys["h"].waitForExistence(timeout: 5))
+        for letter in ["h", "i"] { app.keyboards.keys[letter].tap() }
+        app.buttons["compose_send"].tap()
+        let sheetCancel = app.buttons["Cancel"]
+        XCTAssertTrue(sheetCancel.waitForExistence(timeout: 10), "No Messages compose sheet")
+        capture("Messages compose sheet")
+        sheetCancel.tap()
+        XCTAssertTrue(app.buttons["compose_send"].waitForExistence(timeout: 5))
+        capture("Back in SMS after cancel")
+        app.buttons["Back"].tap()
+        #endif
+    }
+    func testScreenLightControlsAndExit() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Light"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        XCTAssertTrue(app.buttons["Light"].exists)
+        app.buttons["Light"].tap()
+        XCTAssertTrue(app.buttons["screen_toggle"].waitForExistence(timeout: 5))
+        app.buttons["screen_toggle"].tap()
+        XCTAssertTrue(app.buttons["brightness_down"].waitForExistence(timeout: 5))
+        app.buttons["brightness_down"].tap()
+        app.buttons["brightness_up"].tap()
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Screen light controls"; screenshot.lifetime = .keepAlways; add(screenshot)
+        app.buttons["screen_exit"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["screen_toggle"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Light"].waitForExistence(timeout: 5))
+    }
+    func testMapRenderingSearchAndNavigation() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("MAP_TEST_RUN=" + run)
+        app.resetAuthorizationStatus(for: .location)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launchEnvironment["BERRRY_MAP_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Map"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        XCTAssertTrue(app.buttons["Map"].exists)
+        app.buttons["Map"].tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["zoom_in"].waitForExistence(timeout: 5))
+        app.buttons["zoom_in"].tap()
+        app.swipeLeft()
+        let map = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        map.name = "Map fixture roads and park"; map.lifetime = .keepAlways; add(map)
+        app.buttons["search_btn"].tap()
+        XCTAssertTrue(app.keyboards.keys["f"].waitForExistence(timeout: 5))
+        for letter in ["f", "i", "x", "t", "u", "r", "e"] { app.keyboards.keys[letter].tap() }
+        app.buttons["go"].tap()
+        XCTAssertTrue(app.buttons["r:0"].waitForExistence(timeout: 10))
+        app.buttons["r:0"].tap()
+        XCTAssertTrue(app.buttons["zoom_out"].waitForExistence(timeout: 5))
+        app.buttons["zoom_out"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Map"].waitForExistence(timeout: 5))
+    }
+    func testWeatherLocationPermissionDenial() {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .location)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Weather"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        XCTAssertTrue(app.buttons["Weather"].exists)
+        app.buttons["Weather"].tap()
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alert = system.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        let denied = alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch
+        XCTAssertTrue(denied.exists)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Weather location permission"; screenshot.lifetime = .keepAlways; add(screenshot)
+        denied.tap()
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Weather"].waitForExistence(timeout: 5))
+    }
+    func testNotesReflowAfterRotation() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Notes"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Notes"].tap()
+        XCTAssertTrue(app.buttons["note:1"].waitForExistence(timeout: 5))
+        app.buttons["note:1"].tap()
+        XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
+        app.keyboards.keys["a"].tap()
+        let portrait = app.keyboards.keys["a"].frame
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let rotated = NSPredicate { _, _ in app.frame.width > app.frame.height && app.keyboards.keys["a"].frame != portrait }
+        expectation(for: rotated, evaluatedWith: app)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(app.keyboards.keys["b"].isHittable)
+        app.keyboards.keys["b"].tap()
+        expectation(for: NSPredicate { _, _ in
+            let size = XCUIScreen.main.screenshot().image.size
+            return size.width > size.height
+        }, evaluatedWith: app)
+        waitForExpectations(timeout: 10)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Notes landscape reflow"; screenshot.lifetime = .keepAlways; add(screenshot)
+        XCUIDevice.shared.orientation = .portrait
+        expectation(for: NSPredicate { _, _ in app.frame.height > app.frame.width }, evaluatedWith: app)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(app.keyboards.keys["c"].isHittable)
+        app.keyboards.keys["c"].tap()
+    }
+    func testMusicSystemControls() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_AUDIO_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Music"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        app.buttons["Music"].tap()
+        XCTAssertTrue(app.buttons["track_0"].waitForExistence(timeout: 5))
+        app.buttons["track_0"].tap()
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.01))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.65))
+        top.press(forDuration: 0.05, thenDragTo: lower)
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if !system.buttons["Pause"].waitForExistence(timeout: 3), system.buttons["Add Controls"].exists {
+            system.buttons["Add Controls"].tap()
+            XCTAssertTrue(system.buttons["Add a Control"].waitForExistence(timeout: 5))
+            system.buttons["Add a Control"].tap()
+            let search = system.searchFields["Search Controls"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            search.tap()
+            search.typeText("Now Playing")
+            let control = system.icons["Now Playing"].firstMatch
+            if !control.waitForExistence(timeout: 5) {
+                let unavailable = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                unavailable.name = "System media control unavailable"
+                unavailable.lifetime = .keepAlways; add(unavailable)
+                print("SYSTEM_AUDIO_UNAVAILABLE\n" + system.debugDescription)
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                throw XCTSkip("This OS control gallery has no Now Playing control; system command dispatch requires device verification")
+            }
+            control.tap()
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            top.press(forDuration: 0.05, thenDragTo: lower)
+        }
+        XCTAssertTrue(system.buttons["Pause"].waitForExistence(timeout: 10))
+        print("SYSTEM_AUDIO_CONTROLS\n" + system.debugDescription)
+        system.buttons["Pause"].tap()
+        XCTAssertTrue(system.buttons["Play"].waitForExistence(timeout: 5))
+        system.buttons["Play"].tap()
+        XCTAssertTrue(system.buttons["Pause"].waitForExistence(timeout: 5))
+        system.buttons["Pause"].tap()
+        let controls = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        controls.name = "System audio controls"; controls.lifetime = .keepAlways; add(controls)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["playpause"].waitForExistence(timeout: 5))
+    }
+    func testMusicNativeLocalPlaybackControls() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launchEnvironment["BERRRY_AUDIO_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Music"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        XCTAssertTrue(app.buttons["Music"].exists)
+        app.buttons["Music"].tap()
+        XCTAssertTrue(app.buttons["track_0"].waitForExistence(timeout: 5))
+        app.buttons["track_0"].tap()
+        XCTAssertTrue(app.buttons["playpause"].waitForExistence(timeout: 5))
+        let playing = XCTAttachment(screenshot: app.screenshot())
+        playing.name = "Native local music playback"
+        playing.lifetime = .keepAlways
+        add(playing)
+        XCUIDevice.shared.press(.home)
+        let backgroundInterval = expectation(description: "Audio continues past a track boundary in background")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { backgroundInterval.fulfill() }
+        wait(for: [backgroundInterval], timeout: 10)
+        XCTAssertEqual(app.state, .runningBackground)
+        print("AUDIO_BACKGROUND_RUN=" + run)
+        app.activate()
+        XCTAssertTrue(app.buttons["playpause"].waitForExistence(timeout: 5))
+        app.buttons["playpause"].tap()
+        let paused = XCTAttachment(screenshot: app.screenshot())
+        paused.name = "Native local music paused"
+        paused.lifetime = .keepAlways
+        add(paused)
+        app.buttons["back_btn"].tap()
+        XCTAssertTrue(app.buttons["Music"].waitForExistence(timeout: 5))
+    }
+    func testFilesDocumentPickerAndCancellation() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Files"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        XCTAssertTrue(app.buttons["Files"].exists)
+        app.buttons["Files"].tap()
+        XCTAssertTrue(app.buttons["documents_home"].waitForExistence(timeout: 5))
+        app.buttons["documents_home"].tap()
+        app.buttons["documents_import"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["documents_import"].waitForExistence(timeout: 5))
+        app.buttons["documents_import"].tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+        let sheetDismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cancel)
+        XCTAssertEqual(XCTWaiter.wait(for: [sheetDismissed], timeout: 5), .completed)
+        XCTAssertTrue(app.buttons["documents_import"].waitForExistence(timeout: 5))
+        app.buttons["documents_import"].tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), "Import must reopen after cancelling the sheet")
+        cancel.tap()
+        let files = XCTAttachment(screenshot: app.screenshot())
+        files.name = "Files import controls after picker cancellation"
+        files.lifetime = .keepAlways
+        add(files)
+    }
+    func testFilesLocalProviderImportAndExport() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launchEnvironment["BERRRY_DOCUMENT_FIXTURE"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Files"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        app.buttons["Files"].tap()
+        app.buttons["documents_home"].tap()
+        app.buttons["documents_import"].tap()
+        let local = app.cells["DOC.sidebar.item.On My iPad"]
+        XCTAssertTrue(local.waitForExistence(timeout: 10))
+        local.tap()
+        let folder = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Berrry OS")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.tap()
+        let fixture = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Transfer-" + run)).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        fixture.tap()
+        if app.buttons["Open"].waitForExistence(timeout: 2) { app.buttons["Open"].tap() }
+        let pickerGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Cancel"])
+        XCTAssertEqual(XCTWaiter.wait(for: [pickerGone], timeout: 10), .completed)
+        XCTAssertTrue(app.buttons["documents_import"].waitForExistence(timeout: 5))
+        print("DOCUMENT_TRANSFER_RUN=" + run)
+        XCTAssertTrue(app.buttons["documents_open"].waitForExistence(timeout: 5))
+        app.buttons["documents_open"].tap()
+        XCTAssertTrue(app.buttons["file_export"].waitForExistence(timeout: 5))
+        app.buttons["file_export"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10))
+        local.tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.tap()
+        let destination = app.cells["data, Folder"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        destination.tap()
+        XCTAssertTrue(app.buttons["data, Actions Menu"].waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        let exportGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Cancel"])
+        XCTAssertEqual(XCTWaiter.wait(for: [exportGone], timeout: 10), .completed)
+        XCTAssertTrue(app.buttons["file_export"].waitForExistence(timeout: 5))
+        let result = XCTAttachment(screenshot: app.screenshot())
+        result.name = "Imported document after export through local Files provider"
+        result.lifetime = .keepAlways
+        add(result)
+    }
+    func testLocalTerminalKeyboardAndOutput() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        XCTAssertTrue(app.buttons["Terminal"].exists)
+        app.buttons["Terminal"].tap()
+        // A touch-only device opens the keyboard with the terminal; wait for it
+        // to animate in before deciding to toggle it.
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        for key in ["e", "c", "h", "o", "space", "h", "i", "enter"] {
+            app.typeText(key == "space" ? " " : key == "enter" ? "\n" : key)
+        }
+        let terminal = XCTAttachment(screenshot: app.screenshot())
+        terminal.name = "Local iPad terminal command output"
+        terminal.lifetime = .keepAlways
+        add(terminal)
+        XCTAssertTrue(app.buttons["back_btn"].exists)
+    }
+
+    func testConverterFieldClipboard() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Field clipboard test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Convert"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Convert"].tap(); app.buttons["value_input"].tap()
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
+        app.typeText("12.5")
+        for action in ["Select All", "Copy", "Cut", "Undo", "Redo", "Paste"] {
+            app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
+            if action == "Select All" || action == "Paste" || action == "Undo" || action == "Redo" {
+                let shot = XCTAttachment(screenshot:app.screenshot())
+                shot.name = "Converter field " + action; shot.lifetime = .keepAlways; add(shot)
+            }
+        }
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.typeText("7")
+        app.buttons["Back"].tap()
+    }
+
+    func testFxNativeSettings() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["agent_setup"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["agent_setup"].tap()
+        XCTAssertTrue(app.alerts["Fx setup"].waitForExistence(timeout:5))
+        app.secureTextFields["fx_api_key"].tap()
+        app.secureTextFields["fx_api_key"].typeText("fixture-not-a-real-key")
+        app.textFields["fx_model"].tap(); app.textFields["fx_model"].typeText("openai/test-model")
+        app.alerts["Fx setup"].buttons["Save"].tap()
+        app.buttons["agent_setup"].tap()
+        XCTAssertTrue(app.alerts["Fx setup"].waitForExistence(timeout:5))
+        XCTAssertEqual(app.textFields["fx_model"].value as? String,"openai/test-model")
+        XCTAssertTrue(app.alerts["Fx setup"].staticTexts.matching(NSPredicate(format:"label CONTAINS %@","Gateway key saved")).firstMatch.exists)
+        let configured = XCTAttachment(screenshot:app.screenshot())
+        configured.name = "Fx setup keeps saved key hidden"; configured.lifetime = .keepAlways; add(configured)
+        // An invalid replacement must report an error after the setup sheet
+        // dismisses, and preserve the previously saved key/model.
+        app.textFields["fx_model"].tap()
+        app.textFields["fx_model"].typeText(" invalid")
+        app.alerts["Fx setup"].buttons["Save"].tap()
+        XCTAssertTrue(app.alerts["Fx settings"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.alerts["Fx settings"].staticTexts.matching(NSPredicate(format:"label CONTAINS %@","without spaces")).firstMatch.exists)
+        app.alerts["Fx settings"].buttons["OK"].tap()
+        app.buttons["agent_setup"].tap()
+        XCTAssertTrue(app.alerts["Fx setup"].waitForExistence(timeout:5))
+        XCTAssertEqual(app.textFields["fx_model"].value as? String,"openai/test-model")
+        XCTAssertTrue(app.alerts["Fx setup"].staticTexts.matching(NSPredicate(format:"label CONTAINS %@","Gateway key saved")).firstMatch.exists)
+        app.alerts["Fx setup"].buttons["Save"].tap() // Blank key preserves it.
+        app.buttons["agent_setup"].tap()
+        XCTAssertTrue(app.alerts["Fx setup"].buttons["Remove settings"].waitForExistence(timeout:5))
+        app.alerts["Fx setup"].buttons["Remove settings"].tap()
+        app.buttons["agent_setup"].tap()
+        XCTAssertTrue(app.alerts["Fx setup"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.alerts["Fx setup"].buttons["Remove settings"].exists)
+        app.alerts["Fx setup"].buttons["Cancel"].tap()
+    }
+
+    func testBusyAgentLaunchCanRetry() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["new_agent"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["new_agent"].tap()
+        XCTAssertTrue(app.buttons["new_tab"].waitForExistence(timeout:10))
+        for _ in 0..<14 { app.buttons["new_tab"].tap() }
+        if !app.buttons["native_key_Edit"].exists { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.buttons["native_key_Control"].waitForExistence(timeout:5))
+        app.typeText("cat\n")
+        for _ in 0..<3 {
+            if app.buttons["new_agent"].exists { break }
+            app.buttons["Back"].tap()
+        }
+        XCTAssertTrue(app.buttons["new_agent"].waitForExistence(timeout:5))
+        app.buttons["new_agent"].tap()
+        XCTAssertTrue(app.buttons["agent_retry"].waitForExistence(timeout:10))
+        let failed = XCTAttachment(screenshot:app.screenshot())
+        failed.name = "Busy agent launch retains retry"; failed.lifetime = .keepAlways; add(failed)
+        if !app.buttons["native_key_Control"].exists { app.buttons["keyboard_btn"].tap() }
+        app.buttons["native_key_Control"].tap(); app.typeText("c")
+        app.buttons["agent_retry"].tap()
+        expectation(for:NSPredicate { _,_ in !app.buttons["agent_retry"].exists }, evaluatedWith:app)
+        waitForExpectations(timeout:10)
+        let recovered = XCTAttachment(screenshot:app.screenshot())
+        recovered.name = "Retried Fx launch"; recovered.lifetime = .keepAlways; add(recovered)
+    }
+
+    func testAgentLaunchesBundledFx() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Agent Fx launch test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["new_agent"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        XCTAssertTrue(app.buttons["new_agent"].waitForExistence(timeout:5))
+        app.buttons["new_agent"].tap()
+        XCTAssertTrue(app.buttons["keyboard_btn"].waitForExistence(timeout:10))
+        if !app.buttons["native_key_Edit"].exists { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:10))
+        // Let the terminal's deferred handoff dispatch and finish local help.
+        sleep(3)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Agent opens bundled Fx help"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    func testPinyinCompositionKeyboard() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["search"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["search"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        let globe = app.buttons["Next keyboard"]
+        if globe.exists { globe.press(forDuration:1) }
+        let chinese = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@ OR label CONTAINS %@", "简体", "Pinyin")).firstMatch
+        guard chinese.waitForExistence(timeout:5) else { throw XCTSkip("Run tools/ios/test-pinyin-keyboard.py to provision Pinyin temporarily") }
+        chinese.tap()
+        app.keyboards.keys["n"].tap(); app.keyboards.keys["i"].tap()
+        let pending = XCTAttachment(screenshot:app.screenshot())
+        pending.name = "Pinyin pending candidate"; pending.lifetime = .keepAlways; add(pending)
+        XCTAssertEqual(app.staticTexts["native_composition"].label,"ni")
+        let candidate = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@", "你")).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout:5)); candidate.tap()
+        // A canvas tap can move the field/caret without resigning UIKit focus.
+        // An unfinished candidate must not follow that new insertion target.
+        app.keyboards.keys["n"].tap(); app.keyboards.keys["i"].tap()
+        XCTAssertEqual(app.staticTexts["native_composition"].label,"ni")
+        app.buttons["search"].tap()
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        let committed = XCTAttachment(screenshot:app.screenshot())
+        committed.name = "Pinyin committed candidate"; committed.lifetime = .keepAlways; add(committed)
+    }
+
+    func testAgentLongPressWordSelection() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["search"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["search"].tap(); app.typeText("hello world")
+        app.buttons["search"].coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).press(forDuration:0.9)
+        let selected = XCTAttachment(screenshot:app.screenshot())
+        selected.name = "Long press selects hello"; selected.lifetime = .keepAlways; add(selected)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+    }
+
+    func testAgentDragSelection() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["search"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        app.buttons["search"].tap(); app.typeText("hello world")
+        app.buttons["search"].coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).press(forDuration:0.9)
+        let field = app.buttons["search"]
+        field.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).press(forDuration:0.7,
+            thenDragTo:field.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.5)))
+        let selected = XCTAttachment(screenshot:app.screenshot())
+        selected.name = "Drag extends selected prompt"; selected.lifetime = .keepAlways; add(selected)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+    }
+
+    func testAgentStationaryEdgeSelection() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["search"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        let field = app.buttons["search"]
+        field.tap()
+        app.typeText(String(repeating:"alpha ", count:200))
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_ArrowLeft"].tap()
+        field.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.05)).press(forDuration:0.9)
+        field.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.05)).press(forDuration:0.7,
+            thenDragTo:field.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:1.3)),
+            withVelocity:.slow, thenHoldForDuration:3)
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Stationary edge drag extends through prompt"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+    }
+
+    func testAgentPromptVerticalEditing() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Agent vertical test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["search"].exists { break }
+            app.buttons["_page_prev"].tap()
+        }
+        XCTAssertTrue(app.buttons["search"].waitForExistence(timeout:5))
+        app.buttons["search"].tap()
+        let prompt = String(repeating:"abcdefghij ", count:12)
+        app.typeText(prompt)
+        XCTAssertTrue(app.buttons["native_key_ArrowUp"].waitForExistence(timeout:5))
+        app.buttons["native_key_ArrowUp"].tap()
+        app.typeText("X")
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Agent prompt insertion after Up"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Escape"].tap()
+    }
+
+    func testConverterCursorEditing() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Field cursor test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Convert"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Convert"].tap(); app.buttons["value_input"].tap()
+        XCTAssertTrue(app.buttons["native_key_ArrowLeft"].waitForExistence(timeout:5))
+        app.typeText("12.5")
+        app.buttons["native_key_ArrowLeft"].tap(); app.buttons["native_key_ArrowLeft"].tap()
+        app.typeText("3")
+        let inserted = XCTAttachment(screenshot:app.screenshot())
+        inserted.name = "Converter middle insertion 123.5"; inserted.lifetime = .keepAlways; add(inserted)
+        app.buttons["native_key_ArrowLeft"].tap(); app.keyboards.keys["delete"].tap()
+        for action in ["Undo", "Redo"] {
+            app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
+            let shot = XCTAttachment(screenshot:app.screenshot())
+            shot.name = "Converter cursor " + action; shot.lifetime = .keepAlways; add(shot)
+        }
+        app.buttons["Back"].tap()
+    }
+
+    func testNativeKeyboardTerminalPaste() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Notes"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.typeText("echo clipboard-ok")
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["Back"].tap(); app.buttons["Back"].tap()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Terminal"].tap()
+        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
+        app.buttons["native_key_Edit"].tap(); app.buttons["Paste"].tap()
+        app.typeText("\n")
+        let result = XCTAttachment(screenshot:app.screenshot())
+        result.name = "Terminal clipboard command output"; result.lifetime = .keepAlways; add(result)
+        app.buttons["Back"].tap()
+    }
+
+    func testNotesUnicodeWordSelection() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Notes"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
+        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.typeText("café monde")
+        app.buttons["notes_editor_body"].coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.03)).press(forDuration:0.9)
+        let selected = XCTAttachment(screenshot:app.screenshot())
+        selected.name = "Notes Unicode word selection"; selected.lifetime = .keepAlways; add(selected)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        let menuClosed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"), object:app.buttons["Copy"])
+        XCTAssertEqual(XCTWaiter.wait(for:[menuClosed],timeout:5),.completed)
+        let body = app.buttons["notes_editor_body"]
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.03)).press(forDuration:0.7,
+            thenDragTo:body.coordinate(withNormalizedOffset:CGVector(dx:0.11,dy:0.03)))
+        let extended = XCTAttachment(screenshot:app.screenshot())
+        extended.name = "Notes drag extends Unicode selection"; extended.lifetime = .keepAlways; add(extended)
+        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+    }
+
+    func testNotesNativeClipboardMenu() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Clipboard test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Notes"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
+        for action in ["Select All", "Copy", "Cut", "Undo", "Redo", "Paste"] {
+            app.buttons["native_key_Edit"].tap()
+            XCTAssertTrue(app.buttons[action].waitForExistence(timeout:5))
+            app.buttons[action].tap()
+            if action == "Cut" || action == "Paste" || action == "Undo" || action == "Redo" {
+                let result = XCTAttachment(screenshot: app.screenshot())
+                result.name = "Notes after " + action; result.lifetime = .keepAlways; add(result)
+            }
+        }
+        app.buttons["Back"].tap()
+    }
+
+    func testTerminalOutputCopyToNotes() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        print("Terminal copy test run: " + run)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Terminal"].tap()
+        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        let message = "terminal-copy-ok-" + String(repeating:"wrap", count:35)
+        app.typeText("echo " + message + "\n")
+        for action in ["Select All", "Copy"] {
+            app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
+        }
+        let selected = XCTAttachment(screenshot:app.screenshot())
+        selected.name = "Selected terminal output"; selected.lifetime = .keepAlways; add(selected)
+        app.buttons["Back"].tap()
+        if !app.buttons["Notes"].exists && app.buttons["Back"].exists { app.buttons["Back"].tap() }
+        for _ in 0..<8 {
+            if app.buttons["Notes"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        for action in ["Select All", "Paste"] {
+            app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
+        }
+        let pasted = XCTAttachment(screenshot:app.screenshot())
+        pasted.name = "Copied terminal output in Notes"; pasted.lifetime = .keepAlways; add(pasted)
+        app.buttons["Back"].tap()
+    }
+
+    func testTerminalUnicodeRendering() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Terminal"].tap()
+        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        app.typeText("printf 'A\\360\\237\\230\\200B\\n'\n")
+        // Open the edit menu before capturing, allowing the local job to finish.
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Terminal emoji between A and B"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["Back"].tap()
+    }
+
+    func testNativeKeyboardTerminalCancellation() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Terminal"].tap()
+        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        app.typeText("cat\n")
+        app.buttons["native_key_Control"].tap()
+        app.keyboards.keys["c"].tap()
+        app.typeText("echo resumed\n")
+        let result = XCTAttachment(screenshot: app.screenshot())
+        result.name = "Native keyboard terminal Ctrl-C recovery"; result.lifetime = .keepAlways; add(result)
+        app.buttons["Back"].tap()
+    }
+
+    func testBrowserNavigationAndOverlayDismissal() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        app.buttons["_page_next"].tap()
+        XCTAssertTrue(app.buttons["Browser"].waitForExistence(timeout: 5))
+        app.buttons["Browser"].tap()
+        XCTAssertTrue(app.buttons["url_bar"].waitForExistence(timeout: 5))
+        app.buttons["tabs_btn"].tap()
+        app.buttons["tabs_back"].tap()
+        XCTAssertTrue(app.buttons["url_bar"].exists)
+        app.buttons["back_btn"].tap()
+        XCTAssertTrue(app.buttons["Browser"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
+
     func testLauncherNotesAndPersistence() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
@@ -17,9 +1098,9 @@ final class SmokeTests: XCTestCase {
         app.buttons["Notes"].tap()
         XCTAssertTrue(app.buttons["note:1"].waitForExistence(timeout: 5))
         app.buttons["note:1"].tap()
-        XCTAssertTrue(app.buttons["kbd:a"].waitForExistence(timeout: 5))
-        app.buttons["kbd:a"].tap()
-        app.buttons["kbd:b"].tap()
+        XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
+        app.keyboards.keys["a"].tap()
+        app.keyboards.keys["b"].tap()
         let editor = XCTAttachment(screenshot: app.screenshot())
         editor.name = "iPad note editor and keyboard"; editor.lifetime = .keepAlways; add(editor)
         // Exit editor, then notes. Reopen and verify the editor is reachable.

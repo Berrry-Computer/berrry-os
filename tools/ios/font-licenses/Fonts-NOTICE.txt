@@ -1,0 +1,27 @@
+Fonts bundled with Berrry for iOS
+
+DroidSansMono.ttf and default.ttf: Droid Sans Mono
+Digitized data copyright (c) 2007, Google Corporation.
+Licensed under the Apache License, Version 2.0; see Apache-2.0.txt.
+Source: testbed/fonts/ (default.ttf is the same face).
+
+NotoEmoji.ttf: Noto Emoji, monochrome outlines
+Copyright 2013 Google LLC.
+Licensed under SIL Open Font License 1.1; see OFL-1.1.txt.
+Source: https://github.com/google/fonts/tree/main/ofl/notoemoji
+
+NotoSansSymbols.ttf and NotoSansSymbols2-Regular.ttf:
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols).
+Licensed under SIL Open Font License 1.1; see OFL-1.1.txt.
+Sources: https://github.com/google/fonts/tree/main/ofl/notosanssymbols
+         https://github.com/google/fonts/tree/main/ofl/notosanssymbols2
+
+The font files are staged unchanged from the existing repository font assets.
+
+NotoSansCJKsc-Regular.otf: Noto Sans CJK SC 2.004
+Copyright 2014-2021 Adobe (http://www.adobe.com/).
+Licensed under SIL Open Font License 1.1; see NotoCJK-LICENSE.txt.
+Source: https://github.com/notofonts/noto-cjk
+Revision: f8d157532fbfaeda587e826d4cd5b21a49186f7c
+SHA-256: 2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+Unmodified SC face; regional glyph shapes follow Simplified Chinese conventions.

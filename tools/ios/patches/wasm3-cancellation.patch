@@ -1,0 +1,59 @@
+diff --git a/source/m3_core.c b/source/m3_core.c
+index 5980ab8..60ec79a 100644
+--- a/source/m3_core.c
++++ b/source/m3_core.c
+@@ -12,6 +12,17 @@
+ #include "m3_core.h"
+ #include "m3_env.h"
+ 
++#ifdef __APPLE__
++#include <dlfcn.h>
++#include <pthread.h>
++static int (*berrry_cancelled)(void);
++static pthread_once_t berrry_cancel_once = PTHREAD_ONCE_INIT;
++static __thread unsigned berrry_yield_count;
++static void berrry_find_cancel_hook(void) {
++    berrry_cancelled = (int (*)(void))dlsym(RTLD_DEFAULT, "berrry_command_cancelled");
++}
++#endif
++
+ void m3_Abort(const char* message) {
+ #ifdef DEBUG
+     fprintf(stderr, "Error: %s\n", message);
+@@ -22,6 +33,14 @@ void m3_Abort(const char* message) {
+ M3_WEAK
+ M3Result m3_Yield ()
+ {
++#ifdef __APPLE__
++    // Bound polling cost in hot loops, while still reaching a cancellation
++    // point even for a module that never calls a host function.
++    if ((++berrry_yield_count & 1023) == 0) {
++        pthread_once(&berrry_cancel_once, berrry_find_cancel_hook);
++        if (berrry_cancelled && berrry_cancelled()) return "command cancelled";
++    }
++#endif
+     return m3Err_none;
+ }
+ 
+diff --git a/source/m3_exec.h b/source/m3_exec.h
+index f64f007..18dd2f7 100644
+--- a/source/m3_exec.h
++++ b/source/m3_exec.h
+@@ -1227,6 +1227,8 @@ d_m3Op  (BranchIfPrologue_s)
+ d_m3Op  (ContinueLoop)
+ {
+     m3StackCheck();
++    m3ret_t cancelled = m3_Yield();
++    if (M3_UNLIKELY(cancelled)) return cancelled;
+ 
+     // TODO: this is where execution can "escape" the M3 code and callback to the client / fiber switch
+     // OR it can go in the Loop operation. I think it's best to do here. adding code to the loop operation
+@@ -1244,6 +1246,8 @@ d_m3Op  (ContinueLoopIf)
+ 
+     if (condition)
+     {
++        m3ret_t cancelled = m3_Yield();
++        if (M3_UNLIKELY(cancelled)) return cancelled;
+         return loopId;
+     }
+     else nextOp ();

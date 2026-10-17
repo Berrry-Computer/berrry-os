@@ -1,0 +1,137 @@
+diff --git a/src/var.c b/src/var.c
+--- a/src/var.c
++++ b/src/var.c
+@@ -70,6 +70,7 @@
+ 
+ 
+ struct localvar_list {
++    int substitution;
+ 	struct localvar_list *next;
+ 	struct localvar *lv;
+ };
+@@ -456,7 +457,9 @@
+ {
+ 	char *name;
+ 
+-	if (!localvar_stack)
++	struct localvar_list *scope = localvar_stack;
++    while (scope && scope->substitution) scope = scope->next;
++    if (!scope)
+ 		sh_error("not in a function");
+ 
+ 	argv = argptr;
+@@ -573,6 +576,7 @@
+ 	INTOFF;
+ 	ll = ckmalloc(sizeof(*ll));
+ 	ll->lv = NULL;
++    ll->substitution = 0;
+ 	ll->next = top;
+ 	localvar_stack = ll;
+ 	INTON;
+@@ -587,6 +591,66 @@
+ 	while (localvar_stack != stop)
+ 		poplocalvars();
+ }
++
++
++#if TARGET_OS_IPHONE
++/* Save every existing variable before evaluating a substitution. Allocate the
++ * entire journal before changing flags, so allocation failure is atomic. */
++struct localvar_list *berrry_subvars_begin(void)
++{
++    struct localvar_list *scope = calloc(1, sizeof(*scope));
++    if (!scope) return NULL;
++    scope->substitution = 1;
++    for (int bucket = 0; bucket < VTABSIZE; bucket++) {
++        for (struct var *vp = vartab[bucket]; vp; vp = vp->next) {
++            struct localvar *saved = malloc(sizeof(*saved));
++            if (!saved) goto failed;
++            saved->vp = vp; saved->flags = vp->flags; saved->text = vp->text;
++            saved->next = scope->lv; scope->lv = saved;
++        }
++    }
++    struct localvar *options = calloc(1, sizeof(*options));
++    if (!options) goto failed;
++    options->text = malloc(sizeof(optlist));
++    if (!options->text) { free(options); goto failed; }
++    memcpy((void *)options->text, optlist, sizeof(optlist));
++    options->next = scope->lv; scope->lv = options;
++    for (struct localvar *saved = scope->lv; saved; saved = saved->next)
++        if (saved->vp) saved->vp->flags |= VSTRFIXED | VTEXTFIXED;
++    scope->next = localvar_stack;
++    localvar_stack = scope;
++    return scope;
++failed:
++    while (scope->lv) {
++        struct localvar *next = scope->lv->next;
++        free(scope->lv); scope->lv = next;
++    }
++    free(scope);
++    return NULL;
++}
++
++void berrry_subvars_restore(struct localvar_list *scope)
++{
++    if (!scope) return;
++    /* Function/command scopes may still be live after a shell exception. */
++    unwindlocalvars(scope);
++    for (int bucket = 0; bucket < VTABSIZE; bucket++) {
++        struct var **link = &vartab[bucket];
++        while (*link) {
++            struct var *vp = *link;
++            struct localvar *saved;
++            for (saved = scope->lv; saved; saved = saved->next)
++                if (saved->vp == vp) break;
++            if (saved) { link = &vp->next; continue; }
++            /* New variables have no parent value, even if marked readonly. */
++            *link = vp->next;
++            if (!(vp->flags & (VTEXTFIXED | VSTACK))) free((void *)vp->text);
++            if (!(vp->flags & VSTRFIXED)) free(vp);
++        }
++    }
++    unwindlocalvars(scope->next);
++}
++#endif
+ 
+ 
+ /*
+diff --git a/src/var.h b/src/var.h
+--- a/src/var.h
++++ b/src/var.h
+@@ -149,6 +149,8 @@
+ void mklocal(char *name, int flags);
+ struct localvar_list *pushlocalvars(int push);
+ void unwindlocalvars(struct localvar_list *stop);
++struct localvar_list *berrry_subvars_begin(void);
++void berrry_subvars_restore(struct localvar_list *scope);
+ int unsetcmd(int, char **);
+ void unsetvar(const char *);
+ int varcmp(const char *, const char *);
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -691,19 +691,24 @@
+     FILE *saved_stdout = thread_stdout;
+     struct jmploc *saved_handler = handler;
+     struct jmploc capture_handler;
++    struct localvar_list *volatile variable_scope = NULL;
+     int raised = setjmp(capture_handler.loc);
+     if (raised) {
+         thread_stdout = saved_stdout;
+         handler = saved_handler;
+         fclose(capture);
++        berrry_subvars_restore(variable_scope);
+         longjmp(handler->loc, 1);
+     }
+     handler = &capture_handler;
++    variable_scope = berrry_subvars_begin();
++    if (!variable_scope) sh_error("Cannot save substitution variables");
+     thread_stdout = capture;
+     ifsfree();
+     evaltree(n, 0);
+     thread_stdout = saved_stdout;
+     handler = saved_handler;
++    berrry_subvars_restore(variable_scope);
+     int failed = fflush(capture) != 0;
+     if (!failed && fseek(capture, 0, SEEK_SET) != 0)
+         failed = 1;

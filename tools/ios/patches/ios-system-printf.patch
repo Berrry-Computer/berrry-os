@@ -1,0 +1,179 @@
+diff --git a/ios_system.xcodeproj/project.pbxproj b/ios_system.xcodeproj/project.pbxproj
+index 9237fce..ba4e64b 100644
+--- a/ios_system.xcodeproj/project.pbxproj
++++ b/ios_system.xcodeproj/project.pbxproj
+@@ -7,6 +7,7 @@
+ 	objects = {
+ 
+ /* Begin PBXBuildFile section */
++		BEE000000000000000000001 /* printf.c in Sources */ = {isa = PBXBuildFile; fileRef = BEE000000000000000000002 /* printf.c */; };
+ 		2209215C24B3B05A00D3327B /* open.m in Sources */ = {isa = PBXBuildFile; fileRef = 221CD98D21E8B03D00F3B47C /* open.m */; };
+ 		22122E2C21BC130700D8FE74 /* say.m in Sources */ = {isa = PBXBuildFile; fileRef = 22122E2A21BC129000D8FE74 /* say.m */; };
+ 		2216426D2B7B9B5F00043766 /* ssh-add.c in Sources */ = {isa = PBXBuildFile; fileRef = 2216426C2B7B9B5F00043766 /* ssh-add.c */; };
+@@ -897,6 +898,7 @@
+ /* End PBXBuildFile section */
+ 
+ /* Begin PBXFileReference section */
++		BEE000000000000000000002 /* printf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = printf.c; path = shell_cmds/printf/printf.c; sourceTree = SOURCE_ROOT; };
+ 		22122E2A21BC129000D8FE74 /* say.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = say.m; sourceTree = "<group>"; };
+ 		2216426C2B7B9B5F00043766 /* ssh-add.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = "ssh-add.c"; path = "ssh_keygen/ssh-add.c"; sourceTree = SOURCE_ROOT; };
+ 		2217ECD321CBA5F40049B382 /* entropy.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = entropy.c; path = ssh_keygen/entropy.c; sourceTree = "<group>"; };
+@@ -2858,6 +2860,7 @@
+ 			isa = PBXGroup;
+ 			children = (
+ 				22D8DEB5200791BB00FAADB7 /* echo.c */,
++				BEE000000000000000000002 /* printf.c */,
+ 			);
+ 			path = echo;
+ 			sourceTree = "<group>";
+@@ -4011,6 +4014,7 @@
+ 				22F6A11B2068394E00E618F9 /* printenv.c in Sources */,
+ 				224B48F4279491FE00D310A8 /* source.swift in Sources */,
+ 				22F6A1152068393E00E618F9 /* echo.c in Sources */,
++				BEE000000000000000000001 /* printf.c in Sources */,
+ 				22F6A11C2068395200E618F9 /* pwd.c in Sources */,
+ 				227633A629B0A60E00DBF1C6 /* modes.c in Sources */,
+ 				22C505862098ADD800FDDFA9 /* find.c in Sources */,
+diff --git a/shell_cmds/printf/printf.c b/shell_cmds/printf/printf.c
+index 438b85e..502554d 100644
+--- a/shell_cmds/printf/printf.c
++++ b/shell_cmds/printf/printf.c
+@@ -62,6 +62,8 @@ static const char rcsid[] =
+ #include <string.h>
+ #include <unistd.h>
+ #include <wchar.h>
++#include <xlocale.h>
++#include "ios_error.h"
+ 
+ #ifdef SHELL
+ #define	main printfcmd
+@@ -102,37 +104,35 @@ static const char digits[] = "0123456789";
+ 
+ static char end_fmt[1];
+ 
+-static int  myargc;
+-static char **myargv;
+-static char **gargv;
+-static char **maxargv;
++static __thread int  myargc;
++static __thread char **myargv;
++static __thread char **gargv;
++static __thread char **maxargv;
+ 
+-int
+-main(int argc, char *argv[])
++static __thread char *number_copy;
++static __thread size_t number_copy_size;
++
++static int
++printf_run(int argc, char *argv[])
+ {
+ 	size_t len;
+ 	int end, rval;
+ 	char *format, *fmt, *start;
+-#ifndef SHELL
+-	int ch;
+ 
+-	(void) setlocale(LC_ALL, "");
+-#endif
+ 
+ #ifdef SHELL
+ 	nextopt("");
+ 	argc -= argptr - argv;
+ 	argv = argptr;
+ #else
+-	while ((ch = getopt(argc, argv, "")) != -1)
+-		switch (ch) {
+-		case '?':
+-		default:
+-			usage();
+-			return (1);
+-		}
+-	argc -= optind;
+-	argv += optind;
++    /* printf has no options except --; avoid shared getopt state. */
++    if (argc > 1 && strcmp(argv[1], "--") == 0) {
++        argc--; argv++;
++    } else if (argc > 1 && argv[1][0] == '-' && argv[1][1] != '\0') {
++        usage();
++        return 1;
++    }
++    argc--; argv++;
+ #endif
+ 
+ 	if (argc < 1) {
+@@ -447,27 +447,26 @@ printf_doformat(char *fmt, int *rval)
+ static char *
+ mknum(char *str, char ch)
+ {
+-	static char *copy;
+-	static size_t copy_size;
++
+ 	char *newcopy;
+ 	size_t len, newlen;
+ 
+ 	len = strlen(str) + 2;
+-	if (len > copy_size) {
++	if (len > number_copy_size) {
+ 		newlen = ((len + 1023) >> 10) << 10;
+-		if ((newcopy = realloc(copy, newlen)) == NULL) {
++		if ((newcopy = realloc(number_copy, newlen)) == NULL) {
+ 			warnx("%s", strerror(ENOMEM));
+ 			return (NULL);
+ 		}
+-		copy = newcopy;
+-		copy_size = newlen;
++		number_copy = newcopy;
++		number_copy_size = newlen;
+ 	}
+ 
+-	memmove(copy, str, len - 3);
+-	copy[len - 3] = 'j';
+-	copy[len - 2] = ch;
+-	copy[len - 1] = '\0';
+-	return (copy);
++	memmove(number_copy, str, len - 3);
++	number_copy[len - 3] = 'j';
++	number_copy[len - 2] = ch;
++	number_copy[len - 1] = '\0';
++	return (number_copy);
+ }
+ 
+ static int
+@@ -684,3 +683,36 @@ usage(void)
+ {
+ 	(void)fprintf(stderr, "usage: printf format [arguments ...]\n");
+ }
++
++/* Each invocation owns its numeric scratch buffer and thread locale. */
++int printf_main(int argc, char *argv[])
++{
++    const char *all = ios_getenv("LC_ALL");
++    const char *language = ios_getenv("LANG");
++    const char *base = all && *all ? all : (language && *language ? language : "C");
++    locale_t locale = newlocale(LC_ALL_MASK, base, NULL);
++    if (!locale) { warnx("unsupported locale: %s", base); return 1; }
++    if (!all || !*all) {
++        const char *names[] = { "LC_CTYPE", "LC_NUMERIC" };
++        const int masks[] = { LC_CTYPE_MASK, LC_NUMERIC_MASK };
++        for (int i = 0; i < 2; i++) {
++            const char *name = ios_getenv(names[i]);
++            if (!name || !*name) continue;
++            locale_t adjusted = newlocale(masks[i], name, locale);
++            if (!adjusted) {
++                warnx("unsupported locale: %s", name);
++                freelocale(locale);
++                return 1;
++            }
++            locale = adjusted;
++        }
++    }
++    locale_t previous = uselocale(locale);
++    if (!previous) { freelocale(locale); return 1; }
++    int status = printf_run(argc, argv);
++    free(number_copy); number_copy = NULL; number_copy_size = 0;
++    myargc = 0; myargv = gargv = maxargv = NULL;
++    uselocale(previous);
++    freelocale(locale);
++    return status;
++}

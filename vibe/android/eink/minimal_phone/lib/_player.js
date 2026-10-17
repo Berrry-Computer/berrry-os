@@ -66,7 +66,7 @@ function defaults() {
 }
 
 function usable(env) {
-  return !!(env && env.cacheShared) && hasJni(env, 'audio');
+  return !!(env && env.cacheShared) && (!!env.audio || hasJni(env, 'audio'));
 }
 
 // The stored object, defaults filled in. Never null. Note cacheShared hands
@@ -145,6 +145,10 @@ function syncJob(env, st, state) {
 // the callback, never before.
 function discard(env, mp) {
   if (!mp || !(Number(mp) > 0)) return;
+  if (env.audio) {
+    if (env.audio.status().handle === Number(mp)) env.audio.stop();
+    return;
+  }
   var id = Number(mp);
   if (_live[id] === mp) delete _live[id];
   env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
@@ -164,6 +168,18 @@ function reset(env, st) {
 
 function callOnHandle(env, method, sig, args, cb) {
   var st = status(env);
+  if (env.audio) {
+    var native = env.audio.status();
+    if (!st.handle || native.handle !== st.handle) { reset(env, st); if (cb) cb('no player'); return; }
+    var result;
+    if (method === 'isPlaying') result = native.playing && !native.buffering;
+    else if (method === 'pause') result = env.audio.pause();
+    else if (method === 'start') result = env.audio.resume();
+    else if (method === 'seekTo') result = env.audio.seek(args[0]);
+    else if (method === 'setVolume') result = env.audio.volume(args[0]);
+    if (cb) cb(null, result);
+    return;
+  }
   var mp = liveHandle(st);
   if (!mp) {
     if (st.handle > 0) {
@@ -238,6 +254,19 @@ function play(env, opts) {
     if (opts.cb) opts.cb(cur.error);
   }
 
+  if (env.audio) {
+    var nativeHandle = env.audio.queue ? env.audio.queue(queue, index) : env.audio.play(item.path);
+    if (!nativeHandle) { fail(env.audio.status().error || 'Audio output unavailable'); return; }
+    st.handle = nativeHandle;
+    st.pinned = true;
+    st.playing = true;
+    env.audio.volume(st.volume);
+    if (startAt > 0) env.audio.seek(startAt);
+    save(env, st);
+    if (opts.cb) opts.cb(null);
+    return;
+  }
+
   env.jni.findClass('android/media/MediaPlayer', function(err, cls) {
     if (err || !cls) { fail(err || 'MediaPlayer unavailable'); return; }
     if (stale()) { env.jni.release(cls); return; }
@@ -303,6 +332,14 @@ function play(env, opts) {
 function pause(env) {
   if (!usable(env)) return;
   var st = status(env);
+  if (env.audio) {
+    // Even an already interrupted/paused transport must receive explicit pause:
+    // it cancels permission to resume when the system interruption ends.
+    env.audio.pause();
+    st.playing = false; st.buffering = false;
+    save(env, st); syncJob(env, st, 'paused');
+    return;
+  }
   if (st.buffering) { stop(env); return; }
   if (!st.playing) return;
   st.playing = false;
@@ -368,9 +405,10 @@ function prev(env) { return step(env, -1); }
 function stop(env) {
   if (!env || !env.cacheShared) return;
   var st = status(env);
+  if (env.audio) env.audio.stop();
   st.seq = (st.seq || 0) + 1;   // cancels an in-flight prepare
   var mp = liveHandle(st);
-  if (mp && hasJni(env, 'audio')) {
+  if (mp && !env.audio && hasJni(env, 'audio')) {
     delete _live[st.handle];
     env.jni.call(mp, 'stop', '()V', [], function() { discard(env, mp); });
   }
@@ -401,7 +439,7 @@ function setVolume(env, vol) {
   var st = status(env);
   st.volume = vol;
   save(env, st);
-  if (liveHandle(st) && hasJni(env, 'audio')) callOnHandle(env, 'setVolume', '(FF)V', [vol, vol]);
+  if (liveHandle(st) && (env.audio || hasJni(env, 'audio'))) callOnHandle(env, 'setVolume', '(FF)V', [vol, vol]);
 }
 
 // isPlaying(env, cb) -> cb(true|false). MediaPlayer never reports a stream
@@ -419,6 +457,28 @@ function isPlaying(env, cb) {
 // a track, and keep the media job's detail/progress current. cb(status).
 function poll(env, cb) {
   var st = status(env);
+  if (env.audio) {
+    var native = env.audio.status();
+    if (st.handle && native.handle !== st.handle) { reset(env, st); st = status(env); }
+    else if (st.handle) {
+      if (native.queueOwned && native.index >= 0 && native.index < st.queue.length && native.index !== st.index) {
+        st.index = native.index;
+        st.label = st.queue[st.index].name || '';
+      }
+      st.position = native.position;
+      st.duration = native.duration;
+      st.playing = native.playing;
+      st.buffering = native.buffering;
+      st.error = native.error;
+      save(env, st);
+      if (!native.queueOwned && native.ended && !isStream(st) && st.queue.length) {
+        play(env, { index: (st.index + 1) % st.queue.length });
+        st = status(env);
+      } else syncJob(env, st, st.error ? 'failed' : st.playing ? 'running' : 'paused');
+    }
+    if (cb) cb(st);
+    return;
+  }
   if (!usable(env) || !(st.handle > 0) || !st.playing || st.buffering) {
     if (cb) cb(st);
     return;
@@ -482,7 +542,7 @@ function poll(env, cb) {
 // a slot this context never saw: clear it now rather than on the first call.
 function adopt(env) {
   var st = status(env);
-  if (st.handle > 0 && !liveHandle(st)) {
+  if (st.handle > 0 && (!liveHandle(st) || (env.audio && env.audio.status().handle !== st.handle))) {
     if (env.log) env.log('player: adopt: handle ' + st.handle + ' is not from this context; dropping it');
     reset(env, st);
     return status(env);

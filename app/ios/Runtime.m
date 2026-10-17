@@ -5,6 +5,59 @@
 /* Compile the existing engine, not a copied widget-contract implementation. */
 #include "../../tools/kindle/berrry-js-runner.c"
 
+static int native_keyboard_enabled, native_keyboard_visible, native_keyboard_inset;
+static char native_keyboard_mode[32] = "text";
+void berrry_enable_native_keyboard(void) { native_keyboard_enabled = 1; }
+int berrry_ios_keyboard_inset(void) { return native_keyboard_enabled ? native_keyboard_inset : -1; }
+void berrry_ios_keyboard_request(int visible, const char *mode) {
+    native_keyboard_visible = visible;
+    snprintf(native_keyboard_mode, sizeof(native_keyboard_mode), "%s", mode ? mode : "text");
+}
+int berrry_native_keyboard_visible(void) { return native_keyboard_visible; }
+const char *berrry_native_keyboard_mode(void) { return native_keyboard_mode; }
+void berrry_set_keyboard_inset(int pixels) {
+    if (native_keyboard_inset == pixels) return;
+    native_keyboard_inset = pixels;
+    berrry_native_changed();
+}
+
+static BerrryNativeHandler native_handler;
+static BerrryNativeRequestHandler native_request_handler;
+static NSString *terminal_directory;
+void berrry_set_native_handler(BerrryNativeHandler handler) { native_handler = [handler copy]; }
+void berrry_set_native_request_handler(BerrryNativeRequestHandler handler) { native_request_handler = [handler copy]; }
+int berrry_ios_term_start(void) {
+    return native_handler ? [native_handler(@"terminal.start", @[terminal_directory]) intValue] : -1;
+}
+int berrry_ios_term_alive(int fd) {
+    return native_handler ? [native_handler(@"terminal.alive", @[@(fd)]) boolValue] : 0;
+}
+void berrry_ios_term_stop(int fd) {
+    if (native_handler) native_handler(@"terminal.stop", @[@(fd)]);
+}
+int berrry_ios_term_write(int fd, const char *bytes, size_t length) {
+    return native_handler ? [native_handler(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+}
+int berrry_ios_term_execute(int fd, const char *json) {
+    NSData *data = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
+    id arguments = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![arguments isKindOfClass:NSArray.class] || ![arguments count] || [arguments count] > 1024) return 0;
+    for (id value in arguments) if (![value isKindOfClass:NSString.class]) return 0;
+    return native_handler ? [native_handler(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
+}
+int berrry_ios_term_reply(int fd, const char *bytes, size_t length) {
+    return native_handler ? [native_handler(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+}
+int berrry_ios_term_paste(int fd, const char *bytes, size_t length) {
+    return native_handler ? [native_handler(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+}
+void berrry_ios_term_control(int fd, unsigned char byte) {
+    if (native_handler) native_handler(@"terminal.control", @[@(fd), @(byte)]);
+}
+void berrry_ios_term_resize(int fd, int columns, int rows) {
+    if (native_handler) native_handler(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
+}
+
 static Runner engine;
 static Options options;
 static JSRuntime *runtime;
@@ -16,17 +69,57 @@ static long long next_tick;
 static GestureTarget touch_target;
 static int down_x, down_y, dragging, touching;
 static long long down_time;
+static long long drag_repeat_at;
+static int drag_x, drag_y;
+static BOOL open_clock_pending;
+void berrry_open_clock(void) { open_clock_pending = YES; berrry_native_changed(); }
 
+void berrry_native_changed(void) { engine.pending_render = 1; }
+
+static long long battery_checked_ms;
+/* The runner's sysfs probe reports a constant 100 on iOS; ask UIKit instead.
+ * Unknown (simulator, Foundation-only hosts) is null, never a guessed level. */
+static void refresh_system_info(void) {
+    // Cheap and user-visible: an iPad keyboard can be attached at any moment.
+    id hardware = native_handler ? native_handler(@"keyboard.hardware", @[]) : nil;
+    if (hardware) {
+        JSValue keyboard = JS_NewBool(context, [hardware boolValue]);
+        JSValue system = JS_GetPropertyStr(context, environment, "system");
+        JSValue caps = JS_GetPropertyStr(context, environment, "capabilities");
+        if (JS_IsObject(system)) JS_SetPropertyStr(context, system, "hardwareKeyboard", JS_DupValue(context, keyboard));
+        if (JS_IsObject(caps)) JS_SetPropertyStr(context, caps, "hardwareKeyboard", JS_DupValue(context, keyboard));
+        JS_FreeValue(context, system); JS_FreeValue(context, caps); JS_FreeValue(context, keyboard);
+    }
+    long long now = monotonic_ms();
+    if (battery_checked_ms && now - battery_checked_ms < 30000) return;
+    battery_checked_ms = now;
+    id level = native_handler ? native_handler(@"battery.level", @[]) : nil;
+    id model = native_handler ? native_handler(@"device.model", @[]) : nil;
+    JSValue system = JS_GetPropertyStr(context, environment, "system");
+    if (JS_IsObject(system)) {
+        int percent = [level isKindOfClass:NSNumber.class] ? [level intValue] : -1;
+        JS_SetPropertyStr(context, system, "battery",
+            percent >= 0 && percent <= 100 ? JS_NewInt32(context, percent) : JS_NULL);
+        if ([model isKindOfClass:NSString.class])
+            JS_SetPropertyStr(context, system, "model", JS_NewString(context, [model UTF8String]));
+    }
+    JS_FreeValue(context, system);
+}
+void berrry_ios_frame_boundary(int beginning) {
+    if (beginning) engine.pending_render = 0;
+    if (beginning && context) refresh_system_info();
+    if (native_handler) native_handler(beginning ? @"frame.begin" : @"frame.end", @[]);
+    if (!beginning) next_tick = engine.timer_ms > 0 ? monotonic_ms() + engine.timer_ms : 0;
+}
 static int repaint(void) {
-    engine.pending_render = 0;
     int result = render_persist_frame_to_state_report(context, &engine, module, drawing,
         environment, &options, state_path, 0, spec, &routes);
-    next_tick = engine.timer_ms > 0 ? monotonic_ms() + engine.timer_ms : 0;
     return result;
 }
 
 int berrry_start(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
+    terminal_directory = [NSString stringWithUTF8String:documents];
     memset(&options, 0, sizeof(options));
     options.fallback_w = width;
     options.fallback_h = height;
@@ -40,14 +133,38 @@ int berrry_start(const char *resources, const char *documents, int width, int he
     options.data_root_path = join_path(documents, "data");
     options.state_path = join_path(documents, "state/home.json");
     options.font_path = join_path(resources, "fonts/default.ttf");
+    options.fonts_dir = join_path(resources, "fonts");
     if (initialize_runner(&engine, &options) != 0) return -1;
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
     if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
         &state_path, &spec, &widget_path, &routes) != 0) return -1;
     return repaint();
 }
+int berrry_resize(int width, int height, double scale) {
+    if (!context || width < 1 || height < 1 || width > 8192 || height > 8192 ||
+        !isfinite(scale) || scale < 0.5 || scale > 4) return -1;
+    if (width == engine.width && height == engine.height && scale == engine.ui_scale) return 0;
+    size_t size = (size_t)width * height;
+    unsigned char *pixels = malloc(size), *shadow = malloc(size);
+    if (!pixels || !shadow) { free(pixels); free(shadow); return -1; }
+    // A gesture started in old coordinates must not activate a newly moved zone.
+    if (touching) berrry_touch(3, down_x, down_y);
+    memset(pixels, 255, size); memset(shadow, 0, size);
+    free(engine.owned); free(engine.shadow);
+    engine.base = engine.owned = pixels; engine.shadow = shadow;
+    engine.width = engine.stride = width; engine.height = height; engine.map_len = size;
+    options.fallback_w = width; options.fallback_h = height; options.scale_override = scale;
+    init_screen_metrics(&engine, &options);
+    engine.clip_enabled = 0; engine.draw_offset_x = engine.draw_offset_y = 0;
+    dirty_init(&engine); mark_dirty_all(&engine);
+    update_env_geometry(context, &engine, environment);
+    set_env_input(context, environment, NULL, 0, 0, 0);
+    repaint();
+    return 0;
+}
 const unsigned char *berrry_pixels(void) { return engine.base; }
 const char *berrry_route(void) { return spec ? spec : ""; }
+const char *berrry_keyboard_owner(void) { return engine.focus_owner; }
 void berrry_save(void) {
     if (!context) return;
     save_state(context, environment, state_path);
@@ -55,7 +172,31 @@ void berrry_save(void) {
 }
 int berrry_tick(void) {
     if (!context) return 0;
+    if (native_handler) native_handler(@"terminal.poll", @[]);
+    if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
+    if (open_clock_pending) {
+        open_clock_pending = NO;
+        JS_SetPropertyStr(context, environment, "lastBack", JS_NewInt32(context, 0));
+        JS_SetPropertyStr(context, environment, "lastNavigationParams", JS_NewObject(context));
+        JS_SetPropertyStr(context, environment, "lastNavigation", spec && !strcmp(spec, "app.clock@full()") ? JS_UNDEFINED : JS_NewString(context, "app.clock@full()"));
+        touching = 0; dragging = 0; engine.pending_render = 1;
+    }
+    int navigated = handle_pending_navigation(context, &engine, &module, drawing,
+        environment, &options, &state_path, &spec, &widget_path, &routes);
+    if (navigated < 0) return 0;
+    if (navigated > 0) {
+        // Async callbacks can leave the route while a finger is still down.
+        touching = 0; dragging = 0;
+        engine.pending_render = 1;
+    }
+    if (touching && dragging && drag_repeat_at && monotonic_ms() >= drag_repeat_at) {
+        drag_repeat_at = 0; // The consumer must opt in again for another repeat.
+        dispatch_touch_drag(context, &engine, &module, drawing, environment,
+            &options, &state_path, &spec, &widget_path, &routes,
+            down_x, down_y, drag_x, drag_y, 0, NULL, &touch_target);
+        return 1;
+    }
     if (engine.pending_render || (next_tick && monotonic_ms() >= next_tick)) {
         set_env_input(context, environment, NULL, 0, 0, 0);
         return repaint() == 0;
@@ -65,6 +206,7 @@ int berrry_tick(void) {
 int berrry_touch(int phase, int x, int y) {
     if (!context) return 0;
     if (phase == 0) {
+        drag_repeat_at = 0;
         touching = 1; dragging = 0; down_x = x; down_y = y; down_time = monotonic_ms();
         gesture_target_at(&engine, x, y, &touch_target);
         dispatch_synthetic_press(context, &engine, module, drawing, environment,
@@ -75,14 +217,14 @@ int berrry_touch(int phase, int x, int y) {
             dispatch_hit_input_kind(context, &engine, &module, drawing, environment,
                 &options, &state_path, &spec, &widget_path, &routes,
                 touch_target.hit, 0, x, y, &touch_target, "cancel", 1);
-            touching = 0;
+            touching = 0; drag_repeat_at = 0;
         } else if (phase == 1 && (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale)) {
-            dragging = 1;
+            dragging = 1; drag_x = x; drag_y = y; drag_repeat_at = 0;
             dispatch_touch_drag(context, &engine, &module, drawing, environment,
                 &options, &state_path, &spec, &widget_path, &routes,
                 down_x, down_y, x, y, 0, NULL, &touch_target);
         } else if (phase == 2) {
-            touching = 0;
+            touching = 0; drag_repeat_at = 0;
             if (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale) {
                 int count = 0;
                 if (monotonic_ms() - down_time < 500 && (abs(dx) > 60 * engine.ui_scale || abs(dy) > 60 * engine.ui_scale)) {
@@ -125,11 +267,10 @@ int berrry_key(const char *key, const char *text) {
     else if (!strcmp(key, "Tab") || !strcmp(name, "\t")) name = "tab";
     char hit[HIT_ID_LEN];
     snprintf(hit, sizeof(hit), "kbd:%s", name);
-    dispatch_hit_input(context, &engine, &module, drawing, environment, &options,
+    int result = dispatch_hit_input(context, &engine, &module, drawing, environment, &options,
         &state_path, &spec, &widget_path, &routes, hit, 0, 0, 0);
     set_env_input(context, environment, NULL, 0, 0, 0);
-    repaint();
-    return 1;
+    return result == 0;
 }
 
 static NSString *js_string(JSContext *ctx, JSValue value) {
@@ -224,4 +365,245 @@ const char *berrry_zone_label(int index) {
     if (!strcmp(id, "_page_prev")) return "Previous page";
     if (!strncmp(id, "kbd:", 4)) return id + 4;
     return id;
+}
+
+
+/* Foundation-only bridge keeps native UIKit services out of the shared engine.
+ * Values are JSON data or copied PCM bytes, never retained JS pointers. */
+static JSValue native_call(JSContext *ctx, JSValueConst this_val, int argc,
+                           JSValueConst *argv, int magic, JSValue *data) {
+    if (!native_handler) return JS_UNDEFINED;
+    NSString *operation = js_string(ctx, data[0]);
+    JSValue array = JS_NewArray(ctx);
+    for (int i = 0; i < argc; i++) JS_SetPropertyUint32(ctx, array, i, JS_DupValue(ctx, argv[i]));
+    JSValue json = JS_JSONStringify(ctx, array, JS_UNDEFINED, JS_UNDEFINED);
+    JS_FreeValue(ctx, array);
+    if (JS_IsException(json)) return json;
+    NSString *serialized = js_string(ctx, json);
+    JS_FreeValue(ctx, json);
+    NSArray *args = [NSJSONSerialization JSONObjectWithData:[serialized dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    id result = native_handler(operation, args ?: @[]);
+    if (!result) return JS_UNDEFINED;
+    NSData *bytes = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingFragmentsAllowed error:nil];
+    if (!bytes) return JS_UNDEFINED;
+    NSString *resultJSON = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+    return JS_ParseJSON(ctx, resultJSON.UTF8String, bytes.length, "<native>");
+}
+static JSValue text_boundary(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 3 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+    NSString *text = js_string(ctx, argv[0]);
+    double index = 0; int direction = 0;
+    if (JS_ToFloat64(ctx, &index, argv[1]) || JS_ToInt32(ctx, &direction, argv[2])) return JS_EXCEPTION;
+    if (!isfinite(index)) return JS_UNDEFINED;
+    NSUInteger position = (NSUInteger)fmax(0, fmin(text.length, floor(index)));
+    if (direction < 0 && position > 0) position = [text rangeOfComposedCharacterSequenceAtIndex:position-1].location;
+    else if (position < text.length) {
+        NSRange cluster = [text rangeOfComposedCharacterSequenceAtIndex:position];
+        position = direction > 0 ? NSMaxRange(cluster) : cluster.location;
+    }
+    return JS_NewInt64(ctx, position);
+}
+
+static JSValue text_repeat_drag(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    int delay = 0;
+    if (argc && JS_ToInt32(ctx, &delay, argv[0])) return JS_EXCEPTION;
+    drag_repeat_at = touching && dragging && delay > 0 ? monotonic_ms() + MAX(50, MIN(1000, delay)) : 0;
+    return JS_UNDEFINED;
+}
+static JSValue text_word_range(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+    NSString *text = js_string(ctx, argv[0]);
+    double index;
+    if (JS_ToFloat64(ctx, &index, argv[1])) return JS_EXCEPTION;
+    if (!isfinite(index) || !text.length) return JS_UNDEFINED;
+    NSUInteger position = (NSUInteger)fmax(0, fmin(text.length-1, floor(index)));
+    __block NSRange found = [text rangeOfComposedCharacterSequenceAtIndex:position];
+    [text enumerateSubstringsInRange:NSMakeRange(0,text.length)
+        options:NSStringEnumerationByWords | NSStringEnumerationSubstringNotRequired
+        usingBlock:^(NSString *part, NSRange range, NSRange enclosing, BOOL *stop) {
+            if (NSLocationInRange(position,range)) { found = range; *stop = YES; }
+            else if (range.location > position) *stop = YES;
+        }];
+    JSValue result = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx,result,"start",JS_NewInt64(ctx,found.location));
+    JS_SetPropertyStr(ctx,result,"end",JS_NewInt64(ctx,NSMaxRange(found)));
+    return result;
+}
+
+static void native_method(JSContext *ctx, JSValue object, const char *name, NSString *operation) {
+    JSValue data = JS_NewString(ctx, operation.UTF8String);
+    JS_SetPropertyStr(ctx, object, name, JS_NewCFunctionData(ctx, native_call, 0, 0, 1, &data));
+    JS_FreeValue(ctx, data);
+}
+static JSValue native_request(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv, int magic, JSValue *operationData) {
+    if (!native_request_handler) return JS_ThrowInternalError(ctx, "Native service unavailable");
+    NSString *operation = js_string(ctx, operationData[0]);
+    NSArray *arguments;
+    if ([operation isEqual:@"pcm.write"]) {
+        if (argc != 1) return JS_ThrowTypeError(ctx, "Expected PCM16 Uint8Array");
+        size_t offset = 0, length = 0, elementSize = 0;
+        JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, &elementSize);
+        if (JS_IsException(buffer)) return buffer;
+        size_t size = 0;
+        uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, buffer);
+        if (!bytes || elementSize != 1 || length == 0 || length > 4*1024*1024 || offset > size || length > size-offset) {
+            JS_FreeValue(ctx, buffer);
+            return JS_ThrowTypeError(ctx, "Expected bounded PCM16 Uint8Array");
+        }
+        arguments = @[[NSData dataWithBytes:bytes+offset length:length]];
+        JS_FreeValue(ctx, buffer);
+    } else {
+    JSValue args = JS_NewArray(ctx);
+    for (int i = 0; i < argc; i++) JS_SetPropertyUint32(ctx, args, i, JS_DupValue(ctx, argv[i]));
+    JSValue jsonArgs = JS_JSONStringify(ctx, args, JS_UNDEFINED, JS_UNDEFINED);
+    JS_FreeValue(ctx, args);
+    if (JS_IsException(jsonArgs)) return jsonArgs;
+    NSString *serialized = js_string(ctx, jsonArgs);
+    JS_FreeValue(ctx, jsonArgs);
+    arguments = [NSJSONSerialization JSONObjectWithData:[serialized dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    }
+    JSValue functions[2];
+    JSValue promise = JS_NewPromiseCapability(ctx, functions);
+    if (JS_IsException(promise)) return promise;
+    JSValue resolve = functions[0], reject = functions[1];
+    __block BOOL completed = NO;
+    native_request_handler(operation, arguments ?: @[], ^(NSDictionary *result) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completed) return;
+            completed = YES;
+            NSString *error = result[@"error"];
+            NSData *data = error ? nil : [NSJSONSerialization dataWithJSONObject:result[@"data"] ?: NSNull.null options:NSJSONWritingFragmentsAllowed error:nil];
+            JSValue value;
+            if (error || !data) value = JS_NewString(ctx, (error ?: @"Invalid native response").UTF8String);
+            else {
+                NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                value = JS_ParseJSON(ctx, json.UTF8String, data.length, "<location>");
+            }
+            BOOL failed = error || !data || JS_IsException(value);
+            if (JS_IsException(value)) value = JS_GetException(ctx);
+            JSValue returned = JS_Call(ctx, failed ? reject : resolve, JS_UNDEFINED, 1, &value);
+            if (JS_IsException(returned)) dump_exception(ctx);
+            JS_FreeValue(ctx, returned); JS_FreeValue(ctx, value);
+            JS_FreeValue(ctx, resolve); JS_FreeValue(ctx, reject);
+            engine.pending_render = 1;
+        });
+    });
+    return promise;
+}
+static void native_async_method(JSContext *ctx, JSValue object, const char *name, NSString *operation) {
+    JSValue data = JS_NewString(ctx, operation.UTF8String);
+    JS_SetPropertyStr(ctx, object, name, JS_NewCFunctionData(ctx, native_request, 0, 0, 1, &data));
+    JS_FreeValue(ctx, data);
+}
+void berrry_ios_install_services(JSContext *ctx, JSValue env) {
+    if (!native_handler) return;
+    JSValue system = JS_GetPropertyStr(ctx, env, "system");
+    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"] ?: NSHomeDirectory();
+    JS_SetPropertyStr(ctx, system, "homeDirectory", JS_NewString(ctx, home.UTF8String));
+    JS_FreeValue(ctx, system);
+    JSValue text = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, text, "boundary", JS_NewCFunction(ctx, text_boundary, "boundary", 3));
+    JS_SetPropertyStr(ctx, text, "repeatDrag", JS_NewCFunction(ctx, text_repeat_drag, "repeatDrag", 1));
+    JS_SetPropertyStr(ctx, text, "wordRange", JS_NewCFunction(ctx, text_word_range, "wordRange", 2));
+    JS_SetPropertyStr(ctx, env, "text", text);
+    JSValue agents = JS_NewObject(ctx);
+    native_method(ctx, agents, "configure", @"agents.configure");
+    JS_SetPropertyStr(ctx, env, "agents", agents);
+    JSValue clipboard = JS_NewObject(ctx);
+    native_method(ctx, clipboard, "get", @"clipboard.get");
+    native_method(ctx, clipboard, "set", @"clipboard.set");
+    JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
+    native_method(ctx, env, "openUrl", @"openUrl");
+    JSValue documents = JS_NewObject(ctx);
+    for (NSString *name in @[@"directory", @"status", @"import", @"export"])
+        native_method(ctx, documents, name.UTF8String, [@"documents." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "documents", documents);
+    JSValue audio = JS_NewObject(ctx);
+    for (NSString *name in @[@"play", @"queue", @"pause", @"resume", @"stop", @"seek", @"volume", @"status"])
+        native_method(ctx, audio, name.UTF8String, [@"audio." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "audio", audio);
+    JSValue microphone = JS_NewObject(ctx);
+    for (NSString *name in @[@"start", @"stop", @"status", @"samples", @"files"])
+        native_method(ctx, microphone, name.UTF8String, [@"microphone." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "microphone", microphone);
+    JSValue haptics = JS_NewObject(ctx);
+    for (NSString *name in @[@"supported", @"play", @"stop"])
+        native_method(ctx, haptics, name.UTF8String, [@"haptics." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "haptics", haptics);
+    JSValue light = JS_NewObject(ctx);
+    for (NSString *name in @[@"status", @"torch", @"brightness"])
+        native_method(ctx, light, name.UTF8String, [@"light." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "light", light);
+    JSValue camera = JS_NewObject(ctx);
+    for (NSString *name in @[@"start", @"stop", @"status", @"setRect", @"capture", @"flip", @"flash", @"exposure", @"focus", @"directory"])
+        native_method(ctx, camera, name.UTF8String, [@"camera." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "camera", camera);
+    if (native_request_handler) {
+        JSValue alarms = JS_NewObject(ctx);
+        native_method(ctx, alarms, "consumeNotification", @"alarms.consumeNotification");
+        for (NSString *name in @[@"list", @"add", @"toggle", @"remove", @"scheduleAt", @"cancelAt"])
+            native_async_method(ctx, alarms, name.UTF8String, [@"alarms." stringByAppendingString:name]);
+        JS_SetPropertyStr(ctx, env, "alarms", alarms);
+        JSValue pcm = JS_NewObject(ctx);
+        for (NSString *name in @[@"start", @"stop", @"status"])
+            native_method(ctx, pcm, name.UTF8String, [@"pcm." stringByAppendingString:name]);
+        native_async_method(ctx, pcm, "write", @"pcm.write");
+        JS_SetPropertyStr(ctx, env, "pcm", pcm);
+        JSValue location = JS_NewObject(ctx);
+        native_method(ctx, location, "get", @"location.get");
+        native_method(ctx, location, "providers", @"location.providers");
+        native_async_method(ctx, location, "request", @"location.request");
+        JS_SetPropertyStr(ctx, env, "location", location);
+        JSValue contacts = JS_NewObject(ctx);
+        for (NSString *name in @[@"list", @"getByPhone", @"add", @"remove"])
+            native_async_method(ctx, contacts, name.UTF8String, [@"contacts." stringByAppendingString:name]);
+        JS_SetPropertyStr(ctx, env, "contacts", contacts);
+        JSValue calendar = JS_NewObject(ctx);
+        for (NSString *name in @[@"listCalendars", @"listEvents", @"addEvent", @"updateEvent", @"removeEvent"])
+            native_async_method(ctx, calendar, name.UTF8String, [@"calendar." stringByAppendingString:name]);
+        native_method(ctx, calendar, "revision", @"calendar.revision");
+        native_method(ctx, calendar, "timezone", @"calendar.timezone");
+        JS_SetPropertyStr(ctx, env, "calendar", calendar);
+    }
+    JSValue web = JS_NewObject(ctx);
+    for (NSString *name in @[@"setRect", @"setViewHeight", @"show", @"hide", @"load", @"url", @"title", @"ready", @"loading", @"back", @"forward", @"scrollBy", @"commitText", @"deleteSurrounding", @"sendKey"])
+        native_method(ctx, web, name.UTF8String, [@"web." stringByAppendingString:name]);
+    JSValue tabs = JS_NewObject(ctx);
+    for (NSString *name in @[@"create", @"active", @"list", @"switch", @"close"])
+        native_method(ctx, tabs, name.UTF8String, [@"web.tabs." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, web, "tabs", tabs);
+    JS_SetPropertyStr(ctx, env, "web", web);
+    JSValue network = JS_NewObject(ctx);
+    native_method(ctx, network, "status", @"network.status");
+    JS_SetPropertyStr(ctx, env, "network", network);
+    JSValue sound = JS_NewObject(ctx);
+    native_method(ctx, sound, "status", @"sound.status");
+    JS_SetPropertyStr(ctx, env, "sound", sound);
+    JSValue messages = JS_NewObject(ctx);
+    for (NSString *name in @[@"canCompose", @"compose", @"result"])
+        native_method(ctx, messages, name.UTF8String, [@"messages." stringByAppendingString:name]);
+    JS_SetPropertyStr(ctx, env, "messages", messages);
+    JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
+    // Handoffs: the system places the call or sends the message the app
+    // composed. Neither grants call-log or message-store access.
+    id canCall = native_handler ? native_handler(@"handoff.canCall", @[]) : nil;
+    id canMessage = native_handler ? native_handler(@"messages.canCompose", @[]) : nil;
+    JS_SetPropertyStr(ctx, caps, "callHandoff", JS_NewBool(ctx, [canCall boolValue]));
+    JS_SetPropertyStr(ctx, caps, "messageHandoff", JS_NewBool(ctx, [canMessage boolValue]));
+    JS_SetPropertyStr(ctx, caps, "networkStatus", JS_NewBool(ctx, native_handler != nil));
+    JS_SetPropertyStr(ctx, caps, "volumeStatus", JS_NewBool(ctx, native_handler != nil));
+    JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, native_handler && [native_handler(@"haptics.supported", @[]) boolValue]));
+    JS_SetPropertyStr(ctx, caps, "webview", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "browser", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "localCommands", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "audio", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "audioCapture", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "gps", JS_NewBool(ctx, native_request_handler != nil));
+    JS_SetPropertyStr(ctx, caps, "maps", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "flashlight", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "camera", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "contactsProvider", JS_NewBool(ctx, native_request_handler != nil));
+    JS_SetPropertyStr(ctx, caps, "calendarProvider", JS_NewBool(ctx, native_request_handler != nil));
+    JS_FreeValue(ctx, caps);
 }

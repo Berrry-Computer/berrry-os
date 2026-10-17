@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const android = require('../../../vibe/android/eink/minimal_phone/lib/_android.js');
+const calls = [];
+const env = {haptics:{play:timings=>{calls.push(timings);return true;}},jni:{getService(){throw Error('native haptics must take priority')}}};
+assert.equal(android.vibrate(env, 125), true);
+assert.equal(android.vibratePattern(env, [50,100,150,200]), true);
+assert.deepEqual(calls, [[0,125],[50,100,150,200]]);
+android.vibrate(env, 0); android.vibratePattern(env, []);
+assert.equal(calls.length, 2);
+android.vibrate({},100); android.vibratePattern({},[0,100]);
+assert.equal(android.vibrate({haptics:{play:()=>false}},100),false);
+let requested = false;
+android.vibrate({jni:{getService(name,callback){assert.equal(name,'vibrator');requested=true;callback('unavailable')}}},100);
+assert.equal(requested,true);
+console.log('PASS: native haptics dispatch, unsupported hosts, empty requests and Android fallback');

@@ -15,6 +15,51 @@ function connAvailable(env) {
          (hostSupports(env, 'wifiControl') || hostSupports(env, 'bluetoothControl'));
 }
 
+// iOS exposes no radio control or scan results to apps, only the current
+// network path; show that read-only and point at Settings for the rest.
+function pathOnly(env) {
+  return !connAvailable(env) && !!env.network && !!(env.capabilities || {}).networkStatus;
+}
+
+function renderPathStatus(ctx, env) {
+  var W = env.w;
+  var st = env.network.status() || {};
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'Connectivity') + GAP * 2;
+  var rowH = uiTouchSize(env, 48);
+  function row(label, value) {
+    ctx.setFont(FONT.body);
+    ctx.fillText(label, PAD, y + Math.floor((rowH - FONT.body) / 2));
+    rightText(ctx, value, y + Math.floor((rowH - FONT.body) / 2), W);
+    y += rowH;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
+  }
+  if (!st.known) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'Checking network...', y + rowH, W);
+    return;
+  }
+  var via = [];
+  if (st.wifi) via.push('Wi-Fi');
+  if (st.cellular) via.push('Cellular');
+  if (st.wired) via.push('Wired');
+  row('Status', st.connected ? 'Online' : 'Offline');
+  row('Connection', st.connected ? (via.join(' + ') || 'Other') : 'None');
+  var ip = [];
+  if (st.ipv4) ip.push('IPv4');
+  if (st.ipv6) ip.push('IPv6');
+  row('Addresses', ip.join(' + ') || 'None');
+  if (st.expensive || st.constrained) {
+    row('Data', st.constrained ? 'Low Data Mode' : 'Metered');
+  }
+  y += GAP * 2;
+  ctx.setFont(FONT.small);
+  var lines = wrapText(ctx, 'Wi-Fi and Bluetooth are switched on and off in iOS Settings or Control Center. Apps cannot change them.', W - PAD * 2);
+  for (var i = 0; i < lines.length; i++) { ctx.fillText(lines[i], PAD, y); y += FONT.small + GAP; }
+}
+
 function loadState(env) {
   if (!connAvailable(env)) return;
   var activity = env.jni.getActivity();
@@ -164,6 +209,7 @@ module.exports = {
     var W = env.w, H = env.h;
     var s = env.state;
 
+    if (pathOnly(env)) { renderPathStatus(ctx, env); return; }
     if (!connAvailable(env)) {
       drawUnavailable(ctx, env, 'Connectivity',
         'Wifi and Bluetooth control need Android system services, which this device does not provide.');

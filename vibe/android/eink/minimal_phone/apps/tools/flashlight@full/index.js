@@ -8,6 +8,12 @@ var _cameraId = null;
 var _appliedBrightness = null;
 
 function initTorch(env) {
+  if (env.light) {
+    var status = env.light.status() || {};
+    _torchReady = !!status.available;
+    _torchStatus = _torchReady ? 'Ready' : 'No torch on this device';
+    return;
+  }
   if (_torchInitStarted || !env.jni) return;
   _torchInitStarted = true;
   _torchStatus = 'Starting';
@@ -70,6 +76,12 @@ function selectFlashCamera(env) {
 
 function setTorch(env, on, cb) {
   cb = cb || function() {};
+  if (env.light) {
+    var status = env.light.torch(on);
+    cb(status.error || null);
+    env.timer(500);
+    return;
+  }
   if (!_cameraManager || !_cameraId) {
     _torchStatus = _torchInitStarted ? 'Starting' : 'Not ready';
     initTorch(env);
@@ -165,6 +177,7 @@ function ensureKeyboardHidden(env) {
 }
 
 function applyScreenBrightness(env, level) {
+  if (env.light) { env.light.brightness(level); return; }
   if (!env.jni || _appliedBrightness === level) return;
   _appliedBrightness = level;
   var activity = env.jni.getActivity();
@@ -195,7 +208,7 @@ function toggleTorch(env, s) {
   var next = !s.torchOn;
   s.torchError = '';
   if (!_torchReady) {
-    s.torchError = 'Torch is still starting';
+    s.torchError = env.light ? _torchStatus : 'Torch is still starting';
     initTorch(env);
     env.timer(500);
     return;
@@ -353,6 +366,13 @@ module.exports = {
     ensureKeyboardHidden(env);
 
     var s = env.state;
+    if (env.light) {
+      var status = env.light.status() || {};
+      _torchReady = !!status.available;
+      s.torchOn = !!status.on;
+      s.torchError = status.error || '';
+      _torchStatus = status.pending ? 'Waiting for permission' : (_torchReady ? 'Ready' : 'No torch on this device');
+    }
 
     if (s.screenOn) {
       applyScreenBrightness(env, s.screenBrightness == null ? 1 : s.screenBrightness);

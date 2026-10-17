@@ -1,0 +1,67 @@
+#import <Foundation/Foundation.h>
+#import "CommandProcess.h"
+
+@class BerrryCommandJob;
+typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> *arguments,
+                                    int input, int output, int errors);
+
+// Command execution is serialized while ios_system shares command/session state.
+// Streams are nonblocking: callers must retry unaccepted input and drain output.
+@interface BerrryCommandJob : NSObject
+@property(atomic, readonly) BOOL finished;
+@property(atomic, readonly) BOOL cancelled;
+@property(atomic, readonly) int exitStatus;
+@property(atomic, readonly, copy) NSString *workingDirectory;
+@property(atomic, readonly, copy) NSDictionary<NSString *, NSString *> *environment;
++ (instancetype)startCommand:(NSString *)command directory:(NSString *)directory error:(NSError **)error;
+// nil environment inherits the app environment; a dictionary is the complete
+// job environment. This also lets a terminal preserve export/unset per tab.
++ (instancetype)startCommand:(NSString *)command directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment error:(NSError **)error;
++ (instancetype)startArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment error:(NSError **)error;
+// One job runs all stages together; only stdout is piped, stderr is shared.
+// Every stage is exact argv, never shell text. Maximum 64 stages.
++ (instancetype)startPipeline:(NSArray<NSArray<NSString *> *> *)stages directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment error:(NSError **)error;
++ (instancetype)startPipeline:(NSArray<NSArray<NSString *> *> *)stages directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment charge:(BerrryPipelineCharge)charge context:(void *)context error:(NSError **)error;
+// Dimensions are installed before any pipeline stage can execute.
++ (instancetype)startPipeline:(NSArray<NSArray<NSString *> *> *)stages directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows charge:(BerrryPipelineCharge)charge context:(void *)context error:(NSError **)error;
++ (instancetype)startCommand:(NSString *)command directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows error:(NSError **)error;
++ (instancetype)startArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows error:(NSError **)error;
+// Embedded agents run serially on dedicated 8 MiB threads, outside ios_system's
+// queue, so their child commands can run there. Runner receives borrowed worker
+// descriptors and immutable argv; job supplies cwd/env and latched cancellation.
+// cancel is a nonblocking hook called only while this job owns the agent runtime.
+// Runner must check job.cancelled at entry and cooperate with cancellation.
++ (instancetype)startEmbeddedArguments:(NSArray<NSString *> *)arguments
+                             directory:(NSString *)directory
+                           environment:(NSDictionary<NSString *, NSString *> *)environment
+                                runner:(BerrryEmbeddedCommand)runner
+                                cancel:(dispatch_block_t)cancel
+                                 error:(NSError **)error;
++ (instancetype)startEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error;
+- (void)resizeColumns:(int)columns rows:(int)rows;
+// Follow a parent job for live size reads; rejects cycles. nil detaches.
+- (BOOL)inheritTerminalSizeFrom:(BerrryCommandJob *)parent;
+- (void)getColumns:(int *)columns rows:(int *)rows;
+// Independent runtimes (such as one QuickJS VM per job) need no agent-global
+// serialization. They may synchronously wait for native or embedded children.
++ (instancetype)startIsolatedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment runner:(BerrryEmbeddedCommand)runner error:(NSError **)error;
++ (instancetype)startIsolatedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner error:(NSError **)error;
+- (NSInteger)writeInput:(NSData *)data; // bytes accepted; -1 means closed/error
+- (void)finishInput;
+- (NSData *)readOutput;
+- (NSData *)readError;
+// One-time handoff for embedded process adapters. Returns blocking descriptors
+// [stdin writer, stdout reader, stderr reader], owned and closed by the caller.
+// Retain the job until completion. Do not mix with buffered read/write methods.
+// Closing the handed-off stdin delivers EOF; cancel still interrupts blocked I/O.
+- (BOOL)takeBlockingStandardDescriptors:(int *)descriptors error:(NSError **)error;
+// Call from a dedicated agent/adapter thread, never the UI or command queue.
+- (int)waitUntilFinished;
+// Cooperative: interrupts JS/WASM and unblocks stream I/O. A native CPU-only
+// command must provide its own cancellation hook before it can be stopped.
+- (void)cancel;
+@end
+
+BOOL BerrryCommandIsCancelled(void);
+int berrry_command_cancelled(void); // Wasm3's dynamically resolved cancel hook.
+int berrry_command_size(int *columns, int *rows); // Live size on command threads.

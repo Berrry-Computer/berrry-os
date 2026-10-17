@@ -9,6 +9,7 @@ var ALPINE_MNT = '/var/tmp/berrry-alpine-root';
 var ALPINE_HOME = ALPINE_MNT + '/root';
 
 var PROVIDERS = {
+  ios: { fx: { sessionsDir: null, cwd: null } },
   android: {
     claude: {
       sessionsDir: '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os',
@@ -33,12 +34,16 @@ var PROVIDERS = {
 
 function platformOf(env) {
   var p = env && env.system && env.system.platform;
-  return p === 'kindle' ? 'kindle' : 'android';
+  return p === 'ios' ? 'ios' : (p === 'kindle' ? 'kindle' : 'android');
 }
 
 // descriptor(env, 'claude') -> { sessionsDir, cwd }
 function descriptor(env, provider) {
-  return PROVIDERS[platformOf(env)][provider] || PROVIDERS.android[provider];
+  if (platformOf(env) === 'ios' && provider === 'fx') {
+    var home = env && env.system && env.system.homeDirectory;
+    return { sessionsDir: typeof home === 'string' && home[0] === '/' ? home.replace(/\/+$/, '') + '/.fx/sessions' : null, cwd: null };
+  }
+  return PROVIDERS[platformOf(env)][provider] || null;
 }
 
 function sessionsDir(env, provider) {
@@ -53,6 +58,7 @@ function agentCwd(env, provider) {
 
 module.exports = {
   platformOf: platformOf,
+  defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'fx' : 'claude'; },
   descriptor: descriptor,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd

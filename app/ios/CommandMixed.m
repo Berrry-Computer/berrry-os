@@ -1,0 +1,280 @@
+#import "CommandMixed.h"
+#import "CommandFx.h"
+#import "CommandJS.h"
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+
+static const size_t streamCap = 1024 * 1024;
+// A deferred native group has no reader yet, so everything upstream writes is
+// held here until it starts.
+static const size_t deferredCap = 64 * 1024 * 1024;
+
+static NSError *mixedError(int code, NSString *message) {
+    return [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey:message}];
+}
+
+static BOOL embeddedStage(NSArray<NSString *> *stage) {
+    return [stage.firstObject isEqual:@"fx"] || [stage.firstObject isEqual:@"js"];
+}
+
+BOOL BerrryPipelineNeedsMixed(NSArray<NSArray<NSString *> *> *stages) {
+    if (stages.count < 2) return NO;
+    for (NSArray *stage in stages) if ([stage isKindOfClass:NSArray.class] && embeddedStage(stage)) return YES;
+    return NO;
+}
+
+BOOL BerrryParseMixedPipeline(NSString *command, NSArray<NSArray<NSString *> *> **stages, NSError **error) {
+    if (stages) *stages = nil;
+    NSMutableArray<NSArray<NSString *> *> *result = [NSMutableArray array];
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    NSMutableString *word = [NSMutableString string];
+    unichar quote = 0;
+    BOOL started = NO, sawPipe = NO;
+    NSString *failure = nil;
+    for (NSUInteger i = 0; i <= command.length; ++i) {
+        unichar c = i < command.length ? [command characterAtIndex:i] : 0;
+        if (!c && i < command.length) { failure = @"NUL byte in pipeline"; break; }
+        BOOL space = c == ' ' || c == '\t';
+        BOOL pipe = c == '|';
+        BOOL operator = c && !pipe && [@"&;<>()\n\r" rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
+        if (!quote && (!c || space || pipe || operator)) {
+            if (started) { [words addObject:[word copy]]; [word setString:@""]; started = NO; }
+            if (pipe) sawPipe = YES;
+            if (pipe || !c) {
+                if (!words.count) { failure = failure ?: @"Empty pipeline stage"; if (!c) break; continue; }
+                [result addObject:[words copy]]; [words removeAllObjects];
+                if (!c) break;
+                // `||` is an operator, not two pipes.
+                if (i + 1 < command.length && [command characterAtIndex:i + 1] == '|') failure = failure ?: @"|| is not supported in fx/js pipelines";
+            }
+            if (operator) failure = failure ?: @"Redirection and compound commands are not supported in fx/js pipelines";
+            continue;
+        }
+        if (!c) { failure = failure ?: @"Unclosed quote in pipeline"; break; }
+        started = YES;
+        if (c == '\\' && quote != '\'') {
+            if (++i == command.length) { failure = failure ?: @"Trailing escape in pipeline"; break; }
+            unichar next = [command characterAtIndex:i];
+            if (quote == '"' && next != '"' && next != '\\' && next != '$' && next != '`' && next != '\n')
+                [word appendString:@"\\"];
+            if (next != '\n') [word appendFormat:@"%C", next];
+        } else if (c == quote) quote = 0;
+        else if (!quote && (c == '\'' || c == '"')) quote = c;
+        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || c == '~')))) {
+            failure = failure ?: @"Shell expansion is not supported in fx/js pipelines; quote literal arguments with single quotes";
+            [word appendFormat:@"%C", c];
+        } else [word appendFormat:@"%C", c];
+    }
+    // Decide on the words we could read: only pipelines naming fx/js are ours.
+    NSMutableArray *candidate = [result mutableCopy];
+    if (words.count) [candidate addObject:words];
+    BOOL ours = NO;
+    for (NSArray *stage in candidate) if (embeddedStage(stage)) ours = YES;
+    if (!ours || !sawPipe) return NO;
+    if (failure) { if (error) *error = mixedError(EINVAL, failure); return YES; }
+    if (stages) *stages = result;
+    return YES;
+}
+
+@interface BerrryMixedLink : NSObject {
+@public
+    int src, dst;
+    BOOL ownsSrc, ownsDst, srcDone, dstDone;
+    NSInteger from, to; // group indexes; -1 is the mixed job's own stream
+    BOOL errors;
+    NSMutableData *buffer;
+}
+@end
+@implementation BerrryMixedLink
+@end
+
+static BOOL nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+static void finishSource(BerrryMixedLink *link) {
+    if (link->srcDone) return;
+    link->srcDone = YES;
+    if (link->ownsSrc) close(link->src);
+}
+static void finishDestination(BerrryMixedLink *link) {
+    if (link->dstDone) return;
+    link->dstDone = YES;
+    [link->buffer setLength:0];
+    if (link->ownsDst && link->dst >= 0) close(link->dst);
+}
+
+static BerrryCommandJob *startGroup(NSArray<NSArray<NSString *> *> *group, BerrryCommandJob *parent, NSError **error) {
+    int columns, rows; [parent getColumns:&columns rows:&rows];
+    NSString *directory = parent.workingDirectory;
+    NSDictionary *environment = parent.environment;
+    NSArray *stage = group.firstObject;
+    BerrryCommandJob *child;
+    if (group.count == 1 && [stage.firstObject isEqual:@"fx"])
+        child = BerrryStartFxCommandWithSize(stage, directory, environment, nil, columns, rows, error);
+    else if (group.count == 1 && [stage.firstObject isEqual:@"js"])
+        child = BerrryStartJSCommandWithSize(stage, directory, environment, columns, rows, error);
+    else
+        child = [BerrryCommandJob startPipeline:group directory:directory environment:environment columns:columns rows:rows charge:NULL context:NULL error:error];
+    [child inheritTerminalSizeFrom:parent];
+    return child;
+}
+
+static int runMixed(BerrryCommandJob *job, NSArray<NSArray<NSArray<NSString *> *> *> *groups, int input, int output, int errors) {
+    NSUInteger count = groups.count;
+    __strong BerrryCommandJob *children[64] = {nil}; // nil until the group starts
+    NSMutableArray<BerrryMixedLink *> *links = [NSMutableArray array];
+    // stdin of group i is fed by the link whose `to` is i.
+    NSMutableArray<BerrryMixedLink *> *feeds = [NSMutableArray array];
+    for (NSUInteger i = 0; i < count; i++) {
+        BerrryMixedLink *link = [BerrryMixedLink new];
+        link->src = i ? -1 : input; link->dst = -1;
+        link->from = (NSInteger)i - 1; link->to = i;
+        link->buffer = [NSMutableData data];
+        [links addObject:link]; [feeds addObject:link];
+    }
+    BerrryMixedLink *last = [BerrryMixedLink new];
+    last->src = -1; last->dst = output; last->from = count - 1; last->to = -1;
+    last->buffer = [NSMutableData data];
+    [links addObject:last];
+    if (!nonblocking(input) || !nonblocking(output) || !nonblocking(errors)) {
+        dprintf(errors, "pipeline: cannot configure streams\n"); return 126;
+    }
+    BOOL stopped = NO, cancelled = NO;
+    int status = 0;
+    for (;;) {
+        if (job.cancelled && !stopped) { stopped = YES; status = 130; }
+        // A native group shares ios_system's serialized queue with every native
+        // command Fx or JS runs, so it starts only once everything upstream
+        // has finished. fx/js groups start at once.
+        for (NSUInteger i = 0; i < count && !stopped; i++) {
+            if (children[i]) continue;
+            BOOL native = !(groups[i].count == 1 && embeddedStage(groups[i].firstObject));
+            BOOL ready = YES;
+            if (native) for (NSUInteger j = 0; j < i; j++)
+                if (!children[j] || !children[j].finished) ready = NO;
+            if (!ready) continue;
+            NSError *error;
+            BerrryCommandJob *child = startGroup(groups[i], job, &error);
+            int fds[3];
+            if (!child || ![child takeBlockingStandardDescriptors:fds error:&error]) {
+                [child cancel];
+                dprintf(errors, "pipeline: %s: %s\n", groups[i].firstObject.firstObject.UTF8String,
+                        error.localizedDescription.UTF8String ?: "cannot start");
+                stopped = YES; status = 126; break;
+            }
+            children[i] = child;
+            BerrryMixedLink *feed = feeds[i];
+            feed->dst = fds[0]; feed->ownsDst = YES;
+            BerrryMixedLink *next = i + 1 < count ? feeds[i + 1] : last;
+            next->src = fds[1]; next->ownsSrc = YES;
+            BerrryMixedLink *diagnostics = [BerrryMixedLink new];
+            diagnostics->src = fds[2]; diagnostics->ownsSrc = YES; diagnostics->dst = errors;
+            diagnostics->from = i; diagnostics->to = -1; diagnostics->errors = YES;
+            diagnostics->buffer = [NSMutableData data];
+            [links addObject:diagnostics];
+            if (!nonblocking(fds[0]) || !nonblocking(fds[1]) || !nonblocking(fds[2])) {
+                dprintf(errors, "pipeline: cannot configure streams\n");
+                stopped = YES; status = 126; break;
+            }
+        }
+        if (stopped && !cancelled) {
+            cancelled = YES;
+            for (NSUInteger i = 0; i < count; i++) [children[i] cancel];
+        }
+        BOOL running = NO;
+        for (NSUInteger i = 0; i < count; i++) if (children[i] && !children[i].finished) running = YES;
+        BOOL pending = NO;
+        struct pollfd fds[256]; __unsafe_unretained BerrryMixedLink *owners[256]; nfds_t used = 0;
+        for (BerrryMixedLink *link in links) {
+            BOOL toStarted = link->to < 0 || children[link->to] != nil;
+            BOOL fromStarted = link->from < 0 || children[link->from] != nil;
+            // A finished reader ends its feed; its writer is cancelled, as a
+            // closed pipe would end it. The mixed job's own stdin just stops.
+            if (link->to >= 0 && toStarted && children[link->to].finished && !link->dstDone) {
+                finishDestination(link);
+                if (link->from >= 0) [children[link->from] cancel];
+                else link->srcDone = YES;
+            }
+            if (link->to >= 0 && !toStarted && stopped) { link->dstDone = YES; [link->buffer setLength:0]; }
+            if (link->from >= 0 && !fromStarted && stopped) link->srcDone = YES;
+            if (link->dstDone && !link->srcDone && link->from >= 0) finishSource(link);
+            if (link->srcDone && !link->buffer.length && !link->dstDone && link->dst >= 0) {
+                if (link->ownsDst) finishDestination(link); else link->dstDone = YES;
+            }
+            if (link->from < 0 && link->to >= 0 && link->srcDone && link->dstDone) continue;
+            if (!link->srcDone || (link->buffer.length && !link->dstDone)) {
+                if (link->from >= 0 || link->to < 0) pending = YES;
+            }
+            size_t cap = link->dst < 0 ? deferredCap : streamCap;
+            if (link->buffer.length >= deferredCap && link->dst < 0 && !stopped) {
+                dprintf(errors, "pipeline: more than 64 MiB waiting for a native stage\n");
+                stopped = YES; status = 1;
+            }
+            if (used + 2 > 256) continue;
+            if (!link->srcDone && link->src >= 0 && link->buffer.length < cap) {
+                fds[used] = (struct pollfd){link->src, POLLIN, 0}; owners[used++] = link;
+            }
+            if (link->buffer.length && link->dst >= 0 && !link->dstDone) {
+                fds[used] = (struct pollfd){link->dst, POLLOUT, 0}; owners[used++] = link;
+            }
+        }
+        if (!running && !pending) {
+            BOOL unstarted = NO;
+            for (NSUInteger i = 0; i < count; i++) if (!children[i]) unstarted = YES;
+            if (!unstarted || stopped) break;
+        }
+        if (poll(fds, used, 20) < 0 && errno != EINTR) break;
+        for (nfds_t i = 0; i < used; i++) {
+            BerrryMixedLink *link = owners[i];
+            if (fds[i].events == POLLIN && (fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
+                char bytes[16384];
+                ssize_t amount = read(link->src, bytes, sizeof(bytes));
+                if (amount > 0) { if (!link->dstDone) [link->buffer appendBytes:bytes length:amount]; }
+                else if (amount == 0 || (errno != EAGAIN && errno != EINTR)) finishSource(link);
+            } else if (fds[i].events == POLLOUT && (fds[i].revents & (POLLOUT | POLLHUP | POLLERR))) {
+                ssize_t amount = write(link->dst, link->buffer.bytes, link->buffer.length);
+                if (amount > 0) [link->buffer replaceBytesInRange:NSMakeRange(0, amount) withBytes:NULL length:0];
+                else if (amount < 0 && errno != EAGAIN && errno != EINTR) {
+                    // A reader that went away: drop what it would have read.
+                    if (link->ownsDst) finishDestination(link);
+                    else { link->dstDone = YES; [link->buffer setLength:0]; }
+                    if (!link->errors && link->from >= 0) [children[link->from] cancel];
+                }
+            }
+        }
+    }
+    for (BerrryMixedLink *link in links) { finishSource(link); if (link->ownsDst) finishDestination(link); }
+    for (NSUInteger i = 0; i < count; i++) [children[i] waitUntilFinished];
+    if (status) return status;
+    return children[count - 1] ? children[count - 1].exitStatus : 126;
+}
+
+BerrryCommandJob *BerrryStartMixedPipeline(NSArray<NSArray<NSString *> *> *stages, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
+    if (![stages isKindOfClass:NSArray.class] || stages.count < 2 || stages.count > 64) {
+        if (error) *error = mixedError(EINVAL, @"A pipeline needs 2 to 64 stages");
+        return nil;
+    }
+    NSMutableArray<NSArray<NSArray<NSString *> *> *> *groups = [NSMutableArray array];
+    NSMutableArray<NSArray<NSString *> *> *native = [NSMutableArray array];
+    for (NSArray<NSString *> *stage in stages) {
+        if (![stage isKindOfClass:NSArray.class] || !stage.count) {
+            if (error) *error = mixedError(EINVAL, @"Empty pipeline stage");
+            return nil;
+        }
+        if (embeddedStage(stage)) {
+            if (native.count) { [groups addObject:[native copy]]; [native removeAllObjects]; }
+            [groups addObject:@[[stage copy]]];
+        } else [native addObject:[stage copy]];
+    }
+    if (native.count) [groups addObject:[native copy]];
+    return [BerrryCommandJob startIsolatedArguments:stages.firstObject directory:directory environment:environment
+                                            columns:columns rows:rows
+                                             runner:^int(BerrryCommandJob *job, NSArray<NSString *> *arguments, int input, int output, int errors) {
+        return runMixed(job, groups, input, output, errors);
+    } error:error];
+}

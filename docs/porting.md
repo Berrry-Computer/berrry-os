@@ -127,7 +127,18 @@ Canonical keys, as set by the Kindle host
   media         audio  audioCapture  bluetoothAudio  camera
                 flashlight  gps
   shell         pty  terminal
+  ios-reduced   callHandoff  messageHandoff  networkStatus  volumeStatus
+                localCommands  ios
 ```
+
+The `ios-reduced` keys describe a smaller version of an Android feature that
+iOS permits: `callHandoff` / `messageHandoff` hand a dialled number or a
+composed message to the system (no call log, no message store), and
+`networkStatus` / `volumeStatus` report the network path and output volume
+read-only (no radio, volume or ringer control). The launcher gates Phone, SMS,
+WiFi/BT and Sound on these, so those tiles appear on iOS in reduced form and
+stay hidden on hosts that set none of them. Android leaves capabilities unset,
+so it keeps the full apps.
 
 Two of these are computed at runtime rather than hardcoded, which is the
 pattern to follow: `network` is true only if a usable `curl` is on `PATH`, and

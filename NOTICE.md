@@ -44,6 +44,13 @@ Notes:
   this file's provenance as unknown.
 - `DroidSans.ttf` reports internal family name **Roboto**, not Droid Sans. The
   filename is legacy; the license (Apache-2.0) is the same either way.
+- The iOS bundle includes Droid Sans Mono plus the existing Noto Emoji, Noto
+  Sans Symbols and Noto Sans Symbols 2 fallback faces, staged from `testbed/fonts/`
+  and `vibe/fonts/` by `tools/ios/prepare-font-resources.py`. Full Apache-2.0
+  and OFL-1.1 license texts plus font copyright notices from
+  `tools/ios/font-licenses/` are copied into the bundle alongside the fonts.
+  License text sources: https://www.apache.org/licenses/LICENSE-2.0.txt and
+  https://github.com/google/fonts/blob/main/ofl/notoemoji/OFL.txt.
 - "Droid" and "Noto" are Google trademarks. Font *files* are redistributable
   under the licenses above; the trademarks are not licensed by them.
 
@@ -56,10 +63,11 @@ Notes:
 | Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
+| Codex CLI 0.163.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI (ARMv7 cross build) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Fx v0.4.5 (ARMv7 cross build) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
 | Fx v0.4.5 (Android aarch64-musl cross build, Zig std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
-| Claude Code (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
+| Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
 
 **JavaScriptCore is the license to read before you redistribute.** WebKit's
 JavaScriptCore is LGPL-2.1 in part. The prebuilt `libjsc.so` is dynamically
@@ -72,6 +80,125 @@ download under Anthropic's terms. No Anthropic-owned bytes are committed here
 (`vibe/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
 
 ## Host deployment tools
+
+The local iOS command runtime embeds `ios_system` at commit
+`c948fb6a3213d74a33b7ad713c494bf75c37a39c` (BSD-3-Clause), including its adapted
+BSD command sources with their individual copyright notices. Source is fetched
+into `build/ios-system` from https://github.com/holzschu/ios_system . Its shell
+framework includes the MIT-licensed Wasm3 fork at
+`0e791b31dd4335cc8928bec6a74a9c39edcdefad` from
+https://github.com/holzschu/wasm3 . `tools/ios/build-command-frameworks.sh`
+fetches and builds these pinned sources. The iOS app embeds `ios_system`,
+`files`, `shell`, `text`, and `awk`; other upstream command frameworks are not shipped.
+The adapted AWK sources (`awk-awk-35/src`) carry the Lucent Technologies
+permissive license, copied into the app as `awk-LICENSE.txt`. Our
+`ios-system-awk.patch` preserves app signal handlers, uses a scoped thread-local
+C locale, and checks cooperative job cancellation during interpreted execution.
+Our local launcher patch checks the WASM entry point before calling it and
+avoids pointer arithmetic on a null filename-separator search result.
+The Wasm3 submodule also carries a local cancellation patch: loop backedges
+poll the app's job-cancellation hook, allowing a non-I/O WASM loop to stop.
+The `ios_system` argv patch adds direct argument-array invocation for registered
+commands without interpreting those argument bytes as shell syntax.
+It also changes command directory operations to Darwin's thread-local cwd SPI,
+initializes each command thread's directory, and clears it on cleanup. The
+`ios-system-fts-cwd.patch` enables thread-local directory traversal in the
+adapted BSD tools. These patches are specific to the sideloaded iOS runtime.
+That patch also supplies live terminal dimensions through the app's synchronized
+job-size hook for adapted native commands that query `ios_getenv`/window size.
+It provides joined nested sessions for local tool calls, restores caller state,
+and preserves caller-owned standard streams during command cleanup.
+The structured pipeline entry point passes exact stage arguments through the
+existing pipe launcher, joins intermediate stages, and collects the final
+stage's status separately from launch success and other stages' statuses.
+Optional metered relays charge intermediate bytes before forwarding them,
+including raw descriptor writes. Their nonblocking I/O observes job cancellation,
+and the pipeline joins relay threads before releasing borrowed callback context.
+The same patch disables command-installed process signal handlers and signal
+delivery from cancellation, resize, and pager cleanup. Adapted `signal` and
+mutating `sigaction` calls report `ENOTSUP`; read-only handler queries remain
+available. Cancellation and terminal size use the host job hooks instead.
+
+The local iOS execution prototype evaluates Wasm3 at commit
+`28ecb9af6d2040e474a70f7cb7f43666740141fb` (MIT), fetched into the ignored build
+directory. Upstream: https://github.com/wasm3/wasm3 . It is not yet bundled
+with the app. Fx's existing WASM surface uses the same Apache-2.0-licensed
+source already tracked above for the native Fx builds.
+The native iOS compile probe uses Fx commit
+`14f00f6be246789496f987317cc5af28b81aad16` from that same repository, with
+`tools/ios/patches/fx-ios-managed-upgrade.patch` disabling self-updates on iOS
+and directing explicit upgrade requests to update the containing app. The
+source and products stay in the ignored build directory. The patched Fx library
+is now embedded in the iOS app for direct headless terminal commands.
+`tools/ios/fetch-fx-dependencies.sh` fetches missing inputs only, pins the Fx
+revision above, and checks the Apple Silicon Zig 0.16.0 archive SHA-256
+`b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489`.
+`tools/ios/patches/fx-embedded-entry.patch` adds an experimental library build
+and C entry point, returns ordinary command status to the caller, and clears
+borrowed I/O references between serialized calls. The app and native probes
+use the same entry point.
+Its stream-aware entry point routes direct CLI writes and Zig standard-file
+access to borrowed host descriptors; `tools/ios/fx-embedded.h` documents the
+experimental ABI and remaining restrictions.
+The embedding patch also redirects ACP's native stdin read to the borrowed
+input descriptor and prevents Fx's raw environment lookup from preferring the
+containing process's variables over the supplied job environment.
+`tools/ios/build-fx-framework.sh` packages this same patched source as
+`FxEmbedded.framework`, including its Apache-2.0 license, in the app bundle.
+The `BerrryFx` tests load that app-owned framework. The terminal dispatches
+direct Fx invocations to the separate embedded-agent queue; it is not an
+ios_system command and cannot yet participate in terminal shell pipelines.
+The local `tools/ios/fx/embedded_process.zig` adapter is copied alongside Fx's
+shared I/O module and wired by the embedding patch to Berrry job callbacks.
+It resolves relative cwd in the invoking thread and translates directory-handle
+cwd to an absolute path snapshot for the host command API.
+Its optional pipeline callback submits all stages as one Berrry job and reuses
+the process adapter's wait/cancel ownership contract; the original three-entry
+process callback structure is unchanged.
+The shell framework also builds the pinned dependency's
+`shell_cmds/printf/printf.c` (BSD-3-Clause; copyright Garrett D'Amore, Nexenta
+Systems, and the Regents of the University of California). The local
+`ios-system-printf.patch` adds its framework build entry, job-local stdio,
+thread-local formatting state, and per-invocation locale/scratch cleanup.
+`prepare-command-resources.py` registers `printf` and copies its complete
+copyright/license header into the app as `printf-LICENSE.txt`.
+The local `zig-ios-embedded-io.patch` modifies an isolated copy of Zig 0.16
+standard-library `Io/Threaded.zig` (MIT) for embedded iOS library builds only.
+It disables app-wide signal installation/delivery and routes stream I/O through
+Berrry host callbacks. `prepare-fx-zig-library.py` verifies the original source
+SHA-256 before copying and patching; the installed Zig toolchain is unchanged.
+Network stream reads/writes and IP connection setup also use host callbacks.
+Embedded timer sleeps check cancellation in bounded intervals without SIGIO.
+DNS lookup uses Berrry's CFNetwork bridge with asynchronous CFHost resolution
+and cooperative cancellation. Canonical-name output is not provided by this bridge.
+Unix-domain connections also use the cancellable host connect bridge, retaining
+Unix path/permission error mappings and closing failed connections. This backend
+remains experimental.
+The local `zig-ios-platform-trust.patch` modifies the same isolated Zig 0.16
+MIT-licensed TLS client to delegate iOS server-chain trust to Security.framework
+through `CommandTLS`. The original TLS source SHA-256 is checked before patching.
+System trust and hostname policy are required; no custom anchors or network
+certificate fetching are enabled. Zig retains its handshake/key verification.
+The `fx-ios-headless-cancellation.patch` replaces process-wide SIGINT handling
+in library-mode headless invocation scopes with an explicit atomic cancellation
+entry point. The local `fx-ios-terminal-permissions.patch` enables upstream's
+one-action approval prompt over borrowed streams only when the host identifies
+a direct interactive terminal invocation. It renders the prepared bounded file
+preview before requesting consent. Automated calls retain noninteractive behavior.
+The Threaded I/O callbacks also check the host job's latched cancellation flag,
+including I/O on the outer CLI thread, which is not a Zig task.
+The headless cancellation patch
+also preserves the exact ask exit status at the borrowed-stream
+entry instead of reducing cancellation to generic failure. Its optional
+cancellable entry samples a host job latch after resetting invocation state,
+and scope installation preserves cancellation received during startup. Standalone executable
+signal behavior is retained. A diagnostic
+entry exercises the production scope without sending signals to the host.
+The `fx-ios-direct-executor.patch` connects the existing read-only foreground
+planner/executor to those callbacks for iOS library invocations,
+preserving the upstream output budget and replacing process-group cancellation
+with job cancellation. Multi-stage plans require the metered host callback so
+intermediate relay bytes share the original budget with final stdout/stderr.
 
 `ios-deploy` 1.12.2 is installed with Homebrew to install and launch the iOS 16
 build over USB. It is host tooling, not linked into or bundled with Berrry.
@@ -97,6 +224,73 @@ A built APK also contains, copied from the NDK and bootstrap:
 | `libexpat.so` | MIT | https://libexpat.github.io/ |
 
 ## Referenced, not included
+
+The iOS shell probe (`tools/ios/probe-dash-native.sh`) fetches
+`dash_iOS` at commit `3da49bb7ac15458ea4f554b589dde5197816f6ba` from
+https://github.com/holzschu/dash_iOS into the ignored build directory. It is
+only embedded in the optional `BerrryDash` test bundle, not the normal app.
+Its `COPYING` contains BSD redistribution terms and
+a GPL-2.0-or-later notice for `mksignames.c`, whose generated output is linked
+into dash. Preserve and review those notices before distributing shell builds.
+The local `dash-ios-directory.patch` and `tools/ios/dash/berrry_dash_directory.h`
+route its iOS `cd` builtin through ios_system's session-aware, thread-local
+directory API. The probe verifies that the resulting binary no longer imports
+libc `chdir`; this does not address the shell's other process-global state.
+The local `dash-ios-signals.patch` removes host signal-handler changes and
+signal raising from the iOS build, preserves local EXIT traps, and explicitly
+rejects OS-signal traps until a virtual delivery mechanism is implemented.
+The probe framework includes upstream `COPYING` as `dash-LICENSE.txt`.
+The local `dash-ios-environment.patch` initializes shell variables from the
+explicit ios_system job environment, copying values into shell-owned storage,
+instead of importing the host process environment.
+The local `dash-ios-cancellation.patch` checks Berrry's cooperative cancellation
+hook at shell evaluation boundaries and unwinds with status 130 without sending
+process signals. Cancellation skips EXIT-trap evaluation; normal exits retain
+their traps. A missing host cancellation hook prevents execution with status 126.
+The ios_system argv patch also provides nested child cwd/environment options,
+with a copied per-child environment and restoration of parent state.
+Nested structured pipelines share this scoped session path and use the joined
+exact-argument pipeline dispatcher; JS exposes it as `execPipeline`.
+The local `dash-ios-substitution.patch` captures synchronous command-substitution
+output in an anonymous temporary file, avoiding pipe-buffer deadlock, and restores
+the previous stream and exception handler on success or shell exceptions.
+The `dash-ios-substitution-read.patch` reads completed captures to EOF without
+pipe-readiness polling and preserves the substitution exit status after short reads.
+The `dash-ios-substitution-variables.patch` journals shell variables and options
+around command substitution, restores their values and flags, removes newly
+created variables, and distinguishes snapshot scopes from real function scopes.
+The `dash-ios-substitution-directory.patch` snapshots the directory descriptor
+and dash's logical/physical path caches, then restores them when substitution
+returns or unwinds. PWD/OLDPWD values remain covered by the variable journal.
+The `dash-ios-substitution-exit.patch` isolates EXIT traps and converts child
+exit/error exceptions into substitution results while preserving parent control
+state. Cancellation still propagates out without running unbounded trap code.
+The `dash-ios-substitution-parameters.patch` gives substitutions an owned copy
+of positional arguments and restores the parent's argument/getopts state on exit.
+The `dash-ios-substitution-aliases.patch` copies and detaches alias tables for
+substitutions, unwinds child parser frames, and restores the parent table on
+normal return, shell error, or explicit exit.
+The `dash-ios-substitution-functions.patch` scopes command tables and retains
+reference-counted function bodies so child definitions/removals do not change
+the parent, including when the parent function is still executing.
+The `dash-ios-subshell.patch` shares that state isolation with foreground
+parenthesized groups and scopes their redirected streams across all commands,
+including trap evaluation and error/cancellation cleanup.
+The local `dash-ios-heredoc.patch` prepares here-document input in an anonymous
+temporary file instead of forking a pipe writer. Quoting and expansion remain
+handled by dash's parser and expander.
+The local `dash-ios-registry.patch` resolves registered embedded commands
+without requiring executable files on PATH, after shell functions and builtins.
+The `dash-ios-redirection-cleanup.patch` closes saved descriptor duplicates
+when a redirection scope ends on iOS.
+The `dash-ios-child-environment.patch` supplies dash's exported environment
+when launching external commands through ios_system, including command-local
+assignments, instead of reusing the initial job environment.
+The ios_system argv/runtime patch also integrates the project-owned
+`tools/ios/runtime/berrry_scoped_environment.h`: explicit exec environments are
+copied into command-owned thread-local storage, inherited by nested dispatch,
+and freed on command completion. Get/set/unset/put and enumeration use that
+storage while active; ordinary root-session behavior remains unchanged.
 
 The Kindle port builds on community jailbreak tooling that this repo *drives*
 but does not contain or redistribute. Installers download it from upstream:
@@ -130,3 +324,11 @@ at play time; no audio is redistributed by this repo or its release artifacts.
 
 Something missing or misattributed here? Please open an issue — attribution
 errors are treated as bugs.
+
+The iOS font bundle includes unmodified Noto Sans CJK SC Regular 2.004
+(Copyright 2014-2021 Adobe), under SIL OFL 1.1. Source:
+https://github.com/notofonts/noto-cjk at revision
+`f8d157532fbfaeda587e826d4cd5b21a49186f7c`. It is fetched by
+`scripts/fetch-fonts.sh`; iOS staging verifies its SHA-256. The license and
+attribution are bundled from `tools/ios/font-licenses/`. This face adds about
+16.4 MB before app compression and uses Simplified Chinese regional glyph forms.

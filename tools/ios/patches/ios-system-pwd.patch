@@ -1,0 +1,20 @@
+diff --git a/shell_cmds/pwd/pwd.c b/shell_cmds/pwd/pwd.c
+index 467af42..66ca9d9 100644
+--- a/shell_cmds/pwd/pwd.c
++++ b/shell_cmds/pwd/pwd.c
+@@ -93,13 +93,8 @@ pwd_main(int argc, char *argv[])
+ 	 */
+ 	if ((!physical && (p = getcwd_logical()) != NULL) ||
+         ((physical || errno == ENOENT) && (p = getcwd(NULL, 0)) != NULL)) {
+-        // p is the directory found by getcwd() (most likely)
+-        if (physical) {
+-            fprintf(thread_stdout, "%s\n", p);
+-        } else {
+-            fprintf(thread_stdout, ios_getBookmarkedVersion(p));
+-            fprintf(thread_stdout, "\n");
+-        }
++        // POSIX pwd prints an absolute path; "~" bookmarks break $(pwd).
++        fprintf(thread_stdout, "%s\n", p);
+     } else {
+ 		err(1, ".");
+     }

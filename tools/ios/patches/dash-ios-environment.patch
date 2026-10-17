@@ -1,0 +1,26 @@
+diff --git a/src/var.c b/src/var.c
+--- a/src/var.c
++++ b/src/var.c
+@@ -131,10 +131,22 @@
+ 	struct stat64 st1, st2;
+ 
+ 	initvar();
++	#if TARGET_OS_IPHONE
++    extern char **environmentVariables(pid_t);
++    extern pid_t ios_currentPid(void);
++    for (envp = environmentVariables(ios_currentPid()); envp && *envp; envp++) {
++#else
+ 	for (envp = environ ; *envp ; envp++) {
++#endif
+ 		p = endofname(*envp);
+ 		if (p != *envp && *p == '=') {
++			#if TARGET_OS_IPHONE
++            // Own the string: session environment storage may be replaced
++            // when child commands install their exported environment.
++            setvareq(savestr(*envp), VEXPORT);
++#else
+ 			setvareq(*envp, VEXPORT|VTEXTFIXED);
++#endif
+ 		}
+ 	}
+ 

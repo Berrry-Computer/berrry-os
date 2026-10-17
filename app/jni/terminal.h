@@ -39,12 +39,14 @@ typedef struct {
 
     /* Screen buffer */
     TermCell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
-    uint8_t row_wrapped[TERM_MAX_ROWS];
+    uint8_t row_wrapped[TERM_MAX_ROWS]; /* Nonzero = columns continued onto the next row. */
     int cursor_row, cursor_col;
     int cursor_visible;
 
     /* Scrollback */
     TermCell scrollback[TERM_SCROLLBACK][TERM_MAX_COLS];
+    uint8_t scrollback_wrapped[TERM_SCROLLBACK];
+    uint8_t scrollback_cols[TERM_SCROLLBACK];
     int scrollback_count;  /* total lines in scrollback */
     int scroll_offset;     /* 0 = live, >0 = scrolled up N lines */
 

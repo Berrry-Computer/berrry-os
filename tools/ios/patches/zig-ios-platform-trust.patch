@@ -1,0 +1,63 @@
+diff --git a/std/crypto/tls/Client.zig b/std/crypto/tls/Client.zig
+--- a/std/crypto/tls/Client.zig
++++ b/std/crypto/tls/Client.zig
+@@ -622,6 +622,14 @@
+                         const certs_size = hsd.decode(u24);
+                         const certs = try hsd.sub(certs_size);
+ 
++                        const platform_verified = if (comptime builtin.os.tag == .ios and builtin.output_mode == .Lib)
++                            switch (options.ca) {
++                                .bundle => try berrryVerifyChain(certs, host, tls_version),
++                                else => false,
++                            }
++                        else
++                            false;
++
+                         var certs_decoder = certs;
+                         while (!certs_decoder.eof()) {
+                             try certs_decoder.ensure(3);
+@@ -654,6 +662,10 @@
+                                 try prev_cert.verify(subject, now_sec);
+                             }
+ 
++                            if (platform_verified) {
++                                handshake_state = .trust_chain_established;
++                                break :cert;
++                            }
+                             switch (options.ca) {
+                                 .no_verification => {
+                                     handshake_state = .trust_chain_established;
+@@ -1668,3 +1680,33 @@
+         .AES_256_GCM_SHA384,
+         .ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+     });
++
++// iOS does not expose its root store for export. Validate the complete DER chain
++// with the host Security framework, then retain Zig's handshake/key checks.
++fn berrryVerifyChain(certificates: tls.Decoder, host: []const u8, version: tls.ProtocolVersion) !bool {
++    var decoder = certificates;
++    var pointers: [64][*]const u8 = undefined;
++    var lengths: [64]usize = undefined;
++    var count: usize = 0;
++    while (!decoder.eof()) {
++        if (count == pointers.len) return error.TlsCertificateNotVerified;
++        try decoder.ensure(3);
++        const size = decoder.decode(u24);
++        const certificate = try decoder.sub(size);
++        const der = certificate.rest();
++        pointers[count] = der.ptr;
++        lengths[count] = der.len;
++        count += 1;
++        if (version == .tls_1_3) {
++            try decoder.ensure(2);
++            const size_ext = decoder.decode(u16);
++            _ = try decoder.sub(size_ext);
++        }
++    }
++    const handle: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2))));
++    const symbol = std.c.dlsym(handle, "berrry_tls_verify_chain") orelse return error.TlsCertificateNotVerified;
++    const Verify = *const fn ([*]const u8, usize, [*]const [*]const u8, [*]const usize, usize) callconv(.c) c_int;
++    const verify: Verify = @ptrCast(@alignCast(symbol));
++    if (verify(host.ptr, host.len, &pointers, &lengths, count) != 0) return error.TlsCertificateNotVerified;
++    return true;
++}

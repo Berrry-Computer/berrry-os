@@ -15,6 +15,8 @@ var _cals = [];           // module cache (process-lifetime)
 var _loading = false;
 var _err = null;
 var _deviceTz = null;
+var _saving = false;
+var _generation = 0;
 
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 function writableCals() { return _cals.filter(function(c) { return c.writable; }); }
@@ -33,6 +35,7 @@ function durLabel(min) {
 // again from render() whenever a newer payload (_token) arrives, so re-opening
 // the editor for a different event doesn't show the previous one's data.
 function seedFromPayload(env) {
+  _generation++; _saving = false; _loading = false; _err = null;
   var p = env.cacheShared('calCompose') || {};
   var st = env.state;
   var now = env.system.time;
@@ -62,12 +65,18 @@ function seedFromPayload(env) {
 }
 
 function loadCals(env) {
-  if (_loading || _cals.length) return;
+  if (_loading || _cals.length || _err) return;
   _loading = true; _err = null;
-  calProvider.listCalendars(env).then(function(c) {
+  var generation = _generation;
+  Promise.resolve().then(function() { return calProvider.listCalendars(env); }).then(function(c) {
+    if (generation !== _generation) return;
     _cals = c; _loading = false; if (env.timer) env.timer(50);
-  })['catch'](function(e) { _err = String(e); _loading = false; if (env.timer) env.timer(50); });
-  if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
+  })['catch'](function(e) {
+    if (generation !== _generation) return;
+    _err = String(e); _loading = false; if (env.timer) env.timer(50);
+  });
+  if (env.calendar) _deviceTz = env.calendar.timezone();
+  else if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
 }
 
 // label on the left, icon buttons + stable value box on the right.
@@ -111,7 +120,7 @@ function finish(env) {
 
 function save(env) {
   var st = env.state;
-  if (!st.title) return;
+  if (!st.title || _saving) return;
   var allDay = st.composeMode === 'allday';
   var ev = { title: st.title, allDay: allDay };
   if (allDay) {
@@ -127,7 +136,7 @@ function save(env) {
     ev.id = st.eventId;
     var ec = calById(st.calId);
     ev.tz = (ec && ec.tz) || _deviceTz;
-    p = calProvider.updateEvent(env, ev);
+    p = function() { return calProvider.updateEvent(env, ev); };
   } else {
     var wc = writableCals();
     if (!wc.length) return;
@@ -135,10 +144,17 @@ function save(env) {
     ev.calId = cal.id;
     ev.tz = cal.tz || _deviceTz;
     env.cacheShared('calLastCalId', cal.id);
-    p = calProvider.addEvent(env, ev);
+    p = function() { return calProvider.addEvent(env, ev); };
   }
-  p.then(function() { finish(env); })
-   ['catch'](function(e) { _err = String(e); if (env.timer) env.timer(50); });
+  _saving = true; _err = null;
+  var generation = _generation;
+  Promise.resolve().then(p).then(function() {
+    if (generation !== _generation) return;
+    _saving = false; finish(env);
+  })['catch'](function(e) {
+    if (generation !== _generation) return;
+    _saving = false; _err = String(e); if (env.timer) env.timer(50);
+  });
 }
 
 module.exports = {
@@ -186,6 +202,7 @@ module.exports = {
         st.calIdx = (clamp(st.calIdx, 0, wc.length - 1) + 1) % wc.length;
       }
 
+      if (hit === 'retry_calendars') { _err = null; loadCals(env); return true; }
       if (hit === 'cancel') { env.hideKeyboard(); env.back(); return claimed(); }
 
       var cal = editing ? calById(st.calId)
@@ -265,19 +282,20 @@ module.exports = {
     }
     y += fieldH + GAP * 2;
 
-    var canSave = !!st.title && !!cal;
+    var canSave = !!st.title && !!cal && !_saving;
     drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel');
-    drawButton(ctx, env, 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
+    drawButton(ctx, env, _saving ? 'Saving...' : 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
     // Mode, steppers, calendar cycle, Cancel and Save are handled in onInput.
 
     if (_err) {
       y += fieldH + GAP;
       ctx.setFont(FONT.small); ctx.setColor('#000000');
       ctx.fillText(truncateText(ctx, 'Error: ' + _err, W - PAD * 2), PAD, y);
+      if (!_cals.length) drawButton(ctx, env, 'Retry', PAD, y + FONT.small + GAP, halfW, fieldH, 'retry_calendars');
     }
 
-    if (_loading) env.timer(50); else env.cancelTimers();
+    if (_loading || _saving) env.timer(50); else env.cancelTimers();
   },
 
-  destroy(env) { env.cancelTimers(); }
+  destroy(env) { _generation++; _saving = false; _loading = false; env.cancelTimers(); }
 };

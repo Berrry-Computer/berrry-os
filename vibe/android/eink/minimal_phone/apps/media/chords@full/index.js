@@ -90,7 +90,7 @@ var _waveTables = null;
 var _playHeadFrame = 0, _playHeadAtMs = 0;
 
 function audioAvailable(env) {
-  if (!env || !env.jni) return false;
+  if (!env || (!env.jni && !env.pcm)) return false;
   if (env.capabilities && env.capabilities.audio === false) return false;
   return true;
 }
@@ -173,6 +173,10 @@ function logPlaybackLead(env, prefix) {
 }
 
 function updatePlaybackHead(env) {
+  if (env.pcm) {
+    var status = env.pcm.status();
+    _playHeadFrame = status.frames || 0; _playHeadAtMs = clockMs(env); return;
+  }
   if (!_streamTrack || !env.jni) return;
   env.jni.call(_streamTrack, 'getPlaybackHeadPosition', '()I', [], function(e, head) {
     if (!e && head != null) {
@@ -764,7 +768,31 @@ function progressionVisualState(s, nowMs) {
   };
 }
 
+function queueNativeSynth(env, s, token, mode) {
+  var status = env.pcm.start();
+  function active() { return token === _playToken && _synth && (mode === 'metro' ? s.metroOn && !s.progOn : s.progOn); }
+  function failed(error) {
+    if (token !== _playToken) return;
+    _playToken++; _synth = null; s.progOn = false; s.metroOn = false; s.streamIdx = null;
+    env.pcm.stop(); markAudioUnavailable(env, s); env.log('PCM playback: ' + error);
+  }
+  if (!status.playing) { failed(status.error); return; }
+  function refill() {
+    if (!active()) return;
+    var syn = _synth, idx = syn.chordIdx;
+    var bytes = synthRenderChunk(syn);
+    if (mode !== 'metro') setProgressionVisual(s, syn.prog, syn.page, idx, syn.bpm, (syn.beats && syn.beats[idx]) || 4, clockMs(env));
+    env.pcm.write(bytes).then(function() {
+      if (!active()) return;
+      updatePlaybackHead(env); refill();
+    }, failed);
+  }
+  // Three 60ms chunks keep synthesis ahead of playback while bounding latency.
+  refill(); refill(); refill();
+  if (env.timeout) env.timeout(20);
+}
 function queueSynthChunk(env, s, token, first, mode) {
+  if (env.pcm) { queueNativeSynth(env, s, token, mode || 'progression'); return; }
   if (!audioAvailable(env)) return;
   if (token !== _playToken) return;
   var syn = _synth;
@@ -925,6 +953,14 @@ function withStreamTrack(env, cb) {
 
 // Play a one-shot PCM buffer through the shared streaming track.
 function audioPlay(env, u8, cb) {
+  if (env.pcm) {
+    var token = _playToken, status = env.pcm.start();
+    if (!status.playing) { env.log('PCM playback: ' + status.error); return; }
+    env.pcm.write(u8).then(function() { if (token === _playToken && cb) cb(); }, function(error) {
+      if (token === _playToken) env.log('PCM playback: ' + error);
+    });
+    return;
+  }
   if (!audioAvailable(env)) {
     if (cb) cb();
     return;
@@ -974,6 +1010,7 @@ function audioPlay(env, u8, cb) {
 
 // Silence the shared streaming track but keep it for reuse (pause + flush).
 function stopStream(env) {
+  if (env.pcm) { env.pcm.stop(); return; }
   if (_streamTrack == null) return;
   if (!env || !env.jni) {
     _streamTrack = null;
@@ -1025,6 +1062,7 @@ function metroStop(env) {
 
 // Tear everything down (widget destroy).
 function audioStop(env) {
+  if (env.pcm) env.pcm.stop();
   _synth = null;
   _playToken++;
   releaseAudioBuffers(env);
@@ -1388,7 +1426,12 @@ function drawControls(ctx, env, s, topY) {
 
   var rowH = uiTouchSize(env, 60, { min: 52, max: 72 });
   var pad = GAP;
-  var cw = Math.min(360, w - PAD * 2);
+  var bw = uiTouchSize(env, 56, { min: 48, max: 66 });
+  ctx.setFont(FONT.body);
+  var labelW = ctx.measureText('Tempo').width;
+  ctx.setFont(FONT.heading);
+  var valueW = ctx.measureText('240 bpm').width + GAP * 2;
+  var cw = Math.min(w - PAD * 2, Math.max(360, pad * 2 + labelW + GAP * 2 + bw * 2 + valueW));
   var ch = pad * 2 + rowH * 4 + GAP * 3;
   var cx = w - PAD - cw, cy = topY;
 
@@ -1402,8 +1445,7 @@ function drawControls(ctx, env, s, topY) {
   function stepperRow(label, value, downId, upId) {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
     ctx.fillText(label, ix, ry + (rowH - FONT.body) / 2);
-    var bw = uiTouchSize(env, 56, { min: 48, max: 66 });
-    var vw = 92;
+    var vw = Math.max(1, Math.min(valueW, iw - labelW - GAP * 2 - bw * 2));
     var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
     ctx.setFont(FONT.heading);
     drawButton(ctx, env, '-', mx, ry, bw, rowH, downId);
@@ -1418,11 +1460,12 @@ function drawControls(ctx, env, s, topY) {
   stepperRow('Capo', capo ? ('' + capo) : 'off', 'capo_down', 'capo_up');
   stepperRow('Tempo', bpm + ' bpm', 'bpm_down', 'bpm_up');
 
+  ctx.setFont(FONT.body);
   drawButton(ctx, env, s.metroOn ? 'Stop metronome' : 'Start metronome',
              ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn });
   ry += rowH + GAP;
   drawButton(ctx, env, s.progOn ? 'Stop progression' : 'Play progression',
-             ix, ry, iw, rowH, 'strum', { filled: !!s.progOn });
+             ix, ry, iw, rowH, 'menu_strum', { filled: !!s.progOn });
 }
 
 module.exports = {
@@ -1494,7 +1537,7 @@ module.exports = {
       if (bpmChanged) return claimed();
 
       // Play progression toggles to Stop while it's running.
-      if (hit === 'strum') {
+      if (hit === 'strum' || hit === 'menu_strum') {
         if (s.progOn && _synth) { stopProgression(env, s); }
         else if (!canAudio) {
           markAudioUnavailable(env, s);
@@ -1541,6 +1584,12 @@ module.exports = {
   render: function(ctx, env) {
     var w = env.w, h = env.h, s = env.state;
     var canAudio = audioAvailable(env);
+    if (env.pcm) {
+      var pcmStatus = env.pcm.status();
+      if (_synth && !pcmStatus.playing) {
+        _playToken++; _synth = null; s.progOn = false; s.metroOn = false; s.playUntil = 0;
+      }
+    }
 
     // Hot reload keeps env.state but resets module audio vars. If playback was
     // persisted as "on", the UI can otherwise stop a nonexistent synth instead

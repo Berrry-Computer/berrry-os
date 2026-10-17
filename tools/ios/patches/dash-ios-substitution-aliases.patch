@@ -1,0 +1,132 @@
+diff --git a/src/alias.c b/src/alias.c
+--- a/src/alias.c
++++ b/src/alias.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <stdlib.h>
++#include <string.h>
+ #include "shell.h"
+ #include "input.h"
+ #include "output.h"
+@@ -49,6 +50,64 @@
+ 
+ struct alias *atab[ATABSIZE];
+ 
++#if TARGET_OS_IPHONE
++/* Detach the parent table: parser frames may still reference its aliases. */
++struct berrry_alias_scope {
++    struct alias *parent[ATABSIZE];
++};
++
++static void berrry_free_alias_table(struct alias **table)
++{
++    for (int i = 0; i < ATABSIZE; ++i) {
++        struct alias *ap = table[i];
++        while (ap) {
++            struct alias *next = ap->next;
++            free(ap->name);
++            free(ap->val);
++            free(ap);
++            ap = next;
++        }
++    }
++}
++
++struct berrry_alias_scope *berrry_alias_begin(void)
++{
++    struct berrry_alias_scope *scope = malloc(sizeof(*scope));
++    struct alias *child[ATABSIZE] = {0};
++    if (!scope) return NULL;
++    for (int i = 0; i < ATABSIZE; ++i) {
++        struct alias **tail = &child[i];
++        for (struct alias *ap = atab[i]; ap; ap = ap->next) {
++            if (ap->flag & ALIASDEAD) continue;
++            struct alias *copy = calloc(1, sizeof(*copy));
++            if (!copy) goto fail;
++            *tail = copy;
++            copy->name = strdup(ap->name);
++            copy->val = strdup(ap->val);
++            if (!copy->name || !copy->val) goto fail;
++            tail = &copy->next;
++        }
++    }
++    memcpy(scope->parent, atab, sizeof(atab));
++    memcpy(atab, child, sizeof(atab));
++    return scope;
++fail:
++    berrry_free_alias_table(child);
++    free(scope);
++    return NULL;
++}
++
++void berrry_alias_restore(struct berrry_alias_scope *scope)
++{
++    if (!scope) return;
++    /* Caller has unwound child parser frames before freeing their aliases. */
++    berrry_free_alias_table(atab);
++    memcpy(atab, scope->parent, sizeof(atab));
++    free(scope);
++}
++#endif
++
++
+ STATIC void setalias(const char *, const char *);
+ STATIC struct alias *freealias(struct alias *);
+ STATIC struct alias **__lookupalias(const char *);
+diff --git a/src/alias.h b/src/alias.h
+--- a/src/alias.h
++++ b/src/alias.h
+@@ -50,3 +50,9 @@
+ void rmaliases(void);
+ int unalias(const char *);
+ void printalias(const struct alias *);
++
++#if TARGET_OS_IPHONE
++struct berrry_alias_scope;
++struct berrry_alias_scope *berrry_alias_begin(void);
++void berrry_alias_restore(struct berrry_alias_scope *);
++#endif
+diff --git a/src/eval.c b/src/eval.c
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -56,6 +56,7 @@
+ #include "exec.h"
+ #include "redir.h"
+ #include "input.h"
++#include "alias.h"
+ #include "output.h"
+ #include "trap.h"
+ #include "var.h"
+@@ -697,6 +698,8 @@
+     char *volatile saved_trap = NULL;
+     volatile int started = 0;
+     volatile int parameters_copied = 0;
++    struct berrry_alias_scope *volatile alias_scope = NULL;
++    struct parsefile *saved_parsefile = parsefile;
+     struct shparam saved_parameters = shellparam;
+     int saved_trap_count = trapcnt;
+     int saved_status = savestatus, saved_skip = evalskip, saved_skipcount = skipcount;
+@@ -712,6 +715,8 @@
+         if (berrry_copy_substitution_parameters() != 0)
+             sh_error("Cannot save substitution parameters");
+         parameters_copied = 1;
++        alias_scope = berrry_alias_begin();
++        if (!alias_scope) sh_error("Cannot save substitution aliases");
+         saved_trap = berrry_take_exit_trap();
+         started = 1;
+         savestatus = -1;
+@@ -721,10 +726,13 @@
+         ifsfree();
+         evaltree(n, 0);
+     }
++    unwindfiles(saved_parsefile);
+     int child_status = raised && exception == EXEXIT && savestatus >= 0
+         ? savestatus : exitstatus;
+     if (started && !(cancelled && cancelled()))
+         child_status = berrry_run_exit_trap(child_status);
++    unwindfiles(saved_parsefile);
++    berrry_alias_restore(alias_scope);
+     int was_cancelled = cancelled && cancelled();
+     thread_stdout = saved_stdout;
+     handler = saved_handler;

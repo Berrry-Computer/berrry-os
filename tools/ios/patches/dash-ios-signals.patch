@@ -1,0 +1,83 @@
+diff --git a/src/trap.c b/src/trap.c
+--- a/src/trap.c
++++ b/src/trap.c
+@@ -145,6 +145,14 @@
+ 			outfmt(out2, "trap: %s: bad trap\n", *ap);
+ 			return 1;
+ 		}
++#if TARGET_OS_IPHONE
++        // No OS process belongs to an embedded shell job. EXIT is local;
++        // other traps need explicit virtual-signal support before admission.
++        if (signo != 0) {
++            outfmt(out2, "trap: %s: signals are unavailable for embedded jobs\n", *ap);
++            return 1;
++        }
++#endif
+ 		INTOFF;
+ 		if (action) {
+ 			if (action[0] == '-' && action[1] == '\0')
+@@ -179,6 +187,9 @@
+ void
+ setsignal(int signo)
+ {
++#if TARGET_OS_IPHONE
++    (void)signo;
++#else
+ 	int action;
+ 	int lvforked;
+ 	char *t, tsig;
+@@ -262,6 +273,7 @@
+ 	act.sa_flags = 0;
+ 	sigfillset(&act.sa_mask);
+ 	sigaction(signo, &act, 0);
++#endif
+ }
+ 
+ /*
+@@ -271,9 +283,11 @@
+ void
+ ignoresig(int signo)
+ {
++#if !TARGET_OS_IPHONE
+ 	if (sigmode[signo - 1] != S_IGN && sigmode[signo - 1] != S_HARD_IGN) {
+ 		signal(signo, SIG_IGN);
+ 	}
++#endif
+ 	if (!vforked)
+ 		sigmode[signo - 1] = S_HARD_IGN;
+ }
+diff --git a/src/error.c b/src/error.c
+--- a/src/error.c
++++ b/src/error.c
+@@ -113,10 +113,12 @@
+ 
+ 	intpending = 0;
+ 	sigclearmask();
++#if !TARGET_OS_IPHONE
+ 	if (!(rootshell && iflag)) {
+ 		signal(SIGINT, SIG_DFL);
+ 		raise(SIGINT);
+ 	}
++#endif
+ 	exitstatus = SIGINT + 128;
+ 	exraise(EXINT);
+ 	/* NOTREACHED */
+diff --git a/src/redir.c b/src/redir.c
+--- a/src/redir.c
++++ b/src/redir.c
+@@ -338,6 +338,7 @@
+ 
+ 	if (forkshell((struct job *)NULL, (union node *)NULL, FORK_NOJOB) == 0) {
+ 		close(pip[0]);
++#if !TARGET_OS_IPHONE
+ 		signal(SIGINT, SIG_IGN);
+ 		signal(SIGQUIT, SIG_IGN);
+ 		signal(SIGHUP, SIG_IGN);
+@@ -345,6 +346,7 @@
+ 		signal(SIGTSTP, SIG_IGN);
+ #endif
+ 		signal(SIGPIPE, SIG_DFL);
++#endif
+ 		xwrite(pip[1], p, len);
+ 		_exit(0);
+ 	}

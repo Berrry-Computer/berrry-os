@@ -2,7 +2,622 @@
 
 The initial native iOS port is an app, with a UIKit surface displaying the
 same grayscale framebuffer and widget JavaScript as the Kindle host. It
-requires iOS 16 or later. It does not replace iPadOS or provide a local shell.
+requires iOS 16 or later. It includes a local command terminal inside the app;
+it does not replace iPadOS.
+
+## Shared field drag selection
+
+After selecting a word, shared fields now extend the range by dragging from
+inside the field. Pointer positions use cached grapheme caret stops; selection
+can extend in either direction and recover after crossing a zero-width range.
+Final-only drag events are handled. Stale layouts and gestures originating
+outside the field do not change the range. Existing copy/cut/replacement/undo
+operations use the resulting range. This adds canvas selection behavior, not
+native UIKit selection handles.
+
+The first UI attempt exposed a host routing gap: drag dispatch returned early
+when the launcher did not request a repaint, preventing its embedded prompt
+from receiving the gesture. Addressed child gestures now reach the child during
+render without first triggering parent page navigation. Explicitly declined
+gestures can bubble to the nav top.
+`build/ios-field-drag-final.xcresult` performs hold → drag → Copy in the actual
+agent prompt; `build/ios-field-drag-clipboard.json` verifies exactly `hello world`.
+Shared field cursor/clipboard and agent-prompt regressions pass, as does the
+native host suite in `build/ios-field-drag-host.log`. The signed build passes in
+`build/ios-field-drag-final-device.log`. Temporary diagnostics were removed.
+
+Multiline fields also cache one adjacent row above/below the visible viewport.
+Continued dragging beyond an edge moves the selection into that row and reveals
+it on redraw, allowing extension through text that was initially offscreen.
+Ordinary taps still resolve only against visible rows. `field-cursor.cjs` checks
+downward extension across an emoji cluster, upward extension to the beginning,
+and exact copy/cut/undo results. Existing field and agent regressions, the host
+suite (`build/ios-field-edge-drag-host.log`), and the signed device build
+(`build/ios-field-edge-drag-device.log`) pass.
+
+On iOS, `env.text.repeatDrag(delay)` lets the active gesture consumer request
+another drag sample while the finger remains still. Shared multiline fields
+request 120 ms repeats only beyond a scrollable edge. Each repeat must be
+renewed by the consumer; returning inside, reaching the text boundary, release,
+or cancellation stops it. Other hosts continue using incoming movement events.
+The native tick regression in `build/ios-field-drag-repeat-host.log` checks
+stationary repeats and stopping after both release and cancellation; shared
+field tests check opting in and stopping on return/release. The signed build
+passes in `build/ios-field-drag-repeat-device.log`. Physical-device edge-drag
+verification remains open.
+
+The complete simulator gesture is now verified in
+`build/ios-field-edge-hold-cached.xcresult`: enter a 1,200-character prompt,
+select its first word, drag beyond the visible rows, hold still for three
+seconds, and Copy. The inspected screenshot shows the final visible rows
+selected; `build/ios-field-edge-hold-clipboard.json` confirms all 1,200 bytes
+after seeding the clipboard with different text. The earlier unoptimized run
+also passed in `build/ios-field-edge-hold.xcresult`.
+
+That test exposed costly repeated text measurements during long typing. Wrapping
+now uses a bounded cache within each call, preserving exact measurements and
+discarding them before any font/layout change. The regression verifies identical
+source-preserving wraps, fewer than 30 measurements for the repeated-word fixture,
+and fresh metrics on the next call. Host tests and the signed build pass in
+`build/ios-field-wrap-cache-{host,device}.log`. That UI test still took about
+85 seconds including typing and menu retries.
+
+Each key was then rendered twice: once by the shared dispatcher and again by
+`berrry_key`, which needed the second render only for the native `frame.begin` /
+`frame.end` service hooks. The hooks now wrap every `render_frame`, `berrry_key`
+no longer repaints, and with the UIKit keyboard active a `kbd:` hit no longer
+forces an overlay frame, so a key the app ignores draws nothing. The host
+regression in `build/ios-single-key-frame-host.log` checks one frame per handled
+key, none per ignored key, and matched lifecycle hooks; the same UI test now
+passes in about 54 seconds (`build/ios-single-key-frame.xcresult`). Long-input
+latency remains an optimization target.
+
+## Local JavaScript modules
+
+`js file.mjs [args...]` and `js --module file.js [args...]` now evaluate ES
+modules. Relative imports resolve against the importing file, with normalized
+paths sharing one module instance per VM. Absolute local paths, dynamic import,
+settling top-level await, and `import.meta.url` are supported. Modules use the
+same explicit command host APIs, argv, environment and cancellation as scripts.
+Bare package names, Node built-ins and network imports are rejected. Missing
+files, rejected evaluation, and top-level await left pending with no runnable
+jobs return a nonzero status. Ordinary `.js` files retain script evaluation.
+
+`build/ios-js-modules-pending.xcresult` passes local-module tests through both
+the serialized and isolated JS backends, plus the existing isolated child-command
+contract regression. Coverage includes Unicode exports, normalized-path caching,
+dynamic import, explicit `.js` module mode, arguments, module URLs and failure
+cases. The signed device build passes in
+`build/ios-js-modules-final-device.log`; physical-device execution is unverified.
+
+## Pipeline startup dimensions
+
+Structured pipelines now accept initial columns/rows and install them before
+launching any stage. Managed JS passes its current dimensions when creating a
+native/JS/WASM pipeline, eliminating the interval where a fast stage could read
+the default 80×24 before the parent resized it. Existing callers keep that
+default, and live resize forwarding continues unchanged.
+
+All 39 command job tests pass in `build/ios-pipeline-initial-size.xcresult`.
+The new pipeline test checks native and JS producers through downstream `cat`:
+initial output must report 91×37, then output after resizing must report 132×45.
+The signed device build passes in `build/ios-pipeline-initial-size-device.log`;
+this is not physical-device execution evidence.
+
+Isolated JS and embedded Fx jobs now also accept dimensions at creation. The
+terminal's direct-argv and typed-command paths, and managed JS child execution,
+use these entry points. Post-launch initial resize calls were removed; later
+terminal changes still propagate through running child jobs. Legacy entry points
+retain 80×24 defaults. This establishes job dimensions before execution, without
+claiming full terminal-mode support in headless Fx.
+
+All 41 command tests pass in `build/ios-embedded-initial-size.xcresult`, including
+immediate dimension reads by both embedded/isolated runners and a JS child.
+After removing redundant initial resize calls, targeted startup/live-resize and
+terminal tests pass in `build/ios-embedded-size-final.xcresult`, including bundled
+Fx startup, JS-to-Fx execution, cancellation and subsequent native execution.
+The signed build passes in `build/ios-embedded-initial-size-device.log`.
+
+Fx's command callbacks now snapshot the active agent job's dimensions and pass
+them through size-aware C bridge entry points before launching either an
+individual command or a metered/unmetered pipeline. The existing C ABI entry
+points retain their 80×24 default. `build/ios-fx-child-size.xcresult` verifies
+initial 113×42 dimensions through both single-command and pipeline C calls,
+metered pipeline behavior, and the real JS → Fx → native-tool gateway fixture
+with cancellation and recovery. The gateway fixture is a functional regression;
+the exact dimension assertion is in the bridge test. The signed build passes in
+`build/ios-fx-child-size-device.log`.
+
+Fx now attaches each successful child handle to the agent job as its live size
+source. Native/JS size reads follow that source under the job lock; no polling
+timer is needed. The child retains the parent through its lifetime, cyclic links
+are rejected, and detaching preserves the last inherited dimensions. Reaped
+handles reject further attachment. This covers the host size API, not SIGWINCH
+or a real PTY.
+`build/ios-fx-live-size-active.xcresult` waits for a running JS tool's readiness
+output before resizing its parent from 113×42 to 137×51, then verifies its next
+read, both directly and through a pipeline. It also checks detachment, cycle
+rejection and reaped handles. Native/JS live-size and Fx gateway cancellation/
+recovery regressions pass in `build/ios-fx-live-size.xcresult`; the signed device
+build passes in `build/ios-fx-live-size-device.log`. Exact dimensions are asserted
+at the bridge; the Fx gateway test remains functional regression coverage.
+
+## Notes Unicode touch selection
+
+Notes double-tap, hold and word-snapped drag now use the shared `textWordRange`
+helper, including the native iOS word/grapheme API, instead of ASCII `\w` scans.
+Pointer-to-caret conversion considers complete graphemes. Word selection uses
+the glyph under the finger separately from the nearest insertion stop, so a
+press on a final letter's right half does not select the following space. Shared
+fields received the same word-hit correction. Regression cases cover accented
+Latin, Cyrillic and emoji, cut/undo, and drag across logical lines.
+
+The initial UIKit test (`build/ios-notes-word-ui.xcresult`) completed its actions
+but exact clipboard verification failed: the embedded Notes body had no hit zone,
+so the hold did not reach its handler. The editor now registers its visible body
+as `notes_editor_body`. The corrected run
+`build/ios-notes-word-addressed.xcresult` copies exactly `café` from `café monde`;
+`build/ios-notes-word-clipboard.json` records the byte comparison. This distinction
+matters: successful UI actions alone did not prove selection worked.
+
+Notes now also processes `drag.ended` so the final pointer endpoint updates the
+range even without a preceding active sample. The real sequence hold → drag →
+Copy passes in `build/ios-notes-drag-before-menu.xcresult`: the inspected screenshot
+shows the range extended to both words, and
+`build/ios-notes-word-drag-clipboard.json` verifies exactly `café monde`. Earlier
+attempts to drag immediately after opening/copying through the native menu sent
+no canvas touch events in the diagnostic trace. Waiting explicitly for the Copy
+menu to disappear resolves that test sequencing issue. The post-menu hold →
+drag → Copy sequence now passes in
+`build/ios-notes-selection-20261017-002320.xcresult`, with exact clipboard bytes
+checked in its sibling `.clipboard.json`. Reproduce with
+`python3 tools/ios/test-notes-selection.py <booted-simulator-UDID>`; the wrapper
+seeds a unique clipboard fixture before running, rejects skipped tests, and
+requires exactly `café monde` afterward. Temporary gesture diagnostics were removed. The signed
+device build passes in `build/ios-notes-touch-final-device.log`.
+
+## Notes selection parity
+
+Notes uses its own editor, so the shared-field selection work did not cover it.
+Its input path now handles Shift-arrows and Shift-Home/End using the existing
+selection, clipboard, replacement and undo model. Home/End move to the logical
+line boundaries. Ordinary arrows collapse a selected range to the corresponding
+edge instead of moving the cursor while leaving the old range selected.
+
+Vertical movement now chooses a complete grapheme at the nearest measured visual
+column and preserves that column through short rows, wrapped rows and Copy.
+The cached column is discarded on edits, horizontal navigation, touch/drag or
+mismatched text/position/width. `tools/ios/tests/text-editing.cjs` exercises the
+actual Notes input path with emoji/combining clusters, forward/backward ranges,
+copy/cut/undo, Home/End, soft wraps and preferred-column recovery.
+The UIKit clipboard/undo sequence passes in `build/ios-notes-selection-ui.xcresult`
+(the restored text screenshot was inspected), and the signed build passes in
+`build/ios-notes-selection-device.log`. Physical Shift-key operation remains
+unverified.
+
+## Long-press word selection
+
+Holding a shared text field selects the word at the touched caret stop. iOS
+provides `env.text.wordRange(text,index)` using Foundation word boundaries;
+punctuation/emoji outside a word selects its complete composed character. Older
+hosts fall back to non-whitespace runs without splitting their supported grapheme
+boundaries. The selected range uses the same Copy/Cut/replacement/undo behavior
+as hardware-key selection. This does not add native drag handles or an automatic
+floating edit menu; the keyboard's Edit menu supplies those actions.
+
+`build/ios-word-selection-host.log` passes real native word/emoji boundaries and
+existing field/clipboard regressions. Shared `field-cursor.cjs` covers hold,
+replacement and undo. `build/ios-word-selection-ui.xcresult` performs an actual
+long press in the agent prompt; the inspected screenshot highlights only `hello`
+in `hello world`, and `build/ios-word-selection-clipboard.json` verifies Copy
+returns exactly `hello`. The signed device build passes in
+`build/ios-word-selection-device.log`.
+
+Physical-device recheck on October 17: the iPad is enumerated by Xcode, but
+`build/ios-physical-keyboard-current.log` reports it is locked before native tests
+can launch. The owned attempt was terminated after its 180-second limit; no
+hardware test pass is claimed. The paired iPhone also reports unavailable
+developer disk-image services, so it was not used as substitute evidence.
+
+## Partial field selection with a hardware keyboard
+
+Shift-left/right extends or shrinks the shared field selection at grapheme
+boundaries; Shift-Home/End extends to the field's start/end. The active end is
+kept separate from the anchor so reversing direction behaves consistently.
+Copy/Cut use only the selected range; typing, Paste, Backspace, Delete and
+multiline Enter replace/remove that range. Undo restores text, cursor and range.
+Rejected numeric edits retain the selection. The renderer highlights only the
+selected spans in single-line and wrapped multiline fields. Unmodified arrows
+collapse selection to its corresponding edge. Existing Select All still works.
+
+The iOS hardware-key mapper emits explicit selection keys, which the shared
+runner decodes. Terminal widgets send modified navigation escape sequences for
+those keys instead of editing their output. `field-cursor.cjs` covers partial
+ranges, Unicode clusters, editing, undo, highlighting and numeric rejection;
+`field-clipboard.cjs` and agent prompt regressions pass. Terminal routing is
+covered by `agent-terminal-handoff.cjs`. The actual native host key-decoding,
+field cache and clipboard bridge pass in `build/ios-field-ranges-host.log`, and
+six native keyboard tests pass in `build/ios-field-ranges-native.xcresult`.
+The signed device build passes in `build/ios-field-ranges-device.log`.
+UIKit clipboard and agent vertical-editing regressions pass in
+`build/ios-field-ranges-ui.xcresult`; they check existing touch/input behavior,
+not physical Shift-key injection. A final pressed-field contrast adjustment is
+covered by the shared field regressions.
+
+Shift-up/down now extends the range through the same visual-row layout used by
+ordinary cursor navigation, preserving the preferred horizontal column through
+short rows and Copy. Reversing direction shrinks back to the anchor. Stale layout
+metadata cannot create a range. Shared regressions cover wrapped/offscreen rows,
+Unicode graphemes, shrink-to-anchor, cut/undo and stale-layout rejection; terminal
+routing tests verify the corresponding modified up/down escape sequences.
+`build/ios-field-vertical-range-host.log` proves actual native key decoding,
+rendered row layout and exact clipboard text across a newline. Six native
+keyboard tests pass in `build/ios-field-vertical-range.xcresult`, and the signed
+device build passes in `build/ios-field-vertical-range-device.log`.
+
+Native draggable selection handles and word-selection shortcuts remain open.
+Physical keyboard operation on hardware still needs verification.
+
+## Native composition input
+
+`BerrryKeyboardInput` now subclasses UITextView so UIKit owns marked-text ranges,
+selection within the active candidate, and candidate replacement. Its buffer
+holds only unconfirmed composition; committed widget/terminal text remains in
+the shared runtime. Confirmed text is forwarded once through the existing
+composed-character key path, then cleared from the native buffer. A native label
+above the shortcut bar previews the pending composition. Escape cancels it;
+dismissing the keyboard discards it so it cannot leak into a newly focused field.
+Arrow/accessory editing actions commit first. Physical keys during composition
+are left to UIKit to resolve the candidate.
+
+This implements the marked/confirmed distinction described by
+[Apple's UITextInput contract](https://developer.apple.com/documentation/uikit/uitextinput).
+Six native keyboard tests pass in `build/ios-ime-final.xcresult`, covering
+composition revisions, candidate insertion/replacement, preview, Escape,
+dismissal, ordinary committed text, deletion and control shortcuts. Three UI
+regressions pass in `build/ios-ime-keyboard-ui.xcresult`: agent cursor editing,
+field clipboard actions and terminal Fx launch/copy. The agent editing screenshot
+was inspected. The signed device build passes in
+`build/ios-ime-final-device.log`. UIKit assistant buttons are suppressed because
+their default actions target the temporary buffer; widget editing remains in
+the existing Edit menu.
+
+The real Simplified Chinese Pinyin keyboard is exercised by
+`python3 tools/ios/test-pinyin-keyboard.py <booted-simulator-UDID>`. The wrapper
+saves the configured keyboard list, temporarily adds Pinyin, runs the UIKit test,
+requires an actual pass (not a skip), verifies the widget clipboard is exactly
+`你`, and restores the original list in a finally block. The UI test taps n/i,
+checks the `ni` composition preview, selects the native candidate, then copies
+the committed widget text. Initial evidence is
+`build/ios-pinyin-keyboard.xcresult` and `build/ios-pinyin-clipboard.json`.
+A follow-up real-keyboard sequence exposed composition surviving a canvas tap:
+after confirming `你`, type a second `ni`, tap the field, then Select All/Copy.
+The UI actions passed in `build/ios-pinyin-20261016-235921.xcresult`, but the
+wrapper's exact clipboard check failed because the Edit action committed the
+pending candidate at the moved caret. The canvas now cancels pending composition
+before dispatching touch-down; keyboard synchronization also clears it when the
+active route or focused widget owner changes. Confirmed widget text is untouched.
+The same real-keyboard sequence passes with exact clipboard verification in
+`build/ios-pinyin-20261017-000003.xcresult`; the signed device build passes in
+`build/ios-ime-focus-device.log`. The simulator keyboard list was restored.
+
+Native range selection of existing widget text, other IMEs, and physical-device
+composition remain unverified.
+
+That first UI run exposed a separate rendering gap: the committed character was
+stored correctly but displayed as `?`. The iOS bundle now stages unmodified Noto
+Sans CJK SC Regular 2.004 as the last font fallback. The fetch URL pins upstream
+revision `f8d157532fbfaeda587e826d4cd5b21a49186f7c`; staging verifies SHA-256 and
+bundles the upstream OFL license and Adobe attribution. This adds 16,437,364 bytes
+before compression. Glyph shapes follow SC regional conventions, not per-locale
+font selection. This is not a claim of universal Unicode font coverage.
+The rerun in `build/ios-pinyin-20261016-235754.xcresult` passes with exact clipboard
+verification; the inspected committed-candidate screenshot now renders `你`
+correctly. The signed build passes in `build/ios-cjk-font-device.log`.
+
+## Fx setup and agent panel actions
+
+The agent panel's Fx setup button opens a native secure key/model sheet.
+The credential and model are stored together in Keychain using
+`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`; widget JavaScript receives no
+credential read API and the secure field is never prefilled. Blank key preserves
+the saved key, blank model selects the default, and Remove settings clears both.
+Saved values are injected only into Fx ask/acp's private command environment.
+Explicit environment values win; a custom gateway URL suppresses saved-key
+injection. These settings do not configure Claude or Codex.
+
+Setup stays gated until Save/Remove completes. The setup sheet finishes dismissal
+before the operation reports an error, so validation/Keychain failures can show
+their own alert. The UIKit regression in
+`build/ios-agent-settings-error.xcresult` enters an invalid replacement model,
+checks the visible error, reopens setup, verifies the original key/model remain,
+and then preserves/removes them successfully. The signed build passes in
+`build/ios-agent-settings-error-device.log`; this is not physical-device proof.
+
+`AgentSettingsTests` exercises isolated Keychain save/preserve/validation/remove
+and override precedence. The UIKit save/reopen/preserve/remove sequence passes
+in `build/ios-agent-panel-forward.xcresult`, together with launching bundled Fx
+help. The setup screenshot was inspected; a follow-up spacing correction
+reserves the button height and text baseline before the empty-session message.
+The actual Fx read-file/native-command loop passes in
+`build/ios-agent-settings-gateway.xcresult`. These tests use dummy credentials,
+not an external model service.
+
+The launcher forwards agent-panel taps to the child that owns the edited prompt
+and selected Fx session. This fixes New dropping typed text on focus-aware hosts
+and saved-session taps launching before a continuation prompt was entered.
+`tools/ios/tests/agent-prompt-editing.cjs` exercises the actual parent delivery,
+child render/input path, and resulting new/resume handoff. Fx metadata and
+terminal retry/handoff regressions also pass. The native host suite passes in
+`build/ios-agent-panel-host.log`; the signed device build passes in
+`build/ios-agent-panel-device.log`. Device execution remains unverified.
+
+## Rejected agent launch recovery
+
+When structured terminal launch is rejected (for example because the target
+job is still running), the terminal retains the argv and target tab in order.
+A visible Retry Agent / Discard panel lets the user retry the oldest request
+or explicitly remove it. A failed retry retains the request; only a successful
+launch removes it automatically. Retrying does not cancel the running job or
+inject the prompt into its stdin. Closing a tab causes retry to start that tab's
+shell before trying the retained argv.
+
+The native terminal also rejects launch while a UTF-8 character or terminal
+escape sequence is incomplete, and accepts launch again once that input has
+been cancelled/completed. Shared tests in
+`tools/ios/tests/agent-terminal-handoff.cjs` cover repeated continuations,
+multiple failed launches, failed/successful retries, and actual Retry/Discard
+input actions. Host regressions pass in `build/ios-agent-busy-host.log` and the
+signed device build passes in `build/ios-agent-busy-device.log`.
+`build/ios-agent-busy-retry-full.xcresult` passes all eleven terminal tests and
+an actual UIKit sequence with sixteen occupied tabs: a running `cat` rejects
+Fx help, the retry panel remains visible, Ctrl-C ends `cat`, and Retry runs Fx
+and removes the panel. Both rejection/recovery screenshots were inspected.
+This does not establish physical-device behavior.
+
+## Saved Fx sessions
+
+The iOS runtime exposes the command process home directory as
+`env.system.homeDirectory`. The browser reads Fx v0.4.5's
+`$HOME/.fx/sessions/<id>/session.json` (schema 3/event_log_v1) and bounded
+`display.json` (schema 1) metadata. It validates session IDs and matching
+manifest IDs, sorts by update timestamp, and falls back to an untitled label
+when display metadata is absent or damaged. Invalid/incomplete manifests are
+skipped and retried on later renders. Reading the list never modifies Fx's
+store or replaces its validation/recovery on resume.
+
+Selecting an Fx row prepares a continuation prompt and changes New to Resume.
+Enter or Resume with nonempty text launches `fx ask --resume-id <id> -- <prompt>`
+through structured argv. Escape cancels the selected continuation. Fx's ask
+command requires a prompt; selection alone therefore does not launch it.
+
+`build/ios-fx-saved-session-run.xcresult` runs the real embedded Fx model/tool
+loop against the local gateway fixture with persistence enabled, verifies its
+manifest/display metadata, and exports it as an attachment. The browser tests
+in `tools/ios/tests/fx-sessions.cjs` pass against that generated metadata as well
+as corrupt/missing metadata, ordering, Unicode titles, path validation and
+continuation handoff cases. `build/ios-fx-resume-context.xcresult` also verifies a second model/tool loop
+against the local gateway fixture: its first request includes the saved user
+prompt and assistant answer plus the new continuation prompt, and the same
+session ID gains new events. Physical-device browsing and external-provider
+requests remain unverified.
+
+Repeated Fx continuations reuse the existing terminal tab but launch a fresh
+ask job instead of only switching tabs and dropping the new prompt.
+`tools/ios/tests/agent-terminal-handoff.cjs` verifies two consecutive requests
+reach structured argv on the same tab, including a multiline quoted prompt.
+The exported manifests in `build/ios-fx-resume-context-attachments/` show the
+same ID advancing from event 17 to 33. The agent-to-terminal UI regression
+passes in `build/ios-fx-resume-handoff-ui.xcresult`; host regressions and the
+signed device build pass in `build/ios-fx-resume-host.log` and
+`build/ios-fx-resume-device.log`.
+
+## Agent provider and structured terminal launch
+
+On iOS, the agent panel defaults to the bundled Fx backend. Claude/Codex
+session paths are absent on this platform instead of falling back to Android
+paths. Android and Kindle retain Claude as their default; launch working
+directories now come from their provider descriptors.
+
+The iOS host exposes `env.termExecute(argv, tab)` for an idle terminal. It
+starts native, JS or Fx jobs using structured arguments, the terminal's cwd/env,
+and its existing streams, cancellation and size handling. It rejects busy
+terminals and terminals with queued/partially edited input. The displayed
+command uses escaped JSON argv so argument control bytes cannot alter the
+terminal. WASM tools continue to use the native command registry's WASM runner.
+
+Fx handoffs use this API, with `--` separating flags from the literal prompt.
+An empty New action opens `fx --help`; a nonempty prompt runs `fx ask`.
+The panel lists saved Fx sessions but does not yet configure gateway credentials;
+Claude/Codex embedded iOS execution is still unfinished. Existing credentials
+and model configuration are required for real gateway requests.
+
+All terminal-session tests pass in `build/ios-terminal-argv-fixed.xcresult`,
+including exact multiline/control argument handling, busy rejection, and Fx
+version execution. Shared handoff tests pass in
+`tools/ios/tests/agent-prompt-editing.cjs`; host regressions pass in
+`build/ios-terminal-argv-host.log`, and the signed build passes in
+`build/ios-agent-fx-device.log`.
+`build/ios-agent-fx-argv.xcresult` verifies New opens the bundled Fx help through
+the terminal; the inspected screenshot and copied transcript
+(`build/ios-agent-fx-transcript.txt`) show actual Fx usage and the returned prompt.
+This local help run does not validate credentials or a live model request.
+
+## Embedded agent prompt editing
+
+The launcher now lets its embedded agent panel own the prompt on hosts exposing
+focus routing (`env.hasFocus`). Previously, keys reached the child but each
+render replaced its edited text with the parent's empty `agentQuery`. Legacy
+hosts without focus routing retain parent-owned prompt forwarding.
+
+Agent fields explicitly use `submitOnEnter: true`, preserving Enter-to-launch
+while ordinary multiline fields insert newlines. Cursor-only edits request a
+redraw, and Up/Down in a nonempty prompt no longer also scroll the session list.
+
+`build/ios-agent-vertical-owned.xcresult` exercises UIKit typing, Up, insertion,
+Select All and Copy in the embedded panel. The inspected screenshot shows the
+insertion on the previous wrapped row. Exact saved-state and clipboard checks
+in `build/ios-agent-prompt-verification.json` confirm `X` at offset 55 of a
+133-character prompt with no lost text and session scroll still zero. The
+initial `ios-agent-vertical` run completed but its empty screenshot/state did
+not establish editing; it exposed the parent/child ownership bug.
+`tools/ios/tests/agent-prompt-editing.cjs` tests actual agent input submission,
+redraw/navigation and modern/legacy parent rendering. Host regressions pass in
+`build/ios-agent-prompt-host.log`, and the signed device build passes in
+`build/ios-agent-prompt-device.log`. This does not verify Claude/Codex execution
+inside iOS or physical-device keyboard behavior.
+
+## Multiline field vertical navigation
+
+Shared multiline fields accept Up/Down using the same measured visual rows as
+their renderer. Movement keeps the desired horizontal position across shorter
+rows and idle frames, uses grapheme boundaries, and reaches adjacent offscreen
+rows so the existing caret scrolling follows. Horizontal movement, text edits,
+taps and focus loss reset the desired column. Select All collapses to the start
+with Up or the end with Down. Navigation uses the latest matching rendered
+layout; stale text/cursor geometry is ignored until the next render.
+
+`tools/ios/tests/field-cursor.cjs` covers hard/soft wraps, short rows, one-row
+viewports, idle frames, emoji, selection collapse and horizontal reset. Shared
+clipboard/history/editing regression tests pass. The real Foundation/QuickJS
+host suite passes in `build/ios-field-vertical-host.log`; this is not physical
+keyboard or IME validation.
+
+## JS command exit status
+
+Scripts can call `setExitStatus(code)` with an integer from 0 through 255.
+The last valid call selects the status returned after normal completion,
+including queued promise callbacks. It does not stop execution. For example:
+
+```js
+const result = exec(["cat", "missing-file"]);
+print(result.stdout);
+setExitStatus(result.status);
+```
+
+The host does not supply Node's `process` API. Exceptions and unhandled promise
+rejections return 1 even after `setExitStatus(0)`; job cancellation still owns
+status 130. Invalid types and out-of-range values throw without changing the
+selected status. Each command VM owns its status independently.
+
+`build/ios-js-exit-status.xcresult` passes explicit status, child/pipeline
+propagation, queued output draining, validation, and promise-failure tests on
+both JS execution paths.
+
+## JS promise failure status
+
+JS commands track rejected promises until queued jobs finish. An unhandled
+rejection writes a diagnostic to stderr and returns status 1, including failures
+from async functions and `.then()` callbacks. A catch attached during a later
+microtask clears that rejection, so handled failures remain successful.
+Tracking belongs to each command VM and is released before VM teardown;
+rejection tracking allocations count against the VM memory limit. An
+unprintable rejection reason still reports failure.
+
+`build/ios-js-promises-before.xcresult` reproduced false success on both JS
+backends. `build/ios-js-promises-after.xcresult` passes rejection/handling,
+independent simultaneous rejections, recovery, and binary child regressions on
+both backends. This does not add timers, a network event loop, or Node APIs.
+
+## Binary JS child execution
+
+`exec(argv, stdin, options)` and `execPipeline(stages, stdin, options)` now
+accept string or ArrayBuffer stdin. Set `options.encoding` to `"buffer"` to
+receive stdout and stderr as ArrayBuffers; the default remains `"utf8"` text.
+Input is limited to 16 MiB; each captured output is limited to 1 MiB with
+`truncated` reporting overflow. Invalid encoding/input types are rejected.
+The regression covers NUL and invalid UTF-8, native/JS/WASM children, pipelines,
+empty input, legacy text, and limits on both JS execution paths.
+`build/ios-js-binary-child-fixed.xcresult` passes; the signed device build
+passes in `build/ios-js-binary-child-device.log`. Device execution is unverified.
+
+Release check (2026-10-16): Fx v0.4.5 remains the newest upstream tag,
+commit `14f00f6be246789496f987317cc5af28b81aad16`, matching the embedded source.
+GitHub's releases/latest endpoint returns older v0.0.14; use tags when checking
+Fx updates. Claude/Codex artifact updates do not establish iOS compatibility.
+
+## Terminal output copying
+
+Terminal Select All captures retained scrollback plus the live screen, and Copy
+writes the snapshot to the system clipboard. Cut copies without deleting output
+or sending bytes to the command. The selection is highlighted and stays fixed
+while incoming output is drained; typing, Escape, touch/scroll, tab changes,
+resize or session replacement clear it. Inline widgets are hidden while viewing
+the selected text. History is bounded by the existing terminal ring; discarded
+rows are not recoverable. Alternate screens copy only their own screen, excluding
+primary-screen history. Partial mouse/touch range selection remains open.
+
+Both the QuickJS iOS/Kindle runner and Android JSC bridge now accept
+`env.termGetLines(tab, true)`, which adds a `text` property to the same screen
+snapshot. Ordinary calls avoid constructing the complete text. Copy trims row-end
+spaces and trailing blank rows, retains internal blank rows and explicit newlines,
+and omits wide-character continuation cells. Actual soft wraps are joined, with
+spaces at wrap boundaries preserved. Combining marks discarded by the terminal
+cell model cannot be recovered. Older hosts lacking this property do not offer a partial
+viewport snapshot under Select All.
+
+Verification: `tools/ios/tests/terminal-clipboard.cjs` passes snapshot stability,
+blank-line retention, tab isolation and deselection cases.
+`build/ios-terminal-copy-final-host.log` verifies the real parser/API including
+scrollback ring wrap, alternate screens, accented text, emoji and CJK without
+continuation padding. `build/ios-terminal-copy-final.xcresult` passes the native
+Edit-menu Terminal-to-Notes flow; inspected screenshots show selected output and
+the pasted note, and `build/ios-terminal-copy-bytes.json` confirms exact saved
+snapshot bytes. The signed iOS build and Android NDK build pass in
+`build/ios-terminal-copy-final-device.log` and
+`build/ios-terminal-copy-final-android-build.log`. Android runtime behavior and
+physical-device clipboard permission flows remain unverified.
+
+Wrap metadata now records a continuation only when a printable character
+actually causes a wrap, rather than when the last column merely fills. This
+keeps an explicit newline after an exactly full row intact. Scrollback stores the
+continuation length and original column count, preserving spaces inside wrapped
+text and avoiding padding before a wide character. Historical rows retain their
+width when the viewport narrows; general terminal resize/reflow remains separate.
+The local command editor still uses a horizontal viewport while typing, but
+submission now prints the full command into the transcript before execution.
+Previously only the visible editing slice remained in terminal history.
+`build/ios-terminal-wrap-copy-host.log` verifies delayed wrap versus hard newline,
+spaces at wrap boundaries, wide characters, disabled wrapping and historical
+widths after narrowing. The first end-to-end saved-byte assertion exposed the
+cropped command transcript; that was fixed in `TerminalSession.m` and covered by
+the history/cursor-editing native test. All nine terminal tests and the long
+command Copy-to-Notes flow pass in `build/ios-terminal-wrap-copy-final.xcresult`.
+The selected-terminal screenshot shows the complete submitted command and output;
+`build/ios-terminal-wrap-copy-bytes.json` confirms exactly five logical lines.
+The signed iOS build passes in `build/ios-terminal-wrap-copy-final-device.log`;
+the Android build passes in `build/ios-terminal-wrap-copy-android-build.log`.
+Android runtime behavior remains unverified.
+
+## Unicode terminal rendering and bundled fonts
+
+Terminal drawing now iterates Unicode scalars rather than UTF-16 code units.
+A supplementary character such as an emoji remains one glyph; subsequent cells,
+attributes, cursor and selection retain the host's column positions (including
+explicit padding cells for wide glyphs). This does not add combining-sequence
+storage or shaping to the terminal cell model.
+
+`tools/ios/prepare-font-resources.py`, invoked by `scripts/build-ios.sh`, stages
+Droid Sans Mono plus the existing Noto symbol and monochrome emoji faces. It also
+bundles their copyright notices and full license texts. Missing Noto assets give
+a fetch-fonts instruction rather than silently building without them. iOS passes
+its bundled fonts directory explicitly to the renderer; it previously packaged
+only default.ttf while the fallback search looked under widgets/fonts. Mono
+fonts now receive the same fallback chain regardless of which load path succeeds.
+This improves symbol/emoji coverage in shared widgets too, but is not complete
+Unicode/script coverage or color emoji support.
+
+`tools/ios/tests/terminal-clipboard.cjs` verifies intact glyph arguments and cell
+positions for emoji/CJK, attributes, cursor and selection. The real renderer in
+`build/ios-terminal-unicode-final-host.log` resolves the bundled emoji and symbol
+faces and verifies emoji pixels differ from question-mark substitution. The
+Unicode terminal and long-command copy flows pass in
+`build/ios-terminal-unicode.xcresult`; the inspected screenshot shows A, a
+monochrome smiling face, and B in order. Final signed-device and simulator builds
+pass in `build/ios-terminal-unicode-final-device.log` and
+`build/ios-terminal-unicode-final-simulator.log`.
+`build/ios-font-bundle-check.json` verifies all fonts, configuration, notices and
+license texts in both built apps match staged resources byte-for-byte.
 
 ## Architecture
 
@@ -12,22 +627,281 @@ HTTP). Initialization is shared with the CLI host. The renderer, module loader,
 widget contract, input dispatch, route stack, persistence, fonts, and Berrry
 keyboard are compiled from the existing engine, not duplicated in a third host.
 `Main.m` owns UIKit presentation, safe-area layout, physical keyboard events,
-and touch translation. QuickJS and all callbacks stay on the main thread.
+and touch translation. Widget QuickJS and UI callbacks stay on the main thread;
+CLI JavaScript uses isolated runtimes on command worker threads.
 `NSURLSession` supplies asynchronous HTTP, replacing curl subprocesses.
 
-Capabilities enable core widgets and network, and disable Android providers,
-telephony, local terminal/agents, camera, audio, GPS, browser, and maps.
+Capabilities enable core widgets and network. The UIKit host installs a local
+terminal, WKWebView browser, system clipboard, document pickers, audio playback,
+foreground location, contacts, calendar, camera, the portable vector map, and screen light/torch controls.
+Remaining Android-only providers and telephony stay gated. Foundation-only host tests do not advertise UIKit services.
 The launcher filters on capabilities for every host that supplies them.
 
-This first version uses a portrait canvas in UIKit points and scales that
-canvas if the view size changes. It uses the Berrry on-screen keyboard. Native
-IME composition, full resolution reflow on resize, hot reload, clipboard
-integration, and additional native providers remain future work.
+The canvas renders at native pixel resolution and reallocates/reflows when
+the safe-area view size or display scale changes. Rotation is enabled, and
+iPad windows can participate in multitasking. Resizing retains the JS runtime,
+navigation, editor state, and jobs; it cancels gestures in old coordinates and
+rebuilds hit zones and accessibility bounds. UIKit now supplies the iOS on-screen
+keyboard through `KeyboardInput.m` and the existing `env.showKeyboard/hideKeyboard`
+contract. The shared drawn keyboard remains the fallback in the Foundation host.
+Docked keyboard overlap, including its accessory row, is reported in physical
+pixels as `env.system.keyboardInset`; floating keyboards do not reserve the full
+bottom edge. Escape, Tab, one-shot Control and arrow buttons preserve terminal
+shortcuts. Widgets still own text and cursor state. Autocorrection is disabled;
+marked-text IME composition, native selection/edit menus and full Unicode editing
+remain unfinished and are not established by this basic `UIKeyInput` bridge.
+Hot reload and additional native providers also remain future work.
+
+Native keyboard verification: `build/ios-native-keyboard-visible.xcresult` passes
+three actual UI flows (Notes typing/relaunch, portrait/landscape typing, and
+terminal `echo hi`) plus two input/Control unit tests. Screenshots were inspected,
+and the saved note bytes start with exactly `ab` and `abc` for the respective
+flows (`build/ios-native-keyboard-persistence.json`). `build/ios-native-keyboard-host-final.log` verifies keyboard mode/inset,
+show/hide and suppression of drawn keyboard zones. The simulator must run with
+Connect Hardware Keyboard disabled; the first two attempts found keys below the
+screen while hardware-keyboard emulation was active. The signed device build
+passes in `build/ios-native-keyboard-device-final.log`. After limiting keyboard
+focus changes to explicit requests, `build/ios-native-keyboard-focus.xcresult`
+also passes Notes typing/relaunch and browser overlay navigation/dismissal.
+Physical keyboard handling,
+floating keyboards, third-party keyboards and hardware iPad behavior remain
+unverified. Hardware key mapping is now shared by the canvas and keyboard
+responder: Control-letter shortcuts, Tab, keypad Enter, forward Delete,
+Home/End and Page Up/Down retain their command identity instead of inserting
+UIKit's special-character representation. Mixed press batches preserve unhandled
+presses. The shared input decoder also no longer drops composed characters over
+seven UTF-8 bytes; this fixes delivery, not font coverage or grapheme-aware editing.
+`build/ios-keyboard-editing.xcresult` passes three native input tests and
+`build/ios-keyboard-editing-host.log` verifies composed emoji and Control events
+through the shared dispatcher. `build/ios-keyboard-cancel.xcresult` passes the
+actual accessory Ctrl-C interaction: the inspected screenshot shows `cat`,
+`^C`, exit 130, then `echo resumed` producing `resumed`.
+The updated signed build succeeds in `build/ios-keyboard-editing-device.log`.
+These simulator/injected mapping tests do not establish physical-keyboard behavior.
+
+Unicode editing now uses `env.text.boundary(text, utf16Index, direction)` on iOS:
+Foundation supplies previous/next composed-character boundaries and floor snapping
+(direction zero). Shared fields and Notes use these boundaries for deletion,
+left/right movement, selection endpoints and line wrapping. Notes forward Delete
+also joins lines at end-of-line. Text-field maximum lengths retain their UTF-16
+limit but reject complete characters that do not fit, preserving existing text;
+embedded Backspace and multiline CRLF paste use the same input path. Other hosts
+without this API retain a surrogate-pair-safe fallback, not full grapheme support.
+`node tools/ios/tests/text-editing.cjs` verifies editing, selection-safe wrapping,
+length limits, numeric filtering and line joining. The actual QuickJS/Foundation
+regression in `build/ios-text-boundaries-complete-host.log` inserts accented text,
+flags, skin-tone and ZWJ emoji into Notes, moves across them, deletes in both
+directions, and verifies the saved file returns to identical baseline bytes.
+It also checks the native boundary API and shared field deletion/length limits.
+`build/ios-text-boundaries-ui.xcresult` passes native-keyboard Notes rotation.
+Font coverage, grapheme-aware editing in other widgets and native IME/selection
+integration remain unfinished; preserving text bytes does not establish glyph
+rendering. The signed build is recorded in
+`build/ios-text-boundaries-final-device.log`.
+
+Notes clipboard actions: the iOS keyboard's Edit menu and Command-A/C/X/V map to
+SelectAll/Copy/Cut/Paste widget events. The keyboard responder also exposes the
+standard UIKit edit action selectors. Notes copies/cuts its selected range,
+normalizes composed-character endpoints, and replaces selections with multiline
+paste (CRLF/CR become LF). Failed clipboard writes leave cut text intact; an
+unavailable or empty clipboard leaves the selection unchanged. Large pastes use
+array concatenation rather than a variable-length argument list. These actions
+are currently implemented in Notes; other shared fields and terminal clipboard
+integration remain work, as do full native selection handles and IME composition.
+`tools/ios/tests/text-editing.cjs` covers reversed selections, multiline insertion,
+copy/cut/paste and failed writes. `build/ios-notes-clipboard-host.log` verifies a
+real QuickJS Notes round trip through the clipboard bridge. The native menu UI
+flow and three keyboard tests pass in `build/ios-notes-clipboard.xcresult`;
+inspected screenshots show the empty cut state and restored note. The resulting
+file exactly matches all 462 starter-note bytes, recorded in
+`build/ios-notes-clipboard-bytes.json`. The signed build succeeds in
+`build/ios-notes-clipboard-device.log`. Cross-app paste permission flows and
+physical Command-key shortcuts remain unverified.
+
+Terminal Paste events (Edit menu / Command-V) now use the existing terminal paste
+path, preserving the target tab and normalizing CRLF/CR/Unicode line separators
+while removing NUL. iOS terminal writes enter a 4 MiB bounded queue instead of
+silently losing an unwritten suffix when the nonblocking socket fills. The
+main-thread pump drains at most 4096 input bytes per tick under existing job/output
+backpressure. Writes are accepted in full or rejected with a visible terminal
+message and false return from `termWrite/termPaste`. EOF stays ordered behind
+queued bytes; Ctrl-C bypasses and clears queued input. Stop clears the queue.
+A consumed offset avoids copying the whole remaining paste on every tick.
+`tools/ios/tests/terminal-clipboard.cjs` checks event routing, normalization and
+tab preservation. `build/ios-terminal-paste-queue-verified.xcresult` passes all six
+terminal session tests, including exact delivery of a 303,104-byte paste to a
+running command, ordered EOF, oversized rejection, cancellation and recovery.
+`build/ios-terminal-paste-host.log` passes the shared host regressions. Terminal
+selection/copy and cross-app paste permission flows still need implementation or
+verification; this change does not establish bracketed-paste support for TUIs.
+`build/ios-terminal-paste-ui.xcresult` passes both the native Ctrl-C recovery flow
+and a Notes-to-terminal copy/paste flow. The inspected screenshot shows the pasted
+`echo clipboard-ok` command, its `clipboard-ok` output and the next prompt.
+The signed build succeeds in `build/ios-terminal-paste-device.log`.
+
+Bracketed paste now matches the existing Android terminal's DEC mode 2004
+behavior: `CSI ? 2004 h/l` enables/disables it, and terminal reset clears it.
+`termPaste` frames UTF-8 data with `CSI 200 ~` and `CSI 201 ~`; ordinary typing
+remains unframed. Both markers and contents are accepted or rejected together.
+On iOS, negotiated paste uses a distinct queue entry that bypasses canonical
+line editing and preserves CR/LF, escape and control bytes for the receiving
+program. Entries retain their target job identity; remaining data is discarded
+if that job exits, rather than interpreted as commands for a later job. At the
+local prompt, stale negotiated framing is stripped. The queue retains the 4 MiB
+byte bound and additionally limits pending entries to 8192, draining up to 4096
+bytes across entries per tick. Explicit Ctrl-C still interrupts and clears input.
+`build/ios-bracketed-paste-final-host.log` checks mode negotiation/reset, exact
+UTF-8 framing, normal typing and atomic rejection through QuickJS.
+`build/ios-bracketed-paste-final.xcresult` passes seven native session tests and
+both terminal paste/cancellation UI flows. The follow-up
+`build/ios-bracketed-paste-cr.xcresult` checks that Enter after literal paste is
+not suppressed by a prior command's CR, alongside the session regressions.
+The byte probe verifies markers and embedded controls reach the command exactly.
+This does not establish full termios/raw-key handling for arbitrary TUIs or a
+completed Fx/agent interaction. The signed build is recorded in
+`build/ios-bracketed-paste-final-device.log`.
+
+Local prompt recovery now emits a mode-restoration sequence after a job's output
+streams drain and before exit status/the next prompt. CAN aborts unfinished
+escape sequences; synchronized output and bracketed paste are disabled, the
+primary screen is restored, and cursor visibility, wrapping, scroll region,
+origin, insert mode and attributes return to prompt defaults. Cursor save/restore
+preserves pending right-edge wrapping, so recovery does not overwrite the last
+output character. The shared decoder now handles CAN/SUB cancellation in every
+parser state. This is prompt cleanup, not a screen erase or full terminal reset.
+`build/ios-terminal-prompt-complete-host.log` checks an unfinished OSC after altered
+modes, retained primary-screen content/cursor, and the right-edge case.
+`build/ios-terminal-prompt-verified.xcresult` passes eight session tests, including
+a command exiting with status 7 after leaving an unfinished OSC and altered modes,
+then successfully running another command. The initial test run required a test
+reader fix: matching raw reset bytes uses literal NSString comparison even when
+the preceding output contains Unicode. The signed build is recorded in
+`build/ios-terminal-prompt-device.log`. The two terminal paste/Ctrl-C UI
+flows pass in `build/ios-terminal-prompt-ui.xcresult`; the inspected screenshot
+retains command output and shows the next prompt and visible cursor.
+
+Terminal query replies now use a dedicated native literal-input transport instead
+of writing to the socket and passing through canonical line editing. Cursor
+position (`CSI 6 n`) and primary device-attribute queries retain their existing
+response bytes. The queue binds accepted replies to the running job, preserving
+ordering/backpressure; replies are rejected with no active job, after job exit,
+or after stdin has been finished. They never become local prompt input.
+`build/ios-terminal-replies-host.log` checks exact parser response bytes and
+session identity. `build/ios-terminal-replies.xcresult` passes nine session tests,
+including a real native command that emits a query, reads the six-byte response
+without a newline, and exits successfully; idle/post-exit replies are rejected.
+The signed device build is recorded in `build/ios-terminal-replies-device.log`.
+This fixes the existing two query response paths, not arbitrary terminal query
+coverage or complete interactive-tool compatibility.
+
+Shared `fieldInput/inputField` controls now handle Select All, Copy, Cut and Paste
+from the native Edit menu/Command mappings. Select All has a visible black/white
+highlight in single-line and multiline fields; typing, Backspace or Delete
+replaces/removes the selected value. Paste uses the field's existing filters,
+length limits and composed-character handling. Empty clipboard contents, rejected
+numeric input and failed clipboard writes preserve selected text. Selection is
+transient widget cache state, checked against the current value to avoid stale
+selection after programmatic changes, and cleared on processed focus loss/taps.
+These controls support whole-value selection; arbitrary range selection and
+native drag handles remain unimplemented. Cursor editing is described below.
+`node tools/ios/tests/field-clipboard.cjs` passes the selection, filtering, failure,
+focus and external-change cases. The real QuickJS cache/clipboard bridge passes
+in `build/ios-field-clipboard-final-host.log`, alongside existing host regressions.
+The Converter Edit-menu flow passes in `build/ios-field-clipboard.xcresult`;
+inspected screenshots show the highlight and restored 12.5, and
+`build/ios-field-clipboard-state.json` confirms replacement typing saves exactly 7.
+Text-editing, Clock, contacts dispatch and event-editor lifecycle checks also pass.
+The signed device build succeeds in `build/ios-field-clipboard-device.log`.
+
+Notes now supports Undo/Redo from the native Edit menu and Command-Z /
+Shift-Command-Z. Each text-changing input records text, cursor, selection and
+scroll position in per-widget process cache; undo and redo also autosave the
+restored text. New edits after undo discard the redo branch, while external text
+changes invalidate stale history. History retains at most 50 snapshots and
+1,048,576 UTF-16 text units across both stacks; older snapshots are dropped,
+and an individual snapshot above that limit cannot be undone. History is not
+saved across process restarts. Typing is currently one undo step per committed
+input event, without word-level coalescing. This is not integrated with UIKit's
+three-finger editing gestures.
+`tools/ios/tests/text-editing.cjs` covers restoration, multiline replacement,
+branching, external changes and count/text bounds. `build/ios-notes-undo-host.log`
+verifies actual native key decoding, QuickJS cache and exact restored file bytes.
+`build/ios-notes-undo.xcresult` passes the Edit-menu flow and three keyboard tests;
+inspected attachments show Undo restores the selected starter note and Redo
+removes it. The signed device build passes in `build/ios-notes-undo-device.log`.
+Physical Command-key input remains unverified on hardware.
+
+Shared fields also handle Undo/Redo, restoring the previous value and whole-value
+selection. Histories are independent by field ID within each widget, bounded to
+50 snapshots / 1,048,576 UTF-16 text units, and retained only for this process.
+Rejected input, failed cuts and empty pastes do not discard redo; actual new
+edits do. External value changes or changes to filter/maxLen/multiline settings
+invalidate the field's history. Undo only runs while focused and reports changes
+through the ordinary field result so consuming apps recalculate/save as usual.
+Custom function filters with changed closed-over state should change their field
+ID or clear `_fieldHistory:<id>`; a closure's changing behavior cannot be detected
+from its function text.
+Verification: field clipboard/history and Notes text-editing Node tests pass,
+as do existing Clock, contacts and event-editor checks. The real QuickJS runtime
+in `build/ios-field-undo-host.log` verifies undo restores 12.5 plus its selection
+and redo clears it. The Converter UI flow passes in
+`build/ios-field-undo-verified.xcresult`; inspected screenshots show restored
+selected 12.5 / 1.25 cm, then redo's empty value / 0 cm. Final replacement typing
+is confirmed as input 7 in `build/ios-field-undo-state.json`. The initial UI run
+failed because the numeric keyboard's disabled Undo button made the test label
+ambiguous; the test now addresses menu-cell buttons specifically. The signed
+device build passes in `build/ios-field-undo-device.log`. The system keyboard's
+own Undo control and three-finger gestures remain unconnected to widget history.
+
+Shared fields now retain a grapheme-boundary cursor in per-field process cache.
+Left/Right move it, Home/End go to the beginning/end of the value, Backspace and
+Delete remove the previous/next cluster, and typing/paste insert at the cursor.
+Left/Right collapse Select All to the corresponding edge. Undo/redo also restore
+cursor position; external text changes reset the cursor to the new value's end.
+Numeric insertion validates the whole candidate so rejecting a character never
+silently strips an existing suffix. Multiline Enter inserts a newline instead of
+submitting; single-line Enter retains its submission behavior.
+Drawing follows the cursor, scrolls single-line values horizontally, and uses
+source-offset-preserving grapheme wrapping for multiline fields. Taps choose the
+nearest visible caret stop from the last drawn layout. Layout caches retain only
+visible stops so long values do not create one cache entry per character.
+Partial range selection and native IME/drag
+handles remain open; Home/End currently mean the whole field, not the visual line.
+`tools/ios/tests/field-cursor.cjs` verifies middle edits, graphemes, undo cursor,
+numeric suffix protection, newline rules, visible tap stops and caret placement;
+field clipboard/history, Notes, Clock, contacts and event-editor regressions pass.
+`build/ios-field-cursor-final-host.log` verifies native key decoding through the
+real shared field. Both Converter cursor and clipboard UI flows pass in
+`build/ios-field-cursor-final.xcresult`. Inspected screenshots show 12.5 becoming
+123.5 by middle insertion, then 13.5 by middle backspace/undo/redo; conversion
+results update accordingly. Saved input 13.5 is recorded in
+`build/ios-field-cursor-state.json`. The signed device build passes in
+`build/ios-field-cursor-final-device.log`. Tap geometry and multiline behavior
+have focused JS tests; their device UI behavior and physical keys still need
+verification.
+
+
+
+
+Resize verification: `build/ios-resize-host.log` covers repeated landscape and
+400-point-wide layouts, retained route/editor contents and cursor, invalid-size
+rejection, cancellation of an in-flight touch, and typing through newly laid-out
+keyboard zones. `build/ios-resize-final.xcresult` passes the actual UIKit
+portrait/landscape/portrait typing test and browser-overlay regression (two
+tests). The landscape screen attachment was inspected for reflow and complete
+keyboard bounds. Real Split View/Stage Manager interactions remain unverified.
+The signed build and iPad installation succeed in `build/ios-resize-device.log`
+and `build/ios-resize-ipad-install.log`; the fresh launch is rejected because the
+iPad is locked (`build/ios-resize-ipad-launch.log`). This is not a hardware
+rotation pass.
 
 ## Build
 
 Requires Xcode with iOS platform support and `xcodegen` on PATH. The build
 script reuses the pinned QuickJS 2026-06-04 dependency from the Kindle build.
+Fx currently requires an Apple Silicon build host. The build fetches missing
+Fx v0.4.5 and Zig 0.16.0 inputs, verifies their pinned revision/archive checksum,
+and builds the embedded framework. Existing shared Kindle sources are preserved.
 
 ```sh
 bash scripts/build-ios.sh iphonesimulator CODE_SIGN_IDENTITY=- ARCHS=arm64
@@ -116,3 +990,2193 @@ the launcher exited. Home state files were also confirmed in Documents/state.
 Always specify the iPad UDID: Xcode's GUI had selected the attached iPhone,
 producing a misleading locked-device dialog. A temporary xctrace launch ends
 with its recording and should not be used to leave the app running.
+
+The updated native/JS/WASM command runtime was signed and installed on this
+same iPad on 2026-10-16. Device discovery and developer-image mounting succeeded,
+but a fresh launch was rejected by Apple's service: the device "was not, or
+could not be, unlocked." Installation is verified; execution of this updated
+runtime is not. Evidence: `build/ios-current-device-build.log`,
+`build/ios-current-device-install.log`, and
+`build/ios-current-device-launch.log`.
+
+Signed hardware-test artifacts are prepared for both native services/commands
+and Fx. `BerrryNative` is a dedicated unit-test scheme; it avoids building the
+separate UI-test runner, whose device provisioning profile is currently missing.
+Both native-only and Fx `build-for-testing` completed, the test-run files resolve
+to existing host/test bundles, and the assembled host passes deep/strict code
+signature verification. Build evidence:
+`build/ios-current-native-only-device-test-build.log` and
+`build/ios-current-device-test-build.log`. Once the iPad is unlocked, run:
+
+```sh
+xcodebuild test-without-building \
+  -xctestrun build/ios-device/Build/Products/BerrryNative_iphoneos18.2-arm64.xctestrun \
+  -destination 'platform=iOS,id=00008103-0009313214D0801E'
+xcodebuild test-without-building \
+  -xctestrun build/ios-device/Build/Products/BerrryFx_iphoneos18.2-arm64.xctestrun \
+  -destination 'platform=iOS,id=00008103-0009313214D0801E'
+```
+
+These commands run tests on the iPad; the Mac is build/test tooling, not an
+execution host for deployed commands or agents. Prepared test bundles are not
+evidence that hardware tests have passed.
+
+
+## Physical iPad run (2026-10-17, iPad Air 5, iOS 16.5.1)
+
+First full `BerrryNative` run on hardware: 123 tests, 111 pass, 6 fail, 6
+skipped (`build/ios-ipad-native.xcresult`). Fixes:
+
+- `rm -rf`, `cp -R`, `find` and the other fts commands changed the whole app's
+  cwd. The fts patch used `FTS_THREAD_FCHDIR`, a private libc flag that iOS
+  16.5 ignores, so fts fell back to process-wide `fchdir`. Once that directory
+  was deleted, `getcwd` failed and ios_system's `initSessionParameters` did
+  `strcpy(NULL)` (SIGSEGV in `testNativeCommandsAndPipelineInApp`).
+  `ios-system-fts-cwd.patch` now uses `FTS_NOCHDIR`: fts walks full paths and
+  never changes directory, on any iOS version. `find -execdir` is the one
+  option that needs chdir.
+- `pwd` printed `~/tmp/...` (a-Shell bookmark), and passed the path to
+  `fprintf` as the format string. `ios-system-pwd.patch` prints the absolute
+  path with `%s`.
+- Tests compared `/var/...` with `/private/var/...`. They now compare
+  `realpath` (`canonicalPath` in `CommandJobTests.m`).
+- `LightController` refuses brightness changes while the app is inactive. That
+  is correct, but the device test host can be inactive. The check is injectable
+  (`applicationActive`), and the test now also asserts the background refusal.
+
+After the fixes: iPad 123 tests, 117 pass, 0 fail, 6 skipped
+(`build/ios-ipad-native3.xcresult`); simulator 118 pass, 0 fail, 5 skipped
+(`build/ios-sim-native3.xcresult`).
+
+## Parity work in progress
+
+### App sweep and reduced system apps (2026-10-17)
+
+`tools/ios/app-sweep.sh` opens every app in the real iOS runtime on the Mac
+host (one process per app, native services stubbed with plausible iPad
+answers) and writes a PNG, log and summary line per app under
+`build/ios-app-sweep*/`. All 75 apps load and render their own screen
+(`build/ios-app-sweep4/`). Browser, camera, files, flashlight, recorder and
+tuner used to fall back in the sweep because they dereferenced a native
+`status()`/`samples()`/`tabs.list()` result without checking it; with no answer
+they now draw their idle state instead of the fallback screen. Their real
+behavior is covered by simulator UI tests. Only `present_lab` falls back: it is
+a dev tool for the retained-layer API, which iOS leaves absent.
+
+The sweep found Android-only screens that iOS can partly replace. These now
+appear on iOS in a reduced form, gated by new capability keys (see
+`docs/porting.md`):
+
+| App | iOS form | Capability | Not possible on iOS |
+| --- | --- | --- | --- |
+| Phone | keypad, CALL hands `tel:` to the system | `callHandoff` (`canOpenURL tel:`; false on iPad/simulator) | call log, in-app calls, voicemail |
+| SMS | To/Message form, Open in Messages (`MFMessageComposeViewController`) | `messageHandoff` (`canSendText`) | reading threads, sending silently |
+| WiFi/BT | read-only path: online, Wi-Fi/cellular/wired, IPv4/6, metered/Low Data (`NWPathMonitor`) | `networkStatus` | radio toggles, scan results, SSID |
+| Sound | media volume and output route, live via KVO and route-change notifications | `volumeStatus` | setting volume, ringer or per-stream levels |
+| Email | the existing HTTP-server client, unchanged | `network` (was the unused `emailAccount`) | system mail accounts |
+
+Also fixed: `env.system.battery` comes from `UIDevice` (null when unknown,
+rather than the runner's former constant 100), `env.system.model` from
+`UIDevice.model`, and `env.system.hardwareKeyboard` / `capabilities.hardwareKeyboard`
+follow `GCKeyboard` attach/detach, so the terminal opens its keyboard on a
+touch-only device and KeyDbg appears with an iPad keyboard. `capabilities.haptics`
+reflects Core Haptics support. System info no longer reports an Android phone,
+ABGR or JavaScriptCore on iOS; Settings hides E-Ink Refresh on LCD hosts; the
+fallback screen no longer says "Kindle port" off the Kindle.
+
+Voicemail stays hidden: iOS has no third-party visual voicemail API.
+
+Simulator check: `SmokeTests.testSystemInfoConnectivityAndSettings` opens
+Settings, Sound, System and WiFi/BT on an iPad simulator and asserts the
+Android-only controls are gone (refresh-rate row, stream mode tabs, radio
+toggle). The run in `build/ios-parity-sysinfo4.xcresult` passed with the
+launcher/notes and terminal tests. The simulator reports battery as unknown, so
+System and Settings show `N/A` there. If the iPadOS simulator's software
+keyboard collapses to the minimized hardware-keyboard bar with no keys, keyboard
+tests fail with missing key buttons. That is simulator state, not the app:
+`xcrun simctl shutdown <udid>` and rerun.
+
+Not yet verified on hardware: `callHandoff` and `messageHandoff` are false on
+iPad and the simulator, so the Phone and SMS tiles need an iPhone. The build
+for `generic/platform=iOS` signs cleanly (`build/ios-iphone-build.log`).
+Installing on the attached iPhone 13 mini (`19D74E02-2AEB-49A9-A5A4-525D49511E11`)
+failed with `kAMDMobileImageMounterDeviceLocked` (`build/ios-iphone-install.log`).
+A retry on 2026-10-17 failed the same way (`build/ios-iphone-install2.log`,
+`build/ios-iphone-handoff.log`: "Ensure that the device is unlocked").
+The hardware check is scripted: `SmokeTests.testPhoneAndMessagesHandoffOnIPhone`
+dials `1`, expects the system call prompt and taps Cancel. It then writes "hi"
+in SMS, expects the Messages compose sheet and cancels it. It never taps Call
+or Send, and skips on the simulator and on iPad. Unlock the phone, keep it
+awake, and run:
+
+```sh
+xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
+  -destination 'platform=iOS,id=00008110-00027C2102F3801E' \
+  -derivedDataPath build/ios-device -allowProvisioningUpdates test \
+  -only-testing:BerrryUITests/SmokeTests/testPhoneAndMessagesHandoffOnIPhone
+```
+
+The target is the Android feature set wherever the iOS sandbox permits it,
+including local terminal and agent execution. No remote Mac/Linux host is part
+of the design. This is a personally signed app, not an App Store submission;
+runtime sandbox and code-signing constraints still apply.
+
+Current native Fx terminal support: the app bundles `FxEmbedded.framework` and
+dispatches direct `fx` (full-screen UI), `fx --version`, `fx --help`,
+`fx ask ...`, and `fx acp` commands outside the ios_system queue. Quoted/escaped arguments, per-tab environment/cwd,
+byte streams, completion, and Ctrl-C use the existing job contract. Set provider
+credentials through the terminal environment or the agent panel's Fx setup
+sheet, or with Fx's own `fx setup` (hidden key prompt) or `fx login` (device
+code). A bare `fx` opens Fx's full-screen UI (see "Fx full-screen UI" below). Fx and JS
+stages work inside plain pipelines (see "Fx and JS in terminal pipelines"
+below). Shell expansion, redirection, `&&`/`;` and subshells around an fx/js
+stage report an explicit error. These current facts supersede the test-only
+packaging descriptions in the historical entries below.
+
+`build/ios-fx-terminal-final.xcresult` passes 54 tests with one opt-in external
+test skipped. The terminal test runs the bundled version command, rejects bad
+quoting, initializes ACP with a placeholder credential, cancels it with status
+130, and then executes a native command. It makes no model request. Existing
+Fx agent/tool tests now load the app-owned framework rather than a test copy.
+The signed device build succeeds (`build/ios-fx-terminal-device-build.log`);
+execution on the physical iPad remains unverified while Xcode waits at preflight.
+
+Direct terminal `js` invocations now use an isolated QuickJS worker with the
+same job/stream/cwd/env contract. The runtime has no ios_system session while
+waiting for child jobs, so `exec(["fx", "ask", ...])` can wait for Fx while Fx
+runs native tools on the native queue. Direct JS children also get isolated
+workers; native and WASM pipelines retain the serialized ios_system backend.
+Parent cancellation propagates to the child and waits for its cleanup. A child
+job's wait time is excluded from the script's 30-second execution watchdog.
+Per-VM memory/stack limits and a 16-level direct JS nesting limit remain.
+
+Managed JS child waits now forward subsequent terminal dimension changes,
+instead of copying dimensions only at startup. This also reaches nested JS
+children through each parent's wait loop. The regression test synchronizes
+with a running grandchild before resizing and verifies its reported dimensions.
+All 32 command job tests pass in `build/ios-js-child-resize.xcresult`; the signed
+device test build passes in `build/ios-js-child-resize-device.log`. Installation
+on the target iPad succeeds (`build/ios-js-child-resize-ipad-install.log`). These checks
+do not establish physical-device execution or full TTY resize-signal behavior.
+
+For example, the terminal accepts:
+
+```sh
+js -e 'const r=exec(["fx","--version"]); print(r.status); print(r.stdout)'
+```
+
+Pipelines without an fx/js stage, and all other compound shell commands,
+still use the existing ios_system path. The direct parser preserves quoted
+arguments without pretending to provide shell expansion.
+
+### Fx and JS in terminal pipelines (2026-10-17)
+
+`cat notes.txt | fx ask -- 'summarize' | head -n 5` and
+`echo x | js -e '...' | cat` now run. `app/ios/CommandMixed.m` handles any
+pipeline naming `fx` or `js`, typed in the terminal or passed to JS
+`execPipeline`. ios_system cannot run these stages itself: its stages share one
+serialized command queue, and Fx's own tool commands need that queue.
+
+- Each `fx`/`js` stage runs as its own embedded or isolated job.
+  Consecutive native stages are grouped into one ios_system pipeline.
+- The mixed job's thread relays stdout between stages with `poll`.
+  Stderr is shared, and the status is the last stage's.
+- A native group *after* an fx/js stage starts only when everything upstream
+  has finished; until then its input is buffered (64 MiB cap, then the
+  pipeline fails). Otherwise a waiting `head` would hold the queue while Fx
+  needs it for a tool command, and the pipeline would deadlock. As a result
+  `fx ask ... | head` delivers output when Fx finishes, not while it streams.
+- A stage whose reader has finished is cancelled, the way a closed pipe would
+  end it. Ctrl-C cancels every stage. Children follow the terminal's live size.
+- Fx stages run non-interactively, so a write that needs approval is refused
+  as it is for any automated caller.
+- `fx ask` does not add piped stdin to its prompt. That is Fx's own behavior,
+  the same as on the other hosts; pipe into `fx` to sequence work, and pass
+  content as an argument or a file.
+
+Tests:
+
+- `TerminalSessionTests.testMixedPipelineParsing` covers stage splitting,
+  quoted pipes and the rejected forms.
+- `testFxAndJSRunInsideTerminalPipelines` runs `fx --version | cat | cat`; a
+  JS stage that calls Fx between native stages; last-stage status;
+  `execPipeline` with Fx; and Ctrl-C of `cat | fx acp | cat`.
+- `FxProbeTests.testFxInsideNativePipelineRunsToolsCancelsAndRecovers` runs
+  `echo | fx ask | cat` through the gateway fixture's full read-file and
+  native-command loop. It also cancels before headers and mid-stream, then
+  recovers.
+- Runs: `build/ios-mixed-pipeline-3.xcresult` (120 native tests) and
+  `build/ios-mixed-fx-gateway.xcresult` (all Fx probe tests).
+
+### Fx full-screen UI, login and setup (2026-10-17)
+
+Typing `fx` alone in the terminal opens Fx's normal full-screen interface.
+`fx login` and `fx setup` run too.
+Fx expects a real terminal: it reads termios, asks the kernel for the window
+size, and listens for resize and termination signals. iOS gives a
+process-hosted library none of that. So the patch
+`tools/ios/patches/fx-ios-interactive-terminal.patch` (applied by
+`tools/ios/probe-fx-native.sh`) asks the host instead:
+
+- `berrry_fx_terminal_interactive()` and `berrry_fx_terminal_size()` are
+  exported by `app/ios/CommandFx.m` and found with `dlsym`. They are set only
+  while bare `fx`, `fx login` or `fx setup` runs from the human terminal
+  (`BerrryFxArgumentsUseTerminal`). API, JS and pipeline callers are refused
+  for these forms.
+- With the hook set, Fx skips its TTY check, termios save/restore and raw-mode
+  switch. The host terminal already delivers raw bytes without echo.
+- Fx reads its size from the hook. Resize is polled: a changed host size counts
+  as one resize signal, so Fx's own debounce and redraw path runs.
+- Fx installs no SIGWINCH/SIGTERM/SIGHUP handlers, never raises SIGTSTP
+  (Ctrl-Z suspend is a no-op), and refuses to hand the terminal to an external
+  interactive program. The handlers are process-wide, and a re-raised SIGTERM
+  would kill the app.
+- `fx setup`'s hidden key prompt and `fx login`'s team picker read from the
+  host stream rather than fd 0, which inside the app is the app's own stdin.
+  They skip termios when the hook is set.
+- The host sets `TERM=xterm-256color` for these launches. Bare `fx` gets the
+  agent panel's Fx settings, as `ask`/`acp` do.
+
+Terminal side (`TerminalSession.m`): while one of these runs, every input byte
+goes through unchanged. Enter stays `\r`, and Ctrl-C and Ctrl-D are ordinary
+keys for Fx (in the UI the first Ctrl-C clears the draft and the second quits;
+at the setup prompt Ctrl-C cancels). Three Ctrl-C in a row cancel the job
+(exit 130). That is the way out of an Fx that is not reading input, such as
+`fx login` while it polls for approval.
+Output keeps the usual `\n` -> `\r\n` mapping, because Fx leaves output
+processing on. The prompt reset after the job leaves the alternate screen and
+restores modes, even if Fx exits uncleanly. Fx's capability queries (OSC 11,
+CSI 6n/?6n, ?996n) are answered by the display parser where supported, and
+otherwise time out on Fx's side.
+
+Storage: on iOS Fx's stored-key backend is its "profile file" under `$HOME`
+in the app container, not the Keychain. The agent panel's sheet stores in the
+Keychain and passes the key as an environment override. Fx tries env keys
+before `fx login` and the stored key, unless Fx itself recorded a preferred
+source (`credentials.zig` load order).
+iOS has no URL launcher for Fx, so `fx login` prints the URL and code to open
+manually (on this device's browser or any other).
+
+Not adapted: Ctrl-Z, and launching an external editor from inside Fx.
+
+Tests (`TerminalSessionTests`):
+
+- `testBareFxRunsFullScreenInterfaceAndReturnsToShell` starts `fx` at 72x20
+  and waits for the full-screen mode switch. It resizes, types a draft, then
+  sends Ctrl-C twice and checks that Fx itself quits with status 0, with no
+  `^C` and its modes restored. It then relaunches, quits with `/quit`, and runs
+  a native command.
+- `testFxSetupTakesMaskedKeyAndStuckFxCanBeInterrupted` uses a temporary
+  `HOME`. Ctrl-C at the hidden prompt gives "API key was not saved". A typed
+  key gives "Saved API key to profile file." and is never echoed. A Ctrl-C
+  burst in the UI returns to the shell.
+- `testLiveFxLoginShowsDeviceCodeAndCancels` is opt-in
+  (`TEST_RUNNER_BERRRY_FX_LOGIN_LIVE=1`). It gets a real Vercel device URL and
+  code, then cancels the poll with the Ctrl-C burst (exit 130). Completing an
+  approval with a real account has not been tested.
+
+Verification: `build/ios-js-managed-final.xcresult` passes 57 tests with one
+external HTTPS probe skipped. The new JS-to-Fx test exercises the complete
+local gateway fixture, file access and native tool execution, cancellation
+before headers and during SSE, and recovery. The same native/JS/WASM child,
+pipeline, cwd/env, cancellation and capture-limit contract checks pass on the
+isolated backend. A 31-second native child followed by further JS execution
+passes (31.029 seconds), verifying that child wait does not exhaust the script
+watchdog. The signed device build passes in `build/ios-js-managed-device.log`;
+these results do not claim execution on the physical iPad.
+
+The native agent file tools are now verified through the complete gateway/tool
+loop: `write_file` creates a workspace file, `edit_file` changes its contents,
+and `read_file` returns the edited result in the next model request. Both direct
+Fx and JS-to-Fx invocation pass. The fixture separately serves the automatic
+permission review requests; it verifies the first write is absent before its
+review, then checks actual on-disk contents after each approved mutation.
+
+The refusal case returns `ask` from the fixture reviewer. Headless Fx exits with
+status 1 and `noninteractive_permission_prompt_unavailable`, and creates no file;
+the JS caller preserves the failure. Direct terminal jobs now have the approval path described below; automated
+calls remain noninteractive. These tests use a local simulated gateway/reviewer and placeholder
+credentials; they do not prove live model/reviewer decisions. The focused Fx
+suite passes 13 tests with one external test skipped in
+`build/ios-fx-mutation-policy-final.xcresult`. No runtime change was needed for
+the built-in file mutation tools; the added tests establish that part of parity.
+
+Direct terminal Fx jobs now offer the existing one-action `Approve? [y/N]`
+prompt over their borrowed stdin/stderr streams. The host explicitly enables
+this only for `BerrryStartFxTerminalCommand`; API and JS child calls remain
+noninteractive. File prompts include the prepared, bounded path/diff preview
+before consent. The patch does not pretend that the terminal is a real TTY or
+enable Fx's full-screen UI. Answer `y` followed by Enter to approve the current
+action; `n` or EOF denies it, and Ctrl-C cancels the job.
+
+`build/ios-fx-permission-preview-cancel.xcresult` verifies approval for write and
+edit, denial and EOF without creating the file, cancellation at the prompt in
+under two seconds, automated refusal after an interactive invocation, and
+successful subsequent approval (all cases together: 1.143 seconds). The first
+attempt exposed an outer-CLI-thread output wait after cancellation. A captured
+worker sample (`build/ios-fx-permission-wait-sample.txt`) located that wait in
+`berrry_io_write`. Embedded I/O now checks the host job's latched cancellation
+as well as Zig task cancellation, covering CLI threads outside Threaded tasks.
+The failed run was explicitly interrupted after those assertions and the worker
+sample established the defect; the corrected test passes.
+
+The combined runtime suite passes 62 tests with one external probe skipped in
+`build/ios-fx-interactive-runtime.xcresult`. Both Fx frameworks and the signed
+device test build succeed (`build/ios-fx-interactive-device-build.log`). The
+current app installs successfully on the target iPad via ios-deploy, but launch
+is still rejected because the device was not or could not be unlocked
+(`build/ios-fx-interactive-ipad-launch.log`). The approval flow is simulator-tested
+and installed on hardware; it is not yet verified running on the physical iPad.
+
+The terminal now supplies basic canonical input for running commands: local
+echo, Enter to submit a line, Backspace to erase a complete Unicode grapheme,
+and Ctrl-U to erase the pending line. Ctrl-D flushes a nonempty pending line
+without a newline; on an empty line it closes stdin. Ctrl-C discards queued and
+editable input and cancels the job. CRLF input is normalized to one Enter.
+An editable line is bounded to 4095 UTF-8 bytes; overflow rejects a whole
+character, and the existing downstream queue/backpressure limit remains.
+Tabs are preserved in stdin and displayed as `^I` while editing. Escape-key
+sequences are ignored during basic line input. Fx ACP retains its byte-stream
+input without local echo. Full raw-mode negotiation and wrapped-line editing
+remain unfinished; this is not a PTY implementation.
+
+The terminal and Fx suites pass 19 tests with one external probe skipped in
+`build/ios-terminal-input-fx.xcresult`. A native byte-reading fixture verifies
+that edited input reaches the command, CRLF does not inject an empty line,
+nonempty Ctrl-D does not close stdin, empty Ctrl-D does, and the next command
+works. Coverage includes Unicode/combining deletion, Ctrl-U, ACP recovery,
+queued-input cancellation, and rejection of an oversized Unicode character
+without leaving a partial sequence in the next submitted line.
+The signed device build passes (`build/ios-terminal-canonical-device.log`), and
+installation on the target iPad completes successfully
+(`build/ios-terminal-canonical-ipad-install.log`). Launch was not retried in this
+iteration; the preceding physical-device unlock failure remains unverified.
+
+- Browser: native WKWebView tabs, URL/title/loading, navigation, text forwarding,
+  scroll, Retina coordinates, and overlay cleanup through the existing env.web
+  contract. Native service tests and launcher tests cover this integration.
+- Local text processing now includes the pinned ios_system `awk` framework.
+  The build and command registry bundle the real upstream interpreter, available
+  to terminal commands and JS/native child pipelines. The local patch preserves
+  application signal handlers, scopes a C locale to the command thread, and
+  checks cancellation in interpreted execution (including CPU-only loops).
+  Cancellation skips END actions and follows the interpreter's existing cleanup.
+  `build/ios-awk-runtime.xcresult` passes all 33 command job tests, including
+  repeated JS-to-native CSV aggregation, per-job ENVIRON, infinite-loop
+  cancellation and subsequent command recovery. Both SDK framework builds and
+  the signed app build pass (`build/ios-awk-device.log`), and iPad installation
+  succeeds (`build/ios-awk-ipad-install.log`). Hardware execution is unverified.
+  This does not establish arbitrary AWK child-process compatibility or bounded
+  memory across long-running sessions: upstream notes incomplete parse-tree
+  teardown in `run.c`, and the regression exercises three repeated invocations.
+- Map: iOS advertises `maps` for the existing portable canvas/HTTP widget.
+  Overpass geometry, Nominatim search, cache storage and location use shared
+  host APIs. Input actions now run in `onInput`, allowing search navigation
+  to happen in the same dispatch; redundant button hit zones were removed.
+  Location requests can retry after rejection or refresh after success. Locate
+  displays cached coordinates immediately while keeping the live update pending;
+  a delayed cache response cannot overwrite a newer live fix. Synchronous
+  provider failures also release the request flags, allowing subsequent retries.
+  The canvas includes OpenStreetMap contributor attribution.
+  `build/ios-map-input.xcresult` passes zoom, swipe pan, search typing/result
+  selection, zoom-out and back navigation after location permission denial.
+  Its retained screenshot shows fixture roads, park and attribution; persisted
+  state confirms the selected result at 40.759, -73.984 and zoom 16.
+  HTTP responses in this test come from a Debug-only NSURLProtocol fixture,
+  enabled only for a UUID-scoped test run. This does not verify live public
+  servers or physical-device location. `node tools/ios/tests/map-location.cjs`
+  passes request deduplication, retry, zero coordinates, cached-to-live recenter,
+  out-of-order responses and synchronous provider-failure recovery checks.
+  After these location fixes, the map UI regression also passes in
+  `build/ios-map-location-refresh.xcresult`, and the signed device build passes
+  in `build/ios-map-refresh-device.log`.
+  The signed device build passes (`build/ios-map-device.log`) and iPad installation
+  succeeds (`build/ios-map-ipad-install.log`); hardware execution is unverified.
+- Light: the shared flashlight widget uses `env.light.status()`, `torch(on)`
+  and `brightness(level)` on iOS. Screen light works without torch hardware;
+  `status().available` describes the torch separately. Brightness accepts 0–1,
+  with -1 restoring the original value. Invalid values are rejected. Leaving
+  the widget or backgrounding restores brightness and turns off an app-owned
+  torch. This service never turns off a torch it did not enable.
+  Torch activation uses AVFoundation and requests camera authorization only
+  when the user turns it on. Missing hardware, denial and temporary hardware
+  unavailability are reported through status; pending permission callbacks are
+  invalidated on exit/backgrounding. Camera capture has its own service described below.
+  `build/ios-light.xcresult` passes the actual screen-light UI flow (open,
+  brightness down/up, exit, back) and a native brightness lifecycle test with
+  an injected screen. The latter verifies restoring the original value across
+  repeated changes, invalid levels and background notification. The UI screenshot
+  was inspected. This does not verify physical torch operation, its permission
+  dialog, or measured display brightness on hardware.
+  Signed device build and iPad installation succeed in `build/ios-light-device.log`
+  and `build/ios-light-ipad-install.log`; hardware execution remains unverified.
+- Contacts backend: `env.contacts.list/getByPhone/add/remove` return Promises
+  through the common native asynchronous bridge. The shared contacts provider
+  dispatches to these methods when available and retains opaque string IDs.
+  CNContactStore authorization precedes access; reads and saves execute on a
+  serial worker queue. Lists include multiple phone numbers, phoneless contacts,
+  email, name filtering and a bounded limit. Phone lookup also compares digits
+  with formatting removed, without guessing country codes. Adds use the user's
+  default Contacts container, which may sync through the configured account;
+  this is not Android's local-only raw-contact store. Deletes use iOS identifiers.
+  Three injected-store tests pass in `build/ios-contacts-native-verified.xcresult`,
+  covering reads, add/delete, permission rejection, invalid input and save
+  failure without accessing real contacts. `node tools/ios/tests/contacts-native.cjs`
+  verifies shared-provider dispatch; `build/ios-contacts-bridge-verified.log`
+  verifies actual QuickJS argument forwarding, Promise results and the existing
+  location success/failure/duplicate-completion regression.
+  The Contacts widget now uses native authorization through the provider and
+  advertises `contactsProvider`. Form input, save and contact navigation run in
+  `onInput`; input fields use managed drawing. Errors expose a Retry action.
+  Contact detail loads the current navigation parameters instead of retaining
+  the previously viewed person's fields. Call/SMS actions hand off to system
+  URLs on iOS; those actions are hidden for phoneless entries. This does not
+  add in-app telephony or SMS access. Simulator local-store verification is described below.
+  `build/ios-contacts-ui-verified.xcresult` passes two UI tests: list/detail,
+  typing and saving a new phoneless contact, opening its correct details and
+  returning to the launcher; and the actual system permission-denial prompt
+  followed by the Retry/error state and back navigation. The data-flow test
+  uses a Debug-only, UUID-scoped in-memory fixture, so it writes no real contacts.
+  The retained screenshot confirms the newly typed name and no phone actions.
+  Signed build and iPad installation pass in `build/ios-contacts-ui-device.log`
+  and `build/ios-contacts-ui-ipad-install.log`. System Call/SMS handoff and
+  physical-device contact access remain unverified.
+  Refresh failure now clears previously loaded records instead of leaving stale
+  contacts visible. Init/destroy advance a generation counter; old read, permission
+  and save completions cannot mutate a later widget instance or schedule redraws
+  after closing it. `node tools/ios/tests/contacts-lifecycle.cjs` covers failed
+  refresh, retry, late responses, synchronous provider failure and late save.
+  `build/ios-contacts-search.xcresult` passes search typing, filtering to the new
+  contact, opening the filtered result, and the permission-denial regression
+  (two tests). These lifecycle changes are simulator-verified; the earlier iPad
+  installation predates them.
+  The signed device build succeeds (`build/ios-contacts-device.log`).
+- Calendar backend: `env.calendar.listCalendars/listEvents/addEvent/updateEvent/
+  removeEvent` use EventKit through the native Promise bridge. iOS 17+ requests
+  full event access; iOS 16 uses the legacy authorization API. Store work runs
+  on a serial queue. Calendar/event identifiers remain opaque strings, dates
+  are epoch milliseconds. Shared all-day dates use UTC midnights; the adapter
+  converts those to/from EventKit floating dates in the default timezone. Read-only calendars reject writes. Edits/deletes fetch the first
+  occurrence and use `EKSpanFutureEvents`, preserving the provider's whole-series
+  behavior rather than silently editing a selected occurrence only.
+  EventKit expands query occurrences; yearly query windows avoid its four-year
+  predicate truncation, with identifier/start deduplication across boundaries.
+  Queries sort by start and preserve multiple occurrences of one event.
+  Store-change notifications increment `env.calendar.revision()` and request
+  a widget repaint. Calendar visibility is currently all accessible calendars;
+  EventKit does not expose the Apple Calendar app's checked-calendar UI state.
+  Three injected-store tests pass in `build/ios-calendar-native-verified.xcresult`:
+  CRUD, unchanged-save handling, query window/dedup behavior, invalid edits,
+  read-only/permission/save failures and notification revisions. They do not
+  verify actual store persistence or recurrence expansion by EventKit.
+  `node tools/ios/tests/calendar-native.cjs` verifies native dispatch and opaque
+  IDs. Calendar is now enabled: the widget uses native authorization, timezone
+  and store revisions. Changed revisions invalidate cached calendars/events;
+  responses overtaken by a change or a closed widget are ignored. Denied access
+  stays idle until the user retries. `node tools/ios/tests/calendar-lifecycle.cjs`
+  verifies those query/change/close races. Simulator local-store verification is described below.
+  `build/ios-calendar-bridge.log` passes the actual QuickJS calendar Promise
+  argument/result test and existing location/contacts bridge regressions. The
+  signed device build succeeds in `build/ios-calendar-device.log`.
+  `build/ios-calendar-ui-verified.xcresult` passes event creation, returning to
+  Calendar, reopening the event editor, cancel/back navigation, and the actual
+  system calendar-permission denial flow (two UI tests). Event data uses a
+  Debug-only UUID-scoped memory fixture; no real calendar data is changed.
+  The retained screenshot confirms the saved title, time and calendar.
+  Physical-device access still needs verification.
+  Saving exposed a runtime gap: Promise callbacks could request navigation
+  without it being processed until another input arrived. `berrry_tick()` now
+  processes pending routes after draining Promise jobs and clears an active
+  gesture when the route changes. `build/ios-calendar-async-navigation.log`
+  covers Promise-driven Back with no input, alongside the existing host tests.
+  Signed build and iPad installation succeed in `build/ios-calendar-ui-device.log`
+  and `build/ios-calendar-ui-ipad-install.log`; hardware execution is unverified.
+  The event editor now allows only one pending save, displays Saving while it
+  runs, and releases the guard on failure for retry. Closing/reseeding an editor
+  prevents an old completion from navigating or changing a later draft (it does
+  not undo an already submitted store write). Failed calendar-list requests
+  wait for an explicit Retry instead of restarting on every render.
+  `node tools/ios/tests/eventedit-lifecycle.cjs` covers save deduplication,
+  failure retry, late completion isolation and calendar-list failure handling.
+  `build/ios-calendar-edit-delete.xcresult` additionally passes fixture-backed
+  update/reopen/delete: the inspected editor screenshot shows the saved start
+  time changed from 09:00 to 10:00, and deletion removes its agenda row.
+  These editor changes are simulator-verified; the earlier iPad installation
+  predates them.
+- Real local-store verification: `build/ios-providers-live-verified.xcresult`
+  passes eight tests, including simulator-only opt-in tests against actual
+  CNContactStore and EKEventStore. The contacts test checks that the default
+  container is local, creates one uniquely named contact, verifies its fields
+  from a fresh store, exercises name search/phone lookup, then deletes that
+  identifier and verifies removal. The calendar test creates a uniquely named
+  local calendar, checks event create/update/delete using fresh store instances,
+  verifies UTC all-day boundaries, expands a real daily recurrence to three
+  occurrences, deletes the whole series, and removes the temporary calendar.
+  Remote accounts are never selected. Both permission overrides were reset
+  afterward. This proves simulator local persistence, not physical-device or
+  account-sync behavior. Test opt-ins are `BERRRY_CONTACTS_LIVE=1` and
+  `BERRRY_CALENDAR_LIVE=1` (prefix with `TEST_RUNNER_` when invoking xcodebuild).
+  The real-store test found an all-day bug hidden by the fixture: assigning an
+  EventKit timezone after setting allDay converted it back to timed. The adapter
+  now sets a nil timezone before allDay and converts floating calendar dates
+  explicitly. Query windows include a one-day margin before filtering normalized
+  dates, so timezone offsets do not drop all-day boundary events.
+  The updated signed app builds and installs on the iPad
+  (`build/ios-providers-live-device.log`, `build/ios-providers-live-ipad-install.log`).
+- Clipboard and URL opening: native services exposed through the shared helpers.
+- Camera: `BerrryCameraController` owns an AVFoundation
+  session on a serial queue and a native preview layer. It supports photo capture,
+  front/back switching, flash, exposure bias and tap focus. Backgrounding stops
+  the session; permission completions are invalidated on stop. Interruption and
+  runtime-error notifications update status. Duplicate captures are suppressed
+  while one is pending; unavailable alternate lenses leave the current session
+  intact. Saved JPEGs use unique filenames in the supplied app-owned directory
+  and normalize orientation for the shared bitmap viewer.
+  `build/ios-camera-native.xcresult` passes two tests: simulator no-camera/start/
+  stop behavior, and photo storage with a rotated JPEG (upright 20x30 output),
+  unique filenames and invalid-data rejection. These do not verify real capture,
+  hardware focus/exposure/flash, interruptions or the camera permission dialog.
+  The signed backend build succeeds (`build/ios-camera-device.log`). The shared
+  camera widget now selects `env.camera` and exposes native preview/capture,
+  lens, flash, exposure, focus, timer and monochrome photo controls. Native
+  preview stays in color; the B&W setting applies to the saved photo. Leaving
+  the camera hides the preview and stops capture. Gallery reads the camera's
+  `Documents/data/photos` directory (UUID-scoped under TestRuns in UI tests).
+  No Photos-library permission or external photo-library write is involved.
+  `build/ios-camera-ui.xcresult` passes simulator no-camera/retry UI, control
+  toggles, Gallery/photo viewing and back navigation plus the native tests.
+  Its photo is generated by a Debug-only fixture; the inspected screenshot
+  confirms it renders through the real shared image viewer. This does not
+  simulate a successful hardware capture. `build/ios-camera-monochrome.xcresult`
+  also verifies equal RGB channels in the saved monochrome JPEG, upright storage,
+  unique paths and invalid-data rejection. `node tools/ios/tests/camera-controls.cjs`
+  verifies a timed monochrome capture fires once and cancellation on a second
+  tap, Back or interruption. Real preview, capture and device controls still
+  require physical-device verification.
+  Signed build and iPad installation succeed (`build/ios-camera-ui-device.log`,
+  `build/ios-camera-ui-ipad-install.log`); installation is not a hardware capture test.
+  Camera lifecycle fixes preserve interrupted/error/idle state when changing
+  flash or finishing a capture, rather than incorrectly reporting ready merely
+  because the session still exists. Requested exposure bias is retained and
+  reapplied, clamped to each new device's supported range after a lens/session
+  rebuild. `build/ios-camera-lifecycle.xcresult` passes four tests, including
+  injected session interruption/end/stop and replacement-device exposure checks,
+  plus the existing no-camera and photo-storage tests. These validate control
+  logic; real hardware interruption and exposure behavior remains unverified.
+  Signed build and iPad installation pass in `build/ios-camera-lifecycle-device.log`
+  and `build/ios-camera-lifecycle-ipad-install.log`.
+- Camera QR: an optional AVCaptureMetadataOutput detects QR payloads alongside
+  photo capture. The most recent detected text appears above explicit Copy and
+  Open controls. Open is offered only for HTTP(S) text; other payloads remain
+  copyable. Detection never opens a URL automatically. Actions use the payload
+  shown in the last rendered frame, so a newly detected code cannot change an
+  already displayed action. Stop/flip clears detections, and callbacks from
+  replaced outputs or interrupted sessions are ignored. Repeated identical
+  payloads do not request another render.
+  Five camera tests pass in `build/ios-camera-qr-native.xcresult`; the QR test
+  injects metadata to exercise routing/lifecycle, not optical recognition.
+  `node tools/ios/tests/camera-controls.cjs` checks displayed-payload actions,
+  explicit HTTP(S) opening, copyable non-web text, and capture countdowns.
+  Two UI tests pass in `build/ios-camera-qr-ui.xcresult`: QR controls with an
+  explicit UUID-scoped debug metadata fixture, and the existing unavailable
+  camera/Gallery flow. The QR controls screenshot was inspected. The signed
+  build and iPad install pass in `build/ios-camera-qr-device.log` and
+  `build/ios-camera-qr-ipad-install.log`.
+  Live QR decoding through a physical camera remains unverified.
+- Location: the shared `location` provider now selects `env.location` on iOS,
+  using Core Location with when-in-use authorization. Weather consumes this
+  provider directly. `get()` reads cached coordinates without prompting;
+  `getFresh()` requests a one-shot fix and returns a Promise. Concurrent callers
+  share one request (up to sixteen); denial, system errors, a 30-second timeout,
+  or backgrounding reject it. Completion stops location updates. No location
+  background mode or always-authorization request is added.
+  Results preserve latitude/longitude (including zero), accuracy in meters,
+  timestamp and age. The source is `corelocation`; iOS chooses the underlying
+  sensors and honors the user's approximate-location setting. Explicit Android
+  GPS/network source selection is rejected. Live results older than sixty
+  seconds, invalid coordinates and negative accuracy are rejected; cached
+  results retain their actual age. Map uses this shared provider too.
+  The native transport is `env.location.get()` (data/error), `providers()`,
+  and `request()` (Promise). Its asynchronous Foundation bridge settles on the
+  widget thread and guards against duplicate completion.
+  Verification: three lifecycle tests pass (one opt-in test skipped) in
+  `build/ios-location-native.xcresult`; the real Core Location callback returns
+  the injected coordinate in `build/ios-location-live.xcresult`. The simulator
+  coordinate and permission override were cleared afterward. The portable JS
+  provider checks pass with `node tools/ios/tests/location-native.cjs`, and
+  `build/ios-location-bridge.log` covers actual QuickJS Promise success/failure
+  and duplicate completion handling. Weather's native permission prompt and
+  denial/navigation flow pass in `build/ios-location-weather.xcresult`; its
+  screenshot was inspected. The signed build and iPad installation pass in
+  `build/ios-location-device.log` and `build/ios-location-ipad-install.log`.
+  Physical-device location, reduced-accuracy OS dispatch, and live weather
+  responses are not established by these checks.
+- Microphone: `env.microphone` exposes `start("record"|"listen")`, `stop`,
+  `status`, `samples`, and `files`. Recorder now uses AVAudioRecorder for mono
+  AAC/M4A files in Documents/data/recordings and AVPlayer for playback. Tuner
+  consumes bounded float sample windows from AVAudioEngine with the actual
+  input sample rate, retaining its shared YIN detector and string controls.
+  Both launcher entries are enabled by `audioCapture`. Android JNI paths remain.
+  Capture requests microphone authorization; denial waits for explicit retry.
+  Leaving the app/widget, interruption, engine configuration changes, media
+  services reset, or starting playback stops capture. Late permission callbacks
+  cannot restart a stopped job. Starting capture pauses existing playback;
+  playback resume restores the playback session category. Background recording
+  and automatic capture restart are deliberately not enabled.
+  Native permission-cancellation/interruption and bounded sample-window tests
+  pass in `build/ios-microphone-native.xcresult`. Generated six-string tones at
+  22.05/44.1/48 kHz are within five cents in
+  `node tools/ios/tests/microphone-widgets.cjs`; this also checks explicit retry,
+  recorder start/stop/play, and exit during pending permission. The combined
+  `build/ios-microphone-verified.xcresult` passes nine native/UI tests, including
+  real system permission denial in both widgets and five playback regressions.
+  Denial screenshots were inspected; simulator microphone authorization was
+  reset afterward. Signed device
+  build and iPad install pass in `build/ios-microphone-device.log` and
+  `build/ios-microphone-ipad-install.log`. These checks do not establish live
+  microphone capture, saved recording fidelity, or hardware audio routes.
+  Follow-up lifecycle checks pass eleven tests in
+  `build/ios-microphone-lifecycle.xcresult`. Engine taps carry a generation so
+  callbacks from a stopped engine cannot refill the current sample window;
+  a sample-rate change discards the previous-rate window. Snapshot boxing is
+  performed outside the audio callback's lock. Playback now explicitly restores
+  both the playback category and default mode; a regression switches the real
+  simulator audio session from Record/Measurement and verifies resumed playback
+  progresses. The signed device build passes in
+  `build/ios-microphone-lifecycle-device.log`.
+- Clock alarms and countdowns: `env.alarms` uses UserNotifications for labeled
+  one-time/daily/weekday alerts and timer/snooze deadlines. Daily and weekday
+  calendar triggers repeat in local time; weekday alarms use five requests.
+  Native storage retains disabled alarms and commits enabled changes only after
+  scheduling succeeds. Changes are serialized; invalid times, denied permission,
+  schedule failures, and request limits return errors to Clock. Disable/delete
+  removes matching pending and delivered requests. One-time entries become
+  disabled after their scheduled time. Legacy widget-only alarms are imported
+  disabled, preserving time, label and repeat; the UI explains how to enable them.
+  Touch hour/minute steppers and a countdown keypad complement keyboard input;
+  two-digit alarm typing now retains both digits. Existing Android scheduling
+  remains in place. These are ordinary local notifications governed by the
+  user's iOS notification settings, not system Clock alarms or critical alerts.
+  Verification: `build/ios-alarms-verified.xcresult` passes three fixture-based
+  native tests plus the real permission/add/toggle/delete Clock UI flow.
+  `build/ios-alarms-live.xcresult` passes five tests with no skips, including a
+  real notification-store round trip: five weekday requests are inspected and
+  removed. `build/ios-alarms-background.xcresult` verifies a touch-entered
+  15-second countdown delivers a system banner while Berrry is backgrounded;
+  returning to the app shows the completion screen. Screenshots were inspected.
+  `node tools/ios/tests/clock-alarms.cjs` checks touch/digit editing, repeat data,
+  duplicate-save prevention, denied retry, committed toggles, late callback
+  isolation, and timer scheduling/cancellation. Signed build and iPad installation
+  pass in `build/ios-alarms-final-device.log` and
+  `build/ios-alarms-ipad-install.log`. Physical-device delivery,
+  Focus/silent-mode behavior and DST transitions remain unverified.
+  Notification taps now queue navigation to Clock, select Alarm/Timer, and pass
+  alarm details to its completion screen. An existing Clock route is reused.
+  The provider handles only owned default-action responses, including legacy
+  requests without payload metadata. The QuickJS host regression in
+  `build/ios-notification-reopen-fixed.log` verifies route deduplication and
+  expired-timer reopening. It exposed an unguarded Android vibration call that
+  sent a reopened completion screen to the fallback widget; both vibration
+  helpers now tolerate hosts without JNI. The real UI flow passes in
+  `build/ios-notification-tap-verified.xcresult`: leave Clock, background Berrry,
+  tap the delivered timer banner, and dismiss/reset the reopened completion
+  screen. Five native provider tests pass in `build/ios-notification-tap.xcresult`
+  (the opt-in store test is skipped in that run; its UI test failed before the
+  vibration fix). Physical-device and cold-process notification-tap delivery
+  remain unverified. Signed build and iPad install pass in
+  `build/ios-notification-final-device.log` and
+  `build/ios-notification-final-ipad-install.log`.
+- Haptics: synchronous `env.haptics.supported/play/stop` uses Core Haptics on
+  supported hardware. Shared `android.vibrate` and `vibratePattern` helpers
+  dispatch to this backend when present, retaining the Android JNI fallback.
+  Patterns alternate wait/pulse milliseconds, with at most 64 entries and ten
+  seconds total; malformed, nonfinite, negative and silent-only patterns fail.
+  Playback replaces the previous pattern and stops on backgrounding, engine
+  invalidation, Clock dismissal/snooze or Clock destruction. A private haptics-only
+  audio session avoids explicitly changing the shared music/recording category.
+  Unsupported hardware returns false without attempting playback.
+  `build/ios-haptics-verified.xcresult` passes three tests covering actual Core
+  Haptics pattern timing/export, validation bounds, and injected player/engine
+  cleanup on stop/background. `node tools/ios/tests/haptics.cjs` and
+  `node tools/ios/tests/clock-alarms.cjs` pass dispatch/fallback and Clock cleanup
+  regressions. The QuickJS host suite passes in `build/ios-haptics-host.log`,
+  including notification navigation and expired-timer reopening. The signed
+  device build passes in `build/ios-haptics-device.log`. Physical vibration,
+  interruption/reset callbacks and audio coexistence still need supported-iPhone
+  verification; simulator tests do not establish those behaviors.
+- Chords PCM: `env.pcm.start/stop/status` and asynchronous `write(Uint8Array)`
+  provide fixed 44.1kHz mono signed little-endian PCM16 playback using
+  AVAudioEngine/AVAudioPlayerNode. The bridge copies the exact typed-array slice
+  to NSData, avoiding JSON number arrays and reuse of mutable synth buffers.
+  Writes settle after playback, reject on stop/interruption, and are bounded to
+  eight queued buffers and four MiB per buffer. Chords feeds three 60ms chunks
+  ahead, using the existing JS synthesizer for progression and metronome, and
+  also supports individual chord playback. Playback frame position drives the
+  existing visual highlighting. Widget exit, backgrounding, audio interruption,
+  graph changes, or switching to microphone/AVPlayer stops PCM. Android keeps
+  its AudioTrack path.
+  `build/ios-chords-pcm.xcresult` passes two native tests for actual playback
+  completion, position, cancellation/restart, invalid data, queue bounds and
+  interruption. `node tools/ios/tests/chords-pcm.cjs` checks nonzero synthesized
+  chunks, bounded refill, progression, metronome and one-shot cancellation.
+  `build/ios-pcm-bridge.log` verifies the actual QuickJS typed-array slice and copy
+  ownership, Promise completion and invalid element-size rejection alongside
+  existing HTTP/provider/resize tests. The native UI progression/metronome flow
+  passes in `build/ios-chords-ui-verified.xcresult`. Final layout verification
+  passes in `build/ios-chords-final.xcresult`; screenshot review confirms readable
+  tempo and playback controls. The menu sizes from measured text and has a
+  distinct progression action identifier. Signed device build and iPad install
+  pass in `build/ios-chords-final-device.log` and
+  `build/ios-chords-final-ipad-install.log`. Physical audio fidelity,
+  long-running underrun behavior, and Bluetooth/AirPlay routes remain unverified.
+- Audio playback: `env.audio` now uses AVPlayer and AVAudioSession. The shared
+  `_player.js` selects this transport on iOS while retaining the Android JNI
+  backend, shared queue/job metadata, pause/resume, seek, volume, end-of-track
+  advance, and stale-handle recovery. Music scans Documents (including import
+  folders, to eight directory levels) for supported audio extensions. Music
+  and Radio are capability-enabled; Android system Sound settings still require
+  `androidJni`. Radio uses the same native player and refreshes its shared status;
+  live station/network-stream behavior has not yet been verified.
+  `build/ios-audio-music-ui.xcresult` passes the native transport test and Music
+  UI test. A generated silent WAV exercises actual decoder time progression,
+  pause, seek, completion, stop, invalid-source rejection and subsequent playback.
+  The UI screenshots were inspected: Music shows the four-second local fixture,
+  advancing progress and the expected pause/play controls. The JS contract test
+  `node tools/ios/tests/player-native.cjs` separately covers queue advance,
+  paused track changes, volume, reported failures, adoption, and stop using a
+  transport fixture. No test claims audible output on hardware.
+  Browser and launcher/Notes UI regression tests also pass in
+  `build/ios-audio-launcher-regression.xcresult`. The signed device build passes
+  (`build/ios-audio-device.log`) and installs on the target iPad
+  (`build/ios-audio-ipad-install.log`).
+  Background playback now uses a native queue and the audio background mode;
+  details and simulator evidence follow below. Now Playing metadata and remote
+  play/pause/toggle/stop/next/previous/seek handlers are implemented with
+  MediaPlayer. Native queue skips preserve paused state and the session handle;
+  stream entries disable scrubbing, and stopping clears metadata and handlers.
+  Five native audio tests pass in
+  `build/ios-audio-system-controls-inspect.xcresult`, including metadata, command
+  availability, paused skips, and cleanup. This does not prove system-button
+  dispatch: the initial Control Center UI test failed because the simulator had
+  no playback tile. Its control gallery also lacked a visible media control
+  (`build/ios-audio-control-catalogue.xcresult`). The UI test now searches the
+  gallery for Now Playing and explicitly skips if unavailable, preserving that
+  verification gap. Physical lock-screen/remote-command execution, live station
+  tests, and iOS catalogue downloads remain unverified or unfinished.
+  The follow-up `build/ios-audio-system-regression.xcresult` passes five native
+  audio tests and the background-playback UI test, with the system-controls UI
+  test explicitly skipped after searching the gallery. The background verifier
+  records 7.15 seconds and two native track transitions in
+  `build/ios-audio-system-background-proof.json`. The JS player contract passes.
+  The signed device build passes (`build/ios-audio-system-device.log`) and
+  installs on the target iPad (`build/ios-audio-system-ipad-launch.log`). The
+  debugger launch still fails with the device-unlock error, so installation
+  does not establish physical playback or system-control behavior.
+  Audio interruptions now remember the interrupted playback intent and resume
+  only when iOS reports ShouldResume for the same player generation. Explicit
+  pause, stop, or track replacement cancels automatic resume. An explicit resume
+  during an interruption waits for the system's permission. Removing an audio
+  output route pauses playback and cancels a pending interruption resume, so
+  disconnecting headphones does not automatically send audio to the speaker.
+  Music reconciles native state even when its cached state says paused, allowing
+  system-triggered resume to update controls. The native test posts session
+  notifications while a real WAV is decoded: it checks resumed clock progression,
+  repeated interruption beginnings, denied resume, explicit pause, stop,
+  replacement, and route removal. These are simulated session events, not proof
+  of physical headphone or phone-call behavior.
+  Both native audio tests and the Music UI test pass in
+  `build/ios-audio-interruption-ui.xcresult`; the JS player contract also passes.
+  The signed device build passes in `build/ios-audio-interruption-device.log`.
+  Installation succeeds in `build/ios-audio-interruption-ipad-install.log`.
+  Progressive HTTP audio is now verified with a local, concurrent HTTP fixture:
+  AVPlayer issues byte-range requests, advances its decoder clock, seeks,
+  completes, reports a 404, and recovers with a subsequent source. Replacing or
+  stopping a source whose response body is withheld allows the replacement to
+  start within 1.5 seconds, before that fixture's two-second timeout. Replacement
+  URLs are unique so the check cannot rely on a cached asset. The original three
+  audio tests pass in `build/ios-audio-http-concurrent.xcresult`; the strengthened
+  uncached-URL check is recorded in `build/ios-audio-http-fresh.xcresult`.
+  Teardown cancels pending seeks/asset loading and detaches the old player item.
+  This does not guarantee immediate network teardown: both stalled probe sockets
+  remained open before fixture cleanup. Earlier strict socket-close checks fail
+  in `build/ios-audio-http-release.xcresult` and
+  `build/ios-audio-http-cancel-loading.xcresult`; the documented guarantee is
+  replacement playback independent of that cleanup, not prompt socket closure.
+  These tests serve finite WAV data over loopback HTTP. They do not establish
+  HTTPS, indefinite radio streams, reconnect behavior, or physical-device audio.
+  The signed build and iPad installation succeed in
+  `build/ios-audio-http-device.log` and `build/ios-audio-http-ipad-install.log`.
+  Queue scheduling now lives in the native audio owner. `env.audio.queue`
+  accepts tracks and a starting index; completion advances/wraps the queue
+  without calling JavaScript, keeps the same session handle, and preserves
+  volume. Stream entries do not auto-advance. JS mirrors the native index and
+  track label and no longer advances a queue owned by native code. Explicit
+  stop or a new queue retires the old session. Invalid queue shapes/indices are
+  rejected. Native tests cover advancement with no JS polling, wraparound,
+  pause, volume, stream completion, and malformed input; the JS contract checks
+  that polling cannot start duplicate playback.
+  `UIBackgroundModes: audio` is enabled. `build/ios-audio-background.xcresult`
+  passes four native audio tests and the Music UI test, which presses Home for
+  eight seconds and returns to the player. A debug-only, UUID-scoped fixture
+  probe records native status only while UIApplication is backgrounded.
+  `tools/ios/check-background-audio.py` verifies that evidence; the report in
+  `build/ios-audio-background-proof.json` records 7.23 seconds in background,
+  two native track transitions, and a running decoder clock without error.
+  This is simulator evidence, not proof of audible playback or locked-screen
+  behavior on the physical iPad. Normal launches do not write fixture telemetry.
+  The signed build passes (`build/ios-audio-background-device.log`), and the
+  built app's Info.plist contains `UIBackgroundModes = [audio]`. Installation
+  succeeds, but a fresh direct launch attempt is rejected with the device
+  could-not-be-unlocked error (`build/ios-audio-background-ipad-launch.log`).
+- File transfer: Files now exposes Documents and Import controls on iOS; the
+  file viewer exposes Export. `env.documents.directory/status/import/export`
+  bridges to UIDocumentPickerViewController. Imports coordinate provider reads
+  off the UI thread and copy into a fresh `Import-<UUID>` folder under the chosen
+  Documents directory; duplicate filenames never overwrite existing content.
+  Export uses the system copy picker, retaining the source. Cancellation returns
+  to Files, and completion triggers a redraw. Other hosts retain their existing
+  UI because the controls feature-detect `env.documents`.
+  Three native service tests pass in `build/ios-documents-final.xcresult`, covering
+  exact copied bytes, repeated-name preservation, cancellation, rejected paths,
+  export picker presentation and rejection of a second simultaneous picker.
+  The UI test in `build/ios-documents-ui.xcresult` opens Files, presents the real
+  import picker and cancels back to Files; its screenshot was visually inspected.
+  Import presentation now installs an adaptive-dismissal delegate, clearing a
+  pending selection when UIKit reports dismissal without overwriting a copy in
+  progress or its result. Five native service tests and the repeated Cancel /
+  reopen UI test pass in `build/ios-documents-dismissal-regression.xcresult`.
+  This verifies delegate attachment and state transitions, not a swipe gesture:
+  the simulator picker snapped back during drag attempts, including a temporary
+  page-sheet experiment (`build/ios-documents-page-sheet.xcresult`). The default
+  presentation is retained; physical swipe dismissal remains unverified.
+  The signed build passes (`build/ios-documents-dismissal-device.log`) and the
+  update installs on the target iPad
+  (`build/ios-documents-dismissal-ipad-install.log`); no hardware launch is claimed.
+  The signed device build passes in `build/ios-documents-device.log` and installs
+  on the target iPad (`build/ios-documents-ipad-install.log`).
+  The real local Files provider round trip also passes in
+  `build/ios-documents-roundtrip-ready.xcresult`: choose a unique fixture through
+  On My iPad, import it, use Open imported file, and export into a different
+  folder using the Save picker. `tools/ios/check-document-transfer.py` verifies
+  the original remains and both copies exactly match the fixture bytes; evidence
+  is in `build/ios-documents-roundtrip-bytes.json`. The initial attempt tapped
+  Save before folder navigation completed; waiting for the destination's
+  navigation title resolves that test race. The resulting screenshot confirms
+  the imported content is visible in the file viewer. Its iOS title now uses
+  the filename rather than the full sandbox path.
+  iCloud/external providers and physical iPad operation still need end-to-end
+  checks. The test fixture is generated only for a UUID-named debug UI-test run
+  with `BERRRY_DOCUMENT_FIXTURE=1`; normal launches do not generate files.
+  The final signed build and iPad installation succeed in
+  `build/ios-documents-roundtrip-final-device.log` and
+  `build/ios-documents-roundtrip-final-ipad-install.log`.
+- Terminal/agents: one local command/job API with native, JavaScript, and WASM
+  backends. Prefer adapted native tools through `ios_system` or library entry
+  points for performance; use embedded JS for scripts and WASM for portable
+  compiled tools. All backends must share argv, cwd, environment, byte streams,
+  exit status, cancellation, terminal dimensions, and child-command dispatch.
+  These are app-managed jobs, not iOS child processes. Native jobs share the
+  app's address space; JS needs explicit host APIs and is not automatically
+  Node/Bun compatible. Fx already has a WASM terminal and
+  injectable host APIs. Its JavaScript SDK requires JSPI; embedding the WASM in
+  a native interpreter avoids assuming WebKit supplies that API. Its current
+  WASM workspace boundary is narrower than native Fx; merely booting the TUI
+  will not establish tool/agent parity. Claude needs its JS runtime dependencies
+  and child-process adapters; Codex needs its Rust platform dependencies audited.
+- Still required: remaining media playback integration and capture, camera/QR, live map and hardware location verification, physical-device contact and
+  calendar store verification, provider-backed file transfer verification, notifications, native text input,
+  hardware/multitasking resize verification, and retained rendering/animation parity.
+- Restricted equivalents: system-wide SMS/call-log access and Wi-Fi controls,
+  replacing SpringBoard, arbitrary native subprocesses, and unrestricted
+  background jobs cannot be assumed. Implement permitted user-facing
+  alternatives, and document the remaining differences with evidence.
+
+Completion requires actual feature tests and device checks, not enabling
+capability flags or substituting an agent-like chat UI for the existing tools.
+
+
+Local runtime feasibility check: `bash tools/ios/probe-fx-wasm.sh` builds the
+pinned Fx terminal WASM, validates and compiles every function with Wasm3, and
+writes the required imports to `build/ios-fx-imports.json`. This passed on the
+Mac host without JIT. It does not yet execute the terminal or prove iPad
+performance. The artifact imports 33 WASI functions plus 23 Fx host functions for terminal
+I/O, streaming HTTP, OAuth, settings/history/session storage, URL opening, and
+workspace commands. Those imports and the local tool runner remain required.
+
+Native Fx feasibility check: `bash tools/ios/probe-fx-native.sh` extracts the
+same pinned source into an isolated build directory, preserving the Kindle
+checkout and its patches. The unmodified iOS compile rejects the desktop-only
+self-updater. The probe patch disables its background worker on iOS and makes
+explicit upgrades report that updates belong to the containing app. It uses
+the iPhone SDK's system libraries through Zig's sysroot and search prefix.
+This is a compile probe, not an installed command or a runtime parity claim.
+The patched probe successfully linked with Zig 0.16.0 and the iPhoneOS 18.2
+SDK. `file` identifies an ARM64 Mach-O executable and `vtool -show-build`
+reports the iOS platform (minimum 15.0). Its undefined imports still include
+`execve`, `exit`, `_exit`, `waitpid`, `wait4`, `ioctl`, `tcgetattr`, and
+`tcsetattr`; linking successfully does not make these suitable for an
+in-process iOS command. No Fx interaction on the iPad has been verified.
+Embedding still needs a validated app adapter around the experimental library
+entry point, per-job standard streams and
+terminal callbacks, and replacement of native process operations with Berrry
+jobs. Fx already passes `std.Io` through its shared I/O module and wraps that
+vtable for macOS process spawning; that is a concrete integration point to
+investigate for iOS dispatch, alongside its existing host service contracts.
+Such an adapter must replace spawn, wait, kill, and process replacement
+together: Berrry job identifiers must never fall through to OS PID operations.
+It must also preserve argument boundaries, per-job cwd/environment, cancellation,
+and streaming pipes across native, JS, and WASM commands. Redirecting only
+`system()` would leave Zig's native process and standard-file operations intact.
+
+The experimental `fx-embedded-entry.patch` adds the C symbol
+`berrry_fx_main(argc, argv, envp)` to a library build and returns normal CLI
+exit statuses through that entry point. `bash tools/ios/probe-fx-native.sh
+embedded-host` builds and loads the Mac library in a C harness. Three repeated
+help/version/invalid-command cycles passed with expected statuses 0/0/1 and
+the host still running, plus rejection of a negative argument count. Calls
+are serialized; the library stays loaded. The additional
+`berrry_fx_run(argc, argv, envp, input_fd, output_fd, error_fd)` entry point
+accepts borrowed blocking descriptors >= 3. Direct CLI writes and Zig standard
+file access use these descriptors without process-wide redirection. The
+harness also passed three isolated-stream cycles covering help/version,
+invalid-command errors, and replay errors in text and JSON (the latter use
+Zig's file API). Output and errors reached separate captures, and all borrowed
+descriptors remained open afterward. The ABI contract is in
+`tools/ios/fx-embedded.h`. The ARM64 iOS library rebuild passed with both entry
+points exported. `tools/ios/probe-fx-acp.py` also passed two live socket-stream
+cycles through the real ACP server: initialize, an unsupported-method error,
+session creation/closure, and return after input EOF. Standard error stayed
+empty and the borrowed descriptors remained open. The library used the supplied
+temporary job home, leaving a different ambient home empty. This required
+redirecting ACP's native `read(2)` and making embedded raw-environment lookup
+use only the supplied environment. The native iOS rebuild and earlier output
+isolation harness both passed after those changes. These are Mac host runtime
+checks, not iPad execution, model generation, or tool-execution verification.
+This does not establish interactive reentrancy, complete
+global-state cleanup, thread safety, or safe unloading. Other process-exit
+paths remain in subprocess/sandbox code and must be adapted before app use.
+`embedded-ios` builds the corresponding iOS library as a separate compile
+check; this passed and the ARM64 iOS dylib exports `berrry_fx_main` without
+exporting `main`. It is not linked into Berrry yet.
+
+The optional `BerrryFx` scheme now runs the framework inside Berrry's iOS test
+host. Build the probe with `bash tools/ios/build-fx-framework.sh iphonesimulator`,
+then regenerate the project with `xcodegen generate --spec app/ios/project.yml`
+and test that scheme with the same simulator destination used for Berrry tests.
+The framework's install name is set at link time; post-link renaming can exceed
+Zig's reserved Mach-O load-command space. The framework is embedded only in
+`FxProbeTests`, not the normal app or its command registry.
+
+`FxProbeTests/testEmbeddedACPInIOSApp` passed on the iPad simulator (iOS 18.2):
+two ACP invocations over borrowed socket input and separate output/error files,
+initialize responses, unsupported-method errors, session creation, EOF return,
+and streams still open afterward. Standard error was empty. Results:
+`build/ios-fx-probe.xcresult` and `build/ios-fx-probe-tests.log`. This closes the
+basic iOS runtime-loading check, but does not prove physical-iPad behavior,
+model requests, native tool dispatch, cancellation during inference, or TUI
+support. The existing Mac ACP probe additionally checks session close.
+
+The native process-adapter boundary is now available in
+`app/ios/CommandProcess.h`: start a registered command with exact argv, complete
+environment, and absolute cwd; receive a Berrry handle and three owned blocking
+descriptors; cancel cooperatively; wait/reap on a dedicated caller thread. These
+handles are not OS PIDs. The caller drains output and closes its descriptors;
+closing stdin delivers EOF. `CommandJob` retains separate cancellation control
+so descriptor handoff does not prevent waking a blocked reader or writer.
+Its original buffered interface remains available for terminal sessions, but
+must not be mixed with descriptor handoff on the same job.
+
+The simulator native suite passed 15 tests after this change. New coverage
+includes 1 MiB streaming through native `cat`, JS, and WASM; EOF from closing
+the handed-off writer; cancellation while stdin is blocked; exact arguments
+(including empty strings, shell metacharacters, and Unicode); explicit
+environment; and handle reaping. Evidence: `build/ios-process-bridge.xcresult`.
+Fx's experimental Zig spawn/wait/kill vtable now connects to this C boundary
+when `berrry_fx_set_process_api` installs callbacks. It currently supports
+captured stdout/stderr and ignored or piped stdin (including `std.process.run`).
+Other stream modes, process groups, explicit spawn paths,
+resource statistics, and process replacement return `OperationUnsupported`.
+They never fall through to OS process operations while the adapter is enabled.
+Native process paths outside `std.Io` still require separate adaptation.
+The Fx invocation must run outside the serialized ios_system command worker to avoid waiting
+on its own queue; remaining process-global state still needs review before
+agent tool execution is enabled.
+
+The adapter resolves relative working directories in the calling thread and
+accepts directory-handle cwd by taking its absolute path. This preserves
+symlink/parent traversal when resolving relative paths, but does not preserve
+directory identity if it is renamed between dispatch and execution: the C job
+API still takes a path, not an owned directory descriptor.
+Both Fx simulator tests passed with this implementation in
+`build/ios-fx-cwd-paths.xcresult`. The dispatch probe reads a workspace-relative
+file via a directory handle and relative cwd, verifies `link/..` follows the
+symlink target's parent, rejects a missing cwd without running the command,
+and checks that the host cwd is restored. This is adapter coverage, not
+foreground agent-tool coverage.
+The device Fx framework also built with these changes
+(`build/ios-fx-cwd-device-framework.log`, Mach-O platform `IOS`); physical-iPad
+execution remains unverified.
+
+The local `fx-ios-direct-executor.patch` connects Fx's real admission planner
+and read-only foreground executor to the embedded job runtime when both process
+and pipeline callbacks are configured. Direct plans bind known canonical
+utility paths to their bundled command names, retain Fx's sanitized environment,
+output projection, 64 KiB byte budget, callbacks, and result formatting, and
+cancel through job hooks instead of process-group signals. Simulator coverage
+verifies native `pwd`, `ls`, `wc`, and `printf`.
+
+Multi-stage direct plans additionally require the metered pipeline callback.
+The host charges each intermediate relay chunk against Fx's shared budget
+before forwarding it; Fx's output workers charge final stdout and combined
+stderr against that same budget. All stages run in one host job, avoiding the
+deadlock that can occur when stages separately queue behind each other on
+Berrry's serialized command queue. Without metering, multi-stage plans remain
+unsupported. The approved-shell executor in
+`core/permissions/sandbox.zig` also still needs its process-group and shell
+bootstrap assumptions adapted before general agent command execution is enabled.
+
+The headless Fx path had a separate app-wide signal assumption: `fx ask`
+installed a SIGINT handler and could redeliver SIGINT during scope teardown.
+`fx-ios-headless-cancellation.patch` bypasses both operations for library builds,
+while retaining executable behavior. `berrry_fx_cancel_ask()` atomically requests
+cancellation through the same flag consumed by the headless agent runtime. It is
+for an active ask interrupt scope; scope installation resets that flag, so this
+is not yet a cancellation latch for the whole invocation startup interval.
+
+The diagnostic `berrry_fx_interrupt_probe` exercises that production scope and
+its redelivery teardown path. The host test records six signal dispositions,
+observes them while the scope is active and after teardown, requests cancellation
+from a separate pthread, and alternates cancelled and uncancelled scopes. This
+checks the signal/cancellation boundary, not model streaming or a complete ask
+run. Those remain required before shipping the agent.
+
+The first probe failed because the new exports were absent: `git apply` had
+silently skipped the `diff --git` patch inside an archive beneath the enclosing
+checkout. The Fx build probe now initializes an isolated Git repository before
+applying patches, and framework packaging requires the run/cancel/probe exports.
+Applying all four Fx patches to a fresh pinned archive verified the new source
+is present. The temporary source directory is retained for build diagnostics.
+
+Both corrected framework builds completed and passed the new export gate
+(`build/ios-fx-headless-fixed-{simulator,device}.log`). However, the full signal
+invariant is **not passing**: `build/ios-fx-headless-final.xcresult` passed the
+four existing Fx tests but failed the new test's signal-preservation assertion
+on all four scope iterations. Expected cancellation statuses (130/0/130/0) did
+pass. A diagnostic rerun in `build/ios-fx-headless-signals.xcresult` identified
+SIGPIPE: Zig 0.16's `std.Io.Threaded.init` installs its own process-wide handler
+before the headless scope, independently of Fx's SIGINT handling. The backend
+also installs SIGIO and uses `pthread_kill(..., SIGIO)` to interrupt blocked
+syscalls. Simply disabling handler installation would make cancellation unsafe.
+The failing regression is intentionally retained as an outstanding integration
+gate; Fx remains test-only. An event-driven Darwin I/O backend (Zig's Dispatch
+or Kqueue implementation) is a candidate to investigate, including its thread-
+local directory behavior and compatibility with the existing process adapters.
+This turn did not verify a complete model/tool loop or real-device execution.
+
+Inspection of the pinned Zig backends ruled out a drop-in switch: Dispatch's
+network vtable returns unavailable, while Kqueue's cancellation and task-group
+functions still contain TODO panics. Neither currently preserves the required
+agent networking/concurrency behavior without additional implementation.
+
+`app/ios/CommandIO.{h,c}` provides a host-side stream adapter for the embedded
+Fx backend. `berrry_io_read/write` return POSIX errors and byte counts, poll stream
+readiness every 25 ms, and consult a caller cancellation callback. Writes use
+per-send MSG_NOSIGNAL for sockets and Darwin's per-descriptor F_SETNOSIGPIPE
+protection for other streams. Calls temporarily enable
+O_NONBLOCK and restore it plus the descriptor's original SIGPIPE setting. The
+caller must exclusively own operations on the fd and any duplicates sharing its
+open-file status for the duration of a call. These functions must therefore be
+integrated with explicit ownership/serialization. Regular-file kernel I/O remains cooperatively, not forcibly, cancellable.
+
+The initial socket-fill fixture blocked in `sendto` despite MSG_DONTWAIT;
+`build/ios-command-io-sample.txt` located the blocked setup call. The fixture and
+adapter now use actual descriptor nonblocking mode. Another check demonstrated
+that Darwin adds an internal bit to F_GETFL after even an ordinary pipe write;
+tests compare public flags instead of treating that kernel bookkeeping as a
+restoration failure. All 34 native tests passed in
+`build/ios-command-io-final.xcresult`, including cancellation of blocked socket
+reads/writes, pipe payload/EOF, broken-pipe EPIPE without a signal, restored flags,
+seven unchanged app signal dispositions, and invalid/pre-cancelled operations.
+The signed iPad app built in `build/ios-command-io-device.log`. This initial
+host-adapter result did not cover the Fx backend; the subsequent integration
+result below supersedes its signal-isolation failure.
+
+`zig-ios-embedded-io.patch` now adapts an isolated copy of Zig 0.16's threaded
+backend for iOS library builds. Initialization skips global signal handlers;
+cancellation never sends SIGIO into the host. File stream reads/writes resolve
+`berrry_io_read/write` from the app, mapping host errors and short transfers back
+to Zig I/O semantics. Their cancellation callback consults the current Zig task.
+Berrry exports these callbacks explicitly. Descriptor ownership remains subject
+to the CommandIO contract above; this is not yet a general safe arbitrary-Fx-path
+claim. Network stream reads/writes now also use the host callbacks, including
+SO_RCVTIMEO/SO_SNDTIMEO deadlines measured with a monotonic clock. Network EOF
+returns zero bytes, while file-stream EOF maps to EndOfStream. Unadapted blocking
+operations, especially network connect and DNS, still need cancellable adapters
+before general agent use.
+
+`prepare-fx-zig-library.py` copies the standard library into each ignored build
+source directory, checks the pinned upstream Threaded.zig SHA-256, then patches
+that copy. Remaining toolchain resources are linked read-only into that tree.
+The installed Zig source hash was verified unchanged after building.
+
+All five Fx simulator probes passed in `build/ios-fx-native-io-tests.xcresult`,
+including the previously failing scope test, now extended to seven signals
+including SIGIO. Cancellation states alternate 130/0/130/0 through a separate
+requesting pthread without changing app signal dispositions. ACP startup,
+process dispatch, foreground admission, output metering and cancellation probes
+also pass with the adapted stream backend. This supersedes the prior failing
+signal result for this candidate; model streaming and a complete agent/tool loop
+remain unverified, and the Fx framework is still test-only.
+The final combined simulator run passed all 40 tests (34 native, one expanded
+shell probe, five Fx probes) in `build/ios-fx-native-io-combined.xcresult`.
+Both framework builds completed; the signed combined iPad test build passed
+in `build/ios-fx-native-io-device-tests-build.log`. Its run specification is
+`build/ios-native-io-device/Build/Products/BerrryRuntime_iphoneos18.2-arm64.xctestrun`.
+The older physical-device test process was polled live and still has not passed
+preflight. The fresh product has not been executed on the iPad.
+
+The subsequent network-vtable integration passes all 41 combined simulator
+checks (34 native, one shell, six Fx) in
+`build/ios-fx-network-nosignal.xcresult`. The new probe uses real Zig futures and
+`netRead`/`netWrite`, covering stalled read/write cancellation, socket payloads,
+EOF, disconnected writes, TCP receive timeout and reuse after timeout. Seven
+application signal dispositions and public descriptor flags stay unchanged.
+
+The first attempts exposed two Darwin details. Ordinary socket writes add an
+internal F_GETFL bookkeeping bit, so restoration checks compare public flags
+and the SIGPIPE setting separately. More significantly, F_SETNOSIGPIPE can
+return EINVAL after peer disconnection. Socket writes now use MSG_NOSIGNAL;
+other stream writes retain descriptor-level protection. A standalone host
+reproduction completed 1,000 closed-peer read/write cycles with EOF/EPIPE after
+the fix. Prior failed results are retained in `ios-fx-network-combined.xcresult`
+and `ios-fx-network-final.xcresult` under `build/`.
+
+Both Fx framework builds succeeded, and the updated signed combined iPad test
+build passed in `build/ios-fx-network-nosignal-device-build.log`, using the
+`build/ios-native-io-device` run specification above. This is build evidence,
+not a physical-device runtime pass: the older device test process remains live
+at Xcode preflight. Connect/DNS cancellation, full model streaming/tool execution,
+and general agent integration remain incomplete; Fx is still test-only.
+
+IP connection setup now uses `berrry_io_connect`: temporarily set O_NONBLOCK,
+start connect once, poll readiness/cancellation, and inspect SO_ERROR before
+reporting success. It restores public descriptor flags on return. The caller
+must close the socket on any error, including timeout/cancellation, because a
+kernel handshake may still be pending; the Zig path does this via errdefer.
+The embedded IP-connect vtable accepts duration/deadline timeouts instead of
+hitting the upstream POSIX timeout panic. Standalone Zig behavior is unchanged.
+
+All 42 combined simulator checks passed in
+`build/ios-fx-connect-runtime.xcresult` (35 native, one shell, six Fx). A full
+local TCP listen queue provides a stalled handshake for host-adapter timeout
+and cancellation tests. The Fx probe exercises the production Zig IP-connect
+vtable against loopback: success, refusal, and an already-expired timeout.
+Both simulator/device Fx framework builds and the signed combined iPad test
+build succeeded (`build/ios-fx-connect-device-tests-build.log`, run specification
+under `build/ios-native-io-device` as above). The older physical-device test
+process remains live at preflight; these new binaries have not run on the iPad.
+This does not yet test cancellation of a connecting Zig future, external
+routing, or IPv6. DNS and Unix-domain connect still use unadapted blocking
+paths; the complete model/tool loop and physical-device execution remain
+unverified.
+
+The first complete `fx ask` loopback-gateway test exposed two additional runtime
+requirements. Dispatch worker stacks (544 KiB in the crash report) overflowed
+inside full Fx request setup. Native Fx invocation must use a dedicated thread
+with an 8 MiB stack; this is now explicit in `fx-embedded.h` and exercised by the
+probe. The initial crash is retained in `build/ios-fx-agent-loop.xcresult` and
+`~/Library/Logs/DiagnosticReports/Berrry-2026-10-16-093210.ips`.
+
+After increasing the stack, HTTP connection setup stalled while cancelling its
+30-second timeout task. A process sample in
+`build/ios-fx-agent-loop-sample.txt` showed the remaining timer in nanosleep.
+The embedded Zig backend now computes a clock-specific deadline and sleeps in
+at most 25 ms intervals, checking task cancellation each time. This preserves
+signal isolation while letting the HTTP race cancel its timer. The read-file
+agent loop then passed in 0.112 seconds in
+`build/ios-fx-agent-loop-sleep.xcresult`, followed by 43 combined tests in
+`build/ios-fx-agent-loop-combined.xcresult`.
+
+The final expanded loop exercises `fx ask --no-save` against a test-only HTTP
+gateway hosted inside the same iOS app. The fixture requests read_file, asserts
+its unique file contents arrive in the next model request, requests run_command
+with a native printf invocation, and asserts its composed output arrives in the
+third request before returning final text. Both commands use actual production
+Fx dispatch; the native invocation uses Berrry's configured process/pipeline
+callbacks. Seven signal dispositions are preserved across the whole invocation.
+An initial extension failed because the fixture omitted the required pipeline
+callback; it was corrected without changing command permission policy.
+
+All 43 combined simulator tests pass in
+`build/ios-fx-agent-native-final.xcresult` (35 native, one shell, seven Fx).
+The agent loop itself takes 0.162 seconds. Both framework builds and the updated
+signed iPad test build succeeded (`build/ios-fx-agent-native-device-build.log`).
+The old physical-device preflight process is still live; the new build has not
+run there. This establishes a local HTTP model/file/native-tool loop, not a live
+provider/TLS/DNS result. DNS cancellation, approved shell execution, broader
+agent tools, cancellation of a full ask, and shipping command/agent integration
+remain incomplete. The Fx framework is still confined to the test target.
+
+Full-ask cancellation now has a loopback regression that stalls before HTTP
+headers and again after a partial SSE answer. The fixture requests cancellation
+from another thread and requires connection closure within two seconds, then
+runs a normal file/native-command agent loop against the same loaded library.
+The first run closed both connections promptly and recovered, but exposed a
+status propagation bug: cli_ask returned 130 while cli_surface reduced all
+nonzero results to generic failure 1. The embedded borrowed-stream entry now
+preserves the exact ask status with per-thread result storage reset at each
+invocation. A subsequent non-ask --version call checks that cancellation status
+does not leak across invocations. Standalone CLI status behavior is unchanged.
+The initial failing evidence is `build/ios-fx-ask-cancel.xcresult`.
+
+The corrected cancellation/recovery check passes in
+`build/ios-fx-ask-cancel-final.xcresult`, with all 44 combined simulator tests
+(35 native, one shell, eight Fx). Both stalled response stages now return 130,
+close promptly, preserve the seven observed signal dispositions, and permit
+subsequent non-ask and full agent invocations. This covers cancellation after
+request startup; cancellation before the headless scope is installed still
+needs a job-lifetime latch before production integration.
+
+A fresh physical-device check at 09:44 mounted the developer image successfully
+and found Berrry running (PID 872), recorded in
+`build/ios-current-device-pid.log`. The old Xcode process was still stuck on its
+08:08 preflight message. It was explicitly cancelled so a current test product
+can be attempted; the old "locked" report is not current evidence of device
+state.
+
+The current signed combined test build passes in
+`build/ios-fx-ask-cancel-device-build.log`. A new physical-iPad run using that
+product is pending in `build/ios-fx-ask-cancel-ipad.xcresult` / `.log`; its fresh
+09:45 preflight again reports "device is locked" despite the successful
+image mount. No physical-runtime pass is claimed. Keep that live run rather
+than restarting solely because observation times out.
+
+Startup cancellation is now covered by `berrry_fx_run_cancellable`, an additive
+borrowed-stream ABI. The host owns a sticky per-job flag, passes a nonblocking
+predicate/context, and calls cancel_ask only while that same job owns the active
+Fx invocation. The entry resets cancellation before checking the predicate;
+headless scope installation no longer clears requests received during startup.
+Queued-job cancellation must only set that queued job's flag, not cancel a
+different active invocation. The original borrowed-stream entry remains
+available and retains cancellation arriving after invocation startup.
+
+All 45 combined simulator tests pass in
+`build/ios-fx-startup-cancel-runtime.xcresult` (35 native, one shell, nine Fx).
+The new test covers already-cancelled entry and a separate pthread cancelling
+after entry reset but before scope installation. Both return 130 without a
+gateway connection or output, preserve signal handlers, and allow a later
+non-ask command and complete file/native-command agent loop. The earlier
+startup-latch gap is resolved at the ABI; connecting it to production Berrry
+job ownership remains work, along with DNS, broader tools and shipped Fx use.
+
+Both startup-cancellation framework builds and the signed device test build
+pass (`build/ios-fx-startup-cancel-device-build.log`). The new run specification
+is `build/ios-startup-cancel-device/Build/Products/BerrryRuntime_iphoneos18.2-arm64.xctestrun`.
+A separate build directory preserves the older bundle owned by the still-live
+physical test pending at preflight. The new product has not executed on iPad.
+
+`BerrryCommandJob.startEmbeddedArguments` now supplies the agent scheduling
+path. It reuses job argv/environment/cwd validation, streams, completion and
+latched cancellation, but runs agents on a separate serialized queue with an
+8 MiB thread per invocation. It does not occupy the ios_system command queue,
+so a model-requested child command can execute while its parent waits. Agent
+runners borrow the worker descriptors and read the copied job environment;
+thread-local cwd is restored before the thread ends. Native commands continue
+to share the existing serialized ios_system session.
+
+The optional cancellation hook is attached only while that job owns the agent
+runtime and detached under the same lock used by cancel. Queued cancellation
+never calls another invocation's hook, and late cancellation cannot reach the
+next owner. Runners must still check the job's sticky flag at entry; Fx uses
+its new run_cancellable ABI for that race.
+
+The full Fx gateway fixture now runs through this production job API, including
+file reads, real native printf output returned to the model, and cancellation
+before headers or during SSE. All 47 combined simulator tests pass in
+`build/ios-fx-job-runtime.xcresult` (37 native, one shell, nine Fx). Additional
+native tests verify the 8 MiB stack, child-command progress, cwd/environment,
+queued cancellation, late-cancel ownership, and reuse. This establishes the
+job integration path; Fx loading/registration and terminal dispatch are not yet
+shipped, and live DNS/TLS/provider behavior remains unverified.
+
+The signed device test build also passes (`build/ios-fx-job-device-build.log`),
+with its run specification under `build/ios-embedded-job-device/Build/Products/`.
+The older physical-iPad run was polled live and remains at its 09:45 preflight;
+its bundle was preserved in a separate build directory. No new physical-device
+runtime result is claimed.
+
+`app/ios/CommandFx.{h,m}` now owns Fx loading and job setup, previously duplicated
+inside the gateway test. `BerrryStartFxCommand` accepts exact argv, cwd, complete
+environment and the bundle owning FxEmbedded.framework. It checks the embedded
+ABI, keeps the framework loaded, configures process/pipeline callbacks only on
+the serialized agent queue, and bridges job cancellation to the cancellable
+Fx entry. Per-invocation cancellation binding prevents a queued job from
+signalling the currently running Fx invocation.
+
+The backend accepts ask, acp, --help and --version; unadapted interactive entry
+modes return ENOTSUP. Missing packaged Fx returns ENOENT with an explicit error.
+The regular app does not yet bundle/register Fx, so this is the reusable native
+backend rather than a claim that terminal dispatch or live provider use ships.
+The gateway fixture now calls this API directly; the custom test-side loader,
+argv/environment conversion and process-hook setup have been removed from that
+flow. All 47 combined tests pass in `build/ios-fx-backend-runtime.xcresult`.
+
+The backend's signed device build passes in
+`build/ios-fx-backend-device-build.log`, with a separate test product under
+`build/ios-fx-backend-device/Build/Products/`. The older physical test remains
+live at preflight; its run/bundle were left intact. No physical-device pass is
+claimed for this backend yet.
+
+HTTPS trust now uses iOS system policy through `CommandTLS.{h,m}` and the
+pinned `zig-ios-platform-trust.patch`. Zig 0.16's CA rescan is a no-op for iOS;
+Apple's root-certificate export API is unavailable there. For embedded iOS TLS
+connections using the normal CA-bundle policy, the patch submits the complete
+server DER chain and hostname to Security.framework. SecPolicyCreateSSL and
+SecTrustEvaluateWithError must succeed before accepting the leaf. No custom
+anchors are installed, network certificate fetching is disabled, and Zig still
+checks the leaf hostname, handshake signatures and peer possession of its key.
+Missing host bridge or failed platform trust fails closed. Other build targets
+and explicit non-bundle TLS policies are unchanged. The preparation script
+checks the original TLS source SHA-256 as well as Threaded.zig before patching.
+
+The regular suite passes 49 tests with one external probe intentionally skipped
+in `build/ios-fx-platform-trust-runtime.xcresult`. New tests reject a generated
+untrusted self-signed server certificate, malformed DER, empty chains and
+missing/NUL-containing hostname identity. The self-signed DER fixture is test
+material only; its generated private key is not packaged or tracked.
+
+The opt-in production `fx ask` HTTPS probe also passes in
+`build/ios-fx-live-https.xcresult` (0.368 seconds). It runs from an empty temporary
+workspace with a deliberately invalid API key, no inherited credentials and
+keychain access disabled. The real gateway returns HTTP 401, confirming native
+DNS resolution, TLS trust/handshake and HTTP transport in the simulator without
+an authenticated model invocation. It does not prove DNS cancellation, a live
+model/tool turn, or physical-device trust-store behavior.
+
+To opt in, build the BerrryFx scheme for testing, copy its xctestrun alongside
+the original, set the FxProbeTests EnvironmentVariables entry
+`BERRRY_LIVE_GATEWAY_TEST=1`, then run test-without-building with
+`-only-testing:FxProbeTests/FxProbeTests/testLiveGatewayHTTPSRejectsPlaceholderCredential`.
+The generated example is
+`build/ios/Build/Products/BerrryFxLive_iphonesimulator18.2-arm64.xctestrun`.
+Never substitute a real user credential into this rejection test.
+
+Both Fx frameworks and the signed combined device test build pass with the
+trust bridge (`build/ios-fx-platform-trust-device-build.log`), using the separate
+`build/ios-platform-trust-device/Build/Products/` run specification. The existing
+physical-iPad test handle remains live at its earlier preflight; no device pass
+is inferred from the simulator HTTPS result.
+
+DNS lookup now uses `CommandDNS.{h,c}` through the embedded Threaded patch.
+CFHost resolution is scheduled asynchronously on the calling worker's run loop
+in a private mode; cancellation is checked between runs of at most 25 ms.
+Before returning, the bridge detaches its stack context, cancels resolution,
+unschedules the host, and releases it. No detached getaddrinfo worker or app-wide
+signal is used. IPv4/IPv6 filtering and the requested port are preserved;
+receiver errors propagate and Zig queue cancellation is retained. The bridge
+returns addresses only: it does not manufacture canonical-name output. Unix-domain
+connect cancellation is still unadapted.
+
+The native resolver tests pass in `build/ios-dns-native.xcresult` (42 tests,
+zero failures). They cover localhost IPv4/IPv6 and ports, cancellation before
+start and immediately after scheduling, forty cancel/cleanup cycles followed
+by successful resolution, rejected arguments, and receiver-error propagation.
+These are not a proof of cancellation during a physically stalled DNS server;
+the scheduling/cleanup boundary is tested deterministically.
+
+The combined simulator suite passes 52 tests with one opt-in test skipped in
+`build/ios-dns-runtime.xcresult`. Running that external test explicitly also
+passes in `build/ios-fx-dns-live-https.xcresult`: the actual Fx command resolves
+the gateway through the new bridge, completes trusted HTTPS, and receives the
+expected HTTP 401 with the deliberately invalid key (0.268 seconds). No real
+model credential or model invocation is used.
+The device Fx framework and signed combined test build also succeed with DNS
+bridging (`build/ios-fx-dns-device-framework.log`,
+`build/ios-dns-device-build.log`). These are build checks; the physical-device
+test remains waiting at its existing Xcode preflight.
+
+Unix-domain connections now use the same cancellable, nonblocking host bridge
+as IP connections. The Zig patch preserves Unix path/permission error mappings
+and closes a failed or cancelled socket through its existing error cleanup.
+Native tests cover cancellation before connecting and immediately after success,
+flag restoration, peer EOF after caller cleanup, and missing-path errors. The
+new Zig-vtable probe connects twice to an app-local socket and checks missing
+paths before/after unlink. This supersedes the earlier Unix-connect gap notes;
+it does not claim all remaining filesystem operations are interruptible.
+
+The combined simulator suite passes 59 tests with one external probe skipped
+in `build/ios-unix-runtime.xcresult`. The host-only I/O suite also passes in
+`build/ios-unix-host.xcresult`. Both Fx frameworks build successfully. A fresh
+physical-iPad status check mounts its developer disk image and finds Berrry
+running (PID 912, `build/ios-unix-current-device.log`), but the existing Xcode
+test process still reports locked-device preflight; that is not device test
+execution evidence.
+
+The signed build with Unix-connect support succeeds in
+`build/ios-unix-device-build.log`. Direct `ios-deploy` installation to the target
+Air 5 (`00008103-0009313214D0801E`) then reports InstallComplete for the current
+app in `build/ios-unix-ipad-launch.log`. Launch is rejected by debugserver because
+the device was not or could not be unlocked; no physical runtime pass is claimed.
+The older Xcode preflight process (PID 40363) was explicitly interrupted after
+this successful installation so it cannot later reinstall its obsolete test
+bundle. This is a deliberate replacement of installed artifacts, not treating
+an observation timeout as process completion.
+
+The shell integration investigation now has a reproducible build probe:
+`bash tools/ios/probe-dash-native.sh iphonesimulator` (or `iphoneos`). It
+archives pinned `holzschu/dash_iOS` commit
+`3da49bb7ac15458ea4f554b589dde5197816f6ba` into a fresh ignored build directory,
+regenerates its build system with Autoconf/Automake, disables job control and
+libedit, and links against our existing command framework. Autoconf and
+Automake must be installed on the build machine. This is a candidate shell,
+not a normal app dependency or an enabled terminal command. The probe packages
+`dash.framework` for the optional `BerrryDash` test scheme only.
+
+The simulator build succeeded (`build/ios-dash-simulator-probe.log`), with
+Mach-O platform `IOSSIMULATOR`, arm64, minimum iOS 16.0. Source and imported
+symbol inspection found real integration work still required. The device
+build also succeeded (`build/ios-dash-device-probe.log`), with Mach-O platform
+`IOS`, arm64, minimum iOS 16.0; these initial artifacts were not executed.
+Upstream `cd.c` calls
+process-wide `chdir`, `trap.c` installs signal handlers, and the `umask`
+builtin changes process-wide state. The binary also imports `fork`; its
+remaining call paths need auditing, even with `JOBS=0`. The iOS branch of
+`evalbackcmd` evaluates command substitution before returning the pipe's read
+end, which needs large-output/deadlock and stream-lifetime tests. Shell state
+reset, cancellation of builtin loops, and concurrent/nested shell instances
+also need runtime validation. Do not expose this unmodified shell to agent
+execution or infer shell parity from a successful cross build.
+
+The probe now applies `dash-ios-directory.patch` with the shared
+`tools/ios/dash/berrry_dash_directory.h` adapter. It opens the requested
+directory and calls our patched `ios_fchdir`, updating both the thread's cwd
+and the command session inherited by nested commands. Failed opens preserve
+the previous directory and errno. The source archive is initialized as its
+own Git repository before applying patches; otherwise Git can discover the
+enclosing checkout and silently skip the patch. Both patched cross builds
+passed (`build/ios-dash-directory-{simulator,device}.log`), including a symbol
+gate rejecting a libc `chdir` import and requiring `ios_fchdir`.
+
+Two simulator tests passed in `build/ios-dash-directory-nested-tests.xcresult`.
+They exercise the exact adapter within a command job, check relative paths,
+missing directories and regular files, confirm a nested native `cat` reads
+from the changed directory, and verify the main thread, an unrelated worker,
+and the following job retain their own directories. This validates the
+directory adapter, not execution of the complete shell.
+
+The subsequent `dash-ios-signals.patch` disables host signal setup/ignore
+operations in the iOS build, removes process-directed SIGINT raising from
+the interrupt error path, and rejects non-EXIT `trap` requests with a nonzero
+status and an explicit diagnostic. EXIT traps remain shell-local. Both cross
+builds passed (`build/ios-dash-signals-{simulator,device}.log`); an import gate
+rejects `signal`, `sigaction`, or `raise` in the candidate binary.
+
+`BerrryDash` now embeds the candidate framework only in `DashProbeTests` and
+loads its entry point into a registered test command. Its actual-shell
+simulator test passed (`build/ios-dash-signals-runtime.xcresult`): a script
+sets an EXIT trap, observes status 1 for an INT trap, changes directory, runs
+`pwd`, and exits 7 while emitting the EXIT trap output. The test compares
+host handler pointers, flags and masks for INT, QUIT, TERM, PIPE, HUP and CHLD
+before and after, and verifies the host cwd is unchanged. This is one shell
+invocation; it does not yet prove repeated/nested shell state isolation,
+pipeline and substitution correctness, cancellation, umask isolation or
+physical-device execution. These remain required before enabling agent shell
+execution.
+
+Repeated-shell validation exposed a hang when the test retained a `dlopen`
+handle and invoked `main` again: dash's static variable table is not designed
+to be initialized twice in the same loaded image. `DashProbeTests` now
+registers the framework path and entry directly through `addCommandList`,
+letting ios_system load and release it per invocation. Four serial runs pass
+with that lifecycle (`build/ios-dash-repeat-loader.xcresult`); do not retain
+the framework or cache its entry point across jobs. This evidence applies to
+serial simulator jobs, not simultaneous or nested shells or device unloading.
+
+The additional `dash-ios-environment.patch` changes generated initialization
+to read `environmentVariables(ios_currentPid())` and copy each imported value
+into shell-owned storage. It no longer imports libc's host `environ` on iOS.
+Both cross builds passed (`build/ios-dash-environment-{simulator,device}.log`).
+The expanded actual-shell test passed in
+`build/ios-dash-repeat-environment.xcresult`: the initial job receives its
+explicit token and excludes a host-only sentinel; three following jobs receive
+their new token and have no leaked variables, exports, aliases, options or
+EXIT traps. The signal-handler and cwd assertions still pass. Unloading resets
+image globals but does not by itself prove heap or descriptor cleanup; those
+resource lifetimes, nested shells, cancellation, umask and pipeline/substitution
+semantics remain integration requirements.
+
+`dash-ios-cancellation.patch` now resolves the exported
+`berrry_command_cancelled` hook and checks it on entry to `evaltree`. This
+covers builtin-only loops and function evaluation without native process
+signals. Cancellation raises the shell's exit exception with status 130;
+subsequent evaluation of an EXIT trap is also interrupted, so a trap cannot
+restart an infinite loop. Normal exits still execute EXIT traps. Without the
+required host hook, evaluation exits 126 instead of silently running without
+cancellation support. This does not interrupt long parsing/expansion work or
+native commands that have no cancellation hook.
+
+Both candidate cross builds passed
+(`build/ios-dash-cancellation-{simulator,device}.log`). The actual-shell test
+passed in `build/ios-dash-cancellation-tests.xcresult`, retaining the earlier
+signal/cwd/environment/repeated-run assertions and additionally cancelling a
+live `while :; do :; done` loop and a shell function containing that loop.
+Both runs first emit a readiness marker, remain active until cancellation,
+then finish with status 130 despite having an infinite-loop EXIT trap. A final
+shell invocation prints `recovered` and exits zero. This is simulator evidence;
+device execution and cancellation of pipelines/substitutions remain open.
+
+Streaming tests then reproduced a deadlock with
+`v=$(cat large.txt)` for a 131,072-byte file
+(`build/ios-dash-stream-baseline.xcresult`). Native `cat | wc` and builtin
+`printf | wc` pipelines and a small substitution had already completed; the
+large substitution filled the capture pipe while evaluation waited for the
+writer, before expansion could read it.
+
+`dash-ios-substitution.patch` replaces the iOS synchronous capture pipe with
+an anonymous `tmpfile`, flushes and rewinds it, and transfers a duplicated
+read descriptor to expansion. A local exception handler restores stdout and
+the enclosing handler and closes the capture before propagating shell errors
+or cancellation. This removes the pipe-capacity dependency without introducing
+real child processes. Both cross builds passed
+(`build/ios-dash-substitution-{simulator,device}.log`).
+
+The expanded actual-shell test passed in
+`build/ios-dash-substitution-large-builtin.xcresult`, covering the previous
+checks plus native and builtin pipelines, small substitution, trailing-newline
+trimming, 128 KiB native and builtin substitution output, nested substitution,
+and cancellation of an infinite loop inside substitution followed by recovery.
+This fixes capture transport, not full subshell semantics: variables, cwd,
+options, traps and explicit `exit` inside substitution still need isolation and
+validation. Temporary-file quotas, heap/descriptor lifetime checks, larger and
+compound pipelines, pipeline cancellation and device execution also remain open.
+
+`dash-ios-heredoc.patch` now replaces the iOS here-document pipe/fork writer
+with an anonymous temporary input file. It expands unquoted documents using
+dash's existing expander, writes and rewinds the content, and transfers a
+duplicated descriptor to redirection while closing its own stream. Empty and
+large documents use the same path. A build gate checks that `redir.o` no longer
+references `forkshell`, `fork` or `vfork`; this does not claim that all remaining
+fork-dependent shell constructs have been ported.
+
+Both cross builds passed (`build/ios-dash-heredoc-{simulator,device}.log`).
+The full current probe test passed in `build/ios-dash-heredoc-tests.xcresult`,
+including a literal quoted delimiter, variable and command expansion for an
+unquoted delimiter, `<<-` tab stripping, an empty document, a 128 KiB body
+counted by native `wc`, and two sequential native `cat` commands with separate
+here-documents. Existing stream, cancellation, repeated-run and host-isolation
+checks also passed. Temporary-storage limits and complete shell state/resource
+isolation remain required before enabling the shell outside this test bundle.
+
+The descriptor stress probe first exposed an embedded-command lookup gap:
+dash searched PATH for executable files and could not find a test command
+registered only in ios_system. `dash-ios-registry.patch` now recognizes
+`ios_executable(name)` after checking shell functions and builtins, before
+filesystem PATH search. Existing file-path execution still follows upstream
+logic and needs a separate compatibility review. With registry lookup fixed,
+40 iterations of substitution plus here-document input and output redirection
+grew open descriptors from 107 to 187
+(`build/ios-dash-descriptor-registry.xcresult`).
+
+`dash-ios-redirection-cleanup.patch` fixes that leak: upstream saved duplicates
+of the original descriptors but excluded their cleanup on iOS. The patch
+continues to avoid restoring host stdio with dup2, while closing the saved
+duplicates at the end of their scope. Both cross builds passed
+(`build/ios-dash-redirection-cleanup-{simulator,device}.log`). The full probe
+passed in `build/ios-dash-descriptor-fixed.xcresult`; the 40-iteration check
+allows at most four extra descriptors for unrelated UIKit/XCTest activity,
+instead of accepting growth proportional to iterations.
+
+The stream cases now use a nonexistent PATH directory and include a JS command
+with the literal argument `literal | $HOME`. Native pipelines, substitutions,
+here-documents and JS dispatch all pass through registry lookup. This does not
+prove general WASM-from-shell behavior, complete fd cleanup under exceptions,
+heap cleanup, or full process/subshell semantics; those remain open.
+
+Shell-to-command environment tests found that `export` and command-local
+assignments were absent from JS children
+(`build/ios-dash-child-env-baseline.xcresult`). The shell kept those variables
+internally but called `ios_execv`, which reused the initial job environment.
+`dash-ios-child-environment.patch` changes ordinary external-command launch to
+`ios_execve(..., environment())`, passing dash's current exported variables.
+The existing shell local-variable scope continues to undo temporary assignments
+after the command completes.
+
+Both cross builds passed (`build/ios-dash-child-env-{simulator,device}.log`).
+The complete current probe passed in
+`build/ios-dash-child-env-native-js.xcresult`, including native `printenv` and
+JS commands observing an exported value, a temporary override, the original
+value again, and removal after `unset`, with no filesystem executables on PATH.
+The earlier shell behavior and descriptor stress checks remain passing. This
+does not yet validate concurrent per-stage pipeline environments, WASM child
+environment behavior, or the separate `exec` builtin's replacement semantics.
+
+The next pipeline-environment regression initially **failed**:
+`build/ios-dash-pipeline-env-baseline.xcresult`. Its upstream stage runs native
+`printenv` with `BERRRY_CHILD=left`; its downstream native fixture consumes
+stdin to EOF before reading `ios_getenv("BERRRY_CHILD")`, so the check cannot
+pass merely because the downstream stage read its environment early. The
+downstream stage is assigned `BERRRY_CHILD=right`, but output was `left:left`
+instead of `left:right`. The assertion remains in `DashProbeTests`; the fix and
+subsequent verification are described below.
+
+Source inspection identifies the mechanism: `libc_replacement.c` uses a
+process-global `current_pid` and environment arrays indexed by it, while dash's
+`evalpipe` calls `ios_fork` once for the whole pipeline and installs each stage's
+environment through `ios_execve`. Later stages overwrite storage visible to
+already-running commands. The next runtime change must give each stage owned
+environment storage and preserve nested dispatch, mutation, cleanup, and live
+terminal-size behavior. Serializing pipeline stages would deadlock bounded
+pipes and is not an acceptable substitute for independent environments.
+
+The combined ios_system argv/runtime patch now gives explicit `ios_execve`
+launches owned environment snapshots. The calling thread temporarily installs
+the supplied environment for dispatch; each command thread receives a deep
+copy, uses it for environment reads, mutation and enumeration, and frees its
+current allocation at completion. Nested commands inherit a snapshot. The
+project-owned `tools/ios/runtime/berrry_scoped_environment.h` implements the
+storage, and the framework build copies it into the pinned source tree.
+Snapshot lookup does not depend on the mutable global pseudo-PID. Allocation
+failure prevents execution with status 126. Ordinary root commands retain the
+existing session environment path; live terminal size still comes from the
+existing job callback rather than frozen COLUMNS/LINES strings.
+
+`BerrryRuntime` combines the native, dash and Fx test bundles for verification.
+All 30 simulator tests passed in `build/ios-runtime-scoped-env-final.xcresult`:
+25 native runtime tests, the expanded actual-shell probe, and four Fx probes.
+The shell checks now include the originally failing delayed-read pipeline,
+three stages with separate values, a downstream stage mutating its environment,
+and a scoped JS command dispatching native `printenv`. Existing live-size,
+cancellation, mixed-runtime pipeline, descriptor stress and Fx metering checks
+also passed. Device frameworks built successfully
+(`build/ios-scoped-env-final-device.log`). Reapplying all four command-framework
+patches to the pinned source reproduced all 22 modified files exactly.
+This establishes the checked explicit-launch environment behavior, not complete
+shell/subshell isolation, all legacy pseudo-process semantics, heap lifetime
+proof, or physical-device runtime execution.
+
+The shell probe now bundles project-owned WASI fixtures, including
+`NativeTests/Fixtures/environment.wat` (regenerate its binary with `wat2wasm`).
+It exercises `environ_sizes_get`, `environ_get` and `fd_write` rather than a
+mock host API. `build/ios-dash-wasm-shell.xcresult` passed the full expanded
+shell probe: WASM receives a command-local environment value, JS → WASM →
+native `cat` preserves text, and native `cat` → WASM → JS transfers 128 KiB
+through shell-created pipes with a nonexistent filesystem PATH. The previous
+environment, cancellation, descriptor and shell checks also pass. This is
+simulator integration evidence for all three execution backends, not proof
+of every WASI feature or complete Unix shell behavior.
+
+The current combined signed device test build succeeded
+(`build/ios-runtime-current-device-build.log`). A targeted read-only device
+check found Berrry running as PID 858 on the intended iPad and mounted the
+developer disk image (`build/ios-current-ipad-check.log`). The subsequent
+`BerrryRuntime` test run reached Xcode preflight but is waiting for
+“Unlock iPad to Continue” (`build/ios-runtime-current-ipad.log`); no device
+test execution is established by the build or PID check. Check that live run
+before starting another test invocation.
+
+Further substitution tests found an output-length-dependent status bug:
+`v=$(printf text; false)` returned zero, whereas empty output and output exactly
+one read buffer long returned one
+(`build/ios-dash-substitution-status-baseline.xcresult`). The expansion reader
+closed its descriptor after a short read, then only assigned `back_exitstatus`
+when that descriptor was still open. `dash-ios-substitution-read.patch` now
+records status regardless of descriptor state. It also removes the iOS
+zero-timeout `select` path and its dynamically allocated fd-set buffer: captures
+are completed seekable files and should simply be read to EOF.
+
+Both shell builds passed
+(`build/ios-dash-substitution-status-{simulator,device}.log`). The full expanded
+shell probe passed in `build/ios-dash-substitution-status-fixed.xcresult`,
+including empty, short and 128-byte failing substitutions plus conditional
+branching on their status. This fixes result propagation, not variable/cwd/trap
+isolation or explicit `exit` semantics inside substitutions. The device run
+above remains a separate pending verification of its previously signed build;
+this newer candidate has simulator evidence only.
+
+`dash-ios-substitution-variables.patch` adds a variable/option journal around
+command substitution. It allocates the complete journal before changing any
+variable flags, protects parent values using dash's existing local-variable
+restoration machinery, removes variables created by the substitution, and
+restores original values, export/readonly flags and shell options on return
+or exception. Nested function/command scopes are unwound before restoring the
+snapshot. Snapshot scopes are explicitly marked so they do not accidentally
+make `local` valid outside a shell function.
+
+Both shell cross builds passed (`build/ios-dash-subvars-final-{simulator,device}.log`).
+The full expanded probe passed in `build/ios-dash-subvars-final.xcresult`, adding
+parent-variable assignment/unset checks, newly created readonly variables,
+export/readonly flag restoration, nested substitutions, shell-option restoration,
+interaction with function-local variables, and rejection of `local` outside a
+function. Existing cancellation-inside-substitution and subsequent recovery
+checks also pass. This is variable/option isolation only: cwd, aliases, function
+definitions, positional parameters, traps, explicit `exit` and parenthesized
+subshell behavior still need their own state isolation and tests. The shell
+remains confined to its optional test bundle.
+
+`dash-ios-substitution-directory.patch` now saves an open descriptor for the
+current directory and copies dash's logical/physical path caches before
+evaluating a substitution. Restoration calls the session-aware `ios_fchdir`,
+closes the saved descriptor, restores the caches and invalidates command-path
+cache entries. The variable journal then restores PWD/OLDPWD with their original
+flags. Normal restoration failure aborts evaluation with a diagnostic rather
+than continuing in the child directory; exception paths also attempt restoration
+and release the snapshot before propagating the exception.
+
+Both shell cross builds passed (`build/ios-dash-subdir-{simulator,device}.log`).
+The full probe passed in `build/ios-dash-subdir-tests.xcresult`, adding parent
+PWD/OLDPWD preservation, nested directory changes, relative native file access
+after substitution, and logical versus physical `pwd` behavior through a
+symlink. The descriptor stress test still passes with directory snapshots in
+each substitution. This extends substitution isolation to cwd; aliases, function
+definitions, positional parameters, traps, explicit exit semantics and
+parenthesized subshell execution remain unfinished. Physical-iPad execution
+has not been established for this newer candidate.
+
+`dash-ios-substitution-exit.patch` isolates EXIT traps and exit/error handling
+inside substitution. The parent's EXIT trap is detached during child evaluation;
+the child may register and run its own trap, then the parent's trap and control
+state are restored. Explicit `exit` and shell errors become the substitution's
+status rather than exiting the parent. A child EXIT trap sees the triggering
+status in `$?`; an explicit exit from that trap can override it. Cancellation
+still propagates status 130 and suppresses trap evaluation, preserving the
+existing bounded-stop behavior for infinite loops.
+
+Both cross builds passed (`build/ios-dash-subexit-final-{simulator,device}.log`).
+The full probe passed in `build/ios-dash-subexit-final.xcresult`, including
+`$(exit 7)` with subsequent parent output, distinct parent/child EXIT traps,
+non-inheritance of the parent's trap, a trap changing status 7 to 9, `$?` inside
+the child trap, nested traps with separate statuses, and parent continuation
+after a child shell error. Prior cancellation, variable/directory restoration,
+mixed-runtime and descriptor checks still pass. Alias/function-definition and
+positional-parameter isolation, parenthesized/background subshell semantics,
+resource limits and physical-device verification remain unfinished.
+
+`dash-ios-substitution-parameters.patch` now copies positional arguments before
+child evaluation while preserving the original argument array and getopts
+cursor in the parent. Copies are fully allocated before installing them; the
+child's final argument array is freed on return/unwind, then the original
+`shellparam` is restored after variable callbacks so OPTIND restoration cannot
+erase the parent's position within a bundled option such as `-ab`.
+
+Both shell cross builds passed (`build/ios-dash-subparams-{simulator,device}.log`).
+The full probe passed in `build/ios-dash-subparams-tests.xcresult`, adding
+`set --`/`shift` isolation, nested positional-argument changes, preservation of
+the getopts cursor between `a` and `b` in `-ab`, and argument restoration after
+an explicit child exit. Previous cancellation/unwind, trap, cwd, variable and
+mixed-runtime checks remain passing. Alias/function-definition isolation,
+parenthesized/background subshell behavior and the other outstanding runtime
+requirements are still open; the candidate remains test-only.
+
+`dash-ios-substitution-aliases.patch` now detaches the parent's alias table
+and installs an independently allocated copy during command substitution.
+Existing parent parser references remain valid. Child parser frames are unwound
+before their aliases are freed, including after explicit exit or shell errors;
+allocation failure leaves the parent table untouched. Nested substitutions each
+own their alias scope.
+
+The regression first reproduced leaked alias replacement/removal/creation,
+nested changes, and changes surviving child exit in
+`build/ios-dash-alias-before.xcresult`. Both platform builds then passed
+(`build/ios-dash-alias-{simulator,device}.log`), and the full expanded shell probe
+passed in `build/ios-dash-alias-after.xcresult`, including exit/error through
+alias-expanded `eval`. Prior mixed native/JS/WASM pipelines, cancellation,
+state restoration and descriptor checks remain passing. Function-definition
+isolation, parenthesized/background subshell semantics, resource isolation,
+and physical-device validation remain outstanding; dash is still test-only.
+The earlier physical-device test process was polled live during this work;
+Xcode still reports that the destination must be unlocked before launch. That
+pending run uses an older signed product and cannot validate this alias patch.
+
+`dash-ios-substitution-functions.patch` now gives substitutions an independent
+command table, retaining immutable function bodies through dash's existing
+reference counts. Definitions, removals and command-cache changes remain local
+to the child. Restoration follows cwd/PATH variable callbacks so those callbacks
+cannot invalidate the parent's saved cache. The original command-table lookup
+pointer and builtin PATH position are restored too.
+
+The before-patch probe reproduced function redefinition/removal/creation leaks,
+nested changes, and deletion of a still-running parent function
+(`build/ios-dash-functions-before.xcresult`). Both platform builds passed in
+`build/ios-dash-functions-{simulator,device}.log`. The full expanded shell probe
+passed in `build/ios-dash-functions-final.xcresult`, covering those regressions,
+child function exit, EXIT traps calling child definitions, and restoration after
+a readonly-variable error. Existing mixed-runtime, cancellation, alias/variable/
+argument/directory and descriptor checks pass. An intermediate run failed only
+because the new diagnostic expectation used `readonly` instead of dash's
+`is read only`; the final test uses the actual diagnostic. Parenthesized and
+background subshell behavior, resource isolation, agent integration and physical
+iPad validation remain unfinished. The shell candidate remains test-only.
+
+`dash-ios-subshell.patch` extracts the in-process child scope into a shared
+helper used by command substitution and foreground parenthesized groups.
+Groups now isolate variables/options, arguments, functions, aliases, directory,
+EXIT traps and control state, and return child status without exiting the parent.
+Group redirections activate thread streams for the entire group, including
+nested commands and EXIT traps. Cleanup unwinds redirection descriptors and
+closes unique owned streams while preserving parent streams. Command substitution
+continues using a temporary capture file; ordinary groups stream directly.
+
+Before the patch, tests reproduced `(exit 7)` exiting the parent, leaked nested
+arguments/functions/traps, and only the first grouped command being redirected;
+the heredoc group also caused the old probe to exit unexpectedly
+(`build/ios-dash-subshell-before.xcresult`). Both platform cross builds passed
+in `build/ios-dash-subshell-{simulator,device}.log`. The expanded shell probe
+passed in `build/ios-dash-subshell-after.xcresult`, including nested group output
+redirection, heredoc input, explicit child exit, separate parent/child traps,
+cwd restoration, conditional/errexit behavior and group-loop cancellation.
+Background jobs, grouped pipeline stages, broader descriptor/process-resource
+semantics and full agent integration still need work. The candidate remains
+test-only, and the pending physical-device run uses an older signed build.
+The final combined suite passed all 30 tests (25 native, one expanded shell
+probe, four Fx probes) in `build/ios-runtime-subshell-final.xcresult`. Its
+40-iteration descriptor check now includes nested redirected groups as well as
+command substitution and heredocs.
+
+`BerrryCommandJob.startPipeline` accepts up to 64 arrays of exact arguments.
+Only validated command names enter ios_system's pipe parser; argument bytes
+are supplied separately with expansion disabled. All stages launch within the
+same job, share stderr, and connect stdout to the next stage's stdin. The
+structured launcher joins every stage, including intermediate stages that
+upstream detached, and returns the last stage's status. A fast downstream
+nonzero exit is kept separate from launch failure so upstream stages still run.
+Missing registered commands are rejected before any stage launches. This is
+not a general shell parser or support for process groups; native CPU loops
+still require cooperative cancellation hooks.
+All 21 native simulator tests passed in `build/ios-pipeline-streams.xcresult`,
+including a 1 MiB native `cat` → WASM → JS pipeline with literal shell
+metacharacters/empty arguments, active JS cancellation and subsequent recovery,
+joining a delayed middle stage, final-stage `ios_exit(7)` despite other stage
+statuses, and missing-command rejection. The device command frameworks built
+in `build/ios-pipeline-streams-device-framework.log`; the patches reproduce the
+current sources from their pinned upstream revision. Physical-iPad execution is
+unverified.
+
+`berrry_process_start_pipeline` now exposes the same operation through the C
+process bridge: callers supply stage counts/argv, complete envp, and an absolute
+cwd, and receive one handle plus owned blocking stdin/stdout/stderr descriptors.
+All stage arrays and strings are copied before return; ordinary cancel/wait
+calls apply to the whole job. The optional `berrry_fx_set_pipeline_start`
+callback connects Fx's `embedded_process.spawnPipeline` to this entry without
+changing the original process callback ABI. All stages currently share one
+environment; callers must not collapse differing per-stage environments into
+one when adapting Fx's foreground executor. The read-only foreground executor
+checks that stage profiles match before submitting the combined job.
+
+`berrry_process_start_metered_pipeline` adds a thread-safe admission callback
+for intermediate bytes. Optional relays preserve accounting for both stdio and
+raw descriptor writers, including WASM. Returning zero cancels the whole job;
+polling relay I/O also responds to explicit cancellation. Every relay is joined
+before job completion, so callback context remains borrowed until wait returns.
+Fx installs this API through `berrry_fx_set_metered_pipeline_start` and uses its
+existing output-budget and cancellation machinery for foreground pipelines.
+
+All 24 native tests passed in `build/ios-pipeline-meter-final.xcresult`, covering
+exact counts across two intermediate links, rejection at the byte limit, early
+consumer exit, and explicit cancellation while relays wait for input. All four
+Fx tests passed in `build/ios-fx-metered-executor.xcresult`, including real
+planner/executor pipelines (`printf hello | wc -c`, `ls | wc -l`), rejection
+when the metering callback is absent, and a three-stage fixture that accepts
+65,536 total bytes but rejects 65,537, counting intermediate and final output.
+Pipeline timeout, active cancellation, and subsequent recovery also passed.
+The device command frameworks built in
+`build/ios-pipeline-meter-device-framework.log`. This is simulator executor
+coverage; model-driven execution and physical-iPad verification remain open.
+The device Fx library also built with the metered callback export
+(`build/ios-fx-metered-device-framework.log`, Mach-O platform `IOS`).
+
+The C bridge passed all 22 native simulator tests in
+`build/ios-pipeline-c-bridge-final.xcresult`, including 1 MiB output, copied
+argv/environment after caller mutation, active pipeline cancellation, and
+reaping. All three Fx probes passed in
+`build/ios-fx-pipeline-bridge-final.xcresult`: the Zig adapter ran a JS → WASM →
+native pipeline with literal/empty arguments and shared environment, collected
+large output, propagated a final-stage error, and cancelled/reaped a job before
+successfully running another. Its cancellation probe may cancel a queued job;
+active-loop cancellation is covered by the C bridge test. These remain adapter
+probes, not model-driven foreground tool execution.
+The device Fx framework built successfully with the new pipeline exports
+(`build/ios-fx-pipeline-device-framework.log`, Mach-O platform `IOS`). No
+physical-device runtime result is claimed.
+
+All four Fx simulator tests passed in `build/ios-fx-foreground.xcresult`,
+including the real planner/executor path. Besides native utility execution,
+controlled native fixtures verify sanitized environment, accepting exactly
+65,536 output bytes and rejecting 65,537, timeout and active cancellation, and
+successful native execution afterward. Mutation and redirection
+remain outside the direct route. This is real executor coverage through
+a diagnostic entry, not a model-generated tool call or a shipped agent UI.
+The device Fx library also built and exports the executor probe
+(`build/ios-fx-foreground-device-framework.log`, Mach-O platform `IOS`);
+physical-iPad execution remains unverified.
+
+Native `printf` is now built from the pinned BSD source into `shell.framework`
+and registered in the command bundle. Its mutable formatting state is
+thread-local; numeric scratch storage is freed after each invocation. It uses
+the job's LC_ALL/LANG and LC_CTYPE/LC_NUMERIC settings through a thread locale,
+restoring that locale on return without changing the app's global locale.
+Unsupported locale names return an error. Tests cover numeric formatting,
+reused formats, positional arguments, `--`, `%b`/`\\c`, binary NUL output,
+empty strings, invalid formats, and multiple printf stages. All 23 native tests
+passed in `build/ios-native-printf.xcresult`; all four Fx tests passed in
+`build/ios-fx-printf.xcresult`, including printf through the real admission and
+execution path with literal shell metacharacters. Device command frameworks
+built in `build/ios-printf-device-framework.log`; device execution is unverified.
+
+Both existing Fx simulator probes also passed against these command frameworks
+(`build/ios-fx-pipeline-regression.xcresult`), covering ACP startup and ordinary
+spawn/wait/cancel dispatch; they do not yet invoke the structured pipeline API.
+
+`FxProbeTests/testZigProcessDispatchUsesBerrryJobs` passed in the iOS simulator:
+the same Zig `std.process.run` API used by Fx dispatched native `echo`, JS with
+inherited job environment, and WASM with EOF input through Berrry. Zig's kill
+path cancelled/reaped jobs and a subsequent command succeeded. This test uses
+an exported diagnostic entry in the experimental library, not an agent prompt,
+and does not prove model-driven tool execution or cancellation after a CPU
+loop has started. Both Fx simulator tests passed in
+`build/ios-fx-process-adapter.xcresult`. The adapter source is
+`tools/ios/fx/embedded_process.zig`, copied into the pinned source during probe
+builds. Configure callbacks only between serialized invocations, with no
+outstanding children.
+The corresponding ARM64 device library also linked successfully; this is
+compile evidence only, not a physical-iPad execution result.
+
+Command cwd isolation now uses `pthread_chdir_np` / `pthread_fchdir_np` in the
+job worker and ios_system directory operations. Each command thread explicitly
+enters its session directory, and cleanup clears thread-local cwd before a
+worker can be reused. BSD traversal callers also request `FTS_THREAD_FCHDIR`.
+These are Darwin SPI for this sideloaded build, not an App Store compatibility
+claim. The SDK exports the symbols; Apple's
+[XNU implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c)
+shows that `pthread_fchdir_np(-1)` clears thread-local directory state.
+
+Seventeen native simulator tests passed, including a blocked command changing
+directory and reading a relative file while UI/observer threads retain their
+cwd, subsequent-job directory selection, and `find`, recursive `cp`, and `rm`
+over a 128-directory fixture. Both Fx simulator tests still passed afterward.
+The device command frameworks also built successfully. Evidence:
+`build/ios-fts-cwd.xcresult`, `build/ios-fx-thread-cwd.xcresult`, and
+`build/ios-thread-cwd-device-framework.log`. Physical-iPad execution and other
+shared state, including upstream bookkeeping, remain to audit.
+
+The command runtime no longer installs crash/SIGPIPE handlers, resets SIGWINCH
+on cleanup, or delivers SIGINT/SIGWINCH during cancellation, pager cleanup, or
+resize. Adapted `signal` and mutating `sigaction` calls reject with `ENOTSUP`;
+read-only `sigaction` queries work. `canSetSignal()` disables guarded native
+tool handlers. Jobs use cooperative cancellation and live size queries instead.
+This does not isolate native crashes or provide Unix signal semantics, and
+unguarded signal-dependent tools still need adaptation.
+
+All 18 native simulator tests passed after these changes, including handler
+preservation during a blocked command, after cancellation, and after native
+`sort`; existing resize, pipeline, JS, and WASM tests also passed. Both Fx
+simulator probes passed, and the device command frameworks built. Evidence:
+`build/ios-command-signals-final.xcresult`,
+`build/ios-fx-signals-final.xcresult`, and
+`build/ios-signal-device-framework.log`. The three command patches also reproduce
+the built sources when applied to the pinned upstream revision. Physical-device
+execution of these changes is still unverified.
+
+Native framework build: `bash tools/ios/build-command-frameworks.sh
+iphonesimulator` (or `iphoneos`) fetches pinned `ios_system` and its Wasm3
+submodule, then builds the `ios_system`, `files`, `shell`, and `text` frameworks
+for arm64. The SDK's `TargetConditionals.h` is force-included to repair an
+upstream missing include in `less`. Products go under
+`build/ios-system-products/Debug-<sdk>`. The normal iOS build embeds these four
+frameworks and filters the command dictionary to their available commands.
+The app links libSystem before ios_system so that ordinary widget engine I/O
+does not bind to the command library's thread-local libc replacements.
+
+`js [-e source | file.js] [args...]` is registered as an in-process command.
+Each invocation owns a fresh QuickJS runtime with `args`, `env`, `terminalSize()`, `exec`, `print`, and
+`readStdin`, `readStdinChunk`, `writeStdout`, and `writeStderr`; it does not share the widget VM or provide Node/Bun APIs. Current
+limits are 64 MiB VM memory, 512 KiB JS stack, 16 MiB buffered stdin, and a
+30-second bytecode execution deadline. Blocking stdin is not covered by that
+deadline, but job cancellation closes it. `readStdinChunk(size = 16384)` returns
+an ArrayBuffer or null at EOF. Size must be an integer from 1 to 1048576;
+the read returns up to that many available bytes. `writeStdout(buffer)` and
+`writeStderr(buffer)` accept ArrayBuffers, flush the chosen stream, and return
+the number of bytes written. They preserve NUL and non-UTF-8 bytes and throw on
+I/O errors. Stream reads and binary stdout writes use the cancellable host
+adapter. Shared pipeline stderr retains stdio and wakes through the job's
+socket shutdown, avoiding changes to native stages' shared descriptor flags.
+Jobs retain control descriptors for both output sockets so cancellation can
+shut down the writing endpoints too: on Darwin, closing only the peer's read
+side can leave a large stdio write blocked. Worker completion closes these
+controls to preserve output EOF; shutdown and cleanup share a lock.
+Stream wait time is excluded from the execution watchdog. These APIs work in both isolated JS jobs and native/JS/WASM
+pipelines without the whole-input reader's 16 MiB limit. A binary copy filter
+is `let b; while ((b = readStdinChunk()) !== null) writeStdout(b)`.
+
+All 35 command-job simulator tests pass in
+`build/ios-js-stream-verified.xcresult`. Coverage includes a 17 MiB binary
+transfer through `cat | js | wasm3 | cat` and isolated JS, binary stderr,
+invalid argument handling, short chunks before EOF, blocked stdin/stdout/stderr
+cancellation, and a successful next command. The unsigned device build passes
+in `build/ios-js-stream-device.log`; physical-device execution of this change
+is not yet verified.
+
+Simulator hosted tests execute `echo | cat`, then `echo | js | cat`, and verify
+captured output, JS exception status, and unknown-command status. This proves
+native/JS stream interoperability inside the iOS app, not terminal/agent parity.
+The same hosted test now executes `echo | js | wasm3 copy.wasm | cat`. The
+small WASI fixture exercises real stdin/stdout imports; its WAT source is in
+`app/ios/NativeTests/Fixtures`, alongside the compiled test resource. Regenerate
+with `wat2wasm copy.wat -o copy.wasm` when changing it. A valid module without
+`_start` returns an error and a subsequent command still works. A tracked
+`ios_system` patch checks that entry point instead of calling an uninitialized
+function pointer. This establishes WASM execution in the simulator, not Fx
+host-API support or performance on the iPad. The next gates are richer job
+options, native cancellation coverage, and agent/runtime compatibility.
+
+`BerrryCommandJob` now runs commands off the UI thread through one serialized
+queue, with nonblocking byte streams, partial-write/backpressure handling,
+explicit stdin EOF, separate stdout/stderr, working directory, and exit status.
+It reuses one upstream session (closing sessions leaks upstream allocations)
+and uses thread-local command directories without changing the app's process
+cwd. Tests transfer 1 MiB through a
+live native `cat`, interrupt a running infinite JS loop, unblock JS waiting on
+stdin, check stderr/error status, and successfully execute the next job.
+Cancellation closes input and output streams and interrupts the JS and WASM
+VMs. A local Wasm3 patch polls the job hook at function calls and loop backedges,
+including loops that never call a host function. Native CPU-only loops still
+need cooperative execution hooks. Jobs accept either a shell command string
+or an exact argument array through `startArguments:directory:environment:error:`.
+Argument-array execution addresses registered command names (for example `js`
+or `wasm3`, with a filename as the next argument), not arbitrary executables.
+A pinned-source patch bypasses shell parsing and expansion for those argument
+bytes. Tests cover empty arguments, mixed quotes, newlines, Unicode, control
+characters, `$HOME`, glob characters, and pipe/redirection text.
+An explicit environment dictionary supplies the complete job environment;
+nil inherits the app environment. Native tools and JS receive that same map,
+and the previous worker environment is restored after completion. Each terminal
+tab preserves its own final map, including `export` and `unsetenv` changes.
+Terminal dimensions are supplied before launch and updated through
+`resizeColumns:rows:`. The renderer forwards `env.termResize` to the active
+terminal/job. JS reads current dimensions with `terminalSize()`; adapted
+native commands get live `COLUMNS`/`LINES`/`ROWS` through `ios_getenv` and the
+current-session size query. Environment maps carry the initial dimensions.
+Hosted tests resize running native and JS commands and verify both observe
+the new dimensions. This does not yet emulate `TIOCGWINSZ` on sockets or
+deliver SIGWINCH; programs depending on those require further adapters.
+JS commands can call `exec(argv, inputText)` to synchronously run a local
+registered command and receive `{status, stdout, stderr, truncated}`. This
+uses a joined child session on the current command worker rather than queueing
+behind the parent. Native, JS, and WASM commands share this route, including
+JS grandchildren. Child calls inherit the environment and current directory;
+changes inside the child are restored before returning to its parent. The
+root job's cancellation and size hooks remain available to descendants.
+Returned stdout/stderr are UTF-8 text, limited to 1 MiB each with `truncated`
+set when needed; stdin is limited to 16 MiB. Capture currently uses temporary
+files, so that returned-text limit is not a disk-usage limit. Streaming child
+handles remain to be implemented. Explicit child cwd/environment options are
+available through the third argument described below.
+JS `exec(argv, inputText, options)` now accepts `{cwd, env}`. Omitted options
+inherit the current directory/environment. `cwd` can be absolute or relative to
+the caller; an invalid/inaccessible directory returns status 2 with captured
+stderr and does not run the command. `env` is a complete replacement of inherited
+variables, including `{}` for no inherited user variables. To override selected
+values, pass `{env: {...env, NAME: "value"}}`. Directory/environment changes are
+scoped to the child and inherited by its descendants; the parent is restored
+on success and failure. This is still synchronous captured execution.
+
+The JS bridge validates options and string values (including rejecting embedded
+NUL, invalid environment names and throwing getters) before dispatch. The
+new `ios_run_argv_nested_options` API owns a scoped copy of the child environment;
+the original API delegates with inherited settings. All 27 native-runtime tests
+passed in `build/ios-child-options-tests.xcresult`, including relative file reads,
+absolute child cwd, replacement/empty environments, grandchild inheritance,
+parent restoration, failed-directory non-execution and invalid-option recovery.
+Both runtime framework builds succeeded, and a fresh pinned checkout reproduced
+the patched runtime source/header exactly.
+The combined suite passed all 32 tests (27 native, one expanded shell probe,
+four Fx probes) in `build/ios-child-options-combined.xcresult`; the signed iPad
+app also built successfully (`build/ios-child-options-device-app.log`). Device
+execution remains unverified: the earlier test process is still live at Xcode
+preflight, waiting for the destination to become ready. Its older signed product
+does not include these child options.
+
+JS also exposes `execPipeline(stages, inputText, options)`, where `stages` is
+an array of 1..64 exact argument arrays, each with 1..1024 string arguments.
+For example, `execPipeline([["cat"], ["wasm3", "copy.wasm"], ["cat"]], "input")`
+runs all stages concurrently with real pipes between them. The return shape
+matches `exec`: `{status, stdout, stderr, truncated}`. Status comes from the last
+stage; stderr is shared. Options apply one cwd/environment to all stages. Nested
+JS stages can themselves launch commands or structured pipelines. This does
+not add shell syntax or make shell AST groups independently executable.
+
+The shared JS parser validates all stage arguments before dispatch, and the
+runtime resolves all command names before launching any stage. The nested
+runtime API uses the existing joined pipeline implementation inside an isolated
+child session. `exec` delegates to the same path with one stage. Capture remains
+synchronous, with 16 MiB input and 1 MiB per returned output stream; these are
+not limits on temporary capture file size or total intermediate bytes.
+
+All 29 native tests passed in `build/ios-js-pipeline-tests.xcresult`, including
+256 KiB through native/WASM/JS stages, child/grandchild pipeline execution,
+exact empty/metacharacter/Unicode arguments, last-stage failure, option isolation,
+and validation/missing-command rejection before a preceding `touch` can run.
+Both runtime framework builds succeeded, and fresh pinned patch application
+matched the edited runtime source/header exactly.
+The final combined suite passed all 35 tests in
+`build/ios-js-pipeline-final.xcresult` (30 native, one expanded shell probe,
+four Fx probes), adding nested-pipeline cancellation, downstream EOF/reaping,
+subsequent recovery and capture truncation checks. The signed iPad app built
+successfully in `build/ios-js-pipeline-device-app.log`. The earlier device test
+process remains live at preflight; this newer build is not device-validated.
+
+Tests cover captured native/JS/WASM execution, shell pipelines, grandchildren,
+parent-state restoration, nested JS cancellation, and output truncation.
+The full suite passed 15 tests after nested execution was added; the signed
+iPad build also succeeded. Agent runtime compatibility remains separate work.
+All nine hosted native tests passed after the argv/environment changes, and
+the signed physical-device build succeeded. Device runtime validation remains
+pending the unlock/launch step described below.
+The cancellation regression runs unconditional and conditional WASM loops,
+waits for each to enter execution, cancels them, and verifies a subsequent
+native command succeeds. All eight hosted native tests passed after this change.
+
+`BerrryTerminalSession` connects those jobs to the existing terminal screen
+parser with a nonblocking socket pair. UIKit's display tick pumps I/O; the
+terminal remains responsive while commands run. The launcher now requires
+`terminal` rather than `pty` for the plain Terminal tile. iOS advertises
+`terminal` and `localCommands`, while leaving `pty` false and agent launchers
+hidden. The shared widget skips Android bootstrap for this runtime.
+The terminal supports command entry, backspace, pipes, `cd` across commands,
+stdin EOF, and cooperative Ctrl-C. Hosted tests cover a native/JS pipeline,
+directory changes, cancellation, and recovery; a simulator UI test taps the
+launcher and Berrry keyboard to run `echo hi`, with the actual output checked
+in the captured screenshot. This is not yet a full interactive Unix shell:
+raw-mode negotiation, resize signals, broader cancellation,
+and full-screen agent programs remain incomplete. (Update 2026-10-17: Fx's
+full-screen UI now runs; see "Fx full-screen UI".)
+
+The full simulator suite passed all 10 tests after terminal integration. The
+signed app installed on the USB-connected iPad Air 5; its launch was rejected
+by iOS with an unlock error, so physical-device terminal behavior remains
+unverified. A subsequent control-key fix bypasses the bounded input queue so
+Ctrl-C can interrupt JS even when typeahead fills that queue. Its flooded-input
+test and Foundation host smoke passed, and the updated signed build was also
+installed on the iPad. Launch still awaits an unlocked device.
+
+The terminal input editor now supports per-session history (100 entries, adjacent
+duplicates suppressed), Up/Down or Ctrl-P/N recall with restoration of an unfinished
+draft, Left/Right, Home/End, forward Delete/Ctrl-D, Backspace, Ctrl-A/E and Ctrl-U/K.
+UTF-8 bytes are assembled before insertion; cursor movement and deletion use
+composed-character boundaries. A horizontal viewport uses the canvas terminal's
+codepoint widths so long lines can be edited without stale wrapped fragments.
+Redraws are batched per pump tick. Running-command input still goes directly to
+the job, and Ctrl-C clears pending input/escape state. History is session-local
+and is not persisted. This is command-line editing, not raw-mode terminal support.
+
+All 31 native tests passed in `build/ios-terminal-edit-fixed.xcresult`, including
+history order, draft restoration, middle insertion/deletion, Home/End variants,
+Ctrl-A/E/U/K, emoji and combining-character deletion, narrow-width editing,
+and cancellation/recovery. The terminal tests now distinguish redraws from a
+completed prompt by waiting for CRLF plus the prompt.
+The final targeted run passed both terminal transport tests and the on-screen
+keyboard UI smoke in `build/ios-terminal-edit-ui.xcresult`, including Ctrl-C
+while an escape sequence is incomplete. The exported screenshot in
+`build/ios-terminal-edit-attachments/` was inspected: command text, `hi` output
+and the subsequent prompt/cursor render correctly without leftover redraw text.
+The signed iPad build passed in `build/ios-terminal-edit-device.log`; physical
+iPad execution remains pending the live, older Xcode test preflight.

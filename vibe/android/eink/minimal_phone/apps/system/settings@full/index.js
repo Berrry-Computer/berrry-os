@@ -54,6 +54,10 @@ module.exports = {
       { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
       { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
     ];
+    // Refresh modes mean nothing on an LCD host (iOS, colour phones).
+    if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
+      items = items.filter(function (item) { return item.key !== 'refreshRate'; });
+    }
 
     // Measure row height from label + value text
     ctx.setFont(FONT.body);

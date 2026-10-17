@@ -1,0 +1,33 @@
+diff --git a/shell_cmds_ios/wasm3.c b/shell_cmds_ios/wasm3.c
+index b3c9df5..34b72a6 100644
+--- a/shell_cmds_ios/wasm3.c
++++ b/shell_cmds_ios/wasm3.c
+@@ -28,8 +28,8 @@ static const char* modname_from_fn(const char* fn)
+     const char* sep = "/\\:*?";
+     char c;
+     while ((c = *sep++)) {
+-        const char* off = strrchr(fn, c) + 1;
+-        fn = (fn < off) ? off : fn;
++        const char* off = strrchr(fn, c);
++        if (off) fn = off + 1;
+     }
+ 
+     return fn;
+@@ -115,8 +115,15 @@ int wasm3(int argc, char** argv) {
+         return 1;
+     }
+     // call function:
+-    IM3Function func;
+-    m3_FindFunction (&func, runtime, "_start");
++    IM3Function func = NULL;
++    result = m3_FindFunction (&func, runtime, "_start");
++    if (result || !func) {
++        fprintf(thread_stderr, "wasm3: missing or invalid _start: %s\n", result ? result : "not found");
++        m3_FreeRuntime(runtime);
++        m3_FreeEnvironment(env);
++        free(wasm);
++        return 1;
++    }
+     // Strip wasm file path
+     if (argc > 0) {
+         argv[0] = modname_from_fn(argv[0]);

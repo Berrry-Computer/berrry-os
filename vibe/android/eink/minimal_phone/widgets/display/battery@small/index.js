@@ -9,14 +9,17 @@ module.exports = {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    var pct = env.system.battery;
+    // env.system.battery is a constant 100 on Android and -1/null when the host
+    // cannot read it; batteryLevel() returns a real reading or null.
+    var known = batteryLevel(env);
+    var pct = known != null ? known : 0;
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     // Battery percentage
     ctx.setFont(FONT.title);
-    var label = pct + '%';
+    var label = known != null ? pct + '%' : '--';
     var tm = ctx.measureText(label);
     ctx.fillText(label, PAD, Math.floor((H - tm.height) / 2));
 

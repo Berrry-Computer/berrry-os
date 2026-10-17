@@ -119,7 +119,9 @@ module.exports = {
     // Same reasoning for the panel: a fast colour phone is not an e-ink one,
     // and Model must not claim "Minimal Phone" on hardware that isn't.
     var eink = isEinkSlow(env);
-    var model = kindle ? 'Kindle' : (eink ? 'Minimal Phone' : 'Android phone');
+    var ios = !!caps.ios;
+    var model = kindle ? 'Kindle' : ios ? ((env.system && env.system.model) || 'iOS device')
+      : (eink ? 'Minimal Phone' : 'Android phone');
     drawRow('Model', model);
     drawRow('Display', env.w + ' x ' + env.h + dpi + (eink ? ' e-ink' : ' LCD'));
     drawRow('Input', input);
@@ -130,8 +132,9 @@ module.exports = {
     drawSection('Software');
 
     drawRow('OS', 'Berrry OS v0.1');
-    drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : 'Canvas / ABGR');
-    drawRow('Scripting', kindle ? 'QuickJS' : 'JavaScriptCore');
+    // Kindle and iOS share the QuickJS runner; Android leaves capabilities unset.
+    drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : ios ? 'UIKit / 8bpp gray' : 'Canvas / ABGR');
+    drawRow('Scripting', env.capabilities ? 'QuickJS' : 'JavaScriptCore');
 
     drawDivider();
 

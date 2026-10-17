@@ -46,6 +46,7 @@ var INST_COLS = ['event_id', 'begin', 'end', 'title', 'allDay',
 function n(v) { var x = parseInt(v, 10); return isNaN(x) ? null : x; }
 
 function listCalendars(env) {
+  if (env.calendar) return env.calendar.listCalendars();
   return content.query(env, CALENDARS_URI, CAL_COLS, null, null,
                        'calendar_displayName ASC')
     .then(function(rows) {
@@ -67,6 +68,7 @@ function listCalendars(env) {
 // Events whose instances overlap [start, end). Returns one row per instance
 // (recurring events expanded). Sorted by start ascending.
 function listEvents(env, opts) {
+  if (env.calendar) return env.calendar.listEvents(opts || {});
   opts = opts || {};
   var start = opts.start, end = opts.end;
   if (start == null || end == null) {
@@ -106,6 +108,7 @@ function tailId(uri) {
 // boundaries and eventTimezone='UTC'; for timed events dtstart/dtend are
 // absolute epoch ms and the timezone is the owning calendar's zone.
 function addEvent(env, ev) {
+  if (env.calendar) return env.calendar.addEvent(ev || {});
   if (!ev || ev.calId == null) {
     return Promise.reject('calendar.addEvent: need calId');
   }
@@ -140,6 +143,7 @@ function addEvent(env, ev) {
 // Patch an existing event. Only the fields present in `ev` are written
 // (calendar_id is intentionally not moved — cross-calendar moves are flaky).
 function updateEvent(env, ev) {
+  if (env.calendar) return env.calendar.updateEvent(ev || {});
   var id = ev && (ev.id != null ? ev.id : ev.eventId);
   if (id == null) return Promise.reject('calendar.updateEvent: need id');
   var values = {};
@@ -158,6 +162,7 @@ function updateEvent(env, ev) {
 }
 
 function removeEvent(env, arg) {
+  if (env.calendar) return env.calendar.removeEvent(arg);
   var id = (typeof arg === 'number') ? arg
          : (arg && arg.eventId != null) ? arg.eventId
          : (arg && arg.id != null) ? arg.id : null;
@@ -171,9 +176,11 @@ function removeEvent(env, arg) {
 // pass the handle to unobserve() on teardown. Observing the events URI also
 // catches inserts/deletes under it.
 function observeEvents(env, onChange) {
+  if (env.calendar) return -1; // Native store revisions are consumed by the widget.
   return content.observe(env, EVENTS_URI, onChange);
 }
 function unobserve(env, handle) {
+  if (env.calendar) return;
   return content.unobserve(env, handle);
 }
 

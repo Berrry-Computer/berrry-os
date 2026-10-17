@@ -17,12 +17,12 @@ module.exports = {
     var H = env.h
     var p = env.params || {}
     var spec = p.spec || 'app'
-    var reason = p.reason || 'missing Kindle runtime support'
+    var reason = p.reason || 'missing runtime support on this device'
 
     ctx.clear('#FFFFFF')
     ctx.setColor('#000000')
 
-    var y = drawHeader(ctx, env, 'Kindle port')
+    var y = drawHeader(ctx, env, isKindle(env) ? 'Kindle port' : 'Unavailable')
     y += GAP * 2
 
     ctx.setFont(FONT.section)

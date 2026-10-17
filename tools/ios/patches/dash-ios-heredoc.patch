@@ -1,0 +1,38 @@
+diff --git a/src/redir.c b/src/redir.c
+--- a/src/redir.c
++++ b/src/redir.c
+@@ -317,6 +317,26 @@
+ STATIC int
+ openhere(union node *redir)
+ {
++#if TARGET_OS_IPHONE
++    // Here-document input needs neither a writer process nor a bounded pipe.
++    char *text = redir->nhere.doc->narg.text;
++    if (redir->type == NXHERE) {
++        expandarg(redir->nhere.doc, NULL, EXP_QUOTED);
++        text = stackblock();
++    }
++    size_t length = strlen(text);
++    FILE *input = tmpfile();
++    if (!input)
++        sh_error("Cannot create here-document input");
++    int failed = fwrite(text, 1, length, input) != length;
++    if (fflush(input) != 0 || fseek(input, 0, SEEK_SET) != 0)
++        failed = 1;
++    int fd = failed ? -1 : dup(fileno(input));
++    fclose(input);
++    if (fd < 0)
++        sh_error("Cannot prepare here-document input");
++    return fd;
++#else
+ 	char *p;
+ 	int pip[2];
+ 	size_t len = 0;
+@@ -353,6 +373,7 @@
+ out:
+ 	close(pip[1]);
+ 	return pip[0];
++#endif
+ }
+ 
+ 

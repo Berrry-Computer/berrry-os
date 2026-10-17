@@ -194,6 +194,9 @@ var TERMINAL_PAGER_MIN_H = 900;
 function isKindleTerminal(env) {
     return !!(env && env.system && env.system.platform === 'kindle');
 }
+function hasLocalCommands(env) {
+    return !!(env && env.capabilities && env.capabilities.localCommands);
+}
 
 function terminalProfile(env) {
     return env && env.system && env.system.terminalProfile ? String(env.system.terminalProfile) : '';
@@ -233,26 +236,41 @@ function clearFrameTermScreen(frame, tab) {
     delete frame.screens[termFrameKey(tab)];
 }
 
+function terminalSelection(env, tab) {
+    var selected = env.cache && env.cache('_terminalSelection');
+    return selected && selected.tab === tab ? selected : null;
+}
+
+function clearTerminalSelection(env, frame, tab) {
+    if (env.cache) env.cache('_terminalSelection', null);
+    clearFrameTermScreen(frame, tab);
+}
+
 function frameTermScreen(frame, env, tab) {
     var key = termFrameKey(tab);
     if (frame && frame.screens && frame.screens[key] !== undefined) return frame.screens[key];
-    var screen = env.termGetLines(tab);
+    var screen = env.termGetLines(tab); // Keep draining live output while showing a selection snapshot.
+    var selected = terminalSelection(env, tab);
+    if (selected) screen = selected.screen;
     if (frame && frame.screens) frame.screens[key] = screen || null;
     return screen;
 }
 
 function frameTermStart(frame, env, shell, tab) {
+    clearTerminalSelection(env, frame, tab);
     env.termStart(shell, tab);
     setFrameTermAlive(frame, tab, true);
     clearFrameTermScreen(frame, tab);
 }
 
 function frameTermKill(frame, env, tab) {
+    clearTerminalSelection(env, frame, tab);
     env.termKill(tab);
     setFrameTermAlive(frame, tab, false);
 }
 
 function frameTermResize(frame, env, cols, rows, tab) {
+    clearTerminalSelection(env, frame, tab);
     env.termResize(cols, rows, tab);
     clearFrameTermScreen(frame, tab);
 }
@@ -287,6 +305,14 @@ function shellQuote(s) {
     return "'" + s.replace(/'/g, "'\\''") + "'";
 }
 
+function fxAgentArguments(h) {
+    var args = ['fx'];
+    if (!(h.prompt || '').length && !(h.action === 'resume' && h.sessionId)) return args.concat(['--help']);
+    args.push('ask');
+    if (h.action === 'resume' && h.sessionId) args.push('--resume-id', h.sessionId);
+    return args.concat(['--', h.prompt || '']);
+}
+
 function buildAgentCommand(h) {
     var provider = h.provider || 'claude';
     var action = h.action || 'resume';
@@ -295,6 +321,12 @@ function buildAgentCommand(h) {
     var cwd = h.cwd || '';
     var promptArg = prompt.length > 0 ? ' ' + shellQuote(prompt) : '';
     var cdArg = cwd.length > 0 ? ' --cd ' + shellQuote(cwd) : '';
+
+    if (provider === 'fx') {
+        var resume = action === 'resume' && id ? ' --resume-id ' + shellQuote(id) : '';
+        if (!prompt.length && !resume) return 'fx --help';
+        return 'fx ask' + resume + ' -- ' + shellQuote(prompt);
+    }
 
     if (provider === 'codex') {
         if (action === 'resume' && id) {
@@ -310,6 +342,93 @@ function buildAgentCommand(h) {
         return 'claude --session-id ' + id + promptArg;
     }
     return 'claude --resume ' + id + promptArg;
+}
+
+function handleAgentHandoff(env, s, frame) {
+    var tab = s.activeTab || 0;
+    // --- Agent session hand-off ---
+    // app.claude writes JSON. Terminal maps provider:id to a live tab.
+    var agentHandoff = readAgentHandoff(env);
+    if (agentHandoff && (agentHandoff.sessionId || agentHandoff.action === 'new')) {
+        var sessionTabs = env.cacheShared('sessionTabs') || {};
+        var sessId = agentHandoff.sessionId;
+        var tabKey = (agentHandoff.provider || 'claude') + ':' + (sessId || ('new:' + (agentHandoff.ts || Date.now())));
+        var agentCmd = buildAgentCommand(agentHandoff);
+        var existingTab = sessionTabs[tabKey];
+        var existingAlive = existingTab != null && frameTermAlive(frame, env, existingTab);
+        if (existingAlive && agentHandoff.provider !== 'fx') {
+            // Teleport — session already running in that tab
+            setActiveTab(s, existingTab);
+            tab = existingTab;
+        } else {
+            if (existingTab != null && !existingAlive) delete sessionTabs[tabKey];
+            // Fx ask is one request per job. Reuse the tab, but run each new prompt.
+            var slot = existingAlive ? existingTab : -1;
+            for (var ri = 0; slot < 0 && ri < MAX_TABS; ri++) {
+                if (!frameTermAlive(frame, env, ri)) { slot = ri; break; }
+            }
+            if (slot < 0) slot = s.activeTab;  // all full -> use current
+            if (!frameTermAlive(frame, env, slot)) {
+                frameTermStart(frame, env, getShell(s, env), slot);
+                if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
+            }
+            setActiveTab(s, slot);
+            tab = slot;
+            sessionTabs[tabKey] = slot;  // record now so re-taps teleport
+            if ((agentHandoff.provider || 'claude') === 'codex' && agentHandoff.action === 'new') {
+                var detectSince = agentHandoff.ts || Date.now();
+                s.pendingAgentDetect = {
+                    provider: 'codex',
+                    tab: slot,
+                    tempKey: tabKey,
+                    since: detectSince,
+                    until: detectSince + AGENT_DETECT_MS,
+                    nextScanAt: Date.now() + 1000
+                };
+            }
+            s.pendingResumeArgv = agentHandoff.provider === 'fx' && env.termExecute ? fxAgentArguments(agentHandoff) : null;
+            s.pendingResumeCmd = agentCmd;
+            s.pendingResumeTab = slot;
+            s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
+            env.timer(RESUME_SETTLE_MS);
+        }
+        env.cacheShared('sessionTabs', sessionTabs);
+    }
+    if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
+        if (s.pendingResumeArgv && env.termExecute) {
+            if (!env.termExecute(s.pendingResumeArgv, s.pendingResumeTab)) {
+                if (!s.failedAgentLaunches) s.failedAgentLaunches = [];
+                s.failedAgentLaunches.push({argv:s.pendingResumeArgv.slice(), tab:s.pendingResumeTab});
+            }
+        } else frameTermWrite(frame, env, s.pendingResumeCmd + '\r', s.pendingResumeTab);
+        s.pendingResumeArgv = null;
+        s.pendingResumeCmd = null;
+        s.pendingResumeTab = null;
+        s.pendingResumeAt = null;
+    }
+    return tab;
+}
+
+function retryAgentLaunch(env, s, frame) {
+    var pending = s.failedAgentLaunches && s.failedAgentLaunches[0];
+    if (!pending || !env.termExecute) return false;
+    setActiveTab(s, pending.tab);
+    if (!frameTermAlive(frame, env, pending.tab)) frameTermStart(frame, env, getShell(s, env), pending.tab);
+    if (env.termExecute(pending.argv, pending.tab)) s.failedAgentLaunches.shift();
+    return true;
+}
+
+function drawAgentLaunchFailure(ctx, env, s, y) {
+    if (!s.failedAgentLaunches || !s.failedAgentLaunches.length) return y;
+    ctx.setFont(FONT.small);
+    var message = 'Agent not started (' + s.failedAgentLaunches.length + '). Retry when ready.';
+    ctx.fillText(truncateText(ctx, message, env.w - PAD * 2), PAD, y + GAP);
+    y += FONT.small + GAP * 2;
+    var width = (env.w - PAD * 2 - GAP) / 2;
+    var height = Math.max(48, uiMinTouchPx(env));
+    drawButton(ctx, env, 'Retry Agent', PAD, y, width, height, 'agent_retry');
+    drawButton(ctx, env, 'Discard', PAD + width + GAP, y, width, height, 'agent_discard');
+    return y + height + GAP;
 }
 
 function parseCodexRolloutName(fn) {
@@ -445,20 +564,23 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
         rows = Math.min(rows, screen.rows);
     }
 
+    var selected = !!terminalSelection(env, tabId);
     var ATTR_INVERSE = 2;
     var drawRows = Math.min(screen.rows, rows);
 
     for (var r = 0; r < drawRows; r++) {
-        var line = screen.lines[r] || '';
+        // Hosts emit one Unicode scalar per cell, including wide-cell padding.
+        var line = Array.from(screen.lines[r] || '');
         var ly = y + r * cellH;
         var rowAttrs = screen.attrs[r];
-        var isCursorRow = screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
+        var isCursorRow = !selected && screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
 
         if (isCursorRow) {
             ctx.fillRect(x + screen.cursorCol * cellW, ly, cellW, cellH);
         }
 
-        if (rowAttrs) {
+        if (selected && line.length) ctx.fillRect(x, ly, Math.min(cols, line.length) * cellW, cellH);
+        if (rowAttrs && !selected) {
             for (var c = 0; c < cols; c++) {
                 if (rowAttrs[c] & ATTR_INVERSE) {
                     ctx.fillRect(x + c * cellW, ly, cellW, cellH);
@@ -468,7 +590,7 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
 
         for (var c = 0; c < line.length && c < cols; c++) {
             var ch = line[c];
-            var isInverse = rowAttrs && (rowAttrs[c] & ATTR_INVERSE);
+            var isInverse = selected || (rowAttrs && (rowAttrs[c] & ATTR_INVERSE));
             var isCursor = isCursorRow && c === screen.cursorCol;
             if (ch === ' ' && !isInverse && !isCursor) continue;
             if (isInverse || isCursor) ctx.setColor('#FFFFFF');
@@ -683,7 +805,7 @@ function rescueBlankShell(env, s, tabId, screen, frame) {
 
     var now = Date.now();
     if (!s.blankSince[key]) s.blankSince[key] = now;
-    if (isKindleTerminal(env)) {
+    if (isKindleTerminal(env) || hasLocalCommands(env)) {
         s.blankRescue[key] = s.blankRescue[key] || now;
         return true;
     }
@@ -929,6 +1051,7 @@ function drawExtractingScreen(ctx, env) {
 }
 
 function getShell(s, env) {
+    if (hasLocalCommands(env)) return 'berrry-local';
     if (isKindleTerminal(env)) {
         if (terminalProfile(env) === 'codex' && fileExists(env, KINDLE_CODEX_SHELL)) {
             return KINDLE_CODEX_SHELL;
@@ -1173,6 +1296,29 @@ function handleTerminalKeyInput(env, s, tab, frame) {
     var mod = sym || command || ctrl;
     var keyHandled = false;
 
+    if (key === 'SelectAll') {
+        var snapshot = env.termGetLines && env.termGetLines(tab, true);
+        // Older hosts lack the optional complete-text snapshot; don't silently
+        // copy just the viewport while claiming to select all scrollback.
+        if (snapshot && typeof snapshot.text === 'string' && env.cache) {
+            env.cache('_terminalSelection', {tab:tab, screen:snapshot});
+            clearFrameTermScreen(frame, tab);
+        }
+        return true;
+    }
+    if (key === 'Copy' || key === 'Cut') {
+        var selected = terminalSelection(env, tab);
+        if (selected && env.clipboard && env.clipboard.set) env.clipboard.set(selected.screen.text);
+        // Terminal output is read-only: Cut copies without deleting output or
+        // sending control bytes to the running command.
+        return true;
+    }
+    if (terminalSelection(env, tab) && (key || text || (hit && hit.indexOf('kbd:') === 0))) {
+        clearTerminalSelection(env, frame, tab);
+        if (key === 'Escape') return true;
+    }
+
+
     if (hit === 'kbd:hide') {
         s.keyboardOpen = false;
         env.hideKeyboard && env.hideKeyboard();
@@ -1183,8 +1329,14 @@ function handleTerminalKeyInput(env, s, tab, frame) {
         var joyKey = terminalJoystickKey(env.input, env);
         if (joyKey) {
             frameTermKey(frame, env, joyKey, tab);
+        } else if (key === 'Paste') {
+            var pasted = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
+            if (typeof pasted === 'string' && pasted.length) frameTermPaste(frame, env, normalizeClipboardPaste(pasted), tab);
         } else if (hit && hit.indexOf('kbd:ctrl-') === 0) {
             frameTermCtrl(frame, env, hit.slice('kbd:ctrl-'.length), tab);
+        } else if (key === 'SelectLeft' || key === 'SelectRight' || key === 'SelectHome' || key === 'SelectEnd' || key === 'SelectUp' || key === 'SelectDown') {
+            var modified = {SelectLeft:'D', SelectRight:'C', SelectHome:'H', SelectEnd:'F', SelectUp:'A', SelectDown:'B'};
+            frameTermWrite(frame, env, '\x1b[1;2' + modified[key], tab);
         } else if (key === 'ArrowLeft') {
             frameTermKey(frame, env, 'left', tab);
         } else if (key === 'ArrowRight') {
@@ -1267,7 +1419,7 @@ function handleTerminalInput(env, frame) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
     if (s.setupMode === null) {
-        s.setupMode = isKindleTerminal(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+        s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
     }
 
     var key = env.input.key;
@@ -1306,6 +1458,11 @@ function handleTerminalInput(env, frame) {
     var tab = syncTabs(env, s, frame);
     var changed = false;
 
+    if (hit === 'agent_retry') { retryAgentLaunch(env, s, frame); return true; }
+    if (hit === 'agent_discard') {
+        if (s.failedAgentLaunches) s.failedAgentLaunches.shift();
+        return true;
+    }
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
@@ -1366,6 +1523,10 @@ function handleTerminalInput(env, frame) {
         if (hit === '_page_prev' && tab > 0) { setActiveTab(s, tab - 1); changed = true; }
     }
     tab = syncTabs(env, s, frame);
+    var selection = env.cache && env.cache('_terminalSelection');
+    if (selection && (selection.tab !== tab || changed || (env.input.touch && env.input.touch.active))) {
+        clearTerminalSelection(env, frame, tab);
+    }
 
     if (openModalHit(env, tab, hit, frame)) return true;
 
@@ -1460,7 +1621,7 @@ module.exports = {
 
         // --- Bootstrap detection ---
         if (s.setupMode === null) {
-            s.setupMode = isKindleTerminal(env) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+            s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
         }
 
         if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
@@ -1498,57 +1659,7 @@ module.exports = {
             env.cacheShared('_pasteReq', null);
         }
 
-        // --- Agent session hand-off ---
-        // app.claude writes JSON. Terminal maps provider:id to a live tab.
-        var agentHandoff = readAgentHandoff(env);
-        if (agentHandoff && (agentHandoff.sessionId || agentHandoff.action === 'new')) {
-            var sessionTabs = env.cacheShared('sessionTabs') || {};
-            var sessId = agentHandoff.sessionId;
-            var tabKey = (agentHandoff.provider || 'claude') + ':' + (sessId || ('new:' + (agentHandoff.ts || Date.now())));
-            var agentCmd = buildAgentCommand(agentHandoff);
-            var existingTab = sessionTabs[tabKey];
-            if (existingTab != null && frameTermAlive(frame, env, existingTab)) {
-                // Teleport — session already running in that tab
-                setActiveTab(s, existingTab);
-                tab = existingTab;
-            } else {
-                if (existingTab != null) delete sessionTabs[tabKey];  // stale
-                var slot = -1;
-                for (var ri = 0; ri < MAX_TABS; ri++) {
-                    if (!frameTermAlive(frame, env, ri)) { slot = ri; break; }
-                }
-                if (slot < 0) slot = s.activeTab;  // all full -> use current
-                if (!frameTermAlive(frame, env, slot)) {
-                    frameTermStart(frame, env, getShell(s, env), slot);
-                    if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
-                }
-                setActiveTab(s, slot);
-                tab = slot;
-                sessionTabs[tabKey] = slot;  // record now so re-taps teleport
-                if ((agentHandoff.provider || 'claude') === 'codex' && agentHandoff.action === 'new') {
-                    var detectSince = agentHandoff.ts || Date.now();
-                    s.pendingAgentDetect = {
-                        provider: 'codex',
-                        tab: slot,
-                        tempKey: tabKey,
-                        since: detectSince,
-                        until: detectSince + AGENT_DETECT_MS,
-                        nextScanAt: Date.now() + 1000
-                    };
-                }
-                s.pendingResumeCmd = agentCmd;
-                s.pendingResumeTab = slot;
-                s.pendingResumeAt = Date.now() + RESUME_SETTLE_MS;
-                env.timer(RESUME_SETTLE_MS);
-            }
-            env.cacheShared('sessionTabs', sessionTabs);
-        }
-        if (s.pendingResumeCmd && Date.now() >= s.pendingResumeAt) {
-            frameTermWrite(frame, env, s.pendingResumeCmd + '\r', s.pendingResumeTab);
-            s.pendingResumeCmd = null;
-            s.pendingResumeTab = null;
-            s.pendingResumeAt = null;
-        }
+        tab = handleAgentHandoff(env, s, frame);
         resolvePendingAgentSession(env, s, frame);
         publishTerminalAgentStatus(env, s, tab, frame);
 
@@ -1569,6 +1680,7 @@ module.exports = {
         if (!overflow) s.menuOpen = false;
         var headerY = drawTerminalHeader(ctx, env, title,
             overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
+        headerY = drawAgentLaunchFailure(ctx, env, s, headerY);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;
@@ -1594,7 +1706,7 @@ module.exports = {
                 ctx.setColor('#000000');
                 centerText(ctx, 'Starting shell...', headerY + 40, env.w);
             }
-            drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);
+            if (!terminalSelection(env, tab)) drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);
         } else {
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);

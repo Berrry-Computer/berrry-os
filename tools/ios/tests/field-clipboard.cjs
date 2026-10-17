@@ -1,0 +1,32 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const sandbox={};vm.createContext(sandbox);vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/lib/_stdlib.js','utf8'),sandbox);
+const cache=new Map();let clipboard='',allowCopy=true,reads=0;
+const env={input:{},cache(key,value){if(arguments.length>1)cache.set(key,value);return cache.get(key)},showKeyboard(){},hideKeyboard(){},clipboard:{get(){reads++;return clipboard},set(value){if(!allowCopy)return false;clipboard=value;return true}}};
+let state={value:'original',focus:'field'};let opts={id:'field'};
+function input(key,text){env.input={key,text,hit:key?'kbd:'+key.toLowerCase():undefined};return sandbox.fieldInput(env,state,'value',opts)}
+assert.equal(input('SelectAll').repaint,true);input('Copy');assert.equal(clipboard,'original');
+allowCopy=false;input('Cut');assert.equal(state.value,'original');allowCopy=true;input('Cut');assert.equal(state.value,'');input('Paste');assert.equal(state.value,'original');
+input('SelectAll');input('x','x');assert.equal(state.value,'x');
+input('SelectAll');clipboard='';input('Paste');assert.equal(state.value,'x');input('Backspace');assert.equal(state.value,'');
+state.value='123';opts.filter='integer';input('SelectAll');clipboard='bad';input('Paste');assert.equal(state.value,'123');clipboard='a45b';input('Paste');assert.equal(state.value,'45');
+input('SelectAll');input('Delete');assert.equal(state.value,'');
+state.value='abc';opts.filter='text';input('SelectAll');state.value='changed';input('z','z');assert.equal(state.value,'changedz');
+input('SelectAll');input('Escape');assert.equal(cache.get('_fieldSelection:field'),null);const beforeReads=reads;input('Paste');assert.equal(reads,beforeReads);
+state.focus='field';input('SelectAll');input('ArrowRight');input('a','a');assert.equal(state.value,'changedza');
+console.log('PASS: field selection, copy/cut/paste, failed writes, empty/filtered paste, replacement, focus loss and external changes');
+
+cache.clear();state={value:'12.5',focus:'field'};opts={id:'field',filter:'decimal'};
+input('SelectAll');input('Cut');assert.equal(state.value,'');
+assert.equal(input('Undo').changed,true);assert.equal(state.value,'12.5');assert.equal(cache.get('_fieldSelection:field').text,'12.5');
+input('Redo');assert.equal(state.value,'');input('Undo');input('x','x');assert.equal(state.value,'12.5');
+input('Redo');assert.equal(state.value,'');input('Undo');input('7','7');assert.equal(state.value,'7');input('Redo');assert.equal(state.value,'7');
+input('Undo');assert.equal(state.value,'12.5');input('Escape');input('Redo');assert.equal(state.value,'12.5');
+state.focus='field';input('Redo');assert.equal(state.value,'7');
+state.value='external';input('Undo');assert.equal(state.value,'external');
+state.value='123';opts.filter='text';input('x','x');opts.filter='integer';input('Undo');assert.equal(state.value,'123x');
+cache.clear();state={value:'',focus:'field'};opts={id:'field'};
+for(let i=0;i<60;i++)input('a','a');for(let i=0;i<60;i++)input('Undo');assert.equal(state.value,'a'.repeat(10));
+for(let i=0;i<60;i++)input('Redo');assert.equal(state.value,'a'.repeat(60));
+state={value:'other',focus:'other'};opts={id:'other'};input('Undo');assert.equal(state.value,'other');
+state={value:'x'.repeat(600000),focus:'field'};opts={id:'field'};input('Backspace');input('Backspace');assert.equal(cache.get('_fieldHistory:field').undo.length,1);
+console.log('PASS: field undo/redo, selection, rejected input, redo branching, focus, independent fields, policy changes and history bounds');

@@ -335,6 +335,8 @@ static void scroll_region_up(Terminal* term, int top, int bottom, int count) {
         for (int i = 0; i < to_save; i++) {
             int sb_idx = term->scrollback_count % TERM_SCROLLBACK;
             memcpy(term->scrollback[sb_idx], term->cells[top + i], sizeof(TermCell) * term->cols);
+            term->scrollback_wrapped[sb_idx] = term->row_wrapped[top + i];
+            term->scrollback_cols[sb_idx] = term->cols;
             term->scrollback_count++;
         }
     }
@@ -388,15 +390,18 @@ static void put_char(Terminal* term, uint32_t ch) {
     }
 
     if (term->wrap_pending && term->auto_wrap) {
+        term->row_wrapped[term->cursor_row] = term->cols;
         advance_to_next_line(term);
     }
 
     if (width == 2 && term->cursor_col == term->cols - 1 && term->auto_wrap) {
+        term->row_wrapped[term->cursor_row] = term->cursor_col;
         advance_to_next_line(term);
     }
 
     if (term->cursor_col >= term->cols) {
         if (term->auto_wrap) {
+            term->row_wrapped[term->cursor_row] = term->cols;
             advance_to_next_line(term);
         } else {
             term->cursor_col = term->cols - 1;
@@ -431,7 +436,6 @@ static void put_char(Terminal* term, uint32_t ch) {
         if (c + 1 >= term->cols - 1) {
             term->cursor_col = term->cols - 1;
             term->wrap_pending = 1;
-            term->row_wrapped[r] = 1;
         } else {
             term->cursor_col += 2;
             term->wrap_pending = 0;
@@ -439,7 +443,6 @@ static void put_char(Terminal* term, uint32_t ch) {
     } else if (c >= term->cols - 1) {
         term->cursor_col = term->cols - 1;
         term->wrap_pending = 1;
-        term->row_wrapped[r] = 1;
     } else {
         term->cursor_col++;
         term->wrap_pending = 0;
@@ -885,6 +888,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->wrap_pending = 0;
             } else if (ch == '\n' || ch == '\x0b' || ch == '\x0c') {
                 esc_log_write("CTL <LF>\n");
+                term->row_wrapped[term->cursor_row] = 0;
                 term->cursor_row++;
                 if (term->cursor_row > term->scroll_bottom) {
                     term->cursor_row = term->scroll_bottom;
@@ -968,6 +972,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->parse_state = PS_NORMAL;
             } else if (ch == 'D') {
                 /* Index — cursor down, scroll if at bottom */
+                term->row_wrapped[term->cursor_row] = 0;
                 if (term->cursor_row >= term->scroll_bottom) {
                     scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);
                 } else {
@@ -977,6 +982,7 @@ static void parse_byte(Terminal* term, unsigned char ch) {
                 term->parse_state = PS_NORMAL;
             } else if (ch == 'E') {
                 /* Next line */
+                term->row_wrapped[term->cursor_row] = 0;
                 term->cursor_col = 0;
                 if (term->cursor_row >= term->scroll_bottom) {
                     scroll_region_up(term, term->scroll_top, term->scroll_bottom, 1);

@@ -2838,6 +2838,40 @@ static JSValueRef js_env_termConsumeBell(JSContextRef ctx, JSObjectRef function,
     return JSValueMakeBoolean(ctx, terminal_consume_bell(b->terminals[id]) ? true : false);
 }
 
+/* Optional complete copy snapshot, independent of the viewport scroll offset. */
+static JSValueRef terminal_copy_text(JSContextRef ctx, Terminal *term) {
+    int history = term->using_alt_screen ? 0 : (term->scrollback_count < TERM_SCROLLBACK ? term->scrollback_count : TERM_SCROLLBACK);
+    int rows = term->rows < TERM_MAX_ROWS ? term->rows : TERM_MAX_ROWS;
+    int cols = term->cols < TERM_MAX_COLS ? term->cols : TERM_MAX_COLS;
+    size_t capacity = (size_t)(history + rows) * (TERM_MAX_COLS * 4 + 1) + 1;
+    char *text = malloc(capacity);
+    if (!text) return JSValueMakeUndefined(ctx);
+    size_t used = 0;
+    for (int r = 0; r < history + rows; r++) {
+        TermCell *row = r < history ? term->scrollback[(term->scrollback_count - history + r) % TERM_SCROLLBACK] : term->cells[r - history];
+        int slot = (term->scrollback_count - history + r) % TERM_SCROLLBACK;
+        int wrapped = r < history ? term->scrollback_wrapped[slot] : term->row_wrapped[r - history];
+        int width = r < history ? term->scrollback_cols[slot] : cols;
+        if (wrapped && wrapped < width) width = wrapped;
+        char line[TERM_MAX_COLS * 4 + 1];
+        int pos = 0, end = 0;
+        for (int c = 0; c < width; c++) {
+            if (row[c].flags & CELL_CONTINUATION) continue;
+            uint32_t cp = row[c].ch < 32 ? ' ' : row[c].ch;
+            pos = append_utf8_codepoint(line, pos, sizeof(line), cp);
+            if (cp != ' ') end = pos;
+        }
+        if (wrapped) end = pos;
+        memcpy(text + used, line, end); used += end;
+        if (!wrapped) text[used++] = '\n';
+    }
+    while (used && text[used - 1] == '\n') used--;
+    text[used] = 0;
+    JSValueRef result = make_jsstring(ctx, text);
+    free(text);
+    return result;
+}
+
 /* ---- termGetLines: return screen content as JS object ---- */
 static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
@@ -2940,6 +2974,7 @@ static JSValueRef js_env_termGetLines(JSContextRef ctx, JSObjectRef function, JS
     set_prop_number(ctx, result, "rows", trows);
     set_prop_number(ctx, result, "cols", tcols);
     set_prop_number(ctx, result, "scrolled", scroll > 0 ? 1 : 0);
+    if (argc > 1 && JSValueToBoolean(ctx, args[1])) set_prop_value(ctx, result, "text", terminal_copy_text(ctx, term));
 
     return result;
 }

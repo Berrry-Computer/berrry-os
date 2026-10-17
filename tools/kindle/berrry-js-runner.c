@@ -311,10 +311,13 @@ typedef struct {
     int wrap_pending;
     int using_alt_screen;
     int sync_output_mode;
+    int bracketed_paste_mode;
     int dec_saved_row;
     int dec_saved_col;
+    int dec_saved_wrap_pending;
     int csi_saved_row;
     int csi_saved_col;
+    int csi_saved_wrap_pending;
     int utf8_remain;
     uint32_t utf8_codepoint;
     uint32_t last_printed_ch;
@@ -323,7 +326,9 @@ typedef struct {
     TermCell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     TermCell history[TERM_HISTORY_ROWS][TERM_MAX_COLS];
     TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
-    uint8_t row_wrapped[TERM_MAX_ROWS];
+    uint8_t history_wrapped[TERM_HISTORY_ROWS];
+    uint8_t history_cols[TERM_HISTORY_ROWS];
+    uint8_t row_wrapped[TERM_MAX_ROWS]; // Nonzero = columns continued onto the next row.
     uint8_t alt_row_wrapped[TERM_MAX_ROWS];
     char csi_buf[96];
     char osc_buf[1024];
@@ -549,6 +554,7 @@ typedef struct {
     const char *params_json;
     const char *out_pgm_path;
     const char *font_path;
+    const char *fonts_dir; // Optional explicit directory for bundled fallback/mono faces.
     const char *state_path;
     int no_restore;
     const char *param_format;
@@ -1448,7 +1454,9 @@ static void init_ttf_fonts(Runner *r, const Options *opts) {
     {
         char fonts_dir[600];
         const char *env_dir = getenv("BERRRY_KINDLE_FONTS_DIR");
-        if (env_dir && *env_dir) {
+        if (opts->fonts_dir && *opts->fonts_dir) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s", opts->fonts_dir);
+        } else if (env_dir && *env_dir) {
             snprintf(fonts_dir, sizeof(fonts_dir), "%s", env_dir);
         } else if (r->module_root) {
             snprintf(fonts_dir, sizeof(fonts_dir), "%s/fonts", r->module_root);
@@ -1465,10 +1473,18 @@ static void init_ttf_fonts(Runner *r, const Options *opts) {
         return;
     }
 
+    if (opts->fonts_dir &&
+        (load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "mono.ttf") ||
+         load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "DroidSansMono.ttf"))) {
+        r->mono_font.fallback = g_fallback_chain;
+        return;
+    }
+
     if (r->module_root) {
         if (load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/mono.ttf") ||
             load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/DroidSansMono.ttf") ||
             load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/Cadia-Mono.ttf")) {
+            r->mono_font.fallback = g_fallback_chain;
             return;
         }
     }
@@ -1488,6 +1504,7 @@ static void init_ttf_fonts(Runner *r, const Options *opts) {
     };
     for (int i = 0; mono_defaults[i]; i++) {
         if (load_ttf_face(&r->mono_font, mono_defaults[i])) {
+            r->mono_font.fallback = g_fallback_chain;
             return;
         }
     }
@@ -1638,6 +1655,7 @@ static void term_reset_parser(KindleTerminal *t) {
     t->utf8_codepoint = 0;
     t->pending_open_url[0] = '\0';
     t->bell_pending = 0;
+    t->bracketed_paste_mode = 0;
 }
 
 static void term_init(KindleTerminal *t) {
@@ -1649,10 +1667,12 @@ static void term_init(KindleTerminal *t) {
     term_reset_parser(t);
 }
 
-static void term_push_history(KindleTerminal *t, const TermCell row[TERM_MAX_COLS]) {
+static void term_push_history(KindleTerminal *t, const TermCell row[TERM_MAX_COLS], uint8_t wrapped) {
     if (!t || !row) return;
     int idx = t->history_count % TERM_HISTORY_ROWS;
     memcpy(t->history[idx], row, sizeof(TermCell) * TERM_MAX_COLS);
+    t->history_wrapped[idx] = wrapped;
+    t->history_cols[idx] = t->cols;
     t->history_count++;
 }
 
@@ -1666,7 +1686,7 @@ static void term_scroll_region_up(KindleTerminal *t, int top, int bottom, int co
 
     if (top == 0 && bottom == t->rows - 1 && !t->using_alt_screen) {
         for (int i = 0; i < count; i++) {
-            term_push_history(t, t->cells[top + i]);
+            term_push_history(t, t->cells[top + i], t->row_wrapped[top + i]);
         }
     }
 
@@ -1762,15 +1782,18 @@ static void term_put_codepoint(KindleTerminal *t, uint32_t cp) {
     if (width == 0) return;
 
     if (t->wrap_pending && t->auto_wrap) {
+        t->row_wrapped[t->cursor_row] = t->cols;
         t->cursor_col = 0;
         term_newline(t);
     }
     if (width == 2 && t->cursor_col == t->cols - 1 && t->auto_wrap) {
+        t->row_wrapped[t->cursor_row] = t->cursor_col;
         t->cursor_col = 0;
         term_newline(t);
     }
     if (t->cursor_col >= t->cols) {
         if (t->auto_wrap) {
+            t->row_wrapped[t->cursor_row] = t->cols;
             t->cursor_col = 0;
             term_newline(t);
         } else {
@@ -1804,7 +1827,6 @@ static void term_put_codepoint(KindleTerminal *t, uint32_t cp) {
         if (col + 1 >= t->cols - 1) {
             t->cursor_col = t->cols - 1;
             t->wrap_pending = 1;
-            t->row_wrapped[row] = 1;
         } else {
             t->cursor_col = col + 2;
             t->wrap_pending = 0;
@@ -1812,7 +1834,6 @@ static void term_put_codepoint(KindleTerminal *t, uint32_t cp) {
     } else if (col >= t->cols - 1) {
         t->cursor_col = t->cols - 1;
         t->wrap_pending = 1;
-        t->row_wrapped[row] = 1;
     } else {
         t->cursor_col = col + 1;
         t->wrap_pending = 0;
@@ -1863,6 +1884,7 @@ static void term_enter_alt_screen(KindleTerminal *t) {
     memcpy(t->alt_row_wrapped, t->row_wrapped, sizeof(t->row_wrapped));
     t->dec_saved_row = t->cursor_row;
     t->dec_saved_col = t->cursor_col;
+    t->dec_saved_wrap_pending = t->wrap_pending;
     term_clear_screen(t);
     t->using_alt_screen = 1;
 }
@@ -1874,7 +1896,7 @@ static void term_leave_alt_screen(KindleTerminal *t) {
     t->cursor_row = term_clamp_int(t->dec_saved_row, 0, t->rows - 1);
     t->cursor_col = term_clamp_int(t->dec_saved_col, 0, t->cols - 1);
     t->using_alt_screen = 0;
-    t->wrap_pending = 0;
+    t->wrap_pending = t->dec_saved_wrap_pending;
 }
 
 static int term_csi_private_prefix(const char *buf) {
@@ -1906,6 +1928,9 @@ static void term_apply_private_csi(KindleTerminal *t, char final_ch, const int *
                 if (set) term_enter_alt_screen(t);
                 else term_leave_alt_screen(t);
                 break;
+            case 2004:
+                t->bracketed_paste_mode = set ? 1 : 0;
+                break;
             case 2026:
                 t->sync_output_mode = set ? 1 : 0;
                 break;
@@ -1913,6 +1938,16 @@ static void term_apply_private_csi(KindleTerminal *t, char final_ch, const int *
                 break;
         }
     }
+}
+
+static void term_reply(KindleTerminal *t, const char *bytes, size_t length) {
+    if (!t || t->master_fd < 0) return;
+#ifdef BERRRY_IOS
+    extern int berrry_ios_term_reply(int fd, const char *bytes, size_t length);
+    (void)berrry_ios_term_reply(t->master_fd, bytes, length);
+#else
+    (void)write(t->master_fd, bytes, length);
+#endif
 }
 
 static void term_apply_csi(KindleTerminal *t, char final_ch) {
@@ -2058,7 +2093,7 @@ static void term_apply_csi(KindleTerminal *t, char final_ch) {
             if (n == 6 && t->master_fd >= 0) {
                 char reply[32];
                 int len = snprintf(reply, sizeof(reply), "\x1b[%d;%dR", t->cursor_row + 1, t->cursor_col + 1);
-                (void)write(t->master_fd, reply, (size_t)len);
+                term_reply(t, reply, (size_t)len);
             }
             break;
         case 'r':
@@ -2083,16 +2118,17 @@ static void term_apply_csi(KindleTerminal *t, char final_ch) {
         case 's':
             t->csi_saved_row = t->cursor_row;
             t->csi_saved_col = t->cursor_col;
+            t->csi_saved_wrap_pending = t->wrap_pending;
             break;
         case 'u':
             t->cursor_row = term_clamp_int(t->csi_saved_row, 0, t->rows - 1);
             t->cursor_col = term_clamp_int(t->csi_saved_col, 0, t->cols - 1);
-            t->wrap_pending = 0;
+            t->wrap_pending = t->csi_saved_wrap_pending;
             break;
         case 'c':
             if (t->master_fd >= 0) {
                 const char *reply = "\x1b[?1;2c";
-                (void)write(t->master_fd, reply, strlen(reply));
+                term_reply(t, reply, strlen(reply));
             }
             break;
         default:
@@ -2135,6 +2171,7 @@ static void term_feed_utf8_or_control(KindleTerminal *t, unsigned char ch) {
         t->cursor_col = 0;
         t->wrap_pending = 0;
     } else if (ch == '\n' || ch == '\v' || ch == '\f') {
+        t->row_wrapped[t->cursor_row] = 0;
         term_newline(t);
     } else if (ch == '\b' || ch == 0x7f) {
         if (t->cursor_col > 0) t->cursor_col--;
@@ -2164,6 +2201,12 @@ static void term_feed_utf8_or_control(KindleTerminal *t, unsigned char ch) {
 
 static void term_feed_byte(KindleTerminal *t, unsigned char ch) {
     if (!t) return;
+    // CAN/SUB abort CSI, OSC and other incomplete sequences without printing.
+    if (ch == 0x18 || ch == 0x1a) {
+        term_reset_escape_buffer(t);
+        t->utf8_remain = 0; t->utf8_codepoint = 0;
+        return;
+    }
     switch (t->parse_state) {
         case TERM_PS_NORMAL:
             term_feed_utf8_or_control(t, ch);
@@ -2182,19 +2225,23 @@ static void term_feed_byte(KindleTerminal *t, unsigned char ch) {
             } else if (ch == '7') {
                 t->dec_saved_row = t->cursor_row;
                 t->dec_saved_col = t->cursor_col;
+                t->dec_saved_wrap_pending = t->wrap_pending;
                 term_reset_escape_buffer(t);
             } else if (ch == '8') {
                 t->cursor_row = term_clamp_int(t->dec_saved_row, 0, t->rows - 1);
                 t->cursor_col = term_clamp_int(t->dec_saved_col, 0, t->cols - 1);
+                t->wrap_pending = t->dec_saved_wrap_pending;
                 term_reset_escape_buffer(t);
             } else if (ch == 'M') {
                 if (t->cursor_row <= t->scroll_top) term_scroll_region_down(t, t->scroll_top, t->scroll_bottom, 1);
                 else t->cursor_row--;
                 term_reset_escape_buffer(t);
             } else if (ch == 'D') {
+                t->row_wrapped[t->cursor_row] = 0;
                 term_newline(t);
                 term_reset_escape_buffer(t);
             } else if (ch == 'E') {
+                t->row_wrapped[t->cursor_row] = 0;
                 t->cursor_col = 0;
                 term_newline(t);
                 term_reset_escape_buffer(t);
@@ -2250,6 +2297,10 @@ static void term_feed_byte(KindleTerminal *t, unsigned char ch) {
 }
 
 static int term_alive(KindleTerminal *t) {
+#ifdef BERRRY_IOS
+    extern int berrry_ios_term_alive(int fd);
+    return t && t->alive && t->master_fd >= 0 && berrry_ios_term_alive(t->master_fd);
+#else
     if (!t || !t->alive || t->child_pid <= 0) return 0;
     int status = 0;
     pid_t got = waitpid(t->child_pid, &status, WNOHANG);
@@ -2263,10 +2314,15 @@ static int term_alive(KindleTerminal *t) {
         return 0;
     }
     return t->alive;
+#endif
 }
 
 static void term_destroy(KindleTerminal *t) {
     if (!t) return;
+#ifdef BERRRY_IOS
+    extern void berrry_ios_term_stop(int fd);
+    if (t->master_fd >= 0) berrry_ios_term_stop(t->master_fd);
+#endif
     if (t->child_pid > 0 && t->alive) {
         pid_t pid = t->child_pid;
         kill(-pid, SIGHUP);
@@ -2325,6 +2381,14 @@ static const char *term_select_shell(const char *requested) {
 static int term_start(KindleTerminal *t, const char *requested_shell) {
     if (!t) return -1;
     term_destroy(t);
+#ifdef BERRRY_IOS
+    extern int berrry_ios_term_start(void);
+    t->master_fd = berrry_ios_term_start();
+    t->alive = t->master_fd >= 0;
+    extern void berrry_ios_term_resize(int fd, int columns, int rows);
+    if (t->alive) berrry_ios_term_resize(t->master_fd, t->cols, t->rows);
+    return t->alive ? 0 : -1;
+#endif
     const char *shell = term_select_shell(requested_shell);
     int shell_on_noexec_mntus = term_shell_needs_sh_handoff(shell);
 
@@ -2426,8 +2490,12 @@ static int drain_terminal_output(Runner *r) {
     return total;
 }
 
-static void term_write_bytes(KindleTerminal *t, const char *data, size_t len) {
-    if (!t || t->master_fd < 0 || !data) return;
+static int term_write_bytes(KindleTerminal *t, const char *data, size_t len) {
+    if (!t || t->master_fd < 0 || !data) return 0;
+#ifdef BERRRY_IOS
+    extern int berrry_ios_term_write(int fd, const char *bytes, size_t length);
+    return berrry_ios_term_write(t->master_fd, data, len);
+#else
     size_t off = 0;
     while (off < len) {
         ssize_t n = write(t->master_fd, data + off, len - off);
@@ -2438,6 +2506,8 @@ static void term_write_bytes(KindleTerminal *t, const char *data, size_t len) {
         if (n < 0 && errno == EINTR) continue;
         break;
     }
+    return off == len;
+#endif
 }
 
 static void term_send_key(KindleTerminal *t, const char *name) {
@@ -2461,7 +2531,12 @@ static void term_send_ctrl(KindleTerminal *t, char ch) {
     unsigned char lower = (unsigned char)tolower((unsigned char)ch);
     if (lower >= 'a' && lower <= 'z') {
         char out = (char)(lower - 'a' + 1);
+#ifdef BERRRY_IOS
+        extern void berrry_ios_term_control(int fd, unsigned char byte);
+        berrry_ios_term_control(t->master_fd, (unsigned char)out);
+#else
         term_write_bytes(t, &out, 1);
+#endif
     }
 }
 
@@ -2480,6 +2555,10 @@ static void term_resize(KindleTerminal *t, int cols, int rows) {
         t->scroll_top = 0;
         t->scroll_bottom = t->rows - 1;
     }
+#ifdef BERRRY_IOS
+    extern void berrry_ios_term_resize(int fd, int columns, int rows);
+    if (t->master_fd >= 0) berrry_ios_term_resize(t->master_fd, cols, rows);
+#endif
 #if BERRRY_HAVE_PTY
     if (t->master_fd >= 0) {
         struct winsize ws;
@@ -4085,7 +4164,15 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
     return JS_UNDEFINED;
 }
 
+#ifdef BERRRY_IOS
+extern int berrry_ios_keyboard_inset(void);
+extern void berrry_ios_keyboard_request(int visible, const char *mode);
+#endif
 static int keyboard_overlay_inset(Runner *r) {
+#ifdef BERRRY_IOS
+    int native_inset = berrry_ios_keyboard_inset();
+    if (native_inset >= 0) return native_inset;
+#endif
     double scale = r->ui_scale > 0.0 ? r->ui_scale : 1.0;
     int pad = clamp_int(round_double(14.0 * scale), 10, 48);
     int keyboard_h = round_double((double)r->height * 0.32);
@@ -4442,6 +4529,11 @@ static void runner_capture_pending_keyboard_input(Runner *r, const char *hit,
                                                   int touch_active, int touch_x, int touch_y,
                                                   const char *touch_type) {
     if (!r || !is_keyboard_hit_id(hit)) return;
+#ifdef BERRRY_IOS
+    /* UIKit owns the keyboard: no overlay frame will consume the capture, and
+     * the forced frame for it would repaint every key the app ignored. */
+    if (berrry_ios_keyboard_inset() >= 0) return;
+#endif
     r->pending_keyboard_input = 1;
     snprintf(r->pending_keyboard_hit, sizeof(r->pending_keyboard_hit), "%s", hit);
     r->pending_keyboard_touch_active = touch_active ? 1 : 0;
@@ -4527,13 +4619,35 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
     const char *key = NULL;
     const char *text = NULL;
     int key_code = 0;
-    char text_buf[8];
-    text_buf[0] = '\0';
     if (hit && strncmp(hit, "kbd:", 4) == 0) {
         const char *k = hit + 4;
         if (strcmp(k, "space") == 0) {
             text = " ";
             key_code = 62;
+        } else if (strcmp(k, "copy") == 0) {
+            key = "Copy";
+        } else if (strcmp(k, "cut") == 0) {
+            key = "Cut";
+        } else if (strcmp(k, "paste") == 0) {
+            key = "Paste";
+        } else if (strcmp(k, "undo") == 0) {
+            key = "Undo";
+        } else if (strcmp(k, "redo") == 0) {
+            key = "Redo";
+        } else if (strcmp(k, "selectup") == 0) {
+            key = "SelectUp";
+        } else if (strcmp(k, "selectdown") == 0) {
+            key = "SelectDown";
+        } else if (strcmp(k, "selectleft") == 0) {
+            key = "SelectLeft";
+        } else if (strcmp(k, "selectright") == 0) {
+            key = "SelectRight";
+        } else if (strcmp(k, "selecthome") == 0) {
+            key = "SelectHome";
+        } else if (strcmp(k, "selectend") == 0) {
+            key = "SelectEnd";
+        } else if (strcmp(k, "selectall") == 0) {
+            key = "SelectAll";
         } else if (strcmp(k, "backspace") == 0) {
             key = "Backspace";
             key_code = 67;
@@ -4586,13 +4700,14 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
             text = NULL;
         } else if (strncmp(k, "ctrl-", 5) == 0 && k[5]) {
             key = "Control";
-        } else if (*k && strlen(k) < sizeof(text_buf)) {
-            snprintf(text_buf, sizeof(text_buf), "%s", k);
-            text = text_buf;
-            if (text_buf[0] >= 'a' && text_buf[0] <= 'z' && text_buf[1] == '\0') {
-                key_code = 29 + (text_buf[0] - 'a');
-            } else if (text_buf[0] >= 'A' && text_buf[0] <= 'Z' && text_buf[1] == '\0') {
-                key_code = 29 + (text_buf[0] - 'A');
+        } else if (*k) {
+            // JS_NewString copies the text below. A composed character can be
+            // much longer than one UTF-8 scalar (skin tone + ZWJ emoji, etc.).
+            text = k;
+            if (k[0] >= 'a' && k[0] <= 'z' && k[1] == '\0') {
+                key_code = 29 + (k[0] - 'a');
+            } else if (k[0] >= 'A' && k[0] <= 'Z' && k[1] == '\0') {
+                key_code = 29 + (k[0] - 'A');
             }
         }
     }
@@ -5745,6 +5860,20 @@ static JSValue js_env_term_start(JSContext *ctx, JSValueConst this_val, int argc
     return JS_NewBool(ctx, ok);
 }
 
+#ifdef BERRRY_IOS
+static JSValue js_env_term_execute(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsArray(ctx, argv[0])) return JS_ThrowTypeError(ctx, "termExecute requires argv");
+    KindleTerminal *t = term_from_args(ctx, argc, argv, 1);
+    JSValue encoded = JS_JSONStringify(ctx, argv[0], JS_UNDEFINED, JS_UNDEFINED);
+    if (JS_IsException(encoded)) return encoded;
+    const char *json = JS_ToCString(ctx, encoded);
+    extern int berrry_ios_term_execute(int fd, const char *json);
+    int ok = json && t && t->master_fd >= 0 ? berrry_ios_term_execute(t->master_fd, json) : 0;
+    JS_FreeCString(ctx, json); JS_FreeValue(ctx, encoded);
+    return JS_NewBool(ctx, ok);
+}
+#endif
+
 static JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_UNDEFINED;
@@ -5768,14 +5897,41 @@ static JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc
             printf("term_write tab=%d len=%zu hex=%s\n", tab_id, len, hex);
         }
         fflush(stdout);
-        term_write_bytes(t, data, len);
+        int accepted = term_write_bytes(t, data, len);
         JS_FreeCString(ctx, data);
+#ifdef BERRRY_IOS
+        return JS_NewBool(ctx, accepted);
+#else
+        (void)accepted;
+#endif
     }
     return JS_UNDEFINED;
 }
 
 static JSValue js_env_term_paste(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    return js_env_term_write(ctx, this_val, argc, argv);
+    KindleTerminal *t = term_from_args(ctx, argc, argv, 1);
+    if (!t || !t->bracketed_paste_mode) return js_env_term_write(ctx, this_val, argc, argv);
+    if (argc < 1) return JS_UNDEFINED;
+    size_t length = 0;
+    const char *text = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (!text) return JS_EXCEPTION;
+    if (!length) { JS_FreeCString(ctx, text); return JS_TRUE; }
+    if (length > SIZE_MAX - 12) { JS_FreeCString(ctx, text); return JS_ThrowOutOfMemory(ctx); }
+    char *framed = malloc(length + 12);
+    if (!framed) { JS_FreeCString(ctx, text); return JS_ThrowOutOfMemory(ctx); }
+    memcpy(framed, "\x1b[200~", 6);
+    memcpy(framed + 6, text, length);
+    memcpy(framed + 6 + length, "\x1b[201~", 6);
+    // One write keeps both markers and contents atomic in the iOS input queue.
+#ifdef BERRRY_IOS
+    extern int berrry_ios_term_paste(int fd, const char *bytes, size_t length);
+    int accepted = berrry_ios_term_paste(t->master_fd, framed, length + 12);
+#else
+    int accepted = term_write_bytes(t, framed, length + 12);
+#endif
+    free(framed); JS_FreeCString(ctx, text);
+    t->scroll_offset = 0;
+    return JS_NewBool(ctx, accepted);
 }
 
 static JSValue js_env_term_key(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5877,19 +6033,49 @@ static int term_append_utf8(char *buf, int pos, size_t cap, uint32_t cp) {
     return pos;
 }
 
-static JSValue term_line_to_js(JSContext *ctx, const TermCell row[TERM_MAX_COLS], int cols) {
+static JSValue term_line_to_js(JSContext *ctx, const TermCell row[TERM_MAX_COLS], int cols, int copy_text) {
     char line[TERM_MAX_COLS * 4 + 1];
     int pos = 0;
     int last_non_space = 0;
     for (int c = 0; c < cols; c++) {
+        if (copy_text && (row[c].flags & CELL_CONTINUATION)) continue;
         uint32_t cp = row[c].ch ? row[c].ch : ' ';
         int next = term_append_utf8(line, pos, sizeof(line), cp);
         if (next == pos) break;
         pos = next;
         if (cp != ' ') last_non_space = pos;
     }
+    if (copy_text == 2) last_non_space = pos; // Spaces at a soft wrap belong to the logical line.
     line[last_non_space] = '\0';
     return JS_NewStringLen(ctx, line, (size_t)last_non_space);
+}
+
+/* Plain-text snapshot of retained primary history plus live rows. Alternate
+ * screens copy only their own rows. Only explicit row breaks are preserved. */
+static JSValue term_text_to_js(JSContext *ctx, KindleTerminal *t) {
+    int history = t->using_alt_screen ? 0 : (t->history_count < TERM_HISTORY_ROWS ? t->history_count : TERM_HISTORY_ROWS);
+    size_t capacity = (size_t)(history + t->rows) * (TERM_MAX_COLS * 4 + 1) + 1;
+    char *text = malloc(capacity);
+    if (!text) return JS_ThrowOutOfMemory(ctx);
+    size_t used = 0;
+    for (int r = 0; r < history + t->rows; r++) {
+        const TermCell *row = r < history ? t->history[(t->history_count - history + r) % TERM_HISTORY_ROWS] : t->cells[r - history];
+        int slot = (t->history_count - history + r) % TERM_HISTORY_ROWS;
+        int wrapped = r < history ? t->history_wrapped[slot] : t->row_wrapped[r - history];
+        int cols = r < history ? t->history_cols[slot] : t->cols;
+        if (wrapped && wrapped < cols) cols = wrapped;
+        JSValue line = term_line_to_js(ctx, row, cols, wrapped ? 2 : 1);
+        size_t length = 0;
+        const char *bytes = JS_ToCStringLen(ctx, &length, line);
+        if (!bytes) { JS_FreeValue(ctx, line); free(text); return JS_EXCEPTION; }
+        memcpy(text + used, bytes, length); used += length;
+        if (!wrapped) text[used++] = '\n';
+        JS_FreeCString(ctx, bytes); JS_FreeValue(ctx, line);
+    }
+    while (used && text[used - 1] == '\n') used--;
+    JSValue result = JS_NewStringLen(ctx, text, used);
+    free(text);
+    return result;
 }
 
 static JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5925,7 +6111,7 @@ static JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int 
             }
             row = blank;
         }
-        JS_SetPropertyUint32(ctx, lines, (uint32_t)r, term_line_to_js(ctx, row, t->cols));
+        JS_SetPropertyUint32(ctx, lines, (uint32_t)r, term_line_to_js(ctx, row, t->cols, 0));
         int has_attrs = 0;
         for (int c = 0; c < t->cols; c++) {
             if (row[c].attr) {
@@ -5953,6 +6139,7 @@ static JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int 
     JS_SetPropertyStr(ctx, obj, "rows", JS_NewInt32(ctx, t->rows));
     JS_SetPropertyStr(ctx, obj, "cols", JS_NewInt32(ctx, t->cols));
     JS_SetPropertyStr(ctx, obj, "scrolled", JS_NewBool(ctx, scroll > 0));
+    if (argc > 1 && JS_ToBool(ctx, argv[1])) JS_SetPropertyStr(ctx, obj, "text", term_text_to_js(ctx, t));
     return obj;
 }
 
@@ -7008,7 +7195,7 @@ static int read_sysfs_int(const char *path, int *out) {
 static int read_battery_percent(void) {
     DIR *d = opendir("/sys/class/power_supply");
     if (!d) {
-        return 100;
+        return -1;  /* unknown: widgets show N/A rather than a made-up 100 */
     }
     int percent = -1;
     struct dirent *ent;
@@ -7037,7 +7224,7 @@ static int read_battery_percent(void) {
         }
     }
     closedir(d);
-    return percent < 0 ? 100 : percent;
+    return percent;
 }
 
 /* ---- clipboard (file-backed; no system clipboard on Kindle) ---- */
@@ -7431,8 +7618,7 @@ static void install_fake_env_prop(JSContext *ctx, JSValue env,
     JS_FreeValue(ctx, global);
 }
 
-static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
-    JSValue env = JS_NewObject(ctx);
+static void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
     JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
     JS_SetPropertyStr(ctx, env, "h", JS_NewInt32(ctx, r->height));
     JS_SetPropertyStr(ctx, env, "scale", JS_NewFloat64(ctx, r->ui_scale));
@@ -7474,6 +7660,12 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, metrics, "densityScale", JS_NewFloat64(ctx, r->ui_scale));
     JS_SetPropertyStr(ctx, metrics, "fontScale", JS_NewFloat64(ctx, r->ui_scale));
     JS_SetPropertyStr(ctx, env, "metrics", metrics);
+
+}
+
+static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
+    JSValue env = JS_NewObject(ctx);
+    update_env_geometry(ctx, r, env);
 
     JSValue params = JS_NewObject(ctx);
     if (opts->param_format) {
@@ -7664,6 +7856,9 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "render", JS_NewCFunction(ctx, js_env_render, "render", 2));
     JS_SetPropertyStr(ctx, env, "renderIcon", JS_NewCFunction(ctx, js_env_render_icon, "renderIcon", 2));
     JS_SetPropertyStr(ctx, env, "termStart", JS_NewCFunction(ctx, js_env_term_start, "termStart", 2));
+#ifdef BERRRY_IOS
+    JS_SetPropertyStr(ctx, env, "termExecute", JS_NewCFunction(ctx, js_env_term_execute, "termExecute", 2));
+#endif
     JS_SetPropertyStr(ctx, env, "termWrite", JS_NewCFunction(ctx, js_env_term_write, "termWrite", 2));
     JS_SetPropertyStr(ctx, env, "termPaste", JS_NewCFunction(ctx, js_env_term_paste, "termPaste", 2));
     JS_SetPropertyStr(ctx, env, "termKey", JS_NewCFunction(ctx, js_env_term_key, "termKey", 2));
@@ -7696,6 +7891,10 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
      * "everything is fine, you have no contacts" screen. */
     install_fake_env_prop(ctx, env, "__tbMakeJni", "jni");
     install_fake_env_prop(ctx, env, "__tbMakeWeb", "web");
+#ifdef BERRRY_IOS
+    extern void berrry_ios_install_services(JSContext *, JSValue);
+    berrry_ios_install_services(ctx, env);
+#endif
     return env;
 }
 
@@ -8449,7 +8648,7 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
         printf("navigate_missing=%s\n", spec);
         int rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
                                     active_specp, active_widget_pathp, route_stack,
-                                    spec, "route is not staged in the Kindle extension", 1);
+                                    spec, "route is not staged on this device", 1);
         if (rc > 0 && save_route_session(ctx, env_obj, opts,
                                          active_specp ? *active_specp : NULL,
                                          route_stack) != 0) {
@@ -8475,13 +8674,13 @@ static int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, J
             printf("navigate_render_failed=%s\n", spec);
             rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
                                     active_specp, active_widget_pathp, route_stack,
-                                    spec, "route failed to render on Kindle", 0);
+                                    spec, "route failed to render on this device", 0);
         }
     } else {
         printf("navigate_failed=%s\n", spec);
         rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
                                 active_specp, active_widget_pathp, route_stack,
-                                spec, "route failed to initialize on Kindle", 1);
+                                spec, "route failed to initialize on this device", 1);
     }
 
     free(prev_spec);
@@ -8791,6 +8990,18 @@ static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
 }
 
 static int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
+#ifdef BERRRY_IOS
+    if (berrry_ios_keyboard_inset() >= 0) {
+        JSValue visible = JS_GetPropertyStr(ctx, env_obj, "keyboardVisible");
+        JSValue mode = JS_GetPropertyStr(ctx, env_obj, "keyboardMode");
+        const char *name = JS_ToCString(ctx, mode);
+        berrry_ios_keyboard_request(JS_ToBool(ctx, visible), name);
+        if (name) JS_FreeCString(ctx, name);
+        JS_FreeValue(ctx, visible); JS_FreeValue(ctx, mode);
+        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 0));
+        return 0;
+    }
+#endif
     JSValue visible = JS_GetPropertyStr(ctx, env_obj, "keyboardVisible");
     int should_show = JS_ToBool(ctx, visible);
     JS_FreeValue(ctx, visible);
@@ -8936,7 +9147,7 @@ static void print_render_profile_phase(Runner *r, int phase, const char *name,
     printf("\n");
 }
 
-static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
                         JSValueConst env_obj) {
     long long frame_started_us = r->profile_render ? monotonic_us() : 0;
     long long phase_started_us = frame_started_us;
@@ -8951,7 +9162,11 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
     }
     update_env_time(ctx, env_obj);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
+#ifdef BERRRY_IOS
+    set_system_keyboard_inset(ctx, env_obj, berrry_ios_keyboard_inset());
+#else
     set_system_keyboard_inset(ctx, env_obj, 0);
+#endif
     reset_hit_zones(r);
     r->focus_seen = 0;
     if (r->profile_render) {
@@ -9026,6 +9241,19 @@ static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCons
  * pageList) therefore fired twice per tap on the Kindle and once on Android.
  * Reproduced with a counting probe on the PW5: render=2 hit=btn, render=3
  * hit=btn. Persisting the frame that was drawn is the Android behaviour. */
+static int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                        JSValueConst env_obj) {
+#ifdef BERRRY_IOS
+    extern void berrry_ios_frame_boundary(int beginning);
+    berrry_ios_frame_boundary(1);
+#endif
+    int result = render_frame_contents(ctx, r, mod, ctx_obj, env_obj);
+#ifdef BERRRY_IOS
+    berrry_ios_frame_boundary(0);
+#endif
+    return result;
+}
+
 static int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_obj,
                                          const Options *opts, const char *state_path,
                                          int write_report, const char *active_spec,
@@ -10120,7 +10348,10 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                              JSValueConst env_obj, const Options *opts, char **state_pathp,
                              char **active_specp, char **active_widget_pathp,
                              RouteStack *route_stack, const char *kind) {
-    if (module_has_on_input(ctx, *modp)) {
+    /* Embedded gesture owners receive input during render, even when the nav
+     * top would not repaint. Do not let parent page gestures consume it first. */
+    int child_addressed = r->current_hit_owner_valid && r->current_hit_owner[0];
+    if (module_has_on_input(ctx, *modp) && !child_addressed) {
         JSValue events = js_input_events_array_from_env(ctx, env_obj, kind);
         int render_needed = 0;
         int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
@@ -10171,6 +10402,14 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         return -1;
+    }
+    if (child_addressed && r->pending_bubble && module_has_on_input(ctx, *modp)) {
+        r->pending_bubble = 0;
+        JSValue events = js_input_events_array_from_env(ctx, env_obj, kind);
+        int render_needed = 0;
+        int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+        JS_FreeValue(ctx, events);
+        if (rc < 0 || (render_needed && render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0)) return -1;
     }
     int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                            active_specp, active_widget_pathp, route_stack);

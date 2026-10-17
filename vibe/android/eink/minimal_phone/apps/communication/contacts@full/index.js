@@ -1,4 +1,4 @@
-// Contacts — list/add/delete backed by the Android ContactsProvider.
+// Contacts — shared provider backed by the host contacts store.
 //
 // _contacts is module-level so multiple renders of the same widget
 // instance see the same data; it's wiped on widget destroy / hot reload
@@ -13,6 +13,7 @@ var _syncing = false;
 var _syncError = null;
 var _permState = 'unknown';   // 'unknown' | 'granted' | 'asked'
 var _firstRender = true;
+var _generation = 0;
 
 function scheduleRerender(env) {
   // Promise resolution alone doesn't drive the C main loop. env.timer is
@@ -26,12 +27,16 @@ function syncFromProvider(env) {
   if (_syncing) return;
   _syncing = true;
   _syncError = null;
-  contactsProvider.list(env, { limit: 500 }).then(function(list) {
+  var generation = _generation;
+  Promise.resolve().then(function() { return contactsProvider.list(env, { limit: 500 }); }).then(function(list) {
+    if (generation !== _generation) return;
     _contacts = list;
     _syncing = false;
     env.log('contacts: sync got ' + list.length + ' rows');
     scheduleRerender(env);
   })['catch'](function(err) {
+    if (generation !== _generation) return;
+    _contacts = [];
     _syncError = String(err);
     _syncing = false;
     env.log('contacts: sync failed: ' + err);
@@ -40,12 +45,15 @@ function syncFromProvider(env) {
 }
 
 function ensureSync(env) {
+  if (env.contacts) { _permState = 'granted'; syncFromProvider(env); return; }
   if (_permState === 'granted') {
     if (!_syncing && _contacts.length === 0) syncFromProvider(env);
     return;
   }
   var act = env.jni.getActivity();
+  var generation = _generation;
   android.hasContactsPermission(env, act, function(granted) {
+    if (generation !== _generation) return;
     if (granted) {
       _permState = 'granted';
       syncFromProvider(env);
@@ -57,6 +65,7 @@ function ensureSync(env) {
     }
     _permState = 'asked';
     android.requestContactsPermission(env, act, function() {
+      if (generation !== _generation) return;
       scheduleRerender(env);
     });
   });
@@ -67,7 +76,9 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!hasJni(env, 'contactsProvider')) return;   // no ContactsProvider off Android
+    if (!env.contacts && !hasJni(env, 'contactsProvider')) return;
+    _generation++;
+    _contacts = []; _syncing = false; _syncError = null; _permState = 'unknown';
     initState(env, {
       scrollY: 0,
       searchBuf: '',
@@ -77,37 +88,46 @@ module.exports = {
     _firstRender = true;
   },
 
-  // Back only. Everything else this app does still happens in render, which
-  // keeps reading env.input -- but a claim is only a claim when onInput returns
-  // it. Returned from render, as these were, it is ignored: the add form and
-  // the search field closed AND the unclaimed Back popped the nav stack, so
-  // leaving either one left the app.
   onInput(events, env) {
-    if (!hasJni(env, 'contactsProvider')) return false;   // let Back pop; nothing else to handle
+    if (!env.contacts && !hasJni(env, 'contactsProvider')) return false;
     return eachInputEvent(env, events, function (env) {
-      var s = env.state;
-      // Not Back: repaint anyway. The runtime renders after onInput only
-      // when something asked it to, and the rest of this app's input runs
-      // during render -- declining here skipped the frame that would have
-      // handled the tap. `true` means repaint, never handled, so an
-      // unclaimed Back still pops.
-      if (!backPressed(env)) return true;
-      if (s.mode === 'add') { s.mode = 'list'; env.hideKeyboard(); return claimed(); }
-      if (s.mode === 'list' && s.searchFocus) {
-        s.searchFocus = null;
-        env.hideKeyboard();
-        return claimed();
+      var s = env.state, inp = env.input || {};
+      if (backPressed(env)) {
+        if (s.mode === 'add') { s.mode = 'list'; env.hideKeyboard(); return claimed(); }
+        if (s.searchFocus) { s.searchFocus = null; env.hideKeyboard(); return claimed(); }
+        return true;
       }
-      return true;   // unclaimed: the runtime pops
+      if (s.mode === 'add') {
+        if (inp.key === 'Tab') s.addBuf.field = ((s.addBuf.field || 0) + 1) % 3;
+        var keys = ['name', 'phone', 'email'];
+        var submitted = false;
+        for (var i = 0; i < keys.length; i++) {
+          var result = fieldInput(env, s.addBuf, keys[i], {id:'field:' + i, focusKey:'field', focusValue:i});
+          submitted = submitted || result.submitted;
+        }
+        if ((submitted || inp.hit === 'save') && s.addBuf.name.trim() && !_syncing) saveNewContact(env, s);
+      } else {
+        fieldInput(env, s, 'searchBuf', {id:'search', focusKey:'searchFocus', focusValue:'search'});
+        if (inp.hit === 'retry') ensureSync(env);
+        if (inp.hit === 'add_new') {
+          s.mode = 'add'; s.addBuf = {name:'', phone:'', email:'', field:0};
+          s.searchFocus = null; _syncError = null; env.showKeyboard('text');
+        }
+        if (inp.hit && inp.hit.indexOf('contact:') === 0) {
+          var c = filteredContacts(s)[parseInt(inp.hit.slice(8), 10)];
+          if (c) env.navigate('view.contact@full()', {name:c.name, phone:c.phone, email:c.email || '', rawId:c.rawId});
+        }
+      }
+      return true;
     });
   },
 
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    if (!hasJni(env, 'contactsProvider')) {
+    if (!env.contacts && !hasJni(env, 'contactsProvider')) {
       drawUnavailable(ctx, env, 'Contacts',
-                      'Contacts need the Android contacts provider.');
+                      'Contacts are unavailable on this device.');
       return;
     }
 
@@ -131,6 +151,8 @@ module.exports = {
   },
 
   destroy(env) {
+    _generation++;
+    _contacts = []; _syncing = false;
     env.cancelTimers();
   }
 };
@@ -141,6 +163,7 @@ function renderList(ctx, env, s, W, H, y) {
   var addBtnW = searchBoxH;
   var fieldW = W - PAD * 2 - addBtnW - GAP;
   inputField(ctx, env, s, 'searchBuf', {
+    managed: true,
     id: 'search',
     focusKey: 'searchFocus',
     focusValue: 'search',
@@ -152,14 +175,6 @@ function renderList(ctx, env, s, W, H, y) {
   });
   drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
     'add_new');
-  if (env.input.hit === 'add_new') {
-    s.mode = 'add';
-    s.addBuf = { name: '', phone: '', email: '', field: 0 };
-    s.searchFocus = null;
-    env.showKeyboard('text');
-    return;
-  }
-
   y += searchBoxH + GAP;
 
   if (_permState !== 'granted') {
@@ -178,24 +193,17 @@ function renderList(ctx, env, s, W, H, y) {
     env.timer(200);
     return;
   }
+  if (!_syncing) env.cancelTimers();
 
   if (_syncError) {
     ctx.setFont(FONT.small);
     ctx.fillText('Sync error: ' + _syncError, PAD, y);
     y += FONT.small + GAP;
+    drawButton(ctx, env, 'Retry', PAD, y, 140, FONT.body + PAD, 'retry');
+    y += FONT.body + PAD + GAP;
   }
 
-  var query = s.searchBuf.toLowerCase();
-  var filtered = [];
-  for (var i = 0; i < _contacts.length; i++) {
-    var c = _contacts[i];
-    if (!query || (c.name || '').toLowerCase().indexOf(query) >= 0) {
-      filtered.push(c);
-    }
-  }
-  filtered.sort(function(a, b) {
-    return (a.name || '') < (b.name || '') ? -1 : 1;
-  });
+  var filtered = filteredContacts(s);
 
   ctx.setFont(FONT.body);
   var nameMetrics = ctx.measureText('Mg');
@@ -207,7 +215,7 @@ function renderList(ctx, env, s, W, H, y) {
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
     centerText(ctx,
-      _contacts.length === 0 ? 'No contacts yet' : 'No matches',
+      _syncError ? 'Unable to load contacts' : (_contacts.length === 0 ? 'No contacts yet' : 'No matches'),
       y + 60, W);
     return;
   }
@@ -253,18 +261,22 @@ function renderList(ctx, env, s, W, H, y) {
   drawDisabledPagerArrow(ctx, env, pager.page, pager.totalPages,
                          PAD, y + listH, W - PAD * 2, pagerH);
 
-  if (env.input.hit && env.input.hit.indexOf('contact:') === 0) {
-    var idx = parseInt(env.input.hit.slice(8), 10);
-    var c = filtered[idx];
-    if (c) {
-      env.navigate('view.contact@full()', {
-        name: c.name,
-        phone: c.phone,
-        email: c.email || '',
-        rawId: c.rawId
-      });
+}
+
+function filteredContacts(s) {
+  var query = s.searchBuf.toLowerCase();
+  var filtered = [];
+  for (var i = 0; i < _contacts.length; i++) {
+    var c = _contacts[i];
+    if (!query || (c.name || '').toLowerCase().indexOf(query) >= 0) {
+      filtered.push(c);
     }
   }
+  filtered.sort(function(a, b) {
+    return (a.name || '') < (b.name || '') ? -1 : 1;
+  });
+
+  return filtered;
 }
 
 // Ghost of the arrow drawPageIndicator omits at the ends of a clamped pager.
@@ -296,9 +308,6 @@ function renderAdd(ctx, env, s, W, H, y) {
   var keys = ['name', 'phone', 'email'];
   var buf = s.addBuf;
 
-  if (env.input.key === 'Tab') {
-    buf.field = (buf.field + 1) % 3;
-  }
 
   y += GAP;
   ctx.setFont(FONT.title);
@@ -311,8 +320,6 @@ function renderAdd(ctx, env, s, W, H, y) {
   var fieldInputM = ctx.measureText('Mg');
   var boxH = fieldInputM.height + PAD;
   var fieldH = fieldLabelM.height + GAP + boxH + GAP;
-  var submitted = false;
-
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
     ctx.setFont(FONT.label);
@@ -320,6 +327,7 @@ function renderAdd(ctx, env, s, W, H, y) {
     var boxY = fy + fieldLabelM.height + GAP;
     ctx.setFont(FONT.body);
     var field = inputField(ctx, env, buf, keys[i], {
+      managed: true,
       id: 'field:' + i,
       focusKey: 'field',
       focusValue: i,
@@ -328,9 +336,7 @@ function renderAdd(ctx, env, s, W, H, y) {
       w: W - PAD * 2,
       h: boxH
     });
-    if (field.submitted) submitted = true;
   }
-  if (submitted && buf.name.trim()) { saveNewContact(env, s); return; }
 
   var saveY = y + fields.length * fieldH + GAP * 2;
   ctx.setFont(FONT.body);
@@ -340,9 +346,6 @@ function renderAdd(ctx, env, s, W, H, y) {
     Math.floor((W - saveW) / 2), saveY, saveW, saveH, 'save',
     { filled: !!buf.name.trim() });
 
-  if (env.input.hit === 'save' && buf.name.trim() && !_syncing) {
-    saveNewContact(env, s);
-  }
 
   if (_syncError) {
     ctx.setFont(FONT.small);
@@ -360,8 +363,9 @@ function saveNewContact(env, s) {
     phone: buf.phone.trim(),
     email: buf.email.trim()
   };
-  env.log('contacts: saving ' + JSON.stringify(payload));
-  contactsProvider.add(env, payload).then(function(rawId) {
+  var generation = _generation;
+  Promise.resolve().then(function() { return contactsProvider.add(env, payload); }).then(function(rawId) {
+    if (generation !== _generation) return;
     env.log('contacts: saved rawId=' + rawId);
     _syncing = false;
     s.mode = 'list';
@@ -371,6 +375,7 @@ function saveNewContact(env, s) {
     syncFromProvider(env);
     scheduleRerender(env);
   })['catch'](function(err) {
+    if (generation !== _generation) return;
     env.log('contacts: save failed: ' + err);
     _syncError = 'Save failed: ' + err;
     _syncing = false;

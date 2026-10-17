@@ -4,8 +4,13 @@ var android = require('./_android.js');
 var _callLog = null;
 var _loadingLog = false;
 
+// Hosts that only hand a dialled number to the system (iOS) have no call log.
+function hasCallLog(env) {
+  return !env.capabilities || !!env.capabilities.telephony;
+}
+
 function loadCallLog(env) {
-  if (_loadingLog) return;
+  if (_loadingLog || !hasCallLog(env)) return;
   _loadingLog = true;
   calllog.list(env, { limit: 30 }).then(function(calls) {
     _callLog = calls;
@@ -43,9 +48,9 @@ module.exports = {
       var input = env.input || {};
       var hit = input.hit;
       if (hit === 'tab_dialer') { s.mode = 'dialer'; return true; }
-      if (hit === 'tab_recent') { s.mode = 'recent'; if (!_callLog) loadCallLog(env); return true; }
+      if (hit === 'tab_recent' && hasCallLog(env)) { s.mode = 'recent'; if (!_callLog) loadCallLog(env); return true; }
 
-      if (s.mode === 'dialer') return dialerInput(env, s);
+      if (s.mode === 'dialer' || !hasCallLog(env)) return dialerInput(env, s);
       return recentInput(env, s);
     });
   },
@@ -59,6 +64,11 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'Phone');
     y += GAP;
+
+    if (!hasCallLog(env)) {
+      renderDialer(ctx, env, s, W, H, y + GAP);
+      return;
+    }
 
     // Tab bar
     var tabW = Math.floor((W - PAD * 2) / 2);

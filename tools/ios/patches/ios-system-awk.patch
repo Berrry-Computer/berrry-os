@@ -1,0 +1,125 @@
+--- a/awk-awk-35/src/main.c
++++ b/awk-awk-35/src/main.c
+@@ -28,6 +28,8 @@
+ #include <stdio.h>
+ #include <ctype.h>
+ #include <locale.h>
++#include <xlocale.h>
++#include <pthread.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <signal.h>
+@@ -162,15 +164,13 @@
+ 	}
+ }
+ 
+-int awk_main(int argc, char *argv[])
++static int berrry_awk_main(int argc, char *argv[])
+ {
+ 	const char *fs = NULL;
+ 	char *fn, *vn;
+     initializeVariables();
+ 
+-	setlocale(LC_CTYPE, "");
+-	setlocale(LC_COLLATE, "");
+-	setlocale(LC_NUMERIC, "C"); /* for parsing cmdline & prog */
++	/* The entry wrapper supplies a thread-local C locale. */
+ 	cmdname = argv[0];
+ 	if (argc == 1) {
+ 		fprintf(thread_stderr,
+@@ -179,17 +179,7 @@
+ 		exit(1);
+ 	}
+ 	Unix2003_compat = COMPAT_MODE("bin/awk", "unix2003");
+-#ifdef SA_SIGINFO
+-	{
+-		struct sigaction sa;
+-		sa.sa_sigaction = fpecatch;
+-		sa.sa_flags = SA_SIGINFO;
+-		sigemptyset(&sa.sa_mask);
+-		(void)sigaction(SIGFPE, &sa, NULL);
+-	}
+-#else
+-	(void)signal(SIGFPE, fpecatch);
+-#endif
++	/* Embedded commands must preserve the application signal handlers. */
+ 	/*signal(SIGSEGV, segvcatch); experiment */
+ 
+ 	/* Set and keep track of the random seed */
+@@ -273,7 +263,7 @@
+         envinit(environmentVariables(ios_currentPid()));
+ #endif
+ 	yyparse();
+-	setlocale(LC_NUMERIC, ""); /* back to whatever it is locally */
++
+ 	if (fs)
+ 		*FS = qstring(fs, '\0');
+ 	DPRINTF("errorflag=%d\n", errorflag);
+@@ -316,3 +306,22 @@
+ 	else
+ 		return NULL;
+ }
++
++/* Restore locale even when ios_exit terminates the command thread. */
++struct berrry_awk_locale { locale_t previous; locale_t current; };
++static void berrry_awk_restore_locale(void *opaque) {
++    struct berrry_awk_locale *state = opaque;
++    uselocale(state->previous);
++    freelocale(state->current);
++}
++int awk_main(int argc, char *argv[]) {
++    struct berrry_awk_locale state;
++    state.current = newlocale(LC_ALL_MASK, "C", NULL);
++    if (!state.current) return 1;
++    state.previous = uselocale(state.current);
++    int result;
++    pthread_cleanup_push(berrry_awk_restore_locale, &state);
++    result = berrry_awk_main(argc, argv);
++    pthread_cleanup_pop(1);
++    return result;
++}
+--- a/awk-awk-35/src/run.c
++++ b/awk-awk-35/src/run.c
+@@ -178,7 +178,7 @@
+ {
+ 
+ 	stdinit();
+-	execute(a);
++	if (setjmp(env) == 0) execute(a);
+ 	closeall(); // iOS: also frees frame and files. We can't free tmps.
+ 	// iOS additions: free everything.
+     // freeTree(a, 1); // Does not work anymore with "new" awk.
+@@ -257,15 +257,25 @@
+ }
+ 
+ 
++/* Host cancellation also covers CPU-only AWK loops. */
++#include <dlfcn.h>
++static int berrry_awk_cancelled(void) {
++    static __thread int (*cancelled)(void);
++    if (!cancelled) cancelled = (int (*)(void))dlsym(RTLD_DEFAULT, "berrry_command_cancelled");
++    return cancelled && cancelled();
++}
++
+ Cell *execute(Node *u)	/* execute a node of the parse tree */
+ {
+ 	Cell *(*proc)(Node **, int);
+ 	Cell *x;
+ 	Node *a;
+ 
++	if (berrry_awk_cancelled()) { errorflag = 130; longjmp(env, 1); }
+ 	if (u == NULL)
+ 		return(True);
+ 	for (a = u; ; a = a->nnext) {
++		if (berrry_awk_cancelled()) { errorflag = 130; longjmp(env, 1); }
+ 		curnode = a;
+ 		if (isvalue(a)) {
+ 			x = (Cell *) (a->narg[0]);
+@@ -316,6 +326,7 @@
+ 			tempfree(x);
+ 		}
+   ex:
++	if (berrry_awk_cancelled()) return(True);
+ 	if (setjmp(env) != 0)	/* handles exit within END */
+ 		goto ex1;
+ 	if (a[2]) {		/* END */

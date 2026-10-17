@@ -31,7 +31,7 @@ function _agentUuid() {
 // app.claude._launchSession: embedded children never receive onInput, so the
 // home screen (the nav-top onInput owner) has to act on the child's hit zones.
 function _launchAgentSession(env, sessionId, prompt, provider) {
-  provider = provider || 'claude';
+  provider = provider || _agents.defaultProvider(env);
   var action = sessionId ? 'resume' : 'new';
   var id = sessionId || (provider === 'claude' ? _agentUuid() : '');
   env.fs.write(_AGENT_HANDOFF, JSON.stringify({
@@ -39,7 +39,7 @@ function _launchAgentSession(env, sessionId, prompt, provider) {
     action: action,
     sessionId: id,
     prompt: prompt || '',
-    cwd: _agents.agentCwd(env, provider) || '/storage/emulated/0/berry-os',
+    cwd: _agents.agentCwd(env, provider),
     ts: Date.now()
   }));
   env.navigate('app.terminal@full()');
@@ -69,6 +69,10 @@ function _pruneRecent(s, apps) {
 }
 
 var _capLabels = {
+  callHandoff: 'system dialer',
+  messageHandoff: 'system messages',
+  networkStatus: 'network status',
+  volumeStatus: 'volume status',
   audio: 'audio output',
   audioCapture: 'microphone input',
   browser: 'browser runtime',
@@ -360,11 +364,11 @@ module.exports = {
     if (!s.recent) s.recent = [];
     s.apps = [
       // Communication
-      { spec: 'app.phone@full()', label: 'Phone', requires: ['telephony'] },
+      { spec: 'app.phone@full()', label: 'Phone', requires: ['callHandoff'] },
       { spec: 'app.voicemail@full()', label: 'Voicemail', requires: ['telephony'] },
-      { spec: 'app.sms@full()', label: 'SMS', requires: ['sms'] },
+      { spec: 'app.sms@full()', label: 'SMS', requires: ['messageHandoff'] },
       { spec: 'app.contacts@full()', label: 'Contacts', requires: ['contactsProvider'] },
-      { spec: 'app.email@full()', label: 'Email', requires: ['emailAccount'] },
+      { spec: 'app.email@full()', label: 'Email', requires: ['network'] },
       // Productivity
       { spec: 'app.digest@full()', label: 'Digest' },
       { spec: 'app.todo@full()', label: 'Todo' },
@@ -401,12 +405,12 @@ module.exports = {
       { spec: 'app.converter@full()', label: 'Convert' },
       { spec: 'app.grill@full()', label: 'Grill' },
       // System
-      { spec: 'app.sound@full()', label: 'Sound', requires: ['audio'] },
-      { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['wifiControl'] },
+      { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
+      { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['networkStatus'] },
       { spec: 'app.settings@full()', label: 'Settings' },
       { spec: 'app.jobs@full()', label: 'Jobs', dev: false },
       { spec: 'app.sysinfo@full()', label: 'System' },
-      { spec: 'app.terminal@full()', label: 'Terminal', requires: ['pty'] },
+      { spec: 'app.terminal@full()', label: 'Terminal', requires: ['terminal'] },
       // Games
       { spec: 'app.roguelike@full()', label: 'Rogue' },
       { spec: 'app.wordchain@full()', label: 'Words' },
@@ -512,38 +516,30 @@ module.exports = {
       return false;
     }
 
-    // Embedded agent panel (page -1) taps: the child app.claude registers these
-    // zones but never gets onInput, so resume/new is dispatched here.
-    if (input.hit && input.hit.indexOf('sess:') === 0) {
-      var rowKey = input.hit.slice(5);
-      var ci = rowKey.indexOf(':');
-      if (ci > 0) {
-        _launchAgentSession(env, rowKey.slice(ci + 1), '', rowKey.slice(0, ci));
-        return true;
-      }
-      return false;
-    }
-    if (input.hit === 'new_agent') {
-      _launchAgentSession(env, '', s.agentQuery || '', 'claude');
-      s.agentQuery = '';
+    // The launcher receives panel taps; the child owns prompt and resume state.
+    // Deliver the action with the next child render instead of launching with
+    // the legacy parent query (which is empty on focus-aware hosts).
+    if (input.hit === 'new_agent' || input.hit === 'agent_setup' ||
+        (input.hit && input.hit.indexOf('sess:') === 0)) {
+      s.agentPanelAction = input.hit;
       return true;
     }
 
-    // Prompt typing on the agent page. The embedded panel draws the field but
-    // can't receive keys (no onInput), so we drive its query here and pass it
-    // down via params. Enter launches a new session with the typed prompt.
-    if ((s.page || 0) === -1) {
+    // Legacy hosts without focus routing need parent-owned prompt input.
+    // Modern hosts deliver keys to the embedded panel directly.
+    if ((s.page || 0) === -1 && !env.hasFocus) {
       var beforeQ = s.agentQuery || '';
       var res = fieldInput(env, s, 'agentQuery', {
-        id: 'search', focused: true, multiline: true,
+        id: 'search', focused: true, multiline: true, submitOnEnter: true,
         placeholder: 'Type prompt + Enter, or search'
       });
       if (res.submitted) {
-        _launchAgentSession(env, '', s.agentQuery || '', 'claude');
+        _launchAgentSession(env, '', s.agentQuery || '', _agents.defaultProvider(env));
         s.agentQuery = '';
         return true;
       }
-      if ((s.agentQuery || '') !== beforeQ) return true;
+      if ((s.agentQuery || '') !== beforeQ || res.repaint) return true;
+      if (input.key === 'ArrowUp' || input.key === 'ArrowDown' || input.key === 'ArrowLeft' || input.key === 'ArrowRight') return true;
     }
 
     // System Back / Escape at the nav root: background the task like a normal
@@ -778,10 +774,16 @@ module.exports = {
   },
 
   _renderClaude: function(ctx, env, y, h) {
-    // Embedded children never get onInput, so we own the query and pass it down;
-    // the panel mirrors params.q into its state for filtering + field display.
+    // Focus-aware hosts deliver input to the child, which owns its prompt.
+    // Legacy hosts need the parent-owned query mirrored into the panel.
+    var params = env.hasFocus ? {} : { q: env.state.agentQuery || '' };
+    if (env.state.agentPanelAction) {
+      params.panelAction = env.state.agentPanelAction;
+      env.state.agentPanelAction = null;
+      if (!env.hasFocus && params.panelAction === 'new_agent') env.state.agentQuery = '';
+    }
     env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true,
-      params: { q: env.state.agentQuery || '' } });
+      params: params });
   },
 
   // Page 0 is the daily digest: today's remaining events + open tasks, with a

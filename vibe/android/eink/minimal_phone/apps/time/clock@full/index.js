@@ -5,6 +5,29 @@ var jobs = require('./_jobs.js');
 var TIMER_ALARM_ID = 9001;
 
 var TABS = ['Clock', 'Alarm', 'Timer'];
+var nativeAlarmGeneration = 0, nativeAlarmBusy = false, alarmDigits = '';
+function nativeClockAlert(env, method, args) {
+  var generation = nativeAlarmGeneration;
+  env.alarms[method](args).then(function() {
+    if (generation === nativeAlarmGeneration) env.state.nativeAlarmError = null;
+  }, function(error) {
+    if (generation === nativeAlarmGeneration) env.state.nativeAlarmError = String(error);
+  });
+}
+function nativeAlarmChange(env, method, args, after) {
+  if (nativeAlarmBusy) return;
+  nativeAlarmBusy = true; env.state.nativeAlarmError = null;
+  var generation = nativeAlarmGeneration;
+  env.alarms[method](args || {}).then(function(alarms) {
+    if (generation !== nativeAlarmGeneration) return;
+    nativeAlarmBusy = false; env.state.alarms = alarms;
+    if (after) after();
+  }, function(error) {
+    if (generation !== nativeAlarmGeneration) return;
+    nativeAlarmBusy = false; env.state.nativeAlarmError = String(error);
+  });
+}
+
 
 function fitFont(ctx, text, maxSize, minSize, maxW) {
   var size = maxSize;
@@ -203,7 +226,8 @@ function timerStart(env, s, secsLeft) {
     detail: formatSec(secsLeft), progress: null, state: 'running', wake: false,
     owner: 'app.clock@full()', meta: { endsAt: s.timerEndsAt }
   });
-  android.scheduleAlarmAt(env, TIMER_ALARM_ID, s.timerEndsAt, 'timer');
+  if (env.alarms) nativeClockAlert(env, 'scheduleAt', {tag:'timer', at:s.timerEndsAt});
+  else android.scheduleAlarmAt(env, TIMER_ALARM_ID, s.timerEndsAt, 'timer');
   env.timer(1000);
 }
 
@@ -215,7 +239,8 @@ function timerStop(env, s, keepRemaining) {
   s.timerEndsAt = null;
   s.timerLastTick = null;
   jobs.remove(env, 'timer');
-  android.cancelAlarmAt(env, TIMER_ALARM_ID);
+  if (env.alarms) nativeClockAlert(env, 'cancelAt', {tag:'timer'});
+  else android.cancelAlarmAt(env, TIMER_ALARM_ID);
   env.cancelTimers();
 }
 
@@ -536,6 +561,16 @@ function renderAlarm(ctx, env, y) {
     }
     y += GAP;
 
+    var stepH = uiTouchSize(env, 44, {min:44,max:64});
+    var stepW = (digitW - GAP) / 2;
+    ctx.setFont(FONT.body);
+    drawClockButton(ctx, env, '-', startX, y, stepW, stepH, 'ahour_down');
+    drawClockButton(ctx, env, '+', startX+stepW+GAP, y, stepW, stepH, 'ahour_up');
+    var minX = startX+digitW+colonW;
+    drawClockButton(ctx, env, '-', minX, y, stepW, stepH, 'amin_down');
+    drawClockButton(ctx, env, '+', minX+stepW+GAP, y, stepW, stepH, 'amin_up');
+    y += stepH + GAP;
+
     // Label field (reset font — the digit boxes left it at jumbo)
     var lblH = uiTouchSize(env, 64, { min: 60, max: 86 });
     ctx.setFont(FONT.body);
@@ -705,7 +740,9 @@ function renderTimer(ctx, env, y) {
     var blockH = dispM0.height + GAP * 2 + FONT.small + GAP * 4 + presetH
       + (hasPips ? (GAP * 3 + 10 + GAP + FONT.small) : 0);
     var availH = (btnY - GAP) - y;
-    var dy = y + Math.max(GAP * 4, Math.floor((availH - blockH) * 0.45));
+    var keyH = Math.min(uiTouchSize(env, 60, {min:48,max:80}), Math.max(36, (availH - blockH - GAP*6) / 4));
+    blockH += keyH*4 + GAP*5;
+    var dy = y + Math.max(GAP, Math.floor((availH - blockH) * 0.45));
 
     fitFont(ctx, disp, FONT.jumbo, FONT.heading, W - PAD * 2 - uiTouchSize(env, 64, { min: 56, max: 82 }));
     if (!hasDigits) ctx.setAlpha(0.35);   // dim the 00:00 placeholder
@@ -738,9 +775,16 @@ function renderTimer(ctx, env, y) {
       drawClockButton(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, presetH, 'tpreset_' + pr, {});
     }
 
+    var keyY = presetY + presetH + GAP * 2;
+    var keyW = (W - PAD*2 - GAP*2) / 3;
+    var keys = ['1','2','3','4','5','6','7','8','9','Clear','0','Del'];
+    for (var ki=0;ki<keys.length;ki++) {
+      drawClockButton(ctx, env, keys[ki], PAD+(ki%3)*(keyW+GAP), keyY+Math.floor(ki/3)*(keyH+GAP), keyW, keyH, 'timer_key_'+keys[ki]);
+    }
+
     // Focus tally — completed timers today, as filled pips (Pomodoro, folded in)
     if (s.sessionsDone > 0) {
-      var pipsY = presetY + presetH + GAP * 3;
+      var pipsY = keyY + 4*(keyH+GAP) + GAP;
       var n = Math.min(s.sessionsDone, 12);
       var pipGap = 18, pipR = 5;
       var rowW = (n - 1) * pipGap;
@@ -781,6 +825,7 @@ function checkAlarms(env) {
     var today = now.getDay();
     for (var i = 0; i < s.alarms.length; i++) {
       var a = s.alarms[i];
+      if (env.alarms && a.nextFire && a.nextFire*1000 > Date.now()) continue;
       if (!a.enabled || pad2(a.hour) + ':' + pad2(a.minute) !== key) continue;
       var days = alarmDays(a);
       if (days.length && days.indexOf(today) === -1) continue;
@@ -843,6 +888,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    nativeAlarmGeneration++; nativeAlarmBusy = false; alarmDigits = '';
     initState(env, {
       tab: 0,
       hour24: true,
@@ -896,8 +942,9 @@ module.exports = {
       if (a.id == null) a.id = s.alarmNextId++;
       if (a.label == null) a.label = '';
       if (a.repeat == null) a.repeat = 'daily';   // pre-repeat alarms were daily
-      if (a.enabled) android.scheduleAlarm(env, a.id, a.hour, a.minute, alarmDays(a));
+      if (a.enabled && !env.alarms) android.scheduleAlarm(env, a.id, a.hour, a.minute, alarmDays(a));
     }
+    if (env.alarms) nativeAlarmChange(env, 'list', {legacy:s.alarms});
   },
 
   // Input is handled here; the render*() helpers are draw-only. Every control
@@ -972,6 +1019,10 @@ module.exports = {
         var h = parseInt(s.alarmEditH, 10);
         var m = parseInt(s.alarmEditM, 10);
         if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+          if (env.alarms) {
+            nativeAlarmChange(env, 'add', {hour:h, minute:m, label:(s.alarmLabel || '').trim(), repeat:s.alarmRepeat || 'daily'}, function() { s.alarmAdding = false; });
+            return true;
+          }
           var id = s.alarmNextId++;
           var al = { id: id, hour: h, minute: m, enabled: true,
                      label: (s.alarmLabel || '').trim(), repeat: s.alarmRepeat || 'daily' };
@@ -984,10 +1035,11 @@ module.exports = {
       }
 
       // Focus routing: tap a field; Tab cycles hour -> min -> label.
-      if (hit === 'afield_hour') { s.alarmEditField = 'hour'; return true; }
-      if (hit === 'afield_min') { s.alarmEditField = 'min'; return true; }
+      if (hit === 'afield_hour') { alarmDigits = ''; s.alarmEditField = 'hour'; return true; }
+      if (hit === 'afield_min') { alarmDigits = ''; s.alarmEditField = 'min'; return true; }
       if (hit === 'afield_label') { s.alarmEditField = 'label'; return true; }
       if (input.key === 'Tab') {
+        alarmDigits = '';
         s.alarmEditField = s.alarmEditField === 'hour' ? 'min'
           : (s.alarmEditField === 'min' ? 'label' : 'hour');
         return true;
@@ -996,6 +1048,13 @@ module.exports = {
         if (hit === 'arep_' + REPEAT_OPTS[rp].key) { s.alarmRepeat = REPEAT_OPTS[rp].key; return true; }
       }
 
+      if (hit === 'ahour_up' || hit === 'ahour_down' || hit === 'amin_up' || hit === 'amin_down') {
+        alarmDigits = '';
+        var hour = hit.indexOf('ahour_') === 0, up = hit.slice(-2) === 'up';
+        s.alarmEditField = hour ? 'hour' : 'min';
+        var key = hour ? 'alarmEditH' : 'alarmEditM', limit = hour ? 24 : 60;
+        s[key] = pad2((parseInt(s[key], 10) + (up ? 1 : limit - 1)) % limit); return true;
+      }
       if (s.alarmEditField === 'label') {
         var lf = fieldInput(env, s, 'alarmLabel', {
           id: 'afield_label', focusKey: 'alarmEditField', focusValue: 'label', maxLen: 24
@@ -1004,18 +1063,17 @@ module.exports = {
       }
 
       // Hour/minute digit entry.
-      if (input.text && input.text >= '0' && input.text <= '9') {
-        var digit = input.text;
-        if (s.alarmEditField === 'hour') {
-          var nh = s.alarmEditH.length >= 2 ? digit : s.alarmEditH + digit;
-          s.alarmEditH = parseInt(nh, 10) <= 23 ? (nh.length >= 2 ? nh : '0' + nh) : '0' + digit;
-        } else {
-          var nm = s.alarmEditM.length >= 2 ? digit : s.alarmEditM + digit;
-          s.alarmEditM = parseInt(nm, 10) <= 59 ? (nm.length >= 2 ? nm : '0' + nm) : '0' + digit;
+      if (input.text && /^\d+$/.test(input.text)) {
+        for (var d=0;d<input.text.length;d++) {
+          alarmDigits = alarmDigits.length >= 2 ? input.text[d] : alarmDigits + input.text[d];
+          var limit = s.alarmEditField === 'hour' ? 23 : 59;
+          if (parseInt(alarmDigits,10) > limit) alarmDigits = input.text[d];
+          s[s.alarmEditField === 'hour' ? 'alarmEditH' : 'alarmEditM'] = pad2(parseInt(alarmDigits,10));
         }
         return true;
       }
       if (input.key === 'Backspace') {
+        alarmDigits = '';
         if (s.alarmEditField === 'hour') s.alarmEditH = '00';
         else s.alarmEditM = '00';
         return true;
@@ -1026,6 +1084,7 @@ module.exports = {
     // List mode
     if (hit === 'add_alarm' || input.text === '+') {
       s.alarmAdding = true;
+      alarmDigits = '';
       s.alarmEditH = '08';
       s.alarmEditM = '00';
       s.alarmEditField = 'hour';
@@ -1037,6 +1096,7 @@ module.exports = {
       var ti = parseInt(hit.slice(8), 10);
       var at = s.alarms[ti];
       if (!at) return false;
+      if (env.alarms) { nativeAlarmChange(env, 'toggle', {id:at.id, enabled:!at.enabled}); return true; }
       at.enabled = !at.enabled;
       if (at.enabled) android.scheduleAlarm(env, at.id, at.hour, at.minute, alarmDays(at));
       else android.cancelAlarm(env, at.id);
@@ -1045,6 +1105,7 @@ module.exports = {
     if (hit && hit.indexOf('adel_') === 0) {
       var di = parseInt(hit.slice(5), 10);
       if (!s.alarms[di]) return false;
+      if (env.alarms) { nativeAlarmChange(env, 'remove', {id:s.alarms[di].id}); return true; }
       android.cancelAlarm(env, s.alarms[di].id);
       s.alarms.splice(di, 1);
       return true;
@@ -1082,6 +1143,13 @@ module.exports = {
       s.timerRemaining = 0;
       return true;
     }
+    if (hit && hit.indexOf('timer_key_') === 0 && !s.timerRunning && !s.timerRemaining) {
+      var digit = hit.slice(10);
+      if (digit === 'Clear') s.timerDigits = '';
+      else if (digit === 'Del') s.timerDigits = (s.timerDigits || '').slice(0,-1);
+      else if (/^\d$/.test(digit) && (s.timerDigits || '').length < 6) s.timerDigits = (s.timerDigits || '') + digit;
+      return true;
+    }
     if (hit === 'timer_bs') { s.timerDigits = (s.timerDigits || '').slice(0, -1); return true; }
 
     // Microwave digit entry (only when idle).
@@ -1109,16 +1177,19 @@ module.exports = {
     var s = env.state;
     var input = env.input || {};
     var a = s.alarmRinging;
+    if (env.haptics && (input.hit === 'alarm_snooze' || input.hit === 'alarm_dismiss' || input.key === 'Escape' || input.key === 'Enter')) env.haptics.stop();
     if (input.hit === 'alarm_snooze' && !(a && a.timer)) {
       s.snoozeAlarm = a;
       s.snoozeAt = Date.now() + 5 * 60 * 1000;
+      if (env.alarms) nativeClockAlert(env, 'scheduleAt', {tag:'snooze', at:s.snoozeAt});
       s.alarmRinging = null;
       android.clearAlarmMode(env); // let the device re-lock until snooze re-fires
       return true;
     }
     if (input.hit === 'alarm_dismiss' || input.key === 'Escape' || input.key === 'Enter') {
       // A 'once' alarm is already switched off; drop any stale OS alarm.
-      if (a && a.repeat === 'once' && a.id != null) android.cancelAlarm(env, a.id);
+      if (env.alarms) nativeClockAlert(env, 'cancelAt', {tag:a && a.timer ? 'timer' : 'snooze'});
+      else if (a && a.repeat === 'once' && a.id != null) android.cancelAlarm(env, a.id);
       s.alarmRinging = null;
       s.snoozeAt = null;
       s.snoozeAlarm = null;
@@ -1133,6 +1204,15 @@ module.exports = {
 
   render(ctx, env) {
     var s = env.state;
+    var notification = env.alarms && env.alarms.consumeNotification && env.alarms.consumeNotification();
+    if (notification) {
+      s.alarmAdding = false; s.addingZone = false;
+      s.tab = notification.kind === 'timer' ? 2 : 1;
+      if (notification.kind === 'alarm') {
+        s.alarmRinging = {id:notification.id, hour:notification.hour, minute:notification.minute, label:notification.label, repeat:notification.repeat};
+        s.alarmRingBuzzAt = 0;
+      }
+    }
 
     // Baseline wake so alarms can fire from any tab. A running timer wants a
     // 1s tick; otherwise wake on the next minute boundary. Tab handlers may
@@ -1177,6 +1257,13 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawTabBar(ctx, env, s.tab, s.timerRunning);
+    if (env.alarms && (s.tab !== 0 || s.nativeAlarmError)) {
+      ctx.setFont(FONT.small);
+      var imported = s.alarms.some(function(a) { return a.imported; });
+      var notice = s.nativeAlarmError || (nativeAlarmBusy ? 'Saving/loading alarms...' : imported ? 'Imported alarms are off; enable to schedule' : 'Alerts follow iOS notification settings');
+      centerText(ctx, truncateText(ctx, notice, env.w - PAD*2), y+GAP, env.w);
+      y += FONT.small + GAP*2;
+    }
 
     if (s.tab === 0) renderClock(ctx, env, y);
     else if (s.tab === 1) renderAlarm(ctx, env, y);
@@ -1184,6 +1271,8 @@ module.exports = {
   },
 
   destroy(env) {
+    if (env.haptics) env.haptics.stop();
+    nativeAlarmGeneration++; nativeAlarmBusy = false;
     env.cancelTimers();
   }
 };

@@ -1,7 +1,16 @@
 #import <UIKit/UIKit.h>
 #import "Runtime.h"
+#import "NativeServices.h"
+#import "CommandJS.h"
+#import "MapTestFixture.h"
+#import "KeyboardInput.h"
 
 @interface BerrryView : UIView
+@property(nonatomic,strong) BerrryNativeServices *nativeServices;
+@property(nonatomic,strong) BerrryKeyboardInput *keyboardInput;
+@property(nonatomic) BOOL keyboardRequested;
+@property(nonatomic,copy) NSString *keyboardMode;
+@property(nonatomic,copy) NSString *keyboardContext;
 @property(nonatomic) int pixelWidth;
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) BOOL ready;
@@ -16,8 +25,37 @@
         self.multipleTouchEnabled = NO;
         self.contentMode = UIViewContentModeRedraw;
         self.accessibilityLabel = @"Berrry OS";
+        self.keyboardInput = [[BerrryKeyboardInput alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+        __weak typeof(self) weak = self;
+        self.keyboardInput.keyHandler = ^(NSString *key, NSString *text) {
+            if (!weak.ready) return;
+            berrry_key(key.UTF8String, text.UTF8String);
+            [weak setNeedsDisplay];
+        };
+        [self addSubview:self.keyboardInput];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardFrame:) name:UIKeyboardWillChangeFrameNotification object:nil];
     }
     return self;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; [self.displayLink invalidate]; }
+- (void)keyboardFrame:(NSNotification *)notification {
+    CGRect screen = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect frame = [self convertRect:screen fromView:nil];
+    CGRect overlap = CGRectIntersection(self.bounds, frame);
+    // A floating iPad keyboard does not reserve the bottom of the canvas.
+    BOOL docked = !CGRectIsNull(overlap) && CGRectGetMaxY(overlap) >= CGRectGetMaxY(self.bounds)-1 && overlap.size.width >= self.bounds.size.width*.8;
+    berrry_set_keyboard_inset(docked ? (int)lround(overlap.size.height*self.contentScaleFactor) : 0);
+}
+- (void)syncKeyboard {
+    NSString *context = [NSString stringWithFormat:@"%s\n%s", berrry_route(), berrry_keyboard_owner()];
+    if (![context isEqual:self.keyboardContext]) [self.keyboardInput cancelComposition];
+    self.keyboardContext = context;
+    BOOL wanted = berrry_native_keyboard_visible();
+    NSString *mode = [NSString stringWithUTF8String:berrry_native_keyboard_mode()];
+    // Do not steal focus back from native overlays or a system picker each tick.
+    if (wanted && (!self.keyboardRequested || ![mode isEqual:self.keyboardMode])) [self.keyboardInput showMode:mode];
+    else if (!wanted && self.keyboardInput.isFirstResponder) { [self.keyboardInput resignFirstResponder]; [self becomeFirstResponder]; }
+    self.keyboardRequested = wanted; self.keyboardMode = mode;
 }
 - (NSArray *)accessibilityElements {
     NSMutableString *signature = [NSMutableString string];
@@ -26,6 +64,8 @@
         const char *name = berrry_zone(i, &x, &y, &w, &h);
         [signature appendFormat:@"%s:%d,%d,%d,%d;", name, x, y, w, h];
     }
+    // Native overlays have their own accessibility tree and visibility.
+    for (UIView *view in self.subviews) [signature appendFormat:@"overlay:%p:%d;", view, view.hidden];
     if ([signature isEqualToString:self.zoneSignature]) return self.zoneElements;
     self.zoneSignature = signature;
     NSMutableArray *elements = [NSMutableArray array];
@@ -41,22 +81,48 @@
             w*self.bounds.size.width/self.pixelWidth, h*self.bounds.size.height/self.pixelHeight);
         [elements addObject:element];
     }
+    for (UIView *view in self.subviews) if (!view.hidden) [elements addObject:view];
     self.zoneElements = elements;
     return elements;
 }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (self.ready || self.bounds.size.width < 1) return;
+    if (!self.window || self.bounds.size.width < 1 || self.bounds.size.height < 1) return;
     CGFloat scale = self.window.screen.scale;
+    int width = (int)lround(self.bounds.size.width * scale);
+    int height = (int)lround(self.bounds.size.height * scale);
+    if (self.ready) {
+        if (width == self.pixelWidth && height == self.pixelHeight && scale == self.contentScaleFactor) return;
+        CGFloat oldScale = self.contentScaleFactor;
+        self.contentScaleFactor = scale;
+        if (berrry_resize(width, height, scale) != 0) { self.contentScaleFactor = oldScale; return; }
+        self.pixelWidth = width; self.pixelHeight = height;
+        self.contentScaleFactor = scale;
+        self.zoneSignature = nil;
+        [self setNeedsDisplay];
+        return;
+    }
     self.contentScaleFactor = scale;
-    self.pixelWidth = (int)lround(self.bounds.size.width * scale);
-    self.pixelHeight = (int)lround(self.bounds.size.height * scale);
+    self.pixelWidth = width;
+    self.pixelHeight = height;
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
 #if DEBUG
     // UI tests keep their own data without resetting the installed app.
     NSString *testRun = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"];
     if (testRun && [[NSUUID alloc] initWithUUIDString:testRun]) {
+        if ([NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_FIXTURE"] isEqual:@"1"]) {
+            // Four seconds of silent 8 kHz PCM for real decoder/UI tests.
+            const unsigned char header[] = {'R','I','F','F',36,250,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,'d','a','t','a',0,250,0,0};
+            NSMutableData *wav = [NSMutableData dataWithBytes:header length:sizeof(header)];
+            [wav increaseLengthBy:64000];
+            [wav writeToFile:[documents stringByAppendingPathComponent:[NSString stringWithFormat:@"Audio-%@.wav", testRun]] atomically:YES];
+            [wav writeToFile:[documents stringByAppendingPathComponent:[NSString stringWithFormat:@"Audio-%@-second.wav", testRun]] atomically:YES];
+        }
+        if ([NSProcessInfo.processInfo.environment[@"BERRRY_DOCUMENT_FIXTURE"] isEqual:@"1"]) {
+            NSString *fixture = [documents stringByAppendingPathComponent:[NSString stringWithFormat:@"Transfer-%@.txt", testRun]];
+            [@"Berrry document transfer fixture\n" writeToFile:fixture atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
         documents = [documents stringByAppendingPathComponent:[@"TestRuns" stringByAppendingPathComponent:testRun]];
     }
 #endif
@@ -64,6 +130,18 @@
         [[NSFileManager defaultManager] createDirectoryAtPath:[documents stringByAppendingPathComponent:dir]
             withIntermediateDirectories:YES attributes:nil error:nil];
     }
+    BerrryRegisterJSCommand();
+    BerrryInstallMapTestFixture();
+    self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
+    __weak BerrryNativeServices *services = self.nativeServices;
+    berrry_set_native_handler(^id(NSString *operation, NSArray *arguments) {
+        return [services perform:operation arguments:arguments];
+    });
+    berrry_set_native_request_handler(^(NSString *operation, NSArray *arguments, void (^completion)(NSDictionary *)) {
+        if (services) [services request:operation arguments:arguments completion:completion];
+        else completion(@{@"error":@"Native services unavailable"});
+    });
+    berrry_enable_native_keyboard();
     self.ready = berrry_start(NSBundle.mainBundle.resourcePath.UTF8String,
         documents.UTF8String, self.pixelWidth, self.pixelHeight, scale) == 0;
     if (!self.ready) {
@@ -81,6 +159,7 @@
 }
 - (void)tick:(CADisplayLink *)link {
     if (berrry_tick()) [self setNeedsDisplay];
+    [self syncKeyboard];
 }
 - (void)drawRect:(CGRect)rect {
     if (!self.ready) return;
@@ -99,6 +178,10 @@
 }
 - (void)touches:(NSSet<UITouch *> *)touches phase:(int)phase {
     if (!self.ready) return;
+    // Resolve the native buffer before a tap can move the runtime's caret,
+    // switch a field/tab, navigate, or launch a command with the current prompt.
+    if (phase == 0) [self.keyboardInput cancelComposition];
+    if (phase == 2 && !self.keyboardInput.isFirstResponder) self.keyboardRequested = NO;
     CGPoint point = [touches.anyObject locationInView:self];
     berrry_touch(phase, point.x*self.pixelWidth/self.bounds.size.width, point.y*self.pixelHeight/self.bounds.size.height);
     [self setNeedsDisplay];
@@ -108,24 +191,18 @@
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:2]; }
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:3]; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    BOOL handled = NO;
+    NSMutableSet *unhandled = [presses mutableCopy];
     for (UIPress *press in presses) {
         UIKey *key = press.key;
         if (!key) continue;
-        NSString *name = key.charactersIgnoringModifiers;
-        switch (key.keyCode) {
-            case UIKeyboardHIDUsageKeyboardEscape: name = @"Escape"; break;
-            case UIKeyboardHIDUsageKeyboardReturnOrEnter: name = @"Enter"; break;
-            case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: name = @"Backspace"; break;
-            case UIKeyboardHIDUsageKeyboardLeftArrow: name = @"ArrowLeft"; break;
-            case UIKeyboardHIDUsageKeyboardRightArrow: name = @"ArrowRight"; break;
-            case UIKeyboardHIDUsageKeyboardUpArrow: name = @"ArrowUp"; break;
-            case UIKeyboardHIDUsageKeyboardDownArrow: name = @"ArrowDown"; break;
-            default: break;
-        }
-        handled |= berrry_key(name.UTF8String, key.characters.UTF8String);
+        NSString *special = [BerrryKeyboardInput specialKeyForCode:key.keyCode characters:key.charactersIgnoringModifiers modifiers:key.modifierFlags];
+        NSString *name = special ?: key.charactersIgnoringModifiers;
+        NSString *text = special ? @"" : key.characters;
+        if (!name.length && !text.length) continue;
+        if (berrry_key(name.UTF8String, text.UTF8String)) [unhandled removeObject:press];
     }
-    if (handled) [self setNeedsDisplay]; else [super pressesBegan:presses withEvent:event];
+    if (unhandled.count != presses.count) [self setNeedsDisplay];
+    if (unhandled.count) [super pressesBegan:unhandled withEvent:event];
 }
 @end
 @interface BerrryController : UIViewController
