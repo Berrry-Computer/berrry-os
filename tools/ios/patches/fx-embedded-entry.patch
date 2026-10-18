@@ -1,6 +1,6 @@
 --- a/build.zig
 +++ b/build.zig
-@@ -67,6 +67,16 @@
+@@ -67,6 +67,19 @@
      exe.root_module.addImport("build_options", build_options.createModule());
  
      b.installArtifact(exe);
@@ -11,6 +11,9 @@
 +        .root_module = exe.root_module,
 +    });
 +    embedded.install_name = "@rpath/FxEmbedded.framework/FxEmbedded";
++    // Leave room after the load commands: Xcode adds LC_CODE_SIGNATURE when
++    // it signs the embedded framework, which would otherwise overwrite __text.
++    embedded.headerpad_max_install_names = true;
 +    const embedded_install = b.addInstallArtifact(embedded, .{});
 +    const embedded_step = b.step("fx-embedded", "Build experimental embedded C entry point");
 +    embedded_step.dependOn(&embedded_install.step);

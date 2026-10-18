@@ -13,6 +13,26 @@ bash "$ROOT/tools/ios/probe-fx-native.sh" "$FX_MODE"
 FX_FRAMEWORK="$ROOT/build/ios-fx-products/Debug-$FX_SDK/FxEmbedded.framework"
 mkdir -p "$FX_FRAMEWORK"
 cp "$ROOT/build/ios-fx-native-probe/lib/libfx-embedded.dylib" "$FX_FRAMEWORK/FxEmbedded"
+# Xcode re-signs the framework by inserting LC_CODE_SIGNATURE (16 bytes) after
+# the load commands; with no header padding that write lands on __text and the
+# first Fx call dies with SIGILL on hardware.
+python3 - "$FX_FRAMEWORK/FxEmbedded" <<'PY'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+ncmds, sizeofcmds = struct.unpack_from('<II', data, 16)
+end, first, off = 32 + sizeofcmds, len(data), 32
+for _ in range(ncmds):
+    cmd, size = struct.unpack_from('<II', data, off)
+    if cmd == 0x19:  # LC_SEGMENT_64
+        for i in range(struct.unpack_from('<I', data, off + 64)[0]):
+            sect = off + 72 + i * 80
+            start = struct.unpack_from('<I', data, sect + 48)[0]
+            if start:  # zerofill sections have no file offset
+                first = min(first, start)
+    off += size
+if first - end < 16:
+    sys.exit(f'FxEmbedded has {first - end} bytes of header padding; codesign would corrupt __text')
+PY
 git -C "$ROOT/tools/kindle/artifacts/fx-src" show 14f00f6be246789496f987317cc5af28b81aad16:LICENSE > "$FX_FRAMEWORK/LICENSE.txt"
 for symbol in berrry_fx_run berrry_fx_run_cancellable berrry_fx_cancel_ask berrry_fx_interrupt_probe berrry_fx_network_probe berrry_fx_connect_probe berrry_fx_unix_connect_probe; do
   nm -gU "$FX_FRAMEWORK/FxEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null

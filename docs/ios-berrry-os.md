@@ -1207,6 +1207,30 @@ A bare `xcodebuild ... test` does not restage widget JS: the bundle copies
 pulling widget changes, run its rsync line (or the whole script) first, or the
 test runs against the old widget tree.
 
+The first iPad UI run then killed the app the moment the Agent panel opened Fx
+(`testAgentLaunchesBundledFx`, `testBusyAgentLaunchCanRetry`): SIGILL at
+FxEmbedded+0x698 on the embedded-agent thread (pulled with `pymobiledevice3
+crash pull`). For `aarch64-ios`, zig links the dylib with no signature slot and
+no header padding: `__text` starts right after the load commands. Xcode's
+codesign inserts a 16-byte LC_CODE_SIGNATURE there, which overwrites the first
+instruction with `udf`. The simulator target gets a zig ad-hoc signature slot
+that codesign reuses, so it never showed. `fx-embedded-entry.patch` now sets
+`headerpad_max_install_names`, and `build-fx-framework.sh` fails when there
+are fewer than 16 bytes between the load commands and the first section. Both
+tests pass on the iPad.
+
+The rest of the first iPad UI run (23/15/2) failed on system UI language and
+hardware differences, not app bugs. The test iPad runs in Ukrainian, so
+permission alerts, Files, Control Center and edit-menu labels did not match
+English strings. The fix was not just localization: a real camera goes live
+instead of showing Retry, an iPad offers a Phone tile through call hand-off, and
+the iPad keyboard bar adds a second, hidden Paste. `SmokeTests.swift` now
+matches system UI through `labeled(...)`, `allowButton` and `denyButton`
+(English + Ukrainian), and dumps the hierarchy when a system element is
+missing. The full iPad UI suite is now 38/0/2 (`build/ios-ipad-full.xcresult`).
+Do not run the device and simulator suites at the same time: under that load
+three simulator tests timed out, and they pass when run alone.
+
 ### Fx and JS in terminal pipelines (2026-10-17)
 
 `cat notes.txt | fx ask -- 'summarize' | head -n 5` and

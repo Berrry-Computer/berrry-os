@@ -13,7 +13,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Tuner"].tap()
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        alert.denyButton.tap()
         XCTAssertTrue(app.buttons["mic_retry"].waitForExistence(timeout: 5))
         app.buttons["mic_retry"].tap()
         XCTAssertTrue(app.buttons["mic_retry"].waitForExistence(timeout: 5))
@@ -49,14 +49,17 @@ final class SmokeTests: XCTestCase {
         app.buttons["timer_start"].tap()
         let springboard=XCUIApplication(bundleIdentifier:"com.apple.springboard")
         let alert=springboard.alerts.firstMatch
-        if alert.waitForExistence(timeout:2) { alert.buttons["Allow"].tap() }
+        if alert.waitForExistence(timeout:2) { alert.allowButton.tap() }
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Clock"].waitForExistence(timeout:5))
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(springboard.staticTexts["Timer finished"].waitForExistence(timeout:25))
+        // The banner may fold title and body into one label (iOS 16 hardware).
+        let banner=springboard.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "Timer finished")).firstMatch
+        if !banner.waitForExistence(timeout:25) { print("TIMER_BANNER_MISSING\n" + springboard.debugDescription) }
+        XCTAssertTrue(banner.exists)
         let delivered=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         delivered.name="Timer notification while Berrry is backgrounded"; delivered.lifetime = .keepAlways; add(delivered)
-        springboard.staticTexts["Timer finished"].tap()
+        banner.tap()
         XCTAssertTrue(app.buttons["alarm_dismiss"].waitForExistence(timeout:5))
         app.buttons["alarm_dismiss"].tap()
         app.buttons["timer_reset"].tap()
@@ -79,7 +82,7 @@ final class SmokeTests: XCTestCase {
         form.name = "Clock touch alarm editor"; form.lifetime = .keepAlways; add(form)
         app.buttons["alarm_save"].tap()
         let alert = XCUIApplication(bundleIdentifier:"com.apple.springboard").alerts.firstMatch
-        if alert.waitForExistence(timeout: 3) { alert.buttons["Allow"].tap() }
+        if alert.waitForExistence(timeout: 3) { alert.allowButton.tap() }
         XCTAssertTrue(app.buttons["atoggle_0"].waitForExistence(timeout: 5))
         app.buttons["atoggle_0"].tap()
         app.buttons["atoggle_0"].tap()
@@ -164,7 +167,11 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Camera"].tap()
-        XCTAssertTrue(app.buttons["camera_retry"].waitForExistence(timeout: 5))
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if alert.waitForExistence(timeout: 3) { alert.allowButton.tap() }
+        // The simulator has no camera (Retry); hardware opens a live preview.
+        let cameraUp = NSPredicate { _, _ in app.buttons["camera_retry"].exists || app.buttons["focus_preview"].exists }
+        expectation(for: cameraUp, evaluatedWith: app); waitForExpectations(timeout: 10)
         app.buttons["timer"].tap()
         app.buttons["bw"].tap()
         app.buttons["open_gallery"].tap()
@@ -174,7 +181,7 @@ final class SmokeTests: XCTestCase {
         screenshot.name = "App-owned camera photo in Gallery"; screenshot.lifetime = .keepAlways; add(screenshot)
         app.buttons["Back"].tap()
         app.buttons["Back"].tap()
-        XCTAssertTrue(app.buttons["camera_retry"].waitForExistence(timeout: 5))
+        expectation(for: cameraUp, evaluatedWith: app); waitForExpectations(timeout: 10)
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Camera"].waitForExistence(timeout: 5))
     }
@@ -225,7 +232,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Calendar"].tap()
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        alert.denyButton.tap()
         XCTAssertTrue(app.buttons["grant"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Calendar"].waitForExistence(timeout: 5))
@@ -273,7 +280,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Contacts"].tap()
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        alert.denyButton.tap()
         XCTAssertTrue(app.buttons["retry"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Contacts"].waitForExistence(timeout: 5))
@@ -349,7 +356,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["key_1"].tap()
         app.buttons["call_btn"].tap()
         let prompt = springboard.alerts.firstMatch
-        let cancel = springboard.buttons["Cancel"]
+        let cancel = springboard.buttons.labeled("Cancel", "Скасувати")
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), "No system call prompt")
         capture("System call prompt")
         if prompt.exists { XCTAssertTrue(prompt.label.contains("1") || prompt.debugDescription.contains("1")) }
@@ -363,7 +370,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.keyboards.keys["h"].waitForExistence(timeout: 5))
         for letter in ["h", "i"] { app.keyboards.keys[letter].tap() }
         app.buttons["compose_send"].tap()
-        let sheetCancel = app.buttons["Cancel"]
+        let sheetCancel = app.buttons.labeled("Cancel", "Скасувати")
         XCTAssertTrue(sheetCancel.waitForExistence(timeout: 10), "No Messages compose sheet")
         capture("Messages compose sheet")
         sheetCancel.tap()
@@ -410,7 +417,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Map"].tap()
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch.tap()
+        alert.denyButton.tap()
         XCTAssertTrue(app.buttons["zoom_in"].waitForExistence(timeout: 5))
         app.buttons["zoom_in"].tap()
         app.swipeLeft()
@@ -441,7 +448,7 @@ final class SmokeTests: XCTestCase {
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let alert = system.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        let denied = alert.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Don")).firstMatch
+        let denied = alert.denyButton
         XCTAssertTrue(denied.exists)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Weather location permission"; screenshot.lifetime = .keepAlways; add(screenshot)
@@ -501,7 +508,7 @@ final class SmokeTests: XCTestCase {
         let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.65))
         top.press(forDuration: 0.05, thenDragTo: lower)
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        if !system.buttons["Pause"].waitForExistence(timeout: 3), system.buttons["Add Controls"].exists {
+        if !system.buttons.labeled("Pause", "Призупинити").waitForExistence(timeout: 3), system.buttons["Add Controls"].exists {
             system.buttons["Add Controls"].tap()
             XCTAssertTrue(system.buttons["Add a Control"].waitForExistence(timeout: 5))
             system.buttons["Add a Control"].tap()
@@ -524,13 +531,15 @@ final class SmokeTests: XCTestCase {
             app.activate()
             top.press(forDuration: 0.05, thenDragTo: lower)
         }
-        XCTAssertTrue(system.buttons["Pause"].waitForExistence(timeout: 10))
+        XCTAssertTrue(system.buttons.labeled("Pause", "Призупинити").waitForExistence(timeout: 10))
         print("SYSTEM_AUDIO_CONTROLS\n" + system.debugDescription)
-        system.buttons["Pause"].tap()
-        XCTAssertTrue(system.buttons["Play"].waitForExistence(timeout: 5))
-        system.buttons["Play"].tap()
-        XCTAssertTrue(system.buttons["Pause"].waitForExistence(timeout: 5))
-        system.buttons["Pause"].tap()
+        system.buttons.labeled("Pause", "Призупинити").tap()
+        let play = system.buttons.labeled("Play", "Грати")
+        if !play.waitForExistence(timeout: 5) { print("SYSTEM_AUDIO_AFTER_PAUSE\n" + system.debugDescription) }
+        XCTAssertTrue(play.exists)
+        system.buttons.labeled("Play", "Грати").tap()
+        XCTAssertTrue(system.buttons.labeled("Pause", "Призупинити").waitForExistence(timeout: 5))
+        system.buttons.labeled("Pause", "Призупинити").tap()
         let controls = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         controls.name = "System audio controls"; controls.lifetime = .keepAlways; add(controls)
         XCUIDevice.shared.press(.home)
@@ -585,11 +594,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["documents_home"].waitForExistence(timeout: 5))
         app.buttons["documents_home"].tap()
         app.buttons["documents_import"].tap()
-        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10))
-        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons.labeled("Cancel", "Скасувати").waitForExistence(timeout: 10))
+        app.buttons.labeled("Cancel", "Скасувати").tap()
         XCTAssertTrue(app.buttons["documents_import"].waitForExistence(timeout: 5))
         app.buttons["documents_import"].tap()
-        let cancel = app.buttons["Cancel"]
+        let cancel = app.buttons.labeled("Cancel", "Скасувати")
         XCTAssertTrue(cancel.waitForExistence(timeout: 10))
         cancel.tap()
         let sheetDismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cancel)
@@ -616,8 +625,10 @@ final class SmokeTests: XCTestCase {
         app.buttons["Files"].tap()
         app.buttons["documents_home"].tap()
         app.buttons["documents_import"].tap()
-        let local = app.cells["DOC.sidebar.item.On My iPad"]
-        XCTAssertTrue(local.waitForExistence(timeout: 10))
+        // "On My iPad" is localized, identifier included.
+        let local = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'DOC.sidebar.item.' AND identifier CONTAINS 'iPad'")).firstMatch
+        if !local.waitForExistence(timeout: 10) { print("FILES_SIDEBAR_MISSING\n" + app.debugDescription) }
+        XCTAssertTrue(local.exists)
         local.tap()
         let folder = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Berrry OS")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
@@ -625,8 +636,9 @@ final class SmokeTests: XCTestCase {
         let fixture = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Transfer-" + run)).firstMatch
         XCTAssertTrue(fixture.waitForExistence(timeout: 10))
         fixture.tap()
-        if app.buttons["Open"].waitForExistence(timeout: 2) { app.buttons["Open"].tap() }
-        let pickerGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Cancel"])
+        let open = app.buttons.labeled("Open", "Відкрити")
+        if open.waitForExistence(timeout: 2) { open.tap() }
+        let pickerGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons.labeled("Cancel", "Скасувати"))
         XCTAssertEqual(XCTWaiter.wait(for: [pickerGone], timeout: 10), .completed)
         XCTAssertTrue(app.buttons["documents_import"].waitForExistence(timeout: 5))
         print("DOCUMENT_TRANSFER_RUN=" + run)
@@ -634,16 +646,16 @@ final class SmokeTests: XCTestCase {
         app.buttons["documents_open"].tap()
         XCTAssertTrue(app.buttons["file_export"].waitForExistence(timeout: 5))
         app.buttons["file_export"].tap()
-        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.labeled("Cancel", "Скасувати").waitForExistence(timeout: 10))
         local.tap()
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
         folder.tap()
-        let destination = app.cells["data, Folder"]
+        let destination = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "data,")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 10))
         destination.tap()
-        XCTAssertTrue(app.buttons["data, Actions Menu"].waitForExistence(timeout: 5))
-        app.buttons["Save"].tap()
-        let exportGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Cancel"])
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "data,")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons.labeled("Save", "Зберегти").tap()
+        let exportGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons.labeled("Cancel", "Скасувати"))
         XCTAssertEqual(XCTWaiter.wait(for: [exportGone], timeout: 10), .completed)
         XCTAssertTrue(app.buttons["file_export"].waitForExistence(timeout: 5))
         let result = XCTAttachment(screenshot: app.screenshot())
@@ -956,7 +968,12 @@ final class SmokeTests: XCTestCase {
         app.buttons["Terminal"].tap()
         if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
-        app.buttons["native_key_Edit"].tap(); app.buttons["Paste"].tap()
+        app.buttons["native_key_Edit"].tap()
+        // iPad also has a Paste in the keyboard shortcut bar; take the menu's visible one.
+        let pastes = app.buttons.matching(NSPredicate(format: "label IN %@", ["Paste", "Вставити"]))
+        XCTAssertTrue(pastes.firstMatch.waitForExistence(timeout: 5))
+        let paste = (0..<pastes.count).map { pastes.element(boundBy: $0) }.first { $0.isHittable } ?? pastes.firstMatch
+        paste.tap()
         app.typeText("\n")
         let result = XCTAttachment(screenshot:app.screenshot())
         result.name = "Terminal clipboard command output"; result.lifetime = .keepAlways; add(result)
@@ -1109,9 +1126,11 @@ final class SmokeTests: XCTestCase {
         for _ in 0..<5 {
             if app.buttons["back_btn"].exists { app.buttons["back_btn"].tap() } else { break }
         }
-        // First launch dashboard -> app grid. No unsupported phone tile.
+        // First launch dashboard -> app grid. The Phone tile follows the
+        // callHandoff capability: a simulator has none, while an iPad can hand
+        // calls to a paired iPhone.
         if !app.buttons["Notes"].exists { app.buttons["_page_next"].tap() }
-        XCTAssertFalse(app.buttons["Phone"].exists)
+        if isSimulator { XCTAssertFalse(app.buttons["Phone"].exists) }
         XCTAssertTrue(app.buttons["Notes"].waitForExistence(timeout: 5))
         let grid = XCTAttachment(screenshot: app.screenshot())
         grid.name = "iPad app grid"; grid.lifetime = .keepAlways; add(grid)
@@ -1144,5 +1163,23 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(app.buttons["Notes"].exists)
         app.buttons["_page_next"].tap()
         XCTAssertTrue(app.buttons["Notes"].waitForExistence(timeout: 5))
+    }
+}
+
+private let isSimulator = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil
+
+// System UI on hardware follows the device language: match English and the
+// test iPad's Ukrainian labels, never one exact English string.
+private extension XCUIElementQuery {
+    func labeled(_ labels: String...) -> XCUIElement {
+        matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+    }
+}
+private extension XCUIElement {
+    var allowButton: XCUIElement {
+        buttons.matching(NSPredicate(format: "label IN %@ OR label BEGINSWITH 'Allow While' OR label BEGINSWITH 'Дозволяти'", ["Allow", "Дозволити"])).firstMatch
+    }
+    var denyButton: XCUIElement {
+        buttons.matching(NSPredicate(format: "label BEGINSWITH 'Don' OR label BEGINSWITH 'Заборон' OR label BEGINSWITH 'Не дозвол'")).firstMatch
     }
 }
