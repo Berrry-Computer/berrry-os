@@ -244,6 +244,10 @@ static BOOL validCString(id value) {
     } });
     return job;
 }
+- (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment {
+    if (directory.length) self.workingDirectory = directory;
+    if (environment) self.environment = environment;
+}
 - (void)runEmbedded {
     int status = 130;
     BOOL entered = NO;

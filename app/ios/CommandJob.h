@@ -39,6 +39,9 @@ typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> 
                                  error:(NSError **)error;
 + (instancetype)startEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error;
 - (void)resizeColumns:(int)columns rows:(int)rows;
+// For isolated runners that run children in sequence: publish the cwd/env the
+// next child and, after completion, the caller should continue with.
+- (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment;
 // Follow a parent job for live size reads; rejects cycles. nil detaches.
 - (BOOL)inheritTerminalSizeFrom:(BerrryCommandJob *)parent;
 - (void)getColumns:(int *)columns rows:(int *)rows;

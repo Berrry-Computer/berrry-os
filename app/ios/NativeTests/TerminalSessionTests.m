@@ -219,6 +219,97 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertFalse(BerrryPipelineNeedsMixed(@[@[@"cat"], @[@"wc"]]));
     XCTAssertFalse(BerrryPipelineNeedsMixed(@[@[@"js", @"-e", @"1"]]));
 }
+- (void)testCommandListParsing {
+    NSArray<NSDictionary *> *items; NSError *error;
+    XCTAssertTrue(BerrryParseCommandList(@"cd /tmp && fx --version > 'v 1.txt'; js -e 1 2>&1 || echo no", &items, &error));
+    XCTAssertEqual(items.count, 4u);
+    XCTAssertEqualObjects(items[1][@"op"], @"&&");
+    XCTAssertEqualObjects(items[1][@"stages"], (@[@[@"fx", @"--version"]]));
+    XCTAssertEqualObjects(items[1][@"redirects"][0][1], @"v 1.txt");
+    XCTAssertEqualObjects(items[2][@"redirects"][0][0], @"2>&1");
+    XCTAssertEqualObjects(items[3][@"op"], @"||");
+    XCTAssertTrue(BerrryParseCommandList(@"cat < in | fx ask x | head -n 2 >> out", &items, &error));
+    XCTAssertEqual([items[0][@"stages"] count], 3u);
+    XCTAssertTrue(BerrryParseCommandList(@"js -e 1;", &items, &error));
+    XCTAssertEqual(items.count, 1u);
+    // An argument that is just "2" stays a word unless it touches the >.
+    XCTAssertTrue(BerrryParseCommandList(@"js -e 1 2 > out", &items, &error));
+    XCTAssertEqualObjects(items[0][@"stages"], (@[@[@"js", @"-e", @"1", @"2"]]));
+    XCTAssertEqualObjects(items[0][@"redirects"][0][0], @">");
+    for (NSString *command in @[@"fx --version &", @"(fx --version)", @"fx --version && ", @"&& fx --version",
+                                @"fx --version >", @"fx --version | cat <in", @"fx --version > out | cat",
+                                @"fx --version 2>&1 | cat", @"js -e 1 << EOF", @"js -e 1 > $HOME/x", @"js -e 1 ;; echo",
+                                @"fx --version | ; echo", @"js -e 1 &> out"]) {
+        error = nil; items = @[];
+        XCTAssertTrue(BerrryParseCommandList(command, &items, &error), @"%@", command);
+        XCTAssertNil(items, @"%@", command); XCTAssertNotNil(error, @"%@", command);
+    }
+    // Not ours: plain pipelines, native-only lists and quoted operators.
+    XCTAssertFalse(BerrryParseCommandList(@"fx --version | cat", &items, &error));
+    XCTAssertFalse(BerrryParseCommandList(@"fx --version", &items, &error));
+    XCTAssertFalse(BerrryParseCommandList(@"echo a && echo b > out", &items, &error));
+    XCTAssertFalse(BerrryParseCommandList(@"fx ask 'a; b > c'", &items, &error));
+    XCTAssertFalse(BerrryParseCommandList(@"echo fx; echo js", &items, &error));
+}
+- (void)testFxAndJSRunInsideCommandLists {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
+    [self read:terminal until:@"\r\n$ "];
+    // cd carries into the next command; > writes relative to it.
+    [self send:[NSString stringWithFormat:@"cd %@ && fx --version > v.txt && cat v.txt\r", directory] terminal:terminal];
+    NSString *output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    NSString *version = [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"v.txt"] encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertTrue([version containsString:@"0.4.5"], @"%@", version);
+    // ... and into the terminal afterwards.
+    [self send:@"pwd\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:directory.lastPathComponent], @"%@", output);
+    [self send:@"js -e 'setExitStatus(2)' && echo skipped; echo ran\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertFalse([output containsString:@"\r\nskipped\r\n"], @"%@", output);
+    XCTAssertTrue([output containsString:@"\r\nran\r\n"], @"%@", output);
+    [self send:@"js -e 'setExitStatus(2)' || echo recovered\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"\r\nrecovered\r\n"], @"%@", output);
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    [self send:@"js -e 'setExitStatus(4)' || js -e 'setExitStatus(5)'\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"[exit 5]"]);
+    // < feeds a file; >> appends; 2> and 2>&1 route stderr.
+    [self send:@"export WHO=berrry; js -e 'print(readStdin().trim() + \" \" + env.WHO)' < v.txt >> v.txt\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertFalse([output containsString:@"[exit "], @"%@", output);
+    [self send:@"js -e 'throw new Error(\"warn\")' 2> err.txt; js -e 'print(\"out\"); throw new Error(\"both\")' > both.txt 2>&1\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertFalse([output containsString:@"\r\nwarn\r\n"], @"%@", output);
+    XCTAssertFalse([output containsString:@"\r\nboth\r\n"], @"%@", output);
+    NSString *(^file)(NSString *) = ^NSString *(NSString *name) {
+        return [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil];
+    };
+    XCTAssertTrue([file(@"v.txt") containsString:@"0.4.5 berrry\n"], @"%@", file(@"v.txt"));
+    XCTAssertTrue([file(@"v.txt") hasPrefix:version], @"%@", file(@"v.txt"));
+    XCTAssertTrue([file(@"err.txt") containsString:@"warn"], @"%@", file(@"err.txt"));
+    // Both streams land in the file; their relative order is not preserved.
+    XCTAssertTrue([file(@"both.txt") containsString:@"out\n"], @"%@", file(@"both.txt"));
+    XCTAssertTrue([file(@"both.txt") containsString:@"both"], @"%@", file(@"both.txt"));
+    [self send:@"js -e 1 < missing.txt && echo no\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"missing.txt: No such file"], @"%@", output);
+    XCTAssertTrue([output containsString:@"[exit 1]"], @"%@", output);
+    // Ctrl-C stops the whole list, not just the running command.
+    [self send:@"cat | js -e 'print(readStdin())'; echo not-reached\r" terminal:terminal];
+    [terminal pump];
+    [terminal control:3];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"exit 130"], @"%@", output);
+    XCTAssertFalse([output containsString:@"\r\nnot-reached\r\n"], @"%@", output);
+    [self send:@"echo after-list\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-list\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
 - (void)testFxAndJSRunInsideTerminalPipelines {
     BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
     XCTAssertNotNil(terminal); if (!terminal) return;
@@ -238,8 +329,8 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     output = [self read:terminal until:@"\r\n$ "];
     XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
     XCTAssertTrue([output containsString:@"0.4.5"], @"%@", output);
-    [self send:@"fx --version | cat > out\r" terminal:terminal];
-    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"not supported in fx/js pipelines"]);
+    [self send:@"fx --version | cat; echo (sub)\r" terminal:terminal];
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"Subshells are not supported"]);
     // A pipeline waiting on terminal input is cancelled as a whole.
     [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
     [self read:terminal until:@"\r\n$ "];

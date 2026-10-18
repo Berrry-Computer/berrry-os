@@ -1106,8 +1106,17 @@ A retry on 2026-10-17 failed the same way (`build/ios-iphone-install2.log`,
 The hardware check is scripted: `SmokeTests.testPhoneAndMessagesHandoffOnIPhone`
 dials `1`, expects the system call prompt and taps Cancel. It then writes "hi"
 in SMS, expects the Messages compose sheet and cancels it. It never taps Call
-or Send, and skips on the simulator and on iPad. Unlock the phone, keep it
-awake, and run:
+or Send, and skips on the simulator and on iPad.
+
+Attempts on 2026-10-17/18 got further but still never ran the test body. The
+iPhone (iOS 17.6.1) has to be unlocked twice: once for the developer disk image
+(`kAMDMobileImageMounterDeviceLocked` / "Unlock iPhone ... to Continue" while
+locked), and again when the UI-test runner starts, where iOS 17 asks for the
+passcode to authorize UI automation. Cancelling that prompt fails with "The test
+runner failed to initialize for UI testing ... Canceled by user"; ignoring it
+hangs about 20 minutes and ends with "Test runner exited before starting test
+execution". Turn on Settings > Developer > Enable UI Automation, unlock the
+phone, stay with it to enter the passcode, and run:
 
 ```sh
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
@@ -1129,8 +1138,9 @@ credentials through the terminal environment or the agent panel's Fx setup
 sheet, or with Fx's own `fx setup` (hidden key prompt) or `fx login` (device
 code). A bare `fx` opens Fx's full-screen UI (see "Fx full-screen UI" below). Fx and JS
 stages work inside plain pipelines (see "Fx and JS in terminal pipelines"
-below). Shell expansion, redirection, `&&`/`;` and subshells around an fx/js
-stage report an explicit error. These current facts supersede the test-only
+below), and in `;`/`&&`/`||` lists with `<`, `>`, `>>`, `2>`, `2>>` and `2>&1`
+redirections (see "Fx and JS in command lists"). Shell expansion, subshells,
+background `&` and here-documents around an fx/js stage report an explicit error. These current facts supersede the test-only
 packaging descriptions in the historical entries below.
 
 `build/ios-fx-terminal-final.xcresult` passes 54 tests with one opt-in external
@@ -1168,6 +1178,40 @@ js -e 'const r=exec(["fx","--version"]); print(r.status); print(r.stdout)'
 Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
+
+### Fx and JS in command lists (2026-10-18)
+
+`cd notes && fx ask -- 'summarize todo.md' > summary.txt; cat summary.txt`,
+`js -e '...' < in.txt >> out.txt` and `js -e '...' 2>&1 || echo failed` now
+run. `BerrryParseCommandList` in `app/ios/CommandMixed.m` claims terminal text
+that names `fx` or `js` and uses `;`, `&&`, `||` or a redirection. Plain
+pipelines still go to the mixed pipeline parser, and text without fx/js still
+goes to ios_system, which handles its own lists and redirections.
+
+- Each item is a pipeline, run like a mixed pipeline (fx/js stages as their own
+  jobs, native stages grouped). `&&`/`||` short-circuit on the last status; a
+  skipped item keeps the previous status, as in sh.
+- `<` must be on the first command and `>`/`>>` on the last command of a
+  pipeline. `2>`, `2>>` and `2>&1` are accepted only on a single command, not
+  on a stage inside a pipeline. Redirections apply left to right, so
+  `> f 2>&1` sends both streams to `f`.
+- Relative paths resolve against the list's current directory. `cd` and
+  `export` in a single-command item carry into later items and back to the
+  terminal; inside a pipeline they do not, as in sh.
+- With `2>&1`, stdout and stderr are relayed separately, so both reach the
+  target but their relative order is not preserved.
+- Ctrl-C cancels the running item and skips the rest of the list (status 130).
+- Still rejected with an explicit error: expansion (`$`, globs, `~`), subshells,
+  background `&`, `&>`, here-documents and other descriptor duplications.
+
+Tests: `TerminalSessionTests.testCommandListParsing` (splitting, redirection
+placement, rejected forms, text left to other parsers) and
+`testFxAndJSRunInsideCommandLists` (cd carried into `fx --version > v.txt`
+and the terminal, `&&`/`||`/`;` status, `<` plus `>>`, `2>`, `> f 2>&1`, a
+missing input file, Ctrl-C of a list). The full `BerrryNative` suite on the
+iPhone 16 Pro simulator: 125 tests, 5 skipped, the one failure being an ordering
+assertion since relaxed; `TerminalSessionTests` then passes 18/0/1
+(`build/ios-command-list-terminal.log`). Not yet run on the iPad.
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 
@@ -1230,6 +1274,16 @@ matches system UI through `labeled(...)`, `allowButton` and `denyButton`
 missing. The full iPad UI suite is now 38/0/2 (`build/ios-ipad-full.xcresult`).
 Do not run the device and simulator suites at the same time: under that load
 three simulator tests timed out, and they pass when run alone.
+
+A rerun on 2026-10-18 gave 37/1/2. `testClockNativeAlarms` could not find the
+Clock tile while a notification banner covered the launcher, and passed alone
+(18.5s). The two skips are the iPhone-only handoff test and Pinyin, which needs
+the Chinese keyboard installed. Earlier entries that call terminal, Fx, agent
+panel, Notes or keyboard behavior "unverified on the physical iPad" predate
+these runs; the native (117/0/6), Fx (17/0/1) and UI suites now exercise them
+on the iPad Air 5. Still unverified on hardware: Split View/Stage Manager
+resize, live radio streams, lock-screen media controls, physical Command-key
+shortcuts and iCloud/external file providers.
 
 ### Fx and JS in terminal pipelines (2026-10-17)
 

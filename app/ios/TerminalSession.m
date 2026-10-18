@@ -228,7 +228,10 @@ static NSUInteger lineWidth(NSString *text);
         NSArray<NSString *> *fxArguments;
         _rawJobInput = _screenJob = NO; [self clearInputLine];
         NSArray<NSArray<NSString *> *> *stages;
-        if (BerrryParseMixedPipeline(command, &stages, &error)) {
+        NSArray<NSDictionary *> *items;
+        if (BerrryParseCommandList(command, &items, &error)) {
+            if (items) _job = BerrryStartCommandList(items, _directory, _environment, _columns, _rows, &error);
+        } else if (BerrryParseMixedPipeline(command, &stages, &error)) {
             if (stages) _job = BerrryStartMixedPipeline(stages, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseFxCommand(command, &fxArguments, &error)) {
             _screenJob = BerrryFxArgumentsUseTerminal(fxArguments); _screenInterrupts = 0;

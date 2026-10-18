@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 
 static const size_t streamCap = 1024 * 1024;
 // A deferred native group has no reader yet, so everything upstream writes is
@@ -123,7 +124,8 @@ static BerrryCommandJob *startGroup(NSArray<NSArray<NSString *> *> *group, Berrr
     return child;
 }
 
-static int runMixed(BerrryCommandJob *job, NSArray<NSArray<NSArray<NSString *> *> *> *groups, int input, int output, int errors) {
+static int runMixed(BerrryCommandJob *job, NSArray<NSArray<NSArray<NSString *> *> *> *groups, int input, int output, int errors,
+                    BerrryCommandJob *__strong *lastChild) {
     NSUInteger count = groups.count;
     __strong BerrryCommandJob *children[64] = {nil}; // nil until the group starts
     NSMutableArray<BerrryMixedLink *> *links = [NSMutableArray array];
@@ -249,16 +251,14 @@ static int runMixed(BerrryCommandJob *job, NSArray<NSArray<NSArray<NSString *> *
     }
     for (BerrryMixedLink *link in links) { finishSource(link); if (link->ownsDst) finishDestination(link); }
     for (NSUInteger i = 0; i < count; i++) [children[i] waitUntilFinished];
+    if (lastChild) *lastChild = children[count - 1];
     if (status) return status;
     return children[count - 1] ? children[count - 1].exitStatus : 126;
 }
 
-BerrryCommandJob *BerrryStartMixedPipeline(NSArray<NSArray<NSString *> *> *stages, NSString *directory,
-    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
-    if (![stages isKindOfClass:NSArray.class] || stages.count < 2 || stages.count > 64) {
-        if (error) *error = mixedError(EINVAL, @"A pipeline needs 2 to 64 stages");
-        return nil;
-    }
+// Consecutive native stages share one ios_system group; each fx/js stage is
+// its own group. nil (with error) for malformed stages.
+static NSArray<NSArray<NSArray<NSString *> *> *> *groupStages(NSArray<NSArray<NSString *> *> *stages, NSError **error) {
     NSMutableArray<NSArray<NSArray<NSString *> *> *> *groups = [NSMutableArray array];
     NSMutableArray<NSArray<NSString *> *> *native = [NSMutableArray array];
     for (NSArray<NSString *> *stage in stages) {
@@ -272,9 +272,219 @@ BerrryCommandJob *BerrryStartMixedPipeline(NSArray<NSArray<NSString *> *> *stage
         } else [native addObject:[stage copy]];
     }
     if (native.count) [groups addObject:[native copy]];
+    return groups;
+}
+
+BerrryCommandJob *BerrryStartMixedPipeline(NSArray<NSArray<NSString *> *> *stages, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
+    if (![stages isKindOfClass:NSArray.class] || stages.count < 2 || stages.count > 64) {
+        if (error) *error = mixedError(EINVAL, @"A pipeline needs 2 to 64 stages");
+        return nil;
+    }
+    NSArray *groups = groupStages(stages, error);
+    if (!groups) return nil;
     return [BerrryCommandJob startIsolatedArguments:stages.firstObject directory:directory environment:environment
                                             columns:columns rows:rows
                                              runner:^int(BerrryCommandJob *job, NSArray<NSString *> *arguments, int input, int output, int errors) {
-        return runMixed(job, groups, input, output, errors);
+        return runMixed(job, groups, input, output, errors, NULL);
+    } error:error];
+}
+
+#pragma mark - Command lists
+
+// Tokens are NSString words, or BerrryListOperator for unquoted operators.
+@interface BerrryListOperator : NSObject
+@property(nonatomic, copy) NSString *name;
+@end
+@implementation BerrryListOperator
+@end
+
+static BerrryListOperator *listOperator(NSString *name) {
+    BerrryListOperator *op = [BerrryListOperator new]; op.name = name; return op;
+}
+
+static NSArray *tokenizeList(NSString *command, BOOL *sawOperator, NSString **failure) {
+    *sawOperator = NO;
+    NSMutableArray *tokens = [NSMutableArray array];
+    NSMutableString *word = [NSMutableString string];
+    unichar quote = 0;
+    BOOL started = NO, quoted = NO;
+    NSString *problem = nil;
+    for (NSUInteger i = 0; i <= command.length; ++i) {
+        unichar c = i < command.length ? [command characterAtIndex:i] : 0;
+        unichar next = i + 1 < command.length ? [command characterAtIndex:i + 1] : 0;
+        if (!c && i < command.length) { problem = @"NUL byte in command"; break; }
+        if (!quote && (!c || c == ' ' || c == '\t' || [@"|&;<>()\n\r" rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound)) {
+            NSString *op = nil;
+            if (c == '>' && started && !quoted && [word isEqualToString:@"2"]) {
+                // `2>` binds to the word "2" only when it touches the operator.
+                started = NO; [word setString:@""];
+                if (next == '&' && i + 2 < command.length && [command characterAtIndex:i + 2] == '1') { op = @"2>&1"; i += 2; }
+                else if (next == '>') { op = @"2>>"; i++; }
+                else op = @"2>";
+            }
+            if (started) { [tokens addObject:[word copy]]; [word setString:@""]; started = quoted = NO; }
+            // A plain `|` is a pipeline, which BerrryParseMixedPipeline owns.
+            if (c && c != ' ' && c != '\t' && (c != '|' || next == '|')) *sawOperator = YES;
+            if (op) {}
+            else if (c == '|') { op = next == '|' ? @"||" : @"|"; if (next == '|') i++; }
+            else if (c == '&') {
+                if (next == '&') { op = @"&&"; i++; }
+                else if (next == '>') problem = problem ?: @"&> is not supported; use > file 2>&1";
+                else problem = problem ?: @"Background jobs (&) are not supported with fx/js";
+            } else if (c == ';') op = @";";
+            else if (c == '>') {
+                if (next == '>') { op = @">>"; i++; }
+                else if (next == '&' || next == '|') problem = problem ?: @"Only 2>&1 descriptor duplication is supported with fx/js";
+                else op = @">";
+            } else if (c == '<') {
+                if (next == '<' || next == '>' || next == '&') problem = problem ?: @"Here-documents and <> are not supported with fx/js";
+                else op = @"<";
+            } else if (c == '(' || c == ')') problem = problem ?: @"Subshells are not supported with fx/js";
+            else if (c == '\n' || c == '\r') problem = problem ?: @"Multi-line commands are not supported with fx/js";
+            if (op) [tokens addObject:listOperator(op)];
+            if (!c) break;
+            continue;
+        }
+        started = YES;
+        if (c == '\\' && quote != '\'') {
+            if (++i == command.length) { problem = problem ?: @"Trailing escape in command"; break; }
+            quoted = YES;
+            unichar escaped = [command characterAtIndex:i];
+            if (quote == '"' && escaped != '"' && escaped != '\\' && escaped != '$' && escaped != '`' && escaped != '\n')
+                [word appendString:@"\\"];
+            if (escaped != '\n') [word appendFormat:@"%C", escaped];
+        } else if (c == quote) quote = 0;
+        else if (!quote && (c == '\'' || c == '"')) { quote = c; quoted = YES; }
+        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || c == '~')))) {
+            problem = problem ?: @"Shell expansion is not supported with fx/js; quote literal arguments with single quotes";
+            [word appendFormat:@"%C", c];
+        } else [word appendFormat:@"%C", c];
+        if (!c) break;
+    }
+    if (quote) problem = problem ?: @"Unclosed quote in command";
+    if (started) [tokens addObject:[word copy]];
+    if (failure) *failure = problem;
+    return tokens;
+}
+
+BOOL BerrryParseCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error) {
+    if (items) *items = nil;
+    NSString *failure = nil;
+    BOOL compound;
+    // Any operator, even a rejected one like `&` or `(`, makes fx/js text ours.
+    NSArray *tokens = tokenizeList(command, &compound, &failure);
+    NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
+    NSMutableArray<NSArray<NSString *> *> *stages = [NSMutableArray array];
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    NSMutableArray<NSArray *> *redirects = [NSMutableArray array];
+    NSString *connector = @";";
+    __block BOOL ours = NO;
+    // Close the current stage, then (for a list operator) the current item.
+    BOOL (^endStage)(void) = ^BOOL{
+        if (!words.count) return NO;
+        if (embeddedStage(words)) ours = YES;
+        [stages addObject:[words copy]]; [words removeAllObjects];
+        return YES;
+    };
+    for (NSUInteger i = 0; i <= tokens.count; ++i) {
+        id token = i < tokens.count ? tokens[i] : nil;
+        if ([token isKindOfClass:NSString.class]) { [words addObject:token]; continue; }
+        NSString *op = [token name];
+        if ([@[@"<", @">", @">>", @"2>", @"2>>", @"2>&1"] containsObject:op]) {
+            NSString *path = nil;
+            if (![op isEqual:@"2>&1"]) {
+                path = i + 1 < tokens.count && [tokens[i + 1] isKindOfClass:NSString.class] ? tokens[++i] : nil;
+                if (!path.length) { failure = failure ?: [NSString stringWithFormat:@"Missing file name after %@", op]; continue; }
+            }
+            // Remember which stage the redirection was written on.
+            [redirects addObject:@[op, path ?: @"", @(stages.count)]];
+            continue;
+        }
+        if ([op isEqual:@"|"]) {
+            if (!endStage()) failure = failure ?: @"Empty pipeline stage";
+            continue;
+        }
+        // A list operator or the end of the text closes the item.
+        BOOL ended = endStage(), empty = !ended && !stages.count;
+        if (!ended && stages.count) failure = failure ?: @"Empty pipeline stage"; // `a | ;`
+        else if (empty && redirects.count) failure = failure ?: @"A redirection needs a command";
+        // Only a trailing `;` may leave an empty command: not `;a`, `a && ;` or `a ||`.
+        else if (empty && (op || ![connector isEqual:@";"])) failure = failure ?: @"Empty command in list";
+        if (!empty) {
+            NSUInteger last = stages.count - 1;
+            for (NSArray *redirect in redirects) {
+                NSString *kind = redirect[0];
+                NSUInteger stage = [redirect[2] unsignedIntegerValue];
+                if ([kind isEqual:@"<"] && stage != 0)
+                    failure = failure ?: @"Input redirection (<) must be on the first command of a pipeline";
+                else if ([kind hasPrefix:@">"] && stage != last)
+                    failure = failure ?: @"Output redirection (>) must be on the last command of a pipeline";
+                else if ([kind hasPrefix:@"2"] && stages.count > 1)
+                    failure = failure ?: @"2> and 2>&1 are supported only on a single command with fx/js, not inside a pipeline";
+            }
+            [result addObject:@{@"op": connector, @"stages": [stages copy], @"redirects": [redirects copy]}];
+        }
+        [stages removeAllObjects]; [redirects removeAllObjects];
+        if (op) connector = op;
+    }
+    if (!ours || !compound) return NO;
+    if (!failure && result.count > 64) failure = @"A command list is limited to 64 commands";
+    for (NSDictionary *item in result) if ([item[@"stages"] count] > 64) failure = failure ?: @"A pipeline is limited to 64 stages";
+    if (failure) { if (error) *error = mixedError(EINVAL, failure); return YES; }
+    if (items) *items = result;
+    return YES;
+}
+
+static int runList(BerrryCommandJob *job, NSArray<NSDictionary *> *items, int input, int output, int errors) {
+    int status = 0;
+    for (NSDictionary *item in items) {
+        if (job.cancelled) return 130;
+        NSString *op = item[@"op"];
+        // Like sh: a skipped command leaves the status of the last one run.
+        if (([op isEqual:@"&&"] && status) || ([op isEqual:@"||"] && !status)) continue;
+        int in = input, out = output, err = errors;
+        NSMutableArray<NSNumber *> *opened = [NSMutableArray array];
+        BOOL failed = NO;
+        for (NSArray *redirect in item[@"redirects"]) {
+            NSString *kind = redirect[0], *name = redirect[1];
+            if ([kind isEqual:@"2>&1"]) { err = out; continue; }
+            NSString *path = name.isAbsolutePath ? name : [job.workingDirectory stringByAppendingPathComponent:name];
+            int flags = [kind isEqual:@"<"] ? O_RDONLY : O_WRONLY | O_CREAT | ([kind hasSuffix:@">>"] ? O_APPEND : O_TRUNC);
+            int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC, 0666);
+            if (fd < 0) { dprintf(errors, "%s: %s\n", name.UTF8String, strerror(errno)); failed = YES; break; }
+            [opened addObject:@(fd)];
+            if ([kind isEqual:@"<"]) in = fd;
+            else if ([kind hasPrefix:@"2"]) err = fd;
+            else out = fd;
+        }
+        NSError *error;
+        NSArray *groups = failed ? nil : groupStages(item[@"stages"], &error);
+        BerrryCommandJob *last = nil;
+        if (groups) status = runMixed(job, groups, in, out, err, &last);
+        else {
+            if (error) dprintf(errors, "%s\n", error.localizedDescription.UTF8String);
+            status = 1;
+        }
+        for (NSNumber *fd in opened) close(fd.intValue);
+        // `cd` and `export` persist like in sh, except inside a pipeline.
+        if (last.finished && [item[@"stages"] count] == 1)
+            [job adoptWorkingDirectory:last.workingDirectory environment:last.environment];
+    }
+    return job.cancelled ? 130 : status;
+}
+
+BerrryCommandJob *BerrryStartCommandList(NSArray<NSDictionary *> *items, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
+    NSArray *first = [items.firstObject[@"stages"] firstObject];
+    if (![first isKindOfClass:NSArray.class] || !first.count) {
+        if (error) *error = mixedError(EINVAL, @"Empty command list");
+        return nil;
+    }
+    items = [items copy];
+    return [BerrryCommandJob startIsolatedArguments:first directory:directory environment:environment
+                                            columns:columns rows:rows
+                                             runner:^int(BerrryCommandJob *job, NSArray<NSString *> *arguments, int input, int output, int errors) {
+        return runList(job, items, input, output, errors);
     } error:error];
 }
